@@ -235,6 +235,61 @@ ERFINV = Spec(
 )
 
 
+# --- dawson ----------------------------------------------------------------
+
+
+def _dawson_grid() -> list[tuple[float]]:
+    # Dawson's integral is odd, so every point comes with its negative. Steps
+    # of 1/16 (exact) through the Maclaurin range and the maximum near
+    # x = 0.924, steps of 1/4 out to 15 where F(x) is close to its asymptote
+    # 1/(2x), small arguments 10^-k, decades, the subnormal and smallest normal
+    # doubles and the largest double (F is 1/(2x), a subnormal, there).
+    fine = [i / 16 for i in range(49)]
+    coarse = [i / 4 for i in range(12, 61)]
+    small = [float(f"1e-{k}") for k in range(1, 21)]
+    tiny = [5e-324, 1e-310, 2.0**-1022]
+    positive = fine + coarse + small + _decades() + tiny + [_MAX_DOUBLE]
+    points = sorted(set(positive + [-x for x in positive]))
+    return [(x,) for x in points]
+
+
+_MAX_DOUBLE = 1.7976931348623157e308
+
+
+def _mp_dawson(x: mpmath.mpf) -> mpmath.mpf:
+    # F(x) = sqrt(pi)/2 exp(-x^2) erfi(x): the definition (DLMF 7.2.5) with
+    # erfi(x) = 2/sqrt(pi) * integral from 0 to x of exp(t^2) dt.
+    # x^2 is exact at 50 digits for every double x (106 bits), and mpmath
+    # numbers do not overflow, so this holds up to the largest double (tested
+    # against the confluent hypergeometric route, the Maclaurin and the
+    # asymptotic series).
+    return mpmath.sqrt(mpmath.pi) / 2 * mpmath.exp(-x * x) * mpmath.erfi(x)
+
+
+DAWSON = Spec(
+    name="dawson",
+    description="Dawson's integral F(x) = exp(-x^2) * integral from 0 to x of exp(t^2) dt",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "F is well conditioned everywhere: |x F'(x) / F(x)| = |x (1 - 2x F(x)) / F(x)| is 1 "
+        "as x -> 0 and as x -> infinity and at most about 1.37 (near x = 2.09) in between, "
+        "and F has no zero except x = 0, so an exact input costs nothing beyond a few ulps "
+        "of arithmetic. 1e-13 as for the other functions. SciPy's dawsn (the Faddeeva "
+        "package) is within 1.3e-15 at every point (worst at x = +-0.0625)"
+    ),
+    grid_description=(
+        "x = 0..3 step 1/16, 3..15 step 1/4, 10^-k for k = 1..20, 10^k for "
+        "k = -300..300 step 10, 5e-324, 1e-310, 2^-1022 and the largest double, each with its "
+        "negative; F(x) is close to 1/(2x) for large |x| and a subnormal at the largest double"
+    ),
+    grid=_dawson_grid,
+    mpmath_fn=_mp_dawson,
+    scipy_name="scipy.special.dawsn",
+    scipy_fn=sc.dawsn,
+)
+
+
 # --- beta ------------------------------------------------------------------
 
 # Arguments of the complete beta function, all exact doubles: the smallest
@@ -5292,7 +5347,7 @@ TRIGAMMA = Spec(
 )
 
 ALL: tuple[Spec, ...] = (
-    ERFCX, ERFC, ERF, ERFINV, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
+    ERFCX, ERFC, ERF, ERFINV, DAWSON, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
     T_CDF, T_SF, T_PPF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,

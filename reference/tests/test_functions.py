@@ -129,6 +129,67 @@ def test_erfinv_poles_are_tagged_by_rule_and_grid_is_symmetric():
     assert {float(f"1e-{k}") for k in range(1, 21)} <= set(ps)
 
 
+@pytest.mark.parametrize("x", [1e-20, 0.1, 0.1875, 0.25, 0.924, 2.0, 7.5, 15.0, 1e3])
+def test_dawson_matches_kummer_function_and_is_odd(x):
+    # F(x) = x M(1, 3/2, -x^2) (Kummer's function; integrate the series of
+    # exp(t^2) term by term), a different mpmath algorithm, and F(-x) = -F(x).
+    spec = functions.DAWSON
+    with mpmath.workdps(50):
+        (x,) = mp(x)
+        route = x * mpmath.hyp1f1(1, mpmath.mpf(3) / 2, -x * x)
+        assert close(spec.mpmath_fn(x), route)
+        assert spec.mpmath_fn(-x) == -spec.mpmath_fn(x)
+
+
+@pytest.mark.parametrize("x", [0.5, 2.09, 10.0])
+def test_dawson_satisfies_its_differential_equation(x):
+    # F'(x) = 1 - 2x F(x) (differentiate the definition).
+    with mpmath.workdps(50):
+        (x,) = mp(x)
+        f = functions.DAWSON.mpmath_fn
+        assert close(mpmath.diff(f, x), 1 - 2 * x * f(x), digits=30)
+
+
+@pytest.mark.parametrize("x", [5e-324, 2.0**-1022, 1e-150])
+def test_dawson_tiny_x_matches_maclaurin_series(x):
+    # F(x) = x - 2x^3/3 + 4x^5/15 - ... (integrate the series of exp(t^2) and
+    # multiply by that of exp(-x^2)); for x <= 1e-150 two terms are exact to
+    # 40 digits.
+    with mpmath.workdps(50):
+        (x,) = mp(x)
+        assert close(functions.DAWSON.mpmath_fn(x), x - 2 * x**3 / 3)
+
+
+@pytest.mark.parametrize("x", [1e3, 1e20, 1e300, 1.7976931348623157e308])
+def test_dawson_large_x_matches_asymptotic_series(x):
+    # F(x) ~ 1/(2x) (1 + 1/(2x^2) + 3/(4x^4) + 15/(8x^6) + ...) (the
+    # asymptotic expansion of erfi, DLMF 7.12); the omitted terms are below
+    # 1e-22 relative at x = 1e3.
+    with mpmath.workdps(50):
+        (x,) = mp(x)
+        t = 1 / (2 * x * x)
+        series = (1 + t + 3 * t**2 + 15 * t**3) / (2 * x)
+        assert close(functions.DAWSON.mpmath_fn(x), series, digits=21)
+
+
+def test_dawson_condition_number_is_at_most_1_37_on_the_grid():
+    # The tolerance reason's bound: |x F'(x) / F(x)| with F' = 1 - 2x F.
+    with mpmath.workdps(30):
+        f = functions.DAWSON.mpmath_fn
+        worst = max(
+            abs(x * (1 - 2 * x * f(x)) / f(x))
+            for x in mp(*[p for (p,) in functions.DAWSON.grid() if 0 < p <= 1e3])
+        )
+        assert 1.36 < worst < 1.38
+
+
+def test_dawson_grid_is_symmetric_and_covers_both_ends():
+    xs = [x for (x,) in functions.DAWSON.grid()]
+    assert sorted(xs) == xs and len(set(xs)) == len(xs) == 357
+    assert {-x for x in xs} == set(xs)
+    assert {5e-324, 1.7976931348623157e308, 0.1875, 0.25} <= set(xs)
+
+
 @pytest.mark.parametrize(
     "a, b, exact",
     [

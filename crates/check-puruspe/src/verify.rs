@@ -83,6 +83,15 @@ fn puruspe_matches_reference() {
         }
         .run(|p| Outcome::scalar(puruspe::erf(p.scalar("x")))),
         Check {
+            function: "puruspe::dawson",
+            dataset: "dawson",
+            expected: &[Expected {
+                finding: "061-puruspe-dawson",
+                points: expected::DAWSON,
+            }],
+        }
+        .run(|p| Outcome::scalar(puruspe::dawson(p.scalar("x")))),
+        Check {
             function: "puruspe::erfc",
             dataset: "erfc",
             expected: &[],
