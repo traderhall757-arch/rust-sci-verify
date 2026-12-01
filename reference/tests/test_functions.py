@@ -3989,8 +3989,17 @@ def test_poisson_grids_have_the_described_shape():
     for spec in (functions.POISSON_LOGPMF, functions.POISSON_CDF, functions.POISSON_SF):
         assert set(spec.grid()) == _POISSON_K_GRID
     ppf = functions.POISSON_PPF.grid()
-    assert len(ppf) == 520
-    assert all(0 <= p < 1 for _, p in ppf)
+    assert len(ppf) == 540
+    assert all(0 <= p <= 1 for _, p in ppf)
+
+
+def test_poisson_ppf_at_one_is_a_tagged_pole():
+    # +inf at p = 1 for every rate (20 points); never evaluated.
+    poles = [pt for pt in functions.POISSON_PPF.grid() if functions._poisson_ppf_tags(*pt)]
+    assert len(poles) == 20 and all(p == 1.0 for _, p in poles)
+    assert functions._poisson_ppf_tags(3.0, 1 - 1e-15) == []
+    with pytest.raises(ValueError):
+        functions._mp_poisson_ppf(*mp(3.0, 1.0))
 
 
 @pytest.mark.parametrize(
@@ -4294,3 +4303,177 @@ def test_binom_pmf_log_magnitude_matches_the_tolerance_reason():
                 worst = max(worst, float(-log_pmf))
     assert 600 < worst <= 708.4
     assert 708.4 * 2.0**-53 < 7.9e-14 < functions.BINOM_PMF.tolerance
+
+
+_GEOM_K_GRID = set(functions.GEOM_PMF.grid())
+_GEOM_PPF_GRID = functions.GEOM_PPF.grid()
+
+
+def test_geom_grids_have_the_described_shape():
+    assert len(_GEOM_K_GRID) == 436
+    for p, k in _GEOM_K_GRID:
+        assert 0 < p <= 1 and k == math.floor(k) and 0 <= k <= 1e18
+    for spec in (functions.GEOM_LOGPMF, functions.GEOM_CDF, functions.GEOM_SF):
+        assert set(spec.grid()) == _GEOM_K_GRID
+    # 16 x 27 points, 121 of them within the margin of a step (left out): every p
+    # keeps q = 0, 5e-324 and q = 1, and p = 1 keeps every q.
+    assert len(_GEOM_PPF_GRID) == 311
+    assert all(0 <= q <= 1 for _, q in _GEOM_PPF_GRID)
+    for p in functions._GEOM_P:
+        assert {(p, 0.0), (p, 5e-324), (p, 1.0)} <= set(_GEOM_PPF_GRID)
+    assert sum(1 for p, _ in _GEOM_PPF_GRID if p == 1.0) == 27
+
+
+def test_geom_poles_are_tagged_by_rule():
+    assert functions._geom_logpmf_tags(0.5, 0.0) == [POLE]
+    assert functions._geom_logpmf_tags(1.0, 2.0) == [POLE]
+    assert functions._geom_logpmf_tags(1.0, 1.0) == []
+    assert functions._geom_logpmf_tags(1e-300, 1e18) == []
+    poles = {pt for pt in _GEOM_K_GRID if functions._geom_logpmf_tags(*pt)}
+    # k = 0 for each of the 16 p, and the 24 counts above 1 for p = 1.
+    assert len(poles) == 16 + 24
+    with pytest.raises(ValueError):
+        functions._mp_geom_logpmf(*mp(1.0, 2.0))
+    assert functions._geom_ppf_tags(0.5, 1.0) == [POLE]
+    assert functions._geom_ppf_tags(1.0, 1.0) == []
+    assert functions._geom_ppf_tags(0.5, 1 - 1e-15) == []
+    with pytest.raises(ValueError):
+        functions._mp_geom_ppf(*mp(0.5, 1.0))
+
+
+@pytest.mark.parametrize(
+    ("p", "k"),
+    [(0.5, 1.0), (0.5, 10.0), (0.1, 50.0), (0.25, 3.0), (1e-3, 1e3), (0.99, 20.0),
+     (1 - 1e-10, 2.0), (1e-17, 3.0), (1e-300, 5.0), (1.0, 1.0), (1.0, 3.0), (0.5, 0.0)],
+)  # fmt: skip
+def test_geom_pmf_matches_the_product_formula(p, k):
+    # p (1 - p)^(k - 1) by repeated multiplication with 1 - p exact: no log or exp.
+    assert (p, k) in _GEOM_K_GRID
+    with mpmath.workdps(60):
+        p_mp = mpmath.mpf(p)
+        q_mp = mpmath.fsub(1, p_mp, exact=True)
+        direct = p_mp * q_mp ** int(k - 1) if k >= 1 else mpmath.mpf(0)
+        assert close(functions._mp_geom_pmf(*mp(p, k)), direct)
+        if direct > 0:
+            assert close(functions._mp_geom_logpmf(*mp(p, k)), mpmath.log(direct))
+        sf = q_mp ** int(k)
+        assert close(functions._mp_geom_sf(*mp(p, k)), sf)
+    if k >= 1:
+        # 1 - (1 - p)^k with enough digits that the subtraction keeps 40 (p >= 1e-300).
+        with mpmath.workdps(400):
+            cdf = 1 - mpmath.fsub(1, mpmath.mpf(p), exact=True) ** int(k)
+        with mpmath.workdps(60):
+            assert close(functions._mp_geom_cdf(*mp(p, k)), cdf)
+
+
+@pytest.mark.parametrize(
+    ("p", "k"),
+    [(1e-17, 1e18), (1e-20, 1e15), (1e-10, 2.0**31), (1e-5, 2.0**32 + 1), (0.01, 1e5),
+     (0.5, 1e3), (1e-300, 1e18)],
+)  # fmt: skip
+def test_geom_pmf_matches_the_binomial_series_of_the_log(p, k):
+    # log(1 - p) = -sum p^j / j: an independent route for the power at large k
+    # (no mpmath.log1p); the series converges fast for p <= 1/2.
+    assert (p, k) in _GEOM_K_GRID
+    with mpmath.workdps(80):
+        p_mp, k_mp = mp(p, k)
+        log_q = -mpmath.nsum(lambda j: p_mp**j / j, [1, mpmath.inf])
+        direct_log = (k_mp - 1) * log_q + mpmath.log(p_mp)
+    with mpmath.workdps(50):
+        assert close(functions._mp_geom_logpmf(p_mp, k_mp), direct_log, digits=35)
+        assert close(functions._mp_geom_pmf(p_mp, k_mp), mpmath.exp(direct_log), digits=35)
+        assert close(functions._mp_geom_sf(p_mp, k_mp), mpmath.exp(k_mp * log_q), digits=35)
+
+
+def test_geom_pmf_is_the_difference_of_tail_values():
+    # pmf(k) = S(k - 1) - S(k), with 30 extra digits for the cancellation.
+    with mpmath.workdps(80):
+        for p, k in [(0.5, 3.0), (0.1, 10.0), (1e-3, 1e3), (0.99, 2.0), (1e-10, 100.0)]:
+            p_mp, k_mp = mp(p, k)
+            diff = functions._mp_geom_sf(p_mp, k_mp - 1) - functions._mp_geom_sf(p_mp, k_mp)
+            with mpmath.workdps(50):
+                assert close(functions._mp_geom_pmf(p_mp, k_mp), diff, digits=35)
+
+
+def test_geom_cdf_and_sf_at_the_ends():
+    with mpmath.workdps(50):
+        for p, k in _GEOM_K_GRID:
+            cdf, sf = functions._mp_geom_cdf(*mp(p, k)), functions._mp_geom_sf(*mp(p, k))
+            if k == 0:
+                assert (cdf, sf) == (0, 1)
+            elif p == 1:
+                assert (cdf, sf) == (1, 0)
+        # About 1e-14 (k p for tiny p), where 1 - (1 - p)^k in doubles is 0.
+        tiny = functions._mp_geom_cdf(*mp(1e-17, 1e3))
+        assert close(tiny, mpmath.mpf(1e3) * mpmath.mpf(1e-17), digits=13)
+
+
+@pytest.mark.parametrize(
+    ("p", "level", "quantile"),
+    [(0.5, 0.25, 1), (0.5, 0.6, 2), (0.1, 0.5 + 1e-10, 7), (0.1, 1 - 1e-15, 328),
+     (1e-3, 5e-324, 1), (1e-3, 0.01, 11), (1e-5, 0.999, 690773), (1e-10, 1e-5, 100001),
+     (1 - 1e-10, 1 - 1e-15, 2), (0.25, 0.75, 5)],
+)  # fmt: skip
+def test_geom_ppf_bracket_matches_the_tail_routes(p, level, quantile):
+    assert (p, level) in set(_GEOM_PPF_GRID)
+    with mpmath.workdps(50):
+        p_mp, level_mp = mp(p, level)
+        k, t, here, before = functions.geom_ppf_bracket(p_mp, level_mp)
+        assert k == quantile
+        if level <= 0.5:
+            assert t == level_mp and before < t <= here
+        else:
+            assert t == 1 - level_mp and here <= t < before
+        # Independently: the smallest k >= 1 whose cdf reaches the level, by
+        # checking k and k - 1 with the product formula.
+        q_mp = mpmath.fsub(1, p_mp, exact=True)
+        assert 1 - q_mp**k >= level_mp
+        assert k == 1 or 1 - q_mp ** (k - 1) < level_mp
+        assert functions._mp_geom_ppf(p_mp, level_mp) == quantile
+
+
+def test_geom_ppf_degenerate_points_and_steps():
+    with mpmath.workdps(30):
+        for p, level in _GEOM_PPF_GRID:
+            if level == 0 or p == 1:
+                assert functions._mp_geom_ppf(*mp(p, level)) == 1
+        # F(1) = 1/2 for p = 1/2: the level 1/2 is a step, refused and left out.
+        assert functions.geom_ppf_on_step(0.5, 0.5)
+        with pytest.raises(ArithmeticError):
+            functions._mp_geom_ppf(*mp(0.5, 0.5))
+        assert (0.5, 0.5) not in set(_GEOM_PPF_GRID)
+        # Small p near the median: each step moves the cdf by about p.
+        assert functions.geom_ppf_on_step(1e-10, 0.5)
+        assert not functions.geom_ppf_on_step(1e-10, 1e-5)
+
+
+def test_geom_ppf_margin_matches_the_tolerance_reason():
+    # Every kept x = log1p(-q) / log1p(-p) is at least 3.5e-9 x from a whole
+    # number, far more than the few ulps of a closed form in doubles.
+    worst = mpmath.mpf(1)
+    with mpmath.workdps(40):
+        for p, level in _GEOM_PPF_GRID:
+            if level in (0.0, 1.0) or p == 1:
+                continue
+            x = mpmath.log1p(-mpmath.mpf(level)) / mpmath.log1p(-mpmath.mpf(p))
+            gap = 1 - x if x < 1 else min(x - mpmath.floor(x), mpmath.ceil(x) - x)
+            worst = min(worst, gap / x)
+    assert 3.5e-9 < worst < 4e-9
+
+
+def test_geom_log_magnitudes_match_the_tolerance_reasons():
+    # At every normal pmf and sf, |log pmf| and |k log1p(-p)| are at most 708.4,
+    # so exponentiating them correctly rounded costs at most 7.9e-14.
+    smallest = mpmath.log(mpmath.mpf(2.2250738585072014e-308))
+    worst_pmf = worst_sf = 0.0
+    with mpmath.workdps(30):
+        for p, k in _GEOM_K_GRID:
+            if not functions._geom_logpmf_tags(p, k):
+                log_pmf = functions._mp_geom_logpmf(*mp(p, k))
+                if log_pmf >= smallest:
+                    worst_pmf = max(worst_pmf, float(-log_pmf))
+            log_sf = functions._mp_geom_log_tail(*mp(p, k))
+            if log_sf >= smallest:
+                worst_sf = max(worst_sf, float(-log_sf))
+    assert 700 < worst_pmf <= 708.4 and 700 < worst_sf <= 708.4
+    assert 708.4 * 2.0**-53 < 7.9e-14 < functions.GEOM_PMF.tolerance == functions.GEOM_SF.tolerance

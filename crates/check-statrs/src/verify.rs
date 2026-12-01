@@ -5,8 +5,8 @@ use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 use crate::expected;
 use statrs::distribution::{
     Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete, DiscreteCDF, Erlang, Exp,
-    FisherSnedecor, Gamma, Gumbel, InverseGamma, Laplace, Levy, LogNormal, Normal, Pareto, Poisson,
-    StudentsT, Uniform, Weibull,
+    FisherSnedecor, Gamma, Geometric, Gumbel, InverseGamma, Laplace, Levy, LogNormal, Normal,
+    Pareto, Poisson, StudentsT, Uniform, Weibull,
 };
 use statrs::function::{beta, erf, gamma};
 use statrs::stats_tests::anderson_darling::anderson_darling;
@@ -139,6 +139,12 @@ fn poisson(lambda: f64) -> Poisson {
 /// success probability `p`.
 fn binomial(n: f64, p: f64) -> Binomial {
     Binomial::new(p, count(n)).expect("valid parameters")
+}
+
+/// The geometric distribution (trials up to the first success) with success
+/// probability `p`.
+fn geometric(p: f64) -> Geometric {
+    Geometric::new(p).expect("valid parameters")
 }
 
 /// A count `k` of the data as statrs's `u64`. The data holds whole numbers up
@@ -890,6 +896,51 @@ fn statrs_matches_reference() {
             Outcome::scalar(binomial(p.scalar("n"), p.scalar("p")).inverse_cdf(q) as f64)
         }),
         Check {
+            function: "statrs::distribution::Geometric::pmf",
+            dataset: "geom_pmf",
+            expected: &[Expected {
+                finding: "068-statrs-geometric",
+                points: expected::GEOM_PMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(geometric(p.scalar("p")).pmf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Geometric::ln_pmf",
+            dataset: "geom_logpmf",
+            expected: &[Expected {
+                finding: "068-statrs-geometric",
+                points: expected::GEOM_LOGPMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(geometric(p.scalar("p")).ln_pmf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Geometric::cdf",
+            dataset: "geom_cdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(geometric(p.scalar("p")).cdf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Geometric::sf",
+            dataset: "geom_sf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(geometric(p.scalar("p")).sf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Geometric::inverse_cdf",
+            dataset: "geom_ppf",
+            expected: &[
+                Expected {
+                    finding: "068-statrs-geometric",
+                    points: expected::GEOM_PPF,
+                },
+                Expected {
+                    finding: "069-statrs-discrete-inverse-cdf-at-one",
+                    points: expected::GEOM_PPF_AT_ONE,
+                },
+            ],
+        }
+        .run(|p| Outcome::scalar(geometric(p.scalar("p")).inverse_cdf(p.scalar("q")) as f64)),
+        Check {
             function: "statrs::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",
             expected: &[Expected {
@@ -1165,10 +1216,16 @@ fn statrs_matches_reference() {
         Check {
             function: "statrs::distribution::Poisson::inverse_cdf",
             dataset: "poisson_ppf",
-            expected: &[Expected {
-                finding: "066-statrs-poisson-inverse-cdf",
-                points: expected::POISSON_PPF,
-            }],
+            expected: &[
+                Expected {
+                    finding: "066-statrs-poisson-inverse-cdf",
+                    points: expected::POISSON_PPF,
+                },
+                Expected {
+                    finding: "069-statrs-discrete-inverse-cdf-at-one",
+                    points: expected::POISSON_PPF_AT_ONE,
+                },
+            ],
         }
         .run_with_time_limit(TIME_LIMIT, |p| {
             Outcome::scalar(poisson(p.scalar("lambda")).inverse_cdf(p.scalar("p")) as f64)
