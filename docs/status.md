@@ -1217,7 +1217,7 @@ _Updated at the end of every session. Start here._
     groups above.
 - **Milestone 4, part 45: statrs NegativeBinomial** (statrs's
   `NegativeBinomial` `pmf`, `ln_pmf`, `cdf`, `sf` and `inverse_cdf`, on
-  five new datasets):
+  five new datasets; PR #60):
   - New data on 10 shapes r from 0.01 to 1e8 and 10 success probabilities p
     from 1e-300 to 1: `nbinom_pmf` (tolerance 2e-13), `nbinom_logpmf`
     (1e-13), `nbinom_cdf` and `nbinom_sf` (1e-12, the betainc tolerance),
@@ -1258,6 +1258,47 @@ _Updated at the end of every session. Start here._
   - Random scans: seed 20261218 (finding 070 and the 019 extension),
     20261219 (066) and 20261220 (1,000 points, 069): failures only in the
     groups above.
+- **Milestone 4, part 46: statrs Hypergeometric** (statrs's
+  `Hypergeometric` `pmf`, `ln_pmf`, `cdf`, `sf` and `inverse_cdf`, on five
+  new datasets):
+  - New data on 25 (population N, successes K, draws n) from (2, 1, 1) to
+    (1e18, 5e17, 50): `hypergeom_pmf` (tolerance 2e-13),
+    `hypergeom_logpmf` (1e-13), `hypergeom_cdf` and `hypergeom_sf` (1e-12),
+    382 points each (counts from a fixed list, the ends of the support and
+    floor(mean + j sd)), and `hypergeom_ppf` (667 points: the 25 (N, K, n)
+    x the 27 `gamma_ppf` probabilities including 0 and 1, tolerance 0, 8
+    points within the margin of a step left out; q = 1 is the last value of
+    the support, which is finite). New tag rule: `hypergeom_logpmf` is
+    `pole` outside the support (log 0; 80 points). pmf from log-gamma terms
+    with 100 extra bits; cdf and sf sum the pmf outward from the far end of
+    the shorter tail by the exact ratio of neighbouring terms, with a
+    stopping bound (the pmf is log-concave), the other tail as 1 minus that
+    sum; the quantile bisects whole numbers with the cdf route below 1/2 and
+    the sf route above. Tested against exact integer binomial coefficients
+    (pmf at every point except N = 1e12, cdf and sf as exact sums where the
+    support is at most 1001 points, quantiles for N <= 1000), the K <-> n
+    symmetry, full unstopped sums, and the error bounds the tolerances
+    quote. SciPy does not return at N = 1e18 (recorded as NaN without a
+    call) and fails 63 `pmf`, 149 `logpmf`, 44 `cdf`, 39 `sf` and 28
+    `ppf` points where it is called, mostly at N >= 1e6.
+  - **Finding 052 extended** (now also `ln_pmf`, `sf` and `inverse_cdf`):
+    every method builds on `ln_factorial` terms of size N ln N that cancel,
+    so errors grow with N (1e-13 at N = 1000, 1e-9 at 1e6, 3e-6 at 1e9,
+    4e-3 at 1e12, no correct digits at 1e18: `cdf` 638 where the truth is
+    1), and `pmf` is NaN from N = 1900 where a binomial coefficient
+    overflows. 216 `pmf`, 163 `ln_pmf`, 142 `cdf`, 173 `sf` points, and 59
+    `inverse_cdf` points that pass with an accurate cdf (18 **panics**, where
+    the cdf goes above 1 before the end of the support).
+  - **Finding 071** (medium), approved by Claude after the checklist:
+    `ln_pmf` subtracts the count from the number of draws in `u64` without
+    the guard `pmf` has, so every k above the draws **panics** in a debug
+    build ("attempt to subtract with overflow"); a release build wraps and
+    happens to return the right -inf. 25 pole points (k = n + 1).
+  - **Finding 066 extended**: 2 quantiles at q = 1 - 1e-15 stay wrong even
+    with an accurate cdf (the cdf-only comparison next to 1).
+  - Random scans: seed 20261221 (1,000 points, 052), 20261222 (1,000
+    points, 071) and 20261223 (600 quantiles, 052 and 066): failures only
+    in the groups above.
 
 ## Next
 
@@ -1267,11 +1308,11 @@ _Updated at the end of every session. Start here._
      plane) and the Lambert W functions (complex `lambert_w` in the region
      where both parts keep one sign). statrs `Poisson` is checked
      (part 42), `Binomial` (part 43), `Geometric` (part 44, which also
-     added Poisson's `inverse_cdf(1)`, finding 069) and `NegativeBinomial`
-     (part 45). The owner settled that the remaining statrs distributions
+     added Poisson's `inverse_cdf(1)`, finding 069), `NegativeBinomial`
+     (part 45) and `Hypergeometric` (part 46). The owner settled that the remaining statrs distributions
      join Milestone 4 (2026-12-01).
-     **Next**: the other statrs discrete distributions (`Hypergeometric`,
-     `DiscreteUniform`, `Bernoulli`, ...), then
+     **Next**: the other statrs discrete distributions (`DiscreteUniform`,
+     `Bernoulli`, ...), then
      `Triangular` and `Uniform`, then the property checks below.
    - Settled by the owner (2026-12-01): `entropy` and `median` are skipped
      for now (for every distribution; `mean` and `variance` are closed
@@ -1295,8 +1336,7 @@ _Updated at the end of every session. Start here._
      the conventions, so the owner decides.
    - Still to do from that decision (settled, not open): statrs `Triangular` and `Uniform`
      (closed form, continuous) and the remaining discrete distributions
-     (`Hypergeometric`, `DiscreteUniform`, ...). `Hypergeometric` already has
-     finding 052 (seen through Fisher's test). The default discrete
+     (`DiscreteUniform`, ...). The default discrete
      `inverse_cdf` of finding 066 is shared by every discrete distribution
      that does not override it.
    - Optional: the K result of `Inu_Knu` on the `kv` grid (finding 008's
@@ -1317,7 +1357,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 070 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 071 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1377,7 +1417,8 @@ _Updated at the end of every session. Start here._
   about 17 s, `binom_ppf` about 1 minute; the five `geom` datasets under
   1 s together; `nbinom_pmf` and `nbinom_logpmf` under 3 s each,
   `nbinom_cdf` and `nbinom_sf` about 30 s each, `nbinom_ppf` about
-  5 minutes; a full regeneration took about
+  5 minutes; `hypergeom_pmf`, `hypergeom_logpmf`, `hypergeom_cdf` and
+  `hypergeom_sf` under 3 s each, `hypergeom_ppf` about 46 s; a full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).

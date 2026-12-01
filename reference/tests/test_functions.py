@@ -4686,3 +4686,298 @@ def test_nbinom_pmf_log_magnitude_matches_the_tolerance_reason():
                 worst = max(worst, float(-log_pmf))
     assert 600 < worst <= 708.4
     assert 708.4 * 2.0**-53 < 7.9e-14 < functions.NBINOM_PMF.tolerance
+
+
+_HYPERGEOM_K_GRID = functions.HYPERGEOM_PMF.grid()
+_HYPERGEOM_PPF_GRID = functions.HYPERGEOM_PPF.grid()
+
+
+def _hypergeom_exact_pmf(big_n, big_k, n, k):
+    """C(K, k) C(N - K, n - k) / C(N, n) as an exact fraction of integers (0 outside
+    the support). K and n are exchanged when n > K (the same probability, as the
+    symmetry test checks), so the coefficients stay small: C(999900, 500000) alone
+    takes seconds."""
+    big_n, big_k, n, k = (int(v) for v in (big_n, big_k, n, k))
+    big_k, n = max(big_k, n), min(big_k, n)
+    if not 0 <= k <= min(big_k, n) or n - k > big_n - big_k:
+        return Fraction(0)
+    return Fraction(math.comb(big_k, k) * math.comb(big_n - big_k, n - k), math.comb(big_n, n))
+
+
+def _mp_fraction(x):
+    return mpmath.mpf(x.numerator) / mpmath.mpf(x.denominator)
+
+
+def test_hypergeom_grids_have_the_described_shape():
+    assert len(_HYPERGEOM_K_GRID) == 382
+    for big_n, big_k, n, k in _HYPERGEOM_K_GRID:
+        assert big_k <= big_n and n <= big_n and k == math.floor(k) and 0 <= k <= n + 1
+    for spec in (functions.HYPERGEOM_LOGPMF, functions.HYPERGEOM_CDF, functions.HYPERGEOM_SF):
+        assert spec.grid() == _HYPERGEOM_K_GRID
+    # 25 (N, K, n) x 27 levels, 8 of them within the margin of a step (left out).
+    assert len(_HYPERGEOM_PPF_GRID) == 25 * 27 - 8 == 667
+    assert all(0 <= q <= 1 for *_, q in _HYPERGEOM_PPF_GRID)
+
+
+def test_hypergeom_poles_are_tagged_by_rule():
+    # log pmf = log 0 outside the support lo..hi: below lo, above K, above n.
+    assert functions._hypergeom_logpmf_tags(10.0, 5.0, 3.0, 3.0) == []
+    assert functions._hypergeom_logpmf_tags(10.0, 5.0, 3.0, 4.0) == [POLE]
+    assert functions._hypergeom_logpmf_tags(100.0, 99.0, 60.0, 58.0) == [POLE]  # lo = 59
+    assert functions._hypergeom_logpmf_tags(1e4, 100.0, 9000.0, 101.0) == [POLE]  # hi = K
+    assert sum(bool(functions._hypergeom_logpmf_tags(*pt)) for pt in _HYPERGEOM_K_GRID) == 80
+    with pytest.raises(ValueError):
+        functions._mp_hypergeom_logpmf(*mp(10.0, 5.0, 3.0, 4.0))
+    assert functions.HYPERGEOM_PPF.input_tags(10.0, 5.0, 3.0, 1.0) == []
+
+
+def test_hypergeom_pmf_matches_exact_integer_arithmetic():
+    # Every grid point except N = 1e12 (C(1e12, 1e6) has 4e7 bits; that row is
+    # checked by the symmetry and log1p tests): the exact fraction of binomial
+    # coefficients, at 60 digits.
+    checked = 0
+    with mpmath.workdps(60):
+        for pt in _HYPERGEOM_K_GRID:
+            if pt[0] == 1e12:
+                continue
+            exact = _mp_fraction(_hypergeom_exact_pmf(*pt))
+            with mpmath.workdps(50):
+                assert close(functions._mp_hypergeom_pmf(*mp(*pt)), exact)
+                if exact > 0:
+                    assert close(functions._mp_hypergeom_logpmf(*mp(*pt)), mpmath.log(exact))
+                else:
+                    assert functions._mp_hypergeom_pmf(*mp(*pt)) == 0
+            checked += 1
+    assert checked == 382 - 13 == 369  # the 13 points at N = 1e12 left out
+
+
+def test_hypergeom_pmf_is_symmetric_in_successes_and_draws():
+    # pmf(k; N, K, n) = pmf(k; N, n, K): the same probability with the roles of
+    # the K marked items and the n drawn ones exchanged, through other log-gamma
+    # arguments (log C(n, k) + log C(N - n, K - k) - log C(N, K)). Every point in
+    # the support, N = 1e12 and 1e18 included.
+    with mpmath.workdps(50):
+        for big_n, big_k, n, k in _HYPERGEOM_K_GRID:
+            if functions._hypergeom_logpmf_tags(big_n, big_k, n, k):
+                continue
+            here = functions._mp_hypergeom_logpmf(*mp(big_n, big_k, n, k))
+            swapped = functions._mp_hypergeom_logpmf(*mp(big_n, n, big_k, k))
+            assert close(here, swapped)
+
+
+def test_hypergeom_logpmf_near_zero_is_the_log1p_sum():
+    # The tolerance reason: log pmf is near 0 only at k = 0 with a small mean, or
+    # exactly 0 for a one-point distribution; at k = 0 it is the sum of
+    # log1p(-K / (N - i)) for i < n.
+    near_zero = []
+    with mpmath.workdps(50):
+        for big_n, big_k, n, k in _HYPERGEOM_K_GRID:
+            if functions._hypergeom_logpmf_tags(big_n, big_k, n, k):
+                continue
+            log_pmf = functions._mp_hypergeom_logpmf(*mp(big_n, big_k, n, k))
+            if abs(log_pmf) >= 0.01:
+                continue
+            near_zero.append((big_n, big_k, n, k))
+            if log_pmf == 0:
+                assert big_k in (0, big_n)
+                continue
+            assert k == 0
+            with mpmath.workdps(80):
+                total = mpmath.fsum(
+                    mpmath.log1p(-mpmath.mpf(big_k) / (mpmath.mpf(big_n) - i))
+                    for i in range(int(n))
+                )
+            assert close(log_pmf, total)
+    assert sorted(near_zero) == [
+        (50.0, 0.0, 10.0, 0.0), (50.0, 50.0, 10.0, 10.0), (1e9, 1000.0, 1000.0, 0.0),
+        (1e18, 10.0, 100.0, 0.0), (1e18, 1000.0, 1000.0, 0.0),
+    ]  # fmt: skip
+
+
+def test_hypergeom_pmf_log_magnitude_matches_the_tolerance_reason():
+    # At every grid point with a normal pmf, |log pmf| <= 708.4.
+    smallest = mpmath.log(mpmath.mpf(2.2250738585072014e-308))
+    worst = 0.0
+    with mpmath.workdps(30):
+        for pt in _HYPERGEOM_K_GRID:
+            if functions._hypergeom_logpmf_tags(*pt):
+                continue
+            log_pmf = functions._mp_hypergeom_logpmf(*mp(*pt))
+            if log_pmf >= smallest:
+                worst = max(worst, float(-log_pmf))
+    assert 700 < worst <= 708.4
+    assert 708.4 * 2.0**-53 < 7.9e-14 < functions.HYPERGEOM_PMF.tolerance
+
+
+def test_hypergeom_tail_error_bound_matches_the_tolerance_reason():
+    # (|log first term| + 4 S) 2^-53, times sum / result where the result is 1 minus
+    # the sum, at every grid point with a normal tail value: at most 2.2e-13, S <= 482.
+    smallest = mpmath.mpf(2.2250738585072014e-308)
+    worst, steps = 0.0, 0
+    with mpmath.workdps(30):
+        for pt in _HYPERGEOM_K_GRID:
+            big_n, big_k, n, k = (int(v) for v in pt)
+            lo, hi = functions.hypergeom_support(big_n, big_k, n)
+            if not lo <= k < hi:
+                continue
+            down = k < functions.hypergeom_mode(big_n, big_k, n)
+            terms = functions.hypergeom_tail_terms(
+                big_n, big_k, n, k if down else k + 1, not down, 53
+            )
+            summed = mpmath.fsum(terms)
+            for result in functions._hypergeom_tails(*mp(*pt)):
+                if result < smallest:
+                    continue
+                s = len(terms) - 1
+                bound = (
+                    (abs(float(mpmath.log(terms[0]))) + 4 * s) * 2.0**-53 * float(summed / result)
+                )
+                worst, steps = max(worst, bound), max(steps, s)
+    assert 2.1e-13 < worst <= 2.2e-13 and steps == 482
+    assert functions.HYPERGEOM_CDF.tolerance == functions.HYPERGEOM_SF.tolerance == 1e-12
+
+
+def test_hypergeom_cdf_and_sf_match_exact_sums():
+    # Where the support has at most 1001 points (and N <= 1e9): F(k) and S(k) as
+    # exact sums of exact pmf numerators over the common denominator C(N, n), so the
+    # truncated tail sums and the 1 minus route are checked against arithmetic with no
+    # rounding at all.
+    rows = {}
+    for big_n, big_k, n, _ in _HYPERGEOM_K_GRID:
+        big_n, big_k, n = int(big_n), int(big_k), int(n)
+        lo, hi = functions.hypergeom_support(big_n, big_k, n)
+        if (big_n, big_k, n) in rows or hi - lo > 1000 or big_n > 10**9:
+            continue
+        large, small = max(big_k, n), min(big_k, n)  # exchanged as in _hypergeom_exact_pmf
+        nums = [
+            math.comb(large, i) * math.comb(big_n - large, small - i) for i in range(lo, hi + 1)
+        ]
+        den = math.comb(big_n, small)
+        assert sum(nums) == den
+        rows[big_n, big_k, n] = (lo, list(itertools.accumulate(nums)), den)
+    checked = 0
+    with mpmath.workdps(50):
+        for pt in _HYPERGEOM_K_GRID:
+            row = rows.get(tuple(int(v) for v in pt[:3]))
+            if row is None:
+                continue
+            lo, prefix, den = row
+            j = min(max(int(pt[3]) - lo + 1, 0), len(prefix))
+            lower = prefix[j - 1] if j else 0
+            upper = den - lower
+            cdf = functions._mp_hypergeom_cdf(*mp(*pt))
+            sf = functions._mp_hypergeom_sf(*mp(*pt))
+            for got, num in ((cdf, lower), (sf, upper)):
+                if num == 0:
+                    assert got == 0
+                else:
+                    assert close(got, mpmath.mpf(num) / mpmath.mpf(den))
+            checked += 1
+    assert checked == 243
+
+
+def test_hypergeom_tails_match_the_full_sum_without_truncation():
+    # The rows the exact test leaves out (N > 1e9 or a long support) whose support
+    # has at most 2001 points (the three at N = 1e18): the log route's pmf summed
+    # over the whole support on each side of k, with no ratio recurrence and no
+    # stopping rule.
+    rows = 0
+    with mpmath.workdps(50):
+        for big_n, big_k, n in functions._HYPERGEOM_NKN:
+            lo, hi = functions.hypergeom_support(*(int(v) for v in (big_n, big_k, n)))
+            if hi - lo > 2000 or (hi - lo <= 1000 and big_n <= 1e9):
+                continue
+            rows += 1
+            pmf = {
+                i: functions._mp_hypergeom_pmf(*mp(big_n, big_k, n, i)) for i in range(lo, hi + 1)
+            }
+            for b_n, b_k, d, k in _HYPERGEOM_K_GRID:
+                if (b_n, b_k, d) != (big_n, big_k, n) or not lo <= k < hi:
+                    continue
+                lower = mpmath.fsum(v for i, v in pmf.items() if i <= k)
+                upper = mpmath.fsum(v for i, v in pmf.items() if i > k)
+                assert close(functions._mp_hypergeom_cdf(*mp(b_n, b_k, d, k)), lower, digits=35)
+                assert close(functions._mp_hypergeom_sf(*mp(b_n, b_k, d, k)), upper, digits=35)
+    assert rows == 3  # the three rows at N = 1e18
+
+
+def test_hypergeom_ppf_matches_exact_cdf_fractions():
+    # N <= 1000: the smallest k with exact F(k) >= q (q as the exact value of its
+    # double), from exact fractions with no rounding, at every non-degenerate level.
+    checked = 0
+    for big_n, big_k, n, level in _HYPERGEOM_PPF_GRID:
+        if big_n > 1000:
+            continue
+        lo, hi = functions.hypergeom_support(*(int(v) for v in (big_n, big_k, n)))
+        q = Fraction(level)
+        total, quantile = Fraction(0), None
+        for i in range(lo, hi + 1):
+            total += _hypergeom_exact_pmf(big_n, big_k, n, i)
+            if total >= q:
+                quantile = i
+                break
+        assert total == 1 or quantile is not None
+        with mpmath.workdps(50):
+            assert functions._mp_hypergeom_ppf(*mp(big_n, big_k, n, level)) == quantile
+        checked += 1
+    assert checked > 250
+
+
+@pytest.mark.parametrize(
+    ("big_n", "big_k", "n", "level"),
+    [(1e5, 3e4, 2e4, 1e-20), (1e5, 3e4, 2e4, 1 - 1e-15), (1e9, 5e8, 1e4, 0.25),
+     (1e12, 1e6, 1e6, 0.999), (1e18, 1000.0, 1000.0, 0.6), (1e18, 5e17, 50.0, 1e-10)],
+)  # fmt: skip
+def test_hypergeom_ppf_bracket_matches_the_tail_routes(big_n, big_k, n, level):
+    # Both tail values on either side of the quantile come straight from the cdf /
+    # sf routes, and they enclose t.
+    assert (big_n, big_k, n, level) in set(_HYPERGEOM_PPF_GRID)
+    with mpmath.workdps(50):
+        args = mp(big_n, big_k, n)
+        level_mp = mpmath.mpf(level)
+        k, t, here, before = functions.hypergeom_ppf_bracket(*args, level_mp)
+        lo, hi = functions.hypergeom_support(*(int(v) for v in (big_n, big_k, n)))
+        assert lo <= k <= hi
+        if level <= 0.5:
+            assert t == level_mp
+            assert close(here, functions._mp_hypergeom_cdf(*args, mpmath.mpf(k)), digits=35)
+            assert close(before, functions._mp_hypergeom_cdf(*args, mpmath.mpf(k - 1)), digits=35)
+            assert before < t <= here
+        else:
+            assert t == 1 - level_mp
+            assert close(here, functions._mp_hypergeom_sf(*args, mpmath.mpf(k)), digits=35)
+            assert close(before, functions._mp_hypergeom_sf(*args, mpmath.mpf(k - 1)), digits=35)
+            assert here <= t < before
+        assert functions._mp_hypergeom_ppf(*args, level_mp) == k
+
+
+def test_hypergeom_ppf_degenerate_points_and_steps():
+    with mpmath.workdps(50):
+        for big_n, big_k, n, level in _HYPERGEOM_PPF_GRID:
+            lo, hi = functions.hypergeom_support(*(int(v) for v in (big_n, big_k, n)))
+            value = functions._mp_hypergeom_ppf(*mp(big_n, big_k, n, level))
+            if level == 0 or lo == hi:
+                assert value == lo
+            elif level == 1:
+                assert value == hi
+    # F(0) = 1/2 at N = 2, K = 1, n = 1: the level 1/2 is a step, refused and left out.
+    with mpmath.workdps(30):
+        assert functions.hypergeom_ppf_on_step(2.0, 1.0, 1.0, 0.5)
+        with pytest.raises(ArithmeticError):
+            functions._mp_hypergeom_ppf(*mp(2.0, 1.0, 1.0, 0.5))
+        assert not functions.hypergeom_ppf_on_step(2.0, 1.0, 1.0, 0.4)
+        assert not functions.hypergeom_ppf_on_step(50.0, 0.0, 10.0, 0.5)
+    assert (2.0, 1.0, 1.0, 0.5) not in set(_HYPERGEOM_PPF_GRID)
+
+
+def test_hypergeom_ppf_quantiles_are_exact_doubles():
+    # The tolerance reason: every quantile of the committed data is a whole number
+    # in the support, below 2^53.
+    data = Path(__file__).resolve().parent.parent / "data" / "hypergeom_ppf.jsonl"
+    rows = [json.loads(line) for line in data.read_text().splitlines()[1:]]
+    assert len(rows) == 667 and not any(row.get("tags") for row in rows)
+    for row in rows:
+        y = float(row["mpmath"]["y"][0])
+        big_n, big_k, n, _ = (v[0] for v in row["in"].values())
+        lo, hi = functions.hypergeom_support(*(int(v) for v in (big_n, big_k, n)))
+        assert y == math.floor(y) and lo <= y <= hi < 2.0**53

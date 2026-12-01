@@ -1,19 +1,24 @@
-# 052: statrs Hypergeometric pmf is NaN for populations above about 1030, and its cdf loses digits
+# 052: statrs Hypergeometric pmf is NaN for populations above about 1030, and its pmf, ln_pmf, cdf, sf and inverse_cdf lose digits (none left at a population of 1e18)
 
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Hypergeometric`:
-  `pmf` and `cdf`, seen through `statrs::stats_tests::fisher::fishers_exact`)
+  `pmf` and `cdf`, seen through `statrs::stats_tests::fisher::fishers_exact`;
+  since 2026-12-01 also `pmf`, `ln_pmf`, `cdf`, `sf` and `inverse_cdf`
+  checked directly, section "Hypergeometric datasets")
 - **Severity:** high (silently wrong answers through it: a two-sided
   Fisher p-value of 0.493 instead of 0.051; one-sided p-values up to
   6.1e-12 off. `pmf` itself is NaN at the most probable value for a
-  population of 1900)
+  population of 1900; `cdf` is 3.3e-6 off at a population of 1e9 and
+  returns 638 at 1e18; `inverse_cdf` panics)
 - **Status:** approved (Claude, checklist complete, 2026-10-30)
 - **Affected inputs:** 114 of 411 points of `reference/data/fisher_exact.jsonl`
   (tolerance 1e-13), which pass with an accurate pmf and cdf and statrs's
   Fisher code otherwise unchanged.
   The exact list is `FISHER_EXACT_HYPERGEOMETRIC` in
   `crates/check-statrs/src/expected.rs`, the report is
-  [reports/statrs-0.19.1.md](../reports/statrs-0.19.1.md). `Hypergeometric`
-  has no dataset of its own yet. Two causes (section "Root cause"):
+  [reports/statrs-0.19.1.md](../reports/statrs-0.19.1.md). Since
+  2026-12-01 `Hypergeometric` has datasets of its own, where 216 `pmf`,
+  163 `ln_pmf`, 142 `cdf`, 173 `sf` and 59 `inverse_cdf` points fail
+  through the same two causes (section "Hypergeometric datasets"). Two causes (section "Root cause"):
   1. **pmf overflow** (8 points, all two-sided; 5 more grid points have it
      together with finding 051's cause 1 and are listed there): `pmf` is a
      ratio of binomial coefficients in double precision, and a coefficient or
@@ -109,9 +114,181 @@ exact fractions of binomial coefficients, computed in integer arithmetic.
    With both remedies and finding 051's, the copy passes every grid and
    random point (worst 3.5e-15).
 
+## Hypergeometric datasets (added 2026-12-01)
+
+Part 46 checks `Hypergeometric` directly, on 25 (N, K, n) from (2, 1, 1)
+to (1e18, 5e17, 50) (`reference/data/hypergeom_{pmf,logpmf,cdf,sf,ppf}.jsonl`,
+382 points each and 667 quantile points). The same two causes, at larger
+populations than Fisher's test reaches, account for:
+
+1. **`pmf`** (216 points, list `HYPERGEOM_PMF`): NaN at 178 points and inf
+   at 12, from N = 1900 wherever a binomial coefficient overflows (cause 1),
+   including the most probable values; 19 finite values 2.1e-13 to 1.5e-11
+   off at N = 1000 to 1e4 (cause 2 inside `factorial::binomial`); 0 at 3
+   points at N = 1900 where the true value is 6.7e-321 to 2.6e-278; and 1.0
+   at 4 points at N = 1e18 where it is 0.016 to 0.11.
+2. **`ln_pmf`** (163 points, list `HYPERGEOM_LOGPMF`; the 25 points above
+   the number of draws are finding 071): 1e-13 to 1e-12 off at N = 1000 to
+   5000, up to 3.0e-10 at 1e4, 1.1e-9 at 1e6, 3.3e-3 at 1e9 and 3.9e-3 at
+   1e12 (relative
+   to log pmf values near -1), and at N = 1e18 no correct digits: 0.0
+   instead of -1e-15, and positive values at 23 points.
+3. **`cdf`** (142 points, list `HYPERGEOM_CDF`): 1.1e-12 to 4.3e-11 off at
+   N = 1900 to 1e5, up to 4.5e-9 at 1e6, 3.3e-6 at 1e9, 3.9e-3 at 1e12;
+   above 1 at 12 points from N = 1e4 to 1e12 (1.0000000028865883 at
+   (1e6, 5e5, 1000), k = 658) and at N = 1e18 values from 10 to 7.2e139
+   (11 points) or inf (15).
+4. **`sf`** (173 points, list `HYPERGEOM_SF`): the same, from N = 5000;
+   above 1 at 44 points from N = 1e4 to 1e6, and at N = 1e18 13 values
+   above 1 (6.5e252 where the truth is 1.3e-75) and 15 inf.
+5. **`inverse_cdf`** (59 points, list `HYPERGEOM_PPF`): every one of them
+   gives the true quantile when statrs's own search is run on a correctly
+   rounded cdf (checked by emulating the search), so statrs's cdf is the
+   cause. 18 **panic** ("called `Option::unwrap()` on a `None` value") at
+   (1000, 500, 500), (1e6, 100, 5e5) and (1e6, 5e5, 1000) for q of 0.9 and
+   above, where the cdf goes above 1 before the end of the support and the
+   search finds it decreasing; 17 return a wrong count for q of 0.999 and
+   above (50 instead of 44 at (100, 50, 50), q = 1 - 1e-15; 10000 instead
+   of 5397 at (1e9, 5e8, 1e4)); at N = 1e18 the cdf at 0 is inf or at least
+   1, so the search returns 0 at once (24 points, among them q = 1, where
+   the answer is the last value of the support). Two more quantiles stay
+   wrong with an accurate cdf: finding
+   [066](066-statrs-poisson-inverse-cdf.md).
+
+Every other point passes: all with N <= 300 apart from two quantiles at
+q = 1 - 1e-15 (N = 100 and 300) and the `ln_pmf` points of finding 071,
+all of `cdf` and `sf` below N = 1900, and every point outside the support
+for `pmf` (0), `cdf` and `sf` (0 or 1).
+
+### Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add statrs@=0.19.1
+use statrs::distribution::{Discrete, DiscreteCDF, Hypergeometric};
+
+fn main() {
+    let h = |n: u64, k: u64, d: u64| Hypergeometric::new(n, k, d).unwrap();
+    println!("{:?}", h(10_000, 9990, 20).pmf(10)); // 6.734673229475612e-29
+    println!("{:?}", h(10_000, 100, 9000).pmf(0)); // 9.791751388296586e-103
+    println!("{:?}", h(1_000_000_000, 1000, 1000).pmf(0)); // 0.9990004988348729
+    println!("{:?}", h(1_000_000_000, 1000, 1000).ln_pmf(0)); // -0.0010000009995011657
+    println!("{:?}", h(1_000_000_000_000, 1_000_000, 1_000_000).ln_pmf(0));
+    println!("{:?}", h(1_000_000_000_000_000_000, 10, 100).ln_pmf(0));
+    println!("{:?}", h(1_000_000_000, 1000, 1000).cdf(0)); // 0.9990004988348729
+    println!("{:?}", h(1_000_000_000_000_000_000, 10, 100).cdf(5)); // 1.0
+    println!("{:?}", h(1_000_000_000_000_000_000, 1000, 1000).sf(5)); // 1.3477666867716235e-75
+    println!("{:?}", h(100, 50, 50).inverse_cdf(0.999999999999999)); // 44
+    println!("{:?}", h(1000, 500, 500).cdf(499)); // below 1
+    println!("{:?}", h(1000, 500, 500).inverse_cdf(0.9)); // 260; panics
+}
+```
+
+This is the program that was run (release and debug mode give the same
+output, the "Crate" column below, then the panic at
+`src/distribution/mod.rs:290`).
+
+| N | K | n | Call | Crate | mpmath (true value) | SciPy |
+|---|---|---|---|---|---|---|
+| 1e4 | 9990 | 20 | `pmf(10)` | 6.734673229578652e-29 | 6.734673229475612e-29 | 6.73467322947561e-29 |
+| 1e4 | 100 | 9000 | `pmf(0)` | NaN | 9.791751388296586e-103 | 9.791751388296576e-103 |
+| 1e9 | 1000 | 1000 | `pmf(0)` | NaN | 0.9990004988348729 | 0.999000328820412 |
+| 1e9 | 1000 | 1000 | `ln_pmf(0)` | -0.001003265380859375 | -0.0010000009995011657 | -0.0009984506839550988 |
+| 1e12 | 1e6 | 1e6 | `ln_pmf(0)` | -0.99609375 | -1.0000010000006667 | -0.9960927497588941 |
+| 1e18 | 10 | 100 | `ln_pmf(0)` | 0.0 | -1e-15 | (not called) |
+| 1e9 | 1000 | 1000 | `cdf(0)` | 0.9989972377215903 | 0.9990004988348729 | 0.9990004989475874 |
+| 1e18 | 10 | 100 | `cdf(5)` | 637.9999999999687 | 1.0 | (not called) |
+| 1e18 | 1000 | 1000 | `sf(5)` | 6.485253197176023e252 | 1.3477666867716235e-75 | (not called) |
+| 100 | 50 | 50 | `inverse_cdf(1 - 1e-15)` | 50 | 44 | 44 |
+| 1000 | 500 | 500 | `cdf(499)` | 1.000000000000071 | 1.0 (1 - 3.7e-300) | 1.0 |
+| 1000 | 500 | 500 | `inverse_cdf(0.9)` | panic | 260 | 260 |
+
+Second opinion: SciPy (`scipy.stats.hypergeom`) agrees with mpmath at every
+row with N <= 1e4, but is itself wrong at the rows with N = 1e9 and 1e12
+(1.7e-7, 1.6e-3, 1.1e-10 and 3.9e-3 off): of the 345 points
+per dataset where it is called (it does not return within minutes at
+N = 1e18 or 1e14, so the generator records NaN there without calling it),
+it fails 63 `pmf`, 149 `ln_pmf`, 44 `cdf`, 39 `sf` points, all of the
+`pmf`, `cdf` and `sf` ones at N >= 1e6. The second route is therefore exact
+arithmetic: `reference/tests/test_functions.py` checks the pmf and log pmf
+against exact fractions of integer binomial coefficients at every grid
+point with N <= 1e9, the cdf and sf against exact sums of those fractions
+wherever the support has at most 1001 points, the pmf route against itself
+with K and n exchanged (other log-gamma arguments) at every point including
+N = 1e12 and 1e18, and the quantiles against the exact cdf for N <= 1000.
+By hand: at N = 1e9, K = n = 1000, P(X = 0) = prod (1 - 1000 / (1e9 - i))
+for i < 1000, about exp(-1000^2 / 1e9) = 0.9990005.
+
+### Checklist for the Hypergeometric datasets
+
+1. **Reproduced** with the program above in a fresh `cargo new` project
+   (`statrs = "=0.19.1"`, release and debug mode).
+2. **Arbiter checked**: the log pmf route is a difference of
+   `mpmath.loggamma` terms with 100 extra bits; the cdf and sf sum the pmf
+   outward from the far end of the shorter tail by the exact ratio of
+   neighbouring terms, stopping on a bound (the pmf is log-concave), and the
+   other tail is 1 minus that sum; the quantile bisects on whole numbers
+   with the cdf below q = 1/2 and the sf above, refusing q within 1e-9
+   (relative) of a step (8 grid points left out). mpmath at 50 and 100
+   digits rounds to the same doubles at every point; the exact-arithmetic
+   tests above tie the routes to integer arithmetic.
+3. **Second opinion**: see above.
+4. **Off-grid**: 1,000 random points for `pmf`, `ln_pmf`, `cdf` and `sf`
+   (Python `random.Random(20261221)`): N = round(10^u) with u uniform in
+   [0.5, 18]; K and n each round(N 10^-v) with v uniform in [0, log10 N]
+   for half of them and round(N w) with w uniform in (0, 1) for the rest,
+   redrawn (549 times) unless one of K, n, N - K, N - n is at most 1e6;
+   k = floor(mean + z sd) with z uniform in [-12, 12], clipped to the
+   support. `pmf` fails 783 (620 NaN or inf; from N = 237), `ln_pmf` 760
+   (from N = 175), `cdf` 668 and `sf` 676 (from N = 941). Below N = 1000
+   (238 points) `pmf` fails 29 (worst 1.0e-12), `ln_pmf` 25 (worst 6.6e-11),
+   `cdf` and `sf` 1 each (1.2e-12 and 1.0e-12); the worst finite errors
+   grow to 2.0e-9 below 1e6, 3.0e-6 below 1e9 and 2.2e-3 below 1e12, and
+   above 1e12 `cdf` and `sf` reach 2.4e288 and 7.5e298 and `ln_pmf` 3.0e12.
+   600 random quantiles (`random.Random(20261223)`): N up to 1e12, one of
+   K, n, N - K, N - n at most 1e4 (redrawn otherwise, or within the 1e-9
+   step margin: 299 redraws), q = 10^v with v uniform in [-323.3, -1] for a
+   third, 1 - 10^w with w uniform in [-15.9, -1] for a third and uniform in
+   (0, 1) for the rest. 76 fail; 74 of them give the true quantile with an
+   accurate cdf (24 panics, from N = 5711 and q = 0.011; 50 wrong counts,
+   all with q above 0.9996, off by 1 to 6,392, from N = 2418); the other 2
+   are finding 066.
+5. **Root cause** (from the source, `src/distribution/hypergeometric.rs`,
+   `src/function/factorial.rs` and `src/distribution/mod.rs`): every method
+   is built from `ln_factorial`, which is a table up to 170 and
+   `ln_gamma(x + 1)` above. ln(N!) is about N ln N (2.7e13 at N = 1e12,
+   4e19 at 1e18), so each term carries an absolute rounding error of about
+   N ln N 2^-53, and the terms cancel to a log pmf of order 1:
+   - `ln_pmf` returns the cancelled sum (`ln_binomial` three times): absolute
+     error 1e-12 at N = 1e4, 4e-3 at 1e12, thousands at 1e18 (cause 2).
+   - `pmf` is `binomial(K, x) binomial(N - K, n - x) / binomial(N, n)`, each
+     coefficient `floor(0.5 + exp(...))` of the same differences: the same
+     relative error, and inf / inf = NaN once a coefficient overflows
+     (cause 1).
+   - `cdf` and `sf` sum exp of the cancelled logs term by term (cause 2), so
+     their error is the log error, and they can exceed 1.
+   - `inverse_cdf` is the default `DiscreteCDF::inverse_cdf`: it returns
+     the minimum if q <= cdf(min), doubles an upper bound while
+     cdf < q, then bisects and unwraps `integral_bisection_search`, which
+     gives `None` when the cdf at a midpoint is not between its values at
+     the ends. A cdf above 1 or not monotone (from the rounding above)
+     makes it panic or stop early; an inf cdf at the minimum makes it return
+     the minimum for every q.
+
+   The remedies of the main section (the pmf as a ratio recurrence from the
+   mode instead of log factorials) remove all of these; the 23 `pmf`
+   failures at N = 1e3 to 1e4 and those of `ln_pmf` need it as well, since
+   the error is in the log terms themselves.
+
 ## Notes
 
-`Hypergeometric::sf` and `ln_pmf` use the same log terms as `cdf` (not
-checked; no listed points). A dataset for the hypergeometric distribution
-itself (with the other discrete distributions) is not on the roadmap yet;
-the owner decides whether it belongs in Milestone 4.
+Through Fisher's test the population is the table total, so the causes
+matter from totals of about 135 (cause 2) and 1030 (cause 1). Called
+directly, as a model for sampling without replacement (quality control,
+ecology capture-recapture, card games, enrichment tests), the
+distribution is used with populations from tens to billions; the error
+grows with the population, from 1e-13 at about 1,000 to 1e-6 at 1e9, and
+at 1e12 and above nothing `cdf`, `sf` or `ln_pmf` returns can be trusted.
+`ln_pmf` above the number of draws panics in a debug build: finding
+[071](071-statrs-hypergeometric-ln-pmf.md). Two quantiles that stay wrong
+with an accurate cdf are finding
+[066](066-statrs-poisson-inverse-cdf.md) (section "Hypergeometric").

@@ -5,8 +5,8 @@ use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 use crate::expected;
 use statrs::distribution::{
     Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete, DiscreteCDF, Erlang, Exp,
-    FisherSnedecor, Gamma, Geometric, Gumbel, InverseGamma, Laplace, Levy, LogNormal,
-    NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Uniform, Weibull,
+    FisherSnedecor, Gamma, Geometric, Gumbel, Hypergeometric, InverseGamma, Laplace, Levy,
+    LogNormal, NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Uniform, Weibull,
 };
 use statrs::function::{beta, erf, gamma};
 use statrs::stats_tests::anderson_darling::anderson_darling;
@@ -151,6 +151,17 @@ fn geometric(p: f64) -> Geometric {
 /// with success probability `p`.
 fn negative_binomial(r: f64, p: f64) -> NegativeBinomial {
     NegativeBinomial::new(r, p).expect("valid parameters")
+}
+
+/// The hypergeometric distribution: `draws` without replacement from
+/// `population` items, `successes` of them successes (all counts of the data).
+fn hypergeometric(p: &harness::Point) -> Hypergeometric {
+    Hypergeometric::new(
+        count(p.scalar("N")),
+        count(p.scalar("K")),
+        count(p.scalar("n")),
+    )
+    .expect("valid parameters")
 }
 
 /// A count `k` of the data as statrs's `u64`. The data holds whole numbers up
@@ -1018,6 +1029,67 @@ fn statrs_matches_reference() {
             let q = p.scalar("q");
             Outcome::scalar(negative_binomial(p.scalar("r"), p.scalar("p")).inverse_cdf(q) as f64)
         }),
+        Check {
+            function: "statrs::distribution::Hypergeometric::pmf",
+            dataset: "hypergeom_pmf",
+            expected: &[Expected {
+                finding: "052-statrs-hypergeometric",
+                points: expected::HYPERGEOM_PMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(hypergeometric(p).pmf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Hypergeometric::ln_pmf",
+            dataset: "hypergeom_logpmf",
+            expected: &[
+                Expected {
+                    finding: "052-statrs-hypergeometric",
+                    points: expected::HYPERGEOM_LOGPMF,
+                },
+                Expected {
+                    finding: "071-statrs-hypergeometric-ln-pmf",
+                    points: expected::HYPERGEOM_LOGPMF_PANIC,
+                },
+            ],
+        }
+        .run(|p| Outcome::scalar(hypergeometric(p).ln_pmf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Hypergeometric::cdf",
+            dataset: "hypergeom_cdf",
+            expected: &[Expected {
+                finding: "052-statrs-hypergeometric",
+                points: expected::HYPERGEOM_CDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(hypergeometric(p).cdf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Hypergeometric::sf",
+            dataset: "hypergeom_sf",
+            expected: &[Expected {
+                finding: "052-statrs-hypergeometric",
+                points: expected::HYPERGEOM_SF,
+            }],
+        }
+        .run(|p| Outcome::scalar(hypergeometric(p).sf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Hypergeometric::inverse_cdf",
+            dataset: "hypergeom_ppf",
+            expected: &[
+                Expected {
+                    finding: "052-statrs-hypergeometric",
+                    points: expected::HYPERGEOM_PPF,
+                },
+                Expected {
+                    finding: "066-statrs-poisson-inverse-cdf",
+                    points: expected::HYPERGEOM_PPF_SEARCH,
+                },
+            ],
+        }
+        // No time limit: the search cannot run forever (it doubles until the
+        // end of the support, where `cdf` is exactly 1, then bisects whole
+        // numbers), but it sums the cdf term by term, about 0.5 s per call in
+        // a debug build at N = 1e9, n = 1e4.
+        .run(|p| Outcome::scalar(hypergeometric(p).inverse_cdf(p.scalar("q")) as f64)),
         Check {
             function: "statrs::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",

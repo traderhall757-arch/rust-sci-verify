@@ -4909,6 +4909,422 @@ NBINOM_PPF = Spec(
 )
 
 
+# --- Hypergeometric distribution (population N, successes K, draws n) --------
+
+# The number of successes in n draws without replacement from N items of which
+# K are successes (statrs's Hypergeometric::new(N, K, n); SciPy's
+# hypergeom(M = N, n = K, N = n)): pmf(k) = C(K, k) C(N - K, n - k) / C(N, n)
+# on the support lo <= k <= hi, lo = max(0, n + K - N), hi = min(K, n), and 0
+# elsewhere. The cdf and sf are finite sums of pmf terms. All inputs are whole
+# numbers (exact as doubles up to 1e18).
+_HYPERGEOM_NKN = (
+    (2.0, 1.0, 1.0), (10.0, 5.0, 3.0), (20.0, 7.0, 12.0), (50.0, 0.0, 10.0), (50.0, 50.0, 10.0),
+    (100.0, 1.0, 10.0), (100.0, 50.0, 50.0), (100.0, 99.0, 60.0), (300.0, 150.0, 150.0),
+    (1000.0, 500.0, 500.0), (1000.0, 10.0, 900.0), (1900.0, 1000.0, 700.0),
+    (5000.0, 2500.0, 2500.0), (1e4, 5000.0, 5000.0), (1e4, 100.0, 9000.0), (1e4, 9990.0, 20.0),
+    (1e5, 3e4, 2e4), (1e6, 100.0, 5e5), (1e6, 5e5, 1000.0), (1e9, 1000.0, 1000.0),
+    (1e9, 5e8, 1e4), (1e12, 1e6, 1e6), (1e18, 10.0, 100.0), (1e18, 1000.0, 1000.0),
+    (1e18, 5e17, 50.0),
+)  # fmt: skip
+# Counts: small ones and decades, the ends of the support and the counts just
+# outside it, n + 1 (above every draw count), and the bulk k = floor(mean + j sd),
+# mean = n K / N, sd^2 = n K (N - K) (N - n) / (N^2 (N - 1)); all 0 <= k <= n + 1.
+_HYPERGEOM_K = (0, 1, 2, 3, 5, 10, 50, 100, 1000, 10**4, 10**5, 10**6)
+_HYPERGEOM_J = (-10, -5, -3, -2, -1, 0, 1, 2, 3, 5, 10)
+
+
+def hypergeom_support(population: int, successes: int, draws: int) -> tuple[int, int]:
+    """(lo, hi): the smallest and largest count with a nonzero pmf."""
+    return max(0, draws + successes - population), min(successes, draws)
+
+
+def _hypergeom_ints(*values: float | mpmath.mpf) -> tuple[int, ...]:
+    ints = tuple(int(v) for v in values)
+    assert all(i == v and i >= 0 for i, v in zip(ints, values, strict=True)), values
+    return ints
+
+
+def _hypergeom_k_grid() -> list[tuple[float, float, float, float]]:
+    points = set()
+    for big_n, big_k, n in _HYPERGEOM_NKN:
+        N, K, d = _hypergeom_ints(big_n, big_k, n)
+        lo, hi = hypergeom_support(N, K, d)
+        ks = set(_HYPERGEOM_K) | {lo - 1, lo, hi, hi + 1, d, d + 1}
+        mean = Fraction(d * K, N)
+        var = Fraction(d * K * (N - K) * (N - d), N * N * (N - 1))
+        sd = math.sqrt(var)
+        ks |= {math.floor(mean + j * sd) for j in _HYPERGEOM_J}
+        points.update((big_n, big_k, n, float(k)) for k in ks if 0 <= k <= d + 1)
+    return sorted(points)
+
+
+def _hypergeom_logpmf_tags(big_n: float, big_k: float, n: float, k: float) -> list[str]:
+    # Outside the support the pmf is 0, so log pmf is log 0 = -inf: a pole of the
+    # logarithm, as for binom_logpmf.
+    lo, hi = hypergeom_support(*_hypergeom_ints(big_n, big_k, n))
+    return [] if lo <= k <= hi else [POLE]
+
+
+# Working bits beyond the precision: log k! reaches 4.0e19 (k = 1e18), and the
+# log pmf, a sum of nine such terms, cancels to the size of the result.
+_HYPERGEOM_EXTRA_BITS = 100
+
+
+def _mp_log_choose(a: int, b: int) -> mpmath.mpf:
+    return mpmath.loggamma(a + 1) - mpmath.loggamma(b + 1) - mpmath.loggamma(a - b + 1)
+
+
+def _mp_hypergeom_logpmf(
+    big_n: mpmath.mpf, big_k: mpmath.mpf, n: mpmath.mpf, k: mpmath.mpf
+) -> mpmath.mpf:
+    """log pmf(k) = log C(K, k) + log C(N - K, n - k) - log C(N, n) from
+    log-gamma terms with 100 extra bits (the terms reach 4e19 at N = 1e18).
+    Outside the support the pmf is 0 (tagged pole)."""
+    N, K, d, x = _hypergeom_ints(big_n, big_k, n, k)
+    lo, hi = hypergeom_support(N, K, d)
+    if not lo <= x <= hi:
+        raise ValueError(f"hypergeom_logpmf({N}, {K}, {d}, {x}): log 0, tagged pole")
+    with mpmath.extraprec(_HYPERGEOM_EXTRA_BITS):
+        return _mp_log_choose(K, x) + _mp_log_choose(N - K, d - x) - _mp_log_choose(N, d)
+
+
+def _mp_hypergeom_pmf(
+    big_n: mpmath.mpf, big_k: mpmath.mpf, n: mpmath.mpf, k: mpmath.mpf
+) -> mpmath.mpf:
+    N, K, d, x = _hypergeom_ints(big_n, big_k, n, k)
+    lo, hi = hypergeom_support(N, K, d)
+    if not lo <= x <= hi:
+        return mpmath.mpf(0)
+    with mpmath.extraprec(_HYPERGEOM_EXTRA_BITS):
+        return mpmath.exp(_mp_hypergeom_logpmf(big_n, big_k, n, k))
+
+
+def hypergeom_mode(population: int, successes: int, draws: int) -> int:
+    """floor((n + 1)(K + 1) / (N + 2)), a most probable count (in the support)."""
+    return (draws + 1) * (successes + 1) // (population + 2)
+
+
+def hypergeom_tail_terms(
+    population: int, successes: int, draws: int, start: int, upward: bool, bits: int
+) -> list[mpmath.mpf]:
+    """pmf(start), pmf(start -+ 1), ... away from the mode, up to the end of the
+    support or until the rest is below 2^-bits of the sum so far.
+
+    The first term comes from the log pmf route; each next one from the exact
+    ratio pmf(i - 1) / pmf(i) = i (N - K - n + i) / ((K - i + 1)(n - i + 1))
+    (downward) or pmf(i + 1) / pmf(i) = (K - i)(n - i) / ((i + 1)(N - K - n + i + 1))
+    (upward). The pmf is log-concave (each ratio moves monotonically away from
+    the mode), so once the ratio rho is below 1 the rest is at most
+    term rho / (1 - rho): the stopping rule is a bound, not an estimate.
+    `start` must be in the support, at or below the mode when going down and
+    above it when going up."""
+    N, K, d = population, successes, draws
+    lo, hi = hypergeom_support(N, K, d)
+    assert lo <= start <= hi
+    i = start
+    term = _mp_hypergeom_pmf(*(mpmath.mpf(v) for v in (N, K, d, start)))
+    terms = [term]
+    total = term
+    eps = mpmath.mpf(2) ** -bits
+    while (i > lo) if not upward else (i < hi):
+        if upward:
+            rho = mpmath.mpf((K - i) * (d - i)) / ((i + 1) * (N - K - d + i + 1))
+            i += 1
+        else:
+            rho = mpmath.mpf(i * (N - K - d + i)) / ((K - i + 1) * (d - i + 1))
+            i -= 1
+        term *= rho
+        terms.append(term)
+        total += term
+        if rho < 1 and term * rho / (1 - rho) < eps * total:
+            break
+    return terms
+
+
+def _hypergeom_tails(
+    big_n: mpmath.mpf, big_k: mpmath.mpf, n: mpmath.mpf, k: mpmath.mpf
+) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """(F(k), S(k)) = (P(X <= k), P(X > k)). The tail away from the mode is a
+    sum of pmf terms (hypergeom_tail_terms, truncated below 2^-(prec + 20) of
+    the sum); the other tail is 1 minus it, formed with the 100 extra bits, so
+    neither tail loses relative accuracy."""
+    N, K, d = _hypergeom_ints(big_n, big_k, n)
+    x = int(k)  # may be lo - 1 = -1 in the quantile search
+    assert x == k, k
+    lo, hi = hypergeom_support(N, K, d)
+    if x < lo:
+        return mpmath.mpf(0), mpmath.mpf(1)
+    if x >= hi:
+        return mpmath.mpf(1), mpmath.mpf(0)
+    with mpmath.extraprec(_HYPERGEOM_EXTRA_BITS):
+        bits = mpmath.mp.prec + 20
+        if x < hypergeom_mode(N, K, d):
+            cdf = mpmath.fsum(hypergeom_tail_terms(N, K, d, x, False, bits))
+            return cdf, 1 - cdf
+        sf = mpmath.fsum(hypergeom_tail_terms(N, K, d, x + 1, True, bits))
+        return 1 - sf, sf
+
+
+def _mp_hypergeom_cdf(
+    big_n: mpmath.mpf, big_k: mpmath.mpf, n: mpmath.mpf, k: mpmath.mpf
+) -> mpmath.mpf:
+    """F(k) = P(X <= k): the sum of pmf(i) for i <= k."""
+    return _hypergeom_tails(big_n, big_k, n, k)[0]
+
+
+def _mp_hypergeom_sf(
+    big_n: mpmath.mpf, big_k: mpmath.mpf, n: mpmath.mpf, k: mpmath.mpf
+) -> mpmath.mpf:
+    """S(k) = P(X > k): the sum of pmf(i) for i > k."""
+    return _hypergeom_tails(big_n, big_k, n, k)[1]
+
+
+# As for poisson_ppf: every grid q must lie at least this far (relative to the
+# tail probability used) from the tail values on either side of its quantile.
+HYPERGEOM_PPF_MARGIN = POISSON_PPF_MARGIN
+
+
+def hypergeom_ppf_bracket(
+    big_n: mpmath.mpf, big_k: mpmath.mpf, n: mpmath.mpf, level: mpmath.mpf
+) -> tuple[int, mpmath.mpf, mpmath.mpf, mpmath.mpf]:
+    """(k, t, tail(k), tail(k - 1)) for the quantile k = min{k : F(k) >= level},
+    0 < level < 1.
+
+    As poisson_ppf_bracket: for level <= 1/2 the tail is the cdf F and
+    t = level (F(k - 1) < t <= F(k)); above, the sf S and t = 1 - level, exact
+    for a double (S(k) <= t < S(k - 1)). The count is found by bisection on
+    whole numbers over the support (lo - 1 is never reached, hi always is), each
+    tail value from its own route."""
+    N, K, d = _hypergeom_ints(big_n, big_k, n)
+    lo, hi = hypergeom_support(N, K, d)
+    lower = level <= mpmath.mpf(1) / 2
+    t = level if lower else 1 - level
+    values: dict[int, mpmath.mpf] = {}
+
+    def tail(k: int) -> mpmath.mpf:
+        if k not in values:
+            values[k] = _hypergeom_tails(big_n, big_k, n, mpmath.mpf(k))[0 if lower else 1]
+        return values[k]
+
+    def reached(k: int) -> bool:
+        return tail(k) >= t if lower else tail(k) <= t
+
+    below, above = lo - 1, hi
+    while above - below > 1:
+        mid = (below + above) // 2
+        if reached(mid):
+            above = mid
+        else:
+            below = mid
+    return above, t, tail(above), tail(above - 1)
+
+
+def _hypergeom_ppf_degenerate(
+    big_n: mpmath.mpf, big_k: mpmath.mpf, n: mpmath.mpf, level: mpmath.mpf
+) -> mpmath.mpf | None:
+    """The quantile where no search is needed: lo (the first point of the
+    support) at level 0 and hi (the last) at level 1, and the single point of
+    a one-point distribution at every level."""
+    lo, hi = hypergeom_support(*_hypergeom_ints(big_n, big_k, n))
+    if level == 0 or lo == hi:
+        return mpmath.mpf(lo)
+    if level == 1:
+        return mpmath.mpf(hi)
+    return None
+
+
+def hypergeom_ppf_on_step(big_n: float, big_k: float, n: float, level: float) -> bool:
+    """True if level lies within HYPERGEOM_PPF_MARGIN of a step of the cdf next to
+    its quantile (only possible for 0 < level < 1 and lo < hi)."""
+    args = [mpmath.mpf(v) for v in (big_n, big_k, n, level)]
+    if _hypergeom_ppf_degenerate(*args) is not None:
+        return False
+    _, t, here, before = hypergeom_ppf_bracket(*args)
+    return any(abs(tail - t) < HYPERGEOM_PPF_MARGIN * t for tail in (here, before))
+
+
+def _mp_hypergeom_ppf(
+    big_n: mpmath.mpf, big_k: mpmath.mpf, n: mpmath.mpf, level: mpmath.mpf
+) -> mpmath.mpf:
+    """The smallest k with F(k) >= level. Refuses a point closer than
+    HYPERGEOM_PPF_MARGIN to a step of the cdf."""
+    known = _hypergeom_ppf_degenerate(big_n, big_k, n, level)
+    if known is not None:
+        return known
+    k, t, here, before = hypergeom_ppf_bracket(big_n, big_k, n, level)
+    for tail in (here, before):
+        if abs(tail - t) < HYPERGEOM_PPF_MARGIN * t:
+            raise ArithmeticError(f"hypergeom_ppf({big_n}, {big_k}, {n}, {level}): on a step")
+    return mpmath.mpf(k)
+
+
+def _hypergeom_ppf_grid() -> list[tuple[float, float, float, float]]:
+    # The pmf grid's (N, K, n) x the gamma_ppf probabilities including 0 and 1,
+    # leaving out the points within the margin of a step (some levels fall on a
+    # step with round parameters, e.g. F(0) = 1/2 at N = 2, K = 1, n = 1).
+    levels = sorted({level for _, level in _gamma_ppf_grid()})
+    points = []
+    with mpmath.workdps(30):
+        for (big_n, big_k, n), level in itertools.product(_HYPERGEOM_NKN, levels):
+            if not hypergeom_ppf_on_step(big_n, big_k, n, level):
+                points.append((big_n, big_k, n, level))
+    return points
+
+
+def _sc_hypergeom(method: str, big_n: float, big_k: float, n: float, x: float) -> float:
+    """SciPy's hypergeom.<method>(x, M = N, n = K, N = n), recorded as NaN at
+    N = 1e18 without calling it: Boost's hypergeometric functions, which SciPy
+    calls, did not return within minutes there (nor at N = 1e14 off the grid;
+    N = 1e12 takes milliseconds)."""
+    if big_n > 1e12:
+        return math.nan
+    return float(getattr(st.hypergeom, method)(x, big_n, big_k, n))
+
+
+_HYPERGEOM_NKN_DESCRIPTION = (
+    "(N, K, n) in {(2, 1, 1), (10, 5, 3), (20, 7, 12), (50, 0, 10), (50, 50, 10), (100, 1, 10), "
+    "(100, 50, 50), (100, 99, 60), (300, 150, 150), (1000, 500, 500), (1000, 10, 900), "
+    "(1900, 1000, 700), (5000, 2500, 2500), (1e4, 5000, 5000), (1e4, 100, 9000), "
+    "(1e4, 9990, 20), (1e5, 3e4, 2e4), (1e6, 100, 5e5), (1e6, 5e5, 1000), (1e9, 1000, 1000), "
+    "(1e9, 5e8, 1e4), (1e12, 1e6, 1e6), (1e18, 10, 100), (1e18, 1000, 1000), (1e18, 5e17, 50)} "
+    "(population N, successes K, draws n)"
+)
+_HYPERGEOM_K_DESCRIPTION = (
+    f"{_HYPERGEOM_NKN_DESCRIPTION} x k in {{0, 1, 2, 3, 5, 10, 50, 100, 1e3, 1e4, 1e5, 1e6, "
+    "lo - 1, lo, hi, hi + 1, n, n + 1}, plus k = floor(mean + j sd) for j in {-10, -5, -3, -2, "
+    "-1, 0, 1, 2, 3, 5, 10}, mean = n K / N, sd^2 = n K (N - K) (N - n) / (N^2 (N - 1)), all where "
+    "0 <= k <= n + 1 (lo = max(0, n + K - N) and hi = min(K, n) are the ends of the support)"
+)
+_HYPERGEOM_SCIPY = (
+    "scipy.stats.hypergeom.{} (x, M = N, n = K, N = n; NaN without a call at N = 1e18)"
+)
+
+HYPERGEOM_PMF = Spec(
+    name="hypergeom_pmf",
+    description=(
+        "Hypergeometric distribution probability mass function C(K, k) C(N - K, n - k) / C(N, n) "
+        "(successes in n draws without replacement from N items, K of them successes)"
+    ),
+    inputs=("N", "K", "n", "k"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "N, K, n and k are whole numbers, exact as doubles. A careful method forms the pmf as "
+        "a product of factorial ratios, exactly by prime factorization for small N or through "
+        "Lanczos-scaled ratios (Boost's hypergeometric pdf), whose logarithm it has to within a "
+        "few ulps of itself without the cancelling sum of log-factorial terms, so the relative "
+        "error is about |log pmf| 2^-53: at most 7.9e-14 at a normal result (|log pmf| <= "
+        "708.4; tested). 2e-13 as for poisson_pmf, binom_pmf and nbinom_pmf. Outside the "
+        "support the pmf is exactly 0. Results below 2.2e-308 are judged relative to that "
+        "number (conventions)"
+    ),
+    grid_description=_HYPERGEOM_K_DESCRIPTION,
+    grid=_hypergeom_k_grid,
+    mpmath_fn=_mp_hypergeom_pmf,
+    scipy_name=_HYPERGEOM_SCIPY.format("pmf"),
+    scipy_fn=lambda big_n, big_k, n, k: _sc_hypergeom("pmf", big_n, big_k, n, k),
+)
+
+HYPERGEOM_LOGPMF = Spec(
+    name="hypergeom_logpmf",
+    description=(
+        "Hypergeometric distribution log probability mass function log C(K, k) + "
+        "log C(N - K, n - k) - log C(N, n)"
+    ),
+    inputs=("N", "K", "n", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The inputs are exact. A careful method (Boost's form, as for hypergeom_pmf) is within "
+        "a few ulps. The value is near 0 only where the pmf is near 1, which on this grid is "
+        "k = 0 with a small mean n K / N (at N = 1e9 and 1e18) and the one-point distributions "
+        "(K = 0 or K = N, where it is exactly 0): at k = 0 it is the sum of log1p(-K / (N - i)) "
+        "for i < n, terms of one sign each within a few ulps (tested). Outside the support it "
+        "is -inf (tagged pole). 1e-13 as for the other functions"
+    ),
+    grid_description=(
+        f"{_HYPERGEOM_K_DESCRIPTION}; every k outside the support is tagged pole (log pmf = log 0)"
+    ),
+    grid=_hypergeom_k_grid,
+    mpmath_fn=_mp_hypergeom_logpmf,
+    scipy_name=_HYPERGEOM_SCIPY.format("logpmf"),
+    scipy_fn=lambda big_n, big_k, n, k: _sc_hypergeom("logpmf", big_n, big_k, n, k),
+    input_tags=_hypergeom_logpmf_tags,
+)
+
+_HYPERGEOM_TAIL_REASON = (
+    "The inputs are exact. A careful method (Boost's hypergeometric cdf) forms the tail away "
+    "from the mode as its first term (the pmf at k, or at k + 1) times a sum of products of "
+    "the exact ratios pmf(i -+ 1) / pmf(i), and the other tail as 1 minus it. The first term "
+    "costs about |log pmf| 2^-53 (as hypergeom_pmf) and each ratio step a few ulps (4 2^-53 "
+    "per step: two products, a quotient and the sum), so the sum is within "
+    "(|log first term| + 4 S) 2^-53 of itself, S the number of steps until the rest is below "
+    "2^-53 of it, and 1 minus the sum within that times sum / (1 - sum): at most 2.2e-13 on "
+    "this grid at a normal result (tested; S <= 482). 1e-12, the tolerance of the other "
+    "discrete cdf and sf datasets. Results below 2.2e-308 are judged relative to that number "
+    "(conventions)"
+)
+
+HYPERGEOM_CDF = Spec(
+    name="hypergeom_cdf",
+    description=(
+        "Hypergeometric distribution cumulative distribution function F(k) = P(X <= k), the "
+        "sum of pmf(i) for i <= k"
+    ),
+    inputs=("N", "K", "n", "k"),
+    tolerance=1e-12,
+    tolerance_reason=_HYPERGEOM_TAIL_REASON,
+    grid_description=_HYPERGEOM_K_DESCRIPTION,
+    grid=_hypergeom_k_grid,
+    mpmath_fn=_mp_hypergeom_cdf,
+    scipy_name=_HYPERGEOM_SCIPY.format("cdf"),
+    scipy_fn=lambda big_n, big_k, n, k: _sc_hypergeom("cdf", big_n, big_k, n, k),
+)
+
+HYPERGEOM_SF = Spec(
+    name="hypergeom_sf",
+    description=(
+        "Hypergeometric distribution survival function S(k) = P(X > k), the sum of pmf(i) for i > k"
+    ),
+    inputs=("N", "K", "n", "k"),
+    tolerance=1e-12,
+    tolerance_reason=_HYPERGEOM_TAIL_REASON,
+    grid_description=f"the hypergeom_cdf grid: {_HYPERGEOM_K_DESCRIPTION}",
+    grid=_hypergeom_k_grid,
+    mpmath_fn=_mp_hypergeom_sf,
+    scipy_name=_HYPERGEOM_SCIPY.format("sf"),
+    scipy_fn=lambda big_n, big_k, n, k: _sc_hypergeom("sf", big_n, big_k, n, k),
+)
+
+HYPERGEOM_PPF = Spec(
+    name="hypergeom_ppf",
+    description="Hypergeometric distribution quantile function: the smallest k with F(k) >= q",
+    inputs=("N", "K", "n", "q"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "The quantile is a whole number (at most 1e6 here, so an exact double), so the answer "
+        "is exact or wrong by at least 1. As for poisson_ppf, every grid q with 0 < q < 1 is "
+        "at least 1e-9 (relative to t = q for q <= 1/2, t = 1 - q above, exact for a double q) "
+        "away from the tail probabilities on either side of its quantile, so a method that "
+        "compares tail probabilities within the cdf/sf tolerance (1e-12) of the truth with t, "
+        "using the sf in the upper half, finds exactly this k. At q = 5e-324 the tail "
+        "probabilities next to the quantile can be subnormal, so a method has to compare them "
+        "in a wider range (for example as logarithms). q = 0 gives lo, the first point of the "
+        "support, and q = 1 gives hi, the last (the support is finite: no pole); a one-point "
+        "distribution gives its point at every q"
+    ),
+    grid_description=(
+        f"{_HYPERGEOM_NKN_DESCRIPTION} x the gamma_ppf probabilities q (0, 5e-324, 1e-300, "
+        "1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, 1/2 - 1e-10, 1/2, "
+        "1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, 1 - 1e-10, 1 - 1e-15, 1), "
+        "leaving out the points where q is within 1e-9 of a step of the cdf next to its "
+        "quantile (where the answer depends on the last bit of q)"
+    ),
+    grid=_hypergeom_ppf_grid,
+    mpmath_fn=_mp_hypergeom_ppf,
+    scipy_name=_HYPERGEOM_SCIPY.format("ppf"),
+    scipy_fn=lambda big_n, big_k, n, q: _sc_hypergeom("ppf", big_n, big_k, n, q),
+)
+
+
 # --- hypothesis tests: one-sample t-test --------------------------------------
 
 # Deterministic samples x_i = loc + z_i with z_i = ((7919 i) mod 1000 - 500) / 1000
@@ -7066,6 +7482,7 @@ ALL: tuple[Spec, ...] = (
     BINOM_PMF, BINOM_LOGPMF, BINOM_CDF, BINOM_SF, BINOM_PPF,
     GEOM_PMF, GEOM_LOGPMF, GEOM_CDF, GEOM_SF, GEOM_PPF,
     NBINOM_PMF, NBINOM_LOGPMF, NBINOM_CDF, NBINOM_SF, NBINOM_PPF,
+    HYPERGEOM_PMF, HYPERGEOM_LOGPMF, HYPERGEOM_CDF, HYPERGEOM_SF, HYPERGEOM_PPF,
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,

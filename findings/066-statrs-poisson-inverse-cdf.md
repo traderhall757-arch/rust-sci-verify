@@ -1,8 +1,9 @@
-# 066: statrs Poisson, Binomial and NegativeBinomial inverse_cdf are off in both tails (Binomial and NegativeBinomial also panic)
+# 066: statrs Poisson, Binomial, NegativeBinomial and Hypergeometric inverse_cdf are off in both tails (Binomial and NegativeBinomial also panic)
 
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Poisson` and,
-  since 2026-12-01, `statrs::distribution::Binomial` and
-  `statrs::distribution::NegativeBinomial`, method `inverse_cdf`: the
+  since 2026-12-01, `statrs::distribution::Binomial`,
+  `statrs::distribution::NegativeBinomial` and
+  `statrs::distribution::Hypergeometric`, method `inverse_cdf`: the
   default `DiscreteCDF::inverse_cdf`, which none of them overrides)
 - **Severity:** high (silently wrong answers: a quantile off by 1 to 65
   counts, 2,001 for NegativeBinomial; for Binomial with 1e8 trials and
@@ -31,6 +32,12 @@ p = 1, where the quantile is +inf: those are finding 069
 default search and has the same three kinds of failure: 28 of the 1124
 points of `nbinom_ppf.jsonl` below q = 1 fail (list `NBINOM_PPF`),
 4 of them panics at p = 1e-10; section "NegativeBinomial" below.
+
+`Hypergeometric::inverse_cdf` (added 2026-12-01, part 46) is the same
+default search: 2 of its 667 points fail through the search itself (list
+`HYPERGEOM_PPF_SEARCH`), both in the upper tail; section "Hypergeometric"
+below. Its other 59 failures are statrs's cdf (finding
+[052](052-statrs-hypergeometric.md)).
 
 `Binomial::inverse_cdf` (added 2026-12-01, part 43) is the same default
 search and has the same two tail problems, plus a worse one: at n = 1e8 it
@@ -356,6 +363,80 @@ S(5) = 1e-18 is below it, so the quantile is 5.
      it decrease between neighbouring bisection points (the two cdf lines
      in the program). At r = 1e5, p = 0.001 the cdf is off by 6.5e-7 at the
      median, which moves the answer by 1 or 2.
+
+## Hypergeometric (added 2026-12-01)
+
+`Hypergeometric::inverse_cdf` (`reference/data/hypergeom_ppf.jsonl`, 667
+points, 25 (N, K, n) from (2, 1, 1) to (1e18, 5e17, 50) times 27 levels
+from 0 to 1, tolerance 0) fails at 61 points. 59 of them give the true
+quantile when statrs's search is run on a correctly rounded cdf, so they
+are finding 052 (statrs's cdf); the other 2 fail even then, through the
+upper-tail problem of this finding (list `HYPERGEOM_PPF_SEARCH`):
+
+1. N = 1e5, K = 3e4, n = 2e4, q = 1 - 1e-15: 6382 instead of 6463
+   (6462 with an accurate cdf; statrs's own cdf, 3e-11 off there, moves it
+   further).
+2. N = 1e18, K = 10, n = 100, q = 1 - 1e-15: 0 instead of 1. The true
+   F(0) is 1 - 1.0e-15, whose nearest double is q itself, so
+   `p <= cdf(min)` returns 0 at once (statrs's cdf(0) is 1.0, finding 052,
+   which gives the same answer).
+
+No point below q = 1 - 1e-15 fails through the search, and no point at
+q = 0 or q = 1 fails at all apart from three at N = 1e18 (finding 052).
+
+### Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add statrs@=0.19.1
+use statrs::distribution::{DiscreteCDF, Hypergeometric};
+
+fn main() {
+    let h = |n: u64, k: u64, d: u64| Hypergeometric::new(n, k, d).unwrap();
+    println!("{:?}", h(100_000, 30_000, 20_000).inverse_cdf(0.999999999999999)); // should be 6463
+    println!("{:?}", h(1_000_000_000_000_000_000, 10, 100).inverse_cdf(0.999999999999999)); // should be 1
+    println!("{:?}", h(1_000_000_000_000_000_000, 10, 100).cdf(0)); // true value 1 - 1e-15
+}
+```
+
+This is the program that was run (release and debug mode give the same
+output: 6382, 0, 1.0).
+
+| N | K | n | q | Crate | Accurate cdf, statrs's search | mpmath (true value) | SciPy |
+|---|---|---|---|---|---|---|---|
+| 1e5 | 3e4 | 2e4 | 1 - 1e-15 | 6382 | 6462 | 6463 | 6456 |
+| 1e18 | 10 | 100 | 1 - 1e-15 | 0 | 0 | 1 | (not called) |
+
+Second opinion: SciPy (`scipy.stats.hypergeom.ppf`) is wrong at the first
+row too (it fails 28 of the 586 quantile points where it is called: 22 at
+q = 0, where it returns one below the support by its own convention, 5 at
+q = 1 - 1e-15 and 1 at q = 5e-324), so the check is mpmath's sf route:
+1 - q = 9.992e-16 as a double, and S(6462) = 1.029e-15 is above it while
+S(6463) = 8.96e-16 is below, so the quantile is 6463; at N = 1e18,
+S(0) = 1.0e-15 is above 1 - q and S(1) = 4.5e-31 below, so it is 1.
+`reference/tests/test_functions.py` checks at 6 quantiles (among them the
+first row) that the tail values on both sides of the generator's answer,
+from the cdf and sf routes, enclose q (or 1 - q), and every quantile with
+N <= 1000 against exact cdf fractions.
+
+### Checklist for the Hypergeometric points
+
+1. **Reproduced** with the program above in a fresh `cargo new` project
+   (`statrs = "=0.19.1"`, release and debug mode).
+2. **Arbiter checked**: see finding 052, section "Hypergeometric
+   datasets" (bisection on whole numbers with the cdf route below 1/2 and
+   the sf route above, q within 1e-9 of a step refused, mpmath at 50 and
+   100 digits agreeing).
+3. **Second opinion**: see above.
+4. **Off-grid**: the 600 random quantiles of finding 052
+   (`random.Random(20261223)`). 76 fail; 2 of them still fail with an
+   accurate cdf: (24081, 16943, 6207) at q = 1 - 9e-16 (a panic; 4611
+   instead of 4612 with an accurate cdf) and (4511972126, 503311687, 34) at
+   q = 1 - 6e-16 (14; 23 instead of 24 with an accurate cdf), both with q
+   within 1e-15 of 1, as on the grid.
+5. **Root cause**: as for Poisson, the search compares only the cdf with
+   q, and next to 1 a correctly rounded cdf equals q one count before the
+   quantile; comparing `sf` with 1 - q (as the generator does) finds it,
+   once statrs's `sf` is accurate (finding 052).
 
 ## Notes
 
