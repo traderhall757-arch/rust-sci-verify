@@ -4,8 +4,9 @@
   `statrs::distribution::ChiSquared`, methods `cdf` and `sf` of
   `ContinuousCDF`; both call `statrs::function::gamma::gamma_lr` /
   `gamma_ur`; `statrs::distribution::Erlang` calls `Gamma`'s, and
-  `statrs::distribution::InverseGamma` calls them at 1/x, and
-  `statrs::distribution::Chi` at x^2/2)
+  `statrs::distribution::InverseGamma` calls them at 1/x,
+  `statrs::distribution::Chi` at x^2/2, and `statrs::distribution::Poisson`
+  at shape k + 1, x = lambda)
 - **Severity:** low (an accuracy loss: up to 1.2e-9 on the grid and
   3.4e-9 off it, about 9 correct digits), plus subnormal results
   flushed to 0
@@ -38,7 +39,22 @@
   3.3e-315; `sf` at k = 10, 160 and 161, true 2.5e-316 to 2.2e-314).
   Rounding x * x costs at most 2.4e-13 on that grid (its tolerance reason);
   in finding 035's scan the errors start at k = 1454. Its panics where
-  x * x under- or overflows are finding 035. Called directly (added 2026-10-15),
+  x * x under- or overflows are finding 035. `Poisson::cdf` at count k is
+  `gamma_ur(k + 1, lambda)` and `sf` is `gamma_lr(k + 1, lambda)` (DLMF
+  8.4.10), so it fails at 24 of 525 points of
+  `reference/data/poisson_cdf.jsonl` and 28 of 525 of
+  `reference/data/poisson_sf.jsonl` for the same two causes (lists
+  `POISSON_CDF` and `POISSON_SF`; added 2026-12-01): 51 points with
+  lambda >= 500 and k + 1 >= 1171, worst 3.0e-7 (`cdf`) and 3.4e-7 (`sf`) at
+  lambda = 1e8, and `sf` at lambda = 1, k = 171 (true 1.7e-312, returned as
+  0). lambda and k + 1 are exact there, so no input rounding is involved. A
+  scan of 2,000 random points (Python `random.Random(20261210)`;
+  lambda = 10^u with u uniform in [-3, 7], k as in finding 065's scan;
+  reference by the dataset's route at 50 digits) fails 183 `cdf` points (178
+  with k + 1 >= 1016, 5 subnormal results returned as 0) and 213 `sf` points
+  (211 with k + 1 >= 1193, 2 subnormal), worst 1.8e-8 at a normal result,
+  and nothing else. The Poisson quantile inherits cause 2 in its lower tail
+  ([finding 066](066-statrs-poisson-inverse-cdf.md)). Called directly (added 2026-10-15),
   `statrs::function::gamma::gamma_lr` fails at 1 of 192 points of
   `reference/data/gammainc.jsonl` (a = 200, x = 2: true 2.8e-316, returned
   as 0; list `GAMMA_LR`; its panics at x = 0 are finding 032) and at 14 of

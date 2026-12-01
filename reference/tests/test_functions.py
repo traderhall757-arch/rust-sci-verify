@@ -3977,3 +3977,141 @@ def test_anderson_rounding_bound_matches_the_tolerance_reason():
     worst, point = max((functions.anderson_rounding_bound(*p), p) for p in functions._ad_grid())
     assert 2.8e-12 < worst <= functions.ANDERSON.tolerance
     assert point == (functions._ks_spread_sample(100), 0.0)
+
+
+_POISSON_K_GRID = set(functions.POISSON_PMF.grid())
+
+
+def test_poisson_grids_have_the_described_shape():
+    assert len(_POISSON_K_GRID) == 525
+    for lam, k in _POISSON_K_GRID:
+        assert lam > 0 and k == math.floor(k) and 0 <= k <= 1e18
+    for spec in (functions.POISSON_LOGPMF, functions.POISSON_CDF, functions.POISSON_SF):
+        assert set(spec.grid()) == _POISSON_K_GRID
+    ppf = functions.POISSON_PPF.grid()
+    assert len(ppf) == 520
+    assert all(0 <= p < 1 for _, p in ppf)
+
+
+@pytest.mark.parametrize(
+    ("lam", "k"),
+    [(1e-300, 1.0), (1e-300, 3.0), (1e-3, 2.0), (0.5, 10.0), (2.5, 2.0), (20.0, 50.0),
+     (100.0, 170.0), (100.0, 171.0), (500.0, 171.0), (500.0, 477.0), (1e3, 1e3)],
+)  # fmt: skip
+def test_poisson_pmf_matches_the_product_formula(lam, k):
+    # lambda^k e^-lambda / k! with an exact integer factorial: no log or gamma function.
+    assert (lam, k) in _POISSON_K_GRID
+    with mpmath.workdps(60):
+        lam_mp = mpmath.mpf(lam)
+        direct = lam_mp ** int(k) * mpmath.exp(-lam_mp) / math.factorial(int(k))
+        assert close(functions._mp_poisson_pmf(*mp(lam, k)), direct)
+        assert close(functions._mp_poisson_logpmf(*mp(lam, k)), mpmath.log(direct))
+
+
+@pytest.mark.parametrize(
+    ("lam", "k"),
+    [(1e4, 1e4), (1e4, 1.3e4), (1e5, 99683.0), (1e6, 1e6), (1e8, 1e8), (1e8, 99990000.0)],
+)
+def test_poisson_pmf_matches_the_difference_of_cdf_values(lam, k):
+    # pmf(k) = F(k) - F(k - 1) = Q(k + 1, lambda) - Q(k, lambda) (DLMF 8.8.1, 8.4.10),
+    # or S(k - 1) - S(k) = P(k, lambda) - P(k + 1, lambda) above the mean (where F is
+    # near 1), here from mpmath.gammainc itself (the cdf route uses series and
+    # continued fractions for large shapes); 30 extra digits cover the cancellation.
+    assert (lam, k) in _POISSON_K_GRID
+    with mpmath.workdps(80):
+        lam_mp, k_mp = mp(lam, k)
+        if k <= lam:
+            upper = mpmath.gammainc(k_mp + 1, lam_mp, mpmath.inf, regularized=True)
+            diff = upper - mpmath.gammainc(k_mp, lam_mp, mpmath.inf, regularized=True)
+        else:
+            lower = mpmath.gammainc(k_mp, 0, lam_mp, regularized=True)
+            diff = lower - mpmath.gammainc(k_mp + 1, 0, lam_mp, regularized=True)
+    with mpmath.workdps(50):
+        assert close(functions._mp_poisson_pmf(lam_mp, k_mp), diff, digits=30)
+
+
+def test_poisson_logpmf_at_zero_is_minus_lambda():
+    for lam in functions._POISSON_LAMBDA:
+        assert (lam, 0.0) in _POISSON_K_GRID
+        assert functions._mp_poisson_logpmf(*mp(lam, 0.0)) == -mpmath.mpf(lam)
+
+
+@pytest.mark.parametrize(
+    ("lam", "k"),
+    [(1.0, 171.0), (1e-3, 5.0), (2.5, 3.0), (20.0, 50.0), (500.0, 477.0), (500.0, 567.0),
+     (1e3, 905.0), (1e4, 7000.0), (1e4, 9000.0)],
+)  # fmt: skip
+def test_poisson_cdf_and_sf_match_the_finite_sum(lam, k):
+    # F(k) = e^-lambda sum_(j <= k) lambda^j / j! (DLMF 8.4.10); S(k) is the sum over
+    # j > k (100 terms past where they fall below 1e-60 of the sum), never 1 - F.
+    assert (lam, k) in _POISSON_K_GRID
+    with mpmath.workdps(60):
+        lam_mp = mpmath.mpf(lam)
+        term = mpmath.exp(-lam_mp)
+        lower = term
+        for j in range(1, int(k) + 1):
+            term = term * lam_mp / j
+            lower += term
+        upper = mpmath.mpf(0)
+        j = int(k)
+        while True:
+            j += 1
+            term = term * lam_mp / j
+            upper += term
+            if j > lam and term < upper * mpmath.mpf(10) ** -60:
+                break
+        assert close(functions._mp_poisson_cdf(*mp(lam, k)), lower, digits=35)
+        assert close(functions._mp_poisson_sf(*mp(lam, k)), upper, digits=35)
+
+
+@pytest.mark.parametrize(
+    ("lam", "p", "quantile"),
+    [(0.5, 0.25, 0), (2.5, 0.99, 7), (500.0, 1 - 1e-15, 688), (1e3, 5e-324, 71),
+     (1e4, 5e-324, 6409), (1e5, 1 - 1e-15, 102522), (1e8, 5e-324, 99615572),
+     (1e8, 1 - 1e-15, 100079425)],
+)  # fmt: skip
+def test_poisson_ppf_bracket_matches_the_gamma_routes(lam, p, quantile):
+    # The walk adds pmf terms; here both tail values on either side of the
+    # quantile come straight from the cdf / sf routes, and they must enclose q.
+    assert (lam, p) in set(functions.POISSON_PPF.grid())
+    with mpmath.workdps(50):
+        lam_mp, p_mp = mp(lam, p)
+        k, q, here, before = functions.poisson_ppf_bracket(lam_mp, p_mp)
+        assert k == quantile
+        if p <= 0.5:
+            assert q == p_mp
+            assert close(here, functions._mp_poisson_cdf(lam_mp, mpmath.mpf(k)), digits=35)
+            if k > 0:
+                assert close(
+                    before, functions._mp_poisson_cdf(lam_mp, mpmath.mpf(k - 1)), digits=35
+                )
+            assert before < q <= here
+        else:
+            assert q == 1 - p_mp
+            assert close(here, functions._mp_poisson_sf(lam_mp, mpmath.mpf(k)), digits=35)
+            assert close(before, functions._mp_poisson_sf(lam_mp, mpmath.mpf(k - 1)), digits=35)
+            assert here <= q < before
+        assert functions._mp_poisson_ppf(lam_mp, p_mp) == quantile
+
+
+def test_poisson_ppf_refuses_a_point_on_a_step():
+    # p = F(2) for lambda = 1, rounded to a double: within 1e-16 of a step.
+    with mpmath.workdps(50):
+        lam = mpmath.mpf(1)
+        p = float(functions._mp_poisson_cdf(lam, mpmath.mpf(2)))
+        with pytest.raises(ArithmeticError):
+            functions._mp_poisson_ppf(lam, mpmath.mpf(p))
+        assert functions._mp_poisson_ppf(lam, mpmath.mpf(0)) == 0
+
+
+def test_poisson_pmf_log_magnitude_matches_the_tolerance_reason():
+    # At every grid point with a normal pmf, |log pmf| <= 708.4, so exponentiating
+    # a correctly rounded log pmf costs at most 708.4 2^-53 = 7.9e-14.
+    worst = 0.0
+    with mpmath.workdps(30):
+        for lam, k in _POISSON_K_GRID:
+            log_pmf = functions._mp_poisson_logpmf(*mp(lam, k))
+            if log_pmf >= mpmath.log(mpmath.mpf(2.2250738585072014e-308)):
+                worst = max(worst, float(-log_pmf))
+    assert 700 < worst <= 708.4
+    assert 708.4 * 2.0**-53 < 7.9e-14 < functions.POISSON_PMF.tolerance
