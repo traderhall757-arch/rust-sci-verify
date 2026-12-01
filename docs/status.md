@@ -1017,14 +1017,39 @@ _Updated at the end of every session. Start here._
     normal B fail (1,784 this finding's, the rest 033's by the same rule);
     only points where B underflows pass reliably.
 
+- **Milestone 4, part 39: puruspe dawson** (follow-up; `puruspe::dawson`
+  on a new `dawson` dataset;
+  [PR #53](https://github.com/traderhall757-arch/rust-sci-verify/pull/53)):
+  - New data: `dawson` (357 points, tolerance 1e-13; x = 0..3 step 1/16,
+    3..15 step 1/4, 10^-k for k = 1..20, decades, 5e-324, 1e-310, 2^-1022
+    and the largest double, each with its negative). Route
+    sqrt(pi)/2 exp(-x^2) erfi(x), tested against Kummer's function
+    x M(1, 3/2, -x^2), F' = 1 - 2x F, the Maclaurin and the asymptotic
+    series. SciPy's `dawsn` is within 1.3e-15 everywhere.
+  - It fails 256 of 357: **finding 061** (high), approved by Claude after
+    the checklist. The loop advances before adding each term, so every
+    coefficient multiplies the wrong term: wrong answers for every grid
+    |x| from 0.25 to 15 (186 points, 0.66% to 398%; `dawson(0.5)` = -1.0,
+    true 0.424). Also: Numerical Recipes' step h = 0.4 limits accuracy to
+    about 4e-7 (x = +-1e10), the Maclaurin series stops at x^7 (8 points
+    below 0.2, up to 2.6e-8), and `2 * (... as u64)` overflows for
+    |x| >= about 7.38e18 (60 points: a panic in debug builds, NaN in
+    release).
+  - Random scan (seed 20261204, 3,000 points): 2,187 failures, every |x|
+    from 0.2 up (952 panics). A copy with the loop fixed, h = 0.2 with 16
+    terms, the full Maclaurin series and the asymptotic series above 1e4
+    passes all of them and every grid point.
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
    - All statrs hypothesis tests are now checked, and so is puruspe's
-     error function family and its `beta`. **Suggested next:** puruspe
-     `dawson` (Dawson's integral; needs a `dawson` dataset). Still
-     unchecked in puruspe after that: `faddeeva` and the Lambert W
-     functions.
+     error function family, its `beta` and `dawson`. **Suggested next:**
+     puruspe `faddeeva` (the complex Faddeeva function w(z); needs a
+     dataset with complex inputs and outputs, which the data format and
+     harness do not support yet: real and imaginary parts as separate
+     inputs and outputs may do). Still unchecked in puruspe
+     after that: the Lambert W functions.
    - Not yet listed anywhere: statrs `Triangular` and `Uniform` (closed form,
      continuous) and the discrete distributions (`Poisson`, `Binomial`,
      `Geometric`, `Hypergeometric`, ...); the owner decides whether they belong
@@ -1043,7 +1068,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 060 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 061 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
