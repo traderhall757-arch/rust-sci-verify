@@ -1,13 +1,16 @@
-# 066: statrs Poisson, Binomial, NegativeBinomial and Hypergeometric inverse_cdf are off in both tails (Binomial and NegativeBinomial also panic)
+# 066: statrs Poisson, Binomial, NegativeBinomial, Hypergeometric and DiscreteUniform inverse_cdf are off in both tails (Binomial, NegativeBinomial and DiscreteUniform also panic)
 
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Poisson` and,
   since 2026-12-01, `statrs::distribution::Binomial`,
-  `statrs::distribution::NegativeBinomial` and
-  `statrs::distribution::Hypergeometric`, method `inverse_cdf`: the
+  `statrs::distribution::NegativeBinomial`,
+  `statrs::distribution::Hypergeometric` and
+  `statrs::distribution::DiscreteUniform`, method `inverse_cdf`: the
   default `DiscreteCDF::inverse_cdf`, which none of them overrides)
 - **Severity:** high (silently wrong answers: a quantile off by 1 to 65
   counts, 2,001 for NegativeBinomial; for Binomial with 1e8 trials and
-  NegativeBinomial with p = 1e-10 also a panic)
+  NegativeBinomial with p = 1e-10 also a panic; for DiscreteUniform with
+  quantiles beyond +-2^62 a panic in a debug build and an endless loop in
+  a release build)
 - **Status:** approved (Claude, checklist complete, 2026-12-01)
 - **Affected inputs:** 8 of the 540 points of
   `reference/data/poisson_ppf.jsonl` (tolerance 0: the quantile is a whole
@@ -38,6 +41,13 @@ default search: 2 of its 667 points fail through the search itself (list
 `HYPERGEOM_PPF_SEARCH`), both in the upper tail; section "Hypergeometric"
 below. Its other 59 failures are statrs's cdf (finding
 [052](052-statrs-hypergeometric.md)).
+
+`DiscreteUniform::inverse_cdf` (added 2026-12-01, part 47) is the same
+default search on `i64` counts: 37 of its 323 points fail through the
+search itself (list `RANDINT_PPF_SEARCH`), 36 of them overflows of the
+search's own integer arithmetic; section "DiscreteUniform" below. Its
+other 4 failures are statrs's cdf (finding
+[072](072-statrs-discrete-uniform.md)).
 
 `Binomial::inverse_cdf` (added 2026-12-01, part 43) is the same default
 search and has the same two tail problems, plus a worse one: at n = 1e8 it
@@ -437,6 +447,102 @@ N <= 1000 against exact cdf fractions.
    q, and next to 1 a correctly rounded cdf equals q one count before the
    quantile; comparing `sf` with 1 - q (as the generator does) finds it,
    once statrs's `sf` is accurate (finding 052).
+
+## DiscreteUniform (added 2026-12-01)
+
+`DiscreteUniform::inverse_cdf` (`reference/data/randint_ppf.jsonl`, 323
+points, 20 supports a..=b from (0, 0) to (-2^63, 2^63 - 1024) times 27
+levels from 0 to 1, tolerance 0) fails at 41 points. 4 of them give the
+true quantile when statrs's search runs on a correctly rounded cdf, so
+they are finding [072](072-statrs-discrete-uniform.md) (statrs's cdf);
+the other 37 fail even then (list `RANDINT_PPF_SEARCH`):
+
+1. **Bracket overflow** (18 points, every level above 1/4097 at
+   (2^62, 2^62 + 4096)): the search doubles an upper bound from 2 while
+   cdf(ub) < q. When the quantile is above 2^62, the doubling passes 2^62
+   and `ub *= 2` overflows `i64`: "attempt to multiply with overflow" in a
+   debug build. In a release build it wraps to i64::MIN, whose cdf is 0,
+   then to 0, whose cdf is 0 too (the support starts at 2^62), and the
+   loop never ends.
+2. **Midpoint overflow** (18 points, every level above 1/4097 at
+   (-2^62 - 4096, -2^62)): `integral_bisection_search` takes
+   `(lb + ub) / 2`. When both ends of the bracket are below -2^62 (or
+   both above 2^62), the sum leaves `i64`: "attempt to add with overflow"
+   in a debug build. In a release build the wrapped midpoint lands on the
+   other side of 0 and the search does not return.
+3. **Upper tail** (1 point, (0, 1e15) at q = 1 - 1e-15): 999999999999999
+   instead of 1e15. The true F(1e15 - 1) = 1 - 1/(1e15 + 1) rounds to q
+   itself, so the cdf-only comparison stops one count early, as for
+   Poisson.
+
+Levels at or below cdf(a) = 1/n return a at once and q = 1 returns b, so
+those points pass at every support.
+
+### Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add statrs@=0.19.1
+use statrs::distribution::{DiscreteCDF, DiscreteUniform};
+
+fn main() {
+    let u = |a: i64, b: i64| DiscreteUniform::new(a, b).unwrap();
+    println!("{:?}", u(0, 1_000_000_000_000_000).inverse_cdf(0.999999999999999)); // should be 1000000000000000
+    println!("{:?}", u(0, 1_000_000_000_000_000).cdf(999_999_999_999_999)); // true 1 - 1/(1e15 + 1)
+    println!("{:?}", u(1 << 62, (1 << 62) + 4096).inverse_cdf(0.5)); // should be 2^62 + 2048 = 4611686018427389952
+}
+```
+
+This is the program that was run. `cargo run` (debug) prints
+999999999999999 and 0.999999999999999 and then panics: "attempt to
+multiply with overflow" at `src/distribution/mod.rs:287`. `cargo run
+--release` prints the same two lines and then does not return (stopped
+after 20 s). With `u(-4671483375158600704, -4671483375157473669)` at
+q = 0.9999999999998865 (a point of the random check below) the debug
+build panics with "attempt to add with overflow" at
+`src/distribution/internal.rs:25` and the release build does not return
+either.
+
+| a | b | q | Crate (debug) | Crate (release) | mpmath (true value) | SciPy |
+|---|---|---|---|---|---|---|
+| 0 | 1e15 | 1 - 1e-15 | 999999999999999 | same | 1e15 | 999999999999999 |
+| 2^62 | 2^62 + 4096 | 0.5 | panic | no answer | 2^62 + 2048 | 4.61168601842739e18 (as a double) |
+| -2^62 - 4096 | -2^62 | 0.5 | panic | no answer | -2^62 - 2048 | -4.61168601842739e18 (as a double) |
+
+Second opinion: SciPy (`scipy.stats.randint.ppf`) agrees with mpmath at
+the panic points (as doubles) but is wrong at the first row; there the
+check is exact: 1 - q = 9.992e-16 as a double, S(1e15 - 1) =
+1/(1e15 + 1) = 9.99999999999999e-16 is above it and S(1e15) = 0 below,
+so the quantile is 1e15. `reference/tests/test_functions.py` checks every
+quantile of the dataset against exact fractions (the smallest k >= a with
+(k - a + 1)/n >= q).
+
+### Checklist for the DiscreteUniform points
+
+1. **Reproduced** with the program above in a fresh `cargo new` project
+   (`statrs = "=0.19.1"`, release and debug mode).
+2. **Arbiter checked**: see finding 072 (exact fractions rounded once,
+   mpmath at 50 and 100 digits agreeing, q within 1e-9 of a step
+   refused).
+3. **Second opinion**: see above.
+4. **Off-grid**: the 1,000 random quantiles of finding 072
+   (`random.Random(20261225)`). 109 fail; 44 of them still fail when
+   statrs's search runs on a correctly rounded cdf (a Python copy of the
+   search, scratch, not committed): 9 panics (5 with the quantile above
+   2^62, 4 below -2^62) and 35 wrong values, off by -197 to 127. All 35 lie
+   where the steps 1/n of the cdf are finer than the spacing of doubles
+   next to q (n ulp(q) >= 1/2: wide supports, or q near 1), 9 of them with
+   q within 1e-13 of 1; there no search on a double cdf can tell
+   neighbouring counts apart. Of the 11 other points in that zone, 2
+   panic, 4 are finding 072 and 5 come out right by chance.
+5. **Root cause** (from the source, `src/distribution/mod.rs` and
+   `src/distribution/internal.rs`): the bracket `ub` starts at 2 and is
+   doubled with `*=`, and the midpoint is `(lb + ub) / 2`, both in the
+   count type, so for `i64` counts beyond +-2^62 they overflow; and the
+   search compares only the cdf, in doubles. The quantile has a closed
+   form, a - 1 + max(1, ceil(q n)) with q n formed exactly (q is a double,
+   n at most 2^64), which a `DiscreteUniform` override could use; a
+   midpoint `lb + (ub - lb) / 2` and a bracket that stops at `max` would
+   remove the overflows of the default search.
 
 ## Notes
 

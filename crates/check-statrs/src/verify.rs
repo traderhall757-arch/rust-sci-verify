@@ -4,9 +4,9 @@ use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 
 use crate::expected;
 use statrs::distribution::{
-    Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete, DiscreteCDF, Erlang, Exp,
-    FisherSnedecor, Gamma, Geometric, Gumbel, Hypergeometric, InverseGamma, Laplace, Levy,
-    LogNormal, NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Uniform, Weibull,
+    Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete, DiscreteCDF, DiscreteUniform,
+    Erlang, Exp, FisherSnedecor, Gamma, Geometric, Gumbel, Hypergeometric, InverseGamma, Laplace,
+    Levy, LogNormal, NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Uniform, Weibull,
 };
 use statrs::function::{beta, erf, gamma};
 use statrs::stats_tests::anderson_darling::anderson_darling;
@@ -162,6 +162,23 @@ fn hypergeometric(p: &harness::Point) -> Hypergeometric {
         count(p.scalar("n")),
     )
     .expect("valid parameters")
+}
+
+/// The discrete uniform distribution on the whole numbers `a..=b` (both ends
+/// of the data).
+fn discrete_uniform(p: &harness::Point) -> DiscreteUniform {
+    DiscreteUniform::new(whole(p.scalar("a")), whole(p.scalar("b"))).expect("valid parameters")
+}
+
+/// A whole number of the data as statrs's `i64`. The data holds whole-number
+/// doubles from -2^63 to 2^63 - 1024 (the largest double below 2^63), all
+/// exact `i64` values.
+fn whole(x: f64) -> i64 {
+    assert!(
+        x.fract() == 0.0 && (-(2f64.powi(63))..2f64.powi(63)).contains(&x),
+        "whole-number data has a value that is not an i64: {x}"
+    );
+    x as i64
 }
 
 /// A count `k` of the data as statrs's `u64`. The data holds whole numbers up
@@ -1090,6 +1107,53 @@ fn statrs_matches_reference() {
         // numbers), but it sums the cdf term by term, about 0.5 s per call in
         // a debug build at N = 1e9, n = 1e4.
         .run(|p| Outcome::scalar(hypergeometric(p).inverse_cdf(p.scalar("q")) as f64)),
+        Check {
+            function: "statrs::distribution::DiscreteUniform::pmf",
+            dataset: "randint_pmf",
+            expected: &[Expected {
+                finding: "072-statrs-discrete-uniform",
+                points: expected::RANDINT_PMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(discrete_uniform(p).pmf(whole(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::DiscreteUniform::ln_pmf",
+            dataset: "randint_logpmf",
+            expected: &[Expected {
+                finding: "072-statrs-discrete-uniform",
+                points: expected::RANDINT_LOGPMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(discrete_uniform(p).ln_pmf(whole(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::DiscreteUniform::cdf",
+            dataset: "randint_cdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(discrete_uniform(p).cdf(whole(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::DiscreteUniform::sf",
+            dataset: "randint_sf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(discrete_uniform(p).sf(whole(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::DiscreteUniform::inverse_cdf",
+            dataset: "randint_ppf",
+            expected: &[
+                Expected {
+                    finding: "072-statrs-discrete-uniform",
+                    points: expected::RANDINT_PPF,
+                },
+                Expected {
+                    finding: "066-statrs-poisson-inverse-cdf",
+                    points: expected::RANDINT_PPF_SEARCH,
+                },
+            ],
+        }
+        // No time limit: in a debug build (the tests') the search's overflows
+        // panic at once; only a release build loops forever (finding 066).
+        .run(|p| Outcome::scalar(discrete_uniform(p).inverse_cdf(p.scalar("q")) as f64)),
         Check {
             function: "statrs::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",

@@ -1260,7 +1260,7 @@ _Updated at the end of every session. Start here._
     groups above.
 - **Milestone 4, part 46: statrs Hypergeometric** (statrs's
   `Hypergeometric` `pmf`, `ln_pmf`, `cdf`, `sf` and `inverse_cdf`, on five
-  new datasets):
+  new datasets; PR #61):
   - New data on 25 (population N, successes K, draws n) from (2, 1, 1) to
     (1e18, 5e17, 50): `hypergeom_pmf` (tolerance 2e-13),
     `hypergeom_logpmf` (1e-13), `hypergeom_cdf` and `hypergeom_sf` (1e-12),
@@ -1299,6 +1299,42 @@ _Updated at the end of every session. Start here._
   - Random scans: seed 20261221 (1,000 points, 052), 20261222 (1,000
     points, 071) and 20261223 (600 quantiles, 052 and 066): failures only
     in the groups above.
+- **Milestone 4, part 47: statrs DiscreteUniform** (statrs's
+  `DiscreteUniform` `pmf`, `ln_pmf`, `cdf`, `sf` and `inverse_cdf`, on five
+  new datasets, SciPy's `randint`):
+  - New data on 20 supports a..=b from (0, 0) to (-2^63, 2^63 - 1024) (small
+    ones, ones far from 0 at 1e18 and +-2^62, and four with more than
+    i64::MAX points): `randint_pmf`, `randint_logpmf`, `randint_cdf` and
+    `randint_sf` (tolerance 1e-13 each), 209 points each (the ends, their
+    neighbours, 0 and a + floor(f (b - a)), each a whole-number double in
+    i64), and `randint_ppf` (323 points: the 27 `gamma_ppf` levels
+    including 0 and 1, tolerance 0, 217 points within the margin of a step
+    left out, most of them on wide supports; q = 1 is b, finite). New tag
+    rule: `randint_logpmf` is `pole` outside the support (log 0; 39
+    points). Every value is an exact fraction rounded once; tested against
+    Python fractions at every point, the running sum of the pmf, an
+    independent logarithm and exact quantiles. Quantiles beyond 2^53 are
+    compared as doubles (the output format), which hides errors below half
+    their spacing (tolerance reason). SciPy fails 49 `pmf`, 49 `logpmf`, 41
+    `cdf`, 38 `sf` and 16 `ppf` points (int64 overflow on wide supports,
+    a - 1 at q = 0).
+  - **Finding 072** (high), approved by Claude after the checklist: `pmf`
+    and `ln_pmf` form b - a + 1 in `i64`, so on a support of more than
+    i64::MAX points they **panic** in a debug build and return a negative
+    probability, NaN or inf in a release build (45 and 45 points); `cdf` and
+    `sf` round each count to a double before subtracting, so beyond 2^53
+    they are off by up to the spacing of doubles over n (2/1025 becomes
+    1/1025 at (1e18, 1e18 + 1024); up to 170 times off the grid), which
+    shows on the grid through `inverse_cdf` (4 points, off by up to 64
+    counts; the grid's doubles cannot show it in `cdf` and `sf`
+    themselves).
+  - **Finding 066 extended**: the default search's own `i64` arithmetic
+    overflows beyond +-2^62 (doubling bracket 18 points, midpoint sum 18,
+    each a **panic** in debug and an endless loop in release), and the
+    cdf-only comparison is off by 1 at (0, 1e15), q = 1 - 1e-15; 37 points.
+  - Random scans: seed 20261224 (2,000 points, four methods) and 20261225
+    (1,000 quantiles): failures only in the groups above; an `i128` copy of
+    `pmf`, `ln_pmf`, `cdf` and `sf` passes every scan point.
 
 ## Next
 
@@ -1309,10 +1345,11 @@ _Updated at the end of every session. Start here._
      where both parts keep one sign). statrs `Poisson` is checked
      (part 42), `Binomial` (part 43), `Geometric` (part 44, which also
      added Poisson's `inverse_cdf(1)`, finding 069), `NegativeBinomial`
-     (part 45) and `Hypergeometric` (part 46). The owner settled that the remaining statrs distributions
+     (part 45), `Hypergeometric` (part 46) and `DiscreteUniform` (part 47).
+     The owner settled that the remaining statrs distributions
      join Milestone 4 (2026-12-01).
-     **Next**: the other statrs discrete distributions (`DiscreteUniform`,
-     `Bernoulli`, ...), then
+     **Next**: the other statrs discrete distributions (`Bernoulli`,
+     ...), then
      `Triangular` and `Uniform`, then the property checks below.
    - Settled by the owner (2026-12-01): `entropy` and `median` are skipped
      for now (for every distribution; `mean` and `variance` are closed
@@ -1336,7 +1373,7 @@ _Updated at the end of every session. Start here._
      the conventions, so the owner decides.
    - Still to do from that decision (settled, not open): statrs `Triangular` and `Uniform`
      (closed form, continuous) and the remaining discrete distributions
-     (`DiscreteUniform`, ...). The default discrete
+     (`Bernoulli`, ...). The default discrete
      `inverse_cdf` of finding 066 is shared by every discrete distribution
      that does not override it.
    - Optional: the K result of `Inu_Knu` on the `kv` grid (finding 008's
@@ -1357,7 +1394,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 071 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 072 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1418,7 +1455,8 @@ _Updated at the end of every session. Start here._
   1 s together; `nbinom_pmf` and `nbinom_logpmf` under 3 s each,
   `nbinom_cdf` and `nbinom_sf` about 30 s each, `nbinom_ppf` about
   5 minutes; `hypergeom_pmf`, `hypergeom_logpmf`, `hypergeom_cdf` and
-  `hypergeom_sf` under 3 s each, `hypergeom_ppf` about 46 s; a full regeneration took about
+  `hypergeom_sf` under 3 s each, `hypergeom_ppf` about 46 s; the five
+  `randint` datasets under 1 s together; a full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).
