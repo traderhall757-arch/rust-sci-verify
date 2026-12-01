@@ -521,14 +521,19 @@ def _mp_lambertw0(x: mpmath.mpf) -> mpmath.mpf:
     return mpmath.lambertw(x)
 
 
-def _sc_lambertw_real(k: int):
-    def value(x: float) -> float:
-        w = sc.lambertw(x, k)
-        # SciPy returns a complex number; a nonzero imaginary part means it
-        # has no real value there.
-        return float(w.real) if w.imag == 0 else math.nan
+def _sc_lambertw_real(x: float, k: int) -> float:
+    w = sc.lambertw(x, k)
+    # SciPy returns a complex number; a nonzero imaginary part means it has no
+    # real value there.
+    return float(w.real) if w.imag == 0 else math.nan
 
-    return value
+
+def _sc_lambertw0(x: float) -> float:
+    return _sc_lambertw_real(x, 0)
+
+
+def _sc_lambertwm1(x: float) -> float:
+    return _sc_lambertw_real(x, -1)
 
 
 _LAMBERTW_TOLERANCE_REASON = (
@@ -559,7 +564,7 @@ LAMBERTW0 = Spec(
     grid=_lambertw0_grid,
     mpmath_fn=_mp_lambertw0,
     scipy_name="scipy.special.lambertw (k = 0, real part where the imaginary part is 0)",
-    scipy_fn=_sc_lambertw_real(0),
+    scipy_fn=_sc_lambertw0,
     input_tags=_lambertw0_tags,
 )
 
@@ -610,7 +615,7 @@ LAMBERTWM1 = Spec(
     grid=_lambertwm1_grid,
     mpmath_fn=_mp_lambertwm1,
     scipy_name="scipy.special.lambertw (k = -1, real part where the imaginary part is 0)",
-    scipy_fn=_sc_lambertw_real(-1),
+    scipy_fn=_sc_lambertwm1,
     input_tags=_lambertwm1_tags,
 )
 
