@@ -110,6 +110,54 @@ fn puruspe_matches_reference() {
             Outcome::Value(vec![vec![re], vec![im]])
         }),
         Check {
+            function: "puruspe::lambert_w0",
+            dataset: "lambertw0",
+            expected: &[Expected {
+                finding: "063-puruspe-lambert_w0",
+                points: expected::LAMBERT_W0,
+            }],
+        }
+        .run(|p| Outcome::scalar(puruspe::lambert_w0(p.scalar("x")))),
+        Check {
+            function: "puruspe::sp_lambert_w0",
+            dataset: "lambertw0",
+            expected: &[Expected {
+                finding: "063-puruspe-lambert_w0",
+                points: expected::SP_LAMBERT_W0,
+            }],
+        }
+        .run(|p| Outcome::scalar(puruspe::sp_lambert_w0(p.scalar("x")))),
+        Check {
+            function: "puruspe::lambert_wm1",
+            dataset: "lambertwm1",
+            expected: &[Expected {
+                finding: "063-puruspe-lambert_w0",
+                points: expected::LAMBERT_WM1,
+            }],
+        }
+        .run(|p| Outcome::scalar(puruspe::lambert_wm1(p.scalar("x")))),
+        Check {
+            function: "puruspe::sp_lambert_wm1",
+            dataset: "lambertwm1",
+            expected: &[Expected {
+                finding: "063-puruspe-lambert_w0",
+                points: expected::SP_LAMBERT_WM1,
+            }],
+        }
+        .run(|p| Outcome::scalar(puruspe::sp_lambert_wm1(p.scalar("x")))),
+        Check {
+            function: "puruspe::lambert_w",
+            dataset: "lambertw",
+            expected: &[Expected {
+                finding: "064-puruspe-lambert_w",
+                points: expected::LAMBERT_W,
+            }],
+        }
+        .run(|p| {
+            let (re, im) = puruspe::lambert_w(p.scalar("k") as i32, p.scalar("x"), p.scalar("y"));
+            Outcome::Value(vec![vec![re], vec![im]])
+        }),
+        Check {
             function: "puruspe::erfc",
             dataset: "erfc",
             expected: &[],

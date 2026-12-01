@@ -449,6 +449,288 @@ FADDEEVA = Spec(
 )
 
 
+# --- Lambert W -------------------------------------------------------------
+
+
+def _neg_inv_e(offset: mpmath.mpf | int = 0) -> float:
+    # The double nearest -1/e + offset (mpmath rounds to nearest, so this does
+    # not depend on the platform).
+    with mpmath.workdps(60):
+        return float(-1 / mpmath.e + offset)
+
+
+def _below_branch_point(x: float) -> bool:
+    # True when the exact double x is below -1/e. 60 digits separate every
+    # double from -1/e: the nearest, -0.36787944117144233, is 1.2e-17 below it.
+    with mpmath.workdps(60):
+        return mpmath.mpf(x) < -1 / mpmath.e
+
+
+def _lambertw_branch_point_points() -> list[float]:
+    # The double nearest -1/e (just below it, so outside the domain), the
+    # doubles 1, 2, 3, 4, 8, ..., 1024 steps above it, and the doubles nearest
+    # -1/e + 10^-k, where W is close to -1 and its condition number
+    # 1/|1 + W| grows without bound.
+    nearest = _neg_inv_e()
+    steps = []
+    x = nearest
+    for j in range(1, 1025):
+        x = math.nextafter(x, 0.0)
+        if j in (1, 2, 3, 4, 8, 16, 64, 256, 1024):
+            steps.append(x)
+    offsets = [_neg_inv_e(mpmath.mpf(10) ** -k) for k in range(1, 17)]
+    return [nearest] + steps + offsets
+
+
+def _lambertw0_grid() -> list[tuple[float]]:
+    # The principal branch W0, real for x >= -1/e: the branch point region,
+    # x = -i/64 for i = 1..23 (-23/64 is the last above -1/e), small
+    # arguments +-10^-k, decades and subnormals of both signs (W0(x) is close
+    # to x there), x = 0..3 step 1/16, 3..15 step 1/4, 10^k for k = 1..20,
+    # the decades and the largest double. Five points below -1/e, where W is
+    # not real, are tagged pole by the rule.
+    small = [float(f"1e-{k}") for k in range(1, 21)]
+    tiny = [5e-324, 1e-310, 2.0**-1022]
+    negative = [-i / 64 for i in range(1, 24)] + [-x for x in small + _decades()[:30] + tiny]
+    positive = (
+        [i / 16 for i in range(49)]
+        + [i / 4 for i in range(12, 61)]
+        + [float(f"1e{k}") for k in range(1, 21)]
+        + small
+        + _decades()
+        + tiny
+        + [_MAX_DOUBLE]
+    )
+    outside = [-0.375, -0.5, -1.0, -1e10, -1e300]
+    points = sorted(set(_lambertw_branch_point_points() + negative + positive + outside))
+    return [(x,) for x in points]
+
+
+def _lambertw0_tags(x: float) -> list[str]:
+    # W0 is real only for x >= -1/e; below it there is no real value.
+    return [POLE] if _below_branch_point(x) else []
+
+
+def _mp_lambertw0(x: mpmath.mpf) -> mpmath.mpf:
+    # mpmath's lambertw (Halley's iteration from the branch point series, the
+    # Maclaurin series or the asymptotic expansion, at the working precision
+    # plus guard digits). Tested against the defining equation W e^W = x with
+    # W >= -1, the series at the branch point and at 0, and the asymptotic
+    # expansion. Near the branch point the cancellation in 1 + e x costs up to
+    # about 17 of the 50 digits; the 50- and 100-digit agreement confirms it.
+    return mpmath.lambertw(x)
+
+
+def _sc_lambertw_real(x: float, k: int) -> float:
+    w = sc.lambertw(x, k)
+    # SciPy returns a complex number; a nonzero imaginary part means it has no
+    # real value there.
+    return float(w.real) if w.imag == 0 else math.nan
+
+
+def _sc_lambertw0(x: float) -> float:
+    return _sc_lambertw_real(x, 0)
+
+
+def _sc_lambertwm1(x: float) -> float:
+    return _sc_lambertw_real(x, -1)
+
+
+_LAMBERTW_TOLERANCE_REASON = (
+    "The input x is an exact double. W is well conditioned away from the branch point "
+    "(|x W'(x) / W(x)| = 1/|1 + W(x)| is at most 1 for W >= 0 and for W <= -2, and tends "
+    "to 0 as |W| grows) and ill-conditioned in x near x = -1/e, where W = -1 and "
+    "1/|1 + W| grows without bound, but that only matters for an inexact x: the quantity "
+    "a method needs there, x + 1/e, is within an ulp of exact when -1/e is carried as two "
+    "doubles (x + c1 is exact by Sterbenz's lemma, then + c2), and W is close to "
+    "-1 + p - p^2/3 with p = sqrt(2 e (x + 1/e)). 1e-13 as for the other functions"
+)
+
+LAMBERTW0 = Spec(
+    name="lambertw0",
+    description="Principal branch W0(x) of the Lambert W function: the w >= -1 with w e^w = x",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=_LAMBERTW_TOLERANCE_REASON,
+    grid_description=(
+        "the double nearest -1/e (just below -1/e), the doubles 1, 2, 3, 4, 8, 16, 64, 256 and "
+        "1024 steps above it and the doubles nearest -1/e + 10^-k for k = 1..16; "
+        "x = -i/64 for i = 1..23, +-10^-k for k = 1..20, -10^k for k = -300..-10 step 10, "
+        "+-5e-324, +-1e-310, +-2^-1022, x = 0..3 step 1/16, 3..15 step 1/4, 10^k for "
+        "k = 1..20 and -300..300 step 10, the largest double; and -0.375, -0.5, -1, -1e10, "
+        "-1e300. Points below -1/e (including the double nearest -1/e) are tagged pole: "
+        "W0 has no real value there"
+    ),
+    grid=_lambertw0_grid,
+    mpmath_fn=_mp_lambertw0,
+    scipy_name="scipy.special.lambertw (k = 0, real part where the imaginary part is 0)",
+    scipy_fn=_sc_lambertw0,
+    input_tags=_lambertw0_tags,
+)
+
+
+def _lambertwm1_grid() -> list[tuple[float]]:
+    # The secondary branch W-1, real for -1/e <= x < 0: the branch point
+    # region, x = -i/64 for i = 1..23, -10^-k for k = 1..20, the negative
+    # decades down to -1e-300 and the negative subnormals (W-1 is close to
+    # ln(-x) - ln(-ln(-x)) there, about -751 at -5e-324). x = 0, where W-1 is
+    # -inf, and six points outside the domain are tagged pole by the rule.
+    small = [float(f"1e-{k}") for k in range(1, 21)]
+    tiny = [5e-324, 1e-310, 2.0**-1022]
+    negative = [-i / 64 for i in range(1, 24)] + [-x for x in small + _decades()[:30] + tiny]
+    outside = [-0.375, -0.5, -1.0, 0.0, 5e-324, 0.5, 1.0]
+    points = sorted(set(_lambertw_branch_point_points() + negative + outside))
+    return [(x,) for x in points]
+
+
+def _lambertwm1_tags(x: float) -> list[str]:
+    # W-1 is real only for -1/e <= x < 0, and tends to -inf as x -> 0-.
+    return [POLE] if x >= 0 or _below_branch_point(x) else []
+
+
+def _mp_lambertwm1(x: mpmath.mpf) -> mpmath.mpf:
+    # mpmath's lambertw on branch k = -1, real for -1/e <= x < 0; tested like
+    # W0 (the defining equation with W <= -1, the branch point series and the
+    # expansion for x -> 0-).
+    return mpmath.lambertw(x, -1)
+
+
+LAMBERTWM1 = Spec(
+    name="lambertwm1",
+    description=(
+        "Secondary real branch W-1(x) of the Lambert W function: the w <= -1 with w e^w = x "
+        "(-1/e <= x < 0)"
+    ),
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=_LAMBERTW_TOLERANCE_REASON,
+    grid_description=(
+        "the double nearest -1/e (just below -1/e), the doubles 1, 2, 3, 4, 8, 16, 64, 256 and "
+        "1024 steps above it and the doubles nearest -1/e + 10^-k for k = 1..16; "
+        "x = -i/64 for i = 1..23, -10^-k for k = 1..20, -10^k for k = -300..-10 step 10, "
+        "-5e-324, -1e-310, -2^-1022; and -0.375, -0.5, -1, 0, 5e-324, 0.5, 1. Points "
+        "outside -1/e <= x < 0 are tagged pole: W-1 is -inf at 0 and has no real value "
+        "elsewhere"
+    ),
+    grid=_lambertwm1_grid,
+    mpmath_fn=_mp_lambertwm1,
+    scipy_name="scipy.special.lambertw (k = -1, real part where the imaginary part is 0)",
+    scipy_fn=_sc_lambertwm1,
+    input_tags=_lambertwm1_tags,
+)
+
+
+# Moduli of the parts of z on the complex Lambert W grid.
+_LAMBERTW_PARTS = [
+    5e-324,
+    1e-300,
+    1e-100,
+    1e-20,
+    1e-8,
+    0.25,
+    1.0,
+    4.0,
+    100.0,
+    1e8,
+    1e20,
+    1e100,
+    1e300,
+    _MAX_DOUBLE,
+]
+
+
+def _lambertw_in_region(k: int, x: float, y: float) -> bool:
+    # The region where both parts of W_k(x + iy) keep one sign, so that each
+    # part can be judged by its relative error (tested on a dense sample):
+    # - k = 0: Re W0 = 0 only where z = it e^(it) with |t| < pi/2, which has
+    #   Re z < 0 and |z| < pi/2; so Re W0 > 0 for Re z >= 0 (z != 0) and for
+    #   |z| > pi/2, and Im W0 has the sign of y (0 on the positive real axis).
+    # - k = +-1: Re W_k = 0 only where |z| = |Im W_k| < 3 pi, so Re W_k > 0
+    #   for |z| > 3 pi, and Im W_k has the sign of k there.
+    # The negative real axis is the branch cut (its side depends on the sign
+    # of a zero), so it is left out for every k.
+    if y == 0 and x < 0:
+        return False
+    with mpmath.workdps(30):
+        r2 = mpmath.mpf(x) ** 2 + mpmath.mpf(y) ** 2
+        if k == 0:
+            return x >= 0 or r2 > (mpmath.pi / 2) ** 2
+        return r2 > (3 * mpmath.pi) ** 2
+
+
+def _lambertw_grid() -> list[tuple[float, float, float]]:
+    values = sorted([0.0] + _LAMBERTW_PARTS + [-v for v in _LAMBERTW_PARTS])
+    return [
+        (float(k), x, y)
+        for k in (-1, 0, 1)
+        for x in values
+        for y in values
+        if _lambertw_in_region(k, x, y)
+    ]
+
+
+def _mp_lambertw(k: mpmath.mpf, x: mpmath.mpf, y: mpmath.mpf) -> tuple[mpmath.mpf, mpmath.mpf]:
+    # mpmath's complex lambertw on branch k (Corless et al.'s branches, the
+    # same as SciPy's). On the positive real axis W0 is real, so its imaginary
+    # part is exactly 0. Elsewhere one part can be far smaller than |W| (Im W0
+    # is about y W0'(x) near the real axis, Re W0 about y^2 on the imaginary
+    # axis), and the complex iteration carries an absolute error of a few
+    # ulps of |W| into each part. Extra digits cover that ratio: each pass
+    # adds 20 digits to what the smaller part's size asks for, until it asks
+    # for no more (up to about 660 at 5e-324 next to the largest double); the
+    # 50- and 100-digit agreement confirms it point by point.
+    k = int(k)
+    if k == 0 and y == 0 and x >= 0:
+        return mpmath.lambertw(x), mpmath.mpf(0)
+    extra = 20
+    while True:
+        with mpmath.extradps(extra):
+            w = mpmath.lambertw(mpmath.mpc(x, y), k)
+            smaller = min(abs(w.real), abs(w.imag))
+            need = int(mpmath.log10(abs(w) / smaller)) + 20
+        if need <= extra:
+            return +w.real, +w.imag
+        extra = need
+
+
+def _sc_lambertw(k: float, x: float, y: float) -> tuple[float, float]:
+    w = sc.lambertw(complex(x, y), int(k))
+    return float(w.real), float(w.imag)
+
+
+LAMBERTW = Spec(
+    name="lambertw",
+    description=(
+        "Lambert W function W_k(z) on branch k = -1, 0, 1 for z = x + iy, as its real and "
+        "imaginary parts (the w on branch k with w e^w = z)"
+    ),
+    inputs=("k", "x", "y"),
+    outputs=("re", "im"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Each part is judged on its own, and the grid keeps to the region where that is "
+        "fair: there Re W > 0, and Im W has the sign of y (k = 0) or of k (k = +-1) and is "
+        "zero only on the positive real axis for k = 0, where it is exactly 0. The inputs "
+        "are exact doubles and |1 + W| > 1 there (Re W > 0), so W is well "
+        "conditioned in z, and the smaller part follows from z without cancellation (for "
+        "example Im W0 = y W0'(x) + O(y^2) near the real axis), so a careful method loses "
+        "only a few ulps. 1e-13 as for the other functions. Near the branch point -1/e and "
+        "around the curves where a part changes sign, both parts pass through zeros; those "
+        "points, branches |k| >= 2 and the branch cut are not in this dataset"
+    ),
+    grid_description=(
+        "k = -1, 0, 1 and every pair of x and y in +-{0, 5e-324, 1e-300, 1e-100, 1e-20, "
+        "1e-8, 0.25, 1, 4, 100, 1e8, 1e20, 1e100, 1e300, the largest double} in the region "
+        "where both parts keep one sign: for k = 0, x >= 0 or |z| > pi/2; for k = +-1, "
+        "|z| > 3 pi; never the negative real axis (the branch cut)"
+    ),
+    grid=_lambertw_grid,
+    mpmath_fn=_mp_lambertw,
+    scipy_name="scipy.special.lambertw",
+    scipy_fn=_sc_lambertw,
+)
+
+
 # --- beta ------------------------------------------------------------------
 
 # Arguments of the complete beta function, all exact doubles: the smallest
@@ -5506,7 +5788,7 @@ TRIGAMMA = Spec(
 )
 
 ALL: tuple[Spec, ...] = (
-    ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
+    ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
     T_CDF, T_SF, T_PPF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,

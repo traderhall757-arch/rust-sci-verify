@@ -315,6 +315,243 @@ def test_faddeeva_grid_is_mirrored_and_in_the_upper_half_plane():
     } <= set(grid)
 
 
+_NEAREST_NEG_INV_E = -0.36787944117144233
+
+
+def _real_lambertw_points(spec):
+    return [x for (x,) in spec.grid() if POLE not in spec.input_tags(x)]
+
+
+@pytest.mark.parametrize(
+    "spec, on_branch",
+    [
+        (functions.LAMBERTW0, lambda w: w >= -1),
+        (functions.LAMBERTWM1, lambda w: w <= -1),
+    ],
+)
+def test_real_lambertw_satisfies_its_defining_equation_on_the_grid(spec, on_branch):
+    # w e^w = x, with w on the right side of -1 (W0 >= -1, W-1 <= -1): the
+    # definition, at every grid point that is not tagged.
+    with mpmath.workdps(50):
+        for x in _real_lambertw_points(spec):
+            w = spec.mpmath_fn(mpmath.mpf(x))
+            assert on_branch(w), x
+            assert close(w * mpmath.exp(w), mpmath.mpf(x), digits=45), x
+
+
+# W = -1 + p - p^2/3 + 11p^3/72 - 43p^4/540 + 769p^5/17280 - 221p^6/8505 + ...
+# with p = sqrt(2 (e x + 1)) for W0, and -p for W-1 (Corless et al. 1996,
+# eq. 4.22): the series at the branch point.
+_BRANCH_SERIES = [
+    -1,
+    1,
+    Fraction(-1, 3),
+    Fraction(11, 72),
+    Fraction(-43, 540),
+    Fraction(769, 17280),
+    Fraction(-221, 8505),
+]
+
+
+@pytest.mark.parametrize("offset", [1, 2, 4, 1024, 10**-12, 10**-10])
+def test_real_lambertw_near_branch_point_matches_its_series(offset):
+    # An integer offset counts doubles above the one nearest -1/e; a float is
+    # added to -1/e. p is at most 2.4e-5, so the omitted p^7 term is below
+    # 1e-30 relative.
+    if isinstance(offset, int):
+        x = _NEAREST_NEG_INV_E
+        for _ in range(offset):
+            x = math.nextafter(x, 0.0)
+    else:
+        x = functions._neg_inv_e(mpmath.mpf(offset))
+    with mpmath.workdps(80):
+        p = mpmath.sqrt(2 * (mpmath.e * mpmath.mpf(x) + 1))
+        w0 = mpmath.fsum(
+            mpmath.mpf(c.numerator) / c.denominator * p**n
+            for n, c in enumerate(map(Fraction, _BRANCH_SERIES))
+        )
+        wm1 = mpmath.fsum(
+            mpmath.mpf(c.numerator) / c.denominator * (-p) ** n
+            for n, c in enumerate(map(Fraction, _BRANCH_SERIES))
+        )
+    with mpmath.workdps(50):
+        assert close(functions.LAMBERTW0.mpmath_fn(mpmath.mpf(x)), w0, digits=30)
+        assert close(functions.LAMBERTWM1.mpmath_fn(mpmath.mpf(x)), wm1, digits=30)
+
+
+@pytest.mark.parametrize("x", [-0.3678794411714423, -0.3678794411714422, -0.36787943117144234])
+def test_real_lambertw_near_branch_point_matches_findroot(x):
+    # The second route the findings use where SciPy is also wrong: the root
+    # of w e^w = x by the Illinois method on a bracket on each side of -1, at
+    # 60 digits (w e^w is monotonic on each side). 60 digits leave about 52
+    # for w, since the slope e^w (1 + w) is about p ~ 1e-8 here.
+    with mpmath.workdps(60):
+        xm = mpmath.mpf(x)
+        p = mpmath.sqrt(2 * (mpmath.e * xm + 1))
+        f = lambda w: w * mpmath.exp(w) - xm
+        w0 = mpmath.findroot(f, (mpmath.mpf(-1), -1 + 2 * p), solver="illinois")
+        wm1 = mpmath.findroot(f, (-1 - 2 * p, mpmath.mpf(-1)), solver="illinois")
+    with mpmath.workdps(50):
+        assert close(functions.LAMBERTW0.mpmath_fn(xm), w0)
+        assert close(functions.LAMBERTWM1.mpmath_fn(xm), wm1)
+
+
+@pytest.mark.parametrize("x", [5e-324, -5e-324, 1e-150, -1e-150, 1e-20, -1e-20])
+def test_lambertw0_tiny_x_matches_maclaurin_series(x):
+    # W0(x) = x - x^2 + 3x^3/2 - 8x^4/3 + ... (Lagrange inversion, DLMF
+    # 4.13.5); for |x| <= 1e-20 three terms are exact to 40 digits.
+    with mpmath.workdps(50):
+        xm = mpmath.mpf(x)
+        assert close(functions.LAMBERTW0.mpmath_fn(xm), xm - xm**2 + 3 * xm**3 / 2)
+
+
+@pytest.mark.parametrize("x", [-1e-300, -5e-324, -1e-20])
+def test_lambertwm1_tiny_x_matches_asymptotic_expansion(x):
+    # W-1(x) = L1 - L2 + L2/L1 + L2 (L2 - 2) / (2 L1^2) + O((L2/L1)^3) with
+    # L1 = ln(-x), L2 = ln(-L1) (DLMF 4.13.11): at L1 below -46 the omitted
+    # terms are below 1e-3 of W, so this only pins the branch and the
+    # leading digits.
+    with mpmath.workdps(50):
+        l1 = mpmath.log(-mpmath.mpf(x))
+        l2 = mpmath.log(-l1)
+        approx = l1 - l2 + l2 / l1 + l2 * (l2 - 2) / (2 * l1**2)
+        assert close(functions.LAMBERTWM1.mpmath_fn(mpmath.mpf(x)), approx, digits=3)
+
+
+def test_real_lambertw_grids_and_tags():
+    w0 = [x for (x,) in functions.LAMBERTW0.grid()]
+    wm1 = [x for (x,) in functions.LAMBERTWM1.grid()]
+    assert sorted(w0) == w0 and len(set(w0)) == len(w0) == 300
+    assert sorted(wm1) == wm1 and len(set(wm1)) == len(wm1) == 106
+    # The double nearest -1/e is below -1/e, so it is tagged; the next one up
+    # is above it.
+    assert functions._neg_inv_e() == _NEAREST_NEG_INV_E
+    up = math.nextafter(_NEAREST_NEG_INV_E, 0.0)
+    for spec, grid in ((functions.LAMBERTW0, w0), (functions.LAMBERTWM1, wm1)):
+        assert {_NEAREST_NEG_INV_E, up} <= set(grid)
+        assert spec.input_tags(_NEAREST_NEG_INV_E) == [POLE]
+        assert spec.input_tags(up) == []
+    assert [x for x in w0 if functions.LAMBERTW0.input_tags(x)] == [
+        -1e300,
+        -1e10,
+        -1.0,
+        -0.5,
+        -0.375,
+        _NEAREST_NEG_INV_E,
+    ]
+    assert [x for x in wm1 if functions.LAMBERTWM1.input_tags(x)] == [
+        -1.0,
+        -0.5,
+        -0.375,
+        _NEAREST_NEG_INV_E,
+        0.0,
+        5e-324,
+        0.5,
+        1.0,
+    ]
+    assert {5e-324, -5e-324, 1.7976931348623157e308} <= set(w0)
+
+
+def test_real_lambertw_scipy_has_no_real_value_outside_the_domain():
+    assert math.isnan(functions.LAMBERTW0.scipy_fn(-0.5))
+    assert math.isnan(functions.LAMBERTWM1.scipy_fn(0.5))
+    assert functions.LAMBERTW0.scipy_fn(1.0) == pytest.approx(0.5671432904097838, rel=1e-15)
+
+
+def test_lambertw_satisfies_its_defining_equation_on_its_branch():
+    # w e^w = z, and w on branch k (Corless et al. 1996, section 4). For
+    # |z| >= 100 (every k = +-1 point) W_k is within about |ln L / L| < 0.4 of
+    # L - ln L with L = ln z + 2 pi i k (eq. 4.20), while the other solutions
+    # of w e^w = z are about 2 pi away. Below that (k = 0 only) the other
+    # solutions have Re w < -1 (W-1 on its real segment), |Im w| > pi, or Im w
+    # of the opposite sign to y (W-1 and W1 next to the cut).
+    with mpmath.workdps(30):
+        for k, x, y in functions.LAMBERTW.grid():
+            re, im = functions.LAMBERTW.mpmath_fn(*mp(k, x, y))
+            w, z = mpmath.mpc(re, im), mpmath.mpc(x, y)
+            assert abs(w * mpmath.exp(w) - z) <= abs(z) * mpmath.mpf(10) ** -25, (k, x, y)
+            if abs(z) >= 100:
+                big_l = mpmath.log(z) + 2j * mpmath.pi * k
+                assert abs(w - (big_l - mpmath.log(big_l))) < 0.4, (k, x, y)
+            else:
+                assert k == 0 and abs(im) < mpmath.pi and re > -1, (k, x, y)
+                assert mpmath.sign(im) == mpmath.sign(y), (k, x, y)
+
+
+def test_lambertw_parts_have_the_signs_the_tolerance_reason_states():
+    # Re W > 0, and Im W has the sign of y (k = 0) or of k, 0 only on the
+    # positive real axis for k = 0.
+    with mpmath.workdps(30):
+        for k, x, y in functions.LAMBERTW.grid():
+            re, im = functions.LAMBERTW.mpmath_fn(*mp(k, x, y))
+            expected = mpmath.sign(y) if k == 0 else mpmath.sign(k)
+            assert re > 0 or (x == 0 and y == 0), (k, x, y)
+            assert mpmath.sign(im) == expected, (k, x, y)
+
+
+@pytest.mark.parametrize("x", [0.25, 1.0, 1e8, 1e20, 1e300, 1.7976931348623157e308])
+def test_lambertw_near_real_axis_matches_first_order_expansion(x):
+    # W0(x + iy) = W0(x) + iy W0'(x) + O(y^2) with W0'(x) = W0 / (x (1 + W0))
+    # (differentiate w e^w = x): at y = 1e-300 the O(y^2) term is far below
+    # the 40 digits compared, so the tiny imaginary part tests the extra
+    # digits off the axis. This is also the second opinion where SciPy's
+    # imaginary part is wrong.
+    y = mpmath.mpf(1e-300)
+    with mpmath.workdps(80):
+        w = mpmath.lambertw(mpmath.mpf(x))
+        im = y * w / (x * (1 + w))
+    with mpmath.workdps(50):
+        re_got, im_got = functions.LAMBERTW.mpmath_fn(mpmath.mpf(0), mpmath.mpf(x), y)
+        assert close(re_got, w) and close(im_got, im)
+
+
+@pytest.mark.parametrize("y", [5e-324, 1e-100, 1e-20])
+def test_lambertw_imaginary_axis_matches_maclaurin_series(y):
+    # W0(z) = z - z^2 + 3z^3/2 - 8z^4/3 + ... at z = iy: Re W0 = y^2 - 8y^4/3
+    # + ..., Im W0 = y - 3y^3/2 + ... (both exact to 40 digits for
+    # y <= 1e-20). Re W0 is far below |W0| here, so this tests the extra
+    # digits for the smaller part.
+    with mpmath.workdps(50):
+        ym = mpmath.mpf(y)
+        re, im = functions.LAMBERTW.mpmath_fn(mpmath.mpf(0), mpmath.mpf(0), ym)
+        assert close(re, ym**2 - 8 * ym**4 / 3) and close(im, ym - 3 * ym**3 / 2)
+
+
+@pytest.mark.parametrize(
+    "k, x, y", [(0, 1.0, 1.0), (1, 100.0, -4.0), (-1, -1e8, 1e-20), (0, -4.0, 1e20)]
+)
+def test_lambertw_matches_findroot(k, x, y):
+    # The root of w e^w = z found by mpmath's secant method from the
+    # asymptotic start log z + 2 pi i k - log(log z + 2 pi i k), a different
+    # algorithm from mpmath's lambertw (Halley's iteration from its own
+    # start).
+    with mpmath.workdps(60):
+        z = mpmath.mpc(x, y)
+        lk = mpmath.log(z) + 2j * mpmath.pi * k
+        root = mpmath.findroot(lambda w: w * mpmath.exp(w) - z, lk - mpmath.log(lk))
+    with mpmath.workdps(50):
+        re, im = functions.LAMBERTW.mpmath_fn(*mp(k, x, y))
+        assert close(re, root.real) and close(im, root.imag)
+
+
+def test_lambertw_grid_is_the_region_of_its_tolerance_reason():
+    grid = functions.LAMBERTW.grid()
+    assert len(set(grid)) == len(grid) == 1821
+    assert {k for k, _, _ in grid} == {-1.0, 0.0, 1.0}
+    assert not any(y == 0 and x < 0 for _, x, y in grid)
+    with mpmath.workdps(30):
+        for k, x, y in grid:
+            r = mpmath.sqrt(mpmath.mpf(x) ** 2 + mpmath.mpf(y) ** 2)
+            assert (x >= 0 or r > mpmath.pi / 2) if k == 0 else r > 3 * mpmath.pi
+    assert {
+        (0.0, 0.0, 0.0),
+        (0.0, 0.0, 5e-324),
+        (0.0, 1e300, 1.0),
+        (1.0, -1e300, 1e100),
+        (-1.0, 1.7976931348623157e308, -1.7976931348623157e308),
+    } <= set(grid)
+
+
 @pytest.mark.parametrize(
     "a, b, exact",
     [

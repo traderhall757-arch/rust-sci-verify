@@ -1041,7 +1041,8 @@ _Updated at the end of every session. Start here._
     passes all of them and every grid point.
 
 - **Milestone 4, part 40: puruspe faddeeva** (follow-up;
-  `puruspe::faddeeva` on a new `faddeeva` dataset; PR #54):
+  `puruspe::faddeeva` on a new `faddeeva` dataset;
+  [PR #54](https://github.com/traderhall757-arch/rust-sci-verify/pull/54), merged):
   - New data: `faddeeva` (1,755 points, tolerance 1e-13 on each part). The
     complex value is two outputs, `re` and `im`, of two inputs `x` and `y`,
     so the data format and harness are unchanged. Grid: every pair of 65 x
@@ -1071,15 +1072,58 @@ _Updated at the end of every session. Start here._
     wedge): 2,299 failures, all inside the two wedges; none of the 1,029
     other points fails.
 
+- **Milestone 4, part 41: puruspe Lambert W** (follow-up; puruspe's
+  `lambert_w0`, `sp_lambert_w0`, `lambert_wm1`, `sp_lambert_wm1` and
+  `lambert_w`, re-exported from the `lambert_w` crate 1.2.34, on three new
+  datasets; PR #55):
+  - New data, tolerance 1e-13: `lambertw0` (300 points: the branch point
+    region, the doubles nearest -1/e + 10^-k, small, decade and subnormal
+    x of both signs, 0..15, up to the largest double; 6 points below -1/e
+    tagged pole, including the double nearest -1/e, which is 1.2e-17 below
+    it), `lambertwm1` (106 points in -1/e <= x < 0; 8 tagged pole) and
+    `lambertw` (1,821 points: branches k = -1, 0, 1, real and imaginary
+    parts as two outputs of k, x and y, like `faddeeva`). The complex grid
+    keeps to the region where both parts keep one sign (k = 0: x >= 0 or
+    |z| > pi/2; k = +-1: |z| > 3 pi; never the branch cut), so judging each
+    part by its relative error is fair. `mpmath.lambertw`, with extra digits
+    for the smaller part off the axes, tested against the defining equation
+    with the branch, the branch point series, the Maclaurin series, the
+    first-order expansion near the real axis and `mpmath.findroot`. SciPy
+    is wrong near -1/e (up to 7.4e-5 for W-1), at W-1(-5e-324) (-inf) and
+    in Im W0 just off the real axis for large x (40 points).
+  - **Finding 063** (high), approved by Claude after the checklist:
+    `lambert_w0` works with x + 1/e, so for |x| below about 1e-4 x's own
+    digits are lost (relative error about 1e-17 / |x|; for |x| below about
+    3e-17 every input gives -1.04e-17, the wrong sign for positive x; 95
+    points); `lambert_w0` and `lambert_wm1` form x + 1/e with a rounded
+    -1/e and lose up to 2.1e-9 within about 2e-8 of -1/e (17 points each),
+    and return -1 at the double nearest -1/e, which is below -1/e (no real
+    value). `sp_lambert_w0` and `sp_lambert_wm1` keep only their documented
+    24 bits (up to 6.2e-8; every point but x = 0).
+  - **Finding 064** (high), approved by Claude after the checklist:
+    `lambert_w` returns NaN, or just above the threshold its rough
+    starting guess (4.9e-5 off), for |z| above about 2e151 on every branch:
+    the Halley step's complex division (num-complex 0.4.6) squares the
+    divisor's modulus, which overflows (642 points, every one with a part
+    of z >= 1e300). Everything else on the complex grid passes (worst
+    4.2e-16), including the tiny parts near the axes.
+  - Random scans: seed 20261206 (3,990 real x) and 20261208 (2,000 small
+    x) for 063, seed 20261207 (3,000 complex z) for 064: failures only in
+    the groups above.
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
-   - All statrs hypothesis tests are now checked, and so is puruspe's
-     error function family, its `beta`, `dawson` and `faddeeva` (upper
-     half plane). **Suggested next:** puruspe's Lambert W functions
-     (`lambert_w`, `lambert_w0`, `lambert_wm1`, `sp_lambert_w0`,
-     `sp_lambert_wm1`), the last unchecked puruspe family; puruspe
-     re-exports them from the `lambert_w` crate (version in `Cargo.lock`).
+   - All statrs hypothesis tests are now checked, and so is every puruspe
+     family: the error functions, `beta`, `dawson`, `faddeeva` (upper half
+     plane) and the Lambert W functions (complex `lambert_w` in the region
+     where both parts keep one sign). **Next: the owner decides** whether
+     the statrs distributions below belong in Milestone 4.
+   - Optional: complex `lambert_w` outside that region (around the branch
+     point -1/e, |z| < 3 pi on branches +-1, branches |k| >= 2, the branch
+     cut). As for `faddeeva` below the real axis, the parts pass through
+     zeros there, so it needs a decision on how to judge those points (a
+     change to the conventions), which the owner makes.
    - Optional: `faddeeva` in the lower half plane. Both parts of w pass
      through zeros there, so a relative error per part is not a fair
      standard near them; it needs a decision on how to judge those points
@@ -1103,7 +1147,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 062 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 064 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1152,7 +1196,7 @@ _Updated at the end of every session. Start here._
   `digamma` and `trigamma` about 3 s together; `beta_cdf` and `beta_sf`
   about 17 s together; `f_cdf` and `f_sf` about 23 s together, `f_ppf`
   about 6 minutes; the three `expon` datasets about 3 s; `chi_ppf` about
-  15 s and `chi_cdf` + `chi_sf` about 1 s; the three `weibull` datasets under 1 s; the three `gumbel` datasets about 1 s; the three `laplace` datasets about 1 s; the three `levy` datasets about 1 s; `mannwhitneyu` under 1 s; `fisher_exact` about 2 s; `ks_1samp` about 8 s; `ks_2samp` under 1 s; `anderson` under 1 s; `erf` and `erfinv` under 1 s each; `faddeeva` about 11 s;
+  15 s and `chi_cdf` + `chi_sf` about 1 s; the three `weibull` datasets under 1 s; the three `gumbel` datasets about 1 s; the three `laplace` datasets about 1 s; the three `levy` datasets about 1 s; `mannwhitneyu` under 1 s; `fisher_exact` about 2 s; `ks_1samp` about 8 s; `ks_2samp` under 1 s; `anderson` under 1 s; `erf` and `erfinv` under 1 s each; `faddeeva` about 11 s; `lambertw0` and `lambertwm1` under 1 s, `lambertw` about 8 s;
   a full regeneration now takes about 26 minutes.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).
