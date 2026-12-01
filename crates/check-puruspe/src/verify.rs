@@ -98,6 +98,21 @@ fn puruspe_matches_reference() {
         }
         .run(inverfc_norm_ppf),
         Check {
+            function: "puruspe::inverf",
+            dataset: "erfinv",
+            expected: &[
+                Expected {
+                    finding: "059-puruspe-inverf",
+                    points: expected::INVERF,
+                },
+                Expected {
+                    finding: "059-puruspe-inverf",
+                    points: expected::INVERF_INVERFC,
+                },
+            ],
+        }
+        .run(|p| Outcome::scalar(puruspe::inverf(p.scalar("p")))),
+        Check {
             function: "puruspe::gammp",
             dataset: "gammainc",
             expected: &[Expected {

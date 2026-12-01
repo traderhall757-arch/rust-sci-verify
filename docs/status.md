@@ -945,7 +945,7 @@ _Updated at the end of every session. Start here._
 - **Milestone 4, part 36: puruspe erf, erfc and inverfc** (follow-up;
   `puruspe::erf` on a new `erf` dataset, `puruspe::erfc` on `erfc`,
   `puruspe::inverfc` on `norm_ppf`;
-  [PR #50](https://github.com/traderhall757-arch/rust-sci-verify/pull/50), open):
+  [PR #50](https://github.com/traderhall757-arch/rust-sci-verify/pull/50), merged):
   - New data: `erf` (211 points, tolerance 1e-13; x = 0..6 step 0.25,
     10^-k for k = 1..20, decades and subnormals, each with its negative),
     `mpmath.erf` tested against the lower incomplete gamma function, odd
@@ -967,13 +967,37 @@ _Updated at the end of every session. Start here._
     Maclaurin series near 0 and a remedy per `inverfc` cause passes all
     of them and every grid point.
 
+- **Milestone 4, part 37: puruspe inverf** (follow-up; `puruspe::inverf`
+  on a new `erfinv` dataset;
+  [PR #51](https://github.com/traderhall757-arch/rust-sci-verify/pull/51), open):
+  - New data: `erfinv` (263 points, tolerance 1e-13; p = i/64, 10^-k for
+    k = 1..20 and 30..300 step 10, the doubles nearest 1 - 10^-k for
+    k = 1..16, 5e-324, 1e-310, 2^-1022, each with its negative; p = +-1
+    tagged pole), `mpmath.erfinv` tested against the normal quantile
+    route, odd symmetry and the Maclaurin series.
+  - It fails 109 of 263 points: **finding 059** (high), approved by Claude
+    after the checklist. `inverf(p)` is `inverfc(1 - p)`, and rounding
+    1 - p is its own cause (104 points): for small |p| the answer keeps
+    only about 1e-16 / |p| relative accuracy, and below about 1e-16 every
+    p gives the same -2.02e-16 (wrong sign); near p = -1, 1 - p lies in
+    (1, 2) and is rounded (up to 1.8e-3 off on the grid, and
+    `inverf(-(1 - 2^-53))` = -100, true -5.86). Positive p near 1 passes
+    (1 - p is exact there). Where `inverfc`'s errors show first (finding
+    058; 5 points): +-100 at the poles p = +-1, and -2.02e-16 at p = 0
+    and +-5e-324.
+  - Random scan (seed 20261202, 3,000 points): 1,181 failures, all in
+    these groups (no panics). A copy using inverfc(1 - |p|) with the odd
+    symmetry for |p| >= 1/2 and Newton's method on the Maclaurin series
+    of erf for |p| < 1/2 passes all of them and every grid point.
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
-   - All statrs hypothesis tests are now checked. **Suggested next:**
-     puruspe `inverf` (needs an `erfinv` dataset; finding 058's notes say
-     what to expect). Still unchecked in puruspe after that: `beta`,
-     `dawson`, `faddeeva` and the Lambert W functions.
+   - All statrs hypothesis tests are now checked, and so is puruspe's
+     error function family. **Suggested next:** puruspe `beta` (the
+     complete beta function B(a, b); needs a `beta` dataset). Still
+     unchecked in puruspe after that: `dawson`, `faddeeva` and the
+     Lambert W functions.
    - Not yet listed anywhere: statrs `Triangular` and `Uniform` (closed form,
      continuous) and the discrete distributions (`Poisson`, `Binomial`,
      `Geometric`, `Hypergeometric`, ...); the owner decides whether they belong
@@ -992,7 +1016,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 058 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 059 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1037,7 +1061,7 @@ _Updated at the end of every session. Start here._
   `digamma` and `trigamma` about 3 s together; `beta_cdf` and `beta_sf`
   about 17 s together; `f_cdf` and `f_sf` about 23 s together, `f_ppf`
   about 6 minutes; the three `expon` datasets about 3 s; `chi_ppf` about
-  15 s and `chi_cdf` + `chi_sf` about 1 s; the three `weibull` datasets under 1 s; the three `gumbel` datasets about 1 s; the three `laplace` datasets about 1 s; the three `levy` datasets about 1 s; `mannwhitneyu` under 1 s; `fisher_exact` about 2 s; `ks_1samp` about 8 s; `ks_2samp` under 1 s; `anderson` under 1 s; `erf` under 1 s;
+  15 s and `chi_cdf` + `chi_sf` about 1 s; the three `weibull` datasets under 1 s; the three `gumbel` datasets about 1 s; the three `laplace` datasets about 1 s; the three `levy` datasets about 1 s; `mannwhitneyu` under 1 s; `fisher_exact` about 2 s; `ks_1samp` about 8 s; `ks_2samp` under 1 s; `anderson` under 1 s; `erf` and `erfinv` under 1 s each;
   a full regeneration now takes about 26 minutes.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).
