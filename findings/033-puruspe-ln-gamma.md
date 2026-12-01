@@ -35,6 +35,10 @@ dataset's log|Gamma| is not its contract; those 79 points are not run.
 
 `ln_gamma` is also the source of the accuracy floor of `betai`
 ([001](001-puruspe-betai.md)) and `gammp` ([002](002-puruspe-gammp.md)).
+On `reference/data/beta.jsonl`, 226 failures of `beta` are this finding's
+(list `BETA_LN_GAMMA` in `crates/check-puruspe/src/expected.rs`: correcting
+`ln_gamma` where it is wrong here makes them pass); the rest of `beta`'s
+failures are its own method ([060](060-puruspe-beta.md)).
 
 ## Reproduction
 

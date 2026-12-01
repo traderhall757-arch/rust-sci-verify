@@ -235,6 +235,76 @@ ERFINV = Spec(
 )
 
 
+# --- beta ------------------------------------------------------------------
+
+# Arguments of the complete beta function, all exact doubles: the smallest
+# subnormal and tiny decades (B is about 1/a + 1/b there, so it overflows at
+# 5e-324), small and moderate values with integers and half-integers (closed
+# forms), the overflow edge of Gamma (171.5), and large decades up to the
+# largest double, where ln Gamma(a + b) is up to about 1.3e311 and a + b
+# rounds when b is much smaller than a.
+_BETA_ARGS = (
+    5e-324, 1e-300, 1e-100, 1e-20, 1e-10, 1e-5, 0.001, 0.1, 0.25, 0.5, 0.75, 1.0,
+    1.5, 2.0, 2.5, 3.0, 4.5, 7.5, 10.0, 20.5, 50.0, 100.0, 171.5, 500.0, 1000.0,
+    1e4, 1e5, 1e6, 1e10, 1e15, 1e20, 1e50, 1e100, 1e200, 1e300, 1.7976931348623157e308,
+)  # fmt: skip
+
+
+def _beta_grid() -> list[tuple[float, float]]:
+    # B(a, b) = B(b, a), so every unordered pair once, with a <= b.
+    return [(a, b) for a, b in itertools.combinations_with_replacement(_BETA_ARGS, 2)]
+
+
+def _mp_beta(a: mpmath.mpf, b: mpmath.mpf) -> mpmath.mpf:
+    # B(a, b) = exp(ln Gamma(a) + ln Gamma(b) - ln Gamma(a + b)) (DLMF 5.12.1)
+    # with enough extra digits that the cancellation of the logarithms (up to
+    # about 1.3e311 here) and the rounding of a + b cost nothing at the
+    # working precision. mpmath.beta forms a + b at the working precision and
+    # is wrong for large a and small b: mpmath.beta(1e300, 1) is 1.0 at 50
+    # and at 100 digits, not 1e-300 (see the tests).
+    s = a + b  # an upper bound for the size check only
+    size = s * abs(mpmath.log(s)) + abs(mpmath.log(a)) + abs(mpmath.log(b)) + 1
+    extra = max(0, int(mpmath.ceil(mpmath.log10(size)))) + 10
+    with mpmath.extradps(extra):
+        a, b = +a, +b
+        log_beta = mpmath.loggamma(a) + mpmath.loggamma(b) - mpmath.loggamma(a + b)
+        return mpmath.exp(log_beta)
+
+
+BETA = Spec(
+    name="beta",
+    description="Complete beta function B(a, b) = Gamma(a) Gamma(b) / Gamma(a + b) for a, b > 0",
+    inputs=("a", "b"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The inputs a and b are exact doubles, and nothing in B(a, b) itself forces a loss "
+        "beyond a few ulps of arithmetic: methods exist that never round a + b or subtract "
+        "large logarithms (the Lanczos ratio used by Boost's beta, DiDonato and Morris's "
+        "algdiv and betaln for a large and b small). The loss of "
+        "exp(ln Gamma(a) + ln Gamma(b) - ln Gamma(a + b)), whose logarithms carry an absolute "
+        "error of about |ln Gamma(a + b)| times 2^-53 that becomes the relative error of the "
+        "result, and of rounding a + b when b is much smaller than a, belongs to that method, "
+        "not to the function. 1e-13 as for the other functions. SciPy's beta is within 9.9e-14 "
+        "except at 104 points with b from 171.5 to 1e100 and a at most 500, where it reaches "
+        "2.2e-9 (B(2.5, 1e6); mpmath.beta, where a + b is exact, confirms mpmath there), and "
+        "it is NaN at 7 points where B is 0 (ln B < -1e100): (1e100, 1e200), (1e100, 1e300), "
+        "(1e200, 1e300), and a = 1e100, 1e200, 1e300 or the largest double with b the largest "
+        "double"
+    ),
+    grid_description=(
+        "a <= b (B is symmetric) with a and b from {5e-324, 1e-300, 1e-100, 1e-20, 1e-10, 1e-5, "
+        "0.001, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 4.5, 7.5, 10, 20.5, 50, 100, 171.5, "
+        "500, 1000, 1e4, 1e5, 1e6, 1e10, 1e15, 1e20, 1e50, 1e100, 1e200, 1e300, the largest "
+        "double}: 666 pairs. B is about 1/a + 1/b for tiny a or b, so it is tagged overflow "
+        "where a = 5e-324; for large a and b it rounds to 0 or a subnormal"
+    ),
+    grid=_beta_grid,
+    mpmath_fn=_mp_beta,
+    scipy_name="scipy.special.beta",
+    scipy_fn=sc.beta,
+)
+
+
 # --- gammainc --------------------------------------------------------------
 
 _GAMMAINC_A = (0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0)
@@ -5222,8 +5292,8 @@ TRIGAMMA = Spec(
 )
 
 ALL: tuple[Spec, ...] = (
-    ERFCX, ERFC, ERF, ERFINV, GAMMA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV, YV,
-    YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
+    ERFCX, ERFC, ERF, ERFINV, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
+    YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
     T_CDF, T_SF, T_PPF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,
     WEIBULL_CDF, WEIBULL_SF, WEIBULL_PPF, LOGNORM_CDF, LOGNORM_SF, LOGNORM_PPF,
