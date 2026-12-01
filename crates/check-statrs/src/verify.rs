@@ -5,8 +5,8 @@ use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 use crate::expected;
 use statrs::distribution::{
     Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete, DiscreteCDF, Erlang, Exp,
-    FisherSnedecor, Gamma, Geometric, Gumbel, InverseGamma, Laplace, Levy, LogNormal, Normal,
-    Pareto, Poisson, StudentsT, Uniform, Weibull,
+    FisherSnedecor, Gamma, Geometric, Gumbel, InverseGamma, Laplace, Levy, LogNormal,
+    NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Uniform, Weibull,
 };
 use statrs::function::{beta, erf, gamma};
 use statrs::stats_tests::anderson_darling::anderson_darling;
@@ -145,6 +145,12 @@ fn binomial(n: f64, p: f64) -> Binomial {
 /// probability `p`.
 fn geometric(p: f64) -> Geometric {
     Geometric::new(p).expect("valid parameters")
+}
+
+/// The negative binomial distribution (failures before the `r`-th success)
+/// with success probability `p`.
+fn negative_binomial(r: f64, p: f64) -> NegativeBinomial {
+    NegativeBinomial::new(r, p).expect("valid parameters")
 }
 
 /// A count `k` of the data as statrs's `u64`. The data holds whole numbers up
@@ -940,6 +946,78 @@ fn statrs_matches_reference() {
             ],
         }
         .run(|p| Outcome::scalar(geometric(p.scalar("p")).inverse_cdf(p.scalar("q")) as f64)),
+        Check {
+            function: "statrs::distribution::NegativeBinomial::pmf",
+            dataset: "nbinom_pmf",
+            expected: &[Expected {
+                finding: "070-statrs-negative-binomial",
+                points: expected::NBINOM_PMF,
+            }],
+        }
+        .run(|p| {
+            let k = count(p.scalar("k"));
+            Outcome::scalar(negative_binomial(p.scalar("r"), p.scalar("p")).pmf(k))
+        }),
+        Check {
+            function: "statrs::distribution::NegativeBinomial::ln_pmf",
+            dataset: "nbinom_logpmf",
+            expected: &[Expected {
+                finding: "070-statrs-negative-binomial",
+                points: expected::NBINOM_LOGPMF,
+            }],
+        }
+        .run(|p| {
+            let k = count(p.scalar("k"));
+            Outcome::scalar(negative_binomial(p.scalar("r"), p.scalar("p")).ln_pmf(k))
+        }),
+        Check {
+            function: "statrs::distribution::NegativeBinomial::cdf",
+            dataset: "nbinom_cdf",
+            expected: &[Expected {
+                finding: "019-statrs-beta-cdf",
+                points: expected::NBINOM_CDF,
+            }],
+        }
+        .run(|p| {
+            let k = count(p.scalar("k"));
+            Outcome::scalar(negative_binomial(p.scalar("r"), p.scalar("p")).cdf(k))
+        }),
+        Check {
+            function: "statrs::distribution::NegativeBinomial::sf",
+            dataset: "nbinom_sf",
+            expected: &[
+                Expected {
+                    finding: "019-statrs-beta-cdf",
+                    points: expected::NBINOM_SF,
+                },
+                Expected {
+                    finding: "070-statrs-negative-binomial",
+                    points: expected::NBINOM_SF_ROUNDED,
+                },
+            ],
+        }
+        .run(|p| {
+            let k = count(p.scalar("k"));
+            Outcome::scalar(negative_binomial(p.scalar("r"), p.scalar("p")).sf(k))
+        }),
+        Check {
+            function: "statrs::distribution::NegativeBinomial::inverse_cdf",
+            dataset: "nbinom_ppf",
+            expected: &[
+                Expected {
+                    finding: "066-statrs-poisson-inverse-cdf",
+                    points: expected::NBINOM_PPF,
+                },
+                Expected {
+                    finding: "069-statrs-discrete-inverse-cdf-at-one",
+                    points: expected::NBINOM_PPF_AT_ONE,
+                },
+            ],
+        }
+        .run_with_time_limit(TIME_LIMIT, |p| {
+            let q = p.scalar("q");
+            Outcome::scalar(negative_binomial(p.scalar("r"), p.scalar("p")).inverse_cdf(q) as f64)
+        }),
         Check {
             function: "statrs::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",

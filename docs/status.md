@@ -1187,7 +1187,7 @@ _Updated at the end of every session. Start here._
     wrong with a finding (the existing rule), not a convention.
 - **Milestone 4, part 44: statrs Geometric, and Poisson at level 1**
   (statrs's `Geometric` `pmf`, `ln_pmf`, `cdf`, `sf` and `inverse_cdf`, on
-  five new datasets, plus Poisson's `inverse_cdf(1)`):
+  five new datasets, plus Poisson's `inverse_cdf(1)`; PR #59):
   - New data on 16 success probabilities p from 1e-300 to 1: `geom_pmf`
     (tolerance 2e-13), `geom_logpmf` (1e-13), `geom_cdf` (1e-13) and
     `geom_sf` (2e-13), 436 points each (counts from a fixed list up to 1e18,
@@ -1215,6 +1215,49 @@ _Updated at the end of every session. Start here._
   - Random scans: seed 20261215 (4,000 points) and 20261216 (1,000) for
     068, a xorshift seeded 20261217 (2,000) for 069: failures only in the
     groups above.
+- **Milestone 4, part 45: statrs NegativeBinomial** (statrs's
+  `NegativeBinomial` `pmf`, `ln_pmf`, `cdf`, `sf` and `inverse_cdf`, on
+  five new datasets):
+  - New data on 10 shapes r from 0.01 to 1e8 and 10 success probabilities p
+    from 1e-300 to 1: `nbinom_pmf` (tolerance 2e-13), `nbinom_logpmf`
+    (1e-13), `nbinom_cdf` and `nbinom_sf` (1e-12, the betainc tolerance),
+    1772 points each (counts from a fixed list up to 1e18 and
+    floor(mean + j sd)), and `nbinom_ppf` (1166 points: 6 r x 8 p x the 27
+    `gamma_ppf` probabilities including 1, tolerance 0, 130 points within
+    the margin of a step left out; every quantile is an exact double, the
+    largest 454748627). New tag rules: `nbinom_logpmf` is `pole` at p = 1
+    with k != 0 (log 0; 140 points), `nbinom_ppf` at q = 1 with p < 1
+    (+inf; 42 points). pmf from log-gamma terms with log1p(-p) of the exact
+    p and extra bits for small p; cdf and sf are the incomplete beta routes
+    I_p(r, k + 1) and I_(1-p)(k + 1, r); the quantile walks from a
+    Cornish-Fisher start with the cdf and sf routes. Tested against the
+    product formula, the ratio product for fractional r, the finite sum,
+    the shifted geometric distribution at r = 1 and the routes on both
+    sides of each quantile. SciPy's `pmf` and `logpmf` fail 59 and 399
+    points, its `ppf` 74.
+  - **Finding 070** (high), approved by Claude after the checklist:
+    `ln_pmf` adds and subtracts three `ln_gamma` terms that cancel, so for
+    large r or k it loses digits (371 `pmf` and 412 `ln_pmf` points; 14
+    `pmf` values above 1 or inf; on ordinary inputs up to 1.3e-11 and
+    2.6e-8); it returns NaN at p = 1, k = 0 where the pmf is 1 (10 and 10);
+    `sf` passes a rounded 1 - p to `beta_reg`, so it is 1 for every
+    p <= 1e-17 (89 points).
+  - **Finding 019 extended**: `cdf` and `sf` are `beta_reg` with shapes up
+    to r and k + 1; its prefactor and 140-step cap give 17 `cdf` and 8 `sf`
+    values that are not probabilities (2.27 and -1.27 at r = 1e8 where both
+    are 0.5) and digits lost elsewhere (9.1% off at r = 1e4, p = 1e-10;
+    up to 2.6e-9 for r <= 1000, p >= 0.001); 258 and 213 points (89 more
+    `sf` points are finding 070's).
+  - **Finding 066 extended**: the same default `inverse_cdf` is off in the
+    upper tail (16 points, off by 1 to 2,001), at q = 5e-324 (4 points, by
+    3 to 1,394), in the middle at r = 1e5, p = 0.001 (4), and **panics** at
+    p = 1e-10 (4); 28 points.
+  - **Finding 069 extended**: `inverse_cdf(1)` returns `u64::MAX` at all
+    42 points with p < 1 (and 0 off the grid when p is within 1e-15 of 1
+    or p^r rounds to 1).
+  - Random scans: seed 20261218 (finding 070 and the 019 extension),
+    20261219 (066) and 20261220 (1,000 points, 069): failures only in the
+    groups above.
 
 ## Next
 
@@ -1223,11 +1266,12 @@ _Updated at the end of every session. Start here._
      family: the error functions, `beta`, `dawson`, `faddeeva` (upper half
      plane) and the Lambert W functions (complex `lambert_w` in the region
      where both parts keep one sign). statrs `Poisson` is checked
-     (part 42), `Binomial` (part 43) and `Geometric` (part 44, which also
-     added Poisson's `inverse_cdf(1)`, finding 069). The owner settled that the
-     remaining statrs distributions join Milestone 4 (2026-12-01).
+     (part 42), `Binomial` (part 43), `Geometric` (part 44, which also
+     added Poisson's `inverse_cdf(1)`, finding 069) and `NegativeBinomial`
+     (part 45). The owner settled that the remaining statrs distributions
+     join Milestone 4 (2026-12-01).
      **Next**: the other statrs discrete distributions (`Hypergeometric`,
-     `NegativeBinomial`, `DiscreteUniform`, `Bernoulli`, ...), then
+     `DiscreteUniform`, `Bernoulli`, ...), then
      `Triangular` and `Uniform`, then the property checks below.
    - Settled by the owner (2026-12-01): `entropy` and `median` are skipped
      for now (for every distribution; `mean` and `variance` are closed
@@ -1236,7 +1280,8 @@ _Updated at the end of every session. Start here._
      crate wrong and gets a finding under the existing rule (conventions:
      a finite value at an overflow point), not a new convention. Where the
      true quantile at q = 1 is finite (Binomial: n), check it like any
-     point. Done for Poisson and Geometric (finding 069); every later
+     point. Done for Poisson, Geometric and NegativeBinomial (finding 069);
+     every later
      distribution with an unbounded support includes q = 1 the same way.
    - Optional: complex `lambert_w` outside that region (around the branch
      point -1/e, |z| < 3 pi on branches +-1, branches |k| >= 2, the branch
@@ -1250,7 +1295,7 @@ _Updated at the end of every session. Start here._
      the conventions, so the owner decides.
    - Still to do from that decision (settled, not open): statrs `Triangular` and `Uniform`
      (closed form, continuous) and the remaining discrete distributions
-     (`Hypergeometric`, `NegativeBinomial`, ...). `Hypergeometric` already has
+     (`Hypergeometric`, `DiscreteUniform`, ...). `Hypergeometric` already has
      finding 052 (seen through Fisher's test). The default discrete
      `inverse_cdf` of finding 066 is shared by every discrete distribution
      that does not override it.
@@ -1272,7 +1317,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 069 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 070 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1330,7 +1375,9 @@ _Updated at the end of every session. Start here._
   `poisson_sf` about 33 s, `poisson_ppf` about 1.7 minutes (with p = 1);
   `binom_pmf` and `binom_logpmf` under 1 s each, `binom_cdf` + `binom_sf`
   about 17 s, `binom_ppf` about 1 minute; the five `geom` datasets under
-  1 s together; a full regeneration took about
+  1 s together; `nbinom_pmf` and `nbinom_logpmf` under 3 s each,
+  `nbinom_cdf` and `nbinom_sf` about 30 s each, `nbinom_ppf` about
+  5 minutes; a full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).

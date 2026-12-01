@@ -1,6 +1,7 @@
-# 069: statrs Poisson and Geometric inverse_cdf(1) return a finite count (u64::MAX, or 0) where the quantile is +inf
+# 069: statrs Poisson, Geometric and NegativeBinomial inverse_cdf(1) return a finite count (u64::MAX, or 0) where the quantile is +inf
 
-- **Crate / version:** statrs 0.19.1 (`statrs::distribution::Poisson`,
+- **Crate / version:** statrs 0.19.1 (`statrs::distribution::Poisson` and,
+  since 2026-12-01 (part 45), `statrs::distribution::NegativeBinomial`,
   through the default `DiscreteCDF::inverse_cdf`, and
   `statrs::distribution::Geometric`, through its own `inverse_cdf`)
 - **Severity:** high (silently wrong answers: an ordinary finite count,
@@ -9,21 +10,25 @@
 - **Status:** approved (Claude, checklist complete, 2026-12-01)
 - **Affected inputs:** every point at level 1 with an unbounded support: the
   20 points with p = 1 of `reference/data/poisson_ppf.jsonl` (one per rate)
-  and the 15 points with q = 1 and p < 1 of `reference/data/geom_ppf.jsonl`.
-  The exact lists are `POISSON_PPF_AT_ONE` and `GEOM_PPF_AT_ONE` in
+  the 15 points with q = 1 and p < 1 of `reference/data/geom_ppf.jsonl`
+  and the 42 points with q = 1 and p < 1 of
+  `reference/data/nbinom_ppf.jsonl` (section "NegativeBinomial"). The exact
+  lists are `POISSON_PPF_AT_ONE`, `GEOM_PPF_AT_ONE` and `NBINOM_PPF_AT_ONE` in
   `crates/check-statrs/src/expected.rs`, the report is
   [reports/statrs-0.19.1.md](../reports/statrs-0.19.1.md). The points are
   tagged `pole` by rule (the quantile is +inf), and a finite value at a pole
   is crate wrong (`docs/conventions.md`; the owner confirmed on 2026-12-01
   that a finite quantile where the true answer is +inf is crate wrong, not a
   convention). Two outcomes:
-  1. **`u64::MAX`** at 18 Poisson rates (1e-10 to 1e8) and at all 15
-     Geometric p < 1. `u64::MAX` is the type's largest value, which statrs
+  1. **`u64::MAX`** at 18 Poisson rates (1e-10 to 1e8), at all 15
+     Geometric p < 1 and at all 42 NegativeBinomial points. `u64::MAX` is the type's largest value, which statrs
      uses as a stand-in for infinity (`max()`), but the caller receives a
      normal count.
   2. **0** at the Poisson rates 1e-300 and 1e-100 (off the grid: every rate
      up to 5.551115123125795e-17, just above 2^-54). That is the smallest
-     count, the opposite of the right answer.
+     count, the opposite of the right answer. NegativeBinomial does the
+     same off the grid, for p within 1e-15 of 1 and wherever p^r rounds to
+     1.
 
 `Binomial` is not affected: its support ends at n, and `inverse_cdf(1) = n`
 is right. A level of exactly 0 is right everywhere (finding 066 and the
@@ -104,6 +109,66 @@ returns inf at all 35 points.
    must check for. Returning 0 for tiny rates is wrong under any reading;
    testing `p == 1` before the minimum would at least make it consistent.
 
+## NegativeBinomial (added 2026-12-01)
+
+`NegativeBinomial::inverse_cdf` is the default `DiscreteCDF::inverse_cdf`,
+like Poisson's, and `NegativeBinomial::max()` is `u64::MAX`. At q = 1 it
+returns `u64::MAX` at all 42 grid points with p < 1 (6 values of r from
+0.01 to 1e5 times 7 values of p from 1e-10 to 1 - 1e-10; list
+`NBINOM_PPF_AT_ONE`). For p < 1 every pmf term
+Gamma(r + k) / (Gamma(r) k!) p^r (1 - p)^k is positive, so the cdf stays
+below 1 at every finite k and the quantile is +inf; the tagging rule
+`_nbinom_ppf_tags` and its test `test_nbinom_poles_are_tagged_by_rule` put
+the pole exactly there (not at p = 1, where all the mass is at 0, the
+quantile is 0, and statrs returns 0). SciPy (`scipy.stats.nbinom.ppf`)
+returns inf at all 42.
+
+### Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add statrs@=0.19.1
+use statrs::distribution::{DiscreteCDF, NegativeBinomial};
+
+fn main() {
+    // The true quantile at level 1 is +inf for each of these (p < 1).
+    let nb = |r: f64, p: f64| NegativeBinomial::new(r, p).unwrap();
+    println!("{:?}", nb(10.0, 0.5).inverse_cdf(1.0));
+    println!("{:?}", nb(0.01, 1e-10).inverse_cdf(1.0));
+    println!("{:?}", nb(1e6, 0.9999999999999999).inverse_cdf(1.0));
+    println!("{:?}", nb(0.001, 0.99999999999999).inverse_cdf(1.0));
+}
+```
+
+This is the program that was run (release and debug mode give the same
+output): 18446744073709551615 twice, then 0 twice (the last two are off the
+grid).
+
+| r | p | Crate | mpmath (true value) | SciPy |
+|---|---|---|---|---|
+| 10 | 0.5 | 18446744073709551615 | +inf | inf |
+| 0.01 | 1e-10 | 18446744073709551615 | +inf | inf |
+| 1e6 | 0.9999999999999999 | 0 | +inf | inf |
+| 0.001 | 0.99999999999999 | 0 | +inf | inf |
+
+### Checklist for the NegativeBinomial points
+
+1. **Reproduced** with the program above in a fresh `cargo new` project
+   (`statrs = "=0.19.1"`, release and debug mode).
+2. **Arbiter checked**: no mpmath value is needed (+inf); the tagging rule
+   is tested as above, and the identity it rests on is stated above.
+3. **Second opinion**: SciPy, see above.
+4. **Off-grid**: 1,000 random points (Python `random.Random(20261220)`):
+   r = 10^u with u uniform in [-4, 8]; p = 10^v with v uniform in [-300, 0]
+   for 60% of them and 1 - 10^w with w uniform in [-15.9, -0.3] for the
+   rest. 962 return `u64::MAX` and 38 return 0: 24 with p within 1e-15 of
+   1 and 14 where p^r is exactly 1 as a double (tiny r with p next to 1,
+   for example r = 0.001, p = 1 - 1e-14). None returns anything else.
+5. **Root cause**: as for Poisson, the default search returns the minimum 0
+   when q <= cdf(0), and only after that tests q == 1. `cdf(0)` is
+   `beta_reg(r, 1, p)`, which is exactly 1 when p is within 1e-15 of 1
+   (finding 019) and when p^r rounds to 1; then 0 is returned at q = 1.
+   Otherwise `max()`, `u64::MAX`, is returned.
+
 ## Notes
 
 A level of exactly 1 comes up when a caller asks for the end of a 100%
@@ -113,5 +178,6 @@ and `k as f64` is 1.8e19, a plausible-looking number; with 0 back (tiny
 rates) the "upper end" is below every other quantile. The count is wrong
 only at level exactly 1; every level below 1 that a double can hold has a
 finite quantile, which findings 066 and 068 cover. Other statrs discrete
-distributions with an unbounded support (for example `NegativeBinomial`) are
-checked in their own parts.
+distributions with an unbounded support are checked in their own parts;
+`NegativeBinomial` (part 45) has the same problem, section
+"NegativeBinomial".
