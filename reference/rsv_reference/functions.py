@@ -145,6 +145,45 @@ ERFC = Spec(
 )
 
 
+# --- erf -------------------------------------------------------------------
+
+
+def _erf_grid() -> list[tuple[float]]:
+    # erf is odd, so every point comes with its negative. Dense part through
+    # the range where erf is not +-1 in double precision (it rounds to 1 from
+    # about x = 5.9), small arguments 10^-k where 1 - erfc(x) would cancel,
+    # decades, and the subnormal and smallest normal doubles.
+    dense = [i / 4 for i in range(25)]
+    small = [float(f"1e-{k}") for k in range(1, 21)]
+    tiny = [5e-324, 1e-310, 2.0**-1022]
+    positive = dense + small + _decades() + tiny
+    points = sorted(set(positive + [-x for x in positive]))
+    return [(x,) for x in points]
+
+
+ERF = Spec(
+    name="erf",
+    description="Error function erf(x) = 2/sqrt(pi) * integral from 0 to x of exp(-t^2) dt",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "erf is well conditioned everywhere: |x erf'(x) / erf(x)| <= 1 (the bound is reached "
+        "as x -> 0), so an exact input costs nothing beyond a few ulps of arithmetic (the "
+        "Maclaurin series near 0 and 1 - erfc(x) where erfc(x) <= 1/2 both reach that). "
+        "1e-13 as for the other functions"
+    ),
+    grid_description=(
+        "x = 0..6 step 0.25, 10^-k for k = 1..20, 10^k for k = -300..300 step 10, 5e-324, "
+        "1e-310 and 2^-1022, each with its negative; erf(x) rounds to +-1 from about "
+        "|x| = 5.9"
+    ),
+    grid=_erf_grid,
+    mpmath_fn=mpmath.erf,
+    scipy_name="scipy.special.erf",
+    scipy_fn=sc.erf,
+)
+
+
 # --- gammainc --------------------------------------------------------------
 
 _GAMMAINC_A = (0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0)
@@ -5132,7 +5171,7 @@ TRIGAMMA = Spec(
 )
 
 ALL: tuple[Spec, ...] = (
-    ERFCX, ERFC, GAMMA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV, YV,
+    ERFCX, ERFC, ERF, GAMMA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV, YV,
     YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
     T_CDF, T_SF, T_PPF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,

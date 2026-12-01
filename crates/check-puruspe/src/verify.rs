@@ -24,6 +24,16 @@ fn gamma_not_negative() -> Dataset {
     data
 }
 
+/// `inverfc` on the normal quantile data, through Phi^-1(p) = -sqrt(2)
+/// erfc^-1(2p) (DLMF 7.17.2 with Phi(x) = erfc(-x / sqrt 2) / 2, DLMF 7.18).
+/// puruspe has no normal quantile; this is how its users get one. 2p is
+/// exact (p <= 1), so `inverfc` sees an exact input, and the product with
+/// the rounded sqrt(2) adds at most about 2.2e-16 relative error, far below
+/// the 1e-13 tolerance.
+fn inverfc_norm_ppf(p: &Point) -> Outcome {
+    Outcome::scalar(-std::f64::consts::SQRT_2 * puruspe::inverfc(2.0 * p.scalar("p")))
+}
+
 /// `Y_n` through the integer-order function (the data has integer orders only).
 fn yn(p: &Point) -> Outcome {
     Outcome::scalar(puruspe::Yn(p.scalar("nu") as u32, p.scalar("x")))
@@ -63,6 +73,30 @@ fn puruspe_matches_reference() {
             expected: &[],
         }
         .run(|p| Outcome::scalar(puruspe::erfcx(p.scalar("x")))),
+        Check {
+            function: "puruspe::erf",
+            dataset: "erf",
+            expected: &[Expected {
+                finding: "058-puruspe-erf",
+                points: expected::ERF,
+            }],
+        }
+        .run(|p| Outcome::scalar(puruspe::erf(p.scalar("x")))),
+        Check {
+            function: "puruspe::erfc",
+            dataset: "erfc",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(puruspe::erfc(p.scalar("x")))),
+        Check {
+            function: "puruspe::inverfc",
+            dataset: "norm_ppf",
+            expected: &[Expected {
+                finding: "058-puruspe-erf",
+                points: expected::INVERFC,
+            }],
+        }
+        .run(inverfc_norm_ppf),
         Check {
             function: "puruspe::gammp",
             dataset: "gammainc",
