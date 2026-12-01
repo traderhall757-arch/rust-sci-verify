@@ -969,7 +969,7 @@ _Updated at the end of every session. Start here._
 
 - **Milestone 4, part 37: puruspe inverf** (follow-up; `puruspe::inverf`
   on a new `erfinv` dataset;
-  [PR #51](https://github.com/traderhall757-arch/rust-sci-verify/pull/51), open):
+  [PR #51](https://github.com/traderhall757-arch/rust-sci-verify/pull/51), merged):
   - New data: `erfinv` (263 points, tolerance 1e-13; p = i/64, 10^-k for
     k = 1..20 and 30..300 step 10, the doubles nearest 1 - 10^-k for
     k = 1..16, 5e-324, 1e-310, 2^-1022, each with its negative; p = +-1
@@ -990,14 +990,41 @@ _Updated at the end of every session. Start here._
     symmetry for |p| >= 1/2 and Newton's method on the Maclaurin series
     of erf for |p| < 1/2 passes all of them and every grid point.
 
+- **Milestone 4, part 38: puruspe beta** (follow-up; `puruspe::beta` on a
+  new `beta` dataset;
+  [PR #52](https://github.com/traderhall757-arch/rust-sci-verify/pull/52), merged):
+  - New data: `beta` (666 points, tolerance 1e-13; every unordered pair
+    a <= b from 36 values: 5e-324, decades 1e-300 to 1e-5, 0.001 to 1000
+    with integers and half-integers, 1e4 to 1e300 and the largest double;
+    a = 5e-324 tagged overflow by the rule). Its own route,
+    exp(ln Gamma(a) + ln Gamma(b) - ln Gamma(a + b)) with up to about 330
+    extra digits, because `mpmath.beta` forms a + b at the working
+    precision (`mpmath.beta(1e300, 1)` = 1 at 50 and 100 digits); tested
+    against B(1, b) = 1/b, factorials, the reflection formula,
+    `mpmath.beta` where a + b is exact, the integral and the asymptotics at
+    the grid's ends. SciPy is wrong at 111 points (up to 2.2e-9, and NaN
+    where B is 0 for a >= 1e100).
+  - It fails 582 of 666: **every** point where B is a nonzero double.
+    **Finding 060** (high), approved by Claude after the checklist: `beta`
+    is exp(ln_gamma(a) + ln_gamma(b) - ln_gamma(a + b)), so the absolute
+    error of the logarithms becomes the relative error of B (356 points,
+    list `BETA`): 1.0 at 135 points with b >= 1e20 (B(1, 1e300) is 1e-300),
+    NaN at b = the largest double, 144x off at B(4.5, 1e15), 3e-11 at
+    B(10, 10). The other 226 (list `BETA_LN_GAMMA`, cited to
+    finding 033) pass once `ln_gamma`'s own errors are corrected: +inf or
+    NaN for tiny a, up to 8.3e-8 elsewhere.
+  - Random scan (seed 20261203, 4,000 pairs): 3,191 of the 3,192 with a
+    normal B fail (1,784 this finding's, the rest 033's by the same rule);
+    only points where B underflows pass reliably.
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
    - All statrs hypothesis tests are now checked, and so is puruspe's
-     error function family. **Suggested next:** puruspe `beta` (the
-     complete beta function B(a, b); needs a `beta` dataset). Still
-     unchecked in puruspe after that: `dawson`, `faddeeva` and the
-     Lambert W functions.
+     error function family and its `beta`. **Suggested next:** puruspe
+     `dawson` (Dawson's integral; needs a `dawson` dataset). Still
+     unchecked in puruspe after that: `faddeeva` and the Lambert W
+     functions.
    - Not yet listed anywhere: statrs `Triangular` and `Uniform` (closed form,
      continuous) and the discrete distributions (`Poisson`, `Binomial`,
      `Geometric`, `Hypergeometric`, ...); the owner decides whether they belong
@@ -1016,7 +1043,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 059 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 060 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1038,6 +1065,10 @@ _Updated at the end of every session. Start here._
 - The owner merges PRs without reviewing the numerical details (unfamiliar
   with the field), so CI checks and the evidence in each PR carry the
   verification; keep them complete and honest.
+- **Claude sessions merge their own PRs** (owner, 2026-12-01): with a merge
+  commit, once every required check passes and the branch is up to date with
+  `main`; the owner can say stop at any time. `CLAUDE.md` rules 11 and 12
+  record it. Direct commits to `main` stay forbidden.
 - The `betai` accuracy floor (Boost-style prefactor, better `ln_gamma`; also
   helps `gammp`) becomes a later milestone, after Milestone 4.
 
