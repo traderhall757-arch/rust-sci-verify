@@ -1367,6 +1367,42 @@ _Updated at the end of every session. Start here._
   - Random scans: seed 20261226 (3,000 points, four methods) and 20261227
     (2,000 quantiles): failures only in the groups above.
 
+- **Milestone 4, part 49: statrs Triangular** (statrs's `Triangular`
+  `cdf`, `sf` and `inverse_cdf`, on three new datasets, SciPy's `triang`;
+  `pdf` is not checked):
+  - New data on 13 parameter sets (a, b, c) from (0, 1, 1/2) and the mode
+    at either end or 2^-30 from it, to widths 2^-1000, 2^-500, 2^500,
+    2^1000 and (-2^1023, 2^1023), where b - a itself overflows:
+    `triang_cdf` and `triang_sf` (1115 points each: x on a grid of
+    positions across the support, near both ends and the mode, outside it,
+    and +-1e308, kept where x - a and b - x are exact) and `triang_ppf`
+    (377 points: the 27 `gamma_ppf` levels plus 2^-30 and 1 - 2^-30;
+    q = 0 and 1 are a and b, finite). Tolerance 1e-13 each; no tags. The
+    routes use positive terms only (no "1 - ratio", and the quantile forms
+    both Q - a and b - Q without subtracting), tested against exact
+    fractions at every point, quadrature of the density at six points, the
+    naive quantile formulas at 2400 bits and the cdf at the result. SciPy
+    fails 84 `cdf`, 121 `sf` and 44 `ppf` points (its width overflows at
+    a = -2^1023, `sf` is 1 - `cdf`, and its quantile has statrs's
+    cancellation and underflow).
+  - **Finding 073** (high), approved by Claude after the checklist: `cdf`
+    and `sf` form (x - a)^2 / ((b - a)(c - a)) and its mirror as written,
+    so beyond widths of about 2^+-511 the products overflow or underflow
+    and the result is NaN, inf or 0 (236 points of each), and "1 - ratio"
+    cancels where the result is small, with the mode near an end (3 points
+    of each, up to 4.7e-10 off on the grid; `cdf(1e-17)` is 0 at (0, 1, 0)
+    off the grid). 239 points of each.
+  - **Finding 074** (high), approved by Claude after the checklist:
+    `inverse_cdf` takes the square root of the product as written, so it
+    returns inf or -inf at the huge widths, a or b instead of the mode at
+    width 2^-1000, and 0 where a small p underflows the product (89
+    points); and b - sqrt(..) cancels where the quantile is near a (the
+    mode at or near a, small p): 0 instead of 5e-21 at (0, 1, 0),
+    p = 1e-20, 8.3e-8 off at p = 1e-10 (8 points). 97 points.
+  - Random scans: seed 20261228 (3,000 points, `cdf` and `sf`) and 20261229
+    (2,000 quantiles): failures only in the groups above; a copy with
+    products of ratios and positive terms passes every scan and grid point.
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
@@ -1376,11 +1412,11 @@ _Updated at the end of every session. Start here._
      where both parts keep one sign). statrs `Poisson` is checked
      (part 42), `Binomial` (part 43), `Geometric` (part 44, which also
      added Poisson's `inverse_cdf(1)`, finding 069), `NegativeBinomial`
-     (part 45), `Hypergeometric` (part 46), `DiscreteUniform` (part 47)
-     and `Bernoulli` (part 48).
+     (part 45), `Hypergeometric` (part 46), `DiscreteUniform` (part 47),
+     `Bernoulli` (part 48) and `Triangular` (part 49).
      The owner settled that the remaining statrs distributions
      join Milestone 4 (2026-12-01).
-     **Next**: `Triangular` (part 49) and `Uniform` (part 50), then the
+     **Next**: `Uniform` (part 50), then the
      property checks below (part 51). statrs's other discrete types
      (`Categorical`, `Dirac`, `Empirical`, `Multinomial`) are not in that
      part list; whether they join is the owner's call.
@@ -1427,7 +1463,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 072 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 074 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1490,7 +1526,7 @@ _Updated at the end of every session. Start here._
   5 minutes; `hypergeom_pmf`, `hypergeom_logpmf`, `hypergeom_cdf` and
   `hypergeom_sf` under 3 s each, `hypergeom_ppf` about 46 s; the five
   `randint` datasets under 1 s together; the five `bernoulli` datasets
-  under 1 s together; a full regeneration took about
+  under 1 s together; the three `triang` datasets under 1 s together; a full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).

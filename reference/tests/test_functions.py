@@ -5275,3 +5275,122 @@ def test_bernoulli_ppf_matches_exact_fractions_everywhere():
         # 1 - q for q = the double nearest 1 - 1e-5.
         assert functions.bernoulli_ppf_on_step(1e-5, 1 - 1e-5)
         assert not functions.bernoulli_ppf_on_step(1 - 1e-10, 1e-10)
+
+
+_TRIANG_GRID = functions.TRIANG_CDF.grid()
+_TRIANG_PPF_GRID = functions.TRIANG_PPF.grid()
+
+
+def _triang_exact_cdf(a: float, b: float, c: float, x: float) -> Fraction:
+    """F(x) from its definition in exact rationals: (x - a)^2 / ((b - a)(c - a))
+    up to the mode and 1 - (b - x)^2 / ((b - a)(b - c)) above it (the naive
+    forms, with their cancellation, are exact here)."""
+    fa, fb, fc, fx = (Fraction(v) for v in (a, b, c, x))
+    if fx <= fa:
+        return Fraction(0)
+    if fx >= fb:
+        return Fraction(1)
+    if fx <= fc:
+        return (fx - fa) ** 2 / ((fb - fa) * (fc - fa))
+    return 1 - (fb - fx) ** 2 / ((fb - fa) * (fb - fc))
+
+
+def test_triang_grid_has_the_described_shape():
+    assert len(_TRIANG_GRID) == 1115
+    assert len(_TRIANG_PPF_GRID) == 13 * 29
+    assert functions.TRIANG_SF.grid() == _TRIANG_GRID
+    with mpmath.workprec(2400):
+        for a, b, c, x in _TRIANG_GRID:
+            assert a <= c <= b and a < b
+            assert x == 0 or 2.0**-1022 <= abs(x) < math.inf
+            ma, mb, mx = mp(a, b, x)
+            if ma < mx < mb:
+                # The differences a careful method forms are exact (halved
+                # above the largest double), as the tolerance reasons say.
+                for d in (mx - ma, mb - mx):
+                    half = d / 2
+                    assert mpmath.mpf(float(d if abs(d) < 2**1024 else half)) in (d, half)
+    # Points next to the mode where "1 - ..." cancels in double arithmetic.
+    assert (0.0, 1.0, 2.0**-30, 2.0**-30 + 2.0**-40) in set(_TRIANG_GRID)
+    assert (0.0, 1.0, 0.0, 2.0**-40) in set(_TRIANG_GRID)
+    assert (0.0, 1.0, 1.0, 1 - 2.0**-52) in set(_TRIANG_GRID)
+
+
+def test_triang_routes_match_exact_fractions_everywhere():
+    # The positive-term routes against the naive definition in exact
+    # rationals, at every grid point, and F + S = 1.
+    with mpmath.workdps(50):
+        for a, b, c, x in _TRIANG_GRID:
+            exact = _triang_exact_cdf(a, b, c, x)
+            cdf = functions._mp_triang_cdf(*mp(a, b, c, x))
+            sf = functions._mp_triang_sf(*mp(a, b, c, x))
+            for route, value in ((cdf, exact), (sf, 1 - exact)):
+                ref = mpmath.mpf(value.numerator) / value.denominator
+                assert close(route, ref)
+            assert close(cdf + sf, mpmath.mpf(1))
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "c", "x"),
+    [(0.0, 1.0, 0.5, 0.25), (0.0, 1.0, 0.5, 0.75), (0.0, 1.0, 0.0, 2.0**-60),
+     (0.0, 1.0, 2.0**-30, 2.0**-30 + 2.0**-40), (0.0, 3.0, 1.0, 2.25), (-10.0, -6.0, -9.0, -7.0)],
+)  # fmt: skip
+def test_triang_cdf_matches_the_integral_of_the_density(a, b, c, x):
+    # F = integral from a to x of the density 2 (t - a) / (w (c - a)) rising to
+    # the mode and 2 (b - t) / (w (b - c)) falling after it (no square
+    # involved), by quadrature split at the mode, where the density has a kink.
+    with mpmath.workdps(50):
+        ma, mb, mc, mx = mp(a, b, c, x)
+        w = mb - ma
+
+        def density(t):
+            if t <= mc:
+                return 2 * (t - ma) / (w * (mc - ma))
+            return 2 * (mb - t) / (w * (mb - mc))
+
+        points = sorted({ma, mx} | ({mc} if ma < mc < mx else set()))
+        integral = mpmath.quad(density, points)
+        assert close(functions._mp_triang_cdf(ma, mb, mc, mx), integral, digits=30)
+
+
+def test_triang_ppf_matches_the_naive_formula_and_the_cdf():
+    # The quantile from the definition a + sqrt((c - a) w p) or
+    # b - sqrt(w (b - c)(1 - p)) at 2400 bits (its cancellation, at most about
+    # 2^1075 at p = 5e-324, is far inside that), at every grid point; and
+    # F(Q) = p through the cdf route.
+    for a, b, c, p in _TRIANG_PPF_GRID:
+        with mpmath.workdps(50):
+            route = functions._mp_triang_ppf(*mp(a, b, c, p))
+        with mpmath.workprec(2400):
+            ma, mb, mc, mp_ = mp(a, b, c, p)
+            w = mb - ma
+            if mp_ * w < mc - ma:
+                naive = ma + mpmath.sqrt((mc - ma) * w * mp_)
+            else:
+                naive = mb - mpmath.sqrt(w * (mb - mc) * (1 - mp_))
+            back = functions._mp_triang_cdf(ma, mb, mc, naive)
+        with mpmath.workdps(50):
+            assert close(route, naive) or route == naive == 0
+            assert close(back, mp_) or back == mp_ == 0
+            assert ma <= route <= mb
+
+
+def test_triang_ppf_ends_are_the_support():
+    with mpmath.workdps(50):
+        for a, b, c in functions._TRIANG_PARAMETERS:
+            assert functions._mp_triang_ppf(*mp(a, b, c, 0.0)) == a
+            assert functions._mp_triang_ppf(*mp(a, b, c, 1.0)) == b
+
+
+def test_triang_ppf_cancellation_matches_the_tolerance_reason():
+    # The better of a + d and b - e costs min(|a| + d, |b| + e) / |Q| ulps: at
+    # most about 20 at a nonzero quantile on this grid.
+    with mpmath.workdps(30):
+        ratios = []
+        for a, b, c, p in _TRIANG_PPF_GRID:
+            if functions._mp_triang_ppf(*mp(a, b, c, p)) != 0:
+                ratios.append((functions.triang_ppf_cancellation(a, b, c, p), a, b, c, p))
+        worst, a, b, c, p = max(ratios)
+        assert (a, b, c, p) == (-(2.0**1023), 2.0**1023, 2.0**1022, 0.4)
+        assert 19 < worst < 20
+        assert 25 * 2.0**-53 < 2.8e-15 < functions.TRIANG_PPF.tolerance
