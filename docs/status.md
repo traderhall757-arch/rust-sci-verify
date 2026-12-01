@@ -1041,7 +1041,7 @@ _Updated at the end of every session. Start here._
     passes all of them and every grid point.
 
 - **Milestone 4, part 40: puruspe faddeeva** (follow-up;
-  `puruspe::faddeeva` on a new `faddeeva` dataset; PR link in the PR):
+  `puruspe::faddeeva` on a new `faddeeva` dataset; PR #54):
   - New data: `faddeeva` (1,755 points, tolerance 1e-13 on each part). The
     complex value is two outputs, `re` and `im`, of two inputs `x` and `y`,
     so the data format and harness are unchanged. Grid: every pair of 65 x
