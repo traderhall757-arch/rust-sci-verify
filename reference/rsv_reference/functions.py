@@ -3643,6 +3643,274 @@ LEVY_PPF = Spec(
     input_tags=_levy_ppf_tags,
 )
 
+# --- Poisson distribution (rate lambda) -----------------------------------------
+
+# pmf(k) = lambda^k e^-lambda / k!, F(k) = Q(k + 1, lambda) and
+# S(k) = 1 - F(k) = P(k + 1, lambda) (DLMF 8.4.10), so the cdf and sf use the
+# gamma distribution's routes. Rates from far below the smallest pmf step
+# (1e-300) to 1e8, the shapes of gamma_cdf and gammainc_large.
+_POISSON_LAMBDA = (1e-300, 1e-100, 1e-10, 1e-3, 0.1, 0.5, 1.0, 1.5, 2.5, 5.0, 10.0, 20.0,
+                   50.0, 100.0, 500.0, 1e3, 1e4, 1e5, 1e6, 1e8)  # fmt: skip
+# Counts: small ones, 170 and 171 (the largest factorial below the largest
+# double and the first above it), decades to 1e18 (beyond 2^53), plus the bulk
+# k = floor(lambda + j sqrt(lambda)) below.
+_POISSON_K = (0.0, 1.0, 2.0, 3.0, 5.0, 10.0, 20.0, 50.0, 100.0, 170.0, 171.0, 200.0, 500.0,
+              1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e10, 1e15, 1e18)  # fmt: skip
+_POISSON_J = (-30, -10, -3, -1, 0, 1, 3, 10, 30)
+
+
+def _poisson_k_grid() -> list[tuple[float, float]]:
+    points = set()
+    for lam in _POISSON_LAMBDA:
+        points.update((lam, k) for k in _POISSON_K)
+        for j in _POISSON_J:
+            k = math.floor(lam + j * math.sqrt(lam))
+            if k >= 0:
+                points.add((lam, float(k)))
+    return sorted(points)
+
+
+def _mp_poisson_logpmf(lam: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """log pmf(k) = k log(lambda) - lambda - log(k!).
+
+    Near the mode the terms reach 1.9e9 (lambda = 1e8) and cancel to about
+    -10; elsewhere the result is the size of the largest term. 100 extra bits
+    keep far more than the working precision in either case.
+    """
+    with mpmath.extraprec(100):
+        if k == 0:
+            return -lam
+        return k * mpmath.log(lam) - lam - mpmath.loggamma(k + 1)
+
+
+def _mp_poisson_pmf(lam: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    with mpmath.extraprec(100):
+        return mpmath.exp(_mp_poisson_logpmf(lam, k))
+
+
+def _mp_poisson_cdf(lam: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """F(k) = P(X <= k) = Q(k + 1, lambda), the gamma sf at lambda with shape k + 1."""
+    return _mp_gamma_sf(k + 1, lam)
+
+
+def _mp_poisson_sf(lam: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """S(k) = P(X > k) = P(k + 1, lambda), the gamma cdf at lambda with shape k + 1."""
+    return _mp_gamma_cdf(k + 1, lam)
+
+
+# The quantile is the smallest k with F(k) >= p. Every grid p must lie at least
+# this far (relative to q, the tail probability used) from the tail values on
+# either side of its quantile, so that a method whose tail probabilities are
+# within the cdf/sf tolerance finds exactly that k.
+POISSON_PPF_MARGIN = mpmath.mpf(10) ** -9
+
+
+def _poisson_ppf_grid() -> list[tuple[float, float]]:
+    # The gamma_ppf probabilities except p = 1, whose quantile (+inf) has no
+    # u64 value (statrs returns u64::MAX there, its documented maximum).
+    ps = sorted(p for p in {p for _, p in _gamma_ppf_grid()} if p < 1.0)
+    return [(lam, p) for lam in _POISSON_LAMBDA for p in ps]
+
+
+def _poisson_ppf_start(lam: mpmath.mpf, q: mpmath.mpf, lower: bool) -> int:
+    """A starting count near the quantile: the normal approximation with the
+    Cornish-Fisher skewness term, z from A&S 26.2.23 (only a start; the
+    search below finds the exact k from any start)."""
+    with mpmath.workdps(15):
+        t = mpmath.sqrt(-2 * mpmath.log(q))
+        z = t - (2.515517 + 0.802853 * t + 0.010328 * t**2) / (
+            1 + 1.432788 * t + 0.189269 * t**2 + 0.001308 * t**3
+        )
+        z = -z if lower else z
+        guess = lam + z * mpmath.sqrt(lam) + (z * z - 1) / 6
+        return max(0, int(mpmath.floor(guess)))
+
+
+def poisson_ppf_bracket(
+    lam: mpmath.mpf, p: mpmath.mpf
+) -> tuple[int, mpmath.mpf, mpmath.mpf, mpmath.mpf]:
+    """(k, q, tail(k), tail(k - 1)) for the quantile k = min{k : F(k) >= p}, 0 < p < 1.
+
+    For p <= 1/2 the tail is the cdf F and q = p (F(k - 1) < q <= F(k)); for
+    p > 1/2 it is the sf S and q = 1 - p, exact for a double p (S(k) <= q <
+    S(k - 1)), the same condition since S = 1 - F. tail(-1) is 0 (cdf) or 1
+    (sf). One tail value comes from the gamma routes at a count on the far side
+    of the quantile; the walk from there adds pmf terms (pmf(k + 1) = pmf(k)
+    lambda / (k + 1)), so every step adds positive numbers and nothing cancels.
+    """
+    lower = p <= mpmath.mpf(1) / 2
+    q = p if lower else 1 - p
+    with mpmath.extradps(20):
+        start = _poisson_ppf_start(lam, q, lower)
+        step = max(1, int(mpmath.sqrt(lam) / 10))
+        if lower:
+            # Find k0 with F(k0) < q (or F(0) >= q), then walk up.
+            k = start
+            while True:
+                tail = _mp_poisson_cdf(lam, mpmath.mpf(k))
+                if tail < q or k == 0:
+                    break
+                k = max(0, k - step)
+                step *= 2
+            if tail >= q:
+                return 0, q, tail, mpmath.mpf(0)
+            pmf = _mp_poisson_pmf(lam, mpmath.mpf(k))
+            while True:
+                previous = tail
+                pmf = pmf * lam / (k + 1)
+                k += 1
+                tail = tail + pmf
+                if tail >= q:
+                    return k, q, tail, previous
+        # Find k0 with S(k0) <= q, then walk down while S(k - 1) <= q.
+        k = start
+        while True:
+            tail = _mp_poisson_sf(lam, mpmath.mpf(k))
+            if tail <= q:
+                break
+            k += step
+            step *= 2
+        pmf = _mp_poisson_pmf(lam, mpmath.mpf(k))
+        while True:
+            if k == 0:
+                return 0, q, tail, mpmath.mpf(1)
+            above = tail + pmf  # S(k - 1) = S(k) + pmf(k)
+            if above > q:
+                return k, q, tail, above
+            tail = above
+            pmf = pmf * k / lam
+            k -= 1
+
+
+def _mp_poisson_ppf(lam: mpmath.mpf, p: mpmath.mpf) -> mpmath.mpf:
+    """The smallest k >= 0 with F(k) >= p (0 at p = 0). Refuses a grid point
+    closer than POISSON_PPF_MARGIN to a step of the cdf."""
+    if p == 0:
+        return mpmath.mpf(0)
+    k, q, here, before = poisson_ppf_bracket(lam, p)
+    for tail in (here, before):
+        if abs(tail - q) < POISSON_PPF_MARGIN * q:
+            raise ArithmeticError(f"poisson_ppf({lam}, {p}): p is within the margin of a step")
+    return mpmath.mpf(k)
+
+
+_POISSON_LAMBDA_DESCRIPTION = (
+    "lambda in {1e-300, 1e-100, 1e-10, 1e-3, 0.1, 0.5, 1, 1.5, 2.5, 5, 10, 20, 50, 100, 500, "
+    "1e3, 1e4, 1e5, 1e6, 1e8}"
+)
+_POISSON_K_DESCRIPTION = (
+    f"{_POISSON_LAMBDA_DESCRIPTION} x k in {{0, 1, 2, 3, 5, 10, 20, 50, 100, 170, 171, 200, "
+    "500, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e10, 1e15, 1e18}, plus k = floor(lambda + j "
+    "sqrt(lambda)) for j in {-30, -10, -3, -1, 0, 1, 3, 10, 30} where not negative"
+)
+
+POISSON_PMF = Spec(
+    name="poisson_pmf",
+    description="Poisson distribution probability mass function lambda^k e^-lambda / k! (rate lambda)",
+    inputs=("lambda", "k"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "lambda and k are exact. A careful method forms log pmf to within a few ulps of itself "
+        "(Loader's saddle-point form, k log(k / lambda) + lambda - k computed without "
+        "cancellation, e.g. with log1pmx as in Boost's gamma_p_derivative) and exponentiates it, so "
+        "the relative error is about |log pmf| 2^-53: at most 7.9e-14 at a normal result "
+        "(|log pmf| <= 708.4; tested). 2e-13 as for the quantiles set from |log x|. The naive "
+        "sum k log(lambda) - lambda - log(k!) loses about its largest term times 2^-53 (1.9e9 "
+        "at lambda = 1e8). Results below 2.2e-308 are judged relative to that number "
+        "(conventions)"
+    ),
+    grid_description=_POISSON_K_DESCRIPTION,
+    grid=_poisson_k_grid,
+    mpmath_fn=_mp_poisson_pmf,
+    scipy_name="scipy.stats.poisson.pmf",
+    scipy_fn=lambda lam, k: st.poisson.pmf(k, lam),
+)
+
+POISSON_LOGPMF = Spec(
+    name="poisson_logpmf",
+    description=(
+        "Poisson distribution log probability mass function k log(lambda) - lambda - log(k!) "
+        "(rate lambda)"
+    ),
+    inputs=("lambda", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "lambda and k are exact. A careful method (Loader's saddle-point form: -log(2 pi k) / 2 "
+        "minus Stirling's remainder minus the deviance k log(k / lambda) + lambda - k, each "
+        "formed without cancellation) is within a few ulps; at k = 0 the value is -lambda "
+        "exactly. The value is never near 0 except -lambda at k = 0 (|log pmf| >= 1 - log 2 "
+        "for k >= 1). 1e-13 as for the other functions"
+    ),
+    grid_description=_POISSON_K_DESCRIPTION,
+    grid=_poisson_k_grid,
+    mpmath_fn=_mp_poisson_logpmf,
+    scipy_name="scipy.stats.poisson.logpmf",
+    scipy_fn=lambda lam, k: st.poisson.logpmf(k, lam),
+)
+
+POISSON_CDF = Spec(
+    name="poisson_cdf",
+    description="Poisson distribution cumulative distribution function F(k) = Q(k + 1, lambda)",
+    inputs=("lambda", "k"),
+    tolerance=1e-12,
+    tolerance_reason=(
+        "F(k) = Q(k + 1, lambda), the regularized upper incomplete gamma function (DLMF 8.4.10), "
+        "so it gets the gammainc and gamma_sf tolerance (accepted by the owner, to be "
+        "revisited). lambda and k + 1 are exact (k + 1 rounds only for k = 1e18, where F is 1 "
+        "and S is 0 to far beyond double precision), so no input rounding is involved. Results "
+        "below 2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=_POISSON_K_DESCRIPTION,
+    grid=_poisson_k_grid,
+    mpmath_fn=_mp_poisson_cdf,
+    scipy_name="scipy.stats.poisson.cdf",
+    scipy_fn=lambda lam, k: st.poisson.cdf(k, lam),
+)
+
+POISSON_SF = Spec(
+    name="poisson_sf",
+    description="Poisson distribution survival function S(k) = P(X > k) = P(k + 1, lambda)",
+    inputs=("lambda", "k"),
+    tolerance=1e-12,
+    tolerance_reason=(
+        "S(k) = P(k + 1, lambda), the regularized lower incomplete gamma function, with "
+        "poisson_cdf's tolerance for the same reasons (the gammainc and gamma_cdf tolerance). "
+        "Results below 2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=f"the poisson_cdf grid: {_POISSON_K_DESCRIPTION}",
+    grid=_poisson_k_grid,
+    mpmath_fn=_mp_poisson_sf,
+    scipy_name="scipy.stats.poisson.sf",
+    scipy_fn=lambda lam, k: st.poisson.sf(k, lam),
+)
+
+POISSON_PPF = Spec(
+    name="poisson_ppf",
+    description="Poisson distribution quantile function: the smallest k >= 0 with F(k) >= p",
+    inputs=("lambda", "p"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "The quantile is a whole number, so the answer is exact or wrong by at least 1. Every "
+        "grid p is at least 1e-9 (relative to q = p for p <= 1/2, q = 1 - p above, exact for a "
+        "double p) away from the tail probabilities F(k - 1), F(k) (or S(k), S(k - 1)) on either "
+        "side of its quantile; the generator refuses a point closer than that. So a method that "
+        "compares tail probabilities within the cdf/sf tolerance (1e-12) of the truth with q, "
+        "using the sf in the upper half, finds exactly this k"
+    ),
+    grid_description=(
+        f"{_POISSON_LAMBDA_DESCRIPTION} x the gamma_ppf probabilities without p = 1 (p = 0, "
+        "5e-324, 1e-300, 1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, "
+        "1/2 - 1e-10, 1/2, 1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, 1 - 1e-10 "
+        "and 1 - 1e-15). The quantile is 0 at p = 0. p = 1 is left out: its quantile is +inf, "
+        "which an integer result cannot hold (statrs returns u64::MAX, its documented maximum); "
+        "how to judge that is a convention for the owner to decide"
+    ),
+    grid=_poisson_ppf_grid,
+    mpmath_fn=_mp_poisson_ppf,
+    scipy_name="scipy.stats.poisson.ppf",
+    scipy_fn=lambda lam, p: st.poisson.ppf(p, lam),
+)
+
 # --- hypothesis tests: one-sample t-test --------------------------------------
 
 # Deterministic samples x_i = loc + z_i with z_i = ((7919 i) mod 1000 - 500) / 1000
@@ -5796,6 +6064,7 @@ ALL: tuple[Spec, ...] = (
     PARETO_CDF, PARETO_SF, PARETO_PPF,
     GUMBEL_CDF, GUMBEL_SF, GUMBEL_PPF, LAPLACE_CDF, LAPLACE_SF, LAPLACE_PPF,
     CAUCHY_CDF, CAUCHY_SF, CAUCHY_PPF, LEVY_CDF, LEVY_SF, LEVY_PPF,
+    POISSON_PMF, POISSON_LOGPMF, POISSON_CDF, POISSON_SF, POISSON_PPF,
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,

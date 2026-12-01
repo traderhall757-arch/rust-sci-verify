@@ -1075,7 +1075,7 @@ _Updated at the end of every session. Start here._
 - **Milestone 4, part 41: puruspe Lambert W** (follow-up; puruspe's
   `lambert_w0`, `sp_lambert_w0`, `lambert_wm1`, `sp_lambert_wm1` and
   `lambert_w`, re-exported from the `lambert_w` crate 1.2.34, on three new
-  datasets; PR #55):
+  datasets; [PR #55](https://github.com/traderhall757-arch/rust-sci-verify/pull/55), merged):
   - New data, tolerance 1e-13: `lambertw0` (300 points: the branch point
     region, the doubles nearest -1/e + 10^-k, small, decade and subnormal
     x of both signs, 0..15, up to the largest double; 6 points below -1/e
@@ -1111,14 +1111,59 @@ _Updated at the end of every session. Start here._
     x) for 063, seed 20261207 (3,000 complex z) for 064: failures only in
     the groups above.
 
+- **Milestone 4, part 42: statrs Poisson** (statrs's `Poisson` `pmf`,
+  `ln_pmf`, `cdf`, `sf` and `inverse_cdf`, on five new datasets; PR #56):
+  - New data on 20 rates lambda from 1e-300 to 1e8: `poisson_pmf`
+    (tolerance 2e-13), `poisson_logpmf` (1e-13), `poisson_cdf` and
+    `poisson_sf` (1e-12, the gammainc tolerance), 525 points each (counts
+    0 to 1e18 and floor(lambda + j sqrt(lambda))), and `poisson_ppf`
+    (520 points: the `gamma_ppf` probabilities without p = 1, tolerance 0,
+    every p at least 1e-9 from a step of the cdf). No tags. pmf from
+    k log(lambda) - lambda - loggamma(k + 1) with 100 extra bits; cdf and sf
+    are the gamma routes Q(k + 1, lambda) and P(k + 1, lambda); the quantile
+    adds pmf terms from a count on the far side. Tested against the product
+    formula, cdf differences from `mpmath.gammainc`, the finite sum DLMF
+    8.4.10, and the cdf and sf routes on both sides of each quantile (38
+    tests). SciPy's `pmf` and `logpmf` are the same naive sum (50 and 36
+    points wrong), its `ppf` returns -1 at p = 0 (20 points) and is off in
+    the far tails (9 points).
+  - **Finding 065** (high), approved by Claude after the checklist: `pmf`
+    and `ln_pmf` sum -lambda + k ln(lambda) - ln(k!), whose terms
+    (1.8e9 at lambda = 1e8) cancel near the mean, so the error grows with
+    lambda: 2.5e-7 at lambda = 1e8, 3.8% at 1e14, 53 times too large near
+    6.5e14 (50 and 33 points, from lambda = 500 on the grid, from 44 for
+    `pmf` off it).
+  - **Finding 012 extended**: `cdf` and `sf` are `gamma_ur` / `gamma_lr` at
+    shape k + 1, so they have its large-shape loss (k + 1 >= 1171, up to
+    3.4e-7 at lambda = 1e8) and flush results below about 1e-308 to 0
+    (`sf` at lambda = 1, k = 171); 24 and 28 points.
+  - **Finding 066** (high), approved by Claude after the checklist: the
+    default `DiscreteCDF::inverse_cdf` searches with the cdf only, so for p
+    within about 1e-13 of 1 it is off by a few (1, 2 and 65 on the grid,
+    from lambda = 3 off it), and at p below 1e-308 the flushed cdf makes it
+    too large (82 instead of 71 at lambda = 1000, p = 5e-324; from
+    lambda = 917); 8 points.
+  - Random scans: seed 20261209 (3,000 points) for 065, 20261210 (2,000)
+    for the 012 extension, 20261211 (1,500) for 066: failures only in the
+    groups above.
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
    - All statrs hypothesis tests are now checked, and so is every puruspe
      family: the error functions, `beta`, `dawson`, `faddeeva` (upper half
      plane) and the Lambert W functions (complex `lambert_w` in the region
-     where both parts keep one sign). **Next: the owner decides** whether
-     the statrs distributions below belong in Milestone 4.
+     where both parts keep one sign). statrs `Poisson` is checked
+     (part 42). The owner settled that the remaining statrs distributions
+     join Milestone 4 (2026-12-01). **Next**: the other statrs discrete
+     distributions, then `Triangular` and `Uniform`, then the property
+     checks below.
+   - Not checked for `Poisson`: `entropy` (statrs uses an asymptotic
+     formula) and `median` (floor(lambda + 1/3 - 0.02 / lambda)); `mean`
+     and `variance` only return lambda. The owner decides whether those
+     belong in the milestone. `inverse_cdf(1)` returns `u64::MAX` (the true
+     quantile is +inf); judging that needs a convention, which the owner
+     makes.
    - Optional: complex `lambert_w` outside that region (around the branch
      point -1/e, |z| < 3 pi on branches +-1, branches |k| >= 2, the branch
      cut). As for `faddeeva` below the real axis, the parts pass through
@@ -1129,11 +1174,12 @@ _Updated at the end of every session. Start here._
      standard near them; it needs a decision on how to judge those points
      (for example the error relative to |w|), which would be a change to
      the conventions, so the owner decides.
-   - Not yet listed anywhere: statrs `Triangular` and `Uniform` (closed form,
-     continuous) and the discrete distributions (`Poisson`, `Binomial`,
-     `Geometric`, `Hypergeometric`, ...); the owner decides whether they belong
-     in Milestone 4. `Hypergeometric` already has finding 052 (seen through
-     Fisher's test).
+   - Still to do from that decision (settled, not open): statrs `Triangular` and `Uniform`
+     (closed form, continuous) and the discrete distributions (`Binomial`,
+     `Geometric`, `Hypergeometric`, ...). `Hypergeometric` already has
+     finding 052 (seen through Fisher's test). The default discrete
+     `inverse_cdf` of finding 066 is shared by every discrete distribution
+     that does not override it.
    - Optional: the K result of `Inu_Knu` on the `kv` grid (finding 008's
      code path).
    - Keep expected lists small: vector inputs are listed value by value, so
@@ -1152,7 +1198,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 064 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 066 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1178,6 +1224,10 @@ _Updated at the end of every session. Start here._
   commit, once every required check passes and the branch is up to date with
   `main`; the owner can say stop at any time. `CLAUDE.md` rules 11 and 12
   record it. Direct commits to `main` stay forbidden.
+- **statrs distributions join Milestone 4** (owner, 2026-12-01): Poisson
+  first, then the other discrete distributions, `Triangular` and `Uniform`,
+  then property checks as the last part (see "Next"). Sessions continue part by part until the owner says stop, merge each part
+  under rule 11, and fix CI on their own branch, never by loosening a check.
 - The `betai` accuracy floor (Boost-style prefactor, better `ln_gamma`; also
   helps `gammp`) becomes a later milestone, after Milestone 4.
 
@@ -1202,7 +1252,9 @@ _Updated at the end of every session. Start here._
   about 17 s together; `f_cdf` and `f_sf` about 23 s together, `f_ppf`
   about 6 minutes; the three `expon` datasets about 3 s; `chi_ppf` about
   15 s and `chi_cdf` + `chi_sf` about 1 s; the three `weibull` datasets under 1 s; the three `gumbel` datasets about 1 s; the three `laplace` datasets about 1 s; the three `levy` datasets about 1 s; `mannwhitneyu` under 1 s; `fisher_exact` about 2 s; `ks_1samp` about 8 s; `ks_2samp` under 1 s; `anderson` under 1 s; `erf` and `erfinv` under 1 s each; `faddeeva` about 11 s; `lambertw0` and `lambertwm1` under 1 s, `lambertw` about 8 s;
-  a full regeneration now takes about 26 minutes.
+  `poisson_pmf` and `poisson_logpmf` under 1 s each, `poisson_cdf` +
+  `poisson_sf` about 33 s, `poisson_ppf` about 1.5 minutes; a full
+  regeneration took about 26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).
 - `betainc_large` takes about a minute to generate (mpmath series at a, b = 1e5);

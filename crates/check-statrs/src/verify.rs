@@ -4,8 +4,9 @@ use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 
 use crate::expected;
 use statrs::distribution::{
-    Beta, Cauchy, Chi, ChiSquared, ContinuousCDF, Erlang, Exp, FisherSnedecor, Gamma, Gumbel,
-    InverseGamma, Laplace, Levy, LogNormal, Normal, Pareto, StudentsT, Uniform, Weibull,
+    Beta, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete, DiscreteCDF, Erlang, Exp,
+    FisherSnedecor, Gamma, Gumbel, InverseGamma, Laplace, Levy, LogNormal, Normal, Pareto, Poisson,
+    StudentsT, Uniform, Weibull,
 };
 use statrs::function::{beta, erf, gamma};
 use statrs::stats_tests::anderson_darling::anderson_darling;
@@ -127,6 +128,21 @@ fn cauchy(mu: f64, b: f64) -> Cauchy {
 /// data).
 fn levy(mu: f64, c: f64) -> Levy {
     Levy::new(mu, c).expect("valid parameters")
+}
+
+/// The Poisson distribution with rate `lambda`.
+fn poisson(lambda: f64) -> Poisson {
+    Poisson::new(lambda).expect("valid parameters")
+}
+
+/// A count `k` of the data as statrs's `u64`. The data holds whole numbers up
+/// to 1e18, all exact as doubles and below `u64::MAX`.
+fn count(k: f64) -> u64 {
+    assert!(
+        k.fract() == 0.0 && (0.0..=1e18).contains(&k),
+        "count data has a value that is not a whole number up to 1e18: {k}"
+    );
+    k as u64
 }
 
 /// The exponential distribution with rate 1 (the reference data's).
@@ -776,6 +792,42 @@ fn statrs_matches_reference() {
         }
         .run(|p| Outcome::scalar(levy(p.scalar("mu"), p.scalar("c")).inverse_cdf(p.scalar("p")))),
         Check {
+            function: "statrs::distribution::Poisson::pmf",
+            dataset: "poisson_pmf",
+            expected: &[Expected {
+                finding: "065-statrs-poisson-pmf",
+                points: expected::POISSON_PMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(poisson(p.scalar("lambda")).pmf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Poisson::ln_pmf",
+            dataset: "poisson_logpmf",
+            expected: &[Expected {
+                finding: "065-statrs-poisson-pmf",
+                points: expected::POISSON_LOGPMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(poisson(p.scalar("lambda")).ln_pmf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Poisson::cdf",
+            dataset: "poisson_cdf",
+            expected: &[Expected {
+                finding: "012-statrs-gamma-cdf",
+                points: expected::POISSON_CDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(poisson(p.scalar("lambda")).cdf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Poisson::sf",
+            dataset: "poisson_sf",
+            expected: &[Expected {
+                finding: "012-statrs-gamma-cdf",
+                points: expected::POISSON_SF,
+            }],
+        }
+        .run(|p| Outcome::scalar(poisson(p.scalar("lambda")).sf(count(p.scalar("k"))))),
+        Check {
             function: "statrs::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",
             expected: &[Expected {
@@ -1044,6 +1096,20 @@ fn statrs_matches_reference() {
             } else {
                 anderson_darling(x, &exponential())
             })
+        }),
+        // Time-limited: the default discrete `inverse_cdf` doubles an upper
+        // bound until the cdf reaches p and then bisects, so a cdf that never
+        // reaches p could keep it searching.
+        Check {
+            function: "statrs::distribution::Poisson::inverse_cdf",
+            dataset: "poisson_ppf",
+            expected: &[Expected {
+                finding: "066-statrs-poisson-inverse-cdf",
+                points: expected::POISSON_PPF,
+            }],
+        }
+        .run_with_time_limit(TIME_LIMIT, |p| {
+            Outcome::scalar(poisson(p.scalar("lambda")).inverse_cdf(p.scalar("p")) as f64)
         }),
         // Near the end: it loops forever at 7 points (finding 020); the
         // abandoned threads only share the CPU with `t_ppf`, whose correct
