@@ -20,9 +20,9 @@
   Four groups, by cause (checklist step 5):
   1. **erf as 1 - erfc** (`erf`, 94 points): `erf(x)` is computed as
      `1.0 - erfccheb(x)` (and `erfccheb(-x) - 1` for x < 0). For small
-     |x|, erfc(x) = 1 - 1.128 x is within a few ulps of 1, so the
-     subtraction keeps only the rounding error of erfc: the absolute
-     error is about 1e-16, the relative error about 1e-16 / |x|
+     |x|, erfc(x) is about 1 - 1.128 x, close to 1, so the subtraction
+     cancels and keeps erfc's absolute rounding error of about 1e-16: the
+     relative error is about 1e-16 / |x|
      (1.1e-11 at x = 1e-5, 3.9e-7 at 1e-10, 11% at 1e-15), and for
      |x| below about 1e-16 erfc rounds to exactly 1 and erf returns 0
      (relative error 1, for every |x| down to the smallest doubles).
@@ -117,8 +117,9 @@ gives 27.21329321081295, and 27.200563366536258 at q = 1e-323.
    lower incomplete gamma function gamma(1/2, x^2) / sqrt(pi), its odd
    symmetry and the Maclaurin series at tiny x
    (`reference/tests/test_functions.py`, added with this finding).
-   `norm_ppf` is Newton's method on log Phi, tested there against
-   independent routes since Milestone 3.
+   `norm_ppf` is Newton's method on log Phi, tested there against the
+   normal cdf and against `mpmath.erfinv` since the dataset was added
+   (Milestone 4, with statrs `Normal`).
 3. **Second opinion**: see "Expected".
 4. **Off-grid**: 6,000 random points (Python `random.Random(20261201)`),
    reference by `mpmath.erf` and, for inverfc, -Phi^-1(q / 2) / sqrt 2 by
