@@ -4981,3 +4981,156 @@ def test_hypergeom_ppf_quantiles_are_exact_doubles():
         big_n, big_k, n, _ = (v[0] for v in row["in"].values())
         lo, hi = functions.hypergeom_support(*(int(v) for v in (big_n, big_k, n)))
         assert y == math.floor(y) and lo <= y <= hi < 2.0**53
+
+
+_RANDINT_K_GRID = functions.RANDINT_PMF.grid()
+_RANDINT_PPF_GRID = functions.RANDINT_PPF.grid()
+
+
+def _randint_exact(a, b, k):
+    """pmf, cdf and sf as exact fractions from the definition (n = b - a + 1)."""
+    lo, hi, kk = int(a), int(b), int(k)
+    n = hi - lo + 1
+    pmf = Fraction(1, n) if lo <= kk <= hi else Fraction(0)
+    below = min(max(kk - lo + 1, 0), n)  # support points <= k
+    return pmf, Fraction(below, n), Fraction(n - below, n)
+
+
+def test_randint_grids_have_the_described_shape():
+    assert len(_RANDINT_K_GRID) == len(set(_RANDINT_K_GRID)) == 209
+    for a, b, k in _RANDINT_K_GRID:
+        for v in (a, b, k):
+            assert v == math.floor(v) and -(2.0**63) <= v <= 2.0**63 - 1024
+        assert a <= b
+    for spec in (functions.RANDINT_LOGPMF, functions.RANDINT_CDF, functions.RANDINT_SF):
+        assert spec.grid() == _RANDINT_K_GRID
+    assert {(a, b) for a, b, _ in _RANDINT_K_GRID} == set(functions._RANDINT_AB)
+    # 20 supports x 27 levels, 217 of them within the margin of a step (left
+    # out): every support keeps q = 0 and q = 1, and the one-point support
+    # (0, 0) keeps every level.
+    assert len(_RANDINT_PPF_GRID) == 323
+    for a, b in functions._RANDINT_AB:
+        assert {(a, b, 0.0), (a, b, 1.0)} <= set(_RANDINT_PPF_GRID)
+    assert sum(1 for a, b, _ in _RANDINT_PPF_GRID if (a, b) == (0.0, 0.0)) == 27
+    # Wide supports b - a + 1 >= 2^63 (beyond i64::MAX) are on the grid.
+    assert sum(1 for a, b in functions._RANDINT_AB if b - a + 1 >= 2.0**63) == 4
+
+
+def test_randint_poles_are_tagged_by_rule():
+    assert functions._randint_logpmf_tags(1.0, 6.0, 0.0) == [POLE]
+    assert functions._randint_logpmf_tags(1.0, 6.0, 7.0) == [POLE]
+    assert functions._randint_logpmf_tags(1.0, 6.0, 1.0) == []
+    assert functions._randint_logpmf_tags(-(2.0**63), 2.0**63 - 1024, 0.0) == []
+    poles = [pt for pt in _RANDINT_K_GRID if functions._randint_logpmf_tags(*pt)]
+    assert len(poles) == 39
+    assert all(not a <= k <= b for a, b, k in poles)
+    with pytest.raises(ValueError):
+        functions._mp_randint_logpmf(*mp(1.0, 6.0, 7.0))
+    with pytest.raises(ValueError):
+        functions._randint_ints(mpmath.mpf(0.5), mpmath.mpf(1))
+
+
+def test_randint_routes_match_exact_fractions():
+    # Every grid point against the definition in exact rational arithmetic,
+    # and cdf + sf = 1, pmf(k) = F(k) - F(k - 1) in the same arithmetic.
+    with mpmath.workdps(60):
+        for a, b, k in _RANDINT_K_GRID:
+            pmf, cdf, sf = _randint_exact(a, b, k)
+            assert cdf + sf == 1
+            assert pmf == cdf - _randint_exact(a, b, int(k) - 1)[1]
+            args = mp(a, b, k)
+            for route, exact in (
+                (functions._mp_randint_pmf, pmf),
+                (functions._mp_randint_cdf, cdf),
+                (functions._mp_randint_sf, sf),
+            ):
+                value = route(*args)
+                exact_mp = mpmath.mpf(exact.numerator) / exact.denominator
+                assert value == 0 if exact == 0 else close(value, exact_mp, digits=55)
+            if pmf:
+                # -log n against log2(n) ln 2, with log2 from the bit length
+                # and a series-free route for the fraction n / 2^e in [1/2, 1).
+                n = pmf.denominator
+                e = n.bit_length()
+                frac = mpmath.mpf(n) / mpmath.mpf(2) ** e
+                direct = -(e * mpmath.ln2 + mpmath.log(frac))
+                assert close(functions._mp_randint_logpmf(*args), direct, digits=55)
+
+
+def test_randint_cdf_is_the_running_sum_of_the_pmf_on_small_supports():
+    # Brute force where the support has at most 2001 points.
+    for a, b in functions._RANDINT_AB:
+        n = int(b) - int(a) + 1
+        if n > 2001:
+            continue
+        total = Fraction(0)
+        for k in range(int(a) - 1, int(b) + 2):
+            total += _randint_exact(a, b, k)[0]
+            assert total == _randint_exact(a, b, k)[1]
+        assert total == 1
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "level", "quantile"),
+    [(1.0, 6.0, 0.4, 3), (1.0, 6.0, 0.75, 5), (-5.0, 5.0, 0.5, 0), (-10.0, -3.0, 1e-3, -10),
+     (-1000.0, 1000.0, 1 - 1e-15, 1000), (1e18, 1e18 + 1024.0, 1e-3, 10**18 + 1),
+     (2.0**62, 2.0**62 + 4096.0, 0.5, 2**62 + 2048),
+     (-(2.0**62) - 4096.0, -(2.0**62), 0.5, -(2**62) - 2048)],
+)  # fmt: skip
+def test_randint_ppf_bracket_matches_the_tail_routes(a, b, level, quantile):
+    assert (a, b, level) in set(_RANDINT_PPF_GRID)
+    with mpmath.workdps(50):
+        a_mp, b_mp, level_mp = mp(a, b, level)
+        k, t, here, before = functions.randint_ppf_bracket(a_mp, b_mp, level_mp)
+        assert k == quantile
+        if level <= 0.5:
+            assert t == level_mp and before < t <= here
+        else:
+            assert t == 1 - level_mp and here <= t < before
+        assert functions._mp_randint_ppf(a_mp, b_mp, level_mp) == quantile
+
+
+def test_randint_ppf_matches_exact_fractions_everywhere():
+    # Every kept quantile is the smallest k >= a with F(k) >= q, with F and q
+    # exact rationals (a double q is a dyadic fraction).
+    with mpmath.workdps(50):
+        for a, b, level in _RANDINT_PPF_GRID:
+            k = int(functions._mp_randint_ppf(*mp(a, b, level)))
+            q = Fraction(level)
+            assert int(a) <= k <= int(b)
+            assert _randint_exact(a, b, k)[1] >= q
+            assert k == int(a) or _randint_exact(a, b, k - 1)[1] < q
+
+
+def test_randint_ppf_degenerate_points_and_steps():
+    with mpmath.workdps(50):
+        for a, b, level in _RANDINT_PPF_GRID:
+            if level == 0 or a == b:
+                assert functions._mp_randint_ppf(*mp(a, b, level)) == a
+            elif level == 1:
+                assert functions._mp_randint_ppf(*mp(a, b, level)) == b
+        # F(24) = 1/4 for (0, 99): the level 1/4 is a step, refused and left out.
+        assert functions.randint_ppf_on_step(0.0, 99.0, 0.25)
+        with pytest.raises(ArithmeticError):
+            functions._mp_randint_ppf(*mp(0.0, 99.0, 0.25))
+        assert (0.0, 99.0, 0.25) not in set(_RANDINT_PPF_GRID)
+        # Wide supports: the steps 1/n are closer than 1e-9 q to most levels.
+        assert functions.randint_ppf_on_step(-(2.0**63), 2.0**63 - 1024, 0.5)
+        assert not functions.randint_ppf_on_step(-(2.0**63), 2.0**63 - 1024, 1e-300)
+
+
+def test_randint_ppf_quantiles_beyond_2_53_are_rounded_once():
+    # The tolerance reason: quantiles are compared as doubles, rounded to
+    # nearest from the exact whole number. Some lie beyond 2^53, where that
+    # rounding hides errors below half the spacing of doubles.
+    data = Path(__file__).resolve().parent.parent / "data" / "randint_ppf.jsonl"
+    rows = [json.loads(line) for line in data.read_text().splitlines()[1:]]
+    assert len(rows) == len(_RANDINT_PPF_GRID)
+    beyond = 0
+    with mpmath.workdps(50):
+        for row in rows:
+            a, b, level = (v[0] for v in row["in"].values())
+            k = int(functions._mp_randint_ppf(*mp(a, b, level)))
+            assert float(row["mpmath"]["y"][0]) == float(k)
+            beyond += abs(k) > 2**53
+    assert beyond > 0

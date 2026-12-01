@@ -5325,6 +5325,300 @@ HYPERGEOM_PPF = Spec(
 )
 
 
+# --- Discrete uniform distribution (every whole number from a to b) ------------
+
+# statrs's DiscreteUniform(min = a, max = b) on the i64 whole numbers a..=b, both
+# ends included; SciPy's randint(low = a, high = b + 1). With n = b - a + 1:
+# pmf(k) = 1/n on the support, F(k) = (k - a + 1)/n and S(k) = (b - k)/n there.
+# Every value is an exact rational, so mpmath only rounds the final division
+# (n is at most 2^64, 20 digits, exact at both precisions). The ends are
+# whole-number doubles within i64 (the largest such is 2^63 - 1024): small
+# supports, supports far from 0 (from 1e18, where whole numbers are no longer
+# all doubles, and beyond +-2^62, where sums of two counts leave i64), and wide
+# ones where b - a + 1 is 2^63 or more, beyond i64::MAX = 2^63 - 1.
+_RANDINT_AB = (
+    (0.0, 0.0), (0.0, 1.0), (1.0, 6.0), (-5.0, 5.0), (-10.0, -3.0), (0.0, 99.0),
+    (-1000.0, 1000.0), (1.0, 1e6), (-1e9, 1e9), (0.0, 1e15), (-(2.0**52), 2.0**52),
+    (1e18, 1e18 + 1024.0), (2.0**62, 2.0**62 + 4096.0), (-(2.0**62) - 4096.0, -(2.0**62)),
+    (0.0, 2.0**63 - 1024.0),
+    (-(2.0**62), 0.0), (-(2.0**62), 2.0**62), (-(2.0**63), -1.0), (-(2.0**63), 0.0),
+    (-(2.0**63), 2.0**63 - 1024.0),
+)  # fmt: skip
+# The smallest and largest whole-number doubles that are i64 values.
+RANDINT_LOWEST = -(2.0**63)
+RANDINT_HIGHEST = 2.0**63 - 1024.0
+_RANDINT_FRACTIONS = (0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99)
+
+
+def _randint_k_candidates(a: float, b: float) -> list[int]:
+    """Whole numbers next to and inside the support a..=b: the ends, one either
+    side of each end (or the neighbouring double where the whole number next to
+    it is not one), 0, and a + floor(f (b - a)) for the fractions above."""
+    lo, hi = int(a), int(b)
+    out = {0, lo, hi, lo - 1, lo + 1, hi - 1, hi + 1}
+    for x in (a, b):
+        out.update((int(math.nextafter(x, -math.inf)), int(math.nextafter(x, math.inf))))
+    out.update(lo + (hi - lo) * Fraction(f).numerator // Fraction(f).denominator
+               for f in _RANDINT_FRACTIONS)  # fmt: skip
+    return sorted(out)
+
+
+def _randint_whole_double(k: int) -> bool:
+    """k is exactly a double and an i64 value."""
+    return float(k) == k and RANDINT_LOWEST <= k <= RANDINT_HIGHEST
+
+
+def _randint_k_grid() -> list[tuple[float, float, float]]:
+    points = set()
+    for a, b in _RANDINT_AB:
+        for k in _randint_k_candidates(a, b):
+            # Each candidate is rounded to its double and kept if that double
+            # is a whole number in i64 range (all are whole numbers).
+            k = int(float(k))
+            if _randint_whole_double(k):
+                points.add((a, b, float(k)))
+    return sorted(points)
+
+
+def _randint_ints(a: mpmath.mpf, b: mpmath.mpf, *rest: mpmath.mpf) -> tuple[int, ...]:
+    """The inputs as Python integers (they are whole-number doubles)."""
+    values = (a, b, *rest)
+    out = tuple(int(v) for v in values)
+    if any(mpmath.mpf(i) != v for i, v in zip(out, values, strict=True)):
+        raise ValueError(f"randint: inputs {values} are not whole numbers")
+    return out
+
+
+def _randint_logpmf_tags(a: float, b: float, k: float) -> list[str]:
+    # log pmf = log 0 = -inf outside the support: a pole of the logarithm, as for
+    # hypergeom_logpmf.
+    return [POLE] if not a <= k <= b else []
+
+
+def _mp_randint_pmf(a: mpmath.mpf, b: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    lo, hi, kk = _randint_ints(a, b, k)
+    if not lo <= kk <= hi:
+        return mpmath.mpf(0)
+    return 1 / mpmath.mpf(hi - lo + 1)
+
+
+def _mp_randint_logpmf(a: mpmath.mpf, b: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    lo, hi, kk = _randint_ints(a, b, k)
+    if not lo <= kk <= hi:
+        raise ValueError(f"randint_logpmf({a}, {b}, {k}): log 0, tagged pole")
+    return -mpmath.log(mpmath.mpf(hi - lo + 1))
+
+
+def _mp_randint_cdf(a: mpmath.mpf, b: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """F(k) = (k - a + 1) / n on the support, 0 below it, 1 from b on."""
+    lo, hi, kk = _randint_ints(a, b, k)
+    m = min(max(kk - lo + 1, 0), hi - lo + 1)
+    return mpmath.mpf(m) / mpmath.mpf(hi - lo + 1)
+
+
+def _mp_randint_sf(a: mpmath.mpf, b: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """S(k) = P(X > k) = (b - k) / n on the support, 1 below it, 0 from b on."""
+    lo, hi, kk = _randint_ints(a, b, k)
+    m = min(max(hi - kk, 0), hi - lo + 1)
+    return mpmath.mpf(m) / mpmath.mpf(hi - lo + 1)
+
+
+# As for poisson_ppf: every grid q must lie at least this far (relative to the
+# tail probability used) from the tail values on either side of its quantile.
+RANDINT_PPF_MARGIN = POISSON_PPF_MARGIN
+
+
+def randint_ppf_bracket(
+    a: mpmath.mpf, b: mpmath.mpf, level: mpmath.mpf
+) -> tuple[int, mpmath.mpf, mpmath.mpf, mpmath.mpf]:
+    """(k, t, tail(k), tail(k - 1)) for the quantile k = min{k >= a : F(k) >= level},
+    0 < level < 1.
+
+    As poisson_ppf_bracket: for level <= 1/2 the tail is the cdf F and t = level
+    (F(k - 1) < t <= F(k)); above, the sf S and t = 1 - level, exact for a double
+    (S(k) <= t < S(k - 1)). F(a + m - 1) = m / n, so k = a + m - 1 with
+    m = max(1, ceil(level n)), level n being exact in mpmath (a double times an
+    integer below 2^64: at most 117 bits, within 50 digits); both tail values
+    come from the routes above."""
+    lo, hi = _randint_ints(a, b)
+    n = hi - lo + 1
+    lower = level <= mpmath.mpf(1) / 2
+    t = level if lower else 1 - level
+    with mpmath.extraprec(130):
+        m = max(1, int(mpmath.ceil(level * n)))
+    k = lo + m - 1
+    tail = _mp_randint_cdf if lower else _mp_randint_sf
+    return k, t, tail(a, b, mpmath.mpf(k)), tail(a, b, mpmath.mpf(k - 1))
+
+
+def randint_ppf_on_step(a: float, b: float, level: float) -> bool:
+    """True if level lies within RANDINT_PPF_MARGIN of a step of the cdf next to
+    its quantile (only possible for 0 < level < 1 and a < b)."""
+    if level in (0.0, 1.0) or a == b:
+        return False
+    _, t, here, before = randint_ppf_bracket(mpmath.mpf(a), mpmath.mpf(b), mpmath.mpf(level))
+    return any(abs(tail - t) < RANDINT_PPF_MARGIN * t for tail in (here, before))
+
+
+def _mp_randint_ppf(a: mpmath.mpf, b: mpmath.mpf, level: mpmath.mpf) -> mpmath.mpf:
+    """The smallest k >= a with F(k) >= level: a at level 0, b at level 1 (the
+    support is finite). Refuses a point closer than RANDINT_PPF_MARGIN to a step
+    of the cdf."""
+    lo, hi = _randint_ints(a, b)
+    if level == 0 or lo == hi:
+        return mpmath.mpf(lo)
+    if level == 1:
+        return mpmath.mpf(hi)
+    k, t, here, before = randint_ppf_bracket(a, b, level)
+    for tail in (here, before):
+        if abs(tail - t) < RANDINT_PPF_MARGIN * t:
+            raise ArithmeticError(f"randint_ppf({a}, {b}, {level}): within the margin of a step")
+    return mpmath.mpf(k)
+
+
+def _randint_ppf_grid() -> list[tuple[float, float, float]]:
+    # The gamma_ppf probabilities, q = 0 and q = 1 included. Points within the
+    # margin of a step are left out: for wide supports (n above about 1e9) the
+    # steps 1/n are closer than 1e-9 q to most levels, so few levels stay there.
+    levels = sorted({level for _, level in _gamma_ppf_grid()})
+    points = []
+    with mpmath.workdps(50):
+        for (a, b), level in itertools.product(_RANDINT_AB, levels):
+            if not randint_ppf_on_step(a, b, level):
+                points.append((a, b, level))
+    return points
+
+
+def _sc_randint(method: str, a: float, b: float, x: float) -> float:
+    """SciPy's randint.<method>(x, low = a, high = b + 1), with the ends passed as
+    Python integers (b + 1 is not a double for large b)."""
+    return float(getattr(st.randint, method)(x, int(a), int(b) + 1))
+
+
+_RANDINT_AB_DESCRIPTION = (
+    "(a, b) in {(0, 0), (0, 1), (1, 6), (-5, 5), (-10, -3), (0, 99), (-1000, 1000), (1, 1e6), "
+    "(-1e9, 1e9), (0, 1e15), (-2^52, 2^52), (1e18, 1e18 + 1024), (2^62, 2^62 + 4096), "
+    "(-2^62 - 4096, -2^62), (0, 2^63 - 1024), (-2^62, 0), (-2^62, 2^62), (-2^63, -1), (-2^63, 0), "
+    "(-2^63, 2^63 - 1024)} (the support a..=b, both ends included; 2^63 - 1024 is the "
+    "largest double below 2^63, so every end is an i64 value)"
+)
+_RANDINT_K_DESCRIPTION = (
+    f"{_RANDINT_AB_DESCRIPTION} x k in {{0, a - 1, a, a + 1, b - 1, b, b + 1, the doubles "
+    "next to a and b}, plus k = a + floor(f (b - a)) for f in {0.01, 0.1, 0.25, 0.5, 0.75, "
+    "0.9, 0.99}, each rounded to its double and kept where that is an i64 value"
+)
+_RANDINT_SCIPY = "scipy.stats.randint.{} (x, low = a, high = b + 1)"
+
+RANDINT_PMF = Spec(
+    name="randint_pmf",
+    description=(
+        "Discrete uniform distribution probability mass function 1 / (b - a + 1) on the whole "
+        "numbers a..=b"
+    ),
+    inputs=("a", "b", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "a, b and k are whole-number doubles. n = b - a + 1 is at most 2^64; a careful method "
+        "forms it exactly in a wide integer (or rounded to a double, 1.1e-16 relative) and "
+        "divides once, so the result is within two ulps. 1e-13 as for the other functions. "
+        "0 outside the support"
+    ),
+    grid_description=_RANDINT_K_DESCRIPTION,
+    grid=_randint_k_grid,
+    mpmath_fn=_mp_randint_pmf,
+    scipy_name=_RANDINT_SCIPY.format("pmf"),
+    scipy_fn=lambda a, b, k: _sc_randint("pmf", a, b, k),
+)
+
+RANDINT_LOGPMF = Spec(
+    name="randint_logpmf",
+    description="Discrete uniform distribution log probability mass function -log(b - a + 1)",
+    inputs=("a", "b", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "a, b and k are whole-number doubles. -log(n) of n = b - a + 1, exact in a wide integer "
+        "or rounded to a double (which moves log n by at most 1.1e-16 absolute, at most 1.6e-16 "
+        "relative for n >= 2), is within a few ulps; at n = 1 it is exactly 0. 1e-13 as for the "
+        "other functions. k outside the support is tagged pole (log pmf = log 0)"
+    ),
+    grid_description=f"{_RANDINT_K_DESCRIPTION}; k outside a..=b is tagged pole (log 0)",
+    grid=_randint_k_grid,
+    mpmath_fn=_mp_randint_logpmf,
+    scipy_name=_RANDINT_SCIPY.format("logpmf"),
+    scipy_fn=lambda a, b, k: _sc_randint("logpmf", a, b, k),
+    input_tags=_randint_logpmf_tags,
+)
+
+RANDINT_CDF = Spec(
+    name="randint_cdf",
+    description="Discrete uniform distribution cumulative distribution function (k - a + 1) / n",
+    inputs=("a", "b", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "a, b and k are whole-number doubles. k - a + 1 and n = b - a + 1 are whole numbers up "
+        "to 2^64; a careful method forms each exactly (or rounded once, 1.1e-16 relative) and "
+        "divides once, so the result is within a few ulps. 1e-13 as for the other functions. "
+        "0 below the support, 1 from b on"
+    ),
+    grid_description=_RANDINT_K_DESCRIPTION,
+    grid=_randint_k_grid,
+    mpmath_fn=_mp_randint_cdf,
+    scipy_name=_RANDINT_SCIPY.format("cdf"),
+    scipy_fn=lambda a, b, k: _sc_randint("cdf", a, b, k),
+)
+
+RANDINT_SF = Spec(
+    name="randint_sf",
+    description="Discrete uniform distribution survival function P(X > k) = (b - k) / n",
+    inputs=("a", "b", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "a, b and k are whole-number doubles. b - k and n = b - a + 1 are whole numbers up to "
+        "2^64; a careful method forms each exactly (or rounded once, 1.1e-16 relative) and "
+        "divides once, so the result is within a few ulps. 1e-13 as for randint_cdf. 1 below "
+        "the support, 0 from b on"
+    ),
+    grid_description=f"the randint_cdf grid: {_RANDINT_K_DESCRIPTION}",
+    grid=_randint_k_grid,
+    mpmath_fn=_mp_randint_sf,
+    scipy_name=_RANDINT_SCIPY.format("sf"),
+    scipy_fn=lambda a, b, k: _sc_randint("sf", a, b, k),
+)
+
+RANDINT_PPF = Spec(
+    name="randint_ppf",
+    description=(
+        "Discrete uniform distribution quantile function: the smallest k >= a with F(k) >= q"
+    ),
+    inputs=("a", "b", "q"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "The quantile is a whole number, so the answer is exact or wrong by at least 1. "
+        "Quantiles beyond 2^53 are compared as doubles (the output is a double, rounded to "
+        "nearest from the exact whole number), so there an error smaller than half the "
+        "spacing of doubles is not seen. As for poisson_ppf, every grid q with 0 < q < 1 is at "
+        "least 1e-9 (relative to t = q for q <= 1/2, t = 1 - q above, exact for a double q) "
+        "away from the tail probabilities on either side of its quantile, so a method that "
+        "compares tail probabilities within the cdf/sf tolerance (1e-13) of the truth with t, "
+        "using the sf in the upper half, finds exactly this k; so does the closed form "
+        "a - 1 + max(1, ceil(q n)) with q n formed exactly. q = 0 gives a and q = 1 gives b "
+        "(the support is finite: no pole); a one-point distribution gives its point at every q"
+    ),
+    grid_description=(
+        f"{_RANDINT_AB_DESCRIPTION} x the gamma_ppf probabilities q (0, 5e-324, 1e-300, "
+        "1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, 1/2 - 1e-10, 1/2, "
+        "1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, 1 - 1e-10, 1 - 1e-15, 1), "
+        "leaving out the points where q is within 1e-9 of a step of the cdf next to its "
+        "quantile (where the answer depends on the last bit of q, or the steps 1/n are too "
+        "close together to place q 1e-9 from them, as for wide supports)"
+    ),
+    grid=_randint_ppf_grid,
+    mpmath_fn=_mp_randint_ppf,
+    scipy_name=_RANDINT_SCIPY.format("ppf"),
+    scipy_fn=lambda a, b, q: _sc_randint("ppf", a, b, q),
+)
+
+
 # --- hypothesis tests: one-sample t-test --------------------------------------
 
 # Deterministic samples x_i = loc + z_i with z_i = ((7919 i) mod 1000 - 500) / 1000
@@ -7483,6 +7777,7 @@ ALL: tuple[Spec, ...] = (
     GEOM_PMF, GEOM_LOGPMF, GEOM_CDF, GEOM_SF, GEOM_PPF,
     NBINOM_PMF, NBINOM_LOGPMF, NBINOM_CDF, NBINOM_SF, NBINOM_PPF,
     HYPERGEOM_PMF, HYPERGEOM_LOGPMF, HYPERGEOM_CDF, HYPERGEOM_SF, HYPERGEOM_PPF,
+    RANDINT_PMF, RANDINT_LOGPMF, RANDINT_CDF, RANDINT_SF, RANDINT_PPF,
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,
