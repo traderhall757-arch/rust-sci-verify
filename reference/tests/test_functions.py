@@ -129,6 +129,82 @@ def test_erfinv_poles_are_tagged_by_rule_and_grid_is_symmetric():
     assert {float(f"1e-{k}") for k in range(1, 21)} <= set(ps)
 
 
+@pytest.mark.parametrize(
+    "a, b, exact",
+    [
+        # B(1, b) = 1/b (integrate the definition), also for b at both ends of the grid.
+        (1.0, 1e300, lambda a, b: 1 / b),
+        (1.0, 1.7976931348623157e308, lambda a, b: 1 / b),
+        (1e-300, 1.0, lambda a, b: 1 / a),
+        # B(m, n) = (m-1)! (n-1)! / (m+n-1)! for integers, here with b huge.
+        (10.0, 10.0, lambda a, b: mpmath.factorial(9) ** 2 / mpmath.factorial(19)),
+        (2.0, 1e15, lambda a, b: 1 / (b * (b + 1))),
+        (3.0, 1e300, lambda a, b: 2 / (b * (b + 1) * (b + 2))),
+        # B(a, 1 - a) = pi / sin(pi a) (DLMF 5.12.1 with 5.5.3).
+        (0.5, 0.5, lambda a, b: mpmath.pi),
+        (0.25, 0.75, lambda a, b: mpmath.pi * mpmath.sqrt(2)),
+    ],
+)
+def test_beta_matches_closed_forms(a, b, exact):
+    with mpmath.workdps(50):
+        a, b = mp(a, b)
+        assert close(functions.BETA.mpmath_fn(a, b), exact(a, b))
+
+
+@pytest.mark.parametrize("a, b", [(2.5, 7.5), (0.1, 1000.0), (1e-10, 171.5), (20.5, 1e4)])
+def test_beta_matches_mpmath_beta_where_a_plus_b_is_exact(a, b):
+    # mpmath.beta, a gamma-function product, is a different route; it is
+    # right where a + b is exact at the working precision.
+    with mpmath.workdps(50):
+        a, b = mp(a, b)
+        assert mpmath.fadd(a, b) == mpmath.fadd(a, b, exact=True)
+        assert close(functions.BETA.mpmath_fn(a, b), mpmath.beta(a, b))
+
+
+def test_beta_matches_the_integral():
+    # B(a, b) = int_0^1 t^(a-1) (1-t)^(b-1) dt (DLMF 5.12.1).
+    with mpmath.workdps(50):
+        a, b = mp(2.5, 7.5)
+        integral = mpmath.quad(lambda t: t ** (a - 1) * (1 - t) ** (b - 1), [0, 1])
+        assert close(functions.BETA.mpmath_fn(a, b), integral, digits=35)
+
+
+@pytest.mark.parametrize(
+    "a, b, approx",
+    [
+        # Gamma(b) / Gamma(b + 1/2) = b^(-1/2) (1 - 1/(8b) + ...) (DLMF 5.11.13), so
+        # B(1/2, b) = sqrt(pi / b) to about 300 digits at the largest double.
+        (0.5, 1.7976931348623157e308, lambda a, b: mpmath.sqrt(mpmath.pi / b)),
+        # Gamma(a) = 1/a - gamma + O(a) and Gamma(b) / Gamma(a + b) = b^-a (1 + O(a/b))
+        # (DLMF 5.7.1, 5.11.12): B(a, b) = 1/a to about 290 digits at a = 1e-300 even
+        # though a + b = 1e300 + 1e-300 needs 600 digits.
+        (1e-300, 1e300, lambda a, b: 1 / a),
+    ],
+)
+def test_beta_matches_asymptotics_at_the_grid_extremes(a, b, approx):
+    with mpmath.workdps(50):
+        a, b = mp(a, b)
+        assert close(functions.BETA.mpmath_fn(a, b), approx(a, b))
+
+
+def test_mpmath_beta_is_wrong_where_a_plus_b_rounds():
+    # Why the dataset has its own route: mpmath.beta forms a + b at the
+    # working precision, so B(1e300, 1) comes out as 1 at 50 and 100 digits.
+    for dps in (50, 100):
+        with mpmath.workdps(dps):
+            a, b = mp(1e300, 1.0)
+            assert mpmath.beta(a, b) == 1
+            assert close(functions.BETA.mpmath_fn(a, b), 1 / a)
+
+
+def test_beta_grid_is_unordered_pairs():
+    grid = functions.BETA.grid()
+    args = functions._BETA_ARGS
+    assert len(grid) == len(args) * (len(args) + 1) // 2 == 666
+    assert all(a <= b for a, b in grid)
+    assert {a for a, _ in grid} == set(args) == {b for _, b in grid}
+
+
 @pytest.mark.parametrize("a, x", [(1, 0.5), (5, 2.0), (500, 100.0), (1000, 2000.0), (20, 20.0)])
 def test_gammainc_matches_finite_sum_for_integer_a(a, x):
     # For integer a, Q(a, x) = e^-x sum_{k<a} x^k / k! (DLMF 8.4.10). At 400

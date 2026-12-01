@@ -197,6 +197,21 @@ fn puruspe_matches_reference() {
             ))
         }),
         Check {
+            function: "puruspe::beta",
+            dataset: "beta",
+            expected: &[
+                Expected {
+                    finding: "060-puruspe-beta",
+                    points: expected::BETA,
+                },
+                Expected {
+                    finding: "033-puruspe-ln-gamma",
+                    points: expected::BETA_LN_GAMMA,
+                },
+            ],
+        }
+        .run(|p| Outcome::scalar(puruspe::beta(p.scalar("a"), p.scalar("b")))),
+        Check {
             function: "puruspe::gamma",
             dataset: "gamma",
             expected: &[],

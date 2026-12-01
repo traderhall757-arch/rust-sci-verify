@@ -22,10 +22,12 @@ Start every session by reading `docs/status.md`. Read `docs/roadmap.md` only whe
 9. The weekly job only reports (issue in this repo); it never changes committed data.
 10. Push at the end of each meaningful step. One milestone per session; then update
     `docs/status.md`, push, and tell the owner to start a fresh session.
-11. The owner merges PRs. Never commit to `main` directly.
-12. Standing approval (owner, 2026-10-16): pushing branches to `origin` and opening or
-    updating PRs in this repo need no extra ask. Merging stays with the owner (rule 11);
-    rule 8 still applies to other projects.
+11. Merging (owner, 2026-12-01): a Claude session merges its own PR with a merge commit
+    (no squash or rebase) once every required check passes and the branch is up to date
+    with `main`. The owner can say stop at any time. Never commit to `main` directly.
+12. Standing approval (owner, 2026-10-16; merging added 2026-12-01): pushing branches to
+    `origin`, opening or updating PRs in this repo, and merging them under rule 11 need
+    no extra ask. Rule 8 still applies to other projects.
 
 ## Commands (keep output quiet)
 ```sh
