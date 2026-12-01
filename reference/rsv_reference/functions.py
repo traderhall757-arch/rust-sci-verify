@@ -5856,6 +5856,262 @@ BERNOULLI_PPF = Spec(
 )
 
 
+# --- triangular distribution (min a, max b, mode c) ----------------------------
+
+# statrs's Triangular(a, b, c) and SciPy's triang(m, loc=a, scale=w) with
+# w = b - a and m = (c - a) / w. For a < x <= c, F(x) = (x - a)^2 / (w (c - a));
+# for c < x < b, S(x) = (b - x)^2 / (w (b - c)); F = 1 - S and S = 1 - F on the
+# other side. Every value is a rational function of exact doubles. Where the
+# smaller tail is the one written as "1 - ..." (F just above the mode when the
+# mode is near a, S just below it when the mode is near b), the routes use
+# the expansions with positive terms only (no cancellation):
+#   w (b - c) F = (c - a)(b - c) + (x - c)((b - c) + (b - x))      (x > c)
+#   w (c - a) S = (b - c)(c - a) + (c - x)((x - a) + (c - a))      (x <= c)
+# Parameters: the symmetric standard case, the mode at either end and 2^-30
+# from either end (where "1 - ..." cancels for small results), a width that
+# is not a power of two, shifted supports on both sides of 0, tiny and huge
+# widths (2^-500, 2^-1000, 2^500, 2^1000: the squares and products in
+# double arithmetic underflow or overflow at the extremes) and a support from
+# -2^1023 to 2^1023, whose width exceeds the largest double.
+_BIG_TRIANG = 2.0**1023
+_TRIANG_PARAMETERS = (
+    (0.0, 1.0, 0.5), (0.0, 1.0, 0.0), (0.0, 1.0, 1.0), (0.0, 1.0, 2.0**-30),
+    (0.0, 1.0, 1 - 2.0**-30), (0.0, 3.0, 1.0), (100.0, 104.0, 103.0), (-10.0, -6.0, -9.0),
+    (0.0, 2.0**-500, 2.0**-502), (0.0, 2.0**-1000, 2.0**-1001), (0.0, 2.0**500, 2.0**499),
+    (0.0, 2.0**1000, 2.0**999), (-_BIG_TRIANG, _BIG_TRIANG, _BIG_TRIANG / 2),
+)  # fmt: skip
+# t = (x - a) / w: the support in steps of 1/64, both ends at 2^-j, points
+# 2^-j either side of the mode's position and points outside the support.
+_TRIANG_ENDS = (10, 20, 30, 40, 52, 60, 100)
+_TRIANG_NEAR_MODE = (10, 20, 40)
+_TRIANG_OUTSIDE = (-1.0, -(2.0**-30), 1 + 2.0**-30, 2.0)
+# Far outside every support.
+_TRIANG_FAR = (-1e308, 1e308)
+
+
+def _triang_exact_difference(d: mpmath.mpf) -> bool:
+    """d is an exact double, or above the largest double with d / 2 an exact
+    double (a careful method halves before subtracting)."""
+    if abs(d) < mpmath.mpf(2) ** 1024:
+        return mpmath.mpf(float(d)) == d
+    return mpmath.mpf(float(d / 2)) == d / 2
+
+
+def _triang_x_grid() -> list[tuple[float, float, float, float]]:
+    # x = a + w t, kept where it is an exact, finite double that is 0 or normal
+    # and, inside the support, x - a and b - x are exact (halved above the
+    # largest double), so every difference a careful method forms is exact.
+    points = set()
+    for a, b, c in _TRIANG_PARAMETERS:
+        # 2400 bits hold every sum and difference on this grid exactly.
+        with mpmath.workprec(2400):
+            ma, mb, mc = mpmath.mpf(a), mpmath.mpf(b), mpmath.mpf(c)
+            w = mb - ma
+            m = (mc - ma) / w
+            ts = {mpmath.mpf(k) / 64 for k in range(65)}
+            ts |= {mpmath.mpf(2) ** -j for j in _TRIANG_ENDS}
+            ts |= {1 - mpmath.mpf(2) ** -j for j in _TRIANG_ENDS}
+            ts |= {m + s * mpmath.mpf(2) ** -j for j in _TRIANG_NEAR_MODE for s in (-1, 1)}
+            ts |= {m} | {mpmath.mpf(t) for t in _TRIANG_OUTSIDE}
+            for t in ts:
+                exact = ma + w * t
+                if abs(exact) >= mpmath.mpf(2) ** 1024:
+                    continue
+                x = float(exact)
+                if mpmath.mpf(x) != exact or not (x == 0 or abs(x) >= 2.0**-1022):
+                    continue
+                if ma < exact < mb and not (
+                    _triang_exact_difference(exact - ma) and _triang_exact_difference(mb - exact)
+                ):
+                    continue
+                points.add((a, b, c, x))
+        points |= {(a, b, c, x) for x in _TRIANG_FAR}
+    return sorted(points)
+
+
+def _triang_parts(a: mpmath.mpf, b: mpmath.mpf, c: mpmath.mpf, x: mpmath.mpf):
+    """The exact differences w = b - a, c - a, b - c, x - a, b - x, c - x."""
+    d = [mpmath.fsub(u, v, exact=True) for u, v in ((b, a), (c, a), (b, c), (x, a), (b, x), (c, x))]
+    return tuple(d)
+
+
+def _mp_triang_cdf(a: mpmath.mpf, b: mpmath.mpf, c: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """F(x): 0 for x <= a, (x - a)^2 / (w (c - a)) for a < x <= c,
+    ((c - a)(b - c) + (x - c)((b - c) + (b - x))) / (w (b - c)) for c < x < b
+    (positive terms: equal to 1 - (b - x)^2 / (w (b - c))), 1 for x >= b."""
+    if x <= a:
+        return mpmath.mpf(0)
+    if x >= b:
+        return mpmath.mpf(1)
+    w, ca, bc, xa, bx, cx = _triang_parts(a, b, c, x)
+    with mpmath.extraprec(60):
+        if x <= c:
+            return xa * xa / (w * ca)
+        return (ca * bc + (-cx) * (bc + bx)) / (w * bc)
+
+
+def _mp_triang_sf(a: mpmath.mpf, b: mpmath.mpf, c: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """S(x) = 1 - F(x): 1 for x <= a, ((b - c)(c - a) + (c - x)((x - a) + (c - a)))
+    / (w (c - a)) for a < x <= c (positive terms: equal to
+    1 - (x - a)^2 / (w (c - a))), (b - x)^2 / (w (b - c)) for c < x < b, 0 for
+    x >= b."""
+    if x <= a:
+        return mpmath.mpf(1)
+    if x >= b:
+        return mpmath.mpf(0)
+    w, ca, bc, xa, bx, cx = _triang_parts(a, b, c, x)
+    with mpmath.extraprec(60):
+        if x <= c:
+            return (bc * ca + cx * (xa + ca)) / (w * ca)
+        return bx * bx / (w * bc)
+
+
+def _triang_scipy(a: float, b: float, c: float) -> dict:
+    # SciPy's shape is the mode's position m = (c - a) / w in [0, 1]; both are
+    # formed in double arithmetic (w is inf for the widest support).
+    with np.errstate(all="ignore"):
+        w = b - a
+        return {"c": (c - a) / w, "loc": a, "scale": w}
+
+
+def _triang_ppf_grid() -> list[tuple[float, float, float, float]]:
+    # The gamma_ppf probabilities (0 and 1 included: the quantile is a and b,
+    # finite) and 2^-30, 1 - 2^-30 (the mode's position for two parameter sets).
+    ps = sorted({p for _, p in _gamma_ppf_grid()} | {2.0**-30, 1 - 2.0**-30})
+    return [(a, b, c, p) for a, b, c in _TRIANG_PARAMETERS for p in ps]
+
+
+def _triang_ppf_parts(a: mpmath.mpf, b: mpmath.mpf, c: mpmath.mpf, p: mpmath.mpf):
+    """(lower, d, e) with d = Q - a and e = b - Q, both formed from positive
+    terms only: on the lower branch (p w <= c - a) d = sqrt((c - a) w p) and
+    e = w ((b - c) + (c - a)(1 - p)) / (w + d); on the upper branch
+    e = sqrt(w (b - c)(1 - p)) and d = w ((c - a) + (b - c) p) / (w + e).
+    (The second of each pair is w - d or w - e, rationalised.)"""
+    w, ca, bc = (mpmath.fsub(u, v, exact=True) for u, v in ((b, a), (c, a), (b, c)))
+    q = mpmath.fsub(1, p, exact=True)
+    lower = mpmath.fmul(p, w, exact=True) <= ca
+    with mpmath.extraprec(60):
+        if lower:
+            d = mpmath.sqrt(ca * w * p)
+            e = w * (bc + ca * q) / (w + d)
+        else:
+            e = mpmath.sqrt(w * bc * q)
+            d = w * (ca + bc * p) / (w + e)
+    return lower, d, e
+
+
+def _mp_triang_ppf(a: mpmath.mpf, b: mpmath.mpf, c: mpmath.mpf, p: mpmath.mpf) -> mpmath.mpf:
+    """Q(p) = a + sqrt((c - a) w p) for p w <= c - a and b - sqrt(w (b - c)(1 - p))
+    above: a + d or b - e from _triang_ppf_parts, whichever adds the smaller
+    term (they agree; neither cancels by more than a factor of about 20 on this
+    grid)."""
+    _, d, e = _triang_ppf_parts(a, b, c, p)
+    with mpmath.extraprec(60):
+        return a + d if d <= e else b - e
+
+
+def triang_ppf_cancellation(a: float, b: float, c: float, p: float) -> mpmath.mpf:
+    """min((|a| + d) / |Q|, (|b| + e) / |Q|): the ulps that adding a to d, or
+    subtracting e from b, can cost, for the better of the two."""
+    ma, mb = mpmath.mpf(a), mpmath.mpf(b)
+    _, d, e = _triang_ppf_parts(ma, mb, mpmath.mpf(c), mpmath.mpf(p))
+    x = _mp_triang_ppf(ma, mb, mpmath.mpf(c), mpmath.mpf(p))
+    return min(abs(ma) + d, abs(mb) + e) / abs(x)
+
+
+_TRIANG_PARAMETERS_DESCRIPTION = (
+    "(a, b, c) in {(0, 1, 1/2), (0, 1, 0), (0, 1, 1), (0, 1, 2^-30), (0, 1, 1 - 2^-30), "
+    "(0, 3, 1), (100, 104, 103), (-10, -6, -9), (0, 2^-500, 2^-502), (0, 2^-1000, 2^-1001), "
+    "(0, 2^500, 2^499), (0, 2^1000, 2^999), (-2^1023, 2^1023, 2^1022)}"
+)
+_TRIANG_X_DESCRIPTION = (
+    f"{_TRIANG_PARAMETERS_DESCRIPTION} x x = a + (b - a) t for t = 0..1 step 1/64, t = 2^-j "
+    "and 1 - 2^-j (j = 10, 20, 30, 40, 52, 60, 100), t = m and m +- 2^-j (j = 10, 20, 40) "
+    "with m = (c - a) / (b - a) the mode's position, and t = -1, -2^-30, 1 + 2^-30, 2, kept "
+    "where x is an exact, finite double that is 0 or normal and, inside the support, x - a "
+    "and b - x are exact (halved above the largest double); and x = -1e308, 1e308"
+)
+
+TRIANG_CDF = Spec(
+    name="triang_cdf",
+    description=(
+        "Triangular distribution cumulative distribution function (x - a)^2 / ((b - a)(c - a)) "
+        "(a < x <= c), 1 - (b - x)^2 / ((b - a)(b - c)) (c < x < b) (min a, max b, mode c)"
+    ),
+    inputs=("a", "b", "c", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "a, b, c and x are exact doubles and every difference of them on the grid is exact "
+        "(halved above the largest double). F is a rational function of those differences, "
+        "and a careful method forms it from positive terms only: ((x - a) / w)((x - a) / "
+        "(c - a)) below the mode and ((c - a)(b - c) + (x - c)((b - c) + (b - x))) / "
+        "(w (b - c)) above it, scaled so that no intermediate overflows or underflows, a few "
+        "roundings, each 1.1e-16 relative. 1e-13 as for the other functions; results below "
+        "2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=f"{_TRIANG_X_DESCRIPTION}; F is 0 for x <= a and 1 for x >= b",
+    grid=_triang_x_grid,
+    mpmath_fn=_mp_triang_cdf,
+    scipy_name="scipy.stats.triang.cdf",
+    scipy_fn=lambda a, b, c, x: st.triang.cdf(x, **_triang_scipy(a, b, c)),
+)
+
+TRIANG_SF = Spec(
+    name="triang_sf",
+    description=(
+        "Triangular distribution survival function 1 - (x - a)^2 / ((b - a)(c - a)) "
+        "(a < x <= c), (b - x)^2 / ((b - a)(b - c)) (c < x < b) (min a, max b, mode c)"
+    ),
+    inputs=("a", "b", "c", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "the mirror image of triang_cdf: exact differences, and a careful method forms "
+        "((b - c)(c - a) + (c - x)((x - a) + (c - a))) / (w (c - a)) below the mode and "
+        "((b - x) / w)((b - x) / (b - c)) above it from positive terms only, a few roundings. "
+        "1e-13 as for the other functions; results below 2.2e-308 are judged relative to that "
+        "number (conventions)"
+    ),
+    grid_description=(
+        f"the triang_cdf grid: {_TRIANG_X_DESCRIPTION}; S is 1 for x <= a and 0 for x >= b"
+    ),
+    grid=_triang_x_grid,
+    mpmath_fn=_mp_triang_sf,
+    scipy_name="scipy.stats.triang.sf",
+    scipy_fn=lambda a, b, c, x: st.triang.sf(x, **_triang_scipy(a, b, c)),
+)
+
+TRIANG_PPF = Spec(
+    name="triang_ppf",
+    description=(
+        "Triangular distribution quantile function a + sqrt((c - a)(b - a) p) "
+        "(p < (c - a) / (b - a)), b - sqrt((b - a)(b - c)(1 - p)) (above)"
+    ),
+    inputs=("a", "b", "c", "p"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "a, b, c and p are exact doubles, b - a, c - a, b - c are exact (b - a halved for the "
+        "widest support) and 1 - p is exact for p >= 1/2 and within half an ulp below. A "
+        "careful method forms d = Q - a and e = b - Q from positive terms only (one of them a "
+        "square root, the other its complement rationalised: e = w ((b - c) + (c - a)(1 - p)) "
+        "/ (w + d) on the lower branch, d = w ((c - a) + (b - c) p) / (w + e) on the upper), a "
+        "few ulps, then the better of a + d and b - e costs min(|a| + d, |b| + e) / |Q| ulps, "
+        "at most about 20 on this grid (a = -2^1023, p = 0.4; tested), so the result is within "
+        "about 25 ulps, 2.8e-15. 1e-13 as for the other quantiles"
+    ),
+    grid_description=(
+        f"{_TRIANG_PARAMETERS_DESCRIPTION} x the gamma_ppf probabilities (p = 0, 5e-324, "
+        "1e-300, 1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, "
+        "1/2 - 1e-10, 1/2, 1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, "
+        "1 - 1e-10, 1 - 1e-15 and 1) and p = 2^-30, 1 - 2^-30; the quantile is a at p = 0 and "
+        "b at p = 1 (finite: no pole)"
+    ),
+    grid=_triang_ppf_grid,
+    mpmath_fn=_mp_triang_ppf,
+    scipy_name="scipy.stats.triang.ppf",
+    scipy_fn=lambda a, b, c, p: st.triang.ppf(p, **_triang_scipy(a, b, c)),
+)
+
+
 # --- hypothesis tests: one-sample t-test --------------------------------------
 
 # Deterministic samples x_i = loc + z_i with z_i = ((7919 i) mod 1000 - 500) / 1000
@@ -8016,6 +8272,7 @@ ALL: tuple[Spec, ...] = (
     HYPERGEOM_PMF, HYPERGEOM_LOGPMF, HYPERGEOM_CDF, HYPERGEOM_SF, HYPERGEOM_PPF,
     RANDINT_PMF, RANDINT_LOGPMF, RANDINT_CDF, RANDINT_SF, RANDINT_PPF,
     BERNOULLI_PMF, BERNOULLI_LOGPMF, BERNOULLI_CDF, BERNOULLI_SF, BERNOULLI_PPF,
+    TRIANG_CDF, TRIANG_SF, TRIANG_PPF,
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,

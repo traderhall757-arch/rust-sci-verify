@@ -7,7 +7,7 @@ use statrs::distribution::{
     Bernoulli, Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete, DiscreteCDF,
     DiscreteUniform, Erlang, Exp, FisherSnedecor, Gamma, Geometric, Gumbel, Hypergeometric,
     InverseGamma, Laplace, Levy, LogNormal, NegativeBinomial, Normal, Pareto, Poisson, StudentsT,
-    Uniform, Weibull,
+    Triangular, Uniform, Weibull,
 };
 use statrs::function::{beta, erf, gamma};
 use statrs::stats_tests::anderson_darling::anderson_darling;
@@ -169,6 +169,11 @@ fn hypergeometric(p: &harness::Point) -> Hypergeometric {
 /// of the data).
 fn discrete_uniform(p: &harness::Point) -> DiscreteUniform {
     DiscreteUniform::new(whole(p.scalar("a")), whole(p.scalar("b"))).expect("valid parameters")
+}
+
+/// The triangular distribution with minimum `a`, maximum `b` and mode `c`.
+fn triangular(p: &harness::Point) -> Triangular {
+    Triangular::new(p.scalar("a"), p.scalar("b"), p.scalar("c")).expect("valid parameters")
 }
 
 /// The Bernoulli distribution (one trial) with success probability `p`.
@@ -1196,6 +1201,33 @@ fn statrs_matches_reference() {
             }],
         }
         .run(|p| Outcome::scalar(bernoulli(p.scalar("p")).inverse_cdf(p.scalar("q")) as f64)),
+        Check {
+            function: "statrs::distribution::Triangular::cdf",
+            dataset: "triang_cdf",
+            expected: &[Expected {
+                finding: "073-statrs-triangular-cdf",
+                points: expected::TRIANG_CDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(triangular(p).cdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Triangular::sf",
+            dataset: "triang_sf",
+            expected: &[Expected {
+                finding: "073-statrs-triangular-cdf",
+                points: expected::TRIANG_SF,
+            }],
+        }
+        .run(|p| Outcome::scalar(triangular(p).sf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Triangular::inverse_cdf",
+            dataset: "triang_ppf",
+            expected: &[Expected {
+                finding: "074-statrs-triangular-inverse-cdf",
+                points: expected::TRIANG_PPF,
+            }],
+        }
+        .run(|p| Outcome::scalar(triangular(p).inverse_cdf(p.scalar("p")))),
         Check {
             function: "statrs::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",
