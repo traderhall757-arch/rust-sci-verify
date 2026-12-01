@@ -5619,6 +5619,243 @@ RANDINT_PPF = Spec(
 )
 
 
+# --- Bernoulli distribution (one trial, success probability p) -----------------
+
+# statrs's Bernoulli(p) and SciPy's bernoulli(p) on the counts 0 and 1:
+# pmf(0) = 1 - p, pmf(1) = p and pmf(k) = 0 for k >= 2; F(0) = 1 - p and
+# F(k) = 1 for k >= 1; S(0) = P(X > 0) = p and S(k) = 0 for k >= 1. Every value
+# is p, 1 - p (exact in mpmath: fsub with exact=True), 0 or 1, rounded once;
+# the logarithms are log(p) and log(1 - p) of those exact numbers. Success
+# probabilities across [0, 1]: the degenerate 0 and 1, the smallest subnormal,
+# the doubles next to 2^-54 (below it 1 - p rounds to 1 in double arithmetic),
+# 2^-53, and 1 - 2^-53 (the largest double below 1). 5.551115123125784e-17 is
+# the double after 2^-54.
+_BERNOULLI_P = (
+    0.0, 5e-324, 1e-300, 1e-100, 1e-20, 1e-17, 2.0**-54, 5.551115123125784e-17, 1e-16,
+    2.0**-53, 1e-15, 1e-10, 1e-5, 1e-3, 0.01, 0.1, 0.25, 1 / 3, 0.5, 0.7, 0.9, 0.999,
+    1 - 1e-5, 1 - 1e-10, 1 - 1e-15, 1 - 2.0**-53, 1.0,
+)  # fmt: skip
+# The support 0 and 1, and counts beyond it up to 1e18 (as for the other
+# discrete distributions), where the pmf and the sf are 0 and the cdf is 1.
+_BERNOULLI_K = (0.0, 1.0, 2.0, 3.0, 10.0, 1e6, 1e18)
+
+
+def _bernoulli_k_grid() -> list[tuple[float, float]]:
+    return sorted(itertools.product(_BERNOULLI_P, _BERNOULLI_K))
+
+
+def _bernoulli_logpmf_tags(p: float, k: float) -> list[str]:
+    # log pmf = log 0 = -inf where the pmf is 0: every k >= 2, k = 0 at p = 1 and
+    # k = 1 at p = 0. A pole of the logarithm, as for binom_logpmf.
+    return [POLE] if k >= 2 or (k == 0 and p == 1) or (k == 1 and p == 0) else []
+
+
+def _bernoulli_count(k: mpmath.mpf) -> int:
+    """The count k as a Python integer (it is a whole-number double >= 0)."""
+    kk = int(k)
+    if mpmath.mpf(kk) != k or kk < 0:
+        raise ValueError(f"bernoulli: count {k} is not a whole number >= 0")
+    return kk
+
+
+def _mp_bernoulli_pmf(p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    kk = _bernoulli_count(k)
+    if kk == 0:
+        return mpmath.fsub(1, p, exact=True)
+    return p if kk == 1 else mpmath.mpf(0)
+
+
+def _mp_bernoulli_logpmf(p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """log(1 - p) at k = 0 and log(p) at k = 1, of the exact numbers; -inf
+    elsewhere (tagged pole)."""
+    value = _mp_bernoulli_pmf(p, k)
+    if value == 0:
+        raise ValueError(f"bernoulli_logpmf({p}, {k}): log 0, tagged pole")
+    return mpmath.log(value)
+
+
+def _mp_bernoulli_cdf(p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """F(k) = 1 - p at k = 0 (exact), 1 from k = 1 on."""
+    return mpmath.fsub(1, p, exact=True) if _bernoulli_count(k) == 0 else mpmath.mpf(1)
+
+
+def _mp_bernoulli_sf(p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """S(k) = P(X > k) = p at k = 0, 0 from k = 1 on."""
+    return p if _bernoulli_count(k) == 0 else mpmath.mpf(0)
+
+
+# As for poisson_ppf: every grid q must lie at least this far (relative to the
+# tail probability used) from the tail values on either side of its quantile.
+BERNOULLI_PPF_MARGIN = POISSON_PPF_MARGIN
+
+
+def bernoulli_ppf_bracket(
+    p: mpmath.mpf, level: mpmath.mpf
+) -> tuple[int, mpmath.mpf, mpmath.mpf, mpmath.mpf]:
+    """(k, t, tail(k), tail(k - 1)) for the quantile k = min{k >= 0 : F(k) >= level},
+    0 < level < 1.
+
+    As poisson_ppf_bracket: for level <= 1/2 the tail is the cdf F and t = level
+    (F(k - 1) < t <= F(k)); above, the sf S and t = 1 - level, exact for a double
+    (S(k) <= t < S(k - 1)). k is 0 where level <= 1 - p (exact) and 1 above;
+    F(-1) = 0 and S(-1) = 1."""
+    lower = level <= mpmath.mpf(1) / 2
+    t = level if lower else 1 - level
+    k = 0 if level <= mpmath.fsub(1, p, exact=True) else 1
+    if lower:
+        tails = [mpmath.mpf(0), mpmath.fsub(1, p, exact=True), mpmath.mpf(1)]  # F(-1), F(0), F(1)
+    else:
+        tails = [mpmath.mpf(1), p, mpmath.mpf(0)]  # S(-1), S(0), S(1)
+    return k, t, tails[k + 1], tails[k]
+
+
+def bernoulli_ppf_on_step(p: float, level: float) -> bool:
+    """True if level lies within BERNOULLI_PPF_MARGIN of a step of the cdf next to
+    its quantile (only possible for 0 < level < 1)."""
+    if level in (0.0, 1.0):
+        return False
+    _, t, here, before = bernoulli_ppf_bracket(mpmath.mpf(p), mpmath.mpf(level))
+    return any(abs(tail - t) < BERNOULLI_PPF_MARGIN * t for tail in (here, before))
+
+
+def _mp_bernoulli_ppf(p: mpmath.mpf, level: mpmath.mpf) -> mpmath.mpf:
+    """The smallest k >= 0 with F(k) >= level: 0 at level 0; at level 1, 0 when
+    p = 0 (F(0) = 1) and 1 otherwise (the support is finite: no pole). Refuses a
+    point closer than BERNOULLI_PPF_MARGIN to a step of the cdf."""
+    if level == 0:
+        return mpmath.mpf(0)
+    if level == 1:
+        return mpmath.mpf(0 if p == 0 else 1)
+    k, t, here, before = bernoulli_ppf_bracket(p, level)
+    for tail in (here, before):
+        if abs(tail - t) < BERNOULLI_PPF_MARGIN * t:
+            raise ArithmeticError(f"bernoulli_ppf({p}, {level}): within the margin of a step")
+    return mpmath.mpf(k)
+
+
+def _bernoulli_ppf_grid() -> list[tuple[float, float]]:
+    # The gamma_ppf probabilities, q = 0 and q = 1 included. Points within the
+    # margin of a step are left out: where 1 - q is within 1e-9 of p (as for
+    # p = 0.5, q = 0.5), the answer depends on the last bit of q.
+    levels = sorted({level for _, level in _gamma_ppf_grid()})
+    points = []
+    with mpmath.workdps(50):
+        for p, level in itertools.product(_BERNOULLI_P, levels):
+            if not bernoulli_ppf_on_step(p, level):
+                points.append((p, level))
+    return points
+
+
+_BERNOULLI_P_DESCRIPTION = (
+    "p in {0, 5e-324, 1e-300, 1e-100, 1e-20, 1e-17, 2^-54, the double after 2^-54, 1e-16, "
+    "2^-53, 1e-15, 1e-10, 1e-5, 1e-3, 0.01, 0.1, 0.25, the double nearest 1/3, 0.5, 0.7, 0.9, "
+    "0.999, the doubles nearest 1 - 1e-5, 1 - 1e-10 and 1 - 1e-15, 1 - 2^-53, 1}"
+)
+_BERNOULLI_K_DESCRIPTION = f"{_BERNOULLI_P_DESCRIPTION} x k in {{0, 1, 2, 3, 10, 1e6, 1e18}}"
+
+BERNOULLI_PMF = Spec(
+    name="bernoulli_pmf",
+    description="Bernoulli distribution probability mass function: 1 - p at k = 0, p at k = 1",
+    inputs=("p", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "p and k are exact. The value is p itself, 1 - p (one rounding, 1.1e-16 relative) or "
+        "0, so a careful method is within an ulp. 1e-13 as for the other functions. Results "
+        "below 2.2e-308 (p = 5e-324) are judged relative to that number (conventions)"
+    ),
+    grid_description=_BERNOULLI_K_DESCRIPTION,
+    grid=_bernoulli_k_grid,
+    mpmath_fn=_mp_bernoulli_pmf,
+    scipy_name="scipy.stats.bernoulli.pmf",
+    scipy_fn=lambda p, k: st.bernoulli.pmf(k, p),
+)
+
+BERNOULLI_LOGPMF = Spec(
+    name="bernoulli_logpmf",
+    description=(
+        "Bernoulli distribution log probability mass function: log(1 - p) at k = 0, log(p) at k = 1"
+    ),
+    inputs=("p", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "p and k are exact. A careful method forms log1p(-p) from the exact p (no rounded "
+        "1 - p) and log(p), each within an ulp of itself, also where the value is near 0 "
+        "(p near 0 at k = 0, p near 1 at k = 1). 1e-13 as for the other functions. Where the "
+        "pmf is 0 (k >= 2, k = 0 at p = 1, k = 1 at p = 0) the value is -inf and the point is "
+        "tagged pole"
+    ),
+    grid_description=(
+        f"{_BERNOULLI_K_DESCRIPTION}; k >= 2, k = 0 at p = 1 and k = 1 at p = 0 are tagged pole "
+        "(log pmf = log 0)"
+    ),
+    grid=_bernoulli_k_grid,
+    mpmath_fn=_mp_bernoulli_logpmf,
+    scipy_name="scipy.stats.bernoulli.logpmf",
+    scipy_fn=lambda p, k: st.bernoulli.logpmf(k, p),
+    input_tags=_bernoulli_logpmf_tags,
+)
+
+BERNOULLI_CDF = Spec(
+    name="bernoulli_cdf",
+    description="Bernoulli distribution cumulative distribution function: 1 - p at k = 0, 1 above",
+    inputs=("p", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "p and k are exact. The value is 1 - p (one rounding, 1.1e-16 relative) or 1, so a "
+        "careful method is within an ulp. 1e-13 as for the other functions"
+    ),
+    grid_description=_BERNOULLI_K_DESCRIPTION,
+    grid=_bernoulli_k_grid,
+    mpmath_fn=_mp_bernoulli_cdf,
+    scipy_name="scipy.stats.bernoulli.cdf",
+    scipy_fn=lambda p, k: st.bernoulli.cdf(k, p),
+)
+
+BERNOULLI_SF = Spec(
+    name="bernoulli_sf",
+    description="Bernoulli distribution survival function S(k) = P(X > k): p at k = 0, 0 above",
+    inputs=("p", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "p and k are exact. The value is p itself or 0, so a careful method is exact. 1e-13 as "
+        "for bernoulli_cdf. Results below 2.2e-308 (p = 5e-324) are judged relative to that "
+        "number (conventions)"
+    ),
+    grid_description=f"the bernoulli_cdf grid: {_BERNOULLI_K_DESCRIPTION}",
+    grid=_bernoulli_k_grid,
+    mpmath_fn=_mp_bernoulli_sf,
+    scipy_name="scipy.stats.bernoulli.sf",
+    scipy_fn=lambda p, k: st.bernoulli.sf(k, p),
+)
+
+BERNOULLI_PPF = Spec(
+    name="bernoulli_ppf",
+    description="Bernoulli distribution quantile function: the smallest k >= 0 with F(k) >= q",
+    inputs=("p", "q"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "The quantile is 0 or 1, so the answer is exact or wrong by at least 1. As for "
+        "poisson_ppf, every grid q with 0 < q < 1 is at least 1e-9 (relative to t = q for "
+        "q <= 1/2, t = 1 - q above, exact for a double q) away from the tail probabilities on "
+        "either side of its quantile, so a method that compares tail probabilities within the "
+        "cdf/sf tolerance (1e-13) of the truth with t, using the sf in the upper half, finds "
+        "exactly this k; so does comparing q with 1 - p exactly (q <= 1 - p gives 0). q = 0 "
+        "gives 0; q = 1 gives 1, or 0 when p = 0 (the support is finite: no pole)"
+    ),
+    grid_description=(
+        f"{_BERNOULLI_P_DESCRIPTION} x the gamma_ppf probabilities q (0, 5e-324, 1e-300, "
+        "1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, 1/2 - 1e-10, 1/2, "
+        "1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, 1 - 1e-10, 1 - 1e-15, 1), "
+        "leaving out the points where q is within 1e-9 of a step of the cdf next to its "
+        "quantile (where the answer depends on the last bit of q)"
+    ),
+    grid=_bernoulli_ppf_grid,
+    mpmath_fn=_mp_bernoulli_ppf,
+    scipy_name="scipy.stats.bernoulli.ppf",
+    scipy_fn=lambda p, q: st.bernoulli.ppf(q, p),
+)
+
+
 # --- hypothesis tests: one-sample t-test --------------------------------------
 
 # Deterministic samples x_i = loc + z_i with z_i = ((7919 i) mod 1000 - 500) / 1000
@@ -7778,6 +8015,7 @@ ALL: tuple[Spec, ...] = (
     NBINOM_PMF, NBINOM_LOGPMF, NBINOM_CDF, NBINOM_SF, NBINOM_PPF,
     HYPERGEOM_PMF, HYPERGEOM_LOGPMF, HYPERGEOM_CDF, HYPERGEOM_SF, HYPERGEOM_PPF,
     RANDINT_PMF, RANDINT_LOGPMF, RANDINT_CDF, RANDINT_SF, RANDINT_PPF,
+    BERNOULLI_PMF, BERNOULLI_LOGPMF, BERNOULLI_CDF, BERNOULLI_SF, BERNOULLI_PPF,
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,
