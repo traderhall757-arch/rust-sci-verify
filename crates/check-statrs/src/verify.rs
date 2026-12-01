@@ -4,9 +4,10 @@ use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 
 use crate::expected;
 use statrs::distribution::{
-    Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete, DiscreteCDF, DiscreteUniform,
-    Erlang, Exp, FisherSnedecor, Gamma, Geometric, Gumbel, Hypergeometric, InverseGamma, Laplace,
-    Levy, LogNormal, NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Uniform, Weibull,
+    Bernoulli, Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete, DiscreteCDF,
+    DiscreteUniform, Erlang, Exp, FisherSnedecor, Gamma, Geometric, Gumbel, Hypergeometric,
+    InverseGamma, Laplace, Levy, LogNormal, NegativeBinomial, Normal, Pareto, Poisson, StudentsT,
+    Uniform, Weibull,
 };
 use statrs::function::{beta, erf, gamma};
 use statrs::stats_tests::anderson_darling::anderson_darling;
@@ -168,6 +169,11 @@ fn hypergeometric(p: &harness::Point) -> Hypergeometric {
 /// of the data).
 fn discrete_uniform(p: &harness::Point) -> DiscreteUniform {
     DiscreteUniform::new(whole(p.scalar("a")), whole(p.scalar("b"))).expect("valid parameters")
+}
+
+/// The Bernoulli distribution (one trial) with success probability `p`.
+fn bernoulli(p: f64) -> Bernoulli {
+    Bernoulli::new(p).expect("valid parameters")
 }
 
 /// A whole number of the data as statrs's `i64`. The data holds whole-number
@@ -1154,6 +1160,42 @@ fn statrs_matches_reference() {
         // No time limit: in a debug build (the tests') the search's overflows
         // panic at once; only a release build loops forever (finding 066).
         .run(|p| Outcome::scalar(discrete_uniform(p).inverse_cdf(p.scalar("q")) as f64)),
+        Check {
+            function: "statrs::distribution::Bernoulli::pmf",
+            dataset: "bernoulli_pmf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(bernoulli(p.scalar("p")).pmf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Bernoulli::ln_pmf",
+            dataset: "bernoulli_logpmf",
+            expected: &[Expected {
+                finding: "067-statrs-binomial",
+                points: expected::BERNOULLI_LOGPMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(bernoulli(p.scalar("p")).ln_pmf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Bernoulli::cdf",
+            dataset: "bernoulli_cdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(bernoulli(p.scalar("p")).cdf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Bernoulli::sf",
+            dataset: "bernoulli_sf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(bernoulli(p.scalar("p")).sf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Bernoulli::inverse_cdf",
+            dataset: "bernoulli_ppf",
+            expected: &[Expected {
+                finding: "066-statrs-poisson-inverse-cdf",
+                points: expected::BERNOULLI_PPF,
+            }],
+        }
+        .run(|p| Outcome::scalar(bernoulli(p.scalar("p")).inverse_cdf(p.scalar("q")) as f64)),
         Check {
             function: "statrs::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",

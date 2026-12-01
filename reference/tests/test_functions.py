@@ -5134,3 +5134,144 @@ def test_randint_ppf_quantiles_beyond_2_53_are_rounded_once():
             assert float(row["mpmath"]["y"][0]) == float(k)
             beyond += abs(k) > 2**53
     assert beyond > 0
+
+
+_BERNOULLI_K_GRID = functions.BERNOULLI_PMF.grid()
+_BERNOULLI_PPF_GRID = functions.BERNOULLI_PPF.grid()
+
+
+def _bernoulli_exact(p, k):
+    """pmf, cdf and sf as exact fractions from the definition (a double p is a
+    dyadic fraction)."""
+    pp, kk = Fraction(p), int(k)
+    pmf = 1 - pp if kk == 0 else pp if kk == 1 else Fraction(0)
+    cdf = 1 - pp if kk == 0 else Fraction(1)
+    return pmf, cdf, 1 - cdf
+
+
+def test_bernoulli_grids_have_the_described_shape():
+    assert len(_BERNOULLI_K_GRID) == len(set(_BERNOULLI_K_GRID)) == 27 * 7 == 189
+    for spec in (functions.BERNOULLI_LOGPMF, functions.BERNOULLI_CDF, functions.BERNOULLI_SF):
+        assert spec.grid() == _BERNOULLI_K_GRID
+    assert all(0 <= p <= 1 for p in functions._BERNOULLI_P)
+    # The doubles either side of 2^-54: 1 - p rounds to 1 at the first only.
+    assert 1 - 2.0**-54 == 1.0
+    assert 5.551115123125784e-17 == math.nextafter(2.0**-54, 1.0)
+    assert 1 - 5.551115123125784e-17 < 1.0
+    assert 1 / 3 in functions._BERNOULLI_P and 1 - 2.0**-53 in functions._BERNOULLI_P
+    # 27 p x 27 levels, 11 of them within the margin of a step (left out);
+    # every p keeps q = 0 and q = 1.
+    assert len(_BERNOULLI_PPF_GRID) == 27 * 27 - 11 == 718
+    for p in functions._BERNOULLI_P:
+        assert {(p, 0.0), (p, 1.0)} <= set(_BERNOULLI_PPF_GRID)
+
+
+def test_bernoulli_poles_are_tagged_by_rule():
+    assert functions._bernoulli_logpmf_tags(0.5, 2.0) == [POLE]
+    assert functions._bernoulli_logpmf_tags(1.0, 0.0) == [POLE]
+    assert functions._bernoulli_logpmf_tags(0.0, 1.0) == [POLE]
+    assert functions._bernoulli_logpmf_tags(0.0, 0.0) == []
+    assert functions._bernoulli_logpmf_tags(1.0, 1.0) == []
+    assert functions._bernoulli_logpmf_tags(5e-324, 1.0) == []
+    poles = [pt for pt in _BERNOULLI_K_GRID if functions._bernoulli_logpmf_tags(*pt)]
+    assert len(poles) == 27 * 5 + 2 == 137
+    assert all(_bernoulli_exact(p, k)[0] == 0 for p, k in poles)
+    with pytest.raises(ValueError):
+        functions._mp_bernoulli_logpmf(*mp(0.5, 2.0))
+    with pytest.raises(ValueError):
+        functions._bernoulli_count(mpmath.mpf(0.5))
+
+
+def test_bernoulli_routes_match_exact_fractions():
+    # Every grid point against the definition in exact rational arithmetic, and
+    # cdf + sf = 1, pmf(k) = F(k) - F(k - 1) (F(-1) = 0) in the same arithmetic.
+    with mpmath.workdps(60):
+        for p, k in _BERNOULLI_K_GRID:
+            pmf, cdf, sf = _bernoulli_exact(p, k)
+            assert cdf + sf == 1
+            assert pmf == cdf - (_bernoulli_exact(p, k - 1)[1] if k >= 1 else 0)
+            args = mp(p, k)
+            for route, exact in (
+                (functions._mp_bernoulli_pmf, pmf),
+                (functions._mp_bernoulli_cdf, cdf),
+                (functions._mp_bernoulli_sf, sf),
+            ):
+                value = route(*args)
+                exact_mp = mpmath.mpf(exact.numerator) / exact.denominator
+                assert value == 0 if exact == 0 else close(value, exact_mp, digits=55)
+            if pmf:
+                # log(1 - p) by its series -sum p^j / j where p is small; otherwise
+                # the exact value split into 2^e m (m in [1/2, 1)), log = e ln 2 + log m.
+                value = functions._mp_bernoulli_logpmf(*args)
+                if k == 0 and 0 < p < 1e-3:
+                    x = mpmath.mpf(p)
+                    direct = -mpmath.fsum(x**j / j for j in range(1, 40))
+                else:
+                    m, e = mpmath.frexp(mpmath.mpf(pmf.numerator) / pmf.denominator)
+                    direct = e * mpmath.ln2 + mpmath.log(m)
+                assert close(value, direct, digits=55)
+
+
+def test_bernoulli_matches_the_binomial_routes_at_one_trial():
+    # A second route: Bernoulli(p) is Binomial(1, p) (log-gamma terms, the
+    # incomplete beta tails).
+    with mpmath.workdps(50):
+        for p, k in _BERNOULLI_K_GRID:
+            if k > 1:
+                continue
+            n_mp, p_mp, k_mp = mp(1.0, p, k)
+            assert (
+                close(
+                    functions._mp_bernoulli_pmf(p_mp, k_mp),
+                    functions._mp_binom_pmf(n_mp, p_mp, k_mp),
+                    digits=45,
+                )
+                or functions._mp_bernoulli_pmf(p_mp, k_mp) == 0
+            )
+            for route, binom in (
+                (functions._mp_bernoulli_cdf, functions._mp_binom_cdf),
+                (functions._mp_bernoulli_sf, functions._mp_binom_sf),
+            ):
+                ours, theirs = route(p_mp, k_mp), binom(n_mp, p_mp, k_mp)
+                assert ours == theirs == 0 or close(ours, theirs, digits=45)
+
+
+@pytest.mark.parametrize(
+    ("p", "level", "quantile"),
+    [(0.5, 0.25, 0), (0.5, 0.75, 1), (0.1, 0.95, 1), (0.9, 0.05, 0), (1e-17, 1 - 1e-15, 0),
+     (1 - 1e-10, 1e-10, 0), (1.0, 5e-324, 1), (0.0, 1 - 1e-15, 0), (1e-15, 1 - 1e-15, 1)],
+)  # fmt: skip
+def test_bernoulli_ppf_bracket_matches_the_tail_routes(p, level, quantile):
+    assert (p, level) in set(_BERNOULLI_PPF_GRID)
+    with mpmath.workdps(50):
+        p_mp, level_mp = mp(p, level)
+        k, t, here, before = functions.bernoulli_ppf_bracket(p_mp, level_mp)
+        assert k == quantile
+        if level <= 0.5:
+            assert t == level_mp and before < t <= here
+        else:
+            assert t == 1 - level_mp and here <= t < before
+        assert functions._mp_bernoulli_ppf(p_mp, level_mp) == quantile
+
+
+def test_bernoulli_ppf_matches_exact_fractions_everywhere():
+    # Every kept quantile is the smallest k >= 0 with F(k) >= q, with F and q
+    # exact rationals; q = 1 gives 1 unless p = 0.
+    with mpmath.workdps(50):
+        for p, level in _BERNOULLI_PPF_GRID:
+            k = int(functions._mp_bernoulli_ppf(*mp(p, level)))
+            q = Fraction(level)
+            assert k in (0, 1)
+            assert _bernoulli_exact(p, k)[1] >= q
+            assert k == 0 or _bernoulli_exact(p, 0)[1] < q
+        assert functions._mp_bernoulli_ppf(*mp(0.0, 1.0)) == 0
+        assert functions._mp_bernoulli_ppf(*mp(2.0**-54, 1.0)) == 1
+        # F(0) = 1/2 at p = 1/2: the level 1/2 is a step, refused and left out.
+        assert functions.bernoulli_ppf_on_step(0.5, 0.5)
+        with pytest.raises(ArithmeticError):
+            functions._mp_bernoulli_ppf(*mp(0.5, 0.5))
+        assert (0.5, 0.5) not in set(_BERNOULLI_PPF_GRID)
+        # 1 - q is near p only where they agree to 1e-9: S(0) = p = 1e-5 and
+        # 1 - q for q = the double nearest 1 - 1e-5.
+        assert functions.bernoulli_ppf_on_step(1e-5, 1 - 1e-5)
+        assert not functions.bernoulli_ppf_on_step(1 - 1e-10, 1e-10)

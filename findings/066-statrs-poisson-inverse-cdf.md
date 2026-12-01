@@ -1,10 +1,11 @@
-# 066: statrs Poisson, Binomial, NegativeBinomial, Hypergeometric and DiscreteUniform inverse_cdf are off in both tails (Binomial, NegativeBinomial and DiscreteUniform also panic)
+# 066: statrs Poisson, Binomial, NegativeBinomial, Hypergeometric, DiscreteUniform and Bernoulli inverse_cdf are off in both tails (Binomial, NegativeBinomial and DiscreteUniform also panic)
 
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Poisson` and,
   since 2026-12-01, `statrs::distribution::Binomial`,
   `statrs::distribution::NegativeBinomial`,
-  `statrs::distribution::Hypergeometric` and
-  `statrs::distribution::DiscreteUniform`, method `inverse_cdf`: the
+  `statrs::distribution::Hypergeometric`,
+  `statrs::distribution::DiscreteUniform` and
+  `statrs::distribution::Bernoulli`, method `inverse_cdf`: the
   default `DiscreteCDF::inverse_cdf`, which none of them overrides)
 - **Severity:** high (silently wrong answers: a quantile off by 1 to 65
   counts, 2,001 for NegativeBinomial; for Binomial with 1e8 trials and
@@ -48,6 +49,12 @@ search itself (list `RANDINT_PPF_SEARCH`), 36 of them overflows of the
 search's own integer arithmetic; section "DiscreteUniform" below. Its
 other 4 failures are statrs's cdf (finding
 [072](072-statrs-discrete-uniform.md)).
+
+`Bernoulli::inverse_cdf` (added 2026-12-01, part 48) is the same
+default search: 7 of its 718 points fail (list `BERNOULLI_PPF`), all where
+the rounded cdf(0) = 1 - p equals or passes q, so it returns 0 where the
+quantile is 1; 6 of them are q = 1 with p at most 2^-54; section
+"Bernoulli" below.
 
 `Binomial::inverse_cdf` (added 2026-12-01, part 43) is the same default
 search and has the same two tail problems, plus a worse one: at n = 1e8 it
@@ -543,6 +550,91 @@ quantile of the dataset against exact fractions (the smallest k >= a with
    n at most 2^64), which a `DiscreteUniform` override could use; a
    midpoint `lb + (ub - lb) / 2` and a bracket that stops at `max` would
    remove the overflows of the default search.
+
+## Bernoulli (added 2026-12-01)
+
+`Bernoulli::inverse_cdf` (`reference/data/bernoulli_ppf.jsonl`, 718
+points, 27 success probabilities p from 0 to 1 times the 27 levels from 0
+to 1, tolerance 0; the quantile is 0 or 1) fails at 7 points (list
+`BERNOULLI_PPF`). `Bernoulli` delegates `pmf`, `ln_pmf` and `sf` to
+`Binomial(p, 1)` but has its own `cdf` (1 - p at k = 0, 1 above), and it
+uses the default search, whose first test is `q <= cdf(min)`: it returns
+0 whenever q is at most the rounded 1 - p, before it looks at q = 1.
+
+1. **q = 1 with p at most 2^-54** (6 points: p = 5e-324, 1e-300, 1e-100,
+   1e-20, 1e-17 and 2^-54): 1 - p rounds to 1, so `cdf(0)` is 1 and the
+   search returns 0. The true quantile at q = 1 is 1, the smallest count
+   whose cdf reaches 1, because the true cdf(0) = 1 - p is below 1 for every
+   p > 0. Only p = 0 has quantile 0 there (statrs returns 0, right). The
+   double after 2^-54 already rounds 1 - p to 1 - 2^-53, and from there q = 1
+   returns 1.
+2. **Upper tail** (1 point, p = 1e-15, q = 1 - 1e-15): the double q is
+   0.999999999999999 = 1 - 9.992e-16, above the true cdf(0) = 1 - 1e-15,
+   so the quantile is 1; the rounded 1 - p is that same double, so the
+   cdf-only comparison returns 0, as for Poisson. This needs q to fall
+   between 1 - p and its rounded value, a window of at most 1.1e-16, so it is
+   rare off the grid.
+
+The cdf itself is right at every point (1 - p rounded once is within half
+an ulp of the truth); the failures are the search comparing q with that
+rounded value next to 1. Every other point passes, the 24 other q = 1
+points included.
+
+### Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add statrs@=0.19.1
+use statrs::distribution::{Bernoulli, DiscreteCDF};
+
+fn main() {
+    let b = |p: f64| Bernoulli::new(p).unwrap();
+    println!("{:?}", b(1e-20).inverse_cdf(1.0)); // should be 1
+    println!("{:?}", b(1e-20).cdf(0)); // 1.0, true 1 - 1e-20
+    println!("{:?}", b(1e-15).inverse_cdf(0.999999999999999)); // should be 1
+    println!("{:?}", b(1e-15).cdf(0)); // 0.999999999999999 = q, true 1 - 1e-15
+}
+```
+
+This is the program that was run (with finding 067's Bernoulli lines;
+release and debug mode give the same output: 0, 1.0, 0, 0.999999999999999).
+
+| p | q | Crate | mpmath (true value) | SciPy |
+|---|---|---|---|---|
+| 1e-20 | 1 | 0 | 1 | 1 |
+| 5e-324 | 1 | 0 | 1 | 1 |
+| 1e-15 | 1 - 1e-15 | 0 | 1 | 0 |
+
+Second opinion: SciPy (`scipy.stats.bernoulli.ppf`) agrees with mpmath at
+the q = 1 points and is wrong at the last row; there the check is exact:
+1 - q = 9.992007221626409e-16 as a double, S(0) = p = 1e-15 is above it and
+S(1) = 0 below, so the quantile is 1. `reference/tests/test_functions.py`
+checks every quantile of the dataset against exact fractions (the smallest
+k >= 0 with F(k) >= q, a double being a dyadic fraction).
+
+### Checklist for the Bernoulli points
+
+1. **Reproduced** with the program above in a fresh `cargo new` project
+   (`statrs = "=0.19.1"`, release and debug mode).
+2. **Arbiter checked**: the values are 0 and 1 from exact comparisons of q
+   with 1 - p (mpmath `fsub` with `exact=True`, the same at 50 and 100
+   digits), tested against exact fractions at every point and against the
+   tail values on both sides of each quantile; q within 1e-9 of a step is
+   refused (11 points left out).
+3. **Second opinion**: see above.
+4. **Off-grid**: 2,000 random quantiles (`random.Random(20261227)`): p is
+   10^v with v uniform in [-320, 0] for half (6 significant digits),
+   1 - 10^w with w uniform in [-16, 0] for a quarter and uniform in (0, 1)
+   for the rest; q is 1 for 10%, 0 for 5%, 1 - 10^w for 40% and uniform for
+   the rest; truth by exact fractions. 79 fail, every one at q = 1 with 1 - p
+   rounding to 1 (largest p 1.04e-29); no failure of group 2 came up
+   (its window is too narrow to hit at random).
+5. **Root cause** (from the source, `src/distribution/mod.rs` and
+   `src/distribution/bernoulli.rs`): the default search tests
+   `p <= self.cdf(self.min())` before `p == 1`, and compares only with the
+   cdf in doubles, where cdf(0) = `1. - p` is rounded. A `Bernoulli`
+   override comparing q with 1 - p exactly (q <= 1 - p, that is
+   1 - q >= p, both sides exact for doubles at q >= 1/2) would be right
+   everywhere; so would testing q = 1 first.
 
 ## Notes
 

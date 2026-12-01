@@ -1301,7 +1301,7 @@ _Updated at the end of every session. Start here._
     in the groups above.
 - **Milestone 4, part 47: statrs DiscreteUniform** (statrs's
   `DiscreteUniform` `pmf`, `ln_pmf`, `cdf`, `sf` and `inverse_cdf`, on five
-  new datasets, SciPy's `randint`):
+  new datasets, SciPy's `randint`; PR #62):
   - New data on 20 supports a..=b from (0, 0) to (-2^63, 2^63 - 1024) (small
     ones, ones far from 0 at 1e18 and +-2^62, and four with more than
     i64::MAX points): `randint_pmf`, `randint_logpmf`, `randint_cdf` and
@@ -1336,6 +1336,37 @@ _Updated at the end of every session. Start here._
     (1,000 quantiles): failures only in the groups above; an `i128` copy of
     `pmf`, `ln_pmf`, `cdf` and `sf` passes every scan point.
 
+- **Milestone 4, part 48: statrs Bernoulli** (statrs's `Bernoulli` `pmf`,
+  `ln_pmf`, `cdf`, `sf` and `inverse_cdf`, on five new datasets, SciPy's
+  `bernoulli`):
+  - New data on 27 success probabilities p from 0 to 1 (0, 5e-324, 1e-300,
+    ..., 2^-54 and the double after it, where 1 - p stops rounding to 1,
+    2^-53, ..., 1 - 2^-53, 1): `bernoulli_pmf`, `bernoulli_logpmf`,
+    `bernoulli_cdf` and `bernoulli_sf` (tolerance 1e-13 each), 189 points
+    each (k = 0, 1, 2, 3, 10, 1e6, 1e18), and `bernoulli_ppf` (718 points:
+    the 27 `gamma_ppf` levels including 0 and 1, tolerance 0, 11 points
+    within the margin of a step left out; q = 1 is 1, or 0 at p = 0). New
+    tag rule: `bernoulli_logpmf` is `pole` where the pmf is 0 (k >= 2, k = 0
+    at p = 1, k = 1 at p = 0; 137 points). Every value is p, 1 - p (exact in
+    mpmath), 0 or 1, or their logarithms; tested against exact fractions at
+    every point, a series and a mantissa-exponent route for the logarithms,
+    the `binom` routes at n = 1 and exact quantiles. SciPy fails 29 `ppf`
+    points (-1 at q = 0 for every p; 1 instead of 0 at p = 0, q = 1; 0
+    instead of 1 at p = 1e-15, q = 1 - 1e-15, as statrs) and nothing else.
+  - statrs's `Bernoulli` is `Binomial(p, 1)` for `pmf`, `ln_pmf` and `sf`,
+    has its own `cdf` (1 - p) and the default `inverse_cdf`. `pmf`, `cdf`
+    and `sf` pass every point (worst 2.4e-14). No new finding:
+  - **Finding 067 extended**: `ln_pmf(0)` is ln of the rounded 1 - p: 0
+    instead of -p for p <= 2^-54, and about 1.1e-16 / p off above (8.3e-8 at
+    p = 1e-10, 4.6e-12 at 1e-5); 10 points, off the grid up to p = 8.1e-5.
+  - **Finding 066 extended**: the default search returns 0 whenever q is at
+    most the rounded cdf(0) = 1 - p, before it tests q = 1, so
+    `inverse_cdf(1)` is 0 instead of 1 for every p <= 2^-54 (6 points), and
+    at p = 1e-15, q = 1 - 1e-15 it is 0 instead of 1 (the rounded 1 - p
+    equals q); 7 points.
+  - Random scans: seed 20261226 (3,000 points, four methods) and 20261227
+    (2,000 quantiles): failures only in the groups above.
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
@@ -1345,12 +1376,14 @@ _Updated at the end of every session. Start here._
      where both parts keep one sign). statrs `Poisson` is checked
      (part 42), `Binomial` (part 43), `Geometric` (part 44, which also
      added Poisson's `inverse_cdf(1)`, finding 069), `NegativeBinomial`
-     (part 45), `Hypergeometric` (part 46) and `DiscreteUniform` (part 47).
+     (part 45), `Hypergeometric` (part 46), `DiscreteUniform` (part 47)
+     and `Bernoulli` (part 48).
      The owner settled that the remaining statrs distributions
      join Milestone 4 (2026-12-01).
-     **Next**: the other statrs discrete distributions (`Bernoulli`,
-     ...), then
-     `Triangular` and `Uniform`, then the property checks below.
+     **Next**: `Triangular` (part 49) and `Uniform` (part 50), then the
+     property checks below (part 51). statrs's other discrete types
+     (`Categorical`, `Dirac`, `Empirical`, `Multinomial`) are not in that
+     part list; whether they join is the owner's call.
    - Settled by the owner (2026-12-01): `entropy` and `median` are skipped
      for now (for every distribution; `mean` and `variance` are closed
      forms). Where the true quantile at q = 1 is +inf and statrs returns a
@@ -1372,8 +1405,8 @@ _Updated at the end of every session. Start here._
      (for example the error relative to |w|), which would be a change to
      the conventions, so the owner decides.
    - Still to do from that decision (settled, not open): statrs `Triangular` and `Uniform`
-     (closed form, continuous) and the remaining discrete distributions
-     (`Bernoulli`, ...). The default discrete
+     (closed form, continuous); the discrete distributions are done through
+     `Bernoulli` (see above for the others). The default discrete
      `inverse_cdf` of finding 066 is shared by every discrete distribution
      that does not override it.
    - Optional: the K result of `Inu_Knu` on the `kv` grid (finding 008's
@@ -1456,7 +1489,8 @@ _Updated at the end of every session. Start here._
   `nbinom_cdf` and `nbinom_sf` about 30 s each, `nbinom_ppf` about
   5 minutes; `hypergeom_pmf`, `hypergeom_logpmf`, `hypergeom_cdf` and
   `hypergeom_sf` under 3 s each, `hypergeom_ppf` about 46 s; the five
-  `randint` datasets under 1 s together; a full regeneration took about
+  `randint` datasets under 1 s together; the five `bernoulli` datasets
+  under 1 s together; a full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).

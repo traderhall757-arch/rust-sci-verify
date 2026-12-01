@@ -1,7 +1,9 @@
-# 067: statrs Binomial pmf, ln_pmf and cdf lose digits, and return 1 for tiny p
+# 067: statrs Binomial (and Bernoulli) pmf, ln_pmf and cdf lose digits, and return 1 for tiny p
 
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Binomial`,
-  methods `pmf` and `ln_pmf` of `Discrete`, and `cdf` of `DiscreteCDF`)
+  methods `pmf` and `ln_pmf` of `Discrete`, and `cdf` of `DiscreteCDF`;
+  since 2026-12-01 also `statrs::distribution::Bernoulli::ln_pmf`, which is
+  `Binomial(p, 1)`'s, section "Bernoulli")
 - **Severity:** high (silently wrong answers: `pmf(0)` and `cdf(0)` return
   1 instead of 0.368 at n = 1e17, p = 1e-17; `ln_pmf(0)` returns 0 for every
   n when p < 1.1e-16; `pmf` is 3.1e-7 off at n = 1e8 and 4.9e-6 off near
@@ -144,6 +146,77 @@ e^(-1 - 5e-18 - ...) rounds to 0.3678794411714423.
      mirror, formed without cancellation; R's `dbinom`, Boost's
      `ibeta_derivative` route) keeps every term small. This is the same
      cancellation as `Poisson::pmf` (finding 065).
+
+## Bernoulli (added 2026-12-01)
+
+`Bernoulli(p)` is a wrapper around `Binomial(p, 1)`: `pmf`, `ln_pmf` and
+`sf` are the binomial ones at n = 1 (its `cdf` is its own, 1 - p rounded
+once, which is right). At n = 1 cause 2 cannot happen (every term but one
+is 0), so only cause 1 remains: `ln_pmf(0)` is ln of the rounded 1 - p.
+`reference/data/bernoulli_logpmf.jsonl` (189 points, 27 p from 0 to 1 times
+the counts 0, 1, 2, 3, 10, 1e6 and 1e18, tolerance 1e-13; the 137 points
+where the pmf is 0 are tagged pole) fails at 10 points (list
+`BERNOULLI_LOGPMF`), all at k = 0 with p from 1e-300 to 1e-5:
+
+- p at most 2^-54 (5 points: 1e-300, 1e-100, 1e-20, 1e-17, 2^-54): 1 - p
+  rounds to 1 and `ln_pmf(0)` is 0 instead of -p (100% error);
+- the double after 2^-54 and p = 1e-16: 1 - p rounds to 1 - 2^-53, so the
+  result is -1.11e-16 (100% and 11% off);
+- p = 1e-15, 1e-10 and 1e-5: 8.0e-4, 8.3e-8 and 4.6e-12 off (about
+  1.1e-16 / p).
+
+p = 5e-324 passes only because its true value is subnormal (judged
+relative to 2.2e-308, conventions). Every `pmf`, `cdf` and `sf` point
+passes (worst 2.4e-14, `pmf(1)` and `sf(0)` at p = 1e-300, where
+`exp(ln p)` and `beta_reg(1, 1, p)` lose |ln p| ulps), and so does every
+`ln_pmf(1)`. Bernoulli's `inverse_cdf` is finding 066.
+
+### Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add statrs@=0.19.1
+use statrs::distribution::{Bernoulli, Discrete};
+
+fn main() {
+    let b = |p: f64| Bernoulli::new(p).unwrap();
+    println!("{:?}", b(1e-20).ln_pmf(0)); // should be -1e-20
+    println!("{:?}", b(1e-10).ln_pmf(0)); // should be -1.00000000005e-10
+    println!("{:?}", b(1e-5).ln_pmf(0)); // should be -1.0000050000333337e-5
+}
+```
+
+This is the program that was run (with finding 066's Bernoulli lines;
+release and debug mode give the same output: 0.0,
+-1.000000082790371e-10, -1.0000050000287824e-5).
+
+| p | k | Crate | mpmath (true value) | SciPy | Rel. error |
+|---|---|---|---|---|---|
+| 1e-20 | 0 | 0.0 | -1e-20 | -1e-20 | 1 |
+| 1e-10 | 0 | -1.000000082790371e-10 | -1.00000000005e-10 | -1.00000000005e-10 | 8.3e-8 |
+| 1e-5 | 0 | -1.0000050000287824e-5 | -1.0000050000333337e-5 | -1.0000050000333337e-5 | 4.6e-12 |
+
+Second opinion: SciPy (`scipy.stats.bernoulli.logpmf`) agrees with mpmath at every one of the 10 points; by hand,
+ln(1 - p) = -p - p^2/2 - ... gives the same values.
+
+### Checklist for the Bernoulli points
+
+1. **Reproduced** with the program above in a fresh `cargo new` project
+   (`statrs = "=0.19.1"`, release and debug mode).
+2. **Arbiter checked**: the route is log of 1 - p formed exactly (mpmath
+   `fsub` with `exact=True`) at 50 and 100 digits; it is tested in
+   `reference/tests/test_functions.py` against the series -sum p^j / j
+   (small p), against e ln 2 + ln m of the exact value split into 2^e m,
+   and against the `binom_logpmf` route at n = 1.
+3. **Second opinion**: see above.
+4. **Off-grid**: 3,000 random points (`random.Random(20261226)`): p is
+   10^v with v uniform in [-320, 0] for half (6 significant digits),
+   1 - 10^w with w uniform in [-16, 0] for a quarter and uniform in (0, 1)
+   for the rest; k in {0, 1, 2, 7, 1e18}, 0 and 1 twice as often; truth
+   from exact fractions (logarithms by mpmath at 50 digits). `ln_pmf`
+   fails 56, all at k = 0, largest p 8.06e-5, worst 100%; `pmf`, `cdf` and
+   `sf` fail none.
+5. **Root cause**: cause 1 above (`(1.0 - p).ln()` in
+   `src/distribution/binomial/mod.rs`); `ln_1p(-p)` avoids it.
 
 ## Notes
 

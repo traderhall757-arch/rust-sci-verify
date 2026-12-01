@@ -28381,3 +28381,28 @@ pub(crate) const RANDINT_PPF_SEARCH: &[&[f64]] = &[
         0.999999999999999,
     ],
 ];
+
+/// `statrs::distribution::Bernoulli::ln_pmf` (finding 067): 10 points, inputs (p, k).
+pub(crate) const BERNOULLI_LOGPMF: &[&[f64]] = &[
+    &[1e-300, 0.0],
+    &[1e-100, 0.0],
+    &[1e-20, 0.0],
+    &[1e-17, 0.0],
+    &[5.551115123125783e-17, 0.0],
+    &[5.551115123125784e-17, 0.0],
+    &[1e-16, 0.0],
+    &[1e-15, 0.0],
+    &[1e-10, 0.0],
+    &[1e-5, 0.0],
+];
+
+/// `statrs::distribution::Bernoulli::inverse_cdf` (finding 066): 7 points, inputs (p, q).
+pub(crate) const BERNOULLI_PPF: &[&[f64]] = &[
+    &[5e-324, 1.0],
+    &[1e-300, 1.0],
+    &[1e-100, 1.0],
+    &[1e-20, 1.0],
+    &[1e-17, 1.0],
+    &[5.551115123125783e-17, 1.0],
+    &[1e-15, 0.999999999999999],
+];
