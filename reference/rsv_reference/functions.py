@@ -3706,10 +3706,16 @@ POISSON_PPF_MARGIN = mpmath.mpf(10) ** -9
 
 
 def _poisson_ppf_grid() -> list[tuple[float, float]]:
-    # The gamma_ppf probabilities except p = 1, whose quantile (+inf) has no
-    # u64 value (statrs returns u64::MAX there, its documented maximum).
-    ps = sorted(p for p in {p for _, p in _gamma_ppf_grid()} if p < 1.0)
+    # The gamma_ppf probabilities, p = 1 included: its quantile is +inf (the
+    # support has no largest count), tagged pole. A finite result there is
+    # crate wrong under the existing rule (owner, 2026-12-01).
+    ps = sorted({p for _, p in _gamma_ppf_grid()})
     return [(lam, p) for lam in _POISSON_LAMBDA for p in ps]
+
+
+def _poisson_ppf_tags(lam: float, p: float) -> list[str]:
+    # The quantile is +inf at p = 1 for every rate.
+    return [POLE] if p == 1.0 else []
 
 
 def _poisson_ppf_start(lam: mpmath.mpf, q: mpmath.mpf, lower: bool) -> int:
@@ -3787,6 +3793,8 @@ def _mp_poisson_ppf(lam: mpmath.mpf, p: mpmath.mpf) -> mpmath.mpf:
     closer than POISSON_PPF_MARGIN to a step of the cdf."""
     if p == 0:
         return mpmath.mpf(0)
+    if p == 1:
+        raise ValueError(f"poisson_ppf({lam}, 1): +inf, tagged pole")
     k, q, here, before = poisson_ppf_bracket(lam, p)
     for tail in (here, before):
         if abs(tail - q) < POISSON_PPF_MARGIN * q:
@@ -3895,20 +3903,21 @@ POISSON_PPF = Spec(
         "double p) away from the tail probabilities F(k - 1), F(k) (or S(k), S(k - 1)) on either "
         "side of its quantile; the generator refuses a point closer than that. So a method that "
         "compares tail probabilities within the cdf/sf tolerance (1e-12) of the truth with q, "
-        "using the sf in the upper half, finds exactly this k"
+        "using the sf in the upper half, finds exactly this k. At p = 1 the quantile is +inf: "
+        "tagged pole"
     ),
     grid_description=(
-        f"{_POISSON_LAMBDA_DESCRIPTION} x the gamma_ppf probabilities without p = 1 (p = 0, "
-        "5e-324, 1e-300, 1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, "
-        "1/2 - 1e-10, 1/2, 1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, 1 - 1e-10 "
-        "and 1 - 1e-15). The quantile is 0 at p = 0. p = 1 is left out: its quantile is +inf, "
-        "which an integer result cannot hold (statrs returns u64::MAX, its documented maximum); "
-        "how to judge that is a convention for the owner to decide"
+        f"{_POISSON_LAMBDA_DESCRIPTION} x the gamma_ppf probabilities (p = 0, 5e-324, 1e-300, "
+        "1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, 1/2 - 1e-10, 1/2, "
+        "1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, 1 - 1e-10, 1 - 1e-15 and 1). "
+        "The quantile is 0 at p = 0. At p = 1 it is +inf, tagged pole: a finite integer there "
+        "(statrs returns u64::MAX) is crate wrong (owner, 2026-12-01)"
     ),
     grid=_poisson_ppf_grid,
     mpmath_fn=_mp_poisson_ppf,
     scipy_name="scipy.stats.poisson.ppf",
     scipy_fn=lambda lam, p: st.poisson.ppf(p, lam),
+    input_tags=_poisson_ppf_tags,
 )
 
 # --- Binomial distribution (n trials, success probability p) -------------------
@@ -4243,6 +4252,291 @@ BINOM_PPF = Spec(
     mpmath_fn=_mp_binom_ppf,
     scipy_name="scipy.stats.binom.ppf",
     scipy_fn=lambda n, p, q: st.binom.ppf(q, n, p),
+)
+
+# --- Geometric distribution (success probability p, support k = 1, 2, ...) ------
+
+# The number of trials up to and including the first success (statrs's and
+# SciPy's convention): pmf(k) = p (1 - p)^(k - 1) for k >= 1, S(k) = P(X > k) =
+# (1 - p)^k and F(k) = 1 - (1 - p)^k. Every power is formed as
+# exp(k log1p(-p)) from the exact double p, so 1 - p is never rounded and
+# nothing cancels (F uses -expm1). Success probabilities from 1e-300 to 1
+# (the degenerate distribution at k = 1), including the doubles 1e-17 and
+# 1 - 1e-10, where rounding 1 - p to a double matters.
+_GEOM_P = (1e-300, 1e-100, 1e-20, 1e-17, 1e-10, 1e-5, 1e-3, 0.01, 0.1, 0.25, 0.5, 0.75,
+           0.9, 0.99, 1 - 1e-10, 1.0)  # fmt: skip
+# Counts: 0 (below the support), small ones, decades to 1e18 (beyond 2^53), and
+# the whole numbers next to 2^31 and 2^32 (the ends of a 32-bit integer), plus
+# the bulk k = ceil(c / p) below, where the tail (1 - p)^k is about e^-c.
+_GEOM_K = (0.0, 1.0, 2.0, 3.0, 5.0, 10.0, 20.0, 50.0, 100.0, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8,
+           1e10, 1e15, 1e18, 2.0**31 - 1, 2.0**31, 2.0**31 + 1, 2.0**32, 2.0**32 + 1)  # fmt: skip
+_GEOM_C = (1e-3, 0.1, 1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 700.0)
+
+
+def _geom_k_grid() -> list[tuple[float, float]]:
+    points = set()
+    for p in _GEOM_P:
+        points.update((p, k) for k in _GEOM_K)
+        for c in _GEOM_C:
+            k = float(math.ceil(c / p))
+            if 1 <= k <= 1e18:
+                points.add((p, k))
+    return sorted(points)
+
+
+def _geom_logpmf_tags(p: float, k: float) -> list[str]:
+    # log pmf = log 0 = -inf below the support (k = 0) and, for p = 1 (all the
+    # mass at k = 1), at every k > 1: a pole of the logarithm, as for binom_logpmf.
+    return [POLE] if k == 0 or (p == 1 and k != 1) else []
+
+
+def _geom_extra_bits(p: mpmath.mpf) -> int:
+    """Extra working bits: 100, plus log2(1 / p) for small p. Counts reach 1e18,
+    and for small p the results are k p times 1 + O(k p), so a result can lie
+    within p of a rounding tie (cdf(1e-100, 50) = 50 p (1 - 24.5 p + ...),
+    where 50 p is a tie); the extra bits resolve that at both precisions."""
+    return 100 + max(0, -int(mpmath.mag(p)))
+
+
+def _mp_geom_log_tail(p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """log S(k) = k log(1 - p) = k log1p(-p), -inf at p = 1 (k >= 1), 0 at k = 0."""
+    if k == 0:
+        return mpmath.mpf(0)
+    if p == 1:
+        return mpmath.mpf("-inf")
+    with mpmath.extraprec(_geom_extra_bits(p)):
+        return k * mpmath.log1p(-p)
+
+
+def _mp_geom_logpmf(p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """log pmf(k) = (k - 1) log1p(-p) + log(p), k >= 1 (0 at p = 1, k = 1)."""
+    if k == 0 or (p == 1 and k != 1):
+        raise ValueError(f"geom_logpmf({p}, {k}): log 0, tagged pole")
+    if p == 1:
+        return mpmath.mpf(0)
+    with mpmath.extraprec(_geom_extra_bits(p)):
+        return _mp_geom_log_tail(p, k - 1) + mpmath.log(p)
+
+
+def _mp_geom_pmf(p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    if k == 0 or (p == 1 and k != 1):
+        return mpmath.mpf(0)
+    with mpmath.extraprec(_geom_extra_bits(p)):
+        return mpmath.exp(_mp_geom_logpmf(p, k))
+
+
+def _mp_geom_cdf(p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """F(k) = 1 - (1 - p)^k = -expm1(k log1p(-p)); 0 at k = 0."""
+    with mpmath.extraprec(_geom_extra_bits(p)):
+        return -mpmath.expm1(_mp_geom_log_tail(p, k))
+
+
+def _mp_geom_sf(p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """S(k) = P(X > k) = (1 - p)^k = exp(k log1p(-p)); 1 at k = 0."""
+    with mpmath.extraprec(_geom_extra_bits(p)):
+        return mpmath.exp(_mp_geom_log_tail(p, k))
+
+
+# As for poisson_ppf: every grid q must lie at least this far (relative to the
+# tail probability used) from the tail values on either side of its quantile.
+GEOM_PPF_MARGIN = POISSON_PPF_MARGIN
+
+
+def geom_ppf_bracket(
+    p: mpmath.mpf, level: mpmath.mpf
+) -> tuple[int, mpmath.mpf, mpmath.mpf, mpmath.mpf]:
+    """(k, t, tail(k), tail(k - 1)) for the quantile k = min{k >= 1 : F(k) >= level},
+    0 < level < 1 and 0 < p < 1.
+
+    As poisson_ppf_bracket: for level <= 1/2 the tail is the cdf F and t = level
+    (F(k - 1) < t <= F(k)); above, the sf S and t = 1 - level, exact for a double
+    (S(k) <= t < S(k - 1)). Since S(k) = (1 - p)^k, F(k) >= level exactly when
+    k >= x = log1p(-level) / log1p(-p), so k = max(1, ceil(x)); both tail values
+    come from the routes above (tail(0) is 0 for the cdf and 1 for the sf)."""
+    lower = level <= mpmath.mpf(1) / 2
+    t = level if lower else 1 - level
+    with mpmath.extraprec(100):
+        x = mpmath.log1p(-level) / mpmath.log1p(-p)
+        k = max(1, int(mpmath.ceil(x)))
+        tail = _mp_geom_cdf if lower else _mp_geom_sf
+        return k, t, tail(p, mpmath.mpf(k)), tail(p, mpmath.mpf(k - 1))
+
+
+def _geom_ppf_degenerate(p: mpmath.mpf, level: mpmath.mpf) -> mpmath.mpf | None:
+    """The quantile where no search is needed: 1 (the first point of the
+    support) at level 0, and for p = 1 (all the mass at 1) at every level."""
+    if level == 0 or p == 1:
+        return mpmath.mpf(1)
+    return None
+
+
+def geom_ppf_on_step(p: float, level: float) -> bool:
+    """True if level lies within GEOM_PPF_MARGIN of a step of the cdf next to its
+    quantile (only possible for 0 < level < 1 and p < 1)."""
+    p_mp, level_mp = mpmath.mpf(p), mpmath.mpf(level)
+    if level == 1 or _geom_ppf_degenerate(p_mp, level_mp) is not None:
+        return False
+    _, t, here, before = geom_ppf_bracket(p_mp, level_mp)
+    return any(abs(tail - t) < GEOM_PPF_MARGIN * t for tail in (here, before))
+
+
+def _geom_ppf_tags(p: float, q: float) -> list[str]:
+    # The quantile is +inf at q = 1 unless p = 1 (all the mass at k = 1, so 1).
+    return [POLE] if q == 1.0 and p < 1.0 else []
+
+
+def _mp_geom_ppf(p: mpmath.mpf, level: mpmath.mpf) -> mpmath.mpf:
+    """The smallest k >= 1 with F(k) >= level. Refuses a point closer than
+    GEOM_PPF_MARGIN to a step of the cdf."""
+    known = _geom_ppf_degenerate(p, level)
+    if known is not None:
+        return known
+    if level == 1:
+        raise ValueError(f"geom_ppf({p}, 1): +inf, tagged pole")
+    k, t, here, before = geom_ppf_bracket(p, level)
+    for tail in (here, before):
+        if abs(tail - t) < GEOM_PPF_MARGIN * t:
+            raise ArithmeticError(f"geom_ppf({p}, {level}): within the margin of a step")
+    return mpmath.mpf(k)
+
+
+def _geom_ppf_grid() -> list[tuple[float, float]]:
+    # The gamma_ppf probabilities, q = 1 included (tagged pole unless p = 1).
+    # Points within the margin of a step are left out: for p = 1/2, q = 1/2 is
+    # F(1) itself; and for small p each step of the cdf is too small (about p
+    # relative to the tail) to place a level near 1/2 or in the upper tail
+    # 1e-9 away from it, so those levels are left out there too.
+    levels = sorted({level for _, level in _gamma_ppf_grid()})
+    points = []
+    with mpmath.workdps(30):
+        for p, level in itertools.product(_GEOM_P, levels):
+            if not geom_ppf_on_step(p, level):
+                points.append((p, level))
+    return points
+
+
+_GEOM_P_DESCRIPTION = (
+    "p in {1e-300, 1e-100, 1e-20, 1e-17, 1e-10, 1e-5, 1e-3, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, "
+    "0.99, the double nearest 1 - 1e-10, 1}"
+)
+_GEOM_K_DESCRIPTION = (
+    f"{_GEOM_P_DESCRIPTION} x k in {{0, 1, 2, 3, 5, 10, 20, 50, 100, 1e3, 1e4, 1e5, 1e6, 1e7, "
+    "1e8, 1e10, 1e15, 1e18, 2^31 - 1, 2^31, 2^31 + 1, 2^32, 2^32 + 1}, plus k = ceil(c / p) "
+    "for c in {1e-3, 0.1, 1, 3, 10, 30, 100, 300, 700} where at most 1e18"
+)
+
+GEOM_PMF = Spec(
+    name="geom_pmf",
+    description=(
+        "Geometric distribution probability mass function p (1 - p)^(k - 1) (trials up to the "
+        "first success, success probability p, k >= 1)"
+    ),
+    inputs=("p", "k"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "p and k are exact. A careful method forms log pmf = (k - 1) log1p(-p) + log(p) to "
+        "within a few ulps (log1p of the exact -p, so 1 - p is never rounded; both terms have "
+        "the same sign, so nothing cancels) and exponentiates it, so the relative error is "
+        "about |log pmf| 2^-53: at most 7.9e-14 at a normal result (|log pmf| <= 708.4; "
+        "tested). 2e-13 as for poisson_pmf and binom_pmf. Rounding 1 - p to a double moves "
+        "(1 - p)^(k - 1) by up to (k - 1) 1.1e-16 relative. 0 at k = 0 (below the support). "
+        "Results below 2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=_GEOM_K_DESCRIPTION,
+    grid=_geom_k_grid,
+    mpmath_fn=_mp_geom_pmf,
+    scipy_name="scipy.stats.geom.pmf",
+    scipy_fn=lambda p, k: st.geom.pmf(k, p),
+)
+
+GEOM_LOGPMF = Spec(
+    name="geom_logpmf",
+    description="Geometric distribution log probability mass function (k - 1) log(1 - p) + log(p)",
+    inputs=("p", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "p and k are exact. (k - 1) log1p(-p) + log(p) is formed to within a few ulps: both "
+        "terms are at most 0, so the sum cannot cancel, and log(p) near p = 1 is log1p(p - 1) "
+        "with p - 1 exact. 1e-13 as for the other functions. k = 0 (below the support) and, "
+        "for p = 1, every k > 1 are tagged pole (log pmf = log 0)"
+    ),
+    grid_description=(
+        f"{_GEOM_K_DESCRIPTION}; k = 0, and every k > 1 where p = 1, are tagged pole "
+        "(log pmf = log 0)"
+    ),
+    grid=_geom_k_grid,
+    mpmath_fn=_mp_geom_logpmf,
+    scipy_name="scipy.stats.geom.logpmf",
+    scipy_fn=lambda p, k: st.geom.logpmf(k, p),
+    input_tags=_geom_logpmf_tags,
+)
+
+GEOM_CDF = Spec(
+    name="geom_cdf",
+    description="Geometric distribution cumulative distribution function F(k) = 1 - (1 - p)^k",
+    inputs=("p", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "p and k are exact. A careful method forms t = k log1p(-p) to within about an ulp and "
+        "returns -expm1(t); the condition number of -expm1 is |t e^t / (1 - e^t)| <= 1, so "
+        "the result is within a few ulps. 1e-13 as for expon_cdf. 0 at k = 0"
+    ),
+    grid_description=_GEOM_K_DESCRIPTION,
+    grid=_geom_k_grid,
+    mpmath_fn=_mp_geom_cdf,
+    scipy_name="scipy.stats.geom.cdf",
+    scipy_fn=lambda p, k: st.geom.cdf(k, p),
+)
+
+GEOM_SF = Spec(
+    name="geom_sf",
+    description="Geometric distribution survival function S(k) = P(X > k) = (1 - p)^k",
+    inputs=("p", "k"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "p and k are exact. A careful method forms t = k log1p(-p) to within about an ulp and "
+        "exponentiates it, so the relative error is about |t| 2^-53: at most 7.9e-14 at a "
+        "normal result (|t| <= 708.4; tested). 2e-13 as for geom_pmf. 1 at k = 0. Results "
+        "below 2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=f"the geom_cdf grid: {_GEOM_K_DESCRIPTION}",
+    grid=_geom_k_grid,
+    mpmath_fn=_mp_geom_sf,
+    scipy_name="scipy.stats.geom.sf",
+    scipy_fn=lambda p, k: st.geom.sf(k, p),
+)
+
+GEOM_PPF = Spec(
+    name="geom_ppf",
+    description="Geometric distribution quantile function: the smallest k >= 1 with F(k) >= q",
+    inputs=("p", "q"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "The quantile is a whole number, so the answer is exact or wrong by at least 1. As for "
+        "poisson_ppf, every grid q with 0 < q < 1 and p < 1 is at least 1e-9 (relative to "
+        "t = q for q <= 1/2, t = 1 - q above, exact for a double q) away from the tail "
+        "probabilities on either side of its quantile, so a method that compares tail "
+        "probabilities within the cdf/sf tolerance (2e-13) of the truth with t, using the sf in "
+        "the upper half, finds exactly this k; so does the closed form ceil(log1p(-q) / "
+        "log1p(-p)) computed to within a few ulps (on the grid x = log1p(-q) / log1p(-p) is at "
+        "least 3.5e-9 x from a whole number; tested). q = 0 gives 1, the first point of the "
+        "support (SciPy returns 0 there, one below it); when p = 1 every q gives 1. At q = 1 "
+        "the quantile is +inf for p < 1: tagged pole"
+    ),
+    grid_description=(
+        f"{_GEOM_P_DESCRIPTION} x the gamma_ppf probabilities q (0, 5e-324, 1e-300, 1e-100, "
+        "1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, 1/2 - 1e-10, 1/2, "
+        "1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, 1 - 1e-10, 1 - 1e-15, 1), "
+        "leaving out the points where q is within 1e-9 of a step of the cdf next to its "
+        "quantile (where the answer depends on the last bit of q, or the steps are too small "
+        "to place q 1e-9 from them, as for small p near q = 1/2 and in the upper tail); "
+        "q = 1 is tagged pole for p < 1"
+    ),
+    grid=_geom_ppf_grid,
+    mpmath_fn=_mp_geom_ppf,
+    scipy_name="scipy.stats.geom.ppf",
+    scipy_fn=lambda p, q: st.geom.ppf(q, p),
+    input_tags=_geom_ppf_tags,
 )
 
 # --- hypothesis tests: one-sample t-test --------------------------------------
@@ -6400,6 +6694,7 @@ ALL: tuple[Spec, ...] = (
     CAUCHY_CDF, CAUCHY_SF, CAUCHY_PPF, LEVY_CDF, LEVY_SF, LEVY_PPF,
     POISSON_PMF, POISSON_LOGPMF, POISSON_CDF, POISSON_SF, POISSON_PPF,
     BINOM_PMF, BINOM_LOGPMF, BINOM_CDF, BINOM_SF, BINOM_PPF,
+    GEOM_PMF, GEOM_LOGPMF, GEOM_CDF, GEOM_SF, GEOM_PPF,
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,

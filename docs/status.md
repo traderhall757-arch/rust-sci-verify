@@ -1185,6 +1185,36 @@ _Updated at the end of every session. Start here._
   - Owner's decision (2026-12-01): `entropy` and `median` are skipped for
     now; a finite `inverse_cdf(1)` where the true quantile is +inf is crate
     wrong with a finding (the existing rule), not a convention.
+- **Milestone 4, part 44: statrs Geometric, and Poisson at level 1**
+  (statrs's `Geometric` `pmf`, `ln_pmf`, `cdf`, `sf` and `inverse_cdf`, on
+  five new datasets, plus Poisson's `inverse_cdf(1)`):
+  - New data on 16 success probabilities p from 1e-300 to 1: `geom_pmf`
+    (tolerance 2e-13), `geom_logpmf` (1e-13), `geom_cdf` (1e-13) and
+    `geom_sf` (2e-13), 436 points each (counts from a fixed list up to 1e18,
+    around 2^31 and 2^32, and ceil(c / p)), and `geom_ppf` (311 points:
+    the `gamma_ppf` probabilities including 0, 5e-324 and 1, tolerance 0,
+    points within 1e-9 of a step left out). New tag rules: `geom_logpmf` is
+    `pole` at k = 0 and at p = 1 with k != 1 (log 0; 40 points), `geom_ppf`
+    is `pole` at q = 1 with p < 1 (15 points). Routes use log1p(-p) with
+    log2(1 / p) extra bits, so 1 - p is never rounded; tested against the
+    product formula, the binomial series, tail differences and the cdf on
+    both sides of each quantile.
+  - `poisson_ppf` gains p = 1 at each of its 20 rates (540 points), tagged
+    `pole` (the quantile is +inf), as the owner settled on 2026-12-01.
+  - **Finding 068** (high), approved by Claude after the checklist: `pmf`
+    converts the count to i32, so from k = 2^31 it is the pmf at a wrapped
+    count (1.0 at p = 0.5, k = 2^32; inf at 2^31 + 1) and **panics** in
+    debug builds at k = 2^31; `pmf` and `ln_pmf` raise a rounded 1 - p to
+    the power k - 1 (`ln_pmf` 20% off at p = 1e-17; `pmf` 5.1e-10 off at
+    p = 1e-5, k = 1e7); `inverse_cdf` returns 0, below the support, for
+    q = 5e-324 and p > 0.86. 128, 59 and 3 points. `cdf` and `sf` pass.
+  - **Finding 069** (high): `inverse_cdf(1)` returns `u64::MAX` (Poisson
+    at 18 rates, Geometric at all 15 p < 1) or 0 (Poisson at rates up to
+    about 5.55e-17, where cdf(0) rounds to 1: 2 points) where the quantile
+    is +inf. 35 points. Finding 066 now points to it.
+  - Random scans: seed 20261215 (4,000 points) and 20261216 (1,000) for
+    068, a xorshift seeded 20261217 (2,000) for 069: failures only in the
+    groups above.
 
 ## Next
 
@@ -1193,10 +1223,12 @@ _Updated at the end of every session. Start here._
      family: the error functions, `beta`, `dawson`, `faddeeva` (upper half
      plane) and the Lambert W functions (complex `lambert_w` in the region
      where both parts keep one sign). statrs `Poisson` is checked
-     (part 42), and so is `Binomial` (part 43). The owner settled that the
+     (part 42), `Binomial` (part 43) and `Geometric` (part 44, which also
+     added Poisson's `inverse_cdf(1)`, finding 069). The owner settled that the
      remaining statrs distributions join Milestone 4 (2026-12-01).
-     **Next**: `Geometric`, then the other statrs discrete distributions,
-     then `Triangular` and `Uniform`, then the property checks below.
+     **Next**: the other statrs discrete distributions (`Hypergeometric`,
+     `NegativeBinomial`, `DiscreteUniform`, `Bernoulli`, ...), then
+     `Triangular` and `Uniform`, then the property checks below.
    - Settled by the owner (2026-12-01): `entropy` and `median` are skipped
      for now (for every distribution; `mean` and `variance` are closed
      forms). Where the true quantile at q = 1 is +inf and statrs returns a
@@ -1204,8 +1236,8 @@ _Updated at the end of every session. Start here._
      crate wrong and gets a finding under the existing rule (conventions:
      a finite value at an overflow point), not a new convention. Where the
      true quantile at q = 1 is finite (Binomial: n), check it like any
-     point. **The `Geometric` part adds the Poisson `inverse_cdf(1)` point
-     and its finding** (part 43 left Poisson untouched).
+     point. Done for Poisson and Geometric (finding 069); every later
+     distribution with an unbounded support includes q = 1 the same way.
    - Optional: complex `lambert_w` outside that region (around the branch
      point -1/e, |z| < 3 pi on branches +-1, branches |k| >= 2, the branch
      cut). As for `faddeeva` below the real axis, the parts pass through
@@ -1217,8 +1249,8 @@ _Updated at the end of every session. Start here._
      (for example the error relative to |w|), which would be a change to
      the conventions, so the owner decides.
    - Still to do from that decision (settled, not open): statrs `Triangular` and `Uniform`
-     (closed form, continuous) and the discrete distributions (`Binomial`,
-     `Geometric`, `Hypergeometric`, ...). `Hypergeometric` already has
+     (closed form, continuous) and the remaining discrete distributions
+     (`Hypergeometric`, `NegativeBinomial`, ...). `Hypergeometric` already has
      finding 052 (seen through Fisher's test). The default discrete
      `inverse_cdf` of finding 066 is shared by every discrete distribution
      that does not override it.
@@ -1240,7 +1272,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 067 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 069 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1295,9 +1327,10 @@ _Updated at the end of every session. Start here._
   about 6 minutes; the three `expon` datasets about 3 s; `chi_ppf` about
   15 s and `chi_cdf` + `chi_sf` about 1 s; the three `weibull` datasets under 1 s; the three `gumbel` datasets about 1 s; the three `laplace` datasets about 1 s; the three `levy` datasets about 1 s; `mannwhitneyu` under 1 s; `fisher_exact` about 2 s; `ks_1samp` about 8 s; `ks_2samp` under 1 s; `anderson` under 1 s; `erf` and `erfinv` under 1 s each; `faddeeva` about 11 s; `lambertw0` and `lambertwm1` under 1 s, `lambertw` about 8 s;
   `poisson_pmf` and `poisson_logpmf` under 1 s each, `poisson_cdf` +
-  `poisson_sf` about 33 s, `poisson_ppf` about 1.5 minutes;
+  `poisson_sf` about 33 s, `poisson_ppf` about 1.7 minutes (with p = 1);
   `binom_pmf` and `binom_logpmf` under 1 s each, `binom_cdf` + `binom_sf`
-  about 17 s, `binom_ppf` about 1 minute; a full regeneration took about
+  about 17 s, `binom_ppf` about 1 minute; the five `geom` datasets under
+  1 s together; a full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).

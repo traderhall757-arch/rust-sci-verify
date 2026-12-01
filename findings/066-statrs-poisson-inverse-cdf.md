@@ -6,7 +6,7 @@
 - **Severity:** high (silently wrong answers: a quantile off by 1 to 65
   counts; for Binomial with 1e8 trials also a panic near the median)
 - **Status:** approved (Claude, checklist complete, 2026-12-01)
-- **Affected inputs:** 8 of the 520 points of
+- **Affected inputs:** 8 of the 540 points of
   `reference/data/poisson_ppf.jsonl` (tolerance 0: the quantile is a whole
   number). The exact list is `POISSON_PPF` in
   `crates/check-statrs/src/expected.rs`, the report is
@@ -21,7 +21,9 @@
      lambda = 917.
 
 Every other point passes, including the 20 at p = 0 (where statrs returns
-0, the minimum) and every p from 1e-300 to 1 - 1e-10.
+0, the minimum) and every p from 1e-300 to 1 - 1e-10, except the 20 at
+p = 1, where the quantile is +inf: those are finding 069
+([069-statrs-discrete-inverse-cdf-at-one.md](069-statrs-discrete-inverse-cdf-at-one.md)).
 
 `Binomial::inverse_cdf` (added 2026-12-01, part 43) is the same default
 search and has the same two tail problems, plus a worse one: at n = 1e8 it
@@ -61,7 +63,7 @@ output; it also printed the lines of findings 012 and 065).
 (1 - 1e-15 is the double 0.999999999999999, so 1 - p = 9.99e-16.)
 
 Second opinion: SciPy (`scipy.stats.poisson.ppf`) is wrong at most of these
-points too (it fails 29 of the 520 points: 20 at p = 0, where it returns -1,
+points too (it fails 29 of the 520 points with p < 1: 20 at p = 0, where it returns -1,
 and 9 in the far tails), so the second route is mpmath's: the generator
 finds the quantile by adding pmf terms from a count on the far side, and
 `reference/tests/test_functions.py` checks at every row above that the tail
@@ -235,5 +237,8 @@ p below 1e-308, so they matter mainly to code that maps very small
 probabilities (for example from log-space computations) to counts; the
 upper-tail ones need p within about 1e-13 of 1, which a caller asking for an
 extreme upper quantile (for example a "1 in 10^15" level) does meet.
-p = 1 returns `u64::MAX`, the documented maximum; the dataset leaves that
-point out (its grid description says why).
+p = 1 returns `u64::MAX`, the documented maximum (0 for lambda below about
+5.55e-17). The dataset first left that point out; since 2026-12-01 the
+owner's rule is that a finite quantile where the true answer is +inf is
+crate wrong, so the 20 points at p = 1 are in the dataset and are finding
+069.
