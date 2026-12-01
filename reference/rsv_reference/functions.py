@@ -4539,6 +4539,376 @@ GEOM_PPF = Spec(
     input_tags=_geom_ppf_tags,
 )
 
+# --- Negative binomial distribution (r successes, success probability p) -------
+
+# The number of failures before the r-th success (statrs's and SciPy's
+# convention; r > 0 need not be whole): pmf(k) = Gamma(r + k) / (Gamma(r) k!)
+# p^r (1 - p)^k for k >= 0. The tails are regularized incomplete beta
+# functions: F(k) = P(X <= k) = I_p(r, k + 1) and S(k) = P(X > k) =
+# 1 - I_p(r, k + 1). For whole r this is the binomial relation (at least r
+# successes in r + k trials, A&S 26.5.24 with n = r + k); it holds for every
+# real r > 0 (it is how Boost's negative_binomial cdf and SciPy's nbdtr are
+# defined), and the tests check it against the finite pmf sum for fractional
+# r. Both tails use the beta_cdf and beta_sf routes at x = p with 1 - p exact,
+# so neither forms 1 minus a number near 1. p = 1 puts all the mass at k = 0;
+# p = 0 (allowed by statrs, not a distribution) is left out.
+_NBINOM_R = (0.01, 0.5, 1.0, 2.5, 10.0, 100.0, 1e3, 1e4, 1e6, 1e8)
+_NBINOM_P = (1e-300, 1e-17, 1e-10, 1e-3, 0.1, 0.5, 0.9, 0.999, 1 - 1e-10, 1.0)
+# Counts: small ones and decades to 1e18 (beyond 2^53), plus the bulk
+# k = floor(mean + j sd) below, mean = r (1 - p) / p, sd = sqrt(r (1 - p)) / p.
+_NBINOM_K = (0.0, 1.0, 2.0, 3.0, 5.0, 10.0, 50.0, 100.0, 1e3, 1e4, 1e6, 1e8, 1e10, 1e15,
+             1e18)  # fmt: skip
+_NBINOM_J = (-10, -3, -1, 0, 1, 3, 10)
+
+
+def _nbinom_k_grid() -> list[tuple[float, float, float]]:
+    points = set()
+    for r, p in itertools.product(_NBINOM_R, _NBINOM_P):
+        ks = set(_NBINOM_K)
+        mean, sd = r * (1 - p) / p, math.sqrt(r * (1 - p)) / p
+        ks |= {float(math.floor(mean + j * sd)) for j in _NBINOM_J if mean + j * sd <= 1e18}
+        points.update((r, p, k) for k in ks if 0 <= k <= 1e18)
+    return sorted(points)
+
+
+def _nbinom_logpmf_tags(r: float, p: float, k: float) -> list[str]:
+    # At p = 1 all the mass is at k = 0, so log pmf is log 0 = -inf at every
+    # other k: a pole of the logarithm, as for binom_logpmf.
+    return [POLE] if p == 1 and k != 0 else []
+
+
+def _nbinom_extra_bits(p: mpmath.mpf) -> int:
+    """Extra working bits: 100, plus log2(1 / p) for small p. The log-gamma
+    terms reach 4e19 (k = 1e18) and cancel to the size of the result; and for
+    small p a tail value can lie within about p of a rounding tie (for r = 1,
+    F(k) = (k + 1) p (1 - k p / 2 + ...)), which the extra bits resolve at both
+    precisions, as for the geometric datasets."""
+    return 100 + max(0, -int(mpmath.mag(p)))
+
+
+def _mp_nbinom_logpmf(r: mpmath.mpf, p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """log pmf(k) = log Gamma(r + k) - log Gamma(r) - log k! + r log(p) + k log1p(-p).
+
+    The log-gamma terms reach 4e19 (k = 1e18) and the sum cancels to about
+    -20 near the mode; the extra bits keep far more than the working precision.
+    At p = 1 all the mass is at k = 0, where log pmf = 0 (the other counts are
+    tagged pole)."""
+    if p == 1:
+        if k != 0:
+            raise ValueError(f"nbinom_logpmf({r}, {p}, {k}): log 0, tagged pole")
+        return mpmath.mpf(0)
+    with mpmath.extraprec(_nbinom_extra_bits(p)):
+        log_choose = mpmath.loggamma(r + k) - mpmath.loggamma(r) - mpmath.loggamma(k + 1)
+        return log_choose + r * mpmath.log(p) + k * mpmath.log1p(-p)
+
+
+def _mp_nbinom_pmf(r: mpmath.mpf, p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    if p == 1:
+        return mpmath.mpf(1) if k == 0 else mpmath.mpf(0)
+    with mpmath.extraprec(_nbinom_extra_bits(p)):
+        return mpmath.exp(_mp_nbinom_logpmf(r, p, k))
+
+
+def _mp_nbinom_cdf(r: mpmath.mpf, p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """F(k) = P(X <= k) = I_p(r, k + 1), the beta cdf route (1 at p = 1)."""
+    with mpmath.extraprec(_nbinom_extra_bits(p)):
+        return _mp_beta_cdf(r, k + 1, p)
+
+
+def _mp_nbinom_sf(r: mpmath.mpf, p: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """S(k) = P(X > k) = 1 - I_p(r, k + 1), the beta sf route (0 at p = 1)."""
+    with mpmath.extraprec(_nbinom_extra_bits(p)):
+        return _mp_beta_sf(r, k + 1, p)
+
+
+# As for poisson_ppf: every grid q must lie at least this far (relative to the
+# tail probability used) from the tail values on either side of its quantile.
+NBINOM_PPF_MARGIN = POISSON_PPF_MARGIN
+
+
+def _nbinom_ppf_start(r: mpmath.mpf, p: mpmath.mpf, t: mpmath.mpf, lower: bool) -> int:
+    """A starting count near the quantile: the normal approximation with the
+    Cornish-Fisher skewness term gamma_1 sd (z^2 - 1) / 6, gamma_1 sd =
+    (2 - p) / p, z from A&S 26.2.23 at the tail probability t (only a start;
+    the search finds the exact k)."""
+    with mpmath.workdps(15):
+        s = mpmath.sqrt(-2 * mpmath.log(t))
+        z = s - (2.515517 + 0.802853 * s + 0.010328 * s**2) / (
+            1 + 1.432788 * s + 0.189269 * s**2 + 0.001308 * s**3
+        )
+        z = -z if lower else z
+        q = 1 - p
+        guess = r * q / p + z * mpmath.sqrt(r * q) / p + (2 - p) / p * (z * z - 1) / 6
+        return int(min(2**62, max(0, mpmath.floor(guess))))
+
+
+def nbinom_ppf_bracket(
+    r: mpmath.mpf, p: mpmath.mpf, level: mpmath.mpf
+) -> tuple[int, mpmath.mpf, mpmath.mpf, mpmath.mpf]:
+    """(k, t, tail(k), tail(k - 1)) for the quantile k = min{k >= 0 : F(k) >= level},
+    0 < level < 1 and 0 < p < 1.
+
+    As poisson_ppf_bracket: for level <= 1/2 the tail is the cdf F and
+    t = level (F(k - 1) < t <= F(k)); above, the sf S and t = 1 - level, exact
+    for a double (S(k) <= t < S(k - 1)). tail(-1) is 0 (cdf) or 1 (sf). The
+    count is found by bisection on whole numbers with the beta routes (each
+    tail value from its own route, so nothing accumulates), from a bracket
+    grown by doubling steps around a Cornish-Fisher start; the standard
+    deviation reaches 3e12 on the grid, too far to walk one count at a time.
+    """
+    lower = level <= mpmath.mpf(1) / 2
+    t = level if lower else 1 - level
+    route = _mp_nbinom_cdf if lower else _mp_nbinom_sf
+    values: dict[int, mpmath.mpf] = {-1: mpmath.mpf(0) if lower else mpmath.mpf(1)}
+
+    def tail(k: int) -> mpmath.mpf:
+        if k not in values:
+            values[k] = route(r, p, mpmath.mpf(k))
+        return values[k]
+
+    def reached(k: int) -> bool:
+        # True when k is at or above the quantile.
+        return k >= 0 and (tail(k) >= t if lower else tail(k) <= t)
+
+    with mpmath.extradps(20):
+        start = _nbinom_ppf_start(r, p, t, lower)
+        step = max(1, int(mpmath.sqrt(r * (1 - p)) / p / 10))
+        if reached(start):
+            hi, lo = start, start - step
+            while reached(lo):
+                hi, lo = lo, max(-1, lo - step)
+                step *= 2
+        else:
+            lo, hi = start, start + step
+            while not reached(hi):
+                lo, hi = hi, hi + step
+                step *= 2
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if reached(mid):
+                hi = mid
+            else:
+                lo = mid
+        return hi, t, tail(hi), tail(hi - 1)
+
+
+def _nbinom_ppf_degenerate(p: mpmath.mpf, level: mpmath.mpf) -> mpmath.mpf | None:
+    """The quantile where no search is needed: 0 (the first point of the
+    support) at level 0, and for p = 1 (all the mass at 0) at every level."""
+    if level == 0 or p == 1:
+        return mpmath.mpf(0)
+    return None
+
+
+def nbinom_ppf_on_step(r: float, p: float, level: float) -> bool:
+    """True if level lies within NBINOM_PPF_MARGIN of a step of the cdf next to
+    its quantile (only possible for 0 < level < 1 and p < 1)."""
+    r_mp, p_mp, level_mp = mpmath.mpf(r), mpmath.mpf(p), mpmath.mpf(level)
+    if level == 1 or _nbinom_ppf_degenerate(p_mp, level_mp) is not None:
+        return False
+    _, t, here, before = nbinom_ppf_bracket(r_mp, p_mp, level_mp)
+    return any(abs(tail - t) < NBINOM_PPF_MARGIN * t for tail in (here, before))
+
+
+def _nbinom_ppf_tags(r: float, p: float, q: float) -> list[str]:
+    # The quantile is +inf at q = 1 unless p = 1 (all the mass at k = 0, so 0).
+    return [POLE] if q == 1.0 and p < 1.0 else []
+
+
+def _mp_nbinom_ppf(r: mpmath.mpf, p: mpmath.mpf, level: mpmath.mpf) -> mpmath.mpf:
+    """The smallest k >= 0 with F(k) >= level. Refuses a point closer than
+    NBINOM_PPF_MARGIN to a step of the cdf."""
+    known = _nbinom_ppf_degenerate(p, level)
+    if known is not None:
+        return known
+    if level == 1:
+        raise ValueError(f"nbinom_ppf({r}, {p}, 1): +inf, tagged pole")
+    k, t, here, before = nbinom_ppf_bracket(r, p, level)
+    for tail in (here, before):
+        if abs(tail - t) < NBINOM_PPF_MARGIN * t:
+            raise ArithmeticError(f"nbinom_ppf({r}, {p}, {level}): within the margin of a step")
+    return mpmath.mpf(k)
+
+
+# Fewer parameters than the pmf grid, and none whose quantiles pass 2^53, so
+# every quantile is an exact double. The largest kept is 454748627 (r = 10,
+# p = 1e-10, q = 1e-20): at p = 1e-10 the cdf's steps are so small that most
+# levels fall within the margin of a step and are left out, among them every
+# level whose quantile would be near 1e15 (r = 1e5).
+_NBINOM_PPF_R = (0.01, 0.5, 1.0, 10.0, 1e3, 1e5)
+_NBINOM_PPF_P = (1e-10, 1e-3, 0.1, 0.5, 0.9, 0.999, 1 - 1e-10, 1.0)
+
+
+def _nbinom_ppf_grid() -> list[tuple[float, float, float]]:
+    # The gamma_ppf probabilities, q = 1 included (tagged pole unless p = 1).
+    # Points within the margin of a step are left out: with round parameters
+    # some levels fall on a step (e.g. F(0) = 1/2 for r = 1, p = 1/2), and for
+    # large standard deviations each step of the cdf is too small to place a
+    # level near the median 1e-9 away from it.
+    levels = sorted({level for _, level in _gamma_ppf_grid()})
+    points = []
+    with mpmath.workdps(30):
+        for r, p, level in itertools.product(_NBINOM_PPF_R, _NBINOM_PPF_P, levels):
+            if not nbinom_ppf_on_step(r, p, level):
+                points.append((r, p, level))
+    return points
+
+
+_NBINOM_RP_DESCRIPTION = (
+    "r in {0.01, 0.5, 1, 2.5, 10, 100, 1e3, 1e4, 1e6, 1e8} x p in {1e-300, 1e-17, 1e-10, "
+    "1e-3, 0.1, 0.5, 0.9, 0.999, the double nearest 1 - 1e-10, 1}"
+)
+_NBINOM_K_DESCRIPTION = (
+    f"{_NBINOM_RP_DESCRIPTION} x k in {{0, 1, 2, 3, 5, 10, 50, 100, 1e3, 1e4, 1e6, 1e8, 1e10, "
+    "1e15, 1e18}, plus k = floor(mean + j sd) for j in {-10, -3, -1, 0, 1, 3, 10}, mean = "
+    "r (1 - p) / p, sd = sqrt(r (1 - p)) / p, all where 0 <= k <= 1e18"
+)
+
+
+def _sc_nbinom_pmf(r: float, p: float, k: float) -> float:
+    """SciPy's nbinom.pmf, recorded as NaN where it raises OverflowError (Boost's
+    ibeta_derivative overflows internally at p = 1e-300 for k >= 1e15)."""
+    try:
+        return st.nbinom.pmf(k, r, p)
+    except OverflowError:
+        return math.nan
+
+
+NBINOM_PMF = Spec(
+    name="nbinom_pmf",
+    description=(
+        "Negative binomial distribution probability mass function Gamma(r + k) / "
+        "(Gamma(r) k!) p^r (1 - p)^k (failures before the r-th success, success "
+        "probability p)"
+    ),
+    inputs=("r", "p", "k"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "r, p and k are exact. A careful method forms the pmf as p / (r + k) times the "
+        "binomial-type term x^a y^b / B(a, b) at a = r, b = k + 1, x = p (Boost's "
+        "negative_binomial pdf, through ibeta_derivative), whose logarithm it forms to within "
+        "a few ulps of itself (Lanczos-based ratios and log1p(-p) for 1 - p, without the "
+        "cancelling sum of log-gamma terms), and exponentiates, so the relative error is about "
+        "|log pmf| 2^-53: at most 7.9e-14 at a normal result (|log pmf| <= 708.4; tested). "
+        "2e-13 as for poisson_pmf and binom_pmf. The naive sum log Gamma(r + k) - log Gamma(r) "
+        "- log k! + r log(p) + k log(1 - p) loses about its largest term times 2^-53, and "
+        "rounding 1 - p to a double moves the last term by up to k 1.1e-16. At p = 1 the pmf "
+        "is 1 at k = 0 and 0 elsewhere. Results below 2.2e-308 are judged relative to that "
+        "number (conventions)"
+    ),
+    grid_description=_NBINOM_K_DESCRIPTION,
+    grid=_nbinom_k_grid,
+    mpmath_fn=_mp_nbinom_pmf,
+    scipy_name="scipy.stats.nbinom.pmf (NaN where it raises OverflowError)",
+    scipy_fn=_sc_nbinom_pmf,
+)
+
+NBINOM_LOGPMF = Spec(
+    name="nbinom_logpmf",
+    description=(
+        "Negative binomial distribution log probability mass function log Gamma(r + k) - "
+        "log Gamma(r) - log k! + r log(p) + k log(1 - p)"
+    ),
+    inputs=("r", "p", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "r, p and k are exact. A careful method (Boost's form, as for nbinom_pmf) is within a "
+        "few ulps. The value is near 0 only where the pmf is near 1, which on this grid is "
+        "k = 0 with r log(p) small (p near 1, or r = 0.01): there it is r log(p), formed to "
+        "within an ulp from the exact p (log(p) as log1p(p - 1), p - 1 exact). At p = 1 it is "
+        "0 at k = 0 and -inf at every other k (tagged pole). 1e-13 as for the other functions"
+    ),
+    grid_description=(
+        f"{_NBINOM_K_DESCRIPTION}; where p = 1 every k other than 0 is tagged pole "
+        "(log pmf = log 0)"
+    ),
+    grid=_nbinom_k_grid,
+    mpmath_fn=_mp_nbinom_logpmf,
+    scipy_name="scipy.stats.nbinom.logpmf",
+    scipy_fn=lambda r, p, k: st.nbinom.logpmf(k, r, p),
+    input_tags=_nbinom_logpmf_tags,
+)
+
+NBINOM_CDF = Spec(
+    name="nbinom_cdf",
+    description=(
+        "Negative binomial distribution cumulative distribution function F(k) = I_p(r, k + 1)"
+    ),
+    inputs=("r", "p", "k"),
+    tolerance=1e-12,
+    tolerance_reason=(
+        "F(k) = I_p(r, k + 1), the regularized incomplete beta function, so it gets the "
+        "betainc and beta_cdf tolerance (accepted by the owner, to be revisited). r, p and k "
+        "are exact; k + 1 is exact up to 2^53 and rounds by at most 2^-53 relative above it "
+        "(k = 1e15 and 1e18), which moves F by at most about |b dF/db| 2^-53, and a careful "
+        "method takes the count as an integer (as Boost does). 1 at p = 1. Results below "
+        "2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=_NBINOM_K_DESCRIPTION,
+    grid=_nbinom_k_grid,
+    mpmath_fn=_mp_nbinom_cdf,
+    scipy_name="scipy.stats.nbinom.cdf",
+    scipy_fn=lambda r, p, k: st.nbinom.cdf(k, r, p),
+)
+
+NBINOM_SF = Spec(
+    name="nbinom_sf",
+    description=(
+        "Negative binomial distribution survival function S(k) = P(X > k) = 1 - I_p(r, k + 1)"
+    ),
+    inputs=("r", "p", "k"),
+    tolerance=1e-12,
+    tolerance_reason=(
+        "S(k) = 1 - I_p(r, k + 1) = I_(1-p)(k + 1, r), with nbinom_cdf's tolerance for the "
+        "same reasons (the betainc and beta_sf tolerance). A careful method takes the "
+        "complement from p directly (as Boost's ibetac does) rather than evaluating at a "
+        "rounded 1 - p, so no input rounding is involved. 0 at p = 1. Results below 2.2e-308 "
+        "are judged relative to that number (conventions)"
+    ),
+    grid_description=f"the nbinom_cdf grid: {_NBINOM_K_DESCRIPTION}",
+    grid=_nbinom_k_grid,
+    mpmath_fn=_mp_nbinom_sf,
+    scipy_name="scipy.stats.nbinom.sf",
+    scipy_fn=lambda r, p, k: st.nbinom.sf(k, r, p),
+)
+
+NBINOM_PPF = Spec(
+    name="nbinom_ppf",
+    description=(
+        "Negative binomial distribution quantile function: the smallest k >= 0 with F(k) >= q"
+    ),
+    inputs=("r", "p", "q"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "The quantile is a whole number (below 2^53 on this grid, so an exact double), so the "
+        "answer is exact or wrong by at least 1. As for poisson_ppf, every grid q with "
+        "0 < q < 1 and p < 1 is at least 1e-9 (relative to t = q for q <= 1/2, t = 1 - q "
+        "above, exact for a double q) away from the tail probabilities on either side of its "
+        "quantile, so a method that compares tail probabilities within the cdf/sf tolerance "
+        "(1e-12) of the truth with t, using the sf in the upper half, finds exactly this k. At "
+        "q = 5e-324, below the smallest normal double, the tail probabilities next to the "
+        "quantile can be subnormal, so a method has to compare them in a wider range (for "
+        "example as logarithms). q = 0 gives 0, the first point of the support; when p = 1 "
+        "every q gives 0. At q = 1 the quantile is +inf for p < 1: tagged pole"
+    ),
+    grid_description=(
+        "r in {0.01, 0.5, 1, 10, 1e3, 1e5} x p in {1e-10, 1e-3, 0.1, 0.5, 0.9, 0.999, the "
+        "double nearest 1 - 1e-10, 1} x the gamma_ppf probabilities q (0, 5e-324, 1e-300, "
+        "1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, 1/2 - 1e-10, "
+        "1/2, 1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, 1 - 1e-10, 1 - 1e-15, "
+        "1), leaving out the points where q is within 1e-9 of a step of the cdf next to its "
+        "quantile (where the answer depends on the last bit of q, or the steps are too small "
+        "to place q 1e-9 from them, as for large standard deviations near the median); q = 1 "
+        "is tagged pole for p < 1"
+    ),
+    grid=_nbinom_ppf_grid,
+    mpmath_fn=_mp_nbinom_ppf,
+    scipy_name="scipy.stats.nbinom.ppf",
+    scipy_fn=lambda r, p, q: st.nbinom.ppf(q, r, p),
+    input_tags=_nbinom_ppf_tags,
+)
+
+
 # --- hypothesis tests: one-sample t-test --------------------------------------
 
 # Deterministic samples x_i = loc + z_i with z_i = ((7919 i) mod 1000 - 500) / 1000
@@ -6695,6 +7065,7 @@ ALL: tuple[Spec, ...] = (
     POISSON_PMF, POISSON_LOGPMF, POISSON_CDF, POISSON_SF, POISSON_PPF,
     BINOM_PMF, BINOM_LOGPMF, BINOM_CDF, BINOM_SF, BINOM_PPF,
     GEOM_PMF, GEOM_LOGPMF, GEOM_CDF, GEOM_SF, GEOM_PPF,
+    NBINOM_PMF, NBINOM_LOGPMF, NBINOM_CDF, NBINOM_SF, NBINOM_PPF,
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,

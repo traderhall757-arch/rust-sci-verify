@@ -7,13 +7,16 @@
   0.917 at a = 1e4, b = 0.1, x = 1 - 1e-15, 9.1% off), plus an accuracy loss
   that grows with the larger shape: up to 5.0e-10 on the grid and 1.5e-9 off
   it; through `Binomial::cdf` and `sf` (n up to 1e8) also values that are
-  not probabilities, -0.54 and 1.54 where 0.5 is right
+  not probabilities, -0.54 and 1.54 where 0.5 is right, and through
+  `NegativeBinomial::cdf` and `sf` values from -8.1e19 to 91.9
 - **Status:** approved (Claude, checklist complete, 2026-10-15)
 - **Affected inputs:** 156 of 1895 points of `reference/data/beta_cdf.jsonl`
   and 129 of 1895 points of `reference/data/beta_sf.jsonl` (tolerance
   1e-12), and 92 and 134 of 1222 points of `binom_cdf.jsonl` and
-  `binom_sf.jsonl` (section "Binomial cdf and sf"); the exact lists are
-  `BETA_CDF`, `BETA_SF`, `BINOM_CDF` and `BINOM_SF` in
+  `binom_sf.jsonl` (section "Binomial cdf and sf"), and 258 and 213 of 1772
+  points of `nbinom_cdf.jsonl` and `nbinom_sf.jsonl` (section
+  "NegativeBinomial cdf and sf"); the exact lists are `BETA_CDF`,
+  `BETA_SF`, `BINOM_CDF`, `BINOM_SF`, `NBINOM_CDF` and `NBINOM_SF` in
   `crates/check-statrs/src/expected.rs`, the report is
   [reports/statrs-0.19.1.md](../reports/statrs-0.19.1.md). Two groups, by
   cause (section "Root cause"):
@@ -53,6 +56,13 @@ and `binom_sf.jsonl` (lists `BINOM_CDF` and `BINOM_SF`). For them the
 -0.54 and `sf` 1.54 where both are about 0.5 (section "Binomial cdf and
 sf"). Seven more `cdf` points fail because statrs rounds 1 - p before the
 call; they are in [finding 067](067-statrs-binomial.md).
+
+`NegativeBinomial::cdf` and `NegativeBinomial::sf` (added 2026-12-01,
+part 45) are `beta_reg` too, with shapes up to 1e18, and fail 258 and 213
+of the 1772 points of `nbinom_cdf.jsonl` and `nbinom_sf.jsonl` (lists
+`NBINOM_CDF` and `NBINOM_SF`), with values from -8.1e19 to 91.9 (section
+"NegativeBinomial cdf and sf"). 89 more `sf` points fail because statrs
+rounds 1 - p before the call: [finding 070](070-statrs-negative-binomial.md).
 
 statrs's `StudentsT` uses the same `beta_reg` and shares both causes
 ([finding 010](010-statrs-students-t.md), causes 2 and 3), and so does
@@ -252,6 +262,102 @@ row, and fails only 4 `cdf` and 5 `sf` points of the datasets.
    8 and 5 still fail with both changes, from 1.0e-12 to 2.1e-11, all with
    n >= 1e6 (the continued fraction's own rounding). Removing the cap alone
    fixes no grid point.
+
+## NegativeBinomial cdf and sf (added 2026-12-01)
+
+statrs's `NegativeBinomial::cdf(k)` is `beta_reg(r, k + 1, p)` and
+`sf(k)` is `beta_reg(k + 1, r, 1 - p)`, so the shapes reach 1e8 (r) and
+1e18 (k + 1). On the grid (r from 0.01 to 1e8, p from 1e-300 to 1, k up to
+1e18, tolerance 1e-12) `cdf` fails 258 of the 1772 points of
+`nbinom_cdf.jsonl` (list `NBINOM_CDF`) and `sf` 213 of the 1772 points of
+`nbinom_sf.jsonl` (list `NBINOM_SF`), at every r. 89 more `sf` points fail
+because statrs rounds 1 - p before the call: they are in
+[finding 070](070-statrs-negative-binomial.md), cause 3.
+
+- **Values that are not probabilities** (17 `cdf` and 8 `sf` points): from
+  the 140-step cap near the mean at r = 1e6 and 1e8 (`cdf` 2.27 and `sf`
+  -1.27 at r = 1e8, p = 0.1, k = 9e8, where both are 0.5; `sf` -8.1e19 at
+  r = 1e6, p = 1e-10), from the prefactor (91.9 instead of 0.991 at
+  r = 0.01, p = 1e-17, k = 3.1e16, where r + k + 1 rounds to k + 1), and at
+  p = 1e-17 from the symmetry step: when x >= (a + 1) / (a + b + 2),
+  `beta_reg` continues with 1 - x, which is exactly 1 for x = 1e-17, and the
+  continued fraction at x = 1 returns nonsense (-2.5e257 instead of 0.865
+  at r = 1, k = 2e17). At r = 1e8, p = 1e-10, k = 9.997e17 `cdf` is inf.
+- **Digits lost elsewhere**: 9.1% off at r = 1e4, p = 1e-10 (`sf` 0.453
+  instead of 0.499 near the median), and 1.9e-9 at r = 1000, p = 0.001,
+  k = 999000, also near the median. With r <= 1000 and p >= 0.001 the grid
+  has 27 `cdf` and 52 `sf` failures, all from 1e-12 to 2.6e-9.
+
+### Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add statrs@=0.19.1
+use statrs::distribution::{DiscreteCDF, NegativeBinomial};
+
+fn main() {
+    let nb = |r: f64, p: f64| NegativeBinomial::new(r, p).unwrap();
+    println!("{:?}", nb(1000.0, 0.001).cdf(999_000)); // should be 0.5042115551669923
+    println!("{:?}", nb(1e4, 1e-10).sf(99_999_999_990_000)); // should be 0.4986701916598439
+    println!("{:?}", nb(1e8, 0.1).cdf(900_000_000)); // should be 0.5000154191434222
+    println!("{:?}", nb(1e8, 0.1).sf(900_000_000)); // should be 0.4999845808565779
+    println!("{:?}", nb(1e6, 1e-10).sf(9_999_999_999_000_000)); // should be 0.49986701923909294
+    println!("{:?}", nb(0.01, 1e-17).cdf(31_000_000_000_000_000)); // should be 0.9911678221036457
+    println!("{:?}", nb(1.0, 1e-17).cdf(200_000_000_000_000_000)); // should be 0.8646647167633873
+}
+```
+
+This is the program that was run (release and debug mode give the same
+output); it gives the "Crate" column below.
+
+| r | p | k | Method | Crate | mpmath (true value) | SciPy | Rel. error |
+|---|---|---|---|---|---|---|---|
+| 1000 | 0.001 | 999000 | `cdf` | 0.504211554193183 | 0.5042115551669923 | 0.5042115551669921 | 1.9e-9 |
+| 1e4 | 1e-10 | 99999999990000 | `sf` | 0.4531075844043043 | 0.4986701916598439 | 0.49867019165984505 | 0.091 |
+| 1e8 | 0.1 | 9e8 | `cdf` | 2.2744334120883 | 0.5000154191434222 | 0.5000154191435654 | 3.5 |
+| 1e8 | 0.1 | 9e8 | `sf` | -1.274436529785517 | 0.4999845808565779 | 0.4999845808564346 | 3.5 |
+| 1e6 | 1e-10 | 9999999999000000 | `sf` | -8.111386035225559e19 | 0.49986701923909294 | 0.49986701923910204 | 1.6e20 |
+| 0.01 | 1e-17 | 3.1e16 | `cdf` | 91.91652509788216 | 0.9911678221036457 | 0.9911678221036457 | 92 |
+| 1 | 1e-17 | 2e17 | `cdf` | -2.4948003869183975e257 | 0.8646647167633873 | 0.8646647167633873 | 2.9e257 |
+
+The mpmath values are the dataset's routes at 50 digits (100 digits round to
+the same doubles). SciPy (`scipy.stats.nbinom`) agrees within 2.9e-13 at
+every row and fails only 11 `cdf` and 9 `sf` points of the datasets. For
+r = 1 the last row has a closed form: F(k) = 1 - (1 - p)^(k + 1), about
+1 - e^-2 = 0.8647.
+
+### Checklist for the NegativeBinomial points
+
+1. **Reproduced** with the program above in a fresh `cargo new` project
+   (`statrs = "=0.19.1"`, release and debug mode).
+2. **Arbiter checked**: the routes are `_mp_beta_cdf` and `_mp_beta_sf` at
+   x = p with 1 - p exact (this finding's step 2), with 100 + log2(1 / p)
+   extra bits; they are tested against the finite pmf sum for whole and
+   fractional r, the geometric closed forms at every r = 1 grid point (k up
+   to 1e18) and p = 1 (`reference/tests/test_functions.py`).
+3. **Second opinion**: SciPy, see the table.
+4. **Off-grid**: the 3,000 random points of finding 070, step 4 (Python
+   `random.Random(20261218)`; r = 10^u, u uniform in [-2, 8], p mostly
+   small or next to 1, k around the mean or up to 1e18). `cdf` fails 877
+   and `sf` 941 (133 of those are finding 070's rounded 1 - p), from
+   r = 0.0104; 77 `cdf` and 50 `sf` values are not probabilities. With
+   r <= 1000 and p >= 0.001 only 13 `cdf` (worst 1.3e-10) and 26 `sf`
+   (worst 2.3e-10) fail. The 390 points with p = 1 all pass.
+5. **Root cause**, with the copy of `beta_reg` from the Binomial checklist,
+   bit for bit equal to statrs's `NegativeBinomial::cdf` and `sf` on all
+   1772 grid points and on all 1,818 failing off-grid points:
+   - the correctly rounded prefactor alone fixes 193 of the 258 `cdf` and
+     155 of the 213 `sf` failures on the grid (641 of 877 and 470 of 808
+     off it);
+   - 18 and 18 more also need the cap removed (40 and 34 off the grid),
+     among them the 2.27 and -1.27 rows above;
+   - the remaining 47 and 40 (196 and 304 off the grid) are the continued
+     fraction's own double rounding with these very large shapes, from
+     6.8e-10 up, and at p = 1e-17 the symmetry step's 1 - x = 1: a scratch
+     copy of the continued fraction in mpmath with the exact prefactor and
+     no cap passes 46 and 40 of them at 400 bits and fails them at 53 bits,
+     even with 1 - x taken exactly. The last `cdf` point (r = 1e8, p = 0.1,
+     k = 900094868, 6.8e-7) is not reproduced by that copy at either
+     precision.
 
 ## Notes
 

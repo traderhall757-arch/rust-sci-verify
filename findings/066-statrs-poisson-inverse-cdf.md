@@ -1,10 +1,12 @@
-# 066: statrs Poisson and Binomial inverse_cdf are off in both tails (Binomial also panics)
+# 066: statrs Poisson, Binomial and NegativeBinomial inverse_cdf are off in both tails (Binomial and NegativeBinomial also panic)
 
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Poisson` and,
-  since 2026-12-01, `statrs::distribution::Binomial`, method `inverse_cdf`:
-  the default `DiscreteCDF::inverse_cdf`, which neither overrides)
+  since 2026-12-01, `statrs::distribution::Binomial` and
+  `statrs::distribution::NegativeBinomial`, method `inverse_cdf`: the
+  default `DiscreteCDF::inverse_cdf`, which none of them overrides)
 - **Severity:** high (silently wrong answers: a quantile off by 1 to 65
-  counts; for Binomial with 1e8 trials also a panic near the median)
+  counts, 2,001 for NegativeBinomial; for Binomial with 1e8 trials and
+  NegativeBinomial with p = 1e-10 also a panic)
 - **Status:** approved (Claude, checklist complete, 2026-12-01)
 - **Affected inputs:** 8 of the 540 points of
   `reference/data/poisson_ppf.jsonl` (tolerance 0: the quantile is a whole
@@ -24,6 +26,11 @@ Every other point passes, including the 20 at p = 0 (where statrs returns
 0, the minimum) and every p from 1e-300 to 1 - 1e-10, except the 20 at
 p = 1, where the quantile is +inf: those are finding 069
 ([069-statrs-discrete-inverse-cdf-at-one.md](069-statrs-discrete-inverse-cdf-at-one.md)).
+
+`NegativeBinomial::inverse_cdf` (added 2026-12-01, part 45) is the same
+default search and has the same three kinds of failure: 28 of the 1124
+points of `nbinom_ppf.jsonl` below q = 1 fail (list `NBINOM_PPF`),
+4 of them panics at p = 1e-10; section "NegativeBinomial" below.
 
 `Binomial::inverse_cdf` (added 2026-12-01, part 43) is the same default
 search and has the same two tail problems, plus a worse one: at n = 1e8 it
@@ -227,6 +234,128 @@ quantile is 5.
      after 140 steps (finding 019) and takes values such as -0.54 and 0.18,
      so the search meets a decreasing step and panics; at n = 1e6 the cdf is
      off by 2.4e-3 at the mean, enough to move the answer by 1.
+
+## NegativeBinomial (added 2026-12-01)
+
+statrs's `NegativeBinomial` does not override `inverse_cdf` either, so it
+uses the default search over `NegativeBinomial::cdf`, which is
+`beta_reg(r, k + 1, p)` (findings 019 and 070). In this section q is the
+probability level, r the number of successes and p the success
+probability. 28 of the 1124 points of `reference/data/nbinom_ppf.jsonl`
+that are not tagged pole fail (tolerance 0; list `NBINOM_PPF`), in four
+groups:
+
+1. **Upper tail** (16 points, q = 1 - 1e-15, r from 0.01 to 1e5): off by 1
+   to 2,001, as for Poisson: 4 instead of 5 at r = 1, p = 0.999, and
+   102432768 instead of 102430767 at r = 1e5, p = 0.001.
+2. **Lower tail, q = 5e-324** (4 points, r = 1e3 and 1e5): off by 3 to
+   1,394 in either direction (83528 instead of 83531 at r = 1e5, p = 0.5).
+   The cdf there is a subnormal number: it returns the same value, 5e-324,
+   for every count over a long run (all of 83528 to 83531 at r = 1e5,
+   p = 0.5), so the search cannot tell where q is crossed.
+3. **Panics** (4 points, p = 1e-10 with r = 0.01, 0.5, 1 and 10, q = 0.95,
+   0.1, 0.01 and 1e-20): "called `Option::unwrap()` on a `None` value", no
+   answer where the quantile is 3.4e7 to 4.5e8.
+4. **Middle, wrong count** (4 points, r = 1e5, p = 0.001, q from
+   0.4999999999 to 0.6): off by 1 or 2 (99899666 instead of 99899667 at
+   q = 0.5), where the cdf is 6.5e-7 too large (finding 019).
+
+Every other point passes, among them all at q = 0, every point with p = 1
+(where statrs returns 0, which is right at every level) and every point
+with r <= 10 and p >= 0.001 apart from the upper tail. The 42 points at
+q = 1 with p < 1 (statrs returns `u64::MAX`, the true answer is +inf) are
+finding 069.
+
+### Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add statrs@=0.19.1
+use statrs::distribution::{DiscreteCDF, NegativeBinomial};
+
+fn main() {
+    let nb = |r: f64, p: f64| NegativeBinomial::new(r, p).unwrap();
+    println!("{:?}", nb(1.0, 0.999).inverse_cdf(0.999999999999999)); // should be 5
+    println!("{:?}", nb(1.0, 0.999).cdf(4)); // 0.999999999999999 = q, true value 1 - 1e-15
+    println!("{:?}", nb(1e5, 0.5).inverse_cdf(5e-324)); // should be 83531
+    println!("{:?}", nb(1e5, 0.001).inverse_cdf(0.5)); // should be 99899667
+    println!("{:?}", nb(1e5, 0.001).cdf(99_899_666)); // 0.5000002, true value below 0.5
+    println!("{:?}", nb(1e5, 0.001).inverse_cdf(0.999999999999999)); // should be 102430767
+    println!("{:?}", nb(0.01, 1e-10).cdf(33_626_368)); // larger than the next line, though k is smaller
+    println!("{:?}", nb(0.01, 1e-10).cdf(33_626_624));
+    println!("{:?}", nb(0.01, 1e-10).inverse_cdf(0.95)); // should be 33626240; panics
+}
+```
+
+This is the program that was run (release and debug mode give the same
+output: 4, 0.999999999999999, 83528, 99899666, 0.5000002328602063,
+102432768, 0.9500000422696836, 0.9500000420292873, then the panic at
+`src/distribution/mod.rs:290`). The true cdf values at the last two counts
+are 0.9500000362 and 0.9500001083, increasing as they must.
+
+| r | p | q | Crate | mpmath (true value) | SciPy |
+|---|---|---|---|---|---|
+| 1 | 0.999 | 1 - 1e-15 | 4 | 5 | 4 |
+| 1e5 | 0.5 | 5e-324 | 83528 | 83531 | 83534 |
+| 1e5 | 0.001 | 0.5 | 99899666 | 99899667 | 99899667 |
+| 1e5 | 0.001 | 1 - 1e-15 | 102432768 | 102430767 | 102433043 |
+| 0.01 | 1e-10 | 0.95 | panic | 33626240 | 33626240 |
+| 10 | 1e-10 | 1e-20 | panic | 454748627 | 454748627 |
+
+Second opinion: SciPy (`scipy.stats.nbinom.ppf`) agrees with mpmath in the
+middle but is wrong in both tails (it fails 74 of the 1124 points), so the
+second route is mpmath's: `reference/tests/test_functions.py` checks at 9
+quantiles (among them r = 1e5, p = 0.5 at q = 5e-324 and 1 - 1e-15,
+r = 10, p = 1e-10 at q = 1e-20) that the tail values on both sides of the
+generator's answer, taken from the cdf and sf routes (incomplete beta),
+enclose q (or 1 - q in the upper half), and at every r = 1 point that the
+answer equals the closed form ceil(log1p(-q) / log1p(-p)) - 1. At r = 1,
+p = 0.999 by hand: S(4) = (1 - p)^5 = 1e-15 is above 1 - q = 9.99e-16 and
+S(5) = 1e-18 is below it, so the quantile is 5.
+
+### Checklist for the NegativeBinomial points
+
+1. **Reproduced** with the program above in a fresh `cargo new` project
+   (`statrs = "=0.19.1"`, release and debug mode).
+2. **Arbiter checked**: the generator bisects on whole counts with the cdf
+   route below q = 1/2 and the sf route above, from a bracket grown around
+   a Cornish-Fisher start, requires mpmath at 50 and 100 digits to agree,
+   and refuses any q within 1e-9 (relative) of a step of the cdf (130 grid
+   points left out); the bracket and closed-form tests above tie it to the
+   tail routes.
+3. **Second opinion**: see above.
+4. **Off-grid**: 1,000 random points (Python `random.Random(20261219)`):
+   r = 10^u with u uniform in [-2, 5]; p = 10^v with v uniform in [-10, 0]
+   for half of them, 1 - 10^w with w uniform in [-12, -0.3] for a quarter
+   and uniform in (0, 1) for the rest (to 6 significant digits, p < 1); q is
+   10^v with v uniform in [-323.3, -1] for a third, 1 - 10^w with w uniform
+   in [-15.9, -1] for a third and uniform in (0, 1) for the rest; points
+   within the 1e-9 margin redrawn (129). 152 fail:
+   - 77 **panic**, all with p <= 1.65e-4 and quantiles from 5.9e7 to 8.3e11,
+     at every kind of q;
+   - 60 with q within 1e-8 of 1, off by 1 to 4,768,812, from quantile 82
+     (r = 0.0198, p = 0.293, q = 1 - 3e-16: 81 instead of 82);
+   - 7 with q from 7e-323 to 1.7e-120 and 8 in the middle, off by 1 or 2,
+     all with quantiles of 2,324 or more.
+   Of the 792 points with a quantile below 1e6, 22 fail: 20 in the upper
+   tail and 2 with q below 1e-300.
+5. **Root cause**: the default search compares only the cdf with q.
+   - **Upper tail:** as for Poisson; at r = 1, p = 0.999 the true
+     cdf(4) = 1 - 1e-15 rounds to q itself, so the search stops at 4.
+     Comparing `sf` with 1 - q would find 5 (statrs's `sf` has its own
+     problems for p below about 1e-8, finding 070, cause 3).
+   - **Lower tail, q = 5e-324:** the cdf values next to the quantile are
+     subnormal, so statrs's cdf, even where its relative accuracy would
+     otherwise be fine, is the same double over many counts; as for
+     Binomial, only a comparison in a wider range (for example of
+     logarithms) gets these right.
+   - **Panics and wrong middle counts:** as for Binomial,
+     `integral_bisection_search` returns `None` when the cdf at the midpoint
+     is not between its values at the ends, and `inverse_cdf` unwraps it.
+     At p = 1e-10 the cdf's shapes are r and k + 1 = 3e7 to 5e8, where
+     `beta_reg` is off by about 6e-9 relative (finding 019), enough to make
+     it decrease between neighbouring bisection points (the two cdf lines
+     in the program). At r = 1e5, p = 0.001 the cdf is off by 6.5e-7 at the
+     median, which moves the answer by 1 or 2.
 
 ## Notes
 

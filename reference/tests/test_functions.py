@@ -4477,3 +4477,212 @@ def test_geom_log_magnitudes_match_the_tolerance_reasons():
                 worst_sf = max(worst_sf, float(-log_sf))
     assert 700 < worst_pmf <= 708.4 and 700 < worst_sf <= 708.4
     assert 708.4 * 2.0**-53 < 7.9e-14 < functions.GEOM_PMF.tolerance == functions.GEOM_SF.tolerance
+
+
+_NBINOM_K_GRID = set(functions.NBINOM_PMF.grid())
+_NBINOM_PPF_GRID = functions.NBINOM_PPF.grid()
+
+
+def _nbinom_terms(r, p_mp, count):
+    """pmf(0), ..., pmf(count - 1) by the ratio pmf(j + 1) / pmf(j) = (r + j) (1 - p) /
+    (j + 1) from pmf(0) = p^r, with 1 - p exact: no log or gamma function."""
+    r_mp, q_mp = mpmath.mpf(r), mpmath.fsub(1, p_mp, exact=True)
+    terms = [p_mp**r_mp]
+    for j in range(count - 1):
+        terms.append(terms[-1] * (r_mp + j) * q_mp / (j + 1))
+    return terms
+
+
+def test_nbinom_grids_have_the_described_shape():
+    assert len(_NBINOM_K_GRID) == 1772
+    for r, p, k in _NBINOM_K_GRID:
+        assert r > 0 and 0 < p <= 1 and k == math.floor(k) and 0 <= k <= 1e18
+    for spec in (functions.NBINOM_LOGPMF, functions.NBINOM_CDF, functions.NBINOM_SF):
+        assert set(spec.grid()) == _NBINOM_K_GRID
+    # 6 x 8 x 27 points, 130 of them within the margin of a step (left out).
+    assert len(_NBINOM_PPF_GRID) == 6 * 8 * 27 - 130 == 1166
+    assert all(0 <= q <= 1 for _, _, q in _NBINOM_PPF_GRID)
+
+
+def test_nbinom_poles_are_tagged_by_rule():
+    assert functions._nbinom_logpmf_tags(2.5, 1.0, 1.0) == [POLE]
+    assert functions._nbinom_logpmf_tags(2.5, 1.0, 0.0) == []
+    assert functions._nbinom_logpmf_tags(2.5, 1 - 1e-10, 1.0) == []
+    assert sum(bool(functions._nbinom_logpmf_tags(*pt)) for pt in _NBINOM_K_GRID) == 140
+    with pytest.raises(ValueError):
+        functions._mp_nbinom_logpmf(*mp(2.5, 1.0, 1.0))
+    assert functions._nbinom_ppf_tags(10.0, 0.5, 1.0) == [POLE]
+    assert functions._nbinom_ppf_tags(10.0, 1.0, 1.0) == []
+    assert functions._nbinom_ppf_tags(10.0, 0.5, 1 - 1e-15) == []
+    # q = 1 at each of the 6 r and 7 p < 1: the quantile is +inf.
+    assert sum(bool(functions._nbinom_ppf_tags(*pt)) for pt in _NBINOM_PPF_GRID) == 42
+    with pytest.raises(ValueError):
+        functions._mp_nbinom_ppf(*mp(10.0, 0.5, 1.0))
+
+
+@pytest.mark.parametrize(
+    ("r", "p", "k"),
+    [(1.0, 0.5, 0.0), (1.0, 0.1, 10.0), (10.0, 0.5, 3.0), (10.0, 1e-3, 100.0),
+     (100.0, 0.9, 5.0), (1e3, 0.999, 1.0), (1e4, 1e-10, 1e3), (1.0, 1 - 1e-10, 2.0),
+     (100.0, 1e-300, 50.0), (10.0, 1.0, 0.0), (10.0, 1.0, 3.0)],
+)  # fmt: skip
+def test_nbinom_pmf_matches_the_product_formula(r, p, k):
+    # C(r + k - 1, k) p^r (1 - p)^k for whole r, with an exact integer binomial
+    # coefficient and 1 - p exact.
+    assert (r, p, k) in _NBINOM_K_GRID
+    with mpmath.workdps(60):
+        p_mp = mpmath.mpf(p)
+        q_mp = mpmath.fsub(1, p_mp, exact=True)
+        direct = math.comb(int(r + k - 1), int(k)) * p_mp ** int(r) * q_mp ** int(k)
+        assert close(functions._mp_nbinom_pmf(*mp(r, p, k)), direct)
+        if direct > 0:
+            assert close(functions._mp_nbinom_logpmf(*mp(r, p, k)), mpmath.log(direct))
+
+
+@pytest.mark.parametrize(
+    ("r", "p", "k"),
+    [(0.01, 0.9, 3.0), (0.5, 0.5, 10.0), (2.5, 0.1, 50.0), (2.5, 0.999, 0.0), (0.5, 1e-17, 100.0)],
+)  # fmt: skip
+def test_nbinom_pmf_with_fractional_r_matches_the_ratio_product(r, p, k):
+    # Gamma(r + k) / (Gamma(r) k!) is the product of (r + j) / (j + 1) for j < k.
+    assert (r, p, k) in _NBINOM_K_GRID
+    with mpmath.workdps(60):
+        direct = _nbinom_terms(r, mpmath.mpf(p), int(k) + 1)[-1]
+        assert close(functions._mp_nbinom_pmf(*mp(r, p, k)), direct)
+        assert close(functions._mp_nbinom_logpmf(*mp(r, p, k)), mpmath.log(direct))
+
+
+@pytest.mark.parametrize(
+    ("r", "p", "k"),
+    [(0.01, 0.999, 0.0), (0.5, 0.5, 3.0), (2.5, 0.1, 50.0), (1.0, 1e-3, 100.0), (10.0, 0.9, 1.0),
+     (100.0, 0.5, 100.0), (0.5, 0.1, 100.0)],
+)  # fmt: skip
+def test_nbinom_cdf_and_sf_match_the_finite_sum(r, p, k):
+    # F(k) = the sum of pmf(j) for j <= k, from the ratio product (whole and
+    # fractional r), and S(k) = 1 - F(k) at 100 digits, where nothing cancels badly
+    # at these points (S(k) > 1e-40).
+    assert (r, p, k) in _NBINOM_K_GRID
+    with mpmath.workdps(100):
+        lower = mpmath.fsum(_nbinom_terms(r, mpmath.mpf(p), int(k) + 1))
+        upper = 1 - lower
+    assert upper > 1e-40
+    with mpmath.workdps(50):
+        assert close(functions._mp_nbinom_cdf(*mp(r, p, k)), lower, digits=35)
+        assert close(functions._mp_nbinom_sf(*mp(r, p, k)), upper, digits=35)
+
+
+def test_nbinom_with_r_one_is_the_shifted_geometric_distribution():
+    # For r = 1: pmf(k) = p (1 - p)^k, S(k) = (1 - p)^(k + 1) and F(k) = 1 - S(k),
+    # formed with log1p(-p) from the exact p (no 1 - p rounding), at every grid
+    # point with r = 1 and p < 1, k up to 1e18.
+    with mpmath.workdps(50):
+        for r, p, k in _NBINOM_K_GRID:
+            if r != 1 or p == 1:
+                continue
+            p_mp, k_mp = mp(p, k)
+            with mpmath.workdps(100):  # (k + 1) log1p(-p) reaches 2.3e19
+                log_q = mpmath.log1p(-p_mp)
+                log_sf = (k_mp + 1) * log_q
+                log_pmf, sf, cdf = (
+                    mpmath.log(p_mp) + k_mp * log_q,
+                    mpmath.exp(log_sf),
+                    -mpmath.expm1(log_sf),
+                )
+            assert close(functions._mp_nbinom_logpmf(*mp(r, p, k)), log_pmf)
+            assert close(functions._mp_nbinom_sf(*mp(r, p, k)), sf, digits=35)
+            assert close(functions._mp_nbinom_cdf(*mp(r, p, k)), cdf, digits=35)
+
+
+def test_nbinom_at_p_one_puts_all_the_mass_at_zero():
+    with mpmath.workdps(50):
+        for r, p, k in _NBINOM_K_GRID:
+            if p == 1:
+                pmf = functions._mp_nbinom_pmf(*mp(r, p, k))
+                cdf = functions._mp_nbinom_cdf(*mp(r, p, k))
+                sf = functions._mp_nbinom_sf(*mp(r, p, k))
+                assert (pmf, cdf, sf) == ((1 if k == 0 else 0), 1, 0)
+        assert functions._mp_nbinom_logpmf(*mp(2.5, 1.0, 0.0)) == 0
+
+
+@pytest.mark.parametrize(
+    ("r", "p", "level", "quantile"),
+    [(0.5, 0.1, 0.6, 3), (1.0, 0.5, 0.999, 9), (10.0, 1e-3, 0.25, 7717), (1e3, 0.9, 1e-20, 27),
+     (1e5, 0.5, 5e-324, 83531), (1e5, 0.5, 1 - 1e-15, 103583), (0.01, 0.999, 1 - 1e-15, 4),
+     (10.0, 1e-10, 1e-20, 454748627), (1e5, 0.1, 0.25, 897975)],
+)  # fmt: skip
+def test_nbinom_ppf_bracket_matches_the_tail_routes(r, p, level, quantile):
+    # Both tail values on either side of the quantile come straight from the cdf /
+    # sf routes, and they must enclose t.
+    assert (r, p, level) in set(_NBINOM_PPF_GRID)
+    with mpmath.workdps(50):
+        r_mp, p_mp, level_mp = mp(r, p, level)
+        k, t, here, before = functions.nbinom_ppf_bracket(r_mp, p_mp, level_mp)
+        assert k == quantile
+        if level <= 0.5:
+            assert t == level_mp
+            assert close(here, functions._mp_nbinom_cdf(r_mp, p_mp, mpmath.mpf(k)), digits=35)
+            assert close(before, functions._mp_nbinom_cdf(r_mp, p_mp, mpmath.mpf(k - 1)), digits=35)
+            assert before < t <= here
+        else:
+            assert t == 1 - level_mp
+            assert close(here, functions._mp_nbinom_sf(r_mp, p_mp, mpmath.mpf(k)), digits=35)
+            assert close(before, functions._mp_nbinom_sf(r_mp, p_mp, mpmath.mpf(k - 1)), digits=35)
+            assert here <= t < before
+        assert functions._mp_nbinom_ppf(r_mp, p_mp, level_mp) == quantile
+
+
+def test_nbinom_ppf_with_r_one_matches_the_closed_form():
+    # For r = 1 the quantile is ceil(log1p(-q) / log1p(-p)) - 1 (at least 0).
+    with mpmath.workdps(50):
+        for r, p, level in _NBINOM_PPF_GRID:
+            if r != 1 or p == 1 or level in (0, 1):
+                continue
+            r_mp, p_mp, level_mp = mp(r, p, level)
+            closed = max(0, int(mpmath.ceil(mpmath.log1p(-level_mp) / mpmath.log1p(-p_mp))) - 1)
+            assert functions._mp_nbinom_ppf(r_mp, p_mp, level_mp) == closed
+
+
+def test_nbinom_ppf_degenerate_points_and_steps():
+    with mpmath.workdps(50):
+        for r, p, level in _NBINOM_PPF_GRID:
+            if level == 0 or p == 1:
+                assert functions._mp_nbinom_ppf(*mp(r, p, level)) == 0
+    # F(0) = p^r = 1/2 for r = 1, p = 1/2: the level 1/2 is a step, refused and left out.
+    with mpmath.workdps(30):
+        assert functions.nbinom_ppf_on_step(1.0, 0.5, 0.5)
+        with pytest.raises(ArithmeticError):
+            functions._mp_nbinom_ppf(*mp(1.0, 0.5, 0.5))
+        assert not functions.nbinom_ppf_on_step(1.0, 0.5, 0.4)
+        assert not functions.nbinom_ppf_on_step(1.0, 1.0, 0.5)
+    assert (1.0, 0.5, 0.5) not in set(_NBINOM_PPF_GRID)
+
+
+def test_nbinom_ppf_quantiles_are_exact_doubles():
+    # The tolerance reason: every quantile of the committed data is a whole number
+    # below 2^53; the largest is at r = 10, p = 1e-10, q = 1e-20.
+    data = Path(__file__).resolve().parent.parent / "data" / "nbinom_ppf.jsonl"
+    rows = [json.loads(line) for line in data.read_text().splitlines()[1:]]
+    values = [
+        (float(row["mpmath"]["y"][0]), tuple(v[0] for v in row["in"].values()))
+        for row in rows
+        if not row.get("tags")
+    ]
+    assert len(values) == 1166 - 42
+    assert all(y == math.floor(y) and 0 <= y < 2.0**53 for y, _ in values)
+    assert max(values) == (454748627.0, (10.0, 1e-10, 1e-20))
+
+
+def test_nbinom_pmf_log_magnitude_matches_the_tolerance_reason():
+    # At every grid point with a normal pmf, |log pmf| <= 708.4, so exponentiating
+    # a correctly rounded log pmf costs at most 708.4 2^-53 = 7.9e-14.
+    smallest = mpmath.log(mpmath.mpf(2.2250738585072014e-308))
+    worst = 0.0
+    with mpmath.workdps(30):
+        for r, p, k in _NBINOM_K_GRID:
+            if functions._nbinom_logpmf_tags(r, p, k):
+                continue
+            log_pmf = functions._mp_nbinom_logpmf(*mp(r, p, k))
+            if log_pmf >= smallest:
+                worst = max(worst, float(-log_pmf))
+    assert 600 < worst <= 708.4
+    assert 708.4 * 2.0**-53 < 7.9e-14 < functions.NBINOM_PMF.tolerance
