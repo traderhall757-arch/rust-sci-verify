@@ -4,7 +4,7 @@ use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 
 use crate::expected;
 use statrs::distribution::{
-    Beta, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete, DiscreteCDF, Erlang, Exp,
+    Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete, DiscreteCDF, Erlang, Exp,
     FisherSnedecor, Gamma, Gumbel, InverseGamma, Laplace, Levy, LogNormal, Normal, Pareto, Poisson,
     StudentsT, Uniform, Weibull,
 };
@@ -133,6 +133,12 @@ fn levy(mu: f64, c: f64) -> Levy {
 /// The Poisson distribution with rate `lambda`.
 fn poisson(lambda: f64) -> Poisson {
     Poisson::new(lambda).expect("valid parameters")
+}
+
+/// The binomial distribution with `n` trials (a count of the data) and
+/// success probability `p`.
+fn binomial(n: f64, p: f64) -> Binomial {
+    Binomial::new(p, count(n)).expect("valid parameters")
 }
 
 /// A count `k` of the data as statrs's `u64`. The data holds whole numbers up
@@ -827,6 +833,62 @@ fn statrs_matches_reference() {
             }],
         }
         .run(|p| Outcome::scalar(poisson(p.scalar("lambda")).sf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Binomial::pmf",
+            dataset: "binom_pmf",
+            expected: &[Expected {
+                finding: "067-statrs-binomial",
+                points: expected::BINOM_PMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(binomial(p.scalar("n"), p.scalar("p")).pmf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Binomial::ln_pmf",
+            dataset: "binom_logpmf",
+            expected: &[Expected {
+                finding: "067-statrs-binomial",
+                points: expected::BINOM_LOGPMF,
+            }],
+        }
+        .run(|p| {
+            Outcome::scalar(binomial(p.scalar("n"), p.scalar("p")).ln_pmf(count(p.scalar("k"))))
+        }),
+        Check {
+            function: "statrs::distribution::Binomial::cdf",
+            dataset: "binom_cdf",
+            expected: &[
+                Expected {
+                    finding: "019-statrs-beta-cdf",
+                    points: expected::BINOM_CDF,
+                },
+                Expected {
+                    finding: "067-statrs-binomial",
+                    points: expected::BINOM_CDF_ROUNDED,
+                },
+            ],
+        }
+        .run(|p| Outcome::scalar(binomial(p.scalar("n"), p.scalar("p")).cdf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Binomial::sf",
+            dataset: "binom_sf",
+            expected: &[Expected {
+                finding: "019-statrs-beta-cdf",
+                points: expected::BINOM_SF,
+            }],
+        }
+        .run(|p| Outcome::scalar(binomial(p.scalar("n"), p.scalar("p")).sf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Binomial::inverse_cdf",
+            dataset: "binom_ppf",
+            expected: &[Expected {
+                finding: "066-statrs-poisson-inverse-cdf",
+                points: expected::BINOM_PPF,
+            }],
+        }
+        .run(|p| {
+            let q = p.scalar("q");
+            Outcome::scalar(binomial(p.scalar("n"), p.scalar("p")).inverse_cdf(q) as f64)
+        }),
         Check {
             function: "statrs::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",

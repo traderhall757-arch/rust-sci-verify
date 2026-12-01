@@ -4115,3 +4115,182 @@ def test_poisson_pmf_log_magnitude_matches_the_tolerance_reason():
                 worst = max(worst, float(-log_pmf))
     assert 700 < worst <= 708.4
     assert 708.4 * 2.0**-53 < 7.9e-14 < functions.POISSON_PMF.tolerance
+
+
+_BINOM_K_GRID = set(functions.BINOM_PMF.grid())
+_BINOM_PPF_GRID = functions.BINOM_PPF.grid()
+
+
+def test_binom_grids_have_the_described_shape():
+    assert len(_BINOM_K_GRID) == 1222
+    for n, p, k in _BINOM_K_GRID:
+        assert n == math.floor(n) and 0 <= p <= 1 and k == math.floor(k) and 0 <= k <= n
+    for spec in (functions.BINOM_LOGPMF, functions.BINOM_CDF, functions.BINOM_SF):
+        assert set(spec.grid()) == _BINOM_K_GRID
+    # 8 x 8 x 27 points, 15 of them on a step of the cdf (left out).
+    assert len(_BINOM_PPF_GRID) == 8 * 8 * 27 - 15 == 1713
+    assert all(0 <= q <= 1 for _, _, q in _BINOM_PPF_GRID)
+
+
+def test_binom_logpmf_poles_are_tagged_by_rule():
+    assert functions._binom_logpmf_tags(5.0, 0.0, 1.0) == [POLE]
+    assert functions._binom_logpmf_tags(5.0, 1.0, 4.0) == [POLE]
+    assert functions._binom_logpmf_tags(5.0, 0.0, 0.0) == []
+    assert functions._binom_logpmf_tags(5.0, 1.0, 5.0) == []
+    assert functions._binom_logpmf_tags(5.0, 1e-300, 1.0) == []
+    poles = {pt for pt in _BINOM_K_GRID if functions._binom_logpmf_tags(*pt)}
+    assert len(poles) == 166
+    with pytest.raises(ValueError):
+        functions._mp_binom_logpmf(*mp(5.0, 0.0, 1.0))
+
+
+@pytest.mark.parametrize(
+    ("n", "p", "k"),
+    [(1.0, 0.0, 0.0), (5.0, 1.0, 5.0), (5.0, 1.0, 4.0), (5.0, 1e-300, 1.0), (20.0, 0.1, 3.0),
+     (100.0, 0.5, 50.0), (170.0, 0.999, 169.0), (171.0, 0.9, 2.0), (1e3, 1e-3, 1.0),
+     (1e3, 1e-20, 2.0), (1e3, 1 - 1e-10, 999.0)],
+)  # fmt: skip
+def test_binom_pmf_matches_the_product_formula(n, p, k):
+    # C(n, k) p^k (1 - p)^(n - k) with an exact integer binomial coefficient and
+    # 1 - p exact: no log or gamma function.
+    assert (n, p, k) in _BINOM_K_GRID
+    with mpmath.workdps(60):
+        p_mp = mpmath.mpf(p)
+        q_mp = mpmath.fsub(1, p_mp, exact=True)
+        direct = math.comb(int(n), int(k)) * p_mp ** int(k) * q_mp ** int(n - k)
+        assert close(functions._mp_binom_pmf(*mp(n, p, k)), direct)
+        if direct > 0:
+            assert close(functions._mp_binom_logpmf(*mp(n, p, k)), mpmath.log(direct))
+
+
+@pytest.mark.parametrize(
+    ("n", "p", "k"),
+    [(20.0, 0.5, 10.0), (100.0, 0.1, 3.0), (1e3, 0.5, 515.0), (1e3, 0.9, 900.0),
+     (1e4, 0.001, 10.0), (1e4, 0.5, 5000.0)],
+)  # fmt: skip
+def test_binom_pmf_matches_the_difference_of_tail_values(n, p, k):
+    # pmf(k) = S(k - 1) - S(k) = I_p(k, n - k + 1) - I_p(k + 1, n - k) (A&S 26.5.24),
+    # here from mpmath.betainc itself (the tail routes use the continued fraction);
+    # 30 extra digits cover the cancellation.
+    assert (n, p, k) in _BINOM_K_GRID
+    with mpmath.workdps(80):
+        n_mp, p_mp, k_mp = mp(n, p, k)
+        upper = mpmath.betainc(k_mp, n_mp - k_mp + 1, 0, p_mp, regularized=True)
+        diff = upper - mpmath.betainc(k_mp + 1, n_mp - k_mp, 0, p_mp, regularized=True)
+    with mpmath.workdps(50):
+        assert close(functions._mp_binom_pmf(n_mp, p_mp, k_mp), diff, digits=30)
+
+
+def test_binom_logpmf_at_the_ends_is_n_log_of_one_side():
+    # log pmf(0) = n log(1 - p) and log pmf(n) = n log(p): near 0 for tiny p (at k = 0)
+    # and for p next to 1 (at k = n); log1p from the exact double p.
+    with mpmath.workdps(50):
+        for n, p, k in _BINOM_K_GRID:
+            if 0 < p < 1 and k in (0, n):
+                n_mp, p_mp = mp(n, p)
+                expected = n_mp * (mpmath.log1p(-p_mp) if k == 0 else mpmath.log(p_mp))
+                assert close(functions._mp_binom_logpmf(*mp(n, p, k)), expected)
+        # About -1e-12 (n log1p(-p) = -n p (1 + p / 2 + ...)), the value statrs rounds
+        # to 0 (1 - 1e-20 is 1 as a double).
+        tiny = functions._mp_binom_logpmf(*mp(1e8, 1e-20, 0.0))
+        assert close(tiny, mpmath.mpf(-1e8) * mpmath.mpf(1e-20), digits=19)
+
+
+@pytest.mark.parametrize(
+    ("n", "p", "k"),
+    [(5.0, 0.5, 2.0), (20.0, 1e-3, 1.0), (100.0, 0.1, 10.0), (171.0, 0.9, 149.0),
+     (1e3, 1e-10, 0.0), (1e3, 0.5, 452.0), (1e3, 0.999, 998.0), (1e3, 1 - 1e-10, 999.0)],
+)  # fmt: skip
+def test_binom_cdf_and_sf_match_the_finite_sum(n, p, k):
+    # F(k) = sum_(j <= k) C(n, j) p^j (1 - p)^(n - j) and S(k) = the sum over j > k,
+    # never 1 - F; exact binomial coefficients, 1 - p exact.
+    assert (n, p, k) in _BINOM_K_GRID
+    with mpmath.workdps(60):
+        p_mp = mpmath.mpf(p)
+        q_mp = mpmath.fsub(1, p_mp, exact=True)
+        terms = [math.comb(int(n), j) * p_mp**j * q_mp ** (int(n) - j) for j in range(int(n) + 1)]
+        lower, upper = mpmath.fsum(terms[: int(k) + 1]), mpmath.fsum(terms[int(k) + 1 :])
+        assert close(functions._mp_binom_cdf(*mp(n, p, k)), lower, digits=35)
+        assert close(functions._mp_binom_sf(*mp(n, p, k)), upper, digits=35)
+
+
+def test_binom_cdf_and_sf_at_the_ends_of_the_support():
+    with mpmath.workdps(50):
+        for n, p, k in _BINOM_K_GRID:
+            n_mp, p_mp, k_mp = mp(n, p, k)
+            cdf, sf = (
+                functions._mp_binom_cdf(n_mp, p_mp, k_mp),
+                functions._mp_binom_sf(n_mp, p_mp, k_mp),
+            )
+            if k == n or p == 0:
+                assert (cdf, sf) == (1, 0)
+            elif p == 1:
+                assert (cdf, sf) == (0, 1)
+            if k == 0 and 0 < p < 1 and n <= 1e3:
+                assert close(cdf, (1 - p_mp) ** int(n), digits=35)
+
+
+@pytest.mark.parametrize(
+    ("n", "p", "level", "quantile"),
+    [(5.0, 0.1, 0.99, 2), (20.0, 0.5, 0.25, 8), (171.0, 0.9, 5e-324, 0), (1e3, 0.001, 0.999, 5),
+     (1e4, 0.5, 1 - 1e-15, 5397), (1e6, 0.001, 5e-324, 72), (1e6, 0.5, 0.5, 500000),
+     (1e8, 0.5, 0.25, 49996628), (1e8, 0.1, 1 - 1e-15, 10023833)],
+)  # fmt: skip
+def test_binom_ppf_bracket_matches_the_beta_routes(n, p, level, quantile):
+    # The walk adds pmf terms; here both tail values on either side of the quantile
+    # come straight from the cdf / sf routes, and they must enclose t.
+    assert (n, p, level) in set(_BINOM_PPF_GRID)
+    with mpmath.workdps(50):
+        n_mp, p_mp, level_mp = mp(n, p, level)
+        k, t, here, before = functions.binom_ppf_bracket(n_mp, p_mp, level_mp)
+        assert k == quantile
+        if level <= 0.5:
+            assert t == level_mp
+            assert close(here, functions._mp_binom_cdf(n_mp, p_mp, mpmath.mpf(k)), digits=35)
+            if k > 0:
+                assert close(
+                    before, functions._mp_binom_cdf(n_mp, p_mp, mpmath.mpf(k - 1)), digits=35
+                )
+            assert before < t <= here
+        else:
+            assert t == 1 - level_mp
+            assert close(here, functions._mp_binom_sf(n_mp, p_mp, mpmath.mpf(k)), digits=35)
+            assert close(before, functions._mp_binom_sf(n_mp, p_mp, mpmath.mpf(k - 1)), digits=35)
+            assert here <= t < before
+        assert functions._mp_binom_ppf(n_mp, p_mp, level_mp) == quantile
+
+
+def test_binom_ppf_at_the_degenerate_points():
+    with mpmath.workdps(50):
+        for n, p, level in _BINOM_PPF_GRID:
+            n_mp, p_mp, level_mp = mp(n, p, level)
+            if level == 0 or p == 0:
+                assert functions._mp_binom_ppf(n_mp, p_mp, level_mp) == 0
+            elif level == 1 or p == 1:
+                assert functions._mp_binom_ppf(n_mp, p_mp, level_mp) == n
+
+
+def test_binom_ppf_leaves_out_the_points_on_a_step():
+    # F(0) = 1/2 for n = 1, p = 1/2: the level 1/2 is a step, refused and left out.
+    with mpmath.workdps(30):
+        assert functions.binom_ppf_on_step(1.0, 0.5, 0.5)
+        with pytest.raises(ArithmeticError):
+            functions._mp_binom_ppf(*mp(1.0, 0.5, 0.5))
+        assert not functions.binom_ppf_on_step(1.0, 0.5, 0.4)
+        assert not functions.binom_ppf_on_step(1.0, 0.0, 0.5)
+    assert (1.0, 0.5, 0.5) not in set(_BINOM_PPF_GRID)
+
+
+def test_binom_pmf_log_magnitude_matches_the_tolerance_reason():
+    # At every grid point with a normal pmf, |log pmf| <= 708.4, so exponentiating
+    # a correctly rounded log pmf costs at most 708.4 2^-53 = 7.9e-14.
+    worst = 0.0
+    with mpmath.workdps(30):
+        for n, p, k in _BINOM_K_GRID:
+            if functions._binom_logpmf_tags(n, p, k):
+                continue
+            log_pmf = functions._mp_binom_logpmf(*mp(n, p, k))
+            if log_pmf >= mpmath.log(mpmath.mpf(2.2250738585072014e-308)):
+                worst = max(worst, float(-log_pmf))
+    assert 600 < worst <= 708.4
+    assert 708.4 * 2.0**-53 < 7.9e-14 < functions.BINOM_PMF.tolerance

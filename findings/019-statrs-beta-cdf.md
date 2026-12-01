@@ -6,11 +6,14 @@
 - **Severity:** high (a silently wrong answer: `cdf` returns exactly 1 for
   0.917 at a = 1e4, b = 0.1, x = 1 - 1e-15, 9.1% off), plus an accuracy loss
   that grows with the larger shape: up to 5.0e-10 on the grid and 1.5e-9 off
-  it
+  it; through `Binomial::cdf` and `sf` (n up to 1e8) also values that are
+  not probabilities, -0.54 and 1.54 where 0.5 is right
 - **Status:** approved (Claude, checklist complete, 2026-10-15)
 - **Affected inputs:** 156 of 1895 points of `reference/data/beta_cdf.jsonl`
   and 129 of 1895 points of `reference/data/beta_sf.jsonl` (tolerance
-  1e-12); the exact lists are `BETA_CDF` and `BETA_SF` in
+  1e-12), and 92 and 134 of 1222 points of `binom_cdf.jsonl` and
+  `binom_sf.jsonl` (section "Binomial cdf and sf"); the exact lists are
+  `BETA_CDF`, `BETA_SF`, `BINOM_CDF` and `BINOM_SF` in
   `crates/check-statrs/src/expected.rs`, the report is
   [reports/statrs-0.19.1.md](../reports/statrs-0.19.1.md). Two groups, by
   cause (section "Root cause"):
@@ -42,6 +45,14 @@
   continued-fraction steps statrs allows (the cap noted in finding 021).
   With both changes all 969 pass (worst 2.6e-13). The cut-off of cause 1
   does not occur on these grids.
+
+`Binomial::cdf` and `Binomial::sf` (added 2026-12-01, part 43) are
+`beta_reg` too and fail 92 and 134 of the 1222 points of `binom_cdf.jsonl`
+and `binom_sf.jsonl` (lists `BINOM_CDF` and `BINOM_SF`). For them the
+140-step cap is not harmless: at n = 1e8 near the mean `cdf` returns
+-0.54 and `sf` 1.54 where both are about 0.5 (section "Binomial cdf and
+sf"). Seven more `cdf` points fail because statrs rounds 1 - p before the
+call; they are in [finding 067](067-statrs-binomial.md).
 
 statrs's `StudentsT` uses the same `beta_reg` and shares both causes
 ([finding 010](010-statrs-students-t.md), causes 2 and 3), and so does
@@ -157,6 +168,90 @@ the positive-term series DLMF 8.17.8 at the 3rd, 5th, 7th and 8th rows).
      the continued fraction then converges too slowly within 140 iterations
      (grid failures rise to 10 even with the exact prefactor; worst 9.1e-7).
    - The 140-iteration cap alone changes nothing on the grid.
+
+## Binomial cdf and sf (added 2026-12-01)
+
+statrs's `Binomial::cdf(k)` is `beta_reg(n - k, k + 1, 1.0 - p)` and
+`sf(k)` is `beta_reg(k + 1, n - k, p)` (A&S 26.5.24), so the shapes are as
+large as n. On the grid (n up to 1e8, tolerance 1e-12) `cdf` fails 92 points
+and `sf` 134, all with n >= 1000, and these failures are larger than the
+Beta ones:
+
+- **Wrong answers near the mean from the 140-step cap.** With shapes of
+  5e5 and more the continued fraction needs far more than 140 steps near
+  the mean, and the truncated value is not even a probability: at
+  n = 1e8, p = 0.5, k = 5e7 `cdf` returns -0.541 and `sf` 1.541 (true
+  values 0.50004 and 0.49996); at p = 0.1 and 0.9 they are 0.18 and 0.82
+  instead of 0.5; at n = 1e6, p = 0.5 the error is 2.4e-3.
+- **Digits lost elsewhere** (the prefactor, cause 2): from 1e-12 up to
+  3.4e-7 at n = 1e8 in both tails, for example `sf(10)` at n = 1e8,
+  p = 1e-20 is 2.0e-7 off.
+
+### Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add statrs@=0.19.1
+use statrs::distribution::{Binomial, DiscreteCDF};
+
+fn main() {
+    let b = |n: u64, p: f64| Binomial::new(p, n).unwrap();
+    println!("{:?}", b(100_000_000, 0.5).cdf(50_000_000)); // should be 0.5000398942279404
+    println!("{:?}", b(100_000_000, 0.5).sf(50_000_000)); // should be 0.49996010577205957
+    println!("{:?}", b(100_000_000, 0.1).cdf(10_000_000)); // should be 0.5000842211469353
+    println!("{:?}", b(1_000_000, 0.5).cdf(500_000)); // should be 0.5003989421806658
+    println!("{:?}", b(100_000_000, 1e-20).sf(10)); // should be 2.5052094606762436e-140
+    println!("{:?}", b(9_510_791, 0.9999999999999999).sf(9_510_790)); // should be 0.9999999989440901
+}
+```
+
+This is the program that was run (release and debug mode give the same
+output); it gives the "Crate" column below.
+
+| n | p | k | Method | Crate | mpmath (true value) | SciPy | Rel. error |
+|---|---|---|---|---|---|---|---|
+| 1e8 | 0.5 | 5e7 | `cdf` | -0.5409126151117607 | 0.5000398942279404 | 0.5000398942279406 | 2.1 |
+| 1e8 | 0.5 | 5e7 | `sf` | 1.5409126151117607 | 0.49996010577205957 | 0.4999601057720594 | 2.1 |
+| 1e8 | 0.1 | 1e7 | `cdf` | 0.18189499044933655 | 0.5000842211469353 | 0.5000842211470571 | 0.64 |
+| 1e6 | 0.5 | 5e5 | `cdf` | 0.49920633442346407 | 0.5003989421806658 | 0.5003989421806654 | 2.4e-3 |
+| 1e8 | 1e-20 | 10 | `sf` | 2.505208972014393e-140 | 2.5052094606762436e-140 | 2.5052094606762474e-140 | 2.0e-7 |
+| 9510791 | 1 - 1.1e-16 | 9510790 | `sf` | 1.0 | 0.9999999989440901 | 0.9999999989440901 | 1.1e-9 |
+
+The last row is off the grid (p is the double 0.9999999999999999). The
+mpmath values are the dataset's routes at 50 digits (100 digits round to the
+same doubles); SciPy (`scipy.stats.binom`) agrees within 2.5e-13 at every
+row, and fails only 4 `cdf` and 5 `sf` points of the datasets.
+
+### Checklist for the Binomial points
+
+1. **Reproduced** with the program above in a fresh `cargo new` project
+   (`statrs = "=0.19.1"`, release and debug mode).
+2. **Arbiter checked**: the routes are `_mp_beta_sf` and `_mp_beta_cdf`
+   (this finding's step 2), with 1 - p taken exactly; they are tested
+   against the finite sum of pmf terms (8 points from n = 5 to 1000) and at
+   the ends of the support in `reference/tests/test_functions.py`.
+3. **Second opinion**: SciPy, see the table.
+4. **Off-grid**: 2,000 random points (Python `random.Random(20261213)`):
+   n = round(10^u) with u uniform in [0, 8]; p is 10^v with v uniform in
+   [-20, 0] for half of them, 1 - 10^w with w uniform in [-12, 0] for a
+   quarter (both to 6 significant digits) and uniform in (0, 1) for the
+   rest; k = floor(n p + z sqrt(n p (1 - p))) with z uniform in [-12, 12]
+   for 80% of them and a uniform integer in 0..n for the rest (clamped to
+   0..n - 1); mpmath at 50 and 100 digits (they agreed at all). `cdf` fails
+   634, from n = 1015, worst per decade of n: 1.9e-11 (1e3 to 1e4),
+   3.5e-10, 1.6e-8, 1.1e-2 and 0.12 (1e7 to 1e8); `sf` fails 756, from
+   n = 897: 1.5e-12, 3.0e-11, 2.1e-10, 9.8e-9, 1.1e-2 and 0.13. The cut-off
+   of cause 1 shows here too: `sf` returns exactly 1 when p is within 1e-15
+   of 1 (97 points, the last row above), and `cdf` returns 1 when p is below
+   about 1e-15 (56 points; there 1 - p also rounds, finding 067).
+5. **Root cause**, with a copy of `beta_reg` that is bit for bit equal to
+   statrs's `beta_reg`, `Binomial::cdf` and `Binomial::sf` on all 1,870
+   interior grid points (scratch, not committed): with the correctly rounded
+   prefactor 115 of the 134 `sf` failures and 74 of the 92 `cdf` failures
+   pass; 11 and 13 more need the cap removed as well (among them the -0.541
+   and 0.18 above, still 2.1 and 0.64 off with the exact prefactor alone);
+   8 and 5 still fail with both changes, from 1.0e-12 to 2.1e-11, all with
+   n >= 1e6 (the continued fraction's own rounding). Removing the cap alone
+   fixes no grid point.
 
 ## Notes
 
