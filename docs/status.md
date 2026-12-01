@@ -1154,8 +1154,10 @@ _Updated at the end of every session. Start here._
      family: the error functions, `beta`, `dawson`, `faddeeva` (upper half
      plane) and the Lambert W functions (complex `lambert_w` in the region
      where both parts keep one sign). statrs `Poisson` is checked
-     (part 42). **Next** (owner, 2026-12-01): the other statrs discrete
-     distributions, then `Triangular` and `Uniform`.
+     (part 42). The owner settled that the remaining statrs distributions
+     join Milestone 4 (2026-12-01). **Next**: the other statrs discrete
+     distributions, then `Triangular` and `Uniform`, then the property
+     checks below.
    - Not checked for `Poisson`: `entropy` (statrs uses an asymptotic
      formula) and `median` (floor(lambda + 1/3 - 0.02 / lambda)); `mean`
      and `variance` only return lambda. The owner decides whether those
@@ -1172,7 +1174,7 @@ _Updated at the end of every session. Start here._
      standard near them; it needs a decision on how to judge those points
      (for example the error relative to |w|), which would be a change to
      the conventions, so the owner decides.
-   - Still to do from that decision: statrs `Triangular` and `Uniform`
+   - Still to do from that decision (settled, not open): statrs `Triangular` and `Uniform`
      (closed form, continuous) and the discrete distributions (`Binomial`,
      `Geometric`, `Hypergeometric`, ...). `Hypergeometric` already has
      finding 052 (seen through Fisher's test). The default discrete
@@ -1223,8 +1225,8 @@ _Updated at the end of every session. Start here._
   `main`; the owner can say stop at any time. `CLAUDE.md` rules 11 and 12
   record it. Direct commits to `main` stay forbidden.
 - **statrs distributions join Milestone 4** (owner, 2026-12-01): Poisson
-  first, then the other discrete distributions, `Triangular` and `Uniform`.
-  Sessions continue part by part until the owner says stop, merge each part
+  first, then the other discrete distributions, `Triangular` and `Uniform`,
+  then property checks as the last part (see "Next"). Sessions continue part by part until the owner says stop, merge each part
   under rule 11, and fix CI on their own branch, never by loosening a check.
 - The `betai` accuracy floor (Boost-style prefactor, better `ln_gamma`; also
   helps `gammp`) becomes a later milestone, after Milestone 4.
