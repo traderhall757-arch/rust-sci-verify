@@ -290,6 +290,165 @@ DAWSON = Spec(
 )
 
 
+# --- faddeeva --------------------------------------------------------------
+
+# Real and imaginary parts of z = x + iy. The grid is the closed upper half
+# plane y >= 0, where neither part of w has a zero except Im w on x = 0 (see
+# the tolerance reason). Each value comes with its negative in x, because
+# w(-x + iy) is the complex conjugate of w(x + iy). The values sample every
+# region of the usual algorithms (Maclaurin series, Taylor tiles, continued
+# fraction and asymptotic series) and the thin wedges along the two axes.
+_FADDEEVA_X = [
+    5e-324,
+    1e-300,
+    1e-20,
+    1e-10,
+    0.01,
+    0.1,
+    0.25,
+    0.5,
+    1.0,
+    1.5,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0,
+    6.5,
+    7.0,
+    8.0,
+    10.0,
+    15.0,
+    20.0,
+    26.0,
+    27.0,
+    30.0,
+    100.0,
+    1e3,
+    1e6,
+    1e10,
+    1e20,
+    1e100,
+    1e300,
+    1.7976931348623157e308,
+]
+_FADDEEVA_Y = [
+    0.0,
+    5e-324,
+    1e-300,
+    1e-20,
+    1e-10,
+    1e-5,
+    0.01,
+    0.1,
+    0.25,
+    0.5,
+    1.0,
+    1.5,
+    2.0,
+    3.0,
+    5.0,
+    6.5,
+    7.0,
+    10.0,
+    30.0,
+    100.0,
+    1e3,
+    1e6,
+    1e10,
+    1e20,
+    1e100,
+    1e300,
+    1.7976931348623157e308,
+]
+
+
+def _faddeeva_grid() -> list[tuple[float, float]]:
+    xs = sorted([0.0] + _FADDEEVA_X + [-x for x in _FADDEEVA_X])
+    return [(x, y) for x in xs for y in _FADDEEVA_Y]
+
+
+def _mp_faddeeva(x: mpmath.mpf, y: mpmath.mpf) -> tuple[mpmath.mpf, mpmath.mpf]:
+    # w(z) = exp(-z^2) erfc(-iz) (DLMF 7.2.3) for z = x + iy, y >= 0.
+    if y == 0:
+        # On the real axis w(x) = exp(-x^2) + 2i/sqrt(pi) F(x) with Dawson's
+        # integral F (DLMF 7.5.1 with erfc(-ix) = 1 + i erfi(x)).
+        return mpmath.exp(-x * x), 2 / mpmath.sqrt(mpmath.pi) * _mp_dawson(x)
+    if x == 0:
+        # On the imaginary axis w(iy) = erfcx(y), real.
+        return _mp_erfcx(y), mpmath.mpf(0)
+    # Off the axes one part of w can be smaller than |w| by the ratio of |x|
+    # and y (Re w is about y / (sqrt(pi) |z|^2) and Im w about x / (sqrt(pi)
+    # |z|^2) for large |z|, and Re w is exp(-x^2) near the real axis), and the
+    # product exp(-z^2) erfc(-iz) carries an absolute error of a few ulps of
+    # |w| into each part. Extra digits cover that ratio (up to about 630);
+    # the 50- and 100-digit agreement confirms it point by point.
+    extra = int(abs(mpmath.log10(abs(x)) - mpmath.log10(y))) + 20
+    with mpmath.extradps(extra):
+        z = mpmath.mpc(x, y)
+        if x * x + y * y < 10**12:
+            value = mpmath.exp(-z * z) * mpmath.erfc(-1j * z)
+        else:
+            value = _mp_faddeeva_asymptotic(z)
+    return +value.real, +value.imag
+
+
+def _mp_faddeeva_asymptotic(z: mpmath.mpc) -> mpmath.mpc:
+    # mpmath's complex erfc is wrong for |z| around 1e100 and overflows for
+    # larger |z| (tested), so |z| >= 1e6 uses the asymptotic series
+    # w(z) = i/(sqrt(pi) z) * sum (2k-1)!! / (2z^2)^k (DLMF 7.12.1 with
+    # w(z) = exp(-z^2) erfc(-iz)). For y > 0, w(z) = (i/pi) * integral of
+    # exp(-t^2) / (z - t) dt (DLMF 7.7.2), and expanding 1/(z - t) shows that
+    # the error after k terms is about the size of the next term (plus
+    # exp(-|z|^2/4) / y, far below it), which we drive below the working
+    # precision; terms shrink by (2k+1) / (2|z|^2) <= 1e-11 per step.
+    eps = mpmath.mpf(10) ** (-mpmath.mp.dps - 5)
+    total, term, k = mpmath.mpc(1), mpmath.mpc(1), 0
+    while abs(term) > eps:
+        term *= (2 * k + 1) / (2 * z * z)
+        total += term
+        k += 1
+    return 1j / (mpmath.sqrt(mpmath.pi) * z) * total
+
+
+def _sc_faddeeva(x: float, y: float) -> tuple[float, float]:
+    value = sc.wofz(complex(x, y))
+    return float(value.real), float(value.imag)
+
+
+FADDEEVA = Spec(
+    name="faddeeva",
+    description=(
+        "Faddeeva function w(z) = exp(-z^2) erfc(-iz) for z = x + iy, y >= 0, "
+        "as its real and imaginary parts"
+    ),
+    inputs=("x", "y"),
+    outputs=("re", "im"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Each part is judged on its own. In the closed upper half plane both parts are "
+        "well defined for that: Re w(x + iy) = (y/pi) * integral of exp(-t^2) / ((x - t)^2 + "
+        "y^2) dt is positive (exp(-x^2) on the real axis), and Im w has the sign of x and is "
+        "zero only for x = 0, where it is exactly 0. The inputs are exact doubles, so a "
+        "careful method loses only rounding, at most x^2 * 2^-53 (about 8e-14 at x = 27) "
+        "where Re w is exp(-x^2) near the real axis. 1e-13 as for the other functions. "
+        "The lower half plane, where w(z) = 2 exp(-z^2) - w(-z) and both parts pass through "
+        "zeros, is not in this dataset"
+    ),
+    grid_description=(
+        "every pair of x in +-{0, 5e-324, 1e-300, 1e-20, 1e-10, 0.01, 0.1, 0.25, 0.5, 1, 1.5, "
+        "2, 3, 4, 5, 6, 6.5, 7, 8, 10, 15, 20, 26, 27, 30, 100, 1e3, 1e6, 1e10, 1e20, 1e100, "
+        "1e300, the largest double} and y in {0, 5e-324, 1e-300, 1e-20, 1e-10, 1e-5, 0.01, "
+        "0.1, 0.25, 0.5, 1, 1.5, 2, 3, 5, 6.5, 7, 10, 30, 100, 1e3, 1e6, 1e10, 1e20, 1e100, "
+        "1e300, the largest double}"
+    ),
+    grid=_faddeeva_grid,
+    mpmath_fn=_mp_faddeeva,
+    scipy_name="scipy.special.wofz",
+    scipy_fn=_sc_faddeeva,
+)
+
+
 # --- beta ------------------------------------------------------------------
 
 # Arguments of the complete beta function, all exact doubles: the smallest
@@ -5347,7 +5506,7 @@ TRIGAMMA = Spec(
 )
 
 ALL: tuple[Spec, ...] = (
-    ERFCX, ERFC, ERF, ERFINV, DAWSON, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
+    ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
     T_CDF, T_SF, T_PPF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,

@@ -235,12 +235,13 @@ def test_real_file_one_spec_or_one_helper():
     head = REAL.replace("costs up to x^2 * 2^-53", "costs at most x^2 * 2^-53", 1)
     assert head != REAL
     assert regenerated(selection(head, REAL)) == ["erfcx"]
-    # erfc, the normal and log-normal distributions and the Levy cdf and quantile
-    # are computed from _mp_erfcx.
+    # erfc, faddeeva (on the imaginary axis), the normal and log-normal
+    # distributions and the Levy cdf and quantile are computed from _mp_erfcx.
     head = REAL.replace("def _mp_erfcx(x: mpmath.mpf)", "def _mp_erfcx(x: mpmath.mpf, _unused=0)")
     assert regenerated(selection(head, REAL)) == [
         "erfcx",
         "erfc",
+        "faddeeva",
         "norm_cdf",
         "norm_sf",
         "norm_ppf",

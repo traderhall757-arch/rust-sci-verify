@@ -1019,7 +1019,7 @@ _Updated at the end of every session. Start here._
 
 - **Milestone 4, part 39: puruspe dawson** (follow-up; `puruspe::dawson`
   on a new `dawson` dataset;
-  [PR #53](https://github.com/traderhall757-arch/rust-sci-verify/pull/53)):
+  [PR #53](https://github.com/traderhall757-arch/rust-sci-verify/pull/53), merged):
   - New data: `dawson` (357 points, tolerance 1e-13; x = 0..3 step 1/16,
     3..15 step 1/4, 10^-k for k = 1..20, decades, 5e-324, 1e-310, 2^-1022
     and the largest double, each with its negative). Route
@@ -1040,16 +1040,51 @@ _Updated at the end of every session. Start here._
     terms, the full Maclaurin series and the asymptotic series above 1e4
     passes all of them and every grid point.
 
+- **Milestone 4, part 40: puruspe faddeeva** (follow-up;
+  `puruspe::faddeeva` on a new `faddeeva` dataset; PR #54):
+  - New data: `faddeeva` (1,755 points, tolerance 1e-13 on each part). The
+    complex value is two outputs, `re` and `im`, of two inputs `x` and `y`,
+    so the data format and harness are unchanged. Grid: every pair of 65 x
+    values (0 and +-{5e-324 ... the largest double}) and 27 y values
+    (0 ... the largest double), the closed upper half plane only: there
+    Re w > 0 and Im w has the sign of x, so judging each part by its
+    relative error is fair; below the real axis both parts pass through
+    zeros (left out, see "Next"). Route exp(-z^2) erfc(-iz) with extra
+    digits for the smaller part, the asymptotic series for |z| >= 1e6
+    (mpmath's complex erfc is wrong around |z| = 1e100), and the real
+    and imaginary axes through Dawson's integral and erfcx; tested
+    against Kummer's function, the Voigt integrals, the Maclaurin series,
+    the first-order expansion off the real axis and the mirror symmetry.
+    SciPy's `wofz` is within 5.8e-14 except at x = +-y = the largest
+    double (0 instead of 1.6e-309).
+  - It fails 688 of 1,755. **Finding 062** (high), approved by Claude after
+    the checklist (434 points, list `FADDEEVA`): two shortcuts near the
+    axes subtract nearly equal numbers, so the small part of w loses its
+    digits: the real part for |y| < 1e-8 |x| from |x| = 26 up (wrong sign
+    at `faddeeva(1e6, 1e-5)`), the imaginary part for |x| < 1e-8 |y| from
+    y = 100 up (0, or -4.4e284 at (1e300, the largest double)); and both
+    parts are 0 at x = +-y = the largest double (SciPy too). The other
+    254 (list `FADDEEVA_DAWSON`, cited to finding 061) pass with the true
+    Dawson integral in place of puruspe's `dawson`, which the real-axis
+    shortcut calls (including its panic for |x| >= 7.38e18).
+  - Random scan (seed 20261205, 3,949 points, a quarter in each axis
+    wedge): 2,299 failures, all inside the two wedges; none of the 1,029
+    other points fails.
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
    - All statrs hypothesis tests are now checked, and so is puruspe's
-     error function family, its `beta` and `dawson`. **Suggested next:**
-     puruspe `faddeeva` (the complex Faddeeva function w(z); needs a
-     dataset with complex inputs and outputs, which the data format and
-     harness do not support yet: real and imaginary parts as separate
-     inputs and outputs may do). Still unchecked in puruspe
-     after that: the Lambert W functions.
+     error function family, its `beta`, `dawson` and `faddeeva` (upper
+     half plane). **Suggested next:** puruspe's Lambert W functions
+     (`lambert_w`, `lambert_w0`, `lambert_wm1`, `sp_lambert_w0`,
+     `sp_lambert_wm1`), the last unchecked puruspe family; puruspe
+     re-exports them from the `lambert_w` crate (version in `Cargo.lock`).
+   - Optional: `faddeeva` in the lower half plane. Both parts of w pass
+     through zeros there, so a relative error per part is not a fair
+     standard near them; it needs a decision on how to judge those points
+     (for example the error relative to |w|), which would be a change to
+     the conventions, so the owner decides.
    - Not yet listed anywhere: statrs `Triangular` and `Uniform` (closed form,
      continuous) and the discrete distributions (`Poisson`, `Binomial`,
      `Geometric`, `Hypergeometric`, ...); the owner decides whether they belong
@@ -1068,7 +1103,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 061 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 062 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1117,7 +1152,7 @@ _Updated at the end of every session. Start here._
   `digamma` and `trigamma` about 3 s together; `beta_cdf` and `beta_sf`
   about 17 s together; `f_cdf` and `f_sf` about 23 s together, `f_ppf`
   about 6 minutes; the three `expon` datasets about 3 s; `chi_ppf` about
-  15 s and `chi_cdf` + `chi_sf` about 1 s; the three `weibull` datasets under 1 s; the three `gumbel` datasets about 1 s; the three `laplace` datasets about 1 s; the three `levy` datasets about 1 s; `mannwhitneyu` under 1 s; `fisher_exact` about 2 s; `ks_1samp` about 8 s; `ks_2samp` under 1 s; `anderson` under 1 s; `erf` and `erfinv` under 1 s each;
+  15 s and `chi_cdf` + `chi_sf` about 1 s; the three `weibull` datasets under 1 s; the three `gumbel` datasets about 1 s; the three `laplace` datasets about 1 s; the three `levy` datasets about 1 s; `mannwhitneyu` under 1 s; `fisher_exact` about 2 s; `ks_1samp` about 8 s; `ks_2samp` under 1 s; `anderson` under 1 s; `erf` and `erfinv` under 1 s each; `faddeeva` about 11 s;
   a full regeneration now takes about 26 minutes.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).

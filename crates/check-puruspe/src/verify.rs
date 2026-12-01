@@ -92,6 +92,24 @@ fn puruspe_matches_reference() {
         }
         .run(|p| Outcome::scalar(puruspe::dawson(p.scalar("x")))),
         Check {
+            function: "puruspe::faddeeva",
+            dataset: "faddeeva",
+            expected: &[
+                Expected {
+                    finding: "062-puruspe-faddeeva",
+                    points: expected::FADDEEVA,
+                },
+                Expected {
+                    finding: "061-puruspe-dawson",
+                    points: expected::FADDEEVA_DAWSON,
+                },
+            ],
+        }
+        .run(|p| {
+            let (re, im) = puruspe::faddeeva(p.scalar("x"), p.scalar("y"));
+            Outcome::Value(vec![vec![re], vec![im]])
+        }),
+        Check {
             function: "puruspe::erfc",
             dataset: "erfc",
             expected: &[],
