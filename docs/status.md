@@ -924,7 +924,7 @@ _Updated at the end of every session. Start here._
 
 - **Milestone 4, part 35: puruspe invbetai** (follow-up; `puruspe::invbetai`
   on `betaincinv`;
-  [PR #49](https://github.com/traderhall757-arch/rust-sci-verify/pull/49), open):
+  [PR #49](https://github.com/traderhall757-arch/rust-sci-verify/pull/49), merged):
   - No new data: the existing `betaincinv` dataset (1620 points, tolerance
     2e-13). `invbetai` takes (p, a, b).
   - It fails 1035 of 1620 points: **finding 057** (high), approved by
@@ -942,13 +942,38 @@ _Updated at the end of every session. Start here._
     every grid point and all but 2 random points (quantiles below the
     smallest normal double).
 
+- **Milestone 4, part 36: puruspe erf, erfc and inverfc** (follow-up;
+  `puruspe::erf` on a new `erf` dataset, `puruspe::erfc` on `erfc`,
+  `puruspe::inverfc` on `norm_ppf`;
+  [PR #50](https://github.com/traderhall757-arch/rust-sci-verify/pull/50), open):
+  - New data: `erf` (211 points, tolerance 1e-13; x = 0..6 step 0.25,
+    10^-k for k = 1..20, decades and subnormals, each with its negative),
+    `mpmath.erf` tested against the lower incomplete gamma function, odd
+    symmetry and the Maclaurin series. `inverfc` is checked on `norm_ppf`
+    through Phi^-1(p) = -sqrt(2) inverfc(2p) (2p is exact).
+  - `erfc` passes all 281 points (worst 7.7e-14 at x = 26.5, the x^2
+    rounding loss the tolerance documents).
+  - `erf` fails 94 of 211 points and `inverfc` 10 of 138: **finding 058**
+    (high), approved by Claude after the checklist. `erf` is 1 - erfc,
+    which cancels for small |x|: 0 for |x| below about 1e-16, 3.9e-7 off
+    at 1e-10, failing every grid |x| up to 1e-4 (8.6e-4 off the grid).
+    `inverfc` returns +-100 at q = 0 and 2 (true +-inf); near q = 1 its
+    Halley residual erfc(x) - q is absolute, so small quantiles lose
+    accuracy (13% at q = 1 - 2e-15; `inverfc(1)` = -2e-16, not 0); in the
+    subnormal tail it is up to 5.8e-5 off, and `inverfc(5e-324)` panics
+    ("erfccheb requires nonnegative argument").
+  - Random scan (seed 20261201, 6,000 points): 1,465 `erf` and 845
+    `inverfc` failures, all in these groups (2 panics). A copy with the
+    Maclaurin series near 0 and a remedy per `inverfc` cause passes all
+    of them and every grid point.
+
 ## Next
 
-1. **Owner: review and merge the open PR** (Milestone 4 part 35, puruspe
-   `invbetai`, finding 057): [PR #49](https://github.com/traderhall757-arch/rust-sci-verify/pull/49).
-2. **Milestone 4, continued** (next session; one family per PR):
+1. **Milestone 4, continued** (next session; one family per PR):
    - All statrs hypothesis tests are now checked. **Suggested next:**
-     puruspe `erf`/`erfc`/`inverfc` on `erfc`/`norm_ppf`.
+     puruspe `inverf` (needs an `erfinv` dataset; finding 058's notes say
+     what to expect). Still unchecked in puruspe after that: `beta`,
+     `dawson`, `faddeeva` and the Lambert W functions.
    - Not yet listed anywhere: statrs `Triangular` and `Uniform` (closed form,
      continuous) and the discrete distributions (`Poisson`, `Binomial`,
      `Geometric`, `Hypergeometric`, ...); the owner decides whether they belong
@@ -958,7 +983,7 @@ _Updated at the end of every session. Start here._
      code path).
    - Keep expected lists small: vector inputs are listed value by value, so
      samples stay at n <= 100 (see PR #29).
-3. Nothing is submitted upstream until the whole project is done and tested
+2. Nothing is submitted upstream until the whole project is done and tested
    (owner, 2026-10-14). The puruspe fork (`traderhall757-arch/puruspe`,
    branch `fix-betai`) still holds the old commit; replace it with the
    revised patch only when submission is approved.
@@ -967,7 +992,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 057 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 058 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1012,7 +1037,7 @@ _Updated at the end of every session. Start here._
   `digamma` and `trigamma` about 3 s together; `beta_cdf` and `beta_sf`
   about 17 s together; `f_cdf` and `f_sf` about 23 s together, `f_ppf`
   about 6 minutes; the three `expon` datasets about 3 s; `chi_ppf` about
-  15 s and `chi_cdf` + `chi_sf` about 1 s; the three `weibull` datasets under 1 s; the three `gumbel` datasets about 1 s; the three `laplace` datasets about 1 s; the three `levy` datasets about 1 s; `mannwhitneyu` under 1 s; `fisher_exact` about 2 s; `ks_1samp` about 8 s; `ks_2samp` under 1 s; `anderson` under 1 s;
+  15 s and `chi_cdf` + `chi_sf` about 1 s; the three `weibull` datasets under 1 s; the three `gumbel` datasets about 1 s; the three `laplace` datasets about 1 s; the three `levy` datasets about 1 s; `mannwhitneyu` under 1 s; `fisher_exact` about 2 s; `ks_1samp` about 8 s; `ks_2samp` under 1 s; `anderson` under 1 s; `erf` under 1 s;
   a full regeneration now takes about 26 minutes.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).

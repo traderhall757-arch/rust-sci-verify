@@ -63,6 +63,35 @@ def test_erfc_large_x_branch_matches_direct_formula():
         assert functions._mp_erfc(mpmath.mpf(1e300)) > 0  # tiny, not an error
 
 
+@pytest.mark.parametrize("x", [1e-20, 0.1, 0.5, 3.0, 5.75, 1e3])
+def test_erf_matches_lower_incomplete_gamma_and_is_odd(x):
+    # erf(x) = gamma(1/2, x^2) / sqrt(pi) for x > 0 (DLMF 7.11.1 with 8.4.1),
+    # and erf(-x) = -erf(x) (DLMF 7.4.1).
+    spec = functions.ERF
+    with mpmath.workdps(50):
+        (x,) = mp(x)
+        route = mpmath.gammainc(mpmath.mpf(0.5), 0, x * x) / mpmath.sqrt(mpmath.pi)
+        assert close(spec.mpmath_fn(x), route)
+        assert spec.mpmath_fn(-x) == -spec.mpmath_fn(x)
+
+
+@pytest.mark.parametrize("x", [5e-324, 2.0**-1022, 1e-150])
+def test_erf_tiny_x_matches_maclaurin_series(x):
+    # erf(x) = 2/sqrt(pi) (x - x^3/3 + ...) (DLMF 7.6.1); for x <= 1e-150 the
+    # second term is below 1e-300 relative, so two terms are exact to 40 digits.
+    with mpmath.workdps(50):
+        (x,) = mp(x)
+        series = 2 / mpmath.sqrt(mpmath.pi) * (x - x**3 / 3)
+        assert close(functions.ERF.mpmath_fn(x), series)
+
+
+def test_erf_grid_is_symmetric_and_covers_the_cancellation_range():
+    xs = [x for (x,) in functions.ERF.grid()]
+    assert sorted(xs) == xs and len(set(xs)) == len(xs)
+    assert {-x for x in xs} == set(xs)
+    assert {float(f"1e-{k}") for k in range(1, 21)} <= set(xs)
+
+
 @pytest.mark.parametrize("a, x", [(1, 0.5), (5, 2.0), (500, 100.0), (1000, 2000.0), (20, 20.0)])
 def test_gammainc_matches_finite_sum_for_integer_a(a, x):
     # For integer a, Q(a, x) = e^-x sum_{k<a} x^k / k! (DLMF 8.4.10). At 400
