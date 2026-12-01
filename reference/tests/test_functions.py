@@ -92,6 +92,43 @@ def test_erf_grid_is_symmetric_and_covers_the_cancellation_range():
     assert {float(f"1e-{k}") for k in range(1, 21)} <= set(xs)
 
 
+@pytest.mark.parametrize("p", [1e-20, 0.1, 0.5, 0.984375, 1 - 1e-10, 1 - 2.0**-53])
+def test_erfinv_matches_normal_quantile_and_is_odd(p):
+    # erfinv(p) = -Phi^-1((1 - p) / 2) / sqrt(2) (DLMF 7.17.2 with 7.18; the
+    # normal quantile is Newton's method on log Phi, a different algorithm
+    # from mpmath's root finder on erf), and erfinv(-p) = -erfinv(p).
+    spec = functions.ERFINV
+    with mpmath.workdps(50):
+        (p,) = mp(p)
+        route = -functions._mp_norm_ppf((1 - p) / 2) / mpmath.sqrt(2)
+        assert close(spec.mpmath_fn(p), route, digits=35)
+        # The root finder's last digits depend on the sign, so not bit-exact.
+        assert close(spec.mpmath_fn(-p), -spec.mpmath_fn(p))
+
+
+@pytest.mark.parametrize("p", [5e-324, 2.0**-1022, 1e-150])
+def test_erfinv_tiny_p_matches_maclaurin_series(p):
+    # erfinv(p) = sqrt(pi)/2 (p + pi p^3 / 12 + ...) (DLMF 7.17.1 with 7.17.3);
+    # for p <= 1e-150 the second term is below 1e-300 relative, so two terms
+    # are exact to 40 digits.
+    with mpmath.workdps(50):
+        (p,) = mp(p)
+        series = mpmath.sqrt(mpmath.pi) / 2 * (p + mpmath.pi * p**3 / 12)
+        assert close(functions.ERFINV.mpmath_fn(p), series)
+
+
+def test_erfinv_poles_are_tagged_by_rule_and_grid_is_symmetric():
+    assert functions._erfinv_tags(1.0) == [POLE]
+    assert functions._erfinv_tags(-1.0) == [POLE]
+    assert functions._erfinv_tags(1 - 2.0**-53) == []
+    assert functions._erfinv_tags(0.0) == []
+    ps = [p for (p,) in functions.ERFINV.grid()]
+    assert sorted(ps) == ps and len(set(ps)) == len(ps)
+    assert {-p for p in ps} == set(ps)
+    assert min(ps) == -1.0 and max(ps) == 1.0
+    assert {float(f"1e-{k}") for k in range(1, 21)} <= set(ps)
+
+
 @pytest.mark.parametrize("a, x", [(1, 0.5), (5, 2.0), (500, 100.0), (1000, 2000.0), (20, 20.0)])
 def test_gammainc_matches_finite_sum_for_integer_a(a, x):
     # For integer a, Q(a, x) = e^-x sum_{k<a} x^k / k! (DLMF 8.4.10). At 400

@@ -184,6 +184,57 @@ ERF = Spec(
 )
 
 
+# --- erfinv ----------------------------------------------------------------
+
+
+def _erfinv_grid() -> list[tuple[float]]:
+    # erfinv is odd, so every point comes with its negative. The bulk in steps
+    # of 1/64 (exact), small arguments 10^-k where 1 - p rounds (to exactly 1
+    # below about 1.1e-16), decades and the subnormal and smallest normal
+    # doubles, and the doubles nearest 1 - 10^-k, where the quantile grows like
+    # sqrt(-ln(1 - |p|)); p = +-1 are the poles.
+    bulk = [i / 64 for i in range(64)]
+    small = [float(f"1e-{k}") for k in range(1, 21)] + [
+        float(f"1e-{k}") for k in range(30, 301, 10)
+    ]
+    upper = [1 - float(f"1e-{k}") for k in range(1, 17)]
+    tiny = [5e-324, 1e-310, 2.0**-1022]
+    positive = bulk + small + upper + tiny + [1.0]
+    points = sorted(set(positive + [-p for p in positive]))
+    return [(p,) for p in points]
+
+
+def _erfinv_tags(p: float) -> list[str]:
+    # erfinv is -inf at p = -1 and +inf at p = 1.
+    return [POLE] if p in (-1.0, 1.0) else []
+
+
+ERFINV = Spec(
+    name="erfinv",
+    description="Inverse error function erfinv(p): the x with erf(x) = p (-1 <= p <= 1)",
+    inputs=("p",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The input p is an exact double and the quantity a method needs near the poles, "
+        "1 - |p|, is exact for |p| >= 1/2 (Sterbenz's lemma), so nothing beyond a few ulps of "
+        "arithmetic is unavoidable (SciPy's erfinv, Boost's method, reaches about 1e-16). "
+        "erfinv is well conditioned near 0 (|p erfinv'(p) / erfinv(p)| -> 1) and "
+        "ill-conditioned in p near +-1 (|p / (x erf'(x))| grows without bound), but that only "
+        "matters for an inexact p. 1e-13 as for the other functions"
+    ),
+    grid_description=(
+        "p = i/64 for i = 0..63, 10^-k for k = 1..20 and 30..300 step 10, the doubles nearest "
+        "1 - 10^-k for k = 1..16 (the last is 1 - 2^-53), 5e-324, 1e-310 and 2^-1022, each "
+        "with its negative; p = -1 and p = 1 are tagged pole (the quantile is -inf and +inf)"
+    ),
+    grid=_erfinv_grid,
+    mpmath_fn=mpmath.erfinv,
+    scipy_name="scipy.special.erfinv",
+    scipy_fn=sc.erfinv,
+    input_tags=_erfinv_tags,
+)
+
+
 # --- gammainc --------------------------------------------------------------
 
 _GAMMAINC_A = (0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0)
@@ -5171,7 +5222,7 @@ TRIGAMMA = Spec(
 )
 
 ALL: tuple[Spec, ...] = (
-    ERFCX, ERFC, ERF, GAMMA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV, YV,
+    ERFCX, ERFC, ERF, ERFINV, GAMMA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV, YV,
     YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
     T_CDF, T_SF, T_PPF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,
