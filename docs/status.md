@@ -1182,6 +1182,11 @@ _Updated at the end of every session. Start here._
      code path).
    - Keep expected lists small: vector inputs are listed value by value, so
      samples stay at n <= 100 (see PR #29).
+   - Last part of Milestone 4 (owner, 2026-12-01), after the remaining statrs
+     distributions and before Milestone 5: property checks over the existing
+     reference points (cdf never decreases, cdf + sf = 1, discrete cdf equals
+     the running sum of pmf, pmf sums to 1, inverse_cdf(cdf(x)) round-trips).
+     A "Checks changed" convention item; see `docs/roadmap.md`.
 2. Nothing is submitted upstream until the whole project is done and tested
    (owner, 2026-10-14). The puruspe fork (`traderhall757-arch/puruspe`,
    branch `fix-betai`) still holds the old commit; replace it with the
