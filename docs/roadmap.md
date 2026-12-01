@@ -41,6 +41,14 @@ Milestones:
    Do not submit it.
 4. Expand coverage: statrs distribution CDF/PPF/SF; the `special` crate; puruspe
    Bessel functions over wider ranges; then statrs hypothesis tests vs `scipy.stats`.
+   Last part (owner, 2026-12-01): property checks for the statrs distributions,
+   once every distribution is in the harness, run over the existing reference
+   points. Candidates: cdf never decreases; cdf + sf = 1; for discrete
+   distributions, cdf equals the running sum of pmf and pmf sums to 1;
+   inverse_cdf(cdf(x)) returns x where defined. This changes how points are
+   judged, so it is a "Checks changed" convention item; new failures need
+   findings like any other. The exact property list and tolerances are set at
+   the start of that part, from the mathematics.
 5. `betai`/`gammp` accuracy floor (owner, 2026-10-14: after milestone 4): a
    Boost-style prefactor and a better `ln_gamma`, as a second puruspe patch.
 6. Gap map: commonly used SciPy functions without a trustworthy Rust
