@@ -190,6 +190,131 @@ def test_dawson_grid_is_symmetric_and_covers_both_ends():
     assert {5e-324, 1.7976931348623157e308, 0.1875, 0.25} <= set(xs)
 
 
+@pytest.mark.parametrize("x, y", [(0.1, 0.2), (1.0, 1.0), (3.0, 0.5), (0.5, 5.0), (6.0, 2.0)])
+def test_faddeeva_matches_kummer_function(x, y):
+    # w(z) = exp(-z^2) (1 + 2iz/sqrt(pi) M(1/2, 3/2, z^2)), from
+    # erfc(-iz) = 1 + erf(iz) and erf(u) = 2u/sqrt(pi) M(1/2, 3/2, -u^2)
+    # (DLMF 7.11.4): mpmath's hypergeometric series, not its erfc. 120 digits
+    # absorb the cancellation inside M for |z| up to about 6.
+    with mpmath.workdps(120):
+        z = mpmath.mpc(x, y)
+        m = mpmath.hyp1f1(0.5, 1.5, z * z)
+        route = mpmath.exp(-z * z) * (1 + 2j * z / mpmath.sqrt(mpmath.pi) * m)
+    with mpmath.workdps(50):
+        re, im = functions.FADDEEVA.mpmath_fn(*mp(x, y))
+        assert close(re, route.real) and close(im, route.imag)
+
+
+@pytest.mark.parametrize("x, y", [(1.0, 1.0), (3.0, 0.5), (0.25, 2.0)])
+def test_faddeeva_matches_voigt_integrals(x, y):
+    # For y > 0: Re w = (y/pi) * integral of exp(-t^2) / ((x - t)^2 + y^2) dt and
+    # Im w = (1/pi) * integral of (x - t) exp(-t^2) / ((x - t)^2 + y^2) dt (DLMF 7.19.1,
+    # 7.19.4), by numerical quadrature.
+    with mpmath.workdps(30):
+        x, y = mp(x, y)
+        d = lambda t: (x - t) ** 2 + y**2
+        re = (
+            y
+            / mpmath.pi
+            * mpmath.quad(lambda t: mpmath.exp(-t * t) / d(t), [-mpmath.inf, x, mpmath.inf])
+        )
+        im = mpmath.quad(
+            lambda t: (x - t) * mpmath.exp(-t * t) / d(t), [-mpmath.inf, x, mpmath.inf]
+        )
+        got = functions.FADDEEVA.mpmath_fn(x, y)
+        assert close(got[0], re, digits=25) and close(got[1], im / mpmath.pi, digits=25)
+
+
+@pytest.mark.parametrize("x, y", [(1e-10, 1e-5), (1e-300, 0.01), (5e-324, 1e-20), (0.01, 0.1)])
+def test_faddeeva_small_z_matches_maclaurin_series(x, y):
+    # w(z) = sum (iz)^n / Gamma(n/2 + 1) (DLMF 7.6.3 with w(z) = erfcx(-iz)),
+    # summed with enough extra digits for the smaller part.
+    with mpmath.workdps(700):
+        z = mpmath.mpc(x, y)
+        route = mpmath.fsum((1j * z) ** n / mpmath.gamma(mpmath.mpf(n) / 2 + 1) for n in range(60))
+    with mpmath.workdps(50):
+        re, im = functions.FADDEEVA.mpmath_fn(*mp(x, y))
+        assert close(re, route.real) and close(im, route.imag)
+
+
+@pytest.mark.parametrize(
+    "x, y", [(1e3, 1e-300), (2e5, 3.0), (-5e5, 5e5), (1e-300, 7e5), (3e5, 1e-5)]
+)
+def test_faddeeva_asymptotic_series_matches_erfc_route(x, y):
+    # Where both are valid (|z| below 1e6, far above the size where the
+    # series stops being useful) the asymptotic series used for |z| >= 1e6
+    # agrees with exp(-z^2) erfc(-iz).
+    with mpmath.workdps(700):
+        z = mpmath.mpc(x, y)
+        direct = mpmath.exp(-z * z) * mpmath.erfc(-1j * z)
+    with mpmath.workdps(680):
+        series = functions._mp_faddeeva_asymptotic(mpmath.mpc(x, y))
+    with mpmath.workdps(50):
+        assert close(series.real, direct.real) and close(series.imag, direct.imag)
+
+
+@pytest.mark.parametrize("x", [0.5, 6.0, 26.0, 1e3])
+def test_faddeeva_real_axis_matches_complex_erfc(x):
+    # The real-axis branch (exp(-x^2) and 2/sqrt(pi) F(x)) against mpmath's
+    # complex erfc at the real argument.
+    with mpmath.workdps(80):
+        z = mpmath.mpc(x, 0)
+        direct = mpmath.exp(-z * z) * mpmath.erfc(-1j * z)
+    with mpmath.workdps(50):
+        re, im = functions.FADDEEVA.mpmath_fn(*mp(x, 0.0))
+        assert close(re, direct.real) and close(im, direct.imag)
+
+
+@pytest.mark.parametrize("x", [26.0, 1e3, 1e6, 1e20])
+def test_faddeeva_near_real_axis_matches_first_order_expansion(x):
+    # w(x + iy) = w(x) + iy w'(x) + O(y^2) with w' = -2zw + 2i/sqrt(pi)
+    # (DLMF 7.10.2): at y = 1e-300 the O(y^2) term is far below the 40 digits
+    # compared, so the tiny real part tests the extra digits off the axes.
+    y = mpmath.mpf(1e-300)
+    with mpmath.workdps(80):
+        e2, wi = functions.FADDEEVA.mpmath_fn(*mp(x, 0.0))
+        re = e2 + 2 * y * (x * wi - 1 / mpmath.sqrt(mpmath.pi))
+        im = wi - 2 * x * y * e2
+    with mpmath.workdps(50):
+        got = functions.FADDEEVA.mpmath_fn(mpmath.mpf(x), y)
+        assert close(got[0], re) and close(got[1], im)
+
+
+@pytest.mark.parametrize("y", [1e-5, 1.5, 30.0, 1e3, 1e300])
+def test_faddeeva_imaginary_axis_is_erfcx(y):
+    # w(iy) = erfcx(y) = exp(y^2) erfc(y); against mpmath's complex erfc
+    # route just off the axis (x = 1e-300, where Re w differs by O(x^2)).
+    with mpmath.workdps(50):
+        re, im = functions.FADDEEVA.mpmath_fn(*mp(0.0, y))
+        near = functions.FADDEEVA.mpmath_fn(*mp(1e-300, y))
+        assert im == 0 and close(re, near[0])
+        if y < 1e6:
+            assert close(re, mpmath.exp(mpmath.mpf(y) ** 2) * mpmath.erfc(y))
+
+
+def test_faddeeva_parts_have_the_signs_the_tolerance_reason_states():
+    # Re w > 0, and Im w has the sign of x (0 at x = 0), at every grid point.
+    with mpmath.workdps(30):
+        for x, y in functions.FADDEEVA.grid():
+            re, im = functions.FADDEEVA.mpmath_fn(*mp(x, y))
+            assert re > 0 and mpmath.sign(im) == mpmath.sign(x), (x, y)
+            mirror = functions.FADDEEVA.mpmath_fn(*mp(-x, y))
+            assert mirror[0] == re and mirror[1] == -im
+
+
+def test_faddeeva_grid_is_mirrored_and_in_the_upper_half_plane():
+    grid = functions.FADDEEVA.grid()
+    assert len(set(grid)) == len(grid) == 1755
+    assert all(y >= 0 for _, y in grid)
+    assert {(-x, y) for x, y in grid} == set(grid)
+    assert {
+        (0.0, 0.0),
+        (26.0, 1e-20),
+        (1e-300, 100.0),
+        (1.7976931348623157e308, 1.7976931348623157e308),
+    } <= set(grid)
+
+
 @pytest.mark.parametrize(
     "a, b, exact",
     [
