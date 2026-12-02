@@ -1424,10 +1424,12 @@ _Updated at the end of every session. Start here._
      `Bernoulli` (part 48) and `Triangular` (part 49).
      The owner settled that the remaining statrs distributions
      join Milestone 4 (2026-12-01).
-     **Next**: `Uniform` (part 50), then the
-     property checks below (part 51). statrs's other discrete types
-     (`Categorical`, `Dirac`, `Empirical`, `Multinomial`) are not in that
-     part list; whether they join is the owner's call.
+     **Next**: `Uniform` (part 50), then statrs's four remaining types,
+     one part each (owner, 2026-12-02): `Categorical` (part 51, discrete),
+     `Dirac` (part 52) and `Empirical` (part 53), which have a cdf but no
+     density, and `Multinomial` (part 54, a pmf over count vectors). The
+     property checks below stay the last part (part 55). The run is stopped
+     after part 49 until the owner says to resume.
    - Settled by the owner (2026-12-01): `entropy` and `median` are skipped
      for now (for every distribution; `mean` and `variance` are closed
      forms). Where the true quantile at q = 1 is +inf and statrs returns a
@@ -1448,9 +1450,10 @@ _Updated at the end of every session. Start here._
      standard near them; it needs a decision on how to judge those points
      (for example the error relative to |w|), which would be a change to
      the conventions, so the owner decides.
-   - Still to do from that decision (settled, not open): statrs `Triangular` and `Uniform`
-     (closed form, continuous); the discrete distributions are done through
-     `Bernoulli` (see above for the others). The default discrete
+   - Still to do from that decision (settled, not open): statrs `Uniform`
+     (closed form, continuous), then `Categorical`, `Dirac`, `Empirical` and
+     `Multinomial` (see above); the other discrete distributions are done
+     through `Bernoulli`. The default discrete
      `inverse_cdf` of finding 066 is shared by every discrete distribution
      that does not override it.
    - Optional: the K result of `Inu_Knu` on the `kv` grid (finding 008's
@@ -1499,7 +1502,9 @@ _Updated at the end of every session. Start here._
   record it. Direct commits to `main` stay forbidden.
 - **statrs distributions join Milestone 4** (owner, 2026-12-01): Poisson
   first, then the other discrete distributions, `Triangular` and `Uniform`,
-  then property checks as the last part (see "Next"). Sessions continue part by part until the owner says stop, merge each part
+  then property checks as the last part (see "Next"). `Categorical`, `Dirac`,
+  `Empirical` and `Multinomial` join too (owner, 2026-12-02), after `Uniform`
+  and before the property checks. Sessions continue part by part until the owner says stop, merge each part
   under rule 11, and fix CI on their own branch, never by loosening a check.
 - The `betai` accuracy floor (Boost-style prefactor, better `ln_gamma`; also
   helps `gammp`) becomes a later milestone, after Milestone 4.
