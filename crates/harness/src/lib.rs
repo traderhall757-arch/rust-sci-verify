@@ -58,3 +58,60 @@ pub fn finish(crate_name: &str, results: &[FunctionResult]) {
         problems.join("\n")
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::tests::sample;
+
+    /// `finish` writes the report and returns when nothing is wrong. It must
+    /// write the report and then panic, listing every problem, when a crate
+    /// is wrong where no failure is expected. The report goes to
+    /// the real `reports/` directory (the root is fixed), so the test uses
+    /// the `harness` package, which has no committed report, and removes the
+    /// file again before checking the outcome.
+    #[test]
+    fn finish_writes_the_report_and_panics_only_on_problems() {
+        let check = Check {
+            function: "t::f",
+            dataset: "f",
+            expected: &[],
+        };
+        let result = check.run_on(Dataset::parse(&sample()).unwrap(), |_| Outcome::scalar(0.2));
+        let root = workspace_root();
+        let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
+        let version = locked_version(&lock, "harness").unwrap();
+        let report = root.join("reports").join(format!("harness-{version}.md"));
+        // A committed report at this path would be overwritten and deleted.
+        assert!(!report.exists());
+
+        // No results, so nothing is wrong: the report is written and
+        // `finish` returns normally.
+        let clean = std::panic::catch_unwind(|| finish("harness", &[]));
+        let written = std::fs::read_to_string(&report);
+        std::fs::remove_file(&report).unwrap();
+        assert!(clean.is_ok());
+        assert!(written.unwrap().starts_with("# harness "));
+
+        let outcome = std::panic::catch_unwind(|| finish("harness", &[result]));
+        let written = std::fs::read_to_string(&report);
+        std::fs::remove_file(&report).unwrap();
+
+        assert!(written.unwrap().contains("t::f"));
+        let payload = outcome.expect_err("finish must panic");
+        let message = payload.downcast_ref::<String>().unwrap();
+        assert!(
+            message.starts_with("2 problem(s) (full report: "),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("harness-{version}.md):\n")),
+            "{message}"
+        );
+        assert_eq!(
+            message.matches("unexpected CrateWrong").count(),
+            2,
+            "{message}"
+        );
+    }
+}

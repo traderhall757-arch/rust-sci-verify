@@ -1402,6 +1402,14 @@ _Updated at the end of every session. Start here._
   - Random scans: seed 20261228 (3,000 points, `cdf` and `sf`) and 20261229
     (2,000 quantiles): failures only in the groups above; a copy with
     products of ratios and positive terms passes every scan and grid point.
+- **Harness coverage follow-up** (after part 49, owner's ask 2026-12-02):
+  `harness/src/lib.rs` was at 84% of lines alone: the three lines that build
+  `finish`'s failure message ran only when a check crate failed. A new unit
+  test calls `finish` twice for the `harness` package (no committed report):
+  once with nothing wrong (report written, returns) and once with two
+  unexpected failures (report written, panics with "2 problem(s)" and both
+  problems). It deletes the transient `reports/harness-0.1.0.md` itself.
+  `lib.rs` is now at 100% of lines; no library code changed.
 
 ## Next
 
