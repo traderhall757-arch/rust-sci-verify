@@ -1449,6 +1449,57 @@ _Updated at the end of every session. Start here._
     the inputs when the width overflows and forms the quantile with a
     two-sum and a fused multiply-add passes every scan and grid point.
 
+- **Milestone 4, part 51: statrs Categorical** (statrs's `Categorical`
+  `pmf`, `ln_pmf`, `cdf`, `sf` and `inverse_cdf`, on five new datasets,
+  SciPy's `rv_discrete` on the normalised weights; the categories are
+  0..n-1 with probabilities w_k / sum(w), statrs takes unnormalised
+  weights):
+  - New data on 24 weight vectors w (a vector input, 1 to 10 weights):
+    small exact ones, decimals and thirds, zero weights before, between and
+    after the others, the smallest subnormal, weights 1e600 apart, small
+    tails next to 1 (1e-20, 1e-10, 2^-53, three 1s absorbed into 1e16, and
+    (1, 1.000000085e-10), whose tail is 2.2e-9 above 1 - q at
+    q = 1 - 1e-10 while F(0) rounds to q), and large weights whose sum is
+    just below and above the largest double: `categorical_pmf`,
+    `categorical_logpmf`, `categorical_cdf` and `categorical_sf` (tolerance
+    1e-13 each), 168 points each (every category, the first count past the
+    last, 10, 1e6 and 1e18), and `categorical_ppf` (625 points: the 27
+    `gamma_ppf` levels including 0 and 1, tolerance 0, 23 points within the
+    margin of a step left out; q = 1 is the last category with a positive
+    weight, finite). New tag rule: `categorical_logpmf` is `pole` where the
+    pmf is 0 (k >= n or a zero weight; 101 points). Every value is a ratio
+    of sums of exact doubles, computed in exact fractions and rounded once
+    (the log by log1p of the exact tail above 1/2), tested against exact
+    identities at every point, mpmath's floating sums at 60 digits and
+    2200 bits, the definition of the quantile, and a careful double method
+    (scaled weights, tail sums, log forms) that stays within 2.5e-16 of
+    every grid value. SciPy fails where statrs does (overflow, 1 - cdf,
+    log of the rounded pmf, the rounded cdf in the upper tail) and at q = 0
+    (-1).
+  - **Finding 077** (high), approved by Claude after the checklist: `new`
+    divides by the double sum of the weights, so where it overflows `pmf`
+    is 0, `ln_pmf` -inf, `cdf` 0 or NaN and `sf` 1 or NaN (5 points of
+    each); `sf` is the default 1 - `cdf`, which loses a small tail (0
+    instead of 1e-20 at (1, 1e-20); 9 more points); `ln_pmf` is the log of
+    the rounded pmf (0 instead of -1e-20 near 1, -inf where the pmf
+    underflows; 7 more points). 5 `pmf`, 12 `ln_pmf`, 5 `cdf`, 14 `sf`
+    points.
+  - **Finding 078** (high), approved by Claude after the checklist:
+    `inverse_cdf` panics at q = 0 and q = 1 for every vector (48 points;
+    documented, though the quantile is defined there), panics at every q
+    where the sum overflows (NaN in its binary search; 44 points), and
+    compares q with the rounded cdf in the upper tail (0 instead of 1 at
+    (1, 1.000000085e-10), q = 1 - 1e-10; 1 point; off the grid off by up to
+    5 categories). Off the grid it can also return a category with weight 0
+    where q is exactly a cdf value repeated by zero weights
+    (`inverse_cdf(0.5)` is 2 for (1, 0, 0, 1)). 93 points.
+  - Random scans: seed 20261232 (3,000 points, four methods) and 20261233
+    (2,000 quantiles): failures only in the groups above; a copy that
+    scales the weights by the largest one, sums the tail for `sf`, uses the
+    log forms for `ln_pmf` and handles q = 0, 1 and the upper tail passes
+    every grid point and every scan point, except 4 quantiles at a
+    subnormal q (see "Known problems").
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
@@ -1459,15 +1510,14 @@ _Updated at the end of every session. Start here._
      (part 42), `Binomial` (part 43), `Geometric` (part 44, which also
      added Poisson's `inverse_cdf(1)`, finding 069), `NegativeBinomial`
      (part 45), `Hypergeometric` (part 46), `DiscreteUniform` (part 47),
-     `Bernoulli` (part 48), `Triangular` (part 49) and `Uniform` (part 50).
-     The owner settled that the remaining statrs distributions
-     join Milestone 4 (2026-12-01).
-     **Next**: statrs's four remaining types, one part each (owner,
-     2026-12-02): `Categorical` (part 51, discrete), `Dirac` (part 52) and
-     `Empirical` (part 53), which have a cdf but no density, and
-     `Multinomial` (part 54, a pmf over count vectors). The property checks
-     below stay the last part (part 55). The owner stopped the run after
-     part 49 and resumed it on 2026-12-05.
+     `Bernoulli` (part 48), `Triangular` (part 49), `Uniform` (part 50) and
+     `Categorical` (part 51). The owner settled that the remaining statrs
+     distributions join Milestone 4 (2026-12-01).
+     **Next**: statrs's three remaining types, one part each (owner,
+     2026-12-02): `Dirac` (part 52) and `Empirical` (part 53), which have a
+     cdf but no density, and `Multinomial` (part 54, a pmf over count
+     vectors). The property checks below stay the last part (part 55). The
+     owner stopped the run after part 49 and resumed it on 2026-12-05.
    - Settled by the owner (2026-12-01): `entropy` and `median` are skipped
      for now (for every distribution; `mean` and `variance` are closed
      forms). Where the true quantile at q = 1 is +inf and statrs returns a
@@ -1488,9 +1538,9 @@ _Updated at the end of every session. Start here._
      standard near them; it needs a decision on how to judge those points
      (for example the error relative to |w|), which would be a change to
      the conventions, so the owner decides.
-   - Still to do from that decision (settled, not open): `Categorical`,
-     `Dirac`, `Empirical` and `Multinomial` (see above); the other discrete distributions are done
-     through `Bernoulli`. The default discrete
+   - Still to do from that decision (settled, not open): `Dirac`,
+     `Empirical` and `Multinomial` (see above); the other discrete
+     distributions are done through `Categorical`. The default discrete
      `inverse_cdf` of finding 066 is shared by every discrete distribution
      that does not override it.
    - Optional: the K result of `Inu_Knu` on the `kv` grid (finding 008's
@@ -1576,7 +1626,8 @@ _Updated at the end of every session. Start here._
   5 minutes; `hypergeom_pmf`, `hypergeom_logpmf`, `hypergeom_cdf` and
   `hypergeom_sf` under 3 s each, `hypergeom_ppf` about 46 s; the five
   `randint` datasets under 1 s together; the five `bernoulli` datasets
-  under 1 s together; the three `triang` datasets under 1 s together; a full regeneration took about
+  under 1 s together; the three `triang` datasets under 1 s together; the
+  five `categorical` datasets about 1 s together; a full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).
@@ -1592,6 +1643,13 @@ _Updated at the end of every session. Start here._
   depend on the CPU; it refuses to run otherwise. Run the whole reference
   `pytest` (not one file): a single test file that imports NumPy first
   defeats the pins (`test_generate.py` alone fails its two pin tests).
+- The quantile grids leave out q within 1e-9 (relative) of a step of the
+  cdf. That margin does not cover a subnormal q next to a subnormal cdf
+  value (e.g. q = 8e-323 where F(0) = 7.9e-323): a cdf rounded to a
+  subnormal double cannot separate them, so even a careful method can be off
+  by one there. No grid point is such a case (q = 5e-324 is the only
+  subnormal level, and where it matters it lies within the margin); the
+  Categorical scan met 4 (finding 078, not counted against statrs).
 - Hypothesis-test tolerances follow one rule: the largest bound
   max(kappa_p, 1) (kappa + n) 2^-53 a careful method can reach on the grid,
   rounded up (tested per dataset).

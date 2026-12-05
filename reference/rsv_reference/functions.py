@@ -6280,6 +6280,331 @@ UNIFORM_PPF = Spec(
 )
 
 
+# --- Categorical distribution (finite weights on 0, 1, ..., n - 1) --------------
+
+# statrs's Categorical(w) and SciPy's rv_discrete on the categories 0..n-1 with
+# probabilities w_i / S, S = sum of the weights (statrs takes unnormalised
+# weights, any finite w_i >= 0 with S > 0). pmf(k) = w_k / S (0 for k >= n),
+# F(k) = (w_0 + ... + w_k) / S (1 for k >= n - 1) and S(k) = P(X > k) =
+# (w_{k+1} + ... + w_{n-1}) / S: ratios of sums of exact doubles, computed here
+# as exact fractions and rounded once. The weight vectors: small exact ones,
+# decimals and thirds, zero weights before, between and after the others, the
+# smallest subnormal, weights 1e600 apart (a probability that underflows),
+# small tails next to 1 (where 1 - F cancels; for (1, 1.000000085e-10), S(0)
+# is 2.2e-9 above 1 - q at q = 1 - 1e-10 (beyond the 1e-9 margin), while F(0)
+# and q are less than an ulp of 1 apart),
+# weights absorbed into a large one in double arithmetic (1e16 + 1 rounds to
+# 1e16, 1 + 2^-53 to 1), and large weights whose sum S is just below and above
+# the largest double (1.7976931348623157e308).
+_CATEGORICAL_W: tuple[tuple[float, ...], ...] = (
+    (1.0,),
+    (1.0, 1.0),
+    (1.0, 2.0, 3.0, 4.0),
+    (0.1, 0.2, 0.7),
+    (3.0, 3.0, 3.0),
+    (0.5, 0.25, 0.125, 0.0625, 0.03125),
+    tuple(float(i) for i in range(1, 11)),
+    (0.0, 0.0, 1.0),
+    (1.0, 0.0, 0.0, 1.0),
+    (1.0, 1.0, 0.0, 0.0),
+    (5e-324, 5e-324),
+    (5e-324, 1.0),
+    (1.0, 5e-324),
+    (1e-300, 1e300),
+    (1e-20, 1.0),
+    (1.0, 1e-20),
+    (1.0, 1e-10, 1e-10),
+    (1.0, 1.000000085e-10),
+    (1.0, 2.0**-53, 2.0**-53),
+    (1e16, 1.0, 1.0, 1.0),
+    (1e300, 1e300, 1e300),
+    (1e308, 5e307),
+    (1e308, 1e308),
+    (1.7976931348623157e308, 1.0, 1.7976931348623157e308),
+)
+# Counts: every category, the first one past the last, and counts far beyond
+# (10, 1e6, 1e18, as for the other discrete distributions).
+_CATEGORICAL_K_FAR = (10.0, 1e6, 1e18)
+
+_CATEGORICAL_W_DESCRIPTION = (
+    "24 weight vectors w: (1), (1, 1), (1, 2, 3, 4), (0.1, 0.2, 0.7), (3, 3, 3), "
+    "(1/2, 1/4, 1/8, 1/16, 1/32), (1, 2, ..., 10), (0, 0, 1), (1, 0, 0, 1), (1, 1, 0, 0), "
+    "(5e-324, 5e-324), (5e-324, 1), (1, 5e-324), (1e-300, 1e300), (1e-20, 1), (1, 1e-20), "
+    "(1, 1e-10, 1e-10), (1, 1.000000085e-10), (1, 2^-53, 2^-53), (1e16, 1, 1, 1), (1e300, 1e300, 1e300), "
+    "(1e308, 5e307), (1e308, 1e308) and (M, 1, M) with M the largest double (the sum of the "
+    "last two is above the largest double)"
+)
+_CATEGORICAL_K_DESCRIPTION = (
+    f"{_CATEGORICAL_W_DESCRIPTION} x k in {{0, 1, ..., n}} (n = the number of weights) and "
+    "k in {10, 1e6, 1e18}"
+)
+
+
+def _categorical_k_grid() -> list[tuple[tuple[float, ...], float]]:
+    points = []
+    for w in _CATEGORICAL_W:
+        ks = sorted({float(k) for k in range(len(w) + 1)} | set(_CATEGORICAL_K_FAR))
+        points.extend((w, k) for k in ks)
+    return points
+
+
+def _categorical_count(k: float | mpmath.mpf) -> int:
+    """The count k as a Python integer (it is a whole-number double >= 0)."""
+    kk = int(k)
+    if kk != k or kk < 0:
+        raise ValueError(f"categorical: count {k} is not a whole number >= 0")
+    return kk
+
+
+def _categorical_weights(w) -> list[Fraction]:
+    """The weights as exact fractions (each is a finite double >= 0, sum > 0)."""
+    weights = [Fraction(float(v)) for v in w]
+    if not weights or any(v < 0 for v in weights) or sum(weights) == 0:
+        raise ValueError(f"categorical: invalid weights {w}")
+    return weights
+
+
+def categorical_exact(w, k) -> tuple[Fraction, Fraction, Fraction]:
+    """pmf(k), F(k) and S(k) = P(X > k) as exact fractions: w_k / S, the sum of
+    the weights up to k over S, and the sum of the weights after k over S (each
+    a sum of positive terms; no 1 - F)."""
+    weights = _categorical_weights(w)
+    kk = _categorical_count(k)
+    total = sum(weights)
+    pmf = weights[kk] / total if kk < len(weights) else Fraction(0)
+    below = sum(weights[: kk + 1])
+    return pmf, below / total, (total - below) / total
+
+
+def _categorical_logpmf_tags(w: tuple[float, ...], k: float) -> list[str]:
+    # log pmf = log 0 = -inf where the pmf is 0: k >= n, or a zero weight. A pole
+    # of the logarithm, as for binom_logpmf.
+    kk = _categorical_count(k)
+    return [POLE] if kk >= len(w) or w[kk] == 0 else []
+
+
+def _mp_categorical_pmf(w: list[mpmath.mpf], k: mpmath.mpf) -> mpmath.mpf:
+    return _mp_frac(categorical_exact(w, k)[0])
+
+
+def _mp_categorical_logpmf(w: list[mpmath.mpf], k: mpmath.mpf) -> mpmath.mpf:
+    """log(w_k / S): log of the exact ratio where it is at most 1/2, and
+    log1p(-(S - w_k) / S) above, with S - w_k the exact sum of the other weights
+    (so the value stays accurate where the pmf is near 1). -inf where the pmf is
+    0 (tagged pole)."""
+    pmf = categorical_exact(w, k)[0]
+    if pmf == 0:
+        raise ValueError(f"categorical_logpmf({w}, {k}): log 0, tagged pole")
+    if pmf <= Fraction(1, 2):
+        return mpmath.log(_mp_frac(pmf))
+    return mpmath.log1p(-_mp_frac(1 - pmf))
+
+
+def _mp_categorical_cdf(w: list[mpmath.mpf], k: mpmath.mpf) -> mpmath.mpf:
+    return _mp_frac(categorical_exact(w, k)[1])
+
+
+def _mp_categorical_sf(w: list[mpmath.mpf], k: mpmath.mpf) -> mpmath.mpf:
+    return _mp_frac(categorical_exact(w, k)[2])
+
+
+# As for poisson_ppf: every grid q must lie at least this far (relative to the
+# tail probability used) from the tail values on either side of its quantile.
+CATEGORICAL_PPF_MARGIN = Fraction(1, 10**9)
+
+
+def categorical_ppf_bracket(w, level) -> tuple[int, Fraction, Fraction, Fraction]:
+    """(k, t, tail(k), tail(k - 1)) for the quantile k = min{k >= 0 : F(k) >= level},
+    0 < level < 1, in exact fractions.
+
+    As poisson_ppf_bracket: for level <= 1/2 the tail is the cdf F and t = level
+    (F(k - 1) < t <= F(k)); above, the sf S and t = 1 - level, exact for a double
+    (S(k) <= t < S(k - 1)). F(-1) = 0 and S(-1) = 1."""
+    q = Fraction(float(level))
+    lower = q <= Fraction(1, 2)
+    t = q if lower else 1 - q
+    n = len(_categorical_weights(w))
+    k = next(i for i in range(n) if categorical_exact(w, i)[1] >= q)
+
+    def tail(i: int) -> Fraction:
+        if i < 0:
+            return Fraction(0) if lower else Fraction(1)
+        _, cdf, sf = categorical_exact(w, i)
+        return cdf if lower else sf
+
+    return k, t, tail(k), tail(k - 1)
+
+
+def categorical_ppf_on_step(w, level: float) -> bool:
+    """True if level lies within CATEGORICAL_PPF_MARGIN of a step of the cdf next
+    to its quantile (only possible for 0 < level < 1)."""
+    if level in (0.0, 1.0):
+        return False
+    _, t, here, before = categorical_ppf_bracket(w, level)
+    return any(abs(tail - t) < CATEGORICAL_PPF_MARGIN * t for tail in (here, before))
+
+
+def _mp_categorical_ppf(w: list[mpmath.mpf], level: mpmath.mpf) -> mpmath.mpf:
+    """The smallest k >= 0 with F(k) >= level: 0 at level 0; at level 1 the last
+    category with a positive weight (the support is finite: no pole). Refuses a
+    point closer than CATEGORICAL_PPF_MARGIN to a step of the cdf."""
+    weights = _categorical_weights(w)
+    if level == 0:
+        return mpmath.mpf(0)
+    if level == 1:
+        return mpmath.mpf(max(i for i, v in enumerate(weights) if v > 0))
+    k, t, here, before = categorical_ppf_bracket(w, level)
+    for tail in (here, before):
+        if abs(tail - t) < CATEGORICAL_PPF_MARGIN * t:
+            raise ArithmeticError(f"categorical_ppf({w}, {level}): within the margin of a step")
+    return mpmath.mpf(k)
+
+
+def _categorical_ppf_grid() -> list[tuple[tuple[float, ...], float]]:
+    # The gamma_ppf probabilities, q = 0 and q = 1 included. Points within the
+    # margin of a step are left out: where q is within 1e-9 of a value of the cdf
+    # (as q = 1/2 for w = (1, 1)), the answer depends on the last bit of q.
+    levels = sorted({level for _, level in _gamma_ppf_grid()})
+    return [
+        (w, level)
+        for w in _CATEGORICAL_W
+        for level in levels
+        if not categorical_ppf_on_step(w, level)
+    ]
+
+
+def _categorical_scipy(w: list[float]):
+    """SciPy's rv_discrete on 0..n-1 with the weights divided by their (double)
+    sum; None where that is refused (the sum overflows, so the probabilities do
+    not add up to 1)."""
+    weights = np.asarray(w, dtype=float)
+    try:
+        return st.rv_discrete(values=(np.arange(len(weights)), weights / weights.sum()))
+    except ValueError:
+        return None
+
+
+def _sc_categorical(method: str):
+    def call(w: list[float], x: float) -> float:
+        dist = _categorical_scipy(w)
+        return math.nan if dist is None else float(getattr(dist, method)(x))
+
+    return call
+
+
+_CATEGORICAL_SCIPY_NAME = "scipy.stats.rv_discrete(values=(range(n), w / sum(w)))"
+
+CATEGORICAL_PMF = Spec(
+    name="categorical_pmf",
+    description="Categorical distribution probability mass function w_k / sum(w)",
+    inputs=("w", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The weights and k are exact. The value is the ratio of one weight to the sum of all of "
+        "them, positive terms only: a careful method sums the weights accurately (compensated "
+        "or with fewer than 20 terms, at most 9 roundings of 1.1e-16 each; scaled down first "
+        "where the sum overflows) and divides once. 1e-13 as for the other functions. Results "
+        "below 2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=_CATEGORICAL_K_DESCRIPTION,
+    grid=_categorical_k_grid,
+    mpmath_fn=_mp_categorical_pmf,
+    scipy_name=f"{_CATEGORICAL_SCIPY_NAME}.pmf",
+    scipy_fn=_sc_categorical("pmf"),
+)
+
+CATEGORICAL_LOGPMF = Spec(
+    name="categorical_logpmf",
+    description="Categorical distribution log probability mass function log(w_k / sum(w))",
+    inputs=("w", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The weights and k are exact. A careful method takes the log of the ratio w_k / sum(w) "
+        "(as for categorical_pmf) where it is at most 1/2 and a normal double, log(w_k) - "
+        "log(sum(w)) where the ratio underflows (the value is then below -708, so the "
+        "subtraction loses little), and log1p(-(sum of the other weights) / sum(w)) above 1/2, "
+        "where the value is near 0: within a few ulps at every point of this grid (tested). "
+        "1e-13 as for the other functions. Where the pmf is 0 (k >= n, or a zero weight) the "
+        "value is -inf and the point is tagged pole"
+    ),
+    grid_description=(
+        f"{_CATEGORICAL_K_DESCRIPTION}; k >= n and the categories with weight 0 are tagged pole "
+        "(log pmf = log 0)"
+    ),
+    grid=_categorical_k_grid,
+    mpmath_fn=_mp_categorical_logpmf,
+    scipy_name=f"{_CATEGORICAL_SCIPY_NAME}.logpmf",
+    scipy_fn=_sc_categorical("logpmf"),
+    input_tags=_categorical_logpmf_tags,
+)
+
+CATEGORICAL_CDF = Spec(
+    name="categorical_cdf",
+    description="Categorical distribution cumulative distribution function (w_0 + ... + w_k) / sum(w)",
+    inputs=("w", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The weights and k are exact. The value is a sum of weights over the sum of all of "
+        "them, positive terms only, so a careful method (as for categorical_pmf) is within a "
+        "few ulps. 1e-13 as for the other functions. Results below 2.2e-308 are judged relative "
+        "to that number (conventions)"
+    ),
+    grid_description=_CATEGORICAL_K_DESCRIPTION,
+    grid=_categorical_k_grid,
+    mpmath_fn=_mp_categorical_cdf,
+    scipy_name=f"{_CATEGORICAL_SCIPY_NAME}.cdf",
+    scipy_fn=_sc_categorical("cdf"),
+)
+
+CATEGORICAL_SF = Spec(
+    name="categorical_sf",
+    description=(
+        "Categorical distribution survival function S(k) = P(X > k) = "
+        "(w_{k+1} + ... + w_{n-1}) / sum(w)"
+    ),
+    inputs=("w", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The weights and k are exact. A careful method sums the weights after k (positive "
+        "terms; no 1 - F, which cancels where S is small) and divides by the sum of all of "
+        "them, within a few ulps as for categorical_cdf. 1e-13 as for the other functions. "
+        "Results below 2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=f"the categorical_cdf grid: {_CATEGORICAL_K_DESCRIPTION}",
+    grid=_categorical_k_grid,
+    mpmath_fn=_mp_categorical_sf,
+    scipy_name=f"{_CATEGORICAL_SCIPY_NAME}.sf",
+    scipy_fn=_sc_categorical("sf"),
+)
+
+CATEGORICAL_PPF = Spec(
+    name="categorical_ppf",
+    description="Categorical distribution quantile function: the smallest k >= 0 with F(k) >= q",
+    inputs=("w", "q"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "The quantile is a whole number, so the answer is exact or wrong by at least 1. As for "
+        "poisson_ppf, every grid q with 0 < q < 1 is at least 1e-9 (relative to t = q for "
+        "q <= 1/2, t = 1 - q above, exact for a double q) away from the tail probabilities on "
+        "either side of its quantile, so a method that compares tail probabilities within the "
+        "cdf/sf tolerance (1e-13) of the truth with t, using the sf in the upper half, finds "
+        "exactly this k. q = 0 gives 0; q = 1 gives the last category with a positive weight "
+        "(the support is finite: no pole)"
+    ),
+    grid_description=(
+        f"{_CATEGORICAL_W_DESCRIPTION} x the gamma_ppf probabilities q (0, 5e-324, 1e-300, "
+        "1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, 1/2 - 1e-10, 1/2, "
+        "1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, 1 - 1e-10, 1 - 1e-15, 1), "
+        "leaving out the points where q is within 1e-9 of a step of the cdf next to its "
+        "quantile (where the answer depends on the last bit of q)"
+    ),
+    grid=_categorical_ppf_grid,
+    mpmath_fn=_mp_categorical_ppf,
+    scipy_name=f"{_CATEGORICAL_SCIPY_NAME}.ppf",
+    scipy_fn=_sc_categorical("ppf"),
+)
+
+
 # --- hypothesis tests: one-sample t-test --------------------------------------
 
 # Deterministic samples x_i = loc + z_i with z_i = ((7919 i) mod 1000 - 500) / 1000
@@ -8442,6 +8767,7 @@ ALL: tuple[Spec, ...] = (
     BERNOULLI_PMF, BERNOULLI_LOGPMF, BERNOULLI_CDF, BERNOULLI_SF, BERNOULLI_PPF,
     TRIANG_CDF, TRIANG_SF, TRIANG_PPF,
     UNIFORM_CDF, UNIFORM_SF, UNIFORM_PPF,
+    CATEGORICAL_PMF, CATEGORICAL_LOGPMF, CATEGORICAL_CDF, CATEGORICAL_SF, CATEGORICAL_PPF,
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,

@@ -15,6 +15,7 @@ import mpmath
 import pytest
 
 from rsv_reference import functions
+from rsv_reference.exact import to_f64
 from rsv_reference.spec import POLE
 
 
@@ -5494,3 +5495,197 @@ def test_uniform_ppf_careful_method_matches_the_tolerance_reason():
         # The plain formula fails there (statrs's form).
         assert (9.0 - -1.0) * 0.1 + -1.0 == 0.0
         assert float(functions._mp_uniform_ppf(*mp(-1.0, 9.0, 0.1))) == 10 * Fraction(0.1) - 1
+
+
+_CATEGORICAL_K_GRID = functions.CATEGORICAL_PMF.grid()
+_CATEGORICAL_PPF_GRID = functions.CATEGORICAL_PPF.grid()
+_LARGEST_DOUBLE = 1.7976931348623157e308
+
+
+def _mp_w(w, x):
+    return [mpmath.mpf(v) for v in w], mpmath.mpf(x)
+
+
+def _double_sum(w):
+    """The weights summed left to right in double arithmetic (statrs's order)."""
+    total = 0.0
+    for v in w:
+        total += v
+    return total
+
+
+def test_categorical_grids_have_the_described_shape():
+    weights = functions._CATEGORICAL_W
+    assert len(weights) == len(set(weights)) == 24
+    assert all(len(w) >= 1 and all(v >= 0 for v in w) and sum(w) > 0 for w in weights)
+    # Every category, the first count past the last, and 10, 1e6, 1e18.
+    expected = sum(len({*range(len(w) + 1), 10, 1e6, 1e18}) for w in weights)
+    assert len(_CATEGORICAL_K_GRID) == len(set(_CATEGORICAL_K_GRID)) == expected == 168
+    for spec in (functions.CATEGORICAL_LOGPMF, functions.CATEGORICAL_CDF, functions.CATEGORICAL_SF):
+        assert spec.grid() == _CATEGORICAL_K_GRID
+    # The sum of the weights: just below the largest double for (1e308, 5e307),
+    # above it for the last two vectors, finite for every other one.
+    overflow = [w for w in weights if math.isinf(_double_sum(w))]
+    assert overflow == [(1e308, 1e308), (_LARGEST_DOUBLE, 1.0, _LARGEST_DOUBLE)]
+    assert _double_sum((1e308, 5e307)) == 1.5e308
+    # Weights absorbed in double arithmetic: 1e16 + 1 and 1 + 2^-53 round down.
+    assert 1e16 + 1.0 == 1e16 and 1.0 + 2.0**-53 == 1.0
+    # 24 vectors x 27 levels, 23 of them within the margin of a step (left out);
+    # every vector keeps q = 0 and q = 1.
+    assert len(_CATEGORICAL_PPF_GRID) == len(set(_CATEGORICAL_PPF_GRID)) == 24 * 27 - 23 == 625
+    for w in weights:
+        assert {(w, 0.0), (w, 1.0)} <= set(_CATEGORICAL_PPF_GRID)
+    assert ((1.0, 1.0), 0.5) not in _CATEGORICAL_PPF_GRID
+    assert ((1.0, 0.0, 0.0, 1.0), 0.5) not in _CATEGORICAL_PPF_GRID
+
+
+def test_categorical_tail_next_to_one_minus_q_is_beyond_the_margin():
+    # (1, 1.000000085e-10) at q = 1 - 1e-10: S(0) is 2.2e-9 (relative) above
+    # t = 1 - q, so the quantile is 1, yet F(0) and q differ by less than an ulp of
+    # 1, and F(0) computed as 1 / (1 + w_1) in double arithmetic equals q.
+    w, level = (1.0, 1.000000085e-10), 0.9999999999
+    assert (w, level) in _CATEGORICAL_PPF_GRID
+    _, t, here, before = functions.categorical_ppf_bracket(w, level)
+    assert here == 0 and 2e-9 < (before - t) / t < 3e-9
+    assert float(functions.categorical_exact(w, 0)[1]) == level
+    assert 1.0 / (1.0 + w[1]) == level
+    with mpmath.workdps(50):
+        assert functions._mp_categorical_ppf(*_mp_w(w, level)) == 1
+
+
+def test_categorical_poles_are_tagged_by_rule():
+    assert functions._categorical_logpmf_tags((1.0, 1.0), 2.0) == [POLE]
+    assert functions._categorical_logpmf_tags((1.0, 1.0), 1e18) == [POLE]
+    assert functions._categorical_logpmf_tags((0.0, 0.0, 1.0), 1.0) == [POLE]
+    assert functions._categorical_logpmf_tags((0.0, 0.0, 1.0), 2.0) == []
+    assert functions._categorical_logpmf_tags((5e-324, 1.0), 0.0) == []
+    assert functions._categorical_logpmf_tags((1e-300, 1e300), 0.0) == []
+    poles = [pt for pt in _CATEGORICAL_K_GRID if functions._categorical_logpmf_tags(*pt)]
+    assert len(poles) == 101
+    assert all(functions.categorical_exact(w, k)[0] == 0 for w, k in poles)
+    assert all(
+        functions.categorical_exact(w, k)[0] > 0
+        for w, k in _CATEGORICAL_K_GRID
+        if (w, k) not in poles
+    )
+    with pytest.raises(ValueError):
+        functions._mp_categorical_logpmf(*_mp_w((1.0, 1.0), 2.0))
+    with pytest.raises(ValueError):
+        functions._categorical_count(mpmath.mpf(0.5))
+    for bad in ((), (0.0, 0.0), (1.0, -1.0)):
+        with pytest.raises(ValueError):
+            functions._categorical_weights(bad)
+
+
+def test_categorical_exact_values_are_consistent():
+    # cdf + sf = 1 and pmf(k) = F(k) - F(k - 1) (F(-1) = 0), in exact arithmetic;
+    # F(n - 1) = 1 and the pmf sums to 1.
+    for w, k in _CATEGORICAL_K_GRID:
+        pmf, cdf, sf = functions.categorical_exact(w, k)
+        assert cdf + sf == 1 and 0 <= pmf <= cdf <= 1
+        previous = functions.categorical_exact(w, k - 1)[1] if k >= 1 else 0
+        assert pmf == cdf - previous
+    for w in functions._CATEGORICAL_W:
+        assert functions.categorical_exact(w, len(w) - 1)[1] == 1
+        assert sum(functions.categorical_exact(w, k)[0] for k in range(len(w))) == 1
+
+
+def test_categorical_routes_match_floating_sums():
+    # A second route: mpmath's own floating-point sums at 60 digits (fsum) and
+    # one division, against the exact fractions rounded once; the logarithm as
+    # log(w_k) - log(S) at 2200 bits (no log1p): enough for the sum to keep every
+    # weight (they span 2^-1074 to 2^1024) and for a value near 0 to keep its digits.
+    with mpmath.workdps(60):
+        for w, k in _CATEGORICAL_K_GRID:
+            mw, mk = _mp_w(w, k)
+            kk = int(k)
+            total = mpmath.fsum(mw)
+            direct = (
+                mw[kk] / total if kk < len(w) else mpmath.mpf(0),
+                mpmath.fsum(mw[: kk + 1]) / total,
+                mpmath.fsum(mw[kk + 1 :]) / total,
+            )
+            for route, value in zip(
+                (
+                    functions._mp_categorical_pmf,
+                    functions._mp_categorical_cdf,
+                    functions._mp_categorical_sf,
+                ),
+                direct,
+                strict=True,
+            ):
+                ours = route(mw, mk)
+                assert ours == value == 0 or close(ours, value, digits=50)
+            if direct[0] > 0:
+                ours = functions._mp_categorical_logpmf(mw, mk)
+                with mpmath.workprec(2200):
+                    exact = mpmath.log(mpmath.mpf(w[kk])) - mpmath.log(
+                        mpmath.fsum(mpmath.mpf(v) for v in w)
+                    )
+                assert close(ours, exact, digits=50)
+
+
+def test_categorical_ppf_matches_the_definition():
+    # The smallest k with F(k) >= q, checked against the floating cdf at 2200
+    # bits (every weight kept in the sums): F(k - 1) < q <= F(k), and k is a
+    # category with a positive weight (except q = 0, whose quantile 0 may have
+    # weight 0).
+    with mpmath.workprec(2200):
+        for w, level in _CATEGORICAL_PPF_GRID:
+            mw, mq = _mp_w(w, level)
+            k = int(functions._mp_categorical_ppf(mw, mq))
+            total = mpmath.fsum(mw)
+            assert mpmath.fsum(mw[: k + 1]) / total >= mq
+            assert k == 0 or mpmath.fsum(mw[:k]) / total < mq
+            assert level == 0 or w[k] > 0
+            if level == 1:
+                assert all(v == 0 for v in w[k + 1 :])
+
+
+def _careful_categorical(w, k):
+    """pmf, log pmf, cdf and sf as the tolerance reasons describe them, in double
+    arithmetic: weights scaled by the largest one (no overflow of the sum),
+    summed with fsum, the sf from the weights after k, the log as log(pmf) where
+    the pmf is at most 1/2 and normal, log(w_k) - log(S) where it underflows and
+    log1p(-others / S) above 1/2."""
+    largest = max(w)
+    scaled = [v / largest for v in w]
+    total = math.fsum(scaled)
+    kk = int(k)
+    weight = scaled[kk] if kk < len(w) else 0.0
+    pmf = weight / total
+    if kk < len(w) and w[kk] > 0:
+        if pmf < 2.0**-1022:
+            log = math.log(w[kk]) - (math.log(total) + math.log(largest))
+        elif weight <= total / 2:
+            log = math.log(pmf)
+        else:
+            others = math.fsum(v for i, v in enumerate(scaled) if i != kk)
+            log = math.log1p(-others / total)
+    else:
+        log = -math.inf
+    cdf = 1.0 if kk >= len(w) - 1 else math.fsum(scaled[: kk + 1]) / total
+    sf = math.fsum(scaled[kk + 1 :]) / total
+    return pmf, log, cdf, sf
+
+
+def test_categorical_careful_method_matches_the_tolerance_reasons():
+    # Within a few ulps (relative, or relative to the smallest normal double) at
+    # every grid point of pmf, log pmf, cdf and sf.
+    specs = (
+        functions.CATEGORICAL_PMF,
+        functions.CATEGORICAL_LOGPMF,
+        functions.CATEGORICAL_CDF,
+        functions.CATEGORICAL_SF,
+    )
+    worst = 0.0
+    with mpmath.workdps(50):
+        for w, k in _CATEGORICAL_K_GRID:
+            careful = _careful_categorical(w, k)
+            for spec, value in zip(specs, careful, strict=True):
+                if spec.input_tags(w, k):
+                    assert value == -math.inf
+                    continue
+                ref = to_f64(spec.mpmath_fn(*_mp_w(w, k)))
+                worst = max(worst, abs(value - ref) / max(abs(ref), 2.0**-1022))
+    assert worst <= 4 * 2.0**-52
