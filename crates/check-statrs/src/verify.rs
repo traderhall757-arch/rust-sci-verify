@@ -176,6 +176,11 @@ fn triangular(p: &harness::Point) -> Triangular {
     Triangular::new(p.scalar("a"), p.scalar("b"), p.scalar("c")).expect("valid parameters")
 }
 
+/// The continuous uniform distribution on `[a, b]`.
+fn uniform(p: &harness::Point) -> Uniform {
+    Uniform::new(p.scalar("a"), p.scalar("b")).expect("valid parameters")
+}
+
 /// The Bernoulli distribution (one trial) with success probability `p`.
 fn bernoulli(p: f64) -> Bernoulli {
     Bernoulli::new(p).expect("valid parameters")
@@ -1228,6 +1233,33 @@ fn statrs_matches_reference() {
             }],
         }
         .run(|p| Outcome::scalar(triangular(p).inverse_cdf(p.scalar("p")))),
+        Check {
+            function: "statrs::distribution::Uniform::cdf",
+            dataset: "uniform_cdf",
+            expected: &[Expected {
+                finding: "075-statrs-uniform-cdf",
+                points: expected::UNIFORM_CDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(uniform(p).cdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Uniform::sf",
+            dataset: "uniform_sf",
+            expected: &[Expected {
+                finding: "075-statrs-uniform-cdf",
+                points: expected::UNIFORM_SF,
+            }],
+        }
+        .run(|p| Outcome::scalar(uniform(p).sf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Uniform::inverse_cdf",
+            dataset: "uniform_ppf",
+            expected: &[Expected {
+                finding: "076-statrs-uniform-inverse-cdf",
+                points: expected::UNIFORM_PPF,
+            }],
+        }
+        .run(|p| Outcome::scalar(uniform(p).inverse_cdf(p.scalar("p")))),
         Check {
             function: "statrs::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",
