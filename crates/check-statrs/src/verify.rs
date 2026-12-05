@@ -4,10 +4,10 @@ use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 
 use crate::expected;
 use statrs::distribution::{
-    Bernoulli, Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete, DiscreteCDF,
-    DiscreteUniform, Erlang, Exp, FisherSnedecor, Gamma, Geometric, Gumbel, Hypergeometric,
-    InverseGamma, Laplace, Levy, LogNormal, NegativeBinomial, Normal, Pareto, Poisson, StudentsT,
-    Triangular, Uniform, Weibull,
+    Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete,
+    DiscreteCDF, DiscreteUniform, Erlang, Exp, FisherSnedecor, Gamma, Geometric, Gumbel,
+    Hypergeometric, InverseGamma, Laplace, Levy, LogNormal, NegativeBinomial, Normal, Pareto,
+    Poisson, StudentsT, Triangular, Uniform, Weibull,
 };
 use statrs::function::{beta, erf, gamma};
 use statrs::stats_tests::anderson_darling::anderson_darling;
@@ -179,6 +179,12 @@ fn triangular(p: &harness::Point) -> Triangular {
 /// The continuous uniform distribution on `[a, b]`.
 fn uniform(p: &harness::Point) -> Uniform {
     Uniform::new(p.scalar("a"), p.scalar("b")).expect("valid parameters")
+}
+
+/// The categorical distribution on 0..n-1 with the point's (unnormalised)
+/// weight vector `w`.
+fn categorical(p: &harness::Point) -> Categorical {
+    Categorical::new(&p.inputs["w"]).expect("valid parameters")
 }
 
 /// The Bernoulli distribution (one trial) with success probability `p`.
@@ -1260,6 +1266,51 @@ fn statrs_matches_reference() {
             }],
         }
         .run(|p| Outcome::scalar(uniform(p).inverse_cdf(p.scalar("p")))),
+        Check {
+            function: "statrs::distribution::Categorical::pmf",
+            dataset: "categorical_pmf",
+            expected: &[Expected {
+                finding: "077-statrs-categorical",
+                points: expected::CATEGORICAL_PMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(categorical(p).pmf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Categorical::ln_pmf",
+            dataset: "categorical_logpmf",
+            expected: &[Expected {
+                finding: "077-statrs-categorical",
+                points: expected::CATEGORICAL_LOGPMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(categorical(p).ln_pmf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Categorical::cdf",
+            dataset: "categorical_cdf",
+            expected: &[Expected {
+                finding: "077-statrs-categorical",
+                points: expected::CATEGORICAL_CDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(categorical(p).cdf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Categorical::sf",
+            dataset: "categorical_sf",
+            expected: &[Expected {
+                finding: "077-statrs-categorical",
+                points: expected::CATEGORICAL_SF,
+            }],
+        }
+        .run(|p| Outcome::scalar(categorical(p).sf(count(p.scalar("k"))))),
+        Check {
+            function: "statrs::distribution::Categorical::inverse_cdf",
+            dataset: "categorical_ppf",
+            expected: &[Expected {
+                finding: "078-statrs-categorical-inverse-cdf",
+                points: expected::CATEGORICAL_PPF,
+            }],
+        }
+        .run(|p| Outcome::scalar(categorical(p).inverse_cdf(p.scalar("q")) as f64)),
         Check {
             function: "statrs::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",
