@@ -6112,6 +6112,174 @@ TRIANG_PPF = Spec(
 )
 
 
+# --- continuous uniform distribution (min a, max b) ----------------------------
+
+# statrs's Uniform(a, b) and SciPy's uniform(loc=a, scale=b - a). Inside the
+# support F(x) = (x - a) / (b - a) and S(x) = (b - x) / (b - a); the quantile is
+# Q(p) = a + (b - a) p. Every value is a rational function of exact doubles; the
+# routes form the differences and the product exactly (mpmath.fsub and fmul
+# with exact=True) and round once, so they have no cancellation of their own.
+# Parameters: the standard case; supports across 0 where the quantile passes
+# through 0 at a probability that is not a power of two ((-1, 2) at p = 1/3,
+# (-1, 9) at p = 0.1, (-1e10, 1) near p = 1 - 1e-10: a + (b - a) p cancels
+# there); shifted supports on both sides of 0; a width of 2^-40 next to 1;
+# tiny and huge widths (2^-1000, 2^1000); (1e308, the largest double), whose
+# width is finite; and (-1e308, 1e308) and (-2^1023, 2^1023), whose width
+# b - a is above the largest double.
+_UNIFORM_PARAMETERS = (
+    (0.0, 1.0), (-1.0, 1.0), (0.0, 3.0), (-1.0, 2.0), (-1.0, 9.0), (100.0, 104.0),
+    (-10.0, -6.0), (-1e10, 1.0), (1.0, 1 + 2.0**-40), (0.0, 2.0**-1000), (0.0, 2.0**1000),
+    (1e308, _MAX_DOUBLE), (-1e308, 1e308), (-(2.0**1023), 2.0**1023),
+)  # fmt: skip
+# t = (x - a) / (b - a): the support in steps of 1/64, both ends at 2^-j and
+# points outside the support.
+_UNIFORM_ENDS = (10, 20, 30, 40, 52, 60, 100)
+_UNIFORM_OUTSIDE = (-1.0, -(2.0**-30), 1 + 2.0**-30, 2.0)
+# Far outside every support, and 0.
+_UNIFORM_FIXED = (-1e308, 0.0, 1e308)
+
+
+def _uniform_x_grid() -> list[tuple[float, float, float]]:
+    # x = a + (b - a) t rounded to the nearest double, kept where it is finite
+    # and 0 or normal; and x = -1e308, 0, 1e308.
+    points = set()
+    for a, b in _UNIFORM_PARAMETERS:
+        # 2400 bits hold every a + (b - a) t on this grid exactly.
+        with mpmath.workprec(2400):
+            ma, mb = mpmath.mpf(a), mpmath.mpf(b)
+            w = mb - ma
+            ts = {mpmath.mpf(k) / 64 for k in range(65)}
+            ts |= {mpmath.mpf(2) ** -j for j in _UNIFORM_ENDS}
+            ts |= {1 - mpmath.mpf(2) ** -j for j in _UNIFORM_ENDS}
+            ts |= {mpmath.mpf(t) for t in _UNIFORM_OUTSIDE}
+            for t in ts:
+                exact = ma + w * t
+                if abs(exact) >= mpmath.mpf(2) ** 1024:
+                    continue
+                x = float(exact)
+                if math.isfinite(x) and (x == 0 or abs(x) >= 2.0**-1022):
+                    points.add((a, b, x))
+        points |= {(a, b, x) for x in _UNIFORM_FIXED}
+    return sorted(points)
+
+
+def _mp_uniform_cdf(a: mpmath.mpf, b: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """F(x): 0 for x <= a, (x - a) / (b - a) for a < x < b, 1 for x >= b."""
+    if x <= a:
+        return mpmath.mpf(0)
+    if x >= b:
+        return mpmath.mpf(1)
+    return mpmath.fsub(x, a, exact=True) / mpmath.fsub(b, a, exact=True)
+
+
+def _mp_uniform_sf(a: mpmath.mpf, b: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """S(x) = 1 - F(x): 1 for x <= a, (b - x) / (b - a) for a < x < b, 0 for
+    x >= b."""
+    if x <= a:
+        return mpmath.mpf(1)
+    if x >= b:
+        return mpmath.mpf(0)
+    return mpmath.fsub(b, x, exact=True) / mpmath.fsub(b, a, exact=True)
+
+
+def _mp_uniform_ppf(a: mpmath.mpf, b: mpmath.mpf, p: mpmath.mpf) -> mpmath.mpf:
+    """Q(p) = a + (b - a) p with b - a and the product exact: one rounding."""
+    product = mpmath.fmul(mpmath.fsub(b, a, exact=True), p, exact=True)
+    return mpmath.fadd(a, product)
+
+
+def _uniform_scipy(a: float, b: float) -> dict:
+    # SciPy's scale is b - a in double arithmetic (inf for the widest supports).
+    with np.errstate(all="ignore"):
+        return {"loc": a, "scale": b - a}
+
+
+def _uniform_ppf_grid() -> list[tuple[float, float, float]]:
+    # The gamma_ppf probabilities (0 and 1 included: the quantile is a and b,
+    # finite) and 1/3, 2/3 (rounded to doubles; (-1, 2) passes through 0 at 1/3).
+    ps = sorted({p for _, p in _gamma_ppf_grid()} | {1 / 3, 2 / 3})
+    return [(a, b, p) for a, b in _UNIFORM_PARAMETERS for p in ps]
+
+
+_UNIFORM_PARAMETERS_DESCRIPTION = (
+    "(a, b) in {(0, 1), (-1, 1), (0, 3), (-1, 2), (-1, 9), (100, 104), (-10, -6), (-1e10, 1), "
+    "(1, 1 + 2^-40), (0, 2^-1000), (0, 2^1000), (1e308, 1.7976931348623157e308), "
+    "(-1e308, 1e308), (-2^1023, 2^1023)}"
+)
+_UNIFORM_X_DESCRIPTION = (
+    f"{_UNIFORM_PARAMETERS_DESCRIPTION} x x = a + (b - a) t rounded to the nearest double, for "
+    "t = 0..1 step 1/64, t = 2^-j and 1 - 2^-j (j = 10, 20, 30, 40, 52, 60, 100) and "
+    "t = -1, -2^-30, 1 + 2^-30, 2, kept where x is finite and 0 or normal; and x = -1e308, 0, "
+    "1e308"
+)
+_UNIFORM_CDF_REASON = (
+    "a, b and x are exact doubles. A careful method forms the two differences with one "
+    "rounding each (a difference of doubles is rounded relative to itself, so nothing "
+    "cancels; it halves the inputs first when b - a is above the largest double) and divides: "
+    "three roundings, at most about 1.5 ulps (3.3e-16). 1e-13 as for the other functions; "
+    "results below 2.2e-308 are judged relative to that number (conventions)"
+)
+
+UNIFORM_CDF = Spec(
+    name="uniform_cdf",
+    description=(
+        "Continuous uniform distribution cumulative distribution function (x - a) / (b - a) "
+        "(min a, max b)"
+    ),
+    inputs=("a", "b", "x"),
+    tolerance=1e-13,
+    tolerance_reason=f"F = (x - a) / (b - a). {_UNIFORM_CDF_REASON}",
+    grid_description=f"{_UNIFORM_X_DESCRIPTION}; F is 0 for x <= a and 1 for x >= b",
+    grid=_uniform_x_grid,
+    mpmath_fn=_mp_uniform_cdf,
+    scipy_name="scipy.stats.uniform.cdf",
+    scipy_fn=lambda a, b, x: st.uniform.cdf(x, **_uniform_scipy(a, b)),
+)
+
+UNIFORM_SF = Spec(
+    name="uniform_sf",
+    description=(
+        "Continuous uniform distribution survival function (b - x) / (b - a) (min a, max b)"
+    ),
+    inputs=("a", "b", "x"),
+    tolerance=1e-13,
+    tolerance_reason=f"S = (b - x) / (b - a). {_UNIFORM_CDF_REASON}",
+    grid_description=(
+        f"the uniform_cdf grid: {_UNIFORM_X_DESCRIPTION}; S is 1 for x <= a and 0 for x >= b"
+    ),
+    grid=_uniform_x_grid,
+    mpmath_fn=_mp_uniform_sf,
+    scipy_name="scipy.stats.uniform.sf",
+    scipy_fn=lambda a, b, x: st.uniform.sf(x, **_uniform_scipy(a, b)),
+)
+
+UNIFORM_PPF = Spec(
+    name="uniform_ppf",
+    description="Continuous uniform distribution quantile function a + (b - a) p",
+    inputs=("a", "b", "p"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "a, b and p are exact doubles. A careful method forms b - a exactly as the sum of two "
+        "doubles (two-sum; it halves a and b first when b - a is above the largest double) and "
+        "then a + (b - a) p with a fused multiply-add plus the low part times p, so it does not "
+        "cancel where Q is much smaller than |a| (as the plain a + (b - a) p does): within 1 ulp "
+        "at every point of this grid (tested). 1e-13 as for the other quantiles; results below "
+        "2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=(
+        f"{_UNIFORM_PARAMETERS_DESCRIPTION} x the gamma_ppf probabilities (p = 0, 5e-324, "
+        "1e-300, 1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, "
+        "1/2 - 1e-10, 1/2, 1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, "
+        "1 - 1e-10, 1 - 1e-15 and 1) and p = 1/3, 2/3 (rounded); the quantile is a at p = 0 "
+        "and b at p = 1 (finite: no pole)"
+    ),
+    grid=_uniform_ppf_grid,
+    mpmath_fn=_mp_uniform_ppf,
+    scipy_name="scipy.stats.uniform.ppf",
+    scipy_fn=lambda a, b, p: st.uniform.ppf(p, **_uniform_scipy(a, b)),
+)
+
+
 # --- hypothesis tests: one-sample t-test --------------------------------------
 
 # Deterministic samples x_i = loc + z_i with z_i = ((7919 i) mod 1000 - 500) / 1000
@@ -8273,6 +8441,7 @@ ALL: tuple[Spec, ...] = (
     RANDINT_PMF, RANDINT_LOGPMF, RANDINT_CDF, RANDINT_SF, RANDINT_PPF,
     BERNOULLI_PMF, BERNOULLI_LOGPMF, BERNOULLI_CDF, BERNOULLI_SF, BERNOULLI_PPF,
     TRIANG_CDF, TRIANG_SF, TRIANG_PPF,
+    UNIFORM_CDF, UNIFORM_SF, UNIFORM_PPF,
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,

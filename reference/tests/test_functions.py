@@ -5394,3 +5394,103 @@ def test_triang_ppf_cancellation_matches_the_tolerance_reason():
         assert (a, b, c, p) == (-(2.0**1023), 2.0**1023, 2.0**1022, 0.4)
         assert 19 < worst < 20
         assert 25 * 2.0**-53 < 2.8e-15 < functions.TRIANG_PPF.tolerance
+
+
+_UNIFORM_GRID = functions.UNIFORM_CDF.grid()
+_UNIFORM_PPF_GRID = functions.UNIFORM_PPF.grid()
+
+
+def _exact_rational(value: Fraction) -> mpmath.mpf:
+    return mpmath.mpf(value.numerator) / value.denominator
+
+
+def test_uniform_grid_has_the_described_shape():
+    assert len(_UNIFORM_GRID) == 1122
+    assert len(_UNIFORM_PPF_GRID) == 14 * 29
+    assert functions.UNIFORM_SF.grid() == _UNIFORM_GRID
+    for a, b, x in _UNIFORM_GRID:
+        assert a < b
+        assert x == 0 or 2.0**-1022 <= abs(x) < math.inf
+    points = set(_UNIFORM_GRID)
+    # Inside the supports whose width is above the largest double.
+    assert (-1e308, 1e308, 0.0) in points
+    assert (-(2.0**1023), 2.0**1023, 2.0**1022) in points
+    # The quantile's cancellation points.
+    ppf_points = set(_UNIFORM_PPF_GRID)
+    assert (-1.0, 9.0, 0.1) in ppf_points
+    assert (-1.0, 2.0, 1 / 3) in ppf_points
+    assert (-1e10, 1.0, 1 - 1e-10) in ppf_points
+
+
+def test_uniform_routes_match_exact_fractions_everywhere():
+    # The routes against the definition in exact rationals at every grid
+    # point, and F + S = 1.
+    with mpmath.workdps(50):
+        for a, b, x in _UNIFORM_GRID:
+            fa, fb, fx = Fraction(a), Fraction(b), Fraction(x)
+            exact = min(max((fx - fa) / (fb - fa), Fraction(0)), Fraction(1))
+            cdf = functions._mp_uniform_cdf(*mp(a, b, x))
+            sf = functions._mp_uniform_sf(*mp(a, b, x))
+            for route, value in ((cdf, exact), (sf, 1 - exact)):
+                assert close(route, _exact_rational(value)) or route == value == 0
+            assert close(cdf + sf, mpmath.mpf(1))
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "x"),
+    [(0.0, 1.0, 0.25), (-1.0, 9.0, 0.0), (-10.0, -6.0, -7.5), (0.0, 2.0**-1000, 2.0**-1002),
+     (1e308, 1.7976931348623157e308, 1.5e308), (-(2.0**1023), 2.0**1023, 2.0**1022)],
+)  # fmt: skip
+def test_uniform_cdf_matches_the_integral_of_the_density(a, b, x):
+    # F = integral from a to x of the density 1 / (b - a), by quadrature.
+    with mpmath.workdps(50):
+        ma, mb, mx = mp(a, b, x)
+        integral = mpmath.quad(lambda t: 1 / (mb - ma), [ma, mx])
+        assert close(functions._mp_uniform_cdf(ma, mb, mx), integral, digits=30)
+
+
+def test_uniform_ppf_matches_exact_fractions_and_the_cdf():
+    # Q = a + (b - a) p in exact rationals, at every grid point; F(Q) = p in
+    # exact rationals; the ends are a and b.
+    with mpmath.workdps(50):
+        for a, b, p in _UNIFORM_PPF_GRID:
+            fa, fb, fp = Fraction(a), Fraction(b), Fraction(p)
+            exact = fa + (fb - fa) * fp
+            route = functions._mp_uniform_ppf(*mp(a, b, p))
+            assert close(route, _exact_rational(exact)) or route == exact == 0
+            assert (exact - fa) / (fb - fa) == fp
+            assert fa <= exact <= fb
+        for a, b in functions._UNIFORM_PARAMETERS:
+            assert functions._mp_uniform_ppf(*mp(a, b, 0.0)) == a
+            assert functions._mp_uniform_ppf(*mp(a, b, 1.0)) == b
+
+
+def _careful_uniform_ppf(a: float, b: float, p: float) -> float:
+    """The careful method of the uniform_ppf tolerance reason: b - a as an
+    exact two-sum w + err (a and b halved first when b - a overflows), then
+    fma(w, p, a) + err p, doubled back."""
+    if p in (0.0, 1.0):
+        return a if p == 0 else b
+    scale = 1.0
+    if not math.isfinite(b - a):
+        a, b, scale = a / 2, b / 2, 2.0
+    w = b - a
+    b_part = w + a  # two-sum of b and -a
+    a_part = w - b_part
+    err = (b - b_part) + (-a - a_part)
+    return (math.fma(w, p, a) + err * p) * scale
+
+
+def test_uniform_ppf_careful_method_matches_the_tolerance_reason():
+    # Within 1 ulp (2^-52 relative, or relative to the smallest normal double)
+    # at every grid point, also where the plain a + (b - a) p cancels.
+    with mpmath.workdps(50):
+        worst = 0
+        for a, b, p in _UNIFORM_PPF_GRID:
+            ref = float(functions._mp_uniform_ppf(*mp(a, b, p)))
+            value = _careful_uniform_ppf(a, b, p)
+            worst = max(worst, abs(value - ref) / max(abs(ref), 2.0**-1022))
+        assert worst <= 2.0**-52
+        # The plain formula fails there (statrs's form).
+        assert (9.0 - -1.0) * 0.1 + -1.0 == 0.0
+        assert float(functions._mp_uniform_ppf(*mp(-1.0, 9.0, 0.1))) == 10 * Fraction(0.1) - 1

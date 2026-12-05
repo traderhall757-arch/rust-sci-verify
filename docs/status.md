@@ -1411,6 +1411,44 @@ _Updated at the end of every session. Start here._
   problems). It deletes the transient `reports/harness-0.1.0.md` itself.
   `lib.rs` is now at 100% of lines; no library code changed.
 
+- **Milestone 4, part 50: statrs Uniform** (statrs's `Uniform` `cdf`, `sf`
+  and `inverse_cdf`, on three new datasets, SciPy's `uniform`; `pdf` is not
+  checked; the owner resumed the run on 2026-12-05):
+  - New data on 14 supports (a, b): (0, 1), supports across 0 where the
+    quantile passes through 0 at a probability that is not a power of two
+    ((-1, 2) at 1/3, (-1, 9) at 0.1, (-1e10, 1) near 1 - 1e-10), shifted
+    supports, a width of 2^-40 next to 1, widths 2^-1000 and 2^1000,
+    (1e308, the largest double), and (-1e308, 1e308) and (-2^1023, 2^1023),
+    whose width b - a is above the largest double: `uniform_cdf` and
+    `uniform_sf` (1122 points each: x = a + (b - a) t on a grid of
+    positions across and outside the support, rounded, plus -1e308, 0 and
+    1e308) and `uniform_ppf` (406 points: the 27 `gamma_ppf` levels plus
+    1/3 and 2/3; q = 0 and 1 are a and b, finite). Tolerance 1e-13 each; no
+    tags. The routes form the differences and the product exactly and round
+    once, tested against exact fractions at every point, quadrature of the
+    density at six points and F(Q) = p in exact rationals. The quantile's
+    tolerance reason names a careful method (exact two-sum for b - a, then a
+    fused multiply-add), tested to stay within 1 ulp at every grid point.
+    SciPy fails 151 `cdf`, 161 `sf` and 62 `ppf` points (the same overflow
+    and cancellation; `sf` is 1 - `cdf`).
+  - **Finding 075** (high), approved by Claude after the checklist: `cdf`
+    and `sf` divide by b - a as written, and `Uniform::new` accepts any
+    finite a < b, so where the width is above the largest double it is inf
+    and every point strictly inside the support is 0 (135 points of each)
+    or NaN where x - a or b - x overflows too (11 of each); 146 points of
+    each. Every other point passes (worst 1.1e-16).
+  - **Finding 076** (high), approved by Claude after the checklist:
+    `inverse_cdf` is (b - a) p + a, so it is inf for every p strictly
+    between 0 and 1 where the width overflows (54 points, also at p = 1/2,
+    where the answer is 0), and the sum cancels where the quantile is much
+    smaller than |a|: 0 instead of 5.6e-17 on (-1, 9) at p = 0.1 and
+    instead of -8.3e-8 on (-1e10, 1) at p = 1 - 1e-10, 4.6e-7 off at
+    1 - 1e-15 (4 points). 58 points.
+  - Random scans: seed 20261230 (3,000 points, `cdf` and `sf`) and 20261231
+    (2,000 quantiles): failures only in the groups above; a copy that halves
+    the inputs when the width overflows and forms the quantile with a
+    two-sum and a fused multiply-add passes every scan and grid point.
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
@@ -1421,15 +1459,15 @@ _Updated at the end of every session. Start here._
      (part 42), `Binomial` (part 43), `Geometric` (part 44, which also
      added Poisson's `inverse_cdf(1)`, finding 069), `NegativeBinomial`
      (part 45), `Hypergeometric` (part 46), `DiscreteUniform` (part 47),
-     `Bernoulli` (part 48) and `Triangular` (part 49).
+     `Bernoulli` (part 48), `Triangular` (part 49) and `Uniform` (part 50).
      The owner settled that the remaining statrs distributions
      join Milestone 4 (2026-12-01).
-     **Next**: `Uniform` (part 50), then statrs's four remaining types,
-     one part each (owner, 2026-12-02): `Categorical` (part 51, discrete),
-     `Dirac` (part 52) and `Empirical` (part 53), which have a cdf but no
-     density, and `Multinomial` (part 54, a pmf over count vectors). The
-     property checks below stay the last part (part 55). The run is stopped
-     after part 49 until the owner says to resume.
+     **Next**: statrs's four remaining types, one part each (owner,
+     2026-12-02): `Categorical` (part 51, discrete), `Dirac` (part 52) and
+     `Empirical` (part 53), which have a cdf but no density, and
+     `Multinomial` (part 54, a pmf over count vectors). The property checks
+     below stay the last part (part 55). The owner stopped the run after
+     part 49 and resumed it on 2026-12-05.
    - Settled by the owner (2026-12-01): `entropy` and `median` are skipped
      for now (for every distribution; `mean` and `variance` are closed
      forms). Where the true quantile at q = 1 is +inf and statrs returns a
@@ -1450,9 +1488,8 @@ _Updated at the end of every session. Start here._
      standard near them; it needs a decision on how to judge those points
      (for example the error relative to |w|), which would be a change to
      the conventions, so the owner decides.
-   - Still to do from that decision (settled, not open): statrs `Uniform`
-     (closed form, continuous), then `Categorical`, `Dirac`, `Empirical` and
-     `Multinomial` (see above); the other discrete distributions are done
+   - Still to do from that decision (settled, not open): `Categorical`,
+     `Dirac`, `Empirical` and `Multinomial` (see above); the other discrete distributions are done
      through `Bernoulli`. The default discrete
      `inverse_cdf` of finding 066 is shared by every discrete distribution
      that does not override it.
