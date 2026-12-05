@@ -32682,3 +32682,32 @@ pub(crate) const CATEGORICAL_PPF: &[&[f64]] = &[
     ],
     &[1.7976931348623157e308, 1.0, 1.7976931348623157e308, 1.0],
 ];
+
+/// `statrs::distribution::Dirac::inverse_cdf` (finding 079): 25 points, inputs (v, p).
+pub(crate) const DIRAC_PPF: &[&[f64]] = &[
+    &[f64::NEG_INFINITY, 5e-324],
+    &[f64::NEG_INFINITY, 1e-300],
+    &[f64::NEG_INFINITY, 1e-100],
+    &[f64::NEG_INFINITY, 1e-50],
+    &[f64::NEG_INFINITY, 1e-20],
+    &[f64::NEG_INFINITY, 1e-10],
+    &[f64::NEG_INFINITY, 1e-5],
+    &[f64::NEG_INFINITY, 0.001],
+    &[f64::NEG_INFINITY, 0.01],
+    &[f64::NEG_INFINITY, 0.05],
+    &[f64::NEG_INFINITY, 0.1],
+    &[f64::NEG_INFINITY, 0.25],
+    &[f64::NEG_INFINITY, 0.4],
+    &[f64::NEG_INFINITY, 0.4999999999],
+    &[f64::NEG_INFINITY, 0.5],
+    &[f64::NEG_INFINITY, 0.5000000001],
+    &[f64::NEG_INFINITY, 0.6],
+    &[f64::NEG_INFINITY, 0.75],
+    &[f64::NEG_INFINITY, 0.9],
+    &[f64::NEG_INFINITY, 0.95],
+    &[f64::NEG_INFINITY, 0.99],
+    &[f64::NEG_INFINITY, 0.999],
+    &[f64::NEG_INFINITY, 0.99999],
+    &[f64::NEG_INFINITY, 0.9999999999],
+    &[f64::NEG_INFINITY, 0.999999999999999],
+];

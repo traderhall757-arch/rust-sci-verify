@@ -4,8 +4,8 @@ use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 
 use crate::expected;
 use statrs::distribution::{
-    Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, ContinuousCDF, Discrete,
-    DiscreteCDF, DiscreteUniform, Erlang, Exp, FisherSnedecor, Gamma, Geometric, Gumbel,
+    Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, ContinuousCDF, Dirac,
+    Discrete, DiscreteCDF, DiscreteUniform, Erlang, Exp, FisherSnedecor, Gamma, Geometric, Gumbel,
     Hypergeometric, InverseGamma, Laplace, Levy, LogNormal, NegativeBinomial, Normal, Pareto,
     Poisson, StudentsT, Triangular, Uniform, Weibull,
 };
@@ -185,6 +185,11 @@ fn uniform(p: &harness::Point) -> Uniform {
 /// weight vector `w`.
 fn categorical(p: &harness::Point) -> Categorical {
     Categorical::new(&p.inputs["w"]).expect("valid parameters")
+}
+
+/// The Dirac distribution: a point mass at `v` (finite or infinite).
+fn dirac(v: f64) -> Dirac {
+    Dirac::new(v).expect("valid parameters")
 }
 
 /// The Bernoulli distribution (one trial) with success probability `p`.
@@ -1312,6 +1317,18 @@ fn statrs_matches_reference() {
         }
         .run(|p| Outcome::scalar(categorical(p).inverse_cdf(p.scalar("q")) as f64)),
         Check {
+            function: "statrs::distribution::Dirac::cdf",
+            dataset: "dirac_cdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(dirac(p.scalar("v")).cdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Dirac::sf",
+            dataset: "dirac_sf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(dirac(p.scalar("v")).sf(p.scalar("x")))),
+        Check {
             function: "statrs::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",
             expected: &[Expected {
@@ -1626,6 +1643,19 @@ fn statrs_matches_reference() {
             }],
         }
         .run_with_time_limit(TIME_LIMIT, |p| f_dist(p, "p", FisherSnedecor::inverse_cdf)),
+        // Near the end: it loops forever at every 0 < p < 1 for v = -inf
+        // (finding 079), and the abandoned threads keep a CPU busy.
+        Check {
+            function: "statrs::distribution::Dirac::inverse_cdf",
+            dataset: "dirac_ppf",
+            expected: &[Expected {
+                finding: "079-statrs-dirac-inverse-cdf",
+                points: expected::DIRAC_PPF,
+            }],
+        }
+        .run_with_time_limit(TIME_LIMIT, |p| {
+            Outcome::scalar(dirac(p.scalar("v")).inverse_cdf(p.scalar("p")))
+        }),
         // Last: it loops forever at some points (finding 011), and the
         // abandoned threads keep a CPU busy until the test ends.
         Check {

@@ -5689,3 +5689,89 @@ def test_categorical_careful_method_matches_the_tolerance_reasons():
                 ref = to_f64(spec.mpmath_fn(*_mp_w(w, k)))
                 worst = max(worst, abs(value - ref) / max(abs(ref), 2.0**-1022))
     assert worst <= 4 * 2.0**-52
+
+
+_DIRAC_GRID = functions.DIRAC_CDF.grid()
+_DIRAC_PPF_GRID = functions.DIRAC_PPF.grid()
+# Below the gap between any two distinct doubles (2^-1074), so a uniform
+# distribution on (v - h, v) puts no double strictly inside its support.
+_DIRAC_H = mpmath.mpf(2) ** -1200
+
+
+def test_dirac_grid_has_the_described_shape():
+    assert len(_DIRAC_GRID) == 219
+    assert len(_DIRAC_PPF_GRID) == 19 * 27
+    assert functions.DIRAC_SF.grid() == _DIRAC_GRID
+    vs = {v for v, _ in _DIRAC_GRID}
+    assert vs == set(functions._DIRAC_V) == {v for v, _ in _DIRAC_PPF_GRID}
+    assert math.inf in vs and -math.inf in vs
+    for v, x in _DIRAC_GRID:
+        assert math.isfinite(x)
+    points = set(_DIRAC_GRID)
+    for v in functions._DIRAC_V:
+        if math.isfinite(v):
+            # v itself and both neighbouring doubles (where finite).
+            near = {v, math.nextafter(v, -math.inf), math.nextafter(v, math.inf)}
+            assert {(v, x) for x in near if math.isfinite(x)} <= points
+    # The infinite quantiles, and only they, are poles.
+    for v, p in _DIRAC_PPF_GRID:
+        assert (POLE in functions._dirac_ppf_tags(v, p)) == math.isinf(v)
+
+
+def test_dirac_routes_match_the_definition_and_the_uniform_limit():
+    # F(x) = 1 exactly when x >= v (exact rationals for finite v), F + S = 1,
+    # and for finite v, F is the cdf of the uniform distribution on (v - h, v)
+    # with h below the gap between doubles (its route, in exact arithmetic).
+    with mpmath.workprec(2400):
+        for v, x in _DIRAC_GRID:
+            cdf = functions._mp_dirac_cdf(*mp(v, x))
+            sf = functions._mp_dirac_sf(*mp(v, x))
+            if math.isfinite(v):
+                exact = 1 if Fraction(x) >= Fraction(v) else 0
+                mv = mpmath.mpf(v)
+                limit = functions._mp_uniform_cdf(mv - _DIRAC_H, mv, mpmath.mpf(x))
+                assert cdf == limit
+            else:
+                exact = 0 if v > 0 else 1  # every grid x is finite
+            assert cdf == exact
+            assert cdf + sf == 1
+
+
+def test_dirac_ppf_matches_the_definition_and_the_uniform_limit():
+    # Q(p) = inf{x : F(x) >= p}: over v and every grid x for that v, the
+    # smallest with F(x) >= p is v for 0 < p <= 1; Q(0) is v, the lower end
+    # of the support. For finite v, the uniform quantile on (v - h, v) is
+    # within h of v and rounds to v.
+    xs: dict[float, set[float]] = {}
+    for v, x in _DIRAC_GRID:
+        xs.setdefault(v, {v} if math.isfinite(v) else set()).add(x)
+    with mpmath.workprec(2400):
+        for v, p in _DIRAC_PPF_GRID:
+            if math.isinf(v):
+                continue  # tagged pole: not evaluated by the generator
+            route = functions._mp_dirac_ppf(*mp(v, p))
+            assert route == v
+            if p > 0:
+                mv = mpmath.mpf(v)
+                assert min(x for x in xs[v] if functions._mp_dirac_cdf(mv, mpmath.mpf(x)) >= p) == v
+            mv = mpmath.mpf(v)
+            limit = functions._mp_uniform_ppf(mv - _DIRAC_H, mv, mpmath.mpf(p))
+            assert abs(limit - mv) <= _DIRAC_H
+            assert to_f64(limit) == v
+    # For an infinite v the definition gives v itself: F is 0 (v = inf) or 1
+    # (v = -inf) at every finite x.
+    for v in (math.inf, -math.inf):
+        values = {functions._mp_dirac_cdf(*mp(v, x)) for x in xs[v]}
+        assert values == {0 if v > 0 else 1}
+
+
+def test_dirac_scipy_second_opinion_agrees_except_at_p_zero():
+    # SciPy's shifted rv_discrete agrees with the routes at every cdf and sf
+    # point and at every quantile point but p = 0, where SciPy's discrete
+    # quantile is the support's start minus 1.
+    for v, x in _DIRAC_GRID:
+        assert functions._sc_dirac("cdf")(v, x) == float(functions._mp_dirac_cdf(*mp(v, x)))
+        assert functions._sc_dirac("sf")(v, x) == float(functions._mp_dirac_sf(*mp(v, x)))
+    for v, p in _DIRAC_PPF_GRID:
+        expected = v - 1 if p == 0 else v
+        assert functions._sc_dirac("ppf")(v, p) == expected
