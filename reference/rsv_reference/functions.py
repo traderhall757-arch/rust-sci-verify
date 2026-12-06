@@ -6972,6 +6972,257 @@ EMPIRICAL_PPF = Spec(
 )
 
 
+# --- Multinomial distribution (n trials over k categories) ----------------------
+
+# statrs's Multinomial(w, n), w unnormalised weights (k >= 2 finite w_i >= 0,
+# sum S > 0), and SciPy's multinomial with p = w / sum(w): the probability of
+# the count vector x (x_i >= 0) is
+#   pmf(x) = n! / (x_1! ... x_k!) prod (w_i / S)^x_i   where x_1 + ... + x_k = n,
+# and 0 where the counts do not add up to n, or a count is positive in a
+# category of weight 0 (log pmf = log 0 = -inf there, tagged pole). statrs has
+# only `pmf` and `ln_pmf` for it (no cdf: the support is a set of vectors), and
+# closed-form `mean` and `variance` (not checked, as for every distribution).
+# The weight vectors: statrs's own tests and examples, equal weights (exact and
+# thirds), a zero weight, ten categories, a weight 1e-20 next to 1 (the
+# normalised p rounds to 1), tiny, subnormal and huge weights, a ratio below the
+# smallest double (1e-200 next to 1e200), and weights whose sum overflows. Trial counts from 0 to 1e8 (as binom_pmf). The count vectors:
+# the mean n w_i / S rounded to whole counts that add up to n (largest
+# remainders first), the same with 1, 3 and 10 standard deviations moved from
+# the category with the most trials to another one, all n trials in the first
+# or in the last category, and the mean with one extra trial (off the support).
+_MULTINOMIAL_W: tuple[tuple[float, ...], ...] = (
+    (0.3, 0.7),
+    (0.1, 0.3, 0.6),
+    (0.15, 0.35, 0.3, 0.2),
+    (0.5, 0.5),
+    (1.0, 1.0, 1.0, 1.0),
+    (1.0, 1.0, 1.0),
+    (0.0, 1.0, 2.0),
+    (1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0),
+    (1.0, 1e-20),
+    (1e-300, 1.0),
+    (1e-200, 1e200),
+    (5e-324, 5e-324),
+    (1e300, 1e300, 1e300),
+    (1e308, 1e308),
+    (_MAX_DOUBLE, 1.0, _MAX_DOUBLE),
+)
+_MULTINOMIAL_N = (0, 1, 2, 5, 10, 20, 100, 171, 1000, 10_000, 1_000_000, 100_000_000)
+_MULTINOMIAL_J = (1, 3, 10)
+# Counts whose sum passes the largest u64 (2^64): 2^63 + 2^63 wraps to 0 = n.
+# Off the support (the true sum is 2^64, not 0), so the pmf is 0.
+_MULTINOMIAL_WRAP = ((1.0, 1.0), 0.0, (9223372036854775808.0, 9223372036854775808.0))
+
+
+def _multinomial_weights(w) -> list[Fraction]:
+    """The weights as exact fractions (k >= 2 finite doubles >= 0, sum > 0)."""
+    weights = [Fraction(float(v)) for v in w]
+    if len(weights) < 2 or any(v < 0 for v in weights) or sum(weights) == 0:
+        raise ValueError(f"multinomial: invalid weights {w}")
+    return weights
+
+
+def _multinomial_counts(w, n, x) -> tuple[int, list[int]]:
+    """n and x as Python integers (whole-number doubles >= 0, one count per
+    weight)."""
+    nn, xs = int(n), [int(v) for v in x]
+    if nn != n or nn < 0 or any(c != v or c < 0 for c, v in zip(xs, x, strict=True)):
+        raise ValueError(f"multinomial: counts {n}, {x} are not whole numbers >= 0")
+    if len(xs) != len(w):
+        raise ValueError(f"multinomial: {len(x)} counts for {len(w)} weights")
+    return nn, xs
+
+
+def _multinomial_mean_counts(w: tuple[float, ...], n: int) -> list[int]:
+    """The mean n w_i / S rounded down, then the remaining trials one each to the
+    categories with the largest remainders (the first on ties): whole counts
+    that add up to n."""
+    weights = _multinomial_weights(w)
+    total = sum(weights)
+    exact = [n * v / total for v in weights]
+    counts = [math.floor(e) for e in exact]
+    order = sorted(range(len(w)), key=lambda i: (counts[i] - exact[i], i))
+    for i in order[: n - sum(counts)]:
+        counts[i] += 1
+    return counts
+
+
+def _multinomial_grid() -> list[tuple[tuple[float, ...], float, tuple[float, ...]]]:
+    points = []
+    for w in _MULTINOMIAL_W:
+        weights = _multinomial_weights(w)
+        total = sum(weights)
+        k = len(w)
+        for n in _MULTINOMIAL_N:
+            mean = _multinomial_mean_counts(w, n)
+            xs = {tuple(mean)}
+            # Trials moved from the category with the most (the first of them) to
+            # the last other category with a positive weight; the standard
+            # deviation is that of the first one's count.
+            a = mean.index(max(mean))
+            b = max(i for i in range(k) if i != a and weights[i] > 0)
+            p = weights[a] / total
+            sd = math.sqrt(n * p * (1 - p))
+            for j in _MULTINOMIAL_J:
+                d = math.floor(j * sd)
+                if 0 < d <= mean[a]:
+                    moved = list(mean)
+                    moved[a] -= d
+                    moved[b] += d
+                    xs.add(tuple(moved))
+            for i in (0, k - 1):
+                xs.add(tuple(n if c == i else 0 for c in range(k)))
+            extra = list(mean)
+            extra[a] += 1
+            xs.add(tuple(extra))
+            points.extend((w, float(n), tuple(float(c) for c in x)) for x in sorted(xs))
+    points.append(_MULTINOMIAL_WRAP)
+    return points
+
+
+def multinomial_on_support(w, n, x) -> bool:
+    """True where the pmf is positive: the counts add up to n and every positive
+    count is in a category with a positive weight."""
+    weights = _multinomial_weights(w)
+    nn, xs = _multinomial_counts(w, n, x)
+    return sum(xs) == nn and all(v > 0 for v, c in zip(weights, xs, strict=True) if c > 0)
+
+
+def _multinomial_logpmf_tags(w: tuple[float, ...], n: float, x: tuple[float, ...]) -> list[str]:
+    # log pmf = log 0 = -inf off the support: a pole of the logarithm, as for
+    # categorical_logpmf.
+    return [] if multinomial_on_support(w, n, x) else [POLE]
+
+
+def _mp_multinomial_logpmf(w: list[mpmath.mpf], n: mpmath.mpf, x: list[mpmath.mpf]) -> mpmath.mpf:
+    """log pmf = log n! - sum log x_i! + sum over x_i > 0 of x_i log(w_i / S).
+
+    The log-factorials reach 1.7e9 (n = 1e8) and the sum cancels to about -20
+    near the mean; 100 extra bits keep far more than the working precision.
+    Each log(w_i / S) is the log of the exact ratio where it is at most 1/2, and
+    log1p(-(S - w_i) / S) above, with S - w_i the exact sum of the other weights
+    (so a ratio next to 1, as 1 / (1 + 1e-20), keeps its digits)."""
+    weights = [Fraction(float(v)) for v in w]
+    if not multinomial_on_support(w, n, x):
+        raise ValueError(f"multinomial_logpmf({w}, {n}, {x}): log 0, tagged pole")
+    nn, xs = _multinomial_counts(w, n, x)
+    total = sum(weights)
+    with mpmath.extraprec(100):
+        terms = [mpmath.loggamma(nn + 1)]
+        for v, c in zip(weights, xs, strict=True):
+            if c == 0:
+                continue
+            ratio = v / total
+            if ratio <= Fraction(1, 2):
+                log_ratio = mpmath.log(_mp_frac(ratio))
+            else:
+                log_ratio = mpmath.log1p(-_mp_frac(1 - ratio))
+            terms.extend((-mpmath.loggamma(c + 1), c * log_ratio))
+        return mpmath.fsum(terms)
+
+
+def _mp_multinomial_pmf(w: list[mpmath.mpf], n: mpmath.mpf, x: list[mpmath.mpf]) -> mpmath.mpf:
+    """exp(log pmf), 0 off the support."""
+    if not multinomial_on_support(w, n, x):
+        return mpmath.mpf(0)
+    with mpmath.extraprec(100):
+        return mpmath.exp(_mp_multinomial_logpmf(w, n, x))
+
+
+def _sc_multinomial(method: str, w: list[float], n: float, x: list[float]) -> float:
+    """SciPy's multinomial with p = w / sum(w) in double arithmetic; NaN where
+    that sum overflows (the probabilities are then not a distribution)."""
+    weights = np.asarray(w, dtype=float)
+    total = weights.sum()
+    if not math.isfinite(total):
+        return math.nan
+    counts = np.asarray([int(c) for c in x], dtype=np.uint64)
+    return float(getattr(st.multinomial, method)(counts, int(n), weights / total))
+
+
+_MULTINOMIAL_SCIPY_NAME = "scipy.stats.multinomial(n, w / sum(w))"
+_MULTINOMIAL_DESCRIPTION = (
+    "15 weight vectors w: (0.3, 0.7), (0.1, 0.3, 0.6), (0.15, 0.35, 0.3, 0.2), (0.5, 0.5), "
+    "(1, 1, 1, 1), (1, 1, 1), (0, 1, 2), (1, 2, ..., 10), (1, 1e-20), (1e-300, 1), "
+    "(1e-200, 1e200) (whose ratio 1e-400 is below the smallest double), (5e-324, 5e-324), (1e300, 1e300, 1e300), (1e308, 1e308) and (M, 1, M) with M the "
+    "largest double (the last two sums are above the largest double) x n in {0, 1, 2, 5, 10, "
+    "20, 100, 171, 1e3, 1e4, 1e6, 1e8} x count vectors x: the mean n w_i / sum(w) rounded to "
+    "whole counts adding up to n (largest remainders first), the same with floor(j sd) trials "
+    "moved from the category with the most trials to the last other category with a positive "
+    "weight for j in {1, 3, 10} (sd the standard deviation of the first one's count), all n "
+    "trials in the first or in the last category, and the mean with one extra trial (off the "
+    "support); plus w = (1, 1), n = 0, x = (2^63, 2^63), whose counts add up to 2^64, which "
+    "wraps to 0 in u64 arithmetic"
+)
+_MULTINOMIAL_CAREFUL = (
+    "A careful method forms log pmf to within a few ulps of itself (Loader's saddle-point form "
+    "for the binomial, extended to k categories: log pmf = stirlerr(n) + log(2 pi n) / 2 - "
+    "sum over x_i > 0 of (bd0(x_i, n p_i) + stirlerr(x_i) + log(2 pi x_i) / 2) - n times the "
+    "sum of p_i over x_i = 0, with every deviance bd0 >= 0, so the large terms do not cancel; "
+    "bd0(x, M) = x log(x / M) + M - x from its series in (x - M) / (x + M) where that is "
+    "below 1/2 in size, its leading term (x - M)^2 / (x + M) in double-double arithmetic, and "
+    "n p_i = n w_i / S formed in double-double arithmetic from the exact weights, scaled by a "
+    "power of 2 so that S cannot overflow (a weight below 2^-1000 of the largest through its "
+    "logarithm): within 2 ulps of log pmf at every grid point, tested)"
+)
+
+MULTINOMIAL_PMF = Spec(
+    name="multinomial_pmf",
+    description=(
+        "Multinomial distribution probability mass function n! / (x_1! ... x_k!) prod "
+        "(w_i / sum(w))^x_i (n trials, unnormalised weights w, counts x adding up to n; 0 off "
+        "the support)"
+    ),
+    inputs=("w", "n", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "w, n and x are exact. "
+        + _MULTINOMIAL_CAREFUL
+        + " and exponentiates it, so the relative error is about |log pmf| 2^-53: at most "
+        "7.9e-14 at a normal result (|log pmf| <= 708.4), and at most 8.6e-14 on this grid "
+        "(tested). 2e-13 as for binom_pmf, "
+        "which this is for k = 2. The naive sum log n! - sum log x_i! + sum x_i log p_i loses "
+        "about its largest term times 2^-53, and rounding p_i = w_i / S to a double moves the "
+        "last sum by up to x_i 1.1e-16 per category. Off the support the value is exactly 0. "
+        "Results below 2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=_MULTINOMIAL_DESCRIPTION,
+    grid=_multinomial_grid,
+    mpmath_fn=_mp_multinomial_pmf,
+    scipy_name=f"{_MULTINOMIAL_SCIPY_NAME}.pmf(x) (NaN where sum(w) overflows)",
+    scipy_fn=lambda w, n, x: _sc_multinomial("pmf", w, n, x),
+)
+
+MULTINOMIAL_LOGPMF = Spec(
+    name="multinomial_logpmf",
+    description=(
+        "Multinomial distribution log probability mass function log n! - sum log x_i! + "
+        "sum x_i log(w_i / sum(w))"
+    ),
+    inputs=("w", "n", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "w, n and x are exact. "
+        + _MULTINOMIAL_CAREFUL
+        + ". The value is near 0 only where nearly all the probability is on one count "
+        "vector: all n trials in a category whose ratio w_i / S is near 1, where the Stirling "
+        "terms cancel exactly and the rest is bd0(n, n p_i) plus n times the other ratios, "
+        "formed without cancellation. 1e-13 as for the other functions. Off the support the "
+        "value is -inf and the point is tagged pole"
+    ),
+    grid_description=(
+        f"the multinomial_pmf grid: {_MULTINOMIAL_DESCRIPTION}; the points off the support "
+        "(counts not adding up to n, or a positive count in a category of weight 0) are "
+        "tagged pole (log pmf = log 0)"
+    ),
+    grid=_multinomial_grid,
+    mpmath_fn=_mp_multinomial_logpmf,
+    scipy_name=f"{_MULTINOMIAL_SCIPY_NAME}.logpmf(x) (NaN where sum(w) overflows)",
+    scipy_fn=lambda w, n, x: _sc_multinomial("logpmf", w, n, x),
+    input_tags=_multinomial_logpmf_tags,
+)
+
+
 # --- hypothesis tests: one-sample t-test --------------------------------------
 
 # Deterministic samples x_i = loc + z_i with z_i = ((7919 i) mod 1000 - 500) / 1000
@@ -9137,6 +9388,7 @@ ALL: tuple[Spec, ...] = (
     CATEGORICAL_PMF, CATEGORICAL_LOGPMF, CATEGORICAL_CDF, CATEGORICAL_SF, CATEGORICAL_PPF,
     DIRAC_CDF, DIRAC_SF, DIRAC_PPF,
     EMPIRICAL_CDF, EMPIRICAL_SF, EMPIRICAL_PPF,
+    MULTINOMIAL_PMF, MULTINOMIAL_LOGPMF,
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,

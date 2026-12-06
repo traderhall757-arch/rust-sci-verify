@@ -1576,6 +1576,45 @@ _Updated at the end of every session. Start here._
     returns the first sorted value whose count over n reaches p passes every
     scan and grid point.
 
+- **Milestone 4, part 54: statrs Multinomial** (statrs's `Multinomial` `pmf`
+  and `ln_pmf`, on two new datasets; the probability of a count vector x
+  for n trials over k categories with weights w, which `Multinomial::new`
+  divides by their sum; SciPy's `multinomial` with p = w / sum(w) as second
+  opinion. statrs has no cdf for it; `mean` and `variance` are closed forms,
+  not checked, as for every distribution):
+  - New data on 15 weight vectors (statrs's own tests and examples, equal
+    weights, a zero weight, ten categories, 1e-20 next to 1, 1e-300 next to
+    1, 1e-200 next to 1e200 (a ratio below the smallest double), subnormal
+    and huge weights, and two whose sum overflows) x 12 trial counts n from
+    0 to 1e8 x count vectors (the rounded mean, 1, 3 and 10 standard
+    deviations away, all trials in the first or last category, and one
+    extra trial, off the support), plus counts adding up to 2^64:
+    `multinomial_pmf` (910 points; tolerance 2e-13 as for `binom_pmf`) and
+    `multinomial_logpmf` (910 points; 1e-13). New tag rule:
+    `multinomial_logpmf` is `pole` off the support (log 0; 192 points). The
+    route sums log-gamma terms at 100 extra bits with log(w_i / S) from the
+    exact ratio (log1p of the exact complement above 1/2), tested against
+    the exact product in fractions (n <= 171), the binomial route (k = 2), a
+    chain of binomials (k > 2) and the sum over all count vectors (n <= 5).
+    A careful double method (Loader's saddle-point form for k categories,
+    in the test file) is within 2 ulps of log pmf at every grid point.
+    SciPy uses the same naive sum as statrs and is wrong with it at most
+    failing points (NaN where the sum overflows).
+  - Off the support both methods return exactly 0 and -inf.
+  - **Finding 081** (high), approved by Claude after the checklist: 251
+    `pmf` and 272 `ln_pmf` points fail, from five causes: the log-factorial
+    terms cancel from n = 1,000 on (up to 2.9e-7 at n = 1e8); a ratio that
+    rounds to 1 makes ln_pmf 0 where it is -n 1e-20 or -n 1e-300; a ratio
+    below the smallest double makes ln_pmf -inf where it is -921 n; a sum of
+    weights that overflows makes every p_i 0 (pmf 0 where it is 1/2); and
+    counts adding up past the largest u64 panic in a debug build (wrap in a
+    release build).
+  - Random scans: seed 20261238 (3,000 points: the same causes; off the
+    grid the cancellation starts at n = 180 for `pmf`, and any ratio within
+    about 1e-3 of 1 costs `ln_pmf` digits; the careful method passes every
+    point) and 20261239 (500 count vectors adding up past 2^64: all panic in
+    a debug build).
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
@@ -1587,12 +1626,11 @@ _Updated at the end of every session. Start here._
      added Poisson's `inverse_cdf(1)`, finding 069), `NegativeBinomial`
      (part 45), `Hypergeometric` (part 46), `DiscreteUniform` (part 47),
      `Bernoulli` (part 48), `Triangular` (part 49), `Uniform` (part 50),
-     `Categorical` (part 51), `Dirac` (part 52) and `Empirical` (part 53).
-     The owner settled that the remaining statrs distributions join
-     Milestone 4 (2026-12-01). **Next**: statrs's last remaining type
-     (owner, 2026-12-02): `Multinomial` (part 54, a pmf over count
-     vectors). The property checks below stay the last part (part 55). The
-     owner stopped the run after part 49 and resumed it on 2026-12-05.
+     `Categorical` (part 51), `Dirac` (part 52), `Empirical` (part 53) and
+     `Multinomial` (part 54), so every statrs distribution the owner added
+     to Milestone 4 (2026-12-01 and 2026-12-02) is checked. **Next**: the
+     property checks below, the last part (part 55). The owner stopped the
+     run after part 49 and resumed it on 2026-12-05.
    - Settled by the owner (2026-12-01): `entropy` and `median` are skipped
      for now (for every distribution; `mean` and `variance` are closed
      forms). Where the true quantile at q = 1 is +inf and statrs returns a
@@ -1613,9 +1651,8 @@ _Updated at the end of every session. Start here._
      standard near them; it needs a decision on how to judge those points
      (for example the error relative to |w|), which would be a change to
      the conventions, so the owner decides.
-   - Still to do from that decision (settled, not open): `Multinomial`
-     (see above); the other discrete
-     distributions are done through `Categorical`. The default discrete
+   - Done from that decision: every remaining distribution, the last
+     being `Multinomial` (part 54). The default discrete
      `inverse_cdf` of finding 066 is shared by every discrete distribution
      that does not override it.
    - Optional: the K result of `Inu_Knu` on the `kv` grid (finding 008's
@@ -1640,7 +1677,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 080 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 081 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1708,7 +1745,8 @@ _Updated at the end of every session. Start here._
   under 1 s together; the three `triang` datasets under 1 s together; the
   five `categorical` datasets about 1 s together; the three `dirac`
   datasets under 1 s together; the three `empirical` datasets under 1 s
-  together; a full regeneration took about
+  together; `multinomial_pmf` and `multinomial_logpmf` under 1 s each; a
+  full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).

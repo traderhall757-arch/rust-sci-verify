@@ -6,8 +6,8 @@ use crate::expected;
 use statrs::distribution::{
     Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, ContinuousCDF, Dirac,
     Discrete, DiscreteCDF, DiscreteUniform, Empirical, Erlang, Exp, FisherSnedecor, Gamma,
-    Geometric, Gumbel, Hypergeometric, InverseGamma, Laplace, Levy, LogNormal, NegativeBinomial,
-    Normal, Pareto, Poisson, StudentsT, Triangular, Uniform, Weibull,
+    Geometric, Gumbel, Hypergeometric, InverseGamma, Laplace, Levy, LogNormal, Multinomial,
+    NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Triangular, Uniform, Weibull,
 };
 use statrs::function::{beta, erf, gamma};
 use statrs::stats_tests::anderson_darling::anderson_darling;
@@ -185,6 +185,30 @@ fn uniform(p: &harness::Point) -> Uniform {
 /// weight vector `w`.
 fn categorical(p: &harness::Point) -> Categorical {
     Categorical::new(&p.inputs["w"]).expect("valid parameters")
+}
+
+/// statrs's `Multinomial::pmf` (`log` false) or `ln_pmf` (`log` true) at the
+/// point's count vector `x`, for `n` trials and the (unnormalised) weight
+/// vector `w`. The counts are whole numbers below 2^64, all exact `u64`
+/// values (some above `count`'s 1e18: their sum passes `u64::MAX`).
+fn multinomial(p: &harness::Point, log: bool) -> f64 {
+    let dist =
+        Multinomial::new(p.inputs["w"].clone(), count(p.scalar("n"))).expect("valid parameters");
+    let x: Vec<u64> = p.inputs["x"]
+        .iter()
+        .map(|&c| {
+            assert!(
+                c.fract() == 0.0 && (0.0..2f64.powi(64)).contains(&c),
+                "count vector has a value that is not a u64: {c}"
+            );
+            c as u64
+        })
+        .collect();
+    if log {
+        dist.ln_pmf(&x.into())
+    } else {
+        dist.pmf(&x.into())
+    }
 }
 
 /// The Dirac distribution: a point mass at `v` (finite or infinite).
@@ -1337,6 +1361,24 @@ fn statrs_matches_reference() {
             }],
         }
         .run(|p| Outcome::scalar(categorical(p).inverse_cdf(p.scalar("q")) as f64)),
+        Check {
+            function: "statrs::distribution::Multinomial::pmf",
+            dataset: "multinomial_pmf",
+            expected: &[Expected {
+                finding: "081-statrs-multinomial",
+                points: expected::MULTINOMIAL_PMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(multinomial(p, false))),
+        Check {
+            function: "statrs::distribution::Multinomial::ln_pmf",
+            dataset: "multinomial_logpmf",
+            expected: &[Expected {
+                finding: "081-statrs-multinomial",
+                points: expected::MULTINOMIAL_LOGPMF,
+            }],
+        }
+        .run(|p| Outcome::scalar(multinomial(p, true))),
         Check {
             function: "statrs::distribution::Dirac::cdf",
             dataset: "dirac_cdf",

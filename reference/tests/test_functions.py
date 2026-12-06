@@ -5893,3 +5893,298 @@ def test_empirical_scipy_second_opinion():
         assert abs(sf - float(exact_sf)) <= 1e-15 * max(float(exact_sf), 2.0**-1022)
     for s, p in _EMPIRICAL_PPF_GRID:
         assert functions._sc_empirical_ppf(list(s), p) == functions.empirical_quantile(s, p)
+
+
+_MULTINOMIAL_GRID = functions.MULTINOMIAL_PMF.grid()
+
+
+def _mp_multinomial(w, n, x):
+    return [mpmath.mpf(v) for v in w], mpmath.mpf(n), [mpmath.mpf(v) for v in x]
+
+
+def _multinomial_exact_pmf(w, n, x) -> Fraction:
+    """n! / prod x_i! prod (w_i / S)^x_i in exact rational arithmetic (0 off the
+    support)."""
+    if not functions.multinomial_on_support(w, n, x):
+        return Fraction(0)
+    weights = [Fraction(v) for v in w]
+    total = sum(weights)
+    value = Fraction(math.factorial(int(n)))
+    for v, c in zip(weights, x, strict=True):
+        value = value / math.factorial(int(c)) * (v / total) ** int(c)
+    return value
+
+
+def test_multinomial_grid_has_the_described_shape():
+    weights = functions._MULTINOMIAL_W
+    assert len(weights) == len(set(weights)) == 15
+    assert functions.MULTINOMIAL_LOGPMF.grid() == _MULTINOMIAL_GRID
+    assert len(_MULTINOMIAL_GRID) == len(set(_MULTINOMIAL_GRID)) == 910
+    assert _MULTINOMIAL_GRID[-1] == ((1.0, 1.0), 0.0, (2.0**63, 2.0**63))
+    for w, n, x in _MULTINOMIAL_GRID:
+        assert w in weights and n in functions._MULTINOMIAL_N or w == (1.0, 1.0)
+        assert len(x) == len(w) and all(c == math.floor(c) and 0 <= c < 2.0**64 for c in x)
+    # Every point but the wrapping one has whole counts below 2^53 (exact
+    # doubles) adding up to n or, for the one extra trial, to n + 1.
+    for w, n, x in _MULTINOMIAL_GRID[:-1]:
+        assert sum(x) in (n, n + 1) and all(c < 2.0**53 for c in x)
+    # The rounded mean adds up to n and is within 1 of the exact mean.
+    for w in weights:
+        for n in functions._MULTINOMIAL_N:
+            mean = functions._multinomial_mean_counts(w, n)
+            exact = [n * Fraction(v) / sum(map(Fraction, w)) for v in w]
+            assert sum(mean) == n and all(abs(c - e) < 1 for c, e in zip(mean, exact, strict=True))
+    # The sum of the weights overflows in double arithmetic for the last two
+    # vectors only; the ratio 1 / (1 + 1e-20) rounds to 1.
+    overflow = [w for w in weights if math.isinf(_double_sum(w))]
+    assert overflow == [(1e308, 1e308), (_LARGEST_DOUBLE, 1.0, _LARGEST_DOUBLE)]
+    assert 1.0 / (1.0 + 1e-20) == 1.0 and 1.0 / (1.0 + 1e-300) == 1.0
+    # The counts 2^63 + 2^63 wrap to 0 in u64 arithmetic.
+    assert (2**63 + 2**63) % 2**64 == 0
+
+
+def test_multinomial_poles_are_tagged_by_rule():
+    tags = functions._multinomial_logpmf_tags
+    assert tags((0.3, 0.7), 10.0, (3.0, 7.0)) == []
+    assert tags((0.3, 0.7), 10.0, (4.0, 7.0)) == [POLE]  # adds up to 11
+    assert tags((0.0, 1.0, 2.0), 5.0, (0.0, 2.0, 3.0)) == []
+    assert tags((0.0, 1.0, 2.0), 5.0, (5.0, 0.0, 0.0)) == [POLE]  # weight 0
+    assert tags((0.3, 0.7), 0.0, (0.0, 0.0)) == []
+    assert tags((1.0, 1.0), 0.0, (2.0**63, 2.0**63)) == [POLE]
+    poles = [pt for pt in _MULTINOMIAL_GRID if tags(*pt)]
+    assert len(poles) == 192
+    # One extra trial at each of the 15 x 12 (w, n), the wrapping point, and
+    # the 11 points with all n >= 1 trials in the category of weight 0.
+    assert len(poles) == 15 * 12 + 1 + 11
+    with mpmath.workdps(30):
+        for pt in poles[:5]:
+            assert functions._mp_multinomial_pmf(*_mp_multinomial(*pt)) == 0
+            with pytest.raises(ValueError):
+                functions._mp_multinomial_logpmf(*_mp_multinomial(*pt))
+    for bad in ((1.0,), (0.0, 0.0), (1.0, -1.0)):
+        with pytest.raises(ValueError):
+            functions._multinomial_weights(bad)
+    with pytest.raises(ValueError):
+        functions._multinomial_counts((1.0, 1.0), 2.0, (1.5, 0.5))
+    with pytest.raises(ValueError):
+        functions._multinomial_counts((1.0, 1.0), 2.0, (1.0, 1.0, 0.0))
+
+
+def test_multinomial_pmf_matches_the_exact_product_for_small_n():
+    # Up to n = 171: n! / prod x_i! prod (w_i / S)^x_i in exact fractions,
+    # rounded once (Python rounds a fraction correctly, subnormals included),
+    # equals the route's double; the log route equals the log of the exact
+    # value (at 2400 bits, enough for 1 / (1 + 1e-300)).
+    checked = 0
+    with mpmath.workdps(50):
+        for w, n, x in _MULTINOMIAL_GRID:
+            if n > 171:
+                continue
+            exact = _multinomial_exact_pmf(w, n, x)
+            assert to_f64(functions._mp_multinomial_pmf(*_mp_multinomial(w, n, x))) == float(exact)
+            if exact > 0:
+                ours = functions._mp_multinomial_logpmf(*_mp_multinomial(w, n, x))
+                with mpmath.workprec(2400):
+                    log_exact = mpmath.log(mpmath.mpf(exact.numerator)) - mpmath.log(
+                        mpmath.mpf(exact.denominator)
+                    )
+                assert ours == log_exact == 0 or close(ours, log_exact, digits=45)
+            checked += 1
+    assert checked == 538
+
+
+def test_multinomial_pmf_sums_to_one_for_small_n():
+    # Over every count vector adding up to n (n <= 5), the route's pmf sums to 1.
+    with mpmath.workdps(50):
+        for w in functions._MULTINOMIAL_W:
+            for n in (1, 2, 5):
+                vectors = [x for x in itertools.product(range(n + 1), repeat=len(w)) if sum(x) == n]
+                if len(vectors) > 3000:
+                    continue
+                total = mpmath.fsum(
+                    functions._mp_multinomial_pmf(*_mp_multinomial(w, n, x)) for x in vectors
+                )
+                assert close(total, 1, digits=45)
+
+
+def test_multinomial_pmf_matches_the_binomial_route_and_the_chain_of_binomials():
+    # Two categories: the binom_pmf route at p = w_0 / S. More: the product of
+    # conditional binomials, category by category (x_i successes out of the
+    # trials left, with probability w_i over the weights left), each from
+    # loggamma at 60 digits. Both are independent of the route's log1p ratios.
+    with mpmath.workdps(60):
+        for w, n, x in _MULTINOMIAL_GRID:
+            if not functions.multinomial_on_support(w, n, x):
+                continue
+            weights = [Fraction(v) for v in w]
+            ours = functions._mp_multinomial_pmf(*_mp_multinomial(w, n, x))
+            if len(w) == 2 and all(weights):
+                ratio = weights[0] / sum(weights)
+                with mpmath.extraprec(1100):
+                    p = functions._mp_frac(ratio)
+                    other = functions._mp_binom_pmf(mpmath.mpf(n), p, mpmath.mpf(x[0]))
+                assert close(ours, other, digits=50) or ours == other == 0
+                continue
+            value = mpmath.mpf(1)
+            with mpmath.extraprec(200):
+                left_trials, left_weight = int(n), sum(weights)
+                for v, c in zip(weights, x, strict=True):
+                    c = int(c)
+                    if left_trials == 0:
+                        break
+                    if v == left_weight:
+                        assert c == left_trials
+                        break
+                    q = functions._mp_frac(v / left_weight)
+                    log_term = (
+                        mpmath.loggamma(left_trials + 1)
+                        - mpmath.loggamma(c + 1)
+                        - mpmath.loggamma(left_trials - c + 1)
+                        + (c * mpmath.log(q) if c else 0)
+                        + (left_trials - c) * mpmath.log1p(-q)
+                    )
+                    value *= mpmath.exp(log_term)
+                    left_trials -= c
+                    left_weight -= v
+            assert close(ours, value, digits=45) or to_f64(ours) == to_f64(value) == 0
+
+
+def _two_sum(a: float, b: float) -> tuple[float, float]:
+    s = a + b
+    t = s - a
+    return s, (a - (s - t)) + (b - t)
+
+
+# stirlerr(m) = log m! - (m + 1/2) log m + m - log(2 pi) / 2 for m = 1..15,
+# correctly rounded (the table of Loader's method); the series above.
+_STIRLERR_TABLE = {}
+with mpmath.workdps(40):
+    for _m in range(1, 16):
+        _STIRLERR_TABLE[_m] = to_f64(
+            mpmath.loggamma(_m + 1)
+            - (_m + mpmath.mpf(1) / 2) * mpmath.log(_m)
+            + _m
+            - mpmath.log(2 * mpmath.pi) / 2
+        )
+
+
+def _stirlerr(m: float) -> float:
+    if m <= 15:
+        return _STIRLERR_TABLE[int(m)]
+    mm = m * m
+    return (1 / 12 - (1 / 360 - (1 / 1260 - (1 / 1680 - 1 / (1188 * mm)) / mm) / mm) / mm) / m
+
+
+def _bd0(x: float, mean: tuple[float, float]) -> float:
+    """Loader's deviance x log(x / M) + M - x >= 0 with M = mean[0] + mean[1]
+    (a double-double): the series (x - M) v + 2 x sum v^(2j+1) / (2j + 1) in
+    v = (x - M) / (x + M) for |v| < 1/2, with its leading term
+    (x - M)^2 / (x + M) in double-double arithmetic (Loader switches at 0.1,
+    which costs up to about x 2^-53 in x log(x / M) just above it), the
+    direct form elsewhere, where bd0 >= 0.43 x."""
+    hi, lo = mean
+    d_hi, d_err = _two_sum(x, -hi)
+    d_hi, d_lo = _two_sum(d_hi, d_err - lo)
+    if abs(d_hi) < 0.5 * (x + hi):
+        sq_hi = d_hi * d_hi
+        sq_lo = math.fma(d_hi, d_hi, -sq_hi) + 2 * d_hi * d_lo
+        den_hi, den_err = _two_sum(x, hi)
+        den_lo = den_err + lo
+        s_hi = sq_hi / den_hi
+        s_lo = (math.fma(-s_hi, den_hi, sq_hi) + sq_lo - s_hi * den_lo) / den_hi
+        terms = [s_hi, s_lo]
+        v = d_hi / den_hi
+        ej = 2 * x * v
+        v2 = v * v
+        j = 1
+        while True:
+            ej *= v2
+            term = ej / (2 * j + 1)
+            if abs(term) <= 2.0**-60 * s_hi:
+                return math.fsum(terms)
+            terms.append(term)
+            j += 1
+    return x * math.log(x / hi) + (hi - x) + lo
+
+
+def _careful_multinomial_logpmf(w, n, x) -> float:
+    """log pmf in double arithmetic as the tolerance reasons describe it: the
+    weights scaled by a power of 2 (so their sum cannot overflow), S and every
+    n w_i / S as double-double values (fma for the exact remainders), and
+    Loader's form summed with fsum. -inf off the support."""
+    if not functions.multinomial_on_support(w, n, x):
+        return -math.inf
+    if n == 0:
+        return 0.0
+    exponent = math.frexp(max(w))[1]
+    # Times a power of 2; a weight below 2^-1000 of the largest goes the log
+    # route below instead (scaling it could lose bits or underflow).
+    tiny = [v > 0 and math.frexp(v)[1] - exponent < -1000 for v in w]
+    scaled = [0.0 if t else math.ldexp(v, -exponent) for v, t in zip(w, tiny, strict=True)]
+    assert all(t or math.ldexp(s, exponent) == v for s, v, t in zip(scaled, w, tiny, strict=True))
+    s_hi, s_lo = 0.0, 0.0
+    for v in scaled:
+        s_hi, e = _two_sum(s_hi, v)
+        s_lo += e
+    s_hi, s_lo = _two_sum(s_hi, s_lo)
+    terms = [_stirlerr(n), math.log(2 * math.pi * n) / 2]
+    for v, c, t, orig in zip(scaled, x, tiny, w, strict=True):
+        if t:
+            # p_i < 2^-1000, with log p_i from the exponents (S leaves the tiny
+            # weights out: they change it by less than 2^-1000 relative). The
+            # term is -n p_i (maybe subnormal), which matters only where log pmf
+            # itself is that small, plus, for c > 0,
+            # -bd0(c, n p_i) - (-n p_i) = c log(n / c) + c log p_i + c.
+            mantissa, e_v = math.frexp(orig)
+            log_p = math.fsum(
+                (
+                    math.log(mantissa),
+                    (e_v - exponent) * math.log(2),
+                    -math.log(s_hi),
+                    -math.log1p(s_lo / s_hi),
+                )
+            )
+            # n p_i scaled back by a power of 2: one rounding where it is subnormal.
+            terms.append(-math.ldexp(n * mantissa / s_hi * (1 - s_lo / s_hi), e_v - exponent))
+            if c > 0:
+                terms.extend((c * math.log(n / c), c * log_p, c))
+                terms.extend((-_stirlerr(c), -math.log(2 * math.pi * c) / 2))
+            continue
+        q = v / s_hi
+        remainder = math.fma(-q, s_hi, v)  # v - q s_hi, exact
+        correction = (remainder - q * s_lo) / s_hi
+        m_hi = n * q
+        m_lo = math.fma(n, q, -m_hi) + n * correction
+        m_hi, m_lo = _two_sum(m_hi, m_lo)
+        if c == 0:
+            terms.extend((-m_hi, -m_lo))
+        else:
+            terms.extend((-_bd0(c, (m_hi, m_lo)), -_stirlerr(c), -math.log(2 * math.pi * c) / 2))
+    return math.fsum(terms)
+
+
+def test_multinomial_careful_method_matches_the_tolerance_reasons():
+    # Loader's form with double-double means is within 2 ulps of log pmf at
+    # every point on the support, and its exponential within the pmf tolerance
+    # (relative, or relative to the smallest normal double); at a normal pmf,
+    # |log pmf| <= 708.4, so exponentiating a correctly rounded log pmf costs at
+    # most 708.4 2^-53 = 7.9e-14.
+    worst_log, worst_pmf, worst_magnitude = 0.0, 0.0, 0.0
+    with mpmath.workdps(50):
+        for w, n, x in _MULTINOMIAL_GRID:
+            careful = _careful_multinomial_logpmf(w, n, x)
+            if functions._multinomial_logpmf_tags(w, n, x):
+                assert careful == -math.inf
+                continue
+            ref_log = functions._mp_multinomial_logpmf(*_mp_multinomial(w, n, x))
+            ref = to_f64(ref_log)
+            worst_log = max(worst_log, abs(careful - ref) / max(abs(ref), 2.0**-1022))
+            pmf_ref = to_f64(functions._mp_multinomial_pmf(*_mp_multinomial(w, n, x)))
+            pmf = math.exp(careful)
+            worst_pmf = max(worst_pmf, abs(pmf - pmf_ref) / max(pmf_ref, 2.0**-1022))
+            if ref_log >= mpmath.log(mpmath.mpf(2.0**-1022)):
+                worst_magnitude = max(worst_magnitude, -ref)
+    assert worst_log <= 2 * 2.0**-52  # 3.7e-16
+    assert worst_pmf <= 8.6e-14 < functions.MULTINOMIAL_PMF.tolerance
+    assert 600 < worst_magnitude <= 708.4
+    assert 708.4 * 2.0**-53 < 7.9e-14 < functions.MULTINOMIAL_PMF.tolerance
