@@ -1534,6 +1534,48 @@ _Updated at the end of every session. Start here._
     loop, every other point is exactly v); a copy of the default that
     returns `min()` when `min() == max()` passes every scan and grid point.
 
+- **Milestone 4, part 53: statrs Empirical** (statrs's `Empirical` `cdf`,
+  `sf` and `inverse_cdf`, on three new datasets; the empirical distribution
+  of a fixed sample s of n values, built with `Empirical::from_iter`, each
+  value with probability 1/n; SciPy's `ecdf` and NumPy's inverted-cdf
+  `quantile` as second opinions. `mean` and `variance` are not checked, as
+  for every distribution; for `Empirical` they are a streaming sample mean
+  and variance, see "Next"):
+  - New data on 21 samples (a vector input, n = 1 to 20): statrs's own test
+    and example samples, ties, decimals, -0 with 0, the `ttest_1samp`
+    pattern of 20 values, subnormal and tiny values, values 1e600 apart, a
+    few ulps apart, next to the largest double, and samples with -inf or
+    +inf (`add` drops only NaN): `empirical_cdf` and `empirical_sf` (451
+    points each: every finite value, its neighbouring doubles, halfway
+    between neighbours and fixed x from minus to plus the largest double;
+    tolerance 1e-13 as for `categorical_cdf`) and `empirical_ppf` (503
+    points: the 27 `gamma_ppf` levels, leaving out p within 1e-9 of a step
+    j / n as for `categorical_ppf`; tolerance 0, the quantile is a sample
+    value). New tag rule: `empirical_ppf` is `pole` where the quantile is an
+    infinite value (20 points). The routes count with exact double
+    comparisons and fractions, tested against sorted ranks, the definition
+    of the quantile over a dense set, the rank formula s_(ceil(n p)), and
+    careful double methods. SciPy's `ecdf` refuses infinite values (NaN at
+    55 points of each); otherwise it agrees (its `sf` is 1 - `cdf`, within
+    8.3e-16). NumPy agrees at every quantile point.
+  - `cdf` and `sf` pass every point exactly.
+  - **Finding 080** (high), approved by Claude after the checklist:
+    `inverse_cdf` is wrong at every point with 0 < p < 1 (453 points; only
+    p = 0, p = 1 and the +inf quantiles pass). `Empirical` keeps its own copy
+    of an older default bisection: from [-2, 2], doubling, then exactly 16
+    halvings, returning the midpoint. So the answer is never a sample value
+    (377 points, 5.1e-7 to 1.4e303 relative; 215 below the quantile, where
+    the cdf is still below p), it is +-inf where values pass 2^1023 (66
+    points), and it never returns where -inf values carry more than p
+    (10 points; the check runs each point in a child process, like
+    `ks_twosample`'s, so a looping call is killed and leaves no thread
+    spinning).
+  - Random scans: seed 20261236 (2,000 quantiles: wrong at every point with
+    0 < p < 1 and a finite quantile, the smallest error 1.1e-8; 45 loops)
+    and 20261237 (3,000 points, `cdf` and `sf`: all exact); a copy that
+    returns the first sorted value whose count over n reaches p passes every
+    scan and grid point.
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
@@ -1545,11 +1587,11 @@ _Updated at the end of every session. Start here._
      added Poisson's `inverse_cdf(1)`, finding 069), `NegativeBinomial`
      (part 45), `Hypergeometric` (part 46), `DiscreteUniform` (part 47),
      `Bernoulli` (part 48), `Triangular` (part 49), `Uniform` (part 50),
-     `Categorical` (part 51) and `Dirac` (part 52). The owner settled that
-     the remaining statrs distributions join Milestone 4 (2026-12-01).
-     **Next**: statrs's two remaining types, one part each (owner,
-     2026-12-02): `Empirical` (part 53), which has a cdf but no density,
-     and `Multinomial` (part 54, a pmf over count vectors). The property checks below stay the last part (part 55). The
+     `Categorical` (part 51), `Dirac` (part 52) and `Empirical` (part 53).
+     The owner settled that the remaining statrs distributions join
+     Milestone 4 (2026-12-01). **Next**: statrs's last remaining type
+     (owner, 2026-12-02): `Multinomial` (part 54, a pmf over count
+     vectors). The property checks below stay the last part (part 55). The
      owner stopped the run after part 49 and resumed it on 2026-12-05.
    - Settled by the owner (2026-12-01): `entropy` and `median` are skipped
      for now (for every distribution; `mean` and `variance` are closed
@@ -1571,13 +1613,17 @@ _Updated at the end of every session. Start here._
      standard near them; it needs a decision on how to judge those points
      (for example the error relative to |w|), which would be a change to
      the conventions, so the owner decides.
-   - Still to do from that decision (settled, not open): `Empirical` and
-     `Multinomial` (see above); the other discrete
+   - Still to do from that decision (settled, not open): `Multinomial`
+     (see above); the other discrete
      distributions are done through `Categorical`. The default discrete
      `inverse_cdf` of finding 066 is shared by every discrete distribution
      that does not override it.
    - Optional: the K result of `Inu_Knu` on the `kv` grid (finding 008's
      code path).
+   - Optional (the owner decides): `Empirical`'s `mean` and `variance`.
+     Unlike the other distributions' closed forms, they are a streaming
+     (Welford-style) sample mean and variance, updated by `add` and
+     `remove`, so they could lose accuracy; not checked in part 53.
    - Keep expected lists small: vector inputs are listed value by value, so
      samples stay at n <= 100 (see PR #29).
    - Last part of Milestone 4 (owner, 2026-12-01), after the remaining statrs
@@ -1594,7 +1640,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 079 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 080 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1661,7 +1707,8 @@ _Updated at the end of every session. Start here._
   `randint` datasets under 1 s together; the five `bernoulli` datasets
   under 1 s together; the three `triang` datasets under 1 s together; the
   five `categorical` datasets about 1 s together; the three `dirac`
-  datasets under 1 s together; a full regeneration took about
+  datasets under 1 s together; the three `empirical` datasets under 1 s
+  together; a full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).

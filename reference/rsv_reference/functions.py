@@ -6738,6 +6738,240 @@ DIRAC_PPF = Spec(
 )
 
 
+# --- Empirical distribution (the empirical cdf of a fixed sample) ---------------
+
+# statrs's Empirical, built from a sample s of n values (Empirical::from_iter;
+# NaN values are dropped by `add`, so no sample here holds one): every value
+# carries probability 1/n, ties add up. F(x) = #{i : s_i <= x} / n,
+# S(x) = P(X > x) = #{i : s_i > x} / n, and the quantile Q(p) =
+# inf{x : F(x) >= p} is the k-th smallest value with k the smallest whole
+# number with k / n >= p, for 0 < p <= 1; at p = 0 the lower end of the
+# support, the smallest value, as for the other bounded distributions
+# (uniform_ppf, dirac_ppf). Every value is a count over n or a sample value,
+# found by comparing doubles (exact) and counting, so the routes are exact
+# fractions rounded once. statrs accepts infinite values (only NaN is
+# dropped); a quantile that is an infinite value is tagged pole, as in
+# dirac_ppf. -0 and 0 are one value (they compare equal). The samples: the
+# ones in statrs's own tests and examples, ties, decimals, signed zeros, a
+# scrambled sample of 20 exact decimals (the ttest_1samp pattern), subnormal
+# and tiny values, values 1e600 apart, values a few ulps apart, values next to
+# the largest double, and samples with -inf or +inf. Sizes stay at n <= 20
+# (expected lists are listed value by value).
+_EMPIRICAL_S: tuple[tuple[float, ...], ...] = (
+    (5.0, 10.0),
+    (2.0, 2.0, 5.0, 10.0),
+    (0.0, 5.0, 10.0),
+    (0.0,),
+    (3.0, 3.0, 3.0),
+    (21.3, 38.4, 12.7, 41.6),
+    (0.1, 0.2, 0.3),
+    (-3.5, -1.25, 0.0, 0.0, 2.75),
+    (-0.0, 0.0, 1.0),
+    tuple(float(i) for i in range(1, 11)),
+    tuple(((7919 * i) % 1000 - 500) / 1000 for i in range(20)),
+    (1e-300, 2e-300),
+    (5e-324, 1e-320),
+    (-1e300, 1e300),
+    (1e10, 10000000001.0),
+    (1.0, 1.0000000000000002),
+    (1e308, _MAX_DOUBLE),
+    (-_MAX_DOUBLE, -1e308),
+    (-_MAX_DOUBLE, _MAX_DOUBLE),
+    (-math.inf, *(float(i) for i in range(1, 10))),
+    (0.0, 1.0, math.inf),
+)
+# Fixed x on every sample, as for dirac_cdf; x is finite.
+_EMPIRICAL_X_FIXED = (-_MAX_DOUBLE, -1e308, -1.0, -5e-324, 0.0, 5e-324, 1.0, 1e308, _MAX_DOUBLE)
+
+
+def _empirical_x_grid() -> list[tuple[tuple[float, ...], float]]:
+    points = []
+    for s in _EMPIRICAL_S:
+        values = sorted({v for v in s if math.isfinite(v)})
+        xs = set(_EMPIRICAL_X_FIXED)
+        for v in values:
+            xs |= {v, math.nextafter(v, -math.inf), math.nextafter(v, math.inf)}
+        # Halfway between neighbouring values (rounded; halved first so that
+        # the sum cannot overflow).
+        xs |= {a / 2 + b / 2 for a, b in itertools.pairwise(values)}
+        # -0.0 and 0.0 are one x; keep one of them (0.0).
+        xs = {0.0 if x == 0 else x for x in xs if math.isfinite(x)}
+        points.extend((s, x) for x in sorted(xs))
+    return points
+
+
+def empirical_exact(s, x) -> tuple[Fraction, Fraction]:
+    """F(x) and S(x) = P(X > x) as exact fractions: the number of values <= x
+    and > x (double comparisons, exact; infinities included) over n."""
+    values = [float(v) for v in s]
+    xx = float(x)
+    if not values or any(math.isnan(v) for v in values) or math.isnan(xx):
+        raise ValueError(f"empirical: invalid sample {s} or x {x}")
+    n = len(values)
+    below = sum(1 for v in values if v <= xx)
+    return Fraction(below, n), Fraction(n - below, n)
+
+
+def _mp_empirical_cdf(s: list[mpmath.mpf], x: mpmath.mpf) -> mpmath.mpf:
+    return _mp_frac(empirical_exact(s, x)[0])
+
+
+def _mp_empirical_sf(s: list[mpmath.mpf], x: mpmath.mpf) -> mpmath.mpf:
+    return _mp_frac(empirical_exact(s, x)[1])
+
+
+# As for categorical_ppf: every grid p with 0 < p < 1 must lie at least this
+# far (relative to t = p for p <= 1/2, 1 - p above) from the steps j / n of the
+# cdf.
+EMPIRICAL_PPF_MARGIN = CATEGORICAL_PPF_MARGIN
+
+
+def empirical_quantile(s, level) -> float:
+    """Q(p): the smallest value for p = 0; else the k-th smallest value with k
+    the smallest whole number with k / n >= p (exact fractions)."""
+    values = sorted(float(v) for v in s)
+    q = Fraction(float(level))
+    if not 0 <= q <= 1:
+        raise ValueError(f"empirical_ppf: p = {level} outside [0, 1]")
+    if q == 0:
+        return values[0]
+    n = len(values)
+    k = next(k for k in range(1, n + 1) if Fraction(k, n) >= q)
+    return values[k - 1]
+
+
+def empirical_ppf_on_step(s, level: float) -> bool:
+    """True if 0 < level < 1 lies within EMPIRICAL_PPF_MARGIN of a step j / n
+    (0 < j < n) of the cdf."""
+    if level in (0.0, 1.0):
+        return False
+    q = Fraction(level)
+    t = q if q <= Fraction(1, 2) else 1 - q
+    n = len(s)
+    for j in range(1, n):
+        step = Fraction(j, n)
+        tail = step if q <= Fraction(1, 2) else 1 - step
+        if abs(tail - t) < EMPIRICAL_PPF_MARGIN * t:
+            return True
+    return False
+
+
+def _empirical_ppf_tags(s: tuple[float, ...], p: float) -> list[str]:
+    # The quantile is a sample value: infinite where that value is.
+    return [POLE] if math.isinf(empirical_quantile(s, p)) else []
+
+
+def _mp_empirical_ppf(s: list[mpmath.mpf], level: mpmath.mpf) -> mpmath.mpf:
+    """Q(p) (called for finite quantiles only: an infinite one is a pole).
+    Refuses a point closer than EMPIRICAL_PPF_MARGIN to a step of the cdf."""
+    if empirical_ppf_on_step(s, float(level)):
+        raise ArithmeticError(f"empirical_ppf({s}, {level}): within the margin of a step")
+    return mpmath.mpf(empirical_quantile(s, level))
+
+
+def _empirical_ppf_grid() -> list[tuple[tuple[float, ...], float]]:
+    # The gamma_ppf probabilities, 0 and 1 included, leaving out the points
+    # within the margin of a step (as for categorical_ppf).
+    levels = sorted({level for _, level in _gamma_ppf_grid()})
+    return [
+        (s, level) for s in _EMPIRICAL_S for level in levels if not empirical_ppf_on_step(s, level)
+    ]
+
+
+def _sc_empirical(method: str):
+    """SciPy's ecdf (cdf, sf); it refuses infinite values, so NaN there."""
+
+    def call(s: list[float], x: float) -> float:
+        if not all(math.isfinite(v) for v in s):
+            return math.nan
+        with np.errstate(all="ignore"):  # its interpolant takes nextafter of each value
+            return float(getattr(st.ecdf(np.asarray(s, dtype=float)), method).evaluate(x))
+
+    return call
+
+
+def _sc_empirical_ppf(s: list[float], level: float) -> float:
+    return float(np.quantile(np.asarray(s, dtype=float), level, method="inverted_cdf"))
+
+
+_EMPIRICAL_S_DESCRIPTION = (
+    "21 samples s: (5, 10), (2, 2, 5, 10), (0, 5, 10), (0), (3, 3, 3), (21.3, 38.4, 12.7, 41.6), "
+    "(0.1, 0.2, 0.3), (-3.5, -1.25, 0, 0, 2.75), (-0, 0, 1), (1, 2, ..., 10), the 20 values "
+    "((7919 i) mod 1000 - 500) / 1000 for i = 0..19, (1e-300, 2e-300), (5e-324, 1e-320), "
+    "(-1e300, 1e300), (1e10, 1e10 + 1), (1, 1 + 2^-52), (1e308, M), (-M, -1e308), (-M, M), "
+    "(-inf, 1, 2, ..., 9) and (0, 1, inf), with M = 1.7976931348623157e308 the largest double "
+    "(statrs accepts every value but NaN)"
+)
+_EMPIRICAL_X_DESCRIPTION = (
+    f"{_EMPIRICAL_S_DESCRIPTION} x x in {{each finite value, the doubles next to it, halfway "
+    "between neighbouring values (rounded)} and x = -M, -1e308, -1, -5e-324, 0, 5e-324, 1, "
+    "1e308, M, kept where x is finite"
+)
+_EMPIRICAL_CDF_REASON = (
+    "The value is a whole count over n (n <= 20), both exact doubles: a careful method compares "
+    "x with each value (exact) and divides once, within half an ulp. 1e-13 as for the other "
+    "functions (categorical_cdf)"
+)
+
+EMPIRICAL_CDF = Spec(
+    name="empirical_cdf",
+    description="Empirical distribution of a sample s: cdf #{i : s_i <= x} / n",
+    inputs=("s", "x"),
+    tolerance=1e-13,
+    tolerance_reason=_EMPIRICAL_CDF_REASON,
+    grid_description=_EMPIRICAL_X_DESCRIPTION,
+    grid=_empirical_x_grid,
+    mpmath_fn=_mp_empirical_cdf,
+    scipy_name="scipy.stats.ecdf(s).cdf.evaluate(x) (NaN where s holds an infinity, which it refuses)",
+    scipy_fn=_sc_empirical("cdf"),
+)
+
+EMPIRICAL_SF = Spec(
+    name="empirical_sf",
+    description="Empirical distribution of a sample s: survival function P(X > x) = #{i : s_i > x} / n",
+    inputs=("s", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        f"{_EMPIRICAL_CDF_REASON}; the count of values above x is exact, so there is no 1 - F"
+    ),
+    grid_description=f"the empirical_cdf grid: {_EMPIRICAL_X_DESCRIPTION}",
+    grid=_empirical_x_grid,
+    mpmath_fn=_mp_empirical_sf,
+    scipy_name="scipy.stats.ecdf(s).sf.evaluate(x) (NaN where s holds an infinity, which it refuses)",
+    scipy_fn=_sc_empirical("sf"),
+)
+
+EMPIRICAL_PPF = Spec(
+    name="empirical_ppf",
+    description=(
+        "Empirical distribution of a sample s: quantile inf{x : F(x) >= p}, the k-th smallest "
+        "value with k the smallest whole number with k / n >= p"
+    ),
+    inputs=("s", "p"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "The quantile is one of the sample values, an exact double, so the answer is exact or "
+        "wrong. As for categorical_ppf, every grid p with 0 < p < 1 is at least 1e-9 (relative "
+        "to t = p for p <= 1/2, t = 1 - p above) away from every step j / n of the cdf, so a "
+        "method that compares p with the counts over n within the cdf tolerance finds exactly "
+        "this value. p = 0 gives the smallest value and p = 1 the largest (the support is "
+        "finite)"
+    ),
+    grid_description=(
+        f"{_EMPIRICAL_S_DESCRIPTION} x the gamma_ppf probabilities p (0, 5e-324, 1e-300, "
+        "1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, 1/2 - 1e-10, 1/2, "
+        "1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, 1 - 1e-10, 1 - 1e-15, 1), "
+        "leaving out the points where p is within 1e-9 of a step j / n of the cdf; the quantile "
+        "is tagged pole exactly where it is an infinite value"
+    ),
+    grid=_empirical_ppf_grid,
+    mpmath_fn=_mp_empirical_ppf,
+    scipy_name="numpy.quantile(s, p, method='inverted_cdf')",
+    scipy_fn=_sc_empirical_ppf,
+    input_tags=_empirical_ppf_tags,
+)
+
+
 # --- hypothesis tests: one-sample t-test --------------------------------------
 
 # Deterministic samples x_i = loc + z_i with z_i = ((7919 i) mod 1000 - 500) / 1000
@@ -8902,6 +9136,7 @@ ALL: tuple[Spec, ...] = (
     UNIFORM_CDF, UNIFORM_SF, UNIFORM_PPF,
     CATEGORICAL_PMF, CATEGORICAL_LOGPMF, CATEGORICAL_CDF, CATEGORICAL_SF, CATEGORICAL_PPF,
     DIRAC_CDF, DIRAC_SF, DIRAC_PPF,
+    EMPIRICAL_CDF, EMPIRICAL_SF, EMPIRICAL_PPF,
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,
