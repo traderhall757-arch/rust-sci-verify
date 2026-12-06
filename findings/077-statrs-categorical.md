@@ -144,3 +144,20 @@ division, and the logarithm against log(w_k) - log(sum) at 2200 bits.
    where it underflows and ln_1p(-(sum of the other weights) / sum) above
    1/2: it passes every grid point of the four datasets and all 3,000
    random points.
+
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 14 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Categorical` | `cdf + sf = 1` | 2 | `PROPERTIES_CATEGORICAL` |
+| `Categorical` | the cdf never decreases | 4 | `PROPERTIES_CATEGORICAL` |
+| `Categorical` | the cdf equals the running sum of the pmf | 6 | `PROPERTIES_CATEGORICAL` |
+| `Categorical` | the pmf sums to 1 | 2 | `PROPERTIES_CATEGORICAL` |

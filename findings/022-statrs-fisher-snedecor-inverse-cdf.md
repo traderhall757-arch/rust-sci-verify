@@ -149,6 +149,20 @@ d1 = d2 = 1, d1 = 2 and d2 = 2 at p from 5e-324 to 1 - 1e-15.
      computed directly, or Newton's method on the F cdf in log x, avoids
      this.
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 149 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `FisherSnedecor` | `inverse_cdf(cdf(x))` round trip | 149 | `PROPERTIES_FISHER_SNEDECOR` |
+
 ## Notes
 
 `FisherSnedecor::cdf` and `sf`: [finding 021](021-statrs-fisher-snedecor-cdf.md).

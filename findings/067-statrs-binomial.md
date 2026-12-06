@@ -218,6 +218,23 @@ ln(1 - p) = -p - p^2/2 - ... gives the same values.
 5. **Root cause**: cause 1 above (`(1.0 - p).ln()` in
    `src/distribution/binomial/mod.rs`); `ln_1p(-p)` avoids it.
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 57 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Binomial` | `cdf + sf = 1` | 5 | `PROPERTIES_BINOMIAL` |
+| `Binomial` | `inverse_cdf(cdf(x))` round trip | 4 | `PROPERTIES_BINOMIAL` |
+| `Binomial` | the cdf equals the running sum of the pmf | 34 | `PROPERTIES_BINOMIAL` |
+| `Binomial` | the pmf sums to 1 | 14 | `PROPERTIES_BINOMIAL` |
+
 ## Notes
 
 `pmf` and `ln_pmf` are the binomial likelihood, so a fit or test summed over

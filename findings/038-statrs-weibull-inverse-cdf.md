@@ -104,6 +104,20 @@ dataset.
    (206 and 6 points, all with scale above 1); scaling that power, for
    example through its exponent, would cover those too.
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 7 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Weibull` | `inverse_cdf(cdf(x))` round trip | 7 | `PROPERTIES_WEIBULL` |
+
 ## Notes
 
 Boost.Math's `weibull_distribution` computes the quantile as

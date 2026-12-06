@@ -279,6 +279,24 @@ for i < 1000, about exp(-1000^2 / 1e9) = 0.9990005.
    failures at N = 1e3 to 1e4 and those of `ln_pmf` need it as well, since
    the error is in the log terms themselves.
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 494 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Hypergeometric` | `cdf + sf = 1` | 182 | `PROPERTIES_HYPERGEOMETRIC` |
+| `Hypergeometric` | the cdf never decreases | 8 | `PROPERTIES_HYPERGEOMETRIC` |
+| `Hypergeometric` | `inverse_cdf(cdf(x))` round trip | 82 | `PROPERTIES_HYPERGEOMETRIC` |
+| `Hypergeometric` | the cdf equals the running sum of the pmf | 207 | `PROPERTIES_HYPERGEOMETRIC` |
+| `Hypergeometric` | the pmf sums to 1 | 15 | `PROPERTIES_HYPERGEOMETRIC` |
+
 ## Notes
 
 Through Fisher's test the population is the table total, so the causes

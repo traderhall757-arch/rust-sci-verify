@@ -3,6 +3,8 @@ use std::time::Duration;
 use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 
 use crate::expected;
+
+mod properties;
 use statrs::distribution::{
     Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, ContinuousCDF, Dirac,
     Discrete, DiscreteCDF, DiscreteUniform, Empirical, Erlang, Exp, FisherSnedecor, Gamma,
@@ -416,7 +418,7 @@ fn f_dist(p: &harness::Point, arg: &str, f: impl Fn(&FisherSnedecor, f64) -> f64
 
 #[test]
 fn statrs_matches_reference() {
-    let results = [
+    let mut results = vec![
         // First, and in child processes: the two-sided asymptotic method never
         // returns where the statistic is 0 or nearly 0 (finding 054), and a
         // child that loops is killed, unlike an abandoned thread.
@@ -451,6 +453,12 @@ fn statrs_matches_reference() {
         .run_isolated("verify::statrs_matches_reference", TIME_LIMIT, |p| {
             Outcome::scalar(empirical(p).inverse_cdf(p.scalar("p")))
         }),
+    ];
+    // Third, in child processes too: the property round trips of the
+    // distributions whose `inverse_cdf` loops (StudentsT, Dirac, Empirical,
+    // Beta, FisherSnedecor; findings 011, 079, 080, 020, 022).
+    results.extend(properties::isolated());
+    results.extend([
         Check {
             function: "statrs::function::gamma::gamma",
             dataset: "gamma",
@@ -1673,6 +1681,11 @@ fn statrs_matches_reference() {
                 anderson_darling(x, &exponential())
             })
         }),
+    ]);
+    // Before the time-limited tail, whose abandoned busy threads would slow
+    // them down: the property checks (`properties.rs`).
+    results.extend(properties::checks());
+    results.extend([
         // Time-limited: the default discrete `inverse_cdf` doubles an upper
         // bound until the cdf reaches p and then bisects, so a cdf that never
         // reaches p could keep it searching.
@@ -1744,6 +1757,6 @@ fn statrs_matches_reference() {
         .run_with_time_limit(TIME_LIMIT, |p| {
             Outcome::scalar(students_t(p.scalar("df")).inverse_cdf(p.scalar("p")))
         }),
-    ];
+    ]);
     finish("statrs", &results);
 }

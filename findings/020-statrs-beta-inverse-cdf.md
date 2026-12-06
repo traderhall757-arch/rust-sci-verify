@@ -154,3 +154,17 @@ of about 1e-997, 0 as a double, and SciPy's 2.2e-308 is also wrong; at
      x f(x) / p. The others are quantiles near 0 or 1 with b or a small
      (e.g. 5.1e-9 at a = 1e4, b = 0.1, p = 0.5, x = 0.99999994), where the
      absolute stopping rule ends the iteration early.
+
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 131 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Beta` | `inverse_cdf(cdf(x))` round trip | 131 | `PROPERTIES_BETA` |

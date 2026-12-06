@@ -89,6 +89,21 @@ with 1/x > 1.8e308 is below e^-1e308, far below the smallest double.
    infinite, which are the correctly rounded values there) removes all 423
    panics of the scan and changes no other result.
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 75 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `InverseGamma` | `cdf + sf = 1` | 30 | `PROPERTIES_INVERSE_GAMMA` |
+| `InverseGamma` | the cdf never decreases | 45 | `PROPERTIES_INVERSE_GAMMA` |
+
 ## Notes
 
 Only rate 1 is checked. The off-grid scan's other

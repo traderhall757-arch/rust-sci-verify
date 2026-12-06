@@ -73,6 +73,20 @@ power and against cdf(ppf(p)) = p.
    h = (1 - p)^(-1/(2 alpha)) and returns `scale * h * h`: it passes every
    grid point (worst 1.9e-14) and all 20,000 random points (worst 9.7e-14).
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 2 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Pareto` | `inverse_cdf(cdf(x))` round trip | 2 | `PROPERTIES_PARETO` |
+
 ## Notes
 
 1 - p is exact for p >= 1/2, so the overflowing case loses nothing in the

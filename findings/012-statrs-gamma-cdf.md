@@ -171,6 +171,21 @@ the double.
      number. Scaling in log space instead, `exp(ax + ln(sum / a))`, gives
      both subnormal points exactly.
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 12 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Poisson` | `inverse_cdf(cdf(x))` round trip | 11 | `PROPERTIES_POISSON` |
+| `Poisson` | the cdf equals the running sum of the pmf | 1 | `PROPERTIES_POISSON` |
+
 ## Notes
 
 `gamma_lr` and `gamma_ur` are also public (`statrs::function::gamma`), so

@@ -82,3 +82,17 @@ location -2^1023, scale 2^1023 among others.
    -inf and +inf at p = 0 and 1 and b (mu / b + L) where b L overflows:
    it passes every grid point and all 22,000 random points (worst 1.5e-15
    on the first scan, 1.6e-14 on the second).
+
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 204 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Laplace` | `inverse_cdf(cdf(x))` round trip | 204 | `PROPERTIES_LAPLACE` |

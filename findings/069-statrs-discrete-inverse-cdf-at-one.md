@@ -169,6 +169,22 @@ grid).
    (finding 019) and when p^r rounds to 1; then 0 is returned at q = 1.
    Otherwise `max()`, `u64::MAX`, is returned.
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 757 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Geometric` | `inverse_cdf(cdf(x))` round trip | 189 | `PROPERTIES_GEOMETRIC` |
+| `NegativeBinomial` | `inverse_cdf(cdf(x))` round trip | 276 | `PROPERTIES_NEGATIVE_BINOMIAL` |
+| `Poisson` | `inverse_cdf(cdf(x))` round trip | 292 | `PROPERTIES_POISSON` |
+
 ## Notes
 
 A level of exactly 1 comes up when a caller asks for the end of a 100%

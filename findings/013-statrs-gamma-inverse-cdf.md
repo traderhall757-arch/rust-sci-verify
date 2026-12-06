@@ -161,6 +161,22 @@ dataset's route is tested by P(a, x) = p to 40 digits
    to 3, the 40 [40] points left are the 13 [13] at p = 5e-324 (cause 4)
    and 27 [27] with a >= 1e4 and errors of 2.2e-13 to 1.3e-12 (cause 5).
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 79 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `ChiSquared` | `inverse_cdf(cdf(x))` round trip | 28 | `PROPERTIES_CHI_SQUARED` |
+| `Erlang` | `inverse_cdf(cdf(x))` round trip | 20 | `PROPERTIES_ERLANG` |
+| `Gamma` | `inverse_cdf(cdf(x))` round trip | 31 | `PROPERTIES_GAMMA` |
+
 ## Notes
 
 statrs's `StudentsT::inverse_cdf` (finding 011) has an independent

@@ -152,3 +152,18 @@ of the density at six points.
    (c - a) / w + ((x - c) / w)(((b - c) + (b - x)) / (b - c)), and halves
    the inputs first when they are above 2^1000: it passes every grid point
    of both datasets and all 3,000 random points of each function.
+
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 471 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Triangular` | `cdf + sf = 1` | 234 | `PROPERTIES_TRIANGULAR` |
+| `Triangular` | the cdf never decreases | 237 | `PROPERTIES_TRIANGULAR` |
