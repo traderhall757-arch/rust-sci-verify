@@ -5,9 +5,9 @@ use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 use crate::expected;
 use statrs::distribution::{
     Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, ContinuousCDF, Dirac,
-    Discrete, DiscreteCDF, DiscreteUniform, Erlang, Exp, FisherSnedecor, Gamma, Geometric, Gumbel,
-    Hypergeometric, InverseGamma, Laplace, Levy, LogNormal, NegativeBinomial, Normal, Pareto,
-    Poisson, StudentsT, Triangular, Uniform, Weibull,
+    Discrete, DiscreteCDF, DiscreteUniform, Empirical, Erlang, Exp, FisherSnedecor, Gamma,
+    Geometric, Gumbel, Hypergeometric, InverseGamma, Laplace, Levy, LogNormal, NegativeBinomial,
+    Normal, Pareto, Poisson, StudentsT, Triangular, Uniform, Weibull,
 };
 use statrs::function::{beta, erf, gamma};
 use statrs::stats_tests::anderson_darling::anderson_darling;
@@ -190,6 +190,12 @@ fn categorical(p: &harness::Point) -> Categorical {
 /// The Dirac distribution: a point mass at `v` (finite or infinite).
 fn dirac(v: f64) -> Dirac {
     Dirac::new(v).expect("valid parameters")
+}
+
+/// The empirical distribution of the point's sample `s` (every value has
+/// probability 1/n; ties add up).
+fn empirical(p: &harness::Point) -> Empirical {
+    p.inputs["s"].iter().copied().collect()
 }
 
 /// The Bernoulli distribution (one trial) with success probability `p`.
@@ -405,6 +411,21 @@ fn statrs_matches_reference() {
                 ks2_method(p.scalar("method")),
                 NaNPolicy::Error,
             ))
+        }),
+        // Second, also in child processes: its own bisection doubles a lower
+        // bound from -2 while the cdf stays above p, which never ends where
+        // -inf values carry more than p (finding 080); a looping child is
+        // killed instead of leaving a busy thread for the checks after it.
+        Check {
+            function: "statrs::distribution::Empirical::inverse_cdf",
+            dataset: "empirical_ppf",
+            expected: &[Expected {
+                finding: "080-statrs-empirical-inverse-cdf",
+                points: expected::EMPIRICAL_PPF,
+            }],
+        }
+        .run_isolated("verify::statrs_matches_reference", TIME_LIMIT, |p| {
+            Outcome::scalar(empirical(p).inverse_cdf(p.scalar("p")))
         }),
         Check {
             function: "statrs::function::gamma::gamma",
@@ -1328,6 +1349,18 @@ fn statrs_matches_reference() {
             expected: &[],
         }
         .run(|p| Outcome::scalar(dirac(p.scalar("v")).sf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Empirical::cdf",
+            dataset: "empirical_cdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(empirical(p).cdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Empirical::sf",
+            dataset: "empirical_sf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(empirical(p).sf(p.scalar("x")))),
         Check {
             function: "statrs::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",

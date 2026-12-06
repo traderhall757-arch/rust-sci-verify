@@ -5775,3 +5775,121 @@ def test_dirac_scipy_second_opinion_agrees_except_at_p_zero():
     for v, p in _DIRAC_PPF_GRID:
         expected = v - 1 if p == 0 else v
         assert functions._sc_dirac("ppf")(v, p) == expected
+
+
+_EMPIRICAL_GRID = functions.EMPIRICAL_CDF.grid()
+_EMPIRICAL_PPF_GRID = functions.EMPIRICAL_PPF.grid()
+
+
+def test_empirical_grid_has_the_described_shape():
+    assert len(_EMPIRICAL_GRID) == 451
+    assert len(_EMPIRICAL_PPF_GRID) == 503
+    assert functions.EMPIRICAL_SF.grid() == _EMPIRICAL_GRID
+    samples = set(functions._EMPIRICAL_S)
+    assert len(samples) == 21
+    assert {s for s, _ in _EMPIRICAL_GRID} == samples == {s for s, _ in _EMPIRICAL_PPF_GRID}
+    assert max(len(s) for s in samples) == 20
+    assert all(not math.isnan(v) for s in samples for v in s)
+    assert any(-math.inf in s for s in samples) and any(math.inf in s for s in samples)
+    points = set(_EMPIRICAL_GRID)
+    for s, x in _EMPIRICAL_GRID:
+        assert math.isfinite(x)
+    for s in samples:
+        # Every finite value and both neighbouring doubles (where finite).
+        for v in s:
+            if math.isfinite(v):
+                near = {v, math.nextafter(v, -math.inf), math.nextafter(v, math.inf)}
+                assert {(s, 0.0 if x == 0 else x) for x in near if math.isfinite(x)} <= points
+    # The infinite quantiles, and only they, are poles; no grid p is within the
+    # margin of a step j / n.
+    poles = 0
+    for s, p in _EMPIRICAL_PPF_GRID:
+        is_pole = POLE in functions._empirical_ppf_tags(s, p)
+        assert is_pole == math.isinf(functions.empirical_quantile(s, p))
+        poles += is_pole
+        assert not functions.empirical_ppf_on_step(s, p)
+    assert poles == 20
+
+
+def test_empirical_routes_match_sorted_ranks():
+    # F(x) and S(x) against the rank of x in the sorted values (bisect), F + S =
+    # 1, and F never decreases in x for each sample.
+    import bisect
+
+    last: dict[tuple, tuple[float, mpmath.mpf]] = {}
+    with mpmath.workdps(50):
+        for s, x in _EMPIRICAL_GRID:
+            values = sorted(s)
+            rank = bisect.bisect_right(values, x)
+            cdf = functions._mp_empirical_cdf(mp(*s), mpmath.mpf(x))
+            sf = functions._mp_empirical_sf(mp(*s), mpmath.mpf(x))
+            assert functions.empirical_exact(s, x) == (
+                Fraction(rank, len(s)),
+                Fraction(len(s) - rank, len(s)),
+            )
+            assert cdf == mpmath.mpf(rank) / len(s)
+            assert cdf + sf == 1
+            if s in last:
+                assert last[s][0] < x and last[s][1] <= cdf
+            last[s] = (x, cdf)
+    # -0 and 0 are one value: F(0) counts both.
+    assert functions.empirical_exact((-0.0, 0.0, 1.0), 0.0) == (Fraction(2, 3), Fraction(1, 3))
+
+
+def test_empirical_ppf_matches_the_definition_and_the_rank_formula():
+    # Q(p) = inf{x : F(x) >= p} over a dense test set (every value, every grid
+    # x, -inf and inf) for 0 < p <= 1, the smallest value at p = 0, and the
+    # rank formula Q(p) = s_(ceil(n p)) in exact arithmetic.
+    xs: dict[tuple, set[float]] = {}
+    for s, x in _EMPIRICAL_GRID:
+        xs.setdefault(s, set(s) | {-math.inf, math.inf}).add(x)
+    for s, p in _EMPIRICAL_PPF_GRID:
+        q = functions.empirical_quantile(s, p)
+        values = sorted(s)
+        if p == 0:
+            assert q == values[0]
+            continue
+        n = len(s)
+        k = math.ceil(Fraction(p) * n)
+        assert q == values[k - 1]
+        smallest = min(x for x in xs[s] if functions.empirical_exact(s, x)[0] >= Fraction(p))
+        assert q == smallest
+        if not math.isinf(q):
+            assert functions._mp_empirical_ppf(mp(*s), mpmath.mpf(p)) == q
+    with pytest.raises(ArithmeticError):
+        functions._mp_empirical_ppf(mp(5.0, 10.0), mpmath.mpf(0.5))
+
+
+def test_empirical_careful_methods_match_the_tolerance_reasons():
+    # cdf and sf: count / n in one double division is the reference itself.
+    # Quantile: the first sorted value whose cumulative count / n (one double
+    # division) reaches p gives the reference at every grid point.
+    for s, x in _EMPIRICAL_GRID:
+        n = len(s)
+        below = sum(1 for v in s if v <= x)
+        assert below / n == to_f64(functions._mp_empirical_cdf(mp(*s), mpmath.mpf(x)))
+        assert (n - below) / n == to_f64(functions._mp_empirical_sf(mp(*s), mpmath.mpf(x)))
+    for s, p in _EMPIRICAL_PPF_GRID:
+        values = sorted(s)
+        careful = (
+            values[0] if p == 0 else next(v for i, v in enumerate(values) if (i + 1) / len(s) >= p)
+        )
+        assert careful == functions.empirical_quantile(s, p)
+
+
+def test_empirical_scipy_second_opinion():
+    # SciPy's ecdf refuses infinite values (NaN there); elsewhere its cdf is the
+    # reference and its sf (1 - cdf, which cancels) within 1e-15 relative, far
+    # inside the tolerance (worst 8.3e-16). NumPy's inverted-cdf quantile
+    # is the reference at every point, infinite quantiles included.
+    for s, x in _EMPIRICAL_GRID:
+        cdf = functions._sc_empirical("cdf")(list(s), x)
+        sf = functions._sc_empirical("sf")(list(s), x)
+        if not all(math.isfinite(v) for v in s):
+            assert math.isnan(cdf) and math.isnan(sf)
+            continue
+        exact_cdf, exact_sf = functions.empirical_exact(s, x)
+        assert cdf == float(exact_cdf)
+        assert abs(sf - float(exact_sf)) <= 1e-15 * max(float(exact_sf), 2.0**-1022)
+    for s, p in _EMPIRICAL_PPF_GRID:
+        assert functions._sc_empirical_ppf(list(s), p) == functions.empirical_quantile(s, p)
