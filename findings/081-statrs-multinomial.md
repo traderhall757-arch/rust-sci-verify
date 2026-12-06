@@ -192,3 +192,17 @@ enforces this).
    power of 2, logs of tiny ratios from their exponents) and a checked
    sum of the counts give results within tolerance at every grid and
    random point (tested for the grid in `reference/tests/test_functions.py`).
+
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 17 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Multinomial` | the pmf sums to 1 | 17 | `PROPERTIES_MULTINOMIAL` |

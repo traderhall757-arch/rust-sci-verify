@@ -158,6 +158,22 @@ r = 0.5, p = 0.999, k = 0 the log pmf is r log p = 0.5 log(0.999) =
      1 - p rounds to 1 `beta_reg` returns exactly 1. `cdf` passes p itself
      (`beta_reg(r, k + 1.0, p)`) and has no such step.
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 168 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `NegativeBinomial` | `cdf + sf = 1` | 41 | `PROPERTIES_NEGATIVE_BINOMIAL` |
+| `NegativeBinomial` | the cdf equals the running sum of the pmf | 107 | `PROPERTIES_NEGATIVE_BINOMIAL` |
+| `NegativeBinomial` | the pmf sums to 1 | 20 | `PROPERTIES_NEGATIVE_BINOMIAL` |
+
 ## Notes
 
 The negative binomial is the usual model for overdispersed counts (RNA-seq

@@ -109,3 +109,18 @@ points, one of them on a support whose width overflows.
    finite, (x / 2 - a / 2) / (b / 2 - a / 2): it passes every grid point
    of both datasets (worst 1.2e-16) and all 3,000 random points of each
    function.
+
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 158 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Uniform` | `cdf + sf = 1` | 146 | `PROPERTIES_UNIFORM` |
+| `Uniform` | the cdf never decreases | 12 | `PROPERTIES_UNIFORM` |

@@ -113,6 +113,21 @@ series gives the same value: pmf = e^-(1/(12 k) - ...) / sqrt(2 pi k) =
    R's `dpois`; Boost's `gamma_p_derivative` uses log1pmx) keeps every term
    small.
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 5 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Poisson` | the cdf equals the running sum of the pmf | 2 | `PROPERTIES_POISSON` |
+| `Poisson` | the pmf sums to 1 | 3 | `PROPERTIES_POISSON` |
+
 ## Notes
 
 The pmf of a Poisson count with a large mean is common (event counts,

@@ -138,6 +138,20 @@ e^(-1/x), so the quantile is -1 / log(p), which gives the mpmath value.
      scan points of this group are all that fail, plus the 2 near-tolerance
      scan points above (2.0e-13 and 2.1e-13).
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 9 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `InverseGamma` | `inverse_cdf(cdf(x))` round trip | 9 | `PROPERTIES_INVERSE_GAMMA` |
+
 ## Notes
 
 `InverseGamma::pdf` itself is public, so the overflow in cause 1 also gives

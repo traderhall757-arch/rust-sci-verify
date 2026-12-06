@@ -636,6 +636,21 @@ k >= 0 with F(k) >= q, a double being a dyadic fraction).
    1 - q >= p, both sides exact for doubles at q >= 1/2) would be right
    everywhere; so would testing q = 1 first.
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 100 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `DiscreteUniform` | `inverse_cdf(cdf(x))` round trip | 27 | `PROPERTIES_DISCRETE_UNIFORM` |
+| `NegativeBinomial` | `inverse_cdf(cdf(x))` round trip | 73 | `PROPERTIES_NEGATIVE_BINOMIAL` |
+
 ## Notes
 
 statrs documents the default discrete `inverse_cdf` as possibly

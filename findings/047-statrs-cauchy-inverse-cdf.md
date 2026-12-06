@@ -207,3 +207,17 @@ scale-2^1023 parameters).
    and all 20,000 + 2,000 + 2,000 random points (worst 6.0e-15 on the
    first scan, 3.3e-14 on the second and third, from mu + b T
    cancelling).
+
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 59 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Cauchy` | `inverse_cdf(cdf(x))` round trip | 59 | `PROPERTIES_CAUCHY` |

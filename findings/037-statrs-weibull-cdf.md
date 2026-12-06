@@ -117,6 +117,21 @@ the last digit at every row except the subnormal sf (3.8e-14 relative to
    cdf, 5.4e-14 sf) and every random point of both scans (worst 2.2e-16,
    5.3e-14).
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 302 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Weibull` | `cdf + sf = 1` | 150 | `PROPERTIES_WEIBULL` |
+| `Weibull` | the cdf never decreases | 152 | `PROPERTIES_WEIBULL` |
+
 ## Notes
 
 Boost.Math's `weibull_distribution` computes the cdf as

@@ -128,6 +128,21 @@ in `reference/tests/test_functions.py`.
    relative), leaves 237 of the scan's 10,000 evaluations failing, all of
    them finding 012's (k >= 1454 or subnormal results).
 
+## Property checks (added 2026-12-06)
+
+Part 55 checks identities between statrs's own functions over the reference
+points (`crates/check-statrs/src/verify/properties.rs`, conventions section
+"Property checks"). 117 property points fail through this finding's
+causes: each is listed where the function this finding covers fails at one of
+the points the property uses, or, for a sum or a round trip, where this
+finding's cause is the only failing function the property calls. No new cause
+appears.
+
+| Distribution | Property | Failing points | List in `expected.rs` |
+|---|---|---|---|
+| `Chi` | `cdf + sf = 1` | 52 | `PROPERTIES_CHI` |
+| `Chi` | the cdf never decreases | 65 | `PROPERTIES_CHI` |
+
 ## Notes
 
 `gamma_lr`'s treatment of the five smallest subnormals as 0 (cause 2) is

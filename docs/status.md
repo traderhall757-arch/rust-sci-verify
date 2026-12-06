@@ -1615,22 +1615,48 @@ _Updated at the end of every session. Start here._
     point) and 20261239 (500 count vectors adding up past 2^64: all panic in
     a debug build).
 
+- **Milestone 4, part 55: property checks over the statrs distributions**
+  (the last part of Milestone 4; `crates/check-statrs/src/verify/properties.rs`,
+  conventions section "Property checks"). Identities between statrs's own
+  functions over the existing reference points, no new data: `cdf + sf = 1`
+  and "the cdf never decreases" for all 29 univariate distributions; "the
+  cdf equals the running sum of the pmf" for the 8 discrete ones with a pmf
+  and cdf; "the pmf sums to 1" for those and `Multinomial`; and the
+  `inverse_cdf(cdf(x))` round trip for all 29. 104 checks, 78,415 points.
+  - Tolerances from the mathematics (the largest error functions within
+    their own tolerances could produce, plus the property's own rounding),
+    so a correct statrs cannot fail one. The round trip judges statrs's
+    quantile against the exact quantile of every value within the cdf's
+    tolerance of the cdf value it was given (statrs searches its own cdf),
+    with bounds from the reference data alone; a finite answer where that
+    quantile is infinite is crate wrong (owner's rule, 2026-12-01).
+  - Panics in `cdf`, `sf` or `pmf` are crate wrong at that point and NaN in
+    sums. The round trips of `StudentsT`, `Dirac`, `Empirical`, `Beta` and
+    `FisherSnedecor` (whose `inverse_cdf` loops) run in child processes with
+    a time limit per point.
+  - 4,276 points fail (4,213 crate wrong, 63 both wrong), every one through
+    a cause an existing finding already describes; 28 findings got a
+    "Property checks" section with their counts. **No new finding** (next
+    number stays 082). Largest groups: `inverse_cdf(1)` finite where the
+    quantile is +inf (finding 069, 757 points), Hypergeometric (052, 494),
+    Triangular cdf (073, 471), NegativeBinomial/Binomial cdf through
+    `beta_reg` (019, 411), Weibull cdf (037, 302). The sums also show pmf
+    digit loss that the grid points alone miss (Binomial near n = 1e4,
+    067; Poisson from lambda = 500, 065).
+  - 182 points are SciPy wrong (SciPy's own cdf and sf, properties 1 and 2)
+    and 2,863 are conventions (round trips at q = 0 or 1 where the quantile
+    is infinite and statrs returns an infinity, NaN or an error).
+
 ## Next
 
-1. **Milestone 4, continued** (next session; one family per PR):
-   - All statrs hypothesis tests are now checked, and so is every puruspe
-     family: the error functions, `beta`, `dawson`, `faddeeva` (upper half
-     plane) and the Lambert W functions (complex `lambert_w` in the region
-     where both parts keep one sign). statrs `Poisson` is checked
-     (part 42), `Binomial` (part 43), `Geometric` (part 44, which also
-     added Poisson's `inverse_cdf(1)`, finding 069), `NegativeBinomial`
-     (part 45), `Hypergeometric` (part 46), `DiscreteUniform` (part 47),
-     `Bernoulli` (part 48), `Triangular` (part 49), `Uniform` (part 50),
-     `Categorical` (part 51), `Dirac` (part 52), `Empirical` (part 53) and
-     `Multinomial` (part 54), so every statrs distribution the owner added
-     to Milestone 4 (2026-12-01 and 2026-12-02) is checked. **Next**: the
-     property checks below, the last part (part 55). The owner stopped the
-     run after part 49 and resumed it on 2026-12-05.
+1. **Milestone 4 is complete** (2026-12-06, part 55, the property checks).
+   **Next**: Milestone 5 (`betai`/`gammp` accuracy floor) or Milestone 6
+   (gap map); each needs the owner's go-ahead before it starts. Notes kept
+   from Milestone 4:
+   - All statrs hypothesis tests are checked, every puruspe family, and
+     every statrs distribution the owner added to Milestone 4 (2026-12-01
+     and 2026-12-02): `Poisson` (part 42) to `Multinomial` (part 54), then
+     the property checks over all of them (part 55).
    - Settled by the owner (2026-12-01): `entropy` and `median` are skipped
      for now (for every distribution; `mean` and `variance` are closed
      forms). Where the true quantile at q = 1 is +inf and statrs returns a
@@ -1663,11 +1689,6 @@ _Updated at the end of every session. Start here._
      `remove`, so they could lose accuracy; not checked in part 53.
    - Keep expected lists small: vector inputs are listed value by value, so
      samples stay at n <= 100 (see PR #29).
-   - Last part of Milestone 4 (owner, 2026-12-01), after the remaining statrs
-     distributions and before Milestone 5: property checks over the existing
-     reference points (cdf never decreases, cdf + sf = 1, discrete cdf equals
-     the running sum of pmf, pmf sums to 1, inverse_cdf(cdf(x)) round-trips).
-     A "Checks changed" convention item; see `docs/roadmap.md`.
 2. Nothing is submitted upstream until the whole project is done and tested
    (owner, 2026-10-14). The puruspe fork (`traderhall757-arch/puruspe`,
    branch `fix-betai`) still holds the old commit; replace it with the

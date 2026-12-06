@@ -85,6 +85,37 @@ and its child is killed. Such a check comes first in its test, so that the
 checks before it, which every child skips, do not even load their data
 again.
 
+## Property checks
+
+Since Milestone 4, part 55 (2026-12-06), check-statrs also checks identities
+between statrs's own functions, over the existing reference points (no new
+data): `cdf + sf = 1`; the cdf never decreases between neighbouring grid
+points; for discrete distributions, the cdf equals the running sum of the
+pmf, and the pmf sums to 1 (also for `Multinomial`, over every count
+vector); and the `inverse_cdf(cdf(x))` round trip. Each property is a check
+of its own in the report, with the usual verdicts and expected-failure lists.
+
+- **Tolerances come from the mathematics**: each is the largest error that
+  functions meeting their own datasets' tolerances, plus the rounding of the
+  property's own arithmetic, could reach, so a correct crate cannot fail. The
+  derivations are in `crates/check-statrs/src/verify/properties.rs`.
+- **The round trip allows for the cdf's own tolerance**: `inverse_cdf`
+  searches the crate's cdf, so its answer is judged against the exact
+  quantile of every value within the cdf dataset's tolerance of the cdf value
+  it was given. The interval comes from the reference data alone (domain ends,
+  cdf grid, quantile data). Where it is a single infinite value, the rule for
+  tagged points above applies: a finite answer is crate wrong.
+- **Panics and loops**: a panic in a function a property calls is that
+  point's outcome (crate wrong) and counts as NaN in a sum. Round trips of
+  distributions whose `inverse_cdf` loops run as `Check::run_isolated`.
+- **SciPy's column**: `cdf + sf = 1` and the monotone check are also judged
+  on SciPy's values; the other properties need values off the grid, so SciPy
+  has no opinion and a failure is crate wrong.
+- **Findings**: a property failure cites the finding of the failing function
+  it calls, or, where no called function fails on the grid, the finding whose
+  cause the property shows (for example a pmf that loses digits off the grid).
+  A failure no finding explains needs a new finding.
+
 ## Expected failures
 
 A crate-wrong point does not fail CI only if the check crate lists it as an
