@@ -1500,6 +1500,40 @@ _Updated at the end of every session. Start here._
     every grid point and every scan point, except 4 quantiles at a
     subnormal q (see "Known problems").
 
+- **Milestone 4, part 52: statrs Dirac** (statrs's `Dirac` `cdf`, `sf` and
+  `inverse_cdf`, on three new datasets; a point mass at v, with a cdf but no
+  density; SciPy has no point mass, so its second opinion is `rv_discrete`
+  with all probability at 0, shifted by `loc = v`):
+  - New data on 19 values v: 0, +-1, 0.1, 3, -5, +-1e-300, +-5e-324,
+    2^-1022, +-1e10, +-1e308, +-the largest double and +-inf (`Dirac::new`
+    rejects only NaN; statrs's own tests construct `Dirac(inf)`, so the
+    infinities are accepted parameters; these are the first infinite inputs
+    in any dataset): `dirac_cdf` and `dirac_sf` (219 points each: x = v, the
+    doubles next to v, v -+ 1 rounded, and fixed x from minus to plus the
+    largest double, kept where x is finite) and `dirac_ppf` (513 points: the
+    27 `gamma_ppf` levels including 0 and 1; the quantile is v at every p).
+    Tolerance 0 for all three: every value is exactly 0, 1 or v. New tag
+    rule: `dirac_ppf` is `pole` where v is infinite (the quantile is
+    infinite, as `gamma_ppf` at p = 1; 54 points). The routes are tested
+    against the definitions (exact rationals; the smallest x with
+    F(x) >= p), as the limit of the uniform cdf and quantile on (v - h, v)
+    with h = 2^-1200, and against SciPy, which agrees everywhere except
+    `ppf` at q = 0 (v - 1, its discrete convention; 13 "SciPy wrong"
+    points).
+  - `cdf` and `sf` pass every point exactly (also at v = +-inf and x = v).
+    `inverse_cdf` returns exactly v at every point but 25:
+  - **Finding 079** (high), approved by Claude after the checklist:
+    `inverse_cdf` **never returns** for v = -inf and any 0 < p < 1 (25
+    points; it returns -inf at p = 0 and 1, and is right for v = +inf).
+    `Dirac` uses the default bisection `inverse_cdf`, which brackets the
+    root by doubling `low` from -2 while `cdf(low) > p`; at v = -inf the cdf
+    is 1 everywhere, so `low` reaches -inf and the loop never ends. The
+    check runs with the time limit, next to the other looping quantiles.
+  - Random scans: seed 20261234 (3,000 points, `cdf` and `sf`: all exact)
+    and 20261235 (2,000 quantiles: all 215 with v = -inf and 0 < p < 1
+    loop, every other point is exactly v); a copy of the default that
+    returns `min()` when `min() == max()` passes every scan and grid point.
+
 ## Next
 
 1. **Milestone 4, continued** (next session; one family per PR):
@@ -1510,13 +1544,12 @@ _Updated at the end of every session. Start here._
      (part 42), `Binomial` (part 43), `Geometric` (part 44, which also
      added Poisson's `inverse_cdf(1)`, finding 069), `NegativeBinomial`
      (part 45), `Hypergeometric` (part 46), `DiscreteUniform` (part 47),
-     `Bernoulli` (part 48), `Triangular` (part 49), `Uniform` (part 50) and
-     `Categorical` (part 51). The owner settled that the remaining statrs
-     distributions join Milestone 4 (2026-12-01).
-     **Next**: statrs's three remaining types, one part each (owner,
-     2026-12-02): `Dirac` (part 52) and `Empirical` (part 53), which have a
-     cdf but no density, and `Multinomial` (part 54, a pmf over count
-     vectors). The property checks below stay the last part (part 55). The
+     `Bernoulli` (part 48), `Triangular` (part 49), `Uniform` (part 50),
+     `Categorical` (part 51) and `Dirac` (part 52). The owner settled that
+     the remaining statrs distributions join Milestone 4 (2026-12-01).
+     **Next**: statrs's two remaining types, one part each (owner,
+     2026-12-02): `Empirical` (part 53), which has a cdf but no density,
+     and `Multinomial` (part 54, a pmf over count vectors). The property checks below stay the last part (part 55). The
      owner stopped the run after part 49 and resumed it on 2026-12-05.
    - Settled by the owner (2026-12-01): `entropy` and `median` are skipped
      for now (for every distribution; `mean` and `variance` are closed
@@ -1538,8 +1571,8 @@ _Updated at the end of every session. Start here._
      standard near them; it needs a decision on how to judge those points
      (for example the error relative to |w|), which would be a change to
      the conventions, so the owner decides.
-   - Still to do from that decision (settled, not open): `Dirac`,
-     `Empirical` and `Multinomial` (see above); the other discrete
+   - Still to do from that decision (settled, not open): `Empirical` and
+     `Multinomial` (see above); the other discrete
      distributions are done through `Categorical`. The default discrete
      `inverse_cdf` of finding 066 is shared by every discrete distribution
      that does not override it.
@@ -1561,7 +1594,7 @@ _Updated at the end of every session. Start here._
 
 - Findings 001 to 004 approved; finding 005 approved (same day, after PR #12).
   Finding 006 and the J part of 005 approved by Claude (checklist); findings
-  007 to 074 likewise (and finding 002's two extensions, 2026-10-15).
+  007 to 079 likewise (and finding 002's two extensions, 2026-10-15).
 - **Claude approves future findings itself**, after the confirmation
   checklist in `findings/README.md` (reproduction, arbiter check, second
   opinion, off-grid check, root cause). Upstream contact still needs the
@@ -1627,7 +1660,8 @@ _Updated at the end of every session. Start here._
   `hypergeom_sf` under 3 s each, `hypergeom_ppf` about 46 s; the five
   `randint` datasets under 1 s together; the five `bernoulli` datasets
   under 1 s together; the three `triang` datasets under 1 s together; the
-  five `categorical` datasets about 1 s together; a full regeneration took about
+  five `categorical` datasets about 1 s together; the three `dirac`
+  datasets under 1 s together; a full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
   x = 0 (a pole; `Jnu_Ynu` documents a panic there).

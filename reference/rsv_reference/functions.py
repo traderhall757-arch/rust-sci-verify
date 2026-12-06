@@ -6605,6 +6605,139 @@ CATEGORICAL_PPF = Spec(
 )
 
 
+# --- Dirac distribution (a point mass at v) -------------------------------------
+
+# statrs's Dirac(v): all probability at the one point v. It has a cdf and an sf
+# but no density: F(x) = 0 for x < v and 1 for x >= v (right-continuous), and
+# S(x) = 1 - F(x). The quantile Q(p) = inf{x : F(x) >= p} is v for every
+# 0 < p <= 1, and at p = 0 the lower end of the support, v, as for the other
+# bounded distributions (uniform_ppf, triang_ppf). Every value is exact: 0, 1
+# or v. SciPy has no point mass of its own; its second opinion is rv_discrete
+# with all probability at 0, shifted by loc = v (it compares x - v, rounded,
+# with 0; the rounded difference has the exact difference's sign).
+# Dirac::new rejects only NaN, so v = +-inf are accepted parameters (statrs's
+# own tests construct Dirac(inf)); there F(x) is 0 (v = inf) or 1 (v = -inf)
+# for every finite x, and the quantile is v itself, infinite: those quantile
+# points are tagged pole by rule, as gamma_ppf's infinite quantile at p = 1.
+_DIRAC_V = (
+    0.0, 1.0, -1.0, 0.1, 3.0, -5.0, 1e-300, -1e-300, 5e-324, -5e-324, 2.0**-1022,
+    1e10, -1e10, 1e308, -1e308, _MAX_DOUBLE, -_MAX_DOUBLE, math.inf, -math.inf,
+)  # fmt: skip
+# x on both sides of v (the neighbouring doubles and v -+ 1, rounded) and fixed
+# points across the whole range; x is finite.
+_DIRAC_X_FIXED = (-_MAX_DOUBLE, -1e308, -1.0, -5e-324, 0.0, 5e-324, 1.0, 1e308, _MAX_DOUBLE)
+
+
+def _dirac_x_grid() -> list[tuple[float, float]]:
+    points = set()
+    for v in _DIRAC_V:
+        near = {v, math.nextafter(v, -math.inf), math.nextafter(v, math.inf), v - 1, v + 1}
+        points |= {(v, x) for x in near | set(_DIRAC_X_FIXED) if math.isfinite(x)}
+    return sorted(points)
+
+
+def _dirac_ppf_grid() -> list[tuple[float, float]]:
+    # The gamma_ppf probabilities, 0 and 1 included.
+    ps = sorted({p for _, p in _gamma_ppf_grid()})
+    return [(v, p) for v in _DIRAC_V for p in ps]
+
+
+def _dirac_ppf_tags(v: float, p: float) -> list[str]:
+    # The quantile is v: infinite where v is.
+    return [POLE] if math.isinf(v) else []
+
+
+def _mp_dirac_cdf(v: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """F(x) = 1 for x >= v, 0 for x < v."""
+    return mpmath.mpf(1) if x >= v else mpmath.mpf(0)
+
+
+def _mp_dirac_sf(v: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """S(x) = P(X > x) = 1 for x < v, 0 for x >= v."""
+    return mpmath.mpf(1) if x < v else mpmath.mpf(0)
+
+
+def _mp_dirac_ppf(v: mpmath.mpf, p: mpmath.mpf) -> mpmath.mpf:
+    """Q(p) = v for 0 <= p <= 1 (called for finite v only: an infinite v is a
+    pole)."""
+    return +v
+
+
+def _sc_dirac(method: str):
+    def call(v: float, x: float) -> float:
+        point_mass = st.rv_discrete(values=([0], [1.0]))
+        with np.errstate(all="ignore"):  # x - v overflows for v, x of opposite sign
+            return float(getattr(point_mass, method)(x, loc=v))
+
+    return call
+
+
+_DIRAC_SCIPY_NAME = "scipy.stats.rv_discrete(values=([0], [1])) with loc=v"
+_DIRAC_V_DESCRIPTION = (
+    "v in {0, 1, -1, 0.1, 3, -5, 1e-300, -1e-300, 5e-324, -5e-324, 2^-1022, 1e10, -1e10, 1e308, "
+    "-1e308, 1.7976931348623157e308, -1.7976931348623157e308, inf, -inf} (statrs accepts every "
+    "v but NaN)"
+)
+_DIRAC_X_DESCRIPTION = (
+    f"{_DIRAC_V_DESCRIPTION} x x in {{v, the doubles next to v, v - 1 and v + 1 (rounded)}} and "
+    "x = -1.7976931348623157e308, -1e308, -1, -5e-324, 0, 5e-324, 1, 1e308, "
+    "1.7976931348623157e308, kept where x is finite"
+)
+_DIRAC_CDF_REASON = (
+    "Every value is exactly 0 or 1, decided by comparing x with v, which a double comparison "
+    "does exactly: a careful method has no error at all, so the tolerance is 0"
+)
+
+DIRAC_CDF = Spec(
+    name="dirac_cdf",
+    description="Dirac (point mass at v) cumulative distribution function: 1 for x >= v, else 0",
+    inputs=("v", "x"),
+    tolerance=0.0,
+    tolerance_reason=_DIRAC_CDF_REASON,
+    grid_description=_DIRAC_X_DESCRIPTION,
+    grid=_dirac_x_grid,
+    mpmath_fn=_mp_dirac_cdf,
+    scipy_name=f"{_DIRAC_SCIPY_NAME}.cdf",
+    scipy_fn=_sc_dirac("cdf"),
+)
+
+DIRAC_SF = Spec(
+    name="dirac_sf",
+    description="Dirac (point mass at v) survival function P(X > x): 1 for x < v, else 0",
+    inputs=("v", "x"),
+    tolerance=0.0,
+    tolerance_reason=_DIRAC_CDF_REASON,
+    grid_description=f"the dirac_cdf grid: {_DIRAC_X_DESCRIPTION}",
+    grid=_dirac_x_grid,
+    mpmath_fn=_mp_dirac_sf,
+    scipy_name=f"{_DIRAC_SCIPY_NAME}.sf",
+    scipy_fn=_sc_dirac("sf"),
+)
+
+DIRAC_PPF = Spec(
+    name="dirac_ppf",
+    description="Dirac (point mass at v) quantile function: v for every 0 <= p <= 1",
+    inputs=("v", "p"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "The quantile inf{x : F(x) >= p} is v itself for 0 < p <= 1, and v (the lower end of "
+        "the support) at p = 0: returning v is exact, so the tolerance is 0"
+    ),
+    grid_description=(
+        f"{_DIRAC_V_DESCRIPTION} x the gamma_ppf probabilities (p = 0, 5e-324, 1e-300, "
+        "1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.25, 0.4, 1/2 - 1e-10, 1/2, "
+        "1/2 + 1e-10, 0.6, 0.75, 0.9, 0.95, 0.99, 0.999, 1 - 1e-5, 1 - 1e-10, 1 - 1e-15 and 1); "
+        "the quantile is v at every p, p = 0 and 1 included; it is infinite, and tagged pole, "
+        "exactly where v = +-inf"
+    ),
+    grid=_dirac_ppf_grid,
+    mpmath_fn=_mp_dirac_ppf,
+    scipy_name=f"{_DIRAC_SCIPY_NAME}.ppf",
+    scipy_fn=_sc_dirac("ppf"),
+    input_tags=_dirac_ppf_tags,
+)
+
+
 # --- hypothesis tests: one-sample t-test --------------------------------------
 
 # Deterministic samples x_i = loc + z_i with z_i = ((7919 i) mod 1000 - 500) / 1000
@@ -8768,6 +8901,7 @@ ALL: tuple[Spec, ...] = (
     TRIANG_CDF, TRIANG_SF, TRIANG_PPF,
     UNIFORM_CDF, UNIFORM_SF, UNIFORM_PPF,
     CATEGORICAL_PMF, CATEGORICAL_LOGPMF, CATEGORICAL_CDF, CATEGORICAL_SF, CATEGORICAL_PPF,
+    DIRAC_CDF, DIRAC_SF, DIRAC_PPF,
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,
