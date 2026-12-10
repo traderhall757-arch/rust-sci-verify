@@ -10060,7 +10060,7 @@ pub(crate) const SKEWTEST_ERFC: &[&[f64]] = &[
     ],
 ];
 
-/// `statrs::function::gamma::ln_gamma` (the points where Gamma > 0 or x is a pole): 32
+/// `statrs::function::gamma::ln_gamma` (the points where Gamma > 0 or x is a pole): 39
 /// points.
 pub(crate) const LN_GAMMA: &[&[f64]] = &[
     &[-30.0],
@@ -10081,7 +10081,14 @@ pub(crate) const LN_GAMMA: &[&[f64]] = &[
     &[-8.0],
     &[-6.0],
     &[-4.0],
+    &[-3.9999999999],
+    &[-3.99999],
+    &[-3.00001],
+    &[-3.0000000001],
     &[-2.0],
+    &[-1.9999999999],
+    &[-1.99999],
+    &[-1.0000000001],
     &[0.99999],
     &[0.9999999999],
     &[0.999999999999999],

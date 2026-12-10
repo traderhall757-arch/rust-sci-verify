@@ -5,7 +5,7 @@
   of +inf, `ln_gamma(1.0)` is -4.4e-16 instead of 0, and
   `ln_gamma(0.999999999999999)` is 0 instead of 5.8e-16)
 - **Status:** approved (Claude, checklist complete, 2026-10-15)
-- **Affected inputs:** 32 of the 877 points of `reference/data/gammaln.jsonl`
+- **Affected inputs:** 39 of the 885 points of `reference/data/gammaln.jsonl`
   (tolerance 2e-13) where Gamma(x) > 0 or x is a pole. The exact list is
   `LN_GAMMA` in `crates/check-statrs/src/expected.rs`, the report is
   [reports/statrs-0.19.1.md](../reports/statrs-0.19.1.md).
@@ -18,12 +18,17 @@
      relative error grows as ln Gamma(x) goes to 0: 3.2e-10 at 2.00001,
      1.5e-6 at 1.9999999999, 7.5 at 1.999999999999999, 100% (0 returned) at
      0.999999999999999.
+  3. **Next to the poles** (7 points; added 2026-12-10 with the grid's
+     points -n +- d for n = 1 to 4 and d = 1e-5, 1e-10, Milestone 5 part
+     56): x within 1e-5 of -1 to -4 where Gamma(x) > 0, relative errors from
+     2.6e-13 at -1.99999 to 9.0e-8 at -3.9999999999 (4.4e-8 at
+     -3.0000000001); only -1.00001 passes (2.9e-14).
 
 statrs documents `ln_gamma` as "the logarithm of the gamma function", so
 for x < 0 where Gamma(x) < 0 (an odd floor, e.g. -0.5) its NaN is its
 documented answer; those 79 points of the dataset (which holds log|Gamma|)
 are not run. Gamma is positive elsewhere, and there it passes every point
-away from 1, 2 and the poles.
+away from 1, 2 and the poles (and the points within 1e-5 of them).
 
 ## Reproduction
 
@@ -38,6 +43,7 @@ fn main() {
     println!("{:?}", ln_gamma(0.999999999999999)); // should be 5.767543092132013e-16
     println!("{:?}", ln_gamma(1.9999999999)); // should be -4.2278437004755317e-11
     println!("{:?}", ln_gamma(2.00001)); // should be 4.22787559764836e-6
+    println!("{:?}", ln_gamma(-3.0000000001)); // next to a pole: should be 21.234091377846422
     println!("{:?}", ln_gamma(-0.5)); // Gamma(-0.5) < 0: NaN, as documented (ln of Gamma)
 }
 ```
@@ -55,6 +61,7 @@ output; it also printed the digamma lines of finding 031).
 | 0.999999999999999 | 0.0 | 5.767543092132013e-16 | 5.551115123125783e-16 | 1 |
 | 1.9999999999 | -4.227906913456536e-11 | -4.2278437004755317e-11 | -4.2278403000750586e-11 | 1.5e-6 |
 | 2.00001 | 4.2278755962854575e-6 | 4.22787559764836e-6 | 4.227875597648359e-6 | 3.2e-10 |
+| -3.0000000001 | 21.23409231226997 | 21.234091377846422 | 21.234091377846422 | 4.4e-8 |
 
 Second opinion: SciPy (`scipy.special.gammaln`) agrees with mpmath at the
 poles, at 1 and at 2.00001; next to 1 and 2 it is off too (3.8% at
@@ -86,6 +93,13 @@ non-positive integer (DLMF 5.2.1), so |Gamma| and its logarithm are +inf.
    8 of 89 from 1e-2 to 0.5 (worst relative error 13, where ln Gamma is
    nearly 0). All 1,366 positive
    x away from 1 and 2 and all 9 negative x with Gamma(x) > 0 pass.
+   Added 2026-12-10 for group 3: 2,000 random x next to the poles (Python
+   `random.Random(20261211)`; x = -n +- 10^u with n uniform in 1..1000 and
+   u uniform in [-14, -1], kept where Gamma(x) > 0; reference
+   log|gamma(x)| at 50 and 100 digits, which agree at every point): 1,443
+   fail, all within 4.0e-4 of a pole, worst 4.4e-3 at -83.00000000000001;
+   the error grows with n and as x approaches the pole. SciPy agrees with
+   mpmath within 1.6e-16 at the 7 grid points.
 5. **Root cause** (from the source, `src/function/gamma.rs`): both
    branches evaluate the Lanczos approximation as a sum of logarithms,
    `s.ln() + LN_2_SQRT_E_OVER_PI + (x - 0.5) * ((x - 0.5 + GAMMA_R) / E).ln()`
@@ -98,7 +112,14 @@ non-positive integer (DLMF 5.2.1), so |Gamma| and its logarithm are +inf.
    rounded, so its sine is a tiny nonzero number (2.4e-16 at x = -2) instead
    of 0, and the result is finite instead of +inf; where the rounded sine is
    negative the logarithm gives NaN (accepted at a pole). A test for a
-   non-positive integer x before the reflection would return +inf.
+   non-positive integer x before the reflection would return +inf. The same
+   rounding causes group 3: next to a pole at -n, sin(pi x) is about
+   pi |x + n|, but PI * x carries an absolute error of up to
+   ulp(pi n) / 2 plus n times the error of the rounded pi, so the sine and
+   its logarithm are off by that error divided by pi |x + n| (about 9e-7
+   at -3.0000000001, which matches the result's absolute error there). Reducing
+   the argument first, sin(pi f) with the exact f = x - floor(x), avoids it
+   (as `fixes/puruspe/0002` does).
 
 ## Notes
 

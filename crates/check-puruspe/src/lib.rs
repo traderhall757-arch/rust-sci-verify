@@ -4,6 +4,8 @@
 //! `reports/puruspe-<version>.md`.
 
 #[cfg(test)]
+mod coefficients;
+#[cfg(test)]
 mod expected;
 #[cfg(test)]
 mod verify;

@@ -12,14 +12,17 @@ The fix crate declares the link in its Cargo.toml:
 
     [package.metadata.rsv.fix]
     upstream = "puruspe"
-    patch = "fixes/puruspe/0001-....patch"
+    patch = ["fixes/puruspe/0001-....patch", "fixes/puruspe/0002-....patch"]
     items = { "src/beta.rs" = ["betai", ...], "src/lib.rs" = ["EPS", ...] }
 
-This script applies the patch to a copy of the pinned upstream source (from
-`cargo metadata`), and checks that every listed item (fn, const or static)
+`patch` is one path or a list of paths; a list is a series, each patch made
+on top of the previous ones (`git format-patch` of consecutive commits).
+
+This script applies the patches in order to a copy of the pinned upstream
+source (from `cargo metadata`), and checks that every listed item (fn, const or static)
 is identical, character for character, in the patched file and in the fix
 crate. With --run-tests it also runs the patched crate's own test suite,
-which includes the regression test that the patch adds.
+which includes the regression tests that the patches add.
 
 Usage: scripts/check_fixes.py [--run-tests]   (from the repository root)
 """
@@ -82,17 +85,27 @@ def upstream_dirs(root: Path) -> dict[str, Path]:
     }
 
 
-def apply_patch(upstream: Path, patch: Path, dest: Path) -> str | None:
-    """Copies `upstream` to `dest` and applies `patch`; an error message on failure."""
+def patch_list(fix: dict) -> list[str]:
+    """The fix crate's patches, in the order they apply."""
+    patch = fix["patch"]
+    return [patch] if isinstance(patch, str) else list(patch)
+
+
+def apply_patches(upstream: Path, root: Path, patches: list[str], dest: Path) -> str | None:
+    """Copies `upstream` to `dest` and applies `patches` (paths relative to
+    `root`) in order; an error message naming the first that fails."""
     shutil.copytree(upstream, dest)
-    out = subprocess.run(
-        ["git", "apply", "--whitespace=nowarn", str(patch)],
-        cwd=dest,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    return None if out.returncode == 0 else out.stderr.strip()
+    for patch in patches:
+        out = subprocess.run(
+            ["git", "apply", "--whitespace=nowarn", str(root / patch)],
+            cwd=dest,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if out.returncode != 0:
+            return f"{patch} does not apply: {out.stderr.strip()}"
+    return None
 
 
 def compare(patched: Path, copy_source: str, items: dict[str, list[str]], label: str) -> list[str]:
@@ -122,9 +135,9 @@ def problems(root: Path, upstreams: dict[str, Path], run_tests: bool) -> list[st
         copy_source = "\n".join(p.read_text() for p in sorted((crate_dir / "src").rglob("*.rs")))
         with tempfile.TemporaryDirectory() as tmp:
             patched = Path(tmp) / "patched"
-            error = apply_patch(upstream, root / fix["patch"], patched)
+            error = apply_patches(upstream, root, patch_list(fix), patched)
             if error is not None:
-                found.append(f"{name}: {fix['patch']} does not apply: {error}")
+                found.append(f"{name}: {error}")
                 continue
             found += compare(patched, copy_source, fix["items"], name)
             if run_tests:

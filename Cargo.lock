@@ -289,9 +289,6 @@ dependencies = [
 [[package]]
 name = "puruspe-fix"
 version = "0.1.0"
-dependencies = [
- "puruspe",
-]
 
 [[package]]
 name = "quote"

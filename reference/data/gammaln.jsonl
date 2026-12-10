@@ -1,4 +1,4 @@
-{"schema":1,"function":"gammaln","description":"Logarithm of the absolute value of the gamma function, log|gamma(x)|, for real x","inputs":["x"],"outputs":["y"],"points":956,"tolerance":{"rel":2e-13,"reason":"For x > 0 the value is well conditioned once x - 1 and x - 2 are formed exactly (Sterbenz's lemma near the zeros at 1 and 2, where careful implementations such as fdlibm and Boost expand in x - 1 and x - 2; taking log(gamma(x)) there instead loses everything), and Stirling's series for large x costs a few ulps. For x < 0 the reflection formula log(pi / |sin(pi x)|) - log Gamma(1 - x) subtracts two terms; rounding them costs (|term 1| + |term 2|) / |result| times 2^-53, at most 664 on this grid (x = -2.75, near the zero at -2.7477), so up to 7.4e-14 is unavoidable. 2e-13 allows 2.7x that and matches the quantile tolerances. SciPy's worst error is 1.8e-15 except at 8 of the 12 points next to 1 and 2, where it loses digits as log(gamma(x)) would: 1.5e-12 at 1 +- 1e-5, up to 8.0e-7 at 1 +- 1e-10 and 2 - 1e-10, and 29% at the double nearest 2 - 1e-15 (the series DLMF 5.7.3 confirms mpmath)"},"grid":"x = -30..180 step 0.25 (poles at 0, -1, ..., -30) and +-10^k for k = -300..-10 step 10 (the gamma grid), plus 10^k for k = 0..300 step 10, x = 1e305, 2e305, 2.5e305, 2.6e305, 1e306, 1e307, 1e308 and the largest double (log Gamma overflows above about 2.55e305), 1 +- d and 2 +- d for d in {1e-5, 1e-10, 1e-15} (rounded to doubles), and x = -100.5, -1000.25, -10000.5, -1000000.5, -999999999999999.5","mpmath":{"version":"1.4.1","dps":[50,100]},"scipy":{"version":"1.18.1","function":"scipy.special.gammaln"},"numpy":"2.5.4","python":"3.13"}
+{"schema":1,"function":"gammaln","description":"Logarithm of the absolute value of the gamma function, log|gamma(x)|, for real x","inputs":["x"],"outputs":["y"],"points":972,"tolerance":{"rel":2e-13,"reason":"For x > 0 the value is well conditioned once x - 1 and x - 2 are formed exactly (Sterbenz's lemma near the zeros at 1 and 2, where careful implementations such as fdlibm and Boost expand in x - 1 and x - 2; taking log(gamma(x)) there instead loses everything), and Stirling's series for large x costs a few ulps. For x < 0 the reflection formula log(pi / |sin(pi x)|) - log Gamma(1 - x) subtracts two terms; rounding them costs (|term 1| + |term 2|) / |result| times 2^-53, at most 664 on this grid (x = -2.75, near the zero at -2.7477), so up to 7.4e-14 is unavoidable. 2e-13 allows 2.7x that and matches the quantile tolerances. SciPy's worst error is 1.8e-15 except at 8 of the 12 points next to 1 and 2, where it loses digits as log(gamma(x)) would: 1.5e-12 at 1 +- 1e-5, up to 8.0e-7 at 1 +- 1e-10 and 2 - 1e-10, and 29% at the double nearest 2 - 1e-15 (the series DLMF 5.7.3 confirms mpmath)"},"grid":"x = -30..180 step 0.25 (poles at 0, -1, ..., -30) and +-10^k for k = -300..-10 step 10 (the gamma grid), plus 10^k for k = 0..300 step 10, x = 1e305, 2e305, 2.5e305, 2.6e305, 1e306, 1e307, 1e308 and the largest double (log Gamma overflows above about 2.55e305), 1 +- d and 2 +- d for d in {1e-5, 1e-10, 1e-15} (rounded to doubles), x = -100.5, -1000.25, -10000.5, -1000000.5, -999999999999999.5, and -n +- d for n = 1..4 and d in {1e-5, 1e-10} (rounded to doubles)","mpmath":{"version":"1.4.1","dps":[50,100]},"scipy":{"version":"1.18.1","function":"scipy.special.gammaln"},"numpy":"2.5.4","python":"3.13"}
 {"in":{"x":[-999999999999999.5]},"mpmath":{"y":[-3.3538776394910684e+16]},"scipy":{"y":[-3.353877639491068e+16]}}
 {"in":{"x":[-1000000.5]},"mpmath":{"y":[-12815524.147683937]},"scipy":{"y":[-12815524.147683939]}}
 {"in":{"x":[-10000.5]},"mpmath":{"y":[-82112.38831461324]},"scipy":{"y":[-82112.38831461324]}}
@@ -108,19 +108,35 @@
 {"in":{"x":[-4.75]},"mpmath":{"y":[-2.8754125604929137]},"scipy":{"y":[-2.8754125604929133]}}
 {"in":{"x":[-4.5]},"mpmath":{"y":[-2.813084081769316]},"scipy":{"y":[-2.813084081769316]}}
 {"in":{"x":[-4.25]},"mpmath":{"y":[-2.070072434257324]},"scipy":{"y":[-2.070072434257324]}}
+{"in":{"x":[-4.00001]},"mpmath":{"y":[8.334856573636884]},"scipy":{"y":[8.334856573636884]}}
+{"in":{"x":[-4.0000000001]},"mpmath":{"y":[19.84779701670153]},"scipy":{"y":[19.84779701670153]}}
 {"in":{"x":[-4.0]},"mpmath":{"y":["nan"]},"scipy":{"y":["inf"]},"tags":["pole"]}
+{"in":{"x":[-3.9999999999]},"mpmath":{"y":[19.847797017002755]},"scipy":{"y":[19.847797017002755]}}
+{"in":{"x":[-3.99999]},"mpmath":{"y":[8.334886695945844]},"scipy":{"y":[8.334886695945844]}}
 {"in":{"x":[-3.75]},"mpmath":{"y":[-1.3172679424463636]},"scipy":{"y":[-1.3172679424463638]}}
 {"in":{"x":[-3.5]},"mpmath":{"y":[-1.309006684993042]},"scipy":{"y":[-1.3090066849930422]}}
 {"in":{"x":[-3.25]},"mpmath":{"y":[-0.6231534513209986]},"scipy":{"y":[-0.6231534513209985]}}
+{"in":{"x":[-3.00001]},"mpmath":{"y":[9.72115343470924]},"scipy":{"y":[9.72115343470924]}}
+{"in":{"x":[-3.0000000001]},"mpmath":{"y":[21.234091377846422]},"scipy":{"y":[21.234091377846422]}}
 {"in":{"x":[-3.0]},"mpmath":{"y":["nan"]},"scipy":{"y":["inf"]},"tags":["pole"]}
+{"in":{"x":[-2.9999999999]},"mpmath":{"y":[21.234091378097645]},"scipy":{"y":[21.234091378097645]}}
+{"in":{"x":[-2.99999]},"mpmath":{"y":[9.72117855706261]},"scipy":{"y":[9.72117855706261]}}
 {"in":{"x":[-2.75]},"mpmath":{"y":[0.004487897535955773]},"scipy":{"y":[0.0044878975359557705]}}
 {"in":{"x":[-2.5]},"mpmath":{"y":[-0.056243716497674054]},"scipy":{"y":[-0.05624371649767401]}}
 {"in":{"x":[-2.25]},"mpmath":{"y":[0.5555015450206475]},"scipy":{"y":[0.5555015450206474]}}
+{"in":{"x":[-2.00001]},"mpmath":{"y":[10.819769056705127]},"scipy":{"y":[10.819769056705129]}}
+{"in":{"x":[-2.0000000001]},"mpmath":{"y":[22.332703666547864]},"scipy":{"y":[22.332703666547864]}}
 {"in":{"x":[-2.0]},"mpmath":{"y":["nan"]},"scipy":{"y":["inf"]},"tags":["pole"]}
+{"in":{"x":[-1.9999999999]},"mpmath":{"y":[22.33270366673242]},"scipy":{"y":[22.33270366673242]}}
+{"in":{"x":[-1.99999]},"mpmath":{"y":[10.81978751239183]},"scipy":{"y":[10.81978751239183]}}
 {"in":{"x":[-1.75]},"mpmath":{"y":[1.0160888092144358]},"scipy":{"y":[1.0160888092144356]}}
 {"in":{"x":[-1.5]},"mpmath":{"y":[0.860047015376481]},"scipy":{"y":[0.860047015376481]}}
 {"in":{"x":[-1.25]},"mpmath":{"y":[1.3664317612369763]},"scipy":{"y":[1.366431761236976]}}
+{"in":{"x":[-1.00001]},"mpmath":{"y":[11.512921237252574]},"scipy":{"y":[11.512921237252574]}}
+{"in":{"x":[-1.0000000001]},"mpmath":{"y":[23.025850847157812]},"scipy":{"y":[23.02585084715781]}}
 {"in":{"x":[-1.0]},"mpmath":{"y":["nan"]},"scipy":{"y":["inf"]},"tags":["pole"]}
+{"in":{"x":[-0.9999999999]},"mpmath":{"y":[23.025850847242367]},"scipy":{"y":[23.025850847242367]}}
+{"in":{"x":[-0.99999]},"mpmath":{"y":[11.512929692950378]},"scipy":{"y":[11.512929692950378]}}
 {"in":{"x":[-0.75]},"mpmath":{"y":[1.5757045971498584]},"scipy":{"y":[1.5757045971498584]}}
 {"in":{"x":[-0.5]},"mpmath":{"y":[1.2655121234846454]},"scipy":{"y":[1.2655121234846454]}}
 {"in":{"x":[-0.25]},"mpmath":{"y":[1.589575312551186]},"scipy":{"y":[1.5895753125511858]}}

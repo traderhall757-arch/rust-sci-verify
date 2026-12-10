@@ -1,35 +1,45 @@
-//! `puruspe::betai` from puruspe 0.4.4 with the fix in
-//! `fixes/puruspe/0001-Fix-betai-for-large-a-and-b.patch` applied, so the
-//! harness can verify the fix before it is offered upstream. Root cause and
-//! evidence: `findings/001-puruspe-betai.md`.
+//! `puruspe::betai` and `puruspe::ln_gamma` from puruspe 0.4.4 with the
+//! fixes in `fixes/puruspe/` applied in order
+//! (`0001-Fix-betai-for-large-a-and-b.patch`, then
+//! `0002-Make-ln_gamma-accurate-for-all-real-arguments.patch`), so the
+//! harness can verify them before they are offered upstream. Root causes
+//! and evidence: `findings/001-puruspe-betai.md` and
+//! `findings/033-puruspe-ln-gamma.md`.
 //!
 //! **Source and license.** The items below are copied verbatim from puruspe
 //! 0.4.4 (<https://github.com/Axect/puruspe>, commit `f3eb94b`) after
-//! applying the patch: `betai`, `betacf`, `betaiapprox` and `SWITCH` from
-//! `src/beta.rs`; `EPS`, `FPMIN`, `Y` and `W` from `src/lib.rs`. puruspe is
-//! MIT OR Apache-2.0, Copyright (c) 2021 Tae Geun Kim; its MIT license text
-//! is in `LICENSE-MIT-puruspe`. `ln_gamma` is the pinned crate's own. The
+//! applying the patches: `betai`, `betacf`, `betaiapprox` and `SWITCH` from
+//! `src/beta.rs`; `EPS`, `FPMIN`, `Y` and `W` from `src/lib.rs`;
+//! `ln_gamma`, `ln_gamma_near_two` and the `LN_GAMMA_*` coefficients from
+//! `src/gamma.rs`. puruspe is MIT OR Apache-2.0, Copyright (c) 2021 Tae Geun
+//! Kim; its MIT license text is in `LICENSE-MIT-puruspe`. The `betai`
 //! algorithms follow Numerical Recipes, 3rd ed., section 6.4; the patched
 //! switch point a / (a + b) is the one Boost.Math's `ibeta_imp` uses for
-//! a, b >= 1 (the idea only; no Boost code is copied).
-//! `scripts/check_fixes.py` (CI) checks that the copies equal the patched
-//! upstream source, so the code tested here is the code in the patch.
+//! a, b >= 1 (the idea only; no Boost code is copied). The new `ln_gamma`
+//! is written from the DLMF formulas named in its documentation (5.5.3,
+//! 5.7.3, 5.11.1), with coefficients computed by mpmath; no other
+//! implementation is copied. `scripts/check_fixes.py` (CI) checks that the
+//! copies equal the patched upstream source, so the code tested here is
+//! the code in the patches.
 //!
-//! **Verified accuracy.** Relative error against mpmath at most 1.8e-10 on
-//! the `betainc` grid, 4.1e-10 on `betainc_large` and 3.0e-9 on
+//! **Verified accuracy.** `betai`: relative error against mpmath at most
+//! 3.6e-11 on the `betainc` grid, 3.4e-10 on `betainc_large` and 2.8e-10 on
 //! `betainc_switch` (reports in `reports/puruspe-fix-0.1.0.md`; CI asserts
-//! 2.5e-10, 5e-10 and 3.5e-9). A random check of 20,000 inputs found at most
-//! 1.1e-9 where a or b <= 3000, and up to 4.8e-6 on results below 1e-115
-//! where both exceed 3000 (finding 001). The fix does not touch the
-//! remaining error, which comes from the prefactor
-//! `exp(ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + ...)`; see the finding.
+//! 5e-11, 4e-10 and 3.5e-10). The random check of 20,000 inputs in finding
+//! 001 was made before the `ln_gamma` fix (at most 1.1e-9 where a or
+//! b <= 3000, up to 4.8e-6 on results below 1e-115 where both exceed 3000);
+//! it is redone for the revised patch in Milestone 5, part 60. The remaining
+//! error comes from the prefactor
+//! `exp(ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + ...)`, whose
+//! exponential magnifies the rounding of its large terms; see finding 001.
+//! `ln_gamma`: see its documentation.
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
 
 #![allow(clippy::float_cmp, clippy::needless_range_loop)]
 
-use puruspe::ln_gamma;
+use core::f64::consts::PI;
 
 #[rustfmt::skip]
 const SWITCH: usize = 3000;
@@ -184,3 +194,150 @@ fn betaiapprox(a: f64, b: f64, x: f64) -> f64 {
         -ans
     }
 }
+
+/// The natural logarithm of the gamma function, ln Gamma(z), from
+/// `fixes/puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch`.
+///
+/// Methods (all from DLMF, no code copied): for 0 < z < 1.5 the series
+/// DLMF 5.7.3 for ln Gamma(2 + t) in t = z - 1 (exact) or t = z, minus
+/// ln(1 + t) (and ln z); for 1.5 <= z < 10 the same series after the
+/// recurrence Gamma(z + 1) = z Gamma(z) (DLMF 5.5.1) with exact shifts; for
+/// z >= 10 Stirling's series DLMF 5.11.1 with 8 terms, its leading product
+/// compensated with a fused multiply-add; for z < 0 the reflection formula
+/// DLMF 5.5.3 with the sine's argument reduced exactly.
+///
+/// NaN where Gamma(z) < 0 (z < 0 with an odd floor: the logarithm is not
+/// real), +infinity at the poles z = 0, -1, -2, ... and where the value
+/// overflows (z above about 2.55e305).
+///
+/// **Verified accuracy.** On the 885 points of the `gammaln` grid where
+/// Gamma(z) > 0 or z is a pole: within 2 ulps of the correctly rounded
+/// mpmath value for 0.5 <= z < 1.5 and within 1 ulp elsewhere, worst
+/// relative error 3.4e-16 (CI asserts the ulp limits and 1e-15). Off the
+/// grid, 16,871 random points (Python `random.Random(20261210)`, see
+/// finding 033): at most 4.6e-16 (4 ulps, next to the minimum at 1.4616)
+/// for z > 0, and 2.5e-15 for z < 0, where the reflection subtracts terms larger than the result:
+/// next to the zeros of ln Gamma (two in each interval (-2k, -2k + 1) for
+/// k >= 2) that absolute error of a few ulps of the terms becomes a larger
+/// relative one, as the `gammaln` tolerance reason explains.
+#[rustfmt::skip]
+pub fn ln_gamma(z: f64) -> f64 {
+    if z <= 0f64 {
+        // Reflection formula (DLMF 5.5.3) with ln Gamma(1 - z) = ln(-z) + ln Gamma(-z):
+        // ln Gamma(z) = ln(pi / |sin(pi z)|) - ln(-z) - ln Gamma(-z).
+        // f = z - floor(z) is exact, and so is 1 - f for f >= 1/2, so the sine
+        // is accurate next to the poles.
+        let n = z.floor();
+        if n == z {
+            return f64::INFINITY;
+        }
+        if n % 2f64 != 0f64 {
+            return f64::NAN;
+        }
+        let f = z - n;
+        let s = (PI * f.min(1f64 - f)).sin();
+        return PI.ln() - s.ln() - (-z).ln() - ln_gamma(-z);
+    }
+    if z < 0.5 {
+        // ln Gamma(z) = ln Gamma(2 + z) - ln(1 + z) - ln(z), without rounding 1 + z.
+        return ln_gamma_near_two(z) - z.ln_1p() - z.ln();
+    }
+    if z < 1.5 {
+        // z - 1 is exact (Sterbenz), so the zero at z = 1 is resolved.
+        let t = z - 1f64;
+        return ln_gamma_near_two(t) - t.ln_1p();
+    }
+    if z < 10f64 {
+        // Gamma(z) = Gamma(t) t (t + 1) ... (z - 1) with t in [1.5, 2.5]; every
+        // subtraction is exact.
+        let mut t = z;
+        let mut p = 1f64;
+        for _ in 0..8 {
+            if t > 2.5 {
+                t -= 1f64;
+                p *= t;
+            }
+        }
+        return ln_gamma_near_two(t - 2f64) + p.ln();
+    }
+    // Stirling's series (DLMF 5.11.1), written as
+    // (z - 1/2)(ln z - 1) + ln(2 pi) / 2 - 1/2 + sum_k B_2k / (2k (2k - 1) z^(2k - 1))
+    // so that it does not overflow before the result does.
+    let a = z - 0.5;
+    let b = z.ln() - 1f64;
+    if z >= 4503599627370496f64 {
+        // From 2^52 on the result exceeds 1.6e17, and the rest of the series
+        // (below 1) is less than half an ulp of it.
+        return a * b;
+    }
+    // 8 terms: for z >= 10 the first omitted term is below 2e-18.
+    let w = 1f64 / (z * z);
+    let mut s = 0f64;
+    for &c in LN_GAMMA_STIRLING.iter().rev() {
+        s = s * w + c;
+    }
+    let s = LN_GAMMA_STIRLING_CONST + s / z;
+    // (z - 1/2)(ln z - 1) rounded to a double is off by up to about an ulp of
+    // the result, a large absolute error for large z (2e-10 at z = 2e5), and
+    // the beta and incomplete gamma prefactors subtract such values. Both
+    // parts of that error are recovered: the rounding of the product exactly
+    // (fused multiply-add), and the error e of the rounded ln z from
+    // z exp(-ln z) = exp(e) = 1 + e. a = z - 1/2 and b = ln z - 1 are exact.
+    let e = z.mul_add((-z.ln()).exp(), -1f64);
+    let p = a * b;
+    p + (a.mul_add(b, -p) + (a * e + s))
+}
+
+#[rustfmt::skip]
+fn ln_gamma_near_two(t: f64) -> f64 {
+    let mut s = 0f64;
+    for &c in LN_GAMMA_NEAR_TWO.iter().rev() {
+        s = s * t + c;
+    }
+    s * t
+}
+
+#[rustfmt::skip]
+const LN_GAMMA_NEAR_TWO: [f64; 28] = [
+    0.42278433509846713,
+    0.3224670334241132,
+    -0.0673523010531981,
+    0.020580808427784546,
+    -0.007385551028673986,
+    0.0028905103307415234,
+    -0.001192753911703261,
+    0.0005096695247430425,
+    -0.00022315475845357939,
+    9.945751278180853e-05,
+    -4.492623673813314e-05,
+    2.050721277567069e-05,
+    -9.439488275268397e-06,
+    4.374866789907488e-06,
+    -2.039215753801366e-06,
+    9.55141213040742e-07,
+    -4.492469198764566e-07,
+    2.1207184805554665e-07,
+    -1.0043224823968099e-07,
+    4.7698101693639804e-08,
+    -2.2711094608943164e-08,
+    1.0838659214896955e-08,
+    -5.183475041970047e-09,
+    2.4836745438024785e-09,
+    -1.1921401405860912e-09,
+    5.731367241678862e-10,
+    -2.7595228851242334e-10,
+    1.330476437424449e-10,
+];
+#[rustfmt::skip]
+const LN_GAMMA_STIRLING: [f64; 8] = [
+    0.08333333333333333,
+    -0.002777777777777778,
+    0.0007936507936507937,
+    -0.0005952380952380953,
+    0.0008417508417508417,
+    -0.0019175269175269176,
+    0.00641025641025641,
+    -0.029550653594771242,
+];
+#[rustfmt::skip]
+const LN_GAMMA_STIRLING_CONST: f64 = 0.4189385332046727;

@@ -1,4 +1,4 @@
-{"schema":1,"function":"gammasgn","description":"Sign of the gamma function (+1 or -1) for real x, as returned with log|gamma(x)|","inputs":["x"],"outputs":["y"],"points":925,"tolerance":{"rel":0.0,"reason":"The sign is exactly +1 or -1 at every input of the grid, so only the exact value is right. For x < 0 it is (-1)^ceil(-x), for x > 0 it is +1"},"grid":"the gammaln grid without its poles (0, -1, ..., -30), where gamma has no sign and the conventions accept an infinity of either sign","mpmath":{"version":"1.4.1","dps":[50,100]},"scipy":{"version":"1.18.1","function":"scipy.special.gammasgn"},"numpy":"2.5.4","python":"3.13"}
+{"schema":1,"function":"gammasgn","description":"Sign of the gamma function (+1 or -1) for real x, as returned with log|gamma(x)|","inputs":["x"],"outputs":["y"],"points":941,"tolerance":{"rel":0.0,"reason":"The sign is exactly +1 or -1 at every input of the grid, so only the exact value is right. For x < 0 it is (-1)^ceil(-x), for x > 0 it is +1"},"grid":"the gammaln grid without its poles (0, -1, ..., -30), where gamma has no sign and the conventions accept an infinity of either sign","mpmath":{"version":"1.4.1","dps":[50,100]},"scipy":{"version":"1.18.1","function":"scipy.special.gammasgn"},"numpy":"2.5.4","python":"3.13"}
 {"in":{"x":[-999999999999999.5]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
 {"in":{"x":[-1000000.5]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
 {"in":{"x":[-10000.5]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
@@ -82,15 +82,31 @@
 {"in":{"x":[-4.75]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
 {"in":{"x":[-4.5]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
 {"in":{"x":[-4.25]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
+{"in":{"x":[-4.00001]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
+{"in":{"x":[-4.0000000001]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
+{"in":{"x":[-3.9999999999]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
+{"in":{"x":[-3.99999]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
 {"in":{"x":[-3.75]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
 {"in":{"x":[-3.5]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
 {"in":{"x":[-3.25]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
+{"in":{"x":[-3.00001]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
+{"in":{"x":[-3.0000000001]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
+{"in":{"x":[-2.9999999999]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
+{"in":{"x":[-2.99999]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
 {"in":{"x":[-2.75]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
 {"in":{"x":[-2.5]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
 {"in":{"x":[-2.25]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
+{"in":{"x":[-2.00001]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
+{"in":{"x":[-2.0000000001]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
+{"in":{"x":[-1.9999999999]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
+{"in":{"x":[-1.99999]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
 {"in":{"x":[-1.75]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
 {"in":{"x":[-1.5]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
 {"in":{"x":[-1.25]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
+{"in":{"x":[-1.00001]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
+{"in":{"x":[-1.0000000001]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
+{"in":{"x":[-0.9999999999]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
+{"in":{"x":[-0.99999]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
 {"in":{"x":[-0.75]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
 {"in":{"x":[-0.5]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}
 {"in":{"x":[-0.25]},"mpmath":{"y":[-1.0]},"scipy":{"y":[-1.0]}}

@@ -1,16 +1,12 @@
 [package]
 name = "puruspe-fix"
 version = "0.1.0"
-description = "puruspe 0.4.4 betai with the fix in fixes/puruspe/, so the harness can verify the fix"
+description = "puruspe 0.4.4 betai and ln_gamma with the fixes in fixes/puruspe/, so the harness can verify them"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-
-[dependencies]
-# Exact pin: the fix is a patch against this release. Only `ln_gamma` is used.
-puruspe = "=0.4.4"
 
 [package.metadata.rsv]
 # See scripts/check_api_tests.py.
@@ -19,8 +15,12 @@ role = "implementation"
 [package.metadata.rsv.fix]
 # See scripts/check_fixes.py: these items must equal the patched upstream source.
 upstream = "puruspe"
-patch = "fixes/puruspe/0001-Fix-betai-for-large-a-and-b.patch"
-items = { "src/beta.rs" = ["betai", "betacf", "betaiapprox", "SWITCH"], "src/lib.rs" = ["EPS", "FPMIN", "Y", "W"] }
+# Applied in order (git am), each on top of the previous one.
+patch = [
+    "fixes/puruspe/0001-Fix-betai-for-large-a-and-b.patch",
+    "fixes/puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch",
+]
+items = { "src/beta.rs" = ["betai", "betacf", "betaiapprox", "SWITCH"], "src/lib.rs" = ["EPS", "FPMIN", "Y", "W"], "src/gamma.rs" = ["ln_gamma", "ln_gamma_near_two", "LN_GAMMA_NEAR_TWO", "LN_GAMMA_STIRLING", "LN_GAMMA_STIRLING_CONST"] }
 
 [lints]
 workspace = true

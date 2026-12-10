@@ -448,10 +448,11 @@ fn puruspe_matches_reference() {
     finish("puruspe", &results);
 }
 
-/// The fix in `fixes/puruspe/`, on the same data as `puruspe::betai`. Its
-/// remaining failures are the `ln_gamma` accuracy loss of finding 001, so
-/// the expected lists alone would not notice a wrong answer at a listed
-/// point; the bounds below (the verified accuracy documented in
+/// The fixes in `fixes/puruspe/`: `betai` on the same data as
+/// `puruspe::betai`, and `ln_gamma` on the gammaln points where it is
+/// defined. The remaining `betai` failures are the prefactor rounding of
+/// finding 001, so the expected lists alone would not notice a wrong answer
+/// at a listed point; the bounds below (the verified accuracy documented in
 /// `puruspe_fix`, per dataset) do.
 #[test]
 fn puruspe_fix_matches_reference() {
@@ -490,14 +491,58 @@ fn puruspe_fix_matches_reference() {
             }],
         }
         .run(betai),
+        Check {
+            function: "puruspe_fix::ln_gamma",
+            dataset: "gammaln",
+            expected: &[],
+        }
+        .run_on(gamma_not_negative(), |p| {
+            Outcome::scalar(puruspe_fix::ln_gamma(p.scalar("x")))
+        }),
     ];
     finish("puruspe-fix", &results);
-    for (result, bound) in results.iter().zip([2.5e-10, 5e-10, 3.5e-9]) {
+    for (result, bound) in results.iter().zip([5e-11, 4e-10, 3.5e-10, 1e-15]) {
         let worst = result.points.iter().map(|p| p.error).fold(0.0, f64::max);
         assert!(
             worst <= bound,
-            "puruspe_fix::betai on {}: worst relative error {worst:e} > {bound:e}",
+            "{} on {}: worst relative error {worst:e} > {bound:e}",
+            result.check.function,
             result.check.dataset
+        );
+    }
+}
+
+/// Distance in units in the last place between two finite doubles, counting
+/// across zero (the doubles in order, as integers).
+fn ulps(a: f64, b: f64) -> u64 {
+    let key = |v: f64| {
+        let bits = v.to_bits() as i64;
+        if bits < 0 { i64::MIN - bits } else { bits }
+    };
+    key(a).abs_diff(key(b))
+}
+
+/// The ulp-level accuracy of `puruspe_fix::ln_gamma` that its documentation
+/// states, which the 1e-15 relative bound above is too coarse to hold: at
+/// most 2 ulps from the correctly rounded mpmath value for 0.5 <= x < 1.5
+/// (the zero at 1, where the result is formed from the small t = x - 1) and
+/// at most 1 ulp everywhere else, and +inf at the poles and where the value
+/// overflows.
+#[test]
+fn puruspe_fix_ln_gamma_within_ulps() {
+    for p in gamma_not_negative().points {
+        let x = p.scalar("x");
+        let got = puruspe_fix::ln_gamma(x);
+        if p.tags.contains(&harness::Tag::Pole) || p.tags.contains(&harness::Tag::Overflow) {
+            assert!(got == f64::INFINITY, "ln_gamma({x:e}) = {got:e}, not +inf");
+            continue;
+        }
+        let want = p.mpmath["y"][0];
+        let limit = if (0.5..1.5).contains(&x) { 2 } else { 1 };
+        let off = ulps(got, want);
+        assert!(
+            off <= limit,
+            "ln_gamma({x:e}) = {got:e} is {off} ulps from {want:e}"
         );
     }
 }
