@@ -918,13 +918,16 @@ BETAINC = Spec(
 # --- betainc_large -----------------------------------------------------------
 
 _BETAINC_LARGE_AB = (3001.0, 5000.0, 20000.0, 100000.0)
-_BETAINC_LARGE_K = (-10, -5, -2, -1, 0, 1, 2, 5, 10)
+_BETAINC_LARGE_K = (-30, -20, -10, -5, -2, -1, 0, 1, 2, 5, 10, 20, 30)
 
 
 def _betainc_large_grid() -> list[tuple[float, float, float]]:
     # Both parameters above 3000, where puruspe switches to Gauss-Legendre
     # quadrature. x = mean + k standard deviations of the beta distribution,
     # so every row covers both tails (I near 0 and near 1) and the centre.
+    # k = +-20 and +-30 (results down to 7e-316, below the normal range) are
+    # where the quadrature's fixed nodes no longer resolve the integrand
+    # (finding 001).
     points = set()
     for a, b in itertools.product(_BETAINC_LARGE_AB, repeat=2):
         mean = a / (a + b)
@@ -945,11 +948,13 @@ BETAINC_LARGE = Spec(
         "Same reasoning as betainc: the logarithms of the prefix's factors reach "
         "2.8e5 in magnitude here (a = b = 1e5), so forming them separately in double "
         "precision loses up to 2.8e5 * 2^-53 (about 3e-11), while combining them before "
-        "rounding does not. 1e-12 is 7x the worst SciPy error on this grid (1.5e-13)"
+        "rounding does not. 1e-12 is 1.1x the worst SciPy error on this grid (9.1e-13, "
+        "30 standard deviations from the mean; 1.5e-13 within 10)"
     ),
     grid_description=(
         "a, b in {3001, 5000, 2e4, 1e5} x x = a/(a+b) + k sd, "
-        "k in {-10, -5, -2, -1, 0, 1, 2, 5, 10}, sd the standard deviation of Beta(a, b)"
+        "k in {-30, -20, -10, -5, -2, -1, 0, 1, 2, 5, 10, 20, 30}, "
+        "sd the standard deviation of Beta(a, b)"
     ),
     grid=_betainc_large_grid,
     mpmath_fn=_mp_betainc,

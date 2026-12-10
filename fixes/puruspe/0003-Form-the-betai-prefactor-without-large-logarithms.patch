@@ -1,0 +1,337 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 22:26:07 +0000
+Subject: [PATCH] Form the betai prefactor without large logarithms
+
+`betai` multiplies its continued fraction by the prefactor
+x^a (1 - x)^b / B(a, b), which it formed as
+
+    exp(ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b)
+        + a ln x + b ln(1 - x)).
+
+The terms in the exponent can be far larger than their sum (about 1e6 at
+a = b = 1e5), so their rounding becomes a relative error of up to a few
+1e-10 in the result, even with an exact `ln_gamma`. `betaiapprox` (the
+Gauss-Legendre branch for a, b > 3000) had the same problem in its scale
+factor and in its integrand.
+
+With c = a + b and d = c x - a the prefactor equals
+
+    R(a) R(b) / R(c) exp(-(a g(d / a) + b g(-d / b))),
+
+where R(z) = z^z e^-z / Gamma(z) and g(t) = t - ln(1 + t) >= 0, because the
+linear terms cancel. Every term is now of the size of the result's
+logarithm. This is the form of DiDonato and Morris, "Algorithm 708:
+Significant digit computation of the incomplete beta function ratios",
+ACM TOMS 18 (1992) 360-373 (BRCOMP, with RLOG1 = g), with Stirling's series
+for R as in Temme, "Special Functions" (1996), section 11.3; d is the
+power terms' base minus one, as Boost.Math's `ibeta_power_terms` forms it.
+No code is copied from either.
+
+- `beta_power_terms` forms d with a fused multiply-add and the rounding
+  error of a + b (two-sum), so it is accurate next to the mean, where c x
+  and a cancel.
+- `rlog1_near_zero` sums n g(d / n) for -1/2 <= d / n <= 1 from the series
+  in s = t / (2 + t) (ln(1 + t) = 2 atanh(s), DLMF 4.37.24 with 4.6.1), 18
+  terms, without cancellation. `rlog1_scaled` uses it there and
+  d - n ln(1 + t), with the logarithm formed from the original variables,
+  elsewhere.
+- `rgamma_scaled` computes R(z): Stirling's series (DLMF 5.11.1, sharing
+  the coefficients of `ln_gamma`) for z >= 10, where it needs no
+  logarithm; exp(z ln z - z - ln_gamma(z)) for 1/2 <= z < 10; and
+  z exp(z ln z - z - ln Gamma(1 + z)) below 1/2, so that no term is large.
+- `betaiapprox` writes its integrand in the same way, relative to the
+  exact mean, and its scale factor as R(a) R(b) / R(c) c^2 / (a b).
+- For a, b > 3000, `betai` now uses the quadrature only within 5 standard
+  deviations of the mean. Beyond that its fixed nodes no longer resolve
+  the integrand (relative errors up to 9e-4 at 30 standard deviations,
+  results near 1e-290), while the continued fraction converges in a few
+  dozen terms.
+
+Verification against mpmath (correctly rounded):
+
+- `rgamma_scaled` on 3000 points from 1e-300 to 1e15: largest relative
+  error 2.4e-16 below 1/2 and from 10 on, 4.5e-15 between.
+- The prefactor at every point below where `betai` still fails 1e-12:
+  within 2.7e-16.
+- `betai`, with the previous two changes, on reference grids:
+  639 general points: 1 instead of 26 fail a 1e-12 relative tolerance,
+  worst 2.1e-12 instead of 3.5e-11;
+  208 points with a, b from 3001 to 1e5, out to 30 standard deviations:
+  none instead of 129 fail, worst 3.0e-13 instead of 2.4e-3;
+  186 points near the switch at 3000 and with small b and x near 1:
+  12 instead of 50 fail, worst 5.0e-11 instead of 2.7e-10.
+- 6000 random points (Python random.Random(20261257); a, b log-uniform
+  from 0.01 to 1e5; x uniform, near the mean, or within 1e-6 of 0 or 1):
+  worst 1.3e-11 instead of 1.4e-5.
+
+The remaining failures, all with small b and x near 1 and close to the
+mean, come from rounding in the continued fraction itself, which this
+change does not touch; at 6 points it is no longer partly offset by the
+old prefactor's error, so their error grows (largest 5.0e-11 instead of
+4.1e-11).
+
+The tests add four regression inputs and tighten the regression
+tolerance from 1e-9 to 1e-11.
+---
+ src/beta.rs        | 106 ++++++++++++++++++++++++++++++++++++++++++---
+ src/gamma.rs       |  41 +++++++++++++++---
+ tests/beta_test.rs |  17 +++++---
+ 3 files changed, 146 insertions(+), 18 deletions(-)
+
+diff --git a/src/beta.rs b/src/beta.rs
+index b84bc28..2c79cb0 100644
+--- a/src/beta.rs
++++ b/src/beta.rs
+@@ -5,6 +5,7 @@
+ //! - `betai`: Calculates the regularized incomplete beta function.
+ //! - `invbetai`: Calculates the inverse of the regularized incomplete beta function.
+ 
++use crate::gamma::rgamma_scaled;
+ use crate::{ln_gamma, EPS, FPMIN, W, Y};
+ const SWITCH: usize = 3000;
+ 
+@@ -67,9 +68,18 @@ pub fn betai(a: f64, b: f64, x: f64) -> f64 {
+     }
+     let switch = SWITCH as f64;
+     if a > switch && b > switch {
+-        return betaiapprox(a, b, x);
++        // Near the mean the continued fraction needs of the order of
++        // sqrt(a + b) terms, so the quadrature is used there. Beyond 5
++        // standard deviations the fraction converges in a few dozen terms,
++        // while the integrand becomes too steep for the quadrature's fixed
++        // nodes (relative errors up to 1e-5 on results near 1e-290).
++        let mu = a / (a + b);
++        let sd = (a * b / ((a + b).powi(2) * (a + b + 1f64))).sqrt();
++        if (x - mu).abs() <= 5f64 * sd {
++            return betaiapprox(a, b, x);
++        }
+     }
+-    let bt = (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1f64 - x).ln()).exp();
++    let bt = beta_power_terms(a, b, x);
+     if x < a / (a + b) {
+         bt * betacf(a, b, x) / a
+     } else {
+@@ -77,6 +87,76 @@ pub fn betai(a: f64, b: f64, x: f64) -> f64 {
+     }
+ }
+ 
++/// x^a (1 - x)^b / B(a, b) for a, b > 0 and 0 < x < 1.
++///
++/// Forming the logarithms of the factors separately, as in
++/// `ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a ln x + b ln(1 - x)`,
++/// rounds terms that can be far larger than their sum (1e6 at a = 1e5), and
++/// the exponential turns that absolute error into a relative one. With
++/// c = a + b and d = c x - a, the value equals
++///
++/// R(a) R(b) / R(c) exp(-(a g(d / a) + b g(-d / b))),
++///
++/// where R(z) = z^z e^-z / Gamma(z) (see `rgamma_scaled`) and
++/// g(t) = t - ln(1 + t) >= 0, because a (d / a) + b (-d / b) = 0. Every
++/// term is now of the size of the result's logarithm. This is the form of
++/// DiDonato and Morris, ACM TOMS 18 (1992) 360-373 (BRCOMP, with their
++/// RLOG1 = g), with Stirling's series for R as in Temme, Special Functions
++/// (1996), section 11.3; d = x b - (1 - x) a is the base of the power terms
++/// minus one, as Boost.Math's `ibeta_power_terms` forms it. No code is
++/// copied. d is formed with a fused multiply-add and the rounding error of
++/// a + b, so it is accurate next to the mean x = a / (a + b), where its
++/// terms cancel.
++fn beta_power_terms(a: f64, b: f64, x: f64) -> f64 {
++    let (c, c_err) = sum_and_error(a, b);
++    let d = x.mul_add(c, -a) + x * c_err;
++    // ln(1 + d / a) = ln(x c / a) and ln(1 - d / b) = ln((1 - x) c / b), used
++    // where those bases are far from 1; 1 - x is within an ulp for x < 1/2.
++    // The bases overflow only for subnormal a or b, where n g(t) is then d.
++    let e = rlog1_scaled(a, d, (x * c / a).min(f64::MAX).ln())
++        + rlog1_scaled(b, -d, ((1f64 - x) * c / b).min(f64::MAX).ln());
++    rgamma_scaled(a) * rgamma_scaled(b) / rgamma_scaled(c) * (-e).exp()
++}
++
++/// a + b and its rounding error (Knuth's two-sum, TAOCP vol. 2, 4.2.2).
++fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
++    let s = a + b;
++    let bv = s - a;
++    (s, (a - (s - bv)) + (b - bv))
++}
++
++/// n g(t) with t = d / n > -1 and g(t) = t - ln(1 + t), given l = ln(1 + t).
++///
++/// For -1/2 <= t <= 1 from the series in `rlog1_near_zero`. Elsewhere g(t)
++/// is at least 0.19 |t|, so n g(t) = d - n l loses at most a few ulps; l
++/// must then be formed from the original variables, not from 1 + t, which
++/// is inaccurate next to t = -1.
++fn rlog1_scaled(n: f64, d: f64, l: f64) -> f64 {
++    if d >= -0.5 * n && d <= n {
++        rlog1_near_zero(n, d)
++    } else {
++        d - n * l
++    }
++}
++
++/// n g(d / n) for -1/2 <= d / n <= 1, with g(t) = t - ln(1 + t). With
++/// s = t / (2 + t), so |s| <= 1/3, ln(1 + t) = 2 atanh(s) (DLMF 4.37.24
++/// with 4.6.1) and t = 2 s / (1 - s) give
++/// g(t) = 2 s^2 sum_k s^(2k) (1 + s (2k + 2) / (2k + 3)),
++/// summed to 18 terms (the rest is below 1e-17 relative). All terms have
++/// the sign of the first or are smaller than it, so there is no
++/// cancellation and the relative error is a few ulps.
++fn rlog1_near_zero(n: f64, d: f64) -> f64 {
++    let s = d / (2f64 * n + d);
++    let s2 = s * s;
++    let mut sum = 0f64;
++    for k in (0..18).rev() {
++        let k2 = 2f64 * k as f64;
++        sum = sum * s2 + (1f64 + s * (k2 + 2f64) / (k2 + 3f64));
++    }
++    2f64 * n * s2 * sum
++}
++
+ /// Continued fraction beta
+ fn betacf(a: f64, b: f64, x: f64) -> f64 {
+     let qab = a + b;
+@@ -127,8 +207,7 @@ fn betaiapprox(a: f64, b: f64, x: f64) -> f64 {
+     let a1 = a - 1f64;
+     let b1 = b - 1f64;
+     let mu = a / (a + b);
+-    let lnmu = mu.ln();
+-    let lnmuc = (1f64 - mu).ln();
++    let (c, c_err) = sum_and_error(a, b);
+     let mut t = (a * b / ((a + b).powi(2) * (a + b + 1f64))).sqrt();
+     let xu = if x > a / (a + b) {
+         if x >= 1f64 {
+@@ -141,14 +220,29 @@ fn betaiapprox(a: f64, b: f64, x: f64) -> f64 {
+         }
+         0f64.max((mu - 10f64 * t).min(x - 5f64 * t))
+     };
++    // The integrand t^(a-1) (1-t)^(b-1) / B(a, b) is split as
++    // R(a) R(b) / R(c) c^2 / (a b) times
++    // exp((a - 1) ln(t / mu) + (b - 1) ln((1 - t) / (1 - mu))) with the
++    // exact mean mu = a / c. As in beta_power_terms, with e = c t - a,
++    // (a - 1) ln(1 + e / a) + (b - 1) ln(1 - e / b)
++    // = e / b - e / a - (a - 1) g(e / a) - (b - 1) g(-e / b),
++    // so the large terms a ln(t / mu) and b ln(...) are never rounded. The
++    // nodes lie within 10 standard deviations of the mean (betai uses this
++    // only for x within 5), so |e / a| and |e / b| are at most
++    // 10 sqrt(b / (a c)) < 10 / sqrt(a) < 0.19 for a, b > 3000.
+     let mut sum = 0f64;
+     for j in 0..18 {
+         t = x + (xu - x) * Y[j];
+-        sum += W[j] * (a1 * (t.ln() - lnmu) + b1 * ((1f64 - t).ln() - lnmuc)).exp();
++        let e = t.mul_add(c, -a) + t * c_err;
++        let ga = rlog1_near_zero(a, e) / a;
++        let gb = rlog1_near_zero(b, -e) / b;
++        sum += W[j] * (e / b - e / a - a1 * ga - b1 * gb).exp();
+     }
+     let ans = sum
+         * (xu - x)
+-        * (a1 * lnmu - ln_gamma(a) + b1 * lnmuc - ln_gamma(b) + ln_gamma(a + b)).exp();
++        * (rgamma_scaled(a) * rgamma_scaled(b) / rgamma_scaled(c))
++        * (c / a)
++        * (c / b);
+     if x > mu {
+         1f64 - ans
+     } else {
+diff --git a/src/gamma.rs b/src/gamma.rs
+index b2fc885..4552678 100644
+--- a/src/gamma.rs
++++ b/src/gamma.rs
+@@ -83,13 +83,7 @@ pub fn ln_gamma(z: f64) -> f64 {
+         // (below 1) is less than half an ulp of it.
+         return a * b;
+     }
+-    // 8 terms: for z >= 10 the first omitted term is below 2e-18.
+-    let w = 1f64 / (z * z);
+-    let mut s = 0f64;
+-    for &c in LN_GAMMA_STIRLING.iter().rev() {
+-        s = s * w + c;
+-    }
+-    let s = LN_GAMMA_STIRLING_CONST + s / z;
++    let s = LN_GAMMA_STIRLING_CONST + ln_gamma_stirling_rest(z);
+     // (z - 1/2)(ln z - 1) rounded to a double is off by up to about an ulp of
+     // the result, a large absolute error for large z (2e-10 at z = 2e5), and
+     // the beta and incomplete gamma prefactors subtract such values. Both
+@@ -101,6 +95,39 @@ pub fn ln_gamma(z: f64) -> f64 {
+     p + (a.mul_add(b, -p) + (a * e + s))
+ }
+ 
++/// The remainder of Stirling's series for z >= 10 (DLMF 5.11.1),
++/// ln Gamma(z) - (z - 1/2) ln z + z - ln(2 pi) / 2
++/// = sum_k B_2k / (2k (2k - 1) z^(2k - 1)), with 8 terms: for z >= 10 the
++/// first omitted term is below 2e-18.
++fn ln_gamma_stirling_rest(z: f64) -> f64 {
++    let w = 1f64 / (z * z);
++    let mut s = 0f64;
++    for &c in LN_GAMMA_STIRLING.iter().rev() {
++        s = s * w + c;
++    }
++    s / z
++}
++
++/// z^z e^-z / Gamma(z) for z > 0, without forming z^z or Gamma(z), which
++/// overflow long before their ratio does. By Stirling's formula it equals
++/// sqrt(z / (2 pi)) exp(-mu(z)), where mu is the remainder of Stirling's
++/// series (DLMF 5.11.1, 5.11.3); that form is used for z >= 10. Below,
++/// the exponent z ln z - z - ln Gamma(z) is small, and for z < 1/2 the
++/// factor 1 / Gamma(z) = z / Gamma(1 + z) is taken out of it so that ln z
++/// does not appear twice. Relative error below 5e-15 (4.5e-15 at most on
++/// (1/2, 10), 2.4e-16 elsewhere, against mpmath on 3,000 log-uniform points
++/// from 1e-8 to 1e3).
++pub(crate) fn rgamma_scaled(z: f64) -> f64 {
++    if z >= 10f64 {
++        (z / (2f64 * PI)).sqrt() * (-ln_gamma_stirling_rest(z)).exp()
++    } else if z >= 0.5 {
++        (z * z.ln() - z - ln_gamma(z)).exp()
++    } else {
++        // ln Gamma(1 + z) = ln Gamma(2 + z) - ln(1 + z), as in ln_gamma.
++        z * (z * z.ln() - z - (ln_gamma_near_two(z) - z.ln_1p())).exp()
++    }
++}
++
+ /// ln Gamma(2 + t) for |t| <= 1/2, from the series (DLMF 5.7.3)
+ /// ln Gamma(2 + t) = (1 - gamma) t + sum_{k >= 2} (-1)^k (zeta(k) - 1) t^k / k,
+ /// truncated after 28 terms (the remainder is below 2e-18 relative).
+diff --git a/tests/beta_test.rs b/tests/beta_test.rs
+index 940c46f..63e3f6b 100644
+--- a/tests/beta_test.rs
++++ b/tests/beta_test.rs
+@@ -25,12 +25,12 @@ fn test_betai() {
+ fn test_betai_regressions() {
+     // Inputs that returned wrong values, plus accuracy guards for small b
+     // and x near 1 (see the table). Expected values from mpmath at 50 and
+-    // 100 digits. The tolerance is looser than in `test_betai`: the
+-    // prefactor, computed from differences of `ln_gamma` values, limits the
+-    // accuracy to 1e-10 to 1e-9 for some inputs.
++    // 100 digits. The prefactor x^a (1 - x)^b / B(a, b) is accurate to a
++    // few ulps; what is left, up to a few 1e-12, is rounding in the
++    // continued fraction for small b with x near 1 and near the mean.
+     for &(a, b, x, expected) in BETAI_REGRESSION_TABLE.iter() {
+         let result = betai(a, b, x);
+-        assert_relative_eq!(result, expected, epsilon = 0f64, max_relative = 1e-9);
++        assert_relative_eq!(result, expected, epsilon = 0f64, max_relative = 1e-11);
+     }
+ }
+ 
+@@ -592,12 +592,19 @@ const INVBETAI_TABLE: [(f64, f64, f64, f64); 49] = [
+     ),
+ ];
+ 
+-const BETAI_REGRESSION_TABLE: [(f64, f64, f64, f64); 10] = [
++const BETAI_REGRESSION_TABLE: [(f64, f64, f64, f64); 14] = [
+     // Gauss-Legendre branch (a, b > 3000): returned 0 or -0.
+     (1e4, 1e4, 0.5, 0.5),
+     (1e4, 1e4, 0.7, 1.0),
+     (3001.0, 3001.0, 0.4354664089448028, 5.0440856660254465e-24),
+     (5000.0, 2e4, 0.20252977153321, 0.841343524310709),
++    // Prefactor from ln_gamma differences: 3.4e-10 and 2.7e-10 off.
++    (1e5, 1e5, 0.48881968806324594, 7.527094410483628e-24),
++    (1e5, 0.02, 0.99999999, 0.11922785350836519),
++    // Gauss-Legendre quadrature 30 standard deviations below the mean, where
++    // its fixed nodes miss the integrand: 9.1e-4 and 1.5e-6 off.
++    (3001.0, 2e4, 0.06384720298188931, 8.916252238335929e-293),
++    (5000.0, 5000.0, 0.3500074994375469, 2.248004331213411e-207),
+     // Continued fractions: returned values 3% off, 2e7 times too large, 2% off.
+     (1e4, 1e3, 0.9, 6.15295567297501e-4),
+     (1e3, 500.0, 0.6, 4.7967341365663715e-8),
+-- 
+2.43.0
+

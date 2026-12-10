@@ -1678,20 +1678,62 @@ _Updated at the end of every session. Start here._
     1,443 of 2,000 near-pole points fail, worst 4.4e-3). `special` passes
     them all. No new finding (next number stays 082).
   - `scripts/check_fixes.py` takes a list of patches, applied in order.
+- **Milestone 5, part 57: the `betai` prefactor in the puruspe fix**.
+  `fixes/puruspe/0003-Form-the-betai-prefactor-without-large-logarithms.patch`
+  (on top of 0002; not submitted) and its copy in `crates/puruspe-fix`.
+  - Method, from DiDonato and Morris (ACM TOMS 18, 1992, BRCOMP and RLOG1)
+    and Temme (Special Functions, 1996, section 11.3), with the idea of
+    Boost.Math's `ibeta_power_terms`; no code copied: x^a (1 - x)^b / B(a, b)
+    = R(a) R(b) / R(c) exp(-(a g(d / a) + b g(-d / b))), c = a + b,
+    d = c x - a (fused multiply-add plus the rounding error of a + b),
+    R(z) = z^z e^-z / Gamma(z) (Stirling's series from 10 on),
+    g(t) = t - ln(1 + t) (a series near 0). Every term is of the size of the
+    result's logarithm. The quadrature's integrand and scale factor are
+    written the same way.
+  - The quadrature's 18 fixed nodes miss the integrand far from the mean
+    (new bug 5 in finding 001: 9.1e-4 off at 30 standard deviations even
+    with an exact prefactor), so for a, b > 3000 it is now used only within
+    5 standard deviations; the continued fraction does the rest.
+  - `betainc_large` now reaches 20 and 30 standard deviations (208 points,
+    was 144; results down to 7e-316). Its tolerance reason now quotes
+    SciPy's worst there, 9.1e-13 at 30 standard deviations.
+  - `puruspe_fix::betai`: 1, 0 and 12 failing points on `betainc`,
+    `betainc_large` and `betainc_switch` (were 26, 129 and 50), worst 2.1e-12,
+    3.0e-13 and 5.0e-11 (were 3.5e-11, 2.4e-3 and 2.7e-10). Bounds
+    tightened to 3e-12, 4e-13 and 6e-11. The prefactor is within 2.7e-16 at
+    every failing point; what is left is rounding in the continued fraction
+    for one very small parameter close to the mean (2 points newly fail at
+    1.3e-12, where the old prefactor's error had offset it). 6000 random
+    points: worst 1.3e-11 (was 1.4e-5).
+  - On the new points puruspe 0.4.4 fails all 64 (finding 001), `special`
+    31 (finding 014, worst 1.6e-10) and statrs's `beta_reg` 29 (finding 019,
+    worst 7.8e-10). No new finding (next number stays 082).
+  - Not covered by the grid: a, b above 1e5 or non-integer above 3000. A
+    one-off check at a = 1e9 + 0.1, b = 3001.3 found up to 4.5e-10 within 3
+    standard deviations (the quadrature's nodes next to x = 1), and the
+    rounding correction of a + b in the quadrature matters only there, so
+    its mutant is excluded with that reason. A later part can extend the
+    grid.
+  - Mutation exclusions added for method boundaries (`rgamma_scaled`,
+    `rlog1_scaled`), the quadrature window's width and edge in `betai`, and
+    that correction.
 
 ## Next
 
 1. **Milestones 5 and 6 are under way** (owner's go-ahead 2026-12-10: run
    parts 56 to 64 one at a time, each merging its own PR, then pause).
-   Part 56 (`ln_gamma`) is done. **Next: part 57**, then in order:
-   - **57**: a Boost-style prefactor for `betai` in the puruspe fix (the
-     three `betainc` datasets; finding 001's bug 4).
-   - **58**: the same for `gammp`/`gammq` (`gammainc`, `gammainc_large`,
+   Parts 56 (`ln_gamma`) and 57 (`betai` prefactor) are done. **Next:
+   part 58**, then in order:
+   - **58**: a prefactor like part 57's for `gammp`/`gammq` (`gammainc`, `gammainc_large`,
      and the gamma distribution cdf/sf data; finding 002).
    - **59**: `invbetai` and `invgammp` rerun on top of the new fixes.
    - **60**: one revised patch series, the findings it fixes, the random
      20,000-point `betai` check redone, and a proposal for tighter
-     tolerances (the owner decides).
+     tolerances (the owner decides). Candidates from part 57: the
+     continued fraction's rounding for one very small parameter near the
+     mean (13 points, up to 5.0e-11; a series for the complement, as Boost
+     uses for small b), and `betainc_large` points with a, b above 1e5 or
+     non-integer (see part 57).
    - **61 to 64** (Milestone 6, the gap map): the list of commonly used
      SciPy functions; their Rust counterparts and what is already checked;
      spot checks of the Rust versions not yet tested (may split); scores

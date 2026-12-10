@@ -38,10 +38,13 @@
   `Beta::cdf` is `statrs::function::beta::beta_reg`, which is also public;
   called directly on the three betainc datasets (added 2026-10-15; tolerance
   1e-12, lists `BETA_REG`, `BETA_REG_LARGE`, `BETA_REG_SWITCH`) it fails 35
-  of 639 points of `betainc.jsonl` (worst 5.7e-11), 98 of 144 of
+  of 639 points of `betainc.jsonl` (worst 5.7e-11), 127 of 208 of
   `betainc_large.jsonl` (a, b from 3001 to 1e5; worst 6.1e-7) and 62 of 186
-  of `betainc_switch.jsonl` (worst 1.4e-8). A copy of `beta_reg` that is bit
-  for bit equal to statrs on all 969 points shows the causes: with the
+  of `betainc_switch.jsonl` (worst 1.4e-8). Of the 127, 29 are among the 64
+  points 20 and 30 standard deviations from the mean added in Milestone 5,
+  part 57 (worst 7.8e-10); the analysis below was made on the 969 points
+  before that and was not repeated for them. A copy of `beta_reg` that is
+  bit for bit equal to statrs on those 969 points shows the causes: with the
   correctly rounded prefactor (from mpmath) in place of the one formed from
   separately rounded logarithms, all but 1 point pass (cause 2); the last
   one, a = b = 1e5 at x = 0.5 (6.1e-7), also needs more than the 140

@@ -19,8 +19,9 @@ upstream = "puruspe"
 patch = [
     "fixes/puruspe/0001-Fix-betai-for-large-a-and-b.patch",
     "fixes/puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch",
+    "fixes/puruspe/0003-Form-the-betai-prefactor-without-large-logarithms.patch",
 ]
-items = { "src/beta.rs" = ["betai", "betacf", "betaiapprox", "SWITCH"], "src/lib.rs" = ["EPS", "FPMIN", "Y", "W"], "src/gamma.rs" = ["ln_gamma", "ln_gamma_near_two", "LN_GAMMA_NEAR_TWO", "LN_GAMMA_STIRLING", "LN_GAMMA_STIRLING_CONST"] }
+items = { "src/beta.rs" = ["betai", "betacf", "betaiapprox", "beta_power_terms", "sum_and_error", "rlog1_scaled", "rlog1_near_zero", "SWITCH"], "src/lib.rs" = ["EPS", "FPMIN", "Y", "W"], "src/gamma.rs" = ["ln_gamma", "ln_gamma_near_two", "ln_gamma_stirling_rest", "rgamma_scaled", "LN_GAMMA_NEAR_TWO", "LN_GAMMA_STIRLING", "LN_GAMMA_STIRLING_CONST"] }
 
 [lints]
 workspace = true
