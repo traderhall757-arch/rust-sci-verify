@@ -5,9 +5,11 @@
 - **Severity:** low (tiny inaccuracy: up to 4.0e-9 relative on the grid,
   6.0e-10 off it; no wrong answers, NaN or hangs)
 - **Status:** approved (Claude, checklist complete, 2026-10-14)
-- **Affected inputs:** 182 of 969 points (tolerance 1e-12): 29 of 639 in
-  `reference/data/betainc.jsonl`, 96 of 144 in `betainc_large.jsonl`, 57 of
-  186 in `betainc_switch.jsonl`. The exact lists are `INC_BETA`,
+- **Affected inputs:** 213 of 1033 points (tolerance 1e-12): 29 of 639 in
+  `reference/data/betainc.jsonl`, 127 of 208 in `betainc_large.jsonl` (31
+  of them among the 64 points 20 and 30 standard deviations from the mean
+  added in Milestone 5, part 57; worst 1.6e-10 there), 57 of 186 in
+  `betainc_switch.jsonl`. The exact lists are `INC_BETA`,
   `INC_BETA_LARGE` and `INC_BETA_SWITCH` in
   `crates/check-special/src/expected.rs`; the report is
   [reports/special-0.14.2.md](../reports/special-0.14.2.md). Every failing

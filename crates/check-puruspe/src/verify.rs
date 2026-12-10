@@ -450,10 +450,12 @@ fn puruspe_matches_reference() {
 
 /// The fixes in `fixes/puruspe/`: `betai` on the same data as
 /// `puruspe::betai`, and `ln_gamma` on the gammaln points where it is
-/// defined. The remaining `betai` failures are the prefactor rounding of
-/// finding 001, so the expected lists alone would not notice a wrong answer
-/// at a listed point; the bounds below (the verified accuracy documented in
-/// `puruspe_fix`, per dataset) do.
+/// defined. The remaining `betai` failures are rounding in the continued
+/// fraction (finding 001), so the expected lists alone would not notice a
+/// wrong answer at a listed point; the bounds below (the verified accuracy
+/// documented in `puruspe_fix`, per dataset: worst errors 2.1e-12, 3.0e-13
+/// and 5.0e-11, rounded up) do. The `betainc_large` bound also tells the
+/// quadrature near the mean from the continued fraction there (4.4e-13).
 #[test]
 fn puruspe_fix_matches_reference() {
     let betai = |p: &Point| {
@@ -476,10 +478,7 @@ fn puruspe_fix_matches_reference() {
         Check {
             function: "puruspe_fix::betai",
             dataset: "betainc_large",
-            expected: &[Expected {
-                finding: "001-puruspe-betai",
-                points: expected::FIX_BETAI_LARGE,
-            }],
+            expected: &[],
         }
         .run(betai),
         Check {
@@ -501,7 +500,7 @@ fn puruspe_fix_matches_reference() {
         }),
     ];
     finish("puruspe-fix", &results);
-    for (result, bound) in results.iter().zip([5e-11, 4e-10, 3.5e-10, 1e-15]) {
+    for (result, bound) in results.iter().zip([3e-12, 4e-13, 6e-11, 1e-15]) {
         let worst = result.points.iter().map(|p| p.error).fold(0.0, f64::max);
         assert!(
             worst <= bound,

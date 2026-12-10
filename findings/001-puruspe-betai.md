@@ -14,18 +14,19 @@
   `crates/check-puruspe/src/expected.rs`, the report is
   [reports/puruspe-0.4.4.md](../reports/puruspe-0.4.4.md); tolerance 1e-12.
   - `reference/data/betainc.jsonl`: 336 of 639 points.
-  - `reference/data/betainc_large.jsonl` (a, b > 3000, added in milestone 3):
-    **all** 144 points.
+  - `reference/data/betainc_large.jsonl` (a, b > 3000, added in milestone 3;
+    extended to 30 standard deviations in Milestone 5, part 57):
+    **all** 208 points.
   - `reference/data/betainc_switch.jsonl` (small b with x near 1, and points
     between two candidate switch points; added in the milestone 3 follow-up):
     170 of 186 points.
-  1. **Wrong answers** (149 points of `betainc` and `betainc_large`, 66 of
+  1. **Wrong answers** (213 points of `betainc` and `betainc_large`, 66 of
      `betainc_switch`).
      - **Every** input with both a and b above 3000 that is not exactly 0 or 1
        gives 0 or -0, including I_x(a, a) at x = 1/2 (true: 0.5). On the grid:
-       I_x(1e4, 1e4) for x in {0.5, 0.7, 0.9, 0.99}, and all 144 points of
-       `betainc_large` (a, b in {3001, 5000, 2e4, 1e5}, x from 10 standard
-       deviations below the mean to 10 above).
+       I_x(1e4, 1e4) for x in {0.5, 0.7, 0.9, 0.99}, and all 208 points of
+       `betainc_large` (a, b in {3001, 5000, 2e4, 1e5}, x from 30 standard
+       deviations below the mean to 30 above).
      - I_0.9(1e4, 1e3) is 3.1% low.
      - Continued-fraction branch (a or b <= 3000), on the wrong side of the
        mean (bug 3): results near 1 where the true value is tiny, e.g.
@@ -39,8 +40,9 @@
   2. **Accuracy loss** (331 points of `betainc`): relative errors from 1e-12 up
      to 5.7e-10, at every parameter size on the grid, including a = b = 0.1.
      By max(a, b): 0.1 to 10: up to 3e-11; 100: up to 6e-11; 1000 and 1e4: up
-     to 5.7e-10. SciPy's worst error on the same grid is 1.6e-13 (1.5e-13 on
-     `betainc_large`, 5.9e-14 on `betainc_switch`). On `betainc_switch`, 104
+     to 5.7e-10. SciPy's worst error on the same grid is 1.6e-13 (on
+     `betainc_large` 1.5e-13 within 10 standard deviations and 9.1e-13 at
+     30; 5.9e-14 on `betainc_switch`). On `betainc_switch`, 104
      more points have errors between 1e-12 and 1e-6.
 
 ## Reproduction
@@ -132,7 +134,20 @@ time to a copy of the code and rerunning the reference data.
    of order 1e6, whose rounding alone costs about 2e-10. Removing it needs a
    different prefactor (e.g. Boost's Lanczos-ratio `ibeta_power_terms`), which
    is beyond a minimal fix. `gammp` ([002](002-puruspe-gammp.md)) shares
-   `ln_gamma` and shows the same floor.
+   `ln_gamma` and shows the same floor. Fixed by 0002 (`ln_gamma`) and 0003
+   (the prefactor), below; what is left is rounding in the continued
+   fraction itself, at 13 points with one very small parameter and x close
+   to the mean.
+5. **The quadrature's fixed nodes in the far tails** (found in Milestone 5,
+   part 57). `betaiapprox` integrates from x to 10 standard deviations past
+   the mean with 18 fixed Gauss-Legendre nodes. Far from the mean the
+   integrand falls by many orders of magnitude across that interval, and
+   the nodes no longer resolve it: with an exact prefactor the result is
+   still 9.1e-4 off at 30 standard deviations, (3001, 2e4, 0.0638), and
+   1.5e-6 at (5000, 5000, 0.35). Beyond about 5 standard deviations the
+   continued fraction converges in a few dozen terms, so 0003 uses it
+   there. The random check's 7 points "off by up to 4.8e-6 with results
+   below 1e-115" (history, below) were this, not bug 4.
 
 ## Fix
 
@@ -153,9 +168,18 @@ copy of the patched items, kept identical by `scripts/check_fixes.py`); report
 | `betainc_large` (144) | 144, 1.0 (wrong answers) | 112, 4.1e-10 | 97, 3.4e-10 |
 | `betainc_switch` (186) | 170, 8.6e36 (wrong answers) | 144, 3.0e-9 | 50, 2.7e-10 |
 
-No wrong answers remain; every remaining failure is bug 4 and is listed in
-`FIX_BETAI`, `FIX_BETAI_LARGE` and `FIX_BETAI_SWITCH` in
-`crates/check-puruspe/src/expected.rs`. With 0001 alone, the worst point,
+With 0003 (Milestone 5, part 57; `betainc_large` now has 208 points, out
+to 30 standard deviations):
+
+| Dataset | puruspe 0.4.4 | with 0001 and 0002 | with 0001 to 0003 |
+|---|---|---|---|
+| `betainc` (639) | 336, 1.0 | 26, 3.5e-11 | 1, 2.1e-12 |
+| `betainc_large` (208) | 208, 1.0 | 129, 2.4e-3 | 0, 3.0e-13 |
+| `betainc_switch` (186) | 170, 8.6e36 | 50, 2.7e-10 | 12, 5.0e-11 |
+
+No wrong answers remain. The 13 remaining failures are listed in
+`FIX_BETAI` and `FIX_BETAI_SWITCH` in `crates/check-puruspe/src/expected.rs`
+(see Fix 0003 below for their cause). With 0001 alone, the worst point,
 (1e5, 0.01, 0.99999999), had I = 0.061 computed as 1 - 0.939: the
 prefactor's 2e-10 error at a = 1e5, magnified 15-fold. puruspe 0.4.4 is
 1.7e-6 off there; the direct fraction is not usable that far above the
@@ -175,6 +199,48 @@ separately before the exponential. The worst are now 3.5e-11 at
 3.5e-10 (2.5e-10, 5e-10 and 3.5e-9 with 0001 alone). The prefactor is the
 subject of Milestone 5, part 57. The random 20,000-point check above was
 made with 0001 alone; it is redone for the revised patch in part 60.
+
+**Fix 0003 (Milestone 5, part 57, 2026-12-10).**
+[fixes/puruspe/0003-Form-the-betai-prefactor-without-large-logarithms.patch](../fixes/puruspe/0003-Form-the-betai-prefactor-without-large-logarithms.patch),
+applied on top of 0001 and 0002, forms the prefactor x^a (1 - x)^b / B(a, b)
+as R(a) R(b) / R(c) exp(-(a g(d / a) + b g(-d / b))), with c = a + b,
+d = c x - a, R(z) = z^z e^-z / Gamma(z) and g(t) = t - ln(1 + t): every term
+is of the size of the result's logarithm, so nothing large is rounded
+(DiDonato and Morris, ACM TOMS 18 (1992) 360-373, BRCOMP and RLOG1; Temme,
+Special Functions (1996), section 11.3; the idea of Boost.Math's
+`ibeta_power_terms`; no code copied). The quadrature's integrand and scale
+factor are written the same way, and for a, b > 3000 the quadrature is used
+only within 5 standard deviations of the mean (bug 5). The patch adds four
+regression inputs to puruspe's tests and tightens their tolerance from 1e-9
+to 1e-11. Results in the second table above; no point fails that passed
+before. CI bounds the worst error per dataset at 3e-12, 4e-13 and 6e-11.
+
+- **The prefactor** is now within 2.7e-16 of mpmath at every remaining
+  failing point, and `rgamma_scaled` (R) within 2.4e-16 below 1/2 and from
+  10 on, 4.5e-15 between (3000 points from 1e-300 to 1e15).
+- **What is left** is rounding in the continued fraction itself, for one
+  very small parameter with x close to the mean: (0.1, 1e4, 1e-5) on
+  `betainc` and 12 points with a = 7458 to 1e5, b = 0.01 to 0.5 and x near 1
+  on `betainc_switch`. At 6
+  of them the old prefactor's error had partly offset it, so their error
+  grew (largest 5.0e-11 at (1e5, 0.05, 0.999999), was 4.1e-11; two,
+  (1e4, 0.05, 0.9999) and (1e4, 0.5, 0.9999), now fail at 1.3e-12). A
+  series for the complement, as Boost uses for small b, is a candidate for
+  a later part.
+- **Random check** (6000 points, Python random.Random(20261257); a, b
+  log-uniform from 0.01 to 1e5; x uniform, near the mean, or within 1e-6 of
+  0 or 1; mpmath at 40 digits): where a or b <= 3000, worst 1.3e-11 and 71
+  points above 1e-12 (with 0001 and 0002: 4.1e-10 and 801); where both
+  exceed 3000, worst 1.4e-13 and none above 1e-12 (1.4e-5 and 90).
+- **Not covered by the grid:** a, b above 1e5, and non-integer a, b above
+  3000 (on the grid a + b is always exact). A one-off check at
+  a = 1e9 + 0.1, b = 3001.3 found errors up to 4.5e-10 within 3 standard
+  deviations of the mean, from the rounding of the quadrature's nodes next
+  to x = 1 (0.4.4 with 0001 and 0002: 3.5e-6). The correction for the
+  rounding of a + b in the quadrature matters only there (4.4e-15 at the
+  mean with it, 1.4e-9 with its sign flipped), so no reference point tests
+  it; `.cargo/mutants.toml` says so. Extending the grid is left to a later
+  part.
 
 ### History: the first fix 3 and the random spot-checks
 

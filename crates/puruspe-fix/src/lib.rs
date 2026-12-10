@@ -1,38 +1,49 @@
 //! `puruspe::betai` and `puruspe::ln_gamma` from puruspe 0.4.4 with the
 //! fixes in `fixes/puruspe/` applied in order
-//! (`0001-Fix-betai-for-large-a-and-b.patch`, then
-//! `0002-Make-ln_gamma-accurate-for-all-real-arguments.patch`), so the
+//! (`0001-Fix-betai-for-large-a-and-b.patch`,
+//! `0002-Make-ln_gamma-accurate-for-all-real-arguments.patch`, then
+//! `0003-Form-the-betai-prefactor-without-large-logarithms.patch`), so the
 //! harness can verify them before they are offered upstream. Root causes
 //! and evidence: `findings/001-puruspe-betai.md` and
 //! `findings/033-puruspe-ln-gamma.md`.
 //!
 //! **Source and license.** The items below are copied verbatim from puruspe
 //! 0.4.4 (<https://github.com/Axect/puruspe>, commit `f3eb94b`) after
-//! applying the patches: `betai`, `betacf`, `betaiapprox` and `SWITCH` from
-//! `src/beta.rs`; `EPS`, `FPMIN`, `Y` and `W` from `src/lib.rs`;
-//! `ln_gamma`, `ln_gamma_near_two` and the `LN_GAMMA_*` coefficients from
-//! `src/gamma.rs`. puruspe is MIT OR Apache-2.0, Copyright (c) 2021 Tae Geun
-//! Kim; its MIT license text is in `LICENSE-MIT-puruspe`. The `betai`
-//! algorithms follow Numerical Recipes, 3rd ed., section 6.4; the patched
-//! switch point a / (a + b) is the one Boost.Math's `ibeta_imp` uses for
-//! a, b >= 1 (the idea only; no Boost code is copied). The new `ln_gamma`
-//! is written from the DLMF formulas named in its documentation (5.5.3,
-//! 5.7.3, 5.11.1), with coefficients computed by mpmath; no other
-//! implementation is copied. `scripts/check_fixes.py` (CI) checks that the
-//! copies equal the patched upstream source, so the code tested here is
-//! the code in the patches.
+//! applying the patches: `betai`, `betacf`, `betaiapprox`,
+//! `beta_power_terms`, `sum_and_error`, `rlog1_scaled`, `rlog1_near_zero`
+//! and `SWITCH` from `src/beta.rs`; `EPS`, `FPMIN`, `Y` and `W` from
+//! `src/lib.rs`; `ln_gamma`, `ln_gamma_near_two`, `ln_gamma_stirling_rest`,
+//! `rgamma_scaled` and the `LN_GAMMA_*` coefficients from `src/gamma.rs`.
+//! puruspe is MIT OR Apache-2.0, Copyright (c) 2021 Tae Geun Kim; its MIT
+//! license text is in `LICENSE-MIT-puruspe`. The `betai` algorithms follow
+//! Numerical Recipes, 3rd ed., section 6.4; the patched switch point
+//! a / (a + b) is the one Boost.Math's `ibeta_imp` uses for a, b >= 1. The
+//! prefactor x^a (1 - x)^b / B(a, b) (patch 0003) is written from the
+//! formulas of DiDonato and Morris, ACM TOMS 18 (1992) 360-373 (BRCOMP and
+//! RLOG1), and Temme, Special Functions (1996), section 11.3, with the
+//! idea of Boost.Math's `ibeta_power_terms` of forming the bases minus one;
+//! Knuth's two-sum (TAOCP vol. 2, 4.2.2) and DLMF 4.37.24, 4.6.1, 5.11.1
+//! and 5.11.3 for the pieces. Only ideas and published formulas are used;
+//! no Boost, TOMS or other code is copied. The new `ln_gamma` is written
+//! from the DLMF formulas named in its documentation (5.5.3, 5.7.3,
+//! 5.11.1), with coefficients computed by mpmath; no other implementation
+//! is copied. `scripts/check_fixes.py` (CI) checks that the copies equal
+//! the patched upstream source, so the code tested here is the code in the
+//! patches.
 //!
 //! **Verified accuracy.** `betai`: relative error against mpmath at most
-//! 3.6e-11 on the `betainc` grid, 3.4e-10 on `betainc_large` and 2.8e-10 on
-//! `betainc_switch` (reports in `reports/puruspe-fix-0.1.0.md`; CI asserts
-//! 5e-11, 4e-10 and 3.5e-10). The random check of 20,000 inputs in finding
-//! 001 was made before the `ln_gamma` fix (at most 1.1e-9 where a or
-//! b <= 3000, up to 4.8e-6 on results below 1e-115 where both exceed 3000);
-//! it is redone for the revised patch in Milestone 5, part 60. The remaining
-//! error comes from the prefactor
-//! `exp(ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + ...)`, whose
-//! exponential magnifies the rounding of its large terms; see finding 001.
-//! `ln_gamma`: see its documentation.
+//! 2.1e-12 on the `betainc` grid (1 of 639 points above 1e-12), 3.0e-13 on
+//! `betainc_large` (none of 208, out to 30 standard deviations) and
+//! 5.0e-11 on `betainc_switch` (12 of 186); reports in
+//! `reports/puruspe-fix-0.1.0.md`, and CI asserts 3e-12, 4e-13 and 6e-11.
+//! On 6000 random inputs (finding 001) the worst is 1.3e-11 where a or
+//! b <= 3000 and 1.4e-13 where both exceed 3000; the prefactor itself is
+//! within 2.7e-16 at every failing point. What remains is rounding in the
+//! continued fraction for small b with x near 1 and close to the mean; see
+//! finding 001. Not covered by the grid: a and b above 1e5 or non-integer
+//! above 3000 (a one-off check at a = 1e9 + 0.1, b = 3001.3 gave up to
+//! 4.5e-10 within 3 standard deviations of the mean, from rounding of the
+//! quadrature nodes next to x = 1). `ln_gamma`: see its documentation.
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
@@ -106,9 +117,18 @@ pub fn betai(a: f64, b: f64, x: f64) -> f64 {
     }
     let switch = SWITCH as f64;
     if a > switch && b > switch {
-        return betaiapprox(a, b, x);
+        // Near the mean the continued fraction needs of the order of
+        // sqrt(a + b) terms, so the quadrature is used there. Beyond 5
+        // standard deviations the fraction converges in a few dozen terms,
+        // while the integrand becomes too steep for the quadrature's fixed
+        // nodes (relative errors up to 1e-5 on results near 1e-290).
+        let mu = a / (a + b);
+        let sd = (a * b / ((a + b).powi(2) * (a + b + 1f64))).sqrt();
+        if (x - mu).abs() <= 5f64 * sd {
+            return betaiapprox(a, b, x);
+        }
     }
-    let bt = (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1f64 - x).ln()).exp();
+    let bt = beta_power_terms(a, b, x);
     if x < a / (a + b) {
         bt * betacf(a, b, x) / a
     } else {
@@ -166,8 +186,7 @@ fn betaiapprox(a: f64, b: f64, x: f64) -> f64 {
     let a1 = a - 1f64;
     let b1 = b - 1f64;
     let mu = a / (a + b);
-    let lnmu = mu.ln();
-    let lnmuc = (1f64 - mu).ln();
+    let (c, c_err) = sum_and_error(a, b);
     let mut t = (a * b / ((a + b).powi(2) * (a + b + 1f64))).sqrt();
     let xu = if x > a / (a + b) {
         if x >= 1f64 {
@@ -180,19 +199,108 @@ fn betaiapprox(a: f64, b: f64, x: f64) -> f64 {
         }
         0f64.max((mu - 10f64 * t).min(x - 5f64 * t))
     };
+    // The integrand t^(a-1) (1-t)^(b-1) / B(a, b) is split as
+    // R(a) R(b) / R(c) c^2 / (a b) times
+    // exp((a - 1) ln(t / mu) + (b - 1) ln((1 - t) / (1 - mu))) with the
+    // exact mean mu = a / c. As in beta_power_terms, with e = c t - a,
+    // (a - 1) ln(1 + e / a) + (b - 1) ln(1 - e / b)
+    // = e / b - e / a - (a - 1) g(e / a) - (b - 1) g(-e / b),
+    // so the large terms a ln(t / mu) and b ln(...) are never rounded. The
+    // nodes lie within 10 standard deviations of the mean (betai uses this
+    // only for x within 5), so |e / a| and |e / b| are at most
+    // 10 sqrt(b / (a c)) < 10 / sqrt(a) < 0.19 for a, b > 3000.
     let mut sum = 0f64;
     for j in 0..18 {
         t = x + (xu - x) * Y[j];
-        sum += W[j] * (a1 * (t.ln() - lnmu) + b1 * ((1f64 - t).ln() - lnmuc)).exp();
+        let e = t.mul_add(c, -a) + t * c_err;
+        let ga = rlog1_near_zero(a, e) / a;
+        let gb = rlog1_near_zero(b, -e) / b;
+        sum += W[j] * (e / b - e / a - a1 * ga - b1 * gb).exp();
     }
     let ans = sum
         * (xu - x)
-        * (a1 * lnmu - ln_gamma(a) + b1 * lnmuc - ln_gamma(b) + ln_gamma(a + b)).exp();
+        * (rgamma_scaled(a) * rgamma_scaled(b) / rgamma_scaled(c))
+        * (c / a)
+        * (c / b);
     if x > mu {
         1f64 - ans
     } else {
         -ans
     }
+}
+
+/// x^a (1 - x)^b / B(a, b) for a, b > 0 and 0 < x < 1.
+///
+/// Forming the logarithms of the factors separately, as in
+/// `ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a ln x + b ln(1 - x)`,
+/// rounds terms that can be far larger than their sum (1e6 at a = 1e5), and
+/// the exponential turns that absolute error into a relative one. With
+/// c = a + b and d = c x - a, the value equals
+///
+/// R(a) R(b) / R(c) exp(-(a g(d / a) + b g(-d / b))),
+///
+/// where R(z) = z^z e^-z / Gamma(z) (see `rgamma_scaled`) and
+/// g(t) = t - ln(1 + t) >= 0, because a (d / a) + b (-d / b) = 0. Every
+/// term is now of the size of the result's logarithm. This is the form of
+/// DiDonato and Morris, ACM TOMS 18 (1992) 360-373 (BRCOMP, with their
+/// RLOG1 = g), with Stirling's series for R as in Temme, Special Functions
+/// (1996), section 11.3; d = x b - (1 - x) a is the base of the power terms
+/// minus one, as Boost.Math's `ibeta_power_terms` forms it. No code is
+/// copied. d is formed with a fused multiply-add and the rounding error of
+/// a + b, so it is accurate next to the mean x = a / (a + b), where its
+/// terms cancel.
+#[rustfmt::skip]
+fn beta_power_terms(a: f64, b: f64, x: f64) -> f64 {
+    let (c, c_err) = sum_and_error(a, b);
+    let d = x.mul_add(c, -a) + x * c_err;
+    // ln(1 + d / a) = ln(x c / a) and ln(1 - d / b) = ln((1 - x) c / b), used
+    // where those bases are far from 1; 1 - x is within an ulp for x < 1/2.
+    // The bases overflow only for subnormal a or b, where n g(t) is then d.
+    let e = rlog1_scaled(a, d, (x * c / a).min(f64::MAX).ln())
+        + rlog1_scaled(b, -d, ((1f64 - x) * c / b).min(f64::MAX).ln());
+    rgamma_scaled(a) * rgamma_scaled(b) / rgamma_scaled(c) * (-e).exp()
+}
+
+/// a + b and its rounding error (Knuth's two-sum, TAOCP vol. 2, 4.2.2).
+#[rustfmt::skip]
+fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
+    let s = a + b;
+    let bv = s - a;
+    (s, (a - (s - bv)) + (b - bv))
+}
+
+/// n g(t) with t = d / n > -1 and g(t) = t - ln(1 + t), given l = ln(1 + t).
+///
+/// For -1/2 <= t <= 1 from the series in `rlog1_near_zero`. Elsewhere g(t)
+/// is at least 0.19 |t|, so n g(t) = d - n l loses at most a few ulps; l
+/// must then be formed from the original variables, not from 1 + t, which
+/// is inaccurate next to t = -1.
+#[rustfmt::skip]
+fn rlog1_scaled(n: f64, d: f64, l: f64) -> f64 {
+    if d >= -0.5 * n && d <= n {
+        rlog1_near_zero(n, d)
+    } else {
+        d - n * l
+    }
+}
+
+/// n g(d / n) for -1/2 <= d / n <= 1, with g(t) = t - ln(1 + t). With
+/// s = t / (2 + t), so |s| <= 1/3, ln(1 + t) = 2 atanh(s) (DLMF 4.37.24
+/// with 4.6.1) and t = 2 s / (1 - s) give
+/// g(t) = 2 s^2 sum_k s^(2k) (1 + s (2k + 2) / (2k + 3)),
+/// summed to 18 terms (the rest is below 1e-17 relative). All terms have
+/// the sign of the first or are smaller than it, so there is no
+/// cancellation and the relative error is a few ulps.
+#[rustfmt::skip]
+fn rlog1_near_zero(n: f64, d: f64) -> f64 {
+    let s = d / (2f64 * n + d);
+    let s2 = s * s;
+    let mut sum = 0f64;
+    for k in (0..18).rev() {
+        let k2 = 2f64 * k as f64;
+        sum = sum * s2 + (1f64 + s * (k2 + 2f64) / (k2 + 3f64));
+    }
+    2f64 * n * s2 * sum
 }
 
 /// The natural logarithm of the gamma function, ln Gamma(z), from
@@ -270,13 +378,7 @@ pub fn ln_gamma(z: f64) -> f64 {
         // (below 1) is less than half an ulp of it.
         return a * b;
     }
-    // 8 terms: for z >= 10 the first omitted term is below 2e-18.
-    let w = 1f64 / (z * z);
-    let mut s = 0f64;
-    for &c in LN_GAMMA_STIRLING.iter().rev() {
-        s = s * w + c;
-    }
-    let s = LN_GAMMA_STIRLING_CONST + s / z;
+    let s = LN_GAMMA_STIRLING_CONST + ln_gamma_stirling_rest(z);
     // (z - 1/2)(ln z - 1) rounded to a double is off by up to about an ulp of
     // the result, a large absolute error for large z (2e-10 at z = 2e5), and
     // the beta and incomplete gamma prefactors subtract such values. Both
@@ -295,6 +397,41 @@ fn ln_gamma_near_two(t: f64) -> f64 {
         s = s * t + c;
     }
     s * t
+}
+
+/// The remainder of Stirling's series for z >= 10 (DLMF 5.11.1),
+/// ln Gamma(z) - (z - 1/2) ln z + z - ln(2 pi) / 2
+/// = sum_k B_2k / (2k (2k - 1) z^(2k - 1)), with 8 terms: for z >= 10 the
+/// first omitted term is below 2e-18.
+#[rustfmt::skip]
+fn ln_gamma_stirling_rest(z: f64) -> f64 {
+    let w = 1f64 / (z * z);
+    let mut s = 0f64;
+    for &c in LN_GAMMA_STIRLING.iter().rev() {
+        s = s * w + c;
+    }
+    s / z
+}
+
+/// z^z e^-z / Gamma(z) for z > 0, without forming z^z or Gamma(z), which
+/// overflow long before their ratio does. By Stirling's formula it equals
+/// sqrt(z / (2 pi)) exp(-mu(z)), where mu is the remainder of Stirling's
+/// series (DLMF 5.11.1, 5.11.3); that form is used for z >= 10. Below,
+/// the exponent z ln z - z - ln Gamma(z) is small, and for z < 1/2 the
+/// factor 1 / Gamma(z) = z / Gamma(1 + z) is taken out of it so that ln z
+/// does not appear twice. Relative error below 5e-15 (4.5e-15 at most on
+/// (1/2, 10), 2.4e-16 elsewhere, against mpmath on 3,000 log-uniform points
+/// from 1e-8 to 1e3).
+#[rustfmt::skip]
+pub(crate) fn rgamma_scaled(z: f64) -> f64 {
+    if z >= 10f64 {
+        (z / (2f64 * PI)).sqrt() * (-ln_gamma_stirling_rest(z)).exp()
+    } else if z >= 0.5 {
+        (z * z.ln() - z - ln_gamma(z)).exp()
+    } else {
+        // ln Gamma(1 + z) = ln Gamma(2 + z) - ln(1 + z), as in ln_gamma.
+        z * (z * z.ln() - z - (ln_gamma_near_two(z) - z.ln_1p())).exp()
+    }
 }
 
 #[rustfmt::skip]

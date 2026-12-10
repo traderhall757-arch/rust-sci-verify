@@ -940,7 +940,7 @@ def test_betainc_switch_grid_targets_small_b_and_the_switch_region():
 
 def test_betainc_large_grid_spans_both_tails_above_puruspe_switch():
     grid = functions._betainc_large_grid()
-    assert len(grid) == 16 * 9
+    assert len(grid) == 16 * 13
     assert all(a > 3000 and b > 3000 and 0 < x < 1 for a, b, x in grid)
 
 
