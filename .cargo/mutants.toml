@@ -33,9 +33,23 @@ exclude_re = [
   # reason: at x exactly equal to the switch point both continued fractions are valid.
   'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace < with <= in betai$',
   # These move the quadrature's integration limit slightly: the standard
-  # deviation's `a + b + 1` (line 156), or the upper limit for x > mean
-  # (line 161), where the result is 1 - tail and the dropped part of the tail
-  # lies beyond 10 standard deviations (< 1e-20).
+  # deviation's `a + b + 1` (column 52 of its line), or the upper limit for
+  # x > mean (`x + 5f64 * t`, column 41), where the result is 1 - tail and
+  # the dropped part of the tail lies beyond 10 standard deviations
+  # (< 1e-20). Matched by column only, because edits above them move their
+  # lines; no other `+` in betaiapprox is at either column.
   # reason: the change is invisible in double precision.
-  'crates/puruspe-fix/src/lib\.rs:(156:52|161:41): replace \+ with (-|\*) in betaiapprox$',
+  'crates/puruspe-fix/src/lib\.rs:\d+:(52|41): replace \+ with (-|\*) in betaiapprox$',
+  # ln_gamma (fixes/puruspe/0002). `z <= 0` against `z < 0`: at z = 0 (and
+  # -0) the series branch returns ln Gamma(2) - ln 1 - ln 0 = +inf, the same
+  # as the pole branch.
+  # reason: equivalent, same result for every input.
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace <= with < in ln_gamma$',
+  # The method boundaries z < 0.5, z < 1.5, z < 10, the shift test t > 2.5
+  # and the cut-off z >= 2^52 only decide which of two methods handles the
+  # boundary point itself, and both are accurate there (each boundary lies
+  # inside both methods' ranges); tried on the grid, which holds 0.5, 1.5,
+  # 2.5 to 9.5 and 10, the results stay within the ulp limits.
+  # reason: equivalent up to the last ulp at a single boundary value.
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace (< with <=|> with >=|>= with >) in ln_gamma$',
 ]

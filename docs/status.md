@@ -1647,12 +1647,56 @@ _Updated at the end of every session. Start here._
     and 2,863 are conventions (round trips at q = 0 or 1 where the quantile
     is infinite and statrs returns an infinity, NaN or an error).
 
+- **Milestone 5, part 56: an accurate `ln_gamma` in the puruspe fix**
+  (owner's go-ahead for Milestones 5 and 6, 2026-12-10: nine parts, 56 to
+  64, one at a time). `fixes/puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch`
+  (on top of 0001; not submitted) and its copy in `crates/puruspe-fix`.
+  - Method, written from the DLMF (no code copied): the series DLMF 5.7.3
+    for ln Gamma(2 + t), |t| <= 1/2 (28 coefficients from mpmath), used in
+    x - 1 or x - 2 formed exactly next to the zeros; exact downward shifts
+    up to x = 10; Stirling's series DLMF 5.11.1 (8 terms) above, its leading
+    product compensated with a fused multiply-add so that `betai`'s
+    differences of large values do not get worse; the reflection formula
+    DLMF 5.5.3 with the sine's argument reduced exactly for x < 0. NaN where
+    Gamma(x) < 0 (puruspe's documented contract), +inf at the poles and on
+    overflow.
+  - Result on `gammaln` (885 points where Gamma > 0 or a pole): 0 fail
+    (puruspe 0.4.4: 674), within 2 ulps of the correctly rounded value
+    (1 ulp outside [0.5, 1.5)), worst 3.4e-16. CI asserts the ulp limits,
+    1e-15, and +inf at poles and overflow. Off the grid (seed 20261210,
+    16,871 points): 4.6e-16 for x > 0, 2.5e-15 for x < 0.
+  - `puruspe_fix::betai` with it: 26, 97 and 50 failing points on
+    `betainc`, `betainc_large` and `betainc_switch` (were 321, 112, 144),
+    worst 3.5e-11, 3.4e-10, 2.7e-10 (were 1.8e-10, 4.1e-10, 3.0e-9); no new
+    failure. Bounds tightened to 5e-11, 4e-10, 3.5e-10. What is left is the
+    prefactor's rounding (part 57).
+  - New grid points: x = -n +- 1e-5 and -n +- 1e-10 for n = 1 to 4 in
+    `gammaln` and `gammasgn` (the old grid had nothing within 0.25 of a
+    negative pole). They add 8 failing points to finding 033 (puruspe's
+    `ln_gamma`, group 1) and 7 to finding 030 (statrs's `ln_gamma`, a new
+    group 3: `(PI * x).sin()` rounds next to a pole; scan seed 20261211,
+    1,443 of 2,000 near-pole points fail, worst 4.4e-3). `special` passes
+    them all. No new finding (next number stays 082).
+  - `scripts/check_fixes.py` takes a list of patches, applied in order.
+
 ## Next
 
-1. **Milestone 4 is complete** (2026-12-06, part 55, the property checks).
-   **Next**: Milestone 5 (`betai`/`gammp` accuracy floor) or Milestone 6
-   (gap map); each needs the owner's go-ahead before it starts. Notes kept
-   from Milestone 4:
+1. **Milestones 5 and 6 are under way** (owner's go-ahead 2026-12-10: run
+   parts 56 to 64 one at a time, each merging its own PR, then pause).
+   Part 56 (`ln_gamma`) is done. **Next: part 57**, then in order:
+   - **57**: a Boost-style prefactor for `betai` in the puruspe fix (the
+     three `betainc` datasets; finding 001's bug 4).
+   - **58**: the same for `gammp`/`gammq` (`gammainc`, `gammainc_large`,
+     and the gamma distribution cdf/sf data; finding 002).
+   - **59**: `invbetai` and `invgammp` rerun on top of the new fixes.
+   - **60**: one revised patch series, the findings it fixes, the random
+     20,000-point `betai` check redone, and a proposal for tighter
+     tolerances (the owner decides).
+   - **61 to 64** (Milestone 6, the gap map): the list of commonly used
+     SciPy functions; their Rust counterparts and what is already checked;
+     spot checks of the Rust versions not yet tested (may split); scores
+     and an order for Phases B and C.
+   Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
      every statrs distribution the owner added to Milestone 4 (2026-12-01
      and 2026-12-02): `Poisson` (part 42) to `Multinomial` (part 54), then

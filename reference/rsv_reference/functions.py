@@ -9113,12 +9113,15 @@ _GAMMALN_NEAR_ZEROS = (1e-5, 1e-10, 1e-15)
 _GAMMALN_HUGE = (1e305, 2e305, 2.5e305, 2.6e305, 1e306, 1e307, 1e308, 1.7976931348623157e308)
 # Large negative non-integers (exact doubles), reached through the reflection formula.
 _GAMMALN_NEGATIVE = (-100.5, -1000.25, -10000.5, -1000000.5, -999999999999999.5)
+# Next to the poles at -1 to -4, on both sides (Milestone 5, part 56): sin(pi x) is tiny
+# there, so the reflection formula needs x reduced exactly; Gamma(x) > 0 on half of them.
+_GAMMALN_NEAR_POLES = (1e-5, 1e-10)
 
 
 def _gammaln_grid() -> list[tuple[float]]:
     # The gamma grid (x = -30..180 step 0.25 and +-10^-k), plus decades up to
-    # 1e300, the overflow edge, points next to the zeros at 1 and 2, and large
-    # negative non-integers.
+    # 1e300, the overflow edge, points next to the zeros at 1 and 2, large
+    # negative non-integers, and points next to the poles at -1 to -4.
     points = {x for (x,) in _gamma_grid()}
     points.update(_decades())
     points.update(_GAMMALN_HUGE)
@@ -9126,6 +9129,9 @@ def _gammaln_grid() -> list[tuple[float]]:
     for zero in (1.0, 2.0):
         for d in _GAMMALN_NEAR_ZEROS:
             points.update((zero + d, zero - d))
+    for pole in (-1.0, -2.0, -3.0, -4.0):
+        for d in _GAMMALN_NEAR_POLES:
+            points.update((pole + d, pole - d))
     return [(x,) for x in sorted(points)]
 
 
@@ -9170,8 +9176,9 @@ GAMMALN = Spec(
         "x = -30..180 step 0.25 (poles at 0, -1, ..., -30) and +-10^k for k = -300..-10 step "
         "10 (the gamma grid), plus 10^k for k = 0..300 step 10, x = 1e305, 2e305, 2.5e305, "
         "2.6e305, 1e306, 1e307, 1e308 and the largest double (log Gamma overflows above about "
-        "2.55e305), 1 +- d and 2 +- d for d in {1e-5, 1e-10, 1e-15} (rounded to doubles), and "
-        "x = -100.5, -1000.25, -10000.5, -1000000.5, -999999999999999.5"
+        "2.55e305), 1 +- d and 2 +- d for d in {1e-5, 1e-10, 1e-15} (rounded to doubles), "
+        "x = -100.5, -1000.25, -10000.5, -1000000.5, -999999999999999.5, and -n +- d for "
+        "n = 1..4 and d in {1e-5, 1e-10} (rounded to doubles)"
     ),
     grid=_gammaln_grid,
     mpmath_fn=_mp_gammaln,

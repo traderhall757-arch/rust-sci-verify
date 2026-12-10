@@ -52,8 +52,11 @@ Milestones:
    five properties, tolerances in `docs/conventions.md`).
 5. `betai`/`gammp` accuracy floor (owner, 2026-10-14: after milestone 4): a
    Boost-style prefactor and a better `ln_gamma`, as a second puruspe patch.
+   Started 2026-12-10 on the owner's go-ahead, as parts 56 to 60 (see
+   `docs/status.md`, "Next"); part 56 (`ln_gamma`) done.
 6. Gap map: commonly used SciPy functions without a trustworthy Rust
-   implementation. Feeds Phases B and C.
+   implementation. Feeds Phases B and C. Approved 2026-12-10 as parts 61 to
+   64, after Milestone 5.
 
 Phase A keeps running on schedule after B and C start.
 

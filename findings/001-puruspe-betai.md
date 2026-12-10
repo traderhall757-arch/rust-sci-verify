@@ -147,19 +147,34 @@ Verified here as `puruspe_fix::betai` (crate `crates/puruspe-fix`, a verbatim
 copy of the patched items, kept identical by `scripts/check_fixes.py`); report
 [reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md):
 
-| Dataset | puruspe 0.4.4: failing points, worst | with the fix: failing points, worst |
-|---|---|---|
-| `betainc` (639) | 336, 1.0 (wrong answers) | 321, 1.8e-10 |
-| `betainc_large` (144) | 144, 1.0 (wrong answers) | 112, 4.1e-10 |
-| `betainc_switch` (186) | 170, 8.6e36 (wrong answers) | 144, 3.0e-9 |
+| Dataset | puruspe 0.4.4: failing points, worst | with 0001: failing points, worst | with 0001 and 0002: failing points, worst |
+|---|---|---|---|
+| `betainc` (639) | 336, 1.0 (wrong answers) | 321, 1.8e-10 | 26, 3.5e-11 |
+| `betainc_large` (144) | 144, 1.0 (wrong answers) | 112, 4.1e-10 | 97, 3.4e-10 |
+| `betainc_switch` (186) | 170, 8.6e36 (wrong answers) | 144, 3.0e-9 | 50, 2.7e-10 |
 
 No wrong answers remain; every remaining failure is bug 4 and is listed in
 `FIX_BETAI`, `FIX_BETAI_LARGE` and `FIX_BETAI_SWITCH` in
-`crates/check-puruspe/src/expected.rs`. CI also bounds the worst error per
-dataset (2.5e-10, 5e-10, 3.5e-9). The worst point, (1e5, 0.01,
-0.99999999), has I = 0.061 computed as 1 - 0.939: the prefactor's 2e-10
-error at a = 1e5, magnified 15-fold. puruspe 0.4.4 is 1.7e-6 off there; the
-direct fraction is not usable that far above the mean.
+`crates/check-puruspe/src/expected.rs`. With 0001 alone, the worst point,
+(1e5, 0.01, 0.99999999), had I = 0.061 computed as 1 - 0.939: the
+prefactor's 2e-10 error at a = 1e5, magnified 15-fold. puruspe 0.4.4 is
+1.7e-6 off there; the direct fraction is not usable that far above the
+mean.
+
+**Fix 0002 (Milestone 5, part 56, 2026-12-10).**
+[fixes/puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch](../fixes/puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch),
+applied on top of 0001, replaces `ln_gamma` (finding
+[033](033-puruspe-ln-gamma.md)) by one that is within a few ulps, which
+removes the Lanczos fit's 1e-11 to 2e-10 from the prefactor (last column
+above; no point fails that passed before). The 173 remaining failures are
+the prefactor's own rounding, which the tolerance reasons describe: its
+logarithms (up to 2.8e4 on `betainc` and 1.1e6 at a = 1e5) are rounded
+separately before the exponential. The worst are now 3.5e-11 at
+(1e4, 0.1, 0.99999), 3.4e-10 at a = b = 1e5 and 2.7e-10 at (1e5, 0.02,
+0.99999999). CI bounds the worst error per dataset at 5e-11, 4e-10 and
+3.5e-10 (2.5e-10, 5e-10 and 3.5e-9 with 0001 alone). The prefactor is the
+subject of Milestone 5, part 57. The random 20,000-point check above was
+made with 0001 alone; it is redone for the revised patch in part 60.
 
 ### History: the first fix 3 and the random spot-checks
 

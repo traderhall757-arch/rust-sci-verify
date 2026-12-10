@@ -12,13 +12,14 @@ Each fix has two parts that CI keeps identical:
   harness against the reference data like any target crate (report in
   `reports/<crate>-fix-<version>.md`).
 
-`scripts/check_fixes.py --run-tests` (CI `guardrails` job) applies the patch to
-the pinned upstream source, checks that the copied items match it character
+`scripts/check_fixes.py --run-tests` (CI `guardrails` job) applies the patches
+of each fix crate, in order, to the pinned upstream source, checks that the copied items match it character
 for character, and runs the patched crate's own test suite.
 
 | Fix | Finding | Upstream base | Status |
 |---|---|---|---|
 | [puruspe/0001-Fix-betai-for-large-a-and-b.patch](puruspe/0001-Fix-betai-for-large-a-and-b.patch) | [001](../findings/001-puruspe-betai.md) | puruspe 0.4.4 = `main` at `f3eb94b` | revised (fix 3 now switches at the mean); held: nothing is submitted until the project is finished and tested |
+| [puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch](puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch) | [033](../findings/033-puruspe-ln-gamma.md); also the accuracy floor of [001](../findings/001-puruspe-betai.md) | on top of 0001 | new (Milestone 5, part 56); held like 0001. Part 60 folds the Milestone 5 patches into one revised series with its own pull request text |
 
 ## Notes for submission (puruspe)
 

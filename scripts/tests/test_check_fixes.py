@@ -146,3 +146,51 @@ def test_patched_upstream_tests_run(tmp_path):
     found = check_fixes.problems(tmp_path / "ws", ups, run_tests=True)
     assert len(found) == 1
     assert found[0].startswith("up-fix: patched upstream tests fail:")
+
+
+PATCH_2 = """\
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -12,3 +12,3 @@
+ fn g(x: f64) -> f64 {
+-    x + 1.0
++    x + 3.0
+ }
+"""
+
+
+def two_patches(root: Path, second: str) -> None:
+    """Makes the fix crate a series of two patches, the second one `second`."""
+    write(root, "ws/fixes/up/0002.patch", second)
+    fix_toml = root / "ws/crates/up-fix/Cargo.toml"
+    fix_toml.write_text(
+        fix_toml.read_text()
+        .replace(
+            'patch = "fixes/up/0001.patch"',
+            'patch = ["fixes/up/0001.patch", "fixes/up/0002.patch"]',
+        )
+        .replace('"T"]', '"T", "g"]')
+    )
+
+
+def test_series_of_patches_applies_in_order(tmp_path):
+    ups = setup(tmp_path, GOOD_COPY + "\nfn g(x: f64) -> f64 {\n    x + 3.0\n}\n")
+    two_patches(tmp_path, PATCH_2)
+    assert check_fixes.problems(tmp_path / "ws", ups, run_tests=False) == []
+
+
+def test_series_checks_the_items_of_every_patch(tmp_path):
+    # The copy of g is the unpatched one: the second patch is not in the fix crate.
+    ups = setup(tmp_path, GOOD_COPY + "\nfn g(x: f64) -> f64 {\n    x + 1.0\n}\n")
+    two_patches(tmp_path, PATCH_2)
+    assert check_fixes.problems(tmp_path / "ws", ups, run_tests=False) == [
+        "up-fix: g differs from patched src/lib.rs"
+    ]
+
+
+def test_series_reports_the_patch_that_does_not_apply(tmp_path):
+    ups = setup(tmp_path, GOOD_COPY + "\nfn g(x: f64) -> f64 {\n    x + 3.0\n}\n")
+    two_patches(tmp_path, PATCH_2.replace("x + 1.0", "x + 9.0"))
+    found = check_fixes.problems(tmp_path / "ws", ups, run_tests=False)
+    assert len(found) == 1
+    assert found[0].startswith("up-fix: fixes/up/0002.patch does not apply")
