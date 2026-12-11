@@ -1858,23 +1858,40 @@ _Updated at the end of every session. Start here._
   6), described in the method section. No code, data or check changed; no
   finding (next number stays 082).
 
+- **Milestone 6, part 62: the Rust counterparts** (gap map, desk research):
+  `docs/gap-map.md` section "Part 62" and `docs/gap-map/rust-match.csv`
+  (181 rows: each list A and B name, and each distribution method the
+  corpus calls) with `docs/gap-map/rust-crates.csv` (the 100 crates read,
+  each archive's SHA-256 matching crates.io's checksum; nothing built or
+  run). 140 of 141 names have a Rust counterpart (149 rows full, 29
+  partial, 3 none: `cumulative_trapezoid` and the `expect` of `norm` and
+  `chi2`); 38 crates are matched, most often statrs, xsf,
+  scirs2-interpolate, basin and scirs2-signal. This repository already
+  checks the matched crate on 29 rows (15 names: five `special`
+  functions, seven distributions' `cdf`/`sf`/`ppf`/`pmf`, three tests),
+  another crate's version only on 11 (`special`), part of it on 4; 134
+  rows have a counterpart nobody here has tested, listed by crate for part
+  63, with leads read in the source (not run). No code, data or check
+  changed; no finding (next number stays 082).
+
 ## Next
 
 1. **Milestones 5 and 6 are under way** (owner's go-ahead 2026-12-10: run
    parts 56 to 64 one at a time, each merging its own PR, then pause).
    Parts 56 to 60 (Milestone 5: `ln_gamma`, `betai` prefactor,
-   `gammp`/`gammq`, the inverses, one revised patch) and part 61 (the SciPy
-   list, `docs/gap-map.md`) are done.
+   `gammp`/`gammq`, the inverses, one revised patch), part 61 (the SciPy
+   list, `docs/gap-map.md`) and part 62 (the Rust counterparts) are done.
    **Waiting on the owner:** the tolerance proposal in
    `docs/tolerance-proposal.md` (tighten to 5e-13, go further, or keep
    1e-12); if tightened, a follow-up part changes the dataset headers and
-   extends the `special` and statrs expected lists. **Next: part 62**, then
+   extends the `special` and statrs expected lists. **Next: part 63**, then
    in order:
-   - **62 to 64** (Milestone 6, the gap map, `docs/gap-map.md`): the Rust
-     counterparts of lists A and B and what is already checked; spot checks
-     of the Rust versions not yet tested (may split); scores and an order
-     for Phases B and C. Each part adds its own section to
-     `docs/gap-map.md`, keyed by the full SciPy name.
+   - **63 and 64** (Milestone 6, the gap map, `docs/gap-map.md`): spot
+     checks of the Rust versions not yet tested (may split; the 134 rows
+     with `checked_here` = `no` in `docs/gap-map/rust-match.csv`, listed by
+     crate in its "Part 62" section); scores and an order for Phases B and
+     C. Each part adds its own section to `docs/gap-map.md`, keyed by
+     `name` in `rust-match.csv`.
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
      every statrs distribution the owner added to Milestone 4 (2026-12-01
