@@ -56,7 +56,8 @@ Milestones:
    `docs/status.md`, "Next"); part 56 (`ln_gamma`) done.
 6. Gap map: commonly used SciPy functions without a trustworthy Rust
    implementation. Feeds Phases B and C. Approved 2026-12-10 as parts 61 to
-   64, after Milestone 5.
+   64, after Milestone 5. Started 2026-12-11 in `docs/gap-map.md`; part 61
+   (the list of commonly used SciPy functions) done.
 
 Phase A keeps running on schedule after B and C start.
 

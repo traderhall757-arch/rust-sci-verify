@@ -1,0 +1,86 @@
+package,version,field,scipy_declared,file,sha256,files_scanned,files_skipped,parse_failures
+anndata,0.14.0,"Neuroscience, biology, chemistry, physics",required,anndata-0.14.0-py3-none-any.whl,b99fc94c69fcef364b83d8141a48894d270bc9b890e79c2c0953f4729eff4403,51,5,0
+antropy,0.2.3,"Signal, audio, physiological signals, control",required,antropy-0.2.3-py3-none-any.whl,e814537e7c9a26c67e583b40299e45ab87c9cef5d44ad2c9fe716bfe6265365f,4,0,0
+arch,9.0.0,Statistics and probabilistic programming,required,arch-9.0.0.tar.gz,83a02c8dfbe94e3fe56aaff225c6e2d35b738e589009202c576ff173fb1e3d21,76,114,0
+ase,3.30.0,"Neuroscience, biology, chemistry, physics",required,ase-3.30.0-py3-none-any.whl,09b3d209e8da4304af1102e1b9a5a62a12fb973e6a4cc2f5b4dec553e37301b2,526,681,0
+astropy,8.0.3,General science and numerics,extra:recommended,astropy-8.0.3.tar.gz,ac61e25a291a45c1611e7d21cee42bd93484febafe3bc62ecb90d2f56aba9e3f,533,465,0
+biosppy,2.2.4,"Signal, audio, physiological signals, control",required,biosppy-2.2.4-py2.py3-none-any.whl,3612ac67bbe6e42556a2f53ecb3595441f44fe1e888d0b3dd9b21eb91b732ca0,36,0,0
+cartopy,0.26.0,"Astronomy, earth sciences, engineering, optimization",extra:plotting,cartopy-0.26.0.tar.gz,b87a35835f30333760cc46194bd90b6a4958d12f488f50131d4c4c0962ad9c3c,30,76,0
+catboost,1.2.10,Machine learning and data science,required,catboost-1.2.10.tar.gz,26ae6d423acaf0e9d8160f2477a990431057ed04522d993c2f42dac62743b4f7,190,63,0
+category-encoders,2.13.0,Machine learning and data science,required,category_encoders-2.13.0-py3-none-any.whl,9db0491e5c7dd1f00f54bd290a6909c31eec2300d96ef9adacfa8001a5c853d7,29,0,0
+cobra,0.32.1,"Neuroscience, biology, chemistry, physics",extra:array,cobra-0.32.1-py2.py3-none-any.whl,6ebfc29503224371ff5390ce0ce347b738415bd37a2dfb8a9683591c6e5535dc,70,0,0
+control,0.10.2,"Signal, audio, physiological signals, control",required,control-0.10.2-py3-none-any.whl,8f7b5c58f5ccd761a6c070e3dedceca4c53c7a9cf105fcc22caba7a67f99025a,47,52,0
+cvxpy,1.9.4,General science and numerics,required,cvxpy-1.9.4.tar.gz,03b69f14e20b397f603f733ddfdec2762014d616a34234cbdcf9710fae4c4b8f,407,122,0
+dipy,1.12.1,"Neuroscience, biology, chemistry, physics",required,dipy-1.12.1.tar.gz,d9690eb29ab10c6acd7b8e93988b87c80bbb927b091c8f78f2c65b40122c71dd,181,305,0
+discretize,0.13.0,"Astronomy, earth sciences, engineering, optimization",required,discretize-0.13.0.tar.gz,eeb2ca7cf2c43b86842ed517a3e31281eaf464a97098b5c0b3f64a789f197fc0,36,1,0
+dynesty,3.2.0,Statistics and probabilistic programming,required,dynesty-3.2.0-py3-none-any.whl,ff7d1e13d07c86d82a98bb3f3415cc593f32e6b9eada0bbb27c8fe6e7339311b,10,0,0
+emcee,3.1.6,Statistics and probabilistic programming,extra:extras,emcee-3.1.6-py2.py3-none-any.whl,f2d63752023bdccf744461450e512a5b417ae7d28f18e12acd76a33de87580cb,24,18,0
+esda,2.10.0,"Astronomy, earth sciences, engineering, optimization",required,esda-2.10.0-py3-none-any.whl,d7ddc446b59e17855b46b43bce16819bce711f8694d273a17754532429f870d6,28,28,0
+factor-analyzer,0.5.1,Statistics and probabilistic programming,required,factor_analyzer-0.5.1.tar.gz,03703cd128ee9f91c9bd191a452b06e4a28296b5a24d11823ebb5d8250e8fdf6,6,1,0
+filterpy,2.0.0,"Signal, audio, physiological signals, control",required,filterpy-2.0.0-py3-none-any.whl,c5028eaf31a7181d2d5565a5447e9b1cda746c99b317f62d89018fc791ef1f7e,33,5,0
+findiff,0.16.1,General science and numerics,required,findiff-0.16.1-py3-none-any.whl,788d449e17538a610adec6ead955beeb01ee6d486ddf8bd5504cc54602ed5aac,15,0,0
+galpy,1.12.2,"Astronomy, earth sciences, engineering, optimization",required,galpy-1.12.2.tar.gz,6b3353fba93d4c2ccbe4253a6754e2b27c00f48dd5c6fcfd2df0c9368dae8298,159,35,0
+gensim,4.4.0,Machine learning and data science,required,gensim-4.4.0.tar.gz,a3f5b626da5518e79a479140361c663089fe7998df8ba52d56e1ded71ac5bdf5,78,50,0
+GPy,1.15.0,"Astronomy, earth sciences, engineering, optimization",required,gpy-1.15.0.tar.gz,5f47700d7a1d6154367bad3f84c0482b8817713d94d5c128495aa9180d7349ec,235,41,8
+hdbscan,0.8.44,Machine learning and data science,required,hdbscan-0.8.44-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl,3400d93a299228e86dec77cc114b834cdd48413f7999eaddaecba045c38ee915,9,6,0
+heartpy,1.2.7,"Signal, audio, physiological signals, control",required,heartpy-1.2.7-py3-none-any.whl,c9df4fbd427bc10b9eaa951a34958a451a586e3c7ec0d1c46488b491abcb8ab7,10,0,0
+hyperopt,0.3.0,Machine learning and data science,required,hyperopt-0.3.0-py3-none-any.whl,f2533e4363ebc0c7e9e5a5322243ece23bf62956e6e236f489080298f558404c,30,27,0
+imbalanced-learn,0.14.2,Machine learning and data science,required,imbalanced_learn-0.14.2-py3-none-any.whl,f9b81c47231aa1e3a71a1e4b3cc85b42e3b14f85e3a36922f3323c4da23605ef,57,60,0
+iminuit,2.33.0,General science and numerics,extra:scipy,iminuit-2.33.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl,be819c42d30a54c9f86a04dfe3109e348099f35e187c300030cc34d215fc60da,19,0,0
+libpysal,4.15.1,"Astronomy, earth sciences, engineering, optimization",required,libpysal-4.15.1-py3-none-any.whl,50b723d7e14600c9cd6ddb639ee3849c42673ac12ac785100dc7a40b97462238,83,78,0
+librosa,1.0.1,"Signal, audio, physiological signals, control",required,librosa-1.0.1-py3-none-any.whl,bc26f947ca08307c5ff116b219560372aa340213d7f3cc2cf1f3f02b4e251147,39,0,0
+lifelines,0.30.3,Statistics and probabilistic programming,required,lifelines-0.30.3-py3-none-any.whl,44802480a28d6cb836c7fea4a54ec0ba220eb31c6d7444589637a8bd66066e8c,39,0,0
+lightgbm,4.7.0,Machine learning and data science,required,lightgbm-4.7.0.tar.gz,f8e20f682c9aabd000bcf4a7ed8aa6f473c1adfecccae34ec24e823d156f4af0,9,0,0
+lightkurve,2.6.0,"Astronomy, earth sciences, engineering, optimization",required,lightkurve-2.6.0-py3-none-any.whl,ed6654f1fff1452bccfac2c53a89d5d107ca90f454f1edf5fca70e7cf5f37ce7,48,0,0
+linearmodels,7.1,Statistics and probabilistic programming,required,linearmodels-7.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl,2e923481504b675237764bd3205894d8fae1335042a3719ece86e9da91cb3694,63,166,0
+lmfit,1.3.4,General science and numerics,required,lmfit-1.3.4-py3-none-any.whl,afce1593b42324d37ae2908249b0c55445e2f4c1a0474ff706a8e2f7b5d949fa,11,0,0
+MDAnalysis,2.11.0,"Neuroscience, biology, chemistry, physics",required,mdanalysis-2.11.0.tar.gz,aee95dc08d55169c58adbeb2980ff4a39b153bf85f55f291c6c0f7b8226223b0,195,3,0
+mdtraj,1.11.2,"Neuroscience, biology, chemistry, physics",required,mdtraj-1.11.2.tar.gz,78e0e0063f40bfa507ea847337732d82ae4c03c973e50c4d290bae900ef4324a,85,65,0
+metpy,1.7.1,"Astronomy, earth sciences, engineering, optimization",required,metpy-1.7.1-py3-none-any.whl,b184a1786a730f7926ec5fa58618cd0935a21f8088a13b268dd7267f9e104efc,58,0,0
+mlxtend,0.25.0,Machine learning and data science,required,mlxtend-0.25.0-py3-none-any.whl,71b9500d9cb506642588995783d681a30c99a3b35abfbeb7b4e800d217fc12a5,118,1,0
+mne,1.13.2,"Signal, audio, physiological signals, control",required,mne-1.13.2-py3-none-any.whl,36bbdd9fdc68431309a75e9dc6331b9de085cb6836688ac50b7b89f141a83cc3,419,4,0
+networkx,3.7,General science and numerics,extra:default,networkx-3.7-py3-none-any.whl,e3fd2c13a7814cee3746340d8d7f8598a67f16a58bf47fb7f8793fab6efca1b0,288,295,0
+neurokit2,0.3.0,"Signal, audio, physiological signals, control",required,neurokit2-0.3.0-py3-none-any.whl,05cfa7cbe9ff70ca81e928b25a2ddbb9fa5d986fc80339a1085d8fe97fab27b0,310,3,0
+nilearn,0.14.1,"Neuroscience, biology, chemistry, physics",required,nilearn-0.14.1-py3-none-any.whl,725206484e9fb3f6691f9c2d20204a068759d5072f12055324702ee0cb2bbe8a,163,178,0
+numdifftools,0.11.2,General science and numerics,required,numdifftools-0.11.2-py3-none-any.whl,1281419f8c63068bc41a0c8b1b52cd644582621f4208e61cbf80eaed5591585f,19,16,0
+obspy,1.5.2,"Signal, audio, physiological signals, control",required,obspy-1.5.2-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl,d567413d8222a419777eb7d99604c43442c42168985ae684dee3c7983588c101,319,213,0
+optuna,5.1.0,Machine learning and data science,extra:optional,optuna-5.1.0-py3-none-any.whl,aba6a73d32e4ccf58c00ea70a60bf5bcece6b34defb024474dddd0962dc070b1,208,12,0
+phonopy,4.14.0,"Neuroscience, biology, chemistry, physics",required,phonopy-4.14.0-py3-none-any.whl,a2c3a680d0ea72543e602c31c6e86422d59d499e712b2a12ef835b22d9e9b1f7,142,0,0
+photutils,3.1.1,"Astronomy, earth sciences, engineering, optimization",required,photutils-3.1.1.tar.gz,32ea59ea38ed910374f7d75a5498b90ef1c5e839c2804f44f25fa024587f0506,122,196,0
+pingouin,0.7.0,Statistics and probabilistic programming,required,pingouin-0.7.0-py3-none-any.whl,6ad8cee3f498d1c15deb74996264961b9bfaf126382847570b090ad5ac1b621f,20,0,0
+pmdarima,2.1.1,Machine learning and data science,required,pmdarima-2.1.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl,b4df5236a8be6e4995cc922573a8cee93f306c1576681b290bbfda3d4c9f6c50,60,41,0
+pvlib,0.16.1,"Astronomy, earth sciences, engineering, optimization",required,pvlib-0.16.1-py3-none-any.whl,4e61b5228a13f782413d7cf8cc48eb6e62e7bf55d155958fa9fd72420b63603d,67,0,0
+pyamg,5.4.1,General science and numerics,required,pyamg-5.4.1-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl,e3189f1c0272b656be9467e9deadbc0b7d7fe7b70a4673a3518d0c6d3a78d79b,60,49,0
+pykalman,0.11.2,"Signal, audio, physiological signals, control",required,pykalman-0.11.2-py2.py3-none-any.whl,00dcc0c88b93a8ab6100295501e7f440350b872d558b41d0deff2fcaf827a553,16,8,0
+pymc,6.4.0,Statistics and probabilistic programming,required,pymc-6.4.0-py3-none-any.whl,fa0dd3574b4465662f7aa70e8f1bd02dc2081e05a99ba65fb33c3f3614271f86,129,1,0
+pymoo,0.6.2,"Astronomy, earth sciences, engineering, optimization",required,pymoo-0.6.2.tar.gz,6f497c00d7cf7598d176a5cd244b4cc66661811a6e81a715a83e2cd545fefe7d,317,0,0
+pynndescent,0.8.0,Machine learning and data science,required,pynndescent-0.8.0-py3-none-any.whl,a6333b8c4bea053c8ee5aee20f7b54f3f0e99b1e81b86c6f65c31c6638f39a74,20,0,0
+pyod,3.6.9,Machine learning and data science,required,pyod-3.6.9-py3-none-any.whl,55d7132ca4ede19ed58df5a29a5e0b74aec3fe9a1d40bd0f89322ee2dcee3cf4,98,0,0
+pyomo,6.11.0,"Astronomy, earth sciences, engineering, optimization",extra:optional,pyomo-6.11.0-py3-none-any.whl,230cc49f9367ab561de691a9effdd3a67f1461939ed6d6429439750a32e3f8e7,708,700,0
+PyPortfolioOpt,1.6.0,Finance,required,pyportfolioopt-1.6.0-py3-none-any.whl,fcdff5dfb4e7d0c477d8b76e9b5aff58defc30370fc3cb096e95dd46ae43d617,16,1,0
+pyroomacoustics,0.10.1,"Signal, audio, physiological signals, control",required,pyroomacoustics-0.10.1.tar.gz,26aa7d680e68d0b947220026b95b1c5a05eee08f38c53ff49a7804672c0a2886,86,87,0
+pyscf,2.15.1,"Neuroscience, biology, chemistry, physics",required,pyscf-2.15.1.tar.gz,6d8950c0f4c1860f96d9fd1c3c908fcb590c6e1ba07720b0a2b8c7c3cd3a6a3b,715,0,0
+pyts,0.14.2,"Signal, audio, physiological signals, control",required,pyts-0.14.2-py3-none-any.whl,43d01867aebd5b1eeeb787a12ee9bf76846cd70ede3f1ded273a183ee6467f56,58,71,0
+quantecon,0.13.1,"Astronomy, earth sciences, engineering, optimization",required,quantecon-0.13.1-py3-none-any.whl,0d49fe6bcf269febe3a3835959152142b07113d8ca701d90663a007ce4c0fd6c,94,37,0
+qutip,5.3.1,"Neuroscience, biology, chemistry, physics",required,qutip-5.3.1.tar.gz,056206b40cbe97c3c7e4f85eff11873406669cd72b2db039fa1a3812767395e9,117,94,0
+riskfolio-lib,7.4.1,Finance,required,riskfolio_lib-7.4.1-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl,c0376cc8fda262e5cda10db2fb6f1a9406c0e92c14c74c4c7c5ede36fb35e5fc,16,0,0
+scanpy,1.13.0,"Neuroscience, biology, chemistry, physics",required,scanpy-1.13.0-py3-none-any.whl,1a93f9d2136f1441ae5dfd3fcdbc3d809f6f15cc6581ab7863cd17c5c4cdd22d,143,9,0
+scikit-image,0.26.0,General science and numerics,required,scikit_image-0.26.0-cp313-cp313t-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl,92242351bccf391fc5df2d1529d15470019496d2498d615beb68da85fe7fdf37,189,1,0
+scikit-learn,1.10.0,Machine learning and data science,required,scikit_learn-1.10.0.tar.gz,e69db5781da26e02a7b626538ca35738036431239ca29b45ce7c37a9bdc2c219,351,619,0
+scikit-optimize,0.10.2,Machine learning and data science,required,scikit_optimize-0.10.2-py2.py3-none-any.whl,45bc7e879b086133984721f2f6735a86c085073f6c481c2ec665b5c67b44d723,30,0,0
+scikit-posthocs,0.19.0,Statistics and probabilistic programming,required,scikit_posthocs-0.19.0-py3-none-any.whl,a613d4b6fbba964675f0707f41d73333eb8226ea1ef5e359dc10a9df08f637b4,7,0,0
+scikit-rf,2.3.0,"Signal, audio, physiological signals, control",required,scikit_rf-2.3.0-py3-none-any.whl,c94537ff37ed2e1070e632ef7520a7387645f2348b630845f6ff0647452ed4d7,62,44,0
+scikit-survival,0.28.0,Statistics and probabilistic programming,required,scikit_survival-0.28.0-cp313-cp313-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl,428eb32b097acf95b267c9dc35a1cda0a41666d9c017e46b060138a56dfb32fb,46,0,0
+seaborn,0.13.2,Statistics and probabilistic programming,extra:stats,seaborn-0.13.2-py3-none-any.whl,636f8336facf092165e27924f223d3c62ca560b1f2bb5dff7ab7fad265361987,54,0,0
+shap,0.54.1,Machine learning and data science,required,shap-0.54.1-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl,21ebf8eb8f9d407105ced63a2c60dadce23e21be35e1e8c167554a1c780c6782,84,12,0
+simpeg,0.26.0,"Astronomy, earth sciences, engineering, optimization",required,simpeg-0.26.0.tar.gz,5b089c6bc15b17a00a1470541c750b162e7235ce7e241fcf5627ffa12f5c6137,193,1,0
+sktime,1.3.0,Machine learning and data science,required,sktime-1.3.0-py3-none-any.whl,8c760156fd0f4605307a912844fa8831a6d6e860f46075f984de20e01cecf089,1332,568,0
+specutils,2.5.0,"Astronomy, earth sciences, engineering, optimization",required,specutils-2.5.0-py3-none-any.whl,400792699acaa464cafe72a87d274e6de29464f5508052d9991bb8b5b595cb7f,65,38,0
+statsmodels,0.15.0,Statistics and probabilistic programming,required,statsmodels-0.15.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl,bcaa1e4499697c4e023e5fa6fb04459a34e4f4a449c45ae441992e933bde24db,452,461,0
+sunpy,8.0.1,"Astronomy, earth sciences, engineering, optimization",extra:image,sunpy-8.0.1-py3-none-any.whl,d65f69429bcc67e8a48884247149cb8b58470da83b98ac5fd648ad33a26c79f8,183,184,0
+trimesh,5.2.4,"Astronomy, earth sciences, engineering, optimization",extra:easy,trimesh-5.2.4-py3-none-any.whl,7df0c41da5733bc55b701d2ad5a22f2100733c006d6a2a83177c39264d0d1b03,114,0,0
+tsfresh,0.21.2,Machine learning and data science,required,tsfresh-0.21.2-py2.py3-none-any.whl,28dcef148f90f5d5d5176446ff34f360b71c31500fa2b71c4cb2a3090f236318,27,5,0
+tslearn,0.10.0,Machine learning and data science,required,tslearn-0.10.0-py3-none-any.whl,793ebbb13ba68cb3fb67b8f6c9a3d7eb2a0ff21a8879f22f47f32b359d6abbbc,67,0,0
+umap-learn,0.6.0,Machine learning and data science,required,umap_learn-0.6.0-py3-none-any.whl,31f0f6ab31e95463a33404b5228921d24f4314f1607c9db405446ab0fad23663,12,0,0
+xgboost,3.4.1,Machine learning and data science,required,xgboost-3.4.1.tar.gz,6968a4c71efdfa859df0dfcad0d99211c95c28c4ffd6aecff46efff77d18026a,42,27,0
+yasa,0.8.1,"Signal, audio, physiological signals, control",required,yasa-0.8.1-py3-none-any.whl,72b45abde6c78f25b523eddda1dc9875f755fd665ed270934a95f8986ba74cc7,14,0,0

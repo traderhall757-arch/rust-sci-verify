@@ -1857,21 +1857,36 @@ _Updated at the end of every session. Start here._
   table: `docs/tolerance-proposal.md`, "Applied". No new finding (next
   number stays 082).
 
+- **Milestone 6, part 61: the SciPy list** (gap map, desk research):
+  `docs/gap-map.md` starts the gap map. "Commonly used" means used by at
+  least 5 of 85 open-source PyPI packages that declare SciPy at run time
+  (picked by hand across seven fields; the download-ranking sites were not
+  reachable), counted by a static `ast` scan of each package's non-test code
+  and resolved against SciPy 1.18.1. List A (commonly used): 73 names, 13
+  `special`, 17 `stats`, 14 `signal`, 5 `integrate`, 14 `optimize`, 10
+  `interpolate`; list B (3 or 4 packages): 68 candidates. The corpus (files
+  and SHA-256) and every count are in `docs/gap-map/corpus.csv` and
+  `docs/gap-map/scipy-usage.csv`; the scan scripts were scratch work (rule
+  6), described in the method section. No code, data or check changed; no
+  finding (next number stays 082).
+
 ## Next
 
 1. **Milestones 5 and 6 are under way** (owner's go-ahead 2026-12-10: run
    parts 56 to 64 one at a time, each merging its own PR, then pause).
    Parts 56 to 60 (Milestone 5: `ln_gamma`, `betai` prefactor,
-   `gammp`/`gammq`, the inverses, one revised patch) are done.
+   `gammp`/`gammq`, the inverses, one revised patch) and part 61 (the SciPy
+   list, `docs/gap-map.md`) are done.
    The owner's tolerance decision (5e-13) is applied (see above). The
    thirteen related datasets that keep 1e-12 (`beta_cdf`, `f_cdf`, the
    binomial, negative binomial, Poisson, chi and inverse gamma cdf/sf) could
-   be revisited the same way if the owner wants. **Next: part 61**, then
+   be revisited the same way if the owner wants. **Next: part 62**, then
    in order:
-   - **61 to 64** (Milestone 6, the gap map): the list of commonly used
-     SciPy functions; their Rust counterparts and what is already checked;
-     spot checks of the Rust versions not yet tested (may split); scores
-     and an order for Phases B and C.
+   - **62 to 64** (Milestone 6, the gap map, `docs/gap-map.md`): the Rust
+     counterparts of lists A and B and what is already checked; spot checks
+     of the Rust versions not yet tested (may split); scores and an order
+     for Phases B and C. Each part adds its own section to
+     `docs/gap-map.md`, keyed by the full SciPy name.
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
      every statrs distribution the owner added to Milestone 4 (2026-12-01
