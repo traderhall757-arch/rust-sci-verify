@@ -9,9 +9,9 @@
   `crates/puruspe-fix` by patch 0004, 2026-12-11 (Milestone 5, part 58;
   section "Fix"), and for a < 1/2 off the grid by the combined patch
   `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch` (part 60)
-- **Affected inputs:** 180 of the 538 points of
+- **Affected inputs:** 186 of the 538 points of
   `reference/data/gamma_sf.jsonl` for `gammq` (Q(a, x) with rate 1,
-  tolerance 1e-12), and 20 of the 538 points of `gamma_cdf` for `gammp`
+  tolerance 5e-13 since the owner tightened it on 2026-12-11 (1e-12 before)), and 20 of the 538 points of `gamma_cdf` for `gammp`
   (below the groups). The exact lists are `GAMMQ` and `GAMMP_CDF_TINY_X` in
   `crates/check-puruspe/src/expected.rs`, the report is
   [reports/puruspe-0.4.4.md](../reports/puruspe-0.4.4.md). Four groups for
@@ -24,7 +24,9 @@
      x < a 2^-52 gives exactly 1, but for small a, 1 - Q(a, x) is about
      x^a / Gamma(a + 1), which is not small: Q(0.01, 1e-20) = 0.365
      (174% off), Q(0.1, 1e-20) = 0.989 (1.1% off).
-  3. **Digits lost below a + 1** (41 points, a = 0.01 to 50): Q is formed
+  3. **Digits lost below a + 1** (47 points, a = 0.01 to 50; 6 of them,
+     5.4e-13 to 9.6e-13 at a = 0.5 to 20, were added when the tolerance was
+     tightened to 5e-13): Q is formed
      as 1 - P from the series, and P carries `ln_gamma`'s error
      ([033](033-puruspe-ln-gamma.md)); the subtraction multiplies its
      relative error by P / Q. Up to 8.1e-9 (a = 0.01, x = 1, Q = 0.0022).

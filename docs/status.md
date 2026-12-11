@@ -1844,6 +1844,18 @@ _Updated at the end of every session. Start here._
     stopping tests that stop at another term below rounding, two boundary
     values, and four mutants that make the BUP loop endless. Mutation
     score 100% (264 of 264).
+- **Milestone 5, part 60 follow-up: tolerances tightened** (owner's
+  decision, 2026-12-11: "Tighten to 5e-13"). `betainc`, `betainc_switch`,
+  `gammainc`, `gammainc_large`, `gamma_cdf` and `gamma_sf` go from 1e-12
+  to 5e-13; `betainc_large` keeps 1e-12 and the inverses 2e-13; thirteen
+  datasets whose reasons borrowed the old tolerance keep 1e-12 and say so.
+  88 new expected failures, each under its existing finding: `special`
+  25 (finding 014: 23, 016: 2), statrs 44 (019: 30, 012: 14 across
+  `gamma_lr` and the `Gamma`, `ChiSquared` and `Erlang` checks) and
+  puruspe 0.4.4 19 (001: 8, 002: 5, 034: 6); errors 5.0e-13 to 9.9e-13.
+  The puruspe fix passes every point unchanged. Details and the full
+  table: `docs/tolerance-proposal.md`, "Applied". No new finding (next
+  number stays 082).
 
 - **Milestone 6, part 61: the SciPy list** (gap map, desk research):
   `docs/gap-map.md` starts the gap map. "Commonly used" means used by at
@@ -1865,10 +1877,10 @@ _Updated at the end of every session. Start here._
    Parts 56 to 60 (Milestone 5: `ln_gamma`, `betai` prefactor,
    `gammp`/`gammq`, the inverses, one revised patch) and part 61 (the SciPy
    list, `docs/gap-map.md`) are done.
-   **Waiting on the owner:** the tolerance proposal in
-   `docs/tolerance-proposal.md` (tighten to 5e-13, go further, or keep
-   1e-12); if tightened, a follow-up part changes the dataset headers and
-   extends the `special` and statrs expected lists. **Next: part 62**, then
+   The owner's tolerance decision (5e-13) is applied (see above). The
+   thirteen related datasets that keep 1e-12 (`beta_cdf`, `f_cdf`, the
+   binomial, negative binomial, Poisson, chi and inverse gamma cdf/sf) could
+   be revisited the same way if the owner wants. **Next: part 62**, then
    in order:
    - **62 to 64** (Milestone 6, the gap map, `docs/gap-map.md`): the Rust
      counterparts of lists A and B and what is already checked; spot checks
@@ -1929,8 +1941,10 @@ _Updated at the end of every session. Start here._
 - Tolerance 1e-12 accepted for `gammainc` and `betainc` (1e-13 elsewhere);
   **revisit later** (owner's note), e.g. once a Boost/Temme-quality
   implementation shows what is achievable.
-  Part 60 made that comparison: proposal in `docs/tolerance-proposal.md`,
-  for the owner to decide.
+  Part 60 made that comparison (`docs/tolerance-proposal.md`); the owner
+  decided on 2026-12-11 to tighten `gammainc`, `gammainc_large`,
+  `gamma_cdf`, `gamma_sf`, `betainc` and `betainc_switch` to 5e-13
+  (`betainc_large` stays 1e-12).
 - Milestone 2 split into one PR per function family.
 - Finding 001's extended scope (all a, b > 3000) confirmed.
 - Submitting `fixes/puruspe/0001-Fix-betai-for-large-a-and-b.patch` to puruspe
