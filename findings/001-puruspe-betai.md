@@ -15,14 +15,15 @@
   goes upstream until the project is finished and tested (owner's decision).
 - **Affected inputs:** the exact lists are `BETAI`, `BETAI_LARGE` and `BETAI_SWITCH` in
   `crates/check-puruspe/src/expected.rs`, the report is
-  [reports/puruspe-0.4.4.md](../reports/puruspe-0.4.4.md); tolerance 1e-12.
-  - `reference/data/betainc.jsonl`: 336 of 639 points.
+  [reports/puruspe-0.4.4.md](../reports/puruspe-0.4.4.md); tolerance 5e-13 since the owner tightened it on 2026-12-11 (1e-12 before) on
+  `betainc` and `betainc_switch`, 1e-12 on `betainc_large`.
+  - `reference/data/betainc.jsonl`: 342 of 639 points.
   - `reference/data/betainc_large.jsonl` (a, b > 3000, added in milestone 3;
     extended to 30 standard deviations in Milestone 5, part 57):
     **all** 208 points.
   - `reference/data/betainc_switch.jsonl` (small b with x near 1, and points
     between two candidate switch points; added in the milestone 3 follow-up):
-    170 of 186 points.
+    172 of 186 points.
   1. **Wrong answers** (213 points of `betainc` and `betainc_large`, 66 of
      `betainc_switch`).
      - **Every** input with both a and b above 3000 that is not exactly 0 or 1
@@ -40,13 +41,18 @@
        `betainc_switch`: 66 points off by more than 1e-6 (60 with small b,
        6 between the switch points). The `betainc` grid has only one such
        point, (1e4, 1e3, 0.9) above.
-  2. **Accuracy loss** (331 points of `betainc`): relative errors from 1e-12 up
+  2. **Accuracy loss** (337 points of `betainc`): relative errors from 5e-13 up
      to 5.7e-10, at every parameter size on the grid, including a = b = 0.1.
      By max(a, b): 0.1 to 10: up to 3e-11; 100: up to 6e-11; 1000 and 1e4: up
      to 5.7e-10. SciPy's worst error on the same grid is 1.6e-13 (on
      `betainc_large` 1.5e-13 within 10 standard deviations and 9.1e-13 at
-     30; 5.9e-14 on `betainc_switch`). On `betainc_switch`, 104
-     more points have errors between 1e-12 and 1e-6.
+     30; 5.9e-14 on `betainc_switch`). On `betainc_switch`, 106
+     more points have errors between 5e-13 and 1e-6. Eight of these points
+     (6 of `betainc` at a, b <= 100, errors 5.7e-13 to 9.4e-13; 2 of
+     `betainc_switch` at a = 1000 and 1e4 with b = 0.05, 5.4e-13 and
+     6.2e-13) were added to the lists when the tolerance was tightened; they
+     are the same accuracy loss, below the old tolerance. The combined patch
+     passes them.
 
 ## Reproduction
 

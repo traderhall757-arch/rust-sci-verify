@@ -11,9 +11,10 @@
   3.4e-9 off it, about 9 correct digits), plus subnormal results
   flushed to 0
 - **Status:** approved (Claude, checklist complete, 2026-10-14)
-- **Affected inputs:** 22 of 538 points of `reference/data/gamma_cdf.jsonl`
-  and 21 of 538 points of `reference/data/gamma_sf.jsonl` (tolerance 1e-12,
-  the `gammainc` tolerance); the exact lists are `GAMMA_CDF` and `GAMMA_SF`
+- **Affected inputs:** 25 of 538 points of `reference/data/gamma_cdf.jsonl`
+  and 22 of 538 points of `reference/data/gamma_sf.jsonl` (tolerance 5e-13,
+  the `gammainc` tolerance, since the owner tightened it on 2026-12-11;
+  1e-12 before, when 22 and 21 points failed); the exact lists are `GAMMA_CDF` and `GAMMA_SF`
   in `crates/check-statrs/src/expected.rs`, the report is
   [reports/statrs-0.19.1.md](../reports/statrs-0.19.1.md). Only rate 1 is
   checked. `ChiSquared::new(k)` is `Gamma::new(k / 2, 0.5)` and multiplies x
@@ -55,9 +56,10 @@
   (211 with k + 1 >= 1193, 2 subnormal), worst 1.8e-8 at a normal result,
   and nothing else. The Poisson quantile inherits cause 2 in its lower tail
   ([finding 066](066-statrs-poisson-inverse-cdf.md)). Called directly (added 2026-10-15),
-  `statrs::function::gamma::gamma_lr` fails at 1 of 192 points of
+  `statrs::function::gamma::gamma_lr` fails at 3 of 192 points of
   `reference/data/gammainc.jsonl` (a = 200, x = 2: true 2.8e-316, returned
-  as 0; list `GAMMA_LR`; its panics at x = 0 are finding 032) and at 14 of
+  as 0; and, since the tightening, cause 1 at a = 1000, x = 500 and 1000;
+  list `GAMMA_LR`; its panics at x = 0 are finding 032) and at 14 of
   51 points of `reference/data/gammainc_large.jsonl` (7 each at a = 1e8
   and 1e9, across the bulk and both tails down to 2e-198; list
   `GAMMA_LR_LARGE`). There cause 1 reaches 2.6e-7 (a = 1e8) and 4.1e-6
@@ -65,7 +67,8 @@
   and 3.8e-6, the absolute error that rounding the terms of `ax` leaves.
   Two groups,
   by cause (section "Root cause"):
-  1. **Large shape** (41 points, all with a >= 1000): the error grows like
+  1. **Large shape** (45 points, all with a >= 1000; 4 of them, at a = 1000
+     with errors 5.6e-13 to 9.9e-13, added by the tightening): the error grows like
      the shape, worst per shape 1.4e-12 (a = 1000), 2.4e-11 (1e4), 4.3e-10
      (1e5) and 1.2e-9 (1e6), across the bulk and both tails.
   2. **Subnormal results flushed to 0** (2 points): `cdf` at a = 50,

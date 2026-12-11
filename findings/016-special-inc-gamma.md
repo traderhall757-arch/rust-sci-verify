@@ -6,8 +6,9 @@
 - **Severity:** high (wrong answer silently: exactly 1.0 for every x > 1e8,
   where the true value can be 0 or anything in between)
 - **Status:** approved (Claude, checklist complete, 2026-10-14)
-- **Affected inputs:** 46 of 781 points (tolerance 1e-12): 1 of 192 in
-  `reference/data/gammainc.jsonl`, 19 of 538 in `gamma_cdf.jsonl`, 26 of 51
+- **Affected inputs:** 48 of 781 points (tolerance 5e-13 since the owner
+  tightened it on 2026-12-11, 1e-12 before): 1 of 192 in
+  `reference/data/gammainc.jsonl`, 21 of 538 in `gamma_cdf.jsonl`, 26 of 51
   in `gammainc_large.jsonl`. The exact lists are `INC_GAMMA`,
   `INC_GAMMA_CDF` and `INC_GAMMA_LARGE` in
   `crates/check-special/src/expected.rs`; the report is
@@ -17,9 +18,10 @@
      whenever the shape is above about 1e8 - 8.5e4 (so that P(a, x) is not 1
      to double precision). Errors are total: 1 instead of 0 at
      x = a / 2, 1 instead of 0.5 at x = a.
-  2. **Digits lost for large shape** (23 points, a >= 1e4 on the grid,
-     a >= 800 off it): the error grows like the shape, worst 1.1e-11
-     (a = 1e4), 1.9e-10 (1e5), 1.2e-9 (1e6) and 2.0e-7 (1e8, at
+  2. **Digits lost for large shape** (25 points, a >= 1000 on the grid,
+     a >= 800 off it): the error grows like the shape, worst 5.9e-13
+     (a = 1000; its 2 points were added when the tolerance was tightened),
+     1.1e-11 (a = 1e4), 1.9e-10 (1e5), 1.2e-9 (1e6) and 2.0e-7 (1e8, at
      x = a - sqrt(a), where x is not yet above 1e8).
   3. **Subnormal results flushed to 0** (2 points): P(200, 2) = 2.8e-316 and
      P(50, 1e-5) = 3.3e-315. Every result below 2.2e-308 is returned as 0.
