@@ -1836,6 +1836,14 @@ _Updated at the end of every session. Start here._
   - Mutation exclusions updated for the moved columns in `betaiapprox`;
     the `betai_pair` switch exclusions narrowed (`==` at the switch is now
     caught: 4.4e-13 against the 4e-13 bound).
+  - The first CI mutation run left 22 survivors (all timeouts). Three, in
+    the guard that takes the BUP sum alone when `bgrat` gives up, change
+    results; two random points that catch them are now tests
+    (`crates/check-puruspe/src/betai_paths.rs`). The other 19 are excluded
+    with reasons, each tried by hand: dead arms of the quadrature limits,
+    stopping tests that stop at another term below rounding, two boundary
+    values, and four mutants that make the BUP loop endless. Mutation
+    score 100% (264 of 264).
 
 ## Next
 
