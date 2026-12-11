@@ -8,7 +8,8 @@
   "Extension"); extended to `gamma_cdf` and to `gammq` on `gamma_sf`, and
   groups 2 and 3 confirmed, 2026-10-15 (Claude, checklist complete;
   section "Extension 2"); fixed in `crates/puruspe-fix` by patch 0004,
-  2026-12-11 (Milestone 5, part 58; section "Fix")
+  2026-12-11 (Milestone 5, part 58; section "Fix"), since part 60 part of
+  the combined patch `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch`
 - **Affected inputs:** 78 of 192 points of `reference/data/gammainc.jsonl`
   (tolerance 1e-12); the exact list is `GAMMP` in
   `crates/check-puruspe/src/expected.rs`, the report is
@@ -152,7 +153,7 @@ x >= 0.2a), confirmed by experiment:
 ## Fix
 
 **Fix 0004 (Milestone 5, part 58, 2026-12-11).**
-[fixes/puruspe/0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch](../fixes/puruspe/0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch),
+Patch 0004 (in git history, commit `ab6e5b7`; since part 60 part of [the combined patch](../fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch)),
 applied on top of 0001 to 0003, rewrites `gammp` and `gammq`:
 
 - **Prefactor.** x^a e^-x / Gamma(a) is formed as R(a) exp(-a g((x - a) / a)),
@@ -198,6 +199,25 @@ where Q = 1 - P for x < a + 1 loses about 2^-53 / Q relative (about 1e-10
 at a = 1e-5), and x below about 2.2e-308 a, where x / a is a rounded
 subnormal number; a small-a formula, as Boost uses, and grid points there
 are left for a later part.
+
+**Small a (Milestone 5, part 60, 2026-12-11).** The combined patch
+[fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch](../fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch)
+(patches 0001 to 0005 folded into one, with this and the `betai` change of
+finding [001](001-puruspe-betai.md)) adds `gammq_small_a`: for a < 1/2 and
+x < a + 1, Q is formed from the series of P (DLMF 8.7.1 with 8.2.1) as
+-expm1(a ln x - ln Gamma(1 + a)) minus a positive series, both parts of the
+size of Q, with ln Gamma(1 + a) from `ln_gamma`'s series next to 2; DiDonato
+and Morris, ACM TOMS 12 (1986) 377-393, use the same split. No code is
+copied. On 3,000 random points (a log-uniform from 1e-8 to 0.49, x uniform
+below a + 1 or a + 1 times 10^u with u from -12 to 0; mpmath at 40 digits)
+Q is within 2.4e-15; with patch 0004 alone the worst was 7.0e-7 and 1,642
+points were above 1e-12. On the grid `gamma_sf` improves from 2.3e-13 to
+1.6e-13 and CI now bounds it at 2e-13. The patch adds two regression
+inputs, Q(1e-8, 1) and Q(0.01, 1), to puruspe's `tests/gamma_test.rs`.
+The other limit above, x below about 2.2e-308 a, is unchanged; there P is
+x^a / Gamma(1 + a) with x / a a subnormal number, and spot checks at
+x = 1e-310 and 1e-308 with a from 0.3 to 1 are within 4.3e-14.
+
 `puruspe` 0.4.4 itself is unchanged and still fails as listed above.
 
 ## Notes

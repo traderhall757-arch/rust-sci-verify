@@ -1,13 +1,9 @@
 //! `puruspe::betai`, `puruspe::ln_gamma`, `puruspe::gammp`, `puruspe::gammq`,
 //! `puruspe::invgammp`, `puruspe::invbetai` and `puruspe::erfc` from puruspe
-//! 0.4.4 with the fixes in `fixes/puruspe/` applied in order
-//! (`0001-Fix-betai-for-large-a-and-b.patch`,
-//! `0002-Make-ln_gamma-accurate-for-all-real-arguments.patch`,
-//! `0003-Form-the-betai-prefactor-without-large-logarithms.patch`,
-//! `0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch`,
-//! then `0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch`),
-//! so the harness can verify them before they are offered upstream. Root
-//! causes and evidence: `findings/001-puruspe-betai.md`,
+//! 0.4.4 with the fix in
+//! `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch`
+//! applied, so the harness can verify it before it is offered upstream.
+//! Root causes and evidence: `findings/001-puruspe-betai.md`,
 //! `findings/033-puruspe-ln-gamma.md`, `findings/002-puruspe-gammp.md`,
 //! `findings/034-puruspe-gammp-shortcuts.md`,
 //! `findings/056-puruspe-invgammp.md` and `findings/057-puruspe-invbetai.md`.
@@ -16,73 +12,74 @@
 //!
 //! **Source and license.** The items below are copied verbatim from puruspe
 //! 0.4.4 (<https://github.com/Axect/puruspe>, commit `f3eb94b`) after
-//! applying the patches: `betai`, `betai_pair`, `betacf`, `betaiapprox`,
-//! `beta_power_terms`, `beta_power_parts`, `sum_and_error`, `rlog1_scaled`,
-//! `rlog1_near_zero`, `SWITCH`, `invbetai` and `invbetai_start` from
-//! `src/beta.rs`; `EPS`, `FPMIN`, `TINY`, `Y` and `W` from `src/lib.rs`;
-//! `ln_gamma`, `ln_gamma_near_two`, `ln_gamma_stirling_rest`,
-//! `rgamma_scaled`, the `LN_GAMMA_*` coefficients, `gammp`, `gammq`, `gser`,
+//! applying the patch: `betai`, `betai_pair`, `betai_small_b`, `bgrat`,
+//! `beta_series`, `betacf`, `betaiapprox`, `beta_power_terms`,
+//! `beta_power_parts`, `sum_and_error`, `rlog1_scaled`, `rlog1_near_zero`,
+//! `SWITCH`, `invbetai` and `invbetai_start` from `src/beta.rs`; `EPS`,
+//! `FPMIN`, `TINY`, `Y` and `W` from `src/lib.rs`; `ln_gamma`,
+//! `ln_gamma_near_two`, `ln_gamma_stirling_rest`, `rgamma_scaled`, the
+//! `LN_GAMMA_*` coefficients, `gammp`, `gammq`, `gammq_small_a`, `gser`,
 //! `gser_sum`, `gcf`, `gamma_power_terms`, `gamma_power_terms_ln`,
 //! `use_temme`, `gamma_temme`, `TEMME`, `invgammp` and `invgammp_start` from
 //! `src/gamma.rs`; `erfc`, `erfccheb`, `NCOEF` and `COF` from
 //! `src/error.rs`.
 //! puruspe is MIT OR Apache-2.0, Copyright (c) 2021 Tae Geun Kim; its MIT
 //! license text is in `LICENSE-MIT-puruspe`. The `betai` algorithms follow
-//! Numerical Recipes, 3rd ed., section 6.4; the patched switch point
-//! a / (a + b) is the one Boost.Math's `ibeta_imp` uses for a, b >= 1. The
-//! prefactor x^a (1 - x)^b / B(a, b) (patch 0003) is written from the
-//! formulas of DiDonato and Morris, ACM TOMS 18 (1992) 360-373 (BRCOMP and
-//! RLOG1), and Temme, Special Functions (1996), section 11.3, with the
-//! idea of Boost.Math's `ibeta_power_terms` of forming the bases minus one;
-//! Knuth's two-sum (TAOCP vol. 2, 4.2.2) and DLMF 4.37.24, 4.6.1, 5.11.1
-//! and 5.11.3 for the pieces. Only ideas and published formulas are used;
-//! no Boost, TOMS or other code is copied. The new `ln_gamma` is written
+//! Numerical Recipes, 3rd ed., section 6.4; the switch point a / (a + b) is
+//! the one Boost.Math's `ibeta_imp` uses for a, b >= 1. The prefactor
+//! x^a (1 - x)^b / B(a, b) is written from the formulas of DiDonato and
+//! Morris, ACM TOMS 18 (1992) 360-373 (BRCOMP and RLOG1), and Temme,
+//! Special Functions (1996), section 11.3, with the idea of Boost.Math's
+//! `ibeta_power_terms` of forming the bases minus one; Knuth's two-sum
+//! (TAOCP vol. 2, 4.2.2) and DLMF 4.37.24, 4.6.1, 5.11.1 and 5.11.3 for the
+//! pieces. For a >= 15 with b <= 3000 and x >= 1/2 (or the mirror case),
+//! `betai_small_b` forms the smaller tail as a sum of positive terms: the
+//! series DLMF 8.17.8 at or above the mean, and below it the recurrence
+//! DLMF 8.17.21 (DiDonato and Morris's BUP) on top of their asymptotic
+//! expansion BGRAT (same paper, section 9). The new `ln_gamma` is written
 //! from the DLMF formulas named in its documentation (5.5.3, 5.7.3,
-//! 5.11.1), with coefficients computed by mpmath; no other implementation
-//! is copied. `gammp` and `gammq` (patch 0004) keep Numerical Recipes'
-//! series and continued fraction (3rd ed., section 6.2) for the sums, form
-//! the prefactor x^a e^-x / Gamma(a) as R(a) exp(-a g((x - a) / a)) from
-//! DiDonato and Morris, ACM TOMS 12 (1986) 377-393, with g(t) = t - ln(1 + t)
-//! from the beta prefactor's helpers, and for a >= 20 and |x - a| <= 0.4 a
-//! use Temme's uniform expansion (SIAM J. Math. Anal. 10 (1979) 757-766;
-//! DLMF 8.12.3-8.12.10) with 12 coefficient functions computed as exact
-//! rationals from those formulas. `invgammp` and `invbetai` (patch 0005)
-//! keep upstream's starting guesses (from Numerical Recipes, sections 6.2
-//! and 6.4) and solve, as DiDonato and Morris do in the two papers above,
-//! for the smaller of the two tails: Newton's method on its logarithm in
-//! ln x, or in ln(x / (1 - x)), with a bracket and bisection. Only ideas
-//! and published formulas are used; no Boost, TOMS or other code is
-//! copied. `scripts/check_fixes.py` (CI) checks that the copies equal the
-//! patched upstream source, so the code tested here is the code in the
-//! patches.
+//! 5.11.1), with coefficients computed by mpmath. `gammp` and `gammq` keep
+//! Numerical Recipes' series and continued fraction (3rd ed., section 6.2)
+//! for the sums, form the prefactor x^a e^-x / Gamma(a) as
+//! R(a) exp(-a g((x - a) / a)) from DiDonato and Morris, ACM TOMS 12 (1986)
+//! 377-393, with g(t) = t - ln(1 + t) from the beta prefactor's helpers,
+//! use Temme's uniform expansion for a >= 20 and |x - a| <= 0.4 a (SIAM J.
+//! Math. Anal. 10 (1979) 757-766; DLMF 8.12.3-8.12.10) with 12 coefficient
+//! functions computed as exact rationals from those formulas, and for
+//! a < 1/2 and x < a + 1 form Q directly from the series DLMF 8.7.1 with
+//! 8.2.1, split as in DiDonato and Morris (1986). `invgammp` and
+//! `invbetai` keep upstream's starting guesses (from Numerical Recipes,
+//! sections 6.2 and 6.4) and solve, as DiDonato and Morris do in the two
+//! papers above, for the smaller of the two tails: Newton's method on its
+//! logarithm in ln x, or in ln(x / (1 - x)), with a bracket and bisection.
+//! Only ideas and published formulas are used; no Boost, TOMS or other
+//! code is copied. `scripts/check_fixes.py` (CI) checks that the copies
+//! equal the patched upstream source, so the code tested here is the code
+//! in the patch.
 //!
-//! **Verified accuracy.** `betai`: relative error against mpmath at most
-//! 2.1e-12 on the `betainc` grid (1 of 639 points above 1e-12), 3.0e-13 on
-//! `betainc_large` (none of 208, out to 30 standard deviations) and
-//! 5.0e-11 on `betainc_switch` (12 of 186); reports in
-//! `reports/puruspe-fix-0.1.0.md`, and CI asserts 3e-12, 4e-13 and 6e-11.
-//! On 6000 random inputs (finding 001) the worst is 1.3e-11 where a or
-//! b <= 3000 and 1.4e-13 where both exceed 3000; the prefactor itself is
-//! within 2.7e-16 at every failing point. What remains is rounding in the
-//! continued fraction for small b with x near 1 and close to the mean; see
-//! finding 001. Not covered by the grid: a and b above 1e5 or non-integer
-//! above 3000 (a one-off check at a = 1e9 + 0.1, b = 3001.3 gave up to
-//! 4.5e-10 within 3 standard deviations of the mean, from rounding of the
-//! quadrature nodes next to x = 1). `ln_gamma`: see its documentation.
-//! `gammp` and `gammq`: relative error against mpmath at most 7.7e-14 on
+//! **Verified accuracy** (relative error against mpmath; reports in
+//! `reports/puruspe-fix-0.1.0.md`; every point of every grid passes).
+//! `betai`: at most 1.1e-13 on `betainc` (639 points), 3.0e-13 on
+//! `betainc_large` (208, out to 30 standard deviations) and 1.7e-14 on
+//! `betainc_switch` (186); CI asserts 2e-13, 4e-13 and 2e-14. On 20,000
+//! random inputs (finding 001; a and b log-uniform from 0.01 to 1e5) the
+//! worst is 3.0e-13 where a or b <= 3000 and 9.5e-14 where both exceed
+//! 3000; on 5,000 more with a and b up to 1e8, 1.2e-13 and 8.5e-14; on
+//! 9,348 with b from 1e-4 to 1 and a from 15 to 1e7, 2.7e-13; on 340
+//! within 5 standard deviations of the mean with non-integer a and b from
+//! 3000 to 2e9 (the quadrature branch), 5.8e-14. `ln_gamma`: see its documentation (3.4e-16 on
+//! `ln_gamma`; CI asserts 1e-15). `gammp` and `gammq`: at most 7.7e-14 on
 //! `gammainc` (192 points), 8.9e-14 on `gammainc_large` (51, a up to 1e8),
-//! 1.7e-13 on `gamma_cdf` and 2.3e-13 on `gamma_sf` (538 each), none above
-//! 1e-12; CI asserts 8e-14, 1e-13, 2e-13 and 3e-13. On 6,300 random inputs
-//! (finding 002; a log-uniform from 0.01 to 1e8, x near and far from a) the
-//! worst is 2.8e-13 for P and 3.4e-13 for Q. Not covered by the grid: a
-//! below 0.01, where Q = 1 - P for x < a + 1 loses about eps / Q (finding
-//! 034). `invgammp`: at most 6.6e-14 on `gamma_ppf` (432 points, p down to
-//! 5e-324); CI asserts 7e-14; on 3,000 random inputs (finding 056) none
-//! above 2e-13, worst 1.1e-13. `invbetai`: within 2e-13 at all but 4 of the
-//! 1,620 `betaincinv` points; those 4 (upper tail, a <= 1, b = 1e4) are off
-//! by up to 3.5e-12 because `betai` is off there (finding 057); CI asserts
-//! 4e-12; on 3,000 random inputs 5 above 2e-13, worst 1.3e-12, of the same
-//! kind. `erfc`: at most 7.7e-14 on the `erfc` grid, as upstream.
+//! 1.7e-13 on `gamma_cdf` and 1.6e-13 on `gamma_sf` (538 each); CI asserts
+//! 8e-14, 1e-13, 2e-13 and 2e-13. On 6,300 random inputs (finding 002; a
+//! log-uniform from 0.01 to 1e8) the worst is 2.8e-13 for P and 3.4e-13
+//! for Q; on 3,000 with a from 1e-8 to 1/2 and x < a + 1 (finding 034),
+//! Q is within 2.4e-15. `invgammp`: at most 6.6e-14 on `gamma_ppf` (432
+//! points, p down to 5e-324); CI asserts 7e-14; on 3,000 random inputs
+//! (finding 056) none above 2e-13, worst 1.1e-13. `invbetai`: at most
+//! 1.4e-13 on `betaincinv` (1,620 points); CI asserts 2e-13; on 1,894
+//! random inputs (finding 057) the worst is 2.7e-14. `erfc`: at most
+//! 7.7e-14 on the `erfc` grid, as upstream; CI asserts 8e-14.
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
@@ -661,7 +658,7 @@ pub(crate) fn rlog1_near_zero(n: f64, d: f64) -> f64 {
 }
 
 /// The natural logarithm of the gamma function, ln Gamma(z), from
-/// `fixes/puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch`.
+/// `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch`.
 ///
 /// Methods (all from DLMF, no code copied): for 0 < z < 1.5 the series
 /// DLMF 5.7.3 for ln Gamma(2 + t) in t = z - 1 (exact) or t = z, minus

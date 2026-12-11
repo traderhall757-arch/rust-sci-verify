@@ -4,7 +4,10 @@
 - **Severity:** high (silently wrong answers: `ln_gamma(-3.75)` is 1.8e-4 off,
   `ln_gamma(1.0)` is -5.2e-12 instead of 0, `ln_gamma(0.999999999999999)` has
   the wrong sign; plus NaN and +inf where the value is finite)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15); fixed in
+  `crates/puruspe-fix` by patch 0002, 2026-12-10 (Milestone 5, part 56;
+  section "Fix"), since part 60 part of the combined patch
+  `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch`
 - **Affected inputs:** 674 of the 885 points of `reference/data/gammaln.jsonl`
   (tolerance 2e-13) where Gamma(x) > 0 or x is a pole. The exact list is
   `LN_GAMMA` in `crates/check-puruspe/src/expected.rs`, the report is
@@ -156,7 +159,7 @@ ln Gamma(1 - x) with an exactly reduced argument for x < 0. A better
 `gammp` (roadmap item 5).
 
 **Fix (Milestone 5, part 56, 2026-12-10).**
-`fixes/puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch`
+Patch 0002 (since part 60 part of `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch`)
 replaces the Lanczos approximation with the series DLMF 5.7.3 next to 1 and
 2 (in x - 1 or x - 2, formed exactly), the recurrence for x up to 10,
 Stirling's series DLMF 5.11.1 above, and the reflection formula DLMF 5.5.3

@@ -9,7 +9,8 @@
   `invbetai(1e-20, 1000, 1)` and `invbetai(0.5, 1e4, 1e4)`)
 - **Status:** approved (Claude, checklist complete, 2026-10-30); fixed in
   `crates/puruspe-fix` by patch 0005 except 4 points from `betai`'s own
-  rounding, 2026-12-11 (Milestone 5, part 59; section "Fix")
+  rounding, 2026-12-11 (Milestone 5, part 59; section "Fix"); those 4 fixed
+  by the combined patch `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch` (part 60)
 - **Affected inputs:** 1035 of the 1620 points of
   `reference/data/betaincinv.jsonl` (tolerance 2e-13); every one of the 81
   pairs (a, b) on the grid fails somewhere. The exact lists are
@@ -220,7 +221,7 @@ b = 1, x = 1 - (1 - p)^(1/b) for a = 1, x = 1/2 at p = 1/2 for a = b.
 ## Fix
 
 **Fix 0005 (Milestone 5, part 59, 2026-12-11).**
-[fixes/puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch](../fixes/puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch),
+Patch 0005 (in git history, commit `ab6e5b7`; since part 60 part of [the combined patch](../fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch)),
 applied on top of 0001 to 0004, rewrites `invbetai` (and `invgammp`,
 [finding 056](056-puruspe-invgammp.md)).
 
@@ -277,6 +278,22 @@ log-uniform from 0.1 to 1e4 rounded to 6 digits; p as for finding 056's
 check; mpmath at 30 digits through the reference generator's `betaincinv`
 route): with 0005, 5 above 2e-13, worst 1.3e-12, all of the same kind
 (upper tail, a < 3, b > 3000); puruspe 0.4.4 fails 2,158 of them.
+
+**The 4 points (Milestone 5, part 60, 2026-12-11).** The combined patch
+[fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch](../fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch)
+(patches 0001 to 0005 folded into one) computes `betai` for one parameter
+up to 3000 and x past 1/2 as a sum of positive terms (finding
+[001](001-puruspe-betai.md), section "Fix"), which removes the error the 4
+points inherited: none of the 1,620 `betaincinv` points fails, worst
+1.4e-13, and `FIX_INVBETAI` is gone; CI now bounds the worst error at
+2e-13. The patch adds the 4 inputs to puruspe's `tests/beta_test.rs`
+(tolerance 1e-13). **Random check** (1,894 points, a and b log-uniform
+from 0.1 to 1e4, x uniform, within 5 standard deviations of the mean or
+within 1e-6 of 0 or 1, p = I_x(a, b) rounded to a double and the quantile
+found by Newton's method in mpmath at 50 digits; 2 more points, where
+mpmath's Newton steps had not converged, were checked by bisection and
+left out): worst 2.7e-14; with patch 0005 alone, 1.6e-12 and 11 points
+above 2e-13.
 `puruspe` 0.4.4 itself is unchanged and still fails as listed above.
 
 ## Notes

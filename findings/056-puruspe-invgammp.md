@@ -9,7 +9,8 @@
   `invgammp(0.1, 1000)`)
 - **Status:** approved (Claude, checklist complete, 2026-10-30); fixed in
   `crates/puruspe-fix` by patch 0005, 2026-12-11 (Milestone 5, part 59;
-  section "Fix")
+  section "Fix"), since part 60 part of the combined patch
+  `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch`
 - **Affected inputs:** 397 of the 432 points of
   `reference/data/gamma_ppf.jsonl` (tolerance 2e-13); every shape on the
   grid, 0.01 to 1e6, fails somewhere. The exact lists are `INVGAMMP`
@@ -199,7 +200,7 @@ x = (erfc^-1(1 - p))^2 for a = 1/2.
 ## Fix
 
 **Fix 0005 (Milestone 5, part 59, 2026-12-11).**
-[fixes/puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch](../fixes/puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch),
+Patch 0005 (in git history, commit `ab6e5b7`; since part 60 part of [the combined patch](../fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch)),
 applied on top of 0001 to 0004, rewrites `invgammp` (and `invbetai`,
 [finding 057](057-puruspe-invbetai.md)).
 
@@ -243,6 +244,10 @@ rounded to 6 digits; p uniform for 40%, 10^u with u uniform in [-300, -1]
 for 30%, 1 - 10^u with u uniform in [-15.5, -1] for 30%; mpmath at 30
 digits through the reference generator's `gamma_ppf` route): with 0005
 none above 2e-13, worst 1.1e-13; puruspe 0.4.4 fails 2,717 of them.
+Since part 60 (2026-12-11) this is part of the combined patch
+[fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch](../fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch)
+(patches 0001 to 0005 folded into one); `invgammp`'s own code is unchanged,
+and the grid result is the same (worst 6.6e-14).
 `puruspe` 0.4.4 itself is unchanged and still fails as listed above.
 
 ## Notes
