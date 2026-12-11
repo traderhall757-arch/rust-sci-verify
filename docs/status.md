@@ -1958,24 +1958,47 @@ _Updated at the end of every session. Start here._
   the 134 untested rows checked, `entropy` skipped. No code, data or check
   changed; next finding number 138.
 
+- **Milestone 6, part 64: scores and the order of the work** (gap map):
+  `docs/gap-map.md` section "Part 64" and `docs/gap-map/scores.csv` (one
+  row per row of `rust-match.csv`). Score = use x gap / effort: use is the
+  packages using the name (for a distribution method, those calling that
+  method); gap 0 to 3 from the finding's recorded severity or part 63's
+  verdict (3: no crate or high; 2: medium; 1: low, inaccurate, untested or
+  partial); effort 1 to 3 by the kind of answer (scalar; array or function;
+  search or random), plus one for a row with no crate. **125 of 181 rows
+  are gaps** (scores total 793.6). The scalar statistics rows hold 52% of
+  the score and statrs alone 46%; 26 statrs rows (33%) are already verified wrong
+  with approved findings and need only a fix. Top: `pearsonr` 39.0,
+  `t.ppf` 33.0, `t.sf` 21.0, then `quad`, `digamma`, `chi2.ppf`,
+  `linregress`, `skew`, `t.cdf` at 18.0. The order, now in
+  `docs/roadmap.md`: (1) statistics and distributions, (2) special
+  functions in use (Phase C, first half), (3) signal processing with the
+  spectral build (Phase B), (4) other array outputs, (5) solvers and random
+  draws, (6) the missing special functions (Fresnel, Struve, ...; unused in
+  the corpus). Milestone 6 is done. No code, data or check changed; no
+  finding (next number stays 138).
+
 ## Next
 
-1. **Milestones 5 and 6 are under way** (owner's go-ahead 2026-12-10: run
+1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
    parts 56 to 64 one at a time, each merging its own PR, then pause).
-   Parts 56 to 60 (Milestone 5: `ln_gamma`, `betai` prefactor,
-   `gammp`/`gammq`, the inverses, one revised patch), part 61 (the SciPy
-   list, `docs/gap-map.md`), part 62 (the Rust counterparts) and part 63's
-   (spot checks of 133 of the 134 untested rows, in batches 1, 63b, 63c and
-   63d) are done.
-   The owner's tolerance decision (5e-13) is applied (see above). The
-   thirteen related datasets that keep 1e-12 (`beta_cdf`, `f_cdf`, the
-   binomial, negative binomial, Poisson, chi and inverse gamma cdf/sf) could
-   be revisited the same way if the owner wants. The 15 `other crate` and
-   `partly` rows of part 62 stay out (the owner did not ask for them).
-   Draft findings 082 to 137 become approved when a dataset gives each its
-   tested mpmath route (checklist step 2). **Next:**
-   - **64** (Milestone 6, the gap map, `docs/gap-map.md`): scores and an
-     order for Phases B and C, keyed by `name` in `rust-match.csv`.
+   The owner's tolerance decision (5e-13) is applied (see above). **Next:**
+   - **65** (planned with the owner for after Milestone 6): the thirteen
+     related datasets that keep 1e-12
+     (`beta_cdf`, `f_cdf`, the binomial, negative binomial, Poisson, chi
+     and inverse gamma cdf/sf) to 5e-13 the same way. Then pause for the
+     owner.
+   - After that, the order set by the gap map (part 64) in
+     `docs/roadmap.md`, "Order after Milestone 6", starting with datasets
+     for the statistics rows (`pearsonr`, `linregress`, `skew`, ...). A
+     statrs fix for the 23 statrs rows already verified wrong, and the
+     rule for judging whole arrays (needed from step 3), are the owner's
+     decisions.
+   - The 15 `other crate` and `partly` rows of part 62 were not spot-checked
+     (the owner did not ask for them); part 64 scores them as untested
+     (gap 1), and step 2 checks 13 of them against existing datasets.
+   - Draft findings 082 to 137 become approved when a dataset gives each
+     its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
      every statrs distribution the owner added to Milestone 4 (2026-12-01

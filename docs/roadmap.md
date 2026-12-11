@@ -52,30 +52,70 @@ Milestones:
    five properties, tolerances in `docs/conventions.md`).
 5. `betai`/`gammp` accuracy floor (owner, 2026-10-14: after milestone 4): a
    Boost-style prefactor and a better `ln_gamma`, as a second puruspe patch.
-   Started 2026-12-10 on the owner's go-ahead, as parts 56 to 60 (see
-   `docs/status.md`, "Next"); part 56 (`ln_gamma`) done.
+   Started 2026-12-10 on the owner's go-ahead, as parts 56 to 60. Done
+   2026-12-11: one combined puruspe patch, under which every point of
+   every dataset passes (see `docs/status.md`; not submitted).
 6. Gap map: commonly used SciPy functions without a trustworthy Rust
    implementation. Feeds Phases B and C. Approved 2026-12-10 as parts 61 to
-   64, after Milestone 5. Started 2026-12-11 in `docs/gap-map.md`; part 61
-   (the list of commonly used SciPy functions) done.
+   64, after Milestone 5. Done 2026-12-11 in `docs/gap-map.md`: the
+   commonly used SciPy functions (part 61), their Rust counterparts (62),
+   spot checks of the untested ones (63) and a score per row with the order
+   below (64, `docs/gap-map/scores.csv`).
+
+## Order after Milestone 6 (from the gap map, 2026-12-11)
+
+Part 64 scored every gap (use x gap / effort; `docs/gap-map.md`, "Part
+64") and the scores set this order. The owner can change it.
+
+1. **Statistics and distributions** (Phase A, continued; 52% of the
+   score): datasets for the draft findings and untested rows, most-scored
+   first (`pearsonr`, `linregress`, `skew`, ...), which lets the drafts be
+   approved. Fixes for the 23 statrs rows already verified wrong (`t.ppf`,
+   `t.sf`, `chi2.ppf`, `t.cdf`, `norm.cdf`, ...) as a statrs patch and fix
+   crate like the puruspe one, when the owner decides.
+2. **Special functions in use** (Phase C, first half; 15%): `digamma`,
+   `erf`, `binom`, `betaln`, `expit` and the rest; 13 rows need only the
+   matched crate (xsf, libm, statrs) run against existing datasets.
+3. **Signal processing, spectral analysis included** (Phase B; 15%):
+   first a rule for judging whole arrays (a conventions change the owner
+   decides), then `find_peaks`, `get_window`, `hilbert`, `welch` (the
+   spectral build, with `periodogram`, `detrend` and the windows), the
+   filters and resamplers.
+4. **Other array outputs** (13%): quadrature (`quad`, `trapezoid`,
+   `dblquad`, building `cumulative_trapezoid`), `rankdata`, `zscore`,
+   interpolation (`CubicSpline` first).
+5. **Solvers and random draws** (4%): ODE solvers, optimisers, root
+   finders, random draws; they need judging rules for tolerances and
+   statistical tests.
+6. **Missing special functions** (Phase C, second half): unused in the
+   85-package corpus, so last unless the owner moves one up (Fresnel has
+   been requested in puruspe issue #20 since 2024).
 
 Phase A keeps running on schedule after B and C start.
 
-## Phase C: missing special functions (after A, unless the gap map says otherwise)
+## Phase C: special functions
 
-Fresnel, exponential integrals, sine/cosine integrals, Struve, zeta, later
-hypergeometric functions. Scalar functions, so they use the Phase A harness
-unchanged. The gap map picks the order. Natural upstream home: puruspe (issue
-#20 has requested Fresnel integrals since 2024; the betai fix builds the
-relationship). Port only from clearly licensed sources (Boost, published
+The gap map (part 64) split this phase. First half (step 2 above): the
+special functions the corpus uses whose Rust versions are wrong or
+untested (`digamma`, `erf`, `binom`, `betaln`, `expit`, ...). Second half
+(step 6): the missing ones, Fresnel, exponential integrals, sine/cosine
+integrals, Struve, zeta, later hypergeometric functions; no package in the
+corpus uses Fresnel or Struve, and one each uses `expi`, `exp1`, `sici` and
+`zeta`. Scalar functions, so they use the Phase A harness unchanged.
+Natural upstream home: puruspe (issue #20 has requested Fresnel integrals
+since 2024; the betai fix builds the relationship). Port only from clearly licensed sources (Boost, published
 papers); Cephes licensing is unclear.
 
 ## Phase B: spectral analysis
 
 `welch`, `periodogram`, `spectrogram`, `csd`, `coherence` on rustfft. Needs
 array comparison: the data format already stores every value as a list.
-Before building, verify sci-rs's existing filters (butter, sosfilt, sosfiltfilt,
-savgol). Natural upstream home: sci-rs (active, slow to release).
+Before building, verify sci-rs's existing filters (butter, sosfilt,
+sosfiltfilt, savgol). Natural upstream home: sci-rs (active, slow to release).
+The gap map (step 3 above) widens it to the signal rows in use: part 63
+found 19 of the 27 wrong (including the existing `welch` and `periodogram`
+crates and `butter`'s padded b, a) and spot-checked the filters above
+(`sosfilt` and `sosfiltfilt` pass); their datasets come in this phase.
 
 Anything built in B or C passes the same harness and guardrails.
 
