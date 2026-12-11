@@ -1906,6 +1906,21 @@ _Updated at the end of every session. Start here._
   rows; 63d: list B with 3, 34 rows), for the owner to decide. No code,
   data or check changed; next finding number 096.
 
+- **Milestone 6, part 63, batch 63b: spot checks** (gap map; the owner
+  chose on 2026-12-11 to check the remaining rows before part 64):
+  `docs/gap-map.md` section "Part 63, batch 63b". The 36 list A rows used
+  by 5 or 6 packages, same method: `scipy.stats.entropy` skipped (owner,
+  2026-12-01); of the other 35, **21 pass, 3 inaccurate, 11 wrong**.
+  Wrong: ndarray-interp `CubicSpline` not-a-knot; butterworth `Filter`
+  (negated even-order highpass, panic in `filtfilt`); rubato `Fft`
+  (fractional delay; `resample_poly`, `resample`); scirs2-signal
+  `savgol_filter`; linregress p-values; statrs skewness at extreme scales;
+  rusty-fitpack smoothing `splrep`; lsap with +inf; sci-rs `zscore`;
+  scirs2-integrate LSODA. Inaccurate: anofox-statistics `kendall` and
+  `t_test` p-values (statrs), gauss-quad `Simpson` summation. **13 draft
+  findings, 096 to 108** (step 2 waits for a dataset); nothing went to any
+  other project. No code, data or check changed; next finding number 109.
+
 ## Next
 
 1. **Milestones 5 and 6 are under way** (owner's go-ahead 2026-12-10: run
@@ -1913,20 +1928,20 @@ _Updated at the end of every session. Start here._
    Parts 56 to 60 (Milestone 5: `ln_gamma`, `betai` prefactor,
    `gammp`/`gammq`, the inverses, one revised patch), part 61 (the SciPy
    list, `docs/gap-map.md`), part 62 (the Rust counterparts) and part 63's
-   first batch (spot checks of the 41 most-used rows) are done.
+   batches 1 and 63b (spot checks of the 77 list A rows) are done.
    The owner's tolerance decision (5e-13) is applied (see above). The
    thirteen related datasets that keep 1e-12 (`beta_cdf`, `f_cdf`, the
    binomial, negative binomial, Poisson, chi and inverse gamma cdf/sf) could
-   be revisited the same way if the owner wants. **Next: part 64**, then
-   in order:
+   be revisited the same way if the owner wants. **Next: part 63's
+   batches 63c and 63d**, then in order:
+   - **63c** (list B rows used by 4 packages, 23 rows) and **63d** (list B
+     rows used by 3 packages, 34 rows), each its own pull request; the 15
+     `other crate` and `partly` rows stay out (the owner did not ask for
+     them). Draft findings 082 to 108 become approved when a dataset gives
+     each its tested mpmath route (checklist step 2).
    - **64** (Milestone 6, the gap map, `docs/gap-map.md`): scores and an
-     order for Phases B and C, keyed by `name` in `rust-match.csv`; it can
-     score the 41 rows part 63 checked and mark the rest unscored.
-   - **The other 93 untested rows**, if the owner wants them: the split
-     proposed in `docs/gap-map.md`, "Part 63" (batches 63b, 63c, 63d, and
-     optionally the 15 `other crate` and `partly` rows). Draft findings 082
-     to 095 become approved when a dataset gives each its tested mpmath
-     route (checklist step 2).
+     order for Phases B and C, keyed by `name` in `rust-match.csv`, once
+     part 63's batches are done.
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
      every statrs distribution the owner added to Milestone 4 (2026-12-01

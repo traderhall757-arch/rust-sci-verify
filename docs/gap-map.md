@@ -8,7 +8,7 @@ C (missing special functions). Built in four parts:
 |---|---|---|
 | 61 | The commonly used SciPy functions in six modules, and how "commonly used" was judged | done (sections before part 62) |
 | 62 | Each function's Rust counterpart (crate and function) or "none", and what this repository already checks | done (section "Part 62") |
-| 63 | Spot checks of Rust counterparts this repository has not tested | batch 1 done: the 41 most-used rows (section "Part 63"); 93 rows wait for later batches |
+| 63 | Spot checks of Rust counterparts this repository has not tested | batches 1 and 63b done: 77 rows (sections "Part 63" and "Part 63, batch 63b"); 57 rows wait for batches 63c and 63d |
 | 64 | A score per function and an order for Phases B and C | to do |
 
 Parts 61 and 62 are desk research. Part 63 ran small scratch checks and added
@@ -495,8 +495,9 @@ Spot checks, 2026-12-11, of the 134 rows that part 62 found have a Rust
 counterpart nobody here has tested. Results are in
 `docs/gap-map/spot-checks.csv`: one row per untested row, keyed by `name`.
 This first batch checks the 41 list A rows used by at least 7 of the 85
-packages (most used first); the other 93 rows say `not checked` and name the
-later batch proposed for them.
+packages (most used first). Batch 63b (next section) checks list A's rows
+used by 5 or 6 packages; the rows still unchecked say `not checked` and name
+the batch that will check them.
 
 ### What it found
 
@@ -617,18 +618,99 @@ mpmath reference was computed), `allowance`, `worst_error`, `worst_at`,
 `scipy_worst` (SciPy's worst error on the same cases, where measured),
 `verdict` (`pass`, `inaccurate`, `wrong`, or `not checked`), `finding`,
 `note` (what the check covered and did not; for unchecked rows, the batch
-proposed for them).
+that will check them, or why the row is skipped).
 
-### Proposed split for the 93 rows not checked yet
+### Split for the 93 rows not checked in batch 1
 
-The owner decides; no task was created for these.
+The owner chose on 2026-12-11 to check these before part 64 scores the
+rows, in three batches, each its own pull request:
 
-- **63b:** list A rows used by 5 or 6 packages, 36 rows.
+- **63b:** list A rows used by 5 or 6 packages, 36 rows (done, next
+  section).
 - **63c:** list B rows used by 4 packages, 23 rows.
 - **63d:** list B rows used by 3 packages, 34 rows.
-- Optional: the 15 `other crate` and `partly` rows from part 62, whose
-  matched crate is untested (for example xsf's and libm's `erf`). xsf covers
-  many of them at once.
+- Left out (the owner did not ask for them): the 15 `other crate` and
+  `partly` rows from part 62, whose matched crate is untested (for example
+  xsf's and libm's `erf`).
 
-Part 64 can score the 41 checked rows now and mark the rest as unscored, or
-wait for the remaining batches.
+## Part 63, batch 63b: list A rows used by 5 or 6 packages
+
+Spot checks, 2026-12-11, of the 36 list A rows used by 5 or 6 of the 85
+packages, by the method of batch 1 ("Method" above). One row is skipped:
+`scipy.stats.entropy` (ndarray-stats), because the owner decided on
+2026-12-01 to skip entropy for now. Results are in
+`docs/gap-map/spot-checks.csv`.
+
+### What it found
+
+Of the 35 rows checked, **21 pass, 3 are inaccurate and 11 are wrong**.
+
+| Module | Rows | Pass | Inaccurate | Wrong | Skipped |
+|---|---|---|---|---|---|
+| `special` | 2 | 2 | 0 | 0 | 0 |
+| `stats` | 8 | 2 | 2 | 3 | 1 |
+| `signal` | 8 | 4 | 0 | 4 | 0 |
+| `integrate` | 2 | 0 | 1 | 1 | 0 |
+| `optimize` | 8 | 7 | 0 | 1 | 0 |
+| `interpolate` | 8 | 6 | 0 | 2 | 0 |
+
+- **Pass:** `hyp2f1` and `sph_harm_y` (xsf; xsf beats SciPy on
+  near-integer `hyp2f1` cases); `binom.isf` (cdflib, judged on the real
+  number it documents; its ceiling is SciPy's integer in 156 of 158 cases)
+  and `mode` (scirs2-stats, integers only); `convolve`, `correlate` and
+  `fftconvolve` (ndarray-conv), `sosfiltfilt` (sci-rs); `OptimizeResult`,
+  `fmin_l_bfgs_b` and `root_scalar` (basin), `fmin` (argmin Nelder-Mead),
+  `linprog` (good_lp with its pure-Rust `microlp` backend, also `highs`),
+  `nnls`, `root` (levenberg-marquardt, method `lm` only);
+  `RectBivariateSpline`, `BSpline`, `LinearNDInterpolator`,
+  `NearestNDInterpolator` and `griddata` (scirs2-interpolate),
+  `InterpolatedUnivariateSpline` (rusty-fitpack, s = 0).
+- **Inaccurate** (beyond the allowance, never above 1e-6), each with a
+  draft finding:
+  - 100 anofox-statistics `kendall`: p-value about 1e-10 off, from statrs
+    `erfc` (finding 004).
+  - 105 anofox-statistics `t_test`: p and confidence limits up to 1.8e-11
+    off for df above 30, from statrs (findings 010, 011).
+  - 107 gauss-quad `Simpson`: naive summation, up to 1.8e-9 off above about
+    1.3e6 intervals.
+- **Wrong**, each with a draft finding:
+  - 096 ndarray-interp `CubicSpline`: not-a-knot wrong whenever the last two
+    intervals differ (errors up to 1.9).
+  - 097 butterworth `Filter`: even-order highpass and bandstop numerators
+    negated (`forward` gives -y; cancels in the two-pass filter, whose values
+    are right), and a panic when the data length equals the padding
+    (`filtfilt`).
+  - 098 rubato `Fft`: output shifted by a fraction of a sample when an FFT
+    size is odd (errors up to 0.18), one frame too long for some ratios
+    (`resample_poly`, `resample`).
+  - 099 scirs2-signal `savgol_filter`: wrong values, errors or panics for
+    almost every window and order.
+  - 101 linregress: p-values wrong when a standard error is below 2.2e-16;
+    offset x loses digits.
+  - 102 statrs `OnlineMoments` skewness: 0 or NaN for data spread below
+    about 1e-104 or above 1e102 (`skew`).
+  - 103 rusty-fitpack `splrep` with s > 0: never adds knots and panics
+    (`UnivariateSpline`).
+  - 104 lsap `solve`: rejects every cost matrix with +inf, which SciPy
+    treats as a forbidden pairing (`linear_sum_assignment`).
+  - 106 sci-rs `zscore`: naive mean loses digits on offset data (3.9e-5),
+    inf or 0 at extreme scales.
+  - 108 scirs2-integrate LSODA: NaN with `success = true`, a 4% first-step
+    error, errors on stiff problems (`odeint`).
+- SciPy is also wrong where 102 and 106 fail at extreme scales; mpmath
+  decides. Where SciPy's own triangulation is the problem (Qhull at a
+  1e6 offset gives a triangulation that is not Delaunay, 3e-2 off),
+  scirs2-interpolate is right.
+- Conventions to know (not counted as errors): anofox-statistics `kendall`
+  always uses the normal approximation (SciPy is exact for small samples)
+  and gives tau = 0, p = 1 for constant input; statrs skewness gives 0 for
+  constant data (SciPy NaN); butterworth pads 3 x order samples (MATLAB's
+  rule; part 62's note in `rust-match.csv` says 3 x (order + 1), the code
+  says 3 x order); sci-rs `sosfiltfilt` and ndarray-conv reject short or
+  too-long inputs with a panic or an error where SciPy raises or swaps
+  them; argmin's Nelder-Mead stops on the spread of f only; cdflib
+  `Binomial::inverse_ccdf` returns an error where the answer is below 0.
+
+Findings 096 to 108 are drafts for the same reason as 082 to 095: checklist
+step 2 waits for a dataset. No expected failure cites them, and nothing was
+reported to any other project.

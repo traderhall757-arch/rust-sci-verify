@@ -1,0 +1,83 @@
+# 099: scirs2-signal savgol_filter is wrong, fails or panics for most window and order choices
+
+- **Crate / version:** scirs2-signal 0.6.6 (`savgol_filter`, built with `default-features = false`)
+- **Severity:** high (silently wrong: for example 0.35 instead of 1 when smoothing constant data)
+- **Status:** draft (part 63b spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Affected inputs:** every combination checked except deriv > polyorder (output zeros) and polyorder = window - 1 (the identity filter): wrong values for polyorder 2 and the hard-coded (5, 2) and (11, 2) taps, `Err("Matrix is singular")` for most other (window, polyorder), panics for polyorder 1, `delta` ignored, and wrong values from the padded modes (mirror, wrap, nearest, constant) including the sign of odd derivatives.
+
+## Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add scirs2-signal@=0.6.6 --no-default-features
+use scirs2_signal::savgol_filter;
+
+fn main() {
+    let ones = vec![1.0f64; 20];
+    let ramp: Vec<f64> = (0..20).map(|i| i as f64).collect();
+    // 1) constant input through a 9-point quadratic smoother: SciPy gives 1.0 everywhere
+    let y = savgol_filter(&ones, 9, 2, None, None, Some("nearest"), None).unwrap();
+    println!("(9,2) nearest, x=1: y[10] = {}", y[10]);
+    // 2) 5-point quadratic smoother on a ramp: SciPy gives x exactly (10.0); hard-coded 8-digit taps
+    let y = savgol_filter(&ramp, 5, 2, None, None, None, None).unwrap();
+    println!("(5,2) interp, x=t: y[10] = {:.17}", y[10]);
+    // 3) first derivative of a ramp with 'nearest' padding: SciPy gives +1.0
+    let y = savgol_filter(&ramp, 5, 2, Some(1), None, Some("nearest"), None).unwrap();
+    println!("(5,2,deriv=1) nearest, x=t: y[10] = {}", y[10]);
+    // 4) same with delta = 0.25: SciPy gives 4.0 (delta ignored by the hard-coded taps)
+    let y = savgol_filter(&ramp, 5, 2, Some(1), Some(0.25), None, None).unwrap();
+    println!("(5,2,deriv=1,delta=0.25) interp, x=t: y[10] = {}", y[10]);
+    // 5) wrap padding with the 5-point quadratic: SciPy y[0] uses x[18], x[19] on the left
+    let y = savgol_filter(&ramp, 5, 2, None, None, Some("wrap"), None);
+    println!("(5,2) wrap: {:?}", y.map(|v| v[0]));
+    // 6) general window/order: Err
+    println!("(7,3) interp: {:?}", savgol_filter(&ramp, 7, 3, None, None, None, None).map(|v| v[10]));
+    // 7) (3,1): panic
+    let r = std::panic::catch_unwind(|| savgol_filter(&ramp, 3, 1, None, None, None, None));
+    println!("(3,1): {}", if r.is_err() { "PANIC" } else { "returned" });
+}
+```
+
+Output:
+
+```text
+(9,2) nearest, x=1: y[10] = 0.3506493506493506
+(5,2) interp, x=t: y[10] = 9.99999989999999883
+(5,2,deriv=1) nearest, x=t: y[10] = -1.0000000000000004
+(5,2,deriv=1,delta=0.25) interp, x=t: y[10] = 1.0000000000000004
+(5,2) wrap: Ok(0.5142857000000001)
+(7,3) interp: Err(ComputationError("Matrix is singular and no direct formula is available for this filter configuration"))
+(3,1): PANIC
+```
+
+## Expected
+
+| Input (window, polyorder, deriv, mode) | Crate | mpmath (true value) | SciPy |
+|---|---|---|---|
+| (9, 2, 0, nearest), x = 1 | 0.3506493506493506 | 1 | 0.9999999999999986 |
+| (5, 2, 0, interp), x = t, y[10] | 9.99999989999999883 | 10 | 9.999999999999995 |
+| (5, 2, 1, nearest), x = t | -1.0000000000000004 | 1 | 1.0000000000000038 |
+| (5, 2, 1, interp), delta 0.25 | 1.0000000000000004 | 4 | 4.000000000000015 |
+| (5, 2, 0, wrap), y[0] | 0.5142857000000001 | 180/35 = 5.142857... | 5.142857142857137 |
+| (7, 3, 0, interp) | Err | 10 | 10.000000000000007 |
+| (3, 1, 0, interp) | panic | 10 | 10.000000000000002 |
+
+mpmath: the exact least-squares Savitzky-Golay coefficients (fractions, equal to an mpmath
+`lu_solve` at 50 and 100 digits) applied with SciPy's mode definitions (`ndimage.convolve1d`
+extension; `interp` = exact polynomial fit of the edge windows).
+
+## Notes
+
+- Root causes (`src/savgol.rs`): hard-coded 8-digit (5, 2, 0) taps at lines 78-86 and
+  240-252 (for example -0.08571429 for -3/35), (5, 2, 1) taps at 90 and 255 that ignore
+  `delta`, 3-digit (11, 2, 0) taps at 96 and 264 (1.2e-3 error); a polyorder-2 "formula"
+  branch at 100-151 with the wrong normalisation for windows other than 5 and constant
+  second-derivative taps (151); `solve_lstsq` forms the normal equations the wrong way round
+  (`at.dot(&a)`, line 270), giving a singular window x window matrix; the fallback indexes
+  `b[2]` (290) with polyorder 1, hence the panic; the padded modes correlate instead of
+  convolve (874, wrong sign for odd derivatives), mirror the right pad in reversed order
+  (836), wrap the left pad from x[0..h] (818), and pad short signals with zeros.
+- Off-grid (scratch scan, `default_rng(20261211)`): 300 configurations, odd window 3-25,
+  polyorder 0-8, deriv 0-3, delta 1 or random, random mode, n = 50: 121 `Err`, 6 panics,
+  109 errors above 1e-6, 1 inaccurate, 63 within the allowance (max(1e-13, 4 x SciPy)); the 63
+  are the zero and identity cases named above.
+- Gap-map row `scipy.signal.savgol_filter` (wrong).
