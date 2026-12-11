@@ -1,0 +1,356 @@
+name,module,kind,packages,references,distribution_methods,used_by
+scipy.stats.norm,stats,distribution,30,412,ppf:17 cdf:15 pdf:11 sf:9 isf:4 rvs:2 logcdf:1 expect:1 moment:1 logpdf:1 interval:1,GPy arch astropy cvxpy esda filterpy hyperopt lifelines linearmodels lmfit mlxtend neurokit2 nilearn optuna pingouin pmdarima pyroomacoustics pyts riskfolio-lib scanpy scikit-image scikit-learn scikit-optimize scikit-posthocs scikit-rf scikit-survival sktime statsmodels tslearn yasa
+scipy.optimize.minimize,optimize,function,29,71,,PyPortfolioOpt arch ase category-encoders control dipy factor-analyzer iminuit lifelines linearmodels lmfit mlxtend mne networkx optuna phonopy photutils pvlib pymoo pyscf riskfolio-lib scikit-learn scikit-optimize scikit-survival simpeg sktime statsmodels trimesh tslearn
+scipy.interpolate.interp1d,interpolate,class,24,82,,biosppy control dipy discretize esda galpy heartpy librosa lightkurve mne neurokit2 nilearn obspy pvlib pyroomacoustics scikit-image scikit-learn scikit-rf simpeg sktime specutils statsmodels tslearn yasa
+scipy.stats.chi2,stats,distribution,18,171,sf:10 ppf:6 cdf:3 isf:2 rvs:2 pdf:1 expect:1,arch astropy esda factor-analyzer iminuit lifelines linearmodels mlxtend mne neurokit2 photutils pingouin scikit-learn scikit-posthocs scikit-survival sktime statsmodels yasa
+scipy.special.gamma,special,function,14,165,,GPy arch dipy galpy lifelines lmfit neurokit2 numdifftools pingouin pyroomacoustics pyscf qutip scikit-learn statsmodels
+scipy.special.erf,special,function,14,85,,GPy galpy hyperopt lmfit photutils pvlib pyod pyscf qutip scikit-learn scikit-posthocs simpeg sktime statsmodels
+scipy.special.binom,special,function,13,24,,GPy control galpy pymoo pyscf quantecon qutip riskfolio-lib scikit-learn shap sktime trimesh tslearn
+scipy.stats.pearsonr,stats,function,13,21,,biosppy factor-analyzer gensim lifelines mlxtend mne networkx neurokit2 nilearn pingouin pyod scikit-image sktime
+scipy.integrate.quad,integrate,function,12,125,,GPy astropy dipy galpy iminuit lifelines pingouin qutip scikit-posthocs scikit-rf simpeg statsmodels
+scipy.stats.t,stats,distribution,12,120,ppf:11 sf:7 cdf:6 isf:3 interval:2 moment:1 pdf:1 rvs:1 logpdf:1,GPy arch linearmodels lmfit mlxtend mne nilearn pingouin scikit-posthocs sktime statsmodels yasa
+scipy.integrate.trapezoid,integrate,function,12,31,,ase biosppy lifelines mne photutils pvlib pyroomacoustics qutip scikit-learn scikit-rf statsmodels yasa
+scipy.special.gammaln,special,function,11,126,,GPy arch astropy dipy dynesty galpy gensim mne scikit-learn sktime statsmodels
+scipy.stats.gaussian_kde,stats,class,11,30,,MDAnalysis biosppy dynesty emcee mne neurokit2 pmdarima scanpy seaborn shap statsmodels
+scipy.optimize.leastsq,optimize,function,11,23,,MDAnalysis astropy dipy galpy lmfit mne phonopy photutils scikit-image statsmodels trimesh
+scipy.optimize.curve_fit,optimize,function,10,14,,MDAnalysis ase obspy phonopy pvlib pyroomacoustics qutip sktime umap-learn yasa
+scipy.optimize.minimize_scalar,optimize,function,10,12,,astropy control galpy libpysal lightkurve mne optuna scikit-learn sktime statsmodels
+scipy.optimize.brentq,optimize,function,9,69,,astropy control galpy networkx obspy phonopy pvlib scikit-optimize statsmodels
+scipy.stats.f,stats,distribution,9,68,sf:5 cdf:3 isf:3 ppf:2,linearmodels lmfit mne nilearn pingouin scikit-image scikit-learn scikit-posthocs statsmodels
+scipy.signal.lfilter,signal,function,9,63,,arch biosppy librosa mdtraj mne neurokit2 obspy pyroomacoustics statsmodels
+scipy.stats.rankdata,stats,function,9,43,,mne pingouin pyod scikit-learn scikit-optimize scikit-posthocs scikit-survival sktime statsmodels
+scipy.special.logsumexp,special,function,9,21,,GPy cvxpy dynesty galpy mne pymc scikit-learn simpeg statsmodels
+scipy.signal.find_peaks,signal,function,8,41,,biosppy galpy lightkurve mne neurokit2 obspy specutils yasa
+scipy.special.comb,special,function,8,38,,arch astropy pyscf quantecon scikit-learn scikit-survival shap statsmodels
+scipy.stats.kurtosis,stats,function,8,24,,arch biosppy hyperopt mne neurokit2 pyod riskfolio-lib statsmodels
+scipy.special.expit,special,function,8,18,,GPy category-encoders mlxtend mne scikit-learn shap simpeg xgboost
+scipy.optimize.least_squares,optimize,function,8,14,,astropy dipy galpy lmfit pvlib pyscf scikit-rf statsmodels
+scipy.stats.spearmanr,stats,function,8,14,,gensim hyperopt neurokit2 nilearn pingouin pyod scikit-learn scikit-survival
+scipy.special.factorial,special,function,7,42,,astropy control dipy numdifftools pyscf qutip statsmodels
+scipy.signal.hilbert,signal,function,7,31,,biosppy mne neurokit2 obspy pyroomacoustics sktime yasa
+scipy.signal.butter,signal,function,7,22,,biosppy heartpy mdtraj mne neurokit2 nilearn pyroomacoustics
+scipy.signal.welch,signal,function,7,17,,antropy biosppy heartpy neurokit2 sktime tsfresh yasa
+scipy.interpolate.splev,interpolate,function,7,10,,control dipy lmfit pvlib quantecon statsmodels trimesh
+scipy.signal.get_window,signal,function,7,10,,librosa mne neurokit2 nilearn obspy scikit-image scikit-rf
+scipy.special.digamma,special,function,6,86,,GPy gensim neurokit2 scikit-learn sktime statsmodels
+scipy.interpolate.RectBivariateSpline,interpolate,class,6,42,,galpy lightkurve mne photutils scikit-image yasa
+scipy.stats.binom,stats,distribution,6,29,cdf:5 pmf:2 sf:2 isf:1 ppf:1,arch mlxtend pingouin pyod pyroomacoustics statsmodels
+scipy.signal.filtfilt,signal,function,6,25,,biosppy heartpy librosa mdtraj mne neurokit2
+scipy.stats.skew,stats,function,6,23,,biosppy hyperopt neurokit2 pyod riskfolio-lib statsmodels
+scipy.signal.convolve,signal,function,6,21,,librosa neurokit2 obspy scikit-image specutils statsmodels
+scipy.interpolate.CubicSpline,interpolate,class,6,19,,ase galpy iminuit nilearn qutip specutils
+scipy.signal.fftconvolve,signal,function,6,19,,cvxpy mne photutils pyroomacoustics scikit-image statsmodels
+scipy.integrate.odeint,integrate,function,6,17,,control galpy neurokit2 pymc qutip statsmodels
+scipy.optimize.OptimizeResult,optimize,class,6,17,,arch control iminuit pymc pymoo scikit-optimize
+scipy.stats.entropy,stats,function,6,16,,gensim libpysal neurokit2 riskfolio-lib scanpy scikit-image
+scipy.signal.correlate,signal,function,6,11,,control neurokit2 obspy pyroomacoustics specutils statsmodels
+scipy.stats.kendalltau,stats,function,6,11,,neurokit2 pingouin scanpy scikit-survival statsmodels tsfresh
+scipy.integrate.cumulative_trapezoid,integrate,function,6,10,,ase galpy lifelines mne obspy scikit-rf
+scipy.special.erfinv,special,function,6,9,,ase astropy dipy lifelines sktime yasa
+scipy.signal.savgol_filter,signal,function,6,8,,heartpy librosa lightkurve mne neurokit2 sktime
+scipy.stats.linregress,stats,function,6,8,,esda pingouin sktime statsmodels tsfresh yasa
+scipy.signal.resample_poly,signal,function,6,7,,heartpy librosa mne neurokit2 pyroomacoustics yasa
+scipy.interpolate.InterpolatedUnivariateSpline,interpolate,class,5,124,,ase astropy galpy obspy simpeg
+scipy.optimize.fmin,optimize,function,5,24,,ase astropy dipy pvlib statsmodels
+scipy.interpolate.UnivariateSpline,interpolate,class,5,19,,astropy galpy heartpy neurokit2 simpeg
+scipy.special.erfc,special,function,5,17,,GPy ase lmfit phonopy pyscf
+scipy.signal.sosfiltfilt,signal,function,5,16,,librosa mne neurokit2 nilearn pyroomacoustics
+scipy.interpolate.NearestNDInterpolator,interpolate,class,5,13,,control discretize mne photutils simpeg
+scipy.special.hyp2f1,special,function,5,13,,astropy dipy galpy pingouin statsmodels
+scipy.special.sph_harm_y,special,function,5,12,,dipy mne pyroomacoustics pyscf qutip
+scipy.stats.zscore,stats,function,5,12,,esda mne neurokit2 sktime statsmodels
+scipy.interpolate.LinearNDInterpolator,interpolate,class,5,10,,ase control discretize mne simpeg
+scipy.interpolate.BSpline,interpolate,class,5,9,,astropy control galpy qutip scikit-learn
+scipy.integrate.simpson,integrate,function,5,8,,MDAnalysis galpy neurokit2 statsmodels yasa
+scipy.optimize.nnls,optimize,function,5,8,,dipy librosa pyroomacoustics scikit-learn sktime
+scipy.optimize.root,optimize,function,5,8,,astropy control pvlib scanpy statsmodels
+scipy.optimize.root_scalar,optimize,function,5,8,,control iminuit lifelines lmfit pyod
+scipy.interpolate.griddata,interpolate,function,5,7,,cartopy metpy neurokit2 pyroomacoustics simpeg
+scipy.optimize.fmin_l_bfgs_b,optimize,function,5,7,,dipy librosa optuna scikit-optimize statsmodels
+scipy.optimize.linear_sum_assignment,optimize,function,5,7,,dipy networkx pyscf scikit-learn scikit-rf
+scipy.stats.mode,stats,function,5,7,,esda imbalanced-learn neurokit2 scikit-learn statsmodels
+scipy.stats.ttest_ind,stats,function,5,7,,biosppy pingouin scikit-posthocs shap sktime
+scipy.signal.resample,signal,function,5,6,,biosppy heartpy librosa neurokit2 obspy
+scipy.optimize.linprog,optimize,function,5,5,,ase cvxpy networkx quantecon scikit-learn
+scipy.special.polygamma,special,function,4,34,,GPy gensim sktime statsmodels
+scipy.stats.rv_continuous,stats,class,4,25,,hyperopt librosa scikit-rf statsmodels
+scipy.optimize.newton,optimize,function,4,23,,lifelines mdtraj pvlib pyscf
+scipy.optimize.LinearConstraint,optimize,class,4,22,,control cvxpy iminuit pymoo
+scipy.stats.uniform,stats,distribution,4,20,rvs:2,galpy lifelines scikit-optimize sktime
+scipy.special.xlogy,special,function,4,18,,arch cvxpy galpy scikit-learn
+scipy.stats.gamma,stats,distribution,4,18,pdf:3 ppf:2 sf:1 isf:1,esda neurokit2 nilearn statsmodels
+scipy.special.iv,special,function,4,17,,GPy ase galpy scikit-rf
+scipy.special.betaln,special,function,4,10,,GPy lmfit pingouin scikit-learn
+scipy.special.ndtr,special,function,4,10,,GPy neurokit2 photutils statsmodels
+scipy.stats.gmean,stats,function,4,10,,imbalanced-learn pymoo scikit-learn sktime
+scipy.integrate.dblquad,integrate,function,4,9,,astropy galpy photutils statsmodels
+scipy.signal.freqz,signal,function,4,8,,biosppy mne quantecon statsmodels
+scipy.interpolate.make_interp_spline,interpolate,function,4,7,,galpy photutils pvlib pyts
+scipy.optimize.fmin_bfgs,optimize,function,4,7,,ase dipy galpy statsmodels
+scipy.integrate.solve_ivp,integrate,function,4,6,,control galpy metpy neurokit2
+scipy.interpolate.PchipInterpolator,interpolate,class,4,6,,lightkurve mne neurokit2 photutils
+scipy.optimize.Bounds,optimize,class,4,6,,cvxpy iminuit pymoo riskfolio-lib
+scipy.optimize.brent,optimize,function,4,6,,GPy galpy sktime statsmodels
+scipy.special.j1,special,function,4,6,,astropy galpy photutils pyscf
+scipy.interpolate.interpn,interpolate,function,4,5,,ase astropy scikit-rf sunpy
+scipy.interpolate.splprep,interpolate,function,4,5,,control dipy quantecon trimesh
+scipy.signal.iirfilter,signal,function,4,5,,mne neurokit2 obspy pyroomacoustics
+scipy.special.jn_zeros,special,function,4,5,,astropy galpy photutils scikit-rf
+scipy.optimize.fsolve,optimize,function,4,4,,biosppy dipy galpy statsmodels
+scipy.stats.wilcoxon,stats,function,4,4,,optuna pingouin scikit-posthocs sktime
+scipy.special.wofz,special,function,3,53,,GPy astropy lmfit
+scipy.optimize.NonlinearConstraint,optimize,class,3,26,,control iminuit pymoo
+scipy.stats.beta,stats,distribution,3,23,cdf:2 rvs:1 pdf:1 sf:1 ppf:1 isf:1,librosa pingouin statsmodels
+scipy.stats.studentized_range,stats,distribution,3,16,sf:3 ppf:1,pingouin scikit-posthocs statsmodels
+scipy.signal.detrend,signal,function,3,15,,mne neurokit2 obspy
+scipy.stats.boxcox,stats,function,3,13,,pmdarima scikit-learn statsmodels
+scipy.interpolate.LSQUnivariateSpline,interpolate,class,3,12,,astropy obspy photutils
+scipy.special.k0,special,function,3,12,,galpy pyscf simpeg
+scipy.optimize.fmin_powell,optimize,function,3,11,,ase galpy statsmodels
+scipy.signal.sosfilt,signal,function,3,11,,mne neurokit2 obspy
+scipy.special.ellipk,special,function,3,10,,galpy scikit-rf simpeg
+scipy.stats.multivariate_normal,stats,distribution,3,8,logpdf:1,filterpy pyroomacoustics statsmodels
+scipy.signal.tf2zpk,signal,function,3,7,,control mne obspy
+scipy.special.gammainc,special,function,3,7,,arch galpy scikit-learn
+scipy.special.loggamma,special,function,3,7,,iminuit lmfit statsmodels
+scipy.special.logit,special,function,3,7,,scikit-learn shap simpeg
+scipy.optimize.bisect,optimize,function,3,6,,pvlib pyscf sktime
+scipy.optimize.fminbound,optimize,function,3,6,,obspy sktime statsmodels
+scipy.interpolate.BPoly,interpolate,class,3,5,,biosppy galpy statsmodels
+scipy.optimize.differential_evolution,optimize,function,3,5,,dipy lmfit statsmodels
+scipy.signal.firwin,signal,function,3,5,,biosppy mne neurokit2
+scipy.signal.periodogram,signal,function,3,5,,antropy heartpy sktime
+scipy.special.beta,special,function,3,5,,galpy quantecon statsmodels
+scipy.special.entr,special,function,3,5,,cvxpy esda qutip
+scipy.special.inv_boxcox,special,function,3,5,,scikit-learn sktime statsmodels
+scipy.stats.chisquare,stats,function,3,5,,neurokit2 pymc statsmodels
+scipy.stats.ttest_1samp,stats,function,3,5,,neurokit2 pingouin statsmodels
+scipy.optimize.fmin_cg,optimize,function,3,4,,ase gensim statsmodels
+scipy.optimize.fmin_slsqp,optimize,function,3,4,,astropy dipy statsmodels
+scipy.signal.argrelmax,signal,function,3,4,,librosa mne neurokit2
+scipy.signal.cheby2,signal,function,3,4,,biosppy neurokit2 obspy
+scipy.signal.lfilter_zi,signal,function,3,4,,biosppy librosa mdtraj
+scipy.signal.medfilt,signal,function,3,4,,biosppy neurokit2 specutils
+scipy.signal.windows.hann,signal,function,3,4,,biosppy mne pyroomacoustics
+scipy.special.gammaincc,special,function,3,4,,arch galpy pyscf
+scipy.special.jv,special,function,3,4,,dipy galpy pyroomacoustics
+scipy.stats.chi2_contingency,stats,function,3,4,,esda mlxtend scikit-posthocs
+scipy.stats.mannwhitneyu,stats,function,3,4,,pingouin scikit-posthocs tsfresh
+scipy.interpolate.CloughTocher2DInterpolator,interpolate,class,3,3,,control mne photutils
+scipy.signal.iirnotch,signal,function,3,3,,biosppy heartpy neurokit2
+scipy.special.j0,special,function,3,3,,galpy photutils pyscf
+scipy.stats.iqr,stats,function,3,3,,neurokit2 pyod sktime
+scipy.stats.poisson,stats,distribution,2,33,cdf:2 pmf:2 logpmf:1 moment:1 sf:1 ppf:1 isf:1,esda statsmodels
+scipy.special.erfcx,special,function,2,20,,GPy pyscf
+scipy.special.ellipe,special,function,2,17,,galpy simpeg
+scipy.special.genlaguerre,special,function,2,17,,dipy qutip
+scipy.stats.scoreatpercentile,stats,function,2,13,,nilearn statsmodels
+scipy.stats.rv_discrete,stats,class,2,11,,scikit-optimize statsmodels
+scipy.special.hermite,special,function,2,10,,dipy qutip
+scipy.stats.chi,stats,distribution,2,7,ppf:2 pdf:1,scikit-posthocs statsmodels
+scipy.interpolate.PPoly,interpolate,class,2,6,,galpy qutip
+scipy.special.i0,special,function,2,6,,galpy pyroomacoustics
+scipy.stats.randint,stats,distribution,2,6,,scikit-optimize sktime
+scipy.optimize.brenth,optimize,function,2,5,,pingouin statsmodels
+scipy.signal.windows.hamming,signal,function,2,5,,biosppy neurokit2
+scipy.special.k1,special,function,2,5,,galpy pyscf
+scipy.stats.binomtest,stats,function,2,5,,sktime statsmodels
+scipy.integrate.ode,integrate,class,2,4,,quantecon qutip
+scipy.optimize.basinhopping,optimize,function,2,4,,lmfit statsmodels
+scipy.optimize.brute,optimize,function,2,4,,lmfit statsmodels
+scipy.optimize.fixed_point,optimize,function,2,4,,galpy metpy
+scipy.signal.zpk2tf,signal,function,2,4,,control obspy
+scipy.special.boxcox,special,function,2,4,,scikit-learn sktime
+scipy.stats.ks_2samp,stats,function,2,4,,pymc tsfresh
+scipy.signal.cheby1,signal,function,2,3,,biosppy neurokit2
+scipy.signal.convolve2d,signal,function,2,3,,scikit-image sunpy
+scipy.signal.windows.gaussian,signal,function,2,3,,biosppy neurokit2
+scipy.special.gammaincinv,special,function,2,3,,astropy lifelines
+scipy.special.lambertw,special,function,2,3,,metpy pyscf
+scipy.special.lpmv,special,function,2,3,,dipy mne
+scipy.stats.bootstrap,stats,function,2,3,,pingouin yasa
+scipy.stats.lognorm,stats,distribution,2,3,sf:2 pdf:1,pingouin statsmodels
+scipy.stats.ncx2,stats,distribution,2,3,sf:2,pingouin statsmodels
+scipy.stats.sem,stats,function,2,3,,mlxtend mne
+scipy.stats.ttest_rel,stats,function,2,3,,biosppy pingouin
+scipy.stats.weibull_min,stats,distribution,2,3,pdf:1 sf:1 rvs:1,GPy statsmodels
+scipy.interpolate.Rbf,interpolate,class,2,2,,metpy statsmodels
+scipy.interpolate.RegularGridInterpolator,interpolate,class,2,2,,astropy nilearn
+scipy.interpolate.splrep,interpolate,function,2,2,,astropy lmfit
+scipy.optimize.isotonic_regression,optimize,function,2,2,,scikit-learn statsmodels
+scipy.signal.bessel,signal,function,2,2,,biosppy neurokit2
+scipy.signal.dlsim,signal,function,2,2,,control quantecon
+scipy.signal.iirdesign,signal,function,2,2,,librosa mne
+scipy.signal.peak_widths,signal,function,2,2,,neurokit2 specutils
+scipy.signal.remez,signal,function,2,2,,obspy pyroomacoustics
+scipy.signal.sosfreqz,signal,function,2,2,,mne pyroomacoustics
+scipy.signal.spectrogram,signal,function,2,2,,mne neurokit2
+scipy.signal.windows.boxcar,signal,function,2,2,,biosppy neurokit2
+scipy.signal.windows.dpss,signal,function,2,2,,biosppy mne
+scipy.special.gammainccinv,special,function,2,2,,dipy lifelines
+scipy.special.hyp1f1,special,function,2,2,,dipy galpy
+scipy.special.log1p,special,function,2,2,,GPy cvxpy
+scipy.special.stdtr,special,function,2,2,,pingouin statsmodels
+scipy.stats.bernoulli,stats,distribution,2,2,rvs:1,networkx statsmodels
+scipy.stats.cauchy,stats,distribution,2,2,logpdf:1,lmfit statsmodels
+scipy.stats.circmean,stats,function,2,2,,obspy yasa
+scipy.stats.contingency.expected_freq,stats,function,2,2,,neurokit2 pingouin
+scipy.stats.expon,stats,distribution,2,2,cdf:1 rvs:1,lifelines statsmodels
+scipy.stats.logistic,stats,distribution,2,2,,GPy statsmodels
+scipy.stats.median_abs_deviation,stats,function,2,2,,pingouin sktime
+scipy.stats.probplot,stats,function,2,2,,pingouin statsmodels
+scipy.stats.tiecorrect,stats,function,2,2,,pingouin statsmodels
+scipy.special.expi,special,function,1,12,,simpeg
+scipy.integrate.fixed_quad,integrate,function,1,11,,galpy
+scipy.stats.nbinom,stats,distribution,1,11,pmf:1 logpmf:1 cdf:1 ppf:1 moment:1,statsmodels
+scipy.stats.mstats.mquantiles,stats,function,1,10,,statsmodels
+scipy.signal.argrelextrema,signal,function,1,8,,biosppy
+scipy.special.assoc_legendre_p,special,function,1,7,,galpy
+scipy.special.assoc_legendre_p_all,special,function,1,7,,galpy
+scipy.stats.gennorm,stats,distribution,1,7,moment:1,arch
+scipy.signal.peak_prominences,signal,function,1,5,,neurokit2
+scipy.special.ellipkm1,special,function,1,5,,galpy
+scipy.special.ive,special,function,1,5,,scikit-rf
+scipy.optimize.fmin_cobyla,optimize,function,1,4,,mne
+scipy.signal.group_delay,signal,function,1,4,,mne
+scipy.special.betaincinv,special,function,1,4,,astropy
+scipy.special.exp1,special,function,1,4,,galpy
+scipy.special.exprel,special,function,1,4,,ase
+scipy.special.i1,special,function,1,4,,galpy
+scipy.stats.distributions.rv_frozen,stats,class,1,4,,statsmodels
+scipy.stats.nct,stats,distribution,1,4,sf:1,pingouin
+scipy.interpolate.CubicHermiteSpline,interpolate,class,1,3,,galpy
+scipy.optimize.elementwise.find_root,optimize,function,1,3,,pvlib
+scipy.optimize.fmin_ncg,optimize,function,1,3,,statsmodels
+scipy.signal.lfiltic,signal,function,1,3,,statsmodels
+scipy.special.expm1,special,function,1,3,,statsmodels
+scipy.special.jnp_zeros,special,function,1,3,,scikit-rf
+scipy.special.kve,special,function,1,3,,scikit-rf
+scipy.special.ncfdtrinc,special,function,1,3,,statsmodels
+scipy.stats.invgauss,stats,distribution,1,3,pdf:1 sf:1,statsmodels
+scipy.stats.yeojohnson,stats,function,1,3,,scikit-learn
+scipy.integrate.tplquad,integrate,function,1,2,,galpy
+scipy.optimize.approx_fprime,optimize,function,1,2,,iminuit
+scipy.signal.cont2discrete,signal,function,1,2,,control
+scipy.signal.decimate,signal,function,1,2,,neurokit2
+scipy.signal.minimum_phase,signal,function,1,2,,mne
+scipy.special.chndtrinc,special,function,1,2,,statsmodels
+scipy.special.exp10,special,function,1,2,,pvlib
+scipy.special.k0e,special,function,1,2,,simpeg
+scipy.special.k1e,special,function,1,2,,simpeg
+scipy.special.legendre_p,special,function,1,2,,dipy
+scipy.special.legendre_p_all,special,function,1,2,,dipy
+scipy.special.log_ndtr,special,function,1,2,,GPy
+scipy.special.ncfdtr,special,function,1,2,,statsmodels
+scipy.special.nctdtr,special,function,1,2,,statsmodels
+scipy.special.nctdtrinc,special,function,1,2,,statsmodels
+scipy.special.owens_t,special,function,1,2,,photutils
+scipy.special.roots_legendre,special,function,1,2,,simpeg
+scipy.special.sici,special,function,1,2,,galpy
+scipy.special.softmax,special,function,1,2,,xgboost
+scipy.stats.anderson_ksamp,stats,function,1,2,,scikit-posthocs
+scipy.stats.fatiguelife,stats,distribution,1,2,pdf:1 sf:1,statsmodels
+scipy.stats.invgamma,stats,distribution,1,2,pdf:1 sf:1,statsmodels
+scipy.stats.recipinvgauss,stats,distribution,1,2,pdf:1 sf:1,statsmodels
+scipy.stats.tmax,stats,function,1,2,,umap-learn
+scipy.stats.vonmises,stats,distribution,1,2,pdf:1,sktime
+scipy.interpolate.Akima1DInterpolator,interpolate,class,1,1,,neurokit2
+scipy.interpolate.make_smoothing_spline,interpolate,function,1,1,,galpy
+scipy.optimize.LbfgsInvHessProduct,optimize,class,1,1,,pymc
+scipy.optimize.OptimizeWarning,optimize,class,1,1,,phonopy
+scipy.optimize.dual_annealing,optimize,function,1,1,,lmfit
+scipy.optimize.elementwise.find_minimum,optimize,function,1,1,,pvlib
+scipy.optimize.milp,optimize,function,1,1,,cvxpy
+scipy.optimize.shgo,optimize,function,1,1,,lmfit
+scipy.signal.StateSpace,signal,class,1,1,,control
+scipy.signal.TransferFunction,signal,class,1,1,,control
+scipy.signal.argrelmin,signal,function,1,1,,neurokit2
+scipy.signal.cheb2ord,signal,function,1,1,,obspy
+scipy.signal.chirp,signal,function,1,1,,librosa
+scipy.signal.dimpulse,signal,function,1,1,,quantecon
+scipy.signal.ellip,signal,function,1,1,,biosppy
+scipy.signal.find_peaks_cwt,signal,function,1,1,,tsfresh
+scipy.signal.firwin2,signal,function,1,1,,mne
+scipy.signal.freqs,signal,function,1,1,,obspy
+scipy.signal.lombscargle,signal,function,1,1,,astropy
+scipy.signal.lti,signal,class,1,1,,control
+scipy.signal.max_len_seq,signal,function,1,1,,pyroomacoustics
+scipy.signal.order_filter,signal,function,1,1,,statsmodels
+scipy.signal.place_poles,signal,function,1,1,,control
+scipy.signal.sos2zpk,signal,function,1,1,,mne
+scipy.signal.sosfilt_zi,signal,function,1,1,,neurokit2
+scipy.signal.ss2tf,signal,function,1,1,,control
+scipy.signal.stft,signal,function,1,1,,yasa
+scipy.signal.tf2ss,signal,function,1,1,,control
+scipy.signal.wiener,signal,function,1,1,,nilearn
+scipy.signal.windows.barthann,signal,function,1,1,,biosppy
+scipy.signal.windows.bartlett,signal,function,1,1,,biosppy
+scipy.signal.windows.blackman,signal,function,1,1,,biosppy
+scipy.signal.windows.blackmanharris,signal,function,1,1,,biosppy
+scipy.signal.windows.bohman,signal,function,1,1,,biosppy
+scipy.signal.windows.chebwin,signal,function,1,1,,biosppy
+scipy.signal.windows.cosine,signal,function,1,1,,biosppy
+scipy.signal.windows.flattop,signal,function,1,1,,biosppy
+scipy.signal.windows.general_gaussian,signal,function,1,1,,biosppy
+scipy.signal.windows.kaiser,signal,function,1,1,,biosppy
+scipy.signal.windows.nuttall,signal,function,1,1,,biosppy
+scipy.signal.windows.parzen,signal,function,1,1,,biosppy
+scipy.signal.windows.triang,signal,function,1,1,,biosppy
+scipy.signal.windows.tukey,signal,function,1,1,,specutils
+scipy.special.bernoulli,special,function,1,1,,qutip
+scipy.special.betainc,special,function,1,1,,statsmodels
+scipy.special.cbrt,special,function,1,1,,astropy
+scipy.special.chdtrc,special,function,1,1,,scikit-learn
+scipy.special.elliprg,special,function,1,1,,scikit-image
+scipy.special.fdtrc,special,function,1,1,,scikit-learn
+scipy.special.huber,special,function,1,1,,cvxpy
+scipy.special.kl_div,special,function,1,1,,cvxpy
+scipy.special.kn,special,function,1,1,,galpy
+scipy.special.kv,special,function,1,1,,scikit-learn
+scipy.special.laguerre,special,function,1,1,,dipy
+scipy.special.legendre,special,function,1,1,,simpeg
+scipy.special.log_wright_bessel,special,function,1,1,,statsmodels
+scipy.special.ncfdtri,special,function,1,1,,statsmodels
+scipy.special.radian,special,function,1,1,,astropy
+scipy.special.rel_entr,special,function,1,1,,cvxpy
+scipy.special.wright_bessel,special,function,1,1,,statsmodels
+scipy.special.zeta,special,function,1,1,,networkx
+scipy.stats.PermutationMethod,stats,class,1,1,,scikit-posthocs
+scipy.stats.anderson,stats,function,1,1,,pingouin
+scipy.stats.betabinom,stats,distribution,1,1,pmf:1,pingouin
+scipy.stats.boltzmann,stats,distribution,1,1,pmf:1,librosa
+scipy.stats.boxcox_llf,stats,function,1,1,,sktime
+scipy.stats.boxcox_normmax,stats,function,1,1,,sktime
+scipy.stats.contingency.crosstab,stats,function,1,1,,neurokit2
+scipy.stats.describe,stats,function,1,1,,statsmodels
+scipy.stats.differential_entropy,stats,function,1,1,,neurokit2
+scipy.stats.dunnett,stats,function,1,1,,scikit-posthocs
+scipy.stats.false_discovery_control,stats,function,1,1,,pingouin
+scipy.stats.fisher_exact,stats,function,1,1,,tsfresh
+scipy.stats.fisk,stats,distribution,1,1,rvs:1,GPy
+scipy.stats.friedmanchisquare,stats,function,1,1,,sktime
+scipy.stats.geom,stats,distribution,1,1,,statsmodels
+scipy.stats.halfnorm,stats,distribution,1,1,rvs:1,gensim
+scipy.stats.kstwobign,stats,distribution,1,1,sf:1,statsmodels
+scipy.stats.levy_stable,stats,distribution,1,1,rvs:1,statsmodels
+scipy.stats.logser,stats,distribution,1,1,rvs:1,statsmodels
+scipy.stats.multivariate_t,stats,distribution,1,1,,statsmodels
+scipy.stats.ncf,stats,distribution,1,1,sf:1,pingouin
+scipy.stats.normaltest,stats,function,1,1,,statsmodels
+scipy.stats.power_divergence,stats,function,1,1,,pingouin
+scipy.stats.qmc.QMCEngine,stats,class,1,1,,statsmodels
+scipy.stats.qmc.Sobol,stats,class,1,1,,optuna
+scipy.stats.ranksums,stats,function,1,1,,sktime
+scipy.stats.shapiro,stats,function,1,1,,yasa
+scipy.stats.special_ortho_group,stats,distribution,1,1,rvs:1,ase
+scipy.stats.tmean,stats,function,1,1,,umap-learn
+scipy.stats.tmin,stats,function,1,1,,umap-learn
+scipy.stats.truncnorm,stats,distribution,1,1,,scikit-learn
+scipy.stats.ttest_ind_from_stats,stats,function,1,1,,scanpy
+scipy.stats.tukey_hsd,stats,function,1,1,,scikit-posthocs
+scipy.stats.variation,stats,function,1,1,,sktime
+scipy.stats.wishart,stats,distribution,1,1,rvs:1,riskfolio-lib
+scipy.signal.ss2zpk,signal,function,1,0,,control
+scipy.signal.zpk2ss,signal,function,1,0,,control
+scipy.special.ellipkinc,special,function,1,0,,astropy
+scipy.special.factorial2,special,function,1,0,,dipy
