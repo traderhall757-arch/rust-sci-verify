@@ -1966,9 +1966,8 @@ _Updated at the end of every session. Start here._
   verdict (3: no crate or high; 2: medium; 1: low, inaccurate, untested or
   partial); effort 1 to 3 by the kind of answer (scalar; array or function;
   search or random), plus one for a row with no crate. **125 of 181 rows
-  are gaps**
-  (scores total 793.6). The scalar statistics rows hold 52% of the score
-  and statrs alone 46%; 26 statrs rows (33%) are already verified wrong
+  are gaps** (scores total 793.6). The scalar statistics rows hold 52% of
+  the score and statrs alone 46%; 26 statrs rows (33%) are already verified wrong
   with approved findings and need only a fix. Top: `pearsonr` 39.0,
   `t.ppf` 33.0, `t.sf` 21.0, then `quad`, `digamma`, `chi2.ppf`,
   `linregress`, `skew`, `t.cdf` at 18.0. The order, now in
