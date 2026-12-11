@@ -8,10 +8,12 @@ C (missing special functions). Built in four parts:
 |---|---|---|
 | 61 | The commonly used SciPy functions in six modules, and how "commonly used" was judged | done (sections before part 62) |
 | 62 | Each function's Rust counterpart (crate and function) or "none", and what this repository already checks | done (section "Part 62") |
-| 63 | Spot checks of Rust counterparts this repository has not tested | to do |
+| 63 | Spot checks of Rust counterparts this repository has not tested | batch 1 done: the 41 most-used rows (section "Part 63"); 93 rows wait for later batches |
 | 64 | A score per function and an order for Phases B and C | to do |
 
-Desk research only: no code, data or checks in this repository changed for it.
+Parts 61 and 62 are desk research. Part 63 ran small scratch checks and added
+draft findings; no code, data or checks in this repository changed for any
+of them.
 
 ## How "commonly used" was judged
 
@@ -486,3 +488,147 @@ Notes for part 63:
 
 Parts 63 and 64 can add their columns or their own CSV keyed by `name` from
 `rust-match.csv`.
+
+## Part 63: spot checks of untested Rust counterparts (batch 1)
+
+Spot checks, 2026-12-11, of the 134 rows that part 62 found have a Rust
+counterpart nobody here has tested. Results are in
+`docs/gap-map/spot-checks.csv`: one row per untested row, keyed by `name`.
+This first batch checks the 41 list A rows used by at least 7 of the 85
+packages (most used first); the other 93 rows say `not checked` and name the
+later batch proposed for them.
+
+### What it found
+
+- **25 pass, 2 inaccurate, 14 wrong** of the 41 rows checked.
+
+  | Module | Checked | Pass | Inaccurate | Wrong | Not checked yet |
+  |---|---|---|---|---|---|
+  | `special` | 5 | 3 | 1 | 1 | 9 |
+  | `stats` | 20 | 12 | 1 | 7 | 23 |
+  | `signal` | 6 | 1 | 0 | 5 | 21 |
+  | `integrate` | 2 | 1 | 0 | 1 | 4 |
+  | `optimize` | 6 | 6 | 0 | 0 | 21 |
+  | `interpolate` | 2 | 2 | 0 | 0 | 15 |
+
+- **Passed** (no error beyond the allowance in the cases tried): `norm`
+  `pdf`, `logpdf`, `isf` (xsf `ndtri`), `logcdf` (xsf `log_ndtr`),
+  `moment` and `rvs`; `chi2.rvs`; `t.isf` (xsf `stdtri`), `t.moment` and
+  `t.rvs`; `minimize` (basin: BFGS, L-BFGS-B, Nelder-Mead),
+  `least_squares` (basin), `leastsq` (levenberg-marquardt), `curve_fit`
+  (rmpfit), `minimize_scalar` and `brentq` (argmin); `interp1d` and `splev`
+  (scirs2-interpolate); `trapezoid` (gauss-quad, function form only);
+  `lfilter` (scirs2-signal); `logsumexp` (xsf), `comb` (num-integer, exact
+  up to n = 67), `factorial` (statrs); `kurtosis` (ndarray-stats);
+  `gaussian_kde` (statrs, against its own k-nearest-neighbour formula,
+  which is not SciPy's kernel density estimate). For the `moment` rows,
+  statrs has only mean, variance and skewness (checked, all exact);
+  entropy is skipped, as the owner decided on 2026-12-01.
+- **Inaccurate** (beyond the allowance, never above 1e-6): `binom` (xsf,
+  tiny |n|, finding 087) and `spearmanr` (anofox-statistics p-value,
+  finding 088).
+- **Wrong**, each with a draft finding:
+  - 082 statrs `ChiSquared::pdf`: NaN or 0 for large x (`chi2.pdf`).
+  - 083 statrs `StudentsT::pdf` and `ln_pdf`: 0 and -inf for |x| above
+    1.34e154 (`t.pdf`, `t.logpdf`).
+  - 084 statrs `logistic`: 0 where the answer is subnormal (`expit`; low).
+  - 085 xsf `chdtri`: up to 1.6e-4 off at subnormal q (`chi2.isf`; low).
+  - 086 cdflib `FisherSnedecor::inverse_ccdf`: about 1e-8 accurate by
+    design, 0 near q = 1, wrong at tiny q (`f.isf`).
+  - 088 anofox-statistics `pearson`: p = 0 for near-perfect correlation
+    (`pearsonr`).
+  - 089 statrs `ranks`: repeated infinities not tied, NaN panics
+    (`rankdata`).
+  - 090 quadrature `integrate`: up to 17% off on peaked integrands, error
+    estimate not a bound (`quad`).
+  - 091 scirs2-signal `hilbert`: wrong for every length that is not a power
+    of two.
+  - 092 scirs2-signal `get_window`: 9 of 18 window types wrong.
+  - 093 find_peaks: different peaks from SciPy on plateaus and steps.
+  - 094 welch-sde: divides by the requested segment count, frequencies off
+    (`welch`).
+  - 095 sci-rs `butter_dyn`: lowpass and highpass b, a padded with N zeros
+    (`butter`; low).
+- SciPy has the same error in 084, 085, 087 and part of 083 (xsf is a
+  translation of SciPy's own code); mpmath, not SciPy, decides.
+- Conventions to know (not counted as errors): rmpfit's covariance is
+  SciPy's `absolute_sigma=True` (multiply by chi2/(n - p) for the default
+  `pcov`); argmin's `BrentRoot` tolerance is absolute although its
+  documentation says relative; `BrentOpt`'s default tolerance (1e-5) is
+  loose; num-integer `binomial` overflows u64 above n = 67 (a panic in
+  debug builds, a silently wrong value in release); anofox-statistics
+  `spearman` gives rho = 0, p = 1 for constant input where SciPy gives NaN;
+  statrs returns `None` for a t moment that is undefined or infinite, where
+  SciPy returns NaN or infinity.
+
+A pass is a spot check, not a verification: a handful of cases (5 to a few
+hundred) per row, not a dataset. A row only becomes verified here when a
+later part gives it a dataset.
+
+### Method
+
+- **Batch.** The brief asked for most-used first and a first batch if 134
+  rows do not fit one part. List A's 77 untested rows split by package count
+  into 41 (7 or more packages), 15 (6) and 21 (5); the first group is this
+  batch.
+- **Checks.** For each row, a small Rust program called the matched item at
+  the version pinned in `rust-match.csv` (exact `=x.y.z` dependency, Rust
+  1.97.0), on cases chosen to cover ordinary inputs and the hard ones SciPy
+  handles (tiny and huge scales, subnormal probabilities, ill-conditioned
+  data). The reference was the defining mathematics in mpmath 1.4.1 at 50
+  digits, confirmed to round to the same double at 100 digits; where the
+  repository already has a tested mpmath route (normal, gamma, beta and t
+  quantiles) it was used. SciPy 1.18.1 on the same cases is the second
+  opinion. Errors use the harness's relative error; array outputs that can
+  be near zero (filters, transforms) use the normwise error
+  max |v - ref| / max |ref|.
+- **Allowance**, fixed before the crate's results were read: 1e-13 for closed
+  forms and exact sums, max(1e-13, 2 kappa 2^-53) for scalar functions with
+  condition number kappa, max(1e-13, 4 x SciPy's worst error) where
+  conditioning makes 1e-13 unreachable for SciPy too, the requested
+  tolerance for solvers and quadrature, and a one-sample Kolmogorov-Smirnov
+  p-value of at least 0.01 for random draws (1e6 draws per parameter set,
+  rand 0.10.5 `StdRng`, seeds 63 and 64).
+- **Verdicts:** `pass` (every case within the allowance), `inaccurate`
+  (some case beyond it, every error at most 1e-6), `wrong` (an error above
+  1e-6, a wrong NaN, infinity or zero, a panic, or a wrong output length).
+  NaN, infinity or an error is accepted where the true value is undefined
+  or overflows.
+- **Confirming a bug.** Each wrong or inaccurate row was rerun as a minimal
+  program in a fresh `cargo new` project with one pinned dependency, the
+  reference was rederived a second way (an identity, a second mpmath route,
+  or SciPy agreeing with mpmath), a random scan with a fixed seed gave the
+  affected range, and the crate's source gave the root cause. These are
+  checklist steps 1, 3, 4 and 5 of `findings/README.md`.
+- **Findings 082 to 095 are drafts.** Checklist step 2 needs the mpmath
+  route tested in `reference/tests/test_functions.py`, which comes with a
+  dataset; none of these functions has one yet. No expected failure cites
+  them, and nothing was reported to any other project.
+- The check programs and scripts were scratch work and are not committed
+  (rule 6); this section describes them, and each finding has its minimal
+  program.
+
+### `spot-checks.csv` columns
+
+`name` (the key of `rust-match.csv`), `list`, `packages`, `crate`,
+`version`, `item_used` (what the check called), `features` (crate features
+enabled), `cases`, `values` (output values compared), `reference` (how the
+mpmath reference was computed), `allowance`, `worst_error`, `worst_at`,
+`scipy_worst` (SciPy's worst error on the same cases, where measured),
+`verdict` (`pass`, `inaccurate`, `wrong`, or `not checked`), `finding`,
+`note` (what the check covered and did not; for unchecked rows, the batch
+proposed for them).
+
+### Proposed split for the 93 rows not checked yet
+
+The owner decides; no task was created for these.
+
+- **63b:** list A rows used by 5 or 6 packages, 36 rows.
+- **63c:** list B rows used by 4 packages, 23 rows.
+- **63d:** list B rows used by 3 packages, 34 rows.
+- Optional: the 15 `other crate` and `partly` rows from part 62, whose
+  matched crate is untested (for example xsf's and libm's `erf`). xsf covers
+  many of them at once.
+
+Part 64 can score the 41 checked rows now and mark the rest as unscored, or
+wait for the remaining batches.
