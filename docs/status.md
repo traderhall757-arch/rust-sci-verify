@@ -1924,7 +1924,8 @@ _Updated at the end of every session. Start here._
 - **Milestone 6, part 63, batch 63c: spot checks** (gap map):
   `docs/gap-map.md` section "Part 63, batch 63c". The 23 list B rows used
   by 4 packages, same method: **9 pass, 3 inaccurate, 10 wrong, 1 not
-  comparable** (splinify `splprep` needs gfortran to build). Wrong:
+  comparable** (splinify `splprep` needs gfortran to build; part 66 compared
+  it: wrong). Wrong:
   scirs2-integrate `nquad` (fixed rule, always converged) and `solve_ivp`
   Radau and BDF; argmin `BrentOpt` on huge intervals and
   `HagerZhangLineSearch` (error, endless loop); scirs2-signal
@@ -1966,7 +1967,7 @@ _Updated at the end of every session. Start here._
   verdict (3: no crate or high; 2: medium; 1: low, inaccurate, untested or
   partial); effort 1 to 3 by the kind of answer (scalar; array or function;
   search or random), plus one for a row with no crate. **125 of 181 rows
-  are gaps** (scores total 793.6). The scalar statistics rows hold 52% of
+  are gaps** (scores total 793.6; 797.6 after part 66). The scalar statistics rows hold 52% of
   the score and statrs alone 46%; 26 statrs rows (33%) are already verified wrong
   with approved findings and need only a fix. Top: `pearsonr` 39.0,
   `t.ppf` 33.0, `t.sf` 21.0, then `quad`, `digamma`, `chi2.ppf`,
@@ -1999,6 +2000,20 @@ _Updated at the end of every session. Start here._
   wrong" (`invgamma_cdf` 7.5e-13, `poisson_sf` 7.3e-13 and 8.8e-13).
   No new finding (next number stays 138); no other project contacted.
 
+- **Part 66: `splprep` compared with gfortran installed** (gap map,
+  section "Part 66"). gfortran 13.3.0 was installed on the checking machine
+  so splinify 0.2.2 (a binding to the Fortran Dierckx library) could build.
+  44 cases, 6,370 values, against mpmath at 50 digits (100 agree) and SciPy
+  1.18.1. Interpolating, smoothing and closed-curve fits pass: knots equal
+  SciPy's bit for bit, curves within 1e-15 of SciPy's, worst 3.4e-12 as
+  SciPy. `cardinal_spline` (least squares on knots dt apart) is **wrong**:
+  an error when u starts or ends at 0 or a negative multiple of dt (u in
+  [0, 1] included), an error for a single knot, and in a scan of 20,000 fits
+  11% silently one knot short (up to 4.6e-4 off). **Draft finding 138**
+  (high; step 2 waits for a dataset). The row's score goes from 2.0 to 6.0
+  (rank 46, step 4); the total is now 797.6. No code, data or check changed;
+  nothing went to any other project; next finding number 139.
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
@@ -2016,7 +2031,9 @@ _Updated at the end of every session. Start here._
    - The 15 `other crate` and `partly` rows of part 62 were not spot-checked
      (the owner did not ask for them); part 64 scores them as untested
      (gap 1), and step 2 checks 13 of them against existing datasets.
-   - Draft findings 082 to 137 become approved when a dataset gives each
+   - **66** is done (see above): `splprep` is wrong (draft finding 138).
+     Parts 67 to 72 follow one at a time.
+   - Draft findings 082 to 138 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and

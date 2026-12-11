@@ -312,6 +312,8 @@ own CSV in `docs/gap-map/` keyed the same way) rather than rewriting part 61's:
 - **63:** spot-check results for counterparts not yet checked here.
 - **64:** a score per row and the resulting order of the work (Phases A, B
   and C).
+- **66:** the one row part 63 could not compare (`splprep`), checked with
+  gfortran installed; it updates part 63c's counts and part 64's scores.
 
 ## Part 62: Rust counterparts, and what this repository already checks
 
@@ -618,7 +620,8 @@ enabled), `cases`, `values` (output values compared), `reference` (how the
 mpmath reference was computed), `allowance`, `worst_error`, `worst_at`,
 `scipy_worst` (SciPy's worst error on the same cases, where measured),
 `verdict` (`pass`, `inaccurate`, `wrong`, `not comparable` (the crate
-could not be built or run here; batch 63c), or `not checked`), `finding`,
+could not be built or run here; batch 63c's `splprep` until part 66 compared
+it, so no row has it now), or `not checked`), `finding`,
 `note` (what the check covered and did not; for unchecked rows, the batch
 that will check them, or why the row is skipped).
 
@@ -727,8 +730,9 @@ packages, by the method of batch 1 ("Method" above). Results are in
 
 ### What it found
 
-Of the 23 rows, **9 pass, 3 are inaccurate, 10 are wrong and 1 is not
-comparable**.
+Of the 23 rows, **9 pass, 3 are inaccurate and 11 are wrong**. One of the
+wrong rows, `splprep`, was not comparable here (its crate needs gfortran) and
+was compared in part 66 (below); the table counts its verdict.
 
 | Module | Rows | Pass | Inaccurate | Wrong | Not comparable |
 |---|---|---|---|---|---|
@@ -737,7 +741,7 @@ comparable**.
 | `signal` | 2 | 0 | 0 | 2 | 0 |
 | `integrate` | 2 | 0 | 0 | 2 | 0 |
 | `optimize` | 6 | 4 | 0 | 2 | 0 |
-| `interpolate` | 4 | 2 | 1 | 0 | 1 |
+| `interpolate` | 4 | 2 | 1 | 1 | 0 |
 
 - **Pass:** `jn_zeros` and `xlogy` (xsf; `bessel_zeros` is bit-identical
   to SciPy on all 712 zeros); `uniform.rvs` (statrs, every draw inside
@@ -780,9 +784,11 @@ comparable**.
     with N trailing zeros, the code path of draft finding 095; only
     Butterworth is implemented (the other types panic as not yet
     implemented; the documentation does not claim they work).
-- **Not comparable:** `splprep` (splinify) binds the Fortran Dierckx
-  library and does not build without gfortran, which is not installed here;
-  nothing was installed for it.
+  - 138 splinify `cardinal_spline` (`splprep`, compared in part 66 below):
+    the fit on equally spaced knots errors when u starts at 0 and silently
+    drops the last knot in 11% of a scan. Batch 63c recorded the row as not
+    comparable, because splinify binds the Fortran Dierckx library and does
+    not build without gfortran, which was not installed then.
 - Conventions to know (not counted as errors): anofox-statistics
   `wilcoxon_signed_rank` reports W+ where SciPy's two-sided statistic is
   min(W+, W-), and stays exact with zeros where SciPy switches to the
@@ -900,7 +906,8 @@ nothing was reported to any other project.
 ## Part 64: scores and the order of the work
 
 Desk work, 2026-12-11, from parts 61 to 63 only; nothing was run against a
-crate. Every one of the 181 rows of `rust-match.csv` gets a score in
+crate. Part 66 later changed one row (`splprep`, from not comparable to
+wrong, score 2.0 to 6.0); the numbers below include it. Every one of the 181 rows of `rust-match.csv` gets a score in
 `docs/gap-map/scores.csv` (same key, `name`), and the scores set the order of
 the work after Milestone 6 (section "The order" below; `docs/roadmap.md`
 follows it). The owner can change the order; the scores say where the
@@ -957,11 +964,11 @@ calls of part 63d stand as recorded: `boxcox` and `logit` pass (gap 0),
 
 ### What it found
 
-- **125 of the 181 rows are gaps**: 60 with gap 3, 11 with gap 2, 54 with
+- **125 of the 181 rows are gaps**: 61 with gap 3, 11 with gap 2, 53 with
   gap 1. The other 56 have no gap found: 3 pass a dataset here (`norm.ppf`,
   libm `tgamma` and `lgamma`) and 53 passed a spot check, which is not yet a
   verification (next step `dataset to verify the pass`).
-- **Statistics dominate.** The scores add up to 793.6, and the scalar
+- **Statistics dominate.** The scores add up to 797.6, and the scalar
   `stats` rows hold 415.0 of it (52%). statrs alone is the matched crate on
   47 gap rows worth 366.7 (46%); anofox-statistics follows with 83.0, partly
   because its p-values call statrs's `erfc` (draft findings 100, 105, 119
@@ -996,7 +1003,7 @@ calls of part 63d stand as recorded: `boxcox` and `logit` pass (gap 0),
 | 1. Statistics and distributions, scalar | 52 | 415.0 | 52% | 28 datasets, 23 fixes (statrs), `entropy` skipped |
 | 2. Special functions in use, scalar | 20 | 122.0 | 15% | 17 datasets, 3 fixes (statrs) |
 | 3. Signal processing, spectral analysis included | 21 | 122.5 | 15% | 21 datasets |
-| 4. Other array outputs (integrate, interpolate, statistics returning arrays, exact optimisation) | 20 | 104.0 | 13% | 17 datasets, 3 builds |
+| 4. Other array outputs (integrate, interpolate, statistics returning arrays, exact optimisation) | 20 | 108.0 | 14% | 17 datasets, 3 builds |
 | 5. Solvers and random draws | 12 | 30.1 | 4% | 12 datasets |
 
 ### The order
@@ -1038,9 +1045,10 @@ nearly equal totals, the one the harness can take unchanged.
    estimate is built from them. The filter checks the roadmap asked for
    before building (`butter`, `sosfilt`, `sosfiltfilt`, `savgol_filter`)
    were spot-checked in part 63; their datasets come in this step.
-4. **Other array outputs.** 104.0, same array rule: `quad` (18.0, 090),
+4. **Other array outputs.** 108.0, same array rule: `quad` (18.0, 090),
    `rankdata` (13.5, 089), `CubicSpline` (096), `zscore` (106), `trapezoid`,
-   `cumulative_trapezoid` (to build), `dblquad`, then the rest.
+   `cumulative_trapezoid` (to build), `dblquad`, `splprep` (138), then the
+   rest.
 5. **Solvers and random draws.** 30.1: `odeint` (108), `solve_ivp` (110),
    the argmin, scirs2-optimize and peroxide failures (112, 113, 131 to
    133) and `beta.rvs` (136). Last because they need new judging rules and
@@ -1089,3 +1097,85 @@ for no gap), `next` (`dataset`, `fix (verified)`, `build (no crate)`,
 The scoring script was scratch work and is not committed (rule 6); this
 section gives every rule needed to recompute `scores.csv` from
 `scipy-usage.csv`, `rust-match.csv`, `spot-checks.csv` and the findings.
+
+## Part 66: `splprep` compared with gfortran installed
+
+Spot check, 2026-12-11, of the one row batch 63c could not compare:
+`scipy.interpolate.splprep` (list B, 4 packages), matched to splinify 0.2.2.
+splinify binds the netlib Fortran Dierckx library through dierckx-sys 0.1.1,
+which compiles it with gfortran. gfortran 13.3.0 was installed on the
+checking machine from the system package manager (`apt-get install
+gfortran`); nothing in this repository depends on it, and no crate here uses
+splinify.
+
+### What it found
+
+**Wrong** (draft finding 138, high severity). The interpolating, smoothing
+and closed-curve fits are right; the fit on equally spaced knots is not.
+
+- **Pass:** `interpolating_spline`, `smoothing_spline` (s = m rms^2) and the
+  closed-curve fits of `ClosedParameterSplineCurveFit`, for k = 1, 3 and 5,
+  1 to 3 dimensions, 2 to 200 points, weights, clustered u (spacing 1e-6),
+  u offset by 1e6 and points scaled by 1e-200 and 1e200. The knots equal
+  SciPy's bit for bit in all 37 fits that ran, the curve is within 1.0e-15
+  (normwise) of SciPy's, and the crate's error is at most 1.86 times SciPy's.
+  The worst error, 3.4e-12 (clustered u), is SciPy's too.
+- **Wrong:** 138 splinify `cardinal_spline` (least squares on knots dt
+  apart, SciPy's `splprep(task=-1)` with those knots):
+  - u starting or ending at 0, or at a negative multiple of dt, gives
+    `FitError(53)`, displayed as "unknown error" (u in [0, 1], SciPy's
+    default parameter range, is one such case);
+  - exactly one knot inside the range gives `FitError(205)`;
+  - in a scan of 20,000 fits, 11% silently used one knot fewer than
+    documented, moving the curve by up to 4.6e-4 (median 1.8e-5), and 0.6%
+    added a knot within rounding of the end.
+
+  The cause is the knot construction in the crate's Rust code (a relative
+  nudge that does nothing at 0, and knots built by a running sum); the
+  finding gives the lines.
+- Also found (in the finding's notes, not counted): the accessors `u()` and
+  `xn()` of `ParameterSplineCurveFit` panic on every fit.
+- Conventions to know (not counted as errors):
+  - splinify needs the parameter u from the caller; SciPy computes it from
+    chord lengths when it is not given. The check passed SciPy's u.
+  - Only k = 1, 3 and 5.
+  - Smoothing results that FITPACK flags with ier 1 to 3 (knot storage
+    full, s too small, iteration limit) are returned as `Err`; SciPy warns
+    and returns the fit.
+  - A closed curve needs the first and last points equal to within
+    2.2e-16 (absolute) or Dierckx refuses it (ier = 10), although the crate's
+    own check allows 1e-10; SciPy sets the last point equal to the first.
+  - spliny's `evaluate` holds the end values outside [u(1), u(m)] where SciPy
+    extrapolates, and needs u strictly increasing.
+  - `smoothing_spline_optimize` has no SciPy counterpart and was not
+    checked.
+
+### Method
+
+Part 63's method ("Method" above), for the same kind of row as
+`UnivariateSpline` (batch 63b):
+
+- **Cases:** 44: 14 interpolating, 12 smoothing, 10 on equally spaced knots,
+  4 closed interpolating and 4 closed smoothing; 6,370 output values compared.
+- **Reference:** mpmath 1.4.1 at 50 digits, confirmed at 100 (the two agree
+  to 1.5e-52). Interpolation and least squares are solved exactly on the same
+  knots. Smoothing uses FITPACK's criterion: minimise the jumps of the k-th
+  derivative at the interior knots subject to the residual sum fp(p) = s,
+  solved exactly in mpmath on SciPy's knots. SciPy 1.18.1 is the second
+  opinion.
+- **Allowance:** 4 x SciPy's distance from the exact solution, since FITPACK
+  stops when fp is within 0.1% of s; for interpolation and least squares,
+  max(1e-13, 4 x SciPy's error).
+- **Errors** are normwise per curve: max |v - ref| / max |ref| for each
+  dimension.
+- Numbers were passed to the Rust program as IEEE bit patterns, because
+  serde_json 1.0.157 without `float_roundtrip` read some decimals 1 ulp off.
+- The check program and scan were scratch work and are not committed
+  (rule 6); the finding has the minimal program.
+
+### Effect on the scores
+
+`splprep` goes from gap 1 (not comparable) to gap 3 (wrong, high severity):
+score 4 x 3 / 2 = 6.0 instead of 2.0, rank 46 instead of 99, still step 4.
+The total becomes 797.6 and step 4's 108.0; part 64's figures above already
+include this.
