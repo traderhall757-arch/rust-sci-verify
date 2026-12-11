@@ -1,13 +1,9 @@
 //! `puruspe::betai`, `puruspe::ln_gamma`, `puruspe::gammp`, `puruspe::gammq`,
 //! `puruspe::invgammp`, `puruspe::invbetai` and `puruspe::erfc` from puruspe
-//! 0.4.4 with the fixes in `fixes/puruspe/` applied in order
-//! (`0001-Fix-betai-for-large-a-and-b.patch`,
-//! `0002-Make-ln_gamma-accurate-for-all-real-arguments.patch`,
-//! `0003-Form-the-betai-prefactor-without-large-logarithms.patch`,
-//! `0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch`,
-//! then `0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch`),
-//! so the harness can verify them before they are offered upstream. Root
-//! causes and evidence: `findings/001-puruspe-betai.md`,
+//! 0.4.4 with the fix in
+//! `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch`
+//! applied, so the harness can verify it before it is offered upstream.
+//! Root causes and evidence: `findings/001-puruspe-betai.md`,
 //! `findings/033-puruspe-ln-gamma.md`, `findings/002-puruspe-gammp.md`,
 //! `findings/034-puruspe-gammp-shortcuts.md`,
 //! `findings/056-puruspe-invgammp.md` and `findings/057-puruspe-invbetai.md`.
@@ -16,73 +12,74 @@
 //!
 //! **Source and license.** The items below are copied verbatim from puruspe
 //! 0.4.4 (<https://github.com/Axect/puruspe>, commit `f3eb94b`) after
-//! applying the patches: `betai`, `betai_pair`, `betacf`, `betaiapprox`,
-//! `beta_power_terms`, `beta_power_parts`, `sum_and_error`, `rlog1_scaled`,
-//! `rlog1_near_zero`, `SWITCH`, `invbetai` and `invbetai_start` from
-//! `src/beta.rs`; `EPS`, `FPMIN`, `TINY`, `Y` and `W` from `src/lib.rs`;
-//! `ln_gamma`, `ln_gamma_near_two`, `ln_gamma_stirling_rest`,
-//! `rgamma_scaled`, the `LN_GAMMA_*` coefficients, `gammp`, `gammq`, `gser`,
+//! applying the patch: `betai`, `betai_pair`, `betai_small_b`, `bgrat`,
+//! `beta_series`, `betacf`, `betaiapprox`, `beta_power_terms`,
+//! `beta_power_parts`, `sum_and_error`, `rlog1_scaled`, `rlog1_near_zero`,
+//! `SWITCH`, `invbetai` and `invbetai_start` from `src/beta.rs`; `EPS`,
+//! `FPMIN`, `TINY`, `Y` and `W` from `src/lib.rs`; `ln_gamma`,
+//! `ln_gamma_near_two`, `ln_gamma_stirling_rest`, `rgamma_scaled`, the
+//! `LN_GAMMA_*` coefficients, `gammp`, `gammq`, `gammq_small_a`, `gser`,
 //! `gser_sum`, `gcf`, `gamma_power_terms`, `gamma_power_terms_ln`,
 //! `use_temme`, `gamma_temme`, `TEMME`, `invgammp` and `invgammp_start` from
 //! `src/gamma.rs`; `erfc`, `erfccheb`, `NCOEF` and `COF` from
 //! `src/error.rs`.
 //! puruspe is MIT OR Apache-2.0, Copyright (c) 2021 Tae Geun Kim; its MIT
 //! license text is in `LICENSE-MIT-puruspe`. The `betai` algorithms follow
-//! Numerical Recipes, 3rd ed., section 6.4; the patched switch point
-//! a / (a + b) is the one Boost.Math's `ibeta_imp` uses for a, b >= 1. The
-//! prefactor x^a (1 - x)^b / B(a, b) (patch 0003) is written from the
-//! formulas of DiDonato and Morris, ACM TOMS 18 (1992) 360-373 (BRCOMP and
-//! RLOG1), and Temme, Special Functions (1996), section 11.3, with the
-//! idea of Boost.Math's `ibeta_power_terms` of forming the bases minus one;
-//! Knuth's two-sum (TAOCP vol. 2, 4.2.2) and DLMF 4.37.24, 4.6.1, 5.11.1
-//! and 5.11.3 for the pieces. Only ideas and published formulas are used;
-//! no Boost, TOMS or other code is copied. The new `ln_gamma` is written
+//! Numerical Recipes, 3rd ed., section 6.4; the switch point a / (a + b) is
+//! the one Boost.Math's `ibeta_imp` uses for a, b >= 1. The prefactor
+//! x^a (1 - x)^b / B(a, b) is written from the formulas of DiDonato and
+//! Morris, ACM TOMS 18 (1992) 360-373 (BRCOMP and RLOG1), and Temme,
+//! Special Functions (1996), section 11.3, with the idea of Boost.Math's
+//! `ibeta_power_terms` of forming the bases minus one; Knuth's two-sum
+//! (TAOCP vol. 2, 4.2.2) and DLMF 4.37.24, 4.6.1, 5.11.1 and 5.11.3 for the
+//! pieces. For a >= 15 with b <= 3000 and x >= 1/2 (or the mirror case),
+//! `betai_small_b` forms the smaller tail as a sum of positive terms: the
+//! series DLMF 8.17.8 at or above the mean, and below it the recurrence
+//! DLMF 8.17.21 (DiDonato and Morris's BUP) on top of their asymptotic
+//! expansion BGRAT (same paper, section 9). The new `ln_gamma` is written
 //! from the DLMF formulas named in its documentation (5.5.3, 5.7.3,
-//! 5.11.1), with coefficients computed by mpmath; no other implementation
-//! is copied. `gammp` and `gammq` (patch 0004) keep Numerical Recipes'
-//! series and continued fraction (3rd ed., section 6.2) for the sums, form
-//! the prefactor x^a e^-x / Gamma(a) as R(a) exp(-a g((x - a) / a)) from
-//! DiDonato and Morris, ACM TOMS 12 (1986) 377-393, with g(t) = t - ln(1 + t)
-//! from the beta prefactor's helpers, and for a >= 20 and |x - a| <= 0.4 a
-//! use Temme's uniform expansion (SIAM J. Math. Anal. 10 (1979) 757-766;
-//! DLMF 8.12.3-8.12.10) with 12 coefficient functions computed as exact
-//! rationals from those formulas. `invgammp` and `invbetai` (patch 0005)
-//! keep upstream's starting guesses (from Numerical Recipes, sections 6.2
-//! and 6.4) and solve, as DiDonato and Morris do in the two papers above,
-//! for the smaller of the two tails: Newton's method on its logarithm in
-//! ln x, or in ln(x / (1 - x)), with a bracket and bisection. Only ideas
-//! and published formulas are used; no Boost, TOMS or other code is
-//! copied. `scripts/check_fixes.py` (CI) checks that the copies equal the
-//! patched upstream source, so the code tested here is the code in the
-//! patches.
+//! 5.11.1), with coefficients computed by mpmath. `gammp` and `gammq` keep
+//! Numerical Recipes' series and continued fraction (3rd ed., section 6.2)
+//! for the sums, form the prefactor x^a e^-x / Gamma(a) as
+//! R(a) exp(-a g((x - a) / a)) from DiDonato and Morris, ACM TOMS 12 (1986)
+//! 377-393, with g(t) = t - ln(1 + t) from the beta prefactor's helpers,
+//! use Temme's uniform expansion for a >= 20 and |x - a| <= 0.4 a (SIAM J.
+//! Math. Anal. 10 (1979) 757-766; DLMF 8.12.3-8.12.10) with 12 coefficient
+//! functions computed as exact rationals from those formulas, and for
+//! a < 1/2 and x < a + 1 form Q directly from the series DLMF 8.7.1 with
+//! 8.2.1, split as in DiDonato and Morris (1986). `invgammp` and
+//! `invbetai` keep upstream's starting guesses (from Numerical Recipes,
+//! sections 6.2 and 6.4) and solve, as DiDonato and Morris do in the two
+//! papers above, for the smaller of the two tails: Newton's method on its
+//! logarithm in ln x, or in ln(x / (1 - x)), with a bracket and bisection.
+//! Only ideas and published formulas are used; no Boost, TOMS or other
+//! code is copied. `scripts/check_fixes.py` (CI) checks that the copies
+//! equal the patched upstream source, so the code tested here is the code
+//! in the patch.
 //!
-//! **Verified accuracy.** `betai`: relative error against mpmath at most
-//! 2.1e-12 on the `betainc` grid (1 of 639 points above 1e-12), 3.0e-13 on
-//! `betainc_large` (none of 208, out to 30 standard deviations) and
-//! 5.0e-11 on `betainc_switch` (12 of 186); reports in
-//! `reports/puruspe-fix-0.1.0.md`, and CI asserts 3e-12, 4e-13 and 6e-11.
-//! On 6000 random inputs (finding 001) the worst is 1.3e-11 where a or
-//! b <= 3000 and 1.4e-13 where both exceed 3000; the prefactor itself is
-//! within 2.7e-16 at every failing point. What remains is rounding in the
-//! continued fraction for small b with x near 1 and close to the mean; see
-//! finding 001. Not covered by the grid: a and b above 1e5 or non-integer
-//! above 3000 (a one-off check at a = 1e9 + 0.1, b = 3001.3 gave up to
-//! 4.5e-10 within 3 standard deviations of the mean, from rounding of the
-//! quadrature nodes next to x = 1). `ln_gamma`: see its documentation.
-//! `gammp` and `gammq`: relative error against mpmath at most 7.7e-14 on
+//! **Verified accuracy** (relative error against mpmath; reports in
+//! `reports/puruspe-fix-0.1.0.md`; every point of every grid passes).
+//! `betai`: at most 1.1e-13 on `betainc` (639 points), 3.0e-13 on
+//! `betainc_large` (208, out to 30 standard deviations) and 1.7e-14 on
+//! `betainc_switch` (186); CI asserts 2e-13, 4e-13 and 2e-14. On 20,000
+//! random inputs (finding 001; a and b log-uniform from 0.01 to 1e5) the
+//! worst is 3.0e-13 where a or b <= 3000 and 9.5e-14 where both exceed
+//! 3000; on 5,000 more with a and b up to 1e8, 1.2e-13 and 8.5e-14; on
+//! 9,348 with b from 1e-4 to 1 and a from 15 to 1e7, 2.7e-13; on 340
+//! within 5 standard deviations of the mean with non-integer a and b from
+//! 3000 to 2e9 (the quadrature branch), 5.8e-14. `ln_gamma`: see its documentation (3.4e-16 on
+//! `ln_gamma`; CI asserts 1e-15). `gammp` and `gammq`: at most 7.7e-14 on
 //! `gammainc` (192 points), 8.9e-14 on `gammainc_large` (51, a up to 1e8),
-//! 1.7e-13 on `gamma_cdf` and 2.3e-13 on `gamma_sf` (538 each), none above
-//! 1e-12; CI asserts 8e-14, 1e-13, 2e-13 and 3e-13. On 6,300 random inputs
-//! (finding 002; a log-uniform from 0.01 to 1e8, x near and far from a) the
-//! worst is 2.8e-13 for P and 3.4e-13 for Q. Not covered by the grid: a
-//! below 0.01, where Q = 1 - P for x < a + 1 loses about eps / Q (finding
-//! 034). `invgammp`: at most 6.6e-14 on `gamma_ppf` (432 points, p down to
-//! 5e-324); CI asserts 7e-14; on 3,000 random inputs (finding 056) none
-//! above 2e-13, worst 1.1e-13. `invbetai`: within 2e-13 at all but 4 of the
-//! 1,620 `betaincinv` points; those 4 (upper tail, a <= 1, b = 1e4) are off
-//! by up to 3.5e-12 because `betai` is off there (finding 057); CI asserts
-//! 4e-12; on 3,000 random inputs 5 above 2e-13, worst 1.3e-12, of the same
-//! kind. `erfc`: at most 7.7e-14 on the `erfc` grid, as upstream.
+//! 1.7e-13 on `gamma_cdf` and 1.6e-13 on `gamma_sf` (538 each); CI asserts
+//! 8e-14, 1e-13, 2e-13 and 2e-13. On 6,300 random inputs (finding 002; a
+//! log-uniform from 0.01 to 1e8) the worst is 2.8e-13 for P and 3.4e-13
+//! for Q; on 3,000 with a from 1e-8 to 1/2 and x < a + 1 (finding 034),
+//! Q is within 2.4e-15. `invgammp`: at most 6.6e-14 on `gamma_ppf` (432
+//! points, p down to 5e-324); CI asserts 7e-14; on 3,000 random inputs
+//! (finding 056) none above 2e-13, worst 1.1e-13. `invbetai`: at most
+//! 1.4e-13 on `betaincinv` (1,620 points); CI asserts 2e-13; on 1,894
+//! random inputs (finding 057) the worst is 2.7e-14. `erfc`: at most
+//! 7.7e-14 on the `erfc` grid, as upstream; CI asserts 8e-14.
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
@@ -181,6 +178,20 @@ fn betai_pair(a: f64, b: f64, x: f64) -> (f64, f64) {
         }
     }
     let bt = beta_power_terms(a, b, x);
+    // One parameter at least 15, the other at most 3000, x on the larger
+    // one's side of 1/2: the continued fraction converges slowly near the
+    // mean and loses up to 1e-10 there to rounding (4e-7 for b near 1e-3),
+    // so `betai_small_b` sums positive terms instead.
+    let small = if b <= switch && a >= 15f64 && x >= 0.5 {
+        betai_small_b(a, b, 1f64 - x, x.ln(), bt)
+    } else if a <= switch && b >= 15f64 && x <= 0.5 {
+        betai_small_b(b, a, x, (-x).ln_1p(), bt).map(|(j, i)| (i, j))
+    } else {
+        None
+    };
+    if let Some(pair) = small {
+        return pair;
+    }
     if x < a / (a + b) {
         let i = bt * betacf(a, b, x) / a;
         (i, 1f64 - i)
@@ -241,22 +252,27 @@ fn betaiapprox(a: f64, b: f64, x: f64) -> (f64, f64) {
     let b1 = b - 1f64;
     let mu = a / (a + b);
     let (c, c_err) = sum_and_error(a, b);
-    let mut t = (a * b / ((a + b).powi(2) * (a + b + 1f64))).sqrt();
-    let xu = if x > a / (a + b) {
+    // The integral runs in e = c t - a, which is 0 at the mean mu = a / c,
+    // -a at t = 0 and b at t = 1; its standard deviation is c times that of
+    // t. Placing the nodes in e rather than in t avoids rounding t, which
+    // next to t = 1 is relatively large in e (1e-9 at a = 1e9).
+    let sd = c * (a * b / ((a + b).powi(2) * (a + b + 1f64))).sqrt();
+    let ex = x * c_err + x.mul_add(c, -a);
+    let eu = if x > a / (a + b) {
         if x >= 1f64 {
             return (1f64, 0f64);
         }
-        1f64.min((mu + 10f64 * t).max(x + 5f64 * t))
+        b.min((10f64 * sd).max(ex + 5f64 * sd))
     } else {
         if x <= 0f64 {
             return (0f64, 1f64);
         }
-        0f64.max((mu - 10f64 * t).min(x - 5f64 * t))
+        (-a).max((-10f64 * sd).min(ex - 5f64 * sd))
     };
     // The integrand t^(a-1) (1-t)^(b-1) / B(a, b) is split as
     // R(a) R(b) / R(c) c^2 / (a b) times
-    // exp((a - 1) ln(t / mu) + (b - 1) ln((1 - t) / (1 - mu))) with the
-    // exact mean mu = a / c. As in beta_power_terms, with e = c t - a,
+    // exp((a - 1) ln(t / mu) + (b - 1) ln((1 - t) / (1 - mu))). As in
+    // beta_power_terms,
     // (a - 1) ln(1 + e / a) + (b - 1) ln(1 - e / b)
     // = e / b - e / a - (a - 1) g(e / a) - (b - 1) g(-e / b),
     // so the large terms a ln(t / mu) and b ln(...) are never rounded. The
@@ -265,14 +281,13 @@ fn betaiapprox(a: f64, b: f64, x: f64) -> (f64, f64) {
     // 10 sqrt(b / (a c)) < 10 / sqrt(a) < 0.19 for a, b > 3000.
     let mut sum = 0f64;
     for j in 0..18 {
-        t = x + (xu - x) * Y[j];
-        let e = t.mul_add(c, -a) + t * c_err;
+        let e = ex + (eu - ex) * Y[j];
         let ga = rlog1_near_zero(a, e) / a;
         let gb = rlog1_near_zero(b, -e) / b;
         sum += W[j] * (e / b - e / a - a1 * ga - b1 * gb).exp();
     }
     let ans = sum
-        * (xu - x)
+        * ((eu - ex) / c)
         * (rgamma_scaled(a) * rgamma_scaled(b) / rgamma_scaled(c))
         * (c / a)
         * (c / b);
@@ -433,6 +448,132 @@ fn invbetai_start(p: f64, a: f64, b: f64, lower: bool, ln_target: f64) -> f64 {
     }
 }
 
+/// I_x(a, b) and 1 - I_x(a, b) for a >= 15, b <= 3000 and 1/2 <= x < 1,
+/// given y = 1 - x, ln x and bt = x^a y^b / B(a, b); None where neither
+/// method below applies (far below the mean, where the continued fraction
+/// is accurate). The smaller of the two is formed as a sum of positive
+/// terms. At or above the mean a / (a + b), 1 - I = I_y(b, a) comes from
+/// `beta_series`, whose terms shrink from the start ((a + b) y <= b).
+/// Below it, b is split as b0 + n with 0 < b0 <= 1 and n a whole number,
+/// and DLMF 8.17.21 gives
+///
+/// I_x(a, b) = I_x(a, b0) + sum_(k=0)^(n-1) T_k,
+/// T_k = x^a y^(b0+k) / ((b0 + k) B(a, b0 + k)),
+/// T_(k+1) = T_k y (a + b0 + k) / (b0 + k + 1),
+///
+/// (DiDonato and Morris, ACM TOMS 18 (1992) 360-373, BUP), with I_x(a, b0)
+/// from `bgrat`. Below the mean each ratio is at least about 1, so the sum
+/// starts from its largest term, T_(n-1), formed by `beta_power_terms`, and
+/// works down; terms too small for a double then underflow harmlessly, and
+/// where I_x(a, b0) does too, the sum alone is I.
+#[rustfmt::skip]
+fn betai_small_b(a: f64, b: f64, y: f64, ln_x: f64, bt: f64) -> Option<(f64, f64)> {
+    if y * (a + b) <= b {
+        let j = beta_series(b, a, y, bt);
+        return Some((1f64 - j, j));
+    }
+    let n = if b <= 1f64 { 0f64 } else { b.ceil() - 1f64 };
+    let b0 = b - n;
+    let mut sum = 0f64;
+    if n > 0f64 {
+        let mut k = n - 1f64;
+        let mut term = beta_power_terms(b0 + k, a, y) / (b0 + k);
+        loop {
+            sum += term;
+            if k == 0f64 {
+                break;
+            }
+            k -= 1f64;
+            term *= (b0 + k + 1f64) / (y * (a + b0 + k));
+        }
+    }
+    let i = match bgrat(a, b0, ln_x) {
+        Some(i0) => i0 + sum,
+        None if sum >= 1e-290 => sum,
+        None => return None,
+    };
+    Some((i, 1f64 - i))
+}
+
+/// I_x(a, b) for a >= 15 and b <= 1, given ln x for 1/2 <= x < 1, by the
+/// asymptotic expansion for large a of DiDonato and Morris, ACM TOMS 18
+/// (1992) 360-373, section 9 (their BGRAT; Temme's expansion in the
+/// incomplete gamma function). With T = a + (b - 1) / 2 and u = -T ln x,
+///
+/// I_x(a, b) = Gamma(a + b) / (Gamma(a) T^b) (Q(b, u) + H sum_n p_n J_n),
+///
+/// where H = u^b e^-u / Gamma(b), p_0 = 1,
+/// p_n = (b - 1) / (2n + 1)! + (1 / n) sum_(m=1)^(n-1) (m b - n) p_(n-m) / (2m + 1)!,
+/// J_0 = Q(b, u) / H and
+/// J_n = ((b + 2n - 2) (b + 2n - 1) J_(n-1) + (u + b + 2n - 1) (ln(x) / 2)^(2n - 2)) / (4 T^2).
+/// Each term is a positive multiple of the previous one's size times
+/// (ln x)^2 / (4 T^2) or 1 / T^2 at most, so for x >= 1/2 and a >= 15 fewer
+/// than 30 terms reach the rounding level. Gamma(a + b) / (Gamma(a) T^b) is
+/// R(a) / R(a + b) exp(b ln(1 + (b + 1) / (2 T)) - a g(b / a)) with R from
+/// `rgamma_scaled` and g(t) = t - ln(1 + t), every term small. None where
+/// H underflows. Only the published formulas are used; no code is copied.
+#[rustfmt::skip]
+fn bgrat(a: f64, b: f64, ln_x: f64) -> Option<f64> {
+    let t = a + (b - 1f64) / 2f64;
+    let u = -t * ln_x;
+    let h = gamma_power_terms(b, u);
+    if h < f64::MIN_POSITIVE {
+        return None;
+    }
+    let q = gammq(b, u);
+    let (c, _) = sum_and_error(a, b);
+    let ratio = rgamma_scaled(a) / rgamma_scaled(c)
+        * (b * ((b + 1f64) / (2f64 * t)).ln_1p() - rlog1_near_zero(a, b)).exp();
+    let l2 = (ln_x / 2f64) * (ln_x / 2f64);
+    let t4 = 4f64 * t * t;
+    // p[n] and (2n + 1)!
+    let mut p = [0f64; 30];
+    let mut odd_fact = [0f64; 30];
+    p[0] = 1f64;
+    odd_fact[0] = 1f64;
+    let mut j = q / h;
+    let mut l2_pow = 1f64;
+    let mut sum = 0f64;
+    for n in 1..30 {
+        let nf = n as f64;
+        odd_fact[n] = odd_fact[n - 1] * (2f64 * nf) * (2f64 * nf + 1f64);
+        let mut s = 0f64;
+        for m in 1..n {
+            s += (m as f64 * b - nf) * p[n - m] / odd_fact[m];
+        }
+        p[n] = s / nf + (b - 1f64) / odd_fact[n];
+        let b2 = b + 2f64 * nf - 2f64;
+        j = (b2 * (b2 + 1f64) * j + (u + b2 + 1f64) * l2_pow) / t4;
+        l2_pow *= l2;
+        let term = p[n] * j;
+        sum += term;
+        if term.abs() <= EPS * (q / h + sum).abs() {
+            break;
+        }
+    }
+    Some(ratio * (q + h * sum))
+}
+
+/// I_x(a, b) = bt / a sum_n (a + b)_n / (a + 1)_n x^n (DLMF 8.17.8), given
+/// bt = x^a (1 - x)^b / B(a, b). All terms are positive, so there is no
+/// cancellation; it is used where (a + b) x <= a, so the terms shrink from
+/// the start (never more than 18 sqrt(max(a, 1)) terms in 34,000 random
+/// trials).
+#[rustfmt::skip]
+fn beta_series(a: f64, b: f64, x: f64, bt: f64) -> f64 {
+    let mut term = 1f64;
+    let mut sum = 1f64;
+    for n in 0..10_000 {
+        let n = n as f64;
+        term *= (a + b + n) / (a + 1f64 + n) * x;
+        sum += term;
+        if term < sum * EPS {
+            break;
+        }
+    }
+    bt / a * sum
+}
+
 /// x^a (1 - x)^b / B(a, b) for a, b > 0 and 0 < x < 1.
 ///
 /// Forming the logarithms of the factors separately, as in
@@ -517,7 +658,7 @@ pub(crate) fn rlog1_near_zero(n: f64, d: f64) -> f64 {
 }
 
 /// The natural logarithm of the gamma function, ln Gamma(z), from
-/// `fixes/puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch`.
+/// `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch`.
 ///
 /// Methods (all from DLMF, no code copied): for 0 < z < 1.5 the series
 /// DLMF 5.7.3 for ln Gamma(2 + t) in t = z - 1 (exact) or t = z, minus
@@ -735,12 +876,45 @@ pub fn gammq(a: f64, x: f64) -> f64 {
             tail
         }
     } else if x < a + 1f64 {
-        // Series representation
-        1f64 - gser(a, x)
+        if a < 0.5 {
+            // 1 - P loses about eps / Q where P is close to 1
+            gammq_small_a(a, x)
+        } else {
+            // Series representation
+            1f64 - gser(a, x)
+        }
     } else {
         // Continued fraction representation - more accurate for x >= a+1
         gcf(a, x)
     }
+}
+
+/// Q(a, x) for 0 < a < 1/2 and 0 < x < a + 1, where P(a, x) can be close to
+/// 1 (Q(0.01, 1) = 0.0022), so 1 - P would lose about eps / Q. From the
+/// series of P (DLMF 8.7.1 with 8.2.1),
+///
+/// Q(a, x) = 1 - x^a / Gamma(1 + a) - x^a / Gamma(1 + a) a sum_(n>=1) (-x)^n / (n! (a + n)),
+///
+/// with 1 - x^a / Gamma(1 + a) = -expm1(a ln x - ln Gamma(1 + a)), both
+/// parts of the size of Q (about a E_1(x)); ln Gamma(1 + a) comes from the
+/// series in `ln_gamma_near_two`, not from 1 + a, which rounds. DiDonato
+/// and Morris, ACM TOMS 12 (1986) 377-393, use the same split for small a.
+/// No code is copied.
+#[rustfmt::skip]
+fn gammq_small_a(a: f64, x: f64) -> f64 {
+    let l = a * x.ln() - (ln_gamma_near_two(a) - a.ln_1p());
+    let mut term = 1f64;
+    let mut sum = 0f64;
+    for n in 1..100 {
+        let n = n as f64;
+        term *= -x / n;
+        let t = term / (a + n);
+        sum += t;
+        if t.abs() < sum.abs() * EPS {
+            break;
+        }
+    }
+    -l.exp_m1() - l.exp() * a * sum
 }
 
 /// Series expansion: P(a, x) = x^a e^-x / Gamma(a) sum_n x^n / (a (a + 1) ... (a + n))
@@ -820,7 +994,7 @@ fn gcf(a: f64, x: f64) -> f64 {
 /// 2.2e-308 a, where its relative rounding error grows; such x are not
 /// tested.) R(a) enters through its logarithm, so the result does not
 /// underflow before it must (R(a) is large for large a).
-fn gamma_power_terms(a: f64, x: f64) -> f64 {
+pub(crate) fn gamma_power_terms(a: f64, x: f64) -> f64 {
     gamma_power_terms_ln(a, x).exp()
 }
 

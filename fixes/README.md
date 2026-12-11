@@ -16,13 +16,9 @@ Each fix has two parts that CI keeps identical:
 of each fix crate, in order, to the pinned upstream source, checks that the copied items match it character
 for character, and runs the patched crate's own test suite.
 
-| Fix | Finding | Upstream base | Status |
+| Fix | Findings | Upstream base | Status |
 |---|---|---|---|
-| [puruspe/0001-Fix-betai-for-large-a-and-b.patch](puruspe/0001-Fix-betai-for-large-a-and-b.patch) | [001](../findings/001-puruspe-betai.md) | puruspe 0.4.4 = `main` at `f3eb94b` | revised (fix 3 now switches at the mean); held: nothing is submitted until the project is finished and tested |
-| [puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch](puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch) | [033](../findings/033-puruspe-ln-gamma.md); also the accuracy floor of [001](../findings/001-puruspe-betai.md) | on top of 0001 | new (Milestone 5, part 56); held like 0001. Part 60 folds the Milestone 5 patches into one revised series with its own pull request text |
-| [puruspe/0003-Form-the-betai-prefactor-without-large-logarithms.patch](puruspe/0003-Form-the-betai-prefactor-without-large-logarithms.patch) | [001](../findings/001-puruspe-betai.md) (bugs 4 and 5) | on top of 0002 | new (Milestone 5, part 57); held like 0001 |
-| [puruspe/0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch](puruspe/0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch) | [002](../findings/002-puruspe-gammp.md), [034](../findings/034-puruspe-gammq.md) | on top of 0003 | new (Milestone 5, part 58); held like 0001 |
-| [puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch](puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch) | [056](../findings/056-puruspe-invgammp.md), [057](../findings/057-puruspe-invbetai.md) | on top of 0004 | new (Milestone 5, part 59); held like 0001 |
+| [puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch](puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch) | [001](../findings/001-puruspe-betai.md) (`betai`), [033](../findings/033-puruspe-ln-gamma.md) (`ln_gamma`), [002](../findings/002-puruspe-gammp.md) and [034](../findings/034-puruspe-gammq.md) (`gammp`, `gammq`), [056](../findings/056-puruspe-invgammp.md) (`invgammp`), [057](../findings/057-puruspe-invbetai.md) (`invbetai`) | puruspe 0.4.4 = `main` at `f3eb94b` | revised (Milestone 5, part 60): one patch in place of the series of five from parts 56 to 59 (in git history, commit `ab6e5b7`), with the `betai` rounding for one small parameter and `gammq` for small a also fixed; every reference point of the six functions passes. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -37,29 +33,44 @@ for character, and runs the patched crate's own test suite.
 ## Draft pull request text (puruspe)
 
 For the owner to post if approved; the commit message in the patch carries
-the technical detail.
+the technical detail (each method, its source, and the checks).
 
-> **Fix `betai`: wrong values for large a and b and near the switch point**
+> **Fix wrong answers and accuracy loss in `betai`, `ln_gamma`, `gammp`, `gammq`, `invgammp` and `invbetai`**
 >
-> `betai` returns wrong values in three situations, each with a one-line
-> cause: 0 or -0 whenever a and b both exceed 3000 (e.g.
-> `betai(1e4, 1e4, 0.5)` is 0, should be 0.5), and values off by 2% up to
-> a factor of 1e37 near the switch between the two continued fractions
-> (e.g. `betai(1e3, 500.0, 0.6)` is 1.05, should be 4.8e-8;
-> `betai(1.0, 0.5, 0.9999999999)` is 0.197, should be 0.99999). The commit
-> message explains each cause and how the fix was checked against mpmath
-> (20,000 random inputs plus fixed grids). A regression test is added to
-> `tests/beta_test.rs`.
+> Checking puruspe 0.4.4 against mpmath (arbitrary precision) turned up
+> wrong answers in six functions, plus a general accuracy loss of about
+> 1e-10. Examples, with the true values:
 >
-> Not changed: the general accuracy of about 1e-10 (up to about 1e-9 in
-> some cases, and up to 5e-6 on results below 1e-115 with a, b > 3000),
-> which comes from the `ln_gamma`-based prefactor.
+> - `betai(1e4, 1e4, 0.5)` is 0 (true 0.5); `betai(1e3, 500.0, 0.6)` is
+>   1.05 (true 4.8e-8); `betai(1.0, 0.5, 0.9999999999)` is 0.197 (true
+>   0.99999).
+> - `ln_gamma(-5.25)` is NaN, `ln_gamma(1e-20)` is +inf, `ln_gamma(1.0)`
+>   is -5.2e-12 (true 0).
+> - `gammp(100.0, 50.0)` is NaN, as for every a >= 100 with
+>   0.2a <= x < a; `gammq(1.0, 50.0)` is 0 (true 1.9e-22); `gammq(0.01, 1e-20)` is 1 (true
+>   0.365).
+> - `invgammp(0.1, 1000.0)` and `invbetai(0.5, 1e4, 1e4)` panic;
+>   `invgammp(1e-50, 2.0)` is 1.9e-9 (true 1.4e-25).
 >
-> (This text describes 0001 alone. Patches 0002 to 0004 fix that accuracy
-> loss and 0005 the inverses; part 60 rewrites the text for the revised
-> series.)
+> The patch keeps the public API and the Numerical Recipes structure where
+> it works, and replaces the parts that fail with methods from published
+> papers and the DLMF (DiDonato and Morris 1986 and 1992, Temme 1979 and
+> 1996; cited in the code). No code is copied from any library.
+>
+> On 5,289 reference points for these functions (mpmath, 40 to 100
+> digits), 0.4.4 is wrong or more than 1e-12 off at 3,321 (2e-13 for
+> `ln_gamma` and the inverses); after the patch at none, and the worst
+> relative error is 3.0e-13. The same holds for 20,000 random `betai`
+> inputs with a and b from 0.01 to 1e5 (worst 3.0e-13) and 1,894 random
+> `invbetai` quantiles (worst 2.7e-14). Regression inputs for each fix are
+> added to `tests/beta_test.rs` and `tests/gamma_test.rs`; all existing
+> tests pass.
+>
+> Not changed: `cargo fmt --check` and `cargo clippy -- -D warnings`
+> already fail on `main` with current Rust (`src/beta.rs` formatting and
+> one lint in `src/bessel.rs`); the patch's own lines are formatted and
+> lint-free.
 >
 > AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust
 > numerical crates against mpmath; submitted by me on the project's behalf.
-

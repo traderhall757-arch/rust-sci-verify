@@ -119,7 +119,7 @@ non-positive integer (DLMF 5.2.1), so |Gamma| and its logarithm are +inf.
    its logarithm are off by that error divided by pi |x + n| (about 9e-7
    at -3.0000000001, which matches the result's absolute error there). Reducing
    the argument first, sin(pi f) with the exact f = x - floor(x), avoids it
-   (as `fixes/puruspe/0002` does).
+   (as the `ln_gamma` part of the patch in `fixes/puruspe/` does).
 
 ## Notes
 

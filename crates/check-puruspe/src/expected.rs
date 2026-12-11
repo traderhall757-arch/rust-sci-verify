@@ -813,36 +813,6 @@ pub(crate) const BETAI_SWITCH: &[&[f64]] = &[
     &[100000.0, 0.5, 0.9999999999],
 ];
 
-/// `puruspe_fix::betai` on `betainc`: 1 point.
-pub(crate) const FIX_BETAI: &[&[f64]] = &[&[0.1, 10000.0, 9.99990000099999e-6]];
-
-/// `puruspe_fix::betai` on `betainc_switch`: 12 points.
-pub(crate) const FIX_BETAI_SWITCH: &[&[f64]] = &[
-    &[7457.77, 0.02365, 0.9998657733],
-    &[10000.0, 0.01, 0.9999],
-    &[10000.0, 0.01, 0.999999],
-    &[10000.0, 0.05, 0.9999],
-    &[10000.0, 0.2, 0.9999],
-    &[10000.0, 0.5, 0.9999],
-    &[58386.6, 0.01965, 0.9999866779],
-    &[73256.2, 0.01866, 0.9999945374],
-    &[97698.9, 0.0166, 0.9999973151],
-    &[100000.0, 0.01, 0.999999],
-    &[100000.0, 0.02, 0.999999],
-    &[100000.0, 0.05, 0.999999],
-];
-
-/// `puruspe_fix::invbetai` on `betaincinv`: 4 points, where `betai` itself
-/// is off by up to 8e-12 (rounding in its continued fraction for small a,
-/// b = 1e4 and x near the mean; finding 001), so the root it matches is
-/// off too (finding 057, after the fix).
-pub(crate) const FIX_INVBETAI: &[&[f64]] = &[
-    &[0.1, 10000.0, 0.9],
-    &[0.5, 10000.0, 0.75],
-    &[0.5, 10000.0, 0.9],
-    &[1.0, 10000.0, 0.75],
-];
-
 /// `puruspe::Jnu_Ynu` (the Y_nu result) on `yv_large`: 29 points.
 pub(crate) const JNU_YNU_LARGE: &[&[f64]] = &[
     &[0.0, 10000.0],

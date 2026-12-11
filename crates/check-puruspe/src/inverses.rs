@@ -1,5 +1,6 @@
 //! Paths of `puruspe_fix::invbetai` and `puruspe_fix::invgammp` that the
-//! reference grids do not reach (fixes/puruspe/0005).
+//! reference grids do not reach (the inverse part of the patch in
+//! `fixes/puruspe/`).
 //!
 //! The quantiles below are mpmath values (50 digits, through the reference
 //! generator's `_mp_betaincinv`) rounded to doubles, checked with the

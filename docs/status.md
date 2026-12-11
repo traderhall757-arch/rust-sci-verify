@@ -1789,27 +1789,73 @@ _Updated at the end of every session. Start here._
     grid and on the 6,000 random points.
   - `fixes/README.md` lists 0004 and 0005.
 
+- **Milestone 5, part 60: one revised puruspe patch**. The five patches
+  are now one,
+  `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch`
+  (the series of five is in git history, commit `ab6e5b7`; not submitted),
+  and `crates/puruspe-fix` copies it. It also fixes what parts 57 to 59
+  left:
+  - `betai` for one parameter at least 15 and the other at most 3000, x
+    on the larger one's side of 1/2: the smaller of I and 1 - I is a sum
+    of positive terms (DLMF 8.17.8 above the mean; below it DLMF 8.17.21,
+    DiDonato and Morris's BUP, on top of their asymptotic expansion BGRAT;
+    no code copied), instead of the continued fraction, which lost up to
+    5.0e-11 on the grid there. The quadrature (a, b > 3000) places its
+    nodes in e = (a + b) t - a, so they are no longer rounded next to
+    t = 1 (a = 1e9 + 0.1, b = 3001.3: was 4.5e-10, now 5.7e-14).
+  - `gammq` for a < 1/2 and x < a + 1 is formed from the series of P
+    (DLMF 8.7.1 with 8.2.1) rather than as 1 - P; 3,000 random points,
+    worst 2.4e-15 (was 7.0e-7).
+  - Every point of every dataset now passes for the fix: `betainc` 1.1e-13,
+    `betainc_large` 3.0e-13, `betainc_switch` 1.7e-14, `gamma_sf` 1.6e-13,
+    `betaincinv` 1.4e-13 (the others unchanged). `FIX_BETAI`,
+    `FIX_BETAI_SWITCH` and `FIX_INVBETAI` are gone; CI now bounds the worst
+    errors at 2e-13, 4e-13, 2e-14, 2e-13 and 2e-13 (were 3e-12, 4e-13,
+    6e-11, 3e-13 and 4e-12).
+  - Random `betai` check redone (20,000 points, seed 2, a and b from 0.01
+    to 1e5): worst 3.0e-13 where a or b <= 3000 (five patches 1.1e-10,
+    206 points above 1e-12; 0.4.4 914 above 1e-9) and 9.5e-14 where both
+    exceed 3000. Also 5,000 points with a, b up to 1e8 (1.2e-13), 9,348
+    with b from 1e-4 to 1 (2.7e-13), 340 non-integer next to the mean up
+    to 2e9 (5.8e-14) and 1,894 random `invbetai` quantiles (2.7e-14).
+  - The patch adds 10 small-parameter `betai` inputs, 4 `invbetai` inputs
+    and 2 small-a `gammq` inputs to puruspe's tests, and tightens the
+    earlier `betai` table's tolerance from 1e-11 to 1e-12. The commit
+    message and the draft pull request text in `fixes/README.md` describe
+    the whole patch.
+  - Findings 001 (all bugs), 002, 033, 034, 056 and 057 marked fixed in the
+    fix crate (puruspe 0.4.4 itself still fails as listed). No new finding
+    (next number stays 082).
+  - **Tolerance proposal for the owner**: `docs/tolerance-proposal.md`.
+    Recommends 5e-13 (from 1e-12) for `betainc`, `betainc_switch`,
+    `gammainc`, `gammainc_large`, `gamma_cdf` and `gamma_sf`; keeping 1e-12
+    for `betainc_large` (SciPy is 9.1e-13 at 30 standard deviations) and
+    2e-13 for the inverses. Cost: 25 new expected failures for `special`
+    and 44 for statrs, added to their existing findings. Nothing is changed
+    until the owner decides.
+  - Mutation exclusions updated for the moved columns in `betaiapprox`;
+    the `betai_pair` switch exclusions narrowed (`==` at the switch is now
+    caught: 4.4e-13 against the 4e-13 bound).
+  - The first CI mutation run left 22 survivors (all timeouts). Three, in
+    the guard that takes the BUP sum alone when `bgrat` gives up, change
+    results; two random points that catch them are now tests
+    (`crates/check-puruspe/src/betai_paths.rs`). The other 19 are excluded
+    with reasons, each tried by hand: dead arms of the quadrature limits,
+    stopping tests that stop at another term below rounding, two boundary
+    values, and four mutants that make the BUP loop endless. Mutation
+    score 100% (264 of 264).
+
 ## Next
 
 1. **Milestones 5 and 6 are under way** (owner's go-ahead 2026-12-10: run
    parts 56 to 64 one at a time, each merging its own PR, then pause).
-   Parts 56 (`ln_gamma`), 57 (`betai` prefactor), 58 (`gammp`/`gammq`)
-   and 59 (`invbetai`/`invgammp`) are done. **Next: part 60**, then in
-   order:
-   - **60**: one revised patch series, the findings it fixes, the random
-     20,000-point `betai` check redone, and a proposal for tighter
-     tolerances (the owner decides). Candidates from part 57: the
-     continued fraction's rounding for one very small parameter near the
-     mean (13 points, up to 5.0e-11; a series for the complement, as Boost
-     uses for small b), and `betainc_large` points with a, b above 1e5 or
-     non-integer (see part 57). From part 58: `gammp`/`gammq` now pass
-     every gamma point with a worst of 2.3e-13 (a candidate for a tighter
-     tolerance), Q for a below 0.01 (a small-a formula, as Boost uses),
-     and grid points with subnormal x. From part 59: `invgammp` passes
-     every point (worst 6.6e-14); `invbetai` fails 4 upper-tail points
-     (a <= 1, b = 1e4) only through `betai`'s continued-fraction rounding
-     above, so fixing that should clear them; the patch's commit message
-     and the draft pull request text need the 0005 results.
+   Parts 56 to 60 (Milestone 5: `ln_gamma`, `betai` prefactor,
+   `gammp`/`gammq`, the inverses, one revised patch) are done.
+   **Waiting on the owner:** the tolerance proposal in
+   `docs/tolerance-proposal.md` (tighten to 5e-13, go further, or keep
+   1e-12); if tightened, a follow-up part changes the dataset headers and
+   extends the `special` and statrs expected lists. **Next: part 61**, then
+   in order:
    - **61 to 64** (Milestone 6, the gap map): the list of commonly used
      SciPy functions; their Rust counterparts and what is already checked;
      spot checks of the Rust versions not yet tested (may split); scores
@@ -1868,12 +1914,16 @@ _Updated at the end of every session. Start here._
 - Tolerance 1e-12 accepted for `gammainc` and `betainc` (1e-13 elsewhere);
   **revisit later** (owner's note), e.g. once a Boost/Temme-quality
   implementation shows what is achievable.
+  Part 60 made that comparison: proposal in `docs/tolerance-proposal.md`,
+  for the owner to decide.
 - Milestone 2 split into one PR per function family.
 - Finding 001's extended scope (all a, b > 3000) confirmed.
 - Submitting `fixes/puruspe/0001-Fix-betai-for-large-a-and-b.patch` to puruspe
   approved (this one patch only; any later report or patch needs its own approval).
   On hold after the spot-check; the revised patch (Milestone 3 follow-up)
   needs approval again.
+  Since part 60 it is part of one combined patch,
+  `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch`.
 - Finding 001's wider scope (wrong answers also for a or b <= 3000, near the
   switch point) confirmed.
 - **No upstream submissions** (patches, issues, pull requests) until the

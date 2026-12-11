@@ -8,8 +8,11 @@
   spot-check before submission showed that bug 3 also gives wrong answers at
   ordinary parameters (a, b <= 3000), and that the first fix for it lost
   accuracy for small b; the fix was revised (milestone 3 follow-up). Wider
-  scope confirmed by owner (2026-10-14). Not submitted: nothing goes upstream
-  until the project is finished and tested (owner's decision).
+  scope confirmed by owner (2026-10-14). Fixed in `crates/puruspe-fix`, all
+  bugs and every grid point, by the combined patch
+  `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch`
+  (Milestone 5, part 60, 2026-12-11; section "Fix"). Not submitted: nothing
+  goes upstream until the project is finished and tested (owner's decision).
 - **Affected inputs:** the exact lists are `BETAI`, `BETAI_LARGE` and `BETAI_SWITCH` in
   `crates/check-puruspe/src/expected.rs`, the report is
   [reports/puruspe-0.4.4.md](../reports/puruspe-0.4.4.md); tolerance 1e-12.
@@ -151,7 +154,7 @@ time to a copy of the code and rerunning the reference data.
 
 ## Fix
 
-[fixes/puruspe/0001-Fix-betai-for-large-a-and-b.patch](../fixes/puruspe/0001-Fix-betai-for-large-a-and-b.patch)
+Patch 0001 (in git history, commit `ab6e5b7`; since part 60 part of [the combined patch](../fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch))
 fixes bugs 1 to 3 (three lines) and adds a regression test to puruspe's
 `tests/beta_test.rs` that fails before and passes after (and also fails
 with the first version of fix 3). It applies to puruspe 0.4.4 and to
@@ -186,7 +189,7 @@ prefactor's 2e-10 error at a = 1e5, magnified 15-fold. puruspe 0.4.4 is
 mean.
 
 **Fix 0002 (Milestone 5, part 56, 2026-12-10).**
-[fixes/puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch](../fixes/puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch),
+Patch 0002 (in git history, commit `ab6e5b7`; since part 60 part of [the combined patch](../fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch)),
 applied on top of 0001, replaces `ln_gamma` (finding
 [033](033-puruspe-ln-gamma.md)) by one that is within a few ulps, which
 removes the Lanczos fit's 1e-11 to 2e-10 from the prefactor (last column
@@ -201,7 +204,7 @@ subject of Milestone 5, part 57. The random 20,000-point check above was
 made with 0001 alone; it is redone for the revised patch in part 60.
 
 **Fix 0003 (Milestone 5, part 57, 2026-12-10).**
-[fixes/puruspe/0003-Form-the-betai-prefactor-without-large-logarithms.patch](../fixes/puruspe/0003-Form-the-betai-prefactor-without-large-logarithms.patch),
+Patch 0003 (in git history, commit `ab6e5b7`; since part 60 part of [the combined patch](../fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch)),
 applied on top of 0001 and 0002, forms the prefactor x^a (1 - x)^b / B(a, b)
 as R(a) R(b) / R(c) exp(-(a g(d / a) + b g(-d / b))), with c = a + b,
 d = c x - a, R(z) = z^z e^-z / Gamma(z) and g(t) = t - ln(1 + t): every term
@@ -241,6 +244,64 @@ before. CI bounds the worst error per dataset at 3e-12, 4e-13 and 6e-11.
   mean with it, 1.4e-9 with its sign flipped), so no reference point tests
   it; `.cargo/mutants.toml` says so. Extending the grid is left to a later
   part.
+
+**The combined patch (Milestone 5, part 60, 2026-12-11).** The five patches
+are now one,
+[fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch](../fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch)
+(the series of five is in git history, commit `ab6e5b7`; the sections above
+keep their numbers). Besides folding them together it fixes what Fix 0003
+left, the continued fraction's rounding for one small parameter:
+
+- **Where.** For a >= 15, b <= 3000 and x >= 1/2 (and the mirror case
+  b >= 15, a <= 3000, x <= 1/2), the new `betai_small_b` forms the smaller
+  of I and 1 - I as a sum of positive terms instead of the continued
+  fraction. At or above the mean, 1 - I = I_(1-x)(b, a) comes from the
+  series DLMF 8.17.8, whose terms shrink from the start there. Below it, b
+  is split as b0 + n with 0 < b0 <= 1, and DLMF 8.17.21 (DiDonato and
+  Morris, ACM TOMS 18 (1992) 360-373, BUP) adds n positive terms to
+  I_x(a, b0), which comes from their asymptotic expansion BGRAT (same
+  paper, section 9). The terms are summed from the largest down, so the
+  smallest underflow harmlessly. Only the published formulas are used; no
+  code is copied. Choosing 3000 (the existing switch to the quadrature) as
+  the limit on b was best of 1, 40, 300 and 3000 on the random points
+  below.
+- **Grid.** No point fails: worst 1.1e-13 on `betainc` (was 2.1e-12),
+  3.0e-13 on `betainc_large` (unchanged) and 1.7e-14 on `betainc_switch`
+  (was 5.0e-11). CI now bounds the worst error per dataset at 2e-13, 4e-13
+  and 2e-14, and `FIX_BETAI` and `FIX_BETAI_SWITCH` are gone.
+- **Random check, redone** (20,000 points, the seed-2 inputs of the
+  switch-rule comparison below: a, b log-uniform from 0.01 to 1e5; x
+  uniform, within 5 standard deviations of the mean, or within 1e-6 of 0
+  or 1; mpmath's continued fraction at 50 digits):
+
+  | Points | puruspe 0.4.4: above 1e-12, worst | five patches: above 1e-12, worst | combined patch: above 1e-12, worst |
+  |---|---|---|---|
+  | a or b <= 3000 (18,942) | 8,870, 1.3e136 | 206, 1.1e-10 | 0, 3.0e-13 |
+  | both above 3000 (1,058) | 722, 1.0 | 0, 1.0e-13 | 0, 9.5e-14 |
+
+  The worst point, (1290.9, 1539.9, 0.18624), is continued-fraction
+  rounding next to neither 0 nor 1 that the five patches had too (3.0e-13
+  there); only 2 points are above 2e-13. 22 points are more than 10 times
+  less accurate than with the five patches, all at most 8.7e-14. On 5,000
+  more (seed 3, a and b up to 1e8) the worst is 1.2e-13 where a or
+  b <= 3000 (five patches: 2.2e-8, 322 points above 1e-12) and 8.5e-14
+  where both exceed 3000 (8.4e-11). On 9,348 points with b from 1e-4 to 1
+  and a from 15 to 1e7, x close to 1 (below the grid's smallest b), the
+  worst is 2.7e-13 (five patches: 4.8e-3).
+- **Off the grid, a and b above 3000 and not whole numbers.** The
+  quadrature placed its nodes in x, and next to x = 1 those round. It now
+  places them in e = (a + b) t - a, which is exact where it matters. On
+  340 points within 5 standard deviations of the mean with a and b from
+  3000 to 2e9, not whole numbers, the worst is 5.8e-14 (five patches:
+  1.4e-10). At a = 1e9 + 0.1, b = 3001.3 the error was up to 4.5e-10 and
+  is now 1.0e-14 to 5.7e-14; the correction for the rounding of a + b
+  matters there (9.8e-11 to 4.0e-9 with its sign flipped), which a new
+  regression input in the patch now tests.
+- **Regression inputs.** The patch adds 10 inputs with one small parameter
+  to puruspe's `tests/beta_test.rs` (tolerance 1e-13), among them
+  (1e5, 0.05, 0.999999) (five patches 5.0e-11, now 1.6e-16) and the two
+  that failed at 1.3e-12, and tightens the earlier table's tolerance from
+  1e-11 to 1e-12 (largest error left 3.0e-13).
 
 ### History: the first fix 3 and the random spot-checks
 
