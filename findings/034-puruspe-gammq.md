@@ -5,7 +5,9 @@
   for its small-x shortcut)
 - **Severity:** high (silently wrong answers: `gammq(1, 50)` is 0 instead of
   e^-50 = 1.9e-22, `gammq(0.01, 1e-20)` is 1 instead of 0.365)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15); fixed in
+  `crates/puruspe-fix` by patch 0004, 2026-12-11 (Milestone 5, part 58;
+  section "Fix")
 - **Affected inputs:** 180 of the 538 points of
   `reference/data/gamma_sf.jsonl` for `gammq` (Q(a, x) with rate 1,
   tolerance 1e-12), and 20 of the 538 points of `gamma_cdf` for `gammp`
@@ -154,6 +156,57 @@ wrong"). Q(1, x) = e^-x is a closed form for the rows with a = 1.
      lead). A third, smaller cut-off (`log_result < -700.0` returns 0 in
      `gser` and `gcf`) flushes results below about 1e-304 to 0; on the grid
      it only matters at points group 1 already covers.
+
+## Fix
+
+**Fix 0004 (Milestone 5, part 58, 2026-12-11).**
+[fixes/puruspe/0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch](../fixes/puruspe/0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch),
+applied on top of 0001 to 0003, rewrites `gammp` and `gammq`:
+
+- **Prefactor.** x^a e^-x / Gamma(a) is formed as R(a) exp(-a g((x - a) / a)),
+  with R(a) = a^a e^-a / Gamma(a) and g(t) = t - ln(1 + t) from patch 0003's
+  helpers, so no term is larger than the result's logarithm (DiDonato and
+  Morris, ACM TOMS 12 (1986) 377-393). This replaces
+  `a ln x - x - ln_gamma(a)`, whose terms reach 2e9 at a = 1e8.
+- **Large a.** For a >= 20 and |x - a| <= 0.4a the result is Temme's uniform
+  expansion, 1/2 erfc(sqrt(a g)) plus a correction series in 1/a (Temme,
+  SIAM J. Math. Anal. 10 (1979) 757-766; DLMF 8.12.3-8.12.10). Its 12
+  coefficient functions were computed as exact rationals from those
+  formulas and checked against the published c0, c1(0) and c2(0); the
+  truncation error is below 1e-17 of the correction in that region. The
+  quadrature `gammpapprox` and its NaN are gone.
+- **Shortcuts.** The cut-offs at x < a 2^-52, x > a + 20 (sqrt(a) + 1) and
+  `log_result < -700` are removed; the series and continued fraction
+  converge quickly there. x = infinity gives P = 1, Q = 0.
+- **Smaller tail first.** Each function computes the smaller of P and Q
+  directly and the other as 1 minus it.
+
+No Boost, TOMS or other code is copied. The patch adds regression
+inputs to puruspe's `tests/gamma_test.rs`, including `gammp(100, 50)`
+(NaN before) and `gammq(1, 50)` (0 before). Verified as `puruspe_fix::gammp`
+and `puruspe_fix::gammq` (report
+[reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)):
+
+| Dataset | puruspe 0.4.4: failing points, worst | with 0001 to 0004: failing points, worst |
+|---|---|---|
+| `gammainc` (192), `gammp` | 78, NaN (8 NaN; 4.9e-11 otherwise) | 0, 7.7e-14 |
+| `gammainc_large` (51), `gammp` | 25, NaN (19 NaN; 1.5e-6 otherwise) | 0, 8.9e-14 |
+| `gamma_cdf` (538), `gammp` | 175, NaN (23 NaN; 0 instead of 0.635 at a = 0.01, x = 1e-20) | 0, 1.7e-13 |
+| `gamma_sf` (538), `gammq` | 223, NaN (23 NaN; 1 instead of 0.365, 0 instead of 1.9e-22) | 0, 2.3e-13 |
+
+CI bounds the worst error per dataset at 8e-14, 1e-13, 2e-13 and 3e-13.
+**Random check** (Python `random.Random(20261212)`, 6000 points, a
+log-uniform from 0.01 to 1e6, half with x = a + z sqrt(a), z uniform in
+[-35, 35], half with x = a 10^u, u uniform in [-3, 2]; and
+`random.Random(20261213)`, 300 points with a from 1e6 to 1e8; mpmath
+through the `gamma_cdf` and `gamma_sf` routes): with 0004, none above
+1e-12, worst 2.8e-13 for P and 3.4e-13 for Q; puruspe 0.4.4 fails 2,557 for
+P and 4,135 for Q, with NaN. **Not covered by the grid:** a below 0.01,
+where Q = 1 - P for x < a + 1 loses about 2^-53 / Q relative (about 1e-10
+at a = 1e-5), and x below about 2.2e-308 a, where x / a is a rounded
+subnormal number; a small-a formula, as Boost uses, and grid points there
+are left for a later part.
+`puruspe` 0.4.4 itself is unchanged and still fails as listed above.
 
 ## Notes
 

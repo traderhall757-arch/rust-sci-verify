@@ -1,0 +1,687 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 00:30:00 +0000
+Subject: [PATCH] Form the incomplete gamma prefactor without large logarithms
+
+`gammp` and `gammq` multiply a series or continued fraction by the
+prefactor x^a e^-x / Gamma(a), which `gser` and `gcf` formed as
+
+    exp(-x + a ln x - ln_gamma(a)).
+
+The terms in the exponent can be far larger than their sum (about 2e9 at
+a = 1e8), so their rounding becomes a relative error in the result. The
+quadrature branch for a >= 100 (`gammpapprox`) had the same problem in its
+scale factor and integrand, and it returned NaN for every 0.2 a <= x < a
+(it took the logarithm of the negative `xu - x`). Shortcuts also gave wrong
+answers: 0 or 1 for x < a * EPS (P(0.01, 1e-20) is 0.635, not 0), 1 or 0
+for x > a + 20 (sqrt(a) + 1) (Q(1, 50) = e^-50, not 0), and 0 for a
+prefactor below e^-700 (subnormal results).
+
+With d = x - a the prefactor equals
+
+    R(a) exp(-a g(d / a)),
+
+where R(a) = a^a e^-a / Gamma(a) (`rgamma_scaled`, from the previous patch)
+and g(t) = t - ln(1 + t) (`rlog1_scaled`), so every term is of the size of
+the result's logarithm. This is the form of DiDonato and Morris,
+"Computation of the incomplete gamma function ratios and their inverse",
+ACM TOMS 12 (1986) 377-393. d is exact where the series for g is used
+(Sterbenz's lemma).
+
+For a >= 20 and |x - a| <= 0.4 a, where the series and the continued
+fraction need of the order of sqrt(a) terms, the quadrature is replaced
+by Temme's uniform asymptotic expansion (Temme, SIAM J. Math. Anal. 10
+(1979) 757-766; DLMF 8.12.3-8.12.10), as Boost.Math does:
+
+    Q(a, x) = erfc(eta sqrt(a / 2)) / 2
+              + exp(-a eta^2 / 2) / sqrt(2 pi a) sum_k c_k(eta) a^-k,
+
+with a eta^2 / 2 = a g(d / a) formed as above. The Taylor coefficients of
+c_0 to c_11 in eta are exact rationals from the recurrence DLMF 8.12.10,
+rounded to double. Only published formulas are used; no code is copied.
+The shortcuts are removed; x = infinity still gives P = 1 and Q = 0.
+
+Against mpmath (50 and 100 digits) the relative error is at most 2.4e-13
+on 1,319 reference points with a from 0.01 to 1e20, including P(100, 50)
+and P(500, 100), which were NaN.
+---
+ src/beta.rs         |   4 +-
+ src/gamma.rs        | 472 ++++++++++++++++++++++++++++++++------------
+ tests/gamma_test.rs |  45 +++++
+ 3 files changed, 394 insertions(+), 127 deletions(-)
+
+diff --git a/src/beta.rs b/src/beta.rs
+index 2c79cb0..1bfb2d2 100644
+--- a/src/beta.rs
++++ b/src/beta.rs
+@@ -131,7 +131,7 @@ fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
+ /// is at least 0.19 |t|, so n g(t) = d - n l loses at most a few ulps; l
+ /// must then be formed from the original variables, not from 1 + t, which
+ /// is inaccurate next to t = -1.
+-fn rlog1_scaled(n: f64, d: f64, l: f64) -> f64 {
++pub(crate) fn rlog1_scaled(n: f64, d: f64, l: f64) -> f64 {
+     if d >= -0.5 * n && d <= n {
+         rlog1_near_zero(n, d)
+     } else {
+@@ -146,7 +146,7 @@ fn rlog1_scaled(n: f64, d: f64, l: f64) -> f64 {
+ /// summed to 18 terms (the rest is below 1e-17 relative). All terms have
+ /// the sign of the first or are smaller than it, so there is no
+ /// cancellation and the relative error is a few ulps.
+-fn rlog1_near_zero(n: f64, d: f64) -> f64 {
++pub(crate) fn rlog1_near_zero(n: f64, d: f64) -> f64 {
+     let s = d / (2f64 * n + d);
+     let s2 = s * s;
+     let mut sum = 0f64;
+diff --git a/src/gamma.rs b/src/gamma.rs
+index 4552678..d3f0f1b 100644
+--- a/src/gamma.rs
++++ b/src/gamma.rs
+@@ -7,11 +7,11 @@
+ //! - `gammq`: Calculates the regularized upper incomplete gamma function.
+ //! - `invgammp`: Calculates the inverse of the regularized lower incomplete gamma function.
+ 
++use crate::beta::{rlog1_near_zero, rlog1_scaled};
++use crate::error::erfc;
+ use crate::utils::{factorial, polynomial};
+-use crate::{EPS, FPMIN, W, Y};
++use crate::{EPS, FPMIN};
+ use core::f64::consts::PI;
+-const ASWITCH: usize = 100;
+-const NGAU: usize = 18;
+ 
+ /// Calculates the natural logarithm of the gamma function.
+ ///
+@@ -291,33 +291,24 @@ pub fn gammp(a: f64, x: f64) -> f64 {
+     if x == 0f64 {
+         return 0f64;
+     }
+-
+-    // For very small x relative to a, use series (always more accurate)
+-    if x < a * EPS {
+-        return 0f64;
+-    }
+-
+-    // For very large x relative to a, result approaches 1
+-    if x > a + 20.0 * (a.sqrt() + 1.0) {
++    if x == f64::INFINITY {
+         return 1f64;
+     }
+ 
+-    if (a as usize) >= ASWITCH {
+-        // For very small x relative to a, use series instead of quadrature
+-        if x < 0.2 * a {
+-            gser(a, x)
++    if use_temme(a, x) {
++        // Uniform asymptotic expansion for large a near the mean
++        let tail = gamma_temme(a, x);
++        if x < a {
++            tail
+         } else {
+-            // Quadrature for large a
+-            gammpapprox(a, x, IncGamma::P)
++            1f64 - tail
+         }
+     } else if x < a + 1f64 {
+         // Series representation - more accurate for x < a+1
+         gser(a, x)
+     } else {
+         // Continued fraction representation
+-        // Use complementary function to avoid catastrophic cancellation
+-        let result = 1f64 - gcf(a, x);
+-        result.clamp(0.0, 1.0)
++        1f64 - gcf(a, x)
+     }
+ }
+ 
+@@ -348,41 +339,30 @@ pub fn gammq(a: f64, x: f64) -> f64 {
+     if x == 0f64 {
+         return 1f64;
+     }
+-
+-    // For very small x relative to a, result approaches 1
+-    if x < a * EPS {
+-        return 1f64;
+-    }
+-
+-    // For very large x relative to a, result approaches 0
+-    if x > a + 20.0 * (a.sqrt() + 1.0) {
++    if x == f64::INFINITY {
+         return 0f64;
+     }
+ 
+-    if (a as usize) >= ASWITCH {
+-        // For very small x relative to a, use series instead of quadrature
+-        if x < 0.2 * a {
+-            let result = 1f64 - gser(a, x);
+-            result.clamp(0.0, 1.0)
++    if use_temme(a, x) {
++        // Uniform asymptotic expansion for large a near the mean
++        let tail = gamma_temme(a, x);
++        if x < a {
++            1f64 - tail
+         } else {
+-            // Quadrature for large a
+-            gammpapprox(a, x, IncGamma::Q)
++            tail
+         }
+     } else if x < a + 1f64 {
+         // Series representation
+-        // Use complementary function to avoid catastrophic cancellation
+-        let result = 1f64 - gser(a, x);
+-        result.clamp(0.0, 1.0)
++        1f64 - gser(a, x)
+     } else {
+         // Continued fraction representation - more accurate for x >= a+1
+         gcf(a, x)
+     }
+ }
+ 
+-/// Series expansion
++/// Series expansion: P(a, x) = x^a e^-x / Gamma(a) sum_n x^n / (a (a + 1) ... (a + n))
+ fn gser(a: f64, x: f64) -> f64 {
+     const MAXIT: usize = 10_000;
+-    let gln = ln_gamma(a);
+     let mut ap = a;
+     let mut del = 1f64 / a;
+     let mut sum = 1f64 / a;
+@@ -391,34 +371,15 @@ fn gser(a: f64, x: f64) -> f64 {
+         del *= x / ap;
+         sum += del;
+         if del.abs() < sum.abs() * EPS {
+-            // Compute in log space for better numerical stability
+-            let log_result = -x + a * x.ln() - gln;
+-
+-            // Guard against overflow/underflow
+-            if log_result > 700.0 {
+-                return sum * f64::INFINITY;
+-            } else if log_result < -700.0 {
+-                return 0.0;
+-            }
+-
+-            return sum * log_result.exp();
++            break;
+         }
+     }
+-    // Return best estimate if not fully converged
+-    let log_result = -x + a * x.ln() - gln;
+-    if log_result > 700.0 {
+-        sum * f64::INFINITY
+-    } else if log_result < -700.0 {
+-        0.0
+-    } else {
+-        sum * log_result.exp()
+-    }
++    sum * gamma_power_terms(a, x)
+ }
+ 
+-/// Continued Fraction
++/// Continued Fraction: Q(a, x) = x^a e^-x / Gamma(a) times Legendre's continued fraction
+ fn gcf(a: f64, x: f64) -> f64 {
+     const MAXIT: usize = 10_000;
+-    let gln = ln_gamma(a);
+     let mut b = x + 1f64 - a;
+     let mut c = 1f64 / FPMIN;
+     let mut d = 1f64 / b;
+@@ -442,78 +403,85 @@ fn gcf(a: f64, x: f64) -> f64 {
+             break;
+         }
+     }
+-
+-    // Compute in log space for better numerical stability
+-    let log_result = -x + a * x.ln() - gln;
+-
+-    // Guard against overflow/underflow
+-    if log_result > 700.0 {
+-        return h * f64::INFINITY;
+-    } else if log_result < -700.0 {
+-        return 0.0;
+-    }
+-
+-    log_result.exp() * h
++    h * gamma_power_terms(a, x)
+ }
+ 
+-/// Kinds of Incomplete Gamma function
+-#[derive(Debug, Copy, Clone)]
+-enum IncGamma {
+-    P,
+-    Q,
++/// x^a e^-x / Gamma(a) for a > 0 and 0 < x < infinity.
++///
++/// Forming it as exp(a ln x - x - ln_gamma(a)) rounds terms that can be far
++/// larger than their sum (about 2e9 at a = 1e8), and the exponential turns
++/// that absolute error into a relative one. With d = x - a the value equals
++///
++/// R(a) exp(-a g(d / a)),
++///
++/// where R(a) = a^a e^-a / Gamma(a) (see `rgamma_scaled`) and
++/// g(t) = t - ln(1 + t) >= 0, so every term is of the size of the result's
++/// logarithm. This is the form of DiDonato and Morris, "Computation of the
++/// incomplete gamma function ratios and their inverse", ACM TOMS 12 (1986)
++/// 377-393 (their RLOG1 = g); a g(d / a) is a eta^2 / 2 of DLMF 8.12.1.
++/// No code is copied. d = x - a is exact where the series for g is used
++/// (a / 2 <= x <= 2 a, Sterbenz's lemma). Elsewhere a g(d / a) is at least
++/// 0.19 |d|, so the rounding of d (half an ulp) is of the size of the
++/// rounding of a g itself; there ln(x / a) is formed from x and a, not from
++/// 1 + d / a. (x / a rounds to a subnormal number only for x below about
++/// 2.2e-308 a, where its relative rounding error grows; such x are not
++/// tested.) R(a) enters through its logarithm, so the result does not
++/// underflow before it must (R(a) is large for large a).
++fn gamma_power_terms(a: f64, x: f64) -> f64 {
++    let d = x - a;
++    let e = rlog1_scaled(a, d, (x / a).ln());
++    (rgamma_scaled(a).ln() - e).exp()
+ }
+ 
+-/// Gauss Legendre Quadrature (order of 18)
+-fn gammpapprox(a: f64, x: f64, psig: IncGamma) -> f64 {
+-    let a1 = a - 1f64;
+-    let lna1 = a1.ln();
+-    let sqrta1 = a1.sqrt();
+-    let gln = ln_gamma(a);
+-    let xu = if x > a1 {
+-        (a1 + 11.5 * sqrta1).max(x + 6f64 * sqrta1)
+-    } else {
+-        0f64.max((a1 - 7.5 * sqrta1).min(x - 5f64 * sqrta1))
+-    };
+-
+-    // Use log-sum-exp trick for better numerical stability
+-    let mut log_values = Vec::with_capacity(NGAU);
+-    let mut t: f64;
+-    for j in 0..NGAU {
+-        t = x + (xu - x) * Y[j];
+-        let log_term = W[j].ln() + (-(t - a1) + a1 * (t.ln() - lna1));
+-        log_values.push(log_term);
+-    }
+-
+-    // Find maximum for log-sum-exp
+-    let log_max = log_values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
++/// Whether `gamma_temme` is used: a >= 20 and |x - a| <= 0.4 a, close to
++/// the choice Boost.Math makes for this expansion in double precision. Near
++/// the mean the series and the continued fraction need of the order of
++/// sqrt(a) terms (billions at a = 1e20); outside this region they converge
++/// in fewer than 100.
++fn use_temme(a: f64, x: f64) -> bool {
++    a >= 20f64 && (x - a).abs() <= 0.4 * a
++}
+ 
+-    // Compute sum using log-sum-exp trick
++/// The smaller of P(a, x) and Q(a, x) (P for x < a, Q otherwise), for
++/// a >= 20 and |x - a| <= 0.4 a, from Temme's uniform asymptotic expansion
++/// (Temme, "The asymptotic expansion of the incomplete gamma functions",
++/// SIAM J. Math. Anal. 10 (1979) 757-766; DLMF 8.12.3, 8.12.4 and 8.12.8 to
++/// 8.12.10):
++///
++/// Q(a, x) = erfc(eta sqrt(a / 2)) / 2 + R, P(a, x) = erfc(-eta sqrt(a / 2)) / 2 - R,
++/// R = exp(-a eta^2 / 2) / sqrt(2 pi a) sum_k c_k(eta) a^-k,
++///
++/// where eta^2 / 2 = g((x - a) / a) with g(t) = t - ln(1 + t), and eta has
++/// the sign of x - a. The caller forms the other function as 1 minus this
++/// one. a eta^2 / 2 is formed from the exact x - a (Sterbenz's lemma, as
++/// 0.6 a <= x <= 1.4 a), so no large logarithm is rounded. `TEMME` holds the
++/// Taylor coefficients in eta of c_0 to c_11, exact rationals from the
++/// recurrence DLMF 8.12.9-8.12.10 (with Stirling's coefficients, DLMF
++/// 5.11.3, and the series of (x - a) / a in eta) rounded to double; 12 rows
++/// of 19 terms leave a truncation below 1e-17 of R here (|eta| <= 0.471,
++/// a >= 20). Only the published formulas are used; no code is copied.
++fn gamma_temme(a: f64, x: f64) -> f64 {
++    let d = x - a;
++    let half_eta2_a = rlog1_near_zero(a, d);
++    let eta = (2f64 * half_eta2_a / a).sqrt().copysign(d);
+     let mut sum = 0f64;
+-    for log_val in log_values {
+-        if log_val - log_max > -700.0 {
+-            sum += (log_val - log_max).exp();
++    for row in TEMME.iter().rev() {
++        let mut ck = 0f64;
++        for &coef in row.iter().rev() {
++            ck = ck * eta + coef;
+         }
++        sum = sum / a + ck;
+     }
+-
+-    // Compute final answer with overflow/underflow protection
+-    let log_scale = a1 * (lna1 - 1f64) - gln;
+-    let log_ans = log_max + sum.ln() + (xu - x).ln() + log_scale;
+-
+-    let ans = if log_ans > 700.0 {
+-        f64::INFINITY
+-    } else if log_ans < -700.0 {
+-        0.0
++    let r = (-half_eta2_a).exp() / (2f64 * PI * a).sqrt() * sum;
++    // erfc(y) = exp(-y^2) times a smooth factor, and `erfc` forms y^2 = y * y
++    // from the rounded y = sqrt(a eta^2 / 2): the factor exp(y * y - a eta^2 / 2)
++    // (an exact difference of close numbers) puts back the exponent itself.
++    let y = half_eta2_a.sqrt();
++    let half_erfc = 0.5 * erfc(y) * (y * y - half_eta2_a).exp();
++    if d < 0f64 {
++        half_erfc - r
+     } else {
+-        log_ans.exp()
+-    };
+-
+-    // Clamp results to [0, 1] and handle the P vs Q case
+-    match psig {
+-        IncGamma::P => {
+-            let result = 1f64 - ans;
+-            result.clamp(0.0, 1.0)
+-        }
+-        IncGamma::Q => ans.clamp(0.0, 1.0),
++        half_erfc + r
+     }
+ }
+ 
+@@ -644,3 +612,257 @@ const LN_GAMMA_STIRLING: [f64; 8] = [
+ 
+ /// ln(2 pi) / 2 - 1/2, rounded to the nearest double.
+ const LN_GAMMA_STIRLING_CONST: f64 = 0.4189385332046727;
++const TEMME: [[f64; 19]; 12] = [
++    [
++        -0.3333333333333333,
++        0.08333333333333333,
++        -0.014814814814814815,
++        0.0011574074074074073,
++        0.0003527336860670194,
++        -0.0001787551440329218,
++        3.919263178522438e-05,
++        -2.185448510679992e-06,
++        -1.85406221071516e-06,
++        8.296711340953087e-07,
++        -1.7665952736826078e-07,
++        6.707853543401498e-09,
++        1.0261809784240309e-08,
++        -4.382036018453353e-09,
++        9.14769958223679e-10,
++        -2.5514193994946248e-11,
++        -5.830772132550426e-11,
++        2.4361948020667415e-11,
++        -5.0276692801141755e-12,
++    ],
++    [
++        -0.001851851851851852,
++        -0.003472222222222222,
++        0.0026455026455026454,
++        -0.0009902263374485596,
++        0.00020576131687242798,
++        -4.018775720164609e-07,
++        -1.8098550334489977e-05,
++        7.64916091608111e-06,
++        -1.6120900894563446e-06,
++        4.647127802807434e-09,
++        1.378633446915721e-07,
++        -5.752545603517705e-08,
++        1.1951628599778148e-08,
++        -1.7543241719747647e-11,
++        -1.0091543710600413e-09,
++        4.162792991842583e-10,
++        -8.56390702649298e-11,
++        6.067215101604758e-14,
++        7.1624989648114856e-12,
++    ],
++    [
++        0.004133597883597883,
++        -0.0026813271604938273,
++        0.0007716049382716049,
++        2.0093878600823047e-06,
++        -0.0001073665322636516,
++        5.2923448829120125e-05,
++        -1.2760635188618728e-05,
++        3.423578734096138e-08,
++        1.3721957309062934e-06,
++        -6.298992138380055e-07,
++        1.4280614206064242e-07,
++        -2.0477098421990866e-10,
++        -1.409252991086752e-08,
++        6.228974084922022e-09,
++        -1.3670488396617114e-09,
++        9.428356159014678e-13,
++        1.2872252400089318e-10,
++        -5.5645956134363323e-11,
++        1.197593554636698e-11,
++    ],
++    [
++        0.0006494341563786008,
++        0.00022947209362139917,
++        -0.0004691894943952557,
++        0.00026772063206283885,
++        -7.561801671883977e-05,
++        -2.396505113867297e-07,
++        1.1082654115347302e-05,
++        -5.6749528269915965e-06,
++        1.4230900732435883e-06,
++        -2.7861080291528143e-11,
++        -1.6958404091930278e-07,
++        8.099464905388083e-08,
++        -1.9111168485973655e-08,
++        2.3928620439808118e-12,
++        2.0620131815488797e-09,
++        -9.460496661855133e-10,
++        2.1541049775774907e-10,
++        -1.388823336813903e-14,
++        -2.1894761681963938e-11,
++    ],
++    [
++        -0.0008618882909167117,
++        0.0007840392217200666,
++        -0.0002990724803031902,
++        -1.4638452578843418e-06,
++        6.641498215465122e-05,
++        -3.968365047179435e-05,
++        1.1375726970678419e-05,
++        2.507497226237533e-10,
++        -1.6954149536558305e-06,
++        8.907507532205309e-07,
++        -2.292934834000805e-07,
++        2.956794137544049e-11,
++        2.8865829742708783e-08,
++        -1.4189739437803219e-08,
++        3.4463580499464896e-09,
++        -2.3024517174528067e-13,
++        -3.9409233028046403e-10,
++        1.86023389685045e-10,
++        -4.356323005056618e-11,
++    ],
++    [
++        -0.00033679855336635813,
++        -6.972813758365857e-05,
++        0.0002772753244959392,
++        -0.00019932570516188847,
++        6.797780477937208e-05,
++        1.419062920643967e-07,
++        -1.3594048189768693e-05,
++        8.018470256334202e-06,
++        -2.291481176508095e-06,
++        -3.252473551298454e-10,
++        3.4652846491085265e-07,
++        -1.8447187191171344e-07,
++        4.8240967037894184e-08,
++        -1.7989466721743514e-14,
++        -6.306194500013523e-09,
++        3.162417628774568e-09,
++        -7.840924253697429e-10,
++        5.192679165254041e-15,
++        9.358944242306784e-11,
++    ],
++    [
++        0.0005313079364639922,
++        -0.0005921664373536939,
++        0.0002708782096718045,
++        7.902353232660328e-07,
++        -8.153969367561969e-05,
++        5.61168275310625e-05,
++        -1.8329116582843375e-05,
++        -3.0796134506033047e-09,
++        3.465155368803609e-06,
++        -2.0291327396058603e-06,
++        5.788792863149004e-07,
++        2.338630673826657e-13,
++        -8.828600746330484e-08,
++        4.7435958880408125e-08,
++        -1.2545415020710383e-08,
++        8.649648858010293e-14,
++        1.6846058979264062e-09,
++        -8.575492823577594e-10,
++        2.1598224929232125e-10,
++    ],
++    [
++        0.00034436760689237765,
++        5.171790908260592e-05,
++        -0.00033493161081142234,
++        0.0002812695154763237,
++        -0.00010976582244684731,
++        -1.2741009095484485e-07,
++        2.7744451511563645e-05,
++        -1.8263488805711332e-05,
++        5.7876949497350525e-06,
++        4.93875893393627e-10,
++        -1.0595367014026043e-06,
++        6.166714376110408e-07,
++        -1.7562973359060463e-07,
++        -1.297447328701544e-12,
++        2.695423606288966e-08,
++        -1.4578352908731272e-08,
++        3.887645959386175e-09,
++        -3.881002251019412e-17,
++        -5.327994173877286e-10,
++    ],
++    [
++        -0.0006526239185953094,
++        0.0008394987206720873,
++        -0.000438297098541721,
++        -6.969091458420552e-07,
++        0.00016644846642067547,
++        -0.00012783517679769218,
++        4.629953263691304e-05,
++        4.557909867922708e-09,
++        -1.0595271125805195e-05,
++        6.783342904865167e-06,
++        -2.1075476666258803e-06,
++        -1.7213731432817144e-11,
++        3.773587741611098e-07,
++        -2.1867506700122867e-07,
++        6.220228804018927e-08,
++        6.597703826733e-16,
++        -9.590386497425686e-09,
++        5.213214492280807e-09,
++        -1.3991589583935709e-09,
++    ],
++    [
++        -0.0005967612901927463,
++        -7.204895416020011e-05,
++        0.0006782308837667328,
++        -0.0006401475260262758,
++        0.00027750107634328704,
++        1.819700838046515e-07,
++        -8.479507117068503e-05,
++        6.105192082501531e-05,
++        -2.1073920183404862e-05,
++        -8.858589014125599e-10,
++        4.5284535953805374e-06,
++        -2.8427815022504407e-06,
++        8.708234177864641e-07,
++        3.6886101871706966e-12,
++        -1.534469519070206e-07,
++        8.862466778790695e-08,
++        -2.5184812301826817e-08,
++        -1.0225912098215092e-14,
++        3.896947075815478e-09,
++    ],
++    [
++        0.0013324454494800656,
++        -0.0019144384985654776,
++        0.0011089369134596636,
++        9.9324041226423e-07,
++        -0.0005087450129309319,
++        0.00042735056665392886,
++        -0.00016858853767910798,
++        -8.1301893922785e-09,
++        4.5284402370562144e-05,
++        -3.127053674781734e-05,
++        1.044986828530338e-05,
++        4.8435226265680926e-11,
++        -2.148256587345626e-06,
++        1.329369701097492e-06,
++        -4.029569309210103e-07,
++        -1.756787766632329e-13,
++        7.014504316366825e-08,
++        -4.040787734999483e-08,
++        1.1474026743371964e-08,
++    ],
++    [
++        0.001579727660730835,
++        0.00016251626278391583,
++        -0.0020633421035543276,
++        0.00213896861856891,
++        -0.0010108559391263003,
++        -3.99127055299192e-07,
++        0.0003623502508476469,
++        -0.00028143901463712157,
++        0.00010449513336495887,
++        2.12114184918303e-09,
++        -2.5779417251947842e-05,
++        1.7281818956040464e-05,
++        -5.641377387290428e-06,
++        -1.1024320105776174e-11,
++        1.1223224418895174e-06,
++        -6.869339637952674e-07,
++        2.0653236975414888e-07,
++        4.6714772409838506e-14,
++        -3.5609886164949055e-08,
++    ],
++];
+diff --git a/tests/gamma_test.rs b/tests/gamma_test.rs
+index 386b5bf..a8fb2e7 100644
+--- a/tests/gamma_test.rs
++++ b/tests/gamma_test.rs
+@@ -1091,3 +1091,48 @@ const INVGAMMP_TABLE: [(f64, f64, f64); 42] = [
+         1.87831173933125e+01,
+     ),
+ ];
++
++#[test]
++fn test_incomplete_gamma_regressions() {
++    // Reference values from mpmath at 50 and 100 digits.
++    // NaN before: the quadrature took the logarithm of a negative number.
++    assert_relative_eq!(
++        gammp(100.0, 50.0),
++        3.200065324585125e-10,
++        max_relative = 1e-13
++    );
++    assert_relative_eq!(
++        gammp(500.0, 100.0),
++        3.8087542289264636e-178,
++        max_relative = 1e-13
++    );
++    assert_relative_eq!(
++        gammp(1e8, 9.97e7),
++        1.990882289646706e-198,
++        max_relative = 1e-12
++    );
++    // Lost digits in the prefactor x^a e^-x / Gamma(a).
++    assert_relative_eq!(gammp(50.0, 50.0), 0.5188083154720433, max_relative = 1e-14);
++    assert_relative_eq!(
++        gammq(1e6, 1.03e6),
++        3.262430144876734e-194,
++        max_relative = 1e-12
++    );
++    // Shortcuts that returned 0 or 1.
++    assert_relative_eq!(
++        gammq(1.0, 50.0),
++        1.9287498479639178e-22,
++        max_relative = 1e-14
++    );
++    assert_relative_eq!(
++        gammq(0.01, 1e-20),
++        0.36544207945100327,
++        max_relative = 1e-14
++    );
++    assert_relative_eq!(gammp(0.01, 1e-20), 0.6345579205489967, max_relative = 1e-14);
++    // A subnormal result, flushed to 0 before (2.7852507e-316 to 8 digits).
++    assert!((gammp(200.0, 2.0) / 2.7852507e-316 - 1.0).abs() < 1e-7);
++    // Limits.
++    assert_eq!(gammp(3.0, f64::INFINITY), 1.0);
++    assert_eq!(gammq(3.0, f64::INFINITY), 0.0);
++}
+-- 
+2.43.0
+

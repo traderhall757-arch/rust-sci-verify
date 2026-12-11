@@ -1,7 +1,7 @@
 [package]
 name = "puruspe-fix"
 version = "0.1.0"
-description = "puruspe 0.4.4 betai and ln_gamma with the fixes in fixes/puruspe/, so the harness can verify them"
+description = "puruspe 0.4.4 betai, ln_gamma, gammp and gammq with the fixes in fixes/puruspe/, so the harness can verify them"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -20,8 +20,9 @@ patch = [
     "fixes/puruspe/0001-Fix-betai-for-large-a-and-b.patch",
     "fixes/puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch",
     "fixes/puruspe/0003-Form-the-betai-prefactor-without-large-logarithms.patch",
+    "fixes/puruspe/0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch",
 ]
-items = { "src/beta.rs" = ["betai", "betacf", "betaiapprox", "beta_power_terms", "sum_and_error", "rlog1_scaled", "rlog1_near_zero", "SWITCH"], "src/lib.rs" = ["EPS", "FPMIN", "Y", "W"], "src/gamma.rs" = ["ln_gamma", "ln_gamma_near_two", "ln_gamma_stirling_rest", "rgamma_scaled", "LN_GAMMA_NEAR_TWO", "LN_GAMMA_STIRLING", "LN_GAMMA_STIRLING_CONST"] }
+items = { "src/beta.rs" = ["betai", "betacf", "betaiapprox", "beta_power_terms", "sum_and_error", "rlog1_scaled", "rlog1_near_zero", "SWITCH"], "src/lib.rs" = ["EPS", "FPMIN", "Y", "W"], "src/gamma.rs" = ["ln_gamma", "ln_gamma_near_two", "ln_gamma_stirling_rest", "rgamma_scaled", "LN_GAMMA_NEAR_TWO", "LN_GAMMA_STIRLING", "LN_GAMMA_STIRLING_CONST", "gammp", "gammq", "gser", "gcf", "gamma_power_terms", "use_temme", "gamma_temme", "TEMME"], "src/error.rs" = ["erfc", "erfccheb", "NCOEF", "COF"] }
 
 [lints]
 workspace = true
