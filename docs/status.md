@@ -1717,15 +1717,43 @@ _Updated at the end of every session. Start here._
   - Mutation exclusions added for method boundaries (`rgamma_scaled`,
     `rlog1_scaled`), the quadrature window's width and edge in `betai`, and
     that correction.
+- **Milestone 5, part 58: `gammp` and `gammq` in the puruspe fix**.
+  `fixes/puruspe/0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch`
+  (on top of 0003; not submitted) and its copy in `crates/puruspe-fix`,
+  which now also verifies `gammp`, `gammq` and (unchanged, because the new
+  code calls it) `erfc`.
+  - Prefactor x^a e^-x / Gamma(a) = R(a) exp(-a g((x - a) / a)) with part
+    57's R and g (DiDonato and Morris, ACM TOMS 12, 1986; no code copied),
+    in place of exp(a ln x - x - ln_gamma(a)).
+  - For a >= 20 and |x - a| <= 0.4 a, Temme's uniform expansion (SIAM J.
+    Math. Anal. 10, 1979; DLMF 8.12.3-8.12.10), 12 coefficient functions
+    computed as exact rationals. It replaces the quadrature `gammpapprox`
+    (the NaN of finding 002).
+  - The shortcuts of finding 034 (x < a 2^-52, x > a + 20 (sqrt(a) + 1),
+    results below e^-700) are gone; each function computes the smaller of
+    P and Q directly.
+  - Results, failing points and worst error (puruspe 0.4.4 before):
+    `gammainc` 0, 7.7e-14 (78, NaN); `gammainc_large` 0, 8.9e-14 (25,
+    NaN); `gamma_cdf` 0, 1.7e-13 (175, NaN); `gamma_sf` 0, 2.3e-13 (223,
+    NaN). CI bounds 8e-14, 1e-13, 2e-13, 3e-13; `erfc` 8e-14. 6,300 random
+    points (seeds 20261212 and 20261213, a from 0.01 to 1e8): worst 2.8e-13
+    for P, 3.4e-13 for Q (0.4.4 fails 2,557 and 4,135).
+  - Findings 002 and 034 marked fixed in the fix crate (puruspe 0.4.4
+    itself still fails as listed). No new finding (next number stays 082).
+  - Not covered by the grid: a below 0.01 (Q = 1 - P for x < a + 1 loses
+    about 2^-53 / Q; Boost has a small-a formula) and x below about
+    2.2e-308 a (x / a subnormal, rounded).
+  - Mutation exclusions added, each tried by hand on a copy: the series and
+    continued fraction boundary x < a + 1, Temme's region boundaries, the
+    convergence tests and Lentz guards in `gser` and `gcf`, and two in
+    `erfc`.
 
 ## Next
 
 1. **Milestones 5 and 6 are under way** (owner's go-ahead 2026-12-10: run
    parts 56 to 64 one at a time, each merging its own PR, then pause).
-   Parts 56 (`ln_gamma`) and 57 (`betai` prefactor) are done. **Next:
-   part 58**, then in order:
-   - **58**: a prefactor like part 57's for `gammp`/`gammq` (`gammainc`, `gammainc_large`,
-     and the gamma distribution cdf/sf data; finding 002).
+   Parts 56 (`ln_gamma`), 57 (`betai` prefactor) and 58 (`gammp`/`gammq`)
+   are done. **Next: part 59**, then in order:
    - **59**: `invbetai` and `invgammp` rerun on top of the new fixes.
    - **60**: one revised patch series, the findings it fixes, the random
      20,000-point `betai` check redone, and a proposal for tighter
@@ -1733,7 +1761,10 @@ _Updated at the end of every session. Start here._
      continued fraction's rounding for one very small parameter near the
      mean (13 points, up to 5.0e-11; a series for the complement, as Boost
      uses for small b), and `betainc_large` points with a, b above 1e5 or
-     non-integer (see part 57).
+     non-integer (see part 57). From part 58: `gammp`/`gammq` now pass
+     every gamma point with a worst of 2.3e-13 (a candidate for a tighter
+     tolerance), Q for a below 0.01 (a small-a formula, as Boost uses),
+     and grid points with subnormal x.
    - **61 to 64** (Milestone 6, the gap map): the list of commonly used
      SciPy functions; their Rust counterparts and what is already checked;
      spot checks of the Rust versions not yet tested (may split); scores

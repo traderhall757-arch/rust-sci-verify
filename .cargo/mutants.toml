@@ -87,4 +87,40 @@ exclude_re = [
   # flipped. Extending the grid there is left to a later part.
   # reason: no reference point reaches it (a + b exact on the whole grid).
   'crates/puruspe-fix/src/lib\.rs:\d+:34: replace \+ with - in betaiapprox$',
+  # gammp and gammq (fixes/puruspe/0004). Below a + 1 the series, above it
+  # the continued fraction (Numerical Recipes 6.2). `x <= a + 1` (column 17)
+  # only moves the point x = a + 1 itself; for P, `x < a * 1` also hands
+  # a <= x < a + 1 to 1 - (continued fraction), which converges there and
+  # loses nothing since P >= 1/2. Tried by hand on a copy (all four gamma
+  # datasets stay at 0 failures and within their CI bounds); for Q the
+  # same `*` mutant is caught (2.0e-12 at a = x = 0.01).
+  # reason: chooses between two methods that give the same verdicts.
+  'crates/puruspe-fix/src/lib\.rs:\d+:17: replace < with <= in (gammp|gammq)$',
+  # reason: chooses between two methods that give the same verdicts.
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace \+ with \* in gammp$',
+  # Temme's expansion is used for a >= 20 and |x - a| <= 0.4 a; `>` and `<`
+  # only hand the boundary itself to the series or continued fraction,
+  # which are accurate there too (all three grids have points at a = 20;
+  # none lies on |x - a| = 0.4 a). Tried by hand: no change in any verdict
+  # or bound.
+  # reason: equivalent up to the last ulps at a single boundary value.
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace (>= with >|<= with <) in use_temme$',
+  # The convergence tests of gser and gcf (`del.abs() < sum.abs() * EPS`,
+  # `(del - 1).abs() < EPS`) and gcf's Lentz guards against division by
+  # zero (`d.abs() < FPMIN`, `c.abs() < FPMIN`, which fire only on exact
+  # cancellation, as in betacf above). With `<=` the tests differ only at
+  # equality; with `==` the loop runs its 10,000 iterations, but the terms
+  # after convergence no longer change the result. Tried by hand: no change
+  # in any verdict or bound.
+  # reason: equivalent, the loops stop later with the same result.
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace < with (<=|==) in (gser|gcf)$',
+  # erfc (unchanged upstream code, copied because gamma_temme calls it):
+  # at x = 0 both branches return erfccheb(0) = 1.
+  # reason: equivalent, same result for every input.
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace >= with > in erfc$',
+  # erfccheb sums COF[1..NCOEF - 1] and so skips the last coefficient,
+  # COF[27] (upstream's choice); `NCOEF / 1` (column 24) adds it, which
+  # changes no result on the erfc grid beyond its bound.
+  # reason: the change is invisible in double precision.
+  'crates/puruspe-fix/src/lib\.rs:\d+:24: replace - with / in erfccheb$',
 ]

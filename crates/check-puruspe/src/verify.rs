@@ -448,14 +448,20 @@ fn puruspe_matches_reference() {
     finish("puruspe", &results);
 }
 
-/// The fixes in `fixes/puruspe/`: `betai` on the same data as
-/// `puruspe::betai`, and `ln_gamma` on the gammaln points where it is
-/// defined. The remaining `betai` failures are rounding in the continued
-/// fraction (finding 001), so the expected lists alone would not notice a
-/// wrong answer at a listed point; the bounds below (the verified accuracy
-/// documented in `puruspe_fix`, per dataset: worst errors 2.1e-12, 3.0e-13
-/// and 5.0e-11, rounded up) do. The `betainc_large` bound also tells the
-/// quadrature near the mean from the continued fraction there (4.4e-13).
+/// The fixes in `fixes/puruspe/`: `betai`, `gammp`, `gammq` and `erfc` on
+/// the same data as their puruspe originals, and `ln_gamma` on the gammaln
+/// points where it is defined. The remaining `betai` failures are rounding
+/// in the continued fraction (finding 001), so the expected lists alone
+/// would not notice a wrong answer at a listed point; the bounds below (the
+/// verified accuracy documented in `puruspe_fix`, per dataset: worst errors
+/// 2.1e-12, 3.0e-13 and 5.0e-11, rounded up) do. The `betainc_large` bound
+/// also tells the quadrature near the mean from the continued fraction there
+/// (4.4e-13). `gammp` and `gammq` pass every point; their bounds (worst
+/// errors 7.7e-14, 8.9e-14, 1.7e-13 and 2.3e-13, rounded up) are 4 to 13
+/// times below the 1e-12 tolerance, so they notice a loss of accuracy that
+/// the tolerance would not (for example the rounding of y^2 inside `erfc`,
+/// which `gamma_temme` corrects). `erfc` is unchanged puruspe code that
+/// `gamma_temme` calls (worst 7.7e-14).
 #[test]
 fn puruspe_fix_matches_reference() {
     let betai = |p: &Point| {
@@ -465,6 +471,7 @@ fn puruspe_fix_matches_reference() {
             p.scalar("x"),
         ))
     };
+    let gammp = |p: &Point| Outcome::scalar(puruspe_fix::gammp(p.scalar("a"), p.scalar("x")));
     let results = [
         Check {
             function: "puruspe_fix::betai",
@@ -498,9 +505,42 @@ fn puruspe_fix_matches_reference() {
         .run_on(gamma_not_negative(), |p| {
             Outcome::scalar(puruspe_fix::ln_gamma(p.scalar("x")))
         }),
+        Check {
+            function: "puruspe_fix::gammp",
+            dataset: "gammainc",
+            expected: &[],
+        }
+        .run(gammp),
+        Check {
+            function: "puruspe_fix::gammp",
+            dataset: "gammainc_large",
+            expected: &[],
+        }
+        .run(gammp),
+        Check {
+            function: "puruspe_fix::gammp",
+            dataset: "gamma_cdf",
+            expected: &[],
+        }
+        .run(gammp),
+        Check {
+            function: "puruspe_fix::gammq",
+            dataset: "gamma_sf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(puruspe_fix::gammq(p.scalar("a"), p.scalar("x")))),
+        Check {
+            function: "puruspe_fix::erfc",
+            dataset: "erfc",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(puruspe_fix::erfc(p.scalar("x")))),
     ];
     finish("puruspe-fix", &results);
-    for (result, bound) in results.iter().zip([3e-12, 4e-13, 6e-11, 1e-15]) {
+    let bounds = [
+        3e-12, 4e-13, 6e-11, 1e-15, 8e-14, 1e-13, 2e-13, 3e-13, 8e-14,
+    ];
+    for (result, bound) in results.iter().zip(bounds) {
         let worst = result.points.iter().map(|p| p.error).fold(0.0, f64::max);
         assert!(
             worst <= bound,
