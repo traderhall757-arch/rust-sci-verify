@@ -6,8 +6,8 @@ C (missing special functions). Built in four parts:
 
 | Part | Adds | Status |
 |---|---|---|
-| 61 | The commonly used SciPy functions in six modules, and how "commonly used" was judged | done (this file) |
-| 62 | Each function's Rust counterpart (crate and function) or "none", and what this repository already checks | to do |
+| 61 | The commonly used SciPy functions in six modules, and how "commonly used" was judged | done (sections before part 62) |
+| 62 | Each function's Rust counterpart (crate and function) or "none", and what this repository already checks | done (section "Part 62") |
 | 63 | Spot checks of Rust counterparts this repository has not tested | to do |
 | 64 | A score per function and an order for Phases B and C | to do |
 
@@ -309,3 +309,180 @@ own CSV in `docs/gap-map/` keyed the same way) rather than rewriting part 61's:
   repository already checks it (dataset, report, findings).
 - **63:** spot-check results for counterparts not yet checked here.
 - **64:** a score per name and the resulting order for Phases B and C.
+
+## Part 62: Rust counterparts, and what this repository already checks
+
+Desk research, 2026-12-11. One row per name on lists A and B, and for a
+distribution one row per method the corpus calls (`scipy.stats.norm.ppf`):
+181 rows for the 141 names, in `docs/gap-map/rust-match.csv`. The 100 crates
+read are in `docs/gap-map/rust-crates.csv`.
+
+### What it found
+
+- **140 of the 141 names have a Rust counterpart** in at least one crate.
+  The one without is `scipy.integrate.cumulative_trapezoid` (running
+  integral of samples).
+  - List A (73): 59 names matched in full, 9 only in part, 4 distributions
+    with some methods matched only in part or not at all (`norm`, `chi2`,
+    `t`, `binom`), and `cumulative_trapezoid`.
+  - List B (68): 53 in full, 15 only in part.
+  - By row: 149 full, 29 partial, 3 none (`cumulative_trapezoid`, and
+    `expect` of `norm` and `chi2`: no crate integrates an arbitrary function
+    against a distribution).
+- **38 crates** are the matched (primary) crate for at least one row; most
+  rows go to statrs (56), xsf (20), scirs2-interpolate (13), basin (9),
+  scirs2-signal (9), anofox-statistics (8), argmin (7), libm (6) and sci-rs
+  (6).
+- **Already checked here: 29 rows check the matched crate itself**, over 15
+  names: `special` `gamma`, `gammaln`, `digamma`, `gammainc`, `ndtr`; the
+  distributions `norm`, `chi2`, `t`, `f`, `binom`, `gamma`, `beta` (their
+  `cdf`, `sf`, `ppf` and `pmf`); and `chisquare`, `ttest_1samp`,
+  `mannwhitneyu`. libm's `tgamma` and `lgamma` count as checked because the
+  `special` crate calls them, at the same version, for `Gamma::gamma` and
+  `Gamma::ln_gamma` (part 8).
+- **11 rows are checked only through another crate** (11 `special` names:
+  the matched crate is libm, statrs or xsf, while this repository checks
+  puruspe's or statrs's version): `erf`, `erfc`, `erfinv`, `beta`,
+  `gammaincc`, `iv`, `jv`, `j0`, `j1`, `k0`, `wofz`. **4 rows are checked
+  in part**: `polygamma` (order 1, through `special`'s `trigamma`),
+  `loggamma` (real positive arguments, through statrs `ln_gamma`), and
+  `interval` of `norm` and `t` (through their checked `inverse_cdf`).
+- **Not tested by anyone here: 134 rows with a Rust counterpart** (plus the
+  3 with none). That is every `signal`, `integrate`, `optimize` and
+  `interpolate` name, 14 `special` names, and 43 `stats` rows. They are
+  listed for part 63 below.
+
+Matching says a crate offers the function, not that it is right; accuracy is
+part 63's question.
+
+### Method
+
+- **Which crates.** Searches of crates.io (its public API, with a generic
+  client name) by SciPy name and by topic (special functions, statistics,
+  signal processing, optimisation, interpolation, integration), plus the
+  three crates this repository already verifies. A crate
+  stayed in if it had at least 5,000 downloads in all. 100 crates.
+- **How they were read.** Each crate's published archive (`.crate`, latest
+  version on 2026-12-11) was downloaded from crates.io's static host, its
+  SHA-256 compared with the checksum crates.io lists (in `rust-crates.csv`),
+  and its source read. Nothing was built or run. docs.rs could not be
+  reached from this environment, so `source` gives the file and line inside
+  the published archive (the files docs.rs renders). A script confirmed
+  that every file and line cited exists, and that each matched item's line
+  names it.
+- **What counts.** Only items a user can reach (public, through `pub mod`
+  or `pub use`); methods on public types count.
+  - `full`: computes the same quantity from the same main inputs; missing
+    minor options (axis, keyword arguments) are named in `note`.
+  - `partial`: only part of it: one method of several, 1-D only, no
+    p-value, integers only, no bounds, a fixed window type, or a different
+    algorithm that gives a different answer.
+  - `none`: no crate read has it.
+- **Which crate is the match.** Of the `full` matches, the one with the
+  most downloads in the last 90 days (crates.io's "recent" count,
+  2026-12-11); with no `full` match, the most downloaded `partial` one. All
+  others are in `other_matches`. One exception: `OptimizeResult` stays with
+  basin, the crate matched for `minimize`, as the list above asked to match
+  it with its solvers (argmin's result type has more downloads).
+- **Distributions.** statrs has `cdf`, `sf`, `inverse_cdf` (SciPy's `ppf`),
+  `pdf`, `ln_pdf`, `pmf` and sampling, but no `isf`, `logcdf`, `expect`,
+  `interval` or moments of order n. `isf` and `logcdf` are matched to the
+  SciPy-style functions of xsf (`ndtri`, `chdtri`, `stdtri`,
+  `gammainccinv`, `betainccinv`, `log_ndtr`) or to cdflib's
+  `inverse_ccdf`; `interval` and `moment` are partial.
+- **Checked here.** From `docs/status.md`, `reports/` and `findings/`.
+  `checked_here` is `yes` (this repository checks the matched crate's
+  item), `other crate` (only another crate's version of the function is
+  checked), `partly` (only some inputs or orders), or `no`.
+  `checked_where` names the item, the part ("part N" in the numbering of
+  Milestones 4 to 6; "M2 part N" for Milestone 2), the datasets and the
+  findings; a script confirmed that every cited finding and dataset exists.
+- **Bindings and licences.** Four crates bind C, C++ or Fortran libraries
+  (nlopt, highs, splinify, lbfgsb; column `binding`); only splinify is a
+  match (`splprep`, partial). Two are GPL-3.0: rusty-fitpack (matched for
+  `UnivariateSpline` and `InterpolatedUnivariateSpline`) and scilib (other
+  matches only).
+- The search and scan scripts were scratch work and are not committed
+  (rule 6); this section describes them.
+
+### For part 63: Rust counterparts nobody here has tested
+
+The 134 rows with `checked_here` = `no` and a counterpart, by module and
+matched crate:
+
+- **special (14):** xsf 8 (`binom`, `logsumexp`, `hyp2f1`, `sph_harm_y`,
+  `xlogy`, `jn_zeros`, `entr`, `inv_boxcox`); statrs 4 (`expit`,
+  `factorial`, `betaln`, `logit`); num-integer (`comb`); special
+  (`ellipk`).
+- **stats (43):** statrs 20 (`pdf`, `logpdf`, `rvs`, `moment` of the
+  distributions; `gaussian_kde`, `rankdata`, `skew`, `gmean`,
+  `rv_continuous`, `multivariate_normal.logpdf`); anofox-statistics 8
+  (`pearsonr`, `spearmanr`, `kendalltau`, `ttest_ind`, `wilcoxon`,
+  `chi2_contingency`, `studentized_range` `sf` and `ppf`); xsf 6 (`isf` of
+  `norm`, `chi2`, `t`, `gamma`, `beta`, and `norm.logcdf`); cdflib 2
+  (`f.isf`, `binom.isf`); ndarray-stats 2 (`kurtosis`, `entropy`);
+  scirs2-stats 2 (`mode`, `iqr`); linregress, sci-rs (`zscore`), u-numflow
+  (`boxcox`).
+- **signal (27):** scirs2-signal 9 (`lfilter`, `hilbert`, `get_window`,
+  `savgol_filter`, `freqz`, `detrend`, `tf2zpk`, `firwin`, `cheby2`); sci-rs
+  5 (`butter`, `sosfiltfilt`, `sosfilt`, `iirfilter`, `lfilter_zi`);
+  ndarray-conv 3 (`convolve`, `fftconvolve`, `correlate`); find_peaks 2
+  (`find_peaks`, `argrelmax`); rubato 2 (`resample`, `resample_poly`);
+  welch-sde (`welch`), butterworth (`filtfilt`), scirs2-stats
+  (`periodogram`), numeris (`medfilt`), windowfunctions (`windows.hann`),
+  biquad (`iirnotch`).
+- **integrate (6):** scirs2-integrate 3 (`odeint`, `solve_ivp`, `dblquad`);
+  gauss-quad 2 (`trapezoid`, `simpson`); quadrature (`quad`).
+- **optimize (27):** basin 9 (`minimize`, `least_squares`, `root_scalar`,
+  `fmin_l_bfgs_b`, `differential_evolution`, `fmin_slsqp`, `Bounds`,
+  `NonlinearConstraint`, `OptimizeResult`); argmin 7 (`minimize_scalar`,
+  `brentq`, `fmin`, `fmin_bfgs`, `fmin_cg`, `brent`, `fminbound`);
+  levenberg-marquardt 3 (`leastsq`, `root`, `fsolve`); good_lp 2
+  (`linprog`, `LinearConstraint`); rmpfit (`curve_fit`), nnls, lsap
+  (`linear_sum_assignment`), roots (`newton`), scirs2-optimize
+  (`fmin_powell`), peroxide (`bisect`).
+- **interpolate (17):** scirs2-interpolate 13; rusty-fitpack 2
+  (`UnivariateSpline`, `InterpolatedUnivariateSpline`); ndarray-interp
+  (`CubicSpline`); splinify (`splprep`).
+
+The 15 `other crate` and `partly` rows have an untested matched crate too
+(for example libm's `erf`, while puruspe's is checked).
+
+Notes for part 63:
+
+- xsf 0.7.0 (BSD-3-Clause) is a Rust translation of SciPy's own special
+  function library. It has every `special` name on both lists and the
+  SciPy-style distribution functions, so a check of it covers many rows at
+  once, including the 11 functions this repository checks only in another
+  crate.
+- Read in the source, not run (leads, not findings):
+  - scirs2-signal `convolve` in "same" mode returns a hard-coded output for
+    the inputs [1, 2, 3] and [0.5, 0.5]; `correlate` calls it.
+  - scirs2-signal `firwin` uses wc/pi instead of wc for the centre tap
+    before normalising; its `cheby2` poles do not follow SciPy's `cheb2ap`;
+    its `tf_to_zpk` can drop repeated roots of degree above 2; its legacy
+    `welch` has an extra 1/nperseg factor and does not double the one-sided
+    spectrum.
+  - windowfunctions' Hamming window uses 0.53836 and 0.46164, not SciPy's
+    0.54 and 0.46.
+  - scirs2-ndimage's `local_extrema` (an `argrelmax` other match) calls
+    itself a placeholder in its documentation.
+
+### Data files (part 62)
+
+- `docs/gap-map/rust-match.csv`: one row per name, or per distribution
+  method: `name` (the row key: the SciPy name, plus `.method` for a
+  distribution), `scipy_name` (the key of `scipy-usage.csv`), `list`,
+  `packages`, `rust` (`full`, `partial`, `none`), `crate`, `version`,
+  `item` (the path a user writes), `source` (file:line in the published
+  crate), `note` (what differs from SciPy), `other_matches` (entries
+  `crate version item (file:line)`, separated by "; ", partial ones marked
+  `[partial]`), `checked_here`, `checked_where`.
+- `docs/gap-map/rust-crates.csv`: one row per crate read: `crate`,
+  `version`, `license`, `downloads` (all time), `recent_downloads` (last 90
+  days), `version_published`, `repository`, `sha256` (of the `.crate`, equal
+  to crates.io's checksum), `binding` (the foreign library, or `no`),
+  `primary_rows`, `other_rows`. Download counts are as of 2026-12-11.
+
+Parts 63 and 64 can add their columns or their own CSV keyed by `name` from
+`rust-match.csv`.
