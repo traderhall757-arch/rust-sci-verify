@@ -81,9 +81,10 @@ Part 64 scored every gap (use x gap / effort; `docs/gap-map.md`, "Part
    decides), then `find_peaks`, `get_window`, `hilbert`, `welch` (the
    spectral build, with `periodogram`, `detrend` and the windows), the
    filters and resamplers.
-4. **Other array outputs** (13%): quadrature (`quad`, `trapezoid`,
-   `dblquad`, building `cumulative_trapezoid`), `rankdata`, `zscore`,
-   interpolation (`CubicSpline` first).
+4. **Other array outputs** (14% since part 66): quadrature (`quad`,
+   `trapezoid`, `dblquad`, building `cumulative_trapezoid`), `rankdata`,
+   `zscore`, interpolation (`CubicSpline` first, then `splprep`, finding
+   138).
 5. **Solvers and random draws** (4%): ODE solvers, optimisers, root
    finders, random draws; they need judging rules for tolerances and
    statistical tests.
