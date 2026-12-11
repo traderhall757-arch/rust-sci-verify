@@ -9,11 +9,11 @@ C (missing special functions). Built in four parts:
 | 61 | The commonly used SciPy functions in six modules, and how "commonly used" was judged | done (sections before part 62) |
 | 62 | Each function's Rust counterpart (crate and function) or "none", and what this repository already checks | done (section "Part 62") |
 | 63 | Spot checks of Rust counterparts this repository has not tested | done: 133 of the 134 untested rows checked in batches 1, 63b, 63c and 63d (sections "Part 63" to "Part 63, batch 63d"); `entropy` skipped (owner, 2026-12-01) |
-| 64 | A score per function and an order for Phases B and C | to do |
+| 64 | A score per row and the order of the work after Milestone 6 | done (section "Part 64", `docs/gap-map/scores.csv`) |
 
 Parts 61 and 62 are desk research. Part 63 ran small scratch checks and added
-draft findings; no code, data or checks in this repository changed for any
-of them.
+draft findings. Part 64 scores the results. No code, data or checks in this
+repository changed for any of them.
 
 ## How "commonly used" was judged
 
@@ -310,7 +310,8 @@ own CSV in `docs/gap-map/` keyed the same way) rather than rewriting part 61's:
   the Rust crate and function that covers it, or "none"; and whether this
   repository already checks it (dataset, report, findings).
 - **63:** spot-check results for counterparts not yet checked here.
-- **64:** a score per name and the resulting order for Phases B and C.
+- **64:** a score per row and the resulting order of the work (Phases A, B
+  and C).
 
 ## Part 62: Rust counterparts, and what this repository already checks
 
@@ -895,3 +896,196 @@ Of the 34 rows, **10 pass, 3 are inaccurate and 21 are wrong**.
 Findings 120 to 137 are drafts for the same reason as 082 to 119:
 checklist step 2 waits for a dataset. No expected failure cites them, and
 nothing was reported to any other project.
+
+## Part 64: scores and the order of the work
+
+Desk work, 2026-12-11, from parts 61 to 63 only; nothing was run against a
+crate. Every one of the 181 rows of `rust-match.csv` gets a score in
+`docs/gap-map/scores.csv` (same key, `name`), and the scores set the order of
+the work after Milestone 6 (section "The order" below; `docs/roadmap.md`
+follows it). The owner can change the order; the scores say where the
+numbers point, not what must happen.
+
+### How a row is scored
+
+A row is a **gap** when there is no Rust implementation that this
+repository knows to be right: the matched crate is wrong, inaccurate,
+untested, only a partial match, or missing. Each row gets three numbers.
+
+1. **Use**: how many of the 85 corpus packages use it (part 61). For a
+   distribution method it is the number of packages that call that method
+   directly (`norm.cdf` 15, `norm.expect` 1), not the distribution's count
+   (`norm` 30), because the work is per method. Methods called on a frozen
+   distribution are missed by the scan, so these counts are low limits.
+2. **Gap**, 0 to 3: how badly the matched crate fails, from part 62's
+   `checked_here` and part 63's verdict, using the severity already recorded
+   in each finding (`findings/README.md`: silently wrong is high, an error,
+   panic or NaN is medium, a small inaccuracy is low).
+
+   | Gap | When |
+   |---|---|
+   | 3 | No Rust crate at all, or wrong with a high-severity finding |
+   | 2 | Wrong with a medium-severity finding |
+   | 1 | Wrong with a low-severity finding; inaccurate (part 63's verdict, at most 1e-6); matched crate not tested here (part 62's `other crate` and `partly`, part 63's `not comparable`, `entropy` skipped); or a partial match that passed |
+   | 0 | Passed (a dataset here, or a spot check) and a full match |
+
+   For rows with a dataset here, the findings counted are those for the
+   matched crate in `checked_where`; for spot-checked rows, those in
+   `spot-checks.csv`. With several findings the highest severity counts.
+3. **Effort**, 1 to 3: how hard the row is to verify or fix, by the kind of
+   answer it gives, because that decides how much the harness must grow.
+
+   | Effort | Kind | Rows | Why |
+   |---|---|---|---|
+   | 1 | `scalar`: numbers in, one number or a few out (special functions, distribution methods, tests and statistics of a sample) | 91 | The harness, data format and judging rules take these unchanged, as in Milestones 2 to 5 |
+   | 2 | `array or function`: an array out (filters, windows, interpolants, ranks) or a function in (quadrature) | 60 (3 of them at effort 3: no crate) | Needs a rule for judging a whole array (part 63 used max \|v - ref\| / max \|ref\|), a change to the conventions for the owner, and a catalogue of test functions |
+   | 3 | `search or random`: iterative solvers and optimisers judged by their stopping rules, ODE solvers, random draws | 30 | Needs judging rules for tolerances and statistical tests, another conventions change |
+
+   A row with no Rust crate gets one more (at most 3), because the code has
+   to be written first.
+
+**Score = use x gap / effort**, rounded to one decimal. Rows are ranked by
+score, then by use, then by name. Examples: `pearsonr` (13 packages,
+wrong with high-severity draft finding 088, scalar) scores 13 x 3 / 1 = 39,
+the top; `welch` (7 packages, finding 094 high, array) 7 x 3 / 2 = 10.5;
+`odeint` (6, finding 108 high, solver) 6 x 3 / 3 = 6; `erf` (14 packages,
+libm untested here) 14 x 1 / 1 = 14. A row with gap 0 scores 0.
+
+The rule was fixed before the totals were added up, and the three judgment
+calls of part 63d stand as recorded: `boxcox` and `logit` pass (gap 0),
+`detrend` is wrong (low-severity finding 127, gap 1).
+
+### What it found
+
+- **125 of the 181 rows are gaps**: 60 with gap 3, 11 with gap 2, 54 with
+  gap 1. The other 56 have no gap found: 3 pass a dataset here (`norm.ppf`,
+  libm `tgamma` and `lgamma`) and 53 passed a spot check, which is not yet a
+  verification (next step `dataset to verify the pass`).
+- **Statistics dominate.** The scores add up to 793.6, and the scalar
+  `stats` rows hold 415.0 of it (52%). statrs alone is the matched crate on
+  47 gap rows worth 366.7 (46%); anofox-statistics follows with 83.0, partly
+  because its p-values call statrs's `erfc` (draft findings 100, 105, 119
+  repeat finding 004).
+- **A third of the score is already verified.** 26 rows (all statrs, score
+  261.0) are checked here against a dataset and fail with an approved
+  finding (009 to 013, 019 to 022, 026, 027, 031, 032, 050, 067, 069). Their
+  next step is a fix, not more checking (`next` = `fix (verified)`).
+- **The top 10:** `pearsonr` 39.0 (anofox-statistics, draft 088), `t.ppf`
+  33.0 (statrs, 011), `t.sf` 21.0 (010), then at 18.0 `quad` (quadrature,
+  draft 090), `digamma` (statrs, 031), `chi2.ppf` (statrs, 013),
+  `linregress` (draft 101), `skew` (statrs, draft 102) and `t.cdf` (010),
+  and `norm.cdf` 15.0 (statrs, low-severity 009 but 15 packages).
+- **Spectral analysis is a small part of the use.** `welch` (7 packages,
+  10.5) and `periodogram` (3, 4.5) are the only spectral rows on the lists;
+  `spectrogram` (2 packages), `stft` (1), `csd` and `coherence` (0) are
+  below them. The signal rows as a whole score 122.5, mostly filters,
+  windows, peaks and the Hilbert transform.
+- **The missing special functions of Phase C are not used in the corpus.**
+  `fresnel` and `struve` 0 packages, `expi`, `exp1`, `sici` and `zeta` 1
+  each (part 61), so none is on list A or B and none has a score. The
+  special-function gaps that matter are existing functions: `digamma`,
+  `erf`, `binom`, `betaln`, `expit` and 15 more, scoring 122.0 together.
+  13 of the 20 can be checked against datasets this repository already has
+  (made for puruspe or statrs); they need only the matched crate wired in
+  (libm 4, xsf 6, statrs 3).
+- **Only 3 rows have no Rust crate:** `cumulative_trapezoid` (6.0) and
+  `expect` of `norm` and `chi2` (1.0 each).
+
+| Step | Rows that are gaps | Score | Share | Next steps |
+|---|---|---|---|---|
+| 1. Statistics and distributions, scalar | 52 | 415.0 | 52% | 28 datasets, 23 fixes (statrs), `entropy` skipped |
+| 2. Special functions in use, scalar | 20 | 122.0 | 15% | 17 datasets, 3 fixes (statrs) |
+| 3. Signal processing, spectral analysis included | 21 | 122.5 | 15% | 21 datasets |
+| 4. Other array outputs (integrate, interpolate, statistics returning arrays, exact optimisation) | 20 | 104.0 | 13% | 17 datasets, 3 builds |
+| 5. Solvers and random draws | 12 | 30.1 | 4% | 12 datasets |
+
+### The order
+
+Steps follow from the scores: the biggest total first, and between two
+nearly equal totals, the one the harness can take unchanged.
+
+1. **Statistics and distributions (Phase A, continued).** About half of all
+   the score, and the harness needs nothing new. Two kinds of work:
+   - Datasets for the other 28 gap rows (draft findings, inaccurate,
+     untested or partial), by score: `pearsonr` (088), `linregress` (101), `skew` (102),
+     `chi2_contingency` (120), `f.isf` (cdflib, 086), `gamma.pdf` (082),
+     `studentized_range.sf` (122), `spearmanr` (088), then the rest in
+     `scores.csv` order. Each dataset gives its draft finding the tested
+     mpmath route of checklist step 2, so the finding can be approved.
+   - Fixes for the 23 verified statrs rows, from `t.ppf` (33.0) down: a
+     statrs patch and fix crate like the puruspe one (Milestones 3 and 5).
+     The owner decides whether and when (Milestone 5 also waited for the
+     owner's go-ahead). With the 3 statrs rows of step 2 they are a third
+     of all the score.
+2. **Special functions in use (Phase C, first half).** 122.0 at effort 1:
+   `digamma` (fix, 031), `erf` (libm), `binom` (xsf, 087), `betaln` (statrs,
+   115), `expit` (statrs, 084), then the rest in `scores.csv` order. New
+   `check-xsf` and `check-libm` crates, and three more items in
+   `check-statrs`, run against datasets this repository already has
+   (`erf`, `erfc`, `erfinv`, `iv`, `jv`, `kv`, `faddeeva`, `beta`,
+   `gamma_sf`, `trigamma`, `gammaln`) and cover 13 rows at little cost;
+   xsf's 9 spot-check passes (for example `hyp2f1`, `norm.isf`) can be
+   verified on the way.
+3. **Signal processing (Phase B).** 122.5, nearly the same total as step 2,
+   but every row needs the array rule first (effort 2), so it comes after
+   step 2; the owner can decide that rule while step 2 runs. In score
+   order: `find_peaks` (093), `get_window` (092), `hilbert` (091), `welch`
+   (094), `filtfilt` (097), `resample_poly` (098), `savgol_filter` (099),
+   `resample`, `freqz`, and the rest. The spectral build of the roadmap
+   (`welch`, `periodogram`, `spectrogram`, `csd`, `coherence` on rustfft)
+   comes at `welch`'s place and takes `periodogram`, `detrend` and the
+   windows (`get_window`, `windows.hann`) with it, since a spectral
+   estimate is built from them. The filter checks the roadmap asked for
+   before building (`butter`, `sosfilt`, `sosfiltfilt`, `savgol_filter`)
+   were spot-checked in part 63; their datasets come in this step.
+4. **Other array outputs.** 104.0, same array rule: `quad` (18.0, 090),
+   `rankdata` (13.5, 089), `CubicSpline` (096), `zscore` (106), `trapezoid`,
+   `cumulative_trapezoid` (to build), `dblquad`, then the rest.
+5. **Solvers and random draws.** 30.1: `odeint` (108), `solve_ivp` (110),
+   the argmin, scirs2-optimize and peroxide failures (112, 113, 131 to
+   133) and `beta.rvs` (136). Last because they need new judging rules and
+   score least.
+6. **Missing special functions (Phase C, second half):** Fresnel,
+   exponential, sine and cosine integrals, Struve, zeta, hypergeometric.
+   Unused in the corpus, so last; puruspe issue #20 (Fresnel, open since
+   2024) is the one reason from outside the corpus to move Fresnel up, and
+   that is the owner's call.
+
+Within a step, rows that share a crate or a code path go together (statrs
+`StudentsT` `ppf`, `sf` and `cdf`; finding 082's `ChiSquared::pdf` and
+`Gamma::pdf`), and a crate's spot-check passes join the step that adds its
+check crate.
+
+### Limitations
+
+- The score uses the matched crate of part 62 (the most downloaded). Where
+  another crate in `other_matches` does better (xsf `ndtr` for `norm.cdf`),
+  the gap for a user who switches is smaller than the score says.
+- Effort is a class, not a time estimate; one dataset can be much bigger
+  than another of the same class.
+- Severity is taken as recorded. Draft finding 116 (xsf `gammainccinv`,
+  subnormal q only) is graded high while 085 and 135 (the same kind of
+  error in `chdtri` and `betainccinv`) are low; scored as recorded, so
+  `gamma.isf` scores 3.0 rather than 1.0 (use 1). Nothing else in the order
+  depends on it.
+- Use counts come from 85 libraries, not from scripts and notebooks
+  (part 61, "Limitations").
+
+### `scores.csv` columns
+
+`rank`, `name` (the key of `rust-match.csv`), `list`, `module`, `use`,
+`use_basis` (`name`: the name's package count; `method`: the packages
+calling that distribution method), `crate` (matched crate, `-` if none),
+`match` (`full`, `partial`, `none`), `basis` (where the gap comes from:
+`dataset here, crate wrong`, `dataset here, passes`, `spot check` and its
+verdict, `matched crate untested`, `not comparable`, `not checked
+(skipped)`, `no Rust crate`; `; partial match` when a pass is only
+partial), `findings`, `gap`, `effort`, `kind` (`scalar`, `array or
+function`, `search or random`), `score`, `step` (1 to 5 of "The order"; `-`
+for no gap), `next` (`dataset`, `fix (verified)`, `build (no crate)`,
+`dataset to verify the pass`, `none (no gap found)`, `skipped (owner,
+2026-12-01)`).
+
+The scoring script was scratch work and is not committed (rule 6); this
+section gives every rule needed to recompute `scores.csv` from
+`scipy-usage.csv`, `rust-match.csv`, `spot-checks.csv` and the findings.
