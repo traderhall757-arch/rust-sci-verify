@@ -1978,16 +1978,35 @@ _Updated at the end of every session. Start here._
   the corpus). Milestone 6 is done. No code, data or check changed; no
   finding (next number stays 138).
 
+- **Milestone 6, part 65: the related datasets to 5e-13** (owner,
+  2026-12-11: "Add the tightening to 5e-13 after milestone 6";
+  `docs/tolerance-proposal.md`, section "Related datasets"). Fourteen
+  datasets took the old 1e-12 from `betainc` or `gammainc` (the twelve
+  named before, plus `beta_sf` and `f_sf`, which take `beta_cdf`'s and
+  `f_cdf`'s). **Eight now use 5e-13**: `beta_cdf`, `beta_sf`,
+  `poisson_cdf`, `poisson_sf`, `chi_cdf`, `chi_sf`, `invgamma_cdf` and
+  `invgamma_sf` (the patched puruspe stays within 2.9e-13 on them, and the
+  input rounding of chi and inverse gamma stays inside). **Six keep
+  1e-12**, with the reason in their headers: `f_cdf` and `f_sf` (forming z
+  can cost about 5.4e-13 by itself; SciPy needs 9.9e-13), `binom_cdf`,
+  `binom_sf`, `nbinom_cdf` and `nbinom_sf` (parameters up to 5e7 and
+  beyond, the `betainc_large` regime: SciPy needs up to 9.6e-13 at 17
+  points and the patched puruspe up to 9.7e-13). 138 new statrs expected
+  failures, all under existing findings: 012 (`InverseGamma` 4, `Poisson`
+  5 and 1 running-sum point), 019 (`Beta::cdf` 59, `Beta::sf` 55, `cdf +
+  sf = 1` 10) and 020 (4 round-trip points). Errors 5.2e-13 to 1.0e-12;
+  statrs `Chi` passes. Three SciPy points become "SciPy wrong" or "both
+  wrong" (`invgamma_cdf` 7.5e-13, `poisson_sf` 7.3e-13 and 8.8e-13).
+  No new finding (next number stays 138); no other project contacted.
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
    parts 56 to 64 one at a time, each merging its own PR, then pause).
    The owner's tolerance decision (5e-13) is applied (see above). **Next:**
-   - **65** (planned with the owner for after Milestone 6): the thirteen
-     related datasets that keep 1e-12
-     (`beta_cdf`, `f_cdf`, the binomial, negative binomial, Poisson, chi
-     and inverse gamma cdf/sf) to 5e-13 the same way. Then pause for the
-     owner.
+   - **65** is done (see above): eight related datasets moved to 5e-13,
+     six keep 1e-12 with their reasons. The run of parts 56 to 65 is
+     complete; pause for the owner.
    - After that, the order set by the gap map (part 64) in
      `docs/roadmap.md`, "Order after Milestone 6", starting with datasets
      for the statistics rows (`pearsonr`, `linregress`, `skew`, ...). A
@@ -2056,7 +2075,10 @@ _Updated at the end of every session. Start here._
   Part 60 made that comparison (`docs/tolerance-proposal.md`); the owner
   decided on 2026-12-11 to tighten `gammainc`, `gammainc_large`,
   `gamma_cdf`, `gamma_sf`, `betainc` and `betainc_switch` to 5e-13
-  (`betainc_large` stays 1e-12).
+  (`betainc_large` stays 1e-12), and after Milestone 6 the related
+  datasets the same way (part 65: `beta_cdf`, `beta_sf`, Poisson, chi and
+  inverse gamma cdf/sf to 5e-13; F, binomial and negative binomial keep
+  1e-12 because SciPy or unavoidable input rounding needs it).
 - Milestone 2 split into one PR per function family.
 - Finding 001's extended scope (all a, b > 3000) confirmed.
 - Submitting `fixes/puruspe/0001-Fix-betai-for-large-a-and-b.patch` to puruspe

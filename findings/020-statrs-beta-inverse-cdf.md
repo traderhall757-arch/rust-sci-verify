@@ -159,7 +159,7 @@ of about 1e-997, 0 as a double, and SciPy's 2.2e-308 is also wrong; at
 
 Part 55 checks identities between statrs's own functions over the reference
 points (`crates/check-statrs/src/verify/properties.rs`, conventions section
-"Property checks"). 131 property points fail through this finding's
+"Property checks"). 135 property points fail through this finding's
 causes: each is listed where the function this finding covers fails at one of
 the points the property uses, or, for a sum or a round trip, where this
 finding's cause is the only failing function the property calls. No new cause
@@ -167,4 +167,4 @@ appears.
 
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
-| `Beta` | `inverse_cdf(cdf(x))` round trip | 131 | `PROPERTIES_BETA` |
+| `Beta` | `inverse_cdf(cdf(x))` round trip | 135 (4 added on 2026-12-11, Milestone 6 part 65: the round trip allows for the cdf's tolerance, which went from 1e-12 to 5e-13, so the allowed interval narrowed; at x = 1e-20 with (a, b) = (0.1, 1000), (0.5, 1e4) and (5, 1000) statrs returns 3.9e-17 to 3.3e-15 where the interval ends at 1e-20, and at a = 5, b = 1000, x = 0.00276 it is 3.8e-11 above the interval) | `PROPERTIES_BETA` |
