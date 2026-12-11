@@ -1921,6 +1921,22 @@ _Updated at the end of every session. Start here._
   findings, 096 to 108** (step 2 waits for a dataset); nothing went to any
   other project. No code, data or check changed; next finding number 109.
 
+- **Milestone 6, part 63, batch 63c: spot checks** (gap map):
+  `docs/gap-map.md` section "Part 63, batch 63c". The 23 list B rows used
+  by 4 packages, same method: **9 pass, 3 inaccurate, 10 wrong, 1 not
+  comparable** (splinify `splprep` needs gfortran to build). Wrong:
+  scirs2-integrate `nquad` (fixed rule, always converged) and `solve_ivp`
+  Radau and BDF; argmin `BrentOpt` on huge intervals and
+  `HagerZhangLineSearch` (error, endless loop); scirs2-signal
+  `frequency_response` phase and inf; statrs `ln_beta`, `Gamma::pdf`
+  (added to draft finding 082) and the default `inverse_cdf`; xsf
+  `gammainccinv` at subnormal q (as SciPy); sci-rs `iirfilter_dyn`
+  (draft finding 095's padding). Inaccurate: scirs2-interpolate PCHIP
+  polynomial extrapolation, statrs `geometric_mean`, anofox-statistics
+  `wilcoxon_signed_rank` (statrs `erfc`). **11 draft findings, 109 to
+  119** (step 2 waits for a dataset); nothing went to any other project.
+  No code, data or check changed; next finding number 120.
+
 ## Next
 
 1. **Milestones 5 and 6 are under way** (owner's go-ahead 2026-12-10: run
@@ -1928,17 +1944,17 @@ _Updated at the end of every session. Start here._
    Parts 56 to 60 (Milestone 5: `ln_gamma`, `betai` prefactor,
    `gammp`/`gammq`, the inverses, one revised patch), part 61 (the SciPy
    list, `docs/gap-map.md`), part 62 (the Rust counterparts) and part 63's
-   batches 1 and 63b (spot checks of the 77 list A rows) are done.
+   batches 1, 63b and 63c (spot checks of the 77 list A rows and 23 list B
+   rows) are done.
    The owner's tolerance decision (5e-13) is applied (see above). The
    thirteen related datasets that keep 1e-12 (`beta_cdf`, `f_cdf`, the
    binomial, negative binomial, Poisson, chi and inverse gamma cdf/sf) could
    be revisited the same way if the owner wants. **Next: part 63's
-   batches 63c and 63d**, then in order:
-   - **63c** (list B rows used by 4 packages, 23 rows) and **63d** (list B
-     rows used by 3 packages, 34 rows), each its own pull request; the 15
-     `other crate` and `partly` rows stay out (the owner did not ask for
-     them). Draft findings 082 to 108 become approved when a dataset gives
-     each its tested mpmath route (checklist step 2).
+   batch 63d**, then in order:
+   - **63d** (list B rows used by 3 packages, 34 rows), its own pull
+     request; the 15 `other crate` and `partly` rows stay out (the owner
+     did not ask for them). Draft findings 082 to 119 become approved when
+     a dataset gives each its tested mpmath route (checklist step 2).
    - **64** (Milestone 6, the gap map, `docs/gap-map.md`): scores and an
      order for Phases B and C, keyed by `name` in `rust-match.csv`, once
      part 63's batches are done.

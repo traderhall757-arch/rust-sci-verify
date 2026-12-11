@@ -1,0 +1,55 @@
+# 115: statrs ln_beta loses every digit when a is much larger than b
+
+- **Crate / version:** statrs 0.19.1 (`function::beta::ln_beta`)
+- **Severity:** high (silently wrong: 0 instead of 690.78; error above 1e-6 once a/b exceeds about 1e10)
+- **Status:** draft (part 63c spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Affected inputs:** a/b from about 1e5 (errors above 1e-13, up to 9.5e-8) to 1e10 (above 1e-6) and beyond (relative error 1 from about 1e15); also a small error where ln B is near 0, e.g. (1, 1) gives -8.9e-16 instead of 0 and (1, 1.0000000001) is off by 2.8e-5 relative.
+
+## Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add statrs@=0.19.1
+use statrs::function::beta::ln_beta;
+fn main() {
+    for (a, b) in [(1e10, 1.0), (1e15, 2.0), (1e100, 1e-300), (1e300, 0.5), (1.0, 1.0)] {
+        println!("ln_beta({a:e}, {b:e}) = {:e}", ln_beta(a, b));
+    }
+}
+```
+
+Output:
+
+```text
+ln_beta(1e10, 1e0) = -2.302587890625e1
+ln_beta(1e15, 2e0) = -6.8e1
+ln_beta(1e100, 1e-300) = 0e0
+ln_beta(1e300, 5e-1) = 0e0
+ln_beta(1e0, 1e0) = -8.881784197001252e-16
+```
+
+## Expected
+
+| Input (a, b) | Crate | mpmath (true value) | SciPy `betaln` |
+|---|---|---|---|
+| (1e10, 1) | -23.02587890625 | -23.025850929940457 | -23.025850929940457 |
+| (1e15, 2) | -68 | -69.07755278982137 | -69.07755278982137 |
+| (1e100, 1e-300) | 0 | 690.7755278982137 | 690.7755278982137 |
+| (1e300, 0.5) | 0 | -344.81539900618213 | -344.81539900618213 |
+| (1, 1) | -8.881784197001252e-16 | 0 | 0 |
+
+mpmath: log(beta(a, b)) with working precision raised by log10(max(a, b)) digits, checked at
+100 digits and against loggamma(a) + loggamma(b) - loggamma(a + b); closed forms B(a, 1) = 1/a
+and B(a, 2) = 1/(a (a + 1)) agree.
+
+## Notes
+
+- Root cause: `src/function/beta.rs:69` computes
+  `gamma::ln_gamma(a) + gamma::ln_gamma(b) - gamma::ln_gamma(a + b)`, the difference of two
+  numbers of size a ln a whose difference is of size b ln a, and lgamma(b) is absorbed once
+  a >> b. SciPy stays accurate there (at most 8e-16 in the scan below).
+- Off-grid (part 63c scratch scan): a = 10^U(0, 300), b = 10^U(-3, 3), numpy
+  `default_rng(64)`, 400 pairs: a/b < 1e5 at most 1.5e-13; a/b in 1e5 to 1e10, 7 of 7 above
+  1e-13 (worst 9.5e-8, SciPy 2.4e-10); a/b in 1e10 to 1e15 every case above 1e-6 (worst
+  5e-3); a/b >= 1e15 every case relative error 1 (SciPy at most 8e-16).
+- SciPy has its own defect: `betaln(1e300, 1e100)` is NaN (true -4.615e102).
+- Gap-map row `scipy.special.betaln` (`docs/gap-map/spot-checks.csv`).

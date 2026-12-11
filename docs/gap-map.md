@@ -8,7 +8,7 @@ C (missing special functions). Built in four parts:
 |---|---|---|
 | 61 | The commonly used SciPy functions in six modules, and how "commonly used" was judged | done (sections before part 62) |
 | 62 | Each function's Rust counterpart (crate and function) or "none", and what this repository already checks | done (section "Part 62") |
-| 63 | Spot checks of Rust counterparts this repository has not tested | batches 1 and 63b done: 77 rows (sections "Part 63" and "Part 63, batch 63b"); 57 rows wait for batches 63c and 63d |
+| 63 | Spot checks of Rust counterparts this repository has not tested | batches 1, 63b and 63c done: 100 rows (sections "Part 63", "Part 63, batch 63b" and "Part 63, batch 63c"); 34 rows wait for batch 63d |
 | 64 | A score per function and an order for Phases B and C | to do |
 
 Parts 61 and 62 are desk research. Part 63 ran small scratch checks and added
@@ -616,7 +616,8 @@ later part gives it a dataset.
 enabled), `cases`, `values` (output values compared), `reference` (how the
 mpmath reference was computed), `allowance`, `worst_error`, `worst_at`,
 `scipy_worst` (SciPy's worst error on the same cases, where measured),
-`verdict` (`pass`, `inaccurate`, `wrong`, or `not checked`), `finding`,
+`verdict` (`pass`, `inaccurate`, `wrong`, `not comparable` (the crate
+could not be built or run here; batch 63c), or `not checked`), `finding`,
 `note` (what the check covered and did not; for unchecked rows, the batch
 that will check them, or why the row is skipped).
 
@@ -627,7 +628,8 @@ rows, in three batches, each its own pull request:
 
 - **63b:** list A rows used by 5 or 6 packages, 36 rows (done, next
   section).
-- **63c:** list B rows used by 4 packages, 23 rows.
+- **63c:** list B rows used by 4 packages, 23 rows (done, section "Part
+  63, batch 63c").
 - **63d:** list B rows used by 3 packages, 34 rows.
 - Left out (the owner did not ask for them): the 15 `other crate` and
   `partly` rows from part 62, whose matched crate is untested (for example
@@ -714,3 +716,78 @@ Of the 35 rows checked, **21 pass, 3 are inaccurate and 11 are wrong**.
 Findings 096 to 108 are drafts for the same reason as 082 to 095: checklist
 step 2 waits for a dataset. No expected failure cites them, and nothing was
 reported to any other project.
+
+## Part 63, batch 63c: list B rows used by 4 packages
+
+Spot checks, 2026-12-11, of the 23 list B rows used by 4 of the 85
+packages, by the method of batch 1 ("Method" above). Results are in
+`docs/gap-map/spot-checks.csv`.
+
+### What it found
+
+Of the 23 rows, **9 pass, 3 are inaccurate, 10 are wrong and 1 is not
+comparable**.
+
+| Module | Rows | Pass | Inaccurate | Wrong | Not comparable |
+|---|---|---|---|---|---|
+| `special` | 3 | 2 | 0 | 1 | 0 |
+| `stats` | 6 | 1 | 2 | 3 | 0 |
+| `signal` | 2 | 0 | 0 | 2 | 0 |
+| `integrate` | 2 | 0 | 0 | 2 | 0 |
+| `optimize` | 6 | 4 | 0 | 2 | 0 |
+| `interpolate` | 4 | 2 | 1 | 0 | 1 |
+
+- **Pass:** `jn_zeros` and `xlogy` (xsf; `bessel_zeros` is bit-identical
+  to SciPy on all 712 zeros); `uniform.rvs` (statrs, every draw inside
+  [min, max]); `Bounds` (basin `BoxBounds` with L-BFGS-B, TNC and SLSQP,
+  never a step outside the box), `LinearConstraint` (good_lp with
+  `microlp`), `fsolve` (levenberg-marquardt, not MINPACK's hybrid method),
+  `newton` (roots, judged by its documented stop rule); `interpn` and
+  `make_interp_spline` (scirs2-interpolate; knots equal SciPy's).
+- **Inaccurate** (beyond the allowance, never above 1e-6), each with a
+  draft finding:
+  - 111 scirs2-interpolate `PchipInterpolator`: polynomial extrapolation
+    far outside the data up to 1.75e-12 off (inside the data it is right).
+  - 118 statrs `geometric_mean`: logs added one by one, up to 1.9e-9 off
+    for 1e5 values (`gmean`).
+  - 119 anofox-statistics `wilcoxon_signed_rank`: the normal-approximation
+    p-value is about 1e-10 off, from statrs `erfc` (finding 004).
+- **Wrong:**
+  - 109 scirs2-integrate `nquad`: a fixed 7-point rule per axis with no
+    subdivision, always `converged = true` (`dblquad`).
+  - 110 scirs2-integrate `solve_ivp` Radau and BDF: 5% to 2300% errors with
+    `success = true`, errors at tight tolerances, event times off (RK45,
+    RK23 and DOP853 pass).
+  - 112 argmin `BrentOpt`: NaN once the interval passes about 1.3e154
+    (`brent`).
+  - 113 argmin `HagerZhangLineSearch`: an error on Beale's function and an
+    endless loop on a scaled problem (`fmin_bfgs`; BFGS with More-Thuente
+    passes).
+  - 114 scirs2-signal `frequency_response`: phase off by w (len(b) -
+    len(a)) for every FIR filter, inf where |A| < 1e-10 (`freqz`).
+  - 115 statrs `ln_beta`: every digit lost once a/b exceeds about 1e10
+    (`betaln`).
+  - 116 xsf `gammainccinv`: up to 1.6e-4 off at subnormal q (`gamma.isf`);
+    SciPy gives the same values, and mpmath decides.
+  - 117 statrs `ContinuousCDF::inverse_cdf` (default): no quantile below
+    7.9e-31, an endless loop for p > 1 (`rv_continuous`).
+  - `gamma.pdf` (statrs `Gamma::pdf`): inf near the mode for shapes 144 to
+    160, NaN or 0 in the tails; the code path of draft finding 082, which
+    now records it.
+  - `iirfilter` (sci-rs `iirfilter_dyn`): lowpass and highpass ba padded
+    with N trailing zeros, the code path of draft finding 095; only
+    Butterworth is implemented (the other types panic as not yet
+    implemented; the documentation does not claim they work).
+- **Not comparable:** `splprep` (splinify) binds the Fortran Dierckx
+  library and does not build without gfortran, which is not installed here;
+  nothing was installed for it.
+- Conventions to know (not counted as errors): anofox-statistics
+  `wilcoxon_signed_rank` reports W+ where SciPy's two-sided statistic is
+  min(W+, W-), and stays exact with zeros where SciPy switches to the
+  normal approximation; basin's `Tnc` and `De` accept finite boxes only
+  (documented); roots stops when |f| or the step is below one absolute eps,
+  so multiple roots are found to sqrt(eps) or cbrt(eps), as documented.
+
+Findings 109 to 119 are drafts for the same reason as 082 to 108:
+checklist step 2 waits for a dataset. No expected failure cites them, and
+nothing was reported to any other project.
