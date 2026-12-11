@@ -461,8 +461,9 @@ fn puruspe_matches_reference() {
 /// `betainc_large` the continued fraction at the mean instead of the
 /// quadrature (4.4e-13), for `gammq` the small-a series turned off
 /// (2.3e-13), for
-/// `erfc` the rounding of y^2 that `gamma_temme` corrects. `docs/
-/// tolerance-proposal.md` proposes these bounds as tolerances.
+/// `erfc` the rounding of y^2 that `gamma_temme` corrects.
+/// `docs/tolerance-proposal.md` compares them with the dataset tolerances
+/// and proposes tighter tolerances for the owner to decide.
 #[test]
 fn puruspe_fix_matches_reference() {
     let betai = |p: &Point| {
