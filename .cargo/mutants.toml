@@ -26,21 +26,22 @@ exclude_re = [
   # reason: equivalent, same result for every input.
   'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace \|\| with && in betai_pair$',
   # `a > 3000 && b > 3000` picks quadrature over the continued fraction. Both
-  # are accurate there; `>=` differs only at exactly 3000, `==` always uses
-  # the continued fraction, and only speed changes.
+  # are accurate there; `>=` differs only at exactly 3000. (`==`, which
+  # always uses the continued fraction, is caught since part 60: its 4.4e-13
+  # at the mean is above the betainc_large bound of 4e-13.)
   # reason: chooses between two methods that give the same verdicts.
-  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace > with (==|>=) in betai_pair$',
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace > with >= in betai_pair$',
   # reason: at x exactly equal to the switch point both continued fractions are valid.
   'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace < with <= in betai_pair$',
   # These move the quadrature's integration limit slightly: the standard
-  # deviation's `a + b + 1` (column 52 of its line), or the upper limit for
-  # x > mean (`x + 5f64 * t`, column 41), where the result is 1 - tail and
+  # deviation's `a + b + 1` (column 53 of its line), or the upper limit for
+  # x > mean (`ex + 5f64 * sd`, column 35), where the result is 1 - tail and
   # the dropped part of the tail lies beyond 10 standard deviations
   # (< 1e-20). Matched by column only, because edits above them move their
   # lines; no other `+` in betaiapprox is at either column.
   # reason: the change is invisible in double precision.
-  'crates/puruspe-fix/src/lib\.rs:\d+:(52|41): replace \+ with (-|\*) in betaiapprox$',
-  # ln_gamma (fixes/puruspe/0002). `z <= 0` against `z < 0`: at z = 0 (and
+  'crates/puruspe-fix/src/lib\.rs:\d+:(53|35): replace \+ with (-|\*) in betaiapprox$',
+  # ln_gamma. `z <= 0` against `z < 0`: at z = 0 (and
   # -0) the series branch returns ln Gamma(2) - ln 1 - ln 0 = +inf, the same
   # as the pole branch.
   # reason: equivalent, same result for every input.
@@ -52,7 +53,7 @@ exclude_re = [
   # 2.5 to 9.5 and 10, the results stay within the ulp limits.
   # reason: equivalent up to the last ulp at a single boundary value.
   'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace (< with <=|> with >=|>= with >) in ln_gamma$',
-  # betai (fixes/puruspe/0003; since 0005 the body is betai_pair). For a, b > 3000 the quadrature is used within
+  # betai (its body is betai_pair). For a, b > 3000 the quadrature is used within
   # 5 standard deviations of the mean and the continued fraction beyond. The
   # standard deviation only sets that window's width, and `<=` against `<`
   # only decides the point exactly on its edge. On every reference point
@@ -67,8 +68,10 @@ exclude_re = [
   'crates/puruspe-fix/src/lib\.rs:\d+:(31|49|53): replace \+ with \* in betai_pair$',
   # reason: chooses between two methods that give the same verdicts.
   'crates/puruspe-fix/src/lib\.rs:\d+:53: replace \+ with - in betai_pair$',
+  # `(x - mu).abs() <= 5f64 * sd` (column 27); matched by column because
+  # the small-b tests below it have other `<=` that the tests must catch.
   # reason: decides only the point on the window's edge, where both are accurate.
-  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace <= with < in betai_pair$',
+  'crates/puruspe-fix/src/lib\.rs:\d+:27: replace <= with < in betai_pair$',
   # rlog1_scaled sums the series for -1/2 <= t <= 1 and uses d - n ln(1 + t)
   # elsewhere; both are accurate to a few ulps at t = -1/2 and t = 1.
   # reason: equivalent up to the last ulps at a single boundary value.
@@ -78,16 +81,18 @@ exclude_re = [
   # below 5e-15 against mpmath on both sides).
   # reason: equivalent up to the last ulps at a single boundary value.
   'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace >= with > in rgamma_scaled$',
-  # In the quadrature, `+ t * c_err` (column 34) adds the rounding error of
-  # a + b to e = c t - a. It is zero wherever a + b is exact, which holds for
+  # In the quadrature, `x * c_err +` (column 24) adds the rounding error of
+  # a + b to e = c x - a. It is zero wherever a + b is exact, which holds for
   # every reference point that reaches the quadrature (a and b integers up
-  # to 1e5). It matters for large non-integer sums: a one-off check against
-  # mpmath at a = 1e9 + 0.1, b = 3001.3, x at the mean (outside the grid,
-  # see finding 001) gives 4.4e-15 with the term and 1.4e-9 with its sign
-  # flipped. Extending the grid there is left to a later part.
+  # to 1e5). It matters for large non-integer sums: checks against mpmath
+  # at a = 1e9 + 0.1, b = 3001.3 and a = 2e8 + 0.3, b = 5000.7, x at the
+  # mean and at +1 and -2 standard deviations (outside the grid, see
+  # finding 001), give 1.0e-14 to 5.7e-14 with the term and 9.8e-11 to
+  # 4.0e-9 with its sign flipped. Extending the grid there is left to a
+  # later part.
   # reason: no reference point reaches it (a + b exact on the whole grid).
-  'crates/puruspe-fix/src/lib\.rs:\d+:34: replace \+ with - in betaiapprox$',
-  # gammp and gammq (fixes/puruspe/0004). Below a + 1 the series, above it
+  'crates/puruspe-fix/src/lib\.rs:\d+:24: replace \+ with - in betaiapprox$',
+  # gammp and gammq. Below a + 1 the series, above it
   # the continued fraction (Numerical Recipes 6.2). `x <= a + 1` (column 17)
   # only moves the point x = a + 1 itself; for P, `x < a * 1` also hands
   # a <= x < a + 1 to 1 - (continued fraction), which converges there and
@@ -114,13 +119,13 @@ exclude_re = [
   # in any verdict or bound.
   # reason: equivalent, the loops stop later with the same result.
   'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace < with (<=|==) in (gser_sum|gcf)$',
-  # betai_pair (fixes/puruspe/0005) returns (x, 1 - x) at x = 0 and 1. Only
+  # betai_pair returns (x, 1 - x) at x = 0 and 1. Only
   # the first value is used there: betai takes I alone, and invbetai's
   # iterates stay strictly inside (0, 1), so the 1 - x at column 25 is never
   # read at an end point.
   # reason: the changed value is never read.
   'crates/puruspe-fix/src/lib\.rs:\d+:25: replace - with (\+|/) in betai_pair$',
-  # invgammp and invbetai (fixes/puruspe/0005) solve for the smaller tail by
+  # invgammp and invbetai solve for the smaller tail by
   # Newton's method on its logarithm, inside a bracket [lo, hi] that every
   # step narrows, with each step clamped and bisection as the fallback. The
   # start functions only choose where that search begins, and a start

@@ -448,24 +448,21 @@ fn puruspe_matches_reference() {
     finish("puruspe", &results);
 }
 
-/// The fixes in `fixes/puruspe/`: `betai`, `gammp`, `gammq`, `erfc`,
-/// `invgammp` and `invbetai` on the same data as their puruspe originals, and `ln_gamma` on the gammaln
-/// points where it is defined. The remaining `betai` failures are rounding
-/// in the continued fraction (finding 001), so the expected lists alone
-/// would not notice a wrong answer at a listed point; the bounds below (the
-/// verified accuracy documented in `puruspe_fix`, per dataset: worst errors
-/// 2.1e-12, 3.0e-13 and 5.0e-11, rounded up) do. The `betainc_large` bound
-/// also tells the quadrature near the mean from the continued fraction there
-/// (4.4e-13). `gammp` and `gammq` pass every point; their bounds (worst
-/// errors 7.7e-14, 8.9e-14, 1.7e-13 and 2.3e-13, rounded up) are 4 to 13
-/// times below the 1e-12 tolerance, so they notice a loss of accuracy that
-/// the tolerance would not (for example the rounding of y^2 inside `erfc`,
-/// which `gamma_temme` corrects). `erfc` is unchanged puruspe code that
-/// `gamma_temme` calls (worst 7.7e-14). `invgammp` passes every
-/// `gamma_ppf` point (worst 6.6e-14, bound 7e-14). `invbetai` passes all
-/// but 4 `betaincinv` points, where it matches the root of `betai`'s own
-/// rounding (finding 001); its bound (worst 3.5e-12, rounded up) holds those
-/// 4 to `betai`'s accuracy there.
+/// The fix in `fixes/puruspe/` (one patch): `betai`, `gammp`, `gammq`,
+/// `erfc`, `invgammp` and `invbetai` on the same data as their puruspe
+/// originals, and `ln_gamma` on the gammaln points where it is defined.
+/// Every point passes, so no expected failures are listed. The bounds below
+/// are the verified accuracy documented in `puruspe_fix`, per dataset (worst
+/// errors 1.1e-13, 3.0e-13, 1.7e-14, 3.4e-16, 7.7e-14, 8.9e-14, 1.7e-13,
+/// 1.6e-13, 7.7e-14, 6.6e-14 and 1.4e-13, rounded up). They sit 1 to 200
+/// times below each dataset's tolerance, so they notice a loss of accuracy
+/// that the tolerance would not: `betai_small_b` turned off (the continued
+/// fraction: 2.1e-12 on `betainc`, 5.0e-11 on `betainc_switch`), for
+/// `betainc_large` the continued fraction at the mean instead of the
+/// quadrature (4.4e-13), for `gammq` the small-a series turned off
+/// (2.3e-13), for
+/// `erfc` the rounding of y^2 that `gamma_temme` corrects. `docs/
+/// tolerance-proposal.md` proposes these bounds as tolerances.
 #[test]
 fn puruspe_fix_matches_reference() {
     let betai = |p: &Point| {
@@ -480,10 +477,7 @@ fn puruspe_fix_matches_reference() {
         Check {
             function: "puruspe_fix::betai",
             dataset: "betainc",
-            expected: &[Expected {
-                finding: "001-puruspe-betai",
-                points: expected::FIX_BETAI,
-            }],
+            expected: &[],
         }
         .run(betai),
         Check {
@@ -495,10 +489,7 @@ fn puruspe_fix_matches_reference() {
         Check {
             function: "puruspe_fix::betai",
             dataset: "betainc_switch",
-            expected: &[Expected {
-                finding: "001-puruspe-betai",
-                points: expected::FIX_BETAI_SWITCH,
-            }],
+            expected: &[],
         }
         .run(betai),
         Check {
@@ -548,10 +539,7 @@ fn puruspe_fix_matches_reference() {
         Check {
             function: "puruspe_fix::invbetai",
             dataset: "betaincinv",
-            expected: &[Expected {
-                finding: "057-puruspe-invbetai",
-                points: expected::FIX_INVBETAI,
-            }],
+            expected: &[],
         }
         .run(|p| {
             Outcome::scalar(puruspe_fix::invbetai(
@@ -563,7 +551,7 @@ fn puruspe_fix_matches_reference() {
     ];
     finish("puruspe-fix", &results);
     let bounds = [
-        3e-12, 4e-13, 6e-11, 1e-15, 8e-14, 1e-13, 2e-13, 3e-13, 8e-14, 7e-14, 4e-12,
+        2e-13, 4e-13, 2e-14, 1e-15, 8e-14, 1e-13, 2e-13, 2e-13, 8e-14, 7e-14, 2e-13,
     ];
     for (result, bound) in results.iter().zip(bounds) {
         let worst = result.points.iter().map(|p| p.error).fold(0.0, f64::max);

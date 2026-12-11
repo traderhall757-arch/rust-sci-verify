@@ -23,7 +23,7 @@ patch = [
     "fixes/puruspe/0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch",
     "fixes/puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch",
 ]
-items = { "src/beta.rs" = ["betai", "betai_pair", "betacf", "betaiapprox", "beta_power_terms", "beta_power_parts", "sum_and_error", "rlog1_scaled", "rlog1_near_zero", "SWITCH", "invbetai", "invbetai_start"], "src/lib.rs" = ["EPS", "FPMIN", "TINY", "Y", "W"], "src/gamma.rs" = ["ln_gamma", "ln_gamma_near_two", "ln_gamma_stirling_rest", "rgamma_scaled", "LN_GAMMA_NEAR_TWO", "LN_GAMMA_STIRLING", "LN_GAMMA_STIRLING_CONST", "gammp", "gammq", "gser", "gser_sum", "gcf", "gamma_power_terms", "gamma_power_terms_ln", "use_temme", "gamma_temme", "TEMME", "invgammp", "invgammp_start"], "src/error.rs" = ["erfc", "erfccheb", "NCOEF", "COF"] }
+items = { "src/beta.rs" = ["betai", "betai_pair", "betai_small_b", "bgrat", "beta_series", "betacf", "betaiapprox", "beta_power_terms", "beta_power_parts", "sum_and_error", "rlog1_scaled", "rlog1_near_zero", "SWITCH", "invbetai", "invbetai_start"], "src/lib.rs" = ["EPS", "FPMIN", "TINY", "Y", "W"], "src/gamma.rs" = ["ln_gamma", "ln_gamma_near_two", "ln_gamma_stirling_rest", "rgamma_scaled", "LN_GAMMA_NEAR_TWO", "LN_GAMMA_STIRLING", "LN_GAMMA_STIRLING_CONST", "gammp", "gammq", "gammq_small_a", "gser", "gser_sum", "gcf", "gamma_power_terms", "gamma_power_terms_ln", "use_temme", "gamma_temme", "TEMME", "invgammp", "invgammp_start"], "src/error.rs" = ["erfc", "erfccheb", "NCOEF", "COF"] }
 
 [lints]
 workspace = true
