@@ -824,14 +824,17 @@ GAMMAINC = Spec(
     name="gammainc",
     description="Regularized lower incomplete gamma function P(a, x) = gamma(a, x) / Gamma(a)",
     inputs=("a", "x"),
-    tolerance=1e-12,
+    tolerance=5e-13,
     tolerance_reason=(
         "P is the prefix x^a e^-x / Gamma(a + 1) times a well-conditioned series or continued "
         "fraction. On this grid the logarithms of the prefix's factors reach 1.6e4 in "
         "magnitude while their sum stays above -745; forming them separately in double "
         "precision loses up to 1.6e4 * 2^-53 (about 2e-12), and combining them before "
-        "rounding (Temme; Boost) loses far less. 1e-12 demands the careful approach and is "
-        "3x the worst SciPy error on this grid (3.5e-13 at a = 1000, x = 500)"
+        "rounding (Temme; Boost) loses far less. 5e-13 demands the careful approach and is "
+        "1.4x the worst SciPy error on this grid (3.5e-13 at a = 1000, x = 500); the patched "
+        "puruspe in fixes/puruspe stays within 1.7e-13 on the gamma grids and 3.4e-13 on 6,300 "
+        "random inputs. Tightened from 1e-12 by the owner on 2026-12-11 "
+        "(docs/tolerance-proposal.md)"
     ),
     grid_description=(
         "a in {0.1, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000} x "
@@ -894,15 +897,17 @@ BETAINC = Spec(
     name="betainc",
     description="Regularized incomplete beta function I_x(a, b) = B(x; a, b) / B(a, b)",
     inputs=("a", "b", "x"),
-    tolerance=1e-12,
+    tolerance=5e-13,
     tolerance_reason=(
         "I is the prefix x^a (1-x)^b / (a B(a, b)) times a well-conditioned series or "
         "continued fraction. On this grid the logarithms of the prefix's factors reach "
         "2.8e4 in magnitude (a = b = 1e4) while their sum stays above -745; forming them "
         "separately in double precision loses up to 2.8e4 * 2^-53 (about 3e-12), and "
         "combining them before rounding (Boost's Lanczos-based prefix) loses far less. "
-        "1e-12 demands the careful approach and is 6x the worst SciPy error on this grid "
-        "(1.6e-13)"
+        "5e-13 demands the careful approach and is 4.5x the worst SciPy error on this grid "
+        "(1.1e-13); the patched puruspe in fixes/puruspe stays within 1.1e-13 here and 3.0e-13 "
+        "on 20,000 random inputs. Tightened from 1e-12 by the owner on 2026-12-11 "
+        "(docs/tolerance-proposal.md)"
     ),
     grid_description=(
         "a, b in {0.1, 0.5, 1, 2, 5, 10, 100, 1000, 10000} x "
@@ -949,7 +954,8 @@ BETAINC_LARGE = Spec(
         "2.8e5 in magnitude here (a = b = 1e5), so forming them separately in double "
         "precision loses up to 2.8e5 * 2^-53 (about 3e-11), while combining them before "
         "rounding does not. 1e-12 is 1.1x the worst SciPy error on this grid (9.1e-13, "
-        "30 standard deviations from the mean; 1.5e-13 within 10)"
+        "30 standard deviations from the mean; 1.5e-13 within 10), so it stays when betainc "
+        "is tightened to 5e-13 (owner, 2026-12-11)"
     ),
     grid_description=(
         "a, b in {3001, 5000, 2e4, 1e5} x x = a/(a+b) + k sd, "
@@ -1008,13 +1014,15 @@ BETAINC_SWITCH = Spec(
         "I_x(a, b) and 1 - I_(1-x)(b, a) matters (same function as betainc)"
     ),
     inputs=("a", "b", "x"),
-    tolerance=1e-12,
+    tolerance=5e-13,
     tolerance_reason=(
         "Same reasoning as betainc: the logarithms of the prefix's factors reach 1.1e6 in "
         "magnitude here (ln Gamma(1e5)), so forming them separately in double precision loses "
         "up to about 1e-10, and computing a small I as 1 - I_(1-x)(b, a) magnifies that by "
         "(1 - I)/I. Combining them before rounding, and computing the smaller of I and 1 - I "
-        "directly, avoids both. 1e-12 is 17x the worst SciPy error on this grid (5.9e-14)"
+        "directly, avoids both. 5e-13 is 8.5x the worst SciPy error on this grid (5.9e-14); "
+        "the patched puruspe in fixes/puruspe stays within 1.7e-14. Tightened from 1e-12 by "
+        "the owner on 2026-12-11 (docs/tolerance-proposal.md)"
     ),
     grid_description=(
         "a in {1, 10, 100, 1e3, 1e4, 1e5} x b in {0.01, 0.02, 0.05, 0.2, 0.5} x "
@@ -1898,15 +1906,16 @@ GAMMA_CDF = Spec(
         "chi-squared with df = 2a at 2x"
     ),
     inputs=("a", "x"),
-    tolerance=1e-12,
+    tolerance=5e-13,
     tolerance_reason=(
         "With rate 1 this is P(a, x), the function of the gammainc dataset, so it gets "
-        "gammainc's tolerance (accepted by the owner, to be revisited). The condition number "
+        "gammainc's tolerance (tightened from 1e-12 by the owner on 2026-12-11, "
+        "docs/tolerance-proposal.md). The condition number "
         "|x f(x) / P| reaches 3.0e4 (a = 1e6, x = a - 30 sqrt(a)), so a method that rounds x / a "
         "loses up to 3.3e-12 there; one that forms x - a exactly (Sterbenz's lemma, "
         "a/2 <= x <= 2a) and expands in (x - a) / a, as Temme's uniform expansion does (DLMF "
         "8.12; Boost), loses only about k^2 2^-53 at x = a + k sqrt(a) (1e-13 at k = 30), so "
-        "1e-12 demands such a method. SciPy's worst error here is 3.5e-13 (a = 1000, x = 500), "
+        "5e-13 demands such a method. SciPy's worst error here is 3.5e-13 (a = 1000, x = 500), "
         "except 2.1e-10 at a = 1e6, x = 990000 (P = 5.4e-24; the finite sum DLMF 8.4.10 "
         "confirms mpmath) and a subnormal result flushed to 0 at a = 50, x = 1e-5. Results "
         "below 2.2e-308 are judged relative to that number (conventions)"
@@ -1930,13 +1939,13 @@ GAMMA_SF = Spec(
         "chi-squared with df = 2a at 2x"
     ),
     inputs=("a", "x"),
-    tolerance=1e-12,
+    tolerance=5e-13,
     tolerance_reason=(
         "Q = 1 - P, with gamma_cdf's tolerance for the same reasons: the condition number "
         "|x f(x) / Q| reaches 3.0e4 at a = 1e6, x = a + 30 sqrt(a), and is about x in the upper "
-        "tail (up to about 745 at a normal result). SciPy's worst error here is 7.4e-13 "
-        "(a = 1000, x = a + 30 sqrt(a)), except a subnormal result flushed to 0 at a = 5, "
-        "x = 750"
+        "tail (up to about 745 at a normal result). SciPy's worst error here is 2.4e-13, "
+        "except 7.4e-13 at a = 1000, x = a + 30 sqrt(a) (where a careful method loses about "
+        "1e-13) and a subnormal result flushed to 0 at a = 5, x = 750"
     ),
     grid_description="the gamma_cdf grid",
     grid=_gamma_x_grid,
@@ -2049,8 +2058,9 @@ def _mp_invgamma_ppf(a: mpmath.mpf, p: mpmath.mpf) -> mpmath.mpf:
 _INVGAMMA_A_DESCRIPTION = "a in {0.01, 0.1, 0.5, 1, 1.5, 2, 3, 5, 10, 20, 50, 100, 150, 1e3, 1e4}"
 _INVGAMMA_TOLERANCE_REASON = (
     "F(x) = Q(a, 1/x) and 1 - F(x) = P(a, 1/x), the functions of gamma_sf and gamma_cdf, so "
-    "they get gamma's tolerance 1e-12, and the condition number |x f(x) / F(x)| is gamma's at "
-    "t = 1/x. Unlike gamma's x, t = 1/x is not an exact double: rounding it (as SciPy, Boost "
+    "they get gamma's tolerance as it stood, 1e-12 (gamma_cdf and gamma_sf were tightened to "
+    "5e-13 on 2026-12-11; this dataset was not revisited), and the condition number "
+    "|x f(x) / F(x)| is gamma's at t = 1/x. Unlike gamma's x, t = 1/x is not an exact double: rounding it (as SciPy, Boost "
     "and statrs all do) costs the condition number times 2^-53. Shapes stop at 1e4, where the "
     "largest condition number at a normal result is 3.0e3 (t = a -+ 30 sqrt(a)) and rounding "
     "costs at most 3.4e-13; at gamma's a = 1e5 and 1e6 it would cost 1.1e-12 and 3.3e-12, "
@@ -2198,7 +2208,9 @@ def _mp_chi_ppf(k: mpmath.mpf, p: mpmath.mpf) -> mpmath.mpf:
 _CHI_K_DESCRIPTION = "k in {1, 2, 3, 5, 10, 20, 50, 100, 160, 161, 300, 1e3, 1e4}"
 _CHI_TOLERANCE_REASON = (
     "F(x) = P(k/2, x^2/2) and 1 - F(x) = Q(k/2, x^2/2), the functions of gamma_cdf and "
-    "gamma_sf, so they get gamma's tolerance 1e-12. The condition number |x f(x) / F(x)| is "
+    "gamma_sf, so they get gamma's tolerance as it stood, 1e-12 (gamma_cdf and gamma_sf were "
+    "tightened to 5e-13 on 2026-12-11; this dataset was not revisited). The condition number "
+    "|x f(x) / F(x)| is "
     "twice gamma's at t = x^2/2, but t is not an exact double: rounding x * x (as SciPy and "
     "statrs do; halving is exact) costs gamma's condition number at t times 2^-53. Degrees of "
     "freedom stop at 1e4 (shape 5e3), where gamma's largest condition number at a normal result "
@@ -3868,7 +3880,8 @@ POISSON_CDF = Spec(
     tolerance=1e-12,
     tolerance_reason=(
         "F(k) = Q(k + 1, lambda), the regularized upper incomplete gamma function (DLMF 8.4.10), "
-        "so it gets the gammainc and gamma_sf tolerance (accepted by the owner, to be "
+        "so it gets the gammainc and gamma_sf tolerance as it stood, 1e-12 (accepted by the "
+        "owner; those two were tightened to 5e-13 on 2026-12-11, this dataset was not "
         "revisited). lambda and k + 1 are exact (k + 1 rounds only for k = 1e18, where F is 1 "
         "and S is 0 to far beyond double precision), so no input rounding is involved. Results "
         "below 2.2e-308 are judged relative to that number (conventions)"
@@ -3887,7 +3900,8 @@ POISSON_SF = Spec(
     tolerance=1e-12,
     tolerance_reason=(
         "S(k) = P(k + 1, lambda), the regularized lower incomplete gamma function, with "
-        "poisson_cdf's tolerance for the same reasons (the gammainc and gamma_cdf tolerance). "
+        "poisson_cdf's tolerance for the same reasons (the gammainc and gamma_cdf tolerance "
+        "before those were tightened to 5e-13). "
         "Results below 2.2e-308 are judged relative to that number (conventions)"
     ),
     grid_description=f"the poisson_cdf grid: {_POISSON_K_DESCRIPTION}",
@@ -4198,8 +4212,9 @@ BINOM_CDF = Spec(
     tolerance=1e-12,
     tolerance_reason=(
         "F(k) = 1 - I_p(k + 1, n - k) (A&S 26.5.24), the complement of the regularized "
-        "incomplete beta function, so it gets the betainc and beta_sf tolerance (accepted by "
-        "the owner, to be revisited). n, p and k are exact; a careful method takes the "
+        "incomplete beta function, so it gets the betainc and beta_sf tolerance as it stood, "
+        "1e-12 (accepted by the owner; betainc was tightened to 5e-13 on 2026-12-11, this "
+        "dataset was not revisited). n, p and k are exact; a careful method takes the "
         "complement from p directly (as Boost's ibetac does) rather than evaluating at a "
         "rounded 1 - p, so no input rounding is involved. 1 at k = n. Results below 2.2e-308 "
         "are judged relative to that number (conventions)"
@@ -4218,7 +4233,8 @@ BINOM_SF = Spec(
     tolerance=1e-12,
     tolerance_reason=(
         "S(k) = I_p(k + 1, n - k), the regularized incomplete beta function, with binom_cdf's "
-        "tolerance for the same reasons (the betainc and beta_cdf tolerance). 0 at k = n. "
+        "tolerance for the same reasons (the betainc and beta_cdf tolerance before betainc was "
+        "tightened to 5e-13). 0 at k = n. "
         "Results below 2.2e-308 are judged relative to that number (conventions)"
     ),
     grid_description=f"the binom_cdf grid: {_BINOM_K_DESCRIPTION}",
@@ -4843,7 +4859,8 @@ NBINOM_CDF = Spec(
     tolerance=1e-12,
     tolerance_reason=(
         "F(k) = I_p(r, k + 1), the regularized incomplete beta function, so it gets the "
-        "betainc and beta_cdf tolerance (accepted by the owner, to be revisited). r, p and k "
+        "betainc and beta_cdf tolerance as it stood, 1e-12 (accepted by the owner; betainc was "
+        "tightened to 5e-13 on 2026-12-11, this dataset was not revisited). r, p and k "
         "are exact; k + 1 is exact up to 2^53 and rounds by at most 2^-53 relative above it "
         "(k = 1e15 and 1e18), which moves F by at most about |b dF/db| 2^-53, and a careful "
         "method takes the count as an integer (as Boost does). 1 at p = 1. Results below "
@@ -4865,7 +4882,8 @@ NBINOM_SF = Spec(
     tolerance=1e-12,
     tolerance_reason=(
         "S(k) = 1 - I_p(r, k + 1) = I_(1-p)(k + 1, r), with nbinom_cdf's tolerance for the "
-        "same reasons (the betainc and beta_sf tolerance). A careful method takes the "
+        "same reasons (the betainc and beta_sf tolerance before betainc was tightened to "
+        "5e-13). A careful method takes the "
         "complement from p directly (as Boost's ibetac does) rather than evaluating at a "
         "rounded 1 - p, so no input rounding is involved. 0 at p = 1. Results below 2.2e-308 "
         "are judged relative to that number (conventions)"
@@ -8902,8 +8920,9 @@ BETA_CDF = Spec(
     inputs=("a", "b", "x"),
     tolerance=1e-12,
     tolerance_reason=(
-        "Same function as betainc, so betainc's tolerance (accepted by the owner, to be "
-        "revisited). The prefix x^a (1-x)^b / B(a, b) of the smaller of I and 1 - I is a "
+        "Same function as betainc, so betainc's tolerance as it stood, 1e-12 (accepted by the "
+        "owner; betainc was tightened to 5e-13 on 2026-12-11, this dataset was not revisited). "
+        "The prefix x^a (1-x)^b / B(a, b) of the smaller of I and 1 - I is a "
         "product of factors whose logarithms (a ln x, b ln(1 - x), ln Gamma(a), ln Gamma(b), "
         "ln Gamma(a + b)) reach 1.78e5 in magnitude at a normal result on this grid "
         "(ln Gamma(2e4) at a = b = 1e4); rounding each to a double separately loses up to "
@@ -9030,8 +9049,9 @@ F_CDF = Spec(
     inputs=("d1", "d2", "x"),
     tolerance=1e-12,
     tolerance_reason=(
-        "Same function as betainc (F(x) = I_z(d1/2, d2/2)), so betainc's tolerance (accepted by "
-        "the owner, to be revisited). Two error sources: (1) forming "
+        "Same function as betainc (F(x) = I_z(d1/2, d2/2)), so betainc's tolerance as it stood, "
+        "1e-12 (accepted by the owner; betainc was tightened to 5e-13 on 2026-12-11, this "
+        "dataset was not revisited). Two error sources: (1) forming "
         "z = d1 x / (d1 x + d2) or y = 1 - z = d2 / (d1 x + d2) directly costs a few roundings, "
         "which change F by the condition number |x f(x) / F(x)| (= z^a y^b / (B(a, b) F)) times "
         "2^-53 each; its largest value at a normal result on this grid is 1648 (d1 = d2 = 1e5, "
@@ -9245,9 +9265,10 @@ GAMMAINC_LARGE = Spec(
     name="gammainc_large",
     description=("Regularized lower incomplete gamma function P(a, x) for large shapes a >= 1e8"),
     inputs=("a", "x"),
-    tolerance=1e-12,
+    tolerance=5e-13,
     tolerance_reason=(
-        "The function and method of gammainc and gamma_cdf, with their tolerance. The condition "
+        "The function and method of gammainc and gamma_cdf, with their tolerance (tightened "
+        "from 1e-12 by the owner on 2026-12-11, docs/tolerance-proposal.md). The condition "
         "number |x f(x) / P| grows like k sqrt(a) at x = a + k sqrt(a) (9.5e5 at a = 1e9, "
         "k = -30), so a method that rounds x / a would lose about 1e-10; one that forms x - a "
         "exactly (Sterbenz's lemma) and expands in (x - a) / a (Temme, DLMF 8.12; Boost) loses "

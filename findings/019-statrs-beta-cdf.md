@@ -37,10 +37,13 @@
 
   `Beta::cdf` is `statrs::function::beta::beta_reg`, which is also public;
   called directly on the three betainc datasets (added 2026-10-15; tolerance
-  1e-12, lists `BETA_REG`, `BETA_REG_LARGE`, `BETA_REG_SWITCH`) it fails 35
-  of 639 points of `betainc.jsonl` (worst 5.7e-11), 127 of 208 of
-  `betainc_large.jsonl` (a, b from 3001 to 1e5; worst 6.1e-7) and 62 of 186
-  of `betainc_switch.jsonl` (worst 1.4e-8). Of the 127, 29 are among the 64
+  1e-12, 5e-13 on `betainc` and `betainc_switch` since the owner tightened
+  it on 2026-12-11; lists `BETA_REG`, `BETA_REG_LARGE`, `BETA_REG_SWITCH`)
+  it fails 54 of 639 points of `betainc.jsonl` (worst 5.7e-11), 127 of 208 of
+  `betainc_large.jsonl` (a, b from 3001 to 1e5; worst 6.1e-7) and 73 of 186
+  of `betainc_switch.jsonl` (worst 1.4e-8). The tightening added 19 points
+  of `betainc` and 11 of `betainc_switch`, with errors from 5.4e-13 to
+  9.5e-13, all with max(a, b) >= 100 like cause 2's (the large shapes). Of the 127, 29 are among the 64
   points 20 and 30 standard deviations from the mean added in Milestone 5,
   part 57 (worst 7.8e-10); the analysis below was made on the 969 points
   before that and was not repeated for them. A copy of `beta_reg` that is

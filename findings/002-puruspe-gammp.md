@@ -10,15 +10,15 @@
   section "Extension 2"); fixed in `crates/puruspe-fix` by patch 0004,
   2026-12-11 (Milestone 5, part 58; section "Fix"), since part 60 part of
   the combined patch `fixes/puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch`
-- **Affected inputs:** 78 of 192 points of `reference/data/gammainc.jsonl`
-  (tolerance 1e-12); the exact list is `GAMMP` in
+- **Affected inputs:** 80 of 192 points of `reference/data/gammainc.jsonl`
+  (tolerance 5e-13 since the owner tightened it on 2026-12-11 (1e-12 before)); the exact list is `GAMMP` in
   `crates/check-puruspe/src/expected.rs`, the report is
   [reports/puruspe-0.4.4.md](../reports/puruspe-0.4.4.md).
   1. **NaN** (8 points), all with a >= 100 and 0.2a <= x < a:
      (100, 20), (100, 50), (200, 50), (200, 100), (500, 100), (500, 200),
      (1000, 200), (1000, 500). The true values range from 3.2e-10 down to 0
      (P(1000, 200) underflows).
-  2. **Accuracy loss** (69 points): relative errors from 1e-12 up to 4.9e-11, for
+  2. **Accuracy loss** (71 points): relative errors from 5e-13 up to 4.9e-11, for
      every a on the grid (0.1 to 1000). SciPy's worst error on the same grid is
      3.5e-13.
   3. **Subnormal result flushed to zero** (1 point): P(200, 2) = 2.785e-316 is
@@ -27,7 +27,8 @@
      relative error of 1.3e-8. Low severity.
 
   Also 25 of 51 points of `reference/data/gammainc_large.jsonl` (a >= 1e8,
-  tolerance 1e-12; list `GAMMP_LARGE`, added 2026-10-15):
+  tolerance 5e-13, 1e-12 before 2026-12-11; list `GAMMP_LARGE`, added
+  2026-10-15):
   4. **NaN** (19 points): every grid point with 0.2a <= x <= a - 1, at
      every shape from 1e8 to 1e20, including x = a - sqrt(a) (true
      P = 0.159) and the points where P rounds to 0. In general: NaN for
@@ -36,20 +37,25 @@
      a + 3 sqrt(a) at a = 1e8 and 1e9): up to 1.0e-7 (a = 1e8) and
      1.5e-6 (a = 1e9). Off the grid it reaches 1.3e-5 (a from 1e9 to
      1e10).
-  Also 155 of 538 points of `reference/data/gamma_cdf.jsonl` (P(a, x) with
-  rate 1, tolerance 1e-12; list `GAMMP_CDF`, added 2026-10-15): 23 NaN
-  (group 1's region, a = 100 to 1e6), 120 accuracy losses (group 2, a = 0.01
+  Also 158 of 538 points of `reference/data/gamma_cdf.jsonl` (P(a, x) with
+  rate 1, tolerance 5e-13, 1e-12 before 2026-12-11; list `GAMMP_CDF`, added
+  2026-10-15): 23 NaN (group 1's region, a = 100 to 1e6), 123 accuracy losses (group 2, a = 0.01
   to 100, worst 1.0e-10 at a = 100, x = 0.1), 11 near the mean (group 5's
   quadrature, a = 100 to 1e6, worst 1.1e-9 at a = 1e6, x = a) and 1 flushed
   subnormal (group 3, P(50, 1e-5) = 3.3e-315; SciPy flushes it too). Its
   other 20 failures there (0 for x < a 2^-52) are
   [finding 034](034-puruspe-gammq.md).
 
+  Tightening the tolerance to 5e-13 (2026-12-11) added 5 points of group 2's
+  accuracy loss to the lists: P(1, 2) (8.2e-13) and P(5, 10) (5.2e-13) on
+  both `gammainc` and `gamma_cdf`, and P(20, 24.47) (8.6e-13) on `gamma_cdf`.
+  The combined patch passes them.
+
   `gammq` uses the same quadrature: 43 of 538 points of
   `reference/data/gamma_sf.jsonl` (list `GAMMQ_APPROX`), all with a >= 100
   and 0.2a <= x <= a + 20 (sqrt(a) + 1): 23 NaN (x <= a - 1, e.g.
   `gammq(100, 50)`, true value 0.99999999968) and 20 accuracy losses above
-  the mean (worst 1.2e-9 at a = 1e6, x = a + sqrt(a)). Its other 180
+  the mean (worst 1.2e-9 at a = 1e6, x = a + sqrt(a)). Its other 186
   failures are [finding 034](034-puruspe-gammq.md).
 
 ## Reproduction

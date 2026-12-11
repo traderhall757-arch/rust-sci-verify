@@ -1,7 +1,12 @@
 # Proposal: tighter tolerances for the incomplete beta and gamma functions
 
-Status: **proposal only** (Milestone 5, part 60, 2026-12-11). The owner
-decides; no dataset tolerance has been changed. Background: the owner
+Status: **decided and applied.** Written as a proposal in Milestone 5,
+part 60 (2026-12-11); the owner chose option 1 the same day ("Tighten to
+5e-13"), and the follow-up pull request applied it: 5e-13 for `betainc`,
+`betainc_switch`, `gammainc`, `gammainc_large`, `gamma_cdf` and
+`gamma_sf`; `betainc_large` keeps 1e-12 and the inverses 2e-13. The
+tables below are as proposed ("Now" is the tolerance before the change);
+the result is under "Applied". Background: the owner
 accepted 1e-12 for `gammainc` and `betainc` with a note to revisit "once a
 Boost/Temme-quality implementation shows what is achievable"
 (`docs/status.md`, decisions). The puruspe fix (`crates/puruspe-fix`,
@@ -103,3 +108,41 @@ Limits that remain: `betai`'s continued fraction away from 0 and 1 with a
 and b near 1,300 to 1,500 is the source of the 3.0e-13 random worst; the
 gamma functions with x a subnormal number are within 4.3e-14 in spot checks
 but have no grid points.
+
+## Applied (owner's decision, 2026-12-11)
+
+The six dataset headers and their reasons were changed in
+`reference/rsv_reference/functions.py` and the data regenerated (only the
+header lines changed). Thirteen datasets whose reasons borrowed the
+`gammainc` or `betainc` tolerance (`beta_cdf`, `f_cdf`, `binom_cdf` and
+`_sf`, `nbinom_cdf` and `_sf`, `poisson_cdf` and `_sf`, `chi_cdf` and
+`_sf`, `invgamma_cdf` and `_sf`) keep 1e-12; their reasons now say it is
+the tolerance as it stood before the tightening, not revisited.
+
+New expected failures, 88 points, each under the finding that already
+covers the function:
+
+| Crate and function | Dataset | Added | Now listed | Finding |
+|---|---|---|---|---|
+| `special::Beta::inc_beta` | `betainc` | 17 | 46 | 014 |
+| `special::Beta::inc_beta` | `betainc_switch` | 6 | 63 | 014 |
+| `special::Gamma::inc_gamma` | `gamma_cdf` | 2 | 21 | 016 |
+| `statrs::function::beta::beta_reg` | `betainc` | 19 | 54 | 019 |
+| `statrs::function::beta::beta_reg` | `betainc_switch` | 11 | 73 | 019 |
+| `statrs::function::gamma::gamma_lr` | `gammainc` | 2 | 3 | 012 |
+| statrs `Gamma`, `ChiSquared`, `Erlang` `cdf` (one list) | `gamma_cdf` | 3 | 25 | 012 |
+| statrs `Gamma`, `ChiSquared`, `Erlang` `sf` (one list) | `gamma_sf` | 1 | 22 | 012 |
+| puruspe 0.4.4 `betai` | `betainc` | 6 | 342 | 001 |
+| puruspe 0.4.4 `betai` | `betainc_switch` | 2 | 172 | 001 |
+| puruspe 0.4.4 `gammp` | `gammainc` | 2 | 80 | 002 |
+| puruspe 0.4.4 `gammp` | `gamma_cdf` | 3 | 158 | 002 |
+| puruspe 0.4.4 `gammq` | `gamma_sf` | 6 | 186 | 034 |
+
+That is 25 for `special` and 44 for statrs, as estimated above, plus 19
+for unpatched puruspe 0.4.4, which the estimate left out (it counted only
+the fix); all 19 are between 5.2e-13 and 9.6e-13, and the fix passes them.
+The fix itself needed no change. The new points all have errors between
+5.0e-13 and 9.9e-13 and sit where the findings already place their
+causes (`special` and statrs at max(a, b) >= 100 or a = 1000). One SciPy
+point on `gamma_sf` (a = 1000, x = a + 30 sqrt(a), 7.4e-13) is now "SciPy
+wrong", as estimated.

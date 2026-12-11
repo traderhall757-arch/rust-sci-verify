@@ -1325,8 +1325,10 @@ def test_gamma_condition_numbers_match_the_tolerance_reasons(spec, condition, wh
     assert at == where
     assert 3.3e-12 < worst * 2.0**-53 < 3.4e-12
     assert worst * 2.0**-53 > spec.tolerance
-    # A careful method's k^2 2^-53 at k = 30 fits with room to spare.
-    assert 30**2 * 2.0**-53 < spec.tolerance / 9
+    # A careful method's k^2 2^-53 at k = 30 (1.0e-13) fits with room to
+    # spare: a fifth of the 5e-13 tolerance (a tenth of the 1e-12 it had before
+    # the owner tightened it on 2026-12-11).
+    assert 30**2 * 2.0**-53 < spec.tolerance / 4
 
 
 def test_gamma_ppf_log_magnitude_matches_the_tolerance_reason():
@@ -3088,7 +3090,8 @@ def test_gammainc_large_condition_number_matches_the_tolerance_reason():
     assert at == (1e9, 1e9 - 30 * math.sqrt(1e9))
     assert 9.4e5 < worst < 9.6e5
     assert 1.0e-10 < worst * 2.0**-53 < 1.1e-10
-    assert 30**2 * 2.0**-53 < functions.GAMMAINC_LARGE.tolerance / 9
+    # 1.0e-13, a fifth of the 5e-13 tolerance (as for gamma_cdf above).
+    assert 30**2 * 2.0**-53 < functions.GAMMAINC_LARGE.tolerance / 4
 
 
 def test_gammainc_large_grid_crosses_1e8_and_reaches_1e20():
