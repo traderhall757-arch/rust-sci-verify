@@ -10,9 +10,10 @@
   not probabilities, -0.54 and 1.54 where 0.5 is right, and through
   `NegativeBinomial::cdf` and `sf` values from -8.1e19 to 91.9
 - **Status:** approved (Claude, checklist complete, 2026-10-15)
-- **Affected inputs:** 156 of 1895 points of `reference/data/beta_cdf.jsonl`
-  and 129 of 1895 points of `reference/data/beta_sf.jsonl` (tolerance
-  1e-12), and 92 and 134 of 1222 points of `binom_cdf.jsonl` and
+- **Affected inputs:** 215 of 1895 points of `reference/data/beta_cdf.jsonl`
+  and 184 of 1895 points of `reference/data/beta_sf.jsonl` (tolerance
+  5e-13 since the owner's tightening reached them on 2026-12-11, Milestone 6
+  part 65; 156 and 129 at 1e-12 before), and 92 and 134 of 1222 points of `binom_cdf.jsonl` and
   `binom_sf.jsonl` (section "Binomial cdf and sf"), and 258 and 213 of 1772
   points of `nbinom_cdf.jsonl` and `nbinom_sf.jsonl` (section
   "NegativeBinomial cdf and sf"); the exact lists are `BETA_CDF`,
@@ -20,15 +21,18 @@
   `crates/check-statrs/src/expected.rs`, the report is
   [reports/statrs-0.19.1.md](../reports/statrs-0.19.1.md). Two groups, by
   cause (section "Root cause"):
-  1. **Exactly 1 next to x = 1** (19 `cdf` points, none of `sf`): at
+  1. **Exactly 1 next to x = 1** (20 `cdf` points, none of `sf`): at
      x = 1 - 1e-15 (the double 0.999999999999999) `cdf` returns 1 for every
-     a when b = 0.1 or 0.5, and for a = 1e4 when b = 1. The error is the
-     true upper tail 1 - I: from 1.0e-11 (a = 1e4, b = 1) and 5.6e-9
+     a when b = 0.1 or 0.5, and for a = 1000 and 1e4 when b = 1 (a = 1000
+     added by the tightening: 1.0e-12, just inside the old 1e-12). The
+     error is the true upper tail 1 - I: from 1.0e-12 (a = 1000, b = 1) and
+     1.0e-11 (a = 1e4, b = 1) and 5.6e-9
      (a = 0.1, b = 0.5) up to 9.1e-2 (a = 1e4, b = 0.1). Every x within 1e-15
      of 1 gives exactly 1; that is wrong whenever the upper tail there is
      above about 1e-16, i.e. for b below about 1.
-  2. **Large shapes** (137 `cdf` and all 129 `sf` points; every one has
-     max(a, b) >= 100): errors from 1e-12 to 6e-11 across the bulk and both
+  2. **Large shapes** (195 `cdf` and all 184 `sf` points; every one has
+     max(a, b) >= 100; 58 `cdf` and 55 `sf` points, with errors from 5.2e-13
+     to 9.9e-13, were added by the 5e-13 tightening): errors from 5e-13 to 6e-11 across the bulk and both
      tails, growing with the larger shape (worst per value of max(a, b):
      9.9e-12 at 100, 2.8e-11 at 1000, 5.0e-10 at 1e4), largest where the
      result is formed as 1 minus the other tail: 3.2e-10 for
@@ -369,7 +373,7 @@ r = 1 the last row has a closed form: F(k) = 1 - (1 - p)^(k + 1), about
 
 Part 55 checks identities between statrs's own functions over the reference
 points (`crates/check-statrs/src/verify/properties.rs`, conventions section
-"Property checks"). 411 property points fail through this finding's
+"Property checks"). 421 property points fail through this finding's
 causes: each is listed where the function this finding covers fails at one of
 the points the property uses, or, for a sum or a round trip, where this
 finding's cause is the only failing function the property calls. No new cause
@@ -377,7 +381,7 @@ appears.
 
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
-| `Beta` | `cdf + sf = 1` | 33 | `PROPERTIES_BETA` |
+| `Beta` | `cdf + sf = 1` | 43 (10 added by the 5e-13 tightening, each where `cdf` or `sf` fails) | `PROPERTIES_BETA` |
 | `Binomial` | `cdf + sf = 1` | 35 | `PROPERTIES_BINOMIAL` |
 | `Binomial` | the cdf never decreases | 1 | `PROPERTIES_BINOMIAL` |
 | `Binomial` | `inverse_cdf(cdf(x))` round trip | 38 | `PROPERTIES_BINOMIAL` |

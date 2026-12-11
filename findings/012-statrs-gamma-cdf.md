@@ -24,11 +24,13 @@
   of both lists has a whole-number shape, so `Erlang` fails at all of them
   (checked on the 409 whole-number-shape points of each dataset, added
   2026-10-15). `InverseGamma::cdf` is `gamma_ur(a, 1/x)` and `sf` is
-  `gamma_lr(a, 1/x)`, so it fails at 8 of 531 points of
-  `reference/data/invgamma_cdf.jsonl` and 10 of 531 of
-  `reference/data/invgamma_sf.jsonl` for the same two causes (lists
-  `INVGAMMA_CDF` and `INVGAMMA_SF`; added 2026-10-15): 16 points with
-  a >= 1000, worst 2.5e-11, and the subnormal results at a = 5, x = 1/750
+  `gamma_lr(a, 1/x)`, so it fails at 9 of 531 points of
+  `reference/data/invgamma_cdf.jsonl` and 13 of 531 of
+  `reference/data/invgamma_sf.jsonl` (tolerance 5e-13 since 2026-12-11,
+  Milestone 6 part 65; 8 and 10 at 1e-12 before) for the same two causes (lists
+  `INVGAMMA_CDF` and `INVGAMMA_SF`; added 2026-10-15): 20 points with
+  a >= 1000 (4 of them, all at a = 1000 with errors 5.5e-13 to 9.9e-13,
+  added by the tightening), worst 2.5e-11, and the subnormal results at a = 5, x = 1/750
   (`cdf`, true 2.5e-316) and a = 50, x = 1/1e-5 (`sf`, true 3.3e-315). Rounding
   1/x costs at most 3.4e-13 on that grid (its tolerance reason). Its
   panics for tiny x are finding 024. `Chi::cdf` is `gamma_lr(k/2, x^2/2)` and
@@ -42,11 +44,15 @@
   in finding 035's scan the errors start at k = 1454. Its panics where
   x * x under- or overflows are finding 035. `Poisson::cdf` at count k is
   `gamma_ur(k + 1, lambda)` and `sf` is `gamma_lr(k + 1, lambda)` (DLMF
-  8.4.10), so it fails at 24 of 525 points of
-  `reference/data/poisson_cdf.jsonl` and 28 of 525 of
-  `reference/data/poisson_sf.jsonl` for the same two causes (lists
-  `POISSON_CDF` and `POISSON_SF`; added 2026-12-01): 51 points with
-  lambda >= 500 and k + 1 >= 1171, worst 3.0e-7 (`cdf`) and 3.4e-7 (`sf`) at
+  8.4.10), so it fails at 27 of 525 points of
+  `reference/data/poisson_cdf.jsonl` and 30 of 525 of
+  `reference/data/poisson_sf.jsonl` (tolerance 5e-13 since 2026-12-11,
+  Milestone 6 part 65; 24 and 28 at 1e-12 before) for the same two causes
+  (lists `POISSON_CDF` and `POISSON_SF`; added 2026-12-01): 56 points with
+  lambda >= 500, 51 of them with k + 1 >= 1171 and 5 added by the tightening
+  (lambda = 500, k = 477 and 723; lambda = 1000, k = 1948; lambda = 1e4,
+  k = 9700 and 9900; errors 6.1e-13 to 8.8e-13; SciPy is 8.8e-13 off at
+  lambda = 1000, k = 1948 too, so that point is "both wrong"), worst 3.0e-7 (`cdf`) and 3.4e-7 (`sf`) at
   lambda = 1e8, and `sf` at lambda = 1, k = 171 (true 1.7e-312, returned as
   0). lambda and k + 1 are exact there, so no input rounding is involved. A
   scan of 2,000 random points (Python `random.Random(20261210)`;
@@ -178,7 +184,7 @@ the double.
 
 Part 55 checks identities between statrs's own functions over the reference
 points (`crates/check-statrs/src/verify/properties.rs`, conventions section
-"Property checks"). 12 property points fail through this finding's
+"Property checks"). 13 property points fail through this finding's
 causes: each is listed where the function this finding covers fails at one of
 the points the property uses, or, for a sum or a round trip, where this
 finding's cause is the only failing function the property calls. No new cause
@@ -187,7 +193,7 @@ appears.
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
 | `Poisson` | `inverse_cdf(cdf(x))` round trip | 11 | `PROPERTIES_POISSON` |
-| `Poisson` | the cdf equals the running sum of the pmf | 1 | `PROPERTIES_POISSON` |
+| `Poisson` | the cdf equals the running sum of the pmf | 2 (1 added by the 5e-13 tightening: lambda = 1e4, k = 9000, where `cdf` fails) | `PROPERTIES_POISSON` |
 
 ## Notes
 

@@ -1,6 +1,6 @@
 # Proposal: tighter tolerances for the incomplete beta and gamma functions
 
-Status: **decided and applied.** Written as a proposal in Milestone 5,
+Status: **decided and applied** (related datasets: section "Related datasets", part 65). Written as a proposal in Milestone 5,
 part 60 (2026-12-11); the owner chose option 1 the same day ("Tighten to
 5e-13"), and the follow-up pull request applied it: 5e-13 for `betainc`,
 `betainc_switch`, `gammainc`, `gammainc_large`, `gamma_cdf` and
@@ -146,3 +146,60 @@ The fix itself needed no change. The new points all have errors between
 causes (`special` and statrs at max(a, b) >= 100 or a = 1000). One SciPy
 point on `gamma_sf` (a = 1000, x = a + 30 sqrt(a), 7.4e-13) is now "SciPy
 wrong", as estimated.
+
+## Related datasets (Milestone 6, part 65, 2026-12-11)
+
+The owner asked for the same tightening on the related datasets after
+Milestone 6 ("Add the tightening to 5e-13 after milestone 6"). The list
+above names twelve; `beta_sf` and `f_sf` also took their tolerance from
+`beta_cdf` and `f_cdf`, so fourteen were reviewed. Each was moved to
+5e-13 only where the mathematics and the evidence allow it: a careful
+method (the patched puruspe in `fixes/puruspe`, Boost-quality, run offline
+on the dataset with the identity in its reason) stays within 5e-13, the
+input rounding that a correct method cannot avoid stays inside 5e-13, and
+SciPy (Boost) does not need more than 5e-13 across a whole range of
+parameters, as it does on `betainc_large`.
+
+| Dataset | Now | Patched puruspe worst | SciPy points in (5e-13, 1e-12] | Why |
+|---|---|---|---|---|
+| `beta_cdf`, `beta_sf` | **5e-13** | 1.1e-13, 1.1e-13 | 0, 0 | Same function and parameters as `betainc` (shapes up to 1e4). |
+| `poisson_cdf`, `poisson_sf` | **5e-13** | 1.1e-13, 1.2e-13 | 0, 2 | Exact inputs; SciPy's two (7.3e-13 and 8.8e-13 far in the upper tail at lambda = 500 and 1000) are avoidable, like `gamma_sf`'s 7.4e-13, and become "SciPy wrong". |
+| `chi_cdf`, `chi_sf` | **5e-13** | 9.6e-14, 1.4e-13 (both where x * x does not underflow; at k = 1, x <= 1e-160 the probe fails as SciPy does) | 0, 0 | Rounding x * x costs at most 2.4e-13, plus about 1e-13 for a careful method: inside 5e-13. |
+| `invgamma_cdf`, `invgamma_sf` | **5e-13** | 9.8e-14, 2.9e-13 | 1, 0 | Rounding 1/x costs at most 3.4e-13, plus about 1e-13: inside 5e-13. SciPy's 7.5e-13 is the point where `gamma_sf`'s SciPy is 7.4e-13, and becomes "SciPy wrong". |
+| `f_cdf`, `f_sf` | keep **1e-12** | not run | 2, 1 | Forming z = d1 x / (d1 x + d2) takes three roundings, about 1.8e-13 each at the worst-conditioned point (condition number 1648), so input rounding alone can reach about 5.4e-13, beyond 5e-13 before the incomplete beta function's own error; SciPy needs 9.9e-13 and 8.6e-13. |
+| `binom_cdf`, `binom_sf` | keep **1e-12** | 1.3e-13 (cdf), 9.2e-12 (sf, n = 1e8, p = 0.999) | 1, 2 | n reaches 1e8, so the beta parameters reach 5e7, the `betainc_large` regime and beyond: SciPy needs up to 9.4e-13 there (n = 1e8, 3 standard deviations from the mean) and the patched puruspe fails even 1e-12 at one point. |
+| `nbinom_cdf`, `nbinom_sf` | keep **1e-12** | 2.5e-12 (cdf; 2 points between 5e-13 and 1e-12), 4.0e-13 (sf) | 9, 5 | r reaches 1e8 and k + 1 1e18: SciPy needs up to 9.6e-13 at 14 points, all at r = 1e6 or 1e8, and the patched puruspe needs up to 9.7e-13 below 1e-12. |
+
+The patched puruspe figures come from a scratch program (not committed;
+nothing is wired in for them): `betai` and `gammp`/`gammq` evaluated at
+the dataset's inputs through the identity in each tolerance reason, with
+complements taken without rounding 1 - x (skipped where that was not
+possible: 222 `beta_sf`, 100 `binom_cdf` and 320 `nbinom_sf` points), and
+with 1/x, x * x / 2 or z formed in double precision as SciPy does. The
+`f_cdf` and `f_sf` probe was not usable (it took complements as 1 minus
+a value near 1), so the decision there rests on the rounding argument
+and SciPy.
+
+New expected failures, 138 points, all statrs (the only crate checked on
+these datasets), each under the finding that already covers the function;
+no new finding (next number stays 138):
+
+| Crate and function | Dataset or property | Added | Now listed | Finding |
+|---|---|---|---|---|
+| statrs `Beta::cdf` | `beta_cdf` | 59 | 215 | 019 (58 large-shape, 1 exactly 1 next to x = 1) |
+| statrs `Beta::sf` | `beta_sf` | 55 | 184 | 019 |
+| statrs `Beta`: `cdf + sf = 1` | `beta_cdf`, `beta_sf` | 10 | 43 | 019 |
+| statrs `Beta`: `inverse_cdf(cdf(x))` round trip | `beta_cdf` | 4 | 135 | 020 |
+| statrs `InverseGamma::cdf` | `invgamma_cdf` | 1 | 9 | 012 |
+| statrs `InverseGamma::sf` | `invgamma_sf` | 3 | 13 | 012 |
+| statrs `Poisson::cdf` | `poisson_cdf` | 3 | 27 | 012 |
+| statrs `Poisson::sf` | `poisson_sf` | 2 | 30 | 012 |
+| statrs `Poisson`: cdf = running sum of pmf | `poisson_cdf` | 1 | 2 | 012 |
+
+The new `cdf` and `sf` points have errors from 5.2e-13 to 1.0e-12, at
+max(a, b) >= 100 for `Beta` and a or lambda >= 500 for the gamma family,
+where the findings already place their causes. statrs `Chi` passes the
+new tolerance with no new failure. The round trip's four points are
+statrs's `inverse_cdf` errors that the wider allowance hid: the round
+trip allows for the cdf's own tolerance, so a tighter cdf tolerance
+narrows it.
