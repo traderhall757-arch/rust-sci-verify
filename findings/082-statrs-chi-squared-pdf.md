@@ -1,4 +1,4 @@
-# 082: statrs ChiSquared::pdf (Gamma::pdf) is NaN or 0 where the density is a finite number or 0
+# 082: statrs ChiSquared::pdf (Gamma::pdf) is NaN, inf or 0 where the density is a finite number or 0
 
 - **Crate / version:** statrs 0.19.1 (`ChiSquared::pdf`, which calls `Gamma::pdf`; `ln_pdf` is fine)
 - **Severity:** high (silently wrong: 0 instead of 1.54e-281; NaN where the answer is 0)
@@ -47,3 +47,14 @@ mpmath: `gamma_pdf(k/2, x/2)/2` (the repository's `_mp_gamma_pdf`, tested for th
   df U(0.1, 400), x U(1490, 3000), 300 points: 130 wrong (0 or NaN, df 18.6..318, true values
   up to 7.9e-163). Elsewhere the worst error was 5.4e-12 (df = 1e4).
 - Gap-map row `scipy.stats.chi2.pdf` (`docs/gap-map/spot-checks.csv`).
+
+- Part 63c (2026-12-11) checked `Gamma::pdf` itself (gap-map row `scipy.stats.gamma.pdf`):
+  the same line also gives inf near the mode for shapes 144 to 160, for example
+  `Gamma::new(150.0, 1.0).pdf(150.0)` = inf (true 0.03255540945683655) and
+  `Gamma::new(160.0, 1.0).pdf(100.0)` = inf (true 1.2624539678625098e-08), because
+  `x.powf(shape - 1.0)` overflows before the division by `gamma(shape)`. Other outputs of the
+  same program: (150, 1000) NaN (true 1.332649512857283e-248), (100, 1000) 0 (true
+  5.438942180826246e-294), (2.5, 1e300) NaN (true 0). Scan: Python `random.Random(63)`, 2000
+  points, shape log-uniform in [1, 1e3], x log-uniform in [1e-2, 1e4]: 56 wrong (37 NaN, 8
+  inf, 10 zero, 1 finite), all with 6.3 <= shape <= 158.8. Shape 1e10 loses 1.4e-5 in
+  `ln_pdf` by cancellation, as SciPy does; that is not counted.

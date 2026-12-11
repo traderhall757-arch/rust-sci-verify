@@ -1,0 +1,62 @@
+# 114: scirs2-signal frequency_response has the wrong phase when len(b) != len(a), and gives inf
+
+- **Crate / version:** scirs2-signal 0.6.6 (`filter::frequency_response`)
+- **Severity:** high (silently wrong: phase off by w (len(b) - len(a)), up to pi; magnitude inf where it is finite)
+- **Status:** draft (part 63c spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Affected inputs:** phase: every filter whose numerator and denominator have different lengths (every FIR filter); magnitude: every frequency where |A(e^jw)| < 1e-10, whatever the scaling of the coefficients. Equal-length filters with |A| >= 1e-10 are right.
+
+## Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add scirs2-signal@=0.6.6 --no-default-features
+use scirs2_signal::filter::frequency_response;
+fn main() {
+    // Two-tap average b = [1, 1], a = [1]: H = 1 + e^{-jw}, phase -w/2. At f = 0.5 (w = pi/2): -pi/4.
+    let (m, p) = frequency_response(&[1.0, 1.0], &[1.0], &[0.5]).unwrap();
+    println!("FIR [1,1]   f=0.5: mag {:e} phase {:e}", m[0], p[0]);
+    // One-pole b = [1], a = [1, -0.9]: phase at f=0.5 is -atan(0.9).
+    let (m, p) = frequency_response(&[1.0], &[1.0, -0.9], &[0.5]).unwrap();
+    println!("IIR 1/(1-0.9z^-1) f=0.5: mag {:e} phase {:e}", m[0], p[0]);
+    // Pure gain b = [1], a = [1e-11]: H = 1e11 at every frequency.
+    let (m, _) = frequency_response(&[1.0], &[1e-11], &[0.0, 0.5]).unwrap();
+    println!("gain 1/1e-11: mag {:?}", m);
+    // Stable one-pole with |A(1)| = 1e-11: b = [1e-12], a = [1, -(1 - 1e-11)]: H(0) = 0.1 (approx).
+    let (m, _) = frequency_response(&[1e-12], &[1.0, -(1.0 - 1e-11)], &[0.0]).unwrap();
+    println!("one-pole near 1: mag {:?}", m);
+}
+```
+
+Output:
+
+```text
+FIR [1,1]   f=0.5: mag 1.4142135623730951e0 phase 7.853981633974483e-1
+IIR 1/(1-0.9z^-1) f=0.5: mag 7.432941462471664e-1 phase -2.3036114285814033e0
+gain 1/1e-11: mag [inf, inf]
+one-pole near 1: mag [inf]
+```
+
+## Expected
+
+| Input (f in units of Nyquist) | Crate | mpmath (true value) | SciPy `freqz` |
+|---|---|---|---|
+| b = [1, 1], a = [1], f = 0.5, phase | 0.7853981633974483 | -0.7853981633974483 (-pi/4) | -0.7853981633974483 |
+| b = [1], a = [1, -0.9], f = 0.5, phase | -2.3036114285814033 | -0.7328151017865066 (-atan 0.9) | -0.7328151017865067 |
+| b = [1], a = [1e-11], magnitude | inf | 1e11 | 1e11 |
+| b = [1e-12], a = [1, -(1 - 1e-11)], f = 0, magnitude | inf | 0.09999999172596358 | 0.09999999172596358 |
+
+mpmath: H = B(e^-jw)/A(e^-jw) summed at 50 and 100 digits; the closed forms in brackets agree.
+
+## Notes
+
+- Root cause (`src/filter/application.rs`): lines 560, 566 and 573 evaluate
+  sum c_i z^(len - 1 - i) with z = e^+jw, which equals e^(jw (M - N)) B(e^-jw)/A(e^-jw), so the
+  phase gains w (M - N) where M and N are the two lengths (the magnitude is unaffected); line
+  576 returns infinity when `den_val.norm() < 1e-10`, an absolute threshold. Both are reached
+  through `frequency_response` (`src/filter/analysis.rs:305`).
+- Off-grid (part 63c scratch scans, numpy `default_rng(63)`): 200 random stable filters,
+  len(b) 1 to 12, len(a) 1 to 6, 4 frequencies each: 740 of 740 phases with unequal lengths
+  are off by more than 1e-6 (worst pi), and every one is right after subtracting
+  w (len(b) - len(a)); equal lengths worst 8.9e-16. 200 stable second-order filters with b and
+  a both scaled by 10^U(-14, 0): 187 of 800 magnitudes are inf, all where |A| <= 9.4e-11; the
+  finite ones are within 2.4e-15.
+- Gap-map row `scipy.signal.freqz` (`docs/gap-map/spot-checks.csv`).
