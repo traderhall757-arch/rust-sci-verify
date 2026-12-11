@@ -1937,6 +1937,27 @@ _Updated at the end of every session. Start here._
   119** (step 2 waits for a dataset); nothing went to any other project.
   No code, data or check changed; next finding number 120.
 
+- **Milestone 6, part 63, batch 63d: spot checks** (gap map):
+  `docs/gap-map.md` section "Part 63, batch 63d". The 34 list B rows used
+  by 3 packages, same method: **10 pass, 3 inaccurate, 21 wrong**. Wrong:
+  anofox-statistics `chisq_test` (Yates clamp) and `ptukey`/`qtukey`;
+  scirs2-stats `iqr` "nearest" and `periodogram` (odd n); scirs2-signal
+  `cheby2`, `firwin`, `tf_to_zpk` and `detrend` "constant"; sci-rs
+  `lfilter_zi_dyn` (out-of-bounds write for length 1); windowfunctions
+  Hann (length 1 and 0); scirs2-interpolate Clough-Tocher far from the
+  origin; peroxide bisection; argmin `NonlinearConjugateGradient` and
+  `BrentOpt` (finding 112); scirs2-optimize Powell; xsf `inv_boxcox` and
+  `betainccinv` at subnormal inputs; statrs `Beta::sample` (NaN) and
+  `MultivariateNormal::ln_pdf` (inf); find_peaks with non-finite values
+  (added to draft finding 093). Inaccurate: scirs2-interpolate
+  `HermiteSpline` and `make_lsq_bspline` (just over 1e-13), statrs
+  `Beta::pdf` (added to draft finding 115). `logit` passes under the
+  condition-number allowance and `boxcox` passes as a judgment call, both
+  noted in the gap map. **18 draft findings, 120 to 137** (step 2 waits for
+  a dataset); nothing went to any other project. Part 63 is done: 133 of
+  the 134 untested rows checked, `entropy` skipped. No code, data or check
+  changed; next finding number 138.
+
 ## Next
 
 1. **Milestones 5 and 6 are under way** (owner's go-ahead 2026-12-10: run
@@ -1944,20 +1965,17 @@ _Updated at the end of every session. Start here._
    Parts 56 to 60 (Milestone 5: `ln_gamma`, `betai` prefactor,
    `gammp`/`gammq`, the inverses, one revised patch), part 61 (the SciPy
    list, `docs/gap-map.md`), part 62 (the Rust counterparts) and part 63's
-   batches 1, 63b and 63c (spot checks of the 77 list A rows and 23 list B
-   rows) are done.
+   (spot checks of 133 of the 134 untested rows, in batches 1, 63b, 63c and
+   63d) are done.
    The owner's tolerance decision (5e-13) is applied (see above). The
    thirteen related datasets that keep 1e-12 (`beta_cdf`, `f_cdf`, the
    binomial, negative binomial, Poisson, chi and inverse gamma cdf/sf) could
-   be revisited the same way if the owner wants. **Next: part 63's
-   batch 63d**, then in order:
-   - **63d** (list B rows used by 3 packages, 34 rows), its own pull
-     request; the 15 `other crate` and `partly` rows stay out (the owner
-     did not ask for them). Draft findings 082 to 119 become approved when
-     a dataset gives each its tested mpmath route (checklist step 2).
+   be revisited the same way if the owner wants. The 15 `other crate` and
+   `partly` rows of part 62 stay out (the owner did not ask for them).
+   Draft findings 082 to 137 become approved when a dataset gives each its
+   tested mpmath route (checklist step 2). **Next:**
    - **64** (Milestone 6, the gap map, `docs/gap-map.md`): scores and an
-     order for Phases B and C, keyed by `name` in `rust-match.csv`, once
-     part 63's batches are done.
+     order for Phases B and C, keyed by `name` in `rust-match.csv`.
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
      every statrs distribution the owner added to Milestone 4 (2026-12-01

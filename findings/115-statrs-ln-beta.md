@@ -53,3 +53,13 @@ and B(a, 2) = 1/(a (a + 1)) agree.
   5e-3); a/b >= 1e15 every case relative error 1 (SciPy at most 8e-16).
 - SciPy has its own defect: `betaln(1e300, 1e100)` is NaN (true -4.615e102).
 - Gap-map row `scipy.special.betaln` (`docs/gap-map/spot-checks.csv`).
+
+- Part 63d (2026-12-11) checked `Beta::pdf` (gap-map row `scipy.stats.beta.pdf`): for a or b
+  above 80 it uses `ln_pdf(x).exp()` (`src/distribution/beta.rs:369-370`), and `ln_pdf` repeats
+  the same `ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b)` cancellation inline (lines 396-398),
+  without calling `ln_beta`, so fixing `ln_beta` alone would not fix it. Relative errors are
+  2e-10 to 8e-10, for example `Beta::new(1e5, 1e5).pdf(0.5)` = 356.8243769266114 (true
+  356.82437719980396, error 7.7e-10) and `Beta::new(1.0, 1e5).pdf(0.0)` = 99999.99996897009
+  (true 1e5). SciPy stays within 2e-15. Scan: numpy `default_rng(63)`, 200 points with
+  a, b = 10^U(-3, 5): 83 of 147 with max(a, b) > 80 beyond 7.2e-13 (worst 2.7e-10), 0 of 53
+  otherwise; none above 1e-6, so the row is `inaccurate`.

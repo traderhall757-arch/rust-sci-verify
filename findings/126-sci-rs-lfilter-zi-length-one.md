@@ -1,0 +1,55 @@
+# 126: sci-rs lfilter_zi_dyn panics in debug builds and writes out of bounds in release builds for a length-1 filter
+
+- **Crate / version:** sci-rs 0.4.1 (`signal::filter::lfilter_zi_dyn`, through `linalg::companion`)
+- **Severity:** high (memory-unsafe: a segmentation fault in release builds; a panic in debug builds)
+- **Status:** draft (part 63d spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Affected inputs:** b and a of length 1 (a pure gain, which has no state; SciPy returns an empty array). Every longer filter checked gives correct values.
+
+## Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add sci-rs@=0.4.1
+use sci_rs::signal::filter::lfilter_zi_dyn;
+
+fn main() {
+    // SciPy: lfilter_zi([2.0], [1.0]) -> array([]) (a pure gain has no state)
+    let zi = lfilter_zi_dyn(&[0.5, 0.5], &[1.0, -0.3]);
+    println!("order 1: {:?}", zi);
+    let zi = lfilter_zi_dyn(&[2.0], &[1.0]);
+    println!("order 0: {:?}", zi);
+}
+```
+
+Output:
+
+```text
+cargo run (debug), exit code 101:
+order 1: [0.9285714285714287]
+
+thread 'main' (12652) panicked at /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sci-rs-0.4.1/src/linalg/companion.rs:24:20:
+attempt to subtract with overflow
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+cargo run --release: the process is killed by a segmentation fault (exit code 139) after printing
+order 1: [0.9285714285714287]
+```
+
+## Expected
+
+`lfilter_zi([2.0], [1.0])` has no state: SciPy 1.18.1 returns an empty array. The order-1
+value is exact: (0.5 + 0.3 * 0.5) / (1 - 0.3) = 0.928571428571428..., which the crate gets
+right.
+
+## Notes
+
+- Root cause: `src/linalg/companion.rs:24` iterates over `0..(m - 2)`, which underflows for
+  m = 1 (called from `src/signal/filter/lfilter_zi.rs:56` with m = b.len()). In release builds
+  the range wraps to a huge one, and the `unsafe { *m.get_unchecked_mut(i) = t }` at line 33
+  writes out of bounds into a 0 x 0 matrix, which is undefined behaviour. `lfilter_zi.rs` also
+  loops `for k in 1..m - 1` and writes `zi[0]` on an empty vector, so it needs an early return
+  for m <= 1.
+- Off-grid (part 63d scratch scan, numpy `default_rng(63)`, 100 random filters of length
+  1..10): 10 of 10 length-1 inputs panic (debug), 0 of 90 longer ones. The values for longer
+  filters were checked on 10 fixed cases against an exact rational solve (worst 3.5e-9, within
+  4 x SciPy's error on the ill-conditioned butter(8, 0.05)).
+- Gap-map row `scipy.signal.lfilter_zi` (`docs/gap-map/spot-checks.csv`).

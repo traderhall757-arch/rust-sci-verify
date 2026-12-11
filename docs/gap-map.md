@@ -8,7 +8,7 @@ C (missing special functions). Built in four parts:
 |---|---|---|
 | 61 | The commonly used SciPy functions in six modules, and how "commonly used" was judged | done (sections before part 62) |
 | 62 | Each function's Rust counterpart (crate and function) or "none", and what this repository already checks | done (section "Part 62") |
-| 63 | Spot checks of Rust counterparts this repository has not tested | batches 1, 63b and 63c done: 100 rows (sections "Part 63", "Part 63, batch 63b" and "Part 63, batch 63c"); 34 rows wait for batch 63d |
+| 63 | Spot checks of Rust counterparts this repository has not tested | done: 133 of the 134 untested rows checked in batches 1, 63b, 63c and 63d (sections "Part 63" to "Part 63, batch 63d"); `entropy` skipped (owner, 2026-12-01) |
 | 64 | A score per function and an order for Phases B and C | to do |
 
 Parts 61 and 62 are desk research. Part 63 ran small scratch checks and added
@@ -630,7 +630,8 @@ rows, in three batches, each its own pull request:
   section).
 - **63c:** list B rows used by 4 packages, 23 rows (done, section "Part
   63, batch 63c").
-- **63d:** list B rows used by 3 packages, 34 rows.
+- **63d:** list B rows used by 3 packages, 34 rows (done, section "Part
+  63, batch 63d").
 - Left out (the owner did not ask for them): the 15 `other crate` and
   `partly` rows from part 62, whose matched crate is untested (for example
   xsf's and libm's `erf`).
@@ -789,5 +790,108 @@ comparable**.
   so multiple roots are found to sqrt(eps) or cbrt(eps), as documented.
 
 Findings 109 to 119 are drafts for the same reason as 082 to 108:
+checklist step 2 waits for a dataset. No expected failure cites them, and
+nothing was reported to any other project.
+
+## Part 63, batch 63d: list B rows used by 3 packages
+
+Spot checks, 2026-12-11, of the 34 list B rows used by 3 of the 85
+packages, by the method of batch 1 ("Method" above). Results are in
+`docs/gap-map/spot-checks.csv`. With this batch every one of part 62's 134
+untested rows has a verdict except `scipy.stats.entropy` (skipped).
+
+### What it found
+
+Of the 34 rows, **10 pass, 3 are inaccurate and 21 are wrong**.
+
+| Module | Rows | Pass | Inaccurate | Wrong |
+|---|---|---|---|---|
+| `special` | 4 | 3 | 0 | 1 |
+| `stats` | 9 | 1 | 1 | 7 |
+| `signal` | 11 | 3 | 0 | 8 |
+| `optimize` | 7 | 3 | 0 | 4 |
+| `interpolate` | 3 | 0 | 2 | 1 |
+
+- **Pass:** `ellipk` (special), `entr` (xsf), `logit` (statrs, under the
+  condition-number allowance; see the conventions below), `boxcox`
+  (u-numflow, see below), `iirnotch` (biquad, against its documented
+  cookbook design), `sosfilt` (sci-rs, as SciPy), `medfilt` (numeris,
+  exact; 2-D square kernels), `NonlinearConstraint` (basin Slsqp and
+  Cobyla), `differential_evolution` (basin De, 60 of 60 runs; SciPy 59)
+  and `fmin_slsqp` (basin Slsqp).
+- **Inaccurate** (beyond the allowance, never above 1e-6):
+  - `BPoly` (scirs2-interpolate `HermiteSpline`): 1.24e-13 against 1e-13
+    (power-basis Horner); no finding.
+  - `LSQUnivariateSpline` (scirs2-interpolate `make_lsq_bspline`): 1.19e-13
+    against 1.04e-13 at one extrapolated point; no finding.
+  - `beta.pdf` (statrs `Beta::pdf`): 2e-10 to 8e-10 when a or b is above
+    80, the `ln_gamma` cancellation of draft finding 115, which now
+    records it.
+- **Wrong:**
+  - 120 anofox-statistics `chisq_test`: Yates' correction without the
+    min(0.5, |O - E|) clamp, so p 0.75 where it is 1 (`chi2_contingency`).
+  - 121 scirs2-stats `iqr` "nearest": ties rounded away from zero, wrong
+    for every n = 3 (mod 4) (`iqr`).
+  - 122 anofox-statistics `ptukey` and `qtukey`: absolute errors up to
+    2.1e-5, upper tail as 1 - lower, quantiles up to 17% off
+    (`studentized_range.sf` and `.ppf`).
+  - 123 scirs2-signal `cheby2`: almost no stopband attenuation.
+  - 124 scirs2-signal `firwin`: wrong centre tap for every odd length,
+    highpass filters flipped.
+  - 125 scirs2-signal `tf_to_zpk`: roots of degree 3 and up lost,
+    duplicated or misplaced (`tf2zpk`).
+  - 126 sci-rs `lfilter_zi_dyn`: a panic in debug builds and an
+    out-of-bounds write in release builds for a length-1 filter.
+  - 127 scirs2-signal `detrend` "constant": a naive mean, up to 268 x
+    SciPy's error with a large offset (1.25e-6 at offset 1e8).
+  - 128 scirs2-stats `periodogram`: the last bin halved for every odd
+    length.
+  - 129 windowfunctions Hann: NaN for length 1, a panic for length 0
+    (`windows.hann`).
+  - 130 scirs2-interpolate Clough-Tocher: error about 2e-17 x offset /
+    size far from the origin (`CloughTocher2DInterpolator`).
+  - 131 peroxide `BisectionMethod`: "no root" on valid brackets when f is
+    tiny or the bracket huge (`bisect`).
+  - 132 argmin `NonlinearConjugateGradient`: an error instead of a result
+    on most problems (`fmin_cg`).
+  - 133 scirs2-optimize `minimize_powell`: stops at the start of a line
+    with `success = true` (`fmin_powell`).
+  - 134 xsf `inv_boxcox`: wrong for subnormal lambda; SciPy gives the same
+    values, and mpmath decides.
+  - 135 xsf `betainccinv`: up to 4e-4 off at q near 2^-1074, documented in
+    the crate (`beta.isf`).
+  - 136 statrs `Beta::sample`: NaN draws when a + b is below about 0.02
+    (`beta.rvs`).
+  - 137 statrs `MultivariateNormal::ln_pdf`: infinite when (2 pi)^d det
+    Sigma overflows or underflows (`multivariate_normal.logpdf`).
+  - `argrelmax` (find_peaks): a non-finite first value removes every peak
+    and a +inf plateau is never reported; added to draft finding 093.
+  - `fminbound` (argmin `BrentOpt`): the huge-interval failure of draft
+    finding 112.
+- Conventions and judgment calls (not counted as errors):
+  - `logit`: statrs takes the log of the rounded ratio p / (1 - p), so near
+    p = 1/2 the relative error reaches 0.5 where SciPy is exact. The
+    condition number there is about 9e15, so the committed allowance
+    max(1e-13, 2 kappa 2^-53) is about 2 and the row passes; it is noted in
+    the CSV. statrs panics on NaN.
+  - `boxcox`: u-numflow uses ln y for |lambda| < 1e-10, as documented
+    (3.5e-8 from the exact series there), and its lambda estimate stops at
+    its documented 1e-6 golden-section tolerance. On the flattest dataset
+    lambda is 1.25e-6 relative off, but the exact log-likelihood there is
+    within 2.4e-14 of its maximum, below one unit in the last place, so
+    double precision cannot tell the two apart. Counted as a pass; the
+    owner can overrule this.
+  - `detrend`: one scan array is above 1e-6 and 2.3 x its allowance
+    (4 x SciPy's error on that array), so the row is wrong, not
+    inaccurate; the fixed cases stay within their allowance.
+  - `iirnotch`: biquad implements the RBJ cookbook notch, which differs
+    from SciPy's design by up to 0.77 for ordinary inputs; judged against
+    its own documented formula.
+  - `windows.hann`: the periodic window of length 1 is 0 by the closed form
+    and 1 in SciPy; a convention.
+  - `ellipk` (special) panics for m > 1 (documented) and for NaN (not
+    documented).
+
+Findings 120 to 137 are drafts for the same reason as 082 to 119:
 checklist step 2 waits for a dataset. No expected failure cites them, and
 nothing was reported to any other project.

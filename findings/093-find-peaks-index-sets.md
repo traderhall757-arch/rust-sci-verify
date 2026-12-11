@@ -55,3 +55,15 @@ each case (mpmath is not needed).
 - Off-grid (scratch scans): integer series 0..5 of length 50, `default_rng(11)`: 963 of 1,000
   differ; normal floats, `default_rng(12)`: 0 of 1,000 differ.
 - Gap-map row `scipy.signal.find_peaks`.
+
+- Part 63d (2026-12-11) checked `PeakFinder::find_peaks` against `scipy.signal.argrelmax`
+  (gap-map row `scipy.signal.argrelmax`): besides the plateau and step differences above, a NaN,
+  +inf or -inf first value removes every peak, and a plateau of +inf is never reported.
+  `PeakFinder::new(&[f64::NAN, 0.0, 1.0, 0.0]).find_peaks()` is empty (SciPy `find_peaks` and
+  `argrelmax` report index 2); `[0.0, inf, inf, 0.0]` gives no peak (SciPy `find_peaks` reports
+  the plateau 1..3). Cause: `src/lib.rs:107` takes `y[0] - y[0]` as zero, which is NaN for a
+  non-finite y[0], and it becomes the default lower limit at line 114, so the `>=` tests at
+  lines 64-65 never pass; for the +inf plateau, line 177 computes inf - inf = NaN. Scan: Python
+  `random.Random(63)`, 2,000 arrays of 20 normal values per pattern: a non-finite first value
+  loses every peak in 2,000 of 2,000; a +inf pair inside differs in 2,000 of 2,000; a single
+  interior NaN or +inf, 0 of 2,000.
