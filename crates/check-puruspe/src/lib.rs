@@ -8,4 +8,6 @@ mod coefficients;
 #[cfg(test)]
 mod expected;
 #[cfg(test)]
+mod inverses;
+#[cfg(test)]
 mod verify;

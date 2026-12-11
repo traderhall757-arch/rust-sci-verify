@@ -1748,13 +1748,54 @@ _Updated at the end of every session. Start here._
     convergence tests and Lentz guards in `gser` and `gcf`, and two in
     `erfc`.
 
+- **Milestone 5, part 59: `invbetai` and `invgammp` in the puruspe fix**.
+  `fixes/puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch`
+  (on top of 0004; not submitted) and its copy in `crates/puruspe-fix`,
+  which now also verifies `invgammp` and `invbetai`.
+  - Rerun first: with 0001 to 0004 alone, puruspe's own inverse code still
+    fails `gamma_ppf` at 113 of 432 points (6 panics, worst 1.2e204) and
+    `betaincinv` at 253 of 1,620 (42 panics, worst 1.5e9); 0.4.4 fails 397
+    and 1,035.
+  - New solver (DiDonato and Morris, ACM TOMS 12, 1986 and 18, 1992; no
+    code copied): Newton's method on the logarithm of the smaller tail
+    (ln P = ln p below the median, ln Q = ln(1 - p) above it; likewise
+    I and 1 - I), in ln x for the gamma ratio and in ln(x / (1 - x)) for
+    the beta ratio, with bounded steps, a bracket and bisection, and a
+    stopping test on an ulp-sized or no longer shrinking step. Logarithms
+    of underflowing tails come from the series or continued fraction and
+    the prefactor's logarithm (p down to 5e-324). Upstream's starting
+    guesses (Numerical Recipes'), raised to lower bounds of the root in the
+    far tails; the start only sets the number of steps. `invgammp(1, a)`
+    is now +inf; `invbetai` panics for a <= 0 or b <= 0 like `betai`.
+  - Results, failing points and worst error: `gamma_ppf` 0, 6.6e-14;
+    `betaincinv` 4, 3.5e-12. CI bounds 7e-14 and 4e-12. 3,000 random
+    points each (seeds 20261104, 20261105): `invgammp` none failing, worst
+    1.1e-13 (0.4.4 fails 2,717); `invbetai` 5 failing, worst 1.3e-12 (0.4.4
+    fails 2,158).
+  - The 4 grid points (and 5 random ones) are upper-tail quantiles with
+    a < 3 and b above 3000, where `betai`'s continued fraction is itself off
+    (up to 8.2e-12; finding 001's remainder, for part 60). They are
+    expected failures citing finding 057.
+  - Findings 056 and 057 marked fixed in the fix crate (057 except those 4
+    points); puruspe 0.4.4 itself still fails as listed. No new finding
+    (next number stays 082).
+  - New tests in `crates/check-puruspe/src/inverses.rs`: two quantiles no
+    grid point reaches (p = 1/2, a, b > 3000, a < b) and the argument
+    panics. Mutation exclusions added for the two start functions (they
+    only set the number of steps), the solvers' comparison boundaries and
+    stopping tests (bracket and bisection make them change only the step
+    count), the choice between two equal forms of the tail's logarithm,
+    and `betai_pair`'s unused 1 - x at x = 0 and 1; each was tried on the
+    grid and on the 6,000 random points.
+  - `fixes/README.md` lists 0004 and 0005.
+
 ## Next
 
 1. **Milestones 5 and 6 are under way** (owner's go-ahead 2026-12-10: run
    parts 56 to 64 one at a time, each merging its own PR, then pause).
-   Parts 56 (`ln_gamma`), 57 (`betai` prefactor) and 58 (`gammp`/`gammq`)
-   are done. **Next: part 59**, then in order:
-   - **59**: `invbetai` and `invgammp` rerun on top of the new fixes.
+   Parts 56 (`ln_gamma`), 57 (`betai` prefactor), 58 (`gammp`/`gammq`)
+   and 59 (`invbetai`/`invgammp`) are done. **Next: part 60**, then in
+   order:
    - **60**: one revised patch series, the findings it fixes, the random
      20,000-point `betai` check redone, and a proposal for tighter
      tolerances (the owner decides). Candidates from part 57: the
@@ -1764,7 +1805,11 @@ _Updated at the end of every session. Start here._
      non-integer (see part 57). From part 58: `gammp`/`gammq` now pass
      every gamma point with a worst of 2.3e-13 (a candidate for a tighter
      tolerance), Q for a below 0.01 (a small-a formula, as Boost uses),
-     and grid points with subnormal x.
+     and grid points with subnormal x. From part 59: `invgammp` passes
+     every point (worst 6.6e-14); `invbetai` fails 4 upper-tail points
+     (a <= 1, b = 1e4) only through `betai`'s continued-fraction rounding
+     above, so fixing that should clear them; the patch's commit message
+     and the draft pull request text need the 0005 results.
    - **61 to 64** (Milestone 6, the gap map): the list of commonly used
      SciPy functions; their Rust counterparts and what is already checked;
      spot checks of the Rust versions not yet tested (may split); scores

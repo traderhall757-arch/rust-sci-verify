@@ -24,14 +24,14 @@ exclude_re = [
   # `if x == 0 || x == 1 { return x }` is an early exit; with `&&` the general
   # code runs and returns the same 0 or 1 (ln 0 = -inf makes the prefactor 0).
   # reason: equivalent, same result for every input.
-  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace \|\| with && in betai$',
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace \|\| with && in betai_pair$',
   # `a > 3000 && b > 3000` picks quadrature over the continued fraction. Both
   # are accurate there; `>=` differs only at exactly 3000, `==` always uses
   # the continued fraction, and only speed changes.
   # reason: chooses between two methods that give the same verdicts.
-  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace > with (==|>=) in betai$',
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace > with (==|>=) in betai_pair$',
   # reason: at x exactly equal to the switch point both continued fractions are valid.
-  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace < with <= in betai$',
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace < with <= in betai_pair$',
   # These move the quadrature's integration limit slightly: the standard
   # deviation's `a + b + 1` (column 52 of its line), or the upper limit for
   # x > mean (`x + 5f64 * t`, column 41), where the result is 1 - tail and
@@ -52,7 +52,7 @@ exclude_re = [
   # 2.5 to 9.5 and 10, the results stay within the ulp limits.
   # reason: equivalent up to the last ulp at a single boundary value.
   'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace (< with <=|> with >=|>= with >) in ln_gamma$',
-  # betai (fixes/puruspe/0003). For a, b > 3000 the quadrature is used within
+  # betai (fixes/puruspe/0003; since 0005 the body is betai_pair). For a, b > 3000 the quadrature is used within
   # 5 standard deviations of the mean and the continued fraction beyond. The
   # standard deviation only sets that window's width, and `<=` against `<`
   # only decides the point exactly on its edge. On every reference point
@@ -62,13 +62,13 @@ exclude_re = [
   # at 31, `(a + b + 1f64)` at 49 and 53); no other operator in betai is at
   # those columns.
   # reason: chooses between two methods that give the same verdicts.
-  'crates/puruspe-fix/src/lib\.rs:\d+:21: replace \* with / in betai$',
+  'crates/puruspe-fix/src/lib\.rs:\d+:21: replace \* with / in betai_pair$',
   # reason: chooses between two methods that give the same verdicts.
-  'crates/puruspe-fix/src/lib\.rs:\d+:(31|49|53): replace \+ with \* in betai$',
+  'crates/puruspe-fix/src/lib\.rs:\d+:(31|49|53): replace \+ with \* in betai_pair$',
   # reason: chooses between two methods that give the same verdicts.
-  'crates/puruspe-fix/src/lib\.rs:\d+:53: replace \+ with - in betai$',
+  'crates/puruspe-fix/src/lib\.rs:\d+:53: replace \+ with - in betai_pair$',
   # reason: decides only the point on the window's edge, where both are accurate.
-  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace <= with < in betai$',
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace <= with < in betai_pair$',
   # rlog1_scaled sums the series for -1/2 <= t <= 1 and uses d - n ln(1 + t)
   # elsewhere; both are accurate to a few ulps at t = -1/2 and t = 1.
   # reason: equivalent up to the last ulps at a single boundary value.
@@ -105,7 +105,7 @@ exclude_re = [
   # or bound.
   # reason: equivalent up to the last ulps at a single boundary value.
   'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace (>= with >|<= with <) in use_temme$',
-  # The convergence tests of gser and gcf (`del.abs() < sum.abs() * EPS`,
+  # The convergence tests of gser (now in gser_sum) and gcf (`del.abs() < sum.abs() * EPS`,
   # `(del - 1).abs() < EPS`) and gcf's Lentz guards against division by
   # zero (`d.abs() < FPMIN`, `c.abs() < FPMIN`, which fire only on exact
   # cancellation, as in betacf above). With `<=` the tests differ only at
@@ -113,7 +113,81 @@ exclude_re = [
   # after convergence no longer change the result. Tried by hand: no change
   # in any verdict or bound.
   # reason: equivalent, the loops stop later with the same result.
-  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace < with (<=|==) in (gser|gcf)$',
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace < with (<=|==) in (gser_sum|gcf)$',
+  # betai_pair (fixes/puruspe/0005) returns (x, 1 - x) at x = 0 and 1. Only
+  # the first value is used there: betai takes I alone, and invbetai's
+  # iterates stay strictly inside (0, 1), so the 1 - x at column 25 is never
+  # read at an end point.
+  # reason: the changed value is never read.
+  'crates/puruspe-fix/src/lib\.rs:\d+:25: replace - with (\+|/) in betai_pair$',
+  # invgammp and invbetai (fixes/puruspe/0005) solve for the smaller tail by
+  # Newton's method on its logarithm, inside a bracket [lo, hi] that every
+  # step narrows, with each step clamped and bisection as the fallback. The
+  # start functions only choose where that search begins, and a start
+  # outside the domain is replaced by 1 (invgammp) or 1/2 (invbetai). Every
+  # operator mutant of the two start functions that the tests miss was tried
+  # by hand on a copy: all reference points and 6,000 random points (seeds
+  # 20261104, 20261105) give the same verdicts; the values differ at most at
+  # betai's own rounding level, and only for points already near the
+  # tolerance. The mutants that make a start NaN or infinite are caught.
+  # reason: the start only sets the number of steps; the bracketed solver reaches the same root.
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: .* in (invbetai_start|invgammp_start)$',
+  # The remaining survivors in the two solvers, tried the same way (no
+  # verdict changes on the grid or the 6,000 random points). Columns as in
+  # both functions, which share the solver's layout:
+  # `if p <= 0` (10) and `else if p >= 1` (17): the general solver also
+  # returns 0 at p = 0 and 1 at p = 1 (the bracket closes on the end point).
+  # reason: equivalent, same result at the boundary value.
+  'crates/puruspe-fix/src/lib\.rs:\d+:(10: replace <= with <|17: replace >= with >) in invbetai$',
+  # `let lower = p < 0.5` (19): at p = 1/2 both tails are 1/2 and either
+  # may be solved for. `next > lo && next < hi` (19 and 32) and the second
+  # bracket check (36, and `&&` at 28): accepting a step that lands exactly
+  # on a bracket end, or bisecting instead of a Newton step, only changes
+  # how the bracket closes on the same root.
+  # reason: decides only a boundary case or the path to the same root.
+  'crates/puruspe-fix/src/lib\.rs:\d+:(19: replace (< with <=|> with >=)|32: replace < with <=|36: replace < with <=|28: replace && with \|\|) in (invbetai|invgammp)$',
+  # The logarithm of the tail is formed directly while the tail is at
+  # least TINY (1e-290) and from its split form below that, and the
+  # residual likewise as ln(t / target) or ln t - ln target (lines with
+  # `t < TINY` at 34 and `t >= TINY && target >= TINY` at 26, 34, 44, and
+  # invgammp's `lower && t < TINY` at 29). Both forms are accurate wherever
+  # either is chosen by these mutants; they differ by rounding only.
+  # reason: chooses between two equal forms of the same logarithm.
+  'crates/puruspe-fix/src/lib\.rs:\d+:(34: replace < with <=|(26|44): replace >= with >|34: replace && with \|\|) in (invbetai|invgammp)$',
+  # reason: chooses between two equal forms of the same logarithm.
+  'crates/puruspe-fix/src/lib\.rs:\d+:(26|44): replace >= with < in invbetai$',
+  # reason: chooses between two equal forms of the same logarithm.
+  'crates/puruspe-fix/src/lib\.rs:\d+:29: replace && with \|\| in invgammp$',
+  # `else if g > 0` (21) follows `if g == 0 { return x }`, so `>=` is the
+  # same test. The clamp `ds.is_nan() || ds.abs() > MAX_STEP` (`||` at 24,
+  # `>` at 36) and its direction `if g > 0` (23): at |step| = 16 exactly
+  # either choice is a valid step. In invgammp no reference or random point
+  # needs the clamp at all: without it, or with every step clamped, the
+  # bracket and bisection reach the same root in more steps (the solver
+  # never reaches its 200-step limit on the data). In invbetai the other
+  # clamp mutants are caught.
+  # reason: equivalent, or changes only the number of steps to the same root.
+  'crates/puruspe-fix/src/lib\.rs:\d+:(21: replace > with >=|23: replace > with >=|36: replace > with >=) in (invbetai|invgammp)$',
+  # reason: changes only the number of steps to the same root.
+  'crates/puruspe-fix/src/lib\.rs:\d+:(24: replace \|\| with &&|36: replace > with (==|<)) in invgammp$',
+  # invbetai bisects at the geometric mean of the bracket ends' odds,
+  # `(lo / (1 - lo)).sqrt() * (hi / (1 - hi)).sqrt()` (50, 64); these
+  # mutants only move the bisection point inside the bracket. invgammp's
+  # derivative factor `(gamma_power_terms_ln(a, x) - ln_t).exp()` (46) sets
+  # the Newton step's size; a wrong size is held back by the clamp and the
+  # bracket.
+  # reason: changes only the number of steps to the same root.
+  'crates/puruspe-fix/src/lib\.rs:\d+:(50: replace \* with /|64: replace - with /) in invbetai$',
+  # reason: changes only the number of steps to the same root.
+  'crates/puruspe-fix/src/lib\.rs:\d+:46: replace - with \+ in invgammp$',
+  # The stopping test `ds.abs() <= EPS || (ds.abs() < 1e-8 && ds.abs() >
+  # 0.5 * last)` (21, 28, 41, 60, 66): these mutants stop one step later or
+  # at the 200-step limit, when the iterate is already at the root to
+  # rounding; in invbetai the ones not listed here are caught.
+  # reason: equivalent, the loop stops later with the same result.
+  'crates/puruspe-fix/src/lib\.rs:\d+:(21: replace <= with <|41: replace < with <=|60: replace > with >=) in (invbetai|invgammp)$',
+  # reason: equivalent, the loop stops later with the same result.
+  'crates/puruspe-fix/src/lib\.rs:\d+:(28: replace \|\| with &&|41: replace < with ==|60: replace > with ==|66: replace \* with (\+|/)) in invgammp$',
   # erfc (unchanged upstream code, copied because gamma_temme calls it):
   # at x = 0 both branches return erfccheb(0) = 1.
   # reason: equivalent, same result for every input.

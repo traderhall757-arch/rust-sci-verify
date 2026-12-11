@@ -7,7 +7,9 @@
   2.0e-28 instead of 4.5e-31, `invgammp(1e-50, 2)` is 1.9e-9 instead of
   1.4e-25; a panic "Bad args in gammp" for ordinary inputs such as
   `invgammp(0.1, 1000)`)
-- **Status:** approved (Claude, checklist complete, 2026-10-30)
+- **Status:** approved (Claude, checklist complete, 2026-10-30); fixed in
+  `crates/puruspe-fix` by patch 0005, 2026-12-11 (Milestone 5, part 59;
+  section "Fix")
 - **Affected inputs:** 397 of the 432 points of
   `reference/data/gamma_ppf.jsonl` (tolerance 2e-13); every shape on the
   grid, 0.01 to 1e6, fails somewhere. The exact lists are `INVGAMMP`
@@ -193,6 +195,55 @@ x = (erfc^-1(1 - p))^2 for a = 1/2.
      values of P are 5e-324 apart, so no step on P itself can pin x to
      2e-13; a step on log P (as the reference uses) would be needed. SciPy
      also fails 5 of these 6.
+
+## Fix
+
+**Fix 0005 (Milestone 5, part 59, 2026-12-11).**
+[fixes/puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch](../fixes/puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch),
+applied on top of 0001 to 0004, rewrites `invgammp` (and `invbetai`,
+[finding 057](057-puruspe-invbetai.md)).
+
+**Rerun first.** With 0001 to 0004 alone (accurate `gammp`, `gammq` and
+`ln_gamma`, so groups 2 and 6 are gone), puruspe's own `invgammp` code
+still fails 113 of the 432 points, 6 of them panics, worst relative error
+1.2e204: groups 1, 3, 4 and 5 are its own. Patch 0005 changes:
+
+- **Smaller tail** (group 5). Below the median it solves
+  ln P(a, x) = ln p, above it ln Q(a, x) = ln q with q = 1 - p (exact for
+  p >= 1/2), as DiDonato and Morris do (ACM TOMS 12 (1986) 377-393).
+- **Newton's method in u = ln x with a bracket** (groups 3 and 4). ln P
+  is increasing and concave in u (ln Q convex), so after at most one step
+  past the root the iterates approach it from one side. Steps are bounded
+  (a factor e^16 at most) and kept inside the bracket found so far, with
+  bisection in u when a step would leave it; the loop stops once a step is
+  below an ulp or stops shrinking at the level of the rounding errors, so
+  there is no fixed step count and no absolute stopping test.
+- **Underflowing tail.** Where P underflows, ln P is the logarithm of
+  the series without its prefactor plus that of the prefactor (new
+  helpers `gser_sum` and `gamma_power_terms_ln`), so p = 5e-324 works.
+- **Start.** Numerical Recipes' guesses (Wilson and Hilferty for a > 1),
+  raised in the lower tail to (p Gamma(a + 1))^(1 / a), a lower bound of
+  the root because P(a, x) <= x^a / Gamma(a + 1). A start outside
+  (0, infinity) is replaced by 1. The start only sets the number of steps.
+- **p = 1** returns +infinity (group 1).
+
+No code is copied. The patch adds regression inputs to puruspe's
+`tests/gamma_test.rs`, including `invgammp(1e-50, 2)`, `invgammp(0.5, 0.01)`,
+`invgammp(0.1, 1000)` and `invgammp(1, 1)`; `crates/check-puruspe/src/inverses.rs`
+checks the argument panic. Verified as `puruspe_fix::invgammp` (report
+[reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)):
+
+| Dataset | puruspe 0.4.4: failing, worst | 0001 to 0004 with puruspe's `invgammp`: failing, worst | with 0005: failing, worst |
+|---|---|---|---|
+| `gamma_ppf` (432) | 397 (6 panics; finite values where the answer is +inf) | 113 (6 panics), 1.2e204 | 0, 6.6e-14 |
+
+CI bounds the worst error at 7e-14. **Random check** (Python
+`random.Random(20261104)`, 3,000 points, a log-uniform from 0.01 to 1e6
+rounded to 6 digits; p uniform for 40%, 10^u with u uniform in [-300, -1]
+for 30%, 1 - 10^u with u uniform in [-15.5, -1] for 30%; mpmath at 30
+digits through the reference generator's `gamma_ppf` route): with 0005
+none above 2e-13, worst 1.1e-13; puruspe 0.4.4 fails 2,717 of them.
+`puruspe` 0.4.4 itself is unchanged and still fails as listed above.
 
 ## Notes
 

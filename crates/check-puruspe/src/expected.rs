@@ -832,6 +832,17 @@ pub(crate) const FIX_BETAI_SWITCH: &[&[f64]] = &[
     &[100000.0, 0.05, 0.999999],
 ];
 
+/// `puruspe_fix::invbetai` on `betaincinv`: 4 points, where `betai` itself
+/// is off by up to 8e-12 (rounding in its continued fraction for small a,
+/// b = 1e4 and x near the mean; finding 001), so the root it matches is
+/// off too (finding 057, after the fix).
+pub(crate) const FIX_INVBETAI: &[&[f64]] = &[
+    &[0.1, 10000.0, 0.9],
+    &[0.5, 10000.0, 0.75],
+    &[0.5, 10000.0, 0.9],
+    &[1.0, 10000.0, 0.75],
+];
+
 /// `puruspe::Jnu_Ynu` (the Y_nu result) on `yv_large`: 29 points.
 pub(crate) const JNU_YNU_LARGE: &[&[f64]] = &[
     &[0.0, 10000.0],

@@ -7,7 +7,9 @@
   0 instead of 1e-300, `invbetai(1 - 1e-15, 1, 1000)` is 0.393 instead of
   0.0339; a panic "Bad x in routine betai" for ordinary inputs such as
   `invbetai(1e-20, 1000, 1)` and `invbetai(0.5, 1e4, 1e4)`)
-- **Status:** approved (Claude, checklist complete, 2026-10-30)
+- **Status:** approved (Claude, checklist complete, 2026-10-30); fixed in
+  `crates/puruspe-fix` by patch 0005 except 4 points from `betai`'s own
+  rounding, 2026-12-11 (Milestone 5, part 59; section "Fix")
 - **Affected inputs:** 1035 of the 1620 points of
   `reference/data/betaincinv.jsonl` (tolerance 2e-13); every one of the 81
   pairs (a, b) on the grid fails somewhere. The exact lists are
@@ -214,6 +216,68 @@ b = 1, x = 1 - (1 - p)^(1/b) for a = 1, x = 1/2 at p = 1/2 for a = b.
      passes all 1620 grid points. Off the grid all but 2 of the 3,000
      pass: two quantiles below the smallest normal double (8.4e-315 and
      6.8e-311, a < 1), which still miss.
+
+## Fix
+
+**Fix 0005 (Milestone 5, part 59, 2026-12-11).**
+[fixes/puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch](../fixes/puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch),
+applied on top of 0001 to 0004, rewrites `invbetai` (and `invgammp`,
+[finding 056](056-puruspe-invgammp.md)).
+
+**Rerun first.** With 0001 to 0004 alone (the `betai` fixes of
+[finding 001](001-puruspe-betai.md), so most of groups 5 and 6 are gone),
+puruspe's own `invbetai` code still fails 253 of the 1,620 points, 42 of
+them panics, worst relative error 1.5e9. Patch 0005 changes:
+
+- **Smaller tail** (group 3). Below the median it solves
+  ln I(a, b, x) = ln p, above it ln(1 - I) = ln q with q = 1 - p (exact for
+  p >= 1/2), as DiDonato and Morris do (ACM TOMS 18 (1992) 360-373).
+  1 - I comes from the new `betai_pair`, which returns I and 1 - I, each
+  with full relative accuracy (1 - betai(a, b, x) loses it where 1 - I is
+  tiny, and betai(b, a, 1 - x) through the rounding of 1 - x).
+- **Newton's method in the log-odds s = ln(x / (1 - x)) with a bracket**
+  (groups 1 and 2). As for `invgammp`: steps of at most 16 in s, kept
+  inside the bracket found so far, bisection in s when a step would leave
+  it, and a stopping test on an ulp-sized or no longer shrinking step;
+  x = 0 or 1 is reached only where the root rounds to it.
+- **Underflowing tail** (group 4). Where I underflows, ln I is the
+  logarithm of the continued fraction plus that of the prefactor (new
+  helper `beta_power_parts`), so p = 5e-324 works.
+- **Start.** Numerical Recipes' guesses, raised in the lower tail for
+  b >= 1 to (p a B(a, b))^(1 / a) (I <= x^a / (a B(a, b))), with the mirror
+  bound on 1 - x in the upper tail for a >= 1; a start outside (0, 1) is
+  replaced by 1/2. The start only sets the number of steps.
+- **Arguments.** For 0 < p < 1, a <= 0 or b <= 0 now panics with "Bad a
+  or b in routine invbetai", as `betai` does.
+
+No code is copied. The patch adds regression inputs to puruspe's
+`tests/beta_test.rs`, including `invbetai(1e-300, 1, 1)`,
+`invbetai(1 - 1e-15, 1, 1000)`, `invbetai(1e-20, 1000, 1)` and
+`invbetai(0.5, 1e4, 1e4)`; `crates/check-puruspe/src/inverses.rs` adds
+two quantiles at p = 1/2 with a, b > 3000 and a < b, which no grid point
+reaches (median below the mean, where 1 - I comes from the quadrature's
+second branch), and the argument panics. Verified as `puruspe_fix::invbetai`
+(report [reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)):
+
+| Dataset | puruspe 0.4.4: failing, worst | 0001 to 0004 with puruspe's `invbetai`: failing, worst | with 0005: failing, worst |
+|---|---|---|---|
+| `betaincinv` (1620) | 1035 (64 panics) | 253 (42 panics), 1.5e9 | 4, 3.5e-12 |
+
+**What remains.** The 4 points are in the upper tail with a <= 1 and
+b = 1e4: (p, a, b) = (0.75, 0.5, 1e4) 3.5e-12, (0.9, 0.1, 1e4) 1.8e-12,
+(0.9, 0.5, 1e4) 9.6e-13 and (0.75, 1, 1e4) 8.4e-13. There 1 - I comes
+from `betai`'s continued fraction, which is itself off by 5.8e-13 to
+8.2e-12 at these quantiles (the remainder of finding 001 that part 57
+left for part 60), and the quantile inherits that error.
+They are listed in `FIX_INVBETAI` in `crates/check-puruspe/src/expected.rs`,
+and CI bounds the worst error at 4e-12.
+
+**Random check** (Python `random.Random(20261105)`, 3,000 points, a and b
+log-uniform from 0.1 to 1e4 rounded to 6 digits; p as for finding 056's
+check; mpmath at 30 digits through the reference generator's `betaincinv`
+route): with 0005, 5 above 2e-13, worst 1.3e-12, all of the same kind
+(upper tail, a < 3, b > 3000); puruspe 0.4.4 fails 2,158 of them.
+`puruspe` 0.4.4 itself is unchanged and still fails as listed above.
 
 ## Notes
 
