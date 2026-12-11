@@ -448,8 +448,8 @@ fn puruspe_matches_reference() {
     finish("puruspe", &results);
 }
 
-/// The fixes in `fixes/puruspe/`: `betai`, `gammp`, `gammq` and `erfc` on
-/// the same data as their puruspe originals, and `ln_gamma` on the gammaln
+/// The fixes in `fixes/puruspe/`: `betai`, `gammp`, `gammq`, `erfc`,
+/// `invgammp` and `invbetai` on the same data as their puruspe originals, and `ln_gamma` on the gammaln
 /// points where it is defined. The remaining `betai` failures are rounding
 /// in the continued fraction (finding 001), so the expected lists alone
 /// would not notice a wrong answer at a listed point; the bounds below (the
@@ -461,7 +461,11 @@ fn puruspe_matches_reference() {
 /// times below the 1e-12 tolerance, so they notice a loss of accuracy that
 /// the tolerance would not (for example the rounding of y^2 inside `erfc`,
 /// which `gamma_temme` corrects). `erfc` is unchanged puruspe code that
-/// `gamma_temme` calls (worst 7.7e-14).
+/// `gamma_temme` calls (worst 7.7e-14). `invgammp` passes every
+/// `gamma_ppf` point (worst 6.6e-14, bound 7e-14). `invbetai` passes all
+/// but 4 `betaincinv` points, where it matches the root of `betai`'s own
+/// rounding (finding 001); its bound (worst 3.5e-12, rounded up) holds those
+/// 4 to `betai`'s accuracy there.
 #[test]
 fn puruspe_fix_matches_reference() {
     let betai = |p: &Point| {
@@ -535,10 +539,31 @@ fn puruspe_fix_matches_reference() {
             expected: &[],
         }
         .run(|p| Outcome::scalar(puruspe_fix::erfc(p.scalar("x")))),
+        Check {
+            function: "puruspe_fix::invgammp",
+            dataset: "gamma_ppf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(puruspe_fix::invgammp(p.scalar("p"), p.scalar("a")))),
+        Check {
+            function: "puruspe_fix::invbetai",
+            dataset: "betaincinv",
+            expected: &[Expected {
+                finding: "057-puruspe-invbetai",
+                points: expected::FIX_INVBETAI,
+            }],
+        }
+        .run(|p| {
+            Outcome::scalar(puruspe_fix::invbetai(
+                p.scalar("p"),
+                p.scalar("a"),
+                p.scalar("b"),
+            ))
+        }),
     ];
     finish("puruspe-fix", &results);
     let bounds = [
-        3e-12, 4e-13, 6e-11, 1e-15, 8e-14, 1e-13, 2e-13, 3e-13, 8e-14,
+        3e-12, 4e-13, 6e-11, 1e-15, 8e-14, 1e-13, 2e-13, 3e-13, 8e-14, 7e-14, 4e-12,
     ];
     for (result, bound) in results.iter().zip(bounds) {
         let worst = result.points.iter().map(|p| p.error).fold(0.0, f64::max);

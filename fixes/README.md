@@ -21,6 +21,8 @@ for character, and runs the patched crate's own test suite.
 | [puruspe/0001-Fix-betai-for-large-a-and-b.patch](puruspe/0001-Fix-betai-for-large-a-and-b.patch) | [001](../findings/001-puruspe-betai.md) | puruspe 0.4.4 = `main` at `f3eb94b` | revised (fix 3 now switches at the mean); held: nothing is submitted until the project is finished and tested |
 | [puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch](puruspe/0002-Make-ln_gamma-accurate-for-all-real-arguments.patch) | [033](../findings/033-puruspe-ln-gamma.md); also the accuracy floor of [001](../findings/001-puruspe-betai.md) | on top of 0001 | new (Milestone 5, part 56); held like 0001. Part 60 folds the Milestone 5 patches into one revised series with its own pull request text |
 | [puruspe/0003-Form-the-betai-prefactor-without-large-logarithms.patch](puruspe/0003-Form-the-betai-prefactor-without-large-logarithms.patch) | [001](../findings/001-puruspe-betai.md) (bugs 4 and 5) | on top of 0002 | new (Milestone 5, part 57); held like 0001 |
+| [puruspe/0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch](puruspe/0004-Form-the-incomplete-gamma-prefactor-without-large-logarithms.patch) | [002](../findings/002-puruspe-gammp.md), [034](../findings/034-puruspe-gammq.md) | on top of 0003 | new (Milestone 5, part 58); held like 0001 |
+| [puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch](puruspe/0005-Solve-invgammp-and-invbetai-on-the-smaller-tail-s-logarithm.patch) | [056](../findings/056-puruspe-invgammp.md), [057](../findings/057-puruspe-invbetai.md) | on top of 0004 | new (Milestone 5, part 59); held like 0001 |
 
 ## Notes for submission (puruspe)
 
@@ -53,8 +55,9 @@ the technical detail.
 > some cases, and up to 5e-6 on results below 1e-115 with a, b > 3000),
 > which comes from the `ln_gamma`-based prefactor.
 >
-> (This text describes 0001 alone. Patches 0002 and 0003 fix that accuracy
-> loss; part 60 rewrites the text for the revised series.)
+> (This text describes 0001 alone. Patches 0002 to 0004 fix that accuracy
+> loss and 0005 the inverses; part 60 rewrites the text for the revised
+> series.)
 >
 > AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust
