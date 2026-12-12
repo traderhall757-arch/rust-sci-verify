@@ -2028,6 +2028,22 @@ _Updated at the end of every session. Start here._
   Plain `cargo test` and the coverage run, started together, both pass
   (coverage 98.58%); reports unchanged. Convention text updated
   (`docs/conventions.md`, "Calls that never return").
+- **Part 68: a proposal for a statrs patch** (desk work, no code):
+  `docs/statrs-patch-proposal.md`. The 26 statrs rows already verified
+  wrong (score 261.0) fall into seven fixable groups by the code that has
+  to change: `erfc`'s constants (004, 009), the incomplete beta and its
+  callers (019, 010, 021, 067), the incomplete gamma (012, 032), the
+  quantile solvers (011, 013, 020, 022, 066), the test p-values (026, 027,
+  050), `digamma` (031) and the binomial pmf (067); finding 069 needs an
+  API change and is left out. Sources: papers and the DLMF, mostly the
+  methods Milestone 5 already wrote for puruspe (not its Numerical Recipes
+  parts); new are a large-a-and-b beta method and Loader's pmf. About 7
+  parts, clearing about 6,976 of the 17,853 listed statrs points.
+  Recommendation: yes, as step 1 of the next milestone; the owner decides.
+  Also corrected: the gap map cited findings 067 and 069 for `binom.ppf`;
+  its failures are listed under 066 (score unchanged). No code, data or
+  check changed; nothing went to any other project; next finding number
+  139.
 
 ## Next
 
@@ -2049,6 +2065,9 @@ _Updated at the end of every session. Start here._
    - **66** is done (see above): `splprep` is wrong (draft finding 138).
    - **67** is done (see above): no more false time-limit failures on
      busy machines. Parts 68 to 72 follow one at a time.
+   - **68** is done (see above): the statrs patch proposal,
+     `docs/statrs-patch-proposal.md`. Whether to patch is the owner's
+     decision; the run pauses until they answer.
    - Draft findings 082 to 138 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
