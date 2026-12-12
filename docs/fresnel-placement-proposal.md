@@ -1,10 +1,9 @@
 # Proposal: where Fresnel goes in the order
 
-Status: **proposal, waiting for the owner's pick.** Written in the
+Status: **approved, option B** (owner, 2026-12-12: "b"). Written in the
 Milestone 6 follow-up, part 70 (2026-12-12). Nothing in this file changes
-code, data, conventions, tolerances, checks or the roadmap order: the
-order in `docs/roadmap.md` changes only after the owner picks, in a small
-follow-up PR. No finding is written here (next finding number stays 139).
+code, data, conventions, tolerances or checks; the follow-up PR recorded
+option B in `docs/roadmap.md` (step 2) and `docs/status.md`. No finding is written here (next finding number stays 139).
 Nothing goes to any other project (rule 8 in `CLAUDE.md`): the puruspe
 issue below was only read as a public page.
 
@@ -22,7 +21,8 @@ Should Fresnel stay last, be checked early, or be built early?
 
 **Recommendation: option B, check the Rust Fresnel functions that already
 exist early (one part, in step 2), and build our own only at step 6**
-(reasons under "Recommendation").
+(reasons under "Recommendation"). **Decided:** the owner chose option B
+on 2026-12-12.
 
 ## What changed since part 64: Rust already has Fresnel
 

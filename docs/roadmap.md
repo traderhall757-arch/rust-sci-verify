@@ -78,6 +78,12 @@ Part 64 scored every gap (use x gap / effort; `docs/gap-map.md`, "Part
 2. **Special functions in use** (Phase C, first half; 15%): `digamma`,
    `erf`, `binom`, `betaln`, `expit` and the rest; 13 rows need only the
    matched crate (xsf, libm, statrs) run against existing datasets.
+   After the part that adds `check-xsf`, one part checks the Fresnel
+   integrals Rust already has (owner, 2026-12-12: option B of
+   `docs/fresnel-placement-proposal.md`, part 70): datasets `fresnel_s`
+   and `fresnel_c`, `xsf::fresnel` in `check-xsf`, and scirs2-special and
+   spec_math if the owner wants them; building one for puruspe stays in
+   step 6.
 3. **Signal processing, spectral analysis included** (Phase B; 15%):
    first a rule for judging whole arrays (a conventions change the owner
    decided 2026-12-12: option C of `docs/array-rule-proposal.md`, part 69,
@@ -93,8 +99,9 @@ Part 64 scored every gap (use x gap / effort; `docs/gap-map.md`, "Part
    statistical tests.
 6. **Missing special functions** (Phase C, second half): unused in the
    85-package corpus, so last unless the owner moves one up (Fresnel has
-   been requested in puruspe issue #20 since 2024; options for moving it,
-   waiting for the owner: `docs/fresnel-placement-proposal.md`, part 70).
+   been requested in puruspe issue #20 since 2024). Fresnel's checks of
+   the existing crates moved to step 2 (owner, 2026-12-12, option B of
+   `docs/fresnel-placement-proposal.md`); building it stays here.
 
 Phase A keeps running on schedule after B and C start.
 

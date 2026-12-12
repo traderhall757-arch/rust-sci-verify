@@ -2076,6 +2076,7 @@ _Updated at the end of every session. Start here._
   project anyway). Waiting for the owner's pick; the roadmap order is
   unchanged until then. No code, data or check changed; no finding
   written; nothing went to any other project; next finding number 139.
+  The owner chose B on 2026-12-12 (see decisions).
 
 ## Next
 
@@ -2107,8 +2108,10 @@ _Updated at the end of every session. Start here._
      2026-12-12 (see decisions); it goes into the conventions with the
      first array dataset. Parts 70 to 72 follow one at a time.
    - **70** is done (see above): the Fresnel placement proposal,
-     `docs/fresnel-placement-proposal.md`; waiting for the owner's pick
-     (A, B or C) before the roadmap changes. Parts 71 and 72 follow.
+     `docs/fresnel-placement-proposal.md`. The owner chose option B on
+     2026-12-12 (see decisions): one part in step 2 checks the existing
+     Rust Fresnel crates; building one stays in step 6. Parts 71 and 72
+     follow.
    - Draft findings 082 to 138 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
@@ -2205,6 +2208,13 @@ _Updated at the end of every session. Start here._
   to 138. Its parts are planned with the owner after parts 69 to 72; no
   patch code before then. Nothing is sent to statrs (rule 8; submission
   waits for the end of the project and the owner's approval per item).
+- **Fresnel is checked early, built later** (owner, 2026-12-12: "b";
+  `docs/fresnel-placement-proposal.md`, part 70): one part in roadmap
+  step 2, after the part that adds `check-xsf`, adds datasets
+  `fresnel_s` and `fresnel_c` and checks `xsf::fresnel` (and scirs2-special
+  and spec_math in their own check crates if the owner wants them), with
+  findings for what fails. Building a Fresnel for puruspe (issue #20)
+  stays in step 6; nothing is sent to puruspe (rule 8).
 - **Array results are judged by option C** (owner, 2026-12-12: "C";
   `docs/array-rule-proposal.md`, part 69): each element of a returned
   array passes when |v_i - r_i| <= T max(|r_i|, s_i), with a scale s_i
