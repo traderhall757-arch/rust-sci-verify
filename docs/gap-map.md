@@ -810,19 +810,19 @@ untested rows has a verdict except `scipy.stats.entropy` (skipped).
 
 ### What it found
 
-Of the 34 rows, **10 pass, 3 are inaccurate and 21 are wrong**.
+Of the 34 rows, **8 pass, 5 are inaccurate and 21 are wrong** (as first
+recorded: 10 pass, 3 inaccurate, 21 wrong; part 72 changed the three
+judgment calls below on the owner's word).
 
 | Module | Rows | Pass | Inaccurate | Wrong |
 |---|---|---|---|---|
-| `special` | 4 | 3 | 0 | 1 |
-| `stats` | 9 | 1 | 1 | 7 |
-| `signal` | 11 | 3 | 0 | 8 |
+| `special` | 4 | 2 | 0 | 2 |
+| `stats` | 9 | 0 | 2 | 7 |
+| `signal` | 11 | 3 | 1 | 7 |
 | `optimize` | 7 | 3 | 0 | 4 |
 | `interpolate` | 3 | 0 | 2 | 1 |
 
-- **Pass:** `ellipk` (special), `entr` (xsf), `logit` (statrs, under the
-  condition-number allowance; see the conventions below), `boxcox`
-  (u-numflow, see below), `iirnotch` (biquad, against its documented
+- **Pass:** `ellipk` (special), `entr` (xsf), `iirnotch` (biquad, against its documented
   cookbook design), `sosfilt` (sci-rs, as SciPy), `medfilt` (numeris,
   exact; 2-D square kernels), `NonlinearConstraint` (basin Slsqp and
   Cobyla), `differential_evolution` (basin De, 60 of 60 runs; SciPy 59)
@@ -835,6 +835,12 @@ Of the 34 rows, **10 pass, 3 are inaccurate and 21 are wrong**.
   - `beta.pdf` (statrs `Beta::pdf`): 2e-10 to 8e-10 when a or b is above
     80, the `ln_gamma` cancellation of draft finding 115, which now
     records it.
+  - 143 u-numflow `box_cox` (`boxcox`; part 72): the documented switch to
+    ln y for |lambda| < 1e-10 is up to 3.55e-8 off; the lambda estimate
+    passes.
+  - 127 scirs2-signal `detrend` "constant" (part 72, under array rule C):
+    a naive mean; long arrays on a large offset fail, up to 330 x the
+    allowance (3.3e-11 of the scale).
 - **Wrong:**
   - 120 anofox-statistics `chisq_test`: Yates' correction without the
     min(0.5, |O - E|) clamp, so p 0.75 where it is 1 (`chi2_contingency`).
@@ -850,8 +856,6 @@ Of the 34 rows, **10 pass, 3 are inaccurate and 21 are wrong**.
     duplicated or misplaced (`tf2zpk`).
   - 126 sci-rs `lfilter_zi_dyn`: a panic in debug builds and an
     out-of-bounds write in release builds for a length-1 filter.
-  - 127 scirs2-signal `detrend` "constant": a naive mean, up to 268 x
-    SciPy's error with a large offset (1.25e-6 at offset 1e8).
   - 128 scirs2-stats `periodogram`: the last bin halved for every odd
     length.
   - 129 windowfunctions Hann: NaN for length 1, a panic for length 0
@@ -872,6 +876,8 @@ Of the 34 rows, **10 pass, 3 are inaccurate and 21 are wrong**.
     (`beta.rvs`).
   - 137 statrs `MultivariateNormal::ln_pdf`: infinite when (2 pi)^d det
     Sigma overflows or underflows (`multivariate_normal.logpdf`).
+  - 142 statrs `logit` (part 72): up to 0.5 relative near p = 1/2, where
+    SciPy is exact; the absolute error stays below 2.9e-16.
   - `argrelmax` (find_peaks): a non-finite first value removes every peak
     and a +inf plateau is never reported; added to draft finding 093.
   - `fminbound` (argmin `BrentOpt`): the huge-interval failure of draft
@@ -880,18 +886,28 @@ Of the 34 rows, **10 pass, 3 are inaccurate and 21 are wrong**.
   - `logit`: statrs takes the log of the rounded ratio p / (1 - p), so near
     p = 1/2 the relative error reaches 0.5 where SciPy is exact. The
     condition number there is about 9e15, so the committed allowance
-    max(1e-13, 2 kappa 2^-53) is about 2 and the row passes; it is noted in
-    the CSV. statrs panics on NaN.
+    max(1e-13, 2 kappa 2^-53) is about 2 and the row passed. **Overruled in
+    part 72** (owner, 2026-12-12): the allowance stands for rounding no
+    double-precision method can avoid, and SciPy avoids this one; the row is
+    wrong, low-severity draft finding 142. statrs panics on NaN.
   - `boxcox`: u-numflow uses ln y for |lambda| < 1e-10, as documented
     (3.5e-8 from the exact series there), and its lambda estimate stops at
     its documented 1e-6 golden-section tolerance. On the flattest dataset
     lambda is 1.25e-6 relative off, but the exact log-likelihood there is
     within 2.4e-14 of its maximum, below one unit in the last place, so
-    double precision cannot tell the two apart. Counted as a pass; the
-    owner can overrule this.
+    double precision cannot tell the two apart. Counted as a pass. **Overruled
+    in part 72** (owner, 2026-12-12): the documented switch is judged like
+    any value (as draft finding 135 was), so the row is inaccurate,
+    low-severity draft finding 143. The lambda estimate keeps its pass
+    against its documented 1e-6 bracket; part 72 found that the reason above
+    holds only on flat, clustered data (on ordinary data SciPy finds lambda
+    50 to 4,000 times more closely).
   - `detrend`: one scan array is above 1e-6 and 2.3 x its allowance
-    (4 x SciPy's error on that array), so the row is wrong, not
-    inaccurate; the fixed cases stay within their allowance.
+    (4 x SciPy's error on that array), so the row was wrong, not
+    inaccurate; the fixed cases stay within their allowance. **Overruled in
+    part 72** (owner, 2026-12-12): under array rule C every case above
+    passes, but long arrays on a large offset still fail C, so the row is
+    inaccurate and draft finding 127 is kept, rewritten to the C numbers.
   - `iirnotch`: biquad implements the RBJ cookbook notch, which differs
     from SciPy's design by up to 0.77 for ordinary inputs; judged against
     its own documented formula.
@@ -960,18 +976,20 @@ the top; `welch` (7 packages, finding 094 high, array) 7 x 3 / 2 = 10.5;
 libm untested here) 14 x 1 / 1 = 14 (0 since part 71 checked libm). A row with gap 0 scores 0.
 
 The rule was fixed before the totals were added up, and the three judgment
-calls of part 63d stand as recorded: `boxcox` and `logit` pass (gap 0),
-`detrend` is wrong (low-severity finding 127, gap 1).
+calls of part 63d stood as recorded: `boxcox` and `logit` passed (gap 0),
+`detrend` was wrong (low-severity finding 127, gap 1). Part 72 overruled
+all three on the owner's word (section "Part 72"); the figures below
+include that.
 
 ### What it found
 
-- **116 of the 181 rows are gaps**: 64 with gap 3, 11 with gap 2, 41 with
-  gap 1. The other 65 have no gap found: 3 pass a dataset here (`norm.ppf`,
-  libm `tgamma` and `lgamma`) and 62 passed a spot check, which is not yet a
+- **118 of the 181 rows are gaps**: 64 with gap 3, 11 with gap 2, 43 with
+  gap 1. The other 63 have no gap found: 3 pass a dataset here (`norm.ppf`,
+  libm `tgamma` and `lgamma`) and 60 passed a spot check, which is not yet a
   verification (next step `dataset to verify the pass`).
-- **Statistics dominate.** The scores add up to 770.6, and the scalar
+- **Statistics dominate.** The scores add up to 775.1, and the scalar
   `stats` rows hold 419.0 of it (54%). statrs alone is the matched crate on
-  46 gap rows worth 370.7 (48%); anofox-statistics follows with 83.0, partly
+  47 gap rows worth 373.7 (48%); anofox-statistics follows with 83.0, partly
   because its p-values call statrs's `erfc` (draft findings 100, 105, 119
   repeat finding 004).
 - **A third of the score is already verified.** 26 rows (all statrs, score
@@ -999,7 +1017,7 @@ calls of part 63d stand as recorded: `boxcox` and `logit` pass (gap 0),
   `fresnel` and `struve` 0 packages, `expi`, `exp1`, `sici` and `zeta` 1
   each (part 61), so none is on list A or B and none has a score. The
   special-function gaps that matter are existing functions: `digamma`,
-  `binom`, `betaln`, `polygamma`, `beta` and 6 more, scoring 91.0 together.
+  `binom`, `betaln`, `polygamma`, `beta` and 7 more, scoring 94.0 together.
   (Before part 71 this was 20 rows and 122.0: 13 of them, untested here,
   could be checked against datasets this repository already has. Part 71
   did so: 9 pass and leave the gaps, `polygamma`, `beta` and `wofz` are
@@ -1010,9 +1028,9 @@ calls of part 63d stand as recorded: `boxcox` and `logit` pass (gap 0),
 | Step | Rows that are gaps | Score | Share | Next steps |
 |---|---|---|---|---|
 | 1. Statistics and distributions, scalar | 52 | 419.0 | 54% | 27 datasets, 24 fixes (statrs), `entropy` skipped |
-| 2. Special functions in use, scalar | 11 | 91.0 | 12% | 7 datasets, 4 fixes (statrs) |
+| 2. Special functions in use, scalar | 12 | 94.0 | 12% | 8 datasets, 4 fixes (statrs) |
 | 3. Signal processing, spectral analysis included | 21 | 122.5 | 16% | 21 datasets |
-| 4. Other array outputs (integrate, interpolate, statistics returning arrays, exact optimisation) | 20 | 108.0 | 14% | 17 datasets, 3 builds |
+| 4. Other array outputs (integrate, interpolate, statistics returning arrays, exact optimisation) | 21 | 109.5 | 14% | 18 datasets, 3 builds |
 | 5. Solvers and random draws | 12 | 30.1 | 4% | 12 datasets |
 
 ### The order
@@ -1034,8 +1052,8 @@ nearly equal totals, the one the harness can take unchanged.
      The owner decides whether and when (Milestone 5 also waited for the
      owner's go-ahead). With the 4 statrs rows of step 2 they are a third
      of all the score.
-2. **Special functions in use (Phase C, first half).** 91.0 at effort 1
-   (122.0 before part 71): `digamma` (fix, 031), `binom` (xsf, 087),
+2. **Special functions in use (Phase C, first half).** 94.0 at effort 1
+   (122.0 before part 71, 91.0 before part 72): `digamma` (fix, 031), `binom` (xsf, 087),
    `betaln` (statrs, 115), `polygamma` (xsf, 141), `beta` (statrs, 139),
    `expit` (statrs, 084), then the rest in `scores.csv` order. New
    `check-xsf` and `check-libm` crates, and three more items in
@@ -1047,7 +1065,7 @@ nearly equal totals, the one the harness can take unchanged.
    expected failures. xsf's 13 and libm's 4 spot-check passes (for example
    `hyp2f1`, `norm.isf`, `erf`) can be verified on the way.
 3. **Signal processing (Phase B).** 122.5, nearly the same total as step 2
-   before part 71 (91.0 since; see "Part 71"),
+   before part 71 (94.0 since; see "Part 71" and "Part 72"),
    but every row needs the array rule first (effort 2), so it comes after
    step 2; the owner can decide that rule while step 2 runs. In score
    order: `find_peaks` (093), `get_window` (092), `hilbert` (091), `welch`
@@ -1059,7 +1077,7 @@ nearly equal totals, the one the harness can take unchanged.
    estimate is built from them. The filter checks the roadmap asked for
    before building (`butter`, `sosfilt`, `sosfiltfilt`, `savgol_filter`)
    were spot-checked in part 63; their datasets come in this step.
-4. **Other array outputs.** 108.0, same array rule: `quad` (18.0, 090),
+4. **Other array outputs.** 109.5, same array rule: `quad` (18.0, 090),
    `rankdata` (13.5, 089), `CubicSpline` (096), `zscore` (106), `trapezoid`,
    `cumulative_trapezoid` (to build), `dblquad`, `splprep` (138), then the
    rest.
@@ -1281,3 +1299,32 @@ Part 63's method ("Method" above).
   the owner has already set step 2's place (the Fresnel crate check, option
   B, runs in step 2); this is for the owner when the next milestone is
   planned.
+
+## Part 72: part 63's three judgment calls overruled
+
+The evidence for part 63d's three judgment calls is in
+`docs/judgment-calls-review.md` (part 72, PR #96). The owner answered
+"Overrule all three" on 2026-12-12:
+
+- `logit` (statrs): pass to **wrong**, low-severity draft finding 142. The
+  condition-number allowance stands for rounding that no double-precision
+  method can avoid; SciPy is exact where statrs is 0.5 off.
+- `boxcox` (u-numflow): pass to **inaccurate**, low-severity draft finding
+  143, for the documented switch to ln y below |lambda| = 1e-10 (up to
+  3.55e-8). The lambda estimate keeps its pass against its documented 1e-6
+  bracket.
+- `detrend` "constant" (scirs2-signal): wrong to **inaccurate** under array
+  rule C; draft finding 127 is kept and rewritten (long arrays on a large
+  offset fail C, up to 330 x the allowance).
+
+### Effect on the scores
+
+- `logit` goes from gap 0 to gap 1: 3 x 1 / 1 = 3.0, rank 78, step 2
+  (special functions), next `dataset`.
+- `boxcox` goes from gap 0 to gap 1: 3 x 1 / 2 = 1.5, rank 106, step 4
+  (statistics returning arrays), next `dataset`.
+- `detrend` stays at gap 1 (an inaccurate verdict and a low-severity
+  finding both score 1): 1.5, rank 102.
+- The total goes from 770.6 to 775.1; step 2 from 91.0 (11 rows) to 94.0
+  (12 rows) and step 4 from 108.0 (20 rows) to 109.5 (21 rows). Part 64's
+  figures above already include this. The order of the steps is unchanged.
