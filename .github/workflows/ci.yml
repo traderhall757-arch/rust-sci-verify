@@ -151,8 +151,17 @@ jobs:
             echo 'No Rust code changed in this pull request.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # Every package's tests except check-statrs: its one test checks
+          # all of statrs and takes about 7 minutes, far past the 20 s each
+          # mutant gets, so every mutant that reaches it times out whether
+          # its tests would fail or not. Leaving it out changes no verdict (a
+          # timeout and a miss both fail the rule) and lets the crates after
+          # it, such as check-statrs-fix, run in time. The list is read from
+          # the workspace, so a new crate is tested without editing this.
+          packages=$(cargo metadata --no-deps --format-version 1 --locked |
+            jq -r '[.packages[].name | select(. != "check-statrs")] | join(",")')
           status=0
-          cargo mutants --in-diff pr.diff --no-shuffle || status=$?
+          cargo mutants --in-diff pr.diff --no-shuffle --test-package "$packages" || status=$?
           # 0 = all caught, 2 = some missed, 3 = some timed out; anything else is an error.
           case "$status" in 0|2|3) ;; *) exit "$status" ;; esac
           if [ "$status" = 0 ] && [ ! -f mutants.out/outcomes.json ]; then

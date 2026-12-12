@@ -2145,7 +2145,7 @@ _Updated at the end of every session. Start here._
   now also compares `struct` items and impl methods (`impl <header> fn
   <method>`). The mutation job leaves `check-statrs` out of its test
   runs: its one test takes about 7 minutes, past the 20 s each mutant gets,
-  so it could catch no mutant (`.cargo/mutants.toml`); that is why the fix
+  so it could catch no mutant (the `mutants` job in `.github/workflows/ci.yml`); that is why the fix
   checks are a crate of their own. The findings carry a "Fix" section; the statrs report and
   the expected failures of `check-statrs` are unchanged (statrs itself is
   still wrong). No new finding; nothing went to any other project; next

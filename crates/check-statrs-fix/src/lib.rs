@@ -5,7 +5,7 @@
 //!
 //! A crate of its own rather than part of `check-statrs`: the statrs checks
 //! take minutes, and the mutation tests of the fix need these checks to fail
-//! within seconds (see `.cargo/mutants.toml`).
+//! within seconds (see the `mutants` job in `.github/workflows/ci.yml`).
 
 #[cfg(test)]
 mod coefficients;

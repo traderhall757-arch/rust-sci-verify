@@ -34,7 +34,8 @@ fails on it ("caught"). Mutants that do not compile ("unviable") are ignored.
 - **Which tests run:** every mutant runs the whole workspace's tests
   (`test_workspace = true`), because implementation crates such as
   `puruspe-fix` are tested by the reference checks in the check crates. The one
-  exception is `check-statrs`, left out because its single test (about 7
+  exception is `check-statrs`, left out by the pull-request job (`--test-package`
+  with every other package) because its single test (about 7
   minutes) cannot finish within the 20 s each mutant gets; the statrs fix is
   checked in its own crate, `check-statrs-fix`, for this reason.
 
