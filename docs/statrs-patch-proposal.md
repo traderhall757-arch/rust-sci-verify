@@ -1,11 +1,13 @@
 # Proposal: a statrs patch for the rows already proven wrong
 
-Status: **proposal, waiting for the owner's decision** (Milestone 6
-follow-up, part 68, 2026-12-12). Nothing in this file changes code, data or
-checks. Nothing is written, applied or sent anywhere until the owner says
-yes, and even then nothing goes to statrs or any other project (rule 8 in
-`CLAUDE.md`; "no upstream submissions until the project is finished",
-`docs/status.md`, decisions).
+Status: **approved** (owner, 2026-12-12: "Yes, patch first"). The full
+patch is step 1 of the next milestone; its parts are planned with the owner
+after the follow-up run (parts 69 to 72), and no patch code is written
+before then. Written as a proposal in the Milestone 6 follow-up, part 68
+(2026-12-12). Nothing in this file changes code, data or checks, and
+nothing goes to statrs or any other project (rule 8 in `CLAUDE.md`; "no
+upstream submissions until the project is finished", `docs/status.md`,
+decisions).
 
 ## The question
 
@@ -20,7 +22,8 @@ crate, the way Milestone 5 did for puruspe (parts 56 to 60: one patch,
 applied here, verified against every dataset, nothing sent upstream)?
 
 **Recommendation: yes, as the first step of the next milestone, in about 7
-parts** (reasons under "Recommendation" below).
+parts** (reasons under "Recommendation" below). **Decided:** the owner chose
+this option (1, "Yes, patch first") on 2026-12-12.
 
 ## The 26 rows by cause
 

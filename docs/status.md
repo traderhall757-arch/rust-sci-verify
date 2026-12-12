@@ -2039,7 +2039,8 @@ _Updated at the end of every session. Start here._
   methods Milestone 5 already wrote for puruspe (not its Numerical Recipes
   parts); new are a large-a-and-b beta method and Loader's pmf. About 7
   parts, clearing about 6,976 of the 17,853 listed statrs points.
-  Recommendation: yes, as step 1 of the next milestone; the owner decides.
+  Recommendation: yes, as step 1 of the next milestone; the owner chose
+  it on 2026-12-12 ("Yes, patch first").
   Also corrected: the gap map cited findings 067 and 069 for `binom.ppf`;
   its failures are listed under 066 (score unchanged). No code, data or
   check changed; nothing went to any other project; next finding number
@@ -2054,11 +2055,11 @@ _Updated at the end of every session. Start here._
      six keep 1e-12 with their reasons. The run of parts 56 to 65 is
      complete; pause for the owner.
    - After that, the order set by the gap map (part 64) in
-     `docs/roadmap.md`, "Order after Milestone 6", starting with datasets
-     for the statistics rows (`pearsonr`, `linregress`, `skew`, ...). A
-     statrs fix for the 23 statrs rows already verified wrong, and the
-     rule for judging whole arrays (needed from step 3), are the owner's
-     decisions.
+     `docs/roadmap.md`, "Order after Milestone 6", starting with the
+     statrs patch for the 26 rows already verified wrong (owner,
+     2026-12-12; `docs/statrs-patch-proposal.md`), then datasets for the
+     statistics rows (`pearsonr`, `linregress`, `skew`, ...). The rule for
+     judging whole arrays (needed from step 3) is the owner's decision.
    - The 15 `other crate` and `partly` rows of part 62 were not spot-checked
      (the owner did not ask for them); part 64 scores them as untested
      (gap 1), and step 2 checks 13 of them against existing datasets.
@@ -2066,8 +2067,9 @@ _Updated at the end of every session. Start here._
    - **67** is done (see above): no more false time-limit failures on
      busy machines. Parts 68 to 72 follow one at a time.
    - **68** is done (see above): the statrs patch proposal,
-     `docs/statrs-patch-proposal.md`. Whether to patch is the owner's
-     decision; the run pauses until they answer.
+     `docs/statrs-patch-proposal.md`. The owner chose the full patch as
+     step 1 of the next milestone (2026-12-12, see decisions); its parts
+     are planned after part 72.
    - Draft findings 082 to 138 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
@@ -2157,6 +2159,13 @@ _Updated at the end of every session. Start here._
   `Empirical` and `Multinomial` join too (owner, 2026-12-02), after `Uniform`
   and before the property checks. Sessions continue part by part until the owner says stop, merge each part
   under rule 11, and fix CI on their own branch, never by loosening a check.
+- **statrs patch first** (owner, 2026-12-12: "Yes, patch first"): the full
+  statrs patch of `docs/statrs-patch-proposal.md` (part 68; about 7 parts,
+  one combined patch and a `statrs-fix` crate like the puruspe one) is
+  step 1 of the next milestone, before the datasets for draft findings 082
+  to 138. Its parts are planned with the owner after parts 69 to 72; no
+  patch code before then. Nothing is sent to statrs (rule 8; submission
+  waits for the end of the project and the owner's approval per item).
 - The `betai` accuracy floor (Boost-style prefactor, better `ln_gamma`; also
   helps `gammp`) becomes a later milestone, after Milestone 4.
 
