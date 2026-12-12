@@ -975,8 +975,12 @@ calls of part 63d stand as recorded: `boxcox` and `logit` pass (gap 0),
   repeat finding 004).
 - **A third of the score is already verified.** 26 rows (all statrs, score
   261.0) are checked here against a dataset and fail with an approved
-  finding (009 to 013, 019 to 022, 026, 027, 031, 032, 050, 067, 069). Their
+  finding (009 to 013, 019 to 022, 026, 027, 031, 032, 050, 066, 067). Their
   next step is a fix, not more checking (`next` = `fix (verified)`).
+  (Corrected in part 68: `binom.ppf` fails under finding 066, the default
+  discrete quantile search, not 067 and 069 as first recorded; its score is
+  unchanged. Part 68's proposal for a statrs patch covering these rows is
+  `docs/statrs-patch-proposal.md`.)
 - **The top 10:** `pearsonr` 39.0 (anofox-statistics, draft 088), `t.ppf`
   33.0 (statrs, 011), `t.sf` 21.0 (010), then at 18.0 `quad` (quadrature,
   draft 090), `digamma` (statrs, 031), `chi2.ppf` (statrs, 013),

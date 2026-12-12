@@ -88,7 +88,7 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 87,scipy.stats.chi2.cdf,A,stats,3,method,statrs,full,"dataset here, crate wrong",012,1,1,scalar,3.0,1,fix (verified)
 88,scipy.stats.beta.ppf,B,stats,1,method,statrs,full,"dataset here, crate wrong",019 020,3,1,scalar,3.0,1,fix (verified)
 89,scipy.stats.beta.sf,B,stats,1,method,statrs,full,"dataset here, crate wrong",019,3,1,scalar,3.0,1,fix (verified)
-90,scipy.stats.binom.ppf,A,stats,1,method,statrs,full,"dataset here, crate wrong",067 069,3,1,scalar,3.0,1,fix (verified)
+90,scipy.stats.binom.ppf,A,stats,1,method,statrs,full,"dataset here, crate wrong",066,3,1,scalar,3.0,1,fix (verified)
 91,scipy.stats.chi2.pdf,A,stats,1,method,statrs,full,spot check wrong,082,3,1,scalar,3.0,1,dataset
 92,scipy.stats.gamma.isf,B,stats,1,method,xsf,full,spot check wrong,116,3,1,scalar,3.0,1,dataset
 93,scipy.stats.studentized_range.ppf,B,stats,1,method,anofox-statistics,full,spot check wrong,122,3,1,scalar,3.0,1,dataset
