@@ -2097,6 +2097,23 @@ _Updated at the end of every session. Start here._
   check changed; nothing went to any other project; next finding number
   142.
 
+- **Part 72: part 63's three judgment calls** (desk work and scratch
+  checks, no code): `docs/judgment-calls-review.md`. Rerun against the
+  pinned crates: **`logit`** (statrs) passes only under the condition-number
+  allowance (about 2 at p near 1/2); its error reaches 0.5 relative within
+  2.6e-11 of 1/2 and is beyond 1e-13 within 2.6e-4, where SciPy is exact.
+  **`boxcox`** (u-numflow): the documented ln y shortcut for |lambda| <
+  1e-10 is up to 3.55e-8 off where SciPy is exact; the lambda estimate
+  stays inside its documented 1e-6 step (part 63's "double precision
+  cannot tell" reason holds only on flat, clustered data). **`detrend`**
+  "constant" (scirs2-signal, draft 127): under array rule C every case part
+  63 tested passes, but long arrays on a large offset still fail C (1.7 to
+  330 times the allowance from n = 1e5 at offset 1e12). Suggested:
+  overrule all three (`logit` wrong, low, draft 142; `boxcox` inaccurate
+  for the transform, low, draft 143; `detrend` inaccurate, 127 kept and
+  rescoped); the owner decides. No verdict, finding, score or data changed
+  yet; nothing went to any other project; next finding number 142.
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
@@ -2134,6 +2151,11 @@ _Updated at the end of every session. Start here._
      follow.
    - **71** is done (see above): 10 of the 15 rows right, 5 wrong (draft
      findings 139 to 141). Part 72 follows.
+   - **72** (see above): the evidence for part 63's three judgment calls,
+     `docs/judgment-calls-review.md`. Waiting for the owner to keep or
+     overrule each of `logit`, `boxcox` and `detrend`; the answer is applied
+     in one small docs PR. Then the run of parts 66 to 72 is complete and
+     the next milestone is planned with the owner.
    - Draft findings 082 to 141 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
