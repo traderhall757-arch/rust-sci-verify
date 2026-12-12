@@ -2045,6 +2045,22 @@ _Updated at the end of every session. Start here._
   its failures are listed under 066 (score unchanged). No code, data or
   check changed; nothing went to any other project; next finding number
   139.
+- **Part 69: a proposal for judging array results** (desk work and
+  scratch tests, no code): `docs/array-rule-proposal.md`. Three options:
+  (A) each element as a scalar, (B) the whole array at once (normwise),
+  (C) each element against max(|r_i|, s_i), with a scale s_i from the
+  function's definition (for a linear map, the same map on absolute
+  values). Plus rules any option needs: lengths must match, complex values
+  by modulus, tags per element, exact index outputs with a proposed
+  `near-threshold` tag, no "4 x SciPy" allowances. Tested on 13 calls (17
+  outputs) from part 63's `convolve`, `sosfilt`, `hilbert`, `detrend` and
+  `periodogram` rows at T = 1e-13: A fails SciPy on 6 outputs (zeros,
+  cancellation); B misses draft finding 128 on a Gaussian pulse (the
+  halved bin is 2.9e-17 of the peak); C judges all 17 as known, and under
+  it draft finding 127's large-offset `detrend` is within the allowance.
+  Recommendation: C. The choice is the owner's; until then
+  `docs/conventions.md` is unchanged. No code, data or check changed;
+  nothing went to any other project; next finding number 139.
 
 ## Next
 
@@ -2059,7 +2075,8 @@ _Updated at the end of every session. Start here._
      statrs patch for the 26 rows already verified wrong (owner,
      2026-12-12; `docs/statrs-patch-proposal.md`), then datasets for the
      statistics rows (`pearsonr`, `linregress`, `skew`, ...). The rule for
-     judging whole arrays (needed from step 3) is the owner's decision.
+     judging whole arrays (needed from step 3) is the owner's decision
+     (options in `docs/array-rule-proposal.md`, part 69).
    - The 15 `other crate` and `partly` rows of part 62 were not spot-checked
      (the owner did not ask for them); part 64 scores them as untested
      (gap 1), and step 2 checks 13 of them against existing datasets.
@@ -2070,6 +2087,9 @@ _Updated at the end of every session. Start here._
      `docs/statrs-patch-proposal.md`. The owner chose the full patch as
      step 1 of the next milestone (2026-12-12, see decisions); its parts
      are planned after part 72.
+   - **69** is done (see above): the array-rule proposal,
+     `docs/array-rule-proposal.md`, waits for the owner's choice of A, B
+     or C. Parts 70 to 72 follow one at a time.
    - Draft findings 082 to 138 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:

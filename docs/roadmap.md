@@ -80,7 +80,7 @@ Part 64 scored every gap (use x gap / effort; `docs/gap-map.md`, "Part
    matched crate (xsf, libm, statrs) run against existing datasets.
 3. **Signal processing, spectral analysis included** (Phase B; 15%):
    first a rule for judging whole arrays (a conventions change the owner
-   decides), then `find_peaks`, `get_window`, `hilbert`, `welch` (the
+   decides; options in `docs/array-rule-proposal.md`, part 69), then `find_peaks`, `get_window`, `hilbert`, `welch` (the
    spectral build, with `periodogram`, `detrend` and the windows), the
    filters and resamplers.
 4. **Other array outputs** (14% since part 66): quadrature (`quad`,
