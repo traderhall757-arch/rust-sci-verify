@@ -2013,6 +2013,21 @@ _Updated at the end of every session. Start here._
   (high; step 2 waits for a dataset). The row's score goes from 2.0 to 6.0
   (rank 46, step 4); the total is now 797.6. No code, data or check changed;
   nothing went to any other project; next finding number 139.
+- **Part 67: false time-limit failures on busy machines** (harness).
+  Local runs in parts 53, 56, 59, 63, 64 and 66 saw 5 to 54 correct
+  `StudentsT::inverse_cdf` points reported as "no result within 5 s"; CI
+  passed each time. Cause: `run_with_time_limit` starts all 513 threads at
+  once and counted the limit from the start of the check, so on a busy
+  machine (other jobs, the coverage build, and the 39 endless threads left
+  by `betaincinv`, `f_ppf` and `dirac_ppf`) late threads ran out of time
+  before their call even began. Each correct point takes under 5 ms alone,
+  unoptimized; only the 24 known endless points are slow. Reproduced with
+  6 copies of those four checks at once: 36 to 219 false timeouts. Now each
+  point's limit counts from the start of its own call (still 5 s); with 10
+  copies at once every run has exactly the known timeouts (7, 7, 25, 23).
+  Plain `cargo test` and the coverage run, started together, both pass
+  (coverage 98.58%); reports unchanged. Convention text updated
+  (`docs/conventions.md`, "Calls that never return").
 
 ## Next
 
@@ -2032,7 +2047,8 @@ _Updated at the end of every session. Start here._
      (the owner did not ask for them); part 64 scores them as untested
      (gap 1), and step 2 checks 13 of them against existing datasets.
    - **66** is done (see above): `splprep` is wrong (draft finding 138).
-     Parts 67 to 72 follow one at a time.
+   - **67** is done (see above): no more false time-limit failures on
+     busy machines. Parts 68 to 72 follow one at a time.
    - Draft findings 082 to 138 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
