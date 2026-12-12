@@ -1,9 +1,12 @@
 # Proposal: a rule for judging array results
 
-Status: **proposal, waiting for the owner's choice**. Written in the
+Status: **approved, option C** (owner, 2026-12-12: "C"). Written in the
 Milestone 6 follow-up, part 69 (2026-12-12). Nothing in this file changes
-code, data, conventions, tolerances or checks; `docs/conventions.md` stays
-as it is until the owner picks an option. Nothing goes to any other project
+code, data, conventions, tolerances or checks yet: option C and the shared
+rules go into `docs/conventions.md`, `docs/data-format.md` and the harness
+in the PR that adds the first array dataset (roadmap step 3). The "4 x
+SciPy" allowances are dropped, and draft finding 127 is re-judged under C
+when `detrend` gets its dataset. Nothing goes to any other project
 (rule 8 in `CLAUDE.md`).
 
 ## The question
@@ -25,7 +28,8 @@ Which rule should judge an array element (or a whole array) against
 mpmath?
 
 **Recommendation: option C, per element with a scale from the
-mathematics** (reasons under "Recommendation").
+mathematics** (reasons under "Recommendation"). **Decided:** the owner
+chose option C on 2026-12-12.
 
 ## Why arrays are harder than scalars
 
