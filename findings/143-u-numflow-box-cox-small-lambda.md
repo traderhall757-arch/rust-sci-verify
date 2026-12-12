@@ -1,0 +1,71 @@
+# 143: u-numflow box_cox returns ln y for |lambda| < 1e-10, up to 3.6e-8 off
+
+- **Crate / version:** u-numflow 0.17.0 (`transforms::box_cox`)
+- **Severity:** low (documented in the crate; at most about 3.6e-8 relative, only for nonzero |lambda| below 1e-10; SciPy 1.18.1 is accurate there)
+- **Status:** draft (part 63d spot check, 2026-12-11, judged a pass as documented behaviour; overruled by the owner in part 72, 2026-12-12: "Overrule all three"; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Affected inputs:** 0 < |lambda| < 1e-10 with y away from 1. The relative error is about |lambda ln y| / 2, so above 1e-13 once |ln y| is above about 2e-13 / |lambda|; the largest is 3.55e-8 at y near the largest double and |lambda| just below 1e-10. Every lambda of 1e-10 or more in magnitude is within 1e-13, and lambda = 0 (the exact logarithm) is right.
+
+## Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add u-numflow@=0.17.0
+use u_numflow::transforms::box_cox;
+fn main() {
+    let y = [1.7e308, 1e100, 2.0];
+    for lambda in [-9.99e-11_f64, 5e-11, 1e-11, 1.0001e-10] {
+        let t = box_cox(&y, lambda).unwrap();
+        println!("lambda {lambda:e}: {:.17e} {:.17e} {:.17e}", t[0], t[1], t[2]);
+    }
+}
+```
+
+Output:
+
+```text
+lambda -9.99e-11: 7.09726836893228210e2 2.30258509299404579e2 6.93147180559945286e-1
+lambda 5e-11: 7.09726836893228210e2 2.30258509299404579e2 6.93147180559945286e-1
+lambda 1e-11: 7.09726836893228210e2 2.30258509299404579e2 6.93147180559945286e-1
+lambda 1.0001e-10: 7.09726862081356444e2 2.30258511950618754e2 6.93147180583970290e-1
+```
+
+## Expected
+
+The Box-Cox transform (y^lambda - 1) / lambda = expm1(lambda ln y) / lambda.
+
+| lambda, y | Crate | mpmath (true value) | SciPy `boxcox` |
+|---|---|---|---|
+| -9.99e-11, 1.7e308 | 709.72683689322821 | 709.7268117328053 | 709.7268117328053 |
+| -9.99e-11, 1e100 | 230.25850929940458 | 230.25850665110647 | 230.2585066511065 |
+| 5e-11, 1.7e308 | 709.72683689322821 | 709.726849486033 | 709.7268494860328 |
+| 1e-11, 1e100 | 230.25850929940458 | 230.25850956449946 | 230.25850956449952 |
+| 1e-11, 2 | 0.69314718055994529 | 0.6931471805623476 | 0.6931471805623476 |
+| 1.0001e-10, 1.7e308 | 709.72686208135644 | 709.7268620813566 | 709.7268620813564 |
+
+Relative errors: 3.5e-8, 1.2e-8, 1.8e-8, 1.2e-9, 3.5e-12, and 1.6e-16 on the last row
+(above the switch, which is right). mpmath at 50 and 100 digits; the power series
+sum_k lambda^k (ln y)^(k+1) / (k+1)! agrees to 40 digits at every row, and SciPy agrees
+within two ulps.
+
+## Notes
+
+- Root cause: `src/transforms.rs:124` returns `v.ln()` when `lambda.abs() < 1e-10`; the
+  doc comment (line 98) states this switch. The next term of the series,
+  lambda (ln y)^2 / 2, is dropped, which is a relative error of about |lambda ln y| / 2.
+  The `expm1` branch the crate uses above the switch is accurate below it as well; SciPy
+  switches to the logarithm only for |lambda| < 1e-19.
+- Part 63 counted the row as a pass because the switch is documented. The owner overruled
+  that in part 72: a documented inaccuracy is still counted, as for draft finding 135
+  (`docs/judgment-calls-review.md`).
+- The lambda estimate (`estimate_lambda`) is not part of this finding: its golden-section
+  search stops at the documented 1e-6 bracket, and every error seen (at most 2e-7
+  absolute, 1.6e-6 relative, on seven datasets) is within that, so it keeps its pass. Its
+  profile log-likelihood uses the same switch, which matters only if the search lands
+  within 1e-10 of 0.
+- Off-grid (part 72 scratch scan): numpy `default_rng(7203)`, 300 points with y
+  log-uniform in [1e-300, 1e300] and |lambda| log-uniform in [1e-13, 1e-10], plus 63
+  fixed points (y from 1e-300 to 1.7e308, lambda from 1e-12 to 1.5); run through
+  u-numflow itself. 327 of the 328 points with |lambda| < 1e-10 are beyond 1e-13 (worst
+  3.55e-8, as |lambda ln y| / 2 predicts); all others are within it. SciPy's worst is
+  1.55e-14. One fixed point (lambda -1.5, y 1e-300) is the crate's documented overflow
+  error.
+- Gap-map row `scipy.stats.boxcox` (`docs/gap-map/spot-checks.csv`).

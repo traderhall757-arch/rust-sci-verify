@@ -2111,8 +2111,15 @@ _Updated at the end of every session. Start here._
   330 times the allowance from n = 1e5 at offset 1e12). Suggested:
   overrule all three (`logit` wrong, low, draft 142; `boxcox` inaccurate
   for the transform, low, draft 143; `detrend` inaccurate, 127 kept and
-  rescoped); the owner decides. No verdict, finding, score or data changed
-  yet; nothing went to any other project; next finding number 142.
+  rescoped). **The owner answered "Overrule all three"** (2026-12-12),
+  applied in a follow-up PR: `logit` wrong (draft finding 142, low),
+  `boxcox` inaccurate (draft finding 143, low; the lambda estimate keeps
+  its pass), `detrend` inaccurate (draft finding 127 rewritten to the
+  long-array numbers under rule C). Reproductions rerun in fresh
+  projects. Gap total 770.6 to 775.1 (step 2 94.0, step 4 109.5;
+  `docs/gap-map.md`, section "Part 72"). No dataset, tolerance or expected
+  failure changed; nothing went to any other project; next finding number
+  144.
 
 ## Next
 
@@ -2151,12 +2158,12 @@ _Updated at the end of every session. Start here._
      follow.
    - **71** is done (see above): 10 of the 15 rows right, 5 wrong (draft
      findings 139 to 141). Part 72 follows.
-   - **72** (see above): the evidence for part 63's three judgment calls,
-     `docs/judgment-calls-review.md`. Waiting for the owner to keep or
-     overrule each of `logit`, `boxcox` and `detrend`; the answer is applied
-     in one small docs PR. Then the run of parts 66 to 72 is complete and
-     the next milestone is planned with the owner.
-   - Draft findings 082 to 141 become approved when a dataset gives each
+   - **72** is done (see above): the owner overruled all three of part
+     63's judgment calls (`logit` wrong, `boxcox` and `detrend`
+     inaccurate; draft findings 142, 143 and a rewritten 127). The run of
+     parts 66 to 72 is complete; the next milestone is planned with the
+     owner.
+   - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
@@ -2274,6 +2281,13 @@ _Updated at the end of every session. Start here._
   gets its dataset. `docs/conventions.md`, `docs/data-format.md` and the
   harness change in the PR that adds the first array dataset (roadmap step
   3), as one "Checks changed" item; nothing changes before then.
+- **Part 63's three judgment calls overruled** (owner, 2026-12-12:
+  "Overrule all three"; `docs/judgment-calls-review.md`, part 72): the
+  condition-number allowance of the spot checks does not excuse rounding
+  that a double-precision method can avoid (`logit`, draft finding 142); a
+  documented inaccuracy is still counted (`boxcox`, draft finding 143, as
+  for 135); array rows are judged by rule C (`detrend`, draft finding 127,
+  now inaccurate).
 - The `betai` accuracy floor (Boost-style prefactor, better `ln_gamma`; also
   helps `gammp`) becomes a later milestone, after Milestone 4.
 

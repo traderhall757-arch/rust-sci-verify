@@ -6,8 +6,13 @@ allowance: `logit` counted as **pass**, `boxcox` counted as **pass**, and
 `detrend` counted as **wrong** (draft finding 127). This file lays out the
 evidence for each so the owner can keep or overrule each call. Part 72
 reran the key cases against the crates at the pinned versions (method at
-the end). **Nothing in the repository changes until the owner answers:**
-no verdict, finding, score or dataset was edited in this part.
+the end).
+
+**Decision (owner, 2026-12-12): "Overrule all three".** Applied in the
+follow-up PR of part 72: `logit` wrong (draft finding 142), `boxcox`
+inaccurate (draft finding 143; the lambda estimate keeps its pass),
+`detrend` inaccurate (draft finding 127 rewritten); the gap total is
+775.1 (`docs/gap-map.md`, section "Part 72").
 
 ## Summary
 

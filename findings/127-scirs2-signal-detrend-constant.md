@@ -1,9 +1,9 @@
-# 127: scirs2-signal detrend("constant") sums the mean naively and loses digits with a large offset
+# 127: scirs2-signal detrend("constant") sums the mean naively and loses digits on long arrays with a large offset
 
 - **Crate / version:** scirs2-signal 0.6.6 (`detrend::detrend` with type "constant")
-- **Severity:** low (up to 268 times SciPy's error; above 1e-6 only at offset 1e8 with a spread of about 1)
-- **Status:** draft (part 63d spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** data with an offset much larger than its spread, for example 1e8 + O(1): constant detrend errors 1e-8 to 1.25e-6 normwise where SciPy stays at 4e-9 to 5.5e-7. Data near zero are fine; linear detrend stays within about 2 times SciPy.
+- **Severity:** low (beyond the array allowance only for long arrays whose spread is tiny next to their offset; at most about 3.3e-11 of the data's size in the scans)
+- **Status:** draft (part 63d spot check, 2026-12-11, judged wrong against "4 x SciPy"; rejudged under array rule C and set to inaccurate by the owner in part 72, 2026-12-12: "Overrule all three"; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Affected inputs:** judged by array rule C (owner, 2026-12-12; `docs/array-rule-proposal.md`): each element passes when |v_i - r_i| <= 1e-13 max(|r_i|, s_i), with s_i = |x_i| + mean |x|. The crate fails when the values are nearly equal (spread about 1e-8 of the offset or less) and the array is long: at offset 1e12 with a spread of about 100, 1.7 times the allowance at n = 1e5, 12 at n = 1e6, 330 at n = 1e7; at n = 1e6, 1.6 times at offset 1e11 and 30 at 1e13. Arrays of 4,000 or fewer values pass at every offset tried (0, 1e4, 1e8, 1e12), and so do arrays up to 1e7 values at offsets 1e4 and 1e8. Linear detrend has no C scale yet and is judged when `detrend` gets its dataset.
 
 ## Reproduction
 
@@ -11,41 +11,56 @@
 // cargo new repro && cd repro && cargo add scirs2-signal@=0.6.6 --no-default-features
 use scirs2_signal::detrend::detrend;
 fn main() {
-    // n = 4000 samples: 1e8 + 1e-3*i + 1e-2*(U_i - 0.5), U_i from a 64-bit LCG (seed 2).
-    let (n, mut s) = (4000usize, 2u64);
+    // n = 100000 samples: 1e12 + 1e-3*i + 1e-2*(U_i - 0.5), U_i from a 64-bit LCG (seed 2).
+    let (n, mut s) = (100_000usize, 2u64);
     let x: Vec<f64> = (0..n).map(|i| {
         s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        1e8 + 1e-3 * i as f64 + 1e-2 * ((s >> 11) as f64 / 9007199254740992.0 - 0.5)
+        1e12 + 1e-3 * i as f64 + 1e-2 * ((s >> 11) as f64 / 9007199254740992.0 - 0.5)
     }).collect();
     let r = detrend(&x, Some("constant")).unwrap();
-    eprintln!("r[0] = {:.17e}", r[0]);
-    for v in &r { println!("{:e}", v); }
+    println!("r[0] = {:.17e}", r[0]);
+    println!("mean used = {:.17e}", x[0] - r[0]);
 }
 ```
 
 Output:
 
 ```text
-stderr: r[0] = -1.99683915078639984e0
-(stdout: the 4,000 detrended values)
+r[0] = -5.03375244140625000e1
+mean used = 1.00000000005034021e12
 ```
 
 ## Expected
 
-The exact residuals (mean in exact fractions) give r[0] = -1.99683954470232128 and max |r| =
-1.99844894461706279; mpmath `fsum` at 60 and 100 digits gives the same. Normwise error
-max |v - ref| / max |ref| over the 4,000 values: crate 1.97e-7, SciPy 1.18.1 4.21e-9
-(r[0] = -1.99683955311775208).
+The exact mean of the 100,000 doubles (integer arithmetic on their exact values; mpmath
+`fsum` at 60 and 100 digits gives the same) is 1000000000049.9995..., so the exact
+r[0] = -49.99681927368164 and max |r| = 50.002. The crate's mean is 0.3407 too large, and
+every element is off by that amount (x_i - mean is exact here). Against the C allowance,
+1e-13 x (|x_i| + mean |x|) = about 0.2, that is 1.70 times the allowance. SciPy 1.18.1
+(pairwise summation) gives r[0] = -49.996826171875, an error of 6.9e-6 (3.4e-5 of the
+allowance).
+
+Part 63's original case, the same LCG with n = 4,000 at offset 1e8 (crate r[0] =
+-1.99683915078639984, exact -1.99683954470232128), passes under C: part 69 measured 0.020
+of the allowance.
 
 ## Notes
 
 - Root cause: `src/detrend.rs:92` computes the mean as `x.iter().sum() / n`, a left-to-right
-  sum; NumPy uses pairwise summation. A Python emulation of the left-to-right sum reproduces the
-  crate's error exactly. The same pattern is at line 102 (linear) and lines 519 and 547
-  (`detrend_axis`).
-- Off-grid (part 63d scratch scan, Python `random.Random(63)`, x_i = OFF + 1e-3 i + N(0, 1e-2),
-  40 arrays per offset, type and n in {100, 1000, 4000}), counting arrays beyond
-  max(1e-13, 4 x SciPy's error on the same array): constant detrend 0 of 120 at offset 0,
-  73 of 120 at 1e4 (worst 1.0e-10), 76 of 120 at 1e8 (worst 1.25e-6 at n = 100, where SciPy
-  has 1.3e-7 on that array). Linear detrend: at most 10 of 40 beyond, error ratios at most 2.3.
+  sum; NumPy uses pairwise summation. When the summands are nearly equal, the rounding
+  errors of the running sum stop cancelling and grow with n; pairwise summation keeps
+  them near log n. A Python copy of the left-to-right sum reproduces the crate bit for bit
+  (checked on this input, on part 63's input and on four more long arrays). The same
+  pattern is at line 102 (linear) and lines 519 and 547 (`detrend_axis`).
+- History: part 63 judged the row wrong against max(1e-13, 4 x SciPy's normwise error);
+  its worst was 1.25e-6 normwise at offset 1e8, n = 100. Array rule C drops the SciPy
+  yardstick, and under C every case part 63 tested passes. The owner set the row to
+  inaccurate in part 72 (`docs/judgment-calls-review.md`).
+- Off-grid (part 72 scratch scans): x_i = OFF + 1e-3 i + N(0, 1e-2). numpy
+  `default_rng(72)`: OFF in {0, 1e4, 1e8, 1e12}, n in {100, 1000, 4000} (40 arrays each),
+  1e5 (10), 1e6 (4), 1e7 (2; not at offset 0). Worst ratio to the C allowance: 0.11 at
+  offset 0, 0.81 at 1e4, 0.35 at 1e8, and at 1e12: 0.053 up to n = 4000, 1.7 at 1e5, 12 at
+  1e6, 330 at 1e7. `default_rng(7202)`, n = 1e6, one array per offset: 0.10 at 1e9, 0.15 at
+  1e10, 1.6 at 1e11, 5.3 at 3.14e11, 12 at 1e12, 15 at 2.7e12, 30 at 1e13. SciPy's worst
+  anywhere is 0.0037 of the allowance.
 - Gap-map row `scipy.signal.detrend` (`docs/gap-map/spot-checks.csv`).
