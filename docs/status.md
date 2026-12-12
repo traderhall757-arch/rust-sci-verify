@@ -2058,8 +2058,8 @@ _Updated at the end of every session. Start here._
   cancellation); B misses draft finding 128 on a Gaussian pulse (the
   halved bin is 2.9e-17 of the peak); C judges all 17 as known, and under
   it draft finding 127's large-offset `detrend` is within the allowance.
-  Recommendation: C. The choice is the owner's; until then
-  `docs/conventions.md` is unchanged. No code, data or check changed;
+  Recommendation: C; the owner chose C on 2026-12-12 (see decisions).
+  `docs/conventions.md` changes with the first array dataset. No code, data or check changed;
   nothing went to any other project; next finding number 139.
 
 ## Next
@@ -2075,8 +2075,8 @@ _Updated at the end of every session. Start here._
      statrs patch for the 26 rows already verified wrong (owner,
      2026-12-12; `docs/statrs-patch-proposal.md`), then datasets for the
      statistics rows (`pearsonr`, `linregress`, `skew`, ...). The rule for
-     judging whole arrays (needed from step 3) is the owner's decision
-     (options in `docs/array-rule-proposal.md`, part 69).
+     judging whole arrays (needed from step 3) is option C, chosen by the
+     owner on 2026-12-12 (`docs/array-rule-proposal.md`, part 69).
    - The 15 `other crate` and `partly` rows of part 62 were not spot-checked
      (the owner did not ask for them); part 64 scores them as untested
      (gap 1), and step 2 checks 13 of them against existing datasets.
@@ -2088,8 +2088,9 @@ _Updated at the end of every session. Start here._
      step 1 of the next milestone (2026-12-12, see decisions); its parts
      are planned after part 72.
    - **69** is done (see above): the array-rule proposal,
-     `docs/array-rule-proposal.md`, waits for the owner's choice of A, B
-     or C. Parts 70 to 72 follow one at a time.
+     `docs/array-rule-proposal.md`. The owner chose option C on
+     2026-12-12 (see decisions); it goes into the conventions with the
+     first array dataset. Parts 70 to 72 follow one at a time.
    - Draft findings 082 to 138 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
@@ -2186,6 +2187,21 @@ _Updated at the end of every session. Start here._
   to 138. Its parts are planned with the owner after parts 69 to 72; no
   patch code before then. Nothing is sent to statrs (rule 8; submission
   waits for the end of the project and the owner's approval per item).
+- **Array results are judged by option C** (owner, 2026-12-12: "C";
+  `docs/array-rule-proposal.md`, part 69): each element of a returned
+  array passes when |v_i - r_i| <= T max(|r_i|, s_i), with a scale s_i
+  that the generator derives from the function's definition and tests, as
+  scalar condition numbers are. The shared rules come with it: lengths must
+  match, complex values by modulus, tags per element, exact index outputs
+  with a `near-threshold` tag (Skipped), outputs judged separately. The
+  "4 x SciPy" allowances part 63 used for some array rows are dropped:
+  tolerances come from the mathematics only (rule 5). Effect on draft
+  finding 127 (scirs2-signal `detrend` "constant" near 1e8): in part 69's
+  test its error is 17.7 units of 2^-53 of the scale, well inside
+  T = 1e-13, so under C it is not a failure; it is re-judged when `detrend`
+  gets its dataset. `docs/conventions.md`, `docs/data-format.md` and the
+  harness change in the PR that adds the first array dataset (roadmap step
+  3), as one "Checks changed" item; nothing changes before then.
 - The `betai` accuracy floor (Boost-style prefactor, better `ln_gamma`; also
   helps `gammp`) becomes a later milestone, after Milestone 4.
 
