@@ -72,8 +72,9 @@ Part 64 scored every gap (use x gap / effort; `docs/gap-map.md`, "Part
    first (`pearsonr`, `linregress`, `skew`, ...), which lets the drafts be
    approved. Fixes for the 23 statrs rows already verified wrong (`t.ppf`,
    `t.sf`, `chi2.ppf`, `t.cdf`, `norm.cdf`, ...) as a statrs patch and fix
-   crate like the puruspe one, when the owner decides (proposal with
-   groups, effort and risks: `docs/statrs-patch-proposal.md`, part 68).
+   crate like the puruspe one (proposal with groups, effort and risks:
+   `docs/statrs-patch-proposal.md`, part 68). The owner chose the patch
+   first (2026-12-12), before the datasets.
 2. **Special functions in use** (Phase C, first half; 15%): `digamma`,
    `erf`, `binom`, `betaln`, `expit` and the rest; 13 rows need only the
    matched crate (xsf, libm, statrs) run against existing datasets.
