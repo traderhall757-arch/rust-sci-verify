@@ -19,6 +19,7 @@ for character, and runs the patched crate's own test suite.
 | Fix | Findings | Upstream base | Status |
 |---|---|---|---|
 | [puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch](puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch) | [001](../findings/001-puruspe-betai.md) (`betai`), [033](../findings/033-puruspe-ln-gamma.md) (`ln_gamma`), [002](../findings/002-puruspe-gammp.md) and [034](../findings/034-puruspe-gammq.md) (`gammp`, `gammq`), [056](../findings/056-puruspe-invgammp.md) (`invgammp`), [057](../findings/057-puruspe-invbetai.md) (`invbetai`) | puruspe 0.4.4 = `main` at `f3eb94b` | revised (Milestone 5, part 60): one patch in place of the series of five from parts 56 to 59 (in git history, commit `ab6e5b7`), with the `betai` rounding for one small parameter and `gammq` for small a also fixed; every reference point of the six functions passes. Held: nothing is submitted until the project is finished and tested |
+| [statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch) | [004](../findings/004-statrs-erfc.md) (`erfc` constants), [009](../findings/009-statrs-normal.md) and [039](../findings/039-statrs-log-normal.md) (`Normal`, `LogNormal` through `erfc`), [026](../findings/026-statrs-ttest-onesample.md), [027](../findings/027-statrs-chisquare.md) and [050](../findings/050-statrs-mannwhitneyu.md) (test p-values, Mann-Whitney exact tail), [031](../findings/031-statrs-digamma.md) (`digamma`) | statrs 0.19.1 (crates.io source) | Milestone 7, part 73: the first of the series of the statrs patch (`docs/statrs-patch-proposal.md`); clears 1,697 reference points. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -29,6 +30,16 @@ for character, and runs the patched crate's own test suite.
 - The commit author is a placeholder (`Claude <noreply@anthropic.com>`); the
   owner would normally submit under their own name (`git am` then
   `git commit --amend --reset-author`).
+
+## Notes for submission (statrs)
+
+- The patch is against the statrs 0.19.1 crates.io source, not a git clone:
+  check that it applies to the upstream tag before offering it.
+- It also corrects four expected values in statrs's own tests that matched the
+  old errors (three `LogNormal` sf values, one Mann-Whitney exact p-value);
+  the commit message says why.
+- The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as
+  for puruspe.
 
 ## Draft pull request text (puruspe)
 

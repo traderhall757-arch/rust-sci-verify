@@ -13,7 +13,7 @@ pull request. Each one is listed with how it works and why.
 | 6 | Every public function has a reference test | `guardrails` | `scripts/check_api_tests.py`; see below. |
 | 7 | No unused dependencies | `guardrails` | `cargo machete`. |
 | 8 | Pinned versions | `guardrails` | `scripts/check_pins.py`: exact toolchain in `rust-toolchain.toml`; `Cargo.lock` and `reference/uv.lock` committed; Python deps `==`; target crates `=x.y.z`; CI tools `@version`. |
-| 9 | A tested fix is the patch offered upstream | `guardrails` | `scripts/check_fixes.py --run-tests`: applies the `fixes/` patches of each fix crate, in order, to the pinned upstream source, checks that the items listed under `[package.metadata.rsv.fix]` in the fix crate equal the patched ones character for character, and runs the patched crate's own tests. See `fixes/README.md`. |
+| 9 | A tested fix is the patch offered upstream | `guardrails` | `scripts/check_fixes.py --run-tests`: applies the `fixes/` patches of each fix crate, in order, to the pinned upstream source, checks that the items listed under `[package.metadata.rsv.fix]` in the fix crate (top-level `fn`, `const`, `static` and `struct` items, and impl methods named `impl <header> fn <method>`; attributes and doc comments are not compared) equal the patched ones character for character, and runs the patched crate's own tests. See `fixes/README.md`. |
 | 10 | Committed data equals a fresh regeneration | `reference-fresh`, weekly `reference-fresh` | `python -m rsv_reference` regenerates the data, then `git status` must show no change in `reference/data/` (untracked files included). Pushes to `main` and the weekly run regenerate every dataset; pull requests only the datasets `scripts/select_datasets.py` says they can have changed. See below. |
 
 The guardrail scripts have their own tests (`scripts/tests/`), run in the
@@ -33,7 +33,10 @@ fails on it ("caught"). Mutants that do not compile ("unviable") are ignored.
 - **Weekly full run:** fails if the score over all code is below 95%.
 - **Which tests run:** every mutant runs the whole workspace's tests
   (`test_workspace = true`), because implementation crates such as
-  `puruspe-fix` are tested by the reference checks in the check crates.
+  `puruspe-fix` are tested by the reference checks in the check crates. The one
+  exception is `check-statrs`, left out because its single test (about 7
+  minutes) cannot finish within the 20 s each mutant gets; the statrs fix is
+  checked in its own crate, `check-statrs-fix`, for this reason.
 
 A fixed percentage is not used for pull requests because they are small: one
 survivor out of five mutants would already be 80%.

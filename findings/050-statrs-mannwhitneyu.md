@@ -6,7 +6,10 @@
   instead of 0.0556; three values all below six others give a two-sided p
   of 1 instead of 0.0238; a two-sided asymptotic p-value of 7.1e-18 is
   returned as 0)
-- **Status:** approved (Claude, checklist complete, 2026-10-29)
+- **Status:** approved (Claude, checklist complete, 2026-10-29). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+  (Milestone 7, part 73, 2026-12-12; section "Fix"). Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 180 of 690 points of `reference/data/mannwhitneyu.jsonl`
   (tolerance 1e-13, for the statistic and the p-value). The exact list is
   `MANNWHITNEYU` in `crates/check-statrs/src/expected.rs`, the report is
@@ -121,6 +124,18 @@ one split of C(9, 3) = 84 and one of C(30, 8) = 5852925 is as extreme.
      still fail are exactly the `erfc` error of finding 009: the copy with
      both remedies and an accurate `erfc` (libm 0.2.16) passes every grid
      and random point.
+
+## Fix
+
+Milestone 7, part 73 (2026-12-12): [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch) counts P(U >= u) for the exact
+p-value whichever sample is shorter (the null distribution of U is
+symmetric in the two samples), computes the asymptotic p-value as `sf(z)`
+in place of `1 - cdf(z)`, and corrects statrs's own unit test that asserted
+the wrong tail (0.6 for P(U >= 4) with samples of 2 and 3; the count is 4 of
+10, so 0.4). Verified as `statrs_fix::stats_tests::mannwhitneyu::mannwhitneyu`
+([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): all 690 points pass (worst 2.6e-15, tolerance 1e-13), so all 180
+points of this finding are cleared, and the 268 `MANNWHITNEYU_ERFC` points of
+finding 009 with them.
 
 ## Notes
 

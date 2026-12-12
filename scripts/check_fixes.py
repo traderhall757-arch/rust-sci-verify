@@ -15,12 +15,18 @@ The fix crate declares the link in its Cargo.toml:
     patch = ["fixes/puruspe/0001-....patch", "fixes/puruspe/0002-....patch"]
     items = { "src/beta.rs" = ["betai", ...], "src/lib.rs" = ["EPS", ...] }
 
+An item is a top-level fn, const, static or struct, named as in the source
+("betai", "EPS"), or a method inside an impl block, named as
+"impl <header> fn <method>" where `impl <header> {` is the block's first line
+("impl ContinuousCDF<f64, f64> for Normal fn cdf"). Attributes and doc
+comments above an item are not compared, so a fix crate may document a copy
+and mark it `#[rustfmt::skip]`.
+
 `patch` is one path or a list of paths; a list is a series, each patch made
 on top of the previous ones (`git format-patch` of consecutive commits).
 
 This script applies the patches in order to a copy of the pinned upstream
-source (from `cargo metadata`), and checks that every listed item (fn, const or static)
-is identical, character for character, in the patched file and in the fix
+source (from `cargo metadata`), and checks that every listed item is identical, character for character, in the patched file and in the fix
 crate. With --run-tests it also runs the patched crate's own test suite,
 which includes the regression tests that the patches add.
 
@@ -36,13 +42,23 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-ITEM = r"^(?:pub(?:\([\w ]+\))? )?(?:fn|const|static) {name}\b"
+ITEM = r"^(?:pub(?:\([\w ]+\))? )?(?:fn|const|static|struct) {name}\b"
+METHOD = r"^    (?:pub(?:\([\w ]+\))? )?fn {name}\b"
 
 
 def extract_item(source: str, name: str) -> str | None:
-    """The text of the top-level fn/const/static `name`, from its first line
-    to the closing `}` or `];` at column 0 (or the same line if it ends with
-    `;`). None if absent."""
+    """The text of the item `name` (see the module docs), from its first
+    line to its closing line. None if absent."""
+    if name.startswith("impl ") and " fn " in name:
+        header, method = name.rsplit(" fn ", 1)
+        return extract_method(source, header, method)
+    return extract_top_level(source, name)
+
+
+def extract_top_level(source: str, name: str) -> str | None:
+    """The top-level fn/const/static/struct `name`, from its first line to
+    the closing `}` or `];` at column 0 (or the same line if it ends with
+    `;`)."""
     lines = source.splitlines()
     start = re.compile(ITEM.format(name=re.escape(name)))
     for i, line in enumerate(lines):
@@ -54,6 +70,28 @@ def extract_item(source: str, name: str) -> str | None:
             if lines[j] in ("}", "];"):
                 return "\n".join(lines[i : j + 1])
         return None
+    return None
+
+
+def extract_method(source: str, header: str, method: str) -> str | None:
+    """The method `method` of the impl block whose first line is
+    `<header> {` at column 0, from its first line to the closing `}` at
+    column 4. The block ends at the next `}` at column 0."""
+    lines = source.splitlines()
+    start = re.compile(METHOD.format(name=re.escape(method)))
+    for i, line in enumerate(lines):
+        if line != f"{header} {{":
+            continue
+        for j in range(i + 1, len(lines)):
+            if lines[j] == "}":
+                break
+            if start.match(lines[j]):
+                for k in range(j + 1, len(lines)):
+                    if lines[k] == "    }":
+                        return "\n".join(lines[j : k + 1])
+                    if lines[k] == "}":
+                        return None
+                return None
     return None
 
 

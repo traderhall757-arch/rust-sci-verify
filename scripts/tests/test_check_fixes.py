@@ -81,6 +81,66 @@ def test_extract_item_absent_or_unterminated():
     assert check_fixes.extract_item("fn f() {\n    1\n", "f") is None
 
 
+IMPLS = """\
+pub struct S {
+    a: f64,
+}
+
+impl S {
+    pub fn new(a: f64) -> S {
+        S { a }
+    }
+}
+
+impl Tr for S {
+    /// Doc.
+    fn get(&self) -> f64 {
+        self.a
+    }
+
+    fn twice(&self) -> f64 {
+        2.0 * self.a
+    }
+}
+
+impl Other for S {
+    fn missing_end(&self) -> f64 {
+        self.a
+}
+"""
+
+
+def test_extract_item_struct():
+    assert check_fixes.extract_item(IMPLS, "S") == "pub struct S {\n    a: f64,\n}"
+
+
+def test_extract_item_methods():
+    assert check_fixes.extract_item(IMPLS, "impl S fn new") == (
+        "    pub fn new(a: f64) -> S {\n        S { a }\n    }"
+    )
+    assert check_fixes.extract_item(IMPLS, "impl Tr for S fn get") == (
+        "    fn get(&self) -> f64 {\n        self.a\n    }"
+    )
+    assert check_fixes.extract_item(IMPLS, "impl Tr for S fn twice") == (
+        "    fn twice(&self) -> f64 {\n        2.0 * self.a\n    }"
+    )
+
+
+def test_extract_item_method_absent():
+    # A method of another impl block, an absent block or method, and a
+    # method whose block ends before it does.
+    assert check_fixes.extract_item(IMPLS, "impl S fn get") is None
+    assert check_fixes.extract_item(IMPLS, "impl Nope for S fn get") is None
+    assert check_fixes.extract_item(IMPLS, "impl Tr for S fn nope") is None
+    assert check_fixes.extract_item(IMPLS, "impl Other for S fn missing_end") is None
+    assert check_fixes.extract_item("impl S {\n    fn f() {\n", "impl S fn f") is None
+
+
+def test_extract_item_method_in_a_later_block_with_the_same_header():
+    source = "impl S {\n    fn f() {\n    }\n}\n\nimpl S {\n    fn g() {\n    }\n}\n"
+    assert check_fixes.extract_item(source, "impl S fn g") == "    fn g() {\n    }"
+
+
 def test_matching_copy_passes(tmp_path):
     ups = setup(tmp_path, GOOD_COPY)
     assert check_fixes.fix_crates(tmp_path / "ws")[0][0] == "up-fix"

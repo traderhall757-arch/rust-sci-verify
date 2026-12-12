@@ -1,0 +1,86 @@
+//! The normal distribution's cdf and sf on the patched `erfc` (finding 009).
+
+use crate::function::erf;
+use core::f64::consts as f64_consts;
+use statrs::distribution::{ContinuousCDF, NormalError};
+use statrs::statistics::{Max, Min};
+
+/// The normal distribution, as `statrs::distribution::Normal` but with the
+/// patched `erfc` in its `cdf` and `sf`.
+#[derive(Copy, Clone, PartialEq, Debug)]
+#[rustfmt::skip]
+pub struct Normal {
+    mean: f64,
+    std_dev: f64,
+}
+
+#[rustfmt::skip]
+impl Normal {
+    /// A normal distribution with mean `mean` and standard deviation
+    /// `std_dev`; an error if the mean is NaN or `std_dev` is not positive.
+    pub fn new(mean: f64, std_dev: f64) -> Result<Normal, NormalError> {
+        if mean.is_nan() {
+            return Err(NormalError::MeanInvalid);
+        }
+
+        if std_dev.is_nan() || std_dev <= 0.0 {
+            return Err(NormalError::StandardDeviationInvalid);
+        }
+
+        Ok(Normal { mean, std_dev })
+    }
+
+    /// The standard normal distribution (mean 0, standard deviation 1).
+    pub fn standard() -> Normal {
+        Normal {
+            mean: 0.0,
+            std_dev: 1.0,
+        }
+    }
+}
+
+#[rustfmt::skip]
+impl ContinuousCDF<f64, f64> for Normal {
+    fn cdf(&self, x: f64) -> f64 {
+        cdf_unchecked(x, self.mean, self.std_dev)
+    }
+
+    fn sf(&self, x: f64) -> f64 {
+        sf_unchecked(x, self.mean, self.std_dev)
+    }
+}
+
+#[rustfmt::skip]
+impl Min<f64> for Normal {
+    fn min(&self) -> f64 {
+        f64::NEG_INFINITY
+    }
+}
+
+#[rustfmt::skip]
+impl Max<f64> for Normal {
+    fn max(&self) -> f64 {
+        f64::INFINITY
+    }
+}
+
+/// The cdf of the normal distribution with mean `mean` and standard
+/// deviation `std_dev` at `x`, without checking the parameters.
+#[rustfmt::skip]
+pub fn cdf_unchecked(x: f64, mean: f64, std_dev: f64) -> f64 {
+    0.5 * erf::erfc((mean - x) / (std_dev * f64_consts::SQRT_2))
+}
+
+/// The sf of the normal distribution with mean `mean` and standard
+/// deviation `std_dev` at `x`, without checking the parameters.
+#[rustfmt::skip]
+pub fn sf_unchecked(x: f64, mean: f64, std_dev: f64) -> f64 {
+    0.5 * erf::erfc((x - mean) / (std_dev * f64_consts::SQRT_2))
+}
+
+#[rustfmt::skip]
+impl core::default::Default for Normal {
+    fn default() -> Self {
+        Self::standard()
+    }
+}

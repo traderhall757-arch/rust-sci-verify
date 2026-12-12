@@ -11,6 +11,16 @@
 # whole workspace's tests (about one second).
 test_workspace = true
 
+# Except check-statrs (owner's rule unchanged; part 73). Its one test checks
+# all of statrs and takes about 7 minutes (435 s in CI), far past the 20 s that
+# cargo-mutants allows each mutant, so every mutant that reaches it times out
+# whether its tests would fail or not: it can catch no mutant. Leaving it out
+# changes no verdict (a timeout and a miss both fail the rule) and lets the
+# crates after it run within the limit, among them check-statrs-fix, which
+# checks the statrs fix. check-statrs tests no workspace code but the harness,
+# which the other check crates and its own tests cover.
+additional_cargo_test_args = ["--exclude", "check-statrs"]
+
 exclude_re = [
   # puruspe-fix is a verbatim copy of upstream code. FPMIN only feeds the
   # Lentz guards below, so a smaller FPMIN matters only if a guard fires.

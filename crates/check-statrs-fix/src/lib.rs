@@ -1,0 +1,15 @@
+//! Verification of `statrs-fix` (the statrs patch in `fixes/statrs/`) against
+//! the committed reference data. Everything lives in the test module; run with
+//! `cargo test -p check-statrs-fix`, which also rewrites
+//! `reports/statrs-fix-<version>.md`.
+//!
+//! A crate of its own rather than part of `check-statrs`: the statrs checks
+//! take minutes, and the mutation tests of the fix need these checks to fail
+//! within seconds (see `.cargo/mutants.toml`).
+
+#[cfg(test)]
+mod coefficients;
+#[cfg(test)]
+mod expected;
+#[cfg(test)]
+mod verify;
