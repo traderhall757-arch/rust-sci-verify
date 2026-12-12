@@ -93,7 +93,8 @@ Part 64 scored every gap (use x gap / effort; `docs/gap-map.md`, "Part
    statistical tests.
 6. **Missing special functions** (Phase C, second half): unused in the
    85-package corpus, so last unless the owner moves one up (Fresnel has
-   been requested in puruspe issue #20 since 2024).
+   been requested in puruspe issue #20 since 2024; options for moving it,
+   waiting for the owner: `docs/fresnel-placement-proposal.md`, part 70).
 
 Phase A keeps running on schedule after B and C start.
 

@@ -2061,6 +2061,21 @@ _Updated at the end of every session. Start here._
   Recommendation: C; the owner chose C on 2026-12-12 (see decisions).
   `docs/conventions.md` changes with the first array dataset. No code, data or check changed;
   nothing went to any other project; next finding number 139.
+- **Part 70: a proposal for where Fresnel goes** (desk work and a scratch
+  spot check, no code): `docs/fresnel-placement-proposal.md`. Part 64 put
+  Fresnel last (0 packages in the corpus); puruspe issue #20 asks for it.
+  Rust already has five Fresnel crates (puruspe, statrs and special lack
+  one). Spot check of four against mpmath (4,200 random points, seed 70,
+  and a 15,151-point scan): xsf 0.7.0 right (one marginal scan point,
+  S(6.6e8)); spec_math 0.1.6 and fresnel 0.1.0 (both Cephes) NaN for
+  |x| above about 1.34e154; scirs2-special 0.6.6 silently wrong from x
+  near 2.75 (S(5.95) = -4.5e14). Options: (A) keep it last, (B) one part
+  in step 2 with datasets and checks of the existing crates, building
+  stays in step 6, (C) build Fresnel for puruspe early, about three parts.
+  Recommendation: B (nothing reaches puruspe before the end of the
+  project anyway). Waiting for the owner's pick; the roadmap order is
+  unchanged until then. No code, data or check changed; no finding
+  written; nothing went to any other project; next finding number 139.
 
 ## Next
 
@@ -2091,6 +2106,9 @@ _Updated at the end of every session. Start here._
      `docs/array-rule-proposal.md`. The owner chose option C on
      2026-12-12 (see decisions); it goes into the conventions with the
      first array dataset. Parts 70 to 72 follow one at a time.
+   - **70** is done (see above): the Fresnel placement proposal,
+     `docs/fresnel-placement-proposal.md`; waiting for the owner's pick
+     (A, B or C) before the roadmap changes. Parts 71 and 72 follow.
    - Draft findings 082 to 138 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
