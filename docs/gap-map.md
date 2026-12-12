@@ -8,7 +8,7 @@ C (missing special functions). Built in four parts:
 |---|---|---|
 | 61 | The commonly used SciPy functions in six modules, and how "commonly used" was judged | done (sections before part 62) |
 | 62 | Each function's Rust counterpart (crate and function) or "none", and what this repository already checks | done (section "Part 62") |
-| 63 | Spot checks of Rust counterparts this repository has not tested | done: 133 of the 134 untested rows checked in batches 1, 63b, 63c and 63d (sections "Part 63" to "Part 63, batch 63d"); `entropy` skipped (owner, 2026-12-01) |
+| 63 | Spot checks of Rust counterparts this repository has not tested | done: 133 of the 134 untested rows checked in batches 1, 63b, 63c and 63d (sections "Part 63" to "Part 63, batch 63d"); `entropy` skipped (owner, 2026-12-01); the 15 rows whose matched crate was untested followed in part 71 (section "Part 71") |
 | 64 | A score per row and the order of the work after Milestone 6 | done (section "Part 64", `docs/gap-map/scores.csv`) |
 
 Parts 61 and 62 are desk research. Part 63 ran small scratch checks and added
@@ -451,7 +451,7 @@ matched crate:
   (`CubicSpline`); splinify (`splprep`).
 
 The 15 `other crate` and `partly` rows have an untested matched crate too
-(for example libm's `erf`, while puruspe's is checked).
+(for example libm's `erf`, while puruspe's is checked). Part 71 checked them.
 
 Notes for part 63:
 
@@ -638,7 +638,8 @@ rows, in three batches, each its own pull request:
   63, batch 63d").
 - Left out (the owner did not ask for them): the 15 `other crate` and
   `partly` rows from part 62, whose matched crate is untested (for example
-  xsf's and libm's `erf`).
+  xsf's and libm's `erf`). The owner later asked for them; they were
+  checked in part 71 (section "Part 71").
 
 ## Part 63, batch 63b: list A rows used by 5 or 6 packages
 
@@ -956,7 +957,7 @@ score, then by use, then by name. Examples: `pearsonr` (13 packages,
 wrong with high-severity draft finding 088, scalar) scores 13 x 3 / 1 = 39,
 the top; `welch` (7 packages, finding 094 high, array) 7 x 3 / 2 = 10.5;
 `odeint` (6, finding 108 high, solver) 6 x 3 / 3 = 6; `erf` (14 packages,
-libm untested here) 14 x 1 / 1 = 14. A row with gap 0 scores 0.
+libm untested here) 14 x 1 / 1 = 14 (0 since part 71 checked libm). A row with gap 0 scores 0.
 
 The rule was fixed before the totals were added up, and the three judgment
 calls of part 63d stand as recorded: `boxcox` and `logit` pass (gap 0),
@@ -964,19 +965,22 @@ calls of part 63d stand as recorded: `boxcox` and `logit` pass (gap 0),
 
 ### What it found
 
-- **125 of the 181 rows are gaps**: 61 with gap 3, 11 with gap 2, 53 with
-  gap 1. The other 56 have no gap found: 3 pass a dataset here (`norm.ppf`,
-  libm `tgamma` and `lgamma`) and 53 passed a spot check, which is not yet a
+- **116 of the 181 rows are gaps**: 64 with gap 3, 11 with gap 2, 41 with
+  gap 1. The other 65 have no gap found: 3 pass a dataset here (`norm.ppf`,
+  libm `tgamma` and `lgamma`) and 62 passed a spot check, which is not yet a
   verification (next step `dataset to verify the pass`).
-- **Statistics dominate.** The scores add up to 797.6, and the scalar
-  `stats` rows hold 415.0 of it (52%). statrs alone is the matched crate on
-  47 gap rows worth 366.7 (46%); anofox-statistics follows with 83.0, partly
+- **Statistics dominate.** The scores add up to 770.6, and the scalar
+  `stats` rows hold 419.0 of it (54%). statrs alone is the matched crate on
+  46 gap rows worth 370.7 (48%); anofox-statistics follows with 83.0, partly
   because its p-values call statrs's `erfc` (draft findings 100, 105, 119
   repeat finding 004).
 - **A third of the score is already verified.** 26 rows (all statrs, score
   261.0) are checked here against a dataset and fail with an approved
   finding (009 to 013, 019 to 022, 026, 027, 031, 032, 050, 066, 067). Their
-  next step is a fix, not more checking (`next` = `fix (verified)`).
+  next step is a fix, not more checking (`next` = `fix (verified)`). Part 71
+  added two statrs rows that call a verified function directly and fail
+  under its approved finding (`t.interval`, 011; `gammaincc`, 012), so 28
+  rows worth 270.0 now have that next step.
   (Corrected in part 68: `binom.ppf` fails under finding 066, the default
   discrete quantile search, not 067 and 069 as first recorded; its score is
   unchanged. Part 68's proposal for a statrs patch covering these rows is
@@ -995,18 +999,19 @@ calls of part 63d stand as recorded: `boxcox` and `logit` pass (gap 0),
   `fresnel` and `struve` 0 packages, `expi`, `exp1`, `sici` and `zeta` 1
   each (part 61), so none is on list A or B and none has a score. The
   special-function gaps that matter are existing functions: `digamma`,
-  `erf`, `binom`, `betaln`, `expit` and 15 more, scoring 122.0 together.
-  13 of the 20 can be checked against datasets this repository already has
-  (made for puruspe or statrs); they need only the matched crate wired in
-  (libm 4, xsf 6, statrs 3).
+  `binom`, `betaln`, `polygamma`, `beta` and 6 more, scoring 91.0 together.
+  (Before part 71 this was 20 rows and 122.0: 13 of them, untested here,
+  could be checked against datasets this repository already has. Part 71
+  did so: 9 pass and leave the gaps, `polygamma`, `beta` and `wofz` are
+  wrong, and `gammaincc` repeats approved finding 012.)
 - **Only 3 rows have no Rust crate:** `cumulative_trapezoid` (6.0) and
   `expect` of `norm` and `chi2` (1.0 each).
 
 | Step | Rows that are gaps | Score | Share | Next steps |
 |---|---|---|---|---|
-| 1. Statistics and distributions, scalar | 52 | 415.0 | 52% | 28 datasets, 23 fixes (statrs), `entropy` skipped |
-| 2. Special functions in use, scalar | 20 | 122.0 | 15% | 17 datasets, 3 fixes (statrs) |
-| 3. Signal processing, spectral analysis included | 21 | 122.5 | 15% | 21 datasets |
+| 1. Statistics and distributions, scalar | 52 | 419.0 | 54% | 27 datasets, 24 fixes (statrs), `entropy` skipped |
+| 2. Special functions in use, scalar | 11 | 91.0 | 12% | 7 datasets, 4 fixes (statrs) |
+| 3. Signal processing, spectral analysis included | 21 | 122.5 | 16% | 21 datasets |
 | 4. Other array outputs (integrate, interpolate, statistics returning arrays, exact optimisation) | 20 | 108.0 | 14% | 17 datasets, 3 builds |
 | 5. Solvers and random draws | 12 | 30.1 | 4% | 12 datasets |
 
@@ -1017,27 +1022,32 @@ nearly equal totals, the one the harness can take unchanged.
 
 1. **Statistics and distributions (Phase A, continued).** About half of all
    the score, and the harness needs nothing new. Two kinds of work:
-   - Datasets for the other 28 gap rows (draft findings, inaccurate,
+   - Datasets for the other 27 gap rows (draft findings, inaccurate,
      untested or partial), by score: `pearsonr` (088), `linregress` (101), `skew` (102),
      `chi2_contingency` (120), `f.isf` (cdflib, 086), `gamma.pdf` (082),
      `studentized_range.sf` (122), `spearmanr` (088), then the rest in
      `scores.csv` order. Each dataset gives its draft finding the tested
      mpmath route of checklist step 2, so the finding can be approved.
-   - Fixes for the 23 verified statrs rows, from `t.ppf` (33.0) down: a
+   - Fixes for the 24 verified statrs rows, from `t.ppf` (33.0) down
+     (`t.interval` joins them in part 71: two `t.ppf` calls, finding 011): a
      statrs patch and fix crate like the puruspe one (Milestones 3 and 5).
      The owner decides whether and when (Milestone 5 also waited for the
-     owner's go-ahead). With the 3 statrs rows of step 2 they are a third
+     owner's go-ahead). With the 4 statrs rows of step 2 they are a third
      of all the score.
-2. **Special functions in use (Phase C, first half).** 122.0 at effort 1:
-   `digamma` (fix, 031), `erf` (libm), `binom` (xsf, 087), `betaln` (statrs,
-   115), `expit` (statrs, 084), then the rest in `scores.csv` order. New
+2. **Special functions in use (Phase C, first half).** 91.0 at effort 1
+   (122.0 before part 71): `digamma` (fix, 031), `binom` (xsf, 087),
+   `betaln` (statrs, 115), `polygamma` (xsf, 141), `beta` (statrs, 139),
+   `expit` (statrs, 084), then the rest in `scores.csv` order. New
    `check-xsf` and `check-libm` crates, and three more items in
    `check-statrs`, run against datasets this repository already has
    (`erf`, `erfc`, `erfinv`, `iv`, `jv`, `kv`, `faddeeva`, `beta`,
-   `gamma_sf`, `trigamma`, `gammaln`) and cover 13 rows at little cost;
-   xsf's 9 spot-check passes (for example `hyp2f1`, `norm.isf`) can be
-   verified on the way.
-3. **Signal processing (Phase B).** 122.5, nearly the same total as step 2,
+   `gamma_sf`, `digamma`, `trigamma`, `gammaln`) and cover 13 rows at
+   little cost. Part 71 ran those 13 in scratch: 9 pass, so wiring them in
+   verifies the passes, and the datasets give findings 139 and 140 their
+   expected failures. xsf's 13 and libm's 4 spot-check passes (for example
+   `hyp2f1`, `norm.isf`, `erf`) can be verified on the way.
+3. **Signal processing (Phase B).** 122.5, nearly the same total as step 2
+   before part 71 (91.0 since; see "Part 71"),
    but every row needs the array rule first (effort 2), so it comes after
    step 2; the owner can decide that rule while step 2 runs. In score
    order: `find_peaks` (093), `get_window` (092), `hilbert` (091), `welch`
@@ -1183,3 +1193,91 @@ Part 63's method ("Method" above), for the same kind of row as
 score 4 x 3 / 2 = 6.0 instead of 2.0, rank 46 instead of 99, still step 4.
 The total becomes 797.6 and step 4's 108.0; part 64's figures above already
 include this.
+
+## Part 71: the 15 rows whose matched crate was untested
+
+Spot checks, 2026-12-12, of the 15 rows that part 63 left out: part 62's
+`other crate` rows (this repository checks another crate for the function,
+not the matched one) and `partly` rows (it checks only part of the
+function). Results are in `docs/gap-map/spot-checks.csv`; draft findings 139
+to 141 are new.
+
+### What it found
+
+9 rows are right, 1 is right but only a partial match, and 5 are wrong.
+
+| Row | Matched crate | Verdict | Finding |
+|---|---|---|---|
+| `erf` | libm 0.2.16 | pass (worst 2.2e-16) | |
+| `erfc` | libm 0.2.16 | pass (3.2e-16) | |
+| `erfinv` | statrs 0.19.1 | pass (2.9e-16) | |
+| `j0` | libm 0.2.16 | pass (4.7e-16) | |
+| `j1` | libm 0.2.16 | pass (8.3e-16) | |
+| `jv` | xsf 0.7.0 | pass (5.4e-14, half the allowance) | |
+| `iv` | xsf 0.7.0 | pass (1.4e-14) | |
+| `k0` | xsf 0.7.0 | pass (6.4e-16) | |
+| `loggamma` | xsf 0.7.0 | pass (1.0e-14, real and complex) | |
+| `norm.interval` | statrs 0.19.1 | pass, partial match (7.0e-15) | |
+| `polygamma` | xsf 0.7.0 | wrong: inf or NaN for n of 171 or more, 0 in a window of x for n from about 10 to 170 | 141 (draft, high) |
+| `beta` | statrs 0.19.1 | wrong: 1, 0, inf or NaN when a and b differ greatly; up to 2.5e-10 for a, b up to 1e5 | 139 (draft, high) |
+| `wofz` | xsf 0.7.0 | wrong: 0 instead of a subnormal value for \|z\| above 1.27e308 | 140 (draft, low) |
+| `gammaincc` | statrs 0.19.1 | wrong: up to 1e-9 for large a, subnormal results flushed to 0 | 012 (approved, low) |
+| `t.interval` | statrs 0.19.1 | wrong: two `inverse_cdf` calls, each with finding 011's errors and slowness | 011 (approved, high) |
+
+- SciPy 1.18.1 gives the same wrong values for `polygamma` and `wofz`: xsf
+  translates SciPy's code. SciPy is right where statrs `beta` is wrong,
+  except for moderate a and b, where both are off by up to about 2.5e-10.
+- Conventions to know (not counted as errors): xsf's real `loggamma` is NaN
+  for x < 0, as SciPy's (the complex one gives the principal branch);
+  statrs `gamma_ur` panics at x = 0, as its documentation says.
+- 13 of the 15 rows were run on datasets this repository already has
+  (`erf`, `erfc`, `erfinv`, `jv`, `jv_large`, `iv`, `iv_large`,
+  `iv_nonint`, `kv`, `faddeeva`, `digamma`, `trigamma`, `gammaln`, `beta`,
+  `gamma_sf`) through the harness, in a scratch program outside the
+  repository. Wiring them into check crates (roadmap step 2) makes the
+  passes verifications and lets expected failures cite findings 139 and
+  140.
+
+### Method
+
+Part 63's method ("Method" above).
+
+- **Reference:** the repository's mpmath routes for the datasets; for the
+  scans, mpmath 1.4.1 at 50 and 100 digits (points where the two disagree
+  were dropped), plus the second routes named in each finding.
+- **Allowance:** the dataset's own tolerance on its points; on scan points
+  max(1e-13, 2 kappa 2^-53), with kappa the condition number of the row's
+  function in its inputs. For the intervals kappa also covers loc and scale.
+- **Scans** (numpy `default_rng`, seed 71 unless noted): 1,500 random
+  arguments each for `erf`, `erfc`, `erfinv`, `j0` and `j1`; 1,200 for
+  `k0`; 1,000 (order and argument) for `jv` and `iv`; 1,000 complex
+  arguments for `loggamma`; 1,280 for `polygamma` with n from 2 to 100, and
+  600 more with n up to 200 and x up to 1e300 (seed 7101); 1,614 points with
+  |z| from 1e300 to the largest double for `wofz` (seed 7101); 1,500 for
+  `beta` with a and b from 1e-300 to 1e300 (seed 7139).
+- **Intervals:** endpoints loc + scale x ppf((1 -+ c)/2), with (1 -+ c)/2
+  formed in doubles as SciPy's `interval` does; 11 values of c from 1e-10
+  to 1 - 1e-15 and 5 (loc, scale) pairs; df from 1 to 1e8 (10 values) for
+  `t`. Each `inverse_cdf` call had 5 s; 55 `t` cases did not return.
+- The check program, scans and generator were scratch work and are not
+  committed (rule 6); each finding has its minimal program and seeds.
+
+### Effect on the scores
+
+- The 9 passing rows go from gap 1 (matched crate untested) to gap 0, next
+  step `dataset to verify the pass`; their 45.0 drops out. `erf` (14.0) was
+  the largest.
+- `norm.interval` stays at gap 1 (a partial match that passed).
+- `polygamma` goes to gap 3 (12.0, rank 17), `beta` to gap 3 (9.0, rank
+  27) and `t.interval` to gap 3 (6.0, rank 56, next `fix (verified)`).
+  `wofz` (low-severity 140) and `gammaincc` (approved low-severity 012,
+  next `fix (verified)`) stay at gap 1 (3.0 each).
+- The total goes from 797.6 to 770.6; step 1 from 415.0 to 419.0 and step 2
+  from 122.0 (20 rows) to 91.0 (11 rows). Part 64's figures above already
+  include this.
+- Step 2 (91.0) is now well below step 3, signal processing (122.5). By the
+  rule of "The order" (biggest total first) signal processing would come
+  before the special functions. The order above is left as it was, since
+  the owner has already set step 2's place (the Fresnel crate check, option
+  B, runs in step 2); this is for the owner when the next milestone is
+  planned.

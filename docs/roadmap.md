@@ -67,24 +67,26 @@ Milestones:
 Part 64 scored every gap (use x gap / effort; `docs/gap-map.md`, "Part
 64") and the scores set this order. The owner can change it.
 
-1. **Statistics and distributions** (Phase A, continued; 52% of the
+1. **Statistics and distributions** (Phase A, continued; 54% of the
    score): datasets for the draft findings and untested rows, most-scored
    first (`pearsonr`, `linregress`, `skew`, ...), which lets the drafts be
-   approved. Fixes for the 23 statrs rows already verified wrong (`t.ppf`,
+   approved. Fixes for the 24 statrs rows already verified wrong (`t.ppf`,
    `t.sf`, `chi2.ppf`, `t.cdf`, `norm.cdf`, ...) as a statrs patch and fix
    crate like the puruspe one (proposal with groups, effort and risks:
    `docs/statrs-patch-proposal.md`, part 68). The owner chose the patch
    first (2026-12-12), before the datasets.
-2. **Special functions in use** (Phase C, first half; 15%): `digamma`,
-   `erf`, `binom`, `betaln`, `expit` and the rest; 13 rows need only the
-   matched crate (xsf, libm, statrs) run against existing datasets.
+2. **Special functions in use** (Phase C, first half; 12% since part 71):
+   `digamma`, `binom`, `betaln`, `polygamma`, `beta`, `expit` and the rest.
+   13 rows need only the matched crate (xsf, libm, statrs) run against
+   existing datasets; part 71 found 9 of them right (`erf` among them) and
+   `polygamma`, `beta` and `wofz` wrong (draft findings 139 to 141).
    After the part that adds `check-xsf`, one part checks the Fresnel
    integrals Rust already has (owner, 2026-12-12: option B of
    `docs/fresnel-placement-proposal.md`, part 70): datasets `fresnel_s`
    and `fresnel_c`, `xsf::fresnel` in `check-xsf`, and scirs2-special and
    spec_math if the owner wants them; building one for puruspe stays in
    step 6.
-3. **Signal processing, spectral analysis included** (Phase B; 15%):
+3. **Signal processing, spectral analysis included** (Phase B; 16%):
    first a rule for judging whole arrays (a conventions change the owner
    decided 2026-12-12: option C of `docs/array-rule-proposal.md`, part 69,
    written into the conventions with the first array dataset), then `find_peaks`, `get_window`, `hilbert`, `welch` (the
@@ -109,7 +111,7 @@ Phase A keeps running on schedule after B and C start.
 
 The gap map (part 64) split this phase. First half (step 2 above): the
 special functions the corpus uses whose Rust versions are wrong or
-untested (`digamma`, `erf`, `binom`, `betaln`, `expit`, ...). Second half
+untested (`digamma`, `binom`, `betaln`, `polygamma`, `beta`, ...). Second half
 (step 6): the missing ones, Fresnel, exponential integrals, sine/cosine
 integrals, Struve, zeta, later hypergeometric functions; no package in the
 corpus uses Fresnel or Struve, and one each uses `expi`, `exp1`, `sici` and

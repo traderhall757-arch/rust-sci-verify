@@ -2077,6 +2077,25 @@ _Updated at the end of every session. Start here._
   unchanged until then. No code, data or check changed; no finding
   written; nothing went to any other project; next finding number 139.
   The owner chose B on 2026-12-12 (see decisions).
+- **Part 71: the 15 rows whose matched crate was untested** (gap map,
+  section "Part 71"; spot checks in scratch, no code). Part 62's `other
+  crate` and `partly` rows, against mpmath through the existing datasets
+  (13 rows) and seeded scans. **Right:** libm `erf`, `erfc`, `j0`, `j1`;
+  statrs `erf_inv`; xsf `bessel_j`, `bessel_i`, `bessel_k0`, `loggamma`
+  (worst 5.4e-14, half the allowance); `norm.interval` (two statrs
+  `Normal::inverse_cdf` calls; a partial match). **Wrong:** xsf `polygamma`
+  (inf or NaN for n of 171 or more, 0 in a window of x for n from about 10
+  to 170; SciPy the same; **draft finding 141**, high), statrs `beta` (1, 0,
+  inf or NaN when a and b differ greatly, from `exp(ln_beta)`; **draft
+  finding 139**, high), xsf `wofz` (0 instead of a subnormal value for
+  |z| above 1.27e308; SciPy the same; **draft finding 140**, low), statrs
+  `gamma_ur` for `gammaincc` (approved finding 012) and `t.interval` (two
+  `StudentsT::inverse_cdf` calls, approved finding 011). The gap total goes
+  from 797.6 to 770.6; step 2 (special functions in use) from 122.0 to
+  91.0, now below step 3 (signal processing, 122.5), which by the rule of
+  "The order" would come first (left for the owner). No code, data or
+  check changed; nothing went to any other project; next finding number
+  142.
 
 ## Next
 
@@ -2093,9 +2112,10 @@ _Updated at the end of every session. Start here._
      statistics rows (`pearsonr`, `linregress`, `skew`, ...). The rule for
      judging whole arrays (needed from step 3) is option C, chosen by the
      owner on 2026-12-12 (`docs/array-rule-proposal.md`, part 69).
-   - The 15 `other crate` and `partly` rows of part 62 were not spot-checked
-     (the owner did not ask for them); part 64 scores them as untested
-     (gap 1), and step 2 checks 13 of them against existing datasets.
+   - The 15 `other crate` and `partly` rows of part 62 were spot-checked in
+     part 71 (see above); step 2 still wires 13 of them into check crates
+     against the existing datasets, which verifies the 9 passes and gives
+     findings 139 and 140 their expected failures.
    - **66** is done (see above): `splprep` is wrong (draft finding 138).
    - **67** is done (see above): no more false time-limit failures on
      busy machines. Parts 68 to 72 follow one at a time.
@@ -2112,7 +2132,9 @@ _Updated at the end of every session. Start here._
      2026-12-12 (see decisions): one part in step 2 checks the existing
      Rust Fresnel crates; building one stays in step 6. Parts 71 and 72
      follow.
-   - Draft findings 082 to 138 become approved when a dataset gives each
+   - **71** is done (see above): 10 of the 15 rows right, 5 wrong (draft
+     findings 139 to 141). Part 72 follows.
+   - Draft findings 082 to 141 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
