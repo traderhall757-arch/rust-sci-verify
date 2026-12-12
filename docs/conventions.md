@@ -63,12 +63,16 @@ statrs `gamma(-6.0)` returning `5.94e12` is a finding, not a convention. A
 
 A check whose crate function is known to loop forever at some inputs runs with
 `Check::run_with_time_limit`: every point runs on its own thread, and a point
-with no result when the limit (counted from the start of the check) expires
-gets the outcome "no result within N s". Like a panic, that is always crate
-wrong. The limit is far above the time a correct call takes (check-statrs uses
-5 s for calls that take microseconds), so it only separates an endless loop
-from a slow machine. Abandoned threads run until the test process exits, so
-such a check comes last in its test.
+with no result when the limit expires gets the outcome "no result within N s".
+Like a panic, that is always crate wrong. Each point's limit counts from the
+moment its own call starts (since Milestone 6 follow-up part 67, 2026-12-11;
+before, from the start of the check), so the time a thread waits for a CPU
+before its call is not charged to the crate: hundreds of threads start at
+once, and on a busy machine the last ones used to run out of time before
+they ran at all. The limit is far above the time a correct call takes
+(check-statrs uses 5 s for calls that take microseconds), so it only
+separates an endless loop from a slow machine. Abandoned threads run until
+the test process exits, so such a check comes last in its test.
 
 ### Calls that end the process
 

@@ -140,10 +140,13 @@ impl Check {
     /// gets [`Outcome::Timeout`], so a crate that loops forever cannot hang
     /// the test.
     ///
-    /// Every point runs on its own thread, all at once, and the limit counts
-    /// from the start of the run. A thread that has not finished is
-    /// abandoned: it keeps running (and using a CPU, if it loops) until the
-    /// test process exits, so put such a check last in its test.
+    /// Every point runs on its own thread, all at once, and each point's
+    /// limit counts from the moment its own call starts, so time a thread
+    /// spends waiting for a CPU before the call (hundreds of threads start
+    /// together, and on a busy machine the last can wait seconds) is not
+    /// charged to the crate. A thread that has not finished is abandoned: it
+    /// keeps running (and using a CPU, if it loops) until the test process
+    /// exits, so put such a check last in its test.
     ///
     /// # Panics
     ///
@@ -176,28 +179,26 @@ impl Check {
         }
         let f = Arc::new(f);
         let outcomes = silenced_panics(|| {
-            let deadline = Instant::now() + limit;
             let receivers: Vec<_> = data
                 .points
                 .iter()
                 .map(|point| {
-                    let (tx, rx) = mpsc::channel();
+                    let (started_tx, started) = mpsc::channel();
+                    let (done_tx, done) = mpsc::channel();
                     let (f, point) = (Arc::clone(&f), point.clone());
                     thread::Builder::new()
                         .spawn(move || {
-                            // The receiver is gone only after a timeout.
-                            let _ = tx.send(evaluate(f.as_ref(), &point));
+                            // The receivers are gone only after a timeout.
+                            let _ = started_tx.send(Instant::now());
+                            let _ = done_tx.send(evaluate(f.as_ref(), &point));
                         })
                         .expect("start a thread");
-                    rx
+                    (started, done)
                 })
                 .collect();
             receivers
                 .into_iter()
-                .map(|rx| {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    rx.recv_timeout(left).unwrap_or(Outcome::Timeout(limit))
-                })
+                .map(|(started, done)| result_within(&started, &done, limit))
                 .collect()
         });
         self.judge(data, outcomes)
@@ -282,6 +283,21 @@ impl Check {
             points,
         }
     }
+}
+
+/// The outcome of one point of [`Check::run_on_with_time_limit`]: what its
+/// thread sends on `done` within `limit` of the instant it sends on
+/// `started`, else [`Outcome::Timeout`].
+fn result_within(
+    started: &mpsc::Receiver<Instant>,
+    done: &mpsc::Receiver<Outcome>,
+    limit: Duration,
+) -> Outcome {
+    // The thread sends this first thing, just before the call, so it always
+    // arrives; the wait before it is the scheduler's, not the crate's.
+    let start = started.recv().expect("every point's thread starts");
+    let left = (start + limit).saturating_duration_since(Instant::now());
+    done.recv_timeout(left).unwrap_or(Outcome::Timeout(limit))
 }
 
 /// `f(point)`, with a panic turned into [`Outcome::Panic`].
@@ -411,6 +427,40 @@ mod tests {
         });
         assert_eq!(r.points[0].outcome, Outcome::scalar(0.1));
         assert_eq!(r.points[1].outcome, Outcome::Panic("negative".into()));
+    }
+
+    #[test]
+    fn time_limit_counts_from_the_start_of_each_call() {
+        let limit = Duration::from_millis(500);
+        // A thread that waits 300 ms for a CPU, then takes 300 ms: 600 ms
+        // after the check starts but 300 ms after its call starts, so it is a
+        // result.
+        let point = |wait: u64, call: u64| {
+            let (started_tx, started) = mpsc::channel();
+            let (done_tx, done) = mpsc::channel();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(wait));
+                started_tx.send(Instant::now()).unwrap();
+                thread::sleep(Duration::from_millis(call));
+                let _ = done_tx.send(Outcome::scalar(0.1));
+            });
+            (started, done)
+        };
+        let (started, done) = point(300, 300);
+        assert_eq!(result_within(&started, &done, limit), Outcome::scalar(0.1));
+        // A call that itself takes longer than the limit still times out,
+        // however soon its thread starts.
+        let (started, done) = point(0, 800);
+        let begin = Instant::now();
+        assert_eq!(
+            result_within(&started, &done, limit),
+            Outcome::Timeout(limit)
+        );
+        let waited = begin.elapsed();
+        assert!(
+            waited >= limit && waited < Duration::from_millis(800),
+            "{waited:?}"
+        );
     }
 
     #[test]
