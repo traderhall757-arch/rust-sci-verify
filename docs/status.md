@@ -2253,7 +2253,20 @@ _Updated at the end of every session. Start here._
   test there (`negative_binomial_counts_above_2_53`) checks the k + 1 step
   for steps of -128 to 128 at p = 1/2 and p = 1. `.cargo/mutants.toml`:
   the beta_reg_pair entry went (both tails are read now) and the line
-  numbers of the other statrs-fix beta entries moved. Off the
+  numbers of the other statrs-fix beta entries moved. CI's mutants job
+  found 46 surviving mutants in the new code; a second new test
+  (`beta_callers_far_tails_and_rounding`: the first-term form far in the t
+  and F tails, the overflowing df + x^2 and d1 x + d2, and the rounding
+  error of a + b in d) catches 20 of them, and the other 26 are excluded
+  with reasons (they cannot change a result: the BASYM switch at exactly
+  3000, `delta >= 0` where delta is not 0, the k + 1 step's term ratio,
+  which moves the result by less than 1e-15, and the overflow branches,
+  whose tails are exactly 0 and 1). Found on the way, not in any dataset:
+  `beta_reg` returns NaN for one shape above about 1.3e154 with the other
+  small, away from x = 0 and 1, in statrs and in the fix alike (so do the
+  t and F distributions there); and mpmath at 50 or 60 digits cannot form
+  a + b for b = 1e140 and a = 1/2 (B(1/2, 1e140) came out as Gamma(1/2)),
+  so the new test's values use 250 digits. Off the
   grid against mpmath: 400 random `Beta` points with shapes 3000 to 3.2e6
   within 25 standard deviations (seed 76001) are within 1.9e-13, and 493
   `NegativeBinomial` points with k from 2^53 to 2^64 (seed 76002) within

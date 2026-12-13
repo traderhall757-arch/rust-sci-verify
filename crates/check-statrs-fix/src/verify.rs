@@ -1340,6 +1340,107 @@ fn negative_binomial_counts_above_2_53() {
     }
 }
 
+/// Branches of patch 0004 that the datasets do not reach: the first term of
+/// DLMF 8.17.8 far in the t and F tails (`beta_reg_small_x`, with its power
+/// formed directly and, below the smallest normal double, in logarithms),
+/// the callers' arguments where `df + x^2` or `d1 x + d2` overflows, and the
+/// rounding error of `a + b` in `d` (`beta_power_exponent`), which moves
+/// `I_x(a, b)` by about 1e-11 relative here. The true values are from mpmath
+/// at 250 digits (the reference's `t_cdf`, `f_cdf`, `f_sf`, `beta_cdf` and
+/// `beta_sf` routes; at 50 or 60 digits, a + b = 1e140 + 1/2 rounds to b and
+/// B(1/2, 1e140) comes out as Gamma(1/2)).
+#[test]
+fn beta_callers_far_tails_and_rounding() {
+    let (a, b) = (50000000.0137, 49999999.9929);
+    // Tolerance 1e-14, but 1e-13 where the power is formed in logarithms
+    // (5e-14 measured: the logarithm of the subnormal base is about -709).
+    for (got, want, what) in [
+        (
+            students_t(1.0).cdf(-1e300),
+            3.1830988618379065e-301,
+            "t(1) cdf(-1e300)",
+        ),
+        // The point where the logarithm form would be furthest off (8e-14).
+        (
+            students_t(1.0).cdf(-6.531305526474689e269),
+            4.873602756654386e-271,
+            "t(1) cdf(-6.5e269)",
+        ),
+        (
+            students_t(0.5).cdf(-1.79e308),
+            2.39703163304366e-155,
+            "t(0.5) cdf(-1.79e308)",
+        ),
+        (
+            fisher_snedecor(0.5, 0.5).sf(1e10),
+            0.0017055826816746616,
+            "F(0.5, 0.5) sf(1e10)",
+        ),
+        // d1 x / (d1 x + d2) = 3e-314 would be subnormal (5e-10 apart).
+        (
+            fisher_snedecor(1.0, 2e140).cdf(6e-174),
+            1.9544100476116797e-87,
+            "F(1, 2e140) cdf(6e-174)",
+        ),
+        (
+            fisher_snedecor(2.0, 3.0).cdf(1e-20),
+            1e-20,
+            "F(2, 3) cdf(1e-20)",
+        ),
+        (
+            beta_dist(a, b).cdf(0.50025),
+            0.999999713345782,
+            "Beta cdf(0.50025)",
+        ),
+        (
+            beta_dist(a, b).sf(0.50025),
+            2.8665421800751466e-07,
+            "Beta sf(0.50025)",
+        ),
+        (
+            beta_dist(a, b).cdf(0.5001),
+            0.9772497565637851,
+            "Beta cdf(0.5001)",
+        ),
+        (
+            beta_dist(a, b).sf(0.5001),
+            0.02275024343621494,
+            "Beta sf(0.5001)",
+        ),
+    ] {
+        let tol = if what.starts_with("t(0.5)") {
+            1e-13
+        } else {
+            1e-14
+        };
+        assert!(
+            (got - want).abs() <= tol * want,
+            "{what} = {got}, want {want}"
+        );
+    }
+    // Overflowing df + x^2 or d1 x + d2 (with shapes below 1.3e154, where
+    // beta_reg is finite): the tails are 0 and 1 to the last bit.
+    let t = students_t(1e150);
+    for x in [1.5e154, 1e300] {
+        assert_eq!(
+            (t.cdf(-x), t.sf(-x), t.cdf(x), t.sf(x)),
+            (0.0, 1.0, 1.0, 0.0),
+            "t(1e150) at {x}"
+        );
+    }
+    for (d1, d2, x) in [
+        (2.0, 1e150, 1e308),
+        (1e150, 1e150, 1e160),
+        (1e150, 3.0, 1e300),
+        (1.5e154, 1.9e154, 1.2e154),
+    ] {
+        let f = fisher_snedecor(d1, d2);
+        assert_eq!((f.cdf(x), f.sf(x)), (1.0, 0.0), "F({d1}, {d2}) at {x}");
+    }
+    // x out of [0, 1] while 1 - x rounds to 1.
+    assert!(beta::checked_beta_reg(1.0, 1.0, -1e-300).is_err());
+}
+
 /// The limits that statrs rejected and the patch returns: P(a, 0) = 0,
 /// Q(a, 0) = 1, P(a, +inf) = 1 and Q(a, +inf) = 0 (DLMF 8.2.1, 8.2.2).
 #[test]

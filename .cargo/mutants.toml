@@ -391,4 +391,44 @@ exclude_re = [
   # F: cdf_sf_pair at x = 0 takes beta_reg_small_x, whose power is 0).
   # reason: equivalent, same result for every input.
   'crates/statrs-fix/src/distribution/(beta\.rs:(37|49)|fisher_snedecor\.rs:(68|78)):14: replace < with <= in <impl ContinuousCDF<f64, f64> for (Beta|FisherSnedecor)>::(cdf|sf)$',
+  # beta_reg_pair's `a > BASYM_MIN_SHAPE && b > BASYM_MIN_SHAPE`: `>=` also
+  # sends a or b of exactly 3000 to basym. There basym and the methods it
+  # replaces agree to 3.1e-15 (both shapes 3000, and one 3000 with the other
+  # up to 1e12, at -3 to 3 standard deviations; checked while writing this
+  # entry), far below every bound.
+  # reason: chooses between two methods that give the same verdicts.
+  'crates/statrs-fix/src/function/beta\.rs:(117:10|118:14): replace > with >= in beta_reg_pair$',
+  # beta_reg_xy_whole_b's `if delta > 0`: delta is not 0 there (returned
+  # just above), so `>=` takes the same branch.
+  # reason: equivalent, same result for every input.
+  'crates/statrs-fix/src/function/beta\.rs:580:14: replace > with >= in beta_reg_xy_whole_b$',
+  # The term ratio `y (1 + (a - 1) / (c + 1))` of beta_reg_xy_whole_b, where
+  # c = b0 + m is above 2^53 and the number of steps |b - b0| is at most
+  # c 2^-53 (2^11 for b <= 2^64). `a + 1` or `a / 1` for `a - 1`, and `m - 1`
+  # or `m * 1` for `m + 1`, change the ratio by at most 2 / c relative per
+  # step; `b0 - (m + 1)` for `b0 + (m + 1)` (and `b0 + m` for `b0 - m`) by at
+  # most 2 (m + 1) / c. Over all steps the sum of the terms moves by at most
+  # steps^2 2 / c <= 2^-41 relative. The sum is at most `steps` times the
+  # probability of one count, which is below 5e-7 of the tail wherever the
+  # tail is above the underflow level (k is within 40 standard deviations of
+  # the mean there, and a standard deviation is above 9e7 counts for k above
+  # 2^53): at most 1e-3 of the tail. So the cdf and sf move by less than
+  # 1e-15 relative.
+  # reason: the change is below the rounding level for every count.
+  'crates/statrs-fix/src/function/beta\.rs:(583:(32: replace - with (\+|/)|45: replace \+ with -|50: replace \+ with (-|\*))|587:(32: replace - with (\+|/)|45: replace - with \+)) in beta_reg_xy_whole_b$',
+  # Student's t and F with an overflowing df + x^2 or d1 x + d2. This branch
+  # is reached only when beta_reg_small_x does not apply, so a shape is above
+  # 9e136, and wherever beta_reg is finite (shapes below 1.3e154; above it
+  # gives NaN, as statrs's own beta_reg does) q = (sqrt(df) / |x|)^2 or
+  # (sqrt(d2) / sqrt(d1 x))^2 is below 1.5e-154: 1 + q rounds to 1, the
+  # argument lies over 1e60 standard deviations from the mean, and the
+  # tails are exactly 0 and 1. These mutants keep h or y at most 2/3 (a sum
+  # of the roots instead of their product, q % (1 + q) = q, q (1 + q),
+  # q / (1 - q), 1 / (1 - q) or 1 (1 + q) for 1 / (1 + q), and for t q = 1
+  # or q = df / |x| <= 2), so the tails stay exactly 0 and 1. The mutants that can
+  # push an argument above 1 are caught by beta_callers_far_tails_and_rounding.
+  # reason: equivalent, the tails are 0 and 1 for every changed argument.
+  'crates/statrs-fix/src/distribution/students_t\.rs:(65:31: replace \* with (\+|/)|65:(23|39): replace / with %|66:12: replace / with (%|\*)|66:19: replace \+ with -|66:29: replace / with \*|66:36: replace \+ with -) in tail_beta_reg$',
+  # reason: as for tail_beta_reg above.
+  'crates/statrs-fix/src/distribution/fisher_snedecor\.rs:(59:35: replace \* with \+|60:14: replace / with \*|60:21: replace \+ with -|60:29: replace / with (%|\*)|60:36: replace \+ with -) in cdf_sf_pair$',
 ]
