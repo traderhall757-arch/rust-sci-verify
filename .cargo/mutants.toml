@@ -250,4 +250,59 @@ exclude_re = [
   # changes no result on the erfc grid beyond its bound.
   # reason: the change is invisible in double precision.
   'crates/puruspe-fix/src/lib\.rs:\d+:24: replace - with / in erfccheb$',
+  # statrs-fix (crates/statrs-fix, the statrs patch in fixes/statrs/). Lines
+  # are matched where a column alone would also match caught mutants; the
+  # lines move only if the patch changes, which check_fixes.py tracks.
+  # erf's arm for -inf, `x <= 0.0 && x.is_infinite()`: with `>` the arm never
+  # fires, and -inf reaches erf_impl, which returns -erf_impl(inf) = -1 too.
+  # reason: equivalent, same result for every input.
+  'crates/statrs-fix/src/function/erf\.rs:13:17: replace <= with > in erf$',
+  # erf_impl for z >= 38 (the arms with ERF_IMPL_L*, M*, N*, lines 404 to
+  # 421): the result is exp(-z^2) / z * (b + r), and exp(-z^2) underflows to
+  # exactly 0 for z > 27.3, so these arms return 0 whatever r is (erfc 0,
+  # erf 1). Their mutants (the first coefficient's sign, which arm takes
+  # which z, `z - 38` as `z + 38` or `z / 38`, P / Q as P % Q or P * Q) keep
+  # r finite: every coefficient of the denominators is positive, so Q > 0 at
+  # every argument the mutants give. The arm for 24 <= z < 38 (K, same
+  # columns) still has z below 27.3, and its mutants are caught.
+  # reason: equivalent, the changed value is multiplied by exactly 0.
+  'crates/statrs-fix/src/function/erf\.rs:(268|286|303):5: delete -$',
+  # reason: equivalent, the changed value is multiplied by exactly 0 (above).
+  'crates/statrs-fix/src/function/erf\.rs:(404|410):21: replace < with (<=|==|>) in erf_impl$',
+  # reason: equivalent, the changed value is multiplied by exactly 0 (above).
+  'crates/statrs-fix/src/function/erf\.rs:(40[67]|41[2389]):(21|40|46): replace (- with (\+|/)|/ with (%|\*)) in erf_impl$',
+  # erfc of negative z, `if z < -0.5 { 2 - erfc(-z) } else { 1 + erf(-z) }`
+  # (line 325): the two forms are the same value, in [1, 2], each to an ulp;
+  # the mutants only move which z use which. With every one of them, erfc
+  # still passes every reference point and its 4e-16 bound.
+  # reason: chooses between two forms that give the same verdicts.
+  'crates/statrs-fix/src/function/erf\.rs:325:(14: replace < with (<=|==|>)|16: delete -) in erf_impl$',
+  # `if z < 1e-10` picks the series z * (1.125 + 0.00337...) over the
+  # rational function, whose value at 0 is that constant: with `<=` or `==`
+  # z = 1e-10 or every z below it takes the rational function, which gives
+  # the same result to rounding (erf passes its 3e-16 bound with both).
+  # reason: chooses between two forms that give the same verdicts.
+  'crates/statrs-fix/src/function/erf\.rs:332:14: replace < with (<=|==) in erf_impl$',
+  # The interval boundaries 110 (where exp(-z^2) is 0 in both arms), 0.75,
+  # 1.25, 2.25, 3.5, 5.25, 8, 11.5, 17, 24 and 38: `<=` only hands the
+  # boundary itself to the arm below, whose approximation still covers it
+  # (Boost.Math fits each arm on its closed interval).
+  # reason: equivalent up to the last ulp at a single boundary value.
+  'crates/statrs-fix/src/function/erf\.rs:(338:17|344:27|3(50|56|62|68|74|80|86|92|98):21): replace < with <= in erf_impl$',
+  # digamma's reflection `if x < 0.0`: x = 0 (and -0) returned -inf two
+  # lines above, so `<=` adds no input.
+  # reason: equivalent, same result for every input.
+  'crates/statrs-fix/src/function/gamma\.rs:66:10: replace < with <= in digamma$',
+  # rankdata_mwu's comparability check `for k in i + 1..y.len()`: with
+  # `i * 1` it also compares each value with itself. The samples together
+  # have at least two values (both are non-empty), so a NaN, the only value
+  # not comparable with itself, is already caught against another value.
+  # reason: equivalent, same result for every input.
+  'crates/statrs-fix/src/stats_tests/mannwhitneyu\.rs:16:20: replace \+ with \* in rankdata_mwu$',
+  # The tie test `t.iter().any(|x| x > &1)`: t holds, for each run of equal
+  # values, its length at the first position and 0 at the others, so it has
+  # a value above 1 exactly when it has a 0 (all values are 1 without ties),
+  # and `x < &1` gives the same answer.
+  # reason: equivalent, same result for every input.
+  'crates/statrs-fix/src/stats_tests/mannwhitneyu\.rs:(192:57|199:35): replace > with < in mannwhitneyu$',
 ]

@@ -2149,6 +2149,11 @@ _Updated at the end of every session. Start here._
   takes about 7 minutes, past the 20 s each mutant gets, so it could catch
   no mutant; that is why the fix checks are a crate of their own. The job
   builds statrs and `statrs-fix` at opt-level 1 (fix checks 3 s, not 15 s).
+  A watchdog in `check-statrs-fix` fails a call over 5 s, or a test over the
+  job's 12 s, so mutants that loop forever fail instead of timing out; 49
+  mutants that give the same results got reasoned exclusions in
+  `.cargo/mutants.toml` (erf for z >= 38, where exp(-z^2) is exactly 0;
+  interval boundaries; equivalent forms).
   The findings carry a "Fix" section; the statrs report and
   the expected failures of `check-statrs` are unchanged (statrs itself is
   still wrong). No new finding; nothing went to any other project; next

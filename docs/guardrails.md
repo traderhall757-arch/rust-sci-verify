@@ -41,6 +41,13 @@ fails on it ("caught"). Mutants that do not compile ("unviable") are ignored.
   fix is checked in its own crate, `check-statrs-fix`, for this reason. The job
   also builds statrs and `statrs-fix` at opt-level 1, so the fix checks take
   about 3 s instead of 15 s. The weekly full run uses the whole workspace.
+- **Hangs:** the rule counts a mutant that times out as a survivor, so a
+  check crate whose code under test has loops can guard its tests with a
+  watchdog (`crates/check-statrs-fix/src/watchdog.rs`): a call that runs
+  over 5 s ends the test process with an error, and so does a whole test
+  that runs over `RSV_TEST_TIME_LIMIT_SECS`, which the pull-request job sets
+  to 12 (ordinary runs set no total limit). An endless or very slow mutant
+  then fails instead of timing out.
 
 A fixed percentage is not used for pull requests because they are small: one
 survivor out of five mutants would already be 80%.

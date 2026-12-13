@@ -13,3 +13,5 @@ mod coefficients;
 mod expected;
 #[cfg(test)]
 mod verify;
+#[cfg(test)]
+mod watchdog;

@@ -11,6 +11,7 @@ use statrs_fix::stats_tests::skewtest::skewtest;
 use statrs_fix::stats_tests::ttest_onesample::ttest_onesample;
 
 use crate::expected;
+use crate::watchdog::Watchdog;
 
 use statrs::stats_tests::mannwhitneyu::MannWhitneyUMethod;
 use statrs::stats_tests::{Alternative, NaNPolicy};
@@ -95,37 +96,38 @@ fn equal_expected() -> Dataset {
 
 #[test]
 fn statrs_fix_matches_reference() {
+    let dog = Watchdog::start("statrs_fix_matches_reference");
     let results = [
         Check {
             function: "statrs_fix::function::erf::erf",
             dataset: "erf",
             expected: &[],
         }
-        .run(|p| Outcome::scalar(erf::erf(p.scalar("x")))),
+        .run(|p| dog.time(|| Outcome::scalar(erf::erf(p.scalar("x"))))),
         Check {
             function: "statrs_fix::function::erf::erfc",
             dataset: "erfc",
             expected: &[],
         }
-        .run(|p| Outcome::scalar(erf::erfc(p.scalar("x")))),
+        .run(|p| dog.time(|| Outcome::scalar(erf::erfc(p.scalar("x"))))),
         Check {
             function: "statrs_fix::function::gamma::digamma",
             dataset: "digamma",
             expected: &[],
         }
-        .run(|p| Outcome::scalar(gamma::digamma(p.scalar("x")))),
+        .run(|p| dog.time(|| Outcome::scalar(gamma::digamma(p.scalar("x"))))),
         Check {
             function: "statrs_fix::distribution::normal::cdf_unchecked",
             dataset: "norm_cdf",
             expected: &[],
         }
-        .run(|p| Outcome::scalar(normal::cdf_unchecked(p.scalar("x"), 0.0, 1.0))),
+        .run(|p| dog.time(|| Outcome::scalar(normal::cdf_unchecked(p.scalar("x"), 0.0, 1.0)))),
         Check {
             function: "statrs_fix::distribution::normal::sf_unchecked",
             dataset: "norm_sf",
             expected: &[],
         }
-        .run(|p| Outcome::scalar(normal::sf_unchecked(p.scalar("x"), 0.0, 1.0))),
+        .run(|p| dog.time(|| Outcome::scalar(normal::sf_unchecked(p.scalar("x"), 0.0, 1.0)))),
         // `Normal::new(0, 1).cdf`.
         Check {
             function: "statrs_fix::distribution::Normal::new",
@@ -133,8 +135,10 @@ fn statrs_fix_matches_reference() {
             expected: &[],
         }
         .run(|p| {
-            let n = Normal::new(0.0, 1.0).expect("valid parameters");
-            Outcome::scalar(n.cdf(p.scalar("x")))
+            dog.time(|| {
+                let n = Normal::new(0.0, 1.0).expect("valid parameters");
+                Outcome::scalar(n.cdf(p.scalar("x")))
+            })
         }),
         // `Normal::standard().sf`.
         Check {
@@ -142,31 +146,41 @@ fn statrs_fix_matches_reference() {
             dataset: "norm_sf",
             expected: &[],
         }
-        .run(|p| Outcome::scalar(Normal::standard().sf(p.scalar("x")))),
+        .run(|p| dog.time(|| Outcome::scalar(Normal::standard().sf(p.scalar("x"))))),
         Check {
             function: "statrs_fix::distribution::LogNormal::cdf",
             dataset: "lognorm_cdf",
             expected: &[],
         }
-        .run(|p| Outcome::scalar(lognormal(p.scalar("mu"), p.scalar("sigma")).cdf(p.scalar("x")))),
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(lognormal(p.scalar("mu"), p.scalar("sigma")).cdf(p.scalar("x")))
+            })
+        }),
         Check {
             function: "statrs_fix::distribution::LogNormal::sf",
             dataset: "lognorm_sf",
             expected: &[],
         }
-        .run(|p| Outcome::scalar(lognormal(p.scalar("mu"), p.scalar("sigma")).sf(p.scalar("x")))),
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(lognormal(p.scalar("mu"), p.scalar("sigma")).sf(p.scalar("x")))
+            })
+        }),
         Check {
             function: "statrs_fix::stats_tests::ttest_onesample::ttest_onesample",
             dataset: "ttest_1samp",
             expected: &[],
         }
         .run(|p| {
-            statistic_and_pvalue(ttest_onesample(
-                p.inputs["x"].clone(),
-                p.scalar("mu"),
-                alternative(p.scalar("alternative")),
-                NaNPolicy::Error,
-            ))
+            dog.time(|| {
+                statistic_and_pvalue(ttest_onesample(
+                    p.inputs["x"].clone(),
+                    p.scalar("mu"),
+                    alternative(p.scalar("alternative")),
+                    NaNPolicy::Error,
+                ))
+            })
         }),
         Check {
             function: "statrs_fix::stats_tests::chisquare::chisquare",
@@ -174,11 +188,13 @@ fn statrs_fix_matches_reference() {
             expected: &[],
         }
         .run(|p| {
-            statistic_and_pvalue(chisquare(
-                &counts(p),
-                Some(&p.inputs["f_exp"]),
-                Some(ddof(p)),
-            ))
+            dog.time(|| {
+                statistic_and_pvalue(chisquare(
+                    &counts(p),
+                    Some(&p.inputs["f_exp"]),
+                    Some(ddof(p)),
+                ))
+            })
         }),
         // The same function with its default, equal expected frequencies.
         Check {
@@ -187,7 +203,7 @@ fn statrs_fix_matches_reference() {
             expected: &[],
         }
         .run_on(equal_expected(), |p| {
-            statistic_and_pvalue(chisquare(&counts(p), None, Some(ddof(p))))
+            dog.time(|| statistic_and_pvalue(chisquare(&counts(p), None, Some(ddof(p)))))
         }),
         Check {
             function: "statrs_fix::stats_tests::skewtest::skewtest",
@@ -201,11 +217,13 @@ fn statrs_fix_matches_reference() {
             }],
         }
         .run(|p| {
-            statistic_and_pvalue(skewtest(
-                p.inputs["x"].clone(),
-                alternative(p.scalar("alternative")),
-                NaNPolicy::Error,
-            ))
+            dog.time(|| {
+                statistic_and_pvalue(skewtest(
+                    p.inputs["x"].clone(),
+                    alternative(p.scalar("alternative")),
+                    NaNPolicy::Error,
+                ))
+            })
         }),
         Check {
             function: "statrs_fix::stats_tests::mannwhitneyu::mannwhitneyu",
@@ -213,12 +231,14 @@ fn statrs_fix_matches_reference() {
             expected: &[],
         }
         .run(|p| {
-            statistic_and_pvalue(mannwhitneyu(
-                &p.inputs["x"],
-                &p.inputs["y"],
-                mwu_method(p.scalar("method")),
-                alternative(p.scalar("alternative")),
-            ))
+            dog.time(|| {
+                statistic_and_pvalue(mannwhitneyu(
+                    &p.inputs["x"],
+                    &p.inputs["y"],
+                    mwu_method(p.scalar("method")),
+                    alternative(p.scalar("alternative")),
+                ))
+            })
         }),
     ];
     finish("statrs-fix", &results);
@@ -253,6 +273,12 @@ fn statrs_fix_matches_reference() {
 /// left out, `min`, `max`, `default`).
 #[test]
 fn statrs_fix_agrees_with_statrs_where_unchanged() {
+    // One watched call: it makes a few dozen calls of milliseconds.
+    Watchdog::start("statrs_fix_agrees_with_statrs_where_unchanged").time(agree_where_unchanged);
+}
+
+/// The body of [`statrs_fix_agrees_with_statrs_where_unchanged`].
+fn agree_where_unchanged() {
     use statrs::distribution::{LogNormal as UpLogNormal, Normal as UpNormal};
     use statrs::statistics::{Max, Min};
     use statrs::stats_tests::Alternative;

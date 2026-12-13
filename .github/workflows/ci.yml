@@ -159,8 +159,11 @@ jobs:
           # statrs and statrs-fix at opt-level 1: the statrs fix checks take
           # about 15 s unoptimized and 3 s so. Same results (Rust does not
           # change floating-point semantics with the optimization level).
+          # RSV_TEST_TIME_LIMIT_SECS: a test with a watchdog (check-statrs-fix,
+          # src/watchdog.rs) that runs longer than this fails, so a mutant
+          # that makes it slow or endless is caught instead of timing out.
           status=0
-          cargo mutants --in-diff pr.diff --no-shuffle --test-package "$packages" \
+          RSV_TEST_TIME_LIMIT_SECS=12 cargo mutants --in-diff pr.diff --no-shuffle --test-package "$packages" \
             --cargo-arg=--config=profile.dev.package.statrs.opt-level=1 \
             --cargo-arg=--config=profile.dev.package.statrs-fix.opt-level=1 || status=$?
           # 0 = all caught, 2 = some missed, 3 = some timed out; anything else is an error.
