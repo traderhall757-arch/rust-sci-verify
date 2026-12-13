@@ -159,3 +159,12 @@ and `variance` are closed forms), so this is a lead, not a verified result.
 The `cdf` and `sf` failures cannot appear on the grid while the data format
 holds inputs as doubles (every grid k is a double, and differences of
 doubles of similar size are exact); they are confirmed off the grid.
+
+Since Milestone 7, part 77 (2026-12-13), the default discrete
+`inverse_cdf` in `crates/statrs-fix` (patch 0005, finding 066, section
+"Fix") no longer overflows beyond 2^62, so 10 `randint_ppf` points with
+supports (2^62, 2^62 + 4096) and (-2^62 - 4096, -2^62), q = 0.001 to
+0.6) that were finding 066's now reach statrs's `cdf` and fail through
+this finding: the cdf rounds k - min to a double. With the 4 points of
+this finding at 1e18 that makes 14 (list `RANDINT_PPF` in
+`crates/check-statrs-fix/src/expected.rs`).

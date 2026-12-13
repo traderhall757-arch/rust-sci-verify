@@ -2273,6 +2273,46 @@ _Updated at the end of every session. Start here._
   2.9e-14. Draft finding 139 (statrs's complete `beta` with a and b far
   apart) is not part of this group and is not covered. No new finding;
   nothing went to any other project; next finding number 144.
+- **Milestone 7, part 77: statrs's gamma and discrete quantiles** (group 4
+  gamma side of `docs/statrs-patch-proposal.md`). New patch
+  `fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch`
+  on top of 0001 to 0004 (statrs's own tests pass, 808 with six new ones;
+  `test_integer_bisection` is replaced by `test_integral_search` with its
+  function). `Gamma`, `ChiSquared` and `Erlang` get `gamma_lr_inv`, the
+  quantile solver of the puruspe fix (part 59) written again for statrs:
+  Wilson-Hilferty or series-term start (DiDonato and Morris 1986, A&S
+  26.2.22, DLMF 8.7.1), then Newton on ln P or ln Q in ln x inside a
+  bisection bracket, to a few ulps, down to p = 5e-324. The default
+  discrete `inverse_cdf` (`Poisson`, `Binomial`, `NegativeBinomial`,
+  `Hypergeometric`, `DiscreteUniform`, `Bernoulli`) brackets without
+  overflow, bisects without panicking on a non-monotone rounded cdf,
+  checks its answer above the median with sf against 1 - p (searching
+  again on sf when wrong) and returns `min` at p = 1 where sf(min) is 0.
+  **Cleared:** all 451 points of 013 (worst 6.6e-14 on `gamma_ppf`,
+  `Erlang` 5.3e-14; 400 random off-grid points, seed 77001, within
+  6.2e-14), 92 of the 120 of 066, and 38 of the 59 `hypergeom_ppf` points
+  of 052. **Not cleared, reported in the findings:** 19 discrete points at
+  q = 5e-324 stay 066 (17 old, 2 new `NegativeBinomial` ones; a correctly
+  rounded cdf reaches 5e-324 a count early, so no search on it can tell);
+  10 `randint_ppf` points at +-2^62 that the overflow hid now fail through
+  072 (14 in all); and comparing sf above the median makes
+  `Hypergeometric` use statrs's wrong sf at N = 1e18, so 19 points there
+  fail through 052 (18 passed by luck before, 1 was 066's). The proposal
+  expected all 120 points of 066 to clear; these are the exceptions. The
+  fix crate copies `Hypergeometric`, `DiscreteUniform` and `Bernoulli`
+  (they use the default search) and `Binomial::p` (for a check); their
+  unchanged cdf and sf are checked for agreement with statrs instead of
+  against the data, because statrs's Hypergeometric sf sums every term
+  (0.1 s a call at n = 1e6). For the same reason the 27 `hypergeom_ppf`
+  points with n = 1e6 are left out of the fix check; they were run once in
+  this part and all pass. Guardrail 9 (`scripts/check_fixes.py`) now also
+  compares trait default methods ("trait DiscreteCDF fn inverse_cdf").
+  **Property rerun** (part 74 left it): with statrs patched by 0001 to
+  0005, all 75 property points of 024 and all 117 of 035 pass, 11 of the
+  13 of 012 pass and the other 2 now fail only through the pmf (065); the
+  79 of 013 and the 100 of 066 pass too, and no new gamma-family property
+  point fails. Coverage 98.82% of lines. Mutation testing ran in CI only (see the PR). No new finding; nothing went to any other
+  project; next finding number 144.
 
 ## Next
 
@@ -2318,11 +2358,17 @@ _Updated at the end of every session. Start here._
      owner.
    - **Milestone 7, the statrs patch** (owner, "Start Milestone 7",
      2026-12-12): parts 73 to 79, one at a time, each merging its own PR.
-     **73** to **76** are done (see above). **Next: part 77**, group 4
-     gamma side (`docs/statrs-patch-proposal.md`, "The parts, if yes"):
-     `Gamma` (`ChiSquared`, `Erlang`) quantiles and the discrete search,
-     with a rerun of the property points of findings 012, 024 and 035
-     that part 74 left.
+     **73** to **77** are done (see above). **Next: part 78**, group 4
+     beta side (`docs/statrs-patch-proposal.md`, "The parts, if yes"):
+     `inv_beta_reg` and the `Beta`, `StudentsT` and `FisherSnedecor`
+     quantiles. The property rerun in part 77 (statrs patched by 0001
+     to 0005) showed points that statrs 0.19.1 passes but the patched
+     statrs fails, for parts 78 and 79 to look at: 41 `StudentsT`, 20
+     `FisherSnedecor` and 1 `Beta` round trips and 7 direct `Beta` and
+     `FisherSnedecor` quantiles (their solvers are part 78's), and 11
+     `Binomial` and `NegativeBinomial` running sums of the pmf (the pmf
+     is part 79's). Part 79 reruns every property check on the combined
+     patch.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:

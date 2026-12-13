@@ -6,7 +6,10 @@
 - **Severity:** high (silently wrong answers: about 9.3e-10 instead of
   quantiles down to 1e-300, wrong by factors up to 4e298; 0.2% off near
   p = 1; 2% to 8% off in the far lower tail for large shape)
-- **Status:** approved (Claude, checklist complete, 2026-10-14)
+- **Status:** approved (Claude, checklist complete, 2026-10-14). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch](../fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch)
+  (Milestone 7, part 77, 2026-12-13; section "Fix"). Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 170 of 432 points of `reference/data/gamma_ppf.jsonl`
   for `Gamma` (tolerance 2e-13), and 170 for `ChiSquared` with df = 2a (half
   its quantile is compared); the exact lists are `GAMMA_PPF_WHOLE` (111
@@ -176,6 +179,42 @@ appears.
 | `ChiSquared` | `inverse_cdf(cdf(x))` round trip | 28 | `PROPERTIES_CHI_SQUARED` |
 | `Erlang` | `inverse_cdf(cdf(x))` round trip | 20 | `PROPERTIES_ERLANG` |
 | `Gamma` | `inverse_cdf(cdf(x))` round trip | 31 | `PROPERTIES_GAMMA` |
+
+## Fix
+
+Milestone 7, part 77 (2026-12-13): [fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch](../fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch)
+replaces the solver with `gamma_lr_inv(a, p)`, the method of the puruspe
+fix (Milestone 5, part 59) written again for statrs: a start from the
+Wilson-Hilferty approximation (A&S 26.2.17, 26.2.22) or, in the tails and
+for small a, from the leading term of the series x^a / Gamma(a + 1)
+(DLMF 8.7.1, 8.11.2; DiDonato and Morris, ACM TOMS 12 (1986) 377-393),
+then Newton steps on ln P(a, x) - ln p, or ln Q(a, x) - ln(1 - p) where
+the upper tail is the smaller one, in ln x inside a bracket that
+bisection keeps, stopping when the step is a few ulps of x. The logarithm
+of the tail comes from the series sum and its prefactor separately, so p
+may be the smallest subnormal. This removes the absolute stopping test
+(causes 1 and 4) and the loss of 1 - p (cause 3); patch 0002 (part 74)
+had already removed the cdf causes 2 and 5. Verified as
+`statrs_fix::distribution::Gamma::inverse_cdf`, `ChiSquared::inverse_cdf`
+and `Erlang::inverse_cdf`
+([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): no point
+of `gamma_ppf` is crate wrong for any of them. Worst relative errors:
+`Gamma` and `ChiSquared` 6.6e-14 on 432 points, `Erlang` 5.3e-14 on 324;
+CI asserts each stays below the bound in
+`crates/check-statrs-fix/src/verify.rs`. All 451 points of this finding
+are cleared (`GAMMA_PPF_WHOLE` 111, `GAMMA_PPF_FRACTIONAL` 59, `CHI2_PPF`
+170, and the same 111 for `Erlang`). Off the grid, 400 random points
+(Python `random.Random(77001)`, shapes spread on a log scale from 1e-3 to
+9e5, p from 1.6e-297 to 1 - 1.1e-16 with 199 points above 0.5) were judged by mpmath at 60 digits: worst 6.2e-14 under the conventions'
+relative metric (a = 0.255, p = 2.9e-29, quantile 1.3e-112). A run on
+200,000 random points (seed 12345) gave only finite quantiles that never
+decrease in p.
+
+The property checks were rerun once with statrs patched by 0001 to 0005
+(`check-statrs` with a local `[patch.crates-io]`, not committed): all 79
+property points of this finding pass (the `Gamma` 31, `ChiSquared` 28 and
+`Erlang` 20 round trips), and no new `Gamma`, `ChiSquared` or `Erlang`
+property point fails.
 
 ## Notes
 

@@ -310,3 +310,19 @@ at 1e12 and above nothing `cdf`, `sf` or `ln_pmf` returns can be trusted.
 [071](071-statrs-hypergeometric-ln-pmf.md). Two quantiles that stay wrong
 with an accurate cdf are finding
 [066](066-statrs-poisson-inverse-cdf.md) (section "Hypergeometric").
+
+Since Milestone 7, part 77 (2026-12-13), the default discrete
+`inverse_cdf` in `crates/statrs-fix` (patch 0005, finding 066, section
+"Fix") compares statrs's sf with 1 - p above the median. That clears 38
+of the 59 `HYPERGEOM_PPF` points of this finding (the quantile search no
+longer depends on where the wrong cdf happens to cross p), but 19 points
+at N = 1e18 now fail through this finding's sf: 18 with q from
+0.5000000001 up and (K, n) = (10, 100) or (1000, 1000), which the cdf
+search answered correctly, and one that was finding 066's
+(K = 10, n = 100, q = 1 - 1e-15). 40 points of `hypergeom_ppf` fail in
+`crates/check-statrs-fix` (list `HYPERGEOM_PPF`), all through this
+finding. A fix of the Hypergeometric cdf and sf would clear them; the
+patch plan has none yet. The rerun of the property checks with patches
+0001 to 0005 found the 41 `inverse_cdf(cdf(x))` round-trip points of this
+finding at N = 1e18 passing; the other property points are unchanged,
+since `cdf` and `sf` are.
