@@ -251,6 +251,9 @@ fraction may not have converged and a Newton step from it went astray
 Also, with one shape above 1e290 the root comes from the gamma limit (x
 below the smallest normal double), and `beta_cf`'s terms no longer
 overflow to NaN with a shape above about 1e154 (the limit part 76 noted).
+A third mutation run added tests near 1.7e308, which found `beta_reg`
+NaN with a shape that large (2 b overflowed in the prefactor's exponent);
+that is fixed too.
 Verified accuracy: within 2e-13 of mpmath (or one ulp of p's effect) for
 shapes 1e-3 to 1e8 at every p; for p >= 1e-10 the root brackets p in
 `beta_reg` for shape pairs from 1e-75 to 1e285, 15 decades apart. Limit:

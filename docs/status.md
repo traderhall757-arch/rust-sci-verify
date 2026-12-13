@@ -2389,7 +2389,13 @@ _Updated at the end of every session. Start here._
   (equalities, path-only, the start); the t and F overflow exclusions of
   part 76 narrowed with two new tests (`F(1.7e308, 1.7e308)` at 1 and
   `t(1.7e308)` near 1e154), and part 77's gamma exclusions moved with
-  the split. Not fixed: at exactly x = 1 with unequal freedoms above
+  the split. A third CI run (51 survivors, all in the new extreme-shape
+  code): 4 caught by new tests (shapes and freedoms near 1.7e308, where
+  one of them found `beta_reg` NaN because 2 b overflowed in the
+  prefactor's exponent, `rlog1_near_zero`; fixed), 47 excluded with
+  reasons (equalities, the stall rule's early stop, values no caller
+  reads, and `beta_cf`'s two-ratio form, which only keeps the fraction
+  finite where the prefactor underflows). Not fixed: at exactly x = 1 with unequal freedoms above
   1e154 the F cdf gives 0 or 1 where the true value is near 1/2, because
   the rounding of z dwarfs the spread there (outside every dataset). No
   new finding; nothing went to any other project; next finding number

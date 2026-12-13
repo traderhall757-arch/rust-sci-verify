@@ -486,7 +486,11 @@ pub(crate) fn rlog1_near_zero(n: f64, d: f64) -> f64 {
         let k2 = 2.0 * f64::from(k);
         sum = sum * s2 + (1.0 + s * (k2 + 2.0) / (k2 + 3.0));
     }
-    2.0 * n * s2 * sum
+    // For n near the largest double (a beta shape near 1.7e308) 2 n + d
+    // overflows and s is 0: n s^2 keeps the result 0, not NaN. The true
+    // value is then below 1e-130 wherever the beta prefactor does not
+    // underflow (the smaller shape's term is the larger, and is below 745).
+    2.0 * (n * s2) * sum
 }
 
 /// `z^z e^-z / Gamma(z)` for `z > 0`, without forming `z^z` or `Gamma(z)`.

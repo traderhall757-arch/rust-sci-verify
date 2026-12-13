@@ -2189,6 +2189,10 @@ fn beta_t_f_quantiles_beyond_the_grid() {
         // Above 1e290 the root is below the smallest normal double and comes
         // from the gamma limit.
         (0.5, 1.7e308, 0.3, 4.3668194656631e-310),
+        // a b overflows but a + b does not (the step limit for both shapes
+        // above 1e292 must not be taken); true values from P(a, b x) = p.
+        (20.0, 1e307, 0.3, 1.7435969663475472e-306),
+        (20.0, 1e307, 0.7, 2.2082433326215003e-306),
     ] {
         let got = dog.time(|| beta::inv_beta_reg(a, b, p));
         close(got, want, &format!("inv_beta_reg({a}, {b}, {p})"));
@@ -2211,8 +2215,29 @@ fn beta_t_f_quantiles_beyond_the_grid() {
         beta::beta_reg(1e160, 1e160, 0.6).to_bits(),
         1.0_f64.to_bits()
     );
-    // Huge degrees of freedom: the gamma limit and the normal limit.
+    // With b near the largest double, 2 b overflowed in the prefactor's
+    // exponent and beta_reg was NaN (found by the tests added for mutation
+    // testing); true values from the gamma limit P(a, b x), whose error here
+    // is below 1e-300.
+    for (a, b, x, want) in [
+        (10.0, 1.7e308, 5e-308, 0.3470263419394746),
+        (0.5, 1.7e308, 2e-308, 0.9908842127474917),
+        (3.0, 1e308, 2e-308, 0.3233235838169365),
+    ] {
+        close(
+            beta::beta_reg(a, b, x),
+            want,
+            &format!("beta_reg({a:e}, {b:e}, {x:e})"),
+        );
+    }
+    // Huge degrees of freedom: the gamma limit and the normal limit. At
+    // 1.7e308 one shape is above 1e290, where the root comes from the gamma
+    // limit; the F quantile then needs the solver's log-odds.
     for (d1, d2, p, want) in [
+        (1.7e308, 2.0, 0.3, 0.8305835450825373),
+        (1.7e308, 2.0, 0.7, 2.8036732520571284),
+        (2.0, 1.7e308, 0.3, 0.35667494393873234),
+        (2.0, 1.7e308, 0.7, 1.203972804325936),
         (2e20, 2.0, 0.3, 0.8305835450825373),
         (2.0, 2e20, 0.7, 1.203972804325936),
         (1.0, 1e300, 1e-5, 1.5707963268771436e-10),
@@ -2225,6 +2250,13 @@ fn beta_t_f_quantiles_beyond_the_grid() {
         dog.time(|| students_t(1e300).inverse_cdf(0.49999)),
         -2.5066282748960009e-5,
         "t(1e300) quantile at 0.49999",
+    );
+    // At 1.7e308 degrees of freedom 1 - z is about 4e-318, a subnormal with
+    // about 20 bits, so |t| comes from the log-odds.
+    close(
+        dog.time(|| students_t(1.7e308).inverse_cdf(0.49999)),
+        -2.5066282748960009e-5,
+        "t(1.7e308) quantile at 0.49999",
     );
 }
 

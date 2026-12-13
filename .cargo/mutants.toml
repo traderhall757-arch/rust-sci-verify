@@ -328,7 +328,7 @@ exclude_re = [
   # t - 2 = -0.5 or 0.5, both inside its range, so the result is the same to
   # an ulp (as in puruspe-fix's ln_gamma above).
   # reason: equivalent up to the last ulp at a single boundary value.
-  'crates/statrs-fix/src/function/gamma\.rs:(515:10: replace < with <=|524:13: replace > with >=) in ln_gamma_below_ten$',
+  'crates/statrs-fix/src/function/gamma\.rs:(519:10: replace < with <=|528:13: replace > with >=) in ln_gamma_below_ten$',
   # gamma_tail_inv (patch 0005 as gamma_lr_inv, split out in 0006),
   # comparisons that differ only at equality:
   # `g > 0` (382, 392) after `g == 0` has returned; `|du| >= 16` (391:36)
@@ -519,6 +519,48 @@ exclude_re = [
   'crates/statrs-fix/src/function/beta\.rs:(787:(14: replace - with (\+|/)|17: delete -) in inv_beta_reg_lower::odds|818:29: replace < with (==|>) in inv_beta_reg_lower|824:22: replace >= with < in inv_beta_reg_lower)$',
   # reason: changes only the path to the same root (above).
   'crates/statrs-fix/src/function/beta\.rs:(850:(22|44): replace >= with <|850:39: replace && with \|\||862:25: replace - with \+|878:28: replace \|\| with &&|883:35: replace && with \|\|) in inv_beta_reg_lower$',
+  # The rest of the patch's guards. beta_reg_pair's side test `d < 0` (138)
+  # and the solver's `t < BETA_INV_TINY && d < 0` (845) and `deep` test
+  # (874) differ only at an equality (d = 0 exactly puts x on the mean,
+  # where both tails converge; t exactly at 1e-290). `||` in 845 takes ln t
+  # from `bt / (a beta_cf)` also where t is above 1e-290 and d < 0: that is
+  # how beta_reg_pair formed t there, so the same value rounded differently.
+  # reason: equivalent, an equality or the same quantity rounded differently.
+  'crates/statrs-fix/src/function/beta\.rs:(138:10: replace < with <= in beta_reg_pair|845:(25|46): replace < with <= in inv_beta_reg_lower|845:41: replace && with \|\| in inv_beta_reg_lower|874:22: replace < with <= in inv_beta_reg_lower)$',
+  # The second part of the stall rule (891: |g| < 1, a step below 1e-8 and
+  # more than half the last) only ends the loop early where the steps stop
+  # shrinking; its first part (a step below an ulp) and the step limit end
+  # it otherwise, at the same root. Over the 34,966 quantiles no output of
+  # these mutants differs from the patch's in any bit. `|g| < 1` itself is
+  # tested: with `>` the loop stops far in a tail (the bug this rule fixed,
+  # caught by the stress points).
+  # reason: changes only when the converged loop stops; no output changes.
+  'crates/statrs-fix/src/function/beta\.rs:891:(37: replace \|\| with &&|49: replace < with (==|>|<=)|67: replace < with (==|<=)|86: replace > with (==|>=)|92: replace \* with (\+|/)) in inv_beta_reg_lower$',
+  # inv_beta_reg_odds with both shapes above 1e292 (a + b overflows): the
+  # second and third values, 1 - x and ln(x / (1 - x)), are read only by the
+  # t and F quantiles, whose shapes add to at most 1.7e308 (df / 2 + 1 / 2,
+  # d1 / 2 + d2 / 2), so they never reach this branch; inv_beta_reg reads
+  # only x, whose mutants are caught.
+  # reason: unreachable, no caller reads these values in this branch.
+  'crates/statrs-fix/src/function/beta\.rs:660:(35: replace / with (%|\*)|42: replace \+ with (-|\*)|46: replace / with (%|\*)|59: replace - with (\+|/)) in inv_beta_reg_odds$',
+  # inv_beta_reg_terms's `a.ln() - b.ln()` for ln(1 + a / b) runs only where
+  # a / b overflows, so a is above 1.8e308 b and b is below 1. The term
+  # b ln(1 + a / b) then changes by at most 1500 b, under 1e-305 a, and
+  # ln_bound, which divides by a, by less than 1e-300 relative.
+  # reason: equivalent, the change is far below an ulp of the bound.
+  'crates/statrs-fix/src/function/beta\.rs:713:65: replace - with (\+|/) in inv_beta_reg_terms$',
+  # beta_cf's two-ratio form of the odd terms runs only where
+  # (a + m) (a + b + m) overflows, so a shape is above 1e154 and the other
+  # term pair too: there `bt = x^a y^b / B(a, b)` underflows to 0 except
+  # within about 40 standard deviations (below 1e-75 relative) of the mean,
+  # where the fraction is not used (BASYM for both shapes above 3000, the
+  # sums of beta_reg_small_b for one at most 3000). So beta_reg is 0 or 1
+  # whatever the fraction gives, as long as it is finite (NaN mutants are
+  # caught by `beta_reg(1e160, 1e160, x)`). The solver takes ln t from the
+  # fraction only where t is below 1e-290, which with a shape above 1e154
+  # is within the documented limit (a shape above 1e9 and p below 1e-200).
+  # reason: no output in the verified range depends on it; it only keeps the fraction finite.
+  'crates/statrs-fix/src/function/beta\.rs:172:(17: delete -|(22|32|50|54|64|74): replace \+ with (-|\*)|(27|59): replace / with %|(38|44|70|82): replace \* with (\+|/)) in beta_cf$',
   # inv_beta_reg_start only sets the starting value in s (AS 64 and AS 109):
   # the start is clamped, a NaN start becomes 0, and the bracketed iteration
   # reaches the same root from any start (126 mutants, the largest change

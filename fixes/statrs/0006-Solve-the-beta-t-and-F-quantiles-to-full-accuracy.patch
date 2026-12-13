@@ -1,4 +1,4 @@
-From 01f4c00954a710ac012499b9c7a6299ce228b7e4 Mon Sep 17 00:00:00 2001
+From aae906977c057bfc3dea1947681b822e2b192342 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 13 Dec 2026 15:17:18 +0000
 Subject: [PATCH] Solve the beta, t and F quantiles to full accuracy
@@ -114,8 +114,8 @@ and round trips through `beta_reg`.
  src/distribution/fisher_snedecor.rs |  43 ++-
  src/distribution/students_t.rs      |  59 ++-
  src/function/beta.rs                | 539 ++++++++++++++++++++++------
- src/function/gamma.rs               |  20 +-
- 4 files changed, 536 insertions(+), 125 deletions(-)
+ src/function/gamma.rs               |  26 +-
+ 4 files changed, 541 insertions(+), 126 deletions(-)
 
 diff --git a/src/distribution/fisher_snedecor.rs b/src/distribution/fisher_snedecor.rs
 index 06ca916..5abc3cd 100644
@@ -866,7 +866,7 @@ index 514ed27..c1f4b92 100644
 +    }
  }
 diff --git a/src/function/gamma.rs b/src/function/gamma.rs
-index 793ae70..be4e5f5 100644
+index 793ae70..23b3f59 100644
 --- a/src/function/gamma.rs
 +++ b/src/function/gamma.rs
 @@ -387,7 +387,7 @@ fn gamma_power_terms_ln(a: f64, x: f64) -> f64 {
@@ -901,7 +901,20 @@ index 793ae70..be4e5f5 100644
      let ln_target = target.ln();
      let mut x = gamma_lr_inv_start(a, lower, ln_target);
      let mut lo = 0.0;
-@@ -588,7 +598,7 @@ fn ln_gamma_below_ten(z: f64) -> f64 {
+@@ -546,7 +556,11 @@ pub(crate) fn rlog1_near_zero(n: f64, d: f64) -> f64 {
+         let k2 = 2.0 * f64::from(k);
+         sum = sum * s2 + (1.0 + s * (k2 + 2.0) / (k2 + 3.0));
+     }
+-    2.0 * n * s2 * sum
++    // For n near the largest double (a beta shape near 1.7e308) 2 n + d
++    // overflows and s is 0: n s^2 keeps the result 0, not NaN. The true
++    // value is then below 1e-130 wherever the beta prefactor does not
++    // underflow (the smaller shape's term is the larger, and is below 745).
++    2.0 * (n * s2) * sum
+ }
+ 
+ /// `z^z e^-z / Gamma(z)` for `z > 0`, without forming `z^z` or `Gamma(z)`.
+@@ -588,7 +602,7 @@ fn ln_gamma_below_ten(z: f64) -> f64 {
  
  /// `ln Gamma(2 + t)` for `-1/2 <= t <= 1/2` from its Taylor series (DLMF
  /// 5.7.3 with `ln Gamma(2 + t) = ln(1 + t) + ln Gamma(1 + t)`).
@@ -910,7 +923,7 @@ index 793ae70..be4e5f5 100644
      let mut s = 0.0;
      for &c in LN_GAMMA_NEAR_TWO.iter().rev() {
          s = s * t + c;
-@@ -600,7 +610,7 @@ fn ln_gamma_near_two(t: f64) -> f64 {
+@@ -600,7 +614,7 @@ fn ln_gamma_near_two(t: f64) -> f64 {
  /// `ln Gamma(z) - (z - 1/2) ln z + z - ln(2 pi) / 2
  /// = sum_k B_2k / (2k (2k - 1) z^(2k - 1))`, with 8 terms: for `z >= 10`
  /// the first omitted term is below 2e-18.
