@@ -19,12 +19,7 @@ for character, and runs the patched crate's own test suite.
 | Fix | Findings | Upstream base | Status |
 |---|---|---|---|
 | [puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch](puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch) | [001](../findings/001-puruspe-betai.md) (`betai`), [033](../findings/033-puruspe-ln-gamma.md) (`ln_gamma`), [002](../findings/002-puruspe-gammp.md) and [034](../findings/034-puruspe-gammq.md) (`gammp`, `gammq`), [056](../findings/056-puruspe-invgammp.md) (`invgammp`), [057](../findings/057-puruspe-invbetai.md) (`invbetai`) | puruspe 0.4.4 = `main` at `f3eb94b` | revised (Milestone 5, part 60): one patch in place of the series of five from parts 56 to 59 (in git history, commit `ab6e5b7`), with the `betai` rounding for one small parameter and `gammq` for small a also fixed; every reference point of the six functions passes. Held: nothing is submitted until the project is finished and tested |
-| [statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch) | [004](../findings/004-statrs-erfc.md) (`erfc` constants), [009](../findings/009-statrs-normal.md) and [039](../findings/039-statrs-log-normal.md) (`Normal`, `LogNormal` through `erfc`), [026](../findings/026-statrs-ttest-onesample.md), [027](../findings/027-statrs-chisquare.md) and [050](../findings/050-statrs-mannwhitneyu.md) (test p-values, Mann-Whitney exact tail), [031](../findings/031-statrs-digamma.md) (`digamma`) | statrs 0.19.1 (crates.io source) | Milestone 7, part 73: the first of the series of the statrs patch (`docs/statrs-patch-proposal.md`); clears 1,697 reference points. Held: nothing is submitted until the project is finished and tested |
-| [statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch) | [012](../findings/012-statrs-gamma-cdf.md) (`gamma_lr`, `gamma_ur` and the `Gamma`, `ChiSquared`, `Erlang`, `InverseGamma`, `Chi` and `Poisson` cdf and sf for large shape and subnormal results), [032](../findings/032-statrs-gamma-lr-zero.md) (x = 0 and x = +inf), and through it [024](../findings/024-statrs-inverse-gamma-cdf.md) (`InverseGamma` tiny x) and most of [035](../findings/035-statrs-chi-cdf.md) (`Chi` panics) | statrs 0.19.1 with patch 0001 | Milestone 7, part 74: the second of the series; clears 331 reference points (012 156, 032 12, 024 60, 035 103). Held: nothing is submitted until the project is finished and tested |
-| [statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch) | [019](../findings/019-statrs-beta-cdf.md) (`beta_reg`: the prefactor, the exact 1 within 1e-15 of x = 1, the 140-step cap; `Beta`, `Binomial` and `NegativeBinomial` cdf and sf through it), and through it part of [010](../findings/010-statrs-students-t.md) (`StudentsT`), [021](../findings/021-statrs-fisher-snedecor-cdf.md) (`FisherSnedecor`) and [067](../findings/067-statrs-binomial.md) | statrs 0.19.1 with patches 0001 and 0002 | Milestone 7, part 75: the third of the series; clears 1,475 reference points (019 1,227, 021 191, 010 56, 067 1). The callers' rounded arguments and shapes of 1e6 and more are part 76's. Held: nothing is submitted until the project is finished and tested |
-| [statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch](statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch) | [019](../findings/019-statrs-beta-cdf.md) (`Beta::sf`'s `1 - cdf`, both shapes large: Temme's expansion BASYM), [010](../findings/010-statrs-students-t.md) (`StudentsT`'s rounded h and overflowing x^2), [021](../findings/021-statrs-fisher-snedecor-cdf.md) (`FisherSnedecor`'s rounded argument and `1 - cdf`), [067](../findings/067-statrs-binomial.md) and [070](../findings/070-statrs-negative-binomial.md) (the rounded 1 - p; `NegativeBinomial`'s k + 1 above 2^53) | statrs 0.19.1 with patches 0001 to 0003 | Milestone 7, part 76: the fourth of the series; clears 900 reference points (021 446, 010 236, 070 141, 019 72, 067 5). `pmf` and `ln_pmf` of 067 and 070 are part 79's. Held: nothing is submitted until the project is finished and tested |
-| [statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch](statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch) | [013](../findings/013-statrs-gamma-inverse-cdf.md) (`Gamma`, `ChiSquared` and `Erlang` `inverse_cdf`: a new solver on the logarithm of the smaller tail) and [066](../findings/066-statrs-poisson-inverse-cdf.md) (the default `DiscreteCDF::inverse_cdf`: sf above the median, no overflow, no panic) | statrs 0.19.1 with patches 0001 to 0004 | Milestone 7, part 77: the fifth of the series; clears 581 reference points (013 451, 066 92, 052 38). 19 points at q = 5e-324 stay 066 (no search on a rounded cdf can find them), and 29 now fail through the Hypergeometric and DiscreteUniform findings 052 and 072 (11 were 066's; 18 Hypergeometric points at N = 1e18 passed before because the old search never used statrs's wrong sf). Held: nothing is submitted until the project is finished and tested |
-| [statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch](statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch) | [020](../findings/020-statrs-beta-inverse-cdf.md) (`inv_beta_reg`: an endless loop, a panic below p = 1.5e-162 and an absolute stopping test; a new solver on the logarithm of the smaller tail), [011](../findings/011-statrs-students-t-inverse-cdf.md) (`StudentsT::inverse_cdf`: 1 - z lost near the median, overflow in the tails, a loop at infinite freedom) and [022](../findings/022-statrs-fisher-snedecor-inverse-cdf.md) (`FisherSnedecor::inverse_cdf`: `1 / z - 1` near z = 1) | statrs 0.19.1 with patches 0001 to 0005 | Milestone 7, part 78: the sixth of the series; clears 1,422 reference points (022 724, 020 479, 011 219) and 371 property round trips (`Beta` 135, `FisherSnedecor` 149, `StudentsT` 87). Held: nothing is submitted until the project is finished and tested |
+| [statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch](statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch) | [004](../findings/004-statrs-erfc.md), [009](../findings/009-statrs-normal.md) and [039](../findings/039-statrs-log-normal.md) (`erfc` and `Normal`, `LogNormal` through it); [026](../findings/026-statrs-ttest-onesample.md), [027](../findings/027-statrs-chisquare.md) and [050](../findings/050-statrs-mannwhitneyu.md) (test p-values); [031](../findings/031-statrs-digamma.md) (`digamma`); [012](../findings/012-statrs-gamma-cdf.md), [032](../findings/032-statrs-gamma-lr-zero.md), [024](../findings/024-statrs-inverse-gamma-cdf.md) and [035](../findings/035-statrs-chi-cdf.md) (incomplete gamma and its distributions); [019](../findings/019-statrs-beta-cdf.md), [010](../findings/010-statrs-students-t.md), [021](../findings/021-statrs-fisher-snedecor-cdf.md) and [070](../findings/070-statrs-negative-binomial.md) (incomplete beta and its distributions); [013](../findings/013-statrs-gamma-inverse-cdf.md) and [066](../findings/066-statrs-poisson-inverse-cdf.md) (gamma and discrete quantiles); [020](../findings/020-statrs-beta-inverse-cdf.md), [011](../findings/011-statrs-students-t-inverse-cdf.md) and [022](../findings/022-statrs-fisher-snedecor-inverse-cdf.md) (beta, t and F quantiles); [067](../findings/067-statrs-binomial.md) (`Binomial` and `Bernoulli` cdf, `pmf` and `ln_pmf`) | statrs 0.19.1 (crates.io source) | Milestone 7, parts 73 to 79 (`docs/statrs-patch-proposal.md`): one patch in seven parts in place of the series of six from parts 73 to 78 (in git history at `07120f4`), with part 7, the binomial `pmf` and `ln_pmf` (Loader 2000), added in part 79. Clears 6,826 reference points (part 1: 1,697; 2: 331; 3: 1,475; 4: 900; 5: 581; 6: 1,422; 7: 420) and the property points listed in `docs/status.md`, part 79. Left: finding 069 (an API change), 029 (`skewtest`), 3 points of 035, 19 of 066 at q = 5e-324, the `Poisson` and `NegativeBinomial` pmf (065, 070), and the `Hypergeometric` and `DiscreteUniform` points of 052 and 072. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -32,11 +27,6 @@ for character, and runs the patched crate's own test suite.
   already fail on upstream `main` with Rust 1.97 (`src/beta.rs` formatting and
   `clippy::unnecessary_min_or_max` in `src/bessel.rs`), independently of this
   patch; the patch's own lines are formatted.
-- Patch 0003 corrects one `Binomial` sf expected value (n = 10, p = 0.3,
-  k = 0: 0.9717524751000001, 1 ulp off, with a tolerance below an ulp) to
-  0.9717524751, the true value at the double nearest 0.3 rounded; the commit
-  message says why. It makes four private helpers of `function::gamma`
-  `pub(crate)` for the prefactor.
 - The commit author is a placeholder (`Claude <noreply@anthropic.com>`); the
   owner would normally submit under their own name (`git am` then
   `git commit --amend --reset-author`).
@@ -44,21 +34,31 @@ for character, and runs the patched crate's own test suite.
 ## Notes for submission (statrs)
 
 - The patch is against the statrs 0.19.1 crates.io source, not a git clone:
-  check that it applies to the upstream tag before offering it.
-- Patch 0001 also corrects four expected values in statrs's own tests that
-  matched the old errors (three `LogNormal` sf values, one Mann-Whitney exact
+  check that it applies to the upstream tag before offering it. statrs may
+  prefer it split; the seven parts are the series in git history (part 7
+  on top), and the commit message has one section per part.
+- Part 1 corrects four expected values in statrs's own tests that matched
+  the old errors (three `LogNormal` sf values, one Mann-Whitney exact
   p-value); the commit message says why.
-- Patch 0002 corrects one `Poisson` sf expected value (1.2e-15 off), turns
-  four tests that expected an error at x = +inf into tests of the limits, and
+- Part 2 corrects one `Poisson` sf expected value (1.2e-15 off), turns four
+  tests that expected an error at x = +inf into tests of the limits, and
   raises five `gamma_li` and `gamma_ui` tolerances at a = 2.5 and 5.5 that
   were below the error of statrs's own `gamma` there (2.8e-15 and 4.1e-15
   relative); the commit message says why.
-- Patch 0004 adds six tests and changes none.
-- Patch 0005 adds six tests and replaces `test_integer_bisection` with
-  `test_integral_search`, because the crate-private function it tested is
-  replaced; it removes `prec::convergence`, which only the old gamma solver
-  used.
-- Patch 0006 adds four tests and changes none.
+- Part 5 replaces `test_integer_bisection` with `test_integral_search`,
+  because the crate-private function it tested is replaced, and removes
+  `prec::convergence`, which only the old gamma solver used.
+- Part 7 replaces six exact expected values in the `Binomial` `test_pmf`
+  and `test_ln_pmf` (n = 1, 3 and 10, p = 0.3, k = 0), which were the old
+  code's rounding of (1 - p)^n, with the true values asserted to the
+  relative tolerance of the other tests; the commit message says why.
+- Part 3 corrects one `Binomial` sf expected value (n = 10, p = 0.3,
+  k = 0: 0.9717524751000001, 1 ulp off, with a tolerance below an ulp) to
+  0.9717524751, the true value at the double nearest 0.3 rounded; the commit
+  message says why. It makes four private helpers of `function::gamma`
+  `pub(crate)` for the prefactor.
+- Parts 4 and 6 add tests and change none. statrs's own suite passes
+  (814 tests in the library).
 - The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as
   for puruspe.
 
@@ -102,6 +102,60 @@ the technical detail (each method, its source, and the checks).
 > already fail on `main` with current Rust (`src/beta.rs` formatting and
 > one lint in `src/bessel.rs`); the patch's own lines are formatted and
 > lint-free.
+>
+> AI disclosure: the analysis and the patch were written by Claude (an AI
+> model by Anthropic) for the rust-sci-verify project, which checks Rust
+> numerical crates against mpmath; submitted by me on the project's behalf.
+
+## Draft pull request text (statrs)
+
+For the owner to post if approved; the commit message in the patch carries
+the technical detail (each part, its method and source, the test changes
+and the checks). statrs may prefer one pull request per part; the seven
+sections of the commit message split cleanly.
+
+> **Fix wrong answers and accuracy loss in erfc, digamma, the incomplete gamma and beta functions, the quantiles, the binomial pmf and four test p-values**
+>
+> Checking statrs 0.19.1 against mpmath (arbitrary precision) turned up
+> wrong answers and accuracy losses in the special functions under the
+> distributions. Examples, with the true values:
+>
+> - `Beta::new(1e4, 0.1)` cdf at x = 1 - 1e-15 is 1.0 (true 0.9165);
+>   `StudentsT` (1 degree of freedom) cdf at -1e300 is 0 (true 3.2e-301).
+> - `Beta::new(2.0, 1.0)` `inverse_cdf(1e-300)` panics (true 1e-150), and
+>   `inv_beta_reg` loops forever where the density overflows (t with 1e8
+>   degrees of freedom); `StudentsT` (1 degree of freedom)
+>   `inverse_cdf(1e-20)` is -9.2e7 (true -3.2e19); `Gamma` (shape 1)
+>   `inverse_cdf(1e-50)` is 9.3e-10 (true 1e-50).
+> - `chisquare` of [492500, 506285] gives a p-value of 0 (true 2.8e-43);
+>   the exact Mann-Whitney p-value is the complement of the right one when
+>   the first sample is the shorter (0.944 instead of 1/18).
+> - `Binomial::new(1e-17, 10^17)` `pmf(0)` is 1 (true 0.368), `ln_pmf(0)`
+>   is 0 for every n when p < 1.1e-16, and `pmf` is 3.1e-7 off at n = 1e8.
+> - `erfc` is up to 1.0e-10 off for x from 0.5 (its interval constants
+>   were Boost's floats written as doubles), and so are the `Normal` and
+>   `LogNormal` cdf and sf; the gamma cdf is 1.2e-9 off at shape 1e6.
+>
+> The patch keeps the public API. It replaces the parts that fail with
+> methods from published papers and the DLMF (DiDonato and Morris 1986
+> and 1992, Temme 1979, 1987 and 1996, Loader 2000; cited in the code)
+> and keeps statrs's own code where it works. No code is copied from any
+> library.
+>
+> On the reference datasets for these functions (mpmath, 40 to 100
+> digits), 0.19.1 is wrong or out of tolerance (1e-13 to
+> 5e-12 depending on the function) at 6,826 points that pass after the
+> patch. Random off-grid checks of each part are in the commit message
+> (for example 30,000 random beta, t and F quantiles, and 180,000 random
+> binomial probabilities, down to 1e-323, all within 2e-13 of mpmath).
+> Regression tests for each fix are added in statrs's own style, and
+> statrs's test suite passes; a few expected values that matched the old
+> errors are corrected, with the reason in the commit message.
+>
+> Not changed: `inverse_cdf(1.0)` of `Poisson`, `Geometric` and
+> `NegativeBinomial` returns a finite count where the true quantile is
+> infinite; fixing that needs an API change, so it is left for a separate
+> discussion.
 >
 > AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust

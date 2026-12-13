@@ -5,7 +5,7 @@ use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 // statrs's `DiscreteCDF` for the statrs originals; the fix crate's own
 // `DiscreteCDF` (whose default `inverse_cdf` patch 0005 replaces) for its
 // discrete distributions.
-use statrs::distribution::{ContinuousCDF, DiscreteCDF as _};
+use statrs::distribution::{ContinuousCDF, Discrete as _, DiscreteCDF as _};
 use statrs_fix::distribution::{
     Bernoulli, Beta, Binomial, Chi, ChiSquared, DiscreteCDF, DiscreteUniform, Erlang,
     FisherSnedecor, Gamma, Hypergeometric, InverseGamma, LogNormal, NegativeBinomial, Normal,
@@ -899,6 +899,43 @@ fn statrs_fix_matches_reference() {
         .run(|p| {
             dog.time(|| Outcome::scalar(students_t(p.scalar("df")).inverse_cdf(p.scalar("p"))))
         }),
+        // Part 79: the binomial pmf and log pmf in Loader's form, and
+        // `Bernoulli`'s through them.
+        Check {
+            function: "statrs_fix::distribution::Binomial::pmf",
+            dataset: "binom_pmf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(binomial(p.scalar("n"), p.scalar("p")).pmf(count(p.scalar("k"))))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Binomial::ln_pmf",
+            dataset: "binom_logpmf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                let k = count(p.scalar("k"));
+                Outcome::scalar(binomial(p.scalar("n"), p.scalar("p")).ln_pmf(k))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Bernoulli::pmf",
+            dataset: "bernoulli_pmf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(bernoulli(p.scalar("p")).pmf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Bernoulli::ln_pmf",
+            dataset: "bernoulli_logpmf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(bernoulli(p.scalar("p")).ln_pmf(count(p.scalar("k")))))
+        }),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -916,6 +953,8 @@ fn statrs_fix_matches_reference() {
         7e-14, 7e-14, 6e-14, 0.0, 0.0, 2e-13, 0.0, 0.0, 0.0, 0.0, 9e-14, 0.0,
         // Part 78: `inv_beta_reg` and the beta, F and t quantiles.
         8e-14, 8e-14, 6e-14, 8e-14,
+        // Part 79: the binomial and Bernoulli pmf and log pmf.
+        6e-14, 3e-16, 3e-14, 2e-16,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -2278,4 +2317,111 @@ fn default_discrete_methods() {
         &[0.5, 0.05, 0.05, 0.5, 0.05, 0.0],
     );
     assert_eq!(dog.time(|| confirmed.inverse_cdf(0.9)), 4);
+}
+
+/// The binomial pmf (part 79) off the grid: each branch of Loader's form,
+/// the far tail where one ulp of the log pmf is 1.1e-13 of the pmf, and,
+/// where the patch changes nothing (p = 0, p = 1, k > n), statrs's answers.
+#[test]
+fn binomial_pmf_branches_and_far_tail() {
+    use statrs::distribution::Binomial as UpBinomial;
+    // (n, p, k, pmf, ln pmf), true values from mpmath at 50 digits
+    // (reference/rsv_reference/functions.py `_mp_binom_logpmf`).
+    let points: [(u64, f64, u64, f64, f64); 12] = [
+        // The far tail: the log pmf is near -683 (3.4e-13 off without the
+        // two-double sums).
+        (
+            112_956,
+            0.0066092,
+            1953,
+            2.683711004635559e-297,
+            -682.880572079304,
+        ),
+        // k = n with p < 1/2 (ln p) and p >= 1/2 (ln_1p(p - 1)), k = 0.
+        (10, 0.3, 10, 5.9048999999999975e-06, -12.03972804325936),
+        (
+            100_000_000,
+            0.9999999999,
+            100_000_000,
+            0.9900498329295021,
+            -0.01000000082790371,
+        ),
+        (100_000_000_000_000_000, 1e-17, 0, 0.3678794411714423, -1.0),
+        // x / (n p) overflows: the deviance from ln x - ln(n p).
+        (1_000_000, 5e-324, 1, 4.940656e-318, -730.624561363417),
+        // The Stirling remainder from the table (15) and the series (16).
+        (31, 0.5, 15, 0.13994993409141898, -1.9664705339645583),
+        (31, 0.5, 16, 0.13994993409141898, -1.9664705339645583),
+        // |v| >= 1/2: the deviance as x ln(x / m) + m - x.
+        (1000, 0.9, 1, 0.0, -2293.4801131377276),
+        (100_000_000, 0.999, 99_999_000, 0.0, -94448.24056655444),
+        // Near the mode with n p and n (1 - p) large, and p near 1.
+        (
+            1_000_000,
+            0.3,
+            299_000,
+            8.04494106861928e-05,
+            -9.427882009770949,
+        ),
+        (20, 0.999, 3, 1.1365834188600172e-48, -110.39605770230852),
+        (
+            1_000_000_000_000,
+            0.25,
+            249_999_000_000,
+            6.401626929944358e-08,
+            -16.564128578088262,
+        ),
+    ];
+    for (n, p, k, pmf, ln_pmf) in points {
+        let b = Binomial::new(p, n).unwrap();
+        let got = b.pmf(k);
+        assert!(
+            (got - pmf).abs() <= 1e-13 * pmf,
+            "Binomial({p}, {n}).pmf({k}) = {got:e}, want {pmf:e}"
+        );
+        let got = b.ln_pmf(k);
+        assert!(
+            (got - ln_pmf).abs() <= 4e-16 * ln_pmf.abs(),
+            "Binomial({p}, {n}).ln_pmf({k}) = {got:e}, want {ln_pmf:e}"
+        );
+    }
+    let same = |a: f64, b: f64| a.to_bits() == b.to_bits();
+    // (p, n, whether p is 0 or 1)
+    for (p, n, edge) in [
+        (0.0, 5, true),
+        (1.0, 5, true),
+        (0.3, 5, false),
+        (0.0, 0, true),
+        (1.0, 0, true),
+    ] {
+        let (fix, up) = (Binomial::new(p, n).unwrap(), UpBinomial::new(p, n).unwrap());
+        for k in [0, 1, 4, 5, 6, u64::MAX] {
+            if edge || k > n {
+                assert!(same(fix.pmf(k), up.pmf(k)), "Binomial({p}, {n}).pmf({k})");
+                assert!(
+                    same(fix.ln_pmf(k), up.ln_pmf(k)),
+                    "Binomial({p}, {n}).ln_pmf({k})"
+                );
+            }
+        }
+    }
+    for (p, k) in [
+        (0.0, 0),
+        (0.0, 1),
+        (1.0, 1),
+        (0.25, 0),
+        (0.25, 1),
+        (0.25, 2),
+    ] {
+        let (fix, up) = (
+            bernoulli(p),
+            statrs::distribution::Bernoulli::new(p).unwrap(),
+        );
+        let close = |a: f64, b: f64| same(a, b) || (a - b).abs() <= 1e-15 * b.abs();
+        assert!(close(fix.pmf(k), up.pmf(k)), "Bernoulli({p}).pmf({k})");
+        assert!(
+            close(fix.ln_pmf(k), up.ln_pmf(k)),
+            "Bernoulli({p}).ln_pmf({k})"
+        );
+    }
 }

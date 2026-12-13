@@ -2401,6 +2401,66 @@ _Updated at the end of every session. Start here._
   new finding; nothing went to any other project; next finding number
   144.
 
+- **Milestone 7, part 79: the binomial pmf and the combined statrs patch**
+  (group 7 of `docs/statrs-patch-proposal.md`, and the end of Milestone 7).
+  The series 0001 to 0006 is replaced in place by one patch,
+  `fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch`,
+  whose commit message has one section per part (parts 1 to 6 are the old
+  patches, in git history at `07120f4`; findings, `fixes/README.md` and
+  `crates/statrs-fix` now link the combined patch, as part 60 did for
+  puruspe). Part 7 is new: `Binomial::pmf` and `ln_pmf` in Loader's
+  saddle-point form (C. Loader, "Fast and Accurate Computation of Binomial
+  Probabilities", 2000; written from the paper and the DLMF, not from R),
+  with the Stirling remainder from an mpmath table to 15 and DLMF 5.11.1
+  above, the deviance from the series of DLMF 4.6.4 where x and n p are
+  close, n p formed exactly as two doubles (so 1 - p is never rounded),
+  ln_1p(-p) at k = 0, and the sums carried in two doubles (Knuth's
+  two-sum), because a log pmf near -700 otherwise costs its ulp, 1.1e-13
+  of the pmf (3.4e-13 seen off the grid with plain doubles). `Bernoulli`'s
+  pmf calls it. statrs's own tests pass (814 in the library): six exact
+  expected values at p = 0.3, k = 0 were the old rounding of (1 - p)^n and
+  are now the true values (the commit message says why), and one new test
+  checks finding 067's inputs. **Cleared:** all 197 `binom_pmf` and 213
+  `binom_logpmf` points of 067 and its 10 `bernoulli_logpmf` points (420;
+  worst 5.3e-14, 2.3e-16, 2.4e-14 on `bernoulli_pmf`, 1.4e-16); new checks
+  in `crates/check-statrs-fix` with bounds 6e-14, 3e-16, 3e-14 and 2e-16,
+  and a test `binomial_pmf_branches_and_far_tail` (each branch, the far
+  tail, statrs's answers at p = 0, p = 1 and k > n). **Off the grid:**
+  33,000 random points with n up to 1e12 (finding 067's scheme, seeds
+  79001 and 79002) within 7.3e-14 (`pmf`) and 3.1e-16 (`ln_pmf`); 150,000
+  far-tail points with ln pmf from -745 to -1 (seeds 79003 to 79005) none
+  above 2e-13 (worst 1.9e-13, 1.3 ulps of the log pmf; SciPy fails 10,339
+  of 20,000 there). **Property rerun** on the combined patch (statrs's own
+  check crate against the patched source, debug build, not committed):
+  1,392 property points listed in findings now pass, among them all 57 of
+  067 (5 cdf + sf, 4 round trips, 34 running sums, 14 sums to 1), so part
+  77's 8 `Binomial` running sums are gone; 11 of the 13 of 012 pass and
+  the other 2 still fail only through the `Poisson` pmf (finding 065,
+  outside this milestone). The only points that fail with the patch and
+  are not listed for statrs are the ones part 77 already explained: 18
+  `Hypergeometric` quantiles (052), 2 `NegativeBinomial` quantiles at
+  q = 5e-324 (066) and 3 `NegativeBinomial` running sums (its pmf, 070).
+  On the grid the same run clears 8,118 listed check points, including
+  1,204 of finding 048's 1,254 `Levy` points through the fixed `erfc`
+  (noted in the finding; `Levy` is not in the fix crate). No new finding;
+  nothing went to any other project; next finding number 144.
+
+  **Milestone 7 in sum** (parts 73 to 79, PRs #98 to #103 and this one):
+  6,826 reference points of the fix crate cleared (73: 1,697; 74: 331; 75:
+  1,475; 76: 900; 77: 581; 78: 1,422; 79: 420) against the proposal's
+  estimate of about 6,976; fixed in `crates/statrs-fix`: findings 004, 009,
+  010, 011, 012, 013, 019, 020, 021, 022, 024, 026, 027, 031, 032, 039, 050
+  and 067, most of 035 and 066, and the cdf and sf part of 070. **Open:**
+  069 (a quantile at level 1 needs an API change), 029 (`skewtest`, 49), 3 `Chi::cdf` points of 035, 19 discrete
+  quantiles at q = 5e-324 (066), the `Hypergeometric` and `DiscreteUniform`
+  points of 052 and 072 that the new search exposes, the `Poisson` and
+  `NegativeBinomial` pmf (065, 070), draft finding 139 (statrs beta with
+  far-apart shapes, not covered), and two documented limits of part 78 (a
+  quantile at a shape above about 1e9 with p below about 1e-200; the F cdf
+  at x = 1 with both freedoms above 1e154). The patch is held: nothing is
+  submitted until the project is finished and tested, and then only with
+  the owner's approval (`fixes/README.md` has the draft pull request text).
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
@@ -2445,13 +2505,11 @@ _Updated at the end of every session. Start here._
      owner.
    - **Milestone 7, the statrs patch** (owner, "Start Milestone 7",
      2026-12-12): parts 73 to 79, one at a time, each merging its own PR.
-     **73** to **78** are done (see above). **Next: part 79**
-     (`docs/statrs-patch-proposal.md`, "The parts, if yes"): Loader's
-     binomial pmf and the combined patch. The property rerun in part 77
-     showed 11 `Binomial` and `NegativeBinomial` running sums of the pmf
-     that the patched statrs fails (the pmf is part 79's); part 78's
-     rerun cleared the beta, t and F round trips. Part 79 reruns every
-     property check on the combined patch.
+     **Done** (see above): one combined patch, held in
+     `fixes/statrs/`; nothing submitted. **Next:** the next milestone is
+     planned with the owner (open choices: datasets for draft findings 082
+     to 143, starting with `pearsonr`; the Fresnel crate check; signal,
+     step 3, now scores above special functions, step 2).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:

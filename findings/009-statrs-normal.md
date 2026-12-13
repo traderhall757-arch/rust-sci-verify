@@ -6,7 +6,7 @@
 - **Severity:** low (inaccuracy, up to 1.03e-10 relative, about 10 correct digits
   instead of 15 to 16)
 - **Status:** approved (Claude, checklist complete, 2026-10-14). Fixed in `crates/statrs-fix` by
-  [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+  patch 0001 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
   (Milestone 7, part 73, 2026-12-12; section "Fix"). Not submitted:
   nothing goes upstream without the owner's approval.
 - **Affected inputs:** 155 of 441 points of `reference/data/norm_cdf.jsonl` and
@@ -91,7 +91,7 @@ row (second opinion).
 ## Fix
 
 Milestone 7, part 73 (2026-12-12): the `erfc` fix of finding 004 in
-[fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch). `Normal`, `cdf_unchecked`, `sf_unchecked` and `skewtest` are unchanged
+patch 0001 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch)). `Normal`, `cdf_unchecked`, `sf_unchecked` and `skewtest` are unchanged
 and copied into `crates/statrs-fix` so that they call the patched `erfc`
 ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)). All 678 points of this finding are cleared: 155 on `norm_cdf`, 155 on
 `norm_sf` (no point is crate wrong; 3 are SciPy wrong; worst 2.3e-13, the rounding of

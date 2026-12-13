@@ -5,7 +5,7 @@
 - **Severity:** medium (a panic, which ends the calling thread, instead of
   the correct 0 or 1; no silently wrong value)
 - **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by
-  [fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](../fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch)
+  patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
   (Milestone 7, part 74, 2026-12-13; section "Fix"), through finding 032's fix. Not submitted:
   nothing goes upstream without the owner's approval.
 - **Affected inputs:** 30 of 531 points of
@@ -109,7 +109,7 @@ appears.
 
 ## Fix
 
-Milestone 7, part 74 (2026-12-13): [fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](../fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch)
+Milestone 7, part 74 (2026-12-13): patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
 makes `gamma_lr` and `gamma_ur` accept x = +inf (finding 032), so `cdf` is
 `gamma_ur(a, +inf)` = 0 and `sf` is `gamma_lr(a, +inf)` = 1 where `1 / x`
 overflows, the true values. `InverseGamma` itself is unchanged and copied

@@ -14,7 +14,7 @@
   a release build)
 - **Status:** approved (Claude, checklist complete, 2026-12-01). Partly fixed in
   `crates/statrs-fix` by
-  [fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch](../fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch)
+  patch 0005 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
   (Milestone 7, part 77, 2026-12-13; section "Fix": 19 points at q = 5e-324
   remain). Not submitted: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 8 of the 540 points of
@@ -657,7 +657,7 @@ appears.
 
 ## Fix
 
-Milestone 7, part 77 (2026-12-13): [fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch](../fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch)
+Milestone 7, part 77 (2026-12-13): patch 0005 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
 rewrites the default `DiscreteCDF::inverse_cdf`. It finds the least k
 with cdf(k) >= p by a bracket that doubles from 2 and stops at `max`, and
 a bisection that needs only the comparison to be monotone and never adds

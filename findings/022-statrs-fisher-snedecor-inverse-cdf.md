@@ -7,7 +7,7 @@
   1.5e-162; silently wrong answers: +inf for a finite quantile, 4.5e15 for
   8.5e38, 0.32% off at the median for d1 = 1e5, d2 = 0.5)
 - **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by
-  [fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch](../fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch)
+  patch 0006 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
   (Milestone 7, part 78, 2026-12-13; section "Fix"). Not submitted:
   nothing goes upstream without the owner's approval.
 - **Affected inputs:** 724 of 1620 points of `reference/data/f_ppf.jsonl`
@@ -173,7 +173,7 @@ appears.
 
 ## Fix
 
-Milestone 7, part 78 (2026-12-13): [fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch](../fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch)
+Milestone 7, part 78 (2026-12-13): patch 0006 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
 gives `FisherSnedecor::inverse_cdf` the new solver of finding 020's fix,
 `inv_beta_reg_odds(a, b, p)`, the method of the puruspe fix's `invbetai`
 (Milestone 5, part 59) written again for statrs: it returns the root x,

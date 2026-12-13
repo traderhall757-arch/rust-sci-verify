@@ -8,11 +8,12 @@
   1 instead of 0.368 at n = 1e17, p = 1e-17; `ln_pmf(0)` returns 0 for every
   n when p < 1.1e-16; `pmf` is 3.1e-7 off at n = 1e8 and 4.9e-6 off near
   n = 1e9)
-- **Status:** approved (Claude, checklist complete, 2026-12-01). One `cdf` point
-  cleared through the fixed `beta_reg` of
-  [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
-  (Milestone 7, part 75, 2026-12-13; section "Fix"); the rounded 1 - p is
-  part 76's. Not submitted: nothing goes upstream without the owner's approval.
+- **Status:** approved (Claude, checklist complete, 2026-12-01). Fixed in
+  `crates/statrs-fix` by
+  [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch)
+  (Milestone 7: `cdf` in parts 75 and 76, `pmf` and `ln_pmf` in part 79,
+  2026-12-13; section "Fix"). Not submitted: nothing goes upstream without
+  the owner's approval.
 - **Affected inputs:** 197 of the 1222 points of
   `reference/data/binom_pmf.jsonl` (tolerance 2e-13), 213 of the 1222 points
   of `reference/data/binom_logpmf.jsonl` (tolerance 1e-13) and 7 of the 1222
@@ -241,14 +242,14 @@ appears.
 
 ## Fix
 
-Milestone 7, part 75 (2026-12-13): [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
+Milestone 7, part 75 (2026-12-13): patch 0003 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
 fixes `beta_reg` (finding 019). With it, 1 of the 7 `BINOM_CDF_ROUNDED`
 points passes. Of the other 6, 5 still fail only through the rounded
 1 - p (fix crate list `BINOM_CDF_ROUNDED`), and 1, at n = 1e8, also needs
 the large-shape method and is listed under finding 019 there. `pmf` and
 `ln_pmf` are untouched (part 79).
 
-Milestone 7, part 76 (2026-12-13): [fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch](../fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch)
+Milestone 7, part 76 (2026-12-13): patch 0004 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
 makes the callers give `beta_reg` x and 1 - x separately (a crate-private
 `beta_reg_xy` returns both tails, each computed directly where it is the
 smaller) and adds Temme's uniform expansion (BASYM; Temme, Special
@@ -258,6 +259,44 @@ Functions (1996), 11.3.3; DLMF 8.18(ii); DiDonato and Morris, ACM TOMS 18
 points are cleared, and the n = 1e8 point listed under finding 019 passes
 too. `cdf` and `sf` are now within 2.7e-13 everywhere on `binom_cdf` and
 `binom_sf`. `pmf` and `ln_pmf` are untouched (part 79).
+
+Milestone 7, part 79 (2026-12-13): the combined patch (one patch in place
+of the series 0001 to 0006, which stays in git history at `07120f4`) adds
+`pmf` and `ln_pmf` in Loader's saddle-point form (C. Loader, "Fast and
+Accurate Computation of Binomial Probabilities", 2000): ln pmf =
+ln(n / (2 pi k (n - k))) / 2 + delta(n) - delta(k) - delta(n - k) -
+D(k, n p) - D(n - k, n (1 - p)), with delta the remainder of Stirling's
+formula (an mpmath table to 15, then DLMF 5.11.1) and D(x, m) =
+x ln(x / m) + m - x (the series of DLMF 4.6.4 where x and m are close).
+Every term is of the size of the result, so cause 2 is gone; n p is formed
+exactly as two doubles, so n p - k and n (1 - p) never round 1 - p, and
+k = 0 takes n ln_1p(-p), so cause 1 is gone. The sums are carried in two
+doubles (Knuth's two-sum) so that a log pmf near -700 does not cost its
+ulp (1.1e-13 of the pmf). `Bernoulli`'s `pmf` and `ln_pmf` are
+`Binomial(p, 1)`'s and are fixed with it. Written from the paper and the
+DLMF; not from R's `dbinom` (GPL).
+
+Verified as `statrs_fix::distribution::Binomial` and `Bernoulli`
+([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)):
+
+| Dataset | statrs 0.19.1: failing points | with the combined patch: failing, worst |
+|---|---|---|
+| `binom_pmf` (1222) | 197 | 0, 5.3e-14 |
+| `binom_logpmf` (1222) | 213 | 0, 2.3e-16 |
+| `bernoulli_pmf` (189) | 0 | 0, 2.4e-14 |
+| `bernoulli_logpmf` (189) | 10 | 0, 1.4e-16 |
+
+All 420 grid points of this finding's `pmf` and `ln_pmf` lists are
+cleared. Off the grid (random scheme of step 4 below, run against a
+50-digit mpmath route): 33,000 points with n up to 1e12 (seeds 79001 and
+79002), worst 7.3e-14 (`pmf`) and 3.1e-16 (`ln_pmf`); 150,000 points in
+the far tail with ln pmf from -745 to -1 (seeds 79003 to 79005), none
+above 2e-13 (worst 1.9e-13, within 1.1 ulps of the log pmf), where SciPy
+fails 10,339 of 20,000 (worst 6e-9). The test
+`binomial_pmf_branches_and_far_tail` in `crates/check-statrs-fix` covers
+each branch and the far tail; CI keeps the worst errors below 6e-14
+(`binom_pmf`) and 3e-16 (`binom_logpmf`). The 57 property points of this
+finding are rerun in `docs/status.md`, part 79.
 
 ## Notes
 
