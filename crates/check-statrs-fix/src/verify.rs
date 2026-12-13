@@ -4,9 +4,10 @@
 use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 use statrs::distribution::{ContinuousCDF, DiscreteCDF};
 use statrs_fix::distribution::{
-    Chi, ChiSquared, Erlang, Gamma, InverseGamma, LogNormal, Normal, Poisson, normal,
+    Beta, Binomial, Chi, ChiSquared, Erlang, FisherSnedecor, Gamma, InverseGamma, LogNormal,
+    NegativeBinomial, Normal, Poisson, StudentsT, normal,
 };
-use statrs_fix::function::{erf, gamma};
+use statrs_fix::function::{beta, erf, gamma};
 use statrs_fix::stats_tests::chisquare::chisquare;
 use statrs_fix::stats_tests::mannwhitneyu::mannwhitneyu;
 use statrs_fix::stats_tests::skewtest::skewtest;
@@ -134,6 +135,34 @@ fn count(k: f64) -> u64 {
         "count data has a value that is not a whole number up to 1e18: {k}"
     );
     k as u64
+}
+
+/// Student's t with `df` degrees of freedom (the reference data has location
+/// 0, scale 1).
+fn students_t(df: f64) -> StudentsT {
+    StudentsT::new(0.0, 1.0, df).expect("valid parameters")
+}
+
+/// The beta distribution with shapes `a` and `b`.
+fn beta_dist(a: f64, b: f64) -> Beta {
+    Beta::new(a, b).expect("valid parameters")
+}
+
+/// The F distribution with `d1` and `d2` degrees of freedom.
+fn fisher_snedecor(d1: f64, d2: f64) -> FisherSnedecor {
+    FisherSnedecor::new(d1, d2).expect("valid parameters")
+}
+
+/// The binomial distribution with `n` trials (a count of the data) and
+/// success probability `p`.
+fn binomial(n: f64, p: f64) -> Binomial {
+    Binomial::new(p, count(n)).expect("valid parameters")
+}
+
+/// The negative binomial distribution (failures before the `r`-th success)
+/// with success probability `p`.
+fn negative_binomial(r: f64, p: f64) -> NegativeBinomial {
+    NegativeBinomial::new(r, p).expect("valid parameters")
 }
 
 /// The points of a gamma dataset whose shape `a` is a whole number, the shapes
@@ -468,6 +497,178 @@ fn statrs_fix_matches_reference() {
         .run(|p| {
             dog.time(|| Outcome::scalar(poisson(p.scalar("lambda")).sf(count(p.scalar("k")))))
         }),
+        Check {
+            function: "statrs_fix::function::beta::beta_reg",
+            dataset: "betainc",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(beta::beta_reg(p.scalar("a"), p.scalar("b"), p.scalar("x")))
+            })
+        }),
+        Check {
+            function: "statrs_fix::function::beta::beta_reg",
+            dataset: "betainc_large",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(beta::beta_reg(p.scalar("a"), p.scalar("b"), p.scalar("x")))
+            })
+        }),
+        Check {
+            function: "statrs_fix::function::beta::beta_reg",
+            dataset: "betainc_switch",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(beta::beta_reg(p.scalar("a"), p.scalar("b"), p.scalar("x")))
+            })
+        }),
+        Check {
+            function: "statrs_fix::function::beta::checked_beta_reg",
+            dataset: "betainc",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(
+                || match beta::checked_beta_reg(p.scalar("a"), p.scalar("b"), p.scalar("x")) {
+                    Ok(v) => Outcome::scalar(v),
+                    Err(e) => Outcome::Error(format!("{e:?}")),
+                },
+            )
+        }),
+        Check {
+            function: "statrs_fix::distribution::Beta::cdf",
+            dataset: "beta_cdf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(beta_dist(p.scalar("a"), p.scalar("b")).cdf(p.scalar("x"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::Beta::sf",
+            dataset: "beta_sf",
+            expected: &[Expected {
+                finding: "019-statrs-beta-cdf",
+                points: expected::BETA_SF,
+            }],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(beta_dist(p.scalar("a"), p.scalar("b")).sf(p.scalar("x"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::StudentsT::cdf",
+            dataset: "t_cdf",
+            expected: &[Expected {
+                finding: "010-statrs-students-t",
+                points: expected::T_CDF,
+            }],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(students_t(p.scalar("df")).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::StudentsT::sf",
+            dataset: "t_sf",
+            expected: &[Expected {
+                finding: "010-statrs-students-t",
+                points: expected::T_SF,
+            }],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(students_t(p.scalar("df")).sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::FisherSnedecor::cdf",
+            dataset: "f_cdf",
+            expected: &[Expected {
+                finding: "021-statrs-fisher-snedecor-cdf",
+                points: expected::F_CDF,
+            }],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(fisher_snedecor(p.scalar("d1"), p.scalar("d2")).cdf(p.scalar("x")))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::FisherSnedecor::sf",
+            dataset: "f_sf",
+            expected: &[Expected {
+                finding: "021-statrs-fisher-snedecor-cdf",
+                points: expected::F_SF,
+            }],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(fisher_snedecor(p.scalar("d1"), p.scalar("d2")).sf(p.scalar("x")))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Binomial::cdf",
+            dataset: "binom_cdf",
+            expected: &[
+                Expected {
+                    finding: "019-statrs-beta-cdf",
+                    points: expected::BINOM_CDF,
+                },
+                Expected {
+                    finding: "067-statrs-binomial",
+                    points: expected::BINOM_CDF_ROUNDED,
+                },
+            ],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(binomial(p.scalar("n"), p.scalar("p")).cdf(count(p.scalar("k"))))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Binomial::sf",
+            dataset: "binom_sf",
+            expected: &[Expected {
+                finding: "019-statrs-beta-cdf",
+                points: expected::BINOM_SF,
+            }],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(binomial(p.scalar("n"), p.scalar("p")).sf(count(p.scalar("k"))))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::NegativeBinomial::cdf",
+            dataset: "nbinom_cdf",
+            expected: &[Expected {
+                finding: "019-statrs-beta-cdf",
+                points: expected::NBINOM_CDF,
+            }],
+        }
+        .run(|p| {
+            dog.time(|| {
+                let k = count(p.scalar("k"));
+                Outcome::scalar(negative_binomial(p.scalar("r"), p.scalar("p")).cdf(k))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::NegativeBinomial::sf",
+            dataset: "nbinom_sf",
+            expected: &[
+                Expected {
+                    finding: "019-statrs-beta-cdf",
+                    points: expected::NBINOM_SF,
+                },
+                Expected {
+                    finding: "070-statrs-negative-binomial",
+                    points: expected::NBINOM_SF_ROUNDED,
+                },
+            ],
+        }
+        .run(|p| {
+            dog.time(|| {
+                let k = count(p.scalar("k"));
+                Outcome::scalar(negative_binomial(p.scalar("r"), p.scalar("p")).sf(k))
+            })
+        }),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -477,7 +678,8 @@ fn statrs_fix_matches_reference() {
     let bounds = [
         3e-16, 4e-16, 8e-15, 3e-13, 3e-13, 3e-13, 3e-13, 2e-13, 2e-13, 2e-12, 2e-13, 2e-13, 1e-12,
         3e-15, 1e-13, 1e-13, 1e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 1e-13,
-        3e-13, 2e-13, 2e-13, 2e-13, 1e-13, 2e-13,
+        3e-13, 2e-13, 2e-13, 2e-13, 1e-13, 2e-13, 2e-13, 5e-13, 2e-14, 2e-13, 2e-13, 4e-13, 2e-13,
+        2e-13, 1e-12, 1e-12, 1e-12, 7e-13, 1e-12, 1e-12,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -776,6 +978,212 @@ fn agree_where_unchanged() {
             close(fix.sf(k), up.sf(k), &format!("Poisson.sf({k})"));
         }
         assert_eq!((fix.min(), fix.max()), (up.min(), up.max()));
+    }
+
+    // The incomplete beta function: errors as before, and NaN for a NaN or
+    // infinite shape even at x = 0 and x = 1, as before.
+    {
+        use statrs::function::beta as up_beta;
+        // Any NaN counts as the same NaN.
+        let bits = |v: f64| if v.is_nan() { 0 } else { v.to_bits() };
+        let nan = f64::NAN;
+        let inf = f64::INFINITY;
+        for (a, b, x) in [
+            (0.0, 1.0, 0.5),
+            (-1.0, 1.0, 0.5),
+            (f64::NEG_INFINITY, 1.0, 0.5),
+            (1.0, 0.0, 0.5),
+            (1.0, -2.0, 0.5),
+            (1.0, 1.0, -0.5),
+            (1.0, 1.0, 1.5),
+            (1.0, 1.0, nan),
+            (1.0, 1.0, inf),
+            (0.0, -1.0, 2.0),
+            (nan, 1.0, 0.5),
+            (1.0, nan, 0.5),
+            (nan, 1.0, 0.0),
+            (1.0, nan, 1.0),
+            (inf, 1.0, 0.5),
+            (1.0, inf, 0.5),
+            (inf, inf, 0.0),
+            (inf, 2.0, 1.0),
+            (2.0, 3.0, 0.0),
+            (2.0, 3.0, 1.0),
+        ] {
+            assert_eq!(
+                beta::checked_beta_reg(a, b, x)
+                    .map(bits)
+                    .map_err(|e| e.to_string()),
+                up_beta::checked_beta_reg(a, b, x)
+                    .map(bits)
+                    .map_err(|e| e.to_string()),
+                "checked_beta_reg({a}, {b}, {x})"
+            );
+        }
+    }
+
+    // The beta family: parameter errors, the branches that do not call
+    // `beta_reg`, other parameters where statrs is accurate, min and max.
+    {
+        use statrs::distribution::{
+            Beta as UpBeta, Binomial as UpBinomial, FisherSnedecor as UpFisherSnedecor,
+            NegativeBinomial as UpNegativeBinomial, StudentsT as UpStudentsT,
+        };
+        let nan = f64::NAN;
+        let inf = f64::INFINITY;
+        for (a, b) in [
+            (nan, 1.0),
+            (1.0, nan),
+            (0.0, 1.0),
+            (1.0, -1.0),
+            (inf, 1.0),
+            (1.0, inf),
+            (-1.0, 0.0),
+        ] {
+            assert_eq!(Beta::new(a, b).err(), UpBeta::new(a, b).err());
+            assert_eq!(
+                FisherSnedecor::new(a, b).err(),
+                UpFisherSnedecor::new(a, b).err()
+            );
+            assert_eq!(
+                StudentsT::new(0.0, a, b).err(),
+                UpStudentsT::new(0.0, a, b).err()
+            );
+            assert_eq!(
+                StudentsT::new(a, 1.0, b).err(),
+                UpStudentsT::new(a, 1.0, b).err()
+            );
+            assert_eq!(
+                NegativeBinomial::new(a, b).err(),
+                UpNegativeBinomial::new(a, b).err()
+            );
+            assert_eq!(Binomial::new(b, 5).err(), UpBinomial::new(b, 5).err());
+        }
+        for p in [-0.5, 1.5, 0.0, 1.0] {
+            assert_eq!(Binomial::new(p, 5).err(), UpBinomial::new(p, 5).err());
+            assert_eq!(
+                NegativeBinomial::new(2.0, p).err(),
+                UpNegativeBinomial::new(2.0, p).err()
+            );
+        }
+
+        let close = |got: f64, want: f64, what: &str| {
+            assert!(
+                same(got, want) || (got - want).abs() <= 1e-9 * want.abs(),
+                "{what}: {got} != {want}"
+            );
+        };
+        let xs = [
+            -1.0,
+            0.0,
+            0.1,
+            0.5,
+            0.9,
+            1.0,
+            2.5,
+            7.0,
+            inf,
+            f64::NEG_INFINITY,
+        ];
+        for (a, b) in [(1.0, 1.0), (2.5, 3.0), (0.5, 0.5), (5.0, 1.5)] {
+            let (fix, up) = (Beta::new(a, b).unwrap(), UpBeta::new(a, b).unwrap());
+            for x in xs {
+                close(fix.cdf(x), up.cdf(x), &format!("Beta({a}, {b}).cdf({x})"));
+                close(fix.sf(x), up.sf(x), &format!("Beta({a}, {b}).sf({x})"));
+            }
+            assert!(same(fix.min(), up.min()) && same(fix.max(), up.max()));
+        }
+        for (loc, scale, df) in [(0.0, 1.0, 3.0), (1.5, 2.0, 7.5), (0.0, 1.0, inf)] {
+            let (fix, up) = (
+                StudentsT::new(loc, scale, df).unwrap(),
+                UpStudentsT::new(loc, scale, df).unwrap(),
+            );
+            for x in xs {
+                close(fix.cdf(x), up.cdf(x), &format!("StudentsT.cdf({x})"));
+                close(fix.sf(x), up.sf(x), &format!("StudentsT.sf({x})"));
+            }
+            assert!(same(fix.min(), up.min()) && same(fix.max(), up.max()));
+        }
+        for (d1, d2) in [(3.0, 7.0), (10.0, 2.5)] {
+            let (fix, up) = (
+                FisherSnedecor::new(d1, d2).unwrap(),
+                UpFisherSnedecor::new(d1, d2).unwrap(),
+            );
+            for x in xs {
+                close(fix.cdf(x), up.cdf(x), &format!("FisherSnedecor.cdf({x})"));
+                close(fix.sf(x), up.sf(x), &format!("FisherSnedecor.sf({x})"));
+            }
+            assert!(same(fix.min(), up.min()) && same(fix.max(), up.max()));
+        }
+        for (p, n) in [(0.3, 10), (0.0, 4), (1.0, 4), (0.5, 0)] {
+            let (fix, up) = (Binomial::new(p, n).unwrap(), UpBinomial::new(p, n).unwrap());
+            for k in 0..12 {
+                close(
+                    fix.cdf(k),
+                    up.cdf(k),
+                    &format!("Binomial({p}, {n}).cdf({k})"),
+                );
+                close(fix.sf(k), up.sf(k), &format!("Binomial({p}, {n}).sf({k})"));
+            }
+            assert_eq!((fix.min(), fix.max()), (up.min(), up.max()));
+        }
+        for (r, p) in [(3.0, 0.4), (0.5, 0.5), (2.5, 1.0)] {
+            let (fix, up) = (
+                NegativeBinomial::new(r, p).unwrap(),
+                UpNegativeBinomial::new(r, p).unwrap(),
+            );
+            for k in 0..12 {
+                close(
+                    fix.cdf(k),
+                    up.cdf(k),
+                    &format!("NegativeBinomial({r}, {p}).cdf({k})"),
+                );
+                close(
+                    fix.sf(k),
+                    up.sf(k),
+                    &format!("NegativeBinomial({r}, {p}).sf({k})"),
+                );
+            }
+            assert_eq!((fix.min(), fix.max()), (up.min(), up.max()));
+        }
+    }
+}
+
+/// `beta_reg` near the ends and for shapes that statrs could not take:
+/// no exact 1 within 1e-15 of x = 1 (finding 019, cause 1), and the
+/// closed forms for b = 1 and a = 1 at shapes far beyond the data, where
+/// statrs returned 0 and 1. The true values are from mpmath at 50 digits.
+#[test]
+fn beta_reg_limits() {
+    for (a, b, x, want) in [
+        // a = 1e4, b = 0.1, x = 1 - 1e-15 (the double 0.999999999999999).
+        (1e4, 0.1, 0.999999999999999, 0.9165122714031607),
+        (0.5, 0.5, 0.999999999999999, 0.9999999798763621),
+        // I_x(a, 1) = x^a and I_x(1, b) = 1 - (1 - x)^b, where statrs's
+        // prefactor gave 0 and 1.
+        (3e16, 1.0, 0.9999999999999999, 0.03576916484591414),
+        (1.0, 2e16, 1e-16, 0.8646647167633873),
+    ] {
+        let got = beta::beta_reg(a, b, x);
+        assert!(
+            (got - want).abs() <= 2e-15 * want.abs(),
+            "beta_reg({a}, {b}, {x}) = {got}, want {want}"
+        );
+    }
+    // I_0(a, b) = 0 and I_1(a, b) = 1 exactly, also for shapes so small or
+    // large that the general formulas lose them (a = 5e-324, b = 2.5 gives
+    // 1 at x = 0 there, and b = 1e300 gives NaN at x = 1).
+    for (a, b) in [(2.5, 3.5), (5e-324, 2.5), (1e-300, 1e300), (1e300, 0.5)] {
+        assert_eq!(
+            beta::beta_reg(a, b, 0.0).to_bits(),
+            0f64.to_bits(),
+            "I_0({a}, {b})"
+        );
+        assert_eq!(
+            beta::beta_reg(a, b, 1.0).to_bits(),
+            1f64.to_bits(),
+            "I_1({a}, {b})"
+        );
     }
 }
 

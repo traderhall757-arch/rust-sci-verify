@@ -8,7 +8,11 @@
   1 instead of 0.368 at n = 1e17, p = 1e-17; `ln_pmf(0)` returns 0 for every
   n when p < 1.1e-16; `pmf` is 3.1e-7 off at n = 1e8 and 4.9e-6 off near
   n = 1e9)
-- **Status:** approved (Claude, checklist complete, 2026-12-01)
+- **Status:** approved (Claude, checklist complete, 2026-12-01). One `cdf` point
+  cleared through the fixed `beta_reg` of
+  [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
+  (Milestone 7, part 75, 2026-12-13; section "Fix"); the rounded 1 - p is
+  part 76's. Not submitted: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 197 of the 1222 points of
   `reference/data/binom_pmf.jsonl` (tolerance 2e-13), 213 of the 1222 points
   of `reference/data/binom_logpmf.jsonl` (tolerance 1e-13) and 7 of the 1222
@@ -234,6 +238,15 @@ appears.
 | `Binomial` | `inverse_cdf(cdf(x))` round trip | 4 | `PROPERTIES_BINOMIAL` |
 | `Binomial` | the cdf equals the running sum of the pmf | 34 | `PROPERTIES_BINOMIAL` |
 | `Binomial` | the pmf sums to 1 | 14 | `PROPERTIES_BINOMIAL` |
+
+## Fix
+
+Milestone 7, part 75 (2026-12-13): [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
+fixes `beta_reg` (finding 019). With it, 1 of the 7 `BINOM_CDF_ROUNDED`
+points passes. Of the other 6, 5 still fail only through the rounded
+1 - p (fix crate list `BINOM_CDF_ROUNDED`), and 1, at n = 1e8, also needs
+the large-shape method and is listed under finding 019 there. `pmf` and
+`ln_pmf` are untouched (part 79).
 
 ## Notes
 

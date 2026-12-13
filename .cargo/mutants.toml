@@ -344,4 +344,61 @@ exclude_re = [
   # and `x < &1` gives the same answer.
   # reason: equivalent, same result for every input.
   'crates/statrs-fix/src/stats_tests/mannwhitneyu\.rs:(192:57|199:35): replace > with < in mannwhitneyu$',
+  # Incomplete beta (patch 0003, the method of part 57's puruspe fix and
+  # DiDonato and Morris's BGRAT and BUP; the entries mirror puruspe-fix's
+  # above). beta_reg_pair returns (x, 1 - x) at x = 0 and 1, and its
+  # (I, 1 - I) from the lower continued fraction; only the first value is
+  # read (beta_reg and checked_beta_reg take `.0`), so the mutants of the
+  # second (73:24, 88:17) change nothing. The upper branch's 1 - j is read
+  # and its mutants are caught.
+  # reason: the changed value is never read.
+  'crates/statrs-fix/src/function/beta\.rs:(73:24|88:17): replace - with (\+|/) in beta_reg_pair$',
+  # beta_cf's `tiny = MIN_POSITIVE / EPS` feeds only the Lentz guards
+  # `d.abs() < tiny` and `c.abs() < tiny` (c starts at 1, not 1 / tiny, as
+  # in DLMF 3.10). The guards fire only on exact cancellation (|d| or |c|
+  # below 1e-292), and no input is known to make them fire (as for
+  # puruspe-fix's betacf above). With
+  # `<=` or `==` they differ only when |d| is exactly tiny; `%` or `*` only
+  # makes tiny 2^-1022 or 2^-1074.
+  # reason: equivalent, no input makes a guard fire.
+  'crates/statrs-fix/src/function/beta\.rs:105:34: replace / with (%|\*) in beta_cf$',
+  # reason: no reference point can tell `<` from `<=` or `==` in these guards (above).
+  'crates/statrs-fix/src/function/beta\.rs:(117|121):20: replace < with (==|<=) in beta_cf$',
+  # bgrat's `if h < MIN_POSITIVE { return None }`: `<=` differs only when
+  # H is exactly 2^-1022, where I_x(a, b0) is of that size too; the caller
+  # then keeps the BUP sum (if it is at least 1e-290, I_x(a, b0) is below
+  # its last ulp) or uses the continued fraction, which is valid there.
+  # reason: chooses between two methods that give the same verdicts.
+  'crates/statrs-fix/src/function/beta\.rs:204:10: replace < with <= in bgrat$',
+  # bgrat's convergence test `term.abs() <= EPS * (q / h + sum).abs()`
+  # (q / h is J_0). Where bgrat is used (y (a + b) > b, so u >= about b),
+  # J_0 is between 1e-3 and 5, H below 0.37 and |sum| at most 2.1% of J_0
+  # (the extremes over every call in the reference checks, logged while
+  # writing this entry). So `q * h` and `q % h` (both at most q and h, below
+  # J_0) and `J_0 * sum` (at most 0.1 J_0) only make the threshold smaller:
+  # the loop stops later, and the extra terms are below the last ulp. `J_0 -
+  # sum` moves it by at most 4%, which can stop the loop one term early only
+  # when that term is within 4% of the rounding level, where the next term
+  # (at most a few per mille of it) is far below the last ulp.
+  # reason: equivalent, the loop stops at the same term or later with the same result.
+  'crates/statrs-fix/src/function/beta\.rs:234:(44: replace / with (%|\*)|48: replace \+ with (-|\*)) in bgrat$',
+  # beta_series's convergence test `term < sum * EPS`, as gamma_series's
+  # above. With `<=` the loop differs only at equality; with `==` it runs
+  # all BETA_MAX_TERMS iterations, but the terms keep shrinking (x <= 1/2
+  # and each ratio is below 1), so after the rounding level they no longer
+  # change the sum. CI's run of the mutant over every reference check found
+  # no change in any verdict or bound.
+  # reason: equivalent, the loop stops later with the same result.
+  'crates/statrs-fix/src/function/beta\.rs:254:17: replace < with (==|<=) in beta_series$',
+  # Beta and FisherSnedecor (unchanged upstream code, copied because their
+  # cdf and sf now call the patched beta_reg). `if x < 0.0` with `<=` also
+  # sends x = 0 to the early return, which gives what beta_reg gives there:
+  # cdf 0 (I_0 = 0) and sf 1 (Beta: 1 - I_0; F: I_1 of 1 - 0 = 1).
+  # reason: equivalent, same result for every input.
+  'crates/statrs-fix/src/distribution/(beta|fisher_snedecor)\.rs:(36|39|48|53):14: replace < with <= in <impl ContinuousCDF<f64, f64> for (Beta|FisherSnedecor)>::(cdf|sf)$',
+  # Beta::sf's switch `x < (a + 1) / (a + b + 2)` between 1 - I_x(a, b)
+  # and I_(1-x)(b, a): `<=` only hands the point itself to the form used
+  # just below it (part 76 changes this sf anyway).
+  # reason: chooses between two forms that give the same verdicts.
+  'crates/statrs-fix/src/distribution/beta\.rs:54:21: replace < with <= in <impl ContinuousCDF<f64, f64> for Beta>::sf$',
 ]

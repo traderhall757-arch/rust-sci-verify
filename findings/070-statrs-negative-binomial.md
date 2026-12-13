@@ -174,6 +174,16 @@ appears.
 | `NegativeBinomial` | the cdf equals the running sum of the pmf | 107 | `PROPERTIES_NEGATIVE_BINOMIAL` |
 | `NegativeBinomial` | the pmf sums to 1 | 20 | `PROPERTIES_NEGATIVE_BINOMIAL` |
 
+## Fix
+
+Not fixed yet. Milestone 7, part 75 (2026-12-13): [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
+fixes `beta_reg` (finding 019), which shows how much of `sf` is this
+finding's: in `crates/statrs-fix` all 89 `NBINOM_SF_ROUNDED` points still
+fail, and so do 52 points that statrs lists under `NBINOM_SF` (finding 019),
+because with `beta_reg` fixed only the rounded 1 - p is left; the fix
+crate's list `NBINOM_SF_ROUNDED` has these 141. Part 76 is planned to take
+the complement from p.
+
 ## Notes
 
 The negative binomial is the usual model for overdispersed counts (RNA-seq

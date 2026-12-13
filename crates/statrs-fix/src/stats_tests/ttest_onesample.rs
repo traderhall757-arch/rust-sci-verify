@@ -1,6 +1,8 @@
-//! The one-sample t-test with p-values from `sf` (finding 026).
+//! The one-sample t-test with p-values from `sf` (finding 026), through the
+//! patched `StudentsT` (patch 0003), as in the patched statrs.
 
-use statrs::distribution::{ContinuousCDF, StudentsT};
+use crate::distribution::StudentsT;
+use statrs::distribution::ContinuousCDF;
 use statrs::stats_tests::ttest_onesample::TTestOneSampleError;
 use statrs::stats_tests::{Alternative, NaNPolicy};
 

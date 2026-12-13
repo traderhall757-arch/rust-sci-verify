@@ -2192,6 +2192,44 @@ _Updated at the end of every session. Start here._
   No new finding; nothing went to any other project; next finding number
   144.
 
+- **Milestone 7, part 75: the core of statrs's incomplete beta** (group 2
+  core of `docs/statrs-patch-proposal.md`). New patch
+  `fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch`
+  on top of 0001 and 0002 (statrs's own tests pass, 797 with the new
+  one): `beta_reg` (and `checked_`) uses the method of the puruspe fix
+  from parts 57 and 60, written here from the papers: the DiDonato-Morris
+  prefactor (BRCOMP) built from part 74's `rgamma_scaled` and
+  `rlog1_scaled` (now `pub(crate)`), BGRAT after BUP or the series
+  DLMF 8.17.8 for one shape at most 3000 and the other at least 15, and
+  elsewhere the continued fraction DLMF 8.17.22 run to convergence
+  (modified Lentz, at most 1,000,000 steps); no cut-off next to x = 1.
+  `crates/statrs-fix` copies it and the `Beta`, `StudentsT`,
+  `FisherSnedecor`, `Binomial` and `NegativeBinomial` cdf and sf that call
+  it unchanged (`ttest_onesample` now uses the copied `StudentsT`);
+  `check-statrs-fix` runs the 13 beta datasets of `check-statrs` for them
+  (45 checks), compares errors, NaN results and untouched branches with
+  statrs, and tests the end next to x = 1 and closed forms at shapes of
+  2e16 (`beta_reg_limits`). **1,475 points cleared**: 019 1,227 (all of
+  `BETA_REG`, `BETA_REG_LARGE`, `BETA_REG_SWITCH` and `BETA_CDF`, 182 of
+  184 `BETA_SF`, most of the `Binomial` and `NegativeBinomial` lists),
+  021 191, 010 56 and 067 1. Worst errors on `betainc` 1.2e-13, on
+  `betainc_large` 4.9e-13, `Beta` cdf 1.2e-13 and sf 3.9e-13. What still
+  fails is listed exactly in `crates/check-statrs-fix/src/expected.rs`
+  and is part 76's: the callers' own arithmetic (`StudentsT`'s rounded h
+  and overflowing x^2, finding 010, 118 + 118 points; `FisherSnedecor`'s
+  rounded argument, 021, 78 + 368; the rounded 1 - p, 067 5 and 070 141;
+  `Beta::sf`'s `1 - cdf`, 019, 2) and both shapes large (`Binomial` at
+  n = 1e8 and `NegativeBinomial` with r from 1e4 to 1e8, 019, 70 points).
+  7 caller points that statrs passed by luck now fail (4 `StudentsT`,
+  3 `FisherSnedecor` sf); mpmath shows the fixed `beta_reg` is accurate at
+  the rounded argument the caller passes, so they are listed under 010 and
+  021. The patch also corrects one `Binomial` sf test value of statrs that
+  was 1 ulp off with a tolerance below an ulp; the commit message gives
+  the reason. Shapes above 1e5 are not verified yet (no dataset; the
+  large-shape method is part 76). The statrs report and `check-statrs`'s
+  expected failures are unchanged. No new finding; nothing went to any
+  other project; next finding number 144.
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
@@ -2236,9 +2274,13 @@ _Updated at the end of every session. Start here._
      owner.
    - **Milestone 7, the statrs patch** (owner, "Start Milestone 7",
      2026-12-12): parts 73 to 79, one at a time, each merging its own PR.
-     **73** and **74** are done (see above). **Next: part 75**, group 2,
-     the core of `beta_reg` (`docs/statrs-patch-proposal.md`, "The parts,
-     if yes"), added to the statrs patch series and to `crates/statrs-fix`.
+     **73**, **74** and **75** are done (see above). **Next: part 76**,
+     group 2 callers and large shapes (`docs/statrs-patch-proposal.md`,
+     "The parts, if yes"): `StudentsT`, `FisherSnedecor`, `Binomial` and
+     `NegativeBinomial` pass x and 1 - x without rounding, `Beta::sf`
+     stops forming `1 - cdf`, and the large-a-and-b method (BASYM) for
+     the 70 points with both shapes large; the lists in
+     `crates/check-statrs-fix/src/expected.rs` say what is left.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:

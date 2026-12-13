@@ -8,7 +8,11 @@
   `cdf` returns exactly 1 for 0.99753 at d1 = 1e5, d2 = 0.5, x = 1e10;
   `sf` is 2.6% off at that point and up to 138% off the grid), plus
   finding 019's accuracy loss for large degrees of freedom (up to 1.3e-9)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). The `beta_reg`
+  part (the 140-step cap and the prefactor) fixed in `crates/statrs-fix` by
+  [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
+  (Milestone 7, part 75, 2026-12-13; section "Fix"); the rounded argument is
+  part 76's. Not submitted: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 194 of 1999 points of `reference/data/f_cdf.jsonl`
   and 440 of 1999 points of `reference/data/f_sf.jsonl` (tolerance 1e-12);
   the exact lists are `F_CDF` and `F_SF` in
@@ -160,6 +164,29 @@ appears.
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
 | `FisherSnedecor` | `cdf + sf = 1` | 105 | `PROPERTIES_FISHER_SNEDECOR` |
+
+## Fix
+
+Milestone 7, part 75 (2026-12-13): [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
+rewrites `beta_reg` with the method of the puruspe fix (Milestone 5,
+parts 57 and 60): the prefactor x^a (1 - x)^b / B(a, b) is
+R(a) R(b) / R(a + b) exp(-(a g(d / a) + b g(-d / b))) with
+g(t) = t - ln(1 + t) and d = x (a + b) - a formed without cancellation
+(DiDonato and Morris, ACM TOMS 18 (1992) 360-373, BRCOMP); for one shape at
+most 3000 and the other at least 15, BGRAT after BUP (DLMF 8.17.20) or the
+series DLMF 8.17.8; elsewhere the continued fraction DLMF 8.17.22 run to
+convergence (modified Lentz, up to 1,000,000 steps) on the side of the mean
+where it converges. There is no cut-off next to x = 1.
+Verified in `crates/statrs-fix` with `FisherSnedecor` cdf and sf copied
+unchanged: 116 points of `F_CDF` and 75 of `F_SF` are cleared (the 140-step
+cap near shapes of 5e4 and the prefactor). `FisherSnedecor` still passes the
+rounded d1 x / (d1 x + d2) and lets `beta_reg` form its complement, so 78
+`f_cdf` and 368 `f_sf` points still fail (fix crate lists `F_CDF` and
+`F_SF`). 3 `sf` points of those passed in statrs only by luck:
+(d1, d2, x) = (2, 1e5, 11.000099999500005), (1000, 30, 100) and
+(1e5, 5, 2.8974140296730178); there the fixed `beta_reg` is accurate at the
+rounded argument it is given, so the error is the argument's. Part 76 is
+planned to pass d2 / (d1 x + d2) directly.
 
 ## Notes
 

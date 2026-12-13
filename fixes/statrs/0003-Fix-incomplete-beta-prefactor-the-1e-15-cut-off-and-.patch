@@ -1,0 +1,497 @@
+From 2c8d8d9fd45167b35847e066a83337be9ed0bcc4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 05:51:39 +0000
+Subject: [PATCH] Fix incomplete beta prefactor, the 1e-15 cut-off and the
+ iteration cap
+
+This patch rewrites the regularized incomplete beta function `beta_reg`
+and `checked_beta_reg`. `Beta`, `StudentsT`, `FisherSnedecor`,
+`Binomial` and `NegativeBinomial` cdf and sf call it, so they move too.
+No code is copied from any library; the sources for each part are cited
+below.
+
+## What was wrong
+
+- The prefactor x^a (1 - x)^b / B(a, b) was formed as
+  exp(ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a ln x + b ln(1 - x)).
+  The terms reach 1.8e5 at a = b = 1e4 and nearly cancel, so rounding
+  alone cost up to 2e-11, and the result lost digits as the larger shape
+  grew: `Beta` cdf was 5.0e-10 off (relative) at a = 1e4, 1.5e-9 at
+  a = 7e4, and `beta_reg` 6.1e-7 off at a = b = 1e5, x = 0.5.
+- Within 1e-15 of x = 1 the prefactor was set to 0, so the result was
+  exactly 1: `beta_reg(1e4, 0.1, 1 - 1e-15)` returned 1.0 for
+  0.9165122714031607.
+- The continued fraction stopped after 140 iterations whether it had
+  converged or not, which gave values that are not probabilities through
+  `Binomial` (n = 1e8: cdf -0.54 near the mean) and `NegativeBinomial`.
+
+## How it is computed now
+
+- The prefactor is R(a) R(b) / R(a + b) exp(-(a g(d / a) + b g(-d / b)))
+  with R(z) = z^z e^(-z) / Gamma(z), g(t) = t - ln(1 + t) and
+  d = x (a + b) - a formed with a fused multiply-add and the rounding
+  error of a + b (Knuth, TAOCP vol. 2, 4.2.2), as in DiDonato and Morris,
+  ACM TOMS 18 (1992) 360-373 (BRCOMP), and Temme, Special Functions
+  (1996), 11.3. R and g are the private helpers of `function::gamma`,
+  which become `pub(crate)`.
+- For one shape at most 3000 and the other at least 15 with x on its
+  side of 1/2, DiDonato and Morris's BGRAT (the asymptotic expansion for
+  large a, small b) after BUP (the recurrence DLMF 8.17.20) to bring b
+  into (0, 1]. When the small shape's tail is small
+  (y (a + b) <= b, y the argument on that side) the series DLMF 8.17.8
+  is used instead, and when BGRAT's terms underflow the continued
+  fraction below.
+- Elsewhere the continued fraction DLMF 8.17.22 on the side of the mean
+  a / (a + b) where it converges, evaluated forward by the modified Lentz
+  method (DLMF 3.10; Thompson and Barnett, J. Comput. Phys. 64 (1986)
+  490-509), one coefficient per step, until the step changes the value
+  by less than one ulp, at most 1,000,000 steps. The other tail is
+  1 minus the computed one, which is the smaller.
+- There is no cut-off: x = 0 and x = 1 return 0 and 1, and every other x
+  gets the prefactor. Errors and the NaN result for a NaN or infinite
+  shape are as before. `MODULE_EPS` is now used by the tests only.
+
+On the reference data of finding 019 (mpmath at 50 digits) the worst
+relative error of `beta_reg` is now 1.1e-13 (shapes to 1e4), 4.8e-13
+(shapes 3001 to 1e5) and 1.5e-14 at the switch point; `Beta` cdf
+1.1e-13 and sf 3.9e-13 (`sf` below the switch point still returns
+1 - cdf). The callers still round their own arguments (StudentsT's
+df / (df + x^2), FisherSnedecor's d1 x / (d1 x + d2), Binomial's and
+NegativeBinomial's 1 - p); that and shapes of 1e6 and more are left to
+the next patch.
+
+## Test changes
+
+- `binomial::tests::test_sf` expected 0.9717524751000001 with an
+  absolute tolerance of 1e-16 for n = 10, p = 0.3, k = 0. The true value
+  at the double nearest 0.3 is 0.97175247509999999552 (mpmath), which
+  rounds to 0.9717524751; the old value was 1 ulp off and the tolerance
+  is below an ulp, so the expectation is now 0.9717524751.
+- New test `test_beta_reg_near_one_and_large_shapes` checks x within
+  1e-15 of 1, shapes to 7e4 and the closed forms for a = 1 and b = 1 at
+  shapes of 2e16 and 3e16, to 1e-13 against mpmath.
+---
+ src/distribution/binomial/mod.rs |   2 +-
+ src/function/beta.rs             | 318 ++++++++++++++++++++++++-------
+ src/function/gamma.rs            |   8 +-
+ 3 files changed, 256 insertions(+), 72 deletions(-)
+
+diff --git a/src/distribution/binomial/mod.rs b/src/distribution/binomial/mod.rs
+index acf3d1f..038dc17 100644
+--- a/src/distribution/binomial/mod.rs
++++ b/src/distribution/binomial/mod.rs
+@@ -514,7 +514,7 @@ mod tests {
+         test_absolute(0.3, 3, 0.657, 1e-14, sf(0));
+         test_absolute(0.3, 3, 0.216, 1e-15, sf(1));
+         test_exact(0.3, 3, 0.0, sf(3));
+-        test_absolute(0.3, 10, 0.9717524751000001, 1e-16, sf(0));
++        test_absolute(0.3, 10, 0.9717524751, 1e-16, sf(0));
+         test_absolute(0.3, 10, 0.850691654100002, 1e-14, sf(1));
+         test_exact(0.3, 10, 0.0, sf(10));
+         test_exact(1.0, 1, 1.0, sf(0));
+diff --git a/src/function/beta.rs b/src/function/beta.rs
+index 1f87981..8a8ca6d 100644
+--- a/src/function/beta.rs
++++ b/src/function/beta.rs
+@@ -4,11 +4,11 @@
+ //! This module sets the default precision more tightly than crate defaults for `DEFAULT_EPS`
+ 
+ use crate::function::gamma;
+-use crate::prec;
+ #[cfg(not(feature = "std"))]
+ use num_traits::Float as _;
+ 
+ /// sample case of module level precision
++#[cfg(test)]
+ const MODULE_EPS: f64 = 1e-15;
+ 
+ /// Represents the errors that can occur when computing the natural logarithm
+@@ -153,88 +153,252 @@ pub fn checked_beta_reg(a: f64, b: f64, x: f64) -> Result<f64, BetaFuncError> {
+         return Err(BetaFuncError::XOutOfRange);
+     }
+ 
+-    let bt = if x == 0.0 || crate::prec::ulps_eq!(x, 1.0, epsilon = MODULE_EPS) {
+-        0.0
+-    } else {
+-        (gamma::ln_gamma(a + b) - gamma::ln_gamma(a) - gamma::ln_gamma(b)
+-            + a * x.ln()
+-            + b * (1.0 - x).ln())
+-        .exp()
+-    };
+-    let symm_transform = x >= (a + 1.0) / (a + b + 2.0);
+-    let eps = prec::F64_PREC;
+-    let fpmin = f64::MIN_POSITIVE / eps;
+-
+-    let mut a = a;
+-    let mut b = b;
+-    let mut x = x;
+-    if symm_transform {
+-        let swap = a;
+-        x = 1.0 - x;
+-        a = b;
+-        b = swap;
++    // As before, a NaN or infinite shape gives NaN.
++    if !a.is_finite() || !b.is_finite() {
++        return Ok(f64::NAN);
+     }
+ 
+-    let qab = a + b;
+-    let qap = a + 1.0;
+-    let qam = a - 1.0;
+-    let mut c = 1.0;
+-    let mut d = 1.0 - qab * x / qap;
++    Ok(beta_reg_pair(a, b, x).0)
++}
+ 
+-    if d.abs() < fpmin {
+-        d = fpmin;
+-    }
+-    d = 1.0 / d;
+-    let mut h = d;
++/// The most terms that `beta_cf`, `beta_series` and the sum in
++/// `beta_reg_small_b` take. Each stops at the rounding level long before
++/// (`beta_cf` needs of the order of `sqrt(min(a, b))` terms near the mean),
++/// so this only bounds the work if they never get there.
++const BETA_MAX_TERMS: u32 = 1_000_000;
+ 
+-    for m in 1..141 {
+-        let m = f64::from(m);
+-        let m2 = m * 2.0;
+-        let mut aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+-        d = 1.0 + aa * d;
++/// `I_x(a, b)` and `1 - I_x(a, b)` for finite `a, b > 0` and `0 <= x <= 1`.
++/// The larger one is formed as 1 minus the smaller, so both have full
++/// relative accuracy.
++///
++/// For one shape at least 15 and the other at most 3000, with `x` on the
++/// larger one's side of 1/2, the sums of `beta_reg_small_b` are used: there
++/// the continued fraction converges slowly near the mean and rounds badly
++/// when the small shape is near 0. Elsewhere the continued fraction
++/// `beta_cf` gives the tail on the side of the mean `a / (a + b)` where
++/// `x` lies.
++fn beta_reg_pair(a: f64, b: f64, x: f64) -> (f64, f64) {
++    if x == 0.0 || x == 1.0 {
++        return (x, 1.0 - x);
++    }
++    let bt = beta_power_terms(a, b, x);
++    let small = if b <= 3000.0 && a >= 15.0 && x >= 0.5 {
++        beta_reg_small_b(a, b, 1.0 - x, x.ln(), bt)
++    } else if a <= 3000.0 && b >= 15.0 && x <= 0.5 {
++        beta_reg_small_b(b, a, x, (-x).ln_1p(), bt).map(|(j, i)| (i, j))
++    } else {
++        None
++    };
++    if let Some(pair) = small {
++        return pair;
++    }
++    if x < a / (a + b) {
++        let i = bt / (a * beta_cf(a, b, x));
++        (i, 1.0 - i)
++    } else {
++        let j = bt / (b * beta_cf(b, a, 1.0 - x));
++        (1.0 - j, j)
++    }
++}
+ 
+-        if d.abs() < fpmin {
+-            d = fpmin;
++/// The continued fraction of DLMF 8.17.22,
++/// `I_x(a, b) = x^a (1 - x)^b / (a B(a, b)) / f` with
++/// `f = 1 + d_1 / (1 + d_2 / (1 + ...))`,
++/// `d_(2m) = m (b - m) x / ((a + 2m - 1) (a + 2m))` and
++/// `d_(2m+1) = -(a + m) (a + b + m) x / ((a + 2m) (a + 2m + 1))`,
++/// evaluated forwards by the modified Lentz method (DLMF 3.10; Thompson and
++/// Barnett, J. Comput. Phys. 64 (1986) 490-509) until a step changes `f` by
++/// less than an ulp. It converges fast for `x` below the mean `a / (a + b)`.
++fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
++    let tiny = f64::MIN_POSITIVE / f64::EPSILON;
++    let mut f = 1.0;
++    let mut c = 1.0;
++    let mut d = 0.0;
++    for n in 1..=BETA_MAX_TERMS {
++        let m = f64::from(n / 2);
++        let dn = if n % 2 == 0 {
++            m * (b - m) * x / ((a + 2.0 * m - 1.0) * (a + 2.0 * m))
++        } else {
++            -(a + m) * (a + b + m) * x / ((a + 2.0 * m) * (a + 2.0 * m + 1.0))
++        };
++        d = 1.0 + dn * d;
++        if d.abs() < tiny {
++            d = tiny;
+         }
+-
+-        c = 1.0 + aa / c;
+-        if c.abs() < fpmin {
+-            c = fpmin;
++        c = 1.0 + dn / c;
++        if c.abs() < tiny {
++            c = tiny;
+         }
+-
+         d = 1.0 / d;
+-        h = h * d * c;
+-        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+-        d = 1.0 + aa * d;
+-
+-        if d.abs() < fpmin {
+-            d = fpmin;
++        let delta = c * d;
++        f *= delta;
++        if (delta - 1.0).abs() <= f64::EPSILON {
++            break;
+         }
++    }
++    f
++}
+ 
+-        c = 1.0 + aa / c;
+-
+-        if c.abs() < fpmin {
+-            c = fpmin;
++/// `I_x(a, b)` and `1 - I_x(a, b)` for `a >= 15`, `b <= 3000` and
++/// `1/2 <= x < 1`, given `y = 1 - x`, `ln x` and
++/// `bt = x^a y^b / B(a, b)`.
++///
++/// Where `y (a + b) <= b`, `1 - I_x(a, b) = I_y(b, a)` is the series of
++/// `beta_series`. Otherwise, with `b0 = b - n` in `(0, 1]`, the recurrence
++/// DLMF 8.17.20 gives
++///
++/// `I_x(a, b) = I_x(a, b0) + sum_(k=0)^(n-1) T_k`,
++/// `T_k = x^a y^(b0+k) / ((b0 + k) B(a, b0 + k))`,
++/// `T_(k+1) = T_k y (a + b0 + k) / (b0 + k + 1)`,
++///
++/// (DiDonato and Morris, ACM TOMS 18 (1992) 360-373, BUP), with
++/// `I_x(a, b0)` from `bgrat`. Here each ratio is at least about 1, so the
++/// sum starts from its largest term, `T_(n-1)`, formed by
++/// `beta_power_terms`, and works down; terms too small for a double then
++/// underflow harmlessly, and where `I_x(a, b0)` underflows too, the sum
++/// alone is `I`. `None` where both underflow.
++fn beta_reg_small_b(a: f64, b: f64, y: f64, ln_x: f64, bt: f64) -> Option<(f64, f64)> {
++    if y * (a + b) <= b {
++        let j = beta_series(b, a, y, bt);
++        return Some((1.0 - j, j));
++    }
++    let n = if b <= 1.0 { 0.0 } else { b.ceil() - 1.0 };
++    let b0 = b - n;
++    let mut sum = 0.0;
++    if n > 0.0 {
++        let mut k = n - 1.0;
++        let mut term = beta_power_terms(b0 + k, a, y) / (b0 + k);
++        loop {
++            sum += term;
++            if k == 0.0 {
++                break;
++            }
++            k -= 1.0;
++            term *= (b0 + k + 1.0) / (y * (a + b0 + k));
+         }
++    }
++    let i = match bgrat(a, b0, ln_x) {
++        Some(i0) => i0 + sum,
++        None if sum >= 1e-290 => sum,
++        None => return None,
++    };
++    Some((i, 1.0 - i))
++}
+ 
+-        d = 1.0 / d;
+-        let del = d * c;
+-        h *= del;
+-
+-        if (del - 1.0).abs() <= eps {
+-            return if symm_transform {
+-                Ok(1.0 - bt * h / a)
+-            } else {
+-                Ok(bt * h / a)
+-            };
++/// `I_x(a, b)` for `a >= 15` and `0 < b <= 1`, given `ln x` for
++/// `1/2 <= x < 1`, by the asymptotic expansion for large `a` of DiDonato
++/// and Morris, ACM TOMS 18 (1992) 360-373, section 9 (their BGRAT, after
++/// Temme's expansion in the incomplete gamma function). With
++/// `T = a + (b - 1) / 2` and `u = -T ln x`,
++///
++/// `I_x(a, b) = Gamma(a + b) / (Gamma(a) T^b) (Q(b, u) + H sum_n p_n J_n)`,
++///
++/// where `H = u^b e^-u / Gamma(b)`, `p_0 = 1`,
++/// `p_n = (b - 1) / (2n + 1)! + (1 / n) sum_(m=1)^(n-1) (m b - n) p_(n-m) / (2m + 1)!`,
++/// `J_0 = Q(b, u) / H` and
++/// `J_n = ((b + 2n - 2) (b + 2n - 1) J_(n-1) + (u + b + 2n - 1) (ln(x) / 2)^(2n - 2)) / (4 T^2)`.
++/// Each term is at most the previous one's size times `(ln x)^2 / (4 T^2)`
++/// or `1 / T^2`, so for `x >= 1/2` and `a >= 15` fewer than 30 terms reach
++/// the rounding level. `Gamma(a + b) / (Gamma(a) T^b)` is
++/// `R(a) / R(a + b) exp(b ln(1 + (b + 1) / (2 T)) - a g(b / a))` with `R`
++/// from `gamma::rgamma_scaled` and `g(t) = t - ln(1 + t)`, every term
++/// small. `None` where `H` underflows.
++fn bgrat(a: f64, b: f64, ln_x: f64) -> Option<f64> {
++    let t = a + (b - 1.0) / 2.0;
++    let u = -t * ln_x;
++    let h = gamma::gamma_power_terms(b, u);
++    if h < f64::MIN_POSITIVE {
++        return None;
++    }
++    let q = gamma::gamma_ur(b, u);
++    let (c, _) = sum_and_error(a, b);
++    let ratio = gamma::rgamma_scaled(a) / gamma::rgamma_scaled(c)
++        * (b * ((b + 1.0) / (2.0 * t)).ln_1p() - gamma::rlog1_near_zero(a, b)).exp();
++    let l2 = (ln_x / 2.0) * (ln_x / 2.0);
++    let t4 = 4.0 * t * t;
++    // p[n] and (2n + 1)!
++    let mut p = [0.0; 30];
++    let mut odd_fact = [0.0; 30];
++    p[0] = 1.0;
++    odd_fact[0] = 1.0;
++    let mut j = q / h;
++    let mut l2_pow = 1.0;
++    let mut sum = 0.0;
++    for n in 1..30 {
++        let nf = n as f64;
++        odd_fact[n] = odd_fact[n - 1] * (2.0 * nf) * (2.0 * nf + 1.0);
++        let mut s = 0.0;
++        for m in 1..n {
++            s += (m as f64 * b - nf) * p[n - m] / odd_fact[m];
++        }
++        p[n] = s / nf + (b - 1.0) / odd_fact[n];
++        let b2 = b + 2.0 * nf - 2.0;
++        j = (b2 * (b2 + 1.0) * j + (u + b2 + 1.0) * l2_pow) / t4;
++        l2_pow *= l2;
++        let term = p[n] * j;
++        sum += term;
++        if term.abs() <= f64::EPSILON * (q / h + sum).abs() {
++            break;
+         }
+     }
++    Some(ratio * (q + h * sum))
++}
+ 
+-    if symm_transform {
+-        Ok(1.0 - bt * h / a)
+-    } else {
+-        Ok(bt * h / a)
++/// `I_x(a, b) = bt / a sum_n (a + b)_n / (a + 1)_n x^n` (DLMF 8.17.8 with
++/// the Pochhammer symbols of DLMF 5.2.4), given
++/// `bt = x^a (1 - x)^b / B(a, b)`. All terms are positive, so nothing
++/// cancels; it is used where `(a + b) x <= a`, so the terms shrink from the
++/// start.
++fn beta_series(a: f64, b: f64, x: f64, bt: f64) -> f64 {
++    let mut term = 1.0;
++    let mut sum = 1.0;
++    for n in 0..BETA_MAX_TERMS {
++        let n = f64::from(n);
++        term *= (a + b + n) / (a + 1.0 + n) * x;
++        sum += term;
++        if term < sum * f64::EPSILON {
++            break;
++        }
+     }
++    bt / a * sum
++}
++
++/// `x^a (1 - x)^b / B(a, b)` for finite `a, b > 0` and `0 < x < 1`.
++///
++/// Forming the logarithms of the factors separately, as in
++/// `ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a ln x + b ln(1 - x)`,
++/// rounds terms far larger than their sum (1e6 at `a = 1e5`), and the
++/// exponential turns that absolute error into a relative one. With
++/// `c = a + b` and `d = c x - a`, the value equals
++///
++/// `R(a) R(b) / R(c) exp(-(a g(d / a) + b g(-d / b)))`,
++///
++/// where `R(z) = z^z e^-z / Gamma(z)` (`gamma::rgamma_scaled`) and
++/// `g(t) = t - ln(1 + t) >= 0`, because `a (d / a) + b (-d / b) = 0`. Every
++/// term is now of the size of the result's logarithm. This is the form of
++/// DiDonato and Morris, ACM TOMS 18 (1992) 360-373 (BRCOMP, with their
++/// RLOG1 = g), with Stirling's series for `R` as in Temme, Special
++/// Functions (1996), section 11.3. `d` is formed with a fused multiply-add
++/// and the rounding error of `a + b`, so it is accurate next to the mean
++/// `x = a / (a + b)`, where its terms cancel, and `1 - x` is used only
++/// where `g` is large (`gamma::rlog1_scaled`).
++fn beta_power_terms(a: f64, b: f64, x: f64) -> f64 {
++    let (c, c_err) = sum_and_error(a, b);
++    let d = x.mul_add(c, -a) + x * c_err;
++    // ln(1 + d / a) = ln(x c / a) and ln(1 - d / b) = ln((1 - x) c / b), used
++    // only where those are far from 0. The products overflow only for
++    // subnormal a or b, where n g(t) is then d.
++    let e = gamma::rlog1_scaled(a, d, (x * c / a).min(f64::MAX).ln())
++        + gamma::rlog1_scaled(b, -d, ((1.0 - x) * c / b).min(f64::MAX).ln());
++    // R(b) / R(c) first: for tiny a and b, R(a) R(b) alone could underflow.
++    gamma::rgamma_scaled(a) * (gamma::rgamma_scaled(b) / gamma::rgamma_scaled(c)) * (-e).exp()
++}
++
++/// `a + b` and its rounding error (Knuth's two-sum, TAOCP vol. 2, 4.2.2).
++fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
++    let s = a + b;
++    let bv = s - a;
++    (s, (a - (s - bv)) + (b - bv))
+ }
+ 
+ /// Computes the inverse of the regularized incomplete beta function
+@@ -602,6 +766,26 @@ mod tests {
+         assert_eq!(beta_reg(2.5, 2.5, 1.0), 1.0);
+     }
+ 
++    #[test]
++    fn test_beta_reg_near_one_and_large_shapes() {
++        // True values from mpmath at 50 digits. Within 1e-15 of x = 1 the
++        // result is not 1 when b is small, and the large shapes keep their
++        // digits.
++        for (a, b, x, expected) in [
++            (1e4, 0.1, 0.999999999999999, 0.9165122714031607),
++            (0.5, 0.5, 0.999999999999999, 0.9999999798763621),
++            (1e4, 1e4, 0.5, 0.5),
++            (1e4, 1e4, 0.46464554479100484, 6.739002403910842e-24),
++            (1e4, 0.1, 0.9998951379361433, 0.022330569703958216),
++            (71839.6, 0.131114, 0.9999877675, 0.039496308017432535),
++            // I_x(a, 1) = x^a and I_x(1, b) = 1 - (1 - x)^b.
++            (3e16, 1.0, 0.9999999999999999, 0.03576916484591414),
++            (1.0, 2e16, 1e-16, 0.8646647167633873),
++        ] {
++            prec::assert_relative_eq!(beta_reg(a, b, x), expected, max_relative = 1e-13);
++        }
++    }
++
+     #[test]
+     #[should_panic]
+     fn test_beta_reg_a_lte_0() {
+diff --git a/src/function/gamma.rs b/src/function/gamma.rs
+index 7b560a9..c8646d7 100644
+--- a/src/function/gamma.rs
++++ b/src/function/gamma.rs
+@@ -367,7 +367,7 @@ fn gamma_ur_small_a(a: f64, x: f64) -> f64 {
+ /// `a g(d / a)` is at least `0.19 |d|`, and `ln(x / a)` is formed from `x`
+ /// and `a`. `R(a)` enters through its logarithm, so the result underflows
+ /// only where it must, gradually to a subnormal number.
+-fn gamma_power_terms(a: f64, x: f64) -> f64 {
++pub(crate) fn gamma_power_terms(a: f64, x: f64) -> f64 {
+     let d = x - a;
+     let e = rlog1_scaled(a, d, (x / a).ln());
+     (rgamma_scaled(a).ln() - e).exp()
+@@ -377,7 +377,7 @@ fn gamma_power_terms(a: f64, x: f64) -> f64 {
+ /// `l = ln(1 + t)`. For `-1/2 <= t <= 1` from the series in
+ /// `rlog1_near_zero`. Elsewhere `g(t)` is at least `0.19 |t|`, so
+ /// `d - n l` loses at most a few ulps.
+-fn rlog1_scaled(n: f64, d: f64, l: f64) -> f64 {
++pub(crate) fn rlog1_scaled(n: f64, d: f64, l: f64) -> f64 {
+     if d >= -0.5 * n && d <= n {
+         rlog1_near_zero(n, d)
+     } else {
+@@ -391,7 +391,7 @@ fn rlog1_scaled(n: f64, d: f64, l: f64) -> f64 {
+ /// `g(t) = 2 s^2 sum_k s^(2k) (1 + s (2k + 2) / (2k + 3))`, summed to 18
+ /// terms (the rest is below 1e-17 relative). The terms do not cancel, so
+ /// the relative error is a few ulps.
+-fn rlog1_near_zero(n: f64, d: f64) -> f64 {
++pub(crate) fn rlog1_near_zero(n: f64, d: f64) -> f64 {
+     let s = d / (2.0 * n + d);
+     let s2 = s * s;
+     let mut sum = 0.0;
+@@ -408,7 +408,7 @@ fn rlog1_near_zero(n: f64, d: f64) -> f64 {
+ /// used for `z >= 10`. Below, the exponent `z ln z - z - ln Gamma(z)` is
+ /// small, and for `z < 1/2` the factor `1 / Gamma(z) = z / Gamma(1 + z)`
+ /// is taken out of it.
+-fn rgamma_scaled(z: f64) -> f64 {
++pub(crate) fn rgamma_scaled(z: f64) -> f64 {
+     if z >= 10.0 {
+         (z / (2.0 * f64_consts::PI)).sqrt() * (-ln_gamma_stirling_rest(z)).exp()
+     } else if z >= 0.5 {
+-- 
+2.43.0
+
