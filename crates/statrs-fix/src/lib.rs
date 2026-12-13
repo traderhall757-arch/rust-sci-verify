@@ -104,7 +104,10 @@
 //! beta quantile follows DiDonato and Morris, ACM TOMS 18 (1992) 360-373
 //! (matching the smaller tail), with Newton steps on ln I in the log-odds
 //! and the closed form x = (p a B(a, b))^(1/a) where (a + b) x <= 1e-17
-//! (from the series DLMF 8.17.8); it is the method of the puruspe fix's
+//! (from the series DLMF 8.17.8), for x or 1 - x whichever tail p is, with
+//! ln(a B(a, b)) for a <= 1/2 from ln Gamma(1 + a) (DLMF 5.7.3) and
+//! Stirling's formula for ln Gamma(b) - ln Gamma(b + a) after shifting b
+//! (DLMF 5.11.1, 5.5.1); it is the method of the puruspe fix's
 //! `invbetai` (part 59), written again here. Its start is upstream's
 //! AS 64 / AS 109 code (Majumder and Bhattacharjee, Applied Statistics 22
 //! (1973); Cran, Martin and Thomas, Applied Statistics 26 (1977)), which

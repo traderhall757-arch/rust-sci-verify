@@ -520,7 +520,7 @@ fn ln_gamma_below_ten(z: f64) -> f64 {
 /// `ln Gamma(2 + t)` for `-1/2 <= t <= 1/2` from its Taylor series (DLMF
 /// 5.7.3 with `ln Gamma(2 + t) = ln(1 + t) + ln Gamma(1 + t)`).
 #[rustfmt::skip]
-fn ln_gamma_near_two(t: f64) -> f64 {
+pub(crate) fn ln_gamma_near_two(t: f64) -> f64 {
     let mut s = 0.0;
     for &c in LN_GAMMA_NEAR_TWO.iter().rev() {
         s = s * t + c;
@@ -533,7 +533,7 @@ fn ln_gamma_near_two(t: f64) -> f64 {
 /// = sum_k B_2k / (2k (2k - 1) z^(2k - 1))`, with 8 terms: for `z >= 10`
 /// the first omitted term is below 2e-18.
 #[rustfmt::skip]
-fn ln_gamma_stirling_rest(z: f64) -> f64 {
+pub(crate) fn ln_gamma_stirling_rest(z: f64) -> f64 {
     let w = 1.0 / (z * z);
     let mut s = 0.0;
     for &c in LN_GAMMA_STIRLING.iter().rev() {

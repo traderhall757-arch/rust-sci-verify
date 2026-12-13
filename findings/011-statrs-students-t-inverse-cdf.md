@@ -215,11 +215,24 @@ b = 193, p = 5.9e-230, quantile 9.3e-293, where rounding ln x = -673 alone
 costs 1.5e-13), F 6.4e-14, t 7.7e-14. `beta_t_f_quantiles_beyond_the_grid`
 in `crates/check-statrs-fix/src/verify.rs` keeps cases with shapes to 1e6,
 shapes and degrees of freedom to 1e-3, infinite degrees of freedom,
-location and scale, and `try_inverse_cdf`. At a = 1e-3 the quantile moves
-by about 1000 times the relative change of the cdf (one ulp of p moves it
-by 1.1e-13), so there it is within 8 ulps of p (6.4e-13 at a = 1e-3,
-b = 5, p = 0.9, quantile 2.2e-47), which is the cdf's own few ulps of error
-multiplied. Property rerun: with statrs patched by 0001 to 0006, every
+location and scale, and `try_inverse_cdf`. At the median of
+a = b = 1e-3 the quantile moves by about 1000 times the relative change of
+the cdf (one ulp of p moves it by 1.1e-13), so there it is within 8 ulps of
+p (2.3e-13), which is the cdf's own few ulps of error multiplied.
+Mutation testing (CI) led to 30,000 more off-grid quantiles (seed 78002,
+shapes and degrees of freedom from 1e-3 to 1e8, p from 5e-324 to
+1 - 1.2e-16), 3,736 of them judged by mpmath. They showed a bug in the
+first version of the patch: where the small one of x and 1 - x is in the
+small-x region but p is the larger tail (Student's t below 0.01 degrees of
+freedom at p near 1/2, or a shape near 1e-3), the solver worked on the
+other tail and lost the small side (t gave -inf for -9.1e180, an F
+quantile of 1.95e-316 was off by 1.4e-5), and ln(a B(a, b)) lost digits
+that the closed form divides by a (2.7e-12 at a = 8.4e-4). The patch now
+takes the closed form for either side, with ln(a B(a, b)) for a <= 1/2
+from ln Gamma(1 + a) and Stirling's formula; of the 3,736 points, 126 were
+over 2e-13 before and 4 are now, all at shapes near 1e-3 and within 2.3
+ulps of p (worst 3.1e-13, where one ulp of p moves the quantile by
+1.4e-13). Property rerun: with statrs patched by 0001 to 0006, every
 `inverse_cdf(cdf(x))` round trip of `Beta` (1,895 points),
 `FisherSnedecor` and `StudentsT` passes or is a convention point, and no
 `Beta`, `FisherSnedecor` or `StudentsT` property point fails.

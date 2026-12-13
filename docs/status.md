@@ -2363,9 +2363,16 @@ _Updated at the end of every session. Start here._
   pmf (part 79's). New test
   `beta_t_f_quantiles_beyond_the_grid` in `verify.rs` (mpmath values at
   shapes to 1e6 and down to 1e-3, infinite freedom, location and scale,
-  `try_inverse_cdf`). At a = 1e-3 the quantile moves 1000 times the
-  relative change of the cdf, so there it is within 8 ulps of p (6.4e-13 at
-  b = 5, p = 0.9), not 2e-13. No new finding; nothing went to any other
+  `try_inverse_cdf`). At the median of a = b = 1e-3 the quantile moves
+  1000 times the relative change of the cdf, so there it is within 8 ulps
+  of p (2.3e-13), not 2e-13. Mutation testing led to 30,000 more off-grid
+  quantiles (seed 78002, 3,736 judged by mpmath), which found a bug in the
+  first version: a small side of the root in the small-x region with p the
+  larger tail (t below 0.01 degrees of freedom gave -inf; F lost digits at
+  shapes near 1e-3). Fixed in the patch (closed form for either side,
+  ln(a B(a, b)) for a <= 1/2 from ln Gamma(1 + a) and Stirling's formula);
+  4 of the 3,736 points are over 2e-13 (worst 3.1e-13, all within 2.3 ulps
+  of p at shapes near 1e-3). No new finding; nothing went to any other
   project; next finding number 144.
 
 ## Next

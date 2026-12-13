@@ -626,7 +626,10 @@ pub fn inv_beta_reg(a: f64, b: f64, x: f64) -> f64 {
 /// Below the median (`p < 1/2`) the root of `I_x(a, b) = p` is sought, at or
 /// above it that of `I_y(b, a) = 1 - p` (exact for `p >= 1/2`) in
 /// `y = 1 - x`, so the smaller tail is always matched to full relative
-/// accuracy.
+/// accuracy. A root whose `x` or `1 - x` lies in the small-x region of
+/// `inv_beta_reg_lower` comes from the closed form there whichever tail is
+/// smaller, so that the small one of `x` and `1 - x` and the logarithm keep
+/// their digits where it underflows.
 #[rustfmt::skip]
 pub(crate) fn inv_beta_reg_odds(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
     if p.is_nan() || !a.is_finite() || !b.is_finite() {
@@ -636,10 +639,26 @@ pub(crate) fn inv_beta_reg_odds(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
     } else if p >= 1.0 {
         (1.0, 0.0, f64::INFINITY)
     } else if p < 0.5 {
-        inv_beta_reg_lower(a, b, p)
+        // A root so close to 1 that `1 - x` is in the small-x region of
+        // `I_y(b, a) = 1 - p` comes from there, so that `1 - x` and the
+        // logarithm keep their digits where `1 - x` underflows.
+        let (_, _, ln_bound, ln_small) = inv_beta_reg_terms(b, a, 1.0 - p);
+        if ln_bound <= ln_small {
+            let (y, x, s) = inv_beta_reg_small(ln_bound);
+            (x, y, -s)
+        } else {
+            inv_beta_reg_lower(a, b, p)
+        }
     } else {
-        let (y, x, s) = inv_beta_reg_lower(b, a, 1.0 - p);
-        (x, y, -s)
+        // Likewise a root in the small-x region of `I_x(a, b) = p` comes
+        // from there although `p` is the larger tail.
+        let (_, _, ln_bound, ln_small) = inv_beta_reg_terms(a, b, p);
+        if ln_bound <= ln_small {
+            inv_beta_reg_small(ln_bound)
+        } else {
+            let (y, x, s) = inv_beta_reg_lower(b, a, 1.0 - p);
+            (x, y, -s)
+        }
     }
 }
 
@@ -653,11 +672,60 @@ const BETA_INV_TINY: f64 = 1e-290;
 #[rustfmt::skip]
 const BETA_INV_SMALL_X: f64 = 1e-17;
 
+/// For `inv_beta_reg_lower` and `inv_beta_reg_odds`: `ln B'` with
+/// `B' = beta_power_scale(a, b)`, `ln(a B(a, b))`, the logarithm of the
+/// small-x root `(p a B(a, b))^(1 / a)` and that of the edge of the small-x
+/// region, `1e-17 / (a + b)`, for finite `a, b > 0` and `0 < p <= 1`.
+#[rustfmt::skip]
+fn inv_beta_reg_terms(a: f64, b: f64, p: f64) -> (f64, f64, f64, f64) {
+    let (c, _) = sum_and_error(a, b);
+    let ln_scale = beta_power_scale(a, b).ln();
+    let ln_a_beta = if a <= 0.5 {
+        ln_a_beta_small_a(a, b)
+    } else {
+        a.ln() - ln_scale - a * (b / a).ln_1p() - b * (a / b).ln_1p()
+    };
+    let ln_bound = (p.ln() + ln_a_beta) / a;
+    (ln_scale, ln_a_beta, ln_bound, BETA_INV_SMALL_X.ln() - c.ln())
+}
+
+/// `ln(a B(a, b))` for `0 < a <= 1/2` and finite `b > 0`, as
+/// `ln Gamma(1 + a) + (ln Gamma(b) - ln Gamma(b + a))`, with an absolute
+/// error of a few ulps of `a` (of the size of the result) rather than of 1:
+/// the small-x root divides it by `a`. `ln Gamma(1 + a)` comes from its
+/// Taylor series (DLMF 5.7.3). The difference is shifted up to `z >= 10`
+/// with `Gamma(z + 1) = z Gamma(z)` (DLMF 5.5.1), each step adding
+/// `ln(1 + a / z)`, and there Stirling's formula (DLMF 5.11.1) gives
+/// `ln Gamma(z) - ln Gamma(z + a) = a - a ln z - (z + a - 1/2) ln(1 + a / z)
+/// + mu(z) - mu(z + a)`, whose terms are all of the size of `a`
+/// (`mu` is the remainder of Stirling's series, at most 1/120 there).
+#[rustfmt::skip]
+fn ln_a_beta_small_a(a: f64, b: f64) -> f64 {
+    let mut z = b;
+    let mut diff = 0.0;
+    while z < 10.0 {
+        diff += (a / z).ln_1p();
+        z += 1.0;
+    }
+    diff += a - a * z.ln() - (z + a - 0.5) * (a / z).ln_1p()
+        + (gamma::ln_gamma_stirling_rest(z) - gamma::ln_gamma_stirling_rest(z + a));
+    (gamma::ln_gamma_near_two(a) - a.ln_1p()) + diff
+}
+
+/// The root `x`, `1 - x` and `ln(x / (1 - x))` from `ln x` in the small-x
+/// region of `inv_beta_reg_lower`.
+#[rustfmt::skip]
+fn inv_beta_reg_small(ln_x: f64) -> (f64, f64, f64) {
+    let x = ln_x.exp();
+    (x, 1.0 - x, ln_x - (-x).ln_1p())
+}
+
 /// The root `x` of `I_x(a, b) = p` for finite `a, b > 0` and `0 < p < 1/2`
 /// (or `p = 1/2`), with `1 - x` and `ln(x / (1 - x))`.
 ///
 /// Where the root is so small that `(a + b) x <= 1e-17`, the tail is
-/// `x^a / (a B(a, b))` to within `1e-17` relative, and the root is
+/// `x^a / (a B(a, b))` to within `1e-17` relative (so the root is within
+/// `1e-17 / a`), and the root is
 /// `ln x = (ln p + ln(a B(a, b))) / a`, with
 /// `ln(a B(a, b)) = ln a - ln(R(a) R(b) / R(a + b)) - a ln(1 + b / a) - b ln(1 + a / b)`
 /// from the form of `beta_power_terms` (every term of the size of the
@@ -704,13 +772,9 @@ fn inv_beta_reg_lower(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
     }
     let ln_p = p.ln();
     let (c, _) = sum_and_error(a, b);
-    let ln_scale = beta_power_scale(a, b).ln();
-    let ln_a_beta = a.ln() - ln_scale - a * (b / a).ln_1p() - b * (a / b).ln_1p();
-    let ln_bound = (ln_p + ln_a_beta) / a;
-    let ln_small = BETA_INV_SMALL_X.ln() - c.ln();
+    let (ln_scale, ln_a_beta, ln_bound, ln_small) = inv_beta_reg_terms(a, b, p);
     if ln_bound <= ln_small {
-        let x = ln_bound.exp();
-        return (x, 1.0 - x, ln_bound - (-x).ln_1p());
+        return inv_beta_reg_small(ln_bound);
     }
     // The root lies above x = 1e-17 / (a + b), and on one side of the bound.
     let bound = if ln_bound < 0.0 {

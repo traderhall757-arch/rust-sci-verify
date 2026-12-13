@@ -1966,40 +1966,85 @@ fn beta_t_f_quantiles_beyond_the_grid() {
         (1e6, 2.0, 1e-300, 0.9993029192110433),
         (2.0, 1e6, 1e-10, 1.4142195219633899e-11),
         (0.05, 0.05, 1e-5, 9.711823602720157e-95),
+        // A root in the small-x region with p above the median, at a shape
+        // near 1e-3, where ln(a B(a, b)) is divided by a (found by mutation
+        // testing; the first version of the patch was off by 6.2e-13).
+        (
+            0.0010591896292698759,
+            8.81807860149246,
+            0.5009323021383764,
+            2.428672393495198e-285,
+        ),
     ] {
         let got = dog.time(|| beta_dist(a, b).inverse_cdf(p));
         close(got, want, &format!("Beta({a}, {b}) quantile at {p}"));
     }
-    // At a = 1e-3 the quantile moves by about 1000 times the relative change
-    // of the cdf (at the median of a = b = 1e-3 the density is 0.002, and
-    // for b = 5 the root is close to (p a B(a, b))^(1/a)), so one ulp of p
-    // moves it by about 1.1e-13 of itself, and the few ulps of error of the
-    // cdf come back multiplied: 8 ulps of p is the bound here.
-    for (a, b, p, want) in [
-        (1e-3, 1e-3, 0.5, 0.5),
-        (1e-3, 5.0, 0.9, 2.1779014876306478e-47),
-    ] {
-        let got = dog.time(|| beta_dist(a, b).inverse_cdf(p));
-        assert!(
-            (got - want).abs() <= 8.0 * 1.1e-13 * want,
-            "Beta({a}, {b}) quantile at {p}: got {got}, want {want}"
-        );
-    }
+    // At the median of a = b = 1e-3 the density is 0.002, so the quantile
+    // moves by about 1000 times the relative change of the cdf: one ulp of
+    // p moves it by about 1.1e-13 of itself, and the few ulps of error of
+    // the cdf come back multiplied. 8 ulps of p is the bound here.
+    let got = dog.time(|| beta_dist(1e-3, 1e-3).inverse_cdf(0.5));
+    assert!(
+        (got - 0.5).abs() <= 8.0 * 1.1e-13 * 0.5,
+        "Beta(1e-3, 1e-3) median: got {got}"
+    );
+    // For b = 5 the root is in the small-x region, from the closed form.
+    close(
+        dog.time(|| beta_dist(1e-3, 5.0).inverse_cdf(0.9)),
+        2.1779014876306478e-47,
+        "Beta(1e-3, 5) quantile at 0.9",
+    );
     for (d1, d2, p, want) in [
         (1e6, 1e6, 0.5, 1.0),
         (1e6, 3.0, 1e-50, 0.012749481021292688),
         (0.1, 0.1, 0.999, 1.0296727380014417e54),
         (3.0, 1e6, 1e-300, 8.059955740106158e-201),
+        // z in the small-x region with p above the median, and 1 - z in it
+        // with p below (found by mutation testing; the first version was
+        // off by 2.7e-12 and 8.8e-13).
+        (
+            0.0016802167545463954,
+            19.62300625914447,
+            0.6906473046950432,
+            3.2429112485878715e-189,
+        ),
+        (
+            12.653512086855056,
+            0.0013093580107575665,
+            0.11226993368011906,
+            1.0725191624761409e76,
+        ),
     ] {
         let got = dog.time(|| fisher_snedecor(d1, d2).inverse_cdf(p));
         close(got, want, &format!("F({d1}, {d2}) quantile at {p}"));
     }
+    // A subnormal F quantile from the logarithm of the odds (the first
+    // version, through z / (1 - z) with z subnormal, was off by 1.4e-5).
+    let got = dog.time(|| {
+        fisher_snedecor(0.0018855408353318386, 1.773337895272595).inverse_cdf(0.5005777454117193)
+    });
+    assert!(
+        (got - 1.9502739e-316).abs() <= 2.0 * 5e-324,
+        "subnormal F quantile: got {got:e}"
+    );
     for (df, p, want) in [
         (0.01, 0.1, -3.9604401371524467e68),
         (0.05, 0.4, -9.890410499368251),
         (3.0, 0.500000000000001, 2.718524451901454e-15),
         (1e7, 1e-300, -37.048368428741476),
         (2e5, 0.3, -0.5244013484697311),
+        // Below 1e-2 degrees of freedom z underflows while 2 min(p, 1 - p)
+        // is above 1/2: the first version gave -inf and 1.16e160 here.
+        (
+            0.0015559916019637766,
+            0.2598664459444858,
+            -9.052640990626305e180,
+        ),
+        (
+            0.0013281501756338397,
+            0.6950663932946086,
+            9.182514786446222e159,
+        ),
     ] {
         let got = dog.time(|| students_t(df).inverse_cdf(p));
         close(got, want, &format!("t({df}) quantile at {p}"));
