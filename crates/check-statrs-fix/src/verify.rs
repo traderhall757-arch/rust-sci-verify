@@ -669,6 +669,10 @@ fn agree_where_unchanged() {
             (1.0, f64::NEG_INFINITY),
             (f64::NAN, 1.0),
             (1.0, f64::NAN),
+            (f64::NAN, 0.0),
+            (f64::NAN, f64::INFINITY),
+            (0.0, f64::NAN),
+            (f64::NAN, f64::NAN),
         ] {
             assert_eq!(
                 gamma::checked_gamma_lr(a, x)
