@@ -1170,6 +1170,21 @@ fn beta_reg_limits() {
             "beta_reg({a}, {b}, {x}) = {got}, want {want}"
         );
     }
+    // I_0(a, b) = 0 and I_1(a, b) = 1 exactly, also for shapes so small or
+    // large that the general formulas lose them (a = 5e-324, b = 2.5 gives
+    // 1 at x = 0 there, and b = 1e300 gives NaN at x = 1).
+    for (a, b) in [(2.5, 3.5), (5e-324, 2.5), (1e-300, 1e300), (1e300, 0.5)] {
+        assert_eq!(
+            beta::beta_reg(a, b, 0.0).to_bits(),
+            0f64.to_bits(),
+            "I_0({a}, {b})"
+        );
+        assert_eq!(
+            beta::beta_reg(a, b, 1.0).to_bits(),
+            1f64.to_bits(),
+            "I_1({a}, {b})"
+        );
+    }
 }
 
 /// The limits that statrs rejected and the patch returns: P(a, 0) = 0,
