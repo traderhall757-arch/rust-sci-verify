@@ -6,7 +6,10 @@
 - **Severity:** high (silently wrong answers, off by up to a factor of 1e187
   in the tails and up to 67% in the bulk for large df; an endless loop; a
   panic)
-- **Status:** approved (Claude, checklist complete, 2026-10-14)
+- **Status:** approved (Claude, checklist complete, 2026-10-14). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch](../fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch)
+  (Milestone 7, part 78, 2026-12-13; section "Fix"). Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 219 of 513 points of `reference/data/t_ppf.jsonl`
   (tolerance 2e-13); the exact list is `T_PPF` in
   `crates/check-statrs/src/expected.rs`, the report is
@@ -170,3 +173,53 @@ Boost.Math computes Student's t quantiles with Hill's algorithm (ACM 396)
 for most df and refines with Halley steps on the cdf, and works with both y
 and 1 - y, so none of the cancellations above occur. SciPy is also wrong at
 36 grid points (report: "both wrong"); its errors differ from statrs's.
+
+
+## Fix
+
+Milestone 7, part 78 (2026-12-13): [fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch](../fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch)
+gives `StudentsT::inverse_cdf` the new solver of finding 020's fix,
+`inv_beta_reg_odds(a, b, p)`, the method of the puruspe fix's `invbetai`
+(Milestone 5, part 59) written again for statrs: it returns the root x,
+1 - x and s = ln(x / (1 - x)), each to full relative accuracy. Below the
+median it solves I_x(a, b) = p, at or above it I_y(b, a) = 1 - p (exact
+there), so the smaller tail is always the one matched (DiDonato and
+Morris, ACM TOMS 18 (1992) 360-373). Where (a + b) x <= 1e-17 the tail is
+x^a / (a B(a, b)) to 1e-17 (the series DLMF 8.17.8), so the root comes in
+closed form from logarithms and stays exact where x underflows. Elsewhere
+it takes at most 200 bounded Newton steps on ln I - ln p in s, carrying x
+and 1 - x together, inside a bracket that bisection in s keeps (ln I is
+concave in s, because the density of s is log-concave), and stops at an
+ulp of 1 in s. Below 1e-290 the logarithm of the tail comes from the
+continued fraction and its prefactor separately. The start is upstream's
+AS 64 / AS 109 code computed in s, with sqrt(-2 ln p) in place of
+sqrt(-ln(p^2)). The quantile is |t| = sqrt(df) sqrt((1 - z) / z) from z and
+1 - z as the solver returns them, or exp((ln df - s) / 2) where z
+underflows, so 1 - z is never formed by subtraction (the cause near the
+median and at large df), nothing overflows in the tails, and the loop and
+the panic of `inv_beta_reg` are gone. Infinite degrees of freedom give the
+normal quantile, as `Normal::inverse_cdf` computes it (statrs looped
+there). Verified as `statrs_fix::distribution::StudentsT::inverse_cdf`
+([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): no point
+of `t_ppf` is crate wrong; worst relative error 7.5e-14 on 513 points
+(df = 1, p = 1e-300, quantile -3.2e299, inside the 7.7e-14 that rounding
+the logarithm costs there), and CI asserts it stays below the bound in
+`crates/check-statrs-fix/src/verify.rs`. All 219 points of this finding
+are cleared (`T_PPF`), and the 87 `StudentsT` round trips of the property
+checks pass. Off the grid, 1,200 random points (Python `random.Random(78001)`), 400 each
+for the beta, F and t quantiles; shapes and degrees of freedom spread on a
+log scale from 0.05 to 3e5 (t: to 1e7), p from 1e-300 to 1 - 1e-15 with
+half above 0.5) were judged by mpmath (`reference`'s
+`_mp_betaincinv_logit` at 40 digits): worst beta 1.3e-13 (a = 0.79,
+b = 193, p = 5.9e-230, quantile 9.3e-293, where rounding ln x = -673 alone
+costs 1.5e-13), F 6.4e-14, t 7.7e-14. `beta_t_f_quantiles_beyond_the_grid`
+in `crates/check-statrs-fix/src/verify.rs` keeps cases with shapes to 1e6,
+shapes and degrees of freedom to 1e-3, infinite degrees of freedom,
+location and scale, and `try_inverse_cdf`. At a = 1e-3 the quantile moves
+by about 1000 times the relative change of the cdf (one ulp of p moves it
+by 1.1e-13), so there it is within 8 ulps of p (6.4e-13 at a = 1e-3,
+b = 5, p = 0.9, quantile 2.2e-47), which is the cdf's own few ulps of error
+multiplied. Property rerun: with statrs patched by 0001 to 0006, every
+`inverse_cdf(cdf(x))` round trip of `Beta` (1,895 points),
+`FisherSnedecor` and `StudentsT` passes or is a convention point, and no
+`Beta`, `FisherSnedecor` or `StudentsT` property point fails.

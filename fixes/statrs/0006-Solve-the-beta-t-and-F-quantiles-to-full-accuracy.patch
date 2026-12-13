@@ -1,0 +1,617 @@
+From 7872643007e43c262a78c10ca2f1df55147413a9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 15:17:18 +0000
+Subject: [PATCH] Solve the beta, t and F quantiles to full accuracy
+
+This patch replaces `inv_beta_reg` (which `Beta`, `StudentsT` and
+`FisherSnedecor` use for their quantiles) with a solver that cannot loop
+or panic and finds the root to full relative accuracy, and has
+`StudentsT::inverse_cdf` and `FisherSnedecor::inverse_cdf` build their
+answers from the root without cancellation. No code is copied from any
+library; the start value keeps the AS 64 / AS 109 code (MIT, from the
+`special` crate) that was already here.
+
+## What was wrong
+
+- `inv_beta_reg` took Newton steps on I_x(a, b) - p with no limit on the
+  number of steps. Where the density in the step overflowed (a = 5e7,
+  b = 1/2, as for Student's t with 1e8 degrees of freedom, or the F
+  distribution with d1 = 1000 at p = 1e-100) it never returned.
+- It formed sqrt(-ln(p^2)), which is NaN for p below about 1.5e-162, and
+  then panicked on an out-of-range argument.
+- Its stopping test was absolute and its start was clamped to
+  [1e-4, 0.9999], so roots below about 1e-15 came back with no correct
+  digits (1.56e-11 for a true 2.7e-400), and a root near 1 lost the
+  digits of 1 - x.
+- `StudentsT::inverse_cdf` formed sqrt(df (1 - z) / z), losing 1 - z
+  near p = 1/2 and overflowing in the far tails, and never returned for
+  infinite degrees of freedom. `FisherSnedecor::inverse_cdf` formed
+  d2 / (d1 (1 / z - 1)), which loses everything where z is close to 1
+  (+inf for a true 1.0e15, 4.5e15 for a true 8.5e38).
+
+## How it is computed now
+
+- `inv_beta_reg_odds(a, b, p)` (crate-private) returns the root x, 1 - x
+  and ln(x / (1 - x)), each to full relative accuracy. Below the median
+  it solves I_x(a, b) = p, at or above it I_y(b, a) = 1 - p (1 - p is
+  exact there), so the smaller tail is always the one matched, as in
+  DiDonato and Morris, ACM TOMS 18 (1992) 360-373.
+- Where (a + b) x <= 1e-17 the tail is x^a / (a B(a, b)) to 1e-17, so
+  the root is solved in closed form in logarithms (it stays exact where
+  x underflows). Elsewhere it takes Newton steps on ln I - ln p in
+  s = ln(x / (1 - x)), carrying x and 1 - x together along the logistic
+  curve; ln I is concave in s (the density of s is log-concave), so the
+  iteration converges from any start once it has stepped past the root.
+  Steps are bounded, kept inside the bracket found so far (bisecting in
+  s when a step would leave it), and limited to 200; the iteration stops
+  at an ulp of 1 in s or when steps stop shrinking at the rounding level.
+  Tails below 1e-290 are evaluated through the logarithm of the
+  continued fraction and its prefactor (`beta_cf`,
+  `beta_power_exponent`), away from subnormals. The method is the one
+  used for the inverse incomplete beta in a sibling fix of this project
+  (written again here, not copied).
+- The start is AS 64 / AS 109 as before, computed in s, with
+  sqrt(-2 ln p) in place of sqrt(-ln(p^2)), and moved onto the bound
+  (p a B(a, b))^(1/a), which is below the root for b >= 1 and above it
+  for b <= 1.
+- `StudentsT::inverse_cdf` takes |t| = sqrt(df) sqrt((1 - z) / z), or
+  exp((ln df - s) / 2) where z underflows, and the normal quantile for
+  infinite degrees of freedom (as `Normal::inverse_cdf` computes it).
+  `FisherSnedecor::inverse_cdf` takes (d2 / d1) z / (1 - z), or
+  exp(s + ln d2 - ln d1) where that ratio underflows or overflows.
+
+## Accuracy
+
+Against mpmath at 50 digits on the grids of rust-sci-verify (tolerance
+2e-13), every finite point now passes: the beta quantile on 1620 points
+(a, b from 0.1 to 1e4, p from 5e-324 to 1 - 1e-15; worst 7.9e-14), the t
+quantile on 513 points (df from 0.1 to 1e8, worst 7.5e-14) and the F
+quantile on 1620 points (d1, d2 from 0.5 to 1e5, worst 5.8e-14). Before,
+479, 219 and 724 of them failed.
+
+New tests check closed forms (a = b = 1/2, a = 1, b = 1; df = 1 and 2;
+F with d1 = 2), the formerly looping and panicking cases, infinite
+degrees of freedom, and round trips through `beta_reg`.
+---
+ src/distribution/fisher_snedecor.rs |  30 ++-
+ src/distribution/students_t.rs      |  49 +++-
+ src/function/beta.rs                | 362 +++++++++++++++++++---------
+ 3 files changed, 323 insertions(+), 118 deletions(-)
+
+diff --git a/src/distribution/fisher_snedecor.rs b/src/distribution/fisher_snedecor.rs
+index 06ca916..17d95ce 100644
+--- a/src/distribution/fisher_snedecor.rs
++++ b/src/distribution/fisher_snedecor.rs
+@@ -213,7 +213,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+     ///
+     /// ```text
+     /// z = I^{-1}_(x)(d1 / 2, d2 / 2)
+-    /// d2 / (d1 (1 / z - 1))
++    /// d2 z / (d1 (1 - z))
+     /// ```
+     ///
+     /// where `d1` is the first degree of freedom, `d2` is
+@@ -223,8 +223,16 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+         if !(0.0..=1.0).contains(&x) {
+             panic!("x must be in [0, 1]");
+         } else {
+-            let z = beta::inv_beta_reg(self.freedom_1 / 2.0, self.freedom_2 / 2.0, x);
+-            self.freedom_2 / (self.freedom_1 * (1.0 / z - 1.0))
++            // z / (1 - z) from the root and its complement, both to full
++            // relative accuracy (no `1 / z - 1`), or from its logarithm where
++            // the ratio underflows or overflows.
++            let (z, y, s) = beta::inv_beta_reg_odds(self.freedom_1 / 2.0, self.freedom_2 / 2.0, x);
++            let ratio = z / y;
++            if ratio.is_normal() {
++                self.freedom_2 / self.freedom_1 * ratio
++            } else {
++                (s + self.freedom_2.ln() - self.freedom_1.ln()).exp()
++            }
+         }
+     }
+ }
+@@ -654,4 +662,20 @@ mod tests {
+             max_relative = 1e-13
+         );
+     }
++
++    #[test]
++    fn test_inverse_cdf_closed_forms() {
++        // True values from mpmath at 80 digits: p / (1 - p) for (2, 2) and
++        // (d2 / 2)((1 - p)^(-2 / d2) - 1) for d1 = 2.
++        for (freedom_1, freedom_2, p, expected) in [
++            (2.0, 2.0, 1e-300, 1e-300),
++            (2.0, 2.0, 0.999999, 999998.9999712444),
++            (2.0, 10.0, 1e-300, 1e-300),
++            (2.0, 10.0, 0.999999, 74.24465962259993),
++            (2.0, 1e5, 0.5, 0.6931519851122863),
++        ] {
++            let d = FisherSnedecor::new(freedom_1, freedom_2).unwrap();
++            crate::prec::assert_relative_eq!(d.inverse_cdf(p), expected, max_relative = 1e-13);
++        }
++    }
+ }
+diff --git a/src/distribution/students_t.rs b/src/distribution/students_t.rs
+index 2ebb206..f50afc8 100644
+--- a/src/distribution/students_t.rs
++++ b/src/distribution/students_t.rs
+@@ -1,5 +1,5 @@
+ use crate::distribution::{Continuous, ContinuousCDF};
+-use crate::function::{beta, gamma};
++use crate::function::{beta, erf, gamma};
+ use crate::statistics::*;
+ use core::f64::consts as f64_consts;
+ #[cfg(not(feature = "std"))]
+@@ -245,12 +245,22 @@ impl ContinuousCDF<f64, f64> for StudentsT {
+     fn inverse_cdf(&self, x: f64) -> f64 {
+         // first calculate inverse_cdf for normal Student's T
+         assert!((0.0..=1.0).contains(&x));
++        if self.freedom.is_infinite() {
++            // the normal quantile, as in `Normal::inverse_cdf`
++            return self.location - self.scale * f64_consts::SQRT_2 * erf::erfc_inv(2.0 * x);
++        }
++        // With z = I^{-1}_{2 min(x, 1 - x)}(df / 2, 1 / 2), |t| = sqrt(df (1 - z) / z).
++        // The solver returns z, 1 - z and ln(z / (1 - z)) to full relative
++        // accuracy, so 1 - z is never formed by subtraction, and where z
++        // underflows |t| comes from the logarithm.
+         let x1 = if x >= 0.5 { 1.0 - x } else { x };
+-        let a = 0.5 * self.freedom;
+-        let b = 0.5;
+-        let mut y = beta::inv_beta_reg(a, b, 2.0 * x1);
+-        y = (self.freedom * (1. - y) / y).sqrt();
+-        y = if x >= 0.5 { y } else { -y };
++        let (z, y, s) = beta::inv_beta_reg_odds(0.5 * self.freedom, 0.5, 2.0 * x1);
++        let size = if z >= f64::MIN_POSITIVE {
++            self.freedom.sqrt() * (y / z).sqrt()
++        } else {
++            (0.5 * (self.freedom.ln() - s)).exp()
++        };
++        let y = if x >= 0.5 { size } else { -size };
+         // generalised Student's T is related to normal Student's T by `Y = μ + σ X`
+         // where `X` is distributed as Student's T, so this result has to be scaled and shifted back
+         // formally: F_Y(t) = P(Y <= t) = P(X <= (t - μ) / σ) = F_X((t - μ) / σ)
+@@ -1242,4 +1252,31 @@ mod tests {
+             prec::assert_relative_eq!(d.sf(-x), expected, max_relative = 1e-13);
+         }
+     }
++
++    #[test]
++    fn test_inv_cdf_closed_forms_and_tails() {
++        // True values from mpmath at 80 digits: -cot(pi p) for df = 1 and
++        // (2p - 1) / sqrt(2p(1 - p)) for df = 2, then the df = 1e8 root.
++        for (freedom, p, expected) in [
++            (1.0, 1e-300, -3.1830988618379066e299),
++            (1.0, 0.4999999999, -3.1415929135263347e-10),
++            (1.0, 0.75, 1.0),
++            (2.0, 1e-300, -7.071067811865475e149),
++            (2.0, 0.9, 1.885618083164127),
++            (1e8, 0.01, -2.326347911331584),
++        ] {
++            let d = StudentsT::new(0.0, 1.0, freedom).unwrap();
++            prec::assert_relative_eq!(d.inverse_cdf(p), expected, max_relative = 1e-13);
++        }
++        // past the largest double
++        let d = StudentsT::new(0.0, 1.0, 1.0).unwrap();
++        assert_eq!(d.inverse_cdf(5e-324), f64::NEG_INFINITY);
++        // infinite freedom is the normal distribution (it looped forever)
++        let d = StudentsT::new(1.0, 2.0, f64::INFINITY).unwrap();
++        prec::assert_relative_eq!(
++            d.inverse_cdf(0.01),
++            1.0 - 2.0 * 2.326347874040841,
++            max_relative = 1e-13
++        );
++    }
+ }
+diff --git a/src/function/beta.rs b/src/function/beta.rs
+index 514ed27..68b38a7 100644
+--- a/src/function/beta.rs
++++ b/src/function/beta.rs
+@@ -688,7 +688,190 @@ fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
+     (s, (a - (s - bv)) + (b - bv))
+ }
+ 
+-/// Computes the inverse of the regularized incomplete beta function
++/// Computes the inverse of the regularized incomplete beta function: the
++/// `x` with `I_x(a, b) = p` (see [`beta_reg`]), for `a > 0`, `b > 0` and
++/// `0 <= p <= 1`.
++///
++/// The root has full relative accuracy for every `p`, down to the smallest
++/// subnormal double: it is `0` where the root is below the smallest positive
++/// double, and `1` where `1 - x` is below half an ulp of 1. NaN for an
++/// infinite shape, and (where debug assertions are off) for a NaN `p` or
++/// shape.
++pub fn inv_beta_reg(a: f64, b: f64, x: f64) -> f64 {
++    debug_assert!((0.0..=1.0).contains(&x) && a > 0.0 && b > 0.0);
++    inv_beta_reg_odds(a, b, x).0
++}
++
++/// The root `x` of [`inv_beta_reg`] with `1 - x` and `ln(x / (1 - x))`,
++/// for `a > 0`, `b > 0` and `0 <= p <= 1`. `x` and `1 - x` both have full
++/// relative accuracy and the logarithm an error of a few ulps of its size,
++/// so a caller that turns the root into another variable, such as
++/// Student's t or the F ratio, keeps its digits where `x` is close to 1
++/// (from `1 - x`) and where `x` underflows (from the logarithm).
++///
++/// Below the median (`p < 1/2`) the root of `I_x(a, b) = p` is sought, at or
++/// above it that of `I_y(b, a) = 1 - p` (exact for `p >= 1/2`) in
++/// `y = 1 - x`, so the smaller tail is always matched to full relative
++/// accuracy.
++pub(crate) fn inv_beta_reg_odds(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
++    if p.is_nan() || !a.is_finite() || !b.is_finite() {
++        (f64::NAN, f64::NAN, f64::NAN)
++    } else if p <= 0.0 {
++        (0.0, 1.0, f64::NEG_INFINITY)
++    } else if p >= 1.0 {
++        (1.0, 0.0, f64::INFINITY)
++    } else if p < 0.5 {
++        inv_beta_reg_lower(a, b, p)
++    } else {
++        let (y, x, s) = inv_beta_reg_lower(b, a, 1.0 - p);
++        (x, y, -s)
++    }
++}
++
++/// Tail probabilities below this are handled through their logarithms in
++/// `inv_beta_reg_lower`, away from the subnormal range.
++const BETA_INV_TINY: f64 = 1e-290;
++
++/// Where `(a + b) x` is at most this, `I_x(a, b) = x^a / (a B(a, b))` to
++/// within this relative error (the region of `beta_reg_small_x`).
++const BETA_INV_SMALL_X: f64 = 1e-17;
++
++/// The root `x` of `I_x(a, b) = p` for finite `a, b > 0` and `0 < p < 1/2`
++/// (or `p = 1/2`), with `1 - x` and `ln(x / (1 - x))`.
++///
++/// Where the root is so small that `(a + b) x <= 1e-17`, the tail is
++/// `x^a / (a B(a, b))` to within `1e-17` relative, and the root is
++/// `ln x = (ln p + ln(a B(a, b))) / a`, with
++/// `ln(a B(a, b)) = ln a - ln(R(a) R(b) / R(a + b)) - a ln(1 + b / a) - b ln(1 + a / b)`
++/// from the form of `beta_power_terms` (every term of the size of the
++/// result), so `ln x` stays finite where `x` underflows. For `b >= 1` that
++/// root is a lower bound on the true one everywhere (`I_x(a, b) <=
++/// x^a / (a B(a, b))`), for `b <= 1` an upper bound.
++///
++/// Elsewhere, Newton's method on the logarithm of the tail in
++/// `s = ln(x / (1 - x))`: `G(s) = ln I_x(a, b) - ln p` is increasing, with
++/// `dG/ds = x^a (1 - x)^b / B(a, b) / I_x(a, b)`, and concave (the density
++/// of `s`, proportional to `e^(a s) / (1 + e^s)^(a + b)`, is log-concave, so
++/// its cdf is too), so after at most one step past the root the iterates
++/// approach it from below. `x` and `1 - x` are both carried and moved along
++/// the logistic curve by each step, so neither is formed as 1 minus the
++/// other. Steps are bounded (16 in `s`) and kept inside the bracket found
++/// so far, with a bisection in `s` when a step would leave it; the iteration
++/// stops when a step changes `s` by less than an ulp of 1, or when the
++/// steps stop shrinking at the level of the rounding errors (below 1e-8).
++/// Where `I_x(a, b)` is below 1e-290 its logarithm comes from the continued
++/// fraction of `beta_cf` and the logarithm of its prefactor. This works
++/// with the smaller tail as DiDonato and Morris, ACM TOMS 18 (1992)
++/// 360-373, do, and is the method of the inverse in this crate's patched
++/// sibling, the `puruspe` fix, written again here; no code is copied from
++/// any library.
++fn inv_beta_reg_lower(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
++    const MAX_ITERATIONS: usize = 200;
++    const MAX_STEP: f64 = 16.0;
++    // s for x < 1, from ln x.
++    fn odds(ln_x: f64) -> f64 {
++        ln_x - (-ln_x.exp()).ln_1p()
++    }
++    // Whether the root estimate (x, y) lies beyond (x0, y0) in s, comparing
++    // the smaller of x and 1 - x.
++    fn beyond((x, y): (f64, f64), (x0, y0): (f64, f64)) -> bool {
++        if x <= 0.5 && x0 <= 0.5 {
++            x > x0
++        } else {
++            y < y0
++        }
++    }
++    fn with_odds((x, y): (f64, f64)) -> (f64, f64, f64) {
++        (x, y, x.ln() - y.ln())
++    }
++    let ln_p = p.ln();
++    let (c, _) = sum_and_error(a, b);
++    let ln_scale = beta_power_scale(a, b).ln();
++    let ln_a_beta = a.ln() - ln_scale - a * (b / a).ln_1p() - b * (a / b).ln_1p();
++    let ln_bound = (ln_p + ln_a_beta) / a;
++    let ln_small = BETA_INV_SMALL_X.ln() - c.ln();
++    if ln_bound <= ln_small {
++        let x = ln_bound.exp();
++        return (x, 1.0 - x, ln_bound - (-x).ln_1p());
++    }
++    // The root lies above x = 1e-17 / (a + b), and on one side of the bound.
++    let bound = if ln_bound < 0.0 {
++        odds(ln_bound)
++    } else {
++        f64::INFINITY
++    };
++    let start = inv_beta_reg_start(a, b, p, ln_p, ln_a_beta);
++    let start = if b >= 1.0 {
++        start.max(bound)
++    } else {
++        start.min(bound)
++    };
++    let s = if start.is_nan() {
++        0.0
++    } else {
++        start.clamp(ln_small, 700.0)
++    };
++    let mut x = 1.0 / (1.0 + (-s).exp());
++    let mut y = 1.0 / (1.0 + s.exp());
++    let mut lo = (0.0, 1.0);
++    let mut hi = (1.0, 0.0);
++    let mut last = f64::INFINITY;
++    for _ in 0..MAX_ITERATIONS {
++        let (t, _) = beta_reg_pair(a, b, x, y);
++        let ln_bt = ln_scale - beta_power_exponent(a, b, x, y).1;
++        // Below the mean the tail is `bt / (a beta_cf)` (`beta_reg_pair`).
++        let ln_t = if t < BETA_INV_TINY && x < a / c {
++            ln_bt - (a * beta_cf(a, b, x)).ln()
++        } else {
++            t.ln()
++        };
++        let g = if t >= BETA_INV_TINY && p >= BETA_INV_TINY {
++            (t / p).ln()
++        } else {
++            ln_t - ln_p
++        };
++        if g == 0.0 {
++            return with_odds((x, y));
++        } else if g > 0.0 {
++            hi = (x, y);
++        } else {
++            lo = (x, y);
++        }
++        let dg = (ln_bt - ln_t).exp();
++        let mut ds = -g / dg;
++        // A NaN step (infinity over infinity) is bounded too.
++        if ds.is_nan() || ds.abs() > MAX_STEP {
++            ds = if g > 0.0 { -MAX_STEP } else { MAX_STEP };
++        }
++        let es = ds.exp();
++        let den = y + x * es;
++        let mut next = (x * es / den, y / den);
++        if !(beyond(next, lo) && beyond(hi, next)) {
++            // With no bracket on one side the step can only have
++            // underflowed to 0 or rounded to 1: the root rounds to that.
++            if lo.0 == 0.0 || hi.1 == 0.0 {
++                return with_odds(next);
++            }
++            let r = (lo.0 / lo.1).sqrt() * (hi.0 / hi.1).sqrt();
++            next = (r / (1.0 + r), 1.0 / (1.0 + r));
++            if !(beyond(next, lo) && beyond(hi, next)) {
++                return with_odds((x, y));
++            }
++            ds = f64::INFINITY;
++        }
++        if ds.abs() <= f64::EPSILON || (ds.abs() < 1e-8 && ds.abs() > 0.5 * last) {
++            return with_odds(next);
++        }
++        last = ds.abs();
++        (x, y) = next;
++    }
++    with_odds((x, y))
++}
++
++/// A starting value in `s = ln(x / (1 - x))` for `inv_beta_reg_lower`
++/// (`0 < p <= 1/2`); it sets the number of steps, not the root found.
++/// AS 64's start, with AS 109's (Carter's approximation) for `a, b > 1`,
++/// written in `s` so it neither underflows nor rounds to 1.
+ // This code is based on the implementation in the ["special"][1] crate,
+ // which in turn is based on a [C implementation][2] by John Burkardt. The
+ // original algorithm was published in Applied Statistics and is known as
+@@ -717,7 +900,7 @@ fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
+ // > COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+ // > IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+ // > CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+-pub fn inv_beta_reg(mut a: f64, mut b: f64, mut x: f64) -> f64 {
++fn inv_beta_reg_start(a: f64, b: f64, p: f64, ln_p: f64, ln_a_beta: f64) -> f64 {
+     // Algorithm AS 64
+     // http://www.jstor.org/stable/2346798
+     //
+@@ -742,46 +925,10 @@ pub fn inv_beta_reg(mut a: f64, mut b: f64, mut x: f64) -> f64 {
+     //
+     // x₀ = (αp B(p, q))^(1 / p).
+     //
+-    // The final solution is obtained by the Newton–Raphson method from the
+-    // relation
+-    //
+-    //                    f(x[i - 1])
+-    // x[i] = x[i - 1] - ------------
+-    //                   f'(x[i - 1])
+-    //
+-    // where
+-    //
+-    // f(x) = I(x, p, q) - α.
+-    let ln_beta = ln_beta(a, b);
+-
+-    // Remark AS R83
+-    // http://www.jstor.org/stable/2347779
+-    const SAE: i32 = -30;
+-    const FPU: f64 = 1e-30; // 10^SAE
+-
+-    debug_assert!((0.0..=1.0).contains(&x) && a > 0.0 && b > 0.0);
+-
+-    if x == 0.0 {
+-        return 0.0;
+-    }
+-    if x == 1.0 {
+-        return 1.0;
+-    }
+-
+-    let mut p;
+-    let mut q;
+-
+-    let flip = 0.5 < x;
+-    if flip {
+-        p = a;
+-        a = b;
+-        b = p;
+-        x = 1.0 - x;
+-    }
+-
+-    p = (-(x * x).ln()).sqrt();
+-    q = p - (2.30753 + 0.27061 * p) / (1.0 + (0.99229 + 0.04481 * p) * p);
+-
++    // Hastings' approximation takes sqrt(-2 ln α) (sqrt(-ln(α^2)) underflows
++    // for α below 1.5e-162).
++    let r = (-2.0 * ln_p).sqrt();
++    let q = r - (2.30753 + 0.27061 * r) / (1.0 + (0.99229 + 0.04481 * r) * r);
+     if 1.0 < a && 1.0 < b {
+         // Remark AS R19 and Algorithm AS 109
+         // http://www.jstor.org/stable/2346887
+@@ -795,84 +942,26 @@ pub fn inv_beta_reg(mut a: f64, mut b: f64, mut x: f64) -> f64 {
+         let t = 1.0 / (2.0 * b - 1.0);
+         let h = 2.0 / (s + t);
+         let w = q * (h + r).sqrt() / h - (t - s) * (r + 5.0 / 6.0 - 2.0 / (3.0 * h));
+-        p = a / (a + b * (2.0 * w).exp());
++        // x₀ = a / (a + b exp(2w))
++        (a / b).ln() - 2.0 * w
+     } else {
++        let ln_beta = ln_a_beta - a.ln();
+         let mut t = 1.0 / (9.0 * b);
+         t = 2.0 * b * (1.0 - t + q * t.sqrt()).powf(3.0);
+         if t <= 0.0 {
+-            p = 1.0 - ((((1.0 - x) * b).ln() + ln_beta) / b).exp();
++            let ln_y = (((1.0 - p) * b).ln() + ln_beta) / b;
++            (-ln_y.exp()).ln_1p() - ln_y
+         } else {
+             t = 2.0 * (2.0 * a + b - 1.0) / t;
+             if t <= 1.0 {
+-                p = (((x * a).ln() + ln_beta) / a).exp();
++                let ln_x = (ln_p + ln_a_beta) / a;
++                ln_x - (-ln_x.exp()).ln_1p()
+             } else {
+-                p = 1.0 - 2.0 / (t + 1.0);
+-            }
+-        }
+-    }
+-
+-    p = p.clamp(0.0001, 0.9999);
+-
+-    // Remark AS R83
+-    // http://www.jstor.org/stable/2347779
+-    let e = (-5.0 / a / a - 1.0 / x.powf(0.2) - 13.0) as i32;
+-    let acu = if e > SAE { f64::powi(10.0, e) } else { FPU };
+-
+-    let mut pnext;
+-    let mut qprev = 0.0;
+-    let mut sq = 1.0;
+-    let mut prev = 1.0;
+-
+-    'outer: loop {
+-        // Remark AS R19 and Algorithm AS 109
+-        // http://www.jstor.org/stable/2346887
+-        q = beta_reg(a, b, p);
+-        q = (q - x) * (ln_beta + (1.0 - a) * p.ln() + (1.0 - b) * (1.0 - p).ln()).exp();
+-
+-        // Remark AS R83
+-        // http://www.jstor.org/stable/2347779
+-        if q * qprev <= 0.0 {
+-            prev = if sq > FPU { sq } else { FPU };
+-        }
+-
+-        // Remark AS R19 and Algorithm AS 109
+-        // http://www.jstor.org/stable/2346887
+-        let mut g = 1.0;
+-        loop {
+-            loop {
+-                let adj = g * q;
+-                sq = adj * adj;
+-
+-                if sq < prev {
+-                    pnext = p - adj;
+-                    if (0.0..=1.0).contains(&pnext) {
+-                        break;
+-                    }
+-                }
+-                g /= 3.0;
++                // x₀ = 1 - 2 / (t + 1)
++                ((t - 1.0) / 2.0).ln()
+             }
+-
+-            if prev <= acu || q * q <= acu {
+-                p = pnext;
+-                break 'outer;
+-            }
+-
+-            if pnext != 0.0 && pnext != 1.0 {
+-                break;
+-            }
+-
+-            g /= 3.0;
+         }
+-
+-        if pnext == p {
+-            break;
+-        }
+-
+-        p = pnext;
+-        qprev = q;
+     }
+-
+-    if flip { 1.0 - p } else { p }
+ }
+ 
+ #[cfg(test)]
+@@ -1134,4 +1223,59 @@ mod tests {
+             prec::assert_relative_eq!(beta_reg(a, b, x), expected, max_relative = 1e-13);
+         }
+     }
++
++    #[test]
++    fn test_inv_beta_reg_closed_forms() {
++        // True values from mpmath at 80 digits: sin^2(pi p / 2) for
++        // a = b = 1/2, 1 - (1 - p)^(1/b) for a = 1, p^(1/a) for b = 1.
++        for (a, b, p, expected) in [
++            (0.5, 0.5, 0.3, 0.20610737385376343),
++            (0.5, 0.5, 0.999, 0.999997532600929),
++            (1.0, 3.0, 1e-200, 3.3333333333333335e-201),
++            (1.0, 0.25, 0.75, 0.99609375),
++            (2.0, 1.0, 1e-310, 9.999999999999986e-156),
++            (0.1, 1.0, 1e-30, 1.0000000000000391e-300),
++            (5.0, 1.0, 0.5, 0.8705505632961241),
++        ] {
++            prec::assert_relative_eq!(inv_beta_reg(a, b, p), expected, max_relative = 1e-13);
++        }
++        // 1 - x keeps its digits where x rounds towards 1: cos^2(pi p / 2)
++        let (x, y, s) = inv_beta_reg_odds(0.5, 0.5, 0.999);
++        prec::assert_relative_eq!(y, 2.4673990709169484e-06, max_relative = 1e-13);
++        prec::assert_relative_eq!(s, (x / y).ln(), max_relative = 1e-13);
++        // the root underflows; its logarithm does not
++        let (x, y, s) = inv_beta_reg_odds(0.5, 0.5, 1e-300);
++        assert_eq!((x, y), (0.0, 1.0));
++        prec::assert_relative_eq!(s, -1380.6478903858485, max_relative = 1e-13);
++    }
++
++    #[test]
++    fn test_inv_beta_reg_ends_and_round_trips() {
++        assert_eq!(inv_beta_reg(2.0, 3.0, 0.0), 0.0);
++        assert_eq!(inv_beta_reg(2.0, 3.0, 1.0), 1.0);
++        assert!(inv_beta_reg(f64::INFINITY, 3.0, 0.5).is_nan());
++        // p below 1.5e-162 panicked, and a density that overflows in the
++        // Newton step (a = 5e7, b = 1/2) looped forever.
++        for (a, b) in [
++            (2.0, 3.0),
++            (0.1, 0.1),
++            (5e7, 0.5),
++            (0.5, 1e4),
++            (1e3, 1e3),
++            (1e-3, 2.0),
++        ] {
++            for p in [1e-200, 1e-20, 0.01, 0.3, 0.5, 0.7, 0.99, 1.0 - 1e-15] {
++                let (x, y, s) = inv_beta_reg_odds(a, b, p);
++                assert_eq!(x, inv_beta_reg(a, b, p));
++                assert!(x <= 1.0 && y > 0.0 && s.is_finite(), "{a}, {b}, {p}: {x}");
++                // the smaller of x and 1 - x has full relative accuracy
++                // (roots below the smallest normal double are left out)
++                if (f64::MIN_POSITIVE..=0.5).contains(&x) {
++                    prec::assert_relative_eq!(beta_reg(a, b, x), p, max_relative = 1e-10);
++                } else if x > 0.5 {
++                    prec::assert_relative_eq!(beta_reg(b, a, y), 1.0 - p, max_relative = 1e-10);
++                }
++            }
++        }
++    }
+ }
+-- 
+2.43.0
+

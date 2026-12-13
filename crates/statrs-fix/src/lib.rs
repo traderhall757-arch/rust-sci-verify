@@ -2,12 +2,13 @@
 //! (`0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch`,
 //! `0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch`,
 //! `0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch`,
-//! `0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch`, then
-//! `0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch`), so the
+//! `0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch`,
+//! `0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch`, then
+//! `0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch`), so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/004-statrs-erfc.md`, `findings/009-statrs-normal.md`,
-//! `findings/010-statrs-students-t.md`, `findings/012-statrs-gamma-cdf.md`,
-//! `findings/013-statrs-gamma-inverse-cdf.md`, `findings/019-statrs-beta-cdf.md`, `findings/021-statrs-fisher-snedecor-cdf.md`, `findings/024-statrs-inverse-gamma-cdf.md`,
+//! `findings/010-statrs-students-t.md`, `findings/011-statrs-students-t-inverse-cdf.md`, `findings/012-statrs-gamma-cdf.md`,
+//! `findings/013-statrs-gamma-inverse-cdf.md`, `findings/019-statrs-beta-cdf.md`, `findings/020-statrs-beta-inverse-cdf.md`, `findings/021-statrs-fisher-snedecor-cdf.md`, `findings/022-statrs-fisher-snedecor-inverse-cdf.md`, `findings/024-statrs-inverse-gamma-cdf.md`,
 //! `findings/026-statrs-ttest-onesample.md`, `findings/027-statrs-chisquare.md`,
 //! `findings/031-statrs-digamma.md`, `findings/032-statrs-gamma-lr-zero.md`,
 //! `findings/035-statrs-chi-cdf.md`, `findings/039-statrs-log-normal.md` and
@@ -36,7 +37,14 @@
 //! `DiscreteCDF::inverse_cdf`: an overflow-free bracket and bisection
 //! (`integral_quantile`, `integral_search`) on the cdf whose answer above
 //! the median must also satisfy `sf(k) <= 1 - p < sf(k - 1)`, else the
-//! search runs again on `sf`. This crate also copies `Binomial::p`, which
+//! search runs again on `sf`. Patch 0006 replaces `inv_beta_reg` with a
+//! bounded, bracketed Newton iteration on the logarithm of the smaller tail
+//! in s = ln(x / (1 - x)) (the crate-private `inv_beta_reg_odds`, which
+//! returns x, 1 - x and s, with `inv_beta_reg_lower` and the start
+//! `inv_beta_reg_start`), and has `StudentsT::inverse_cdf` and
+//! `FisherSnedecor::inverse_cdf` build their answers from x, 1 - x and s
+//! without cancellation (the normal quantile for infinite degrees of
+//! freedom). This crate also copies `Binomial::p`, which
 //! the checks use. `Normal`,
 //! `LogNormal` (their `new`, `cdf`, `sf`, `min` and `max`, and `Normal`'s
 //! `standard`, `default`, `cdf_unchecked` and `sf_unchecked`), `Gamma`,
@@ -45,12 +53,14 @@
 //! `NegativeBinomial` (their `new`, `cdf`, `sf`, `min` and `max`, and `Chi`'s
 //! `freedom`), `Hypergeometric`, `DiscreteUniform` and `Bernoulli` (their
 //! `new`, `cdf`, `sf`, `min` and `max`; `Bernoulli` calls the copied
-//! `Binomial`), the `DiscreteCDF` trait's `cdf` and `sf`, and `skewtest` are
+//! `Binomial`), `Beta`'s `inverse_cdf` and `try_inverse_cdf`, the
+//! `DiscreteCDF` trait's `cdf` and `sf`, and `skewtest` are
 //! unchanged upstream code, copied because they call a patched function or
 //! distribution or because patch 0005 changes the trait's default. The
 //! module paths follow statrs's. Their other methods are not copied; the
-//! continuous distributions other than `Gamma`, `ChiSquared` and `Erlang`
-//! use statrs's `ContinuousCDF` default `inverse_cdf`, and the discrete ones
+//! continuous distributions other than `Gamma`, `ChiSquared`, `Erlang`,
+//! `Beta`, `StudentsT` and `FisherSnedecor` use statrs's `ContinuousCDF`
+//! default `inverse_cdf`, and the discrete ones
 //! this crate's `DiscreteCDF` default. `GammaFuncError`, `BetaFuncError` and the
 //! distributions' error types are statrs's own. `ttest_onesample` uses the
 //! copied `StudentsT`, as the patched statrs does.
@@ -90,7 +100,16 @@
 //! with the Wilson-Hilferty start (A&S 26.4.17, the normal quantile
 //! approximation A&S 26.2.22) and the small-shape tail starts from the
 //! series DLMF 8.7.1 and the asymptotic DLMF 8.11.2; it is the solver of the
-//! puruspe fix (Milestone 5, part 59), written again here. The discrete
+//! puruspe fix (Milestone 5, part 59), written again here. Patch 0006's
+//! beta quantile follows DiDonato and Morris, ACM TOMS 18 (1992) 360-373
+//! (matching the smaller tail), with Newton steps on ln I in the log-odds
+//! and the closed form x = (p a B(a, b))^(1/a) where (a + b) x <= 1e-17
+//! (from the series DLMF 8.17.8); it is the method of the puruspe fix's
+//! `invbetai` (part 59), written again here. Its start is upstream's
+//! AS 64 / AS 109 code (Majumder and Bhattacharjee, Applied Statistics 22
+//! (1973); Cran, Martin and Thomas, Applied Statistics 26 (1977)), which
+//! statrs took from the `special` crate (MIT, notice kept in the source),
+//! computed in the log-odds. The discrete
 //! search is written from the definition of the quantile. No code is copied from
 //! any other library. The
 //! `prec` module is glue written here, not copied. `scripts/check_fixes.py`
@@ -121,7 +140,10 @@
 //! 6.6e-14, `FisherSnedecor` cdf 1.2e-13 and sf 3.7e-13, `Binomial` cdf
 //! 2.7e-13 and sf 1.1e-13, `NegativeBinomial` cdf and sf 2.3e-13, the
 //! `Gamma`, `ChiSquared` and `Erlang` quantiles 6.6e-14 (432 points; off
-//! the grid see finding 013, "Fix"), and every discrete quantile that is
+//! the grid see finding 013, "Fix"), the `Beta` quantile 7.9e-14 (1620
+//! points), the `StudentsT` quantile 7.5e-14 (513 points), the
+//! `FisherSnedecor` quantile 5.8e-14 (1620 points), and every discrete
+//! quantile that is
 //! not listed exact. Shapes
 //! above 1e5 are checked off the grid only (finding 019, "Fix": 1.9e-13 on
 //! 400 random points to 3.2e6). CI keeps

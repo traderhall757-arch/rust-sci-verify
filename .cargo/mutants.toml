@@ -485,7 +485,7 @@ exclude_re = [
   # or q = df / |x| <= 2), so the tails stay exactly 0 and 1. The mutants that can
   # push an argument above 1 are caught by beta_callers_far_tails_and_rounding.
   # reason: equivalent, the tails are 0 and 1 for every changed argument.
-  'crates/statrs-fix/src/distribution/students_t\.rs:(65:31: replace \* with (\+|/)|65:(23|39): replace / with %|66:12: replace / with (%|\*)|66:19: replace \+ with -|66:29: replace / with \*|66:36: replace \+ with -) in tail_beta_reg$',
+  'crates/statrs-fix/src/distribution/students_t\.rs:(68:31: replace \* with (\+|/)|68:(23|39): replace / with %|69:12: replace / with (%|\*)|69:19: replace \+ with -|69:29: replace / with \*|69:36: replace \+ with -) in tail_beta_reg$',
   # reason: as for tail_beta_reg above.
-  'crates/statrs-fix/src/distribution/fisher_snedecor\.rs:(59:35: replace \* with \+|60:14: replace / with \*|60:21: replace \+ with -|60:29: replace / with (%|\*)|60:36: replace \+ with -) in cdf_sf_pair$',
+  'crates/statrs-fix/src/distribution/fisher_snedecor\.rs:(60:35: replace \* with \+|61:14: replace / with \*|61:21: replace \+ with -|61:29: replace / with (%|\*)|61:36: replace \+ with -) in cdf_sf_pair$',
 ]

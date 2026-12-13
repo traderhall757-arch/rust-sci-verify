@@ -6,7 +6,10 @@
 - **Severity:** high (an endless loop; a panic for every p below about
   1.5e-162; silently wrong answers: +inf for a finite quantile, 4.5e15 for
   8.5e38, 0.32% off at the median for d1 = 1e5, d2 = 0.5)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch](../fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch)
+  (Milestone 7, part 78, 2026-12-13; section "Fix"). Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 724 of 1620 points of `reference/data/f_ppf.jsonl`
   (tolerance 2e-13); the exact list is `F_PPF` in
   `crates/check-statrs/src/expected.rs`, the report is
@@ -166,3 +169,50 @@ appears.
 ## Notes
 
 `FisherSnedecor::cdf` and `sf`: [finding 021](021-statrs-fisher-snedecor-cdf.md).
+
+
+## Fix
+
+Milestone 7, part 78 (2026-12-13): [fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch](../fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch)
+gives `FisherSnedecor::inverse_cdf` the new solver of finding 020's fix,
+`inv_beta_reg_odds(a, b, p)`, the method of the puruspe fix's `invbetai`
+(Milestone 5, part 59) written again for statrs: it returns the root x,
+1 - x and s = ln(x / (1 - x)), each to full relative accuracy. Below the
+median it solves I_x(a, b) = p, at or above it I_y(b, a) = 1 - p (exact
+there), so the smaller tail is always the one matched (DiDonato and
+Morris, ACM TOMS 18 (1992) 360-373). Where (a + b) x <= 1e-17 the tail is
+x^a / (a B(a, b)) to 1e-17 (the series DLMF 8.17.8), so the root comes in
+closed form from logarithms and stays exact where x underflows. Elsewhere
+it takes at most 200 bounded Newton steps on ln I - ln p in s, carrying x
+and 1 - x together, inside a bracket that bisection in s keeps (ln I is
+concave in s, because the density of s is log-concave), and stops at an
+ulp of 1 in s. Below 1e-290 the logarithm of the tail comes from the
+continued fraction and its prefactor separately. The start is upstream's
+AS 64 / AS 109 code computed in s, with sqrt(-2 ln p) in place of
+sqrt(-ln(p^2)). The quantile is (d2 / d1) z / (1 - z) from z and 1 - z as the
+solver returns them, or exp(s + ln d2 - ln d1) where that ratio underflows
+or overflows, so `1 / z - 1` is gone (cause 4), and the loop, the panic
+and the wrong beta quantiles of `inv_beta_reg` are gone with it (causes 1
+to 3). Verified as `statrs_fix::distribution::FisherSnedecor::inverse_cdf`
+([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): no point
+of `f_ppf` is crate wrong; worst relative error 5.8e-14 on 1620 points
+(d1 = 5, d2 = 100, p = 5e-324), and CI asserts it stays below the bound in
+`crates/check-statrs-fix/src/verify.rs`. All 724 points of this finding
+are cleared (`F_PPF`), and the 149 `FisherSnedecor` round trips of the
+property checks pass. Off the grid, 1,200 random points (Python `random.Random(78001)`), 400 each
+for the beta, F and t quantiles; shapes and degrees of freedom spread on a
+log scale from 0.05 to 3e5 (t: to 1e7), p from 1e-300 to 1 - 1e-15 with
+half above 0.5) were judged by mpmath (`reference`'s
+`_mp_betaincinv_logit` at 40 digits): worst beta 1.3e-13 (a = 0.79,
+b = 193, p = 5.9e-230, quantile 9.3e-293, where rounding ln x = -673 alone
+costs 1.5e-13), F 6.4e-14, t 7.7e-14. `beta_t_f_quantiles_beyond_the_grid`
+in `crates/check-statrs-fix/src/verify.rs` keeps cases with shapes to 1e6,
+shapes and degrees of freedom to 1e-3, infinite degrees of freedom,
+location and scale, and `try_inverse_cdf`. At a = 1e-3 the quantile moves
+by about 1000 times the relative change of the cdf (one ulp of p moves it
+by 1.1e-13), so there it is within 8 ulps of p (6.4e-13 at a = 1e-3,
+b = 5, p = 0.9, quantile 2.2e-47), which is the cdf's own few ulps of error
+multiplied. Property rerun: with statrs patched by 0001 to 0006, every
+`inverse_cdf(cdf(x))` round trip of `Beta` (1,895 points),
+`FisherSnedecor` and `StudentsT` passes or is a convention point, and no
+`Beta`, `FisherSnedecor` or `StudentsT` property point fails.

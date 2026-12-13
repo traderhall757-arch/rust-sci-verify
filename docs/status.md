@@ -2336,6 +2336,37 @@ _Updated at the end of every session. Start here._
   patches 0001 to 0005 moved them, were updated. Coverage 98.81% of lines.
   No new finding; nothing went to any other project; next finding number
   144.
+- **Milestone 7, part 78: statrs's beta, t and F quantiles** (group 4 beta
+  side of `docs/statrs-patch-proposal.md`). New patch
+  `fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch`
+  on top of 0001 to 0005 (statrs's own tests pass, 812 with four new
+  ones). `inv_beta_reg` becomes the beta quantile solver of the puruspe
+  fix (part 59) written again for statrs: the crate-private
+  `inv_beta_reg_odds` returns x, 1 - x and ln(x / (1 - x)) to full
+  relative accuracy, matching the smaller tail (DiDonato and Morris 1992),
+  in closed form where (a + b) x <= 1e-17, elsewhere by at most 200
+  bounded Newton steps on ln I in the log-odds inside a bisection bracket,
+  from upstream's AS 64 / AS 109 start (no longer underflowing).
+  `StudentsT::inverse_cdf` builds t from z and 1 - z (or the log-odds
+  where z underflows) and gives the normal quantile at infinite freedom
+  (statrs looped there); `FisherSnedecor::inverse_cdf` builds the ratio
+  z / (1 - z) the same way. **Cleared:** all 479 points of 020 (worst
+  7.9e-14 on `betaincinv`), all 219 of 011 (7.5e-14 on `t_ppf`) and all
+  724 of 022 (5.8e-14 on `f_ppf`), 1,422 in all; 1,200 random off-grid
+  points (seed 78001) within 1.3e-13. **Property rerun** (statrs patched
+  by 0001 to 0006): every `Beta`, `FisherSnedecor` and `StudentsT`
+  `inverse_cdf(cdf(x))` round trip passes or is a convention point (the
+  135, 149 and 87 points of 020, 022 and 011, and the 41 + 20 + 1 round
+  trips and 7 direct quantiles that part 77's rerun showed failing); the
+  only property points that fail with the patch and not without it are
+  still part 77's `Binomial` and `NegativeBinomial` running sums of the
+  pmf (part 79's). New test
+  `beta_t_f_quantiles_beyond_the_grid` in `verify.rs` (mpmath values at
+  shapes to 1e6 and down to 1e-3, infinite freedom, location and scale,
+  `try_inverse_cdf`). At a = 1e-3 the quantile moves 1000 times the
+  relative change of the cdf, so there it is within 8 ulps of p (6.4e-13 at
+  b = 5, p = 0.9), not 2e-13. No new finding; nothing went to any other
+  project; next finding number 144.
 
 ## Next
 
@@ -2381,17 +2412,13 @@ _Updated at the end of every session. Start here._
      owner.
    - **Milestone 7, the statrs patch** (owner, "Start Milestone 7",
      2026-12-12): parts 73 to 79, one at a time, each merging its own PR.
-     **73** to **77** are done (see above). **Next: part 78**, group 4
-     beta side (`docs/statrs-patch-proposal.md`, "The parts, if yes"):
-     `inv_beta_reg` and the `Beta`, `StudentsT` and `FisherSnedecor`
-     quantiles. The property rerun in part 77 (statrs patched by 0001
-     to 0005) showed points that statrs 0.19.1 passes but the patched
-     statrs fails, for parts 78 and 79 to look at: 41 `StudentsT`, 20
-     `FisherSnedecor` and 1 `Beta` round trips and 7 direct `Beta` and
-     `FisherSnedecor` quantiles (their solvers are part 78's), and 11
-     `Binomial` and `NegativeBinomial` running sums of the pmf (the pmf
-     is part 79's). Part 79 reruns every property check on the combined
-     patch.
+     **73** to **78** are done (see above). **Next: part 79**
+     (`docs/statrs-patch-proposal.md`, "The parts, if yes"): Loader's
+     binomial pmf and the combined patch. The property rerun in part 77
+     showed 11 `Binomial` and `NegativeBinomial` running sums of the pmf
+     that the patched statrs fails (the pmf is part 79's); part 78's
+     rerun cleared the beta, t and F round trips. Part 79 reruns every
+     property check on the combined patch.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
