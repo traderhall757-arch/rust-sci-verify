@@ -7,7 +7,7 @@
   in the tails and up to 67% in the bulk for large df; an endless loop; a
   panic)
 - **Status:** approved (Claude, checklist complete, 2026-10-14). Fixed in `crates/statrs-fix` by
-  [fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch](../fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch)
+  patch 0006 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
   (Milestone 7, part 78, 2026-12-13; section "Fix"). Not submitted:
   nothing goes upstream without the owner's approval.
 - **Affected inputs:** 219 of 513 points of `reference/data/t_ppf.jsonl`
@@ -177,7 +177,7 @@ and 1 - y, so none of the cancellations above occur. SciPy is also wrong at
 
 ## Fix
 
-Milestone 7, part 78 (2026-12-13): [fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch](../fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch)
+Milestone 7, part 78 (2026-12-13): patch 0006 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
 gives `StudentsT::inverse_cdf` the new solver of finding 020's fix,
 `inv_beta_reg_odds(a, b, p)`, the method of the puruspe fix's `invbetai`
 (Milestone 5, part 59) written again for statrs: it returns the root x,

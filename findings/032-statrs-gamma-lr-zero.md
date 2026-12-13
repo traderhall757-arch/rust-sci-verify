@@ -6,7 +6,7 @@
 - **Severity:** medium (a panic instead of the correct value
   P(a, 0) = 0 or Q(a, 0) = 1; no silently wrong value)
 - **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by
-  [fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](../fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch)
+  patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
   (Milestone 7, part 74, 2026-12-13; section "Fix"). Not submitted:
   nothing goes upstream without the owner's approval.
 - **Affected inputs:** 12 of 192 points of `reference/data/gammainc.jsonl`
@@ -77,7 +77,7 @@ P(a, 0) = 0 and Q(a, 0) = 1 - P(a, 0) = 1 for every a > 0.
 
 ## Fix
 
-Milestone 7, part 74 (2026-12-13): [fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](../fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch)
+Milestone 7, part 74 (2026-12-13): patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
 returns P(a, 0) = 0, Q(a, 0) = 1, P(a, +inf) = 1 and Q(a, +inf) = 0 in
 `gamma_lr`, `gamma_ur` and their `checked_` forms (DLMF 8.2.1, 8.2.2), and
 rejects x < 0 as before; `GammaFuncError::XInvalid` now says "x is less

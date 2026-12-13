@@ -7,7 +7,7 @@
   the two-sided and "greater" tests loses digits: 2.9% off at 1.8e-15,
   3.5e-7 at 7.9e-11)
 - **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by
-  [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+  patch 0001 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
   (Milestone 7, part 73, 2026-12-12; section "Fix"). Not submitted:
   nothing goes upstream without the owner's approval.
 - **Affected inputs:** 60 of 324 points of `reference/data/ttest_1samp.jsonl`
@@ -121,7 +121,7 @@ exact rational arithmetic from the doubles (tested).
 
 ## Fix
 
-Milestone 7, part 73 (2026-12-12): [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+Milestone 7, part 73 (2026-12-12): patch 0001 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
 computes the two-sided and "greater" p-values as `2 * sf(|t|)` and `sf(t)`
 in place of `1 - cdf`, with a statrs unit test of a p-value of 1.8e-24.
 Verified as `statrs_fix::stats_tests::ttest_onesample::ttest_onesample`

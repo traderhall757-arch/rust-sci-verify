@@ -159,3 +159,14 @@ this grid, so that costs up to 7.8e-14 (tested in
 `reference/tests/test_functions.py`). statrs's erfc(sqrt(u)) costs about
 twice that through the square root (cause 2); on the grid that never
 decides a point by itself, because cause 1 fails the same points first.
+
+Milestone 7, part 79 (2026-12-13): with statrs patched by the combined
+statrs patch
+([fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch),
+whose part 1 fixes `erfc`, finding 004), statrs's own `Levy` passes 833 of
+the 873 `LEVY_CDF` points and 371 of the 381 `LEVY_SF` points (a rerun of
+`crates/check-statrs` against the patched source, not committed). The
+other 50 are the overflow of x - location and the far upper tail of `sf`,
+which the patch does not touch. `Levy` is not copied into
+`crates/statrs-fix`, so this is not checked in CI and the finding stays
+open.

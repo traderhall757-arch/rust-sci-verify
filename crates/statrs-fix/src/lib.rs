@@ -1,10 +1,8 @@
-//! Items of statrs 0.19.1 with the fixes in `fixes/statrs/` applied in order
-//! (`0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch`,
-//! `0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch`,
-//! `0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch`,
-//! `0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch`,
-//! `0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch`, then
-//! `0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch`), so the
+//! Items of statrs 0.19.1 with the fix in `fixes/statrs/` applied
+//! (`0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch`, one
+//! patch in seven parts; until part 79 it was a series of six patches, kept
+//! in git history at `07120f4`, and part N below was patch 000N, as some
+//! comments still call it), so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/004-statrs-erfc.md`, `findings/009-statrs-normal.md`,
 //! `findings/010-statrs-students-t.md`, `findings/011-statrs-students-t-inverse-cdf.md`, `findings/012-statrs-gamma-cdf.md`,
@@ -16,19 +14,19 @@
 //! `findings/067-statrs-binomial.md` and
 //! `findings/070-statrs-negative-binomial.md`.
 //!
-//! Patch 0001 changes `erf_impl`'s interval constants (`erf` and `erfc`),
+//! Part 1 changes `erf_impl`'s interval constants (`erf` and `erfc`),
 //! `digamma`, the p-values of `ttest_onesample`, `chisquare` and
-//! `mannwhitneyu`, and the exact tail of `mannwhitneyu`. Patch 0002 rewrites
+//! `mannwhitneyu`, and the exact tail of `mannwhitneyu`. Part 2 rewrites
 //! the regularized incomplete gamma functions `gamma_lr` and `gamma_ur` (and
-//! their `checked_` forms) and accepts x = 0 and x = +inf. Patch 0003
+//! their `checked_` forms) and accepts x = 0 and x = +inf. Part 3
 //! rewrites the regularized incomplete beta function `beta_reg` (and
 //! `checked_beta_reg`): the prefactor, no cut-off next to x = 1 and no
-//! 140-step cap. Patch 0004 adds the crate-private `beta_reg_xy`, which
+//! 140-step cap. Part 4 adds the crate-private `beta_reg_xy`, which
 //! takes x and 1 - x separately and returns both tails, Temme's uniform
 //! expansion (BASYM) for both shapes large, and `beta_reg_small_x` and
 //! `beta_reg_xy_whole_b`; it changes the `cdf` and `sf` of `Beta` (only
 //! `sf`), `StudentsT`, `FisherSnedecor`, `Binomial` and `NegativeBinomial`
-//! to give `beta_reg` both arguments unrounded. Patch 0005 gives `Gamma`
+//! to give `beta_reg` both arguments unrounded. Part 5 gives `Gamma`
 //! (and through it `ChiSquared` and `Erlang`) an `inverse_cdf` of its own,
 //! the crate-private `gamma_lr_inv` (a safeguarded Newton iteration on
 //! ln P or ln Q from a Wilson-Hilferty or tail start), splits `gamma_series`
@@ -37,14 +35,18 @@
 //! `DiscreteCDF::inverse_cdf`: an overflow-free bracket and bisection
 //! (`integral_quantile`, `integral_search`) on the cdf whose answer above
 //! the median must also satisfy `sf(k) <= 1 - p < sf(k - 1)`, else the
-//! search runs again on `sf`. Patch 0006 replaces `inv_beta_reg` with a
+//! search runs again on `sf`. Part 6 replaces `inv_beta_reg` with a
 //! bounded, bracketed Newton iteration on the logarithm of the smaller tail
 //! in s = ln(x / (1 - x)) (the crate-private `inv_beta_reg_odds`, which
 //! returns x, 1 - x and s, with `inv_beta_reg_lower` and the start
 //! `inv_beta_reg_start`), and has `StudentsT::inverse_cdf` and
 //! `FisherSnedecor::inverse_cdf` build their answers from x, 1 - x and s
 //! without cancellation (the normal quantile for infinite degrees of
-//! freedom). This crate also copies `Binomial::p`, which
+//! freedom). Part 7 gives `Binomial` a `pmf` and `ln_pmf` in Loader's
+//! saddle-point form (the crate-private `ln_pmf_split`, with the Stirling
+//! remainder `stirling_remainder`, the deviance `deviance` and `two_sum` in
+//! `distribution::internal`); `Bernoulli`'s `pmf` and `ln_pmf` call them.
+//! This crate also copies `Binomial::p`, which
 //! the checks use. `Normal`,
 //! `LogNormal` (their `new`, `cdf`, `sf`, `min` and `max`, and `Normal`'s
 //! `standard`, `default`, `cdf_unchecked` and `sf_unchecked`), `Gamma`,
@@ -56,7 +58,7 @@
 //! `Binomial`), `Beta`'s `inverse_cdf` and `try_inverse_cdf`, the
 //! `DiscreteCDF` trait's `cdf` and `sf`, and `skewtest` are
 //! unchanged upstream code, copied because they call a patched function or
-//! distribution or because patch 0005 changes the trait's default. The
+//! distribution or because part 5 changes the trait's default. The
 //! module paths follow statrs's. Their other methods are not copied; the
 //! continuous distributions other than `Gamma`, `ChiSquared`, `Erlang`,
 //! `Beta`, `StudentsT` and `FisherSnedecor` use statrs's `ContinuousCDF`
@@ -90,17 +92,17 @@
 //! sums BGRAT and BUP, DLMF 8.17.20) and Temme, Special Functions (1996),
 //! 11.3, with the series DLMF 8.17.8 and the continued fraction DLMF 8.17.22
 //! (modified Lentz, DLMF 3.10; Thompson and Barnett, J. Comput. Phys. 64
-//! (1986) 490-509), again as in the puruspe fix; patch 0004's BASYM is
+//! (1986) 490-509), again as in the puruspe fix; part 4's BASYM is
 //! Temme's expansion (Temme, Special Functions (1996), 11.3.3; SIAM J. Math.
 //! Anal. 18 (1987) 1638-1663; DLMF 8.18(ii); DiDonato and Morris's BASYM),
 //! with its coefficients from the Lagrange-Buermann inversion (DLMF 1.10.13),
-//! and the shape step of `beta_reg_xy_whole_b` is DLMF 8.17.21. Patch
-//! 0005's gamma quantile follows DiDonato and Morris, ACM TOMS 12 (1986)
+//! and the shape step of `beta_reg_xy_whole_b` is DLMF 8.17.21. Part
+//! 5's gamma quantile follows DiDonato and Morris, ACM TOMS 12 (1986)
 //! 377-393 (the inversion by Newton steps on the incomplete gamma ratio),
 //! with the Wilson-Hilferty start (A&S 26.4.17, the normal quantile
 //! approximation A&S 26.2.22) and the small-shape tail starts from the
 //! series DLMF 8.7.1 and the asymptotic DLMF 8.11.2; it is the solver of the
-//! puruspe fix (Milestone 5, part 59), written again here. Patch 0006's
+//! puruspe fix (Milestone 5, part 59), written again here. Part 6's
 //! beta quantile follows DiDonato and Morris, ACM TOMS 18 (1992) 360-373
 //! (matching the smaller tail), with Newton steps on ln I in the log-odds
 //! and the closed form x = (p a B(a, b))^(1/a) where (a + b) x <= 1e-17
@@ -112,7 +114,12 @@
 //! AS 64 / AS 109 code (Majumder and Bhattacharjee, Applied Statistics 22
 //! (1973); Cran, Martin and Thomas, Applied Statistics 26 (1977)), which
 //! statrs took from the `special` crate (MIT, notice kept in the source),
-//! computed in the log-odds. The discrete
+//! computed in the log-odds. Part 7's binomial pmf is written from C.
+//! Loader, "Fast and Accurate Computation of Binomial Probabilities" (2000):
+//! the Stirling remainder from an mpmath table to 15 and DLMF 5.11.1 above,
+//! the deviance from the series of DLMF 4.6.4 where its arguments are
+//! close, and Knuth's two-sum (TAOCP vol. 2, 4.2.2) to carry the sums in two
+//! doubles; not from R's `dbinom` (GPL). The discrete
 //! search is written from the definition of the quantile. No code is copied from
 //! any other library. The
 //! `prec` module is glue written here, not copied. `scripts/check_fixes.py`
@@ -141,7 +148,9 @@
 //! 1.1e-13 for shapes to 1e4, 3.0e-13 for shapes from 3001 to 1e5 and 1.5e-14
 //! at the switch point, `Beta` cdf and sf 1.1e-13, `StudentsT` cdf and sf
 //! 6.6e-14, `FisherSnedecor` cdf 1.2e-13 and sf 3.7e-13, `Binomial` cdf
-//! 2.7e-13 and sf 1.1e-13, `NegativeBinomial` cdf and sf 2.3e-13, the
+//! 2.7e-13 and sf 1.1e-13, `NegativeBinomial` cdf and sf 2.3e-13, `Binomial` pmf 5.3e-14 and
+//! ln_pmf 2.3e-16 (off the grid 1.9e-13 in the far tail, finding 067,
+//! "Fix"), `Bernoulli` pmf 2.4e-14 and ln_pmf 1.4e-16, the
 //! `Gamma`, `ChiSquared` and `Erlang` quantiles 6.6e-14 (432 points; off
 //! the grid see finding 013, "Fix"), the `Beta` quantile 7.9e-14 (1620
 //! points), the `StudentsT` quantile 7.5e-14 (513 points), the

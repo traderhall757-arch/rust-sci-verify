@@ -4,7 +4,7 @@
 - **Severity:** low (inaccuracy, up to 1.0e-10 relative, about 10 correct digits
   instead of 15 to 16)
 - **Status:** approved by owner (2026-10-14). Fixed in `crates/statrs-fix` by
-  [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+  patch 0001 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
   (Milestone 7, part 73, 2026-12-12; section "Fix"). Not submitted:
   nothing goes upstream without the owner's approval.
 - **Affected inputs:** 111 of 281 points of `reference/data/erfc.jsonl`
@@ -41,7 +41,7 @@ fn main() {
 
 ## Fix
 
-Milestone 7, part 73 (2026-12-12): [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+Milestone 7, part 73 (2026-12-12): patch 0001 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
 stores each of `erf_impl`'s 13 interval constants as Boost.Math's float
 (`<constant>_f32 as f64`), as confirmed above, with a statrs unit test of one
 point per interval (`test_erfc_interval_constants`). Verified as

@@ -4,6 +4,7 @@
 
 use super::{Binomial, DiscreteCDF};
 use statrs::distribution::BinomialError;
+use statrs::distribution::Discrete;
 use statrs::statistics::{Max, Min};
 
 /// The Bernoulli distribution, as `statrs::distribution::Bernoulli` but on
@@ -20,6 +21,18 @@ impl Bernoulli {
     /// `p` is NaN or outside [0, 1].
     pub fn new(p: f64) -> Result<Bernoulli, BinomialError> {
         Binomial::new(p, 1).map(|b| Bernoulli { b })
+    }
+}
+
+/// `pmf` and `ln_pmf` through the patched `Binomial` (finding 067).
+#[rustfmt::skip]
+impl Discrete<u64, f64> for Bernoulli {
+    fn pmf(&self, x: u64) -> f64 {
+        self.b.pmf(x)
+    }
+
+    fn ln_pmf(&self, x: u64) -> f64 {
+        self.b.ln_pmf(x)
     }
 }
 

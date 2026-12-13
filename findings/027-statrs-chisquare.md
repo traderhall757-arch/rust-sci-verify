@@ -5,7 +5,7 @@
   returned as exactly 0, and every p-value below about 1e-5 loses digits:
   `chisquare(&[1000, 1300], None, None)` is 1.0e-8 off, `&[100, 200]` 1.7e-9)
 - **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by
-  [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+  patch 0001 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
   (Milestone 7, part 73, 2026-12-12; section "Fix"). Not submitted:
   nothing goes upstream without the owner's approval.
 - **Affected inputs:** 29 of 175 points of `reference/data/chisquare.jsonl`
@@ -86,7 +86,7 @@ Second opinion: SciPy (`scipy.stats.chisquare`) agrees with mpmath within
 
 ## Fix
 
-Milestone 7, part 73 (2026-12-12): [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+Milestone 7, part 73 (2026-12-12): patch 0001 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
 computes the p-value as `sf(stat)` in place of `1 - cdf(stat)`, with a
 statrs unit test of p-values of 4.0e-10 and 4.0e-126. Verified as
 `statrs_fix::stats_tests::chisquare::chisquare` ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): all 175 points with
