@@ -2311,8 +2311,31 @@ _Updated at the end of every session. Start here._
   0005, all 75 property points of 024 and all 117 of 035 pass, 11 of the
   13 of 012 pass and the other 2 now fail only through the pmf (065); the
   79 of 013 and the 100 of 066 pass too, and no new gamma-family property
-  point fails. Coverage 98.82% of lines. Mutation testing ran in CI only (see the PR). No new finding; nothing went to any other
-  project; next finding number 144.
+  point fails. **Mutation testing** (CI's first run: 84 of 330 mutants
+  survived) found a real gap off the grid: for p below 1e-290 at shapes
+  1e10 to 1e20 the tail's logarithm came from the series capped at 10,000
+  terms (it needs about sqrt(a)), so quantiles were off by up to 1.8e-8.
+  The patch now takes that logarithm from Temme's expansion in its region
+  (`gamma_temme_lower_ln`, with erfcx from DLMF 7.12.1): shapes 1e8 to
+  1e20 are within 2.5e-16 of mpmath for p from 5e-324 to 0.5, and shapes
+  1e40 and above give the shape itself, as they should. New tests in
+  `verify.rs`: `gamma_quantile_beyond_the_grid` (mpmath values at shapes
+  1e8, 1e10, 1e-3 and 9.6e-4, subnormal and underflowing quantiles, huge
+  shapes) and `default_discrete_methods` (made-up distributions for the
+  default sf, the search's end at `max`, a dip in a rounded cdf and an
+  answer the sf confirms). The 46 remaining survivors were each run over
+  4,680 quantiles and judged against mpmath at the 37 points of largest
+  change; they are excluded in `.cargo/mutants.toml` with reasons: 12
+  differ only at an equality no input reaches or cannot change any result
+  (5 discrete, 7 gamma), 12 only change the solver's path (step clamp,
+  bisection fallback) and 22 only its starting value (largest change
+  1.2e-13, at shapes below 1e-3 where one ulp of p moves the quantile by
+  more). Off the grid at shape 1e-3 near p = 1/2 the error reaches 1.9e-13
+  (inside the 2e-13 tolerance; there one ulp of p is 1.1e-13 of the
+  quantile). The line numbers of eight older gamma exclusions, stale since
+  patches 0001 to 0005 moved them, were updated. Coverage 98.81% of lines.
+  No new finding; nothing went to any other project; next finding number
+  144.
 
 ## Next
 

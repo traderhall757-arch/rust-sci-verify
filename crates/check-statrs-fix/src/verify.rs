@@ -1761,3 +1761,160 @@ fn gamma_lr_limits() {
         );
     }
 }
+
+/// The gamma quantile (patch 0005) beyond the reference grid, where mutation
+/// testing found that the grid could not tell a sound solver from a broken
+/// one: the far lower tail at shapes 1e8 and 1e10, where the tail's
+/// logarithm comes from Temme's expansion (the series needs about 1e5 terms
+/// there); shapes so large that every quantile rounds to the shape itself
+/// (the quantile is within 1/3 + 38.5 sqrt(a) of `a`, below half its ulp,
+/// for p from 5e-324 to 1 - 2^-53); quantiles of shape 9.6e-4 that are
+/// subnormal or underflow; and quantiles that round to the smallest
+/// subnormal or to 0. True values from the reference generator's
+/// `_mp_gamma_ppf` (mpmath at 40 digits), as for `gamma_ppf`.
+#[test]
+fn gamma_quantile_beyond_the_grid() {
+    let dog = Watchdog::start("gamma_quantile_beyond_the_grid");
+    let q = |a: f64, p: f64| dog.time(|| gamma_dist(a).inverse_cdf(p));
+    for (a, p, want) in [
+        (1e8, 5e-324, 99615818.70014413),
+        (1e8, 1e-291, 99635604.70958586),
+        (1e10, 5e-324, 9996153752.336313),
+        (1e10, 1e-300, 9996295747.51846),
+        (1e10, 1e-291, 9996352058.210741),
+        (9.6e-4, 0.6, 4.5416498666865646e-232),
+        // At shape 1e-3 one ulp of p moves the quantile by about 1e-13, so
+        // the solver's stopping test and its choice of tail at p = 1/2 show
+        // here.
+        (1e-3, 0.5, 5.244206408277979e-302),
+        (1e-3, 0.496832090695176, 9.105732069170563e-305),
+    ] {
+        let got = q(a, p);
+        assert!(
+            (got - want).abs() <= 2e-13 * want,
+            "Gamma({a}) quantile at {p} = {got}, want {want}"
+        );
+    }
+    let ps = [
+        5e-324,
+        1e-300,
+        1e-291,
+        1e-20,
+        0.01,
+        0.5,
+        0.6,
+        0.95,
+        0.9999999999999999,
+    ];
+    for a in [1e40, 1e100, 1e300] {
+        for p in ps {
+            assert_eq!(q(a, p).to_bits(), a.to_bits(), "Gamma({a}) quantile at {p}");
+        }
+    }
+    // Subnormal quantiles, within one step of the subnormal grid (the
+    // relative accuracy of the cdf, 1e-16, is far below that step here).
+    for (a, p, want) in [
+        (9.6e-4, 0.5, 1.502273536e-314),
+        (9.6e-4, 0.5000001, 1.502586542e-314),
+    ] {
+        let got = q(a, p);
+        assert!(
+            (got - want).abs() <= 5e-324,
+            "Gamma({a}) quantile at {p} = {got}, want {want}"
+        );
+    }
+    // Quantiles that round to 0 or to the smallest subnormals.
+    for (a, p, want) in [
+        (9.6e-4, 0.49, 1e-323_f64),
+        (9.6e-4, 0.45, 0.0),
+        (9.6e-4, 0.4, 0.0),
+        (1.0000001, 5e-324, 5e-324),
+        (0.9, 1e-291, 5e-324),
+        (1e-300, 0.5, 0.0),
+        (1e-300, 0.9, 0.0),
+    ] {
+        assert_eq!(
+            q(a, p).to_bits(),
+            want.to_bits(),
+            "Gamma({a}) quantile at {p}"
+        );
+    }
+}
+
+/// A distribution on `0..=n` given by its cdf alone, so it takes the fix's
+/// default `sf` and `inverse_cdf` (patch 0005); every statrs distribution
+/// has its own `sf`.
+struct CdfTable(&'static [f64]);
+
+impl statrs::statistics::Min<i64> for CdfTable {
+    fn min(&self) -> i64 {
+        0
+    }
+}
+
+impl statrs::statistics::Max<i64> for CdfTable {
+    fn max(&self) -> i64 {
+        self.0.len() as i64 - 1
+    }
+}
+
+impl DiscreteCDF<i64, f64> for CdfTable {
+    fn cdf(&self, x: i64) -> f64 {
+        self.0[usize::try_from(x).expect("a count in the table")]
+    }
+}
+
+/// A distribution on `0..=n` given by its cdf and its sf, which need not
+/// add up to 1 (as rounded ones need not).
+struct CdfSfTable(&'static [f64], &'static [f64]);
+
+impl statrs::statistics::Min<i64> for CdfSfTable {
+    fn min(&self) -> i64 {
+        0
+    }
+}
+
+impl statrs::statistics::Max<i64> for CdfSfTable {
+    fn max(&self) -> i64 {
+        self.0.len() as i64 - 1
+    }
+}
+
+impl DiscreteCDF<i64, f64> for CdfSfTable {
+    fn cdf(&self, x: i64) -> f64 {
+        self.0[usize::try_from(x).expect("a count in the table")]
+    }
+
+    fn sf(&self, x: i64) -> f64 {
+        self.1[usize::try_from(x).expect("a count in the table")]
+    }
+}
+
+/// The default `DiscreteCDF` methods of patch 0005 on made-up
+/// distributions, for the behaviour no statrs distribution shows on the
+/// reference data: the default `sf` is `1 - cdf`; where no count reaches
+/// p the search returns `max` (and ends); the doubling bracket keeps the
+/// search near the answer, so a rounded cdf that falls back below p far
+/// above it (as statrs's did near the end of large supports) does not move
+/// the answer; and above the median an answer that the sf confirms is
+/// kept, even where the rounded sf is not monotone and a search on it
+/// would end elsewhere.
+#[test]
+fn default_discrete_methods() {
+    let dog = Watchdog::start("default_discrete_methods");
+    let d = CdfTable(&[0.25, 0.5, 1.0]);
+    assert_eq!((d.sf(0), d.sf(1), d.sf(2)), (0.75, 0.5, 0.0));
+    // cdf(max) = 0.45 < 0.48.
+    let short = CdfTable(&[0.1, 0.2, 0.3, 0.4, 0.45]);
+    assert_eq!(dog.time(|| short.inverse_cdf(0.48)), 4);
+    // The cdf reaches 0.3 at 3 and falls below it again at 5 to 7.
+    let dip = CdfTable(&[0.0, 0.1, 0.2, 0.3, 0.35, 0.1, 0.1, 0.1, 0.4]);
+    assert_eq!(dog.time(|| dip.inverse_cdf(0.3)), 3);
+    // The cdf gives 4 at p = 0.9; the sf confirms it (sf(4) <= 0.1 <
+    // sf(3)), though it is also at most 0.1 at 1 and 2.
+    let confirmed = CdfSfTable(
+        &[0.1, 0.2, 0.3, 0.5, 0.95, 1.0],
+        &[0.5, 0.05, 0.05, 0.5, 0.05, 0.0],
+    );
+    assert_eq!(dog.time(|| confirmed.inverse_cdf(0.9)), 4);
+}

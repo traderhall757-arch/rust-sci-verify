@@ -402,8 +402,9 @@ pub(crate) fn gamma_lr_inv(a: f64, p: f64) -> f64 {
     x
 }
 
-/// The tail `P(a, x)` or `Q(a, x)` and its logarithm, through the series
-/// where `P` is below `GAMMA_INV_TINY`.
+/// The tail `P(a, x)` or `Q(a, x)` and its logarithm, where `P` is below
+/// `GAMMA_INV_TINY` from Temme's expansion in its region and the series
+/// elsewhere.
 #[rustfmt::skip]
 fn gamma_tail_and_ln(a: f64, x: f64, lower: bool) -> (f64, f64) {
     let t = if lower {
@@ -412,7 +413,12 @@ fn gamma_tail_and_ln(a: f64, x: f64, lower: bool) -> (f64, f64) {
         gamma_ur(a, x)
     };
     if lower && t < GAMMA_INV_TINY {
-        (t, gamma_power_terms_ln(a, x) + gamma_series_sum(a, x).ln())
+        let ln_t = if use_temme(a, x) {
+            gamma_temme_lower_ln(a, x)
+        } else {
+            gamma_power_terms_ln(a, x) + gamma_series_sum(a, x).ln()
+        };
+        (t, ln_t)
     } else {
         (t, t.ln())
     }
@@ -562,15 +568,7 @@ fn gamma_temme(a: f64, x: f64) -> f64 {
     let d = x - a;
     let half_eta2_a = rlog1_near_zero(a, d);
     let eta = (2.0 * half_eta2_a / a).sqrt().copysign(d);
-    let mut sum = 0.0;
-    for row in TEMME.iter().rev() {
-        let mut ck = 0.0;
-        for &coef in row.iter().rev() {
-            ck = ck * eta + coef;
-        }
-        sum = sum / a + ck;
-    }
-    let r = (-half_eta2_a).exp() / (2.0 * f64_consts::PI * a).sqrt() * sum;
+    let r = (-half_eta2_a).exp() / (2.0 * f64_consts::PI * a).sqrt() * temme_sum(a, eta);
     // erfc(y) is exp(-y * y) times a smooth factor, with y * y formed from
     // the rounded y = sqrt(a eta^2 / 2): exp(y * y - a eta^2 / 2) (an exact
     // difference of close numbers) puts back the exponent itself.
@@ -581,6 +579,46 @@ fn gamma_temme(a: f64, x: f64) -> f64 {
     } else {
         half_erfc + r
     }
+}
+
+/// The sum `sum_k c_k(eta) a^-k` of `gamma_temme`, from the rows of `TEMME`.
+#[rustfmt::skip]
+fn temme_sum(a: f64, eta: f64) -> f64 {
+    let mut sum = 0.0;
+    for row in TEMME.iter().rev() {
+        let mut ck = 0.0;
+        for &coef in row.iter().rev() {
+            ck = ck * eta + coef;
+        }
+        sum = sum / a + ck;
+    }
+    sum
+}
+
+/// The logarithm of `P(a, x)` from `gamma_temme`'s expansion, for `x < a`
+/// in its region where `P` is below `GAMMA_INV_TINY` and may underflow.
+/// With `y^2 = a eta^2 / 2` and `erfc(y) = exp(-y^2) erfcx(y)`,
+/// `P = exp(-y^2) (erfcx(y) / 2 - sum_k c_k(eta) a^-k / sqrt(2 pi a))`,
+/// two positive parts (`c_0 < 0` for `eta < 0`). There `y > 17` (the
+/// second part is at least `exp(-y^2) / (8 sqrt(a))` and `a < 2^1024`), so
+/// `erfcx(y) = sum_m (-1)^m (2m - 1)!! / (2 y^2)^m / (y sqrt(pi))` (DLMF
+/// 7.12.1), whose remainder is below its first omitted term (DLMF 7.12(i));
+/// with 8 terms that is below 1e-16 of the sum. The series in
+/// `gamma_series` would need of the order of `sqrt(a)` terms here.
+#[rustfmt::skip]
+fn gamma_temme_lower_ln(a: f64, x: f64) -> f64 {
+    let half_eta2_a = rlog1_near_zero(a, x - a);
+    let eta = -(2.0 * half_eta2_a / a).sqrt();
+    let w = 0.5 / half_eta2_a;
+    let mut term = 1.0;
+    let mut erfcx = 1.0;
+    for m in 1..8 {
+        term *= -f64::from(2 * m - 1) * w;
+        erfcx += term;
+    }
+    erfcx /= (half_eta2_a * f64_consts::PI).sqrt();
+    let rest = temme_sum(a, eta) / (2.0 * f64_consts::PI * a).sqrt();
+    (0.5 * erfcx - rest).ln() - half_eta2_a
 }
 
 /// Taylor coefficients of `ln Gamma(2 + t)` (DLMF 5.7.3): `1 - gamma` and

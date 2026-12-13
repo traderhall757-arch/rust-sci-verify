@@ -292,7 +292,7 @@ exclude_re = [
   # digamma's reflection `if x < 0.0`: x = 0 (and -0) returned -inf two
   # lines above, so `<=` adds no input.
   # reason: equivalent, same result for every input.
-  'crates/statrs-fix/src/function/gamma\.rs:66:10: replace < with <= in digamma$',
+  'crates/statrs-fix/src/function/gamma\.rs:70:10: replace < with <= in digamma$',
   # Incomplete gamma (patch 0002, the method of part 58's puruspe fix; the
   # entries mirror puruspe-fix's above). Below x = a + 1 the series, above
   # it the continued fraction. `x <= a + 1` (163:10, 223:10) only moves the
@@ -315,20 +315,77 @@ exclude_re = [
   # exactly 1). CI's run of every mutant over all reference checks found no
   # change in any verdict or bound.
   # reason: equivalent, the loops stop later with the same result.
-  'crates/statrs-fix/src/function/gamma\.rs:(246:17|267:20|271:20|277:30|299:20): replace < with (<=|==) in (gamma_series|gamma_cf|gamma_ur_small_a)$',
+  'crates/statrs-fix/src/function/gamma\.rs:(253:17|274:20|278:20|284:30|306:20): replace < with (<=|==) in (gamma_series|gamma_cf|gamma_ur_small_a)$',
   # gamma_cf's `tiny = MIN_POSITIVE / EPS` only feeds the Lentz start c = 1 /
   # tiny and the guards above. With `%` tiny is MIN_POSITIVE (2^-1022), with
   # `*` it is the smallest subnormal and c starts at +inf; either way the
   # first step gives c = b + an / c = b (an / c is below b's last ulp, or 0),
   # as with 2^-970, and the guards never fire.
   # reason: equivalent, no input makes a guard fire and the start is the same.
-  'crates/statrs-fix/src/function/gamma\.rs:258:34: replace / with (%|\*) in gamma_cf$',
+  'crates/statrs-fix/src/function/gamma\.rs:265:34: replace / with (%|\*) in gamma_cf$',
   # ln_gamma_below_ten's boundaries z < 1.5 and the shift test t > 2.5 only
   # decide whether z = 1.5 or t = 2.5 itself takes the DLMF 5.7.3 series at
   # t - 2 = -0.5 or 0.5, both inside its range, so the result is the same to
   # an ulp (as in puruspe-fix's ln_gamma above).
   # reason: equivalent up to the last ulp at a single boundary value.
-  'crates/statrs-fix/src/function/gamma\.rs:(380:10: replace < with <=|389:13: replace > with >=) in ln_gamma_below_ten$',
+  'crates/statrs-fix/src/function/gamma\.rs:(504:10: replace < with <=|513:13: replace > with >=) in ln_gamma_below_ten$',
+  # gamma_lr_inv (patch 0005), comparisons that differ only at equality:
+  # `g > 0` (371, 381) after `g == 0` has returned; `|du| >= 16` (380:36)
+  # clamps a step of exactly 16 to itself; the stopping test at |du| exactly
+  # 1e-8 or exactly half the last step (396:50, 396:69); the tail exactly
+  # 1e-290 (415:19), whose log is the same to an ulp from either branch;
+  # and a start of exactly +inf (447:21), which no input gives (the
+  # Wilson-Hilferty factor is below 4 cubed in the upper tail, the other
+  # starts are below 1 or finite logs). None changed any of 4,680 quantiles
+  # (shapes 1e-300 to 1e100, p from 5e-324 to 1 - 2^-53).
+  # reason: equivalent, the comparisons differ only at an equality no input reaches.
+  'crates/statrs-fix/src/function/gamma\.rs:(371:21|381:23|380:36): replace > with >= in gamma_lr_inv$',
+  # reason: equivalent, the comparisons differ only at an equality no input reaches (above).
+  'crates/statrs-fix/src/function/gamma\.rs:(396:50: replace < with <=|396:69: replace > with >=) in gamma_lr_inv$',
+  # reason: equivalent, the comparisons differ only at an equality no input reaches (above).
+  'crates/statrs-fix/src/function/gamma\.rs:415:19: replace < with <= in gamma_tail_and_ln$',
+  # reason: equivalent, the comparisons differ only at an equality no input reaches (above).
+  'crates/statrs-fix/src/function/gamma\.rs:447:21: replace < with <= in gamma_lr_inv_start$',
+  # gamma_lr_inv's step clamp (380: a NaN or longer step becomes 16 in ln x)
+  # and its bisection fallback (384, 390, 391: a step that leaves the bracket
+  # is replaced by the bracket's geometric mean) only change the path of the
+  # iteration, which still converges to the same root under the same
+  # stopping test. Over the 4,680 quantiles above the largest change is
+  # 1.2e-13, at shape 4.4e-4 where one ulp of p moves the quantile by
+  # 2.5e-13; at the 37 points of largest change every mutant is as close to
+  # mpmath as the patch (worst 1.9e-13 for both, within the 2e-13
+  # tolerance). The stopping test's own mutants (396) and the choice of
+  # tail at p = 1/2 (352) are caught by `gamma_quantile_beyond_the_grid`.
+  # reason: changes only the path to the same root; no verdict or bound changes.
+  'crates/statrs-fix/src/function/gamma\.rs:380:(24: replace \|\| with &&|36: replace > with ==) in gamma_lr_inv$',
+  # reason: changes only the path to the same root (above).
+  'crates/statrs-fix/src/function/gamma\.rs:(384:19: replace > with >=|390:30: replace \* with (\+|/)|391:28: replace && with \|\||391:23: replace > with (==|<|>=)|391:36: replace < with (==|>|<=)) in gamma_lr_inv$',
+  # gamma_lr_inv_start's starting value: the A&S 26.2.22 coefficients and
+  # the Wilson-Hilferty cube (436 to 440) and the upper-tail start for
+  # a <= 1 (444). Newton's method from a worse start reaches the same root:
+  # over the 4,680 quantiles above the start mutants change none by more
+  # than 4.7e-15, except 444:21 (up to 1.2e-13 at shapes below 1e-3, as for
+  # the path mutants above, and no farther from mpmath).
+  # reason: changes only the starting value; the solver converges to the same root.
+  'crates/statrs-fix/src/function/gamma\.rs:(436:18: replace > with >=|444:21: replace \+ with (-|\*)) in gamma_lr_inv_start$',
+  # reason: changes only the starting value (above).
+  'crates/statrs-fix/src/function/gamma\.rs:438:(19: replace - with \+|(30|52|67): replace \+ with (-|\*)|(40|56|77): replace \* with (\+|/)|45: replace / with %) in gamma_lr_inv_start$',
+  # reason: changes only the starting value (above).
+  'crates/statrs-fix/src/function/gamma\.rs:440:(11: replace \* with (\+|/)|18: replace - with \+|(31|47): replace \* with \+) in gamma_lr_inv_start$',
+  # DiscreteUniform's clamp `if ans > 1.0 { 1.0 } else { ans }` in cdf and
+  # sf (copied from statrs) never fires: there min <= x < max, and rounding
+  # to f64 is monotone, so (x - min + 1) <= (max - min + 1) and ans <= 1.
+  # With `==` or `>=` it returns 1.0 only where ans is already 1.0.
+  # reason: equivalent, same result for every input.
+  'crates/statrs-fix/src/distribution/discrete_uniform\.rs:(42|56):20: replace > with (==|>=) in <impl DiscreteCDF<i64, f64> for DiscreteUniform>::(cdf|sf)$',
+  # integral_quantile's doubling `ub > max / 2` against `>=`: at ub = max / 2
+  # the next upper end is max instead of 2 ub <= max, and both brackets hold
+  # the least count reached (all counts up to ub are unreached). For a
+  # monotone `reached` the search returns that count from either; for one
+  # that is not, both return a count reached whose predecessor is not, as
+  # the search promises.
+  # reason: equivalent for every monotone predicate; the same guarantee otherwise.
+  'crates/statrs-fix/src/distribution/internal\.rs:45:20: replace > with >= in integral_quantile$',
   # Erlang wraps a Gamma, whose min is always 0.
   # reason: equivalent, same result for every input.
   'crates/statrs-fix/src/distribution/erlang\.rs:38:9: replace <impl Min<f64> for Erlang>::min -> f64 with 0\.0$',

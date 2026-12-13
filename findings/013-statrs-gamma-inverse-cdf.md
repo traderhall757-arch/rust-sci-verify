@@ -190,9 +190,11 @@ for small a, from the leading term of the series x^a / Gamma(a + 1)
 (DLMF 8.7.1, 8.11.2; DiDonato and Morris, ACM TOMS 12 (1986) 377-393),
 then Newton steps on ln P(a, x) - ln p, or ln Q(a, x) - ln(1 - p) where
 the upper tail is the smaller one, in ln x inside a bracket that
-bisection keeps, stopping when the step is a few ulps of x. The logarithm
-of the tail comes from the series sum and its prefactor separately, so p
-may be the smallest subnormal. This removes the absolute stopping test
+bisection keeps, stopping when the step is a few ulps of x. Below 1e-290
+the logarithm of the lower tail comes from the series sum and its
+prefactor separately, or in the region of Temme's uniform expansion from
+that expansion with erfcx from its asymptotic series (DLMF 8.12, 7.12.1),
+so p may be the smallest subnormal at any shape. This removes the absolute stopping test
 (causes 1 and 4) and the loss of 1 - p (cause 3); patch 0002 (part 74)
 had already removed the cdf causes 2 and 5. Verified as
 `statrs_fix::distribution::Gamma::inverse_cdf`, `ChiSquared::inverse_cdf`
@@ -208,7 +210,16 @@ are cleared (`GAMMA_PPF_WHOLE` 111, `GAMMA_PPF_FRACTIONAL` 59, `CHI2_PPF`
 9e5, p from 1.6e-297 to 1 - 1.1e-16 with 199 points above 0.5) were judged by mpmath at 60 digits: worst 6.2e-14 under the conventions'
 relative metric (a = 0.255, p = 2.9e-29, quantile 1.3e-112). A run on
 200,000 random points (seed 12345) gave only finite quantiles that never
-decrease in p.
+decrease in p. Beyond the grid, at shapes 1e8, 1e10, 1e12, 1e15 and 1e20
+and 29 values of p from 5e-324 to 0.5, every lower-tail quantile is within
+2.5e-16 of mpmath (the leading term of Temme's expansion, which the higher
+terms move by less than 1e-16 there), and at shapes 1e40, 1e100 and 1e300
+the quantile is the shape itself for every p, as it should be (the true
+quantile is within half an ulp of it). Mutation testing found this range:
+in the first version of the patch the tail's logarithm came from the
+series alone, capped at 10,000 terms, and quantiles at p below 1e-290 were
+off by up to 1.8e-8 at shapes 1e10 to 1e20. `gamma_quantile_beyond_the_grid`
+in `crates/check-statrs-fix/src/verify.rs` keeps these cases.
 
 The property checks were rerun once with statrs patched by 0001 to 0005
 (`check-statrs` with a local `[patch.crates-io]`, not committed): all 79

@@ -1,4 +1,4 @@
-From d2747c37197cbe998f686c676a4f35bfb22f6832 Mon Sep 17 00:00:00 2001
+From eb7d81c52f2614e0b2a1fb0ce1bbd31ecc51be4c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 13 Dec 2026 11:08:20 +0000
 Subject: [PATCH] Solve gamma and discrete quantiles to full accuracy
@@ -41,10 +41,15 @@ below.
   Morris, ACM TOMS 12 (1986) 377-393, and then takes Newton steps on
   ln P(a, x) - ln p (or ln Q - ln(1 - p) where the upper tail is the
   smaller one) in ln x, inside a bracket that bisection keeps. It stops
-  when the step is below a few ulps of x. The logarithm of the tail is
-  taken from the series sum and its prefactor separately
-  (`gamma_series_sum`, `gamma_power_terms_ln`), so p may be as small as
-  the smallest subnormal. `Gamma::inverse_cdf` divides by the rate; p
+  when the step is below a few ulps of x. Where the lower tail is below
+  1e-290 its logarithm is taken from the series sum and its prefactor
+  separately (`gamma_series_sum`, `gamma_power_terms_ln`), or, in the
+  region of Temme's uniform expansion (shape at least 20, x within 0.4a
+  of a), from that expansion written as exp(-y^2) (erfcx(y) / 2 - sum),
+  with erfcx from its asymptotic series (DLMF 8.12.3 to 8.12.10, 7.12.1;
+  `gamma_temme_lower_ln`), so p may be as small as the smallest
+  subnormal at any shape. The series alone would need about sqrt(a)
+  terms there. `Gamma::inverse_cdf` divides by the rate; p
   outside [0, 1] panics, as before.
 - The default `DiscreteCDF::inverse_cdf` finds the least k with
   cdf(k) >= p by an overflow-free bracket (doubling from 2, capped at
@@ -60,7 +65,12 @@ On the reference data (mpmath at 50 digits) the worst relative error of
 the `Gamma`, `ChiSquared` and `Erlang` quantiles on 432 points is now
 6.6e-14, and on 400 random off-grid points with shapes from 1e-3 to 1e6
 and p down to 1e-300 in both tails (seed 77001) it is 6.2e-14 under the
-conventions' relative metric. A stress run on 200,000 random points
+conventions' relative metric. At shapes 1e8, 1e10, 1e12, 1e15 and 1e20
+and 29 values of p from 5e-324 to 0.5, every lower-tail quantile is
+within 2.5e-16 of one computed in mpmath from the leading term of
+Temme's expansion (the higher terms move these quantiles by less than
+1e-16), and at shapes 1e40 and above the quantile is the shape
+itself for every p from 5e-324 to 1 - 2^-53, as it should be. A stress run on 200,000 random points
 (seed 12345) gave finite, monotone quantiles. The discrete quantiles
 match the true quantile on every reference point except where the
 distribution's own cdf or sf is wrong or rounds (Hypergeometric with
@@ -86,15 +96,15 @@ quantile is the least count whose cdf reaches p (whose sf is at most
   `prec::convergence`, used only by the old solver, is removed. 808
   tests pass.
 ---
- src/distribution/gamma.rs    |  70 +++++++---------
- src/distribution/internal.rs | 153 +++++++++++++++++++++++++----------
- src/distribution/mod.rs      | 122 ++++++++++++++++++++++++----
- src/function/gamma.rs        | 145 ++++++++++++++++++++++++++++++++-
+ src/distribution/gamma.rs    |  72 ++++++-------
+ src/distribution/internal.rs | 153 +++++++++++++++++++--------
+ src/distribution/mod.rs      | 122 ++++++++++++++++++---
+ src/function/gamma.rs        | 199 +++++++++++++++++++++++++++++++++--
  src/prec.rs                  |   8 --
- 5 files changed, 389 insertions(+), 109 deletions(-)
+ 5 files changed, 436 insertions(+), 118 deletions(-)
 
 diff --git a/src/distribution/gamma.rs b/src/distribution/gamma.rs
-index 6c37677..f52bfb2 100644
+index 6c37677..58665d3 100644
 --- a/src/distribution/gamma.rs
 +++ b/src/distribution/gamma.rs
 @@ -1,6 +1,5 @@
@@ -166,20 +176,22 @@ index 6c37677..f52bfb2 100644
          for shape in [0.3, 0.5, 0.8, 1.0, 2.5, 10.0] {
              for rate in [0.5, 1.0, 2.0] {
                  let g = create_ok(shape, rate);
-@@ -779,6 +743,34 @@ mod tests {
+@@ -779,6 +743,36 @@ mod tests {
          prec::assert_abs_diff_eq!(e.inverse_cdf(0.5), 1.6783469900166607, epsilon = 1e-11);
      }
  
 +    #[test]
 +    fn test_inverse_cdf_tails() {
 +        // Relative accuracy in both tails, down to the smallest subnormal p
-+        // and up to p = 1 - 1e-15; values from mpmath at 50 digits.
++        // and up to p = 1 - 1e-15, at shapes up to 1e10; values from mpmath
++        // at 40 digits or more.
 +        let cases = [
 +            (0.01, 0.01, 5.660738147061947e-201),
 +            (0.5, 0.999999999999999, 32.21601948468177),
 +            (100.0, 5e-324, 0.02221945618306204),
 +            (1000.0, 1e-300, 233.92836429052844),
 +            (1e6, 1e-10, 993651.8087301997),
++            (1e10, 1e-300, 9996295747.51846),
 +        ];
 +        for (shape, p, expected) in cases {
 +            let x = create_ok(shape, 1.0).inverse_cdf(p);
@@ -532,7 +544,7 @@ index 1f89612..9dc9523 100644
      // Standard logistic distribution, used to exercise the ContinuousCDF default
      // inverse_cdf on an infinite (two-sided) support with a closed-form quantile.
 diff --git a/src/function/gamma.rs b/src/function/gamma.rs
-index c8646d7..60089b9 100644
+index c8646d7..793ae70 100644
 --- a/src/function/gamma.rs
 +++ b/src/function/gamma.rs
 @@ -289,6 +289,13 @@ pub fn checked_gamma_lr(a: f64, x: f64) -> Result<f64, GammaFuncError> {
@@ -558,7 +570,7 @@ index c8646d7..60089b9 100644
  }
  
  /// `Q(a, x)` from Legendre's continued fraction DLMF 8.9.2 (in its even
-@@ -368,9 +375,143 @@ fn gamma_ur_small_a(a: f64, x: f64) -> f64 {
+@@ -368,9 +375,149 @@ fn gamma_ur_small_a(a: f64, x: f64) -> f64 {
  /// and `a`. `R(a)` enters through its logarithm, so the result underflows
  /// only where it must, gradually to a subnormal number.
  pub(crate) fn gamma_power_terms(a: f64, x: f64) -> f64 {
@@ -657,8 +669,9 @@ index c8646d7..60089b9 100644
 +
 +/// The tail `P(a, x)` (`lower`) or `Q(a, x)`, and its logarithm. Where `P`
 +/// is below `GAMMA_INV_TINY` (`x` well below `a`, so `x < a + 1`) the
-+/// logarithm is the series' sum's plus its factor's, finite where `P` is
-+/// subnormal or underflows to 0.
++/// logarithm is taken from the method's own form, finite where `P` is
++/// subnormal or underflows to 0: Temme's expansion in its region (see
++/// `gamma_temme_lower_ln`), elsewhere the series' sum's plus its factor's.
 +fn gamma_tail_and_ln(a: f64, x: f64, lower: bool) -> (f64, f64) {
 +    let t = if lower {
 +        gamma_lr(a, x)
@@ -666,7 +679,12 @@ index c8646d7..60089b9 100644
 +        gamma_ur(a, x)
 +    };
 +    if lower && t < GAMMA_INV_TINY {
-+        (t, gamma_power_terms_ln(a, x) + gamma_series_sum(a, x).ln())
++        let ln_t = if use_temme(a, x) {
++            gamma_temme_lower_ln(a, x)
++        } else {
++            gamma_power_terms_ln(a, x) + gamma_series_sum(a, x).ln()
++        };
++        (t, ln_t)
 +    } else {
 +        (t, t.ln())
 +    }
@@ -703,6 +721,68 @@ index c8646d7..60089b9 100644
  }
  
  /// `n g(t)` with `t = d / n > -1` and `g(t) = t - ln(1 + t)`, given
+@@ -486,15 +633,7 @@ fn gamma_temme(a: f64, x: f64) -> f64 {
+     let d = x - a;
+     let half_eta2_a = rlog1_near_zero(a, d);
+     let eta = (2.0 * half_eta2_a / a).sqrt().copysign(d);
+-    let mut sum = 0.0;
+-    for row in TEMME.iter().rev() {
+-        let mut ck = 0.0;
+-        for &coef in row.iter().rev() {
+-            ck = ck * eta + coef;
+-        }
+-        sum = sum / a + ck;
+-    }
+-    let r = (-half_eta2_a).exp() / (2.0 * f64_consts::PI * a).sqrt() * sum;
++    let r = (-half_eta2_a).exp() / (2.0 * f64_consts::PI * a).sqrt() * temme_sum(a, eta);
+     // erfc(y) is exp(-y * y) times a smooth factor, with y * y formed from
+     // the rounded y = sqrt(a eta^2 / 2): exp(y * y - a eta^2 / 2) (an exact
+     // difference of close numbers) puts back the exponent itself.
+@@ -507,6 +646,44 @@ fn gamma_temme(a: f64, x: f64) -> f64 {
+     }
+ }
+ 
++/// The sum `sum_k c_k(eta) a^-k` of `gamma_temme`, from the rows of `TEMME`.
++fn temme_sum(a: f64, eta: f64) -> f64 {
++    let mut sum = 0.0;
++    for row in TEMME.iter().rev() {
++        let mut ck = 0.0;
++        for &coef in row.iter().rev() {
++            ck = ck * eta + coef;
++        }
++        sum = sum / a + ck;
++    }
++    sum
++}
++
++/// The logarithm of `P(a, x)` from `gamma_temme`'s expansion, for `x < a`
++/// in its region where `P` is below `GAMMA_INV_TINY` and may underflow.
++/// With `y^2 = a eta^2 / 2` and `erfc(y) = exp(-y^2) erfcx(y)`,
++/// `P = exp(-y^2) (erfcx(y) / 2 - sum_k c_k(eta) a^-k / sqrt(2 pi a))`,
++/// two positive parts (`c_0 < 0` for `eta < 0`). There `y > 17` (the
++/// second part is at least `exp(-y^2) / (8 sqrt(a))` and `a < 2^1024`), so
++/// `erfcx(y) = sum_m (-1)^m (2m - 1)!! / (2 y^2)^m / (y sqrt(pi))` (DLMF
++/// 7.12.1), whose remainder is below its first omitted term (DLMF 7.12(i));
++/// with 8 terms that is below 1e-16 of the sum. The series in
++/// `gamma_series` would need of the order of `sqrt(a)` terms here.
++fn gamma_temme_lower_ln(a: f64, x: f64) -> f64 {
++    let half_eta2_a = rlog1_near_zero(a, x - a);
++    let eta = -(2.0 * half_eta2_a / a).sqrt();
++    let w = 0.5 / half_eta2_a;
++    let mut term = 1.0;
++    let mut erfcx = 1.0;
++    for m in 1..8 {
++        term *= -f64::from(2 * m - 1) * w;
++        erfcx += term;
++    }
++    erfcx /= (half_eta2_a * f64_consts::PI).sqrt();
++    let rest = temme_sum(a, eta) / (2.0 * f64_consts::PI * a).sqrt();
++    (0.5 * erfcx - rest).ln() - half_eta2_a
++}
++
+ /// Taylor coefficients of `ln Gamma(2 + t)` (DLMF 5.7.3): `1 - gamma` and
+ /// `(-1)^k (zeta(k) - 1) / k` for `k = 2..28`, computed with mpmath.
+ const LN_GAMMA_NEAR_TWO: [f64; 28] = [
 diff --git a/src/prec.rs b/src/prec.rs
 index ebf1b6d..8590c6e 100644
 --- a/src/prec.rs
