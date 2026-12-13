@@ -1,4 +1,5 @@
-//! The beta distribution's cdf and sf on the patched `beta_reg` (finding 019).
+//! The beta distribution's cdf and sf on the patched `beta_reg`, `sf` from
+//! its upper tail directly (finding 019).
 
 use crate::function::beta;
 use statrs::distribution::{BetaError, ContinuousCDF};
@@ -51,15 +52,12 @@ impl ContinuousCDF<f64, f64> for Beta {
             0.0
         } else if self.shape_a == 1.0 && self.shape_b == 1.0 {
             1. - x
-        } else if x < (self.shape_a + 1.0) / (self.shape_a + self.shape_b + 2.0) {
-            // Below the continued fraction split point of `beta_reg`,
-            // `beta_reg(b, a, 1 - x)` reduces to `1 - beta_reg(a, b, x)`;
-            // computing the complement here instead avoids `1.0 - x`
-            // rounding to 1.0 for tiny x (< ~1.1e-16), which would lose
-            // the lower tail entirely. See #432
-            1.0 - beta::beta_reg(self.shape_a, self.shape_b, x)
         } else {
-            beta::beta_reg(self.shape_b, self.shape_a, 1.0 - x)
+            // The complement from the same evaluation: `1 - beta_reg(a, b, x)`
+            // loses the digits of a small upper tail, and
+            // `beta_reg(b, a, 1 - x)` loses the lower tail when `1.0 - x`
+            // rounds to 1.0 for tiny x (< ~1.1e-16). See #432
+            beta::beta_reg_xy(self.shape_a, self.shape_b, x, 1.0 - x).1
         }
     }
 }

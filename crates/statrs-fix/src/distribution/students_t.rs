@@ -1,4 +1,5 @@
-//! Student's t distribution's cdf and sf on the patched `beta_reg` (finding 010).
+//! Student's t distribution's cdf and sf on the patched `beta_reg`, with
+//! both of its arguments unrounded (finding 010).
 
 use crate::function::beta;
 use statrs::distribution::{ContinuousCDF, StudentsTError};
@@ -40,6 +41,33 @@ impl StudentsT {
     }
 }
 
+/// `I_h(v / 2, 1 / 2)` with `h = v / (v + k^2)` for finite `v > 0`: twice
+/// the probability beyond `|k|` of the standard t distribution.
+///
+/// `h` and `1 - h = k^2 / (v + k^2)` are both passed to the incomplete
+/// beta function, so neither is formed as 1 minus the other (which loses
+/// every digit of `1 - h` for `k^2` below about `1e-16 v`). Far in the
+/// tails, where `h = (sqrt(v) / |k|)^2` can underflow and `k^2` can
+/// overflow (`|k| > 1.34e154`), `beta::beta_reg_small_x` takes `sqrt(v)`
+/// and `|k|` themselves.
+#[rustfmt::skip]
+fn tail_beta_reg(freedom: f64, k: f64) -> f64 {
+    let a = freedom / 2.0;
+    let (root, size) = (freedom.sqrt(), k.abs());
+    if let Some(i) = beta::beta_reg_small_x(a, 0.5, root, size) {
+        return i;
+    }
+    let k2 = k * k;
+    let sum = freedom + k2;
+    let (h, g) = if sum.is_finite() {
+        (freedom / sum, k2 / sum)
+    } else {
+        let q = (root / size) * (root / size);
+        (q / (1.0 + q), 1.0 / (1.0 + q))
+    };
+    beta::beta_reg_xy(a, 0.5, h, g).0
+}
+
 #[rustfmt::skip]
 impl ContinuousCDF<f64, f64> for StudentsT {
     fn cdf(&self, x: f64) -> f64 {
@@ -47,8 +75,7 @@ impl ContinuousCDF<f64, f64> for StudentsT {
             super::normal::cdf_unchecked(x, self.location, self.scale)
         } else {
             let k = (x - self.location) / self.scale;
-            let h = self.freedom / (self.freedom + k * k);
-            let ib = 0.5 * beta::beta_reg(self.freedom / 2.0, 0.5, h);
+            let ib = 0.5 * tail_beta_reg(self.freedom, k);
             if x <= self.location { ib } else { 1.0 - ib }
         }
     }
@@ -58,8 +85,7 @@ impl ContinuousCDF<f64, f64> for StudentsT {
             super::normal::sf_unchecked(x, self.location, self.scale)
         } else {
             let k = (x - self.location) / self.scale;
-            let h = self.freedom / (self.freedom + k * k);
-            let ib = 0.5 * beta::beta_reg(self.freedom / 2.0, 0.5, h);
+            let ib = 0.5 * tail_beta_reg(self.freedom, k);
             if x <= self.location { 1.0 - ib } else { ib }
         }
     }

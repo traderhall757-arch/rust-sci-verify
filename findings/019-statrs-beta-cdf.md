@@ -433,6 +433,28 @@ callers the complement directly and add the large-shape method (BASYM). Of
 the 80 `NBINOM_SF` points that still fail, the other 52 now fail only
 through the rounded 1 - p and are listed under finding 070.
 
+Milestone 7, part 76 (2026-12-13): [fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch](../fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch)
+makes the callers give `beta_reg` x and 1 - x separately (a crate-private
+`beta_reg_xy` returns both tails, each computed directly where it is the
+smaller) and adds Temme's uniform expansion (BASYM; Temme, Special
+Functions (1996), 11.3.3; DLMF 8.18(ii); DiDonato and Morris, ACM TOMS 18
+(1992) 360-373) for both shapes above 3000 near the mean.
+`Beta::sf` takes the upper tail from the pair, `Binomial` and
+`NegativeBinomial` pass p and 1 - p, and `NegativeBinomial` moves the pair
+from the f64 nearest k + 1 to the exact k + 1 with DLMF 8.17.21 (above 2^53
+the + 1 is lost, which costs 1e-12 relative at r = 1e6, p = 1e-10,
+k = 9899999999005000). The last 72 points of this finding in the fix crate
+are cleared: `BETA_SF` 2, `BINOM_CDF` 8, `BINOM_SF` 10, `NBINOM_CDF` 24 and
+`NBINOM_SF` 28; no point of `betainc`, `betainc_large`, `betainc_switch`,
+`beta_cdf`, `beta_sf`, `binom_cdf`, `binom_sf`, `nbinom_cdf` or `nbinom_sf`
+is crate wrong. Worst relative errors: `beta_reg` 3.0e-13 on
+`betainc_large` (was 4.8e-13); `Beta` cdf and sf 1.1e-13; `Binomial` cdf
+2.7e-13 and sf 1.1e-13; `NegativeBinomial` cdf 2.2e-13 and sf 2.3e-13. On
+400 random points with shapes 3000 to 3.2e6 within 25 standard deviations
+of the mean (seed 76001, mpmath at 40 digits by the series of
+`reference/`) `Beta` cdf and sf are within 1.9e-13, and on 493 random `NegativeBinomial` points with k from 2^53 to 2^64
+(seed 76002) `cdf` and `sf` are within 2.9e-14.
+
 ## Notes
 
 Boost.Math's `ibeta`/`ibetac` compute the prefactor with a Lanczos

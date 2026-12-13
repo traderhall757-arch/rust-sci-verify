@@ -551,10 +551,7 @@ fn statrs_fix_matches_reference() {
         Check {
             function: "statrs_fix::distribution::Beta::sf",
             dataset: "beta_sf",
-            expected: &[Expected {
-                finding: "019-statrs-beta-cdf",
-                points: expected::BETA_SF,
-            }],
+            expected: &[],
         }
         .run(|p| {
             dog.time(|| Outcome::scalar(beta_dist(p.scalar("a"), p.scalar("b")).sf(p.scalar("x"))))
@@ -562,28 +559,19 @@ fn statrs_fix_matches_reference() {
         Check {
             function: "statrs_fix::distribution::StudentsT::cdf",
             dataset: "t_cdf",
-            expected: &[Expected {
-                finding: "010-statrs-students-t",
-                points: expected::T_CDF,
-            }],
+            expected: &[],
         }
         .run(|p| dog.time(|| Outcome::scalar(students_t(p.scalar("df")).cdf(p.scalar("x"))))),
         Check {
             function: "statrs_fix::distribution::StudentsT::sf",
             dataset: "t_sf",
-            expected: &[Expected {
-                finding: "010-statrs-students-t",
-                points: expected::T_SF,
-            }],
+            expected: &[],
         }
         .run(|p| dog.time(|| Outcome::scalar(students_t(p.scalar("df")).sf(p.scalar("x"))))),
         Check {
             function: "statrs_fix::distribution::FisherSnedecor::cdf",
             dataset: "f_cdf",
-            expected: &[Expected {
-                finding: "021-statrs-fisher-snedecor-cdf",
-                points: expected::F_CDF,
-            }],
+            expected: &[],
         }
         .run(|p| {
             dog.time(|| {
@@ -593,10 +581,7 @@ fn statrs_fix_matches_reference() {
         Check {
             function: "statrs_fix::distribution::FisherSnedecor::sf",
             dataset: "f_sf",
-            expected: &[Expected {
-                finding: "021-statrs-fisher-snedecor-cdf",
-                points: expected::F_SF,
-            }],
+            expected: &[],
         }
         .run(|p| {
             dog.time(|| {
@@ -606,16 +591,7 @@ fn statrs_fix_matches_reference() {
         Check {
             function: "statrs_fix::distribution::Binomial::cdf",
             dataset: "binom_cdf",
-            expected: &[
-                Expected {
-                    finding: "019-statrs-beta-cdf",
-                    points: expected::BINOM_CDF,
-                },
-                Expected {
-                    finding: "067-statrs-binomial",
-                    points: expected::BINOM_CDF_ROUNDED,
-                },
-            ],
+            expected: &[],
         }
         .run(|p| {
             dog.time(|| {
@@ -625,10 +601,7 @@ fn statrs_fix_matches_reference() {
         Check {
             function: "statrs_fix::distribution::Binomial::sf",
             dataset: "binom_sf",
-            expected: &[Expected {
-                finding: "019-statrs-beta-cdf",
-                points: expected::BINOM_SF,
-            }],
+            expected: &[],
         }
         .run(|p| {
             dog.time(|| {
@@ -638,10 +611,7 @@ fn statrs_fix_matches_reference() {
         Check {
             function: "statrs_fix::distribution::NegativeBinomial::cdf",
             dataset: "nbinom_cdf",
-            expected: &[Expected {
-                finding: "019-statrs-beta-cdf",
-                points: expected::NBINOM_CDF,
-            }],
+            expected: &[],
         }
         .run(|p| {
             dog.time(|| {
@@ -652,16 +622,7 @@ fn statrs_fix_matches_reference() {
         Check {
             function: "statrs_fix::distribution::NegativeBinomial::sf",
             dataset: "nbinom_sf",
-            expected: &[
-                Expected {
-                    finding: "019-statrs-beta-cdf",
-                    points: expected::NBINOM_SF,
-                },
-                Expected {
-                    finding: "070-statrs-negative-binomial",
-                    points: expected::NBINOM_SF_ROUNDED,
-                },
-            ],
+            expected: &[],
         }
         .run(|p| {
             dog.time(|| {
@@ -678,8 +639,8 @@ fn statrs_fix_matches_reference() {
     let bounds = [
         3e-16, 4e-16, 8e-15, 3e-13, 3e-13, 3e-13, 3e-13, 2e-13, 2e-13, 2e-12, 2e-13, 2e-13, 1e-12,
         3e-15, 1e-13, 1e-13, 1e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 1e-13,
-        3e-13, 2e-13, 2e-13, 2e-13, 1e-13, 2e-13, 2e-13, 5e-13, 2e-14, 2e-13, 2e-13, 4e-13, 2e-13,
-        2e-13, 1e-12, 1e-12, 1e-12, 7e-13, 1e-12, 1e-12,
+        3e-13, 2e-13, 2e-13, 2e-13, 1e-13, 2e-13, 2e-13, 4e-13, 2e-14, 2e-13, 2e-13, 2e-13, 1e-13,
+        1e-13, 2e-13, 4e-13, 3e-13, 2e-13, 3e-13, 3e-13,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -1184,6 +1145,198 @@ fn beta_reg_limits() {
             1f64.to_bits(),
             "I_1({a}, {b})"
         );
+    }
+}
+
+/// `NegativeBinomial` cdf and sf where k + 1 is not an f64 (above 2^53) and
+/// p = 1/2, so that a change of 1 in k moves them by about 1e-8 relative:
+/// the pair is moved from the nearest f64 to the exact k + 1, for steps of
+/// -128 to 128 (`beta_reg_xy_whole_b`). At p = 1 every count gives cdf 1
+/// and sf 0. The true values are from mpmath at 50 digits by the
+/// reference's `nbinom_cdf` and `nbinom_sf` routes.
+#[test]
+fn negative_binomial_counts_above_2_53() {
+    for (r, p, k, cdf, sf) in [
+        (
+            1e16,
+            0.5,
+            9_999_999_575_735_932,
+            0.001349897944257788,
+            0.99865010205574221,
+        ), // k + 1 - nearest f64 = 1
+        (
+            1e16,
+            0.5,
+            9_999_999_575_735_934,
+            0.0013498980069335883,
+            0.99865010199306641,
+        ), // k + 1 - nearest f64 = -1
+        (
+            1e16,
+            0.5,
+            10_000_000_424_264_068,
+            0.99865010183637691,
+            0.0013498981636230949,
+        ), // k + 1 - nearest f64 = 1
+        (
+            1e16,
+            0.5,
+            10_000_000_424_264_070,
+            0.99865010189905271,
+            0.0013498981009472907,
+        ), // k + 1 - nearest f64 = -1
+        (
+            2e16,
+            0.5,
+            19_999_999_400_000_001,
+            0.0013498979762319896,
+            0.99865010202376801,
+        ), // k + 1 - nearest f64 = 2
+        (
+            2e16,
+            0.5,
+            19_999_999_400_000_005,
+            0.0013498980648689585,
+            0.99865010193513104,
+        ), // k + 1 - nearest f64 = -2
+        (
+            2e16,
+            0.5,
+            19_999_999_400_000_000,
+            0.0013498979540727482,
+            0.99865010204592725,
+        ), // k + 1 - nearest f64 = 1
+        (
+            2e16,
+            0.5,
+            19_999_999_400_000_002,
+            0.0013498979983912313,
+            0.99865010200160877,
+        ), // k + 1 - nearest f64 = -1
+        (
+            2e16,
+            0.5,
+            20_000_000_600_000_001,
+            0.9986501019129718,
+            0.0013498980870281999,
+        ), // k + 1 - nearest f64 = 2
+        (
+            2e16,
+            0.5,
+            20_000_000_600_000_005,
+            0.99865010200160877,
+            0.0013498979983912323,
+        ), // k + 1 - nearest f64 = -2
+        (
+            2e16,
+            0.5,
+            20_000_000_600_000_000,
+            0.99865010189081256,
+            0.0013498981091874426,
+        ), // k + 1 - nearest f64 = 1
+        (
+            2e16,
+            0.5,
+            20_000_000_600_000_002,
+            0.99865010193513104,
+            0.0013498980648689575,
+        ), // k + 1 - nearest f64 = -1
+        (
+            2e18,
+            0.5,
+            1_999_999_994_000_000_127,
+            0.0013498983052967597,
+            0.99865010169470324,
+        ), // k + 1 - nearest f64 = 128
+        (
+            2e18,
+            0.5,
+            1_999_999_994_000_000_383,
+            0.0013498988725735713,
+            0.99865010112742643,
+        ), // k + 1 - nearest f64 = -128
+        (
+            2e18,
+            0.5,
+            1_999_999_994_000_000_000,
+            0.0013498980238743598,
+            0.99865010197612564,
+        ), // k + 1 - nearest f64 = 1
+        (
+            2e18,
+            0.5,
+            1_999_999_994_000_000_254,
+            0.0013498985867192132,
+            0.99865010141328079,
+        ), // k + 1 - nearest f64 = -1
+        (
+            2e18,
+            0.5,
+            1_999_999_994_000_000_001,
+            0.001349898026090284,
+            0.99865010197390972,
+        ), // k + 1 - nearest f64 = 2
+        (
+            2e18,
+            0.5,
+            1_999_999_994_000_000_253,
+            0.0013498985845032882,
+            0.99865010141549671,
+        ), // k + 1 - nearest f64 = -2
+        (
+            2e18,
+            0.5,
+            2_000_000_006_000_000_127,
+            0.99865010224203652,
+            0.0013498977579634808,
+        ), // k + 1 - nearest f64 = 128
+        (
+            2e18,
+            0.5,
+            2_000_000_006_000_000_383,
+            0.9986501028093129,
+            0.001349897190687099,
+        ), // k + 1 - nearest f64 = -128
+        (
+            2e18,
+            0.5,
+            2_000_000_006_000_000_000,
+            0.99865010196061417,
+            0.0013498980393858293,
+        ), // k + 1 - nearest f64 = 1
+        (
+            2e18,
+            0.5,
+            2_000_000_006_000_000_254,
+            0.99865010252345881,
+            0.0013498974765411861,
+        ), // k + 1 - nearest f64 = -1
+        (
+            2e18,
+            0.5,
+            2_000_000_006_000_000_001,
+            0.99865010196283009,
+            0.001349898037169905,
+        ), // k + 1 - nearest f64 = 2
+        (
+            2e18,
+            0.5,
+            2_000_000_006_000_000_253,
+            0.99865010252124289,
+            0.0013498974787571094,
+        ), // k + 1 - nearest f64 = -2
+    ] {
+        let d = negative_binomial(r, p);
+        for (got, want) in [(d.cdf(k), cdf), (d.sf(k), sf)] {
+            assert!(
+                (got - want).abs() <= 1e-14 * want,
+                "NegativeBinomial({r}, {p}) at {k}: {got}, want {want}"
+            );
+        }
+    }
+    for k in [9_007_199_254_740_994, 18_014_398_509_481_985, u64::MAX - 1] {
+        let d = negative_binomial(1e6, 1.0);
+        assert_eq!((d.cdf(k), d.sf(k)), (1.0, 0.0), "p = 1 at {k}");
     }
 }
 

@@ -1,5 +1,5 @@
-//! The binomial distribution's cdf and sf on the patched `beta_reg` (finding
-//! 019).
+//! The binomial distribution's cdf and sf on the patched `beta_reg`, given p
+//! and 1 - p separately (findings 019 and 067).
 
 use crate::function::beta;
 use statrs::distribution::{BinomialError, DiscreteCDF};
@@ -34,7 +34,7 @@ impl DiscreteCDF<u64, f64> for Binomial {
             1.0
         } else {
             let k = x;
-            beta::beta_reg((self.n - k) as f64, k as f64 + 1.0, 1.0 - self.p)
+            beta::beta_reg_xy((self.n - k) as f64, k as f64 + 1.0, 1.0 - self.p, self.p).0
         }
     }
 
@@ -43,7 +43,7 @@ impl DiscreteCDF<u64, f64> for Binomial {
             0.0
         } else {
             let k = x;
-            beta::beta_reg(k as f64 + 1.0, (self.n - k) as f64, self.p)
+            beta::beta_reg_xy(k as f64 + 1.0, (self.n - k) as f64, self.p, 1.0 - self.p).0
         }
     }
 }

@@ -188,6 +188,19 @@ rounded d1 x / (d1 x + d2) and lets `beta_reg` form its complement, so 78
 rounded argument it is given, so the error is the argument's. Part 76 is
 planned to pass d2 / (d1 x + d2) directly.
 
+Milestone 7, part 76 (2026-12-13): [fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch](../fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch)
+makes the callers give `beta_reg` x and 1 - x separately (a crate-private
+`beta_reg_xy` returns both tails, each computed directly where it is the
+smaller) and adds Temme's uniform expansion (BASYM; Temme, Special
+Functions (1996), 11.3.3; DLMF 8.18(ii); DiDonato and Morris, ACM TOMS 18
+(1992) 360-373) for both shapes above 3000 near the mean.
+`FisherSnedecor` passes d1 x / (d1 x + d2) and d2 / (d1 x + d2) (from
+square roots where the sum overflows) and takes `sf` from the pair, with
+the first term of DLMF 8.17.8 where either tail's argument is below 1e-17
+over the shapes. All 78 `F_CDF` and 368 `F_SF` points are cleared and no
+`f_cdf` or `f_sf` point is crate wrong (worst relative error 1.2e-13 for
+`cdf`, 3.7e-13 for `sf`).
+
 ## Notes
 
 SciPy's `fdtr`/`fdtrc` (Cephes, then Boost's `ibeta`) form

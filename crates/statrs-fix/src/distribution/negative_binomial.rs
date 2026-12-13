@@ -1,5 +1,5 @@
-//! The negative binomial distribution's cdf and sf on the patched `beta_reg`
-//! (finding 019).
+//! The negative binomial distribution's cdf and sf on the patched `beta_reg`,
+//! given p, 1 - p and the exact k + 1 (findings 019 and 070).
 
 use crate::function::beta;
 use statrs::distribution::{DiscreteCDF, NegativeBinomialError};
@@ -36,11 +36,11 @@ impl NegativeBinomial {
 #[rustfmt::skip]
 impl DiscreteCDF<u64, f64> for NegativeBinomial {
     fn cdf(&self, x: u64) -> f64 {
-        beta::beta_reg(self.r, x as f64 + 1.0, self.p)
+        beta::beta_reg_xy_whole_b(self.r, u128::from(x) + 1, self.p, 1.0 - self.p).0
     }
 
     fn sf(&self, x: u64) -> f64 {
-        beta::beta_reg(x as f64 + 1.0, self.r, 1. - self.p)
+        beta::beta_reg_xy_whole_b(self.r, u128::from(x) + 1, self.p, 1.0 - self.p).1
     }
 }
 
