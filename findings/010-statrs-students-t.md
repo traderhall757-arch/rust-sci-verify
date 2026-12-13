@@ -7,7 +7,11 @@
   for |x| above 1.34e154 when df < about 1.85), plus an accuracy loss that
   grows with df: up to 8.9e-8 on the grid and 4.3e-4 off it (about 4 correct
   digits)
-- **Status:** approved (Claude, checklist complete, 2026-10-14)
+- **Status:** approved (Claude, checklist complete, 2026-10-14). Cause 3 fixed in
+  `crates/statrs-fix` by
+  [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
+  (Milestone 7, part 75, 2026-12-13; section "Fix"); causes 1 and 2 are
+  part 76's. Not submitted: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 144 of 1007 points of `reference/data/t_cdf.jsonl` and
   144 of 1007 points of `reference/data/t_sf.jsonl` (tolerance 2e-13); the
   exact lists are `T_CDF` and `T_SF` in `crates/check-statrs/src/expected.rs`,
@@ -138,6 +142,30 @@ closed form F(x) = atan(-1/x) / pi (tested in
      With all of these fixes the grid has 25 failures left, all at
      df >= 1e4 (worst 2.9e-9 at df = 1e8), which only a different method
      for large a (Boost uses series and asymptotic expansions there) removes.
+
+## Fix
+
+Milestone 7, part 75 (2026-12-13): [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
+rewrites `beta_reg` with the method of the puruspe fix (Milestone 5,
+parts 57 and 60): the prefactor x^a (1 - x)^b / B(a, b) is
+R(a) R(b) / R(a + b) exp(-(a g(d / a) + b g(-d / b))) with
+g(t) = t - ln(1 + t) and d = x (a + b) - a formed without cancellation
+(DiDonato and Morris, ACM TOMS 18 (1992) 360-373, BRCOMP); for one shape at
+most 3000 and the other at least 15, BGRAT after BUP (DLMF 8.17.20) or the
+series DLMF 8.17.8; elsewhere the continued fraction DLMF 8.17.22 run to
+convergence (modified Lentz, up to 1,000,000 steps) on the side of the mean
+where it converges. There is no cut-off next to x = 1.
+For `StudentsT` (a = df / 2, b = 1/2) the BGRAT path covers large df. This
+removes cause 3. Verified in `crates/statrs-fix` with `StudentsT` cdf and sf
+copied unchanged: 28 points of `T_CDF` and 28 of `T_SF` are cleared (worst
+relative error on the points that pass 2.0e-13). `StudentsT` still passes
+only the rounded h = df / (df + x^2) and lets `k * k` overflow (causes 1
+and 2), so 118 `t_cdf` and 118 `t_sf` points still fail (fix crate lists
+`T_CDF` and `T_SF`). 4 of them passed in statrs only by luck: at
+(df, x) = (100, -0.01) and (1000, 0.1) for `cdf`, and (100, 0.01) and
+(1000, -0.1) for `sf`, the fixed `beta_reg` is within 3.4e-14 of mpmath at
+the rounded argument the caller gives it, so the error is cause 2's. Part
+76 is planned to pass x^2 / (df + x^2) and df / (df + x^2) separately.
 
 ## Notes
 

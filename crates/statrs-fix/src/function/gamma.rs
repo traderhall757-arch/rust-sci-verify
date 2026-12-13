@@ -317,7 +317,7 @@ fn gamma_ur_small_a(a: f64, x: f64) -> f64 {
 /// and `a`. `R(a)` enters through its logarithm, so the result underflows
 /// only where it must, gradually to a subnormal number.
 #[rustfmt::skip]
-fn gamma_power_terms(a: f64, x: f64) -> f64 {
+pub(crate) fn gamma_power_terms(a: f64, x: f64) -> f64 {
     let d = x - a;
     let e = rlog1_scaled(a, d, (x / a).ln());
     (rgamma_scaled(a).ln() - e).exp()
@@ -328,7 +328,7 @@ fn gamma_power_terms(a: f64, x: f64) -> f64 {
 /// `rlog1_near_zero`. Elsewhere `g(t)` is at least `0.19 |t|`, so
 /// `d - n l` loses at most a few ulps.
 #[rustfmt::skip]
-fn rlog1_scaled(n: f64, d: f64, l: f64) -> f64 {
+pub(crate) fn rlog1_scaled(n: f64, d: f64, l: f64) -> f64 {
     if d >= -0.5 * n && d <= n {
         rlog1_near_zero(n, d)
     } else {
@@ -343,7 +343,7 @@ fn rlog1_scaled(n: f64, d: f64, l: f64) -> f64 {
 /// terms (the rest is below 1e-17 relative). The terms do not cancel, so
 /// the relative error is a few ulps.
 #[rustfmt::skip]
-fn rlog1_near_zero(n: f64, d: f64) -> f64 {
+pub(crate) fn rlog1_near_zero(n: f64, d: f64) -> f64 {
     let s = d / (2.0 * n + d);
     let s2 = s * s;
     let mut sum = 0.0;
@@ -361,7 +361,7 @@ fn rlog1_near_zero(n: f64, d: f64) -> f64 {
 /// small, and for `z < 1/2` the factor `1 / Gamma(z) = z / Gamma(1 + z)`
 /// is taken out of it.
 #[rustfmt::skip]
-fn rgamma_scaled(z: f64) -> f64 {
+pub(crate) fn rgamma_scaled(z: f64) -> f64 {
     if z >= 10.0 {
         (z / (2.0 * f64_consts::PI)).sqrt() * (-ln_gamma_stirling_rest(z)).exp()
     } else if z >= 0.5 {

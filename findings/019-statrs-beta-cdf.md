@@ -9,7 +9,12 @@
   it; through `Binomial::cdf` and `sf` (n up to 1e8) also values that are
   not probabilities, -0.54 and 1.54 where 0.5 is right, and through
   `NegativeBinomial::cdf` and `sf` values from -8.1e19 to 91.9
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Partly fixed in
+  `crates/statrs-fix` by
+  [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
+  (Milestone 7, part 75, 2026-12-13; section "Fix"): causes 1 and 2 and the
+  140-step cap; the callers' own arithmetic and both shapes above 1e5 are
+  part 76's. Not submitted: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 215 of 1895 points of `reference/data/beta_cdf.jsonl`
   and 184 of 1895 points of `reference/data/beta_sf.jsonl` (tolerance
   5e-13 since the owner's tightening reached them on 2026-12-11, Milestone 6
@@ -390,6 +395,43 @@ appears.
 | `NegativeBinomial` | the cdf never decreases | 19 | `PROPERTIES_NEGATIVE_BINOMIAL` |
 | `NegativeBinomial` | `inverse_cdf(cdf(x))` round trip | 74 | `PROPERTIES_NEGATIVE_BINOMIAL` |
 | `NegativeBinomial` | the cdf equals the running sum of the pmf | 31 | `PROPERTIES_NEGATIVE_BINOMIAL` |
+
+## Fix
+
+Milestone 7, part 75 (2026-12-13): [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
+rewrites `beta_reg` with the method of the puruspe fix (Milestone 5,
+parts 57 and 60): the prefactor x^a (1 - x)^b / B(a, b) is
+R(a) R(b) / R(a + b) exp(-(a g(d / a) + b g(-d / b))) with
+g(t) = t - ln(1 + t) and d = x (a + b) - a formed without cancellation
+(DiDonato and Morris, ACM TOMS 18 (1992) 360-373, BRCOMP); for one shape at
+most 3000 and the other at least 15, BGRAT after BUP (DLMF 8.17.20) or the
+series DLMF 8.17.8; elsewhere the continued fraction DLMF 8.17.22 run to
+convergence (modified Lentz, up to 1,000,000 steps) on the side of the mean
+where it converges. There is no cut-off next to x = 1.
+This removes cause 1 (every x within 1e-15 of 1 now gets the prefactor),
+cause 2 (nothing is formed from separately rounded logarithms) and the
+140-step cap. Verified in `crates/statrs-fix` (a verbatim copy of the
+patched code, with `Beta`, `StudentsT`, `FisherSnedecor`, `Binomial` and
+`NegativeBinomial` cdf and sf copied unchanged because they call it;
+[reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): no point of
+`betainc`, `betainc_large`, `betainc_switch` or `beta_cdf` is crate wrong.
+1,227 points of this finding are cleared: `BETA_REG` 54, `BETA_REG_LARGE`
+127, `BETA_REG_SWITCH` 73, `BETA_CDF` 215, `BETA_SF` 182, `BINOM_CDF` 85,
+`BINOM_SF` 124, `NBINOM_CDF` 234 and `NBINOM_SF` 133. Worst relative
+errors: `beta_reg` 1.2e-13 on `betainc`, 4.9e-13 on `betainc_large`
+(shapes 3001 to 1e5), 1.6e-14 on `betainc_switch`; `Beta` cdf 1.2e-13 and
+sf 3.9e-13. What still fails, in the fix crate's lists
+(`crates/check-statrs-fix/src/expected.rs`): 2 `Beta::sf` points below the
+switch point, where `sf` returns `1 - cdf` and the subtraction loses a small
+upper tail (the amplification of cause 2, in `Beta::sf` itself); 8
+`Binomial::cdf` and 10 `Binomial::sf` points at n = 1e8, and 24
+`NegativeBinomial::cdf` and 28 `NegativeBinomial::sf` points with r from 1e4
+to 1e8, where both shapes are large and the continued fraction alone is not
+enough (up to 1.3e-10 for `Binomial`, and 1.1e-2 for
+`NegativeBinomial` at r = 1e6, p = 1e-10). Part 76 is planned to give the
+callers the complement directly and add the large-shape method (BASYM). Of
+the 80 `NBINOM_SF` points that still fail, the other 52 now fail only
+through the rounded 1 - p and are listed under finding 070.
 
 ## Notes
 
