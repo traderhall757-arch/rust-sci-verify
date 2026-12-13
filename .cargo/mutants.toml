@@ -293,6 +293,45 @@ exclude_re = [
   # lines above, so `<=` adds no input.
   # reason: equivalent, same result for every input.
   'crates/statrs-fix/src/function/gamma\.rs:66:10: replace < with <= in digamma$',
+  # Incomplete gamma (patch 0002, the method of part 58's puruspe fix; the
+  # entries mirror puruspe-fix's above). Below x = a + 1 the series, above
+  # it the continued fraction. `x <= a + 1` (163:10, 223:10) only moves the
+  # point x = a + 1 itself, where both converge. For P, `x < a * 1` (163:14)
+  # also hands a <= x < a + 1 to 1 - (continued fraction), which converges
+  # there and loses nothing since P >= 1/2 (no reference point moves out of
+  # its bound); for Q the same mutant is caught. `a <= 0.5` (224:14) only
+  # hands a = 0.5 itself to the small-a form, which is valid there too.
+  # reason: chooses between two methods that give the same verdicts.
+  'crates/statrs-fix/src/function/gamma\.rs:163:(10: replace < with <=|14: replace \+ with \*) in checked_gamma_lr$',
+  # reason: chooses between two methods that give the same verdicts (above).
+  'crates/statrs-fix/src/function/gamma\.rs:22[34]:(10|14): replace < with <= in checked_gamma_ur$',
+  # The convergence tests of gamma_series (`term < sum * EPS`), gamma_cf
+  # (`(del - 1).abs() < EPS`) and gamma_ur_small_a (`t.abs() < sum.abs() *
+  # EPS`), and gamma_cf's Lentz guards against division by zero
+  # (`d.abs() < tiny`, `c.abs() < tiny`, which fire only on exact
+  # cancellation). With `<=` the tests differ only at equality; with `==`
+  # the loop runs all its iterations, but the terms after convergence no
+  # longer change the sum (they are below its last ulp, and del rounds to
+  # exactly 1). CI's run of every mutant over all reference checks found no
+  # change in any verdict or bound.
+  # reason: equivalent, the loops stop later with the same result.
+  'crates/statrs-fix/src/function/gamma\.rs:(246:17|267:20|271:20|277:30|299:20): replace < with (<=|==) in (gamma_series|gamma_cf|gamma_ur_small_a)$',
+  # gamma_cf's `tiny = MIN_POSITIVE / EPS` only feeds the Lentz start c = 1 /
+  # tiny and the guards above. With `%` tiny is MIN_POSITIVE (2^-1022), with
+  # `*` it is the smallest subnormal and c starts at +inf; either way the
+  # first step gives c = b + an / c = b (an / c is below b's last ulp, or 0),
+  # as with 2^-970, and the guards never fire.
+  # reason: equivalent, no input makes a guard fire and the start is the same.
+  'crates/statrs-fix/src/function/gamma\.rs:258:34: replace / with (%|\*) in gamma_cf$',
+  # ln_gamma_below_ten's boundaries z < 1.5 and the shift test t > 2.5 only
+  # decide whether z = 1.5 or t = 2.5 itself takes the DLMF 5.7.3 series at
+  # t - 2 = -0.5 or 0.5, both inside its range, so the result is the same to
+  # an ulp (as in puruspe-fix's ln_gamma above).
+  # reason: equivalent up to the last ulp at a single boundary value.
+  'crates/statrs-fix/src/function/gamma\.rs:(380:10: replace < with <=|389:13: replace > with >=) in ln_gamma_below_ten$',
+  # Erlang wraps a Gamma, whose min is always 0.
+  # reason: equivalent, same result for every input.
+  'crates/statrs-fix/src/distribution/erlang\.rs:38:9: replace <impl Min<f64> for Erlang>::min -> f64 with 0\.0$',
   # rankdata_mwu's comparability check `for k in i + 1..y.len()`: with
   # `i * 1` it also compares each value with itself. The samples together
   # have at least two values (both are non-empty), so a NaN, the only value

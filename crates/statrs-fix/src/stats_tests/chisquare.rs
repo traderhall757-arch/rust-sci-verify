@@ -1,7 +1,9 @@
-//! The chi-square test with its p-value from `sf` (finding 027).
+//! The chi-square test with its p-value from `sf` (finding 027), on the
+//! patched `ChiSquared`.
 
+use crate::distribution::ChiSquared;
 use crate::prec;
-use statrs::distribution::{ChiSquared, ContinuousCDF};
+use statrs::distribution::ContinuousCDF;
 use statrs::stats_tests::chisquare::ChiSquareTestError;
 
 /// Pearson's chi-square goodness-of-fit test of the counts `f_obs`

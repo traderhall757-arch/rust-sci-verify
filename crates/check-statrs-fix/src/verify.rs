@@ -2,8 +2,10 @@
 //! originals it replaces.
 
 use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
-use statrs::distribution::ContinuousCDF;
-use statrs_fix::distribution::{LogNormal, Normal, normal};
+use statrs::distribution::{ContinuousCDF, DiscreteCDF};
+use statrs_fix::distribution::{
+    Chi, ChiSquared, Erlang, Gamma, InverseGamma, LogNormal, Normal, Poisson, normal,
+};
 use statrs_fix::function::{erf, gamma};
 use statrs_fix::stats_tests::chisquare::chisquare;
 use statrs_fix::stats_tests::mannwhitneyu::mannwhitneyu;
@@ -71,6 +73,83 @@ fn counts(p: &harness::Point) -> Vec<usize> {
 )]
 fn ddof(p: &harness::Point) -> usize {
     p.scalar("ddof") as usize
+}
+
+/// The gamma distribution with shape `a` and rate 1 (the reference data's
+/// parametrisation).
+fn gamma_dist(a: f64) -> Gamma {
+    Gamma::new(a, 1.0).expect("valid parameters")
+}
+
+/// Chi-squared with `df = 2a` degrees of freedom, checked on the gamma
+/// datasets at 2x (doubling is exact on these grids).
+fn chi_squared(a: f64) -> ChiSquared {
+    ChiSquared::new(2.0 * a).expect("valid parameters")
+}
+
+/// The Erlang distribution with shape `a` (a whole number) and rate 1.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "`a` is a whole number from 1 to 1e6 (`integer_shapes`)"
+)]
+fn erlang(a: f64) -> Erlang {
+    Erlang::new(a as u64, 1.0).expect("valid parameters")
+}
+
+/// The inverse gamma distribution with shape `a` and rate 1.
+fn inverse_gamma(a: f64) -> InverseGamma {
+    InverseGamma::new(a, 1.0).expect("valid parameters")
+}
+
+/// The chi distribution with `k` degrees of freedom (an integer in the data).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "`k` is a whole number from 1 to 1e4 in the data"
+)]
+fn chi(k: f64) -> Chi {
+    assert!(
+        k.fract() == 0.0 && k >= 1.0,
+        "chi data has a non-integer k: {k}"
+    );
+    Chi::new(k as u64).expect("valid parameters")
+}
+
+/// The Poisson distribution with rate `lambda`.
+fn poisson(lambda: f64) -> Poisson {
+    Poisson::new(lambda).expect("valid parameters")
+}
+
+/// A count `k` of the data as statrs's `u64`. The data holds whole numbers up
+/// to 1e18, all exact as doubles and below `u64::MAX`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "checked: a whole number from 0 to 1e18"
+)]
+fn count(k: f64) -> u64 {
+    assert!(
+        k.fract() == 0.0 && (0.0..=1e18).contains(&k),
+        "count data has a value that is not a whole number up to 1e18: {k}"
+    );
+    k as u64
+}
+
+/// The points of a gamma dataset whose shape `a` is a whole number, the shapes
+/// an Erlang distribution can have. The report counts only these points, and
+/// its grid line says so.
+fn integer_shapes(name: &str) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), name).unwrap_or_else(|e| panic!("{name}: {e}"));
+    data.points.retain(|p| p.scalar("a").fract() == 0.0);
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the whole-number shapes of the {name} grid (a = 1, 2, 3, 5, 10, 20, 50, 100, 1e3, \
+         1e4, 1e5, 1e6), {} of its points. The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
 }
 
 /// The points of the chisquare dataset whose expected frequencies are all
@@ -240,6 +319,155 @@ fn statrs_fix_matches_reference() {
                 ))
             })
         }),
+        Check {
+            function: "statrs_fix::function::gamma::gamma_lr",
+            dataset: "gammainc",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(gamma::gamma_lr(p.scalar("a"), p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::function::gamma::gamma_lr",
+            dataset: "gammainc_large",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(gamma::gamma_lr(p.scalar("a"), p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::function::gamma::checked_gamma_lr",
+            dataset: "gammainc",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(
+                || match gamma::checked_gamma_lr(p.scalar("a"), p.scalar("x")) {
+                    Ok(v) => Outcome::scalar(v),
+                    Err(e) => Outcome::Error(format!("{e:?}")),
+                },
+            )
+        }),
+        // Q(a, x) is the gamma distribution's sf with rate 1, the gamma_sf
+        // data's parametrisation.
+        Check {
+            function: "statrs_fix::function::gamma::gamma_ur",
+            dataset: "gamma_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(gamma::gamma_ur(p.scalar("a"), p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::function::gamma::checked_gamma_ur",
+            dataset: "gamma_sf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(
+                || match gamma::checked_gamma_ur(p.scalar("a"), p.scalar("x")) {
+                    Ok(v) => Outcome::scalar(v),
+                    Err(e) => Outcome::Error(format!("{e:?}")),
+                },
+            )
+        }),
+        Check {
+            function: "statrs_fix::distribution::Gamma::cdf",
+            dataset: "gamma_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(gamma_dist(p.scalar("a")).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Gamma::sf",
+            dataset: "gamma_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(gamma_dist(p.scalar("a")).sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::ChiSquared::cdf",
+            dataset: "gamma_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(chi_squared(p.scalar("a")).cdf(2.0 * p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::ChiSquared::sf",
+            dataset: "gamma_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(chi_squared(p.scalar("a")).sf(2.0 * p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Erlang::cdf",
+            dataset: "gamma_cdf",
+            expected: &[],
+        }
+        .run_on(integer_shapes("gamma_cdf"), |p| {
+            dog.time(|| Outcome::scalar(erlang(p.scalar("a")).cdf(p.scalar("x"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::Erlang::sf",
+            dataset: "gamma_sf",
+            expected: &[],
+        }
+        .run_on(integer_shapes("gamma_sf"), |p| {
+            dog.time(|| Outcome::scalar(erlang(p.scalar("a")).sf(p.scalar("x"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::InverseGamma::cdf",
+            dataset: "invgamma_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(inverse_gamma(p.scalar("a")).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::InverseGamma::sf",
+            dataset: "invgamma_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(inverse_gamma(p.scalar("a")).sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Chi::cdf",
+            dataset: "chi_cdf",
+            // `x * x / 2` still under- and overflows (finding 035); with
+            // `gamma_lr` accepting 0 and +inf, only these 3 of its 54 points
+            // still fail.
+            expected: &[Expected {
+                finding: "035-statrs-chi-cdf",
+                points: expected::CHI_CDF_SQUARE,
+            }],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(chi(p.scalar("k")).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Chi::sf",
+            dataset: "chi_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(chi(p.scalar("k")).sf(p.scalar("x"))))),
+        // `freedom` has no data of its own: the degrees of freedom `sf` reads
+        // must be the data's k.
+        Check {
+            function: "statrs_fix::distribution::Chi::freedom",
+            dataset: "chi_sf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                let c = chi(p.scalar("k"));
+                assert_eq!(
+                    f64::from(u32::try_from(c.freedom()).unwrap()).to_bits(),
+                    p.scalar("k").to_bits()
+                );
+                Outcome::scalar(c.sf(p.scalar("x")))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Poisson::cdf",
+            dataset: "poisson_cdf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(poisson(p.scalar("lambda")).cdf(count(p.scalar("k")))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::Poisson::sf",
+            dataset: "poisson_sf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(poisson(p.scalar("lambda")).sf(count(p.scalar("k")))))
+        }),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -248,7 +476,8 @@ fn statrs_fix_matches_reference() {
     // the old interval constants: 1.0e-10 on `erfc`; tolerance 1e-13).
     let bounds = [
         3e-16, 4e-16, 8e-15, 3e-13, 3e-13, 3e-13, 3e-13, 2e-13, 2e-13, 2e-12, 2e-13, 2e-13, 1e-12,
-        3e-15,
+        3e-15, 1e-13, 1e-13, 1e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 1e-13,
+        3e-13, 2e-13, 2e-13, 2e-13, 1e-13, 2e-13,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -424,6 +653,160 @@ fn agree_where_unchanged() {
         assert_eq!(
             mannwhitneyu(x, y, MannWhitneyUMethod::Exact, Alternative::TwoSided).err(),
             up_mannwhitneyu(x, y, MannWhitneyUMethod::Exact, Alternative::TwoSided).err()
+        );
+    }
+
+    // The incomplete gamma functions: errors and NaN as before (x = 0 and
+    // x = +inf, which statrs rejected, are checked in `gamma_lr_limits`).
+    {
+        use statrs::function::gamma as up_gamma;
+        for (a, x) in [
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (f64::INFINITY, 1.0),
+            (f64::NEG_INFINITY, 1.0),
+            (1.0, -1.0),
+            (1.0, f64::NEG_INFINITY),
+            (f64::NAN, 1.0),
+            (1.0, f64::NAN),
+            (f64::NAN, 0.0),
+            (f64::NAN, f64::INFINITY),
+            (0.0, f64::NAN),
+            (f64::NAN, f64::NAN),
+        ] {
+            assert_eq!(
+                gamma::checked_gamma_lr(a, x)
+                    .map(f64::to_bits)
+                    .map_err(|e| e.to_string()),
+                up_gamma::checked_gamma_lr(a, x)
+                    .map(f64::to_bits)
+                    .map_err(|e| e.to_string()),
+                "checked_gamma_lr({a}, {x})"
+            );
+            assert_eq!(
+                gamma::checked_gamma_ur(a, x)
+                    .map(f64::to_bits)
+                    .map_err(|e| e.to_string()),
+                up_gamma::checked_gamma_ur(a, x)
+                    .map(f64::to_bits)
+                    .map_err(|e| e.to_string()),
+                "checked_gamma_ur({a}, {x})"
+            );
+        }
+    }
+
+    // The gamma family: parameter errors, the branches that do not call
+    // `gamma_lr` or `gamma_ur`, other parameters, min and max.
+    {
+        use statrs::distribution::{
+            Chi as UpChi, ChiSquared as UpChiSquared, Erlang as UpErlang, Gamma as UpGamma,
+            InverseGamma as UpInverseGamma, Poisson as UpPoisson,
+        };
+        let nan = f64::NAN;
+        let inf = f64::INFINITY;
+        for (a, b) in [
+            (nan, 1.0),
+            (1.0, nan),
+            (0.0, 1.0),
+            (1.0, -1.0),
+            (inf, inf),
+            (inf, 1.0),
+        ] {
+            assert_eq!(Gamma::new(a, b).err(), UpGamma::new(a, b).err());
+            assert_eq!(
+                InverseGamma::new(a, b).err(),
+                UpInverseGamma::new(a, b).err()
+            );
+            assert_eq!(ChiSquared::new(a).err(), UpChiSquared::new(a).err());
+            assert_eq!(Poisson::new(a).err(), UpPoisson::new(a).err());
+        }
+        assert_eq!(Erlang::new(0, 1.0).err(), UpErlang::new(0, 1.0).err());
+        assert_eq!(Chi::new(0).err(), UpChi::new(0).err());
+
+        let close = |got: f64, want: f64, what: &str| {
+            assert!(
+                same(got, want) || (got - want).abs() <= 1e-9 * want.abs(),
+                "{what}: {got} != {want}"
+            );
+        };
+        let xs = [-1.0, 0.0, 0.05, 0.5, 1.0, 2.5, 3.0, 7.0, 30.0, inf, nan];
+        for (a, rate) in [(3.0, inf), (3.5, 2.0), (0.25, 0.5), (12.0, 3.0)] {
+            let (fix, up) = (Gamma::new(a, rate).unwrap(), UpGamma::new(a, rate).unwrap());
+            for x in xs {
+                close(
+                    fix.cdf(x),
+                    up.cdf(x),
+                    &format!("Gamma({a}, {rate}).cdf({x})"),
+                );
+                close(fix.sf(x), up.sf(x), &format!("Gamma({a}, {rate}).sf({x})"));
+            }
+            assert!(same(fix.min(), up.min()) && same(fix.max(), up.max()));
+        }
+        for (a, rate) in [(2.5, 1.5), (0.5, 4.0)] {
+            let (fix, up) = (
+                InverseGamma::new(a, rate).unwrap(),
+                UpInverseGamma::new(a, rate).unwrap(),
+            );
+            for x in xs {
+                close(fix.cdf(x), up.cdf(x), &format!("InverseGamma.cdf({x})"));
+                close(fix.sf(x), up.sf(x), &format!("InverseGamma.sf({x})"));
+            }
+            assert!(same(fix.min(), up.min()) && same(fix.max(), up.max()));
+        }
+        let (fix, up) = (
+            ChiSquared::new(7.0).unwrap(),
+            UpChiSquared::new(7.0).unwrap(),
+        );
+        let (fix_e, up_e) = (Erlang::new(4, 0.5).unwrap(), UpErlang::new(4, 0.5).unwrap());
+        let (fix_c, up_c) = (Chi::new(3).unwrap(), UpChi::new(3).unwrap());
+        for x in xs {
+            close(fix.cdf(x), up.cdf(x), &format!("ChiSquared.cdf({x})"));
+            close(fix.sf(x), up.sf(x), &format!("ChiSquared.sf({x})"));
+            close(fix_e.cdf(x), up_e.cdf(x), &format!("Erlang.cdf({x})"));
+            close(fix_e.sf(x), up_e.sf(x), &format!("Erlang.sf({x})"));
+            close(fix_c.cdf(x), up_c.cdf(x), &format!("Chi.cdf({x})"));
+            close(fix_c.sf(x), up_c.sf(x), &format!("Chi.sf({x})"));
+        }
+        assert!(same(fix.min(), up.min()) && same(fix.max(), up.max()));
+        assert!(same(fix_e.min(), up_e.min()) && same(fix_e.max(), up_e.max()));
+        assert!(same(fix_c.min(), up_c.min()) && same(fix_c.max(), up_c.max()));
+        let (fix, up) = (Poisson::new(4.2).unwrap(), UpPoisson::new(4.2).unwrap());
+        for k in 0..20 {
+            close(fix.cdf(k), up.cdf(k), &format!("Poisson.cdf({k})"));
+            close(fix.sf(k), up.sf(k), &format!("Poisson.sf({k})"));
+        }
+        assert_eq!((fix.min(), fix.max()), (up.min(), up.max()));
+    }
+}
+
+/// The limits that statrs rejected and the patch returns: P(a, 0) = 0,
+/// Q(a, 0) = 1, P(a, +inf) = 1 and Q(a, +inf) = 0 (DLMF 8.2.1, 8.2.2).
+#[test]
+fn gamma_lr_limits() {
+    for a in [1e-300, 0.01, 0.5, 1.0, 20.0, 1e6, 1e300] {
+        assert_eq!(
+            gamma::gamma_lr(a, 0.0).to_bits(),
+            0f64.to_bits(),
+            "P({a}, 0)"
+        );
+        assert_eq!(
+            gamma::gamma_ur(a, 0.0).to_bits(),
+            1f64.to_bits(),
+            "Q({a}, 0)"
+        );
+        assert_eq!(
+            gamma::gamma_lr(a, f64::INFINITY).to_bits(),
+            1f64.to_bits(),
+            "P({a}, inf)"
+        );
+        assert_eq!(
+            gamma::gamma_ur(a, f64::INFINITY).to_bits(),
+            0f64.to_bits(),
+            "Q({a}, inf)"
+        );
+        assert_eq!(
+            gamma::checked_gamma_lr(a, -0.0).map(f64::to_bits),
+            Ok(0f64.to_bits())
         );
     }
 }

@@ -2159,6 +2159,39 @@ _Updated at the end of every session. Start here._
   still wrong). No new finding; nothing went to any other project; next
   finding number 144.
 
+- **Milestone 7, part 74: the statrs incomplete gamma** (group 3 of
+  `docs/statrs-patch-proposal.md`). New patch
+  `fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch`
+  on top of 0001 (statrs's own 796 tests pass with both): `gamma_lr` and
+  `gamma_ur` (and `checked_`) use the method of the puruspe fix from part
+  58, written here from the papers: the DiDonato-Morris prefactor
+  R(a) exp(-a g((x - a) / a)), Temme's uniform expansion for a >= 20 and
+  |x - a| <= 0.4 a (coefficients checked against DLMF 8.12 in
+  `crates/check-statrs-fix/src/coefficients.rs`, with the ln Gamma tables),
+  the series or continued fraction for the smaller tail elsewhere, and
+  P(a, 0) = 0, Q(a, 0) = 1 and the reverse at x = +inf. `crates/statrs-fix`
+  copies them and the `Gamma`, `ChiSquared`, `Erlang`, `InverseGamma`,
+  `Chi` and `Poisson` cdf and sf that call them (`chisquare` now uses the
+  copied `ChiSquared`); `check-statrs-fix` runs the same 14 datasets as
+  `check-statrs` for them plus `checked_` forms and `Chi::freedom` (28 to
+  33 checks) and compares parameter errors and untouched branches with
+  statrs. **331 points cleared**: 012 156, 032 12, and through 032's limits
+  024 60 and 035 103 of 106; the 3 left are `Chi::cdf` at k = 1 where
+  `x * x / 2` underflows (finding 035, `CHI_CDF_SQUARE` in
+  `crates/check-statrs-fix/src/expected.rs`; `Chi` is not in this patch).
+  Worst errors 7.7e-14 (`gamma_lr`) to 2.7e-13 (`InverseGamma`, where
+  rounding 1/x alone costs up to 3.4e-13). The patch also changes six of
+  statrs's own test assertions (one `Poisson` sf value that was 1.2e-15
+  off, five `gamma_li`/`gamma_ui` tolerances below the error of statrs's
+  `gamma` at 2.5 and 5.5) and turns four "x = +inf is rejected" tests into
+  limit tests; the commit message gives each reason. The 13 Poisson points
+  of finding 012 in the property checks (and the property points of 024
+  and 035) run on statrs only, so they were not rerun on the fix; part 77
+  (discrete quantiles) is the natural place to add fix property checks.
+  The statrs report and `check-statrs`'s expected failures are unchanged.
+  No new finding; nothing went to any other project; next finding number
+  144.
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
@@ -2203,9 +2236,9 @@ _Updated at the end of every session. Start here._
      owner.
    - **Milestone 7, the statrs patch** (owner, "Start Milestone 7",
      2026-12-12): parts 73 to 79, one at a time, each merging its own PR.
-     **73** is done (see above). **Next: part 74**, group 3, the
-     incomplete gamma (`docs/statrs-patch-proposal.md`, "The parts, if
-     yes"), added to the statrs patch series and to `crates/statrs-fix`.
+     **73** and **74** are done (see above). **Next: part 75**, group 2,
+     the core of `beta_reg` (`docs/statrs-patch-proposal.md`, "The parts,
+     if yes"), added to the statrs patch series and to `crates/statrs-fix`.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:
