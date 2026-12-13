@@ -6,7 +6,10 @@
   1.8e-24 is returned as exactly 0, and every p-value below about 4e-5 for
   the two-sided and "greater" tests loses digits: 2.9% off at 1.8e-15,
   3.5e-7 at 7.9e-11)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+  (Milestone 7, part 73, 2026-12-12; section "Fix"). Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 60 of 324 points of `reference/data/ttest_1samp.jsonl`
   (tolerance 5e-12, for the statistic and the p-value): 42 two-sided and 18
   "greater" tests: every grid point of those two alternatives whose p-value
@@ -115,6 +118,18 @@ exact rational arithmetic from the doubles (tested).
      (Neumaier) sum for the mean, with the rest unchanged, together with
      cause 1's fix, leaves 0 of the 2,589 scan points failing (statistic and
      p-value).
+
+## Fix
+
+Milestone 7, part 73 (2026-12-12): [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+computes the two-sided and "greater" p-values as `2 * sf(|t|)` and `sf(t)`
+in place of `1 - cdf`, with a statrs unit test of a p-value of 1.8e-24.
+Verified as `statrs_fix::stats_tests::ttest_onesample::ttest_onesample`
+([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): all 324 points pass (worst 1.7e-12, tolerance 5e-12), so all 60 points
+of this finding are cleared. The t distribution's own accuracy
+(`StudentsT::sf`, through `beta_reg`) is fixed separately in a later part;
+on this grid it is already within the tolerance. The mean is still a plain
+sum (cause 2 above), which no grid point shows.
 
 ## Notes
 

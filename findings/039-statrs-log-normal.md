@@ -4,7 +4,10 @@
   methods `cdf` and `sf` of `ContinuousCDF`)
 - **Severity:** low (inaccuracy, up to 1.03e-10 relative, about 10 correct digits
   instead of 15 to 16)
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+  (Milestone 7, part 73, 2026-12-12; section "Fix"). Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 308 of 652 points of `reference/data/lognorm_cdf.jsonl`
   and 308 of 652 points of `reference/data/lognorm_sf.jsonl` (tolerance
   8e-13); the exact lists are `LOGNORMAL_CDF` and `LOGNORMAL_SF` in
@@ -85,6 +88,16 @@ with mpmath to 2.9e-14 or better at every row (second opinion).
    failure: 0 of the 40,000 off-grid checks and 0 of the 652 + 652 grid points
    fail, worst 4.5e-13 off-grid and 1.2e-13 on the grid. Fixing `erfc` fixes
    this finding.
+
+## Fix
+
+Milestone 7, part 73 (2026-12-12): the `erfc` fix of finding 004 in
+[fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch). `LogNormal` (`new`, `cdf`, `sf`, `min`, `max`) is unchanged and copied
+into `crates/statrs-fix` so that it calls the patched `erfc` ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)). All 616
+points of this finding are cleared: no point of `lognorm_cdf` or
+`lognorm_sf` is crate wrong (4 each are SciPy wrong; worst 1.2e-13, tolerance 8e-13). The patch also corrects
+three expected values in statrs's own `LogNormal` sf test, which matched the
+old error (0.890919989231123 is 5.1e-12 below the true 0.8909199892362419).
 
 ## Notes
 

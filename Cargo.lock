@@ -66,6 +66,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "check-statrs-fix"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "statrs",
+ "statrs-fix",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -414,6 +423,15 @@ dependencies = [
  "num-traits",
  "rand",
  "thiserror",
+]
+
+[[package]]
+name = "statrs-fix"
+version = "0.1.0"
+dependencies = [
+ "approx",
+ "num-traits",
+ "statrs",
 ]
 
 [[package]]

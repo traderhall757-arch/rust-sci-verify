@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/harness", "crates/check-puruspe", "crates/check-statrs", "crates/check-special", "crates/puruspe-fix"]
+members = ["crates/harness", "crates/check-puruspe", "crates/check-statrs",
+    "crates/check-statrs-fix", "crates/check-special", "crates/puruspe-fix", "crates/statrs-fix"]
 
 [workspace.package]
 edition = "2024"
@@ -12,6 +13,7 @@ publish = false
 [workspace.dependencies]
 harness = { path = "crates/harness" }
 puruspe-fix = { path = "crates/puruspe-fix" }
+statrs-fix = { path = "crates/statrs-fix" }
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: parse every decimal to the exactly nearest double. Without
 # it serde_json may be off by one ulp, which would corrupt the reference data.

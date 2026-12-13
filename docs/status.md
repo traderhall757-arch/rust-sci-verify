@@ -2121,6 +2121,44 @@ _Updated at the end of every session. Start here._
   failure changed; nothing went to any other project; next finding number
   144.
 
+- **Milestone 7, part 73: the `statrs-fix` crate and the small statrs
+  fixes** (owner's go-ahead "Start Milestone 7", 2026-12-12; part 1 of
+  `docs/statrs-patch-proposal.md`). New `crates/statrs-fix`, a verbatim copy
+  of the items changed or called by
+  `fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch`
+  (against the statrs 0.19.1 crates.io source; statrs's own 792 tests pass
+  with it). Group 1: `erf_impl`'s 13 interval constants are Boost's floats
+  (findings 004, 009, 039). Group 5: `ttest_onesample`, `chisquare` and
+  `mannwhitneyu` take p-values from `sf` in place of `1 - cdf`, and the
+  Mann-Whitney exact p-value counts the right tail whichever sample is
+  shorter (findings 026, 027, 050). Group 6: `digamma` has a Taylor series
+  about its positive root (DLMF 5.15.1, coefficients checked against the
+  Hurwitz zeta in `crates/check-statrs-fix/src/coefficients.rs`) and evaluates
+  the reflection cotangent at the exact distance from the nearest integer
+  (DLMF 5.5.4) (finding 031). `crates/check-statrs-fix` (a new check crate) runs
+  the 14 statrs datasets of these functions against the fix crate
+  (`reports/statrs-fix-0.1.0.md`) and checks it equals statrs where the
+  patch changes nothing. **1,697 points cleared**: 004 111, 009 678, 039
+  616, 026 60, 027 43, 050 180, 031 9; no point of these datasets is
+  crate wrong except `skewtest`'s 49 of finding 029 (not in this patch). Worst
+  errors from 2.2e-16 (`erf`) to 1.7e-12 (`ttest_onesample`). Guardrail 9
+  now also compares `struct` items and impl methods (`impl <header> fn
+  <method>`). The pull-request mutation job now runs, for each mutant,
+  only the tests of the changed packages and their dependents
+  (`scripts/mutant_test_packages.py`), never `check-statrs`: its one test
+  takes about 7 minutes, past the 20 s each mutant gets, so it could catch
+  no mutant; that is why the fix checks are a crate of their own. The job
+  builds statrs and `statrs-fix` at opt-level 1 (fix checks 3 s, not 15 s).
+  A watchdog in `check-statrs-fix` fails a call over 5 s, or a test over the
+  job's 12 s, so mutants that loop forever fail instead of timing out; 49
+  mutants that give the same results got reasoned exclusions in
+  `.cargo/mutants.toml` (erf for z >= 38, where exp(-z^2) is exactly 0;
+  interval boundaries; equivalent forms).
+  The findings carry a "Fix" section; the statrs report and
+  the expected failures of `check-statrs` are unchanged (statrs itself is
+  still wrong). No new finding; nothing went to any other project; next
+  finding number 144.
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
@@ -2163,6 +2201,11 @@ _Updated at the end of every session. Start here._
      inaccurate; draft findings 142, 143 and a rewritten 127). The run of
      parts 66 to 72 is complete; the next milestone is planned with the
      owner.
+   - **Milestone 7, the statrs patch** (owner, "Start Milestone 7",
+     2026-12-12): parts 73 to 79, one at a time, each merging its own PR.
+     **73** is done (see above). **Next: part 74**, group 3, the
+     incomplete gamma (`docs/statrs-patch-proposal.md`, "The parts, if
+     yes"), added to the statrs patch series and to `crates/statrs-fix`.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:

@@ -5,7 +5,10 @@
   x0 = 1.46163 the sign and size are wrong, e.g. -1.4e-15 instead of
   -9.2e-17 at the double nearest x0, and at x = -999999999999999.5 it
   returns 35.07 instead of 34.54, 1.5% off)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+  (Milestone 7, part 73, 2026-12-12; section "Fix"). Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 9 of 949 points of `reference/data/digamma.jsonl`
   (tolerance 4e-13). The exact list is `DIGAMMA` in
   `crates/check-statrs/src/expected.rs`, the report is
@@ -80,6 +83,19 @@ last digit at every row.
      negative scan points and all 4 failing negative grid points pass (0 of
      the 125 negative grid points fail); it does not change positive x, so
      the 944 points near x0 still fail.
+
+## Fix
+
+Milestone 7, part 73 (2026-12-12): [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch) adds, for |x - x0| <= 0.25, the
+Taylor series psi(x0 + t) = sum c_k t^(k+1) with c_k = (-1)^k zeta(k + 2, x0)
+(DLMF 5.15.1; 25 coefficients computed with mpmath, x0 split into a double and
+its remainder), and evaluates the cotangent of the reflection formula
+(DLMF 5.5.4) at the exact distance r = x - round(x) from the nearest integer,
+with statrs unit tests of both. Verified as
+`statrs_fix::function::gamma::digamma` ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): none of the 949 points is crate
+wrong (918 pass, 31 follow a convention; worst 7.8e-15, tolerance 4e-13), so all 9 points of this finding are cleared.
+`crates/check-statrs-fix/src/coefficients.rs` checks the coefficient table
+against the Hurwitz zeta function.
 
 ## Notes
 

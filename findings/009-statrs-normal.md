@@ -5,7 +5,10 @@
   `sf_unchecked` are the same code)
 - **Severity:** low (inaccuracy, up to 1.03e-10 relative, about 10 correct digits
   instead of 15 to 16)
-- **Status:** approved (Claude, checklist complete, 2026-10-14)
+- **Status:** approved (Claude, checklist complete, 2026-10-14). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+  (Milestone 7, part 73, 2026-12-12; section "Fix"). Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 155 of 441 points of `reference/data/norm_cdf.jsonl` and
   155 of 441 points of `reference/data/norm_sf.jsonl` (tolerance 4e-13); the
   exact lists are `NORMAL_CDF` and `NORMAL_SF` in
@@ -84,6 +87,18 @@ row (second opinion).
    0 of the 441 `norm_cdf` grid points fail, worst 2.4e-13 (the x / sqrt 2
    rounding that the tolerance allows for), and the same copy passes all 281
    `erfc` points (worst 3.8e-16). Fixing `erfc` fixes this finding.
+
+## Fix
+
+Milestone 7, part 73 (2026-12-12): the `erfc` fix of finding 004 in
+[fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch). `Normal`, `cdf_unchecked`, `sf_unchecked` and `skewtest` are unchanged
+and copied into `crates/statrs-fix` so that they call the patched `erfc`
+([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)). All 678 points of this finding are cleared: 155 on `norm_cdf`, 155 on
+`norm_sf` (no point is crate wrong; 3 are SciPy wrong; worst 2.3e-13, the rounding of
+(x - mean) / (sd sqrt 2) for |x| near 37, which the 4e-13 tolerance allows),
+the 100 `SKEWTEST_ERFC` points and the 268 `MANNWHITNEYU_ERFC` points.
+`skewtest` still fails its 49 points of [finding 029](029-statrs-skewtest.md),
+which the patch does not touch.
 
 ## Notes
 

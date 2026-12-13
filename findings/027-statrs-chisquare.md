@@ -4,7 +4,10 @@
 - **Severity:** high (a silently wrong answer: a p-value of 2.8e-43 is
   returned as exactly 0, and every p-value below about 1e-5 loses digits:
   `chisquare(&[1000, 1300], None, None)` is 1.0e-8 off, `&[100, 200]` 1.7e-9)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+  (Milestone 7, part 73, 2026-12-12; section "Fix"). Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 29 of 175 points of `reference/data/chisquare.jsonl`
   (tolerance 5e-12, for the statistic and the p-value) with `f_exp` given, and
   14 of the 76 points with equal expected frequencies when run with
@@ -80,6 +83,15 @@ Second opinion: SciPy (`scipy.stats.chisquare`) agrees with mpmath within
    with the same statistic passes every grid point and all but 2 of the
    2,974 random points; those 2 have subnormal true p-values (6.4e-317 and
    3.6e-315) that `sf` itself returns as 0, finding 012's flush.
+
+## Fix
+
+Milestone 7, part 73 (2026-12-12): [fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch](../fixes/statrs/0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch)
+computes the p-value as `sf(stat)` in place of `1 - cdf(stat)`, with a
+statrs unit test of p-values of 4.0e-10 and 4.0e-126. Verified as
+`statrs_fix::stats_tests::chisquare::chisquare` ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): all 175 points with
+`f_exp` and all 76 with equal expected frequencies pass (worst 1.8e-13,
+tolerance 5e-12), so all 43 points of this finding are cleared.
 
 ## Notes
 

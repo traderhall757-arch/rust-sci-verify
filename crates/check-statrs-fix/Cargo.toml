@@ -1,0 +1,23 @@
+[package]
+name = "check-statrs-fix"
+version = "0.1.0"
+description = "Verification of the statrs fix crate against mpmath and SciPy reference data"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+harness.workspace = true
+# The statrs release the fix is based on, for the parts the fix copies
+# unchanged (types, traits) and for the comparisons where nothing changed.
+statrs = "=0.19.1"
+statrs-fix.workspace = true
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "check"
+
+[lints]
+workspace = true
