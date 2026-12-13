@@ -6,7 +6,7 @@
 use crate::function::erf;
 use core::f64::consts as f64_consts;
 use statrs::function::evaluate;
-use statrs::function::gamma::GammaFuncError;
+use statrs::function::gamma::{GammaFuncError, ln_gamma};
 
 /// The positive root of digamma, x0 = 1.46163214496836234126..., split
 /// into the nearest double and the remainder.
@@ -236,6 +236,13 @@ pub fn checked_gamma_ur(a: f64, x: f64) -> Result<f64, GammaFuncError> {
 /// for `0 < x < a + 1`, where its terms decrease from the start.
 #[rustfmt::skip]
 fn gamma_series(a: f64, x: f64) -> f64 {
+    gamma_series_sum(a, x) * gamma_power_terms(a, x)
+}
+
+/// The sum of the series in `gamma_series` without its factor
+/// `x^a e^-x / Gamma(a)`, for `0 < x < a + 1`.
+#[rustfmt::skip]
+fn gamma_series_sum(a: f64, x: f64) -> f64 {
     let mut ap = a;
     let mut term = 1.0 / a;
     let mut sum = term;
@@ -247,7 +254,7 @@ fn gamma_series(a: f64, x: f64) -> f64 {
             break;
         }
     }
-    sum * gamma_power_terms(a, x)
+    sum
 }
 
 /// `Q(a, x)` from Legendre's continued fraction DLMF 8.9.2 (in its even
@@ -318,9 +325,120 @@ fn gamma_ur_small_a(a: f64, x: f64) -> f64 {
 /// only where it must, gradually to a subnormal number.
 #[rustfmt::skip]
 pub(crate) fn gamma_power_terms(a: f64, x: f64) -> f64 {
+    gamma_power_terms_ln(a, x).exp()
+}
+
+/// The logarithm of `gamma_power_terms`, finite where the value underflows.
+#[rustfmt::skip]
+fn gamma_power_terms_ln(a: f64, x: f64) -> f64 {
     let d = x - a;
     let e = rlog1_scaled(a, d, (x / a).ln());
-    (rgamma_scaled(a).ln() - e).exp()
+    rgamma_scaled(a).ln() - e
+}
+
+/// Tail probabilities below this go through their logarithms in
+/// `gamma_lr_inv`.
+#[rustfmt::skip]
+const GAMMA_INV_TINY: f64 = 1e-290;
+
+/// The inverse of `gamma_lr` in `x` (fix 0005): Newton's method on the
+/// logarithm of the smaller tail in `ln x`, with a bracket, bisection and an
+/// ulp-sized stop, down to the smallest subnormal `p` (findings 013 and 022
+/// for the earlier solver; the method of the puruspe fix, part 59).
+#[rustfmt::skip]
+pub(crate) fn gamma_lr_inv(a: f64, p: f64) -> f64 {
+    const MAX_ITERATIONS: usize = 200;
+    const MAX_STEP: f64 = 16.0;
+    let lower = p < 0.5;
+    let target = if lower { p } else { 1.0 - p };
+    let ln_target = target.ln();
+    let mut x = gamma_lr_inv_start(a, lower, ln_target);
+    let mut lo = 0.0;
+    let mut hi = f64::INFINITY;
+    let mut last = f64::INFINITY;
+    for _ in 0..MAX_ITERATIONS {
+        let (t, ln_t) = gamma_tail_and_ln(a, x, lower);
+        let mut g = if t >= GAMMA_INV_TINY && target >= GAMMA_INV_TINY {
+            (t / target).ln()
+        } else {
+            ln_t - ln_target
+        };
+        if !lower {
+            g = -g;
+        }
+        if g == 0.0 {
+            return x;
+        } else if g > 0.0 {
+            hi = x;
+        } else {
+            lo = x;
+        }
+        // The derivative in u: x^a e^-x / Gamma(a) divided by the tail.
+        let dg = (gamma_power_terms_ln(a, x) - ln_t).exp();
+        let mut du = -g / dg;
+        // A NaN step (infinity over infinity) is bounded too.
+        if du.is_nan() || du.abs() > MAX_STEP {
+            du = if g > 0.0 { -MAX_STEP } else { MAX_STEP };
+        }
+        let mut next = x * du.exp();
+        if !(next > lo && next < hi) {
+            // With no bracket on one side the step can only have
+            // underflowed to 0 or overflowed: the root rounds to that.
+            if lo == 0.0 || hi == f64::INFINITY {
+                return next;
+            }
+            next = lo.sqrt() * hi.sqrt();
+            if !(next > lo && next < hi) {
+                return x;
+            }
+            du = f64::INFINITY;
+        }
+        if du.abs() <= f64::EPSILON || (du.abs() < 1e-8 && du.abs() > 0.5 * last) {
+            return next;
+        }
+        last = du.abs();
+        x = next;
+    }
+    x
+}
+
+/// The tail `P(a, x)` or `Q(a, x)` and its logarithm, through the series
+/// where `P` is below `GAMMA_INV_TINY`.
+#[rustfmt::skip]
+fn gamma_tail_and_ln(a: f64, x: f64, lower: bool) -> (f64, f64) {
+    let t = if lower {
+        gamma_lr(a, x)
+    } else {
+        gamma_ur(a, x)
+    };
+    if lower && t < GAMMA_INV_TINY {
+        (t, gamma_power_terms_ln(a, x) + gamma_series_sum(a, x).ln())
+    } else {
+        (t, t.ln())
+    }
+}
+
+/// The starting value of `gamma_lr_inv` (Wilson-Hilferty with A&S 26.2.22
+/// for `a > 1`, the leading terms of DLMF 8.7.1 and 8.11.2 for `a <= 1`).
+#[rustfmt::skip]
+fn gamma_lr_inv_start(a: f64, lower: bool, ln_target: f64) -> f64 {
+    let bound = if lower {
+        ((ln_target + ln_gamma(a + 1.0)) / a).exp()
+    } else {
+        0.0
+    };
+    let x = if a > 1.0 {
+        let t = (-2.0 * ln_target).sqrt();
+        let z = t - (2.30753 + 0.27061 * t) / (1.0 + t * (0.99229 + 0.04481 * t));
+        let z = if lower { -z } else { z };
+        a * (1.0 - 1.0 / (9.0 * a) + z / (3.0 * a.sqrt())).powi(3)
+    } else if lower {
+        bound
+    } else {
+        -(ln_target + ln_gamma(a))
+    };
+    let x = x.max(bound);
+    if x > 0.0 && x < f64::INFINITY { x } else { 1.0 }
 }
 
 /// `n g(t)` with `t = d / n > -1` and `g(t) = t - ln(1 + t)`, given

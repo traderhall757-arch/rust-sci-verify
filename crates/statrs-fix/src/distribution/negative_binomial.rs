@@ -1,8 +1,9 @@
 //! The negative binomial distribution's cdf and sf on the patched `beta_reg`,
 //! given p, 1 - p and the exact k + 1 (findings 019 and 070).
 
+use super::DiscreteCDF;
 use crate::function::beta;
-use statrs::distribution::{DiscreteCDF, NegativeBinomialError};
+use statrs::distribution::NegativeBinomialError;
 use statrs::statistics::{Max, Min};
 
 /// The negative binomial distribution, as

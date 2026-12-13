@@ -2,10 +2,14 @@
 //! originals it replaces.
 
 use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
-use statrs::distribution::{ContinuousCDF, DiscreteCDF};
+// statrs's `DiscreteCDF` for the statrs originals; the fix crate's own
+// `DiscreteCDF` (whose default `inverse_cdf` patch 0005 replaces) for its
+// discrete distributions.
+use statrs::distribution::{ContinuousCDF, DiscreteCDF as _};
 use statrs_fix::distribution::{
-    Beta, Binomial, Chi, ChiSquared, Erlang, FisherSnedecor, Gamma, InverseGamma, LogNormal,
-    NegativeBinomial, Normal, Poisson, StudentsT, normal,
+    Bernoulli, Beta, Binomial, Chi, ChiSquared, DiscreteCDF, DiscreteUniform, Erlang,
+    FisherSnedecor, Gamma, Hypergeometric, InverseGamma, LogNormal, NegativeBinomial, Normal,
+    Poisson, StudentsT, normal,
 };
 use statrs_fix::function::{beta, erf, gamma};
 use statrs_fix::stats_tests::chisquare::chisquare;
@@ -165,6 +169,54 @@ fn negative_binomial(r: f64, p: f64) -> NegativeBinomial {
     NegativeBinomial::new(r, p).expect("valid parameters")
 }
 
+/// The hypergeometric distribution: `draws` without replacement from
+/// `population` items, `successes` of them successes (all counts of the data).
+fn hypergeometric(p: &harness::Point) -> Hypergeometric {
+    Hypergeometric::new(
+        count(p.scalar("N")),
+        count(p.scalar("K")),
+        count(p.scalar("n")),
+    )
+    .expect("valid parameters")
+}
+
+/// The discrete uniform distribution on the whole numbers `a..=b` (both ends
+/// of the data).
+fn discrete_uniform(p: &harness::Point) -> DiscreteUniform {
+    DiscreteUniform::new(whole(p.scalar("a")), whole(p.scalar("b"))).expect("valid parameters")
+}
+
+/// The Bernoulli distribution (one trial) with success probability `p`.
+fn bernoulli(p: f64) -> Bernoulli {
+    Bernoulli::new(p).expect("valid parameters")
+}
+
+/// A whole number of the data as statrs's `i64`. The data holds whole-number
+/// doubles from -2^63 to 2^63 - 1024 (the largest double below 2^63), all
+/// exact `i64` values.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "checked: a whole number in the i64 range"
+)]
+fn whole(x: f64) -> i64 {
+    assert!(
+        x.fract() == 0.0 && (-(2f64.powi(63))..2f64.powi(63)).contains(&x),
+        "whole-number data has a value that is not an i64: {x}"
+    );
+    x as i64
+}
+
+/// A discrete quantile as a double for the report. The answers of the data
+/// are whole numbers that doubles hold exactly or to their rounding, as in
+/// `crates/check-statrs/src/verify.rs`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the reference answers are doubles too"
+)]
+fn quantile<K: Into<i128>>(k: K) -> f64 {
+    k.into() as f64
+}
+
 /// The points of a gamma dataset whose shape `a` is a whole number, the shapes
 /// an Erlang distribution can have. The report counts only these points, and
 /// its grid line says so.
@@ -175,6 +227,27 @@ fn integer_shapes(name: &str) -> Dataset {
     data.header.grid = format!(
         "the whole-number shapes of the {name} grid (a = 1, 2, 3, 5, 10, 20, 50, 100, 1e3, \
          1e4, 1e5, 1e6), {} of its points. The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+/// The points of the hypergeom_ppf dataset with fewer than 1e6 draws. Above
+/// the median the default `inverse_cdf` checks its answer with `sf`, and
+/// statrs's `Hypergeometric::sf` adds one term for every count up to the
+/// number of draws: at n = 1e6 (N = 1e12) a quantile takes 0.2 to 1 s
+/// optimized and up to 10 s unoptimized, past the time the mutation tests
+/// give this whole test. Part 77 ran those 27 points once (all pass); the
+/// report counts only the others, and its grid line says so.
+fn fewer_draws() -> Dataset {
+    let name = "hypergeom_ppf";
+    let mut data = Dataset::load(&workspace_root(), name).unwrap_or_else(|e| panic!("{name}: {e}"));
+    data.points.retain(|p| p.scalar("n") < 1e6);
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points of the {name} grid with fewer than 1e6 draws, {} of its points (the 27 \
+         points at n = 1e6 make statrs's sf add a million terms per call). The full grid: {}",
         data.points.len(),
         data.header.grid
     );
@@ -630,6 +703,156 @@ fn statrs_fix_matches_reference() {
                 Outcome::scalar(negative_binomial(p.scalar("r"), p.scalar("p")).sf(k))
             })
         }),
+        // Patch 0005: the gamma quantile solver of Milestone 5 part 59.
+        Check {
+            function: "statrs_fix::distribution::Gamma::inverse_cdf",
+            dataset: "gamma_ppf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(gamma_dist(p.scalar("a")).inverse_cdf(p.scalar("p"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::ChiSquared::inverse_cdf",
+            dataset: "gamma_ppf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(chi_squared(p.scalar("a")).inverse_cdf(p.scalar("p")) / 2.0)
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Erlang::inverse_cdf",
+            dataset: "gamma_ppf",
+            expected: &[],
+        }
+        .run_on(integer_shapes("gamma_ppf"), |p| {
+            dog.time(|| Outcome::scalar(erlang(p.scalar("a")).inverse_cdf(p.scalar("p"))))
+        }),
+        // Patch 0005: the default discrete `inverse_cdf`, on every statrs
+        // distribution that uses it and that the data covers.
+        Check {
+            function: "statrs_fix::distribution::Poisson::inverse_cdf",
+            dataset: "poisson_ppf",
+            expected: &[
+                Expected {
+                    finding: "066-statrs-poisson-inverse-cdf",
+                    points: expected::POISSON_PPF,
+                },
+                Expected {
+                    finding: "069-statrs-discrete-inverse-cdf-at-one",
+                    points: expected::POISSON_PPF_AT_ONE,
+                },
+            ],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(quantile(
+                    poisson(p.scalar("lambda")).inverse_cdf(p.scalar("p")),
+                ))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Binomial::inverse_cdf",
+            dataset: "binom_ppf",
+            expected: &[Expected {
+                finding: "066-statrs-poisson-inverse-cdf",
+                points: expected::BINOM_PPF,
+            }],
+        }
+        .run(|p| {
+            dog.time(|| {
+                let q = p.scalar("q");
+                Outcome::scalar(quantile(
+                    binomial(p.scalar("n"), p.scalar("p")).inverse_cdf(q),
+                ))
+            })
+        }),
+        // `p` has no data of its own: the success probability must be the
+        // data's p.
+        Check {
+            function: "statrs_fix::distribution::Binomial::p",
+            dataset: "binom_sf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                let b = binomial(p.scalar("n"), p.scalar("p"));
+                assert_eq!(b.p().to_bits(), p.scalar("p").to_bits());
+                Outcome::scalar(b.sf(count(p.scalar("k"))))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::NegativeBinomial::inverse_cdf",
+            dataset: "nbinom_ppf",
+            expected: &[
+                Expected {
+                    finding: "066-statrs-poisson-inverse-cdf",
+                    points: expected::NBINOM_PPF,
+                },
+                Expected {
+                    finding: "069-statrs-discrete-inverse-cdf-at-one",
+                    points: expected::NBINOM_PPF_AT_ONE,
+                },
+            ],
+        }
+        .run(|p| {
+            dog.time(|| {
+                let q = p.scalar("q");
+                let k = negative_binomial(p.scalar("r"), p.scalar("p")).inverse_cdf(q);
+                Outcome::scalar(quantile(k))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Hypergeometric::inverse_cdf",
+            dataset: "hypergeom_ppf",
+            expected: &[Expected {
+                finding: "052-statrs-hypergeometric",
+                points: expected::HYPERGEOM_PPF,
+            }],
+        }
+        // Without the 27 points at n = 1e6 (`fewer_draws`).
+        .run_on(fewer_draws(), |p| {
+            dog.time(|| Outcome::scalar(quantile(hypergeometric(p).inverse_cdf(p.scalar("q")))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::DiscreteUniform::inverse_cdf",
+            dataset: "randint_ppf",
+            expected: &[Expected {
+                finding: "072-statrs-discrete-uniform",
+                points: expected::RANDINT_PPF,
+            }],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(quantile(discrete_uniform(p).inverse_cdf(p.scalar("q")))))
+        }),
+        // `Bernoulli` is a one-trial `Binomial`, so its cdf and sf are the
+        // patched `Binomial`'s.
+        Check {
+            function: "statrs_fix::distribution::Bernoulli::cdf",
+            dataset: "bernoulli_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(bernoulli(p.scalar("p")).cdf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Bernoulli::sf",
+            dataset: "bernoulli_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(bernoulli(p.scalar("p")).sf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Bernoulli::inverse_cdf",
+            dataset: "bernoulli_ppf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(quantile(
+                    bernoulli(p.scalar("p")).inverse_cdf(p.scalar("q")),
+                ))
+            })
+        }),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -641,6 +864,10 @@ fn statrs_fix_matches_reference() {
         3e-15, 1e-13, 1e-13, 1e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 2e-13, 1e-13,
         3e-13, 2e-13, 2e-13, 2e-13, 1e-13, 2e-13, 2e-13, 4e-13, 2e-14, 2e-13, 2e-13, 2e-13, 1e-13,
         1e-13, 2e-13, 4e-13, 3e-13, 2e-13, 3e-13, 3e-13,
+        // Part 77: the gamma quantiles, the discrete ones (exact),
+        // `Binomial::p` (its `sf`) and `Bernoulli` cdf and sf (the patched
+        // `Binomial`'s).
+        7e-14, 7e-14, 6e-14, 0.0, 0.0, 2e-13, 0.0, 0.0, 0.0, 0.0, 9e-14, 0.0,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -1106,6 +1333,68 @@ fn agree_where_unchanged() {
                 );
             }
             assert_eq!((fix.min(), fix.max()), (up.min(), up.max()));
+        }
+    }
+
+    // The copies of `Hypergeometric` and `DiscreteUniform` (part 77): `new`,
+    // `cdf`, `sf`, `min` and `max` answer exactly as statrs's; only the
+    // default `inverse_cdf` they use differs. `Bernoulli`'s `new`, `min` and
+    // `max` too (its cdf and sf are the patched `Binomial`'s, checked on the
+    // reference data).
+    {
+        use statrs::distribution::{
+            Bernoulli as UpBernoulli, DiscreteUniform as UpDiscreteUniform,
+            Hypergeometric as UpHypergeometric,
+        };
+        for (n, k, d) in [
+            (10u64, 3, 4),
+            (100, 50, 50),
+            (1000, 1, 999),
+            (5, 5, 5),
+            (1 << 40, 1 << 20, 1000),
+        ] {
+            let fix = Hypergeometric::new(n, k, d).expect("valid parameters");
+            let up = UpHypergeometric::new(n, k, d).expect("valid parameters");
+            assert_eq!((fix.min(), fix.max()), (up.min(), up.max()));
+            for x in [0u64, 1, 2, 3, 4, 5, 25, 50, 100, 998, 999, 1000, u64::MAX] {
+                assert!(
+                    same(fix.cdf(x), up.cdf(x)) && same(fix.sf(x), up.sf(x)),
+                    "Hypergeometric({n}, {k}, {d}) at {x}"
+                );
+            }
+        }
+        for (n, k, d) in [(10, 11, 1), (10, 1, 11)] {
+            assert_eq!(
+                format!("{:?}", Hypergeometric::new(n, k, d).err()),
+                format!("{:?}", UpHypergeometric::new(n, k, d).err())
+            );
+        }
+        let far = 1_000_000_000_000_000_000_i64;
+        for (a, b) in [(1i64, 10), (-5, 5), (0, 0), (far, far + 1024)] {
+            let fix = DiscreteUniform::new(a, b).expect("valid parameters");
+            let up = UpDiscreteUniform::new(a, b).expect("valid parameters");
+            assert_eq!((fix.min(), fix.max()), (up.min(), up.max()));
+            for x in [a - 1, a, a + 1, a / 2 + b / 2, b - 1, b, b + 1] {
+                assert!(
+                    same(fix.cdf(x), up.cdf(x)) && same(fix.sf(x), up.sf(x)),
+                    "DiscreteUniform({a}, {b}) at {x}"
+                );
+            }
+        }
+        assert_eq!(
+            format!("{:?}", DiscreteUniform::new(5, 1).err()),
+            format!("{:?}", UpDiscreteUniform::new(5, 1).err())
+        );
+        for p in [0.0, 1e-300, 0.3, 0.5, 1.0] {
+            let fix = Bernoulli::new(p).expect("valid parameters");
+            let up = UpBernoulli::new(p).expect("valid parameters");
+            assert_eq!((fix.min(), fix.max()), (up.min(), up.max()));
+        }
+        for p in [-0.1, 1.5, f64::NAN] {
+            assert_eq!(
+                format!("{:?}", Bernoulli::new(p).err()),
+                format!("{:?}", UpBernoulli::new(p).err())
+            );
         }
     }
 }

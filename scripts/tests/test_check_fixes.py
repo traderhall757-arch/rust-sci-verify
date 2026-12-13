@@ -141,6 +141,44 @@ def test_extract_item_method_in_a_later_block_with_the_same_header():
     assert check_fixes.extract_item(source, "impl S fn g") == "    fn g() {\n    }"
 
 
+TRAITS = """\
+pub trait Tr<K: Ord>:
+    Sized
+{
+    fn get(&self) -> K;
+
+    /// Doc.
+    fn twice(&self) -> u32 {
+        2
+    }
+}
+
+trait Short {
+    fn open(&self) -> u32 {
+        1
+}
+"""
+
+
+def test_extract_item_trait_methods():
+    # A provided method of a trait whose header spans two lines, and a
+    # required one (its signature line).
+    assert check_fixes.extract_item(TRAITS, "trait Tr fn twice") == (
+        "    fn twice(&self) -> u32 {\n        2\n    }"
+    )
+    assert check_fixes.extract_item(TRAITS, "trait Tr fn get") == "    fn get(&self) -> K;"
+
+
+def test_extract_item_trait_method_absent():
+    # An absent method or trait, a method whose trait ends before it does,
+    # and an impl method named as a trait one.
+    assert check_fixes.extract_item(TRAITS, "trait Tr fn nope") is None
+    assert check_fixes.extract_item(TRAITS, "trait Nope fn twice") is None
+    assert check_fixes.extract_item(TRAITS, "trait Short fn open") is None
+    assert check_fixes.extract_item(IMPLS, "trait S fn new") is None
+    assert check_fixes.extract_item("pub trait T {\n    fn f() {\n", "trait T fn f") is None
+
+
 def test_matching_copy_passes(tmp_path):
     ups = setup(tmp_path, GOOD_COPY)
     assert check_fixes.fix_crates(tmp_path / "ws")[0][0] == "up-fix"

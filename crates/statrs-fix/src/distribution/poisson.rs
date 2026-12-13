@@ -1,8 +1,9 @@
 //! The Poisson distribution's cdf and sf on the patched `gamma_lr` and
 //! `gamma_ur` (finding 012).
 
+use super::DiscreteCDF;
 use crate::function::gamma;
-use statrs::distribution::{DiscreteCDF, PoissonError};
+use statrs::distribution::PoissonError;
 use statrs::statistics::{Max, Min};
 
 /// The Poisson distribution, as `statrs::distribution::Poisson` but with the
