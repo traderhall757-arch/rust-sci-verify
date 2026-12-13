@@ -6,7 +6,11 @@
   0 instead of 3.19e-162, and `cdf(8.7e-161)` is 3.7e-4 off; plus panics,
   which end the calling thread, for every k where `x * x` under- or
   overflows)
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Partly fixed in `crates/statrs-fix` by
+  [fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](../fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch)
+  (Milestone 7, part 74, 2026-12-13; section "Fix"): the panics are gone;
+  groups 2 and 3 and one point of group 1 remain. Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 54 of 514 points of `reference/data/chi_cdf.jsonl`
   and 52 of 514 of `reference/data/chi_sf.jsonl` (tolerance 1e-12). The
   exact lists are `CHI_SQUARE_RANGE` (both methods) and
@@ -142,6 +146,24 @@ appears.
 |---|---|---|---|
 | `Chi` | `cdf + sf = 1` | 52 | `PROPERTIES_CHI` |
 | `Chi` | the cdf never decreases | 65 | `PROPERTIES_CHI` |
+
+## Fix
+
+Milestone 7, part 74 (2026-12-13): [fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](../fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch)
+makes `gamma_lr` and `gamma_ur` accept x = 0 and x = +inf (finding 032).
+`Chi` itself is unchanged (copied into `crates/statrs-fix` because it calls
+them), so `x * x / 2` still under- and overflows, but where it is 0 or +inf
+`cdf` and `sf` now return 0 or 1 instead of panicking. That is the true
+value except `cdf` at k = 1, where it is about 0.8 x. Verified as
+`statrs_fix::distribution::Chi::cdf` and `sf`
+([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): `chi_sf`
+has no crate-wrong point (all 52 of this finding cleared), and `chi_cdf`
+fails at 3 of its 54: k = 1 at x = 1e-170 (0 instead of 7.98e-171; group
+1), 4e-162 (group 2, now 3.55e-162 instead of 0; true 3.19e-162) and
+1e-160 (group 3). They are `CHI_CDF_SQUARE` in
+`crates/check-statrs-fix/src/expected.rs`. So 103 of the 106 points are
+cleared; the remaining cause is in `Chi`, computing x * x, which this patch
+does not touch. The property-check points were not rerun on the fix.
 
 ## Notes
 

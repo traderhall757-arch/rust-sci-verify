@@ -10,7 +10,10 @@
 - **Severity:** low (an accuracy loss: up to 1.2e-9 on the grid and
   3.4e-9 off it, about 9 correct digits), plus subnormal results
   flushed to 0
-- **Status:** approved (Claude, checklist complete, 2026-10-14)
+- **Status:** approved (Claude, checklist complete, 2026-10-14). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](../fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch)
+  (Milestone 7, part 74, 2026-12-13; section "Fix"). Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 25 of 538 points of `reference/data/gamma_cdf.jsonl`
   and 22 of 538 points of `reference/data/gamma_sf.jsonl` (tolerance 5e-13,
   the `gammainc` tolerance, since the owner tightened it on 2026-12-11;
@@ -194,6 +197,35 @@ appears.
 |---|---|---|---|
 | `Poisson` | `inverse_cdf(cdf(x))` round trip | 11 | `PROPERTIES_POISSON` |
 | `Poisson` | the cdf equals the running sum of the pmf | 2 (1 added by the 5e-13 tightening: lambda = 1e4, k = 9000, where `cdf` fails) | `PROPERTIES_POISSON` |
+
+## Fix
+
+Milestone 7, part 74 (2026-12-13): [fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](../fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch)
+rewrites `gamma_lr` and `gamma_ur` with the method of the puruspe fix
+(Milestone 5, part 58): the prefactor x^a e^-x / Gamma(a) is
+R(a) exp(-a g((x - a) / a)) with g(t) = t - ln(1 + t) evaluated without
+cancellation (DiDonato and Morris, ACM TOMS 12 (1986) 377-393), Temme's
+uniform expansion (DLMF 8.12.3-8.12.10) gives the smaller tail for a >= 20
+and |x - a| <= 0.4 a, and elsewhere the series DLMF 8.7.1 or the continued
+fraction DLMF 8.9.2 gives the smaller tail. This removes both causes:
+nothing is formed as exp(a ln x - x - ln Gamma(a)), and results below
+1e-308 are computed, not flushed. Verified in `crates/statrs-fix` (a
+verbatim copy of the patched code, with `Gamma`, `ChiSquared`, `Erlang`,
+`InverseGamma`, `Chi` and `Poisson` cdf and sf copied because they call
+it; [reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): no
+point of `gammainc`, `gammainc_large`, `gamma_cdf`, `gamma_sf`,
+`invgamma_cdf`, `invgamma_sf`, `chi_sf`, `poisson_cdf` or `poisson_sf` is
+crate wrong, and `chi_cdf` fails only at 3 points of finding 035. All 156
+points of this finding are cleared (`GAMMA_LR` 3, `GAMMA_LR_LARGE` 14,
+`GAMMA_CDF` 25, `GAMMA_SF` 22, `INVGAMMA_CDF` 9, `INVGAMMA_SF` 13,
+`CHI_CDF` 6, `CHI_SF` 7, `POISSON_CDF` 27, `POISSON_SF` 30; `ChiSquared`
+and `Erlang` pass on the same 47 `Gamma` points). Worst relative errors:
+`gamma_lr` 7.7e-14, `gamma_ur` and the `Gamma`, `ChiSquared` and `Erlang`
+cdf and sf 1.6e-13, `InverseGamma` 2.7e-13 (rounding 1/x alone costs up to
+3.4e-13), `Chi` below 2e-13, `Poisson` 1.2e-13; CI asserts each stays below
+the bound in `crates/check-statrs-fix/src/verify.rs`. The 13 Poisson points
+of the property checks were not rerun on the fix in this part (the property
+checks run on statrs only).
 
 ## Notes
 

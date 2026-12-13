@@ -5,7 +5,10 @@
   functions; `checked_gamma_lr` / `checked_gamma_ur` return an error)
 - **Severity:** medium (a panic instead of the correct value
   P(a, 0) = 0 or Q(a, 0) = 1; no silently wrong value)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](../fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch)
+  (Milestone 7, part 74, 2026-12-13; section "Fix"). Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 12 of 192 points of `reference/data/gammainc.jsonl`
   (every shape of the grid at x = 0; tolerance 1e-12). The exact list is
   `GAMMA_LR_ZERO` in `crates/check-statrs/src/expected.rs`, the report is
@@ -71,6 +74,20 @@ P(a, 0) = 0 and Q(a, 0) = 1 - P(a, 0) = 1 for every a > 0.
    `checked_...(a, x).unwrap()`. Accepting x = 0 (and +inf) with those
    values would fix both, as statrs's own distributions already do before
    calling them.
+
+## Fix
+
+Milestone 7, part 74 (2026-12-13): [fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](../fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch)
+returns P(a, 0) = 0, Q(a, 0) = 1, P(a, +inf) = 1 and Q(a, +inf) = 0 in
+`gamma_lr`, `gamma_ur` and their `checked_` forms (DLMF 8.2.1, 8.2.2), and
+rejects x < 0 as before; `GammaFuncError::XInvalid` now says "x is less
+than zero". statrs's own tests that asserted a panic at x = +inf now assert
+the limit, and a new test covers x = 0. Verified as
+`statrs_fix::function::gamma::gamma_lr` and `checked_gamma_lr` on
+`gammainc` ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)):
+none of the 192 points is crate wrong, so all 12 points of this finding are
+cleared. The test `gamma_lr_limits` in `crates/check-statrs-fix` checks the
+four limits at shapes from 1e-300 to 1e300.
 
 ## Notes
 

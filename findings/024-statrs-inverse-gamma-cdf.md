@@ -4,7 +4,10 @@
   methods `cdf` and `sf` of `ContinuousCDF`)
 - **Severity:** medium (a panic, which ends the calling thread, instead of
   the correct 0 or 1; no silently wrong value)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](../fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch)
+  (Milestone 7, part 74, 2026-12-13; section "Fix"), through finding 032's fix. Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 30 of 531 points of
   `reference/data/invgamma_cdf.jsonl` and the same 30 of
   `reference/data/invgamma_sf.jsonl`: x = 5e-324 and x = 1e-310 at every one
@@ -103,6 +106,19 @@ appears.
 |---|---|---|---|
 | `InverseGamma` | `cdf + sf = 1` | 30 | `PROPERTIES_INVERSE_GAMMA` |
 | `InverseGamma` | the cdf never decreases | 45 | `PROPERTIES_INVERSE_GAMMA` |
+
+## Fix
+
+Milestone 7, part 74 (2026-12-13): [fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch](../fixes/statrs/0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch)
+makes `gamma_lr` and `gamma_ur` accept x = +inf (finding 032), so `cdf` is
+`gamma_ur(a, +inf)` = 0 and `sf` is `gamma_lr(a, +inf)` = 1 where `1 / x`
+overflows, the true values. `InverseGamma` itself is unchanged and copied
+into `crates/statrs-fix` because it calls them. Verified as
+`statrs_fix::distribution::InverseGamma::cdf` and `sf`
+([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): no point
+of `invgamma_cdf` or `invgamma_sf` is crate wrong, so all 30 points of each
+dataset in this finding are cleared. The property-check points of this
+finding were not rerun on the fix in this part.
 
 ## Notes
 

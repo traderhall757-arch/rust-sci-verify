@@ -91,7 +91,9 @@ computes the p-value as `sf(stat)` in place of `1 - cdf(stat)`, with a
 statrs unit test of p-values of 4.0e-10 and 4.0e-126. Verified as
 `statrs_fix::stats_tests::chisquare::chisquare` ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): all 175 points with
 `f_exp` and all 76 with equal expected frequencies pass (worst 1.8e-13,
-tolerance 5e-12), so all 43 points of this finding are cleared.
+tolerance 5e-12), so all 43 points of this finding are cleared. Since part
+74 (2026-12-13) the copy calls the patched `ChiSquared` (patch 0002, finding
+012), and the worst error is 1.6e-13.
 
 ## Notes
 
