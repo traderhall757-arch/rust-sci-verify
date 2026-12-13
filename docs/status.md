@@ -2229,6 +2229,50 @@ _Updated at the end of every session. Start here._
   large-shape method is part 76). The statrs report and `check-statrs`'s
   expected failures are unchanged. No new finding; nothing went to any
   other project; next finding number 144.
+- **Milestone 7, part 76: statrs's beta callers and large shapes** (group 2
+  callers of `docs/statrs-patch-proposal.md`). New patch
+  `fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch` on top of 0001 to 0003 (statrs's own tests pass, 803
+  with six new ones; no existing test changed). A crate-private
+  `beta_reg_xy(a, b, x, y)` takes x and 1 - x separately and returns both
+  tails; `StudentsT` passes df / (df + x^2) and x^2 / (df + x^2) (from
+  ratios where x^2 overflows, and the first term of DLMF 8.17.8 from
+  sqrt(df) and |x| where h is below 1e-17), `FisherSnedecor` the same for
+  d1 x / (d1 x + d2) and d2 / (d1 x + d2), `Beta::sf` takes the upper tail,
+  `Binomial` and `NegativeBinomial` pass p and 1 - p, and `NegativeBinomial`
+  moves the pair from the f64 nearest k + 1 to the exact k + 1 (DLMF
+  8.17.21; above 2^53 the + 1 is lost, 1e-12 off at r = 1e6, p = 1e-10).
+  For both shapes above 3000 near the mean, Temme's uniform expansion
+  (BASYM, Temme 1996 11.3.3, DLMF 8.18(ii), 30 terms). **900 points
+  cleared**: 021 446, 010 236, 070 141, 019 72 and 067 5; the fix crate's
+  caller lists are gone and only `SKEWTEST` (029) and `CHI_CDF_SQUARE`
+  (035) remain. Worst errors: `beta_reg` on `betainc_large` 3.0e-13 (was
+  4.9e-13), `Beta` cdf and sf 1.1e-13, `StudentsT` 6.6e-14,
+  `FisherSnedecor` 1.2e-13 and 3.7e-13, `Binomial` 2.7e-13 and 1.1e-13,
+  `NegativeBinomial` 2.3e-13; the accuracy bounds in
+  `crates/check-statrs-fix/src/verify.rs` are tightened to match, and a new
+  test there (`negative_binomial_counts_above_2_53`) checks the k + 1 step
+  for steps of -128 to 128 at p = 1/2 and p = 1. `.cargo/mutants.toml`:
+  the beta_reg_pair entry went (both tails are read now) and the line
+  numbers of the other statrs-fix beta entries moved. CI's mutants job
+  found 46 surviving mutants in the new code; a second new test
+  (`beta_callers_far_tails_and_rounding`: the first-term form far in the t
+  and F tails, the overflowing df + x^2 and d1 x + d2, and the rounding
+  error of a + b in d) catches 20 of them, and the other 26 are excluded
+  with reasons (they cannot change a result: the BASYM switch at exactly
+  3000, `delta >= 0` where delta is not 0, the k + 1 step's term ratio,
+  which moves the result by less than 1e-15, and the overflow branches,
+  whose tails are exactly 0 and 1). Found on the way, not in any dataset:
+  `beta_reg` returns NaN for one shape above about 1.3e154 with the other
+  small, away from x = 0 and 1, in statrs and in the fix alike (so do the
+  t and F distributions there); and mpmath at 50 or 60 digits cannot form
+  a + b for b = 1e140 and a = 1/2 (B(1/2, 1e140) came out as Gamma(1/2)),
+  so the new test's values use 250 digits. Off the
+  grid against mpmath: 400 random `Beta` points with shapes 3000 to 3.2e6
+  within 25 standard deviations (seed 76001) are within 1.9e-13, and 493
+  `NegativeBinomial` points with k from 2^53 to 2^64 (seed 76002) within
+  2.9e-14. Draft finding 139 (statrs's complete `beta` with a and b far
+  apart) is not part of this group and is not covered. No new finding;
+  nothing went to any other project; next finding number 144.
 
 ## Next
 
@@ -2274,13 +2318,11 @@ _Updated at the end of every session. Start here._
      owner.
    - **Milestone 7, the statrs patch** (owner, "Start Milestone 7",
      2026-12-12): parts 73 to 79, one at a time, each merging its own PR.
-     **73**, **74** and **75** are done (see above). **Next: part 76**,
-     group 2 callers and large shapes (`docs/statrs-patch-proposal.md`,
-     "The parts, if yes"): `StudentsT`, `FisherSnedecor`, `Binomial` and
-     `NegativeBinomial` pass x and 1 - x without rounding, `Beta::sf`
-     stops forming `1 - cdf`, and the large-a-and-b method (BASYM) for
-     the 70 points with both shapes large; the lists in
-     `crates/check-statrs-fix/src/expected.rs` say what is left.
+     **73** to **76** are done (see above). **Next: part 77**, group 4
+     gamma side (`docs/statrs-patch-proposal.md`, "The parts, if yes"):
+     `Gamma` (`ChiSquared`, `Erlang`) quantiles and the discrete search,
+     with a rerun of the property points of findings 012, 024 and 035
+     that part 74 left.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:

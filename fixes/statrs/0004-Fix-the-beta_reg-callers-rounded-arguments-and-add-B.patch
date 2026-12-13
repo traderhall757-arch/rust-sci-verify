@@ -1,0 +1,832 @@
+From 796ccbf0c7d214bba7857f1866d81effb9712b5d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 08:41:18 +0000
+Subject: [PATCH] Fix the beta_reg callers' rounded arguments and add BASYM for
+ large shapes
+
+This patch makes `Beta`, `StudentsT`, `FisherSnedecor`, `Binomial` and
+`NegativeBinomial` give `beta_reg` x and 1 - x separately, fixes
+`Beta::sf` below the switch point, and adds Temme's uniform asymptotic
+expansion (DiDonato and Morris's BASYM) for both shapes large. No code
+is copied from any library; the sources for each part are cited below.
+
+## What was wrong
+
+- Every caller passed one rounded argument and took the other tail as
+  `1 - beta_reg(...)`. `StudentsT` formed h = df / (df + k^2): at
+  |x| = 1e-10 h rounds to 1, and at |x| = 1e300 `k * k` overflows to
+  h = 0, so the cdf was 0 for 3.2e-301 (df = 1). `FisherSnedecor` formed
+  d1 x / (d1 x + d2) and returned `1 - cdf` for the upper tail, with no
+  correct digits at d1 = d2 = 0.5, x = 1e10. `Binomial` and
+  `NegativeBinomial` passed 1 - p, which rounds to 1 below p = 1.1e-16
+  and moves the answer by up to 5.9e-9 relative at p = 1e-10.
+- `Beta::sf` returned `1 - beta_reg(a, b, x)` below the switch point and
+  lost the digits of a small upper tail: 5.7e-13 relative at a = 0.5,
+  b = 1e4.
+- With both shapes large (r = 1e6, p = 1e-10 in `NegativeBinomial`,
+  b near 1e16) the continued fraction rounded a + b + m and was up to
+  1.1e-2 off.
+- `NegativeBinomial` converted k + 1 to f64, which drops the + 1 above
+  2^53; far in a tail a change of 1 in the shape moves the answer by
+  1e-12 relative (r = 1e6, p = 1e-10, k = 9899999999005000).
+
+## How it is computed now
+
+- `beta_reg_xy(a, b, x, y)` (crate-private) returns the pair
+  (I_x(a, b), 1 - I_x(a, b)) from x and y = 1 - x given separately, each
+  tail computed directly where it is the smaller one. `beta_reg` and
+  `checked_beta_reg` call it with y = 1 - x, so their results are as
+  before except where BASYM is now used. The prefactor exponent takes
+  ln(1 - x) from y, and BUP/BGRAT and the continued fraction use y on
+  the complement side.
+- `StudentsT` passes h and k^2 / (df + k^2) (ratios of sqrt(df) and |k|
+  where df + k^2 overflows); for (df/2 + 1/2) h <= 1e-17 it uses
+  I_h(a, b) = h^a / (a B(a, b)) (the first term of DLMF 8.17.8, which is
+  exact to 2 (a + b) h there) from sqrt(df) and |k| directly, so h may
+  underflow. `FisherSnedecor` does the same for both tails with
+  d1 x / (d1 x + d2) and d2 / (d1 x + d2). `Beta::sf` takes the second
+  element of the pair. `Binomial` and `NegativeBinomial` pass p and
+  1 - p.
+- `NegativeBinomial` computes the pair at the nearest f64 to k + 1 and
+  moves it to the exact k + 1 with the recurrence
+  I_x(a, c + 1) = I_x(a, c) + x^a (1 - x)^c / (c B(a, c)) (DLMF
+  8.17.21), at most 2^11 steps for k < 2^64.
+- For both shapes above 3000 and |u| <= 0.5, where u^2 A is the
+  exponent of the prefactor and A = p (1 + p / q) / 2 for p = min(a, b),
+  q = max(a, b): Temme's uniform expansion I = erfc(-u sqrt(A)) / 2 +
+  prefactor / p * sum_k c_k B_k, 30 terms, with the coefficients c_k from
+  the Lagrange-Buermann inversion of the saddle-point map and
+  B_k = (k - 1) / (2 A) B_(k-2) - u^(k-1) (Temme, Special Functions
+  (1996), 11.3.3; Temme, SIAM J. Math. Anal. 18 (1987) 1638-1663;
+  DLMF 8.18(ii); DiDonato and Morris, ACM TOMS 18 (1992) 360-373,
+  BASYM). Outside that range the earlier methods are used.
+
+On the reference data (mpmath at 50 digits) the worst relative errors
+are now: `beta_reg` 1.1e-13 (shapes to 1e4), 3.0e-13 (shapes 3001 to
+1e5, was 4.8e-13), 1.5e-14 at the switch point; `Beta` cdf and sf
+1.1e-13; `StudentsT` cdf and sf 6.6e-14; `FisherSnedecor` cdf 1.2e-13 and
+sf 3.7e-13; `Binomial` cdf 2.7e-13 and sf 1.1e-13; `NegativeBinomial`
+cdf 2.2e-13 and sf 2.3e-13. On 400 random off-grid points with shapes
+3000 to 3.2e6 within 25 standard deviations of the mean (seed 76001)
+the worst error of `Beta` cdf and sf is 1.9e-13, and on 493 random
+`NegativeBinomial` points with r from 100 to 1e8 and k from 2^53 to 2^64
+within 10 standard deviations of the mean (seed 76002) that of `cdf` and
+`sf` is 2.9e-14.
+
+## Test changes
+
+- New tests: `test_beta_reg_both_shapes_large` (BASYM),
+  `StudentsT::test_cdf_far_tail_and_near_zero`,
+  `FisherSnedecor::test_sf_upper_tail`, `Beta::test_sf_small_upper_tail`,
+  `Binomial::test_cdf_small_p` and
+  `NegativeBinomial::test_cdf_sf_small_p_and_large_count`, each to 1e-13
+  against mpmath. No existing test changed; 803 tests pass.
+---
+ src/distribution/beta.rs              |  25 +-
+ src/distribution/binomial/mod.rs      |  11 +-
+ src/distribution/fisher_snedecor.rs   |  51 +++-
+ src/distribution/negative_binomial.rs |  22 +-
+ src/distribution/students_t.rs        |  46 +++-
+ src/function/beta.rs                  | 367 +++++++++++++++++++++++---
+ 6 files changed, 462 insertions(+), 60 deletions(-)
+
+diff --git a/src/distribution/beta.rs b/src/distribution/beta.rs
+index 38ae151..82916eb 100644
+--- a/src/distribution/beta.rs
++++ b/src/distribution/beta.rs
+@@ -166,15 +166,12 @@ impl ContinuousCDF<f64, f64> for Beta {
+             0.0
+         } else if self.shape_a == 1.0 && self.shape_b == 1.0 {
+             1. - x
+-        } else if x < (self.shape_a + 1.0) / (self.shape_a + self.shape_b + 2.0) {
+-            // Below the continued fraction split point of `beta_reg`,
+-            // `beta_reg(b, a, 1 - x)` reduces to `1 - beta_reg(a, b, x)`;
+-            // computing the complement here instead avoids `1.0 - x`
+-            // rounding to 1.0 for tiny x (< ~1.1e-16), which would lose
+-            // the lower tail entirely. See #432
+-            1.0 - beta::beta_reg(self.shape_a, self.shape_b, x)
+         } else {
+-            beta::beta_reg(self.shape_b, self.shape_a, 1.0 - x)
++            // The complement from the same evaluation: `1 - beta_reg(a, b, x)`
++            // loses the digits of a small upper tail, and
++            // `beta_reg(b, a, 1 - x)` loses the lower tail when `1.0 - x`
++            // rounds to 1.0 for tiny x (< ~1.1e-16). See #432
++            beta::beta_reg_xy(self.shape_a, self.shape_b, x, 1.0 - x).1
+         }
+     }
+ 
+@@ -734,4 +731,16 @@ mod tests {
+         density_util::check_continuous_distribution(&create_ok(1.2, 3.4), 0.0, 1.0);
+         density_util::check_continuous_distribution(&create_ok(4.5, 6.7), 0.0, 1.0);
+     }
++
++    #[test]
++    fn test_sf_small_upper_tail() {
++        // True value from mpmath at 50 digits; `1 - cdf` lost the digits of
++        // the small upper tail below the switch point.
++        let d = Beta::new(0.5, 1e4).unwrap();
++        crate::prec::assert_relative_eq!(
++            d.sf(0.000757015903348259),
++            9.952613896024034e-5,
++            max_relative = 1e-13
++        );
++    }
+ }
+diff --git a/src/distribution/binomial/mod.rs b/src/distribution/binomial/mod.rs
+index 038dc17..e27d8c1 100644
+--- a/src/distribution/binomial/mod.rs
++++ b/src/distribution/binomial/mod.rs
+@@ -131,7 +131,7 @@ impl DiscreteCDF<u64, f64> for Binomial {
+             1.0
+         } else {
+             let k = x;
+-            beta::beta_reg((self.n - k) as f64, k as f64 + 1.0, 1.0 - self.p)
++            beta::beta_reg_xy((self.n - k) as f64, k as f64 + 1.0, 1.0 - self.p, self.p).0
+         }
+     }
+ 
+@@ -150,7 +150,7 @@ impl DiscreteCDF<u64, f64> for Binomial {
+             0.0
+         } else {
+             let k = x;
+-            beta::beta_reg(k as f64 + 1.0, (self.n - k) as f64, self.p)
++            beta::beta_reg_xy(k as f64 + 1.0, (self.n - k) as f64, self.p, 1.0 - self.p).0
+         }
+     }
+ }
+@@ -566,4 +566,11 @@ mod tests {
+         density_util::check_discrete_distribution(&create_ok(0.3, 5), 5);
+         density_util::check_discrete_distribution(&create_ok(0.7, 10), 10);
+     }
++
++    #[test]
++    fn test_cdf_small_p() {
++        // True value from mpmath at 50 digits; 1 - p is not rounded.
++        let d = Binomial::new(1e-10, 100_000_000).unwrap();
++        prec::assert_relative_eq!(d.cdf(0), 0.9900498337486731, max_relative = 1e-13);
++    }
+ }
+diff --git a/src/distribution/fisher_snedecor.rs b/src/distribution/fisher_snedecor.rs
+index 24f1104..06ca916 100644
+--- a/src/distribution/fisher_snedecor.rs
++++ b/src/distribution/fisher_snedecor.rs
+@@ -133,6 +133,33 @@ impl ::rand::distr::Distribution<f64> for FisherSnedecor {
+     }
+ }
+ 
++/// The cdf and sf of the F distribution with `d1` and `d2` degrees of
++/// freedom at finite `x >= 0`: `I_z(d1 / 2, d2 / 2)` and its complement,
++/// with `z = d1 x / (d1 x + d2)` and `1 - z = d2 / (d1 x + d2)` both passed
++/// to the incomplete beta function, so neither is formed as 1 minus the
++/// other (which loses the digits of a small sf for large `x`). Where `z`
++/// or `1 - z` is so small that it can underflow, `beta::beta_reg_small_x`
++/// takes its square root as a ratio of square roots.
++fn cdf_sf_pair(d1: f64, d2: f64, x: f64) -> (f64, f64) {
++    let (a, b) = (d1 / 2.0, d2 / 2.0);
++    let (root_1, root_2) = (d1.sqrt() * x.sqrt(), d2.sqrt());
++    if let Some(i) = beta::beta_reg_small_x(a, b, root_1, root_2) {
++        return (i, 1.0 - i);
++    }
++    if let Some(j) = beta::beta_reg_small_x(b, a, root_2, root_1) {
++        return (1.0 - j, j);
++    }
++    let v = d1 * x;
++    let sum = v + d2;
++    let (z, y) = if sum.is_finite() {
++        (v / sum, d2 / sum)
++    } else {
++        let q = (root_2 / root_1) * (root_2 / root_1);
++        (1.0 / (1.0 + q), q / (1.0 + q))
++    };
++    beta::beta_reg_xy(a, b, z, y)
++}
++
+ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+     /// Calculates the cumulative distribution function for the fisher-snedecor
+     /// distribution
+@@ -153,11 +180,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+         } else if x.is_infinite() {
+             1.0
+         } else {
+-            beta::beta_reg(
+-                self.freedom_1 / 2.0,
+-                self.freedom_2 / 2.0,
+-                self.freedom_1 * x / (self.freedom_1 * x + self.freedom_2),
+-            )
++            cdf_sf_pair(self.freedom_1, self.freedom_2, x).0
+         }
+     }
+ 
+@@ -179,11 +202,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+         } else if x.is_infinite() {
+             0.0
+         } else {
+-            beta::beta_reg(
+-                self.freedom_2 / 2.0,
+-                self.freedom_1 / 2.0,
+-                1. - ((self.freedom_1 * x) / (self.freedom_1 * x + self.freedom_2)),
+-            )
++            cdf_sf_pair(self.freedom_1, self.freedom_2, x).1
+         }
+     }
+ 
+@@ -623,4 +642,16 @@ mod tests {
+     fn test_continuous() {
+         density_util::check_continuous_distribution(&create_ok(10.0, 10.0), 0.0, 10.0);
+     }
++
++    #[test]
++    fn test_sf_upper_tail() {
++        // True value from mpmath at 50 digits; `1 - beta_reg` at the
++        // rounded `d1 x / (d1 x + d2)` had no correct digits here.
++        let d = FisherSnedecor::new(0.5, 0.5).unwrap();
++        crate::prec::assert_relative_eq!(
++            d.sf(1e10),
++            0.0017055826816746616,
++            max_relative = 1e-13
++        );
++    }
+ }
+diff --git a/src/distribution/negative_binomial.rs b/src/distribution/negative_binomial.rs
+index fff7919..67fbd12 100644
+--- a/src/distribution/negative_binomial.rs
++++ b/src/distribution/negative_binomial.rs
+@@ -159,7 +159,7 @@ impl DiscreteCDF<u64, f64> for NegativeBinomial {
+     ///
+     /// where `I_(x)(a, b)` is the regularized incomplete beta function.
+     fn cdf(&self, x: u64) -> f64 {
+-        beta::beta_reg(self.r, x as f64 + 1.0, self.p)
++        beta::beta_reg_xy_whole_b(self.r, u128::from(x) + 1, self.p, 1.0 - self.p).0
+     }
+ 
+     /// Calculates the survival function for the
+@@ -179,7 +179,7 @@ impl DiscreteCDF<u64, f64> for NegativeBinomial {
+     ///
+     /// where `I_(x)(a, b)` is the regularized incomplete beta function
+     fn sf(&self, x: u64) -> f64 {
+-        beta::beta_reg(x as f64 + 1.0, self.r, 1. - self.p)
++        beta::beta_reg_xy_whole_b(self.r, u128::from(x) + 1, self.p, 1.0 - self.p).1
+     }
+ }
+ 
+@@ -515,4 +515,22 @@ mod tests {
+         let invcdf = |arg: f64| move |x: NegativeBinomial| x.inverse_cdf(arg);
+         test_exact(3.0, 0.5, u64::MAX, invcdf(1.));
+     }
++
++    #[test]
++    fn test_cdf_sf_small_p_and_large_count() {
++        // True values from mpmath at 50 digits. 1 - p is not rounded, and
++        // k + 1 = 9899999999005001 is not an f64 (it rounds to k).
++        let d = NegativeBinomial::new(1e6, 1e-10).unwrap();
++        crate::prec::assert_relative_eq!(
++            d.cdf(9_899_999_999_005_000),
++            5.44664469301559e-24,
++            max_relative = 1e-13
++        );
++        let d = NegativeBinomial::new(1e4, 1e-10).unwrap();
++        crate::prec::assert_relative_eq!(
++            d.sf(99_999_999_990_000),
++            0.4986701916598439,
++            max_relative = 1e-13
++        );
++    }
+ }
+diff --git a/src/distribution/students_t.rs b/src/distribution/students_t.rs
+index d1130c6..2ebb206 100644
+--- a/src/distribution/students_t.rs
++++ b/src/distribution/students_t.rs
+@@ -159,6 +159,32 @@ impl ::rand::distr::Distribution<f64> for StudentsT {
+     }
+ }
+ 
++/// `I_h(v / 2, 1 / 2)` with `h = v / (v + k^2)` for finite `v > 0`: twice
++/// the probability beyond `|k|` of the standard t distribution.
++///
++/// `h` and `1 - h = k^2 / (v + k^2)` are both passed to the incomplete
++/// beta function, so neither is formed as 1 minus the other (which loses
++/// every digit of `1 - h` for `k^2` below about `1e-16 v`). Far in the
++/// tails, where `h = (sqrt(v) / |k|)^2` can underflow and `k^2` can
++/// overflow (`|k| > 1.34e154`), `beta::beta_reg_small_x` takes `sqrt(v)`
++/// and `|k|` themselves.
++fn tail_beta_reg(freedom: f64, k: f64) -> f64 {
++    let a = freedom / 2.0;
++    let (root, size) = (freedom.sqrt(), k.abs());
++    if let Some(i) = beta::beta_reg_small_x(a, 0.5, root, size) {
++        return i;
++    }
++    let k2 = k * k;
++    let sum = freedom + k2;
++    let (h, g) = if sum.is_finite() {
++        (freedom / sum, k2 / sum)
++    } else {
++        let q = (root / size) * (root / size);
++        (q / (1.0 + q), 1.0 / (1.0 + q))
++    };
++    beta::beta_reg_xy(a, 0.5, h, g).0
++}
++
+ impl ContinuousCDF<f64, f64> for StudentsT {
+     /// Calculates the cumulative distribution function for the student's
+     /// t-distribution
+@@ -182,8 +208,7 @@ impl ContinuousCDF<f64, f64> for StudentsT {
+             super::normal::cdf_unchecked(x, self.location, self.scale)
+         } else {
+             let k = (x - self.location) / self.scale;
+-            let h = self.freedom / (self.freedom + k * k);
+-            let ib = 0.5 * beta::beta_reg(self.freedom / 2.0, 0.5, h);
++            let ib = 0.5 * tail_beta_reg(self.freedom, k);
+             if x <= self.location { ib } else { 1.0 - ib }
+         }
+     }
+@@ -210,8 +235,7 @@ impl ContinuousCDF<f64, f64> for StudentsT {
+             super::normal::sf_unchecked(x, self.location, self.scale)
+         } else {
+             let k = (x - self.location) / self.scale;
+-            let h = self.freedom / (self.freedom + k * k);
+-            let ib = 0.5 * beta::beta_reg(self.freedom / 2.0, 0.5, h);
++            let ib = 0.5 * tail_beta_reg(self.freedom, k);
+             if x <= self.location { 1.0 - ib } else { ib }
+         }
+     }
+@@ -1204,4 +1228,18 @@ mod tests {
+         let d = StudentsT::new(0.0, 1.0, 12.0).unwrap();
+         assert_eq!(d.inverse_cdf(1.0), f64::INFINITY);
+     }
++
++    #[test]
++    fn test_cdf_far_tail_and_near_zero() {
++        // True values from mpmath at 50 digits. `x * x` overflows at
++        // |x| = 1e300 and `df / (df + x^2)` rounds to 1 at |x| = 1e-10.
++        for (freedom, x, expected) in [
++            (1.0, -1e300, 3.1830988618379065e-301),
++            (0.5, -1e-10, 0.49999999997303235),
++        ] {
++            let d = StudentsT::new(0.0, 1.0, freedom).unwrap();
++            prec::assert_relative_eq!(d.cdf(x), expected, max_relative = 1e-13);
++            prec::assert_relative_eq!(d.sf(-x), expected, max_relative = 1e-13);
++        }
++    }
+ }
+diff --git a/src/function/beta.rs b/src/function/beta.rs
+index 8a8ca6d..514ed27 100644
+--- a/src/function/beta.rs
++++ b/src/function/beta.rs
+@@ -3,7 +3,7 @@
+ //!
+ //! This module sets the default precision more tightly than crate defaults for `DEFAULT_EPS`
+ 
+-use crate::function::gamma;
++use crate::function::{erf, gamma};
+ #[cfg(not(feature = "std"))]
+ use num_traits::Float as _;
+ 
+@@ -141,6 +141,33 @@ pub fn beta_reg(a: f64, b: f64, x: f64) -> f64 {
+ ///
+ /// if `a <= 0.0`, `b <= 0.0`, `x < 0.0`, or `x > 1.0`
+ pub fn checked_beta_reg(a: f64, b: f64, x: f64) -> Result<f64, BetaFuncError> {
++    checked_beta_reg_xy(a, b, x, 1.0 - x).map(|(i, _)| i)
++}
++
++/// `I_x(a, b)` and `1 - I_x(a, b)` (see [`beta_reg`]), given `x` and
++/// `y = 1 - x` separately. A caller that knows `y` more accurately than a
++/// rounded `1 - x` (for example `p` itself when `x = 1 - p`) passes it here,
++/// so that the result keeps the digits that `1 - x` would lose. The caller
++/// makes sure that `x + y = 1` up to rounding.
++///
++/// # Panics
++///
++/// if `a <= 0.0`, `b <= 0.0`, or `x` or `y` is outside `[0, 1]`
++pub(crate) fn beta_reg_xy(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
++    checked_beta_reg_xy(a, b, x, y).unwrap()
++}
++
++/// [`beta_reg_xy`], with an error in place of the panic.
++///
++/// # Errors
++///
++/// if `a <= 0.0`, `b <= 0.0`, or `x` or `y` is outside `[0, 1]`
++pub(crate) fn checked_beta_reg_xy(
++    a: f64,
++    b: f64,
++    x: f64,
++    y: f64,
++) -> Result<(f64, f64), BetaFuncError> {
+     if a <= 0.0 {
+         return Err(BetaFuncError::ANotGreaterThanZero);
+     }
+@@ -149,16 +176,16 @@ pub fn checked_beta_reg(a: f64, b: f64, x: f64) -> Result<f64, BetaFuncError> {
+         return Err(BetaFuncError::BNotGreaterThanZero);
+     }
+ 
+-    if !(0.0..=1.0).contains(&x) {
++    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+         return Err(BetaFuncError::XOutOfRange);
+     }
+ 
+     // As before, a NaN or infinite shape gives NaN.
+     if !a.is_finite() || !b.is_finite() {
+-        return Ok(f64::NAN);
++        return Ok((f64::NAN, f64::NAN));
+     }
+ 
+-    Ok(beta_reg_pair(a, b, x).0)
++    Ok(beta_reg_pair(a, b, x, y))
+ }
+ 
+ /// The most terms that `beta_cf`, `beta_series` and the sum in
+@@ -167,25 +194,40 @@ pub fn checked_beta_reg(a: f64, b: f64, x: f64) -> Result<f64, BetaFuncError> {
+ /// so this only bounds the work if they never get there.
+ const BETA_MAX_TERMS: u32 = 1_000_000;
+ 
+-/// `I_x(a, b)` and `1 - I_x(a, b)` for finite `a, b > 0` and `0 <= x <= 1`.
+-/// The larger one is formed as 1 minus the smaller, so both have full
+-/// relative accuracy.
+-///
+-/// For one shape at least 15 and the other at most 3000, with `x` on the
+-/// larger one's side of 1/2, the sums of `beta_reg_small_b` are used: there
+-/// the continued fraction converges slowly near the mean and rounds badly
+-/// when the small shape is near 0. Elsewhere the continued fraction
+-/// `beta_cf` gives the tail on the side of the mean `a / (a + b)` where
+-/// `x` lies.
+-fn beta_reg_pair(a: f64, b: f64, x: f64) -> (f64, f64) {
+-    if x == 0.0 || x == 1.0 {
+-        return (x, 1.0 - x);
+-    }
+-    let bt = beta_power_terms(a, b, x);
++/// `I_x(a, b)` and `1 - I_x(a, b)` for finite `a, b > 0`, `0 <= x <= 1`
++/// and `y = 1 - x`. The larger one is formed as 1 minus the smaller, so
++/// both have full relative accuracy. Of `x` and `y`, only the smaller is
++/// used where a difference from 1 matters.
++///
++/// For both shapes above 3000 and `x` close to the mean `a / (a + b)`,
++/// the uniform asymptotic expansion of `basym` is used: there the
++/// continued fraction needs of the order of `sqrt(min(a, b))` terms, and
++/// its terms `a + b + m` lose the step `m` to rounding when one shape is
++/// many orders of magnitude larger than the other. For one shape at least
++/// 15 and the other at most 3000, with `x` on the larger one's side of 1/2,
++/// the sums of `beta_reg_small_b` are used: there the continued fraction
++/// converges slowly near the mean and rounds badly when the small shape is
++/// near 0. Elsewhere the continued fraction `beta_cf` gives the tail on the
++/// side of the mean where `x` lies.
++fn beta_reg_pair(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
++    if x == 0.0 {
++        return (0.0, 1.0);
++    }
++    if y == 0.0 {
++        return (1.0, 0.0);
++    }
++    let (d, e) = beta_power_exponent(a, b, x, y);
++    let bt = beta_power_scale(a, b) * (-e).exp();
++    if a > BASYM_MIN_SHAPE
++        && b > BASYM_MIN_SHAPE
++        && let Some(pair) = basym(a, b, d, e, bt)
++    {
++        return pair;
++    }
+     let small = if b <= 3000.0 && a >= 15.0 && x >= 0.5 {
+-        beta_reg_small_b(a, b, 1.0 - x, x.ln(), bt)
++        beta_reg_small_b(a, b, x, y, (-y).ln_1p(), bt)
+     } else if a <= 3000.0 && b >= 15.0 && x <= 0.5 {
+-        beta_reg_small_b(b, a, x, (-x).ln_1p(), bt).map(|(j, i)| (i, j))
++        beta_reg_small_b(b, a, y, x, (-x).ln_1p(), bt).map(|(j, i)| (i, j))
+     } else {
+         None
+     };
+@@ -196,7 +238,7 @@ fn beta_reg_pair(a: f64, b: f64, x: f64) -> (f64, f64) {
+         let i = bt / (a * beta_cf(a, b, x));
+         (i, 1.0 - i)
+     } else {
+-        let j = bt / (b * beta_cf(b, a, 1.0 - x));
++        let j = bt / (b * beta_cf(b, a, y));
+         (1.0 - j, j)
+     }
+ }
+@@ -240,7 +282,7 @@ fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
+ }
+ 
+ /// `I_x(a, b)` and `1 - I_x(a, b)` for `a >= 15`, `b <= 3000` and
+-/// `1/2 <= x < 1`, given `y = 1 - x`, `ln x` and
++/// `1/2 <= x < 1`, given `x`, `y = 1 - x`, `ln x` and
+ /// `bt = x^a y^b / B(a, b)`.
+ ///
+ /// Where `y (a + b) <= b`, `1 - I_x(a, b) = I_y(b, a)` is the series of
+@@ -257,7 +299,7 @@ fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
+ /// `beta_power_terms`, and works down; terms too small for a double then
+ /// underflow harmlessly, and where `I_x(a, b0)` underflows too, the sum
+ /// alone is `I`. `None` where both underflow.
+-fn beta_reg_small_b(a: f64, b: f64, y: f64, ln_x: f64, bt: f64) -> Option<(f64, f64)> {
++fn beta_reg_small_b(a: f64, b: f64, x: f64, y: f64, ln_x: f64, bt: f64) -> Option<(f64, f64)> {
+     if y * (a + b) <= b {
+         let j = beta_series(b, a, y, bt);
+         return Some((1.0 - j, j));
+@@ -267,7 +309,7 @@ fn beta_reg_small_b(a: f64, b: f64, y: f64, ln_x: f64, bt: f64) -> Option<(f64,
+     let mut sum = 0.0;
+     if n > 0.0 {
+         let mut k = n - 1.0;
+-        let mut term = beta_power_terms(b0 + k, a, y) / (b0 + k);
++        let mut term = beta_power_terms(b0 + k, a, y, x) / (b0 + k);
+         loop {
+             sum += term;
+             if k == 0.0 {
+@@ -363,7 +405,7 @@ fn beta_series(a: f64, b: f64, x: f64, bt: f64) -> f64 {
+     bt / a * sum
+ }
+ 
+-/// `x^a (1 - x)^b / B(a, b)` for finite `a, b > 0` and `0 < x < 1`.
++/// `x^a y^b / B(a, b)` for finite `a, b > 0`, `0 < x < 1` and `y = 1 - x`.
+ ///
+ /// Forming the logarithms of the factors separately, as in
+ /// `ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a ln x + b ln(1 - x)`,
+@@ -380,18 +422,263 @@ fn beta_series(a: f64, b: f64, x: f64, bt: f64) -> f64 {
+ /// RLOG1 = g), with Stirling's series for `R` as in Temme, Special
+ /// Functions (1996), section 11.3. `d` is formed with a fused multiply-add
+ /// and the rounding error of `a + b`, so it is accurate next to the mean
+-/// `x = a / (a + b)`, where its terms cancel, and `1 - x` is used only
+-/// where `g` is large (`gamma::rlog1_scaled`).
+-fn beta_power_terms(a: f64, b: f64, x: f64) -> f64 {
++/// `x = a / (a + b)`, where its terms cancel, and `ln(1 - x)` (from `y`)
++/// is used only where `g` is large (`gamma::rlog1_scaled`).
++fn beta_power_terms(a: f64, b: f64, x: f64, y: f64) -> f64 {
++    beta_power_scale(a, b) * (-beta_power_exponent(a, b, x, y).1).exp()
++}
++
++/// `R(a) R(b) / R(a + b)` of `beta_power_terms`.
++fn beta_power_scale(a: f64, b: f64) -> f64 {
++    let (c, _) = sum_and_error(a, b);
++    // R(b) / R(c) first: for tiny a and b, R(a) R(b) alone could underflow.
++    gamma::rgamma_scaled(a) * (gamma::rgamma_scaled(b) / gamma::rgamma_scaled(c))
++}
++
++/// `d = (a + b) x - a` and `e = a g(d / a) + b g(-d / b) >= 0` of
++/// `beta_power_terms`. `d` is formed from the smaller of `x` and `y`
++/// (as `b - (a + b) y` from `y`), so it keeps its relative accuracy when
++/// the caller knows `y` better than `1 - x`.
++fn beta_power_exponent(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
+     let (c, c_err) = sum_and_error(a, b);
+-    let d = x.mul_add(c, -a) + x * c_err;
+-    // ln(1 + d / a) = ln(x c / a) and ln(1 - d / b) = ln((1 - x) c / b), used
++    let d = if x <= y {
++        x.mul_add(c, -a) + x * c_err
++    } else {
++        -(y.mul_add(c, -b) + y * c_err)
++    };
++    // ln(1 + d / a) = ln(x c / a) and ln(1 - d / b) = ln(y c / b), used
+     // only where those are far from 0. The products overflow only for
+     // subnormal a or b, where n g(t) is then d.
+     let e = gamma::rlog1_scaled(a, d, (x * c / a).min(f64::MAX).ln())
+-        + gamma::rlog1_scaled(b, -d, ((1.0 - x) * c / b).min(f64::MAX).ln());
+-    // R(b) / R(c) first: for tiny a and b, R(a) R(b) alone could underflow.
+-    gamma::rgamma_scaled(a) * (gamma::rgamma_scaled(b) / gamma::rgamma_scaled(c)) * (-e).exp()
++        + gamma::rlog1_scaled(b, -d, (y * c / b).min(f64::MAX).ln());
++    (d, e)
++}
++
++/// `basym` is used where both shapes are above this (where `beta_cf`
++/// starts to need thousands of terms near the mean). The expansion's
++/// terms shrink like powers of `1 / min(a, b)`, so 30 terms are far more
++/// than enough there.
++const BASYM_MIN_SHAPE: f64 = 3000.0;
++
++/// `basym` is used for `|u| <= BASYM_MAX_U` (see there). The power series
++/// in `u` converges for `|u| < sqrt(2 pi)`, so 30 terms reach the
++/// rounding level for `|u| <= 1/2`. Further out, which for shapes above
++/// 3000 is more than 25 standard deviations from the mean, `beta_cf`
++/// converges fast.
++const BASYM_MAX_U: f64 = 0.5;
++
++/// The number of terms of `basym`'s series.
++const BASYM_TERMS: usize = 30;
++
++/// `I_x(a, b)` and `1 - I_x(a, b)` for both shapes large and `x` close to
++/// the mean, given `d = (a + b) x - a`, `e = a g(d / a) + b g(-d / b)`
++/// (`beta_power_exponent`) and `bt = x^a (1 - x)^b / B(a, b)`; `None`
++/// where `x` is too far from the mean.
++///
++/// This is the uniform asymptotic expansion of Temme (Special Functions,
++/// 1996, section 11.3.3; SIAM J. Math. Anal. 18 (1987) 1638-1663; DLMF
++/// 8.18(ii)), the method that DiDonato and Morris, ACM TOMS 18 (1992)
++/// 360-373, use for both shapes large (their BASYM), in the following
++/// form. Let `p <= q` be the shapes, `N = p + q`, `r = p / q`, and write
++/// `I_x(p, q)` as an integral over `t`. With `t = (p / N) (1 + w)` and
++/// `u` defined by
++///
++/// `psi_2 u^2 = psi(w) = -ln(1 + w) - ln(1 - r w) / r`,
++/// `psi_2 = (1 + r) / 2`, `u` of the sign of `w`,
++///
++/// the exponent `p ln t + q ln(1 - t)` becomes `-A u^2` up to a constant,
++/// with `A = p psi_2`, and
++///
++/// `I_x(p, q) = K sqrt(A / pi) int_(-inf)^(u_x) exp(-A u^2) g(u) du`,
++///
++/// where `g(u) = u / w(u)` (so `g(0) = 1`), `K = Gamma*(N) / (Gamma*(p)
++/// Gamma*(q))` with `Gamma*` the gamma function divided by its Stirling
++/// approximation, and `A u_x^2 = e`. Integrating the power series
++/// `g(u) = sum_k c_k u^k` term by term, with `M_k = int_(-inf)^(u_x)
++/// exp(-A u^2) u^k du = (k - 1) / (2 A) M_(k-2) - u_x^(k-1) e^-e / (2 A)`,
++/// and using that the integral over the whole line is 1 (which fixes the
++/// sum of the `M_0` parts to `1 / K`), gives
++///
++/// `I_x(p, q) = erfc(-u_x sqrt(A)) / 2 + bt / p sum_(k>=1) c_k B_k`,
++/// `B_k = (k - 1) / (2 A) B_(k-2) - u_x^(k-1)`, `B_(-1) = B_0 = 0`,
++///
++/// where `K e^-e / (2 sqrt(pi A)) = bt / p`. The series is asymptotic in
++/// `1 / A`, with an error of the order of `exp(-2 pi A)` from where the
++/// power series of `g` stops converging; for `|u_x| <= 1/2` and `p > 3000`
++/// it is far below the rounding level after 30 terms. The tail on the
++/// side of the mean where `x` lies is computed this way and the other as
++/// 1 minus it; `I_x(a, b) = 1 - I_(1-x)(b, a)` gives the case `a > b`.
++fn basym(a: f64, b: f64, d: f64, e: f64, bt: f64) -> Option<(f64, f64)> {
++    // The smaller shape first; d_s = (p + q) x_s - p for its own x_s.
++    let (p, q, d_s) = if a <= b { (a, b, d) } else { (b, a, -d) };
++    let r = p / q;
++    let big_a = p * (1.0 + r) / 2.0;
++    let u = (e / big_a).sqrt().copysign(d_s);
++    // NaN counts as outside.
++    let inside = u.abs() <= BASYM_MAX_U;
++    if !inside {
++        return None;
++    }
++    let c = basym_coefficients(r);
++    // B_k from B_(k-2) and B_(k-1), starting from B_(-1) = B_0 = 0.
++    let mut b_2 = 0.0;
++    let mut b_1 = 0.0;
++    let mut u_pow = 1.0;
++    let mut sum = 0.0;
++    for (k, ck) in c.iter().enumerate().skip(1) {
++        let bk = (k as f64 - 1.0) / (2.0 * big_a) * b_2 - u_pow;
++        sum += ck * bk;
++        u_pow *= u;
++        b_2 = b_1;
++        b_1 = bk;
++    }
++    let correction = bt / p * sum;
++    let half_erfc = 0.5 * erf::erfc(e.sqrt());
++    let (lower, upper) = if d_s <= 0.0 {
++        let lower = half_erfc + correction;
++        (lower, 1.0 - lower)
++    } else {
++        let upper = half_erfc - correction;
++        (1.0 - upper, upper)
++    };
++    Some(if a <= b {
++        (lower, upper)
++    } else {
++        (upper, lower)
++    })
++}
++
++/// The coefficients `c_0 .. c_29` of `g(u) = u / w(u) = sum_k c_k u^k` in
++/// `basym`, for the ratio `r = p / q` of the shapes (`0 < r <= 1`).
++///
++/// With `psi(w) = sum_(n>=2) psi_n w^n`, `psi_n = ((-1)^n + r^(n-1)) / n`
++/// (the Taylor series of the logarithms), `u = w h(w)` with
++/// `h(w) = sqrt(psi(w) / (psi_2 w^2)) = exp(l(w))`,
++/// `l = ln(1 + sum_(m>=1) (psi_(m+2) / psi_2) w^m) / 2`, and `g = h(w(u))`.
++/// The Lagrange-Buermann inversion formula (DLMF 1.10.13 in the form
++/// `[u^n] H(w(u)) = [w^(n-1)] H'(w) h(w)^-n / n` for `u = w h(w)`) gives
++/// `c_0 = 1`, `c_1 = l_1` and `c_n = -[w^n] exp((1 - n) l(w)) / (n - 1)`
++/// for `n >= 2`. The logarithm and exponential of the power series use
++/// the recurrences of their derivatives (Knuth, TAOCP vol. 2, 4.7). Every
++/// coefficient here is at most about 1 in size, so nothing cancels.
++fn basym_coefficients(r: f64) -> [f64; BASYM_TERMS] {
++    const N: usize = BASYM_TERMS;
++    let psi_2 = (1.0 + r) / 2.0;
++    // s[m] = psi_(m+2) / psi_2 for m = 1 .. N - 1.
++    let mut s = [0.0; N];
++    let mut r_pow = r; // r^(n-1) for n = 2
++    let mut sign = 1.0; // (-1)^n for n = 2
++    for (m, sm) in s.iter_mut().enumerate().skip(1) {
++        r_pow *= r;
++        sign = -sign;
++        let n = (m + 2) as f64;
++        *sm = (sign + r_pow) / n / psi_2;
++    }
++    // l = ln(1 + S) / 2, from n L_n = n S_n - sum_(k=1)^(n-1) k L_k S_(n-k).
++    let mut l = [0.0; N];
++    for n in 1..N {
++        let mut acc = n as f64 * s[n];
++        for k in 1..n {
++            acc -= k as f64 * l[k] * s[n - k];
++        }
++        l[n] = acc / n as f64;
++    }
++    for ln in l.iter_mut() {
++        *ln *= 0.5;
++    }
++    let mut c = [0.0; N];
++    c[0] = 1.0;
++    c[1] = l[1];
++    // F = exp(G), G = (1 - n) l: F_0 = 1, F_m = sum_(k=1)^m k G_k F_(m-k) / m.
++    let mut f = [0.0; N];
++    for n in 2..N {
++        let scale = 1.0 - n as f64;
++        f[0] = 1.0;
++        for m in 1..=n {
++            let mut acc = 0.0;
++            for k in 1..=m {
++                acc += k as f64 * scale * l[k] * f[m - k];
++            }
++            f[m] = acc / m as f64;
++        }
++        c[n] = -f[n] / (n as f64 - 1.0);
++    }
++    c
++}
++
++/// `I_x(a, b)` for finite `a, b > 0` and `x = (num / den)^2` so small that
++/// `(a + b) x <= 1e-17`, given `num >= 0` and `den > 0`; `None` otherwise.
++/// For callers whose `x` is a ratio that can underflow (or whose square
++/// can), such as Student's t distribution far in its tails.
++///
++/// Then `(1 - x)^b` and the series of DLMF 8.17.8 are 1 to within
++/// `2 (a + b) x`, so `I_x(a, b) = x^a / (a B(a, b))
++/// = R(a) R(b) / R(a + b) / a (x (a + b) / a)^a (b / (a + b))^-b`, with `R`
++/// as in `beta_power_terms` (the value of `x^a (1 - x)^b / B(a, b)` at the
++/// mean `x = a / (a + b)`). The power is formed from `num` and `den`
++/// directly, in logarithms only where its base would underflow.
++pub(crate) fn beta_reg_small_x(a: f64, b: f64, num: f64, den: f64) -> Option<f64> {
++    let (c, _) = sum_and_error(a, b);
++    let s = num / den;
++    // NaN counts as not small.
++    let small = c * s * s <= 1e-17;
++    if !small {
++        return None;
++    }
++    let root_num = num * (c / a).sqrt();
++    let base = root_num / den;
++    let power = if base >= f64::MIN_POSITIVE {
++        base.powf(2.0 * a)
++    } else {
++        (2.0 * a * (root_num.ln() - den.ln())).exp()
++    };
++    if power == 0.0 {
++        return Some(0.0);
++    }
++    Some(beta_power_scale(a, b) / a * power * (-b * (-a / c).ln_1p()).exp())
++}
++
++/// [`beta_reg_xy`] for a whole-number second shape `b`, which can have
++/// more digits than an `f64` holds (above 2^53), such as the `k + 1` of
++/// the negative binomial distribution's cdf at a count `k`.
++///
++/// The pair is computed at the nearest `f64` to `b`, `b0`, and moved to
++/// `b` with the recurrence `I_x(a, c + 1) = I_x(a, c) + T(c)`,
++/// `T(c) = x^a (1 - x)^c / (c B(a, c))` (DLMF 8.17.21), whose terms follow
++/// from `T(b0) = beta_power_terms(a, b0, x, y) / b0` by
++/// `T(c + 1) = T(c) (1 - x) (1 + (a - 1) / (c + 1))`. Far in a tail, a
++/// change of 1 in `b` moves the answer by more than the rounding level
++/// (at `a = 1e6`, `x = 1e-10`, `b = 9.9e15` by 1e-12 relative), so the
++/// rounded `b0` alone is not enough there. `|b - b0|` is at most 2^11 for
++/// `b <= 2^64`. The caller gives `x > 0`.
++///
++/// # Panics
++///
++/// as [`beta_reg_xy`]
++pub(crate) fn beta_reg_xy_whole_b(a: f64, b: u128, x: f64, y: f64) -> (f64, f64) {
++    let b0 = b as f64;
++    let (i, j) = beta_reg_xy(a, b0, x, y);
++    // b0 is a whole number of at most 2^128, so it converts back exactly.
++    let delta = b as i128 - b0 as u128 as i128;
++    // At y = 0 the pair is (1, 0) for every b (the terms would be 0 times
++    // an infinite power). A NaN pair stays NaN.
++    if delta == 0 || y == 0.0 {
++        return (i, j);
++    }
++    let mut t = beta_power_terms(a, b0, x, y) / b0;
++    let mut sum = 0.0;
++    if delta > 0 {
++        for m in 0..delta {
++            sum += t;
++            t *= y * (1.0 + (a - 1.0) / (b0 + (m + 1) as f64));
++        }
++    } else {
++        for m in 0..-delta {
++            t /= y * (1.0 + (a - 1.0) / (b0 - m as f64));
++            sum -= t;
++        }
++    }
++    (i + sum, j - sum)
+ }
+ 
+ /// `a + b` and its rounding error (Knuth's two-sum, TAOCP vol. 2, 4.2.2).
+@@ -835,4 +1122,16 @@ mod tests {
+         fn assert_sync_send<T: Sync + Send>() {}
+         assert_sync_send::<BetaFuncError>();
+     }
++
++    #[test]
++    fn test_beta_reg_both_shapes_large() {
++        // True values from mpmath at 50 digits, where Temme's expansion
++        // (BASYM) is used.
++        for (a, b, x, expected) in [
++            (1e5, 1e5, 0.48881968806324594, 7.527094410483628e-24),
++            (1e5, 1e5, 0.4977639376126492, 0.022749996968316824),
++        ] {
++            prec::assert_relative_eq!(beta_reg(a, b, x), expected, max_relative = 1e-13);
++        }
++    }
+ }
+-- 
+2.43.0
+

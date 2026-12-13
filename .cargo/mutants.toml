@@ -346,13 +346,8 @@ exclude_re = [
   'crates/statrs-fix/src/stats_tests/mannwhitneyu\.rs:(192:57|199:35): replace > with < in mannwhitneyu$',
   # Incomplete beta (patch 0003, the method of part 57's puruspe fix and
   # DiDonato and Morris's BGRAT and BUP; the entries mirror puruspe-fix's
-  # above). beta_reg_pair returns (x, 1 - x) at x = 0 and 1, and its
-  # (I, 1 - I) from the lower continued fraction; only the first value is
-  # read (beta_reg and checked_beta_reg take `.0`), so the mutants of the
-  # second (73:24, 88:17) change nothing. The upper branch's 1 - j is read
-  # and its mutants are caught.
-  # reason: the changed value is never read.
-  'crates/statrs-fix/src/function/beta\.rs:(73:24|88:17): replace - with (\+|/) in beta_reg_pair$',
+  # above). Since patch 0004 both values of beta_reg_pair are read (the
+  # callers take `.1` for the upper tail), so it has no entry.
   # beta_cf's `tiny = MIN_POSITIVE / EPS` feeds only the Lentz guards
   # `d.abs() < tiny` and `c.abs() < tiny` (c starts at 1, not 1 / tiny, as
   # in DLMF 3.10). The guards fire only on exact cancellation (|d| or |c|
@@ -361,15 +356,15 @@ exclude_re = [
   # `<=` or `==` they differ only when |d| is exactly tiny; `%` or `*` only
   # makes tiny 2^-1022 or 2^-1074.
   # reason: equivalent, no input makes a guard fire.
-  'crates/statrs-fix/src/function/beta\.rs:105:34: replace / with (%|\*) in beta_cf$',
+  'crates/statrs-fix/src/function/beta\.rs:152:34: replace / with (%|\*) in beta_cf$',
   # reason: no reference point can tell `<` from `<=` or `==` in these guards (above).
-  'crates/statrs-fix/src/function/beta\.rs:(117|121):20: replace < with (==|<=) in beta_cf$',
+  'crates/statrs-fix/src/function/beta\.rs:(164|168):20: replace < with (==|<=) in beta_cf$',
   # bgrat's `if h < MIN_POSITIVE { return None }`: `<=` differs only when
   # H is exactly 2^-1022, where I_x(a, b0) is of that size too; the caller
   # then keeps the BUP sum (if it is at least 1e-290, I_x(a, b0) is below
   # its last ulp) or uses the continued fraction, which is valid there.
   # reason: chooses between two methods that give the same verdicts.
-  'crates/statrs-fix/src/function/beta\.rs:204:10: replace < with <= in bgrat$',
+  'crates/statrs-fix/src/function/beta\.rs:251:10: replace < with <= in bgrat$',
   # bgrat's convergence test `term.abs() <= EPS * (q / h + sum).abs()`
   # (q / h is J_0). Where bgrat is used (y (a + b) > b, so u >= about b),
   # J_0 is between 1e-3 and 5, H below 0.37 and |sum| at most 2.1% of J_0
@@ -381,7 +376,7 @@ exclude_re = [
   # when that term is within 4% of the rounding level, where the next term
   # (at most a few per mille of it) is far below the last ulp.
   # reason: equivalent, the loop stops at the same term or later with the same result.
-  'crates/statrs-fix/src/function/beta\.rs:234:(44: replace / with (%|\*)|48: replace \+ with (-|\*)) in bgrat$',
+  'crates/statrs-fix/src/function/beta\.rs:281:(44: replace / with (%|\*)|48: replace \+ with (-|\*)) in bgrat$',
   # beta_series's convergence test `term < sum * EPS`, as gamma_series's
   # above. With `<=` the loop differs only at equality; with `==` it runs
   # all BETA_MAX_TERMS iterations, but the terms keep shrinking (x <= 1/2
@@ -389,16 +384,51 @@ exclude_re = [
   # change the sum. CI's run of the mutant over every reference check found
   # no change in any verdict or bound.
   # reason: equivalent, the loop stops later with the same result.
-  'crates/statrs-fix/src/function/beta\.rs:254:17: replace < with (==|<=) in beta_series$',
-  # Beta and FisherSnedecor (unchanged upstream code, copied because their
-  # cdf and sf now call the patched beta_reg). `if x < 0.0` with `<=` also
-  # sends x = 0 to the early return, which gives what beta_reg gives there:
-  # cdf 0 (I_0 = 0) and sf 1 (Beta: 1 - I_0; F: I_1 of 1 - 0 = 1).
+  'crates/statrs-fix/src/function/beta\.rs:301:17: replace < with (==|<=) in beta_series$',
+  # Beta and FisherSnedecor cdf and sf. `if x < 0.0` with `<=` also sends
+  # x = 0 to the early return, which gives what the general branch gives
+  # there: cdf 0 and sf 1 (Beta: the pair of beta_reg_xy at x = 0 is (0, 1);
+  # F: cdf_sf_pair at x = 0 takes beta_reg_small_x, whose power is 0).
   # reason: equivalent, same result for every input.
-  'crates/statrs-fix/src/distribution/(beta|fisher_snedecor)\.rs:(36|39|48|53):14: replace < with <= in <impl ContinuousCDF<f64, f64> for (Beta|FisherSnedecor)>::(cdf|sf)$',
-  # Beta::sf's switch `x < (a + 1) / (a + b + 2)` between 1 - I_x(a, b)
-  # and I_(1-x)(b, a): `<=` only hands the point itself to the form used
-  # just below it (part 76 changes this sf anyway).
-  # reason: chooses between two forms that give the same verdicts.
-  'crates/statrs-fix/src/distribution/beta\.rs:54:21: replace < with <= in <impl ContinuousCDF<f64, f64> for Beta>::sf$',
+  'crates/statrs-fix/src/distribution/(beta\.rs:(37|49)|fisher_snedecor\.rs:(68|78)):14: replace < with <= in <impl ContinuousCDF<f64, f64> for (Beta|FisherSnedecor)>::(cdf|sf)$',
+  # beta_reg_pair's `a > BASYM_MIN_SHAPE && b > BASYM_MIN_SHAPE`: `>=` also
+  # sends a or b of exactly 3000 to basym. There basym and the methods it
+  # replaces agree to 3.1e-15 (both shapes 3000, and one 3000 with the other
+  # up to 1e12, at -3 to 3 standard deviations; checked while writing this
+  # entry), far below every bound.
+  # reason: chooses between two methods that give the same verdicts.
+  'crates/statrs-fix/src/function/beta\.rs:(117:10|118:14): replace > with >= in beta_reg_pair$',
+  # beta_reg_xy_whole_b's `if delta > 0`: delta is not 0 there (returned
+  # just above), so `>=` takes the same branch.
+  # reason: equivalent, same result for every input.
+  'crates/statrs-fix/src/function/beta\.rs:580:14: replace > with >= in beta_reg_xy_whole_b$',
+  # The term ratio `y (1 + (a - 1) / (c + 1))` of beta_reg_xy_whole_b, where
+  # c = b0 + m is above 2^53 and the number of steps |b - b0| is at most
+  # c 2^-53 (2^11 for b <= 2^64). `a + 1` or `a / 1` for `a - 1`, and `m - 1`
+  # or `m * 1` for `m + 1`, change the ratio by at most 2 / c relative per
+  # step; `b0 - (m + 1)` for `b0 + (m + 1)` (and `b0 + m` for `b0 - m`) by at
+  # most 2 (m + 1) / c. Over all steps the sum of the terms moves by at most
+  # steps^2 2 / c <= 2^-41 relative. The sum is at most `steps` times the
+  # probability of one count, which is below 5e-7 of the tail wherever the
+  # tail is above the underflow level (k is within 40 standard deviations of
+  # the mean there, and a standard deviation is above 9e7 counts for k above
+  # 2^53): at most 1e-3 of the tail. So the cdf and sf move by less than
+  # 1e-15 relative.
+  # reason: the change is below the rounding level for every count.
+  'crates/statrs-fix/src/function/beta\.rs:(583:(32: replace - with (\+|/)|45: replace \+ with -|50: replace \+ with (-|\*))|587:(32: replace - with (\+|/)|45: replace - with \+)) in beta_reg_xy_whole_b$',
+  # Student's t and F with an overflowing df + x^2 or d1 x + d2. This branch
+  # is reached only when beta_reg_small_x does not apply, so a shape is above
+  # 9e136, and wherever beta_reg is finite (shapes below 1.3e154; above it
+  # gives NaN, as statrs's own beta_reg does) q = (sqrt(df) / |x|)^2 or
+  # (sqrt(d2) / sqrt(d1 x))^2 is below 1.5e-154: 1 + q rounds to 1, the
+  # argument lies over 1e60 standard deviations from the mean, and the
+  # tails are exactly 0 and 1. These mutants keep h or y at most 2/3 (a sum
+  # of the roots instead of their product, q % (1 + q) = q, q (1 + q),
+  # q / (1 - q), 1 / (1 - q) or 1 (1 + q) for 1 / (1 + q), and for t q = 1
+  # or q = df / |x| <= 2), so the tails stay exactly 0 and 1. The mutants that can
+  # push an argument above 1 are caught by beta_callers_far_tails_and_rounding.
+  # reason: equivalent, the tails are 0 and 1 for every changed argument.
+  'crates/statrs-fix/src/distribution/students_t\.rs:(65:31: replace \* with (\+|/)|65:(23|39): replace / with %|66:12: replace / with (%|\*)|66:19: replace \+ with -|66:29: replace / with \*|66:36: replace \+ with -) in tail_beta_reg$',
+  # reason: as for tail_beta_reg above.
+  'crates/statrs-fix/src/distribution/fisher_snedecor\.rs:(59:35: replace \* with \+|60:14: replace / with \*|60:21: replace \+ with -|60:29: replace / with (%|\*)|60:36: replace \+ with -) in cdf_sf_pair$',
 ]

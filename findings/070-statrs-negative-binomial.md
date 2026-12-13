@@ -176,13 +176,25 @@ appears.
 
 ## Fix
 
-Not fixed yet. Milestone 7, part 75 (2026-12-13): [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
+Milestone 7, part 75 (2026-12-13): [fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch](../fixes/statrs/0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch)
 fixes `beta_reg` (finding 019), which shows how much of `sf` is this
 finding's: in `crates/statrs-fix` all 89 `NBINOM_SF_ROUNDED` points still
 fail, and so do 52 points that statrs lists under `NBINOM_SF` (finding 019),
 because with `beta_reg` fixed only the rounded 1 - p is left; the fix
 crate's list `NBINOM_SF_ROUNDED` has these 141. Part 76 is planned to take
 the complement from p.
+
+Milestone 7, part 76 (2026-12-13): [fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch](../fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch)
+makes the callers give `beta_reg` x and 1 - x separately (a crate-private
+`beta_reg_xy` returns both tails, each computed directly where it is the
+smaller) and adds Temme's uniform expansion (BASYM; Temme, Special
+Functions (1996), 11.3.3; DLMF 8.18(ii); DiDonato and Morris, ACM TOMS 18
+(1992) 360-373) for both shapes above 3000 near the mean.
+`NegativeBinomial` passes p and 1 - p (cause 3), so all 141 points of the
+fix crate's `NBINOM_SF_ROUNDED` are cleared, and it moves the pair from
+the f64 nearest k + 1 to the exact k + 1 (DLMF 8.17.21). `cdf` and `sf` are
+within 2.3e-13 on `nbinom_cdf` and `nbinom_sf`. Causes 1 and 2 (`pmf` and
+`ln_pmf`) are untouched (part 79).
 
 ## Notes
 

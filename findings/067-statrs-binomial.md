@@ -248,6 +248,17 @@ points passes. Of the other 6, 5 still fail only through the rounded
 the large-shape method and is listed under finding 019 there. `pmf` and
 `ln_pmf` are untouched (part 79).
 
+Milestone 7, part 76 (2026-12-13): [fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch](../fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch)
+makes the callers give `beta_reg` x and 1 - x separately (a crate-private
+`beta_reg_xy` returns both tails, each computed directly where it is the
+smaller) and adds Temme's uniform expansion (BASYM; Temme, Special
+Functions (1996), 11.3.3; DLMF 8.18(ii); DiDonato and Morris, ACM TOMS 18
+(1992) 360-373) for both shapes above 3000 near the mean.
+`Binomial` passes p and 1 - p, so the 5 remaining `BINOM_CDF_ROUNDED`
+points are cleared, and the n = 1e8 point listed under finding 019 passes
+too. `cdf` and `sf` are now within 2.7e-13 everywhere on `binom_cdf` and
+`binom_sf`. `pmf` and `ln_pmf` are untouched (part 79).
+
 ## Notes
 
 `pmf` and `ln_pmf` are the binomial likelihood, so a fit or test summed over

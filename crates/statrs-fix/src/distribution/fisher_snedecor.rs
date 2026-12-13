@@ -1,4 +1,5 @@
-//! The F distribution's cdf and sf on the patched `beta_reg` (finding 021).
+//! The F distribution's cdf and sf on the patched `beta_reg`, with both of
+//! its arguments unrounded (finding 021).
 
 use crate::function::beta;
 use statrs::distribution::{ContinuousCDF, FisherSnedecorError};
@@ -33,6 +34,34 @@ impl FisherSnedecor {
     }
 }
 
+/// The cdf and sf of the F distribution with `d1` and `d2` degrees of
+/// freedom at finite `x >= 0`: `I_z(d1 / 2, d2 / 2)` and its complement,
+/// with `z = d1 x / (d1 x + d2)` and `1 - z = d2 / (d1 x + d2)` both passed
+/// to the incomplete beta function, so neither is formed as 1 minus the
+/// other (which loses the digits of a small sf for large `x`). Where `z`
+/// or `1 - z` is so small that it can underflow, `beta::beta_reg_small_x`
+/// takes its square root as a ratio of square roots.
+#[rustfmt::skip]
+fn cdf_sf_pair(d1: f64, d2: f64, x: f64) -> (f64, f64) {
+    let (a, b) = (d1 / 2.0, d2 / 2.0);
+    let (root_1, root_2) = (d1.sqrt() * x.sqrt(), d2.sqrt());
+    if let Some(i) = beta::beta_reg_small_x(a, b, root_1, root_2) {
+        return (i, 1.0 - i);
+    }
+    if let Some(j) = beta::beta_reg_small_x(b, a, root_2, root_1) {
+        return (1.0 - j, j);
+    }
+    let v = d1 * x;
+    let sum = v + d2;
+    let (z, y) = if sum.is_finite() {
+        (v / sum, d2 / sum)
+    } else {
+        let q = (root_2 / root_1) * (root_2 / root_1);
+        (1.0 / (1.0 + q), q / (1.0 + q))
+    };
+    beta::beta_reg_xy(a, b, z, y)
+}
+
 #[rustfmt::skip]
 impl ContinuousCDF<f64, f64> for FisherSnedecor {
     fn cdf(&self, x: f64) -> f64 {
@@ -41,11 +70,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
         } else if x.is_infinite() {
             1.0
         } else {
-            beta::beta_reg(
-                self.freedom_1 / 2.0,
-                self.freedom_2 / 2.0,
-                self.freedom_1 * x / (self.freedom_1 * x + self.freedom_2),
-            )
+            cdf_sf_pair(self.freedom_1, self.freedom_2, x).0
         }
     }
 
@@ -55,11 +80,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
         } else if x.is_infinite() {
             0.0
         } else {
-            beta::beta_reg(
-                self.freedom_2 / 2.0,
-                self.freedom_1 / 2.0,
-                1. - ((self.freedom_1 * x) / (self.freedom_1 * x + self.freedom_2)),
-            )
+            cdf_sf_pair(self.freedom_1, self.freedom_2, x).1
         }
     }
 }

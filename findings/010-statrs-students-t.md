@@ -167,6 +167,19 @@ and 2), so 118 `t_cdf` and 118 `t_sf` points still fail (fix crate lists
 the rounded argument the caller gives it, so the error is cause 2's. Part
 76 is planned to pass x^2 / (df + x^2) and df / (df + x^2) separately.
 
+Milestone 7, part 76 (2026-12-13): [fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch](../fixes/statrs/0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch)
+makes the callers give `beta_reg` x and 1 - x separately (a crate-private
+`beta_reg_xy` returns both tails, each computed directly where it is the
+smaller) and adds Temme's uniform expansion (BASYM; Temme, Special
+Functions (1996), 11.3.3; DLMF 8.18(ii); DiDonato and Morris, ACM TOMS 18
+(1992) 360-373) for both shapes above 3000 near the mean.
+`StudentsT` passes h = df / (df + x^2) and x^2 / (df + x^2) (from ratios of
+sqrt(df) and |x| where df + x^2 overflows), and where (df + 1) h / 2 is at
+most 1e-17 uses the first term of DLMF 8.17.8 from sqrt(df) and |x|
+directly, so h may underflow. This removes causes 1 and 2: all 118
+`T_CDF` and 118 `T_SF` points are cleared and no `t_cdf` or `t_sf` point is
+crate wrong (worst relative error 6.6e-14 for both).
+
 ## Notes
 
 Boost.Math's `students_t` cdf also uses I_h(df/2, 1/2) but passes both h and
