@@ -587,4 +587,12 @@ exclude_re = [
   # except q % (1 + q), which is q for every q >= 0.
   # reason: equivalent, q % (1 + q) equals q.
   'crates/statrs-fix/src/distribution/fisher_snedecor\.rs:61:29: replace / with % in cdf_sf_pair$',
+  # deviance picks the series in v = d / (m + x) for |v| < 1/2 and
+  # x ln(x / m) + d otherwise; `<=` differs only where |v| is exactly 1/2
+  # (m = 3x or x = 3m, as in n = 3, k = 2 with p tiny). Both forms are
+  # accurate there: of 202,068 random and grid points 26 changed, each by
+  # the last ulps (worst pmf error 5.32e-14 before, 5.34e-14 after; worst
+  # log pmf error 1.9e-16 before, 1.7e-16 after).
+  # reason: equivalent up to the last ulps at a single boundary value.
+  'crates/statrs-fix/src/distribution/internal\.rs:106:16: replace < with <= in deviance$',
 ]

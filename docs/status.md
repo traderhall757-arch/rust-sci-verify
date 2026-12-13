@@ -2442,7 +2442,13 @@ _Updated at the end of every session. Start here._
   q = 5e-324 (066) and 3 `NegativeBinomial` running sums (its pmf, 070).
   On the grid the same run clears 8,118 listed check points, including
   1,204 of finding 048's 1,254 `Levy` points through the fixed `erfc`
-  (noted in the finding; `Levy` is not in the fix crate). No new finding;
+  (noted in the finding; `Levy` is not in the fix crate). **Mutation
+  check:** the first CI run left 8 of 184 testable mutants (95.7%), all in
+  the low-order terms of the two-double sums; a second test,
+  `binomial_pmf_low_order_terms` (11 points where each term matters most
+  out of 202,068 checked, `ln_pmf` to 5e-17), catches 7, and the 8th, `<=`
+  at |v| = 1/2 in the deviance, is excluded (26 of the 202,068 points move
+  by the last ulps). No new finding;
   nothing went to any other project; next finding number 144.
 
   **Milestone 7 in sum** (parts 73 to 79, PRs #98 to #103 and this one):
