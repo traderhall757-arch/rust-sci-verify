@@ -33,11 +33,14 @@ fails on it ("caught"). Mutants that do not compile ("unviable") are ignored.
 - **Weekly full run:** fails if the score over all code is below 95%.
 - **Which tests run:** every mutant runs the whole workspace's tests
   (`test_workspace = true`), because implementation crates such as
-  `puruspe-fix` are tested by the reference checks in the check crates. The one
-  exception is `check-statrs`, left out by the pull-request job (`--test-package`
-  with every other package) because its single test (about 7
-  minutes) cannot finish within the 20 s each mutant gets; the statrs fix is
-  checked in its own crate, `check-statrs-fix`, for this reason.
+  `puruspe-fix` are tested by the reference checks in the check crates. The
+  pull-request job narrows this to the packages that can catch a mutant: the
+  changed packages and every package that depends on them
+  (`scripts/mutant_test_packages.py`), never `check-statrs`, whose single test
+  (about 7 minutes) cannot finish within the 20 s each mutant gets; the statrs
+  fix is checked in its own crate, `check-statrs-fix`, for this reason. The job
+  also builds statrs and `statrs-fix` at opt-level 1, so the fix checks take
+  about 3 s instead of 15 s. The weekly full run uses the whole workspace.
 
 A fixed percentage is not used for pull requests because they are small: one
 survivor out of five mutants would already be 80%.

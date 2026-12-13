@@ -2143,10 +2143,13 @@ _Updated at the end of every session. Start here._
   crate wrong except `skewtest`'s 49 of finding 029 (not in this patch). Worst
   errors from 2.2e-16 (`erf`) to 1.7e-12 (`ttest_onesample`). Guardrail 9
   now also compares `struct` items and impl methods (`impl <header> fn
-  <method>`). The mutation job leaves `check-statrs` out of its test
-  runs: its one test takes about 7 minutes, past the 20 s each mutant gets,
-  so it could catch no mutant (the `mutants` job in `.github/workflows/ci.yml`); that is why the fix
-  checks are a crate of their own. The findings carry a "Fix" section; the statrs report and
+  <method>`). The pull-request mutation job now runs, for each mutant,
+  only the tests of the changed packages and their dependents
+  (`scripts/mutant_test_packages.py`), never `check-statrs`: its one test
+  takes about 7 minutes, past the 20 s each mutant gets, so it could catch
+  no mutant; that is why the fix checks are a crate of their own. The job
+  builds statrs and `statrs-fix` at opt-level 1 (fix checks 3 s, not 15 s).
+  The findings carry a "Fix" section; the statrs report and
   the expected failures of `check-statrs` are unchanged (statrs itself is
   still wrong). No new finding; nothing went to any other project; next
   finding number 144.
