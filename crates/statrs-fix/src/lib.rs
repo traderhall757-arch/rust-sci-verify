@@ -1,16 +1,18 @@
 //! Items of statrs 0.19.1 with the fixes in `fixes/statrs/` applied in order
 //! (`0001-Fix-erfc-digamma-near-its-root-test-p-values-and-Man.patch`,
 //! `0002-Fix-incomplete-gamma-accuracy-for-large-shape-and-ac.patch`,
-//! `0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch`, then
-//! `0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch`), so the
+//! `0003-Fix-incomplete-beta-prefactor-the-1e-15-cut-off-and-.patch`,
+//! `0004-Fix-the-beta_reg-callers-rounded-arguments-and-add-B.patch`, then
+//! `0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch`), so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/004-statrs-erfc.md`, `findings/009-statrs-normal.md`,
 //! `findings/010-statrs-students-t.md`, `findings/012-statrs-gamma-cdf.md`,
-//! `findings/019-statrs-beta-cdf.md`, `findings/021-statrs-fisher-snedecor-cdf.md`, `findings/024-statrs-inverse-gamma-cdf.md`,
+//! `findings/013-statrs-gamma-inverse-cdf.md`, `findings/019-statrs-beta-cdf.md`, `findings/021-statrs-fisher-snedecor-cdf.md`, `findings/024-statrs-inverse-gamma-cdf.md`,
 //! `findings/026-statrs-ttest-onesample.md`, `findings/027-statrs-chisquare.md`,
 //! `findings/031-statrs-digamma.md`, `findings/032-statrs-gamma-lr-zero.md`,
 //! `findings/035-statrs-chi-cdf.md`, `findings/039-statrs-log-normal.md` and
-//! `findings/050-statrs-mannwhitneyu.md`, `findings/067-statrs-binomial.md` and
+//! `findings/050-statrs-mannwhitneyu.md`, `findings/066-statrs-poisson-inverse-cdf.md`,
+//! `findings/067-statrs-binomial.md` and
 //! `findings/070-statrs-negative-binomial.md`.
 //!
 //! Patch 0001 changes `erf_impl`'s interval constants (`erf` and `erfc`),
@@ -25,16 +27,31 @@
 //! expansion (BASYM) for both shapes large, and `beta_reg_small_x` and
 //! `beta_reg_xy_whole_b`; it changes the `cdf` and `sf` of `Beta` (only
 //! `sf`), `StudentsT`, `FisherSnedecor`, `Binomial` and `NegativeBinomial`
-//! to give `beta_reg` both arguments unrounded. `Normal`,
+//! to give `beta_reg` both arguments unrounded. Patch 0005 gives `Gamma`
+//! (and through it `ChiSquared` and `Erlang`) an `inverse_cdf` of its own,
+//! the crate-private `gamma_lr_inv` (a safeguarded Newton iteration on
+//! ln P or ln Q from a Wilson-Hilferty or tail start), splits `gamma_series`
+//! into `gamma_series_sum` and the prefactor `gamma_power_terms` (with its
+//! log `gamma_power_terms_ln`), and replaces the default
+//! `DiscreteCDF::inverse_cdf`: an overflow-free bracket and bisection
+//! (`integral_quantile`, `integral_search`) on the cdf whose answer above
+//! the median must also satisfy `sf(k) <= 1 - p < sf(k - 1)`, else the
+//! search runs again on `sf`. This crate also copies `Binomial::p`, which
+//! the checks use. `Normal`,
 //! `LogNormal` (their `new`, `cdf`, `sf`, `min` and `max`, and `Normal`'s
 //! `standard`, `default`, `cdf_unchecked` and `sf_unchecked`), `Gamma`,
 //! `ChiSquared`, `Erlang`, `InverseGamma`, `Chi`, `Poisson`, the other
 //! copied items of `Beta`, `StudentsT`, `FisherSnedecor`, `Binomial` and
 //! `NegativeBinomial` (their `new`, `cdf`, `sf`, `min` and `max`, and `Chi`'s
-//! `freedom`) and `skewtest` are unchanged upstream code, copied because they call a patched function or
-//! distribution. The module paths follow statrs's. Their other methods are
-//! not copied; `inverse_cdf` is the `ContinuousCDF` or `DiscreteCDF` trait's
-//! default here, not statrs's. `GammaFuncError`, `BetaFuncError` and the
+//! `freedom`), `Hypergeometric`, `DiscreteUniform` and `Bernoulli` (their
+//! `new`, `cdf`, `sf`, `min` and `max`; `Bernoulli` calls the copied
+//! `Binomial`), the `DiscreteCDF` trait's `cdf` and `sf`, and `skewtest` are
+//! unchanged upstream code, copied because they call a patched function or
+//! distribution or because patch 0005 changes the trait's default. The
+//! module paths follow statrs's. Their other methods are not copied; the
+//! continuous distributions other than `Gamma`, `ChiSquared` and `Erlang`
+//! use statrs's `ContinuousCDF` default `inverse_cdf`, and the discrete ones
+//! this crate's `DiscreteCDF` default. `GammaFuncError`, `BetaFuncError` and the
 //! distributions' error types are statrs's own. `ttest_onesample` uses the
 //! copied `StudentsT`, as the patched statrs does.
 //!
@@ -67,7 +84,14 @@
 //! Temme's expansion (Temme, Special Functions (1996), 11.3.3; SIAM J. Math.
 //! Anal. 18 (1987) 1638-1663; DLMF 8.18(ii); DiDonato and Morris's BASYM),
 //! with its coefficients from the Lagrange-Buermann inversion (DLMF 1.10.13),
-//! and the shape step of `beta_reg_xy_whole_b` is DLMF 8.17.21. No code is copied from
+//! and the shape step of `beta_reg_xy_whole_b` is DLMF 8.17.21. Patch
+//! 0005's gamma quantile follows DiDonato and Morris, ACM TOMS 12 (1986)
+//! 377-393 (the inversion by Newton steps on the incomplete gamma ratio),
+//! with the Wilson-Hilferty start (A&S 26.4.17, the normal quantile
+//! approximation A&S 26.2.22) and the small-shape tail starts from the
+//! series DLMF 8.7.1 and the asymptotic DLMF 8.11.2; it is the solver of the
+//! puruspe fix (Milestone 5, part 59), written again here. The discrete
+//! search is written from the definition of the quantile. No code is copied from
 //! any other library. The
 //! `prec` module is glue written here, not copied. `scripts/check_fixes.py`
 //! (CI) checks that the copies equal the patched upstream source, so the
@@ -76,8 +100,15 @@
 //! **Verified accuracy** (relative error against mpmath; reports in
 //! `reports/statrs-fix-0.1.0.md`): no reference point is crate wrong except
 //! the 49 `skewtest` points of finding 029, 3 `Chi::cdf` points of
-//! finding 035 (the exact lists are in
-//! `crates/check-statrs-fix/src/expected.rs`).
+//! finding 035, the discrete quantiles at q = 5e-324 (19 points, finding
+//! 066: a cdf rounded to doubles reaches 5e-324 where the true cdf is
+//! still at 2.5e-324, so no search on a double cdf can place them), at
+//! q = 1 (62 points, finding 069: the true quantile is infinite) and where
+//! `Hypergeometric` (40, finding 052) and `DiscreteUniform` (14, finding
+//! 072) cdf and sf are wrong (the exact lists are in
+//! `crates/check-statrs-fix/src/expected.rs`). The hypergeometric quantile
+//! check leaves out the 27 points with a million draws, where statrs's `sf`
+//! makes each call slow (part 77 ran them once; all pass).
 //! Worst errors: `erf` 2.2e-16, `erfc` 3.8e-16, `digamma` 7.8e-15, `Normal`
 //! cdf and sf 2.3e-13 (the rounding of the scaled argument near |x| = 37),
 //! `LogNormal` cdf and sf 1.2e-13, `ttest_onesample` 1.7e-12, `chisquare`
@@ -88,7 +119,10 @@
 //! 1.1e-13 for shapes to 1e4, 3.0e-13 for shapes from 3001 to 1e5 and 1.5e-14
 //! at the switch point, `Beta` cdf and sf 1.1e-13, `StudentsT` cdf and sf
 //! 6.6e-14, `FisherSnedecor` cdf 1.2e-13 and sf 3.7e-13, `Binomial` cdf
-//! 2.7e-13 and sf 1.1e-13, and `NegativeBinomial` cdf and sf 2.3e-13. Shapes
+//! 2.7e-13 and sf 1.1e-13, `NegativeBinomial` cdf and sf 2.3e-13, the
+//! `Gamma`, `ChiSquared` and `Erlang` quantiles 6.6e-14 (432 points; off
+//! the grid see finding 013, "Fix"), and every discrete quantile that is
+//! not listed exact. Shapes
 //! above 1e5 are checked off the grid only (finding 019, "Fix": 1.9e-13 on
 //! 400 random points to 3.2e6). CI keeps
 //! each below the bound in `crates/check-statrs-fix/src/verify.rs`.

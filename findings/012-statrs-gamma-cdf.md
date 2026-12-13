@@ -227,6 +227,15 @@ the bound in `crates/check-statrs-fix/src/verify.rs`. The 13 Poisson points
 of the property checks were not rerun on the fix in this part (the property
 checks run on statrs only).
 
+The property checks were rerun once with statrs patched by 0001 to 0005
+(Milestone 7, part 77, 2026-12-13; `check-statrs` with a local
+`[patch.crates-io]`, not committed). Of the 13 property points of this
+finding, the 11 `Poisson` round trips pass. The 2 running-sum points
+(lambda = 1e4, k = 7000 and 9000) still fail, but now only through the
+pmf (finding 065): the patched cdf is within 5e-14 of mpmath there, and
+the sum of statrs's pmf is 3e-12 off. No new property point fails through
+this finding.
+
 ## Notes
 
 `gamma_lr` and `gamma_ur` are also public (`statrs::function::gamma`), so

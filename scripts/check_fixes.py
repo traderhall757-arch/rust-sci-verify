@@ -16,11 +16,13 @@ The fix crate declares the link in its Cargo.toml:
     items = { "src/beta.rs" = ["betai", ...], "src/lib.rs" = ["EPS", ...] }
 
 An item is a top-level fn, const, static or struct, named as in the source
-("betai", "EPS"), or a method inside an impl block, named as
+("betai", "EPS"), a method inside an impl block, named as
 "impl <header> fn <method>" where `impl <header> {` is the block's first line
-("impl ContinuousCDF<f64, f64> for Normal fn cdf"). Attributes and doc
-comments above an item are not compared, so a fix crate may document a copy
-and mark it `#[rustfmt::skip]`.
+("impl ContinuousCDF<f64, f64> for Normal fn cdf"), or a provided (default)
+method of a trait, named as "trait <Trait> fn <method>"
+("trait DiscreteCDF fn inverse_cdf"). Attributes and doc comments above an
+item are not compared, so a fix crate may document a copy and mark it
+`#[rustfmt::skip]`.
 
 `patch` is one path or a list of paths; a list is a series, each patch made
 on top of the previous ones (`git format-patch` of consecutive commits).
@@ -44,6 +46,7 @@ from pathlib import Path
 
 ITEM = r"^(?:pub(?:\([\w ]+\))? )?(?:fn|const|static|struct) {name}\b"
 METHOD = r"^    (?:pub(?:\([\w ]+\))? )?fn {name}\b"
+TRAIT = r"^(?:pub(?:\([\w ]+\))? )?trait {name}\b"
 
 
 def extract_item(source: str, name: str) -> str | None:
@@ -52,6 +55,9 @@ def extract_item(source: str, name: str) -> str | None:
     if name.startswith("impl ") and " fn " in name:
         header, method = name.rsplit(" fn ", 1)
         return extract_method(source, header, method)
+    if name.startswith("trait ") and " fn " in name:
+        trait, method = name.removeprefix("trait ").rsplit(" fn ", 1)
+        return extract_trait_method(source, trait, method)
     return extract_top_level(source, name)
 
 
@@ -86,6 +92,32 @@ def extract_method(source: str, header: str, method: str) -> str | None:
             if lines[j] == "}":
                 break
             if start.match(lines[j]):
+                for k in range(j + 1, len(lines)):
+                    if lines[k] == "    }":
+                        return "\n".join(lines[j : k + 1])
+                    if lines[k] == "}":
+                        return None
+                return None
+    return None
+
+
+def extract_trait_method(source: str, trait: str, method: str) -> str | None:
+    """The method `method` of the trait `trait` (declared at column 0, its
+    header on one or more lines), from its first line to the closing `}` at
+    column 4, or its one line if it has no body. The trait ends at the next
+    `}` at column 0."""
+    lines = source.splitlines()
+    head = re.compile(TRAIT.format(name=re.escape(trait)))
+    start = re.compile(METHOD.format(name=re.escape(method)))
+    for i, line in enumerate(lines):
+        if not head.match(line):
+            continue
+        for j in range(i + 1, len(lines)):
+            if lines[j] == "}":
+                break
+            if start.match(lines[j]):
+                if lines[j].rstrip().endswith(";"):
+                    return lines[j]
                 for k in range(j + 1, len(lines)):
                     if lines[k] == "    }":
                         return "\n".join(lines[j : k + 1])

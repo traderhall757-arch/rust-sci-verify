@@ -12,7 +12,11 @@
   NegativeBinomial with p = 1e-10 also a panic; for DiscreteUniform with
   quantiles beyond +-2^62 a panic in a debug build and an endless loop in
   a release build)
-- **Status:** approved (Claude, checklist complete, 2026-12-01)
+- **Status:** approved (Claude, checklist complete, 2026-12-01). Partly fixed in
+  `crates/statrs-fix` by
+  [fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch](../fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch)
+  (Milestone 7, part 77, 2026-12-13; section "Fix": 19 points at q = 5e-324
+  remain). Not submitted: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 8 of the 540 points of
   `reference/data/poisson_ppf.jsonl` (tolerance 0: the quantile is a whole
   number). The exact list is `POISSON_PPF` in
@@ -650,6 +654,59 @@ appears.
 |---|---|---|---|
 | `DiscreteUniform` | `inverse_cdf(cdf(x))` round trip | 27 | `PROPERTIES_DISCRETE_UNIFORM` |
 | `NegativeBinomial` | `inverse_cdf(cdf(x))` round trip | 73 | `PROPERTIES_NEGATIVE_BINOMIAL` |
+
+## Fix
+
+Milestone 7, part 77 (2026-12-13): [fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch](../fixes/statrs/0005-Solve-gamma-and-discrete-quantiles-to-full-accuracy.patch)
+rewrites the default `DiscreteCDF::inverse_cdf`. It finds the least k
+with cdf(k) >= p by a bracket that doubles from 2 and stops at `max`, and
+a bisection that needs only the comparison to be monotone and never adds
+the bracket's ends (`integral_quantile`, `integral_search`; written from
+the definition of the quantile). Above the median it checks that answer
+with the survival function, sf(k) <= 1 - p and sf(k - 1) > 1 - p, and
+searches again on sf when the check fails. At p = 1 it returns `min`
+where sf(min) is 0 and `max` otherwise. This removes the upper-tail cause
+(the rounded cdf reaching p early), the panics (the bisection's `None`
+unwrapped where the rounded cdf is not monotone), the overflows beyond
+2^62 and the Bernoulli cases (p <= cdf(min) where cdf(min) rounds to 1).
+Verified as `statrs_fix::distribution::Poisson`, `Binomial`,
+`NegativeBinomial`, `Hypergeometric`, `DiscreteUniform` and `Bernoulli`
+`::inverse_cdf` ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)).
+Of the 120 points of this finding:
+
+- **92 pass:** `POISSON_PPF` 4 of 8, `BINOM_PPF` 29 of 38, `NBINOM_PPF`
+  24 of 28, `HYPERGEOM_PPF_SEARCH` 1 of 2, `RANDINT_PPF_SEARCH` 27 of 37
+  and all 7 of `BERNOULLI_PPF`.
+- **11 now fail through another finding's cause:** the second
+  `HYPERGEOM_PPF_SEARCH` point (N = 1e18, K = 10, n = 100,
+  q = 1 - 1e-15) is statrs's wrong sf (finding 052), and 10
+  `RANDINT_PPF_SEARCH` points with supports at +-2^62 are statrs's cdf
+  rounding beyond 2^53 (finding 072), which the overflow hid before.
+- **17 still fail, all at q = 5e-324:** `POISSON_PPF` 4 (lambda = 1e4,
+  1e5, 1e6, 1e8), `BINOM_PPF` 9 and `NBINOM_PPF` 4. Two more
+  `NegativeBinomial` points at q = 5e-324 now fail ((r, p) = (1e3, 0.1)
+  and (1e5, 0.9)), so 19 remain, the lists `POISSON_PPF`, `BINOM_PPF` and
+  `NBINOM_PPF` in `crates/check-statrs-fix/src/expected.rs`. The cause is
+  group 2 above ("Lower tail, tiny p") and no search can remove it: a
+  correctly rounded cdf already returns 5e-324 once the true cdf reaches
+  2.47e-324, so from the doubles the search sees, the true quantile and
+  the count before it look alike. Fixing it needs the cdf's logarithm or
+  a scaled cdf, which statrs does not have.
+
+The 20 `Poisson` and 42 `NegativeBinomial` points at q = 1 (finding 069)
+are unchanged. Comparing sf with 1 - p above the median also makes
+`Hypergeometric` consult statrs's sf, which is wrong at N = 1e18 (finding
+052): 18 points at N = 1e18 with q from 0.5000000001 up ((K, n) =
+(10, 100) and (1000, 1000)) that the cdf search answered correctly now
+fail through finding 052; see that finding. The 27 `hypergeom_ppf` points
+with n = 1e6 are left out of the fix crate's check because statrs's sf
+sums every term and takes about 0.1 s a call; they were run once with the
+fix in this part and all pass.
+
+The property checks were rerun once with statrs patched by 0001 to 0005
+(`check-statrs` with a local `[patch.crates-io]`, not committed): all 100
+property points of this finding pass (the `DiscreteUniform` 27 and
+`NegativeBinomial` 73 round trips).
 
 ## Notes
 

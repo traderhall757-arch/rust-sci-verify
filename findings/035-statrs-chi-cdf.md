@@ -165,6 +165,12 @@ fails at 3 of its 54: k = 1 at x = 1e-170 (0 instead of 7.98e-171; group
 cleared; the remaining cause is in `Chi`, computing x * x, which this patch
 does not touch. The property-check points were not rerun on the fix.
 
+The property checks were rerun once with statrs patched by 0001 to 0005
+(Milestone 7, part 77, 2026-12-13; `check-statrs` with a local
+`[patch.crates-io]`, not committed): all 117 property points of this
+finding pass (`cdf + sf = 1` 52, the cdf never decreases 65), and no new
+`Chi` property point fails.
+
 ## Notes
 
 `gamma_lr`'s treatment of the five smallest subnormals as 0 (cause 2) is

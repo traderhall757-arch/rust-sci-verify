@@ -1,8 +1,9 @@
 //! The binomial distribution's cdf and sf on the patched `beta_reg`, given p
 //! and 1 - p separately (findings 019 and 067).
 
+use super::DiscreteCDF;
 use crate::function::beta;
-use statrs::distribution::{BinomialError, DiscreteCDF};
+use statrs::distribution::BinomialError;
 use statrs::statistics::{Max, Min};
 
 /// The binomial distribution, as `statrs::distribution::Binomial` but with the
@@ -24,6 +25,11 @@ impl Binomial {
         } else {
             Ok(Binomial { p, n })
         }
+    }
+
+    /// The success probability.
+    pub fn p(&self) -> f64 {
+        self.p
     }
 }
 

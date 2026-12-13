@@ -120,6 +120,12 @@ of `invgamma_cdf` or `invgamma_sf` is crate wrong, so all 30 points of each
 dataset in this finding are cleared. The property-check points of this
 finding were not rerun on the fix in this part.
 
+The property checks were rerun once with statrs patched by 0001 to 0005
+(Milestone 7, part 77, 2026-12-13; `check-statrs` with a local
+`[patch.crates-io]`, not committed): all 75 property points of this
+finding pass (`cdf + sf = 1` 30, the cdf never decreases 45), and no new
+`InverseGamma` property point fails.
+
 ## Notes
 
 Only rate 1 is checked. The off-grid scan's other
