@@ -337,20 +337,31 @@ fn gamma_power_terms_ln(a: f64, x: f64) -> f64 {
 }
 
 /// Tail probabilities below this go through their logarithms in
-/// `gamma_lr_inv`.
+/// `gamma_tail_inv`.
 #[rustfmt::skip]
 const GAMMA_INV_TINY: f64 = 1e-290;
 
-/// The inverse of `gamma_lr` in `x` (fix 0005): Newton's method on the
-/// logarithm of the smaller tail in `ln x`, with a bracket, bisection and an
-/// ulp-sized stop, down to the smallest subnormal `p` (findings 013 and 022
-/// for the earlier solver; the method of the puruspe fix, part 59).
+/// The inverse of `gamma_lr` in `x` (fix 0005): the smaller tail, through
+/// `gamma_tail_inv`.
 #[rustfmt::skip]
 pub(crate) fn gamma_lr_inv(a: f64, p: f64) -> f64 {
+    if p < 0.5 {
+        gamma_tail_inv(a, true, p)
+    } else {
+        gamma_tail_inv(a, false, 1.0 - p)
+    }
+}
+
+/// The root of `P(a, x) = target` (`lower`) or `Q(a, x) = target` for
+/// `target <= 1/2` (split out of `gamma_lr_inv` in fix 0006, for the beta
+/// root's gamma limit): Newton's method on the logarithm of the tail in
+/// `ln x`, with a bracket, bisection and an ulp-sized stop, down to the
+/// smallest subnormal target (findings 013 and 022 for the earlier solver;
+/// the method of the puruspe fix, part 59).
+#[rustfmt::skip]
+pub(crate) fn gamma_tail_inv(a: f64, lower: bool, target: f64) -> f64 {
     const MAX_ITERATIONS: usize = 200;
     const MAX_STEP: f64 = 16.0;
-    let lower = p < 0.5;
-    let target = if lower { p } else { 1.0 - p };
     let ln_target = target.ln();
     let mut x = gamma_lr_inv_start(a, lower, ln_target);
     let mut lo = 0.0;
@@ -475,7 +486,11 @@ pub(crate) fn rlog1_near_zero(n: f64, d: f64) -> f64 {
         let k2 = 2.0 * f64::from(k);
         sum = sum * s2 + (1.0 + s * (k2 + 2.0) / (k2 + 3.0));
     }
-    2.0 * n * s2 * sum
+    // For n near the largest double (a beta shape near 1.7e308) 2 n + d
+    // overflows and s is 0: n s^2 keeps the result 0, not NaN. The true
+    // value is then below 1e-130 wherever the beta prefactor does not
+    // underflow (the smaller shape's term is the larger, and is below 745).
+    2.0 * (n * s2) * sum
 }
 
 /// `z^z e^-z / Gamma(z)` for `z > 0`, without forming `z^z` or `Gamma(z)`.
@@ -520,7 +535,7 @@ fn ln_gamma_below_ten(z: f64) -> f64 {
 /// `ln Gamma(2 + t)` for `-1/2 <= t <= 1/2` from its Taylor series (DLMF
 /// 5.7.3 with `ln Gamma(2 + t) = ln(1 + t) + ln Gamma(1 + t)`).
 #[rustfmt::skip]
-fn ln_gamma_near_two(t: f64) -> f64 {
+pub(crate) fn ln_gamma_near_two(t: f64) -> f64 {
     let mut s = 0.0;
     for &c in LN_GAMMA_NEAR_TWO.iter().rev() {
         s = s * t + c;
@@ -533,7 +548,7 @@ fn ln_gamma_near_two(t: f64) -> f64 {
 /// = sum_k B_2k / (2k (2k - 1) z^(2k - 1))`, with 8 terms: for `z >= 10`
 /// the first omitted term is below 2e-18.
 #[rustfmt::skip]
-fn ln_gamma_stirling_rest(z: f64) -> f64 {
+pub(crate) fn ln_gamma_stirling_rest(z: f64) -> f64 {
     let w = 1.0 / (z * z);
     let mut s = 0.0;
     for &c in LN_GAMMA_STIRLING.iter().rev() {

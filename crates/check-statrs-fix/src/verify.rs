@@ -853,6 +853,52 @@ fn statrs_fix_matches_reference() {
                 ))
             })
         }),
+        // Patch 0006: the beta quantile solver of Milestone 5 part 59 and the
+        // t and F quantiles built from x, 1 - x and ln(x / (1 - x)).
+        Check {
+            function: "statrs_fix::function::beta::inv_beta_reg",
+            dataset: "betaincinv",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(beta::inv_beta_reg(
+                    p.scalar("a"),
+                    p.scalar("b"),
+                    p.scalar("p"),
+                ))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Beta::inverse_cdf",
+            dataset: "betaincinv",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(beta_dist(p.scalar("a"), p.scalar("b")).inverse_cdf(p.scalar("p")))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::FisherSnedecor::inverse_cdf",
+            dataset: "f_ppf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(
+                    fisher_snedecor(p.scalar("d1"), p.scalar("d2")).inverse_cdf(p.scalar("p")),
+                )
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::StudentsT::inverse_cdf",
+            dataset: "t_ppf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(students_t(p.scalar("df")).inverse_cdf(p.scalar("p"))))
+        }),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -868,6 +914,8 @@ fn statrs_fix_matches_reference() {
         // `Binomial::p` (its `sf`) and `Bernoulli` cdf and sf (the patched
         // `Binomial`'s).
         7e-14, 7e-14, 6e-14, 0.0, 0.0, 2e-13, 0.0, 0.0, 0.0, 0.0, 9e-14, 0.0,
+        // Part 78: `inv_beta_reg` and the beta, F and t quantiles.
+        8e-14, 8e-14, 6e-14, 8e-14,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -1726,6 +1774,25 @@ fn beta_callers_far_tails_and_rounding() {
         let f = fisher_snedecor(d1, d2);
         assert_eq!((f.cdf(x), f.sf(x)), (1.0, 0.0), "F({d1}, {d2}) at {x}");
     }
+    // Above 1.3e154 (where beta_reg gave NaN until part 78) d1 x + d2 can
+    // overflow at the median: with equal freedoms x = 1 is the median, and
+    // z = 1/2 exactly.
+    // For t the overflow needs |x| above 1e153, far in the tails, but q is
+    // no longer tiny: 1.7 at x = 1e154 and 16.6 at 3.2e153.
+    let t = students_t(1.7e308);
+    for x in [1e154, 3.2e153] {
+        assert_eq!(
+            (t.cdf(-x), t.sf(-x), t.cdf(x), t.sf(x)),
+            (0.0, 1.0, 1.0, 0.0),
+            "t(1.7e308) at {x}"
+        );
+    }
+    let f = fisher_snedecor(1.7e308, 1.7e308);
+    assert_eq!(
+        (f.cdf(1.0), f.sf(1.0)),
+        (0.5, 0.5),
+        "F(1.7e308, 1.7e308) at 1"
+    );
     // x out of [0, 1] while 1 - x rounds to 1.
     assert!(beta::checked_beta_reg(1.0, 1.0, -1e-300).is_err());
 }
@@ -1899,6 +1966,300 @@ impl DiscreteCDF<i64, f64> for CdfSfTable {
 /// the answer; and above the median an answer that the sf confirms is
 /// kept, even where the rounded sf is not monotone and a search on it
 /// would end elsewhere.
+/// The beta, F and t quantiles of patch 0006 off the grid: shapes to 1e6,
+/// shapes and degrees of freedom below 0.1, p next to 1/2, the ends of the
+/// support, infinite degrees of freedom, location and scale, and the
+/// checked form. True values from mpmath (`reference`'s
+/// `_mp_betaincinv_logit` at 40 digits, or a closed form).
+#[test]
+fn beta_t_f_quantiles_beyond_the_grid() {
+    let dog = Watchdog::start("beta_t_f_quantiles_beyond_the_grid");
+    let close = |got: f64, want: f64, what: &str| {
+        assert!(
+            (got - want).abs() <= 2e-13 * want.abs(),
+            "{what}: got {got}, want {want}"
+        );
+    };
+    for (a, b, p, want) in [
+        (1e6, 1e6, 0.3, 0.4998145964039009),
+        (1e6, 2.0, 1e-300, 0.9993029192110433),
+        (2.0, 1e6, 1e-10, 1.4142195219633899e-11),
+        (0.05, 0.05, 1e-5, 9.711823602720157e-95),
+        // A root in the small-x region with p above the median, at a shape
+        // near 1e-3, where ln(a B(a, b)) is divided by a (found by mutation
+        // testing; the first version of the patch was off by 6.2e-13).
+        (
+            0.0010591896292698759,
+            8.81807860149246,
+            0.5009323021383764,
+            2.428672393495198e-285,
+        ),
+    ] {
+        let got = dog.time(|| beta_dist(a, b).inverse_cdf(p));
+        close(got, want, &format!("Beta({a}, {b}) quantile at {p}"));
+    }
+    // At the median of a = b = 1e-3 the density is 0.002, so the quantile
+    // moves by about 1000 times the relative change of the cdf: one ulp of
+    // p moves it by about 1.1e-13 of itself, and the few ulps of error of
+    // the cdf come back multiplied. 8 ulps of p is the bound here.
+    let got = dog.time(|| beta_dist(1e-3, 1e-3).inverse_cdf(0.5));
+    assert!(
+        (got - 0.5).abs() <= 8.0 * 1.1e-13 * 0.5,
+        "Beta(1e-3, 1e-3) median: got {got}"
+    );
+    // For b = 5 the root is in the small-x region, from the closed form.
+    close(
+        dog.time(|| beta_dist(1e-3, 5.0).inverse_cdf(0.9)),
+        2.1779014876306478e-47,
+        "Beta(1e-3, 5) quantile at 0.9",
+    );
+    for (d1, d2, p, want) in [
+        (1e6, 1e6, 0.5, 1.0),
+        (1e6, 3.0, 1e-50, 0.012749481021292688),
+        (0.1, 0.1, 0.999, 1.0296727380014417e54),
+        (3.0, 1e6, 1e-300, 8.059955740106158e-201),
+        // z in the small-x region with p above the median, and 1 - z in it
+        // with p below (found by mutation testing; the first version was
+        // off by 2.7e-12 and 8.8e-13).
+        (
+            0.0016802167545463954,
+            19.62300625914447,
+            0.6906473046950432,
+            3.2429112485878715e-189,
+        ),
+        (
+            12.653512086855056,
+            0.0013093580107575665,
+            0.11226993368011906,
+            1.0725191624761409e76,
+        ),
+    ] {
+        let got = dog.time(|| fisher_snedecor(d1, d2).inverse_cdf(p));
+        close(got, want, &format!("F({d1}, {d2}) quantile at {p}"));
+    }
+    // A subnormal F quantile from the logarithm of the odds (the first
+    // version, through z / (1 - z) with z subnormal, was off by 1.4e-5).
+    let got = dog.time(|| {
+        fisher_snedecor(0.0018855408353318386, 1.773337895272595).inverse_cdf(0.5005777454117193)
+    });
+    assert!(
+        (got - 1.9502739e-316).abs() <= 2.0 * 5e-324,
+        "subnormal F quantile: got {got:e}"
+    );
+    for (df, p, want) in [
+        (0.01, 0.1, -3.9604401371524467e68),
+        (0.05, 0.4, -9.890410499368251),
+        (3.0, 0.500000000000001, 2.718524451901454e-15),
+        (1e7, 1e-300, -37.048368428741476),
+        (2e5, 0.3, -0.5244013484697311),
+        // Below 1e-2 degrees of freedom z underflows while 2 min(p, 1 - p)
+        // is above 1/2: the first version gave -inf and 1.16e160 here.
+        (
+            0.0015559916019637766,
+            0.2598664459444858,
+            -9.052640990626305e180,
+        ),
+        (
+            0.0013281501756338397,
+            0.6950663932946086,
+            9.182514786446222e159,
+        ),
+    ] {
+        let got = dog.time(|| students_t(df).inverse_cdf(p));
+        close(got, want, &format!("t({df}) quantile at {p}"));
+    }
+    // The ends of the support, and quantiles past the largest double.
+    assert_eq!(
+        beta_dist(2.0, 3.0).inverse_cdf(0.0).to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert_eq!(
+        beta_dist(2.0, 3.0).inverse_cdf(1.0).to_bits(),
+        1.0_f64.to_bits()
+    );
+    assert_eq!(
+        fisher_snedecor(2.0, 3.0).inverse_cdf(0.0).to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert_eq!(
+        fisher_snedecor(2.0, 3.0).inverse_cdf(1.0).to_bits(),
+        f64::INFINITY.to_bits()
+    );
+    assert_eq!(
+        students_t(0.5).inverse_cdf(0.0).to_bits(),
+        f64::NEG_INFINITY.to_bits()
+    );
+    assert_eq!(
+        students_t(0.5).inverse_cdf(1.0).to_bits(),
+        f64::INFINITY.to_bits()
+    );
+    assert_eq!(
+        students_t(0.5).inverse_cdf(1e-300).to_bits(),
+        f64::NEG_INFINITY.to_bits()
+    );
+    assert_eq!(
+        students_t(0.5).inverse_cdf(0.5).to_bits(),
+        0.0_f64.to_bits()
+    );
+    // Infinite degrees of freedom: the normal quantile (statrs looped).
+    let t = StudentsT::new(1.0, 2.0, f64::INFINITY).expect("valid parameters");
+    close(
+        dog.time(|| t.inverse_cdf(0.01)),
+        1.0 - 2.0 * 2.326347874040841,
+        "t(inf) quantile at 0.01",
+    );
+    // Location and scale: x = location + scale t.
+    let t = StudentsT::new(-3.0, 0.5, 2.0).expect("valid parameters");
+    close(
+        t.inverse_cdf(0.9),
+        -3.0 + 0.5 * 1.885618083164127,
+        "scaled t at 0.9",
+    );
+    // The checked form.
+    let beta = beta_dist(0.5, 0.5);
+    let want = 0.20610737385376343; // sin^2(0.3 pi / 2)
+    close(
+        beta.try_inverse_cdf(0.3).expect("in range"),
+        want,
+        "Beta(1/2, 1/2) at 0.3",
+    );
+    assert!(beta.try_inverse_cdf(1.5).is_err());
+    // Random stress points that the first version of the patch got wrong
+    // (found by mutation testing; true values from mpmath at 50 digits).
+    for (a, b, p, want) in [
+        (
+            0.09182445144302852,
+            0.305831872386888,
+            0.7204644234762714,
+            0.2724632242241806,
+        ),
+        (
+            0.07450726713761814,
+            3.1968926950588608,
+            0.9735058804327245,
+            0.23995972320291847,
+        ),
+        // A small first shape with a large second one near p = 1.
+        (
+            0.003184109939958924,
+            28486074.054839376,
+            0.9999999999115581,
+            5.147105772507991e-07,
+        ),
+    ] {
+        let got = dog.time(|| beta_dist(a, b).inverse_cdf(p));
+        close(got, want, &format!("Beta({a}, {b}) quantile at {p}"));
+    }
+    close(
+        dog.time(|| {
+            fisher_snedecor(0.515315902751106, 0.24431710671416418).inverse_cdf(0.49992473918523833)
+        }),
+        7.87265751512221,
+        "F(0.515, 0.244) quantile near the median",
+    );
+    for (d1, d2, p) in [
+        (
+            0.16696906588928265,
+            0.00106677916371285,
+            0.36598291718845744,
+        ),
+        (585.9420087149803, 0.010330382694721267, 0.9999999999999218),
+    ] {
+        let got = dog.time(|| fisher_snedecor(d1, d2).inverse_cdf(p));
+        assert_eq!(
+            got.to_bits(),
+            f64::INFINITY.to_bits(),
+            "F({d1}, {d2}) quantile at {p} is past the largest double: got {got}"
+        );
+    }
+    // NaN for an infinite shape (statrs looped). A NaN p fails the debug
+    // assertion, so it is not checked here.
+    assert!(beta::inv_beta_reg(f64::INFINITY, 1.0, 0.5).is_nan());
+    assert!(beta::inv_beta_reg(1.0, f64::INFINITY, 0.5).is_nan());
+    // Extreme shapes: true values from 1 - (1 - p)^(1 / b) for a = 1, and the
+    // normal limit of ln(x / (1 - x)) with its skewness term for both shapes
+    // large (below 1e-15 relative). The first version of the patch was off
+    // by 1e4 times at (1e15, 1e35, 0.7) (x rounded to 1 put beta_reg in the
+    // wrong tail) and by 7e-7 at (1e30, 1e120, 0.3).
+    for (a, b, p, want) in [
+        (1.0, 1e20, 0.7, 1.2039728043259358e-20),
+        (1e15, 1e35, 0.7, 1.000000016583e-20),
+        (1e15, 1e35, 0.3, 9.999999834169995e-21),
+        (1e30, 1e120, 0.3, 9.999999999999996e-91),
+        // Above 1e290 the root is below the smallest normal double and comes
+        // from the gamma limit.
+        (0.5, 1.7e308, 0.3, 4.3668194656631e-310),
+        // a b overflows but a + b does not (the step limit for both shapes
+        // above 1e292 must not be taken); true values from P(a, b x) = p.
+        (20.0, 1e307, 0.3, 1.7435969663475472e-306),
+        (20.0, 1e307, 0.7, 2.2082433326215003e-306),
+    ] {
+        let got = dog.time(|| beta::inv_beta_reg(a, b, p));
+        close(got, want, &format!("inv_beta_reg({a}, {b}, {p})"));
+    }
+    assert_eq!(
+        beta::inv_beta_reg(1.7e308, 0.5, 0.3).to_bits(),
+        1.0_f64.to_bits()
+    );
+    assert_eq!(
+        beta::inv_beta_reg(1e308, 1e308, 0.3).to_bits(),
+        0.5_f64.to_bits()
+    );
+    // The continued fraction's terms overflowed to NaN with a shape above
+    // about 1e154 (noted in part 76).
+    assert_eq!(
+        beta::beta_reg(1e160, 1e160, 0.4).to_bits(),
+        0.0_f64.to_bits()
+    );
+    assert_eq!(
+        beta::beta_reg(1e160, 1e160, 0.6).to_bits(),
+        1.0_f64.to_bits()
+    );
+    // With b near the largest double, 2 b overflowed in the prefactor's
+    // exponent and beta_reg was NaN (found by the tests added for mutation
+    // testing); true values from the gamma limit P(a, b x), whose error here
+    // is below 1e-300.
+    for (a, b, x, want) in [
+        (10.0, 1.7e308, 5e-308, 0.3470263419394746),
+        (0.5, 1.7e308, 2e-308, 0.9908842127474917),
+        (3.0, 1e308, 2e-308, 0.3233235838169365),
+    ] {
+        close(
+            beta::beta_reg(a, b, x),
+            want,
+            &format!("beta_reg({a:e}, {b:e}, {x:e})"),
+        );
+    }
+    // Huge degrees of freedom: the gamma limit and the normal limit. At
+    // 1.7e308 one shape is above 1e290, where the root comes from the gamma
+    // limit; the F quantile then needs the solver's log-odds.
+    for (d1, d2, p, want) in [
+        (1.7e308, 2.0, 0.3, 0.8305835450825373),
+        (1.7e308, 2.0, 0.7, 2.8036732520571284),
+        (2.0, 1.7e308, 0.3, 0.35667494393873234),
+        (2.0, 1.7e308, 0.7, 1.203972804325936),
+        (2e20, 2.0, 0.3, 0.8305835450825373),
+        (2.0, 2e20, 0.7, 1.203972804325936),
+        (1.0, 1e300, 1e-5, 1.5707963268771436e-10),
+        (1e300, 1.0, 1.0 - 1e-5, 6366197723.400426),
+    ] {
+        let got = dog.time(|| fisher_snedecor(d1, d2).inverse_cdf(p));
+        close(got, want, &format!("F({d1}, {d2}) quantile at {p}"));
+    }
+    close(
+        dog.time(|| students_t(1e300).inverse_cdf(0.49999)),
+        -2.5066282748960009e-5,
+        "t(1e300) quantile at 0.49999",
+    );
+    // At 1.7e308 degrees of freedom 1 - z is about 4e-318, a subnormal with
+    // about 20 bits, so |t| comes from the log-odds.
+    close(
+        dog.time(|| students_t(1.7e308).inverse_cdf(0.49999)),
+        -2.5066282748960009e-5,
+        "t(1.7e308) quantile at 0.49999",
+    );
+}
+
 #[test]
 fn default_discrete_methods() {
     let dog = Watchdog::start("default_discrete_methods");

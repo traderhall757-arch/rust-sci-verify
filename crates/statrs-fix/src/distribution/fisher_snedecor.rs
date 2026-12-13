@@ -1,12 +1,13 @@
 //! The F distribution's cdf and sf on the patched `beta_reg`, with both of
-//! its arguments unrounded (finding 021).
+//! its arguments unrounded (finding 021), and its quantile from the patched
+//! `inv_beta_reg_odds` without cancellation (finding 022).
 
 use crate::function::beta;
 use statrs::distribution::{ContinuousCDF, FisherSnedecorError};
 use statrs::statistics::{Max, Min};
 
 /// The F distribution, as `statrs::distribution::FisherSnedecor` but with the
-/// patched `beta_reg` in its `cdf` and `sf`.
+/// patched `beta_reg` in its `cdf` and `sf` and the patched quantile.
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[rustfmt::skip]
 pub struct FisherSnedecor {
@@ -81,6 +82,23 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
             0.0
         } else {
             cdf_sf_pair(self.freedom_1, self.freedom_2, x).1
+        }
+    }
+
+    fn inverse_cdf(&self, x: f64) -> f64 {
+        if !(0.0..=1.0).contains(&x) {
+            panic!("x must be in [0, 1]");
+        } else {
+            // z / (1 - z) from the root and its complement, both to full
+            // relative accuracy (no `1 / z - 1`), or from its logarithm where
+            // the ratio underflows or overflows.
+            let (z, y, s) = beta::inv_beta_reg_odds(self.freedom_1 / 2.0, self.freedom_2 / 2.0, x);
+            let ratio = z / y;
+            if ratio.is_normal() {
+                self.freedom_2 / self.freedom_1 * ratio
+            } else {
+                (s + self.freedom_2.ln() - self.freedom_1.ln()).exp()
+            }
         }
     }
 }

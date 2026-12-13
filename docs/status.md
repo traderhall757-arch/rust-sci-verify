@@ -2264,7 +2264,7 @@ _Updated at the end of every session. Start here._
   whose tails are exactly 0 and 1). Found on the way, not in any dataset:
   `beta_reg` returns NaN for one shape above about 1.3e154 with the other
   small, away from x = 0 and 1, in statrs and in the fix alike (so do the
-  t and F distributions there); and mpmath at 50 or 60 digits cannot form
+  t and F distributions there; the fix no longer does since part 78); and mpmath at 50 or 60 digits cannot form
   a + b for b = 1e140 and a = 1/2 (B(1/2, 1e140) came out as Gamma(1/2)),
   so the new test's values use 250 digits. Off the
   grid against mpmath: 400 random `Beta` points with shapes 3000 to 3.2e6
@@ -2336,6 +2336,70 @@ _Updated at the end of every session. Start here._
   patches 0001 to 0005 moved them, were updated. Coverage 98.81% of lines.
   No new finding; nothing went to any other project; next finding number
   144.
+- **Milestone 7, part 78: statrs's beta, t and F quantiles** (group 4 beta
+  side of `docs/statrs-patch-proposal.md`). New patch
+  `fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch`
+  on top of 0001 to 0005 (statrs's own tests pass, 812 with four new
+  ones). `inv_beta_reg` becomes the beta quantile solver of the puruspe
+  fix (part 59) written again for statrs: the crate-private
+  `inv_beta_reg_odds` returns x, 1 - x and ln(x / (1 - x)) to full
+  relative accuracy, matching the smaller tail (DiDonato and Morris 1992),
+  in closed form where (a + b) x <= 1e-17, elsewhere by at most 200
+  bounded Newton steps on ln I in the log-odds inside a bisection bracket,
+  from upstream's AS 64 / AS 109 start (no longer underflowing).
+  `StudentsT::inverse_cdf` builds t from z and 1 - z (or the log-odds
+  where z underflows) and gives the normal quantile at infinite freedom
+  (statrs looped there); `FisherSnedecor::inverse_cdf` builds the ratio
+  z / (1 - z) the same way. **Cleared:** all 479 points of 020 (worst
+  7.9e-14 on `betaincinv`), all 219 of 011 (7.5e-14 on `t_ppf`) and all
+  724 of 022 (5.8e-14 on `f_ppf`), 1,422 in all; 1,200 random off-grid
+  points (seed 78001) within 1.3e-13. **Property rerun** (statrs patched
+  by 0001 to 0006): every `Beta`, `FisherSnedecor` and `StudentsT`
+  `inverse_cdf(cdf(x))` round trip passes or is a convention point (the
+  135, 149 and 87 points of 020, 022 and 011, and the 41 + 20 + 1 round
+  trips and 7 direct quantiles that part 77's rerun showed failing); the
+  only property points that fail with the patch and not without it are
+  still part 77's `Binomial` and `NegativeBinomial` running sums of the
+  pmf (part 79's). New test
+  `beta_t_f_quantiles_beyond_the_grid` in `verify.rs` (mpmath values at
+  shapes to 1e6 and down to 1e-3, infinite freedom, location and scale,
+  `try_inverse_cdf`). At the median of a = b = 1e-3 the quantile moves
+  1000 times the relative change of the cdf, so there it is within 8 ulps
+  of p (2.3e-13), not 2e-13. Mutation testing led to 30,000 more off-grid
+  quantiles (seed 78002, 3,736 judged by mpmath), which found a bug in the
+  first version: a small side of the root in the small-x region with p the
+  larger tail (t below 0.01 degrees of freedom gave -inf; F lost digits at
+  shapes near 1e-3). Fixed in the patch (closed form for either side,
+  ln(a B(a, b)) for a <= 1/2 from ln Gamma(1 + a) and Stirling's formula);
+  4 of the 3,736 points are over 2e-13 (worst 3.1e-13, all within 2.3 ulps
+  of p at shapes near 1e-3). A second CI mutation run (180 survivors)
+  led to extreme shapes and three more fixes: a root that rounds to 1
+  sent `beta_reg` to the wrong tail (now chosen from the sign of the
+  exponent, not from x < a / (a + b)); the stall stop fired far out in a
+  tail (now only with the tail within a factor e of p); and below 1e-290
+  an unconverged continued fraction misled Newton (now a bisection). One
+  shape above 1e290 takes the gamma limit (`gamma_tail_inv`, split out of
+  `gamma_lr_inv`), and `beta_cf` no longer overflows to NaN above 1e154.
+  Verified: within 2e-13 of mpmath (or an ulp of p's effect) for shapes
+  1e-3 to 1e8 at every p; for p >= 1e-10, roots bracket p for shapes
+  1e-75 to 1e285. Limit: a shape above about 1e9 with p below about
+  1e-200 can be wrong (1e-12 at 1e10, far more above 1e19; no dataset
+  has such points). Mutation: 14 real survivors now caught by new test
+  points; the rest excluded with reasons in `.cargo/mutants.toml`
+  (equalities, path-only, the start); the t and F overflow exclusions of
+  part 76 narrowed with two new tests (`F(1.7e308, 1.7e308)` at 1 and
+  `t(1.7e308)` near 1e154), and part 77's gamma exclusions moved with
+  the split. A third CI run (51 survivors, all in the new extreme-shape
+  code): 4 caught by new tests (shapes and freedoms near 1.7e308, where
+  one of them found `beta_reg` NaN because 2 b overflowed in the
+  prefactor's exponent, `rlog1_near_zero`; fixed), 47 excluded with
+  reasons (equalities, the stall rule's early stop, values no caller
+  reads, and `beta_cf`'s two-ratio form, which only keeps the fraction
+  finite where the prefactor underflows). Not fixed: at exactly x = 1 with unequal freedoms above
+  1e154 the F cdf gives 0 or 1 where the true value is near 1/2, because
+  the rounding of z dwarfs the spread there (outside every dataset). No
+  new finding; nothing went to any other project; next finding number
+  144.
 
 ## Next
 
@@ -2381,17 +2445,13 @@ _Updated at the end of every session. Start here._
      owner.
    - **Milestone 7, the statrs patch** (owner, "Start Milestone 7",
      2026-12-12): parts 73 to 79, one at a time, each merging its own PR.
-     **73** to **77** are done (see above). **Next: part 78**, group 4
-     beta side (`docs/statrs-patch-proposal.md`, "The parts, if yes"):
-     `inv_beta_reg` and the `Beta`, `StudentsT` and `FisherSnedecor`
-     quantiles. The property rerun in part 77 (statrs patched by 0001
-     to 0005) showed points that statrs 0.19.1 passes but the patched
-     statrs fails, for parts 78 and 79 to look at: 41 `StudentsT`, 20
-     `FisherSnedecor` and 1 `Beta` round trips and 7 direct `Beta` and
-     `FisherSnedecor` quantiles (their solvers are part 78's), and 11
-     `Binomial` and `NegativeBinomial` running sums of the pmf (the pmf
-     is part 79's). Part 79 reruns every property check on the combined
-     patch.
+     **73** to **78** are done (see above). **Next: part 79**
+     (`docs/statrs-patch-proposal.md`, "The parts, if yes"): Loader's
+     binomial pmf and the combined patch. The property rerun in part 77
+     showed 11 `Binomial` and `NegativeBinomial` running sums of the pmf
+     that the patched statrs fails (the pmf is part 79's); part 78's
+     rerun cleared the beta, t and F round trips. Part 79 reruns every
+     property check on the combined patch.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2).
    Notes kept from Milestone 4:

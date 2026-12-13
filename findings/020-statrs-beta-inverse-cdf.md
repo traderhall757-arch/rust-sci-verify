@@ -6,7 +6,10 @@
 - **Severity:** high (an endless loop; silently wrong answers, off by up to
   a factor of 1.7e188 for small quantiles; a panic for every p below about
   1.5e-162)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by
+  [fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch](../fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch)
+  (Milestone 7, part 78, 2026-12-13; section "Fix"). Not submitted:
+  nothing goes upstream without the owner's approval.
 - **Affected inputs:** 479 of 1620 points of
   `reference/data/betaincinv.jsonl` (tolerance 2e-13); the exact list is
   `BETA_PPF` in `crates/check-statrs/src/expected.rs`, the report is
@@ -168,3 +171,88 @@ appears.
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
 | `Beta` | `inverse_cdf(cdf(x))` round trip | 135 (4 added on 2026-12-11, Milestone 6 part 65: the round trip allows for the cdf's tolerance, which went from 1e-12 to 5e-13, so the allowed interval narrowed; at x = 1e-20 with (a, b) = (0.1, 1000), (0.5, 1e4) and (5, 1000) statrs returns 3.9e-17 to 3.3e-15 where the interval ends at 1e-20, and at a = 5, b = 1000, x = 0.00276 it is 3.8e-11 above the interval) | `PROPERTIES_BETA` |
+
+
+## Fix
+
+Milestone 7, part 78 (2026-12-13): [fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch](../fixes/statrs/0006-Solve-the-beta-t-and-F-quantiles-to-full-accuracy.patch)
+replaces `inv_beta_reg` with `inv_beta_reg_odds(a, b, p)`, the method of the puruspe fix's `invbetai`
+(Milestone 5, part 59) written again for statrs: it returns the root x,
+1 - x and s = ln(x / (1 - x)), each to full relative accuracy. Below the
+median it solves I_x(a, b) = p, at or above it I_y(b, a) = 1 - p (exact
+there), so the smaller tail is always the one matched (DiDonato and
+Morris, ACM TOMS 18 (1992) 360-373). Where (a + b) x <= 1e-17 the tail is
+x^a / (a B(a, b)) to 1e-17 (the series DLMF 8.17.8), so the root comes in
+closed form from logarithms and stays exact where x underflows. Elsewhere
+it takes at most 200 bounded Newton steps on ln I - ln p in s, carrying x
+and 1 - x together, inside a bracket that bisection in s keeps (ln I is
+concave in s, because the density of s is log-concave), and stops at an
+ulp of 1 in s. Below 1e-290 the logarithm of the tail comes from the
+continued fraction and its prefactor separately. The start is upstream's
+AS 64 / AS 109 code computed in s, with sqrt(-2 ln p) in place of
+sqrt(-ln(p^2)). This removes the panic below
+p = 1.5e-162 (item 1), the endless loop (item 2: no iteration limit and a
+density that overflowed in the step) and the absolute stopping test with
+the clamped start (items 3 to 5; patches 0003 and 0004, parts 75 and 76,
+had already fixed the `beta_reg` error that item 5 also inverts). Verified as
+`statrs_fix::distribution::Beta::inverse_cdf`
+([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): no point
+of `betaincinv` is crate wrong; worst relative error 7.9e-14 on 1620
+points (a = 1, b = 2, p = 1e-300), and CI asserts it stays below the bound
+in `crates/check-statrs-fix/src/verify.rs`. All 479 points of this finding
+are cleared (`BETA_PPF`), and the 135 `Beta` round trips of the property
+checks pass. Off the grid, 1,200 random points (Python `random.Random(78001)`), 400 each
+for the beta, F and t quantiles; shapes and degrees of freedom spread on a
+log scale from 0.05 to 3e5 (t: to 1e7), p from 1e-300 to 1 - 1e-15 with
+half above 0.5) were judged by mpmath (`reference`'s
+`_mp_betaincinv_logit` at 40 digits): worst beta 1.3e-13 (a = 0.79,
+b = 193, p = 5.9e-230, quantile 9.3e-293, where rounding ln x = -673 alone
+costs 1.5e-13), F 6.4e-14, t 7.7e-14. `beta_t_f_quantiles_beyond_the_grid`
+in `crates/check-statrs-fix/src/verify.rs` keeps cases with shapes to 1e6,
+shapes and degrees of freedom to 1e-3, infinite degrees of freedom,
+location and scale, and `try_inverse_cdf`. At the median of
+a = b = 1e-3 the quantile moves by about 1000 times the relative change of
+the cdf (one ulp of p moves it by 1.1e-13), so there it is within 8 ulps of
+p (2.3e-13), which is the cdf's own few ulps of error multiplied.
+Mutation testing (CI) led to 30,000 more off-grid quantiles (seed 78002,
+shapes and degrees of freedom from 1e-3 to 1e8, p from 5e-324 to
+1 - 1.2e-16), 3,736 of them judged by mpmath. They showed a bug in the
+first version of the patch: where the small one of x and 1 - x is in the
+small-x region but p is the larger tail (Student's t below 0.01 degrees of
+freedom at p near 1/2, or a shape near 1e-3), the solver worked on the
+other tail and lost the small side (t gave -inf for -9.1e180, an F
+quantile of 1.95e-316 was off by 1.4e-5), and ln(a B(a, b)) lost digits
+that the closed form divides by a (2.7e-12 at a = 8.4e-4). The patch now
+takes the closed form for either side, with ln(a B(a, b)) for a <= 1/2
+from ln Gamma(1 + a) and Stirling's formula; of the 3,736 points, 126 were
+over 2e-13 before and 4 are now, all at shapes near 1e-3 and within 2.3
+ulps of p (worst 3.1e-13, where one ulp of p moves the quantile by
+1.4e-13). Property rerun: with statrs patched by 0001 to 0006, every
+`inverse_cdf(cdf(x))` round trip of `Beta` (1,895 points),
+`FisherSnedecor` and `StudentsT` passes or is a convention point, and no
+`Beta`, `FisherSnedecor` or `StudentsT` property point fails.
+
+A second mutation run (CI, 180 survivors) led to extreme shapes, and three
+more bugs were fixed in the patch. A root so close to 1 that x rounds to 1
+sent `beta_reg` to the wrong tail (it chose the tail from x < a / (a + b);
+it now uses the sign of the exponent d, formed from the smaller of x and
+1 - x), so `inv_beta_reg(1e15, 1e35, 0.7)` gave 1.1e-16 for
+1.0000000166e-20. The stop for steps below 1e-8 that no longer shrink
+fired far out in a tail, where each step only halves the distance
+((1e30, 1e90, 1e-10) was off by 6e-10); it now needs the tail within a
+factor e of p. Where the tail is below 1e-290 and p is not, the continued
+fraction may not have converged and a Newton step from it went astray
+((1e30, 1e120, 0.3) was off by 7e-7), so the step there is a bisection.
+Also, with one shape above 1e290 the root comes from the gamma limit (x
+below the smallest normal double), and `beta_cf`'s terms no longer
+overflow to NaN with a shape above about 1e154 (the limit part 76 noted).
+A third mutation run added tests near 1.7e308, which found `beta_reg`
+NaN with a shape that large (2 b overflowed in the prefactor's exponent);
+that is fixed too.
+Verified accuracy: within 2e-13 of mpmath (or one ulp of p's effect) for
+shapes 1e-3 to 1e8 at every p; for p >= 1e-10 the root brackets p in
+`beta_reg` for shape pairs from 1e-75 to 1e285, 15 decades apart. Limit:
+with a shape above about 1e9 and p below about 1e-200 the root can be
+wrong (against the closed form for b = 1: 1e-12 at a = 1e10, far more
+above 1e19); no dataset has such points. The new cases are in
+`beta_t_f_quantiles_beyond_the_grid`.

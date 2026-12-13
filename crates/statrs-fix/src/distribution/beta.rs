@@ -1,12 +1,14 @@
 //! The beta distribution's cdf and sf on the patched `beta_reg`, `sf` from
-//! its upper tail directly (finding 019).
+//! its upper tail directly (finding 019), and its quantile on the patched
+//! `inv_beta_reg` (finding 020).
 
 use crate::function::beta;
-use statrs::distribution::{BetaError, ContinuousCDF};
+use statrs::distribution::{BetaError, ContinuousCDF, InverseCdfError};
 use statrs::statistics::{Max, Min};
 
 /// The beta distribution, as `statrs::distribution::Beta` but with the patched
-/// `beta_reg` in its `cdf` and `sf`.
+/// `beta_reg` in its `cdf` and `sf` and the patched `inv_beta_reg` in its
+/// `inverse_cdf` and `try_inverse_cdf`.
 #[derive(Copy, Clone, PartialEq, Debug)]
 #[rustfmt::skip]
 pub struct Beta {
@@ -58,6 +60,22 @@ impl ContinuousCDF<f64, f64> for Beta {
             // `beta_reg(b, a, 1 - x)` loses the lower tail when `1.0 - x`
             // rounds to 1.0 for tiny x (< ~1.1e-16). See #432
             beta::beta_reg_xy(self.shape_a, self.shape_b, x, 1.0 - x).1
+        }
+    }
+
+    fn inverse_cdf(&self, x: f64) -> f64 {
+        if !(0.0..=1.0).contains(&x) {
+            panic!("x must be in [0, 1]");
+        } else {
+            beta::inv_beta_reg(self.shape_a, self.shape_b, x)
+        }
+    }
+
+    fn try_inverse_cdf(&self, x: f64) -> Result<f64, InverseCdfError> {
+        if !(0.0..=1.0).contains(&x) {
+            Err(InverseCdfError::ArgumentOutOfRange)
+        } else {
+            Ok(beta::inv_beta_reg(self.shape_a, self.shape_b, x))
         }
     }
 }

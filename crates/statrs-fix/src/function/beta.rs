@@ -3,7 +3,9 @@
 //! BGRAT for one small and one large shape, Temme's uniform expansion
 //! (BASYM) for both shapes large, and an entry that takes x and 1 - x
 //! separately for the distributions that know 1 - x better than a rounded
-//! difference (findings 019, 010, 021, 067 and 070).
+//! difference (findings 019, 010, 021, 067 and 070); and its inverse
+//! `inv_beta_reg`, solved to full relative accuracy in both x and 1 - x
+//! (finding 020).
 
 use crate::function::{erf, gamma};
 use statrs::function::beta::BetaFuncError;
@@ -130,7 +132,10 @@ fn beta_reg_pair(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
     if let Some(pair) = small {
         return pair;
     }
-    if x < a / (a + b) {
+    // The side of the mean comes from the sign of `d`, which is formed from
+    // the smaller of `x` and `y`: next to 1, `x` and `a / (a + b)` can
+    // both round to 1.
+    if d < 0.0 {
         let i = bt / (a * beta_cf(a, b, x));
         (i, 1.0 - i)
     } else {
@@ -158,7 +163,14 @@ fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
         let dn = if n % 2 == 0 {
             m * (b - m) * x / ((a + 2.0 * m - 1.0) * (a + 2.0 * m))
         } else {
-            -(a + m) * (a + b + m) * x / ((a + 2.0 * m) * (a + 2.0 * m + 1.0))
+            let dn = -(a + m) * (a + b + m) * x / ((a + 2.0 * m) * (a + 2.0 * m + 1.0));
+            if dn.is_finite() {
+                dn
+            } else {
+                // The products overflow (a shape above about 1e154, or
+                // `a (a + b)` above the largest double): two ratios instead.
+                -((a + m) / (a + 2.0 * m)) * ((a + b + m) / (a + 2.0 * m + 1.0)) * x
+            }
         };
         d = 1.0 + dn * d;
         if d.abs() < tiny {
@@ -597,4 +609,387 @@ fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
     let s = a + b;
     let bv = s - a;
     (s, (a - (s - bv)) + (b - bv))
+}
+
+/// Computes the inverse of the regularized incomplete beta function: the
+/// `x` with `I_x(a, b) = p` (see [`beta_reg`]), for `a > 0`, `b > 0` and
+/// `0 <= p <= 1`.
+///
+/// The root has full relative accuracy for every `p`, down to the smallest
+/// subnormal double: it is `0` where the root is below the smallest positive
+/// double, and `1` where `1 - x` is below half an ulp of 1. NaN for an
+/// infinite shape, and (where debug assertions are off) for a NaN `p` or
+/// shape.
+///
+/// Verified accuracy (fix 0006, part 78): within 2e-13 of mpmath, or one ulp
+/// of `p`'s effect, for shapes 1e-3 to 1e8 at every `p` (the grids and 3,736
+/// random points); for `p >= 1e-10` the root brackets `p` in `beta_reg` for
+/// shapes 1e-75 to 1e285. With a shape above about 1e9 and `p` below about
+/// 1e-200 it can be wrong (1e-12 at 1e10, far more above 1e19).
+#[rustfmt::skip]
+pub fn inv_beta_reg(a: f64, b: f64, x: f64) -> f64 {
+    debug_assert!((0.0..=1.0).contains(&x) && a > 0.0 && b > 0.0);
+    inv_beta_reg_odds(a, b, x).0
+}
+
+/// The root `x` of [`inv_beta_reg`] with `1 - x` and `ln(x / (1 - x))`,
+/// for `a > 0`, `b > 0` and `0 <= p <= 1`. `x` and `1 - x` both have full
+/// relative accuracy and the logarithm an error of a few ulps of its size,
+/// so a caller that turns the root into another variable, such as
+/// Student's t or the F ratio, keeps its digits where `x` is close to 1
+/// (from `1 - x`) and where `x` underflows (from the logarithm).
+///
+/// Below the median (`p < 1/2`) the root of `I_x(a, b) = p` is sought, at or
+/// above it that of `I_y(b, a) = 1 - p` (exact for `p >= 1/2`) in
+/// `y = 1 - x`, so the smaller tail is always matched to full relative
+/// accuracy. A root whose `x` or `1 - x` lies in the small-x region of
+/// `inv_beta_reg_lower` comes from the closed form there whichever tail is
+/// smaller, so that the small one of `x` and `1 - x` and the logarithm keep
+/// their digits where it underflows.
+#[rustfmt::skip]
+pub(crate) fn inv_beta_reg_odds(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
+    if p.is_nan() || !a.is_finite() || !b.is_finite() {
+        (f64::NAN, f64::NAN, f64::NAN)
+    } else if p <= 0.0 {
+        (0.0, 1.0, f64::NEG_INFINITY)
+    } else if p >= 1.0 {
+        (1.0, 0.0, f64::INFINITY)
+    } else if !(a + b).is_finite() {
+        // Both shapes are above 1e292, so the distribution is a step at its
+        // mean to within 1e-146 relative.
+        (1.0 / (1.0 + b / a), 1.0 / (1.0 + a / b), a.ln() - b.ln())
+    } else if p < 0.5 {
+        // A root so close to 1 that `1 - x` is in the small-x region of
+        // `I_y(b, a) = 1 - p` comes from there, so that `1 - x` and the
+        // logarithm keep their digits where `1 - x` underflows.
+        let (_, _, ln_bound, ln_small) = inv_beta_reg_terms(b, a, 1.0 - p);
+        if ln_bound <= ln_small {
+            let (y, x, s) = inv_beta_reg_small(ln_bound);
+            (x, y, -s)
+        } else {
+            inv_beta_reg_lower(a, b, p)
+        }
+    } else {
+        // Likewise a root in the small-x region of `I_x(a, b) = p` comes
+        // from there although `p` is the larger tail.
+        let (_, _, ln_bound, ln_small) = inv_beta_reg_terms(a, b, p);
+        if ln_bound <= ln_small {
+            inv_beta_reg_small(ln_bound)
+        } else {
+            let (y, x, s) = inv_beta_reg_lower(b, a, 1.0 - p);
+            (x, y, -s)
+        }
+    }
+}
+
+/// One shape at least this large (with the other at most 1e100) makes
+/// `inv_beta_reg_lower` use the gamma limit.
+const BETA_INV_HUGE: f64 = 1e290;
+
+/// Tail probabilities below this are handled through their logarithms in
+/// `inv_beta_reg_lower`, away from the subnormal range.
+#[rustfmt::skip]
+const BETA_INV_TINY: f64 = 1e-290;
+
+/// Where `(a + b) x` is at most this, `I_x(a, b) = x^a / (a B(a, b))` to
+/// within this relative error (the region of `beta_reg_small_x`).
+#[rustfmt::skip]
+const BETA_INV_SMALL_X: f64 = 1e-17;
+
+/// For `inv_beta_reg_lower` and `inv_beta_reg_odds`: `ln B'` with
+/// `B' = beta_power_scale(a, b)`, `ln(a B(a, b))`, the logarithm of the
+/// small-x root `(p a B(a, b))^(1 / a)` and that of the edge of the small-x
+/// region, `1e-17 / (a + b)`, for finite `a, b > 0` and `0 < p <= 1`.
+#[rustfmt::skip]
+fn inv_beta_reg_terms(a: f64, b: f64, p: f64) -> (f64, f64, f64, f64) {
+    let (c, _) = sum_and_error(a, b);
+    let ln_scale = beta_power_scale(a, b).ln();
+    let ln_a_beta = if a <= 0.5 {
+        ln_a_beta_small_a(a, b)
+    } else {
+        // ln(1 + a / b) is ln a - ln b to within an ulp where a / b
+        // overflows.
+        let r = a / b;
+        let ln_r = if r.is_finite() { r.ln_1p() } else { a.ln() - b.ln() };
+        a.ln() - ln_scale - a * (b / a).ln_1p() - b * ln_r
+    };
+    let ln_bound = (p.ln() + ln_a_beta) / a;
+    (ln_scale, ln_a_beta, ln_bound, BETA_INV_SMALL_X.ln() - c.ln())
+}
+
+/// `ln(a B(a, b))` for `0 < a <= 1/2` and finite `b > 0`, as
+/// `ln Gamma(1 + a) + (ln Gamma(b) - ln Gamma(b + a))`, with an absolute
+/// error of a few ulps of `a` (of the size of the result) rather than of 1:
+/// the small-x root divides it by `a`. `ln Gamma(1 + a)` comes from its
+/// Taylor series (DLMF 5.7.3). The difference is shifted up to `z >= 10`
+/// with `Gamma(z + 1) = z Gamma(z)` (DLMF 5.5.1), each step adding
+/// `ln(1 + a / z)`, and there Stirling's formula (DLMF 5.11.1) gives
+/// `ln Gamma(z) - ln Gamma(z + a) = a - a ln z - (z + a - 1/2) ln(1 + a / z)
+/// + mu(z) - mu(z + a)`, whose terms are all of the size of `a`
+/// (`mu` is the remainder of Stirling's series, at most 1/120 there).
+#[rustfmt::skip]
+fn ln_a_beta_small_a(a: f64, b: f64) -> f64 {
+    let mut z = b;
+    let mut diff = 0.0;
+    while z < 10.0 {
+        diff += (a / z).ln_1p();
+        z += 1.0;
+    }
+    diff += a - a * z.ln() - (z + a - 0.5) * (a / z).ln_1p()
+        + (gamma::ln_gamma_stirling_rest(z) - gamma::ln_gamma_stirling_rest(z + a));
+    (gamma::ln_gamma_near_two(a) - a.ln_1p()) + diff
+}
+
+/// The root `x`, `1 - x` and `ln(x / (1 - x))` from `ln x` in the small-x
+/// region of `inv_beta_reg_lower`.
+#[rustfmt::skip]
+fn inv_beta_reg_small(ln_x: f64) -> (f64, f64, f64) {
+    let x = ln_x.exp();
+    (x, 1.0 - x, ln_x - (-x).ln_1p())
+}
+
+/// The root `x` of `I_x(a, b) = p` for finite `a, b > 0` and `0 < p < 1/2`
+/// (or `p = 1/2`), with `1 - x` and `ln(x / (1 - x))`.
+///
+/// Where the root is so small that `(a + b) x <= 1e-17`, the tail is
+/// `x^a / (a B(a, b))` to within `1e-17` relative (so the root is within
+/// `1e-17 / a`), and the root is
+/// `ln x = (ln p + ln(a B(a, b))) / a`, with
+/// `ln(a B(a, b)) = ln a - ln(R(a) R(b) / R(a + b)) - a ln(1 + b / a) - b ln(1 + a / b)`
+/// from the form of `beta_power_terms` (every term of the size of the
+/// result), so `ln x` stays finite where `x` underflows. For `b >= 1` that
+/// root is a lower bound on the true one everywhere (`I_x(a, b) <=
+/// x^a / (a B(a, b))`), for `b <= 1` an upper bound.
+///
+/// Elsewhere, Newton's method on the logarithm of the tail in
+/// `s = ln(x / (1 - x))`: `G(s) = ln I_x(a, b) - ln p` is increasing, with
+/// `dG/ds = x^a (1 - x)^b / B(a, b) / I_x(a, b)`, and concave (the density
+/// of `s`, proportional to `e^(a s) / (1 + e^s)^(a + b)`, is log-concave, so
+/// its cdf is too), so after at most one step past the root the iterates
+/// approach it from below. `x` and `1 - x` are both carried and moved along
+/// the logistic curve by each step, so neither is formed as 1 minus the
+/// other. Steps are bounded (16 in `s`) and kept inside the bracket found
+/// so far, with a bisection in `s` when a step would leave it; the iteration
+/// stops when a step changes `s` by less than an ulp of 1, or when the
+/// steps stop shrinking at the level of the rounding errors (below 1e-8).
+/// Where `I_x(a, b)` is below 1e-290 its logarithm comes from the continued
+/// fraction of `beta_cf` and the logarithm of its prefactor. This works
+/// with the smaller tail as DiDonato and Morris, ACM TOMS 18 (1992)
+/// 360-373, do, and is the method of the inverse in this crate's patched
+/// sibling, the `puruspe` fix, written again here; no code is copied from
+/// any library.
+#[rustfmt::skip]
+fn inv_beta_reg_lower(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
+    const MAX_ITERATIONS: usize = 200;
+    const MAX_STEP: f64 = 16.0;
+    // s for x < 1, from ln x.
+    fn odds(ln_x: f64) -> f64 {
+        ln_x - (-ln_x.exp()).ln_1p()
+    }
+    // Whether the root estimate (x, y) lies beyond (x0, y0) in s, comparing
+    // the smaller of x and 1 - x.
+    fn beyond((x, y): (f64, f64), (x0, y0): (f64, f64)) -> bool {
+        if x <= 0.5 && x0 <= 0.5 {
+            x > x0
+        } else {
+            y < y0
+        }
+    }
+    fn with_odds((x, y): (f64, f64)) -> (f64, f64, f64) {
+        (x, y, x.ln() - y.ln())
+    }
+    let ln_p = p.ln();
+    let (ln_scale, ln_a_beta, ln_bound, ln_small) = inv_beta_reg_terms(a, b, p);
+    if ln_bound <= ln_small {
+        return inv_beta_reg_small(ln_bound);
+    }
+    // With one shape above 1e290 the root (or 1 - root) can lie below the
+    // smallest normal double, where x (or 1 - x) has lost its digits;
+    // there it comes from the gamma limit.
+    if b >= BETA_INV_HUGE && a <= 1e100 {
+        let ln_x = gamma::gamma_tail_inv(a, true, p).ln() - b.ln();
+        return inv_beta_reg_small(ln_x);
+    } else if a >= BETA_INV_HUGE && b <= 1e100 {
+        let ln_y = gamma::gamma_tail_inv(b, false, p).ln() - a.ln();
+        let (y, x, s) = inv_beta_reg_small(ln_y);
+        return (x, y, -s);
+    }
+    // The root lies above x = 1e-17 / (a + b), and on one side of the bound.
+    let bound = if ln_bound < 0.0 {
+        odds(ln_bound)
+    } else {
+        f64::INFINITY
+    };
+    let start = inv_beta_reg_start(a, b, p, ln_p, ln_a_beta);
+    let start = if b >= 1.0 {
+        start.max(bound)
+    } else {
+        start.min(bound)
+    };
+    let s = if start.is_nan() {
+        0.0
+    } else {
+        start.clamp(ln_small, 700.0)
+    };
+    let mut x = 1.0 / (1.0 + (-s).exp());
+    let mut y = 1.0 / (1.0 + s.exp());
+    let mut lo = (0.0, 1.0);
+    let mut hi = (1.0, 0.0);
+    let mut last = f64::INFINITY;
+    for _ in 0..MAX_ITERATIONS {
+        let (t, _) = beta_reg_pair(a, b, x, y);
+        let (d, e) = beta_power_exponent(a, b, x, y);
+        let ln_bt = ln_scale - e;
+        // Below the mean (`d < 0`) the tail is `bt / (a beta_cf)`
+        // (`beta_reg_pair`).
+        let ln_t = if t < BETA_INV_TINY && d < 0.0 {
+            ln_bt - (a * beta_cf(a, b, x)).ln()
+        } else {
+            t.ln()
+        };
+        let g = if t >= BETA_INV_TINY && p >= BETA_INV_TINY {
+            (t / p).ln()
+        } else {
+            ln_t - ln_p
+        };
+        if g == 0.0 {
+            return with_odds((x, y));
+        } else if g > 0.0 {
+            hi = (x, y);
+        } else {
+            lo = (x, y);
+        }
+        let dg = (ln_bt - ln_t).exp();
+        let mut ds = -g / dg;
+        // A NaN step (infinity over infinity) is bounded too.
+        if ds.is_nan() || ds.abs() > MAX_STEP {
+            ds = if g > 0.0 { -MAX_STEP } else { MAX_STEP };
+        }
+        let es = ds.exp();
+        let den = y + x * es;
+        let mut next = (x * es / den, y / den);
+        // With `I_x(a, b)` below 1e-290 and `p` not, the root is bracketed
+        // and `beta_cf` may not have converged (it needs of the order of
+        // `a / |d|` terms), so the step is a bisection.
+        let deep = t < BETA_INV_TINY && p >= BETA_INV_TINY && hi.1 > 0.0;
+        if deep || !(beyond(next, lo) && beyond(hi, next)) {
+            // With no bracket on one side the step can only have
+            // underflowed to 0 or rounded to 1: the root rounds to that.
+            if lo.0 == 0.0 || hi.1 == 0.0 {
+                return with_odds(next);
+            }
+            let r = (lo.0 / lo.1).sqrt() * (hi.0 / hi.1).sqrt();
+            next = (r / (1.0 + r), 1.0 / (1.0 + r));
+            if !(beyond(next, lo) && beyond(hi, next)) {
+                return with_odds((x, y));
+            }
+            ds = f64::INFINITY;
+        }
+        // Far out in a tail `G` is close to a parabola, where each step only
+        // halves the distance; a stall counts as rounding noise only with
+        // the tail within a factor e of `p`.
+        if ds.abs() <= f64::EPSILON || (g.abs() < 1.0 && ds.abs() < 1e-8 && ds.abs() > 0.5 * last) {
+            return with_odds(next);
+        }
+        last = ds.abs();
+        (x, y) = next;
+    }
+    with_odds((x, y))
+}
+
+/// A starting value in `s = ln(x / (1 - x))` for `inv_beta_reg_lower`
+/// (`0 < p <= 1/2`); it sets the number of steps, not the root found.
+/// AS 64's start, with AS 109's (Carter's approximation) for `a, b > 1`,
+/// written in `s` so it neither underflows nor rounds to 1.
+// This code is based on the implementation in the ["special"][1] crate,
+// which in turn is based on a [C implementation][2] by John Burkardt. The
+// original algorithm was published in Applied Statistics and is known as
+// [Algorithm AS 64][3] and [Algorithm AS 109][4].
+//
+// [1]: https://docs.rs/special/0.8.1/
+// [2]: http://people.sc.fsu.edu/~jburkardt/c_src/asa109/asa109.html
+// [3]: http://www.jstor.org/stable/2346798
+// [4]: http://www.jstor.org/stable/2346887
+//
+// > Copyright 2014–2019 The special Developers
+// >
+// > Permission is hereby granted, free of charge, to any person obtaining a copy of
+// > this software and associated documentation files (the "Software"), to deal in
+// > the Software without restriction, including without limitation the rights to
+// > use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+// > the Software, and to permit persons to whom the Software is furnished to do so,
+// > subject to the following conditions:
+// >
+// > The above copyright notice and this permission notice shall be included in all
+// > copies or substantial portions of the Software.
+// >
+// > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// > IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+// > FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+// > COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+// > IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+// > CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+#[rustfmt::skip]
+fn inv_beta_reg_start(a: f64, b: f64, p: f64, ln_p: f64, ln_a_beta: f64) -> f64 {
+    // Algorithm AS 64
+    // http://www.jstor.org/stable/2346798
+    //
+    // An approximation x₀ to x if found from (cf. Scheffé and Tukey, 1944)
+    //
+    // 1 + x₀   4p + 2q - 2
+    // ------ = -----------
+    // 1 - x₀      χ²(α)
+    //
+    // where χ²(α) is the upper α point of the χ² distribution with 2q
+    // degrees of freedom and is obtained from Wilson and Hilferty's
+    // approximation (cf. Wilson and Hilferty, 1931)
+    //
+    // χ²(α) = 2q (1 - 1 / (9q) + y(α) sqrt(1 / (9q)))^3,
+    //
+    // y(α) being Hastings' approximation (cf. Hastings, 1955) for the upper
+    // α point of the standard normal distribution. If χ²(α) < 0, then
+    //
+    // x₀ = 1 - ((1 - α)q B(p, q))^(1 / q).
+    //
+    // Again if (4p + 2q - 2) / χ²(α) does not exceed 1, x₀ is obtained from
+    //
+    // x₀ = (αp B(p, q))^(1 / p).
+    //
+    // Hastings' approximation takes sqrt(-2 ln α) (sqrt(-ln(α^2)) underflows
+    // for α below 1.5e-162).
+    let r = (-2.0 * ln_p).sqrt();
+    let q = r - (2.30753 + 0.27061 * r) / (1.0 + (0.99229 + 0.04481 * r) * r);
+    if 1.0 < a && 1.0 < b {
+        // Remark AS R19 and Algorithm AS 109
+        // http://www.jstor.org/stable/2346887
+        //
+        // For a and b > 1, the approximation given by Carter (1947), which
+        // improves the Fisher–Cochran formula, is generally better. For
+        // other values of a and b en empirical investigation has shown that
+        // the approximation given in AS 64 is adequate.
+        let r = (q * q - 3.0) / 6.0;
+        let s = 1.0 / (2.0 * a - 1.0);
+        let t = 1.0 / (2.0 * b - 1.0);
+        let h = 2.0 / (s + t);
+        let w = q * (h + r).sqrt() / h - (t - s) * (r + 5.0 / 6.0 - 2.0 / (3.0 * h));
+        // x₀ = a / (a + b exp(2w))
+        (a / b).ln() - 2.0 * w
+    } else {
+        let ln_beta = ln_a_beta - a.ln();
+        let mut t = 1.0 / (9.0 * b);
+        t = 2.0 * b * (1.0 - t + q * t.sqrt()).powf(3.0);
+        if t <= 0.0 {
+            let ln_y = (((1.0 - p) * b).ln() + ln_beta) / b;
+            (-ln_y.exp()).ln_1p() - ln_y
+        } else {
+            t = 2.0 * (2.0 * a + b - 1.0) / t;
+            if t <= 1.0 {
+                let ln_x = (ln_p + ln_a_beta) / a;
+                ln_x - (-ln_x.exp()).ln_1p()
+            } else {
+                // x₀ = 1 - 2 / (t + 1)
+                ((t - 1.0) / 2.0).ln()
+            }
+        }
+    }
 }
