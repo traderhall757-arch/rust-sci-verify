@@ -231,3 +231,25 @@ ulps of p (worst 3.1e-13, where one ulp of p moves the quantile by
 `inverse_cdf(cdf(x))` round trip of `Beta` (1,895 points),
 `FisherSnedecor` and `StudentsT` passes or is a convention point, and no
 `Beta`, `FisherSnedecor` or `StudentsT` property point fails.
+
+A second mutation run (CI, 180 survivors) led to extreme shapes, and three
+more bugs were fixed in the patch. A root so close to 1 that x rounds to 1
+sent `beta_reg` to the wrong tail (it chose the tail from x < a / (a + b);
+it now uses the sign of the exponent d, formed from the smaller of x and
+1 - x), so `inv_beta_reg(1e15, 1e35, 0.7)` gave 1.1e-16 for
+1.0000000166e-20. The stop for steps below 1e-8 that no longer shrink
+fired far out in a tail, where each step only halves the distance
+((1e30, 1e90, 1e-10) was off by 6e-10); it now needs the tail within a
+factor e of p. Where the tail is below 1e-290 and p is not, the continued
+fraction may not have converged and a Newton step from it went astray
+((1e30, 1e120, 0.3) was off by 7e-7), so the step there is a bisection.
+Also, with one shape above 1e290 the root comes from the gamma limit (x
+below the smallest normal double), and `beta_cf`'s terms no longer
+overflow to NaN with a shape above about 1e154 (the limit part 76 noted).
+Verified accuracy: within 2e-13 of mpmath (or one ulp of p's effect) for
+shapes 1e-3 to 1e8 at every p; for p >= 1e-10 the root brackets p in
+`beta_reg` for shape pairs from 1e-75 to 1e285, 15 decades apart. Limit:
+with a shape above about 1e9 and p below about 1e-200 the root can be
+wrong (against the closed form for b = 1: 1e-12 at a = 1e10, far more
+above 1e19); no dataset has such points. The new cases are in
+`beta_t_f_quantiles_beyond_the_grid`.

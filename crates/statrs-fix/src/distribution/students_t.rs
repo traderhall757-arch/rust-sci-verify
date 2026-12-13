@@ -103,10 +103,10 @@ impl ContinuousCDF<f64, f64> for StudentsT {
         // With z = I^{-1}_{2 min(x, 1 - x)}(df / 2, 1 / 2), |t| = sqrt(df (1 - z) / z).
         // The solver returns z, 1 - z and ln(z / (1 - z)) to full relative
         // accuracy, so 1 - z is never formed by subtraction, and where z
-        // underflows |t| comes from the logarithm.
+        // or 1 - z underflows |t| comes from the logarithm.
         let x1 = if x >= 0.5 { 1.0 - x } else { x };
         let (z, y, s) = beta::inv_beta_reg_odds(0.5 * self.freedom, 0.5, 2.0 * x1);
-        let size = if z >= f64::MIN_POSITIVE {
+        let size = if z >= f64::MIN_POSITIVE && y >= f64::MIN_POSITIVE {
             self.freedom.sqrt() * (y / z).sqrt()
         } else {
             (0.5 * (self.freedom.ln() - s)).exp()

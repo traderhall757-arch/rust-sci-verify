@@ -2264,7 +2264,7 @@ _Updated at the end of every session. Start here._
   whose tails are exactly 0 and 1). Found on the way, not in any dataset:
   `beta_reg` returns NaN for one shape above about 1.3e154 with the other
   small, away from x = 0 and 1, in statrs and in the fix alike (so do the
-  t and F distributions there); and mpmath at 50 or 60 digits cannot form
+  t and F distributions there; the fix no longer does since part 78); and mpmath at 50 or 60 digits cannot form
   a + b for b = 1e140 and a = 1/2 (B(1/2, 1e140) came out as Gamma(1/2)),
   so the new test's values use 250 digits. Off the
   grid against mpmath: 400 random `Beta` points with shapes 3000 to 3.2e6
@@ -2372,8 +2372,28 @@ _Updated at the end of every session. Start here._
   shapes near 1e-3). Fixed in the patch (closed form for either side,
   ln(a B(a, b)) for a <= 1/2 from ln Gamma(1 + a) and Stirling's formula);
   4 of the 3,736 points are over 2e-13 (worst 3.1e-13, all within 2.3 ulps
-  of p at shapes near 1e-3). No new finding; nothing went to any other
-  project; next finding number 144.
+  of p at shapes near 1e-3). A second CI mutation run (180 survivors)
+  led to extreme shapes and three more fixes: a root that rounds to 1
+  sent `beta_reg` to the wrong tail (now chosen from the sign of the
+  exponent, not from x < a / (a + b)); the stall stop fired far out in a
+  tail (now only with the tail within a factor e of p); and below 1e-290
+  an unconverged continued fraction misled Newton (now a bisection). One
+  shape above 1e290 takes the gamma limit (`gamma_tail_inv`, split out of
+  `gamma_lr_inv`), and `beta_cf` no longer overflows to NaN above 1e154.
+  Verified: within 2e-13 of mpmath (or an ulp of p's effect) for shapes
+  1e-3 to 1e8 at every p; for p >= 1e-10, roots bracket p for shapes
+  1e-75 to 1e285. Limit: a shape above about 1e9 with p below about
+  1e-200 can be wrong (1e-12 at 1e10, far more above 1e19; no dataset
+  has such points). Mutation: 14 real survivors now caught by new test
+  points; the rest excluded with reasons in `.cargo/mutants.toml`
+  (equalities, path-only, the start); the t and F overflow exclusions of
+  part 76 narrowed with two new tests (`F(1.7e308, 1.7e308)` at 1 and
+  `t(1.7e308)` near 1e154), and part 77's gamma exclusions moved with
+  the split. Not fixed: at exactly x = 1 with unequal freedoms above
+  1e154 the F cdf gives 0 or 1 where the true value is near 1/2, because
+  the rounding of z dwarfs the spread there (outside every dataset). No
+  new finding; nothing went to any other project; next finding number
+  144.
 
 ## Next
 

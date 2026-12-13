@@ -337,20 +337,31 @@ fn gamma_power_terms_ln(a: f64, x: f64) -> f64 {
 }
 
 /// Tail probabilities below this go through their logarithms in
-/// `gamma_lr_inv`.
+/// `gamma_tail_inv`.
 #[rustfmt::skip]
 const GAMMA_INV_TINY: f64 = 1e-290;
 
-/// The inverse of `gamma_lr` in `x` (fix 0005): Newton's method on the
-/// logarithm of the smaller tail in `ln x`, with a bracket, bisection and an
-/// ulp-sized stop, down to the smallest subnormal `p` (findings 013 and 022
-/// for the earlier solver; the method of the puruspe fix, part 59).
+/// The inverse of `gamma_lr` in `x` (fix 0005): the smaller tail, through
+/// `gamma_tail_inv`.
 #[rustfmt::skip]
 pub(crate) fn gamma_lr_inv(a: f64, p: f64) -> f64 {
+    if p < 0.5 {
+        gamma_tail_inv(a, true, p)
+    } else {
+        gamma_tail_inv(a, false, 1.0 - p)
+    }
+}
+
+/// The root of `P(a, x) = target` (`lower`) or `Q(a, x) = target` for
+/// `target <= 1/2` (split out of `gamma_lr_inv` in fix 0006, for the beta
+/// root's gamma limit): Newton's method on the logarithm of the tail in
+/// `ln x`, with a bracket, bisection and an ulp-sized stop, down to the
+/// smallest subnormal target (findings 013 and 022 for the earlier solver;
+/// the method of the puruspe fix, part 59).
+#[rustfmt::skip]
+pub(crate) fn gamma_tail_inv(a: f64, lower: bool, target: f64) -> f64 {
     const MAX_ITERATIONS: usize = 200;
     const MAX_STEP: f64 = 16.0;
-    let lower = p < 0.5;
-    let target = if lower { p } else { 1.0 - p };
     let ln_target = target.ln();
     let mut x = gamma_lr_inv_start(a, lower, ln_target);
     let mut lo = 0.0;

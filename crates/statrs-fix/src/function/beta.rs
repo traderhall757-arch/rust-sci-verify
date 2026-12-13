@@ -132,7 +132,10 @@ fn beta_reg_pair(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
     if let Some(pair) = small {
         return pair;
     }
-    if x < a / (a + b) {
+    // The side of the mean comes from the sign of `d`, which is formed from
+    // the smaller of `x` and `y`: next to 1, `x` and `a / (a + b)` can
+    // both round to 1.
+    if d < 0.0 {
         let i = bt / (a * beta_cf(a, b, x));
         (i, 1.0 - i)
     } else {
@@ -160,7 +163,14 @@ fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
         let dn = if n % 2 == 0 {
             m * (b - m) * x / ((a + 2.0 * m - 1.0) * (a + 2.0 * m))
         } else {
-            -(a + m) * (a + b + m) * x / ((a + 2.0 * m) * (a + 2.0 * m + 1.0))
+            let dn = -(a + m) * (a + b + m) * x / ((a + 2.0 * m) * (a + 2.0 * m + 1.0));
+            if dn.is_finite() {
+                dn
+            } else {
+                // The products overflow (a shape above about 1e154, or
+                // `a (a + b)` above the largest double): two ratios instead.
+                -((a + m) / (a + 2.0 * m)) * ((a + b + m) / (a + 2.0 * m + 1.0)) * x
+            }
         };
         d = 1.0 + dn * d;
         if d.abs() < tiny {
@@ -610,6 +620,12 @@ fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
 /// double, and `1` where `1 - x` is below half an ulp of 1. NaN for an
 /// infinite shape, and (where debug assertions are off) for a NaN `p` or
 /// shape.
+///
+/// Verified accuracy (fix 0006, part 78): within 2e-13 of mpmath, or one ulp
+/// of `p`'s effect, for shapes 1e-3 to 1e8 at every `p` (the grids and 3,736
+/// random points); for `p >= 1e-10` the root brackets `p` in `beta_reg` for
+/// shapes 1e-75 to 1e285. With a shape above about 1e9 and `p` below about
+/// 1e-200 it can be wrong (1e-12 at 1e10, far more above 1e19).
 #[rustfmt::skip]
 pub fn inv_beta_reg(a: f64, b: f64, x: f64) -> f64 {
     debug_assert!((0.0..=1.0).contains(&x) && a > 0.0 && b > 0.0);
@@ -638,6 +654,10 @@ pub(crate) fn inv_beta_reg_odds(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
         (0.0, 1.0, f64::NEG_INFINITY)
     } else if p >= 1.0 {
         (1.0, 0.0, f64::INFINITY)
+    } else if !(a + b).is_finite() {
+        // Both shapes are above 1e292, so the distribution is a step at its
+        // mean to within 1e-146 relative.
+        (1.0 / (1.0 + b / a), 1.0 / (1.0 + a / b), a.ln() - b.ln())
     } else if p < 0.5 {
         // A root so close to 1 that `1 - x` is in the small-x region of
         // `I_y(b, a) = 1 - p` comes from there, so that `1 - x` and the
@@ -662,6 +682,10 @@ pub(crate) fn inv_beta_reg_odds(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
     }
 }
 
+/// One shape at least this large (with the other at most 1e100) makes
+/// `inv_beta_reg_lower` use the gamma limit.
+const BETA_INV_HUGE: f64 = 1e290;
+
 /// Tail probabilities below this are handled through their logarithms in
 /// `inv_beta_reg_lower`, away from the subnormal range.
 #[rustfmt::skip]
@@ -683,7 +707,11 @@ fn inv_beta_reg_terms(a: f64, b: f64, p: f64) -> (f64, f64, f64, f64) {
     let ln_a_beta = if a <= 0.5 {
         ln_a_beta_small_a(a, b)
     } else {
-        a.ln() - ln_scale - a * (b / a).ln_1p() - b * (a / b).ln_1p()
+        // ln(1 + a / b) is ln a - ln b to within an ulp where a / b
+        // overflows.
+        let r = a / b;
+        let ln_r = if r.is_finite() { r.ln_1p() } else { a.ln() - b.ln() };
+        a.ln() - ln_scale - a * (b / a).ln_1p() - b * ln_r
     };
     let ln_bound = (p.ln() + ln_a_beta) / a;
     (ln_scale, ln_a_beta, ln_bound, BETA_INV_SMALL_X.ln() - c.ln())
@@ -771,10 +799,20 @@ fn inv_beta_reg_lower(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
         (x, y, x.ln() - y.ln())
     }
     let ln_p = p.ln();
-    let (c, _) = sum_and_error(a, b);
     let (ln_scale, ln_a_beta, ln_bound, ln_small) = inv_beta_reg_terms(a, b, p);
     if ln_bound <= ln_small {
         return inv_beta_reg_small(ln_bound);
+    }
+    // With one shape above 1e290 the root (or 1 - root) can lie below the
+    // smallest normal double, where x (or 1 - x) has lost its digits;
+    // there it comes from the gamma limit.
+    if b >= BETA_INV_HUGE && a <= 1e100 {
+        let ln_x = gamma::gamma_tail_inv(a, true, p).ln() - b.ln();
+        return inv_beta_reg_small(ln_x);
+    } else if a >= BETA_INV_HUGE && b <= 1e100 {
+        let ln_y = gamma::gamma_tail_inv(b, false, p).ln() - a.ln();
+        let (y, x, s) = inv_beta_reg_small(ln_y);
+        return (x, y, -s);
     }
     // The root lies above x = 1e-17 / (a + b), and on one side of the bound.
     let bound = if ln_bound < 0.0 {
@@ -800,9 +838,11 @@ fn inv_beta_reg_lower(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
     let mut last = f64::INFINITY;
     for _ in 0..MAX_ITERATIONS {
         let (t, _) = beta_reg_pair(a, b, x, y);
-        let ln_bt = ln_scale - beta_power_exponent(a, b, x, y).1;
-        // Below the mean the tail is `bt / (a beta_cf)` (`beta_reg_pair`).
-        let ln_t = if t < BETA_INV_TINY && x < a / c {
+        let (d, e) = beta_power_exponent(a, b, x, y);
+        let ln_bt = ln_scale - e;
+        // Below the mean (`d < 0`) the tail is `bt / (a beta_cf)`
+        // (`beta_reg_pair`).
+        let ln_t = if t < BETA_INV_TINY && d < 0.0 {
             ln_bt - (a * beta_cf(a, b, x)).ln()
         } else {
             t.ln()
@@ -828,7 +868,11 @@ fn inv_beta_reg_lower(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
         let es = ds.exp();
         let den = y + x * es;
         let mut next = (x * es / den, y / den);
-        if !(beyond(next, lo) && beyond(hi, next)) {
+        // With `I_x(a, b)` below 1e-290 and `p` not, the root is bracketed
+        // and `beta_cf` may not have converged (it needs of the order of
+        // `a / |d|` terms), so the step is a bisection.
+        let deep = t < BETA_INV_TINY && p >= BETA_INV_TINY && hi.1 > 0.0;
+        if deep || !(beyond(next, lo) && beyond(hi, next)) {
             // With no bracket on one side the step can only have
             // underflowed to 0 or rounded to 1: the root rounds to that.
             if lo.0 == 0.0 || hi.1 == 0.0 {
@@ -841,7 +885,10 @@ fn inv_beta_reg_lower(a: f64, b: f64, p: f64) -> (f64, f64, f64) {
             }
             ds = f64::INFINITY;
         }
-        if ds.abs() <= f64::EPSILON || (ds.abs() < 1e-8 && ds.abs() > 0.5 * last) {
+        // Far out in a tail `G` is close to a parabola, where each step only
+        // halves the distance; a stall counts as rounding noise only with
+        // the tail within a factor e of `p`.
+        if ds.abs() <= f64::EPSILON || (g.abs() < 1.0 && ds.abs() < 1e-8 && ds.abs() > 0.5 * last) {
             return with_odds(next);
         }
         last = ds.abs();

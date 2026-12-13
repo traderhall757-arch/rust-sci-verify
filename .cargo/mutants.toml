@@ -328,50 +328,51 @@ exclude_re = [
   # t - 2 = -0.5 or 0.5, both inside its range, so the result is the same to
   # an ulp (as in puruspe-fix's ln_gamma above).
   # reason: equivalent up to the last ulp at a single boundary value.
-  'crates/statrs-fix/src/function/gamma\.rs:(504:10: replace < with <=|513:13: replace > with >=) in ln_gamma_below_ten$',
-  # gamma_lr_inv (patch 0005), comparisons that differ only at equality:
-  # `g > 0` (371, 381) after `g == 0` has returned; `|du| >= 16` (380:36)
+  'crates/statrs-fix/src/function/gamma\.rs:(515:10: replace < with <=|524:13: replace > with >=) in ln_gamma_below_ten$',
+  # gamma_tail_inv (patch 0005 as gamma_lr_inv, split out in 0006),
+  # comparisons that differ only at equality:
+  # `g > 0` (382, 392) after `g == 0` has returned; `|du| >= 16` (391:36)
   # clamps a step of exactly 16 to itself; the stopping test at |du| exactly
-  # 1e-8 or exactly half the last step (396:50, 396:69); the tail exactly
-  # 1e-290 (415:19), whose log is the same to an ulp from either branch;
-  # and a start of exactly +inf (447:21), which no input gives (the
+  # 1e-8 or exactly half the last step (407:50, 407:69); the tail exactly
+  # 1e-290 (426:19), whose log is the same to an ulp from either branch;
+  # and a start of exactly +inf (458:21), which no input gives (the
   # Wilson-Hilferty factor is below 4 cubed in the upper tail, the other
   # starts are below 1 or finite logs). None changed any of 4,680 quantiles
   # (shapes 1e-300 to 1e100, p from 5e-324 to 1 - 2^-53).
   # reason: equivalent, the comparisons differ only at an equality no input reaches.
-  'crates/statrs-fix/src/function/gamma\.rs:(371:21|381:23|380:36): replace > with >= in gamma_lr_inv$',
+  'crates/statrs-fix/src/function/gamma\.rs:(382:21|392:23|391:36): replace > with >= in gamma_tail_inv$',
   # reason: equivalent, the comparisons differ only at an equality no input reaches (above).
-  'crates/statrs-fix/src/function/gamma\.rs:(396:50: replace < with <=|396:69: replace > with >=) in gamma_lr_inv$',
+  'crates/statrs-fix/src/function/gamma\.rs:(407:50: replace < with <=|407:69: replace > with >=) in gamma_tail_inv$',
   # reason: equivalent, the comparisons differ only at an equality no input reaches (above).
-  'crates/statrs-fix/src/function/gamma\.rs:415:19: replace < with <= in gamma_tail_and_ln$',
+  'crates/statrs-fix/src/function/gamma\.rs:426:19: replace < with <= in gamma_tail_and_ln$',
   # reason: equivalent, the comparisons differ only at an equality no input reaches (above).
-  'crates/statrs-fix/src/function/gamma\.rs:447:21: replace < with <= in gamma_lr_inv_start$',
-  # gamma_lr_inv's step clamp (380: a NaN or longer step becomes 16 in ln x)
-  # and its bisection fallback (384, 390, 391: a step that leaves the bracket
+  'crates/statrs-fix/src/function/gamma\.rs:458:21: replace < with <= in gamma_lr_inv_start$',
+  # gamma_tail_inv's step clamp (391: a NaN or longer step becomes 16 in ln x)
+  # and its bisection fallback (395, 401, 402: a step that leaves the bracket
   # is replaced by the bracket's geometric mean) only change the path of the
   # iteration, which still converges to the same root under the same
   # stopping test. Over the 4,680 quantiles above the largest change is
   # 1.2e-13, at shape 4.4e-4 where one ulp of p moves the quantile by
   # 2.5e-13; at the 37 points of largest change every mutant is as close to
   # mpmath as the patch (worst 1.9e-13 for both, within the 2e-13
-  # tolerance). The stopping test's own mutants (396) and the choice of
-  # tail at p = 1/2 (352) are caught by `gamma_quantile_beyond_the_grid`.
+  # tolerance). The stopping test's own mutants (407) and the choice of
+  # tail at p = 1/2 (gamma_lr_inv, 348) are caught by `gamma_quantile_beyond_the_grid`.
   # reason: changes only the path to the same root; no verdict or bound changes.
-  'crates/statrs-fix/src/function/gamma\.rs:380:(24: replace \|\| with &&|36: replace > with ==) in gamma_lr_inv$',
+  'crates/statrs-fix/src/function/gamma\.rs:391:(24: replace \|\| with &&|36: replace > with ==) in gamma_tail_inv$',
   # reason: changes only the path to the same root (above).
-  'crates/statrs-fix/src/function/gamma\.rs:(384:19: replace > with >=|390:30: replace \* with (\+|/)|391:28: replace && with \|\||391:23: replace > with (==|<|>=)|391:36: replace < with (==|>|<=)) in gamma_lr_inv$',
+  'crates/statrs-fix/src/function/gamma\.rs:(395:19: replace > with >=|401:30: replace \* with (\+|/)|402:28: replace && with \|\||402:23: replace > with (==|<|>=)|402:36: replace < with (==|>|<=)) in gamma_tail_inv$',
   # gamma_lr_inv_start's starting value: the A&S 26.2.22 coefficients and
-  # the Wilson-Hilferty cube (436 to 440) and the upper-tail start for
-  # a <= 1 (444). Newton's method from a worse start reaches the same root:
+  # the Wilson-Hilferty cube (447 to 451) and the upper-tail start for
+  # a <= 1 (455). Newton's method from a worse start reaches the same root:
   # over the 4,680 quantiles above the start mutants change none by more
-  # than 4.7e-15, except 444:21 (up to 1.2e-13 at shapes below 1e-3, as for
+  # than 4.7e-15, except 455:21 (up to 1.2e-13 at shapes below 1e-3, as for
   # the path mutants above, and no farther from mpmath).
   # reason: changes only the starting value; the solver converges to the same root.
-  'crates/statrs-fix/src/function/gamma\.rs:(436:18: replace > with >=|444:21: replace \+ with (-|\*)) in gamma_lr_inv_start$',
+  'crates/statrs-fix/src/function/gamma\.rs:(447:18: replace > with >=|455:21: replace \+ with (-|\*)) in gamma_lr_inv_start$',
   # reason: changes only the starting value (above).
-  'crates/statrs-fix/src/function/gamma\.rs:438:(19: replace - with \+|(30|52|67): replace \+ with (-|\*)|(40|56|77): replace \* with (\+|/)|45: replace / with %) in gamma_lr_inv_start$',
+  'crates/statrs-fix/src/function/gamma\.rs:449:(19: replace - with \+|(30|52|67): replace \+ with (-|\*)|(40|56|77): replace \* with (\+|/)|45: replace / with %) in gamma_lr_inv_start$',
   # reason: changes only the starting value (above).
-  'crates/statrs-fix/src/function/gamma\.rs:440:(11: replace \* with (\+|/)|18: replace - with \+|(31|47): replace \* with \+) in gamma_lr_inv_start$',
+  'crates/statrs-fix/src/function/gamma\.rs:451:(11: replace \* with (\+|/)|18: replace - with \+|(31|47): replace \* with \+) in gamma_lr_inv_start$',
   # DiscreteUniform's clamp `if ans > 1.0 { 1.0 } else { ans }` in cdf and
   # sf (copied from statrs) never fires: there min <= x < max, and rounding
   # to f64 is monotone, so (x - min + 1) <= (max - min + 1) and ans <= 1.
@@ -413,15 +414,15 @@ exclude_re = [
   # `<=` or `==` they differ only when |d| is exactly tiny; `%` or `*` only
   # makes tiny 2^-1022 or 2^-1074.
   # reason: equivalent, no input makes a guard fire.
-  'crates/statrs-fix/src/function/beta\.rs:152:34: replace / with (%|\*) in beta_cf$',
+  'crates/statrs-fix/src/function/beta\.rs:157:34: replace / with (%|\*) in beta_cf$',
   # reason: no reference point can tell `<` from `<=` or `==` in these guards (above).
-  'crates/statrs-fix/src/function/beta\.rs:(164|168):20: replace < with (==|<=) in beta_cf$',
+  'crates/statrs-fix/src/function/beta\.rs:(176|180):20: replace < with (==|<=) in beta_cf$',
   # bgrat's `if h < MIN_POSITIVE { return None }`: `<=` differs only when
   # H is exactly 2^-1022, where I_x(a, b0) is of that size too; the caller
   # then keeps the BUP sum (if it is at least 1e-290, I_x(a, b0) is below
   # its last ulp) or uses the continued fraction, which is valid there.
   # reason: chooses between two methods that give the same verdicts.
-  'crates/statrs-fix/src/function/beta\.rs:251:10: replace < with <= in bgrat$',
+  'crates/statrs-fix/src/function/beta\.rs:263:10: replace < with <= in bgrat$',
   # bgrat's convergence test `term.abs() <= EPS * (q / h + sum).abs()`
   # (q / h is J_0). Where bgrat is used (y (a + b) > b, so u >= about b),
   # J_0 is between 1e-3 and 5, H below 0.37 and |sum| at most 2.1% of J_0
@@ -433,7 +434,7 @@ exclude_re = [
   # when that term is within 4% of the rounding level, where the next term
   # (at most a few per mille of it) is far below the last ulp.
   # reason: equivalent, the loop stops at the same term or later with the same result.
-  'crates/statrs-fix/src/function/beta\.rs:281:(44: replace / with (%|\*)|48: replace \+ with (-|\*)) in bgrat$',
+  'crates/statrs-fix/src/function/beta\.rs:293:(44: replace / with (%|\*)|48: replace \+ with (-|\*)) in bgrat$',
   # beta_series's convergence test `term < sum * EPS`, as gamma_series's
   # above. With `<=` the loop differs only at equality; with `==` it runs
   # all BETA_MAX_TERMS iterations, but the terms keep shrinking (x <= 1/2
@@ -441,7 +442,7 @@ exclude_re = [
   # change the sum. CI's run of the mutant over every reference check found
   # no change in any verdict or bound.
   # reason: equivalent, the loop stops later with the same result.
-  'crates/statrs-fix/src/function/beta\.rs:301:17: replace < with (==|<=) in beta_series$',
+  'crates/statrs-fix/src/function/beta\.rs:313:17: replace < with (==|<=) in beta_series$',
   # Beta and FisherSnedecor cdf and sf. `if x < 0.0` with `<=` also sends
   # x = 0 to the early return, which gives what the general branch gives
   # there: cdf 0 and sf 1 (Beta: the pair of beta_reg_xy at x = 0 is (0, 1);
@@ -454,11 +455,11 @@ exclude_re = [
   # up to 1e12, at -3 to 3 standard deviations; checked while writing this
   # entry), far below every bound.
   # reason: chooses between two methods that give the same verdicts.
-  'crates/statrs-fix/src/function/beta\.rs:(117:10|118:14): replace > with >= in beta_reg_pair$',
+  'crates/statrs-fix/src/function/beta\.rs:(119:10|120:14): replace > with >= in beta_reg_pair$',
   # beta_reg_xy_whole_b's `if delta > 0`: delta is not 0 there (returned
   # just above), so `>=` takes the same branch.
   # reason: equivalent, same result for every input.
-  'crates/statrs-fix/src/function/beta\.rs:580:14: replace > with >= in beta_reg_xy_whole_b$',
+  'crates/statrs-fix/src/function/beta\.rs:592:14: replace > with >= in beta_reg_xy_whole_b$',
   # The term ratio `y (1 + (a - 1) / (c + 1))` of beta_reg_xy_whole_b, where
   # c = b0 + m is above 2^53 and the number of steps |b - b0| is at most
   # c 2^-53 (2^11 for b <= 2^64). `a + 1` or `a / 1` for `a - 1`, and `m - 1`
@@ -472,20 +473,76 @@ exclude_re = [
   # 2^53): at most 1e-3 of the tail. So the cdf and sf move by less than
   # 1e-15 relative.
   # reason: the change is below the rounding level for every count.
-  'crates/statrs-fix/src/function/beta\.rs:(583:(32: replace - with (\+|/)|45: replace \+ with -|50: replace \+ with (-|\*))|587:(32: replace - with (\+|/)|45: replace - with \+)) in beta_reg_xy_whole_b$',
+  'crates/statrs-fix/src/function/beta\.rs:(595:(32: replace - with (\+|/)|45: replace \+ with -|50: replace \+ with (-|\*))|599:(32: replace - with (\+|/)|45: replace - with \+)) in beta_reg_xy_whole_b$',
+  # inv_beta_reg (patch 0006). Over 34,966 quantiles (the beta, t and F
+  # grids and 30,000 random points with shapes 1e-3 to 1e8 and p from
+  # 5e-324 to 1 - 1e-16, 3,736 of them with mpmath values) none of the
+  # mutants below moves a quantile with an mpmath value past 2e-13 where the
+  # patch is within it, except at 7 ill-conditioned F and Beta points (a
+  # shape near 1e-3 and p near 0.99), where one ulp of p moves the quantile
+  # by 1.4e-13 to 1.9e-13 and the mutants stay within 3.1 ulps of p's effect
+  # (at most 4.3e-13; the patch itself is at 3.1e-13 at the worst of them).
+  # Comparisons that differ only at an equality: `p < 0.5` (661) sends
+  # p = 1/2 exactly to the other tail, whose root is the same median to an
+  # ulp; `z < 10` (734) moves the start of Stirling's formula at z = 10
+  # exactly, both inside its range; the bracket tests (793, 795) at a step
+  # landing exactly on the bracket, which the bisection then replaces; the
+  # bound's sign (818:29 `<=`) at ln_bound = 0, where it is not used;
+  # `g > 0` (857, 866) after `g == 0` has returned; a step of exactly 16
+  # (865).
+  # reason: equivalent, the comparisons differ only at an equality.
+  'crates/statrs-fix/src/function/beta\.rs:(661:17|793:15|795:15|818:29|857:21|865:36|866:23): replace (<|>) with (<|>)= in inv_beta_reg_(odds|lower(::beyond)?)$',
+  # reason: equivalent, the comparisons differ only at an equality (above).
+  'crates/statrs-fix/src/function/beta\.rs:734:13: replace < with <= in ln_a_beta_small_a$',
+  # inv_beta_reg_small is used only for x below 1e-17, where 1 - x and
+  # ln(1 - x) change by less than an ulp whatever the sign of x in them.
+  # reason: equivalent, the change is below an ulp.
+  'crates/statrs-fix/src/function/beta\.rs:748:(13: replace - with \+|23: replace - with \+|26: delete -) in inv_beta_reg_small$',
+  # with_odds's logarithm of the odds is used by the t and F quantiles only
+  # where z or 1 - z is below the smallest normal double. Roots from the
+  # Newton iteration stay above 1e-209 (both shapes above 1e100 put the root
+  # near the mean, one shape above 1e290 goes to the gamma limit), so there
+  # the logarithm is used only for a step that underflowed to x = 0 with
+  # y = 1, where ln x - ln y, ln x + ln y and ln x / ln y are all -inf.
+  # beyond's `x <= 0.5 && x0 <= 0.5` with `||` compares x with x0 instead of
+  # y with y0 when they straddle 1/2, the same order but for rounding.
+  # reason: equivalent, the same root for every input.
+  'crates/statrs-fix/src/function/beta\.rs:(799:23: replace - with (\+|/) in inv_beta_reg_lower::with_odds|792:21: replace && with \|\| in inv_beta_reg_lower::beyond)$',
+  # The bound on the start (odds, 787, and its sign, 818) and the choice of
+  # start.max or start.min (824) change only the starting value; the
+  # bracketed iteration converges to the same root (see the start below).
+  # The choice of (t / p).ln() or ln t - ln p for g (850) is the same
+  # quantity rounded differently; the derivative's exponent (862) and the
+  # tests after a bisection (878, 883) change only the path of the
+  # bracketed iteration, which still meets the same stopping test.
+  # reason: changes only the path to the same root; no verdict or bound changes.
+  'crates/statrs-fix/src/function/beta\.rs:(787:(14: replace - with (\+|/)|17: delete -) in inv_beta_reg_lower::odds|818:29: replace < with (==|>) in inv_beta_reg_lower|824:22: replace >= with < in inv_beta_reg_lower)$',
+  # reason: changes only the path to the same root (above).
+  'crates/statrs-fix/src/function/beta\.rs:(850:(22|44): replace >= with <|850:39: replace && with \|\||862:25: replace - with \+|878:28: replace \|\| with &&|883:35: replace && with \|\|) in inv_beta_reg_lower$',
+  # inv_beta_reg_start only sets the starting value in s (AS 64 and AS 109):
+  # the start is clamped, a NaN start becomes 0, and the bracketed iteration
+  # reaches the same root from any start (126 mutants, the largest change
+  # as stated at the top of this group).
+  # reason: changes only the starting value; the solver converges to the same root.
+  'crates/statrs-fix/src/function/beta\.rs:\d+:\d+: .* in inv_beta_reg_start$',
   # Student's t and F with an overflowing df + x^2 or d1 x + d2. This branch
   # is reached only when beta_reg_small_x does not apply, so a shape is above
-  # 9e136, and wherever beta_reg is finite (shapes below 1.3e154; above it
-  # gives NaN, as statrs's own beta_reg does) q = (sqrt(df) / |x|)^2 or
-  # (sqrt(d2) / sqrt(d1 x))^2 is below 1.5e-154: 1 + q rounds to 1, the
-  # argument lies over 1e60 standard deviations from the mean, and the
-  # tails are exactly 0 and 1. These mutants keep h or y at most 2/3 (a sum
-  # of the roots instead of their product, q % (1 + q) = q, q (1 + q),
-  # q / (1 - q), 1 / (1 - q) or 1 (1 + q) for 1 / (1 + q), and for t q = 1
-  # or q = df / |x| <= 2), so the tails stay exactly 0 and 1. The mutants that can
-  # push an argument above 1 are caught by beta_callers_far_tails_and_rounding.
+  # 9e136. For t, df + x^2 overflows only far in the tails (|x| above 1e146,
+  # and above 2.6e152 unless df is within 1e306 of the largest double), where
+  # the tail is exactly 0. The mutants of q (a sum of the roots instead of
+  # their product, q = 1, or root % size, which is root when root < size and
+  # below size otherwise) give q' at most 2 sqrt(df) / |x| or below 1, and
+  # I_h(df / 2, 1/2) with h = q' / (1 + q') is below a constant times
+  # exp(-sqrt(df) |x| / 4), with sqrt(df) |x| above 1e220. So the
+  # tails stay exactly 0 and 1. The mutants that push h or 1 - h above 1 are
+  # caught by beta_callers_far_tails_and_rounding (t(1.7e308) at 1e154 and
+  # 3.2e153, added in part 78; before it beta_reg gave NaN there).
   # reason: equivalent, the tails are 0 and 1 for every changed argument.
-  'crates/statrs-fix/src/distribution/students_t\.rs:(68:31: replace \* with (\+|/)|68:(23|39): replace / with %|69:12: replace / with (%|\*)|69:19: replace \+ with -|69:29: replace / with \*|69:36: replace \+ with -) in tail_beta_reg$',
-  # reason: as for tail_beta_reg above.
-  'crates/statrs-fix/src/distribution/fisher_snedecor\.rs:(60:35: replace \* with \+|61:14: replace / with \*|61:21: replace \+ with -|61:29: replace / with (%|\*)|61:36: replace \+ with -) in cdf_sf_pair$',
+  'crates/statrs-fix/src/distribution/students_t\.rs:68:(31: replace \* with (\+|/)|(23|39): replace / with %) in tail_beta_reg$',
+  # For F, d1 x + d2 can overflow at the median once both freedoms are
+  # above about 1e154 (where beta_reg gave NaN until part 78), so the
+  # mutants of cdf_sf_pair are caught there (F(1.7e308, 1.7e308) at 1),
+  # except q % (1 + q), which is q for every q >= 0.
+  # reason: equivalent, q % (1 + q) equals q.
+  'crates/statrs-fix/src/distribution/fisher_snedecor\.rs:61:29: replace / with % in cdf_sf_pair$',
 ]

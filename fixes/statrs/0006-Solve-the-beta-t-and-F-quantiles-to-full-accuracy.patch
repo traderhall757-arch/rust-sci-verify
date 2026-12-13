@@ -1,4 +1,4 @@
-From 1e19acbda3050a02f86621b01dc8f3abf10568cb Mon Sep 17 00:00:00 2001
+From 01f4c00954a710ac012499b9c7a6299ce228b7e4 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 13 Dec 2026 15:17:18 +0000
 Subject: [PATCH] Solve the beta, t and F quantiles to full accuracy
@@ -58,6 +58,23 @@ library; the start value keeps the AS 64 / AS 109 code (MIT, from the
   `beta_power_exponent`), away from subnormals. The method is the one
   used for the inverse incomplete beta in a sibling fix of this project
   (written again here, not copied).
+- With one shape above 1e290 and the other at most 1e100, b x (or
+  a (1 - x)) is gamma distributed to within (a^2 + u^2) / b (DLMF
+  5.11.12, 8.2.4), so the root comes from the gamma quantile, which
+  keeps its digits where x is below the smallest normal double; with
+  a + b overflowing the distribution is a step at its mean.
+  `gamma_lr_inv` gains a crate-private `gamma_tail_inv` for this.
+- `beta_reg` picks the side of the mean from the sign of
+  d = (a + b) x - a, formed from the smaller of x and 1 - x, instead of
+  x < a / (a + b): next to 1 both round to 1 and it took the wrong
+  tail (a root near 1 - 1e-20 came back as 1 - 1.1e-16). The continued
+  fraction forms its odd terms as two ratios where the products
+  overflow (they were inf / inf = NaN for a shape above about 1e154).
+- In a far tail ln I is close to a parabola in s and each Newton step
+  only halves the distance, so a stall counts as rounding noise only
+  with the tail within a factor e of p; and with I below 1e-290 while p
+  is not and the root bracketed, the step is a bisection, as the
+  continued fraction may not have converged there.
 - The start is AS 64 / AS 109 as before, computed in s, with
   sqrt(-2 ln p) in place of sqrt(-ln(p^2)), and moved onto the bound
   (p a B(a, b))^(1/a), which is below the root for b >= 1 and above it
@@ -81,19 +98,27 @@ quantile on 1620 points (d1, d2 from 0.5 to 1e5, worst 5.8e-14). Before,
 quantile by 1e-13 to 1.7e-13 of itself; those are within 2.3 ulps of p
 (worst 3.1e-13).
 
+Beyond those shapes the root, checked against this crate's own
+`beta_reg`, brackets p for p >= 1e-10 on shape pairs from 1e-75 to
+1e285 (15 decades apart). With a shape above about 1e9 and p below about
+1e-200 it can still be wrong (1e-12 relative at a shape of 1e10, a large
+factor above 1e19), because `beta_reg`'s continued fraction does not
+reach that far into the tail; the doc comment says so.
+
 New tests check closed forms (a = b = 1/2, a = 1, b = 1; df = 1 and 2;
 F with d1 = 2), roots in the small-x region above the median, the
-formerly looping and panicking cases, infinite degrees of freedom, and
-round trips through `beta_reg`.
+formerly looping and panicking cases, infinite degrees of freedom, 1e300
+degrees of freedom, roots within an ulp of 1, shapes of 1e15 to 1e308,
+and round trips through `beta_reg`.
 ---
- src/distribution/fisher_snedecor.rs |  30 +-
- src/distribution/students_t.rs      |  51 +++-
- src/function/beta.rs                | 437 +++++++++++++++++++++-------
- src/function/gamma.rs               |   4 +-
- 4 files changed, 402 insertions(+), 120 deletions(-)
+ src/distribution/fisher_snedecor.rs |  43 ++-
+ src/distribution/students_t.rs      |  59 ++-
+ src/function/beta.rs                | 539 ++++++++++++++++++++++------
+ src/function/gamma.rs               |  20 +-
+ 4 files changed, 536 insertions(+), 125 deletions(-)
 
 diff --git a/src/distribution/fisher_snedecor.rs b/src/distribution/fisher_snedecor.rs
-index 06ca916..17d95ce 100644
+index 06ca916..5abc3cd 100644
 --- a/src/distribution/fisher_snedecor.rs
 +++ b/src/distribution/fisher_snedecor.rs
 @@ -213,7 +213,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
@@ -124,7 +149,7 @@ index 06ca916..17d95ce 100644
          }
      }
  }
-@@ -654,4 +662,20 @@ mod tests {
+@@ -654,4 +662,33 @@ mod tests {
              max_relative = 1e-13
          );
      }
@@ -143,10 +168,23 @@ index 06ca916..17d95ce 100644
 +            let d = FisherSnedecor::new(freedom_1, freedom_2).unwrap();
 +            crate::prec::assert_relative_eq!(d.inverse_cdf(p), expected, max_relative = 1e-13);
 +        }
++        // One shape of the beta root within an ulp of 1 (d1 = 2e20), one
++        // above 1e15 times the other (d2 = 2e20), and freedoms of 1e300,
++        // where d1 F or d2 / F is chi-squared with one degree of freedom
++        // (these were 0 and +inf): mpmath at 50 digits.
++        for (freedom_1, freedom_2, p, expected) in [
++            (2e20, 2.0, 0.3, 0.83058354508253734),
++            (2.0, 2e20, 0.7, 1.2039728043259358),
++            (1.0, 1e300, 1e-5, 1.5707963268771436e-10),
++            (1e300, 1.0, 1.0 - 1e-5, 6366197723.4004256),
++        ] {
++            let d = FisherSnedecor::new(freedom_1, freedom_2).unwrap();
++            crate::prec::assert_relative_eq!(d.inverse_cdf(p), expected, max_relative = 1e-13);
++        }
 +    }
  }
 diff --git a/src/distribution/students_t.rs b/src/distribution/students_t.rs
-index 2ebb206..aa8db4c 100644
+index 2ebb206..f8706a2 100644
 --- a/src/distribution/students_t.rs
 +++ b/src/distribution/students_t.rs
 @@ -1,5 +1,5 @@
@@ -167,7 +205,7 @@ index 2ebb206..aa8db4c 100644
 +        // With z = I^{-1}_{2 min(x, 1 - x)}(df / 2, 1 / 2), |t| = sqrt(df (1 - z) / z).
 +        // The solver returns z, 1 - z and ln(z / (1 - z)) to full relative
 +        // accuracy, so 1 - z is never formed by subtraction, and where z
-+        // underflows |t| comes from the logarithm.
++        // or 1 - z underflows |t| comes from the logarithm.
          let x1 = if x >= 0.5 { 1.0 - x } else { x };
 -        let a = 0.5 * self.freedom;
 -        let b = 0.5;
@@ -175,7 +213,7 @@ index 2ebb206..aa8db4c 100644
 -        y = (self.freedom * (1. - y) / y).sqrt();
 -        y = if x >= 0.5 { y } else { -y };
 +        let (z, y, s) = beta::inv_beta_reg_odds(0.5 * self.freedom, 0.5, 2.0 * x1);
-+        let size = if z >= f64::MIN_POSITIVE {
++        let size = if z >= f64::MIN_POSITIVE && y >= f64::MIN_POSITIVE {
 +            self.freedom.sqrt() * (y / z).sqrt()
 +        } else {
 +            (0.5 * (self.freedom.ln() - s)).exp()
@@ -184,7 +222,7 @@ index 2ebb206..aa8db4c 100644
          // generalised Student's T is related to normal Student's T by `Y = μ + σ X`
          // where `X` is distributed as Student's T, so this result has to be scaled and shifted back
          // formally: F_Y(t) = P(Y <= t) = P(X <= (t - μ) / σ) = F_X((t - μ) / σ)
-@@ -1242,4 +1252,33 @@ mod tests {
+@@ -1242,4 +1252,41 @@ mod tests {
              prec::assert_relative_eq!(d.sf(-x), expected, max_relative = 1e-13);
          }
      }
@@ -216,13 +254,49 @@ index 2ebb206..aa8db4c 100644
 +            1.0 - 2.0 * 2.326347874040841,
 +            max_relative = 1e-13
 +        );
++        // 1e300 degrees of freedom: the normal quantile (z and 1 - z are
++        // within 1e-300 of 1/2 here; this was 0)
++        let d = StudentsT::new(0.0, 1.0, 1e300).unwrap();
++        prec::assert_relative_eq!(
++            d.inverse_cdf(0.49999),
++            -2.5066282748960009e-5,
++            max_relative = 1e-13
++        );
 +    }
  }
 diff --git a/src/function/beta.rs b/src/function/beta.rs
-index 514ed27..efe982a 100644
+index 514ed27..c1f4b92 100644
 --- a/src/function/beta.rs
 +++ b/src/function/beta.rs
-@@ -688,7 +688,254 @@ fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
+@@ -234,7 +234,10 @@ fn beta_reg_pair(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
+     if let Some(pair) = small {
+         return pair;
+     }
+-    if x < a / (a + b) {
++    // The side of the mean comes from the sign of `d`, which is formed from
++    // the smaller of `x` and `y`: next to 1, `x` and `a / (a + b)` can
++    // both round to 1.
++    if d < 0.0 {
+         let i = bt / (a * beta_cf(a, b, x));
+         (i, 1.0 - i)
+     } else {
+@@ -261,7 +264,14 @@ fn beta_cf(a: f64, b: f64, x: f64) -> f64 {
+         let dn = if n % 2 == 0 {
+             m * (b - m) * x / ((a + 2.0 * m - 1.0) * (a + 2.0 * m))
+         } else {
+-            -(a + m) * (a + b + m) * x / ((a + 2.0 * m) * (a + 2.0 * m + 1.0))
++            let dn = -(a + m) * (a + b + m) * x / ((a + 2.0 * m) * (a + 2.0 * m + 1.0));
++            if dn.is_finite() {
++                dn
++            } else {
++                // The products overflow (a shape above about 1e154, or
++                // `a (a + b)` above the largest double): two ratios instead.
++                -((a + m) / (a + 2.0 * m)) * ((a + b + m) / (a + 2.0 * m + 1.0)) * x
++            }
+         };
+         d = 1.0 + dn * d;
+         if d.abs() < tiny {
+@@ -688,7 +698,309 @@ fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
      (s, (a - (s - bv)) + (b - bv))
  }
  
@@ -231,11 +305,19 @@ index 514ed27..efe982a 100644
 +/// `x` with `I_x(a, b) = p` (see [`beta_reg`]), for `a > 0`, `b > 0` and
 +/// `0 <= p <= 1`.
 +///
-+/// The root has full relative accuracy for every `p`, down to the smallest
-+/// subnormal double: it is `0` where the root is below the smallest positive
-+/// double, and `1` where `1 - x` is below half an ulp of 1. NaN for an
-+/// infinite shape, and (where debug assertions are off) for a NaN `p` or
-+/// shape.
++/// The root is `0` where it is below the smallest positive double, and `1`
++/// where `1 - x` is below half an ulp of 1. NaN for an infinite shape, and
++/// (where debug assertions are off) for a NaN `p` or shape.
++///
++/// Verified accuracy: within 2e-13 relative of mpmath (or within the
++/// change from one ulp of `p`, where that is larger) for shapes from 1e-3
++/// to 1e8 and every `p` down to the smallest subnormal double, on the
++/// reference grids and 3,736 random points; for `p >= 1e-10` the root
++/// also brackets `p` in this crate's own `beta_reg` for shape pairs from
++/// 1e-75 to 1e285, 15 decades apart. With a shape above about 1e9 and `p` below
++/// about 1e-200 the root can be wrong (off by 1e-12 relative at a shape of
++/// 1e10, by a large factor above 1e19), as `beta_reg`'s continued fraction
++/// does not reach that far into the tail.
 +pub fn inv_beta_reg(a: f64, b: f64, x: f64) -> f64 {
 +    debug_assert!((0.0..=1.0).contains(&x) && a > 0.0 && b > 0.0);
 +    inv_beta_reg_odds(a, b, x).0
@@ -262,6 +344,10 @@ index 514ed27..efe982a 100644
 +        (0.0, 1.0, f64::NEG_INFINITY)
 +    } else if p >= 1.0 {
 +        (1.0, 0.0, f64::INFINITY)
++    } else if !(a + b).is_finite() {
++        // Both shapes are above 1e292, so the distribution is a step at its
++        // mean to within 1e-146 relative.
++        (1.0 / (1.0 + b / a), 1.0 / (1.0 + a / b), a.ln() - b.ln())
 +    } else if p < 0.5 {
 +        // A root so close to 1 that `1 - x` is in the small-x region of
 +        // `I_y(b, a) = 1 - p` comes from there, so that `1 - x` and the
@@ -286,6 +372,10 @@ index 514ed27..efe982a 100644
 +    }
 +}
 +
++/// One shape at least this large (with the other at most 1e100) makes
++/// `inv_beta_reg_lower` use the gamma limit.
++const BETA_INV_HUGE: f64 = 1e290;
++
 +/// Tail probabilities below this are handled through their logarithms in
 +/// `inv_beta_reg_lower`, away from the subnormal range.
 +const BETA_INV_TINY: f64 = 1e-290;
@@ -305,7 +395,11 @@ index 514ed27..efe982a 100644
 +    let ln_a_beta = if a <= 0.5 {
 +        ln_a_beta_small_a(a, b)
 +    } else {
-+        a.ln() - ln_scale - a * (b / a).ln_1p() - b * (a / b).ln_1p()
++        // ln(1 + a / b) is ln a - ln b to within an ulp where a / b
++        // overflows.
++        let r = a / b;
++        let ln_r = if r.is_finite() { r.ln_1p() } else { a.ln() - b.ln() };
++        a.ln() - ln_scale - a * (b / a).ln_1p() - b * ln_r
 +    };
 +    let ln_bound = (p.ln() + ln_a_beta) / a;
 +    (ln_scale, ln_a_beta, ln_bound, BETA_INV_SMALL_X.ln() - c.ln())
@@ -355,6 +449,15 @@ index 514ed27..efe982a 100644
 +/// root is a lower bound on the true one everywhere (`I_x(a, b) <=
 +/// x^a / (a B(a, b))`), for `b <= 1` an upper bound.
 +///
++/// Where `b >= 1e290` and `a <= 1e100`, `u = b x` is gamma distributed to
++/// within `(a^2 + u^2) / b` relative (its density is
++/// `u^(a - 1) (1 - u / b)^(b - 1) / (b^a B(a, b))`, with
++/// `b^a B(a, b) = Gamma(a) (1 + O(a^2 / b))` by DLMF 5.11.12), so the root
++/// is `ln x = ln u - ln b` with `P(a, u) = p` (DLMF 8.2.4), and
++/// symmetrically for `a >= 1e290` and `b <= 1e100` with
++/// `Q(b, a (1 - x)) = p`; there the root can be below the smallest normal
++/// double while `(a + b) x` is above `1e-17`.
++///
 +/// Elsewhere, Newton's method on the logarithm of the tail in
 +/// `s = ln(x / (1 - x))`: `G(s) = ln I_x(a, b) - ln p` is increasing, with
 +/// `dG/ds = x^a (1 - x)^b / B(a, b) / I_x(a, b)`, and concave (the density
@@ -364,10 +467,17 @@ index 514ed27..efe982a 100644
 +/// the logistic curve by each step, so neither is formed as 1 minus the
 +/// other. Steps are bounded (16 in `s`) and kept inside the bracket found
 +/// so far, with a bisection in `s` when a step would leave it; the iteration
-+/// stops when a step changes `s` by less than an ulp of 1, or when the
-+/// steps stop shrinking at the level of the rounding errors (below 1e-8).
++/// stops when a step changes `s` by less than an ulp of 1, or, with the
++/// tail within a factor e of `p` (`|G| < 1`), when the steps stop shrinking
++/// at the level of the rounding errors (below 1e-8). Further out `G` is
++/// close to a parabola and each step only halves the distance to the root,
++/// which for a distribution narrower than 1e-8 in `s` (both shapes above
++/// about 1e16) is not a stall.
 +/// Where `I_x(a, b)` is below 1e-290 its logarithm comes from the continued
-+/// fraction of `beta_cf` and the logarithm of its prefactor. This works
++/// fraction of `beta_cf` and the logarithm of its prefactor; with `p` above
++/// 1e-290 and the root bracketed, such a point gets a bisection step
++/// instead, as `beta_cf` needs of the order of `a / |(a + b) x - a|` terms
++/// and may stop short within a relative `1e-6` of a mean above 1e10. This works
 +/// with the smaller tail as DiDonato and Morris, ACM TOMS 18 (1992)
 +/// 360-373, do, and is the method of the inverse in this crate's patched
 +/// sibling, the `puruspe` fix, written again here; no code is copied from
@@ -392,10 +502,20 @@ index 514ed27..efe982a 100644
 +        (x, y, x.ln() - y.ln())
 +    }
 +    let ln_p = p.ln();
-+    let (c, _) = sum_and_error(a, b);
 +    let (ln_scale, ln_a_beta, ln_bound, ln_small) = inv_beta_reg_terms(a, b, p);
 +    if ln_bound <= ln_small {
 +        return inv_beta_reg_small(ln_bound);
++    }
++    // With one shape above 1e290 the root (or 1 - root) can lie below the
++    // smallest normal double, where x (or 1 - x) has lost its digits;
++    // there it comes from the gamma limit.
++    if b >= BETA_INV_HUGE && a <= 1e100 {
++        let ln_x = gamma::gamma_tail_inv(a, true, p).ln() - b.ln();
++        return inv_beta_reg_small(ln_x);
++    } else if a >= BETA_INV_HUGE && b <= 1e100 {
++        let ln_y = gamma::gamma_tail_inv(b, false, p).ln() - a.ln();
++        let (y, x, s) = inv_beta_reg_small(ln_y);
++        return (x, y, -s);
 +    }
 +    // The root lies above x = 1e-17 / (a + b), and on one side of the bound.
 +    let bound = if ln_bound < 0.0 {
@@ -421,9 +541,11 @@ index 514ed27..efe982a 100644
 +    let mut last = f64::INFINITY;
 +    for _ in 0..MAX_ITERATIONS {
 +        let (t, _) = beta_reg_pair(a, b, x, y);
-+        let ln_bt = ln_scale - beta_power_exponent(a, b, x, y).1;
-+        // Below the mean the tail is `bt / (a beta_cf)` (`beta_reg_pair`).
-+        let ln_t = if t < BETA_INV_TINY && x < a / c {
++        let (d, e) = beta_power_exponent(a, b, x, y);
++        let ln_bt = ln_scale - e;
++        // Below the mean (`d < 0`) the tail is `bt / (a beta_cf)`
++        // (`beta_reg_pair`).
++        let ln_t = if t < BETA_INV_TINY && d < 0.0 {
 +            ln_bt - (a * beta_cf(a, b, x)).ln()
 +        } else {
 +            t.ln()
@@ -449,7 +571,11 @@ index 514ed27..efe982a 100644
 +        let es = ds.exp();
 +        let den = y + x * es;
 +        let mut next = (x * es / den, y / den);
-+        if !(beyond(next, lo) && beyond(hi, next)) {
++        // With `I_x(a, b)` below 1e-290 and `p` not, the root is bracketed
++        // and `beta_cf` may not have converged (it needs of the order of
++        // `a / |d|` terms), so the step is a bisection.
++        let deep = t < BETA_INV_TINY && p >= BETA_INV_TINY && hi.1 > 0.0;
++        if deep || !(beyond(next, lo) && beyond(hi, next)) {
 +            // With no bracket on one side the step can only have
 +            // underflowed to 0 or rounded to 1: the root rounds to that.
 +            if lo.0 == 0.0 || hi.1 == 0.0 {
@@ -462,7 +588,10 @@ index 514ed27..efe982a 100644
 +            }
 +            ds = f64::INFINITY;
 +        }
-+        if ds.abs() <= f64::EPSILON || (ds.abs() < 1e-8 && ds.abs() > 0.5 * last) {
++        // Far out in a tail `G` is close to a parabola, where each step only
++        // halves the distance; a stall counts as rounding noise only with
++        // the tail within a factor e of `p`.
++        if ds.abs() <= f64::EPSILON || (g.abs() < 1.0 && ds.abs() < 1e-8 && ds.abs() > 0.5 * last) {
 +            return with_odds(next);
 +        }
 +        last = ds.abs();
@@ -478,7 +607,7 @@ index 514ed27..efe982a 100644
  // This code is based on the implementation in the ["special"][1] crate,
  // which in turn is based on a [C implementation][2] by John Burkardt. The
  // original algorithm was published in Applied Statistics and is known as
-@@ -717,7 +964,7 @@ fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
+@@ -717,7 +1029,7 @@ fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
  // > COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
  // > IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
  // > CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
@@ -487,7 +616,7 @@ index 514ed27..efe982a 100644
      // Algorithm AS 64
      // http://www.jstor.org/stable/2346798
      //
-@@ -742,46 +989,10 @@ pub fn inv_beta_reg(mut a: f64, mut b: f64, mut x: f64) -> f64 {
+@@ -742,46 +1054,10 @@ pub fn inv_beta_reg(mut a: f64, mut b: f64, mut x: f64) -> f64 {
      //
      // x₀ = (αp B(p, q))^(1 / p).
      //
@@ -538,7 +667,7 @@ index 514ed27..efe982a 100644
      if 1.0 < a && 1.0 < b {
          // Remark AS R19 and Algorithm AS 109
          // http://www.jstor.org/stable/2346887
-@@ -795,84 +1006,26 @@ pub fn inv_beta_reg(mut a: f64, mut b: f64, mut x: f64) -> f64 {
+@@ -795,84 +1071,26 @@ pub fn inv_beta_reg(mut a: f64, mut b: f64, mut x: f64) -> f64 {
          let t = 1.0 / (2.0 * b - 1.0);
          let h = 2.0 / (s + t);
          let w = q * (h + r).sqrt() / h - (t - s) * (r + 5.0 / 6.0 - 2.0 / (3.0 * h));
@@ -609,20 +738,20 @@ index 514ed27..efe982a 100644
 -            if prev <= acu || q * q <= acu {
 -                p = pnext;
 -                break 'outer;
--            }
--
--            if pnext != 0.0 && pnext != 1.0 {
--                break;
 +                // x₀ = 1 - 2 / (t + 1)
 +                ((t - 1.0) / 2.0).ln()
              }
 -
+-            if pnext != 0.0 && pnext != 1.0 {
+-                break;
+-            }
+-
 -            g /= 3.0;
--        }
+         }
 -
 -        if pnext == p {
 -            break;
-         }
+-        }
 -
 -        p = pnext;
 -        qprev = q;
@@ -632,7 +761,7 @@ index 514ed27..efe982a 100644
  }
  
  #[cfg(test)]
-@@ -1134,4 +1287,70 @@ mod tests {
+@@ -1134,4 +1352,103 @@ mod tests {
              prec::assert_relative_eq!(beta_reg(a, b, x), expected, max_relative = 1e-13);
          }
      }
@@ -702,12 +831,77 @@ index 514ed27..efe982a 100644
 +            }
 +        }
 +    }
++
++    #[test]
++    fn test_inv_beta_reg_extreme_shapes() {
++        // True values from mpmath at 50 digits: 1 - (1 - p)^(1 / b) and
++        // 1 - p^(1 / a) for one shape 1, and the normal limit of
++        // ln(x / (1 - x)) with its skewness term (below 1e-15 relative) for
++        // both shapes large.
++        let roots = [
++            (1.0, 1e20, 0.7, 1.2039728043259358e-20),
++            (1e15, 1e35, 0.7, 1.000000016583e-20),
++            (1e15, 1e35, 0.3, 9.999999834169995e-21),
++            (1e30, 1e120, 0.3, 9.9999999999999948e-91),
++        ];
++        for (a, b, p, expected) in roots {
++            prec::assert_relative_eq!(inv_beta_reg(a, b, p), expected, max_relative = 1e-13);
++        }
++        // a root within an ulp of 1: 1 - x from the odds
++        let (x, y, _) = inv_beta_reg_odds(1e20, 1.0, 0.3);
++        assert_eq!(x, 1.0);
++        prec::assert_relative_eq!(y, 1.203972804325936e-20, max_relative = 1e-13);
++        // above 1e290 the gamma limit (x below the smallest normal double),
++        // and a distribution that is a step at its mean
++        prec::assert_relative_eq!(
++            inv_beta_reg(0.5, 1.7e308, 0.3),
++            4.3668194656631013e-310,
++            max_relative = 1e-13
++        );
++        assert_eq!(inv_beta_reg(1.7e308, 0.5, 0.3), 1.0);
++        assert_eq!(inv_beta_reg(1e308, 1e308, 0.3), 0.5);
++        // the continued fraction's terms overflowed to NaN above 1e154
++        assert_eq!(beta_reg(1e160, 1e160, 0.4), 0.0);
++        assert_eq!(beta_reg(1e160, 1e160, 0.6), 1.0);
++    }
  }
 diff --git a/src/function/gamma.rs b/src/function/gamma.rs
-index 793ae70..dd30317 100644
+index 793ae70..be4e5f5 100644
 --- a/src/function/gamma.rs
 +++ b/src/function/gamma.rs
-@@ -588,7 +588,7 @@ fn ln_gamma_below_ten(z: f64) -> f64 {
+@@ -387,7 +387,7 @@ fn gamma_power_terms_ln(a: f64, x: f64) -> f64 {
+ }
+ 
+ /// Tail probabilities below this are handled through their logarithms in
+-/// `gamma_lr_inv`, away from the subnormal range.
++/// `gamma_tail_inv`, away from the subnormal range.
+ const GAMMA_INV_TINY: f64 = 1e-290;
+ 
+ /// The inverse of [`gamma_lr`] in `x`: the `x` with `P(a, x) = p`, for
+@@ -412,10 +412,20 @@ const GAMMA_INV_TINY: f64 = 1e-290;
+ /// terms). This is the solver of this crate's patched sibling `puruspe`
+ /// fix; no code is copied from any library.
+ pub(crate) fn gamma_lr_inv(a: f64, p: f64) -> f64 {
++    if p < 0.5 {
++        gamma_tail_inv(a, true, p)
++    } else {
++        gamma_tail_inv(a, false, 1.0 - p)
++    }
++}
++
++/// The root `x` of `P(a, x) = target` (`lower`) or of `Q(a, x) = target`,
++/// for `0 < target <= 1/2`, by the method of [`gamma_lr_inv`]; given the
++/// upper tail itself, `Q` is matched to full relative accuracy however
++/// small it is.
++pub(crate) fn gamma_tail_inv(a: f64, lower: bool, target: f64) -> f64 {
+     const MAX_ITERATIONS: usize = 200;
+     const MAX_STEP: f64 = 16.0;
+-    let lower = p < 0.5;
+-    let target = if lower { p } else { 1.0 - p };
+     let ln_target = target.ln();
+     let mut x = gamma_lr_inv_start(a, lower, ln_target);
+     let mut lo = 0.0;
+@@ -588,7 +598,7 @@ fn ln_gamma_below_ten(z: f64) -> f64 {
  
  /// `ln Gamma(2 + t)` for `-1/2 <= t <= 1/2` from its Taylor series (DLMF
  /// 5.7.3 with `ln Gamma(2 + t) = ln(1 + t) + ln Gamma(1 + t)`).
@@ -716,7 +910,7 @@ index 793ae70..dd30317 100644
      let mut s = 0.0;
      for &c in LN_GAMMA_NEAR_TWO.iter().rev() {
          s = s * t + c;
-@@ -600,7 +600,7 @@ fn ln_gamma_near_two(t: f64) -> f64 {
+@@ -600,7 +610,7 @@ fn ln_gamma_near_two(t: f64) -> f64 {
  /// `ln Gamma(z) - (z - 1/2) ln z + z - ln(2 pi) / 2
  /// = sum_k B_2k / (2k (2k - 1) z^(2k - 1))`, with 8 terms: for `z >= 10`
  /// the first omitted term is below 2e-18.
