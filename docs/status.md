@@ -2502,7 +2502,7 @@ _Updated at the end of every session. Start here._
     part 63d's. Gap map: rows `find_peaks` and `argrelmax` now "dataset
     here, crate wrong", next `fix (verified)`. No new finding; nothing went
     to any other project; next finding number 144.
-  - **Part 81** (this PR): window functions. **Datasets:** `get_window`
+  - **Part 81** ([PR #106](https://github.com/traderhall757-arch/rust-sci-verify/pull/106), merged): window functions. **Datasets:** `get_window`
     (486 points: 18 window types, coded by number, symmetric lengths 1 to
     9, 16, 17, 32, 33, 64 and periodic lengths 2 to 9, 16, 17, 32, 33, 64;
     parameters fixed at scirs2-signal's defaults, kaiser beta 8.6,
@@ -2529,6 +2529,36 @@ _Updated at the end of every session. Start here._
     `fix (verified)`. Not covered: scirs2-signal's other window types
     (welch, poisson, dpss, kaiser_bessel_derived), other parameter values
     through `get_window_with_params`, and its own `window::hann`. No new
+    finding; nothing went to any other project; next finding number 144.
+  - **Part 82** (this PR): `hilbert`, and complex outputs. **Rule C's
+    shared rule 2 is in force:** a complex output is a scaled output named
+    in the new header field `complex`, stored as real and imaginary parts in
+    turn with one scale per complex element, and judged by the modulus,
+    |v_i - r_i| <= T max(|r_i|, s_i) (`docs/conventions.md`,
+    `docs/data-format.md`). Generator (`Spec.complex_outputs`, checked to
+    be scaled; parts flattened in `generate.py`, scales counted per element),
+    reader (`data.rs`: `complex` must be scaled, even part counts, scale
+    lengths), judging (`compare.rs`: `complex_error`) and report (the rule
+    line says "complex: |.| is the modulus"; failing elements print as
+    a+bi). Scalar and real array datasets are unchanged. **Dataset:**
+    `hilbert` (157 points: lengths 1 to 17, 32, 33, 64; impulse, ramp,
+    alternating, constant, whole numbers, decimals, and the decimals times
+    2^996 and 2^-1000), tolerance 1e-13, scale s = sum_k |x_k| for every
+    element, tested: SciPy's FFT is within 2.0 2^-53 of max(|r|, s) on the
+    grid and on random signals up to length 300 (also with an offset of
+    1e6). The mpmath route is a circular convolution with the closed-form
+    discrete Hilbert kernel on exact input differences, so exact zeros stay
+    exact (no tags on the grid); it is tested against the direct DFT route
+    and the kernel against the plain sum of sines. **Crate:**
+    `check-scirs2-signal` now also checks `hilbert::hilbert`: wrong at 104
+    of 157 points, every signal at every length that is not a power of two,
+    right at all 53 points at powers of two (finding 091's cause: the FFT
+    pads to a power of two). **Finding 091 approved** (checklist complete);
+    its table's true values corrected in the last digits (the draft had a
+    double evaluation's digits). Gap map: row `hilbert` now "dataset here,
+    crate wrong", next `fix (verified)`. Not covered: the crate's
+    `envelope`, `instantaneous_frequency` and `instantaneous_phase` (built
+    on `hilbert`), and SciPy's `N` argument (padding or truncating). No new
     finding; nothing went to any other project; next finding number 144.
 
 ## Next
@@ -2582,8 +2612,7 @@ _Updated at the end of every session. Start here._
      step 3, now scores above special functions, step 2).
    - **Milestone 8, signal first** (owner, "Start Milestone 8",
      2026-12-14): parts 80 to 87, one at a time, each merging its own PR.
-     **80 and 81 are done** (see above). **Next: 82**, `hilbert` (091),
-     then 83
+     **80 to 82 are done** (see above). **Next: 83**
      `welch`/`periodogram`/`detrend` (094, 128, 127), 84 filter design
      (095, 114, 123 to 125), 85 `filtfilt`/`savgol`/`lfilter_zi`/`medfilt`
      (097, 099, 126), 86 `resample_poly`/`resample` (098), 87 the
@@ -2592,8 +2621,8 @@ _Updated at the end of every session. Start here._
      `scale_formulas`, `scale_fn`); each scale needs its formula in the
      header and a test that it bounds a sound double evaluation (see
      `test_find_peaks_scale_bounds_a_double_subtraction`); complex outputs
-     (`hilbert`) need the modulus rule added to `compare.rs` with their
-     dataset, and per-element `pole` or `overflow` tags need adding to the
+     are supported since part 82 (`Spec.complex_outputs`, header `complex`,
+     see `hilbert`); per-element `pole` or `overflow` tags need adding to the
      generator and harness with the first dataset that has them (today an
      `overflow` tag covers the whole point and `pole` is refused);
      `functions.py` may now import `scipy.signal`
@@ -2601,7 +2630,7 @@ _Updated at the end of every session. Start here._
      keep arrays short so the lists stay small.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
-     092 and 129 (part 81).
+     092 and 129 (part 81), 091 (part 82).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
      every statrs distribution the owner added to Milestone 4 (2026-12-01

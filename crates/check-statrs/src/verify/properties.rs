@@ -774,6 +774,7 @@ fn result(
         scipy: source.scipy.clone(),
         exact: Vec::new(),
         scale: BTreeMap::new(),
+        complex: Vec::new(),
     };
     FunctionResult {
         check: Check {

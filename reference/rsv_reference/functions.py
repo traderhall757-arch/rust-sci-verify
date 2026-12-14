@@ -10110,6 +10110,142 @@ HANN = Spec(
 )
 
 
+# Hilbert transform (scipy.signal.hilbert): the analytic signal z = x + i H(x) of a
+# real signal x of length n, defined through the DFT: the spectrum's positive
+# frequencies doubled, its negative ones removed, the DC bin (and for even n the
+# Nyquist bin) kept, then the inverse DFT. Its real part is x exactly. Its imaginary
+# part H(x) is the circular convolution of x with the discrete Hilbert kernel
+#   g_m = (2/n) sum_{k=1}^{ceil(n/2)-1} sin(2 pi k m / n),
+# which Lagrange's sum of sines puts in closed form:
+#   odd n:  g_m = cot(pi m / (2 n)) / n for odd m, -tan(pi m / (2 n)) / n for even m;
+#   even n: g_m = 2 cot(pi m / n) / n for odd m, exactly 0 for even m;
+# and g_0 = 0, g_(n-m) = -g_m. So
+#   H_j = sum_{m=1}^{floor((n-1)/2)} g_m (x_(j-m) - x_(j+m))   (indices mod n),
+# where every difference of two doubles is exact: an exact zero (a constant signal,
+# the alternating signal at even n) stays an exact zero at every precision. The
+# direct DFT route of finding 091 tests this in reference/tests/test_functions.py.
+
+
+def _hilbert_kernel(n: int) -> list:
+    """g_1, ..., g_floor((n-1)/2) of the discrete Hilbert kernel (see above)."""
+    g = []
+    for m in range(1, (n - 1) // 2 + 1):
+        if n % 2:
+            a = mpmath.mpf(m) / (2 * n)
+            if m % 2:
+                g.append(mpmath.cospi(a) / mpmath.sinpi(a) / n)
+            else:
+                g.append(-mpmath.sinpi(a) / mpmath.cospi(a) / n)
+        elif m % 2:
+            a = mpmath.mpf(m) / n
+            g.append(2 * mpmath.cospi(a) / mpmath.sinpi(a) / n)
+        else:
+            g.append(mpmath.mpf(0))
+    return g
+
+
+def _mp_hilbert(x: list) -> list:
+    n = len(x)
+    if n == 0:
+        raise ValueError("hilbert: empty signal")
+    g = _hilbert_kernel(n)
+    out = []
+    for j in range(n):
+        h = mpmath.fsum(
+            gm * (x[(j - m) % n] - x[(j + m) % n]) for m, gm in enumerate(g, start=1) if gm
+        )
+        out.append(mpmath.mpc(x[j], h))
+    return out
+
+
+def _sc_hilbert(x: list[float]):
+    return list(sg.hilbert(np.array(x, dtype=float)))
+
+
+def _hilbert_scales(x: tuple[float, ...]):
+    # sum |x_k| in exact rational arithmetic, rounded once.
+    total = float(sum(Fraction(v) for v in map(abs, x)))
+    return {"z": [total] * len(x)}
+
+
+_HILBERT_LENGTHS = (*range(1, 18), 32, 33, 64)
+
+
+def _hilbert_signals(n: int) -> list[tuple[float, ...]]:
+    """The signals of length n on the grid, in a fixed order."""
+    decimals = tuple(((104729 * k + 17) % 997 - 500) / 1000 for k in range(n))
+    return [
+        tuple(1.0 if k == 0 else 0.0 for k in range(n)),  # impulse
+        tuple(float(k + 1) for k in range(n)),  # ramp
+        tuple(float((-1) ** k) for k in range(n)),  # alternating
+        tuple(1.0 for _ in range(n)),  # constant
+        tuple(float((7919 * k) % 19 - 9) for k in range(n)),  # whole numbers
+        decimals,
+        tuple(v * 2.0**996 for v in decimals),  # near 1e300 (exact scaling)
+        tuple(v * 2.0**-1000 for v in decimals),  # near 1e-303 (exact scaling)
+    ]
+
+
+def _hilbert_grid() -> list[tuple]:
+    seen, grid = set(), []
+    for n in _HILBERT_LENGTHS:
+        for x in _hilbert_signals(n):
+            if x not in seen:
+                seen.add(x)
+                grid.append((x,))
+    return grid
+
+
+HILBERT = Spec(
+    name="hilbert",
+    description=(
+        "Analytic signal of a real signal x of length n (scipy.signal.hilbert, N = n): the "
+        "DFT of x with its positive frequencies doubled, its negative frequencies set to 0 "
+        "and the DC bin (and, for even n, the Nyquist bin n/2) kept, then the inverse DFT. "
+        "Output: the complex analytic signal z (real part x, imaginary part the discrete "
+        "Hilbert transform), stored as real and imaginary parts in turn. mpmath route: the "
+        "circular convolution with the closed-form discrete Hilbert kernel (odd n: "
+        "cot(pi m/(2n))/n for odd m, -tan(pi m/(2n))/n for even m; even n: 2 cot(pi m/n)/n "
+        "for odd m, 0 for even m), on exact differences of the inputs"
+    ),
+    inputs=("x",),
+    outputs=("z",),
+    scale_formulas=(
+        (
+            "z",
+            (
+                "sum_k |x_k| for every element: each element of the DFT and of its inverse "
+                "is a sum of all the inputs with weights of modulus at most 1, so a sound "
+                "double evaluation (an FFT) errs by a small multiple of 2^-53 times this, "
+                "also where z_j is small or 0 (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_hilbert_scales,
+    complex_outputs=("z",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the complex modulus (|v - r| <= T max(|r|, s)): with the scale, "
+        "SciPy's FFT evaluation is within 2^-48 max(|r|, s) on the grid and on random signals "
+        "of every length from 1 to 40 and lengths up to 300, also with a large offset (tested; "
+        "worst 2.0 2^-53), so 1e-13, the tolerance used where the conditioning is about 1, "
+        "leaves a margin of more than 25 against the tested bound"
+    ),
+    grid_description=(
+        "Lengths 1 to 17, 32, 33 and 64 (odd, even, powers of two and not); at each length "
+        "an impulse at 0, the ramp 1..n, the alternating signal (-1)^k, a constant 1, whole "
+        "numbers ((7919 k) mod 19) - 9, decimals ((104729 k + 17) mod 997 - 500) / 1000, and "
+        "those decimals times 2^996 (near 1e300) and times 2^-1000 (near 1e-303); signals that "
+        "coincide at lengths 1 and 2 appear once. Length 0 is left out (SciPy and the crate "
+        "refuse it)"
+    ),
+    grid=_hilbert_grid,
+    mpmath_fn=_mp_hilbert,
+    scipy_name="scipy.signal.hilbert",
+    scipy_fn=_sc_hilbert,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
@@ -10136,5 +10272,5 @@ ALL: tuple[Spec, ...] = (
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA,
-    FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN,
+    FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT,
 )  # fmt: skip

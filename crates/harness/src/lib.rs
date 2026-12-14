@@ -21,7 +21,7 @@ mod report;
 use std::path::{Path, PathBuf};
 
 pub use check::{Check, Expected, FunctionResult, Outcome, PointResult, expectation_problems};
-pub use compare::{Verdict, classify, rel_error, scaled_error};
+pub use compare::{Verdict, classify, complex_error, rel_error, scaled_error};
 pub use data::{DataError, Dataset, Header, Point, Tag, Tolerance, ToolVersion, Values};
 pub use lockfile::locked_version;
 pub use report::render;

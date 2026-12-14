@@ -122,8 +122,15 @@ Rules every array dataset shares:
 1. **Shape first.** Each output must have exactly the reference's length. A
    different length is crate wrong without comparing the overlap.
 2. **Complex values are judged by modulus**: |v - r| against |r| (and s_i),
-   never the real and imaginary parts apart. Harness support comes with the
-   first complex dataset.
+   never the real and imaginary parts apart: an element passes when
+   |v_i - r_i| <= T max(|r_i|, s_i) with |.| the complex modulus, and the
+   error shown is |v_i - r_i| / max(|r_i|, s_i, 2.2e-308). A complex output
+   is always a scaled output (header field `complex`, data stored as real
+   and imaginary parts in turn: [data-format.md](data-format.md)); its scale
+   has one value per complex element. Identical parts (equal infinities, two
+   NaNs) give error 0, any other non-finite part an infinite error. In force
+   since `hilbert` (part 82); tested in `crates/harness/src/compare.rs`
+   (`complex_outputs_follow_rule_c_by_modulus`).
 3. **Non-finite elements follow the scalar rules per element**: tags by rule
    per element, NaN or an infinity accepted only at a tagged element, a
    finite value there crate wrong, a panic never accepted. The generator

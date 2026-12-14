@@ -1,4 +1,5 @@
 use harness::{Check, Expected, Outcome, Point, finish};
+use scirs2_signal::hilbert::hilbert;
 use scirs2_signal::window::get_window;
 
 use crate::expected;
@@ -40,16 +41,37 @@ fn window(p: &Point) -> Outcome {
     }
 }
 
+/// `scipy.signal.hilbert(x)` on the crate's `hilbert(x)`: the analytic
+/// signal, returned as real and imaginary parts in turn (the dataset's
+/// complex output).
+fn analytic_signal(p: &Point) -> Outcome {
+    match hilbert(&p.inputs["x"]) {
+        Ok(z) => Outcome::Value(vec![z.iter().flat_map(|c| [c.re, c.im]).collect()]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
 #[test]
 fn scirs2_signal_matches_reference() {
-    let results = [Check {
-        function: "scirs2_signal::window::get_window",
-        dataset: "get_window",
-        expected: &[Expected {
-            finding: "092-scirs2-signal-get-window",
-            points: expected::GET_WINDOW,
-        }],
-    }
-    .run(window)];
+    let results = [
+        Check {
+            function: "scirs2_signal::window::get_window",
+            dataset: "get_window",
+            expected: &[Expected {
+                finding: "092-scirs2-signal-get-window",
+                points: expected::GET_WINDOW,
+            }],
+        }
+        .run(window),
+        Check {
+            function: "scirs2_signal::hilbert::hilbert",
+            dataset: "hilbert",
+            expected: &[Expected {
+                finding: "091-scirs2-signal-hilbert",
+                points: expected::HILBERT,
+            }],
+        }
+        .run(analytic_signal),
+    ];
     finish("scirs2-signal", &results);
 }

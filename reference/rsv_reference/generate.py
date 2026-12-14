@@ -76,19 +76,27 @@ def mpmath_value(spec: Spec, args: tuple[Arg, ...]) -> tuple[tuple[tuple[float, 
     """Evaluate at every precision in PRECISIONS (inputs are exact doubles).
 
     Returns the correctly rounded doubles (a tuple per output: one value for a
-    scalar output, one per element for an array output) and whether all
-    precisions agree on every output.
+    scalar output, one per element for an array output, the real and
+    imaginary parts in turn for a complex output) and whether all precisions
+    agree on every output.
     """
     arrays = spec.array_outputs()
+
+    def doubles(name: str, v) -> tuple[float, ...]:
+        if name in spec.complex_outputs:
+            return tuple(
+                to_f64(part) for e in v for part in (mpmath.mpc(e).real, mpmath.mpc(e).imag)
+            )
+        if name in arrays:
+            return tuple(to_f64(mpmath.mpf(e)) for e in v)
+        return (to_f64(v),)
+
     values = []
     for dps in PRECISIONS:
         with mpmath.workdps(dps):
             out = _outputs(spec, spec.mpmath_fn(*[_mp_arg(a) for a in args]))
             values.append(
-                tuple(
-                    tuple(to_f64(mpmath.mpf(e)) for e in v) if name in arrays else (to_f64(v),)
-                    for name, v in zip(spec.outputs, out, strict=True)
-                )
+                tuple(doubles(name, v) for name, v in zip(spec.outputs, out, strict=True))
             )
     first = values[0]
     stable = all(
@@ -106,7 +114,11 @@ def scipy_value(spec: Spec, args: tuple[Arg, ...]) -> tuple[tuple[float, ...], .
         sci_args = [list(a) if isinstance(a, tuple) else a for a in args]
         out = _outputs(spec, spec.scipy_fn(*sci_args))
         return tuple(
-            tuple(float(e) for e in v) if name in arrays else (float(v),)
+            tuple(p for e in v for p in (complex(e).real, complex(e).imag))
+            if name in spec.complex_outputs
+            else tuple(float(e) for e in v)
+            if name in arrays
+            else (float(v),)
             for name, v in zip(spec.outputs, out, strict=True)
         )
 
@@ -132,6 +144,8 @@ def header(spec: Spec, count: int) -> dict:
         head["exact"] = list(spec.exact_outputs)
     if spec.scale_formulas:
         head["scale"] = dict(spec.scale_formulas)
+    if spec.complex_outputs:
+        head["complex"] = list(spec.complex_outputs)
     return head
 
 
@@ -172,7 +186,8 @@ def record(spec: Spec, args: tuple[Arg, ...]) -> dict:
 
 def scales(spec: Spec, args: tuple[Arg, ...], exact: tuple[tuple[float, ...], ...]) -> dict:
     """Rule C's scale s_i for every element of every scaled output, checked to
-    have one finite, non-negative value per element of the mpmath output."""
+    have one finite, non-negative value per element of the mpmath output (per
+    complex element: half the stored parts)."""
     got = spec.scale_fn(*args)
     names = [name for name, _ in spec.scale_formulas]
     if sorted(got) != sorted(names):
@@ -181,6 +196,8 @@ def scales(spec: Spec, args: tuple[Arg, ...], exact: tuple[tuple[float, ...], ..
     for name in names:
         values = [float(v) for v in got[name]]
         n = len(exact[spec.outputs.index(name)])
+        if name in spec.complex_outputs:
+            n //= 2
         if len(values) != n or not all(math.isfinite(v) and v >= 0 for v in values):
             raise ValueError(f"{spec.name}{args}: bad scale for {name}: {values} ({n} elements)")
         out[name] = [json_number(v) for v in values]

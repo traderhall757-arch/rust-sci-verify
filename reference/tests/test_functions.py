@@ -6609,3 +6609,154 @@ def test_window_parameters_are_the_crate_defaults():
     assert functions._scipy_window_arg("hann") == "hann"
     assert functions._scipy_window_arg("exponential") == ("exponential", None, 2.0)
     assert len(functions._WINDOWS) == 18
+
+
+# Hilbert transform: the dataset's route is a circular convolution with the
+# closed-form discrete Hilbert kernel; the independent route is finding 091's,
+# the direct DFT with the spectrum filter and the inverse DFT.
+
+
+def _hilbert_dft(x):
+    """scipy.signal.hilbert's definition by direct DFT at the working precision."""
+    n = len(x)
+    xs = [mpmath.mpf(v) for v in x]
+    spectrum = [
+        mpmath.fsum(xs[m] * mpmath.expjpi(mpmath.mpf(-2 * k * m) / n) for m in range(n))
+        for k in range(n)
+    ]
+    h = [1 if k == 0 or 2 * k == n else 2 if 2 * k < n else 0 for k in range(n)]
+    return [
+        mpmath.fsum(h[k] * spectrum[k] * mpmath.expjpi(mpmath.mpf(2 * k * j) / n) for k in range(n))
+        / n
+        for j in range(n)
+    ]
+
+
+def _hilbert_random_signals():
+    rng = random.Random(82)
+    lengths = (*range(1, 41), 63, 64, 65, 100, 101, 127, 128, 255, 256, 299, 300)
+    for n in lengths:
+        yield tuple(rng.gauss(0, 1) for _ in range(n))
+        # A large offset, so the imaginary part is small against the scale.
+        yield tuple(1e6 + rng.uniform(-1, 1) for _ in range(n))
+
+
+def test_hilbert_kernel_matches_the_sum_of_sines():
+    with mpmath.workdps(50):
+        for n in range(1, 41):
+            for m, g in enumerate(functions._hilbert_kernel(n), start=1):
+                want = (
+                    2
+                    * mpmath.fsum(
+                        mpmath.sin(2 * mpmath.pi * k * m / n) for k in range(1, (n + 1) // 2)
+                    )
+                    / n
+                )
+                assert abs(g - want) <= mpmath.mpf(10) ** -45, (n, m)
+                if n % 2 == 0 and m % 2 == 0:
+                    assert g == 0
+
+
+def test_hilbert_matches_the_direct_dft_route():
+    signals = [x for (x,) in functions.HILBERT.grid()]
+    signals += [x for x in _hilbert_random_signals() if len(x) <= 65]
+    with mpmath.workdps(50):
+        for x in signals:
+            got = functions._mp_hilbert([mpmath.mpf(v) for v in x])
+            want = _hilbert_dft(x)
+            size = 1 + sum(abs(mpmath.mpf(v)) for v in x)
+            for g, w in zip(got, want, strict=True):
+                assert abs(g - w) <= mpmath.mpf(10) ** -40 * size, (len(x), x[:3])
+
+
+def test_hilbert_real_part_is_the_input_and_zeros_are_exact():
+    # The real part is x itself, and an imaginary part that is exactly 0 must
+    # not come out as a residue that differs between 50 and 100 digits.
+    for dps in (50, 100):
+        with mpmath.workdps(dps):
+            for n in (1, 2, 5, 6, 12, 33, 64):
+                const = functions._mp_hilbert([mpmath.mpf(1)] * n)
+                assert all(z.imag == 0 and z.real == 1 for z in const), n
+                alt = functions._mp_hilbert([mpmath.mpf((-1) ** k) for k in range(n)])
+                if n % 2 == 0:
+                    assert all(z.imag == 0 for z in alt), n
+                for x in functions._hilbert_signals(n):
+                    z = functions._mp_hilbert([mpmath.mpf(v) for v in x])
+                    assert [float(v.real) for v in z] == list(x)
+    with pytest.raises(ValueError, match="empty"):
+        functions._mp_hilbert([])
+
+
+def test_hilbert_finding_091_values():
+    # Finding 091's table (the true values of its Expected section).
+    with mpmath.workdps(50):
+        z = functions._mp_hilbert([mpmath.mpf(1), 0, 0])
+        assert [to_f64(v.imag) for v in z] == [0.0, 0.5773502691896257, -0.5773502691896257]
+        z = functions._mp_hilbert([mpmath.mpf(k) for k in range(1, 6)])
+        assert [to_f64(v.imag) for v in z] == [
+            1.7013016167040798,
+            -1.3763819204711736,
+            -0.6498393924658127,
+            -1.3763819204711736,
+            1.7013016167040798,
+        ]
+
+
+def _hilbert_rule_c_error(got, ref, scale):
+    return abs(got - ref) / max(abs(ref), scale, 2.2e-308)
+
+
+def test_hilbert_scale_bounds_a_double_evaluation():
+    # Rule C's scale: SciPy's FFT evaluation stays within a few 2^-53 of
+    # max(|r|, s) on the grid and on random signals up to length 300, also
+    # with a large offset (imaginary parts far below the scale).
+    import scipy.signal as sg
+
+    signals = [x for (x,) in functions.HILBERT.grid()] + list(_hilbert_random_signals())
+    worst = 0.0
+    with mpmath.workdps(30):
+        for x in signals:
+            ref = functions._mp_hilbert([mpmath.mpf(v) for v in x])
+            (s,) = set(functions._hilbert_scales(x)["z"])
+            got = sg.hilbert(list(x))
+            for g, r in zip(got, ref, strict=True):
+                r = complex(to_f64(r.real), to_f64(r.imag))
+                worst = max(worst, _hilbert_rule_c_error(complex(g), r, s))
+    assert worst <= 2.0**-48, worst / 2.0**-53
+
+
+def test_hilbert_scales_are_the_written_ones():
+    for (x,) in functions.HILBERT.grid():
+        got = functions._hilbert_scales(x)["z"]
+        assert len(got) == len(x)
+        want = math.fsum(abs(v) for v in x)
+        assert all(s == want for s in got), x
+
+
+def test_hilbert_grid_has_the_described_shape():
+    grid = [x for (x,) in functions.HILBERT.grid()]
+    assert len(grid) == len(set(grid)) == 157
+    assert sorted({len(x) for x in grid}) == [*range(1, 18), 32, 33, 64]
+    assert all(len(functions._hilbert_signals(n)) == 8 for n in (3, 64))
+    # The scaled signals are the decimals times exact powers of two.
+    dec, big, tiny = functions._hilbert_signals(33)[5:]
+    assert all(b == d * 2.0**996 and t == d * 2.0**-1000 for d, b, t in zip(dec, big, tiny))
+    # Every nonzero sample stays a normal double, so the scaling is exact.
+    assert min(abs(v) for v in tiny if v) >= 2.0**-1022
+
+
+def test_hilbert_scipy_agrees_at_every_point():
+    spec = functions.HILBERT
+    for (x,) in spec.grid():
+        with mpmath.workdps(50):
+            ref = [
+                complex(to_f64(z.real), to_f64(z.imag))
+                for z in spec.mpmath_fn(list(map(mpmath.mpf, x)))
+            ]
+        got = [complex(v) for v in spec.scipy_fn(list(x))]
+        s = functions._hilbert_scales(x)["z"]
+        assert len(got) == len(ref)
+        assert all(
+            abs(g - r) <= spec.tolerance * max(abs(r), si)
+            for g, r, si in zip(got, ref, s, strict=True)
+        ), x
