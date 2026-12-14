@@ -1,7 +1,8 @@
 use harness::{Check, Expected, Outcome, Point, finish};
 use scirs2_signal::detrend::detrend;
-use scirs2_signal::filter::{cheby2, firwin, frequency_response, tf_to_zpk};
+use scirs2_signal::filter::{cheby2, firwin, frequency_response, lfilter, tf_to_zpk};
 use scirs2_signal::hilbert::hilbert;
+use scirs2_signal::savgol_filter;
 use scirs2_signal::window::get_window;
 
 use crate::expected;
@@ -132,6 +133,44 @@ fn response(p: &Point) -> Outcome {
     }
 }
 
+/// `scipy.signal.lfilter(b, a, x)` on the crate's `filter::lfilter(b, a, x)`.
+fn linear_filter(p: &Point) -> Outcome {
+    match lfilter(&p.inputs["b"], &p.inputs["a"], &p.inputs["x"]) {
+        Ok(y) => Outcome::Value(vec![y]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The dataset's mode codes, in the order of
+/// `reference/rsv_reference/functions.py` (`_SG_MODES`).
+const SG_MODES: [&str; 5] = ["interp", "mirror", "constant", "nearest", "wrap"];
+
+/// `scipy.signal.savgol_filter(x, window_length, polyorder, deriv, delta,
+/// mode, cval)` on the crate's `savgol_filter` with every option given.
+fn savitzky_golay(p: &Point) -> Outcome {
+    // The window, order, derivative and mode code are small whole numbers
+    // (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (window, order, deriv, mode) = (
+        p.scalar("window") as usize,
+        p.scalar("polyorder") as usize,
+        p.scalar("deriv") as usize,
+        p.scalar("mode") as usize,
+    );
+    match savgol_filter(
+        &p.inputs["x"],
+        window,
+        order,
+        Some(deriv),
+        Some(p.scalar("delta")),
+        Some(SG_MODES[mode]),
+        Some(p.scalar("cval")),
+    ) {
+        Ok(y) => Outcome::Value(vec![y]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
 #[test]
 fn scirs2_signal_matches_reference() {
     let results = [
@@ -195,6 +234,21 @@ fn scirs2_signal_matches_reference() {
             }],
         }
         .run(response),
+        Check {
+            function: "scirs2_signal::filter::lfilter",
+            dataset: "lfilter",
+            expected: &[],
+        }
+        .run(linear_filter),
+        Check {
+            function: "scirs2_signal::savgol_filter",
+            dataset: "savgol_filter",
+            expected: &[Expected {
+                finding: "099-scirs2-signal-savgol-filter",
+                points: expected::SAVGOL_FILTER,
+            }],
+        }
+        .run(savitzky_golay),
     ];
     finish("scirs2-signal", &results);
 }

@@ -107,12 +107,22 @@ def mpmath_value(spec: Spec, args: tuple[Arg, ...]) -> tuple[tuple[tuple[float, 
     return first, stable
 
 
-def scipy_value(spec: Spec, args: tuple[Arg, ...]) -> tuple[tuple[float, ...], ...]:
+def scipy_value(
+    spec: Spec, args: tuple[Arg, ...], undefined: bool = False
+) -> tuple[tuple[float, ...], ...]:
+    """SciPy's value. At an undefined (pole) point of an array dataset, a
+    ValueError from SciPy is recorded as the undefined value: no elements for
+    an array output, NaN for a scalar one."""
     arrays = spec.array_outputs()
     with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         sci_args = [list(a) if isinstance(a, tuple) else a for a in args]
-        out = _outputs(spec, spec.scipy_fn(*sci_args))
+        try:
+            out = _outputs(spec, spec.scipy_fn(*sci_args))
+        except ValueError:
+            if not (undefined and arrays):
+                raise
+            return tuple(() if o in arrays else (math.nan,) for o in spec.outputs)
         return tuple(
             tuple(p for e in v for p in (complex(e).real, complex(e).imag))
             if name in spec.complex_outputs
@@ -157,10 +167,12 @@ def _json_list(a: Arg) -> list:
 
 def record(spec: Spec, args: tuple[Arg, ...]) -> dict:
     tags = list(spec.input_tags(*args))
-    if POLE in tags:
-        if spec.array_outputs():
-            raise ValueError(f"{spec.name}: pole tags are not defined for array outputs yet")
-        exact = tuple((math.nan,) for _ in spec.outputs)
+    arrays = spec.array_outputs()
+    pole = POLE in tags
+    if pole:
+        # The whole point is undefined: an array output has no elements, a
+        # scalar output is NaN (docs/conventions.md, arrays, shared rule 3).
+        exact = tuple(() if o in arrays else (math.nan,) for o in spec.outputs)
     else:
         exact, stable = mpmath_value(spec, args)
         if not stable:
@@ -169,7 +181,7 @@ def record(spec: Spec, args: tuple[Arg, ...]) -> dict:
             tags.append(OVERFLOW)
     if any(math.isnan(v) for out in exact for v in out) and not tags:
         raise ValueError(f"{spec.name}{args}: mpmath gave NaN at an untagged point")
-    scipy_out = scipy_value(spec, args)
+    scipy_out = scipy_value(spec, args, undefined=pole)
     rec = {
         "in": {name: _json_list(a) for name, a in zip(spec.inputs, args, strict=True)},
         "mpmath": {
@@ -180,7 +192,9 @@ def record(spec: Spec, args: tuple[Arg, ...]) -> dict:
         },
     }
     if spec.scale_fn is not None:
-        rec["scale"] = scales(spec, args, exact)
+        rec["scale"] = (
+            {name: [] for name, _ in spec.scale_formulas} if pole else scales(spec, args, exact)
+        )
     if tags:
         rec["tags"] = sorted(tags)
     return rec

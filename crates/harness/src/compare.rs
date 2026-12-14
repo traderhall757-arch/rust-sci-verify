@@ -462,6 +462,22 @@ mod tests {
     }
 
     #[test]
+    fn an_undefined_array_point_accepts_only_an_error() {
+        // A whole-point pole on an array dataset: every output is empty
+        // (docs/conventions.md, array rule 3).
+        let line = r#"{"in":{"x":[0.5]},"mpmath":{"i":[],"p":[]},"scipy":{"i":[],"p":[]},"scale":{"p":[]},"tags":["pole"]}"#;
+        let d = Dataset::parse(&crate::data::tests::array_text(line)).unwrap();
+        let c = |o: Outcome| classify(&o, &d.points[0], &d.header).0;
+        assert_eq!(c(Outcome::Error("too short".into())), Verdict::Convention);
+        assert_eq!(c(Outcome::Value(vec![vec![], vec![]])), Verdict::CrateWrong);
+        assert_eq!(
+            c(Outcome::Value(vec![vec![1.0], vec![0.5]])),
+            Verdict::CrateWrong
+        );
+        assert_eq!(c(Outcome::Panic("index".into())), Verdict::CrateWrong);
+    }
+
+    #[test]
     fn unstable_reference_is_skipped() {
         let mut p = point(0);
         p.tags = vec![Tag::UnstableReference];

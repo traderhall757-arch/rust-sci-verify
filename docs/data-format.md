@@ -71,6 +71,15 @@ Every **following line** is one point:
   {"in":{"b":[0.5],"a":[1.0,-0.5]},"mpmath":{"z":[],"p":[0.5,0.0],"k":[0.5]},
    "scipy":{"z":[],"p":[0.5,0.0],"k":[0.5]},"scale":{"z":[],"p":[1.5]}}
   ```
+- **Undefined array points**: a point tagged `pole` on an array dataset has
+  `[]` for each array output in `mpmath` and `scipy` (`"nan"` for a scalar
+  output) and `[]` for each scale (conventions, shared rule 3). Example
+  (`filtfilt`, a 6-sample signal with padding 6):
+
+  ```json
+  {"in":{"n":[2.0],"wn":[0.3],"btype":[0.0],"padlen":[6.0],"x":[-0.483,-0.439,-0.395,-0.351,-0.307,-0.263]},
+   "mpmath":{"y":[]},"scipy":{"y":[]},"scale":{"y":[]},"tags":["pole"]}
+  ```
 - Hypothesis tests already use this: a sample is a vector input and the test
   has two scalar outputs, e.g. `ttest_1samp` with inputs `x` (the sample),
   `mu`, `alternative` and outputs `statistic` and `pvalue`. In

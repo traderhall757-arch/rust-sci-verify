@@ -1347,3 +1347,29 @@ only `basis` and `next`:
   converted to the cookbook's (`crates/check-biquad`); it stays at gap 1 as
   a partial match that passed (only the notch, with a different Q), next
   `none (partial match passes)`.
+
+## Part 85: filtering datasets
+
+Part 85 (Milestone 8) added datasets for `lfilter`, `lfilter_zi`, `sosfilt`,
+`sosfiltfilt`, `filtfilt` (with `lfilter_butter` for the butterworth crate's
+one-pass filter), `savgol_filter` and `medfilt`.
+
+- `filtfilt` (butterworth, 097), `savgol_filter` (scirs2-signal, 099) and
+  `lfilter_zi` (sci-rs, 126) fail their datasets under now approved
+  findings: `dataset here, crate wrong`, next `fix (verified)`; gaps
+  unchanged (all three high severity).
+- `lfilter` (scirs2-signal) and `sosfilt` (sci-rs) pass every point:
+  `dataset here, passes`, next `none (no gap found)`; gap 0 as before.
+- `medfilt` (numeris) passes all 11 points with the square kernel: `dataset
+  here, passes; partial match` (numeris filters 2-D arrays with a square
+  window only), gap 1 as before, next `none (partial match passes)`.
+- `sosfiltfilt` (sci-rs) gives the right values at every defined point but
+  panics on a signal not longer than its padding, where SciPy raises
+  ValueError: new medium-severity finding 144. It goes from gap 0 to gap 2:
+  5 x 2 / 2 = 5.0, rank 60, step 3, next `fix (verified)`. Rows from the old
+  rank 60 down move one place.
+
+### Effect on the scores
+
+- The total goes from 775.1 to 780.1; step 3 (signal processing) from 122.5
+  (21 rows) to 127.5 (22 rows). The order of the steps is unchanged.

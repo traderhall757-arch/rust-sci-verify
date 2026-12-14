@@ -63,6 +63,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "butterworth"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5cbbb7f9bd55fef9fa04d086be27982f056e66a5bef324082bc38a0e634cc641"
+dependencies = [
+ "num-complex",
+ "num-traits",
+]
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -118,11 +128,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "check-butterworth"
+version = "0.1.0"
+dependencies = [
+ "butterworth",
+ "harness",
+]
+
+[[package]]
 name = "check-find-peaks"
 version = "0.1.0"
 dependencies = [
  "find_peaks",
  "harness",
+]
+
+[[package]]
+name = "check-numeris"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "numeris",
 ]
 
 [[package]]
@@ -832,6 +858,16 @@ checksum = "095aa67b0b9f2081746998f4f17106bdb51d56dc8c211afca5531b92b83bf98a"
 dependencies = [
  "quote",
  "syn 1.0.109",
+]
+
+[[package]]
+name = "numeris"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ad2d817d1a539bad270d15d4dbe885081f61195d6d7cf2cd487d61df217bdf5"
+dependencies = [
+ "num-complex",
+ "num-traits",
 ]
 
 [[package]]

@@ -1,7 +1,10 @@
+use std::time::Duration;
+
 use harness::{Check, Expected, Outcome, Point, finish};
 use sci_rs::signal::filter::design::{
-    DigitalFilter, FilterBandType, FilterOutputType, FilterType, butter_dyn, iirfilter_dyn,
+    DigitalFilter, FilterBandType, FilterOutputType, FilterType, Sos, butter_dyn, iirfilter_dyn,
 };
+use sci_rs::signal::filter::{lfilter_zi_dyn, sosfilt_dyn, sosfiltfilt_dyn};
 
 use crate::expected;
 
@@ -72,9 +75,52 @@ fn iirfilter_zpk(p: &Point) -> Outcome {
     }
 }
 
+/// The dataset's `sos` input (6 coefficients per section, row by row) as the
+/// crate's sections, each from a zero state.
+fn sections(p: &Point) -> Vec<Sos<f64>> {
+    p.inputs["sos"]
+        .chunks(6)
+        .map(|c| Sos::new([c[0], c[1], c[2]], [c[3], c[4], c[5]]))
+        .collect()
+}
+
+/// `scipy.signal.lfilter_zi(b, a)` on the crate's `lfilter_zi_dyn(b, a)`
+/// (the dataset's b and a have equal lengths, as the crate requires).
+fn lfilter_zi(p: &Point) -> Outcome {
+    Outcome::Value(vec![lfilter_zi_dyn(&p.inputs["b"], &p.inputs["a"])])
+}
+
+/// `scipy.signal.sosfilt(sos, x)` on the crate's `sosfilt_dyn`.
+fn sosfilt(p: &Point) -> Outcome {
+    let mut sos = sections(p);
+    Outcome::Value(vec![sosfilt_dyn(p.inputs["x"].iter(), &mut sos)])
+}
+
+/// `scipy.signal.sosfiltfilt(sos, x)` on the crate's `sosfiltfilt_dyn`.
+fn sosfiltfilt(p: &Point) -> Outcome {
+    Outcome::Value(vec![sosfiltfilt_dyn(p.inputs["x"].iter(), &sections(p))])
+}
+
+/// Per point, for the checks run in child processes: none of these calls
+/// takes more than milliseconds.
+const TIME_LIMIT: Duration = Duration::from_secs(20);
+
 #[test]
 fn sci_rs_matches_reference() {
+    // First, in child processes: lfilter_zi_dyn writes out of bounds in a
+    // release build for a length-1 filter (finding 126); in a test build it
+    // panics first, but a child process keeps either from ending the run.
+    let isolated = Check {
+        function: "sci_rs::signal::filter::lfilter_zi_dyn",
+        dataset: "lfilter_zi",
+        expected: &[Expected {
+            finding: "126-sci-rs-lfilter-zi-length-one",
+            points: expected::LFILTER_ZI,
+        }],
+    }
+    .run_isolated("verify::sci_rs_matches_reference", TIME_LIMIT, lfilter_zi);
     let results = [
+        isolated,
         Check {
             function: "sci_rs::signal::filter::design::butter_dyn",
             dataset: "butter",
@@ -90,6 +136,21 @@ fn sci_rs_matches_reference() {
             expected: &[],
         }
         .run(iirfilter_zpk),
+        Check {
+            function: "sci_rs::signal::filter::sosfilt_dyn",
+            dataset: "sosfilt",
+            expected: &[],
+        }
+        .run(sosfilt),
+        Check {
+            function: "sci_rs::signal::filter::sosfiltfilt_dyn",
+            dataset: "sosfiltfilt",
+            expected: &[Expected {
+                finding: "144-sci-rs-sosfiltfilt-short-signal",
+                points: expected::SOSFILTFILT,
+            }],
+        }
+        .run(sosfiltfilt),
     ];
     finish("sci-rs", &results);
 }

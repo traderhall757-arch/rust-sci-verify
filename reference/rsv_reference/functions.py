@@ -11810,6 +11810,985 @@ IIRNOTCH = Spec(
 )
 
 
+# Linear filtering (roadmap step 3, part 85; rule C in docs/conventions.md):
+# lfilter, lfilter_zi, sosfilt, sosfiltfilt, filtfilt and lfilter on butter
+# designs. Every filter runs as SciPy's transposed direct form II
+# (scipy/signal/_lfilter.c, _sosfilt.pyx): y_n = b_0 x_n + z_0, then
+# z_k = b_(k+1) x_n - a_(k+1) y_n + z_(k+1), the coefficients divided by a_0
+# first. The mpmath route runs that recursion at the working precision. Its
+# rounding size (rule C's scale) is not a _Sized carried through the recursion,
+# whose sum of sizes would grow like (sum |a_k|)^n: a rounding error made at
+# step j enters the output through the filter 1/A, so the size is the
+# convolution of |g| (g the impulse response of 1/A) with the size of what
+# step j adds up, as for any linear recurrence (Higham, Accuracy and Stability
+# of Numerical Algorithms, 2nd ed., section 3.1, applied to the recurrence).
+
+
+def _lf_normalise(b: list, a: list) -> tuple[list, list]:
+    """b / a_0 and a / a_0 as SciPy forms them (_Sized), padded with zeros to a
+    common length."""
+    if not a or a[0].v == 0 or not b:
+        raise ValueError("lfilter: b and a non-empty, a_0 != 0")
+    if a[0].v != 1:
+        b = [x / a[0] for x in b]
+        a = [x / a[0] for x in a]
+    n = max(len(a), len(b))
+    zero = _Sized(mpmath.mpf(0))
+    return [*b, *[zero] * (n - len(b))], [*a, *[zero] * (n - len(a))]
+
+
+def _lf_impulse(a: list, n: int) -> list:
+    """The first n terms of the impulse response of 1/A (a_0 = 1)."""
+    g = []
+    for m in range(n):
+        v = mpmath.mpf(1) if m == 0 else mpmath.mpf(0)
+        for k in range(1, min(m, len(a) - 1) + 1):
+            v -= a[k] * g[m - k]
+        g.append(v)
+    return g
+
+
+def _lf_run(b: list, a: list, x: list, zi: list | None) -> list:
+    """SciPy's lfilter recursion on values (a_0 = 1, equal lengths)."""
+    order = len(a) - 1
+    z = list(zi) if zi is not None else [mpmath.mpf(0)] * order
+    y = []
+    for xn in x:
+        yn = b[0] * xn + (z[0] if order else 0)
+        for k in range(order):
+            nxt = z[k + 1] if k + 1 < order else 0
+            z[k] = b[k + 1] * xn - a[k + 1] * yn + nxt
+        y.append(yn)
+    return y
+
+
+def _sz_lfilter(b: list, a: list, x: list, zi: list | None = None) -> list:
+    """lfilter(b, a, x, zi) on _Sized coefficients, input and initial state,
+    with the rounding size of every output element:
+
+        s_m = sum_j |g_(m-j)| c_j + sum_j |h_(m-j)| e_j,
+        c_j = |y_j| + sum_k s(b_k) |x_(j-k)| + sum_(k>=1) s(a_k) |y_(j-k)| + s(zi_j),
+
+    g the impulse response of 1/A, h that of B/A, e_j the input's excess over
+    |x_j|, s(zi_j) the initial state's size (it enters y_j). The c_j are the
+    sizes that step j adds up (with the coefficients' own rounding), filtered
+    by 1/A as every error made at step j is; an input error is filtered by
+    B/A. A sound double evaluation errs by a small multiple of 2^-53 s (the
+    order plus two times it, to first order)."""
+    b, a = _lf_normalise(b, a)
+    bv, av = [c.v for c in b], [c.v for c in a]
+    xv = [c.v for c in x]
+    ziv = None if zi is None else [c.v for c in zi]
+    y = _lf_run(bv, av, xv, ziv)
+    n, order = len(x), len(a) - 1
+    g = _lf_impulse(av, n)
+    h = [mpmath.fsum(bv[k] * g[m - k] for k in range(min(m, order) + 1)) for m in range(n)]
+    c = []
+    for j in range(n):
+        t = abs(y[j])
+        t += mpmath.fsum(b[k].s * abs(xv[j - k]) for k in range(min(j, order) + 1))
+        t += mpmath.fsum(a[k].s * abs(y[j - k]) for k in range(1, min(j, order) + 1))
+        if zi is not None and j < order:
+            t += zi[j].s
+        c.append(t)
+    e = [x[j].excess() for j in range(n)]
+    out = []
+    for m in range(n):
+        s = mpmath.fsum(abs(g[m - j]) * c[j] for j in range(m + 1))
+        s += mpmath.fsum(abs(h[m - j]) * e[j] for j in range(m + 1) if e[j])
+        out.append(_Sized(y[m], s))
+    return out
+
+
+def _sz_lfilter_zi(b: list, a: list) -> list:
+    """lfilter_zi(b, a) as SciPy 1.18 forms it: y_inf = sum(b) / sum(a), then
+    zi_k = sum_(j>k) (b_j - y_inf a_j), summed from the end."""
+    b, a = _lf_normalise(b, a)
+    sum_a = sum(a[1:], a[0])
+    if sum_a.v == 0:
+        raise ValueError("lfilter_zi: sum(a) == 0")
+    y_inf = sum(b[1:], b[0]) / sum_a
+    terms = [bj - y_inf * aj for bj, aj in zip(b, a, strict=True)]
+    zi = []
+    for t in reversed(terms[1:]):
+        zi.append(zi[-1] + t if zi else t)
+    return zi[::-1]
+
+
+def _sz_odd_ext(x: list, edge: int) -> list:
+    """scipy.signal's odd extension by edge samples at each end:
+    2 x_0 - x_edge, ..., 2 x_0 - x_1, x, 2 x_(n-1) - x_(n-2), ...,
+    2 x_(n-1) - x_(n-1-edge)."""
+    left = [2 * x[0] - x[k] for k in range(edge, 0, -1)]
+    right = [2 * x[-1] - x[-1 - k] for k in range(1, edge + 1)]
+    return [*left, *x, *right]
+
+
+def _sz_filtfilt(b: list, a: list, x: list, padlen: int) -> list:
+    """scipy.signal.filtfilt(b, a, x, padtype='odd', padlen=padlen), method
+    'pad': forward from zi = lfilter_zi(b, a) x_ext[0], backward from
+    zi y[-1], reversed, the padding cut off."""
+    if not len(x) > padlen >= 0:
+        raise ValueError("filtfilt: len(x) must exceed padlen")
+    ext = _sz_odd_ext(x, padlen)
+    zi = _sz_lfilter_zi(b, a)
+    y = _sz_lfilter(b, a, ext, [z * ext[0] for z in zi])
+    y = _sz_lfilter(b, a, y[::-1], [z * y[-1] for z in zi])[::-1]
+    return y[padlen : len(y) - padlen]
+
+
+def _sos_rows(sos: list) -> list[list]:
+    if not sos or len(sos) % 6:
+        raise ValueError("sos: a whole number of sections of 6 coefficients")
+    rows = [sos[i : i + 6] for i in range(0, len(sos), 6)]
+    if any(r[3].v != 1 for r in rows):
+        raise ValueError("sos: a_0 must be 1 in every section")
+    return rows
+
+
+def _sz_sosfilt(rows: list, x: list, zi: list | None = None) -> list:
+    """sosfilt: the sections (b0 b1 b2 a0 a1 a2) in turn."""
+    for i, sec in enumerate(rows):
+        x = _sz_lfilter(sec[:3], sec[3:], x, None if zi is None else zi[i])
+    return x
+
+
+def _sz_sosfilt_zi(rows: list) -> list:
+    """sosfilt_zi: each section's lfilter_zi times the step gain of the
+    sections before it (scale *= sum(b) / sum(a))."""
+    out = []
+    scale = _Sized(mpmath.mpf(1))
+    for sec in rows:
+        b, a = sec[:3], sec[3:]
+        out.append([scale * z for z in _sz_lfilter_zi(b, a)])
+        scale = scale * (sum(b[1:], b[0]) / sum(a[1:], a[0]))
+    return out
+
+
+def _sos_padlen(sos: tuple[float, ...] | list) -> int:
+    """sosfiltfilt's padding: 3 (2 n + 1 - min(#(b2 == 0), #(a2 == 0))) for n
+    sections."""
+    n = len(sos) // 6
+    bz = sum(1 for i in range(n) if sos[6 * i + 2] == 0)
+    az = sum(1 for i in range(n) if sos[6 * i + 5] == 0)
+    return 3 * (2 * n + 1 - min(bz, az))
+
+
+def _sz_sosfiltfilt(sos: list, x: list) -> list:
+    rows = _sos_rows(sos)
+    edge = _sos_padlen([c.v for c in sos])
+    if not len(x) > edge:
+        raise ValueError("sosfiltfilt: len(x) must exceed the padding")
+    ext = _sz_odd_ext(x, edge)
+    zi = _sz_sosfilt_zi(rows)
+    y = _sz_sosfilt(rows, ext, [[z * ext[0] for z in s] for s in zi])
+    y = _sz_sosfilt(rows, y[::-1], [[z * y[-1] for z in s] for s in zi])[::-1]
+    return y[edge : len(y) - edge]
+
+
+def _sz_vec(xs) -> list[_Sized]:
+    return [_Sized(mpmath.mpf(v)) for v in xs]
+
+
+def _lf_signal(kind: int, n: int) -> tuple[float, ...]:
+    """Test signals: 0 decimals in [-0.5, 0.496], 1 alternating
+    (-1)^j (1 + j mod 3), 2 the ramp j/4, 3 the unit impulse."""
+    if kind == 0:
+        return tuple(((104729 * j + 17) % 997 - 500) / 1000 for j in range(n))
+    if kind == 1:
+        return tuple(float((-1) ** j * (1 + j % 3)) for j in range(n))
+    if kind == 2:
+        return tuple(j / 4 for j in range(n))
+    return tuple(1.0 if j == 0 else 0.0 for j in range(n))
+
+
+_LF_SIGNALS_TEXT = (
+    "the decimals ((104729 j + 17) mod 997 - 500) / 1000, the alternating (-1)^j (1 + j mod 3) "
+    "and the ramp j/4"
+)
+
+_LF_SIZE_RULE = (
+    "the rounding size of SciPy's transposed direct form II recursion: "
+    "s_m = sum_j |g_(m-j)| c_j + sum_j |h_(m-j)| e_j, with c_j = |y_j| + sum_k s(b_k) "
+    "|x_(j-k)| + sum_(k>=1) s(a_k) |y_(j-k)| + s(zi_j) the size of what step j adds up, g "
+    "the impulse response of 1/A (which carries every error made at step j), h that of B/A, "
+    "e_j the input's own rounding; coefficients normalised by a_0 and inputs exact. A sound "
+    "double evaluation errs by a small multiple of 2^-53 times this (tested)"
+)
+
+
+def _butter_doubles(n: int, wn: tuple[float, ...], btype: int) -> tuple[tuple, tuple]:
+    """butter(n, wn, btype) from this file's reference, rounded once to doubles."""
+    with mpmath.workdps(PRECISIONS[0]):
+        b, a = _mp_butter(mpmath.mpf(n), [mpmath.mpf(w) for w in wn], btype, 0)
+    return tuple(float(x) for x in b), tuple(float(x) for x in a)
+
+
+# lfilter(b, a, x).
+
+
+def _lfilter_parts(b, a, x) -> list:
+    return _sz_lfilter(_sz_vec(b), _sz_vec(a), _sz_vec(x))
+
+
+def _mp_lfilter(b, a, x):
+    return _mp_doubles(_lfilter_parts(b, a, x))
+
+
+def _lfilter_scales(b: tuple, a: tuple, x: tuple):
+    with mpmath.workdps(30):
+        return {"y": _sizes(_lfilter_parts(b, a, x))}
+
+
+def _sc_lfilter(b: list, a: list, x: list):
+    return list(sg.lfilter(b, a, x))
+
+
+_LF_DESIGNS = ((2, (0.3,), 0), (4, (0.3,), 0), (3, (0.5,), 1), (2, (0.2, 0.5), 2))
+
+
+def _lfilter_grid() -> list[tuple]:
+    filters = [
+        ((0.25, 0.5, 0.25), (1.0,)),
+        ((0.5, 0.5), (1.0, -0.3)),
+        ((1.0,), (1.0, -0.9)),
+        ((1.0, 2.0, 1.0), (4.0, -2.0, 0.5)),
+        ((0.1, 0.2, 0.3, 0.4), (1.0, 0.5)),
+        ((2.0,), (1.0, -1.2, 0.81)),
+        ((3.0,), (2.0,)),
+    ]
+    filters += [_butter_doubles(*d) for d in _LF_DESIGNS]
+    return [(b, a, _lf_signal(k, 32)) for b, a in filters for k in range(4)]
+
+
+LFILTER = Spec(
+    name="lfilter",
+    description=(
+        "Linear filter, scipy.signal.lfilter(b, a, x): y_n = (sum_k b_k x_(n-k) - "
+        "sum_(k>=1) a_k y_(n-k)) / a_0 from a zero initial state, by the transposed direct "
+        "form II recursion. Output: y, one value per input sample"
+    ),
+    inputs=("b", "a", "x"),
+    outputs=("y",),
+    scale_formulas=(("y", _LF_SIZE_RULE),),
+    scale_fn=_lfilter_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)) with the rounding size of SciPy's "
+        "recursion as the scale: SciPy is within 2^-48 max(|r|, s) on the grid (tested), so "
+        "1e-13, the tolerance used where the conditioning is about 1, leaves a margin of more "
+        "than 25"
+    ),
+    grid_description=(
+        "Filters b/a: FIR [0.25, 0.5, 0.25]; IIR [0.5, 0.5]/[1, -0.3], [1]/[1, -0.9], "
+        "[1, 2, 1]/[4, -2, 0.5] (a_0 = 4), [0.1, 0.2, 0.3, 0.4]/[1, 0.5] (b longer), "
+        "[2]/[1, -1.2, 0.81] (a longer), the pure gain [3]/[2]; and butter(2, 0.3), "
+        "butter(4, 0.3), butter(3, 0.5, 'highpass'), butter(2, [0.2, 0.5], 'bandpass') from "
+        "this file's butter reference, rounded once. Each on 32 samples of " + _LF_SIGNALS_TEXT
+        + " and the unit impulse"
+    ),
+    grid=_lfilter_grid,
+    mpmath_fn=_mp_lfilter,
+    scipy_name="scipy.signal.lfilter",
+    scipy_fn=_sc_lfilter,
+)
+
+
+# lfilter_zi(b, a): the initial state of lfilter for a step response in steady
+# state. A length-1 filter (a pure gain) has no state: an empty output.
+
+
+def _lfilter_zi_parts(b, a) -> list:
+    return _sz_lfilter_zi(_sz_vec(b), _sz_vec(a))
+
+
+def _mp_lfilter_zi(b, a):
+    return _mp_doubles(_lfilter_zi_parts(b, a))
+
+
+def _lfilter_zi_scales(b: tuple, a: tuple):
+    with mpmath.workdps(30):
+        return {"zi": _sizes(_lfilter_zi_parts(b, a))}
+
+
+def _sc_lfilter_zi(b: list, a: list):
+    return list(sg.lfilter_zi(b, a))
+
+
+def _lfilter_zi_grid() -> list[tuple]:
+    filters = [
+        ((2.0,), (1.0,)),
+        ((0.5,), (4.0,)),
+        ((0.5, 0.5), (1.0, -0.3)),
+        ((1.0, 2.0, 1.0), (4.0, -2.0, 0.5)),
+        ((1.0, 0.0, -1.0), (1.0, -1.2, 0.81)),
+        ((0.1, 0.2, 0.3, 0.4), (1.0, 0.5, 0.0, 0.0)),
+    ]
+    designs = (
+        (2, (0.3,), 0),
+        (4, (0.3,), 0),
+        (6, (0.5,), 0),
+        (3, (0.5,), 1),
+        (2, (0.2, 0.5), 2),
+        (2, (0.2, 0.5), 3),
+    )
+    return filters + [_butter_doubles(*d) for d in designs]
+
+
+LFILTER_ZI = Spec(
+    name="lfilter_zi",
+    description=(
+        "Initial state for lfilter in step-response steady state, scipy.signal.lfilter_zi(b, "
+        "a): with b and a divided by a_0 and y_inf = sum(b) / sum(a), "
+        "zi_k = sum_(j>k) (b_j - y_inf a_j), k = 0 .. N - 2 (the solution of "
+        "zi = A^T zi + B for the companion matrix). Output: zi, one value fewer than the "
+        "filter's length (empty for a pure gain)"
+    ),
+    inputs=("b", "a"),
+    outputs=("zi",),
+    scale_formulas=(
+        (
+            "zi",
+            "the rounding size of SciPy's formula sequence (normalise by a_0, y_inf = "
+            "sum(b)/sum(a), the terms b_j - y_inf a_j summed from the end): a sum keeps the "
+            "sizes of its terms, a product or quotient carries its operands' excess over "
+            "their absolute values to first order",
+        ),
+    ),
+    scale_fn=_lfilter_zi_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the rounding size of SciPy's formula sequence as the scale: SciPy "
+        "is within 2^-48 max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of more "
+        "than 25"
+    ),
+    grid_description=(
+        "Filters b/a of equal length (sci-rs requires it): the pure gains [2]/[1] and "
+        "[0.5]/[4]; [0.5, 0.5]/[1, -0.3], [1, 2, 1]/[4, -2, 0.5], [1, 0, -1]/[1, -1.2, 0.81], "
+        "[0.1, 0.2, 0.3, 0.4]/[1, 0.5, 0, 0]; and butter(2, 0.3), butter(4, 0.3), "
+        "butter(6, 0.5), butter(3, 0.5, 'highpass'), butter(2, [0.2, 0.5], 'bandpass') and "
+        "butter(2, [0.2, 0.5], 'bandstop') from this file's butter reference, rounded once"
+    ),
+    grid=_lfilter_zi_grid,
+    mpmath_fn=_mp_lfilter_zi,
+    scipy_name="scipy.signal.lfilter_zi",
+    scipy_fn=_sc_lfilter_zi,
+)
+
+
+# Second-order sections (sosfilt, sosfiltfilt). The sections come from this
+# file's Butterworth zeros, poles and gain (iirfilter), grouped by hand: each
+# conjugate pair of poles (or two real poles, or one) with two zeros (or
+# one), the gain in the first section, rounded once to doubles.
+
+
+def _sos_design(n: int, wn: tuple[float, ...], btype: int) -> tuple[float, ...]:
+    with mpmath.workdps(PRECISIONS[0]):
+        z, p, k = _iirfilter_parts(mpmath.mpf(n), [mpmath.mpf(w) for w in wn], btype, 0)
+        zeros = sorted((_flush(c) for c in z), key=lambda c: (mpmath.re(c), mpmath.im(c)))
+        poles = sorted((_flush(c) for c in p), key=lambda c: (mpmath.re(c), mpmath.im(c)))
+
+        def quads(roots: list) -> list[tuple]:
+            upper = [r for r in roots if mpmath.im(r) > 0]
+            real = [mpmath.re(r) for r in roots if mpmath.im(r) == 0]
+            out = [(1, -2 * mpmath.re(r), abs(r) ** 2) for r in upper]
+            out += [(1, -(real[i] + real[i + 1]), real[i] * real[i + 1])
+                    for i in range(0, len(real) - 1, 2)]
+            if len(real) % 2:
+                out.append((1, -real[-1], 0))
+            return out
+
+        num, den = quads(zeros), quads(poles)
+        num += [(1, 0, 0)] * (len(den) - len(num))
+        sos = []
+        for i, (nb, da) in enumerate(zip(num, den, strict=True)):
+            g = mpmath.re(k.v) if i == 0 else 1
+            sos += [g * nb[0], g * nb[1], g * nb[2], *da]
+        return tuple(float(c) for c in sos)
+
+
+_SOS_DESIGNS = (
+    (4, (0.3,), 0),
+    (3, (0.5,), 0),
+    (2, (0.3,), 1),
+    (2, (0.2, 0.5), 2),
+    (2, (0.2, 0.5), 3),
+)
+
+_SOS_DESIGNS_TEXT = (
+    "Butterworth designs from this file's iirfilter reference (zeros, poles, gain) grouped "
+    "into sections by hand (each conjugate pole pair, or two real poles, or one, with two "
+    "zeros or one; the gain in the first section) and rounded once: lowpass order 4 at 0.3 "
+    "and order 3 at 0.5 (one first-order section, b2 = a2 = 0), highpass order 2 at 0.3, "
+    "bandpass and bandstop order 2 at [0.2, 0.5]"
+)
+
+
+def _sosfilt_parts(sos, x) -> list:
+    return _sz_sosfilt(_sos_rows(_sz_vec(sos)), _sz_vec(x))
+
+
+def _mp_sosfilt(sos, x):
+    return _mp_doubles(_sosfilt_parts(sos, x))
+
+
+def _sosfilt_scales(sos: tuple, x: tuple):
+    with mpmath.workdps(30):
+        return {"y": _sizes(_sosfilt_parts(sos, x))}
+
+
+def _sc_sosfilt(sos: list, x: list):
+    return list(sg.sosfilt(np.array(sos).reshape(-1, 6), x))
+
+
+def _sosfilt_grid() -> list[tuple]:
+    return [(_sos_design(*d), _lf_signal(k, 48)) for d in _SOS_DESIGNS for k in range(4)]
+
+
+SOSFILT = Spec(
+    name="sosfilt",
+    description=(
+        "Cascaded second-order sections, scipy.signal.sosfilt(sos, x): each section "
+        "(b0, b1, b2, 1, a1, a2) filters the previous one's output by the transposed direct "
+        "form II recursion, from a zero state. Input sos flattened row by row (6 per "
+        "section). Output: y, one value per input sample"
+    ),
+    inputs=("sos", "x"),
+    outputs=("y",),
+    scale_formulas=(("y", _LF_SIZE_RULE + "; each section's output size feeds the next"),),
+    scale_fn=_sosfilt_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the rounding size of SciPy's recursion as the scale: SciPy is "
+        "within 2^-48 max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of more "
+        "than 25"
+    ),
+    grid_description=_SOS_DESIGNS_TEXT + "; each on 48 samples of " + _LF_SIGNALS_TEXT
+    + " and the unit impulse",
+    grid=_sosfilt_grid,
+    mpmath_fn=_mp_sosfilt,
+    scipy_name="scipy.signal.sosfilt",
+    scipy_fn=_sc_sosfilt,
+)
+
+
+def _sosfiltfilt_parts(sos, x) -> list:
+    return _sz_sosfiltfilt(_sz_vec(sos), _sz_vec(x))
+
+
+def _mp_sosfiltfilt(sos, x):
+    return _mp_doubles(_sosfiltfilt_parts(sos, x))
+
+
+def _sosfiltfilt_scales(sos: tuple, x: tuple):
+    with mpmath.workdps(30):
+        return {"y": _sizes(_sosfiltfilt_parts(sos, x))}
+
+
+def _sc_sosfiltfilt(sos: list, x: list):
+    return list(sg.sosfiltfilt(np.array(sos).reshape(-1, 6), x))
+
+
+def _sosfiltfilt_tags(sos: tuple, x: tuple) -> list[str]:
+    """Undefined (pole) where the signal is not longer than the padding."""
+    return [POLE] if len(x) <= _sos_padlen(sos) else []
+
+
+def _sosfiltfilt_grid() -> list[tuple]:
+    grid = [(_sos_design(*d), _lf_signal(k, 48)) for d in _SOS_DESIGNS for k in range(3)]
+    sos = _sos_design(*_SOS_DESIGNS[3])  # bandpass, two sections: padding 15
+    return grid + [(sos, _lf_signal(0, 15)), (sos, _lf_signal(0, 14))]
+
+
+SOSFILTFILT = Spec(
+    name="sosfiltfilt",
+    description=(
+        "Forward-backward filter with second-order sections, "
+        "scipy.signal.sosfiltfilt(sos, x) (padtype 'odd'): the signal extended at each end "
+        "by its odd reflection over 3 (2 n + 1 - min(#(b2 = 0), #(a2 = 0))) samples for n "
+        "sections, filtered forward by sosfilt from sosfilt_zi(sos) x_ext[0], then backward "
+        "from sosfilt_zi(sos) y[-1], the padding cut off. Input sos flattened row by row. "
+        "Output: y, one value per input sample (none where the signal is not longer than "
+        "the padding: undefined, SciPy raises ValueError)"
+    ),
+    inputs=("sos", "x"),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            _LF_SIZE_RULE + "; each section's output size feeds the next, and the initial "
+            "states (sosfilt_zi: each section's lfilter_zi times the gains before it) carry "
+            "their own sizes",
+        ),
+    ),
+    scale_fn=_sosfiltfilt_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the rounding size of SciPy's recursions as the scale: SciPy is "
+        "within 2^-48 max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of more "
+        "than 25"
+    ),
+    grid_description=_SOS_DESIGNS_TEXT + "; each on 48 samples of " + _LF_SIGNALS_TEXT
+    + "; and the bandpass design (two sections, padding 15) on 15 and 14 decimals "
+    "(tagged pole: not longer than the padding)",
+    grid=_sosfiltfilt_grid,
+    mpmath_fn=_mp_sosfiltfilt,
+    scipy_name="scipy.signal.sosfiltfilt",
+    scipy_fn=_sc_sosfiltfilt,
+    input_tags=_sosfiltfilt_tags,
+)
+
+
+# filtfilt and lfilter on Butterworth designs: butter(n, Wn, btype) from this
+# file's butter reference at the working precision (its rounding sizes are the
+# coefficients' sizes), then the filter. The butterworth crate designs and
+# filters in one call (Filter::new with sample rate 2, so its cutoff is Wn).
+
+_FF_DESIGNS = (
+    (1, (0.3,), 0),
+    (2, (0.3,), 0),
+    (4, (0.3,), 0),
+    (6, (0.5,), 0),
+    (2, (0.3,), 1),
+    (3, (0.5,), 1),
+    (4, (0.3,), 1),
+    (2, (0.2, 0.5), 2),
+    (3, (0.2, 0.5), 2),
+    (2, (0.2, 0.5), 3),
+)
+
+_FF_DESIGNS_TEXT = (
+    "Butterworth designs (n, Wn, type): lowpass (1, 0.3), (2, 0.3), (4, 0.3), (6, 0.5); "
+    "highpass (2, 0.3), (3, 0.5), (4, 0.3); bandpass (2, [0.2, 0.5]), (3, [0.2, 0.5]); "
+    "bandstop (2, [0.2, 0.5]) (types coded 0 lowpass, 1 highpass, 2 bandpass, 3 bandstop)"
+)
+
+
+def _ff_design(n, wn, btype) -> tuple[list, list]:
+    return _butter_parts(n, list(wn), btype, 0)
+
+
+def _lfilter_butter_parts(n, wn, btype, x) -> list:
+    b, a = _ff_design(n, wn, btype)
+    return _sz_lfilter(b, a, _sz_vec(x))
+
+
+def _mp_lfilter_butter(n, wn, btype, x):
+    return _mp_doubles(_lfilter_butter_parts(n, wn, btype, x))
+
+
+def _lfilter_butter_scales(n: float, wn: tuple, btype: float, x: tuple):
+    with mpmath.workdps(30):
+        return {"y": _sizes(_lfilter_butter_parts(mpmath.mpf(n), wn, btype, x))}
+
+
+def _sc_lfilter_butter(n: float, wn: list, btype: float, x: list):
+    b, a = sg.butter(int(n), _sc_wn(wn), btype=_BTYPES[int(btype)])
+    return list(sg.lfilter(b, a, x))
+
+
+def _lfilter_butter_grid() -> list[tuple]:
+    return [
+        (float(n), wn, float(t), _lf_signal(k, 40)) for n, wn, t in _FF_DESIGNS for k in range(4)
+    ]
+
+
+_FF_SIZE_RULE = (
+    _LF_SIZE_RULE + "; the coefficients' sizes s(b_k), s(a_k) are those of the butter "
+    "reference (SciPy's design formula sequence)"
+)
+
+LFILTER_BUTTER = Spec(
+    name="lfilter_butter",
+    description=(
+        "A Butterworth filter applied once: scipy.signal.lfilter(b, a, x) with "
+        "b, a = scipy.signal.butter(n, Wn, btype) (digital). Output: y, one value per input "
+        "sample"
+    ),
+    inputs=("n", "wn", "btype", "x"),
+    outputs=("y",),
+    scale_formulas=(("y", _FF_SIZE_RULE),),
+    scale_fn=_lfilter_butter_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the rounding size of SciPy's design and recursion as the scale: "
+        "SciPy is within 2^-48 max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of "
+        "more than 25"
+    ),
+    grid_description=_FF_DESIGNS_TEXT + "; each on 40 samples of " + _LF_SIGNALS_TEXT
+    + " and the unit impulse",
+    grid=_lfilter_butter_grid,
+    mpmath_fn=_mp_lfilter_butter,
+    scipy_name="scipy.signal.lfilter(*scipy.signal.butter(n, Wn, btype), x)",
+    scipy_fn=_sc_lfilter_butter,
+)
+
+
+def _filtfilt_parts(n, wn, btype, padlen, x) -> list:
+    b, a = _ff_design(n, wn, btype)
+    return _sz_filtfilt(b, a, _sz_vec(x), int(padlen))
+
+
+def _mp_filtfilt(n, wn, btype, padlen, x):
+    return _mp_doubles(_filtfilt_parts(n, wn, btype, padlen, x))
+
+
+def _filtfilt_scales(n: float, wn: tuple, btype: float, padlen: float, x: tuple):
+    with mpmath.workdps(30):
+        return {"y": _sizes(_filtfilt_parts(mpmath.mpf(n), wn, btype, padlen, x))}
+
+
+def _sc_filtfilt(n: float, wn: list, btype: float, padlen: float, x: list):
+    b, a = sg.butter(int(n), _sc_wn(wn), btype=_BTYPES[int(btype)])
+    return list(sg.filtfilt(b, a, x, padlen=int(padlen)))
+
+
+def _filtfilt_tags(n: float, wn: tuple, btype: float, padlen: float, x: tuple) -> list[str]:
+    """Undefined (pole) where the signal is not longer than the padding."""
+    return [POLE] if len(x) <= padlen else []
+
+
+def _filtfilt_grid() -> list[tuple]:
+    grid = []
+    for n, wn, t in _FF_DESIGNS:
+        order = n * (2 if t >= 2 else 1)
+        for pad in (3 * order, 3 * (order + 1)):
+            grid += [(float(n), wn, float(t), float(pad), _lf_signal(k, 40)) for k in range(3)]
+    low2 = (2.0, (0.3,), 0.0)
+    grid.append((*low2, 0.0, _lf_signal(0, 40)))
+    grid += [(*low2, 6.0, _lf_signal(0, m)) for m in (7, 6, 5)]
+    return grid
+
+
+FILTFILT = Spec(
+    name="filtfilt",
+    description=(
+        "Forward-backward Butterworth filter, scipy.signal.filtfilt(b, a, x, padlen) with "
+        "b, a = scipy.signal.butter(n, Wn, btype) (padtype 'odd', method 'pad'): the signal "
+        "extended at each end by its odd reflection over padlen samples, filtered forward "
+        "by lfilter from lfilter_zi(b, a) x_ext[0], then backward from lfilter_zi(b, a) "
+        "y[-1], the padding cut off. Output: y, one value per input sample (none where the "
+        "signal is not longer than padlen: undefined, SciPy raises ValueError)"
+    ),
+    inputs=("n", "wn", "btype", "padlen", "x"),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            _FF_SIZE_RULE + "; the initial states (lfilter_zi times the first sample) carry "
+            "their own sizes",
+        ),
+    ),
+    scale_fn=_filtfilt_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the rounding size of SciPy's design and recursions as the scale: "
+        "SciPy is within 2^-48 max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of "
+        "more than 25"
+    ),
+    grid_description=_FF_DESIGNS_TEXT + "; each with padlen 3 N (the butterworth crate's "
+    "default) and 3 (N + 1) (SciPy's default) for the filter's order N (2 n for band "
+    "filters), on 40 samples of " + _LF_SIGNALS_TEXT + "; butter(2, 0.3) with padlen 0 on "
+    "40 decimals, and with padlen 6 on 7, 6 and 5 decimals (6 and 5 tagged pole: not longer "
+    "than padlen)",
+    grid=_filtfilt_grid,
+    mpmath_fn=_mp_filtfilt,
+    scipy_name="scipy.signal.filtfilt(*scipy.signal.butter(n, Wn, btype), x, padlen=padlen)",
+    scipy_fn=_sc_filtfilt,
+    input_tags=_filtfilt_tags,
+)
+
+
+# Savitzky-Golay filter (scipy.signal.savgol_filter). Every output element is
+# the deriv-th derivative, divided by delta^deriv, of the least-squares
+# polynomial of degree polyorder through a window of the (extended) signal:
+# centred on the element for modes mirror, constant, nearest and wrap (the
+# extension of ndimage.convolve1d), and for mode interp also at the first and
+# last window_length // 2 elements, where the polynomial fitted to the first
+# or last window_length samples is evaluated at the element's position. The
+# reference computes these weights exactly in rationals (the normal equations
+# solved by Gauss-Jordan elimination) from the exact double inputs.
+
+_SG_MODES = ("interp", "mirror", "constant", "nearest", "wrap")
+
+
+def _frac_inverse(m: list[list[Fraction]]) -> list[list[Fraction]]:
+    """The exact inverse of a nonsingular square matrix (Gauss-Jordan)."""
+    n = len(m)
+    aug = [[*row, *(Fraction(int(i == j)) for j in range(n))] for i, row in enumerate(m)]
+    for col in range(n):
+        piv = next(r for r in range(col, n) if aug[r][col] != 0)
+        aug[col], aug[piv] = aug[piv], aug[col]
+        p = aug[col][col]
+        aug[col] = [v / p for v in aug[col]]
+        for r in range(n):
+            if r != col and aug[r][col] != 0:
+                f = aug[r][col]
+                aug[r] = [v - f * w for v, w in zip(aug[r], aug[col], strict=True)]
+    return [row[n:] for row in aug]
+
+
+def _sg_weights(positions: list[int], order: int, deriv: int, t0: Fraction) -> list[Fraction]:
+    """Weights e with sum_j e_j x_j the deriv-th derivative at t0 of the
+    least-squares polynomial of degree `order` through (positions_j, x_j)."""
+    m = order + 1
+    v = [[Fraction(t) ** k for k in range(m)] for t in positions]
+    gram = [[sum(row[i] * row[j] for row in v) for j in range(m)] for i in range(m)]
+    inv = _frac_inverse(gram)
+    d = [
+        Fraction(math.factorial(k) // math.factorial(k - deriv)) * t0 ** (k - deriv)
+        if k >= deriv
+        else Fraction(0)
+        for k in range(m)
+    ]
+    u = [sum(d[k] * inv[k][i] for k in range(m)) for i in range(m)]
+    return [sum(u[i] * row[i] for i in range(m)) for row in v]
+
+
+def _sg_index(i: int, n: int, mode: str) -> int | None:
+    """ndimage's extension of index i into 0 .. n - 1 (None: the constant)."""
+    if 0 <= i < n:
+        return i
+    if mode == "constant":
+        return None
+    if mode == "nearest":
+        return min(max(i, 0), n - 1)
+    if mode == "wrap":
+        return i % n
+    period = 2 * (n - 1)  # mirror: d c b | a b c d | c b a
+    i %= period
+    return i if i < n else period - i
+
+
+def _sg_terms(n: int, window: int, order: int, deriv: int, mode: str) -> list[list[tuple]]:
+    """For each output, the terms (sample index, or None for cval; weight) of
+    savgol_filter's weighted sum before the division by delta^deriv. A
+    sample that the extension repeats in one window appears once per
+    occurrence, as SciPy's convolution adds it."""
+    half = window // 2
+    centre = _sg_weights(list(range(-half, half + 1)), order, deriv, Fraction(0))
+    out = []
+    for i in range(n):
+        if mode == "interp" and not half <= i < n - half:
+            start = 0 if i < half else n - window
+            edge = _sg_weights(list(range(window)), order, deriv, Fraction(i - start))
+            out.append([(start + j, e) for j, e in enumerate(edge)])
+        else:
+            ext = "constant" if mode == "interp" else mode
+            out.append(
+                [
+                    (_sg_index(i + j, n, ext), e)
+                    for j, e in zip(range(-half, half + 1), centre, strict=True)
+                ]
+            )
+    return out
+
+
+def _sg_args(window, order, deriv, delta, mode, cval, x):
+    window, order, deriv, mode = int(window), int(order), int(deriv), int(mode)
+    if not (window % 2 == 1 and 0 <= order < window and deriv >= 0 and 0 <= mode < 5):
+        raise ValueError(f"bad savgol_filter inputs {window}, {order}, {deriv}, {mode}")
+    if _SG_MODES[mode] == "interp" and window > len(x):
+        raise ValueError("savgol_filter: mode interp needs window_length <= len(x)")
+    xs = [Fraction(float(v)) for v in x]
+    return window, order, deriv, Fraction(float(delta)), _SG_MODES[mode], Fraction(float(cval)), xs
+
+
+def _sg_exact(window, order, deriv, delta, mode, cval, x) -> tuple[list, list]:
+    """The exact outputs and their rounding sizes (sum of |weight| |sample|
+    over the terms, cval for the constant's, over delta^deriv), as fractions."""
+    window, order, deriv, delta, mode, cval, xs = _sg_args(
+        window, order, deriv, delta, mode, cval, x
+    )
+    scale = delta**deriv
+    ys, ss = [], []
+    for terms in _sg_terms(len(xs), window, order, deriv, mode):
+        vals = [(e, cval if idx is None else xs[idx]) for idx, e in terms]
+        ys.append(sum(e * v for e, v in vals) / scale)
+        ss.append(sum(abs(e * v) for e, v in vals) / scale)
+    return ys, ss
+
+
+def _mp_savgol_filter(window, order, deriv, delta, mode, cval, x):
+    return [_mp_frac(y) for y in _sg_exact(window, order, deriv, delta, mode, cval, x)[0]]
+
+
+def _savgol_filter_scales(window, order, deriv, delta, mode, cval, x: tuple):
+    return {"y": [float(s) for s in _sg_exact(window, order, deriv, delta, mode, cval, x)[1]]}
+
+
+def _sc_savgol_filter(window, order, deriv, delta, mode, cval, x: list):
+    return list(
+        sg.savgol_filter(
+            np.array(x),
+            int(window),
+            int(order),
+            deriv=int(deriv),
+            delta=delta,
+            mode=_SG_MODES[int(mode)],
+            cval=cval,
+        )
+    )
+
+
+_SG_CONFIGS = (
+    (5, 2, 0, 1.0),
+    (5, 2, 1, 1.0),
+    (5, 2, 1, 0.25),
+    (9, 2, 0, 1.0),
+    (7, 3, 0, 1.0),
+    (7, 3, 2, 0.5),
+    (11, 2, 0, 1.0),
+    (3, 1, 0, 1.0),
+    (7, 0, 0, 1.0),
+    (5, 4, 0, 1.0),
+    (5, 2, 3, 1.0),
+)
+
+
+def _savgol_filter_grid() -> list[tuple]:
+    grid = []
+    for w, p, d, delta in _SG_CONFIGS:
+        for mode in range(5):
+            cval = 2.5 if mode == 2 else 0.0
+            grid.append((float(w), float(p), float(d), delta, float(mode), cval, _lf_signal(0, 21)))
+    for w, p, d, delta in _SG_CONFIGS[:3]:
+        for mode in range(5):
+            cval = 2.5 if mode == 2 else 0.0
+            grid.append((float(w), float(p), float(d), delta, float(mode), cval, _lf_signal(2, 21)))
+    return grid
+
+
+SAVGOL_FILTER = Spec(
+    name="savgol_filter",
+    description=(
+        "Savitzky-Golay filter, scipy.signal.savgol_filter(x, window_length, polyorder, "
+        "deriv, delta, mode, cval): each output is the deriv-th derivative, over "
+        "delta^deriv, of the least-squares polynomial of degree polyorder through the "
+        "window_length samples centred on it, the signal extended as ndimage.convolve1d "
+        "does (modes mirror, constant with cval, nearest, wrap); mode interp instead fits "
+        "the first and last window_length samples and evaluates those polynomials at the "
+        "first and last window_length // 2 positions. Modes coded 0 interp, 1 mirror, "
+        "2 constant, 3 nearest, 4 wrap. Output: y, one value per input sample"
+    ),
+    inputs=("window", "polyorder", "deriv", "delta", "mode", "cval", "x"),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            "s_i = sum_t |w_t| |v_t| / delta^deriv over the terms w_t v_t of output i's "
+            "weighted sum (v_t a sample of the extended signal, or cval; a sample the "
+            "extension repeats counted once per term): the size of the sum, weights computed "
+            "exactly in rationals",
+        ),
+    ),
+    scale_fn=_savgol_filter_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the size of the weighted sum as the scale: SciPy (weights by "
+        "least squares, edges by polyfit) is within 2^-48 max(|r|, s) on the grid (tested), "
+        "so 1e-13 leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "(window_length, polyorder, deriv, delta) = (5, 2, 0, 1), (5, 2, 1, 1), "
+        "(5, 2, 1, 0.25), (9, 2, 0, 1), (7, 3, 0, 1), (7, 3, 2, 0.5), (11, 2, 0, 1), "
+        "(3, 1, 0, 1), (7, 0, 0, 1) (moving average), (5, 4, 0, 1) (the identity) and "
+        "(5, 2, 3, 1) (deriv > polyorder: zeros), each in the five modes (cval 2.5 for "
+        "constant, else 0) on 21 decimals ((104729 j + 17) mod 997 - 500) / 1000; the first "
+        "three also on the ramp j/4 (21 samples)"
+    ),
+    grid=_savgol_filter_grid,
+    mpmath_fn=_mp_savgol_filter,
+    scipy_name="scipy.signal.savgol_filter",
+    scipy_fn=_sc_savgol_filter,
+)
+
+
+# Median filter (scipy.signal.medfilt on a 2-D array, square kernel, zero
+# padding). Each output is the middle value of the k x k neighbourhood of
+# doubles: an exact output.
+
+
+def _medfilt_exact(rows, cols, k, x) -> list[float]:
+    rows, cols, k = int(rows), int(cols), int(k)
+    if k % 2 != 1 or rows * cols != len(x) or rows < 1 or cols < 1:
+        raise ValueError(f"bad medfilt inputs {rows}, {cols}, {k}")
+    xs = [float(v) for v in x]
+    h = k // 2
+    out = []
+    for r in range(rows):
+        for c in range(cols):
+            window = [
+                xs[i * cols + j] if 0 <= i < rows and 0 <= j < cols else 0.0
+                for i in range(r - h, r + h + 1)
+                for j in range(c - h, c + h + 1)
+            ]
+            out.append(sorted(window)[len(window) // 2])
+    return out
+
+
+def _mp_medfilt(rows, cols, k, x):
+    return [mpmath.mpf(v) for v in _medfilt_exact(rows, cols, k, x)]
+
+
+def _sc_medfilt(rows: float, cols: float, k: float, x: list):
+    a = np.array(x).reshape(int(rows), int(cols))
+    return list(sg.medfilt(a, int(k)).ravel())
+
+
+def _medfilt_signal(n: int, seed: int) -> tuple[float, ...]:
+    """Decimals in [-0.5, 0.5) with repeats; no zeros, so a zero in the output
+    comes from the padding."""
+    out = []
+    for j in range(n):
+        v = ((7919 * j + seed) % 211 - 105) / 100
+        out.append(v if v != 0 else 1.25)
+    return tuple(out)
+
+
+def _medfilt_grid() -> list[tuple]:
+    shapes = (
+        (1, 9, 3),
+        (5, 5, 1),
+        (5, 5, 3),
+        (5, 5, 5),
+        (6, 8, 3),
+        (6, 8, 5),
+        (6, 8, 7),
+        (7, 4, 3),
+        (10, 10, 7),
+        (9, 12, 9),
+        (3, 3, 7),
+    )
+    return [(float(r), float(c), float(k), _medfilt_signal(r * c, 31 * r + c)) for r, c, k in shapes]
+
+
+MEDFILT = Spec(
+    name="medfilt",
+    description=(
+        "Median filter, scipy.signal.medfilt(x, kernel_size=k) on a rows x cols array with a "
+        "square k x k kernel: each output is the middle value of the k^2 samples around it, "
+        "outside the array counted as 0. Input x flattened row by row. Output: y, flattened "
+        "the same way (exact: a median is one of the samples)"
+    ),
+    inputs=("rows", "cols", "k", "x"),
+    outputs=("y",),
+    exact_outputs=("y",),
+    tolerance=1e-13,
+    tolerance_reason="Exact output (rule C): the median is one of the input doubles or 0",
+    grid_description=(
+        "(rows, cols, k) = (1, 9, 3), (5, 5, 1), (5, 5, 3), (5, 5, 5), (6, 8, 3), (6, 8, 5), "
+        "(6, 8, 7), (7, 4, 3), (10, 10, 7), (9, 12, 9) and (3, 3, 7) (kernel larger than the "
+        "array), on the decimals ((7919 j + 31 rows + cols) mod 211 - 105) / 100 with 0 "
+        "replaced by 1.25 (repeats included)"
+    ),
+    grid=_medfilt_grid,
+    mpmath_fn=_mp_medfilt,
+    scipy_name="scipy.signal.medfilt",
+    scipy_fn=_sc_medfilt,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
@@ -11838,4 +12817,5 @@ ALL: tuple[Spec, ...] = (
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
     BUTTER, IIRFILTER, CHEBY2, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
+    LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
 )  # fmt: skip
