@@ -2,10 +2,13 @@
 
 - **Crate / version:** scirs2-signal 0.6.6 (`window::get_window(name, m, periodic)`)
 - **Severity:** high (silently wrong windows: errors up to 81 relative)
-- **Status:** draft (part 63 spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** bartlett, triang, parzen, nuttall, cosine, barthann, tukey, kaiser
-  (error 1.2e-7) and lanczos, at nearly every length, symmetric and periodic. Correct:
-  hann, hamming, blackman, boxcar, flattop, bohman, blackmanharris, exponential, gaussian.
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 81 added the `get_window` dataset and its tested mpmath route; drafted in the part 63 spot check, 2026-12-11)
+- **Affected inputs:** bartlett and triang at every even length L of the underlying symmetric
+  window (symmetric M even, periodic M odd); parzen, nuttall, cosine, barthann and kaiser
+  (relative error up to 3.1e-8) at every length from 2; tukey (alpha 0.5) wherever
+  alpha (L - 1) / 2 is not a whole number; lanczos at every length from 3 but L = 3.
+  Correct at every point: hann, hamming, blackman, boxcar, flattop, bohman,
+  blackmanharris, exponential, gaussian.
 
 ## Reproduction
 
@@ -22,9 +25,9 @@ fn main() {
 ## Expected
 
 Symmetric windows (`periodic = false`); the crate's tukey uses alpha 0.5 and kaiser beta 8.6,
-so the reference uses the same parameters.
+so the reference uses the same parameters (dataset `get_window`, window codes in its header).
 
-| Window | Crate | True value (closed form) |
+| Window | Crate | mpmath (dataset `get_window`) |
 |---|---|---|
 | bartlett(4) | [0, 0.6667, 1.3333, 0] | [0, 0.6667, 0.6667, 0] |
 | triang(4) | [0.4, 0.8, 0.8, 0.4] | [0.25, 0.75, 0.75, 0.25] |
@@ -36,8 +39,28 @@ so the reference uses the same parameters.
 | kaiser(4, 8.6) | end value 0.0013325139561609265 | 0.0013325139979024198 |
 | lanczos(5) | [0, 2.5e-17, 1, 2.5e-17, 0] | [0, 0.6366, 1, 0.6366, 0] |
 
-Reference: each window's defining formula evaluated in mpmath at 50 and 100 digits
-(kaiser with `mpmath.besseli(0, .)`); SciPy's `get_window` agrees to 1e-15.
+Reference: each window's defining formula (SciPy's, `scipy.signal.windows`) evaluated in
+mpmath at 50 and 100 digits on exact rational sample positions (cospi and sinpi; kaiser with
+`mpmath.besseli`). Second opinion: SciPy's `get_window` agrees within the tolerance at every
+point of the dataset (most within 3 2^-53 of the scale).
+
+## Dataset (part 81)
+
+`reference/data/get_window.jsonl`: 18 window types (the 9 above and the 9 correct ones),
+symmetric lengths 1 to 9, 16, 17, 32, 33, 64 and periodic lengths 2 to 9, 16, 17, 32, 33, 64:
+486 points, judged under rule C with tolerance 1e-13 and the scale in the header (the sum of the
+absolute values of the formula's terms plus the angle's rounding; |w| for the rational windows
+and for gaussian and exponential). The crate is wrong at 196 points, all listed in
+`crates/check-scirs2-signal/src/expected.rs`: barthann 26, bartlett 13, cosine 26, kaiser 26,
+lanczos 23, nuttall 26, parzen 26, triang 13, tukey 17. The other 9 types pass all 234 of their
+points.
+
+Arbiter route (checklist step 2): `test_windows_match_independent_routes` in
+`reference/tests/test_functions.py` compares every window at lengths 2 to 20, 32, 33, 64 and 65
+with a second route (mpmath cos and sin of 2 pi n / (L - 1) for the cosine sums, SciPy's
+branch-by-branch construction for the rational windows, the cosine-lobe autocorrelation by
+quadrature for bohman, `mpmath.sinc` for lanczos, the sin^2 form for tukey, power series for
+gaussian, exponential and the Kaiser I0); they agree to 40 digits.
 
 ## Notes
 
@@ -57,4 +80,10 @@ Reference: each window's defining formula evaluated in mpmath at 50 and 100 digi
 - Off-grid (scratch scan): M from 1 to 100, symmetric and periodic (200 cases per window),
   cases differing from SciPy by more than 1e-11: bartlett 99, triang 99, parzen 198,
   nuttall 198, cosine 198, barthann 198, tukey 149, kaiser 198, lanczos 198.
+- Off-grid against mpmath (part 81 scratch scan, no randomness): the same 200 cases per window
+  less the periodic length 1 (199), judged as the dataset judges them (rule C, 1e-13): wrong
+  cases bartlett 99, triang 99, parzen 198, nuttall 198, cosine 198, barthann 198, tukey 149,
+  kaiser 198 (worst 3.1e-8), lanczos 195; the other 9 types none (worst 6.5e-16, flattop).
+  The periodic length 1 is left out of the dataset: SciPy and the crate return [1], while the
+  definition of the periodic window gives the end of the symmetric window of length 2.
 - Gap-map row `scipy.signal.get_window`.

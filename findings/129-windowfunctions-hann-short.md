@@ -2,7 +2,7 @@
 
 - **Crate / version:** windowfunctions 0.1.1 (`window` with `WindowFunction::Hann`)
 - **Severity:** low (length-1 and length-0 windows only)
-- **Status:** draft (part 63d spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 81 added the `hann` dataset and its tested mpmath route; drafted in the part 63d spot check, 2026-12-11)
 - **Affected inputs:** length 1 with `Symmetry::Symmetric` (NaN; SciPy and NumPy give 1.0) and length 0 (a panic in debug builds from a usize underflow; release returns an empty window). Lengths 2 to 1e6 match the closed form within 5.6e-16 normwise.
 
 ## Reproduction
@@ -37,10 +37,30 @@ note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
 ## Expected
 
+| Input | Crate | mpmath (dataset `hann`) | SciPy |
+|---|---|---|---|
+| M = 1, symmetric | [NaN] | [1] | [1] |
+| M = 0, symmetric | panic (debug build) | [] | [] |
+
 SciPy 1.18.1 `windows.hann(1)` = [1.0] (symmetric and periodic), `numpy.hanning(1)` = [1.0],
-`windows.hann(0)` = []. For N >= 2 the closed form sin^2(pi k / (N - 1)) (or / N for the
-periodic window) in mpmath at 50 digits matches the crate. The periodic N = 1 value 0.0 is the
-closed form; SciPy special-cases it to 1.0, a convention, not counted.
+`windows.hann(0)` = []. The reference takes a window of length 1 to be [1] (SciPy's, NumPy's
+and MATLAB's rule; the formula divides by M - 1 = 0) and of length 0 to be []. For N >= 2 the
+closed form sin^2(pi k / (N - 1)) (or / N for the periodic window) in mpmath at 50 digits
+matches the crate. The periodic N = 1 value 0.0 is the closed form; SciPy special-cases it to
+1.0, a convention, so the dataset leaves that point out.
+
+## Dataset (part 81)
+
+`reference/data/hann.jsonl`: lengths 0 to 9, 16, 17, 32, 33, 64, 65, 100, 101, 256 and 257,
+symmetric and periodic (39 points; the periodic length 1 left out), judged under rule C with
+tolerance 1e-13 and the scale 1/2 + |cos(pi x)|/2 + |pi x sin(pi x)|/2. The crate is wrong at
+exactly the 2 points above (listed in `crates/check-windowfunctions/src/expected.rs`); the
+periodic length 0 gives [] and passes. SciPy passes every point.
+
+Arbiter route (checklist step 2): `test_hann_is_sine_squared` compares the dataset's formula
+(1/2 + cospi(x)/2) with sin^2(pi n / (L - 1)) at lengths 2 to 20, 32, 33, 64 and 65, and
+`test_windows_match_independent_routes` with the cosine sum at the angle 2 pi n / (L - 1);
+they agree to 45 and 40 digits.
 
 ## Notes
 
@@ -51,4 +71,7 @@ closed form; SciPy special-cases it to 1.0, a convention, not counted.
   probably share the length-1 NaN (not checked).
 - Exhaustive scan (part 63d scratch): N = 1..3000, both symmetries, 6,000 windows against SciPy;
   the only non-finite output is N = 1 symmetric.
+- Off-grid against mpmath (part 81 scratch scan): N = 1..600, both symmetries (1,199 windows,
+  the periodic N = 1 left out), judged as the dataset judges them: the only failure is N = 1
+  symmetric; every other window within 4.1 2^-53 of its scale.
 - Gap-map row `scipy.signal.windows.hann` (`docs/gap-map/spot-checks.csv`).
