@@ -32,6 +32,12 @@ class Spec:
     mpmath_fn and scipy_fn return a sequence, and scale_fn(*inputs) returns
     {output: [s_i, ...]} with one scale per element. Every other output is a
     scalar.
+
+    A scaled output named in `complex_outputs` holds complex elements: its
+    mpmath_fn and scipy_fn return a sequence of complex numbers, the data
+    file stores each element as its real and imaginary parts in turn, and
+    scale_fn gives one scale per complex element (judged by the modulus,
+    rule C's shared rule 2).
     """
 
     name: str
@@ -52,6 +58,12 @@ class Spec:
     # (output, how its scale s_i is computed), written into the header.
     scale_formulas: tuple[tuple[str, str], ...] = ()
     scale_fn: Callable[..., dict[str, list[float]]] | None = None
+    complex_outputs: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        scaled = {name for name, _ in self.scale_formulas}
+        if not set(self.complex_outputs) <= scaled:
+            raise ValueError(f"{self.name}: complex outputs must be scaled array outputs")
 
     def array_outputs(self) -> set[str]:
         """The outputs that are arrays: exact ones and scaled ones."""

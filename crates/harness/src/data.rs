@@ -81,6 +81,10 @@ pub struct Header {
     /// Array outputs judged by rule C, each with the formula of its scale.
     #[serde(default)]
     pub scale: BTreeMap<String, String>,
+    /// Scaled outputs whose elements are complex numbers, stored as the real
+    /// and imaginary parts in turn and judged by the modulus of the error.
+    #[serde(default)]
+    pub complex: Vec<String>,
 }
 
 impl Header {
@@ -90,13 +94,21 @@ impl Header {
         self.exact.iter().any(|n| n == name) || self.scale.contains_key(name)
     }
 
+    /// Whether output `name` holds complex elements (real and imaginary
+    /// parts in turn).
+    #[must_use]
+    pub fn is_complex(&self, name: &str) -> bool {
+        self.complex.iter().any(|n| n == name)
+    }
+
     /// Whether any output is an array.
     #[must_use]
     pub fn has_arrays(&self) -> bool {
         !self.exact.is_empty() || !self.scale.is_empty()
     }
 
-    /// The exact and scaled outputs must be outputs, and no output both.
+    /// The exact and scaled outputs must be outputs, no output both, and
+    /// every complex output a scaled one.
     fn validate(&self) -> Result<(), DataError> {
         let unknown = self
             .exact
@@ -108,6 +120,11 @@ impl Header {
         }
         if let Some(n) = self.exact.iter().find(|n| self.scale.contains_key(*n)) {
             return Err(DataError(format!("header: {n:?} is both exact and scaled")));
+        }
+        if let Some(n) = self.complex.iter().find(|n| !self.scale.contains_key(*n)) {
+            return Err(DataError(format!(
+                "header: complex {n:?} is not a scaled output"
+            )));
         }
         Ok(())
     }
@@ -216,17 +233,22 @@ fn convert(raw: &RawValues, names: &[String], what: &str) -> Result<Values, Data
         .collect()
 }
 
-/// A scalar output has one mpmath value; a scaled output has one finite,
-/// non-negative scale per mpmath element.
+/// A scalar output has one mpmath value; a complex output an even number
+/// (two parts per element); a scaled output one finite, non-negative scale
+/// per mpmath element.
 fn check_shapes(header: &Header, point: &Point) -> Result<(), String> {
     for name in &header.outputs {
         let n = point.mpmath[name].len();
         if !header.is_array(name) && n != 1 {
             return Err(format!("scalar output {name:?} has {n} values"));
         }
+        if header.is_complex(name) && !n.is_multiple_of(2) {
+            return Err(format!("complex output {name:?} has {n} parts"));
+        }
     }
     for (name, s) in &point.scale {
-        if s.len() != point.mpmath[name].len() {
+        let parts = if header.is_complex(name) { 2 } else { 1 };
+        if s.len() * parts != point.mpmath[name].len() {
             return Err(format!("scale of {name:?} has {} values", s.len()));
         }
         if !s.iter().all(|v| v.is_finite() && *v >= 0.0) {
@@ -423,6 +445,35 @@ pub(crate) mod tests {
             err(&sample().replace(r#"{"y":[0.1]},"scipy""#, r#"{"y":[0.1,0.2]},"scipy""#))
                 .contains("scalar output \"y\" has 2 values")
         );
+    }
+
+    /// One point with a complex output `z` (two elements).
+    pub(crate) fn complex_text(point: &str) -> String {
+        let head = HEADER
+            .replace(
+                r#""outputs":["y"]"#,
+                r#""outputs":["z"],"scale":{"z":"s"},"complex":["z"]"#,
+            )
+            .replace(r#""points":2"#, r#""points":1"#);
+        format!("{head}\n{point}\n")
+    }
+
+    pub(crate) const COMPLEX_POINT: &str = r#"{"in":{"x":[0.5]},"mpmath":{"z":[3,4,0,1]},"scipy":{"z":[3,4,0,1]},"scale":{"z":[1,2]}}"#;
+
+    #[test]
+    fn parses_complex_outputs_as_parts_with_one_scale_per_element() {
+        let d = Dataset::parse(&complex_text(COMPLEX_POINT)).unwrap();
+        assert!(d.header.is_complex("z") && d.header.is_array("z"));
+        assert_eq!(d.points[0].mpmath["z"], vec![3.0, 4.0, 0.0, 1.0]);
+        assert_eq!(d.points[0].scale["z"], vec![1.0, 2.0]);
+        assert!(!Dataset::parse(&sample()).unwrap().header.is_complex("y"));
+        let bad = |from: &str, to: &str| err(&complex_text(&COMPLEX_POINT.replace(from, to)));
+        assert!(bad("[3,4,0,1]},", "[3,4,0]},").contains("complex output \"z\" has 3 parts"));
+        assert!(bad("[1,2]}", "[1,2,3,4]}").contains("scale of \"z\" has 4 values"));
+        assert!(bad("[1,2]}", "[1]}").contains("scale of \"z\" has 1 values"));
+        let unscaled =
+            complex_text(COMPLEX_POINT).replace(r#""complex":["z"]"#, r#""complex":["w"]"#);
+        assert!(err(&unscaled).contains("complex \"w\" is not a scaled output"));
     }
 
     #[test]

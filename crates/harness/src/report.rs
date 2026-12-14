@@ -190,8 +190,13 @@ pub fn render(crate_name: &str, version: &str, results: &[FunctionResult]) -> St
                 rule.push(format!("exact: {}", h.exact.join(", ")));
             }
             for (name, formula) in &h.scale {
+                let modulus = if h.is_complex(name) {
+                    " (complex: |.| is the modulus)"
+                } else {
+                    ""
+                };
                 rule.push(format!(
-                    "{name}: |v - r| <= T max(|r|, s) with s = {formula}"
+                    "{name}: |v - r| <= T max(|r|, s){modulus} with s = {formula}"
                 ));
             }
             let _ = writeln!(out, "- **Array outputs (rule C):** {}", rule.join("; "));
@@ -316,6 +321,29 @@ mod tests {
         let md = render("t", "1", &[check.run_on(data, |_| Outcome::scalar(0.0))]);
         assert!(md.contains("| 1 | 0 | 0 | 0 | 0 | 0 | 1 | - |"), "{md}");
         assert!(!md.contains("Worst case"));
+    }
+
+    #[test]
+    fn renders_the_complex_rule_and_complex_elements() {
+        let check = Check {
+            function: "t::z",
+            dataset: "z",
+            expected: &[],
+        };
+        let data = Dataset::parse(&crate::data::tests::complex_text(
+            crate::data::tests::COMPLEX_POINT,
+        ))
+        .unwrap();
+        let r = check.run_on(data, |_| Outcome::Value(vec![vec![3.0, 4.0, 0.5, -1.0]]));
+        let md = render("t", "1", &[r]);
+        assert!(
+            md.contains("z: |v - r| <= T max(|r|, s) (complex: |.| is the modulus) with s = s\n"),
+            "{md}"
+        );
+        assert!(
+            md.contains("z[1] = 5e-1-1e0i, mpmath 0e0+1e0i (1 of 2 fail)"),
+            "{md}"
+        );
     }
 
     #[test]

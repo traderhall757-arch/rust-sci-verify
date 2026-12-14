@@ -37,14 +37,27 @@ Every **following line** is one point:
     `"scale":{"prominences":[2.0,1.5]}`.
 
   An output is never both. Lists may be empty (no peaks). The reader rejects
-  an unknown name, a scale list whose length differs from the mpmath list,
-  and a negative or non-finite scale. The SciPy lists may have another
-  length (SciPy can be wrong about the shape too). Example (`find_peaks`):
+  an unknown name, a scale list whose length differs from the number of
+  mpmath elements, and a negative or non-finite scale. The SciPy lists may
+  have another length (SciPy can be wrong about the shape too). Example
+  (`find_peaks`):
 
   ```json
   {"in":{"x":[0,2,2,0],"height":["nan"],"threshold":["nan"],"distance":["nan"],"prominence":["nan"]},
    "mpmath":{"peaks":[1],"prominences":[2]},"scipy":{"peaks":[1],"prominences":[2]},
    "scale":{"prominences":[2]}}
+  ```
+- **Complex outputs**: a third optional header field, `"complex": ["z"]`,
+  names scaled outputs whose elements are complex numbers. Their lists hold
+  each element's real and imaginary parts in turn (`[re_0, im_0, re_1, im_1,
+  ...]`), and the scale list has one value per complex element (half as
+  long); each element is judged by the modulus of its error (conventions,
+  shared rule 2). The reader rejects a complex output that is not scaled
+  and an odd number of mpmath parts. Example (`hilbert`):
+
+  ```json
+  {"in":{"x":[1.0,0.0,0.0]},"mpmath":{"z":[1.0,0.0,0.0,0.5773502691896257,0.0,-0.5773502691896257]},
+   "scipy":{"z":[1.0,0.0,0.0,0.5773502691896257,0.0,-0.5773502691896257]},"scale":{"z":[1.0,1.0,1.0]}}
   ```
 - Hypothesis tests already use this: a sample is a vector input and the test
   has two scalar outputs, e.g. `ttest_1samp` with inputs `x` (the sample),
@@ -79,6 +92,8 @@ callables, tolerance with its reason, tag rules), test its mpmath route against
 an independent one in `reference/tests/test_functions.py`, regenerate, then add
 a `Check` to each relevant `crates/check-<crate>/src/verify.rs`. For an array
 dataset also set `exact_outputs`, or `scale_formulas` with a `scale_fn`, on the
-`Spec`, and test the scale (see `find_peaks`). Multi-input
+`Spec`, and test the scale (see `find_peaks`); name complex outputs in
+`complex_outputs` (their mpmath and SciPy functions return complex numbers;
+see `hilbert`). Multi-input
 functions list their inputs in the header (e.g. `"inputs":["a","b","x"]`); the
 harness flattens them in that order to match expected failures.

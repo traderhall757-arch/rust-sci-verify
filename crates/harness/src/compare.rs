@@ -40,14 +40,45 @@ pub fn scaled_error(value: f64, reference: f64, scale: f64) -> f64 {
     (value - reference).abs() / reference.abs().max(scale).max(f64::MIN_POSITIVE)
 }
 
+/// Rule C's error of one complex element (shared rule 2: by the modulus):
+/// `|v - r| / max(|r|, scale, f64::MIN_POSITIVE)` with `|.|` the complex
+/// modulus, for `value` = (re, im) and `reference` = (re, im). Identical
+/// parts (equal infinities and two NaNs included) give 0; any other
+/// non-finite part gives infinity.
+#[must_use]
+pub fn complex_error(value: (f64, f64), reference: (f64, f64), scale: f64) -> f64 {
+    #[expect(clippy::float_cmp, reason = "identical parts, as in rel_error")]
+    let same = |a: f64, b: f64| a == b || (a.is_nan() && b.is_nan());
+    if same(value.0, reference.0) && same(value.1, reference.1) {
+        return 0.0;
+    }
+    let finite = [value.0, value.1, reference.0, reference.1];
+    if !finite.iter().all(|v| v.is_finite()) {
+        return f64::INFINITY;
+    }
+    let size = reference.0.hypot(reference.1);
+    (value.0 - reference.0).hypot(value.1 - reference.1) / size.max(scale).max(f64::MIN_POSITIVE)
+}
+
 /// Per-element errors of one output, or `None` when the lengths differ (a
 /// shape mismatch is wrong whatever the overlap holds). Exact outputs give 0
-/// for an identical element and infinity otherwise; scaled outputs use
-/// [`scaled_error`]; scalar outputs [`rel_error`].
+/// for an identical element and infinity otherwise; complex outputs one
+/// [`complex_error`] per element (two stored parts); other scaled outputs
+/// use [`scaled_error`]; scalar outputs [`rel_error`].
 fn element_errors(got: &[f64], point: &Point, header: &Header, name: &str) -> Option<Vec<f64>> {
     let want = &point.mpmath[name];
     if got.len() != want.len() {
         return None;
+    }
+    if header.is_complex(name) {
+        let scale = &point.scale[name];
+        return Some(
+            got.chunks_exact(2)
+                .zip(want.chunks_exact(2))
+                .zip(scale)
+                .map(|((g, w), s)| complex_error((g[0], g[1]), (w[0], w[1]), *s))
+                .collect(),
+        );
     }
     let exact = header.exact.iter().any(|n| n == name);
     let scale = point.scale.get(name);
@@ -113,17 +144,29 @@ pub(crate) fn failing_elements(outcome: &Outcome, point: &Point, header: &Header
                     .max_by(|a, b| a.1.total_cmp(b.1))
                     .map(|(i, _)| i);
                 if let (true, Some(i)) = (failing > 0, worst) {
+                    let (g, w) = if header.is_complex(name) {
+                        (
+                            complex_text(got[2 * i], got[2 * i + 1]),
+                            complex_text(want[2 * i], want[2 * i + 1]),
+                        )
+                    } else {
+                        (format!("{:e}", got[i]), format!("{:e}", want[i]))
+                    };
                     parts.push(format!(
-                        "{name}[{i}] = {:e}, mpmath {:e} ({failing} of {} fail)",
-                        got[i],
-                        want[i],
-                        want.len()
+                        "{name}[{i}] = {g}, mpmath {w} ({failing} of {} fail)",
+                        errors.len()
                     ));
                 }
             }
         }
     }
     parts.join("; ")
+}
+
+/// A complex element for the report, e.g. `1e0-5e-1i`.
+fn complex_text(re: f64, im: f64) -> String {
+    let sign = if im.is_sign_negative() { '-' } else { '+' };
+    format!("{re:e}{sign}{:e}i", im.abs())
 }
 
 /// How one point is judged.
@@ -385,6 +428,58 @@ mod tests {
                 .1
                 .is_infinite()
         );
+    }
+
+    #[test]
+    fn complex_error_cases() {
+        assert_eq!(complex_error((1.0, -2.0), (1.0, -2.0), 0.0).to_bits(), 0);
+        assert_eq!(
+            complex_error((f64::NAN, 0.0), (f64::NAN, 0.0), 0.0).to_bits(),
+            0
+        );
+        assert!(complex_error((f64::NAN, 0.0), (1.0, 0.0), 1.0).is_infinite());
+        assert!(complex_error((1.0, 0.0), (1.0, f64::INFINITY), 1.0).is_infinite());
+        // By the modulus: (3, 4) off (0, 0) is 5 against |r| = 5 or the scale.
+        assert!((complex_error((3.0, 4.0), (0.0, 0.0), 10.0) - 0.5).abs() < 1e-15);
+        assert!((complex_error((6.0, 8.0), (3.0, 4.0), 1.0) - 1.0).abs() < 1e-15);
+        // Only the imaginary part off: still judged against |r|, not im alone.
+        assert!((complex_error((1e6, 1.0), (1e6, 0.0), 0.0) - 1e-6).abs() < 1e-20);
+        // Zero reference and scale: the smallest normal double.
+        let r = complex_error((0.0, 1e-310), (0.0, 0.0), 0.0);
+        assert!((r - 1e-310 / f64::MIN_POSITIVE).abs() < 1e-12);
+    }
+
+    #[test]
+    fn complex_outputs_follow_rule_c_by_modulus() {
+        // z = [3+4i, 0+1i] with scales [1, 2].
+        let d = Dataset::parse(&crate::data::tests::complex_text(
+            crate::data::tests::COMPLEX_POINT,
+        ))
+        .unwrap();
+        let (h, p) = (&d.header, &d.points[0]);
+        let c = |z: Vec<f64>| classify(&Outcome::Value(vec![z]), p, h);
+        assert_eq!(c(vec![3.0, 4.0, 0.0, 1.0]), (Verdict::Pass, 0.0));
+        // 3e-13 and 4e-13 apart: modulus 5e-13 against |r| = 5, error 1e-13.
+        let (v, e) = c(vec![3.0 + 3e-13, 4.0 + 4e-13, 0.0, 1.0]);
+        assert_eq!(v, Verdict::Pass);
+        assert!((e - 1e-13).abs() < 1e-15);
+        // Second element: 1e-13 off in each part against the scale 2.
+        let (v, e) = c(vec![3.0, 4.0, 1e-13, 1.0 + 1e-13]);
+        assert_eq!(v, Verdict::Pass);
+        assert!((e - 2f64.sqrt() * 0.5e-13).abs() < 1e-15);
+        let (v, e) = c(vec![3.0, 4.0, 1e-12, 1.0]);
+        assert_eq!(v, Verdict::CrateWrong);
+        assert!((e - 0.5e-12).abs() < 1e-15);
+        // Shape: an element missing, or a dangling part.
+        assert!(c(vec![3.0, 4.0]).1.is_infinite());
+        assert!(c(vec![3.0, 4.0, 0.0]).1.is_infinite());
+        let f = |z: Vec<f64>| failing_elements(&Outcome::Value(vec![z]), p, h);
+        assert_eq!(
+            f(vec![3.0, 4.0, 0.5, -1.0]),
+            "z[1] = 5e-1-1e0i, mpmath 0e0+1e0i (1 of 2 fail)"
+        );
+        assert_eq!(f(vec![3.0, 4.0, 0.0]), "z: 3 values, expected 4");
+        assert_eq!(f(vec![3.0, 4.0, 0.0, 1.0]), "");
     }
 
     #[test]

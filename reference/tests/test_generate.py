@@ -205,3 +205,47 @@ def test_untagged_nan_element_is_rejected():
     spec = _array_spec(mpmath_fn=lambda x: ([0], [mpmath.nan]), scale_fn=lambda x: {"val": [1.0]})
     with pytest.raises(ValueError, match="untagged"):
         record(spec, ((1.0,),))
+
+
+def _complex_spec(**kw):
+    """One complex output: the input times (1 + 2i)."""
+    base = {
+        "inputs": ("x",),
+        "outputs": ("z",),
+        "scale_formulas": (("z", "|x_i|"),),
+        "scale_fn": lambda x: {"z": [abs(v) for v in x]},
+        "complex_outputs": ("z",),
+        "grid": lambda: [((0.5, -1.0),)],
+        "mpmath_fn": lambda x: [mpmath.mpc(v, 2 * v) for v in x],
+        "scipy_fn": lambda x: [complex(v, 2 * v) for v in x],
+    }
+    base.update(kw)
+    return _spec(**base)
+
+
+def test_complex_outputs_are_stored_as_parts_with_one_scale_per_element():
+    rec = record(_complex_spec(), ((0.5, -1.0),))
+    assert rec["mpmath"] == {"z": [0.5, 1.0, -1.0, -2.0]}
+    assert rec["scipy"] == rec["mpmath"]
+    assert rec["scale"] == {"z": [0.5, 1.0]}
+    assert "tags" not in rec
+    head = header(_complex_spec(), 1)
+    assert head["complex"] == ["z"] and head["scale"] == {"z": "|x_i|"}
+    assert "complex" not in header(_array_spec(), 1)
+    # A real mpmath value in a complex output has imaginary part 0.
+    real = _complex_spec(mpmath_fn=lambda x: [mpmath.mpf(v) for v in x])
+    assert record(real, ((0.5,),))["mpmath"] == {"z": [0.5, 0.0]}
+
+
+def test_complex_scales_count_elements_and_parts_are_checked():
+    two_per_element = _complex_spec(scale_fn=lambda x: {"z": [1.0] * (2 * len(x))})
+    with pytest.raises(ValueError, match="bad scale"):
+        record(two_per_element, ((0.5, -1.0),))
+    big = record(_complex_spec(), ((1e308,),))
+    assert big["tags"] == [OVERFLOW]  # the imaginary part 2e308 overflows
+    unstable = _complex_spec(
+        mpmath_fn=lambda x: [mpmath.mpc(1, (x[0] + mpmath.mpf(10) ** -60 - x[0]) * 10**60)]
+    )
+    assert "unstable-reference" in record(unstable, ((1.0,),))["tags"]
+    with pytest.raises(ValueError, match="complex outputs must be scaled"):
+        _spec(complex_outputs=("y",))
