@@ -7651,7 +7651,6 @@ def test_filter_findings_fail_rule_c():
         assert _rule_c(math.inf, 1e11, 0.0) > t
 
 
-
 # Linear filtering (part 85): lfilter, lfilter_zi, sosfilt, sosfiltfilt,
 # filtfilt, savgol_filter and medfilt.
 
@@ -7692,7 +7691,9 @@ def _to_fr(values):
 
 def _close_fr(got, ref, digits=40):
     m = max([abs(v) for v in ref] + [Fraction(1)])
-    return all(abs(Fraction(g) - r) <= m * Fraction(10) ** -digits for g, r in zip(got, ref, strict=True))
+    return all(
+        abs(Fraction(g) - r) <= m * Fraction(10) ** -digits for g, r in zip(got, ref, strict=True)
+    )
 
 
 def test_lfilter_matches_the_difference_equation():
@@ -7733,9 +7734,11 @@ def test_sosfilt_is_the_cascade_of_its_sections():
 
 def _direct_odd_ext(x, edge):
     x = [_fr(v) for v in x]
-    return [2 * x[0] - x[k] for k in range(edge, 0, -1)] + x + [
-        2 * x[-1] - x[-1 - k] for k in range(1, edge + 1)
-    ]
+    return (
+        [2 * x[0] - x[k] for k in range(edge, 0, -1)]
+        + x
+        + [2 * x[-1] - x[-1 - k] for k in range(1, edge + 1)]
+    )
 
 
 def _direct_zi(b, a):
@@ -7853,7 +7856,16 @@ def test_sosfiltfilt_engine_matches_a_rational_route():
 
 
 @pytest.mark.parametrize(
-    "name", ["LFILTER", "LFILTER_ZI", "SOSFILT", "SOSFILTFILT", "LFILTER_BUTTER", "FILTFILT", "SAVGOL_FILTER"]
+    "name",
+    [
+        "LFILTER",
+        "LFILTER_ZI",
+        "SOSFILT",
+        "SOSFILTFILT",
+        "LFILTER_BUTTER",
+        "FILTFILT",
+        "SAVGOL_FILTER",
+    ],
 )
 def test_filtering_scale_bounds_scipy(name):
     # The tolerance reasons' claim: SciPy is within 2^-48 max(|r|, s), so
@@ -7864,7 +7876,9 @@ def test_filtering_scale_bounds_scipy(name):
     assert spec.tolerance == 1e-13
 
 
-@pytest.mark.parametrize("name", ["LFILTER", "SOSFILT", "SOSFILTFILT", "LFILTER_BUTTER", "FILTFILT"])
+@pytest.mark.parametrize(
+    "name", ["LFILTER", "SOSFILT", "SOSFILTFILT", "LFILTER_BUTTER", "FILTFILT"]
+)
 def test_filtering_allowance_is_at_the_rounding_level(name):
     # The coordinator's part 83 note: an allowance from rounding must stay at
     # the rounding level. T s_i is at most 1e-9 of the signal's size, and an
@@ -7878,7 +7892,12 @@ def test_filtering_allowance_is_at_the_rounding_level(name):
         s = spec.scale_fn(*args)["y"]
         assert max(s) * spec.tolerance <= 1e-9 * size, args[:-1]
         with mpmath.workdps(50):
-            ref = [to_f64(v) for v in spec.mpmath_fn(*[mp(*a) if isinstance(a, tuple) else mpmath.mpf(a) for a in args])]
+            ref = [
+                to_f64(v)
+                for v in spec.mpmath_fn(
+                    *[mp(*a) if isinstance(a, tuple) else mpmath.mpf(a) for a in args]
+                )
+            ]
         moved = [r + 1e-9 * size for r in ref]
         assert max(map(_rule_c, moved, ref, s)) > spec.tolerance
 
@@ -7907,7 +7926,9 @@ def test_savgol_weights_match_mpmath_least_squares_and_reproduce_polynomials():
         exact = p
         for _ in range(deriv):
             exact = [k * c for k, c in enumerate(exact)][1:]
-        want = [sum(c * j**k for k, c in enumerate(exact)) / Fraction(delta) ** deriv for j in range(n)]
+        want = [
+            sum(c * j**k for k, c in enumerate(exact)) / Fraction(delta) ** deriv for j in range(n)
+        ]
         for mode in range(5):
             ys, _ = functions._sg_exact(window, order, deriv, delta, mode, 0.0, x)
             lo, hi = (0, n) if mode == 0 else (window // 2, n - window // 2)
@@ -7935,9 +7956,7 @@ def test_medfilt_matches_numpy_median():
     for rows, cols, k, x in functions.MEDFILT.grid():
         r, c, k = int(rows), int(cols), int(k)
         a = np.pad(np.array(x).reshape(r, c), k // 2)
-        want = [
-            float(np.median(a[i : i + k, j : j + k])) for i in range(r) for j in range(c)
-        ]
+        want = [float(np.median(a[i : i + k, j : j + k])) for i in range(r) for j in range(c)]
         assert [float(v) for v in functions._mp_medfilt(rows, cols, k, mp(*x))] == want
 
 
@@ -7947,7 +7966,9 @@ def test_filtering_findings_fail_rule_c():
     # 097: an even-order highpass filter negated: forward() returns -y.
     args = (4.0, (0.3,), 1.0, functions._lf_signal(0, 40))
     with mpmath.workdps(50):
-        ref = [to_f64(v) for v in functions._mp_lfilter_butter(mpmath.mpf(4), mp(0.3), 1, mp(*args[3]))]
+        ref = [
+            to_f64(v) for v in functions._mp_lfilter_butter(mpmath.mpf(4), mp(0.3), 1, mp(*args[3]))
+        ]
     s = functions._lfilter_butter_scales(*args)["y"]
     assert max(_rule_c(-r, r, si) for r, si in zip(ref, s, strict=True)) > t
     # 099: the crate's (5, 2) interp taps with 8 digits: 9.99999989999999883 for 10.

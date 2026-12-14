@@ -12084,7 +12084,8 @@ LFILTER = Spec(
         "[1, 2, 1]/[4, -2, 0.5] (a_0 = 4), [0.1, 0.2, 0.3, 0.4]/[1, 0.5] (b longer), "
         "[2]/[1, -1.2, 0.81] (a longer), the pure gain [3]/[2]; and butter(2, 0.3), "
         "butter(4, 0.3), butter(3, 0.5, 'highpass'), butter(2, [0.2, 0.5], 'bandpass') from "
-        "this file's butter reference, rounded once. Each on 32 samples of " + _LF_SIGNALS_TEXT
+        "this file's butter reference, rounded once. Each on 32 samples of "
+        + _LF_SIGNALS_TEXT
         + " and the unit impulse"
     ),
     grid=_lfilter_grid,
@@ -12149,10 +12150,12 @@ LFILTER_ZI = Spec(
     scale_formulas=(
         (
             "zi",
-            "the rounding size of SciPy's formula sequence (normalise by a_0, y_inf = "
-            "sum(b)/sum(a), the terms b_j - y_inf a_j summed from the end): a sum keeps the "
-            "sizes of its terms, a product or quotient carries its operands' excess over "
-            "their absolute values to first order",
+            (
+                "the rounding size of SciPy's formula sequence (normalise by a_0, y_inf = "
+                "sum(b)/sum(a), the terms b_j - y_inf a_j summed from the end): a sum keeps the "
+                "sizes of its terms, a product or quotient carries its operands' excess over "
+                "their absolute values to first order"
+            ),
         ),
     ),
     scale_fn=_lfilter_zi_scales,
@@ -12192,8 +12195,10 @@ def _sos_design(n: int, wn: tuple[float, ...], btype: int) -> tuple[float, ...]:
             upper = [r for r in roots if mpmath.im(r) > 0]
             real = [mpmath.re(r) for r in roots if mpmath.im(r) == 0]
             out = [(1, -2 * mpmath.re(r), abs(r) ** 2) for r in upper]
-            out += [(1, -(real[i] + real[i + 1]), real[i] * real[i + 1])
-                    for i in range(0, len(real) - 1, 2)]
+            out += [
+                (1, -(real[i] + real[i + 1]), real[i] * real[i + 1])
+                for i in range(0, len(real) - 1, 2)
+            ]
             if len(real) % 2:
                 out.append((1, -real[-1], 0))
             return out
@@ -12263,7 +12268,9 @@ SOSFILT = Spec(
         "within 2^-48 max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of more "
         "than 25"
     ),
-    grid_description=_SOS_DESIGNS_TEXT + "; each on 48 samples of " + _LF_SIGNALS_TEXT
+    grid_description=_SOS_DESIGNS_TEXT
+    + "; each on 48 samples of "
+    + _LF_SIGNALS_TEXT
     + " and the unit impulse",
     grid=_sosfilt_grid,
     mpmath_fn=_mp_sosfilt,
@@ -12328,7 +12335,9 @@ SOSFILTFILT = Spec(
         "within 2^-48 max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of more "
         "than 25"
     ),
-    grid_description=_SOS_DESIGNS_TEXT + "; each on 48 samples of " + _LF_SIGNALS_TEXT
+    grid_description=_SOS_DESIGNS_TEXT
+    + "; each on 48 samples of "
+    + _LF_SIGNALS_TEXT
     + "; and the bandpass design (two sections, padding 15) on 15 and 14 decimals "
     "(tagged pole: not longer than the padding)",
     grid=_sosfiltfilt_grid,
@@ -12415,7 +12424,9 @@ LFILTER_BUTTER = Spec(
         "SciPy is within 2^-48 max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of "
         "more than 25"
     ),
-    grid_description=_FF_DESIGNS_TEXT + "; each on 40 samples of " + _LF_SIGNALS_TEXT
+    grid_description=_FF_DESIGNS_TEXT
+    + "; each on 40 samples of "
+    + _LF_SIGNALS_TEXT
     + " and the unit impulse",
     grid=_lfilter_butter_grid,
     mpmath_fn=_mp_lfilter_butter,
@@ -12676,10 +12687,12 @@ SAVGOL_FILTER = Spec(
     scale_formulas=(
         (
             "y",
-            "s_i = sum_t |w_t| |v_t| / delta^deriv over the terms w_t v_t of output i's "
-            "weighted sum (v_t a sample of the extended signal, or cval; a sample the "
-            "extension repeats counted once per term): the size of the sum, weights computed "
-            "exactly in rationals",
+            (
+                "s_i = sum_t |w_t| |v_t| / delta^deriv over the terms w_t v_t of output i's "
+                "weighted sum (v_t a sample of the extended signal, or cval; a sample the "
+                "extension repeats counted once per term): the size of the sum, weights computed "
+                "exactly in rationals"
+            ),
         ),
     ),
     scale_fn=_savgol_filter_scales,
@@ -12760,7 +12773,9 @@ def _medfilt_grid() -> list[tuple]:
         (9, 12, 9),
         (3, 3, 7),
     )
-    return [(float(r), float(c), float(k), _medfilt_signal(r * c, 31 * r + c)) for r, c, k in shapes]
+    return [
+        (float(r), float(c), float(k), _medfilt_signal(r * c, 31 * r + c)) for r, c, k in shapes
+    ]
 
 
 MEDFILT = Spec(
