@@ -2648,7 +2648,7 @@ _Updated at the end of every session. Start here._
     outputs; repeated roots in `tf2zpk`; `freqz` with an integer worN (the
     FFT path); fs other than 2. No new finding; nothing went to any other
     project; next finding number 144.
-  - **Part 85** (this PR): filtering. **Datasets:** `lfilter` (44 points:
+  - **Part 85** ([PR #110](https://github.com/traderhall757-arch/rust-sci-verify/pull/110), merged): filtering. **Datasets:** `lfilter` (44 points:
     11 FIR and IIR filters, Butterworth designs among them, on 4 signals of
     32 samples), `lfilter_zi` (12, two pure gains), `sosfilt` (20: five
     Butterworth designs as second-order sections on 4 signals),
@@ -2698,6 +2698,47 @@ _Updated at the end of every session. Start here._
     1-D and with non-square kernels; scirs2-signal's own `filtfilt`,
     `sosfilt` and `medfilt`. Nothing went to any other project; next
     finding number 145.
+  - **Part 86** (this PR): resampling. **Datasets:** `resample` (189
+    points: 24 (length, num) pairs from 1 to 3 up to 33 to 20, odd and even
+    lengths, up and down, num = length; part 82's seven signals per length)
+    and `resample_poly` (319: 11 (up, down) pairs from 1/1 to 5/3 and 2/5,
+    pairs with a common factor among them, on signals of length 1, 3, 8 and
+    17). `resample` is SciPy's real-path definition as a Dirichlet kernel,
+    y_q = (1/n) sum_j x_j D(q/num - j/n), with closed-form sums of cosines
+    at exact rational arguments; `resample_poly` is SciPy's gcd reduction,
+    `firwin` taps with a Kaiser window (beta 5) and the `upfirdn` sum; both
+    in mpmath at 50 and 100 digits, exact zeros of the definition flushed
+    as in part 84. Scales: sum |x| for `resample`, and the summed rounding
+    sizes of the taps (sinc, window, normalisation) times |x| for
+    `resample_poly`, each tested to bound a double evaluation and SciPy
+    (within 2^-48 of max(|r|, s); worst 1.04 and 0.85 units of 2^-53) and
+    to stay at the rounding level. Independent checks: the complex DFT with
+    SciPy's bins and weights, and the full upsample-filter-downsample
+    convolution with a series Kaiser window; random signals up to length
+    300 and 200. **Crates:** `check-sci-rs` now enables sci-rs's `std`
+    feature (which holds the FFT `resample` module; the other sci-rs
+    results are unchanged) and checks `signal::resample::resample`: wrong at
+    110 of 189. `check-scirs2-signal` now checks `resampling::resample_poly`
+    with SciPy's filter (cutoff 1.0 divided by max(up, down), Kaiser beta
+    5.0, half length 10 max / up after reducing): wrong at 222 of 319, right
+    at every point with up = 1. **New findings 145** (sci-rs `resample`
+    drops the bin m // 2 for odd m = min(len, num), so a one-sample signal
+    gives zeros, and does not double the bin num/2 when downsampling to an
+    even num; high, approved) **and 146** (scirs2-signal `resample_poly`
+    repeats the phase-0 branch at every other phase when up > 1, a step
+    hold; the correct `polyphase_sample` runs only when the sum is exactly
+    0.0; high, approved). **Finding 098 stays draft:** rubato's `Fft` is a
+    different algorithm (chunked FFT with its own sinc filter), 2e-4 to
+    1.3e-3 from SciPy's `resample_poly` and about 3e-11 from `resample`
+    even when aligned, so neither dataset can judge it at rounding level.
+    Gap map: the rows keep rubato (the part 62 match) and their scores;
+    total 780.1 unchanged (`docs/gap-map.md`, "Part 86"). Not covered:
+    rubato; `resample` with a window, `t` or the complex path; `resample_poly`
+    with a custom window, `padtype` or an axis; pairs where 10 max is not a
+    multiple of up after reducing (the crate cannot be given SciPy's tap
+    count); scirs2-signal's own `resample` (its own polyphase filter, not
+    SciPy's FFT) and `resample_to_length`. Nothing went to any other
+    project; next finding number 147.
 
 ## Next
 
@@ -2750,9 +2791,9 @@ _Updated at the end of every session. Start here._
      step 3, now scores above special functions, step 2).
    - **Milestone 8, signal first** (owner, "Start Milestone 8",
      2026-12-14): parts 80 to 87, one at a time, each merging its own PR.
-     **80 to 85 are done** (see above). **Next: 86**
-     `resample_poly`/`resample` (098), 87 the convolution checks and the
-     milestone report. For these parts: an
+     **80 to 86 are done** (see above). **Next: 87**, the convolution
+     checks (`convolve`, `correlate`, `fftconvolve`) and the milestone
+     report. For these parts: an
      array output is exact or scaled (`Spec.exact_outputs`,
      `scale_formulas`, `scale_fn`); each scale needs its formula in the
      header and a test that it bounds a sound double evaluation (see

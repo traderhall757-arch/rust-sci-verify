@@ -11,8 +11,9 @@ publish.workspace = true
 [dev-dependencies]
 harness.workspace = true
 # Exact pin: a new sci-rs release is checked by the weekly job first, then
-# adopted here in its own pull request.
-sci-rs = "=0.4.1"
+# adopted here in its own pull request. The `std` feature adds the FFT-based
+# `signal::resample` module (part 86).
+sci-rs = { version = "=0.4.1", features = ["std"] }
 
 [package.metadata.rsv]
 # See scripts/check_api_tests.py.
