@@ -390,6 +390,14 @@ pub(crate) mod tests {
         // Empty arrays are valid.
         let empty = r#"{"in":{"x":[0.5]},"mpmath":{"i":[],"p":[]},"scipy":{"i":[],"p":[]},"scale":{"p":[]}}"#;
         assert!(Dataset::parse(&array_text(empty)).unwrap().points[0].mpmath["i"].is_empty());
+        // Exact outputs alone, or scaled outputs alone, make an array dataset.
+        let exact_only = Dataset::parse(&array_text(ARRAY_POINT)).unwrap().header;
+        let mut h = exact_only.clone();
+        h.scale.clear();
+        assert!(h.has_arrays());
+        let mut h = exact_only;
+        h.exact.clear();
+        assert!(h.has_arrays());
         // Scalar datasets have no array outputs.
         let s = Dataset::parse(&sample()).unwrap();
         assert!(!s.header.has_arrays() && !s.header.is_array("y"));

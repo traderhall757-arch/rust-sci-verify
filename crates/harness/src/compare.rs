@@ -401,6 +401,11 @@ mod tests {
             f(Outcome::Value(vec![vec![2.0, 3.0], vec![0.0, 2.0]])),
             "i[0] = 2e0, mpmath 1e0 (2 of 2 fail)"
         );
+        // An error equal to the tolerance passes, so nothing fails.
+        assert_eq!(
+            f(Outcome::Value(vec![vec![1.0, 4.0], vec![1e-13, 2.0]])),
+            ""
+        );
         // Within tolerance but not identical: nothing fails.
         assert_eq!(
             f(Outcome::Value(vec![vec![1.0, 4.0], vec![1e-14, 2.0]])),
