@@ -6377,3 +6377,235 @@ def test_argrelmax_matches_padding_route_and_scipy():
         got = functions._mp_argrelmax(list(x))
         assert got == _brute_argrelmax(x)
         assert got == list(sg.argrelmax(np.array(x, dtype=float), order=1)[0]), x
+
+
+# Windows (get_window, hann): the formulas are evaluated with cospi and sinpi
+# on exact rational positions; the independent routes below use mpmath.cos and
+# sin of pi times the position, products and identities, a quadrature and
+# power series.
+
+_WINDOW_LENGTHS = (*range(2, 21), 32, 33, 64, 65)
+
+
+def _window_independent(name, length, n):
+    """Sample n of the symmetric window of `length` >= 2 by a second route."""
+    pi = mpmath.pi
+    x = mpmath.mpf(2 * n) / (length - 1) - 1
+    d = min(n, length - 1 - n)
+    if name in functions._COSINE_SUMS:
+        a = [mpmath.mpf(c) for c in functions._COSINE_SUMS[name]]
+        # The angle 2 pi n / (L - 1) from 0, so the odd terms change sign.
+        t = 2 * pi * n / (length - 1)
+        return mpmath.fsum((-1) ** k * a[k] * mpmath.cos(k * t) for k in range(len(a)))
+    if name == "boxcar":
+        return mpmath.mpf(1)
+    if name == "bartlett":
+        # SciPy's two branches.
+        r = Fraction(2 * n, length - 1)
+        return mpmath.mpf(r if n <= Fraction(length - 1, 2) else 2 - r)
+    if name == "triang":
+        # SciPy's construction: half, then mirrored.
+        half = (length + 1) // 2
+        if length % 2 == 0:
+            w = [Fraction(2 * k - 1, length) for k in range(1, half + 1)]
+            w = w + w[::-1]
+        else:
+            w = [Fraction(2 * k, length + 1) for k in range(1, half + 1)]
+            w = w + w[-2::-1]
+        return mpmath.mpf(w[n].numerator) / w[n].denominator
+    if name == "parzen":
+        # (1 - 6 a^2 (1 - a)) inside, 2 (1 - a)^3 outside, a = |u| / (L/2).
+        u = abs(mpmath.mpf(2 * n - (length - 1)) / 2)
+        a = u / (mpmath.mpf(length) / 2)
+        return 1 - 6 * a**2 * (1 - a) if u <= mpmath.mpf(length - 1) / 4 else 2 * (1 - a) ** 3
+    if name == "bohman":
+        # The autocorrelation of one cosine lobe on [-1/2, 1/2], normalised.
+        s = abs(x)
+        if s == 1:
+            return mpmath.mpf(0)
+        lobe = mpmath.quad(lambda t: mpmath.cos(pi * t) * mpmath.cos(pi * (t + s)), [-0.5, 0.5 - s])
+        return 2 * lobe
+    if name == "barthann":
+        f = abs(mpmath.mpf(n) / (length - 1) - mpmath.mpf(1) / 2)
+        return (
+            mpmath.mpf("0.62")
+            - mpmath.mpf("0.48") * f
+            + mpmath.mpf("0.38") * mpmath.cos(2 * pi * f)
+        )
+    if name == "cosine":
+        # cos of the angle measured from the centre.
+        return mpmath.cos(pi / 2 - pi * (2 * n + 1) / (2 * length))
+    if name == "lanczos":
+        return mpmath.sinc(pi * x)
+    if name == "tukey":
+        alpha = mpmath.mpf(functions._TUKEY_ALPHA)
+        if 2 * d >= alpha * (length - 1):
+            return mpmath.mpf(1)
+        # sin^2 form of 1/2 (1 + cos(pi (2 d / (alpha (L - 1)) - 1))).
+        return mpmath.sin(pi * d / (alpha * (length - 1))) ** 2
+    if name in ("gaussian", "exponential"):
+        u = mpmath.mpf(2 * n - (length - 1)) / 2
+        if name == "gaussian":
+            z = u * u / (2 * mpmath.mpf(functions._GAUSSIAN_STD) ** 2)
+        else:
+            z = abs(u) / mpmath.mpf(functions._EXPONENTIAL_TAU)
+        # Power series of exp(-z), every term exact to the working precision.
+        return mpmath.nsum(lambda k: (-z) ** k / mpmath.factorial(k), [0, mpmath.inf])
+    if name == "kaiser":
+        beta = mpmath.mpf(functions._KAISER_BETA)
+
+        def i0(t):
+            return mpmath.nsum(
+                lambda k: (t / 2) ** (2 * k) / mpmath.factorial(k) ** 2, [0, mpmath.inf]
+            )
+
+        return i0(beta * mpmath.sqrt(1 - x * x)) / i0(beta)
+    raise AssertionError(name)
+
+
+def test_windows_match_independent_routes():
+    with mpmath.workdps(50):
+        for name in functions._WINDOWS:
+            for length in _WINDOW_LENGTHS:
+                for n in range(length):
+                    got, _ = functions._window_sample(name, length, n)
+                    want = _window_independent(name, length, n)
+                    assert abs(got - want) <= mpmath.mpf(10) ** -40, (name, length, n)
+
+
+def test_hann_is_sine_squared():
+    with mpmath.workdps(50):
+        for length in _WINDOW_LENGTHS:
+            for n in range(length):
+                got, _ = functions._window_sample("hann", length, n)
+                want = mpmath.sin(mpmath.pi * n / (length - 1)) ** 2
+                assert abs(got - want) <= mpmath.mpf(10) ** -45
+
+
+def test_window_length_rules():
+    with mpmath.workdps(30):
+        for name in functions._WINDOWS:
+            assert functions._window(name, 0, False) == []
+            assert functions._window(name, 0, True) == []
+            assert functions._window(name, 1, False) == [(1, 1)]
+            with pytest.raises(ValueError, match="periodic window of length 1"):
+                functions._window(name, 1, True)
+            # Periodic: the symmetric window one longer, without its last sample.
+            for m in (2, 5, 8):
+                assert functions._window(name, m, True) == functions._window(name, m + 1, False)[:m]
+    with pytest.raises(ValueError, match="bad inputs"):
+        functions._window_args(2.5, 4.0, 0.0)
+    with pytest.raises(ValueError, match="bad inputs"):
+        functions._hann_args(4.0, 0.5)
+    with pytest.raises(ValueError, match="unknown window"):
+        functions._window_sample("dpss", 4, 1)
+
+
+def test_window_exact_zeros_are_exact():
+    # Ends that are exactly 0 must not come out as a tiny residue (which would
+    # differ between 50 and 100 digits).
+    for dps in (50, 100):
+        with mpmath.workdps(dps):
+            for name in ("hann", "blackman", "barthann", "bohman", "lanczos", "tukey", "bartlett"):
+                v, _ = functions._window_sample(name, 9, 0)
+                assert v == 0, name
+
+
+def _careful_rational(name, length, n):
+    """A careful double evaluation of a rational window: integers exact, one
+    division, then a few roundings."""
+    d = min(n, length - 1 - n)
+    if name == "boxcar":
+        return 1.0
+    if name == "bartlett":
+        return (2 * d) / (length - 1)
+    if name == "triang":
+        return (2 * d + 1) / length if length % 2 == 0 else (2 * d + 2) / (length + 1)
+    u2 = abs(2 * n - (length - 1))  # 2 |u|, exact
+    a = u2 / length
+    if 2 * u2 <= length - 1:
+        return 1 - 6 * a * a * (1 - a)
+    b = (length - u2) / length  # 1 - a from integers
+    return 2 * b * b * b
+
+
+def test_window_scale_bounds_a_double_evaluation():
+    # Rule C's scale: SciPy's double evaluation of each transcendental window,
+    # and a careful double evaluation of each rational one, stay within a few
+    # 2^-53 max(|r|, s) for every length up to 300, both symmetries.
+    import scipy.signal as sg
+
+    lengths = (*range(2, 41), 63, 64, 65, 100, 101, 127, 128, 200, 255, 256, 299, 300)
+    rational = ("boxcar", "bartlett", "triang", "parzen")
+    worst = {}
+    with mpmath.workdps(30):
+        for name in functions._WINDOWS:
+            for m in lengths:
+                for periodic in (False, True):
+                    pts = functions._window(name, m, periodic)
+                    if name in rational:
+                        length = m + 1 if periodic else m
+                        got = [_careful_rational(name, length, n) for n in range(m)]
+                    else:
+                        arg = functions._scipy_window_arg(name)
+                        got = list(sg.get_window(arg, m, fftbins=periodic))
+                    for (v, s), y in zip(pts, got, strict=True):
+                        r = to_f64(v)
+                        e = abs(y - r) / max(abs(r), float(s), 2.2e-308)
+                        worst[name] = max(worst.get(name, 0.0), e)
+    for name, e in worst.items():
+        assert e <= 2.0**-48, (name, e / 2.0**-53)
+
+
+def test_window_scales_are_the_written_ones():
+    with mpmath.workdps(30):
+        for window, m, periodic in functions.GET_WINDOW.grid():
+            name, length, per = functions._window_args(window, m, periodic)
+            got = functions._get_window_scales(window, m, periodic)["w"]
+            assert got == [float(s) for _, s in functions._window(name, length, per)]
+            if name in ("boxcar", "bartlett", "triang", "parzen", "gaussian", "exponential"):
+                assert got == [abs(float(v)) for v, _ in functions._window(name, length, per)]
+        for m, sym in functions.HANN.grid():
+            got = functions._hann_scales(m, sym)["w"]
+            assert len(got) == int(m)
+            for (v, s), n in zip(
+                functions._window("hann", int(m), not sym), range(int(m)), strict=True
+            ):
+                if int(m) == 1:
+                    assert s == 1
+                    continue
+                length = int(m) if sym else int(m) + 1
+                x = mpmath.mpf(2 * n) / (length - 1) - 1
+                c = mpmath.cos(mpmath.pi * x)
+                want = (1 + abs(c) + abs(mpmath.pi * x * mpmath.sin(mpmath.pi * x))) / 2
+                assert abs(s - want) <= mpmath.mpf(10) ** -25
+
+
+def _within_rule_c(values, reference, scales, tol):
+    return len(values) == len(reference) and all(
+        abs(v - r) <= tol * max(abs(r), s)
+        for v, r, s in zip(values, reference, scales, strict=True)
+    )
+
+
+def test_window_scipy_agrees_at_every_point():
+    for spec, scales in (
+        (functions.GET_WINDOW, functions._get_window_scales),
+        (functions.HANN, functions._hann_scales),
+    ):
+        for args in spec.grid():
+            with mpmath.workdps(50):
+                ref = [to_f64(v) for v in spec.mpmath_fn(*[mpmath.mpf(a) for a in args])]
+            got = [float(v) for v in spec.scipy_fn(*args)]
+            assert _within_rule_c(got, ref, scales(*args)["w"], spec.tolerance), (spec.name, args)
+
+
+def test_window_parameters_are_the_crate_defaults():
+    # scirs2-signal's get_window fixes these (window/mod.rs); the grid uses them.
+    assert functions._KAISER_BETA == 8.6
+    assert functions._GAUSSIAN_STD == 1.0
+    assert functions._TUKEY_ALPHA == 0.5
+    assert functions._EXPONENTIAL_TAU == 2.0
+    assert functions._scipy_window_arg("hann") == "hann"
+    assert functions._scipy_window_arg("exponential") == ("exponential", None, 2.0)
+    assert len(functions._WINDOWS) == 18

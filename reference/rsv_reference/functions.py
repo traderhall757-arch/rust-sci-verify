@@ -9762,6 +9762,354 @@ ARGRELMAX = Spec(
 )
 
 
+# Arrays: window functions (roadmap step 3; rule C in docs/conventions.md).
+# Each window is SciPy's defining formula (scipy.signal.windows, BSD-3-Clause,
+# read for the definitions only) evaluated in mpmath on exact rational sample
+# positions. A symmetric window of length L has samples n = 0 .. L - 1 at the
+# position x = 2 n / (L - 1) - 1 in [-1, 1]; the periodic window of length M is
+# the symmetric window of length M + 1 without its last sample (SciPy's
+# definition of sym=False). A window of length 1 is [1] (SciPy's, NumPy's and
+# MATLAB's rule: the formulas divide by L - 1 = 0) and of length 0 is [].
+#
+# The scale s_i of an element is the sum of the absolute values of the terms
+# of its formula plus, for each quantity that double precision cannot form
+# exactly (an angle such as pi x, the Kaiser window's Bessel argument), that
+# quantity times the partial derivative of the element by it: a sound
+# evaluation rounds each term and each such quantity once or a few times, so
+# it errs by a small multiple of 2^-53 s_i (tested). The rational windows
+# (boxcar, bartlett, triang, parzen) are rational numbers in n and L that
+# double arithmetic forms within a few ulps, so their scale is |w| (the scalar
+# rule).
+
+_WINDOWS = (
+    "barthann",
+    "bartlett",
+    "blackman",
+    "blackmanharris",
+    "bohman",
+    "boxcar",
+    "cosine",
+    "exponential",
+    "flattop",
+    "gaussian",
+    "hamming",
+    "hann",
+    "kaiser",
+    "lanczos",
+    "nuttall",
+    "parzen",
+    "triang",
+    "tukey",
+)
+
+# The cosine-sum windows: w = sum_k a_k cos(k pi x) (SciPy's general_cosine,
+# whose angle runs from -pi to pi), with SciPy's decimal coefficients.
+_COSINE_SUMS = {
+    "hann": ("0.5", "0.5"),
+    "hamming": ("0.54", "0.46"),
+    "blackman": ("0.42", "0.5", "0.08"),
+    "nuttall": ("0.3635819", "0.4891775", "0.1365995", "0.0106411"),
+    "blackmanharris": ("0.35875", "0.48829", "0.14128", "0.01168"),
+    "flattop": ("0.21557895", "0.41663158", "0.277263158", "0.083578947", "0.006947368"),
+}
+
+# The parameters scirs2-signal's get_window fixes (window/mod.rs), as the
+# doubles it passes; SciPy gets the same doubles: kaiser beta, gaussian std,
+# tukey alpha, exponential tau (centre at the middle).
+_KAISER_BETA = 8.6
+_GAUSSIAN_STD = 1.0
+_TUKEY_ALPHA = 0.5
+_EXPONENTIAL_TAU = 2.0
+
+
+def _mp(q: Fraction) -> mpmath.mpf:
+    return mpmath.mpf(q.numerator) / q.denominator
+
+
+def _cosine_terms(coeffs: list[Fraction], args: list[Fraction]) -> tuple[mpmath.mpf, list]:
+    """sum_k c_k cos(pi q_k) with its terms. A term whose cosine is rational
+    (q_k a whole or half number: +-1 or 0) is summed exactly, so a window
+    value that is exactly 0 (an end of hann, blackman or barthann) comes out
+    exactly 0 at every precision."""
+    exact, rest, terms = Fraction(0), [], []
+    for c, q in zip(coeffs, args, strict=True):
+        if q.denominator == 1:
+            term = c * (1 if q.numerator % 2 == 0 else -1)
+            exact += term
+            terms.append(_mp(term))
+        elif q.denominator == 2:
+            terms.append(mpmath.mpf(0))
+        else:
+            t = _mp(c) * mpmath.cospi(_mp(q))
+            rest.append(t)
+            terms.append(t)
+    return _mp(exact) + mpmath.fsum(rest), terms
+
+
+def _window_sample(name: str, length: int, n: int) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """Sample n of the symmetric window `name` of length >= 2, with its scale,
+    at the working precision."""
+    x = Fraction(2 * n, length - 1) - 1  # exact position in [-1, 1]
+    d = min(n, length - 1 - n)  # samples to the nearer end
+    pi = mpmath.pi
+    mx = mpmath.mpf(x.numerator) / x.denominator
+    if name in _COSINE_SUMS:
+        a = [Fraction(c) for c in _COSINE_SUMS[name]]
+        value, terms = _cosine_terms(a, [k * x for k in range(len(a))])
+        theta = pi * mx
+        slope = theta * mpmath.fsum(-k * _mp(a[k]) * mpmath.sinpi(k * mx) for k in range(len(a)))
+        return value, mpmath.fsum(abs(t) for t in terms) + abs(slope)
+    if name == "boxcar":
+        return mpmath.mpf(1), mpmath.mpf(1)
+    if name in ("bartlett", "triang", "parzen"):
+        if name == "bartlett":
+            w = 1 - abs(x)
+        elif name == "triang":
+            w = Fraction(2 * d + 1, length) if length % 2 == 0 else Fraction(2 * d + 2, length + 1)
+        else:
+            a = abs(Fraction(2 * n - (length - 1), 2)) / Fraction(length, 2)
+            inner = abs(Fraction(2 * n - (length - 1), 2)) <= Fraction(length - 1, 4)
+            w = 1 - 6 * a**2 + 6 * a**3 if inner else 2 * (1 - a) ** 3
+        v = mpmath.mpf(w.numerator) / w.denominator
+        return v, abs(v)
+    if name == "bohman":
+        ax = abs(mx)
+        theta = pi * ax
+        terms = [(1 - ax) * mpmath.cospi(ax), mpmath.sinpi(ax) / pi]
+        slope = theta * (mpmath.cospi(ax) / pi - (1 - ax) * mpmath.sinpi(ax))
+        return mpmath.fsum(terms), mpmath.fsum(abs(t) for t in terms) + abs(slope)
+    if name == "barthann":
+        f = abs(Fraction(n, length - 1) - Fraction(1, 2))
+        mf = mpmath.mpf(f.numerator) / f.denominator
+        theta = 2 * pi * mf
+        c0, c1, c2 = Fraction("0.62"), Fraction("0.48"), Fraction("0.38")
+        value, terms = _cosine_terms([c0 - c1 * f, c2], [Fraction(0), 2 * f])
+        terms = [_mp(c0), -_mp(c1 * f), *terms[1:]]
+        slope = theta * _mp(c2) * mpmath.sinpi(2 * mf)
+        return value, mpmath.fsum(abs(t) for t in terms) + abs(slope)
+    if name == "cosine":
+        q = mpmath.mpf(2 * n + 1) / (2 * length)
+        theta = pi * q
+        v = mpmath.sinpi(q)
+        return v, abs(v) + abs(theta * mpmath.cospi(q))
+    if name == "lanczos":
+        if x == 0:
+            return mpmath.mpf(1), mpmath.mpf(1)
+        theta = pi * mx
+        v = mpmath.sinpi(mx) / theta
+        return v, abs(v) + abs(mpmath.cospi(mx) - v)
+    if name == "tukey":
+        alpha = Fraction(_TUKEY_ALPHA)
+        if 2 * d >= alpha * (length - 1):
+            return mpmath.mpf(1), mpmath.mpf(1)
+        q = Fraction(2 * d) / (alpha * (length - 1)) - 1
+        mq = mpmath.mpf(q.numerator) / q.denominator
+        phi = pi * mq
+        terms = [mpmath.mpf(1) / 2, mpmath.cospi(mq) / 2]
+        slope = phi * mpmath.sinpi(mq) / 2
+        return mpmath.fsum(terms), mpmath.fsum(abs(t) for t in terms) + abs(slope)
+    if name in ("gaussian", "exponential"):
+        u = Fraction(2 * n - (length - 1), 2)  # offset from the centre
+        if name == "gaussian":
+            z = u * u / (2 * Fraction(_GAUSSIAN_STD) ** 2)
+        else:
+            z = abs(u) / Fraction(_EXPONENTIAL_TAU)
+        v = mpmath.exp(-mpmath.mpf(z.numerator) / z.denominator)
+        # The exponent is a double for these parameters (checked), so the
+        # only rounding is the exponential's own.
+        if Fraction(float(z)) != z:
+            raise ValueError(f"{name}({length}): exponent {z} is not a double")
+        return v, abs(v)
+    if name == "kaiser":
+        beta = mpmath.mpf(_KAISER_BETA)
+        q = 1 - x * x  # exact
+        t = beta * mpmath.sqrt(mpmath.mpf(q.numerator) / q.denominator)
+        v = mpmath.besseli(0, t) / mpmath.besseli(0, beta)
+        return v, abs(v) * (1 + t * mpmath.besseli(1, t) / mpmath.besseli(0, t))
+    raise ValueError(f"unknown window {name}")
+
+
+def _window(name: str, m: int, periodic: bool) -> list[tuple[mpmath.mpf, mpmath.mpf]]:
+    """The window as (value, scale) pairs."""
+    if m == 0:
+        return []
+    if m == 1:
+        if periodic:
+            # SciPy returns [1] (its length guard comes before the periodic
+            # extension); the definition gives the first sample of the
+            # symmetric window of length 2 (0 for hann). The two disagree, so
+            # the grid leaves this point out.
+            raise ValueError(f"{name}: periodic window of length 1 is not on the grid")
+        return [(mpmath.mpf(1), mpmath.mpf(1))]
+    length = m + 1 if periodic else m
+    return [_window_sample(name, length, n) for n in range(m)]
+
+
+def _window_args(window, m, periodic) -> tuple[str, int, bool]:
+    code, length = int(window), int(m)
+    if code != window or length != m or periodic not in (0, 1):
+        raise ValueError(f"get_window: bad inputs {window}, {m}, {periodic}")
+    return _WINDOWS[code], length, bool(periodic)
+
+
+def _mp_get_window(window, m, periodic):
+    return [v for v, _ in _window(*_window_args(window, m, periodic))]
+
+
+def _get_window_scales(window: float, m: float, periodic: float):
+    with mpmath.workdps(30):
+        return {"w": [float(s) for _, s in _window(*_window_args(window, m, periodic))]}
+
+
+def _scipy_window_arg(name: str):
+    """SciPy's get_window argument for the parameters above."""
+    if name == "kaiser":
+        return ("kaiser", _KAISER_BETA)
+    if name == "gaussian":
+        return ("gaussian", _GAUSSIAN_STD)
+    if name == "tukey":
+        return ("tukey", _TUKEY_ALPHA)
+    if name == "exponential":
+        return ("exponential", None, _EXPONENTIAL_TAU)
+    return name
+
+
+def _sc_get_window(window: float, m: float, periodic: float):
+    name, length, per = _window_args(window, m, periodic)
+    return list(sg.get_window(_scipy_window_arg(name), length, fftbins=per))
+
+
+def _get_window_grid() -> list[tuple]:
+    sym = (1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 32, 33, 64)
+    cases = []
+    for code in range(len(_WINDOWS)):
+        cases += [(float(code), float(m), 0.0) for m in sym]
+        cases += [(float(code), float(m), 1.0) for m in sym if m > 1]
+    return cases
+
+
+_WINDOW_SCALE = (
+    "the sum of the absolute values of the terms of the window's formula, plus each quantity "
+    "double precision cannot form exactly (the angle pi x, 2 pi |n/(L-1) - 1/2| or "
+    "pi (n + 1/2)/L, the Kaiser argument t = beta sqrt(1 - x^2)) times the element's partial "
+    "derivative by it; |w| for the rational windows (boxcar, bartlett, triang, parzen) and "
+    "for gaussian and exponential, whose exponents are doubles here. A sound double "
+    "evaluation errs by a small multiple of 2^-53 times this (tested)"
+)
+
+GET_WINDOW = Spec(
+    name="get_window",
+    description=(
+        "Window function by name (scipy.signal.get_window(window, M, fftbins=periodic)). Input "
+        "window is a code: 0 barthann, 1 bartlett, 2 blackman, 3 blackmanharris, 4 bohman, "
+        "5 boxcar, 6 cosine, 7 exponential (tau 2, centre at the middle), 8 flattop, "
+        "9 gaussian (std 1), 10 hamming, 11 hann, 12 kaiser (beta = the double 8.6), "
+        "13 lanczos, 14 nuttall, 15 parzen, 16 triang, 17 tukey (alpha 0.5); these are the "
+        "parameters scirs2-signal's get_window fixes. M is the length; periodic 1 gives the "
+        "symmetric window of length M + 1 without its last sample, 0 the symmetric window, "
+        "whose sample n lies at x = 2 n / (M - 1) - 1. Each window is SciPy's defining formula "
+        "(scipy.signal.windows); a window of length 1 is [1]. Output: the window w"
+    ),
+    inputs=("window", "m", "periodic"),
+    outputs=("w",),
+    scale_formulas=(("w", _WINDOW_SCALE),),
+    scale_fn=_get_window_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): with the scale, a sound double evaluation "
+        "is off by a few 2^-53 (tested for every length up to 300, both symmetries: SciPy "
+        "within 2^-48 max(|r|, s) on the transcendental windows, worst 14.5 2^-53 for kaiser "
+        "at length 300; a careful evaluation of the rational windows within 2^-48 |r|), so "
+        "1e-13, the tolerance used where the conditioning is about 1, leaves a margin of more "
+        "than 25. SciPy's rational windows subtract 1 - a and lose up to about L ulps (96 "
+        "2^-53 on this grid), still inside"
+    ),
+    grid_description=(
+        "Every window code; symmetric lengths 1 to 9, 16, 17, 32, 33 and 64, periodic lengths "
+        "2 to 9, 16, 17, 32, 33 and 64 (odd and even, short and long). Length 0 is left out "
+        "(SciPy's get_window refuses it, and so does the crate). The periodic window of length "
+        "1 is left out: SciPy returns [1], while its definition (the symmetric window of "
+        "length 2 without the last sample) gives that window's end value (0 for hann), so the "
+        "answer is a convention"
+    ),
+    grid=_get_window_grid,
+    mpmath_fn=_mp_get_window,
+    scipy_name="scipy.signal.get_window (parameterised windows as tuples)",
+    scipy_fn=_sc_get_window,
+)
+
+
+def _hann_args(m, sym) -> tuple[int, bool]:
+    length = int(m)
+    if length != m or sym not in (0, 1):
+        raise ValueError(f"hann: bad inputs {m}, {sym}")
+    return length, bool(sym)
+
+
+def _mp_hann(m, sym):
+    length, symmetric = _hann_args(m, sym)
+    return [v for v, _ in _window("hann", length, not symmetric)]
+
+
+def _hann_scales(m: float, sym: float):
+    length, symmetric = _hann_args(m, sym)
+    with mpmath.workdps(30):
+        return {"w": [float(s) for _, s in _window("hann", length, not symmetric)]}
+
+
+def _sc_hann(m: float, sym: float):
+    length, symmetric = _hann_args(m, sym)
+    return list(sg.windows.hann(length, sym=symmetric))
+
+
+def _hann_grid() -> list[tuple]:
+    lengths = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 32, 33, 64, 65, 100, 101, 256, 257)
+    cases = [(float(m), 1.0) for m in lengths]
+    cases += [(float(m), 0.0) for m in lengths if m != 1]
+    return cases
+
+
+HANN = Spec(
+    name="hann",
+    description=(
+        "Hann window (scipy.signal.windows.hann(M, sym)): for sym 1, sample n of M is "
+        "w = 1/2 + cos(pi x)/2 with x = 2 n / (M - 1) - 1, that is sin^2(pi n / (M - 1)); "
+        "for sym 0 (periodic), the symmetric window of length M + 1 without its last sample. "
+        "A window of length 1 is [1], of length 0 is []. Output: the window w"
+    ),
+    inputs=("m", "sym"),
+    outputs=("w",),
+    scale_formulas=(
+        (
+            "w",
+            (
+                "1/2 + |cos(pi x)|/2 + |pi x sin(pi x)|/2: the two terms of the formula and the "
+                "angle pi x, which double precision cannot form exactly, times the derivative "
+                "by it; a sound double evaluation errs by a small multiple of 2^-53 times this "
+                "(tested)"
+            ),
+        ),
+    ),
+    scale_fn=_hann_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for get_window: with the scale a sound double evaluation is off by a few 2^-53 "
+        "(tested: SciPy within 2^-48 max(|r|, s) up to length 300, worst 3.1 2^-53), so 1e-13 "
+        "leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "Lengths 0 to 9, 16, 17, 32, 33, 64, 65, 100, 101, 256 and 257, symmetric and "
+        "periodic. The periodic window of length 1 is left out: SciPy returns [1], the "
+        "definition gives 0 (the end of the symmetric window of length 2), so the answer is "
+        "a convention"
+    ),
+    grid=_hann_grid,
+    mpmath_fn=_mp_hann,
+    scipy_name="scipy.signal.windows.hann",
+    scipy_fn=_sc_hann,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
@@ -9788,5 +10136,5 @@ ALL: tuple[Spec, ...] = (
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA,
-    FIND_PEAKS, ARGRELMAX,
+    FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN,
 )  # fmt: skip

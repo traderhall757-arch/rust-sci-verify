@@ -2470,7 +2470,7 @@ _Updated at the end of every session. Start here._
 - **Milestone 8, signal processing first** (owner, "Signal first" and
   "Start Milestone 8", 2026-12-14): parts 80 to 87, one at a time, each
   merging its own PR.
-  - **Part 80** (this PR): array datasets under rule C, and `find_peaks`.
+  - **Part 80** ([PR #105](https://github.com/traderhall757-arch/rust-sci-verify/pull/105), merged): array datasets under rule C, and `find_peaks`.
     **Rule C is in force:** `docs/conventions.md` ("Arrays") has the scaled
     rule |v_i - r_i| <= T max(|r_i|, s_i) and the seven shared rules (shape
     first, complex by modulus, per-element non-finite rules, exact index
@@ -2502,6 +2502,34 @@ _Updated at the end of every session. Start here._
     part 63d's. Gap map: rows `find_peaks` and `argrelmax` now "dataset
     here, crate wrong", next `fix (verified)`. No new finding; nothing went
     to any other project; next finding number 144.
+  - **Part 81** (this PR): window functions. **Datasets:** `get_window`
+    (486 points: 18 window types, coded by number, symmetric lengths 1 to
+    9, 16, 17, 32, 33, 64 and periodic lengths 2 to 9, 16, 17, 32, 33, 64;
+    parameters fixed at scirs2-signal's defaults, kaiser beta 8.6,
+    gaussian std 1, tukey alpha 0.5, exponential tau 2) and `hann`
+    (39 points, lengths 0 to 257, both symmetries). Rule C, tolerance
+    1e-13; each window's scale (its terms' absolute values plus the
+    angle's rounding, |w| for rational windows) is in the header and is
+    tested to bound a careful double evaluation within 2^-48. The
+    reference evaluates the formulas on exact rational sample positions
+    (cospi, sinpi), so exact zeros stay exact; every window is compared
+    with a second route (sin^2 form, quadrature for bohman, power series
+    for gaussian, exponential and the Kaiser I0, SciPy's branch-by-branch
+    rational windows in exact arithmetic). Length 1 is [1] (SciPy, NumPy
+    and MATLAB); the periodic length 1 (SciPy 1, definition the end value)
+    is left out. **Crates:** new `crates/check-scirs2-signal`
+    (scirs2-signal 0.6.6, `window::get_window`): crate wrong at 196 of 486
+    points, in 9 window types (barthann, bartlett, cosine, kaiser,
+    lanczos, nuttall, parzen, triang, tukey); the other 9 pass every
+    point. New `crates/check-windowfunctions` (windowfunctions 0.1.1,
+    Hann): wrong at 2 of 39 (length 1 symmetric gives NaN, length 0
+    symmetric panics). **Findings 092 and 129 approved** (checklist
+    complete), each with an off-grid scan against mpmath. Gap map: rows
+    `get_window` and `windows.hann` now "dataset here, crate wrong", next
+    `fix (verified)`. Not covered: scirs2-signal's other window types
+    (welch, poisson, dpss, kaiser_bessel_derived), other parameter values
+    through `get_window_with_params`, and its own `window::hann`. No new
+    finding; nothing went to any other project; next finding number 144.
 
 ## Next
 
@@ -2554,8 +2582,8 @@ _Updated at the end of every session. Start here._
      step 3, now scores above special functions, step 2).
    - **Milestone 8, signal first** (owner, "Start Milestone 8",
      2026-12-14): parts 80 to 87, one at a time, each merging its own PR.
-     **80 is done** (see above). **Next: 81**, `get_window` and `hann`
-     (draft findings 092, 129), then 82 `hilbert` (091), 83
+     **80 and 81 are done** (see above). **Next: 82**, `hilbert` (091),
+     then 83
      `welch`/`periodogram`/`detrend` (094, 128, 127), 84 filter design
      (095, 114, 123 to 125), 85 `filtfilt`/`savgol`/`lfilter_zi`/`medfilt`
      (097, 099, 126), 86 `resample_poly`/`resample` (098), 87 the
@@ -2572,7 +2600,8 @@ _Updated at the end of every session. Start here._
      (`scripts/select_datasets.py`). Expected failures name whole points:
      keep arrays short so the lists stay small.
    - Draft findings 082 to 143 become approved when a dataset gives each
-     its tested mpmath route (checklist step 2); 093 is approved (part 80).
+     its tested mpmath route (checklist step 2); 093 is approved (part 80),
+     092 and 129 (part 81).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
      every statrs distribution the owner added to Milestone 4 (2026-12-01
