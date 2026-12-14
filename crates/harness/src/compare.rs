@@ -150,16 +150,9 @@ fn matched(got: &[f64], point: &Point, name: &str) -> Vec<f64> {
     let mut levels: Vec<f64> = cost.iter().flatten().copied().collect();
     levels.sort_by(f64::total_cmp);
     levels.dedup();
-    // The smallest level with a perfect matching; the largest always has one.
-    let (mut lo, mut hi) = (0, levels.len().saturating_sub(1));
-    while lo < hi {
-        let mid = usize::midpoint(lo, hi);
-        if pairing(&cost, levels[mid]).is_some() {
-            hi = mid;
-        } else {
-            lo = mid + 1;
-        }
-    }
+    // The smallest level with a perfect matching (binary search: a matching
+    // at one level is one at every larger level, and the largest has one).
+    let lo = levels.partition_point(|t| pairing(&cost, *t).is_none());
     let Some(owner) = levels.get(lo).and_then(|t| pairing(&cost, *t)) else {
         return got.to_vec();
     };
