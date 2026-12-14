@@ -12804,6 +12804,317 @@ MEDFILT = Spec(
 )
 
 
+# Resampling (roadmap step 3, part 86; rule C in docs/conventions.md).
+#
+# Fourier resampling, scipy.signal.resample(x, num) with no window: the real
+# DFT of x keeps the m = min(n, num) lowest frequencies (bins 0 to m // 2); when
+# m is even and num != n the bin m/2 has no partner, so SciPy doubles it when
+# downsampling (it unites the bin pair +-m/2 into the output's Nyquist bin) and
+# halves it when upsampling (it splits the input's Nyquist bin into a pair);
+# then the inverse real DFT of length num, times num / n. For real x this is
+#   y_q = (1/n) sum_j x_j D(q/num - j/n),
+#   D(t) = 1 + sum_{k=1}^{K} 2 cos(2 pi k t) + [m even] c cos(2 pi (m/2) t),
+# with K = (m - 1) // 2 and c = 2 (num < n) or 1 (num >= n). The argument
+# k t is a rational number, so the cosines are taken of exact multiples of pi
+# (cospi), and the sum over j is exact (fsum). The direct complex DFT route of
+# SciPy's other branch (fft, bin copy, ifft) tests this in
+# reference/tests/test_functions.py.
+
+
+def _resample_args(x, num) -> tuple[int, int]:
+    n, m = len(x), int(num)
+    if n == 0 or m != num or m < 1:
+        raise ValueError(f"resample: bad inputs n = {n}, num = {num}")
+    return n, m
+
+
+def _resample_kernel(n: int, num: int) -> list[tuple[int, int]]:
+    """The bins of D(t) as (k, weight) pairs, k = 0 first (see above)."""
+    m = min(n, num)
+    bins = [(0, 1)] + [(k, 2) for k in range(1, (m - 1) // 2 + 1)]
+    if m % 2 == 0:
+        bins.append((m // 2, 2 if num < n else 1))
+    return bins
+
+
+def _resample_terms(n: int, num: int) -> list[list[mpmath.mpf]]:
+    """terms[q][j] = D(q/num - j/n) at the working precision. D depends on
+    r = (q n - j num) / g mod L only (g = gcd(n, num), L = lcm(n, num), the
+    angle theta = 2 pi r / L), so each value is computed once. The paired bins
+    are summed in closed form (Lagrange): sum_{k=1}^{K} cos(k theta) =
+    sin(K theta / 2) cos((K + 1) theta / 2) / sin(theta / 2), and K at r = 0."""
+    lcm = n * num // math.gcd(n, num)
+    bins = _resample_kernel(n, num)
+    paired = (min(n, num) - 1) // 2  # bins 1 .. K, weight 2
+    last = bins[1 + paired :]  # the unpaired bin m/2, if any
+    cache: dict[int, mpmath.mpf] = {}
+
+    def pi_times(num_: int, r: int) -> mpmath.mpf:
+        # The argument num_ r / L as an exact fraction, reduced mod 2.
+        return _mp(Fraction((num_ * r) % (2 * lcm), lcm))
+
+    def d(r: int) -> mpmath.mpf:
+        if r not in cache:
+            if r == 0:
+                total = mpmath.mpf(1 + 2 * paired)
+            else:
+                total = 1 + 2 * (
+                    mpmath.sinpi(pi_times(paired, r))
+                    * mpmath.cospi(pi_times(paired + 1, r))
+                    / mpmath.sinpi(pi_times(1, r))
+                )
+            for k, w in last:
+                total += w * mpmath.cospi(pi_times(2 * k, r))
+            cache[r] = total
+        return cache[r]
+
+    g = n * num // lcm
+    return [[d(((q * n - j * num) // g) % lcm) for j in range(n)] for q in range(num)]
+
+
+def _resample_parts(x: list, num) -> list[_Sized]:
+    n, num = _resample_args(x, num)
+    size = mpmath.fsum(abs(mpmath.mpf(v)) for v in x)
+    out = []
+    for row in _resample_terms(n, num):
+        v = mpmath.fsum(mpmath.mpf(xj) * dj for xj, dj in zip(x, row, strict=True)) / n
+        out.append(_Sized(v, size))
+    return out
+
+
+def _mp_resample(x: list, num):
+    # An exact zero of the definition (an impulse upsampled to a sample time, the
+    # alternating signal downsampled) is left as a residue of about 10^-dps of
+    # sum |x|: flushed to 0 as in the filter designs (_flush).
+    return _mp_doubles(_resample_parts(x, num))
+
+
+def _sc_resample(x: list[float], num: float):
+    return list(sg.resample(np.array(x, dtype=float), int(num)))
+
+
+def _resample_scales(x: tuple[float, ...], num: float):
+    # sum |x_k| in exact rational arithmetic, rounded once (as for hilbert).
+    total = float(sum(Fraction(v) for v in map(abs, x)))
+    return {"y": [total] * int(num)}
+
+
+# (n, num): up and down, odd and even n and num, num a multiple of n and not,
+# and num = n (the identity, through two FFTs).
+_RESAMPLE_PAIRS = (
+    (1, 3), (2, 3), (2, 5), (3, 2), (3, 7), (4, 2), (4, 3), (4, 6), (4, 7), (5, 8), (6, 4),
+    (7, 7), (8, 3), (8, 5), (8, 8), (8, 12), (9, 4), (9, 16), (16, 7), (16, 24), (17, 10),
+    (17, 32), (32, 13), (33, 20),
+)  # fmt: skip
+
+
+def _resample_grid() -> list[tuple]:
+    seen, grid = set(), []
+    for n, num in _RESAMPLE_PAIRS:
+        for x in _hilbert_signals(n):
+            if (x, num) not in seen:
+                seen.add((x, num))
+                grid.append((x, float(num)))
+    return grid
+
+
+RESAMPLE = Spec(
+    name="resample",
+    description=(
+        "Fourier resampling, scipy.signal.resample(x, num) with no window: the real DFT of x "
+        "keeps bins 0 to m // 2 with m = min(n, num); for even m and num != n the bin m/2 is "
+        "doubled (downsampling: the pair +-m/2 united in the output's Nyquist bin) or halved "
+        "(upsampling: the input's Nyquist bin split into a pair); then the inverse real DFT of "
+        "length num, times num / n. Output: y (num samples). mpmath route: "
+        "y_q = (1/n) sum_j x_j D(q/num - j/n) with D(t) = 1 + sum_k 2 cos(2 pi k t) over the "
+        "paired bins plus the unpaired bin's term, cosines of exact rational multiples of pi"
+    ),
+    inputs=("x", "num"),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "sum_k |x_k| for every element: each bin of the real DFT and each sample of its "
+                "inverse is a sum of all the inputs with weights of modulus at most 1, and the "
+                "kept bins are at most n, so a sound double evaluation (two FFTs) errs by a "
+                "small multiple of 2^-53 times this, also where y_q is small or 0 (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_resample_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): with the scale, SciPy's FFT evaluation is "
+        "within 2^-48 max(|r|, s) on the grid and on random signals of lengths up to 300 "
+        "resampled up and down, also with a large offset (tested), so 1e-13, the tolerance "
+        "used where the conditioning is about 1, leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "(n, num) = (1, 3), (2, 3), (2, 5), (3, 2), (3, 7), (4, 2), (4, 3), (4, 6), (4, 7), "
+        "(5, 8), (6, 4), (7, 7), (8, 3), (8, 5), (8, 8), (8, 12), (9, 4), (9, 16), (16, 7), "
+        "(16, 24), (17, 10), (17, 32), (32, 13), (33, 20): up and down, odd and even lengths, "
+        "and num = n; at each length the hilbert grid's signals (impulse, ramp, alternating, "
+        "constant, whole numbers, decimals, decimals times 2^996 and 2^-1000), signals that "
+        "coincide at lengths 1 and 2 once"
+    ),
+    grid=_resample_grid,
+    mpmath_fn=_mp_resample,
+    scipy_name="scipy.signal.resample",
+    scipy_fn=_sc_resample,
+)
+
+
+# Polyphase resampling, scipy.signal.resample_poly(x, up, down) with its default
+# filter (window ('kaiser', 5.0)) and zero padding: after up and down are divided
+# by their gcd, the filter is h = up * firwin(2 L + 1, 1 / max(up, down),
+# window=('kaiser', 5.0)) with L = 10 max(up, down) (the cutoff the double
+# 1. / max(up, down)), and the output is the upsampled signal filtered and taken at
+# the filter's centre:
+#   y_q = sum_j x_j h[q down + L - up j]   (q = 0 .. ceil(n up / down) - 1,
+# terms with the index outside 0 .. 2L left out). The taps are firwin's steps in
+# mpmath (sinc, the Kaiser window from the exact sample position, the scaling to
+# a DC gain of 1), carried as _Sized values; the sum is exact (fsum), so terms
+# that cancel by the filter's symmetry cancel exactly. up = down = 1 returns x.
+
+
+_RESAMPLE_POLY_BETA = 5.0  # SciPy's default window ('kaiser', 5.0)
+
+
+def _kaiser_pairs(length: int, beta: float) -> list[tuple[mpmath.mpf, mpmath.mpf]]:
+    """The symmetric Kaiser window as (value, scale) pairs: the get_window
+    kaiser rule (I0(beta sqrt(1 - x^2)) / I0(beta) at the exact position x, its
+    scale |w| (1 + t I1(t)/I0(t))) with this beta."""
+    if length == 1:
+        return [(mpmath.mpf(1), mpmath.mpf(1))]
+    b = mpmath.mpf(beta)
+    out = []
+    for i in range(length):
+        x = Fraction(2 * i, length - 1) - 1
+        q = 1 - x * x
+        t = b * mpmath.sqrt(_mp(q))
+        v = mpmath.besseli(0, t) / mpmath.besseli(0, b)
+        out.append((v, abs(v) * (1 + t * mpmath.besseli(1, t) / mpmath.besseli(0, t))))
+    return out
+
+
+def _resample_poly_args(x, up, down) -> tuple[int, int]:
+    u, d = int(up), int(down)
+    if len(x) == 0 or u != up or d != down or u < 1 or d < 1:
+        raise ValueError(f"resample_poly: bad inputs n = {len(x)}, up = {up}, down = {down}")
+    g = math.gcd(u, d)
+    return u // g, d // g
+
+
+def _resample_poly_taps(up: int, down: int) -> list[_Sized]:
+    """h = up * firwin(2 L + 1, 1/max, window=('kaiser', beta)), L = 10 max."""
+    rate = max(up, down)
+    half = 10 * rate
+    fc = _Sized(mpmath.mpf(1.0 / rate))  # SciPy's cutoff is the double 1. / max_rate
+    h = []
+    for i, (w, ws) in enumerate(_kaiser_pairs(2 * half + 1, _RESAMPLE_POLY_BETA)):
+        mm = mpmath.mpf(i - half)
+        h.append(fc * _sz_sinc(fc * mm, fc.v * mm) * _Sized(w, ws))
+    total = _Sized(mpmath.fsum(t.v for t in h), mpmath.fsum(t.s for t in h))
+    return [(t / total) * up for t in h]
+
+
+def _resample_poly_parts(x: list, up, down) -> list[_Sized]:
+    u, d = _resample_poly_args(x, up, down)
+    n = len(x)
+    if u == d == 1:
+        return [_Sized(mpmath.mpf(v)) for v in x]
+    h = _resample_poly_taps(u, d)
+    half = (len(h) - 1) // 2
+    n_out = -(-n * u // d)
+    out = []
+    for q in range(n_out):
+        terms = [
+            (mpmath.mpf(xj), h[q * d + half - u * j])
+            for j, xj in enumerate(x)
+            if 0 <= q * d + half - u * j < len(h)
+        ]
+        v = mpmath.fsum(xj * t.v for xj, t in terms)
+        s = mpmath.fsum(abs(xj) * t.s for xj, t in terms)
+        out.append(_Sized(v, s))
+    return out
+
+
+def _mp_resample_poly(x: list, up, down):
+    return _mp_doubles(_resample_poly_parts(x, up, down))
+
+
+def _sc_resample_poly(x: list[float], up: float, down: float):
+    return list(sg.resample_poly(np.array(x, dtype=float), int(up), int(down)))
+
+
+def _resample_poly_scales(x: tuple[float, ...], up: float, down: float):
+    with mpmath.workdps(30):
+        return {"y": _sizes(_resample_poly_parts([mpmath.mpf(v) for v in x], up, down))}
+
+
+# (up, down): integer up and down factors, rational ratios both ways, a pair with
+# a common factor (4, 2 -> 2, 1) and the identity.
+_RESAMPLE_POLY_PAIRS = (
+    (1, 1), (2, 1), (3, 1), (4, 2), (1, 2), (1, 3), (3, 2), (2, 3), (4, 3), (5, 3), (2, 5),
+)  # fmt: skip
+_RESAMPLE_POLY_LENGTHS = (1, 3, 8, 17)
+
+
+def _resample_poly_grid() -> list[tuple]:
+    seen, grid = set(), []
+    for up, down in _RESAMPLE_POLY_PAIRS:
+        for n in _RESAMPLE_POLY_LENGTHS:
+            for x in _hilbert_signals(n):
+                if (x, up, down) not in seen:
+                    seen.add((x, up, down))
+                    grid.append((x, float(up), float(down)))
+    return grid
+
+
+RESAMPLE_POLY = Spec(
+    name="resample_poly",
+    description=(
+        "Polyphase resampling, scipy.signal.resample_poly(x, up, down) with the default "
+        "window ('kaiser', 5.0) and zero padding: up and down divided by their gcd, the filter "
+        "h = up firwin(2 L + 1, 1/max(up, down), window=('kaiser', 5.0)) with L = 10 "
+        "max(up, down), and y_q = sum_j x_j h[q down + L - up j] for q = 0 .. ceil(n up / "
+        "down) - 1 (taps outside the filter left out); up = down = 1 returns x. Output: y. "
+        "mpmath route: firwin's steps (sinc at the double cutoff, the Kaiser window at the "
+        "exact sample position, scaled to a DC gain of 1), then the sum, exactly"
+    ),
+    inputs=("x", "up", "down"),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "sum_j |x_j| size(h[q down + L - up j]), with each tap's rounding size from "
+                "firwin's formula sequence (sinc as sin(pi x)/(pi x), the Kaiser window's scale "
+                "as in get_window, the scaling sum) as for firwin: a sound double evaluation "
+                "errs by a small multiple of 2^-53 times this (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_resample_poly_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the rounding size as the scale: SciPy is within 2^-48 max(|r|, s) "
+        "on the grid and on random signals up to length 200 (tested), so 1e-13 leaves a "
+        "margin of more than 25"
+    ),
+    grid_description=(
+        "(up, down) = (1, 1), (2, 1), (3, 1), (4, 2), (1, 2), (1, 3), (3, 2), (2, 3), (4, 3), "
+        "(5, 3), (2, 5); lengths 1, 3, 8 and 17 with the hilbert grid's signals (impulse, ramp, "
+        "alternating, constant, whole numbers, decimals, decimals times 2^996 and 2^-1000), "
+        "signals that coincide at length 1 once"
+    ),
+    grid=_resample_poly_grid,
+    mpmath_fn=_mp_resample_poly,
+    scipy_name="scipy.signal.resample_poly",
+    scipy_fn=_sc_resample_poly,
+)
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
@@ -12833,4 +13144,5 @@ ALL: tuple[Spec, ...] = (
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
     BUTTER, IIRFILTER, CHEBY2, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
+    RESAMPLE, RESAMPLE_POLY,
 )  # fmt: skip

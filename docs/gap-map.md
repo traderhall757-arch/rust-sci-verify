@@ -1373,3 +1373,28 @@ one-pass filter), `savgol_filter` and `medfilt`.
 
 - The total goes from 775.1 to 780.1; step 3 (signal processing) from 122.5
   (21 rows) to 127.5 (22 rows). The order of the steps is unchanged.
+
+## Part 86: resampling datasets
+
+Part 86 (Milestone 8) added datasets for `resample` and `resample_poly`.
+No gap, score or total changes; the rows keep their part 62 match:
+
+- Both rows are matched to rubato (`Fft`), the most downloaded crate, with
+  draft finding 098 from part 63b's spot check. rubato resamples in chunks
+  with its own sinc filter, so it differs from both SciPy definitions by
+  far more than rounding even when aligned (2e-4 to 1.3e-3 from
+  `resample_poly`, about 3e-11 from `resample`); the datasets cannot judge
+  it, so 098 stays draft and the rows stay `spot check wrong`, next
+  `dataset` (a dataset for rubato would need a filter-accuracy tolerance,
+  a conventions change for the owner).
+- The `other_matches` crates now have datasets and fail them under new
+  high-severity findings: sci-rs `resample` (145, wrong at 110 of 189:
+  the bin m // 2 dropped for odd m, the bin num/2 not doubled when
+  downsampling to an even num) and scirs2-signal `resample_poly` (146,
+  wrong at 222 of 319: a step hold at every phase but 0 when up > 1). For
+  a user who picks either of them the gap is the same high severity; the
+  scores are unchanged.
+
+### Effect on the scores
+
+- None: the total stays 780.1 and step 3 (signal processing) 127.5.

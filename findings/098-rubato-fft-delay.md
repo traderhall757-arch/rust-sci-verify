@@ -2,7 +2,7 @@
 
 - **Crate / version:** rubato 5.1.1 (`Fft` with `Resampler::process_all`, default feature `fft_resampler`)
 - **Severity:** high (silently wrong: errors of 0.08 to 0.18 on a full-scale sine)
-- **Status:** draft (part 63b spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** draft (part 63b spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository can judge rubato; part 86's `resample` and `resample_poly` datasets follow SciPy's definitions, which rubato's chunked FFT with its own filter does not, so it differs from them by far more than rounding even when aligned)
 - **Affected inputs:** every ratio and chunk size for which `fft_size_in` or `fft_size_out` is odd (for example 44100 to 48000 with chunk 1024, FFT sizes 1029 and 1120): the startup delay that `process_all` trims is off by 1/3 to 0.54 of a sample. Separately, the output is one frame too long when input length x ratio is an exact integer that the f64 ratio rounds up.
 
 ## Reproduction
@@ -80,3 +80,9 @@ predicted offset (delay * fs_in / fs_out - floor(fft_size_in / 2)) is non-zero, 
   aligned it is 2e-4 to 1.3e-3 from SciPy's `resample_poly` and 2.7e-11 to 4.3e-11 from
   SciPy's `resample`.
 - Gap-map rows `scipy.signal.resample_poly` and `scipy.signal.resample` (wrong).
+- Part 86 (2026-12-14) added the `resample` and `resample_poly` datasets. They judge sci-rs
+  `resample` (finding 145) and scirs2-signal `resample_poly` (finding 146), which follow
+  SciPy's definitions, but not rubato: its aligned output is still 2e-4 to 1.3e-3 from
+  `resample_poly` and about 3e-11 from `resample`, the filter's own error. A dataset for rubato
+  would compare band-limited signals with a tolerance for the filter's accuracy, a change to
+  the conventions for the owner to decide.

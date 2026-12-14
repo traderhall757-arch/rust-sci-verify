@@ -2,6 +2,7 @@ use harness::{Check, Expected, Outcome, Point, finish};
 use scirs2_signal::detrend::detrend;
 use scirs2_signal::filter::{cheby2, firwin, frequency_response, lfilter, tf_to_zpk};
 use scirs2_signal::hilbert::hilbert;
+use scirs2_signal::resampling::{ResamplingConfig, WindowType, resample_poly};
 use scirs2_signal::savgol_filter;
 use scirs2_signal::window::get_window;
 
@@ -171,6 +172,35 @@ fn savitzky_golay(p: &Point) -> Outcome {
     }
 }
 
+/// Greatest common divisor, to reduce up/down as both libraries do.
+fn gcd(a: usize, b: usize) -> usize {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// `scipy.signal.resample_poly(x, up, down)` on the crate's
+/// `resampling::resample_poly(x, up, down, config)`, configured with SciPy's
+/// default filter: cutoff 1/max(up, down) of Nyquist (`cutoff` 1.0, which the
+/// crate divides by the larger factor), a Kaiser window with beta 5.0, and
+/// 2·10·max + 1 taps. The crate makes 2·half·up + 1 taps, so `half` is
+/// 10·max/up after reducing up/down, a whole number at every dataset pair.
+fn polyphase_resample(p: &Point) -> Outcome {
+    // The factors are small whole numbers (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (up, down) = (p.scalar("up") as usize, p.scalar("down") as usize);
+    let g = gcd(up, down);
+    let (pu, qd) = (up / g, down / g);
+    let config = ResamplingConfig {
+        cutoff: 1.0,
+        window: WindowType::Kaiser { beta: 5.0 },
+        filter_half_length: Some(10 * pu.max(qd) / pu),
+        ..ResamplingConfig::default()
+    };
+    match resample_poly(&p.inputs["x"], up, down, Some(&config)) {
+        Ok(y) => Outcome::Value(vec![y]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
 #[test]
 fn scirs2_signal_matches_reference() {
     let results = [
@@ -249,6 +279,15 @@ fn scirs2_signal_matches_reference() {
             }],
         }
         .run(savitzky_golay),
+        Check {
+            function: "scirs2_signal::resampling::resample_poly",
+            dataset: "resample_poly",
+            expected: &[Expected {
+                finding: "146-scirs2-signal-resample-poly-phase",
+                points: expected::RESAMPLE_POLY,
+            }],
+        }
+        .run(polyphase_resample),
     ];
     finish("scirs2-signal", &results);
 }

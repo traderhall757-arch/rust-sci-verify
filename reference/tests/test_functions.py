@@ -7975,3 +7975,256 @@ def test_filtering_findings_fail_rule_c():
     ys, ss = functions._sg_exact(5.0, 2.0, 0.0, 1.0, 0.0, 0.0, functions._lf_signal(2, 21))
     i = 10
     assert _rule_c(9.99999989999999883 / 4, float(ys[i]), float(ss[i])) > t
+
+
+# Resampling (part 86). resample: the dataset's route is the real kernel D(t);
+# the independent route is SciPy's complex branch (fft, copy the bins, unite or
+# split the unpaired bin, ifft, times num / n) as direct DFT sums in mpmath.
+# resample_poly: the dataset's route indexes the filter directly; the
+# independent route upsamples with zeros, convolves in full, and keeps SciPy's
+# slice (n_pre_pad, n_pre_remove), with the Kaiser window's I0 from its power
+# series.
+
+
+def _resample_dft(x, num):
+    n = len(x)
+    m = min(n, num)
+    xs = [mpmath.mpf(v) for v in x]
+    big = [
+        mpmath.fsum(v * mpmath.expjpi(-mpmath.mpf(2 * j * k) / n) for j, v in enumerate(xs))
+        for k in range(n)
+    ]
+    y = [mpmath.mpc(0)] * num
+    m2 = m // 2 + 1
+    for k in range(m2):
+        y[k] = big[k]
+    if m2 < m:
+        for k in range(m2 - m, 0):
+            y[k] = big[k]
+    if m % 2 == 0:
+        if num < n:
+            y[-m // 2] += big[-m // 2]
+        elif n < num:
+            y[m // 2] /= 2
+            y[num - m // 2] = y[m // 2]
+    return [
+        mpmath.fsum(yk * mpmath.expjpi(mpmath.mpf(2 * k * q) / num) for k, yk in enumerate(y)) / n
+        for q in range(num)
+    ]
+
+
+def _resample_random_signals():
+    rng = random.Random(86)
+    for n in (*range(1, 13), 16, 17, 31, 32, 33, 64, 65, 100, 128, 299, 300):
+        nums = {1, 2, max(1, n // 3), max(1, n - 1), n + 1, 2 * n + 1}
+        for num in sorted(nums if n <= 65 else {n // 3, n + 1}):
+            for offset in (0.0, 1e6):
+                yield tuple(offset + rng.uniform(-1, 1) for _ in range(n)), num
+
+
+def test_resample_matches_the_complex_dft_route():
+    cases = [(x, int(num)) for x, num in functions.RESAMPLE.grid()]
+    cases += [(x, num) for x, num in _resample_random_signals() if len(x) <= 33 and num <= 40]
+    with mpmath.workdps(50):
+        for x, num in cases:
+            got = functions._resample_parts([mpmath.mpf(v) for v in x], num)
+            want = _resample_dft(x, num)
+            size = 1 + sum(abs(mpmath.mpf(v)) for v in x)
+            assert len(got) == num
+            for g, w in zip(got, want, strict=True):
+                assert abs(g.v - w.real) <= mpmath.mpf(10) ** -40 * size, (len(x), num)
+                assert abs(w.imag) <= mpmath.mpf(10) ** -40 * size
+
+
+def test_resample_kernel_bins():
+    assert functions._resample_kernel(9, 5) == [(0, 1), (1, 2), (2, 2)]
+    assert functions._resample_kernel(8, 6) == [(0, 1), (1, 2), (2, 2), (3, 2)]
+    assert functions._resample_kernel(8, 12) == [(0, 1), (1, 2), (2, 2), (3, 2), (4, 1)]
+    assert functions._resample_kernel(8, 8) == [(0, 1), (1, 2), (2, 2), (3, 2), (4, 1)]
+    assert functions._resample_kernel(1, 3) == [(0, 1)]
+    with pytest.raises(ValueError, match="bad inputs"):
+        functions._resample_args([], 3)
+    with pytest.raises(ValueError, match="bad inputs"):
+        functions._resample_args([1.0], 2.5)
+
+
+def test_resample_interpolates_and_zeros_are_exact():
+    # Upsampling by a whole factor passes through the samples (the trigonometric
+    # interpolant); the alternating signal downsampled is exactly 0; both must
+    # come out exactly at 50 and 100 digits.
+    for dps in (50, 100):
+        with mpmath.workdps(dps):
+            for n, factor in ((3, 2), (4, 2), (5, 3), (8, 3), (9, 2)):
+                for x in functions._hilbert_signals(n):
+                    y = functions._mp_resample([mpmath.mpf(v) for v in x], n * factor)
+                    assert [to_f64(v) for v in y[::factor]] == list(x), (n, factor)
+            alt = [mpmath.mpf((-1) ** k) for k in range(8)]
+            assert all(v == 0 for v in functions._mp_resample(alt, 6))
+            const = [mpmath.mpf(1.5)] * 9
+            assert all(to_f64(v) == 1.5 for v in functions._mp_resample(const, 4))
+
+
+def test_resample_scale_bounds_a_double_evaluation():
+    import scipy.signal as sg
+
+    worst = 0.0
+    with mpmath.workdps(30):
+        for x, num in _resample_random_signals():
+            ref = functions._mp_resample([mpmath.mpf(v) for v in x], num)
+            (s,) = set(functions._resample_scales(x, num)["y"])
+            got = sg.resample(list(x), num)
+            for g, r in zip(got, ref, strict=True):
+                worst = max(worst, _rule_c(float(g), to_f64(r), s))
+    assert worst <= 2.0**-48, worst / 2.0**-53
+
+
+def test_resample_grid_has_the_described_shape():
+    grid = functions.RESAMPLE.grid()
+    assert len(grid) == len(set(grid)) == 189
+    assert {(len(x), int(num)) for x, num in grid} == set(functions._RESAMPLE_PAIRS)
+    for x, num in grid:
+        assert functions._resample_scales(x, num)["y"] == [math.fsum(map(abs, x))] * int(num)
+
+
+def _kaiser_series(length, beta):
+    """The symmetric Kaiser window with I0 from its power series."""
+
+    def i0(t):
+        term, total, k = mpmath.mpf(1), mpmath.mpf(1), 0
+        while abs(term) > mpmath.mpf(10) ** -(mpmath.mp.dps + 5) * total:
+            k += 1
+            term *= (t / 2) ** 2 / k**2
+            total += term
+        return total
+
+    b = mpmath.mpf(beta)
+    alpha = mpmath.mpf(length - 1) / 2
+    return [i0(b * mpmath.sqrt(1 - ((i - alpha) / alpha) ** 2)) / i0(b) for i in range(length)]
+
+
+def _resample_poly_upfirdn(x, up, down):
+    g = math.gcd(up, down)
+    up, down = up // g, down // g
+    if up == down == 1:
+        return [mpmath.mpf(v) for v in x]
+    rate = max(up, down)
+    half = 10 * rate
+    fc = mpmath.mpf(1.0 / rate)
+    w = _kaiser_series(2 * half + 1, 5.0)
+    h = [
+        fc
+        * (
+            1
+            if i == half
+            else mpmath.sin(mpmath.pi * fc * (i - half)) / (mpmath.pi * fc * (i - half))
+        )
+        * w[i]
+        for i in range(2 * half + 1)
+    ]
+    total = mpmath.fsum(h)
+    h = [up * t / total for t in h]
+    pre = down - half % down
+    h = [mpmath.mpf(0)] * pre + h
+    u = []
+    for v in x:
+        u += [mpmath.mpf(v)] + [mpmath.mpf(0)] * (up - 1)
+    full = [
+        mpmath.fsum(h[k] * u[i - k] for k in range(len(h)) if 0 <= i - k < len(u))
+        for i in range(len(u) + len(h) - 1)
+    ]
+    n_out = -(-len(x) * up // down)
+    start = (half + pre) // down
+    return [full[(start + q) * down] if (start + q) * down < len(full) else 0 for q in range(n_out)]
+
+
+def test_resample_poly_matches_the_upfirdn_route():
+    with mpmath.workdps(50):
+        for x, up, down in functions.RESAMPLE_POLY.grid():
+            got = functions._resample_poly_parts([mpmath.mpf(v) for v in x], up, down)
+            want = _resample_poly_upfirdn(x, int(up), int(down))
+            size = 1 + sum(abs(mpmath.mpf(v)) for v in x)
+            assert len(got) == len(want)
+            for g, w in zip(got, want, strict=True):
+                assert abs(g.v - w) <= mpmath.mpf(10) ** -40 * size, (len(x), up, down)
+
+
+def test_resample_poly_taps_are_symmetric_and_zeros_are_exact():
+    for dps in (50, 100):
+        with mpmath.workdps(dps):
+            for up, down in ((2, 1), (3, 2), (2, 5)):
+                h = [t.v for t in functions._resample_poly_taps(up, down)]
+                assert h == h[::-1]
+                # The DC gain of each polyphase branch sums to up overall.
+                assert abs(mpmath.fsum(h) - up) <= mpmath.mpf(10) ** -(dps - 5)
+            # Cutoff 1/2 (a power of two): every other tap from the centre is 0.
+            h = functions._resample_poly_taps(2, 1)
+            assert all(h[20 + 2 * k].v == 0 for k in range(-10, 11) if k)
+            # An impulse upsampled by 2 reproduces itself at even outputs.
+            y = functions._mp_resample_poly([mpmath.mpf(1), 0, 0, 0, 0], 2, 1)
+            assert [v == 0 for v in y[2::2]] == [True] * 4
+    with pytest.raises(ValueError, match="bad inputs"):
+        functions._resample_poly_args([1.0], 1.5, 1)
+
+
+def test_resample_poly_scale_bounds_a_double_evaluation():
+    import scipy.signal as sg
+
+    rng = random.Random(86)
+    cases = list(functions.RESAMPLE_POLY.grid())
+    for up, down in ((2, 1), (3, 2), (5, 3), (1, 3), (2, 5), (7, 4), (1, 7)):
+        for n in (5, 50, 200):
+            for offset in (0.0, 1e6):
+                cases.append((tuple(offset + rng.uniform(-1, 1) for _ in range(n)), up, down))
+    worst = 0.0
+    with mpmath.workdps(30):
+        for x, up, down in cases:
+            ref = functions._mp_resample_poly([mpmath.mpf(v) for v in x], up, down)
+            s = functions._resample_poly_scales(x, up, down)["y"]
+            got = sg.resample_poly(list(x), int(up), int(down))
+            for g, r, si in zip(got, ref, s, strict=True):
+                worst = max(worst, _rule_c(float(g), to_f64(r), si))
+    assert worst <= 2.0**-48, worst / 2.0**-53
+
+
+@pytest.mark.parametrize("name", ["RESAMPLE", "RESAMPLE_POLY"])
+def test_resampling_allowance_is_at_the_rounding_level(name):
+    # Part 83's note: T s_i stays at most 1e-9 of the signal's size, and an
+    # error of 1e-9 of the signal's size fails on every point.
+    spec = getattr(functions, name)
+    for args in spec.grid():
+        x = args[0]
+        size = max(abs(v) for v in x)
+        s = spec.scale_fn(*args)["y"]
+        assert max(s) * spec.tolerance <= 1e-9 * size, args[1:]
+        with mpmath.workdps(50):
+            ref = [to_f64(v) for v in spec.mpmath_fn(mp(*x), *map(mpmath.mpf, args[1:]))]
+        moved = [r + 1e-9 * size for r in ref]
+        assert max(map(_rule_c, moved, ref, s)) > spec.tolerance
+
+
+@pytest.mark.parametrize("name", ["RESAMPLE", "RESAMPLE_POLY"])
+def test_resampling_scipy_within_the_tolerance_reason(name):
+    spec = getattr(functions, name)
+    assert _scipy_errors(spec)["y"] <= 2.0**-48
+    assert spec.tolerance == 1e-13
+
+
+def test_resampling_findings_fail_rule_c():
+    # The crates' wrong values from findings 145 and 146 fail at the dataset's
+    # scales (the coordinator's part 83 note: a known error must fail).
+    t = functions.RESAMPLE.tolerance
+    with mpmath.workdps(50):
+        for x, num, crate in [
+            ((1.0,), 3, [0.0, 0.0, 0.0]),
+            (tuple(map(float, range(1, 10))), 5, [3.500000000000001, 2.132237606619692]),
+            (tuple(map(float, range(1, 9))), 6, [2.0, 2.043204321039534]),
+        ]:
+            ref = _doubles(functions._mp_resample([mpmath.mpf(v) for v in x], num))
+            s = functions._resample_scales(x, float(num))["y"]
+            assert max(map(_rule_c, crate, ref, s)) > t, (len(x), num)
+        x = (1.0, 2.0, 3.0)
+        ref = _doubles(functions._mp_resample_poly([mpmath.mpf(v) for v in x], 3, 1))
+        s = functions._resample_poly_scales(x, 3.0, 1.0)["y"]
+        crate = [1.0006061735537775, 1.0006061735537775, 1.0006061735537775]
+        assert _rule_c(crate[0], ref[0], s[0]) <= t
+        assert max(map(_rule_c, crate[1:], ref[1:3], s[1:3])) > t

@@ -5,6 +5,7 @@ use sci_rs::signal::filter::design::{
     DigitalFilter, FilterBandType, FilterOutputType, FilterType, Sos, butter_dyn, iirfilter_dyn,
 };
 use sci_rs::signal::filter::{lfilter_zi_dyn, sosfilt_dyn, sosfiltfilt_dyn};
+use sci_rs::signal::resample::resample;
 
 use crate::expected;
 
@@ -101,6 +102,15 @@ fn sosfiltfilt(p: &Point) -> Outcome {
     Outcome::Value(vec![sosfiltfilt_dyn(p.inputs["x"].iter(), &sections(p))])
 }
 
+/// `scipy.signal.resample(x, num)` on the crate's FFT-based
+/// `signal::resample::resample(x, num)`.
+fn fourier_resample(p: &Point) -> Outcome {
+    // The output length is a small whole number (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let num = p.scalar("num") as usize;
+    Outcome::Value(vec![resample(&p.inputs["x"], num)])
+}
+
 /// Per point, for the checks run in child processes: none of these calls
 /// takes more than milliseconds.
 const TIME_LIMIT: Duration = Duration::from_secs(20);
@@ -151,6 +161,15 @@ fn sci_rs_matches_reference() {
             }],
         }
         .run(sosfiltfilt),
+        Check {
+            function: "sci_rs::signal::resample::resample",
+            dataset: "resample",
+            expected: &[Expected {
+                finding: "145-sci-rs-resample-bins",
+                points: expected::RESAMPLE,
+            }],
+        }
+        .run(fourier_resample),
     ];
     finish("sci-rs", &results);
 }
