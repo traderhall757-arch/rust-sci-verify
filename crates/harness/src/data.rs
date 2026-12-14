@@ -31,6 +31,9 @@ pub enum Tag {
     Overflow,
     /// mpmath gave different doubles at its two precisions; point not judged.
     UnstableReference,
+    /// An exact index output rests on a comparison of a computed quantity
+    /// with a threshold, within rounding of it; point not judged.
+    NearThreshold,
 }
 
 /// Accuracy demanded of every implementation of a function.
@@ -72,6 +75,42 @@ pub struct Header {
     pub mpmath: ToolVersion,
     /// SciPy version used as the practical reference.
     pub scipy: ToolVersion,
+    /// Array outputs compared exactly (index outputs such as peak positions).
+    #[serde(default)]
+    pub exact: Vec<String>,
+    /// Array outputs judged by rule C, each with the formula of its scale.
+    #[serde(default)]
+    pub scale: BTreeMap<String, String>,
+}
+
+impl Header {
+    /// Whether output `name` is an array (exact or scaled) rather than a scalar.
+    #[must_use]
+    pub fn is_array(&self, name: &str) -> bool {
+        self.exact.iter().any(|n| n == name) || self.scale.contains_key(name)
+    }
+
+    /// Whether any output is an array.
+    #[must_use]
+    pub fn has_arrays(&self) -> bool {
+        !self.exact.is_empty() || !self.scale.is_empty()
+    }
+
+    /// The exact and scaled outputs must be outputs, and no output both.
+    fn validate(&self) -> Result<(), DataError> {
+        let unknown = self
+            .exact
+            .iter()
+            .chain(self.scale.keys())
+            .find(|n| !self.outputs.contains(n));
+        if let Some(n) = unknown {
+            return Err(DataError(format!("header: {n:?} is not an output")));
+        }
+        if let Some(n) = self.exact.iter().find(|n| self.scale.contains_key(*n)) {
+            return Err(DataError(format!("header: {n:?} is both exact and scaled")));
+        }
+        Ok(())
+    }
 }
 
 /// A value in the data: a JSON number, or `"nan"`, `"inf"`, `"-inf"`.
@@ -105,6 +144,8 @@ struct RawPoint {
     mpmath: RawValues,
     scipy: RawValues,
     #[serde(default)]
+    scale: RawValues,
+    #[serde(default)]
     tags: Vec<Tag>,
 }
 
@@ -120,6 +161,9 @@ pub struct Point {
     pub mpmath: Values,
     /// SciPy outputs by name.
     pub scipy: Values,
+    /// Rule C's scale s_i per element of each scaled output (empty for
+    /// datasets without scaled outputs).
+    pub scale: Values,
     /// Rule-assigned tags.
     pub tags: Vec<Tag>,
 }
@@ -172,13 +216,35 @@ fn convert(raw: &RawValues, names: &[String], what: &str) -> Result<Values, Data
         .collect()
 }
 
+/// A scalar output has one mpmath value; a scaled output has one finite,
+/// non-negative scale per mpmath element.
+fn check_shapes(header: &Header, point: &Point) -> Result<(), String> {
+    for name in &header.outputs {
+        let n = point.mpmath[name].len();
+        if !header.is_array(name) && n != 1 {
+            return Err(format!("scalar output {name:?} has {n} values"));
+        }
+    }
+    for (name, s) in &point.scale {
+        if s.len() != point.mpmath[name].len() {
+            return Err(format!("scale of {name:?} has {} values", s.len()));
+        }
+        if !s.iter().all(|v| v.is_finite() && *v >= 0.0) {
+            return Err(format!("scale of {name:?} is not finite and non-negative"));
+        }
+    }
+    Ok(())
+}
+
 impl Dataset {
     /// Parses and validates dataset text.
     ///
     /// # Errors
     ///
     /// On malformed JSON, an unknown schema, a wrong point count, missing
-    /// names, or a non-finite mpmath value at an untagged point.
+    /// names, a non-finite mpmath value at an untagged point, or array
+    /// outputs that break the rules of [`Header::exact`] and
+    /// [`Header::scale`].
     pub fn parse(text: &str) -> Result<Self, DataError> {
         let mut lines = text.lines();
         let first = lines
@@ -189,20 +255,24 @@ impl Dataset {
         if header.schema != SCHEMA {
             return Err(DataError(format!("unsupported schema {}", header.schema)));
         }
+        header.validate()?;
         let mut points = Vec::new();
         for (i, line) in lines.enumerate() {
             let at = |m: String| DataError(format!("{} point {i}: {m}", header.function));
             let raw: RawPoint = serde_json::from_str(line).map_err(|e| at(e.to_string()))?;
+            let scaled: Vec<String> = header.scale.keys().cloned().collect();
             let point = Point {
                 inputs: convert(&raw.inputs, &header.inputs, "inputs").map_err(|e| at(e.0))?,
                 mpmath: convert(&raw.mpmath, &header.outputs, "mpmath").map_err(|e| at(e.0))?,
                 scipy: convert(&raw.scipy, &header.outputs, "scipy").map_err(|e| at(e.0))?,
+                scale: convert(&raw.scale, &scaled, "scale").map_err(|e| at(e.0))?,
                 tags: raw.tags,
             };
             let finite = point.mpmath.values().flatten().all(|v| v.is_finite());
             if !finite && point.tags.is_empty() {
                 return Err(at("non-finite mpmath value at an untagged point".into()));
             }
+            check_shapes(&header, &point).map_err(at)?;
             points.push(point);
         }
         if points.len() != header.points {
@@ -291,6 +361,60 @@ pub(crate) mod tests {
         );
         assert!(err(&sample().replace(r#","tags":["overflow"]"#, "")).contains("untagged"));
         assert!(err(&format!("{HEADER}\nnot json\n")).contains("point 0"));
+    }
+
+    /// One point with an exact output `i` and a scaled output `p`.
+    pub(crate) fn array_text(point: &str) -> String {
+        let head = HEADER
+            .replace(
+                r#""outputs":["y"]"#,
+                r#""outputs":["i","p"],"exact":["i"],"scale":{"p":"s"}"#,
+            )
+            .replace(r#""points":2"#, r#""points":1"#);
+        format!("{head}\n{point}\n")
+    }
+
+    pub(crate) const ARRAY_POINT: &str = r#"{"in":{"x":[0.5]},"mpmath":{"i":[1,4],"p":[0.5,2]},"scipy":{"i":[1],"p":[0.5]},"scale":{"p":[1,2]}}"#;
+
+    #[test]
+    fn parses_array_outputs_and_scales() {
+        let d = Dataset::parse(&array_text(ARRAY_POINT)).unwrap();
+        let h = &d.header;
+        assert_eq!(h.exact, vec!["i".to_string()]);
+        assert_eq!(h.scale["p"], "s");
+        assert!(h.is_array("i") && h.is_array("p") && h.has_arrays());
+        assert_eq!(d.points[0].mpmath["i"], vec![1.0, 4.0]);
+        assert_eq!(d.points[0].scale["p"], vec![1.0, 2.0]);
+        // SciPy may disagree on the shape; only mpmath and the scale must agree.
+        assert_eq!(d.points[0].scipy["p"], vec![0.5]);
+        // Empty arrays are valid.
+        let empty = r#"{"in":{"x":[0.5]},"mpmath":{"i":[],"p":[]},"scipy":{"i":[],"p":[]},"scale":{"p":[]}}"#;
+        assert!(Dataset::parse(&array_text(empty)).unwrap().points[0].mpmath["i"].is_empty());
+        // Scalar datasets have no array outputs.
+        let s = Dataset::parse(&sample()).unwrap();
+        assert!(!s.header.has_arrays() && !s.header.is_array("y"));
+        assert!(s.points[0].scale.is_empty());
+    }
+
+    #[test]
+    fn rejects_broken_array_data() {
+        let bad_head = |from: &str, to: &str| err(&array_text(ARRAY_POINT).replacen(from, to, 1));
+        assert!(
+            bad_head(r#""exact":["i"]"#, r#""exact":["q"]"#).contains("\"q\" is not an output")
+        );
+        assert!(bad_head(r#""scale":{"p":"s"}"#, r#""scale":{"z":"s"}"#).contains("not an output"));
+        assert!(
+            bad_head(r#""exact":["i"]"#, r#""exact":["i","p"]"#).contains("both exact and scaled")
+        );
+        let bad = |from: &str, to: &str| err(&array_text(&ARRAY_POINT.replace(from, to)));
+        assert!(bad(r#","scale":{"p":[1,2]}"#, "").contains("scale"));
+        assert!(bad("[1,2]}", "[1]}").contains("scale of \"p\" has 1 values"));
+        assert!(bad("[1,2]}", r#"[1,"inf"]}"#).contains("not finite and non-negative"));
+        assert!(bad("[1,2]}", "[1,-2]}").contains("not finite and non-negative"));
+        assert!(
+            err(&sample().replace(r#"{"y":[0.1]},"scipy""#, r#"{"y":[0.1,0.2]},"scipy""#))
+                .contains("scalar output \"y\" has 2 values")
+        );
     }
 
     #[test]

@@ -263,12 +263,7 @@ impl Check {
             .into_iter()
             .zip(outcomes)
             .map(|(point, outcome)| {
-                let (verdict, error) = classify(
-                    &outcome,
-                    &point,
-                    &data.header.outputs,
-                    data.header.tolerance.rel,
-                );
+                let (verdict, error) = classify(&outcome, &point, &data.header);
                 PointResult {
                     point,
                     outcome,
