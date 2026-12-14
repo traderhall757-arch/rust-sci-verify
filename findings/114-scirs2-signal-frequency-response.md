@@ -2,7 +2,7 @@
 
 - **Crate / version:** scirs2-signal 0.6.6 (`filter::frequency_response`)
 - **Severity:** high (silently wrong: phase off by w (len(b) - len(a)), up to pi; magnitude inf where it is finite)
-- **Status:** draft (part 63c spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 84 added the `freqz` dataset and its tested route; drafted in the part 63c spot check, 2026-12-11)
 - **Affected inputs:** phase: every filter whose numerator and denominator have different lengths (every FIR filter); magnitude: every frequency where |A(e^jw)| < 1e-10, whatever the scaling of the coefficients. Equal-length filters with |A| >= 1e-10 are right.
 
 ## Reproduction
@@ -60,3 +60,13 @@ mpmath: H = B(e^-jw)/A(e^-jw) summed at 50 and 100 digits; the closed forms in b
   a both scaled by 10^U(-14, 0): 187 of 800 magnitudes are inf, all where |A| <= 9.4e-11; the
   finite ones are within 2.4e-15.
 - Gap-map row `scipy.signal.freqz` (`docs/gap-map/spot-checks.csv`).
+- Dataset (part 84): `reference/data/freqz.jsonl`, 16 filters at 7 frequencies each (complex
+  h, array rule C with tolerance 1e-13 and the rounding size of the two sums as the scale;
+  header). The crate fails 10: the 9 with len(b) != len(a) (phase) and the gain [1]/[1e-11]
+  (inf); the 6 equal-length filters with |A| >= 1e-10 pass.
+- Arbiter route (checklist step 2): the dataset sums B and A with exact phases (cospi, sinpi) at
+  50 and 100 digits; `test_freqz_matches_polyval_and_closed_forms` compares it with
+  mpmath.polyval at expjpi(-f) on every point (1e-40) and with two closed forms,
+  `test_freqz_scale_bounds_perturbed_coefficients` tests the scale, and
+  `test_filter_finding_values` checks the table above. Second opinion (step 3): SciPy is within
+  0.42 2^-53 of max(|r|, s) at every point (`test_filter_design_scale_bounds_scipy`).

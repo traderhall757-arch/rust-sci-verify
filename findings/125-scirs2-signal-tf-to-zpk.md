@@ -2,8 +2,8 @@
 
 - **Crate / version:** scirs2-signal 0.6.6 (`filter::tf_to_zpk`, through `find_polynomial_roots`)
 - **Severity:** high (roots silently missing: a 4-zero numerator returns 1 zero; butter(8, 0.3) gets 0 of 8 poles)
-- **Status:** draft (part 63d spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** numerators or denominators of degree 3 or more (142 of 150 random cases fail); degree 2 and below are right. Roots that are found are accurate only to about 1e-10.
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 84 added the `tf2zpk` dataset and its tested route; drafted in the part 63d spot check, 2026-12-11)
+- **Affected inputs:** numerators or denominators of degree 3 or more: 31 of the 41 `tf2zpk` points, every one with such a polynomial (142 of 150 random cases in the part 63d scan); the 10 pairs of degree 2 and below pass. Roots that are found are accurate only to about 1e-10.
 
 ## Reproduction
 
@@ -54,3 +54,15 @@ cubic's poles [-0.5, 0.5, 0.25]. Rebuilding the cubic from the crate's roots giv
   3..12 with distinct roots in |z| < 0.95): 14 of 17 fail at degree 3, 39 of 44 at degrees 4-6,
   89 of 89 at degrees 7-12 (a failure is a root off by more than 1e-6 or a wrong root count).
 - Gap-map row `scipy.signal.tf2zpk` (`docs/gap-map/spot-checks.csv`).
+- Dataset (part 84): `reference/data/tf2zpk.jsonl`, 41 pairs of polynomials with simple roots,
+  degrees 0 to 8, including butter(4, 0.3) and butter(8, 0.3) denominators and the cubic
+  above (the repeated-root case stays out: its condition is infinite). Zeros and poles are
+  compared as sets (shared array rule 8, new in part 84), by array rule C with tolerance
+  1e-13 and each root's condition under coefficient rounding as the scale (header).
+- Arbiter route (checklist step 2): mpmath.polyroots at 50 and 100 digits;
+  `test_tf2zpk_roots_are_the_companion_eigenvalues` compares every root with mpmath.eig of the
+  companion matrix (1e-30), `test_tf2zpk_scale_is_the_root_condition` tests the scale,
+  `test_filter_finding_values` checks the cubic's roots, and
+  `test_filter_findings_fail_rule_c` checks that the crate's poles fail. Second opinion
+  (step 3): SciPy is within 6.1 2^-53 of max(|r|, s) at every point
+  (`test_filter_design_scale_bounds_scipy`).

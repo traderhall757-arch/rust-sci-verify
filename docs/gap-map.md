@@ -1123,8 +1123,8 @@ verdict, `matched crate untested`, `not comparable`, `not checked
 partial), `findings`, `gap`, `effort`, `kind` (`scalar`, `array or
 function`, `search or random`), `score`, `step` (1 to 5 of "The order"; `-`
 for no gap), `next` (`dataset`, `fix (verified)`, `build (no crate)`,
-`dataset to verify the pass`, `none (no gap found)`, `skipped (owner,
-2026-12-01)`).
+`dataset to verify the pass`, `none (no gap found)`, `none (partial match
+passes)`, `skipped (owner, 2026-12-01)`).
 
 The scoring script was scratch work and is not committed (rule 6); this
 section gives every rule needed to recompute `scores.csv` from
@@ -1328,3 +1328,22 @@ The evidence for part 63d's three judgment calls is in
 - The total goes from 770.6 to 775.1; step 2 from 91.0 (11 rows) to 94.0
   (12 rows) and step 4 from 108.0 (20 rows) to 109.5 (21 rows). Part 64's
   figures above already include this. The order of the steps is unchanged.
+
+## Part 84: filter design datasets
+
+Part 84 (Milestone 8) added datasets for `butter`, `iirfilter`, `cheby2`,
+`firwin`, `tf2zpk`, `freqz` and `iirnotch`. No gap, score or total changes;
+only `basis` and `next`:
+
+- `butter` (sci-rs, 095), `cheby2` (123), `firwin` (124), `tf2zpk` (125)
+  and `freqz` (114, all scirs2-signal) fail their datasets under approved
+  findings: `dataset here, crate wrong`, next `fix (verified)`.
+- `iirfilter` (sci-rs): its zeros, poles and gain pass all 112 points
+  (`dataset here, passes; partial match`). Finding 095 stays on the row:
+  its cause is the `b, a` output of `iirfilter_dyn` itself
+  (`iirfilter.rs:209`), verified through the `butter` dataset, so next is
+  `fix (verified)`.
+- `iirnotch` (biquad): passes all 42 points once SciPy's quality factor is
+  converted to the cookbook's (`crates/check-biquad`); it stays at gap 1 as
+  a partial match that passed (only the notch, with a different Q), next
+  `none (partial match passes)`.

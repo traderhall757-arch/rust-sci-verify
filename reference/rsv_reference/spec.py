@@ -38,6 +38,10 @@ class Spec:
     file stores each element as its real and imaginary parts in turn, and
     scale_fn gives one scale per complex element (judged by the modulus,
     rule C's shared rule 2).
+
+    A complex output named in `unordered_outputs` is a set (roots): the crate's
+    elements are paired with the reference's before judging (shared rule 8);
+    mpmath_fn and scale_fn list the elements and their scales in one order.
     """
 
     name: str
@@ -59,11 +63,17 @@ class Spec:
     scale_formulas: tuple[tuple[str, str], ...] = ()
     scale_fn: Callable[..., dict[str, list[float]]] | None = None
     complex_outputs: tuple[str, ...] = ()
+    # Complex outputs whose elements form a set (the roots of a polynomial):
+    # judged after pairing the crate's elements with the reference's (rule C's
+    # shared rule 8), so their order carries no meaning.
+    unordered_outputs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         scaled = {name for name, _ in self.scale_formulas}
         if not set(self.complex_outputs) <= scaled:
             raise ValueError(f"{self.name}: complex outputs must be scaled array outputs")
+        if not set(self.unordered_outputs) <= set(self.complex_outputs):
+            raise ValueError(f"{self.name}: unordered outputs must be complex outputs")
 
     def array_outputs(self) -> set[str]:
         """The outputs that are arrays: exact ones and scaled ones."""

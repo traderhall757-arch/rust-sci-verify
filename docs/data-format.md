@@ -59,6 +59,18 @@ Every **following line** is one point:
   {"in":{"x":[1.0,0.0,0.0]},"mpmath":{"z":[1.0,0.0,0.0,0.5773502691896257,0.0,-0.5773502691896257]},
    "scipy":{"z":[1.0,0.0,0.0,0.5773502691896257,0.0,-0.5773502691896257]},"scale":{"z":[1.0,1.0,1.0]}}
   ```
+- **Unordered outputs**: a fourth optional header field, `"unordered":
+  ["z", "p"]`, names complex outputs that are sets (zeros, poles, roots).
+  mpmath lists them in a fixed order (by increasing real, then imaginary
+  part) only so the data is reproducible; the harness pairs the crate's
+  elements with mpmath's in any order (conventions, shared rule 8). The
+  reader rejects an unordered output that is not complex. Example
+  (`tf2zpk`, where b = [0.5] has no zeros):
+
+  ```json
+  {"in":{"b":[0.5],"a":[1.0,-0.5]},"mpmath":{"z":[],"p":[0.5,0.0],"k":[0.5]},
+   "scipy":{"z":[],"p":[0.5,0.0],"k":[0.5]},"scale":{"z":[],"p":[1.5]}}
+  ```
 - Hypothesis tests already use this: a sample is a vector input and the test
   has two scalar outputs, e.g. `ttest_1samp` with inputs `x` (the sample),
   `mu`, `alternative` and outputs `statistic` and `pvalue`. In
@@ -94,6 +106,7 @@ a `Check` to each relevant `crates/check-<crate>/src/verify.rs`. For an array
 dataset also set `exact_outputs`, or `scale_formulas` with a `scale_fn`, on the
 `Spec`, and test the scale (see `find_peaks`); name complex outputs in
 `complex_outputs` (their mpmath and SciPy functions return complex numbers;
-see `hilbert`). Multi-input
+see `hilbert`), and complex outputs that are sets also in `unordered_outputs`
+(see `tf2zpk`). Multi-input
 functions list their inputs in the header (e.g. `"inputs":["a","b","x"]`); the
 harness flattens them in that order to match expected failures.

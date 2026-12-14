@@ -1,5 +1,6 @@
 use harness::{Check, Expected, Outcome, Point, finish};
 use scirs2_signal::detrend::detrend;
+use scirs2_signal::filter::{cheby2, firwin, frequency_response, tf_to_zpk};
 use scirs2_signal::hilbert::hilbert;
 use scirs2_signal::window::get_window;
 
@@ -66,6 +67,71 @@ fn detrended(p: &Point) -> Outcome {
     }
 }
 
+/// `scipy.signal.cheby2(N, rs, Wn, btype)` (output 'ba') on the crate's
+/// `filter::cheby2(N, rs, Wn, "lowpass" | "highpass")`, the two band types it
+/// designs (dataset codes 0 and 1).
+fn chebyshev2(p: &Point) -> Outcome {
+    // The order is a small whole number (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let n = p.scalar("n") as usize;
+    let btype = if p.scalar("btype") > 0.5 {
+        "highpass"
+    } else {
+        "lowpass"
+    };
+    match cheby2(n, p.scalar("rs"), p.scalar("wn"), btype) {
+        Ok((b, a)) => Outcome::Value(vec![b, a]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The dataset's firwin window codes (`_FIR_WINDOWS`).
+const FIR_WINDOWS: [&str; 4] = ["boxcar", "hamming", "hann", "blackman"];
+
+/// `scipy.signal.firwin(numtaps, cutoff, window, pass_zero)` on the crate's
+/// `filter::firwin` with the same arguments.
+fn fir_window_design(p: &Point) -> Outcome {
+    // Small whole numbers (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (numtaps, window) = (p.scalar("numtaps") as usize, p.scalar("window") as usize);
+    let pass_zero = p.scalar("pass_zero") > 0.5;
+    match firwin(numtaps, p.scalar("cutoff"), FIR_WINDOWS[window], pass_zero) {
+        Ok(h) => Outcome::Value(vec![h]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// `scipy.signal.tf2zpk(b, a)` on the crate's `filter::tf_to_zpk(b, a)`:
+/// zeros and poles as real and imaginary parts in turn (compared as sets),
+/// and the gain.
+fn zeros_poles_gain(p: &Point) -> Outcome {
+    match tf_to_zpk(&p.inputs["b"], &p.inputs["a"]) {
+        Ok((z, poles, k)) => Outcome::Value(vec![
+            z.iter().flat_map(|c| [c.re, c.im]).collect(),
+            poles.iter().flat_map(|c| [c.re, c.im]).collect(),
+            vec![k],
+        ]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// `scipy.signal.freqz(b, a, worN=f, fs=2)` on the crate's
+/// `filter::frequency_response(b, a, f)`, whose frequencies are also in units
+/// of the Nyquist frequency and which returns the magnitude and the phase:
+/// the response is rebuilt as magnitude e^(j phase), real and imaginary parts
+/// in turn.
+fn response(p: &Point) -> Outcome {
+    match frequency_response(&p.inputs["b"], &p.inputs["a"], &p.inputs["f"]) {
+        Ok((mag, phase)) => Outcome::Value(vec![
+            mag.iter()
+                .zip(&phase)
+                .flat_map(|(m, ph)| [m * ph.cos(), m * ph.sin()])
+                .collect(),
+        ]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
 #[test]
 fn scirs2_signal_matches_reference() {
     let results = [
@@ -93,6 +159,42 @@ fn scirs2_signal_matches_reference() {
             expected: &[],
         }
         .run(detrended),
+        Check {
+            function: "scirs2_signal::filter::cheby2",
+            dataset: "cheby2",
+            expected: &[Expected {
+                finding: "123-scirs2-signal-cheby2",
+                points: expected::CHEBY2,
+            }],
+        }
+        .run(chebyshev2),
+        Check {
+            function: "scirs2_signal::filter::firwin",
+            dataset: "firwin",
+            expected: &[Expected {
+                finding: "124-scirs2-signal-firwin",
+                points: expected::FIRWIN,
+            }],
+        }
+        .run(fir_window_design),
+        Check {
+            function: "scirs2_signal::filter::tf_to_zpk",
+            dataset: "tf2zpk",
+            expected: &[Expected {
+                finding: "125-scirs2-signal-tf-to-zpk",
+                points: expected::TF2ZPK,
+            }],
+        }
+        .run(zeros_poles_gain),
+        Check {
+            function: "scirs2_signal::filter::frequency_response",
+            dataset: "freqz",
+            expected: &[Expected {
+                finding: "114-scirs2-signal-frequency-response",
+                points: expected::FREQZ,
+            }],
+        }
+        .run(response),
     ];
     finish("scirs2-signal", &results);
 }

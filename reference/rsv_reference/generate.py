@@ -146,6 +146,8 @@ def header(spec: Spec, count: int) -> dict:
         head["scale"] = dict(spec.scale_formulas)
     if spec.complex_outputs:
         head["complex"] = list(spec.complex_outputs)
+    if spec.unordered_outputs:
+        head["unordered"] = list(spec.unordered_outputs)
     return head
 
 

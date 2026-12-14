@@ -3,9 +3,8 @@
 - **Crate / version:** sci-rs 0.4.1 (`signal::filter::design::butter_dyn`, `FilterOutputType::Ba`)
 - **Severity:** low (the filter is equivalent; the coefficient arrays have the wrong length,
   2N + 1 instead of N + 1)
-- **Status:** draft (part 63 spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** lowpass and highpass designs with `Ba` output (24 of 24 checked);
-  bandpass, bandstop, zpk and sos outputs are right (worst 7.6e-15).
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 84 added the `butter` dataset and its tested route; drafted in the part 63 spot check, 2026-12-11)
+- **Affected inputs:** every design whose numerator has fewer than 2N + 1 coefficients: lowpass and highpass (digital and analog) and analog bandpass, 74 of the 112 `butter` points, all with `Ba` output. Digital bandpass and every bandstop design have 2N + 1 coefficients and pass; zpk output (`iirfilter_dyn`, 112 of 112 `iirfilter` points) passes.
 
 ## Reproduction
 
@@ -24,17 +23,27 @@ fn main() {
 
 | Design | Crate | True value (mpmath bilinear transform) | SciPy `butter` |
 |---|---|---|---|
-| butter(2, 0.2, lowpass) b | [0.0674552738890719, 0.1349105477781438, 0.0674552738890719, 0, 0] | [0.0674552738890719, 0.1349105477781438, 0.0674552738890719] | agrees with mpmath |
-| butter(2, 0.2, lowpass) a | [1, -1.142980502539901, 0.4128015980961885, 0, 0] | [1, -1.142980502539901, 0.4128015980961885] | agrees |
+| butter(2, 0.2, lowpass) b | [0.0674552738890719, 0.1349105477781438, 0.0674552738890719, 0, 0] | [0.06745527388907192, 0.13491054777814385, 0.06745527388907192] | [0.0674552738890719, 0.1349105477781438, 0.0674552738890719] (within 1e-15) |
+| butter(2, 0.2, lowpass) a | [1, -1.142980502539901, 0.4128015980961885, 0, 0] | [1, -1.142980502539901, 0.4128015980961886] | [1, -1.1429805025399011, 0.41280159809618877] (within 1e-15) |
 
 ## Notes
 
 - Root cause: `src/signal/filter/design/iirfilter.rs:209` passes `2 * order` to
   `zpk2tf_dyn` for every band type; only bandpass and bandstop have 2N poles, so lowpass and
-  highpass arrays are padded (`zpk2tf.rs:87`, `:91`). Code that reads `len() - 1` as the
+  highpass arrays are padded (`zpk2tf.rs:87`, `:91`), and so is the numerator of an analog
+  bandpass design, which has N zeros (part 84's dataset). Code that reads `len() - 1` as the
   filter order, or compares arrays with SciPy's, gets the wrong answer.
 - Cases: orders 1 to 8, lowpass at 0.2 and 0.02 and highpass at 0.3, each with ba output
   (24 cases): every one has N trailing zeros; the leading N + 1 coefficients, and all 96
   bandpass, bandstop, zpk and sos cases, match to 7.6e-15. A wider off-grid scan was not
   needed: the padding comes from one line that runs for every lowpass and highpass call.
 - Gap-map row `scipy.signal.butter` (wrong shape).
+- Dataset (part 84): `reference/data/butter.jsonl`, orders 1 to 8 digital and 1 to 6 analog,
+  every band type, judged by array rule C with tolerance 1e-13 and the rounding size of
+  SciPy's formula sequence as the scale (header); the 74 points fail on shape (rule 1).
+- Arbiter route (checklist step 2): the dataset follows SciPy's sequence (buttap, the band
+  transform, bilinear_zpk, zpk2tf) in mpmath at 50 and 100 digits;
+  `test_butter_has_the_butterworth_magnitude` checks every grid design against the closed form
+  |H|^2 = 1/(1 + x^(2N)) at 5 frequencies (agreement to 1e-20), and
+  `test_filter_finding_values` checks the table above. Second opinion (step 3): SciPy is within
+  2.6 2^-53 of max(|r|, s) at every point (`test_filter_design_scale_bounds_scipy`).
