@@ -8228,3 +8228,260 @@ def test_resampling_findings_fail_rule_c():
         crate = [1.0006061735537775, 1.0006061735537775, 1.0006061735537775]
         assert _rule_c(crate[0], ref[0], s[0]) <= t
         assert max(map(_rule_c, crate[1:], ref[1:3], s[1:3])) > t
+
+
+# Convolution and correlation (part 87): the datasets' route is the exact
+# sum of products; the independent route is the convolution (or correlation)
+# theorem, a zero-padded DFT in mpmath, and the modes are checked against
+# SciPy on whole numbers, where its integer arithmetic is exact.
+
+
+def _dft_axis(a, shape, axis, sign):
+    """The DFT of a row-major array along one axis (sign -1 forward, +1 inverse)."""
+    n = shape[axis]
+    w = [mpmath.expjpi(sign * 2 * mpmath.mpf(k) / n) for k in range(n)]
+    out = {}
+    for i in itertools.product(*(range(m) for m in shape)):
+        total = 0
+        for j in range(n):
+            src = i[:axis] + (j,) + i[axis + 1 :]
+            total += a[src] * w[(i[axis] * j) % n]
+        out[i] = total
+    return out
+
+
+def _dft_conv(x_shape, x, h_shape, h, mode, correlate):
+    """convolve or correlate through the DFT of zero-padded arrays."""
+    xs = tuple(int(v) for v in x_shape)
+    hs = tuple(int(v) for v in h_shape)
+    full = tuple(n + k - 1 for n, k in zip(xs, hs, strict=True))
+    index = list(itertools.product(*(range(m) for m in full)))
+
+    def padded(shape, values):
+        a = dict.fromkeys(index, mpmath.mpf(0))
+        for i, v in zip(itertools.product(*(range(m) for m in shape)), values, strict=True):
+            a[i] = mpmath.mpf(v)
+        return a
+
+    fx, fh = padded(xs, x), padded(hs, h)
+    for axis in range(len(full)):
+        fx = _dft_axis(fx, full, axis, -1)
+        fh = _dft_axis(fh, full, axis, -1)
+    prod = {i: fx[i] * (mpmath.conj(fh[i]) if correlate else fh[i]) for i in index}
+    for axis in range(len(full)):
+        prod = _dft_axis(prod, full, axis, 1)
+    size = math.prod(full)
+    # Correlation lags m = i - (len_h - 1) sit at m mod N in the circular result.
+    shift = tuple(k - 1 for k in hs) if correlate else (0,) * len(hs)
+    window = functions._conv_window(xs, hs, functions._CONV_MODES[int(mode)])
+    out = []
+    for i in itertools.product(*window):
+        j = tuple((a - s) % m for a, s, m in zip(i, shift, full, strict=True))
+        out.append(prod[j].real / size)
+    return out
+
+
+def test_convolution_matches_the_dft_route():
+    grid = functions.CONVOLVE.grid()
+    # Every 2-D point and every third 1-D point (the 33-sample signals with
+    # the 7-tap kernel among them).
+    cases = [a for k, a in enumerate(grid) if len(a[0]) == 2 or k % 3 == 0]
+    with mpmath.workdps(40):
+        for args in cases:
+            for mp_fn, corr in ((functions._mp_convolve, False), (functions._mp_correlate, True)):
+                exact = mp_fn(*args)
+                dft = _dft_conv(*args, corr)
+                assert len(exact) == len(dft)
+                size = max((abs(v) for v in args[1]), default=0) * math.fsum(map(abs, args[3]))
+                for e, d in zip(exact, dft, strict=True):
+                    assert abs(e - d) <= mpmath.mpf(10) ** -30 * size, (args[0], args[2], args[4])
+
+
+def test_convolution_modes_match_scipy_on_whole_numbers():
+    import numpy as np
+    import scipy.signal as sg
+
+    rng = random.Random(87)
+    shapes = [((n,), (k,)) for n in range(1, 13) for k in range(1, 13)]
+    shapes += [
+        ((r, c), (kr, kc))
+        for r, c, kr, kc in itertools.product((1, 2, 5), (1, 3, 4), (1, 2, 3), (1, 2, 5))
+    ]
+    for xs, hs in shapes:
+        x = tuple(float(rng.randint(-9, 9)) for _ in range(math.prod(xs)))
+        h = tuple(float(rng.randint(-9, 9)) for _ in range(math.prod(hs)))
+        a = np.array(x, dtype=np.int64).reshape(xs)
+        b = np.array(h, dtype=np.int64).reshape(hs)
+        for code, mode in enumerate(functions._CONV_MODES):
+            if mode == "valid" and any(k > n for n, k in zip(xs, hs, strict=True)):
+                continue
+            args = (tuple(map(float, xs)), x, tuple(map(float, hs)), h, float(code))
+            want = sg.convolve(a, b, mode=mode, method="direct").ravel().tolist()
+            assert [float(v) for v in functions._mp_convolve(*args)] == want, (xs, hs, mode)
+            want = sg.correlate(a, b, mode=mode, method="direct").ravel().tolist()
+            assert [float(v) for v in functions._mp_correlate(*args)] == want, (xs, hs, mode)
+    # fftconvolve is the same function as convolve.
+    assert functions.FFTCONVOLVE.mpmath_fn is functions._mp_convolve
+
+
+def test_convolution_zeros_are_exact():
+    alt = tuple(float((-1) ** k) for k in range(8))
+    args = ((8.0,), alt, (2.0,), (0.5, 0.5), 2.0)
+    with mpmath.workdps(50):
+        assert all(v == 0 for v in functions._mp_convolve(*args))
+        assert all(v == 0 for v in functions._mp_correlate(*args))
+    with pytest.raises(ValueError):
+        functions._mp_convolve((2.0,), (1.0, 2.0), (3.0,), (1.0, 1.0, 1.0), 2.0)
+    with pytest.raises(ValueError):
+        functions._mp_convolve((3.0,), (1.0, 2.0), (1.0,), (1.0,), 0.0)
+
+
+def _conv_random_cases():
+    rng = random.Random(870)
+    for n, k in ((300, 1), (300, 7), (300, 64), (200, 200), (64, 300), (101, 33), (40, 17)):
+        for offset in (0.0, 1e4, 1e8):
+            x = tuple(offset + rng.gauss(0, 1) for _ in range(n))
+            h = tuple(rng.gauss(0, 1) for _ in range(k))
+            yield (float(n),), x, (float(k),), h
+    for (r, c), (kr, kc) in (
+        ((15, 20), (5, 5)),
+        ((12, 25), (3, 9)),
+        ((8, 8), (8, 8)),
+        ((17, 9), (4, 11)),
+    ):
+        for offset in (0.0, 1e6):
+            x = tuple(offset + rng.gauss(0, 1) for _ in range(r * c))
+            h = tuple(rng.gauss(0, 1) for _ in range(kr * kc))
+            yield (float(r), float(c)), x, (float(kr), float(kc)), h
+
+
+def _conv_bound_worst(scipy_fn, scale_fn, mp_fn, method):
+    import numpy as np
+
+    worst = 0.0
+    with mpmath.workdps(30):
+        for xs, x, hs, h in _conv_random_cases():
+            for code, mode in enumerate(functions._CONV_MODES):
+                if mode == "valid" and any(k > n for n, k in zip(xs, hs, strict=True)):
+                    continue
+                args = (xs, x, hs, h, float(code))
+                ref = [to_f64(v) for v in mp_fn(*args)]
+                s = scale_fn(*args)["y"]
+                a = np.array(x).reshape(tuple(map(int, xs)))
+                b = np.array(h).reshape(tuple(map(int, hs)))
+                kw = {"method": method} if method else {}
+                got = scipy_fn(a, b, mode=mode, **kw).ravel()
+                for g, r, si in zip(got, ref, s, strict=True):
+                    worst = max(worst, _rule_c(float(g), r, si))
+    return worst
+
+
+def test_convolution_direct_scale_bounds_a_double_evaluation():
+    # A direct sum in any order errs by at most (terms) 2^-53 times the sum of
+    # |terms|; SciPy's direct method on random arrays of up to 300 samples
+    # (up to 300 terms per element, also with a large offset).
+    import scipy.signal as sg
+
+    for scipy_fn, scale_fn, mp_fn in (
+        (sg.convolve, functions._convolve_scales, functions._mp_convolve),
+        (sg.correlate, functions._correlate_scales, functions._mp_correlate),
+    ):
+        worst = _conv_bound_worst(scipy_fn, scale_fn, mp_fn, "direct")
+        assert worst <= 2.0**-48, worst / 2.0**-53
+
+
+def test_fftconvolve_scale_bounds_a_double_evaluation():
+    import scipy.signal as sg
+
+    worst = _conv_bound_worst(
+        sg.fftconvolve, functions._fftconvolve_scales, functions._mp_convolve, None
+    )
+    assert worst <= 2.0**-48, worst / 2.0**-53
+
+
+def test_convolution_scales_are_the_written_ones():
+    for args in functions.CONVOLVE.grid():
+        xs, x, hs, h, _ = args
+        with mpmath.workdps(50):
+            ref = [abs(to_f64(v)) for v in functions._mp_convolve(*args)]
+        direct = functions._convolve_scales(*args)["y"]
+        assert len(direct) == len(ref)
+        # The sum of |terms| bounds |y_i| and is at most max|x| sum|h|.
+        top = max(map(abs, x)) * math.fsum(map(abs, h))
+        assert all(
+            r <= s * (1 + 2.0**-50) and s <= top * (1 + 2.0**-50) for r, s in zip(ref, direct)
+        )
+        (fft,) = set(functions._fftconvolve_scales(*args)["y"])
+        assert len(functions._fftconvolve_scales(*args)["y"]) == len(ref)
+        # Work in units of the largest sample so squares cannot overflow.
+        ux, uh = max(map(abs, x)) or 1.0, max(map(abs, h)) or 1.0
+        l1x, l1h = math.fsum(abs(v) / ux for v in x), math.fsum(abs(v) / uh for v in h)
+        l2x = math.sqrt(math.fsum((v / ux) ** 2 for v in x))
+        l2h = math.sqrt(math.fsum((v / uh) ** 2 for v in h))
+        want = min(l2x * l1h, l1x * l2h)
+        assert abs(fft / (ux * uh) - want) <= 1e-14 * want, (xs, hs)
+        assert max(direct) <= fft * (1 + 2.0**-50)
+
+
+def test_convolution_grid_has_the_described_shape():
+    grid = functions.CONVOLVE.grid()
+    assert functions.CORRELATE.grid() == grid == functions.FFTCONVOLVE.grid()
+    assert len(grid) == len(set(grid)) == 385
+    counts = {}
+    for xs, _, hs, _, mode in grid:
+        counts[(len(xs), int(mode))] = counts.get((len(xs), int(mode)), 0) + 1
+        assert mode != 2 or all(k <= n for n, k in zip(xs, hs, strict=True))
+    assert counts == {(1, 0): 185, (1, 1): 75, (1, 2): 57, (2, 0): 24, (2, 1): 24, (2, 2): 20}
+    assert {int(xs[0]) for xs, *_ in grid if len(xs) == 1} == set(functions._CONV_LENGTHS_1D)
+
+
+@pytest.mark.parametrize("name", ["CONVOLVE", "CORRELATE", "FFTCONVOLVE"])
+def test_convolution_scipy_within_the_tolerance_reason(name):
+    spec = getattr(functions, name)
+    assert _scipy_errors(spec)["y"] <= 2.0**-48
+    assert spec.tolerance == 1e-13
+
+
+@pytest.mark.parametrize("name", ["CONVOLVE", "CORRELATE", "FFTCONVOLVE"])
+def test_convolution_allowance_is_at_the_rounding_level(name):
+    # Part 83's note: T s_i stays at most 1e-9 of the largest possible output
+    # (max|x| sum|h|), and an error of 1e-9 of it fails on every point.
+    spec = getattr(functions, name)
+    for args in spec.grid():
+        x, h = args[1], args[3]
+        size = max(map(abs, x)) * math.fsum(map(abs, h))
+        s = spec.scale_fn(*args)["y"]
+        assert max(s) * spec.tolerance <= 1e-9 * size, (args[0], args[2], args[4])
+        with mpmath.workdps(50):
+            ref = [to_f64(v) for v in spec.mpmath_fn(*args)]
+        moved = [r + 1e-9 * size for r in ref]
+        assert max(map(_rule_c, moved, ref, s)) > spec.tolerance
+
+
+def test_convolution_known_errors_fail_rule_c():
+    # Mistakes a convolution can make all fail at the datasets' scales: the
+    # "same" window off by one sample for an even kernel, a kernel that is not
+    # reversed, and an FFT result in single precision.
+    import numpy as np
+    import scipy.signal as sg
+
+    t = functions.CONVOLVE.tolerance
+    ramp = tuple(float(k + 1) for k in range(8))
+    with mpmath.workdps(50):
+        args = ((8.0,), ramp, (2.0,), (0.5, 0.5), 1.0)
+        ref = [to_f64(v) for v in functions._mp_convolve(*args)]
+        s = functions._convolve_scales(*args)["y"]
+        full = sg.convolve(ramp, (0.5, 0.5))
+        shifted = list(full[1:9])  # start 1 instead of (9 - 8) // 2 = 0
+        assert max(map(_rule_c, shifted, ref, s)) > t
+        args = ((8.0,), ramp, (3.0,), (0.1, -0.2, 0.4), 0.0)
+        ref = [to_f64(v) for v in functions._mp_convolve(*args)]
+        s = functions._convolve_scales(*args)["y"]
+        flipped = sg.correlate(ramp, (0.1, -0.2, 0.4), mode="full")
+        assert max(map(_rule_c, flipped, ref, s)) > t
+        dec = functions._hilbert_signals(33)[5]
+        args = ((33.0,), dec, (7.0,), functions._CONV_KERNELS_1D[4], 0.0)
+        ref = [to_f64(v) for v in functions._mp_convolve(*args)]
+        s = functions._fftconvolve_scales(*args)["y"]
+        single = sg.fftconvolve(np.float32(dec), np.float32(functions._CONV_KERNELS_1D[4]))
+        assert max(map(_rule_c, map(float, single), ref, s)) > t

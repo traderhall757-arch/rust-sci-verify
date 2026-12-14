@@ -93,6 +93,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "castaway"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec551ab6e7578819132c713a93c022a05d60159dc86e7a7050223577484c55a"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "cc"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -141,6 +150,15 @@ version = "0.1.0"
 dependencies = [
  "find_peaks",
  "harness",
+]
+
+[[package]]
+name = "check-ndarray-conv"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "ndarray 0.17.2",
+ "ndarray-conv",
 ]
 
 [[package]]
@@ -787,6 +805,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ndarray-conv"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee3237bc3bd3c0812a13c7e76251f500686db835e7023cd7d6ed7e8d23d6a00f"
+dependencies = [
+ "castaway",
+ "ndarray 0.17.2",
+ "num",
+ "realfft",
+ "rustfft",
+ "thiserror",
+]
+
+[[package]]
 name = "ndarray-rand"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -795,6 +827,20 @@ dependencies = [
  "ndarray 0.17.2",
  "rand 0.9.5",
  "rand_distr 0.5.1",
+]
+
+[[package]]
+name = "num"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35bd024e8b2ff75562e5f34e7f4905839deb4b22955ef5e73d2fea1b9813cb23"
+dependencies = [
+ "num-bigint",
+ "num-complex",
+ "num-integer",
+ "num-iter",
+ "num-rational",
+ "num-traits",
 ]
 
 [[package]]
@@ -823,6 +869,16 @@ version = "0.1.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
 dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "num-iter"
+version = "0.1.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c92800bd69a1eac91786bcfe9da64a897eb72911b8dc3095decbd07429e8048b"
+dependencies = [
+ "num-integer",
  "num-traits",
 ]
 
@@ -1242,6 +1298,15 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "realfft"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "538895ccf2006b473aafbe8d72770e21038961ab67aae34f3c577485fc703a7d"
+dependencies = [
+ "rustfft",
 ]
 
 [[package]]

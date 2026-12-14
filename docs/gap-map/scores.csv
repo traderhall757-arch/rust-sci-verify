@@ -138,9 +138,9 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 137,scipy.special.factorial,A,special,7,name,statrs,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
 138,scipy.interpolate.RectBivariateSpline,A,interpolate,6,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
 139,scipy.optimize.OptimizeResult,A,optimize,6,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
-140,scipy.signal.convolve,A,signal,6,name,ndarray-conv,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
-141,scipy.signal.correlate,A,signal,6,name,ndarray-conv,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
-142,scipy.signal.fftconvolve,A,signal,6,name,ndarray-conv,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
+140,scipy.signal.convolve,A,signal,6,name,ndarray-conv,full,"dataset here, passes",,0,2,array or function,0.0,-,none (no gap found)
+141,scipy.signal.correlate,A,signal,6,name,ndarray-conv,full,"dataset here, passes",,0,2,array or function,0.0,-,none (no gap found)
+142,scipy.signal.fftconvolve,A,signal,6,name,ndarray-conv,full,"dataset here, passes",,0,2,array or function,0.0,-,none (no gap found)
 143,scipy.special.erfinv,A,special,6,name,statrs,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
 144,scipy.interpolate.BSpline,A,interpolate,5,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
 145,scipy.interpolate.InterpolatedUnivariateSpline,A,interpolate,5,name,rusty-fitpack,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
