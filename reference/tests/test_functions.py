@@ -6760,3 +6760,456 @@ def test_hilbert_scipy_agrees_at_every_point():
             abs(g - r) <= spec.tolerance * max(abs(r), si)
             for g, r, si in zip(got, ref, s, strict=True)
         ), x
+
+
+# Detrend: the dataset's route fits the line through the centroid; the
+# independent route solves the normal equations of the uncentered fit
+# a + b t, both in exact fractions.
+
+
+def _detrend_normal_equations(x, kind):
+    xs = [Fraction(v) for v in x]
+    n = len(xs)
+    if kind == "constant" or n == 1:
+        mean = sum(xs, Fraction(0)) / n
+        return [v - mean for v in xs]
+    st = Fraction(n * (n - 1), 2)
+    stt = sum((Fraction(t * t) for t in range(n)), Fraction(0))
+    sy = sum(xs, Fraction(0))
+    sty = sum((t * v for t, v in enumerate(xs)), Fraction(0))
+    det = n * stt - st * st
+    b = (n * sty - st * sy) / det
+    a = (sy - b * st) / n
+    return [v - a - b * t for t, v in enumerate(xs)]
+
+
+def _detrend_random_signals():
+    rng = random.Random(83)
+    for n in (*range(1, 41), 63, 64, 65, 100, 101, 128, 255, 256, 299, 300):
+        for offset in (0.0, 1e4, 1e8, 1e12):
+            x = tuple(offset + 1e-3 * k + rng.gauss(0, 1) for k in range(n))
+            yield x, 0.0
+            yield x, 1.0
+        # A steep line with noise: the slope term dominates the scale.
+        yield tuple(rng.gauss(0, 1) * 1e6 * k for k in range(n)), 1.0
+
+
+def test_detrend_matches_the_normal_equations():
+    cases = list(functions.DETREND.grid())
+    cases += [c for c in _detrend_random_signals() if len(c[0]) <= 65]
+    for x, code in cases:
+        kind = functions._DETREND_TYPES[int(code)]
+        got = functions._detrend_exact([Fraction(v) for v in x], kind)
+        assert got == _detrend_normal_equations(x, kind), (len(x), code)
+
+
+def test_detrend_exact_cases_and_input_rules():
+    for n in (1, 2, 5, 64):
+        ramp = [Fraction(k + 1) for k in range(n)]
+        assert functions._detrend_exact(ramp, "linear") == [0] * n
+        assert functions._detrend_exact([Fraction(3)] * n, "constant") == [0] * n
+    assert functions._detrend_exact([Fraction(1), Fraction(0)], "constant") == [
+        Fraction(1, 2),
+        Fraction(-1, 2),
+    ]
+    with pytest.raises(ValueError, match="empty"):
+        functions._detrend_exact([], "constant")
+    with pytest.raises(ValueError, match="unknown type"):
+        functions._detrend_exact([Fraction(1), Fraction(2)], "cubic")
+    for bad in (2.0, 0.5, -1.0):
+        with pytest.raises(ValueError, match="bad type code"):
+            functions._detrend_args((1.0, 2.0), bad)
+
+
+def test_detrend_scale_bounds_a_double_evaluation():
+    # SciPy (pairwise mean; least squares) stays within 2^-48 max(|r|, s) on
+    # the grid and on random signals up to length 300 with offsets to 1e12.
+    import warnings
+
+    import scipy.signal as sg
+
+    worst = 0.0
+    for x, code in [*functions.DETREND.grid(), *_detrend_random_signals()]:
+        kind = functions._DETREND_TYPES[int(code)]
+        ref = functions._detrend_exact([Fraction(v) for v in x], kind)
+        scales = functions._detrend_scales(x, code)["y"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            got = sg.detrend(list(x), type=kind)
+        for g, r, s in zip(got, ref, scales, strict=True):
+            worst = max(worst, abs(float(g) - float(r)) / max(abs(float(r)), s, 2.2e-308))
+    assert worst <= 2.0**-48, worst / 2.0**-53
+
+
+def test_detrend_scales_are_the_written_ones():
+    for x, code in functions.DETREND.grid():
+        got = functions._detrend_scales(x, code)["y"]
+        n = len(x)
+        mean_abs = math.fsum(abs(v) for v in x) / n
+        want = [abs(v) + mean_abs for v in x]
+        if code == 1.0 and n > 1:
+            tbar = (n - 1) / 2
+            sxx = math.fsum((t - tbar) ** 2 for t in range(n))
+            lever = math.fsum(abs(t - tbar) * abs(v) for t, v in enumerate(x)) / sxx
+            want = [w + abs(t - tbar) * lever for t, w in enumerate(want)]
+        for g, w in zip(got, want, strict=True):
+            assert g == pytest.approx(w, rel=1e-13, abs=0), (n, code)
+
+
+def test_detrend_finding_127_is_the_left_to_right_mean():
+    # Finding 127's mechanism on a grid-sized input: a left-to-right sum, as
+    # in the crate, and the exact mean differ by rounding only; the grid's
+    # 64-sample offset signal stays far inside the allowance, so the finding's
+    # failures need the long arrays its notes describe.
+    x = functions._detrend_signals(64)[7]
+    naive = 0.0
+    for v in x:
+        naive += v
+    naive /= len(x)
+    exact = functions._detrend_exact([Fraction(v) for v in x], "constant")
+    scales = functions._detrend_scales(x, 0.0)["y"]
+    ratio = max(
+        abs((v - naive) - float(r)) / (1e-13 * max(abs(float(r)), s))
+        for v, r, s in zip(x, exact, scales, strict=True)
+    )
+    assert ratio < 0.01, ratio
+
+
+def test_detrend_grid_has_the_described_shape():
+    grid = functions.DETREND.grid()
+    assert len(grid) == len(set(grid)) == 274
+    assert sorted({len(x) for x, _ in grid}) == list(functions._SIGNAL_LENGTHS)
+    assert {c for _, c in grid} == {0.0, 1.0}
+    assert all(len(functions._detrend_signals(n)) == 10 for n in (1, 64))
+    dec, big, tiny = (functions._detrend_signals(33)[i] for i in (5, 8, 9))
+    assert all(b == d * 2.0**996 and t == d * 2.0**-1000 for d, b, t in zip(dec, big, tiny))
+    assert min(abs(v) for v in tiny if v) >= 2.0**-1022
+
+
+def test_detrend_scipy_agrees_at_every_point():
+    import warnings
+
+    spec = functions.DETREND
+    for x, code in spec.grid():
+        ref = [to_f64(v) for v in spec.mpmath_fn(list(map(mpmath.mpf, x)), code)]
+        with warnings.catch_warnings():
+            # SciPy's least squares overflows in its unused residual sum near 1e300.
+            warnings.simplefilter("ignore", RuntimeWarning)
+            got = spec.scipy_fn(list(x), code)
+        s = functions._detrend_scales(x, code)["y"]
+        assert all(
+            abs(g - r) <= spec.tolerance * max(abs(r), si)
+            for g, r, si in zip(got, ref, s, strict=True)
+        ), (len(x), code)
+
+
+# Spectral density: the dataset's route sums each DFT bin directly (exactly
+# where the terms are rational); the independent route goes through the
+# autocorrelation, |X_k|^2 = sum_l r_l cos(2 pi l k / M) with
+# r_l = sum_j y_j y_(j+l) over l = -(N - 1) .. N - 1.
+
+
+def _psd_bin_by_autocorrelation(y, k, m):
+    n = len(y)
+    r = [mpmath.fsum(y[j] * y[j + lag] for j in range(n - lag)) for lag in range(n)]
+    return r[0] + 2 * mpmath.fsum(
+        r[lag] * mpmath.cospi(mpmath.mpf(2 * lag * k) / m) for lag in range(1, n)
+    )
+
+
+def _psd_window_values(name, n):
+    return [
+        mpmath.mpf(we) if we is not None else wv for we, wv, _ in functions._psd_window(name, n)
+    ]
+
+
+def _periodogram_by_autocorrelation(x, window, detrend):
+    n = len(x)
+    xs = [mpmath.mpf(v) for v in x]
+    mean = mpmath.fsum(xs) / n if detrend else 0
+    w = _psd_window_values(functions._PSD_WINDOWS[int(window)], n)
+    y = [wj * (v - mean) for wj, v in zip(w, xs, strict=True)]
+    power = mpmath.fsum(v * v for v in w)
+    out = []
+    for k in range(n // 2 + 1):
+        c = 1 if k == 0 or 2 * k == n else 2
+        out.append(c * _psd_bin_by_autocorrelation(y, k, n) / power)
+    return out
+
+
+def _periodogram_random_signals(max_length=300):
+    rng = random.Random(83)
+    for n in (*range(4, 41), 63, 64, 65, 100, 101, 128, 255, 256, 299, 300):
+        if n > max_length:
+            continue
+        for code in range(len(functions._PSD_WINDOWS)):
+            yield tuple(rng.gauss(0, 1) for _ in range(n)), float(code), float(code % 2)
+        # A large offset with the mean removed: the bins are far below A^2.
+        x = tuple(1e6 + rng.uniform(-1, 1) for _ in range(n))
+        yield x, float(rng.randrange(len(functions._PSD_WINDOWS))), 1.0
+
+
+def test_periodogram_matches_the_autocorrelation_route():
+    cases = list(functions.PERIODOGRAM.grid()) + list(_periodogram_random_signals(33))
+    with mpmath.workdps(50):
+        for x, window, detrend in cases:
+            freqs, psd = functions._mp_periodogram(list(map(mpmath.mpf, x)), window, detrend)
+            want = _periodogram_by_autocorrelation(x, window, detrend)
+            size = (1 + sum(abs(v) for v in x)) ** 2
+            assert len(psd) == len(want) == len(x) // 2 + 1
+            assert freqs == [mpmath.mpf(k) / len(x) for k in range(len(x) // 2 + 1)]
+            for g, w in zip(psd, want, strict=True):
+                assert abs(g - w) <= mpmath.mpf(10) ** -40 * size, (len(x), window, detrend)
+
+
+def test_periodogram_exact_zeros_and_values():
+    # The DC bin of a mean-removed boxcar signal is exactly 0 at every
+    # precision, and rational bins are exact (no residue between 50 and 100
+    # digits). Finding 128's example: [1, 0, 0, 0, 0] gives exactly
+    # [0, 2/5, 2/5]; the crate halves the last bin.
+    for dps in (50, 100):
+        with mpmath.workdps(dps):
+            for x, window, detrend in functions.PERIODOGRAM.grid():
+                _, psd = functions._mp_periodogram(list(map(mpmath.mpf, x)), window, detrend)
+                if window == 0.0 and detrend == 1.0:
+                    assert psd[0] == 0, x
+            _, psd = functions._mp_periodogram([mpmath.mpf(v) for v in (1, 0, 0, 0, 0)], 0, 1)
+            assert psd == [0, mpmath.mpf(2) / 5, mpmath.mpf(2) / 5]
+            _, psd = functions._mp_periodogram([mpmath.mpf(v) for v in (1, 0, 0, 0, 0, 0)], 0, 1)
+            assert psd == [0, mpmath.mpf(1) / 3, mpmath.mpf(1) / 3, mpmath.mpf(1) / 6]
+    with pytest.raises(ValueError, match="bad inputs"):
+        functions._periodogram_args((1.0, 2.0, 3.0, 4.0), 6.0, 1.0)
+    with pytest.raises(ValueError, match="bad inputs"):
+        functions._periodogram_args((1.0, 2.0, 3.0, 4.0), 0.0, 0.5)
+    with pytest.raises(ValueError, match="at least 2"):
+        functions._periodogram_args((1.0,), 0.0, 1.0)
+
+
+def test_window_exact_values_match_the_window():
+    for name in functions._PSD_WINDOWS:
+        for n in (*range(1, 18), 32, 33, 64):
+            for j, (we, wv, _) in enumerate(functions._psd_window(name, n)):
+                if we is not None:
+                    assert float(we) == float(wv), (name, n, j)
+    assert functions._window_exact("hann", 5, 2) == 1
+    assert functions._window_exact("hann", 5, 1) == Fraction(1, 2)
+    assert functions._window_exact("hann", 7, 1) is None
+    with pytest.raises(ValueError, match="unknown window"):
+        functions._window_exact("kaiser", 5, 1)
+
+
+def _psd_rule_c_error(got, ref, scale):
+    return abs(got - ref) / max(abs(ref), scale, 2.2e-308)
+
+
+def test_periodogram_scale_bounds_a_double_evaluation():
+    # SciPy's FFT and a direct double sum (as in the crate, angle 2 pi k j / n
+    # unreduced) both stay within 2^-48 max(|r|, s), on the grid and on random
+    # signals up to length 100, also at an offset of 1e6.
+    worst_fft = worst_direct = 0.0
+    cases = list(functions.PERIODOGRAM.grid()) + list(_periodogram_random_signals(100))
+    for x, window, detrend in cases:
+        with mpmath.workdps(30):
+            _, ref = functions._mp_periodogram(list(map(mpmath.mpf, x)), window, detrend)
+        scales = functions._periodogram_scales(x, window, detrend)["psd"]
+        _, fft = functions._sc_periodogram(list(x), window, detrend)
+        direct = _periodogram_direct_double(x, window, detrend)
+        for f, d, r, s in zip(fft, direct, ref, scales, strict=True):
+            worst_fft = max(worst_fft, _psd_rule_c_error(float(f), to_f64(r), s))
+            worst_direct = max(worst_direct, _psd_rule_c_error(d, to_f64(r), s))
+    assert worst_fft <= 2.0**-48, worst_fft / 2.0**-53
+    assert worst_direct <= 2.0**-48, worst_direct / 2.0**-53
+
+
+def _periodogram_direct_double(x, window, detrend):
+    import scipy.signal as sg
+
+    n = len(x)
+    name = functions._PSD_WINDOWS[int(window)]
+    w = list(sg.get_window(functions._scipy_window_arg(name), n, fftbins=False))
+    mean = math.fsum(x) / n if detrend else 0.0
+    d = [v - mean for v in x]
+    power = math.fsum(v * v for v in w)
+    out = []
+    for k in range(n // 2 + 1):
+        re = im = 0.0
+        for t in range(n):
+            angle = 2.0 * math.pi * k * t / n
+            re += w[t] * d[t] * math.cos(angle)
+            im -= w[t] * d[t] * math.sin(angle)
+        c = 1 if k == 0 or 2 * k == n else 2
+        out.append(c * (re * re + im * im) / power)
+    return out
+
+
+def test_periodogram_scale_exposes_a_halved_bin():
+    # Finding 128's halved last bin must fail at every odd-length grid point
+    # whose last bin is above the rounding level, also with the 1e6 offset:
+    # the scale must not hide a factor of 2.
+    for x, window, detrend in functions.PERIODOGRAM.grid():
+        if len(x) % 2 == 0:
+            continue
+        with mpmath.workdps(30):
+            _, ref = functions._mp_periodogram(list(map(mpmath.mpf, x)), window, detrend)
+        last, scale = to_f64(ref[-1]), functions._periodogram_scales(x, window, detrend)["psd"][-1]
+        assert last / 2 > 1e-13 * max(last, scale), (len(x), window, detrend)
+
+
+def test_periodogram_scales_are_the_written_ones():
+    # The scale from its written formula in doubles, with |X_k| taken from the
+    # reference bin (|X_k| = sqrt(psd_k sum w^2 / c)): an FFT's |X_k| is only
+    # good to about 2^-53 A, which is the size of the formula's second term.
+    import scipy.signal as sg
+
+    for x, window, detrend in functions.PERIODOGRAM.grid():
+        n = len(x)
+        name = functions._PSD_WINDOWS[int(window)]
+        w = sg.get_window(functions._scipy_window_arg(name), n, fftbins=False)
+        win_scales = [float(s) for _, _, s in functions._psd_window(name, n)]
+        mean = math.fsum(x) / n if detrend else 0.0
+        mean_abs = math.fsum(abs(v) for v in x) / n if detrend else 0.0
+        size = math.fsum(s * (abs(v - mean) + mean_abs) for s, v in zip(win_scales, x))
+        power = math.fsum(v * v for v in w)
+        with mpmath.workdps(30):
+            _, psd = functions._mp_periodogram(list(map(mpmath.mpf, x)), window, detrend)
+        got = functions._periodogram_scales(x, window, detrend)
+        assert got["f"] == [k / n for k in range(n // 2 + 1)]
+        for k, (g, r) in enumerate(zip(got["psd"], psd, strict=True)):
+            c = 1 if k == 0 or 2 * k == n else 2
+            modulus = math.sqrt(float(r) * power / c)
+            want = c * (2 * modulus + n * 2.0**-53 * size) * size / power
+            assert g == pytest.approx(want, rel=1e-9), (n, window, detrend, k)
+
+
+def test_periodogram_grid_has_the_described_shape():
+    grid = functions.PERIODOGRAM.grid()
+    assert len(grid) == len(set(grid)) == 255
+    assert sorted({len(x) for x, _, _ in grid}) == [*range(4, 18), 32, 33, 64]
+    assert {w for _, w, _ in grid} == {float(c) for c in range(len(functions._PSD_WINDOWS))}
+
+
+def test_periodogram_scipy_agrees_at_every_point():
+    spec = functions.PERIODOGRAM
+    for x, window, detrend in spec.grid():
+        with mpmath.workdps(50):
+            freqs, psd = spec.mpmath_fn(list(map(mpmath.mpf, x)), window, detrend)
+        got_f, got_p = spec.scipy_fn(list(x), window, detrend)
+        scales = functions._periodogram_scales(x, window, detrend)
+        for got, ref, s in ((got_f, freqs, scales["f"]), (got_p, psd, scales["psd"])):
+            ref = [to_f64(v) for v in ref]
+            assert len(got) == len(ref)
+            assert all(
+                abs(g - r) <= spec.tolerance * max(abs(r), si)
+                for g, r, si in zip(got, ref, s, strict=True)
+            ), (len(x), window, detrend)
+
+
+# Welch: the same two routes, segment by segment, with zero padding to nfft.
+
+
+def _welch_by_autocorrelation(x, nperseg, noverlap, nfft):
+    length, step, size = int(nperseg), int(nperseg - noverlap), int(nfft)
+    w = _psd_window_values("hann", length)
+    power = mpmath.fsum(v * v for v in w)
+    starts = range(0, len(x) - length + 1, step)
+    out = []
+    for k in range(size // 2):
+        bins = []
+        for start in starts:
+            y = [wj * mpmath.mpf(v) for wj, v in zip(w, x[start : start + length], strict=True)]
+            bins.append(_psd_bin_by_autocorrelation(y, k, size))
+        out.append(mpmath.fsum(bins) / (len(starts) * power))
+    return out
+
+
+def _welch_random_cases(count=60, max_length=200):
+    rng = random.Random(83)
+    for _ in range(count):
+        n = rng.randrange(8, max_length)
+        # Length 2 is left out: its symmetric Hann window is all zeros.
+        length = rng.randrange(3, min(n, 128) + 1)
+        overlap = rng.randrange(0, length)
+        size = 1 << (length - 1).bit_length()
+        if rng.random() < 0.3:
+            size *= 2
+        size = max(size, 2)
+        offset = 1e6 if rng.random() < 0.2 else 0.0
+        x = tuple(offset + rng.gauss(0, 1) for _ in range(n))
+        yield x, float(length), float(overlap), float(size)
+
+
+def test_welch_matches_the_autocorrelation_route():
+    cases = list(functions.WELCH.grid()) + list(_welch_random_cases(20, 60))
+    with mpmath.workdps(50):
+        for x, length, overlap, size in cases:
+            freqs, psd = functions._mp_welch(list(map(mpmath.mpf, x)), length, overlap, size)
+            want = _welch_by_autocorrelation(x, length, overlap, size)
+            scale = (1 + sum(abs(v) for v in x)) ** 2
+            assert freqs == [mpmath.mpf(k) / int(size) for k in range(int(size) // 2)]
+            for g, w in zip(psd, want, strict=True):
+                assert abs(g - w) <= mpmath.mpf(10) ** -40 * scale, (len(x), length, overlap)
+
+
+def test_welch_scale_bounds_a_double_evaluation():
+    worst = 0.0
+    for x, length, overlap, size in [*functions.WELCH.grid(), *_welch_random_cases()]:
+        with mpmath.workdps(30):
+            _, ref = functions._mp_welch(list(map(mpmath.mpf, x)), length, overlap, size)
+        scales = functions._welch_scales(x, length, overlap, size)["psd"]
+        _, got = functions._sc_welch(list(x), length, overlap, size)
+        for g, r, s in zip(got, ref, scales, strict=True):
+            worst = max(worst, _psd_rule_c_error(float(g), to_f64(r), s))
+    assert worst <= 2.0**-48, worst / 2.0**-53
+
+
+def test_welch_finding_094_values():
+    # Finding 094's example: n = 200, 4 segments requested with overlap 0.1;
+    # the builder forms 3 segments of 54 samples (step 49) with nfft 64, and
+    # the true density is SciPy's with the crate's conventions.
+    assert functions._welch_sde_segments(200, 4, 0.1) == (54, 5, 64)
+    assert functions._welch_sde_segments(55, 7, 0.5) == (13, 7, 16)
+    x = [math.sin(0.3 * i) + math.cos(1.7 * i) for i in range(200)]
+    with mpmath.workdps(50):
+        _, psd = functions._mp_welch(list(map(mpmath.mpf, x)), 54.0, 5.0, 64.0)
+    want = [0.009432050382023896, 0.056084222324120615, 3.1211474713745333, 8.81025262983593]
+    for g, w in zip(psd[:4], want, strict=True):
+        assert to_f64(g) == pytest.approx(w, rel=1e-14)
+
+
+def test_welch_sde_segments_follow_the_builder():
+    formed = []
+    for n, k, a in functions._WELCH_SDE_CASES:
+        length, overlap, size = functions._welch_sde_segments(n, k, a)
+        assert length == math.trunc(n / (k * (1 - a) + a))
+        assert size >= length and size & (size - 1) == 0 and size < 2 * length
+        formed.append(len(range(0, n - length + 1, length - overlap)) - k)
+    assert sorted(set(formed)) == [-1, 0, 1, 3, 5]
+    assert formed[:2] == [-1, 1]
+    with pytest.raises(ValueError, match="bad segment sizes"):
+        functions._welch_args((1.0, 2.0, 3.0), 4.0, 0.0, 4.0)
+    with pytest.raises(ValueError, match="bad segment sizes"):
+        functions._welch_args((1.0, 2.0, 3.0), 2.0, 0.0, 2.0)
+    with pytest.raises(ValueError, match="bad inputs"):
+        functions._welch_args((1.0, 2.0, 3.0), 2.5, 0.0, 4.0)
+    assert functions._round_half_away(Fraction(5, 2)) == 3
+    assert functions._round_half_away(Fraction(-5, 2)) == -3
+
+
+def test_welch_grid_has_the_described_shape():
+    grid = functions.WELCH.grid()
+    assert len(grid) == len(set(grid)) == 2 * len(functions._WELCH_SDE_CASES) == 24
+
+
+def test_welch_scipy_agrees_at_every_point():
+    spec = functions.WELCH
+    for x, length, overlap, size in spec.grid():
+        with mpmath.workdps(50):
+            freqs, psd = spec.mpmath_fn(list(map(mpmath.mpf, x)), length, overlap, size)
+        got_f, got_p = spec.scipy_fn(list(x), length, overlap, size)
+        scales = functions._welch_scales(x, length, overlap, size)
+        for got, ref, s in ((got_f, freqs, scales["f"]), (got_p, psd, scales["psd"])):
+            ref = [to_f64(v) for v in ref]
+            assert all(
+                abs(g - r) <= spec.tolerance * max(abs(r), si)
+                for g, r, si in zip(got, ref, s, strict=True)
+            ), (len(x), length, overlap)

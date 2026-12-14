@@ -2530,7 +2530,7 @@ _Updated at the end of every session. Start here._
     (welch, poisson, dpss, kaiser_bessel_derived), other parameter values
     through `get_window_with_params`, and its own `window::hann`. No new
     finding; nothing went to any other project; next finding number 144.
-  - **Part 82** (this PR): `hilbert`, and complex outputs. **Rule C's
+  - **Part 82** ([PR #107](https://github.com/traderhall757-arch/rust-sci-verify/pull/107), merged): `hilbert`, and complex outputs. **Rule C's
     shared rule 2 is in force:** a complex output is a scaled output named
     in the new header field `complex`, stored as real and imaginary parts in
     turn with one scale per complex element, and judged by the modulus,
@@ -2560,6 +2560,50 @@ _Updated at the end of every session. Start here._
     `envelope`, `instantaneous_frequency` and `instantaneous_phase` (built
     on `hilbert`), and SciPy's `N` argument (padding or truncating). No new
     finding; nothing went to any other project; next finding number 144.
+  - **Part 83** (this PR): spectral density and detrending. **Datasets:**
+    `detrend` (274 points: lengths 1 to 9, 16, 17, 32, 33, 64; impulse,
+    ramp, alternating, constant, whole numbers, decimals, decimals + 1e8,
+    finding 127's shape at offset 1e12, decimals times 2^996 and 2^-1000;
+    constant and linear), exact fractions, scale |x_i| + mean |x| (constant;
+    linear adds the slope term |t_i - tbar| sum |t_k - tbar| |x_k| / Sxx);
+    `periodogram` (255 points: lengths 4 to 17, 32, 33, 64; six symmetric
+    windows, mean removed or kept, also at an offset of 1e6), scale
+    c (2 |X_k| + n 2^-53 A) A / sum w^2 for the density and the scalar rule
+    for the frequencies; `welch` (24 points: the segment sizes welch-sde's
+    builder picks for 12 (n, k, overlap) cases, in the crate's conventions:
+    symmetric Hann, no detrending, two-sided, Nyquist bin dropped), the
+    same scale per segment, averaged. Tolerance 1e-13 for all three; tested:
+    SciPy within 2^-48 of max(|r|, s) on the grids and on random signals up
+    to length 300 (periodogram 2.8 2^-53, welch 1.8 2^-53), and a direct
+    double DFT sum, like the crates', within 17 2^-53. The spectral scale's
+    second term is the rounding level of X_k, not A itself, so a factor of
+    2 in a bin cannot hide behind a large offset (tested on finding 128's
+    halved bin). The mpmath routes (exact centroid fit; direct DFT sums,
+    exact where the terms are rational) are tested against independent
+    routes (normal equations; autocorrelation). **Crates:** new
+    `check-scirs2-stats` (periodogram: wrong at all 120 odd-length points,
+    the last bin halved; right at all 135 even-length points) and
+    `check-welch-sde` (wrong at all 24 points: frequencies spaced by
+    1 / (nfft - 2), and at the 16 points whose builder forms another number
+    of segments than requested the density is scaled by formed / requested);
+    `check-scirs2-signal` now also checks `detrend::detrend`: right at all
+    274 points. **Findings 094, 127 and 128 approved** (checklist
+    complete). 127's failures need about 1e5 samples, too long for a data
+    file; part 83 measured linear detrend at 1.70 times the allowance on its
+    reproduction (the same left-to-right mean). **Harness fix:** rule C's
+    `scaled_error` gave an infinite error to a finite value above about
+    4e-16 against an exact 0 whatever the scale (the scalar error's division
+    by 2.2e-308 overflowed), against `docs/conventions.md`; it now follows
+    the documented rule. It turned four `detrend` points (linear, near
+    1e300) from "SciPy wrong" into passes; no other report changed. Gap map:
+    `welch`, `periodogram` and `detrend` now "dataset here, crate wrong",
+    next `fix (verified)` (gaps unchanged, total 775.1). Not covered:
+    scirs2-stats `welch` (same `dft_to_psd`, so probably the same halved
+    bin at odd segment lengths), scirs2-signal's own `periodogram`/`welch`
+    and `detrend_axis`, SciPy's `bp` breakpoints, fs other than 1,
+    welch-sde's `PowerSpectrum` and other windows, periodogram below 4
+    samples (the crate refuses them). No new finding; nothing went to any
+    other project; next finding number 144.
 
 ## Next
 
@@ -2612,8 +2656,7 @@ _Updated at the end of every session. Start here._
      step 3, now scores above special functions, step 2).
    - **Milestone 8, signal first** (owner, "Start Milestone 8",
      2026-12-14): parts 80 to 87, one at a time, each merging its own PR.
-     **80 to 82 are done** (see above). **Next: 83**
-     `welch`/`periodogram`/`detrend` (094, 128, 127), 84 filter design
+     **80 to 83 are done** (see above). **Next: 84** filter design
      (095, 114, 123 to 125), 85 `filtfilt`/`savgol`/`lfilter_zi`/`medfilt`
      (097, 099, 126), 86 `resample_poly`/`resample` (098), 87 the
      convolution checks and the milestone report. For these parts: an

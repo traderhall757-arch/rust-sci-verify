@@ -112,7 +112,11 @@ dataset is either **exact** or **scaled**, as its header says
   and this is the scalar rule. Each dataset documents its scale's formula in
   its header and tests it in `reference/tests/test_functions.py`. The error
   shown in reports is `|v_i - r_i| / max(|r_i|, s_i, 2.2e-308)`, with the
-  scalar rules for identical and non-finite values.
+  scalar rules for identical and non-finite values. (Until part 83 the
+  harness also gave an infinite error to a finite v_i above about 4e-16
+  against r_i = 0, whatever s_i, because the scalar error's division by
+  2.2e-308 overflows; tested in `crates/harness/src/compare.rs`,
+  `scaled_error_cases`.)
 - **Exact outputs** (indices, peak positions, counts) must equal the
   reference exactly. The reference decides every comparison exactly on the
   double inputs.

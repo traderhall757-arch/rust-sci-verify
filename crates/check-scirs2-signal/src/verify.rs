@@ -1,4 +1,5 @@
 use harness::{Check, Expected, Outcome, Point, finish};
+use scirs2_signal::detrend::detrend;
 use scirs2_signal::hilbert::hilbert;
 use scirs2_signal::window::get_window;
 
@@ -51,6 +52,20 @@ fn analytic_signal(p: &Point) -> Outcome {
     }
 }
 
+/// `scipy.signal.detrend(x, type)` on the crate's `detrend(x, Some(type))`,
+/// with the dataset's type codes 0 "constant" and 1 "linear".
+fn detrended(p: &Point) -> Outcome {
+    let kind = if p.scalar("type") > 0.5 {
+        "linear"
+    } else {
+        "constant"
+    };
+    match detrend(&p.inputs["x"], Some(kind)) {
+        Ok(y) => Outcome::Value(vec![y]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
 #[test]
 fn scirs2_signal_matches_reference() {
     let results = [
@@ -72,6 +87,12 @@ fn scirs2_signal_matches_reference() {
             }],
         }
         .run(analytic_signal),
+        Check {
+            function: "scirs2_signal::detrend::detrend",
+            dataset: "detrend",
+            expected: &[],
+        }
+        .run(detrended),
     ];
     finish("scirs2-signal", &results);
 }
