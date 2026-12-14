@@ -2467,6 +2467,42 @@ _Updated at the end of every session. Start here._
   submitted until the project is finished and tested, and then only with
   the owner's approval (`fixes/README.md` has the draft pull request text).
 
+- **Milestone 8, signal processing first** (owner, "Signal first" and
+  "Start Milestone 8", 2026-12-14): parts 80 to 87, one at a time, each
+  merging its own PR.
+  - **Part 80** (this PR): array datasets under rule C, and `find_peaks`.
+    **Rule C is in force:** `docs/conventions.md` ("Arrays") has the scaled
+    rule |v_i - r_i| <= T max(|r_i|, s_i) and the seven shared rules (shape
+    first, complex by modulus, per-element non-finite rules, exact index
+    outputs with the new `near-threshold` tag (verdict Skipped), outputs
+    judged separately, per-point reports with the worst element and the
+    count of failing elements, no allowance from SciPy).
+    `docs/data-format.md` has the two optional header fields (`exact`,
+    `scale`) and the per-point `scale` lists; scalar headers are unchanged.
+    The generator (`spec.py`: `exact_outputs`, `scale_formulas`, `scale_fn`;
+    `generate.py`: element-wise overflow, NaN and stability checks, scale
+    validation, no `pole` tags on arrays yet), the reader (`data.rs`:
+    names, lengths, scales checked), the judging (`compare.rs`:
+    `scaled_error`, exact outputs bit for bit, `near-threshold` skipped) and
+    the report (a "Failing elements" column and a rule C line for array
+    datasets; "[]" for an empty array) support it. **Datasets:**
+    `find_peaks` (36 points: positions exact, prominences scaled with
+    s = |x_peak| + |base|, tolerance 1e-13; 2 points tagged
+    `near-threshold`) and `argrelmax` (27 points, 12 with NaN or
+    infinities), decided exactly on the double inputs and tested against a
+    brute-force reading of SciPy's definitions and against SciPy on random
+    whole-number arrays. **Crate:** new `crates/check-find-peaks`
+    (find_peaks 0.1.5, MIT): crate wrong at 7 of 36 and 7 of 27 points, all
+    from finding 093's causes (steps counted as peaks, upper plateau
+    middle, plateaus touching an end, threshold at plateau edges,
+    prominence before distance, a non-finite first value); its prominences
+    are right wherever it finds the right peaks. **Finding 093 approved**
+    (checklist complete). `argrelmax` is checked as the crate's peaks with
+    plateau size at most 1 (its strict local maxima), a fairer call than
+    part 63d's. Gap map: rows `find_peaks` and `argrelmax` now "dataset
+    here, crate wrong", next `fix (verified)`. No new finding; nothing went
+    to any other project; next finding number 144.
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
@@ -2516,8 +2552,27 @@ _Updated at the end of every session. Start here._
      planned with the owner (open choices: datasets for draft findings 082
      to 143, starting with `pearsonr`; the Fresnel crate check; signal,
      step 3, now scores above special functions, step 2).
+   - **Milestone 8, signal first** (owner, "Start Milestone 8",
+     2026-12-14): parts 80 to 87, one at a time, each merging its own PR.
+     **80 is done** (see above). **Next: 81**, `get_window` and `hann`
+     (draft findings 092, 129), then 82 `hilbert` (091), 83
+     `welch`/`periodogram`/`detrend` (094, 128, 127), 84 filter design
+     (095, 114, 123 to 125), 85 `filtfilt`/`savgol`/`lfilter_zi`/`medfilt`
+     (097, 099, 126), 86 `resample_poly`/`resample` (098), 87 the
+     convolution checks and the milestone report. For these parts: an
+     array output is exact or scaled (`Spec.exact_outputs`,
+     `scale_formulas`, `scale_fn`); each scale needs its formula in the
+     header and a test that it bounds a sound double evaluation (see
+     `test_find_peaks_scale_bounds_a_double_subtraction`); complex outputs
+     (`hilbert`) need the modulus rule added to `compare.rs` with their
+     dataset, and per-element `pole` or `overflow` tags need adding to the
+     generator and harness with the first dataset that has them (today an
+     `overflow` tag covers the whole point and `pole` is refused);
+     `functions.py` may now import `scipy.signal`
+     (`scripts/select_datasets.py`). Expected failures name whole points:
+     keep arrays short so the lists stay small.
    - Draft findings 082 to 143 become approved when a dataset gives each
-     its tested mpmath route (checklist step 2).
+     its tested mpmath route (checklist step 2); 093 is approved (part 80).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
      every statrs distribution the owner added to Milestone 4 (2026-12-01

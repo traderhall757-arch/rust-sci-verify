@@ -8,6 +8,7 @@ identity, a finite sum, or a different mpmath function) where both are valid.
 import itertools
 import json
 import math
+import random
 from fractions import Fraction
 from pathlib import Path
 
@@ -6191,3 +6192,188 @@ def test_multinomial_careful_method_matches_the_tolerance_reasons():
     assert worst_pmf <= 8.6e-14 < functions.MULTINOMIAL_PMF.tolerance
     assert 600 < worst_magnitude <= 708.4
     assert 708.4 * 2.0**-53 < 7.9e-14 < functions.MULTINOMIAL_PMF.tolerance
+
+
+# find_peaks and argrelmax: every decision is checked against a second,
+# brute-force reading of SciPy's documented definitions, and against SciPy
+# itself on whole-number arrays, where SciPy's double arithmetic is exact.
+
+
+def _brute_local_maxima(x):
+    """Split x into maximal runs of equal samples; a run is a peak when it
+    touches neither end and both neighbouring samples are smaller; its middle
+    rounded down is the position."""
+    peaks, start = [], 0
+    while start < len(x):
+        end = start
+        while end + 1 < len(x) and x[end + 1] == x[start]:
+            end += 1
+        inside = start > 0 and end < len(x) - 1
+        if inside and x[start - 1] < x[start] and x[end + 1] < x[start]:
+            peaks.append((start + end) // 2)
+        start = end + 1
+    return peaks
+
+
+def _brute_prominence(x, peak):
+    """Prominence from the nearest strictly higher sample on each side (or the
+    end): the base is the larger of the two interval minima."""
+    higher_left = max((i for i in range(peak) if x[i] > x[peak]), default=-1)
+    higher_right = min((i for i in range(peak + 1, len(x)) if x[i] > x[peak]), default=len(x))
+    base = max(min(x[higher_left + 1 : peak + 1]), min(x[peak:higher_right]))
+    return Fraction(x[peak]) - Fraction(base), base
+
+
+def _brute_distance(x, peaks, distance):
+    """Highest first; a peak is kept when no kept peak is closer than ceil(distance)."""
+    kept = []
+    for p in sorted(peaks, key=lambda p: x[p], reverse=True):
+        if all(abs(p - k) >= math.ceil(distance) for k in kept):
+            kept.append(p)
+    return sorted(kept)
+
+
+def _brute_find_peaks(x, height, threshold, distance, prominence):
+    peaks = _brute_local_maxima(x)
+    if not math.isnan(height):
+        peaks = [p for p in peaks if x[p] >= height]
+    if not math.isnan(threshold):
+        t = Fraction(threshold)
+        peaks = [
+            p
+            for p in peaks
+            if Fraction(x[p]) - Fraction(x[p - 1]) >= t and Fraction(x[p]) - Fraction(x[p + 1]) >= t
+        ]
+    if not math.isnan(distance):
+        peaks = _brute_distance(x, peaks, distance)
+    if not math.isnan(prominence):
+        peaks = [p for p in peaks if _brute_prominence(x, p)[0] >= Fraction(prominence)]
+    return peaks
+
+
+def _random_whole_arrays(seed, count=300):
+    rng = random.Random(seed)
+    for _ in range(count):
+        n = rng.randrange(0, 30)
+        yield tuple(float(rng.randrange(0, rng.choice((3, 6, 50)))) for _ in range(n))
+
+
+def _untagged_find_peaks_points():
+    return [c for c in functions.FIND_PEAKS.grid() if not functions._find_peaks_tags(*c)]
+
+
+def test_find_peaks_positions_match_brute_force_on_grid():
+    for x, *options in functions.FIND_PEAKS.grid():
+        assert functions._find_peaks_exact(list(x), *options) == _brute_find_peaks(x, *options)
+
+
+def test_find_peaks_matches_brute_force_and_scipy_on_whole_numbers():
+    import numpy as np
+    import scipy.signal as sg
+
+    rng = random.Random(80)
+    for x in _random_whole_arrays(80):
+        h, t, p = (rng.choice((math.nan, float(rng.randrange(0, 5)))) for _ in range(3))
+        peaks = functions._find_peaks_exact(list(x), h, t, math.nan, p)
+        assert peaks == _brute_find_peaks(x, h, t, math.nan, p)
+        kw = {
+            k: v
+            for k, v in (("height", h), ("threshold", t), ("prominence", p))
+            if not math.isnan(v)
+        }
+        assert peaks == list(sg.find_peaks(np.array(x), **kw)[0]), (x, kw)
+        heights = [x[k] for k in functions._local_maxima(list(x))]
+        if len(set(heights)) == len(heights):
+            d = float(rng.randrange(1, 5))
+            got = functions._find_peaks_exact(list(x), math.nan, math.nan, d, math.nan)
+            assert got == _brute_distance(x, _brute_local_maxima(x), d)
+            assert got == list(sg.find_peaks(np.array(x), distance=d)[0]), (x, d)
+
+
+def test_find_peaks_prominences_match_brute_force_and_scipy():
+    import numpy as np
+    import scipy.signal as sg
+
+    for x in _random_whole_arrays(81):
+        peaks = functions._local_maxima(list(x))
+        exact = [functions._exact_prominence(list(x), k)[0] for k in peaks]
+        assert exact == [_brute_prominence(x, k)[0] for k in peaks]
+        if peaks:
+            assert [float(e) for e in exact] == list(sg.peak_prominences(np.array(x), peaks)[0])
+
+
+def test_find_peaks_mpmath_prominences_are_correctly_rounded():
+    # The mpmath route subtracts at 50 and 100 digits; the exact fraction,
+    # rounded once by Python, must give the same double on every grid point.
+    for x, *options in functions.FIND_PEAKS.grid():
+        for dps in (50, 100):
+            with mpmath.workdps(dps):
+                peaks, proms = functions._mp_find_peaks(list(x), *options)
+                assert [to_f64(v) for v in proms] == [
+                    float(_brute_prominence(x, k)[0]) for k in peaks
+                ]
+
+
+def test_find_peaks_scale_bounds_a_double_subtraction():
+    # Rule C's scale: |x_peak| + |base| bounds the error of computing the
+    # prominence as one double subtraction by 2^-53 s, and the scale is the
+    # one the generator writes.
+    for x, *options in functions.FIND_PEAKS.grid():
+        scales = functions._find_peaks_scales(x, *options)["prominences"]
+        peaks = functions._find_peaks_exact(list(x), *options)
+        assert len(scales) == len(peaks)
+        for k, s in zip(peaks, scales, strict=True):
+            exact, base = _brute_prominence(x, k)
+            assert s == abs(x[k]) + abs(base)
+            assert abs(Fraction(x[k] - base) - exact) <= Fraction(s) / 2**53
+
+
+def test_find_peaks_near_threshold_tags():
+    tiny = 2.0**-60
+    nan = math.nan
+    tags = functions._find_peaks_tags
+    assert tags((0.0, 1.0, tiny), nan, 1.0, nan, nan) == [functions.NEAR_THRESHOLD]
+    assert tags((tiny, 1.0, tiny), nan, nan, nan, 1.0) == [functions.NEAR_THRESHOLD]
+    # Exact differences are never near: 1 - 0.5 is a double.
+    assert tags((0.0, 1.0, 0.5), nan, 0.5, nan, nan) == []
+    # Far from the limit, or no limit set.
+    assert tags((0.0, 1.0, tiny), nan, 0.5, nan, nan) == []
+    assert tags((0.0, 1.0, tiny), nan, nan, nan, nan) == []
+    # Exactly two points of the grid are tagged.
+    grid = functions.FIND_PEAKS.grid()
+    assert len(grid) - len(_untagged_find_peaks_points()) == 2
+
+
+def test_find_peaks_distance_rejects_equal_heights():
+    with pytest.raises(ValueError, match="equal peak heights"):
+        functions._find_peaks_exact([0.0, 1.0, 0.0, 1.0, 0.0], math.nan, math.nan, 2.0, math.nan)
+
+
+def test_find_peaks_scipy_agrees_at_every_untagged_point():
+    for c in _untagged_find_peaks_points():
+        peaks, proms = functions._mp_find_peaks(list(c[0]), *c[1:])
+        sc_peaks, sc_proms = functions._sc_find_peaks(list(c[0]), *c[1:])
+        assert peaks == sc_peaks
+        assert [to_f64(v) for v in proms] == [float(v) for v in sc_proms]
+
+
+def _brute_argrelmax(x):
+    """argrelmax order 1, mode clip, by padding each end with a copy of itself
+    (a sample is never greater than itself)."""
+    padded = [x[0], *x, x[-1]] if x else []
+    return [
+        i - 1
+        for i in range(1, len(padded) - 1)
+        if padded[i] > padded[i - 1] and padded[i] > padded[i + 1]
+    ]
+
+
+def test_argrelmax_matches_padding_route_and_scipy():
+    import numpy as np
+    import scipy.signal as sg
+
+    arrays = [c[0] for c in functions.ARGRELMAX.grid()] + list(_random_whole_arrays(82))
+    for x in arrays:
+        got = functions._mp_argrelmax(list(x))
+        assert got == _brute_argrelmax(x)
+        assert got == list(sg.argrelmax(np.array(x, dtype=float), order=1)[0]), x

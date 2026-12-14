@@ -35,6 +35,7 @@ The generator assigns tags by fixed rules in code:
 | `pole` | the function has a pole or is undefined at this input (per-function rule on the inputs) | `"nan"` (not evaluated) |
 | `overflow` | the true value is finite but larger than the largest double | `"inf"` or `"-inf"` |
 | `unstable-reference` | mpmath at 50 and at 100 digits rounds to different doubles | the 50-digit value |
+| `near-threshold` | array datasets: a decision behind an exact output (a peak's prominence or threshold difference) is within rounding of its limit, so double precision cannot decide it (per-function rule; see "Arrays" below) | the exact decision |
 
 ## Verdicts
 
@@ -43,7 +44,7 @@ The generator assigns tags by fixed rules in code:
 | **Pass** | crate and SciPy both within tolerance of mpmath | no |
 | **SciPy wrong** | crate within tolerance, SciPy not. Recorded, not a crate failure | no |
 | **Convention** | at a `pole` or `overflow` point, the crate returned an accepted value | no |
-| **Skipped** | `unstable-reference`: the arbiter itself is in doubt | no |
+| **Skipped** | `unstable-reference` or `near-threshold`: the arbiter itself is in doubt, or the question cannot be decided in double precision | no |
 | **Crate wrong** | crate outside tolerance, SciPy within | yes, unless listed as an expected failure with a finding |
 | **Both wrong** | crate and SciPy both outside tolerance (reviewed by hand) | same as crate wrong |
 
@@ -88,6 +89,61 @@ within the time limit after the previous one gets "no result within N s"
 and its child is killed. Such a check comes first in its test, so that the
 checks before it, which every child skips, do not even load their data
 again.
+
+## Arrays (rule C)
+
+Some functions return whole arrays (peak positions, windows, spectra, filter
+outputs). Owner's decision, 2026-12-12: option C of
+[array-rule-proposal.md](array-rule-proposal.md). Each output of an array
+dataset is either **exact** or **scaled**, as its header says
+([data-format.md](data-format.md)).
+
+- **Scaled outputs** are judged element by element:
+
+  ```
+  |v_i - r_i| <= T max(|r_i|, s_i)
+  ```
+
+  where r_i is the correctly rounded mpmath value, v_i the crate's value, T
+  the dataset's tolerance and s_i a **scale** that the generator computes for
+  each element from the function's definition: the size of the quantities
+  the element is built from, so that T s_i is the error rounding can cause in
+  a sound double-precision evaluation. Where nothing cancels, s_i <= |r_i|
+  and this is the scalar rule. Each dataset documents its scale's formula in
+  its header and tests it in `reference/tests/test_functions.py`. The error
+  shown in reports is `|v_i - r_i| / max(|r_i|, s_i, 2.2e-308)`, with the
+  scalar rules for identical and non-finite values.
+- **Exact outputs** (indices, peak positions, counts) must equal the
+  reference exactly. The reference decides every comparison exactly on the
+  double inputs.
+
+Rules every array dataset shares:
+
+1. **Shape first.** Each output must have exactly the reference's length. A
+   different length is crate wrong without comparing the overlap.
+2. **Complex values are judged by modulus**: |v - r| against |r| (and s_i),
+   never the real and imaginary parts apart. Harness support comes with the
+   first complex dataset.
+3. **Non-finite elements follow the scalar rules per element**: tags by rule
+   per element, NaN or an infinity accepted only at a tagged element, a
+   finite value there crate wrong, a panic never accepted. The generator
+   refuses `pole` tags on array datasets until the first dataset that needs
+   per-element tags adds them (today an `overflow` tag covers the whole
+   point).
+4. **Exact outputs and `near-threshold`.** Where a decision behind an exact
+   output rests on a computed quantity (a prominence, a threshold
+   difference) whose exact value is not a double and lies within 2^-52 times
+   its scale of the limit, the generator tags the point `near-threshold`
+   (verdict Skipped), because double precision cannot decide it.
+5. **Several outputs are judged separately**, each by its own rule; a point
+   fails when any element of any output fails.
+6. **Reports and expected failures stay per point.** One call is one point.
+   For a failing point the report names, per failing output, the length
+   mismatch or the worst element (index, crate value, mpmath) and how many
+   elements fail. Expected-failure lists name whole points (all inputs
+   flattened in the header's order).
+7. **No allowance from SciPy.** Tolerances and scales come from the
+   mathematics, as for scalars.
 
 ## Property checks
 

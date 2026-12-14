@@ -3,11 +3,15 @@
 - **Crate / version:** find_peaks 0.1.5 (`PeakFinder::find_peaks`)
 - **Severity:** high (silently different peak sets on integer-valued or quantized data;
   963 of 1,000 random integer series differ)
-- **Status:** draft (part 63 spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** series with equal neighbouring values (flat steps, plateaus), plateaus
-  with a threshold, and distance combined with prominence. Continuous-valued data without
-  ties gives the same peaks as SciPy (0 of 1,000 differ). Heights and prominences of the
-  peaks that both report agree exactly.
+- **Status:** approved (Claude, checklist complete, 2026-12-14)
+- **Affected inputs:** 7 of 36 points of `reference/data/find_peaks.jsonl` and 7 of 27
+  points of `reference/data/argrelmax.jsonl`; the exact lists are `FIND_PEAKS` and
+  `ARGRELMAX` in `crates/check-find-peaks/src/expected.rs`, and the report is
+  `reports/find_peaks-0.1.5.md`. Series with equal neighbouring values (flat steps,
+  plateaus), plateaus with a threshold, distance combined with prominence, and a NaN, +inf
+  or -inf first value. Continuous-valued data without ties gives the same peaks as SciPy
+  (0 of 1,000 differ). Heights and prominences of the peaks that both report agree
+  exactly.
 
 ## Reproduction
 
@@ -41,11 +45,39 @@ fn main() {
 | [0, 11, 9.5, 9.5, 9.5, 10, 0, 8, 0] (prominence >= 1, distance >= 3) | [1, 7] | [1] |
 | [0, 3, 3, 3, 0] (threshold 0.5) | [2] | [] |
 
-Peak indices are exact; the reference is SciPy's documented definition, checked by hand on
-each case (mpmath is not needed).
+Peak indices are exact (rule C, `docs/conventions.md`, "Arrays"); the reference is SciPy's
+documented definition, decided exactly on the double inputs.
+
+## Checklist
+
+1. **Reproduced** (part 63, 2026-12-11) with the program above in a fresh `cargo new`
+   project, find_peaks 0.1.5; part 63d added the non-finite first value.
+2. **Arbiter checked** (part 80, 2026-12-14): the datasets `find_peaks` and `argrelmax`
+   decide every peak exactly (comparisons of doubles, differences as exact fractions;
+   mpmath at 50 and 100 digits only forms the prominences). The route is tested in
+   `reference/tests/test_functions.py` against a second, brute-force reading of the
+   definitions (peaks as maximal runs of equal samples, prominence from the nearest higher
+   sample, distance as "keep when no kept peak is closer", argrelmax by padding each end
+   with itself), on the grid and on 300 random whole-number arrays per test
+   (`random.Random(80)` to `(82)`), and against SciPy itself on those arrays, where its
+   double arithmetic is exact.
+3. **Second opinion:** SciPy 1.18.1 `find_peaks` and `argrelmax` give the expected
+   positions at every point of both datasets.
+4. **Off-grid confirmation:** the scans in "Notes" (seeds 11, 12 and 63).
+5. **Root cause:** in "Notes".
+
+How the crate is called (`crates/check-find-peaks/src/verify.rs`): on `find_peaks` the
+options map to `with_min_height`, `with_min_difference` (threshold), `with_min_distance`
+(ceil of the distance) and `with_min_prominence` (always set, 0 when the point has none,
+so that prominences are returned); positions are `Peak::middle_position`, sorted. On
+`argrelmax` the crate's peaks with `with_max_plateau_size(1)` are its strict local maxima:
+that call still fails on steps (a step down is reported as a peak of width 1), on a plateau
+touching the start, and on a non-finite first value.
 
 ## Notes
 
+- The crate's prominences are right wherever both report the same peak (no element of
+  `prominences` fails at any point).
 - Root causes (`src/lib.rs`): `:114` and `:181`/`:198` (the default difference limit 0
   is inclusive, so equal neighbours count as rises and the backward difference is reset);
   `:39` (`middle_position` takes the upper middle); `:181-198` (threshold applied at the

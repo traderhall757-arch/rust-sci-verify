@@ -2,9 +2,10 @@ import math
 
 import mpmath
 import numpy as np
+import pytest
 
 from rsv_reference import functions
-from rsv_reference.generate import check_numpy_dispatch, generate, record
+from rsv_reference.generate import check_numpy_dispatch, generate, header, record
 from rsv_reference.spec import OVERFLOW, POLE, Spec
 
 
@@ -132,3 +133,75 @@ def test_openblas_runs_the_same_kernels_on_every_machine():
 
     r = st.f_oneway([99.5, 100.419], [101.338, 101.257])
     assert float(r.statistic) == 8.413571732372173
+
+
+def _array_spec(**kw):
+    """Two outputs: an exact index list and a scaled array (the input doubled)."""
+    base = {
+        "inputs": ("x",),
+        "outputs": ("idx", "val"),
+        "exact_outputs": ("idx",),
+        "scale_formulas": (("val", "|x_i|"),),
+        "scale_fn": lambda x: {"val": [abs(v) for v in x]},
+        "grid": lambda: [((0.5, -1.0, 3.0),)],
+        "mpmath_fn": lambda x: (list(range(len(x))), [2 * v for v in x]),
+        "scipy_fn": lambda x: (list(range(len(x))), [2 * v for v in x]),
+    }
+    base.update(kw)
+    return _spec(**base)
+
+
+def test_array_outputs_are_written_element_by_element_with_scales():
+    rec = record(_array_spec(), ((0.5, -1.0, 3.0),))
+    assert rec["mpmath"] == {"idx": [0.0, 1.0, 2.0], "val": [1.0, -2.0, 6.0]}
+    assert rec["scipy"] == rec["mpmath"]
+    assert rec["scale"] == {"val": [0.5, 1.0, 3.0]}
+    assert "tags" not in rec
+    # Empty arrays are fine.
+    empty = record(_array_spec(), ((),))
+    assert empty["mpmath"] == {"idx": [], "val": []} and empty["scale"] == {"val": []}
+
+
+def test_array_header_fields_only_for_array_datasets():
+    head = header(_array_spec(), 1)
+    assert head["exact"] == ["idx"] and head["scale"] == {"val": "|x_i|"}
+    plain = header(_spec(), 1)
+    assert "exact" not in plain and "scale" not in plain
+
+
+def test_array_element_overflow_and_instability_are_tagged():
+    rec = record(_array_spec(), ((1e308, 1.0),))
+    assert rec["tags"] == [OVERFLOW]
+    unstable = _array_spec(
+        mpmath_fn=lambda x: ([0], [(x[0] + mpmath.mpf(10) ** -60 - x[0]) * 10**60]),
+        scale_fn=lambda x: {"val": [1.0]},
+    )
+    assert "unstable-reference" in record(unstable, ((1.0,),))["tags"]
+    # A different length at another precision is unstable too.
+    growing = _array_spec(
+        mpmath_fn=lambda x: (list(range(mpmath.mp.dps // 50)), [1.0]),
+        scale_fn=lambda x: {"val": [1.0]},
+    )
+    assert "unstable-reference" in record(growing, ((1.0,),))["tags"]
+
+
+def test_bad_scales_and_poles_on_arrays_are_rejected():
+    bad = [
+        ({"val": [1.0]}, "bad scale"),
+        ({"val": [1.0, -1.0, 1.0]}, "bad scale"),
+        ({"val": [1.0, math.inf, 1.0]}, "bad scale"),
+        ({"other": [1.0, 1.0, 1.0]}, "scales for"),
+    ]
+    for scales, message in bad:
+        spec = _array_spec(scale_fn=lambda x, s=scales: s)
+        with pytest.raises(ValueError, match=message):
+            record(spec, ((0.5, -1.0, 3.0),))
+    pole = _array_spec(input_tags=lambda x: [POLE])
+    with pytest.raises(ValueError, match="pole tags are not defined for array outputs"):
+        record(pole, ((0.5,),))
+
+
+def test_untagged_nan_element_is_rejected():
+    spec = _array_spec(mpmath_fn=lambda x: ([0], [mpmath.nan]), scale_fn=lambda x: {"val": [1.0]})
+    with pytest.raises(ValueError, match="untagged"):
+        record(spec, ((1.0,),))

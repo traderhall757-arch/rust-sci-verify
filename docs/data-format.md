@@ -24,10 +24,28 @@ Every **following line** is one point:
 ```
 
 - `in`, `mpmath`, `scipy` map each input or output name to a **list** of numbers.
-  Scalars are lists of length 1. Phase B (spectral analysis) uses the same layout
-  with longer lists, e.g. `"in":{"x":[...4096 samples...],"fs":[1000.0]}` and
-  outputs `"f"` and `"Pxx"`. The harness compares lists element by element and
-  reports the worst element.
+  Scalars are lists of length 1: an output not named as an array below must
+  have exactly one mpmath value.
+- **Array outputs** (rule C, [conventions.md](conventions.md#arrays-rule-c)).
+  The header of an array dataset names each array output in one of two
+  optional fields, written only for array datasets so scalar headers stay as
+  they are:
+  - `"exact": ["peaks"]`: compared exactly (indices, positions);
+  - `"scale": {"prominences": "<formula and its reason>"}`: judged with
+    |v_i - r_i| <= T max(|r_i|, s_i). Every point then carries the scales
+    s_i, one finite, non-negative number per mpmath element:
+    `"scale":{"prominences":[2.0,1.5]}`.
+
+  An output is never both. Lists may be empty (no peaks). The reader rejects
+  an unknown name, a scale list whose length differs from the mpmath list,
+  and a negative or non-finite scale. The SciPy lists may have another
+  length (SciPy can be wrong about the shape too). Example (`find_peaks`):
+
+  ```json
+  {"in":{"x":[0,2,2,0],"height":["nan"],"threshold":["nan"],"distance":["nan"],"prominence":["nan"]},
+   "mpmath":{"peaks":[1],"prominences":[2]},"scipy":{"peaks":[1],"prominences":[2]},
+   "scale":{"prominences":[2]}}
+  ```
 - Hypothesis tests already use this: a sample is a vector input and the test
   has two scalar outputs, e.g. `ttest_1samp` with inputs `x` (the sample),
   `mu`, `alternative` and outputs `statistic` and `pvalue`. In
@@ -59,6 +77,8 @@ take effect.
 Add a `Spec` to `reference/rsv_reference/functions.py` (grid, mpmath and SciPy
 callables, tolerance with its reason, tag rules), test its mpmath route against
 an independent one in `reference/tests/test_functions.py`, regenerate, then add
-a `Check` to each relevant `crates/check-<crate>/src/verify.rs`. Multi-input
+a `Check` to each relevant `crates/check-<crate>/src/verify.rs`. For an array
+dataset also set `exact_outputs`, or `scale_formulas` with a `scale_fn`, on the
+`Spec`, and test the scale (see `find_peaks`). Multi-input
 functions list their inputs in the header (e.g. `"inputs":["a","b","x"]`); the
 harness flattens them in that order to match expected failures.

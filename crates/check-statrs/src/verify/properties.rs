@@ -772,6 +772,8 @@ fn result(
         grid: d.grid,
         mpmath: source.mpmath.clone(),
         scipy: source.scipy.clone(),
+        exact: Vec::new(),
+        scale: BTreeMap::new(),
     };
     FunctionResult {
         check: Check {
@@ -821,6 +823,7 @@ fn complement(d: &Data) -> FunctionResult {
                     inputs: pc.inputs.clone(),
                     mpmath: values(&["cdf", "sf"], &[mp(pc), mp(ps)]),
                     scipy: values(&["cdf", "sf"], &[sp(pc), sp(ps)]),
+                    scale: BTreeMap::new(),
                     tags: Vec::new(),
                 },
                 outcome: d.panic(i, i).map_or_else(
@@ -904,6 +907,7 @@ fn monotone(d: &Data) -> FunctionResult {
                     inputs,
                     mpmath: values(&["cdf1", "cdf2"], &[mp(p1), mp(p2)]),
                     scipy: values(&["cdf1", "cdf2"], &[sp(p1), sp(p2)]),
+                    scale: BTreeMap::new(),
                     tags: Vec::new(),
                 },
                 outcome: d.panic(i, j).map_or_else(
@@ -1043,6 +1047,7 @@ fn sums(d: &Data, pmf_name: &'static str, pmf: Eval) -> [FunctionResult; 2] {
                     inputs: p.inputs.clone(),
                     mpmath: values(&["sum", "cdf"], &[mp(p), mp(p)]),
                     scipy: values(&["sum", "cdf"], &[f64::NAN, sp(p)]),
+                    scale: BTreeMap::new(),
                     tags: Vec::new(),
                 },
                 outcome: Outcome::Value(vec![vec![sum], vec![c]]),
@@ -1074,6 +1079,7 @@ fn sums(d: &Data, pmf_name: &'static str, pmf: Eval) -> [FunctionResult; 2] {
                 inputs,
                 mpmath: values(&["sum", "tail"], &[exact_sum, tail]),
                 scipy: values(&["sum", "tail"], &[f64::NAN, f64::NAN]),
+                scale: BTreeMap::new(),
                 tags: Vec::new(),
             },
             outcome: Outcome::Value(vec![vec![sum], vec![tail]]),
@@ -1376,6 +1382,7 @@ fn round_trip(d: &Data) -> FunctionResult {
                     ]
                     .into(),
                     scipy: values(&["cdf", "inverse_cdf"], &[sp(p), f64::NAN]),
+                    scale: BTreeMap::new(),
                     tags: if b.pole { vec![Tag::Pole] } else { Vec::new() },
                 },
                 outcome,
@@ -1487,6 +1494,7 @@ fn multinomial_total() -> FunctionResult {
                 inputs,
                 mpmath: values(&["sum"], &[1.0]),
                 scipy: values(&["sum"], &[f64::NAN]),
+                scale: BTreeMap::new(),
                 tags: Vec::new(),
             },
             outcome: Outcome::scalar(sum),

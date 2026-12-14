@@ -47,6 +47,7 @@ IMPORTS = {
     "math",
     "mpmath",
     "numpy",
+    "scipy.signal",
     "scipy.special",
     "scipy.stats",
     ".spec",

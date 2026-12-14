@@ -72,32 +72,48 @@ def _same(a: float, b: float) -> bool:
     return a == b or (math.isnan(a) and math.isnan(b))
 
 
-def mpmath_value(spec: Spec, args: tuple[Arg, ...]) -> tuple[tuple[float, ...], bool]:
+def mpmath_value(spec: Spec, args: tuple[Arg, ...]) -> tuple[tuple[tuple[float, ...], ...], bool]:
     """Evaluate at every precision in PRECISIONS (inputs are exact doubles).
 
-    Returns the correctly rounded doubles (one per output) and whether all
+    Returns the correctly rounded doubles (a tuple per output: one value for a
+    scalar output, one per element for an array output) and whether all
     precisions agree on every output.
     """
+    arrays = spec.array_outputs()
     values = []
     for dps in PRECISIONS:
         with mpmath.workdps(dps):
             out = _outputs(spec, spec.mpmath_fn(*[_mp_arg(a) for a in args]))
-            values.append(tuple(to_f64(v) for v in out))
+            values.append(
+                tuple(
+                    tuple(to_f64(mpmath.mpf(e)) for e in v) if name in arrays else (to_f64(v),)
+                    for name, v in zip(spec.outputs, out, strict=True)
+                )
+            )
     first = values[0]
-    stable = all(_same(a, b) for v in values for a, b in zip(v, first, strict=True))
+    stable = all(
+        len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b, strict=True))
+        for v in values
+        for a, b in zip(v, first, strict=True)
+    )
     return first, stable
 
 
-def scipy_value(spec: Spec, args: tuple[Arg, ...]) -> tuple[float, ...]:
+def scipy_value(spec: Spec, args: tuple[Arg, ...]) -> tuple[tuple[float, ...], ...]:
+    arrays = spec.array_outputs()
     with np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         sci_args = [list(a) if isinstance(a, tuple) else a for a in args]
-        return tuple(float(v) for v in _outputs(spec, spec.scipy_fn(*sci_args)))
+        out = _outputs(spec, spec.scipy_fn(*sci_args))
+        return tuple(
+            tuple(float(e) for e in v) if name in arrays else (float(v),)
+            for name, v in zip(spec.outputs, out, strict=True)
+        )
 
 
 def header(spec: Spec, count: int) -> dict:
     py = platform.python_version_tuple()
-    return {
+    head = {
         "schema": SCHEMA,
         "function": spec.name,
         "description": spec.description,
@@ -111,6 +127,12 @@ def header(spec: Spec, count: int) -> dict:
         "numpy": np.__version__,
         "python": f"{py[0]}.{py[1]}",
     }
+    # Array datasets only, so scalar datasets keep their headers unchanged.
+    if spec.exact_outputs:
+        head["exact"] = list(spec.exact_outputs)
+    if spec.scale_formulas:
+        head["scale"] = dict(spec.scale_formulas)
+    return head
 
 
 def _json_list(a: Arg) -> list:
@@ -120,24 +142,49 @@ def _json_list(a: Arg) -> list:
 def record(spec: Spec, args: tuple[Arg, ...]) -> dict:
     tags = list(spec.input_tags(*args))
     if POLE in tags:
-        exact = tuple(math.nan for _ in spec.outputs)
+        if spec.array_outputs():
+            raise ValueError(f"{spec.name}: pole tags are not defined for array outputs yet")
+        exact = tuple((math.nan,) for _ in spec.outputs)
     else:
         exact, stable = mpmath_value(spec, args)
         if not stable:
             tags.append(UNSTABLE)
-        if any(math.isinf(v) for v in exact):
+        if any(math.isinf(v) for out in exact for v in out):
             tags.append(OVERFLOW)
-    if any(math.isnan(v) for v in exact) and not tags:
+    if any(math.isnan(v) for out in exact for v in out) and not tags:
         raise ValueError(f"{spec.name}{args}: mpmath gave NaN at an untagged point")
     scipy_out = scipy_value(spec, args)
     rec = {
         "in": {name: _json_list(a) for name, a in zip(spec.inputs, args, strict=True)},
-        "mpmath": {o: [json_number(v)] for o, v in zip(spec.outputs, exact, strict=True)},
-        "scipy": {o: [json_number(v)] for o, v in zip(spec.outputs, scipy_out, strict=True)},
+        "mpmath": {
+            o: [json_number(v) for v in out] for o, out in zip(spec.outputs, exact, strict=True)
+        },
+        "scipy": {
+            o: [json_number(v) for v in out] for o, out in zip(spec.outputs, scipy_out, strict=True)
+        },
     }
+    if spec.scale_fn is not None:
+        rec["scale"] = scales(spec, args, exact)
     if tags:
         rec["tags"] = sorted(tags)
     return rec
+
+
+def scales(spec: Spec, args: tuple[Arg, ...], exact: tuple[tuple[float, ...], ...]) -> dict:
+    """Rule C's scale s_i for every element of every scaled output, checked to
+    have one finite, non-negative value per element of the mpmath output."""
+    got = spec.scale_fn(*args)
+    names = [name for name, _ in spec.scale_formulas]
+    if sorted(got) != sorted(names):
+        raise ValueError(f"{spec.name}{args}: scales for {sorted(got)}, expected {names}")
+    out = {}
+    for name in names:
+        values = [float(v) for v in got[name]]
+        n = len(exact[spec.outputs.index(name)])
+        if len(values) != n or not all(math.isfinite(v) and v >= 0 for v in values):
+            raise ValueError(f"{spec.name}{args}: bad scale for {name}: {values} ({n} elements)")
+        out[name] = [json_number(v) for v in values]
+    return out
 
 
 def generate(spec: Spec, data_dir: Path) -> Summary:

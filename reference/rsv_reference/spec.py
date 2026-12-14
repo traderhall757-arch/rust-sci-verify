@@ -9,6 +9,10 @@ import mpmath
 POLE = "pole"  # the function has a pole or is undefined at this input
 OVERFLOW = "overflow"  # the true value is finite but exceeds the largest double
 UNSTABLE = "unstable-reference"  # mpmath gave different doubles at 50 and 100 digits
+# An exact index output (a peak position) rests on a comparison of a computed
+# quantity with a threshold, and that quantity lies within rounding of it, so
+# double precision cannot decide the comparison (docs/conventions.md, arrays).
+NEAR_THRESHOLD = "near-threshold"
 
 PRECISIONS = (50, 100)  # decimal digits; both must round to the same double
 
@@ -21,6 +25,13 @@ class Spec:
     floats, e.g. a sample for a hypothesis test). With one output (the
     default "y") mpmath_fn and scipy_fn return a number; with several they
     return a tuple, in the order of `outputs`.
+
+    Array outputs (rule C in docs/conventions.md) are the outputs named in
+    `exact_outputs` (index outputs, compared exactly) or in `scale_formulas`
+    (numbers judged element by element against T max(|r_i|, s_i)); for them
+    mpmath_fn and scipy_fn return a sequence, and scale_fn(*inputs) returns
+    {output: [s_i, ...]} with one scale per element. Every other output is a
+    scalar.
     """
 
     name: str
@@ -37,3 +48,11 @@ class Spec:
     # Points tagged POLE are not evaluated with mpmath.
     input_tags: Callable[..., list[str]] = field(default=lambda *args: [])
     outputs: tuple[str, ...] = ("y",)
+    exact_outputs: tuple[str, ...] = ()
+    # (output, how its scale s_i is computed), written into the header.
+    scale_formulas: tuple[tuple[str, str], ...] = ()
+    scale_fn: Callable[..., dict[str, list[float]]] | None = None
+
+    def array_outputs(self) -> set[str]:
+        """The outputs that are arrays: exact ones and scaled ones."""
+        return set(self.exact_outputs) | {name for name, _ in self.scale_formulas}

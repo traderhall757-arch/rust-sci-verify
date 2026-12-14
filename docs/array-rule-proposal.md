@@ -1,13 +1,13 @@
 # Proposal: a rule for judging array results
 
-Status: **approved, option C** (owner, 2026-12-12: "C"). Written in the
-Milestone 6 follow-up, part 69 (2026-12-12). Nothing in this file changes
-code, data, conventions, tolerances or checks yet: option C and the shared
-rules go into `docs/conventions.md`, `docs/data-format.md` and the harness
-in the PR that adds the first array dataset (roadmap step 3). The "4 x
-SciPy" allowances are dropped, and draft finding 127 is re-judged under C
-when `detrend` gets its dataset. Nothing goes to any other project
-(rule 8 in `CLAUDE.md`).
+Status: **approved, option C** (owner, 2026-12-12: "C"); **in force since
+part 80** (Milestone 8, 2026-12-14): option C and the shared rules are in
+`docs/conventions.md` ("Arrays"), the data format in `docs/data-format.md`,
+the judging in `crates/harness/src/compare.rs`, and the first array datasets
+are `find_peaks` and `argrelmax`. Written in the Milestone 6 follow-up, part
+69 (2026-12-12). The "4 x SciPy" allowances are dropped, and draft finding
+127 is re-judged under C when `detrend` gets its dataset. Nothing goes to any
+other project (rule 8 in `CLAUDE.md`).
 
 ## The question
 

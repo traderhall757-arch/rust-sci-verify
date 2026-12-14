@@ -13,7 +13,7 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 12,scipy.stats.f.sf,A,stats,5,method,statrs,full,"dataset here, crate wrong",021,3,1,scalar,15.0,1,fix (verified)
 13,scipy.stats.rankdata,A,stats,9,name,statrs,full,spot check wrong,089,3,2,array or function,13.5,4,dataset
 14,scipy.special.binom,A,special,13,name,xsf,full,spot check inaccurate,087,1,1,scalar,13.0,2,dataset
-15,scipy.signal.find_peaks,A,signal,8,name,find_peaks,full,spot check wrong,093,3,2,array or function,12.0,3,dataset
+15,scipy.signal.find_peaks,A,signal,8,name,find_peaks,full,"dataset here, crate wrong",093,3,2,array or function,12.0,3,fix (verified)
 16,scipy.special.betaln,B,special,4,name,statrs,full,spot check wrong,115,3,1,scalar,12.0,2,dataset
 17,scipy.special.polygamma,B,special,4,name,xsf,full,spot check wrong,141,3,1,scalar,12.0,2,dataset
 18,scipy.signal.get_window,A,signal,7,name,scirs2-signal,full,spot check wrong,092,3,2,array or function,10.5,3,dataset
@@ -60,7 +60,7 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 59,scipy.optimize.linear_sum_assignment,A,optimize,5,name,lsap,full,spot check wrong,104,2,2,array or function,5.0,4,dataset
 60,scipy.stats.mode,A,stats,5,name,scirs2-stats,partial,spot check pass; partial match,,1,1,scalar,5.0,1,dataset
 61,scipy.stats.ttest_ind,A,stats,5,name,anofox-statistics,full,spot check inaccurate,105,1,1,scalar,5.0,1,dataset
-62,scipy.signal.argrelmax,B,signal,3,name,find_peaks,partial,spot check wrong,093,3,2,array or function,4.5,3,dataset
+62,scipy.signal.argrelmax,B,signal,3,name,find_peaks,partial,"dataset here, crate wrong",093,3,2,array or function,4.5,3,fix (verified)
 63,scipy.signal.cheby2,B,signal,3,name,scirs2-signal,partial,spot check wrong,123,3,2,array or function,4.5,3,dataset
 64,scipy.signal.firwin,B,signal,3,name,scirs2-signal,partial,spot check wrong,124,3,2,array or function,4.5,3,dataset
 65,scipy.signal.lfilter_zi,B,signal,3,name,sci-rs,full,spot check wrong,126,3,2,array or function,4.5,3,dataset

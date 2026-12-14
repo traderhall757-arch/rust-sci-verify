@@ -6,10 +6,11 @@ from fractions import Fraction
 
 import mpmath
 import numpy as np
+import scipy.signal as sg
 import scipy.special as sc
 import scipy.stats as st
 
-from .spec import POLE, Spec
+from .spec import NEAR_THRESHOLD, POLE, Spec
 
 
 def _decades() -> list[float]:
@@ -9425,6 +9426,342 @@ TRIGAMMA = Spec(
     input_tags=_gamma_tags,
 )
 
+# Arrays: peak finding (roadmap step 3; rule C and the shared array rules in
+# docs/conventions.md). The outputs are peak positions, compared exactly, and
+# the peaks' prominences, judged element by element with a scale. Every
+# decision is made exactly on the double inputs (comparisons of doubles, and
+# differences of doubles as exact fractions); mpmath only forms the
+# prominences, which are differences of two doubles.
+
+
+def _option(v: float) -> float | None:
+    """A peak condition: NaN in the data means that the condition is not set."""
+    return None if math.isnan(v) else v
+
+
+def _local_maxima(x: list[float]) -> list[int]:
+    """SciPy's definition of a peak (scipy.signal.find_peaks): a sample whose two
+    direct neighbours are smaller; for a flat peak (a run of equal samples whose
+    neighbours on both sides are smaller) the middle sample, rounded down for an
+    even run. A run touching either end is not a peak. Left to right, as in
+    SciPy's `_local_maxima_1d` (BSD-3-Clause)."""
+    peaks = []
+    i, i_max = 1, len(x) - 1
+    while i < i_max:
+        if x[i - 1] < x[i]:
+            ahead = i + 1
+            while ahead < i_max and x[ahead] == x[i]:
+                ahead += 1
+            if x[ahead] < x[i]:
+                peaks.append((i + ahead - 1) // 2)
+                i = ahead
+        i += 1
+    return peaks
+
+
+def _prominence_base(x: list[float], peak: int) -> float:
+    """The base of a peak's prominence (SciPy's peak_prominences, wlen None): on
+    each side, the lowest sample before the signal first rises above the peak (or
+    the end); the base is the higher of the two lowest samples."""
+    lowest = []
+    for step in (-1, 1):
+        low, i = x[peak], peak
+        while 0 <= i < len(x) and x[i] <= x[peak]:
+            low = min(low, x[i])
+            i += step
+        lowest.append(low)
+    return max(lowest)
+
+
+def _peak_differences(x: list[float], peak: int) -> list[tuple[Fraction, float]]:
+    """The two vertical distances of `threshold` (to the samples just left and
+    right of the peak's index, as SciPy's _select_by_peak_threshold), exact, each
+    with the scale |x_peak| + |x_neighbour| of its one rounded subtraction."""
+    return [
+        (Fraction(x[peak]) - Fraction(x[q]), abs(x[peak]) + abs(x[q])) for q in (peak - 1, peak + 1)
+    ]
+
+
+def _exact_prominence(x: list[float], peak: int) -> tuple[Fraction, float]:
+    """A peak's prominence exactly, with the scale |x_peak| + |base|."""
+    base = _prominence_base(x, peak)
+    return Fraction(x[peak]) - Fraction(base), abs(x[peak]) + abs(base)
+
+
+def _select_by_distance(x: list[float], peaks: list[int], distance: float) -> list[int]:
+    """SciPy's `distance` (_select_by_peak_distance): from the highest peak down,
+    each kept peak removes the peaks closer than ceil(distance) samples. Peaks of
+    equal height make the order, and so the answer, depend on the sort, so they
+    are not allowed on the grid."""
+    heights = [x[p] for p in peaks]
+    if len(set(heights)) != len(heights):
+        raise ValueError(f"find_peaks grid: equal peak heights with distance: {x}")
+    near = math.ceil(distance)
+    keep = [True] * len(peaks)
+    for j in sorted(range(len(peaks)), key=lambda j: heights[j], reverse=True):
+        if keep[j]:
+            for k in range(len(peaks)):
+                if k != j and abs(peaks[k] - peaks[j]) < near:
+                    keep[k] = False
+    return [p for p, k in zip(peaks, keep, strict=True) if k]
+
+
+def _find_peaks_exact(
+    x: list[float], height: float, threshold: float, distance: float, prominence: float
+) -> list[int]:
+    """scipy.signal.find_peaks with lower limits only, decided exactly. The
+    conditions apply in SciPy's order: height, threshold, distance, prominence
+    (distance before prominence changes the answer)."""
+    h, t, d, p = (_option(v) for v in (height, threshold, distance, prominence))
+    peaks = _local_maxima(x)
+    if h is not None:
+        peaks = [k for k in peaks if x[k] >= h]
+    if t is not None:
+        peaks = [
+            k for k in peaks if all(diff >= Fraction(t) for diff, _ in _peak_differences(x, k))
+        ]
+    if d is not None:
+        peaks = _select_by_distance(x, peaks, d)
+    if p is not None:
+        peaks = [k for k in peaks if _exact_prominence(x, k)[0] >= Fraction(p)]
+    return peaks
+
+
+def _floats(v) -> list[float]:
+    return [float(e) for e in v]  # the inputs are doubles
+
+
+def _mp_find_peaks(x: list, height, threshold, distance, prominence):
+    xs = _floats(x)
+    peaks = _find_peaks_exact(xs, *_floats((height, threshold, distance, prominence)))
+    proms = [mpmath.mpf(xs[k]) - mpmath.mpf(_prominence_base(xs, k)) for k in peaks]
+    return peaks, proms
+
+
+def _find_peaks_scales(
+    x: tuple, height: float, threshold: float, distance: float, prominence: float
+):
+    xs = list(x)
+    peaks = _find_peaks_exact(xs, height, threshold, distance, prominence)
+    return {"prominences": [_exact_prominence(xs, k)[1] for k in peaks]}
+
+
+def _near(value: Fraction, limit: float, scale: float) -> bool:
+    """A double evaluation of `value` (one rounded subtraction, error at most
+    2^-53 scale) can fall on the other side of `limit`: value is not a double
+    itself and lies within 2^-52 scale of limit."""
+    return (
+        Fraction(float(value)) != value and abs(value - Fraction(limit)) <= Fraction(scale) / 2**52
+    )
+
+
+def _find_peaks_tags(x: tuple, height: float, threshold: float, distance: float, prominence: float):
+    """NEAR_THRESHOLD when a threshold or prominence decision about any local
+    maximum is within rounding of its limit (docs/conventions.md, arrays)."""
+    xs = list(x)
+    t, p = _option(threshold), _option(prominence)
+    for k in _local_maxima(xs):
+        quantities = []
+        if t is not None:
+            quantities += [(q, s, t) for q, s in _peak_differences(xs, k)]
+        if p is not None:
+            quantities.append((*_exact_prominence(xs, k), p))
+        if any(_near(q, limit, s) for q, s, limit in quantities):
+            return [NEAR_THRESHOLD]
+    return []
+
+
+def _sc_find_peaks(
+    x: list[float], height: float, threshold: float, distance: float, prominence: float
+):
+    h, t, d, p = (_option(v) for v in (height, threshold, distance, prominence))
+    a = np.array(x, dtype=float)
+    peaks, props = sg.find_peaks(a, height=h, threshold=t, distance=d, prominence=p)
+    proms = props["prominences"] if p is not None else sg.peak_prominences(a, peaks)[0]
+    return list(peaks), list(proms)
+
+
+def _series(n: int, mult: int, add: int, mod: int, den: int, shift: int = 0) -> tuple[float, ...]:
+    """((mult i + add) mod mod - shift) / den for i < n: exact integers divided by a
+    whole number, each correctly rounded (no platform functions)."""
+    return tuple(((mult * i + add) % mod - shift) / den for i in range(n))
+
+
+# Distinct binary fractions; distinct decimals (rounded); small integers with
+# many ties (plateaus and steps).
+_PEAKS_DISTINCT = _series(24, 7919, 0, 1009, 8)
+_PEAKS_DECIMAL = _series(26, 104729, 17, 997, 1000, 500)
+_PEAKS_TIES = tuple(float(((7919 * i) % 13) % 4) for i in range(24))
+_PEAKS_TIES2 = tuple(float(((31 * i + 3) % 7) % 3) for i in range(20))
+# The cases of draft finding 093 (step down, plateau at the edge, even plateau,
+# distance with prominence, threshold on a plateau).
+_PEAKS_093 = (
+    (0.0, 5.0, 3.0, 3.0, 1.0),
+    (5.0, 5.0, 4.0, 6.0, 2.0),
+    (0.0, 2.0, 2.0, 0.0),
+    (0.0, 11.0, 9.5, 9.5, 9.5, 10.0, 0.0, 8.0, 0.0),
+    (0.0, 3.0, 3.0, 3.0, 0.0),
+)
+_PEAKS_SHORT = (
+    (),
+    (1.0,),
+    (1.0, 2.0),
+    (1.0, 2.0, 1.0),
+    (2.0, 2.0, 2.0),
+    (-5.0, -1.0, -3.0, -2.0, -4.0),
+)
+
+
+def _find_peaks_grid() -> list[tuple]:
+    nan = math.nan
+    none = (nan, nan, nan, nan)
+    tiny = 2.0**-60
+    big = (0.0, 1e300, -1e300, 5e299, 1e-300, 7e299, 0.0)
+    sub = (0.0, 3e-320, 1e-320, 2e-320, 0.0)
+    offset = tuple(1e8 + v for v in _PEAKS_DECIMAL)
+    cases = [(x, *none) for x in (*_PEAKS_SHORT, _PEAKS_DISTINCT, _PEAKS_DECIMAL, big, sub, offset)]
+    cases += [(x, *none) for x in (_PEAKS_TIES, _PEAKS_TIES2, *_PEAKS_093)]
+    cases += [
+        (_PEAKS_DISTINCT, 500.0, nan, nan, nan),
+        (_PEAKS_DISTINCT, nan, 50.0, nan, nan),
+        (_PEAKS_DISTINCT, nan, nan, 3.0, nan),
+        (_PEAKS_DISTINCT, nan, nan, nan, 300.0),
+        (_PEAKS_DISTINCT, 200.0, 10.0, 2.0, 100.0),
+        (_PEAKS_DECIMAL, nan, nan, 4.0, nan),
+        (_PEAKS_DECIMAL, nan, nan, nan, 0.3),
+        (_PEAKS_DECIMAL, -0.2, 0.05, 2.5, 0.1),
+        (offset, nan, nan, nan, 0.3),
+        (big, nan, nan, 2.0, 1e299),
+        (_PEAKS_TIES, 2.0, nan, nan, nan),
+        (_PEAKS_TIES, nan, 1.0, nan, nan),
+        (_PEAKS_TIES, nan, nan, nan, 1.0),
+        (_PEAKS_TIES2, nan, nan, nan, 1.0),
+        (_PEAKS_093[3], nan, nan, 3.0, 1.0),
+        (_PEAKS_093[4], nan, 0.5, nan, nan),
+        # Within rounding of the limit: tagged near-threshold, not judged.
+        ((0.0, 1.0, tiny), nan, 1.0, nan, nan),
+        ((tiny, 1.0, tiny), nan, nan, nan, 1.0),
+    ]
+    return cases
+
+
+FIND_PEAKS = Spec(
+    name="find_peaks",
+    description=(
+        "Peaks of a sampled signal x (scipy.signal.find_peaks): samples whose two neighbours "
+        "are smaller, the middle (rounded down) of a flat run whose neighbours are smaller, "
+        "never at either end; then the lower limits height (x_peak >= height), threshold (both "
+        "x_peak - x_(peak-1) and x_peak - x_(peak+1) >= threshold), distance (from the highest "
+        "peak down, a kept peak removes peaks closer than ceil(distance) samples) and "
+        "prominence (>= prominence), in that order; NaN means no limit. Outputs: the peak "
+        "positions (exact) and their prominences: the peak's height minus its base, the higher "
+        "of the lowest samples on each side before the signal rises above the peak "
+        "(scipy.signal.peak_prominences, wlen None)"
+    ),
+    inputs=("x", "height", "threshold", "distance", "prominence"),
+    outputs=("peaks", "prominences"),
+    exact_outputs=("peaks",),
+    scale_formulas=(
+        (
+            "prominences",
+            (
+                "|x_peak| + |base|: the prominence is one subtraction of two samples, so a "
+                "sound double evaluation is off by at most 2^-53 times this (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_find_peaks_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "For the prominences under rule C (|v - r| <= T max(|r|, s)); the peak positions are "
+        "exact. A prominence is the difference of two samples, rounded once (error at most "
+        "2^-53 s), so 1e-13, the tolerance used where the conditioning is about 1, leaves a "
+        "careful method a margin of 900. SciPy is exact on this grid"
+    ),
+    grid_description=(
+        "Short and edge cases (length 0 to 3, a constant, negatives); 24 distinct binary "
+        "fractions ((7919 i) mod 1009) / 8; 26 decimals ((104729 i + 17) mod 997 - 500) / "
+        "1000, also on an offset of 1e8; magnitudes near 1e300 and subnormals; small whole "
+        "numbers with plateaus and steps (((7919 i) mod 13) mod 4 and ((31 i + 3) mod 7) mod "
+        "3); the five cases of draft finding 093; each limit alone and combined; two points "
+        "within rounding of a threshold or prominence limit (tagged near-threshold). Distance "
+        "is used only where the candidate peaks' heights differ (equal heights make SciPy's "
+        "answer depend on its sort)"
+    ),
+    grid=_find_peaks_grid,
+    mpmath_fn=_mp_find_peaks,
+    scipy_name="scipy.signal.find_peaks (prominences from peak_prominences when no limit)",
+    scipy_fn=_sc_find_peaks,
+    input_tags=_find_peaks_tags,
+)
+
+
+def _argrelmax_exact(x: list[float]) -> list[int]:
+    """scipy.signal.argrelmax with order 1 (mode "clip"): x_i > x_(i-1) and
+    x_i > x_(i+1), strictly; the end samples are compared with themselves, so they
+    never qualify; any comparison with NaN is false."""
+    return [i for i in range(1, len(x) - 1) if x[i] > x[i - 1] and x[i] > x[i + 1]]
+
+
+def _mp_argrelmax(x: list):
+    return _argrelmax_exact(_floats(x))
+
+
+def _sc_argrelmax(x: list[float]):
+    return list(sg.argrelmax(np.array(x, dtype=float), order=1)[0])
+
+
+def _argrelmax_grid() -> list[tuple]:
+    nan, inf = math.nan, math.inf
+    nonfinite = (
+        (nan, 0.0, 1.0, 0.0),
+        (inf, 0.0, 1.0, 0.0),
+        (-inf, 0.0, 1.0, 0.0),
+        (nan, 0.0, 1.0, 0.0, 2.0, 1.0),
+        (0.0, nan, 1.0, 0.0),
+        (0.0, 1.0, nan, 0.0),
+        (0.0, 1.0, 0.0, nan),
+        (0.0, inf, 0.0),
+        (0.0, inf, inf, 0.0),
+        (0.0, -inf, 1.0, 0.0),
+        (1.0, 2.0, 1.0, -inf),
+        (nan, nan, nan),
+    )
+    arrays = (
+        *_PEAKS_SHORT,
+        _PEAKS_DISTINCT,
+        _PEAKS_DECIMAL,
+        _PEAKS_TIES,
+        _PEAKS_TIES2,
+        *_PEAKS_093,
+    )
+    return [(x,) for x in (*arrays, *nonfinite)]
+
+
+ARGRELMAX = Spec(
+    name="argrelmax",
+    description=(
+        "Relative maxima of x with order 1 (scipy.signal.argrelmax, mode clip): the indices i "
+        "with x_i > x_(i-1) and x_i > x_(i+1); the end samples never qualify, and a comparison "
+        "with NaN is false. Output: the indices (exact)"
+    ),
+    inputs=("x",),
+    outputs=("indices",),
+    exact_outputs=("indices",),
+    tolerance=1e-13,
+    tolerance_reason="Unused: the only output is exact (indices decided by exact comparisons)",
+    grid_description=(
+        "The find_peaks arrays (short cases, distinct binary fractions and decimals, whole "
+        "numbers with plateaus and steps, draft finding 093's cases) and 12 arrays with NaN, "
+        "+inf or -inf first, inside, last, as a plateau or everywhere"
+    ),
+    grid=_argrelmax_grid,
+    mpmath_fn=_mp_argrelmax,
+    scipy_name="scipy.signal.argrelmax (order 1)",
+    scipy_fn=_sc_argrelmax,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
@@ -9451,4 +9788,5 @@ ALL: tuple[Spec, ...] = (
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA,
+    FIND_PEAKS, ARGRELMAX,
 )  # fmt: skip
