@@ -2560,7 +2560,7 @@ _Updated at the end of every session. Start here._
     `envelope`, `instantaneous_frequency` and `instantaneous_phase` (built
     on `hilbert`), and SciPy's `N` argument (padding or truncating). No new
     finding; nothing went to any other project; next finding number 144.
-  - **Part 83** (this PR): spectral density and detrending. **Datasets:**
+  - **Part 83** ([PR #108](https://github.com/traderhall757-arch/rust-sci-verify/pull/108), merged): spectral density and detrending. **Datasets:**
     `detrend` (274 points: lengths 1 to 9, 16, 17, 32, 33, 64; impulse,
     ramp, alternating, constant, whole numbers, decimals, decimals + 1e8,
     finding 127's shape at offset 1e12, decimals times 2^996 and 2^-1000;
@@ -2604,6 +2604,50 @@ _Updated at the end of every session. Start here._
     welch-sde's `PowerSpectrum` and other windows, periodogram below 4
     samples (the crate refuses them). No new finding; nothing went to any
     other project; next finding number 144.
+  - **Part 84** (this PR): filter design. **Datasets:** `butter` (112
+    points: orders 1 to 8; digital lowpass, highpass, bandpass, bandstop;
+    analog lowpass, highpass, bandpass; outputs b, a), `iirfilter` (112,
+    Butterworth, outputs z, p, k), `cheby2` (144: orders 1 to 8, rs 20, 40
+    and 60 dB, stopband edge 0.2, 0.3 and 0.6, lowpass and highpass),
+    `firwin` (204: 3 to 64 taps, six windows, lowpass and highpass),
+    `tf2zpk` (41: real and complex root sets, degree 0 to 8, Butterworth
+    denominators, finding 125's cubic), `freqz` (16 filters at 7
+    frequencies, complex output) and `iirnotch` (42: w0 times Q). Every
+    design is SciPy's steps (buttap, cheb2ap, the zpk band transforms,
+    bilinear at fs = 2 with prewarping, zpk2tf) in mpmath at 50 and 100
+    digits; the scales carry each step's rounding size to first order,
+    tested to bound SciPy (within 2^-48 of max(|r|, s); iirfilter's gain,
+    judged relatively, within 2^-46, worst 36 units of 2^-53 at order 8).
+    Independent checks: Butterworth and Chebyshev magnitudes from the
+    closed forms, firwin against the windowed ideal response by
+    quadrature, tf2zpk roots against companion-matrix eigenvalues, freqz
+    against direct polynomial evaluation, iirnotch identities. **New
+    shared rule 8 (`docs/conventions.md`):** a set of roots is compared in
+    any order (header `unordered`, a subset of `complex`; the harness pairs
+    the crate's elements with mpmath's by the smallest worst error, and the
+    report shows them in mpmath's order); used by `iirfilter` z, p and
+    `tf2zpk` z, p. **Crates:** new `check-sci-rs` (sci-rs 0.4.1:
+    `butter_dyn` b, a wrong at 74 of 112 points, every lowpass, highpass and
+    analog bandpass, padded with N zeros; `iirfilter_dyn` z, p, k right at
+    all 112) and `check-biquad` (biquad 0.6.0 notch right at all 42 once
+    SciPy's Q is converted to the cookbook's, sin(pi w0) / (2 tan(pi w0 /
+    (2 Q)))); `check-scirs2-signal` now also checks `cheby2` (wrong at all
+    144), `firwin` (wrong at 138 of 204; 3-tap hann and blackman lowpass
+    pass), `tf_to_zpk` (wrong at 31 of 41, exactly the degree 3 and up)
+    and `frequency_response` (wrong at 10 of 16: unequal b and a lengths,
+    and a gain-only filter). **Findings 095, 114, 123, 124 and 125
+    approved** (checklist complete); 095's table corrected to mpmath's
+    digits and its cases extended to analog bandpass. Gap map: `butter`,
+    `cheby2`, `firwin`, `tf2zpk`, `freqz` "dataset here, crate wrong", next
+    `fix (verified)`; `iirfilter` "dataset here, passes; partial match"
+    (095 stays: same `b, a` code, next `fix (verified)`); `iirnotch` the
+    same basis, next `none (partial match passes)`; gaps unchanged, total
+    775.1. Not covered: `cheby2` bandpass and bandstop; sci-rs Chebyshev,
+    elliptic and Bessel designs (`todo!`); even-length highpass `firwin`
+    (SciPy refuses it); scirs2-signal's own `butter`, `iirnotch` and `sos`
+    outputs; repeated roots in `tf2zpk`; `freqz` with an integer worN (the
+    FFT path); fs other than 2. No new finding; nothing went to any other
+    project; next finding number 144.
 
 ## Next
 
@@ -2656,8 +2700,7 @@ _Updated at the end of every session. Start here._
      step 3, now scores above special functions, step 2).
    - **Milestone 8, signal first** (owner, "Start Milestone 8",
      2026-12-14): parts 80 to 87, one at a time, each merging its own PR.
-     **80 to 83 are done** (see above). **Next: 84** filter design
-     (095, 114, 123 to 125), 85 `filtfilt`/`savgol`/`lfilter_zi`/`medfilt`
+     **80 to 84 are done** (see above). **Next: 85** `filtfilt`/`savgol`/`lfilter_zi`/`medfilt`
      (097, 099, 126), 86 `resample_poly`/`resample` (098), 87 the
      convolution checks and the milestone report. For these parts: an
      array output is exact or scaled (`Spec.exact_outputs`,
@@ -2673,7 +2716,8 @@ _Updated at the end of every session. Start here._
      keep arrays short so the lists stay small.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
-     092 and 129 (part 81), 091 (part 82).
+     092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
+     095, 114 and 123 to 125 (part 84). Root sets use `unordered` (rule 8).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
      every statrs distribution the owner added to Milestone 4 (2026-12-01

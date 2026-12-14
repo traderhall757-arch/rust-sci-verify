@@ -77,6 +77,21 @@ fn element_errors(got: &[f64], point: &Point, header: &Header, name: &str) -> Op
     if got.len() != want.len() {
         return None;
     }
+    if header.is_unordered(name) {
+        let got = matched(got, point, name);
+        return element_errors_in_order(&got, point, header, name);
+    }
+    element_errors_in_order(got, point, header, name)
+}
+
+/// [`element_errors`] with `got` already in the reference's order.
+fn element_errors_in_order(
+    got: &[f64],
+    point: &Point,
+    header: &Header,
+    name: &str,
+) -> Option<Vec<f64>> {
+    let want = &point.mpmath[name];
     if header.is_complex(name) {
         let scale = &point.scale[name];
         return Some(
@@ -108,6 +123,79 @@ fn element_errors(got: &[f64], point: &Point, header: &Header, name: &str) -> Op
     )
 }
 
+/// The crate's elements of the unordered complex output `name` (equal in
+/// length to mpmath's), reordered to pair element i with mpmath's element i
+/// by the bottleneck matching: of all one-to-one pairings, one whose largest
+/// [`complex_error`] is smallest (shared array rule 8 in
+/// `docs/conventions.md`). Found by trying the distinct pair errors in
+/// increasing order (binary search) with Kuhn's augmenting paths; outputs are
+/// root sets of a few dozen elements at most.
+fn matched(got: &[f64], point: &Point, name: &str) -> Vec<f64> {
+    let want = &point.mpmath[name];
+    let scale = &point.scale[name];
+    let n = want.len() / 2;
+    let cost: Vec<Vec<f64>> = (0..n)
+        .map(|i| {
+            (0..n)
+                .map(|j| {
+                    complex_error(
+                        (got[2 * j], got[2 * j + 1]),
+                        (want[2 * i], want[2 * i + 1]),
+                        scale[i],
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let mut levels: Vec<f64> = cost.iter().flatten().copied().collect();
+    levels.sort_by(f64::total_cmp);
+    levels.dedup();
+    // The smallest level with a perfect matching (binary search: a matching
+    // at one level is one at every larger level, and the largest has one).
+    let lo = levels.partition_point(|t| pairing(&cost, *t).is_none());
+    let Some(owner) = levels.get(lo).and_then(|t| pairing(&cost, *t)) else {
+        return got.to_vec();
+    };
+    // owner[j] is the reference element paired with crate element j.
+    let mut out = vec![0.0; got.len()];
+    for (j, i) in owner.into_iter().enumerate() {
+        out[2 * i] = got[2 * j];
+        out[2 * i + 1] = got[2 * j + 1];
+    }
+    out
+}
+
+/// A perfect matching using only pairs with `cost[i][j] <= limit`, as
+/// `owner[j] = i`, or `None` if there is none.
+fn pairing(cost: &[Vec<f64>], limit: f64) -> Option<Vec<usize>> {
+    fn augment(
+        i: usize,
+        cost: &[Vec<f64>],
+        limit: f64,
+        seen: &mut [bool],
+        owner: &mut [Option<usize>],
+    ) -> bool {
+        for j in 0..seen.len() {
+            if cost[i][j] <= limit && !seen[j] {
+                seen[j] = true;
+                if owner[j].is_none_or(|k| augment(k, cost, limit, seen, owner)) {
+                    owner[j] = Some(i);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    let n = cost.len();
+    let mut owner = vec![None; n];
+    for i in 0..n {
+        if !augment(i, cost, limit, &mut vec![false; n], &mut owner) {
+            return None;
+        }
+    }
+    owner.into_iter().collect()
+}
+
 /// Largest element error over all outputs; infinite if shapes differ.
 fn max_error(values: &[Vec<f64>], point: &Point, header: &Header) -> f64 {
     if values.len() != header.outputs.len() {
@@ -135,7 +223,16 @@ pub(crate) fn failing_elements(outcome: &Outcome, point: &Point, header: &Header
     let mut parts = Vec::new();
     for (got, name) in values.iter().zip(&header.outputs) {
         let want = &point.mpmath[name];
-        match element_errors(got, point, header, name) {
+        // Unordered outputs are shown in their matched order.
+        let errors = if header.is_unordered(name) && got.len() == want.len() {
+            let got = matched(got, point, name);
+            let errors = element_errors_in_order(&got, point, header, name);
+            (got, errors)
+        } else {
+            (got.clone(), element_errors(got, point, header, name))
+        };
+        let (got, errors) = (&errors.0, errors.1);
+        match errors {
             None => parts.push(format!(
                 "{name}: {} values, expected {}",
                 got.len(),
@@ -493,6 +590,47 @@ mod tests {
         );
         assert_eq!(f(vec![3.0, 4.0, 0.0]), "z: 3 values, expected 4");
         assert_eq!(f(vec![3.0, 4.0, 0.0, 1.0]), "");
+    }
+
+    #[test]
+    fn unordered_outputs_are_matched_as_sets() {
+        // z = {1, i, -i} with scales 1, listed by mpmath in that order.
+        let point = r#"{"in":{"x":[0.5]},"mpmath":{"z":[1,0,0,1,0,-1]},"scipy":{"z":[0,-1,1,0,0,1]},"scale":{"z":[1,1,1]}}"#;
+        let text = crate::data::tests::complex_text(point)
+            .replace(r#""complex":["z"]"#, r#""complex":["z"],"unordered":["z"]"#);
+        let d = Dataset::parse(&text).unwrap();
+        let (h, p) = (&d.header, &d.points[0]);
+        let c = |z: Vec<f64>| classify(&Outcome::Value(vec![z]), p, h);
+        // Any order of the same set passes (SciPy's own order differs too).
+        assert_eq!(c(vec![0.0, -1.0, 0.0, 1.0, 1.0, 0.0]), (Verdict::Pass, 0.0));
+        let (v, e) = c(vec![0.0, 1.0 + 1e-13, 1.0, 0.0, 0.0, -1.0]);
+        assert_eq!(v, Verdict::Pass);
+        assert!((e - 1e-13).abs() < 1e-15);
+        // One root wrong: the others pair exactly, so the error is that root's.
+        let (v, e) = c(vec![0.0, 1.0, 1.0, 0.0, 0.0, -0.5]);
+        assert_eq!(v, Verdict::CrateWrong);
+        assert!((e - 0.5).abs() < 1e-15);
+        // A root listed twice and one missing: -i must pair with something.
+        let (v, e) = c(vec![1.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(v, Verdict::CrateWrong);
+        assert!((e - 2f64.sqrt()).abs() < 1e-15);
+        assert!(c(vec![1.0, 0.0, 0.0, 1.0]).1.is_infinite());
+        let f = |z: Vec<f64>| failing_elements(&Outcome::Value(vec![z]), p, h);
+        assert_eq!(
+            f(vec![0.0, -0.5, 1.0, 0.0, 0.0, 1.0]),
+            "z[2] = 0e0-5e-1i, mpmath 0e0-1e0i (1 of 3 fail)"
+        );
+        assert_eq!(f(vec![0.0, -1.0, 0.0, 1.0, 1.0, 0.0]), "");
+        assert_eq!(f(vec![1.0, 0.0]), "z: 2 values, expected 6");
+        // A NaN element pairs with infinite error.
+        assert!(c(vec![f64::NAN, 0.0, 0.0, 1.0, 0.0, -1.0]).1.is_infinite());
+        // The empty set.
+        let empty = r#"{"in":{"x":[0.5]},"mpmath":{"z":[]},"scipy":{"z":[]},"scale":{"z":[]}}"#;
+        let text = crate::data::tests::complex_text(empty)
+            .replace(r#""complex":["z"]"#, r#""complex":["z"],"unordered":["z"]"#);
+        let d = Dataset::parse(&text).unwrap();
+        let out = classify(&Outcome::Value(vec![vec![]]), &d.points[0], &d.header);
+        assert_eq!(out, (Verdict::Pass, 0.0));
     }
 
     #[test]

@@ -155,6 +155,18 @@ Rules every array dataset shares:
    flattened in the header's order).
 7. **No allowance from SciPy.** Tolerances and scales come from the
    mathematics, as for scalars.
+8. **Sets are compared in any order** (Milestone 8, part 84, 2026-12-14). A
+   complex output whose elements form a set with no defined order, such as
+   the zeros and poles of a filter or the roots of a polynomial, is named
+   `unordered` in the header (always also `complex`). Its lengths must still
+   match (rule 1). The crate's elements are paired one to one with mpmath's
+   by the bottleneck matching, the pairing that makes the largest element
+   error smallest, and each pair is then judged as in rule 2; the report
+   shows the crate's elements in that paired order. SciPy's values are
+   paired the same way. So listing the same set in another order passes,
+   while a root that is missing, repeated or off fails: every reference
+   element must pair with a distinct crate element. Tested in
+   `crates/harness/src/compare.rs` (`unordered_outputs_are_matched_as_sets`).
 
 ## Property checks
 

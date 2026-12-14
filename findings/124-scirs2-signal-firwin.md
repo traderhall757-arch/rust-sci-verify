@@ -2,8 +2,8 @@
 
 - **Crate / version:** scirs2-signal 0.6.6 (`filter::firwin`)
 - **Severity:** high (every odd-length design is wrong; highpass taps up to 18 times off)
-- **Status:** draft (part 63d spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** every odd numtaps (lowpass errors up to 0.67, highpass up to 18.7 normwise); even-length lowpass designs are right. Even-length highpass designs, which SciPy rejects, return asymmetric taps.
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 84 added the `firwin` dataset and its tested route; drafted in the part 63d spot check, 2026-12-11)
+- **Affected inputs:** every odd numtaps (lowpass errors up to 0.67, highpass up to 18.7 normwise), 138 of the 204 `firwin` points; the exceptions are the 3-tap lowpass designs with the hann and blackman windows, whose end taps are 0 so that the wrong centre tap is normalized to 1 anyway. Even-length lowpass designs are right. Even-length highpass designs, which SciPy rejects, return asymmetric taps (not in the dataset).
 
 ## Reproduction
 
@@ -55,3 +55,13 @@ ideal centre tap is (1/pi) times the integral of 1 over [0, 0.3 pi], which is 0.
   lowpass 73 of 75 (the two exceptions are 3-tap hann, where only the centre tap is non-zero);
   odd highpass 157 of 157.
 - Gap-map row `scipy.signal.firwin` (`docs/gap-map/spot-checks.csv`).
+- Dataset (part 84): `reference/data/firwin.jsonl`, windows boxcar, hamming, hann and blackman,
+  cutoffs 0.1, 0.3 and 0.77, lowpass lengths 3 to 9, 16, 17, 32, 33 and odd highpass lengths
+  3 to 33, judged by array rule C with tolerance 1e-13 and the rounding size of SciPy's
+  formula sequence as the scale (header).
+- Arbiter route (checklist step 2): the dataset forms SciPy's windowed sinc in mpmath at 50 and
+  100 digits; `test_firwin_is_the_windowed_ideal_filter_by_quadrature` compares it with the
+  ideal taps by mpmath.quad times the windows from their definitions (agreement to 1e-25),
+  `test_filter_finding_values` checks the taps above, and `test_filter_findings_fail_rule_c`
+  checks that the crate's centre tap fails. Second opinion (step 3): SciPy is within
+  1.5 2^-53 of max(|r|, s) at every point (`test_filter_design_scale_bounds_scipy`).

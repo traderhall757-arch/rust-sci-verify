@@ -7213,3 +7213,437 @@ def test_welch_scipy_agrees_at_every_point():
                 abs(g - r) <= spec.tolerance * max(abs(r), si)
                 for g, r, si in zip(got, ref, s, strict=True)
             ), (len(x), length, overlap)
+
+
+# Filter design (Milestone 8, part 84): butter, iirfilter, cheby2, firwin,
+# tf2zpk, freqz and iirnotch. The dataset routes follow SciPy's formula
+# sequence in mpmath; the independent routes below check the designs by their
+# defining properties (magnitude responses in closed form, window definitions,
+# companion-matrix eigenvalues, notch identities).
+
+
+def _rule_c(got, ref, s):
+    if got == ref:
+        return 0.0
+    return abs(got - ref) / max(abs(ref), s, 2.2e-308)
+
+
+def _set_error(got, ref, scale):
+    """Rule C's error of an unordered output: the bottleneck matching's
+    largest pair error (shared rule 8), by brute force over permutations for
+    small sets and by threshold search with augmenting paths otherwise."""
+    n = len(ref)
+    if len(got) != n:
+        return math.inf
+    if n == 0:
+        return 0.0
+    cost = [[_rule_c(got[j], ref[i], scale[i]) for j in range(n)] for i in range(n)]
+
+    def perfect(limit):
+        owner = [-1] * n
+
+        def augment(i, seen):
+            for j in range(n):
+                if cost[i][j] <= limit and not seen[j]:
+                    seen[j] = True
+                    if owner[j] < 0 or augment(owner[j], seen):
+                        owner[j] = i
+                        return True
+            return False
+
+        return all(augment(i, [False] * n) for i in range(n))
+
+    return min(t for t in {c for row in cost for c in row} if perfect(t))
+
+
+def _parts_to_complex(v):
+    return [complex(v[2 * i], v[2 * i + 1]) for i in range(len(v) // 2)]
+
+
+def _scipy_errors(spec):
+    """SciPy's worst error per output over the grid, judged as the harness
+    judges a crate: rule C with the dataset's scales (sets matched), the
+    relative error for scalar outputs."""
+    from rsv_reference.generate import mpmath_value, scipy_value
+
+    worst = dict.fromkeys(spec.outputs, 0.0)
+    for args in spec.grid():
+        ref, stable = mpmath_value(spec, args)
+        assert stable, args
+        sci = scipy_value(spec, args)
+        scales = spec.scale_fn(*args)
+        for name, r, g in zip(spec.outputs, ref, sci, strict=True):
+            if name in spec.complex_outputs:
+                rr, gg, s = _parts_to_complex(r), _parts_to_complex(g), scales[name]
+                if name in spec.unordered_outputs:
+                    e = _set_error(gg, rr, s)
+                else:
+                    assert len(gg) == len(rr)
+                    e = max((_rule_c(*t) for t in zip(gg, rr, s, strict=True)), default=0.0)
+            elif name in scales:
+                assert len(g) == len(r)
+                e = max((_rule_c(*t) for t in zip(g, r, scales[name], strict=True)), default=0.0)
+            else:
+                e = _rule_c(g[0], r[0], 0.0)
+            worst[name] = max(worst[name], e, key=lambda x: x)
+    return worst
+
+
+@pytest.mark.parametrize(
+    ("name", "bounds"),
+    [
+        ("BUTTER", {}),
+        ("IIRFILTER", {"k": 2.0**-46}),
+        ("CHEBY2", {}),
+        ("FIRWIN", {}),
+        ("TF2ZPK", {"k": 0.0}),
+        ("FREQZ", {}),
+        ("IIRNOTCH", {}),
+    ],
+)
+def test_filter_design_scale_bounds_scipy(name, bounds):
+    # The tolerance reasons' claim: SciPy, a sound double evaluation of the
+    # same formula sequence, is within 2^-48 max(|r|, s) (the gains k as
+    # stated), so 1e-13 keeps a margin of more than 10.
+    spec = getattr(functions, name)
+    worst = _scipy_errors(spec)
+    for out, e in worst.items():
+        assert e <= bounds.get(out, 2.0**-48), (out, e / 2.0**-53)
+    assert spec.tolerance == 1e-13
+
+
+def _mag2(b, a, x, analog):
+    """|B/A|^2 at z = e^(j pi x) (digital, b and a in powers of z^-1) or at
+    s = j x (analog, b and a in powers of s, highest first)."""
+    if analog:
+        s = mpmath.mpc(0, x)
+        return abs(mpmath.polyval(b, s) / mpmath.polyval(a, s)) ** 2
+    zi = mpmath.expjpi(-x)
+    return abs(mpmath.polyval(b[::-1], zi) / mpmath.polyval(a[::-1], zi)) ** 2
+
+
+def _band_ratio(btype, om, edges):
+    """The lowpass prototype's frequency that the band transform maps om to."""
+    if btype == "lowpass":
+        return om / edges[0]
+    if btype == "highpass":
+        return edges[0] / om
+    lo, hi = edges
+    bp = abs(om**2 - lo * hi) / (om * (hi - lo))
+    return bp if btype == "bandpass" else 1 / bp
+
+
+def _analog_frequency(x, analog):
+    """The analog frequency of a digital frequency x (units of the Nyquist
+    frequency) under bilinear_zpk with fs = 2: 4 tan(pi x / 2)."""
+    return x if analog else 4 * mpmath.tan(mpmath.pi * x / 2)
+
+
+_FILTER_TEST_F = (0.05, 0.13, 0.37, 0.61, 0.95)
+_FILTER_TEST_OMEGA = (0.3, 1.1, 2.7, 5.0)
+
+
+def test_butter_has_the_butterworth_magnitude():
+    # |H|^2 = 1 / (1 + x^(2N)) with x the band-transformed frequency: a
+    # property of the design, not of its formula sequence.
+    with mpmath.workdps(50):
+        for n, wn, code, analog in functions.BUTTER.grid():
+            btype = functions._BTYPES[int(code)]
+            b, a = (
+                [c.v for c in part]
+                for part in functions._butter_parts(mpmath.mpf(n), list(wn), code, analog)
+            )
+            edges = [_analog_frequency(mpmath.mpf(w), analog) for w in wn]
+            for x in _FILTER_TEST_OMEGA if analog else _FILTER_TEST_F:
+                x = mpmath.mpf(x)
+                ratio = _band_ratio(btype, _analog_frequency(x, analog), edges)
+                want = 1 / (1 + ratio ** (2 * int(n)))
+                assert close(_mag2(b, a, x, analog), want, 20), (n, wn, btype, analog, x)
+
+
+def test_iirfilter_zeros_poles_and_gain_give_the_butterworth_magnitude():
+    with mpmath.workdps(50):
+        for n, wn, code, analog in functions.IIRFILTER.grid():
+            btype = functions._BTYPES[int(code)]
+            z, p, k = functions._iirfilter_parts(mpmath.mpf(n), list(wn), code, analog)
+            z, p = [c.v for c in z], [c.v for c in p]
+            edges = [_analog_frequency(mpmath.mpf(w), analog) for w in wn]
+            for x in _FILTER_TEST_OMEGA if analog else _FILTER_TEST_F:
+                x = mpmath.mpf(x)
+                at = mpmath.mpc(0, x) if analog else mpmath.expjpi(x)
+                h = k.v * mpmath.fprod(at - r for r in z) / mpmath.fprod(at - r for r in p)
+                ratio = _band_ratio(btype, _analog_frequency(x, analog), edges)
+                assert close(abs(h) ** 2, 1 / (1 + ratio ** (2 * int(n))), 20)
+            # Digital poles lie inside the unit circle, analog ones in the left
+            # half plane; every complex root comes with its conjugate.
+            assert all((r.real < 0) if analog else (abs(r) < 1) for r in p)
+            for roots in (z, p):
+                for r in roots:
+                    assert min(abs(mpmath.conj(r) - q) for q in roots) <= mpmath.mpf(10) ** -30
+
+
+def test_cheby2_has_the_chebyshev_type_2_magnitude():
+    # |H|^2 = 1 / (1 + 1 / (eps^2 T_N(x)^2)) with x = ws/w (lowpass) or w/ws
+    # (highpass) and eps^2 = 1 / (10^(rs/10) - 1): gain 10^(-rs/20) at the
+    # stopband edge, equiripple beyond it.
+    with mpmath.workdps(50):
+        for n, rs, wn, code in functions.CHEBY2.grid():
+            b, a = (
+                [c.v for c in part]
+                for part in functions._cheby2_parts(mpmath.mpf(n), rs, mpmath.mpf(wn), code)
+            )
+            eps2 = 1 / (mpmath.mpf(10) ** (mpmath.mpf(rs) / 10) - 1)
+            edge = _analog_frequency(mpmath.mpf(wn), False)
+            for x in (*_FILTER_TEST_F, wn):
+                om = _analog_frequency(mpmath.mpf(x), False)
+                ratio = edge / om if code == 0 else om / edge
+                t2 = mpmath.chebyt(int(n), ratio) ** 2
+                want = 1 / (1 + 1 / (eps2 * t2)) if t2 else mpmath.mpf(0)
+                got = _mag2(b, a, mpmath.mpf(x), False)
+                assert abs(got - want) <= mpmath.mpf(10) ** -20 * max(want, 1e-30), (n, rs, wn, x)
+            stop = _mag2(b, a, mpmath.mpf(wn), False)
+            assert close(stop, mpmath.mpf(10) ** (-mpmath.mpf(rs) / 10), 20)
+
+
+def _closed_window(name, n):
+    """The symmetric window of length n from its definition."""
+    if n == 1:
+        return [mpmath.mpf(1)]
+    t = [2 * mpmath.pi * mpmath.mpf(k) / (n - 1) for k in range(n)]
+    if name == "boxcar":
+        return [mpmath.mpf(1)] * n
+    if name == "hamming":
+        return [mpmath.mpf("0.54") - mpmath.mpf("0.46") * mpmath.cos(x) for x in t]
+    if name == "hann":
+        return [(1 - mpmath.cos(x)) / 2 for x in t]
+    return [
+        mpmath.mpf("0.42") - mpmath.cos(x) / 2 + mpmath.mpf("0.08") * mpmath.cos(2 * x) for x in t
+    ]
+
+
+def test_firwin_is_the_windowed_ideal_filter_by_quadrature():
+    # Ideal taps by mpmath.quad of the ideal response: (1/2) int over the
+    # passband of e^(j pi f m) df, i.e. int_0^c cos(pi f m) df (lowpass) or
+    # int_c^1 (highpass); times the window; scaled to gain 1 at frequency 0
+    # (lowpass) or 1 (highpass).
+    with mpmath.workdps(30):
+        for numtaps, cutoff, window, pass_zero in functions.FIRWIN.grid()[::5]:
+            n, c = int(numtaps), mpmath.mpf(cutoff)
+            band = (0, c) if pass_zero else (c, 1)
+            ms = [mpmath.mpf(k) - mpmath.mpf(n - 1) / 2 for k in range(n)]
+            win = _closed_window(functions._FIR_WINDOWS[int(window)], n)
+            h = [
+                mpmath.quad(lambda f, m=m: mpmath.cos(mpmath.pi * f * m), band) * w
+                for m, w in zip(ms, win, strict=True)
+            ]
+            at = 0 if pass_zero else 1
+            gain = mpmath.fsum(x * mpmath.cospi(m * at) for x, m in zip(h, ms, strict=True))
+            want = [x / gain for x in h]
+            # The unrounded taps (_mp_firwin also sets parts below 10^(-dps/2)
+            # times the size to 0, which at 30 digits takes the taps of order
+            # 1e-17 at cutoff 0.1, m = 10).
+            got = functions._firwin_parts(numtaps, mpmath.mpf(cutoff), window, pass_zero)
+            assert all(
+                abs(g.v - w) <= mpmath.mpf(10) ** -25 for g, w in zip(got, want, strict=True)
+            )
+
+
+def test_firwin_refuses_even_highpass_and_is_symmetric():
+    with pytest.raises(ValueError):
+        functions._mp_firwin(8, mpmath.mpf(0.3), 0, 0)
+    with mpmath.workdps(30):
+        for args in functions.FIRWIN.grid():
+            h = functions._mp_firwin(*args)
+            assert all(close(x, y, 25) or x == y for x, y in zip(h, h[::-1], strict=True))
+
+
+def _companion_roots(c):
+    c = [mpmath.mpf(x) for x in c]
+    d = len(c) - 1
+    if d == 0:
+        return []
+    m = mpmath.zeros(d, d)
+    for j in range(d):
+        m[0, j] = -c[j + 1] / c[0]
+    for i in range(1, d):
+        m[i, i - 1] = 1
+    return list(mpmath.eig(m, left=False, right=False))
+
+
+def test_tf2zpk_roots_are_the_companion_eigenvalues():
+    with mpmath.workdps(50):
+        for b, a in functions.TF2ZPK.grid():
+            z, p, k = functions._mp_tf2zpk(list(b), list(a))
+            assert k == mpmath.mpf(b[0]) / mpmath.mpf(a[0])
+            for got, c in ((z, b), (p, a)):
+                want = _companion_roots(c)
+                assert len(got) == len(want) == len(c) - 1
+                # Each root has a distinct eigenvalue within 1e-30 (simple roots).
+                for r in got:
+                    near = [w for w in want if abs(w - r) <= mpmath.mpf(10) ** -30]
+                    assert len(near) == 1, (b, a, r)
+
+
+def test_tf2zpk_scale_is_the_root_condition():
+    # Moving one coefficient by 2^-53 relative moves a root by at most about
+    # 2^-53 times the condition term of the scale.
+    with mpmath.workdps(50):
+        b = functions._tf_reals(4)
+        roots = functions._tf_roots(list(b))
+        sizes = functions._tf_root_sizes(list(b), roots)
+        for j in range(len(b)):
+            moved = list(map(mpmath.mpf, b))
+            moved[j] *= 1 + mpmath.mpf(2) ** -53
+            for r, s in zip(roots, sizes, strict=True):
+                shift = min(abs(r - m) for m in functions._tf_roots(moved))
+                assert shift <= 1.01 * mpmath.mpf(2) ** -53 * (s - abs(r)), (j, r)
+
+
+def test_tf2zpk_grid_has_the_described_shape():
+    grid = functions.TF2ZPK.grid()
+    assert len(grid) == len(set(grid)) == 41
+    assert max(max(len(b), len(a)) for b, a in grid) == 9
+    # The grid polynomials have the stated roots (coefficients exact).
+    with mpmath.workdps(50):
+        roots = sorted(float(r.real) for r in functions._tf_roots(list(functions._tf_reals(8))))
+    assert roots == sorted(float(r) for r in functions._TF_REAL)
+
+
+def _freqz_direct(b, a, f):
+    zi = mpmath.expjpi(-mpmath.mpf(f))
+    return mpmath.polyval(list(map(mpmath.mpf, b[::-1])), zi) / mpmath.polyval(
+        list(map(mpmath.mpf, a[::-1])), zi
+    )
+
+
+def test_freqz_matches_polyval_and_closed_forms():
+    with mpmath.workdps(50):
+        for b, a, f in functions.FREQZ.grid():
+            got = functions._freqz_parts(list(b), list(a), list(f))
+            for g, fi in zip(got, f, strict=True):
+                want = _freqz_direct(b, a, fi)
+                assert abs(g.v - want) <= mpmath.mpf(10) ** -40 * max(abs(want), 1)
+        # [1, 1]: 2 cos(pi f / 2) e^(-j pi f / 2); [1]/[1, -0.9]: 1/(1 - 0.9 e^(-j pi f)).
+        f = mpmath.mpf("0.37")
+        (h,) = functions._freqz_parts([1.0, 1.0], [1.0], [0.37])
+        f = mpmath.mpf(0.37)
+        assert close(h.v, 2 * mpmath.cospi(f / 2) * mpmath.expjpi(-f / 2), 40)
+        (h,) = functions._freqz_parts([1.0], [1.0, -0.9], [0.37])
+        assert close(h.v, 1 / (1 - mpmath.mpf(0.9) * mpmath.expjpi(-f)), 40)
+
+
+def test_freqz_scale_bounds_perturbed_coefficients():
+    # Every coefficient and the frequency moved by 2^-53 relative: the change
+    # in h stays within 2^-53 times the scale.
+    u = mpmath.mpf(2) ** -53
+    with mpmath.workdps(50):
+        for b, a, f in functions.FREQZ.grid():
+            for sign in (1, -1):
+                bb = [mpmath.mpf(x) * (1 + sign * u) for x in b]
+                aa = [mpmath.mpf(x) * (1 - sign * u) for x in a]
+                for h, fi in zip(functions._freqz_parts(list(b), list(a), list(f)), f, strict=True):
+                    moved = _freqz_direct(bb, aa, mpmath.mpf(fi) * (1 + u))
+                    assert abs(moved - h.v) <= 1.01 * u * h.s, (b, a, fi)
+
+
+def test_iirnotch_identities():
+    # Zeros at e^(+-j pi w0); gain 1 at DC and Nyquist; and
+    # |H|^2 = (cos w - c)^2 / ((cos w - c)^2 + beta^2 sin^2 w), c = cos(pi w0).
+    with mpmath.workdps(50):
+        for w0, q in functions.IIRNOTCH.grid():
+            b, a = ([c.v for c in part] for part in functions._notch_parts(w0, q))
+            w0m = mpmath.mpf(w0)
+            zero = mpmath.polyval(b[::-1], mpmath.expjpi(-w0m))
+            assert abs(zero) <= mpmath.mpf(10) ** -45
+            for x in (0, 1):
+                assert close(_mag2(b, a, mpmath.mpf(x), False), 1, 40)
+            beta = mpmath.tan(mpmath.pi * w0m / (2 * mpmath.mpf(q)))
+            c = mpmath.cospi(w0m)
+            for x in _FILTER_TEST_F:
+                cw, sw = mpmath.cospi(x), mpmath.sinpi(x)
+                want = (cw - c) ** 2 / ((cw - c) ** 2 + beta**2 * sw**2)
+                assert close(_mag2(b, a, mpmath.mpf(x), False), want, 35)
+
+
+def test_filter_design_grids_have_the_described_sizes():
+    sizes = {
+        "BUTTER": 112, "IIRFILTER": 112, "CHEBY2": 144, "FIRWIN": 204,
+        "TF2ZPK": 41, "FREQZ": 16, "IIRNOTCH": 42,
+    }  # fmt: skip
+    for name, size in sizes.items():
+        grid = getattr(functions, name).grid()
+        assert len(grid) == len(set(grid)) == size, name
+    # Butter and iirfilter share the grid; analog designs only up to order 6.
+    assert functions.BUTTER.grid() == functions.IIRFILTER.grid()
+    assert max(n for n, _, _, analog in functions.BUTTER.grid() if analog) == 6
+
+
+def _doubles(xs):
+    return [to_f64(x) for x in xs]
+
+
+def test_filter_finding_values():
+    with mpmath.workdps(50):
+        # 095: butter(2, 0.2) lowpass has N + 1 = 3 coefficients each.
+        b, a = functions._mp_butter(mpmath.mpf(2), [mpmath.mpf(0.2)], 0, 0)
+        assert _doubles(b) == [0.06745527388907192, 0.13491054777814385, 0.06745527388907192]
+        assert _doubles(a) == [1.0, -1.142980502539901, 0.4128015980961886]
+        # 123: cheby2(4, 40, 0.3) lowpass.
+        b, a = functions._mp_cheby2(mpmath.mpf(4), 40.0, mpmath.mpf(0.3), 0)
+        assert _doubles(b) == [
+            0.018267424020139672, -0.009311100530913264, 0.025669266122212743,
+            -0.009311100530913264, 0.018267424020139672,
+        ]  # fmt: skip
+        assert _doubles(a) == [
+            1.0, -2.6566257090265157, 2.8076073961961803, -1.3628990956390825,
+            0.25549932157008337,
+        ]  # fmt: skip
+        # 124: firwin(7, 0.3, boxcar), lowpass and highpass.
+        assert _doubles(functions._mp_firwin(7, mpmath.mpf(0.3), 0, 1)) == [
+            0.02770772250333945, 0.12791340210172214, 0.21761927779377893,
+            0.25351919520231897, 0.21761927779377893, 0.12791340210172214,
+            0.02770772250333945,
+        ]  # fmt: skip
+        assert _doubles(functions._mp_firwin(7, mpmath.mpf(0.3), 0, 0)) == [
+            -0.03352935844837585, -0.1547891317629215, -0.26334300011647915,
+            0.715833546396133, -0.26334300011647915, -0.1547891317629215,
+            -0.03352935844837585,
+        ]  # fmt: skip
+        # 125: the cubic's roots.
+        _, p, _ = functions._mp_tf2zpk([1.0], [1.0, -0.25, -0.25, 0.0625])
+        assert [complex(to_f64(r.real), to_f64(r.imag)) for r in p] == [-0.5, 0.25, 0.5]
+        # 114: the table's four values.
+        h = _freqz_direct([1.0, 1.0], [1.0], 0.5)
+        assert to_f64(mpmath.arg(h)) == -0.7853981633974483
+        h = _freqz_direct([1.0], [1.0, -0.9], 0.5)
+        assert to_f64(mpmath.arg(h)) == -0.7328151017865066
+        assert to_f64(abs(_freqz_direct([1.0], [1e-11], 0.25))) == 1e11
+        h = _freqz_direct([1e-12], [1.0, -(1.0 - 1e-11)], 0)
+        assert to_f64(abs(h)) == 0.09999999172596358
+
+
+def test_filter_findings_fail_rule_c():
+    # The crates' wrong values from the findings fail at the dataset's scales
+    # (the coordinator's part 83 note: a known error must fail).
+    with mpmath.workdps(50):
+        t = 1e-13
+        # 123: the crate's cheby2(4, 40, 0.3) b.
+        ref, _ = functions._mp_cheby2(mpmath.mpf(4), 40.0, mpmath.mpf(0.3), 0)
+        s = functions._cheby2_scales(4.0, 40.0, 0.3, 0.0)["b"]
+        crate = [1.0, -0.5097106477983899, 1.405193534343573, -0.5097106477983899, 1.0]
+        assert max(map(_rule_c, crate, _doubles(ref), s)) > t
+        # 124: the crate's 7-tap lowpass centre tap.
+        ref = _doubles(functions._mp_firwin(7, mpmath.mpf(0.3), 0, 1))
+        s = functions._firwin_scales(7.0, 0.3, 0.0, 1.0)["h"]
+        assert _rule_c(0.09755774479457446, ref[3], s[3]) > t
+        # 125: the crate's cubic poles, matched as a set.
+        _, p, _ = functions._mp_tf2zpk([1.0], [1.0, -0.25, -0.25, 0.0625])
+        s = functions._tf2zpk_scales((1.0,), (1.0, -0.25, -0.25, 0.0625))["p"]
+        crate = [0.5000000001252884, complex(-0.5, 4e-36), complex(-0.5, -4e-36)]
+        assert _set_error(crate, [complex(r) for r in p], s) > t
+        # Even the crate's one root near 0.5 is outside the tolerance.
+        assert _rule_c(0.5000000001252884, 0.5, s[2]) > t
+        # 114: phase off by pi/2 at f = 0.5 for b = [1, 1], a = [1].
+        (s,) = functions._freqz_scales((1.0, 1.0), (1.0,), (0.5,))["h"]
+        assert _rule_c(complex(1, 1), complex(1, -1), s) > t
+        assert _rule_c(math.inf, 1e11, 0.0) > t

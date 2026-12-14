@@ -85,6 +85,11 @@ pub struct Header {
     /// and imaginary parts in turn and judged by the modulus of the error.
     #[serde(default)]
     pub complex: Vec<String>,
+    /// Complex outputs that are sets (roots, zeros, poles): the crate's
+    /// elements are paired with mpmath's by the matching that makes the
+    /// largest element error smallest, whatever order either lists them in.
+    #[serde(default)]
+    pub unordered: Vec<String>,
 }
 
 impl Header {
@@ -101,6 +106,13 @@ impl Header {
         self.complex.iter().any(|n| n == name)
     }
 
+    /// Whether output `name` is a set, compared in any order (shared array
+    /// rule 8 in `docs/conventions.md`).
+    #[must_use]
+    pub fn is_unordered(&self, name: &str) -> bool {
+        self.unordered.iter().any(|n| n == name)
+    }
+
     /// Whether any output is an array.
     #[must_use]
     pub fn has_arrays(&self) -> bool {
@@ -108,7 +120,7 @@ impl Header {
     }
 
     /// The exact and scaled outputs must be outputs, no output both, and
-    /// every complex output a scaled one.
+    /// every complex output a scaled one, every unordered output a complex one.
     fn validate(&self) -> Result<(), DataError> {
         let unknown = self
             .exact
@@ -124,6 +136,11 @@ impl Header {
         if let Some(n) = self.complex.iter().find(|n| !self.scale.contains_key(*n)) {
             return Err(DataError(format!(
                 "header: complex {n:?} is not a scaled output"
+            )));
+        }
+        if let Some(n) = self.unordered.iter().find(|n| !self.is_complex(n)) {
+            return Err(DataError(format!(
+                "header: unordered {n:?} is not a complex output"
             )));
         }
         Ok(())
@@ -474,6 +491,23 @@ pub(crate) mod tests {
         let unscaled =
             complex_text(COMPLEX_POINT).replace(r#""complex":["z"]"#, r#""complex":["w"]"#);
         assert!(err(&unscaled).contains("complex \"w\" is not a scaled output"));
+    }
+
+    #[test]
+    fn parses_unordered_outputs_only_when_complex() {
+        let set = complex_text(COMPLEX_POINT)
+            .replace(r#""complex":["z"]"#, r#""complex":["z"],"unordered":["z"]"#);
+        let d = Dataset::parse(&set).unwrap();
+        assert!(d.header.is_unordered("z"));
+        assert!(
+            !Dataset::parse(&complex_text(COMPLEX_POINT))
+                .unwrap()
+                .header
+                .is_unordered("z")
+        );
+        let not_complex = complex_text(COMPLEX_POINT)
+            .replace(r#""complex":["z"]"#, r#""complex":[],"unordered":["z"]"#);
+        assert!(err(&not_complex).contains("unordered \"z\" is not a complex output"));
     }
 
     #[test]

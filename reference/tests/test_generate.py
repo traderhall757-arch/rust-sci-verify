@@ -249,3 +249,13 @@ def test_complex_scales_count_elements_and_parts_are_checked():
     assert "unstable-reference" in record(unstable, ((1.0,),))["tags"]
     with pytest.raises(ValueError, match="complex outputs must be scaled"):
         _spec(complex_outputs=("y",))
+
+
+def test_unordered_outputs_are_named_in_the_header_and_must_be_complex():
+    head = header(_complex_spec(unordered_outputs=("z",)), 1)
+    assert head["unordered"] == ["z"]
+    assert "unordered" not in header(_complex_spec(), 1)
+    with pytest.raises(ValueError, match="unordered"):
+        _complex_spec(
+            complex_outputs=(), scale_formulas=(), scale_fn=None, unordered_outputs=("z",)
+        )

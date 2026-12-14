@@ -2,8 +2,8 @@
 
 - **Crate / version:** scirs2-signal 0.6.6 (`filter::cheby2`)
 - **Severity:** high (the 40 dB filter below has gain about 1.003 at every frequency)
-- **Status:** draft (part 63d spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** every design checked (lowpass and highpass, orders 1 to 12, attenuation 10 to 100 dB): the stopband gain is 10 to 10,000 times the requested 10^(-rs/20). Bandpass and bandstop share the prototype code but were not checked.
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 84 added the `cheby2` dataset and its tested route; drafted in the part 63d spot check, 2026-12-11)
+- **Affected inputs:** every design checked: all 144 points of the `cheby2` dataset (lowpass and highpass, orders 1 to 8, attenuation 20, 40 and 80 dB, stopband edges 0.2, 0.3 and 0.6), and in the part 63d scans orders 1 to 12 and attenuation 10 to 100 dB: the stopband gain is 10 to 10,000 times the requested 10^(-rs/20). Bandpass and bandstop share the prototype code but were not checked (the crate designs only lowpass and highpass by name).
 
 ## Reproduction
 
@@ -69,3 +69,13 @@ the stopband edge is exactly 10^(-40/20). SciPy 1.18.1 agrees with these coeffic
   SciPy by more than 1e-6 (smallest 0.157), and none has its stopband-edge gain within 1% of
   10^(-rs/20).
 - Gap-map row `scipy.signal.cheby2` (`docs/gap-map/spot-checks.csv`).
+- Dataset (part 84): `reference/data/cheby2.jsonl`, judged by array rule C with tolerance
+  1e-13 and the rounding size of SciPy's formula sequence as the scale (header).
+- Arbiter route (checklist step 2): the dataset follows SciPy's sequence (cheb2ap, lp2lp or
+  lp2hp, bilinear_zpk, zpk2tf) in mpmath at 50 and 100 digits;
+  `test_cheby2_has_the_chebyshev_type_2_magnitude` checks every grid design against the closed
+  form |H|^2 = 1/(1 + 1/(eps^2 T_N(x)^2)) at 6 frequencies, including gain 10^(-rs/20) at the
+  stopband edge (agreement to 1e-20), `test_filter_finding_values` checks the coefficients
+  above, and `test_filter_findings_fail_rule_c` checks that the crate's b fails at the
+  dataset's scale. Second opinion (step 3): SciPy is within 3.1 2^-53 of max(|r|, s) at every
+  point (`test_filter_design_scale_bounds_scipy`).

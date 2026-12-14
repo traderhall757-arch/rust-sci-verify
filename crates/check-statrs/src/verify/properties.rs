@@ -775,6 +775,7 @@ fn result(
         exact: Vec::new(),
         scale: BTreeMap::new(),
         complex: Vec::new(),
+        unordered: Vec::new(),
     };
     FunctionResult {
         check: Check {

@@ -10,7 +10,7 @@ import scipy.signal as sg
 import scipy.special as sc
 import scipy.stats as st
 
-from .spec import NEAR_THRESHOLD, POLE, Spec
+from .spec import NEAR_THRESHOLD, POLE, PRECISIONS, Spec
 
 
 def _decades() -> list[float]:
@@ -10795,6 +10795,1021 @@ WELCH = Spec(
 )
 
 
+# Filter design (roadmap step 3, part 84; rule C in docs/conventions.md): butter,
+# iirfilter, cheby2, firwin, tf2zpk, freqz and iirnotch. The references follow
+# SciPy's own definitions (scipy/signal/_filter_design.py and _fir_filter_design.py)
+# step by step in mpmath, from the exact double inputs: the analog prototype
+# (buttap, cheb2ap), the frequency transformation (lp2lp_zpk, lp2hp_zpk, lp2bp_zpk,
+# lp2bs_zpk), the bilinear transform (bilinear_zpk, fs = 2, prewarping
+# 4 tan(pi Wn / 2)) and the polynomial expansion (zpk2tf, np.poly). Every
+# quantity is carried as a _Sized value: its value at the working precision and
+# its rounding size, the scale rule C needs.
+
+
+class _Sized:
+    """A value with its rounding size s (rule C's scale; docs/conventions.md).
+
+    The size is the magnitude a double evaluation of the same formula
+    sequence (SciPy's) errs relative to: an evaluation errs by a small
+    multiple of 2^-53 s. It is |v| where nothing cancels, and grows where
+    something does: a sum keeps the sizes of its terms (s(a + b) = s(a) +
+    s(b)); a product or quotient carries its operands' excess s - |.| to first
+    order (s(ab) = |ab| + |b| x(a) + |a| x(b), x = s - |.|; s(a/b) = |a/b| +
+    x(a)/|b| + |a| x(b)/|b|^2; sqrt halves the relative excess); a function
+    adds its slope times its argument's whole size (s(f(a)) = |f(a)| +
+    |f'(a)| s(a)), because the argument's own rounding moves the result.
+    Inputs and constants have s = |v|. Values may be complex (mpc).
+    """
+
+    __slots__ = ("s", "v")
+
+    def __init__(self, v, s=None) -> None:
+        self.v = v
+        self.s = abs(v) if s is None else s
+
+    @staticmethod
+    def of(a) -> "_Sized":
+        return a if isinstance(a, _Sized) else _Sized(a)
+
+    def excess(self):
+        return max(self.s - abs(self.v), mpmath.mpf(0))
+
+    def __add__(self, other) -> "_Sized":
+        o = _Sized.of(other)
+        return _Sized(self.v + o.v, self.s + o.s)
+
+    __radd__ = __add__
+
+    def __sub__(self, other) -> "_Sized":
+        o = _Sized.of(other)
+        return _Sized(self.v - o.v, self.s + o.s)
+
+    def __rsub__(self, other) -> "_Sized":
+        return _Sized.of(other) - self
+
+    def __neg__(self) -> "_Sized":
+        return _Sized(-self.v, self.s)
+
+    def __mul__(self, other) -> "_Sized":
+        o = _Sized.of(other)
+        v = self.v * o.v
+        return _Sized(v, abs(v) + abs(o.v) * self.excess() + abs(self.v) * o.excess())
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, other) -> "_Sized":
+        o = _Sized.of(other)
+        v = self.v / o.v
+        d = abs(o.v)
+        return _Sized(v, abs(v) + self.excess() / d + abs(self.v) * o.excess() / d**2)
+
+    def __rtruediv__(self, other) -> "_Sized":
+        return _Sized.of(other) / self
+
+    def real(self) -> "_Sized":
+        return _Sized(mpmath.mpf(mpmath.re(self.v)), self.s)
+
+    def imag(self) -> "_Sized":
+        return _Sized(mpmath.mpf(mpmath.im(self.v)), self.s)
+
+    def apply(self, f, df) -> "_Sized":
+        v = f(self.v)
+        return _Sized(v, abs(v) + abs(df(self.v)) * self.s)
+
+    def sqrt(self) -> "_Sized":
+        v = mpmath.sqrt(self.v)
+        if v == 0:
+            return _Sized(v, mpmath.sqrt(self.s))
+        return _Sized(v, abs(v) + self.excess() / (2 * abs(v)))
+
+
+def _sz_sin(a: _Sized) -> _Sized:
+    return a.apply(mpmath.sin, mpmath.cos)
+
+
+def _sz_cos(a: _Sized) -> _Sized:
+    return a.apply(mpmath.cos, mpmath.sin)
+
+
+def _sz_tan(a: _Sized) -> _Sized:
+    return a.apply(mpmath.tan, lambda t: 1 + mpmath.tan(t) ** 2)
+
+
+def _sz_expj(a: _Sized) -> _Sized:
+    """exp(1j a) for a real a, as NumPy forms it: cos a + 1j sin a."""
+    return a.apply(lambda t: mpmath.expj(t), lambda t: 1)
+
+
+def _sz_pi() -> _Sized:
+    return _Sized(+mpmath.pi)
+
+
+def _sz_prod(xs: list[_Sized]) -> _Sized:
+    out = _Sized(mpmath.mpf(1))
+    for x in xs:
+        out = out * x
+    return out
+
+
+def _sz_poly(roots: list[_Sized]) -> list[_Sized]:
+    """np.poly: the coefficients of prod (x - r), highest power first, formed by
+    convolving with [1, -r] root by root, as NumPy does."""
+    c = [_Sized(mpmath.mpf(1))]
+    for r in roots:
+        nxt = [*c, _Sized(mpmath.mpf(0))]
+        for i in range(1, len(nxt)):
+            nxt[i] = nxt[i] - r * c[i - 1]
+        c = nxt
+    return c
+
+
+def _sz_real_poly(roots: list[_Sized]) -> list[_Sized]:
+    """np.poly of a root set closed under conjugation: the real parts (the
+    imaginary parts cancel; checked to the working precision)."""
+    c = _sz_poly(roots)
+    tiny = mpmath.mpf(10) ** (-mpmath.mp.dps + 8)
+    for x in c:
+        if abs(mpmath.im(x.v)) > tiny * (1 + x.s):
+            raise ValueError("np.poly: roots not closed under conjugation")
+    return [x.real() for x in c]
+
+
+def _sz_buttap(n: int) -> tuple[list, list, _Sized]:
+    """scipy.signal.buttap(N): no zeros, poles -exp(1j pi m / (2N)) for
+    m = -N+1, -N+3, ..., N-1, gain 1."""
+    poles = [-_sz_expj(_sz_pi() * m / (2 * n)) for m in range(-n + 1, n, 2)]
+    # The exact angle is rational (m / 2N times pi): evaluate it with cospi/sinpi
+    # so that the pole on the real axis (odd N) is exactly -1.
+    exact = [
+        -mpmath.mpc(mpmath.cospi(mpmath.mpf(m) / (2 * n)), mpmath.sinpi(mpmath.mpf(m) / (2 * n)))
+        for m in range(-n + 1, n, 2)
+    ]
+    poles = [_Sized(e, p.s) for e, p in zip(exact, poles, strict=True)]
+    return [], poles, _Sized(mpmath.mpf(1))
+
+
+def _sz_cheb2ap(n: int, rs) -> tuple[list, list, _Sized]:
+    """scipy.signal.cheb2ap(N, rs): stopband edge at 1, rs dB down there."""
+    rs = _Sized(mpmath.mpf(rs))
+    tenth = _Sized(mpmath.mpf(1) / 10, mpmath.mpf(1) / 10)
+    power = (tenth * rs).apply(
+        lambda t: mpmath.power(10, t), lambda t: mpmath.log(10) * mpmath.power(10, t)
+    )
+    de = 1 / (power - 1).sqrt()
+    mu = (1 / de).apply(mpmath.asinh, lambda t: 1 / mpmath.sqrt(1 + t * t)) / n
+    if n % 2:
+        ms = [*range(-n + 1, 0, 2), *range(2, n, 2)]
+    else:
+        ms = list(range(-n + 1, n, 2))
+    zeros = []
+    for m in ms:
+        sz = _sz_sin(_sz_pi() * m / (2 * n))
+        exact = _Sized(mpmath.sinpi(mpmath.mpf(m) / (2 * n)), sz.s)
+        # z = -conj(1j / sin(...)) = 1j / sin(...)
+        zeros.append(_Sized(mpmath.mpc(0, 1)) / exact)
+    sh = mu.apply(mpmath.sinh, mpmath.cosh)
+    ch = mu.apply(mpmath.cosh, mpmath.sinh)
+    poles = []
+    for m in range(-n + 1, n, 2):
+        angle = _sz_pi() * m / (2 * n)
+        c = mpmath.cospi(mpmath.mpf(m) / (2 * n))
+        s = mpmath.sinpi(mpmath.mpf(m) / (2 * n))
+        re = -_Sized(c, abs(c) + abs(s) * angle.s)
+        im = -_Sized(s, abs(s) + abs(c) * angle.s)
+        p = sh * re + _Sized(mpmath.mpc(0, 1)) * (ch * im)
+        poles.append(1 / p)
+    k = (_sz_prod([-p for p in poles]) / _sz_prod([-z for z in zeros])).real()
+    return zeros, poles, k
+
+
+def _sz_lp2lp(z, p, k, wo):
+    degree = len(p) - len(z)
+    return [x * wo for x in z], [x * wo for x in p], k * _sz_prod([wo] * degree)
+
+
+def _sz_lp2hp(z, p, k, wo):
+    degree = len(p) - len(z)
+    zero = _Sized(mpmath.mpc(0))
+    k_hp = k * (_sz_prod([-x for x in z]) / _sz_prod([-x for x in p])).real()
+    return [wo / x for x in z] + [zero] * degree, [wo / x for x in p], k_hp
+
+
+def _sz_split(xs, wo):
+    """x +- sqrt(x^2 - wo^2), the plus branch first, as lp2bp_zpk does."""
+    roots = [(x * x - wo * wo).sqrt() for x in xs]
+    return [x + r for x, r in zip(xs, roots, strict=True)] + [
+        x - r for x, r in zip(xs, roots, strict=True)
+    ]
+
+
+def _sz_lp2bp(z, p, k, wo, bw):
+    degree = len(p) - len(z)
+    half = bw / 2
+    zero = _Sized(mpmath.mpc(0))
+    z_bp = _sz_split([x * half for x in z], wo) + [zero] * degree
+    p_bp = _sz_split([x * half for x in p], wo)
+    return z_bp, p_bp, k * _sz_prod([bw] * degree)
+
+
+def _sz_lp2bs(z, p, k, wo, bw):
+    degree = len(p) - len(z)
+    half = bw / 2
+    j = _Sized(mpmath.mpc(0, 1))
+    z_bs = _sz_split([half / x for x in z], wo) + [j * wo] * degree + [-(j * wo)] * degree
+    p_bs = _sz_split([half / x for x in p], wo)
+    k_bs = k * (_sz_prod([-x for x in z]) / _sz_prod([-x for x in p])).real()
+    return z_bs, p_bs, k_bs
+
+
+def _sz_bilinear(z, p, k):
+    """bilinear_zpk(z, p, k, fs=2): fs2 = 4."""
+    degree = len(p) - len(z)
+    fs2 = _Sized(mpmath.mpf(4))
+    z_z = [(fs2 + x) / (fs2 - x) for x in z] + [_Sized(mpmath.mpc(-1))] * degree
+    p_z = [(fs2 + x) / (fs2 - x) for x in p]
+    k_z = k * (_sz_prod([fs2 - x for x in z]) / _sz_prod([fs2 - x for x in p])).real()
+    return z_z, p_z, k_z
+
+
+# Band types, coded by number in the datasets (inputs are numbers).
+_BTYPES = ("lowpass", "highpass", "bandpass", "bandstop")
+
+
+def _sz_iirfilter(n: int, wn: list, btype: str, analog: bool, proto) -> tuple:
+    """scipy.signal.iirfilter's zpk steps after the prototype."""
+    z, p, k = proto
+    if analog:
+        warped = [_Sized(mpmath.mpf(w)) for w in wn]
+    else:
+        # warped = 2 fs tan(pi Wn / fs) with fs = 2
+        warped = [4 * _sz_tan(_sz_pi() * mpmath.mpf(w) / 2) for w in wn]
+    if btype in ("lowpass", "highpass"):
+        if len(wn) != 1:
+            raise ValueError(f"{btype} takes one critical frequency")
+        f = _sz_lp2lp if btype == "lowpass" else _sz_lp2hp
+        z, p, k = f(z, p, k, warped[0])
+    else:
+        if len(wn) != 2 or not wn[0] < wn[1]:
+            raise ValueError(f"{btype} takes two increasing critical frequencies")
+        bw = warped[1] - warped[0]
+        wo = (warped[0] * warped[1]).sqrt()
+        f = _sz_lp2bp if btype == "bandpass" else _sz_lp2bs
+        z, p, k = f(z, p, k, wo, bw)
+    if not analog:
+        z, p, k = _sz_bilinear(z, p, k)
+    return z, p, k
+
+
+def _sz_zpk2tf(z, p, k) -> tuple[list[_Sized], list[_Sized]]:
+    """zpk2tf: b = k poly(z), a = poly(p)."""
+    return [k * c for c in _sz_real_poly(z)], _sz_real_poly(p)
+
+
+def _filter_args(n, wn, btype, analog) -> tuple[int, list, str, bool]:
+    if n != int(n) or not 1 <= n <= 24 or btype not in range(len(_BTYPES)):
+        raise ValueError(f"bad filter inputs {n}, {wn}, {btype}")
+    return int(n), [mpmath.mpf(w) for w in wn], _BTYPES[int(btype)], bool(analog)
+
+
+def _flush(x: _Sized):
+    """The value, with each part below 10^(-dps/2) times the size set to 0.
+
+    Such a part is an exact zero of the definition (a coefficient that a
+    symmetric design cancels, as at Wn = 0.5, or the real part of a pole on
+    the imaginary axis) that the working precision leaves as a residue of
+    about 10^-dps times the size, which would round to different doubles at
+    different precisions. Rule C cannot tell the two apart (both are far below
+    T s), so flushing only makes the reference reproducible."""
+    tiny = mpmath.mpf(10) ** (-(mpmath.mp.dps // 2)) * x.s
+    re, im = mpmath.re(x.v), mpmath.im(x.v)
+    re = 0 if abs(re) <= tiny else re
+    im = 0 if abs(im) <= tiny else im
+    return mpmath.mpc(re, im) if isinstance(x.v, mpmath.mpc) else mpmath.mpf(re)
+
+
+def _mp_doubles(xs: list[_Sized]) -> list:
+    return [_flush(x) for x in xs]
+
+
+def _sizes(xs: list[_Sized]) -> list[float]:
+    return [float(x.s) for x in xs]
+
+
+# Butterworth (scipy.signal.butter, output 'ba').
+
+
+def _butter_parts(n, wn, btype, analog):
+    n, wn, btype, analog = _filter_args(n, wn, btype, analog)
+    return _sz_zpk2tf(*_sz_iirfilter(n, wn, btype, analog, _sz_buttap(n)))
+
+
+def _mp_butter(n, wn, btype, analog):
+    b, a = _butter_parts(n, wn, btype, analog)
+    return _mp_doubles(b), _mp_doubles(a)
+
+
+def _butter_scales(n: float, wn: tuple[float, ...], btype: float, analog: float):
+    with mpmath.workdps(30):
+        b, a = _butter_parts(mpmath.mpf(n), list(wn), btype, analog)
+        return {"b": _sizes(b), "a": _sizes(a)}
+
+
+def _sc_wn(wn: list[float]):
+    return wn[0] if len(wn) == 1 else list(wn)
+
+
+def _sc_butter(n: float, wn: list[float], btype: float, analog: float):
+    b, a = sg.butter(int(n), _sc_wn(wn), btype=_BTYPES[int(btype)], analog=bool(analog))
+    return list(b), list(a)
+
+
+# Critical frequencies on the filter grids: digital ones in units of the Nyquist
+# frequency, analog ones in rad/s.
+_DIGITAL_WN = {
+    "lowpass": ((0.02,), (0.2,), (0.5,), (0.9,)),
+    "highpass": ((0.02,), (0.3,), (0.9,)),
+    "bandpass": ((0.2, 0.4), (0.05, 0.9)),
+    "bandstop": ((0.2, 0.4), (0.05, 0.9)),
+}
+_ANALOG_WN = {
+    "lowpass": ((2.0,),),
+    "highpass": ((2.0,),),
+    "bandpass": ((1.0, 3.0),),
+    "bandstop": ((1.0, 3.0),),
+}
+
+
+def _iir_grid(orders: range, analog_orders: range) -> list[tuple]:
+    grid = []
+    for code, btype in enumerate(_BTYPES):
+        for n in orders:
+            grid += [(float(n), wn, float(code), 0.0) for wn in _DIGITAL_WN[btype]]
+        for n in analog_orders:
+            grid += [(float(n), wn, float(code), 1.0) for wn in _ANALOG_WN[btype]]
+    return grid
+
+
+def _butter_grid() -> list[tuple]:
+    return _iir_grid(range(1, 9), range(1, 7))
+
+
+_SIZE_RULE = (
+    "the rounding size of SciPy's own formula sequence (buttap or cheb2ap, lp2lp/lp2hp/"
+    "lp2bp/lp2bs_zpk, bilinear_zpk with fs = 2 after prewarping 4 tan(pi Wn/2), zpk2tf by "
+    "np.poly's convolutions): a sum keeps the sizes of its terms, a product or quotient "
+    "carries its operands' excess over their absolute values to first order, and each "
+    "function (tan, exp, sin, 10^x, asinh, sinh, cosh) adds its slope times its argument's "
+    "size; |value| where nothing cancels. A sound double evaluation errs by a small "
+    "multiple of 2^-53 times this (tested)"
+)
+
+_BUTTER_GRID_TEXT = (
+    "Orders 1 to 8, digital: lowpass Wn 0.02, 0.2, 0.5, 0.9; highpass 0.02, 0.3, 0.9; "
+    "bandpass and bandstop [0.2, 0.4] and [0.05, 0.9] (units of the Nyquist frequency). "
+    "Orders 1 to 6, analog: lowpass and highpass Wn 2, bandpass and bandstop [1, 3] (rad/s). "
+    "Band types coded 0 lowpass, 1 highpass, 2 bandpass, 3 bandstop; analog 1, digital 0"
+)
+
+BUTTER = Spec(
+    name="butter",
+    description=(
+        "Butterworth filter design, scipy.signal.butter(N, Wn, btype, analog, output='ba'): "
+        "the analog prototype's poles -exp(1j pi m/(2N)), m = -N+1, -N+3, ..., N-1, moved to "
+        "the band by lp2lp/lp2hp/lp2bp/lp2bs_zpk at the critical frequencies (prewarped to "
+        "4 tan(pi Wn/2) for a digital filter, then bilinear_zpk with fs = 2), expanded to "
+        "polynomials (zpk2tf). Outputs: numerator b and denominator a, highest power first "
+        "(N + 1 coefficients each, 2N + 1 for bandpass and bandstop)"
+    ),
+    inputs=("n", "wn", "btype", "analog"),
+    outputs=("b", "a"),
+    scale_formulas=(("b", _SIZE_RULE), ("a", _SIZE_RULE)),
+    scale_fn=_butter_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)) with the rounding size of SciPy's formula "
+        "sequence as the scale: SciPy is within 2^-48 max(|r|, s) on the grid (tested), so "
+        "1e-13, the tolerance used where the conditioning is about 1, leaves a margin of "
+        "more than 25 against the tested bound"
+    ),
+    grid_description=_BUTTER_GRID_TEXT,
+    grid=_butter_grid,
+    mpmath_fn=_mp_butter,
+    scipy_name="scipy.signal.butter",
+    scipy_fn=_sc_butter,
+)
+
+
+# IIR filter in zero-pole-gain form (scipy.signal.iirfilter, ftype 'butter',
+# output 'zpk'): the zeros and poles are sets, so they are unordered outputs
+# (docs/conventions.md, arrays, shared rule 8).
+
+
+def _iirfilter_parts(n, wn, btype, analog):
+    n, wn, btype, analog = _filter_args(n, wn, btype, analog)
+    return _sz_iirfilter(n, wn, btype, analog, _sz_buttap(n))
+
+
+def _mp_iirfilter(n, wn, btype, analog):
+    z, p, k = _iirfilter_parts(n, wn, btype, analog)
+    return _mp_doubles(z), _mp_doubles(p), k.v
+
+
+def _iirfilter_scales(n: float, wn: tuple[float, ...], btype: float, analog: float):
+    with mpmath.workdps(30):
+        z, p, _ = _iirfilter_parts(mpmath.mpf(n), list(wn), btype, analog)
+        return {"z": _sizes(z), "p": _sizes(p)}
+
+
+def _sc_iirfilter(n: float, wn: list[float], btype: float, analog: float):
+    z, p, k = sg.iirfilter(
+        int(n),
+        _sc_wn(wn),
+        btype=_BTYPES[int(btype)],
+        analog=bool(analog),
+        ftype="butter",
+        output="zpk",
+    )
+    return list(z), list(p), float(k)
+
+
+def _iirfilter_grid() -> list[tuple]:
+    return _iir_grid(range(1, 9), range(1, 7))
+
+
+IIRFILTER = Spec(
+    name="iirfilter",
+    description=(
+        "IIR filter design in zero-pole-gain form, scipy.signal.iirfilter(N, Wn, btype, "
+        "analog, ftype='butter', output='zpk'): the Butterworth prototype (the type sci-rs "
+        "implements) moved to the band by lp2lp/lp2hp/lp2bp/lp2bs_zpk (prewarped to "
+        "4 tan(pi Wn/2) and bilinear_zpk with fs = 2 for a digital filter). Outputs: the "
+        "zeros z and poles p (complex, unordered: compared as sets) and the gain k"
+    ),
+    inputs=("n", "wn", "btype", "analog"),
+    outputs=("z", "p", "k"),
+    scale_formulas=(("z", _SIZE_RULE), ("p", _SIZE_RULE)),
+    scale_fn=_iirfilter_scales,
+    complex_outputs=("z", "p"),
+    unordered_outputs=("z", "p"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for butter: with the rounding size as the scale SciPy is within 2^-48 "
+        "max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of more than 25 there. "
+        "The gain k, a product and quotient of up to 4N rounded factors with no "
+        "cancellation, is judged by its relative error: SciPy is within 2^-46 relative "
+        "(tested; worst 36 units of 2^-53 at order 8), a margin of more than 10"
+    ),
+    grid_description=_BUTTER_GRID_TEXT.replace("Orders", "Butterworth, orders", 1),
+    grid=_iirfilter_grid,
+    mpmath_fn=_mp_iirfilter,
+    scipy_name="scipy.signal.iirfilter (ftype 'butter', output 'zpk')",
+    scipy_fn=_sc_iirfilter,
+)
+
+
+# Chebyshev type II (scipy.signal.cheby2, output 'ba').
+
+
+def _cheby2_parts(n, rs, wn, btype):
+    n, wn, btype, _ = _filter_args(n, (wn,), btype, 0)
+    return _sz_zpk2tf(*_sz_iirfilter(n, wn, btype, False, _sz_cheb2ap(n, rs)))
+
+
+def _mp_cheby2(n, rs, wn, btype):
+    b, a = _cheby2_parts(n, rs, wn, btype)
+    return _mp_doubles(b), _mp_doubles(a)
+
+
+def _cheby2_scales(n: float, rs: float, wn: float, btype: float):
+    with mpmath.workdps(30):
+        b, a = _cheby2_parts(mpmath.mpf(n), rs, mpmath.mpf(wn), btype)
+        return {"b": _sizes(b), "a": _sizes(a)}
+
+
+def _sc_cheby2(n: float, rs: float, wn: float, btype: float):
+    b, a = sg.cheby2(int(n), rs, wn, btype=_BTYPES[int(btype)])
+    return list(b), list(a)
+
+
+def _cheby2_grid() -> list[tuple]:
+    return [
+        (float(n), rs, wn, float(code))
+        for code in (0, 1)
+        for n in range(1, 9)
+        for rs in (20.0, 40.0, 80.0)
+        for wn in (0.2, 0.3, 0.6)
+    ]
+
+
+CHEBY2 = Spec(
+    name="cheby2",
+    description=(
+        "Chebyshev type II digital filter design, scipy.signal.cheby2(N, rs, Wn, btype, "
+        "output='ba'): the prototype cheb2ap(N, rs) (stopband edge 1, rs dB down there: "
+        "eps = 1/sqrt(10^(rs/10) - 1), mu = asinh(1/eps)/N, zeros 1j/sin(pi m/(2N)) with "
+        "m = 0 left out for odd N, poles 1/(sinh(mu) Re q + 1j cosh(mu) Im q) for "
+        "q = -exp(1j pi m/(2N))), lp2lp_zpk or lp2hp_zpk at 4 tan(pi Wn/2), bilinear_zpk "
+        "with fs = 2, zpk2tf. Outputs: b and a, highest power first"
+    ),
+    inputs=("n", "rs", "wn", "btype"),
+    outputs=("b", "a"),
+    scale_formulas=(("b", _SIZE_RULE), ("a", _SIZE_RULE)),
+    scale_fn=_cheby2_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for butter: with the rounding size as the scale SciPy is within 2^-48 "
+        "max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "Orders 1 to 8, stopband attenuation rs 20, 40 and 80 dB, stopband edge Wn 0.2, 0.3 "
+        "and 0.6 (units of the Nyquist frequency), lowpass (code 0) and highpass (code 1), the "
+        "band types scirs2-signal's cheby2 designs"
+    ),
+    grid=_cheby2_grid,
+    mpmath_fn=_mp_cheby2,
+    scipy_name="scipy.signal.cheby2",
+    scipy_fn=_sc_cheby2,
+)
+
+
+# Window-method FIR design (scipy.signal.firwin, one cutoff).
+
+_FIR_WINDOWS = ("boxcar", "hamming", "hann", "blackman")  # coded 0 to 3
+
+
+def _sz_sinc(x: _Sized, exact) -> _Sized:
+    """np.sinc(x) = sin(pi x)/(pi x) (1 at 0), with the exact value sinc(exact)."""
+    if exact == 0:
+        return _Sized(mpmath.mpf(1))
+    y = _sz_pi() * x
+    v = _sz_sin(y) / y
+    return _Sized(mpmath.sinpi(exact) / (mpmath.pi * exact), v.s)
+
+
+def _firwin_args(numtaps, cutoff, window, pass_zero) -> tuple[int, mpmath.mpf, str, bool]:
+    if numtaps != int(numtaps) or numtaps < 1 or window not in range(len(_FIR_WINDOWS)):
+        raise ValueError(f"firwin: bad inputs {numtaps}, {cutoff}, {window}")
+    n, high = int(numtaps), not pass_zero
+    if high and n % 2 == 0:
+        raise ValueError("firwin: a highpass filter needs an odd number of taps")
+    return n, mpmath.mpf(cutoff), _FIR_WINDOWS[int(window)], high
+
+
+def _firwin_parts(numtaps, cutoff, window, pass_zero) -> list[_Sized]:
+    n, fc, name, high = _firwin_args(numtaps, cutoff, window, pass_zero)
+    left, right = (fc, mpmath.mpf(1)) if high else (mpmath.mpf(0), fc)
+    alpha = Fraction(n - 1, 2)
+    ms = [Fraction(i) - alpha for i in range(n)]
+    sf = 1 if high else 0  # SciPy's scale frequency: 0 for lowpass, 1 (Nyquist) for highpass
+    h, c = [], []
+    for m, (w, ws) in zip(ms, _window(name, n, False), strict=True):
+        mm = _mp(m)
+        term = _Sized(right) * _sz_sinc(_Sized(right) * mm, right * mm)
+        if left:
+            term = term - _Sized(left) * _sz_sinc(_Sized(left) * mm, left * mm)
+        h.append(term * _Sized(w, ws))
+        arg = _sz_pi() * mm * sf
+        c.append(_Sized(mpmath.cospi(mm * sf), _sz_cos(arg).s))
+    total = _Sized(mpmath.mpf(0))
+    for x, y in zip(h, c, strict=True):
+        total = total + x * y
+    return [x / total for x in h]
+
+
+def _mp_firwin(numtaps, cutoff, window, pass_zero):
+    return _mp_doubles(_firwin_parts(numtaps, cutoff, window, pass_zero))
+
+
+def _firwin_scales(numtaps: float, cutoff: float, window: float, pass_zero: float):
+    with mpmath.workdps(30):
+        return {"h": _sizes(_firwin_parts(numtaps, cutoff, window, pass_zero))}
+
+
+def _sc_firwin(numtaps: float, cutoff: float, window: float, pass_zero: float):
+    h = sg.firwin(int(numtaps), cutoff, window=_FIR_WINDOWS[int(window)], pass_zero=bool(pass_zero))
+    return list(h)
+
+
+def _firwin_grid() -> list[tuple]:
+    low = (3, 4, 5, 6, 7, 8, 9, 16, 17, 32, 33)
+    high = (3, 5, 7, 9, 17, 33)
+    grid = []
+    for code in range(len(_FIR_WINDOWS)):
+        for fc in (0.1, 0.3, 0.77):
+            grid += [(float(n), fc, float(code), 1.0) for n in low]
+            grid += [(float(n), fc, float(code), 0.0) for n in high]
+    return grid
+
+
+FIRWIN = Spec(
+    name="firwin",
+    description=(
+        "Window-method FIR filter, scipy.signal.firwin(numtaps, cutoff, window, pass_zero) "
+        "with one cutoff: h_i = (right sinc(right m_i) - left sinc(left m_i)) w_i with "
+        "m_i = i - (numtaps - 1)/2, the band [0, cutoff] (lowpass) or [cutoff, 1] "
+        "(highpass), w the symmetric window, then scaled so that the response is 1 at "
+        "frequency 0 (lowpass) or at the Nyquist frequency (highpass): h / sum_i h_i "
+        "cos(pi m_i f). Output: the taps h"
+    ),
+    inputs=("numtaps", "cutoff", "window", "pass_zero"),
+    outputs=("h",),
+    scale_formulas=(
+        (
+            "h",
+            (
+                "the rounding size of SciPy's formula sequence (np.sinc as sin(pi x)/(pi x), "
+                "the window's scale as in get_window, the sum for the scaling), as for butter: "
+                "a sum keeps the sizes of its terms, products and quotients carry their "
+                "operands' excess, sin and cos add their slope times the argument's size. A "
+                "sound double evaluation errs by a small multiple of 2^-53 times this (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_firwin_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the rounding size as the scale: SciPy is within 2^-48 max(|r|, s) "
+        "on the grid (tested), so 1e-13 leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "Windows boxcar, hamming, hann and blackman (coded 0 to 3, the ones scirs2-signal's "
+        "firwin offers), cutoffs 0.1, 0.3 and 0.77 (units of the Nyquist frequency); lowpass "
+        "(pass_zero 1) with 3 to 9, 16, 17, 32 and 33 taps, highpass (pass_zero 0) with 3, 5, "
+        "7, 9, 17 and 33 taps (SciPy refuses an even number of taps for a highpass filter; "
+        "scirs2-signal refuses fewer than 3)"
+    ),
+    grid=_firwin_grid,
+    mpmath_fn=_mp_firwin,
+    scipy_name="scipy.signal.firwin",
+    scipy_fn=_sc_firwin,
+)
+
+
+# Transfer function to zeros, poles and gain (scipy.signal.tf2zpk). The zeros
+# and poles are the roots of b and a (highest power first): unordered outputs,
+# listed by increasing real part, then imaginary part.
+
+
+def _tf_roots(c: list) -> list:
+    """The roots of the polynomial with (exact double) coefficients c, highest
+    power first, at the working precision, sorted by (real, imaginary) part."""
+    c = [mpmath.mpf(x) for x in c]
+    if len(c) < 2:
+        return []
+    roots = mpmath.polyroots(c, maxsteps=400, extraprec=2 * mpmath.mp.prec)
+    roots = [mpmath.mpc(r) for r in roots]
+    return sorted(roots, key=lambda r: (float(r.real), float(r.imag)))
+
+
+def _tf_root_sizes(c: list, roots: list) -> list:
+    """Wilkinson's condition of each root under coefficient-wise rounding:
+    sum_j |c_j| |z|^(d-j) / |p'(z)|, the error a rounding of every coefficient
+    by 2^-53 moves the root by, in units of 2^-53."""
+    c = [mpmath.mpf(x) for x in c]
+    d = len(c) - 1
+    out = []
+    for z in roots:
+        size = mpmath.fsum(abs(cj) * abs(z) ** (d - j) for j, cj in enumerate(c))
+        slope = mpmath.polyval([(d - j) * cj for j, cj in enumerate(c[:-1])], z)
+        out.append(size / abs(slope) + abs(z))
+    return out
+
+
+def _tf2zpk_parts(b, a):
+    roots_b, roots_a = _tf_roots(b), _tf_roots(a)
+    z = [_Sized(r, s) for r, s in zip(roots_b, _tf_root_sizes(b, roots_b), strict=True)]
+    p = [_Sized(r, s) for r, s in zip(roots_a, _tf_root_sizes(a, roots_a), strict=True)]
+    return z, p
+
+
+def _tf_check(b, a) -> None:
+    if not b or not a or b[0] == 0 or a[0] == 0 or b[-1] == 0 or a[-1] == 0:
+        raise ValueError("tf2zpk grid: leading and trailing coefficients must be non-zero")
+
+
+def _mp_tf2zpk(b: list, a: list):
+    _tf_check(b, a)
+    z, p = _tf2zpk_parts(b, a)
+    return _mp_doubles(z), _mp_doubles(p), mpmath.mpf(b[0]) / mpmath.mpf(a[0])
+
+
+def _tf2zpk_scales(b: tuple[float, ...], a: tuple[float, ...]):
+    # At the generator's first precision, so the roots sort as in mpmath_fn.
+    with mpmath.workdps(PRECISIONS[0]):
+        z, p = _tf2zpk_parts(list(b), list(a))
+        return {"z": _sizes(z), "p": _sizes(p)}
+
+
+def _sc_tf2zpk(b: list[float], a: list[float]):
+    z, p, k = sg.tf2zpk(b, a)
+    return list(z), list(p), float(k)
+
+
+# Root sets for the grid (exact fractions): real roots, and complex pairs
+# x +- iy given as (x, y), all inside the unit circle and well apart.
+_TF_REAL = (
+    Fraction(1, 2), Fraction(-1, 2), Fraction(1, 4), Fraction(-3, 4),
+    Fraction(7, 8), Fraction(-1, 8), Fraction(5, 8), Fraction(-7, 8),
+)  # fmt: skip
+_TF_PAIRS = (
+    (Fraction(3, 10), Fraction(3, 5)),
+    (Fraction(-3, 5), Fraction(9, 20)),
+    (Fraction(1, 10), Fraction(-9, 10)),
+    (Fraction(-1, 5), Fraction(1, 5)),
+)
+
+
+def _tf_poly(lead: Fraction, real: list, pairs: list) -> tuple[float, ...]:
+    """lead prod (x - r) prod (x^2 - 2 x u + u^2 + v^2), expanded exactly, then
+    each coefficient rounded once."""
+    c = [lead]
+    factors = [[Fraction(1), -r] for r in real]
+    factors += [[Fraction(1), -2 * u, u * u + v * v] for u, v in pairs]
+    for f in factors:
+        nxt = [Fraction(0)] * (len(c) + len(f) - 1)
+        for i, x in enumerate(c):
+            for j, y in enumerate(f):
+                nxt[i + j] += x * y
+        c = nxt
+    return tuple(float(x) for x in c)
+
+
+def _tf_reals(d: int) -> tuple[float, ...]:
+    return _tf_poly(Fraction(1, 2), list(_TF_REAL[:d]), [])
+
+
+def _tf_mixed(d: int) -> tuple[float, ...]:
+    return _tf_poly(
+        Fraction(1), list(_TF_REAL[d - 1 : d]) if d % 2 else [], list(_TF_PAIRS[: d // 2])
+    )
+
+
+def _tf2zpk_grid() -> list[tuple]:
+    pairs = (
+        (0, 1), (1, 0), (1, 1), (2, 1), (1, 2), (2, 2), (3, 1), (1, 3), (3, 3), (4, 2),
+        (2, 4), (4, 4), (5, 5), (6, 4), (4, 6), (6, 6), (7, 7), (8, 8), (5, 8), (8, 3),
+    )  # fmt: skip
+    grid = [(_tf_reals(d), _tf_mixed(e)) for d, e in pairs]
+    grid += [(_tf_mixed(d), _tf_reals(e)) for d, e in pairs if d and e]
+    # Butterworth denominators (finding 125: butter(8, 0.3) loses every pole), from
+    # this file's own butter reference, rounded once.
+    for n in (4, 8):
+        with mpmath.workdps(PRECISIONS[0]):
+            _, a = _mp_butter(mpmath.mpf(n), [mpmath.mpf(0.3)], 0, 0)
+        grid.append(((1.0,), tuple(float(x) for x in a)))
+    # Finding 125's cubic, roots 1/2, -1/2, 1/4 (exact coefficients).
+    grid.append(((1.0,), (1.0, -0.25, -0.25, 0.0625)))
+    return grid
+
+
+TF2ZPK = Spec(
+    name="tf2zpk",
+    description=(
+        "Zeros, poles and gain of a transfer function b/a (coefficients highest power "
+        "first), scipy.signal.tf2zpk(b, a): z the roots of b, p the roots of a, k = b_0/a_0. "
+        "Outputs: z and p (complex, unordered: compared as sets; listed by increasing real, "
+        "then imaginary part) and k. mpmath route: mpmath.polyroots on the exact double "
+        "coefficients"
+    ),
+    inputs=("b", "a"),
+    outputs=("z", "p", "k"),
+    scale_formulas=(
+        (
+            "z",
+            (
+                "|z_i| + sum_j |b_j| |z_i|^(d-j) / |b'(z_i)|: Wilkinson's condition of the "
+                "root, so a root finder whose answer is the exact root of coefficients each "
+                "within a small multiple of 2^-53 of b's errs by about that multiple of "
+                "2^-53 times this (tested)"
+            ),
+        ),
+        ("p", "the same for a"),
+    ),
+    scale_fn=_tf2zpk_scales,
+    complex_outputs=("z", "p"),
+    unordered_outputs=("z", "p"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the roots' condition as the scale: SciPy (np.roots, the "
+        "eigenvalues of the companion matrix) is within 2^-48 max(|r|, s) on the grid "
+        "(tested), so 1e-13 leaves a margin of more than 25; k is one division"
+    ),
+    grid_description=(
+        "Pairs of polynomials of degrees 0 to 8: b = 0.5 prod (x - r) over the first d of the "
+        "real roots 1/2, -1/2, 1/4, -3/4, 7/8, -1/8, 5/8, -7/8, and a monic with the first "
+        "floor(e/2) of the pairs 0.3 +- 0.6i, -0.6 +- 0.45i, 0.1 -+ 0.9i, -0.2 +- 0.2i (plus "
+        "the e-th real root for odd e), for (d, e) = (0, 1), (1, 0), (1, 1), (2, 1), (1, 2), "
+        "(2, 2), (3, 1), (1, 3), (3, 3), (4, 2), (2, 4), (4, 4), (5, 5), (6, 4), (4, 6), "
+        "(6, 6), (7, 7), (8, 8), (5, 8), (8, 3), and the same with the two kinds swapped "
+        "where both degrees are positive; coefficients expanded exactly and rounded once. "
+        "Also b = [1] over the denominators of butter(4, 0.3) and butter(8, 0.3) and over "
+        "[1, -0.25, -0.25, 0.0625] (roots 1/2, -1/2, 1/4). Every root "
+        "is simple and the leading and trailing coefficients are non-zero"
+    ),
+    grid=_tf2zpk_grid,
+    mpmath_fn=_mp_tf2zpk,
+    scipy_name="scipy.signal.tf2zpk",
+    scipy_fn=_sc_tf2zpk,
+)
+
+
+# Frequency response (scipy.signal.freqz with fs = 2, worN an array): h at the
+# frequencies f (units of the Nyquist frequency) is B(e^-j pi f)/A(e^-j pi f),
+# with b and a highest power first, i.e. the coefficient of z^-k at index k.
+
+
+def _fz_eval(c: list, f) -> tuple[_Sized, mpmath.mpf]:
+    """sum c_k e^(-j pi f k), exact phases (cospi, sinpi), with its rounding size
+    sum |c_k| (1 + pi k): each term's own rounding, plus the rounding of
+    w = pi f (at most 2^-53 pi), which moves the phase of term k by k times
+    that."""
+    total = mpmath.mpc(0)
+    size = mpmath.mpf(0)
+    for k, ck in enumerate(c):
+        ck = mpmath.mpf(ck)
+        t = f * k
+        total += ck * mpmath.mpc(mpmath.cospi(t), -mpmath.sinpi(t))
+        size += abs(ck) * (1 + mpmath.pi * k)
+    return _Sized(total, size), size
+
+
+def _freqz_parts(b, a, f) -> list[_Sized]:
+    out = []
+    for fi in f:
+        fi = mpmath.mpf(fi)
+        num, _ = _fz_eval(b, fi)
+        den, den_size = _fz_eval(a, fi)
+        h = num.v / den.v
+        out.append(_Sized(h, (num.s + abs(h) * den_size) / abs(den.v)))
+    return out
+
+
+def _fz_check(b, a, f) -> None:
+    if not b or not a or not f or a[0] == 0 or any(not 0 <= x <= 1 for x in f):
+        raise ValueError("freqz grid: b, a, f non-empty, a_0 != 0, 0 <= f <= 1")
+
+
+def _mp_freqz(b: list, a: list, f: list):
+    _fz_check(b, a, f)
+    return _mp_doubles(_freqz_parts(b, a, f))
+
+
+def _freqz_scales(b: tuple[float, ...], a: tuple[float, ...], f: tuple[float, ...]):
+    with mpmath.workdps(30):
+        return {"h": _sizes(_freqz_parts(list(b), list(a), list(f)))}
+
+
+def _sc_freqz(b: list[float], a: list[float], f: list[float]):
+    _, h = sg.freqz(b, a, worN=np.asarray(f, dtype=float), fs=2.0)
+    return list(h)
+
+
+_FZ_F = (0.0, 0.1, 0.25, 0.5, 0.77, 0.9, 1.0)
+
+
+def _freqz_grid() -> list[tuple]:
+    filters = [
+        ((1.0, 1.0), (1.0,)),
+        ((0.25, 0.5, 0.25), (1.0,)),
+        ((1.0, -2.5, 3.0, -1.25, 0.5), (1.0,)),
+        ((1.0,), (1.0, -0.9)),
+        ((0.5, 0.5), (1.0, -0.2)),
+        ((1.0, 0.0, -1.0), (1.0, -1.2, 0.81)),
+        ((1.0, 2.0, 3.0, 4.0), (1.0, -0.5)),
+        ((1.0,), (1.0, 0.5, 0.25, 0.125)),
+        ((2.0, -1.0), (4.0, 1.0, 0.5)),
+        ((3e-13, 6e-13, 3e-13), (1.0, -1.7, 0.72)),
+        ((1.0,), (1e-11,)),
+        ((1e-12,), (1.0, -(1.0 - 1e-11))),
+    ]
+    for n, wn in ((2, 0.3), (4, 0.3), (8, 0.2)):
+        with mpmath.workdps(PRECISIONS[0]):
+            b, a = _mp_butter(mpmath.mpf(n), [mpmath.mpf(wn)], 0, 0)
+        filters.append((tuple(float(x) for x in b), tuple(float(x) for x in a)))
+    with mpmath.workdps(PRECISIONS[0]):
+        h = _mp_firwin(mpmath.mpf(17), mpmath.mpf(0.3), 1, 1)
+    filters.append((tuple(float(x) for x in h), (1.0,)))
+    return [(b, a, _FZ_F) for b, a in filters]
+
+
+FREQZ = Spec(
+    name="freqz",
+    description=(
+        "Frequency response of a digital filter, scipy.signal.freqz(b, a, worN=f, fs=2): "
+        "h_i = B(e^(-j pi f_i))/A(e^(-j pi f_i)) with B(z) = sum_k b_k z^k, A likewise "
+        "(b and a highest power of z^-1 first, so b_k multiplies z^-k), at the frequencies "
+        "f in units of the Nyquist frequency. Output: h (complex), one value per frequency"
+    ),
+    inputs=("b", "a", "f"),
+    outputs=("h",),
+    scale_formulas=(
+        (
+            "h",
+            (
+                "(sum_k |b_k| (1 + pi k) + |h| sum_k |a_k| (1 + pi k)) / |A|: the rounding "
+                "size of the two sums (each term's own rounding, and the rounding of "
+                "w = pi f, which moves term k's phase by k times it), carried through the "
+                "division"
+            ),
+        ),
+    ),
+    scale_fn=_freqz_scales,
+    complex_outputs=("h",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the rounding size of the two sums as the scale: SciPy (polyval "
+        "at exp(-1j w)) is within 2^-48 max(|r|, s) on the grid (tested), so 1e-13 leaves a "
+        "margin of more than 25"
+    ),
+    grid_description=(
+        "Frequencies f = 0, 0.1, 0.25, 0.5, 0.77, 0.9, 1 (units of the Nyquist frequency) for "
+        "each of the filters b/a: FIR [1, 1], [0.25, 0.5, 0.25], [1, -2.5, 3, -1.25, 0.5], "
+        "and firwin(17, 0.3) (Hamming); IIR [1]/[1, -0.9], [0.5, 0.5]/[1, -0.2], "
+        "[1, 0, -1]/[1, -1.2, 0.81], [1, 2, 3, 4]/[1, -0.5], [1]/[1, 0.5, 0.25, 0.125], "
+        "[2, -1]/[4, 1, 0.5], [3e-13, 6e-13, 3e-13]/[1, -1.7, 0.72], the pure gain "
+        "[1]/[1e-11], the one-pole [1e-12]/[1, -(1 - 1e-11)] (|A(1)| = 1e-11), and "
+        "butter(2, 0.3), butter(4, 0.3), butter(8, 0.2) from this file's butter reference, "
+        "rounded once"
+    ),
+    grid=_freqz_grid,
+    mpmath_fn=_mp_freqz,
+    scipy_name="scipy.signal.freqz",
+    scipy_fn=_sc_freqz,
+)
+
+
+# Second-order IIR notch (scipy.signal.iirnotch with fs = 2): with
+# beta = tan(pi w0 / (2 Q)) and gain = 1/(1 + beta),
+# b = gain [1, -2 cos(pi w0), 1] and a = [1, -2 gain cos(pi w0), 2 gain - 1].
+
+
+def _notch_parts(w0, q) -> tuple[list, list]:
+    w0, q = _Sized(mpmath.mpf(w0)), _Sized(mpmath.mpf(q))
+    if not 0 < w0.v < 1 or not q.v > 0:
+        raise ValueError(f"bad iirnotch inputs {w0.v}, {q.v}")
+    pi = _sz_pi()
+    bw = (w0 / q) * pi
+    beta = _sz_tan(bw / 2)
+    gain = _Sized(mpmath.mpf(1)) / (1 + beta)
+    c = _sz_cos(w0 * pi)
+    b = [gain, gain * (-2 * c), gain]
+    a = [_Sized(mpmath.mpf(1)), -2 * gain * c, 2 * gain - 1]
+    return b, a
+
+
+def _mp_iirnotch(w0, q):
+    b, a = _notch_parts(w0, q)
+    return _mp_doubles(b), _mp_doubles(a)
+
+
+def _iirnotch_scales(w0: float, q: float):
+    with mpmath.workdps(30):
+        b, a = _notch_parts(w0, q)
+        return {"b": _sizes(b), "a": _sizes(a)}
+
+
+def _sc_iirnotch(w0: float, q: float):
+    b, a = sg.iirnotch(w0, q, fs=2.0)
+    return list(b), list(a)
+
+
+def _iirnotch_grid() -> list[tuple]:
+    return [
+        (w0, q)
+        for w0 in (0.01, 0.1, 0.25, 0.5, 0.6, 0.9, 0.99)
+        for q in (1.0, 2.0, 10.0, 30.0, 100.0, 1000.0)
+    ]
+
+
+IIRNOTCH = Spec(
+    name="iirnotch",
+    description=(
+        "Second-order IIR notch filter, scipy.signal.iirnotch(w0, Q, fs=2): with "
+        "beta = tan(pi w0/(2 Q)) and gain = 1/(1 + beta), b = gain [1, -2 cos(pi w0), 1] and "
+        "a = [1, -2 gain cos(pi w0), 2 gain - 1]; zeros at e^(+-j pi w0), gain 1 at DC and "
+        "Nyquist, -3 dB bandwidth w0/Q (units of the Nyquist frequency). Outputs: b and a"
+    ),
+    inputs=("w0", "q"),
+    outputs=("b", "a"),
+    scale_formulas=(("b", _SIZE_RULE), ("a", _SIZE_RULE)),
+    scale_fn=_iirnotch_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the rounding size of SciPy's formula sequence as the scale: SciPy "
+        "is within 2^-48 max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of more "
+        "than 25"
+    ),
+    grid_description=(
+        "Notch frequency w0 = 0.01, 0.1, 0.25, 0.5, 0.6, 0.9, 0.99 (units of the Nyquist "
+        "frequency) by quality factor Q = 1, 2, 10, 30, 100, 1000"
+    ),
+    grid=_iirnotch_grid,
+    mpmath_fn=_mp_iirnotch,
+    scipy_name="scipy.signal.iirnotch",
+    scipy_fn=_sc_iirnotch,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
@@ -10822,4 +11837,5 @@ ALL: tuple[Spec, ...] = (
     F_CDF, F_SF, F_PPF,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
+    BUTTER, IIRFILTER, CHEBY2, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
 )  # fmt: skip

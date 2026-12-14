@@ -190,7 +190,9 @@ pub fn render(crate_name: &str, version: &str, results: &[FunctionResult]) -> St
                 rule.push(format!("exact: {}", h.exact.join(", ")));
             }
             for (name, formula) in &h.scale {
-                let modulus = if h.is_complex(name) {
+                let modulus = if h.is_unordered(name) {
+                    " (complex: |.| is the modulus; a set: elements paired in any order)"
+                } else if h.is_complex(name) {
                     " (complex: |.| is the modulus)"
                 } else {
                     ""
