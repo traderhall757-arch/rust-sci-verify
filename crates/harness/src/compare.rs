@@ -33,9 +33,16 @@ pub fn rel_error(value: f64, reference: f64) -> f64 {
 /// pair infinite error, as there.
 #[must_use]
 pub fn scaled_error(value: f64, reference: f64, scale: f64) -> f64 {
-    let plain = rel_error(value, reference);
-    if plain == 0.0 || plain.is_infinite() {
-        return plain;
+    // Identical values and non-finite pairs as in rel_error. Not by rel_error's
+    // own result: for a finite value against a reference of 0 it divides by
+    // f64::MIN_POSITIVE, which overflows to infinity once |value| > 4e-16,
+    // whatever the scale.
+    if !value.is_finite() || !reference.is_finite() {
+        return rel_error(value, reference);
+    }
+    #[expect(clippy::float_cmp, reason = "identical values, as in rel_error")]
+    if value == reference {
+        return 0.0;
     }
     (value - reference).abs() / reference.abs().max(scale).max(f64::MIN_POSITIVE)
 }
@@ -389,6 +396,12 @@ mod tests {
         // Zero scale and zero reference: the smallest normal double.
         let r = scaled_error(1e-310, 0.0, 0.0);
         assert!((r - 1e-310 / f64::MIN_POSITIVE).abs() < 1e-12);
+        // A large value against an exact 0 is judged by the scale, not by an
+        // overflowing division by the smallest normal double.
+        assert!((scaled_error(7e283, 0.0, 7e299) - 1e-16).abs() < 1e-30);
+        assert!(scaled_error(f64::INFINITY, 0.0, 1e300).is_infinite());
+        assert_eq!(scaled_error(f64::NAN, f64::NAN, 1.0).to_bits(), 0);
+        assert_eq!(scaled_error(-0.0, 0.0, 1.0).to_bits(), 0);
     }
 
     /// A dataset with an exact output `i` and a scaled output `p`.

@@ -10246,6 +10246,555 @@ HILBERT = Spec(
 )
 
 
+# Spectral estimates and detrending (roadmap step 3, part 83; rule C in
+# docs/conventions.md). The references are exact where the arithmetic is
+# rational: detrend is a rational function of its inputs and is computed in
+# exact fractions; a spectrum's terms are summed exactly wherever the window
+# value and the complex exponential are both rational (a boxcar window at the
+# DC or Nyquist bin, a sample that the detrended signal makes exactly 0), and
+# in mpmath otherwise, so an exact zero (the DC bin of a mean-removed signal
+# with a boxcar window) stays an exact zero at every precision.
+
+_DETREND_TYPES = ("constant", "linear")
+
+
+def _detrend_exact(x: list[Fraction], kind: str) -> list[Fraction]:
+    """scipy.signal.detrend(x, type=kind) in exact arithmetic: x minus its mean
+    ("constant"), or minus its least-squares line in the sample index
+    ("linear"). The line passes through the centroid (tbar, xbar) with slope
+    sum (t - tbar)(x_t - xbar) / sum (t - tbar)^2; for one sample every line
+    through the point is a least-squares line and the residual is 0."""
+    n = len(x)
+    if n == 0:
+        raise ValueError("detrend: empty signal")
+    mean = sum(x, Fraction(0)) / n
+    if kind == "constant" or n == 1:
+        return [v - mean for v in x]
+    if kind != "linear":
+        raise ValueError(f"detrend: unknown type {kind}")
+    tbar = Fraction(n - 1, 2)
+    sxx = sum(((t - tbar) ** 2 for t in range(n)), Fraction(0))
+    slope = sum(((t - tbar) * (v - mean) for t, v in enumerate(x)), Fraction(0)) / sxx
+    return [v - mean - slope * (t - tbar) for t, v in enumerate(x)]
+
+
+def _detrend_args(x, kind) -> tuple[list[Fraction], str]:
+    code = int(kind)
+    if code != kind or code not in (0, 1):
+        raise ValueError(f"detrend: bad type code {kind}")
+    return [Fraction(float(v)) for v in x], _DETREND_TYPES[code]
+
+
+def _mp_detrend(x: list, kind):
+    return [_mp(v) for v in _detrend_exact(*_detrend_args(x, kind))]
+
+
+def _sc_detrend(x: list[float], kind: float):
+    _, name = _detrend_args(x, kind)
+    return list(sg.detrend(np.array(x, dtype=float), type=name))
+
+
+def _detrend_scale_values(x: list[Fraction], kind: str) -> list[Fraction]:
+    """Rule C's scale for detrend, exactly: s_i = |x_i| + mean |x| for
+    "constant"; "linear" adds |t_i - tbar| sum_k |t_k - tbar| |x_k| / Sxx, the
+    size of the fitted slope's contribution (with Sxx = sum (t - tbar)^2)."""
+    n = len(x)
+    mean_abs = sum((abs(v) for v in x), Fraction(0)) / n
+    base = [abs(v) + mean_abs for v in x]
+    if kind == "constant" or n == 1:
+        return base
+    tbar = Fraction(n - 1, 2)
+    sxx = sum(((t - tbar) ** 2 for t in range(n)), Fraction(0))
+    lever = sum((abs(t - tbar) * abs(v) for t, v in enumerate(x)), Fraction(0)) / sxx
+    return [b + abs(t - tbar) * lever for t, b in enumerate(base)]
+
+
+def _detrend_scales(x: tuple[float, ...], kind: float):
+    return {"y": [float(s) for s in _detrend_scale_values(*_detrend_args(x, kind))]}
+
+
+_SIGNAL_LENGTHS = (*range(1, 10), 16, 17, 32, 33, 64)
+
+
+def _decimals(n: int) -> tuple[float, ...]:
+    """Decimals in [-0.5, 0.496], the same pattern as the hilbert grid."""
+    return tuple(((104729 * k + 17) % 997 - 500) / 1000 for k in range(n))
+
+
+def _detrend_signals(n: int) -> list[tuple[float, ...]]:
+    """The detrend grid's signals of length n, in a fixed order."""
+    dec = _decimals(n)
+    return [
+        tuple(1.0 if k == 0 else 0.0 for k in range(n)),  # impulse
+        tuple(float(k + 1) for k in range(n)),  # ramp (a line: linear leaves exact 0)
+        tuple(float((-1) ** k) for k in range(n)),  # alternating
+        tuple(1.0 for _ in range(n)),  # constant
+        tuple(float((7919 * k) % 19 - 9) for k in range(n)),  # whole numbers
+        dec,
+        tuple(1e8 + v for v in dec),  # offset 1e8 (inputs rounded once)
+        # Finding 127's shape, short: offset 1e12, a slow ramp and decimal noise.
+        tuple(1e12 + 1e-3 * k + 1e-2 * v for k, v in enumerate(dec)),
+        tuple(v * 2.0**996 for v in dec),  # near 1e300 (exact scaling)
+        tuple(v * 2.0**-1000 for v in dec),  # near 1e-303 (exact scaling)
+    ]
+
+
+def _detrend_grid() -> list[tuple]:
+    seen, grid = set(), []
+    for n in _SIGNAL_LENGTHS:
+        for x in _detrend_signals(n):
+            for code in (0.0, 1.0):
+                if (x, code) not in seen:
+                    seen.add((x, code))
+                    grid.append((x, code))
+    return grid
+
+
+DETREND = Spec(
+    name="detrend",
+    description=(
+        "Remove a constant or a linear trend from a signal x of length n "
+        "(scipy.signal.detrend(x, type)). Input type is a code: 0 constant (x minus its mean), "
+        "1 linear (x minus its least-squares line in the sample index t = 0 .. n - 1, the line "
+        "through (tbar, mean) with slope sum (t - tbar)(x_t - mean) / sum (t - tbar)^2; for "
+        "n = 1 the residual is 0). Computed in exact fractions. Output: the detrended signal y"
+    ),
+    inputs=("x", "type"),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "|x_i| + mean_k |x_k| for constant; linear adds |t_i - tbar| sum_k |t_k - tbar| "
+                "|x_k| / sum_k (t_k - tbar)^2: the sizes of the sample, of the mean and of the "
+                "fitted line's slope term, which a sound double evaluation forms with errors of "
+                "a small multiple of 2^-53 times this (tested); where the trend removes almost "
+                "everything (a large offset, a near line) y_i is far below the scale"
+            ),
+        ),
+    ),
+    scale_fn=_detrend_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): with the scale, SciPy's evaluation (pairwise "
+        "mean; least squares) is within 2^-48 max(|r|, s) on the grid and on random signals of "
+        "lengths 1 to 300, with offsets up to 1e12 (tested), so 1e-13, the tolerance used "
+        "where the conditioning is about 1, leaves a margin of more than 25. Finding 127's "
+        "allowance (owner, 2026-12-12) is this rule for constant"
+    ),
+    grid_description=(
+        "Lengths 1 to 9, 16, 17, 32, 33 and 64; at each length an impulse at 0, the ramp 1..n, "
+        "the alternating signal (-1)^k, a constant 1, whole numbers ((7919 k) mod 19) - 9, "
+        "decimals ((104729 k + 17) mod 997 - 500) / 1000, those decimals plus 1e8, 1e12 + "
+        "1e-3 k + 1e-2 times the decimals (finding 127's shape), and the decimals times 2^996 "
+        "and times 2^-1000; each with type constant and linear; signals that coincide at "
+        "lengths 1 and 2 appear once. Length 0 is left out (SciPy and the crate refuse it). "
+        "Finding 127's failures need about 1e5 samples or more, too long for a data file"
+    ),
+    grid=_detrend_grid,
+    mpmath_fn=_mp_detrend,
+    scipy_name="scipy.signal.detrend",
+    scipy_fn=_sc_detrend,
+)
+
+
+# Spectral density. For a real signal y_j (j = 0 .. N - 1, already windowed)
+#   X_k = sum_j y_j exp(-2 pi i j k / M)   (M >= N: zero padding),
+# and a density bin is c |X_k|^2 / (fs sum_j w_j^2) with fs = 1. A sound double
+# evaluation (an FFT) errs in X_k by a small multiple of 2^-53 A with
+# A = sum_j s(w_j) (|x_j - m| + M_x), where s(w_j) is the window value's own
+# scale (part 81; 1 for boxcar), m the removed mean (0 without detrending) and
+# M_x = mean |x| when the mean is removed (the mean's own rounding), else 0.
+# Rule C's scale of a bin is c (2 |X_k| + N 2^-53 A) A / sum w^2 (see _U53).
+
+_PSD_WINDOWS = ("boxcar", "hann", "hamming", "blackman", "bartlett", "tukey")
+
+
+def _window_exact(name: str, n: int, j: int) -> Fraction | None:
+    """Sample j of the symmetric window of length n when it is rational (boxcar,
+    bartlett, the flat part and ends of tukey, the ends and middle of the cosine
+    sums), else None."""
+    if name == "boxcar" or n == 1:
+        return Fraction(1)
+    x = Fraction(2 * j, n - 1) - 1
+    if name == "bartlett":
+        return 1 - abs(x)
+    if name == "tukey":
+        d = min(j, n - 1 - j)
+        alpha = Fraction(_TUKEY_ALPHA)
+        if 2 * d >= alpha * (n - 1):
+            return Fraction(1)
+        q = Fraction(2 * d) / (alpha * (n - 1)) - 1
+        if q.denominator == 1:
+            return Fraction(1, 2) + Fraction(1 if q.numerator % 2 == 0 else -1, 2)
+        if q.denominator == 2:
+            return Fraction(1, 2)
+        return None
+    if name in _COSINE_SUMS:
+        a = [Fraction(c) for c in _COSINE_SUMS[name]]
+        total = Fraction(0)
+        for k, c in enumerate(a):
+            q = k * x
+            if q.denominator == 1:
+                total += c * (1 if q.numerator % 2 == 0 else -1)
+            elif q.denominator != 2:
+                return None
+        return total
+    raise ValueError(f"unknown window {name}")
+
+
+def _psd_window(name: str, n: int) -> list[tuple[Fraction | None, mpmath.mpf, mpmath.mpf]]:
+    """The symmetric window of length n as (exact value or None, value, scale)."""
+    pairs = _window(name, n, False)
+    return [(_window_exact(name, n, j), v, s) for j, (v, s) in enumerate(pairs)]
+
+
+def _rational_trig(q: Fraction) -> tuple[Fraction | None, Fraction | None]:
+    """cos(pi q) and sin(pi q) when they are rational (q a multiple of 1/2)."""
+    if q.denominator == 1:
+        return Fraction(1 if q.numerator % 2 == 0 else -1), Fraction(0)
+    if q.denominator == 2:
+        return Fraction(0), Fraction(1 if (q.numerator - 1) % 4 == 0 else -1)
+    return None, None
+
+
+def _dft_bin(d: list[Fraction], window, k: int, m: int) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """Re and Im of X_k = sum_j w_j d_j exp(-2 pi i j k / m), with d_j exact (the
+    detrended samples) and window as from _psd_window. Terms whose window value
+    and exponential are rational are summed exactly."""
+    exact_re, exact_im, re, im = Fraction(0), Fraction(0), [], []
+    for j, (dj, (we, wv, _)) in enumerate(zip(d, window, strict=True)):
+        if dj == 0 or we == 0:
+            continue
+        q = Fraction(2 * j * k, m) % 2
+        c, s = _rational_trig(q)
+        if we is not None and c is not None:
+            exact_re += we * dj * c
+            exact_im -= we * dj * s
+            continue
+        y = (_mp(we) if we is not None else wv) * _mp(dj)
+        re.append(y * mpmath.cospi(_mp(q)))
+        im.append(-y * mpmath.sinpi(_mp(q)))
+    return _mp(exact_re) + mpmath.fsum(re), _mp(exact_im) + mpmath.fsum(im)
+
+
+def _window_power(window) -> mpmath.mpf:
+    """sum_j w_j^2, exactly when every value is rational."""
+    if all(we is not None for we, _, _ in window):
+        return _mp(sum((we * we for we, _, _ in window), Fraction(0)))
+    return mpmath.fsum((_mp(we) if we is not None else wv) ** 2 for we, wv, _ in window)
+
+
+def _periodogram_args(x, window, detrend) -> tuple[list[Fraction], str, bool]:
+    code = int(window)
+    if code != window or not 0 <= code < len(_PSD_WINDOWS) or detrend not in (0, 1):
+        raise ValueError(f"periodogram: bad inputs {window}, {detrend}")
+    if len(x) < 2:
+        raise ValueError("periodogram: the grid's signals have at least 2 samples")
+    return [Fraction(float(v)) for v in x], _PSD_WINDOWS[code], bool(detrend)
+
+
+# The unit roundoff 2^-53: in the spectral scales the rounding error of a DFT
+# value X_k of n terms is taken as n 2^-53 A (A the sum of the terms' sizes),
+# which bounds a direct sum and an FFT alike. A bin |X_k|^2 then errs by at
+# most (2 |X_k| + n 2^-53 A) n 2^-53 A, and with T = 1e-13 (about 900 times
+# 2^-53) the scale (2 |X_k| + n 2^-53 A) A covers that with room to spare;
+# where X_k is far above the rounding level, a wrong factor (finding 128's
+# halved bin) is not hidden by the scale.
+_U53 = mpmath.mpf(2) ** -53
+
+
+def _periodogram_parts(x, window, detrend):
+    """Frequencies, density bins and their rule C scales (one-sided, fs = 1)."""
+    xs, name, remove_mean = _periodogram_args(x, window, detrend)
+    n = len(xs)
+    mean = sum(xs, Fraction(0)) / n if remove_mean else Fraction(0)
+    d = [v - mean for v in xs]
+    win = _psd_window(name, n)
+    power = _window_power(win)
+    mean_abs = sum((abs(v) for v in xs), Fraction(0)) / n if remove_mean else Fraction(0)
+    size = mpmath.fsum(s * _mp(abs(dj) + mean_abs) for dj, (_, _, s) in zip(d, win, strict=True))
+    freqs, psd, scales = [], [], []
+    for k in range(n // 2 + 1):
+        re, im = _dft_bin(d, win, k, n)
+        c = 1 if k == 0 or 2 * k == n else 2
+        freqs.append(Fraction(k, n))
+        psd.append(c * (re * re + im * im) / power)
+        scales.append(c * (2 * mpmath.sqrt(re * re + im * im) + n * _U53 * size) * size / power)
+    return freqs, psd, scales
+
+
+def _mp_periodogram(x: list, window, detrend):
+    freqs, psd, _ = _periodogram_parts(x, window, detrend)
+    return [_mp(f) for f in freqs], psd
+
+
+def _periodogram_scales(x: tuple[float, ...], window: float, detrend: float):
+    with mpmath.workdps(30):
+        freqs, _, scales = _periodogram_parts(x, window, detrend)
+        return {"f": [float(f) for f in freqs], "psd": [float(s) for s in scales]}
+
+
+def _sc_periodogram(x: list[float], window: float, detrend: float):
+    _, name, remove_mean = _periodogram_args(x, window, detrend)
+    win = sg.get_window(_scipy_window_arg(name), len(x), fftbins=False)
+    f, p = sg.periodogram(
+        np.array(x, dtype=float),
+        fs=1.0,
+        window=win,
+        detrend="constant" if remove_mean else False,
+        return_onesided=True,
+        scaling="density",
+    )
+    return list(f), list(p)
+
+
+def _periodogram_grid() -> list[tuple]:
+    cases = []
+    for n in (*range(4, 18), 32, 33, 64):
+        dec = _decimals(n)
+        impulse = tuple(1.0 if k == 0 else 0.0 for k in range(n))
+        ramp = tuple(float(k + 1) for k in range(n))
+        whole = tuple(float((7919 * k) % 19 - 9) for k in range(n))
+        offset = tuple(1e6 + v for v in dec)
+        cases += [(dec, float(code), 1.0) for code in range(len(_PSD_WINDOWS))]
+        cases += [
+            (dec, 0.0, 0.0),
+            (impulse, 0.0, 0.0),
+            (impulse, 0.0, 1.0),
+            (impulse, 1.0, 1.0),
+            (ramp, 0.0, 1.0),
+            (ramp, 1.0, 0.0),
+            (whole, 0.0, 0.0),
+            (whole, 2.0, 1.0),
+            (offset, 0.0, 1.0),
+        ]
+    return cases
+
+
+_PSD_SCALE = (
+    "c (2 |X_k| + n 2^-53 A) A / sum_j w_j^2, with X_k the bin's DFT value, c its one-sided "
+    "factor and A = sum_j s(w_j) (|x_j - m| + M): s(w_j) the window value's scale (as in "
+    "get_window; 1 for boxcar), m the removed mean (0 without detrending), M = mean |x| when "
+    "the mean is removed, else 0. A sound evaluation (an FFT or a direct sum) errs in X_k by "
+    "at most about n 2^-53 A, so in the bin by about 2^-53 times the scale (tested)"
+)
+
+PERIODOGRAM = Spec(
+    name="periodogram",
+    description=(
+        "One-sided power spectral density of x by the periodogram "
+        "(scipy.signal.periodogram(x, fs=1, window=w, detrend, return_onesided=True, "
+        "scaling='density')): bin k = 0 .. floor(n/2) is c |X_k|^2 / sum_j w_j^2 with "
+        "X_k = sum_j w_j (x_j - m) exp(-2 pi i j k / n), c = 1 at k = 0 and (n even) at "
+        "k = n/2, else 2. Input window is a code for a symmetric window of length n "
+        "(get_window(..., fftbins=False)): 0 boxcar, 1 hann, 2 hamming, 3 blackman, "
+        "4 bartlett, 5 tukey (alpha 0.5); detrend 1 removes the mean m, 0 keeps x (m = 0). "
+        "Outputs: the frequencies f_k = k / n and the density psd"
+    ),
+    inputs=("x", "window", "detrend"),
+    outputs=("f", "psd"),
+    scale_formulas=(
+        ("f", "|f_k| (the scalar rule: k / n rounded once)"),
+        ("psd", _PSD_SCALE),
+    ),
+    scale_fn=_periodogram_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): with the scale, SciPy's FFT evaluation is "
+        "within 2^-48 max(|r|, s) on the grid and on random signals of lengths 4 to 300 with "
+        "every window, with and without the mean removed, also with an offset of 1e6 (tested), "
+        "so 1e-13, the tolerance used where the conditioning is about 1, leaves a margin of "
+        "more than 25"
+    ),
+    grid_description=(
+        "Lengths 4 to 17, 32, 33 and 64 (odd and even); at each length the decimals "
+        "((104729 k + 17) mod 997 - 500) / 1000 with every window and the mean removed, and "
+        "with boxcar kept as they are; an impulse at 0 (boxcar kept and mean removed, hann "
+        "mean removed), the ramp 1..n (boxcar mean removed, hann kept), whole numbers "
+        "((7919 k) mod 19) - 9 (boxcar kept, hamming mean removed) and 1e6 plus the decimals "
+        "(boxcar, mean removed). Lengths 1 to 3 are left out: the crate refuses them "
+        "(documented: at least 4 samples)"
+    ),
+    grid=_periodogram_grid,
+    mpmath_fn=_mp_periodogram,
+    scipy_name="scipy.signal.periodogram (window as the symmetric window's array)",
+    scipy_fn=_sc_periodogram,
+)
+
+
+# Welch's method (scipy.signal.welch): the signal is cut into segments of
+# nperseg samples, each starting noverlap samples before the previous one ends
+# (step d = nperseg - noverlap; floor((n - nperseg) / d) + 1 segments), each
+# segment is multiplied by the window and zero-padded to nfft samples, and the
+# density is the mean over the segments of |X_k|^2 / sum w^2. The dataset fixes
+# the conventions of welch-sde (finding 094; not errors in either): the
+# symmetric Hann window, no detrending, the two-sided density (no one-sided
+# doubling), and only the bins k = 0 .. nfft/2 - 1 (without the Nyquist bin).
+
+
+def _welch_args(x, nperseg, noverlap, nfft) -> tuple[list[Fraction], int, int, int]:
+    length, overlap, size = int(nperseg), int(noverlap), int(nfft)
+    if (length, overlap, size) != (nperseg, noverlap, nfft):
+        raise ValueError(f"welch: bad inputs {nperseg}, {noverlap}, {nfft}")
+    if not (3 <= length <= len(x) and 0 <= overlap < length <= size and size % 2 == 0):
+        raise ValueError(f"welch: bad segment sizes {nperseg}, {noverlap}, {nfft}")
+    return [Fraction(float(v)) for v in x], length, overlap, size
+
+
+def _welch_parts(x, nperseg, noverlap, nfft):
+    xs, length, overlap, size = _welch_args(x, nperseg, noverlap, nfft)
+    step = length - overlap
+    starts = range(0, len(xs) - length + 1, step)
+    win = _psd_window("hann", length)
+    power = _window_power(win)
+    bins = size // 2
+    acc = [[] for _ in range(bins)]
+    acc_scale = [[] for _ in range(bins)]
+    for start in starts:
+        seg = xs[start : start + length]
+        size_s = mpmath.fsum(s * _mp(abs(v)) for v, (_, _, s) in zip(seg, win, strict=True))
+        for k in range(bins):
+            re, im = _dft_bin(seg, win, k, size)
+            acc[k].append(re * re + im * im)
+            acc_scale[k].append(
+                (2 * mpmath.sqrt(re * re + im * im) + length * _U53 * size_s) * size_s
+            )
+    count = len(starts)
+    freqs = [Fraction(k, size) for k in range(bins)]
+    psd = [mpmath.fsum(a) / (count * power) for a in acc]
+    scales = [mpmath.fsum(a) / (count * power) for a in acc_scale]
+    return freqs, psd, scales
+
+
+def _mp_welch(x: list, nperseg, noverlap, nfft):
+    freqs, psd, _ = _welch_parts(x, nperseg, noverlap, nfft)
+    return [_mp(f) for f in freqs], psd
+
+
+def _welch_scales(x: tuple[float, ...], nperseg: float, noverlap: float, nfft: float):
+    with mpmath.workdps(30):
+        freqs, _, scales = _welch_parts(x, nperseg, noverlap, nfft)
+        return {"f": [float(f) for f in freqs], "psd": [float(s) for s in scales]}
+
+
+def _sc_welch(x: list[float], nperseg: float, noverlap: float, nfft: float):
+    _, length, overlap, size = _welch_args(x, nperseg, noverlap, nfft)
+    f, p = sg.welch(
+        np.array(x, dtype=float),
+        fs=1.0,
+        window=sg.windows.hann(length, sym=True),
+        nperseg=length,
+        noverlap=overlap,
+        nfft=size,
+        detrend=False,
+        return_onesided=False,
+        scaling="density",
+        average="mean",
+    )
+    return list(f[: size // 2]), list(p[: size // 2])
+
+
+def _round_half_away(q: Fraction) -> int:
+    return int(q + Fraction(1, 2)) if q >= 0 else -int(-q + Fraction(1, 2))
+
+
+def _welch_sde_segments(n: int, k: int, a: float) -> tuple[int, int, int]:
+    """(nperseg, noverlap, nfft) that welch-sde 0.1.0's builder chooses for n
+    samples, k requested segments and overlap fraction a (src/builder.rs,
+    src/welch.rs): l = trunc(n / (k (1 - a) + a)), nfft the next power of two,
+    step d = l - round(l a) (half away from zero). Computed both in exact
+    arithmetic and as the crate's doubles; the grid uses only points where the
+    two agree, so the segments do not hinge on a rounding."""
+    fa = Fraction(a)
+    exact_l = int(Fraction(n) / (k * (1 - fa) + fa))
+    exact_d = exact_l - _round_half_away(exact_l * fa)
+    float_l = math.trunc(n / (k * (1.0 - a) + a))
+    prod = float_l * a
+    float_d = float_l - int(math.floor(prod + 0.5) if prod >= 0 else math.ceil(prod - 0.5))
+    if (exact_l, exact_d) != (float_l, float_d):
+        raise ValueError(f"welch-sde segments hinge on a rounding at {n}, {k}, {a}")
+    m = 1 << (exact_l - 1).bit_length()
+    return exact_l, exact_l - exact_d, m
+
+
+# (n, k, a) for welch-sde's builder: k requested segments, overlap fraction a.
+# Finding 094's example (200, 4, 0.1) forms 3 segments and (55, 7, 0.5) forms 8;
+# the others form k (four cases), k - 1 (two), k + 1 (two), k + 3 and k + 5.
+_WELCH_SDE_CASES = (
+    (200, 4, 0.1),
+    (55, 7, 0.5),
+    (64, 4, 0.5),
+    (40, 4, 0.5),
+    (50, 3, 0.25),
+    (48, 2, 0.0),
+    (52, 5, 0.25),
+    (46, 5, 0.75),
+    (19, 4, 0.5),
+    (26, 4, 0.75),
+    (23, 7, 0.5),
+    (17, 7, 0.75),
+)
+
+
+def _welch_grid() -> list[tuple]:
+    cases = []
+    for n, k, a in _WELCH_SDE_CASES:
+        length, overlap, size = _welch_sde_segments(n, k, a)
+        for x in (_decimals(n), tuple(float((7919 * j) % 19 - 9) for j in range(n))):
+            cases.append((x, float(length), float(overlap), float(size)))
+    return cases
+
+
+WELCH = Spec(
+    name="welch",
+    description=(
+        "Power spectral density of x by Welch's method (scipy.signal.welch(x, fs=1, "
+        "window=hann(nperseg, sym=True), nperseg, noverlap, nfft, detrend=False, "
+        "return_onesided=False, scaling='density', average='mean')), bins k = 0 .. nfft/2 - 1: "
+        "the segments start every nperseg - noverlap samples (floor((n - nperseg) / (nperseg - "
+        "noverlap)) + 1 of them), each is windowed by the symmetric Hann window and zero-padded "
+        "to nfft, and bin k is the mean over the segments of |X_k|^2 / sum_j w_j^2. These are "
+        "welch-sde's conventions (two-sided, Nyquist bin dropped). Outputs: the frequencies "
+        "f_k = k / nfft and the density psd"
+    ),
+    inputs=("x", "nperseg", "noverlap", "nfft"),
+    outputs=("f", "psd"),
+    scale_formulas=(
+        ("f", "|f_k| (the scalar rule: k / nfft rounded once)"),
+        (
+            "psd",
+            (
+                "the mean over the segments of (2 |X_k| + l 2^-53 A) A / sum_j w_j^2 with "
+                "l = nperseg and A = sum_j s(w_j) |x_j| over the segment (s(w_j) the Hann "
+                "value's scale, as in get_window): a sound evaluation (an FFT or a direct sum "
+                "per segment) errs in each X_k by at most about l 2^-53 A, so in the bin by "
+                "about 2^-53 times the scale (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_welch_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for periodogram: with the scale, SciPy's evaluation is within 2^-48 max(|r|, s) on "
+        "the grid and on random signals and segment sizes (tested), so 1e-13 leaves a margin "
+        "of more than 25"
+    ),
+    grid_description=(
+        "Segment sizes from welch-sde's builder (l = trunc(n / (k (1 - a) + a)), nfft the next "
+        "power of two, step l - round(l a)) for (n, k, a) = (200, 4, 0.1), (55, 7, 0.5), "
+        "(64, 4, 0.5), (40, 4, 0.5), (50, 3, 0.25), (48, 2, 0), (52, 5, 0.25), (46, 5, 0.75), "
+        "(19, 4, 0.5), (26, 4, 0.75), (23, 7, 0.5), (17, 7, 0.75): the segments formed are k, "
+        "k - 1, k + 1, k + 3 or k + 5 (finding 094); each with the decimals ((104729 j + 17) mod 997 - 500) / 1000 "
+        "and the whole numbers ((7919 j) mod 19) - 9"
+    ),
+    grid=_welch_grid,
+    mpmath_fn=_mp_welch,
+    scipy_name="scipy.signal.welch (symmetric Hann, two-sided, first nfft/2 bins)",
+    scipy_fn=_sc_welch,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
@@ -10272,5 +10821,5 @@ ALL: tuple[Spec, ...] = (
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA,
-    FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT,
+    FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
 )  # fmt: skip

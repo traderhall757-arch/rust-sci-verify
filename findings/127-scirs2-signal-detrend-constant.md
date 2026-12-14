@@ -2,8 +2,8 @@
 
 - **Crate / version:** scirs2-signal 0.6.6 (`detrend::detrend` with type "constant")
 - **Severity:** low (beyond the array allowance only for long arrays whose spread is tiny next to their offset; at most about 3.3e-11 of the data's size in the scans)
-- **Status:** draft (part 63d spot check, 2026-12-11, judged wrong against "4 x SciPy"; rejudged under array rule C and set to inaccurate by the owner in part 72, 2026-12-12: "Overrule all three"; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** judged by array rule C (owner, 2026-12-12; `docs/array-rule-proposal.md`): each element passes when |v_i - r_i| <= 1e-13 max(|r_i|, s_i), with s_i = |x_i| + mean |x|. The crate fails when the values are nearly equal (spread about 1e-8 of the offset or less) and the array is long: at offset 1e12 with a spread of about 100, 1.7 times the allowance at n = 1e5, 12 at n = 1e6, 330 at n = 1e7; at n = 1e6, 1.6 times at offset 1e11 and 30 at 1e13. Arrays of 4,000 or fewer values pass at every offset tried (0, 1e4, 1e8, 1e12), and so do arrays up to 1e7 values at offsets 1e4 and 1e8. Linear detrend has no C scale yet and is judged when `detrend` gets its dataset.
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 83 added the `detrend` dataset and its tested route; drafted in the part 63d spot check, 2026-12-11, judged wrong against "4 x SciPy"; rejudged under array rule C and set to inaccurate by the owner in part 72, 2026-12-12: "Overrule all three"; kept as a draft in part 64 until a dataset). The dataset itself passes: the failures need arrays of about 1e5 values or more, too long for a data file
+- **Affected inputs:** judged by array rule C (owner, 2026-12-12; `docs/array-rule-proposal.md`): each element passes when |v_i - r_i| <= 1e-13 max(|r_i|, s_i), with s_i = |x_i| + mean |x|. The crate fails when the values are nearly equal (spread about 1e-8 of the offset or less) and the array is long: at offset 1e12 with a spread of about 100, 1.7 times the allowance at n = 1e5, 12 at n = 1e6, 330 at n = 1e7; at n = 1e6, 1.6 times at offset 1e11 and 30 at 1e13. Arrays of 4,000 or fewer values pass at every offset tried (0, 1e4, 1e8, 1e12), and so do arrays up to 1e7 values at offsets 1e4 and 1e8. Linear detrend (part 83's C scale adds the slope term |t_i - tbar| sum_k |t_k - tbar| |x_k| / sum_k (t_k - tbar)^2) fails the same way, because its mean is the same left-to-right sum: on the Reproduction's input, 1.70 times the allowance.
 
 ## Reproduction
 
@@ -63,4 +63,19 @@ of the allowance.
   1e6, 330 at 1e7. `default_rng(7202)`, n = 1e6, one array per offset: 0.10 at 1e9, 0.15 at
   1e10, 1.6 at 1e11, 5.3 at 3.14e11, 12 at 1e12, 15 at 2.7e12, 30 at 1e13. SciPy's worst
   anywhere is 0.0037 of the allowance.
-- Gap-map row `scipy.signal.detrend` (`docs/gap-map/spot-checks.csv`).
+- Gap-map row `scipy.signal.detrend` (`docs/gap-map/spot-checks.csv`; `scores.csv` basis
+  `dataset here, crate wrong` since part 83, gap 1 as before).
+- Dataset (part 83): `reference/data/detrend.jsonl`, 274 points at lengths 1 to 64 with
+  constant and linear, including this finding's shape (offset 1e12, slow ramp, decimal noise)
+  at 64 samples. The crate passes every point (worst 3.9e-16 of max(|r|, s)): at 64 samples
+  the left-to-right mean errs by 0.0003 of the allowance (`test_detrend_finding_127_is_the_left_to_right_mean`).
+  Part 83 scratch check, linear: the Reproduction's 1e5 samples, the crate's formulas copied
+  in Python (left-to-right sums, centred slope, intercept form) against exact fractions,
+  every 97th element: 1.70 times the allowance.
+- Arbiter route (checklist step 2): the dataset detrends in exact fractions (the line through
+  the centroid); `test_detrend_matches_the_normal_equations` compares it with the normal
+  equations of the uncentred fit a + b t, also in exact fractions, on every grid point and
+  on random signals of lengths 1 to 65 (identical results). Second opinion (step 3): SciPy
+  agrees within the tolerance at every point (`test_detrend_scipy_agrees_at_every_point`;
+  within 2^-48 of max(|r|, s) on the grid and on random signals up to length 300 with
+  offsets to 1e12, `test_detrend_scale_bounds_a_double_evaluation`).

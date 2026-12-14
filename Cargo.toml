@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/harness", "crates/check-find-peaks", "crates/check-puruspe", "crates/check-scirs2-signal",
-    "crates/check-statrs",
-    "crates/check-statrs-fix", "crates/check-special", "crates/check-windowfunctions", "crates/puruspe-fix", "crates/statrs-fix"]
+    "crates/check-scirs2-stats", "crates/check-statrs",
+    "crates/check-statrs-fix", "crates/check-special", "crates/check-welch-sde", "crates/check-windowfunctions", "crates/puruspe-fix", "crates/statrs-fix"]
 
 [workspace.package]
 edition = "2024"

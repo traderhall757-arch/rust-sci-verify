@@ -2,8 +2,12 @@
 
 - **Crate / version:** scirs2-stats 0.6.6 (`spectral_density::periodogram`)
 - **Severity:** high (the last bin is exactly half its true value for every odd-length input)
-- **Status:** draft (part 63d spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 83 added the `periodogram` dataset and its tested mpmath route; drafted in the part 63d spot check, 2026-12-11)
 - **Affected inputs:** every odd input length (161 of 161 random odd lengths); even lengths are right (within 3.5e-15).
+  On the `periodogram` dataset (part 83): all 120 points of odd length (5, 7, 9, 11, 13, 15,
+  17 and 33; every window, mean removed or kept, also at an offset of 1e6) fail at the last bin
+  only, listed in `crates/check-scirs2-stats/src/expected.rs`; all 135 points of even length
+  pass. Worst error 0.25 of max(|r|, s), at the impulse of length 5 (boxcar, mean kept).
 
 ## Reproduction
 
@@ -49,4 +53,20 @@ on all 74 cases checked.
 - Off-grid (part 63d scratch scan, Python `random.Random(64)`, n uniform in [4, 300], normal
   data, rectangular window, mean removed, 300 arrays): every odd n (161) has its last bin at
   0.5 times the true value, all other bins within 1e-13; 0 of 139 even n are beyond 1e-13.
-- Gap-map row `scipy.signal.periodogram` (`docs/gap-map/spot-checks.csv`).
+- Gap-map row `scipy.signal.periodogram` (`docs/gap-map/spot-checks.csv`; `scores.csv` basis
+  `dataset here, crate wrong` since part 83).
+- Dataset (part 83): `reference/data/periodogram.jsonl`, judged by array rule C with
+  tolerance 1e-13 and the scale s = c (2 |X_k| + n 2^-53 A) A / sum w^2 (header). The scale's
+  second term is the rounding level of X_k, so a factor of 2 in a bin is exposed wherever the
+  bin is above that level: `test_periodogram_scale_exposes_a_halved_bin` checks that every
+  odd-length grid point would fail with a halved last bin.
+- Arbiter route (checklist step 2): the dataset sums each DFT bin directly at the working
+  precision, exactly where the window value and the exponential are rational, so exact zeros
+  stay exact. `test_periodogram_matches_the_autocorrelation_route` compares it with an
+  independent route, |X_k|^2 as the cosine transform of the windowed signal's
+  autocorrelation, on every grid point and on random signals of lengths 4 to 33 with every
+  window (agreement to 1e-40 of (1 + sum |x|)^2 at 50 digits); `test_periodogram_exact_zeros_and_values`
+  checks this finding's example, [0, 2/5, 2/5], exactly at 50 and 100 digits. Second opinion
+  (step 3): SciPy agrees within the tolerance at every point
+  (`test_periodogram_scipy_agrees_at_every_point`; worst 2.8 2^-53 of max(|r|, s) on the grid
+  and on random signals up to length 300).

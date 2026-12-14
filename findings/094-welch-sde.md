@@ -3,10 +3,14 @@
 - **Crate / version:** welch-sde 0.1.0 (`SpectralDensity::periodogram`, `Periodogram::frequency`)
 - **Severity:** high (silently wrong spectral density: 25% low in the example; frequencies
   off by 2/(m - 2) of the spacing)
-- **Status:** draft (part 63 spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 83 added the `welch` dataset and its tested mpmath route; drafted in the part 63 spot check, 2026-12-11)
 - **Affected inputs:** the density whenever the overlap formula forms more or fewer segments
   than requested (about 8% of (n, k, overlap) combinations; 27,488 of 346,570 in a formula
-  scan); the frequency vector always.
+  scan); the frequency vector always. On the `welch` dataset (part 83) every one of the 24
+  points fails, listed in `crates/check-welch-sde/src/expected.rs`: the frequencies at all 24,
+  the density also at the 16 points whose builder forms another number of segments than
+  requested (3 for 4, 8 for 7, k - 1, k + 1, k + 3 and k + 5); at the 8 points that form
+  exactly k segments the density passes. Worst error 0.33 of max(|r|, s).
 
 ## Reproduction
 
@@ -47,4 +51,18 @@ to 1e-15.
   (density 14% high).
 - Convention differences from SciPy's defaults (not counted as errors): no one-sided
   doubling (about 0.5 x SciPy's default), a symmetric window, and the Nyquist bin dropped.
-- Gap-map row `scipy.signal.welch` (partial check).
+- Gap-map row `scipy.signal.welch` (partial check; `scores.csv` basis `dataset here, crate
+  wrong` since part 83).
+- Dataset (part 83): `reference/data/welch.jsonl` fixes the crate's conventions (symmetric
+  Hann, no detrending, two-sided density, Nyquist bin dropped) and takes the segment sizes
+  the builder chooses for 12 (n, k, overlap) cases (`builder_reproduces_every_point` in
+  `crates/check-welch-sde` checks that the builder picks exactly those sizes). Judged by
+  array rule C with tolerance 1e-13 and the scale: the mean over the segments of
+  (2 |X_k| + l 2^-53 A) A / sum w^2 (header).
+- Arbiter route (checklist step 2): the dataset sums each zero-padded DFT bin directly at the
+  working precision; `test_welch_matches_the_autocorrelation_route` compares it with the
+  autocorrelation route on every grid point and on random segmentings (agreement to 1e-40 at
+  50 digits), and `test_welch_finding_094_values` checks the true psd[0..4] of the
+  Reproduction above against the table. Second opinion (step 3): SciPy agrees within the
+  tolerance at every point (`test_welch_scipy_agrees_at_every_point`; worst 1.8 2^-53 of
+  max(|r|, s) on the grid and on random signals and segment sizes).
