@@ -13115,6 +13115,305 @@ RESAMPLE_POLY = Spec(
     scipy_fn=_sc_resample_poly,
 )
 
+# Convolution and cross-correlation (roadmap step 3, part 87; rule C):
+# scipy.signal.convolve, correlate and fftconvolve on 1-D and 2-D real arrays,
+# modes "full", "same" and "valid". The definition is a finite sum of products
+# of the input doubles, so the reference is computed in exact fractions and
+# rounded once: the full convolution
+#   y[i] = sum_k x[k] h[i - k]   (index tuples, terms with i - k outside h left out),
+# correlate(x, h) = convolve(x, h reversed along every axis) (real inputs), and
+# the modes as SciPy defines them: "same" is the full output's centre with x's
+# shape, starting at (len_full - len_x) // 2 along each axis; "valid" keeps the
+# positions where h lies inside x, starting at len_h - 1 (only when x is at
+# least as large as h along every axis; see the grid). Outputs are flattened
+# row by row (C order), as are the inputs. An exact zero (the alternating
+# signal against [0.5, 0.5]) stays an exact zero at every precision.
+
+_CONV_MODES = ("full", "same", "valid")
+
+# 1-D kernels: one tap, a two-tap mean, a second difference in inexact
+# decimals, the third difference in whole numbers, and seven decimals.
+_CONV_KERNELS_1D = (
+    (0.75,),
+    (0.5, 0.5),
+    (0.1, -0.2, 0.1),
+    (1.0, -3.0, 3.0, -1.0),
+    (0.31, -0.12, 0.85, -0.47, 0.06, 0.93, -0.28),
+)
+
+# 2-D kernels as (shape, values row by row): a one-tap scale, a 2 x 2 mean,
+# the five-point Laplacian, and decimals in 2 x 3, 3 x 1 and 4 x 4.
+_CONV_KERNELS_2D = (
+    ((1, 1), (1.5,)),
+    ((2, 2), (0.25, 0.25, 0.25, 0.25)),
+    ((3, 3), (0.0, 1.0, 0.0, 1.0, -4.0, 1.0, 0.0, 1.0, 0.0)),
+    ((2, 3), (0.3, -0.7, 0.2, 0.9, -0.1, 0.4)),
+    ((3, 1), (0.6, -0.35, 0.15)),
+    ((4, 4), (0.11, -0.52, 0.37, 0.08, -0.29, 0.64, -0.13, 0.45,
+              0.21, -0.06, 0.58, -0.41, 0.33, 0.17, -0.74, 0.02)),
+)  # fmt: skip
+
+_CONV_LENGTHS_1D = (1, 3, 8, 17, 33)
+_CONV_SHAPES_2D = ((3, 4), (5, 5), (6, 8), (2, 9))
+
+
+def _conv_index(shape: tuple[int, ...]) -> list[tuple[int, ...]]:
+    return list(itertools.product(*(range(n) for n in shape)))
+
+
+def _conv_args(x_shape, x, h_shape, h, mode):
+    """The inputs as (shape, {index: Fraction}) pairs and the mode's name."""
+    xs = tuple(int(v) for v in x_shape)
+    hs = tuple(int(v) for v in h_shape)
+    if len(xs) != len(hs) or math.prod(xs) != len(x) or math.prod(hs) != len(h):
+        raise ValueError(f"convolve: shapes {xs}, {hs} do not fit {len(x)}, {len(h)} values")
+    # The inputs are exact doubles (mpmath numbers from the generator).
+    xd = {i: Fraction(float(v)) for i, v in zip(_conv_index(xs), x, strict=True)}
+    hd = {i: Fraction(float(v)) for i, v in zip(_conv_index(hs), h, strict=True)}
+    return xs, xd, hs, hd, _CONV_MODES[int(mode)]
+
+
+def _conv_window(xs, hs, mode) -> list[range]:
+    """The output's positions in the full convolution, per axis."""
+    out = []
+    for n, k in zip(xs, hs, strict=True):
+        full = n + k - 1
+        if mode == "full":
+            out.append(range(full))
+        elif mode == "same":
+            start = (full - n) // 2
+            out.append(range(start, start + n))
+        else:
+            if k > n:
+                raise ValueError("convolve: valid mode needs x at least as large as h")
+            out.append(range(k - 1, n))
+    return out
+
+
+def _conv_terms(x_shape, x, h_shape, h, mode, reverse):
+    """For every output element, its exact value and its sum of |terms|.
+    reverse=False is correlation (the kernel is not flipped)."""
+    xs, xd, hs, hd, name = _conv_args(x_shape, x, h_shape, h, mode)
+    if not reverse:
+        hd = {tuple(k - 1 - j for k, j in zip(hs, i, strict=True)): v for i, v in hd.items()}
+    values, sizes = [], []
+    for i in itertools.product(*_conv_window(xs, hs, name)):
+        total, size = Fraction(0), Fraction(0)
+        for k, xv in xd.items():
+            j = tuple(a - b for a, b in zip(i, k, strict=True))
+            hv = hd.get(j)
+            if hv is not None:
+                total += xv * hv
+                size += abs(xv * hv)
+        values.append(total)
+        sizes.append(size)
+    return values, sizes
+
+
+def _mp_convolve(x_shape, x, h_shape, h, mode):
+    return [_mp(v) for v in _conv_terms(x_shape, x, h_shape, h, mode, True)[0]]
+
+
+def _mp_correlate(x_shape, x, h_shape, h, mode):
+    return [_mp(v) for v in _conv_terms(x_shape, x, h_shape, h, mode, False)[0]]
+
+
+def _sc_conv_arrays(x_shape, x, h_shape, h):
+    xs = tuple(int(v) for v in x_shape)
+    hs = tuple(int(v) for v in h_shape)
+    return np.array(x, dtype=float).reshape(xs), np.array(h, dtype=float).reshape(hs)
+
+
+def _sc_convolve(x_shape, x, h_shape, h, mode):
+    a, b = _sc_conv_arrays(x_shape, x, h_shape, h)
+    return list(sg.convolve(a, b, mode=_CONV_MODES[int(mode)]).ravel())
+
+
+def _sc_correlate(x_shape, x, h_shape, h, mode):
+    a, b = _sc_conv_arrays(x_shape, x, h_shape, h)
+    return list(sg.correlate(a, b, mode=_CONV_MODES[int(mode)]).ravel())
+
+
+def _sc_fftconvolve(x_shape, x, h_shape, h, mode):
+    a, b = _sc_conv_arrays(x_shape, x, h_shape, h)
+    return list(sg.fftconvolve(a, b, mode=_CONV_MODES[int(mode)]).ravel())
+
+
+def _convolve_scales(x_shape, x, h_shape, h, mode):
+    # The sum of |x[k] h[i - k]| over the terms of each element, exactly,
+    # rounded once: the size of a direct sum's rounding.
+    return {"y": [float(s) for s in _conv_terms(x_shape, x, h_shape, h, mode, True)[1]]}
+
+
+def _correlate_scales(x_shape, x, h_shape, h, mode):
+    return {"y": [float(s) for s in _conv_terms(x_shape, x, h_shape, h, mode, False)[1]]}
+
+
+def _fft_conv_scale(x, h) -> float:
+    """min(|x|_2 |h|_1, |x|_1 |h|_2): both bound the rounding of an FFT
+    convolution of every element, up to a small multiple of 2^-53."""
+    with mpmath.workdps(30):
+        l1x = _mp(sum((abs(Fraction(v)) for v in x), Fraction(0)))
+        l1h = _mp(sum((abs(Fraction(v)) for v in h), Fraction(0)))
+        l2x = mpmath.sqrt(_mp(sum((Fraction(v) ** 2 for v in x), Fraction(0))))
+        l2h = mpmath.sqrt(_mp(sum((Fraction(v) ** 2 for v in h), Fraction(0))))
+        return float(min(l2x * l1h, l1x * l2h))
+
+
+def _fftconvolve_scales(x_shape, x, h_shape, h, mode):
+    n = len(_conv_terms(x_shape, x, h_shape, h, mode, True)[0])
+    return {"y": [_fft_conv_scale(x, h)] * n}
+
+
+def _conv_decimals_2d(rows: int, cols: int) -> tuple[float, ...]:
+    """Decimals in [-1.05, 1.05], the medfilt grid's pattern."""
+    return tuple(((7919 * j + 31 * rows + cols) % 211 - 105) / 100 for j in range(rows * cols))
+
+
+def _conv_grid() -> list[tuple]:
+    """Shared by convolve, correlate and fftconvolve: "full" on every 1-D
+    signal of the hilbert grid at the lengths above with every kernel; "same"
+    and "valid" on the ramp, whole numbers and decimals; every mode on the 2-D
+    arrays. "valid" only where x is at least as large as h along every axis
+    (the crate refuses the rest; SciPy swaps the inputs in 1-D)."""
+    seen, grid = set(), []
+
+    def add(xs, x, hs, h, mode):
+        if mode == 2 and any(k > n for n, k in zip(xs, hs, strict=True)):
+            return
+        key = (xs, x, hs, h, mode)
+        if key not in seen:
+            seen.add(key)
+            grid.append((tuple(map(float, xs)), x, tuple(map(float, hs)), h, float(mode)))
+
+    for n in _CONV_LENGTHS_1D:
+        signals = _hilbert_signals(n)
+        for x in signals:
+            for h in _CONV_KERNELS_1D:
+                add((n,), x, (len(h),), h, 0)
+        for x in (signals[1], signals[4], signals[5]):
+            for mode in (1, 2):
+                for h in _CONV_KERNELS_1D:
+                    add((n,), x, (len(h),), h, mode)
+    for rows, cols in _CONV_SHAPES_2D:
+        x = _conv_decimals_2d(rows, cols)
+        for hs, h in _CONV_KERNELS_2D:
+            for mode in (0, 1, 2):
+                add((rows, cols), x, hs, h, mode)
+    return grid
+
+
+_CONV_GRID_TEXT = (
+    "1-D: signals of lengths 1, 3, 8, 17 and 33 (the hilbert grid's impulse, ramp, "
+    "alternating, constant, whole numbers, decimals, and decimals times 2^996 and 2^-1000; "
+    "signals that coincide at length 1 once) against the kernels [0.75], [0.5, 0.5], "
+    "[0.1, -0.2, 0.1], [1, -3, 3, -1] and [0.31, -0.12, 0.85, -0.47, 0.06, 0.93, -0.28]: "
+    "mode full for every signal, modes same and valid for the ramp, whole numbers and "
+    "decimals. 2-D: decimals ((7919 j + 31 rows + cols) mod 211 - 105) / 100 in shapes 3 x 4, "
+    "5 x 5, 6 x 8 and 2 x 9 against a 1 x 1, a 2 x 2 mean, the 3 x 3 Laplacian and decimal "
+    "kernels of 2 x 3, 3 x 1 and 4 x 4, in all three modes. Mode codes 0 full, 1 same, "
+    "2 valid; valid only where x is at least as large as h along every axis (the crate "
+    "refuses the rest)"
+)
+
+_CONV_INPUTS = ("x_shape", "x", "h_shape", "h", "mode")
+
+_DIRECT_SCALE_TEXT = (
+    "sum_k |x[k] h[i - k]| over the terms of each element (exact, rounded once): a direct "
+    "sum of these products in any order errs by at most (number of terms) 2^-53 times this, "
+    "also where y_i is small or 0 (tested)"
+)
+
+_DIRECT_TOLERANCE_TEXT = (
+    "Under rule C (|v - r| <= T max(|r|, s)): with the scale, SciPy's direct evaluation is "
+    "within 2^-48 max(|r|, s) on the grid and on random 1-D and 2-D arrays up to 300 "
+    "samples, also with a large offset (tested), so 1e-13, the tolerance used where the "
+    "conditioning is about 1, leaves a margin of more than 25"
+)
+
+CONVOLVE = Spec(
+    name="convolve",
+    description=(
+        "Convolution of real arrays, scipy.signal.convolve(x, h, mode) (1-D and 2-D; SciPy "
+        "chooses a direct sum on this grid): y[i] = sum_k x[k] h[i - k] over index tuples; "
+        "mode full keeps every overlap, same the centre with x's shape (start "
+        "(len_full - len_x) // 2 per axis), valid the positions where h lies inside x. Inputs "
+        "and output flattened row by row, with their shapes. Reference: the exact sums in "
+        "rational arithmetic on the input doubles, rounded once"
+    ),
+    inputs=_CONV_INPUTS,
+    outputs=("y",),
+    scale_formulas=(("y", _DIRECT_SCALE_TEXT),),
+    scale_fn=_convolve_scales,
+    tolerance=1e-13,
+    tolerance_reason=_DIRECT_TOLERANCE_TEXT,
+    grid_description=_CONV_GRID_TEXT,
+    grid=_conv_grid,
+    mpmath_fn=_mp_convolve,
+    scipy_name="scipy.signal.convolve",
+    scipy_fn=_sc_convolve,
+)
+
+CORRELATE = Spec(
+    name="correlate",
+    description=(
+        "Cross-correlation of real arrays, scipy.signal.correlate(x, h, mode) (1-D and 2-D): "
+        "the convolution of x with h reversed along every axis, z[i] = sum_k x[k] h[k - i "
+        "+ (len_h - 1)] in mode full, with the same modes as convolve. Inputs and output "
+        "flattened row by row, with their shapes. Reference: the exact sums in rational "
+        "arithmetic on the input doubles, rounded once"
+    ),
+    inputs=_CONV_INPUTS,
+    outputs=("y",),
+    scale_formulas=(("y", _DIRECT_SCALE_TEXT),),
+    scale_fn=_correlate_scales,
+    tolerance=1e-13,
+    tolerance_reason=_DIRECT_TOLERANCE_TEXT,
+    grid_description=_CONV_GRID_TEXT,
+    grid=_conv_grid,
+    mpmath_fn=_mp_correlate,
+    scipy_name="scipy.signal.correlate",
+    scipy_fn=_sc_correlate,
+)
+
+FFTCONVOLVE = Spec(
+    name="fftconvolve",
+    description=(
+        "Convolution of real arrays by FFT, scipy.signal.fftconvolve(x, h, mode) (1-D and "
+        "2-D): the same function as convolve, y[i] = sum_k x[k] h[i - k], with the same "
+        "modes. Inputs and output flattened row by row, with their shapes. Reference: the "
+        "exact sums in rational arithmetic on the input doubles, rounded once"
+    ),
+    inputs=_CONV_INPUTS,
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "min(|x|_2 |h|_1, |x|_1 |h|_2) for every element: an FFT convolution mixes "
+                "every product into every element, and its rounding error is a small "
+                "multiple of 2^-53 times either norm product (Parseval: the spectrum of x has "
+                "2-norm sqrt(N) |x|_2, the spectrum of h is at most |h|_1 in modulus), also "
+                "where y_i is small or 0 (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_fftconvolve_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): with the scale, SciPy's FFT evaluation is "
+        "within 2^-48 max(|r|, s) on the grid and on random 1-D and 2-D arrays up to 300 "
+        "samples, also with a large offset (tested), so 1e-13, the tolerance used where the "
+        "conditioning is about 1, leaves a margin of more than 25"
+    ),
+    grid_description=_CONV_GRID_TEXT,
+    grid=_conv_grid,
+    mpmath_fn=_mp_convolve,
+    scipy_name="scipy.signal.fftconvolve",
+    scipy_fn=_sc_fftconvolve,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
@@ -13144,5 +13443,5 @@ ALL: tuple[Spec, ...] = (
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
     BUTTER, IIRFILTER, CHEBY2, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
-    RESAMPLE, RESAMPLE_POLY,
+    RESAMPLE, RESAMPLE_POLY, CONVOLVE, CORRELATE, FFTCONVOLVE,
 )  # fmt: skip

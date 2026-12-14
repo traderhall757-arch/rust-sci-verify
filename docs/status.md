@@ -2698,7 +2698,7 @@ _Updated at the end of every session. Start here._
     1-D and with non-square kernels; scirs2-signal's own `filtfilt`,
     `sosfilt` and `medfilt`. Nothing went to any other project; next
     finding number 145.
-  - **Part 86** (this PR): resampling. **Datasets:** `resample` (189
+  - **Part 86** ([PR #111](https://github.com/traderhall757-arch/rust-sci-verify/pull/111), merged): resampling. **Datasets:** `resample` (189
     points: 24 (length, num) pairs from 1 to 3 up to 33 to 20, odd and even
     lengths, up and down, num = length; part 82's seven signals per length)
     and `resample_poly` (319: 11 (up, down) pairs from 1/1 to 5/3 and 2/5,
@@ -2739,6 +2739,72 @@ _Updated at the end of every session. Start here._
     count); scirs2-signal's own `resample` (its own polyphase filter, not
     SciPy's FFT) and `resample_to_length`. Nothing went to any other
     project; next finding number 147.
+  - **Part 87** (this PR): convolution, and the milestone's end.
+    **Datasets:** `convolve`, `correlate` and `fftconvolve` (385 points
+    each, one shared grid): 1-D signals of lengths 1, 3, 8, 17 and 33 (part
+    82's signals) against five kernels of 1 to 7 taps in mode full, the
+    ramp, whole numbers and decimals also in modes same and valid; 2-D
+    decimal arrays (3 x 4, 5 x 5, 6 x 8, 2 x 9) against six kernels (1 x 1
+    to 4 x 4, the Laplacian among them) in all three modes. Inputs are the
+    flattened arrays with their shapes (`x_shape`, `h_shape`, row by row)
+    and a mode code. The reference is the exact sum of products in
+    rational arithmetic, rounded once; correlate is the convolution with
+    the kernel reversed along every axis. Rule C, tolerance 1e-13. Scales:
+    the sum of |terms| of each element for the direct `convolve` and
+    `correlate`; min(|x|_2 |h|_1, |x|_1 |h|_2) for every element of
+    `fftconvolve` (an FFT spreads every product's rounding over every
+    element). Both bound SciPy within 2^-48 of max(|r|, s) on the grid
+    (worst 3.2, 2.2 and 1.4 units of 2^-53) and on random 1-D and 2-D
+    arrays up to 300 samples with large offsets, and stay at the rounding
+    level (an error of 1e-9 of max|x| sum|h| fails). Independent checks:
+    the convolution and correlation theorems as zero-padded DFTs in mpmath
+    (1-D and 2-D), and every mode against SciPy's exact integer arithmetic
+    on random whole-number arrays (kernels longer than the signal
+    included). Three known mistakes fail the check (the same window off by
+    one sample, a kernel not reversed, an FFT in single precision).
+    "valid" is on the grid only where x is at least as large as h along
+    every axis: ndarray-conv refuses the rest, while SciPy swaps the inputs
+    in 1-D. **Crate:** new `crates/check-ndarray-conv` (ndarray-conv 0.6.1,
+    MIT OR Apache-2.0, with ndarray 0.17.2): `conv` (convolve), `conv` with
+    `no_reverse()` (correlate) and `conv_fft` (fftconvolve), zero padding,
+    pass all 1,155 points (worst 3.5e-16, 2.4e-16 and 2.9e-16). Part 63's
+    spot-check passes are confirmed. Gap map: the three rows now "dataset
+    here, passes", next `none (no gap found)`; gaps unchanged, total 780.1
+    (`docs/gap-map.md`, "Part 87"). Not covered: the `other_matches`
+    crates (sci-rs, scirs2-signal, numeris and others, 1-D only; part 63's
+    lead on scirs2-signal's hard-coded "same" output stays a lead); valid
+    mode with a kernel larger than the signal; complex inputs; 3-D and
+    higher; SciPy's `axes` argument and ndarray-conv's other padding modes
+    and dilation. No new finding; nothing went to any other project; next
+    finding number 147.
+
+  **Milestone 8 in sum** (parts 80 to 87, PRs #105 to #111 and this one):
+  28 datasets with 3,910 points, all judged by rule C (80: 63; 81: 525;
+  82: 157; 83: 553; 84: 671; 85: 278; 86: 508; 87: 1,155). New conventions:
+  rule C itself and its seven shared rules (part 80), complex outputs by
+  modulus (82), unordered root sets (rule 8, 84) and empty outputs for a
+  signal not longer than its padding (85); one harness fix (83, exact-zero
+  references). **Findings approved:** 093 (80), 092 and 129 (81), 091 (82),
+  094, 127 and 128 (83), 095, 114, 123, 124 and 125 (84), 097, 099 and 126
+  (85), 15 drafts in all; **new:** 144 (85), 145 and 146 (86). **Still
+  draft:** 098 (rubato's `Fft`, a different algorithm; it would need its
+  own dataset with a looser, filter-accuracy tolerance, a conventions
+  change the owner decides). Of the gap map's 27 signal rows, 25 now have
+  datasets: 17 crate wrong (next `fix (verified)`), 5 pass (`lfilter`,
+  `sosfilt`, `convolve`, `correlate`, `fftconvolve`), 3 pass as partial
+  matches (`iirfilter`, `iirnotch`, `medfilt`); `resample` and
+  `resample_poly` keep rubato and its draft. Gap total 775.1 to 780.1
+  (finding 144). **Not covered across the milestone** (details in each
+  part above): other window types and parameters (81); `envelope` and the
+  instantaneous frequency and phase (82); scirs2-stats `welch`,
+  scirs2-signal's own spectral functions, `bp`, fs other than 1 (83);
+  `cheby2` bandpass and bandstop, sci-rs's other designs, repeated roots,
+  integer worN (84); narrow or high-order `filtfilt` designs, other
+  padtypes, `lfilter` with `zi`, wide high-order `savgol_filter`, 1-D
+  `medfilt` (85); rubato, windowed or complex `resample`, custom
+  `resample_poly` filters (86); the convolution `other_matches` and valid
+  mode with a larger kernel (87). Nothing went to any other project; no
+  patch was written in this milestone.
 
 ## Next
 
@@ -2791,9 +2857,13 @@ _Updated at the end of every session. Start here._
      step 3, now scores above special functions, step 2).
    - **Milestone 8, signal first** (owner, "Start Milestone 8",
      2026-12-14): parts 80 to 87, one at a time, each merging its own PR.
-     **80 to 86 are done** (see above). **Next: 87**, the convolution
-     checks (`convolve`, `correlate`, `fftconvolve`) and the milestone
-     report. For these parts: an
+     **Done** (see above, "Milestone 8 in sum"). **Next:** the next
+     milestone is planned with the owner (open choices: a rubato dataset
+     with its own looser tolerance for draft 098, a conventions change;
+     fixes for the 17 signal rows verified wrong; the convolution
+     `other_matches`; datasets for the remaining drafts 082 to 143,
+     starting with `pearsonr`; the Fresnel crate check). Notes kept from
+     these parts for any later array dataset: an
      array output is exact or scaled (`Spec.exact_outputs`,
      `scale_formulas`, `scale_fn`); each scale needs its formula in the
      header and a test that it bounds a sound double evaluation (see
@@ -2810,7 +2880,8 @@ _Updated at the end of every session. Start here._
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
      095, 114 and 123 to 125 (part 84), 097, 099, 126 and the new 144
-     (part 85). Root sets use `unordered` (rule 8).
+     (part 85), the new 145 and 146 (part 86). Root sets use `unordered`
+     (rule 8).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
      every statrs distribution the owner added to Milestone 4 (2026-12-01

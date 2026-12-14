@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/harness", "crates/check-biquad", "crates/check-butterworth", "crates/check-find-peaks", "crates/check-numeris", "crates/check-puruspe", "crates/check-sci-rs", "crates/check-scirs2-signal",
+members = ["crates/harness", "crates/check-biquad", "crates/check-butterworth", "crates/check-find-peaks", "crates/check-ndarray-conv", "crates/check-numeris", "crates/check-puruspe", "crates/check-sci-rs", "crates/check-scirs2-signal",
     "crates/check-scirs2-stats", "crates/check-statrs",
     "crates/check-statrs-fix", "crates/check-special", "crates/check-welch-sde", "crates/check-windowfunctions", "crates/puruspe-fix", "crates/statrs-fix"]
 

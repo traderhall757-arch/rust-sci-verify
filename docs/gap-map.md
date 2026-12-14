@@ -1398,3 +1398,23 @@ No gap, score or total changes; the rows keep their part 62 match:
 ### Effect on the scores
 
 - None: the total stays 780.1 and step 3 (signal processing) 127.5.
+
+## Part 87: convolution datasets
+
+Part 87 (Milestone 8, its last part) added datasets for `convolve`,
+`correlate` and `fftconvolve` (385 points each: 1-D and 2-D, modes full,
+same and valid) to verify part 63's spot-check passes.
+
+- ndarray-conv 0.6.1 passes every point of all three: `conv` for
+  `convolve`, `conv` with `no_reverse()` for `correlate` and `conv_fft` for
+  `fftconvolve` (worst 3.5e-16, 2.4e-16 and 2.9e-16 of the scale; tolerance
+  1e-13). The rows go from `spot check pass` to `dataset here, passes`,
+  next `none (no gap found)`; gap 0 as before.
+- Not checked: the `other_matches` (sci-rs, scirs2-signal, numeris and
+  others, 1-D only). Part 63's lead that scirs2-signal's `convolve` in
+  "same" mode returns a hard-coded output for [1, 2, 3] and [0.5, 0.5]
+  (a point on this grid) is still a lead, not a finding.
+
+### Effect on the scores
+
+- None: the total stays 780.1 and step 3 (signal processing) 127.5.

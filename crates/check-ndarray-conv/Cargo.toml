@@ -1,0 +1,24 @@
+[package]
+name = "check-ndarray-conv"
+version = "0.1.0"
+description = "Verification of the ndarray-conv crate against mpmath and SciPy reference data"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+harness.workspace = true
+# Exact pins: a new ndarray-conv release is checked by the weekly job first,
+# then adopted here in its own pull request. ndarray (the version
+# ndarray-conv resolves to) provides the arrays its functions take.
+ndarray = "=0.17.2"
+ndarray-conv = "=0.6.1"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "check"
+
+[lints]
+workspace = true
