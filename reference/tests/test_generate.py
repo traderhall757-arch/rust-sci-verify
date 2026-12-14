@@ -185,7 +185,7 @@ def test_array_element_overflow_and_instability_are_tagged():
     assert "unstable-reference" in record(growing, ((1.0,),))["tags"]
 
 
-def test_bad_scales_and_poles_on_arrays_are_rejected():
+def test_bad_scales_are_rejected():
     bad = [
         ({"val": [1.0]}, "bad scale"),
         ({"val": [1.0, -1.0, 1.0]}, "bad scale"),
@@ -196,9 +196,40 @@ def test_bad_scales_and_poles_on_arrays_are_rejected():
         spec = _array_spec(scale_fn=lambda x, s=scales: s)
         with pytest.raises(ValueError, match=message):
             record(spec, ((0.5, -1.0, 3.0),))
-    pole = _array_spec(input_tags=lambda x: [POLE])
-    with pytest.raises(ValueError, match="pole tags are not defined for array outputs"):
-        record(pole, ((0.5,),))
+
+
+def test_undefined_array_points_record_empty_outputs():
+    # A pole tag on an array dataset marks the whole point undefined: no
+    # elements in any array output, no scales, and SciPy's ValueError there
+    # recorded the same way (docs/conventions.md, arrays, shared rule 3).
+    def refuse(x):
+        raise ValueError("too short")
+
+    for scipy_fn in (refuse, lambda x: ([0.0], [1.0])):
+        pole = _array_spec(
+            input_tags=lambda x: [POLE] if len(x) < 2 else [],
+            mpmath_fn=lambda x: refuse(x) if len(x) < 2 else ([0], [1.0]),
+            scipy_fn=scipy_fn,
+            scale_fn=lambda x: refuse(x) if len(x) < 2 else {"val": [1.0]},
+        )
+        rec = record(pole, ((0.5,),))
+        assert rec["mpmath"] == {"idx": [], "val": []}
+        assert rec["scale"] == {"val": []}
+        assert rec["tags"] == [POLE]
+    assert rec["scipy"] == {"idx": [0.0], "val": [1.0]}
+    assert record(pole, ((0.5, 1.0),))["mpmath"] == {"idx": [0.0], "val": [1.0]}
+    # SciPy's ValueError is accepted only at undefined points.
+    defined = _array_spec(scipy_fn=refuse)
+    with pytest.raises(ValueError, match="too short"):
+        record(defined, ((0.5,),))
+    # A scalar output beside an array one is NaN there.
+    mixed = _array_spec(
+        outputs=("idx", "val", "y"),
+        input_tags=lambda x: [POLE],
+        scipy_fn=refuse,
+    )
+    rec = record(mixed, ((0.5,),))
+    assert rec["mpmath"]["y"] == ["nan"] and rec["scipy"]["y"] == ["nan"]
 
 
 def test_untagged_nan_element_is_rejected():

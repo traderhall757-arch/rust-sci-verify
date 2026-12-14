@@ -2,7 +2,7 @@
 
 - **Crate / version:** scirs2-signal 0.6.6 (`savgol_filter`, built with `default-features = false`)
 - **Severity:** high (silently wrong: for example 0.35 instead of 1 when smoothing constant data)
-- **Status:** draft (part 63b spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 85 added the `savgol_filter` dataset and its tested route; drafted in the part 63b spot check, 2026-12-11)
 - **Affected inputs:** every combination checked except deriv > polyorder (output zeros) and polyorder = window - 1 (the identity filter): wrong values for polyorder 2 and the hard-coded (5, 2) and (11, 2) taps, `Err("Matrix is singular")` for most other (window, polyorder), panics for polyorder 1, `delta` ignored, and wrong values from the padded modes (mirror, wrap, nearest, constant) including the sign of odd derivatives.
 
 ## Reproduction
@@ -81,3 +81,17 @@ extension; `interp` = exact polynomial fit of the edge windows).
   109 errors above 1e-6, 1 inaccurate, 63 within the allowance (max(1e-13, 4 x SciPy)); the 63
   are the zero and identity cases named above.
 - Gap-map row `scipy.signal.savgol_filter` (wrong).
+- Dataset (part 85): `reference/data/savgol_filter.jsonl`, 11 (window, polyorder, deriv,
+  delta) configurations in all five modes on 21 decimals, plus three on a ramp (70 points).
+  The crate fails 60: every one of the causes above shows, and also the identity filter
+  (5, 4) in interp mode, whose edge fit is about 2e-8 off (outside interp it passes). The
+  10 that pass: deriv 3 > polyorder 2 (zeros), (5, 4) outside interp, and the first
+  derivative of the ramp in interp mode.
+- Arbiter route (checklist step 2): exact Fraction least-squares weights (Gauss-Jordan
+  inverse of the normal equations) applied with SciPy's mode definitions;
+  `test_savgol_weights_match_mpmath_least_squares_and_reproduce_polynomials` checks the
+  weights against `mpmath.qr_solve` and that they reproduce polynomials up to polyorder,
+  `test_savgol_extensions_follow_ndimage` checks the padding against `ndimage.convolve1d`,
+  and `test_filtering_findings_fail_rule_c` checks that the crate's (5, 2) taps fail at the
+  dataset's scale. Second opinion (step 3): SciPy is within 2^-48 of max(|r|, s) at every
+  point (`test_filtering_scale_bounds_scipy`).

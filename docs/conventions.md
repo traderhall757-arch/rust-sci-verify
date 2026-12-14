@@ -32,7 +32,7 @@ The generator assigns tags by fixed rules in code:
 
 | Tag | Rule | mpmath value recorded |
 |---|---|---|
-| `pole` | the function has a pole or is undefined at this input (per-function rule on the inputs) | `"nan"` (not evaluated) |
+| `pole` | the function has a pole or is undefined at this input (per-function rule on the inputs) | `"nan"` (not evaluated); on array datasets `[]` for each array output (shared rule 3 under "Arrays") |
 | `overflow` | the true value is finite but larger than the largest double | `"inf"` or `"-inf"` |
 | `unstable-reference` | mpmath at 50 and at 100 digits rounds to different doubles | the 50-digit value |
 | `near-threshold` | array datasets: a decision behind an exact output (a peak's prominence or threshold difference) is within rounding of its limit, so double precision cannot decide it (per-function rule; see "Arrays" below) | the exact decision |
@@ -137,10 +137,18 @@ Rules every array dataset shares:
    (`complex_outputs_follow_rule_c_by_modulus`).
 3. **Non-finite elements follow the scalar rules per element**: tags by rule
    per element, NaN or an infinity accepted only at a tagged element, a
-   finite value there crate wrong, a panic never accepted. The generator
-   refuses `pole` tags on array datasets until the first dataset that needs
-   per-element tags adds them (today an `overflow` tag covers the whole
-   point).
+   finite value there crate wrong, a panic never accepted. Per-element tags
+   are not used yet: a tag covers the whole point. A `pole` on an array
+   dataset means the whole result is undefined (for example `filtfilt` on a
+   signal not longer than its padding, where SciPy raises ValueError): the
+   generator records every array output as `[]` (a scalar output as
+   `"nan"`) with empty scales, and SciPy's ValueError there as the same
+   empty values. With nothing to compare, only an **error** is accepted
+   there; any value, even an empty one, and any panic are crate wrong. In
+   force since part 85; tested in `crates/harness/src/compare.rs`
+   (`an_undefined_array_point_accepts_only_an_error`) and
+   `reference/tests/test_generate.py`
+   (`test_undefined_array_points_record_empty_outputs`).
 4. **Exact outputs and `near-threshold`.** Where a decision behind an exact
    output rests on a computed quantity (a prominence, a threshold
    difference) whose exact value is not a double and lies within 2^-52 times

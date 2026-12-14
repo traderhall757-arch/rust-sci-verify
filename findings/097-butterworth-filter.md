@@ -2,7 +2,7 @@
 
 - **Crate / version:** butterworth 0.1.0 (`Filter::new`, `Filter::forward`, `Filter::bidirectional`, `Filter::bidirectional_with_padding`)
 - **Severity:** high (silently wrong: `forward` output has the wrong sign for every even-order highpass and bandstop filter); the panic alone would be medium
-- **Status:** draft (part 63b spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 85 added the `filtfilt` and `lfilter_butter` datasets and their tested route; drafted in the part 63b spot check, 2026-12-11)
 - **Affected inputs:** (1) every `HighPass` or `BandStop` design of even order: the numerator b is negated, so `forward` returns -y; the sign cancels in the two-pass `bidirectional` filters, whose values are right (worst 1.0e-7 normwise against SciPy's filtfilt definition, allowance 3.6e-7 = 4 x SciPy). (2) `bidirectional` and `bidirectional_with_padding` panic (index out of bounds) when the data length equals the padding length, where the crate's own check means to return `Err(InsufficientData)`.
 
 ## Reproduction
@@ -70,3 +70,19 @@ sequence above its last sample is +0.9999999999587577 where SciPy's `lfilter(b, 
   to 0.53 normwise near the ends. The part 62 note in `rust-match.csv` says 3 x (order + 1);
   the crate's code says 3 x order.
 - Gap-map row `scipy.signal.filtfilt` (wrong; values right, the verdict comes from the panic).
+- Datasets (part 85): `reference/data/filtfilt.jsonl` (the crate's `bidirectional_with_padding`
+  with padlen 3 N and 3 (N + 1); the two signals not longer than padlen are `pole` points
+  with empty outputs, where an error is accepted: the 6-sample signal with padlen 6 panics,
+  the 5-sample one returns `Err`) and `reference/data/lfilter_butter.jsonl` (`forward`, run on
+  x with a 0 in front so it starts from rest as `lfilter` does; the 12 points of the
+  even-order highpass and bandstop designs fail with the sign flipped, the other 28 pass).
+  All 62 defined `filtfilt` points pass, so the bidirectional values are right to rule C.
+- Arbiter route (checklist step 2): `lfilter`, `lfilter_zi` and `filtfilt` in exact
+  rational arithmetic on SciPy's mpmath Butterworth design, at 50 and 100 digits;
+  `test_lfilter_matches_the_difference_equation`, `test_lfilter_zi_gives_a_steady_step_response`,
+  `test_filtfilt_engine_matches_a_rational_route` and
+  `test_filtfilt_dataset_uses_the_butter_reference` check it against independent routes
+  (superposition of impulse responses, the steady-state linear system, exact fractions), and
+  `test_filtering_findings_fail_rule_c` checks that the negated output fails at the dataset's
+  scale. Second opinion (step 3): SciPy is within 2^-48 of max(|r|, s) at every defined point
+  (`test_filtering_scale_bounds_scipy`).

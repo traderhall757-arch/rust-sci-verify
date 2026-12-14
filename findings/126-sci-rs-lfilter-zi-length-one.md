@@ -2,7 +2,7 @@
 
 - **Crate / version:** sci-rs 0.4.1 (`signal::filter::lfilter_zi_dyn`, through `linalg::companion`)
 - **Severity:** high (memory-unsafe: a segmentation fault in release builds; a panic in debug builds)
-- **Status:** draft (part 63d spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-14; part 85 added the `lfilter_zi` dataset and its tested route; drafted in the part 63d spot check, 2026-12-11)
 - **Affected inputs:** b and a of length 1 (a pure gain, which has no state; SciPy returns an empty array). Every longer filter checked gives correct values.
 
 ## Reproduction
@@ -53,3 +53,12 @@ right.
   filters were checked on 10 fixed cases against an exact rational solve (worst 3.5e-9, within
   4 x SciPy's error on the ill-conditioned butter(8, 0.05)).
 - Gap-map row `scipy.signal.lfilter_zi` (`docs/gap-map/spot-checks.csv`).
+- Dataset (part 85): `reference/data/lfilter_zi.jsonl`, 12 filters including two pure gains;
+  the check runs each point in its own process, the two pure gains fail (panic in the test
+  build) and the 10 longer filters pass, butter(6, 0.5) included.
+- Arbiter route (checklist step 2): SciPy's `lfilter_zi` formula in exact rational
+  arithmetic, at 50 and 100 digits; `test_lfilter_zi_gives_a_steady_step_response` checks it
+  against an independent route: a unit step started from zi, run through the difference
+  equation in a separate form (superposition of impulse responses, exact fractions), stays at
+  sum(b) / sum(a) from the first sample. Second opinion (step 3):
+  SciPy is within 2^-48 of max(|r|, s) at every point (`test_filtering_scale_bounds_scipy`).

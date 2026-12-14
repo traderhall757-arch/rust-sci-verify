@@ -7268,6 +7268,8 @@ def _scipy_errors(spec):
 
     worst = dict.fromkeys(spec.outputs, 0.0)
     for args in spec.grid():
+        if POLE in spec.input_tags(*args):
+            continue
         ref, stable = mpmath_value(spec, args)
         assert stable, args
         sci = scipy_value(spec, args)
@@ -7647,3 +7649,329 @@ def test_filter_findings_fail_rule_c():
         (s,) = functions._freqz_scales((1.0, 1.0), (1.0,), (0.5,))["h"]
         assert _rule_c(complex(1, 1), complex(1, -1), s) > t
         assert _rule_c(math.inf, 1e11, 0.0) > t
+
+
+# Linear filtering (part 85): lfilter, lfilter_zi, sosfilt, sosfiltfilt,
+# filtfilt, savgol_filter and medfilt.
+
+
+def _fr(v) -> Fraction:
+    return v if isinstance(v, Fraction) else Fraction(float(v))
+
+
+def _direct_lfilter(b, a, x, zi=()):
+    """lfilter by superposition, exactly in rationals: the difference equation
+    a_0 y_n = sum_k b_k x_(n-k) - sum_(k>=1) a_k y_(n-k) from rest, plus the
+    zero-input response of the initial state, Z(z)/A(z) with
+    Z(z) = sum_k zi_k z^-k (transposed direct form II's state is the
+    numerator of that response). A different route from the reference's
+    transposed recursion."""
+    b, a, x, zi = [_fr(v) for v in b], [_fr(v) for v in a], [_fr(v) for v in x], list(zi)
+
+    def rest(num, sig):
+        y = []
+        for n in range(len(sig)):
+            v = sum(num[k] * sig[n - k] for k in range(min(n, len(num) - 1) + 1))
+            v -= sum(a[k] * y[n - k] for k in range(1, min(n, len(a) - 1) + 1))
+            y.append(v / a[0])
+        return y
+
+    y = rest(b, x)
+    if zi:
+        # The state enters scaled by a_0 (the reference divides b and a by a_0).
+        z = rest([q * a[0] for q in zi], [Fraction(1)] + [Fraction(0)] * (len(x) - 1))
+        y = [u + w for u, w in zip(y, z, strict=True)]
+    return y
+
+
+def _to_fr(values):
+    """mpf values (any precision) as exact fractions."""
+    return [Fraction(*v.as_integer_ratio()) for v in values]
+
+
+def _close_fr(got, ref, digits=40):
+    m = max([abs(v) for v in ref] + [Fraction(1)])
+    return all(
+        abs(Fraction(g) - r) <= m * Fraction(10) ** -digits for g, r in zip(got, ref, strict=True)
+    )
+
+
+def test_lfilter_matches_the_difference_equation():
+    for b, a, x in functions.LFILTER.grid():
+        with mpmath.workdps(60):
+            got = [v.v for v in functions._lfilter_parts(b, a, x)]
+        assert len(got) == len(x)
+        assert _close_fr(_to_fr(got), _direct_lfilter(b, a, x)), (b, a)
+
+
+def test_lfilter_zi_gives_a_steady_step_response():
+    # zi solves zi = A^T zi + B: lfilter(b, a, ones, zi) is constant at
+    # sum(b) / sum(a) from the first sample on.
+    for b, a in functions.LFILTER_ZI.grid():
+        with mpmath.workdps(60):
+            zi = [v.v for v in functions._lfilter_zi_parts(b, a)]
+        assert len(zi) == max(len(a), len(b)) - 1
+        y_inf = sum(map(_fr, b)) / sum(map(_fr, a))
+        y = _direct_lfilter(b, a, [1.0] * 12, _to_fr(zi))
+        assert _close_fr(y, [y_inf] * 12), (b, a)
+    # A pure gain has no state.
+    assert functions._mp_lfilter_zi(mp(2.0), mp(1.0)) == []
+
+
+def _sections(sos):
+    return [sos[i : i + 6] for i in range(0, len(sos), 6)]
+
+
+def test_sosfilt_is_the_cascade_of_its_sections():
+    for sos, x in functions.SOSFILT.grid():
+        with mpmath.workdps(60):
+            got = _to_fr(v.v for v in functions._sosfilt_parts(sos, x))
+        y = list(x)
+        for sec in _sections(sos):
+            y = _direct_lfilter(sec[:3], sec[3:], y)
+        assert _close_fr(got, y), sos
+
+
+def _direct_odd_ext(x, edge):
+    x = [_fr(v) for v in x]
+    return (
+        [2 * x[0] - x[k] for k in range(edge, 0, -1)]
+        + x
+        + [2 * x[-1] - x[-1 - k] for k in range(1, edge + 1)]
+    )
+
+
+def _direct_zi(b, a):
+    """lfilter_zi by solving (I - A^T) zi = B - A b_0 (SciPy's documented
+    linear system, companion matrix of a), exactly by Gauss-Jordan."""
+    b, a = [_fr(v) / _fr(a[0]) for v in b], [_fr(v) / _fr(a[0]) for v in a]
+    n = max(len(a), len(b))
+    b, a = b + [Fraction(0)] * (n - len(b)), a + [Fraction(0)] * (n - len(a))
+    m = n - 1
+    if m == 0:
+        return []
+    comp = [[Fraction(0)] * m for _ in range(m)]
+    for j in range(m):
+        comp[0][j] = -a[j + 1]
+    for i in range(1, m):
+        comp[i][i - 1] = Fraction(1)
+    lhs = [[Fraction(int(i == j)) - comp[j][i] for j in range(m)] for i in range(m)]
+    rhs = [b[k + 1] - a[k + 1] * b[0] for k in range(m)]
+    inv = functions._frac_inverse(lhs)
+    return [sum(inv[i][j] * rhs[j] for j in range(m)) for i in range(m)]
+
+
+def _direct_filtfilt(b, a, x, padlen):
+    ext = _direct_odd_ext(x, padlen)
+    zi = _direct_zi(b, a)
+    y = _rat_lfilter(b, a, ext, [z * ext[0] for z in zi])
+    y = _rat_lfilter(b, a, y[::-1], [z * y[-1] for z in zi])[::-1]
+    return y[padlen : len(y) - padlen]
+
+
+def _rat_lfilter(b, a, x, zi):
+    b, a = [_fr(v) for v in b], [_fr(v) for v in a]
+    y = []
+    for n in range(len(x)):
+        v = sum(b[k] * x[n - k] for k in range(min(n, len(b) - 1) + 1))
+        v -= sum(a[k] * y[n - k] for k in range(1, min(n, len(a) - 1) + 1))
+        y.append(v / a[0])
+    if zi:
+        imp = []
+        num = [q * a[0] for q in zi]
+        for n in range(len(x)):
+            v = num[n] if n < len(num) else Fraction(0)
+            v -= sum(a[k] * imp[n - k] for k in range(1, min(n, len(a) - 1) + 1))
+            imp.append(v / a[0])
+        y = [u + w for u, w in zip(y, imp, strict=True)]
+    return y
+
+
+_RATIONAL_FILTERS = (
+    ((0.25, 0.5, 0.25), (1.0, -0.5, 0.25)),
+    ((1.0, -1.0), (2.0, -0.5)),
+    ((0.5, 0.0, -0.5), (1.0, -0.25, 0.5)),
+)
+
+
+def test_filtfilt_engine_matches_a_rational_route():
+    # The reference's filtfilt (transposed recursion, lfilter_zi in SciPy's
+    # closed form) against superposition with the state from SciPy's linear
+    # system, both exact for rational filters.
+    x = functions._lf_signal(0, 20)
+    for b, a in _RATIONAL_FILTERS:
+        for pad in (0, 3, 9):
+            with mpmath.workdps(60):
+                got = functions._sz_filtfilt(
+                    functions._sz_vec(b), functions._sz_vec(a), functions._sz_vec(x), pad
+                )
+            assert _close_fr(_to_fr(v.v for v in got), _direct_filtfilt(b, a, x, pad)), (b, pad)
+    with pytest.raises(ValueError, match="padlen"):
+        functions._sz_filtfilt(*(functions._sz_vec(v) for v in (*_RATIONAL_FILTERS[0], x)), 20)
+
+
+def test_filtfilt_dataset_uses_the_butter_reference():
+    # The dataset's filter is the part 84 butter reference (tested there); a
+    # constant signal passes a lowpass with DC gain 1 unchanged, and a highpass
+    # removes it.
+    with mpmath.workdps(50):
+        for n, wn, t, pad, x in functions.FILTFILT.grid()[:6]:
+            if POLE in functions.FILTFILT.input_tags(n, wn, t, pad, x):
+                continue
+            b, a = functions._butter_parts(mpmath.mpf(n), list(wn), t, 0)
+            want = functions._sz_filtfilt(b, a, functions._sz_vec(x), int(pad))
+            got = functions._mp_filtfilt(mpmath.mpf(n), mp(*wn), t, mpmath.mpf(pad), mp(*x))
+            assert [to_f64(v) for v in got] == [to_f64(v.v) for v in want]
+        for t, want in ((0, 1), (1, 0)):
+            y = functions._mp_filtfilt(mpmath.mpf(3), mp(0.4), t, mpmath.mpf(9), mp(*[2.5] * 30))
+            assert all(abs(v - 2.5 * want) < mpmath.mpf(10) ** -40 for v in y)
+
+
+def test_sosfiltfilt_engine_matches_a_rational_route():
+    x = functions._lf_signal(1, 30)
+    # Two rational sections (a_0 = 1), the second first-order (b2 = a2 = 0).
+    sos = (0.25, 0.5, 0.25, 1.0, -0.5, 0.25, 0.5, -0.5, 0.0, 1.0, -0.25, 0.0)
+    with mpmath.workdps(60):
+        got = functions._sosfiltfilt_parts(sos, x)
+    edge = functions._sos_padlen(sos)
+    assert edge == 3 * (2 * 2 + 1 - 1)
+    ext = _direct_odd_ext(x, edge)
+    rows = _sections(sos)
+    # sosfilt_zi: each section's zi times the step gain of the sections before.
+    zis, gain = [], Fraction(1)
+    for r in rows:
+        zis.append([gain * z for z in _direct_zi(r[:3], r[3:])])
+        gain *= sum(map(_fr, r[:3])) / sum(map(_fr, r[3:]))
+    y = ext
+    for r, zi in zip(rows, zis, strict=True):
+        y = _rat_lfilter(r[:3], r[3:], y, [z * ext[0] for z in zi])
+    y0 = y[-1]
+    y = y[::-1]
+    for r, zi in zip(rows, zis, strict=True):
+        y = _rat_lfilter(r[:3], r[3:], y, [z * y0 for z in zi])
+    want = y[::-1][edge : len(y) - edge]
+    assert _close_fr(_to_fr(v.v for v in got), want)
+    assert functions._sosfiltfilt_tags(sos, x[:edge]) == [POLE]
+    assert functions._sosfiltfilt_tags(sos, x[: edge + 1]) == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "LFILTER",
+        "LFILTER_ZI",
+        "SOSFILT",
+        "SOSFILTFILT",
+        "LFILTER_BUTTER",
+        "FILTFILT",
+        "SAVGOL_FILTER",
+    ],
+)
+def test_filtering_scale_bounds_scipy(name):
+    # The tolerance reasons' claim: SciPy is within 2^-48 max(|r|, s), so
+    # 1e-13 keeps a margin of more than 25.
+    spec = getattr(functions, name)
+    worst = _scipy_errors(spec)
+    assert worst["y" if "y" in worst else "zi"] <= 2.0**-48, worst
+    assert spec.tolerance == 1e-13
+
+
+@pytest.mark.parametrize(
+    "name", ["LFILTER", "SOSFILT", "SOSFILTFILT", "LFILTER_BUTTER", "FILTFILT"]
+)
+def test_filtering_allowance_is_at_the_rounding_level(name):
+    # The coordinator's part 83 note: an allowance from rounding must stay at
+    # the rounding level. T s_i is at most 1e-9 of the signal's size, and an
+    # error of 1e-9 of the signal's size fails somewhere on every point.
+    spec = getattr(functions, name)
+    for args in spec.grid():
+        if POLE in spec.input_tags(*args):
+            continue
+        x = args[-1]
+        size = max(abs(v) for v in x)
+        s = spec.scale_fn(*args)["y"]
+        assert max(s) * spec.tolerance <= 1e-9 * size, args[:-1]
+        with mpmath.workdps(50):
+            ref = [
+                to_f64(v)
+                for v in spec.mpmath_fn(
+                    *[mp(*a) if isinstance(a, tuple) else mpmath.mpf(a) for a in args]
+                )
+            ]
+        moved = [r + 1e-9 * size for r in ref]
+        assert max(map(_rule_c, moved, ref, s)) > spec.tolerance
+
+
+def test_savgol_weights_match_mpmath_least_squares_and_reproduce_polynomials():
+    # The exact weights against mpmath's QR least squares on the Vandermonde
+    # matrix (a different route from the normal equations).
+    for window, order, deriv in ((5, 2, 0), (5, 2, 1), (7, 3, 2), (11, 2, 0), (9, 4, 0)):
+        half = window // 2
+        pos = list(range(-half, half + 1))
+        w = functions._sg_weights(pos, order, deriv, Fraction(0))
+        with mpmath.workdps(50):
+            v = mpmath.matrix([[mpmath.mpf(t) ** k for k in range(order + 1)] for t in pos])
+            for j in range(window):
+                e = mpmath.matrix([1 if i == j else 0 for i in range(window)])
+                c, _ = mpmath.qr_solve(v, e)
+                want = math.factorial(deriv) * c[deriv] if deriv <= order else 0
+                assert close(functions._mp_frac(w[j]), want, 35) or abs(want) < 1e-40
+    # A polynomial of degree <= polyorder comes back exactly (its derivative,
+    # over delta^deriv) in every mode away from the ends, and everywhere in
+    # mode interp.
+    for window, order, deriv, delta in ((5, 2, 0, 1.0), (7, 3, 1, 0.5), (9, 2, 2, 0.25)):
+        n = 15
+        p = [Fraction(3, 4), Fraction(-1, 2), Fraction(1, 8), Fraction(1, 16)][: order + 1]
+        x = [float(sum(c * j**k for k, c in enumerate(p))) for j in range(n)]
+        exact = p
+        for _ in range(deriv):
+            exact = [k * c for k, c in enumerate(exact)][1:]
+        want = [
+            sum(c * j**k for k, c in enumerate(exact)) / Fraction(delta) ** deriv for j in range(n)
+        ]
+        for mode in range(5):
+            ys, _ = functions._sg_exact(window, order, deriv, delta, mode, 0.0, x)
+            lo, hi = (0, n) if mode == 0 else (window // 2, n - window // 2)
+            assert ys[lo:hi] == want[lo:hi], (window, mode)
+
+
+def test_savgol_extensions_follow_ndimage():
+    n = 6
+    ext = {
+        "mirror": [2, 1, 0, 1, 2, 3, 4, 5, 4, 3],
+        "nearest": [0, 0, 0, 1, 2, 3, 4, 5, 5, 5],
+        "wrap": [4, 5, 0, 1, 2, 3, 4, 5, 0, 1],
+        "constant": [None, None, 0, 1, 2, 3, 4, 5, None, None],
+    }
+    for mode, want in ext.items():
+        assert [functions._sg_index(i, n, mode) for i in range(-2, n + 2)] == want
+    # Odd derivatives at a mirrored end: the symmetric extension makes them 0.
+    x = functions._lf_signal(0, 21)
+    ys, ss = functions._sg_exact(5, 2, 1, 1.0, 1, 0.0, x)
+    assert ys[0] == 0 and ss[0] > 0
+
+
+def test_medfilt_matches_numpy_median():
+    np = pytest.importorskip("numpy")
+    for rows, cols, k, x in functions.MEDFILT.grid():
+        r, c, k = int(rows), int(cols), int(k)
+        a = np.pad(np.array(x).reshape(r, c), k // 2)
+        want = [float(np.median(a[i : i + k, j : j + k])) for i in range(r) for j in range(c)]
+        assert [float(v) for v in functions._mp_medfilt(rows, cols, k, mp(*x))] == want
+
+
+def test_filtering_findings_fail_rule_c():
+    # The crates' wrong values from the findings fail at the datasets' scales.
+    t = 1e-13
+    # 097: an even-order highpass filter negated: forward() returns -y.
+    args = (4.0, (0.3,), 1.0, functions._lf_signal(0, 40))
+    with mpmath.workdps(50):
+        ref = [
+            to_f64(v) for v in functions._mp_lfilter_butter(mpmath.mpf(4), mp(0.3), 1, mp(*args[3]))
+        ]
+    s = functions._lfilter_butter_scales(*args)["y"]
+    assert max(_rule_c(-r, r, si) for r, si in zip(ref, s, strict=True)) > t
+    # 099: the crate's (5, 2) interp taps with 8 digits: 9.99999989999999883 for 10.
+    ys, ss = functions._sg_exact(5.0, 2.0, 0.0, 1.0, 0.0, 0.0, functions._lf_signal(2, 21))
+    i = 10
+    assert _rule_c(9.99999989999999883 / 4, float(ys[i]), float(ss[i])) > t

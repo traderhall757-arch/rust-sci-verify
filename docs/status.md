@@ -2604,7 +2604,7 @@ _Updated at the end of every session. Start here._
     welch-sde's `PowerSpectrum` and other windows, periodogram below 4
     samples (the crate refuses them). No new finding; nothing went to any
     other project; next finding number 144.
-  - **Part 84** (this PR): filter design. **Datasets:** `butter` (112
+  - **Part 84** ([PR #109](https://github.com/traderhall757-arch/rust-sci-verify/pull/109), merged): filter design. **Datasets:** `butter` (112
     points: orders 1 to 8; digital lowpass, highpass, bandpass, bandstop;
     analog lowpass, highpass, bandpass; outputs b, a), `iirfilter` (112,
     Butterworth, outputs z, p, k), `cheby2` (144: orders 1 to 8, rs 20, 40
@@ -2648,6 +2648,56 @@ _Updated at the end of every session. Start here._
     outputs; repeated roots in `tf2zpk`; `freqz` with an integer worN (the
     FFT path); fs other than 2. No new finding; nothing went to any other
     project; next finding number 144.
+  - **Part 85** (this PR): filtering. **Datasets:** `lfilter` (44 points:
+    11 FIR and IIR filters, Butterworth designs among them, on 4 signals of
+    32 samples), `lfilter_zi` (12, two pure gains), `sosfilt` (20: five
+    Butterworth designs as second-order sections on 4 signals),
+    `sosfiltfilt` (17, two `pole`), `lfilter_butter` (40: ten Butterworth
+    designs on 4 signals, for the butterworth crate's one-pass filter),
+    `filtfilt` (64, two `pole`: padlen 3 N and 3 (N + 1) for ten designs on
+    3 signals, plus short signals around the padding), `savgol_filter` (70:
+    11 window, order, derivative and delta choices in all five modes, plus
+    a ramp) and `medfilt` (11 2-D arrays, square kernels 1 to 9; exact).
+    The filters run SciPy's own steps (normalising by a0, `lfilter_zi`'s
+    formula, the odd extension, transposed direct form II) in exact
+    rational arithmetic on the double inputs, the Butterworth designs from
+    part 84's mpmath route; the scale bounds the rounding of a double
+    evaluation of the same recurrence (each step's rounding carried through
+    the filter's impulse responses), tested to bound SciPy (within 2^-48 of
+    max(|r|, s); worst 27 units of 2^-53, `savgol_filter`) and to stay at
+    the rounding level (an error of 1e-9 times the signal fails).
+    Independent checks: superposition of impulse responses, the
+    steady-state linear system, exact-fraction cascades, `mpmath.qr_solve`
+    least squares, `ndimage.convolve1d` extensions, `numpy.median`. **Array
+    rule 3 extended (`docs/conventions.md`):** a whole-point `pole` on an
+    array dataset (a signal not longer than its padding) records `[]` for
+    every array output; only an error is accepted there. **Crates:** new
+    `check-butterworth` (butterworth 0.1.0: `bidirectional_with_padding`
+    right at all 62 defined `filtfilt` points, panics at the 6-sample signal
+    with padding 6, `Err` at the 5-sample one; `forward` wrong at the 12
+    even-order highpass and bandstop points, sign flipped) and
+    `check-numeris` (numeris 0.7.1 `imageproc::median_filter` right at all
+    11); `check-sci-rs` now also checks `lfilter_zi_dyn` (each point in its
+    own process; the two pure gains panic, the other 10 right),
+    `sosfilt_dyn` (right at all 20) and `sosfiltfilt_dyn` (right at the 15
+    defined points, panics at the two `pole` points); `check-scirs2-signal`
+    now also checks `lfilter` (right at all 44) and `savgol_filter` (wrong
+    at 60 of 70). **Findings 097, 099 and 126 approved** (checklist
+    complete); **new finding 144** (sci-rs `sosfiltfilt_dyn` panics where
+    SciPy raises, medium, approved). Gap map: `filtfilt`, `savgol_filter`,
+    `lfilter_zi` "dataset here, crate wrong", next `fix (verified)`;
+    `lfilter`, `sosfilt` "dataset here, passes"; `medfilt` "dataset here,
+    passes; partial match"; `sosfiltfilt` gap 0 to 2 (finding 144), total
+    775.1 to 780.1. Not covered: sci-rs `savgol_filter`; `lfilter_zi` with
+    b and a of different lengths (sci-rs asserts equal lengths);
+    `savgol_filter` with a high polyorder in a wide window (SciPy's
+    least-squares solve loses digits there, e.g. (11, 4) is ~500 units
+    off, so no fair reference at 1e-13); `filtfilt` and `sosfiltfilt` with
+    narrow or high-order designs, other padtypes and Gustafsson's method;
+    `lfilter` with an initial state (`zi`) or along an axis; `medfilt` in
+    1-D and with non-square kernels; scirs2-signal's own `filtfilt`,
+    `sosfilt` and `medfilt`. Nothing went to any other project; next
+    finding number 145.
 
 ## Next
 
@@ -2700,24 +2750,26 @@ _Updated at the end of every session. Start here._
      step 3, now scores above special functions, step 2).
    - **Milestone 8, signal first** (owner, "Start Milestone 8",
      2026-12-14): parts 80 to 87, one at a time, each merging its own PR.
-     **80 to 84 are done** (see above). **Next: 85** `filtfilt`/`savgol`/`lfilter_zi`/`medfilt`
-     (097, 099, 126), 86 `resample_poly`/`resample` (098), 87 the
-     convolution checks and the milestone report. For these parts: an
+     **80 to 85 are done** (see above). **Next: 86**
+     `resample_poly`/`resample` (098), 87 the convolution checks and the
+     milestone report. For these parts: an
      array output is exact or scaled (`Spec.exact_outputs`,
      `scale_formulas`, `scale_fn`); each scale needs its formula in the
      header and a test that it bounds a sound double evaluation (see
      `test_find_peaks_scale_bounds_a_double_subtraction`); complex outputs
      are supported since part 82 (`Spec.complex_outputs`, header `complex`,
-     see `hilbert`); per-element `pole` or `overflow` tags need adding to the
-     generator and harness with the first dataset that has them (today an
-     `overflow` tag covers the whole point and `pole` is refused);
+     see `hilbert`); a tag covers the whole point (a `pole` on an array
+     dataset records empty outputs and accepts only an error, since part
+     85); per-element tags need adding with the first dataset that has
+     them;
      `functions.py` may now import `scipy.signal`
      (`scripts/select_datasets.py`). Expected failures name whole points:
      keep arrays short so the lists stay small.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
-     095, 114 and 123 to 125 (part 84). Root sets use `unordered` (rule 8).
+     095, 114 and 123 to 125 (part 84), 097, 099, 126 and the new 144
+     (part 85). Root sets use `unordered` (rule 8).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and
      every statrs distribution the owner added to Milestone 4 (2026-12-01
