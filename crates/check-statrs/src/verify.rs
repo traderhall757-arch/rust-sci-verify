@@ -549,6 +549,12 @@ fn statrs_matches_reference() {
         }
         .run(|p| Outcome::scalar(erf::erfc(p.scalar("x")))),
         Check {
+            function: "statrs::function::erf::erf_inv",
+            dataset: "erfinv",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(erf::erf_inv(p.scalar("p")))),
+        Check {
             function: "statrs::distribution::Normal::cdf",
             dataset: "norm_cdf",
             expected: &[Expected {

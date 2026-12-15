@@ -907,6 +907,110 @@ def test_iv_large_overflows_where_the_grid_description_says():
     assert over == expected
 
 
+@pytest.mark.parametrize("x", [-16.5, -0.25, 1e-5, 0.5, 2.5, 11.75, 20.0, 25.0, -75.0])
+def test_j0_j1_match_bessel_integral(x):
+    # J_n(x) = (1/pi) * integral from 0 to pi of cos(n t - x sin t) dt (DLMF 10.9.2),
+    # integrated piecewise so that each piece holds at most a few oscillations.
+    with mpmath.workdps(50):
+        xm = mpmath.mpf(x)
+        nodes = mpmath.linspace(0, mpmath.pi, 2 + int(abs(x)))
+        for n, fn in ((0, functions._mp_j0), (1, functions._mp_j1)):
+            route = mpmath.quad(lambda t, n=n: mpmath.cos(n * t - xm * mpmath.sin(t)), nodes)
+            assert close(fn(xm), route / mpmath.pi, digits=40), (n, x)
+
+
+@pytest.mark.parametrize("x", [2e5, -1e6])
+def test_j0_j1_match_hankel_expansion_at_large_x(x):
+    # J_n(x) ~ sqrt(2/(pi x)) (cos w P - sin w Q) for x > 0 (DLMF 10.17.3, as in
+    # test_jv_matches_hankel_expansion_at_large_x), w = x - n pi/2 - pi/4, with
+    # J_n(-x) = (-1)^n J_n(x) (DLMF 10.4.1) for the negative point.
+    with mpmath.workdps(60):
+        ax = mpmath.mpf(abs(x))
+        for n, fn in ((0, functions._mp_j0), (1, functions._mp_j1)):
+            mu = 4 * n * n
+            p, q, term, k = mpmath.mpf(0), mpmath.mpf(0), mpmath.mpf(1), 0
+            while abs(term) > mpmath.mpf(10) ** -55:
+                if k % 4 == 0:
+                    p += term
+                elif k % 4 == 1:
+                    q += term
+                elif k % 4 == 2:
+                    p -= term
+                else:
+                    q -= term
+                k += 1
+                term *= (mu - (2 * k - 1) ** 2) / (k * 8 * ax)
+            w = ax - n * mpmath.pi / 2 - mpmath.pi / 4
+            value = mpmath.sqrt(2 / (mpmath.pi * ax)) * (mpmath.cos(w) * p - mpmath.sin(w) * q)
+            sign = -1 if (n == 1 and x < 0) else 1
+            assert close(fn(mpmath.mpf(x)), sign * value, digits=40), (n, x)
+
+
+def test_j0_j1_grids_are_symmetric_and_reach_the_subnormal_doubles():
+    for grid in (functions._j01_grid, functions._j01_large_grid):
+        xs = {x for (x,) in grid()}
+        assert xs == {-x for x in xs}
+    xs = {x for (x,) in functions._j01_grid()}
+    assert {5e-324, 2.0**-1022, 20.0} <= xs and max(xs) == 20.0
+
+
+@pytest.mark.parametrize(
+    "spec, grid, order, bound",
+    [
+        (functions.J0, functions._j01_grid, 0, 284),
+        (functions.J1, functions._j01_grid, 1, 562),
+        (functions.J0_LARGE, functions._j01_large_grid, 0, 2.2e6),
+        (functions.J1_LARGE, functions._j01_large_grid, 1, 4.6e5),
+    ],
+)
+def test_j0_j1_condition_numbers_match_the_tolerance_reasons(spec, grid, order, bound):
+    # As for jv: the largest |x J'/J| at a normal point of the grid (J_1(0) = 0 and the
+    # subnormal J_1 at tiny x are judged relative to 2.2e-308 instead).
+    with mpmath.workdps(30):
+        worst = max(
+            functions.jv_condition(order, x)
+            for (x,) in grid()
+            if abs(mpmath.besselj(order, x)) >= mpmath.mpf(2) ** -1022
+        )
+    assert bound * 0.97 < worst <= bound
+    assert spec.tolerance >= 2 * worst * 2.0**-53
+
+
+@pytest.mark.parametrize("x", [1e-3, 0.5, 1.0, 10.0, 100.0, 700.0])
+def test_k0_matches_integral(x):
+    # e^x K_0(x) = integral from 0 to inf of exp(-x (cosh t - 1)) dt for x > 0 (DLMF
+    # 10.32.9, scaled so that mpmath's absolute error estimate means something at large
+    # x), cut at x (cosh T - 1) = 250, where the rest is below e^-250 of the value. The
+    # peak at t = 0 is about 1/sqrt(x) wide, so the pieces are a quarter of that.
+    with mpmath.workdps(50):
+        xm = mpmath.mpf(x)
+        top = mpmath.acosh(1 + 250 / xm)
+        nodes = mpmath.linspace(0, top, 9 + int(4 * top * mpmath.sqrt(xm)))
+        route = mpmath.quad(lambda t: mpmath.exp(-xm * (mpmath.cosh(t) - 1)), nodes)
+        assert close(functions._mp_k0(xm) * mpmath.exp(xm), route, digits=40), x
+
+
+@pytest.mark.parametrize("x", [5e-324, 1e-300, 1e-20])
+def test_k0_matches_small_x_expansion(x):
+    # K_0(x) = -(ln(x/2) + gamma) I_0(x) + (x^2/4) (1 + O(x^2)) (DLMF 10.31.2 with
+    # 10.25.2); for x <= 1e-20 the terms after -(ln(x/2) + gamma) are below 1e-38.
+    with mpmath.workdps(50):
+        xm = mpmath.mpf(x)
+        assert close(functions._mp_k0(xm), -(mpmath.log(xm / 2) + mpmath.euler), digits=37)
+
+
+def test_k0_poles_are_tagged_by_rule_and_underflow_is_where_the_grid_says():
+    assert functions._k0_tags(0.0) == [POLE]
+    assert functions._k0_tags(-1e-300) == [POLE]
+    assert functions._k0_tags(5e-324) == []
+    poles = {x for (x,) in functions._k0_grid() if functions._k0_tags(x)}
+    assert poles == {0.0, -1e-300, -0.5, -1.0, -10.0}
+    with mpmath.workdps(30):
+        assert to_f64(mpmath.besselk(0, 706.0)) < 2.0**-1022 < to_f64(mpmath.besselk(0, 705.0))
+        assert to_f64(mpmath.besselk(0, 742.0)) == 5e-324
+        assert to_f64(mpmath.besselk(0, 742.5)) == 0.0
+
+
 def test_grids_have_no_duplicates():
     for spec in functions.ALL:
         grid = list(spec.grid())
