@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`function::beta::beta`, also `checked_beta`)
 - **Severity:** high (silently wrong: `beta(1.5, 1e300)` is 1 instead of 8.9e-451, and `beta(1e-300, 1e10)` is off by 1.5e-5)
-- **Status:** draft (part 71 spot check, 2026-12-12; checklist steps 1 to 5 are done and recorded here; it stays a draft until `check-statrs` runs the `beta` dataset, so that an expected failure can cite it)
+- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1 to 5 were done in part 71 (2026-12-12), and part 90 added the `beta` check to `check-statrs`, so the expected failures now cite it
 - **Affected inputs:** the ratio of the larger to the smaller parameter, or the size of both. Up to about 1e5 for both parameters the error is at most 2.5e-10 (SciPy is off by up to 2.4e-10 there too). Beyond that, in a scan of a and b from 1e-300 to 1e300, 79% of points are beyond the allowance and 71% return a completely wrong value (1, 0, inf or NaN where the true value is something else). NaN whenever a or b is above about 2.5e305, where `ln_gamma` overflows (for example `beta(1, 1e306)`, true value 1e-306).
 
 ## Reproduction
@@ -53,5 +53,5 @@ Second opinion: SciPy is within the allowance at the first five rows. At (2, 1e5
 - Off-grid (part 71 scratch scan): numpy `default_rng(7139)`.
   - 1,000 points with a and b log-uniform in [1e-5, 1e5]: 448 beyond the allowance max(1e-13, 2 kappa 2^-53), with kappa = |a (psi(a) - psi(a+b))| + |b (psi(b) - psi(a+b))|. None is above 1e-6, and the worst is 2.5e-10 at (2.6e-5, 7.6e4). SciPy is beyond the allowance at 362 of the same points (worst 2.4e-10).
   - 500 points with a and b log-uniform in [1e-300, 1e300]: 395 beyond the allowance, 367 above 1e-6, and 355 completely wrong (1, 0, inf or NaN where the true value is something else).
-- On the repository's `beta` dataset (666 points, tolerance 1e-13), 353 points fail, 223 by more than 1e-6. 35 of them return NaN.
+- On the repository's `beta` dataset (666 points, tolerance 1e-13), 353 points fail, 223 by more than 1e-6. 35 of them return NaN. All 353 are this finding (list `BETA` in `crates/check-statrs/src/expected.rs`); 32 of them (errors 1e-13 to 8e-13, for example (1, 1000) at 8.2e-13) would pass with correctly rounded `ln_gamma` values, so there `ln_gamma`'s own errors (finding 030) are what `exp` amplifies. SciPy is also wrong at 104 of them, where the tested routes above are the second opinion. The points at a = 5e-324 overflow (true value above the largest double), are tagged `overflow` by rule and are not counted. The Milestone 7 fix crate (`crates/statrs-fix`) does not cover `beta`.
 - Gap-map row `scipy.special.beta` (`docs/gap-map/spot-checks.csv`).

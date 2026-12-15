@@ -549,6 +549,30 @@ fn statrs_matches_reference() {
         }
         .run(|p| Outcome::scalar(erf::erfc(p.scalar("x")))),
         Check {
+            function: "statrs::function::beta::ln_beta",
+            dataset: "betaln",
+            expected: &[
+                Expected {
+                    finding: "115-statrs-ln-beta",
+                    points: expected::LN_BETA,
+                },
+                Expected {
+                    finding: "150-statrs-ln-gamma-subnormal",
+                    points: expected::LN_BETA_SUBNORMAL,
+                },
+            ],
+        }
+        .run(|p| Outcome::scalar(beta::ln_beta(p.scalar("a"), p.scalar("b")))),
+        Check {
+            function: "statrs::function::beta::beta",
+            dataset: "beta",
+            expected: &[Expected {
+                finding: "139-statrs-beta",
+                points: expected::BETA,
+            }],
+        }
+        .run(|p| Outcome::scalar(beta::beta(p.scalar("a"), p.scalar("b")))),
+        Check {
             function: "statrs::function::erf::erf_inv",
             dataset: "erfinv",
             expected: &[],

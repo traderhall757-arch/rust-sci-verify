@@ -2879,6 +2879,40 @@ _Updated at the end of every session. Start here._
     part 70) and few_special_functions; complex arguments and
     scirs2-special's complex and modified Fresnel functions; no patches
     written. Nothing went to any other project; next finding number 150.
+  - **Part 90** (this PR): the binomial coefficient, ln B and B.
+    **Datasets:** `binom` (836 points: 38 values of n from -100.5 to
+    1e300, including 1e-300 to 1e-4 and the negative whole n = -1 and -5,
+    tagged pole by rule, times 22 values of k from -2.5 to 1e5; tolerance
+    1e-13 as for `beta`, since every region has a method that keeps a few
+    ulps), `betaln` (666 points, the `beta` grid; tolerance 2e-13, which
+    covers ln of a B correct to 4 ulps at the smallest |ln B| on the grid,
+    0.00242 at (0.25, 171.5)). The mpmath routes raise the working
+    precision with the size of the arguments and with -log10 of tiny ones
+    (plain 50-digit `binomial` is wrong at (1e-300, 1) and (1e300, 0.5),
+    tested). Independent checks: binom against the exact product for whole
+    k, Euler's integral, the reflection formula, the exact form n! / (pi
+    poch(k - n, n + 1)) for whole n with half-integer k, the large-n
+    expansion and the n -> 0 limit; betaln against closed forms, the log
+    of mpmath's `beta` where a + b is exact and asymptotics at the grid's
+    ends. SciPy 1.18.1: `binom` beyond 1e-13 at 128 points (up to 3.6e-8),
+    `betaln` at 102 (inf at a = 5e-324, NaN with both arguments 1e100 or
+    more). **Crates:** xsf 0.7.0 `binom` in `check-xsf` (836: 610 pass,
+    71 both wrong, 57 SciPy wrong, 98 conventions); statrs 0.19.1 `ln_beta` on `betaln`
+    (340 of 666 wrong) and `beta` on `beta` (353 of 666 wrong) in
+    `check-statrs`. **Findings approved:** 087 (low, widened: tiny n
+    through the large-k expansion, whole k through the product that
+    rounds n, and whole n with large half-integer k through `beta`; worst
+    3.6e-8), 115 (high, `ln_beta` cancellation) and 139 (high, `beta` as
+    exp of it). **New finding 150** (approved, low): statrs `ln_gamma` is
+    off by up to 6.2e-5 at subnormal x below about 3.8e-315, because
+    `PI * x` rounds before the log; it causes the 27 `ln_beta` failures at
+    a = 5e-324. The Milestone 7 fix crate does not cover `ln_beta` or
+    `beta`. Off-grid scans: seeds 90 and 91 (binom), 150 (ln_gamma). Gap
+    map: the three rows move to `dataset here, crate wrong`, next `fix
+    (verified)`; scores unchanged, total stays 783.1 (`docs/gap-map.md`,
+    "Part 90"). Not covered: xsf's own `beta` and `betaln`, other statrs
+    callers of `ln_gamma` at subnormal x; no patches written. Nothing went
+    to any other project; next finding number 151.
 
 ## Next
 
@@ -2952,13 +2986,14 @@ _Updated at the end of every session. Start here._
      keep arrays short so the lists stay small.
    - **Milestone 9, special functions** (owner, "Start Milestone 9",
      2026-12-14): parts 88 to 94, one at a time, each merging its own PR.
-     **88** and **89** are done (see above). **Next:** part 90, `binom`,
-     `betaln` and `beta` (draft findings 087, 115 and 139).
+     **88**, **89** and **90** are done (see above). **Next:** part 91,
+     `polygamma` and `wofz` (draft findings 141 and 140).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
      095, 114 and 123 to 125 (part 84), 097, 099, 126 and the new 144
-     (part 85), the new 145 and 146 (part 86). Root sets use `unordered`
+     (part 85), the new 145 and 146 (part 86), 087, 115 and 139 and the
+     new 150 (part 90). Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and

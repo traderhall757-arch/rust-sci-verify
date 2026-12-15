@@ -630,6 +630,228 @@ def test_beta_grid_is_unordered_pairs():
     assert {a for a, _ in grid} == set(args) == {b for _, b in grid}
 
 
+MAX_DOUBLE = 1.7976931348623157e308
+
+
+@pytest.mark.parametrize(
+    "a, b, exact",
+    [
+        # ln B(a, 1) = -ln a (B(1, b) = 1/b), at both ends of the grid.
+        (5e-324, 1.0, lambda a, b: -mpmath.log(a)),
+        (1.0, 1e300, lambda a, b: -mpmath.log(b)),
+        (1.0, MAX_DOUBLE, lambda a, b: -mpmath.log(b)),
+        # ln B(1, 1) = 0 exactly.
+        (1.0, 1.0, lambda a, b: mpmath.mpf(0)),
+        # B(2, b) = 1/(b (b + 1)) and B(3, b) = 2/(b (b + 1) (b + 2)), b huge.
+        (2.0, 1e15, lambda a, b: -mpmath.log(b * (b + 1))),
+        (3.0, 1e300, lambda a, b: mpmath.log(2 / (b * (b + 1) * (b + 2)))),
+        # B(m, n) = (m-1)! (n-1)! / (m+n-1)! for integers.
+        (10.0, 10.0, lambda a, b: mpmath.log(mpmath.factorial(9) ** 2 / mpmath.factorial(19))),
+        # B(a, 1 - a) = pi / sin(pi a) (DLMF 5.12.1 with 5.5.3).
+        (0.5, 0.5, lambda a, b: mpmath.log(mpmath.pi)),
+        (0.25, 0.75, lambda a, b: mpmath.log(mpmath.pi * mpmath.sqrt(2))),
+    ],
+)
+def test_betaln_matches_closed_forms(a, b, exact):
+    with mpmath.workdps(50):
+        a, b = mp(a, b)
+        got, want = functions.BETALN.mpmath_fn(a, b), exact(a, b)
+        assert got == want if want == 0 else close(got, want)
+
+
+@pytest.mark.parametrize(
+    "a, b", [(2.5, 7.5), (0.1, 1000.0), (1e-10, 171.5), (20.5, 1e4), (0.25, 171.5), (0.75, 1.5)]
+)
+def test_betaln_matches_the_log_of_mpmath_beta_where_a_plus_b_is_exact(a, b):
+    # mpmath.beta is a gamma-function product, a different route; it is right
+    # where a + b is exact. (0.25, 171.5) and (0.75, 1.5) are the grid's two
+    # points with the smallest nonzero |ln B| (0.00242 and 0.0424).
+    with mpmath.workdps(50):
+        a, b = mp(a, b)
+        assert mpmath.fadd(a, b) == mpmath.fadd(a, b, exact=True)
+        assert close(functions.BETALN.mpmath_fn(a, b), mpmath.log(mpmath.beta(a, b)))
+
+
+@pytest.mark.parametrize(
+    "a, b, approx",
+    [
+        # B(1/2, b) = sqrt(pi / b) (1 + O(1/b)) (DLMF 5.11.13).
+        (0.5, MAX_DOUBLE, lambda a, b: mpmath.log(mpmath.pi / b) / 2),
+        # B(a, b) = 1/a (1 + O(a ln b)) for tiny a (DLMF 5.7.1, 5.11.12).
+        (1e-300, 1e300, lambda a, b: -mpmath.log(a)),
+        # ln B(a, b) = ln Gamma(b) - b ln a + O(b^2 / a) for a >> b (DLMF 5.11.12).
+        (1e10, 1e300, lambda a, b: mpmath.loggamma(a) - a * mpmath.log(b)),
+    ],
+)
+def test_betaln_matches_asymptotics_at_the_grid_extremes(a, b, approx):
+    with mpmath.workdps(50):
+        a, b = mp(a, b)
+        assert close(functions.BETALN.mpmath_fn(a, b), approx(a, b), digits=35)
+
+
+def test_betaln_overflows_only_at_the_largest_double_pair():
+    # ln B(a, a) = -2 a ln 2 + O(ln a) (DLMF 5.12.1 with 5.5.5), about
+    # -2.49e308 at a = the largest double; every other grid point is finite.
+    with mpmath.workdps(30):
+        a = mpmath.mpf(MAX_DOUBLE)
+        value = functions.BETALN.mpmath_fn(a, a)
+        assert close(value, -2 * a * mpmath.log(2), digits=25)
+        assert value < -MAX_DOUBLE
+        others = [functions.BETALN.mpmath_fn(*mp(a, b)) for a, b in functions.BETALN.grid()]
+        assert sum(abs(v) > MAX_DOUBLE for v in others) == 1
+
+
+def test_betaln_tolerance_covers_ln_of_an_accurate_beta_near_its_zero():
+    # Where B is close to 1, even ln of a B correct to 4 ulps is off by
+    # 4 * 2^-53 absolutely, so relatively by 4 * 2^-53 / |ln B|. Apart from
+    # B(1, 1) = 1 (ln B exactly 0) the smallest |ln B| on the grid is at
+    # (0.25, 171.5), and the tolerance covers it there.
+    with mpmath.workdps(30):
+        values = {
+            (a, b): abs(functions.BETALN.mpmath_fn(*mp(a, b))) for a, b in functions.BETALN.grid()
+        }
+    zeros = [ab for ab, v in values.items() if v == 0]
+    assert zeros == [(1.0, 1.0)]
+    smallest = min((v, ab) for ab, v in values.items() if v != 0)
+    assert smallest[1] == (0.25, 171.5)
+    assert 1.8e-13 < 4 * 2.0**-53 / smallest[0] <= functions.BETALN.tolerance
+
+
+def test_betaln_grid_is_the_beta_grid():
+    assert functions.BETALN.grid() == functions.BETA.grid()
+
+
+def _binom_by_product(n, k):
+    # binom(n, k) for an integer k >= 0 as the exact rational product
+    # prod_{i=1..k} (n - k + i) / i (DLMF 26.3.1's falling-factorial form,
+    # valid for any n): every double is p / q with q a power of 2, so the
+    # numerator prod (p - (k - i) q) and the denominator q^k k! are exact
+    # integers.
+    p, q = Fraction(n).as_integer_ratio()
+    k = int(k)
+    numerator = math.prod(p - (k - i) * q for i in range(1, k + 1))
+    return Fraction(numerator, q**k * math.factorial(k))
+
+
+def test_binom_matches_the_exact_product_for_integer_k():
+    # Every grid point with an integer k from 0 to 100 and no tag that does
+    # not overflow.
+    checked = 0
+    with mpmath.workdps(50):
+        for n, k in functions.BINOM.grid():
+            if k < 0 or k != int(k) or k > 100 or functions._binomcoef_tags(n, k):
+                continue
+            exact = _binom_by_product(n, k)
+            want = mpmath.mpf(exact.numerator) / exact.denominator
+            got = functions.BINOM.mpmath_fn(*mp(n, k))
+            if abs(want) > MAX_DOUBLE:
+                continue  # an overflow point; the tag rule handles it
+            assert got == want if want == 0 else close(got, want), (n, k)
+            checked += 1
+    assert checked == 333  # 360 points, 27 of them overflow
+
+
+@pytest.mark.parametrize(
+    "n, k", [(2.5, 0.5), (10.5, 3.75), (0.5, 0.25), (100.0, 50.5), (20.0, 10.5), (5.0, 2.5)]
+)
+def test_binom_matches_the_euler_integral(n, k):
+    # 1 / binom(n, k) = (n + 1) B(k + 1, n - k + 1)
+    #                 = (n + 1) int_0^1 t^k (1 - t)^(n - k) dt (DLMF 5.12.1)
+    # for k > -1 and n - k > -1.
+    with mpmath.workdps(50):
+        n, k = mp(n, k)
+        integral = mpmath.quad(lambda t: t**k * (1 - t) ** (n - k), [0, 0.5, 1])
+        assert close(functions.BINOM.mpmath_fn(n, k), 1 / ((n + 1) * integral), digits=30)
+
+
+@pytest.mark.parametrize(
+    "n, k",
+    [(-0.5, 0.25), (-2.5, 3.75), (-10.25, 50.5), (-100.5, 1000.5), (-1e-9, 0.5), (1e-9, 0.5),
+     (1e-9, 0.25), (3e-8, 3.75), (1e-12, 0.5), (0.5, 1e5), (30.25, 1e5), (-0.5, 1e5)],
+)  # fmt: skip
+def test_binom_matches_the_reflection_formula(n, k):
+    # For non-integer n, reflecting Gamma(n + 1) and Gamma(n - k + 1) (DLMF
+    # 5.5.3) gives binom(n, k) = sin(pi (n - k)) / (sin(pi n) (k - n) B(k + 1, -n)),
+    # with B from mpmath.beta, right where its arguments' sum is exact.
+    with mpmath.workdps(50):
+        n, k = mp(n, k)
+        assert mpmath.fadd(k + 1, -n) == mpmath.fadd(k + 1, -n, exact=True)
+        route = mpmath.sinpi(n - k) / (mpmath.sinpi(n) * (k - n) * mpmath.beta(k + 1, -n))
+        assert close(functions.BINOM.mpmath_fn(n, k), route)
+
+
+def test_binom_matches_the_exact_form_for_whole_n_and_half_integer_k():
+    # For whole n >= 0 and half-integer k > n, reflecting Gamma(n - k + 1)
+    # (DLMF 5.5.3) gives binom(n, k) = n! sin(pi (k - n)) / (pi poch(k - n, n + 1)):
+    # sin is +-1 and the rest is an exact rational, so only pi is rounded.
+    checked = 0
+    with mpmath.workdps(50):
+        for n, k in functions.BINOM.grid():
+            if not (0 <= n <= 1000 and n == math.floor(n) and k > n and (2 * k) % 2 == 1):
+                continue
+            m, h = int(n), Fraction(k)
+            poch = math.prod(h - m + j for j in range(m + 1))
+            sign = 1 if math.floor(k - n) % 2 == 0 else -1
+            ratio = Fraction(math.factorial(m)) / poch
+            route = sign * mpmath.mpf(ratio.numerator) / ratio.denominator / mpmath.pi
+            assert close(functions.BINOM.mpmath_fn(*mp(n, k)), route)
+            checked += 1
+    assert checked == 28
+
+
+@pytest.mark.parametrize("n, k", [(1e300, 0.5), (1e100, 3.75), (1e50, 10.5), (1e20, -2.5)])
+def test_binom_matches_the_large_n_expansion(n, k):
+    # Gamma(n + 1) / Gamma(n - k + 1) = n^k (1 + k (k - 1) ... ): to first
+    # order binom(n, k) = n^k / Gamma(k + 1) (1 + k (1 - k) / (2 n)) (DLMF
+    # 5.11.13 with a = 1, b = 1 - k), the rest O(k^4 / n^2), below 1e-36 here.
+    with mpmath.workdps(50):
+        n, k = mp(n, k)
+        approx = n**k / mpmath.gamma(k + 1) * (1 + k * (1 - k) / (2 * n))
+        assert close(functions.BINOM.mpmath_fn(n, k), approx, digits=35)
+
+
+@pytest.mark.parametrize("k", [0.5, 3.75, 1000.5, -0.5])
+def test_binom_matches_its_value_at_n_zero_for_tiny_n(k):
+    # binom(0, k) = 1 / (Gamma(k + 1) Gamma(1 - k)) = sin(pi k) / (pi k) (DLMF
+    # 5.5.3), and binom(n, k) = binom(0, k) (1 + O(n)): at n = 1e-300 the two
+    # agree to about 297 digits.
+    with mpmath.workdps(50):
+        n, k = mp(1e-300, k)
+        assert close(functions.BINOM.mpmath_fn(n, k), mpmath.sinpi(k) / (mpmath.pi * k))
+
+
+@pytest.mark.parametrize("n, k", [(0.5, -1.0), (0.5, 1.5), (2.0, 3.0), (-10.25, 3.75), (0.0, 25.0)])
+def test_binom_is_exactly_zero_where_one_over_gamma_is(n, k):
+    # 1 / Gamma(k + 1) or 1 / Gamma(n - k + 1) is 0 at a non-positive
+    # integer argument, and Gamma(n + 1) is finite.
+    with mpmath.workdps(50):
+        assert functions.BINOM.mpmath_fn(*mp(n, k)) == 0
+
+
+def test_binom_poles_are_tagged_by_rule():
+    assert functions._binomcoef_tags(-1.0, 0.5) == [POLE]
+    assert functions._binomcoef_tags(-5.0, 2.0) == [POLE]
+    assert functions._binomcoef_tags(-0.5, 1.0) == []
+    assert functions._binomcoef_tags(0.0, 1.0) == []
+    grid = functions.BINOM.grid()
+    assert len(grid) == len(set(grid)) == 38 * 22 == 836
+    assert sum(1 for n, k in grid if functions._binomcoef_tags(n, k)) == 44
+
+
+def test_mpmath_binomial_needs_the_extra_digits():
+    # Why the route raises the precision: at 50 digits mpmath.binomial
+    # rounds n - k + 1, so binom(1e300, 0.5) and binom(1e-300, 1) come out
+    # wrong (the second is 1e-300 exactly by the product).
+    with mpmath.workdps(50):
+        n, k = mp(1e-300, 1.0)
+        assert not close(mpmath.binomial(n, k), n)
+        assert close(functions.BINOM.mpmath_fn(n, k), n)
+        n, k = mp(1e300, 0.5)
+        right = functions.BINOM.mpmath_fn(n, k)
+        assert close(right, mpmath.sqrt(n) / mpmath.gamma(1.5), digits=40)
+        assert not close(mpmath.binomial(n, k), right)
+
+
 @pytest.mark.parametrize("a, x", [(1, 0.5), (5, 2.0), (500, 100.0), (1000, 2000.0), (20, 20.0)])
 def test_gammainc_matches_finite_sum_for_integer_a(a, x):
     # For integer a, Q(a, x) = e^-x sum_{k<a} x^k / k! (DLMF 8.4.10). At 400
