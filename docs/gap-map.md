@@ -1418,3 +1418,37 @@ same and valid) to verify part 63's spot-check passes.
 ### Effect on the scores
 
 - None: the total stays 780.1 and step 3 (signal processing) 127.5.
+
+## Part 88: special-function datasets for libm, xsf and statrs
+
+Part 88 (Milestone 9, special functions, roadmap step 2) wired nine of
+part 71's spot-checked rows into check crates against datasets, so their
+verdicts now come from the harness instead of a spot check. New datasets
+`j0`, `j1`, `j0_large`, `j1_large` and `k0` were built for the functions
+that had none; real `loggamma` is judged on the `gammaln` dataset
+restricted to x > 0 (and its poles).
+
+- **Pass** (`dataset here, passes`, next `none (no gap found)`, gap 0 as
+  before): libm `erf` (211 points), `erfc` (281), `j0` (263 + 42 large-x),
+  `j1` (263 + 42); statrs `erf_inv` for `erfinv` (263); xsf `bessel_j` for
+  `jv` (120 + 80), `bessel_i` for `iv` (120 + 80 + 96) and `loggamma`
+  (831).
+- **`k0` (xsf `bessel_k0`) is wrong**, new low-severity finding 147:
+  +inf at the smallest subnormal x = 5e-324 and up to 3.9e-4 relative
+  error at odd multiples of 2^-1074 below about 5.6e-314 (165 of 172
+  points pass). Low, because only inputs below about 5.6e-314 are hit.
+  The row goes from gap 0 to gap 1: 3 x 1 / 1 = 3.0, step 2, basis
+  `dataset here, crate wrong`, next `fix (verified)`. It moves from rank
+  173 to rank 79 (after `inv_boxcox`); the rows from the old rank 79 to
+  172 move down one place.
+- Not checked: the `other_matches` of these rows (for example xsf's own
+  `erf`, `bessel_j0` and `bessel_j1`, puruspe, scirs2-special) and complex
+  `loggamma` (its real and imaginary parts pass through zeros, so judging
+  them per part needs a conventions decision by the owner, as for
+  `faddeeva` below the real axis).
+
+### Effect on the scores
+
+- The total goes from 780.1 to 783.1; step 2 (special functions in use)
+  from 94.0 (12 rows) to 97.0 (13 rows). The order of the steps is
+  unchanged.

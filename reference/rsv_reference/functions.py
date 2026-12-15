@@ -1292,6 +1292,183 @@ IV_NONINT = Spec(
     scipy_fn=sc.iv,
 )
 
+# --- j0, j1 (Bessel J of order 0 and 1) -----------------------------------------
+
+# The single-order functions SciPy has besides jv (libm's j0 and j1 match them).
+# Up to |x| = 20 every quarter (exact in binary), small and tiny |x| where J_0 is 1
+# and J_1 is x/2 to double precision, and the subnormal and smallest normal doubles;
+# larger |x|, where the usual methods switch to the Hankel expansion, in their own
+# datasets with the looser tolerance that the rounded phase needs (as jv_large).
+# J_0 is even and J_1 odd, so every point comes with its negative.
+_J01_LARGE_X = (
+    25.0, 30.0, 40.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 500.0, 750.0, 1e3, 2e3, 5e3,
+    1e4, 2e4, 5e4, 1e5, 2e5, 5e5, 1e6,
+)  # fmt: skip
+
+
+def _j01_grid() -> list[tuple[float]]:
+    dense = [i / 4 for i in range(81)]
+    small = [float(f"1e-{k}") for k in range(1, 21)]
+    tiny = [float(f"1e-{k}") for k in range(30, 301, 10)] + [5e-324, 1e-310, 2.0**-1022]
+    positive = dense + small + tiny
+    return [(x,) for x in sorted(set(positive + [-x for x in positive]))]
+
+
+def _j01_large_grid() -> list[tuple[float]]:
+    return [(x,) for x in sorted(_J01_LARGE_X + tuple(-x for x in _J01_LARGE_X))]
+
+
+def _mp_j0(x: mpmath.mpf) -> mpmath.mpf:
+    return mpmath.besselj(0, x)
+
+
+def _mp_j1(x: mpmath.mpf) -> mpmath.mpf:
+    return mpmath.besselj(1, x)
+
+
+_J01_GRID_DESCRIPTION = (
+    "x = 0..20 step 0.25, 10^-k for k = 1..20 and 30..300 step 10, 5e-324, 1e-310 and "
+    "2^-1022, each with its negative"
+)
+_J01_LARGE_GRID_DESCRIPTION = (
+    "|x| in {25, 30, 40, 50, 75, 100, 150, 200, 300, 500, 750, 1e3, 2e3, 5e3, 1e4, 2e4, 5e4, "
+    "1e5, 2e5, 5e5, 1e6}, both signs"
+)
+
+J0 = Spec(
+    name="j0",
+    description="Bessel function of the first kind of order 0, J_0(x), |x| <= 20",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for jv: rounding a quantity proportional to x to a double changes J_0 by the "
+        "condition number |x J_0'/J_0| = |x J_1/J_0| times 2^-53. The grid keeps clear of the "
+        "zeros of J_0 (where the condition number has no bound); on it the condition number "
+        "is at most 284 (x = 11.75, next to the zero at 11.79), so up to 3.2e-14 is "
+        "unavoidable; 1e-13 allows that plus a few ulps of further arithmetic"
+    ),
+    grid_description=_J01_GRID_DESCRIPTION,
+    grid=_j01_grid,
+    mpmath_fn=_mp_j0,
+    scipy_name="scipy.special.j0",
+    scipy_fn=sc.j0,
+)
+
+J1 = Spec(
+    name="j1",
+    description="Bessel function of the first kind of order 1, J_1(x), |x| <= 20",
+    inputs=("x",),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "As for j0, with the condition number |x J_1'/J_1| = |x J_0/J_1 - 1|. The grid keeps "
+        "clear of the zeros of J_1; on it the condition number is at most 562 (x = 16.5, "
+        "next to the zero at 16.47), so up to 6.2e-14 is unavoidable; 2e-13 allows 2x that, "
+        "as iv_nonint. J_1(x) is about x/2 for tiny x, so it is subnormal below about "
+        "|x| = 4.5e-308 (judged relative to 2.2e-308, conventions)"
+    ),
+    grid_description=_J01_GRID_DESCRIPTION,
+    grid=_j01_grid,
+    mpmath_fn=_mp_j1,
+    scipy_name="scipy.special.j1",
+    scipy_fn=sc.j1,
+)
+
+J0_LARGE = Spec(
+    name="j0_large",
+    description="Bessel function of the first kind of order 0, J_0(x), |x| from 25 to 1e6",
+    inputs=("x",),
+    tolerance=5e-10,
+    tolerance_reason=(
+        "As for jv_large: J_0 oscillates with phase about x - pi/4, which cannot be held "
+        "exactly in a double, so a method that rounds it loses the condition number "
+        "|x J_1/J_0| times 2^-53. The grid keeps clear of the zeros of J_0; on it the "
+        "condition number is at most 2.2e6 (x = 1e6), so up to 2.4e-10 is unavoidable; "
+        "5e-10 allows 2x that, the same as jv_large. It is loose for the smaller |x| here: "
+        "the report shows each error"
+    ),
+    grid_description=_J01_LARGE_GRID_DESCRIPTION,
+    grid=_j01_large_grid,
+    mpmath_fn=_mp_j0,
+    scipy_name="scipy.special.j0",
+    scipy_fn=sc.j0,
+)
+
+J1_LARGE = Spec(
+    name="j1_large",
+    description="Bessel function of the first kind of order 1, J_1(x), |x| from 25 to 1e6",
+    inputs=("x",),
+    tolerance=2e-10,
+    tolerance_reason=(
+        "As for j0_large, with the phase about x - 3 pi/4 and the condition number "
+        "|x J_0/J_1 - 1|, at most 4.6e5 on this grid (x = 1e6), so up to 5.1e-11 is "
+        "unavoidable; 2e-10 allows 2x that, rounded up. It is loose for the smaller |x| "
+        "here: the report shows each error"
+    ),
+    grid_description=_J01_LARGE_GRID_DESCRIPTION,
+    grid=_j01_large_grid,
+    mpmath_fn=_mp_j1,
+    scipy_name="scipy.special.j1",
+    scipy_fn=sc.j1,
+)
+
+
+# --- k0 (modified Bessel K of order 0) -----------------------------------------
+
+
+def _k0_grid() -> list[tuple[float]]:
+    # Every quarter up to 25 (exact in binary), decades down to the subnormal
+    # doubles where K_0(x) grows like -ln(x), and large x up to and past the
+    # underflow (K_0(x) is about sqrt(pi/(2x)) e^-x: subnormal from about x = 705.3
+    # and rounded to 0 from about 742.05). x = 0 (K_0 = +inf) and negative x (complex) are
+    # poles by the rule below.
+    dense = [i / 4 for i in range(101)]
+    decades = [float(f"1e-{k}") for k in range(1, 11)] + [
+        float(f"1e-{k}") for k in range(20, 301, 10)
+    ]
+    # 1.5e-323 is an odd multiple of the smallest subnormal, where halving x rounds
+    # (finding 147).
+    tiny = [5e-324, 1.5e-323, 1e-310, 2.0**-1022]
+    large = [30.0, 40.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 500.0, 600.0, 700.0]
+    edge = [705.0, 706.0, 710.0, 720.0, 730.0, 740.0, 742.0, 742.5, 745.0, 750.0, 1e3, 1e10, 1e300]
+    negative = [-1e-300, -0.5, -1.0, -10.0]
+    return [(x,) for x in sorted(set(dense + decades + tiny + large + edge + negative))]
+
+
+def _k0_tags(x: float) -> list[str]:
+    # K_0 has a logarithmic pole at 0 and is complex for x < 0.
+    return [POLE] if x <= 0 else []
+
+
+def _mp_k0(x: mpmath.mpf) -> mpmath.mpf:
+    return mpmath.besselk(0, x)
+
+
+K0 = Spec(
+    name="k0",
+    description="Modified Bessel function of the second kind of order 0, K_0(x)",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for kv: for small x, K_0(x) is about -ln(x/2) - gamma with x exact, and for large "
+        "x about sqrt(pi/(2x)) e^-x with x exact, so a careful method loses only a few ulps "
+        "of arithmetic (the condition number |x K_1/K_0| reaches about 705 where the result "
+        "is still normal, but it only matters for an inexact x). Results below 2.2e-308 are "
+        "judged relative to that number (conventions). 1e-13 as for the other functions"
+    ),
+    grid_description=(
+        "x = 0..25 step 0.25; 10^-k for k = 1..10 and 20..300 step 10; 5e-324, 1.5e-323 "
+        "(finding 147), 1e-310, 2^-1022; x in {30, 40, 50, 75, 100, 150, 200, 300, 500, 600, 700, 705, 706, 710, 720, "
+        "730, 740, 742, 742.5, 745, 750, 1e3, 1e10, 1e300}; x in {-1e-300, -0.5, -1, -10} and "
+        "x = 0 are poles (K_0 is +inf at 0 and complex for x < 0); K_0 is subnormal from about "
+        "x = 705.3 and rounds to 0 from about 742.05"
+    ),
+    grid=_k0_grid,
+    mpmath_fn=_mp_k0,
+    scipy_name="scipy.special.k0",
+    scipy_fn=sc.k0,
+    input_tags=_k0_tags,
+)
+
 
 # --- standard normal distribution ----------------------------------------------
 
@@ -13416,7 +13593,8 @@ FFTCONVOLVE = Spec(
 
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
-    YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, NORM_CDF, NORM_SF, NORM_PPF,
+    YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
+    J0, J1, J0_LARGE, J1_LARGE, K0, NORM_CDF, NORM_SF, NORM_PPF,
     T_CDF, T_SF, T_PPF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,
     WEIBULL_CDF, WEIBULL_SF, WEIBULL_PPF, LOGNORM_CDF, LOGNORM_SF, LOGNORM_PPF,

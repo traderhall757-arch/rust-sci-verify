@@ -153,6 +153,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "check-libm"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "libm",
+]
+
+[[package]]
 name = "check-ndarray-conv"
 version = "0.1.0"
 dependencies = [
@@ -242,6 +250,14 @@ version = "0.1.0"
 dependencies = [
  "harness",
  "windowfunctions",
+]
+
+[[package]]
+name = "check-xsf"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "xsf",
 ]
 
 [[package]]
@@ -1973,6 +1989,16 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "xsf"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a79ffbd60b1726955e20c8c01d055849164c739a10628c56e6cb557822e94f5"
+dependencies = [
+ "num-complex",
+ "num-traits",
+]
 
 [[package]]
 name = "zerocopy"

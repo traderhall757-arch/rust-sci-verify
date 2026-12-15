@@ -2739,7 +2739,7 @@ _Updated at the end of every session. Start here._
     count); scirs2-signal's own `resample` (its own polyphase filter, not
     SciPy's FFT) and `resample_to_length`. Nothing went to any other
     project; next finding number 147.
-  - **Part 87** (this PR): convolution, and the milestone's end.
+  - **Part 87** ([PR #112](https://github.com/traderhall757-arch/rust-sci-verify/pull/112), merged): convolution, and the milestone's end.
     **Datasets:** `convolve`, `correlate` and `fftconvolve` (385 points
     each, one shared grid): 1-D signals of lengths 1, 3, 8, 17 and 33 (part
     82's signals) against five kernels of 1 to 7 taps in mode full, the
@@ -2778,7 +2778,7 @@ _Updated at the end of every session. Start here._
     and dilation. No new finding; nothing went to any other project; next
     finding number 147.
 
-  **Milestone 8 in sum** (parts 80 to 87, PRs #105 to #111 and this one):
+  **Milestone 8 in sum** (parts 80 to 87, PRs #105 to #112):
   28 datasets with 3,910 points, all judged by rule C (80: 63; 81: 525;
   82: 157; 83: 553; 84: 671; 85: 278; 86: 508; 87: 1,155). New conventions:
   rule C itself and its seven shared rules (part 80), complex outputs by
@@ -2805,6 +2805,42 @@ _Updated at the end of every session. Start here._
   `resample_poly` filters (86); the convolution `other_matches` and valid
   mode with a larger kernel (87). Nothing went to any other project; no
   patch was written in this milestone.
+
+- **Milestone 9, special functions** (owner, "Special functions" and
+  "Start Milestone 9", 2026-12-14): parts 88 to 94, one at a time, each
+  merging its own PR. Roadmap step 2.
+  - **Part 88** (this PR): libm, xsf and statrs on special-function
+    datasets. **Datasets:** `j0` and `j1` (263 points each: x = 0..20 step
+    0.25, 10^-k down to 1e-300, 5e-324, 1e-310, 2^-1022, each with its
+    negative; tolerances 1e-13 and 2e-13 from condition numbers 284 and
+    562), `j0_large` and `j1_large` (42 points each, |x| from 25 to 1e6;
+    5e-10 and 2e-10 from condition numbers 2.2e6 and 4.6e5), `k0` (172
+    points: x = 0..25 step 0.25, 10^-k, the smallest subnormals, 30 to
+    1e300 across the underflow from about 705.3; x <= 0 tagged pole by
+    rule; tolerance 1e-13 as for `kv`). Independent checks: J_0 and J_1
+    against Bessel's integral (DLMF 10.9.2) and the Hankel expansion at
+    large x; K_0 against its integral (DLMF 10.32.9) and the small-x
+    expansion; the condition numbers and the underflow points are tested.
+    **Crates:** new `crates/check-libm` (libm 0.2.16, MIT, a port of
+    musl, from FreeBSD msun): `erf` (211 pass), `erfc` (281: 279 pass, 2
+    SciPy wrong), `j0` (263 + 42 pass), `j1` (263 + 42 pass); new
+    `crates/check-xsf` (xsf 0.7.0, BSD-3-Clause): `bessel_j` on `jv` and
+    `jv_large` (200: 199 pass, 1 SciPy wrong), `bessel_i` on `iv`,
+    `iv_large` and `iv_nonint` (296: 278 pass, 1 SciPy wrong, 17
+    conventions), `loggamma` on `gammaln` restricted to x > 0 and its poles
+    (831: 787 pass, 8 SciPy wrong, 36 conventions), `bessel_k0` on `k0`
+    (172: 165 pass, 5 conventions, 2 wrong); statrs `erf_inv` on `erfinv`
+    in `check-statrs` (263: 261 pass, 2 conventions). Part 71's spot-check
+    passes are confirmed for all but `k0`. **New finding 147** (approved,
+    low): xsf `bessel_k0` returns +inf at x = 5e-324 and is off by up to
+    3.9e-4 at odd multiples of 2^-1074 below about 5.6e-314, because
+    0.5 * x rounds before the log (SciPy the same). Gap map: eight rows
+    `dataset here, passes`; `k0` gap 0 to 1, score 3.0; total 780.1 to
+    783.1 (`docs/gap-map.md`, "Part 88"). Not covered: the `other_matches`
+    (xsf's own `erf`, `bessel_j0`, `bessel_j1`, puruspe, scirs2-special);
+    complex `loggamma` (per-part judging near zeros is a conventions
+    decision for the owner); no patch for 147 (none written). Nothing went
+    to any other project; next finding number 148.
 
 ## Next
 
@@ -2876,6 +2912,10 @@ _Updated at the end of every session. Start here._
      `functions.py` may now import `scipy.signal`
      (`scripts/select_datasets.py`). Expected failures name whole points:
      keep arrays short so the lists stay small.
+   - **Milestone 9, special functions** (owner, "Start Milestone 9",
+     2026-12-14): parts 88 to 94, one at a time, each merging its own PR.
+     **88** is done (see above). **Next:** part 89, the Fresnel datasets
+     and the existing Rust Fresnel crates (owner's option B).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
