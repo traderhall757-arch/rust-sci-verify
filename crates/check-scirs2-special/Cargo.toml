@@ -1,0 +1,24 @@
+[package]
+name = "check-scirs2-special"
+version = "0.1.0"
+description = "Verification of the scirs2-special crate against mpmath and SciPy reference data"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+harness.workspace = true
+# Exact pin: a new scirs2-special release is checked by the weekly job first,
+# then adopted here in its own pull request. Without default features (the
+# default only adds Python interop); the release matches scirs2-stats and
+# scirs2-signal.
+scirs2-special = { version = "=0.6.6", default-features = false }
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "check"
+
+[lints]
+workspace = true

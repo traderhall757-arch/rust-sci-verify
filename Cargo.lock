@@ -203,12 +203,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "check-scirs2-special"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "scirs2-special",
+]
+
+[[package]]
 name = "check-scirs2-stats"
 version = "0.1.0"
 dependencies = [
  "harness",
  "scirs2-core",
  "scirs2-stats",
+]
+
+[[package]]
+name = "check-spec-math"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "spec_math",
 ]
 
 [[package]]
@@ -1645,6 +1661,12 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+
+[[package]]
+name = "spec_math"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02ef091d4e8b981dbaa4cc17789d00b53d5d2c001ae689f14e6093f30c529036"
 
 [[package]]
 name = "special"

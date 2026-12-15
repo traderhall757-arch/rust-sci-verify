@@ -1470,6 +1470,183 @@ K0 = Spec(
 )
 
 
+# --- fresnel_s, fresnel_c (Fresnel integrals) -----------------------------------
+
+# S(x) = integral from 0 to x of sin(pi t^2 / 2) dt and C(x) the same with cos
+# (DLMF 7.2.7, 7.2.8); both odd, positive for x > 0, and tending to 1/2 like
+# 1/2 -+ cos or sin(pi x^2 / 2) / (pi x) (DLMF 7.5.10, 7.5.11, 7.12.2). Up to
+# |x| = 20 every quarter (exact in binary), the switch points of the methods in
+# use (Cephes' x^2 = 2.5625, scirs2-special's |x| = 6), a few generic points, small
+# and tiny |x| where S is pi x^3 / 6 and C is x to double precision, and the
+# subnormal doubles; larger |x| in their own datasets, with the looser tolerance a
+# rounded phase pi x^2 / 2 needs (as j0_large). Every point comes with its
+# negative. docs/fresnel-placement-proposal.md (part 70) has the plan.
+_FRESNEL_SMALL_EXTRA = (1.6, 1.6007810593582121, 4.1, 5.95, 6.05, 9.9, 13.7, 19.9)
+_FRESNEL_SQRT_MAX = 1.3407807929942596e154  # sqrt(DBL_MAX): x * x overflows above this
+
+
+def _fresnel_grid() -> list[tuple[float]]:
+    dense = [i / 4 for i in range(81)]
+    small = [float(f"1e-{k}") for k in range(1, 21)]
+    tiny = [float(f"1e-{k}") for k in range(30, 301, 10)] + [5e-324, 1e-310, 2.0**-1022]
+    positive = dense + list(_FRESNEL_SMALL_EXTRA) + small + tiny
+    return [(x,) for x in sorted(set(positive + [-x for x in positive]))]
+
+
+def _fresnel_large_grid() -> list[tuple[float]]:
+    # Round numbers c 10^k (integers here, so pi x^2 / 2 is a multiple of pi / 2 while
+    # x^2 is exact) and numbers with a full mantissa (pi, e, sqrt(2) times 10^k), where
+    # the phase is generic; then sparser decades to the largest double, the point where
+    # x * x overflows and its neighbours, Cephes' switch to the asymptotic form at
+    # 36974, and the infinities.
+    positive = set()
+    for k in range(1, 21):
+        scale = 10.0**k
+        positive |= {c * scale for c in (1.0, 3.3, 6.6, math.pi, math.e, math.sqrt(2))}
+    for k in range(25, 301, 25):
+        positive |= {float(f"1e{k}"), math.pi * float(f"1e{k}")}
+    sq = _FRESNEL_SQRT_MAX
+    positive |= {36973.9, 36974.0, 36974.1, math.nextafter(sq, 0.0), sq}
+    positive |= {math.nextafter(sq, math.inf), 1.7976931348623157e308, math.inf}
+    positive = {x for x in positive if x >= 25.0} | {25.0}
+    return [(x,) for x in sorted(positive | {-x for x in positive})]
+
+
+def _fresnel_extra_digits(x: mpmath.mpf) -> int:
+    # The phase pi x^2 / 2 has about 2 log10|x| digits before the point. mpmath raises
+    # its own precision for them (on the large grid and on 300 random points from 1e5 to
+    # 1e300 the doubles agree with and without these digits, so part 70's note that 50
+    # plain digits disagree from |x| near 1e25 does not show in doubles), but adding
+    # them here keeps the reference from resting on mpmath's internal checks.
+    if not mpmath.isfinite(x) or abs(x) <= 1:
+        return 0
+    return 2 * int(mpmath.ceil(mpmath.log10(abs(x)))) + 10
+
+
+def _mp_fresnel_s(x: mpmath.mpf) -> mpmath.mpf:
+    with mpmath.workdps(mpmath.mp.dps + _fresnel_extra_digits(x)):
+        return +mpmath.fresnels(x)
+
+
+def _mp_fresnel_c(x: mpmath.mpf) -> mpmath.mpf:
+    with mpmath.workdps(mpmath.mp.dps + _fresnel_extra_digits(x)):
+        return +mpmath.fresnelc(x)
+
+
+def fresnel_condition(fn, x: float) -> mpmath.mpf:
+    """|x f'(x) / f(x)| for f = S or C: f'(x) is sin or cos of pi x^2 / 2."""
+    xm = mpmath.mpf(x)
+    trig = mpmath.sin if fn is _mp_fresnel_s else mpmath.cos
+    with mpmath.workdps(mpmath.mp.dps + _fresnel_extra_digits(xm)):
+        return abs(xm * trig(mpmath.pi * xm**2 / 2) / fn(xm))
+
+
+def fresnel_rounding_loss(fn, x: float) -> mpmath.mpf:
+    """The largest relative change of S or C when x moves by one rounding, x (1 +- 2^-53).
+
+    Unlike the condition number this stays bounded at large x, where moving x by a
+    rounding can turn the phase pi x^2 / 2 by more than a full turn: the change is then
+    at most the oscillation, about 2 / (pi x) against a value near 1/2.
+    """
+    xm = mpmath.mpf(x)
+    u = mpmath.mpf(2) ** -53
+    with mpmath.workdps(mpmath.mp.dps + 20):
+        v = fn(xm)
+        change = max(abs(fn(xm * (1 + d)) - v) for d in (u, -u))
+        return change / max(abs(v), mpmath.mpf(2) ** -1022)
+
+
+_FRESNEL_GRID_DESCRIPTION = (
+    "x = 0..20 step 0.25; x in {1.6, 1.6007810593582121, 4.1, 5.95, 6.05, 9.9, 13.7, 19.9}; "
+    "10^-k for k = 1..20 and 30..300 step 10; 5e-324, 1e-310 and 2^-1022; each with its "
+    "negative"
+)
+_FRESNEL_LARGE_GRID_DESCRIPTION = (
+    "|x| = 25; c 10^k >= 25 for k = 1..20 and c in {1, 3.3, 6.6, pi, e, sqrt(2)}; 10^k and "
+    "pi 10^k for k = 25..300 step 25; 36973.9, 36974, 36974.1; sqrt(DBL_MAX) = "
+    "1.3407807929942596e154 and its two neighbours (x * x overflows above it); DBL_MAX; "
+    "infinity (S and C are 1/2 there); all with both signs"
+)
+
+FRESNEL_S = Spec(
+    name="fresnel_s",
+    description="Fresnel sine integral S(x) = integral from 0 to x of sin(pi t^2/2) dt, |x| <= 20",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Rounding a quantity proportional to x to a double changes S by the condition number "
+        "|x S'/S| = |x sin(pi x^2/2) / S| times 2^-53. S has no zero but x = 0 (where the "
+        "condition number tends to 3); on this grid it is at most 38 (x = 19), so up to "
+        "4.3e-15 is unavoidable; 1e-13 allows that plus a few ulps of further arithmetic, as "
+        "j0. S(x) is about pi x^3 / 6 for tiny x, so it is subnormal below about "
+        "|x| = 1.6e-103 (judged relative to 2.2e-308, conventions)"
+    ),
+    grid_description=_FRESNEL_GRID_DESCRIPTION,
+    grid=_fresnel_grid,
+    mpmath_fn=_mp_fresnel_s,
+    scipy_name="scipy.special.fresnel (S)",
+    scipy_fn=lambda x: sc.fresnel(x)[0],
+)
+
+FRESNEL_C = Spec(
+    name="fresnel_c",
+    description="Fresnel cosine integral C(x) = integral from 0 to x of cos(pi t^2/2) dt, |x| <= 20",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for fresnel_s, with the condition number |x C'/C| = |x cos(pi x^2/2) / C|, which "
+        "tends to 1 at x = 0 and is at most 40 on this grid (x = 20), so up to 4.4e-15 is "
+        "unavoidable; 1e-13 allows that plus a few ulps of further arithmetic. C(x) is "
+        "about x for tiny x, so it is subnormal where x is"
+    ),
+    grid_description=_FRESNEL_GRID_DESCRIPTION,
+    grid=_fresnel_grid,
+    mpmath_fn=_mp_fresnel_c,
+    scipy_name="scipy.special.fresnel (C)",
+    scipy_fn=lambda x: sc.fresnel(x)[1],
+)
+
+FRESNEL_S_LARGE = Spec(
+    name="fresnel_s_large",
+    description="Fresnel sine integral S(x), |x| from 25 to infinity",
+    inputs=("x",),
+    tolerance=2.5e-8,
+    tolerance_reason=(
+        "S(x) = 1/2 - f cos(pi x^2/2) - g sin(pi x^2/2) with f about 1/(pi x) (DLMF 7.5.11, "
+        "7.12.2): the phase pi x^2/2 cannot be held exactly in a double, so a method that "
+        "rounds a quantity proportional to x loses what S changes when x moves to "
+        "x (1 +- 2^-53). The condition number |x sin(pi x^2/2) / S| (about 2x) overstates "
+        "that at large x, where the change is at most the oscillation 2/(pi x), so the "
+        "change itself is the measure: on this grid at most 1.24e-8 (x = 1e8; over all x it "
+        "peaks near 1.43e-8, at x about 8.2e7); 2.5e-8 allows 2x the grid's worst, as j0_large. It "
+        "is loose for the smaller and the larger |x| here: the report shows each error"
+    ),
+    grid_description=_FRESNEL_LARGE_GRID_DESCRIPTION,
+    grid=_fresnel_large_grid,
+    mpmath_fn=_mp_fresnel_s,
+    scipy_name="scipy.special.fresnel (S)",
+    scipy_fn=lambda x: sc.fresnel(x)[0],
+)
+
+FRESNEL_C_LARGE = Spec(
+    name="fresnel_c_large",
+    description="Fresnel cosine integral C(x), |x| from 25 to infinity",
+    inputs=("x",),
+    tolerance=2e-8,
+    tolerance_reason=(
+        "As for fresnel_s_large, with C(x) = 1/2 + f sin(pi x^2/2) - g cos(pi x^2/2) (DLMF "
+        "7.5.10): on this grid moving x by a rounding changes C by at most 9.6e-9 (x = "
+        "6.6e7; over all x it also peaks near 1.43e-8); 2e-8 allows 2x that. It is loose for the smaller and the larger |x| "
+        "here: the report shows each error"
+    ),
+    grid_description=_FRESNEL_LARGE_GRID_DESCRIPTION,
+    grid=_fresnel_large_grid,
+    mpmath_fn=_mp_fresnel_c,
+    scipy_name="scipy.special.fresnel (C)",
+    scipy_fn=lambda x: sc.fresnel(x)[1],
+)
+
+
 # --- standard normal distribution ----------------------------------------------
 
 
@@ -13594,7 +13771,8 @@ FFTCONVOLVE = Spec(
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
-    J0, J1, J0_LARGE, J1_LARGE, K0, NORM_CDF, NORM_SF, NORM_PPF,
+    J0, J1, J0_LARGE, J1_LARGE, K0, FRESNEL_S, FRESNEL_C, FRESNEL_S_LARGE, FRESNEL_C_LARGE,
+    NORM_CDF, NORM_SF, NORM_PPF,
     T_CDF, T_SF, T_PPF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,
     WEIBULL_CDF, WEIBULL_SF, WEIBULL_PPF, LOGNORM_CDF, LOGNORM_SF, LOGNORM_PPF,

@@ -1452,3 +1452,24 @@ restricted to x > 0 (and its poles).
 - The total goes from 780.1 to 783.1; step 2 (special functions in use)
   from 94.0 (12 rows) to 97.0 (13 rows). The order of the steps is
   unchanged.
+
+## Part 89: Fresnel datasets for xsf, spec_math and scirs2-special
+
+Part 89 (Milestone 9, roadmap step 2, the owner's option B of
+`docs/fresnel-placement-proposal.md`) built datasets `fresnel_s`,
+`fresnel_c`, `fresnel_s_large` and `fresnel_c_large` and checked the
+Fresnel integrals of three crates against them.
+
+- **xsf `fresnel` passes** all 1,162 points (56 are `SciPy wrong`: SciPy
+  1.18.1 is NaN above sqrt(DBL_MAX)).
+- **scirs2-special `fresnels` and `fresnelc` are wrong**, new high-severity
+  finding 148: silently wrong from |x| = 2.5 to about 1800 and 0 below
+  1e-100 (382 of 1,162 points).
+- **spec_math `Fresnel::fresnel` is wrong**, new medium-severity finding
+  149: NaN for |x| above 7.56e153 (64 of 1,162 points).
+
+### Effect on the scores
+
+- None. Fresnel has no row: no package of the 85-package corpus uses it
+  (part 61), so the gap map has nothing to score. The total stays 783.1.
+  Building a Fresnel for puruspe (issue #20) stays in step 6.

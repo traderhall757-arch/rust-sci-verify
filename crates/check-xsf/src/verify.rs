@@ -33,6 +33,16 @@ fn bessel_i(p: &Point) -> Outcome {
     Outcome::scalar(xsf::bessel_i(p.scalar("nu"), p.scalar("x")))
 }
 
+/// S(x), the first of the pair xsf's real `fresnel` returns.
+fn fresnel_s(p: &Point) -> Outcome {
+    Outcome::scalar(xsf::fresnel(p.scalar("x")).0)
+}
+
+/// C(x), the second of the pair.
+fn fresnel_c(p: &Point) -> Outcome {
+    Outcome::scalar(xsf::fresnel(p.scalar("x")).1)
+}
+
 #[test]
 fn xsf_matches_reference() {
     let results = [
@@ -75,6 +85,30 @@ fn xsf_matches_reference() {
             }],
         }
         .run(|p| Outcome::scalar(xsf::bessel_k0(p.scalar("x")))),
+        Check {
+            function: "xsf::fresnel",
+            dataset: "fresnel_s",
+            expected: &[],
+        }
+        .run(fresnel_s),
+        Check {
+            function: "xsf::fresnel",
+            dataset: "fresnel_s_large",
+            expected: &[],
+        }
+        .run(fresnel_s),
+        Check {
+            function: "xsf::fresnel",
+            dataset: "fresnel_c",
+            expected: &[],
+        }
+        .run(fresnel_c),
+        Check {
+            function: "xsf::fresnel",
+            dataset: "fresnel_c_large",
+            expected: &[],
+        }
+        .run(fresnel_c),
         Check {
             function: "xsf::loggamma",
             dataset: "gammaln",

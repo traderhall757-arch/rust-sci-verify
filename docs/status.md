@@ -2841,6 +2841,44 @@ _Updated at the end of every session. Start here._
     complex `loggamma` (per-part judging near zeros is a conventions
     decision for the owner); no patch for 147 (none written). Nothing went
     to any other project; next finding number 148.
+  - **Part 89** (this PR): the Fresnel integrals Rust already has
+    (owner's option B, part 70). **Datasets:** `fresnel_s` and `fresnel_c`
+    (279 points each: x = 0..20 step 0.25, eight extra points at the
+    crates' branch edges, 10^-k down to 1e-300, 5e-324, 1e-310, 2^-1022, each
+    with its negative; tolerance 1e-13 from condition numbers |x f'/f| up
+    to 38 for S and 40 for C), `fresnel_s_large` and `fresnel_c_large`
+    (302 points each, |x| from 25 through sqrt(DBL_MAX) and DBL_MAX to
+    infinity; tolerances 2.5e-8 and 2e-8, twice the worst rounding loss
+    on the grid, 1.24e-8 for S at 1e8 and 9.6e-9 for C at 6.6e7, as for
+    `j0_large`: x itself is rounded, and the phase pi x^2 / 2 moves by up
+    to about x^2 2^-53). The mpmath route uses 2 log10|x| + 10 extra
+    digits above |x| = 1 as a margin; part 70's note that 50 plain digits
+    disagree from 1e25 did not reproduce in doubles (grid and 300 random
+    points from 1e5 to 1e300 agree). Independent checks: the power series
+    (DLMF 7.6.4, 7.6.6), the erf route (DLMF 7.5.7) and the auxiliary
+    expansions with the phase reduced exactly (DLMF 7.5.10, 7.5.11,
+    7.12.2, 7.12.3); the condition numbers and rounding losses are tested.
+    SciPy 1.18.1 returns NaN above sqrt(DBL_MAX) (x * x overflows): 28
+    `SciPy wrong` points in each large dataset. **Crates:** xsf 0.7.0
+    `fresnel` in `check-xsf` passes all 1,162 points (worst 6.8e-16 up to
+    |x| = 20, 4.5e-9 above; 56 SciPy wrong); new `crates/check-spec-math`
+    (spec_math 0.1.6, Cephes): 279 + 279 pass, large 270 pass and 32 wrong
+    in each; new `crates/check-scirs2-special` (scirs2-special 0.6.6,
+    default features off): `fresnels` 127 of 279 and 262 of 302 pass
+    (152 + 12 wrong), `fresnelc` 83 of 279 and 252 of 302 (196 + 22
+    wrong). **New finding 148** (approved, high): scirs2-special
+    `fresnels` and `fresnelc` are silently wrong from |x| = 2.5 to about
+    1800 (S(6) = -2.4e15, C(10) = 0.5) and return 0 below 1e-100 (C(x) =
+    x there): a power series without enough precision or terms, and wrong
+    asymptotic coefficients. **New finding 149** (approved, medium):
+    spec_math is NaN for |x| above sqrt(DBL_MAX / pi) = 7.56e153 (pi x^2
+    overflows before the sine). Off-grid scan (seed 89, 6,201 points):
+    xsf none, spec_math 376, scirs2 1,965 (S) and 2,571 (C). Gap map:
+    Fresnel has no row (0 corpus packages), total stays 783.1. Not
+    covered: the `fresnel` 0.1.0 crate (Cephes, same code as spec_math per
+    part 70) and few_special_functions; complex arguments and
+    scirs2-special's complex and modified Fresnel functions; no patches
+    written. Nothing went to any other project; next finding number 150.
 
 ## Next
 
@@ -2914,8 +2952,8 @@ _Updated at the end of every session. Start here._
      keep arrays short so the lists stay small.
    - **Milestone 9, special functions** (owner, "Start Milestone 9",
      2026-12-14): parts 88 to 94, one at a time, each merging its own PR.
-     **88** is done (see above). **Next:** part 89, the Fresnel datasets
-     and the existing Rust Fresnel crates (owner's option B).
+     **88** and **89** are done (see above). **Next:** part 90, `binom`,
+     `betaln` and `beta` (draft findings 087, 115 and 139).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
