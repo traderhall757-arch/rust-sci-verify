@@ -2913,6 +2913,37 @@ _Updated at the end of every session. Start here._
     "Part 90"). Not covered: xsf's own `beta` and `betaln`, other statrs
     callers of `ln_gamma` at subnormal x; no patches written. Nothing went
     to any other project; next finding number 151.
+  - **Part 91** (this PR): polygamma and the Faddeeva function at the
+    largest |z|. **Datasets:** `polygamma` (1,344 points: n in {2, 3, 4, 5,
+    6, 8, 10, 15, 20, 30, 50, 75, 100, 125, 150, 170, 171, 172, 200, 250,
+    300} times 64 values of x from 0 (a pole by rule) through 5e-324 to the
+    largest double, crossing the windows of draft 141; 208 `overflow` by
+    rule; tolerance 1e-13, since |x psi^(n+1) / psi^(n)| is at most n + 1,
+    so rounding an argument costs at most 3.4e-14 at n = 300) and
+    `faddeeva_huge` (324 points: x in +-{0, 1e300, 1e305, ..., 1.27e308,
+    ..., the largest double} and y in the same positive values and 0, z = 0
+    left out; tolerance 1e-13 as for `faddeeva`; 556 of the 648 parts are
+    subnormal). The mpmath routes are `mpmath.polygamma` and the existing
+    `faddeeva` route. Independent checks: polygamma against the recurrence
+    shifted to n + 40 and the asymptotic series (DLMF 5.15.5, 5.15.8) at
+    every point of finding 141's table and the grid's ends, against
+    (-1)^(n+1) n! zeta(n + 1, x) where stable, and the closed forms at 1
+    and 1/2; the condition-number bound is tested on the grid;
+    `faddeeva_huge` against the leading term i/(sqrt(pi) z). SciPy 1.18.1
+    is wrong at the same points as xsf on both. **Crates:** xsf 0.7.0
+    `polygamma` in `check-xsf` (1,344: 852 pass, 263 both wrong, 229
+    conventions), `wofz` on `faddeeva` (1,755: 1,753 pass, 2 both wrong)
+    and `faddeeva_huge` (324: 206 pass, 118 both wrong); `check-xsf` now
+    also depends on num-complex 0.4.6 (pinned) for `wofz`'s argument.
+    **Findings approved:** 141 (high: inf or NaN for every n of 171 or
+    more, 0 or lost digits in a window of x for n from 10 to 170, because
+    the result is n! times zeta(n + 1, x), two doubles) and 140 (low: 0
+    where |w| is subnormal, |z| above 1.27e308). Gap map: both rows move
+    to `dataset here, crate wrong`, next `fix (verified)`; total stays 783.1
+    (`docs/gap-map.md`, "Part 91"). Not covered: polygamma at negative x
+    (zeros for even n), `wofz` in the lower half plane (the owner's
+    conventions call, see below); no patches written. Nothing went to any
+    other project; next finding number 151.
 
 ## Next
 
@@ -2986,14 +3017,14 @@ _Updated at the end of every session. Start here._
      keep arrays short so the lists stay small.
    - **Milestone 9, special functions** (owner, "Start Milestone 9",
      2026-12-14): parts 88 to 94, one at a time, each merging its own PR.
-     **88**, **89** and **90** are done (see above). **Next:** part 91,
-     `polygamma` and `wofz` (draft findings 141 and 140).
+     **88** to **91** are done (see above). **Next:** part 92,
+     `expit`, `logit` and `inv_boxcox` (draft findings 084, 142 and 134).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
      095, 114 and 123 to 125 (part 84), 097, 099, 126 and the new 144
      (part 85), the new 145 and 146 (part 86), 087, 115 and 139 and the
-     new 150 (part 90). Root sets use `unordered`
+     new 150 (part 90), 140 and 141 (part 91). Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and

@@ -2,7 +2,7 @@
 
 - **Crate / version:** xsf 0.7.0 (`wofz`, the Faddeeva function w(z) = exp(-z^2) erfc(-iz))
 - **Severity:** low (silently 0, but only where the true value is subnormal, below 4.5e-309; SciPy 1.18.1 gives the same 0)
-- **Status:** draft (part 71 spot check, 2026-12-12; checklist steps 1 to 5 are done and recorded here; it stays a draft until a `check-xsf` crate runs the `faddeeva` dataset, so that an expected failure can cite it)
+- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1 to 5 were done in part 71 (2026-12-12), and part 91 added the `wofz` checks to `check-xsf` on `faddeeva` and the new `faddeeva_huge` dataset, so the expected failures now cite it
 - **Affected inputs:** z in the upper half plane where x + y^2/x (for |x| > y) or y + x^2/y (otherwise) overflows. This needs |z| above about 1.27e308, where |w(z)| is below 4.5e-309. The lower half plane takes the same branch for -z. Every other point checked is within the allowance.
 
 ## Reproduction
@@ -47,4 +47,5 @@ SciPy is wrong in the same way, so the second opinion is a second mpmath route. 
 - Checklist step 2: the repository's Faddeeva route is tested in `reference/tests/test_functions.py`, including `test_faddeeva_asymptotic_series_matches_erfc_route`.
 - Off-grid (part 71 scratch scan): numpy `default_rng(7101)`, |z| log-uniform in [1e300, `f64::MAX`], angle uniform over the upper half plane and its edges, 1,614 points with both parts finite. 12 fail, every one a point where the denominator overflows (error 0.11 to 0.14 relative to the smallest normal double; true values 1.3e-310 to 3.1e-309); SciPy fails at the same 12. All other points are within 1e-13.
 - On the repository's `faddeeva` dataset (1,755 points), the 2 failures are z = (+-`f64::MAX`) + `f64::MAX` i, both also SciPy's (both wrong).
+- On the `faddeeva_huge` dataset (part 91: 324 points, x in +-{0, 1e300, ..., `f64::MAX`} and y in {0, 1e300, ..., `f64::MAX`}, crossing |z| = 1.27e308), 118 points fail, every one a point where x + y^2/x (for |x| > y) or y + x^2/y overflows, and both parts are 0 (lists `WOFZ` and `WOFZ_HUGE` in `crates/check-xsf/src/expected.rs`). The other 206 points pass, including the axes and every point with |z| below 1.27e308. SciPy fails at the same 118. The dataset's mpmath values are tested against the leading term i/(sqrt(pi) z) of the asymptotic series (`test_faddeeva_huge_matches_the_leading_term_of_the_asymptotic_series`).
 - Gap-map row `scipy.special.wofz` (`docs/gap-map/spot-checks.csv`).

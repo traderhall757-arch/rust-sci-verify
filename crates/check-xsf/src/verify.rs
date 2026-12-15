@@ -1,5 +1,7 @@
 use harness::{Check, Dataset, Expected, Outcome, Point, Tag, finish, workspace_root};
 
+use num_complex::Complex64;
+
 use crate::expected;
 
 /// The points of the gammaln dataset where xsf's real `loggamma` is defined:
@@ -41,6 +43,29 @@ fn fresnel_s(p: &Point) -> Outcome {
 /// C(x), the second of the pair.
 fn fresnel_c(p: &Point) -> Outcome {
     Outcome::scalar(xsf::fresnel(p.scalar("x")).1)
+}
+
+/// w(x + iy), the Faddeeva function, as its real and imaginary parts.
+fn wofz(p: &Point) -> Outcome {
+    let w = xsf::wofz(Complex64::new(p.scalar("x"), p.scalar("y")));
+    Outcome::Value(vec![vec![w.re], vec![w.im]])
+}
+
+/// psi^(n)(x); the dataset's orders are whole numbers from 2 to 300, exact
+/// as doubles, so the conversion to `u32` is exact.
+fn polygamma(p: &Point) -> Outcome {
+    let n = p.scalar("n");
+    assert!(
+        n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&n),
+        "order {n} is not a u32"
+    );
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "n is a whole number in the u32 range (asserted above)"
+    )]
+    let n = n as u32;
+    Outcome::scalar(xsf::polygamma(n, p.scalar("x")))
 }
 
 #[test]
@@ -118,6 +143,39 @@ fn xsf_matches_reference() {
             }],
         }
         .run(|p| Outcome::scalar(xsf::binom(p.scalar("n"), p.scalar("k")))),
+        Check {
+            function: "xsf::wofz",
+            dataset: "faddeeva",
+            expected: &[Expected {
+                finding: "140-xsf-wofz-huge",
+                points: expected::WOFZ,
+            }],
+        }
+        .run(wofz),
+        Check {
+            function: "xsf::wofz",
+            dataset: "faddeeva_huge",
+            expected: &[Expected {
+                finding: "140-xsf-wofz-huge",
+                points: expected::WOFZ_HUGE,
+            }],
+        }
+        .run(wofz),
+        Check {
+            function: "xsf::polygamma",
+            dataset: "polygamma",
+            expected: &[
+                Expected {
+                    finding: "141-xsf-polygamma",
+                    points: expected::POLYGAMMA_FACTORIAL,
+                },
+                Expected {
+                    finding: "141-xsf-polygamma",
+                    points: expected::POLYGAMMA_ZETA,
+                },
+            ],
+        }
+        .run(polygamma),
         Check {
             function: "xsf::loggamma",
             dataset: "gammaln",

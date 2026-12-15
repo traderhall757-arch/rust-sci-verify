@@ -15,7 +15,7 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 14,scipy.special.binom,A,special,13,name,xsf,full,"dataset here, crate wrong",087,1,1,scalar,13.0,2,fix (verified)
 15,scipy.signal.find_peaks,A,signal,8,name,find_peaks,full,"dataset here, crate wrong",093,3,2,array or function,12.0,3,fix (verified)
 16,scipy.special.betaln,B,special,4,name,statrs,full,"dataset here, crate wrong",115 150,3,1,scalar,12.0,2,fix (verified)
-17,scipy.special.polygamma,B,special,4,name,xsf,full,spot check wrong,141,3,1,scalar,12.0,2,dataset
+17,scipy.special.polygamma,B,special,4,name,xsf,full,"dataset here, crate wrong",141,3,1,scalar,12.0,2,fix (verified)
 18,scipy.signal.get_window,A,signal,7,name,scirs2-signal,full,"dataset here, crate wrong",092,3,2,array or function,10.5,3,fix (verified)
 19,scipy.signal.hilbert,A,signal,7,name,scirs2-signal,full,"dataset here, crate wrong",091,3,2,array or function,10.5,3,fix (verified)
 20,scipy.signal.welch,A,signal,7,name,welch-sde,partial,"dataset here, crate wrong",094,3,2,array or function,10.5,3,fix (verified)
@@ -79,7 +79,7 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 78,scipy.special.inv_boxcox,B,special,3,name,xsf,full,spot check wrong,134,1,1,scalar,3.0,2,dataset
 79,scipy.special.k0,B,special,3,name,xsf,full,"dataset here, crate wrong",147,1,1,scalar,3.0,2,fix (verified)
 80,scipy.special.logit,B,special,3,name,statrs,full,spot check wrong,142,1,1,scalar,3.0,2,dataset
-81,scipy.special.wofz,B,special,3,name,xsf,full,spot check wrong,140,1,1,scalar,3.0,2,dataset
+81,scipy.special.wofz,B,special,3,name,xsf,full,"dataset here, crate wrong",140,1,1,scalar,3.0,2,fix (verified)
 82,scipy.stats.chi2.cdf,A,stats,3,method,statrs,full,"dataset here, crate wrong",012,1,1,scalar,3.0,1,fix (verified)
 83,scipy.stats.beta.ppf,B,stats,1,method,statrs,full,"dataset here, crate wrong",019 020,3,1,scalar,3.0,1,fix (verified)
 84,scipy.stats.beta.sf,B,stats,1,method,statrs,full,"dataset here, crate wrong",019,3,1,scalar,3.0,1,fix (verified)

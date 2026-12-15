@@ -450,6 +450,65 @@ FADDEEVA = Spec(
 )
 
 
+# The largest |z|, where w(z) = i/(sqrt(pi) z) (1 + 1/(2 z^2) + ...) is a
+# subnormal number (|w| < 4.5e-309 above |z| = 1.27e308): a method that forms
+# |z|^2 / x or |z|^2 / y overflows there (draft finding 140). The values
+# cross 1.27e308, where |z| itself passes the size at which that denominator
+# overflows, and keep both axes and the mirror in x.
+_FADDEEVA_HUGE_Y = [
+    0.0,
+    1e300,
+    1e305,
+    1e306,
+    1e307,
+    5e307,
+    9e307,
+    1e308,
+    1.27e308,
+    1.3e308,
+    1.5e308,
+    1.7e308,
+    1.7976931348623157e308,
+]
+
+
+def _faddeeva_huge_grid() -> list[tuple[float, float]]:
+    positive = [y for y in _FADDEEVA_HUGE_Y if y > 0]
+    xs = sorted([0.0] + positive + [-x for x in positive])
+    # z = 0 is in faddeeva and is not a large argument.
+    return [(x, y) for x in xs for y in _FADDEEVA_HUGE_Y if (x, y) != (0.0, 0.0)]
+
+
+FADDEEVA_HUGE = Spec(
+    name="faddeeva_huge",
+    description=(
+        "Faddeeva function w(z) = exp(-z^2) erfc(-iz) for z = x + iy, y >= 0, with |z| from "
+        "1e300 to the largest double, as its real and imaginary parts"
+    ),
+    inputs=("x", "y"),
+    outputs=("re", "im"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for faddeeva: each part is judged on its own and neither has a zero in the "
+        "closed upper half plane except Im w on x = 0, where it is exactly 0. Here w(z) is "
+        "i/(sqrt(pi) z) to within a relative 1/|z|^2, so Re w = y / (sqrt(pi) |z|^2) and "
+        "Im w = x / (sqrt(pi) |z|^2): a method that scales z before squaring loses only "
+        "rounding. Most values are subnormal and are judged relative to the smallest "
+        "normal double (docs/conventions.md); the others are near it"
+    ),
+    grid_description=(
+        "every pair of x in +-{0, 1e300, 1e305, 1e306, 1e307, 5e307, 9e307, 1e308, 1.27e308, "
+        "1.3e308, 1.5e308, 1.7e308, the largest double} and y in {0, 1e300, 1e305, 1e306, "
+        "1e307, 5e307, 9e307, 1e308, 1.27e308, 1.3e308, 1.5e308, 1.7e308, the largest double}, "
+        "except z = 0"
+    ),
+    grid=_faddeeva_huge_grid,
+    mpmath_fn=_mp_faddeeva,
+    scipy_name="scipy.special.wofz",
+    scipy_fn=_sc_faddeeva,
+)
+
+
 # --- Lambert W -------------------------------------------------------------
 
 
@@ -9924,6 +9983,152 @@ TRIGAMMA = Spec(
     input_tags=_gamma_tags,
 )
 
+# Polygamma psi^(n)(x) for n >= 2 (digamma and trigamma have their own
+# datasets), x > 0. The orders run up to 300 and cross 171, where n! leaves
+# the double range; the x values cross the windows where psi^(n)(x) is a
+# normal number but n! zeta(n + 1, x) has a factor outside the double range
+# (draft finding 141): x up to 1e17 for n = 20, the thousands for n = 100.
+_POLYGAMMA_N = [
+    2,
+    3,
+    4,
+    5,
+    6,
+    8,
+    10,
+    15,
+    20,
+    30,
+    50,
+    75,
+    100,
+    125,
+    150,
+    170,
+    171,
+    172,
+    200,
+    250,
+    300,
+]
+_POLYGAMMA_X = [
+    0.0,
+    5e-324,
+    1e-300,
+    1e-150,
+    1e-100,
+    1e-50,
+    1e-20,
+    1e-10,
+    1e-5,
+    1e-3,
+    1e-2,
+    0.1,
+    0.25,
+    0.5,
+    0.75,
+    1.0,
+    1.25,
+    1.5,
+    2.0,
+    2.5,
+    3.0,
+    4.0,
+    5.0,
+    6.0,
+    7.5,
+    10.0,
+    11.0,
+    15.0,
+    20.0,
+    30.0,
+    50.0,
+    79.0,
+    100.0,
+    140.0,
+    200.0,
+    500.0,
+    1e3,
+    1.8e3,
+    2e3,
+    4.5e3,
+    5e3,
+    7175.0,
+    1e4,
+    3e4,
+    5.6e4,
+    1e5,
+    1e6,
+    2.2e6,
+    1e7,
+    5e7,
+    1e8,
+    1e10,
+    1e12,
+    1e15,
+    1.4e16,
+    5e16,
+    1e17,
+    1e20,
+    2e31,
+    1e50,
+    1e100,
+    1e200,
+    1e300,
+    1.7976931348623157e308,
+]
+
+
+def _polygamma_order_grid() -> list[tuple[float, float]]:
+    return [(float(n), x) for n in _POLYGAMMA_N for x in _POLYGAMMA_X]
+
+
+def _polygamma_tags(n: float, x: float) -> list[str]:
+    # The grid has x >= 0; psi^(n) has a pole at x = 0 (DLMF 5.15.1).
+    return [POLE] if x == 0 else []
+
+
+def _mp_polygamma(n: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    # mpmath.polygamma (recurrence up to a large argument, then the asymptotic
+    # series); tested against an independent route of the same kind written
+    # out in reference/tests and against (-1)^(n+1) n! zeta(n + 1, x) where
+    # that route is stable.
+    return mpmath.polygamma(int(n), x)
+
+
+def _sc_polygamma(n: float, x: float) -> float:
+    return float(sc.polygamma(int(n), x))
+
+
+POLYGAMMA = Spec(
+    name="polygamma",
+    description="Polygamma function psi^(n)(x), the n-th derivative of digamma, for n >= 2 and x >= 0",
+    inputs=("n", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "For x > 0, psi^(n)(x) = (-1)^(n+1) n! sum over k >= 0 of 1/(x + k)^(n+1) (DLMF 5.15.1) "
+        "has terms of one sign, so the recurrence and the asymptotic series add without "
+        "cancellation. The condition number |x psi^(n+1)(x) / psi^(n)(x)| is at most n + 1 "
+        "(each term's ratio x (n+1) / (x + k) is), so rounding an intermediate argument "
+        "such as x + k costs at most (n + 1) 2^-53, 3.4e-14 at n = 300, the largest order "
+        "on the grid. 1e-13 is the tolerance of the other well-conditioned functions and "
+        "allows that loss and a few rounding errors more"
+    ),
+    grid_description=(
+        "every pair of n in {2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 50, 75, 100, 125, 150, 170, "
+        "171, 172, 200, 250, 300} and x in {0 (a pole), 5e-324, 1e-300, 1e-150, 1e-100, 1e-50, "
+        "1e-20, 1e-10, 1e-5, 0.001, 0.01, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, "
+        "5, 6, 7.5, 10, 11, 15, 20, 30, 50, 79, 100, 140, 200, 500, 1e3, 1.8e3, 2e3, 4.5e3, "
+        "5e3, 7175, 1e4, 3e4, 5.6e4, 1e5, 1e6, 2.2e6, 1e7, 5e7, 1e8, 1e10, 1e12, 1e15, "
+        "1.4e16, 5e16, 1e17, 1e20, 2e31, 1e50, 1e100, 1e200, 1e300, the largest double}"
+    ),
+    grid=_polygamma_order_grid,
+    mpmath_fn=_mp_polygamma,
+    scipy_name="scipy.special.polygamma",
+    scipy_fn=_sc_polygamma,
+    input_tags=_polygamma_tags,
+)
+
 # Arrays: peak finding (roadmap step 3; rule C and the shared array rules in
 # docs/conventions.md). The outputs are peak positions, compared exactly, and
 # the peaks' prominences, judged element by element with a scale. Every
@@ -13913,7 +14118,7 @@ FFTCONVOLVE = Spec(
 
 
 ALL: tuple[Spec, ...] = (
-    ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
+    ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
     J0, J1, J0_LARGE, J1_LARGE, K0, FRESNEL_S, FRESNEL_C, FRESNEL_S_LARGE, FRESNEL_C_LARGE,
     BETALN, BINOM,
@@ -13940,7 +14145,7 @@ ALL: tuple[Spec, ...] = (
     BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,
-    GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA,
+    GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
     BUTTER, IIRFILTER, CHEBY2, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
