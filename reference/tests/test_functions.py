@@ -317,6 +317,66 @@ def test_faddeeva_grid_is_mirrored_and_in_the_upper_half_plane():
     } <= set(grid)
 
 
+def _faddeeva_leading_term(x, y):
+    # w(z) = i / (sqrt(pi) z) (1 + 1/(2 z^2) + ...) (DLMF 7.12.1): for
+    # |z| >= 1e300 the second term is below 1e-600 relative, so w is
+    # i z* / (sqrt(pi) |z|^2): Re w = y / (sqrt(pi) |z|^2), Im w = x / (...).
+    d = mpmath.sqrt(mpmath.pi) * (x * x + y * y)
+    return y / d, x / d
+
+
+def test_faddeeva_huge_matches_the_leading_term_of_the_asymptotic_series():
+    with mpmath.workdps(50):
+        for x, y in functions.FADDEEVA_HUGE.grid():
+            re, im = functions.FADDEEVA_HUGE.mpmath_fn(*mp(x, y))
+            lead_re, lead_im = _faddeeva_leading_term(*mp(x, y))
+            if y == 0:
+                # Re w = exp(-x^2), far below any double.
+                assert 0 < re < mpmath.mpf(10) ** -1000, (x, y)
+            else:
+                assert close(re, lead_re), (x, y)
+            if x == 0:
+                assert im == 0
+            else:
+                assert close(im, lead_im), (x, y)
+
+
+def test_faddeeva_huge_values_are_mostly_subnormal():
+    # The tolerance reason: of the 648 parts, 556 are subnormal (judged
+    # relative to the smallest normal double), 36 are 0 (Im w on x = 0, and
+    # Re w = exp(-x^2) on y = 0) and the other 56 are below 1e-300.
+    smallest_normal = 2.0**-1022
+    counts = {"subnormal": 0, "zero": 0, "normal": 0}
+    data = Path(__file__).resolve().parent.parent / "data" / "faddeeva_huge.jsonl"
+    for line in data.read_text().splitlines()[1:]:
+        rec = json.loads(line)
+        for part in ("re", "im"):
+            (v,) = rec["mpmath"][part]
+            v = abs(v)
+            if v == 0:
+                counts["zero"] += 1
+            elif v < smallest_normal:
+                counts["subnormal"] += 1
+            else:
+                assert v < 1e-300
+                counts["normal"] += 1
+    assert counts == {"subnormal": 556, "zero": 36, "normal": 56}
+
+
+def test_faddeeva_huge_grid_is_mirrored_and_crosses_the_overflow_of_the_denominator():
+    grid = functions.FADDEEVA_HUGE.grid()
+    assert len(set(grid)) == len(grid) == 324
+    assert all(y >= 0 for _, y in grid) and (0.0, 0.0) not in grid
+    assert {(-x, y) for x, y in grid} == set(grid)
+    assert min(math.hypot(x, y) for x, y in grid) == 1e300
+    # Both sides of the point where |x| + y^2 / |x| (or y + x^2 / y) first
+    # exceeds the largest double on the diagonal: 9e307 (1 + i) is past it,
+    # 5e307 (1 + i) is not.
+    big = 1.7976931348623157e308
+    assert 9e307 + 9e307 > big > 5e307 + 5e307
+    assert {(9e307, 9e307), (5e307, 5e307), (big, big), (1.27e308, 0.0)} <= set(grid)
+
+
 _NEAREST_NEG_INV_E = -0.36787944117144233
 
 
@@ -3692,6 +3752,121 @@ def test_trigamma_reflection_amplification_is_small():
                 t1 = mpmath.pi**2 / mpmath.sinpi(x) ** 2
                 t2 = functions._mp_trigamma(1 - x)
                 assert (t1 + t2) / (t1 - t2) <= 1.4
+
+
+def _polygamma_by_shift_and_series(n, x, dps):
+    """psi^(n)(x) for x > 0 without mpmath.polygamma: shift up with the
+    recurrence psi^(n)(x) = psi^(n)(x + m) + (-1)^(n+1) n! sum_{k<m} (x + k)^-(n+1)
+    (DLMF 5.15.5), then the asymptotic series (DLMF 5.15.8)
+    psi^(n)(y) ~ (-1)^(n+1) [(n-1)!/y^n + n!/(2 y^(n+1))
+    + sum_k B_2k (2k+n-1)! / ((2k)! y^(2k+n))], summed until a term is below
+    10^-dps relative. With y >= n + 40 the terms shrink at least by a factor
+    of about ((2k + n) / (2 pi y))^2 per step long before the series diverges."""
+    with mpmath.workdps(dps):
+        x = mpmath.mpf(x)
+        m = max(0, int(mpmath.ceil(n + 40 - x)))
+        head = mpmath.fsum(1 / (x + k) ** (n + 1) for k in range(m)) * mpmath.factorial(n)
+        y = x + m
+        tail = mpmath.factorial(n - 1) / y**n + mpmath.factorial(n) / (2 * y ** (n + 1))
+        k = 1
+        while True:
+            term = mpmath.bernoulli(2 * k) * mpmath.factorial(2 * k + n - 1)
+            term /= mpmath.factorial(2 * k) * y ** (2 * k + n)
+            tail += term
+            if abs(term) < abs(tail) * mpmath.mpf(10) ** (-dps):
+                break
+            k += 1
+        return (-1) ** (n + 1) * (head + tail)
+
+
+@pytest.mark.parametrize(
+    "n, x",
+    [
+        (2, 5e-324),
+        (2, 1e-300),
+        (3, 0.25),
+        (4, 1.0),
+        (5, 1e300),
+        (6, 7.5),
+        (10, 2e31),
+        (20, 1.4e16),
+        (30, 0.001),
+        (50, 1e6),
+        (50, 2.2e6),
+        (50, 1e7),
+        (75, 5.6e4),
+        (100, 7175.0),
+        (125, 500.0),
+        (150, 100.0),
+        (170, 79.0),
+        (170, 1e3),
+        (171, 11.0),
+        (171, 200.0),
+        (172, 1.25),
+        (200, 6.0),
+        (250, 30.0),
+        (300, 140.0),
+    ],
+)
+def test_polygamma_matches_the_shifted_asymptotic_series(n, x):
+    # Includes the points of draft finding 141 and the ends of the grid.
+    with mpmath.workdps(50):
+        value = functions.POLYGAMMA.mpmath_fn(*mp(n, x))
+    assert close(value, _polygamma_by_shift_and_series(n, x, 60))
+
+
+@pytest.mark.parametrize(
+    "n, x", [(2, 0.5), (3, 2.5), (5, 1e-5), (30, 0.1), (50, 3.0), (171, 11.0), (200, 6.0)]
+)
+def test_polygamma_matches_the_hurwitz_zeta_route_where_it_is_stable(n, x):
+    # psi^(n)(x) = (-1)^(n+1) n! zeta(n + 1, x) (DLMF 25.11.12). Away from the
+    # region where mpmath's Hurwitz zeta changes with the precision (finding
+    # 141: n = 100, x in the thousands), at 50 and 100 digits.
+    for dps in (50, 100):
+        with mpmath.workdps(dps):
+            zeta = (-1) ** (n + 1) * mpmath.factorial(n) * mpmath.zeta(n + 1, mpmath.mpf(x))
+            assert close(functions.POLYGAMMA.mpmath_fn(*mp(n, x)), zeta)
+
+
+@pytest.mark.parametrize("n", [2, 3, 10, 100, 171, 300])
+def test_polygamma_matches_riemann_zeta_at_one_and_one_half(n):
+    # psi^(n)(1) = (-1)^(n+1) n! zeta(n + 1) and
+    # psi^(n)(1/2) = (-1)^(n+1) n! (2^(n+1) - 1) zeta(n + 1) (DLMF 5.15.2, 5.15.3).
+    with mpmath.workdps(50):
+        base = (-1) ** (n + 1) * mpmath.factorial(n) * mpmath.zeta(n + 1)
+        assert close(functions.POLYGAMMA.mpmath_fn(*mp(n, 1.0)), base)
+        half = base * (mpmath.mpf(2) ** (n + 1) - 1)
+        assert close(functions.POLYGAMMA.mpmath_fn(*mp(n, 0.5)), half)
+
+
+def test_polygamma_condition_number_is_at_most_n_plus_one():
+    # The tolerance reason: |x psi^(n+1)(x) / psi^(n)(x)| <= n + 1 for x > 0,
+    # checked at every finite point of the grid where psi^(n) is a normal
+    # double, and the loss (n + 1) 2^-53 at n = 300 against the tolerance.
+    with mpmath.workdps(30):
+        for n, x in functions.POLYGAMMA.grid():
+            if x == 0:
+                continue
+            n, x = int(n), mpmath.mpf(x)
+            value = mpmath.polygamma(n, x)
+            if not 2.0**-1022 < abs(value) < 1.7976931348623157e308:
+                continue
+            kappa = abs(x * mpmath.polygamma(n + 1, x) / value)
+            # n + 1 is the limit x -> 0, met to working precision at tiny x.
+            assert kappa <= (n + 1) * (1 + mpmath.mpf(10) ** -25), (n, x)
+    assert 3.3e-14 < 301 * 2.0**-53 < 3.4e-14 < functions.POLYGAMMA.tolerance
+
+
+def test_polygamma_grid_and_tags():
+    grid = functions.POLYGAMMA.grid()
+    assert len(set(grid)) == len(grid) == 21 * 64
+    assert all(n == int(n) and 2 <= n <= 300 for n, _ in grid)
+    assert all(x >= 0 for _, x in grid)
+    poles = [p for p in grid if POLE in functions.POLYGAMMA.input_tags(*p)]
+    assert poles == [(float(n), 0.0) for n in functions._POLYGAMMA_N]
+    # The points of draft finding 141's table are on the grid.
+    assert {(100.0, 7175.0), (50.0, 1e7), (170.0, 1e3), (50.0, 1e6), (10.0, 2e31)} <= set(grid)
+    assert {(171.0, 11.0), (171.0, 200.0), (200.0, 6.0)} <= set(grid)
 
 
 def test_polygamma_grids_and_poles():

@@ -1505,3 +1505,33 @@ now approved.
   wrong` and next step from `dataset` to `fix (verified)`; `betaln` also
   lists finding 150. Gaps and severities are unchanged (binom 1, betaln 3,
   beta 3), so no score, rank or total changes: the total stays 783.1.
+
+## Part 91: polygamma and wofz datasets for xsf
+
+Part 91 (Milestone 9, roadmap step 2) built datasets `polygamma` (1,344
+points: orders 2 to 300 times x from 0 to the largest double) and
+`faddeeva_huge` (324 points, |z| from 1e300 to the largest double) and
+checked xsf `polygamma` and `wofz` against them (`wofz` also on the
+existing `faddeeva` dataset). Both rows were spot checks before; their
+drafts are now approved.
+
+- **`polygamma` (xsf `polygamma`) is wrong**, finding 141 (approved,
+  high): 263 of 1,344 points fail. Every order of 171 or more gives inf or
+  NaN where the true value is finite or 0 (220 points); for orders 10 to
+  170 a window of x gives 0 or loses digits (43). SciPy 1.18.1 is wrong
+  at the same points.
+- **`wofz` (xsf `wofz`) is wrong where |z| is above 1.27e308**, finding
+  140 (approved, low): 2 of 1,755 points on `faddeeva` and 118 of 324 on
+  `faddeeva_huge`, all where the true value is subnormal and xsf returns
+  0. SciPy is wrong at the same points.
+- Not checked: polygamma at negative x (for even n its zeros make a
+  single relative tolerance unfair, as for digamma), and `wofz` in the
+  lower half plane (left to the owner as a conventions decision, see
+  `docs/status.md`).
+
+### Effect on the scores
+
+- The two rows change basis from a spot check to `dataset here, crate
+  wrong` and next step from `dataset` to `fix (verified)`. Gaps and
+  severities are unchanged (polygamma 3, wofz 1), so no score, rank or
+  total changes: the total stays 783.1.

@@ -2,7 +2,7 @@
 
 - **Crate / version:** xsf 0.7.0 (`polygamma`)
 - **Severity:** high (silently wrong: `polygamma(100, 7175)` is -0 instead of -2.46e-230, and `polygamma(171, 11)` is inf instead of 9.42e129; SciPy 1.18.1 gives the same values)
-- **Status:** draft (part 71 spot check, 2026-12-12; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers order n of 2 or more, so the mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1, 3, 4 and 5 were done in part 71 (2026-12-12); part 91 added the `polygamma` dataset, whose mpmath route is tested in `reference/tests/test_functions.py` (step 2), and the `polygamma` check to `check-xsf`, so the expected failures now cite it
 - **Affected inputs:**
   - Every n of 171 or more: inf or -inf where the true value is finite, and NaN where it underflows.
   - For n from about 10 to 170: a window of x where the result is 0 but the true value is a normal or subnormal number. The window is about 1.4e16 to 1e17 for n = 20, 2.2e6 to 5e7 for n = 50, 1.8e3 to 5.6e4 for n = 100, 140 to 7.1e3 for n = 150, and 79 to 4.5e3 for n = 170. Just below the window a few digits are lost (2.3e-11 at n = 10, x = 2e31).
@@ -66,4 +66,6 @@ SciPy is wrong in the same way, so the second opinion is a second mpmath route.
   - A grid of 801 x values per n, log-spaced over [1, 1e40], gave the windows listed under "Affected inputs".
 - Allowance: max(1e-13, 2 kappa 2^-53) with kappa = |x psi^(n+1)(x) / psi^(n)(x)|.
 - n = 0 and n = 1 pass the repository's `digamma` and `trigamma` datasets (918 and 882 points within tolerance; the rest are pole conventions).
+- On the `polygamma` dataset (part 91; tolerance 1e-13, which covers the loss (n + 1) 2^-53 that the condition number allows at n = 300): 263 of 1,344 points fail, all also SciPy's (both wrong). 220 are at n of 171 or more (list `POLYGAMMA_FACTORIAL` in `crates/check-xsf/src/expected.rs`): +inf or -inf where the true value is finite (47), NaN where it is a normal or subnormal number (46) and NaN where it rounds to 0 (127). 43 are at n from 10 to 170 (list `POLYGAMMA_ZETA`): 0 where the true value is normal or subnormal (40), and digits lost just below the window (3: (10, 2e31) at 2.3e-11, (50, 2.2e6) at 0.44, (150, 100) at 1.0e-12). The 229 conventions are the poles at x = 0 (21) and 208 `overflow` points where xsf returns an infinity of the right sign. The other 852 points pass.
+- The dataset's mpmath route (`mpmath.polygamma`) is tested against the recurrence shifted up to n + 40 followed by the asymptotic series (DLMF 5.15.5, 5.15.8) at 21 points including every point in the table above, against (-1)^(n+1) n! zeta(n + 1, x) where that is stable, and against the closed forms at x = 1 and 1/2 (DLMF 5.15.2, 5.15.3).
 - Gap-map row `scipy.special.polygamma` (`docs/gap-map/spot-checks.csv`).
