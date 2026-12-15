@@ -1,0 +1,24 @@
+[package]
+name = "check-spec-math"
+version = "0.1.0"
+description = "Verification of the spec_math crate against mpmath and SciPy reference data"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+harness.workspace = true
+# Exact pin: a new spec_math release is checked by the weekly job first, then
+# adopted here in its own pull request. spec_math (MIT OR Apache-2.0) is a Rust
+# re-implementation of the Cephes library; only its Fresnel integrals are
+# checked, and nothing is ported from it (rule 7).
+spec_math = "=0.1.6"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "check"
+
+[lints]
+workspace = true

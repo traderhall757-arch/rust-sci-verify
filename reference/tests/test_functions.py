@@ -1011,6 +1011,153 @@ def test_k0_poles_are_tagged_by_rule_and_underflow_is_where_the_grid_says():
         assert to_f64(mpmath.besselk(0, 742.5)) == 0.0
 
 
+@pytest.mark.parametrize("x", [-19.9, -1e-5, 1e-300, 0.5, 1.6, 5.95, 13.7, 20.0])
+def test_fresnel_match_power_series(x):
+    # C(x) = sum (-1)^n (pi/2)^(2n) x^(4n+1) / ((2n)! (4n+1)) and
+    # S(x) = sum (-1)^n (pi/2)^(2n+1) x^(4n+3) / ((2n+1)! (4n+3)) (DLMF 7.6.4, 7.6.6),
+    # i.e. sum over k of (-1)^(k(k-1)/2) (pi/2)^k x^(2k+1) / (k! (2k+1)), k even for C and
+    # odd for S. The terms reach about e^(pi x^2 / 2), 1e273 at x = 20, so the sums run
+    # with that many extra digits.
+    with mpmath.workdps(50 + int(1.4 * x * x)):
+        xm = mpmath.mpf(x)
+        sums, term, k = [mpmath.mpf(0), mpmath.mpf(0)], xm, 0  # term = (pi/2)^k x^(2k+1) / k!
+        while k < 8 or abs(term) > abs(xm) * mpmath.mpf(10) ** -60:
+            sign = -1 if (k // 2) % 2 else 1
+            sums[k % 2] += sign * term / (2 * k + 1)
+            k += 1
+            term *= mpmath.pi / 2 * xm**2 / k
+        c, s = sums
+    with mpmath.workdps(50):
+        assert close(functions._mp_fresnel_s(mpmath.mpf(x)), s, digits=40), x
+        assert close(functions._mp_fresnel_c(mpmath.mpf(x)), c, digits=40), x
+
+
+@pytest.mark.parametrize("x", [0.25, -2.0, 6.05, 31.4, -66.0])
+def test_fresnel_match_erf_route(x):
+    # C(x) + i S(x) = (1 + i)/2 erf(sqrt(pi)/2 (1 - i) x) (DLMF 7.5.7 with 7.2.6).
+    with mpmath.workdps(50):
+        z = (1 + 1j) / 2 * mpmath.erf(mpmath.sqrt(mpmath.pi) / 2 * (1 - 1j) * mpmath.mpf(x))
+        assert close(functions._mp_fresnel_c(mpmath.mpf(x)), z.real, digits=40), x
+        assert close(functions._mp_fresnel_s(mpmath.mpf(x)), z.imag, digits=40), x
+
+
+def _fresnel_asymptotic(x: float) -> tuple[mpmath.mpf, mpmath.mpf]:
+    # S and C from the auxiliary functions f and g (DLMF 7.5.10, 7.5.11) and their
+    # asymptotic expansions (DLMF 7.12.2, 7.12.3), summed while the terms decrease. The
+    # phase pi x^2 / 2 is reduced exactly: x is a double, so x^2 / 2 is a dyadic
+    # rational and its remainder mod 4 is exact, which keeps this route clear of the
+    # extra digits the mpmath route needs.
+    ax = abs(x)
+    r = (Fraction(ax) ** 2 / 2) % 4
+    with mpmath.workdps(60):
+        xm = mpmath.mpf(ax)
+        w = mpmath.pi * xm**2
+        phase = mpmath.pi * mpmath.mpf(r.numerator) / r.denominator
+        f = g = mpmath.mpf(0)
+        tf, tg, m = 1 / (mpmath.pi * xm), 1 / (mpmath.pi**2 * xm**3), 0
+        while abs(tf) > mpmath.mpf(10) ** -60:
+            f, g = f + tf, g + tg
+            m += 1
+            # 1 * 3 * ... * (4m - 1) and 1 * 3 * ... * (4m + 1): two odd factors each.
+            tf *= -(4 * m - 3) * (4 * m - 1) / w**2
+            tg *= -(4 * m - 1) * (4 * m + 1) / w**2
+        sign = -1 if x < 0 else 1
+        s = mpmath.mpf(1) / 2 - f * mpmath.cos(phase) - g * mpmath.sin(phase)
+        c = mpmath.mpf(1) / 2 + f * mpmath.sin(phase) - g * mpmath.cos(phase)
+        return sign * s, sign * c
+
+
+@pytest.mark.parametrize(
+    "x", [1e3, -8.2e7, 6.6e8, math.pi * 1e25, 1e300, -functions._FRESNEL_SQRT_MAX,
+          1.7976931348623157e308],
+)  # fmt: skip
+def test_fresnel_match_asymptotic_expansion_at_large_x(x):
+    s, c = _fresnel_asymptotic(x)
+    with mpmath.workdps(50):
+        assert close(functions._mp_fresnel_s(mpmath.mpf(x)), s, digits=40), x
+        assert close(functions._mp_fresnel_c(mpmath.mpf(x)), c, digits=40), x
+
+
+def test_fresnel_at_the_infinities_and_the_extra_digits():
+    for fn in (functions._mp_fresnel_s, functions._mp_fresnel_c):
+        assert fn(mpmath.inf) == mpmath.mpf(1) / 2
+        assert fn(-mpmath.inf) == -mpmath.mpf(1) / 2
+    assert functions._fresnel_extra_digits(mpmath.mpf(0.5)) == 0
+    assert functions._fresnel_extra_digits(mpmath.inf) == 0
+    assert functions._fresnel_extra_digits(mpmath.mpf(1e25)) == 60
+    assert functions._fresnel_extra_digits(mpmath.mpf(1.7976931348623157e308)) == 628
+    # mpmath raises its own precision for the phase, so the extra digits are a margin:
+    # with or without them the doubles agree (the reason in _fresnel_extra_digits).
+    for x in (math.pi * 1e25, 3.3e17, 1e300):
+        for fn, plain in (
+            (functions._mp_fresnel_s, mpmath.fresnels),
+            (functions._mp_fresnel_c, mpmath.fresnelc),
+        ):
+            with mpmath.workdps(50):
+                assert to_f64(fn(mpmath.mpf(x))) == to_f64(plain(mpmath.mpf(x))), x
+
+
+def test_fresnel_grids_are_symmetric_and_reach_where_the_descriptions_say():
+    for grid in (functions._fresnel_grid, functions._fresnel_large_grid):
+        xs = {x for (x,) in grid()}
+        assert xs == {-x for x in xs}
+    small = {x for (x,) in functions._fresnel_grid()}
+    assert {0.0, 5e-324, 2.0**-1022, 1.6007810593582121, 20.0} <= small and max(small) == 20.0
+    large = {x for (x,) in functions._fresnel_large_grid()}
+    sq = functions._FRESNEL_SQRT_MAX
+    assert sq == math.sqrt(1.7976931348623157e308)
+    assert min(x for x in large if x > 0) == 25.0
+    assert {36974.0, sq, math.nextafter(sq, 0.0), math.nextafter(sq, math.inf)} <= large
+    up = math.nextafter(sq, math.inf)
+    assert sq * sq < math.inf and up * up == math.inf
+    assert {1.7976931348623157e308, math.inf} <= large
+
+
+@pytest.mark.parametrize(
+    "spec, worst_x, bound",
+    [(functions.FRESNEL_S, 19.0, 38.0), (functions.FRESNEL_C, 20.0, 40.0)],
+)
+def test_fresnel_condition_numbers_match_the_tolerance_reasons(spec, worst_x, bound):
+    # As for j0: the largest |x f'/f| at a normal point of the grid (x = 0 and the
+    # subnormal S at tiny x are judged relative to 2.2e-308 instead).
+    fn = spec.mpmath_fn
+    with mpmath.workdps(30):
+        worst, at = max(
+            (functions.fresnel_condition(fn, x), x)
+            for (x,) in spec.grid()
+            if abs(fn(mpmath.mpf(x))) >= mpmath.mpf(2) ** -1022
+        )
+    assert at == worst_x and bound <= worst < bound * 1.001
+    assert spec.tolerance >= 2 * worst * 2.0**-53
+
+
+@pytest.mark.parametrize(
+    "spec, worst_x, bound",
+    [(functions.FRESNEL_S_LARGE, 1e8, 1.24e-8), (functions.FRESNEL_C_LARGE, 6.6e7, 9.64e-9)],
+)
+def test_fresnel_large_rounding_losses_match_the_tolerance_reasons(spec, worst_x, bound):
+    fn = spec.mpmath_fn
+    with mpmath.workdps(30):
+        worst, at = max(
+            (functions.fresnel_rounding_loss(fn, x), abs(x))
+            for (x,) in spec.grid()
+            if math.isfinite(x)
+        )
+    assert at == worst_x and bound * 0.99 < worst <= bound
+    assert spec.tolerance >= 2 * worst
+
+
+def test_fresnel_rounding_loss_is_the_condition_number_at_moderate_x():
+    # Where moving x by a rounding turns the phase by little, the change is the
+    # condition number times 2^-53 (to first order), so the two measures agree.
+    with mpmath.workdps(30):
+        for fn in (functions._mp_fresnel_s, functions._mp_fresnel_c):
+            for x in (2.5, 31.4, 1000.3):
+                loss = functions.fresnel_rounding_loss(fn, x)
+                linear = functions.fresnel_condition(fn, x) * mpmath.mpf(2) ** -53
+                assert abs(loss - linear) <= linear * 1e-6, (x, loss, linear)
+
+
 def test_grids_have_no_duplicates():
     for spec in functions.ALL:
         grid = list(spec.grid())
