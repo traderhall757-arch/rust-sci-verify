@@ -912,6 +912,186 @@ def test_mpmath_binomial_needs_the_extra_digits():
         assert not close(mpmath.binomial(n, k), right)
 
 
+def _expit_points():
+    return [x for (x,) in functions.EXPIT.grid()]
+
+
+def test_expit_matches_the_tanh_route():
+    # expit(x) = (1 + tanh(x / 2)) / 2 (both are 1 / (1 + e^-x)). For x < 0,
+    # 1 + tanh(x / 2) cancels to about e^x, so the working precision grows
+    # with |x| / ln 10; beyond |x| = 1000 the next test covers the limits.
+    spec = functions.EXPIT
+    for x in _expit_points():
+        if not abs(x) <= 1000:
+            continue
+        with mpmath.workdps(60 + int(abs(x) / 2.3)):
+            route = (1 + mpmath.tanh(mpmath.mpf(x) / 2)) / 2
+        with mpmath.workdps(50):
+            assert close(spec.mpmath_fn(*mp(x)), route), x
+
+
+def test_expit_tail_matches_the_series_and_the_ends_are_its_limits():
+    # For x < -700, 1 / (1 + e^-x) = e^x - e^(2x) + e^(3x) - ..., and e^(3x)
+    # is below 1e-900 relative; beyond |x| = 1000 the result is e^x (below
+    # 1e-434) or 1 - e^-x, which round to 0 and 1.
+    spec = functions.EXPIT
+    with mpmath.workdps(50):
+        for x in _expit_points():
+            v = spec.mpmath_fn(*mp(x))
+            if -1000 <= x < -700:
+                e = mpmath.exp(mpmath.mpf(x))
+                assert close(v, e - e * e), x
+            elif x < -1000:
+                assert 0 <= v < mpmath.mpf(10) ** -434 and to_f64(v) == 0.0, x
+            elif x > 1000:
+                assert to_f64(v) == 1.0 and v <= 1, x
+
+
+def test_expit_grid_crosses_the_overflow_of_exp_and_the_underflow_to_zero():
+    # e^-x overflows below about -709.78 (draft finding 084), and the result
+    # is a subnormal number from about -708.4 down to -745.13, then 0.
+    points = _expit_points()
+    assert len(points) == len(set(points)) == 625
+    assert -math.inf in points and math.inf in points and 0.0 in points
+    with pytest.raises(OverflowError):
+        math.exp(709.79)
+    assert math.exp(709.78) < math.inf
+    smallest_normal = 2.0**-1022
+    with mpmath.workdps(50):
+        values = {x: to_f64(functions.EXPIT.mpmath_fn(*mp(x))) for x in points if x < -700}
+    assert 0 < values[-745.13] < smallest_normal and values[-745.14] == 0.0
+    assert values[-708.0] > smallest_normal > values[-709.0] > 0
+    assert sum(1 for v in values.values() if 0 < v < smallest_normal) == 20
+
+
+def test_logit_matches_the_ratio_at_400_digits():
+    # log(p / (1 - p)) at 400 digits, where 1 - p is exact for every double
+    # p (it needs at most 1,075 bits) and the log of a ratio within 2.2e-16
+    # of 1 still keeps over 380 digits; the route uses atanh near 1/2 and
+    # log p - log1p(-p) elsewhere.
+    spec = functions.LOGIT
+    for (p,) in spec.grid():
+        if functions._logit_tags(p):
+            continue
+        with mpmath.workdps(400):
+            pm = mpmath.mpf(p)
+            ratio = mpmath.log(pm / (1 - pm))
+        with mpmath.workdps(50):
+            assert close(spec.mpmath_fn(*mp(p)), ratio), p
+
+
+def test_logit_routes_agree_where_they_meet():
+    # Both of the route's formulas at 1/4, 3/4 and the grid's points between
+    # (where log p - log1p(-p) loses at most 16 of 60 digits to cancellation).
+    for (p,) in functions.LOGIT.grid():
+        if 0.25 <= p <= 0.75:
+            with mpmath.workdps(60):
+                pm = mpmath.mpf(p)
+                logs = mpmath.log(pm) - mpmath.log1p(-pm)
+            with mpmath.workdps(50):
+                assert close(functions.LOGIT.mpmath_fn(*mp(p)), logs, digits=40), p
+
+
+def test_logit_is_odd_about_one_half_and_its_poles_are_tagged_by_rule():
+    # logit(1 - p) = -logit(p); 1 - p is exact for p in [1/2, 1].
+    assert functions._logit_tags(0.0) == functions._logit_tags(1.0) == [POLE]
+    assert functions._logit_tags(0.5) == functions._logit_tags(5e-324) == []
+    grid = [p for (p,) in functions.LOGIT.grid()]
+    assert len(grid) == len(set(grid)) == 351 and min(grid) == 0.0 and max(grid) == 1.0
+    with mpmath.workdps(50):
+        for p in grid:
+            if 0.5 <= p < 1:
+                q = 1 - p
+                assert q + p == 1.0
+                assert close(
+                    functions.LOGIT.mpmath_fn(*mp(q)), -functions.LOGIT.mpmath_fn(*mp(p))
+                ), p
+
+
+def test_logit_grid_has_the_doubles_next_to_one_half():
+    # Draft finding 142: the ratio p / (1 - p) is rounded before the log, so
+    # the points closest to 1/2 carry the largest relative error.
+    grid = {p for (p,) in functions.LOGIT.grid()}
+    assert {0.49999999999999994, 0.5000000000000001, 0.5000000000000002} <= grid
+    assert 0.49999999999999994 == 0.5 - 2.0**-54 and 0.5000000000000001 == 0.5 + 2.0**-53
+    assert {math.nextafter(0.3, 0.0), math.nextafter(0.65, 1.0), 1 - 2.0**-53} <= grid
+
+
+def _inv_boxcox_log(y, lam):
+    # E = log1p(lambda y) / lambda (y at lambda = 0), the log of the result.
+    with mpmath.workdps(50):
+        y, lam = mp(y, lam)
+        return y if lam == 0 else mpmath.log1p(lam * y) / lam
+
+
+def test_inv_boxcox_matches_the_power_at_3000_bits():
+    # (1 + lambda y)^(1/lambda) with 1 + lambda y formed exactly: lambda y
+    # is at least 2^-2148 in size, so 3,000 bits keep it and 850 more.
+    spec = functions.INV_BOXCOX
+    for y, lam in spec.grid():
+        if lam == 0:
+            continue
+        with mpmath.workprec(3000):
+            ym, lm = mpmath.mpf(y), mpmath.mpf(lam)
+            route = (1 + lm * ym) ** (1 / lm)
+        with mpmath.workdps(50):
+            assert close(spec.mpmath_fn(*mp(y, lam)), route), (y, lam)
+
+
+def test_inv_boxcox_matches_the_series_for_tiny_lambda_y():
+    # log1p(t) / lambda = y (1 - t/2 + t^2/3 - ...) with t = lambda y; for
+    # |t| < 1e-3 twenty terms are far below 1e-50 relative. This is the route
+    # that does not form lambda y in doubles (draft finding 134).
+    spec = functions.INV_BOXCOX
+    checked = 0
+    for y, lam in spec.grid():
+        if not 0 < abs(lam * y) < 1e-3 and not (lam != 0 and y != 0 and lam * y == 0):
+            continue
+        with mpmath.workdps(60):
+            ym, lm = mpmath.mpf(y), mpmath.mpf(lam)
+            t = lm * ym
+            route = mpmath.exp(ym * mpmath.fsum((-t) ** k / (k + 1) for k in range(20)))
+        with mpmath.workdps(50):
+            assert close(spec.mpmath_fn(*mp(y, lam)), route), (y, lam)
+        checked += 1
+    assert checked > 700
+
+
+def test_inv_boxcox_at_lambda_zero_is_exp_and_matches_finding_134():
+    spec = functions.INV_BOXCOX
+    with mpmath.workdps(50):
+        assert spec.mpmath_fn(*mp(2.0, 0.0)) == mpmath.exp(2)
+        # The table of draft finding 134.
+        for y, lam, true in [
+            (0.3, 5e-324, 1.3498588075760032),
+            (1.1, 5e-324, 3.0041660239464334),
+            (5.55, 5e-324, 257.23755590577474),
+            (1.1, 1e-320, 3.0041660239464334),
+            (0.3, 1e-300, 1.3498588075760032),
+        ]:
+            assert to_f64(spec.mpmath_fn(*mp(y, lam))) == true
+
+
+def test_inv_boxcox_grid_keeps_one_plus_lambda_y_positive_and_the_tolerance_bound():
+    # The tolerance reason: a sound evaluation of e^E, E = log1p(lambda y) /
+    # lambda, loses about (3|E| + |y / (1 + lambda y)| + 2) 2^-53; on the grid
+    # |E| <= 100.5 and the bound is at most 4.5e-14, below the tolerance.
+    spec = functions.INV_BOXCOX
+    grid = spec.grid()
+    assert len(grid) == len(set(grid)) == 1261
+    assert all(1 + Fraction(lam) * Fraction(y) > 0 for y, lam in grid)
+    # 33 x 41 pairs, of which 1 + lambda y <= 0 removes 92.
+    assert 33 * 41 - len(grid) == 92
+    worst_e, worst_bound = 0.0, 0.0
+    for y, lam in grid:
+        e = abs(_inv_boxcox_log(y, lam))
+        kappa = abs(Fraction(y) / (1 + Fraction(lam) * Fraction(y)))
+        worst_e = max(worst_e, float(e))
+        worst_bound = max(worst_bound, (3 * float(e) + float(kappa) + 2) * 2.0**-53)
+    assert 100 < worst_e <= 100.51
+    assert worst_bound <= 4.5e-14 < spec.tolerance
+
+
 @pytest.mark.parametrize("a, x", [(1, 0.5), (5, 2.0), (500, 100.0), (1000, 2000.0), (20, 20.0)])
 def test_gammainc_matches_finite_sum_for_integer_a(a, x):
     # For integer a, Q(a, x) = e^-x sum_{k<a} x^k / k! (DLMF 8.4.10). At 400

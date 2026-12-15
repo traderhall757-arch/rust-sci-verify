@@ -144,6 +144,27 @@ fn xsf_matches_reference() {
         }
         .run(|p| Outcome::scalar(xsf::binom(p.scalar("n"), p.scalar("k")))),
         Check {
+            function: "xsf::expit",
+            dataset: "expit",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::expit(p.scalar("x")))),
+        Check {
+            function: "xsf::logit",
+            dataset: "logit",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::logit(p.scalar("p")))),
+        Check {
+            function: "xsf::inv_boxcox",
+            dataset: "inv_boxcox",
+            expected: &[Expected {
+                finding: "134-xsf-inv-boxcox-subnormal-lambda",
+                points: expected::INV_BOXCOX,
+            }],
+        }
+        .run(|p| Outcome::scalar(xsf::inv_boxcox(p.scalar("y"), p.scalar("lmbda")))),
+        Check {
             function: "xsf::wofz",
             dataset: "faddeeva",
             expected: &[Expected {

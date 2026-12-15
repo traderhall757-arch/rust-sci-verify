@@ -1535,3 +1535,37 @@ drafts are now approved.
   wrong` and next step from `dataset` to `fix (verified)`. Gaps and
   severities are unchanged (polygamma 3, wofz 1), so no score, rank or
   total changes: the total stays 783.1.
+
+## Part 92: expit, logit and inv_boxcox datasets for statrs and xsf
+
+Part 92 (Milestone 9, roadmap step 2) built datasets `expit` (625
+points: x from -inf to inf, with a tail crossing -709.78, where e^-x
+overflows, and -745.13, where the result rounds to 0), `logit` (351
+points: p in [0, 1], dense next to 1/2) and `inv_boxcox` (1,261 points:
+y up to +-100 times lambda from 0 through the subnormal values to +-10,
+with 1 + lambda y > 0) and checked statrs `logistic` and `logit` and xsf
+`inv_boxcox` against them, plus xsf's own `expit` and `logit` (`other
+matches` of the first two rows). All three rows were spot checks before;
+their drafts are now approved.
+
+- **`expit` (statrs `logistic`) is wrong where the answer is
+  subnormal**, finding 084 (approved, low): 11 of 625 points fail, x from
+  -709.79 to -735, where it returns 0. SciPy 1.18.1 is wrong at the same
+  points; xsf `expit` passes every point.
+- **`logit` (statrs `logit`) is wrong near p = 1/2**, finding 142
+  (approved, low): 40 of 351 points fail, |p - 1/2| up to 2.6e-4, worst
+  0.5 relative (absolute error at most 2.9e-16). SciPy and xsf `logit`
+  pass every point.
+- **`inv_boxcox` (xsf `inv_boxcox`) is wrong for subnormal lambda**,
+  finding 134 (approved, low): 52 of 1,261 points fail, all at lambda =
+  +-5e-324 or +-1e-320, worst 0.65. SciPy is wrong at the same points.
+- Not checked: scirs2-special's `expit`, `logit` and `inv_boxcox` and
+  u-numflow's `inverse_box_cox` (the other `other_matches`), and xsf's
+  `log_expit`, `boxcox` and `inv_boxcox1p` (other functions).
+
+### Effect on the scores
+
+- The three rows change basis from a spot check to `dataset here, crate
+  wrong` and next step from `dataset` to `fix (verified)`. Gaps and
+  severities are unchanged (1 each), so no score, rank or total changes:
+  the total stays 783.1.

@@ -2,7 +2,7 @@
 
 - **Crate / version:** xsf 0.7.0 (`inv_boxcox`)
 - **Severity:** low (only subnormal lambda, |lambda| below about 8.3e-312; SciPy gives the same values)
-- **Status:** draft (part 63d spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1, 3, 4 and 5 were done in part 63d (2026-12-11); part 92 added the `inv_boxcox` dataset, whose mpmath route is tested in `reference/tests/test_functions.py` (step 2), and the `inv_boxcox` check to `check-xsf`, so the expected failures now cite it
 - **Affected inputs:** subnormal lambda: lambda * y keeps only a few bits, so the result is exp(round(lambda y) / lambda) instead of about e^y (43 of 139 subnormal cases above 1e-6). Normal lambda, down to 1e-305, gives the same values as SciPy (worst 1.1e-13 on the fixed cases, 7.1e-15 on the scan).
 
 ## Reproduction
@@ -52,4 +52,14 @@ bits gives the same doubles.
   at (5.55, 5e-324)); normal lambda (161 cases) worst 7.1e-15. SciPy's errors are identical.
 - SciPy shares this bug; per rule 8 in CLAUDE.md, nothing goes to SciPy or xsf without the
   owner's approval.
+- On the `inv_boxcox` dataset (part 92: 1,261 points, y in {0, +-5e-324, ..., +-100} times lambda
+  in {0, +-5e-324, +-1e-320, +-1e-310, +-2^-1022, ..., +-10} with 1 + lambda y > 0; tolerance
+  1e-13), 52 points fail, all at lambda = +-5e-324 or +-1e-320 and a y that the product lambda y
+  cannot keep (list `INV_BOXCOX` in `crates/check-xsf/src/expected.rs`; worst 0.65 at
+  (-0.5, +-5e-324), where xsf returns exactly 1 for e^-0.5). Whole-number y such as 2, 10
+  and 100 pass there, since lambda y is then exact. SciPy 1.18.1 is wrong at the same 52 (both
+  wrong). Every point with lambda = 0, +-1e-310 or a normal lambda passes. The dataset's mpmath
+  route is tested against (1 + lambda y)^(1/lambda) at 3,000 bits and the series
+  exp(y (1 - t/2 + t^2/3 - ...)), t = lambda y (`test_inv_boxcox_matches_the_power_at_3000_bits`,
+  `test_inv_boxcox_matches_the_series_for_tiny_lambda_y`).
 - Gap-map row `scipy.special.inv_boxcox` (`docs/gap-map/spot-checks.csv`).
