@@ -2944,6 +2944,50 @@ _Updated at the end of every session. Start here._
     (zeros for even n), `wofz` in the lower half plane (the owner's
     conventions call, see below); no patches written. Nothing went to any
     other project; next finding number 151.
+  - **Part 92** (this PR): the logistic function, its inverse and the
+    inverse Box-Cox transformation. **Datasets:** `expit` (625 points: x =
+    -50..50 step 0.25, 10^-k, the decades, 5e-324, 1e-310, 2^-1022, the
+    largest double and infinity, each with its negative, and a tail
+    +-{700, ..., 1000} crossing -709.78, where e^-x overflows, and -745.13,
+    where the result rounds to 0; tolerance 1e-13, since exp of an exact
+    argument and a few roundings are all a sound method needs), `logit`
+    (351 points: p in steps of 1/128 and 1/100, the doubles next to 1/2
+    and 1/2 +- 10^-k and +- 2.6 x 10^-k, xsf's switch points 0.3 and 0.65
+    with their neighbours, small p down to 5e-324 and p up to 1 - 2^-53;
+    p = 0 and 1 tagged pole by rule; tolerance 1e-13 with no
+    condition-number allowance, the owner's part 72 decision) and
+    `inv_boxcox` (1,261 points: y in {0, +-5e-324, ..., +-100} times
+    lambda in {0, +-5e-324, +-1e-320, +-1e-310, +-2^-1022, ..., +-10},
+    keeping the pairs with 1 + lambda y > 0, decided exactly; tolerance
+    1e-13, since a sound evaluation of e^E, E = log1p(lambda y) / lambda,
+    loses about (3|E| + |y / (1 + lambda y)| + 2) 2^-53, at most 4.5e-14
+    on the grid, tested). The mpmath routes: e^x / (1 + e^x) for x < 0 and
+    1 / (1 + e^-x) otherwise; 2 atanh(2p - 1) for 1/4 <= p <= 3/4 and
+    log p - log1p(-p) elsewhere; exp(log1p(lambda y) / lambda) and e^y at
+    lambda = 0. Independent checks: expit against (1 + tanh(x / 2)) / 2
+    and the tail series e^x - e^(2x); logit against log(p / (1 - p)) at
+    400 digits and the two formulas against each other where they meet;
+    inv_boxcox against (1 + lambda y)^(1/lambda) at 3,000 bits and the
+    series exp(y (1 - t/2 + t^2/3 - ...)), t = lambda y, plus finding
+    134's table. SciPy 1.18.1 is wrong at 11 `expit` points (0 where the
+    answer is subnormal) and 52 `inv_boxcox` points (subnormal lambda),
+    right on all of `logit`. **Crates:** statrs 0.19.1 `logistic` on
+    `expit` (625: 614 pass, 11 both wrong) and `logit` on `logit` (351:
+    309 pass, 40 wrong, 2 pole conventions) in `check-statrs`; xsf 0.7.0
+    `expit` (625: 614 pass, 11 SciPy wrong), `logit` (351: 349 pass, 2
+    conventions) and `inv_boxcox` (1,261: 1,209 pass, 52 both wrong) in
+    `check-xsf`. **Findings approved:** 084 (low: statrs `logistic` is 0
+    for x from -709.78 to about -738.3, where the true value is
+    subnormal, because `exp(-x)` overflows), 142 (low: statrs `logit`
+    loses relative accuracy for |p - 1/2| below 2.6e-4, up to 0.5 at
+    1/2 - 2^-54, because the ratio p / (1 - p) is rounded before the log)
+    and 134 (low: xsf `inv_boxcox` is wrong for lambda below about 1e-311
+    in size, because lambda y keeps only a few bits). Gap map: the three
+    rows move to `dataset here, crate wrong`, next `fix (verified)`; total
+    stays 783.1 (`docs/gap-map.md`, "Part 92"). Not covered:
+    scirs2-special's `expit`, `logit` and `inv_boxcox`, u-numflow's
+    `inverse_box_cox`; no patches written. Nothing went to any other
+    project; next finding number 151.
 
 ## Next
 
@@ -3017,14 +3061,16 @@ _Updated at the end of every session. Start here._
      keep arrays short so the lists stay small.
    - **Milestone 9, special functions** (owner, "Start Milestone 9",
      2026-12-14): parts 88 to 94, one at a time, each merging its own PR.
-     **88** to **91** are done (see above). **Next:** part 92,
-     `expit`, `logit` and `inv_boxcox` (draft findings 084, 142 and 134).
+     **88** to **92** are done (see above). **Next:** part 93, confirm
+     the passes of `logsumexp`, `comb`, `factorial`, `hyp2f1`,
+     `sph_harm_y`, `xlogy`, `entr`, `jn_zeros` and `ellipk`.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
      095, 114 and 123 to 125 (part 84), 097, 099, 126 and the new 144
      (part 85), the new 145 and 146 (part 86), 087, 115 and 139 and the
-     new 150 (part 90), 140 and 141 (part 91). Root sets use `unordered`
+     new 150 (part 90), 140 and 141 (part 91), 084, 134 and 142 (part 92).
+     Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
    - All statrs hypothesis tests are checked, every puruspe family, and

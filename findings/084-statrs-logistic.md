@@ -3,9 +3,9 @@
 - **Crate / version:** statrs 0.19.1 (`statrs::function::logistic::logistic`)
 - **Severity:** low (only results below the smallest normal double, 2.2e-308, are affected;
   wrong under this repository's error metric, see `docs/conventions.md`)
-- **Status:** draft (part 63 spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1, 3, 4 and 5 were done in part 63 (2026-12-11); part 92 added the `expit` dataset, whose mpmath route is tested in `reference/tests/test_functions.py` (step 2), and the `logistic` check to `check-statrs`, so the expected failures now cite it
 - **Affected inputs:** x < -709.78, where 1/(1+e^-x) is subnormal down to x = -745.13; error
-  above 1e-6 for x in about (-722.2, -709.78).
+  above the tolerance 1e-13 for x in about (-738.3, -709.78), above 1e-6 in about (-722.2, -709.78).
 
 ## Reproduction
 
@@ -36,4 +36,13 @@ the same way, so the second opinion is the second route.
   overflows for p < -709.78. For negative p, `p.exp() / (1.0 + p.exp())` keeps the subnormal.
 - Off-grid (scratch scan, `default_rng(63)`): x U(-760, -700), 400 points: 81 errors above
   1e-6, x in -722.2..-710.1. Elsewhere errors <= 1.9e-14.
+- On the `expit` dataset (part 92: 625 points, x = -50..50 step 0.25, decades, subnormal and
+  infinite x, and a tail crossing -709.78 and -745.13; tolerance 1e-13), 11 points fail, x = -709.79
+  to -735 (list `LOGISTIC` in `crates/check-statrs/src/expected.rs`): 0 where the true value is
+  5.5e-309 to 6.2e-320 (errors 0.25 to 2.8e-12 relative to the smallest normal double). SciPy
+  1.18.1 is wrong at the same 11 (both wrong). xsf 0.7.0's `expit`, which switches to e^x where
+  e^-x overflows, passes all 625 points. The other 614 points pass, including -740 and below,
+  where the true value is below 1e-13 of the smallest normal double. The dataset's mpmath route is
+  tested against (1 + tanh(x / 2)) / 2 and the tail series e^x - e^(2x)
+  (`test_expit_matches_the_tanh_route`, `test_expit_tail_matches_the_series_and_the_ends_are_its_limits`).
 - Gap-map row `scipy.special.expit`.

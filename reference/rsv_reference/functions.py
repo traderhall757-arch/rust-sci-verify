@@ -1005,6 +1005,215 @@ BINOM = Spec(
 )
 
 
+# --- expit, logit (the logistic function and its inverse) ----------------------
+
+# Where expit(x) = 1 / (1 + e^-x) is subnormal: e^-x overflows for x below
+# -709.78, and the result rounds to 0 below about -745.13 (draft finding
+# 084); the points cross both edges, and the decades and infinities give the
+# limits 0 and 1.
+_EXPIT_TAIL = (
+    -700.0, -705.0, -708.0, -708.5, -709.0, -709.5, -709.78, -709.79, -709.8, -710.0,
+    -711.0, -715.0, -720.0, -722.0, -722.5, -725.0, -730.0, -735.0, -740.0, -744.0,
+    -745.0, -745.1, -745.13, -745.14, -745.2, -746.0, -750.0, -800.0, -1000.0,
+)  # fmt: skip
+
+
+def _expit_grid() -> list[tuple[float]]:
+    # x = -50..50 step 1/4 (exact), where the result moves from about 2e-22
+    # to 1 - 2e-22; small arguments, the decades, the subnormal and smallest
+    # normal doubles and the largest double, each with its negative; the
+    # negative tail above, its mirror, and +-inf.
+    bulk = [i / 4 for i in range(-200, 201)]
+    small = [float(f"1e-{k}") for k in range(1, 21)]
+    tiny = [5e-324, 1e-310, 2.0**-1022]
+    positive = small + _decades() + tiny + [_MAX_DOUBLE, math.inf]
+    tail = list(_EXPIT_TAIL)
+    points = sorted(set(bulk + positive + [-x for x in positive] + tail + [-x for x in tail]))
+    return [(x,) for x in points]
+
+
+def _mp_expit(x: mpmath.mpf) -> mpmath.mpf:
+    # 1 / (1 + e^-x), written as e^x / (1 + e^x) for negative x so that no
+    # intermediate is huge; tested against (1 + tanh(x / 2)) / 2 at high
+    # precision and against e^x - e^(2x) + ... in the far negative tail.
+    if x < 0:
+        e = mpmath.exp(x)
+        return e / (1 + e)
+    return 1 / (1 + mpmath.exp(-x))
+
+
+EXPIT = Spec(
+    name="expit",
+    description="Logistic sigmoid expit(x) = 1 / (1 + exp(-x))",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "x is an exact double, and exp of an exact argument is within an ulp or so in any "
+        "good libm. For x >= 0 the result is 1 / (1 + e^-x) with 1 + e^-x in [1, 2], so it "
+        "adds about two roundings; for x < 0 it is e^x / (1 + e^x) (or 1 / (1 + e^-x) while "
+        "e^-x does not overflow), again a few roundings. The condition number |x (1 - "
+        "expit(x))| reaches 745 in the tail, but only a method that rounds a quantity "
+        "proportional to x would pay it; none is needed. 1e-13 as for the other functions. "
+        "Results below 2.2e-308 (x below about -708.4) are judged relative to that number "
+        "(conventions)"
+    ),
+    grid_description=(
+        "x = -50..50 step 0.25, 10^-k for k = 1..20, the decades 1e-300..1e300, 5e-324, "
+        "1e-310, 2^-1022, the largest double and infinity, each with its negative, and "
+        "+-{700, 705, 708, 708.5, 709, 709.5, 709.78, 709.79, 709.8, 710, 711, 715, 720, 722, "
+        "722.5, 725, 730, 735, 740, 744, 745, 745.1, 745.13, 745.14, 745.2, 746, 750, 800, "
+        "1000}, which cross -709.78 (e^-x overflows below it) and -745.13 (the result rounds "
+        "to 0 below it)"
+    ),
+    grid=_expit_grid,
+    mpmath_fn=_mp_expit,
+    scipy_name="scipy.special.expit",
+    scipy_fn=sc.expit,
+)
+
+
+def _logit_grid() -> list[tuple[float]]:
+    # p in [0, 1]: steps of 1/128 (exact) and 1/100; the doubles next to 1/2
+    # and 1/2 +- 10^-k, where log(p / (1 - p)) rounds a ratio near 1 (draft
+    # finding 142); xsf's switch points 0.3 and 0.65 with their neighbours;
+    # small p (logit is about log p) down to 5e-324; the doubles nearest
+    # 1 - 10^-k up to 1 - 2^-53; p = 0 and p = 1 are the poles.
+    eighths = [i / 128 for i in range(129)]
+    hundredths = [i / 100 for i in range(1, 100)]
+    near_half = [0.5 - 2.0**-54, 0.5 + 2.0**-53, 0.5 - 2.0**-53, 0.5 + 2.0**-52]
+    for k in range(1, 16):
+        d = float(f"1e-{k}")
+        near_half += [0.5 + d, 0.5 - d, 0.5 + 2.6 * d, 0.5 - 2.6 * d]
+    switches = [math.nextafter(s, d) for s in (0.3, 0.65) for d in (0.0, 1.0)]
+    small = [float(f"1e-{k}") for k in range(1, 21)] + [
+        float(f"1e-{k}") for k in range(30, 301, 10)
+    ]
+    tiny = [5e-324, 1e-310, 2.0**-1022]
+    upper = [1 - float(f"1e-{k}") for k in range(1, 17)] + [1 - 2.0**-53, 1 - 2.0**-52]
+    points = sorted(set(eighths + hundredths + near_half + switches + small + tiny + upper))
+    return [(p,) for p in points]
+
+
+def _logit_tags(p: float) -> list[str]:
+    # logit is -inf at p = 0 and +inf at p = 1.
+    return [POLE] if p in (0.0, 1.0) else []
+
+
+def _mp_logit(p: mpmath.mpf) -> mpmath.mpf:
+    # log(p / (1 - p)). For 1/4 <= p <= 3/4 as 2 atanh(2p - 1): 2p - 1 is
+    # exact (Sterbenz's lemma), so nothing cancels near p = 1/2, where the
+    # result is as small as 2.2e-16. Elsewhere as log p - log1p(-p), which
+    # do not cancel (|logit(p)| > 1.09 there): log1p keeps a tiny p exactly.
+    # Tested against log(p / (1 - p)) at 400 digits, where 1 - p is exact.
+    if 0.25 <= p <= 0.75:
+        return 2 * mpmath.atanh(2 * p - 1)
+    return mpmath.log(p) - mpmath.log1p(-p)
+
+
+LOGIT = Spec(
+    name="logit",
+    description="Logit, the inverse of the logistic sigmoid: logit(p) = log(p / (1 - p)), 0 <= p <= 1",
+    inputs=("p",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "p is an exact double. 1 - p is exact for p >= 1/2 and 2p - 1 is exact for p >= 1/4 "
+        "(Sterbenz's lemma), so log(p / (1 - p)) away from 1/2 and log1p(2p - 1) - "
+        "log1p(1 - 2p) near it lose only a few roundings; SciPy's logit does this and is "
+        "within about an ulp. The condition number 1 / ((1 - p) |logit(p)|) grows without "
+        "bound near p = 1/2, but that only matters for an inexact p: the owner decided in "
+        "part 72 (2026-12-12, 'Overrule all three') that no condition-number allowance "
+        "covers an avoidable loss here. 1e-13 as for the other functions"
+    ),
+    grid_description=(
+        "p = i/128 for i = 0..128 and i/100 for i = 1..99; 1/2 - 2^-54, 1/2 +- 2^-53, "
+        "1/2 + 2^-52 and 1/2 +- d, 1/2 +- 2.6 d for d = 10^-k, k = 1..15; the doubles next "
+        "to 0.3 and 0.65 on both sides; 10^-k for k = 1..20 and 30..300 step 10, 5e-324, "
+        "1e-310 and 2^-1022; the doubles nearest 1 - 10^-k for k = 1..16, 1 - 2^-53 and "
+        "1 - 2^-52. p = 0 and p = 1 are tagged pole (-inf and +inf)"
+    ),
+    grid=_logit_grid,
+    mpmath_fn=_mp_logit,
+    scipy_name="scipy.special.logit",
+    scipy_fn=sc.logit,
+    input_tags=_logit_tags,
+)
+
+
+# --- inv_boxcox (the inverse Box-Cox transformation) --------------------------
+
+# lambda: 0 (the limit e^y), subnormal values (draft finding 134), the
+# smallest normal double, decades and ordinary values, each with its
+# negative. y: 0, tiny and ordinary values up to 100, each with its
+# negative; |y| <= 100 keeps |log of the result| about 100 or less (see the
+# tolerance).
+_INV_BOXCOX_LAMBDA = (
+    5e-324, 1e-320, 1e-310, 2.2250738585072014e-308, 1e-300, 1e-200, 1e-100, 1e-50, 1e-20,
+    1e-12, 1e-8, 1e-4, 0.01, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 10.0,
+)  # fmt: skip
+_INV_BOXCOX_Y = (
+    5e-324, 1e-300, 1e-100, 1e-20, 1e-8, 1e-4, 0.1, 0.3, 0.5, 1.0, 1.1, 2.0, 5.55, 10.0,
+    50.0, 100.0,
+)  # fmt: skip
+
+
+def _inv_boxcox_grid() -> list[tuple[float, float]]:
+    # Every pair (y, lambda) with 1 + lambda y > 0 (decided exactly): where
+    # 1 + lambda y <= 0 the result is undefined or an endpoint (0 or inf),
+    # and SciPy returns NaN for 1 + lambda y < 0.
+    lambdas = [0.0] + [s * v for v in _INV_BOXCOX_LAMBDA for s in (1.0, -1.0)]
+    ys = [0.0] + [s * v for v in _INV_BOXCOX_Y for s in (1.0, -1.0)]
+    return [
+        (y, lam)
+        for y in sorted(ys)
+        for lam in sorted(lambdas)
+        if 1 + Fraction(lam) * Fraction(y) > 0
+    ]
+
+
+def _mp_inv_boxcox(y: mpmath.mpf, lam: mpmath.mpf) -> mpmath.mpf:
+    # (1 + lambda y)^(1/lambda) = exp(log1p(lambda y) / lambda), e^y at
+    # lambda = 0, its limit (Box and Cox 1964). log1p keeps a tiny
+    # lambda y; the product of two doubles is exact here for all but the
+    # smallest products, which are rounded at 50 digits. Tested against
+    # (1 + lambda y)^(1/lambda) at 3,000 bits and the series
+    # exp(y - lambda y^2 / 2 + lambda^2 y^3 / 3 - ...).
+    if lam == 0:
+        return mpmath.exp(y)
+    return mpmath.exp(mpmath.log1p(lam * y) / lam)
+
+
+INV_BOXCOX = Spec(
+    name="inv_boxcox",
+    description=(
+        "Inverse Box-Cox transformation inv_boxcox(y, lambda) = (1 + lambda y)^(1/lambda), "
+        "exp(y) at lambda = 0, where 1 + lambda y > 0"
+    ),
+    inputs=("y", "lmbda"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "y and lambda are exact doubles. With E = log1p(lambda y) / lambda the result is e^E; "
+        "a sound evaluation rounds lambda y, log1p and the quotient once each, and exp "
+        "amplifies an absolute error in E into the same relative error in the result, so its "
+        "error is about (3|E| + |y / (1 + lambda y)| + 2) 2^-53, where |y / (1 + lambda y)| "
+        "is the condition number of log1p(lambda y) / lambda with respect to the rounding of "
+        "lambda y. On the grid |E| is at most 100.5 and that bound at most 4.5e-14 (tested). "
+        "For subnormal lambda the product lambda y keeps only a few bits, which a sound "
+        "method avoids with the series y (1 - lambda y / 2 + ...) for tiny lambda y; that loss "
+        "belongs to the method. 1e-13 as for the other functions"
+    ),
+    grid_description=(
+        "y in {0} and +-{5e-324, 1e-300, 1e-100, 1e-20, 1e-8, 1e-4, 0.1, 0.3, 0.5, 1, 1.1, 2, "
+        "5.55, 10, 50, 100} x lambda in {0} and +-{5e-324, 1e-320, 1e-310, 2^-1022, 1e-300, "
+        "1e-200, 1e-100, 1e-50, 1e-20, 1e-12, 1e-8, 1e-4, 0.01, 0.1, 0.25, 0.5, 1, 2, 3, 10}, "
+        "keeping the pairs with 1 + lambda y > 0 (computed exactly)"
+    ),
+    grid=_inv_boxcox_grid,
+    mpmath_fn=_mp_inv_boxcox,
+    scipy_name="scipy.special.inv_boxcox",
+    scipy_fn=sc.inv_boxcox,
+)
+
+
 # --- gammainc --------------------------------------------------------------
 
 _GAMMAINC_A = (0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0)
@@ -14121,7 +14330,7 @@ ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
     J0, J1, J0_LARGE, J1_LARGE, K0, FRESNEL_S, FRESNEL_C, FRESNEL_S_LARGE, FRESNEL_C_LARGE,
-    BETALN, BINOM,
+    BETALN, BINOM, EXPIT, LOGIT, INV_BOXCOX,
     NORM_CDF, NORM_SF, NORM_PPF,
     T_CDF, T_SF, T_PPF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,

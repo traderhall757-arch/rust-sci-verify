@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`function::logistic::logit`)
 - **Severity:** low (the relative error reaches 0.5, but the absolute error is never above 2.9e-16; SciPy 1.18.1 is exact on the same inputs)
-- **Status:** draft (part 63d spot check, 2026-12-11, judged a pass under the condition-number allowance; overruled by the owner in part 72, 2026-12-12: "Overrule all three"; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1, 3, 4 and 5 were done in parts 63d and 72 (2026-12-11 and 2026-12-12; the owner overruled the part 63 pass in part 72, "Overrule all three"); part 92 added the `logit` dataset, whose mpmath route is tested in `reference/tests/test_functions.py` (step 2), and the `logit` check to `check-statrs`, so the expected failures now cite it
 - **Affected inputs:** p near 1/2. The relative error is above 1e-13 when |p - 1/2| is below about 2.6e-4 and above 1e-6 when it is below about 2.6e-11; at most 3.2e-14 when |p - 1/2| is above 1e-3.
 
 ## Reproduction
@@ -62,4 +62,12 @@ agrees to at least 39 digits at every row, and SciPy agrees within one ulp.
   at |p - 1/2| = 2.6e-4), 265 beyond 1e-6 (widest 2.6e-11), worst 0.5; SciPy's worst is
   2.1e-16. statrs also panics on NaN (`checked_logit` returns `None`, which `logit`
   unwraps), as recorded in part 63.
+- On the `logit` dataset (part 92: 351 points, p in steps of 1/128 and 1/100, the doubles next to
+  1/2 and 1/2 +- 10^-k and 2.6 x 10^-k, small p down to 5e-324 and p up to 1 - 2^-53; p = 0 and 1
+  are poles; tolerance 1e-13), 40 points fail, every one with |p - 1/2| from 2^-54 to 2.6e-4 (list
+  `LOGIT` in `crates/check-statrs/src/expected.rs`; worst 0.5 at 1/2 - 2^-54). SciPy 1.18.1 and
+  xsf 0.7.0's `logit` pass every point (worst 2.5e-16 for xsf). statrs returns -inf and +inf at the
+  poles (conventions). The other 309 points pass. The dataset's mpmath route (2 atanh(2p - 1) for
+  1/4 <= p <= 3/4, log p - log1p(-p) elsewhere) is tested against log(p / (1 - p)) at 400 digits
+  (`test_logit_matches_the_ratio_at_400_digits`).
 - Gap-map row `scipy.special.logit` (`docs/gap-map/spot-checks.csv`).
