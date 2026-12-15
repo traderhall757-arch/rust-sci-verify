@@ -110,6 +110,15 @@ fn xsf_matches_reference() {
         }
         .run(fresnel_c),
         Check {
+            function: "xsf::binom",
+            dataset: "binom",
+            expected: &[Expected {
+                finding: "087-xsf-binom",
+                points: expected::BINOM,
+            }],
+        }
+        .run(|p| Outcome::scalar(xsf::binom(p.scalar("n"), p.scalar("k")))),
+        Check {
             function: "xsf::loggamma",
             dataset: "gammaln",
             expected: &[],

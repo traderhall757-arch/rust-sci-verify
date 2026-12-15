@@ -1473,3 +1473,35 @@ Fresnel integrals of three crates against them.
 - None. Fresnel has no row: no package of the 85-package corpus uses it
   (part 61), so the gap map has nothing to score. The total stays 783.1.
   Building a Fresnel for puruspe (issue #20) stays in step 6.
+
+## Part 90: binom, betaln and beta datasets for xsf and statrs
+
+Part 90 (Milestone 9, roadmap step 2) built datasets `binom` (836 points)
+and `betaln` (666 points, the `beta` grid) and checked xsf `binom` and
+statrs `ln_beta` and `beta` against them (statrs `beta` on the existing
+`beta` dataset). All three rows were spot checks before; their drafts are
+now approved.
+
+- **`binom` (xsf `binom`) is inaccurate**, finding 087 (approved, low,
+  widened): 71 of 836 points beyond 1e-13, worst 3.6e-8, never above 1e-6.
+  Three causes: the large-k expansion for tiny n, the product rounding n
+  for whole k, and `beta` at a large negative argument for whole n with
+  large half-integer k. SciPy 1.18.1 is wrong at the same points.
+- **`betaln` (statrs `ln_beta`) is wrong**, finding 115 (approved, high):
+  340 of 666 points fail, 256 by more than 1e-6. 27 of them, at
+  a = 5e-324, come from new low-severity finding 150 (statrs `ln_gamma`
+  is off by up to 6.2e-5 at subnormal x).
+- **`beta` (statrs `beta`) is wrong**, finding 139 (approved, high): 353
+  of 666 points fail, 223 by more than 1e-6.
+- The Milestone 7 statrs fix crate does not cover `ln_beta` or `beta`.
+- Not checked: xsf's own `beta` and `betaln` (Cephes `beta` and `lbeta`,
+  `other_matches` of these rows), puruspe `beta` (already in
+  `check-puruspe`), and the other statrs callers of `ln_gamma` at
+  subnormal arguments.
+
+### Effect on the scores
+
+- The three rows change basis from a spot check to `dataset here, crate
+  wrong` and next step from `dataset` to `fix (verified)`; `betaln` also
+  lists finding 150. Gaps and severities are unchanged (binom 1, betaln 3,
+  beta 3), so no score, rank or total changes: the total stays 783.1.

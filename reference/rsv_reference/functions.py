@@ -802,6 +802,150 @@ BETA = Spec(
 )
 
 
+# --- betaln ----------------------------------------------------------------
+
+
+def _mp_betaln(a: mpmath.mpf, b: mpmath.mpf) -> mpmath.mpf:
+    # ln B(a, b) = ln Gamma(a) + ln Gamma(b) - ln Gamma(a + b) (DLMF 5.12.1),
+    # with the extra digits of _mp_beta, so that the cancellation of the
+    # logarithms (up to about 1.3e311 here) and the rounding of a + b cost
+    # nothing at the working precision. Its own code (not a call of
+    # _mp_beta) so that the beta dataset is unchanged; tested against closed
+    # forms, mpmath.beta where a + b is exact, and the asymptotics.
+    s = a + b  # an upper bound for the size check only
+    size = s * abs(mpmath.log(s)) + abs(mpmath.log(a)) + abs(mpmath.log(b)) + 1
+    extra = max(0, int(mpmath.ceil(mpmath.log10(size)))) + 10
+    with mpmath.extradps(extra):
+        a, b = +a, +b
+        return mpmath.loggamma(a) + mpmath.loggamma(b) - mpmath.loggamma(a + b)
+
+
+BETALN = Spec(
+    name="betaln",
+    description="Natural logarithm of the complete beta function, ln B(a, b), for a, b > 0",
+    inputs=("a", "b"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "The inputs are exact doubles, and as for beta nothing in ln B(a, b) forces a loss "
+        "beyond a few ulps where |ln B| is not small: methods exist that never round a + b or "
+        "subtract large logarithms (DiDonato and Morris's betaln, with algdiv for a large and "
+        "b small). Subtracting ln Gamma(a + b) from ln Gamma(a) + ln Gamma(b) in doubles "
+        "loses about |ln Gamma(a + b)| / |ln B| times 2^-53, which belongs to that method. "
+        "Where B is close to 1, ln B is small and its absolute error is at least the relative "
+        "error of B itself (ln of a B accurate to a few ulps): on this grid |ln B| is at least "
+        "0.00242 (a = 0.25, b = 171.5) apart from B(1, 1) = 1, whose logarithm is exactly 0, "
+        "so 4 ulps of B cost up to 4 * 2^-53 / 0.00242 = 1.8e-13 (tested). 2e-13 allows that "
+        "and matches gammaln. SciPy's betaln is beyond 2e-13 at 60 points with b from 171.5 to "
+        "1e20 (up to 1.4e-9 at a = 0.1, b = 1e6, where it subtracts log-gammas), inf at the 36 "
+        "points with a = 5e-324 (it takes the log of an overflowed B) and NaN at 6 points with "
+        "a and b both 1e100 or more"
+    ),
+    grid_description=(
+        "the beta grid: a <= b (B is symmetric) with a and b from {5e-324, 1e-300, 1e-100, "
+        "1e-20, 1e-10, 1e-5, 0.001, 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3, 4.5, 7.5, 10, "
+        "20.5, 50, 100, 171.5, 500, 1000, 1e4, 1e5, 1e6, 1e10, 1e15, 1e20, 1e50, 1e100, 1e200, "
+        "1e300, the largest double}: 666 pairs. ln B is finite at a = 5e-324 (744.44, where B "
+        "itself overflows) and below the most negative double only at a = b = the largest "
+        "double (about -2.49e308, tagged overflow)"
+    ),
+    grid=_beta_grid,
+    mpmath_fn=_mp_betaln,
+    scipy_name="scipy.special.betaln",
+    scipy_fn=sc.betaln,
+)
+
+
+# --- binom -----------------------------------------------------------------
+
+# n for binom(n, k): 0, tiny values on both sides of 0 (binom is about
+# n (-1)^(k-1) / k for integer k there, and finding 087's range |n| from
+# about 5e-13 to 3.7e-8 is covered), ordinary integers and half-integers,
+# large decades where n^k overflows, negative non-integers, and two negative
+# integers, where the gamma ratio is undefined (tagged pole).
+_BINOMCOEF_N = (
+    0.0, 1e-300, 1e-15, 1e-12, 1e-10, 1e-9, 3e-8, 1e-6, 1e-4, 0.01, 0.5, 1.0, 2.0, 2.5,
+    3.0, 5.0, 10.0, 10.5, 20.0, 30.25, 100.0, 170.5, 1000.0, 1e5, 1e10, 1e15, 1e20, 1e50,
+    1e100, 1e300, -1e-9, -1e-6, -0.5, -2.5, -10.25, -100.5, -1.0, -5.0,
+)  # fmt: skip
+# k: 0, small non-integers, integers below and above the 20 where SciPy's
+# product formula stops, large k, and negative k (1 / Gamma(k + 1) is 0 at
+# a negative integer k).
+_BINOMCOEF_K = (
+    0.0, 0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.75, 5.0, 10.0, 10.5, 19.0, 20.0, 25.0,
+    50.5, 100.0, 1000.5, 1e5, -0.5, -1.0, -2.5,
+)  # fmt: skip
+
+
+def _binomcoef_grid() -> list[tuple[float, float]]:
+    return list(itertools.product(_BINOMCOEF_N, _BINOMCOEF_K))
+
+
+def _binomcoef_tags(n: float, k: float) -> list[str]:
+    # binom(n, k) = Gamma(n + 1) / (Gamma(k + 1) Gamma(n - k + 1)) is
+    # undefined at a negative integer n: Gamma(n + 1) has a pole, and the
+    # limit of the ratio depends on the direction in (n, k) (SciPy is NaN).
+    return [POLE] if n < 0 and n == math.floor(n) else []
+
+
+def _mp_binomcoef(n: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    # mpmath.binomial (the gamma ratio, with its limits where n - k + 1 or
+    # k + 1 is a non-positive integer and the result is 0 or a polynomial in
+    # n), with enough extra digits that n - k + 1 is exact: log10 of the
+    # size of the arguments and of the log-gammas, as for _mp_beta, and the
+    # decades below 1 of a tiny n or k, which n - k + 1 must keep (binom is
+    # about n / k there for integer k). Tested against the exact product for
+    # integer k, the Euler integral, the reflection formula and the
+    # expansions for tiny and huge n.
+    s = abs(n) + abs(k) + 2
+    extra = int(mpmath.ceil(mpmath.log10(s * mpmath.log(s) + 1))) + 10
+    for x in (n, k):
+        if 0 < abs(x) < 1:
+            extra += int(mpmath.ceil(-mpmath.log10(abs(x))))
+    with mpmath.extradps(extra):
+        return mpmath.binomial(+n, +k)
+
+
+BINOM = Spec(
+    name="binom",
+    description=(
+        "Binomial coefficient as a function of two real variables, binom(n, k) = "
+        "Gamma(n + 1) / (Gamma(k + 1) Gamma(n - k + 1))"
+    ),
+    inputs=("n", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The inputs are exact doubles, and nothing in binom(n, k) itself forces a loss beyond "
+        "a few ulps: for integer k the product of k exact-input factors divided by k! (or "
+        "n / k times such a product for tiny n), for large n the ratio expansion (DLMF "
+        "5.11.13), for large |k| or n - k + 1 < 0 the reflection formula with sin(pi (n - k)) "
+        "formed without rounding n - k, and elsewhere a ratio of gamma functions whose "
+        "arguments are exact or rounded once at a well-conditioned place. Rounding 1 + n - k "
+        "and then taking Gamma of it, or subtracting log-gammas, loses digits that belong to "
+        "that method, not to the function. 1e-13 as for beta. SciPy 1.18.1's binom is beyond "
+        "1e-13 at 128 points: tiny |n| (1e-12 to 1e-4) with integer k (up to 3.6e-8 at "
+        "n = 3e-8, k = 19: its product forms i + n - k as (i + n) - k, which rounds n) or "
+        "non-integer k of order 1 (up to 8.4e-10: its large-k expansion, finding 087), n = 1e5 "
+        "or 1000 (up to 2.6e-10), k = 1000.5 or 1e5 (up to 4e-10), and a few other points "
+        "(up to 2.6e-13)"
+    ),
+    grid_description=(
+        "n in {0, 1e-300, 1e-15, 1e-12, 1e-10, 1e-9, 3e-8, 1e-6, 1e-4, 0.01, 0.5, 1, 2, 2.5, "
+        "3, 5, 10, 10.5, 20, 30.25, 100, 170.5, 1000, 1e5, 1e10, 1e15, 1e20, 1e50, 1e100, "
+        "1e300, -1e-9, -1e-6, -0.5, -2.5, -10.25, -100.5, -1, -5} x k in {0, 0.25, 0.5, 1, "
+        "1.5, 2, 2.5, 3, 3.75, 5, 10, 10.5, 19, 20, 25, 50.5, 100, 1000.5, 1e5, -0.5, -1, "
+        "-2.5}: 836 points. n = -1 and -5 (a negative integer) are tagged pole; the result is "
+        "exactly 0 where k or n - k is a negative integer (1 / Gamma is 0 there), it "
+        "underflows for a few large k or negative k with n = 1e300, and large n with large k "
+        "is tagged overflow"
+    ),
+    grid=_binomcoef_grid,
+    mpmath_fn=_mp_binomcoef,
+    scipy_name="scipy.special.binom",
+    scipy_fn=sc.binom,
+    input_tags=_binomcoef_tags,
+)
+
+
 # --- gammainc --------------------------------------------------------------
 
 _GAMMAINC_A = (0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0)
@@ -13772,6 +13916,7 @@ ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
     J0, J1, J0_LARGE, J1_LARGE, K0, FRESNEL_S, FRESNEL_C, FRESNEL_S_LARGE, FRESNEL_C_LARGE,
+    BETALN, BINOM,
     NORM_CDF, NORM_SF, NORM_PPF,
     T_CDF, T_SF, T_PPF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,
