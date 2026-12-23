@@ -3163,7 +3163,10 @@ _Updated at the end of every session. Start here._
     `kendalltau` with ties, and tau-c), 173 (scirs2-stats: 088's loss), 174 (scirs2-stats
     `pearsonr` for values above 1e77 or below 1e-8). Off-grid scans: seeds
     9601 to 9608. Gap map: `spearmanr` and `kendalltau` gap 1 to 3, total 790.1 to
-    818.1 (`docs/gap-map.md`, "Part 96", with what is not covered). No existing
+    818.1 (`docs/gap-map.md`, "Part 96", with what is not covered). Harness:
+    `locked_version`, which names the reports, now takes the version the check
+    crates use when a crate is locked twice (anofox-statistics brings in
+    statrs 0.18.0 next to 0.19.1). No existing
     tolerance or convention changed; no patches written. Nothing went to any
     other project; next finding number 175.
 
