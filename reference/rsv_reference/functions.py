@@ -3017,10 +3017,84 @@ NORM_PPF = Spec(
 )
 
 
+def _norm_pdf_grid() -> list[tuple[float]]:
+    # The norm_cdf grid, where x^2 is exact for the quarters; tenths, whose
+    # squares are not; the edge where the density becomes subnormal (37.52) and
+    # 0 (38.57); and the ends of the doubles (x^2 / 2 overflows above 1.89e154).
+    tenths = [i / 10 for i in range(1, 400, 3)]
+    edge = [37.51, 37.52, 37.6, 37.8, 38.1, 38.4, 38.5, 38.56, 38.57, 38.6]
+    extremes = [5e-324, 1e-310, 2.0**-1022, 1.3e154, 1.35e154, 1.89e154, 1.9e154, _T_MAX]
+    half = [*tenths, *edge, *extremes]
+    points = {x for (x,) in _norm_x_grid()} | set(half) | {-x for x in half}
+    return [(x,) for x in sorted(points)]
+
+
+def _mp_norm_logpdf(x: mpmath.mpf) -> mpmath.mpf:
+    """log phi(x) = -x^2 / 2 - log(2 pi) / 2; both terms are negative, so nothing cancels."""
+    return -(x * x + mpmath.log(2 * mpmath.pi)) / 2
+
+
+def _mp_norm_pdf(x: mpmath.mpf) -> mpmath.mpf:
+    # phi(x) = exp(-x^2 / 2) / sqrt(2 pi) (A&S 26.2.1), with 60 extra bits for
+    # the exponent, which reaches 745 before the result rounds to 0.
+    with mpmath.extraprec(60):
+        return mpmath.exp(-x * x / 2) / mpmath.sqrt(2 * mpmath.pi)
+
+
+_NORM_PDF_GRID_DESCRIPTION = (
+    "x = -40..40 step 0.25 and +-10^k for k = -300..300 step 10 (the norm_cdf grid), plus "
+    "+-{0.1, 0.4, ..., 39.7}, +-{37.51, 37.52, 37.6, 37.8, 38.1, 38.4, 38.5, 38.56, 38.57, "
+    "38.6} and +-{5e-324, 1e-310, 2^-1022, 1.3e154, 1.35e154, 1.89e154, 1.9e154, the largest "
+    "double}"
+)
+
+NORM_PDF = Spec(
+    name="norm_pdf",
+    description="Standard normal density phi(x) = exp(-x^2 / 2) / sqrt(2 pi) (mean 0, sd 1)",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Merely rounding x^2 / 2 to a double costs up to x^2 / 2 * 2^-53 relative error, about "
+        "7.9e-14 at |x| = 37.5, where the density becomes subnormal (tested); 1e-13 accepts "
+        "that unavoidable loss and nothing more, as for erfc. Results below 2.2e-308 are "
+        "judged relative to that number (conventions)"
+    ),
+    grid_description=(
+        f"{_NORM_PDF_GRID_DESCRIPTION}; the density is subnormal from about |x| = 37.52 and 0 "
+        "above about 38.57"
+    ),
+    grid=_norm_pdf_grid,
+    mpmath_fn=_mp_norm_pdf,
+    scipy_name="scipy.stats.norm.pdf",
+    scipy_fn=st.norm.pdf,
+)
+
+NORM_LOGPDF = Spec(
+    name="norm_logpdf",
+    description="Logarithm of the standard normal density, -x^2 / 2 - log(2 pi) / 2",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Both terms, x^2 / 2 and log(2 pi) / 2 = 0.919, have the same sign, so nothing cancels "
+        "and the value is never near 0: a few ulps of arithmetic are all a sound method "
+        "needs. 1e-13 as for the other functions"
+    ),
+    grid_description=(
+        f"{_NORM_PDF_GRID_DESCRIPTION}; where x^2 / 2 exceeds the largest double (|x| above "
+        "about 1.896e154) the point is tagged overflow"
+    ),
+    grid=_norm_pdf_grid,
+    mpmath_fn=_mp_norm_logpdf,
+    scipy_name="scipy.stats.norm.logpdf",
+    scipy_fn=st.norm.logpdf,
+)
+
+
 # --- Student's t distribution ------------------------------------------------
 
 # Degrees of freedom: heavy tails (0.1 .. 2.5), small integers, and large values
 # where t approaches the standard normal.
+_T_MAX = 1.7976931348623157e308  # the largest double
 _T_DF = (0.1, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 7.5, 10.0, 20.0, 50.0, 100.0,
          1e3, 1e4, 1e5, 1e6, 1e8)  # fmt: skip
 _T_X = (1e-300, 1e-10, 0.01, 0.1, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 7.5, 10.0,
@@ -3258,6 +3332,90 @@ T_PPF = Spec(
     scipy_fn=lambda df, p: st.t.ppf(p, df),
     input_tags=_t_ppf_tags,
 )
+
+# --- t_pdf and t_logpdf ----------------------------------------------------------
+
+# The t_cdf degrees of freedom, plus very small ones, whose density is still a
+# normal double at |x| = 1e300, and very large ones around the point (1e8) where
+# a method may switch to the normal density.
+_T_PDF_DF = (1e-5, 0.01, *_T_DF, 0.7, 30.0, 300.0, 1e7, 1e9, 1e10, 1e12, 1e16, 1e20)
+# The t_cdf |x|, plus the edge where x^2 overflows (1.34e154), the ends of the
+# doubles and the normal tail (large df).
+_T_PDF_X = (*_T_X, 5e-324, 1e-310, 7.0, 25.0, 35.0, 38.0, 1e4, 1e8, 1e15, 1e30, 1e75, 1e150,
+            1.3e154, 1.35e154, 1e155, 1e200, 1e250, _T_MAX)  # fmt: skip
+
+
+def _t_pdf_grid() -> list[tuple[float, float]]:
+    # The density is even in x; four negative values check that a crate's is too.
+    xs = sorted({0.0, *_T_PDF_X, -0.5, -5.0, -1e10, -1e200})
+    return [(df, x) for df in sorted(_T_PDF_DF) for x in xs]
+
+
+def _mp_t_logpdf(df: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """log f(x; df) = log Gamma((df + 1) / 2) - log Gamma(df / 2) - log(df pi) / 2
+    - (df + 1) / 2 log(1 + x^2 / df) (A&S 26.7.1).
+
+    The two log-gamma values reach df log(df) / 2 (2.3e21 at df = 1e20) and
+    differ by about log(df) / 2; 40 extra digits keep the difference far beyond
+    the working precision.
+    """
+    with mpmath.extradps(40):
+        ratio = mpmath.loggamma((df + 1) / 2) - mpmath.loggamma(df / 2)
+        return ratio - mpmath.log(df * mpmath.pi) / 2 - (df + 1) / 2 * mpmath.log1p(x * x / df)
+
+
+def _mp_t_density(df: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    with mpmath.extradps(20):
+        return mpmath.exp(_mp_t_logpdf(df, x))
+
+
+_T_PDF_GRID_DESCRIPTION = (
+    "df in {1e-5, 0.01, 0.1, 0.5, 0.7, 1, 1.5, 2, 2.5, 3, 4, 5, 7.5, 10, 20, 30, 50, 100, 300, "
+    "1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e12, 1e16, 1e20} x x in {0, 5e-324, 1e-310, "
+    "1e-300, 1e-10, 0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, 5, 7, 7.5, 10, 15, 20, 25, 30, 35, "
+    "38, 40, 100, 1e3, 1e4, 1e5, 1e8, 1e10, 1e15, 1e20, 1e30, 1e50, 1e75, 1e100, 1e150, "
+    "1.3e154, 1.35e154, 1e155, 1e200, 1e250, 1e300, the largest double, -0.5, -5, -1e10, "
+    "-1e200}"
+)
+
+T_PDF = Spec(
+    name="t_pdf",
+    description="Student's t density f(x; df) (location 0, scale 1)",
+    inputs=("df", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "df and x are exact. A careful method forms log f to within a few ulps of itself (the "
+        "ratio of the two gamma functions without cancellation, x^2 / df through log1p, and "
+        "2 log|x| where x^2 would overflow) and exponentiates it, so the relative error is "
+        "about |log f| 2^-53: at most 7.9e-14 at a normal result (|log f| <= 708.4; tested). "
+        "2e-13 as for poisson_pmf. Subtracting two log-gamma values loses about df log(df) / 2 "
+        "times 2^-53. Results below 2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=_T_PDF_GRID_DESCRIPTION,
+    grid=_t_pdf_grid,
+    mpmath_fn=_mp_t_density,
+    scipy_name="scipy.stats.t.pdf",
+    scipy_fn=lambda df, x: st.t.pdf(x, df),
+)
+
+T_LOGPDF = Spec(
+    name="t_logpdf",
+    description="Logarithm of Student's t density (location 0, scale 1)",
+    inputs=("df", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "df and x are exact and a careful method (as for t_pdf) is within a few ulps. The value "
+        "is never near 0: the density is at most 1 / sqrt(2 pi), so log f <= -0.918 (tested), "
+        "and both terms, log f(0) and -(df + 1) / 2 log(1 + x^2 / df), are negative. 1e-13 as "
+        "for the other functions"
+    ),
+    grid_description=_T_PDF_GRID_DESCRIPTION,
+    grid=_t_pdf_grid,
+    mpmath_fn=_mp_t_logpdf,
+    scipy_name="scipy.stats.t.logpdf",
+    scipy_fn=lambda df, x: st.t.logpdf(x, df),
+)
+
 
 # --- gamma distribution (shape a, rate 1) -------------------------------------
 
@@ -3554,6 +3712,129 @@ GAMMA_PPF = Spec(
     scipy_fn=lambda a, p: st.gamma.ppf(p, a),
     input_tags=_gamma_ppf_tags,
 )
+
+# --- gamma_pdf and chi2_pdf -------------------------------------------------------
+
+# Shapes: below 1 (infinite at 0), whole and fractional ones up to 160 (where a
+# method may still use Gamma(a) itself), the edge where Gamma(a) overflows
+# (171.6), and large ones.
+_GAMMA_PDF_A = (0.01, 0.1, 0.5, 0.9, 1.0, 1.5, 2.0, 2.5, 3.0, 5.0, 7.5, 10.0, 20.0, 50.0,
+                100.0, 143.0, 144.0, 150.0, 160.0, 161.0, 171.5, 200.0, 1e3, 1e4, 1e5, 1e6,
+                1e8, 1e10, 1e15)  # fmt: skip
+_GAMMA_PDF_X = (0.0, 5e-324, 1e-310, 1e-300, 1e-100, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.1,
+                0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 700.0, 750.0, 1e3,
+                1500.0, 1e4, 1e5, 1e6, 1e10, 1e100, 1e300, _T_MAX)  # fmt: skip
+_GAMMA_PDF_K = (-30, -10, -5, -3, -1, 0, 1, 3, 5, 10, 30)
+_CHI2_PDF_DF = (0.01, 0.1, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 7.0, 10.0, 20.0, 50.0, 100.0,
+                200.0, 288.0, 300.0, 320.0, 321.0, 500.0, 1e3, 1e4, 1e5, 1e6, 1e10,
+                1e15)  # fmt: skip
+
+
+def _gamma_pdf_grid() -> list[tuple[float, float]]:
+    # x across the whole axis and a + k sqrt(a) (rounded to doubles).
+    points = set(itertools.product(_GAMMA_PDF_A, _GAMMA_PDF_X))
+    for a in _GAMMA_PDF_A:
+        points.update((a, x) for k in _GAMMA_PDF_K if (x := a + k * math.sqrt(a)) > 0)
+    return sorted(points)
+
+
+def _chi2_pdf_grid() -> list[tuple[float, float]]:
+    # The same x and df + k sqrt(2 df), the mean plus k standard deviations.
+    points = set(itertools.product(_CHI2_PDF_DF, _GAMMA_PDF_X))
+    for df in _CHI2_PDF_DF:
+        points.update((df, x) for k in _GAMMA_PDF_K if (x := df + k * math.sqrt(2 * df)) > 0)
+    return sorted(points)
+
+
+def _gamma_pdf_tags(a: float, x: float) -> list[str]:
+    # The density is infinite at x = 0 for shapes below 1.
+    return [POLE] if x == 0 and a < 1 else []
+
+
+def _chi2_pdf_tags(df: float, x: float) -> list[str]:
+    return _gamma_pdf_tags(df / 2, x)
+
+
+def gamma_logpdf(a: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """log f(x; a) = (a - 1) log x - x - log Gamma(a) for x > 0 (A&S 26.1.32).
+
+    The terms reach 3.4e16 (a = 1e15) near the mean and cancel to about -18;
+    100 extra bits keep far more than the working precision.
+    """
+    with mpmath.extraprec(100):
+        return (a - 1) * mpmath.log(x) - x - mpmath.loggamma(a)
+
+
+def _mp_gamma_density(a: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    if x == 0:
+        # a < 1 is a pole; otherwise x^(a - 1) is 1 (a = 1) or 0.
+        return mpmath.mpf(1 if a == 1 else 0)
+    with mpmath.extraprec(100):
+        return mpmath.exp(gamma_logpdf(a, x))
+
+
+def _mp_chi2_density(df: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """X is chi-squared(df) exactly when X / 2 is gamma(df / 2, rate 1)."""
+    return _mp_gamma_density(df / 2, x / 2) / 2
+
+
+_GAMMA_PDF_X_DESCRIPTION = (
+    "x in {0, 5e-324, 1e-310, 1e-300, 1e-100, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.1, 0.5, 1, 2, "
+    "5, 10, 20, 50, 100, 200, 500, 700, 750, 1e3, 1500, 1e4, 1e5, 1e6, 1e10, 1e100, 1e300, the "
+    "largest double}"
+)
+
+GAMMA_PDF = Spec(
+    name="gamma_pdf",
+    description="Gamma distribution density x^(a - 1) e^-x / Gamma(a) (shape a, rate 1)",
+    inputs=("a", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "a and x are exact. For a > 1 the density is the Poisson probability of k = a - 1 at "
+        "rate x, so the reasoning of poisson_pmf applies: Loader's saddle-point form gives "
+        "log f to within a few ulps of itself, and exponentiating it costs about |log f| "
+        "2^-53, at most 7.9e-14 at a normal result (|log f| <= 709.8; tested); the direct "
+        "product is as good where nothing overflows. 2e-13 as for poisson_pmf. The naive sum "
+        "(a - 1) log(x) - x - log Gamma(a) loses about its largest term times 2^-53. Results "
+        "below 2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=(
+        "a in {0.01, 0.1, 0.5, 0.9, 1, 1.5, 2, 2.5, 3, 5, 7.5, 10, 20, 50, 100, 143, 144, 150, "
+        f"160, 161, 171.5, 200, 1e3, 1e4, 1e5, 1e6, 1e8, 1e10, 1e15}} x {_GAMMA_PDF_X_DESCRIPTION}, "
+        "plus x = a + k sqrt(a) (rounded to a double) for k in {-30, -10, -5, -3, -1, 0, 1, 3, 5, "
+        "10, 30} where positive; x = 0 with a < 1 is tagged pole (infinite density)"
+    ),
+    grid=_gamma_pdf_grid,
+    mpmath_fn=_mp_gamma_density,
+    scipy_name="scipy.stats.gamma.pdf",
+    scipy_fn=lambda a, x: st.gamma.pdf(x, a),
+    input_tags=_gamma_pdf_tags,
+)
+
+CHI2_PDF = Spec(
+    name="chi2_pdf",
+    description=(
+        "Chi-squared density x^(df/2 - 1) e^(-x/2) / (2^(df/2) Gamma(df/2)) (df degrees of freedom)"
+    ),
+    inputs=("df", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "Half the gamma density of shape df / 2 at x / 2, both exact halvings, so gamma_pdf's "
+        "tolerance for the same reasons (|log f| <= 709.8 at a normal result; tested)"
+    ),
+    grid_description=(
+        "df in {0.01, 0.1, 0.5, 1, 1.5, 2, 3, 4, 5, 7, 10, 20, 50, 100, 200, 288, 300, 320, 321, "
+        f"500, 1e3, 1e4, 1e5, 1e6, 1e10, 1e15}} x {_GAMMA_PDF_X_DESCRIPTION}, plus x = df + k sqrt(2 df) "
+        "(rounded to a double) for k in {-30, -10, -5, -3, -1, 0, 1, 3, 5, 10, 30} where "
+        "positive; x = 0 with df < 2 is tagged pole (infinite density)"
+    ),
+    grid=_chi2_pdf_grid,
+    mpmath_fn=_mp_chi2_density,
+    scipy_name="scipy.stats.chi2.pdf",
+    scipy_fn=lambda df, x: st.chi2.pdf(x, df),
+    input_tags=_chi2_pdf_tags,
+)
+
 
 # --- inverse gamma distribution (shape a, rate 1) -----------------------------
 
@@ -10549,6 +10830,84 @@ BETA_SF = Spec(
     scipy_fn=lambda a, b, x: st.beta.sf(x, a, b),
 )
 
+# --- beta_pdf ----------------------------------------------------------------------
+
+# Shapes on both sides of 80, where a method may switch from gamma functions to
+# their logarithms, up to 1e10.
+_BETA_PDF_AB = (0.1, 0.5, 1.0, 2.5, 10.0, 80.0, 100.0, 1e3, 1e5, 1e10)
+_BETA_PDF_X = (0.0, 5e-324, 1e-300, 1e-20, 1e-5, 0.01, 0.1, 0.3, 0.5, 0.7, 0.9, 0.99, 1 - 1e-5,
+               1 - 1e-15, 1.0)  # fmt: skip
+
+
+def _beta_pdf_grid() -> list[tuple[float, float, float]]:
+    points = set(itertools.product(_BETA_PDF_AB, _BETA_PDF_AB, _BETA_PDF_X))
+    for a, b in itertools.product(_BETA_PDF_AB, repeat=2):
+        mean = a / (a + b)
+        sd = math.sqrt(a * b / ((a + b) ** 2 * (a + b + 1)))
+        points.update((a, b, x) for k in _BETA_K if 0 < (x := mean + k * sd) < 1)
+    return sorted(points)
+
+
+def _beta_pdf_tags(a: float, b: float, x: float) -> list[str]:
+    # The density is infinite at the end of the support where a shape is below 1.
+    return [POLE] if (x == 0 and a < 1) or (x == 1 and b < 1) else []
+
+
+def _mp_beta_pdf(a: mpmath.mpf, b: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """x^(a - 1) (1 - x)^(b - 1) / B(a, b) (A&S 26.1.33), formed from its logarithm.
+
+    1 - x is exact; the log-gamma terms reach 4.5e11 (a = b = 1e10) and 100 extra bits keep
+    far more than the working precision. At an end of the support that is not a
+    pole the density is b (x = 0, a = 1), a (x = 1, b = 1) or 0.
+    """
+    if x == 0:
+        return b if a == 1 else mpmath.mpf(0)
+    if x == 1:
+        return a if b == 1 else mpmath.mpf(0)
+    y = mpmath.fsub(1, x, exact=True)
+    with mpmath.extraprec(100):
+        log_b = mpmath.loggamma(a) + mpmath.loggamma(b) - mpmath.loggamma(a + b)
+        return mpmath.exp((a - 1) * mpmath.log(x) + (b - 1) * mpmath.log(y) - log_b)
+
+
+def _sc_beta_pdf(a: float, b: float, x: float) -> float:
+    """SciPy's beta.pdf, recorded as NaN where it raises OverflowError (Boost's
+    ibeta_derivative at x = 5e-324 with a < 1, where the density is a finite
+    double)."""
+    try:
+        return st.beta.pdf(x, a, b)
+    except OverflowError:
+        return math.nan
+
+
+BETA_PDF = Spec(
+    name="beta_pdf",
+    description="Beta distribution density x^(a - 1) (1 - x)^(b - 1) / B(a, b) on [0, 1]",
+    inputs=("a", "b", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "a, b and x are exact. For a, b > 1 the density is a + b - 1 times the binomial "
+        "probability of k = a - 1 in n = a + b - 2 trials, so the reasoning of binom_pmf "
+        "applies: Loader's saddle-point form (with log1p(-x) for 1 - x) gives log f to within a "
+        "few ulps of itself, and exponentiating it costs about |log f| 2^-53, at most 7.9e-14 "
+        "at a normal result (|log f| <= 709.8; tested). 2e-13 as for binom_pmf. Subtracting "
+        "log-gamma values loses about their size (4.5e11 for ln Gamma(2e10)) times 2^-53. "
+        "Results below 2.2e-308 are judged relative to that number (conventions)"
+    ),
+    grid_description=(
+        "a, b in {0.1, 0.5, 1, 2.5, 10, 80, 100, 1e3, 1e5, 1e10} x x in {0, 5e-324, 1e-300, 1e-20, "
+        "1e-5, 0.01, 0.1, 0.3, 0.5, 0.7, 0.9, 0.99, and the doubles nearest 1 - 1e-5, 1 - 1e-15, 1}, "
+        "plus x = a/(a+b) + k sd (rounded to a double) for k in {-10, -3, -1, 0, 1, 3, 10} where "
+        "0 < x < 1, sd the standard deviation of Beta(a, b); x = 0 with a < 1 and x = 1 with "
+        "b < 1 are tagged pole (infinite density)"
+    ),
+    grid=_beta_pdf_grid,
+    mpmath_fn=_mp_beta_pdf,
+    scipy_name="scipy.stats.beta.pdf (NaN where it raises OverflowError)",
+    scipy_fn=_sc_beta_pdf,
+    input_tags=_beta_pdf_tags,
+)
+
 # --- F distribution (Fisher-Snedecor) -----------------------------------------
 
 # Degrees of freedom d1, d2 (every pair): heavy tails (0.5, 1, 2), small and
@@ -15134,8 +15493,8 @@ ALL: tuple[Spec, ...] = (
     J0, J1, J0_LARGE, J1_LARGE, K0, FRESNEL_S, FRESNEL_C, FRESNEL_S_LARGE, FRESNEL_C_LARGE,
     BETALN, BINOM, EXPIT, LOGIT, INV_BOXCOX,
     LOGSUMEXP, COMB, FACTORIAL, XLOGY, ENTR, ELLIPK, HYP2F1, SPH_HARM_Y, JNYN_ZEROS,
-    NORM_CDF, NORM_SF, NORM_PPF,
-    T_CDF, T_SF, T_PPF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF,
+    NORM_CDF, NORM_SF, NORM_PPF, NORM_PDF, NORM_LOGPDF,
+    T_CDF, T_SF, T_PPF, T_PDF, T_LOGPDF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF, GAMMA_PDF, CHI2_PDF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,
     WEIBULL_CDF, WEIBULL_SF, WEIBULL_PPF, LOGNORM_CDF, LOGNORM_SF, LOGNORM_PPF,
     PARETO_CDF, PARETO_SF, PARETO_PPF,
@@ -15154,7 +15513,7 @@ ALL: tuple[Spec, ...] = (
     DIRAC_CDF, DIRAC_SF, DIRAC_PPF,
     EMPIRICAL_CDF, EMPIRICAL_SF, EMPIRICAL_PPF,
     MULTINOMIAL_PMF, MULTINOMIAL_LOGPMF,
-    BETAINCINV, BETA_CDF, BETA_SF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
+    BETAINCINV, BETA_CDF, BETA_SF, BETA_PDF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     F_CDF, F_SF, F_PPF,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
