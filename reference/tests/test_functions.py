@@ -19,6 +19,8 @@ from rsv_reference import functions
 from rsv_reference.exact import to_f64
 from rsv_reference.spec import POLE
 
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+
 
 def close(a, b, digits=40):
     return abs(a - b) <= abs(b) * mpmath.mpf(10) ** -digits
@@ -1090,6 +1092,414 @@ def test_inv_boxcox_grid_keeps_one_plus_lambda_y_positive_and_the_tolerance_boun
         worst_bound = max(worst_bound, (3 * float(e) + float(kappa) + 2) * 2.0**-53)
     assert 100 < worst_e <= 100.51
     assert worst_bound <= 4.5e-14 < spec.tolerance
+
+
+def _data_points(name):
+    """The committed points of a dataset, (inputs, record), for grids that
+    are slow to build (hyp2f1's grid computes a loss bound for every point)."""
+    lines = (DATA_DIR / f"{name}.jsonl").read_text().splitlines()
+    header, records = json.loads(lines[0]), [json.loads(line) for line in lines[1:]]
+    return [(tuple(r["in"][n][0] for n in header["inputs"]), r) for r in records]
+
+
+def test_logsumexp_matches_the_log_of_the_sum():
+    # log(sum exp(x_i)) without any shift. A result as small as e^-745 next to
+    # 1 needs about 330 extra digits, so 500 are used; the extreme shifts
+    # (|x| up to 1.8e308) are exact in the exponent.
+    spec = functions.LOGSUMEXP
+    checked = 0
+    for (x,) in spec.grid():
+        if any(math.isinf(v) for v in x):
+            continue
+        with mpmath.workdps(500):
+            route = mpmath.log(mpmath.fsum(mpmath.exp(mpmath.mpf(v)) for v in x))
+        with mpmath.workdps(50):
+            assert close(spec.mpmath_fn([mpmath.mpf(v) for v in x]), route) or x == (0.0,), x
+        checked += 1
+    assert checked > 270
+
+
+def test_logsumexp_of_infinite_elements():
+    inf = math.inf
+    with mpmath.workdps(50):
+        for x, true in [((inf,), inf), ((-inf, -inf), -inf), ((inf, -inf), inf), ((3, -inf), 3)]:
+            assert functions._mp_logsumexp([mpmath.mpf(v) for v in x]) == true
+    grid = {x for (x,) in functions.LOGSUMEXP.grid()}
+    assert {(inf,), (-inf,), (0.0, inf), (-inf, 0.0)} <= grid
+
+
+def test_logsumexp_loss_bound_holds_and_covers_a_double_evaluation():
+    # Every grid point satisfies the rule in the tolerance reason, and a plain
+    # double evaluation of max + log m + log1p(s / m) stays within its bound.
+    spec = functions.LOGSUMEXP
+    grid = spec.grid()
+    assert len(grid) == len(set(grid)) == 296
+    assert functions._LOGSUMEXP_LOSS * 2.0**-53 < spec.tolerance / 2
+    for (x,) in grid:
+        loss = functions._logsumexp_loss(x)
+        assert loss <= functions._LOGSUMEXP_LOSS
+        if any(math.isinf(v) for v in x):
+            continue
+        top = max(x)
+        m = x.count(top)
+        s = sum(math.exp(v - top) for v in x if v != top)
+        got = (math.log1p(s / m) + math.log(m)) + top
+        with mpmath.workdps(50):
+            true = to_f64(spec.mpmath_fn([mpmath.mpf(v) for v in x]))
+        assert abs(got - true) <= (loss + 1) * 2.0**-53 * max(abs(true), 2.0**-1022), x
+    # The rule leaves out a full cancellation: log 2 - 0.693...
+    assert functions._logsumexp_loss((-math.log(2), -math.log(2))) > 1e6
+
+
+def test_comb_matches_pascal_and_the_product():
+    # Pascal's rule C(n, k) = C(n - 1, k - 1) + C(n - 1, k) for the whole
+    # triangle, and the product of (n - i) / (i + 1) in rational arithmetic
+    # for the rest.
+    spec = functions.COMB
+    row, triangle = [1], {}
+    for n in range(68):
+        triangle.update({(n, k): c for k, c in enumerate(row)})
+        row = [1, *(a + b for a, b in itertools.pairwise(row)), 1]
+    grid = spec.grid()
+    assert len(grid) == len(set(grid)) == 2472
+    for n, k in grid:
+        high, low = (int(v) for v in spec.mpmath_fn(*mp(n, k)))
+        assert 0 <= high < 2**32 and 0 <= low < 2**32
+        n, k = int(n), int(k)
+        if n < 68:
+            true = triangle.get((n, k), 0)
+        else:
+            true = Fraction(1)
+            for i in range(min(k, n - k)):
+                true = true * (n - i) / (i + 1)
+        assert high * 2**32 + low == true, (n, k)
+
+
+def test_comb_grid_reaches_the_64_bit_edge():
+    # The largest n for each k: the next n overflows 64 bits (or passes 2^53,
+    # beyond which not every whole number is a double).
+    for k in range(1, 34):
+        n = functions._comb_max_n(k)
+        assert math.comb(n, k) < 2**64
+        assert n == 2**53 or math.comb(n + 1, k) >= 2**64
+    assert functions._comb_max_n(33) == 67 and functions._comb_max_n(1) == 2**53
+
+
+def test_factorial_matches_the_exact_integer_and_overflows_after_170():
+    spec = functions.FACTORIAL
+    with mpmath.workdps(50):
+        for (n,) in spec.grid():
+            if n <= 10**4:
+                exact = math.factorial(int(n))
+                v = to_f64(spec.mpmath_fn(*mp(n)))
+                assert v == (float(exact) if n <= 170 else math.inf), n
+            else:
+                # Stirling's series (DLMF 5.11.1) at log(n!)
+                m = mpmath.mpf(n)
+                log = (m + 0.5) * mpmath.log(m) - m + mpmath.log(2 * mpmath.pi) / 2
+                log += 1 / (12 * m) - 1 / (360 * m**3)
+                assert close(mpmath.log(spec.mpmath_fn(m)), log, digits=25), n
+
+
+def _log_by_atanh(y):
+    # log y = 2 atanh((y - 1) / (y + 1)), with digits for y far from 1.
+    with mpmath.workdps(700):
+        y = mpmath.mpf(y)
+        return 2 * mpmath.atanh((y - 1) / (y + 1))
+
+
+def test_xlogy_matches_the_atanh_route_and_its_definition():
+    spec = functions.XLOGY
+    grid = spec.grid()
+    assert len(grid) == len(set(grid)) == 930
+    logs = {y: _log_by_atanh(y) for y in {y for _, y in grid} if 0 < y < math.inf}
+    with mpmath.workdps(50):
+        for x, y in grid:
+            tagged = functions._xlogy_tags(x, y)
+            assert tagged == ([POLE] if x != 0 and y <= 0 else [])
+            if x == 0:
+                assert spec.mpmath_fn(*mp(x, y)) == 0
+            elif y == math.inf:
+                assert spec.mpmath_fn(*mp(x, y)) == math.copysign(math.inf, x)
+            elif not tagged:
+                assert close(spec.mpmath_fn(*mp(x, y)), x * logs[y]), (x, y)
+
+
+def test_entr_matches_the_atanh_route_and_its_definition():
+    spec = functions.ENTR
+    grid = [x for (x,) in spec.grid()]
+    assert len(grid) == len(set(grid)) == 384
+    with mpmath.workdps(50):
+        for x in grid:
+            v = spec.mpmath_fn(*mp(x))
+            if x < 0 or x == math.inf:
+                assert v == -math.inf, x
+            elif x == 0:
+                assert v == 0
+            else:
+                assert close(v, -mpmath.mpf(x) * _log_by_atanh(x)), x
+        # x log x passes the largest double between these two grid points
+        assert to_f64(spec.mpmath_fn(*mp(2.55e305))) > -math.inf
+        assert to_f64(spec.mpmath_fn(*mp(2.56e305))) == -math.inf
+
+
+def test_ellipk_matches_the_hypergeometric_series_and_the_agm():
+    # K(m) = (pi / 2) 2F1(1/2, 1/2; 1; m) (DLMF 19.5.1), summed term by term
+    # for |m| <= 0.95; for the rest pi / (2 agm(1, sqrt(1 - m))) (DLMF 19.8.5)
+    # with the AGM iterated here.
+    spec = functions.ELLIPK
+    grid = [m for (m,) in spec.grid()]
+    assert len(grid) == len(set(grid)) == 269
+    for m in grid:
+        if m == 1 or m == -math.inf:
+            continue
+        with mpmath.workdps(60):
+            mm = mpmath.mpf(m)
+            if abs(m) <= 0.95:
+                term = total = mpmath.mpf(1)
+                k = 0
+                while abs(term) > mpmath.mpf(10) ** -58:
+                    term *= ((k + mpmath.mpf(0.5)) / (k + 1)) ** 2 * mm
+                    total += term
+                    k += 1
+                route = mpmath.pi / 2 * total
+            else:
+                a, g = mpmath.mpf(1), mpmath.sqrt(1 - mm)
+                while abs(a - g) > a * mpmath.mpf(10) ** -58:
+                    a, g = (a + g) / 2, mpmath.sqrt(a * g)
+                route = mpmath.pi / (2 * a)
+        with mpmath.workdps(50):
+            assert close(spec.mpmath_fn(*mp(m)), route), m
+
+
+def test_ellipk_ends_and_conditioning():
+    # K ~ log(16 / (1 - m)) / 2 next to m = 1 (DLMF 19.12.1) and
+    # K ~ log(-16 m) / (2 sqrt(-m)) for m -> -inf; |(1 - m) K' / K| <= 1/2.
+    spec = functions.ELLIPK
+    assert functions._ellipk_tags(1.0) == [POLE] and functions._ellipk_tags(0.5) == []
+    with mpmath.workdps(50):
+        m = 1 - mpmath.mpf(2) ** -53
+        assert close(spec.mpmath_fn(m), mpmath.log(16 * mpmath.mpf(2) ** 53) / 2, digits=14)
+        m = -mpmath.mpf(1e300)
+        assert close(spec.mpmath_fn(m), mpmath.log(-16 * m) / (2 * mpmath.sqrt(-m)))
+        assert spec.mpmath_fn(-mpmath.inf) == 0
+        for (m,) in spec.grid():
+            if m in (0.0, 1.0, -math.inf):
+                continue
+            m = mpmath.mpf(m)
+            k = mpmath.ellipk(m)
+            # (1 - m) K'(m) = (E - (1 - m) K) / (2 m) (DLMF 19.4.1)
+            assert abs((mpmath.ellipe(m) - (1 - m) * k) / (2 * m * k)) <= 0.5 + 1e-10, m
+
+
+def test_hyp2f1_matches_the_series_and_connection_formulas():
+    # The transformations written out in functions.py (they do not call
+    # mpmath's hyp2f1) at 70 digits: every route that applies, at every 9th
+    # untagged point. The connection formula cancels up to about 7 digits next
+    # to the integer case (c = 1.0000001) and 6 next to z = 1.
+    points = [p for p, r in _data_points("hyp2f1") if "tags" not in r]
+    assert len(points) == 5516
+    seen = 0
+    for a, b, c, z in points[::9]:
+        with mpmath.workdps(70):
+            routes = [v for v, _ in functions._hyp2f1_routes(*mp(a, b, c, z))]
+        with mpmath.workdps(50):
+            v = functions._mp_hyp2f1(*mp(a, b, c, z))
+            for route in routes:
+                assert close(v, route, digits=30), (a, b, c, z)
+        seen += len(routes)
+    assert seen > 1000
+
+
+def test_hyp2f1_matches_eulers_integral():
+    # DLMF 15.6.1 for c > b > 0, by quadrature after t = u^2 (3 - 2u), which
+    # softens the end-point powers.
+    for a, b, c, z in [
+        (0.25, 0.5, 2.0, 0.95), (3.0, 1.0, 3.5, -10.0), (8.0, 1.7, 6.7, -0.5),
+        (1.0, 1.0, 2.0, 0.999), (-0.5, 3.0, 15.0, 0.7), (1.7, 3.0, 6.7, -100.0),
+    ]:  # fmt: skip
+        with mpmath.workdps(30):
+            am, bm, cm, zm = mp(a, b, c, z)
+
+            def f(u, am=am, bm=bm, cm=cm, zm=zm):
+                t = u * u * (3 - 2 * u)
+                rest = (1 - u) ** 2 * (1 + 2 * u)  # 1 - t
+                weight = 6 * u * (1 - u)
+                return t ** (bm - 1) * rest ** (cm - bm - 1) * (1 - zm * t) ** -am * weight
+
+            route = mpmath.quad(f, [0, 0.1, 0.5, 0.9, 0.99, 1])
+            route *= mpmath.gamma(cm) / (mpmath.gamma(bm) * mpmath.gamma(cm - bm))
+            assert close(functions._mp_hyp2f1(am, bm, cm, zm), route, digits=18), (a, b, c, z)
+
+
+def test_hyp2f1_closed_forms_and_gauss_theorem():
+    with mpmath.workdps(50):
+        for z in mp(-100.0, -0.5, 0.3, 0.95, 0.999):
+            # DLMF 15.4.1, 15.4.6 and K(m)
+            assert close(functions._mp_hyp2f1(1, 1, 2, z), -mpmath.log1p(-z) / z)
+            assert close(functions._mp_hyp2f1(3, 0.5, 0.5, z), (1 - z) ** -3)
+            half = mpmath.mpf(0.5)
+            k = mpmath.pi / 2 * functions._mp_hyp2f1(half, half, 1, z)
+            assert close(k, mpmath.ellipk(z))
+        # DLMF 15.4.20 at z = 1, and Chu-Vandermonde for a polynomial
+        a, b, c = mp(0.25, 0.5, 3.5)
+        gauss = mpmath.gammaprod([c, c - a - b], [c - a, c - b])
+        assert close(functions._mp_hyp2f1(a, b, c, 1), gauss)
+        a, b, c = mp(-3.0, 8.0, 0.5)
+        assert close(functions._mp_hyp2f1(a, b, c, 1), mpmath.rf(c - b, 3) / mpmath.rf(c, 3))
+
+
+def test_hyp2f1_points_satisfy_the_loss_rule_and_tags():
+    # The rule of the tolerance reason at every 40th committed point, and
+    # the whole pole rule.
+    points = [p for p, _ in _data_points("hyp2f1")]
+    assert len(points) == len(set(points)) == 5648
+    assert functions._HYP2F1_LOSS * 2.0**-53 < functions.HYP2F1.tolerance / 2
+    tagged = [p for p in points if functions._hyp2f1_tags(*p)]
+    assert len(tagged) == 132 and all(p[3] == 1 for p in tagged)
+    for p in points[::40]:
+        if p not in tagged:
+            assert functions._hyp2f1_loss(*p) <= functions._HYP2F1_LOSS, p
+    # Next to a zero of the function the rule leaves the point out: the
+    # polynomial 2F1(-3, 1; 1; z) = (1 - z)^3 is kept, its zero is not.
+    assert functions._hyp2f1_loss(-3.0, 1.0, 1.0, 1.0) == math.inf
+    assert functions._hyp2f1_loss(-3.0, 1.0, 1.0, -1.0) < 100
+    # Polynomials are finite at z = 1 (not tagged).
+    assert functions._hyp2f1_tags(-3.0, 8.0, 0.5, 1.0) == []
+    assert functions._hyp2f1_tags(0.5, 0.5, 1.0, 1.0) == [POLE]
+    assert functions._hyp2f1_tags(0.5, 0.5, 1.0000001, 1.0) == []
+
+
+def test_sph_harm_y_matches_mpmath_spherharm():
+    # mpmath's spherharm goes through the hypergeometric function; 80 digits
+    # there cover its cancellation at the grid's degrees.
+    spec = functions.SPH_HARM_Y
+    grid = spec.grid()
+    assert len(grid) == len(set(grid)) == 3289
+    for n, m, theta, phi in grid[::7]:
+        with mpmath.workdps(80):
+            route = mpmath.spherharm(int(n), int(m), *mp(theta, phi))
+        with mpmath.workdps(50):
+            (y,) = spec.mpmath_fn(*mp(n, m, theta, phi))
+            assert abs(y - route) <= abs(route) * mpmath.mpf(10) ** -35, (n, m, theta, phi)
+
+
+def test_sph_harm_y_closed_forms():
+    # The first harmonics (DLMF 14.30.1 with the Condon-Shortley sign).
+    with mpmath.workdps(50):
+        t, p = mp(0.7, -2.5)
+        s, c = mpmath.sin(t), mpmath.cos(t)
+        unit = mpmath.pi * 32
+        for n, m, true in [
+            (0, 0, 1 / mpmath.sqrt(4 * mpmath.pi)),
+            (1, 0, mpmath.sqrt(3 / (4 * mpmath.pi)) * c),
+            (1, 1, -mpmath.sqrt(3 / (8 * mpmath.pi)) * s * mpmath.expjpi(p / mpmath.pi)),
+            (1, -1, mpmath.sqrt(3 / (8 * mpmath.pi)) * s * mpmath.expjpi(-p / mpmath.pi)),
+            (2, 2, mpmath.sqrt(15 / unit) * s**2 * mpmath.expjpi(2 * p / mpmath.pi)),
+        ]:
+            (y,) = functions._mp_sph_harm_y(mpmath.mpf(n), mpmath.mpf(m), t, p)
+            assert abs(y - true) <= abs(true) * mpmath.mpf(10) ** -45, (n, m)
+
+
+def test_sph_harm_y_scale_is_the_effect_of_rounding_cos_theta():
+    # s = |cos(theta) d/dx (sin^m Q(x))| at x = cos(theta) with sin fixed:
+    # compared with a finite difference of Q, from the recurrence run in x.
+    def legendre(n, m, x, s):
+        p = mpmath.sqrt((2 * m + 1) / (4 * mpmath.pi)) * s**m
+        for k in range(1, m + 1):
+            p *= mpmath.sqrt(mpmath.mpf(2 * k - 1) / (2 * k))
+        before = mpmath.mpf(0)
+        for d in range(m + 1, n + 1):
+            up = mpmath.sqrt(mpmath.mpf(4 * d * d - 1) / (d * d - m * m))
+            down = mpmath.sqrt(mpmath.mpf((d - 1) ** 2 - m * m) / (4 * (d - 1) ** 2 - 1))
+            p, before = up * (x * p - down * before), p
+        return p
+
+    for n, m, theta, phi in functions.SPH_HARM_Y.grid()[::40]:
+        ((s,),) = functions._sph_harm_scales(n, m, theta, phi).values()
+        with mpmath.workdps(60):
+            x, sine = mpmath.cos(mpmath.mpf(theta)), mpmath.sin(mpmath.mpf(theta))
+            h = mpmath.mpf(10) ** -25
+            order = abs(int(m))
+            diff = legendre(int(n), order, x + h, sine) - legendre(int(n), order, x - h, sine)
+            route = float(abs(x * diff / (2 * h)))
+        assert abs(s - route) <= 1e-12 * route + 1e-300, (n, m, theta)
+
+
+def test_sph_harm_y_tolerance_covers_a_double_recurrence():
+    # The tolerance reason: the plain upward recurrence in doubles.
+    spec = functions.SPH_HARM_Y
+    worst = 0.0
+    for (n, m, theta, phi), r in _data_points("sph_harm_y"):
+        n, order = int(n), abs(int(m))
+        x, s = math.cos(theta), math.sin(theta)
+        p = math.sqrt((2 * order + 1) / (4 * math.pi)) * (-1) ** (order if m > 0 else 0)
+        for k in range(1, order + 1):
+            p *= math.sqrt((2 * k - 1) / (2 * k)) * s
+        before = 0.0
+        for d in range(order + 1, n + 1):
+            up = math.sqrt((4 * d * d - 1) / (d * d - order * order))
+            down = math.sqrt(((d - 1) ** 2 - order * order) / (4 * (d - 1) ** 2 - 1))
+            p, before = up * (x * p - down * before), p
+        got = complex(p * math.cos(m * phi), p * math.sin(m * phi))
+        true = complex(*r["mpmath"]["y"])
+        size = max(abs(true), r["scale"]["y"][0], 2.0**-1022)
+        worst = max(worst, abs(got - true) / size)
+    assert worst < spec.tolerance / 1.2, worst
+
+
+def _bessel_value(kind, n, x):
+    fn = mpmath.besselj if kind[0] == "j" else mpmath.bessely
+    if not kind.endswith("p"):
+        return fn(n, x)
+    return -fn(1, x) if n == 0 else (fn(n - 1, x) - fn(n + 1, x)) / 2
+
+
+def test_jnyn_zeros_are_sign_changes_between_neighbouring_doubles():
+    # f changes sign between the doubles just below and just above each
+    # recorded zero, so a zero lies within one spacing (every 20th zero of
+    # each family and the first).
+    for (n, nt), r in _data_points("jnyn_zeros"):
+        for kind in functions.JNYN_ZEROS.outputs:
+            zeros = r["mpmath"][kind]
+            assert len(zeros) == nt
+            for x in {zeros[0], *zeros[19::20]}:
+                with mpmath.workdps(40):
+                    low, high = (
+                        _bessel_value(kind, int(n), mpmath.mpf(math.nextafter(x, d)))
+                        for d in (0.0, math.inf)
+                    )
+                assert low * high < 0, (n, kind, x)
+
+
+def test_jnyn_zeros_skip_none():
+    # The four families interlace, n < j'_1 < y_1 < y'_1 < j_1 < j'_2 < ...
+    # (DLMF 10.21.3), except that J_0' starts after j_1 because x = 0 is not
+    # counted. Interlacing shows that no family skips a zero the others do
+    # not; that the first zeros are the first follows from j'_1 lying within
+    # DLMF 10.21.40's estimate n + 0.8086 n^(1/3), and the gaps of J_n's zeros
+    # (n >= 1) decrease towards pi (DLMF 10.21(iv)).
+    for (n, nt), r in _data_points("jnyn_zeros"):
+        j, jp, y, yp = (r["mpmath"][k] for k in ("j", "jp", "y", "yp"))
+        if n == 0:
+            jp = [0.0, *jp[:-1]]
+        order = [v for group in zip(jp, y, yp, j, strict=True) for v in group]
+        assert order == sorted(set(order)) and len(order) == 4 * nt
+        if n >= 1:
+            assert n < jp[0] < n + 0.8086165 * n ** (1 / 3) + 0.1
+            gaps = [b - a for a, b in itertools.pairwise(j)]
+            assert all(a > b > math.pi for a, b in itertools.pairwise(gaps))
+
+
+@pytest.mark.parametrize("n, k", [(0, 1), (1, 1), (1, 7), (5, 20), (50, 3), (100, 20)])
+def test_jnyn_zeros_match_mpmath_zeros(n, k):
+    with mpmath.workdps(30):
+        for kind in functions.JNYN_ZEROS.outputs:
+            fn = mpmath.besseljzero if kind[0] == "j" else mpmath.besselyzero
+            # mpmath counts x = 0 as the first zero of J_0'
+            index = k + 1 if (kind, n) == ("jp", 0) else k
+            route = fn(n, index, derivative=1 if kind.endswith("p") else 0)
+            assert close(functions._bessel_zero(kind, n, k), route, digits=27), kind
 
 
 @pytest.mark.parametrize("a, x", [(1, 0.5), (5, 2.0), (500, 100.0), (1000, 2000.0), (20, 20.0)])

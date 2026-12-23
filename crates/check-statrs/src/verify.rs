@@ -11,7 +11,7 @@ use statrs::distribution::{
     Geometric, Gumbel, Hypergeometric, InverseGamma, Laplace, Levy, LogNormal, Multinomial,
     NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Triangular, Uniform, Weibull,
 };
-use statrs::function::{beta, erf, gamma, logistic};
+use statrs::function::{beta, erf, factorial, gamma, logistic};
 use statrs::stats_tests::anderson_darling::anderson_darling;
 use statrs::stats_tests::chisquare::chisquare;
 use statrs::stats_tests::f_oneway::f_oneway;
@@ -596,6 +596,12 @@ fn statrs_matches_reference() {
             }],
         }
         .run(|p| Outcome::scalar(logistic::logit(p.scalar("p")))),
+        Check {
+            function: "statrs::function::factorial::factorial",
+            dataset: "factorial",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(factorial::factorial(count(p.scalar("n"))))),
         Check {
             function: "statrs::distribution::Normal::cdf",
             dataset: "norm_cdf",

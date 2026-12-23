@@ -170,6 +170,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "check-num-integer"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "num-integer",
+]
+
+[[package]]
 name = "check-numeris"
 version = "0.1.0"
 dependencies = [

@@ -2988,6 +2988,44 @@ _Updated at the end of every session. Start here._
     scirs2-special's `expit`, `logit` and `inv_boxcox`, u-numflow's
     `inverse_box_cox`; no patches written. Nothing went to any other
     project; next finding number 151.
+  - **Part 93** (this PR): the nine functions part 63 only spot-checked.
+    **Datasets:** `logsumexp` (296 points: one to 100 elements, pairs from
+    0 to 800 apart at shifts up to +-1.8e308, infinite elements; tolerance
+    1e-13, keeping only points where a sound evaluation loses at most
+    400 2^-53, computed per point), `comb` (2,472 points: all of n = 0..67
+    and, for k = 1..33, the largest n whose result fits in 64 bits; the
+    exact integer as two 32-bit halves, compared exactly), `factorial` (188
+    points: n = 0..180 and seven larger; 1e-13), `xlogy` (930 points; y = 0
+    and y < 0 tagged pole unless x = 0; 1e-13), `entr` (384 points; 1e-13),
+    `ellipk` (269 points: m from -inf to 1; 1e-13), `hyp2f1` (5,648 points:
+    36 pairs {a, b} times 8 values of c and 22 of z from -1e6 to 1, 132
+    tagged pole; 1e-13, keeping only points where the best standard
+    transformation loses at most 400 2^-53, computed per point),
+    `sph_harm_y` (3,289 points: n up to 100, and 300 with |m| <= 2; one
+    complex output under rule C, scale = the effect of rounding
+    cos(theta)) and `jnyn_zeros` (20 calls, 2,240 zeros of J_n, J_n', Y_n,
+    Y_n', orders 0 to 1000; scale 0, so plain relative errors; 1e-13).
+    Independent checks: the unshifted sum at 500 digits; Pascal's triangle
+    and rational products; exact factorials and Stirling's series; log by
+    atanh; the 2F1 series and a hand-written AGM; for `hyp2f1` the
+    transformations and connection formulas of DLMF 15.8 written out,
+    Euler's integral, closed forms and Gauss's theorem; mpmath's
+    `spherharm`; sign changes, interlacing and gap order of the Bessel
+    zeros. **Crates:** in `check-xsf` (0.7.0) `logsumexp` (289 pass, 7
+    conventions), `sph_harm_y` (3,289 pass), `xlogy` (798 pass, 132
+    conventions), `entr` (374 pass, 10 conventions), `bessel_zeros` (20
+    pass), `hyp2f1` (5,445 pass, 3 both wrong, 68 SciPy wrong, 132
+    conventions), and xsf's own `comb` (2,472 pass), `factorial` (35 pass)
+    and `ellipk` (268 pass, 1 convention); new `crates/check-num-integer`
+    (0.1.47) `binomial` (2,472 pass); statrs `factorial` (171 pass, 17
+    conventions); special `elliptic_k` (268 pass, 1 convention). **New
+    finding 151** (approved, low): xsf `hyp2f1` is off by up to 1.0e-12 at
+    scattered points next to z = 1 (the power series stops too early), for
+    a or b above c + 1 (a recurrence that cancels) and for large negative
+    z. Eight of the nine passes are confirmed. Gap map: `hyp2f1` gap 0 to
+    1, score 5.0; total 783.1 to 788.1 (`docs/gap-map.md`, "Part 93", with
+    the list of what is not covered). No patches written. Nothing went to
+    any other project; next finding number 152.
 
 ## Next
 
@@ -3061,15 +3099,21 @@ _Updated at the end of every session. Start here._
      keep arrays short so the lists stay small.
    - **Milestone 9, special functions** (owner, "Start Milestone 9",
      2026-12-14): parts 88 to 94, one at a time, each merging its own PR.
-     **88** to **92** are done (see above). **Next:** part 93, confirm
-     the passes of `logsumexp`, `comb`, `factorial`, `hyp2f1`,
-     `sph_harm_y`, `xlogy`, `entr`, `jn_zeros` and `ellipk`.
+     **88** to **93** are done (see above). **Next:** part 94, the
+     milestone's wrap-up and report.
+   - Open question for the owner (part 93): how to judge `logsumexp` where
+     the result cancels to near 0, for example log(e^x + e^x) at x = -log 2.
+     The sum of the rounded exponentials is then close to 1, so its rounding
+     alone can exceed any relative tolerance. Those points are left out of
+     the dataset; judging them against the size of the largest term (as rule
+     C does for arrays) would be a change to the conventions.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
      095, 114 and 123 to 125 (part 84), 097, 099, 126 and the new 144
      (part 85), the new 145 and 146 (part 86), 087, 115 and 139 and the
-     new 150 (part 90), 140 and 141 (part 91), 084, 134 and 142 (part 92).
+     new 150 (part 90), 140 and 141 (part 91), 084, 134 and 142 (part 92), the
+     new 151 (part 93).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3231,7 +3275,9 @@ _Updated at the end of every session. Start here._
   under 1 s together; the three `triang` datasets under 1 s together; the
   five `categorical` datasets about 1 s together; the three `dirac`
   datasets under 1 s together; the three `empirical` datasets under 1 s
-  together; `multinomial_pmf` and `multinomial_logpmf` under 1 s each; a
+  together; `multinomial_pmf` and `multinomial_logpmf` under 1 s each;
+  `jnyn_zeros` about 5 minutes, `hyp2f1` about 1 minute, `sph_harm_y` about
+  10 s and the other six datasets of part 93 under 1 s each; a
   full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use harness::{Check, Expected, Outcome, finish};
-use special::{Beta, Gamma};
+use special::{Beta, Elliptic, Gamma};
 
 use crate::expected;
 
@@ -155,6 +155,12 @@ fn special_matches_reference() {
         .run_with_time_limit(TIME_LIMIT, |p| {
             Outcome::scalar(inv_inc_beta(p.scalar("a"), p.scalar("b"), p.scalar("p")))
         }),
+        Check {
+            function: "special::Elliptic::elliptic_k",
+            dataset: "ellipk",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(p.scalar("m").elliptic_k())),
     ];
     finish("special", &results);
 }

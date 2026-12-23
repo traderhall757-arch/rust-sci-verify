@@ -68,6 +68,84 @@ fn polygamma(p: &Point) -> Outcome {
     Outcome::scalar(xsf::polygamma(n, p.scalar("x")))
 }
 
+/// |v| for a whole number v stored as a double, exact.
+fn magnitude(v: f64) -> u64 {
+    let v = v.abs();
+    assert!(
+        v.fract() == 0.0 && v <= 9_007_199_254_740_992.0,
+        "{v} is not a whole number up to 2^53"
+    );
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "v is a whole number from 0 to 2^53 (asserted above)"
+    )]
+    let v = v as u64;
+    v
+}
+
+/// A whole-number input, as the crate's integer argument.
+fn whole(p: &Point, name: &str) -> u64 {
+    let v = p.scalar(name);
+    assert!(v >= 0.0, "{name} = {v} is negative");
+    magnitude(v)
+}
+
+/// An integer as the `comb` dataset stores it: its high and low 32 bits.
+fn limbs(c: u64) -> Outcome {
+    let part = |v: u64| f64::from(u32::try_from(v & 0xFFFF_FFFF).expect("32 bits"));
+    Outcome::Value(vec![vec![part(c >> 32), part(c)]])
+}
+
+/// The part of the factorial dataset with n <= 34, the largest n whose
+/// factorial fits in xsf's widest integer type, u128.
+fn factorial_domain() -> Dataset {
+    let mut data =
+        Dataset::load(&workspace_root(), "factorial").unwrap_or_else(|e| panic!("factorial: {e}"));
+    data.points.retain(|p| p.scalar("n") <= 34.0);
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points of the factorial grid with n <= 34, where n! fits in xsf's widest integer \
+         type (u128). The full grid: {}",
+        data.header.grid
+    );
+    data
+}
+
+/// n! as an exact integer, rounded once to a double.
+fn factorial(p: &Point) -> Outcome {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the reference is the correctly rounded double of the same integer"
+    )]
+    let y = xsf::factorial(u128::from(whole(p, "n"))) as f64;
+    Outcome::scalar(y)
+}
+
+/// Y_n^m(theta, phi) as one complex element.
+fn sph_harm_y(p: &Point) -> Outcome {
+    let n = usize::try_from(whole(p, "n")).expect("a degree up to 300");
+    let m = p.scalar("m");
+    let order = isize::try_from(magnitude(m)).expect("an order up to 100");
+    let order = if m < 0.0 { -order } else { order };
+    let y = xsf::sph_harm_y(n, order, p.scalar("theta"), p.scalar("phi"));
+    Outcome::Value(vec![vec![y.re, y.im]])
+}
+
+/// The first `nt` zeros of J_n, J_n', Y_n and Y_n'. xsf takes the count as a
+/// const parameter, so each count on the grid has its own call.
+fn bessel_zeros(p: &Point) -> Outcome {
+    fn zeros<const N: usize>(n: u32) -> Vec<Vec<f64>> {
+        xsf::bessel_zeros::<N>(n).map(|z| z.to_vec()).to_vec()
+    }
+    let n = u32::try_from(whole(p, "n")).expect("an order up to 1000");
+    Outcome::Value(match whole(p, "nt") {
+        20 => zeros::<20>(n),
+        100 => zeros::<100>(n),
+        nt => panic!("no call for nt = {nt}"),
+    })
+}
+
 #[test]
 fn xsf_matches_reference() {
     let results = [
@@ -205,6 +283,70 @@ fn xsf_matches_reference() {
         .run_on(loggamma_domain(), |p| {
             Outcome::scalar(xsf::loggamma(p.scalar("x")))
         }),
+        Check {
+            function: "xsf::logsumexp",
+            dataset: "logsumexp",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::logsumexp(&p.inputs["x"]))),
+        Check {
+            function: "xsf::comb",
+            dataset: "comb",
+            expected: &[],
+        }
+        .run(|p| limbs(xsf::comb(whole(p, "n"), whole(p, "k")))),
+        Check {
+            function: "xsf::factorial",
+            dataset: "factorial",
+            expected: &[],
+        }
+        .run_on(factorial_domain(), factorial),
+        Check {
+            function: "xsf::xlogy",
+            dataset: "xlogy",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::xlogy(p.scalar("x"), p.scalar("y")))),
+        Check {
+            function: "xsf::entr",
+            dataset: "entr",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::entr(p.scalar("x")))),
+        Check {
+            function: "xsf::ellipk",
+            dataset: "ellipk",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::ellipk(p.scalar("m")))),
+        Check {
+            function: "xsf::hyp2f1",
+            dataset: "hyp2f1",
+            expected: &[Expected {
+                finding: "151-xsf-hyp2f1",
+                points: expected::HYP2F1,
+            }],
+        }
+        .run(|p| {
+            Outcome::scalar(xsf::hyp2f1(
+                p.scalar("a"),
+                p.scalar("b"),
+                p.scalar("c"),
+                p.scalar("z"),
+            ))
+        }),
+        Check {
+            function: "xsf::sph_harm_y",
+            dataset: "sph_harm_y",
+            expected: &[],
+        }
+        .run(sph_harm_y),
+        Check {
+            function: "xsf::bessel_zeros",
+            dataset: "jnyn_zeros",
+            expected: &[],
+        }
+        .run(bessel_zeros),
     ];
     finish("xsf", &results);
 }
