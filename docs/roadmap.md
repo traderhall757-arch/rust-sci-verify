@@ -107,6 +107,57 @@ Part 64 scored every gap (use x gap / effort; `docs/gap-map.md`, "Part
 
 Phase A keeps running on schedule after B and C start.
 
+Milestones 7 (the statrs patch, step 1), 8 (signal, step 3) and 9 (special
+functions, step 2) are done; `docs/status.md` has a summary of each ("in
+sum").
+
+## Milestones 10 to 12 (2026-12-23)
+
+The owner asked for new milestones after Milestone 9, to run one part after
+the other without waiting for answers. Parts are done in this order. Numbers in
+brackets are the draft or approved findings that a part takes up.
+
+**Milestone 10: statistics datasets** (step 1). Each dataset gives a draft
+finding its tested mpmath route, so it can be approved.
+
+- **95:** pdfs of statrs `ChiSquared`, `Gamma` and `StudentsT` (082, 083)
+- **96:** `pearsonr`, `spearmanr`, `kendalltau` (088, 100)
+- **97:** `linregress`, `skew`, `gmean` (101, 102, 118)
+- **98:** `chi2_contingency`, `ttest_ind`, `wilcoxon` (120, 105, 119)
+- **99:** `isf` of f, gamma, chi2, beta and binom (086, 116, 085, 135)
+- **100:** `studentized_range` (122)
+- **101:** `iqr`, `mode`, multivariate normal, moments (121, 137)
+- **102:** wrap-up
+
+**Milestone 11: array functions** (step 4), judged by rule C.
+
+- **103:** `rankdata`, `zscore` (089, 106)
+- **104:** `quad`, `dblquad` (090, 109)
+- **105:** `trapezoid`, `simpson` (107)
+- **106:** `CubicSpline`, `PchipInterpolator`, `interp1d` (096, 111)
+- **107:** smoothing splines, `splprep` (103, 138)
+- **108:** Clough-Tocher interpolation, `BPoly` (130)
+- **109:** `linear_sum_assignment`, `boxcox`, `gaussian_kde` (104, 143)
+- **110:** wrap-up
+
+**Milestone 12: signal fixes** (step 3), written as patches with fix crates,
+like the puruspe and statrs ones, and held in `fixes/`. Nothing is sent to a
+crate's authors (rule 8 in `CLAUDE.md`).
+
+- **111:** sci-rs (095, 126, 144, 145)
+- **112:** scirs2-signal `hilbert`, `get_window`, `detrend` (091, 092, 127)
+- **113:** scirs2-signal `savgol_filter`, `resample_poly` (099, 146)
+- **114:** scirs2-signal filter design (114, 123, 124, 125)
+- **115:** the small crates find_peaks, welch-sde, butterworth, scirs2-stats
+  and windowfunctions (093, 094, 097, 128, 129)
+- **116:** a proposal of judging rules for solvers and random draws
+- **117:** wrap-up
+
+The signal fixes come before step 5 (solvers and random draws), because step 5
+cannot start until the owner has chosen the judging rules that part 116
+proposes. Step 6 (missing special functions) stays last. Open decisions are in
+`docs/status.md`, "Questions for the owner".
+
 ## Phase C: special functions
 
 The gap map (part 64) split this phase. First half (step 2 above): the

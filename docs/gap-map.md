@@ -1604,3 +1604,48 @@ first of its four outputs) and `ellipk` (269).
 - The total goes from 783.1 to 788.1; step 2 (special functions in use)
   from 97.0 (13 rows) to 102.0 (14 rows). The order of the steps is
   unchanged.
+
+## Part 94: the other crates for the special-function rows
+
+Part 94 (Milestone 9's wrap-up) ran more of the `other_matches` of the
+`scipy.special` rows on the datasets already here: 29 more checks of xsf,
+36 of scirs2-special, 5 of puruspe and statrs `binomial`. The question for a
+Rust user is then answered row by row: where the matched crate is wrong, is
+another one right?
+
+| Row | Score | Matched crate (wrong) | Right at every dataset point here |
+|---|---|---|---|
+| `digamma` | 18.0 | statrs (031) | xsf `digamma`, scirs2-special `digamma` |
+| `binom` | 13.0 | xsf (087) | whole n and k only: num-integer `binomial` and xsf `comb` (exact), scirs2-special `binomial` |
+| `betaln` | 12.0 | statrs (115, 150) | xsf `betaln` (but NaN at some random points with both arguments above 3e305) |
+| `polygamma` | 12.0 | xsf (141) | scirs2-special `polygamma` |
+| `beta` | 9.0 | statrs (139) | xsf `beta` |
+| `expit` | 8.0 | statrs (084) | xsf `expit` |
+| `gammainc` | 6.0 | statrs (012, 032) | scirs2-special `gammainc` |
+| `hyp2f1` | 5.0 | xsf (151) | none; xsf is off by at most 1.3e-13 on the dataset |
+| `ndtr` | 4.0 | statrs (009) | xsf `ndtr`, scirs2-special `ndtr` |
+| `gammaincc` | 3.0 | statrs (012) | scirs2-special `gammaincc` |
+| `inv_boxcox` | 3.0 | xsf (134) | none; xsf fails only at subnormal lambda |
+| `k0` | 3.0 | xsf `bessel_k0` (147) | xsf `bessel_k` at order 0, puruspe `Kn` at order 0 |
+| `logit` | 3.0 | statrs (142) | xsf `logit` |
+| `wofz` | 3.0 | xsf (140) | none; xsf fails only where the result is subnormal |
+
+- **10 of the 14 rows have a right alternative** at every point. They hold
+  78.0 of step 2's 102.0.
+- **scirs2-special is mixed.** Its gamma family, error functions and J
+  Bessel functions pass everything, `polygamma` where SciPy and xsf both
+  fail; but `hyp2f1` is silently wrong for every z < -1 (finding 154), and
+  `beta` and `betaln` (161), `expit` (155), `logit` (156), `inv_boxcox`
+  (157), `k0` (158), `logsumexp` (159) and `ellipk` (160) fail some points.
+- **statrs `binomial`** (a partial match of `binom` and `comb`) is silently
+  wrong for large n (finding 153).
+- **xsf `gammainc` and `gammaincc`** return 0 where the result is subnormal
+  (finding 152); right elsewhere.
+- Not checked, with the reasons, in `docs/status.md`, "Milestone 9 in sum".
+
+### Effect on the scores
+
+- None. A row is scored by its matched crate ("How a row is scored"), and no
+  matched crate changed its verdict. The total stays 788.1. Whether a right
+  alternative should close a gap is a question for the owner
+  (`docs/status.md`, "Questions for the owner").

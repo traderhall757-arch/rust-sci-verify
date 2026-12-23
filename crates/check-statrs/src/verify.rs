@@ -250,6 +250,25 @@ fn count(k: f64) -> u64 {
     k as u64
 }
 
+/// The points of the binom dataset with whole n and k from 0 to 1e18, the
+/// arguments statrs's integer `binomial` takes. The report counts only these
+/// points, and its grid line says so.
+fn whole_binom() -> Dataset {
+    let mut data =
+        Dataset::load(&workspace_root(), "binom").unwrap_or_else(|e| panic!("binom: {e}"));
+    let fits = |v: f64| v.fract() == 0.0 && (0.0..=1e18).contains(&v);
+    data.points
+        .retain(|p| fits(p.scalar("n")) && fits(p.scalar("k")));
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points of the binom grid with whole n and k from 0 to 1e18, {} of its points \
+         (statrs's binomial takes u64 arguments). The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
 /// The exponential distribution with rate 1 (the reference data's).
 fn exponential() -> Exp {
     Exp::new(1.0).expect("valid parameters")
@@ -602,6 +621,20 @@ fn statrs_matches_reference() {
             expected: &[],
         }
         .run(|p| Outcome::scalar(factorial::factorial(count(p.scalar("n"))))),
+        Check {
+            function: "statrs::function::factorial::binomial",
+            dataset: "binom",
+            expected: &[Expected {
+                finding: "153-statrs-binomial",
+                points: expected::BINOMIAL_COEFFICIENT,
+            }],
+        }
+        .run_on(whole_binom(), |p| {
+            Outcome::scalar(factorial::binomial(
+                count(p.scalar("n")),
+                count(p.scalar("k")),
+            ))
+        }),
         Check {
             function: "statrs::distribution::Normal::cdf",
             dataset: "norm_cdf",

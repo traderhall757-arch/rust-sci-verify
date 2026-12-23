@@ -1,0 +1,54 @@
+# 153: statrs binomial is silently wrong for large n and off by whole units from n = 48
+
+- **Crate / version:** statrs 0.19.1 (`statrs::function::factorial::binomial`, integer n and k, `f64` result)
+- **Severity:** high (silently wrong answers at ordinary arguments: C(1e15, 1) = 4.3e15)
+- **Status:** approved (Claude, checklist complete, 2026-12-23)
+- **Affected inputs:** n from about 160 up, for every size of k. In the scan below the error passes 1e-12 from n of about 800, 1e-9 from about 4e5, 1e-6 from about 3e8 and 100% from about 2e14. Up to n = 170 the relative error is at most 1.4e-13 (all k tried), but from C(48, 25) on (the first such case) the result can be a whole number off by one or more units, although the exact value fits in a double there.
+
+## Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add statrs@=0.19.1
+use statrs::function::factorial::binomial;
+fn main() {
+    for (n, k) in [
+        (1000, 5),
+        (100_000, 3),
+        (10_000_000_000, 1),
+        (1_000_000_000_000_000, 1),
+        (1_000_000_000_000_000, 3),
+    ] {
+        println!("binomial({n}, {k}) = {:e}", binomial(n, k));
+    }
+}
+```
+
+Output:
+
+```text
+binomial(1000, 5) = 8.250291250208e12
+binomial(100000, 3) = 1.66661666650613e14
+binomial(10000000000, 1) = 1.0000279767e10
+binomial(1000000000000000, 1) = 4.311231547115195e15
+binomial(1000000000000000, 3) = 8.013164264000591e46
+```
+
+## Expected
+
+| Input (n, k) | Crate | mpmath (true value) | SciPy `binom` |
+|---|---|---|---|
+| 1000, 5 | 8250291250208 | 8250291250200 | 8250291250200 |
+| 1e5, 3 | 166661666650613 | 166661666700000 | 166661666700000 |
+| 1e10, 1 | 10000279767 | 10000000000 | 10000000000 |
+| 1e15, 1 | 4.311231547115195e15 | 1e15 | 1e15 |
+| 1e15, 3 | 8.013164264000591e46 | 1.6666666666666617e44 | 1.6666666666666619e44 |
+
+SciPy 1.18.1 agrees with mpmath within 1e-13 at every row, and so does the exact product n (n - 1) ... (n - k + 1) / k!.
+
+## Notes
+
+- Root cause: `src/function/factorial.rs:48`, `(0.5 + (ln_factorial(n) - ln_factorial(k) - ln_factorial(n - k)).exp()).floor()`. The three logarithms are about n ln n (3.4e16 at n = 1e15) and are rounded separately, so their difference carries an absolute error of about n ln n 2^-53, which `exp` turns into the relative error of the result. Up to n = 170 the factorials come from a table, which keeps the error small. The final `floor` hides it: the answer always looks like a whole number.
+- xsf `comb` and num-integer `binomial` (exact) and scirs2-special `binomial` (`f64`, a product or a double-double beta function) are right.
+- Off-grid (scratch scan, not committed, rule 6; Python `random.Random(9401)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance and the repository's error metric): 4,000 points, n = 10^U(0.5, 15.9), k = 10^U(0, min(log10 n, 3.3)), 2,288 of them with a result below the largest double. 1,609 fail, 778 by more than 1e-6; the worst is C(5509407519537251, 17), too large by a factor of 8.0e24. scirs2-special `binomial` (1,591 of the points have n below 2^32) fails none.
+- On the `binom` dataset, restricted to whole n and k from 0 to 1e18 (132 of 836 points; tolerance 1e-13), 26 points fail, 15 of them by more than 1e-6 (n = 1000, 1e5, 1e10 and 1e15; list `BINOMIAL_COEFFICIENT` in `crates/check-statrs/src/expected.rs`). The `comb` dataset asks for the exact integer, which an `f64` cannot hold above 2^53, so it is not used for this function; the whole units lost from n = 48 were seen on its points in scratch.
+- No patch is written here; nothing was sent to the crate's authors.

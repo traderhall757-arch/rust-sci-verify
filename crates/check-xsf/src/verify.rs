@@ -347,6 +347,189 @@ fn xsf_matches_reference() {
             expected: &[],
         }
         .run(bessel_zeros),
+        Check {
+            function: "xsf::erf",
+            dataset: "erf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::erf(p.scalar("x")))),
+        Check {
+            function: "xsf::erfc",
+            dataset: "erfc",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::erfc(p.scalar("x")))),
+        Check {
+            function: "xsf::erfcx",
+            dataset: "erfcx",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::erfcx(p.scalar("x")))),
+        Check {
+            function: "xsf::erfinv",
+            dataset: "erfinv",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::erfinv(p.scalar("p")))),
+        Check {
+            function: "xsf::dawsn",
+            dataset: "dawson",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::dawsn(p.scalar("x")))),
+        Check {
+            function: "xsf::bessel_j0",
+            dataset: "j0",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::bessel_j0(p.scalar("x")))),
+        Check {
+            function: "xsf::bessel_j0",
+            dataset: "j0_large",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::bessel_j0(p.scalar("x")))),
+        Check {
+            function: "xsf::bessel_j1",
+            dataset: "j1",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::bessel_j1(p.scalar("x")))),
+        Check {
+            function: "xsf::bessel_j1",
+            dataset: "j1_large",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::bessel_j1(p.scalar("x")))),
+        Check {
+            function: "xsf::bessel_y",
+            dataset: "yv",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::bessel_y(p.scalar("nu"), p.scalar("x")))),
+        Check {
+            function: "xsf::bessel_y",
+            dataset: "yv_large",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::bessel_y(p.scalar("nu"), p.scalar("x")))),
+        Check {
+            function: "xsf::bessel_k",
+            dataset: "kv",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::bessel_k(p.scalar("nu"), p.scalar("x")))),
+        Check {
+            function: "xsf::bessel_k",
+            dataset: "k0",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::bessel_k(0.0, p.scalar("x")))),
+        Check {
+            function: "xsf::gamma",
+            dataset: "gamma",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::gamma(p.scalar("x")))),
+        Check {
+            function: "xsf::gammaln",
+            dataset: "gammaln",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::gammaln(p.scalar("x")))),
+        Check {
+            function: "xsf::gammasgn",
+            dataset: "gammasgn",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::gammasgn(p.scalar("x")))),
+        Check {
+            function: "xsf::digamma",
+            dataset: "digamma",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::digamma(p.scalar("x")))),
+        Check {
+            function: "xsf::trigamma",
+            dataset: "trigamma",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::trigamma(p.scalar("x")))),
+        Check {
+            function: "xsf::beta",
+            dataset: "beta",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::beta(p.scalar("a"), p.scalar("b")))),
+        Check {
+            function: "xsf::betaln",
+            dataset: "betaln",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::betaln(p.scalar("a"), p.scalar("b")))),
+        Check {
+            function: "xsf::betainc",
+            dataset: "betainc",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::betainc(p.scalar("a"), p.scalar("b"), p.scalar("x")))),
+        Check {
+            function: "xsf::betainc",
+            dataset: "betainc_large",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::betainc(p.scalar("a"), p.scalar("b"), p.scalar("x")))),
+        Check {
+            function: "xsf::betainc",
+            dataset: "betainc_switch",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::betainc(p.scalar("a"), p.scalar("b"), p.scalar("x")))),
+        Check {
+            function: "xsf::ndtr",
+            dataset: "norm_cdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::ndtr(p.scalar("x")))),
+        Check {
+            function: "xsf::ndtri",
+            dataset: "norm_ppf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::ndtri(p.scalar("p")))),
+        Check {
+            function: "xsf::gammainc",
+            dataset: "gammainc",
+            expected: &[Expected {
+                finding: "152-xsf-gammainc-subnormal",
+                points: expected::GAMMAINC,
+            }],
+        }
+        .run(|p| Outcome::scalar(xsf::gammainc(p.scalar("a"), p.scalar("x")))),
+        Check {
+            function: "xsf::gammainc",
+            dataset: "gammainc_large",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::gammainc(p.scalar("a"), p.scalar("x")))),
+        Check {
+            function: "xsf::gammainc",
+            dataset: "gamma_cdf",
+            expected: &[Expected {
+                finding: "152-xsf-gammainc-subnormal",
+                points: expected::GAMMAINC_CDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(xsf::gammainc(p.scalar("a"), p.scalar("x")))),
+        Check {
+            function: "xsf::gammaincc",
+            dataset: "gamma_sf",
+            expected: &[Expected {
+                finding: "152-xsf-gammainc-subnormal",
+                points: expected::GAMMAINCC,
+            }],
+        }
+        .run(|p| Outcome::scalar(xsf::gammaincc(p.scalar("a"), p.scalar("x")))),
     ];
     finish("xsf", &results);
 }
