@@ -544,3 +544,11 @@ pub(crate) const INV_BOXCOX: &[&[f64]] = &[
     &[5.55, 5e-324],
     &[5.55, 1e-320],
 ];
+
+/// `xsf::hyp2f1` on `hyp2f1` (finding 151): 3 points, inputs (a, b, c, z);
+/// errors of 1.0e-13 to 1.3e-13 from a series stopped early and from the recurrence in `a`.
+pub(crate) const HYP2F1: &[&[f64]] = &[
+    &[-0.5, 0.5, 3.5, 0.999999],
+    &[-0.5, 8.0, 3.5, 0.85],
+    &[0.25, 8.0, 3.5, 0.95],
+];

@@ -1569,3 +1569,38 @@ their drafts are now approved.
   wrong` and next step from `dataset` to `fix (verified)`. Gaps and
   severities are unchanged (1 each), so no score, rank or total changes:
   the total stays 783.1.
+
+## Part 93: datasets for nine spot-checked special functions
+
+Part 93 (Milestone 9, roadmap step 2) built datasets for the nine rows that
+part 63 had only spot-checked and passed: `logsumexp` (296 points), `comb`
+(2,472), `factorial` (188), `hyp2f1` (5,648), `sph_harm_y` (3,289), `xlogy`
+(930), `entr` (384), `jnyn_zeros` (20 calls, 2,240 zeros; `jn_zeros` is the
+first of its four outputs) and `ellipk` (269).
+
+- **Pass** (`dataset here, passes`, next `none (no gap found)`, gap 0 as
+  before): xsf `logsumexp`, `sph_harm_y`, `xlogy`, `entr` and
+  `bessel_zeros` (for `jn_zeros`); num-integer `binomial` (for `comb`,
+  exact at every point, also at the largest n that fits in 64 bits for
+  each k up to 33); statrs `factorial`; special `elliptic_k` (for
+  `ellipk`). xsf's own `comb`, `factorial` (n <= 34, exact integers) and
+  `ellipk` (`other_matches`) pass too.
+- **`hyp2f1` (xsf `hyp2f1`) is slightly inaccurate**, new low-severity
+  finding 151: 3 of 5,648 points fail, by 1.0e-13 to 1.3e-13; up to
+  1.0e-12 off the grid. SciPy fails at the same 3 points and at 68 others.
+  The row goes from gap 0 to gap 1: 5 x 1 / 1 = 5.0, step 2, basis
+  `dataset here, crate wrong`, next `fix (verified)`. It moves from rank
+  156 to rank 61 (after `sosfiltfilt`); the rows from the old rank 61 to
+  155 move down one place.
+- Not checked: `logsumexp` where the result cancels to near 0 (left out by
+  rule, a question for the owner in `docs/status.md`); complex z in
+  `hyp2f1`; `ellipk` for m > 1 (special panics there, as documented);
+  non-integer arguments of `factorial` and `comb` (SciPy's
+  `exact=False`); statrs `binomial`; the crates logaddexp, logsumexp and
+  ellip; every scirs2-special match.
+
+### Effect on the scores
+
+- The total goes from 783.1 to 788.1; step 2 (special functions in use)
+  from 97.0 (13 rows) to 102.0 (14 rows). The order of the steps is
+  unchanged.

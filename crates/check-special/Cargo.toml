@@ -13,7 +13,8 @@ harness.workspace = true
 # Exact pin: a new special release is checked by the weekly job first, then
 # adopted here in its own pull request. Default features, as a user gets them:
 # `no_std` (elementary functions and lgamma from the libm crate) plus the
-# elliptic and Lambert W modules, which are not checked yet.
+# elliptic module (only `elliptic_k` is checked) and the Lambert W module, which
+# is not checked yet.
 special = "=0.14.2"
 
 [package.metadata.rsv]

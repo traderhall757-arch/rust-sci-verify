@@ -1214,6 +1214,808 @@ INV_BOXCOX = Spec(
 )
 
 
+# --- logsumexp ----------------------------------------------------------------
+
+# The bound on a sound evaluation's rounding error that a grid point may have,
+# in units of 2^-53 (see LOGSUMEXP's tolerance).
+_LOGSUMEXP_LOSS = 400
+
+
+def _logsumexp_loss(x: tuple[float, ...]) -> float:
+    """Rounding error of a sound evaluation of logsumexp, in units of 2^-53
+    of the result: max + log m + log1p(s / m), where m counts the largest
+    element and s = sum of exp(x_i - max) over the others."""
+    finite = [v for v in x if math.isfinite(v)]
+    if not finite or math.inf in x:
+        return 0.0
+    with mpmath.workdps(30):
+        top = max(finite)
+        m = finite.count(top)
+        shifts = [mpmath.mpf(v) - top for v in finite if v != top]
+        s = mpmath.fsum(mpmath.exp(d) for d in shifts) / m
+        # each term: the rounded shift (|d|), exp and its place in the sum;
+        # log1p turns the absolute error in s into error / (1 + s).
+        s_err = mpmath.fsum(mpmath.exp(d) * (abs(d) + 2 + len(shifts)) for d in shifts) / m
+        part, count = mpmath.log1p(s), mpmath.log(m)
+        err = s_err / (1 + s) + 2 * part + 2 * count + (part + count)
+        total = part + count + top
+        if err == 0:  # one element, up to elements -inf: nothing is rounded
+            return 0.0
+        return float(err / abs(total)) + 1 if total else math.inf
+
+
+def _logsumexp_grid() -> list[tuple]:
+    # One element; two elements max and max + d, in both orders, over the
+    # range of d in which exp(d) matters (it rounds away below about -37 next
+    # to 1, but not when max = 0, and underflows below -745); more elements:
+    # ramps, equal elements, repeated maxima, decimals; infinities. Points
+    # whose result nearly cancels (max against log m + log1p(s / m)) beyond
+    # _LOGSUMEXP_LOSS are left out.
+    singles = [0.0, 1.0, -1.0, 0.1, -745.5, 709.5, 1e-300, 5e-324, 1e300, -1e300, _MAX_DOUBLE]
+    tops = [0.0, 1.0, -1.0, 0.1, -0.7, 710.0, -750.0, 1e5, -1e5, 1e300, -1e300, _MAX_DOUBLE]
+    drops = [0.0, 1e-10, 0.001, 0.5, 1.0, 5.0, 30.0, 36.5, 40.0, 100.0, 700.0, 740.0, 800.0]
+    vectors: list[tuple[float, ...]] = [(v,) for v in singles]
+    for top in tops:
+        for d in drops:
+            vectors += [(top, top - d), (top - d, top)]
+    for n in (3, 10, 33, 100):
+        ramp = tuple(float(i) for i in range(n))
+        decimals = tuple(((104729 * k + 17) % 997 - 500) / 100 for k in range(n))
+        for shift in (0.0, 1000.0, -1000.0):
+            vectors.append(tuple(v + shift for v in ramp))
+            vectors.append(tuple(shift - v for v in ramp))
+            vectors.append(tuple(v + shift for v in decimals))
+            vectors.append((shift + 0.25,) * n)
+        vectors.append(tuple(-v * v for v in ramp))
+        vectors.append((2.5, -1.0) * (n // 2) + (2.5,))
+    inf = math.inf
+    vectors += [
+        (inf,), (-inf,), (-inf, -inf), (inf, 0.0), (0.0, inf), (inf, -inf), (inf, inf),
+        (-inf, 0.0), (-inf, 1.5, -inf, 1.0), (3.0, -inf), (-1e300, -inf, -1e300),
+    ]  # fmt: skip
+    grid = []
+    for v in dict.fromkeys(vectors):
+        if _logsumexp_loss(v) <= _LOGSUMEXP_LOSS:
+            grid.append((v,))
+    return grid
+
+
+def _mp_logsumexp(x: list[mpmath.mpf]) -> mpmath.mpf:
+    # log(sum exp(x_i)) = max + log m + log1p(s / m), with m the count of the
+    # maximum and s = sum of exp(x_i - max) over the rest: log1p keeps a
+    # tiny s. Tested against log(fsum(exp(x_i))) at 2,000 digits.
+    top = max(x)
+    if mpmath.isinf(top):
+        return top
+    m = sum(1 for v in x if v == top)
+    s = mpmath.fsum(mpmath.exp(v - top) for v in x if v != top)
+    return mpmath.log1p(s / m) + mpmath.log(m) + top
+
+
+def _sc_logsumexp(x: list[float]) -> float:
+    return float(sc.logsumexp(np.array(x)))
+
+
+LOGSUMEXP = Spec(
+    name="logsumexp",
+    description="logsumexp(x) = log(sum_i exp(x_i)) of a vector x, without overflow",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "With max the largest element, m its count and s the sum of exp(x_i - max) over the "
+        "others, the result is max + log m + log1p(s / m). The elements are exact doubles; a "
+        "sound evaluation rounds the shifts, the exponentials, the sum, the logarithms and "
+        "two additions, and its error against the result, computed for every point, is at "
+        "most 400 2^-53 = 4.4e-14 on the grid (tested). Points where max nearly cancels "
+        "log m + log1p(s / m) are left out by that rule: there the sum of the rounded "
+        "exponentials is close to 1 and its rounding alone can exceed any fixed relative "
+        "error. 1e-13 as for the other functions"
+    ),
+    grid_description=(
+        "one element: 0, +-1, 0.1, -745.5, 709.5, 1e-300, 5e-324, +-1e300, the largest double; "
+        "two elements t and t - d in both orders, t in {0, +-1, 0.1, -0.7, 710, -750, +-1e5, "
+        "+-1e300, the largest double}, d in {0, 1e-10, 0.001, 0.5, 1, 5, 30, 36.5, 40, 100, "
+        "700, 740, 800}; n = 3, 10, 33 and 100 elements: the ramps 0..n-1 and 0..-(n-1), "
+        "decimals ((104729 k + 17) mod 997 - 500) / 100 and n equal elements 0.25, each shifted "
+        "by 0 and +-1000, the squares -k^2, and 2.5 and -1 in turn; vectors with elements "
+        "+-inf (+inf if any element is, -inf if all are -inf). Left out: points where a sound "
+        "evaluation can lose more than 400 2^-53 to cancellation (computed)"
+    ),
+    grid=_logsumexp_grid,
+    mpmath_fn=_mp_logsumexp,
+    scipy_name="scipy.special.logsumexp",
+    scipy_fn=_sc_logsumexp,
+)
+
+
+# --- comb (exact integers) ------------------------------------------------------
+
+_U64_MAX = 2**64 - 1
+
+
+def _comb_max_n(k: int) -> int:
+    """The largest n <= 2^53 (exact as a double) whose C(n, k) fits in 64 bits."""
+    lo, hi = k, 2**53
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        # C(n, k) >= (n / k)^k: skip the huge products
+        fits = k * (math.log2(mid) - math.log2(k)) < 70 and math.comb(mid, k) <= _U64_MAX
+        lo, hi = (mid, hi) if fits else (lo, mid - 1)
+    return lo
+
+
+def _comb_grid() -> list[tuple[float, float]]:
+    # Every k for n = 0..67, the n up to which every C(n, k) fits in 64 bits;
+    # k > n (0 by definition); for k = 1..33 the largest n that fits and
+    # n - 1, with k and with n - k, where a product formed before its
+    # division overflows although the result fits.
+    points = [(n, k) for n in range(68) for k in range(n + 1)]
+    points += [(n, k) for n in (0, 1, 5, 67) for k in (n + 1, n + 100)]
+    for k in range(1, 34):
+        top = _comb_max_n(k)
+        for n in (top - 1, top):
+            points += [(n, k), (n, n - k)]
+    points += [(2**53, 0), (2**53, 2**53)]
+    return [(float(n), float(k)) for n, k in sorted(set(points))]
+
+
+def _limbs(c: int) -> list[int]:
+    # A 64-bit integer as its high and low 32 bits, both exact as doubles.
+    return [c >> 32, c & 0xFFFFFFFF]
+
+
+def _mp_comb(n: mpmath.mpf, k: mpmath.mpf) -> list[mpmath.mpf]:
+    # Exact integer arithmetic (math.comb); tested against Pascal's rule and
+    # the product formula in rational arithmetic.
+    return [mpmath.mpf(v) for v in _limbs(math.comb(int(n), int(k)))]
+
+
+def _sc_comb(n: float, k: float) -> list[int]:
+    return _limbs(int(sc.comb(int(n), int(k), exact=True)))
+
+
+COMB = Spec(
+    name="comb",
+    description=(
+        "Number of combinations C(n, k) = n! / (k! (n - k)!) as an exact integer, 0 for k > n, "
+        "where it fits in 64 bits. Output: the integer c split into [floor(c / 2^32), "
+        "c mod 2^32], both exact as doubles"
+    ),
+    inputs=("n", "k"),
+    outputs=("c",),
+    exact_outputs=("c",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Not used: the output is an exact integer and every comparison is exact (rule C, exact "
+        "outputs)"
+    ),
+    grid_description=(
+        "every k = 0..n for n = 0..67 (every C(n, k) fits in 64 bits up to n = 67); k = n + 1 "
+        "and n + 100 for n in {0, 1, 5, 67}; for k = 1..33 the largest n <= 2^53 with "
+        "C(n, k) < 2^64 and the n before it, each with k and n - k; n = 2^53 with k = 0 and n"
+    ),
+    grid=_comb_grid,
+    mpmath_fn=_mp_comb,
+    scipy_name="scipy.special.comb (exact=True)",
+    scipy_fn=_sc_comb,
+)
+
+
+# --- factorial --------------------------------------------------------------------
+
+
+def _factorial_grid() -> list[tuple[float]]:
+    # Every n through the overflow edge (170! is the last finite one), then a
+    # few larger n.
+    return [(float(n),) for n in [*range(181), 200, 500, 1000, 10**4, 10**6, 10**9, 2**53]]
+
+
+def _mp_factorial(n: mpmath.mpf) -> mpmath.mpf:
+    # mpmath's gamma function; tested against the exact integer n!.
+    return mpmath.factorial(n)
+
+
+def _sc_factorial(n: float) -> float:
+    return float(sc.factorial(int(n), exact=False))
+
+
+FACTORIAL = Spec(
+    name="factorial",
+    description="Factorial n! of a whole number n >= 0, in floating point",
+    inputs=("n",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "n is exact. The product 1 * 2 * ... * n rounds at most n - 1 <= 169 times up to the "
+        "overflow edge, 1.9e-14 in all, and the gamma function at n + 1 is held to 1e-13 in "
+        "this repository (dataset gamma) for the same range; 1e-13 as there"
+    ),
+    grid_description=(
+        "n = 0..180 (171! is the first beyond the largest double), 200, 500, 1e3, 1e4, 1e6, "
+        "1e9 and 2^53"
+    ),
+    grid=_factorial_grid,
+    mpmath_fn=_mp_factorial,
+    scipy_name="scipy.special.factorial (exact=False)",
+    scipy_fn=_sc_factorial,
+)
+
+
+# --- xlogy and entr -----------------------------------------------------------------
+
+_XLOGY_X = (
+    5e-324, 1e-310, 2.0**-1022, 1e-300, 1e-100, 1e-10, 0.3, 1.0, 2.5, 100.0, 1e10, 1e100,
+    1e300, 1e306, _MAX_DOUBLE,
+)  # fmt: skip
+_XLOGY_Y = (
+    0.0, 5e-324, 1e-310, 2.0**-1022, 1e-300, 1e-100, 1e-10, 0.1, 0.5, 0.75, 0.9, 0.99,
+    1 - 1e-5, 1 - 1e-10, 1 - 2.0**-53, 1.0, 1 + 2.0**-52, 1 + 1e-10, 1 + 1e-5, 1.01, 1.5, 2.0,
+    3.0, 10.0, 1e10, 1e100, 1e300, _MAX_DOUBLE, math.inf,
+)  # fmt: skip
+
+
+def _xlogy_grid() -> list[tuple[float, float]]:
+    # x in {0} and +-_XLOGY_X times y, plus y = -1, where log y is undefined
+    # but 0 log y is 0 by definition.
+    xs = sorted([0.0] + [s * v for v in _XLOGY_X for s in (1.0, -1.0)])
+    return [(x, y) for x in xs for y in (-1.0, *_XLOGY_Y)]
+
+
+def _xlogy_tags(x: float, y: float) -> list[str]:
+    # For x != 0: log y is undefined for y < 0 and has a pole at y = 0.
+    return [POLE] if x != 0 and y <= 0 else []
+
+
+def _mp_xlogy(x: mpmath.mpf, y: mpmath.mpf) -> mpmath.mpf:
+    # x log y, and 0 at x = 0 for every y (SciPy's definition). Tested against
+    # x times 2 atanh((y - 1) / (y + 1)).
+    return mpmath.mpf(0) if x == 0 else x * mpmath.log(y)
+
+
+XLOGY = Spec(
+    name="xlogy",
+    description="xlogy(x, y) = x log(y), and 0 for x = 0 whatever y is",
+    inputs=("x", "y"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "x and y are exact doubles; log of an exact argument is within an ulp or so in any "
+        "good libm, also next to y = 1, and the product rounds once more. The condition "
+        "number 1 / |log y| grows without bound near y = 1, but only an inexact y would pay "
+        "it. 1e-13 as for the other functions"
+    ),
+    grid_description=(
+        "x in {0} and +-{5e-324, 1e-310, 2^-1022, 1e-300, 1e-100, 1e-10, 0.3, 1, 2.5, 100, "
+        "1e10, 1e100, 1e300, 1e306, the largest double} x y in {-1, 0, 5e-324, 1e-310, "
+        "2^-1022, 1e-300, 1e-100, 1e-10, 0.1, 0.5, 0.75, 0.9, 0.99, 1 - 1e-5, 1 - 1e-10, "
+        "1 - 2^-53, 1, 1 + 2^-52, 1 + 1e-10, 1 + 1e-5, 1.01, 1.5, 2, 3, 10, 1e10, 1e100, 1e300, "
+        "the largest double, inf}. For x != 0, y = -1 (undefined) and y = 0 (infinite) are "
+        "tagged pole"
+    ),
+    grid=_xlogy_grid,
+    mpmath_fn=_mp_xlogy,
+    scipy_name="scipy.special.xlogy",
+    scipy_fn=sc.xlogy,
+    input_tags=_xlogy_tags,
+)
+
+
+def _entr_grid() -> list[tuple[float]]:
+    # 0, the bulk in steps of 1/64, small x down to the smallest double, the
+    # doubles next to 1 (a simple zero), large x across the overflow edge
+    # (x log x passes the largest double near 2.56e305), and negative x.
+    bulk = [i / 64 for i in range(257)]
+    small = [float(f"1e-{k}") for k in range(1, 21)]
+    near_one = [1 + s * float(f"1e-{k}") for k in range(2, 16) for s in (1, -1)]
+    near_one += [1 - 2.0**-53, 1 + 2.0**-52]
+    large = [5.0, 10.0, 100.0, 2.5e305, 2.55e305, 2.56e305, 2.6e305, 1e306, _MAX_DOUBLE, math.inf]
+    tiny = [5e-324, 1e-323, 1e-310, 2.0**-1022]
+    negative = [-5e-324, -1e-10, -1.0, -1e300, -math.inf]
+    return [
+        (x,) for x in sorted(set(bulk + small + near_one + large + tiny + negative + _decades()))
+    ]
+
+
+def _mp_entr(x: mpmath.mpf) -> mpmath.mpf:
+    # -x log x for x > 0, 0 at 0, -inf below 0 (the definition). Tested
+    # against x times 2 atanh((1 - x) / (1 + x)).
+    if x < 0:
+        return -mpmath.inf
+    return mpmath.mpf(0) if x == 0 else -x * mpmath.log(x)
+
+
+ENTR = Spec(
+    name="entr",
+    description=(
+        "Elementwise entropy entr(x) = -x log(x) for x > 0, 0 at x = 0 and -inf for x < 0 (by "
+        "definition)"
+    ),
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "x is an exact double; log of an exact argument is within an ulp or so in any good "
+        "libm, also next to x = 1, and the product rounds once more. 1e-13 as for the other "
+        "functions"
+    ),
+    grid_description=(
+        "x = 0..4 step 1/64, 10^-k for k = 1..20, 1 +- 10^-k for k = 2..15, 1 - 2^-53, "
+        "1 + 2^-52, 5, 10, 100, 10^k for k = -300..300 step 10, 5e-324, 1e-323, 1e-310, "
+        "2^-1022, {2.5, 2.55, 2.56, 2.6} x 1e305 (x log x overflows near 2.56e305), 1e306, the "
+        "largest double and inf; -5e-324, -1e-10, -1, -1e300 and -inf (-inf by definition, "
+        "tagged overflow)"
+    ),
+    grid=_entr_grid,
+    mpmath_fn=_mp_entr,
+    scipy_name="scipy.special.entr",
+    scipy_fn=sc.entr,
+)
+
+
+# --- ellipk ------------------------------------------------------------------------
+
+
+def _ellipk_grid() -> list[tuple[float]]:
+    # m = 0..1 in steps of 1/64; the multiples of 0.05 and their neighbours,
+    # where the crate switches between polynomials; m next to 1, where K
+    # grows like log(16 / (1 - m)) / 2; tiny m of both signs; negative m out
+    # to -inf, where K falls like log(-16 m) / (2 sqrt(-m)).
+    bulk = [i / 64 for i in range(65)]
+    steps = [i / 20 for i in range(1, 20)]
+    steps += [math.nextafter(s, d) for s in steps for d in (0.0, 1.0)]
+    upper = [1 - float(f"1e-{k}") for k in range(2, 17)] + [1 - 2.0**-53, 1 - 2.0**-52]
+    tiny = [float(f"1e-{k}") for k in range(2, 21)] + [5e-324, 1e-310, 2.0**-1022, 1e-300, 1e-100]
+    negative = [i / 4 for i in range(1, 41)] + [float(f"1e{k}") for k in range(2, 17)]
+    negative += [d for d in _decades() if d > 1e16] + [_MAX_DOUBLE, math.inf]
+    points = set(bulk + steps + upper + tiny + [-m for m in tiny + negative])
+    return [(m,) for m in sorted(points)]
+
+
+def _ellipk_tags(m: float) -> list[str]:
+    return [POLE] if m == 1 else []
+
+
+def _mp_ellipk(m: mpmath.mpf) -> mpmath.mpf:
+    # mpmath's ellipk (the AGM); K(-inf) = 0. Tested against
+    # (pi / 2) 2F1(1/2, 1/2; 1; m), the integral DLMF 19.2.8 and the
+    # logarithmic expansion next to m = 1.
+    return mpmath.mpf(0) if mpmath.isinf(m) else mpmath.ellipk(m)
+
+
+ELLIPK = Spec(
+    name="ellipk",
+    description=(
+        "Complete elliptic integral of the first kind K(m) = integral from 0 to pi/2 of "
+        "(1 - m sin(t)^2)^(-1/2) dt, parameter m <= 1"
+    ),
+    inputs=("m",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "m is an exact double and 1 - m is exact for m >= 1/2 (Sterbenz's lemma), so the "
+        "logarithmic growth next to m = 1 costs nothing; elsewhere rounding 1 - m moves "
+        "K by at most half an ulp of it (|(1 - m) K'(m) / K(m)| <= 1/2, tested), and the AGM "
+        "converges without cancellation. 1e-13 as for the other functions"
+    ),
+    grid_description=(
+        "m = i/64 for i = 0..64 (m = 1 is tagged pole: +inf), i/20 for i = 1..19 with the "
+        "doubles next to each, 1 - 10^-k for k = 2..16, 1 - 2^-53, 1 - 2^-52, +-10^-k for "
+        "k = 2..20, +-{1e-100, 1e-300, 2^-1022, 1e-310, 5e-324}, -1/4..-10 step 1/4, -10^k for "
+        "k = 2..16 and 20..300 step 10, minus the largest double and -inf (K = 0). m > 1, where "
+        "K is complex, is left out"
+    ),
+    grid=_ellipk_grid,
+    mpmath_fn=_mp_ellipk,
+    scipy_name="scipy.special.ellipk",
+    scipy_fn=sc.ellipk,
+    input_tags=_ellipk_tags,
+)
+
+
+# --- hyp2f1 --------------------------------------------------------------------------
+
+# The bound on a sound evaluation's rounding error that a grid point may have,
+# in units of 2^-53 (see HYP2F1's tolerance).
+_HYP2F1_LOSS = 400
+_HYP2F1_AB = (-3.0, -0.5, 0.25, 0.5, 1.0, 1.7, 3.0, 8.0)
+_HYP2F1_C = (-1.5, 0.5, 1.0, 1.0000001, 2.0, 3.5, 6.7, 15.0)
+_HYP2F1_Z = (
+    -1e6, -100.0, -10.0, -2.5, -1.0, -0.9, -0.5, -0.1, -1e-10, 0.0, 1e-10, 0.1, 0.3, 0.5, 0.7,
+    0.85, 0.9, 0.95, 0.99, 0.999, 1 - 1e-6, 1.0,
+)  # fmt: skip
+
+
+def _nonpositive_integer(v) -> bool:
+    return v <= 0 and v == int(v)
+
+
+def _hyp2f1_series(a, b, c, x) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """The Maclaurin series (DLMF 15.2.1) and its rounding error in units of
+    2^-53: term k is a product of about 3k rounded factors."""
+    total, loss, term, k = mpmath.mpf(1), mpmath.mpf(1), mpmath.mpf(1), 0
+    while term and (k < 30 or abs(term) * (k + 1) > mpmath.eps * loss):
+        term *= (a + k) * (b + k) / ((c + k) * (k + 1)) * x
+        k += 1
+        total += term
+        loss += (3 * k + 1) * abs(term)
+    return total, loss
+
+
+# Rounding of a product of four gamma functions and a power, in units of
+# 2^-53: a good double-precision gamma is within a few ulps.
+_HYP2F1_GAMMAS = 40
+
+
+def _hyp2f1_near_one(a, b, c, w) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """F(a, b; c; 1 - w) for 0 < w < 1 and c > 0 through series in w, with its
+    rounding error: DLMF 15.8.4, or 15.8.10 where c - a - b is an integer
+    m >= 0 (after Euler's transformation 15.8.1 for m < 0)."""
+    s = c - a - b
+    rg = mpmath.rgamma
+    if s != mpmath.nint(s):
+        f1, e1 = _hyp2f1_series(a, b, 1 - s, w)
+        f2, e2 = _hyp2f1_series(c - a, c - b, 1 + s, w)
+        g1 = mpmath.gamma(c) * mpmath.gamma(s) * rg(c - a) * rg(c - b)
+        g2 = mpmath.gamma(c) * mpmath.gamma(-s) * rg(a) * rg(b) * w**s
+        loss = abs(g1) * (e1 + _HYP2F1_GAMMAS * abs(f1)) + abs(g2) * (e2 + _HYP2F1_GAMMAS * abs(f2))
+        return g1 * f1 + g2 * f2, loss
+    if s < 0:
+        value, loss = _hyp2f1_near_one(c - a, c - b, c, w)
+        return w**s * value, w**s * loss
+    m = int(s)
+    head = head_abs = mpmath.mpf(0)
+    for k in range(m):
+        t = mpmath.rf(a, k) * mpmath.rf(b, k) * mpmath.factorial(m - k - 1) / mpmath.factorial(k)
+        head += t * (-w) ** k
+        head_abs += abs(t) * w**k * (3 * k + 1)
+    g1 = mpmath.gamma(c) * rg(a + m) * rg(b + m)
+    g2 = -mpmath.gamma(c) * rg(a) * rg(b) * (-w) ** m
+    tail = tail_abs = mpmath.mpf(0)
+    if g2:
+        k, t = 0, 1 / mpmath.factorial(m)
+        while k < 30 or abs(t) * (k + 1) > mpmath.eps * tail_abs:
+            logs = [mpmath.log(w), -mpmath.psi(0, k + 1), -mpmath.psi(0, k + m + 1)]
+            logs += [mpmath.psi(0, a + k + m), mpmath.psi(0, b + k + m)]
+            tail += t * mpmath.fsum(logs)
+            tail_abs += abs(t) * (3 * k + 2) * mpmath.fsum(abs(v) for v in logs)
+            t *= (a + m + k) * (b + m + k) / ((k + 1) * (k + m + 1)) * w
+            k += 1
+    loss = abs(g1) * (head_abs + _HYP2F1_GAMMAS * abs(head))
+    loss += abs(g2) * (tail_abs + _HYP2F1_GAMMAS * abs(tail))
+    return g1 * head + g2 * tail, loss
+
+
+def _hyp2f1_routes(a, b, c, z) -> list[tuple[mpmath.mpf, mpmath.mpf]]:
+    """F(a, b; c; z) for z < 1 by the standard transformations that apply,
+    each with its rounding error in units of 2^-53 (absolute)."""
+    routes = []
+    if abs(z) <= 0.9 or _nonpositive_integer(a) or _nonpositive_integer(b):
+        routes.append(_hyp2f1_series(a, b, c, z))
+    if z < 0:
+        # Pfaff's transformations (DLMF 15.8.1) to 0 < z / (z - 1) < 1
+        for p, q in ((a, b), (b, a)):
+            factor = (1 - z) ** (-p)
+            extra = abs(p) * (1 + mpmath.log(1 - z))
+            for value, loss in _hyp2f1_routes(p, c - q, c, z / (z - 1)):
+                routes.append((factor * value, factor * (loss + extra * abs(value))))
+        return routes
+    if 0 < z <= 0.9:
+        s = c - a - b
+        value, loss = _hyp2f1_series(c - a, c - b, c, z)  # Euler, DLMF 15.8.1
+        factor = (1 - z) ** s
+        routes.append((factor * value, factor * (loss + (1 + abs(s)) * abs(value))))
+    if 0.5 <= z < 1 and c > 0:
+        routes.append(_hyp2f1_near_one(a, b, c, 1 - z))
+    return routes
+
+
+def _hyp2f1_loss(a: float, b: float, c: float, z: float) -> float:
+    """The smallest rounding error among the standard transformations, in
+    units of 2^-53 of the result, plus the condition number in z (rounding
+    1 - z or z / (z - 1)). c = 1.0000001 uses the loss at c = 1: a method
+    that pairs the two series of DLMF 15.8.4 is as accurate next to an
+    integer c - a - b as at it (Michel and Stoitsov 2008)."""
+    with mpmath.workdps(30):
+        a, b, z = mpmath.mpf(a), mpmath.mpf(b), mpmath.mpf(z)
+        c = mpmath.mpf(1) if c == 1.0000001 else mpmath.mpf(c)
+        polynomial = _nonpositive_integer(a) or _nonpositive_integer(b)
+        if z == 0 or (z == 1 and not polynomial):
+            return float(_HYP2F1_GAMMAS)  # 1, or Gauss's theorem DLMF 15.4.20
+        routes = _hyp2f1_routes(a, b, c, z)
+        value, loss = min(routes, key=lambda r: r[1], default=(0, 0))
+        if not value:
+            return math.inf
+        slope = z * a * b / c * mpmath.hyp2f1(a + 1, b + 1, c + 1, z, zeroprec=1000)
+        return float((loss + abs(slope)) / abs(value))
+
+
+def _hyp2f1_grid() -> list[tuple[float, float, float, float]]:
+    # Every unordered pair {a, b}, listed as (a, b) and (b, a) in turn, with
+    # every c and z, keeping the points where a sound evaluation loses at
+    # most _HYP2F1_LOSS.
+    pairs = [(a, b) for i, a in enumerate(_HYP2F1_AB) for b in _HYP2F1_AB[i:]]
+    pairs = [(b, a) if i % 2 else (a, b) for i, (a, b) in enumerate(pairs)]
+    return [
+        (a, b, c, z)
+        for a, b in pairs
+        for c in _HYP2F1_C
+        for z in _HYP2F1_Z
+        if _hyp2f1_tags(a, b, c, z) or _hyp2f1_loss(a, b, c, z) <= _HYP2F1_LOSS
+    ]
+
+
+def _hyp2f1_tags(a: float, b: float, c: float, z: float) -> list[str]:
+    # At z = 1 the function is infinite for c - a - b <= 0 (DLMF 15.4.21 to
+    # 15.4.23), unless a or b is a non-positive integer (a polynomial).
+    polynomial = _nonpositive_integer(a) or _nonpositive_integer(b)
+    infinite = z == 1 and Fraction(c) - Fraction(a) - Fraction(b) <= 0
+    return [POLE] if infinite and not polynomial else []
+
+
+def _mp_hyp2f1(a, b, c, z) -> mpmath.mpf:
+    # mpmath's hyp2f1 (real for z <= 1); tested against the series and
+    # connection formulas above, Euler's integral and closed forms.
+    return mpmath.re(mpmath.hyp2f1(a, b, c, z))
+
+
+HYP2F1 = Spec(
+    name="hyp2f1",
+    description="Gauss hypergeometric function 2F1(a, b; c; z) for real parameters and z <= 1",
+    inputs=("a", "b", "c", "z"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The parameters and z are exact doubles. For every point the generator computes the "
+        "rounding error of the standard evaluations (the Maclaurin series, Euler's and "
+        "Pfaff's transformations, the connection formulas in 1 - z with their logarithmic "
+        "case; DLMF 15.2.1, 15.8.1, 15.8.4, 15.8.10): 3k + 1 roundings for term k of a "
+        "series, 40 units for the gamma functions and powers, and the condition number in z. "
+        "The best of them loses at most 400 2^-53 = 4.4e-14 on the grid (tested), and "
+        "1e-13 leaves a factor of 2. Points beyond that (next to zeros of the function) are "
+        "left out by this rule"
+    ),
+    grid_description=(
+        "every pair {a, b} from {-3, -0.5, 0.25, 0.5, 1, 1.7, 3, 8}, in alternating order, x c "
+        "in {-1.5, 0.5, 1, 1.0000001, 2, 3.5, 6.7, 15} x z in {-1e6, -100, -10, -2.5, -1, "
+        "-0.9, -0.5, -0.1, -1e-10, 0, 1e-10, 0.1, 0.3, 0.5, 0.7, 0.85, 0.9, 0.95, 0.99, 0.999, "
+        "1 - 1e-6, 1}. Left out: points where every standard evaluation can lose more than "
+        "400 2^-53 (computed). z = 1 with c - a - b <= 0 is tagged pole (infinite) unless a "
+        "or b is a non-positive integer"
+    ),
+    grid=_hyp2f1_grid,
+    mpmath_fn=_mp_hyp2f1,
+    scipy_name="scipy.special.hyp2f1",
+    scipy_fn=sc.hyp2f1,
+    input_tags=_hyp2f1_tags,
+)
+
+
+# --- sph_harm_y (spherical harmonics) --------------------------------------------------
+
+_SPH_THETA = (
+    0.0, 1e-8, 0.001, 0.1, 0.7, 1.2, 1.5707963267948966, 2.0, 3.0, 3.14, 3.141592653589793,
+)  # fmt: skip
+_SPH_PHI = (0.0, 1.0, -2.5, 6.0)
+
+
+def _sph_harm_grid() -> list[tuple[float, float, float, float]]:
+    # Degrees 0 to 100 with the orders 0, +-1, +-2, +-n/2, +-(n - 1) and +-n,
+    # and degree 300 with |m| <= 2; theta over [0, pi] with both poles (the
+    # double nearest pi is not pi) and the equator.
+    grid = []
+    for n in (0, 1, 2, 3, 4, 5, 10, 20, 50, 100, 300):
+        orders = {0, 1, 2} if n == 300 else {0, 1, 2, n // 2, n - 1, n}
+        signed = {s * m for m in orders if 0 <= m <= n for s in (1, -1)}
+        for m in sorted(signed):
+            for theta in _SPH_THETA:
+                for phi in _SPH_PHI if m else (1.0,):
+                    grid.append((float(n), float(m), theta, phi))
+    return grid
+
+
+def _mp_sph_legendre(n: int, m: int, theta: mpmath.mpf, drop: int = 0) -> mpmath.mpf:
+    # The normalized associated Legendre function sqrt((2n + 1) / (4 pi)
+    # (n - m)! / (n + m)!) P_n^m(cos theta), m >= 0, with the Condon-Shortley
+    # sign, divided by sin(theta)^drop: from order m upwards in the degree
+    # (DLMF 14.10.3, normalized), which is stable.
+    if m > n:
+        return mpmath.mpf(0)
+    x, s = mpmath.cos(theta), mpmath.sin(theta)
+    p = mpmath.sqrt((2 * m + 1) / (4 * mpmath.pi)) * (-1) ** m * s ** (m - drop)
+    for k in range(1, m + 1):
+        p *= mpmath.sqrt(mpmath.mpf(2 * k - 1) / (2 * k))
+    before = mpmath.mpf(0)
+    for d in range(m + 1, n + 1):
+        up = mpmath.sqrt(mpmath.mpf(4 * d * d - 1) / (d * d - m * m))
+        down = mpmath.sqrt(mpmath.mpf((d - 1) ** 2 - m * m) / (4 * (d - 1) ** 2 - 1))
+        p, before = up * (x * p - down * before), p
+    return p
+
+
+def _mp_sph_harm_y(n, m, theta, phi) -> list[mpmath.mpc]:
+    # Y_n^m = P e^(i m phi) and Y_n^(-m) = (-1)^m conj(Y_n^m) (DLMF 14.30.1,
+    # 14.30.6), with 20 guard digits. Tested against mpmath.spherharm and
+    # closed forms.
+    n, m = int(n), int(m)
+    with mpmath.extradps(20):
+        p = _mp_sph_legendre(n, abs(m), theta) * ((-1) ** m if m < 0 else 1)
+        return [p * mpmath.cos(m * phi) + 1j * p * mpmath.sin(m * phi)]
+
+
+def _sph_harm_scales(n: float, m: float, theta: float, phi: float) -> dict[str, list[float]]:
+    # |cos(theta) sin(theta)^|m| Q'(cos theta)|, where the Legendre function
+    # is sin(theta)^|m| Q(cos theta): what one rounding of cos(theta) moves
+    # the result by. Q' brings in the function of order |m| + 1.
+    n, m = int(n), abs(int(m))
+    with mpmath.workdps(30):
+        t = mpmath.mpf(theta)
+        factor = mpmath.sqrt((n - m) * (n + m + 1))
+        higher = _mp_sph_legendre(n, m + 1, t, drop=1)
+        return {"y": [float(abs(mpmath.cos(t) * factor * higher))]}
+
+
+def _sc_sph_harm_y(n: float, m: float, theta: float, phi: float) -> list[complex]:
+    return [complex(sc.sph_harm_y(int(n), int(m), theta, phi))]
+
+
+SPH_HARM_Y = Spec(
+    name="sph_harm_y",
+    description=(
+        "Spherical harmonic Y_n^m(theta, phi) = sqrt((2n + 1) / (4 pi) (n - m)! / (n + m)!) "
+        "P_n^m(cos theta) e^(i m phi), theta the polar and phi the azimuthal angle, with the "
+        "Condon-Shortley sign (scipy.special.sph_harm_y). Output: one complex number, stored "
+        "as real and imaginary part"
+    ),
+    inputs=("n", "m", "theta", "phi"),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "|cos(theta) sin(theta)^|m| Q'(cos theta)|, with the normalized Legendre "
+                "function written as sin(theta)^|m| Q(cos theta): the change that a relative "
+                "error of 1 in cos(theta) would cause to first order, so 2^-53 times it is "
+                "what rounding cos(theta) costs, also next to a zero of Q (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_sph_harm_scales,
+    complex_outputs=("y",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C with the complex modulus (|v - r| <= T max(|r|, s)). The angles are exact "
+        "doubles; a sound evaluation rounds cos(theta) (the scale), sin(theta)^|m| (|m| "
+        "roundings), m phi (at most 600 on the grid, 6.7e-14 in the phase) and a stable "
+        "recurrence in the degree. The plain double recurrence stays within 1e-13 max(|r|, s) "
+        "on the grid (tested). 1e-13 as for the other functions"
+    ),
+    grid_description=(
+        "n in {0, 1, 2, 3, 4, 5, 10, 20, 50, 100} with every m in {0, +-1, +-2, +-floor(n/2), "
+        "+-(n - 1), +-n} (|m| <= n), and n = 300 with |m| <= 2, x theta in {0, 1e-8, 0.001, 0.1, "
+        "0.7, 1.2, pi/2, 2, 3, 3.14, pi} (the doubles nearest pi/2 and pi) x phi in {0, 1, -2.5, "
+        "6} (only phi = 1 for m = 0, where the result does not depend on it)"
+    ),
+    grid=_sph_harm_grid,
+    mpmath_fn=_mp_sph_harm_y,
+    scipy_name="scipy.special.sph_harm_y",
+    scipy_fn=_sc_sph_harm_y,
+)
+
+
+# --- jnyn_zeros (zeros of Bessel functions) -----------------------------------------------
+
+_BESSEL_ZERO_KINDS = ("j", "jp", "y", "yp")
+
+
+def _jnyn_zeros_grid() -> list[tuple[float, float]]:
+    # The first 20 zeros for whole orders up to 1000, the first 100 for
+    # orders 0 and 1.
+    orders = (0, 1, 2, 3, 5, 8, 10, 15, 20, 30, 50, 75, 100, 150, 200, 300, 500, 1000)
+    return [(float(n), 20.0) for n in orders] + [(0.0, 100.0), (1.0, 100.0)]
+
+
+def _bessel_zero_start(kind: str, n: int, k: int) -> mpmath.mpf:
+    """The leading term of the zeros' uniform expansion for large order (DLMF
+    10.21.41 to 10.21.43): n z(zeta) at zeta = n^(-2/3) times the k-th zero of
+    Ai, Ai', Bi or Bi'."""
+    zero = mpmath.airyaizero if kind[0] == "j" else mpmath.airybizero
+    airy = zero(k, derivative=1 if kind.endswith("p") else 0)
+    target = 2 * (-airy) ** 1.5 / (3 * mpmath.mpf(n))  # sqrt(z^2 - 1) - arcsec z
+    z = 1 + target + (3 * target) ** (mpmath.mpf(2) / 3) / 2
+    for _ in range(12):
+        root = mpmath.sqrt(z * z - 1)
+        z -= (root - mpmath.acos(1 / z) - target) * z / root
+    return n * z
+
+
+def _mp_bessel_pair(kind: str, n: int, x: mpmath.mpf) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """(f_(n-1)(x), f_n(x)) for f = J or Y and n >= 1. Y goes up from Y_0 and
+    Y_1 by the recurrence DLMF 10.6.1, which is stable upwards for Y (much
+    faster than mpmath's bessely at a large whole order)."""
+    if kind[0] == "j":
+        return mpmath.besselj(n - 1, x), mpmath.besselj(n, x)
+    with mpmath.extradps(15):
+        low, high = mpmath.bessely(0, x), mpmath.bessely(1, x)
+        for k in range(1, n):
+            low, high = high, 2 * k / x * high - low
+    return low, high
+
+
+def _bessel_zero(kind: str, n: int, k: int) -> mpmath.mpf:
+    """The k-th positive zero of J_n, J_n', Y_n or Y_n'."""
+    if n == 0:
+        if kind in ("jp", "yp"):  # J_0' = -J_1 and Y_0' = -Y_1
+            return _bessel_zero(kind[0], 1, k)
+        return (mpmath.besseljzero if kind == "j" else mpmath.besselyzero)(0, k)
+    target = mpmath.mp.dps + 5
+    dps = 20
+    with mpmath.workdps(dps):
+        x = _bessel_zero_start(kind, n, k)
+    # Newton's method, doubling the precision once the step is small
+    # (quadratic convergence); f'' comes from Bessel's equation.
+    while True:
+        with mpmath.workdps(dps + 10):
+            below, f = _mp_bessel_pair(kind, n, x)
+            df = below - n * f / x
+            step = f / df
+            if kind.endswith("p"):
+                step = df / (-df / x - (1 - (n / x) ** 2) * f)
+            x = x - step
+            small = abs(step) < abs(x) * mpmath.mpf(10) ** (-dps // 2 - 1)
+        if small and dps >= target:
+            return x
+        if small:
+            dps = min(2 * dps, target)
+
+
+def _mp_jnyn_zeros(n: mpmath.mpf, nt: mpmath.mpf) -> tuple[list[mpmath.mpf], ...]:
+    # Tested: a sign change of the function between the neighbouring
+    # doubles, the interlacing of the four families and their spacing (no
+    # zero skipped), and mpmath's own besseljzero and besselyzero.
+    return tuple(
+        [_bessel_zero(kind, int(n), k) for k in range(1, int(nt) + 1)]
+        for kind in _BESSEL_ZERO_KINDS
+    )
+
+
+def _sc_jnyn_zeros(n: float, nt: float) -> tuple:
+    return tuple(sc.jnyn_zeros(int(n), int(nt)))
+
+
+JNYN_ZEROS = Spec(
+    name="jnyn_zeros",
+    description=(
+        "The first nt positive zeros of the Bessel functions J_n (output j), J_n' (jp), Y_n (y) "
+        "and Y_n' (yp) of whole order n >= 0; x = 0 is not counted as a zero of J_0'. "
+        "scipy.special.jn_zeros gives the first of the four"
+    ),
+    inputs=("n", "nt"),
+    outputs=_BESSEL_ZERO_KINDS,
+    scale_formulas=tuple(
+        (
+            kind,
+            (
+                "0 for every element: each zero is judged by its relative error alone (it is a "
+                "simple zero away from 0, where a double-precision Newton step is accurate to "
+                "a few units of rounding)"
+            ),
+        )
+        for kind in _BESSEL_ZERO_KINDS
+    ),
+    scale_fn=lambda n, nt: {kind: [0.0] * int(nt) for kind in _BESSEL_ZERO_KINDS},
+    tolerance=1e-13,
+    tolerance_reason=(
+        "n is exact. A zero x found by Newton's method moves by |f error| / |f'(x)|; a sound "
+        "evaluation of f errs by a few units of 2^-53 of the terms, and rounding x itself by "
+        "|x f'(x)| 2^-53, so the relative error of x is a few units of 2^-53. 1e-13 as for the "
+        "Bessel functions"
+    ),
+    grid_description=(
+        "nt = 20 for n in {0, 1, 2, 3, 5, 8, 10, 15, 20, 30, 50, 75, 100, 150, 200, 300, 500, "
+        "1000}, and nt = 100 for n = 0 and 1"
+    ),
+    grid=_jnyn_zeros_grid,
+    mpmath_fn=_mp_jnyn_zeros,
+    scipy_name="scipy.special.jnyn_zeros",
+    scipy_fn=_sc_jnyn_zeros,
+)
+
+
 # --- gammainc --------------------------------------------------------------
 
 _GAMMAINC_A = (0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0)
@@ -14331,6 +15133,7 @@ ALL: tuple[Spec, ...] = (
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
     J0, J1, J0_LARGE, J1_LARGE, K0, FRESNEL_S, FRESNEL_C, FRESNEL_S_LARGE, FRESNEL_C_LARGE,
     BETALN, BINOM, EXPIT, LOGIT, INV_BOXCOX,
+    LOGSUMEXP, COMB, FACTORIAL, XLOGY, ENTR, ELLIPK, HYP2F1, SPH_HARM_Y, JNYN_ZEROS,
     NORM_CDF, NORM_SF, NORM_PPF,
     T_CDF, T_SF, T_PPF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,

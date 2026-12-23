@@ -59,117 +59,117 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 58,scipy.interpolate.UnivariateSpline,A,interpolate,5,name,rusty-fitpack,full,spot check wrong,103,2,2,array or function,5.0,4,dataset
 59,scipy.optimize.linear_sum_assignment,A,optimize,5,name,lsap,full,spot check wrong,104,2,2,array or function,5.0,4,dataset
 60,scipy.signal.sosfiltfilt,A,signal,5,name,sci-rs,full,"dataset here, crate wrong",144,2,2,array or function,5.0,3,fix (verified)
-61,scipy.stats.mode,A,stats,5,name,scirs2-stats,partial,spot check pass; partial match,,1,1,scalar,5.0,1,dataset
-62,scipy.stats.ttest_ind,A,stats,5,name,anofox-statistics,full,spot check inaccurate,105,1,1,scalar,5.0,1,dataset
-63,scipy.signal.argrelmax,B,signal,3,name,find_peaks,partial,"dataset here, crate wrong",093,3,2,array or function,4.5,3,fix (verified)
-64,scipy.signal.cheby2,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",123,3,2,array or function,4.5,3,fix (verified)
-65,scipy.signal.firwin,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",124,3,2,array or function,4.5,3,fix (verified)
-66,scipy.signal.lfilter_zi,B,signal,3,name,sci-rs,full,"dataset here, crate wrong",126,3,2,array or function,4.5,3,fix (verified)
-67,scipy.signal.periodogram,B,signal,3,name,scirs2-stats,partial,"dataset here, crate wrong",128,3,2,array or function,4.5,3,fix (verified)
-68,scipy.signal.tf2zpk,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",125,3,2,array or function,4.5,3,fix (verified)
-69,scipy.integrate.solve_ivp,B,integrate,4,name,scirs2-integrate,full,spot check wrong,110,3,3,search or random,4.0,5,dataset
-70,scipy.special.ndtr,B,special,4,name,statrs,full,"dataset here, crate wrong",009,1,1,scalar,4.0,2,fix (verified)
-71,scipy.stats.gmean,B,stats,4,name,statrs,full,spot check inaccurate,118,1,1,scalar,4.0,1,dataset
-72,scipy.stats.wilcoxon,B,stats,4,name,anofox-statistics,full,spot check inaccurate,119,1,1,scalar,4.0,1,dataset
-73,scipy.signal.butter,A,signal,7,name,sci-rs,full,"dataset here, crate wrong",095,1,2,array or function,3.5,3,fix (verified)
-74,scipy.interpolate.CloughTocher2DInterpolator,B,interpolate,3,name,scirs2-interpolate,full,spot check wrong,130,2,2,array or function,3.0,4,dataset
-75,scipy.optimize.fmin_cg,B,optimize,3,name,argmin,full,spot check wrong,132,3,3,search or random,3.0,5,dataset
-76,scipy.optimize.fmin_powell,B,optimize,3,name,scirs2-optimize,full,spot check wrong,133,3,3,search or random,3.0,5,dataset
-77,scipy.special.gammaincc,B,special,3,name,statrs,full,spot check wrong,012,1,1,scalar,3.0,2,fix (verified)
-78,scipy.special.inv_boxcox,B,special,3,name,xsf,full,"dataset here, crate wrong",134,1,1,scalar,3.0,2,fix (verified)
-79,scipy.special.k0,B,special,3,name,xsf,full,"dataset here, crate wrong",147,1,1,scalar,3.0,2,fix (verified)
-80,scipy.special.logit,B,special,3,name,statrs,full,"dataset here, crate wrong",142,1,1,scalar,3.0,2,fix (verified)
-81,scipy.special.wofz,B,special,3,name,xsf,full,"dataset here, crate wrong",140,1,1,scalar,3.0,2,fix (verified)
-82,scipy.stats.chi2.cdf,A,stats,3,method,statrs,full,"dataset here, crate wrong",012,1,1,scalar,3.0,1,fix (verified)
-83,scipy.stats.beta.ppf,B,stats,1,method,statrs,full,"dataset here, crate wrong",019 020,3,1,scalar,3.0,1,fix (verified)
-84,scipy.stats.beta.sf,B,stats,1,method,statrs,full,"dataset here, crate wrong",019,3,1,scalar,3.0,1,fix (verified)
-85,scipy.stats.binom.ppf,A,stats,1,method,statrs,full,"dataset here, crate wrong",066,3,1,scalar,3.0,1,fix (verified)
-86,scipy.stats.chi2.pdf,A,stats,1,method,statrs,full,spot check wrong,082,3,1,scalar,3.0,1,dataset
-87,scipy.stats.gamma.isf,B,stats,1,method,xsf,full,spot check wrong,116,3,1,scalar,3.0,1,dataset
-88,scipy.stats.studentized_range.ppf,B,stats,1,method,anofox-statistics,full,spot check wrong,122,3,1,scalar,3.0,1,dataset
-89,scipy.stats.t.logpdf,A,stats,1,method,statrs,full,spot check wrong,083,3,1,scalar,3.0,1,dataset
-90,scipy.stats.t.pdf,A,stats,1,method,statrs,full,spot check wrong,083,3,1,scalar,3.0,1,dataset
-91,scipy.optimize.brent,B,optimize,4,name,argmin,full,spot check wrong,112,2,3,search or random,2.7,5,dataset
-92,scipy.optimize.fmin_bfgs,B,optimize,4,name,argmin,full,spot check wrong,113,2,3,search or random,2.7,5,dataset
-93,scipy.integrate.simpson,A,integrate,5,name,gauss-quad,partial,spot check inaccurate,107,1,2,array or function,2.5,4,dataset
-94,scipy.interpolate.PchipInterpolator,B,interpolate,4,name,scirs2-interpolate,full,spot check inaccurate,111,1,2,array or function,2.0,4,dataset
-95,scipy.optimize.LinearConstraint,B,optimize,4,name,good_lp,partial,spot check pass; partial match,,1,2,array or function,2.0,4,dataset
-96,scipy.signal.iirfilter,B,signal,4,name,sci-rs,partial,"dataset here, passes; partial match",095,1,2,array or function,2.0,3,fix (verified)
-97,scipy.optimize.bisect,B,optimize,3,name,peroxide,full,spot check wrong,131,2,3,search or random,2.0,5,dataset
-98,scipy.optimize.fminbound,B,optimize,3,name,argmin,full,spot check wrong,112,2,3,search or random,2.0,5,dataset
-99,scipy.stats.chi2.isf,A,stats,2,method,xsf,full,spot check wrong,085,1,1,scalar,2.0,1,dataset
-100,scipy.stats.multivariate_normal.logpdf,B,stats,1,method,statrs,full,spot check wrong,137,2,1,scalar,2.0,1,dataset
-101,scipy.optimize.root,A,optimize,5,name,levenberg-marquardt,partial,spot check pass; partial match,,1,3,search or random,1.7,5,dataset
-102,scipy.interpolate.BPoly,B,interpolate,3,name,scirs2-interpolate,partial,spot check inaccurate,,1,2,array or function,1.5,4,dataset
-103,scipy.interpolate.LSQUnivariateSpline,B,interpolate,3,name,scirs2-interpolate,full,spot check inaccurate,,1,2,array or function,1.5,4,dataset
-104,scipy.signal.detrend,B,signal,3,name,scirs2-signal,full,"dataset here, crate wrong",127,1,2,array or function,1.5,3,fix (verified)
-105,scipy.signal.iirnotch,B,signal,3,name,biquad,partial,"dataset here, passes; partial match",,1,2,array or function,1.5,3,none (partial match passes)
-106,scipy.signal.medfilt,B,signal,3,name,numeris,partial,"dataset here, passes; partial match",,1,2,array or function,1.5,3,none (partial match passes)
-107,scipy.signal.windows.hann,B,signal,3,name,windowfunctions,full,"dataset here, crate wrong",129,1,2,array or function,1.5,3,fix (verified)
-108,scipy.stats.boxcox,B,stats,3,name,u-numflow,full,spot check inaccurate,143,1,2,array or function,1.5,4,dataset
-109,scipy.optimize.fsolve,B,optimize,4,name,levenberg-marquardt,partial,spot check pass; partial match,,1,3,search or random,1.3,5,dataset
-110,scipy.optimize.NonlinearConstraint,B,optimize,3,name,basin,partial,spot check pass; partial match,,1,3,search or random,1.0,5,dataset
-111,scipy.stats.beta.isf,B,stats,1,method,xsf,full,spot check wrong,135,1,1,scalar,1.0,1,dataset
-112,scipy.stats.beta.pdf,B,stats,1,method,statrs,full,spot check inaccurate,115,1,1,scalar,1.0,1,dataset
-113,scipy.stats.binom.isf,A,stats,1,method,cdflib,partial,spot check pass; partial match,,1,1,scalar,1.0,1,dataset
-114,scipy.stats.chi2.expect,A,stats,1,method,-,none,no Rust crate,,3,3,array or function,1.0,4,build (no crate)
-115,scipy.stats.gamma.sf,B,stats,1,method,statrs,full,"dataset here, crate wrong",012,1,1,scalar,1.0,1,fix (verified)
-116,scipy.stats.norm.expect,A,stats,1,method,-,none,no Rust crate,,3,3,array or function,1.0,4,build (no crate)
-117,scipy.stats.norm.interval,A,stats,1,method,statrs,partial,spot check pass; partial match,,1,1,scalar,1.0,1,dataset
-118,scipy.stats.norm.moment,A,stats,1,method,statrs,partial,spot check pass; partial match,,1,1,scalar,1.0,1,dataset
-119,scipy.stats.t.moment,A,stats,1,method,statrs,partial,spot check pass; partial match,,1,1,scalar,1.0,1,dataset
-120,scipy.stats.beta.rvs,B,stats,1,method,statrs,full,spot check wrong,136,2,3,search or random,0.7,5,dataset
-121,scipy.optimize.minimize,A,optimize,29,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
-122,scipy.interpolate.interp1d,A,interpolate,24,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
-123,scipy.stats.norm.ppf,A,stats,17,method,statrs,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
-124,scipy.special.erf,A,special,14,name,libm,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
-125,scipy.special.gamma,A,special,14,name,libm,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
-126,scipy.optimize.leastsq,A,optimize,11,name,levenberg-marquardt,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
-127,scipy.special.gammaln,A,special,11,name,libm,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
-128,scipy.stats.norm.pdf,A,stats,11,method,statrs,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
-129,scipy.optimize.curve_fit,A,optimize,10,name,rmpfit,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
-130,scipy.optimize.minimize_scalar,A,optimize,10,name,argmin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
-131,scipy.optimize.brentq,A,optimize,9,name,argmin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
-132,scipy.signal.lfilter,A,signal,9,name,scirs2-signal,full,"dataset here, passes",,0,2,array or function,0.0,-,none (no gap found)
-133,scipy.special.logsumexp,A,special,9,name,xsf,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
-134,scipy.optimize.least_squares,A,optimize,8,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
-135,scipy.special.comb,A,special,8,name,num-integer,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
-136,scipy.stats.kurtosis,A,stats,8,name,ndarray-stats,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
-137,scipy.interpolate.splev,A,interpolate,7,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
-138,scipy.special.factorial,A,special,7,name,statrs,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
-139,scipy.interpolate.RectBivariateSpline,A,interpolate,6,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
-140,scipy.optimize.OptimizeResult,A,optimize,6,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
-141,scipy.signal.convolve,A,signal,6,name,ndarray-conv,full,"dataset here, passes",,0,2,array or function,0.0,-,none (no gap found)
-142,scipy.signal.correlate,A,signal,6,name,ndarray-conv,full,"dataset here, passes",,0,2,array or function,0.0,-,none (no gap found)
-143,scipy.signal.fftconvolve,A,signal,6,name,ndarray-conv,full,"dataset here, passes",,0,2,array or function,0.0,-,none (no gap found)
-144,scipy.special.erfinv,A,special,6,name,statrs,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
-145,scipy.interpolate.BSpline,A,interpolate,5,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
-146,scipy.interpolate.InterpolatedUnivariateSpline,A,interpolate,5,name,rusty-fitpack,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
-147,scipy.interpolate.LinearNDInterpolator,A,interpolate,5,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
-148,scipy.interpolate.NearestNDInterpolator,A,interpolate,5,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
-149,scipy.interpolate.griddata,A,interpolate,5,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
-150,scipy.optimize.fmin,A,optimize,5,name,argmin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
-151,scipy.optimize.fmin_l_bfgs_b,A,optimize,5,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
-152,scipy.optimize.linprog,A,optimize,5,name,good_lp,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
-153,scipy.optimize.nnls,A,optimize,5,name,nnls,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
-154,scipy.optimize.root_scalar,A,optimize,5,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
-155,scipy.special.erfc,A,special,5,name,libm,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
-156,scipy.special.hyp2f1,A,special,5,name,xsf,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
-157,scipy.special.sph_harm_y,A,special,5,name,xsf,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
+61,scipy.special.hyp2f1,A,special,5,name,xsf,full,"dataset here, crate wrong",151,1,1,scalar,5.0,2,fix (verified)
+62,scipy.stats.mode,A,stats,5,name,scirs2-stats,partial,spot check pass; partial match,,1,1,scalar,5.0,1,dataset
+63,scipy.stats.ttest_ind,A,stats,5,name,anofox-statistics,full,spot check inaccurate,105,1,1,scalar,5.0,1,dataset
+64,scipy.signal.argrelmax,B,signal,3,name,find_peaks,partial,"dataset here, crate wrong",093,3,2,array or function,4.5,3,fix (verified)
+65,scipy.signal.cheby2,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",123,3,2,array or function,4.5,3,fix (verified)
+66,scipy.signal.firwin,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",124,3,2,array or function,4.5,3,fix (verified)
+67,scipy.signal.lfilter_zi,B,signal,3,name,sci-rs,full,"dataset here, crate wrong",126,3,2,array or function,4.5,3,fix (verified)
+68,scipy.signal.periodogram,B,signal,3,name,scirs2-stats,partial,"dataset here, crate wrong",128,3,2,array or function,4.5,3,fix (verified)
+69,scipy.signal.tf2zpk,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",125,3,2,array or function,4.5,3,fix (verified)
+70,scipy.integrate.solve_ivp,B,integrate,4,name,scirs2-integrate,full,spot check wrong,110,3,3,search or random,4.0,5,dataset
+71,scipy.special.ndtr,B,special,4,name,statrs,full,"dataset here, crate wrong",009,1,1,scalar,4.0,2,fix (verified)
+72,scipy.stats.gmean,B,stats,4,name,statrs,full,spot check inaccurate,118,1,1,scalar,4.0,1,dataset
+73,scipy.stats.wilcoxon,B,stats,4,name,anofox-statistics,full,spot check inaccurate,119,1,1,scalar,4.0,1,dataset
+74,scipy.signal.butter,A,signal,7,name,sci-rs,full,"dataset here, crate wrong",095,1,2,array or function,3.5,3,fix (verified)
+75,scipy.interpolate.CloughTocher2DInterpolator,B,interpolate,3,name,scirs2-interpolate,full,spot check wrong,130,2,2,array or function,3.0,4,dataset
+76,scipy.optimize.fmin_cg,B,optimize,3,name,argmin,full,spot check wrong,132,3,3,search or random,3.0,5,dataset
+77,scipy.optimize.fmin_powell,B,optimize,3,name,scirs2-optimize,full,spot check wrong,133,3,3,search or random,3.0,5,dataset
+78,scipy.special.gammaincc,B,special,3,name,statrs,full,spot check wrong,012,1,1,scalar,3.0,2,fix (verified)
+79,scipy.special.inv_boxcox,B,special,3,name,xsf,full,"dataset here, crate wrong",134,1,1,scalar,3.0,2,fix (verified)
+80,scipy.special.k0,B,special,3,name,xsf,full,"dataset here, crate wrong",147,1,1,scalar,3.0,2,fix (verified)
+81,scipy.special.logit,B,special,3,name,statrs,full,"dataset here, crate wrong",142,1,1,scalar,3.0,2,fix (verified)
+82,scipy.special.wofz,B,special,3,name,xsf,full,"dataset here, crate wrong",140,1,1,scalar,3.0,2,fix (verified)
+83,scipy.stats.chi2.cdf,A,stats,3,method,statrs,full,"dataset here, crate wrong",012,1,1,scalar,3.0,1,fix (verified)
+84,scipy.stats.beta.ppf,B,stats,1,method,statrs,full,"dataset here, crate wrong",019 020,3,1,scalar,3.0,1,fix (verified)
+85,scipy.stats.beta.sf,B,stats,1,method,statrs,full,"dataset here, crate wrong",019,3,1,scalar,3.0,1,fix (verified)
+86,scipy.stats.binom.ppf,A,stats,1,method,statrs,full,"dataset here, crate wrong",066,3,1,scalar,3.0,1,fix (verified)
+87,scipy.stats.chi2.pdf,A,stats,1,method,statrs,full,spot check wrong,082,3,1,scalar,3.0,1,dataset
+88,scipy.stats.gamma.isf,B,stats,1,method,xsf,full,spot check wrong,116,3,1,scalar,3.0,1,dataset
+89,scipy.stats.studentized_range.ppf,B,stats,1,method,anofox-statistics,full,spot check wrong,122,3,1,scalar,3.0,1,dataset
+90,scipy.stats.t.logpdf,A,stats,1,method,statrs,full,spot check wrong,083,3,1,scalar,3.0,1,dataset
+91,scipy.stats.t.pdf,A,stats,1,method,statrs,full,spot check wrong,083,3,1,scalar,3.0,1,dataset
+92,scipy.optimize.brent,B,optimize,4,name,argmin,full,spot check wrong,112,2,3,search or random,2.7,5,dataset
+93,scipy.optimize.fmin_bfgs,B,optimize,4,name,argmin,full,spot check wrong,113,2,3,search or random,2.7,5,dataset
+94,scipy.integrate.simpson,A,integrate,5,name,gauss-quad,partial,spot check inaccurate,107,1,2,array or function,2.5,4,dataset
+95,scipy.interpolate.PchipInterpolator,B,interpolate,4,name,scirs2-interpolate,full,spot check inaccurate,111,1,2,array or function,2.0,4,dataset
+96,scipy.optimize.LinearConstraint,B,optimize,4,name,good_lp,partial,spot check pass; partial match,,1,2,array or function,2.0,4,dataset
+97,scipy.signal.iirfilter,B,signal,4,name,sci-rs,partial,"dataset here, passes; partial match",095,1,2,array or function,2.0,3,fix (verified)
+98,scipy.optimize.bisect,B,optimize,3,name,peroxide,full,spot check wrong,131,2,3,search or random,2.0,5,dataset
+99,scipy.optimize.fminbound,B,optimize,3,name,argmin,full,spot check wrong,112,2,3,search or random,2.0,5,dataset
+100,scipy.stats.chi2.isf,A,stats,2,method,xsf,full,spot check wrong,085,1,1,scalar,2.0,1,dataset
+101,scipy.stats.multivariate_normal.logpdf,B,stats,1,method,statrs,full,spot check wrong,137,2,1,scalar,2.0,1,dataset
+102,scipy.optimize.root,A,optimize,5,name,levenberg-marquardt,partial,spot check pass; partial match,,1,3,search or random,1.7,5,dataset
+103,scipy.interpolate.BPoly,B,interpolate,3,name,scirs2-interpolate,partial,spot check inaccurate,,1,2,array or function,1.5,4,dataset
+104,scipy.interpolate.LSQUnivariateSpline,B,interpolate,3,name,scirs2-interpolate,full,spot check inaccurate,,1,2,array or function,1.5,4,dataset
+105,scipy.signal.detrend,B,signal,3,name,scirs2-signal,full,"dataset here, crate wrong",127,1,2,array or function,1.5,3,fix (verified)
+106,scipy.signal.iirnotch,B,signal,3,name,biquad,partial,"dataset here, passes; partial match",,1,2,array or function,1.5,3,none (partial match passes)
+107,scipy.signal.medfilt,B,signal,3,name,numeris,partial,"dataset here, passes; partial match",,1,2,array or function,1.5,3,none (partial match passes)
+108,scipy.signal.windows.hann,B,signal,3,name,windowfunctions,full,"dataset here, crate wrong",129,1,2,array or function,1.5,3,fix (verified)
+109,scipy.stats.boxcox,B,stats,3,name,u-numflow,full,spot check inaccurate,143,1,2,array or function,1.5,4,dataset
+110,scipy.optimize.fsolve,B,optimize,4,name,levenberg-marquardt,partial,spot check pass; partial match,,1,3,search or random,1.3,5,dataset
+111,scipy.optimize.NonlinearConstraint,B,optimize,3,name,basin,partial,spot check pass; partial match,,1,3,search or random,1.0,5,dataset
+112,scipy.stats.beta.isf,B,stats,1,method,xsf,full,spot check wrong,135,1,1,scalar,1.0,1,dataset
+113,scipy.stats.beta.pdf,B,stats,1,method,statrs,full,spot check inaccurate,115,1,1,scalar,1.0,1,dataset
+114,scipy.stats.binom.isf,A,stats,1,method,cdflib,partial,spot check pass; partial match,,1,1,scalar,1.0,1,dataset
+115,scipy.stats.chi2.expect,A,stats,1,method,-,none,no Rust crate,,3,3,array or function,1.0,4,build (no crate)
+116,scipy.stats.gamma.sf,B,stats,1,method,statrs,full,"dataset here, crate wrong",012,1,1,scalar,1.0,1,fix (verified)
+117,scipy.stats.norm.expect,A,stats,1,method,-,none,no Rust crate,,3,3,array or function,1.0,4,build (no crate)
+118,scipy.stats.norm.interval,A,stats,1,method,statrs,partial,spot check pass; partial match,,1,1,scalar,1.0,1,dataset
+119,scipy.stats.norm.moment,A,stats,1,method,statrs,partial,spot check pass; partial match,,1,1,scalar,1.0,1,dataset
+120,scipy.stats.t.moment,A,stats,1,method,statrs,partial,spot check pass; partial match,,1,1,scalar,1.0,1,dataset
+121,scipy.stats.beta.rvs,B,stats,1,method,statrs,full,spot check wrong,136,2,3,search or random,0.7,5,dataset
+122,scipy.optimize.minimize,A,optimize,29,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
+123,scipy.interpolate.interp1d,A,interpolate,24,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
+124,scipy.stats.norm.ppf,A,stats,17,method,statrs,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
+125,scipy.special.erf,A,special,14,name,libm,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
+126,scipy.special.gamma,A,special,14,name,libm,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
+127,scipy.optimize.leastsq,A,optimize,11,name,levenberg-marquardt,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
+128,scipy.special.gammaln,A,special,11,name,libm,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
+129,scipy.stats.norm.pdf,A,stats,11,method,statrs,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
+130,scipy.optimize.curve_fit,A,optimize,10,name,rmpfit,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
+131,scipy.optimize.minimize_scalar,A,optimize,10,name,argmin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
+132,scipy.optimize.brentq,A,optimize,9,name,argmin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
+133,scipy.signal.lfilter,A,signal,9,name,scirs2-signal,full,"dataset here, passes",,0,2,array or function,0.0,-,none (no gap found)
+134,scipy.special.logsumexp,A,special,9,name,xsf,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
+135,scipy.optimize.least_squares,A,optimize,8,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
+136,scipy.special.comb,A,special,8,name,num-integer,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
+137,scipy.stats.kurtosis,A,stats,8,name,ndarray-stats,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
+138,scipy.interpolate.splev,A,interpolate,7,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
+139,scipy.special.factorial,A,special,7,name,statrs,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
+140,scipy.interpolate.RectBivariateSpline,A,interpolate,6,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
+141,scipy.optimize.OptimizeResult,A,optimize,6,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
+142,scipy.signal.convolve,A,signal,6,name,ndarray-conv,full,"dataset here, passes",,0,2,array or function,0.0,-,none (no gap found)
+143,scipy.signal.correlate,A,signal,6,name,ndarray-conv,full,"dataset here, passes",,0,2,array or function,0.0,-,none (no gap found)
+144,scipy.signal.fftconvolve,A,signal,6,name,ndarray-conv,full,"dataset here, passes",,0,2,array or function,0.0,-,none (no gap found)
+145,scipy.special.erfinv,A,special,6,name,statrs,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
+146,scipy.interpolate.BSpline,A,interpolate,5,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
+147,scipy.interpolate.InterpolatedUnivariateSpline,A,interpolate,5,name,rusty-fitpack,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
+148,scipy.interpolate.LinearNDInterpolator,A,interpolate,5,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
+149,scipy.interpolate.NearestNDInterpolator,A,interpolate,5,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
+150,scipy.interpolate.griddata,A,interpolate,5,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
+151,scipy.optimize.fmin,A,optimize,5,name,argmin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
+152,scipy.optimize.fmin_l_bfgs_b,A,optimize,5,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
+153,scipy.optimize.linprog,A,optimize,5,name,good_lp,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
+154,scipy.optimize.nnls,A,optimize,5,name,nnls,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
+155,scipy.optimize.root_scalar,A,optimize,5,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
+156,scipy.special.erfc,A,special,5,name,libm,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
+157,scipy.special.sph_harm_y,A,special,5,name,xsf,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
 158,scipy.interpolate.interpn,B,interpolate,4,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
 159,scipy.interpolate.make_interp_spline,B,interpolate,4,name,scirs2-interpolate,full,spot check pass,,0,2,array or function,0.0,-,dataset to verify the pass
 160,scipy.optimize.Bounds,B,optimize,4,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
 161,scipy.optimize.newton,B,optimize,4,name,roots,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
 162,scipy.special.iv,B,special,4,name,xsf,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
 163,scipy.special.j1,B,special,4,name,libm,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
-164,scipy.special.jn_zeros,B,special,4,name,xsf,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
-165,scipy.special.xlogy,B,special,4,name,xsf,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
+164,scipy.special.jn_zeros,B,special,4,name,xsf,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
+165,scipy.special.xlogy,B,special,4,name,xsf,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
 166,scipy.stats.norm.isf,A,stats,4,method,xsf,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
 167,scipy.optimize.differential_evolution,B,optimize,3,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
 168,scipy.optimize.fmin_slsqp,B,optimize,3,name,basin,full,spot check pass,,0,3,search or random,0.0,-,dataset to verify the pass
 169,scipy.signal.sosfilt,B,signal,3,name,sci-rs,full,"dataset here, passes",,0,2,array or function,0.0,-,none (no gap found)
-170,scipy.special.ellipk,B,special,3,name,special,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
-171,scipy.special.entr,B,special,3,name,xsf,full,spot check pass,,0,1,scalar,0.0,-,dataset to verify the pass
+170,scipy.special.ellipk,B,special,3,name,special,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
+171,scipy.special.entr,B,special,3,name,xsf,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
 172,scipy.special.j0,B,special,3,name,libm,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
 173,scipy.special.jv,B,special,3,name,xsf,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
 174,scipy.special.loggamma,B,special,3,name,xsf,full,"dataset here, passes",,0,1,scalar,0.0,-,none (no gap found)
