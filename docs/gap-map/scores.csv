@@ -7,8 +7,8 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 6,scipy.special.digamma,A,special,6,name,statrs,full,"dataset here, crate wrong",031,3,1,scalar,18.0,2,fix (verified)
 7,scipy.stats.chi2.ppf,A,stats,6,method,statrs,full,"dataset here, crate wrong",013,3,1,scalar,18.0,1,fix (verified)
 8,scipy.stats.kendalltau,A,stats,6,name,anofox-statistics,full,"dataset here, crate wrong",100 170,3,1,scalar,18.0,1,fix (verified)
-9,scipy.stats.linregress,A,stats,6,name,linregress,full,spot check wrong,101,3,1,scalar,18.0,1,dataset
-10,scipy.stats.skew,A,stats,6,name,statrs,full,spot check wrong,102,3,1,scalar,18.0,1,dataset
+9,scipy.stats.linregress,A,stats,6,name,linregress,full,"dataset here, crate wrong",101 175 176,3,1,scalar,18.0,1,fix (verified)
+10,scipy.stats.skew,A,stats,6,name,statrs,full,"dataset here, crate wrong",102,3,1,scalar,18.0,1,fix (verified)
 11,scipy.stats.t.cdf,A,stats,6,method,statrs,full,"dataset here, crate wrong",010,3,1,scalar,18.0,1,fix (verified)
 12,scipy.stats.norm.cdf,A,stats,15,method,statrs,full,"dataset here, crate wrong",009,1,1,scalar,15.0,1,fix (verified)
 13,scipy.stats.binom.cdf,A,stats,5,method,statrs,full,"dataset here, crate wrong",067,3,1,scalar,15.0,1,fix (verified)
@@ -70,7 +70,7 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 69,scipy.signal.tf2zpk,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",125,3,2,array or function,4.5,3,fix (verified)
 70,scipy.integrate.solve_ivp,B,integrate,4,name,scirs2-integrate,full,spot check wrong,110,3,3,search or random,4.0,5,dataset
 71,scipy.special.ndtr,B,special,4,name,statrs,full,"dataset here, crate wrong",009,1,1,scalar,4.0,2,fix (verified)
-72,scipy.stats.gmean,B,stats,4,name,statrs,full,spot check inaccurate,118,1,1,scalar,4.0,1,dataset
+72,scipy.stats.gmean,B,stats,4,name,statrs,full,"dataset here, crate wrong",118,1,1,scalar,4.0,1,fix (verified)
 73,scipy.stats.wilcoxon,B,stats,4,name,anofox-statistics,full,spot check inaccurate,119,1,1,scalar,4.0,1,dataset
 74,scipy.signal.butter,A,signal,7,name,sci-rs,full,"dataset here, crate wrong",095,1,2,array or function,3.5,3,fix (verified)
 75,scipy.interpolate.CloughTocher2DInterpolator,B,interpolate,3,name,scirs2-interpolate,full,spot check wrong,130,2,2,array or function,3.0,4,dataset

@@ -12,6 +12,7 @@ use statrs::distribution::{
     NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Triangular, Uniform, Weibull,
 };
 use statrs::function::{beta, erf, factorial, gamma, logistic};
+use statrs::statistics::{Accumulate, OnlineSkewness, Statistics};
 use statrs::stats_tests::anderson_darling::anderson_darling;
 use statrs::stats_tests::chisquare::chisquare;
 use statrs::stats_tests::f_oneway::f_oneway;
@@ -437,6 +438,24 @@ fn f_dist(p: &harness::Point, arg: &str, f: impl Fn(&FisherSnedecor, f64) -> f64
         &fisher_snedecor(p.scalar("d1"), p.scalar("d2")),
         p.scalar(arg),
     ))
+}
+
+/// The skewness accumulated over the sample, one value after the other.
+fn online_skewness(p: &harness::Point) -> Outcome {
+    let x = p.inputs["x"].iter().copied();
+    match x
+        .fold(OnlineSkewness::default(), OnlineSkewness::push)
+        .skewness()
+    {
+        Some(v) => Outcome::scalar(v),
+        None => Outcome::Error("None".into()),
+    }
+}
+
+/// The geometric mean of `x` repeated `repeats` times.
+fn geometric_mean(p: &harness::Point) -> Outcome {
+    let repeats = usize::try_from(count(p.scalar("repeats"))).expect("at most 1e6");
+    Outcome::scalar(p.inputs["x"].repeat(repeats).geometric_mean())
 }
 
 #[test]
@@ -1732,6 +1751,48 @@ fn statrs_matches_reference() {
             }],
         }
         .run(|p| f_dist(p, "x", FisherSnedecor::sf)),
+        Check {
+            function: "statrs::statistics::OnlineMoments::<3>::skewness",
+            dataset: "skew",
+            expected: &[
+                Expected {
+                    finding: "102-statrs-online-skewness",
+                    points: expected::SKEW_SIZE,
+                },
+                Expected {
+                    finding: "102-statrs-online-skewness",
+                    points: expected::SKEW_CONSTANT,
+                },
+            ],
+        }
+        .run(online_skewness),
+        Check {
+            function: "statrs::statistics::OnlineMoments::<3>::skewness",
+            dataset: "skew_offset",
+            expected: &[Expected {
+                finding: "102-statrs-online-skewness",
+                points: expected::SKEW_OFFSET,
+            }],
+        }
+        .run(online_skewness),
+        Check {
+            function: "statrs::statistics::Statistics::geometric_mean",
+            dataset: "gmean",
+            expected: &[Expected {
+                finding: "118-statrs-geometric-mean",
+                points: expected::GMEAN,
+            }],
+        }
+        .run(geometric_mean),
+        Check {
+            function: "statrs::statistics::Statistics::geometric_mean",
+            dataset: "gmean_wide",
+            expected: &[Expected {
+                finding: "118-statrs-geometric-mean",
+                points: expected::GMEAN_WIDE,
+            }],
+        }
+        .run(geometric_mean),
         Check {
             function: "statrs::stats_tests::ttest_onesample::ttest_onesample",
             dataset: "ttest_1samp",

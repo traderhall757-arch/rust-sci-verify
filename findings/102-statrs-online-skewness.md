@@ -1,24 +1,28 @@
-# 102: statrs OnlineMoments skewness returns 0 or NaN for data at extreme scales
+# 102: statrs OnlineMoments skewness returns 0 or NaN for data at extreme scales, 0 for constant data, and loses digits far from 0
 
 - **Crate / version:** statrs 0.19.1 (`statistics::OnlineMoments::<3>::skewness`, alias `OnlineSkewness`)
-- **Severity:** high (silently wrong: 0 where the true skewness is 0.68 to 1.66)
-- **Status:** draft (part 63b spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** data whose spread is below about 1e-104 (wrong finite values, mostly exactly 0) or above about 1e102 (NaN). Ordinary, offset and n = 1e5 data are right (worst 6.8e-14; on offset data the crate beats SciPy).
+- **Severity:** high (silently wrong: 0 where the true skewness is 0.68, and 0 where it is undefined)
+- **Status:** approved (Claude, checklist complete, 2026-12-23)
+- **Affected inputs:** (1) data whose spread is below about 1e-104 (wrong finite values, mostly exactly 0) or above about
+  1e102 (NaN). (2) Constant data, where g1 is 0 / 0: always 0. (3) Data far from 0 compared with their spread: the relative
+  error is about 1e-16 times that ratio, 1e-12 at 1e4, 1e-8 at 1e8 and 1e-4 at 1e12.
 
 ## Reproduction
 
 ```rust
 // cargo new repro && cd repro && cargo add statrs@=0.19.1
 use statrs::statistics::{Accumulate, OnlineSkewness};
-
 fn g1(x: &[f64]) -> Option<f64> {
     x.iter().copied().fold(OnlineSkewness::default(), OnlineSkewness::push).skewness()
 }
-
 fn main() {
     // true g1 of [0, 1, 10] (any scale s): 0.6809718997018468
     for s in [1.0, 1e-100, 1e-110, 1e-160, 1e100, 1e110] {
         println!("scale {s:e}: {:?}", g1(&[0.0, s, 10.0 * s]));
+    }
+    // true g1 of [0, 1/4, 1/2, 1, 4] (moved by any whole a): 1.3174202147343306
+    for a in [1e4, 1e8, 1e12] {
+        println!("plus {a:e}: {:?}", g1(&[0.0, 0.25, 0.5, 1.0, 4.0].map(|v| v + a)));
     }
     // constant data: g1 = 0/0 (undefined); SciPy returns NaN
     println!("constant: {:?}", g1(&[5.0; 10]));
@@ -34,31 +38,47 @@ scale 1e-110: Some(0.0)
 scale 1e-160: Some(0.0)
 scale 1e100: Some(0.6809718997018469)
 scale 1e110: Some(NaN)
+plus 1e4: Some(1.3174202147340912)
+plus 1e8: Some(1.317420218655962)
+plus 1e12: Some(1.3174362779001356)
 constant: Some(0.0)
 ```
 
 ## Expected
 
-| Input (s x [0, 1, 10]) | Crate | mpmath (true value) | SciPy `skew` |
+| Input | Crate | mpmath (true value) | SciPy `skew` |
 |---|---|---|---|
-| s = 1 | 0.6809718997018467 | 0.6809718997018468 | 0.6809718997018469 |
-| s = 1e-110 | 0.0 | 0.6809718997018468 | NaN |
-| s = 1e-160 | 0.0 | 0.6809718997018468 | NaN |
-| s = 1e110 | NaN | 0.6809718997018468 | NaN |
+| [0, 1, 10] | 0.6809718997018467 | 0.6809718997018468 | 0.6809718997018469 |
+| [0, 1, 10] x 1e-110 | 0.0 | 0.6809718997018468 | NaN |
+| [0, 1, 10] x 1e110 | NaN | 0.6809718997018468 | NaN |
+| [0, 1/4, 1/2, 1, 4] + 1e8 | 1.317420218655962 | 1.3174202147343306 | 1.3174202025108621 |
+| 5 ten times | 0.0 | undefined (0 / 0) | NaN |
 
-mpmath: g1 = m3 / m2^1.5 from exact rational central moments of the double inputs, the power
-at 50 digits (same double at 100). g1 does not depend on the scale s, which is the second
-route. SciPy is also wrong at the most extreme scales (NaN); mpmath decides.
+g1 = m3 / m2^1.5 does not depend on scale or offset (the values above are exact doubles at every offset). SciPy is wrong
+at the extremes and far from 0 too; the second route there is the plain double evaluation of the dataset's
+tests, which is right at every scale and offset.
 
 ## Notes
 
-- Root cause: `src/statistics/online.rs:126-128` returns `Some(0.0)` when the denominator is
-  0, which happens when m2^1.5 underflows; `online.rs:167` and `:171` form cubes of the
-  deviations (`delta * delta_n^2`, `delta * delta2`), which underflow below about 1e-103 and
-  overflow above about 1e102.
-- Off-grid (scratch scan, seed 6313): 400 data sets 10^e x Exp(1), n = 20, e ~ U(-170, 170):
-  error at most 1e-13 for e in [-103.0, 101.6]; wrong finite values for e <= -106 (exactly 0
-  for e <= -107.7); NaN for e >= 102.4. SciPy is right for e in [-104, 101.6] and NaN outside.
-- Constant data give `Some(0.0)` where g1 is 0/0 (SciPy NaN); recorded as a convention
-  difference, as for spearman in finding 088. `bias=False` has no counterpart.
-- Gap-map row `scipy.stats.skew` (wrong).
+- Root causes: (1) `src/statistics/online.rs:167` forms cubes of the deviations, which underflow below about
+  1e-103 and overflow above about 1e102, and `:126-128` returns `Some(0.0)` when the denominator is 0;
+  (2) the same line returns 0 for constant data; (3) the running mean (`:162`) is rounded at every step, and
+  its error enters m3 to first order.
+- The draft (part 63b) had called the 0 for constant data a convention difference; by `docs/conventions.md` a finite
+  value where a function is undefined is crate wrong (as findings 003, 018 and 170; question 6 for the owner in
+  `docs/status.md`). It had also called offset data right, because its allowance was four times SciPy's
+  own error; the repository's rules give no allowance from SciPy.
+- Checklist step 2 (part 97): `_mp_skew` in `reference/rsv_reference/functions.py` (exact rational
+  central moments), tested in `reference/tests/test_functions.py` against the raw power sums, a value
+  worked out by hand, invariance under scaling, and a plain double evaluation (scaled sample, deviations
+  corrected by their own mean) that stays inside the tolerance at every scale and offset.
+- On `skew` 12 points fail: both samples times 1e-200, 1e-160, 1e-110, 1e110 and 1e200 (10) and the
+  constant samples of n = 10 and 3 (2; for n = 1 it returns None); on `skew_offset` 33 of 60: 14 of 20 at loc = 1e4
+  and 19 of 20 at 1e8, by 1.1e-13 to 2.5e-7, none at loc = 10. Lists `SKEW_SIZE`, `SKEW_CONSTANT` and `SKEW_OFFSET` in
+  `crates/check-statrs/src/expected.rs`.
+- Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance or, where larger, the point's own rounding bound), exponential samples of n = 4 to 40: seed 9706, 900 of size 10^U(-220, 220): 466 fail, all below 2.9e-104 (229, of which
+  217 exactly 0) or above 1.9e103 (237, NaN); the 434 from 1.4e-103 to 5.4e100 pass. Seed 9707, 900 moved by
+  10^U(0, 15): 675 fail, from 180 on; median error 1e-12 at 1e4 to 1e6, 1e-8 at 1e8 to 1e10, 1e-4 at 1e12 to 1e14, 4 to 8 times
+  smaller than that of scirs2-stats, which computes as SciPy does. Seed 9708: 0 for all 400 constant samples.
+- `bias=False` has no counterpart. Gap-map row `scipy.stats.skew`.
+- No patch is written here; nothing was sent to the crate's authors.
