@@ -3096,6 +3096,46 @@ _Updated at the end of every session. Start here._
   rule, "Questions for the owner" below). Nothing went to any other
   project; no patch was written in this milestone.
 
+- **Milestone 10, statistics datasets** (owner, 2026-12-23; parts 95 to 102,
+  one at a time, each merging its own PR):
+  - **Part 95** (this PR): the density functions. **Datasets:** `norm_pdf` and
+    `norm_logpdf` (687 points each: the `norm_cdf` grid, tenths, the edges at
+    37.52, 38.57 and 1.9e154; tolerance 1e-13, the pdf's from rounding
+    x^2 / 2), `t_pdf` and `t_logpdf` (1,470 each: 30 values of df from 1e-5
+    to 1e20 times 49 of x up to the largest double; 2e-13 and 1e-13),
+    `gamma_pdf` (1,162: shapes 0.01 to 1e15), `chi2_pdf` (1,032: df 0.01 to
+    1e15) and `beta_pdf` (1,985: shapes 0.1 to 1e10), each across the axis and
+    at the mean plus k standard deviations; 2e-13, as for the matching pmfs
+    `poisson_pmf` and `binom_pmf`. x = 0 (and x = 1 for beta) is tagged pole
+    where the density is infinite. **Independent checks:** mpmath's `npdf`,
+    the derivative of the cdf, the t density through the beta function at
+    every point up to df = 1e10, closed forms for df = 1 to 4 and the
+    expansion around the normal density above, the direct products with
+    mpmath's gamma and beta functions at every point, exact rational
+    arithmetic for whole beta shapes; and two plain double evaluations
+    (Loader's saddle-point form for the gamma density, the gamma-ratio series
+    for t) that stay within the tolerances at every shape above 1 and every
+    df from 100, so the tolerances can be met. **Crates:** statrs 0.19.1 in
+    `check-statrs`: `Normal::pdf` and `ln_pdf` pass; `Gamma::pdf` (197 wrong),
+    `ChiSquared::pdf` (192), `Erlang::pdf` on the whole-number shapes (186),
+    `StudentsT::pdf` (244) and `ln_pdf` (544) and `Beta::pdf` (432) do not.
+    scirs2-stats 0.6.6 in `check-scirs2-stats`: `Normal::pdf` passes,
+    `StudentT::pdf` (292), `ChiSquare::pdf` (95), `Beta::pdf` (350) and
+    `Gamma::pdf` (19) do not. **Findings approved:** the drafts 082 (high,
+    corrected: inf from shape 133, not 144; also inf at subnormal x) and 083
+    (high, corrected: the switch to the normal density at df = 1e8 costs up
+    to 0.4% in `pdf` and everything in the far tail of `ln_pdf`). **New
+    findings** (all approved): 162 (high: statrs `Gamma::pdf` above shape
+    160), 163 (low: statrs `StudentsT` below df = 1e8), 164 (high: statrs
+    `Beta::pdf`), 165, 166, 167 (high: scirs2-stats `StudentT`, `ChiSquare`,
+    `Beta`), 168 (medium: scirs2-stats `Gamma::pdf` panics at x below about
+    1e-309). Six of the seven share one cause: log-gamma values that nearly
+    cancel. Off-grid scans: seeds 9500 to 9516. Gap map: `beta.pdf` gap 1 to 3
+    (finding 164 instead of the note in 115), total 788.1 to 790.1
+    (`docs/gap-map.md`, "Part 95", with what is not covered). No existing
+    tolerance or convention changed; no patches written. Nothing went to any
+    other project; next finding number 169.
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
@@ -3175,15 +3215,16 @@ _Updated at the end of every session. Start here._
      117, listed in `docs/roadmap.md`, "Milestones 10 to 12", one at a time
      and in that order, each merging its own PR. A piece that needs the
      owner's decision is left out, added to "Questions for the owner" below,
-     and the run goes on. **Next:** part 95, `ChiSquared::pdf` and
-     `StudentsT::pdf` (drafts 082 and 083).
+     and the run goes on. Part 95 is **done** (see above). **Next:**
+     part 96, `pearsonr`, `spearmanr` and `kendalltau` (drafts 088 and 100).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
      095, 114 and 123 to 125 (part 84), 097, 099, 126 and the new 144
      (part 85), the new 145 and 146 (part 86), 087, 115 and 139 and the
      new 150 (part 90), 140 and 141 (part 91), 084, 134 and 142 (part 92), the
-     new 151 (part 93) and 152 to 161 (part 94).
+     new 151 (part 93), 152 to 161 (part 94), 082, 083 and the new 162 to
+     168 (part 95).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3291,6 +3332,10 @@ the pull request that applies it.
    - **B. Leave them:** no more work, and users are pointed to the right
      alternatives in `docs/gap-map.md`, "Part 94" (num-integer for
      `binomial`), but statrs itself stays wrong.
+   - Part 95 adds the densities to the list: `Gamma::pdf` (with `ChiSquared`
+     and `Erlang`), `StudentsT::pdf` and `ln_pdf`, and `Beta::pdf` (findings
+     082, 083, 162, 163, 164). They would need Loader's saddle-point forms, so A
+     would then be two parts rather than one.
    - Suggested: A.
 
 ## Decisions recorded (owner, 2026-10-14)

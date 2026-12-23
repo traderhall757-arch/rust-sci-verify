@@ -9723,3 +9723,260 @@ def test_convolution_known_errors_fail_rule_c():
         s = functions._fftconvolve_scales(*args)["y"]
         single = sg.fftconvolve(np.float32(dec), np.float32(functions._CONV_KERNELS_1D[4]))
         assert max(map(_rule_c, map(float, single), ref, s)) > t
+
+
+# --- the densities of part 95 ----------------------------------------------------
+
+
+def _density_grid(spec, size):
+    """A density's grid without its poles, after checking its size and tags."""
+    grid = spec.grid()
+    assert len(grid) == len(set(grid)) == size
+    return [args for args in grid if POLE not in spec.input_tags(*args)]
+
+
+def test_norm_pdf_matches_mpmath_npdf_and_its_logarithm():
+    grid = _density_grid(functions.NORM_PDF, 687)
+    assert functions.NORM_LOGPDF.grid() == [*functions.NORM_PDF.grid()]
+    with mpmath.workdps(50):
+        for (x,) in grid:
+            v = functions._mp_norm_pdf(*mp(x))
+            # Above |x| of about 1e20 the exponent alone needs more digits.
+            with mpmath.workdps(700):
+                direct = mpmath.exp(-(mpmath.mpf(x) ** 2) / 2) / mpmath.sqrt(2 * mpmath.pi)
+                if abs(x) < 1e10:
+                    assert close(v, mpmath.npdf(x)), x
+                    assert close(functions._mp_norm_logpdf(*mp(x)), mpmath.log(direct)), x
+            assert to_f64(v) == to_f64(direct), x
+
+
+def test_norm_pdf_is_the_derivative_of_the_cdf():
+    # A central difference; the cdf near 1 needs the extra digits.
+    with mpmath.workdps(90):
+        for x in (-37.6, -5.0, -0.5, 0.0, 1.3, 9.7):
+            h = mpmath.mpf(10) ** -12
+            hi, lo = (functions._mp_norm_cdf(mpmath.mpf(x) + s * h) for s in (1, -1))
+            assert close(functions._mp_norm_pdf(*mp(x)), (hi - lo) / (2 * h), digits=20)
+
+
+def test_t_density_matches_the_beta_function_form():
+    # The separate route _mp_t_pdf (a power and mpmath's beta function), with
+    # digits for the 1 + x^2 / df it forms, over the whole grid up to df = 1e10.
+    grid = _density_grid(functions.T_PDF, 1470)
+    assert functions.T_LOGPDF.grid() == functions.T_PDF.grid()
+    checked = 0
+    for df, x in grid:
+        if df > 1e10:
+            continue
+        with mpmath.workdps(80):
+            route = functions._mp_t_pdf(*mp(df, x))
+        with mpmath.workdps(50):
+            assert close(functions._mp_t_density(*mp(df, x)), route, digits=38), (df, x)
+            assert close(functions._mp_t_logpdf(*mp(df, x)), mpmath.log(route), digits=38)
+        checked += 1
+    assert checked == 27 * 49
+
+
+def test_t_density_closed_forms():
+    # df = 1 (Cauchy), 2, 3, 4 (A&S 26.7.3 and 26.7.4 differentiated).
+    with mpmath.workdps(50):
+        for x in (0.0, 1e-10, 0.5, -5.0, 38.0, 1e30, 1e200):
+            (z,) = mp(x)
+            forms = {
+                1.0: 1 / (mpmath.pi * (1 + z**2)),
+                2.0: (2 + z**2) ** mpmath.mpf(-1.5),
+                3.0: 6 * mpmath.sqrt(3) / (mpmath.pi * (3 + z**2) ** 2),
+                4.0: 12 * (4 + z**2) ** mpmath.mpf(-2.5),
+            }
+            for df, form in forms.items():
+                assert close(functions._mp_t_density(*mp(df, x)), form), (df, x)
+
+
+def test_t_density_tends_to_the_normal_density():
+    # log f(x; v) = log phi(x) + (x^4 - 2 x^2 - 1) / (4 v)
+    #               - (2 x^6 - 3 x^4) / (12 v^2) + O(x^8 / v^3),
+    # from the series of log(1 + u) and of the gamma ratio (DLMF 5.11.8). It
+    # covers the df above 1e10, where the beta-function route is not used.
+    with mpmath.workdps(50):
+        for df in (1e8, 1e10, 1e12, 1e16, 1e20):
+            for x in (0.0, 0.5, 5.0, 38.0):
+                v, z = mp(df, x)
+                series = functions._mp_norm_logpdf(z) + (z**4 - 2 * z**2 - 1) / (4 * v)
+                series -= (2 * z**6 - 3 * z**4) / (12 * v**2)
+                bound = (z**8 + 1) / v**3 + mpmath.mpf(10) ** -45
+                assert abs(functions._mp_t_logpdf(v, z) - series) <= bound, (df, x)
+
+
+def test_t_logpdf_is_never_near_zero():
+    # The tolerance reason's bound: log f <= log phi(0) = -0.918...
+    with mpmath.workdps(50):
+        for df in {df for df, _ in functions.T_LOGPDF.grid()}:
+            assert functions._mp_t_logpdf(*mp(df, 0.0)) <= -mpmath.log(2 * mpmath.pi) / 2 < -0.918
+
+
+def _same_density(v, route):
+    # Equal to 40 digits, or both far below the smallest double: the exponent
+    # of e^-x at x = 1e100 and above has more digits than either route keeps.
+    return close(v, route) or max(v, route) < mpmath.mpf(2) ** -2000
+
+
+def test_gamma_density_matches_the_direct_product():
+    # x^(a - 1) e^-x / Gamma(a) with mpmath's gamma function itself: mpmath
+    # numbers neither overflow nor underflow.
+    grid = _density_grid(functions.GAMMA_PDF, 1162)
+    for a, x in grid:
+        with mpmath.workdps(80):
+            am, xm = mp(a, x)
+            route = xm ** (am - 1) * mpmath.exp(-xm) / mpmath.gamma(am)
+        with mpmath.workdps(50):
+            v = functions._mp_gamma_density(*mp(a, x))
+            assert _same_density(v, route), (a, x)
+
+
+def test_gamma_density_closed_forms_and_recurrence():
+    with mpmath.workdps(50):
+        for x in (1e-300, 0.3, 7.0, 750.0):
+            (z,) = mp(x)
+            assert close(functions._mp_gamma_density(*mp(1.0, x)), mpmath.exp(-z))
+            half = mpmath.exp(-z) / mpmath.sqrt(mpmath.pi * z)
+            assert close(functions._mp_gamma_density(*mp(0.5, x)), half)
+            for a in (0.1, 2.5, 150.0, 1e6):
+                # f(x; a + 1) = f(x; a) x / a
+                am = mpmath.mpf(a)
+                up = functions._mp_gamma_density(am + 1, z)
+                assert close(up, functions._mp_gamma_density(am, z) * z / am), (a, x)
+
+
+def test_chi2_density_matches_its_own_formula_and_closed_forms():
+    grid = _density_grid(functions.CHI2_PDF, 1032)
+    for df, x in grid:
+        with mpmath.workdps(80):
+            half, xm = mpmath.mpf(df) / 2, mpmath.mpf(x)
+            route = xm ** (half - 1) * mpmath.exp(-xm / 2) / (2**half * mpmath.gamma(half))
+        with mpmath.workdps(50):
+            v = functions._mp_chi2_density(*mp(df, x))
+            assert _same_density(v, route), (df, x)
+    with mpmath.workdps(50):
+        for x in (0.01, 3.0, 1400.0):
+            (z,) = mp(x)
+            # df = 1: X = Z^2 for a standard normal Z; df = 2: exponential.
+            square = functions._mp_norm_pdf(mpmath.sqrt(z)) / mpmath.sqrt(z)
+            assert close(functions._mp_chi2_density(*mp(1.0, x)), square)
+            assert close(functions._mp_chi2_density(*mp(2.0, x)), mpmath.exp(-z / 2) / 2)
+
+
+def test_beta_density_matches_the_direct_product_and_exact_values():
+    grid = _density_grid(functions.BETA_PDF, 1985)
+    for a, b, x in grid:
+        with mpmath.workdps(80):
+            am, bm, xm = mp(a, b, x)
+            route = xm ** (am - 1) * (1 - xm) ** (bm - 1) / mpmath.beta(am, bm)
+        with mpmath.workdps(50):
+            v = functions._mp_beta_pdf(*mp(a, b, x))
+            assert close(v, route) if 0 < x < 1 else abs(v - route) <= abs(v) * 1e-40, (a, b, x)
+        if a == int(a) and b == int(b) and a + b <= 200:
+            # 1 / B(a, b) = (a + b - 1) C(a + b - 2, a - 1) in rational arithmetic
+            n, q = int(a + b) - 2, Fraction(x)
+            exact = (n + 1) * math.comb(n, int(a) - 1)
+            exact *= q ** (int(a) - 1) * (1 - q) ** (int(b) - 1)
+            assert to_f64(v) == float(exact), (a, b, x)
+
+
+def test_density_poles_are_the_infinite_ends():
+    assert functions._gamma_pdf_tags(0.9, 0.0) == [POLE]
+    assert functions._gamma_pdf_tags(1.0, 0.0) == functions._gamma_pdf_tags(0.9, 5e-324) == []
+    assert functions._chi2_pdf_tags(1.5, 0.0) == [POLE]
+    assert functions._chi2_pdf_tags(2.0, 0.0) == []
+    assert functions._beta_pdf_tags(0.5, 1.0, 0.0) == [POLE]
+    assert functions._beta_pdf_tags(1.0, 0.5, 1.0) == [POLE]
+    assert functions._beta_pdf_tags(1.0, 0.5, 0.0) == functions._beta_pdf_tags(0.5, 1.0, 1.0) == []
+
+
+def test_scipy_beta_pdf_raises_only_at_the_smallest_double():
+    for a, b, x in functions.BETA_PDF.grid():
+        if math.isnan(functions._sc_beta_pdf(a, b, x)):
+            assert x == 5e-324 and a < 1
+
+
+@pytest.mark.parametrize("name", ["norm_pdf", "t_pdf", "gamma_pdf", "chi2_pdf", "beta_pdf"])
+def test_density_log_magnitude_matches_the_tolerance_reason(name):
+    # exp of a correctly rounded log f loses |log f| 2^-53 at a normal result;
+    # the largest |log f| is log(2^1024) = 709.8 (2^-1022 gives 708.4).
+    (spec,) = [s for s in functions.ALL if s.name == name]
+    largest = 0
+    for _, r in _data_points(name):
+        y = r["mpmath"]["y"][0]
+        if isinstance(y, float) and y >= 2.0**-1022:
+            largest = max(largest, abs(math.log(y)))
+    assert 690 < largest < 709.8
+    assert 709.8 * 2.0**-53 < 7.9e-14 < spec.tolerance
+
+
+def _stirling_remainder(z):
+    # log Gamma(z + 1) - ((z + 1/2) log z - z + log(2 pi) / 2) (DLMF 5.11.1);
+    # from the exact value below 16, where the series is not yet accurate.
+    if z < 16:
+        with mpmath.workdps(30):
+            m = mpmath.mpf(z)
+            stirling = (m + 0.5) * mpmath.log(m) - m + mpmath.log(2 * mpmath.pi) / 2
+            return float(mpmath.loggamma(m + 1) - stirling)
+    w = 1 / (z * z)
+    return (1 / 12 - w * (1 / 360 - w * (1 / 1260 - w * (1 / 1680 - w / 1188)))) / z
+
+
+def _deviance(k, rate):
+    # k log(k / rate) + rate - k without cancellation (Loader 2000): a series
+    # in v = (k - rate) / (k + rate), used up to v = 1/2, beyond which the
+    # direct form loses less than a factor of 3.
+    d = k - rate
+    if abs(d) >= 0.5 * (k + rate):
+        return k * math.log(k / rate) - d
+    v = d / (k + rate)
+    total, term = d * v, 2 * k * v
+    for j in range(1, 1000):
+        term *= v * v
+        new = total + term / (2 * j + 1)
+        if new == total:
+            break
+        total = new
+    return total
+
+
+def test_gamma_tolerance_is_within_reach_of_a_double_evaluation():
+    # Loader's saddle-point form of the Poisson probability at k = a - 1, in
+    # plain doubles, stays within gamma_pdf's tolerance at every shape above 1,
+    # including the ones where the log-gamma form loses every digit (a = 1e15).
+    checked, spec = 0, functions.GAMMA_PDF
+    for (a, x), r in _data_points("gamma_pdf"):
+        true = r["mpmath"]["y"][0]
+        if a <= 1 or x < 1e-300 or x > 1e300:
+            continue
+        k = a - 1
+        log = -_stirling_remainder(k) - _deviance(k, x)
+        got = math.exp(log) / math.sqrt(2 * math.pi * k) if log > -760 else 0.0
+        assert abs(got - true) <= spec.tolerance * max(true, 2.0**-1022), (a, x)
+        checked += 1
+    assert checked == 881
+
+
+def test_t_tolerance_is_within_reach_of_a_double_evaluation():
+    # The gamma ratio from its asymptotic series (DLMF 5.11.8 at half-integer
+    # shifts) and x^2 / df in logs, in plain doubles, for df >= 100: within the
+    # tolerances of t_pdf and t_logpdf at every point, also where x^2 overflows
+    # and at df = 1e20.
+    checked = 0
+    logs = {args: r["mpmath"]["y"][0] for args, r in _data_points("t_logpdf")}
+    for (df, x), r in _data_points("t_pdf"):
+        if df < 100:
+            continue
+        # log(Gamma((v + 1) / 2) / Gamma(v / 2) / sqrt(v / 2))
+        ratio = -1 / (4 * df) + 1 / (24 * df**3) - 1 / (20 * df**5)
+        u = (abs(x) / math.sqrt(df)) ** 2 if abs(x) < 1e150 else math.inf
+        tail = math.log1p(u) if u < math.inf else 2 * math.log(abs(x)) - math.log(df)
+        log = ratio - math.log(2 * math.pi) / 2 - (df + 1) / 2 * tail
+        true, true_log = r["mpmath"]["y"][0], logs[df, x]
+        got = math.exp(log) if log > -760 else 0.0
+        assert abs(got - true) <= functions.T_PDF.tolerance * max(true, 2.0**-1022), (df, x)
+        assert abs(log - true_log) <= functions.T_LOGPDF.tolerance * abs(true_log), (df, x)
+        checked += 1
+    assert checked == 13 * 49

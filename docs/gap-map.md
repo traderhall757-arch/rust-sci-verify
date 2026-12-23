@@ -1649,3 +1649,57 @@ another one right?
   matched crate changed its verdict. The total stays 788.1. Whether a right
   alternative should close a gap is a question for the owner
   (`docs/status.md`, "Questions for the owner").
+
+## Part 95: density datasets for statrs and scirs2-stats
+
+Part 95 (Milestone 10, roadmap step 1) built datasets for the densities:
+`norm_pdf` and `norm_logpdf` (687 points each), `t_pdf` and `t_logpdf`
+(1,470 each), `gamma_pdf` (1,162), `chi2_pdf` (1,032) and `beta_pdf`
+(1,985). It checked statrs 0.19.1, the matched crate of all seven rows, and
+the five densities of scirs2-stats 0.6.6 (it has no log densities), which
+part 62 had not listed as `other_matches`.
+
+| Row | statrs | scirs2-stats |
+|---|---|---|
+| `norm.pdf` | right at every point | right at every point |
+| `norm.logpdf` | right at every point | none |
+| `chi2.pdf` | wrong at 192 of 1,032 (082, 162) | wrong at 95 (166) |
+| `gamma.pdf` | wrong at 197 of 1,162 (082, 162) | wrong at 19: a panic at x below 1e-309 (168) |
+| `t.pdf` | wrong at 244 of 1,470 (083, 163) | wrong at 292 (165) |
+| `t.logpdf` | wrong at 544 of 1,470 (083, 163) | none |
+| `beta.pdf` | wrong at 432 of 1,985 (164) | wrong at 350 (167) |
+
+- **Drafts 082 and 083 are approved, with corrections.** `Gamma::pdf` gives
+  inf near the mode from shape 133 on (the draft said 144), and
+  `StudentsT` returns the normal density from df = 1e8 on, which is off by
+  up to 0.4% in the tail of `pdf` and by any amount in the tail of `ln_pdf`.
+- **New: every density that subtracts log-gamma values fails for large
+  parameters** (statrs 162, 163, 164; scirs2-stats 165, 166, 167): the error
+  grows with the parameter, passes 1e-6 at about 1e8 to 1e10 and leaves no
+  correct digit from about 1e14. statrs `StudentsT` escapes the worst of it
+  by its switch to the normal density.
+- **A right alternative:** for `gamma.pdf`, scirs2-stats `Gamma::pdf` (right
+  up to shape 1e15, apart from the panic at subnormal x). It also serves
+  `chi2.pdf`: half its value at x / 2 with shape df / 2 is right at every
+  point of `chi2_pdf` with x of 1e-310 or more, except that panic (scratch
+  run). Neither crate is right for `t.pdf`, `t.logpdf` and `beta.pdf` at
+  large parameters; for df up to 20 with |x| below 1e150, and for beta shapes
+  up to 80, both are right at every dataset point.
+- Not checked: the log densities `Gamma::ln_pdf`, `ChiSquared::ln_pdf` and
+  `Beta::ln_pdf` of statrs (no gap-map row asks for them, and they pass
+  through 0, where a relative error is no fair limit), locations and scales
+  other than 0 and 1, and other crates with these densities (each a new
+  dependency; part 62 lists none).
+
+### Effect on the scores
+
+- The five failing rows go to basis `dataset here, crate wrong` and next step
+  `fix (verified)`, `norm.pdf` and `norm.logpdf` to `dataset here, passes`
+  and `none (no gap found)`.
+- `beta.pdf` goes from gap 1 to gap 3: finding 164 is high, because the error
+  passes 1e-6 for shapes from about 1e8 (the spot check had stopped at 1e5
+  and scored it under a note in finding 115). Its score goes from 1.0 to 3.0
+  and its rank from 113 to 84; the rows between move down one place.
+- The total goes from 788.1 to 790.1 and step 1 (statistics and
+  distributions) from 419.0 to 421.0, still 52 rows. The order of the steps
+  is unchanged.

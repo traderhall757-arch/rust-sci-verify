@@ -1,60 +1,100 @@
 # 082: statrs ChiSquared::pdf (Gamma::pdf) is NaN, inf or 0 where the density is a finite number or 0
 
-- **Crate / version:** statrs 0.19.1 (`ChiSquared::pdf`, which calls `Gamma::pdf`; `ln_pdf` is fine)
-- **Severity:** high (silently wrong: 0 instead of 1.54e-281; NaN where the answer is 0)
-- **Status:** draft (part 63 spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** shape k/2 in (1, 160] (k from about 2 to 320): NaN once `x^(k/2 - 1)`
-  overflows while `exp(-x/2)` underflows (x >= about 6e4 for k = 7; true value 0); 0 where
-  `exp(-x/2)` underflows but the product is a normal double (x above about 1490 for large k).
-  Part 63 spot check: 119 points, df in {0.5, 1, 2, 7, 50, 1e4}; random scans below.
+- **Crate / version:** statrs 0.19.1 (`Gamma::pdf` for shapes up to 160, and `ChiSquared::pdf` and `Erlang::pdf`, which call it; `ln_pdf` has no such overflow)
+- **Severity:** high (silently wrong: inf at the mode of an ordinary gamma density, 0 instead of 1.54e-281; NaN where the answer is 0)
+- **Status:** approved (Claude, checklist complete, 2026-12-23); draft from the part 63 spot check (2026-12-11) until part 95 added the `gamma_pdf` and `chi2_pdf` datasets
+- **Affected inputs:** shapes a up to 160 (chi-squared: df = 2a up to 320), other than a = 1:
+  - **inf** near the mode for a from about 133 (df from about 266), and at x of a few hundred from a of about 123, where `x^(a - 1)` overflows;
+  - **NaN** in the upper tail for a > 1 (true value 0 or a small normal number), once `x^(a - 1)` overflows while `exp(-x)` underflows: x of about 1e3 at a = 150, 4e4 at a = 76, 1e300 at a = 2.5;
+  - **0** in the upper tail for a from about 3, x from about 746 (chi-squared: 1490), where `exp(-x)` underflows but the product is a representable double;
+  - **inf** at subnormal x (below about 2e-309) for a below about 0.04, where `x^(a - 1)` overflows but the density, about a x^(a - 1), does not.
 
 ## Reproduction
 
 ```rust
 // cargo new repro && cd repro && cargo add statrs@=0.19.1
-use statrs::distribution::{ChiSquared, Continuous};
+use statrs::distribution::{ChiSquared, Continuous, Gamma};
 fn main() {
-    for (k, x) in [(7.0, 1500.0), (50.0, 1500.0), (7.0, 1e300), (50.0, 1e300)] {
+    for (k, x) in [(50.0, 1500.0), (7.0, 1500.0), (7.0, 1e300), (50.0, 1e300)] {
         let d = ChiSquared::new(k).unwrap();
         println!("ChiSquared({k}).pdf({x:e}) = {:e}", d.pdf(x));
+    }
+    for (a, x) in [
+        (150.0, 150.0),
+        (143.0, 155.0),
+        (160.0, 100.0),
+        (100.0, 1000.0),
+        (150.0, 1000.0),
+        (2.5, 1e300),
+        (0.005, 1e-310),
+    ] {
+        let d = Gamma::new(a, 1.0).unwrap();
+        println!("Gamma({a}, 1).pdf({x:e}) = {:e}", d.pdf(x));
     }
 }
 ```
 
-Output: `0e0`, `0e0`, `NaN`, `NaN`.
+Output:
+
+```text
+ChiSquared(50).pdf(1.5e3) = 0e0
+ChiSquared(7).pdf(1.5e3) = 0e0
+ChiSquared(7).pdf(1e300) = NaN
+ChiSquared(50).pdf(1e300) = NaN
+Gamma(150, 1).pdf(1.5e2) = inf
+Gamma(143, 1).pdf(1.55e2) = inf
+Gamma(160, 1).pdf(1e2) = inf
+Gamma(100, 1).pdf(1e3) = 0e0
+Gamma(150, 1).pdf(1e3) = NaN
+Gamma(2.5, 1).pdf(1e300) = NaN
+Gamma(0.005, 1).pdf(1e-310) = inf
+```
 
 ## Expected
 
-| Input (k, x) | Crate | mpmath (true value) | SciPy |
+| Input | Crate | mpmath (true value) | SciPy |
 |---|---|---|---|
-| (50, 1500) | 0 | 1.5377057138633344e-281 | 1.5377e-281 (error 4.6e-14) |
-| (7, 1500) | 0 | 4.4076e-320 (subnormal) | 4.4e-320 |
-| (7, 1e300) | NaN | 0 | 0 |
-| (50, 1e300) | NaN | 0 | 0 |
+| chi2 (df, x) = (50, 1500) | 0 | 1.5377057138633344e-281 | 1.537705713863405e-281 |
+| chi2 (7, 1500) | 0 | 4.4076e-320 (subnormal) | 4.4076e-320 |
+| chi2 (7, 1e300), (50, 1e300) | NaN | 0 | 0 |
+| gamma (a, x) = (150, 150) | inf | 0.03255540945683655 | 0.03255540945683455 |
+| gamma (143, 155) | inf | 0.0190914537379117 | 0.019091453737912493 |
+| gamma (160, 100) | inf | 1.2624539678625098e-08 | 1.2624539678625525e-08 |
+| gamma (100, 1000) | 0 | 5.438942180826246e-294 | 5.43894218082628e-294 |
+| gamma (150, 1000) | NaN | 1.332649512857283e-248 | 1.332649512857202e-248 |
+| gamma (2.5, 1e300) | NaN | 0 | 0 |
+| gamma (0.005, 1e-310) | inf | 1.413235388879524e+306 | 1.4132353888794268e+306 |
 
-mpmath: `gamma_pdf(k/2, x/2)/2` (the repository's `_mp_gamma_pdf`, tested for the
-`gamma_*` datasets) and a log-space closed form agree at 50 and 100 digits.
+SciPy 1.18.1 is within the tolerance (2e-13) at every row.
 
 ## Notes
 
 - Root cause: `src/distribution/gamma.rs:369` computes
-  `rate.powf(shape) * x.powf(shape - 1.0) * (-rate * x).exp() / gamma(shape)` for
-  1 < shape <= 160 (`chi_squared.rs:293` delegates to it): inf * 0 = NaN, and an
-  underflowing `exp` loses a product that is representable. Combining the terms in logs
-  (as `ln_pdf` does) avoids both.
-- Off-grid (part 63 scratch scans, numpy `default_rng(63)`): df log-uniform in [0.1, 400],
-  x = 10^U(0, 308), 1500 points: 661 NaN (df 4.37..320, x >= 5.9e4, true value 0);
-  df U(0.1, 400), x U(1490, 3000), 300 points: 130 wrong (0 or NaN, df 18.6..318, true values
-  up to 7.9e-163). Elsewhere the worst error was 5.4e-12 (df = 1e4).
-- Gap-map row `scipy.stats.chi2.pdf` (`docs/gap-map/spot-checks.csv`).
-
-- Part 63c (2026-12-11) checked `Gamma::pdf` itself (gap-map row `scipy.stats.gamma.pdf`):
-  the same line also gives inf near the mode for shapes 144 to 160, for example
-  `Gamma::new(150.0, 1.0).pdf(150.0)` = inf (true 0.03255540945683655) and
-  `Gamma::new(160.0, 1.0).pdf(100.0)` = inf (true 1.2624539678625098e-08), because
-  `x.powf(shape - 1.0)` overflows before the division by `gamma(shape)`. Other outputs of the
-  same program: (150, 1000) NaN (true 1.332649512857283e-248), (100, 1000) 0 (true
-  5.438942180826246e-294), (2.5, 1e300) NaN (true 0). Scan: Python `random.Random(63)`, 2000
-  points, shape log-uniform in [1, 1e3], x log-uniform in [1e-2, 1e4]: 56 wrong (37 NaN, 8
-  inf, 10 zero, 1 finite), all with 6.3 <= shape <= 158.8. Shape 1e10 loses 1.4e-5 in
-  `ln_pdf` by cancellation, as SciPy does; that is not counted.
+  `rate.powf(shape) * x.powf(shape - 1.0) * (-rate * x).exp() / gamma(shape)` for shapes up to
+  160 (`chi_squared.rs:293` delegates to it). The first power overflows on its own (inf, or
+  inf * 0 = NaN), and an underflowing `exp` loses a product that is representable. Combining
+  the terms in logs, as `ln_pdf` does, avoids both but loses digits for large shapes (finding
+  162); Loader's saddle-point form avoids all of it.
+- **Corrections to the draft:** it gave the inf range as shapes 144 to 160; it starts at about
+  133 near the mode (123 further out). NaN also hides normal values, not only 0. The inf at
+  subnormal x is new. The draft's 1.4e-5 loss at shape 1e10 is finding 162.
+- Checklist step 2 (part 95): the datasets' route (`_mp_gamma_density`, `_mp_chi2_density` in
+  `reference/rsv_reference/functions.py`) is tested in `reference/tests/test_functions.py`
+  against the direct product with mpmath's own gamma function at every grid point, closed forms
+  (a = 1/2 and 1, df = 1 and 2) and the recurrence f(x; a + 1) = f(x; a) x / a.
+- On `gamma_pdf` (1,162 points, tolerance 2e-13) `Gamma::pdf` fails 116 points this way (68 NaN,
+  40 inf, 8 zero; lists `GAMMA_PDF_WHOLE` and `GAMMA_PDF_FRACTIONAL` in
+  `crates/check-statrs/src/expected.rs`), and `Erlang::pdf` the 110 of them with a whole-number
+  shape. On `chi2_pdf` (1,032 points) `ChiSquared::pdf` fails 98 (49 NaN, 44 inf, 5 zero; list
+  `CHI2_PDF`). At every other point with a <= 160 it is right.
+- Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance and the repository's error metric): seed 9500, 1,500 points, a = 10^U(-2, 2.2), x = 10^U(-2, 5): 27 NaN, 4 zero,
+  3 inf. Seed 9501, a U(100, 160), x within 8 standard deviations of a: 384 of 1,500 inf, a from
+  133. Seed 9502, a = 10^U(-3, 0), x = 10^U(-323, -290): 62 inf, a up to 0.037, x up to 1.9e-309.
+  Seed 9504, chi-squared, df = 10^U(-1, 3): 32 NaN, 9 inf, 3 zero. The first two scans also
+  hold 4 points off by 2.05e-13 to 2.15e-13, just past the tolerance: rounding in the product.
+  Where `exp(-x)` is subnormal (x from 708; chi-squared 1416) but not yet 0, the product keeps
+  only its few digits: chi-squared(6.98) at x = 1476 is 6.578653643e-315 instead of
+  6.575927927e-315.
+- Gap-map rows `scipy.stats.chi2.pdf` and `scipy.stats.gamma.pdf`. The Milestone 7 fix crate
+  (`crates/statrs-fix`) does not cover the densities.
+- No patch is written here; nothing was sent to the crate's authors.

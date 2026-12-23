@@ -6,8 +6,8 @@ use crate::expected;
 
 mod properties;
 use statrs::distribution::{
-    Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, ContinuousCDF, Dirac,
-    Discrete, DiscreteCDF, DiscreteUniform, Empirical, Erlang, Exp, FisherSnedecor, Gamma,
+    Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, Continuous, ContinuousCDF,
+    Dirac, Discrete, DiscreteCDF, DiscreteUniform, Empirical, Erlang, Exp, FisherSnedecor, Gamma,
     Geometric, Gumbel, Hypergeometric, InverseGamma, Laplace, Levy, LogNormal, Multinomial,
     NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Triangular, Uniform, Weibull,
 };
@@ -276,15 +276,19 @@ fn exponential() -> Exp {
 
 /// The points of a gamma dataset whose shape `a` is a whole number, the shapes
 /// an Erlang distribution can have (1, 2, 3, 5, 10, 20, 50, 100, 1e3, 1e4, 1e5
-/// and 1e6 on these grids). The report counts only these points, and its
+/// and 1e6; `gamma_pdf` has nine more). The report counts only these points, and its
 /// grid line says so.
 fn integer_shapes(name: &str) -> Dataset {
+    let shapes = if name == "gamma_pdf" {
+        "1, 2, 3, 5, 10, 20, 50, 100, 143, 144, 150, 160, 161, 200, 1e3, 1e4, 1e5, 1e6, 1e8, 1e10, 1e15"
+    } else {
+        "1, 2, 3, 5, 10, 20, 50, 100, 1e3, 1e4, 1e5, 1e6"
+    };
     let mut data = Dataset::load(&workspace_root(), name).unwrap_or_else(|e| panic!("{name}: {e}"));
     data.points.retain(|p| p.scalar("a").fract() == 0.0);
     data.header.points = data.points.len();
     data.header.grid = format!(
-        "the whole-number shapes of the {name} grid (a = 1, 2, 3, 5, 10, 20, 50, 100, 1e3, \
-         1e4, 1e5, 1e6), {} of its points. The full grid: {}",
+        "the whole-number shapes of the {name} grid (a = {shapes}), {} of its points. The full grid: {}",
         data.points.len(),
         data.header.grid
     );
@@ -296,7 +300,7 @@ fn integer_shapes(name: &str) -> Dataset {
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "`a` is a whole number from 1 to 1e6 (`integer_shapes`)"
+    reason = "`a` is a whole number from 1 to 1e15 (`integer_shapes`)"
 )]
 fn erlang(a: f64) -> Erlang {
     Erlang::new(a as u64, 1.0).expect("valid parameters")
@@ -659,6 +663,116 @@ fn statrs_matches_reference() {
             expected: &[],
         }
         .run(|p| Outcome::scalar(standard_normal().inverse_cdf(p.scalar("p")))),
+        Check {
+            function: "statrs::distribution::Normal::pdf",
+            dataset: "norm_pdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(standard_normal().pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Normal::ln_pdf",
+            dataset: "norm_logpdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(standard_normal().ln_pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::StudentsT::pdf",
+            dataset: "t_pdf",
+            expected: &[
+                Expected {
+                    finding: "083-statrs-students-t-pdf",
+                    points: expected::T_PDF,
+                },
+                Expected {
+                    finding: "163-statrs-students-t-pdf-digits",
+                    points: expected::T_PDF_LN_GAMMA,
+                },
+            ],
+        }
+        .run(|p| Outcome::scalar(students_t(p.scalar("df")).pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::StudentsT::ln_pdf",
+            dataset: "t_logpdf",
+            expected: &[
+                Expected {
+                    finding: "083-statrs-students-t-pdf",
+                    points: expected::T_LOGPDF,
+                },
+                Expected {
+                    finding: "163-statrs-students-t-pdf-digits",
+                    points: expected::T_LOGPDF_LN_GAMMA,
+                },
+            ],
+        }
+        .run(|p| Outcome::scalar(students_t(p.scalar("df")).ln_pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Gamma::pdf",
+            dataset: "gamma_pdf",
+            expected: &[
+                Expected {
+                    finding: "082-statrs-chi-squared-pdf",
+                    points: expected::GAMMA_PDF_WHOLE,
+                },
+                Expected {
+                    finding: "082-statrs-chi-squared-pdf",
+                    points: expected::GAMMA_PDF_FRACTIONAL,
+                },
+                Expected {
+                    finding: "162-statrs-gamma-ln-pdf",
+                    points: expected::GAMMA_PDF_LOG_WHOLE,
+                },
+                Expected {
+                    finding: "162-statrs-gamma-ln-pdf",
+                    points: expected::GAMMA_PDF_LOG_FRACTIONAL,
+                },
+            ],
+        }
+        .run(|p| Outcome::scalar(gamma_dist(p.scalar("a")).pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::ChiSquared::pdf",
+            dataset: "chi2_pdf",
+            expected: &[
+                Expected {
+                    finding: "082-statrs-chi-squared-pdf",
+                    points: expected::CHI2_PDF,
+                },
+                Expected {
+                    finding: "162-statrs-gamma-ln-pdf",
+                    points: expected::CHI2_PDF_LOG,
+                },
+            ],
+        }
+        .run(|p| {
+            let d = ChiSquared::new(p.scalar("df")).expect("valid parameters");
+            Outcome::scalar(d.pdf(p.scalar("x")))
+        }),
+        // Erlang's density is `Gamma`'s, for whole-number shapes.
+        Check {
+            function: "statrs::distribution::Erlang::pdf",
+            dataset: "gamma_pdf",
+            expected: &[
+                Expected {
+                    finding: "082-statrs-chi-squared-pdf",
+                    points: expected::GAMMA_PDF_WHOLE,
+                },
+                Expected {
+                    finding: "162-statrs-gamma-ln-pdf",
+                    points: expected::GAMMA_PDF_LOG_WHOLE,
+                },
+            ],
+        }
+        .run_on(integer_shapes("gamma_pdf"), |p| {
+            Outcome::scalar(erlang(p.scalar("a")).pdf(p.scalar("x")))
+        }),
+        Check {
+            function: "statrs::distribution::Beta::pdf",
+            dataset: "beta_pdf",
+            expected: &[Expected {
+                finding: "164-statrs-beta-pdf",
+                points: expected::BETA_PDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(beta_dist(p.scalar("a"), p.scalar("b")).pdf(p.scalar("x")))),
         Check {
             function: "statrs::distribution::StudentsT::cdf",
             dataset: "t_cdf",

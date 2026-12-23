@@ -120,7 +120,8 @@ brackets are the draft or approved findings that a part takes up.
 **Milestone 10: statistics datasets** (step 1). Each dataset gives a draft
 finding its tested mpmath route, so it can be approved.
 
-- **95:** pdfs of statrs `ChiSquared`, `Gamma` and `StudentsT` (082, 083)
+- **95** (done): `chi2.pdf`, `gamma.pdf`, `t.pdf`, `t.logpdf`, `beta.pdf`,
+  `norm.pdf` and `norm.logpdf` (082, 083)
 - **96:** `pearsonr`, `spearmanr`, `kendalltau` (088, 100)
 - **97:** `linregress`, `skew`, `gmean` (101, 102, 118)
 - **98:** `chi2_contingency`, `ttest_ind`, `wilcoxon` (120, 105, 119)

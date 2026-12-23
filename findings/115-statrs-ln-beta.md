@@ -60,7 +60,8 @@ and B(a, 2) = 1/(a (a + 1)) agree.
 - Part 63d (2026-12-11) checked `Beta::pdf` (gap-map row `scipy.stats.beta.pdf`): for a or b
   above 80 it uses `ln_pdf(x).exp()` (`src/distribution/beta.rs:369-370`), and `ln_pdf` repeats
   the same `ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b)` cancellation inline (lines 396-398),
-  without calling `ln_beta`, so fixing `ln_beta` alone would not fix it. Relative errors are
+  without calling `ln_beta`, so fixing `ln_beta` alone would not fix it (since part 95 a finding
+  of its own, 164). Relative errors are
   2e-10 to 8e-10, for example `Beta::new(1e5, 1e5).pdf(0.5)` = 356.8243769266114 (true
   356.82437719980396, error 7.7e-10) and `Beta::new(1.0, 1e5).pdf(0.0)` = 99999.99996897009
   (true 1e5). SciPy stays within 2e-15. Scan: numpy `default_rng(63)`, 200 points with
