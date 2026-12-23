@@ -10597,6 +10597,466 @@ ANDERSON = Spec(
 )
 
 
+# --- correlation tests: Pearson, Spearman, Kendall ------------------------------
+
+# Paired samples from two fixed scrambled patterns (no randomness): u_i, the
+# t-test pattern, and w_i = ((5601 i + 17) mod 997 - 498) / 1000.
+# x_i = loc + u_i and y_i = sign x_i + c w_i, so c sets how far the correlation
+# is from +-1.
+_CORR_N = (3, 4, 5, 10, 30)
+_PEARSON_SHAPES = (
+    (0.0, 1.0, (0.01, 0.3, 1.0, 3.0, 30.0)),
+    (10.0, -1.0, (0.3, 1.0, 3.0, 30.0)),
+)  # loc, sign, c
+_PEARSON_SCALES = (1e-9, 1e-160, 1e-200, 1e100, 1e200)
+# Whole numbers with whole means: the sums of every method are exact.
+_PEARSON_PERFECT = (
+    ((1.0, 2.0, 3.0), (2.0, 4.0, 6.0)),
+    ((1.0, 2.0, 3.0), (3.0, 2.0, 1.0)),
+    ((1.0, 2.0, 3.0, 4.0, 5.0), (2.0, 4.0, 6.0, 8.0, 10.0)),
+    ((1.0, 2.0, 3.0, 4.0, 5.0), (9.0, 6.0, 3.0, 0.0, -3.0)),
+)
+_PEARSON_ZERO = ((-2.0, -1.0, 0.0, 1.0, 2.0), (4.0, 1.0, 0.0, 1.0, 4.0))
+# One constant sample or both: the coefficient is 0 / 0. The rounded mean of
+# three times 0.1 is not 0.1, so its deviations do not vanish in doubles.
+_CORR_CONSTANT = (
+    ((2.0, 2.0, 2.0, 2.0, 2.0), (1.0, 3.0, 2.0, 5.0, 4.0)),
+    ((1.0, 3.0, 2.0, 5.0, 4.0), (2.0, 2.0, 2.0, 2.0, 2.0)),
+    ((2.0, 2.0, 2.0, 2.0, 2.0), (5.0, 5.0, 5.0, 5.0, 5.0)),
+    ((0.1, 0.1, 0.1), (1.0, 2.0, 4.0)),
+)
+_PEARSON_NEAR_D = (1e-6, 1e-7, 1e-8)
+
+
+def _corr_sample(n: int, loc: float, sign: float, c: float) -> tuple[tuple, tuple]:
+    x = _ttest_sample(n, loc)
+    w = [((5601 * i + 17) % 997 - 498) / 1000 for i in range(n)]
+    return x, tuple(sign * a + c * b for a, b in zip(x, w, strict=True))
+
+
+def _corr_tags(x: tuple, y: tuple, *_: float) -> list[str]:
+    # A constant sample has no spread: the coefficient is 0 / 0.
+    return [POLE] if len(set(x)) == 1 or len(set(y)) == 1 else []
+
+
+def _pearsonr_grid() -> list[tuple[tuple[float, ...], tuple[float, ...], float]]:
+    pairs = [
+        _corr_sample(n, loc, sign, c)
+        for n in _CORR_N
+        for loc, sign, cs in _PEARSON_SHAPES
+        for c in cs
+    ]
+    pairs += [*_PEARSON_PERFECT, _PEARSON_ZERO]
+    points = [(x, y, alt) for x, y in pairs for alt in _TTEST_ALTERNATIVES]
+    for c in (1.0, 3.0):
+        points.append((*_corr_sample(100, 0.0, 1.0, c), 0.0))
+    x, y = _corr_sample(5, 0.0, 1.0, 1.0)
+    for s in _PEARSON_SCALES:
+        points.append((tuple(s * v for v in x), tuple(s * v for v in y), 0.0))
+    points.extend((x, y, 0.0) for x, y in _CORR_CONSTANT)
+    return points
+
+
+def _corr_sums(x: list, y: list) -> tuple[Fraction, Fraction, Fraction]:
+    """n times (Sxx, Syy, Sxy), the sums of squared deviations and of their
+    products, exactly: n sum(x y) - sum(x) sum(y) on the double inputs."""
+    xs, ys = [Fraction(float(v)) for v in x], [Fraction(float(v)) for v in y]
+    n, sx, sy = len(xs), sum(xs), sum(ys)
+    return (
+        n * sum(v * v for v in xs) - sx * sx,
+        n * sum(v * v for v in ys) - sy * sy,
+        n * sum(a * b for a, b in zip(xs, ys, strict=True)) - sx * sy,
+    )
+
+
+def _mp_fraction(q: Fraction) -> mpmath.mpf:
+    return mpmath.mpf(q.numerator) / q.denominator
+
+
+def _mp_corr_test(sums: tuple[Fraction, Fraction, Fraction], n: int, alternative: float):
+    """(r, p-value) from the exact sums: r = Sxy / sqrt(Sxx Syy) and Student's t with
+    n - 2 degrees of freedom at t = r sqrt((n - 2) / (1 - r^2)) (Fisher 1915; exact
+    for bivariate normal data). 1 - r^2 is exact, so nothing cancels near |r| = 1;
+    at |r| = 1 t is infinite."""
+    sxx, syy, sxy = sums
+    sign = (sxy > 0) - (sxy < 0)
+    r2 = Fraction(sxy * sxy) / (sxx * syy)
+    r = sign * mpmath.sqrt(_mp_fraction(r2))
+    if r2 == 1:
+        return r, mpmath.mpf(1 if alternative * sign < 0 else 0)
+    t = sign * mpmath.sqrt(_mp_fraction((n - 2) * r2 / (1 - r2)))
+    df = mpmath.mpf(n - 2)
+    if alternative == 0:
+        return r, 2 * _mp_t_sf(df, abs(t))
+    return r, _mp_t_sf(df, t if alternative > 0 else -t)
+
+
+def _mp_pearsonr(x: list[mpmath.mpf], y: list[mpmath.mpf], alternative: mpmath.mpf):
+    return _mp_corr_test(_corr_sums(x, y), len(x), float(alternative))
+
+
+def _corr_t_condition(r: mpmath.mpf, r2: Fraction, n: int, alternative: float) -> mpmath.mpf:
+    """|t f(t) / P|, the p-value's relative condition number in t (0 < r^2 < 1)."""
+    df = mpmath.mpf(n - 2)
+    t = r * mpmath.sqrt(df / _mp_fraction(1 - r2))
+    if alternative == 0:
+        return abs(t) * _mp_t_pdf(df, t) / _mp_t_sf(df, abs(t))
+    return abs(t) * _mp_t_pdf(df, t) / _mp_t_sf(df, t if alternative > 0 else -t)
+
+
+def pearsonr_rounding_bounds(x: tuple, y: tuple, alternative: float) -> tuple[float, float]:
+    """((kappa_r + n) 2^-53, max(kappa_p, 1) (kappa_t + n) 2^-53): what a careful
+    double-precision method may lose in r and in the p-value.
+
+    kappa_r = (sum |x_i dr/dx_i| + sum |y_i dr/dy_i|) / |r| with
+    dr/dy_i = (dx_i - (Sxy / Syy) dy_i) / sqrt(Sxx Syy) (dx, dy the deviations from
+    the means; dr/dx_i likewise), and t = r sqrt((n - 2) / (1 - r^2)) has
+    kappa_t = kappa_r / (1 - r^2). Near |r| = 1 the derivatives are residuals and
+    shrink with sqrt(1 - r^2), so kappa_t grows only like 1 / sqrt(1 - r^2): a
+    method that forms 1 - r^2 from the residuals reaches the bound, one that
+    subtracts r^2 from 1 loses 2^-53 / (1 - r^2). Both are 0 where r is exactly 0
+    or +-1 (whole numbers, where every operation is exact; tested)."""
+    n = len(x)
+    sxx, syy, sxy = _corr_sums(x, y)
+    r2 = Fraction(sxy * sxy) / (sxx * syy)
+    if r2 in (0, 1):
+        return 0.0, 0.0
+    xs, ys = [Fraction(v) for v in x], [Fraction(v) for v in y]
+    mx, my = sum(xs) / n, sum(ys) / n
+    moved = sum(
+        abs(a * (b - my - sxy / sxx * (a - mx))) + abs(b * (a - mx - sxy / syy * (b - my)))
+        for a, b in zip(xs, ys, strict=True)
+    )
+    r = mpmath.sqrt(_mp_fraction(r2)) * (1 if sxy > 0 else -1)
+    kappa_r = _mp_fraction(moved) * n / mpmath.sqrt(_mp_fraction(sxx * syy)) / abs(r)
+    kappa_t = kappa_r / _mp_fraction(1 - r2)
+    kappa_p = _corr_t_condition(r, r2, n, alternative)
+    u = mpmath.mpf(2) ** -53
+    return float((kappa_r + n) * u), float(max(kappa_p, 1) * (kappa_t + n) * u)
+
+
+def _sc_pearsonr(x: list[float], y: list[float], alternative: float) -> tuple[float, float]:
+    r = st.pearsonr(x, y, alternative=_TTEST_ALTERNATIVES[alternative])
+    return float(r.statistic), float(r.pvalue)
+
+
+_CORR_DESCRIPTION = (
+    "x_i = loc + u_i, y_i = sign x_i + c w_i with u_i = ((7919 i) mod 1000 - 500) / 1000 and "
+    "w_i = ((5601 i + 17) mod 997 - 498) / 1000, i = 0..n-1"
+)
+
+PEARSONR = Spec(
+    name="pearsonr",
+    description=(
+        "Pearson's correlation coefficient r = Sxy / sqrt(Sxx Syy) of two samples and its "
+        "p-value from Student's t with n - 2 degrees of freedom at t = r sqrt((n - 2) / "
+        "(1 - r^2)); alternative -1 less, 0 two-sided, 1 greater"
+    ),
+    inputs=("x", "y", "alternative"),
+    outputs=("statistic", "pvalue"),
+    tolerance=1e-12,
+    tolerance_reason=(
+        "For both outputs, by the rule of ttest_1samp. The inputs are exact, but r and t are "
+        "formed from sums of n rounded terms, so a careful method is off by up to about "
+        "(kappa_r + n) 2^-53 in r and max(kappa_p, 1) (kappa_t + n) 2^-53 in the p-value: "
+        "kappa_r and kappa_t = kappa_r / (1 - r^2) are the relative condition numbers of r and "
+        "t in the data and kappa_p = |t f(t) / P| (pearsonr_rounding_bounds). The largest on "
+        "this grid are 9.3e-14 for r and 7.0e-13 for the p-value (n = 30, loc = 10, c = 0.3); 1e-12 is the smallest round "
+        "value above both (tested, also with a plain double evaluation that forms 1 - r^2 from "
+        "the residuals). Forming 1 - r^2 from the rounded r loses 2^-53 / (1 - r^2) instead, "
+        "which a careful method avoids and the bound does not allow. Where r is exactly 0 or "
+        "+-1 every sum is exact in double arithmetic. SciPy is off at 16 points: the p-value for "
+        "c = 0.01 (up to 7.2e-11) and r = +-1 at n = 3, where its r is 1 - 2.2e-16 and its p-value "
+        "1.3e-8 instead of 0; its worst error elsewhere is 1.1e-13"
+    ),
+    grid_description=(
+        f"{_CORR_DESCRIPTION}: n in {{3, 4, 5, 10, 30}} with loc 0, sign 1, c in {{0.01, 0.3, 1, "
+        "3, 30} and loc 10, sign -1, c in {0.3, 1, 3, 30}; whole-number samples with r = 1, -1 "
+        "(n = 3 and 5) and 0 (n = 5); each with alternative -1 (less), 0 (two-sided) and 1 "
+        "(greater). Two-sided only: n = 100 with loc 0, c 1 and 3; the n = 5, loc 0, c 1 "
+        "samples times 1e-9, 1e-160, 1e-200, 1e100 and 1e200; and a constant sample (x, y, both, and x = 0.1 "
+        "three times), where r is 0 / 0 (tagged pole)"
+    ),
+    grid=_pearsonr_grid,
+    mpmath_fn=_mp_pearsonr,
+    scipy_name="scipy.stats.pearsonr",
+    scipy_fn=_sc_pearsonr,
+    input_tags=_corr_tags,
+)
+
+
+def _pearsonr_near_grid() -> list[tuple[tuple[float, ...], tuple[float, ...]]]:
+    points = [_corr_sample(n, 0.0, 1.0, d) for n in _CORR_N for d in _PEARSON_NEAR_D]
+    return [*points, ((1.0, 2.0, 3.0), (1.0, 2.0, 3.0 + 1e-7))]
+
+
+PEARSONR_NEAR = Spec(
+    name="pearsonr_near",
+    description=(
+        "Two-sided p-value of Pearson's correlation (as pearsonr) for samples on a line but for "
+        "a small deviation, 1 - r^2 from about 1e-17 to 1e-12"
+    ),
+    inputs=("x", "y"),
+    outputs=("pvalue",),
+    tolerance=5e-7,
+    tolerance_reason=(
+        "The p-value depends on the data through 1 - r^2, which the samples determine far "
+        "better than r as a double does: rounding r costs 2^-53 / (1 - r^2) (everything where "
+        "1 - r^2 is about 1e-16), while forming 1 - r^2 from the residuals of the regression "
+        "line costs about 2^-53 / sqrt(1 - r^2). The bound of pearsonr's rule, "
+        "max(kappa_p, 1) (kappa_t + n) 2^-53, is at most 4.8e-7 here (n = 30, d = 1e-8); 5e-7 is "
+        "the smallest round value above it (tested, also with a plain double evaluation from "
+        "the residuals). A dataset of its own, so that this limit does not loosen pearsonr's. "
+        "SciPy fails every point: 0.28% to 4% off at c = 1e-6, and 0 or off by a factor of up to "
+        "204 at c = 1e-8"
+    ),
+    grid_description=(
+        f"{_CORR_DESCRIPTION}: n in {{3, 4, 5, 10, 30}}, loc 0, sign 1, c = 1e-6, 1e-7, 1e-8; and "
+        "x = (1, 2, 3), y = (1, 2, 3 + 1e-7)"
+    ),
+    grid=_pearsonr_near_grid,
+    mpmath_fn=lambda x, y: _mp_pearsonr(x, y, mpmath.mpf(0))[1],
+    scipy_name="scipy.stats.pearsonr",
+    scipy_fn=lambda x, y: _sc_pearsonr(x, y, 0.0)[1],
+)
+
+# Rank tests: only the order of the values matters. Untied samples as above;
+# tied ones on a few levels, x_i = floor(5 v_i) and y_i = a x_i + floor(4 v'_i)
+# with v, v' the two patterns on [0, 1); and the numbers 0..n-1 against
+# themselves with the first two swapped, the closest to a perfect rank
+# correlation that is not one.
+_RANK_C = (0.3, 1.0, 3.0)
+_RANK_TIED_A = (1.0, 0.0, -1.0)
+_RANK_TIED_N = (4, 5, 10, 30)
+_RANK_ZERO = ((1.0, 2.0, 3.0, 4.0), (2.0, 4.0, 1.0, 3.0))
+
+
+def _rank_tied_sample(n: int, a: float) -> tuple[tuple, tuple]:
+    x = tuple(float((7919 * i) % 1000 // 200) for i in range(n))
+    return x, tuple(a * v + (5601 * i + 17) % 997 // 250 for i, v in enumerate(x))
+
+
+def _rank_swapped_sample(n: int, sign: float) -> tuple[tuple, tuple]:
+    x = tuple(float(i) for i in range(n))
+    return x, tuple(sign * v + 0.0 for v in (x[1], x[0], *x[2:]))  # + 0.0: no -0.0
+
+
+def _rank_pairs(sizes: tuple[int, ...]) -> list[tuple[tuple, tuple]]:
+    pairs = [_corr_sample(n, 0.0, s, c) for n in sizes for s in (1.0, -1.0) for c in _RANK_C]
+    return [*pairs, *_PEARSON_PERFECT, _RANK_ZERO]
+
+
+def _spearmanr_grid() -> list[tuple[tuple[float, ...], tuple[float, ...], float]]:
+    pairs = _rank_pairs(_CORR_N)
+    pairs += [_rank_tied_sample(n, a) for n in _RANK_TIED_N for a in _RANK_TIED_A]
+    points = [(x, y, alt) for x, y in pairs for alt in _TTEST_ALTERNATIVES]
+    single = [_rank_swapped_sample(n, s) for n in (10, 30, 100) for s in (1.0, -1.0)]
+    single += [_corr_sample(100, 0.0, 1.0, c) for c in (1.0, 3.0)]
+    points.extend((x, y, 0.0) for x, y in [*single, *_CORR_CONSTANT])
+    return points
+
+
+def _mp_spearmanr(x: list[mpmath.mpf], y: list[mpmath.mpf], alternative: mpmath.mpf):
+    # Pearson's r of the average ranks (doubled: r does not change), all whole numbers.
+    sums = _corr_sums(_mwu_twice_ranks(x), _mwu_twice_ranks(y))
+    return _mp_corr_test(sums, len(x), float(alternative))
+
+
+def spearmanr_rounding_bound(x: tuple, y: tuple, alternative: float) -> float:
+    """max(kappa_p, 1) n 2^-53: the ranks and every sum of them are whole or half
+    numbers, exact in double arithmetic, 1 - rho^2 = (Sxx Syy - Sxy^2) / (Sxx Syy)
+    included, so only the few rounded operations after that move t (counted
+    generously by n, as for mannwhitneyu); kappa_p = |t f(t) / P|."""
+    n = len(x)
+    sxx, syy, sxy = _corr_sums(_mwu_twice_ranks(x), _mwu_twice_ranks(y))
+    r2 = Fraction(sxy * sxy) / (sxx * syy)
+    if r2 in (0, 1):
+        return 0.0
+    r = mpmath.sqrt(_mp_fraction(r2)) * (1 if sxy > 0 else -1)
+    kappa_p = _corr_t_condition(r, r2, n, alternative)
+    return float(max(kappa_p, 1) * n * mpmath.mpf(2) ** -53)
+
+
+def _sc_spearmanr(x: list[float], y: list[float], alternative: float) -> tuple[float, float]:
+    r = st.spearmanr(x, y, alternative=_TTEST_ALTERNATIVES[alternative])
+    return float(r.statistic), float(r.pvalue)
+
+
+_RANK_DESCRIPTION = (
+    f"{_CORR_DESCRIPTION}: n in {{3, 4, 5, 10, 30}}, loc 0, sign +-1, c in {{0.3, 1, 3}} (no "
+    "ties); the pearsonr samples with r = 1 and -1; x = (1, 2, 3, 4), y = (2, 4, 1, 3), where the "
+    "coefficient is 0; tied samples "
+    "x_i = floor((7919 i mod 1000) / 200), y_i = a x_i + floor((5601 i + 17 mod 997) / 250), "
+    "n in {4, 5, 10, 30}, a in {1, 0, -1}"
+)
+
+SPEARMANR = Spec(
+    name="spearmanr",
+    description=(
+        "Spearman's rank correlation: Pearson's r of the average ranks of two samples and its "
+        "p-value from Student's t with n - 2 degrees of freedom at t = rho sqrt((n - 2) / "
+        "(1 - rho^2)), 0 at |rho| = 1 (two-sided); alternative -1 less, 0 two-sided, 1 greater"
+    ),
+    inputs=("x", "y", "alternative"),
+    outputs=("statistic", "pvalue"),
+    tolerance=2e-12,
+    tolerance_reason=(
+        "For both outputs, by the rule of ttest_1samp. The ranks and all sums of them are whole "
+        "or half numbers, exact in double arithmetic, and so is Sxx Syy - Sxy^2, the numerator "
+        "of 1 - rho^2; only the few rounded operations after that move t, counted generously as "
+        "n, and the p-value adds kappa_p = |t f(t) / P| (spearmanr_rounding_bound). The largest "
+        "bound max(kappa_p, 1) n 2^-53 is 1.1e-12 (n = 100, two neighbours swapped); 2e-12 is the "
+        "smallest round value above it (tested). Forming 1 - rho^2 from the rounded rho loses "
+        "2^-53 / (1 - rho^2) instead, which the bound does not allow. SciPy is off "
+        "at 8 points: rho = +-1 at n = 5, where its rho is 1 - 1.1e-16 and its p-value 1.4e-24 "
+        "instead of 0, and the swapped samples of n = 30 and 100 (up to 4.7e-10); its worst error "
+        "elsewhere is 2.5e-14"
+    ),
+    grid_description=(
+        f"{_RANK_DESCRIPTION}; each with alternative -1 (less), 0 (two-sided) and 1 (greater). "
+        "Two-sided only: 0..n-1 against +-(0..n-1 with the first two swapped), n in {10, 30, "
+        "100}; n = 100, sign 1, c 1 and 3; and a constant sample (x, y, both, and x = 0.1 three "
+        "times), where rho is 0 / 0 (tagged pole)"
+    ),
+    grid=_spearmanr_grid,
+    mpmath_fn=_mp_spearmanr,
+    scipy_name="scipy.stats.spearmanr",
+    scipy_fn=_sc_spearmanr,
+    input_tags=_corr_tags,
+)
+
+_KENDALL_VARIANTS = {0.0: "b", 1.0: "c"}
+
+
+def _kendalltau_grid() -> list[tuple[tuple[float, ...], tuple[float, ...], float, float]]:
+    points = [(x, y, 0.0, alt) for x, y in _rank_pairs(_CORR_N) for alt in _TTEST_ALTERNATIVES]
+    tied = [_rank_tied_sample(n, a) for n in _RANK_TIED_N for a in _RANK_TIED_A]
+    points += [(x, y, 0.0, alt) for x, y in tied for alt in _TTEST_ALTERNATIVES]
+    # The p-value does not depend on the variant, so tau-c is tested two-sided only.
+    points += [(x, y, 1.0, 0.0) for x, y in tied]
+    points += [(*_rank_swapped_sample(n, s), 0.0, 0.0) for n in (10, 30) for s in (1.0, -1.0)]
+    return points + [(x, y, 0.0, 0.0) for x, y in _CORR_CONSTANT]
+
+
+def _kendall_ties(v: list) -> list[int]:
+    counts = {}
+    for a in v:
+        counts[a] = counts.get(a, 0) + 1
+    return list(counts.values())
+
+
+def _kendall_s(x: list, y: list) -> int:
+    """S = concordant - discordant pairs, by comparing every pair."""
+    s = 0
+    for (a, b), (c, d) in itertools.combinations(zip(x, y, strict=True), 2):
+        s += ((a > c) - (a < c)) * ((b > d) - (b < d))
+    return s
+
+
+def _kendall_var_s(x: list, y: list) -> Fraction:
+    """The null variance of S with ties of sizes t in x and u in y (Kendall 1970,
+    Rank Correlation Methods, eq. 4.8), exactly:
+
+        (n (n-1) (2n+5) - sum t (t-1) (2t+5) - sum u (u-1) (2u+5)) / 18
+        + sum t (t-1) sum u (u-1) / (2 n (n-1))
+        + sum t (t-1) (t-2) sum u (u-1) (u-2) / (9 n (n-1) (n-2))."""
+    n = len(x)
+    t, u = _kendall_ties(x), _kendall_ties(y)
+
+    def five(v: list[int]) -> int:
+        return sum(k * (k - 1) * (2 * k + 5) for k in v)
+
+    def two(v: list[int]) -> int:
+        return sum(k * (k - 1) for k in v)
+
+    def three(v: list[int]) -> int:
+        return sum(k * (k - 1) * (k - 2) for k in v)
+
+    m = n * (n - 1)
+    return (
+        Fraction(m * (2 * n + 5) - five(t) - five(u), 18)
+        + Fraction(two(t) * two(u), 2 * m)
+        + Fraction(three(t) * three(u), 9 * m * (n - 2))
+    )
+
+
+def _mp_kendall_z(x: list, y: list) -> mpmath.mpf:
+    s = _kendall_s(x, y)
+    return s / mpmath.sqrt(_mp_fraction(_kendall_var_s(x, y)))
+
+
+def _mp_kendalltau(x: list, y: list, variant: mpmath.mpf, alternative: mpmath.mpf):
+    """(tau, p-value). tau-b = S / sqrt((n0 - n1) (n0 - n2)) with n0 = n (n - 1) / 2 pairs,
+    n1 and n2 of them tied in x and in y (Kendall 1945); Stuart's tau-c =
+    2 S / (n^2 (m - 1) / m) with m the smaller number of distinct values (Stuart 1953);
+    the p-value from z = S / sqrt(var S) and the normal distribution."""
+    n = len(x)
+    s = _kendall_s(x, y)
+    if variant == 0:
+        pairs = [n * (n - 1) - sum(k * (k - 1) for k in _kendall_ties(v)) for v in (x, y)]
+        tau = 2 * s / mpmath.sqrt(mpmath.mpf(pairs[0] * pairs[1]))
+    else:
+        m = min(len(_kendall_ties(x)), len(_kendall_ties(y)))
+        tau = mpmath.mpf(2 * s * m) / (n * n * (m - 1))
+    return tau, _mp_norm_tail(_mp_kendall_z(x, y), float(alternative))
+
+
+def kendalltau_rounding_bound(x: tuple, y: tuple, variant: float, alternative: float) -> float:
+    """max(kappa_p, 1) n 2^-53: S, the pair counts and the integers of var S are exact
+    in double arithmetic, so only the few rounded operations after them move tau and
+    z (counted generously by n, as for mannwhitneyu); kappa_p = |z phi(z) / P|."""
+    z = _mp_kendall_z(x, y)
+    kappa_p = abs(z * mpmath.npdf(z) / _mp_norm_tail(z, alternative))
+    if alternative == 0:
+        kappa_p *= 2
+    return float(max(kappa_p, 1) * len(x) * mpmath.mpf(2) ** -53)
+
+
+def _sc_kendalltau(
+    x: list[float], y: list[float], variant: float, alternative: float
+) -> tuple[float, float]:
+    r = st.kendalltau(
+        x,
+        y,
+        variant=_KENDALL_VARIANTS[variant],
+        alternative=_TTEST_ALTERNATIVES[alternative],
+        method="asymptotic",
+    )
+    return float(r.statistic), float(r.pvalue)
+
+
+KENDALLTAU = Spec(
+    name="kendalltau",
+    description=(
+        "Kendall's rank correlation tau (variant 0 tau-b, 1 Stuart's tau-c) of two samples and "
+        "its p-value from the normal approximation z = S / sqrt(var S), S the concordant minus "
+        "the discordant pairs, with the tie-corrected variance (scipy's method='asymptotic'); "
+        "alternative -1 less, 0 two-sided, 1 greater"
+    ),
+    inputs=("x", "y", "variant", "alternative"),
+    outputs=("statistic", "pvalue"),
+    tolerance=5e-13,
+    tolerance_reason=(
+        "For both outputs, by the rule of ttest_1samp. S, the pair counts and the integers of "
+        "var S are exact in double arithmetic; only the few rounded operations after them move "
+        "tau and z, counted generously as n, and the p-value adds kappa_p = |z phi(z) / P| "
+        "(kendalltau_rounding_bound). The largest bound max(kappa_p, 1) n 2^-53 is 2.1e-13 "
+        "(n = 30, two neighbours swapped: z = 7.8); 5e-13 is the smallest round value above it (tested). SciPy's worst error is 8.1e-15"
+    ),
+    grid_description=(
+        f"{_RANK_DESCRIPTION}; each with alternative -1 (less), 0 (two-sided) and 1 (greater), "
+        "as tau-b, and the tied samples also as tau-c, two-sided. Two-sided tau-b only: 0..n-1 "
+        "against +-(0..n-1 with the first two swapped), n in {10, 30}, and a constant sample "
+        "(x, y, both, and x = 0.1 three times), where tau is 0 / 0 (tagged pole)"
+    ),
+    grid=_kendalltau_grid,
+    mpmath_fn=_mp_kendalltau,
+    scipy_name="scipy.stats.kendalltau(method='asymptotic')",
+    scipy_fn=_sc_kendalltau,
+    input_tags=_corr_tags,
+)
+
+
 # --- betaincinv ----------------------------------------------------------------
 
 # The betainc parameters; probabilities as for gamma_ppf, with fewer in the bulk.
@@ -15515,6 +15975,7 @@ ALL: tuple[Spec, ...] = (
     MULTINOMIAL_PMF, MULTINOMIAL_LOGPMF,
     BETAINCINV, BETA_CDF, BETA_SF, BETA_PDF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
+    PEARSONR, PEARSONR_NEAR, SPEARMANR, KENDALLTAU,
     F_CDF, F_SF, F_PPF,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
