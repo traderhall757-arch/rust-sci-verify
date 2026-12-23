@@ -11057,6 +11057,422 @@ KENDALLTAU = Spec(
 )
 
 
+# --- simple linear regression, sample skewness, geometric mean -------------------
+
+# Samples from the patterns u_i and w_i of the correlation tests:
+# x_i = loc + u_i, y_i = 2 + b u_i + c w_i. The slope is near b and the
+# intercept near 2 - b loc, so neither is close to 0.
+_LINREGRESS_N = (3, 4, 5, 10, 30)
+_LINREGRESS_SHAPES = (
+    (0.0, 1.0, (0.01, 0.3, 1.0, 3.0)),
+    (10.0, -1.0, (0.3, 1.0, 3.0)),
+)  # loc, b, c
+# Whole numbers far from 0: x_i = loc + i, y_i = i + 6, i + 4 in turn.
+_LINREGRESS_OFFSETS = (0.0, 1e2, 1e4, 1e6, 1e8, 1e10)
+_LINREGRESS_SCALES = (1e-9, 1e-20, 1e-160, 1e-200, 1e100, 1e200)
+# Exact lines in whole numbers: every residual is 0.
+_LINREGRESS_LINES = (
+    ((1.0, 2.0, 3.0), (2.0, 4.0, 6.0)),
+    ((1.0, 2.0, 3.0, 4.0, 5.0), (9.0, 6.0, 3.0, 0.0, -3.0)),
+    ((-2.0, -1.0, 0.0, 1.0, 2.0), (-1.0, 1.0, 3.0, 5.0, 7.0)),
+)
+# x constant: the slope is 0 / 0 (0.1: its rounded mean differs from it).
+_LINREGRESS_CONSTANT = (
+    ((2.0, 2.0, 2.0, 2.0, 2.0), (1.0, 3.0, 2.0, 5.0, 4.0)),
+    ((0.1, 0.1, 0.1), (1.0, 2.0, 4.0)),
+)
+
+
+def _linregress_sample(n: int, loc: float, b: float, c: float) -> tuple[tuple, tuple]:
+    u = _ttest_sample(n, 0.0)
+    w = [((5601 * i + 17) % 997 - 498) / 1000 for i in range(n)]
+    return tuple(loc + a for a in u), tuple(2.0 + b * a + c * e for a, e in zip(u, w, strict=True))
+
+
+def _linregress_grid() -> list[tuple[tuple[float, ...], tuple[float, ...]]]:
+    points = [
+        _linregress_sample(n, loc, b, c)
+        for n in _LINREGRESS_N
+        for loc, b, cs in _LINREGRESS_SHAPES
+        for c in cs
+    ]
+    points += [_linregress_sample(100, 0.0, 1.0, c) for c in (1.0, 3.0)]
+    for n in (10, 30):
+        y = tuple(float(i + 5 + (-1) ** i) for i in range(n))
+        points += [(tuple(loc + i for i in range(n)), y) for loc in _LINREGRESS_OFFSETS]
+    x, y = _linregress_sample(10, 0.0, 1.0, 1.0)
+    for s in _LINREGRESS_SCALES:
+        points.append((x, tuple(s * v for v in y)))
+        points.append((tuple(s * v for v in x), y))
+    return [*points, *_LINREGRESS_LINES, *_LINREGRESS_CONSTANT]
+
+
+def _linregress_tags(x: tuple, _y: tuple) -> list[str]:
+    return [POLE] if len(set(x)) == 1 else []
+
+
+def _mp_linregress(x: list[mpmath.mpf], y: list[mpmath.mpf]):
+    """(slope, intercept, r, p-value, stderr, intercept_stderr) of the least-squares line,
+    from the exact sums S (Draper and Smith 1998, Applied Regression Analysis,
+    sections 1.2 to 1.4): b = Sxy / Sxx, a = mean y - b mean x,
+    stderr^2 = (Syy - Sxy^2 / Sxx) / ((n - 2) Sxx) and
+    intercept_stderr^2 = stderr^2 sum(x^2) / n; r and the p-value (slope 0,
+    Student's t with n - 2 degrees of freedom at b / stderr) are pearsonr's."""
+    n = len(x)
+    sums = _corr_sums(x, y)  # n Sxx, n Syy, n Sxy
+    sxx, syy, sxy = sums
+    xs, ys = [Fraction(float(v)) for v in x], [Fraction(float(v)) for v in y]
+    slope = sxy / sxx
+    intercept = (sum(ys) - slope * sum(xs)) / n
+    var = (syy - sxy * slope) / ((n - 2) * sxx)
+    r, pvalue = _mp_corr_test(sums, n, 0.0)
+    return (
+        _mp_fraction(slope),
+        _mp_fraction(intercept),
+        r,
+        pvalue,
+        mpmath.sqrt(_mp_fraction(var)),
+        mpmath.sqrt(_mp_fraction(var * sum(v * v for v in xs) / n)),
+    )
+
+
+def linregress_rounding_bounds(x: tuple, y: tuple) -> tuple[float, ...]:
+    """What a careful double-precision method may lose in each output of linregress.
+
+    With dx, dy the deviations from the means, e the residuals and RSS = sum e^2,
+    each output f has the condition number kappa_f = sum |dx_i df/dx_i| +
+    sum |dy_i df/dy_i|, relative to |f|, in the deviations: rounding the means moves all
+    deviations together, which changes the slope, r and the residual sum only
+    to second order, so the distance of the data from 0 does not count.
+
+        db/dy_i = dx_i / Sxx,             db/dx_i = (dy_i - 2 b dx_i) / Sxx
+        d log se/dy_i = e_i / RSS,        d log se/dx_i = -b e_i / RSS - dx_i / Sxx
+
+    The bounds are (kappa + n) 2^-53 for the slope and stderr, n more for
+    intercept_stderr (which adds sum x^2), pearsonr's rule for r and the p-value, and
+    (n mean|y| + |b| mean|x| (kappa_b + 2 n)) 2^-53 / |a| for the intercept. All
+    0 for exact lines in whole numbers, where every operation is exact (tested)."""
+    n = len(x)
+    xs, ys = [Fraction(v) for v in x], [Fraction(v) for v in y]
+    mx, my = sum(xs) / n, sum(ys) / n
+    dx, dy = [v - mx for v in xs], [v - my for v in ys]
+    sxx, syy = sum(v * v for v in dx), sum(v * v for v in dy)
+    sxy = sum(a * b for a, b in zip(dx, dy, strict=True))
+    b = sxy / sxx
+    a = my - b * mx
+    e = [q - b * p for p, q in zip(dx, dy, strict=True)]
+    rss = sum(v * v for v in e)
+    if rss == 0:
+        return (0.0,) * 6
+    pairs = list(zip(dx, dy, e, strict=True))
+    kappa_b = sum(abs(q * p) + abs(p * (q - 2 * b * p)) for p, q, _ in pairs) / sxx / abs(b)
+    kappa_se = sum(abs(q * v) / rss + abs(p * (b * v / rss + p / sxx)) for p, q, v in pairs)
+    # dr/dy_i = (dx_i - (Sxy / Syy) dy_i) / sqrt(Sxx Syy), dr/dx_i likewise, over |r|.
+    kappa_r = sum(abs(q * (p - sxy / syy * q)) + abs(p * (q - b * p)) for p, q, _ in pairs) / abs(
+        sxy
+    )
+    r2 = sxy * sxy / (sxx * syy)
+    r = mpmath.sqrt(_mp_fraction(r2)) * (1 if sxy > 0 else -1)
+    kappa_p = max(_corr_t_condition(r, r2, n, 0.0), 1)
+    mean_x, mean_y = sum(abs(v) for v in xs) / n, sum(abs(v) for v in ys) / n
+    bounds = (
+        kappa_b + n,
+        (n * mean_y + abs(b) * mean_x * (kappa_b + 2 * n)) / abs(a),
+        kappa_r + n,
+        kappa_p * _mp_fraction(kappa_r / (1 - r2) + n),
+        kappa_se + n,
+        kappa_se + 2 * n,
+    )
+    return tuple(float(v) * 2.0**-53 for v in bounds)
+
+
+def _sc_linregress(x: list[float], y: list[float]) -> tuple[float, ...]:
+    if len(set(x)) == 1:
+        return (math.nan,) * 6  # SciPy raises ValueError: all x values are identical
+    r = st.linregress(x, y)
+    return tuple(
+        float(v) for v in (r.slope, r.intercept, r.rvalue, r.pvalue, r.stderr, r.intercept_stderr)
+    )
+
+
+# Samples x_i = loc + u_i + s u_i^2 with the skewtest pattern u_i, an outlier of
+# 50 at the first value for s = None.
+_SKEW_G1_N = (3, 5, 10, 30, 100)
+_SKEW_G1_S = (-3.0, 0.3, 3.0, None)
+_SKEW_G1_LOC = (10.0, 1e4, 1e8)
+_SKEW_G1_BASE = (0.0, 1.0, 10.0)
+_SKEW_G1_SCALES = (1e-200, 1e-160, 1e-110, 1e-100, 1e-9, 1e100, 1e110, 1e200)
+# Constant samples: 0 / 0 (0.1: its rounded mean differs from it).
+_SKEW_G1_CONSTANT = ((5.0,) * 10, (0.1,) * 3, (-7.0,))
+
+
+def _skew_sample(n: int, loc: float, s: float | None) -> tuple[float, ...]:
+    u = _ttest_sample(n, 0.0)
+    if s is None:
+        return tuple(loc + v + (50.0 if i == 0 else 0.0) for i, v in enumerate(u))
+    return tuple(loc + v + s * v * v for v in u)
+
+
+def _skew_samples(locs: tuple[float, ...]) -> list[tuple[float, ...]]:
+    return [_skew_sample(n, loc, s) for n in _SKEW_G1_N for loc in locs for s in _SKEW_G1_S]
+
+
+def _skew_grid() -> list[tuple[tuple[float, ...]]]:
+    points = _skew_samples((0.0,))
+    points += [_SKEW_G1_BASE, (-2.0, -1.0, 0.0, 1.0, 2.0)]
+    points += [tuple(s * v for v in _SKEW_G1_BASE) for s in _SKEW_G1_SCALES]
+    points += [tuple(s * v for v in _skew_sample(10, 0.0, 0.3)) for s in _SKEW_G1_SCALES]
+    return [(x,) for x in [*points, *_SKEW_G1_CONSTANT]]
+
+
+def _skew_tags(x: tuple) -> list[str]:
+    return [POLE] if len(set(x)) == 1 else []
+
+
+def _skew_moments(x: list) -> tuple[Fraction, Fraction, list[Fraction]]:
+    """The biased central moments m2 and m3 and the deviations, exactly."""
+    xs = [Fraction(float(v)) for v in x]
+    n = len(xs)
+    mean = sum(xs) / n
+    d = [v - mean for v in xs]
+    return sum(v * v for v in d) / n, sum(v * v * v for v in d) / n, d
+
+
+def _mp_skew(x: list[mpmath.mpf]) -> mpmath.mpf:
+    """g1 = m3 / m2^(3/2) (Joanes and Gill 1998) from the exact moments."""
+    m2, m3, _ = _skew_moments(x)
+    sign = (m3 > 0) - (m3 < 0)
+    return sign * mpmath.sqrt(_mp_fraction(m3 * m3 / (m2 * m2 * m2)))
+
+
+def skew_rounding_bound(x: tuple[float, ...]) -> float:
+    """(kappa + n) 2^-53: what a careful double-precision method may lose in g1.
+
+    kappa = sum |d_i dg1/dx_i| / |g1| with d the deviations from the mean and
+    dg1/dx_i = (3 / n) (d_i^2 - m2 - (m3 / m2) d_i) / m2^(3/2). The rounded mean moves
+    all deviations together by up to 2^-53 |mean|, which a second pass (subtracting the
+    mean of the deviations) removes, so the distance of the data from 0 does
+    not count. 0 where g1 is exactly 0 (whole numbers, every operation exact)."""
+    m2, m3, d = _skew_moments(x)
+    if m3 == 0:
+        return 0.0
+    n = len(x)
+    kappa = 3 * sum(abs(v * (v * v - m2 - m3 / m2 * v)) for v in d) / n / abs(m3)
+    return float(kappa + n) * 2.0**-53
+
+
+# Geometric means. The sample is x repeated `repeats` times, so long samples
+# (up to 10^6 values) need only their short pattern in the data; the geometric
+# mean does not change.
+_GMEAN_REPEATS = (1.0, 100.0, 1e4, 1e5)
+_GMEAN_SAMPLES = (
+    (3.0,),
+    (1.0, 2.0, 4.0),
+    (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7),
+    (1.0, 10.0, 100.0, 1000.0, 1e4),
+    (1e-90, 1e-60, 1e-3),
+    (1e60, 3e70, 7e89),
+    (1e-80, 1e80, 5.0),
+)
+_GMEAN_WIDE_SAMPLES = (
+    (1e300,),
+    (1e-300,),
+    (1e200, 2e200, 3e250),
+    (1e-200, 2e-200, 3e-250),
+    (1e-300, 1e300, 7.0),
+    (5e-324, 1e-310, 3e-308),
+    (1e307, 1e308, 1.5e308),
+)
+_GMEAN_ZERO = ((0.0, 1.0, 2.0), (0.0,), (0.0, 1e300))
+_GMEAN_NEGATIVE = ((-1.0, 2.0, 3.0), (-2.0, -8.0))
+
+
+def _gmean_grid() -> list[tuple[tuple[float, ...], float]]:
+    points = [(x, k) for x in _GMEAN_SAMPLES for k in _GMEAN_REPEATS]
+    points += [(_ttest_sample(n, 1.0), 1.0) for n in (10, 30, 100)]
+    points += [((3.0,), 1e6), (_GMEAN_SAMPLES[2], 1e6)]
+    return points + [(x, 1.0) for x in (*_GMEAN_ZERO, *_GMEAN_NEGATIVE)]
+
+
+def _gmean_tags(x: tuple, _repeats: float) -> list[str]:
+    # The logarithm of a negative value is undefined.
+    return [POLE] if min(x) < 0 else []
+
+
+def _mp_gmean(x: list[mpmath.mpf], _repeats: mpmath.mpf) -> mpmath.mpf:
+    """exp(mean of log x_i); 0 if a value is 0. Repeating the sample changes nothing."""
+    if 0 in x:
+        return mpmath.mpf(0)
+    return mpmath.exp(mpmath.fsum(mpmath.log(v) for v in x) / len(x))
+
+
+def gmean_rounding_bound(x: tuple[float, ...], _repeats: float) -> float:
+    """(4 L + 2) 2^-53 with L = mean |log x_i|: what a careful double-precision method
+    may lose. The logarithms, good to one unit in the last place, cost 2 L 2^-53, their
+    sum (compensated or pairwise, so not growing with the length) and the
+    division by n another L 2^-53 each, exp turns these absolute errors into
+    relative ones and adds one unit in the last place. 0 for a sample with a 0."""
+    if min(x) == 0:
+        return 0.0
+    size = mpmath.fsum(abs(mpmath.log(v)) for v in x) / len(x)
+    return float(4 * size + 2) * 2.0**-53
+
+
+def _sc_gmean(x: list[float], repeats: float) -> float:
+    return float(st.gmean(np.tile(x, int(repeats))))
+
+
+LINREGRESS = Spec(
+    name="linregress",
+    description=(
+        "Simple linear regression y = intercept + slope x by least squares: slope, intercept, "
+        "correlation coefficient r, two-sided p-value of slope = 0 (Student's t with n - 2 "
+        "degrees of freedom) and the standard errors of slope and intercept"
+    ),
+    inputs=("x", "y"),
+    outputs=("slope", "intercept", "rvalue", "pvalue", "stderr", "intercept_stderr"),
+    tolerance=1e-12,
+    tolerance_reason=(
+        "For every output. The inputs are exact, and rounding the two means moves all deviations "
+        "from them together, which changes the slope, r and the residual sum only to second "
+        "order; so what a careful method loses depends on the deviations, not on how far the data "
+        "lie from 0. It is off by up to about (kappa + n) 2^-53 with kappa each output's relative "
+        "condition number in the deviations, the p-value by kappa_p = |t f(t) / P| times that "
+        "(linregress_rounding_bounds). The largest bounds on this grid are 1.2e-14 for the slope "
+        "and r, 3.3e-14 for the intercept, 4.3e-14 for the standard errors and 5.8e-13 for the "
+        "p-value (n = 30, c = 0.01, P = 1e-57); 1e-12 is the smallest round value above all of "
+        "them, as for pearsonr (tested, also with a plain double evaluation from the residuals). "
+        "In the exact lines every sum is exact in double arithmetic, so the standard errors and "
+        "the p-value are exactly 0 there. SciPy is off at 14 points: standard errors and p-value "
+        "for c = 0.01 (up to 1.4e-11 and 8.9e-11, from 1 - r^2), every scale of 1e-160, 1e-200 "
+        "and 1e200, and the p-value of the exact lines (up to 9.0e-11 instead of 0)"
+    ),
+    grid_description=(
+        "x_i = loc + u_i, y_i = 2 + b u_i + c w_i with u_i = ((7919 i) mod 1000 - 500) / 1000 and "
+        "w_i = ((5601 i + 17) mod 997 - 498) / 1000, i = 0..n-1: n in {3, 4, 5, 10, 30} with loc 0, "
+        "b 1, c in {0.01, 0.3, 1, 3} and loc 10, b -1, c in {0.3, 1, 3}; n = 100, loc 0, b 1, c 1 and 3; x_i = loc + i, "
+        "y_i = i + 5 + (-1)^i for n = 10 and 30, loc = 0, 1e2, 1e4, 1e6, 1e8, 1e10; the n = 10, loc 0, "
+        "c 1 sample with y, or x, times 1e-9, 1e-20, 1e-160, 1e-200, 1e100, 1e200; three exact "
+        "lines in whole numbers; and x constant (2 five times, 0.1 three times), where the slope is 0 / 0 (tagged pole)"
+    ),
+    grid=_linregress_grid,
+    mpmath_fn=_mp_linregress,
+    scipy_name="scipy.stats.linregress",
+    scipy_fn=_sc_linregress,
+    input_tags=_linregress_tags,
+)
+
+SKEW = Spec(
+    name="skew",
+    description=(
+        "Sample skewness g1 = m3 / m2^(3/2) with the biased central moments (scipy's default, "
+        "bias=True)"
+    ),
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A careful method (deviations from the mean, corrected by their own mean, and sums of n "
+        "rounded terms) is off by up to about (kappa + n) 2^-53 with kappa the relative condition "
+        "number of g1 in the deviations (skew_rounding_bound). The largest bound on this grid is "
+        "1.3e-14 (n = 100, s = 0.3); 1e-13, the usual tolerance, is above it (tested, also with a "
+        "plain double evaluation that scales the sample first). For the symmetric sample every "
+        "operation is exact and so is the 0. SciPy is off at 10 points: NaN for the samples times "
+        "1e-200, 1e-160, 1e-110, 1e110 and 1e200, where the cubes underflow or overflow; its "
+        "worst error elsewhere is 9.7e-16"
+    ),
+    grid_description=(
+        "x_i = u_i + s u_i^2 with u_i = ((7919 i) mod 1000 - 500) / 1000, i = 0..n-1, s in {-3, "
+        "0.3, 3}, and u_i with 50 added to the first value: n in {3, 5, 10, 30, 100}; (0, 1, 10); "
+        "(-2, -1, 0, 1, 2), where g1 is 0; (0, 1, 10) and the n = 10, s = 0.3 sample times "
+        "1e-200, 1e-160, 1e-110, 1e-100, 1e-9, 1e100, 1e110, 1e200; and constant samples (5 ten "
+        "times, 0.1 three times, -7 once), where g1 is 0 / 0 (tagged pole)"
+    ),
+    grid=_skew_grid,
+    mpmath_fn=_mp_skew,
+    scipy_name="scipy.stats.skew",
+    scipy_fn=lambda x: float(st.skew(x)),
+    input_tags=_skew_tags,
+)
+
+SKEW_OFFSET = Spec(
+    name="skew_offset",
+    description="Sample skewness g1 (as skew) of samples far from 0 compared with their spread",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for skew: the inputs are exact, and the error of the rounded mean, up to 2^-53 "
+        "|mean|, is removed by subtracting the mean of the deviations as well, so the distance "
+        "from 0 costs nothing that double precision forces (the reason logit's allowance was "
+        "overruled, docs/judgment-calls-review.md). The largest bound of skew_rounding_bound is "
+        "1.3e-14 (n = 100, loc = 10, s = 0.3; tested, also with a plain double evaluation). A "
+        "method that uses the rounded mean as it is loses about 3 |mean| 2^-53 / (sd |g1|). A "
+        "dataset of its own, so that this loss is seen apart from skew's results. SciPy is such a "
+        "method and fails 33 points, by up to 2.1e-6 at loc = 1e8"
+    ),
+    grid_description=(
+        "x_i = loc + u_i + s u_i^2 with u_i = ((7919 i) mod 1000 - 500) / 1000, i = 0..n-1, s in "
+        "{-3, 0.3, 3}, and loc + u_i with 50 added to the first value: n in {3, 5, 10, 30, 100}, "
+        "loc in {10, 1e4, 1e8}"
+    ),
+    grid=lambda: [(x,) for x in _skew_samples(_SKEW_G1_LOC)],
+    mpmath_fn=_mp_skew,
+    scipy_name="scipy.stats.skew",
+    scipy_fn=lambda x: float(st.skew(x)),
+)
+
+GMEAN = Spec(
+    name="gmean",
+    description=(
+        "Geometric mean exp(mean of log x_i) of the sample x repeated `repeats` times (which does "
+        "not change it)"
+    ),
+    inputs=("x", "repeats"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A careful method (logarithms and exp good to one unit in the last place, a compensated "
+        "or pairwise sum) is off by up to about (4 L + 2) 2^-53 with L = mean |log x_i|, however "
+        "long the sample (gmean_rounding_bound). The largest bound on this grid is 7.6e-14 "
+        "(values 1e60 to 7e89); 1e-13 is the smallest round value above it (tested, also with a "
+        "plain double evaluation). SciPy's worst error is 4.4e-14"
+    ),
+    grid_description=(
+        "x = (3), (1, 2, 4), (0.1, 0.2, ..., 0.7), (1, 10, ..., 1e4), (1e-90, 1e-60, 1e-3), "
+        "(1e60, 3e70, 7e89), (1e-80, 1e80, 5) repeated 1, 100, 1e4 and 1e5 times, the first and "
+        "third also 1e6 times; x_i = 1 + ((7919 i) mod 1000 - 500) / 1000 for n = 10, 30, 100; "
+        "samples with a 0, whose geometric mean is 0; and samples with a negative value, where "
+        "the logarithm is undefined (tagged pole)"
+    ),
+    grid=_gmean_grid,
+    mpmath_fn=_mp_gmean,
+    scipy_name="scipy.stats.gmean",
+    scipy_fn=_sc_gmean,
+    input_tags=_gmean_tags,
+)
+
+GMEAN_WIDE = Spec(
+    name="gmean_wide",
+    description=("Geometric mean, as gmean, of values near the ends of the double range"),
+    inputs=("x", "repeats"),
+    tolerance=5e-13,
+    tolerance_reason=(
+        "As for gmean; |log x_i| reaches 744 here, and the largest bound (4 L + 2) 2^-53 is "
+        "3.3e-13 (subnormal values); 5e-13 is the smallest round value above it (tested, also "
+        "with a plain double evaluation). A dataset of its own, so that this limit does not "
+        "loosen gmean's. SciPy's worst error is 2.0e-13"
+    ),
+    grid_description=(
+        "x = (1e300), (1e-300), (1e200, 2e200, 3e250), (1e-200, 2e-200, 3e-250), (1e-300, 1e300, "
+        "7), (5e-324, 1e-310, 3e-308), (1e307, 1e308, 1.5e308), each repeated 1, 100, 1e4 and 1e5 "
+        "times"
+    ),
+    grid=lambda: [(x, k) for x in _GMEAN_WIDE_SAMPLES for k in _GMEAN_REPEATS],
+    mpmath_fn=_mp_gmean,
+    scipy_name="scipy.stats.gmean",
+    scipy_fn=_sc_gmean,
+    input_tags=_gmean_tags,
+)
+
+
 # --- betaincinv ----------------------------------------------------------------
 
 # The betainc parameters; probabilities as for gamma_ppf, with fewer in the bulk.
@@ -15976,6 +16392,7 @@ ALL: tuple[Spec, ...] = (
     BETAINCINV, BETA_CDF, BETA_SF, BETA_PDF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     PEARSONR, PEARSONR_NEAR, SPEARMANR, KENDALLTAU,
+    LINREGRESS, SKEW, SKEW_OFFSET, GMEAN, GMEAN_WIDE,
     F_CDF, F_SF, F_PPF,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,

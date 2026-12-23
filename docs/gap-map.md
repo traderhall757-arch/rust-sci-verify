@@ -1758,3 +1758,49 @@ and scirs2-stats 0.6.6.
   (`docs/status.md`).
 - The total goes from 790.1 to 818.1 and step 1 (statistics and distributions)
   from 421.0 to 449.0, still 52 rows. The order of the steps is unchanged.
+
+## Part 97: datasets for linregress, skew and gmean
+
+Part 97 (Milestone 10, roadmap step 1) built datasets for `linregress` (66 points: slope,
+intercept, r, two-sided p-value and both standard errors), `skew` (41), `skew_offset` (60: samples
+far from 0), `gmean` (38) and `gmean_wide` (28: values near the ends of the double range). It checked
+the matched crates, linregress 0.5.4 (new `check-linregress`) and statrs 0.19.1, and two other full
+matches of part 62: scirs2-stats 0.6.6 and ndarray-stats 0.7.0 (new `check-ndarray-stats`).
+
+| Dataset | linregress | statrs | scirs2-stats | ndarray-stats |
+|---|---|---|---|---|
+| `linregress` | wrong at 22 of 66 (101, 175, 176) | none | wrong at 13 (177, 178) | none |
+| `skew` | none | wrong at 12 of 41 (102) | wrong at 12 (179) | wrong at 11 (181) |
+| `skew_offset` | none | wrong at 33 of 60 (102) | wrong at 34 (179) | wrong at 28 (180) |
+| `gmean` | none | wrong at 16 of 38 (118) | none | wrong at 11 (182) |
+| `gmean_wide` | none | wrong at 15 of 28 (118) | none | wrong at 10 (182) |
+
+- **Ordinary data are right everywhere:** values of ordinary size near 0, samples not within 1% of
+  a line, and fewer than 100 values for the geometric mean.
+- **Drafts 101, 102 and 118 are approved, with corrections.** 101 also covers exact lines (standard
+  errors of 1e-16 to 1e-15 instead of 0). 102 had called the 0 for constant data a convention difference and data
+  far from 0 right; both are crate wrong by `docs/conventions.md`. 118 fails from about 100 values on, not only in
+  long samples.
+- **New:** 175 (high: linregress loses a parameter of the fit for x below about 1e-15 or above 1e15), 176 (high:
+  linregress fits a line through a constant x), 177 (high: scirs2-stats `linregress` refuses x spreads below
+  1e-8 and gives r = 0, p = 1 above 1e154), 178 (high: scirs2-stats `linregress` near a line), 179 (high: scirs2-stats `skew`
+  at extreme scales, for constant data and far from 0), 180 (high: ndarray-stats corrects the rounded mean with the wrong
+  binomial row), 181 (high: ndarray-stats `skewness` of constant data, NaN at extreme scales), 182 (low:
+  ndarray-stats `geometric_mean` of 1e4 values and more).
+- **What to use:** for a regression, scirs2-stats `linregress` for ordinary data (right at every x offset
+  tested) and the linregress crate for points close to a line, where scirs2-stats and SciPy lose digits. For skewness no crate is right far
+  from 0: subtract the mean from the data first. For the geometric mean of long samples ndarray-stats is
+  up to 8 times closer than statrs.
+- **SciPy** fails 14 points of `linregress`, 10 of `skew` and 33 of `skew_offset`, none of the geometric means.
+- Not covered: one-sided p-values of `linregress` (no crate here has them) and a constant y (slope 0 is
+  right, r and p are 0 / 0: a point can only be tagged as a whole); `bias=False` and weights; skewness of n = 2 (always 0) and of other symmetric
+  samples (true value 0: question 2 for the owner, `docs/status.md`); infinite or NaN values; and
+  anofox-regression 0.12.2 (`linregress`), incr_stats 1.0.2 and u-numflow 0.17.0 (`skew`), the other full
+  matches of part 62, each a new dependency.
+
+### Effect on the scores
+
+- The three rows go to basis `dataset here, crate wrong` and next step `fix (verified)`; 67 rows, worth
+  591.0, now have that next step.
+- No gap changes: `linregress` and `skew` stay at 3 (18.0 each), `gmean` at 1 (4.0). The total stays
+  818.1 and step 1 at 449.0, 52 rows.

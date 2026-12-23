@@ -1,9 +1,9 @@
-use harness::{Check, Expected, Outcome, Point, finish};
+use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 use scirs2_core::ndarray::ArrayView1;
 use scirs2_stats::distributions::{Beta, ChiSquare, Gamma, Normal, StudentT};
 use scirs2_stats::error::StatsResult;
 use scirs2_stats::spectral_density::{Window, periodogram};
-use scirs2_stats::{kendalltau, pearsonr, spearmanr};
+use scirs2_stats::{kendalltau, linregress, pearsonr, skew, spearmanr};
 
 use crate::expected;
 
@@ -61,6 +61,26 @@ fn alternative(p: &Point) -> &'static str {
         a if a > 0.0 => "greater",
         _ => "two-sided",
     }
+}
+
+/// The dataset without `intercept_stderr`, which the crate does not return.
+fn without_intercept_stderr() -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "linregress").unwrap_or_else(|e| panic!("{e}"));
+    data.header.outputs.retain(|o| o != "intercept_stderr");
+    data.header.grid = format!(
+        "all points, without the output intercept_stderr, which the crate does not return. {}",
+        data.header.grid
+    );
+    data
+}
+
+/// The biased skewness on one thread.
+fn skewness(p: &Point) -> Outcome {
+    scalar(skew(
+        &ArrayView1::from(p.inputs["x"].as_slice()),
+        true,
+        None,
+    ))
 }
 
 #[test]
@@ -191,6 +211,55 @@ fn scirs2_stats_matches_reference() {
             let variant = if p.scalar("variant") > 0.5 { "c" } else { "b" };
             correlation(kendalltau(&x, &y, variant, alternative(p)))
         }),
+        Check {
+            function: "scirs2_stats::linregress",
+            dataset: "linregress",
+            expected: &[
+                Expected {
+                    finding: "177-scirs2-stats-linregress-size",
+                    points: expected::LINREGRESS_SIZE,
+                },
+                Expected {
+                    finding: "178-scirs2-stats-linregress-near-line",
+                    points: expected::LINREGRESS_LINE,
+                },
+            ],
+        }
+        .run_on(without_intercept_stderr(), |p| {
+            let [x, y] = samples(p);
+            match linregress(&x, &y) {
+                Ok((slope, intercept, r, pvalue, stderr)) => Outcome::Value(
+                    [slope, intercept, r, pvalue, stderr]
+                        .map(|v| vec![v])
+                        .to_vec(),
+                ),
+                Err(e) => Outcome::Error(e.to_string()),
+            }
+        }),
+        Check {
+            function: "scirs2_stats::skew",
+            dataset: "skew",
+            expected: &[
+                Expected {
+                    finding: "179-scirs2-stats-skew",
+                    points: expected::SKEW_SIZE,
+                },
+                Expected {
+                    finding: "179-scirs2-stats-skew",
+                    points: expected::SKEW_CONSTANT,
+                },
+            ],
+        }
+        .run(skewness),
+        Check {
+            function: "scirs2_stats::skew",
+            dataset: "skew_offset",
+            expected: &[Expected {
+                finding: "179-scirs2-stats-skew",
+                points: expected::SKEW_OFFSET,
+            }],
+        }
+        .run(skewness),
     ];
     finish("scirs2-stats", &results);
 }

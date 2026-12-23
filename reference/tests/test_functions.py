@@ -10246,3 +10246,212 @@ def test_kendalltau_rounding_bound_matches_the_tolerance_reason():
         assert 7.7 < abs(functions._mp_kendall_z(point[0], point[1])) < 7.8
     assert 2.0e-13 < worst <= functions.KENDALLTAU.tolerance
     assert len(point[0]) == 30 and point[0][:2] == (0.0, 1.0)
+
+
+# --- simple linear regression, sample skewness, geometric mean -------------------
+
+
+def _untagged(spec):
+    return [p for p in spec.grid() if not spec.input_tags(*p)]
+
+
+def test_undefined_regression_skewness_and_gmean_points_are_tagged():
+    tagged = [p for p in functions.LINREGRESS.grid() if functions.LINREGRESS.input_tags(*p)]
+    assert tagged == list(functions._LINREGRESS_CONSTANT)
+    assert all(math.isnan(v) for p in tagged for v in functions._sc_linregress(*map(list, p)))
+    tagged = [p[0] for p in functions.SKEW.grid() if functions.SKEW.input_tags(*p)]
+    assert tagged == list(functions._SKEW_G1_CONSTANT)
+    assert all(functions._skew_tags(*p) == [] for p in functions.SKEW_OFFSET.grid())
+    tagged = [p[0] for p in functions.GMEAN.grid() if functions.GMEAN.input_tags(*p)]
+    assert tagged == list(functions._GMEAN_NEGATIVE)
+    assert all(functions._gmean_tags(*p) == [] for p in functions.GMEAN_WIDE.grid())
+
+
+def test_linregress_matches_the_normal_equations():
+    # (X'X)^-1 X'y with X = [1, x] in mpmath, uncentred, and the residuals of
+    # that line one by one, against the exact centred sums.
+    for x, y in _untagged(functions.LINREGRESS):
+        with mpmath.workdps(120):
+            xs, ys, n = mp(*x), mp(*y), len(x)
+            got = functions._mp_linregress(xs, ys)
+            s1, s2 = mpmath.fsum(xs), mpmath.fdot(xs, xs)
+            det = n * s2 - s1 * s1
+            t0, t1 = mpmath.fsum(ys), mpmath.fdot(xs, ys)
+            a, b = (s2 * t0 - s1 * t1) / det, (n * t1 - s1 * t0) / det
+            rss = mpmath.fsum((q - a - b * p) ** 2 for p, q in zip(xs, ys, strict=True))
+            var = rss / (n - 2)
+            total = mpmath.fsum((q - t0 / n) ** 2 for q in ys)
+            size = max(abs(v) for v in ys)
+            for v, expected in (
+                (got[0], b),
+                (got[4], mpmath.sqrt(var * n / det)),
+                (got[1], a),
+                (got[5], mpmath.sqrt(var * s2 / det)),
+            ):
+                # Absolute where the true value is 0 (the exact lines).
+                assert abs(v - expected) <= mpmath.mpf(10) ** -50 * (abs(expected) or size)
+            assert close(got[2] ** 2, 1 - rss / total)
+            assert got[2] * got[0] > 0
+
+
+def test_linregress_pvalue_matches_the_null_density_of_r():
+    # Without Student's t, and t = slope / stderr against the t density.
+    for x, y in _untagged(functions.LINREGRESS):
+        n = len(x)
+        with mpmath.workdps(35):
+            slope, _, r, p, stderr, _ = functions._mp_linregress(mp(*x), mp(*y))
+            if stderr == 0:
+                assert p == 0 and abs(r) == 1
+                continue
+            sxx, syy, sxy = functions._corr_sums(x, y)
+            e = functions._mp_fraction(1 - Fraction(sxy * sxy) / (sxx * syy))
+            assert close(p, 2 * _null_tail(n, abs(r), e), digits=25)
+            t = abs(slope / stderr)
+            assert close(p, 2 * functions._mp_t_sf(mpmath.mpf(n - 2), t), digits=30)
+
+
+def test_linregress_rounding_bounds_match_the_tolerance_reason():
+    with mpmath.workdps(30):
+        bounds = [
+            (functions.linregress_rounding_bounds(*p), p) for p in _untagged(functions.LINREGRESS)
+        ]
+    worst = [max(b[k] for b, _ in bounds) for k in range(6)]
+    quoted = (1.2e-14, 3.3e-14, 1.2e-14, 5.8e-13, 4.3e-14, 4.3e-14)
+    for value, limit in zip(worst, quoted, strict=True):
+        assert 0.9 * limit < value < limit < functions.LINREGRESS.tolerance
+    x, y = max(bounds, key=lambda v: v[0][3])[1]
+    assert (x, y) == functions._linregress_sample(30, 0.0, 1.0, 0.01)
+
+
+def _scaled_deviations(v):
+    """(deviations, mean, k) of v times 2^-k, a power of two near its largest value; the
+    deviations from the rounded mean are corrected by their own mean."""
+    k = math.frexp(max(abs(a) for a in v))[1]
+    v = [math.ldexp(a, -k) for a in v]
+    mean = math.fsum(v) / len(v)
+    d = [a - mean for a in v]
+    rest = math.fsum(d) / len(d)
+    return [a - rest for a in d], mean, k
+
+
+def _careful_linregress(x, y):
+    """The regression in plain doubles, stderr and p-value from the residuals."""
+    import scipy.special as sc
+
+    n = len(x)
+    (dx, mx, kx), (dy, my, ky) = _scaled_deviations(x), _scaled_deviations(y)
+    sxx, syy = math.fsum(a * a for a in dx), math.fsum(b * b for b in dy)
+    sxy = math.fsum(a * b for a, b in zip(dx, dy, strict=True))
+    b = sxy / sxx
+    rss = math.fsum((q - b * p) ** 2 for p, q in zip(dx, dy, strict=True))
+    se = math.sqrt(rss / (n - 2) / sxx)
+    se0 = se * math.sqrt(mx * mx + sxx / n)
+    return (
+        math.ldexp(b, ky - kx),
+        math.ldexp(my - b * mx, ky),
+        sxy / math.sqrt(sxx * syy),
+        float(sc.betainc((n - 2) / 2, 0.5, rss / syy)),
+        math.ldexp(se, ky - kx),
+        math.ldexp(se0, ky),
+    )
+
+
+def test_a_careful_double_evaluation_meets_the_linregress_tolerance():
+    # At every scale and distance from 0, and exactly on the exact lines.
+    for x, y in _untagged(functions.LINREGRESS):
+        with mpmath.workdps(50):
+            exact = [to_f64(v) for v in functions._mp_linregress(mp(*x), mp(*y))]
+        got = _careful_linregress(x, y)
+        errors = [_relative_error(v, t) for v, t in zip(got, exact, strict=True)]
+        assert max(errors) < 0.2 * functions.LINREGRESS.tolerance
+        if (x, y) in functions._LINREGRESS_LINES:
+            assert max(errors) == 0 and exact[3:] == [0.0, 0.0, 0.0]
+
+
+def _skew_points():
+    return [x for s in (functions.SKEW, functions.SKEW_OFFSET) for (x,) in _untagged(s)]
+
+
+def test_skew_matches_raw_moments_and_does_not_depend_on_scale():
+    for x in _skew_points():
+        with mpmath.workdps(150):
+            g1 = functions._mp_skew(mp(*x))
+            # From the power sums, without the mean's deviations.
+            n = len(x)
+            s1, s2, s3 = (mpmath.fsum(v**k for v in mp(*x)) / n for k in (1, 2, 3))
+            m2, m3 = s2 - s1**2, s3 - 3 * s1 * s2 + 2 * s1**3
+            assert abs(g1 - m3 / (m2 * mpmath.sqrt(m2))) <= mpmath.mpf(10) ** -60
+        with mpmath.workdps(50):
+            assert functions._mp_skew(mp(*(-v for v in x))) == -functions._mp_skew(mp(*x))
+    with mpmath.workdps(50):
+        x = functions._skew_sample(10, 0.0, 0.3)
+        assert functions._mp_skew([math.ldexp(v, -500) for v in x]) == functions._mp_skew(x)
+        # n = 3, values 0, 1, 10: mean 11/3, m2 = 182/9, m3 = 1672/27 (by hand).
+        expected = mpmath.mpf(1672) / 27 / (mpmath.mpf(182) / 9) ** 1.5
+        assert close(functions._mp_skew(functions._SKEW_G1_BASE), expected)
+
+
+def test_skew_rounding_bound_matches_the_tolerance_reasons():
+    for spec, loc in ((functions.SKEW, 0.0), (functions.SKEW_OFFSET, 10.0)):
+        worst, point = max((functions.skew_rounding_bound(x), x) for (x,) in _untagged(spec))
+        assert 1.2e-14 < worst < 1.3e-14 < spec.tolerance
+        assert point == functions._skew_sample(100, loc, 0.3)
+
+
+def test_a_careful_double_evaluation_meets_the_skew_tolerance():
+    # Scaled deviations with a second pass: at every scale, and at every distance
+    # from 0. Without the second pass the samples at 1e8 lose up to half their digits.
+    plain = []
+    for x in _skew_points():
+        d, mean, k = _scaled_deviations(x)
+        m2, m3 = (math.fsum(v**j for v in d) / len(d) for j in (2, 3))
+        with mpmath.workdps(50):
+            exact = to_f64(functions._mp_skew(mp(*x)))
+        assert _relative_error(m3 / (m2 * math.sqrt(m2)), exact) < 0.1 * functions.SKEW.tolerance
+        once = [math.ldexp(v, -k) - mean for v in x]
+        m2, m3 = (math.fsum(v**j for v in once) / len(d) for j in (2, 3))
+        plain.append((_relative_error(m3 / (m2 * math.sqrt(m2)), exact), x))
+    worst, x = max(plain)
+    assert 1e-8 < worst < 1e-5 and x[0] > 9e7
+
+
+def _gmean_points():
+    return [p for s in (functions.GMEAN, functions.GMEAN_WIDE) for p in _untagged(s)]
+
+
+def test_gmean_matches_the_root_of_the_exact_product():
+    for x, repeats in _gmean_points():
+        assert repeats == int(repeats) and 1 <= repeats <= 1e6
+        with mpmath.workdps(60):
+            got = functions._mp_gmean(mp(*x), mpmath.mpf(repeats))
+            product = math.prod((Fraction(v) for v in x), start=Fraction(1))
+            assert close(got, mpmath.root(functions._mp_fraction(product), len(x)))
+            if repeats == 100:
+                # Repeating the sample changes nothing.
+                assert close(functions._mp_gmean(mp(*x) * 100, mpmath.mpf(1)), got)
+
+
+def test_gmean_rounding_bound_matches_the_tolerance_reasons():
+    for spec, low, high in (
+        (functions.GMEAN, 7.5e-14, 7.6e-14),
+        (functions.GMEAN_WIDE, 3.2e-13, 3.3e-13),
+    ):
+        with mpmath.workdps(30):
+            worst = max(functions.gmean_rounding_bound(*p) for p in _untagged(spec))
+        assert low < worst < high < spec.tolerance
+        assert functions.gmean_rounding_bound((0.0, 1.0), 1.0) == 0
+
+
+def test_a_careful_double_evaluation_meets_the_gmean_tolerances():
+    # The compensated sum of the repeated logarithms, exp of the mean; long
+    # samples cost no more than short ones.
+    for spec in (functions.GMEAN, functions.GMEAN_WIDE):
+        for x, repeats in _untagged(spec):
+            with mpmath.workdps(50):
+                exact = to_f64(functions._mp_gmean(mp(*x), mpmath.mpf(1)))
+            if min(x) == 0:
+                assert exact == 0
+                continue
+            logs = [math.log(v) for v in x] * int(min(repeats, 1e4))
+            got = math.exp(math.fsum(logs) / len(logs))
+            assert _relative_error(got, exact) < 0.5 * spec.tolerance

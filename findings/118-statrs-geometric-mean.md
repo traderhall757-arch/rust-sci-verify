@@ -1,9 +1,10 @@
 # 118: statrs geometric_mean adds logs one by one and loses digits for long samples
 
 - **Crate / version:** statrs 0.19.1 (`statistics::Statistics::geometric_mean`)
-- **Severity:** low (inaccuracy: up to 1.9e-9 relative at n = 1e5, 1.9e-11 in the scan)
-- **Status:** draft (part 63c spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** long samples with large |log x|: 1.7e-13 for 1e5 copies of 3, 2.3e-12 for n = 1e5 near 1e200, 1.9e-9 for 1e5 copies of 1e300; zeros, negatives, infinities and subnormals give SciPy's answers.
+- **Severity:** low (inaccuracy: up to 5.5e-9 relative for 1e6 values, never above 1e-6)
+- **Status:** approved (Claude, checklist complete, 2026-12-23)
+- **Affected inputs:** samples from about 100 values on, growing with the length and with |log x|: 1.7e-13 for 1e5 copies of 3,
+  2.1e-11 for 1e6 copies, 1.9e-9 for 1e5 copies of 1e300. Zeros and negative values give SciPy's answers (0 and NaN).
 
 ## Reproduction
 
@@ -11,19 +12,18 @@
 // cargo new repro && cd repro && cargo add statrs@=0.19.1
 use statrs::statistics::Statistics;
 fn main() {
-    // 100000 copies of 1e300: the geometric mean is exactly 1e300
-    let v = vec![1e300f64; 100_000];
-    println!("geometric_mean = {:?}", v.geometric_mean());
-    let w = vec![3.0f64; 100_000];
-    println!("geometric_mean(3.0 x 1e5) = {:?}", w.geometric_mean());
+    for (v, n) in [(1e300, 100_000), (3.0, 100_000), (3.0, 1_000_000)] {
+        println!("{n} times {v:e}: {:?}", vec![v; n].geometric_mean());
+    }
 }
 ```
 
 Output:
 
 ```text
-geometric_mean = 9.999999980927658e299
-geometric_mean(3.0 x 1e5) = 2.9999999999994933
+100000 times 1e300: 9.999999980927658e299
+100000 times 3e0: 2.9999999999994933
+1000000 times 3e0: 3.00000000006274
 ```
 
 ## Expected
@@ -32,16 +32,25 @@ geometric_mean(3.0 x 1e5) = 2.9999999999994933
 |---|---|---|---|
 | 1e5 copies of 1e300 | 9.999999980927658e299 | 1e300 | 1.0000000000002036e300 |
 | 1e5 copies of 3 | 2.9999999999994933 | 3 | 3.0000000000000004 |
+| 1e6 copies of 3 | 3.00000000006274 | 3 | 2.9999999999999996 |
 
-The geometric mean of equal values is that value; mpmath's exp(fsum(log x)/n) at 50 and 100
-digits agrees.
+The geometric mean of equal values is that value.
 
 ## Notes
 
-- Root cause: `src/statistics/iter_statistics.rs:69` adds the logs one at a time
-  (`sum += x.borrow().ln()`) and line 71 takes exp(sum/n); the rounding error of the sum
-  grows with n. NumPy's mean, which SciPy uses, sums pairwise.
-- Off-grid (part 63c scratch scan): Python `random.Random(63)`, n in {1e3, 1e4, 1e5, 1e6},
-  5 samples each with values 10^U(c - 0.1, c + 0.1), c uniform in (-300, 300): worst errors
-  2.9e-13, 8.2e-13, 2.2e-12, 1.9e-11, growing with n.
-- Gap-map row `scipy.stats.gmean` (`docs/gap-map/spot-checks.csv`).
+- Root cause: `src/statistics/iter_statistics.rs:69` adds the logs one at a time (`sum += x.borrow().ln()`) and
+  line 71 takes exp(sum / n); the rounding error of the sum grows with n. NumPy's mean, which SciPy uses,
+  sums pairwise.
+- Checklist step 2 (part 97): `_mp_gmean` in `reference/rsv_reference/functions.py`, tested in
+  `reference/tests/test_functions.py` against the n-th root of the exact rational product, and a plain
+  double evaluation with a compensated sum that stays inside the tolerances.
+- On `gmean` 16 of 38 points fail, by 1.0e-13 to 5.6e-10, and on `gmean_wide` 15 of 28, by 5.4e-13 to 2.9e-9; the shortest failing
+  samples have 300 and 100 values. Long samples are a short pattern repeated up to 1e6 times, given in the data as the
+  pattern and the count, so the lists `GMEAN` and `GMEAN_WIDE` in `crates/check-statrs/src/expected.rs` stay short. For
+  1e5 copies of 3 the error 1.7e-13 is just above `gmean`'s 1e-13.
+- Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance or, where larger, the point's own rounding bound): seed 9709, 500 patterns of 10 values 10^U(c - 0.5, c + 0.5), c uniform in (-300, 300), repeated 1 to 1e5 times: 308
+  fail, none of 75 at n = 10, 1 of 84 at 100, 42 of 71 at 1e3, 76 of 80 at 1e4, 98 of 99 at 1e5 and all 91 at 1e6; worst errors 1.4e-13, 6.5e-13, 4.7e-12, 4.5e-11,
+  6.1e-10 and 5.5e-9. Random samples without repetition do better, because their rounding errors partly cancel:
+  2 of 12 fail at n = 1e4 (seed 9710; worst 2.7e-12), and part 63c's scan reached 1.9e-11 at 1e6. SciPy passes all 512.
+- Gap-map row `scipy.stats.gmean`.
+- No patch is written here; nothing was sent to the crate's authors.

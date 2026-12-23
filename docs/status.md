@@ -3135,7 +3135,7 @@ _Updated at the end of every session. Start here._
     (`docs/gap-map.md`, "Part 95", with what is not covered). No existing
     tolerance or convention changed; no patches written. Nothing went to any
     other project; next finding number 169.
-  - **Part 96** (this PR): the correlation tests. **Datasets** (coefficient and
+  - **Part 96** ([PR #121](https://github.com/traderhall757-arch/rust-sci-verify/pull/121), merged): the correlation tests. **Datasets** (coefficient and
     p-value): `pearsonr` (161 points: n = 3 to 100, r from -1 to 1, exact lines
     and r = 0 in whole numbers, one sample scaled from 1e-200 to 1e200; tolerance
     1e-12), `pearsonr_near` (16: samples 1e-6 to 1e-8 off a line, 1 - r^2 from 1e-17 to
@@ -3169,6 +3169,29 @@ _Updated at the end of every session. Start here._
     statrs 0.18.0 next to 0.19.1). No existing
     tolerance or convention changed; no patches written. Nothing went to any
     other project; next finding number 175.
+  - **Part 97** (this PR): regression, skewness and the geometric mean. **Datasets:** `linregress` (66
+    points: n = 3 to 100, x moved by up to 1e10, x or y scaled from 1e-200 to 1e200, exact lines; slope, intercept, r,
+    two-sided p-value, both standard errors; tolerance 1e-12), `skew` (41; 1e-13) and `skew_offset` (60: the same samples
+    moved by 10, 1e4 and 1e8; 1e-13), `gmean` (38; 1e-13) and `gmean_wide` (28: values from 5e-324 to 1.5e308;
+    5e-13). Constant x or constant data (0 / 0) and negative values under a logarithm are tagged pole. **Long samples**
+    (up to 1e6 values, where draft 118's error shows) are given as a short pattern and how often it is repeated, so
+    the expected lists stay short and the n <= 100 rule (PR #29) keeps its purpose. The tolerances follow the condition
+    numbers in the deviations from the mean, not in the data: the inputs are exact and a second pass removes the
+    rounded mean's error, so distance from 0 costs nothing that double precision forces (the reason `logit` was overruled in
+    part 72; question 7 below). A plain double evaluation in the tests meets every tolerance at every scale and offset;
+    SciPy fails 57 points. **Independent checks:** the uncentred normal equations, the null density of r, raw power sums, scale
+    invariance, a hand calculation, the n-th root of the exact product. **Crates:** linregress 0.5.4 in the new
+    `check-linregress` (22 of 66 wrong), statrs 0.19.1 `OnlineMoments::<3>::skewness` (12 of 41 and 33 of 60) and
+    `geometric_mean` (16 of 38 and 15 of 28), scirs2-stats 0.6.6 `linregress` (13 of 66) and `skew` (12 of 41 and 34 of
+    60), ndarray-stats 0.7.0 in the new `check-ndarray-stats`: `skewness` (11 of 41 and 28 of 60) and `geometric_mean` (11 of 38
+    and 10 of 28). **Findings approved:** the drafts 101 (high; exact lines added), 102 (high, corrected: 0 for
+    constant data is crate wrong, not a convention, and data far from 0 lose digits) and 118 (low, corrected: from about 100
+    values on). **New findings** (all approved): 175 and 176 (high: linregress for very small or large x, and for a
+    constant x), 177 and 178 (high: scirs2-stats `linregress` at extreme sizes and near a line), 179 (high: scirs2-stats `skew`), 180
+    (high: ndarray-stats takes the wrong binomial row when it corrects the mean), 181 (high: ndarray-stats `skewness` of constant data, NaN at
+    extreme scales), 182 (low: ndarray-stats `geometric_mean`). Off-grid scans: seeds 9701 to 9710. Gap map: no
+    gap changes, total 818.1 (`docs/gap-map.md`, "Part 97", with what is not covered). No existing tolerance or
+    convention changed; no patches written. Nothing went to any other project; next finding number 183.
 
 ## Next
 
@@ -3249,9 +3272,8 @@ _Updated at the end of every session. Start here._
      117, listed in `docs/roadmap.md`, "Milestones 10 to 12", one at a time
      and in that order, each merging its own PR. A piece that needs the
      owner's decision is left out, added to "Questions for the owner" below,
-     and the run goes on. Parts 95 and 96 are **done** (see above).
-     **Next:** part 97, `linregress`, `skew` and `gmean` (drafts 101, 102 and 118).
-     Draft 102 also calls a 0 for constant data a convention; see finding 170.
+     and the run goes on. Parts 95 to 97 are **done** (see above).
+     **Next:** part 98, `chi2_contingency`, `ttest_ind` and `wilcoxon` (drafts 120, 105 and 119).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
@@ -3259,7 +3281,8 @@ _Updated at the end of every session. Start here._
      (part 85), the new 145 and 146 (part 86), 087, 115 and 139 and the
      new 150 (part 90), 140 and 141 (part 91), 084, 134 and 142 (part 92), the
      new 151 (part 93), 152 to 161 (part 94), 082, 083 and the new 162 to
-     168 (part 95), 088, 100 and the new 169 to 174 (part 96).
+     168 (part 95), 088, 100 and the new 169 to 174 (part 96), 101, 102, 118
+     and the new 175 to 182 (part 97).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3298,7 +3321,8 @@ _Updated at the end of every session. Start here._
      (Welford-style) sample mean and variance, updated by `add` and
      `remove`, so they could lose accuracy; not checked in part 53.
    - Keep expected lists small: vector inputs are listed value by value, so
-     samples stay at n <= 100 (see PR #29).
+     samples stay at n <= 100 (see PR #29); a longer sample is a short
+     pattern with a repeat count (`gmean`, part 97).
 2. Nothing is submitted upstream until the whole project is done and tested
    (owner, 2026-10-14). The puruspe fork (`traderhall757-arch/puruspe`,
    branch `fix-betai`) still holds the old commit; replace it with the
@@ -3374,7 +3398,7 @@ the pull request that applies it.
    - Suggested: A.
 6. **How serious is a made-up result for constant input?** (new in part 96).
    With a constant sample a correlation is 0 / 0. anofox-statistics returns 0 with p = 1 there
-   (finding 170), and draft 102 (skewness, part 97) has the same.
+   (finding 170), and part 97 found the same for skewness (102, 179, 181) and for a regression on a constant x (176).
    - **A. Count it as crate wrong, high severity** (now): this is what the
      conventions say for undefined points (findings 003 and 018), and a caller gets no
      sign that the data were unusable. But it lifts `kendalltau` from gap 1 to 3 (12.0 of the total
@@ -3386,6 +3410,15 @@ the pull request that applies it.
    - **C. Accept it as a convention difference**, as the drafts did: no finding, but then a finite
      value at an undefined point would be allowed here and not elsewhere.
    - Suggested: A, because one rule for all functions is easier to trust.
+7. **How to judge data far from 0** (new in part 97), for example the skewness of temperatures in kelvin
+   that differ by 0.001, or of times since 1970. Rounding the mean then costs digits: about 1e-8 at an offset of
+   1e8 times the spread, in SciPy and in all three crates.
+   - **A. Judge strictly** (now): the inputs are exact and a second pass over the data removes the error, as
+     the tests show. No crate and not even SciPy passes, so `skew_offset` names no right version, and
+     finding 180 (high) rests on it alone. 102 and 179 keep other high-severity causes.
+   - **B. Allow what the usual one-pass method loses:** the points would pass and finding 180 would be dropped,
+     although its cause, a wrong coefficient, is a plain mistake; and a crate that did better would not stand out.
+   - Either way no gap or score changes. Suggested: A, by the same reasoning as for `logit` in part 72.
 
 ## Decisions recorded (owner, 2026-10-14)
 
@@ -3506,7 +3539,8 @@ the pull request that applies it.
   datasets under 1 s together; the three `empirical` datasets under 1 s
   together; `multinomial_pmf` and `multinomial_logpmf` under 1 s each;
   `jnyn_zeros` about 5 minutes, `hyp2f1` about 1 minute, `sph_harm_y` about
-  10 s and the other six datasets of part 93 under 1 s each; a
+  10 s and the other six datasets of part 93 and the five of part 97
+  under 1 s each; a
   full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
