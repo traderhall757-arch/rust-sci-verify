@@ -552,3 +552,12 @@ pub(crate) const HYP2F1: &[&[f64]] = &[
     &[-0.5, 8.0, 3.5, 0.85],
     &[0.25, 8.0, 3.5, 0.95],
 ];
+
+/// `xsf::gammainc` on `gammainc` (finding 152): the grid's one subnormal result.
+pub(crate) const GAMMAINC: &[&[f64]] = &[&[200.0, 2.0]];
+
+/// `xsf::gammainc` on `gamma_cdf` (finding 152): the grid's one subnormal result.
+pub(crate) const GAMMAINC_CDF: &[&[f64]] = &[&[50.0, 1e-5]];
+
+/// `xsf::gammaincc` on `gamma_sf` (finding 152): the grid's one subnormal result.
+pub(crate) const GAMMAINCC: &[&[f64]] = &[&[5.0, 750.0]];

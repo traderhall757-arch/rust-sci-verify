@@ -3026,6 +3026,75 @@ _Updated at the end of every session. Start here._
     1, score 5.0; total 783.1 to 788.1 (`docs/gap-map.md`, "Part 93", with
     the list of what is not covered). No patches written. Nothing went to
     any other project; next finding number 152.
+  - **Part 94** (this PR): the milestone's wrap-up. The other crates that
+    offer the functions of parts 88 to 93, on the datasets already here; no
+    new dataset, tolerance or convention. **xsf 0.7.0**, 29 more checks in
+    `check-xsf`: `erf`, `erfc`, `erfcx`, `erfinv`, `dawsn`, `bessel_j0`,
+    `bessel_j1`, `bessel_y`, `bessel_k` (also at order 0 on `k0`), `gamma`,
+    `gammaln`, `gammasgn`, `digamma`, `trigamma`, `beta`, `betaln`,
+    `betainc`, `ndtr`, `ndtri` and `gammainc` for large a pass every point;
+    `gammainc` and `gammaincc` fail one point in each of three datasets.
+    **scirs2-special 0.6.6**, 36 more checks: `erf`, `erfc`, `erfcx`,
+    `erfinv`, `dawsn`, `j0`, `j1`, `jv`, `gamma`, `gammaln`, `gammasgn`,
+    `digamma`, `polygamma`, `gammainc`, `gammaincc`, `ndtr`, `ndtri`, `entr`,
+    `xlogy`, `factorial` and `binomial` pass; `beta` and `betaln` (2 of 666
+    points each), `hyp2f1` (1,637 of 5,648), `expit` (11), `logit` (40),
+    `inv_boxcox` (118), `k0` (39), `logsumexp` (8) and `ellipk` (4) do not.
+    **statrs 0.19.1** `binomial` fails 26 of the 132 whole-number points of
+    `binom`; **puruspe 0.4.4** `Jn` at orders 0 and 1 and `Kn` at order 0
+    pass on `j0`, `j1` (and large) and `k0`. **New findings** (all
+    approved): 152 (low: xsf `gammainc` and `gammaincc` are 0 where the
+    result is subnormal), 153 (high: statrs `binomial` is silently wrong for
+    large n, C(1e15, 1) = 4.3e15), 154 (high: scirs2-special `hyp2f1` is
+    silently wrong for every z < -1 and near z = -1 and 1), 155 to 160 (low:
+    scirs2-special `expit`, `logit`, `inv_boxcox`, `k0`, `logsumexp`,
+    `ellipk`), 161 (medium: scirs2-special `beta` and `betaln` panic, or
+    give NaN in release builds, where a + b overflows). Off-grid scans:
+    seeds 9400 to 9409, about 40,000 points. **For 10 of the 14 gap rows of
+    step 2 a second crate checked here is right at every dataset point**
+    (table in `docs/gap-map.md`, "Part 94"). No score changes: a row is
+    scored by its matched crate, so the total stays 788.1.
+    **Leads, not judged** (scratch runs on existing datasets; each needs its
+    own check and finding): scirs2-special `iv` (115 of 120 points of `iv`
+    fail, I_5(0.25) by a factor of 292), `kv` (64 of 120, up to 6.1e-10),
+    `faddeeva_complex` (1,477 of 1,755, often NaN) and `sph_harm_complex`
+    (1,040 of 3,289); xsf `lambertw` at SciPy's default stopping tolerance
+    (40 of 1,821: an imaginary part 3 times too large at |z| from 1e300);
+    xsf `betaln`, which passes the dataset but gave NaN at 13 of 3,000
+    random points with both arguments above 3e305.
+    Nothing went to any other project; no patches written; next finding
+    number 162.
+
+  **Milestone 9 in sum** (parts 88 to 94, PRs #113 to #118 and this one):
+  25 datasets with 20,847 points (88: 782; 89: 1,162; 90: 1,502; 91: 1,668;
+  92: 2,237; 93: 13,496) and no change to a convention or an existing
+  tolerance. Five new check crates (`check-libm`, `check-xsf`,
+  `check-spec-math`, `check-scirs2-special`, `check-num-integer`). **Findings approved:** the
+  drafts 084 (92), 087, 115 and 139 (90), 134 and 142 (92), 140 and 141
+  (91), 8 in all; **new:** 147 (88), 148 and 149 (89), 150 (90), 151 (93),
+  152 to 161 (94), 15 in all. All 32 special-function rows of the gap map
+  now have a verdict from a dataset, except `gammaincc`, a spot check that
+  repeats approved finding 012: 18 pass, 14 are
+  gaps with next step `fix (verified)`. Gap total 780.1 to 788.1
+  (findings 147 and 151). Of those 14 rows, 10 have another crate here
+  that is right at every dataset point; the four without one are `binom`
+  at non-integer arguments, `hyp2f1`, `inv_boxcox` and `wofz`, where xsf is
+  the best (off by at most 3.6e-8 and 1.3e-13, and wrong only at subnormal
+  lambda and where the result is subnormal). **Not covered across the
+  milestone, and why:** the crates fresnel 0.1.0 (the same Cephes code as
+  spec_math, finding 149) and few_special_functions (Fresnel has no
+  gap-map row, and each would be a new dependency for a function that xsf
+  already gets right), logaddexp, logsumexp and ellip (`other_matches` of
+  rows whose matched crate passes; special's `elliptic_k` already calls
+  ellip), and u-numflow's `inverse_box_cox` (a partial match; part 109
+  brings that crate in for `boxcox`); xsf `log_expit`, `boxcox` and
+  `inv_boxcox1p`, complex Fresnel and complex `hyp2f1` arguments, `ellipk`
+  for m > 1 and non-integer `comb` and `factorial` (each needs a new
+  dataset, and no gap-map row asks for it; `boxcox` comes with part 109);
+  polygamma at negative x, `wofz` in the lower half plane, complex
+  `loggamma` and `logsumexp` near 0 (they wait for the owner's judging
+  rule, "Questions for the owner" below). Nothing went to any other
+  project; no patch was written in this milestone.
 
 ## Next
 
@@ -3099,21 +3168,22 @@ _Updated at the end of every session. Start here._
      keep arrays short so the lists stay small.
    - **Milestone 9, special functions** (owner, "Start Milestone 9",
      2026-12-14): parts 88 to 94, one at a time, each merging its own PR.
-     **88** to **93** are done (see above). **Next:** part 94, the
-     milestone's wrap-up and report.
-   - Open question for the owner (part 93): how to judge `logsumexp` where
-     the result cancels to near 0, for example log(e^x + e^x) at x = -log 2.
-     The sum of the rounded exponentials is then close to 1, so its rounding
-     alone can exceed any relative tolerance. Those points are left out of
-     the dataset; judging them against the size of the largest term (as rule
-     C does for arrays) would be a change to the conventions.
+     **Done** (see above, "Milestone 9 in sum").
+   - **Milestones 10 to 12** (owner, 2026-12-23: "Also create new milestones
+     and cards for afterwards ... Don't stop to ask questions. Stop that part
+     and move onto the next until I can answer your question."): parts 95 to
+     117, listed in `docs/roadmap.md`, "Milestones 10 to 12", one at a time
+     and in that order, each merging its own PR. A piece that needs the
+     owner's decision is left out, added to "Questions for the owner" below,
+     and the run goes on. **Next:** part 95, `ChiSquared::pdf` and
+     `StudentsT::pdf` (drafts 082 and 083).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
      095, 114 and 123 to 125 (part 84), 097, 099, 126 and the new 144
      (part 85), the new 145 and 146 (part 86), 087, 115 and 139 and the
      new 150 (part 90), 140 and 141 (part 91), 084, 134 and 142 (part 92), the
-     new 151 (part 93).
+     new 151 (part 93) and 152 to 161 (part 94).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3157,6 +3227,71 @@ _Updated at the end of every session. Start here._
    (owner, 2026-10-14). The puruspe fork (`traderhall757-arch/puruspe`,
    branch `fix-betai`) still holds the old commit; replace it with the
    revised patch only when submission is approved.
+
+## Questions for the owner
+
+Collected so that the work does not wait (owner, 2026-12-23). Nothing here is
+decided; the points concerned are left out of the datasets until then. Each
+answer that changes how points are judged becomes a "Checks changed" item in
+the pull request that applies it.
+
+1. **How to judge results next to a zero** (polygamma at negative x, `wofz`
+   in the lower half plane, complex `loggamma`; also complex `lambert_w`
+   near its branch point). A relative error has no fair limit where the true
+   value passes through 0.
+   - **A. Complex results by their size:** |crate - true| at most T times
+     |true| as one complex number, as rule C already does for arrays. Simple
+     and covers the whole plane, but a wrong digit in the much smaller of the
+     two parts goes unseen.
+   - **B. Leave out the points next to a zero** and judge each part strictly
+     elsewhere. Strict where it applies, but says nothing at the zeros,
+     where these functions fail most easily.
+   - **C. Allow for the rounding of the input:** a tolerance that grows near a
+     zero by the condition number, computed per point. Covers everything, but
+     a crate that could do better is not caught (the reason `logit` was
+     overruled in part 72).
+   - Suggested: A for the two complex functions, B for polygamma (real, as
+     `digamma` is judged now).
+2. **`logsumexp` where the answer cancels to almost 0**, for example
+   log(e^x + e^x) at x = -log 2. Rounding the exponentials alone can exceed
+   any relative tolerance.
+   - **A. Keep leaving these points out** (now): no rule changes, no verdict
+     there.
+   - **B. Judge against the size of the largest input**, as rule C does for
+     arrays: covers these points with a limit that sound code can meet, but
+     makes one scalar function an exception to the plain relative error.
+   - Suggested: B.
+3. **Finding 098 (rubato's `Fft` resampler)**, still a draft. It is a different
+   method from SciPy's, so it can never agree to 1e-13.
+   - **A. Its own dataset with a looser, filter-accuracy tolerance:** gives the
+     half-sample shift a verdict and lets the finding be approved, but adds the
+     first tolerance set by a filter's design rather than by rounding.
+   - **B. Leave it as a draft:** no new kind of tolerance, and the shift stays
+     written down but unverified.
+   - Suggested: A, with the tolerance taken from the filter's documented
+     attenuation and not from rubato's results.
+4. **Does a gap close when another crate is right?** (new in part 94). The gap
+   map scores each function by its most downloaded crate. 10 of the 14
+   special-function gaps have another crate here that is right at every
+   dataset point.
+   - **A. Keep scoring the most downloaded crate** (now): shows what most
+     people run into, but asks for fixes where switching crates is enough.
+   - **B. Score the best crate:** step 2 falls from 102.0 to 24.0 and the
+     total from 788.1 to 710.1, and the work moves to functions with no right
+     version, but the widely used wrong versions drop out of sight.
+   - Suggested: A for the score, with the right alternative named next to it
+     (`docs/gap-map.md`, "Part 94").
+5. **Should the held statrs patch take in more functions?** (new in part 94).
+   `ln_beta`, `beta`, `binomial`, `logistic`, `logit` and `ln_gamma` at
+   subnormal x (findings 115, 139, 153, 084, 142, 150) are verified wrong and
+   in no planned part.
+   - **A. Add one part for them after Milestone 12:** the patch then covers
+     every special function found wrong in statrs, but it grows, and a larger
+     patch is harder for the statrs authors to review.
+   - **B. Leave them:** no more work, and users are pointed to the right
+     alternatives in `docs/gap-map.md`, "Part 94" (num-integer for
+     `binomial`), but statrs itself stays wrong.
+   - Suggested: A.
 
 ## Decisions recorded (owner, 2026-10-14)
 

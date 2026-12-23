@@ -382,6 +382,36 @@ fn puruspe_matches_reference() {
         }
         .run(jn),
         Check {
+            function: "puruspe::Jn",
+            dataset: "j0",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(puruspe::Jn(0, p.scalar("x")))),
+        Check {
+            function: "puruspe::Jn",
+            dataset: "j0_large",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(puruspe::Jn(0, p.scalar("x")))),
+        Check {
+            function: "puruspe::Jn",
+            dataset: "j1",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(puruspe::Jn(1, p.scalar("x")))),
+        Check {
+            function: "puruspe::Jn",
+            dataset: "j1_large",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(puruspe::Jn(1, p.scalar("x")))),
+        Check {
+            function: "puruspe::Kn",
+            dataset: "k0",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(puruspe::Kn(0, p.scalar("x")))),
+        Check {
             function: "puruspe::Jnu_Ynu",
             dataset: "jv",
             expected: &[Expected {
