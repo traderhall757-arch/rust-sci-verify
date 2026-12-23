@@ -9980,3 +9980,269 @@ def test_t_tolerance_is_within_reach_of_a_double_evaluation():
         assert abs(log - true_log) <= functions.T_LOGPDF.tolerance * abs(true_log), (df, x)
         checked += 1
     assert checked == 13 * 49
+
+
+# --- correlation tests: Pearson, Spearman, Kendall ------------------------------
+
+
+def _correlation_points(spec):
+    return [p for p in spec.grid() if not spec.input_tags(*p)]
+
+
+def test_correlation_constant_samples_are_tagged():
+    # A constant sample gives 0 / 0; the grids hold x, y, both and a value (0.1)
+    # whose rounded mean differs from it.
+    for spec in (functions.PEARSONR, functions.SPEARMANR, functions.KENDALLTAU):
+        tagged = [p[:2] for p in spec.grid() if spec.input_tags(*p)]
+        assert tagged == list(functions._CORR_CONSTANT)
+        assert all(functions._corr_tags(*p[:2]) == [] for p in _correlation_points(spec))
+    assert sum([0.1, 0.1, 0.1]) / 3 != 0.1
+
+
+def test_correlation_grids_have_the_cases_they_describe():
+    pearson = _correlation_points(functions.PEARSONR)
+    with mpmath.workdps(50):
+        rs = [functions._mp_pearsonr(mp(*x), mp(*y), mpmath.mpf(a))[0] for x, y, a in pearson]
+    assert {-1, 0, 1} <= set(rs)
+    assert min(rs) == -1 and 0.04 < min(abs(r) for r in rs if r) < 0.05
+    ties = [p for p in _correlation_points(functions.SPEARMANR) if len(set(p[0])) < len(p[0])]
+    assert len(ties) == 36
+    for x, y in functions.PEARSONR_NEAR.grid():
+        sxx, syy, sxy = functions._corr_sums(x, y)
+        assert 1e-17 < 1 - sxy * sxy / (sxx * syy) < 1.2e-12
+
+
+@pytest.mark.parametrize("point", _correlation_points(functions.PEARSONR)[::3])
+def test_pearsonr_statistic_matches_the_centred_formula(point):
+    # r from deviations about the mean in mpmath, against the exact raw sums.
+    x, y, alt = point
+    with mpmath.workdps(80):
+        xs, ys = mp(*x), mp(*y)
+        r, _ = functions._mp_pearsonr(xs, ys, mpmath.mpf(alt))
+        mx, my = mpmath.fsum(xs) / len(xs), mpmath.fsum(ys) / len(ys)
+        dx, dy = [v - mx for v in xs], [v - my for v in ys]
+        norm = mpmath.sqrt(mpmath.fdot(dx, dx) * mpmath.fdot(dy, dy))
+        assert abs(r - mpmath.fdot(dx, dy) / norm) < mpmath.mpf(10) ** -60
+
+
+def _null_tail(n, r, e):
+    """P(R >= r) for r >= 0 from the null density of r itself (Fisher 1915),
+    (1 - u^2)^((n - 4) / 2) / B(1/2, (n - 2) / 2), without Student's t; e = 1 - r^2.
+    Closed forms for n = 3 (arcsine law) and n = 4 (uniform on [-1, 1])."""
+    if n == 3:
+        return mpmath.asin(mpmath.sqrt(e)) / mpmath.pi
+    if n == 4:
+        return e / (1 + r) / 2
+    # u = 1 - (1 - r) s: smooth on [0, 1] up to a power of s at 0.
+    d = e / (1 + r)
+    k = mpmath.mpf(n - 4) / 2
+    integral = mpmath.quad(lambda s: s**k * (2 - d * s) ** k, [0, 1])
+    return d ** (k + 1) * integral / mpmath.beta(0.5, mpmath.mpf(n - 2) / 2)
+
+
+@pytest.mark.parametrize(
+    "spec", [functions.PEARSONR, functions.PEARSONR_NEAR, functions.SPEARMANR], ids=lambda s: s.name
+)
+def test_correlation_pvalues_match_the_null_density_of_r(spec):
+    tails = {}  # by n and r: the alternatives share the integral
+    for x, y, *rest in _correlation_points(spec):
+        alt = rest[0] if rest else 0.0
+        with mpmath.workdps(35):
+            out = spec.mpmath_fn(mp(*x), mp(*y), *mp(*rest))
+            p = out[1] if rest else out
+            if spec is functions.SPEARMANR:
+                x, y = functions._mwu_twice_ranks(x), functions._mwu_twice_ranks(y)
+            sxx, syy, sxy = functions._corr_sums(x, y)
+            e = functions._mp_fraction(1 - Fraction(sxy * sxy) / (sxx * syy))
+            if (len(x), e) not in tails:
+                tails[len(x), e] = _null_tail(len(x), mpmath.sqrt(1 - e), e)
+            tail = tails[len(x), e]
+            if alt == 0:
+                expected = 2 * tail
+            else:
+                expected = tail if alt * sxy >= 0 else 1 - tail
+            assert close(p, expected, digits=25)
+
+
+def test_pearsonr_rounding_bounds_match_the_tolerance_reasons():
+    with mpmath.workdps(30):
+        bounds = [
+            (functions.pearsonr_rounding_bounds(*p), p)
+            for p in _correlation_points(functions.PEARSONR)
+        ]
+        near = [
+            functions.pearsonr_rounding_bounds(x, y, 0.0)[1]
+            for x, y in functions.PEARSONR_NEAR.grid()
+        ]
+    worst, point = max(((b[1], p) for b, p in bounds), key=lambda v: v[0])
+    assert 6.9e-13 < worst <= functions.PEARSONR.tolerance
+    assert len(point[0]) == 30 and point[0][0] == 9.5
+    assert 9.2e-14 < max(b[0] for b, _ in bounds) < 9.3e-14
+    assert 4.8e-7 < max(near) <= functions.PEARSONR_NEAR.tolerance
+
+
+def _careful_pearsonr(x, y, alternative):
+    """Pearson's test in plain doubles, 1 - r^2 from the residuals of the regression
+    line: the samples scaled by powers of two, deviations with a second pass for the
+    rounded mean, correctly rounded sums, and SciPy's incomplete beta function."""
+    import scipy.special as sc
+
+    def deviations(v):
+        k = math.frexp(max(abs(a) for a in v))[1]
+        v = [math.ldexp(a, -k) for a in v]
+        mean = math.fsum(v) / len(v)
+        d = [a - mean for a in v]
+        rest = math.fsum(d) / len(d)
+        return [a - rest for a in d]
+
+    dx, dy = deviations(x), deviations(y)
+    sxx, syy = math.fsum(a * a for a in dx), math.fsum(b * b for b in dy)
+    sxy = math.fsum(a * b for a, b in zip(dx, dy, strict=True))
+    slope = sxy / sxx
+    residual = math.fsum((b - slope * a) ** 2 for a, b in zip(dx, dy, strict=True))
+    both = float(sc.betainc((len(x) - 2) / 2, 0.5, residual / syy))
+    p = both if alternative == 0 else both / 2 if alternative * sxy >= 0 else 1 - both / 2
+    return sxy / math.sqrt(sxx * syy), p
+
+
+def _relative_error(value, true):
+    return 0.0 if value == true else abs(value - true) / max(abs(true), 2.2250738585072014e-308)
+
+
+def test_a_careful_double_evaluation_meets_the_pearsonr_tolerances():
+    # The tolerances are attainable without extra precision, near |r| = 1 too, and
+    # the exact cases (r = 0 and +-1) come out exactly.
+    with mpmath.workdps(50):
+        for x, y, alt in _correlation_points(functions.PEARSONR):
+            exact = functions._mp_pearsonr(mp(*x), mp(*y), mpmath.mpf(alt))
+            got = _careful_pearsonr(x, y, alt)
+            errors = [_relative_error(v, to_f64(t)) for v, t in zip(got, exact, strict=True)]
+            assert max(errors) < 0.1 * functions.PEARSONR.tolerance
+            if functions.pearsonr_rounding_bounds(x, y, alt) == (0.0, 0.0):
+                assert errors == [0.0, 0.0]
+        for x, y in functions.PEARSONR_NEAR.grid():
+            _, exact = functions._mp_pearsonr(mp(*x), mp(*y), mpmath.mpf(0))
+            error = _relative_error(_careful_pearsonr(x, y, 0.0)[1], to_f64(exact))
+            assert error < 0.2 * functions.PEARSONR_NEAR.tolerance
+
+
+def test_spearmanr_statistic_matches_the_difference_formula_and_counted_ranks():
+    for x, y, alt in _correlation_points(functions.SPEARMANR):
+        n = len(x)
+
+        def ranks(v):
+            return [Fraction(2 * sum(b < a for b in v) + sum(b == a for b in v) + 1, 2) for a in v]
+
+        rx, ry = ranks(x), ranks(y)
+        with mpmath.workdps(50):
+            rho, _ = functions._mp_spearmanr(mp(*x), mp(*y), mpmath.mpf(alt))
+            d2 = sum((a - b) ** 2 for a, b in zip(rx, ry, strict=True))
+            if len(set(x)) == len(set(y)) == n:
+                # No ties: 1 - 6 sum d^2 / (n (n^2 - 1)) (Spearman 1904).
+                expected = functions._mp_fraction(1 - 6 * d2 / (n * (n * n - 1)))
+            else:
+                # Ties: (A + B - sum d^2) / (2 sqrt(A B)), A and B the sums of
+                # squared rank deviations (Kendall 1970, eq. 3.7).
+                mean = Fraction(n + 1, 2)
+                a = sum((r - mean) ** 2 for r in rx)
+                b = sum((r - mean) ** 2 for r in ry)
+                expected = functions._mp_fraction((a + b - d2) / 2)
+                expected /= mpmath.sqrt(functions._mp_fraction(a * b))
+            assert abs(rho - expected) < mpmath.mpf(10) ** -45
+
+
+def test_spearmanr_rounding_bound_matches_the_tolerance_reason():
+    with mpmath.workdps(30):
+        worst, point = max(
+            (functions.spearmanr_rounding_bound(*p), p)
+            for p in _correlation_points(functions.SPEARMANR)
+        )
+    assert 1.08e-12 < worst <= functions.SPEARMANR.tolerance
+    assert len(point[0]) == 100 and point[0][:2] == (0.0, 1.0)
+
+
+def test_a_careful_double_evaluation_meets_the_spearmanr_tolerance():
+    # 1 - rho^2 from the doubled ranks' whole-number sums, all below 2^53.
+    import scipy.special as sc
+
+    with mpmath.workdps(50):
+        for x, y, alt in _correlation_points(functions.SPEARMANR):
+            n = len(x)
+            sums = functions._corr_sums(
+                functions._mwu_twice_ranks(x), functions._mwu_twice_ranks(y)
+            )
+            # n Sxx of doubled ranks is a multiple of 4 n; undo it to stay small.
+            sxx, syy, sxy = (float(v / (4 * n)) for v in sums)
+            assert all(float(v) == v / 1 for v in (sxx * syy * n * n, sxy * sxy * n * n))
+            e = (sxx * syy - sxy * sxy) / (sxx * syy)
+            both = float(sc.betainc((n - 2) / 2, 0.5, e))
+            p = both if alt == 0 else both / 2 if alt * sxy >= 0 else 1 - both / 2
+            exact = functions._mp_spearmanr(mp(*x), mp(*y), mpmath.mpf(alt))
+            got = (sxy / math.sqrt(sxx * syy), p)
+            errors = [_relative_error(v, to_f64(t)) for v, t in zip(got, exact, strict=True)]
+            assert max(errors) < 0.1 * functions.SPEARMANR.tolerance
+
+
+@pytest.mark.parametrize(
+    "x, y",
+    [
+        ((1, 2, 3, 4, 5), (3, 1, 4, 5, 2)),
+        ((1, 1, 2, 3, 3), (1, 2, 2, 2, 4)),
+        ((0, 0, 0, 1, 2, 2), (5, 5, 6, 6, 6, 7)),
+        ((1, 2, 2), (3, 3, 4)),
+    ],
+)
+def test_kendall_variance_matches_enumeration(x, y):
+    # The null variance of S, over every ordering of y against x, ties included.
+    values = [functions._kendall_s(x, p) for p in itertools.permutations(y)]
+    assert sum(values) == 0
+    var = Fraction(sum(v * v for v in values), len(values))
+    assert functions._kendall_var_s(x, y) == var
+
+
+def test_kendalltau_statistic_matches_other_definitions():
+    for x, y, variant, alt in _correlation_points(functions.KENDALLTAU):
+        n = len(x)
+        with mpmath.workdps(50):
+            tau, _ = functions._mp_kendalltau(x, y, mpmath.mpf(variant), mpmath.mpf(alt))
+            # tau-b is the correlation of the two sign matrices (Daniels 1944).
+            sx = [(a > b) - (a < b) for a in x for b in x]
+            sy = [(a > b) - (a < b) for a in y for b in y]
+            sxy = sum(a * b for a, b in zip(sx, sy, strict=True))
+            if variant == 0:
+                expected = (
+                    sxy / mpmath.sqrt(sum(a * a for a in sx)) / mpmath.sqrt(sum(b * b for b in sy))
+                )
+            else:
+                # sxy = 2 S; the largest S of an m x m table with equal cells on the
+                # diagonal is n^2 (m - 1) / (2 m) (Stuart 1953).
+                m = min(len(set(x)), len(set(y)))
+                expected = functions._mp_fraction(
+                    Fraction(sxy, 2) / (Fraction(n * n, 2) * (1 - Fraction(1, m)))
+                )
+            assert abs(tau - expected) < mpmath.mpf(10) ** -45
+
+
+def test_kendalltau_matches_the_scipy_documentation_and_the_normal_cdf():
+    # The example of SciPy's documentation: tau-b = -sqrt(2) / 3, p 0.2827454599327748.
+    x, y = (12.0, 2.0, 1.0, 12.0, 2.0), (1.0, 4.0, 7.0, 1.0, 0.0)
+    with mpmath.workdps(50):
+        tau, p = functions._mp_kendalltau(x, y, mpmath.mpf(0), mpmath.mpf(0))
+        assert close(tau, -mpmath.sqrt(2) / 3)
+        assert abs(p - mpmath.mpf("0.2827454599327748")) < 1e-15
+        for x, y, variant, alt in _correlation_points(functions.KENDALLTAU):
+            _, p = functions._mp_kendalltau(x, y, mpmath.mpf(variant), mpmath.mpf(alt))
+            z = functions._mp_kendall_z(x, y)
+            expected = 2 * mpmath.ncdf(-abs(z)) if alt == 0 else mpmath.ncdf(-alt * z)
+            assert close(p, expected, digits=35)
+
+
+def test_kendalltau_rounding_bound_matches_the_tolerance_reason():
+    with mpmath.workdps(30):
+        worst, point = max(
+            (functions.kendalltau_rounding_bound(*p), p)
+            for p in _correlation_points(functions.KENDALLTAU)
+        )
+        assert 7.7 < abs(functions._mp_kendall_z(point[0], point[1])) < 7.8
+    assert 2.0e-13 < worst <= functions.KENDALLTAU.tolerance
+    assert len(point[0]) == 30 and point[0][:2] == (0.0, 1.0)

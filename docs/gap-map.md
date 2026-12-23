@@ -1703,3 +1703,58 @@ part 62 had not listed as `other_matches`.
 - The total goes from 788.1 to 790.1 and step 1 (statistics and
   distributions) from 419.0 to 421.0, still 52 rows. The order of the steps
   is unchanged.
+
+## Part 96: datasets for the correlation tests
+
+Part 96 (Milestone 10, roadmap step 1) built datasets for `pearsonr` (161
+points), `pearsonr_near` (16: samples within 1e-6 of a line, p-value only, with
+a tolerance of their own), `spearmanr` (153) and `kendalltau` (161: tau-b and
+tau-c, normal-approximation p-value), each with coefficient and p-value. It
+checked both full matches of the three rows: anofox-statistics 0.10.1 in the new
+`check-anofox-statistics` (its tests are two-sided only, so only those points)
+and scirs2-stats 0.6.6.
+
+| Row | anofox-statistics | scirs2-stats |
+|---|---|---|
+| `pearsonr` | wrong at 9 of 61 (088, 169, 170) | wrong at 58 of 161 (171, 173, 174) |
+| `pearsonr`, near a line | wrong at 16 of 16 (088) | wrong at 16 of 16 (173) |
+| `spearmanr` | wrong at 6 of 59 (088, 170) | wrong at 58 of 153 (171, 173) |
+| `kendalltau` | wrong at 51 of 67 (100, 170) | wrong at 101 of 161 (171, 172) |
+
+- **The coefficients are right in both crates** wherever the samples are neither constant nor of
+  extreme size, except scirs2-stats's tau-c (172). The p-values are the problem.
+- **Drafts 088 and 100 are approved, with corrections.** 088: the digits are
+  lost in `1 - r * r`, not in statrs's t distribution, and SciPy loses them too.
+  Both drafts had recorded that constant input gives 0 and p = 1 as a convention
+  difference; by `docs/conventions.md` a finite value where a function is
+  undefined is crate wrong, so it is now finding 170 (high, as 003 and 018).
+- **New:** 169 (high: anofox-statistics `pearson` for values below 1e-155 or above 1e154), 170,
+  171 (high: scirs2-stats returns p = 1 for one-sided tests against the
+  coefficient's sign, and for rank tests at n = 3), 172 (high: scirs2-stats
+  `kendalltau` with ties, and tau-c), 173 (high: 088's loss in scirs2-stats),
+  174 (high: scirs2-stats `pearsonr` gives r = 0 and p = 1 for values above 1e77, and an error
+  below 1e-8).
+- **What to use:** for two-sided tests anofox-statistics, checking for constant samples first and
+  not relying on p-values of samples with 1 - r^2 below 1e-2 (its Kendall
+  p-values have 10 digits); for Kendall without ties scirs2-stats is right to full precision,
+  two-sided and with the sign. Neither crate is right for one-sided tests against the sign: take 1 minus
+  the other side.
+- Not covered: Kendall's exact p-value, SciPy's default for up to 33 values
+  without ties (no crate here computes it), anofox-statistics's tau-a (SciPy has none), confidence
+  intervals, n = 2 (no degrees of freedom), NaN or infinite values, and exact lines whose values are not
+  whole numbers (double precision cannot tell them from near lines).
+  `kendalls` 1.0.0 and the coefficient-only crates of part 62 are partial matches and
+  were not added.
+
+### Effect on the scores
+
+- The three rows go to basis `dataset here, crate wrong` and next step `fix
+  (verified)`; 64 rows, worth 551.0, now have that next step.
+- `pearsonr` keeps gap 3 and the top score, 39.0. `spearmanr` (8 packages) goes
+  from gap 1 to 3 and from rank 37 to 3 (24.0), `kendalltau` (6) from gap 1 to 3
+  and from rank 44 to 8 (18.0). For `kendalltau` that rests on finding 170 (constant
+  samples) alone; `spearmanr` is at gap 3 through 088 as well. Whether made-up values
+  for constant samples should count that much is question 6 for the owner
+  (`docs/status.md`).
+- The total goes from 790.1 to 818.1 and step 1 (statistics and distributions)
+  from 421.0 to 449.0, still 52 rows. The order of the steps is unchanged.

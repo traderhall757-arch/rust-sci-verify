@@ -3098,7 +3098,7 @@ _Updated at the end of every session. Start here._
 
 - **Milestone 10, statistics datasets** (owner, 2026-12-23; parts 95 to 102,
   one at a time, each merging its own PR):
-  - **Part 95** (this PR): the density functions. **Datasets:** `norm_pdf` and
+  - **Part 95** ([PR #120](https://github.com/traderhall757-arch/rust-sci-verify/pull/120), merged): the density functions. **Datasets:** `norm_pdf` and
     `norm_logpdf` (687 points each: the `norm_cdf` grid, tenths, the edges at
     37.52, 38.57 and 1.9e154; tolerance 1e-13, the pdf's from rounding
     x^2 / 2), `t_pdf` and `t_logpdf` (1,470 each: 30 values of df from 1e-5
@@ -3135,6 +3135,40 @@ _Updated at the end of every session. Start here._
     (`docs/gap-map.md`, "Part 95", with what is not covered). No existing
     tolerance or convention changed; no patches written. Nothing went to any
     other project; next finding number 169.
+  - **Part 96** (this PR): the correlation tests. **Datasets** (coefficient and
+    p-value): `pearsonr` (161 points: n = 3 to 100, r from -1 to 1, exact lines
+    and r = 0 in whole numbers, one sample scaled from 1e-200 to 1e200; tolerance
+    1e-12), `pearsonr_near` (16: samples 1e-6 to 1e-8 off a line, 1 - r^2 from 1e-17 to
+    1e-12, p-value only; 5e-7), `spearmanr` (153, with ties and with two
+    neighbours swapped; 2e-12) and `kendalltau` (161: tau-b and tau-c, the
+    normal-approximation p-value; 5e-13). Constant samples are tagged pole
+    (0 / 0). The tolerances follow the rule of `ttest_1samp` (condition numbers
+    in the data, tested); near |r| = 1 they allow what forming 1 - r^2 from
+    the residuals costs, not what subtracting the rounded r^2 from 1 costs, and
+    a plain double evaluation in the tests meets them. SciPy itself
+    fails 40 points: every one of `pearsonr_near`, and p = 1.3e-8 instead of 0
+    for [1, 2, 3] against [2, 4, 6]. **Independent checks:** the null density of r itself,
+    the rank-difference formula, the sign-matrix definition of tau-b, the variance
+    of S over every ordering, SciPy's documented example. **Crates:**
+    anofox-statistics 0.10.1 in the new `check-anofox-statistics` (two-sided only):
+    `pearson` wrong at 25 of 77 points, `spearman` 6 of 59, `kendall` 51 of 67;
+    scirs2-stats 0.6.6 in `check-scirs2-stats`: `pearsonr` 74 of 177, `spearmanr` 58
+    of 153, `kendalltau` 101 of 161. **Findings approved:** the drafts 088 (high,
+    corrected: the digits are lost in 1 - r^2, not in statrs) and 100 (low); both
+    had called made-up values for constant samples a convention, which the
+    conventions do not allow: now 170. **New findings** (all approved, all high): 169
+    (anofox-statistics `pearson` for values below 1e-155 or above 1e154), 170
+    (anofox-statistics: 0 and p = 1 for constant samples), 171 (scirs2-stats: p = 1 for one-sided
+    tests against the sign, and for rank tests at n = 3), 172 (scirs2-stats
+    `kendalltau` with ties, and tau-c), 173 (scirs2-stats: 088's loss), 174 (scirs2-stats
+    `pearsonr` for values above 1e77 or below 1e-8). Off-grid scans: seeds
+    9601 to 9608. Gap map: `spearmanr` and `kendalltau` gap 1 to 3, total 790.1 to
+    818.1 (`docs/gap-map.md`, "Part 96", with what is not covered). Harness:
+    `locked_version`, which names the reports, now takes the version the check
+    crates use when a crate is locked twice (anofox-statistics brings in
+    statrs 0.18.0 next to 0.19.1). No existing
+    tolerance or convention changed; no patches written. Nothing went to any
+    other project; next finding number 175.
 
 ## Next
 
@@ -3215,8 +3249,9 @@ _Updated at the end of every session. Start here._
      117, listed in `docs/roadmap.md`, "Milestones 10 to 12", one at a time
      and in that order, each merging its own PR. A piece that needs the
      owner's decision is left out, added to "Questions for the owner" below,
-     and the run goes on. Part 95 is **done** (see above). **Next:**
-     part 96, `pearsonr`, `spearmanr` and `kendalltau` (drafts 088 and 100).
+     and the run goes on. Parts 95 and 96 are **done** (see above).
+     **Next:** part 97, `linregress`, `skew` and `gmean` (drafts 101, 102 and 118).
+     Draft 102 also calls a 0 for constant data a convention; see finding 170.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
@@ -3224,7 +3259,7 @@ _Updated at the end of every session. Start here._
      (part 85), the new 145 and 146 (part 86), 087, 115 and 139 and the
      new 150 (part 90), 140 and 141 (part 91), 084, 134 and 142 (part 92), the
      new 151 (part 93), 152 to 161 (part 94), 082, 083 and the new 162 to
-     168 (part 95).
+     168 (part 95), 088, 100 and the new 169 to 174 (part 96).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3337,6 +3372,20 @@ the pull request that applies it.
      082, 083, 162, 163, 164). They would need Loader's saddle-point forms, so A
      would then be two parts rather than one.
    - Suggested: A.
+6. **How serious is a made-up result for constant input?** (new in part 96).
+   With a constant sample a correlation is 0 / 0. anofox-statistics returns 0 with p = 1 there
+   (finding 170), and draft 102 (skewness, part 97) has the same.
+   - **A. Count it as crate wrong, high severity** (now): this is what the
+     conventions say for undefined points (findings 003 and 018), and a caller gets no
+     sign that the data were unusable. But it lifts `kendalltau` from gap 1 to 3 (12.0 of the total
+     score) although nothing else in it is off by more than 1e-10.
+   - **B. Count it as crate wrong, medium severity:** still a finding, but a
+     harmless-looking "no correlation" weighs less than a wrong number for good data; `kendalltau`
+     goes to gap 2 (12.0 instead of 18.0). It needs a new line in the severity rule of
+     `findings/README.md`.
+   - **C. Accept it as a convention difference**, as the drafts did: no finding, but then a finite
+     value at an undefined point would be allowed here and not elsewhere.
+   - Suggested: A, because one rule for all functions is easier to trust.
 
 ## Decisions recorded (owner, 2026-10-14)
 
