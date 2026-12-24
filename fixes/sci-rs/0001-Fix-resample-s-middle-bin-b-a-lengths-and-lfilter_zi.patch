@@ -1,4 +1,4 @@
-From 8810ff5250cfe615f86f62243dfa17e3d19efb0f Mon Sep 17 00:00:00 2001
+From 9dc3a07eb448ffc5b7d38f68f33dd510d8aeeced Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 24 Dec 2026 19:13:21 +0000
 Subject: [PATCH] Fix resample's middle bin, b/a lengths and lfilter_zi of a
@@ -7,7 +7,8 @@ Subject: [PATCH] Fix resample's middle bin, b/a lengths and lfilter_zi of a
 This patch fixes silently wrong values in `resample`, a panic (debug) or
 write out of bounds (release) in `lfilter_zi_dyn` and `companion_dyn`, and
 the length of the b, a coefficients from `iirfilter_dyn` and `butter_dyn`.
-No function signature changes. The fixes are written from the definitions
+It also adds `try_sosfiltfilt_dyn`, which returns an error where
+`sosfiltfilt_dyn` panics. No existing function signature changes. The fixes are written from the definitions
 below; no code is copied from any library.
 
 ## resample
@@ -54,6 +55,17 @@ are poles and zeros, as in SciPy. The coefficients themselves are
 unchanged. Code that relies on the old length, for example by indexing up
 to 2 * order for a lowpass filter, has to change.
 
+## try_sosfiltfilt_dyn
+
+`sosfiltfilt_dyn` panics on a signal that is not longer than its padding,
+3 (2 n + 1 - k) samples for n sections, k of them of order 1, where
+`scipy.signal.sosfiltfilt` raises an error. It returns a plain `Vec`, so it
+cannot report one without breaking its callers. The new
+`try_sosfiltfilt_dyn` returns `Err(SignalTooShort { len, padlen })` there and
+the same values everywhere else. `sosfiltfilt_dyn` stays as it is, and its
+documentation now says when it panics; both take the padding from one
+private function.
+
 ## Checks
 
 On reference points computed with mpmath (50 and 100 digits), 0.4.1 is
@@ -61,13 +73,16 @@ wrong at 74 of 112 designs, 2 of 12 states and 110 of 189 resamplings;
 after the patch at none. The same holds for 4,000 random resamplings and
 4,000 random designs compared with SciPy, and 3,000 random filters compared
 with exact fractions; where 0.4.1 was right, the results are the same bits.
-Regression tests are added for each function.
+`try_sosfiltfilt_dyn` is right at all 17 points of its set, 2 of them
+errors, and on 4,000 random filters and signals compared with SciPy, half of
+them too short. Regression tests are added for each function.
 ---
- src/linalg/companion.rs               | 26 ++++++-
- src/signal/filter/design/iirfilter.rs | 83 ++++++++++++++++++++++-
- src/signal/filter/lfilter_zi.rs       | 27 ++++++--
- src/signal/resample.rs                | 98 ++++++++++++++++++++++-----
- 4 files changed, 207 insertions(+), 27 deletions(-)
+ src/linalg/companion.rs               |  26 +++++-
+ src/signal/filter/design/iirfilter.rs |  83 +++++++++++++++++-
+ src/signal/filter/lfilter_zi.rs       |  27 ++++--
+ src/signal/filter/sosfiltfilt.rs      | 120 ++++++++++++++++++++++++--
+ src/signal/resample.rs                |  98 +++++++++++++++++----
+ 5 files changed, 321 insertions(+), 33 deletions(-)
 
 diff --git a/src/linalg/companion.rs b/src/linalg/companion.rs
 index 1abbd37..6e4948a 100644
@@ -283,6 +298,162 @@ index 6c92df5..2002263 100644
 +        assert_relative_eq!(zi[0], 13. / 14., max_relative = 1e-14);
 +    }
  }
+diff --git a/src/signal/filter/sosfiltfilt.rs b/src/signal/filter/sosfiltfilt.rs
+index e40b88e..6c0626f 100644
+--- a/src/signal/filter/sosfiltfilt.rs
++++ b/src/signal/filter/sosfiltfilt.rs
+@@ -1,4 +1,4 @@
+-use core::{borrow::Borrow, cmp::min, iter::Sum, ops::SubAssign};
++use core::{borrow::Borrow, cmp::min, fmt, iter::Sum, ops::SubAssign};
+ use nalgebra::{DVector, RealField, Scalar};
+ use num_traits::{Float, One, Zero};
+ 
+@@ -7,11 +7,76 @@ use super::{design::Sos, pad, sosfilt_dyn, sosfilt_zi_dyn, Pad};
+ #[cfg(feature = "alloc")]
+ use alloc::vec::Vec;
+ 
++///
++/// The error of [`try_sosfiltfilt_dyn`]: the signal is not longer than the
++/// samples that are added at each end.
++///
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct SignalTooShort {
++    /// The number of samples in the signal
++    pub len: usize,
++    /// The number of samples added at each end; `len` must be greater
++    pub padlen: usize,
++}
++
++impl fmt::Display for SignalTooShort {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(
++            f,
++            "the length of the signal ({}) must be greater than the padding ({})",
++            self.len, self.padlen
++        )
++    }
++}
++
++#[cfg(feature = "std")]
++impl std::error::Error for SignalTooShort {}
++
++///
++/// The number of taps of the filter `sos` that sets the padding, as in SciPy:
++/// sections of order 1 count one less.
++///
++fn sosfiltfilt_ntaps<F: RealField + Copy>(sos: &[Sos<F>]) -> usize {
++    let bzeros = sos.iter().filter(|s| s.b[2] == F::zero()).count();
++    let azeros = sos.iter().filter(|s| s.a[2] == F::zero()).count();
++    2 * sos.len() + 1 - min(bzeros, azeros)
++}
++
++///
++/// A forward-backward digital filter using cascaded second-order sections,
++/// which returns an error for a signal that is too short
++///
++/// The same as [`sosfiltfilt_dyn`], except that a signal that is not longer
++/// than the padding is an error, as in SciPy, and not a panic. The padding is
++/// 3 * (2 * n + 1 - k) samples for n sections, k of them of order 1 (with a
++/// zero `b[2]` and `a[2]`).
++///
++/// <https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.sosfiltfilt.html#scipy.signal.sosfiltfilt>
++///
++#[inline]
++pub fn try_sosfiltfilt_dyn<YI, F>(y: YI, sos: &[Sos<F>]) -> Result<Vec<F>, SignalTooShort>
++where
++    F: RealField + Copy + PartialEq + Scalar + Zero + One + Sum + SubAssign,
++    YI: Iterator,
++    YI::Item: Borrow<F>,
++{
++    let y = y.map(|yi| *yi.borrow()).collect::<Vec<F>>();
++    let (len, padlen) = (y.len(), 3 * sosfiltfilt_ntaps(sos));
++    if len <= padlen {
++        return Err(SignalTooShort { len, padlen });
++    }
++    Ok(sosfiltfilt_dyn(y.iter(), sos))
++}
++
+ ///
+ /// A forward-backward digital filter using cascaded second-order sections
+ ///
+ /// <https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.sosfiltfilt.html#scipy.signal.sosfiltfilt>
+ ///
++/// # Panics
++///
++/// If the signal is not longer than the padding, for which
++/// [`try_sosfiltfilt_dyn`] returns an error.
+ ///
+ #[inline]
+ pub fn sosfiltfilt_dyn<YI, F>(y: YI, sos: &[Sos<F>]) -> Vec<F>
+@@ -20,11 +85,7 @@ where
+     YI: Iterator,
+     YI::Item: Borrow<F>,
+ {
+-    let n = sos.len();
+-    let ntaps = 2 * n + 1;
+-    let bzeros = sos.iter().filter(|s| s.b[2] == F::zero()).count();
+-    let azeros = sos.iter().filter(|s| s.a[2] == F::zero()).count();
+-    let ntaps = ntaps - min(bzeros, azeros);
++    let ntaps = sosfiltfilt_ntaps(sos);
+     let y = y.map(|yi| *yi.borrow()).collect::<Vec<F>>();
+     let y_len = y.len();
+     let x = DVector::<F>::from_vec(y);
+@@ -59,8 +120,55 @@ where
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use approx::assert_relative_eq;
+     use dasp_signal::{rate, Signal};
+ 
++    #[test]
++    fn a_short_signal_is_an_error() {
++        // scipy.signal.butter(2, 0.3, output='sos')
++        let second = Sos::new(
++            [
++                0.13110643991662593,
++                0.26221287983325187,
++                0.13110643991662593,
++            ],
++            [1., -0.7477891782585811, 0.27221493792500407],
++        );
++        // scipy.signal.butter(1, 0.3, output='sos')
++        let first = Sos::new(
++            [0.33754015188354686, 0.33754015188354686, 0.],
++            [1., -0.32491969623290634, 0.],
++        );
++        let x: Vec<f64> = (0..20).map(f64::from).collect();
++        // sosfiltfilt raises ValueError up to these lengths
++        for (sos, padlen) in [
++            (&[second][..], 9),
++            (&[first], 6),
++            (&[first, second], 12),
++            (&[second, second], 15),
++        ] {
++            for len in [0, 1, padlen] {
++                let error = try_sosfiltfilt_dyn(x[..len].iter(), sos);
++                assert_eq!(error, Err(SignalTooShort { len, padlen }));
++            }
++            let y = try_sosfiltfilt_dyn(x[..padlen + 1].iter(), sos).unwrap();
++            assert_eq!(y, sosfiltfilt_dyn(x[..padlen + 1].iter(), sos));
++        }
++        // sosfiltfilt(sos, np.arange(10.))[0]
++        let y = try_sosfiltfilt_dyn(x[..10].iter(), &[second]).unwrap();
++        assert_relative_eq!(y[0], 1.6831835515579838e-4, max_relative = 1e-10);
++    }
++
++    #[cfg(feature = "std")]
++    #[test]
++    fn the_error_names_both_lengths() {
++        let error: Box<dyn std::error::Error> = Box::new(SignalTooShort { len: 4, padlen: 9 });
++        assert_eq!(
++            error.to_string(),
++            "the length of the signal (4) must be greater than the padding (9)"
++        );
++    }
++
+     #[cfg(feature = "std")]
+     #[test]
+     fn can_sosfiltfilt() {
 diff --git a/src/signal/resample.rs b/src/signal/resample.rs
 index 9296c1d..8f8bb83 100644
 --- a/src/signal/resample.rs

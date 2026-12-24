@@ -2359,7 +2359,7 @@ crates; `butter`, `iirfilter` and `lfilter_zi` keep their next step `fix
   `lfilter_zi` (126) are right at every point of their datasets, and so is
   sci-rs's `resample` (145), the second match of a row that rubato holds
   (draft 098, part 119).
-- `sosfiltfilt` (144) is not in the patch: it needs an API change (question 16).
+- `sosfiltfilt` (144): the patch adds `try_sosfiltfilt_dyn`, right at all 17 points; `sosfiltfilt_dyn` still panics on short signals (answer 16).
 
 ## Part 112: the scirs2-signal patch, first part
 

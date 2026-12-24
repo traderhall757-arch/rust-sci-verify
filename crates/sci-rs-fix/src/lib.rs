@@ -1,10 +1,11 @@
 //! Items of sci-rs 0.4.1 with the fix in `fixes/sci-rs/` applied, so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/095-sci-rs-butter-ba-length.md`,
-//! `findings/126-sci-rs-lfilter-zi-length-one.md` and
+//! `findings/126-sci-rs-lfilter-zi-length-one.md`,
+//! `findings/144-sci-rs-sosfiltfilt-short-signal.md` and
 //! `findings/145-sci-rs-resample-bins.md`.
 //!
-//! The patch changes four functions:
+//! The patch changes four functions and adds one:
 //! - [`signal::filter::design::iirfilter_dyn`]: the b, a output has one
 //!   coefficient more than the filter has zeros and poles, without the
 //!   zeros the release appends. [`signal::filter::design::butter_dyn`],
@@ -17,14 +18,14 @@
 //! - [`signal::resample::resample`]: keeps the middle frequency bin for an
 //!   odd number of bins and adds the two bins that become one when it
 //!   reduces to an even number of samples.
-//!
-//! Not in the patch: `sosfiltfilt_dyn`, which panics on a signal not longer
-//! than its padding (finding 144). It returns a plain `Vec`, so reporting an
-//! error takes a change of the public API (`docs/status.md`, question 16).
+//! - [`signal::filter::try_sosfiltfilt_dyn`], new: an error for a signal not
+//!   longer than the padding. [`signal::filter::sosfiltfilt_dyn`] returns a
+//!   plain `Vec` and still panics there: it keeps its signature so that no
+//!   caller breaks (owner, 2026-12-24; `docs/status.md`, answer 16).
 //!
 //! The module paths follow sci-rs's. The filter types and the functions
 //! that the copies call without change (the band transforms, `zpk2tf_dyn`,
-//! `zpk2sos_dyn`) are sci-rs's own.
+//! `zpk2sos_dyn`, `pad`, `sosfilt_dyn`, `sosfilt_zi_dyn`) are sci-rs's own.
 //!
 //! **Source and license.** The items listed in `Cargo.toml` under
 //! `[package.metadata.rsv.fix]` are copied verbatim from sci-rs 0.4.1
@@ -40,13 +41,13 @@
 //! Signal Processing, the sampling of a periodic signal).
 //!
 //! **Verified accuracy** (`reports/sci-rs-fix-0.1.0.md`, every point of the
-//! datasets right): the error relative to max(|value|, scale), with the
+//! datasets right but the 2 short signals for `sosfiltfilt_dyn`): the error relative to max(|value|, scale), with the
 //! scale of each dataset's header, is
 //! at most 1e-15 for `butter_dyn`, 1e-14 for `iirfilter_dyn` (its gain; the
-//! zeros and poles less), 5e-15 for `lfilter_zi_dyn` and 5e-16 for
-//! `resample`. CI keeps each below its bound in
-//! `crates/check-sci-rs/src/fix.rs`. Off the grid (findings 095, 126 and
-//! 145, "Fix"): 11,000 random inputs, none wrong.
+//! zeros and poles less), 5e-15 for `lfilter_zi_dyn`, 5e-16 for
+//! `resample` and 1e-16 for the two `sosfiltfilt` functions. CI keeps each below its bound in
+//! `crates/check-sci-rs/src/fix.rs`. Off the grid (findings 095, 126, 144
+//! and 145, "Fix"): 15,000 random inputs, none wrong.
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.

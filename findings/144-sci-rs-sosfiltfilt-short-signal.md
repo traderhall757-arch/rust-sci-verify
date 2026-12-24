@@ -52,10 +52,25 @@ outputs (`docs/conventions.md`, array rule 3): an error is the accepted answer, 
 
 ## Fix
 
-Not fixed. Part 111 (2026-12-24) left it out of the sci-rs patch: the function
-returns a plain `Vec<F>`, so reporting an error takes a change of the public
-API, which the owner decides (`docs/status.md`, question 16). Until then,
-callers can check the length first: more than 3 (2 n + 1 - k) samples.
+Milestone 12, part 111 (2026-12-24): [the sci-rs patch](../fixes/sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch),
+held, not submitted (rule 8), adds `try_sosfiltfilt_dyn`: it returns
+`Err(SignalTooShort { len, padlen })` for a signal not longer than the padding
+and otherwise what `sosfiltfilt_dyn` returns. The owner chose a second function
+over a new signature for the old one (`docs/status.md`, answer 16), so that no
+caller breaks. **`sosfiltfilt_dyn` itself is not fixed:** it still panics, which
+its documentation now says, and its 2 points stay expected failures in the fix
+crate too.
+
+Checked as `sci_rs_fix::signal::filter::try_sosfiltfilt_dyn`
+([reports/sci-rs-fix-0.1.0.md](../reports/sci-rs-fix-0.1.0.md)): all 17 points
+right (15 values, worst 2.4e-17; 2 errors where the result is undefined), and
+the release's bits wherever the release returns.
+
+Off-grid (scratch scan, numpy `default_rng(11104)`): 4,000 random Butterworth
+designs (orders 1 to 6, the four band types, sections from SciPy) on standard
+normal signals of a random length, half of them up to the padding: an error at
+all 2,050 where SciPy raises `ValueError` and at no other, values at the other
+1,950 within 1.9e-13 of SciPy's, relative to the largest sample.
 
 ## Notes
 
