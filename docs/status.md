@@ -3426,9 +3426,9 @@ _Updated at the end of every session. Start here._
     full:** 145 (`resample`: 110 of 189 points failed, now none), 126
     (`lfilter_zi_dyn`, and `companion_dyn`, which wrote out of bounds itself:
     2 of 12, now none) and 095 (`butter_dyn`, `iirfilter_dyn`: 74 of 112, now
-    none); worst error 3.8e-15 at a tolerance of 1e-13. **Not fixed:** 144
-    (`sosfiltfilt_dyn` panics on a short signal, 2 of 17 points), which needs
-    a change of the public API: new question 16. **Off the grid:** 4,000
+    none); worst error 3.8e-15 at a tolerance of 1e-13. **144**
+    (`sosfiltfilt_dyn` panics on a short signal, 2 of 17 points) needed a change
+    of the public API, question 16, and followed in a second pull request (below). **Off the grid:** 4,000
     resamplings (seed 11101) and 4,000 designs (11102) against SciPy, 3,000
     filters (11103) against exact fractions: none wrong (the release: 2,659,
     2,526 and 278), and the release's bits wherever it was right. sci-rs's own
@@ -3446,6 +3446,13 @@ _Updated at the end of every session. Start here._
     crate's exact pin holds sci-rs and statrs back as well, so the weekly job
     does not try new releases of these. Nothing went to any other project;
     next finding number still 247.
+  - **Part 111, finding 144** (this PR, after the owner's answer to question 16): the
+    sci-rs patch adds `try_sosfiltfilt_dyn`, which returns an error for a signal not
+    longer than the padding: right at all 17 points of `sosfiltfilt` and on 4,000
+    random filters and signals (seed 11104). `sosfiltfilt_dyn` keeps its signature,
+    still panics at its 2 points (expected failures under 144 in the fix crate
+    too) and says so in its documentation. sci-rs's own suite passes with the patch (60
+    unit tests, 7 of them new). No gap changes (total 932.6). Nothing went to any other project.
   - **Part 112** (this PR): the first part of the scirs2-signal patch.
     `fixes/scirs2-signal/` (one patch against 0.6.6) and the new fix crate
     `crates/scirs2-signal-fix`, whose files have the paths of the upstream files so
@@ -3556,7 +3563,7 @@ _Updated at the end of every session. Start here._
      and the run goes on. Parts 95 to 102, Milestone 10, are **done** (see
      above, "Milestone 10 in sum"). Part 103, the first of Milestone 11 (array
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
-     signal fixes) is **done** except finding 144 (question 16), and part 112 (scirs2-signal `hilbert`, windows,
+     signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
      `detrend`) is **done**. **Next:** part 113 (`savgol_filter`, `resample_poly`, in the same patch).
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
@@ -3619,28 +3626,10 @@ _Updated at the end of every session. Start here._
 
 ## Questions for the owner
 
-Questions 1 to 15 were answered on 2026-12-24 ("Go with your
-picks", twice); the answers are the last two items of "Decisions recorded" below.
+None is open. Questions 1 to 16 were answered on 2026-12-24; the answers are
+the last three items of "Decisions recorded" below.
 A new question goes here with its options, their tradeoffs and a suggestion, and
 the work goes on without waiting (owner, 2026-12-23). The next number is 17.
-
-**16. How may a held patch let a function report an error that it cannot
-report now?** (part 111, finding 144.) sci-rs's `sosfiltfilt_dyn` returns a
-plain list of numbers, so on a signal that is too short it can only crash.
-Finding 069 (statrs quantiles at level 1) is the same kind of case, and later
-patches may meet more.
-
-- **a. Add a second function beside it** (suggested): a new
-  `try_sosfiltfilt_dyn` that returns a result or an error; the old one stays
-  and says in its documentation when it panics. No user's code breaks, and an
-  author can take it in a small release. The old function still panics, so its
-  2 points stay wrong; the new one passes all 17.
-- **b. Change the function itself** to return a result or an error. One right
-  function, and 144 is closed in full, but every program that calls it stops
-  compiling until it is changed, so it needs a breaking release and is the
-  likeliest to be refused.
-- **c. Leave it out of patches** and only record it. Least work; the crash
-  stays, and callers have to check the length themselves.
 
 ## Decisions recorded (owner, 2026-10-14)
 
@@ -3781,6 +3770,15 @@ patches may meet more.
      swings between them is not caught. The findings may report such cases.
   15. **The lambda that `boxcox` estimates** waits for the rules for solvers (part 116).
      Until then it has no verdict.
+- **Question 16 answered** (owner, 2026-12-24: "Yes to all three", to the suggestion).
+  16. **A function that cannot report an error** (it returns a plain value and can
+     only panic, or gives a made-up number): a held patch adds a second function
+     beside it that returns a result or an error, and leaves the old one's signature
+     and behaviour, with a line in its documentation on when it panics. No caller
+     breaks. The old function's points stay wrong, with their finding; the new
+     one must be right at all. The rejected ways: a new signature for the old
+     function, and leaving such faults out of patches. It holds for later patches
+     too, for example finding 069 (statrs quantiles at level 1), which is in no part yet.
 
 ## Known problems / notes
 
