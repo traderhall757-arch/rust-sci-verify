@@ -150,7 +150,7 @@ finding its tested mpmath route, so it can be approved.
 like the puruspe and statrs ones, and held in `fixes/`. Nothing is sent to a
 crate's authors (rule 8 in `CLAUDE.md`).
 
-- **111:** sci-rs (095, 126, 144, 145)
+- **111** (done, except 144, which waits for question 16): sci-rs (095, 126, 144, 145)
 - **112:** scirs2-signal `hilbert`, `get_window`, `detrend` (091, 092, 127)
 - **113:** scirs2-signal `savgol_filter`, `resample_poly` (099, 146)
 - **114:** scirs2-signal filter design (114, 123, 124, 125)
@@ -191,8 +191,7 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
 The signal fixes come before step 5 (solvers and random draws), because step 5
 cannot start until the owner has chosen the judging rules that part 116
 proposes. Step 6 (missing special functions) stays last. Open decisions are
-collected in `docs/status.md`, "Questions for the owner" (none is open now; the next
-number is 16).
+collected in `docs/status.md`, "Questions for the owner" (16 is open; the next number is 17).
 
 ## Phase C: special functions
 

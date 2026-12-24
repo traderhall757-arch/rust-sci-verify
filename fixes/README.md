@@ -14,12 +14,15 @@ Each fix has two parts that CI keeps identical:
 
 `scripts/check_fixes.py --run-tests` (CI `guardrails` job) applies the patches
 of each fix crate, in order, to the pinned upstream source, checks that the copied items match it character
-for character, and runs the patched crate's own test suite.
+for character, and runs the patched crate's own test suite. The versions of its
+dependencies come from the release's `Cargo.lock`; sci-rs ships none, so
+`fixes/sci-rs/Cargo.lock` holds them (for this check only, not part of the patch).
 
 | Fix | Findings | Upstream base | Status |
 |---|---|---|---|
 | [puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch](puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch) | [001](../findings/001-puruspe-betai.md) (`betai`), [033](../findings/033-puruspe-ln-gamma.md) (`ln_gamma`), [002](../findings/002-puruspe-gammp.md) and [034](../findings/034-puruspe-gammq.md) (`gammp`, `gammq`), [056](../findings/056-puruspe-invgammp.md) (`invgammp`), [057](../findings/057-puruspe-invbetai.md) (`invbetai`) | puruspe 0.4.4 = `main` at `f3eb94b` | revised (Milestone 5, part 60): one patch in place of the series of five from parts 56 to 59 (in git history, commit `ab6e5b7`), with the `betai` rounding for one small parameter and `gammq` for small a also fixed; every reference point of the six functions passes. Held: nothing is submitted until the project is finished and tested |
 | [statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch](statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch) | [004](../findings/004-statrs-erfc.md), [009](../findings/009-statrs-normal.md) and [039](../findings/039-statrs-log-normal.md) (`erfc` and `Normal`, `LogNormal` through it); [026](../findings/026-statrs-ttest-onesample.md), [027](../findings/027-statrs-chisquare.md) and [050](../findings/050-statrs-mannwhitneyu.md) (test p-values); [031](../findings/031-statrs-digamma.md) (`digamma`); [012](../findings/012-statrs-gamma-cdf.md), [032](../findings/032-statrs-gamma-lr-zero.md), [024](../findings/024-statrs-inverse-gamma-cdf.md) and [035](../findings/035-statrs-chi-cdf.md) (incomplete gamma and its distributions); [019](../findings/019-statrs-beta-cdf.md), [010](../findings/010-statrs-students-t.md), [021](../findings/021-statrs-fisher-snedecor-cdf.md) and [070](../findings/070-statrs-negative-binomial.md) (incomplete beta and its distributions); [013](../findings/013-statrs-gamma-inverse-cdf.md) and [066](../findings/066-statrs-poisson-inverse-cdf.md) (gamma and discrete quantiles); [020](../findings/020-statrs-beta-inverse-cdf.md), [011](../findings/011-statrs-students-t-inverse-cdf.md) and [022](../findings/022-statrs-fisher-snedecor-inverse-cdf.md) (beta, t and F quantiles); [067](../findings/067-statrs-binomial.md) (`Binomial` and `Bernoulli` cdf, `pmf` and `ln_pmf`) | statrs 0.19.1 (crates.io source) | Milestone 7, parts 73 to 79 (`docs/statrs-patch-proposal.md`): one patch in seven parts in place of the series of six from parts 73 to 78 (in git history at `07120f4`), with part 7, the binomial `pmf` and `ln_pmf` (Loader 2000), added in part 79. Clears 6,826 reference points (part 1: 1,697; 2: 331; 3: 1,475; 4: 900; 5: 581; 6: 1,422; 7: 420) and the property points listed in `docs/status.md`, part 79. Left: finding 069 (an API change), 029 (`skewtest`), 3 points of 035, 19 of 066 at q = 5e-324, the `Poisson` and `NegativeBinomial` pmf (065, 070), and the `Hypergeometric` and `DiscreteUniform` points of 052 and 072. Held: nothing is submitted until the project is finished and tested |
+| [sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch](sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch) | [145](../findings/145-sci-rs-resample-bins.md) (`resample`), [126](../findings/126-sci-rs-lfilter-zi-length-one.md) (`lfilter_zi_dyn`, `companion_dyn`), [095](../findings/095-sci-rs-butter-ba-length.md) (`butter_dyn`, `iirfilter_dyn`) | sci-rs 0.4.1 (crates.io source) | Milestone 12, part 111. Clears all 186 points of the three findings (110, 2 and 74). Left: [144](../findings/144-sci-rs-sosfiltfilt-short-signal.md) (`sosfiltfilt_dyn`, 2 points), which needs an API change (`docs/status.md`, question 16), and [106](../findings/106-sci-rs-zscore.md) (`zscore`), not in this part. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -59,6 +62,28 @@ for character, and runs the patched crate's own test suite.
   `pub(crate)` for the prefactor.
 - Parts 4 and 6 add tests and change none. statrs's own suite passes
   (814 tests in the library).
+- The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as
+  for puruspe.
+
+## Notes for submission (sci-rs)
+
+- The patch is against the sci-rs 0.4.1 crates.io source, not a git clone. In
+  the upstream repository the crate is in a subdirectory (its readme is
+  `../README.md`), so `git am` needs `--directory=<that directory>`.
+- One upstream test changes: `can_resample_like_scipy` was marked
+  `#[should_panic]` ("Fails due to slight algorithmic differences"), that is,
+  finding 145. It is an ordinary test now, with five cases, and its expected
+  values have full precision: they had 8 decimals, which fails its own limit of
+  1e-10 even for the right answer. No other expected value changes.
+- What users notice: b and a from lowpass, highpass and analog bandpass
+  designs get shorter (N + 1 instead of 2N + 1, for the analog bandpass b), so
+  code that relies on the old length has to change; `resample` gives other
+  (right) values for most lengths; `companion_dyn` panics where it wrote out of
+  bounds. Everything that was right gives the same bits.
+- The release's own tests do not compile with the feature `std` alone (a test
+  in `convolve.rs` calls the `plot` module), and the crate does not build
+  without `alloc`; both as before the patch. The patched suite runs with
+  `--features plot`: 58 unit tests (53 before).
 - The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as
   for puruspe.
 
@@ -156,6 +181,36 @@ sections of the commit message split cleanly.
 > `NegativeBinomial` returns a finite count where the true quantile is
 > infinite; fixing that needs an API change, so it is left for a separate
 > discussion.
+>
+> AI disclosure: the analysis and the patch were written by Claude (an AI
+> model by Anthropic) for the rust-sci-verify project, which checks Rust
+> numerical crates against mpmath; submitted by me on the project's behalf.
+
+## Draft pull request text (sci-rs)
+
+For the owner to post if approved; the commit message in the patch carries
+the technical detail.
+
+> **Fix `resample`'s middle frequency bin, `lfilter_zi_dyn` for a pure gain and the length of `b`, `a`**
+>
+> Checking sci-rs 0.4.1 against mpmath (arbitrary precision) and SciPy
+> turned up three faults:
+>
+> - `resample` leaves out the middle frequency bin when the smaller of the
+>   two lengths is odd, and half of it when reducing to an even length:
+>   `resample(&[1.0], 3)` is [0, 0, 0] (true [1, 1, 1]), and 1 to 9
+>   resampled to 5 samples starts with 3.5 (true 3).
+> - `lfilter_zi_dyn(&[2.0], &[1.0])` panics in debug builds and writes out of
+>   bounds in release builds (a segmentation fault here). A pure gain has no
+>   state, so it now returns an empty `Vec`, as SciPy does.
+> - `butter_dyn` and `iirfilter_dyn` return `b` and `a` with as many extra
+>   trailing zeros as the order for lowpass and highpass filters.
+>
+> On 313 reference points 0.4.1 is wrong at 186, and none after the patch;
+> 11,000 random inputs agree too, and whatever was right gives the same
+> bits. `b` and `a` get shorter, which code relying on the old length will
+> notice. `can_resample_like_scipy`, which was marked `should_panic` because
+> of the first fault, is an ordinary test now.
 >
 > AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust

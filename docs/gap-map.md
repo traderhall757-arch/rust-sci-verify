@@ -2307,3 +2307,16 @@ Part 110 (Milestone 11's wrap-up) built datasets for the rows of step 4 that par
 - The total goes from 910.1 to 928.1, step 4 from 153.5 to 171.5. 99 rows, worth 841.5, have the next step `fix (verified)`. Three rows of step 4 still wait for a dataset, all in pull request #132, whose changes are not in these numbers.
 - **Over the milestone the total rose from 866.1 to 928.1,** all in step 4: `trapezoid` +12, `interp1d` +12, `gaussian_kde` +11, `RectBivariateSpline` +6, `simpson` +5, `NearestNDInterpolator` +5, `griddata` +5, `linear_sum_assignment` +2.5, `interpn` +2, `CloughTocher2DInterpolator` +1.5.
   34.0 of the 62.0 come from very large or very small numbers alone (107, 235, 236, 243, 245), which hardly occur in real data; part 124 regrades the older of these.
+
+## Part 111: the sci-rs patch
+
+Part 111 (Milestone 12) wrote a patch for sci-rs 0.4.1 (`fixes/sci-rs/`, held).
+No gap, score or total changes (928.1), because the map scores the published
+crates; `butter`, `iirfilter` and `lfilter_zi` keep their next step `fix
+(verified)` until a release has the fix.
+
+- With the patch, `butter` (095), `iirfilter` with b, a output (095) and
+  `lfilter_zi` (126) are right at every point of their datasets, and so is
+  sci-rs's `resample` (145), the second match of a row that rubato holds
+  (draft 098, part 119).
+- `sosfiltfilt` (144) is not in the patch: it needs an API change (question 16).

@@ -14,6 +14,7 @@ harness.workspace = true
 # adopted here in its own pull request. The `std` feature adds the FFT-based
 # `signal::resample` module (part 86).
 sci-rs = { version = "=0.4.1", features = ["std"] }
+sci-rs-fix.workspace = true
 
 [package.metadata.rsv]
 # See scripts/check_api_tests.py.

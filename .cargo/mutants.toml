@@ -595,4 +595,10 @@ exclude_re = [
   # log pmf error 1.9e-16 before, 1.7e-16 after).
   # reason: equivalent up to the last ulps at a single boundary value.
   'crates/statrs-fix/src/distribution/internal\.rs:106:16: replace < with <= in deviance$',
+  # sci-rs-fix is a verbatim copy of patched upstream code. iirfilter_dyn
+  # refuses frequencies `<= 0` at its start (column 31), for digital and
+  # analog designs, and tests a digital design's again, `<= 0 || >= 1`
+  # (column 35). No frequency of 0 reaches the second test.
+  # reason: equivalent, an earlier check has refused the only input that differs.
+  'crates/sci-rs-fix/src/signal/filter/design/iirfilter\.rs:\d+:35: replace <= with < in iirfilter_dyn$',
 ]

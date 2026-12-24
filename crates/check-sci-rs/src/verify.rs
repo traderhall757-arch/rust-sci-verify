@@ -20,7 +20,7 @@ const BTYPES: [FilterBandType; 4] = [
 ];
 
 /// The design inputs: order, critical frequencies, band type and analog.
-fn design(p: &Point) -> (usize, Vec<f64>, FilterBandType, bool) {
+pub(crate) fn design(p: &Point) -> (usize, Vec<f64>, FilterBandType, bool) {
     // The order and band code are small whole numbers (checked by the generator).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (n, code) = (p.scalar("n") as usize, p.scalar("btype") as usize);

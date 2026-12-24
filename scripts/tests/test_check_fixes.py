@@ -246,6 +246,41 @@ def test_patched_upstream_tests_run(tmp_path):
     assert found[0].startswith("up-fix: patched upstream tests fail:")
 
 
+def test_patched_tests_use_the_given_lock_file_and_features(tmp_path):
+    # The upstream release has no Cargo.lock, and its only test fails, but
+    # only exists with a feature.
+    ups = setup(tmp_path, GOOD_COPY)
+    write(
+        tmp_path,
+        "upstream/Cargo.toml",
+        '[package]\nname = "up"\nversion = "0.1.0"\nedition = "2021"\n\n[features]\nextra = []\n',
+    )
+    write(
+        tmp_path,
+        "upstream/src/lib.rs",
+        UPSTREAM
+        + '\n#[cfg(feature = "extra")]\n#[test]\nfn t() {\n    assert_eq!(f(1.0), 2.0);\n}\n',
+    )
+    found = check_fixes.problems(tmp_path / "ws", ups, run_tests=True)
+    assert len(found) == 1
+    assert "--locked" in found[0]  # cargo refuses to write a lock file
+
+    fix_toml = tmp_path / "ws/crates/up-fix/Cargo.toml"
+    write(
+        tmp_path,
+        "ws/fixes/up/Cargo.lock",
+        'version = 4\n\n[[package]]\nname = "up"\nversion = "0.1.0"\n',
+    )
+    with_lock = fix_toml.read_text() + '\nlock = "fixes/up/Cargo.lock"\n'
+    fix_toml.write_text(with_lock)
+    assert check_fixes.problems(tmp_path / "ws", ups, run_tests=True) == []
+
+    fix_toml.write_text(with_lock + 'test_features = ["extra"]\n')
+    found = check_fixes.problems(tmp_path / "ws", ups, run_tests=True)
+    assert len(found) == 1
+    assert "test result: FAILED. 0 passed; 1 failed" in found[0]
+
+
 PATCH_2 = """\
 --- a/src/lib.rs
 +++ b/src/lib.rs

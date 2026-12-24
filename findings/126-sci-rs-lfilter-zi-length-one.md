@@ -40,6 +40,26 @@ order 1: [0.9285714285714287]
 value is exact: (0.5 + 0.3 * 0.5) / (1 - 0.3) = 0.928571428571428..., which the crate gets
 right.
 
+## Fix
+
+Milestone 12, part 111 (2026-12-24): [the sci-rs patch](../fixes/sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch),
+held, not submitted (rule 8). `lfilter_zi_dyn` returns an empty `Vec` for a filter
+of length 1. `companion_dyn`, which is public and had the same fault when
+called directly, refuses fewer than 2 coefficients, as SciPy's `companion`
+does, and writes with bounds checks: an iterator that yields more
+coefficients than the stated m also wrote out of bounds. Fixed in full:
+checked as `sci_rs_fix::signal::filter::lfilter_zi_dyn` and
+`sci_rs_fix::linalg::companion_dyn`
+([reports/sci-rs-fix-0.1.0.md](../reports/sci-rs-fix-0.1.0.md)), all 12 points
+pass (2 failed), worst 2.2e-15; in a release build both pure gains give an
+empty state where 0.4.1 ends in a segmentation fault.
+
+Off-grid (scratch scan, numpy `default_rng(11103)`): 3,000 random filters of
+length 1 to 10, a fifth of the longer ones with leading zeros in a, against
+the closed form in exact fractions: the release panics at the 278 of length
+1 and nowhere else; the fix gives an empty state there and the release's
+bits at the other 2,722.
+
 ## Notes
 
 - Root cause: `src/linalg/companion.rs:24` iterates over `0..(m - 2)`, which underflows for
