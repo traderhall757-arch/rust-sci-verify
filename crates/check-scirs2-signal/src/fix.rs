@@ -951,6 +951,9 @@ fn the_default_filter_resamples_right() {
     let y = resample_poly(&x, 1, 2, Some(&short(1))).expect("a signal");
     let expected = [0.9592814059057848, 3.9287424603351235, 0.5916168367119842];
     assert!(distance(&y, &expected) <= 1e-14, "{y:?}");
+    // A filter of one tap, 1 before the gain `up`: the samples with zeros between them.
+    let y = resample_poly(&[1.0, -2.0], 3, 1, Some(&short(0))).expect("a signal");
+    assert_eq!(y, [3.0, 0.0, 0.0, -6.0, 0.0, 0.0]);
     // The quality presets stand for these lengths.
     for (quality, half) in [
         (ResamplingQuality::Draft, 4),
