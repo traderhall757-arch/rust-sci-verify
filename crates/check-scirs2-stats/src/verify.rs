@@ -1,9 +1,14 @@
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
-use scirs2_core::ndarray::ArrayView1;
+use scirs2_core::ndarray::{Array1, Array2, ArrayView1};
+use scirs2_stats::contingency::chi2_contingency;
 use scirs2_stats::distributions::{Beta, ChiSquare, Gamma, Normal, StudentT};
 use scirs2_stats::error::StatsResult;
 use scirs2_stats::spectral_density::{Window, periodogram};
-use scirs2_stats::{kendalltau, linregress, pearsonr, skew, spearmanr};
+use scirs2_stats::tests::ttest::{Alternative, ttest_ind};
+use scirs2_stats::{
+    chi2_independence, chi2_yates, kendalltau, linregress, pearsonr, skew, spearmanr, wilcoxon,
+    wilcoxon_signed_rank,
+};
 
 use crate::expected;
 
@@ -42,8 +47,8 @@ fn scalar(r: StatsResult<f64>) -> Outcome {
     }
 }
 
-/// The coefficient and p-value of a correlation test, or its error.
-fn correlation(r: StatsResult<(f64, f64)>) -> Outcome {
+/// The statistic (a correlation coefficient, a rank sum) and p-value of a test, or its error.
+fn statistic_and_pvalue(r: StatsResult<(f64, f64)>) -> Outcome {
     match r {
         Ok((c, pvalue)) => Outcome::Value(vec![vec![c], vec![pvalue]]),
         Err(e) => Outcome::Error(e.to_string()),
@@ -81,6 +86,78 @@ fn skewness(p: &Point) -> Outcome {
         true,
         None,
     ))
+}
+
+/// The point's table of counts, as the crate's own number type for it.
+fn table<T: Copy>(p: &Point, count: impl Fn(f64) -> T) -> Array2<T> {
+    let counts = &p.inputs["table"];
+    // The number of columns is a small whole number (the generator's grid).
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let columns = p.scalar("columns") as usize;
+    let cells = counts.iter().map(|v| count(*v)).collect();
+    Array2::from_shape_vec((counts.len() / columns, columns), cells).expect("a full table")
+}
+
+/// The test on whole counts: `chi2_yates` where the correction applies (2 x 2 tables), else
+/// `chi2_independence`.
+fn independence(p: &Point) -> Outcome {
+    // Whole numbers below 2^53 (the generator's grid).
+    #[expect(clippy::cast_possible_truncation)]
+    let counts = table(p, |v| v as i64);
+    let r = if p.scalar("correction") > 0.5 && counts.dim() == (2, 2) {
+        chi2_yates::<f64, i64>(&counts.view())
+    } else {
+        chi2_independence::<f64, i64>(&counts.view())
+    };
+    statistic_and_pvalue(r.map(|r| (r.statistic, r.p_value)))
+}
+
+fn float_table(p: &Point) -> Outcome {
+    let r = chi2_contingency(&table(p, |v| v).view(), p.scalar("correction") > 0.5, None);
+    statistic_and_pvalue(r.map(|(statistic, pvalue, _, _)| (statistic, pvalue)))
+}
+
+/// The two-sample t-test on the point's patterns, each repeated `repeats` times.
+fn two_samples(p: &Point) -> Outcome {
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let [x, y] = ["x", "y"].map(|k| Array1::from(p.inputs[k].repeat(p.scalar("repeats") as usize)));
+    let side = match alternative(p) {
+        "less" => Alternative::Less,
+        "greater" => Alternative::Greater,
+        _ => Alternative::TwoSided,
+    };
+    let equal_var = p.scalar("equal_var") > 0.5;
+    match ttest_ind(&x.view(), &y.view(), equal_var, side, "propagate") {
+        Ok(r) => Outcome::Value([r.statistic, r.df, r.pvalue].map(|v| vec![v]).to_vec()),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The wilcoxon points that a function without an exact test covers, without the output `w_plus`:
+/// both functions return min(W+, W-).
+fn signed_rank_points(covers: &str, keep: impl Fn(&Point) -> bool) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "wilcoxon").unwrap_or_else(|e| panic!("{e}"));
+    data.points.retain(|p| p.scalar("method") > 1.0 && keep(p));
+    data.header.points = data.points.len();
+    data.header.outputs.retain(|o| o != "w_plus");
+    data.header.grid = format!(
+        "the normal-approximation points (methods 2 and 3) {covers}, {} of them, without the \
+         output w_plus: the function returns min(W+, W-). The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+/// The outcome of a t-test without its second output, the degrees of freedom.
+fn without_df(outcome: Outcome) -> Outcome {
+    match outcome {
+        Outcome::Value(mut v) => {
+            v.remove(1);
+            Outcome::Value(v)
+        }
+        other => other,
+    }
 }
 
 #[test]
@@ -160,7 +237,7 @@ fn scirs2_stats_matches_reference() {
         }
         .run(|p| {
             let [x, y] = samples(p);
-            correlation(pearsonr(&x, &y, alternative(p)))
+            statistic_and_pvalue(pearsonr(&x, &y, alternative(p)))
         }),
         Check {
             function: "scirs2_stats::pearsonr",
@@ -190,7 +267,7 @@ fn scirs2_stats_matches_reference() {
         }
         .run(|p| {
             let [x, y] = samples(p);
-            correlation(spearmanr(&x, &y, alternative(p)))
+            statistic_and_pvalue(spearmanr(&x, &y, alternative(p)))
         }),
         Check {
             function: "scirs2_stats::kendalltau",
@@ -209,7 +286,7 @@ fn scirs2_stats_matches_reference() {
         .run(|p| {
             let [x, y] = samples(p);
             let variant = if p.scalar("variant") > 0.5 { "c" } else { "b" };
-            correlation(kendalltau(&x, &y, variant, alternative(p)))
+            statistic_and_pvalue(kendalltau(&x, &y, variant, alternative(p)))
         }),
         Check {
             function: "scirs2_stats::linregress",
@@ -260,6 +337,143 @@ fn scirs2_stats_matches_reference() {
             }],
         }
         .run(skewness),
+        Check {
+            function: "scirs2_stats::chi2_independence, chi2_yates",
+            dataset: "chi2_contingency",
+            expected: &[Expected {
+                finding: "187-scirs2-stats-chi-square-cdf",
+                points: expected::CONTINGENCY_TAIL,
+            }],
+        }
+        .run(independence),
+        Check {
+            function: "scirs2_stats::chi2_independence, chi2_yates",
+            dataset: "chi2_contingency_near",
+            expected: &[Expected {
+                finding: "192-scirs2-stats-chi2-near-independence",
+                points: expected::CONTINGENCY_NEAR,
+            }],
+        }
+        .run(independence),
+        Check {
+            function: "scirs2_stats::contingency::chi2_contingency",
+            dataset: "chi2_contingency",
+            expected: &[
+                Expected {
+                    finding: "187-scirs2-stats-chi-square-cdf",
+                    points: expected::CONTINGENCY_TAIL,
+                },
+                Expected {
+                    finding: "190-scirs2-stats-undefined-tests",
+                    points: expected::CONTINGENCY_EMPTY,
+                },
+            ],
+        }
+        .run(float_table),
+        Check {
+            function: "scirs2_stats::contingency::chi2_contingency",
+            dataset: "chi2_contingency_near",
+            expected: &[Expected {
+                finding: "192-scirs2-stats-chi2-near-independence",
+                points: expected::CONTINGENCY_NEAR,
+            }],
+        }
+        .run(float_table),
+        Check {
+            function: "scirs2_stats::ttest_ind",
+            dataset: "ttest_ind",
+            expected: &[
+                Expected {
+                    finding: "188-scirs2-stats-ttest-tail",
+                    points: expected::TTEST_TAIL,
+                },
+                Expected {
+                    finding: "189-scirs2-stats-ttest-size",
+                    points: expected::TTEST_SIZE,
+                },
+            ],
+        }
+        .run(two_samples),
+        Check {
+            function: "scirs2_stats::ttest_ind",
+            dataset: "ttest_ind_offset",
+            expected: &[Expected {
+                finding: "191-scirs2-stats-ttest-offset",
+                points: expected::TTEST_OFFSET,
+            }],
+        }
+        .run(two_samples),
+        Check {
+            function: "scirs2_stats::ttest_ind",
+            dataset: "ttest_ind_constant",
+            expected: &[Expected {
+                finding: "190-scirs2-stats-undefined-tests",
+                points: expected::TTEST_CONSTANT,
+            }],
+        }
+        .run(|p| without_df(two_samples(p))),
+        Check {
+            function: "scirs2_stats::wilcoxon",
+            dataset: "wilcoxon",
+            expected: &[
+                Expected {
+                    finding: "193-scirs2-stats-wilcoxon-ties",
+                    points: expected::WILCOXON_TIES,
+                },
+                Expected {
+                    finding: "194-scirs2-stats-wilcoxon-continuity",
+                    points: expected::WILCOXON_CENTRE,
+                },
+            ],
+        }
+        .run_on(
+            signed_rank_points("of the two-sided test", |p| p.scalar("alternative") == 0.0),
+            |p| {
+                let d = Array1::from(p.inputs["d"].clone());
+                let zeros = Array1::zeros(d.len());
+                let zero_method = if p.scalar("zero_method") > 0.5 {
+                    "pratt"
+                } else {
+                    "wilcox"
+                };
+                statistic_and_pvalue(wilcoxon(
+                    &d.view(),
+                    &zeros.view(),
+                    zero_method,
+                    (1.5..2.5).contains(&p.scalar("method")),
+                ))
+            },
+        ),
+        Check {
+            function: "scirs2_stats::wilcoxon_signed_rank",
+            dataset: "wilcoxon",
+            expected: &[
+                Expected {
+                    finding: "194-scirs2-stats-wilcoxon-continuity",
+                    points: expected::WILCOXON_CENTRE,
+                },
+                Expected {
+                    finding: "194-scirs2-stats-wilcoxon-continuity",
+                    points: expected::SIGNED_RANK_CORRECTION,
+                },
+                Expected {
+                    finding: "195-scirs2-stats-wilcoxon-small-differences",
+                    points: expected::SIGNED_RANK_SIZE,
+                },
+            ],
+        }
+        .run_on(
+            signed_rank_points("with zeros left out (zero_method 0)", |p| {
+                p.scalar("zero_method") == 0.0
+            }),
+            |p| {
+                let d = Array1::from(p.inputs["d"].clone());
+                let zeros = Array1::zeros(d.len());
+                let correction = (1.5..2.5).contains(&p.scalar("method"));
+                let r = wilcoxon_signed_rank(&d.view(), &zeros.view(), alternative(p), correction);
+                statistic_and_pvalue(r.map(|r| (r.statistic, r.pvalue)))
+            },
+        ),
     ];
     finish("scirs2-stats", &results);
 }

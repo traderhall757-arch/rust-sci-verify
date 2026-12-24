@@ -10455,3 +10455,401 @@ def test_a_careful_double_evaluation_meets_the_gmean_tolerances():
             logs = [math.log(v) for v in x] * int(min(repeats, 1e4))
             got = math.exp(math.fsum(logs) / len(logs))
             assert _relative_error(got, exact) < 0.5 * spec.tolerance
+
+
+# --- hypothesis tests: contingency tables, two samples, signed ranks --------------
+
+
+def test_undefined_contingency_ttest_and_wilcoxon_points_are_tagged():
+    import numpy as np
+    import scipy.stats as st
+
+    def tagged(spec):
+        return [p for p in spec.grid() if spec.input_tags(*p)]
+
+    tables = tagged(functions.CHI2_CONTINGENCY)
+    assert len(tables) == 5
+    for table, columns, _ in tables:
+        rows, cols = functions._contingency_margins(table, columns)
+        assert min(rows + cols) == 0
+        if sum(table) == 0:
+            continue  # SciPy divides 0 by 0 and returns NaN
+        with pytest.raises(ValueError, match="zero element"):
+            st.chi2_contingency(np.array(table).reshape(-1, int(columns)))
+    samples = tagged(functions.TTEST_IND_CONSTANT)
+    assert [p[:2] for p in samples[::2]] == list(functions._TTEST_IND_CONSTANT)
+    assert [p[3] for p in samples] == [1.0, 0.0] * 3
+    for spec in (functions.TTEST_IND, functions.TTEST_IND_OFFSET, functions.TTEST_IND_CI):
+        assert all(functions._ttest_ind_tags(*p) == [] for p in spec.grid())
+    assert tagged(functions.WILCOXON) == [((0.0,) * 3, 0.0, m, 0.0) for m in (2.0, 3.0)]
+    # With the exact distribution of no ranks at all, W+ = 0 has probability 1.
+    assert functions._mp_wilcoxon((0.0,) * 3, 0.0, 1.0, 0.0) == (0, 0, 1)
+    assert functions._wilcoxon_tags((0.0,) * 3, 0.0, 1.0, 0.0) == []
+
+
+def _contingency_points():
+    specs = (functions.CHI2_CONTINGENCY, functions.CHI2_CONTINGENCY_NEAR)
+    return [p for s in specs for p in _untagged(s)]
+
+
+def test_contingency_statistic_matches_other_formulas():
+    # Without the correction: N (sum O^2 / (R C) - 1). For 2 x 2 tables, by the determinant:
+    # N max(|ad - bc| - Y, 0)^2 / (R1 R2 C1 C2) with Y = N / 2 for Yates' correction.
+    for table, columns, correction in _contingency_points():
+        stat, dof = functions._contingency_statistic(table, columns, correction)
+        rows, cols = functions._contingency_margins(table, columns)
+        n = sum(rows)
+        assert n == sum(cols) == sum(table) and dof == (len(rows) - 1) * (len(cols) - 1)
+        if dof == 1:
+            a, b, c, d = map(int, table)
+            y = Fraction(n, 2) if correction else 0
+            cross = max(abs(a * d - b * c) - y, 0)
+            assert stat == Fraction(n * cross**2) / (rows[0] * rows[1] * cols[0] * cols[1])
+        else:
+            cells = [Fraction(int(o) ** 2) for o in table]
+            size = [r * c for r in rows for c in cols]
+            assert stat == n * (sum(o / s for o, s in zip(cells, size, strict=True)) - 1)
+
+
+def test_contingency_pvalue_matches_closed_forms():
+    # erfc(sqrt(x / 2)) for 1 degree of freedom, exp(-x / 2) sum (x / 2)^k / k! for even ones.
+    with mpmath.workdps(50):
+        for point in _contingency_points():
+            x, p = functions._mp_chi2_contingency(*point)
+            _, dof = functions._contingency_statistic(*point)
+            if dof == 1:
+                expected = mpmath.erfc(mpmath.sqrt(x / 2))
+            else:
+                assert dof % 2 == 0
+                terms = ((x / 2) ** k / mpmath.factorial(k) for k in range(int(dof) // 2))
+                expected = mpmath.exp(-x / 2) * mpmath.fsum(terms)
+            assert close(p, expected, digits=35)
+
+
+def test_yates_correction_is_limited_to_the_difference():
+    # Draft finding 120's tables: |O - E| < 1/2 everywhere, so statistic 0 and p-value 1.
+    for table in functions._CONTINGENCY_SMALL[:4]:
+        with mpmath.workdps(50):
+            assert functions._mp_chi2_contingency(mp(*table), 2.0, 1.0) == (0, 1)
+    # (3, 0, 0, 3): every |O - E| = 3/2, so 4 x 1^2 / 1.5 = 8/3 with it, 6 without.
+    assert functions._contingency_statistic((3, 0, 0, 3), 2, 1) == (Fraction(8, 3), 1)
+    assert functions._contingency_statistic((3, 0, 0, 3), 2, 0) == (6, 1)
+    # Only 1 degree of freedom is corrected.
+    table = functions._contingency_grid()[12][0]
+    assert len(table) == 6
+    assert functions._contingency_statistic(table, 3, 1) == functions._contingency_statistic(
+        table, 3, 0
+    )
+
+
+def _careful_contingency(table, columns, correction):
+    """The statistic and p-value in doubles from the whole numbers |O N - R C|."""
+    import scipy.special as sc
+
+    rows, cols = functions._contingency_margins(table, columns)
+    n, dof = sum(rows), (len(rows) - 1) * (len(cols) - 1)
+    stat = 0.0
+    for k, o in enumerate(table):
+        rc = rows[k // len(cols)] * cols[k % len(cols)]
+        d = float(abs(int(o) * n - rc))
+        if correction and dof == 1:
+            d = max(d - n / 2, 0.0)
+        stat += d / rc * (d / n)
+    return stat, float(sc.gammaincc(dof / 2, stat / 2))
+
+
+def test_contingency_tolerances_match_their_reasons_and_are_met_by_a_careful_method():
+    for spec, low, high in (
+        (functions.CHI2_CONTINGENCY, 2.0e-13, 2.1e-13),
+        (functions.CHI2_CONTINGENCY_NEAR, 8.8e-16, 8.9e-16),
+    ):
+        with mpmath.workdps(30):
+            worst = max(functions.contingency_rounding_bound(*p) for p in _untagged(spec))
+        assert low < worst < high < spec.tolerance
+        for p in _untagged(spec):
+            with mpmath.workdps(50):
+                exact = [to_f64(v) for v in functions._mp_chi2_contingency(*p)]
+            got = _careful_contingency(*p)
+            errors = [_relative_error(v, t) for v, t in zip(got, exact, strict=True)]
+            assert max(errors) < 0.2 * spec.tolerance
+            assert exact[0] != 0 or errors == [0.0, 0.0]
+    # Rounding E loses 2^-53 E, so 2 |O - E| 2^-53 in the cell's (O - E)^2 / E: well below the
+    # tolerance on the main grid, far above it on the other one.
+    lost = {}
+    for spec in (functions.CHI2_CONTINGENCY, functions.CHI2_CONTINGENCY_NEAR):
+        lost[spec.name] = 0.0
+        for table, columns, correction in _untagged(spec):
+            stat, _ = functions._contingency_statistic(table, columns, correction)
+            if stat == 0 or correction != 0:
+                continue
+            rows, cols = functions._contingency_margins(table, columns)
+            expected = [Fraction(r * c, sum(rows)) for r in rows for c in cols]
+            size = 2 * sum(abs(Fraction(o) - e) for o, e in zip(table, expected, strict=True))
+            lost[spec.name] = max(lost[spec.name], float(size / stat) * 2.0**-53)
+    assert lost["chi2_contingency"] < 0.5 * functions.CHI2_CONTINGENCY.tolerance
+    assert lost["chi2_contingency_near"] > 1e-9
+
+
+def _ttest_ind_points():
+    return [p for s in (functions.TTEST_IND, functions.TTEST_IND_OFFSET) for p in _untagged(s)]
+
+
+def test_ttest_ind_statistic_matches_the_sums_of_the_long_samples():
+    # t and the degrees of freedom from the raw power sums of the samples in full (repeats
+    # written out), in mpmath and not centred, against the exact rational route on the patterns.
+    for x, y, repeats, equal_var, _ in _ttest_ind_points():
+        k = min(int(repeats), 200)
+        with mpmath.workdps(120):
+            t, df, _ = functions._mp_ttest_ind(x, y, k, equal_var, 0.0)
+            n, mean, var = [], [], []
+            for sample in (x, y):
+                v = mp(*sample) * k
+                s1, s2 = mpmath.fsum(v), mpmath.fdot(v, v)
+                n.append(len(v))
+                mean.append(s1 / len(v))
+                var.append((s2 - s1 * s1 / len(v)) / (len(v) - 1))
+            if equal_var:
+                dof = mpmath.mpf(n[0] + n[1] - 2)
+                pooled = ((n[0] - 1) * var[0] + (n[1] - 1) * var[1]) / dof
+                error = pooled / n[0] + pooled / n[1]
+            else:
+                a, b = var[0] / n[0], var[1] / n[1]
+                error = a + b
+                dof = 1 / ((a / error) ** 2 / (n[0] - 1) + (b / error) ** 2 / (n[1] - 1))
+            expected = (mean[0] - mean[1]) / mpmath.sqrt(error)
+            assert abs(t - expected) <= mpmath.mpf(10) ** -50 * max(abs(t), 1)
+            assert close(df, dof, digits=50)
+
+
+def test_ttest_ind_pvalue_matches_the_t_density():
+    # Against the integral of the density (mpmath.quad), or the closed form for whole
+    # degrees of freedom (Abramowitz and Stegun 26.7.3, 26.7.4) where the sum is short.
+    seen = 0
+    for x, y, repeats, equal_var, alt in _ttest_ind_points():
+        with mpmath.workdps(40):
+            t, df, p = functions._mp_ttest_ind(x, y, repeats, equal_var, alt)
+            u = abs(t) if alt == 0 else alt * t
+            if df > 100 or not 0 < abs(u) < 8:
+                continue
+            scale = mpmath.gamma((df + 1) / 2) / mpmath.sqrt(df * mpmath.pi) / mpmath.gamma(df / 2)
+            # x = sqrt(df) tan(a): the density becomes scale sqrt(df) cos(a)^(df - 1).
+            a = mpmath.atan(abs(u) / mpmath.sqrt(df))
+            upper = mpmath.quad(lambda v, k=df - 1: mpmath.sin(v) ** k, [0, mpmath.pi / 2 - a]) * (
+                scale * mpmath.sqrt(df)
+            )
+            tail = upper if u > 0 else 1 - upper
+            assert close(p, 2 * tail if alt == 0 else tail, digits=15)
+            seen += 1
+    assert seen > 60
+
+
+def test_ttest_ind_matches_the_one_way_analysis_of_variance():
+    # Two groups: F = t^2 for the pooled test, with the same p-value.
+    for x, y, repeats, equal_var, alt in _ttest_ind_points():
+        if repeats > 1 or not equal_var or alt != 0 or min(len(x), len(y)) < 2:
+            continue
+        t2, _, df = functions._ttest_ind_parts(x, y, 1, 1)
+        with mpmath.workdps(50):
+            t, _, p = functions._mp_ttest_ind(x, y, 1, 1, 0)
+            f, pf = functions._mp_f_oneway(mp(*x, *y), mp(len(x), len(y)))
+            if t2 != 0:
+                assert close(t * t, f, digits=30)
+                assert close(p, pf, digits=30)
+            assert df == len(x) + len(y) - 2
+
+
+def test_ttest_ind_rounding_bounds_match_the_tolerance_reasons():
+    for spec, in_t in ((functions.TTEST_IND, 1.8e-14), (functions.TTEST_IND_OFFSET, 7.8e-15)):
+        with mpmath.workdps(30):
+            bounds = [(functions.ttest_ind_rounding_bounds(*p), p) for p in _untagged(spec)]
+        assert 0.95 * in_t < max(b[0] for b, _ in bounds) < in_t
+        (_, worst), point = max(bounds, key=lambda v: v[0][1])
+        assert 9.3e-13 < worst < 9.4e-13 < spec.tolerance
+        assert len(point[0]) == len(point[1]) == 30 and point[3] == 0.0
+
+
+def _careful_ttest_parts(x, y, repeats, equal_var):
+    """(difference, standard error, degrees of freedom, k), all but the last scaled by 2^-k: the
+    samples scaled, deviations from a common point, then from their own means."""
+    k = math.frexp(max(abs(v) for v in (*x, *y)))[1]
+    x, y = ([math.ldexp(v, -k) for v in s] for s in (x, y))
+    point = (math.fsum(x) + math.fsum(y)) / (len(x) + len(y))
+    # A second scaling: the spread may be far smaller than the values.
+    x, y = [v - point for v in x], [v - point for v in y]
+    j = math.frexp(max(abs(v) for v in (*x, *y)))[1]
+    x, y = ([math.ldexp(v, -j) for v in s] for s in (x, y))
+    mean = [math.fsum(s) / len(s) for s in (x, y)]
+    n = [len(s) * repeats for s in (x, y)]
+    sums = [repeats * math.fsum((v - m) ** 2 for v in s) for s, m in zip((x, y), mean, strict=True)]
+    if equal_var:
+        df = n[0] + n[1] - 2
+        error = (sums[0] + sums[1]) / df * (1 / n[0] + 1 / n[1])
+    else:
+        a, b = (s / (m - 1) / m for s, m in zip(sums, n, strict=True))
+        error = a + b
+        df = error**2 / (a * a / (n[0] - 1) + b * b / (n[1] - 1))
+    return mean[0] - mean[1], math.sqrt(error), df, j + k
+
+
+def test_a_careful_double_evaluation_meets_the_ttest_ind_tolerances():
+    # At every scale and every distance from 0, and exactly where t = 0.
+    import scipy.special as sc
+
+    for x, y, repeats, equal_var, alt in _ttest_ind_points():
+        with mpmath.workdps(50):
+            exact = [to_f64(v) for v in functions._mp_ttest_ind(x, y, repeats, equal_var, alt)]
+        diff, error, df, _ = _careful_ttest_parts(x, y, repeats, equal_var)
+        t = diff / error
+        p = 2 * sc.stdtr(df, -abs(t)) if alt == 0 else sc.stdtr(df, -alt * t)
+        errors = [_relative_error(v, e) for v, e in zip((t, df, float(p)), exact, strict=True)]
+        assert max(errors) < 0.2 * functions.TTEST_IND.tolerance
+        assert exact[0] != 0 or errors[0] == errors[2] == 0
+
+
+def test_ttest_ind_confidence_limits_leave_the_level_outside():
+    # H0: difference = limit has the two-sided p-value 1 - level at both limits, and the limits
+    # are the same distance from the difference of the means.
+    for x, y, repeats, equal_var, level in functions.TTEST_IND_CI.grid()[::3]:
+        with mpmath.workdps(40):
+            diff, var, df = functions._ttest_ind_parts(x, y, repeats, equal_var)
+            low, high = functions._mp_ttest_ind_ci(x, y, repeats, equal_var, mpmath.mpf(level))
+            diff, df = functions._mp_fraction(diff), functions._mp_fraction(df)
+            assert close(high - diff, diff - low, digits=35)
+            t = (high - diff) / mpmath.sqrt(functions._mp_fraction(var))
+            beta = mpmath.betainc(df / 2, 0.5, 0, df / (df + t * t), regularized=True)
+            assert close(beta, 1 - mpmath.mpf(level), digits=25)
+
+
+def test_ttest_ind_ci_tolerance_matches_its_reason_and_is_met_by_a_careful_method():
+    import scipy.stats as st
+
+    points = functions.TTEST_IND_CI.grid()
+    with mpmath.workdps(20):
+        worst, point = max((functions.ttest_ind_ci_rounding_bound(*p), p) for p in points)
+    assert 3.0e-13 < worst < 3.2e-13 < functions.TTEST_IND_CI.tolerance
+    assert len(point[0]) == len(point[1]) == 30 and point[4] == 0.999
+    data = [r for _, r in _data_points("ttest_ind_ci")]
+    assert len(data) == len(points)
+    for (x, y, repeats, equal_var, level), row in zip(points, data, strict=True):
+        diff, error, df, k = _careful_ttest_parts(x, y, repeats, equal_var)
+        q = -float(st.t.ppf((1 - level) / 2, df))  # from the lower tail: 1 - level is exact
+        got = [math.ldexp(diff + s * q * error, k) for s in (-1, 1)]
+        exact = [row["mpmath"][o][0] for o in ("low", "high")]
+        errors = [_relative_error(v, e) for v, e in zip(got, exact, strict=True)]
+        assert max(errors) < functions.TTEST_IND_CI.tolerance
+
+
+def _wilcoxon_points():
+    return _untagged(functions.WILCOXON)
+
+
+def test_wilcoxon_rank_sums_match_pair_counting():
+    # W+ = #{i <= j : d_i + d_j > 0} + half of those with sum 0, over the nonzero differences
+    # (Walsh averages, Tukey 1949); with Pratt's ranks each value also outranks every zero, W+ + W- is the
+    # sum of the ranks left.
+    for d, zero, method, alt in _wilcoxon_points():
+        if alt != 0 or method == 2:
+            continue
+        plus, low, _ = functions._mp_wilcoxon(d, zero, method, alt)
+        v = [Fraction(a) for a in d if a != 0]
+        zeros = len(d) - len(v)
+        sums = [a + b for a, b in itertools.combinations_with_replacement(v, 2)]
+        walsh = sum(1 for s in sums if s > 0) + Fraction(sum(1 for s in sums if s == 0), 2)
+        extra = zeros * sum(1 for a in v if a > 0) if zero == 1 else 0
+        assert plus == walsh + extra
+        n = len(v)
+        total = Fraction(n * (n + 1), 2) + (zeros * n if zero == 1 else 0)
+        assert low == min(plus, total - plus)
+
+
+def test_wilcoxon_null_distribution_matches_enumeration():
+    # The recurrence against every sign pattern, the mean and variance of the exact null
+    # distribution with ties and with zeros (Pratt) against the ones in z.
+    for n in (1, 3, 7, 10):
+        counts = [0] * (n * (n + 1) // 2 + 1)
+        for signs in itertools.product((0, 1), repeat=n):
+            counts[sum(r for r, s in zip(range(1, n + 1), signs, strict=True) if s)] += 1
+        assert functions._wilcoxon_null_counts(n) == counts
+    for d, zero in (
+        ((1.0, 1.0, 2.0, 3.0, 3.0, 3.0), 0.0),
+        ((0.0, 0.0, 1.0, 1.0, 2.0, 5.0), 1.0),
+        ((0.0, 0.0, 1.0, 1.0, 2.0, 5.0), 0.0),
+    ):
+        values = [v for v in d if v != 0]
+        w = [
+            Fraction(functions._wilcoxon_ranks([*zeros, *signed], zero)[0], 2)
+            for zeros in ([0.0] * (len(d) - len(values)),)
+            for signs in itertools.product((-1, 1), repeat=len(values))
+            for signed in ([a * s for a, s in zip(values, signs, strict=True)],)
+        ]
+        mean = sum(w) / len(w)
+        var = sum((a - mean) ** 2 for a in w) / len(w)
+        with mpmath.workdps(50):
+            ranks = functions._wilcoxon_ranks(d, zero)  # every d >= 0: W+ is the largest
+            z = functions._wilcoxon_z(ranks, False, 0.0)
+            expected = functions._mp_fraction((max(w) - mean) ** 2 / var)
+            assert close(z * z, expected)
+
+
+def test_wilcoxon_pvalues_match_the_normal_cdf_and_the_published_example():
+    # Method 3 and 2 against mpmath.ncdf with W+ moved by 1/2 (towards the mean, not past it).
+    with mpmath.workdps(50):
+        for d, zero, method, alt in _wilcoxon_points():
+            if method == 1:
+                continue
+            ranks = functions._wilcoxon_ranks(d, zero)
+            sd = 1 / (
+                functions._wilcoxon_z((ranks[0] + 2, *ranks[1:]), False, 0.0)
+                - functions._wilcoxon_z(ranks, False, 0.0)
+            )
+            plus = mpmath.mpf(ranks[0]) / 2
+            mean = mpmath.mpf(ranks[0] + ranks[1]) / 4
+            half = mpmath.mpf(0.5) if method == 2 else 0
+            less = mpmath.ncdf((plus - mean + half) / sd)
+            greater = mpmath.ncdf(-(plus - mean - half) / sd)
+            expected = {-1.0: less, 1.0: greater, 0.0: min(2 * min(less, greater), 1)}[alt]
+            assert close(functions._mp_wilcoxon(d, zero, method, alt)[2], expected, digits=35)
+    # SciPy's documented example (plant heights, Wilcoxon 1945): W+ = 96, W- = 24, two-sided
+    # exact p = 0.041259765625, greater 0.0206298828125.
+    d = [6, 8, 14, 16, 23, 24, 28, 29, 41, -48, 49, 56, 60, -67, 75]
+    assert functions._mp_wilcoxon(d, 0.0, 1.0, 0.0) == (96, 24, 0.041259765625)
+    assert functions._mp_wilcoxon(d, 0.0, 1.0, 1.0) == (96, 24, 0.0206298828125)
+
+
+def _careful_wilcoxon(d, zero, method, alt):
+    import scipy.special as sc
+
+    twice_plus, _, n, zeros, ties = functions._wilcoxon_ranks(d, zero)
+    if method == 1:
+        pmf = [1.0]
+        for r in range(1, n + 1):
+            old = [*pmf, *([0.0] * r)]
+            pmf = [v / 2 + (old[w - r] / 2 if w >= r else 0.0) for w, v in enumerate(old)]
+        w = twice_plus // 2
+        less, greater = sum(pmf[: w + 1]), sum(pmf[w:][::-1])
+        return {-1.0: less, 1.0: greater, 0.0: min(2 * min(less, greater), 1.0)}[alt]
+    top = 2 * twice_plus - (n * (n + 1) - zeros * (zeros + 1))
+    if method == 2:
+        top -= 2 * alt if alt != 0 else 2 * ((top > 0) - (top < 0))
+    var = 2 * (n * (n + 1) * (2 * n + 1) - zeros * (zeros + 1) * (2 * zeros + 1)) - ties
+    z = top * math.sqrt(3 / var)
+    return float(2 * sc.ndtr(-abs(z)) if alt == 0 else sc.ndtr(-alt * z))
+
+
+def test_wilcoxon_tolerance_matches_its_reason_and_is_met_by_a_careful_method():
+    with mpmath.workdps(30):
+        worst, point = max((functions.wilcoxon_rounding_bound(*p), p) for p in _wilcoxon_points())
+    assert 3.4e-14 < worst < 3.5e-14 < functions.WILCOXON.tolerance
+    assert len(point[0]) == 50 and min(point[0]) > 0 and point[2] == 3.0
+    for p in _wilcoxon_points():
+        with mpmath.workdps(50):
+            exact = to_f64(functions._mp_wilcoxon(*p)[2])
+        assert _relative_error(_careful_wilcoxon(*p), exact) < 0.2 * functions.WILCOXON.tolerance
+
+
+def test_wilcoxon_samples_have_the_ties_and_zeros_they_claim():
+    for d, zero, method, _ in _wilcoxon_points():
+        _, _, n, zeros, ties = functions._wilcoxon_ranks(d, zero)
+        assert method != 1 or ties == 0
+        assert zero == 0 or (zeros > 0 and zeros < n)
+    assert functions._wilcoxon_ranks(functions._WILCOXON_CENTRE, 0.0) == (6, 6, 3, 0, 0)

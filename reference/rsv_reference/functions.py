@@ -11473,6 +11473,656 @@ GMEAN_WIDE = Spec(
 )
 
 
+# --- hypothesis tests: contingency tables, two samples, signed ranks --------------
+
+# r x c tables of whole numbers, row by row: o_i = round(base (1 + delta z_i)) with the
+# t-test pattern z_i.
+_CONTINGENCY_SHAPES = ((2, 2), (2, 3), (3, 3), (4, 5), (10, 3))  # rows, columns
+_CONTINGENCY_SIZES = ((10, 0.5), (10, 1.5), (1000, 0.05), (1000, 0.3), (10**5, 0.01), (10**5, 0.03))
+# 2 x 2 tables with some |O - E| < 1/2, where Yates' correction is limited to |O - E|,
+# next to some where it is not.
+_CONTINGENCY_SMALL = (
+    (10, 10, 10, 10), (7, 8, 8, 9), (24, 1, 1, 0), (12, 11, 11, 12), (13, 10, 10, 13), (3, 0, 0, 3),
+    (1, 0, 0, 1), (0, 5, 7, 3), (2, 1, 1, 2),
+)  # fmt: skip
+# Rows proportional to each other: every O = E, statistic 0, p-value 1.
+_CONTINGENCY_INDEPENDENT = (((10, 20, 30, 60), 2), ((2, 4, 6, 3, 6, 9), 3))
+# A row or column of zeros: E = 0 there, 0 / 0.
+_CONTINGENCY_EMPTY = (
+    ((0, 0, 3, 4), 2), ((5, 0, 7, 0), 2), ((3, 0, 5, 4, 0, 2, 6, 0, 1), 3), ((0, 0, 0, 0), 2),
+)  # fmt: skip
+# Two groups of m + 1 and m + 7 with the same success rate a / (m + 1), except for k more
+# in the second: E is no double, and |O - E| is about k / 2.
+_CONTINGENCY_NEAR = (
+    (10**6, 10**5, 100), (10**6, 10**5, 10), (10**6, 5 * 10**5, 1), (10**6, 3, 1),
+    (10**8, 10**7, 1000), (10**8, 10**7, 10), (10**8, 5 * 10**7, 1), (10**9, 10**8, 100),
+)  # fmt: skip
+
+
+def _contingency_grid() -> list[tuple[tuple[float, ...], float, float]]:
+    points = []
+    for rows, columns in _CONTINGENCY_SHAPES:
+        z = _ttest_sample(rows * columns, 0.0)
+        for base, delta in _CONTINGENCY_SIZES:
+            table = tuple(float(round(base * (1 + delta * v))) for v in z)
+            corrections = (0.0, 1.0) if rows == columns == 2 else (0.0,)
+            points += [(table, float(columns), c) for c in corrections]
+    # The correction is for 2 x 2 tables only: it changes nothing here.
+    points += [(t, k, 1.0) for t, k, _ in points if len(t) == 6][:2]
+    points += [(tuple(map(float, t)), 2.0, c) for t in _CONTINGENCY_SMALL for c in (0.0, 1.0)]
+    for t, columns in (*_CONTINGENCY_INDEPENDENT, *_CONTINGENCY_EMPTY):
+        points.append((tuple(map(float, t)), float(columns), 0.0))
+    return [*points, ((0.0, 0.0, 3.0, 4.0), 2.0, 1.0)]
+
+
+def _contingency_near_grid() -> list[tuple[tuple[float, ...], float, float]]:
+    tables = []
+    for m, a, k in _CONTINGENCY_NEAR:
+        b = round(Fraction(a * (m + 7), m + 1)) + k
+        tables.append(tuple(map(float, (a, m + 1 - a, b, m + 7 - b))))
+    return [(t, 2.0, c) for t in tables for c in (0.0, 1.0)]
+
+
+def _contingency_margins(table: tuple, columns: float) -> tuple[list[int], list[int]]:
+    o, c = [int(v) for v in table], int(columns)
+    return [sum(o[i : i + c]) for i in range(0, len(o), c)], [sum(o[j::c]) for j in range(c)]
+
+
+def _contingency_tags(table: tuple, columns: float, _correction: float) -> list[str]:
+    rows, cols = _contingency_margins(table, columns)
+    return [POLE] if 0 in rows or 0 in cols else []
+
+
+def _contingency_statistic(table: tuple, columns: float, correction: float) -> tuple[Fraction, int]:
+    """(statistic, degrees of freedom), exactly: with O the counts, R and C the row and
+    column sums, N the total and D = |O N - R C| (a whole number), the sum over all cells of
+    (D - Y)^2 / (N R C) (Pearson 1900), Y = min(N / 2, D) with Yates' correction (Yates
+    1934; SciPy and R limit it to |O - E| = D / N), which applies to 1 degree of freedom only."""
+    rows, cols = _contingency_margins(table, columns)
+    n, dof = sum(rows), (len(rows) - 1) * (len(cols) - 1)
+    total = Fraction(0)
+    for k, o in enumerate(table):
+        rc = rows[k // len(cols)] * cols[k % len(cols)]
+        d = Fraction(abs(int(o) * n - rc))
+        if correction != 0 and dof == 1:
+            d -= min(Fraction(n, 2), d)
+        total += d * d / (n * rc)
+    return total, dof
+
+
+def _mp_chi2_contingency(table: list[mpmath.mpf], columns: mpmath.mpf, correction: mpmath.mpf):
+    stat, dof = _contingency_statistic(table, columns, correction)
+    x = _mp_fraction(stat)
+    return x, _mp_gamma_sf(mpmath.mpf(dof) / 2, x / 2)
+
+
+def contingency_rounding_bound(table: tuple, columns: float, correction: float) -> float:
+    """max(kappa_p, 1) (k + 4) 2^-53 for k cells: what a careful method may lose. The
+    differences D are whole numbers, so nothing cancels; each term costs 4 rounded operations and
+    the sum k; kappa_p = |x f(x) / Q| is the p-value's condition number in the statistic x."""
+    stat, dof = _contingency_statistic(table, columns, correction)
+    if stat == 0:
+        return 0.0
+    kappa_p = gamma_sf_condition(mpmath.mpf(dof) / 2, _mp_fraction(stat) / 2)
+    return float(max(kappa_p, 1) * (len(table) + 4)) * 2.0**-53
+
+
+def _sc_chi2_contingency(table: list[float], columns: float, correction: float):
+    c = int(columns)
+    if _contingency_tags(table, columns, correction):
+        return math.nan, math.nan  # SciPy raises ValueError (NaN if every count is 0)
+    observed = np.array(table).astype(np.int64).reshape(-1, c)
+    r = st.chi2_contingency(observed, correction=correction != 0)
+    return float(r.statistic), float(r.pvalue)
+
+
+# Two samples x_i = loc + u_i and y_i = loc + d + s w_i with the patterns u_i and w_i of
+# linregress, both repeated `repeats` times: long samples need only their short patterns.
+_TTEST_IND_SIZES = ((2, 3), (5, 8), (30, 10), (30, 30))
+_TTEST_IND_SHAPES = ((0.01, 1.0), (0.3, 1.0), (0.3, 10.0), (3.0, 1.0))  # d, s
+_TTEST_IND_LONG = ((20.0, 0.003), (20.0, 0.1), (200.0, 0.003), (200.0, 0.03), (2000.0, 0.05))
+_TTEST_IND_SCALES = (1e-9, 1e-70, 1e-90, 1e-160, 1e-200, 1e70, 1e90, 1e160, 1e200)
+_TTEST_IND_OFFSETS = (1e4, 1e8)
+# Whole numbers with equal means (t = 0, p = 1), and one constant sample.
+_TTEST_IND_EXACT = (
+    ((1.0, 2.0, 3.0), (0.0, 2.0, 4.0)),
+    ((2.0, 2.0, 2.0, 2.0), (1.0, 3.0, 2.5, 4.0, 6.0)),
+    ((1.0, 3.0, 2.5, 4.0, 6.0), (0.1, 0.1, 0.1)),
+)
+# Both constant and equal: 0 / 0 (0.1: its rounded mean differs from it).
+_TTEST_IND_CONSTANT = (((2.0,) * 5, (2.0,) * 4), ((0.1,) * 3, (0.1,) * 3), ((0.1,) * 3, (0.1,) * 4))
+
+
+def _ttest_ind_samples(n1: int, n2: int, loc: float, d: float, s: float) -> tuple[tuple, tuple]:
+    w = [((5601 * i + 17) % 997 - 498) / 1000 for i in range(n2)]
+    return _ttest_sample(n1, loc), tuple(loc + d + s * v for v in w)
+
+
+def _ttest_ind_long() -> list[tuple[tuple, tuple, float]]:
+    return [(*_ttest_ind_samples(10, 15, 0.0, d, 1.0), k) for k, d in _TTEST_IND_LONG]
+
+
+def _ttest_ind_scaled() -> list[tuple[tuple, tuple, float]]:
+    x, y = _ttest_ind_samples(5, 8, 0.0, 0.3, 1.0)
+    return [(tuple(c * v for v in x), tuple(c * v for v in y), 1.0) for c in _TTEST_IND_SCALES]
+
+
+def _ttest_ind_grid() -> list[tuple[tuple, tuple, float, float, float]]:
+    every = [
+        (*_ttest_ind_samples(n1, n2, 0.0, d, s), 1.0)
+        for n1, n2 in _TTEST_IND_SIZES
+        for d, s in _TTEST_IND_SHAPES
+    ]
+    two_sided = [*_ttest_ind_long(), *_ttest_ind_scaled()]
+    two_sided += [(x, y, 1.0) for x, y in _TTEST_IND_EXACT]
+    points = [(*p, e, alt) for p in every for e in (1.0, 0.0) for alt in _TTEST_ALTERNATIVES]
+    return points + [(*p, e, 0.0) for p in two_sided for e in (1.0, 0.0)]
+
+
+def _ttest_ind_constant_grid() -> list[tuple[tuple, tuple, float, float, float]]:
+    return [(x, y, 1.0, e, 0.0) for x, y in _TTEST_IND_CONSTANT for e in (1.0, 0.0)]
+
+
+def _ttest_ind_offset_grid() -> list[tuple[tuple, tuple, float, float, float]]:
+    return [
+        (*_ttest_ind_samples(n1, n2, loc, d, 1.0), 1.0, e, 0.0)
+        for loc in _TTEST_IND_OFFSETS
+        for n1, n2 in _TTEST_IND_SIZES[1:]
+        for d in (0.3, 3.0)
+        for e in (1.0, 0.0)
+    ]
+
+
+def _ttest_ind_tags(x: tuple, y: tuple, *_: float) -> list[str]:
+    return [POLE] if len(set(x) | set(y)) == 1 else []
+
+
+def _ttest_ind_parts(x: list, y: list, repeats: float, equal_var: float):
+    """(difference of the means, its variance estimate, degrees of freedom), exactly: Student's
+    pooled variance with n1 + n2 - 2 degrees of freedom, or Welch's v1 / n1 + v2 / n2 with
+    Satterthwaite's (Welch 1947, Biometrika 34, 28-35)."""
+    k = int(repeats)
+    means, sums, sizes = [], [], []
+    for sample in (x, y):
+        v = [Fraction(float(a)) for a in sample]
+        means.append(sum(v) / len(v))
+        sums.append(k * sum((a - means[-1]) ** 2 for a in v))
+        sizes.append(k * len(v))
+    (s1, s2), (n1, n2) = sums, sizes
+    if equal_var != 0:
+        df = Fraction(n1 + n2 - 2)
+        var = (s1 + s2) / df * (Fraction(1, n1) + Fraction(1, n2))
+    else:
+        a, b = s1 / (n1 - 1) / n1, s2 / (n2 - 1) / n2
+        var, df = a + b, (a + b) ** 2 / (a * a / (n1 - 1) + b * b / (n2 - 1))
+    return means[0] - means[1], var, df
+
+
+def _mp_ttest_ind(
+    x: list, y: list, repeats: mpmath.mpf, equal_var: mpmath.mpf, alternative: mpmath.mpf
+):
+    """(t, degrees of freedom, p-value) with t = (mean x - mean y) / sqrt(variance)."""
+    diff, var, df = _ttest_ind_parts(x, y, repeats, equal_var)
+    t = mpmath.sqrt(_mp_fraction(diff * diff / var)) * (1 if diff >= 0 else -1)
+    df = _mp_fraction(df)
+    if alternative == 0:
+        return t, df, 2 * _mp_t_sf(df, abs(t))
+    return t, df, _mp_t_sf(df, t if alternative > 0 else -t)
+
+
+def _ttest_ind_condition(x: tuple, y: tuple) -> Fraction:
+    """The relative condition number of mean x - mean y in the deviations from a common point
+    near the data (their overall mean), which a double subtraction forms to a relative 2^-53
+    each: (mean |x - m| + mean |y - m|) / |mean x - mean y|."""
+    xs, ys = [Fraction(v) for v in x], [Fraction(v) for v in y]
+    m = Fraction(float((sum(xs) + sum(ys)) / (len(xs) + len(ys))))
+    diff = sum(xs) / len(xs) - sum(ys) / len(ys)
+    size = sum(abs(v - m) for v in xs) / len(xs) + sum(abs(v - m) for v in ys) / len(ys)
+    return size / abs(diff)
+
+
+def ttest_ind_rounding_bounds(
+    x: tuple, y: tuple, repeats: float, equal_var: float, alternative: float
+) -> tuple[float, float]:
+    """What a careful double-precision method may lose in t and in the p-value.
+
+    The inputs are exact, so the deviations from a common point near the data are good to
+    2^-53 each, however far the data lie from 0. With kappa the condition number of the difference of
+    the means in them (_ttest_ind_condition), t is off by up to about (kappa + m + 8) 2^-53
+    for patterns of m values in all: 2^-53 per deviation and per term of a sum (compensated or
+    pairwise, so not growing with the repeats), and 8 more operations. The p-value adds
+    |t f(t) / P| times that and, for Welch's test, |d log P / d log df| times the 8 + m of
+    the degrees of freedom. 0 for t = 0 (whole numbers, every operation exact)."""
+    diff, _, _ = _ttest_ind_parts(x, y, repeats, equal_var)
+    if diff == 0:
+        return 0.0, 0.0
+    t, df, _ = _mp_ttest_ind(x, y, repeats, equal_var, alternative)
+    ops = len(x) + len(y) + 8
+    kappa = _mp_fraction(_ttest_ind_condition(x, y)) + ops
+    sign = 1 if alternative > 0 else -1
+    tail_at = abs(t) if alternative == 0 else sign * t
+    tail = _mp_t_sf(df, tail_at)
+    in_t = abs(t) * _mp_t_pdf(df, t) / tail
+    in_df = mpmath.mpf(0)
+    if equal_var == 0:
+        h = df * mpmath.mpf(10) ** -8
+        slope = _mp_t_sf(df + h, tail_at) - _mp_t_sf(df - h, tail_at)
+        in_df = abs(slope / (2 * h) * df / tail)
+    return float(kappa) * 2.0**-53, float(max(in_t, 1) * kappa + in_df * ops) * 2.0**-53
+
+
+def _sc_ttest_ind_result(x: list, y: list, repeats: float, equal_var: float, alternative: float):
+    k = int(repeats)
+    return st.ttest_ind(
+        np.tile(x, k),
+        np.tile(y, k),
+        equal_var=equal_var != 0,
+        alternative=_TTEST_ALTERNATIVES[alternative],
+    )
+
+
+def _sc_ttest_ind(*args) -> tuple[float, float, float]:
+    r = _sc_ttest_ind_result(*args)
+    return float(r.statistic), float(r.df), float(r.pvalue)
+
+
+def _ttest_ind_ci_grid() -> list[tuple[tuple, tuple, float, float, float]]:
+    samples = [
+        (*_ttest_ind_samples(n1, n2, 0.0, d, s), 1.0)
+        for n1, n2 in _TTEST_IND_SIZES
+        for d, s in _TTEST_IND_SHAPES[1:]
+    ]
+    points = [(*p, e, level) for p in samples for e in (1.0, 0.0) for level in (0.95, 0.999)]
+    return points + [(*p, e, 0.95) for p in _ttest_ind_long() for e in (1.0, 0.0)]
+
+
+def _mp_ttest_ind_ci(
+    x: list, y: list, repeats: mpmath.mpf, equal_var: mpmath.mpf, level: mpmath.mpf
+):
+    """mean x - mean y -+ q sqrt(variance), q the t quantile at (1 + level) / 2."""
+    diff, var, df = _ttest_ind_parts(x, y, repeats, equal_var)
+    q = -_mp_t_ppf(_mp_fraction(df), (1 - level) / 2)
+    margin = q * mpmath.sqrt(_mp_fraction(var))
+    return _mp_fraction(diff) - margin, _mp_fraction(diff) + margin
+
+
+def ttest_ind_ci_rounding_bound(
+    x: tuple, y: tuple, repeats: float, equal_var: float, level: float
+) -> float:
+    """What a careful method may lose in the worse of the two limits: the difference of the
+    means costs (kappa + m) 2^-53 (ttest_ind_rounding_bounds), the margin (m + 8) 2^-53 plus
+    |d log q / d log p| 2^-53 for a tail p rounded once and |d log q / d log df| (m + 8) 2^-53 for
+    Welch's degrees of freedom, relative to the smaller limit."""
+    diff, _, df = _ttest_ind_parts(x, y, repeats, equal_var)
+    low, high = _mp_ttest_ind_ci(x, y, repeats, equal_var, mpmath.mpf(level))
+    df, d = _mp_fraction(df), abs(_mp_fraction(diff))
+    p = (1 - mpmath.mpf(level)) / 2
+    q = -_mp_t_ppf(df, p)
+    ops = len(x) + len(y) + 8
+    in_p = p / (q * _mp_t_pdf(df, q))
+    in_df = mpmath.mpf(0)
+    if equal_var == 0:
+        # At a fixed tail p, dq / d df = -(d sf / d df) / (d sf / d q).
+        h = df * mpmath.mpf(10) ** -8
+        slope = (_mp_t_sf(df + h, q) - _mp_t_sf(df - h, q)) / (2 * h)
+        in_df = abs(slope * df / (q * _mp_t_pdf(df, q)))
+    kappa = _mp_fraction(_ttest_ind_condition(x, y))
+    size = d * (kappa + ops) + (high - low) / 2 * (ops + in_p + in_df * ops)
+    return float(size / min(abs(low), abs(high))) * 2.0**-53
+
+
+def _sc_ttest_ind_ci(x: list, y: list, repeats: float, equal_var: float, level: float):
+    ci = _sc_ttest_ind_result(x, y, repeats, equal_var, 0.0).confidence_interval(level)
+    return float(ci.low), float(ci.high)
+
+
+# Paired differences d_i. Untied: d_i = v_i - 500 + s with v_i = (7919 i) mod 1000 and s a
+# whole number plus 1/4, so no two |d_i| agree and none is 0. Tied: v_i rounded down to a multiple
+# of 200, less 500, plus s: s = 0 and 200 give no zeros, 100 and 300 do.
+_WILCOXON_N = (5, 10, 25, 50)
+_WILCOXON_SHIFTS = (0.25, 150.25, 600.25, -250.75)
+_WILCOXON_TIED_N = (6, 12, 30)
+_WILCOXON_TIED_SHIFTS = (0.0, 200.0, 100.0, 300.0)
+_WILCOXON_SCALES = (1e-300, 1e-20, 1e200)
+# W+ = W-, where the continuity correction must not move z past 0.
+_WILCOXON_CENTRE = (1.0, 2.0, -3.0)
+_WILCOXON_METHODS = {1.0: "exact", 2.0: "asymptotic", 3.0: "asymptotic"}
+_WILCOXON_ZERO_METHODS = {0.0: "wilcox", 1.0: "pratt"}
+
+
+def _wilcoxon_sample(n: int, shift: float, tied: bool) -> tuple[float, ...]:
+    v = [(7919 * i) % 1000 for i in range(n)]
+    return tuple((200 * (w // 200) if tied else w) - 500 + shift for w in v)
+
+
+def _wilcoxon_grid() -> list[tuple[tuple[float, ...], float, float, float]]:
+    ten = _wilcoxon_sample(10, 150.25, False)
+    samples = [
+        (_wilcoxon_sample(n, s, False), 0.0, (1.0, 2.0, 3.0))
+        for n in _WILCOXON_N
+        for s in _WILCOXON_SHIFTS
+    ]
+    samples += [(_WILCOXON_CENTRE, 0.0, (1.0, 2.0, 3.0))]
+    samples += [((*ten, 0.0, 0.0), zero, m) for zero, m in ((0.0, (1.0, 2.0)), (1.0, (2.0, 3.0)))]
+    for n in _WILCOXON_TIED_N:
+        for s in _WILCOXON_TIED_SHIFTS:
+            d = _wilcoxon_sample(n, s, True)
+            samples += [(d, zero, (2.0, 3.0)) for zero in ((0.0, 1.0) if 0 in d else (0.0,))]
+    points = [
+        (d, zero, method, alt)
+        for d, zero, methods in samples
+        for method in methods
+        for alt in _TTEST_ALTERNATIVES
+    ]
+    points += [(tuple(c * v for v in ten), 0.0, 3.0, 0.0) for c in _WILCOXON_SCALES]
+    return points + [((0.0, 0.0, 0.0), 0.0, method, 0.0) for method in (2.0, 3.0)]
+
+
+def _wilcoxon_tags(d: tuple, _zero: float, method: float, _alternative: float) -> list[str]:
+    # No differences left: the normal approximation is z = 0 / 0.
+    return [POLE] if method != 1 and not any(d) else []
+
+
+def _wilcoxon_ranks(d: list, zero: float) -> tuple[int, int, int, int, int]:
+    """(2 W+, 2 W-, n, number of zeros ranked, sum(t^3 - t) over ties), whole numbers: the ranks of
+    |d| without the zeros (Wilcoxon 1945), or with them and then without the zeros' ranks
+    (Pratt 1959)."""
+    v = [float(a) for a in d]
+    if zero == 0:
+        v = [a for a in v if a != 0]
+    size = [abs(a) for a in v]
+    ranks = _mwu_twice_ranks(size)
+    plus = sum(r for r, a in zip(ranks, v, strict=True) if a > 0)
+    minus = sum(r for r, a in zip(ranks, v, strict=True) if a < 0)
+    return plus, minus, len(v), size.count(0.0), _mwu_tie_term([a for a in size if a != 0], [])
+
+
+def _wilcoxon_null_counts(n: int) -> list[int]:
+    """c[w] = number of the 2^n sign patterns with W+ = w (no ties): subset sums of 1..n."""
+    c = [1]
+    for r in range(1, n + 1):
+        c = [(c[w] if w < len(c) else 0) + (c[w - r] if w >= r else 0) for w in range(len(c) + r)]
+    return c
+
+
+def _wilcoxon_z(ranks: tuple[int, ...], correction: bool, alternative: float) -> mpmath.mpf:
+    """(W+ - mean) / sd with mean (n (n + 1) - z (z + 1)) / 4 and variance
+    (n (n + 1) (2 n + 1) - z (z + 1) (2 z + 1) - ties / 2) / 24 for z ranked zeros (Cureton 1967;
+    Lehmann 1975, section 3.2). The continuity correction moves W+ by 1/2 towards the mean
+    (two-sided; not past it) or against the alternative (one-sided). Whole numbers until the
+    square root."""
+    twice_plus, _, n, zeros, ties = ranks
+    mean4 = n * (n + 1) - zeros * (zeros + 1)
+    var48 = 2 * (n * (n + 1) * (2 * n + 1) - zeros * (zeros + 1) * (2 * zeros + 1)) - ties
+    top = 2 * twice_plus - mean4  # 4 (W+ - mean)
+    if correction:
+        top -= 2 * int(alternative) if alternative != 0 else 2 * ((top > 0) - (top < 0))
+    return top * mpmath.sqrt(mpmath.mpf(3) / var48)
+
+
+def _mp_wilcoxon(d: list, zero: mpmath.mpf, method: mpmath.mpf, alternative: mpmath.mpf):
+    """(W+, min(W+, W-), p-value)."""
+    ranks = _wilcoxon_ranks(d, zero)
+    twice_plus, twice_minus, n = ranks[:3]
+    if method == 1:
+        c, w = _wilcoxon_null_counts(n), twice_plus // 2
+        if twice_plus % 2 or ranks[4]:
+            raise ValueError("exact signed-rank p-value with ties")
+        less, greater = sum(c[: w + 1]), sum(c[w:])
+        two = min(2 * min(less, greater), 2**n)
+        count = two if alternative == 0 else greater if alternative > 0 else less
+        p = mpmath.mpf(count) / 2**n
+    else:
+        p = _mp_norm_tail(_wilcoxon_z(ranks, method == 2, float(alternative)), float(alternative))
+    half = mpmath.mpf(1) / 2
+    return twice_plus * half, min(twice_plus, twice_minus) * half, p
+
+
+def wilcoxon_rounding_bound(d: tuple, zero: float, method: float, alternative: float) -> float:
+    """What a careful double-precision method may lose in the p-value: W+ and W- are exact.
+    Normal approximation: z comes from whole numbers by 4 rounded operations, 4 more
+    make the tail, so 8 max(kappa_p, 1) 2^-53 with kappa_p = |z phi(z) / P|. Exact: counts
+    that are sums of positive numbers, at most n roundings deep, so (n + 2) 2^-53."""
+    ranks = _wilcoxon_ranks(d, zero)
+    if method == 1:
+        return (ranks[2] + 2) * 2.0**-53
+    z = _wilcoxon_z(ranks, method == 2, alternative)
+    p = _mp_norm_tail(z, alternative) / (2 if alternative == 0 else 1)
+    return float(8 * max(abs(z) * mpmath.npdf(z) / p, 1)) * 2.0**-53
+
+
+def _sc_wilcoxon(d: list, zero: float, method: float, alternative: float):
+    def run(alt: str):
+        return st.wilcoxon(
+            d,
+            zero_method=_WILCOXON_ZERO_METHODS[zero],
+            correction=method == 2,
+            alternative=alt,
+            method=_WILCOXON_METHODS[method],
+        )
+
+    # SciPy's statistic is W+ for the one-sided tests and min(W+, W-) for the two-sided one.
+    p = run(_TTEST_ALTERNATIVES[alternative]).pvalue
+    return float(run("greater").statistic), float(run("two-sided").statistic), float(p)
+
+
+_CONTINGENCY_TOLERANCE = (
+    "For both numbers. The counts are whole numbers, so |O - E| N = |O N - R C| is one too and "
+    "nothing cancels in a careful method, which is off by up to about (k + 4) 2^-53 for k cells; "
+    "the p-value adds kappa_p = |x f(x) / Q|, about half the statistic in the tail "
+    "(contingency_rounding_bound). "
+)
+_CONTINGENCY_DESCRIPTION = (
+    "Chi-squared test of independence on a contingency table of counts (row by row, with the number of "
+    "columns): Pearson's statistic sum (|O - E| - Y)^2 / E with E = row sum x column sum / total and "
+    "its chi-squared p-value with (rows - 1)(columns - 1) degrees of freedom; correction 1 applies "
+    "Yates' Y = min(1/2, |O - E|) where there is 1 degree of freedom, else Y = 0"
+)
+
+CHI2_CONTINGENCY = Spec(
+    name="chi2_contingency",
+    description=_CONTINGENCY_DESCRIPTION,
+    inputs=("table", "columns", "correction"),
+    outputs=("statistic", "pvalue"),
+    tolerance=5e-13,
+    tolerance_reason=(
+        _CONTINGENCY_TOLERANCE + "The largest bound max(kappa_p, 1) (k + 4) 2^-53 on this grid is "
+        "2.1e-13 (10 x 3 cells, statistic 126, p 3.4e-18); 5e-13 is the smallest round value above "
+        "it, and above what forming O - E in doubles costs here (tested). SciPy's worst error is "
+        "3.2e-13, at that point"
+    ),
+    grid_description=(
+        "tables of 2 x 2, 2 x 3, 3 x 3, 4 x 5 and 10 x 3 counts round(b (1 + delta z_i)) with "
+        "z_i = ((7919 i) mod 1000 - 500) / 1000 and (b, delta) = (10, 0.5), (10, 1.5), (1000, "
+        "0.05), (1000, 0.3), (1e5, 0.01), (1e5, 0.03), the 2 x 2 ones without and with the "
+        "correction, two of the 2 x 3 ones also with it (it must change nothing); nine small 2 x 2 "
+        "tables without and with it, six of them with |O - E| < 1/2; two tables with proportional rows "
+        "(statistic 0, p-value 1); and tables with a row or column of zeros, where E = 0 (0 / 0, "
+        "tagged pole)"
+    ),
+    grid=_contingency_grid,
+    mpmath_fn=_mp_chi2_contingency,
+    scipy_name="scipy.stats.chi2_contingency",
+    scipy_fn=_sc_chi2_contingency,
+    input_tags=_contingency_tags,
+)
+
+CHI2_CONTINGENCY_NEAR = Spec(
+    name="chi2_contingency_near",
+    description=_CONTINGENCY_DESCRIPTION + "; large 2 x 2 tables that are nearly independent",
+    inputs=("table", "columns", "correction"),
+    outputs=("statistic", "pvalue"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        _CONTINGENCY_TOLERANCE + "The bound is 8.9e-16 at every point; 1e-13 is the usual "
+        "tolerance (tested, also with a whole-number evaluation). A method that rounds E first loses "
+        "about 2^-53 E / |O - E|. A dataset of its own, so that this loss is seen apart from "
+        "chi2_contingency's results. SciPy is such a method and fails 10 points, by up to 1.1e-10"
+    ),
+    grid_description=(
+        "two groups of m + 1 and m + 7 with a and round(a (m + 7) / (m + 1)) + k successes for (m, a, k) = "
+        "(1e6, 1e5, 100), (1e6, 1e5, 10), (1e6, 5e5, 1), (1e6, 3, 1), (1e8, 1e7, 1000), (1e8, 1e7, "
+        "10), (1e8, 5e7, 1), (1e9, 1e8, 100), each without and with the correction"
+    ),
+    grid=_contingency_near_grid,
+    mpmath_fn=_mp_chi2_contingency,
+    scipy_name="scipy.stats.chi2_contingency",
+    scipy_fn=_sc_chi2_contingency,
+)
+
+_TTEST_IND_DESCRIPTION = (
+    "Two-sample t-test of x against y, each sample repeated `repeats` times: statistic "
+    "t = (mean x - mean y) / standard error, degrees of freedom and p-value; equal_var 1 Student's "
+    "test (pooled variance), 0 Welch's; alternative -1 less, 0 two-sided, 1 greater"
+)
+
+TTEST_IND = Spec(
+    name="ttest_ind",
+    description=_TTEST_IND_DESCRIPTION,
+    inputs=("x", "y", "repeats", "equal_var", "alternative"),
+    outputs=("statistic", "df", "pvalue"),
+    tolerance=1e-12,
+    tolerance_reason=(
+        "For every output, by the rule of ttest_1samp with the condition numbers in the deviations "
+        "from a common point near the data, as for linregress (the inputs are exact, so distance "
+        "from 0 costs nothing that double precision forces). A careful method is off by up to about "
+        "(kappa + m + 8) 2^-53 in t, kappa being the condition number of mean x - mean y and m the "
+        "number of values in the two patterns, and the p-value by |t f(t) / P| times that plus the "
+        "error of Welch's degrees of freedom (ttest_ind_rounding_bounds). The largest bounds on "
+        "this grid are 1.8e-14 for t and 9.4e-13 for the p-value (n = 30 and 30, d = 3, Welch: "
+        "P = 3.6e-43); 1e-12 is the smallest round value above both (tested, also with a plain "
+        "double evaluation). SciPy is off at 10 points: the samples times 1e-160, 1e-200, "
+        "1e160 and 1e200, whose squares underflow or overflow, and Welch's test also at 1e-90 "
+        "and 1e90, whose fourth powers do; its worst error elsewhere is 2.0e-14"
+    ),
+    grid_description=(
+        "x_i = u_i, y_i = d + s w_i with u_i = ((7919 i) mod 1000 - 500) / 1000 and w_i = ((5601 i "
+        "+ 17) mod 997 - 498) / 1000: sizes (2, 3), (5, 8), (30, 10), (30, 30) with (d, s) = (0.01, "
+        "1), (0.3, 1), (0.3, 10), (3, 1), every alternative; two-sided only: sizes (10, 15), s = 1, "
+        "repeated 20 times with d = 0.003 and 0.1, 200 times with 0.003 and 0.03, 2000 times with "
+        "0.05; the sizes (5, 8), d = 0.3 samples times 1e-9, 1e-70, 1e-90, 1e-160, 1e-200, 1e70, 1e90, 1e160, "
+        "1e200; whole numbers with equal means (t = 0, p = 1); and one constant sample; "
+        "each with equal_var 1 and 0"
+    ),
+    grid=_ttest_ind_grid,
+    mpmath_fn=_mp_ttest_ind,
+    scipy_name="scipy.stats.ttest_ind",
+    scipy_fn=_sc_ttest_ind,
+)
+
+TTEST_IND_OFFSET = Spec(
+    name="ttest_ind_offset",
+    description=_TTEST_IND_DESCRIPTION + "; samples far from 0 compared with their spread",
+    inputs=("x", "y", "repeats", "equal_var", "alternative"),
+    outputs=("statistic", "df", "pvalue"),
+    tolerance=1e-12,
+    tolerance_reason=(
+        "As for ttest_ind; the largest bounds are 7.8e-15 for t and 9.4e-13 for the p-value (tested, "
+        "also with a plain double evaluation). A method that subtracts two rounded means loses about "
+        "2^-53 |mean| / |mean x - mean y|. A dataset of its own, so that this loss is seen apart from "
+        "ttest_ind's results, as skew_offset is (docs/status.md, question 7). SciPy is such a method and fails "
+        "22 points, by up to 5.6e-7"
+    ),
+    grid_description=(
+        "loc + the ttest_ind samples for loc in {1e4, 1e8}, sizes (5, 8), (30, 10), (30, 30), d in "
+        "{0.3, 3}, s = 1, two-sided, each with equal_var 1 and 0"
+    ),
+    grid=_ttest_ind_offset_grid,
+    mpmath_fn=_mp_ttest_ind,
+    scipy_name="scipy.stats.ttest_ind",
+    scipy_fn=_sc_ttest_ind,
+)
+
+TTEST_IND_CONSTANT = Spec(
+    name="ttest_ind_constant",
+    description=_TTEST_IND_DESCRIPTION + "; two constant and equal samples",
+    inputs=("x", "y", "repeats", "equal_var", "alternative"),
+    outputs=("statistic", "pvalue"),
+    tolerance=1e-12,
+    tolerance_reason=(
+        "As for ttest_ind, though every point is undefined: t is 0 / 0. A dataset of its own, "
+        "without the degrees of freedom, because Student's n1 + n2 - 2 are defined there while a tag "
+        "covers the whole point. SciPy gives NaN for the samples of 2, but t = 0, 1.41 and 1.69 for "
+        "those of 0.1, whose rounded means differ from 0.1"
+    ),
+    grid_description=(
+        "2 five times against 2 four times, 0.1 three times against 0.1 three times and four times "
+        "(tagged pole), two-sided, each with equal_var 1 and 0"
+    ),
+    grid=_ttest_ind_constant_grid,
+    mpmath_fn=lambda *args: _mp_ttest_ind(*args)[::2],
+    scipy_name="scipy.stats.ttest_ind",
+    scipy_fn=lambda *args: _sc_ttest_ind(*args)[::2],
+    input_tags=_ttest_ind_tags,
+)
+
+TTEST_IND_CI = Spec(
+    name="ttest_ind_ci",
+    description=(
+        "Two-sided confidence interval for mean x - mean y at the given level, from the two-sample "
+        "t-test of ttest_ind: mean x - mean y -+ q x standard error with q Student's t quantile at "
+        "(1 + level) / 2"
+    ),
+    inputs=("x", "y", "repeats", "equal_var", "level"),
+    outputs=("low", "high"),
+    tolerance=5e-13,
+    tolerance_reason=(
+        "For both limits. A careful method loses what ttest_ind allows in the difference of the means "
+        "and the standard error, plus the quantile's share of the rounded tail and degrees of "
+        "freedom; near a limit of 0 the difference and the margin cancel "
+        "(ttest_ind_ci_rounding_bound). The largest bound on this grid is 3.1e-13 (n = 30 and 30, "
+        "d = 0.3, level 0.999: upper limit -0.014); 5e-13 is the smallest round value above it "
+        "(tested). SciPy's worst error is 2.1e-13, at that point"
+    ),
+    grid_description=(
+        "the ttest_ind samples of sizes (2, 3), (5, 8), (30, 10), (30, 30) with (d, s) = (0.3, 1), "
+        "(0.3, 10), (3, 1) at levels 0.95 and 0.999, and the repeated ones at 0.95, each with "
+        "equal_var 1 and 0"
+    ),
+    grid=_ttest_ind_ci_grid,
+    mpmath_fn=_mp_ttest_ind_ci,
+    scipy_name="scipy.stats.ttest_ind(...).confidence_interval",
+    scipy_fn=_sc_ttest_ind_ci,
+)
+
+WILCOXON = Spec(
+    name="wilcoxon",
+    description=(
+        "Wilcoxon signed-rank test on the paired differences d: the sum W+ of the average ranks of "
+        "|d| where d > 0, min(W+, W-), and the p-value; zero_method 0 leaves zeros out (wilcox), 1 "
+        "ranks them and then leaves their ranks out (pratt); method 1 exact null distribution, 2 "
+        "normal approximation with the tie correction and the continuity correction, 3 the same "
+        "without the continuity correction; alternative -1 less, 0 two-sided, 1 greater. SciPy's "
+        "statistic is min(W+, W-) for the two-sided test and W+ for the others, R's is W+"
+    ),
+    inputs=("d", "zero_method", "method", "alternative"),
+    outputs=("w_plus", "w_min", "pvalue"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "For every output, by the rule of ttest_1samp. The rank sums are half-integers, exact in double "
+        "arithmetic; the exact p-value is a ratio of counts (at most n + 2 roundings deep), and the "
+        "approximate one takes 8 rounded operations, times kappa_p = |z phi(z) / P| "
+        "(wilcoxon_rounding_bound). The largest bound on this grid is 3.5e-14 (n = 50, all d > 0, z = "
+        "6.2); 1e-13, the usual tolerance, is above it (tested, also with a plain double "
+        "evaluation). SciPy's worst error is 5.2e-15"
+    ),
+    grid_description=(
+        "d_i = v_i - 500 + s with v_i = (7919 i) mod 1000, i = 0..n-1: n in {5, 10, 25, 50}, s in {0.25, "
+        "150.25, 600.25, -250.75} (no ties) and (1, 2, -3), where W+ = W-, methods 1 to 3; v_i "
+        "rounded down to a multiple of 200, n in {6, 12, 30}, s in {0, 200} (ties) and {100, 300} "
+        "(ties and zeros, both zero methods), methods 2 and 3; the n = 10, s = 150.25 sample with two "
+        "zeros added, zero method 0 with methods 1 and 2, zero method 1 with 2 and 3; each with every "
+        "alternative; two-sided only: that sample times 1e-300, 1e-20, 1e200, method 3; and (0, 0, 0), "
+        "methods 2 and 3, where z is 0 / 0 (tagged pole)"
+    ),
+    grid=_wilcoxon_grid,
+    mpmath_fn=_mp_wilcoxon,
+    scipy_name="scipy.stats.wilcoxon",
+    scipy_fn=_sc_wilcoxon,
+    input_tags=_wilcoxon_tags,
+)
+
+
 # --- betaincinv ----------------------------------------------------------------
 
 # The betainc parameters; probabilities as for gamma_ppf, with fewer in the bulk.
@@ -16393,6 +17043,7 @@ ALL: tuple[Spec, ...] = (
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     PEARSONR, PEARSONR_NEAR, SPEARMANR, KENDALLTAU,
     LINREGRESS, SKEW, SKEW_OFFSET, GMEAN, GMEAN_WIDE,
+    CHI2_CONTINGENCY, CHI2_CONTINGENCY_NEAR, TTEST_IND, TTEST_IND_OFFSET, TTEST_IND_CONSTANT, TTEST_IND_CI, WILCOXON,
     F_CDF, F_SF, F_PPF,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,

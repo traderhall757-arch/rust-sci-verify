@@ -1,9 +1,11 @@
-# 105: anofox-statistics t_test p-values and confidence limits have about 11 correct digits
+# 105: anofox-statistics t_test loses digits for large samples, the confidence limits most
 
-- **Crate / version:** anofox-statistics 0.10.1 (`t_test`); the t tail and quantile come from statrs 0.18.0 (`StudentsT::sf`, `inverse_cdf`)
-- **Severity:** low (inaccuracy: relative error up to 1.5e-11 in p, 1.8e-11 in the confidence limits)
-- **Status:** draft (part 63b spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** Student and Welch tests with df from about 30 upward: p up to 1.5e-11 off and confidence limits up to 1.8e-11 off (allowance 3.3e-12 and 3.0e-13 = 4 x SciPy); the statistic t up to 4.3e-12 off from the naive mean.
+- **Crate / version:** anofox-statistics 0.10.1 (`t_test`; the t tail and quantile come from statrs 0.18.0, `StudentsT::sf` and `inverse_cdf`)
+- **Severity:** high (silently wrong confidence limits: up to 0.27% of the interval's half-width above about 1e6 degrees of freedom, 1e-5 from 1e5 on); low for t and p (up to 7e-10)
+- **Status:** approved (Claude, checklist complete, 2026-12-24)
+- **Affected inputs:** Student and Welch tests, by degrees of freedom df. Limits: right to about 3e-12 up to df 2,400, off by up to
+  2.5e-6 of the half-width from there to 1e5, 1.5e-5 at 1e5 to 6e5 and 2.7e-3 at 1e6 to 6e6. p: up to 2.5e-12 below df 1,000,
+  2.8e-11 below 1e4, 7e-10 above. t: up to 1e-10.
 
 ## Reproduction
 
@@ -12,13 +14,13 @@
 use anofox_statistics::{t_test, Alternative, TTestKind};
 
 fn main() {
-    // x: 0,1,...,9 repeated (n = 2000); y: same pattern + shift (n = 3000)
-    for shift in [0.25, 0.05] {
-        let x: Vec<f64> = (0..2000).map(|i| (i % 10) as f64).collect();
-        let y: Vec<f64> = (0..3000).map(|i| (i % 10) as f64 + shift).collect();
+    // x: 0,1,...,9 repeated (n = 2000 k); y: same pattern + shift (n = 3000 k)
+    for (k, shift) in [(1, 0.25), (1, 0.05), (10, 0.05), (100, 0.01)] {
+        let x: Vec<f64> = (0..2000 * k).map(|i| (i % 10) as f64).collect();
+        let y: Vec<f64> = (0..3000 * k).map(|i| (i % 10) as f64 + shift).collect();
         let r = t_test(&x, &y, TTestKind::Student, Alternative::TwoSided, 0.0, Some(0.95)).unwrap();
         let ci = r.conf_int.unwrap();
-        println!("shift {shift}: t = {:?}, df = {:?}, p = {:?}, ci = [{:?}, {:?}]",
+        println!("k {k}, shift {shift}: t = {:?}, df = {:?}, p = {:?}, ci = [{:?}, {:?}]",
                  r.statistic, r.df, r.p_value, ci.lower, ci.upper);
     }
 }
@@ -27,34 +29,41 @@ fn main() {
 Output:
 
 ```text
-shift 0.25: t = -3.014510362774149, df = 4998.0, p = 0.0025868677010731844, ci = [-0.41258351321848125, -0.08741648678151875]
-shift 0.05: t = -0.6029020725522573, df = 4998.0, p = 0.5466011921562182, ci = [-0.2125835132182679, 0.11258351321869459]
+k 1, shift 0.25: t = -3.014510362774149, df = 4998.0, p = 0.0025868677010731844, ci = [-0.41258351321848125, -0.08741648678151875]
+k 1, shift 0.05: t = -0.6029020725522573, df = 4998.0, p = 0.5466011921562182, ci = [-0.2125835132182679, 0.11258351321869459]
+k 10, shift 0.05: t = -1.9068870396638333, df = 49998.0, p = 0.056540942464073235, ci = [-0.10139295310780683, 0.0013929531047856061]
+k 100, shift 0.01: t = -1.2060429672055963, df = 499998.0, p = 0.22780149405963668, ci = [-0.02625002486634292, 0.006250024849963561]
 ```
 
 ## Expected
 
 | Input | Crate | mpmath (true value) | SciPy `ttest_ind` |
 |---|---|---|---|
-| shift 0.25, p | 0.0025868677010731844 | 0.0025868677010770073 | 0.0025868677010770042 |
-| shift 0.25, CI lower | -0.41258351321848125 | -0.41258351321857994 | -0.4125835132185799 |
-| shift 0.05, t | -0.6029020725522573 | -0.6029020725548301 | -0.6029020725548276 |
-| shift 0.05, p | 0.5466011921562182 | 0.5466011921538443 | 0.546601192153846 |
-
-mpmath: t exactly (rationals, sqrt at 50 digits), p as the regularized incomplete beta
-function at 50 digits and, second route, 1 - 2 x `mpmath.quad` of the t density from 0 to
-|t|; the confidence limits from `findroot` on the beta function; same doubles at 100 digits.
+| k 1, shift 0.25, p | 0.0025868677010731844 | 0.0025868677010770073 | 0.0025868677010770042 |
+| k 1, shift 0.25, lower limit | -0.41258351321848125 | -0.41258351321857994 | -0.4125835132185799 |
+| k 1, shift 0.05, t | -0.6029020725522573 | -0.6029020725548301 | -0.6029020725548276 |
+| k 10, shift 0.05, upper limit | 0.0013929531047856061 | 0.0013929612054107226 | 0.0013929612054109433 |
+| k 100, shift 0.01, p | 0.22780149405963668 | 0.22780149467425714 | 0.22780149467434177 |
+| k 100, shift 0.01, lower limit | -0.02625002486634292 | -0.02625123469074377 | -0.026251234690741948 |
+| k 100, shift 0.01, upper limit | 0.006250024849963561 | 0.00625123469074411 | 0.006251234690745927 |
 
 ## Notes
 
-- Root causes: `src/utils/math.rs:10` computes the mean with a naive `iter().sum()` (the
-  t error); `ttest.rs:312` and `:320` call statrs 0.18.0 `StudentsT::sf`, whose `beta_reg`
-  prefactor cancels for large df ([finding 010](010-statrs-students-t.md), same code in
-  0.18.0); `ttest.rs:348` calls `inverse_cdf`, which goes through `inv_beta_reg`
-  ([finding 011](011-statrs-students-t-inverse-cdf.md)).
-- Off-grid (scratch scan, seed 6305): 150 Student two-sided tests, sample sizes
-  log-uniform in 3..3000. Worst p and confidence-limit errors by df: below 30, 5e-14 and
-  1.3e-12; 30-300, 1.6e-12 and 1.2e-11; 300-3000, 1.5e-11 and 1.8e-11; 3000-7000, 3e-12 and
-  4.2e-12. SciPy's worst is 2.3e-14 in every band.
-- Nearly identical samples give t errors up to 3.9e-4, but a 200-case scan (seed 6304)
-  shows SciPy equally affected (conditioning, not counted).
-- Gap-map row `scipy.stats.ttest_ind` (inaccurate).
+- Corrected from the draft (part 63b), which had looked at 7,000 degrees of freedom at most and rated the loss low (1.8e-11 in the limits).
+- Root causes: `src/utils/math.rs:10` computes the mean with a naive `iter().sum()` (the t error); `ttest.rs:312` and
+  `:320` call statrs 0.18.0 `StudentsT::sf`, whose `beta_reg` prefactor cancels for large df
+  ([finding 010](010-statrs-students-t.md), same code in 0.18.0); `ttest.rs:348` calls `inverse_cdf`, which goes through
+  `inv_beta_reg` ([finding 011](011-statrs-students-t-inverse-cdf.md)) and stops far from the quantile for large df.
+- Checklist step 2 (part 98): `_mp_ttest_ind` in `reference/rsv_reference/functions.py` (t^2 and the degrees of freedom in exact fractions),
+  tested in `reference/tests/test_functions.py` against uncentred power sums of the samples written out in full, the integral of the t
+  density, the one-way analysis of variance (F = t^2) and a plain double evaluation that stays inside the tolerance at every
+  scale and offset. The limits, `_mp_ttest_ind_ci`, are
+  tested by the p-value they leave outside (mpmath's `betainc`).
+- On `ttest_ind` 6 of 130 points fail this way, those of 4,998 and more degrees of freedom, by 1.4e-12 to 1.2e-11 in p (list `T_TEST_LONG`);
+  on `ttest_ind_ci` 9 of 58, by 5.8e-13 to 1.8e-7, the most at df = 49,998 (list `T_TEST_LIMITS`), both in
+  `crates/check-anofox-statistics/src/expected.rs`.
+- Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9802, 1,500 pairs of patterns of 5 to 30 values repeated up to
+  3,000 times, both tests: worst error of p by df 1.3e-12 (below 300), 2.5e-12 (to 1,000), 2.8e-11 (to 1e4), 6.2e-10 (to
+  1e5), 7.0e-10 (to 1.8e5); of t 1.0e-10. Limits against SciPy's quantile (itself right on `t_ppf` there), seed 9809, 112 pairs of up to 6 million values: the ranges above.
+- Gap-map row `scipy.stats.ttest_ind`.
+- No patch is written here; nothing was sent to the crate's authors.

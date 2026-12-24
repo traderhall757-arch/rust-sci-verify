@@ -2,8 +2,9 @@
 
 - **Crate / version:** anofox-statistics 0.10.1 (`categorical::chisq_test` with `correction = true`)
 - **Severity:** high (silently wrong p-values on 2 x 2 tables: 0.75 instead of 1, 0.014 instead of 1)
-- **Status:** draft (part 63d spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** 2 x 2 tables with Yates' correction where some cell has |O - E| < 0.5. Every other table (and every table without the correction) is right.
+- **Status:** approved (Claude, checklist complete, 2026-12-24)
+- **Affected inputs:** 2 x 2 tables with Yates' correction where |O - E| < 0.5 (in a 2 x 2 table all four differences have the same size).
+  The statistic and p-value of every other table are right, apart from findings 184 and 186.
 
 ## Reproduction
 
@@ -30,18 +31,26 @@ Output:
 
 ## Expected
 
-All three tables have |O - E| < 0.5 in every cell, so the corrected statistic is 0 and the
-p-value is 1. SciPy 1.18.1 `chi2_contingency(t, correction=True)` and R's `chisq.test` give
-statistic 0 and p = 1 for each; the exact value follows from the definition (Yates' term
-max(0, |O - E| - 0.5)) computed in exact fractions.
+| Table, corrected | Crate (statistic, p) | True value | SciPy |
+|---|---|---|---|
+| [[10, 10], [10, 10]] | 0.1, 0.7518296340458492 | 0, 1 | 0, 1 |
+| [[7, 8], [8, 9]] | 0.11072664359861592, 0.7393183742123666 | 0, 1 | 0, 1 |
+| [[24, 1], [1, 0]] | 5.990400000000001, 0.014383940298615611 | 0, 1 | 0, 1 |
+
+All three tables have |O - E| < 0.5 in every cell, so the corrected statistic is 0 and the p-value 1, by exact
+fractions. SciPy and R's `chisq.test`, which the crate names as its model, subtract min(0.5, |O - E|).
 
 ## Notes
 
 - Root cause: `src/categorical/chisq.rs:79-81` uses `(o - e).abs() - 0.5`, which goes negative
-  when |O - E| < 0.5 and is then squared, adding to the statistic. SciPy and R subtract
-  `min(0.5, |O - E|)`.
-- Off-grid (part 63d scratch scan, seed 64, 4,995 random 2 x 2 tables with cells uniform in
-  0..50, correction on): the 267 tables with some |O - E| < 0.5 all have a wrong statistic
-  (largest p-value error 0.986, at [[24, 1], [1, 0]]); the other 4,728 agree with SciPy to
-  1e-12.
-- Gap-map row `scipy.stats.chi2_contingency` (`docs/gap-map/spot-checks.csv`).
+  when |O - E| < 0.5 and is then squared, adding to the statistic.
+- Checklist step 2 (part 98): `_mp_chi2_contingency` in `reference/rsv_reference/functions.py` (the statistic in exact fractions, the p-value
+  as the regularized incomplete gamma function), tested in `reference/tests/test_functions.py` against N (sum O^2 / (R C) - 1),
+  the 2 x 2 determinant formula, closed forms of the p-value and a plain double evaluation that stays inside the tolerance.
+- On `chi2_contingency` the three tables above fail (list `CHISQ_YATES`); on `chi2_contingency_near` [[3, 999998], [4, 1000003]] with
+  |O - E| = 0.499997, where p = 0.9999937 instead of 1 (list `CHISQ_YATES_NEAR`), both in `crates/check-anofox-statistics/src/expected.rs`.
+- Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9801, 3,991 random 2 x 2 tables with cells 0 to 50, half with the correction: all 101 with
+  the correction and |O - E| < 0.5 are wrong, the p-value by up to 0.94; the other 3,890 are right to 1.5e-14. Another 1,996 tables of up
+  to 6 x 6 cells are right too. The part 63d scan (seed 64) found the same for 267 of 4,995 tables.
+- Gap-map row `scipy.stats.chi2_contingency`.
+- No patch is written here; nothing was sent to the crate's authors.
