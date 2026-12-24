@@ -1,9 +1,9 @@
 # 096: ndarray-interp CubicSpline not-a-knot is wrong when the last two intervals differ
 
 - **Crate / version:** ndarray-interp 0.6.0 (`interp1d::cubic_spline::CubicSpline`, default boundary condition)
-- **Severity:** high (silently wrong: relative errors up to 1.9 on ordinary data)
-- **Status:** draft (part 63b spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** every not-a-knot spline whose last two intervals have different lengths (x[n-1] - x[n-2] != x[n-2] - x[n-3]); uniform grids, natural, clamped, periodic and mixed first/second-derivative ends are right (worst 4e-16).
+- **Severity:** high (silently wrong on ordinary data: the error is of the size of the data, and grows with the cube of the distance when extrapolating)
+- **Status:** approved (Claude, checklist complete, 2026-12-24)
+- **Affected inputs:** every spline with a not-a-knot right end, the default, whose last two intervals have different lengths (x[n-1] - x[n-2] != x[n-2] - x[n-3]), whatever the left end is; the error is largest near the right end and fades away from it. Even steps, a not-a-knot left end with any other right end, natural, clamped, periodic and given first or second derivatives are right.
 
 ## Reproduction
 
@@ -39,21 +39,30 @@ s(3) = 0.0535714285714286
 | s(3) | 0.0535714285714286 | -0.75 | -0.75 |
 
 With four points the not-a-knot spline is the cubic through them, so exact Lagrange
-interpolation in rationals gives the true values. Second route: the B-spline interpolant
-with knots [x0]*4 + x[2:-2] + [x_{n-1}]*4 solved in mpmath at 50 digits agrees with the
-second-derivative system to 1e-35 on all scan cases (same doubles at 100 digits).
+interpolation in rationals gives the true values.
 
 ## Notes
 
 - Root cause: `src/interp1d/strategies/cubic_spline.rs:635` sets `a_mid[len - 1] = dx_1`
   (the last interval). SciPy's not-a-knot row (`scipy/interpolate/_cubic.py`,
   `A[1, -1] = dx[-2]`) uses the second-to-last interval, `dx_2` in the crate. The
-  right-hand side (lines 637-645) and the left end (line 600) are right: left not-a-knot with
-  a right natural end matches SciPy to 3.3e-16, left natural with right not-a-knot is 0.65 off.
-- Off-grid (scratch scan, numpy `default_rng(12345)`): 200 cases, n uniform in 4..30, x
-  sorted U(0, 10) with ends 0 and 10, y ~ N(0, 1), 10 queries each, every 10th case a
-  uniform grid. 174 of the 180 non-uniform cases have normwise error above 1e-6 (median
-  6.2e-2, max 1.89, min 8.6e-9 where the last two intervals are nearly equal); the 20 uniform
-  controls are at most 5.5e-16.
-- The crate offers no derivative method, so only values were checked.
-- Gap-map row `scipy.interpolate.CubicSpline` (wrong).
+  right-hand side and the left end are right. **Confirmed** (part 106): with `dx_2` in that line of a
+  scratch copy, none of the 400 splines of the scan below is wrong.
+- Checklist step 2 (part 106): `_mp_cubic_spline` in `reference/rsv_reference/functions.py`, exact
+  fractions from the equations for the slopes, tested in `reference/tests/test_functions.py` against the
+  spline as a sum of truncated powers, solved with row exchanges in fractions: no slopes and no pieces, so an
+  independent route. Every point of the datasets agrees to 45 digits.
+- On `cubic_spline` 22 of the 99 points with three or more data points fail for this reason
+  (`SPLINE_KNOT` in `crates/check-ndarray-interp/src/expected.rs`) and on `cubic_spline_extrapolate`
+  the same 22 (`EXTRAPOLATE_KNOT`). Finding [230](230-ndarray-interp-cubic-spline-size.md) covers 5 more of each.
+- Off-grid (scratch scans, not committed, rule 6; judged by rule C with the dataset's scale and tolerance).
+  Part 106, `numpy.random.default_rng(10601)`, 400 splines, n from 4 to 30, x uniform in (0, 10), y normal, 10
+  points each, left ends at random: all 180 uneven splines with a not-a-knot right end are wrong, 173 by more than
+  1e-6 of the scale; with even steps 0 of 20, with another right end 0 of 200 (worst 7e-16).
+  Part 63, `default_rng(12345)`, 200 not-a-knot splines: 174 of the 180 uneven ones have an error above 1e-6 of the
+  largest value (median 6.2e-2, largest 1.89), the 20 even ones at most 5.5e-16.
+- The crate offers no derivative or integral, so only values are checked.
+- **What to use instead:** scirs2-interpolate 0.6.6 `CubicSpline` is right at every point of all four
+  spline datasets. With ndarray-interp, a natural or clamped end.
+- Gap-map row `scipy.interpolate.CubicSpline`. No patch is written here; nothing was sent to the
+  crate's authors.

@@ -1,9 +1,9 @@
-# 111: scirs2-interpolate PchipInterpolator loses digits when extrapolating as a polynomial
+# 111: scirs2-interpolate PchipInterpolator loses digits when extrapolating data far from 0
 
 - **Crate / version:** scirs2-interpolate 0.6.6 (`interp1d::pchip::PchipInterpolator` with `PchipExtrapolateMode::Polynomial`)
-- **Severity:** low (inaccuracy: up to 1.75e-12 relative, about 12 correct digits instead of 15)
-- **Status:** draft (part 63c spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** points far outside the data with polynomial (SciPy-style) extrapolation, at about 10 or more end-interval widths; values inside the data range and the default linear extrapolation are right (at most 4e-16).
+- **Severity:** low (inaccuracy: relative errors of up to 2.2e-8 at 100 and 3.6e-7 at 1,000 widths of the end interval outside the data); only absurdly far out does it reach the leading digits (2e-4 at 100,000 widths)
+- **Status:** approved (Claude, checklist complete, 2026-12-24)
+- **Affected inputs:** points outside the data by about 10 widths of the end interval or more, with values y far from 0 compared with their changes (from about 1e4 times the spread on). A narrow end interval makes this easy to meet. The error is about 2 (distance / width)^3 |y| 2^-53. Values inside the data and the default linear extrapolation are right.
 
 ## Reproduction
 
@@ -13,44 +13,61 @@ use scirs2_core::ndarray::array;
 use scirs2_interpolate::interp1d::pchip::{PchipExtrapolateMode, PchipInterpolator};
 
 fn main() {
-    let x = array![1.723281058162034, 1.9668737634323652, 2.0037910859897554, 2.878128346358518,
-        3.676197988241059, 4.137360787289096, 4.879561474538505, 4.946889732020868,
-        5.0528761222261664, 5.600793718955677, 9.894866180054983, 9.922588688596237];
-    let y = array![-4.007349698920924, -4.3500351741283065, -4.3995007448284955, -5.4214106091639325,
-        -6.1699415363294765, -6.5461579283622395, -7.085928719877014, -7.13147339508116,
-        -7.202134204732889, -7.548759608998007, -9.553166742510845, -9.563332006471521];
+    let x = array![0.0, 1.0, 2.5, 4.0, 6.0, 6.01];
+    let y = array![5.0, 6.5, 6.1, 7.2, 5.02, 5.0];
+    // The same curve moved up: the last interval is 0.01 wide, 9.015 is 300 widths beyond it.
+    for offset in [0.0, 1e4, 1e8] {
+        let p = PchipInterpolator::new(&x.view(), &(&y + offset).view(), true).unwrap()
+            .with_extrapolate_mode(PchipExtrapolateMode::Polynomial);
+        println!("+{offset:e}: {:?}", p.evaluate(9.015).unwrap());
+    }
+    // A straight line, 1000 + x, far beyond its four points.
+    let (x, y) = (array![0.0, 1.0, 2.0, 3.0], array![1000.0, 1001.0, 1002.0, 1003.0]);
     let p = PchipInterpolator::new(&x.view(), &y.view(), true).unwrap()
         .with_extrapolate_mode(PchipExtrapolateMode::Polynomial);
-    // SciPy PchipInterpolator(x, y)(12.382380977726498) = -554.4298804087457
-    // mpmath (exact slopes + Hermite cubic, 50 digits) = -554.42988040874649455
-    println!("{:?}", p.evaluate(12.382380977726498).unwrap());
+    println!("line: {:?} {:?}", p.evaluate(1003.0).unwrap(), p.evaluate(100003.0).unwrap());
 }
 ```
 
 Output:
 
 ```text
--554.4298804077771
++0e0: 117764.91907521803
++1e4: 127764.9190961835
++1e8: 100117764.89180611
+line: 2003.0 101024.0
 ```
 
 ## Expected
 
 | Input | Crate | mpmath (true value) | SciPy `PchipInterpolator` |
 |---|---|---|---|
-| x = 12.382380977726498 (data in the program) | -554.4298804077771 | -554.42988040874649455 | -554.4298804087457 (relative error 1.4e-15) |
-
-mpmath: SciPy's slopes (weighted harmonic mean, one-sided three-point end rule) and the
-Hermite cubic at 50 and 100 digits; the same value in exact fractions.
+| y as given, x = 9.015 | 117764.91907521803 | 117764.91907524210807 | 117764.91907524208 |
+| y + 1e4 | 127764.9190961835 | 127764.9190822212897 | 127764.91908222117 |
+| y + 1e8 | 100117764.89180611 | 100117764.85151414082 | 100117764.85151415 |
+| line, x = 1003 | 2003.0 | 2003 | 2003.0 |
+| line, x = 100003 | 101024.0 | 101003 | 101003.0 |
 
 ## Notes
 
-- Root cause (lead): `src/interp1d/pchip.rs:220` evaluates every piece in the Hermite basis
-  form (`src/numerical_stability_modules/extended_exponent.rs:1250`, `basis_value` at
-  1000-1010); far past the last knot the basis functions grow like u^3 and cancel. SciPy
-  evaluates power-form coefficients in local coordinates. The crate has a power-form path
-  (1251-1254); whether switching fixes it was not tested.
-- Off-grid (part 63c scratch scan): 200 data sets, numpy `default_rng(63)`, n uniform in
-  [4, 15], sorted x uniform in (0, 10), y a random walk or monotone, extrapolation at 1%,
-  10% and 30% of the span on each side: interior 0 of 1000 beyond max(1e-13, 4 x SciPy);
-  polynomial extrapolation 6 of 1200 beyond (worst 1.6e-12).
-- Gap-map row `scipy.interpolate.PchipInterpolator` (`docs/gap-map/spot-checks.csv`).
+- Root cause: `src/interp1d/pchip.rs:220` evaluates the end piece in the Hermite basis form
+  (`basis_value`, `src/numerical_stability_modules/extended_exponent.rs`), h00 y_i + h01 y_(i+1) + ...: inside the data
+  h00 and h01 lie between 0 and 1, but at u widths they are about 2 u^3 and -2 u^3, and their products with y cancel. SciPy
+  evaluates powers of the distance, whose coefficients come from the difference y_(i+1) - y_i. **Confirmed** (part
+  106; the draft had it as an untested lead): a scratch copy that calls the crate's own power form (`Form::Power`) there is right at
+  all 600 points of the scan below (worst 2e-16 of the scale).
+- **Corrected in part 106.** The draft's example (a 12-point curve near -9, 89 widths out, off by 1.75e-12 relative) is no failure by
+  rule C: the terms of its end cubic are 55 times larger than the result, so an error of 3.2e-14 of the scale is
+  within what rounding may cost (1e-13). What remains, and what the draft did not see, is that the error grows with
+  the distance of y from 0, which costs a sound method nothing (data far from 0 are judged strictly, owner, 2026-12-24).
+- Checklist step 2 (part 106): `_mp_pchip` in `reference/rsv_reference/functions.py` (exact fractions), tested in
+  `reference/tests/test_functions.py` against the slopes in the form of Fritsch and Butland's paper, the parabola through three points at the
+  ends and Newton's divided differences for each cubic. Every point agrees to 45 digits.
+- On `pchip_extrapolate` 3 of 26 points fail (`PCHIP_EXTRAPOLATE` in `crates/check-scirs2-interpolate/src/expected.rs`), the
+  curves with y + 1e4 or y + 1e8, by up to 3.9e-10 of the scale. All 26 points of `pchip`, inside the data, pass.
+- Off-grid (scratch scan, not committed, rule 6; `numpy.random.default_rng(10603)`, 600 curves of 4 to 15 points, half of them rising, both sides at 1, 10, 100 or 1,000
+  widths of the end interval): with y + 0 or + 100 none of 240 is wrong; with y + 1e4 76 of 120, + 1e6 84 of 120, + 1e8 76 of 120; at 1 width none. SciPy fails none. Inside the data 0 of 300
+  random curves (seed 10606), some with x + 1e5, are wrong.
+- **Work-around:** subtract y[0] from all y first and add it to the result: none of the 600 is wrong then (worst 9.5e-15).
+- Gap-map row `scipy.interpolate.PchipInterpolator`. The cubic and quadratic kinds of `interp1d` lose digits in the same
+  place for another reason, finding [231](231-scirs2-interpolate-interp1d-extrapolation.md). No patch is written here; nothing was sent to the crate's authors.

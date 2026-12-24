@@ -48,6 +48,7 @@ IMPORTS = {
     "mpmath",
     "numpy",
     "scipy.integrate",
+    "scipy.interpolate",
     "scipy.signal",
     "scipy.special",
     "scipy.stats",

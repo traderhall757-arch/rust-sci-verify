@@ -2121,3 +2121,34 @@ The right answer is the value of the rule itself, not of the integral it approxi
 - `trapezoid` (12 packages) goes from gap 1 to 3 and from score 6.0 to 18.0 (rank 45 to 7), `simpson` (5) from gap 1 to 3 and from 2.5 to 7.5 (rank 98 to 44). Both go to basis `dataset here, crate wrong` and next step `fix (verified)`. 87 rows, worth 764.5, now have that next step.
 - The total goes from 866.1 to 883.1, step 4 (other array outputs) from 109.5 to 126.5; 12 of its rows still wait for a dataset.
 - **The whole rise comes from values near the largest double.** Without the infinity both rows would keep gap 1 and the total 866.1. Question 10 in `docs/status.md` asks the owner whether such cases should weigh as much as wrong answers for ordinary data.
+
+## Part 106: datasets for CubicSpline, PchipInterpolator and interp1d
+
+Part 106 (Milestone 11, roadmap step 4) built eight datasets, judged by rule C: four for `CubicSpline` (values inside the data, 103 points; extrapolated, 103; derivatives of order 1 to 3, 285; integrals, 103), two for `PchipInterpolator` (inside and extrapolated, 26 each) and two for `interp1d`
+(inside and extrapolated, 240 each, nine kinds). One point is one curve at up to 13 places. The curves have 2 to 30 points, even and uneven steps, all end conditions of SciPy, and y and x at very small and large sizes and far from 0. Tolerance 1e-13 everywhere.
+
+| Dataset | Matched crate | Other crates here |
+|---|---|---|
+| `cubic_spline` | ndarray-interp wrong at 27 of 99 (22 from 096, 5 from 230) | **scirs2-interpolate `CubicSpline` right at all 84** |
+| `cubic_spline_extrapolate` | ndarray-interp wrong at 27 of 99 (the same) | **scirs2-interpolate `SciPyCubicSpline` right at all 84** |
+| `cubic_spline_derivative`, `cubic_spline_integral` | ndarray-interp has neither | **scirs2-interpolate right at all 228 and 84** |
+| `pchip` | scirs2-interpolate right at all 26 | none |
+| `pchip_extrapolate` | scirs2-interpolate wrong at 3 of 26 (111) | none |
+| `interp1d` | scirs2-interpolate right at all 240 | ndarray-interp `Linear` right at the 26 linear points it takes |
+| `interp1d_extrapolate` | scirs2-interpolate wrong at 3 of 240 (231) | ndarray-interp `Linear` right at the same 26 |
+
+- **What to use for `CubicSpline`: scirs2-interpolate.** `spline::CubicSpline` inside the data, `scipy_complete_parity::SciPyCubicSpline` to extrapolate. It takes the same type of condition at both ends only. In 1,200 random curves it was wrong nowhere.
+- **ndarray-interp's default spline is wrong on ordinary uneven data** (096, approved, high): one entry of the equations takes the wrong interval. Even steps, or natural, clamped and periodic ends, are right.
+- **For `PchipInterpolator` and `interp1d`: scirs2-interpolate.** Inside the data it is right everywhere. When extrapolating by 10 end intervals or more, first subtract y[0] from the data and add it to the result: that removes every error of 111 and 231.
+- **Draft 111 is approved and corrected:** its example is within what rounding may cost by rule C, but data far from 0 lose digits (up to 3.6e-7 at 1,000 end intervals). The untested lead for its cause is confirmed.
+- **New:** 230 (high: ndarray-interp's spline loses digits for steps below 1e-154 and gives NaN above 1e154; such data hardly occur, question 10) and 231 (low: `interp1d` cubic and quadratic, extrapolated far from 0; SciPy loses the same digits).
+- **SciPy** fails 39 of the 1,126 points: x of size 1e-160 and 1e160 (squares of steps), its integral also at 1e-100 and 1e100, and the 3 points of 231.
+- **No crate was added** beyond these two (question 8, answered 2026-12-24): for each function one of them is right on ordinary data. So ninterp 0.11.2, peroxide 0.43.1, numeris 0.7.1, bacon-sci 0.16.2, splines 5.0.0 and RustedSciThe 0.5.9 stay unchecked for these rows.
+- Not covered: `interp1d` "quadratic" with x far from 0, where the breaks halfway between the data points are not exact (question 11 for the owner, `docs/status.md`; crate and SciPy agree there); several curves at once and an axis; roots, `solve` and antiderivatives; derivatives and integrals of `PchipInterpolator` (the crate's
+  type has no method for them; its `symbolic_derivative` module turns it into a separate object) and derivatives and integrals outside the data; the default linear extrapolation of scirs2-interpolate's `PchipInterpolator` (SciPy has none); given end values with data of very small or large size; fill values and errors outside the data; points halfway between two data points where the half is not exact; NaN and infinite values.
+
+### Effect on the scores
+
+- `CubicSpline` (6 packages) keeps gap 3 and its score 9.0 (rank 29 to 30), `PchipInterpolator` (4) gap 1 and 2.0 (rank 99 to 100). Both go to basis `dataset here, crate wrong` and next step `fix (verified)`. By the owner's answer to question 4 `CubicSpline` is scored by its most downloaded crate, with the right one named: scirs2-interpolate.
+- `interp1d` (24 packages, the most used row of step 4) goes from gap 0 to 1 and from score 0 to 12.0 (rank 124 to 20), through 231 alone: extrapolating the cubic or quadratic kind far outside data far from 0. Everything else about it is right.
+- The total goes from 883.1 to 895.1, step 4 (other array outputs) from 126.5 to 138.5; 10 of its rows still wait for a dataset. 90 rows, worth 787.5, now have the next step `fix (verified)`.
