@@ -105,6 +105,10 @@ Every **following line** is one point:
   two rules, the exact value of the rule). In `rv_continuous_ppf` the function is a
   distribution, with a code `kind` and a `scale`: `UserDistribution` in
   `crates/integrands`, `_USER_DISTRIBUTIONS` in `functions.py`.
+- **A curve in several dimensions** (`splprep`, `splprep_knots`, `splprep_smooth`):
+  the input `points` and the output `y` list the first coordinate of all points,
+  then the second, and so on; the number of dimensions is the length of `points`
+  divided by that of the parameter `u`.
 - Numbers are written as the **shortest decimal that reads back to the same
   double** (Python `repr`). The Rust reader parses with `serde_json`'s
   `float_roundtrip` feature, so every value is bit-exact.

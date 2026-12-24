@@ -1,8 +1,8 @@
 # 138: splinify cardinal_spline fails when u starts at 0 and silently drops the last knot
 
-- **Crate / version:** splinify 0.2.2 (`ParameterSplineCurveFit::cardinal_spline`, the least-squares curve on knots dt apart; built with dierckx-sys 0.1.1 and gfortran 13.3)
+- **Crate / version:** splinify 0.2.2 (`ParameterSplineCurveFit::cardinal_spline`, the least-squares curve on knots dt apart, and `SplineCurveFit::cardinal_spline`, the same for a function y(x); built with dierckx-sys 0.1.1 and gfortran 13.3)
 - **Severity:** high (in a scan, 11% of the fits silently use one knot fewer than documented, moving the curve by up to 4.6e-4; another 30% return an error although the documented fit exists)
-- **Status:** draft (part 66 spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** the documentation promises knots dt apart, at multiples of dt, inside the range of the parameter u. Four input patterns break it:
   - u(1) equal to 0 or to a negative multiple of dt, or u(m) equal to 0 or to a negative multiple of dt: the first or last knot lands on the end of the range and Dierckx refuses the knots (`FitError(53)`, displayed as "unknown error"). This includes u in [0, 1], SciPy's default parameter range.
   - Exactly one multiple of dt inside the range: `FitError(205)`, "spacing too large", although a fit with one knot exists.
@@ -85,6 +85,14 @@ right: 3 other `cardinal_spline` cases with valid knots agree with mpmath to 2.2
   - Also found: `ParameterSplineCurveFit::u()` and `xn()` (lines 109-119) slice the input
     with the knot count n (`self.u[0..self.n]`), which is larger than the number of points,
     so both panic. They are accessors, not part of the fit.
+- `SplineCurveFit::cardinal_spline` (`src/curfit.rs`, part 107) has the same code without the nudge by EPSILON, so it is refused (`FitError(33)`) also when x starts at a positive multiple of dt, such as [0.1, 0.95] with
+  dt = 0.1, and it adds a knot within rounding of the end for [0.05, 1]. It drops the last knot for [0.063, 1.517] too.
+- Checklist step 2 (part 107): `_mp_knots_spline` in `reference/rsv_reference/functions.py` (exact fractions), tested in `reference/tests/test_functions.py` against truncated powers at every point of `splprep_knots`. It
+  gives the four values of the table above again, the same at 50 and 100 digits. The program above was run again on 2026-12-24 with the same output.
+- On `splprep_knots` (part 107, run from a scratch project because the crate needs gfortran, answer 13 in `docs/status.md`): 15 of the 21 points whose knots are multiples of a step are wrong. 9 are refused with `FitError(53)`
+  (u in [0, 1], [-1, 1] and [-2.5, 0.3]), 3 with `FitError(205)` (one knot), and 3 silently miss the last knot ([0.063, 1.517]), which moves the curve by 5.9e-4 to 2.5e-2 of its size. The other 6 are
+  right to 6.5e-16. So are its interpolating and polynomial curves on `splprep` (28 of 28) and its smoothing curves on `splprep_smooth` (12 of 12).
+- What to use instead: scirs2-interpolate `make_lsq_bspline` for each coordinate, with the knots written as j dt; it is right at all 21.
 - Off-grid (scratch scan, splitmix64 seed 66, 20,000 cubic 2-D fits, m = 60 points of
   (cos u, sin 2u)): dt drawn from {0.1, 0.125, 0.2, 0.25, 0.5, 1}; u(1) a multiple j dt with
   j uniform in -20..20 half the time, else U(-5, 5); u(m) = u(1) + dt U(1.5, 12), set to a

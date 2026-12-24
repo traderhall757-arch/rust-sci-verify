@@ -2153,6 +2153,41 @@ Part 106 (Milestone 11, roadmap step 4) built eight datasets, judged by rule C: 
 - `interp1d` (24 packages, the most used row of step 4) goes from gap 0 to 1 and from score 0 to 12.0 (rank 124 to 20), through 231 alone: extrapolating the cubic or quadratic kind far outside data far from 0. Everything else about it is right.
 - The total goes from 883.1 to 895.1, step 4 (other array outputs) from 126.5 to 138.5; 10 of its rows still wait for a dataset. 90 rows, worth 787.5, now have the next step `fix (verified)`.
 
+## Part 107: datasets for UnivariateSpline, LSQUnivariateSpline and splprep
+
+Part 107 (Milestone 11, roadmap step 4) built eight datasets, 456 points, judged by rule C: least squares on given knots (`lsq_spline` and, outside the data, `lsq_spline_extrapolate`, 72 points each), `UnivariateSpline` where s leaves no choice of knots (`univariate_spline` and
+`univariate_spline_extrapolate`, 93 each: s = 0, which is also `InterpolatedUnivariateSpline`, and an s that a polynomial meets), smoothing with knots that the function chooses (`univariate_spline_smooth`, 30), and the same three for curves in 2 and 3 dimensions (`splprep` 40, `splprep_knots` 36, `splprep_smooth` 20).
+Degrees 1 to 5. Tolerance 1e-13, for the two smoothing datasets 1e-3, the accuracy that their s asks for (`docs/conventions.md`).
+
+| Dataset | rusty-fitpack 0.1.2 | splinify 0.2.2 | scirs2-interpolate 0.6.6 |
+|---|---|---|---|
+| `lsq_spline` | wrong at 1 of 72 (as SciPy) | equal steps only, below | matched: wrong at 2 of 72 (232) |
+| `lsq_spline_extrapolate` | wrong at 3 of 72 (2 of them 234, all as SciPy) | holds the end value, not comparable | matched: wrong at 3 of 72 (231, 232) |
+| `univariate_spline` | matched: right at all 93 | 10 of 10 linear interpolations refused (233), else right | s = 0: right at all 53 |
+| `univariate_spline_extrapolate` | matched: wrong at 1 of 93 (234) | holds the end value, not comparable | s = 0: wrong at 1 of 53 (231) |
+| `univariate_spline_smooth` | matched: **panics at all 30** (103) | right at 28 of 30, 2 linear ones refused (233) | has no such function |
+| `splprep` | one dimension only | matched: right at all 28 of odd degree | s = 0: right at all 22, a spline for each coordinate |
+| `splprep_knots` | one dimension only | matched: **wrong at 15 of the 21** with equal steps (138) | wrong at 2 of 36 (232), right at those 21 |
+| `splprep_smooth` | one dimension only | matched: right at all 12 of odd degree | has no such function |
+
+- **Only scirs2-interpolate runs in this repository's checks.** rusty-fitpack is GPL-3.0 and splinify needs a Fortran compiler; by the owner's answers 12 and 13 (`docs/status.md`) rusty-fitpack stays out, and splinify gets a separate check in part 125. Both were run on the committed datasets from a scratch project with this repository's
+  harness (Ubuntu 24.04, gfortran 13.3), so the weekly job does not watch them.
+- **What to use:** for given knots and for a curve through the points, scirs2-interpolate (`make_lsq_bspline`, `make_interp_bspline`; for `splprep` one spline per coordinate). For smoothing with s, splinify, degree 2 or more, if a Fortran compiler is at hand. rusty-fitpack's smoothing never works where a knot is needed.
+- **Draft 103 approved** (medium): rusty-fitpack panics whenever a smoothing fit needs an inner knot, 300 of 300 random fits. **Draft 138 approved** (high): splinify's `cardinal_spline` refuses fits whose parameter starts or ends at 0 or a negative multiple of the step and silently drops the last knot in others; it also affects `SplineCurveFit`.
+- **New:** 232 (low: scirs2-interpolate loses digits when some weights are 1,000 times larger than others), 233 (medium: splinify refuses every interpolating linear spline), 234 (low: rusty-fitpack, extrapolating far from 0). **Extended:** 231 (low) to scirs2-interpolate's `make_interp_bspline` and `make_lsq_bspline`.
+- **LSQUnivariateSpline's spot check** ("inaccurate" at one extrapolated point) was within rounding: by rule C such points pass, and the real faults are 231 and 232.
+- **SciPy** fails 6 of the 456 points: 3 with weights 1 and 1000 (up to 4.1e-13) and 3 far outside data far from 0.
+- Not covered: the smoothed curve between the data points (answer 14); the parameter u that `splprep` computes itself, except for one curve; closed curves (`per`); derivatives, integrals and roots; the boundary behaviours other than extrapolation; smoothing data of very small or large size; zero weights; data in which many points weigh more than 1,000 times the others;
+  interpolation where rounding is magnified more than 30 times (steps that grow, one narrow step, high degree); `splinify::ClosedParameterSplineCurveFit` (part 66 found it right); scirs2-interpolate's `BSplineCurve::fit`, which picks parameters and knots of its own; NaN and infinite values.
+
+### Effect on the scores
+
+Part 107 was merged after part 110, so these numbers follow on that part's.
+
+- `UnivariateSpline` (5 packages) keeps gap 2 and 5.0 (rank 66), `splprep` (4) gap 3 and 6.0 (rank 55), `LSQUnivariateSpline` (3) gap 1 and 1.5 (rank 112 to 114). All go to basis `dataset here, crate wrong`.
+- `InterpolatedUnivariateSpline` (5) goes from gap 0 to 1, score 0 to 2.5 (rank 150 to 103), through 234, and `make_interp_spline` (4), whose matched function `make_interp_bspline` the s = 0 points check, from 0 to 2.0 (rank 159 to 106), through 231: extrapolating far outside data far from 0. Everything else about both is right.
+- The total goes from 928.1 to 932.6, step 4 (other array outputs) from 171.5 to 176.0; none of its rows waits for a dataset any more. 104 rows, worth 858.5, now have the next step `fix (verified)`.
+
 ## Part 108: datasets for CloughTocher2DInterpolator and BPoly
 
 Part 108 (Milestone 11, roadmap step 4) built seven datasets, judged by rule C, tolerance 1e-13 everywhere. Two for `CloughTocher2DInterpolator`: `clough_tocher` (31 clouds of 3 to 20 points near 0, also of very small and large size) and `clough_tocher_offset` (26 clouds far from 0). Five for `BPoly`: `bpoly`
@@ -2180,7 +2215,7 @@ Part 108 (Milestone 11, roadmap step 4) built seven datasets, judged by rule C, 
 
 - `CloughTocher2DInterpolator` (3 packages) goes from gap 2 to 3 and from 3.0 to 4.5 (rank 78 to 68), through 235 alone, so all of the change comes from extreme sizes (question 10); by 130 alone it would be gap 1. Basis `dataset here, crate wrong`, next step `fix (verified)`.
 - `BPoly` (3) keeps gap 1 and 1.5 (rank 107), now only because the match is partial: basis `dataset here, passes; partial match`. The spot check's "inaccurate" (part 63d, 1.24e-13 for one derivative against its own value) is within what rounding may cost by rule C.
-- The total goes from 895.1 to 896.6, step 4 (other array outputs) from 138.5 to 140.0; 8 of its rows still wait for a dataset. 91 rows, worth 792.0, now have the next step `fix (verified)`. (Part 107 is not in these numbers: its pull request #132 was still open.)
+- The total goes from 895.1 to 896.6, step 4 (other array outputs) from 138.5 to 140.0; 8 of its rows still wait for a dataset. 91 rows, worth 792.0, now have the next step `fix (verified)`. (Part 107 is not in these numbers: it was merged later.)
 
 ## Part 109: datasets for linear_sum_assignment, boxcox and gaussian_kde
 
@@ -2222,7 +2257,7 @@ a given lambda, 1e-13). `gaussian_kde` (30) and `gaussian_kde_offset` (18, data 
 - `gaussian_kde` (11 packages) goes from gap 1 to 3 and from 5.5 to 16.5 (rank 62 to 14) through 241: statrs is the most downloaded match. scirs2-stats has right functions for it (above). Basis `dataset here, crate wrong`, next step `fix (verified)`.
 - `linear_sum_assignment` (5) goes from gap 2 to 3 and from 5.0 to 7.5 (rank 64 to 47), through 236 alone, so all of the change comes from extreme sizes (question 10); by 104 alone it stays at gap 2. The same basis and next step.
 - `boxcox` (3) keeps gap 1 and 1.5 (rank 113), now with basis `dataset here, crate wrong` and next step `fix (verified)`. `skew` and `kurtosis` do not change (their matched crates are statrs and ndarray-stats).
-- The total goes from 896.6 to 910.1, step 4 (other array outputs) from 140.0 to 153.5; 5 of its rows still wait for a dataset. 94 rows, worth 817.5, now have the next step `fix (verified)`. (Part 107 is not in these numbers: its pull request #132 was still open.)
+- The total goes from 896.6 to 910.1, step 4 (other array outputs) from 140.0 to 153.5; 5 of its rows still wait for a dataset. 94 rows, worth 817.5, now have the next step `fix (verified)`. (Part 107 is not in these numbers: it was merged later.)
 
 ## Part 110: what parts 103 to 109 left open, and the array functions in sum
 
@@ -2275,10 +2310,15 @@ Part 110 (Milestone 11's wrap-up) built datasets for the rows of step 4 that par
 | `NearestNDInterpolator`, `griddata` | 5.0 each | scirs2-interpolate (245) | none; linear `griddata` is right | the same, sizes between 1e-150 and 1e150 |
 | `CloughTocher2DInterpolator` | 4.5 | scirs2-interpolate (130, 235) | none | the same, after subtracting the first point |
 | `PchipInterpolator`, `interpn` | 2.0 each | scirs2-interpolate (111, 231) | none | the same, right at every point inside the data |
+| `splprep` | 6.0 | splinify (138, 233) | none | scirs2-interpolate, one spline per coordinate, for s = 0 and given knots (232); splinify, degree 2 or more, for smoothing |
+| `UnivariateSpline` | 5.0 | rusty-fitpack (103, 234) | none | splinify, degree 2 or more, for smoothing |
+| `InterpolatedUnivariateSpline` | 2.5 | rusty-fitpack (234) | none | scirs2-interpolate, right at every point inside the data |
+| `make_interp_spline` | 2.0 | scirs2-interpolate (231) | none | the same, right at every point inside the data |
+| `LSQUnivariateSpline` | 1.5 | scirs2-interpolate (231, 232) | none | the same, inside the data and with weights of similar size |
 | `LinearConstraint`, `BPoly` | 2.0, 1.5 | good_lp, scirs2-interpolate | the matched crate, for what it can take | |
 | `splev`, `BSpline`, `LinearNDInterpolator` | 0 | scirs2-interpolate | the matched crate | |
 
-`UnivariateSpline`, `LSQUnivariateSpline`, `splprep`, `InterpolatedUnivariateSpline` and `make_interp_spline` are part 107's, in pull request #132. `cumulative_trapezoid`, `norm.expect` and `chi2.expect` have no crate.
+`cumulative_trapezoid`, `norm.expect` and `chi2.expect` have no crate.
 
 ### What stays uncovered, and why
 
@@ -2291,7 +2331,7 @@ Part 110 (Milestone 11's wrap-up) built datasets for the rows of step 4 that par
 | 105 | unequal steps, an even number of samples, `cumulative_trapezoid` | open: no crate has them |
 | 106 | quadratic `interp1d` with x far from 0 | settled: left out (question 11) |
 | 106 | roots, antiderivatives, derivatives of `PchipInterpolator`, several curves at once, NaN | open: the crates have no counterpart, or no row asks |
-| 107 | smoothing splines, `splprep`, `make_interp_spline` | finished, waiting in pull request #132; splinify's own check is part 125 |
+| 107 | smoothing splines, `splprep`, `make_interp_spline` | done ("Part 107" above, with what it leaves out); splinify's own check is part 125 |
 | 108 | lattices with a z that is no plane, points outside the hull, `rescale`, weights | open: several answers are equally right, or the crate has no such option |
 | 109 | the estimated Box-Cox lambda | waits for the solver rules of part 116 (question 15) |
 | 109 | SciPy's own bandwidth, weights, correlated data, three dimensions; more than 30 rows | open: no crate has SciPy's rule or turns the kernel; the size limit keeps the lists small |
@@ -2304,14 +2344,14 @@ Part 110 (Milestone 11's wrap-up) built datasets for the rows of step 4 that par
 
 - `RectBivariateSpline` (6 packages) goes from gap 0 to 2 and score 6.0 (rank 140 to 52), `NearestNDInterpolator` and `griddata` (5 each) to gap 2 and 5.0 (149 and 150 to 65 and 67), `interpn` (4) to gap 1 and 2.0 (158 to 104). All four go to basis `dataset here, crate wrong` and next step `fix (verified)`.
 - `rv_continuous` (4) keeps gap 3 and 6.0, now verified. `LinearConstraint` (4) keeps gap 1 and 2.0, now only because the match is partial. `splev`, `BSpline` and `LinearNDInterpolator` pass a dataset: `none (no gap found)`.
-- The total goes from 910.1 to 928.1, step 4 from 153.5 to 171.5. 99 rows, worth 841.5, have the next step `fix (verified)`. Three rows of step 4 still wait for a dataset, all in pull request #132, whose changes are not in these numbers.
-- **Over the milestone the total rose from 866.1 to 928.1,** all in step 4: `trapezoid` +12, `interp1d` +12, `gaussian_kde` +11, `RectBivariateSpline` +6, `simpson` +5, `NearestNDInterpolator` +5, `griddata` +5, `linear_sum_assignment` +2.5, `interpn` +2, `CloughTocher2DInterpolator` +1.5.
-  34.0 of the 62.0 come from very large or very small numbers alone (107, 235, 236, 243, 245), which hardly occur in real data; part 124 regrades the older of these.
+- The total goes from 910.1 to 928.1, step 4 from 153.5 to 171.5. 99 rows, worth 841.5, have the next step `fix (verified)`. Three rows of step 4 still waited for a dataset, all part 107's, which was merged later and is not in these numbers.
+- **Over the milestone the total rose from 866.1 to 932.6 with part 107,** all in step 4: `trapezoid` +12, `interp1d` +12, `gaussian_kde` +11, `RectBivariateSpline` +6, `simpson` +5, `NearestNDInterpolator` +5, `griddata` +5, `linear_sum_assignment` +2.5, `interpn` +2, `CloughTocher2DInterpolator` +1.5.
+  `InterpolatedUnivariateSpline` +2.5 and `make_interp_spline` +2 are part 107's. 34.0 of the 66.5 come from very large or very small numbers alone (107, 235, 236, 243, 245), which hardly occur in real data; part 124 regrades the older of these.
 
 ## Part 111: the sci-rs patch
 
 Part 111 (Milestone 12) wrote a patch for sci-rs 0.4.1 (`fixes/sci-rs/`, held).
-No gap, score or total changes (928.1), because the map scores the published
+No gap, score or total changes (932.6), because the map scores the published
 crates; `butter`, `iirfilter` and `lfilter_zi` keep their next step `fix
 (verified)` until a release has the fix.
 
