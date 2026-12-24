@@ -205,6 +205,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "check-good-lp"
+version = "0.1.0"
+dependencies = [
+ "good_lp",
+ "harness",
+]
+
+[[package]]
 name = "check-libm"
 version = "0.1.0"
 dependencies = [
@@ -347,6 +355,7 @@ name = "check-scirs2-stats"
 version = "0.1.0"
 dependencies = [
  "harness",
+ "integrands",
  "scirs2-core",
  "scirs2-stats",
 ]
@@ -372,6 +381,7 @@ name = "check-statrs"
 version = "0.1.0"
 dependencies = [
  "harness",
+ "integrands",
  "statrs 0.19.1",
 ]
 
@@ -608,6 +618,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "17ba6fe8df99019a8cb0c712414e10081b3bbdb10d8f7ab95719863ced5db982"
 
 [[package]]
+name = "fnv"
+version = "1.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -735,6 +751,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
 dependencies = [
  "libm",
+]
+
+[[package]]
+name = "good_lp"
+version = "1.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1f37ada962c3559962a0b4a707b5530437bee82397d2540c6c50fd0a8002d3c"
+dependencies = [
+ "fnv",
+ "microlp",
 ]
 
 [[package]]
@@ -995,6 +1021,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "microlp"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cfe5b69a8007b148b682ab74111db65e1e772c4b8475ce4a5e30ec8986a7371"
+dependencies = [
+ "log",
+ "sprs",
+ "web-time",
 ]
 
 [[package]]
@@ -2102,6 +2139,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
 
 [[package]]
+name = "sprs"
+version = "0.11.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59468ff1d42d9e2439415c7dbb6d9d965253dac6986f29dbcda72c2e36e94fb7"
+dependencies = [
+ "ndarray 0.17.2",
+ "num-complex",
+ "num-traits",
+ "smallvec",
+]
+
+[[package]]
 name = "statrs"
 version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2408,6 +2457,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "web-time"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]

@@ -3338,20 +3338,77 @@ _Updated at the end of every session. Start here._
     **Findings approved:** the drafts 096 (high; cause confirmed with a corrected copy) and 111 (low; corrected: its example is within rounding by rule C, data far from 0 are what loses digits; cause confirmed). **New:** 230 (high, only for steps below 1e-154 or above 1e154: ndarray-interp squares the steps) and 231 (low: `interp1d` cubic and quadratic extrapolated far from 0, as in SciPy).
     Off-grid scans: seeds 10601 to 10609. Gap map: `interp1d` gap 0 to 1 through 231, total 883.1 to 895.1 (`docs/gap-map.md`, "Part 106", with what is not covered). `scripts/select_datasets.py` allows the import of `scipy.interpolate`. No existing tolerance or convention changed; no patches written. Nothing went to any other project; new question 11 for the owner
     (the quadratic kind far from 0); next finding number 232.
-  - **Part 107** (smoothing splines) is finished in [PR #132](https://github.com/traderhall757-arch/rust-sci-verify/pull/132), which was still open when part 108 was done; findings 232 to 234 and questions 12 to 14 are its.
+  - **Part 107** (smoothing splines) is finished in [PR #132](https://github.com/traderhall757-arch/rust-sci-verify/pull/132), which waits for the owner's word to merge; findings 232 to 234 are its, and its numbers are in none of the totals here. The owner answered its questions 12 to 14 on 2026-12-24 (below).
   - **Part 108** ([PR #133](https://github.com/traderhall757-arch/rust-sci-verify/pull/133), merged): interpolation on triangles and Bernstein polynomials. **Datasets** (342 points, tolerance 1e-13): `clough_tocher` (31 clouds of 3 to 20 points) and `clough_tocher_offset` (26, far from 0) for `CloughTocher2DInterpolator`; `bpoly` (41, Bernstein coefficients given), `bpoly_hermite` (42, `BPoly.from_derivatives`, cubic and quintic),
     `bpoly_hermite_extrapolate` (40), `bpoly_hermite_derivative` (120, orders 1 to 3) and `bpoly_hermite_integral` (42). **Reference:** exact fractions for `BPoly`; for Clough-Tocher Delaunay's triangles decided exactly, the gradients from the linear equations of the least bending energy (every function is asked for 1e-14, the reference is the limit), the element in lengths taken between points.
     **Scale** (rule C): the largest Bernstein or Bezier coefficient, in the absolute terms of the data; the distance of the points from 0 is in none. SciPy fails 5, 7, 0, 0, 0, 18 and 0 points. **Independent checks:** empty circles and the hull's area; the bending energy integrated edge by edge; the element's smoothness, fitted from its values alone; planes and quadratics;
     de Casteljau's scheme, powers of t and the conditions solved directly; a careful double evaluation with its own iteration. **Crate:** scirs2-interpolate 0.6.6 `TriangulationInterpolator` wrong at 4 of 31 and 19 of 26, `BezierCurve` right at its 29 points, `HermiteSpline` right at all 244.
     **Finding approved:** the draft 130, lowered from medium to low (cause proven with a copy that takes the coordinates from a corner of the triangle). **New:** 235 (high, only for distances below about 1e-103 or above 1e102: their cube leaves the range of numbers). Off-grid scans: seeds 10801 to 10810. Gap map: `CloughTocher2DInterpolator` gap 2 to 3 through 235 alone, total 895.1 to 896.6 without part 107
     (`docs/gap-map.md`, "Part 108", with what is not covered). No existing tolerance changed; two rules clarified in the conventions (iterations with a limit; inputs with several right answers); no patches written, no crate added. Nothing went to any other project; no new question for the owner (the next one is number 15); next finding number 236.
-  - **Part 109** (this PR): assignments, the Box-Cox transformation and kernel densities. **Datasets** (274 points): `linear_sum_assignment` (76 cost matrices up to 30 x 30 with one best assignment, exact) and `linear_sum_assignment_cost` (21 with several, the total cost, exact); `boxcox` (116, a given lambda, 1e-13);
+  - **Part 109** ([PR #134](https://github.com/traderhall757-arch/rust-sci-verify/pull/134), merged): assignments, the Box-Cox transformation and kernel densities. **Datasets** (274 points): `linear_sum_assignment` (76 cost matrices up to 30 x 30 with one best assignment, exact) and `linear_sum_assignment_cost` (21 with several, the total cost, exact); `boxcox` (116, a given lambda, 1e-13);
     `gaussian_kde` (30), `gaussian_kde_offset` (18, far from 0) and `gaussian_kde_2d` (13), the bandwidth given, 1e-13. **Reference:** shortest augmenting paths in exact fractions; expm1(lambda ln y) / lambda; the sum of the kernels with exact exponents. SciPy fails 5, 0, 0, 6, 10 and 0 points. **Independent checks:** every assignment tried (up to 7 columns), at every size a proof that no
     exchange is as good and by what margin; the power series and powers at 420 digits; sums and products of normal densities, total mass and mean; careful double evaluations. **Crates** (new check crates `check-lsap` and `check-u-numflow`; statrs with its feature `kde`): lsap 1.0.2 wrong at 16 of 76 and 2 of 21, u-numflow 0.17.0 `box_cox` at 20 of 116, xsf 0.7.0 `boxcox` right at all 116,
     scirs2-special 0.6.6 `boxcox` wrong at 49; statrs 0.19.1 `kde_pdf` at 2 of the 5 points it can take; scirs2-stats 0.6.6 `KernelDensityEstimate` at 4 of 48, `KDE2D` right at all 13, `KernelDensityEstimator` wrong at 6 of 48 and all 11 in two dimensions, `kernel_density_estimation` at all 48. u-numflow's skewness and kurtosis against the four datasets of parts 97 and 102: wrong at 81 points.
     **Findings approved:** the drafts 104 (medium) and 143 (low), as they were. **New:** 236 (high only near the largest double: lsap's path lengths, as in SciPy), 237 (high: u-numflow skewness and kurtosis), 238 (low: scirs2-special `boxcox`), 239 (high: scirs2-stats takes 1 for a bandwidth of 0), 240 (high: scirs2-stats `KernelDensityEstimator` and
     `kernel_density_estimation`) and 241 (high: statrs takes the bandwidth for a squared distance). Off-grid scans: seeds 10901 to 10913. Gap map: `gaussian_kde` gap 1 to 3 and `linear_sum_assignment` 2 to 3, total 896.6 to 910.1 without part 107 (`docs/gap-map.md`, "Part 109", with what is not covered). `scripts/select_datasets.py` allows the import of `scipy.optimize`.
     No existing tolerance changed; one rule clarified in the conventions (inputs with several right answers); no patches written. Nothing went to any other project; new question 15 for the owner (the estimated lambda); next finding number 242.
+  - **Part 110** (this PR): what parts 103 to 109 left open, and the wrap-up. **Datasets** (625 points, tolerance 1e-13): `bspline` (71), `bspline_extrapolate` (36), `bspline_integral` (19), `rect_bivariate_spline` (64), `interpn` (53), `interpn_extrapolate` (47), `linear_nd` (30), `linear_nd_offset` (20, far from 0), `nearest_nd` (38, exact),
+    `rv_continuous_ppf` (232: quantiles from a distribution function alone) and `linear_constraint` (15 linear programs with one best corner). **Reference:** exact fractions for all but the quantiles, which are formulas. **Scale** (rule C): for splines through data |w| |A| |c|, the absolute terms of the equations A c = z for the coefficients, as far as they move the value; for the others the absolute
+    terms of the last sum. SciPy fails 132 points. **Independent checks:** de Boor's triangle of polynomials; splines as sums of truncated powers; hats, Newton's form and sorted distances for `interpn`; empty spheres and closed hulls, planes solved directly; the distribution function in other words at 90 digits; every corner of each linear program; plain double evaluations below a tenth of the tolerance.
+    **Crates** (new check crate `check-good-lp`): scirs2-interpolate 0.6.6 `BSpline` right at all 126, `make_interp_nd` at all 53 inside the grid and wrong at 3 of 47 outside, `RectBivariateSpline` wrong at 9 of 64, `LinearNdInterpolator`, `TriangulationInterpolator` and linear `griddata` right everywhere, the nearest point and `griddata` wrong at 4 of 38;
+    good_lp 1.16.0 right at all 15; statrs 0.19.1 `inverse_cdf` (default) wrong at 93 of 232, scirs2-stats 0.6.6 `ppf` (default) at 215; quad-rs 0.5.0 nested on `dblquad` wrong at 1 of 40. **Finding approved:** the draft 117 (high, extended to distributions in small units). **New:** 242 (high: quad-rs accepts some kinks with errors up to 1.2e-6 at a requested 1e-10, as SciPy does), 243
+    (medium: scirs2-interpolate `RectBivariateSpline` refuses values above about 1e168), 244 (low: its derivatives far from 0), 245 (medium: the nearest point at extreme distances) and 246 (high: scirs2-stats's default quantile). **Extended:** 111 and 231 (both low) to `make_interp_nd`. Off-grid scans: seeds 11001 to 11020. Gap map: total 910.1 to 928.1 (`docs/gap-map.md`, "Part 110", with every item left open
+    and why, and the right crate for each row). No existing tolerance or convention changed; the mutation test of a pull request now builds everything at opt-level 1, because its tests ran out of their 20 s on a slower machine (`docs/guardrails.md`); no patches written. Nothing went to any other project; the owner answered questions 9 to 15 during this part ("Decisions recorded" below); no new question; next finding number 247.
+
+  **Milestone 11 in sum** (parts 103 to 106 and 108 to 110, PRs #128 to #131,
+  #133, #134 and this one; part 107 is finished and waits in PR #132, its
+  numbers are not counted here):
+  42 datasets with 3,011 points (103: 218 in 3 datasets; 104: 161 in 3; 105:
+  265 in 4; 106: 1,126 in 8; 108: 342 in 7; 109: 274 in 6; 110: 625 in 11) and no
+  change to an existing tolerance. The conventions gained one new form (one NaN
+  per value at an undefined point of known length, part 103) and three
+  clarifications (functions that take the accuracy as an argument, part 104;
+  iterations with a limit, part 108; inputs with several right answers, parts 108
+  and 109). **Crates checked:** 16, statrs, anofox-statistics, sci-rs, scirs2-stats,
+  scirs2-special, xsf, quadrature, numeris, quad-rs, scirs2-integrate,
+  gauss-quad, ndarray-interp, scirs2-interpolate, lsap, u-numflow and good_lp;
+  nine new check crates (`check-quadrature`, `check-scirs2-integrate`,
+  `check-quad-rs`, `check-gauss-quad`, `check-ndarray-interp`,
+  `check-scirs2-interpolate`, `check-lsap`, `check-u-numflow`,
+  `check-good-lp`). **Findings approved:** 11 drafts (7 high, 1 medium, 3 low):
+  089 and 106 (103), 090 and 109 (104), 107 (105), 096 and 111 (106), 130
+  (108), 104 and 143 (109), 117 (110). **New:** 21 (15 high, 3 medium, 3 low): 223
+  (103), 224 to 227 (104), 228 and 229 (105), 230 and 231 (106), 235 (108), 236
+  to 241 (109), 242 to 246 (110). Of the 15 graded high, 228, 229, 230, 235 and 236
+  are so only for very large or very small numbers. **Gap total 866.1 to 928.1:**
+  `trapezoid` +12, `interp1d` +12, `gaussian_kde` +11, `RectBivariateSpline` +6,
+  `simpson` +5, `NearestNDInterpolator` +5, `griddata` +5,
+  `linear_sum_assignment` +2.5, `interpn` +2, `CloughTocher2DInterpolator`
+  +1.5. It rose because full datasets found faults that spot checks had passed,
+  not because a crate got worse; 34.0 of the 62.0 come from extreme numbers
+  alone. **Verdicts:** 23 rows have one from a dataset: 18 gaps with next step
+  `fix (verified)`, 2 partial matches that pass (`BPoly`,
+  `LinearConstraint`) and 3 rows without a gap (`splev`, `BSpline`,
+  `LinearNDInterpolator`). **Of the 18 gaps, 3 have another crate here that is
+  right at every dataset point:**
+  - quad-rs: `quad` (finite ranges);
+  - scirs2-interpolate: `CubicSpline`;
+  - xsf: `boxcox` (lambda given).
+
+  Right for a part of the row: anofox-statistics `rank` (average ranks),
+  scirs2-stats `KDE2D` (`gaussian_kde` in two dimensions), ndarray-interp
+  `Linear` (linear `interp1d`), and scirs2-interpolate inside the data for
+  `interp1d`, `PchipInterpolator` and `interpn` and for linear `griddata`. For the
+  other rows `docs/gap-map.md`, "Part 110", says which crate to use and what to
+  watch. **Not covered, and why** (the full list is there too): `UnivariateSpline`,
+  `LSQUnivariateSpline`, `splprep`, `InterpolatedUnivariateSpline` and
+  `make_interp_spline` (PR #132); `cumulative_trapezoid`, `norm.expect` and
+  `chi2.expect` (no crate); everything whose result depends on where a search
+  stops: the estimated Box-Cox lambda, cubic `griddata`, linear programs near a
+  solver's own accuracy (part 116); quadratic `interp1d` with x far from 0
+  (question 11); inputs with several right answers, options that no crate has,
+  and NaN or infinite data. Nothing went to any other project; no patch was
+  written in this milestone.
 
 ## Next
 
@@ -3434,8 +3491,8 @@ _Updated at the end of every session. Start here._
      owner's decision is left out, added to "Questions for the owner" below,
      and the run goes on. Parts 95 to 102, Milestone 10, are **done** (see
      above, "Milestone 10 in sum"). Part 103, the first of Milestone 11 (array
-     functions, judged by rule C), and parts 104 to 106, 108 and 109 are **done** too; part 107 waits in PR #132. **Next:** part 110
-     (the wrap-up of Milestone 11). Milestone 13 (parts 118 to 123, from the
+     functions, judged by rule C), and parts 104 to 106 and 108 to 110 are **done** too (see above, "Milestone 11 in sum"); part 107 waits in PR #132 for the owner. **Next:** part 111
+     (the first of Milestone 12, signal fixes). Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
@@ -3447,7 +3504,7 @@ _Updated at the end of every session. Start here._
      168 (part 95), 088, 100 and the new 169 to 174 (part 96), 101, 102, 118
      and the new 175 to 182 (part 97), 105, 119, 120 and the new 183 to 195
      (part 98), 085, 086, 116, 135 and the new 196 to 203 (part 99),
-     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101), the new 213 to 222 (part 102), 089, 106 and the new 223 (part 103), 090, 109 and the new 224 to 227 (part 104), 107 and the new 228 and 229 (part 105), 096, 111 and the new 230 and 231 (part 106), 130 and the new 235 (part 108), 104, 143 and the new 236 to 241 (part 109).
+     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101), the new 213 to 222 (part 102), 089, 106 and the new 223 (part 103), 090, 109 and the new 224 to 227 (part 104), 107 and the new 228 and 229 (part 105), 096, 111 and the new 230 and 231 (part 106), 130 and the new 235 (part 108), 104, 143 and the new 236 to 241 (part 109), 117 and the new 242 to 246 (part 110).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3495,90 +3552,10 @@ _Updated at the end of every session. Start here._
 
 ## Questions for the owner
 
-Questions 1 to 8 were answered on 2026-12-24 ("Go with your picks"); the
-answers are the last item of "Decisions recorded" below. A new question goes
-here with its options, their tradeoffs and a suggestion, and the work goes on
-without waiting (owner, 2026-12-23).
-
-**9. Should the error estimate of an integration function be judged too?**
-(part 104) A function like `quad` returns the integral and, beside it, its own
-guess of how far off it is. So far only the integral is judged. Some crates'
-guesses are often too small: quadrature's at 30 of 97 points, scirs2-integrate
-`tanhsinh`'s at 67 of 97, most of them points where the integral itself is
-right to the accuracy asked for.
-
-- **A. Judge the integral only (as now).** Every wrong integral counts,
-  whatever the guess says, and the findings report how good the guesses are. No
-  new rule. A guess that is too small beside a right integral is not counted.
-- **B. Judge the guess as well:** it must be at least as large as the true
-  error. Catches crates whose guesses cannot be trusted. But no method can promise
-  that, SciPy's `dblquad` breaks it too (|x - y|), and it would mark functions as wrong
-  whose results are right.
-- **C. Count a guess only where the integral is wrong:** a wrong integral with a
-  good-looking guess is worse than one that comes with a warning. The severity in
-  the findings already says this, so it would change no verdict.
-
-**Suggestion: A.** The integral is what people use, and C is in the findings
-already. Nothing waits for the answer; part 116 (judging rules for solvers)
-takes it up again if it is still open.
-
-**10. Should a failure that needs numbers near the largest possible one count
-as much as a wrong everyday answer?** (part 105) A computer number ends at about
-1.8e308. The trapezoid and Simpson rules of three crates give infinity when their
-samples add up to more than that, although the true result is an ordinary number.
-Real data hardly ever come near. By the grading so far, an infinity in place of a
-number is a silent wrong answer, so findings 107, 228 and 229 are "high", and the
-gap map now ranks `trapezoid` 7th of 181, next to functions that are wrong on
-everyday data. Findings 208 and 215 are "high" for the same kind of reason.
-
-- **A. Keep the grading (as now).** One simple rule, applied to all findings. But
-  the ranking then puts rare cases beside everyday ones, and the gap total rises
-  by 17.0 for these two rows alone.
-- **B. "Medium" at most when only numbers beyond 1e150 or below 1e-150 are
-  affected.** The points still count as wrong and stay in the findings; only the
-  grade and the ranking change. One part would go through the findings graded
-  "high" and regrade those. The limit of 1e150 is a choice, not a law of nature.
-- **C. Leave such points out of the datasets.** Shorter, but real faults would no
-  longer be seen.
-
-**Suggestion: B.** The ranking is there to say what to fix first, and for that
-everyday data should come first. Nothing waits for the answer.
-
-**11. Where exactly does a quadratic curve change its piece?** (part 106)
-`interp1d` with `kind="quadratic"` joins parabolas, and SciPy puts the joints
-halfway between the data points. Its documentation does not say so. When x is far
-from 0, for example times in seconds since 1970, the computed halfway point is
-rounded, and the whole curve moves a little: 7e-13 of its size at x = 1e4, 1e-10 at
-1e6, 5e-9 at 1e8. SciPy and scirs2-interpolate round alike and agree with each other.
-
-- **A. Leave such points out (as now).** The curve still goes smoothly through every
-  data point, and nobody promised joints at the exact half. But the lost digits are
-  recorded only here and in the gap map.
-- **B. Count the exact half as right.** That is the strict reading of answer 7 (data
-  far from 0). SciPy and scirs2-interpolate would both be wrong, with a new finding, and
-  the gap of `interp1d`, used by 24 packages, could go from 1 to 3, which adds 24.0.
-- **C. Count SciPy's rounded half as the definition.** Both would be right, but then
-  SciPy decides what is right, which rule 5 in `CLAUDE.md` leaves to mpmath.
-
-**Suggestion: A.** Two curves that both keep the promise should not be called right
-and wrong. Nothing waits for the answer.
-
-(Questions 12 to 14 are part 107's and come with
-[PR #132](https://github.com/traderhall757-arch/rust-sci-verify/pull/132).)
-
-**15. How close must an estimated Box-Cox lambda be?** (part 109) `boxcox` can also choose lambda itself: the value that makes
-the data look most like a bell curve. It is found by a search that stops when it is close enough. u-numflow stops within 1e-6, as it
-documents; SciPy comes 50 to 4,000 times closer on ordinary data. Neither takes the accuracy as an argument, so the rule made for `quad` does not apply. The
-value at a given lambda is checked; the search is not.
-
-- **A. Wait for the rules for solvers** (part 116), which must settle how to judge any search that stops early. No verdict until then; part 63's pass stays a
-  spot check.
-- **B. Judge by what the crate documents:** 1e-6 for u-numflow. It would pass. But then the crate sets its own limit, which the project avoids elsewhere (a documented
-  inaccuracy still counts, findings 135 and 143).
-- **C. Judge strictly,** against the exact maximum at 1e-13. u-numflow and SciPy would both be wrong, although nobody can use a lambda that exact: the data themselves
-  leave it uncertain in the first or second digit.
-
-**Suggestion: A.** It is the same question for every solver, and one rule should answer it. Nothing waits for the answer.
+None is open. Questions 1 to 15 were answered on 2026-12-24 ("Go with your
+picks", twice); the answers are the last two items of "Decisions recorded" below.
+A new question goes here with its options, their tradeoffs and a suggestion, and
+the work goes on without waiting (owner, 2026-12-23). The next number is 16.
 
 ## Decisions recorded (owner, 2026-10-14)
 
@@ -3694,6 +3671,31 @@ value at a given lambda is checked; the search is not.
      answer, as for `logit` in part 72 (findings 106, 180, 185, 191 and 207).
   8. **Less used crates** are added one at a time, and only where every crate
      checked so far is wrong on ordinary data (part 120).
+- **Questions 9 to 15 answered** (owner, 2026-12-24: "Go with your picks", to the
+  suggestions made with parts 104 to 109). The answer does not cover the merge of
+  PR #132, which waits for its own word. Work that follows is in
+  `docs/roadmap.md`, parts 116, 124 and 125.
+  9. **Error estimates:** only the integral is judged, not the guess of its error
+     that an integration function returns beside it. Findings still report guesses
+     that are too small.
+  10. **Extreme numbers:** a fault that shows only with numbers beyond 1e150 or below
+     1e-150 is graded "medium" at most. The points still count as wrong. New findings
+     follow this from part 110 on (243, 245); older ones (107, 208, 215, 228, 229, 230, 236 and
+     others) keep their grades, and the gap map its scores, until part 124
+     regrades them.
+  11. **Quadratic `interp1d` with x far from 0** stays out of the datasets: SciPy and
+     scirs2-interpolate round the places halfway between the data points, where the
+     curve changes its piece, and both curves go through every data point.
+  12. **No crate under the GPL in the checks.** rusty-fitpack (matched to
+     `UnivariateSpline` and `InterpolatedUnivariateSpline`) is run in scratch projects
+     only, so the weekly job doesn't notice if it changes.
+  13. **splinify, which needs a Fortran compiler,** gets a check crate outside the normal
+     build with a CI check of its own, the only one that installs gfortran (part
+     125, after PR #132 is merged).
+  14. **Smoothing splines** are judged at the data points only, for now; a curve that
+     swings between them is not caught. The findings may report such cases.
+  15. **The lambda that `boxcox` estimates** waits for the rules for solvers (part 116).
+     Until then it has no verdict.
 
 ## Known problems / notes
 
@@ -3734,7 +3736,7 @@ value at a given lambda is checked; the search is not.
   under 1 s each; `ttest_ind_ci` about 50 s and the other six of part 98
   under 2 s each; the five `isf` datasets about 30 s to 3 minutes each; `studentized_range_sf`
   about 4 minutes and `studentized_range_ppf` about 6 minutes; the eight datasets of part 101 under 3 s each;
-  `t_isf` about 2 minutes, `t_interval` about 1.2 minutes and the other four of part 102 under 1 s each, the three of part 103 too, the four of part 105 under 2 s each the eight of part 106 under 1 s each and the seven of part 108 under 5 s each, the six of part 109 under 4 s each; a
+  `t_isf` about 2 minutes, `t_interval` about 1.2 minutes and the other four of part 102 under 1 s each, the three of part 103 too, the four of part 105 under 2 s each the eight of part 106 under 1 s each and the seven of part 108 under 5 s each, the six of part 109 under 4 s each, the eleven of part 110 under 10 s each; a
   full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out

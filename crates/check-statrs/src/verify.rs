@@ -16,7 +16,8 @@ use statrs::distribution::{
 };
 use statrs::function::{beta, erf, factorial, gamma, logistic};
 use statrs::statistics::{
-    Accumulate, Data, Distribution, OnlineSkewness, OrderStatistics, RankTieBreaker, Statistics,
+    Accumulate, Data, Distribution, Max, Min, OnlineSkewness, OrderStatistics, RankTieBreaker,
+    Statistics,
 };
 use statrs::stats_tests::anderson_darling::anderson_darling;
 use statrs::stats_tests::chisquare::chisquare;
@@ -581,6 +582,46 @@ fn ranks(p: &harness::Point) -> Outcome {
         _ => RankTieBreaker::First,
     };
     Outcome::Value(vec![Data::new(p.inputs["x"].clone()).ranks(tie_breaker)])
+}
+
+/// A distribution of the user's own, which gives statrs its cdf and sf, as
+/// `scipy.stats.rv_continuous` with `_cdf` and `_sf`; `inverse_cdf` is the
+/// trait's default.
+struct User(integrands::UserDistribution);
+
+impl Min<f64> for User {
+    fn min(&self) -> f64 {
+        self.0.support().0
+    }
+}
+
+impl Max<f64> for User {
+    fn max(&self) -> f64 {
+        self.0.support().1
+    }
+}
+
+impl ContinuousCDF<f64, f64> for User {
+    fn cdf(&self, x: f64) -> f64 {
+        self.0.cdf(x)
+    }
+
+    fn sf(&self, x: f64) -> f64 {
+        self.0.sf(x)
+    }
+}
+
+/// `scipy.stats.rv_continuous.ppf(p, scale=scale)`: `try_inverse_cdf` is
+/// `inverse_cdf` with a way to refuse a p outside [0, 1].
+fn user_quantile(p: &Point) -> Outcome {
+    let d = User(integrands::UserDistribution::new(
+        p.scalar("kind"),
+        p.scalar("scale"),
+    ));
+    match d.try_inverse_cdf(p.scalar("p")) {
+        Ok(x) => Outcome::scalar(x),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
 }
 
 #[test]
@@ -2238,6 +2279,15 @@ fn statrs_matches_reference() {
             let limits = [(1.0 - c) / 2.0, (1.0 + c) / 2.0].map(|q| vec![d.inverse_cdf(q)]);
             Outcome::Value(limits.to_vec())
         }),
+        Check {
+            function: "statrs::distribution::ContinuousCDF::try_inverse_cdf (the default)",
+            dataset: "rv_continuous_ppf",
+            expected: &[Expected {
+                finding: "117-statrs-continuous-inverse-cdf",
+                points: expected::RV_CONTINUOUS_PPF,
+            }],
+        }
+        .run_with_time_limit(TIME_LIMIT, user_quantile),
     ]);
     finish("statrs", &results);
 }

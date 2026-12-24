@@ -1,0 +1,73 @@
+# 242: quad-rs integrate_interval accepts some kinks with errors up to 10,000 times larger than asked for
+
+- **Crate / version:** quad-rs 0.5.0 (`integrate_interval`)
+- **Severity:** high (silently wrong: 1.2e-6 at a requested 1e-10, with an estimate of 2.2e-14). SciPy `quad` has the same weakness, with larger errors
+- **Status:** approved (Claude, checklist complete, 2026-12-24)
+- **Affected inputs:** functions with a kink (a jump in the slope) inside the range, for about 1 place in 60 of the kink; an integral over |x - y| in two variables meets such places by itself.
+
+## Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add quad-rs@=0.5.0
+use quad_rs::{Integrable, IntegratorConfig, integrate_interval};
+
+/// |x - kink|, whose integral over [0, 2] is (kink^2 + (2 - kink)^2) / 2.
+struct Kink(f64);
+
+impl Integrable for Kink {
+    type Float = f64;
+    type Input = f64;
+    type Output = f64;
+
+    fn integrand(&self, x: &f64) -> f64 {
+        (x - self.0).abs()
+    }
+}
+
+fn main() {
+    let ask = |kink| {
+        let config = IntegratorConfig::default()
+            .with_absolute_tolerance(1e-10)
+            .with_relative_tolerance(1e-10)
+            .with_max_function_evalutions(100_000)
+            .with_minimum_segment_width(1e-300);
+        integrate_interval(Kink(kink), 0.0..2.0, config).unwrap()
+    };
+    for kink in [0.5, 0.3, 0.0010772962536500508, 1.9956891896492857] {
+        let (r, exact) = (ask(kink), (kink * kink + (2.0 - kink) * (2.0 - kink)) / 2.0);
+        println!("kink {kink}: {} (error {:.1e}, the crate's estimate {:.1e})", r.integral, (r.integral - exact).abs(), r.error);
+    }
+}
+```
+
+Output:
+
+```text
+kink 0.5: 1.250000000000001 (error 1.1e-15, the crate's estimate 1.4e-14)
+kink 0.3: 1.49 (error 2.2e-16, the crate's estimate 2.3e-14)
+kink 0.0010772962536500508: 1.9978454074927017 (error 1.2e-6, the crate's estimate 2.2e-14)
+kink 1.9956891896492857: 1.9913969623844532 (error 2.0e-15, the crate's estimate 3.1e-14)
+```
+
+## Expected
+
+| Integral of abs(x - q) over [0, 2] | Crate | mpmath (true value) | SciPy `quad` |
+|---|---|---|---|
+| q = 0.5 | 1.250000000000001 | 1.25 | 1.25 |
+| q = 0.3 | 1.49 | 1.49 | 1.49 |
+| q = 0.0010772962536500508 | 1.9978454074927017 | 1.997846568059918 | 1.9978454074927 (also wrong) |
+| q = 1.9956891896492857 | 1.9913969623844532 | 1.9913969623844511 | 1.9913783792985713 (wrong, estimate 2.2e-14) |
+
+Second opinion for the third row: the formula (q^2 + (2 - q)^2) / 2 in exact fractions, and the first two rows, where all agree with it.
+
+## Notes
+
+- Root cause: the error estimate is the difference between a Gauss and a Kronrod sum, made smaller by QUADPACK's rule (200 d / s)^1.5 (`rescale_error`, `src/core/mod.rs`, line 656). For some places of a kink the two sums agree by
+  chance, and the rule then turns a small difference into almost nothing, so the piece is never halved. SciPy uses the same rule with other nodes, hence other unlucky places.
+- Checklist step 2 (part 104): `_mp_dblquad` in `reference/rsv_reference/functions.py`, tested in `reference/tests/test_functions.py`; here the integral is also a formula.
+- On `dblquad`, one integral inside another, 1 of 40 points fails: abs(x - y) on [0, 1] x [0, 2] gives 1.3333333314468436 for 4/3, off by 1.9e-9 at a requested 1e-10 (`crates/check-quad-rs/src/verify.rs`). SciPy fails it too. All
+  points of `quad` pass: its kinks lie at places that are not unlucky. The dataset stays as it is (no point is added to make a crate fail or pass).
+- Off-grid (scratch scans, not committed, rule 6): 20,000 kinks q drawn evenly from [0, 2] (Rust `StdRng`, seed 11001): 322 results off by more than 1e-10, 226 by more than 1e-9, the worst by 1.2e-6 (third row). SciPy (Python
+  `random.Random(11002)`, 4,000 kinks): 104 and 66, the worst by 1.9e-5 (fourth row).
+- **Work-around:** split the range at the kink and add the two integrals. In two variables, split the inner range at the line where the slope jumps.
+- Gap-map rows `scipy.integrate.quad` and `scipy.integrate.dblquad`. No patch is written here; nothing was sent to the crate's authors.
