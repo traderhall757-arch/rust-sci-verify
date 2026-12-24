@@ -1,7 +1,7 @@
 [package]
 name = "sci-rs-fix"
 version = "0.1.0"
-description = "sci-rs 0.4.1 butter_dyn, iirfilter_dyn, lfilter_zi_dyn, companion_dyn and resample with the fix in fixes/sci-rs/, so the harness can verify them"
+description = "sci-rs 0.4.1 butter_dyn, iirfilter_dyn, lfilter_zi_dyn, companion_dyn and resample, and the new try_sosfiltfilt_dyn beside sosfiltfilt_dyn, with the fix in fixes/sci-rs/, so the harness can verify them"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -32,7 +32,7 @@ lock = "fixes/sci-rs/Cargo.lock"
 # `resample` and its tests need sci-rs's feature `std`; the release's tests
 # compile with it only when `plot` (which includes `std`) is on as well.
 test_features = ["plot"]
-items = { "src/linalg/companion.rs" = ["companion_dyn"], "src/signal/filter/lfilter_zi.rs" = ["lfilter_zi_dyn"], "src/signal/filter/design/iirfilter.rs" = ["iirfilter_dyn"], "src/signal/filter/design/butter.rs" = ["butter_dyn"], "src/signal/resample.rs" = ["resample"] }
+items = { "src/linalg/companion.rs" = ["companion_dyn"], "src/signal/filter/lfilter_zi.rs" = ["lfilter_zi_dyn"], "src/signal/filter/sosfiltfilt.rs" = ["SignalTooShort", "impl fmt::Display for SignalTooShort fn fmt", "sosfiltfilt_ntaps", "try_sosfiltfilt_dyn", "sosfiltfilt_dyn"], "src/signal/filter/design/iirfilter.rs" = ["iirfilter_dyn"], "src/signal/filter/design/butter.rs" = ["butter_dyn"], "src/signal/resample.rs" = ["resample"] }
 
 [lints]
 workspace = true

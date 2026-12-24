@@ -79,7 +79,7 @@ fn iirfilter_zpk(p: &Point) -> Outcome {
 
 /// The dataset's `sos` input (6 coefficients per section, row by row) as the
 /// crate's sections, each from a zero state.
-fn sections(p: &Point) -> Vec<Sos<f64>> {
+pub(crate) fn sections(p: &Point) -> Vec<Sos<f64>> {
     p.inputs["sos"]
         .chunks(6)
         .map(|c| Sos::new([c[0], c[1], c[2]], [c[3], c[4], c[5]]))
