@@ -1,0 +1,25 @@
+{"schema":1,"function":"quad_inf","description":"Integral of a function f(x) over an infinite range (scipy.integrate.quad) at a requested accuracy of 1e-10. Input kind is a code for the integrand f, with parameters p and q: 0 x^p; 1 ln x; 2 e^(p x); 3 1 + cos(p x); 4 p / (p^2 + (x - q)^2); 5 exp(-((x - q) / p)^2) / p; 6 |x - q|; 7 the step that is 1 for x >= q and 0 below; 8 sqrt(1 - x^2). Reference: the closed form at the double inputs","inputs":["kind","p","q","a","b"],"outputs":["y"],"points":24,"tolerance":{"rel":1e-09,"reason":"Every call asks for an accuracy of 1e-10, absolute and, where the function takes one, relative, and any number that close to the integral is a right answer. Every integral here is at least 0.1 in size (tested), so an answer that meets the request is within 1e-9 of it relatively, and 1e-9 accepts nothing worse. Rounding costs far less: a plain Gauss-Legendre sum in double precision with panels that narrow towards the difficult places is within 1e-12 (tested). Judged is the value only, not an error estimate that comes with it. A dataset of its own because some crates take finite ranges only. SciPy passes every point"},"grid":"e^(p x) on [0, inf) for p = -0.1, -1, -5 and e^x on (-inf, 0] and (-inf, 1]; x^p on [1, inf) for p = -1.5, -2, -4; p / (p^2 + (x - q)^2) for p = 0.1, 1, 10 on the whole line and on [0, inf), and p = 1, q = 3; exp(-((x - q) / p)^2) / p on the whole line for p = 0.1, 1, 10 with q = 0 and p = 1 with q = 3, 10, and for p = 1, q = 0, 3 on [0, inf) and (-inf, 3]","mpmath":{"version":"1.4.1","dps":[50,100]},"scipy":{"version":"1.18.1","function":"scipy.integrate.quad"},"numpy":"2.5.4","python":"3.13"}
+{"in":{"kind":[2.0],"p":[-1.0],"q":[0.0],"a":[0.0],"b":["inf"]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0000000000000002]}}
+{"in":{"kind":[2.0],"p":[-0.1],"q":[0.0],"a":[0.0],"b":["inf"]},"mpmath":{"y":[10.0]},"scipy":{"y":[10.0]}}
+{"in":{"kind":[2.0],"p":[-5.0],"q":[0.0],"a":[0.0],"b":["inf"]},"mpmath":{"y":[0.2]},"scipy":{"y":[0.20000000000000004]}}
+{"in":{"kind":[2.0],"p":[1.0],"q":[0.0],"a":["-inf"],"b":[0.0]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0000000000000002]}}
+{"in":{"kind":[2.0],"p":[1.0],"q":[0.0],"a":["-inf"],"b":[1.0]},"mpmath":{"y":[2.718281828459045]},"scipy":{"y":[2.718281828459045]}}
+{"in":{"kind":[0.0],"p":[-1.5],"q":[0.0],"a":[1.0],"b":["inf"]},"mpmath":{"y":[2.0]},"scipy":{"y":[2.0]}}
+{"in":{"kind":[0.0],"p":[-2.0],"q":[0.0],"a":[1.0],"b":["inf"]},"mpmath":{"y":[1.0]},"scipy":{"y":[1.0]}}
+{"in":{"kind":[0.0],"p":[-4.0],"q":[0.0],"a":[1.0],"b":["inf"]},"mpmath":{"y":[0.3333333333333333]},"scipy":{"y":[0.3333333333333333]}}
+{"in":{"kind":[4.0],"p":[0.1],"q":[0.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[3.141592653589793]},"scipy":{"y":[3.141592653589793]}}
+{"in":{"kind":[4.0],"p":[1.0],"q":[0.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[3.141592653589793]},"scipy":{"y":[3.141592653589793]}}
+{"in":{"kind":[4.0],"p":[10.0],"q":[0.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[3.141592653589793]},"scipy":{"y":[3.141592653589793]}}
+{"in":{"kind":[4.0],"p":[1.0],"q":[3.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[3.141592653589793]},"scipy":{"y":[3.1415926535897936]}}
+{"in":{"kind":[4.0],"p":[0.1],"q":[0.0],"a":[0.0],"b":["inf"]},"mpmath":{"y":[1.5707963267948966]},"scipy":{"y":[1.5707963267948966]}}
+{"in":{"kind":[4.0],"p":[1.0],"q":[0.0],"a":[0.0],"b":["inf"]},"mpmath":{"y":[1.5707963267948966]},"scipy":{"y":[1.5707963267948966]}}
+{"in":{"kind":[4.0],"p":[10.0],"q":[0.0],"a":[0.0],"b":["inf"]},"mpmath":{"y":[1.5707963267948966]},"scipy":{"y":[1.5707963267948966]}}
+{"in":{"kind":[5.0],"p":[0.1],"q":[0.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[1.772453850905516]},"scipy":{"y":[1.772453850905516]}}
+{"in":{"kind":[5.0],"p":[1.0],"q":[0.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[1.772453850905516]},"scipy":{"y":[1.772453850905516]}}
+{"in":{"kind":[5.0],"p":[10.0],"q":[0.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[1.772453850905516]},"scipy":{"y":[1.7724538509055159]}}
+{"in":{"kind":[5.0],"p":[1.0],"q":[3.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[1.772453850905516]},"scipy":{"y":[1.7724538509055159]}}
+{"in":{"kind":[5.0],"p":[1.0],"q":[10.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[1.772453850905516]},"scipy":{"y":[1.7724538509055359]}}
+{"in":{"kind":[5.0],"p":[1.0],"q":[0.0],"a":[0.0],"b":["inf"]},"mpmath":{"y":[0.886226925452758]},"scipy":{"y":[0.886226925452758]}}
+{"in":{"kind":[5.0],"p":[1.0],"q":[3.0],"a":[0.0],"b":["inf"]},"mpmath":{"y":[1.7724342737122794]},"scipy":{"y":[1.772434273712279]}}
+{"in":{"kind":[5.0],"p":[1.0],"q":[0.0],"a":["-inf"],"b":[3.0]},"mpmath":{"y":[1.7724342737122794]},"scipy":{"y":[1.772434273712279]}}
+{"in":{"kind":[5.0],"p":[1.0],"q":[3.0],"a":["-inf"],"b":[3.0]},"mpmath":{"y":[0.886226925452758]},"scipy":{"y":[0.886226925452758]}}

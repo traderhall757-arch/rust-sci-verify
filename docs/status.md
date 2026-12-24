@@ -3310,7 +3310,7 @@ _Updated at the end of every session. Start here._
   patch was written in this milestone.
 
 - **Milestone 11, array functions** (owner, 2026-12-23; parts 103 to 110, one at a time, each merging its own PR; judged by rule C):
-  - **Part 103** (this PR): ranks and standard scores. **Datasets:** `rankdata` (84 points: 21 samples, average, min, max and ordinal ranks; exact), `zscore` (65; tolerance 1e-13 with the scale
+  - **Part 103** ([PR #128](https://github.com/traderhall757-arch/rust-sci-verify/pull/128), merged): ranks and standard scores. **Datasets:** `rankdata` (84 points: 21 samples, average, min, max and ordinal ranks; exact), `zscore` (65; tolerance 1e-13 with the scale
     |z| + mean |z|) and `zscore_offset` (69: the samples moved by 10, 1e4 and 1e8; the same). Long samples (up to 7e5 values) are a short pattern and its repeat count, as for `gmean`. A sample with a NaN has no ranks and a constant one no scores: tagged pole.
     **New in the format:** such a point records one NaN per value, because the length of the result is known, and accepts NaN per element or an error (`Spec.undefined_length`; conventions, arrays, shared rule 3); so far a pole on an array dataset had no elements and accepted
     only an error. No existing dataset changes. SciPy fails 14 and 34 points of the two `zscore` datasets and none of `rankdata`. **Independent checks:** sorting and sharing out tied places, the sum of the ranks; pairwise
@@ -3319,6 +3319,13 @@ _Updated at the end of every session. Start here._
     extended). **New finding:** 223 (high: scirs2-stats `normalize_inplace` refuses data with a standard deviation of 1.5e-8 or less, gives 0 above 1e154, loses digits far from 0). Off-grid scans: seeds 10301 to 10306. Gap map: no gap changes, total
     866.1 (`docs/gap-map.md`, "Part 103", with what is not covered). No existing tolerance changed; no patches written; no crate added. The owner answered questions 1 to 8 during this part ("Decisions recorded" below; Milestone 13 in `docs/roadmap.md`). Nothing
     went to any other project; no new question for the owner; next finding number 224.
+  - **Part 104** (this PR): integrals of a function. **Datasets:** `quad` (97 points), `quad_inf` (24, infinite ranges) and `dblquad` (40, rectangles), integrals with closed forms: powers, waves, peaks, bell curves, kinks, jumps, singular ends. The integrand is an input, a code and two parameters;
+    its formulas are in the new crate `crates/integrands` (test tooling, role `harness`). Every function is asked for an accuracy of 1e-10; the tolerance is 1e-9, the largest relative error that a right answer can have, since every integral is at least 0.1. **Clarified in the conventions** ("A function that takes the accuracy as an
+    argument"): what such a tolerance is, that limits on the work must not decide, that the value alone is judged. SciPy fails 1, 0 and 2 points. **Independent checks:** derivatives of the closed forms, numerical integration at 30 digits, graded Gauss-Legendre sums in double precision (within 1e-12), known integrals.
+    **Crates** (three new check crates: `check-quadrature`, `check-scirs2-integrate`, `check-quad-rs`): quad-rs 0.5.0 `integrate_interval` right at all 97; quadrature 0.1.2 `integrate` wrong at 20; numeris 0.7.1 `adaptive_simpson` at 16; scirs2-integrate 0.6.6 `quad` at 7, `quad_vec` at 46, `tanhsinh` at 25 and 1 of 24, `cubature` at
+    all 24, `nquad` at 22 of 40. quad-rs came in under answer 8, because the other three are wrong on ordinary data. **Findings approved:** the drafts 090 and 109 (both high, both extended). **New:** 224 (high: numeris takes a function with 4, 8, ... periods in the range for a constant), 225 (high: scirs2-integrate `quad`, the same with 20,
+    40, ... periods), 226 (medium: `quad_vec` halves the wrong piece) and 227 (high: `tanhsinh` leaves out the ends of the range). Off-grid scans: seeds 10401 to 10413. Gap map: no gap changes, total 866.1 (`docs/gap-map.md`, "Part 104", with what is not covered). No existing tolerance changed; no patches written. Nothing went to any
+    other project; new question 9 for the owner (error estimates); next finding number 228.
 
 ## Next
 
@@ -3401,8 +3408,8 @@ _Updated at the end of every session. Start here._
      owner's decision is left out, added to "Questions for the owner" below,
      and the run goes on. Parts 95 to 102, Milestone 10, are **done** (see
      above, "Milestone 10 in sum"). Part 103, the first of Milestone 11 (array
-     functions, judged by rule C), is **done** too. **Next:** part 104 (`quad`,
-     `dblquad`; findings 090 and 109). Milestone 13 (parts 118 to 123, from the
+     functions, judged by rule C), and part 104 are **done** too. **Next:** part 105 (`trapezoid`,
+     `simpson`; finding 107). Milestone 13 (parts 118 to 123, from the
      owner's answers of 2026-12-24) follows part 117. u-numflow comes in with part 109 for `boxcox`; its
      `skew` and `kurtosis` can be checked in the same part.
    - Draft findings 082 to 143 become approved when a dataset gives each
@@ -3415,7 +3422,7 @@ _Updated at the end of every session. Start here._
      168 (part 95), 088, 100 and the new 169 to 174 (part 96), 101, 102, 118
      and the new 175 to 182 (part 97), 105, 119, 120 and the new 183 to 195
      (part 98), 085, 086, 116, 135 and the new 196 to 203 (part 99),
-     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101), the new 213 to 222 (part 102), 089, 106 and the new 223 (part 103).
+     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101), the new 213 to 222 (part 102), 089, 106 and the new 223 (part 103), 090, 109 and the new 224 to 227 (part 104).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3463,10 +3470,32 @@ _Updated at the end of every session. Start here._
 
 ## Questions for the owner
 
-None open. Questions 1 to 8 were answered on 2026-12-24 ("Go with your picks");
-the answers are the last item of "Decisions recorded" below. A new question goes
+Questions 1 to 8 were answered on 2026-12-24 ("Go with your picks"); the
+answers are the last item of "Decisions recorded" below. A new question goes
 here with its options, their tradeoffs and a suggestion, and the work goes on
 without waiting (owner, 2026-12-23).
+
+**9. Should the error estimate of an integration function be judged too?**
+(part 104) A function like `quad` returns the integral and, beside it, its own
+guess of how far off it is. So far only the integral is judged. Some crates'
+guesses are often too small: quadrature's at 30 of 97 points, scirs2-integrate
+`tanhsinh`'s at 67 of 97, most of them points where the integral itself is
+right to the accuracy asked for.
+
+- **A. Judge the integral only (as now).** Every wrong integral counts,
+  whatever the guess says, and the findings report how good the guesses are. No
+  new rule. A guess that is too small beside a right integral is not counted.
+- **B. Judge the guess as well:** it must be at least as large as the true
+  error. Catches crates whose guesses cannot be trusted. But no method can promise
+  that, SciPy's `dblquad` breaks it too (|x - y|), and it would mark functions as wrong
+  whose results are right.
+- **C. Count a guess only where the integral is wrong:** a wrong integral with a
+  good-looking guess is worse than one that comes with a warning. The severity in
+  the findings already says this, so it would change no verdict.
+
+**Suggestion: A.** The integral is what people use, and C is in the findings
+already. Nothing waits for the answer; part 116 (judging rules for solvers)
+takes it up again if it is still open.
 
 ## Decisions recorded (owner, 2026-10-14)
 

@@ -4,7 +4,7 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 3,scipy.stats.kurtosis,A,stats,8,name,ndarray-stats,full,"dataset here, crate wrong",180 181,3,1,scalar,24.0,1,fix (verified)
 4,scipy.stats.spearmanr,A,stats,8,name,anofox-statistics,full,"dataset here, crate wrong",088 170,3,1,scalar,24.0,1,fix (verified)
 5,scipy.stats.t.sf,A,stats,7,method,statrs,full,"dataset here, crate wrong",010,3,1,scalar,21.0,1,fix (verified)
-6,scipy.integrate.quad,A,integrate,12,name,quadrature,full,spot check wrong,090,3,2,array or function,18.0,4,dataset
+6,scipy.integrate.quad,A,integrate,12,name,quadrature,full,"dataset here, crate wrong",090,3,2,array or function,18.0,4,fix (verified)
 7,scipy.special.digamma,A,special,6,name,statrs,full,"dataset here, crate wrong",031,3,1,scalar,18.0,2,fix (verified)
 8,scipy.stats.chi2.ppf,A,stats,6,method,statrs,full,"dataset here, crate wrong",013,3,1,scalar,18.0,1,fix (verified)
 9,scipy.stats.kendalltau,A,stats,6,name,anofox-statistics,full,"dataset here, crate wrong",100 170,3,1,scalar,18.0,1,fix (verified)
@@ -47,7 +47,7 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 46,scipy.integrate.cumulative_trapezoid,A,integrate,6,name,-,none,no Rust crate,,3,3,array or function,6.0,4,build (no crate)
 47,scipy.integrate.odeint,A,integrate,6,name,scirs2-integrate,full,spot check wrong,108,3,3,search or random,6.0,5,dataset
 48,scipy.stats.entropy,A,stats,6,name,ndarray-stats,full,not checked (skipped),,1,1,scalar,6.0,1,"skipped (owner, 2026-12-01)"
-49,scipy.integrate.dblquad,B,integrate,4,name,scirs2-integrate,partial,spot check wrong,109,3,2,array or function,6.0,4,dataset
+49,scipy.integrate.dblquad,B,integrate,4,name,scirs2-integrate,partial,"dataset here, crate wrong",109,3,2,array or function,6.0,4,fix (verified)
 50,scipy.interpolate.splprep,B,interpolate,4,name,splinify,partial,spot check wrong,138,3,2,array or function,6.0,4,dataset
 51,scipy.signal.freqz,B,signal,4,name,scirs2-signal,full,"dataset here, crate wrong",114,3,2,array or function,6.0,3,fix (verified)
 52,scipy.stats.rv_continuous,B,stats,4,name,statrs,partial,spot check wrong,117,3,2,array or function,6.0,4,dataset

@@ -1,0 +1,17 @@
+[package]
+name = "integrands"
+version = "0.1.0"
+description = "The test integrands of the quad, quad_inf and dblquad datasets"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py. Test tooling: the integrands are inputs of a
+# check, not functions under verification.
+role = "harness"
+
+[lints]
+workspace = true

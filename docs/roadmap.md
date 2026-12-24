@@ -135,7 +135,7 @@ finding its tested mpmath route, so it can be approved.
 **Milestone 11: array functions** (step 4), judged by rule C.
 
 - **103** (done): `rankdata`, `zscore` (089, 106)
-- **104:** `quad`, `dblquad` (090, 109)
+- **104** (done): `quad`, `dblquad` (090, 109)
 - **105:** `trapezoid`, `simpson` (107)
 - **106:** `CubicSpline`, `PchipInterpolator`, `interp1d` (096, 111)
 - **107:** smoothing splines, `splprep` (103, 138)
@@ -153,7 +153,8 @@ crate's authors (rule 8 in `CLAUDE.md`).
 - **114:** scirs2-signal filter design (114, 123, 124, 125)
 - **115:** the small crates find_peaks, welch-sde, butterworth, scirs2-stats
   and windowfunctions (093, 094, 097, 128, 129)
-- **116:** a proposal of judging rules for solvers and random draws
+- **116:** a proposal of judging rules for solvers and random draws (with
+  question 9 of `docs/status.md`, error estimates, if it is still open)
 - **117:** wrap-up
 
 **Milestone 13: the owner's answers of 2026-12-24** (the eight questions, "Go
@@ -181,7 +182,7 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
 The signal fixes come before step 5 (solvers and random draws), because step 5
 cannot start until the owner has chosen the judging rules that part 116
 proposes. Step 6 (missing special functions) stays last. Open decisions are
-collected in `docs/status.md`, "Questions for the owner" (none now).
+collected in `docs/status.md`, "Questions for the owner" (question 9).
 
 ## Phase C: special functions
 
