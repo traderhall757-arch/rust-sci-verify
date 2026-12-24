@@ -95,13 +95,16 @@ Every **following line** is one point:
   `reference/rsv_reference` a grid point gives a vector input as a tuple of
   floats, and a `Spec` with several `outputs` returns a tuple from its mpmath
   and SciPy functions. One tolerance covers all outputs.
+  A vector input may be empty (`ddy` of `bpoly_hermite` where no second derivatives are given).
 - **A function as an input** (`quad`, `quad_inf`, `dblquad`, `trapezoid_function`,
   `simpson_function`): a code `kind` for
   its formula and two parameters `p` and `q`, listed in the header's
   description. The formulas are in `crates/integrands` for the check crates and
   in `_integrand_1d` and `_integrand_2d` of `functions.py` for SciPy; the
   mpmath value is the closed form of the integral, not a numerical one (for the
-  two rules, the exact value of the rule).
+  two rules, the exact value of the rule). In `rv_continuous_ppf` the function is a
+  distribution, with a code `kind` and a `scale`: `UserDistribution` in
+  `crates/integrands`, `_USER_DISTRIBUTIONS` in `functions.py`.
 - **A curve in several dimensions** (`splprep`, `splprep_knots`, `splprep_smooth`):
   the input `points` and the output `y` list the first coordinate of all points,
   then the second, and so on; the number of dimensions is the length of `points`

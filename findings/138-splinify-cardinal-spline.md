@@ -89,7 +89,7 @@ right: 3 other `cardinal_spline` cases with valid knots agree with mpmath to 2.2
   dt = 0.1, and it adds a knot within rounding of the end for [0.05, 1]. It drops the last knot for [0.063, 1.517] too.
 - Checklist step 2 (part 107): `_mp_knots_spline` in `reference/rsv_reference/functions.py` (exact fractions), tested in `reference/tests/test_functions.py` against truncated powers at every point of `splprep_knots`. It
   gives the four values of the table above again, the same at 50 and 100 digits. The program above was run again on 2026-12-24 with the same output.
-- On `splprep_knots` (part 107, run from a scratch project because the crate needs gfortran, question 13 in `docs/status.md`): 15 of the 21 points whose knots are multiples of a step are wrong. 9 are refused with `FitError(53)`
+- On `splprep_knots` (part 107, run from a scratch project because the crate needs gfortran, answer 13 in `docs/status.md`): 15 of the 21 points whose knots are multiples of a step are wrong. 9 are refused with `FitError(53)`
   (u in [0, 1], [-1, 1] and [-2.5, 0.3]), 3 with `FitError(205)` (one knot), and 3 silently miss the last knot ([0.063, 1.517]), which moves the curve by 5.9e-4 to 2.5e-2 of its size. The other 6 are
   right to 6.5e-16. So are its interpolating and polynomial curves on `splprep` (28 of 28) and its smoothing curves on `splprep_smooth` (12 of 12).
 - What to use instead: scirs2-interpolate `make_lsq_bspline` for each coordinate, with the knots written as j dt; it is right at all 21.

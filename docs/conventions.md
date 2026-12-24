@@ -37,8 +37,8 @@ evaluations or of pieces) are set high enough not to decide the result, and the
 check says how. Judged is the value alone: an answer that misses the
 tolerance is wrong also when the function reports that it did not converge (the
 finding's severity takes that into account, as it does an error), and an error
-estimate returned with the value is not judged (question 9 in
-[status.md](status.md)). Rules for solvers, whose tolerance applies to a step
+estimate returned with the value is not judged (owner, 2026-12-24, question 9
+in [status.md](status.md)). Rules for solvers, whose tolerance applies to a step
 and not to the result, are still to come (roadmap, part 116).
 
 **The smoothing factor s of a smoothing spline** (`UnivariateSpline`, `splprep`,
@@ -50,7 +50,21 @@ knots, and what every right answer shares is the distance to the data: at most
 sqrt(1.001 s) / w_i at data point i. The datasets `univariate_spline_smooth` and
 `splprep_smooth` ask for the same relative accuracy, 1e-3, at every point, and
 judge the curve at the data points only, against the data. The curve between the
-data points is not judged (question 14 in [status.md](status.md)).
+data points is not judged (owner, 2026-12-24, answer 14 in [status.md](status.md)).
+
+Where the function iterates towards a limit that can be computed directly
+(`clough_tocher`: the gradients solve linear equations), the limit is the
+reference. The dataset asks for an accuracy so high that what remains when the
+iteration stops is far below the usual tolerance, with the bound in the header
+and tested.
+
+**Inputs with several right answers** are left out (a lattice of points, which can be cut into
+Delaunay triangles in several ways), unless all the right answers give the same
+result (a plane on that lattice), or a dataset of its own judges only what they
+have in common: `linear_sum_assignment_cost` (part 109) compares the total cost of
+the assignment returned, which every best assignment shares, and the check makes sure that
+it is an assignment. Where one answer must be the only right one, the
+dataset tests that it wins by more than rounding can hide.
 
 ## Tags (assigned by rules, never by hand)
 

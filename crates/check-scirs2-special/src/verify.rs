@@ -10,6 +10,15 @@ fn outcome(r: scirs2_special::SpecialResult<f64>) -> Outcome {
     }
 }
 
+/// The transformation of every value, or the first error.
+fn boxcox(p: &Point) -> Outcome {
+    let t = |y: &f64| scirs2_special::boxcox(*y, p.scalar("lmbda"));
+    match p.inputs["y"].iter().map(t).collect() {
+        Ok(t) => Outcome::Value(vec![t]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
 /// A whole-number input as the crate's `u32` argument.
 fn whole(p: &Point, name: &str) -> u32 {
     let v = p.scalar(name);
@@ -311,6 +320,15 @@ fn scirs2_special_matches_reference() {
             }],
         }
         .run(|p| outcome(scirs2_special::logit(p.scalar("p")))),
+        Check {
+            function: "scirs2_special::boxcox, value by value",
+            dataset: "boxcox",
+            expected: &[Expected {
+                finding: "238-scirs2-special-boxcox",
+                points: expected::BOXCOX,
+            }],
+        }
+        .run(boxcox),
         Check {
             function: "scirs2_special::inv_boxcox",
             dataset: "inv_boxcox",

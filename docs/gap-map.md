@@ -2170,18 +2170,180 @@ Degrees 1 to 5. Tolerance 1e-13, for the two smoothing datasets 1e-3, the accura
 | `splprep_knots` | one dimension only | matched: **wrong at 15 of the 21** with equal steps (138) | wrong at 2 of 36 (232), right at those 21 |
 | `splprep_smooth` | one dimension only | matched: right at all 12 of odd degree | has no such function |
 
-- **Only scirs2-interpolate runs in this repository's checks.** rusty-fitpack is GPL-3.0 and splinify needs a Fortran compiler; whether such crates may join the build is for the owner to say (questions 12 and 13 in `docs/status.md`). Both were run on the committed datasets from a scratch project with this repository's
+- **Only scirs2-interpolate runs in this repository's checks.** rusty-fitpack is GPL-3.0 and splinify needs a Fortran compiler; by the owner's answers 12 and 13 (`docs/status.md`) rusty-fitpack stays out, and splinify gets a separate check in part 125. Both were run on the committed datasets from a scratch project with this repository's
   harness (Ubuntu 24.04, gfortran 13.3), so the weekly job does not watch them.
 - **What to use:** for given knots and for a curve through the points, scirs2-interpolate (`make_lsq_bspline`, `make_interp_bspline`; for `splprep` one spline per coordinate). For smoothing with s, splinify, degree 2 or more, if a Fortran compiler is at hand. rusty-fitpack's smoothing never works where a knot is needed.
 - **Draft 103 approved** (medium): rusty-fitpack panics whenever a smoothing fit needs an inner knot, 300 of 300 random fits. **Draft 138 approved** (high): splinify's `cardinal_spline` refuses fits whose parameter starts or ends at 0 or a negative multiple of the step and silently drops the last knot in others; it also affects `SplineCurveFit`.
 - **New:** 232 (low: scirs2-interpolate loses digits when some weights are 1,000 times larger than others), 233 (medium: splinify refuses every interpolating linear spline), 234 (low: rusty-fitpack, extrapolating far from 0). **Extended:** 231 (low) to scirs2-interpolate's `make_interp_bspline` and `make_lsq_bspline`.
 - **LSQUnivariateSpline's spot check** ("inaccurate" at one extrapolated point) was within rounding: by rule C such points pass, and the real faults are 231 and 232.
 - **SciPy** fails 6 of the 456 points: 3 with weights 1 and 1000 (up to 4.1e-13) and 3 far outside data far from 0.
-- Not covered: the smoothed curve between the data points (question 14); the parameter u that `splprep` computes itself, except for one curve; closed curves (`per`); derivatives, integrals and roots; the boundary behaviours other than extrapolation; smoothing data of very small or large size; zero weights; data in which many points weigh more than 1,000 times the others;
+- Not covered: the smoothed curve between the data points (answer 14); the parameter u that `splprep` computes itself, except for one curve; closed curves (`per`); derivatives, integrals and roots; the boundary behaviours other than extrapolation; smoothing data of very small or large size; zero weights; data in which many points weigh more than 1,000 times the others;
   interpolation where rounding is magnified more than 30 times (steps that grow, one narrow step, high degree); `splinify::ClosedParameterSplineCurveFit` (part 66 found it right); scirs2-interpolate's `BSplineCurve::fit`, which picks parameters and knots of its own; NaN and infinite values.
 
 ### Effect on the scores
 
-- `UnivariateSpline` (5 packages) keeps gap 2 and 5.0 (rank 63), `splprep` (4) gap 3 and 6.0 (rank 52), `LSQUnivariateSpline` (3) gap 1 and 1.5 (rank 108 to 110). All go to basis `dataset here, crate wrong`.
-- `InterpolatedUnivariateSpline` (5) goes from gap 0 to 1, score 0 to 2.5 (rank 147 to 100), through 234, and `make_interp_spline` (4), whose matched function `make_interp_bspline` the s = 0 points check, from 0 to 2.0 (rank 159 to 102), through 231: extrapolating far outside data far from 0. Everything else about both is right.
-- The total goes from 895.1 to 899.6, step 4 (other array outputs) from 138.5 to 143.0; 7 of its rows still wait for a dataset. 95 rows, worth 804.5, now have the next step `fix (verified)`.
+Part 107 was merged after part 110, so these numbers follow on that part's.
+
+- `UnivariateSpline` (5 packages) keeps gap 2 and 5.0 (rank 66), `splprep` (4) gap 3 and 6.0 (rank 55), `LSQUnivariateSpline` (3) gap 1 and 1.5 (rank 112 to 114). All go to basis `dataset here, crate wrong`.
+- `InterpolatedUnivariateSpline` (5) goes from gap 0 to 1, score 0 to 2.5 (rank 150 to 103), through 234, and `make_interp_spline` (4), whose matched function `make_interp_bspline` the s = 0 points check, from 0 to 2.0 (rank 159 to 106), through 231: extrapolating far outside data far from 0. Everything else about both is right.
+- The total goes from 928.1 to 932.6, step 4 (other array outputs) from 171.5 to 176.0; none of its rows waits for a dataset any more. 104 rows, worth 858.5, now have the next step `fix (verified)`.
+
+## Part 108: datasets for CloughTocher2DInterpolator and BPoly
+
+Part 108 (Milestone 11, roadmap step 4) built seven datasets, judged by rule C, tolerance 1e-13 everywhere. Two for `CloughTocher2DInterpolator`: `clough_tocher` (31 clouds of 3 to 20 points near 0, also of very small and large size) and `clough_tocher_offset` (26 clouds far from 0). Five for `BPoly`: `bpoly`
+(41: Bernstein coefficients given, values and two derivatives) and, for `BPoly.from_derivatives` with first or first and second derivatives, `bpoly_hermite` (42: values), `bpoly_hermite_extrapolate` (40), `bpoly_hermite_derivative` (120: orders 1 to 3) and `bpoly_hermite_integral` (42).
+
+| Dataset | scirs2-interpolate 0.6.6 |
+|---|---|
+| `clough_tocher` | `TriangulationInterpolator` wrong at 4 of 31 (235: extreme sizes only) |
+| `clough_tocher_offset` | wrong at 19 of 26 (130) |
+| `bpoly` | **`BezierCurve` right at all 29** points with one interval from 0 to 1, all it can take |
+| `bpoly_hermite` and its extrapolation, derivatives and integrals | **`HermiteSpline` right at all 244** |
+
+- **For `CloughTocher2DInterpolator`: scirs2-interpolate, after subtracting the first point from all points and queries.** Then none of 180 random clouds far from 0 was wrong. Near 0 it is right as it is, and it agrees with SciPy to 2.2e-14 at the default accuracy too (300 clouds).
+- **For `BPoly.from_derivatives`: scirs2-interpolate `HermiteSpline`**, cubic or quintic; 1,200 random curves without an error. For a polynomial given by its Bernstein coefficients: its `BezierCurve`, one interval at a time, with t = (x - x_i) / (x_(i+1) - x_i) worked out first.
+- **Draft 130 is approved and lowered from medium to low:** the lost digits are real and their cause is proven, but at a distance of 1e6 widths they are the last five of sixteen.
+- **New:** 235 (high by the grading, but only for distances below about 1e-103 or above 1e102; such data hardly occur, question 10): the cube of a distance leaves the range of numbers.
+- **SciPy** fails 5 and 7 points of the two `clough_tocher` datasets. Far from 0 (from about 1e6 widths) its triangles are often not Delaunay's, and its values are off in the first digit, unlike the crate's. For `bpoly_hermite_derivative` it fails 18: with y far from 0 its derivatives lose digits (up to 7.3e-7), the crate's do not.
+- **A trap that both share:** the accuracy `tol` of the gradients (1e-6 by default) is absolute for gradients below 1. Where the coordinates are large numbers and z is not, for example metres across a country, the iteration stops too early: with values near 1 on a cloud 900 km wide in metres both are 0.6% of the data's size off the exact limit, at 3,700 km 4%. Both document it, so it is not counted as wrong; scale the coordinates
+  to a width near 1 first.
+- **No crate was added:** scirs2-interpolate is right on ordinary data (question 8, answered 2026-12-24). spade 2.15.1 (another interpolant) and splines 5.0.0 (Bezier curves between keys) stay unchecked.
+- Not covered: points on a lattice or with four on a circle, unless z is a plane, because several triangulations are equally right there and give different values; values between the default accuracy and the exact limit (the datasets ask for 1e-14); points outside the hull (NaN in both) and duplicated points; `rescale=True` (the crate has none); complex or several
+  z at once; gradients given by the user (`with_gradients`; SciPy has no such call); `BPoly` with more than one interval for `BezierCurve`; `from_derivatives` with one, four or more derivatives per point or a different number at each; `BPoly` periodic, its antiderivative and its conversions; the crate's periodic Hermite spline and estimated derivatives; NaN and infinite values.
+
+### Effect on the scores
+
+- `CloughTocher2DInterpolator` (3 packages) goes from gap 2 to 3 and from 3.0 to 4.5 (rank 78 to 68), through 235 alone, so all of the change comes from extreme sizes (question 10); by 130 alone it would be gap 1. Basis `dataset here, crate wrong`, next step `fix (verified)`.
+- `BPoly` (3) keeps gap 1 and 1.5 (rank 107), now only because the match is partial: basis `dataset here, passes; partial match`. The spot check's "inaccurate" (part 63d, 1.24e-13 for one derivative against its own value) is within what rounding may cost by rule C.
+- The total goes from 895.1 to 896.6, step 4 (other array outputs) from 138.5 to 140.0; 8 of its rows still wait for a dataset. 91 rows, worth 792.0, now have the next step `fix (verified)`. (Part 107 is not in these numbers: it was merged later.)
+
+## Part 109: datasets for linear_sum_assignment, boxcox and gaussian_kde
+
+Part 109 (Milestone 11, roadmap step 4) built six datasets. `linear_sum_assignment` (76 matrices up to 30 x 30 with exactly one best assignment; the rows and columns must match exactly) and `linear_sum_assignment_cost` (21 matrices with several best ones; the total cost must match exactly). `boxcox` (116: three sets of 8 values at
+a given lambda, 1e-13). `gaussian_kde` (30) and `gaussian_kde_offset` (18, data far from 0) in one dimension and `gaussian_kde_2d` (13) in two, with the bandwidth given, 1e-13.
+
+| Dataset | Crate | Result |
+|---|---|---|
+| `linear_sum_assignment` | lsap 1.0.2 | wrong at 16 of 76: 11 with forbidden pairs (104), 4 beside large costs and 1 near the largest double (236) |
+| `linear_sum_assignment_cost` | lsap | wrong at 2 of 21, both with forbidden pairs (104) |
+| `boxcox` | u-numflow 0.17.0 | wrong at 20 of 116, all with 0 < \|lambda\| < 1e-10 (143) |
+| | xsf 0.7.0 `boxcox` | **right at all 116** |
+| | scirs2-special 0.6.6 `boxcox` | wrong at 49 (238) |
+| `gaussian_kde` | statrs 0.19.1 `kde_pdf` | wrong at 1 of the 3 points it can take (241) |
+| | scirs2-stats 0.6.6 `KernelDensityEstimate` | wrong at 4 of 30: 2 without a bandwidth, 2 long samples (239) |
+| | scirs2-stats `KernelDensityEstimator` | wrong at 6 (240) |
+| | scirs2-stats `kernel_density_estimation` | wrong at all 30 (240) |
+| `gaussian_kde_offset` | scirs2-stats, the same three | **right at all 18**, **right at all 18**, wrong at all 18 (240) |
+| `gaussian_kde_2d` | statrs `kde_pdf` | wrong at 1 of 2 (241) |
+| | scirs2-stats `KDE2D` | **right at all 13** |
+| | scirs2-stats `KernelDensityEstimator` | wrong at all 11 it can take (240) |
+
+- **For `linear_sum_assignment`: lsap**, with a finite cost above the sum of all others in place of an infinite one, and a look at the result for such a pair. 1,500 random finite matrices without an error.
+- **For `boxcox` at a given lambda: xsf**, one value at a time, or u-numflow, whose fault hardly ever matters (nobody asks for lambda = 5e-11).
+- **For `gaussian_kde`: scirs2-stats `KernelDensityEstimate` in one dimension and `KDE2D` in two**, with the bandwidth SciPy would take: n^(-1/5) times the standard deviation in one dimension, n^(-1/6) times each coordinate's in two. Check first that it is not 0. Their own rules of thumb differ from SciPy's. For
+  correlated coordinates SciPy also turns the kernel, and no crate does.
+- **Drafts settled:** 104 approved as it was (medium), 143 approved as it was (low).
+- **New:** 236 (lsap; high by the grading, but only for costs near the largest double, question 10; low otherwise, and SciPy has it too), 237 (u-numflow `skewness_moment` and `kurtosis_moment`, high), 238 (scirs2-special `boxcox`, low), 239 (scirs2-stats: a bandwidth of 0 becomes 1, high), 240 (scirs2-stats: the
+  given bandwidth is not used, and the wrong constant from two dimensions on, high) and 241 (statrs: the bandwidth is taken for a squared distance, high).
+- **SciPy** fails 5 points of `linear_sum_assignment` (as 236), 6 of `gaussian_kde` (extreme sizes and long samples) and 10 of 18 of `gaussian_kde_offset`, by up to 1.2e-3 at 1e12: it divides by the bandwidth before it subtracts.
+- **u-numflow's `skewness_moment` and `kurtosis_moment`** ran against the datasets already here (237): wrong at 11 of `skew`, 30 of 60 of `skew_offset`, 11 of `kurtosis` and 29 of 60 of `kurtosis_offset`, the same three faults as ndarray-stats and scirs2-stats. So no crate is right far from 0 yet.
+- **statrs `kde_pdf` is another estimator.** Its kernel is as wide as the distance of the farthest value within the bandwidth, so it agrees with SciPy's only where a value lies exactly at the bandwidth's distance; those points are checked. Part 63 passed it against its own formula, which had the squared distance in it too.
+- **No crate was added beyond the two planned** (lsap, u-numflow): both are right on ordinary data (question 8, answered 2026-12-24). scirs2-optimize `hungarian_algorithm` was run in scratch only (finding 104): it takes infinite costs, but not costs below about 1e-10. kernel-density-estimation 0.2.0 stays unchecked.
+- Not covered: the lambda that `boxcox` estimates (question 15), its confidence interval, and y = 0; for `gaussian_kde` SciPy's own choice of the bandwidth, weights, correlated data, three and more dimensions (only scratch runs, finding 240), integrals, `logpdf` and resampling; for assignments empty matrices, more than 30
+  rows, and which of several best assignments is returned; `estimate_lambda`, `inverse_box_cox` and the adjusted `skewness` and `kurtosis` of u-numflow; `knn_pdf` of statrs, which shares 241's line.
+
+### Effect on the scores
+
+- `gaussian_kde` (11 packages) goes from gap 1 to 3 and from 5.5 to 16.5 (rank 62 to 14) through 241: statrs is the most downloaded match. scirs2-stats has right functions for it (above). Basis `dataset here, crate wrong`, next step `fix (verified)`.
+- `linear_sum_assignment` (5) goes from gap 2 to 3 and from 5.0 to 7.5 (rank 64 to 47), through 236 alone, so all of the change comes from extreme sizes (question 10); by 104 alone it stays at gap 2. The same basis and next step.
+- `boxcox` (3) keeps gap 1 and 1.5 (rank 113), now with basis `dataset here, crate wrong` and next step `fix (verified)`. `skew` and `kurtosis` do not change (their matched crates are statrs and ndarray-stats).
+- The total goes from 896.6 to 910.1, step 4 (other array outputs) from 140.0 to 153.5; 5 of its rows still wait for a dataset. 94 rows, worth 817.5, now have the next step `fix (verified)`. (Part 107 is not in these numbers: it was merged later.)
+
+## Part 110: what parts 103 to 109 left open, and the array functions in sum
+
+Part 110 (Milestone 11's wrap-up) built datasets for the rows of step 4 that parts 103 to 109 had left with a spot check and that wait for nothing else: 11 datasets with 625 points. Three for B-splines with given knots and coefficients (`splev`, `BSpline`): `bspline` (71, values and derivatives), `bspline_extrapolate` (36), `bspline_integral` (19).
+`rect_bivariate_spline` (64: degrees 1 to 5, values and derivatives). `interpn` (53: six methods in one to three dimensions) and `interpn_extrapolate` (47). `linear_nd` (30) and `linear_nd_offset` (20, far from 0) for `LinearNDInterpolator` and linear `griddata`, `nearest_nd` (38, exact) for `NearestNDInterpolator` and nearest `griddata`.
+`rv_continuous_ppf` (232: quantiles of a distribution for which only the distribution function is written) and `linear_constraint` (15 linear programs with one best corner). Tolerance 1e-13, array outputs by rule C.
+
+| Dataset | Matched crate | Other functions and crates here |
+|---|---|---|
+| `bspline`, `bspline_extrapolate`, `bspline_integral` | **scirs2-interpolate 0.6.6 `BSpline` right at all 71, 36 and 19** | none |
+| `rect_bivariate_spline` | scirs2-interpolate `RectBivariateSpline` wrong at 9 of 64: 5 with values near 1e300 (243), 4 derivatives far from 0 (244) | none |
+| `interpn` | **scirs2-interpolate `make_interp_nd` right at all 53** | none |
+| `interpn_extrapolate` | the same, wrong at 3 of 47 (231, 111) | none |
+| `linear_nd`, `linear_nd_offset` | **scirs2-interpolate `LinearNdInterpolator` right at all 30 and 20** | its `griddata` too; its `TriangulationInterpolator` at all 18 and 15 in two dimensions |
+| `nearest_nd` | scirs2-interpolate `make_nearest_neighbor_interpolator` wrong at 4 of 38, extreme sizes only (245) | its `griddata`: the same 4 |
+| `rv_continuous_ppf` | statrs 0.19.1 `inverse_cdf` wrong at 93 of 232 (117) | scirs2-stats 0.6.6 `ppf` wrong at 215 (246) |
+| `linear_constraint` | **good_lp 1.16.0 with microlp right at all 15** | none |
+| `dblquad` (part 104) | scirs2-integrate `nquad` wrong at 22 of 40 (109) | quad-rs 0.5.0, one integral inside another: wrong at 1 of 40 (242) |
+
+- **For `splev`, `BSpline`, `LinearNDInterpolator` and linear `griddata`: scirs2-interpolate as it is.** The spot checks of part 63 hold on full datasets.
+- **For `interpn`: scirs2-interpolate.** Inside the grid it is right at every point, where SciPy's cubic and quintic in two and three dimensions stop at about 1e-6. To extrapolate, first subtract one of the values from all of them.
+- **For `RectBivariateSpline`: scirs2-interpolate**, with one of the values subtracted first if derivatives are wanted, and divided by their size if they are beyond 1e160.
+- **For the nearest point: scirs2-interpolate**, unless distances are beyond about 1e154 or below 1e-160.
+- **For `dblquad`: two nested calls of quad-rs.** Right at 39 of 40 points and 1.9e-9 off at the other (abs(x - y)), at a requested 1e-10. Split the inner range where the function has a kink.
+- **For the quantile of a distribution of one's own: statrs's default**, for p from about 1e-10 up and a distribution whose size is near 1; divide by the size otherwise. Not scirs2-stats's default, which is wrong after 9 to 12 digits even for p = 0.75.
+- **Draft 117 is approved**, high as before, and extended: a distribution in very small units gets wrong quantiles at every p. **231 and 111** (low) now cover `make_interp_nd`.
+- **New:** 242 (high: quad-rs accepts about 1 kink in 60 with an error above the one asked for, up to 1.2e-6 for 1e-10; SciPy has the same weakness and larger errors), 243 (medium: an error for spline values above about 1e168), 244 (low: derivatives far from 0; SciPy loses the same digits),
+  245 (medium: the first point instead of the nearest at extreme distances; SciPy fails there too) and 246 (high: scirs2-stats's default quantile). 243 and 245 need numbers beyond 1e150 or below 1e-150 and are graded by the owner's answer to question 10; older findings keep their grades until part 124.
+- **SciPy** fails 132 of the 625 points: 75 of `rv_continuous_ppf` (its search stops at 1e-14), 29 of the two `interpn` datasets, 8 of `linear_nd_offset` (Qhull far from 0), the others at extreme sizes or far from 0.
+- **good_lp was added** as a check crate: it is the matched crate of `LinearConstraint`. No other crate came in (question 8).
+
+### Which crate is right for each row
+
+"Right" means at every point of the row's datasets on `main`.
+
+| Row | Score | Matched crate | Right at every point | Otherwise |
+|---|---|---|---|---|
+| `quad` | 18.0 | quadrature (090) | quad-rs `integrate_interval`, finite ranges | 242 for kinks; infinite ranges: scirs2-integrate `tanhsinh` to about 9 digits |
+| `CubicSpline` | 9.0 | ndarray-interp (096, 230) | scirs2-interpolate `CubicSpline`, `SciPyCubicSpline` | |
+| `boxcox` | 1.5 | u-numflow (143) | xsf `boxcox`, lambda given | |
+| `trapezoid`, `simpson` | 18.0, 7.5 | gauss-quad (107) | none | any of gauss-quad, numeris, scirs2-integrate in pieces of 1,000 steps |
+| `gaussian_kde` | 16.5 | statrs (241) | none; scirs2-stats `KDE2D` in two dimensions | scirs2-stats `KernelDensityEstimate` in one, with a bandwidth that is not 0 |
+| `rankdata` | 13.5 | statrs (089) | none; anofox-statistics `rank` for average ranks | statrs for finite samples |
+| `interp1d` | 12.0 | scirs2-interpolate (231) | none; ndarray-interp `Linear` for the linear kind | scirs2-interpolate, right at every point inside the data |
+| `linear_sum_assignment` | 7.5 | lsap (104, 236) | none | lsap with a large finite cost for forbidden pairs |
+| `zscore` | 7.5 | sci-rs (106) | none | sci-rs, after subtracting a common value and a look for constant data |
+| `RectBivariateSpline` | 6.0 | scirs2-interpolate (243, 244) | none | the same, see above |
+| `dblquad` | 6.0 | scirs2-integrate (109) | none | nested quad-rs (242) |
+| `rv_continuous` | 6.0 | statrs (117) | none | statrs for ordinary p and sizes |
+| `NearestNDInterpolator`, `griddata` | 5.0 each | scirs2-interpolate (245) | none; linear `griddata` is right | the same, sizes between 1e-150 and 1e150 |
+| `CloughTocher2DInterpolator` | 4.5 | scirs2-interpolate (130, 235) | none | the same, after subtracting the first point |
+| `PchipInterpolator`, `interpn` | 2.0 each | scirs2-interpolate (111, 231) | none | the same, right at every point inside the data |
+| `splprep` | 6.0 | splinify (138, 233) | none | scirs2-interpolate, one spline per coordinate, for s = 0 and given knots (232); splinify, degree 2 or more, for smoothing |
+| `UnivariateSpline` | 5.0 | rusty-fitpack (103, 234) | none | splinify, degree 2 or more, for smoothing |
+| `InterpolatedUnivariateSpline` | 2.5 | rusty-fitpack (234) | none | scirs2-interpolate, right at every point inside the data |
+| `make_interp_spline` | 2.0 | scirs2-interpolate (231) | none | the same, right at every point inside the data |
+| `LSQUnivariateSpline` | 1.5 | scirs2-interpolate (231, 232) | none | the same, inside the data and with weights of similar size |
+| `LinearConstraint`, `BPoly` | 2.0, 1.5 | good_lp, scirs2-interpolate | the matched crate, for what it can take | |
+| `splev`, `BSpline`, `LinearNDInterpolator` | 0 | scirs2-interpolate | the matched crate | |
+
+`cumulative_trapezoid`, `norm.expect` and `chi2.expect` have no crate.
+
+### What stays uncovered, and why
+
+| Left open by | Item | Now |
+|---|---|---|
+| 103 | dense ranks, axes, `nan_policy`, `ddof`, `zmap`, `gzscore` | open: no crate here has the first three; no row asks for the others |
+| 104 | nested quad-rs for `dblquad` | checked (242) |
+| 104 | error estimates | settled: the integral alone is judged (question 9) |
+| 104 | other accuracies than 1e-10, curved or infinite inner limits, `points`, `weight`, peaks that no sample meets, Gauss rules, `romberg` | open: no crate takes the limits and options; no row asks for the others |
+| 105 | unequal steps, an even number of samples, `cumulative_trapezoid` | open: no crate has them |
+| 106 | quadratic `interp1d` with x far from 0 | settled: left out (question 11) |
+| 106 | roots, antiderivatives, derivatives of `PchipInterpolator`, several curves at once, NaN | open: the crates have no counterpart, or no row asks |
+| 107 | smoothing splines, `splprep`, `make_interp_spline` | done ("Part 107" above, with what it leaves out); splinify's own check is part 125 |
+| 108 | lattices with a z that is no plane, points outside the hull, `rescale`, weights | open: several answers are equally right, or the crate has no such option |
+| 109 | the estimated Box-Cox lambda | waits for the solver rules of part 116 (question 15) |
+| 109 | SciPy's own bandwidth, weights, correlated data, three dimensions; more than 30 rows | open: no crate has SciPy's rule or turns the kernel; the size limit keeps the lists small |
+| 110 | cubic `griddata` | waits for part 116: the crate fixes the accuracy of its iteration at 1e-6 and offers no way to ask for more |
+| 110 | linear programs with sizes near a solver's own accuracy, whole-number variables, `linprog`, `nnls` | wait for part 116: they turn on where a solver stops |
+| 110 | integrals of B-splines beyond the knots, points outside the hull, equally near points, p = 1/2 for the user's quantiles | open: no row asks, or several answers are right; at p = 1/2 the logistic quantile is 0, for which no relative accuracy can be asked |
+| 110 | the default `sf` of statrs and scirs2-stats, 1 - F | open: it loses the upper tail by design, and both crates let the user write a better one |
+
+### Effect on the scores
+
+- `RectBivariateSpline` (6 packages) goes from gap 0 to 2 and score 6.0 (rank 140 to 52), `NearestNDInterpolator` and `griddata` (5 each) to gap 2 and 5.0 (149 and 150 to 65 and 67), `interpn` (4) to gap 1 and 2.0 (158 to 104). All four go to basis `dataset here, crate wrong` and next step `fix (verified)`.
+- `rv_continuous` (4) keeps gap 3 and 6.0, now verified. `LinearConstraint` (4) keeps gap 1 and 2.0, now only because the match is partial. `splev`, `BSpline` and `LinearNDInterpolator` pass a dataset: `none (no gap found)`.
+- The total goes from 910.1 to 928.1, step 4 from 153.5 to 171.5. 99 rows, worth 841.5, have the next step `fix (verified)`. Three rows of step 4 still waited for a dataset, all part 107's, which was merged later and is not in these numbers.
+- **Over the milestone the total rose from 866.1 to 932.6 with part 107,** all in step 4: `trapezoid` +12, `interp1d` +12, `gaussian_kde` +11, `RectBivariateSpline` +6, `simpson` +5, `NearestNDInterpolator` +5, `griddata` +5, `linear_sum_assignment` +2.5, `interpn` +2, `CloughTocher2DInterpolator` +1.5.
+  `InterpolatedUnivariateSpline` +2.5 and `make_interp_spline` +2 are part 107's. 34.0 of the 66.5 come from very large or very small numbers alone (107, 235, 236, 243, 245), which hardly occur in real data; part 124 regrades the older of these.

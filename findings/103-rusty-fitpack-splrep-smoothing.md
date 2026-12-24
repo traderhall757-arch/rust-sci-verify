@@ -64,7 +64,7 @@ rule on fp.
 - Checklist step 2 (part 107): a panic is wrong whatever the right curve is. The table's curve is recomputed in `reference/tests/test_functions.py` (`test_the_smoothing_spline_of_finding_103`: jumps
   and residuals weighed against each other by bisection on SciPy's knots, a different program from the spot check's), with the same value. What a right answer has to give at the data points is the dataset
   `univariate_spline_smooth`: s is the accuracy that the function is asked for, and every point needs inner knots (tested).
-- On that dataset (part 107, run from a scratch project because the crate is GPL-3.0, question 12 in `docs/status.md`) all 30 points panic; SciPy passes all 30. The points of `univariate_spline`, which need no choice of
+- On that dataset (part 107, run from a scratch project because the crate is GPL-3.0, answer 12 in `docs/status.md`) all 30 points panic; SciPy passes all 30. The points of `univariate_spline`, which need no choice of
   knots, are right (93 of 93, worst 2.1e-15), and so are 71 of 72 of `lsq_spline` (finding 232 has the other one).
 - Second scan (part 107, `numpy.random.default_rng(10704)`, not committed): 200 fits of 15 to 39 points, degree 1 to 5, s such that the curve is within 1e-3 of each value: 200 of 200 panic. The program above was run
   again on 2026-12-24 with the same output.

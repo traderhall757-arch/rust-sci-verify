@@ -1,13 +1,25 @@
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
-use scirs2_core::ndarray::{Array1, arr1};
+use scirs2_core::ndarray::{Array1, Array2, ArrayD, IxDyn, arr1};
+use scirs2_interpolate::ExtrapolateMode;
+use scirs2_interpolate::bezier::BezierCurve;
+use scirs2_interpolate::bivariate::RectBivariateSpline;
 use scirs2_interpolate::bspline::{
-    BSpline, ExtrapolateMode, make_interp_bspline, make_lsq_bspline,
+    BSpline, ExtrapolateMode as SplineMode, make_interp_bspline, make_lsq_bspline,
 };
 use scirs2_interpolate::error::InterpolateResult;
+use scirs2_interpolate::griddata::{GriddataMethod, griddata};
+use scirs2_interpolate::hermite::{DerivativeSpec, HermiteSpline};
 use scirs2_interpolate::interp1d::pchip::{PchipExtrapolateMode, PchipInterpolator};
+use scirs2_interpolate::interpnd::{
+    ExtrapolateMode as GridMode, InterpolationMethod, make_interp_nd,
+};
+use scirs2_interpolate::scattered_nd::make_nearest_neighbor_interpolator;
 use scirs2_interpolate::scipy_complete_parity::{SciPyBoundaryCondition, SciPyCubicSpline};
 use scirs2_interpolate::spline::{
     CubicSpline, Interp1dFill, SplineBoundaryCondition, interp1d_scipy, interp1d_scipy_with,
+};
+use scirs2_interpolate::triangulation_interp::{
+    ExteriorHandling, LinearNdInterpolator, TriangulationInterpolator, TriangulationMethod,
 };
 
 use crate::expected;
@@ -123,14 +135,6 @@ fn extrapolated_interp1d(p: &Point) -> Outcome {
     outcome(f.and_then(|f| f(&arr1(&p.inputs["xq"]).view())))
 }
 
-/// The degree k of a point.
-fn degree(p: &Point) -> usize {
-    // 1 to 5.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let k = p.scalar("k") as usize;
-    k
-}
-
 /// One spline in the parameter `at` for each coordinate of the data (one after the other
 /// in `values`), made by `fit` and evaluated at the points `query`, joined to one output.
 fn curves(
@@ -152,12 +156,12 @@ fn curves(
 /// The least-squares spline with the inner knots `t`: the crate takes all knots, with
 /// k + 1 copies of the first and of the last data point.
 fn least_squares(p: &Point, names: [&str; 3]) -> Outcome {
-    let (k, w) = (degree(p), arr1(&p.inputs["w"]));
+    let (k, w) = (whole(p, "k"), arr1(&p.inputs["w"]));
     curves(p, names, |x, y| {
         let mut t = vec![x[0]; k + 1];
         t.extend(&p.inputs["t"]);
         t.extend(vec![x[x.len() - 1]; k + 1]);
-        let mode = ExtrapolateMode::Extrapolate;
+        let mode = SplineMode::Extrapolate;
         make_lsq_bspline(
             &x.view(),
             &y.view(),
@@ -182,12 +186,7 @@ fn lsq_curve(p: &Point) -> Outcome {
 /// The interpolating spline: the crate's knots are FITPACK's.
 fn interpolating(p: &Point, names: [&str; 3]) -> Outcome {
     curves(p, names, |x, y| {
-        make_interp_bspline(
-            &x.view(),
-            &y.view(),
-            degree(p),
-            ExtrapolateMode::Extrapolate,
-        )
+        make_interp_bspline(&x.view(), &y.view(), whole(p, "k"), SplineMode::Extrapolate)
     })
 }
 
@@ -205,6 +204,201 @@ fn curve(p: &Point) -> Outcome {
 fn interpolation_points(name: &str) -> Dataset {
     let mut data = Dataset::load(&workspace_root(), name).expect("dataset");
     data.points.retain(|p| p.scalar("s") == 0.0);
+    data
+}
+
+/// The order of the derivative of a `BPoly` point, 0 to 3.
+fn order(p: &Point) -> usize {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let nu = p.scalar("nu") as usize;
+    nu
+}
+
+/// `scipy.interpolate.BPoly(c, [0, 1])(xq, nu)`: a Bezier curve in one dimension.
+fn bezier(p: &Point) -> Outcome {
+    let c = &p.inputs["c"];
+    let points = Array2::from_shape_fn((c.len(), 1), |(j, _)| c[j]);
+    let curve = BezierCurve::new(&points.view())
+        .and_then(|c| (0..order(p)).try_fold(c, |c, _| c.derivative()));
+    let y = curve.and_then(|c| c.evaluate_array(&arr1(&p.inputs["xq"]).view()));
+    outcome(y.map(|y| y.column(0).to_owned()))
+}
+
+/// `scipy.interpolate.BPoly.from_derivatives(x, [[y, dy], ..])`, or with ddy.
+fn hermite(p: &Point) -> InterpolateResult<HermiteSpline<f64>> {
+    let [x, y, dy, ddy] = ["x", "y", "dy", "ddy"].map(|name| arr1(&p.inputs[name]));
+    let (x, y, dy) = (x.view(), y.view(), dy.view());
+    let mode = ExtrapolateMode::Extrapolate;
+    if ddy.is_empty() {
+        HermiteSpline::new(&x, &y, Some(&dy), DerivativeSpec::Direct, mode)
+    } else {
+        HermiteSpline::new_quintic(&x, &y, &dy, &ddy.view(), mode)
+    }
+}
+
+fn hermite_values(p: &Point) -> Outcome {
+    outcome(hermite(p).and_then(|s| s.evaluate(&arr1(&p.inputs["xq"]).view())))
+}
+
+fn hermite_derivative(p: &Point) -> Outcome {
+    outcome(hermite(p).and_then(|s| s.derivative(order(p), &arr1(&p.inputs["xq"]).view())))
+}
+
+fn hermite_integral(p: &Point) -> Outcome {
+    outcome(hermite(p).and_then(|s| {
+        let limits = p.inputs["a"].iter().zip(&p.inputs["b"]);
+        limits.map(|(&a, &b)| s.integrate(a, b)).collect()
+    }))
+}
+
+/// `scipy.interpolate.CloughTocher2DInterpolator(points, z, tol=1e-14)(xq, yq)`. The number of
+/// sweeps is set high enough not to matter: about 25 are needed.
+fn clough_tocher(p: &Point) -> Outcome {
+    let (px, py) = (&p.inputs["px"], &p.inputs["py"]);
+    let points = Array2::from_shape_fn((px.len(), 2), |(i, k)| if k == 0 { px[i] } else { py[i] });
+    let z = arr1(&p.inputs["z"]);
+    let outside = ExteriorHandling::Nan;
+    let f =
+        TriangulationInterpolator::clough_tocher_with_options(points, z, outside, 1e-14, 100_000);
+    outcome(f.and_then(|f| {
+        let queries = p.inputs["xq"].iter().zip(&p.inputs["yq"]);
+        queries.map(|(&x, &y)| f.evaluate_point(x, y)).collect()
+    }))
+}
+
+/// A small whole number among the inputs (a degree, an order, a code, a length).
+fn whole(p: &Point, name: &str) -> usize {
+    index(p.scalar(name))
+}
+
+fn index(v: f64) -> usize {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let v = v as usize;
+    v
+}
+
+/// `scipy.interpolate.BSpline(t, c, k)`.
+fn b_spline(p: &Point) -> InterpolateResult<BSpline<f64>> {
+    let (t, c) = (arr1(&p.inputs["t"]), arr1(&p.inputs["c"]));
+    BSpline::new(&t.view(), &c.view(), whole(p, "k"), SplineMode::Extrapolate)
+}
+
+/// `BSpline(t, c, k)(xq, nu)`.
+fn b_spline_values(p: &Point) -> Outcome {
+    outcome(b_spline(p).and_then(|s| {
+        let xq = &p.inputs["xq"];
+        match whole(p, "nu") {
+            0 => s.evaluate_array(&arr1(xq).view()),
+            nu => xq.iter().map(|&q| s.derivative(q, nu)).collect(),
+        }
+    }))
+}
+
+/// `BSpline(t, c, k).integrate(a, b)` for each pair of limits.
+fn b_spline_integral(p: &Point) -> Outcome {
+    outcome(b_spline(p).and_then(|s| {
+        let limits = p.inputs["a"].iter().zip(&p.inputs["b"]);
+        limits.map(|(&a, &b)| s.integrate(a, b)).collect()
+    }))
+}
+
+/// `scipy.interpolate.RectBivariateSpline(x, y, z, kx, ky, s=0).ev(xq, yq, dx, dy)`.
+fn rect_spline(p: &Point) -> Outcome {
+    let [x, y, xq, yq] = ["x", "y", "xq", "yq"].map(|name| arr1(&p.inputs[name]));
+    let z = table(&p.inputs["z"], y.len());
+    let [kx, ky, dx, dy] = ["kx", "ky", "dx", "dy"].map(|name| whole(p, name));
+    let s = RectBivariateSpline::new(&x.view(), &y.view(), &z.view(), None, kx, ky, Some(0.0));
+    outcome(s.and_then(|s| s.ev(&xq.view(), &yq.view(), dx, dy)))
+}
+
+/// Values listed row by row as a table.
+fn table(values: &[f64], columns: usize) -> Array2<f64> {
+    Array2::from_shape_vec((values.len() / columns, columns), values.to_vec()).expect("whole rows")
+}
+
+/// `scipy.interpolate.interpn(axes, values, points, method, bounds_error=False,
+/// fill_value=None)`.
+fn interpn(p: &Point) -> Outcome {
+    let method = [
+        InterpolationMethod::Linear,
+        InterpolationMethod::Nearest,
+        InterpolationMethod::Slinear,
+        InterpolationMethod::Cubic,
+        InterpolationMethod::Quintic,
+        InterpolationMethod::Pchip,
+    ][whole(p, "method")];
+    let shape: Vec<usize> = p.inputs["shape"].iter().map(|&n| index(n)).collect();
+    let mut rest = p.inputs["axes"].as_slice();
+    let mut axes = Vec::new();
+    for &n in &shape {
+        let (axis, after) = rest.split_at(n);
+        axes.push(arr1(axis));
+        rest = after;
+    }
+    let points = table(&p.inputs["points"], shape.len());
+    let values = ArrayD::from_shape_vec(IxDyn(&shape), p.inputs["values"].clone());
+    let f = make_interp_nd(
+        axes,
+        values.expect("one value a node"),
+        method,
+        GridMode::Extrapolate,
+    );
+    outcome(f.and_then(|f| f.__call__(&points.view())))
+}
+
+/// The points and the queries of a scattered dataset, one in each row, and the values.
+fn scattered(p: &Point) -> (Array2<f64>, Array1<f64>, Array2<f64>) {
+    let [points, queries] = ["points", "queries"].map(|v| table(&p.inputs[v], whole(p, "dim")));
+    (points, arr1(&p.inputs["z"]), queries)
+}
+
+/// `scipy.interpolate.LinearNDInterpolator(points, z)(queries)`.
+fn linear_nd(p: &Point) -> Outcome {
+    let (points, z, queries) = scattered(p);
+    outcome(
+        LinearNdInterpolator::new(&points.view(), &z, None)
+            .and_then(|f| f.evaluate(&queries.view())),
+    )
+}
+
+/// The same on the crate's type for two dimensions.
+fn linear_2d(p: &Point) -> Outcome {
+    let (points, z, queries) = scattered(p);
+    let f = TriangulationInterpolator::new(points, z, TriangulationMethod::Linear);
+    outcome(f.and_then(|f| f.evaluate(&queries)))
+}
+
+/// `scipy.interpolate.NearestNDInterpolator(points, z)(queries)`.
+fn nearest_nd(p: &Point) -> Outcome {
+    let (points, z, queries) = scattered(p);
+    let f = make_nearest_neighbor_interpolator(points, z);
+    outcome(f.and_then(|f| f.evaluate(&queries.view())))
+}
+
+/// `scipy.interpolate.griddata(points, z, queries, method)`.
+fn grid_data(p: &Point, method: GriddataMethod) -> Outcome {
+    let (points, z, queries) = scattered(p);
+    outcome(griddata(
+        &points.view(),
+        &z.view(),
+        &queries.view(),
+        method,
+        None,
+        Some(1),
+    ))
+}
+
+/// The points of a scattered dataset in two dimensions.
+fn flat_points(name: &str) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), name).expect("dataset");
+    data.points.retain(|p| whole(p, "dim") == 2);
+    data
+}
+
+/// The points of `bpoly` on the single interval [0, 1], the range of a Bezier curve.
+fn bezier_points() -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "bpoly").expect("dataset");
+    data.points.retain(|p| p.inputs["x"] == [0.0, 1.0]);
     data
 }
 
@@ -333,6 +527,162 @@ fn scirs2_interpolate_matches_reference() {
             }],
         }
         .run(lsq_curve),
+        Check {
+            function: "scirs2_interpolate::bezier::BezierCurve",
+            dataset: "bpoly",
+            expected: &[],
+        }
+        .run_on(bezier_points(), bezier),
+        Check {
+            function: "scirs2_interpolate::hermite::HermiteSpline::evaluate",
+            dataset: "bpoly_hermite",
+            expected: &[],
+        }
+        .run(hermite_values),
+        Check {
+            function: "scirs2_interpolate::hermite::HermiteSpline::evaluate",
+            dataset: "bpoly_hermite_extrapolate",
+            expected: &[],
+        }
+        .run(hermite_values),
+        Check {
+            function: "scirs2_interpolate::hermite::HermiteSpline::derivative",
+            dataset: "bpoly_hermite_derivative",
+            expected: &[],
+        }
+        .run(hermite_derivative),
+        Check {
+            function: "scirs2_interpolate::hermite::HermiteSpline::integrate",
+            dataset: "bpoly_hermite_integral",
+            expected: &[],
+        }
+        .run(hermite_integral),
+        Check {
+            function: "scirs2_interpolate::triangulation_interp::TriangulationInterpolator",
+            dataset: "clough_tocher",
+            expected: &[Expected {
+                finding: "235-scirs2-interpolate-clough-tocher-size",
+                points: expected::CLOUGH_TOCHER,
+            }],
+        }
+        .run(clough_tocher),
+        Check {
+            function: "scirs2_interpolate::triangulation_interp::TriangulationInterpolator",
+            dataset: "clough_tocher_offset",
+            expected: &[Expected {
+                finding: "130-scirs2-interpolate-clough-tocher-offset",
+                points: expected::CLOUGH_TOCHER_OFFSET,
+            }],
+        }
+        .run(clough_tocher),
+        Check {
+            function: "scirs2_interpolate::bspline::BSpline",
+            dataset: "bspline",
+            expected: &[],
+        }
+        .run(b_spline_values),
+        Check {
+            function: "scirs2_interpolate::bspline::BSpline",
+            dataset: "bspline_extrapolate",
+            expected: &[],
+        }
+        .run(b_spline_values),
+        Check {
+            function: "scirs2_interpolate::bspline::BSpline::integrate",
+            dataset: "bspline_integral",
+            expected: &[],
+        }
+        .run(b_spline_integral),
+        Check {
+            function: "scirs2_interpolate::bivariate::RectBivariateSpline",
+            dataset: "rect_bivariate_spline",
+            expected: &[
+                Expected {
+                    finding: "243-scirs2-interpolate-rect-spline-huge-values",
+                    points: expected::RECT_BIVARIATE_SPLINE_HUGE,
+                },
+                Expected {
+                    finding: "244-scirs2-interpolate-rect-spline-derivatives",
+                    points: expected::RECT_BIVARIATE_SPLINE_OFFSET,
+                },
+            ],
+        }
+        .run(rect_spline),
+        Check {
+            function: "scirs2_interpolate::interpnd::make_interp_nd",
+            dataset: "interpn",
+            expected: &[],
+        }
+        .run(interpn),
+        Check {
+            function: "scirs2_interpolate::interpnd::make_interp_nd",
+            dataset: "interpn_extrapolate",
+            expected: &[
+                Expected {
+                    finding: "231-scirs2-interpolate-interp1d-extrapolation",
+                    points: expected::INTERPN_EXTRAPOLATE,
+                },
+                Expected {
+                    finding: "111-scirs2-interpolate-pchip-extrapolation",
+                    points: expected::INTERPN_EXTRAPOLATE_PCHIP,
+                },
+            ],
+        }
+        .run(interpn),
+        Check {
+            function: "scirs2_interpolate::triangulation_interp::LinearNdInterpolator",
+            dataset: "linear_nd",
+            expected: &[],
+        }
+        .run(linear_nd),
+        Check {
+            function: "scirs2_interpolate::triangulation_interp::TriangulationInterpolator",
+            dataset: "linear_nd",
+            expected: &[],
+        }
+        .run_on(flat_points("linear_nd"), linear_2d),
+        Check {
+            function: "scirs2_interpolate::griddata::griddata",
+            dataset: "linear_nd",
+            expected: &[],
+        }
+        .run(|p| grid_data(p, GriddataMethod::Linear)),
+        Check {
+            function: "scirs2_interpolate::triangulation_interp::LinearNdInterpolator",
+            dataset: "linear_nd_offset",
+            expected: &[],
+        }
+        .run(linear_nd),
+        Check {
+            function: "scirs2_interpolate::triangulation_interp::TriangulationInterpolator",
+            dataset: "linear_nd_offset",
+            expected: &[],
+        }
+        .run_on(flat_points("linear_nd_offset"), linear_2d),
+        Check {
+            function: "scirs2_interpolate::griddata::griddata",
+            dataset: "linear_nd_offset",
+            expected: &[],
+        }
+        .run(|p| grid_data(p, GriddataMethod::Linear)),
+        Check {
+            function: "scirs2_interpolate::scattered_nd::make_nearest_neighbor_interpolator",
+            dataset: "nearest_nd",
+            expected: &[Expected {
+                finding: "245-scirs2-interpolate-nearest-huge-distances",
+                points: expected::NEAREST_ND,
+            }],
+        }
+        .run(nearest_nd),
+        Check {
+            function: "scirs2_interpolate::griddata::griddata",
+            dataset: "nearest_nd",
+            expected: &[Expected {
+                finding: "245-scirs2-interpolate-nearest-huge-distances",
+                points: expected::NEAREST_ND,
+            }],
+        }
+        .run(|p| grid_data(p, GriddataMethod::Nearest)),
     ];
     finish("scirs2-interpolate", &results);
 }

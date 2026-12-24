@@ -8,6 +8,7 @@ import mpmath
 import numpy as np
 import scipy.integrate as si
 import scipy.interpolate as sp
+import scipy.optimize as so
 import scipy.signal as sg
 import scipy.special as sc
 import scipy.stats as st
@@ -18702,6 +18703,564 @@ ZSCORE_OFFSET = Spec(
 )
 
 
+# --- linear_sum_assignment, boxcox, gaussian_kde (roadmap step 4, part 109) ---------
+#
+# An assignment is a list of places, compared exactly. The optimum is found and proven in
+# exact fractions, so no rounding takes part in any comparison.
+
+
+def _assignment_entries(rows: int, columns: int, seed: int) -> tuple[float, ...]:
+    """Uneven whole numbers below 2^31, so that two assignments hardly ever cost the same."""
+    return tuple(
+        float((48271 * i**3 + 1234567 * i * i + 987654321 * i * seed) % (2**31 - 1))
+        for i in range(1, rows * columns + 1)
+    )
+
+
+# rows, columns, seed
+_ASSIGNMENT_SHAPES = (
+    *((1, 1, 1), (1, 4, 1), (4, 1, 1), (2, 2, 1), (3, 3, 1), (4, 4, 1), (5, 5, 1), (8, 8, 1)),
+    *((10, 10, 1), (3, 7, 1), (7, 3, 1), (5, 12, 1), (12, 5, 1), (20, 20, 1), (30, 30, 1)),
+)
+_ASSIGNMENT_SCALES = (5e-324, 1e-300, 1e-160, 1e-20, 1e20, 1e160, 1e290, 8e298)
+# A row (then a column) far from 0 whose two costs differ by one unit in their last place,
+# beside costs of that size: the difference decides, and no subtraction rounds it.
+_ASSIGNMENT_BESIDE = tuple(
+    m
+    for d, small in ((1e8, 1.2e-8), (1e15, 0.1))
+    for m in ((0.0, small, d, d + math.ulp(d)), (0.0, d, small, d + math.ulp(d)))
+)
+_INF = math.inf
+# Matrices with forbidden pairs (infinite cost): entries, columns.
+_ASSIGNMENT_FORBIDDEN = (
+    ((_INF, 2.0, 3.0, 4.0), 2),  # finding 104's
+    ((1.0, _INF, _INF, _INF, 2.0, _INF, _INF, _INF, 3.0), 3),  # one way only
+    ((4.0, 1.0, 3.0, 2.0, 0.0, _INF, 3.0, _INF, 2.0), 3),
+    ((_INF, 1.5, 0.5, 7.0, 2.5, _INF, 9.0, 1.0, 3.0, 0.25, _INF, 4.0), 4),
+    ((_INF, 1.5, 0.5, 7.0, 2.5, _INF, 9.0, 1.0, 3.0, 0.25, _INF, 4.0), 3),
+)
+
+
+def _assignment_with(
+    entries: tuple[float, ...], places: tuple[int, ...], value: float
+) -> tuple[float, ...]:
+    return tuple(value if i in places else v for i, v in enumerate(entries))
+
+
+def _assignment_small(entries: tuple[float, ...]) -> tuple[float, ...]:
+    return tuple(v / 2**28 for v in entries)  # below 8
+
+
+def _linear_sum_assignment_grid() -> list[tuple[tuple[float, ...], float, float]]:
+    points = []
+    for rows, columns, seed in _ASSIGNMENT_SHAPES:
+        cost = _assignment_small(_assignment_entries(rows, columns, seed))
+        points += [(cost, float(columns), m) for m in (0.0, 1.0)]
+    five = _assignment_entries(5, 5, 1)
+    eight = _assignment_small(_assignment_entries(8, 8, 1))
+    mixed = tuple(v - 5 for v in eight)
+    points += [(mixed, 8.0, m) for m in (0.0, 1.0)]
+    points += [(tuple(s * v for v in five), 5.0, 0.0) for s in _ASSIGNMENT_SCALES]
+    points += [(tuple(-8e298 * v for v in five), 5.0, 0.0)]
+    # Costs far from 0: all of them, one row, one column, each row by its own amount.
+    points += [(tuple(d + v for v in eight), 8.0, 0.0) for d in (1e4, 1e8, 1e12)]
+    for d in (1e8, 1e12, 1e15):
+        points += [
+            (tuple(d * (i // 8 == 3) + v for i, v in enumerate(eight)), 8.0, 0.0),
+            (tuple(d * (i % 8 == 3) + v for i, v in enumerate(eight)), 8.0, 0.0),
+        ]
+    points += [(tuple(10.0 ** (2 * (i // 8)) + v for i, v in enumerate(eight)), 8.0, 0.0)]
+    points += [(cost, 2.0, 0.0) for cost in _ASSIGNMENT_BESIDE]
+    # Forbidden pairs, given a large finite cost instead of an infinite one.
+    away = tuple(range(0, 64, 3))
+    points += [(_assignment_with(eight, away, d), 8.0, 0.0) for d in (1e4, 1e9, 1e15, 1e300)]
+    # Forbidden pairs given as infinite costs.
+    points += [
+        (tuple(-v if m else v for v in cost), float(columns), m)
+        for cost, columns in _ASSIGNMENT_FORBIDDEN
+        for m in (0.0, 1.0)
+    ]
+    points += [(_assignment_with(eight, away, _INF), 8.0, 0.0)]
+    # No assignment at all, or entries that are no costs.
+    undefined = (
+        ((_INF, _INF, 1.0, 2.0), 0.0),
+        ((_INF, 1.0, _INF, 2.0), 0.0),
+        ((math.nan, 1.0, 2.0, 3.0), 0.0),
+        ((-_INF, 1.0, 2.0, 3.0), 0.0),
+        ((_INF, 1.0, 2.0, 3.0), 1.0),
+        ((-_INF, -_INF, 1.0, 2.0), 1.0),
+    )
+    return points + [(cost, 2.0, m) for cost, m in undefined]
+
+
+def _assignment_costs(cost, columns, maximize) -> list[list[Fraction | None]] | None:
+    """The matrix to minimise with at most as many rows as columns (transposed if it has
+    more), exactly; None for a forbidden pair. None instead of a matrix if an entry is no cost."""
+    k, sign = int(columns), -1 if maximize else 1
+    values = [sign * v for v in _floats(cost)]
+    if any(math.isnan(v) or v == -_INF for v in values):
+        return None
+    exact = [None if v == _INF else Fraction(v) for v in values]
+    matrix = [exact[i : i + k] for i in range(0, len(exact), k)]
+    return [list(c) for c in zip(*matrix, strict=True)] if len(matrix) > k else matrix
+
+
+def _assignment_of(costs: list[list[Fraction | None]]) -> list[int] | None:
+    """The column of each row in an assignment of the smallest total cost, or None if there is
+    none: rows are added one by one along a shortest augmenting path (J. Edmonds, R. M. Karp,
+    J. ACM 19, 1972; N. Tomizawa, Networks 1, 1971), found by Bellman and Ford's method, which
+    needs no reduced costs."""
+    columns = range(len(costs[0]))
+    owner: dict[int, int] = {}
+    for start in range(len(costs)):
+        # distance[j]: the change of the total if a chain of moves that begins with the new
+        # row ends at column j; before[j]: the column that the row now taking j gives up.
+        distance: dict[int, Fraction] = {j: c for j, c in enumerate(costs[start]) if c is not None}
+        before: dict[int, int | None] = dict.fromkeys(distance)
+        changed = True
+        while changed:
+            changed = False
+            for k, row in owner.items():
+                if k not in distance:
+                    continue
+                for j in columns:
+                    if costs[row][j] is None or j == k:
+                        continue
+                    d = distance[k] - costs[row][k] + costs[row][j]
+                    if j not in distance or d < distance[j]:
+                        distance[j], before[j], changed = d, k, True
+        free = [j for j in columns if j in distance and j not in owner]
+        if not free:
+            return None
+        j = min(free, key=lambda c: distance[c])
+        while before[j] is not None:
+            owner[j] = owner[before[j]]
+            j = before[j]
+        owner[j] = start
+    return [k for _, k in sorted((row, k) for k, row in owner.items())]
+
+
+def _assignment_pairs(cost, columns, maximize) -> tuple[list[int], list[int]] | None:
+    """Rows, in increasing order, and their columns, or None if there is no assignment."""
+    costs = _assignment_costs(cost, columns, maximize)
+    chosen = None if costs is None else _assignment_of(costs)
+    if chosen is None:
+        return None
+    if len(cost) > int(columns) ** 2:  # transposed: chosen are rows
+        pairs = sorted((row, column) for column, row in enumerate(chosen))
+        return [r for r, _ in pairs], [c for _, c in pairs]
+    return list(range(len(chosen))), chosen
+
+
+def _assignment_tags(cost: tuple, columns: float, maximize: float) -> list[str]:
+    return [POLE] if _assignment_pairs(cost, columns, maximize) is None else []
+
+
+def _sc_linear_sum_assignment(cost: list[float], columns: float, maximize: float):
+    matrix = np.array(cost).reshape(-1, int(columns))
+    return so.linear_sum_assignment(matrix, maximize=maximize != 0)
+
+
+# Matrices with several optimal assignments: whole numbers and halves, so that every total is
+# a double. Entries, columns, maximize.
+def _assignment_cost_grid() -> list[tuple[tuple[float, ...], float, float]]:
+    def small(rows: int, columns: int, below: int) -> tuple[float, ...]:
+        return tuple(float(int(v) % below) for v in _assignment_entries(rows, columns, 2))
+
+    points = [
+        ((1.0,) * 16, 4.0, 0.0),
+        ((0.0,) * 15, 5.0, 0.0),
+        ((1.0, 2.0, 2.0, 3.0), 2.0, 0.0),
+        ((0.0, 1.0, 1.0, 2.0), 2.0, 1.0),
+        ((0.0, 0.0, 5.0, 0.0, 0.0, 5.0, 5.0, 0.0, 0.0), 3.0, 0.0),
+    ]
+    points += [
+        (small(rows, columns, below), float(columns), m)
+        for rows, columns, below in ((6, 6, 4), (8, 8, 3), (10, 10, 2), (4, 9, 3), (9, 4, 3))
+        for m in (0.0, 1.0)
+    ]
+    six = small(6, 6, 4)
+    points += [
+        (tuple(v / 2 - 1 for v in six), 6.0, 0.0),
+        (tuple(1e6 + v for v in six), 6.0, 0.0),
+        (tuple(2.0**900 * v for v in six), 6.0, 0.0),
+        (tuple(2.0**-1070 * v for v in six), 6.0, 0.0),
+        (_assignment_with(six, tuple(range(0, 36, 5)), _INF), 6.0, 0.0),
+        (_assignment_with(small(4, 9, 3), tuple(range(0, 36, 4)), -_INF), 9.0, 1.0),
+    ]
+    return points
+
+
+def _mp_assignment_cost(cost, columns, maximize) -> mpmath.mpf:
+    values, k = _floats(cost), int(columns)
+    rows, chosen = _assignment_pairs(cost, columns, maximize)
+    return _mp_fraction(sum(Fraction(values[r * k + c]) for r, c in zip(rows, chosen, strict=True)))
+
+
+def _sc_assignment_cost(cost: list[float], columns: float, maximize: float) -> float:
+    matrix = np.array(cost).reshape(-1, int(columns))
+    return float(matrix[so.linear_sum_assignment(matrix, maximize=maximize != 0)].sum())
+
+
+_ASSIGNMENT_INPUT_TEXT = (
+    "Input cost is the matrix row by row, `columns` its number of columns; maximize = 1 looks for the largest total. An "
+    "infinite cost (minus infinity when maximizing) forbids a pair. A matrix with more rows than columns leaves rows out, one with more columns leaves columns out"
+)
+
+LINEAR_SUM_ASSIGNMENT = Spec(
+    name="linear_sum_assignment",
+    description=(
+        "The assignment of rows to columns, each used once at most, with the smallest total cost (scipy.optimize.linear_sum_assignment(cost, maximize)). "
+        f"{_ASSIGNMENT_INPUT_TEXT}. Outputs: the rows used, in increasing order, and the column of each (exact)"
+    ),
+    inputs=("cost", "columns", "maximize"),
+    outputs=("row_ind", "col_ind"),
+    exact_outputs=("row_ind", "col_ind"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Unused: both outputs are exact. Every matrix has exactly one best assignment, and it is the best by more than rounding can hide: two assignments are "
+        "compared by the differences of their costs row by row (or column by column if there are more rows), and every other assignment is worse by more than 1/2048 of the sum of those differences' sizes (tested). An "
+        "amount added to a whole row or column is in none of the differences, so it allows nothing (owner, 2026-12-24, question 7)"
+    ),
+    grid_description=(
+        "Costs c / 2^28 (below 8) with c = (48271 i^3 + 1234567 i^2 + 987654321 i) mod (2^31 - 1), i = 1, 2, .., for 1 x 1, 1 x 4, 4 x 1, 2 x 2, 3 x 3, 4 x 4, 5 x 5, 8 x 8, 10 x 10, 3 x 7, 7 x 3, 5 x 12, 12 x 5, 20 x 20 and 30 x 30 "
+        "matrices, smallest and largest total; the 8 x 8 costs less 5; the 5 x 5 numbers c times 5e-324, 1e-300, 1e-160, 1e-20, 1e20, 1e160, 1e290, 8e298 and -8e298; the 8 x 8 costs with 1e4, 1e8 or 1e12 added to all, 1e8, 1e12 or 1e15 added to one row or "
+        "one column, 10^(2 i) added to row i = 0, 1, .., and with every third entry replaced by 1e4, 1e9, 1e15, 1e300 or infinity (forbidden pairs). Five small matrices with infinite entries, each also negated and maximized. "
+        "Four 2 x 2 matrices with 1e8 or 1e15 in one row or column, whose two costs there differ by one unit in the last place, about the size of the other costs. "
+        "Undefined (tagged pole, no elements): no assignment without a forbidden pair, a NaN, a cost of minus infinity (infinity when maximizing)"
+    ),
+    grid=_linear_sum_assignment_grid,
+    mpmath_fn=_assignment_pairs,
+    scipy_name="scipy.optimize.linear_sum_assignment",
+    scipy_fn=_sc_linear_sum_assignment,
+    input_tags=_assignment_tags,
+)
+
+LINEAR_SUM_ASSIGNMENT_COST = Spec(
+    name="linear_sum_assignment_cost",
+    description=(
+        "The total cost of the best assignment of rows to columns (cost[scipy.optimize.linear_sum_assignment(cost, maximize)].sum()), for matrices with "
+        f"several best assignments, all equally right. {_ASSIGNMENT_INPUT_TEXT}. Output: the total cost of the pairs returned, which must be an assignment"
+    ),
+    inputs=("cost", "columns", "maximize"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "Every cost is a small whole number, half of one, or that times a power of 2, or 1e6 plus one, so every total is a double and is added without rounding: any best "
+        "assignment gives exactly this number"
+    ),
+    grid_description=(
+        "A constant 4 x 4 matrix, a 3 x 5 matrix of zeros, three matrices with a tie by hand; ((48271 i^3 + 1234567 i^2 + 1975308642 i) mod (2^31 - 1)) mod k, i = 1, 2, .., for 6 x 6 (k = 4), 8 x 8 (3), 10 x 10 (2), 4 x 9 (3) and "
+        "9 x 4 (3) matrices, smallest and largest total; the 6 x 6 one halved less 1, plus 1e6, times 2^900 and 2^-1070, and with every fifth entry infinite; the 4 x 9 one with every fourth entry minus "
+        "infinity, maximized"
+    ),
+    grid=_assignment_cost_grid,
+    mpmath_fn=_mp_assignment_cost,
+    scipy_name="scipy.optimize.linear_sum_assignment",
+    scipy_fn=_sc_assignment_cost,
+)
+
+
+# The Box-Cox transformation at a given lambda. For lambda = 0 it is the logarithm.
+_BOXCOX_LAMBDA = (
+    *(5e-324, 1e-310, 1e-30, 1e-17, 1e-13, 1e-12, 1e-11, 5e-11, 9.99e-11, 1.0001e-10, 1e-9),
+    *(1e-6, 1e-3, 0.1, 1 / 3, 0.5, 1.0),
+)
+_BOXCOX_Y = {
+    "ordinary": (0.02, 0.5, 1.0, 1.7, 2.0, 12.5, 340.0, 1e4),
+    "near 1": (
+        *(1 - 1e-3, 1 - 1e-8, 1 - 1e-15, 1 - 2.0**-53),
+        *(1 + 2.0**-52, 1 + 1e-15, 1 + 1e-8, 1 + 1e-3),
+    ),
+    "wide": (5e-324, 1e-300, 1e-100, 1e-10, 1e10, 1e100, 1e300, 1.7e308),
+}
+_BOXCOX_LARGER = (1.5, 2.0, 3.0, 5.0)  # y^lambda overflows for the wide values
+
+
+def _boxcox_grid() -> list[tuple[tuple[float, ...], float]]:
+    lambdas = [0.0] + [s * v for v in _BOXCOX_LAMBDA for s in (1.0, -1.0)]
+    points = []
+    for name, y in _BOXCOX_Y.items():
+        # At lambda = -1 the smallest double's result is no double.
+        points += [(y[1:] if name == "wide" and v == -1.0 else y, v) for v in lambdas]
+        if name == "ordinary":
+            points += [(y, s * v) for v in _BOXCOX_LARGER for s in (1.0, -1.0)]
+    return [*points, ((1e200, 1e300), 2.0), ((1e-200, 1e-300), -2.0), ((-1.0, -2.5), 0.5)]
+
+
+def _mp_boxcox(y: list[mpmath.mpf], lam: mpmath.mpf) -> list[mpmath.mpf]:
+    """(y^lambda - 1) / lambda = expm1(lambda ln y) / lambda (Box and Cox 1964). mpmath's expm1
+    keeps the digits of a small result; for a subnormal lambda the quotient is ln y."""
+    logs = [mpmath.log(v) for v in y]
+    return logs if lam == 0 else [mpmath.expm1(lam * v) / lam for v in logs]
+
+
+BOXCOX = Spec(
+    name="boxcox",
+    description=(
+        "Box-Cox transformation of positive data at a given lambda (scipy.stats.boxcox(y, lmbda)): (y_i^lambda - 1) / lambda, "
+        "and ln y_i for lambda = 0. The lambda that scipy.stats.boxcox estimates when none is given is not in this dataset"
+    ),
+    inputs=("y", "lmbda"),
+    outputs=("t",),
+    scale_formulas=(
+        (
+            "t",
+            "0: each value has one input and is judged by its own size (the scalar rule)",
+        ),
+    ),
+    scale_fn=lambda y, _lam: {"t": [0.0] * len(y)},
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The inputs are exact. With L = lambda ln y a careful method takes expm1(L) / lambda for |L| < 1, which loses a few units of 2^-53, and pow(y, lambda) - 1 beyond, where "
+        "pow is good to a unit and the subtraction loses at most a factor of 1.6: within 2^-50 everywhere on this grid (tested). 1e-13, the usual tolerance, leaves a margin of 100. "
+        "exp(L) for large L costs up to |L| 2^-53 more, 7.9e-14 at the largest double. SciPy's worst error is 3.1e-14"
+    ),
+    grid_description=(
+        "lambda = 0 and +-{5e-324, 1e-310, 1e-30, 1e-17, 1e-13, 1e-12, 1e-11, 5e-11, 9.99e-11, 1.0001e-10, 1e-9, 1e-6, 1e-3, 0.1, 1/3, 0.5, 1} for three sets of 8 values y: ordinary (0.02, 0.5, 1, 1.7, 2, 12.5, 340, 1e4), "
+        "near 1 (1 -+ 1e-3, 1e-8, 1e-15 and the neighbouring doubles) and wide (5e-324, 1e-300, 1e-100, 1e-10, 1e10, 1e100, 1e300, 1.7e308; without 5e-324 at lambda = -1, where the result is no double); the ordinary ones also for "
+        "lambda = +-{1.5, 2, 3, 5}. (1e200, 1e300) at lambda = 2 and (1e-200, 1e-300) at -2 are beyond the doubles (tagged overflow); (-1, -2.5) at 0.5 is undefined (tagged pole). Left out: y = 0, for which SciPy gives the limit -1 / lambda or -infinity and which the "
+        "transformation, defined for positive data, does not cover"
+    ),
+    grid=_boxcox_grid,
+    mpmath_fn=_mp_boxcox,
+    scipy_name="scipy.stats.boxcox",
+    scipy_fn=lambda y, lam: list(st.boxcox(np.array(y), lmbda=lam)),
+    input_tags=lambda y, _lam: [POLE] if min(y) < 0 else [],
+    undefined_length=lambda y, _lam: len(y),
+)
+
+
+# Gaussian kernel density estimates with the bandwidth given, as the crates take it:
+# SciPy's factor is the bandwidth over the sample's standard deviation. The sample is x
+# repeated `repeats` times, as for zscore.
+def _density_sample(n: int) -> tuple[float, ...]:
+    return tuple(3 * v for v in _skew_sample(n, 0.0, 0.3))
+
+
+_DENSITY_EVEN = tuple(i / 2 for i in range(9))  # 0, 0.5, .., 4
+_DENSITY_SCALES = (2.0**-1000, 1e-160, 1e-9, 1e9, 1e160, 2.0**1000)
+_DENSITY_OFFSETS = (1e4, 1e8, 1e12)
+_DENSITY_REPEATS = (100.0, 1e4)
+_DENSITY_LONG = ((0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7), (0.0, 1.0, 10.0))
+
+
+def _density_queries(x: tuple[float, ...], h: float) -> tuple[float, ...]:
+    """A value of the sample, a place between two, and the ends of the sample and beyond."""
+    low, high = min(x), max(x)
+    return (x[len(x) // 2], (x[0] + x[1]) / 2, high, low - h, high + 3 * h, high + 10 * h)
+
+
+def _density_scaled(x: tuple[float, ...], h: float, s: float) -> tuple:
+    return (tuple(s * v for v in x), 1.0, s * h, tuple(s * v for v in _density_queries(x, h)))
+
+
+def _gaussian_kde_grid() -> list[tuple[tuple[float, ...], float, float, tuple[float, ...]]]:
+    points = []
+    for n in (2, 5, 10, 30, 100):
+        x = _density_sample(n)
+        points += [(x, 1.0, h, _density_queries(x, h)) for h in (0.05 if n > 5 else 0.5, 0.3, 2.0)]
+    # At every one of these places a sample value lies at distance h.
+    for h in (0.5, 1.0, 2.0):
+        places = tuple(i / 2 for i in range(int(-2 * h), int(9 + 2 * h)))
+        points.append((_DENSITY_EVEN, 1.0, h, places))
+    ten = _density_sample(10)
+    points += [_density_scaled(ten, 0.3, s) for s in _DENSITY_SCALES]
+    points += [
+        (x, k, h, _density_queries(x, h))
+        for x, h in zip(_DENSITY_LONG, (0.1, 1.0), strict=True)
+        for k in _DENSITY_REPEATS
+    ]
+    # No bandwidth: 0, as every rule of thumb gives for a constant sample.
+    return [*points, ((5.0,) * 6, 1.0, 0.0, (4.0, 5.0)), (ten, 1.0, 0.0, (0.0, 0.5))]
+
+
+def _gaussian_kde_offset_grid() -> list[tuple[tuple[float, ...], float, float, tuple[float, ...]]]:
+    points = []
+    for n in (5, 10, 30):
+        for d in _DENSITY_OFFSETS:
+            x = tuple(d + v for v in _density_sample(n))
+            points += [(x, 1.0, h, _density_queries(x, h)) for h in (0.3, 2.0)]
+    return points
+
+
+def _density_exponents(x, h, xq) -> list[list[Fraction]]:
+    """Per place the exponents ((xq - x_i) / h)^2 / 2, exactly."""
+    xs, h = [Fraction(v) for v in _floats(x)], Fraction(float(h))
+    return [[((Fraction(q) - v) / h) ** 2 / 2 for v in xs] for q in _floats(xq)]
+
+
+def _density_sum(exponents: list[Fraction], norm: mpmath.mpf) -> mpmath.mpf:
+    # A sum of positive terms; repeating the sample repeats the terms and n alike.
+    with mpmath.extraprec(60):
+        total = mpmath.fsum(mpmath.exp(-_mp_fraction(e)) for e in exponents)
+        return total / (len(exponents) * norm)
+
+
+def _mp_gaussian_kde(x, _repeats, h, xq) -> list[mpmath.mpf]:
+    """(1 / (n h sqrt(2 pi))) sum_i exp(-((xq - x_i) / h)^2 / 2) (Parzen 1962)."""
+    norm = h * mpmath.sqrt(2 * mpmath.pi)
+    return [_density_sum(e, norm) for e in _density_exponents(x, h, xq)]
+
+
+def _density_rounding_bound(exponents: list[Fraction]) -> float:
+    terms = [mpmath.exp(-_mp_fraction(e)) for e in exponents]
+    mean = mpmath.fsum(_mp_fraction(e) * t for e, t in zip(exponents, terms, strict=True))
+    return float(5 * mean / mpmath.fsum(terms) + 8) * 2.0**-53
+
+
+def gaussian_kde_rounding_bound(x: tuple, _repeats: float, h: float, xq: tuple) -> float:
+    """What a careful method may lose at the worst of the places, in units of the value: with e_i the
+    exponents, (5 mean(e_i) + 8) 2^-53, the mean weighted by the terms exp(-e_i): the difference, the
+    quotient (both squared) and the square cost 5 units of e_i, and the exponential, the
+    compensated sum and the factor in front 8 of the result."""
+    return max(_density_rounding_bound(e) for e in _density_exponents(x, h, xq))
+
+
+def _sc_gaussian_kde(x: list[float], repeats: float, h: float, xq: list[float]) -> list[float]:
+    if h == 0:
+        return [math.nan] * len(xq)  # SciPy raises LinAlgError
+    sample = np.tile(x, int(repeats))
+    try:
+        return list(st.gaussian_kde(sample, bw_method=h / np.std(sample, ddof=1))(xq))
+    except ValueError:  # the variance is 0 or not a double (LinAlgError is one, too)
+        return [math.nan] * len(xq)
+
+
+_DENSITY_SCALE = (
+    "y",
+    "0: a sum of positive terms, in which nothing cancels, so each value is judged by its own size (the scalar rule)",
+)
+_DENSITY_TOLERANCE = (
+    "Differences of doubles cost one rounding however far the data lie from 0. A careful method (compensated or pairwise sum) loses (5 e + 8) 2^-53 with e the exponent "
+    "((xq - x_i) / h)^2 / 2, averaged over the terms: at most {bound} on this grid (tested, also with a plain double evaluation). 1e-13, the usual tolerance, is above it. "
+)
+_DENSITY_TEXT = (
+    "Gaussian kernel density estimate, (1 / (n h sqrt(2 pi))) sum_i exp(-((xq - x_i) / h)^2 / 2), at the places xq "
+    "(scipy.stats.gaussian_kde(x, bw_method=h / std(x, ddof=1))(xq): SciPy takes the bandwidth h as a multiple of the sample's standard deviation). The sample is x repeated `repeats` times"
+)
+_DENSITY_SAMPLE_TEXT = "x_i = 3 (u_i + 0.3 u_i^2), u_i = ((7919 i) mod 1000 - 500) / 1000"
+_DENSITY_PLACES_TEXT = "a sample value, the middle of the first two, the largest value, h below the smallest, 3 h and 10 h above the largest"
+
+GAUSSIAN_KDE = Spec(
+    name="gaussian_kde",
+    description=_DENSITY_TEXT,
+    inputs=("x", "repeats", "h", "xq"),
+    scale_formulas=(_DENSITY_SCALE,),
+    scale_fn=lambda _x, _repeats, _h, xq: {"y": [0.0] * len(xq)},
+    tolerance=1e-13,
+    tolerance_reason=_DENSITY_TOLERANCE.format(bound="3e-14")
+    + "SciPy fails 6 points: times 2^-1000, 1e-160, 1e160 and 2^1000, where the variance it works out is no double, and the samples repeated 1e4 times (a plain sum, 7.2e-13 off); its worst error elsewhere is 3.7e-14",
+    grid_description=(
+        f"{_DENSITY_SAMPLE_TEXT}, n = 2, 5 (h = 0.3, 0.5, 2), 10, 30 and 100 (h = 0.05, 0.3, 2); 0, 0.5, .., 4 with h = 0.5, 1, 2 at every half from h below to h above; the n = 10 sample with h = 0.3, all times 2^-1000, 1e-160, 1e-9, 1e9, 1e160 and "
+        "2^1000; (0.1, 0.2, .., 0.7) with h = 0.1 and (0, 1, 10) with h = 1, repeated 100 and 1e4 times; h = 0 for a constant sample and the n = 10 one (tagged pole: undefined, one NaN per place recorded). "
+        f"Places unless said otherwise: {_DENSITY_PLACES_TEXT}"
+    ),
+    grid=_gaussian_kde_grid,
+    mpmath_fn=_mp_gaussian_kde,
+    scipy_name="scipy.stats.gaussian_kde",
+    scipy_fn=_sc_gaussian_kde,
+    input_tags=lambda _x, _repeats, h, _xq: [POLE] if h == 0 else [],
+    undefined_length=lambda _x, _repeats, _h, xq: len(xq),
+)
+
+GAUSSIAN_KDE_OFFSET = Spec(
+    name="gaussian_kde_offset",
+    description=f"{_DENSITY_TEXT}. Data far from 0 compared with the bandwidth",
+    inputs=("x", "repeats", "h", "xq"),
+    scale_formulas=(_DENSITY_SCALE,),
+    scale_fn=lambda _x, _repeats, _h, xq: {"y": [0.0] * len(xq)},
+    tolerance=1e-13,
+    tolerance_reason=_DENSITY_TOLERANCE.format(bound="3e-14")
+    + "SciPy fails 10 of the 18 points, by up to 1.2e-3 at d = 1e12: it divides the data and the places by the bandwidth before it subtracts them; its worst error elsewhere is 5.9e-16",
+    grid_description=(
+        f"d + {_DENSITY_SAMPLE_TEXT[6:]}, n = 5, 10, 30, d = 1e4, 1e8, 1e12, h = 0.3, 2. Places: {_DENSITY_PLACES_TEXT}"
+    ),
+    grid=_gaussian_kde_offset_grid,
+    mpmath_fn=_mp_gaussian_kde,
+    scipy_name="scipy.stats.gaussian_kde",
+    scipy_fn=_sc_gaussian_kde,
+)
+
+
+# Two dimensions, with uncorrelated coordinates: SciPy's kernel then has the axes of the
+# coordinates, as the crates' always has. A sample that contains (-a, b), (a, -b) and
+# (-a, -b) with every (a, b) is exactly uncorrelated.
+_DENSITY_QUARTER = ((0.5, 1.0), (1.5, 0.25), (2.25, 1.75), (0.125, 3.0))
+_DENSITY_LATTICE = tuple((float(a), float(b)) for a in range(-2, 3) for b in range(-2, 3))
+
+
+def _density_mirrored(points: tuple) -> tuple[tuple[float, float], ...]:
+    return tuple((s * a, t * b) for a, b in points for s in (1, -1) for t in (1, -1))
+
+
+def _gaussian_kde_2d_grid() -> list[tuple]:
+    def point(sample, hx, hy, places, d=(0.0, 0.0), s=1.0):
+        x, y = (tuple(s * (d[k] + v[k]) for v in sample) for k in (0, 1))
+        xq, yq = (tuple(s * (d[k] + v[k]) for v in places) for k in (0, 1))
+        return (x, y, s * hx, s * hy, xq, yq)
+
+    # With its quarter turn, the cloud has the same variance in both directions.
+    quarter = _density_mirrored(_DENSITY_QUARTER)
+    cloud = (*quarter, *((-b, a) for a, b in quarter))
+    flat = tuple((a, b / 4) for a, b in cloud)
+    places = ((0.0, 0.0), (0.5, 1.0), (1.0, -0.75), (3.0, 3.0), (-4.0, 3.0))
+    points = [point(cloud, h, h, places) for h in (0.4, 0.5, 1.0, 3.0)]
+    # At the inner points of a lattice others lie at the distance h = 1.
+    inner = ((0.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (2.0, 1.0), (1.0, 3.0))
+    points += [point(_DENSITY_LATTICE, h, h, inner) for h in (1.0, 2.0)]
+    points += [point(flat, h, h / 4, tuple((a, b / 4) for a, b in places)) for h in (0.5, 1.0)]
+    points += [point(cloud, 0.5, 0.5, places, s=s) for s in (2.0**-500, 2.0**500)]
+    points += [point(cloud, 0.5, 0.5, places, d=(d, -d)) for d in (1e4, 2.0**27, 2.0**40)]
+    return points
+
+
+def _mp_gaussian_kde_2d(x, y, hx, hy, xq, yq) -> list[mpmath.mpf]:
+    """(1 / (2 pi n hx hy)) sum_i exp(-((xq - x_i) / hx)^2 / 2 - ((yq - y_i) / hy)^2 / 2)."""
+    norm = 2 * mpmath.pi * hx * hy
+    return [_density_sum(e, norm) for e in _density_exponents_2d(x, y, hx, hy, xq, yq)]
+
+
+def _density_exponents_2d(x, y, hx, hy, xq, yq) -> list[list[Fraction]]:
+    pairs = zip(_density_exponents(x, hx, xq), _density_exponents(y, hy, yq), strict=True)
+    return [[a + b for a, b in zip(p, q, strict=True)] for p, q in pairs]
+
+
+def gaussian_kde_2d_rounding_bound(*args) -> float:
+    """As gaussian_kde_rounding_bound; the sum of the two exponents costs one unit more."""
+    return max(_density_rounding_bound(e) * 1.2 for e in _density_exponents_2d(*args))
+
+
+def _sc_gaussian_kde_2d(x, y, hx, hy, xq, yq) -> list[float]:
+    try:
+        return list(st.gaussian_kde([x, y], bw_method=hx / np.std(x, ddof=1))([xq, yq]))
+    except ValueError:
+        return [math.nan] * len(xq)
+
+
+GAUSSIAN_KDE_2D = Spec(
+    name="gaussian_kde_2d",
+    description=(
+        "Gaussian kernel density estimate in two dimensions for a sample with uncorrelated coordinates, (1 / (2 pi n hx hy)) sum_i exp(-((xq - x_i) / hx)^2 / 2 - ((yq - y_i) / hy)^2 / 2) "
+        "(scipy.stats.gaussian_kde([x, y], bw_method=f)([xq, yq]), where hx = f std(x) and hy = f std(y); for correlated data SciPy also turns the kernel, which no crate does)"
+    ),
+    inputs=("x", "y", "hx", "hy", "xq", "yq"),
+    outputs=("density",),
+    scale_formulas=(("density", _DENSITY_SCALE[1]),),
+    scale_fn=lambda _x, _y, _hx, _hy, xq, _yq: {"density": [0.0] * len(xq)},
+    tolerance=1e-13,
+    tolerance_reason=_DENSITY_TOLERANCE.format(bound="1.2e-14") + "SciPy's worst error is 1.7e-15",
+    grid_description=(
+        "Clouds with (-a, b), (a, -b) and (-a, -b) beside every (a, b), which makes the coordinates uncorrelated: 32 points from (0.5, 1), (1.5, 0.25), (2.25, 1.75) and (0.125, 3) with their quarter turns, "
+        "hx = hy = 0.4, 0.5, 1, 3; the lattice of 5 x 5 whole numbers, hx = hy = 1, 2; the 32 points with y and hy divided by 4, hx = 0.5, 1; the 32 points with h = 0.5, all times 2^-500 and 2^500, "
+        "and moved by (d, -d), d = 1e4, 2^27, 2^40. Five places each"
+    ),
+    grid=_gaussian_kde_2d_grid,
+    mpmath_fn=_mp_gaussian_kde_2d,
+    scipy_name="scipy.stats.gaussian_kde",
+    scipy_fn=_sc_gaussian_kde_2d,
+)
+
+
 # Integrals of a function of one or two variables (roadmap step 4, part 104). The
 # integrand is an input: a code for its formula and its two parameters p and q, so a
 # crate's check evaluates the same formula (crates/integrands). The exact value is the
@@ -20844,6 +21403,2068 @@ SPLPREP_SMOOTH = Spec(
 )
 
 
+# --- interpolation: BPoly, CloughTocher2DInterpolator (roadmap step 4, part 108) ---
+#
+# BPoly is a rational function of its inputs: exact fractions again, rounded once.
+
+
+def _bernstein(t, k: int, j: int):
+    return math.comb(k, j) * t**j * (1 - t) ** (k - j)
+
+
+def _bernstein_differences(rows: list[list], h, nu: int) -> list[list]:
+    """The Bernstein coefficients of the nu-th derivative from those of a polynomial of degree
+    k on an interval of width h: k! / (k - nu)! / h^nu times their nu-th differences. Each
+    coefficient is a row of its parts, so that the parts stay apart."""
+    k = len(rows) - 1
+    for _ in range(nu):
+        rows = [[b - a for a, b in zip(p, q, strict=True)] for p, q in itertools.pairwise(rows)]
+    factor = Fraction(math.perm(k, nu)) / h**nu
+    return [[factor * v for v in row] for row in rows]
+
+
+def _bpoly_pieces(c, x) -> list[list[list[Fraction]]]:
+    """Per interval the Bernstein coefficients c_j, as c_0 and the steps c_(l+1) - c_l up to j:
+    a derivative then has no part of the size of c_0."""
+    m = len(x) - 1
+    pieces = []
+    for i in range(m):
+        column = c[i::m]
+        steps = [b - a for a, b in itertools.pairwise(column)]
+        pieces.append(
+            [
+                [column[0], *(s if k < j else Fraction(0) for k, s in enumerate(steps))]
+                for j in range(len(column))
+            ]
+        )
+    return pieces
+
+
+def _hermite_pieces(x, y, dy, ddy) -> list[list[list[Fraction]]]:
+    """Per interval the Bernstein coefficients of the polynomial with the given values, first
+    and (unless ddy is empty) second derivatives at both ends, in the parts y_i, y_(i+1) - y_i
+    and the derivatives' terms: p^(r)(0) = k! / (k - r)! times the r-th difference at the end."""
+    pieces = []
+    for i, h in enumerate(b - a for a, b in itertools.pairwise(x)):
+        step, k = y[i + 1] - y[i], 5 if ddy else 3
+        s, t = h * dy[i] / k, h * dy[i + 1] / k
+        zero = Fraction(0)
+        if ddy:
+            u, v = (h * h * w / (k * (k - 1)) for w in (ddy[i], ddy[i + 1]))
+            pieces.append(
+                [
+                    [y[i], zero, zero, zero, zero, zero],
+                    [y[i], zero, s, zero, zero, zero],
+                    [y[i], zero, 2 * s, u, zero, zero],
+                    [y[i], step, zero, zero, -2 * t, v],
+                    [y[i], step, zero, zero, -t, zero],
+                    [y[i], step, zero, zero, zero, zero],
+                ]
+            )
+        else:
+            pieces.append(
+                [
+                    [y[i], zero, zero, zero],
+                    [y[i], zero, s, zero],
+                    [y[i], step, zero, -t],
+                    [y[i], step, zero, zero],
+                ]
+            )
+    return pieces
+
+
+def _bernstein_values(pieces, x, xq, nu: int) -> list[mpmath.mpf]:
+    out = []
+    for q in xq:
+        i = _piece(x, q)
+        h = x[i + 1] - x[i]
+        c = [sum(row) for row in _bernstein_differences(pieces[i], h, nu)]
+        t, k = (q - x[i]) / h, len(c) - 1
+        out.append(_mp_fraction(sum(v * _bernstein(t, k, j) for j, v in enumerate(c))))
+    return out
+
+
+def _bernstein_sizes(rows) -> list[mpmath.mpf]:
+    return [_mp_fraction(sum(abs(v) for v in row)) for row in rows]
+
+
+def _bernstein_scales(pieces, x, xq, nu: int) -> list[float]:
+    """The largest size of a Bernstein coefficient of the derivative on the interval, which
+    bounds it there, a size being the sum of the absolute parts; outside the data the sum of
+    the sizes times the absolute Bernstein polynomials, if that is larger."""
+    out = []
+    for q in xq:
+        i = _piece(x, q)
+        h = x[i + 1] - x[i]
+        sizes = _bernstein_sizes(_bernstein_differences(pieces[i], h, nu))
+        t, k = _mp_fraction((q - x[i]) / h), len(sizes) - 1
+        s = mpmath.fsum(v * abs(_bernstein(t, k, j)) for j, v in enumerate(sizes))
+        out.append(_round_up(max(s, *sizes)))
+    return out
+
+
+def _mp_bpoly(c, x, xq, nu) -> list[mpmath.mpf]:
+    c, x, xq = _exact(c), _exact(x), _exact(xq)
+    return _bernstein_values(_bpoly_pieces(c, x), x, xq, int(nu))
+
+
+def _bpoly_scales(c, x, xq, nu) -> dict:
+    c, x, xq = _exact(c), _exact(x), _exact(xq)
+    with mpmath.workdps(40):
+        return {"y": _bernstein_scales(_bpoly_pieces(c, x), x, xq, int(nu))}
+
+
+def _sc_bpoly(c, x, xq, nu) -> list[float]:
+    return _sc_or_nan(lambda: sp.BPoly(np.reshape(c, (-1, len(x) - 1)), x)(xq, int(nu)), len(xq))
+
+
+def _mp_bpoly_hermite(x, y, dy, ddy, xq, nu=0) -> list[mpmath.mpf]:
+    x, y, dy, ddy, xq = map(_exact, (x, y, dy, ddy, xq))
+    return _bernstein_values(_hermite_pieces(x, y, dy, ddy), x, xq, int(nu))
+
+
+def _bpoly_hermite_scales(x, y, dy, ddy, xq, nu=0) -> dict:
+    x, y, dy, ddy, xq = map(_exact, (x, y, dy, ddy, xq))
+    with mpmath.workdps(40):
+        return {"y": _bernstein_scales(_hermite_pieces(x, y, dy, ddy), x, xq, int(nu))}
+
+
+def _sc_from_derivatives(x, y, dy, ddy) -> sp.BPoly:
+    return sp.BPoly.from_derivatives(x, np.transpose([y, dy, ddy] if ddy else [y, dy]))
+
+
+def _sc_bpoly_hermite(x, y, dy, ddy, xq, nu=0) -> list[float]:
+    return _sc_or_nan(lambda: _sc_from_derivatives(x, y, dy, ddy)(xq, int(nu)), len(xq))
+
+
+def _bernstein_primitive(c, t):
+    """The integral from 0 to t: a polynomial of degree k + 1 whose Bernstein coefficients are
+    the running sums of the c_j over k + 1."""
+    k = len(c)
+    sums = [Fraction(0), *itertools.accumulate(c)]
+    return sum(v / k * _bernstein(t, k, j) for j, v in enumerate(sums))
+
+
+def _mp_bpoly_hermite_integral(x, y, dy, ddy, a, b) -> list[mpmath.mpf]:
+    x, y, dy, ddy = map(_exact, (x, y, dy, ddy))
+    pieces = _hermite_pieces(x, y, dy, ddy)
+    out = []
+    for lo, hi in zip(_exact(a), _exact(b), strict=True):
+        total = Fraction(0)
+        for i, u, v in _integral_pieces(x, min(lo, hi), max(lo, hi)):
+            h, c = x[i + 1] - x[i], [sum(row) for row in pieces[i]]
+            total += h * (_bernstein_primitive(c, v / h) - _bernstein_primitive(c, u / h))
+        out.append(_mp_fraction(total if lo <= hi else -total))
+    return out
+
+
+def _bpoly_hermite_integral_scales(x, y, dy, ddy, a, b) -> dict:
+    x, y, dy, ddy = map(_exact, (x, y, dy, ddy))
+    out = []
+    with mpmath.workdps(40):
+        pieces = _hermite_pieces(x, y, dy, ddy)
+        for lo, hi in zip(_exact(a), _exact(b), strict=True):
+            total = mpmath.mpf(0)
+            for i, _, v in _integral_pieces(x, min(lo, hi), max(lo, hi)):
+                total += _mp_fraction(v) * max(_bernstein_sizes(pieces[i]))
+            out.append(_round_up(total))
+    return {"y": out}
+
+
+def _sc_bpoly_hermite_integral(x, y, dy, ddy, a, b) -> list[float]:
+    def run():
+        s = _sc_from_derivatives(x, y, dy, ddy)
+        return [s.integrate(lo, hi) for lo, hi in zip(a, b, strict=True)]
+
+    return _sc_or_nan(run, len(a))
+
+
+# Clough and Tocher's interpolant (R. W. Clough, J. L. Tocher, 1965) as SciPy documents it: on
+# the Delaunay triangles of the points a C1 function, cubic on each third of a triangle, whose
+# gradients at the points minimise the curvature (G. M. Nielson, Math. Comp. 40, 1983; R. J.
+# Renka, A. K. Cline, Rocky Mountain J. Math. 14, 1984). The triangles are found exactly, the
+# gradients solve a linear system, and every length is taken between points of the data.
+
+
+def _delaunay(px, py) -> list[tuple[int, int, int]]:
+    """The Delaunay triangles, counterclockwise: the faces of the lower hull of the points
+    lifted to x^2 + y^2, decided exactly. Where four points lie on a circle and either diagonal
+    will do, a lift by an amount too small for anything else picks one."""
+    n = len(px)
+    span = max(max(px) - min(px), max(py) - min(py))
+    tiny = span**2 / Fraction(10) ** 300
+    heights = [(px[i] - px[0]) ** 2 + (py[i] - py[0]) ** 2 + tiny * (i * i % 7) for i in range(n)]
+    lifted = list(zip(px, py, heights, strict=True))
+    triangles = []
+    for a, b, c in itertools.combinations(range(n), 3):
+        u, v = (tuple(q - p for p, q in zip(lifted[a], lifted[k], strict=True)) for k in (b, c))
+        area = u[0] * v[1] - u[1] * v[0]
+        if area == 0:
+            continue
+        if area < 0:
+            b, c, u, v, area = c, b, v, u, -area
+        # The plane through the three lifted points, height = slope_x dx + slope_y dy.
+        sx, sy = (u[2] * v[1] - u[1] * v[2]) / area, (u[0] * v[2] - u[2] * v[0]) / area
+        if all(
+            q[2] - lifted[a][2] > sx * (q[0] - px[a]) + sy * (q[1] - py[a])
+            for k, q in enumerate(lifted)
+            if k not in (a, b, c)
+        ):
+            triangles.append((a, b, c))
+    return triangles
+
+
+def _curvature_system(px, py, z, edges):
+    """Rows and right-hand sides of the equations for the gradients g_i = (g_2i, g_2i+1). Along
+    an edge e = p_j - p_i of length L the cubic with these end slopes has the bending energy
+    int w''^2 = 4 / L^3 ((e g_i)^2 + (e g_i)(e g_j) + (e g_j)^2 - 3 D e (g_i + g_j) + 3 D^2),
+    D = z_j - z_i; its sum over all edges is smallest where, for every i,
+    sum_j e (2 e g_i + e g_j) / L^3 = sum_j 3 D e / L^3."""
+    rows, rhs = [{} for _ in range(2 * len(px))], [[mpmath.mpf(0)] for _ in range(2 * len(px))]
+    for i, j in edges:
+        e = [_mp_fraction(q[j] - q[i]) for q in (px, py)]
+        rise = _mp_fraction(z[j] - z[i])
+        cube = mpmath.hypot(*e) ** 3
+        for a, b in ((i, j), (j, i)):  # e and D change sign together
+            for r in (0, 1):
+                for s in (0, 1):
+                    w = e[r] * e[s] / cube
+                    row = rows[2 * a + r]
+                    row[2 * a + s] = row.get(2 * a + s, 0) + 2 * w
+                    row[2 * b + s] = row.get(2 * b + s, 0) + w
+                rhs[2 * a + r][0] += 3 * rise * e[r] / cube
+    return rows, rhs
+
+
+def _triangle_edges(triangles) -> list[tuple[int, int]]:
+    return sorted({tuple(sorted(e)) for t in triangles for e in itertools.combinations(t, 2)})
+
+
+def _curvature_gradients(px, py, z, triangles) -> list[tuple[mpmath.mpf, mpmath.mpf]]:
+    solution = _solve_rows(*_curvature_system(px, py, z, _triangle_edges(triangles)))
+    return [(a[0], b[0]) for a, b in itertools.batched(solution, 2)]
+
+
+def _barycentric(px, py, triangle, x, y) -> list[Fraction]:
+    a, b, c = triangle
+
+    def area(i, j):
+        return (px[i] - x) * (py[j] - y) - (px[j] - x) * (py[i] - y)
+
+    parts = [area(b, c), area(c, a), area(a, b)]
+    return [p / sum(parts) for p in parts]
+
+
+def _clough_tocher_net(px, py, z, gradients, triangles, triangle, sizes=False):
+    """Bezier ordinates of the element, relative to z at the first corner: the value at Q, the
+    three next to Q on the spokes, the three next to the corners on the spokes, the three
+    inner ones and the six on the edges. Q is the centroid. The ordinates on the edges and next to
+    the corners are fixed by z and the gradients. The derivative along an edge's far side d is
+    linear between its ends, which fixes the inner ordinate m_k opposite corner k; d joins the
+    two corners opposite the edge, or, on the hull, runs from the middle of the edge to the
+    corner opposite. C1 across the spokes gives the rest (P. Alfeld, CAGD 1, 1984; G. Farin,
+    CAGD 3, 1986). With sizes=True the sum of the absolute terms of each instead."""
+    corners = [[_mp_fraction(v[k] - v[triangle[0]]) for v in (px, py)] for k in triangle]
+    g = [gradients[k] for k in triangle]
+    f = [_mp_fraction(z[k] - z[triangle[0]]) for k in triangle]
+    if sizes:
+        f = [abs(v) for v in f]
+
+    def along(v, w):
+        return mpmath.hypot(*v) * mpmath.hypot(*w) if sizes else v[0] * w[0] + v[1] * w[1]
+
+    def times(w, v):
+        return abs(w) * v if sizes else w * v
+
+    def minus(v, w):
+        return [v[0] - w[0], v[1] - w[1]]
+
+    centre = [mpmath.fsum(p[r] for p in corners) / 3 for r in (0, 1)]
+    near = [f[k] + along(g[k], minus(centre, corners[k])) / 3 for k in range(3)]
+    inner, edge = [], {}
+    for k in range(3):
+        i, j = (k + 1) % 3, (k + 2) % 3
+        e = minus(corners[j], corners[i])
+        middle = [(corners[i][r] + corners[j][r]) / 2 for r in (0, 1)]
+        ends = {triangle[i], triangle[j]}
+        across = [t for t in triangles if ends < set(t) and t != triangle]
+        if across:
+            (far,) = set(across[0]) - ends
+            d = [_mp_fraction(v[far] - v[triangle[k]]) for v in (px, py)]
+        else:
+            d = minus(corners[k], middle)
+        # d = alpha (Q - middle) + tau e
+        q = minus(centre, middle)
+        det = q[0] * e[1] - q[1] * e[0]
+        alpha = (d[0] * e[1] - d[1] * e[0]) / det
+        tau = (q[0] * d[1] - q[1] * d[0]) / det
+        edge[i, j] = f[i] + along(g[i], e) / 3
+        edge[j, i] = f[j] + along(g[j], minus([0, 0], e)) / 3
+        cross = (along(g[i], d) + along(g[j], d)) / 6
+        inner.append(
+            times(1 / alpha, cross)
+            + times((alpha / 2 + tau) / alpha, edge[i, j])
+            + times((alpha / 2 - tau) / alpha, edge[j, i])
+        )
+    spoke = [(inner[(k + 1) % 3] + inner[(k + 2) % 3] + near[k]) / 3 for k in range(3)]
+    return f, near, inner, edge, spoke, mpmath.fsum(spoke) / 3
+
+
+def _clough_tocher_places(px, py, xq, yq):
+    """The triangles, and for each point the one that holds it with the point's coordinates in
+    it: on an edge either one will do, because the function is continuous."""
+    triangles = _delaunay(px, py)
+    places = []
+    for x, y in zip(xq, yq, strict=True):
+        each = ((t, _barycentric(px, py, t, x, y)) for t in triangles)
+        places.append(next((t, w) for t, w in each if min(w) >= 0))
+    return triangles, places
+
+
+def _clough_tocher_values(px, py, z, gradients, triangles, places) -> list[mpmath.mpf]:
+    out = []
+    for triangle, w in places:
+        f, near, inner, edge, spoke, centre = _clough_tocher_net(
+            px, py, z, gradients, triangles, triangle
+        )
+        k = min(range(3), key=lambda k: w[k])  # the point is in the third opposite corner k
+        i, j = (k + 1) % 3, (k + 2) % 3
+        a, b, c = (_mp_fraction(v) for v in (w[i] - w[k], w[j] - w[k], 3 * w[k]))
+        value = (
+            a**3 * f[i] + b**3 * f[j] + c**3 * centre
+            + 3 * (a * a * b * edge[i, j] + a * b * b * edge[j, i])
+            + 3 * c * (a * a * near[i] + b * b * near[j])
+            + 3 * c * c * (a * spoke[i] + b * spoke[j])
+            + 6 * a * b * c * inner[k]
+        )  # fmt: skip
+        out.append(_mp_fraction(z[triangle[0]]) + value)
+    return out
+
+
+def _mp_clough_tocher(px, py, z, xq, yq) -> list[mpmath.mpf]:
+    px, py, z, xq, yq = map(_exact, (px, py, z, xq, yq))
+    triangles, places = _clough_tocher_places(px, py, xq, yq)
+    gradients = _curvature_gradients(px, py, z, triangles)
+    return _clough_tocher_values(px, py, z, gradients, triangles, places)
+
+
+def _clough_tocher_size(px, py, z, gradients, triangles, triangle) -> mpmath.mpf:
+    """|z| at the first corner plus the largest size of an ordinate relative to it, a size
+    being the sum of the absolute terms (lengths for the products of vectors)."""
+    f, near, inner, edge, spoke, _ = _clough_tocher_net(
+        px, py, z, gradients, triangles, triangle, sizes=True
+    )
+    return abs(_mp_fraction(z[triangle[0]])) + max(*f, *near, *inner, *edge.values(), *spoke)
+
+
+def _clough_tocher_scales(px, py, z, xq, yq) -> dict:
+    px, py, z, xq, yq = map(_exact, (px, py, z, xq, yq))
+    with mpmath.workdps(40):
+        triangles, places = _clough_tocher_places(px, py, xq, yq)
+        data = (px, py, z, _curvature_gradients(px, py, z, triangles), triangles)
+        return {"y": [_round_up(_clough_tocher_size(*data, t)) for t, _ in places]}
+
+
+_GRADIENT_TOL = 1e-14
+
+
+def _sc_clough_tocher(px, py, z, xq, yq) -> list[float]:
+    points = np.column_stack([px, py])
+    try:
+        f = sp.CloughTocher2DInterpolator(points, z, tol=_GRADIENT_TOL, maxiter=100_000)
+    except RuntimeError:  # Qhull found the points flat
+        return [math.nan] * len(xq)
+    return [float(v) for v in f(xq, yq)]
+
+
+# Clouds of points on a grid of 1/64, so that they can be moved and stretched exactly; no four
+# points of one lie on a circle with no other inside, or its triangles would not be the only ones.
+_CLOUDS = {
+    "three": ((0.0, 4.0, 1.0), (0.0, 1.0, 3.0)),
+    "four": ((0.0, 4.0, 3.5, 0.5), (0.0, 0.5, 3.0, 2.5)),
+    "five": ((0.0, 1.0, 0.25, 1.25, 0.625), (0.0, 0.125, 1.0, 1.125, 0.5)),  # finding 130's
+    "eight": (
+        (0.0, 1.5, 3.25, 0.75, 2.125, 3.5, 1.0, 2.75),
+        (0.25, 0.0, 0.5, 1.625, 1.875, 2.25, 3.0, 3.375),
+    ),
+    "uneven": (
+        (0.0, 4.0, 4.25, 0.25, 1.0, 1.125, 1.0625, 1.1875),
+        (0.0, 0.25, 4.0, 3.75, 1.0, 1.0625, 1.1875, 1.25),
+    ),
+    "flat": (
+        (0.0, 7.0, 15.0, 24.0, 32.0, 4.0, 12.0, 20.0, 29.0),
+        (0.0, 0.25, 0.0625, 0.375, 0.125, 1.0, 1.25, 1.0625, 1.375),
+    ),
+    "twenty": (
+        tuple((37 * i % 64) / 16 for i in range(20)),
+        tuple((23 * i * i + 11 * i + 5) % 61 / 16 for i in range(20)),
+    ),
+}
+_LATTICE = (
+    tuple(float(i % 4) for i in range(16)),
+    tuple(float(i // 4) for i in range(16)),
+)
+
+
+def _uneven_heights(n: int) -> tuple[float, ...]:
+    return tuple(((6101 * i + 217) % 1000) / 500 - 1 for i in range(n))
+
+
+def _plane(px, py) -> tuple[float, ...]:
+    return tuple(5 + 2 * x - 3 * y for x, y in zip(px, py, strict=True))
+
+
+_WEIGHTS = ((4, 2, 2), (1, 1, 6), (3, 4, 1), (5, 1, 2), (2, 3, 3))
+
+
+def _cloud_queries(px, py) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """A point in each triangle (in eight of them, spread evenly, if there are more), at
+    changing places, then the middle of an edge inside and of one on the hull, and a data
+    point."""
+    triangles = _delaunay(_exact(px), _exact(py))
+    some = triangles[:: -(-len(triangles) // 8)]
+    points = [
+        tuple(
+            float(sum(w * Fraction(v[k]) for w, k in zip(_WEIGHTS[n % 5], t, strict=True)) / 8)
+            for v in (px, py)
+        )
+        for n, t in enumerate(some)
+    ]
+    edges = [e for t in triangles for e in itertools.combinations(sorted(t), 2)]
+    inner = [e for e in edges if edges.count(e) == 2]
+    hull = [e for e in edges if edges.count(e) == 1]
+    for i, j in (*inner[:1], *hull[:1]):
+        points.append(tuple(float((Fraction(v[i]) + Fraction(v[j])) / 2) for v in (px, py)))
+    points.append((px[-1], py[-1]))
+    return tuple(p[0] for p in points), tuple(p[1] for p in points)
+
+
+def _cloud(px, py, z, size=1.0, move=(0.0, 0.0), z_size=1.0, z_move=0.0):
+    """One point of a dataset: the cloud times `size` and moved, z times z_size and moved."""
+    queries = _cloud_queries(px, py)
+    px, py, *queries = (
+        tuple(size * v + move[axis] for v in part)
+        for part, axis in ((px, 0), (py, 1), (queries[0], 0), (queries[1], 1))
+    )
+    return px, py, tuple(z_size * v + z_move for v in z), *queries
+
+
+def _clough_tocher_grid():
+    clouds = [(*c, _uneven_heights(len(c[0]))) for c in _CLOUDS.values()]
+    x, y = _CLOUDS["eight"]
+    bowl = tuple(a * a + a * b - b * b / 2 for a, b in zip(x, y, strict=True))
+    eight = (x, y, _uneven_heights(8))
+    return [
+        *(_cloud(*c) for c in clouds),
+        *(_cloud(*c, _plane(*c)) for c in (*_CLOUDS.values(), _LATTICE)),
+        _cloud(x, y, bowl),
+        *(_cloud(*eight, size=2.0**k, z_size=2.0**k) for k in (-332, -20, 20, 332)),
+        *(_cloud(*eight, size=2.0**k, z_size=2.0**k) for k in (-366, -358, 340, 366)),
+        *(_cloud(*eight, size=2.0**k) for k in (-332, -20)),
+        *(_cloud(*eight, z_size=2.0**k) for k in (20, 332, 1000)),
+        *(_cloud(*eight, z_move=v) for v in (1e4, 1e8)),
+    ]
+
+
+def _clough_tocher_offset_grid():
+    points = []
+    for name in ("five", "eight", "twenty"):
+        x, y = _CLOUDS[name]
+        for z in (_uneven_heights(len(x)), _plane(x, y)):
+            points.extend(_cloud(x, y, z, move=(v, -v)) for v in (100.0, 1e4, 1e6, 1e8))
+    x, y = _CLOUDS["eight"]
+    # A survey: 200 m across, eastings and northings in metres.
+    points.append(_cloud(x, y, _uneven_heights(8), size=64.0, move=(5e5, 5.4e6), z_size=100.0))
+    x, y = _CLOUDS["five"]
+    points.append(_cloud(x, y, _plane(x, y), size=2.0**-6, move=(1e10, -1e10)))  # finding 130's
+    return points
+
+
+_BPOLY_COEFFICIENTS = tuple(((3301 * i + 407) % 1000) / 250 - 2 for i in range(21))
+_UNIT_INTERVAL = (0.0, 1.0)
+_UNIT_POINTS = (0.5, 0.2, 0.9, 0.03, 0.65, 0.0, 1.0)
+
+
+def _bpoly_grid():
+    cases = [
+        (_BPOLY_COEFFICIENTS[: k + 1], _UNIT_INTERVAL, _UNIT_POINTS) for k in (1, 2, 3, 5, 10, 20)
+    ]
+    quintic = _BPOLY_COEFFICIENTS[:6]
+    cases += [(_times(quintic, s), _UNIT_INTERVAL, _UNIT_POINTS) for s in ("1e-300", "1e300")]
+    cases += [(_plus(quintic, v), _UNIT_INTERVAL, _UNIT_POINTS) for v in (1e4, 1e8)]
+    x = _CURVES["uneven5"][0]
+    for breaks in (x, _times(x, "1e-100"), _times(x, "1e100"), _plus(x, 2.0**27)):
+        points = (*_inner_points(breaks), *_outer_points(breaks))
+        cases.append((_BPOLY_COEFFICIENTS[:16], breaks, points))
+    return [
+        # Beyond the degree a derivative is 0; of a piecewise cubic the second one jumps.
+        (c, x, xq[: len(x) - 1] if nu and len(x) > 2 else xq, float(nu))
+        for c, x, xq in cases
+        for nu in range(min(3, len(c)))
+    ]
+
+
+def _derivative_data(n: int, k: int) -> tuple[float, ...]:
+    return tuple(((4447 * k * i + 1231 * k) % 1000) / 200 - 2.5 for i in range(n))
+
+
+def _hermite_cases():
+    """(x, y, first derivatives, second derivatives, empty for the cubic): the derivatives are
+    scaled with the data."""
+
+    def both(x, y, x_size="1", y_size="1"):
+        ratio = Fraction(y_size) / Fraction(x_size)
+        first = _times(_derivative_data(len(x), 1), ratio)
+        yield x, y, first, ()
+        if x_size[-3:] != "160":  # the second derivatives are no doubles there
+            yield x, y, first, _times(_derivative_data(len(x), 2), ratio / Fraction(x_size))
+
+    for x, y in (*_CURVES.values(), _SHORT_CURVES["two"], _SHORT_CURVES["three"]):
+        if len(x) <= 10:
+            yield from both(x, y)
+    x, y = _CURVES["uneven5"]
+    for s in _CURVE_SIZES:
+        yield from both(x, _times(y, s), y_size=s)
+    for s in _CURVE_STEPS:
+        yield from both(_times(x, s), y, x_size=s)
+    x2, y2 = _CURVES["narrow"]
+    for data in (
+        (x, _plus(y, 1e8)),
+        (_plus(x, 2.0**27), y),
+        (x2, _plus(y2, 1e4)),
+        (x2, _plus(y2, 1e8)),
+    ):
+        yield from both(*data)
+
+
+def _bpoly_hermite_grid():
+    return [(*case, _inner_points(case[0])) for case in _hermite_cases()]
+
+
+def _bpoly_hermite_extrapolate_grid():
+    return [
+        (*case, _outer_points(case[0]))
+        for case in _hermite_cases()
+        if max(map(abs, case[1])) < 1e299  # beyond, the scale is no double far outside
+    ]
+
+
+def _bpoly_hermite_derivative_grid():
+    # Beyond the given orders a derivative jumps at the data points.
+    return [
+        (*case, _inner_points(case[0], knots=nu <= (2 if case[3] else 1)), float(nu))
+        for case in _hermite_cases()
+        if 1e-150 < case[0][1] - case[0][0] < 1e150  # beyond, x^-3 is out of range
+        for nu in (1, 2, 3)
+    ]
+
+
+def _bpoly_hermite_integral_grid():
+    return [(*case, *_integral_limits(case[0])) for case in _hermite_cases()]
+
+
+_BERNSTEIN_SCALE = (
+    "largest size of a Bernstein coefficient of {what} on the interval, which bounds {what} there, a size being "
+    "the sum of the absolute parts of the coefficient: {parts}{outside}. Rounded up to three digits"
+)
+_OUTSIDE_SCALE = "; outside the data the sum of the sizes times the absolute Bernstein polynomials, if that is larger"
+_HERMITE_PARTS = (
+    "y_i, y_(i+1) - y_i and the multiples of h y' and h^2 y'' at both ends (h the interval's width)"
+)
+_BPOLY_TOLERANCE = (
+    _INTERPOLATION_TOLERANCE
+    + "What rounding costs is a few units of 2^-53 of the scale for each step of de Casteljau's scheme (R. T. Farouki, V. T. Rajan, "
+    "CAGD 4, 1987), and up to 31 times as much for a careful evaluation in powers of t, whose coefficients at degree 5 are up "
+    "to 31 times as large in all: 31 x 20 x 2^-53 = 6.9e-14. 1e-13, the usual tolerance, is above it (tested, also with a plain double evaluation of "
+    "each kind). "
+)
+_HERMITE_TEXT = (
+    "Piecewise polynomial with given values y and first derivatives dy at the points x (cubic), and given second derivatives ddy "
+    "where ddy is not empty (quintic): scipy.interpolate.BPoly.from_derivatives(x, [[y, dy], ...]) or (x, [[y, dy, ddy], ...])"
+)
+_HERMITE_CASES_TEXT = (
+    "Each data set once cubic and once quintic. Data (n points): even steps (5 and 8), uneven steps (5 and 8), steps growing from 0.001 to 0.3 (7), "
+    "a last step of 0.01 beside steps of 1 to 2 (6), rising (7), partly flat (7), 2 and 3 points; derivatives between -2.5 and 2.5. The uneven 5 points with y times 1e-300, "
+    "1e-160, 1e160 and 1e300, x times 1e-160 (cubic only), 1e-100, 1e100 and 1e160 (cubic only), the derivatives scaled "
+    "alike, y + 1e8 and x + 2^27; the data with the narrow last step with y + 1e4 and y + 1e8"
+)
+_HERMITE_INPUTS = ("x", "y", "dy", "ddy")
+
+BPOLY = Spec(
+    name="bpoly",
+    description=(
+        "Piecewise polynomial in the Bernstein basis (scipy.interpolate.BPoly(c, x)(xq, nu)): on [x_i, x_(i+1)], with t = (xq - x_i) / (x_(i+1) - x_i), "
+        "the sum over j of c_(j,i) binom(k, j) t^j (1 - t)^(k - j), or its derivative of order nu. c is listed row by row (all "
+        "intervals for j = 0, then for j = 1, ...); the degree k is its length over the number of intervals, minus 1. Outside "
+        "the breakpoints x the first or last polynomial goes on"
+    ),
+    inputs=("c", "x", "xq", "nu"),
+    scale_formulas=(
+        (
+            "y",
+            _BERNSTEIN_SCALE.format(
+                what="the derivative",
+                parts="c_0 and the steps c_(j+1) - c_j, so that a derivative has no part of the size of c_0",
+                outside=_OUTSIDE_SCALE,
+            ),
+        ),
+    ),
+    scale_fn=_bpoly_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _INTERPOLATION_TOLERANCE
+        + "What rounding costs is a few units of 2^-53 of the scale for each step of de Casteljau's scheme (R. T. Farouki, V. T. Rajan, "
+        "CAGD 4, 1987), at degree 20 below 7e-15; 1e-13, the usual tolerance, is above it (tested, also with a plain "
+        "double evaluation). SciPy's worst error is 5.5e-16"
+    ),
+    grid_description=(
+        "nu = 0, 1, 2 (up to the degree). One interval [0, 1]: degrees 1, 2, 3, 5, 10 and 20 with coefficients between -2 and 2, and degree 5 with c "
+        "times 1e-300 and 1e300, c + 1e4 and c + 1e8, at xq = 0.5, 0.2, 0.9, 0.03, 0.65, 0 and 1. Four uneven intervals, cubic: "
+        "as they are, x times 1e-100 and 1e100, x + 2^27; for nu = 0 at a point in every interval, at the first, the middle and the last "
+        "breakpoint and at 0.5, 3 and 20 widths of the end interval and half the range beyond each end, for nu = 1 and 2 at the points in the intervals"
+    ),
+    grid=_bpoly_grid,
+    mpmath_fn=_mp_bpoly,
+    scipy_name="scipy.interpolate.BPoly",
+    scipy_fn=_sc_bpoly,
+)
+
+BPOLY_HERMITE = Spec(
+    name="bpoly_hermite",
+    description=f"{_HERMITE_TEXT}. Output: its values at the points xq, all within the data",
+    inputs=(*_HERMITE_INPUTS, "xq"),
+    scale_formulas=(
+        (
+            "y",
+            _BERNSTEIN_SCALE.format(what="the polynomial", parts=_HERMITE_PARTS, outside=""),
+        ),
+    ),
+    scale_fn=_bpoly_hermite_scales,
+    tolerance=1e-13,
+    tolerance_reason=_BPOLY_TOLERANCE + "SciPy's worst error is 2.7e-16",
+    grid_description=f"{_HERMITE_CASES_TEXT}. {_INNER_TEXT}",
+    grid=_bpoly_hermite_grid,
+    mpmath_fn=_mp_bpoly_hermite,
+    scipy_name="scipy.interpolate.BPoly.from_derivatives",
+    scipy_fn=_sc_bpoly_hermite,
+)
+
+BPOLY_HERMITE_EXTRAPOLATE = Spec(
+    name="bpoly_hermite_extrapolate",
+    description=(
+        f"{_HERMITE_TEXT}. Output: its values at the points xq outside the data, where the first or last polynomial goes on"
+    ),
+    inputs=(*_HERMITE_INPUTS, "xq"),
+    scale_formulas=(
+        (
+            "y",
+            _BERNSTEIN_SCALE.format(
+                what="the polynomial", parts=_HERMITE_PARTS, outside=_OUTSIDE_SCALE
+            ),
+        ),
+    ),
+    scale_fn=_bpoly_hermite_scales,
+    tolerance=1e-13,
+    tolerance_reason=_BPOLY_TOLERANCE + "SciPy's worst error is 2.1e-16",
+    grid_description=f"{_HERMITE_CASES_TEXT}; without y times 1e300, where the scale is no double far outside. {_OUTER_TEXT}",
+    grid=_bpoly_hermite_extrapolate_grid,
+    mpmath_fn=_mp_bpoly_hermite,
+    scipy_name="scipy.interpolate.BPoly.from_derivatives",
+    scipy_fn=_sc_bpoly_hermite,
+)
+
+BPOLY_HERMITE_DERIVATIVE = Spec(
+    name="bpoly_hermite_derivative",
+    description=f"{_HERMITE_TEXT}. Output: its derivative of order nu at the points xq within the data",
+    inputs=(*_HERMITE_INPUTS, "xq", "nu"),
+    scale_formulas=(
+        (
+            "y",
+            _BERNSTEIN_SCALE.format(what="the derivative", parts=_HERMITE_PARTS, outside="")
+            + ". y_i itself is in no coefficient of a derivative, so its distance from 0 allows nothing",
+        ),
+    ),
+    scale_fn=_bpoly_hermite_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _BPOLY_TOLERANCE
+        + "SciPy fails 18 points, all those with y + 1e4 and y + 1e8 (up to 7.4e-7): it adds y to the derivatives' terms before it takes "
+        "the differences; its worst error elsewhere is 1.5e-14"
+    ),
+    grid_description=(
+        f"nu = 1, 2, 3. {_HERMITE_CASES_TEXT}; without x times 1e-160 and 1e160, where the third derivative is "
+        f"no double. {_INNER_TEXT}; the data points only up to the order of the derivatives given, beyond which it jumps there"
+    ),
+    grid=_bpoly_hermite_derivative_grid,
+    mpmath_fn=_mp_bpoly_hermite,
+    scipy_name="scipy.interpolate.BPoly.from_derivatives",
+    scipy_fn=_sc_bpoly_hermite,
+)
+
+BPOLY_HERMITE_INTEGRAL = Spec(
+    name="bpoly_hermite_integral",
+    description=f"{_HERMITE_TEXT}. Output: its integrals from a_i to b_i, limits within the data",
+    inputs=(*_HERMITE_INPUTS, "a", "b"),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "sum over the intervals on the way of the distance from the interval's left end to the upper limit in it, times the largest "
+                f"size of a Bernstein coefficient there, a size being the sum of the absolute parts of the coefficient: {_HERMITE_PARTS}. Rounded up "
+                "to three digits"
+            ),
+        ),
+    ),
+    scale_fn=_bpoly_hermite_integral_scales,
+    tolerance=1e-13,
+    tolerance_reason=_BPOLY_TOLERANCE + "SciPy's worst error is 3.2e-16",
+    grid_description=(
+        f"{_HERMITE_CASES_TEXT}. Limits: the whole range, part of the first interval, from the first to the last interval, the same backwards, and from one "
+        "data point to the next"
+    ),
+    grid=_bpoly_hermite_integral_grid,
+    mpmath_fn=_mp_bpoly_hermite_integral,
+    scipy_name="scipy.interpolate.BPoly.from_derivatives",
+    scipy_fn=_sc_bpoly_hermite_integral,
+)
+
+_CLOUGH_TOCHER_TEXT = (
+    "Clough and Tocher's interpolant through the values z at the points (px, py) (scipy.interpolate.CloughTocher2DInterpolator(points, z, tol=1e-14)), at the "
+    "points (xq, yq), all inside the hull or on it. It lives on the Delaunay triangles of the points: cubic on each third of a triangle (cut at "
+    "the centroid), with continuous first derivatives. Its gradients at the points are those for which the bending energy, summed over the "
+    "edges of the triangles, is smallest (Nielson 1983; Renka and Cline 1984). The derivative across an edge is linear along it, in the direction from one triangle's centroid to the other's "
+    "(on the hull: from the middle of the edge to the corner opposite), SciPy's choice, which the crates follow. The gradients come from an iteration that stops when a sweep changes them by less than "
+    "tol, relative to their size or to 1 if they are smaller; every function is asked for tol = 1e-14. The reference is the limit, without an iteration. "
+    "No rescaling of the coordinates (SciPy's default)"
+)
+_CLOUGH_TOCHER_SCALE = (
+    "|z| at the triangle's first corner plus the largest size of a Bezier ordinate relative to it, a size being the sum of its absolute terms: "
+    "differences of z, and gradients times lengths in the triangle (for the inner ordinates also the lengths' ratios). The distance of the points from 0 is in none of the "
+    "terms. Rounded up to three digits"
+)
+_CLOUGH_TOCHER_TOLERANCE = (
+    "The function depends on differences of the coordinates only, which double precision takes with one rounding each, so the distance of the points from 0 allows nothing "
+    "(owner, 2026-12-24, question 7). In the long run a sweep of the iteration leaves at most 0.27 of the error on these points (tested), so what remains when it stops is at most 0.27 / 0.73 x 1e-14 of the gradients' "
+    "size (or of 1): 3.7e-15 of the scale. Rounding costs about 20 x 2^-53 of it times the condition of the "
+    "equations for the gradients (componentwise: Higham, Accuracy and Stability of Numerical Algorithms, section 7.2), {condition} at most on this grid, "
+    "so {bound}. 1e-13, the usual tolerance, is above the sum (tested, also with a careful evaluation in double precision, iteration included). "
+)
+_CLOUD_TEXT = "a point in each triangle (in up to 8 of them), the middle of an edge inside and of one on the hull, and a data point"
+
+CLOUGH_TOCHER = Spec(
+    name="clough_tocher",
+    description=_CLOUGH_TOCHER_TEXT,
+    inputs=("px", "py", "z", "xq", "yq"),
+    scale_formulas=(("y", _CLOUGH_TOCHER_SCALE),),
+    scale_fn=_clough_tocher_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _CLOUGH_TOCHER_TOLERANCE.format(condition="20.4", bound="4.6e-14")
+        + "SciPy fails 5 points, coordinates times 2^332 and more (Qhull calls the points flat) and times 2^-358 and 2^-366 (the cube of a length underflows); its worst error elsewhere is 7.5e-16"
+    ),
+    grid_description=(
+        "Clouds of 3, 4, 5, 8, 8 (four of them close together), 9 (32 wide, 1.4 high) and 20 points near 0, each with uneven values and with a plane 5 + 2 x - 3 y; a 4 x 4 lattice with the plane, for which "
+        "the choice among its equally good triangulations does not matter (elsewhere the triangulation is the only one); a quadratic. 8 points with coordinates and values times 2^-332, 2^-20, 2^20, 2^332 (about 1e100), "
+        "2^-366, 2^-358, 2^340 and 2^366 (1e110), coordinates alone times 2^-332 and 2^-20, values alone times 2^20, 2^332 and 2^1000, z + 1e4 and z + 1e8. "
+        f"Points (xq, yq): {_CLOUD_TEXT}"
+    ),
+    grid=_clough_tocher_grid,
+    mpmath_fn=_mp_clough_tocher,
+    scipy_name="scipy.interpolate.CloughTocher2DInterpolator",
+    scipy_fn=_sc_clough_tocher,
+)
+
+CLOUGH_TOCHER_OFFSET = Spec(
+    name="clough_tocher_offset",
+    description=f"{_CLOUGH_TOCHER_TEXT}. Points far from 0 compared with their distances",
+    inputs=("px", "py", "z", "xq", "yq"),
+    scale_formulas=(("y", _CLOUGH_TOCHER_SCALE),),
+    scale_fn=_clough_tocher_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _CLOUGH_TOCHER_TOLERANCE.format(condition="8.4", bound="1.9e-14")
+        + "SciPy fails 7 points: moved by 1e4 to 1e8 it loses digits, and from 1e6 on Qhull can find triangles that are not Delaunay's, because it squares the coordinates as "
+        "they are (then errors of up to 0.36 of the scale; a plane comes out right all the same); its worst error elsewhere is 1.6e-14"
+    ),
+    grid_description=(
+        "The clouds of 5, 8 and 20 points of clough_tocher, with uneven values and with the plane, moved by (v, -v) with v = 100, 1e4, 1e6 and 1e8; a survey, 8 points 220 m across at easting 5e5 "
+        "and northing 5.4e6 (metres); the 5 points with the plane, 1/64 in size, moved by (1e10, -1e10). "
+        f"Points (xq, yq): {_CLOUD_TEXT}"
+    ),
+    grid=_clough_tocher_offset_grid,
+    mpmath_fn=_mp_clough_tocher,
+    scipy_name="scipy.interpolate.CloughTocher2DInterpolator",
+    scipy_fn=_sc_clough_tocher,
+)
+
+
+# --- interpolation with B-splines, on grids and between scattered points; quantiles of a
+# distribution given by its cdf; linear constraints (roadmap step 4, part 110) ---
+#
+# As for the splines of part 106 the references are rational functions of the inputs, computed
+# in exact fractions; only the quantiles need mpmath's logarithms and powers.
+
+
+def _knot_interval(t, k: int, q) -> int:
+    """The last i with t_i <= q among the intervals [t_i, t_(i+1)) of positive width from t_k to
+    t_n (n basis functions); the first or last of them outside."""
+    inside = [i for i in range(k, len(t) - k - 1) if t[i] < t[i + 1]]
+    return max((i for i in inside if t[i] <= q), default=inside[0])
+
+
+def _b_spline_basis(t, k: int, i: int, q, nu: int = 0) -> list:
+    """The nu-th derivatives at q of the k + 1 B-splines B_(i-k) .. B_i that are not 0 on
+    [t_i, t_(i+1)), as polynomials of that interval (the recursions of Cox and de Boor)."""
+    values = [Fraction(1)]  # of degree d, for j = i - d .. i
+    for d in range(1, k + 1):
+        last = d > k - nu  # the last nu steps take derivatives
+        new = [Fraction(0)] * (d + 1)
+        for m, v in enumerate(values):
+            left, right = t[i - d + 1 + m], t[i + 1 + m]
+            up, down = (d, -d) if last else (q - left, right - q)
+            new[m + 1] += up * v / (right - left)
+            new[m] += down * v / (right - left)
+        values = new
+    return values
+
+
+def _coefficient_steps(t, c, k: int, i: int, nu: int, sizes=False) -> list:
+    """The coefficients of the nu-th derivative, a spline of degree k - nu, that count on interval
+    i: d_j = k (c_j - c_(j-1)) / (t_(j+k) - t_j), nu times. With sizes=True their sizes: |c_j|, or
+    the absolute differences of the c_j and from then on sums of absolute terms."""
+    rows = [c[j] for j in range(i - k, i + 1)]
+    for r in range(nu):
+        rows = [
+            (abs(b) + abs(a) if sizes and r else b - a)
+            * (k - r)
+            / (t[i + 1 + m] - t[i - k + r + 1 + m])
+            for m, (a, b) in enumerate(itertools.pairwise(rows))
+        ]
+    return [abs(v) for v in rows] if sizes else rows
+
+
+def _mp_b_spline(t, c, k, xq, nu=0) -> list[mpmath.mpf]:
+    t, c, xq, k, nu = _exact(t), _exact(c), _exact(xq), int(k), int(nu)
+    out = []
+    for q in xq:
+        i = _knot_interval(t, k, q)
+        d = _coefficient_steps(t, c, k, i, nu)
+        inner = t[nu : len(t) - nu]
+        b = _b_spline_basis(inner, k - nu, i - nu, q)
+        out.append(_mp_fraction(sum(v * w for v, w in zip(d, b, strict=True))))
+    return out
+
+
+def _b_spline_scales(t, c, k, xq, nu=0) -> dict:
+    t, c, xq, k, nu = _exact(t), _exact(c), _exact(xq), int(k), int(nu)
+    out = []
+    with mpmath.workdps(40):
+        for q in xq:
+            i = _knot_interval(t, k, q)
+            d = _coefficient_steps(t, c, k, i, nu, sizes=True)
+            b = _b_spline_basis(t[nu : len(t) - nu], k - nu, i - nu, q)
+            total = sum(v * abs(w) for v, w in zip(d, b, strict=True))
+            out.append(_round_up(_mp_fraction(max(total, *d))))
+    return {"y": out}
+
+
+def _sc_b_spline(t, c, k, xq, nu=0) -> list[float]:
+    return _sc_or_nan(lambda: sp.BSpline(t, c, int(k))(xq, int(nu)), len(xq))
+
+
+def _running_integral(t, c, k: int, q):
+    """The integral of the spline up to q, but for a constant: a spline of degree k + 1 whose
+    coefficients are the running sums of c_j (t_(j+k+1) - t_j) / (k + 1)."""
+    terms = [v * (t[j + k + 1] - t[j]) / (k + 1) for j, v in enumerate(c)]
+    sums = [Fraction(0), *itertools.accumulate(terms)]
+    i = _knot_interval(t, k, q)
+    b = _b_spline_basis([t[0], *t, t[-1]], k + 1, i + 1, q)
+    return sum(v * w for v, w in zip(sums[i - k : i + 2], b, strict=True))
+
+
+def _mp_b_spline_integral(t, c, k, a, b) -> list[mpmath.mpf]:
+    t, c, k = _exact(t), _exact(c), int(k)
+    return [
+        _mp_fraction(_running_integral(t, c, k, hi) - _running_integral(t, c, k, lo))
+        for lo, hi in zip(_exact(a), _exact(b), strict=True)
+    ]
+
+
+def _b_spline_integral_scales(t, c, k, a, b) -> dict:
+    t, c, k = _exact(t), _exact(c), int(k)
+    out = []
+    with mpmath.workdps(40):
+        for lo, hi in zip(_exact(a), _exact(b), strict=True):
+            lo, hi = min(lo, hi), max(lo, hi)
+            total = Fraction(0)
+            for i in range(_knot_interval(t, k, lo), _knot_interval(t, k, hi) + 1):
+                # From the interval's left end, as for the other splines.
+                total += (min(hi, t[i + 1]) - t[i]) * max(map(abs, c[i - k : i + 1]))
+            out.append(_round_up(_mp_fraction(total)))
+    return {"y": out}
+
+
+def _sc_b_spline_integral(t, c, k, a, b) -> list[float]:
+    def run():
+        s = sp.BSpline(t, c, int(k))
+        return [s.integrate(lo, hi) for lo, hi in zip(a, b, strict=True)]
+
+    return _sc_or_nan(run, len(a))
+
+
+# Splines on a grid. On each axis the interpolating spline is linear in the data, so its value is
+# sum_i w_i(q) z_i with the weights w that solve sum_i w_i B_j(x_i) = B_j(q) for every j.
+
+
+def _axis_knots(x, k: int) -> list[Fraction]:
+    """Not-a-knot: the data points without the (k - 1) / 2 next to each end, for even k the
+    middles between them (FITPACK's choice for s = 0 and make_interp_spline's)."""
+    if k % 2:
+        inner = x[(k + 1) // 2 : len(x) - (k + 1) // 2]
+    else:
+        middles = [(a + b) / 2 for a, b in itertools.pairwise(x)]
+        inner = middles[k // 2 : len(middles) - k // 2]
+    return [*[x[0]] * (k + 1), *inner, *[x[-1]] * (k + 1)]
+
+
+def _axis_equations(x, k: int, q, nu: int = 0) -> tuple[list[dict], list[list]]:
+    """The equations for the weights: row j holds B_j at every data point."""
+    t = _axis_knots(x, k)
+    rows = [{} for _ in x]
+    for col, v in enumerate(x):
+        i = _knot_interval(t, k, v)
+        for j, b in enumerate(_b_spline_basis(t, k, i, v), i - k):
+            if b:
+                rows[j][col] = b
+    i = _knot_interval(t, k, q)
+    rhs = [[Fraction(0)] for _ in x]
+    for j, b in enumerate(_b_spline_basis(t, k, i, q, nu), i - k):
+        rhs[j] = [b]
+    return rows, rhs
+
+
+def _axis_weights(x, k: int, q, nu: int = 0) -> list[Fraction]:
+    return [v[0] for v in _solve_rows(*_axis_equations(x, k, q, nu))]
+
+
+def _grid_sum(weights, values) -> Fraction:
+    """The sum over the grid of the products of the axes' weights and the values."""
+    for w in reversed(weights):
+        values = [_dot(w, line) for line in _rows_of(values, len(w))]
+    return values[0]
+
+
+def _collocation(x, k: int) -> list[dict]:
+    """Row i holds the B-splines that are not 0 at x_i."""
+    columns, _ = _axis_equations(x, k, x[0])
+    return [{j: col[i] for j, col in enumerate(columns) if i in col} for i in range(len(x))]
+
+
+def _spline_sizes(axes, degrees, values, weights, references) -> list[Fraction]:
+    """What rounding is measured by when a spline on a grid is computed: B-splines and elimination
+    solve A c = z with A changed by a few units of 2^-53 of |A|, entry by entry (C. de Boor, A.
+    Pinkus, Numer. Math. 27, 1977: A is totally positive), which moves the value by as many units of
+    |w| |A| |c|, w being the weights of the data. On a grid |A| and |w| act along each axis. The
+    data count from a reference on, which a constant spline carries over to every c."""
+    matrices = [_collocation(x, k) for x, k in zip(axes, degrees, strict=True)]
+    c = list(values)
+    for rows in reversed(matrices):  # each pass moves the last axis to the front
+        lines = _rows_of(c, len(rows))
+        c = _joined(_solve_rows(rows, list(zip(*lines, strict=True))))
+    out = []
+    for w, reference in zip(weights, references, strict=True):
+        size = [abs(v - reference) for v in c]
+        for rows, each in zip(reversed(matrices), reversed(w), strict=True):
+            size = [
+                sum(abs(u) * sum(v * line[j] for j, v in row.items()) for u, row in zip(each, rows, strict=True))
+                for line in _rows_of(size, len(rows))
+            ]  # fmt: skip
+        out.append(size[0])
+    return out
+
+
+def _rect_weights(x, y, kx, ky, xq, yq, dx, dy) -> list[tuple]:
+    return [
+        (_axis_weights(x, int(kx), a, int(dx)), _axis_weights(y, int(ky), b, int(dy)))
+        for a, b in zip(_exact(xq), _exact(yq), strict=True)
+    ]
+
+
+def _mp_rect_spline(x, y, z, kx, ky, xq, yq, dx, dy) -> list[mpmath.mpf]:
+    x, y, z = map(_exact, (x, y, z))
+    return [_mp_fraction(_grid_sum(w, z)) for w in _rect_weights(x, y, kx, ky, xq, yq, dx, dy)]
+
+
+def _rect_spline_scales(x, y, z, kx, ky, xq, yq, dx, dy) -> dict:
+    x, y, z = map(_exact, (x, y, z))
+    weights = _rect_weights(x, y, kx, ky, xq, yq, dx, dy)
+    sizes = _spline_sizes((x, y), (int(kx), int(ky)), z, weights, [z[0]] * len(weights))
+    whole = abs(z[0]) if dx == dy == 0 else 0
+    with mpmath.workdps(40):
+        return {"f": [_round_up(_mp_fraction(whole + s)) for s in sizes]}
+
+
+def _sc_rect_spline(x, y, z, kx, ky, xq, yq, dx, dy) -> list[float]:
+    def run():
+        s = sp.RectBivariateSpline(x, y, np.reshape(z, (len(x), len(y))), kx=int(kx), ky=int(ky))
+        return s.ev(xq, yq, dx=int(dx), dy=int(dy))
+
+    return _sc_or_nan(run, len(xq))
+
+
+# The methods of interpn, by code.
+_INTERPN_METHODS = ("linear", "nearest", "slinear", "cubic", "quintic", "pchip")
+
+
+def _split(values, shape) -> list:
+    """The axes one after the other, cut apart."""
+    ends = [0, *itertools.accumulate(int(n) for n in shape)]
+    return [values[a:b] for a, b in itertools.pairwise(ends)]
+
+
+def _rows_of(values, width: int) -> list[tuple]:
+    return [tuple(row) for row in itertools.batched(values, width)]
+
+
+def _method_weights(method: str, x, q) -> list[Fraction]:
+    match method:
+        case "nearest":
+            i = _piece(x, q)
+            nearer = i if 2 * q <= x[i] + x[i + 1] else i + 1
+            return [Fraction(j == nearer) for j in range(len(x))]
+        case "cubic":
+            return _axis_weights(x, 3, q)
+        case "quintic":
+            return _axis_weights(x, 5, q)
+        case _:
+            return _axis_weights(x, 1, q)
+
+
+def _pchip_fold(axes, values, q) -> Fraction:
+    """interpn's "pchip": along the last axis first, then along the one before, and so on."""
+    for x, at in zip(reversed(axes), reversed(q), strict=True):
+        i = _piece(x, at)
+        lines = _rows_of(values, len(x))
+        terms = [_cubic_terms(x, y, _pchip_slopes(x, y), i) for y in lines]
+        values = [sum(c * (at - x[i]) ** p for p, c in enumerate(line)) for line in terms]
+    return values[0]
+
+
+def _pchip_line_size(x, y, at) -> Fraction:
+    """The sum of the absolute terms of the cubic at `at` in powers of the distance to the data
+    point on the left (or the interval's width if larger), as for the pchip datasets."""
+    i, d = _piece(x, at), _pchip_slopes(x, y, sizes=True)
+    h = x[i + 1] - x[i]
+    u, m = max(abs(at - x[i]), h), abs(y[i + 1] - y[i]) / h
+    bend, twist = (3 * m + 2 * d[i] + d[i + 1]) / h, (d[i] + d[i + 1] + 2 * m) / h**2
+    return abs(y[i]) + d[i] * u + bend * u**2 + twist * u**3
+
+
+def _pchip_slope_changes(x, y, i: int) -> dict:
+    """The derivatives of the slope d_i by the secants m_j, as {j: derivative}."""
+    h, m = _secants(x, y)
+    if i in (0, len(h)):
+        j, k = (0, 1) if i == 0 else (len(h) - 1, len(h) - 2)
+        d, whole = _pchip_slopes(x, y)[i], ((2 * h[j] + h[k]) * m[j] - h[j] * m[k])
+        if d == 0:
+            return {}
+        if d * (h[j] + h[k]) != whole:  # limited to 3 m
+            return {j: Fraction(3)}
+        return {j: (2 * h[j] + h[k]) / (h[j] + h[k]), k: -h[j] / (h[j] + h[k])}
+    if m[i - 1] * m[i] <= 0:
+        return {}
+    a, b = 2 * h[i] + h[i - 1], h[i] + 2 * h[i - 1]
+    both = (a / m[i - 1] + b / m[i]) ** 2
+    return {i - 1: (a + b) * a / m[i - 1] ** 2 / both, i: (a + b) * b / m[i] ** 2 / both}
+
+
+def _pchip_changes(x, y, at) -> list[Fraction]:
+    """The derivatives of the interpolant at `at` by each y_j."""
+    i = _piece(x, at)
+    h = [b - a for a, b in itertools.pairwise(x)]
+    s = (at - x[i]) / h[i]
+    out = [Fraction(0)] * len(x)
+    out[i], out[i + 1] = (1 + 2 * s) * (1 - s) ** 2, s**2 * (3 - 2 * s)
+    for k, w in ((i, h[i] * s * (1 - s) ** 2), (i + 1, h[i] * s**2 * (s - 1))):
+        for j, v in _pchip_slope_changes(x, y, k).items():
+            out[j] -= w * v / h[j]
+            out[j + 1] += w * v / h[j]
+    return out
+
+
+def _pchip_size(axes, values, q, corner) -> Fraction:
+    """The size of _pchip_fold's terms for the values less that at the cell's corner: that of the
+    line itself, and the sizes of the lines it was taken from, as far as they move the value."""
+    values, sizes = [v - corner for v in values], [Fraction(0)] * len(values)
+    for x, at in zip(reversed(axes), reversed(q), strict=True):
+        lines, given = _rows_of(values, len(x)), _rows_of(sizes, len(x))
+        sizes = [
+            _pchip_line_size(x, y, at) + _dot(map(abs, _pchip_changes(x, y, at)), s)
+            for y, s in zip(lines, given, strict=True)
+        ]
+        values = [_pchip_fold([x], y, (at,)) for y in lines]
+    return sizes[0]
+
+
+def _interpn_problem(shape, axes, values, points):
+    axes, values = _split(_exact(axes), shape), _exact(values)
+    return axes, values, _rows_of(_exact(points), len(shape))
+
+
+def _cell_corner(axes, values, q):
+    """The value at the lower corner of the grid cell of q."""
+    at = 0
+    for x, v in zip(axes, q, strict=True):
+        at = at * len(x) + _piece(x, v)
+    return values[at]
+
+
+def _interpn_weights(method: str, axes, points) -> list[list]:
+    return [[_method_weights(method, x, a) for x, a in zip(axes, q, strict=True)] for q in points]
+
+
+def _mp_interpn(method, shape, axes, values, points) -> list[mpmath.mpf]:
+    axes, values, points = _interpn_problem(shape, axes, values, points)
+    method = _INTERPN_METHODS[int(method)]
+    if method == "pchip":
+        return [_mp_fraction(_pchip_fold(axes, values, q)) for q in points]
+    return [_mp_fraction(_grid_sum(w, values)) for w in _interpn_weights(method, axes, points)]
+
+
+def _interpn_scales(method, shape, axes, values, points) -> dict:
+    axes, values, points = _interpn_problem(shape, axes, values, points)
+    method = _INTERPN_METHODS[int(method)]
+    if method == "nearest":
+        return {"f": [0.0] * len(points)}  # one of the values, exactly
+    corners = [_cell_corner(axes, values, q) for q in points]
+    if method == "pchip":
+        sizes = [_pchip_size(axes, values, q, c) for q, c in zip(points, corners, strict=True)]
+    else:
+        weights = _interpn_weights(method, axes, points)
+        degrees = [{"cubic": 3, "quintic": 5}.get(method, 1)] * len(axes)
+        sizes = _spline_sizes(axes, degrees, values, weights, corners)
+    with mpmath.workdps(40):
+        return {
+            "f": [_round_up(_mp_fraction(abs(c) + s)) for c, s in zip(corners, sizes, strict=True)]
+        }
+
+
+def _sc_interpn(method, shape, axes, values, points) -> list[float]:
+    count = [int(n) for n in shape]
+    data = (_split(axes, shape), np.reshape(values, count), np.reshape(points, (-1, len(count))))
+    options = {"method": _INTERPN_METHODS[int(method)], "bounds_error": False, "fill_value": None}
+    return _sc_or_nan(lambda: sp.interpn(*data, **options), len(points) // len(count))
+
+
+# Scattered points in two or three dimensions, given row by row.
+
+
+def _simplex_3d(points, corners):
+    """Six times the signed volume of a tetrahedron, and v x w, w x u and u x v for its edges u, v
+    and w from the first corner."""
+    origin = points[corners[0]]
+    u, v, w = ([a - b for a, b in zip(points[k], origin, strict=True)] for k in corners[1:])
+
+    def cross(a, b):
+        return [a[(r + 1) % 3] * b[(r + 2) % 3] - a[(r + 2) % 3] * b[(r + 1) % 3] for r in range(3)]
+
+    faces = [cross(v, w), cross(w, u), cross(u, v)]
+    return sum(a * b for a, b in zip(u, faces[0], strict=True)), faces
+
+
+def _delaunay_3d(points) -> list[tuple[int, ...]]:
+    """The Delaunay tetrahedra: the faces of the lower hull of the points lifted to |x|^2, decided
+    exactly. No five of the points used lie on a sphere with no other inside."""
+    lift = [sum((a - b) ** 2 for a, b in zip(p, points[0], strict=True)) for p in points]
+    found = []
+    for corners in itertools.combinations(range(len(points)), 4):
+        volume, faces = _simplex_3d(points, corners)
+        if volume == 0:
+            continue
+        rise = [lift[k] - lift[corners[0]] for k in corners[1:]]
+        slope = [sum(h * f[r] for h, f in zip(rise, faces, strict=True)) / volume for r in range(3)]
+        above = [
+            lift[k] - lift[corners[0]]
+            - sum(s * (a - b) for s, a, b in zip(slope, points[k], points[corners[0]], strict=True))
+            for k in range(len(points)) if k not in corners
+        ]  # fmt: skip
+        if min(above, default=1) > 0:
+            found.append(corners)
+    return found
+
+
+def _simplices(points) -> list[tuple[int, ...]]:
+    if len(points[0]) == 2:
+        return _delaunay(*zip(*points, strict=True))
+    return _delaunay_3d(points)
+
+
+def _coordinates(points, simplex, q) -> list[Fraction]:
+    """The barycentric coordinates of q in the simplex."""
+    if len(q) == 2:
+        return _barycentric(*zip(*points, strict=True), simplex, *q)
+    volume, faces = _simplex_3d(points, simplex)
+    d = [a - b for a, b in zip(q, points[simplex[0]], strict=True)]
+    rest = [sum(a * b for a, b in zip(d, f, strict=True)) / volume for f in faces]
+    return [1 - sum(rest), *rest]
+
+
+def _linear_nd_places(dim, points, queries):
+    """For each query the simplex that holds it and its coordinates there; on a common side any
+    one will do, because the function is continuous."""
+    points = _rows_of(_exact(points), int(dim))
+    simplices = _simplices(points)
+    for q in _rows_of(_exact(queries), int(dim)):
+        each = ((s, _coordinates(points, s, q)) for s in simplices)
+        yield next((s, w) for s, w in each if min(w) >= 0)
+
+
+def _mp_linear_nd(dim, points, z, queries) -> list[mpmath.mpf]:
+    z = _exact(z)
+    return [
+        _mp_fraction(sum(v * z[k] for v, k in zip(w, s, strict=True)))
+        for s, w in _linear_nd_places(dim, points, queries)
+    ]
+
+
+def _linear_nd_scales(dim, points, z, queries) -> dict:
+    z = _exact(z)
+    with mpmath.workdps(40):
+        return {
+            "f": [
+                _round_up(_mp_fraction(abs(z[s[0]]) + max(abs(z[k] - z[s[0]]) for k in s)))
+                for s, _ in _linear_nd_places(dim, points, queries)
+            ]
+        }
+
+
+def _sc_linear_nd(dim, points, z, queries) -> list[float]:
+    points, queries = (np.reshape(v, (-1, int(dim))) for v in (points, queries))
+    try:
+        return [float(v) for v in sp.LinearNDInterpolator(points, z)(queries)]
+    except RuntimeError:  # Qhull found the points flat
+        return [math.nan] * len(queries)
+
+
+def _squared_distances(dim, points, q) -> list[Fraction]:
+    return [
+        sum((a - b) ** 2 for a, b in zip(p, q, strict=True))
+        for p in _rows_of(_exact(points), int(dim))
+    ]
+
+
+def _mp_nearest_nd(dim, points, z, queries) -> list[mpmath.mpf]:
+    out = []
+    for q in _rows_of(_exact(queries), int(dim)):
+        d = _squared_distances(dim, points, q)
+        out.append(z[d.index(min(d))])
+    return out
+
+
+def _sc_nearest_nd(dim, points, z, queries) -> list[float]:
+    points, queries = (np.reshape(v, (-1, int(dim))) for v in (points, queries))
+    return [float(v) for v in sp.NearestNDInterpolator(points, z)(queries)]
+
+
+# Distributions given by their cdf alone (scipy.stats.rv_continuous), by code: the check crates
+# have the same formulas in crates/integrands. x is in units of `scale`.
+
+
+class _Exponential(st.rv_continuous):
+    """Rate 2: F(x) = 1 - e^(-2x) from 0 on."""
+
+    def _cdf(self, x):
+        return -np.expm1(-2 * x)
+
+    def _sf(self, x):
+        return np.exp(-2 * x)
+
+
+class _Kumaraswamy(st.rv_continuous):
+    """a = 2, b = 5: F(x) = 1 - (1 - x^2)^5 on [0, 1]."""
+
+    def _cdf(self, x):
+        return -np.expm1(5 * np.log1p(-x * x))
+
+    def _sf(self, x):
+        return np.exp(5 * np.log1p(-x * x))
+
+
+class _Logistic(st.rv_continuous):
+    """F(x) = 1 / (1 + e^(-x))."""
+
+    def _cdf(self, x):
+        return 1 / (1 + np.exp(-x))
+
+    def _sf(self, x):
+        return 1 / (1 + np.exp(x))
+
+
+class _Pareto(st.rv_continuous):
+    """F(x) = 1 - x^(-2) from 1 on."""
+
+    def _cdf(self, x):
+        return -np.expm1(-2 * np.log(x))
+
+    def _sf(self, x):
+        return x**-2.0
+
+
+_USER_DISTRIBUTIONS = (
+    (_Exponential, (0.0, math.inf)),
+    (_Kumaraswamy, (0.0, 1.0)),
+    (_Logistic, (-math.inf, math.inf)),
+    (_Pareto, (1.0, math.inf)),
+)
+
+
+def _mp_user_quantile(kind, scale, p) -> mpmath.mpf:
+    match int(kind):
+        case 0:
+            x = -mpmath.log1p(-p) / 2
+        case 1:
+            x = mpmath.sqrt(-mpmath.expm1(mpmath.log1p(-p) / 5))
+        case 2:
+            x = mpmath.log(p) - mpmath.log1p(-p)
+        case _:
+            x = 1 / mpmath.sqrt(1 - p)
+    return scale * x
+
+
+def _user_quantile_tags(kind, scale, p) -> list[str]:
+    low, high = _USER_DISTRIBUTIONS[int(kind)][1]
+    undefined = not 0 <= p <= 1
+    return [POLE] if undefined or (p == 0 and low < -1) or (p == 1 and high > 1) else []
+
+
+def _sc_user_quantile(kind, scale, p) -> float:
+    family, (low, high) = _USER_DISTRIBUTIONS[int(kind)]
+    return float(family(a=low, b=high).ppf(p, scale=scale))
+
+
+# Linear programs: the smallest c x under row_low <= A x <= row_high and low <= x <= high.
+
+
+def _dot(a, b) -> Fraction:
+    return sum(v * w for v, w in zip(a, b, strict=True))
+
+
+def _program(c, a, row_low, row_high, low, high):
+    """Every bound as (row, value): row x >= value."""
+    n = len(c)
+    rows = _rows_of(_exact(a), n)
+    unit = [[Fraction(i == j) for j in range(n)] for i in range(n)]
+    bounds = []
+    for row, lo, hi in zip([*rows, *unit], [*row_low, *low], [*row_high, *high], strict=True):
+        if lo > -math.inf:
+            bounds.append((row, *_exact([lo])))
+        if hi < math.inf:
+            bounds.append(([-v for v in row], *_exact([-hi])))
+    return bounds
+
+
+def _corner_solution(rows, n: int):
+    """x where n of the bounds hold with equality, and the inverse of their rows; None where they
+    do not fix a point. Elimination with row exchanges, exact."""
+    m = [[*row, *(Fraction(i == j) for j in range(n))] for i, (row, _) in enumerate(rows)]
+    for k in range(n):
+        pivot = next((i for i in range(k, n) if m[i][k]), None)
+        if pivot is None:
+            return None
+        m[k], m[pivot] = m[pivot], m[k]
+        m[k] = [v / m[k][k] for v in m[k]]
+        m = [
+            row if i == k else [a - row[k] * b for a, b in zip(row, m[k], strict=True)]
+            for i, row in enumerate(m)
+        ]
+    inverse = [row[n:] for row in m]
+    x = [sum(v * b for v, (_, b) in zip(row, rows, strict=True)) for row in inverse]
+    return x, inverse
+
+
+def _best_corners(program) -> list[tuple]:
+    """(c x, x, the bounds that meet there, their inverse) of every corner, best first."""
+    c, n = _exact(program[0]), len(program[0])
+    bounds = _program(*program)
+    found = []
+    for rows in itertools.combinations(bounds, n):
+        got = _corner_solution(rows, n)
+        if got and all(_dot(r, got[0]) >= b for r, b in bounds):
+            found.append((_dot(c, got[0]), got[0], rows, got[1]))
+    return sorted(found, key=lambda corner: corner[:2])
+
+
+def _mp_linear_program(*program) -> list[mpmath.mpf]:
+    return [_mp_fraction(v) for v in _best_corners(program)[0][1]]
+
+
+def _linear_program_scales(*program) -> dict:
+    """|B^-1| |B| |x| for the bounds B x = b that meet at the best corner: what rounding in the
+    solution of these equations is measured by."""
+    _, x, rows, inverse = _best_corners(program)[0]
+    sizes = [_dot(map(abs, row), map(abs, x)) for row, _ in rows]
+    with mpmath.workdps(40):
+        return {"x": [_round_up(_mp_fraction(_dot(map(abs, v), sizes))) for v in inverse]}
+
+
+def _sc_linear_program(c, a, row_low, row_high, low, high) -> list[float]:
+    rows = so.LinearConstraint(np.reshape(a, (-1, len(c))), row_low, row_high)
+    result = so.milp(c, constraints=rows, bounds=so.Bounds(low, high))
+    if result.x is None:
+        raise ValueError(result.message)
+    return [float(v) for v in result.x]
+
+
+def _spline_knots():
+    """(knots, degree) of the B-spline datasets."""
+    x = _CURVES["uneven5"][0]
+    for k in (1, 2, 3, 4, 5, 7):
+        yield (*[x[0]] * k, *x, *[x[-1]] * k), k
+    for k in (1, 3, 5):  # as they are without repeated ends: only the middle counts
+        yield tuple(float(i) for i in range(2 * k + 5)), k
+    for inner in ((1.0, 1.0, 3.5), (1.0, 1.0, 1.0, 3.5), (1.5, 1.5 + 2.0**-20, 3.5)):
+        yield (*[0.0] * 4, *inner, *[4.0] * 4), 3
+
+
+def _spline_cases_110():
+    """(knots, coefficients, degree)."""
+    for t, k in _spline_knots():
+        yield t, _derivative_data(len(t) - k - 1, 1), float(k)
+    x = _CURVES["uneven5"][0]
+    t = (*[x[0]] * 3, *x, *[x[-1]] * 3)
+    c = _derivative_data(len(t) - 4, 1)
+    yield from ((t, _times(c, v), 3.0) for v in ("1e-300", "1e300"))
+    yield from ((_times(t, v), c, 3.0) for v in ("1e-100", "1e100"))
+    yield from ((t, _plus(c, v), 3.0) for v in (1e4, 1e8))
+    yield _plus(t, 2.0**27), c, 3.0
+
+
+def _breakpoints(t, k) -> tuple[float, ...]:
+    return tuple(sorted(set(t[int(k) : len(t) - int(k)])))
+
+
+def _smooth_breaks(t, k, nu: int) -> tuple[float, ...]:
+    """The breakpoints where the nu-th derivative does not jump, and the two ends."""
+    x = _breakpoints(t, k)
+    return (x[0], *(v for v in x[1:-1] if t.count(v) + nu <= k), x[-1])
+
+
+def _b_spline_grid():
+    return [
+        (t, c, k, (*_inner_points(_breakpoints(t, k), knots=False), *_smooth_breaks(t, k, nu)), float(nu))
+        for t, c, k in _spline_cases_110()
+        for nu in range(min(int(k), 3) + 1)
+    ]  # fmt: skip
+
+
+def _b_spline_extrapolate_grid():
+    return [
+        (t, c, k, _outer_points(_breakpoints(t, k)), float(nu))
+        for t, c, k in _spline_cases_110()
+        for nu in range(2)
+        if max(map(abs, c)) < 1e299  # beyond, the values are no doubles far outside
+    ]
+
+
+def _b_spline_integral_grid():
+    return [(t, c, k, *_integral_limits(_breakpoints(t, k))) for t, c, k in _spline_cases_110()]
+
+
+_AXIS_8 = (0.0, 0.5, 1.25, 2.0, 2.5, 3.25, 4.0, 4.5)
+_AXIS_7 = (-1.0, -0.25, 0.5, 1.0, 2.0, 2.5, 3.5)
+
+
+def _grid_points(*axes) -> tuple[tuple[float, ...], ...]:
+    """Points in the cells at changing places, two corners and a place on a side: one list for each
+    axis, all of the length of the first."""
+    first = _inner_points(axes[0])
+    out = [first]
+    for r, x in enumerate(axes[1:], 1):
+        points = _inner_points(x)
+        out.append(tuple(points[(2 * r + 3 * i) % len(points)] for i in range(len(first))))
+    return tuple(out)
+
+
+def _moved_grids(axes, values):
+    """The grid with its values and its axes scaled and moved."""
+    yield axes, values
+    yield from ((axes, _times(values, v)) for v in ("1e-300", "1e300"))
+    for size in (2.0**-332, 2.0**332):
+        yield tuple(tuple(size * v for v in x) for x in axes), values
+    yield axes, _plus(values, 1e8)
+    yield tuple(_plus(x, 2.0**27) for x in axes), values
+
+
+_RECT_DEGREES = ((1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (1, 3), (3, 2), (2, 5))
+_RECT_ORDERS = ((0, 0), (1, 0), (0, 1), (1, 1), (2, 2))
+
+
+def _rect_spline_grid():
+    points = []
+    axes, values = (_AXIS_8, _AXIS_7), _uneven_heights(56)
+    cases = [(*axes, values, *k) for k in _RECT_DEGREES]
+    cases += [(*a, v, 3, 3) for a, v in itertools.islice(_moved_grids(axes, values), 1, None)]
+    cases.append((_AXIS_8[:4], _AXIS_7[:4], values[:16], 3, 3))
+    cases.append((_AXIS_8[:2], _AXIS_7[:2], values[:4], 1, 1))
+    for x, y, z, kx, ky in cases:
+        for dx, dy in _RECT_ORDERS:
+            if (dx, dy) == (2, 2) and not 1e-50 < x[1] - x[0] < 1e50:
+                continue  # no doubles there
+            if (dx == 0 or dx < kx) and (dy == 0 or dy < ky):  # as SciPy asks
+                orders = (float(dx), float(dy))
+                points.append((x, y, z, float(kx), float(ky), *_grid_points(x, y), *orders))
+    return points
+
+
+_BOX_AXES = ((0.0, 1.0, 2.5, 4.0), (-1.0, 0.0, 0.5, 2.0, 3.0), (0.0, 0.75, 1.5, 3.0))
+
+
+def _joined(rows) -> tuple[float, ...]:
+    return tuple(itertools.chain.from_iterable(rows))
+
+
+def _interpn_cases():
+    """(code of the method, axes, values)."""
+    for code, method in enumerate(_INTERPN_METHODS):
+        yield float(code), (_AXIS_8,), _uneven_heights(8)
+        for axes, values in _moved_grids((_AXIS_8, _AXIS_7), _uneven_heights(56)):
+            yield float(code), axes, values
+        if method != "quintic":
+            yield float(code), _BOX_AXES, _uneven_heights(80)
+
+
+def _interpn_point(code, axes, values, points):
+    shape = tuple(float(len(x)) for x in axes)
+    return code, shape, _joined(axes), values, _joined(zip(*points, strict=True))
+
+
+def _off_centre(points, axes) -> tuple[tuple[float, ...], ...]:
+    """The points, those halfway between two nodes moved to a quarter of the step: which node is
+    the nearest must not be a matter of rounding."""
+    out = []
+    for each, x in zip(points, axes, strict=True):
+        middle = {_between(x, i, 0.5): _between(x, i, 0.25) for i in range(len(x) - 1)}
+        out.append(tuple(middle.get(v, v) for v in each))
+    return tuple(out)
+
+
+def _interpn_grid():
+    return [
+        _interpn_point(code, axes, values, _off_centre(_grid_points(*axes), axes))
+        for code, axes, values in _interpn_cases()
+    ]
+
+
+def _interpn_extrapolate_grid():
+    """Outside along one axis or along all of them, by half a step of the end and by 3 steps."""
+    out = []
+    for code, axes, values in _interpn_cases():
+        if max(map(abs, values)) > 1e299:  # beyond, the values are no doubles far outside
+            continue
+        ends = [(_outer_points(x), _between(x, 1, 0.25)) for x in axes]
+        rows = [tuple(outer[k] for outer, _ in ends) for k in (0, 1, 4, 5)]
+        for r in range(len(axes)) if len(axes) > 1 else ():
+            for k in (1, 4):
+                rows.append(
+                    tuple(outer[k] if s == r else inner for s, (outer, inner) in enumerate(ends))
+                )
+        out.append(_interpn_point(code, axes, values, zip(*rows, strict=True)))
+    return out
+
+
+_CLOUDS_3D = {
+    "four": ((0.0, 0.0, 0.0), (4.0, 0.5, 0.25), (0.5, 3.5, 0.5), (0.25, 0.75, 4.0)),
+    "nine": (
+        (0.0, 0.0, 0.0), (4.0, 0.5, 0.25), (0.5, 3.5, 0.5), (0.25, 0.75, 4.0), (3.5, 3.0, 0.75),
+        (3.0, 0.5, 3.25), (0.75, 3.25, 3.0), (3.75, 3.5, 3.5), (1.5, 2.0, 1.75),
+    ),
+}  # fmt: skip
+_WEIGHTS_3D = ((2, 2, 2, 2), (1, 1, 1, 5), (3, 2, 2, 1), (4, 1, 2, 1))
+
+
+def _simplex_queries(points) -> list[tuple[float, ...]]:
+    """A point in each simplex (in eight of them, spread evenly, if there are more), then the
+    middle of a side inside, that of a side on the hull, and a data point."""
+    exact = [tuple(_exact(p)) for p in points]
+    simplices, dim = _simplices(exact), len(points[0])
+    weights = _WEIGHTS if dim == 2 else _WEIGHTS_3D
+
+    def mean(corners, w):
+        parts = zip(*(exact[k] for k in corners), strict=True)
+        return tuple(float(_dot(w, part) / sum(w)) for part in parts)
+
+    some = simplices[:: -(-len(simplices) // 8)]
+    queries = [mean(s, weights[n % len(weights)]) for n, s in enumerate(some)]
+    sides = [tuple(sorted(e)) for s in simplices for e in itertools.combinations(s, dim)]
+    inner, hull = ([e for e in sides if sides.count(e) == n] for n in (2, 1))
+    queries += [mean(e, (2, 1, 1)[:dim] if dim == 3 else (1, 1)) for e in (*inner[:1], *hull[:1])]
+    return [*queries, points[-1]]
+
+
+def _scattered(points, z, queries, size=1.0, move=0.0, z_size=1.0, z_move=0.0):
+    """One point of a dataset: size times the points and queries, moved by (v, -v, v)."""
+
+    def placed(rows):
+        return tuple(
+            size * v + (-move if r == 1 else move) for row in rows for r, v in enumerate(row)
+        )
+
+    heights = tuple(z_size * v + z_move for v in z)
+    return float(len(points[0])), placed(points), heights, placed(queries)
+
+
+def _point_rows(name: str) -> list[tuple[float, ...]]:
+    return list(zip(*_CLOUDS[name], strict=True))
+
+
+def _scattered_cases():
+    """(points, z) near 0."""
+    for points in (*map(_point_rows, _CLOUDS), *_CLOUDS_3D.values()):
+        yield points, _uneven_heights(len(points))
+    lattice = list(zip(*_LATTICE, strict=True))
+    yield lattice, _plane(*_LATTICE)
+
+
+def _linear_nd_grid():
+    eight, nine = _point_rows("eight"), _CLOUDS_3D["nine"]
+    some = [(p, _uneven_heights(len(p)), _simplex_queries(p)) for p in (eight, nine)]
+    return [
+        *(_scattered(p, z, _simplex_queries(p)) for p, z in _scattered_cases()),
+        *(_scattered(*s, size=2.0**k) for s in some for k in (-532, -332, -20, 20, 332, 532)),
+        *(_scattered(*s, z_size=2.0**k) for s in some for k in (-1000, 1000)),
+        *(_scattered(*s, z_move=v) for s in some for v in (1e4, 1e8)),
+    ]
+
+
+def _linear_nd_offset_grid():
+    out = []
+    for points in (*map(_point_rows, ("five", "eight", "twenty")), _CLOUDS_3D["nine"]):
+        case = (points, _uneven_heights(len(points)), _simplex_queries(points))
+        out.extend(_scattered(*case, move=v) for v in (100.0, 1e4, 1e6, 1e8))
+        out.append(_scattered(*case, size=2.0**-6, move=1e10))
+    return out
+
+
+def _nearest_nd_grid():
+    out = []
+    for points, z in _scattered_cases():
+        low, high = ([f(v) for v in zip(*points, strict=True)] for f in (min, max))
+        # Uneven places in the box around the points and outside it.
+        parts = ((0.28125, 0.59375, 0.84375), (0.65625, 0.21875, 0.40625), (-0.71875, 0.34375, 1.53125),
+                 (1.28125, 1.90625, 0.46875), (0.09375, -2.15625, -0.53125), (0.53125, 0.96875, 0.15625))  # fmt: skip
+        queries = [
+            tuple(a + f * (b - a) for a, b, f in zip(low, high, row, strict=False)) for row in parts
+        ]
+        queries.append(points[-1])
+        case = (points, z, queries)
+        out.append(_scattered(*case))
+        if len(points) in (8, 9) and points is not _CLOUDS_3D["four"]:
+            out.extend(_scattered(*case, size=2.0**k) for k in (-532, -332, 332, 532))
+            out.extend(_scattered(*case, move=v) for v in (1e4, 1e8))
+            out.append(_scattered(*case, size=2.0**-6, move=1e10))
+    return out
+
+
+_USER_PROBABILITIES = (
+    1e-300, 1e-100, 1e-30, 1e-20, 1e-15, 1e-10, 1e-5, 0.01, 0.1, 0.25, 0.4,
+    0.6, 0.75, 0.9, 0.99, 0.99999, 1 - 2.0**-33, 1 - 2.0**-50,
+)  # fmt: skip
+
+
+def _user_quantile_grid():
+    cases = [(0.0, v) for v in (1.0, 1e-100, 1e-20, 1e20, 1e100)]
+    cases += [(kind, v) for kind in (1.0, 2.0, 3.0) for v in (1.0, 1e-20)]
+    points = [(*case, p) for case in cases for p in (0.0, *_USER_PROBABILITIES, 1.0)]
+    outside = (-0.1, 1.5, math.nan)
+    return points + [(kind, 1.0, p) for kind in (0.0, 1.0, 2.0, 3.0) for p in outside]
+
+
+_FREE = math.inf
+
+
+def _linear_program_grid():
+    """(c, A, row_low, row_high, low, high)."""
+    ten = tuple(float(v) for v in range(1, 11))
+    return [
+        ((-1.0, -2.0), (1.0, 1.0), (1.0,), (4.0,), (0.0, 0.0), (3.0, 3.0)),
+        ((3.0, 5.0), (1.0, 1.0, 1.0, -1.0), (2.0, -1.0), (_FREE, 1.0), (0.0, 0.0), (_FREE, _FREE)),
+        ((-3.0, -5.0), (1.0, 0.0, 0.0, 2.0, 3.0, 2.0), (-_FREE,) * 3, (4.0, 12.0, 18.0), (0.0, 0.0), (_FREE, _FREE)),
+        ((1.0, 1.0), (3.0, 1.0, 1.0, 3.0), (1.0, 1.0), (7.0, 9.0), (-_FREE, -_FREE), (_FREE, _FREE)),
+        ((-2.0, 1.0, -3.0), (0.1, 0.7, 0.3, 1.1, -0.2, 0.9), (0.2, -_FREE), (0.8, 1.3), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0)),
+        ((2.0, -1.0, 0.5), (1.0, 1.0, 1.0), (1.0,), (1.0,), (-1.0, -1.0, -1.0), (0.3, 0.6, 2.0)),
+        ((1.0, 2.0, 3.0), (1.0, 1.0, 1.0, 1.0, -1.0, 2.0), (6.0, 1.5), (6.0, 1.5), (0.0, 0.0, 0.0), (_FREE, _FREE, _FREE)),
+        ((0.6, 0.35), (5.0, 7.0, 4.0, 2.0, 2.0, 1.0), (8.0, 15.0, 3.0), (_FREE, _FREE, _FREE), (0.0, 0.0), (10.0, 10.0)),
+        # From two stores (20, 30) to three shops (10, 25, 15), flows by row.
+        ((2.0, 3.0, 1.0, 5.0, 4.0, 8.0),
+         (1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+          0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0),
+         (-_FREE, -_FREE, 10.0, 25.0, 15.0), (20.0, 30.5, _FREE, _FREE, _FREE), (0.0,) * 6, (_FREE,) * 6),
+        ((-1.0, -1.0, -1.0, -1.0), ten[:4] + (4.0, 3.0, 2.0, 1.5), (-10.0, -10.0), (10.0, 11.0), (-2.0,) * 4, (2.0,) * 4),
+        ((-1000.0, -2.0), (1000.0, 1.0, 1.0, 1000.0), (-_FREE, -_FREE), (3000.0, 2500.0), (0.0, 0.0), (_FREE, _FREE)),
+        ((2.0, -1.0), (1.0, 1.0, 1.0, -1.0), (-5.0, -3.0), (-1.0, 2.0), (-_FREE, -_FREE), (_FREE, _FREE)),
+        ((-1.0, 0.25), (0.3, 0.3, 0.7, -0.1), (0.1, -0.2), (0.9, 0.7), (-3.0, -3.0), (3.0, 3.0)),
+        # No solution, and none that is best.
+        ((1.0, 1.0), (1.0, 1.0, 1.0, 1.0), (3.0, -_FREE), (_FREE, 2.0), (0.0, 0.0), (_FREE, _FREE)),
+        ((-1.0, -1.0), (1.0, -1.0), (-1.0,), (1.0,), (0.0, 0.0), (_FREE, _FREE)),
+    ]  # fmt: skip
+
+
+def _linear_program_tags(c, *rest) -> list[str]:
+    """Undefined where no corner exists, or where the program is best nowhere: moving along some
+    direction that keeps every bound never stops lowering c x (looked for among the corners of the
+    same program with the directions cut off at 1)."""
+    corners = _best_corners((c, *rest))
+    if not corners:
+        return [POLE]
+    a, row_low, row_high, low, high = rest
+
+    def cone(values, side):
+        return tuple(0.0 if abs(v) < math.inf else side * math.inf for v in values)
+
+    edge = (max(v, -1.0) for v in cone(low, -1)), (min(v, 1.0) for v in cone(high, 1))
+    way = _best_corners((c, a, cone(row_low, -1), cone(row_high, 1), *map(tuple, edge)))
+    return [POLE] if way[0][0] < 0 else []
+
+
+_KNOT_CASES_TEXT = (
+    "Splines: on [0, 4] with inner knots 1, 1.5 and 3.5 and ends repeated degree + 1 times, degrees 1, 2, 3, 4, 5 and 7; knots 0, 1, 2, ... "
+    "without repeated ends, degrees 1, 3 and 5; cubic with a double, a triple and two almost equal inner knots (2^-20 apart). The first cubic with c times "
+    "1e-300 and 1e300, t times 1e-100 and 1e100, c + 1e4 and c + 1e8, t + 2^27. c lies between -2.5 and 2.5"
+)
+_B_SPLINE_TEXT = "The spline sum_j c_j B_j(x) of degree k on the knots t (scipy.interpolate.BSpline(t, c, k), also splev with the same t, c and k)"
+_B_SPLINE_SCALE = (
+    "largest size of a coefficient of the nu-th derivative that counts on the interval, which bounds the derivative there: |c_j|, or for "
+    "nu > 0 the absolute differences |c_j - c_(j-1)| k / (t_(j+k) - t_j), and from the second on the sums of the absolute terms{outside}. Rounded up to three digits"
+)
+_B_SPLINE_TOLERANCE = (
+    _INTERPOLATION_TOLERANCE
+    + "Each of the k steps of de Boor's scheme takes means of two numbers and costs a few units of 2^-53 of the scale (C. de Boor, A Practical "
+    "Guide to Splines, chapter X), at degree 7 below 1e-14; 1e-13, the usual tolerance, is above it (tested, also with a plain double evaluation). "
+)
+
+BSPLINE = Spec(
+    name="bspline",
+    description=f"{_B_SPLINE_TEXT}. Output: its derivative of order nu at the points xq within the knots t_k to t_n",
+    inputs=("t", "c", "k", "xq", "nu"),
+    scale_formulas=(("y", _B_SPLINE_SCALE.format(outside="")),),
+    scale_fn=_b_spline_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _B_SPLINE_TOLERANCE
+        + "SciPy fails 6 points, the derivatives with c + 1e4 and c + 1e8 (up to 4.5e-9): it multiplies the coefficients themselves with "
+        "the derivatives of the B-splines; its worst error elsewhere is 3.3e-16"
+    ),
+    grid_description=(
+        f"nu = 0 to 3 (up to the degree). {_KNOT_CASES_TEXT}. Points xq: one in every interval between knots, at 0.5, 0.2, 0.9, 0.03 and 0.65 of its width in turn, "
+        "then the two ends and the inner knots where the derivative does not jump"
+    ),
+    grid=_b_spline_grid,
+    mpmath_fn=_mp_b_spline,
+    scipy_name="scipy.interpolate.BSpline",
+    scipy_fn=_sc_b_spline,
+)
+
+BSPLINE_EXTRAPOLATE = Spec(
+    name="bspline_extrapolate",
+    description=(
+        f"{_B_SPLINE_TEXT}. Output: its derivative of order nu at the points xq outside the knots t_k to t_n, where the first or last polynomial goes on"
+    ),
+    inputs=("t", "c", "k", "xq", "nu"),
+    scale_formulas=(
+        (
+            "y",
+            _B_SPLINE_SCALE.format(
+                outside="; or the sum of these sizes times the absolute B-splines, if that is larger"
+            ),
+        ),
+    ),
+    scale_fn=_b_spline_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _B_SPLINE_TOLERANCE
+        + "SciPy fails 2 points, the derivatives with c + 1e4 and c + 1e8 (up to 7.2e-9); its worst error elsewhere is 3.9e-16"
+    ),
+    grid_description=f"nu = 0 and 1. {_KNOT_CASES_TEXT}; without c times 1e300, where the values are no doubles far outside. {_OUTER_TEXT}",
+    grid=_b_spline_extrapolate_grid,
+    mpmath_fn=_mp_b_spline,
+    scipy_name="scipy.interpolate.BSpline",
+    scipy_fn=_sc_b_spline,
+)
+
+BSPLINE_INTEGRAL = Spec(
+    name="bspline_integral",
+    description=f"{_B_SPLINE_TEXT}. Output: its integrals from a_i to b_i, limits within the knots t_k to t_n",
+    inputs=("t", "c", "k", "a", "b"),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "sum over the intervals on the way of the distance from the interval's left end to the upper limit in it times the "
+                "largest |c_j| that counts there. Rounded up to three digits"
+            ),
+        ),
+    ),
+    scale_fn=_b_spline_integral_scales,
+    tolerance=1e-13,
+    tolerance_reason=_B_SPLINE_TOLERANCE + "SciPy's worst error is 3.9e-16",
+    grid_description=(
+        f"{_KNOT_CASES_TEXT}. Limits: the whole range, part of the first interval, a way across several, the same backwards, and from one knot in the middle to the next"
+    ),
+    grid=_b_spline_integral_grid,
+    mpmath_fn=_mp_b_spline_integral,
+    scipy_name="scipy.interpolate.BSpline.integrate",
+    scipy_fn=_sc_b_spline_integral,
+)
+
+_GRID_SPLINE_SCALE = (
+    "{whole} + |w| |A| |c|: the absolute terms of the equations A c = z for the spline's coefficients c (A holds the B-splines at the data "
+    "points, on a grid along each axis), as far as they move the value, w being the weights with which the data enter it; the data are "
+    "taken from {reference} on. Elimination solves the equations with A changed by a few units of 2^-53 of |A|, entry by entry (C. de Boor, A. Pinkus, "
+    "Numer. Math. 27, 1977)"
+)
+_GRID_TOLERANCE = (
+    _INTERPOLATION_TOLERANCE
+    + "What rounding costs a careful evaluation is a few units of 2^-53 of the scale for each of the steps along an axis; 1e-13, the usual tolerance, is above it (tested, "
+    "also with a plain double evaluation). "
+)
+_GRID_AXES_TEXT = "8 uneven x (0 to 4.5) and 7 uneven y (-1 to 3.5)"
+_GRID_MOVED_TEXT = (
+    "z times 1e-300 and 1e300, x and y times 2^-332 and 2^332, z + 1e8, x and y + 2^27"
+)
+
+RECT_BIVARIATE_SPLINE = Spec(
+    name="rect_bivariate_spline",
+    description=(
+        "Interpolating spline on a grid: scipy.interpolate.RectBivariateSpline(x, y, z, kx=kx, ky=ky, s=0).ev(xq, yq, dx, dy), z listed row by row (all y for the first x, "
+        "then for the next). Along each axis the inner knots are the data points without the (k - 1) / 2 next to each end, for even degrees the middles between "
+        "data points. Output: its derivative of order dx by x and dy by y at the points (xq, yq)"
+    ),
+    inputs=("x", "y", "z", "kx", "ky", "xq", "yq", "dx", "dy"),
+    outputs=("f",),
+    scale_formulas=(
+        (
+            "f",
+            _GRID_SPLINE_SCALE.format(whole="|z_00| (for dx = dy = 0)", reference="z_00")
+            + ". Rounded up to three digits",
+        ),
+    ),
+    scale_fn=_rect_spline_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _GRID_TOLERANCE
+        + "SciPy fails 4 points, the derivatives with z + 1e8 (up to 1.6e-8), as it solves for z itself; its worst error elsewhere is 4.5e-16"
+    ),
+    grid_description=(
+        f"{_GRID_AXES_TEXT} with (kx, ky) = (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (1, 3), (3, 2) and (2, 5). Bicubic: {_GRID_MOVED_TEXT}; 4 x 4 data. Bilinear: 2 x 2 data. "
+        "(dx, dy) = (0, 0), (1, 0), (0, 1), (1, 1) and (2, 2) where each is below its degree, the last not for x and y times 2^-332 and 2^332. Points (xq, yq): "
+        "10 (8 x) with one in every interval of x, at changing places, some on data points and sides"
+    ),
+    grid=_rect_spline_grid,
+    mpmath_fn=_mp_rect_spline,
+    scipy_name="scipy.interpolate.RectBivariateSpline",
+    scipy_fn=_sc_rect_spline,
+)
+
+_INTERPN_TEXT = (
+    "Interpolation on a grid in 1, 2 or 3 dimensions: scipy.interpolate.interpn(axes, values, points, method, bounds_error=False, fill_value=None). `method` is a code: "
+    "0 linear, 1 nearest, 2 slinear, 3 cubic, 4 quintic, 5 pchip. `shape` holds the lengths of the axes, `axes` their points one axis after the other, "
+    "`values` the data row by row (the last axis runs fastest), `points` the points row by row. slinear, cubic and quintic are the interpolating splines of degree 1, 3 and 5 "
+    "with not-a-knot ends along each axis, pchip the monotone interpolant along the last axis, then along the one before"
+)
+_INTERPN_CASES_TEXT = (
+    f"Each method: 8 uneven points in one dimension; {_GRID_AXES_TEXT} in two, as they are and with {_GRID_MOVED_TEXT}; 4 x 5 x 4 points in three (not quintic)"
+).replace("z times", "the values times").replace("z +", "the values +").replace("x and y times", "the axes times").replace("x and y +", "the axes +")  # fmt: skip
+_INTERPN_SCALE = (
+    "for linear, slinear, cubic and quintic "
+    + _GRID_SPLINE_SCALE.format(
+        whole="|v|", reference="the value v at the lower corner of the point's cell"
+    )
+    + ". For pchip |v| + the absolute terms of the cubic on the last line of values taken, in powers of the distance to its left end (or the interval's width "
+    "if larger), + the sizes of the lines these values were taken from, each times the absolute derivative of the interpolant by that value. For nearest 0: one of the "
+    "values, exactly. Rounded up to three digits"
+)
+
+INTERPN = Spec(
+    name="interpn",
+    description=f"{_INTERPN_TEXT}. Output: the values at points within the grid",
+    inputs=("method", "shape", "axes", "values", "points"),
+    outputs=("f",),
+    scale_formulas=(("f", _INTERPN_SCALE),),
+    scale_fn=_interpn_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _GRID_TOLERANCE
+        + "SciPy fails 16 points: 8 cubic and 7 quintic ones, all in two or three dimensions, because it solves the equations there with an iteration that stops at an accuracy of "
+        "1e-6, and one slinear one, values times 1e-300, where the iteration stops at once; its worst error elsewhere is 5.9e-16"
+    ),
+    grid_description=(
+        f"{_INTERPN_CASES_TEXT}. Points: one in every interval of the first axis, at changing places, some on data points and sides, none halfway between two nodes"
+    ),
+    grid=_interpn_grid,
+    mpmath_fn=_mp_interpn,
+    scipy_name="scipy.interpolate.interpn",
+    scipy_fn=_sc_interpn,
+)
+
+INTERPN_EXTRAPOLATE = Spec(
+    name="interpn_extrapolate",
+    description=f"{_INTERPN_TEXT}. Output: the values at points outside the grid, where the polynomial of the nearest cell goes on",
+    inputs=("method", "shape", "axes", "values", "points"),
+    outputs=("f",),
+    scale_formulas=(("f", _INTERPN_SCALE),),
+    scale_fn=_interpn_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _GRID_TOLERANCE
+        + "SciPy fails 13 points, slinear, cubic and quintic as for interpn; its worst error elsewhere is 3.2e-14"
+    ),
+    grid_description=(
+        f"{_INTERPN_CASES_TEXT}; without the values times 1e300, where the results are no doubles far outside. Points: outside along all axes by 0.5 and by 3 widths of the end intervals, on both sides, and, "
+        "in two and three dimensions, outside along one axis alone by 3 widths"
+    ),
+    grid=_interpn_extrapolate_grid,
+    mpmath_fn=_mp_interpn,
+    scipy_name="scipy.interpolate.interpn",
+    scipy_fn=_sc_interpn,
+)
+
+_LINEAR_ND_TEXT = (
+    "Linear interpolation on the Delaunay triangles (dim = 2) or tetrahedra (dim = 3) of scattered points: scipy.interpolate.LinearNDInterpolator(points, z)(queries), also griddata with "
+    "method='linear'. `points` and `queries` are listed row by row. Output: the values at the queries, all within the hull of the points"
+)
+_LINEAR_ND_SCALE = "|z| at the first corner of the triangle or tetrahedron plus the largest |difference| of z from it. Rounded up to three digits"
+_LINEAR_ND_TOLERANCE = (
+    _INTERPOLATION_TOLERANCE
+    + "The coordinates in a triangle are ratios of areas (volumes). Points and queries lie on so coarse a grid that a double holds each of these exactly, once the distances are taken (tested), so thin "
+    "triangles cost nothing and only the last few operations round; 1e-13, the usual tolerance, is far above that (tested, also with a plain double evaluation). "
+)
+_SCATTERED_TEXT = "In two dimensions the 7 sets of 3 to 20 points of clough_tocher and a 4 x 4 lattice with a plane, in three dimensions 4 and 9 points"
+_QUERY_TEXT = "Queries: one in each triangle or tetrahedron (in eight of them, if there are more), at changing places, one on a side inside, one on the hull, and a data point"
+
+LINEAR_ND = Spec(
+    name="linear_nd",
+    description=_LINEAR_ND_TEXT,
+    inputs=("dim", "points", "z", "queries"),
+    outputs=("f",),
+    scale_formulas=(("f", _LINEAR_ND_SCALE),),
+    scale_fn=_linear_nd_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _LINEAR_ND_TOLERANCE
+        + "SciPy fails 4 points, sizes of 2^332 and 2^532, where Qhull stops; its worst error elsewhere is 4.6e-16"
+    ),
+    grid_description=(
+        f"{_SCATTERED_TEXT}. The sets of 8 and 9 points also with size 2^-532, 2^-332, 2^-20, 2^20, 2^332 and 2^532, z times 2^-1000 and 2^1000, z + 1e4 and z + 1e8. {_QUERY_TEXT}"
+    ),
+    grid=_linear_nd_grid,
+    mpmath_fn=_mp_linear_nd,
+    scipy_name="scipy.interpolate.LinearNDInterpolator",
+    scipy_fn=_sc_linear_nd,
+)
+
+LINEAR_ND_OFFSET = Spec(
+    name="linear_nd_offset",
+    description=f"{_LINEAR_ND_TEXT}. Points far from 0 compared with their distances",
+    inputs=("dim", "points", "z", "queries"),
+    outputs=("f",),
+    scale_formulas=(("f", _LINEAR_ND_SCALE),),
+    scale_fn=_linear_nd_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _LINEAR_ND_TOLERANCE
+        + "SciPy fails 8 points, moved by 1e6 or more, where Qhull's triangles are not Delaunay's or the points count as flat (off in the first digit, or NaN); its worst error elsewhere is 1.3e-16"
+    ),
+    grid_description=(
+        "The sets of 5, 8 and 20 points in two dimensions and of 9 in three, moved by (v, -v) or (v, -v, v) with v = 100, 1e4, 1e6 and 1e8, and 1/64 in size moved by v = 1e10. "
+        f"{_QUERY_TEXT}"
+    ),
+    grid=_linear_nd_offset_grid,
+    mpmath_fn=_mp_linear_nd,
+    scipy_name="scipy.interpolate.LinearNDInterpolator",
+    scipy_fn=_sc_linear_nd,
+)
+
+NEAREST_ND = Spec(
+    name="nearest_nd",
+    description=(
+        "The value at the nearest of scattered points in dim = 2 or 3 dimensions: scipy.interpolate.NearestNDInterpolator(points, z)(queries), also griddata with method='nearest'. "
+        "`points` and `queries` are listed row by row. Output: one z for each query"
+    ),
+    inputs=("dim", "points", "z", "queries"),
+    outputs=("f",),
+    exact_outputs=("f",),
+    tolerance=0.0,
+    tolerance_reason=(
+        "One of the given values, so exact. The squares of the two smallest distances differ by more than 0.8% (tested), which rounding cannot hide. SciPy fails 4 points, "
+        "those of size 2^532, where the squares leave the range of numbers (NaN)"
+    ),
+    grid_description=(
+        f"{_SCATTERED_TEXT}. The sets of 8 and 9 points also with size 2^-532, 2^-332, 2^332 and 2^532, moved by 1e4 and 1e8, and 1/64 in size moved by 1e10. Queries: "
+        "six in and around the box that holds the points, up to two widths away, and a data point"
+    ),
+    grid=_nearest_nd_grid,
+    mpmath_fn=_mp_nearest_nd,
+    scipy_name="scipy.interpolate.NearestNDInterpolator",
+    scipy_fn=_sc_nearest_nd,
+)
+
+RV_CONTINUOUS_PPF = Spec(
+    name="rv_continuous_ppf",
+    description=(
+        "Quantile of a distribution of the user's own, for which only the distribution function F and 1 - F are given (scipy.stats.rv_continuous with _cdf and _sf, .ppf(p, scale=scale)). `kind` is a code: "
+        "0 exponential with rate 2, 1 Kumaraswamy with a = 2 and b = 5 on [0, 1], 2 logistic, 3 Pareto with exponent 2 from 1 on; x counts in units of `scale`"
+    ),
+    inputs=("kind", "scale", "p"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Only F and 1 - F can be computed, so an error of theirs counts: a few units of 2^-53, multiplied by p / (x f(x)), or (1 - p) / (x f(x)) in the upper half, at most {condition} on "
+        "this grid (tested), so below 1e-14. A search for the quantile can come as close as the spacing of the doubles; 1e-13 is the usual tolerance. SciPy fails 75 points: its search "
+        "stops within an absolute 1e-14, so it loses every quantile that is small or in small units; its worst error elsewhere is 4.0e-14"
+    ).replace("{condition}", "4.2"),
+    grid_description=(
+        "Exponential with scale 1, 1e-100, 1e-20, 1e20 and 1e100, the others with scale 1 and 1e-20: p = 0, 1e-300, 1e-100, 1e-30, 1e-20, 1e-15, 1e-10, 1e-5, 0.01, 0.1, 0.25, 0.4, 0.6, "
+        "0.75, 0.9, 0.99, 0.99999, 1 - 2^-33, 1 - 2^-50 and 1. Not p = 1/2, where the logistic quantile is 0 and no relative accuracy can be asked. With scale 1 also p = -0.1, 1.5 "
+        "and NaN, which have no quantile: tagged pole, like p = 0 and 1 where the quantile is infinite"
+    ),
+    grid=_user_quantile_grid,
+    mpmath_fn=_mp_user_quantile,
+    scipy_name="scipy.stats.rv_continuous.ppf",
+    scipy_fn=_sc_user_quantile,
+    input_tags=_user_quantile_tags,
+)
+
+LINEAR_CONSTRAINT = Spec(
+    name="linear_constraint",
+    description=(
+        "Linear limits row_low <= A x <= row_high (scipy.optimize.LinearConstraint(A, row_low, row_high)) and low <= x <= high, seen through the x that makes c x smallest "
+        "under them (scipy.optimize.milp without whole-number variables). A is listed row by row. Output: that x"
+    ),
+    inputs=("c", "a", "row_low", "row_high", "low", "high"),
+    outputs=("x",),
+    scale_formulas=(
+        (
+            "x",
+            "|B^-1| |B| |x| for the limits B x = b that hold with equality at the solution: what rounding in the solution of these equations is measured by. Rounded up to three digits",
+        ),
+    ),
+    scale_fn=_linear_program_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The best x is a corner, the solution of a few linear equations, and the only one (tested): the simplex method ends there exactly. Every other corner costs at least 0.09 more, far above "
+        "the accuracy at which solvers stop, so that does not decide (a solver that ends inside the limits is not meant here). 1e-13 is the usual tolerance. SciPy's worst error is 1.2e-16"
+    ),
+    grid_description=(
+        "13 programs with 2 to 6 variables and 1 to 5 rows: one-sided, two-sided and equal limits, free and negative variables, whole and decimal coefficients, sizes from 1 to 1000, a "
+        "transport problem; and one whose limits contradict each other and one that is best nowhere, which have no solution: tagged pole"
+    ),
+    grid=_linear_program_grid,
+    mpmath_fn=_mp_linear_program,
+    scipy_name="scipy.optimize.LinearConstraint",
+    scipy_fn=_sc_linear_program,
+    input_tags=_linear_program_tags,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
@@ -20884,10 +23505,15 @@ ALL: tuple[Spec, ...] = (
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, CONVOLVE, CORRELATE, FFTCONVOLVE,
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
+    LINEAR_SUM_ASSIGNMENT, LINEAR_SUM_ASSIGNMENT_COST, BOXCOX, GAUSSIAN_KDE, GAUSSIAN_KDE_OFFSET, GAUSSIAN_KDE_2D,
     QUAD, QUAD_INF, DBLQUAD,
     TRAPEZOID, SIMPSON, TRAPEZOID_FUNCTION, SIMPSON_FUNCTION,
     CUBIC_SPLINE, CUBIC_SPLINE_EXTRAPOLATE, CUBIC_SPLINE_DERIVATIVE, CUBIC_SPLINE_INTEGRAL,
     PCHIP, PCHIP_EXTRAPOLATE, INTERP1D, INTERP1D_EXTRAPOLATE,
     LSQ_SPLINE, LSQ_SPLINE_EXTRAPOLATE, UNIVARIATE_SPLINE, UNIVARIATE_SPLINE_EXTRAPOLATE, UNIVARIATE_SPLINE_SMOOTH,
     SPLPREP, SPLPREP_KNOTS, SPLPREP_SMOOTH,
+    BPOLY, BPOLY_HERMITE, BPOLY_HERMITE_EXTRAPOLATE, BPOLY_HERMITE_DERIVATIVE, BPOLY_HERMITE_INTEGRAL,
+    CLOUGH_TOCHER, CLOUGH_TOCHER_OFFSET,
+    BSPLINE, BSPLINE_EXTRAPOLATE, BSPLINE_INTEGRAL, RECT_BIVARIATE_SPLINE, INTERPN, INTERPN_EXTRAPOLATE,
+    LINEAR_ND, LINEAR_ND_OFFSET, NEAREST_ND, RV_CONTINUOUS_PPF, LINEAR_CONSTRAINT,
 )  # fmt: skip

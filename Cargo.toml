@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/harness", "crates/check-anofox-statistics", "crates/check-biquad", "crates/check-butterworth", "crates/check-cdflib", "crates/check-find-peaks", "crates/check-gauss-quad", "crates/check-libm", "crates/check-linregress", "crates/check-ndarray-conv", "crates/check-ndarray-interp", "crates/check-ndarray-stats", "crates/check-num-integer", "crates/check-numeris", "crates/check-puruspe", "crates/check-quad-rs", "crates/check-quadrature", "crates/check-sci-rs", "crates/check-scirs2-signal", "crates/check-scirs2-special",
+members = ["crates/harness", "crates/check-anofox-statistics", "crates/check-biquad", "crates/check-butterworth", "crates/check-cdflib", "crates/check-find-peaks", "crates/check-gauss-quad", "crates/check-good-lp", "crates/check-libm", "crates/check-linregress", "crates/check-lsap", "crates/check-ndarray-conv", "crates/check-ndarray-interp", "crates/check-ndarray-stats", "crates/check-num-integer", "crates/check-numeris", "crates/check-puruspe", "crates/check-quad-rs", "crates/check-quadrature", "crates/check-sci-rs", "crates/check-scirs2-signal", "crates/check-scirs2-special",
     "crates/check-scirs2-integrate", "crates/check-scirs2-interpolate", "crates/check-scirs2-stats", "crates/check-statrs",
-    "crates/check-statrs-fix", "crates/check-special", "crates/check-spec-math", "crates/check-welch-sde", "crates/check-windowfunctions", "crates/check-xsf", "crates/integrands", "crates/puruspe-fix", "crates/statrs-fix"]
+    "crates/check-statrs-fix", "crates/check-special", "crates/check-spec-math", "crates/check-u-numflow", "crates/check-welch-sde", "crates/check-windowfunctions", "crates/check-xsf", "crates/integrands", "crates/puruspe-fix", "crates/statrs-fix"]
 
 [workspace.package]
 edition = "2024"

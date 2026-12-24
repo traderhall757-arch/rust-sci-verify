@@ -5,6 +5,8 @@ use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 use crate::expected;
 
 mod properties;
+use statrs::density::DensityError;
+use statrs::density::kde::kde_pdf;
 use statrs::distribution::{
     Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, Continuous, ContinuousCDF,
     Dirac, Discrete, DiscreteCDF, DiscreteUniform, Empirical, Erlang, Exp, FisherSnedecor, Gamma,
@@ -14,7 +16,8 @@ use statrs::distribution::{
 };
 use statrs::function::{beta, erf, factorial, gamma, logistic};
 use statrs::statistics::{
-    Accumulate, Data, Distribution, OnlineSkewness, OrderStatistics, RankTieBreaker, Statistics,
+    Accumulate, Data, Distribution, Max, Min, OnlineSkewness, OrderStatistics, RankTieBreaker,
+    Statistics,
 };
 use statrs::stats_tests::anderson_darling::anderson_darling;
 use statrs::stats_tests::chisquare::chisquare;
@@ -491,6 +494,66 @@ fn f_dist(p: &harness::Point, arg: &str, f: impl Fn(&FisherSnedecor, f64) -> f64
     ))
 }
 
+/// The densities, or the first error.
+fn densities(d: impl Iterator<Item = Result<f64, DensityError>>) -> Outcome {
+    match d.collect() {
+        Ok(d) => Outcome::Value(vec![d]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The density at every place with the bandwidth as the search radius. The crate's kernel is as
+/// wide as the distance of the farthest sample value within that radius.
+fn density_1d(p: &harness::Point) -> Outcome {
+    let samples: Vec<[f64; 1]> = p.inputs["x"].iter().map(|v| [*v]).collect();
+    let place = |q: &f64| kde_pdf(&[*q], &samples, Some(p.scalar("h")));
+    densities(p.inputs["xq"].iter().map(place))
+}
+
+fn density_2d(p: &harness::Point) -> Outcome {
+    let [samples, places] = [["x", "y"], ["xq", "yq"]].map(|k| pairs(p, k));
+    let place = |q: &[f64; 2]| kde_pdf(q, &samples, Some(p.scalar("hx")));
+    densities(places.iter().map(place))
+}
+
+fn pairs(p: &harness::Point, names: [&str; 2]) -> Vec<[f64; 2]> {
+    let [a, b] = names.map(|k| &p.inputs[k]);
+    a.iter().zip(b).map(|(a, b)| [*a, *b]).collect()
+}
+
+/// Whether a value of the sample lies at distance h from every place.
+fn neighbour_1d(p: &harness::Point) -> bool {
+    let (x, h) = (&p.inputs["x"], p.scalar("h"));
+    let near = |q: &f64| x.iter().any(|v| (v - q).abs().total_cmp(&h).is_eq());
+    h > 0.0 && p.inputs["xq"].iter().all(near)
+}
+
+/// As [`neighbour_1d`], for a kernel of the same width in both directions.
+fn neighbour_2d(p: &harness::Point) -> bool {
+    let (samples, h) = (pairs(p, ["x", "y"]), p.scalar("hx"));
+    let near = |q: &[f64; 2]| {
+        let mut distances = samples.iter().map(|v| (v[0] - q[0]).hypot(v[1] - q[1]));
+        distances.any(|d| d.total_cmp(&h).is_eq())
+    };
+    h.total_cmp(&p.scalar("hy")).is_eq() && pairs(p, ["xq", "yq"]).iter().all(near)
+}
+
+/// The points of a kernel density dataset where the crate's estimator is defined to give the same
+/// density: its kernel is as wide as the distance of the farthest value within the
+/// bandwidth, which is the bandwidth itself where a value lies at that distance.
+fn at_bandwidth(name: &str, neighbour: fn(&harness::Point) -> bool) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), name).unwrap_or_else(|e| panic!("{e}"));
+    data.points.retain(neighbour);
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points where a sample value lies at distance h from every place, {} of them: the crate's kernel is as \
+         wide as the distance of the farthest value within the bandwidth. The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
 /// The skewness accumulated over the sample, one value after the other.
 fn online_skewness(p: &harness::Point) -> Outcome {
     let x = p.inputs["x"].iter().copied();
@@ -519,6 +582,46 @@ fn ranks(p: &harness::Point) -> Outcome {
         _ => RankTieBreaker::First,
     };
     Outcome::Value(vec![Data::new(p.inputs["x"].clone()).ranks(tie_breaker)])
+}
+
+/// A distribution of the user's own, which gives statrs its cdf and sf, as
+/// `scipy.stats.rv_continuous` with `_cdf` and `_sf`; `inverse_cdf` is the
+/// trait's default.
+struct User(integrands::UserDistribution);
+
+impl Min<f64> for User {
+    fn min(&self) -> f64 {
+        self.0.support().0
+    }
+}
+
+impl Max<f64> for User {
+    fn max(&self) -> f64 {
+        self.0.support().1
+    }
+}
+
+impl ContinuousCDF<f64, f64> for User {
+    fn cdf(&self, x: f64) -> f64 {
+        self.0.cdf(x)
+    }
+
+    fn sf(&self, x: f64) -> f64 {
+        self.0.sf(x)
+    }
+}
+
+/// `scipy.stats.rv_continuous.ppf(p, scale=scale)`: `try_inverse_cdf` is
+/// `inverse_cdf` with a way to refuse a p outside [0, 1].
+fn user_quantile(p: &Point) -> Outcome {
+    let d = User(integrands::UserDistribution::new(
+        p.scalar("kind"),
+        p.scalar("scale"),
+    ));
+    match d.try_inverse_cdf(p.scalar("p")) {
+        Ok(x) => Outcome::scalar(x),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
 }
 
 #[test]
@@ -1885,6 +1988,24 @@ fn statrs_matches_reference() {
         }
         .run(online_skewness),
         Check {
+            function: "statrs::density::kde::kde_pdf",
+            dataset: "gaussian_kde",
+            expected: &[Expected {
+                finding: "241-statrs-kde-bandwidth",
+                points: expected::KDE,
+            }],
+        }
+        .run_on(at_bandwidth("gaussian_kde", neighbour_1d), density_1d),
+        Check {
+            function: "statrs::density::kde::kde_pdf (two dimensions)",
+            dataset: "gaussian_kde_2d",
+            expected: &[Expected {
+                finding: "241-statrs-kde-bandwidth",
+                points: expected::KDE_2D,
+            }],
+        }
+        .run_on(at_bandwidth("gaussian_kde_2d", neighbour_2d), density_2d),
+        Check {
             function: "statrs::statistics::OrderStatistics::ranks",
             dataset: "rankdata",
             expected: &[
@@ -2158,6 +2279,15 @@ fn statrs_matches_reference() {
             let limits = [(1.0 - c) / 2.0, (1.0 + c) / 2.0].map(|q| vec![d.inverse_cdf(q)]);
             Outcome::Value(limits.to_vec())
         }),
+        Check {
+            function: "statrs::distribution::ContinuousCDF::try_inverse_cdf (the default)",
+            dataset: "rv_continuous_ppf",
+            expected: &[Expected {
+                finding: "117-statrs-continuous-inverse-cdf",
+                points: expected::RV_CONTINUOUS_PPF,
+            }],
+        }
+        .run_with_time_limit(TIME_LIMIT, user_quantile),
     ]);
     finish("statrs", &results);
 }

@@ -36,7 +36,7 @@ cubic, through the points:  Ok([1.1249999999999996, 0.37499999999999944])
 | Input (points (0, 0), (1, 1), (2, 0), (3, 1), (4, 0)) | Crate | mpmath (true value) | SciPy `UnivariateSpline(k=1)` |
 |---|---|---|---|
 | through the points, at 0.5 and 1.5 | `FitError(17)`, "unknown error" | 0.5, 0.5 | 0.5, 0.5 |
-| within 0.01 rms (s = 5e-4), at 0.5 and 1.5 | `FitError(1)`, "out of storage space" | not computed (any curve with that residual sum is right; question 14 in `docs/status.md`) | 0.49627559, 0.50185688 |
+| within 0.01 rms (s = 5e-4), at 0.5 and 1.5 | `FitError(1)`, "out of storage space" | not computed (any curve with that residual sum is right; answer 14 in `docs/status.md`) | 0.49627559, 0.50185688 |
 
 ## Notes
 
@@ -45,7 +45,7 @@ cubic, through the points:  Ok([1.1249999999999996, 0.37499999999999944])
   copy with `m + K + 1` in both lines returns [0.5, 0.5] and [0.4962755890885453, 0.501856884772756] in the program above, SciPy's values.
 - Checklist step 2 (part 107): `_mp_smoothing_spline` in `reference/rsv_reference/functions.py` (exact fractions), tested in `reference/tests/test_functions.py` against truncated powers
   at every point; the knots are compared with SciPy's.
-- On the datasets, run from a scratch project because splinify needs gfortran (question 13 in `docs/status.md`): all 10 points of `univariate_spline` with k = 1 and s = 0 and 2 of the 30 points of
+- On the datasets, run from a scratch project because splinify needs gfortran (answer 13 in `docs/status.md`): all 10 points of `univariate_spline` with k = 1 and s = 0 and 2 of the 30 points of
   `univariate_spline_smooth` (both k = 1) are refused. The other 43 points with s = 0 are right (worst 1.9e-15). It also refuses the 10 points with repeated x, which its error text documents (x
   must increase; SciPy's newer FITPACK allows it for s > 0): not counted.
 - Off-grid (scratch scans, not committed, rule 6): waves at 3 to 59 uneven steps, `interpolating_spline`: K = 1 refused at all 57 sizes, K = 2 to 5 at none of 222. Smoothing close to the data

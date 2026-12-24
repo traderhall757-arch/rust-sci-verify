@@ -10,9 +10,11 @@ publish.workspace = true
 
 [dev-dependencies]
 harness.workspace = true
+integrands.workspace = true
 # Exact pin: a new statrs release is checked by the weekly job first, then
 # adopted here in its own pull request.
-statrs = "=0.19.1"
+# kde: the density estimator for the gaussian_kde datasets, off by default.
+statrs = { version = "=0.19.1", features = ["kde"] }
 
 [package.metadata.rsv]
 # See scripts/check_api_tests.py.

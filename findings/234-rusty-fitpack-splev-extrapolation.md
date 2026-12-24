@@ -47,7 +47,7 @@ Second opinion where SciPy is wrong too: the same curve without the offset, wher
   opposite signs, so that y cancels. FITPACK, and so SciPy, does the same.
 - Checklist step 2 (part 107): `_mp_smoothing_spline` and `_mp_knots_spline` in `reference/rsv_reference/functions.py` (exact fractions), tested in `reference/tests/test_functions.py`
   against truncated powers at every point.
-- On the datasets, run from a scratch project because rusty-fitpack is GPL-3.0 (question 12 in `docs/status.md`): 1 of 93 points of `univariate_spline_extrapolate` (y + 1e8) and 2 of 72 of
+- On the datasets, run from a scratch project because rusty-fitpack is GPL-3.0 (answer 12 in `docs/status.md`): 1 of 93 points of `univariate_spline_extrapolate` (y + 1e8) and 2 of 72 of
   `lsq_spline_extrapolate` (y + 1e4 and y + 1e8), the same points as SciPy. Inside the data every point with s = 0 or with an s that a polynomial meets is right.
 - Off-grid (scratch scans, not committed, rule 6; 150 curves each of 8 to 19 points, degree 1 to 5, both sides at 0.5, 3 and 20 widths of the end interval and at half the range; crate / SciPy wrong):
   interpolating (`numpy.random.default_rng(10703)`) 0 / 0 with y as drawn and with y + 100, 118 / 118 with y + 1e4, 118 / 118 with y + 1e6, 122 / 122 with y + 1e8; least squares with 1 or 2 knots

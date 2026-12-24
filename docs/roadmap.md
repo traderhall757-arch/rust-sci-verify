@@ -132,16 +132,19 @@ finding its tested mpmath route, so it can be approved.
 - **102** (done): wrap-up, with `norm.isf`, `norm.logcdf`, `t.isf`,
   `t.interval`, `kurtosis` and the other crates for the statistics rows
 
-**Milestone 11: array functions** (step 4), judged by rule C.
+**Milestone 11: array functions** (step 4; **done**, `docs/status.md`,
+"Milestone 11 in sum"), judged by rule C.
 
 - **103** (done): `rankdata`, `zscore` (089, 106)
 - **104** (done): `quad`, `dblquad` (090, 109)
 - **105** (done): `trapezoid`, `simpson` (107)
 - **106** (done): `CubicSpline`, `PchipInterpolator`, `interp1d` (096, 111)
 - **107** (done): smoothing splines, `splprep` (103, 138)
-- **108:** Clough-Tocher interpolation, `BPoly` (130)
-- **109:** `linear_sum_assignment`, `boxcox`, `gaussian_kde` (104, 143)
-- **110:** wrap-up
+- **108** (done): Clough-Tocher interpolation, `BPoly` (130)
+- **109** (done): `linear_sum_assignment`, `boxcox`, `gaussian_kde` (104, 143)
+- **110** (done): wrap-up, with `splev`, `BSpline`, `RectBivariateSpline`, `interpn`,
+  `LinearNDInterpolator`, `NearestNDInterpolator`, `griddata`, `rv_continuous` and
+  `LinearConstraint` (117)
 
 **Milestone 12: signal fixes** (step 3), written as patches with fix crates,
 like the puruspe and statrs ones, and held in `fixes/`. Nothing is sent to a
@@ -153,12 +156,12 @@ crate's authors (rule 8 in `CLAUDE.md`).
 - **114:** scirs2-signal filter design (114, 123, 124, 125)
 - **115:** the small crates find_peaks, welch-sde, butterworth, scirs2-stats
   and windowfunctions (093, 094, 097, 128, 129)
-- **116:** a proposal of judging rules for solvers and random draws (with
-  question 9 of `docs/status.md`, error estimates, if it is still open)
+- **116:** a proposal of judging rules for solvers and random draws (with the
+  estimated Box-Cox lambda, question 15, and cubic `griddata`)
 - **117:** wrap-up
 
-**Milestone 13: the owner's answers of 2026-12-24** (the eight questions, "Go
-with your picks"; `docs/status.md`, "Decisions recorded"). After part 117, in
+**Milestone 13: the owner's answers of 2026-12-24** (questions 1 to 8, then 9 to 15,
+both "Go with your picks"; `docs/status.md`, "Decisions recorded"). After part 117, in
 this order. The parts that change how points are judged (118 and 119) write it
 into `docs/conventions.md` as a "Checks changed" item of their own PR.
 
@@ -178,11 +181,17 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
 - **123:** the statrs patch, the small fixes: the multivariate normal density
   (137, 211), the variance of Student's t (212), `geometric_mean` (118),
   `skewness` (102); then one combined patch, still held (rule 8)
+- **124:** the grades of findings that need extreme numbers (question 10): "medium"
+  at most where only numbers beyond 1e150 or below 1e-150 are affected. The points
+  still count as wrong; the grades and the gap scores change
+- **125:** a check crate for splinify (question 13), outside the normal build, with
+  a CI check of its own, the only one that installs gfortran
 
 The signal fixes come before step 5 (solvers and random draws), because step 5
 cannot start until the owner has chosen the judging rules that part 116
 proposes. Step 6 (missing special functions) stays last. Open decisions are
-collected in `docs/status.md`, "Questions for the owner" (questions 9 to 14).
+collected in `docs/status.md`, "Questions for the owner" (none is open now; the next
+number is 16).
 
 ## Phase C: special functions
 

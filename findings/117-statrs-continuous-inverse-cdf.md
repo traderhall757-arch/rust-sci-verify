@@ -1,9 +1,9 @@
-# 117: statrs ContinuousCDF::inverse_cdf (default) cannot go below 7.9e-31 and hangs for p > 1
+# 117: statrs ContinuousCDF::inverse_cdf (default) cannot go below about 1e-30 and hangs for p > 1
 
 - **Crate / version:** statrs 0.19.1 (the default `ContinuousCDF::inverse_cdf` and `try_inverse_cdf`, used by any distribution that does not override them)
 - **Severity:** high (silently wrong: 7.9e-31 instead of 5e-301, off by a factor up to 1e277; an endless loop)
-- **Status:** draft (part 63c spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** every p whose quantile is below about 1.4e-27 when the support starts at 0 (Exp(2): p below about 2.9e-27; Kumaraswamy(2, 5): p below about 6.5e-54); p > 1 with an infinite upper end loops for ever; p < 0 or NaN returns a finite value from `try_inverse_cdf`.
+- **Status:** approved (Claude, checklist complete, 2026-12-24)
+- **Affected inputs:** every p whose quantile is below about 1.4e-27 when the support starts at 0 (Exp(2): p below about 2.9e-27; Kumaraswamy(2, 5): p below about 6.5e-54), so also ordinary p for a distribution in very small units (below about 1e-17 some digits are lost, at 1e-100 all); p > 1 with an infinite upper end loops for ever; p < 0 or NaN returns a finite value from `try_inverse_cdf`.
 
 ## Reproduction
 
@@ -70,6 +70,13 @@ SciPy's generic quantile is also wrong at these p (its absolute tolerance); mpma
 - Off-grid (part 63c scratch scan): Python `random.Random(63)`, 200 p log-uniform in
   [1e-300, 1e-10]: Exp(2) 189 fail by more than 1e-6 (largest failing p 2.9e-27, quantile
   1.4e-27); Kumaraswamy(2, 5) 179 fail (largest failing p 6.5e-54, quantile 1.1e-27).
+- Checklist step 2 (part 110): `_mp_user_quantile` in `reference/rsv_reference/functions.py`, tested in `reference/tests/test_functions.py`:
+  the distribution function, written in other words, gives p back to 90 digits.
+- On `rv_continuous_ppf` 93 of 232 points fail (`RV_CONTINUOUS_PPF` in `crates/check-statrs/src/expected.rs`): small p, small units, and p outside [0, 1] or NaN; p > 1 is run with a time limit.
+  With scale 1 and p between 1e-5 and 1 - 2^-50 the default is right. SciPy fails 75 points.
+- Small units (part 110, found by the dataset; `Exponential(unit)` is the distribution above in other units, its median is 0.3466 units): 100 halvings of a bracket that starts at 2 end at
+  7.9e-31, so unit 1e-10 gives 3.465735902799732e-11 (right), 1e-20 gives 3.465735902471089e-21 (off by 9.5e-11) and 1e-100 gives 7.888609052210118e-31 for 3.4657359027997266e-101.
+- Off-grid (part 110 scratch scan, Rust `StdRng`, seed 11020, 500 p for each distribution and range): p between 1e-300 and 1e-12: 489 (exponential) and 457 (Kumaraswamy) wrong; p between 1e-3 and 0.49 at scale 1: none.
 - The check used a user's own distribution (exponential and Kumaraswamy with only `cdf`, or
   `cdf` and `sf`, supplied), the `rv_continuous` use case.
-- Gap-map row `scipy.stats.rv_continuous` (`docs/gap-map/spot-checks.csv`).
+- Gap-map row `scipy.stats.rv_continuous` (`docs/gap-map/spot-checks.csv`). scirs2-stats's default is worse (finding [246](246-scirs2-stats-default-ppf.md)). No patch is written here; nothing was sent to the crate's authors.

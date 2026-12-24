@@ -1,6 +1,7 @@
-//! The integrands of the `quad`, `quad_inf`, `dblquad`, `trapezoid_function` and
-//! `simpson_function` datasets, and the samples of `trapezoid` and `simpson` as
-//! a function.
+//! Functions that are inputs of a dataset: the integrands of `quad`, `quad_inf`,
+//! `dblquad`, `trapezoid_function` and `simpson_function`, the samples of
+//! `trapezoid` and `simpson` as a function, and the distributions of
+//! `rv_continuous_ppf`.
 //!
 //! An integration function takes a function as its input. The datasets record
 //! that input as a code (`kind`) and two parameters, and every check crate
@@ -93,6 +94,79 @@ impl<'a> Samples<'a> {
     }
 }
 
+/// A distribution of the user's own: the input `kind` and `scale` of a
+/// `rv_continuous_ppf` point. The formulas are those of `_USER_DISTRIBUTIONS` in
+/// `functions.py`, from which SciPy finds its quantiles.
+#[derive(Debug, Clone, Copy)]
+pub struct UserDistribution {
+    kind: usize,
+    scale: f64,
+}
+
+impl UserDistribution {
+    /// The distribution of one point.
+    ///
+    /// # Panics
+    ///
+    /// If `kind` is not one of the dataset's codes 0 to 3.
+    #[must_use]
+    pub fn new(kind: f64, scale: f64) -> Self {
+        let kind = code(kind);
+        assert!(kind < 4, "no distribution has the code {kind}");
+        Self { kind, scale }
+    }
+
+    /// The ends of its support.
+    #[must_use]
+    pub fn support(&self) -> (f64, f64) {
+        let (low, high) = [
+            (0.0, f64::INFINITY),
+            (0.0, 1.0),
+            (f64::NEG_INFINITY, f64::INFINITY),
+            (1.0, f64::INFINITY),
+        ][self.kind];
+        (low * self.scale, high * self.scale)
+    }
+
+    /// F(x): 0 below the support and 1 above it.
+    #[must_use]
+    pub fn cdf(&self, x: f64) -> f64 {
+        let (low, high) = self.support();
+        if x <= low {
+            return 0.0;
+        }
+        if x >= high {
+            return 1.0;
+        }
+        let x = x / self.scale;
+        match self.kind {
+            0 => -(-2.0 * x).exp_m1(),
+            1 => -(5.0 * (-x * x).ln_1p()).exp_m1(),
+            2 => 1.0 / (1.0 + (-x).exp()),
+            _ => -(-2.0 * x.ln()).exp_m1(),
+        }
+    }
+
+    /// 1 - F(x), computed by itself.
+    #[must_use]
+    pub fn sf(&self, x: f64) -> f64 {
+        let (low, high) = self.support();
+        if x <= low {
+            return 1.0;
+        }
+        if x >= high {
+            return 0.0;
+        }
+        let x = x / self.scale;
+        match self.kind {
+            0 => (-2.0 * x).exp(),
+            1 => (5.0 * (-x * x).ln_1p()).exp(),
+            2 => 1.0 / (1.0 + x.exp()),
+            _ => x.powi(-2),
+        }
+    }
+}
+
 /// The code as a whole number (the generator writes small ones only).
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn code(kind: f64) -> usize {
@@ -101,7 +175,7 @@ fn code(kind: f64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Samples, one_variable, two_variables};
+    use super::{Samples, UserDistribution, one_variable, two_variables};
 
     #[track_caller]
     fn close(got: f64, want: f64) {
@@ -178,5 +252,44 @@ mod tests {
     #[should_panic(expected = "no integrand of two variables has the code 7")]
     fn an_unknown_code_of_two_variables_panics() {
         let _ = two_variables(7.0, 1.0, 1.0, 1.0, 1.0);
+    }
+
+    /// Worked by hand; twice the scale at twice the place gives the same.
+    #[test]
+    fn user_distributions() {
+        for (kind, x, f) in [
+            (0.0, 0.5, 1.0 - (-1f64).exp()),
+            (1.0, 0.5, 1.0 - 0.75f64.powi(5)),
+            (2.0, 3f64.ln(), 0.75),
+            (2.0, -(3f64.ln()), 0.25),
+            (3.0, 4.0, 15.0 / 16.0),
+        ] {
+            for scale in [1.0, 2.0] {
+                let d = UserDistribution::new(kind, scale);
+                assert!((d.cdf(x * scale) - f).abs() < 4e-16, "{kind} {x}");
+                assert!((d.sf(x * scale) - (1.0 - f)).abs() < 4e-16, "{kind} {x}");
+            }
+        }
+        let bits = |v: (f64, f64)| (v.0.to_bits(), v.1.to_bits());
+        for (kind, support, inside) in [
+            (0.0, (0.0, f64::INFINITY), 1.0),
+            (1.0, (0.0, 3.0), 2.0),
+            (2.0, (f64::NEG_INFINITY, f64::INFINITY), 1.0),
+            (3.0, (3.0, f64::INFINITY), 6.0),
+        ] {
+            let d = UserDistribution::new(kind, 3.0);
+            assert_eq!(bits(d.support()), bits(support));
+            for (x, f) in [(support.0, 0.0), (support.1, 1.0)] {
+                assert_eq!(bits((d.cdf(x), d.sf(x))), bits((f, 1.0 - f)));
+            }
+            assert!(d.cdf(inside) > 0.0 && d.sf(inside) > 0.0);
+        }
+        let d = UserDistribution::new(1.0, 1.0);
+        assert_eq!(
+            bits((d.cdf(-1.0), d.cdf(2.0))),
+            bits((0.0, 1.0)),
+            "outside the support"
+        );
+        assert_eq!(bits((d.sf(2.0), d.sf(-1.0))), bits((0.0, 1.0)));
     }
 }
