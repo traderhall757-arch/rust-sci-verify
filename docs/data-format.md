@@ -95,6 +95,7 @@ Every **following line** is one point:
   `reference/rsv_reference` a grid point gives a vector input as a tuple of
   floats, and a `Spec` with several `outputs` returns a tuple from its mpmath
   and SciPy functions. One tolerance covers all outputs.
+  A vector input may be empty (`ddy` of `bpoly_hermite` where no second derivatives are given).
 - **A function as an input** (`quad`, `quad_inf`, `dblquad`, `trapezoid_function`,
   `simpson_function`): a code `kind` for
   its formula and two parameters `p` and `q`, listed in the header's

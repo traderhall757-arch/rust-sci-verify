@@ -41,6 +41,16 @@ estimate returned with the value is not judged (question 9 in
 [status.md](status.md)). Rules for solvers, whose tolerance applies to a step
 and not to the result, are still to come (roadmap, part 116).
 
+Where the function iterates towards a limit that can be computed directly
+(`clough_tocher`: the gradients solve linear equations), the limit is the
+reference. The dataset asks for an accuracy so high that what remains when the
+iteration stops is far below the usual tolerance, with the bound in the header
+and tested.
+
+**Inputs with several right answers** are left out (a lattice of points, which can be cut into
+Delaunay triangles in several ways), unless all the right answers give the same
+result (a plane on that lattice).
+
 ## Tags (assigned by rules, never by hand)
 
 The generator assigns tags by fixed rules in code:

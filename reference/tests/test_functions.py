@@ -12749,3 +12749,482 @@ def test_interpolation_scipy_columns_are_as_the_tolerance_reasons_say():
         errors.sort()
         assert sum(e > head["tolerance"]["rel"] for e in errors) == failing, name
         assert 0.9 * worst < errors[len(errors) - failing - 1] < worst, name
+
+
+# --- interpolation (part 108): BPoly, CloughTocher2DInterpolator ---------------------
+
+
+def _power_form(c):
+    """Coefficients of t^0, t^1, ... of sum c_j binom(k, j) t^j (1 - t)^(k - j), by
+    multiplying out."""
+    k = len(c) - 1
+    out = [Fraction(0)] * (k + 1)
+    for j, v in enumerate(c):
+        for r in range(k - j + 1):
+            out[j + r] += v * math.comb(k, j) * math.comb(k - j, r) * (-1) ** r
+    return out
+
+
+def _power_value(terms, t, nu=0):
+    """The derivative of order nu at t of sum a_m t^m; for nu = -1 the integral from 0."""
+    if nu < 0:
+        return sum(a * t ** (m + 1) / (m + 1) for m, a in enumerate(terms))
+    return sum(math.perm(m, nu) * a * t ** (m - nu) for m, a in enumerate(terms) if m >= nu)
+
+
+def test_bpoly_matches_de_casteljau_and_powers_of_t():
+    with mpmath.workdps(60):
+        for c, x, xq, nu in functions.BPOLY.grid():
+            m, got = len(x) - 1, functions._mp_bpoly(mp(*c), mp(*x), mp(*xq), nu)
+            for g, q in zip(got, xq, strict=True):
+                i = next((i for i in range(m) if q < x[i + 1]), m - 1)
+                start, h = Fraction(x[i]), Fraction(x[i + 1]) - Fraction(x[i])
+                points = [Fraction(v) for v in c[i::m]]
+                t = (Fraction(q) - start) / h
+                assert _same_value(g, _power_value(_power_form(points), t, int(nu)) / h ** int(nu))
+                if nu == 0:
+                    while len(points) > 1:
+                        points = [(1 - t) * a + t * b for a, b in itertools.pairwise(points)]
+                    assert _same_value(g, points[0])
+
+
+@functools.cache
+def _hermite_powers(x, y, dy, ddy):
+    """Per interval the coefficients in powers of t = (q - x_i) / h, solved from the conditions
+    at both ends without Bernstein polynomials."""
+    pieces = []
+    given = [[Fraction(v) for v in part] for part in ((y, dy, ddy) if ddy else (y, dy))]
+    x = [Fraction(v) for v in x]
+    for i, h in enumerate(b - a for a, b in itertools.pairwise(x)):
+        rows, rhs = [], []
+        for end in (0, 1):
+            for r, values in enumerate(given):
+                rows.append(
+                    [
+                        math.perm(m, r) * Fraction(end) ** (m - r) if m >= r else Fraction(0)
+                        for m in range(2 * len(given))
+                    ]
+                )
+                rhs.append(values[i + end] * h**r)
+        pieces.append(_dense_solve(rows, rhs))
+    return x, pieces
+
+
+def test_bpoly_from_derivatives_matches_the_solved_conditions():
+    f = functions
+    seen = set()
+    with mpmath.workdps(60):
+        for spec in (f.BPOLY_HERMITE, f.BPOLY_HERMITE_EXTRAPOLATE, f.BPOLY_HERMITE_DERIVATIVE):
+            for x, y, dy, ddy, xq, *nu in spec.grid():
+                seen.add((spec.name, bool(ddy), *nu))
+                breaks, pieces = _hermite_powers(x, y, dy, ddy)
+                order = int(nu[0]) if nu else 0
+                got = f._mp_bpoly_hermite(*(mp(*v) for v in (x, y, dy, ddy, xq)), order)
+                for g, q in zip(got, xq, strict=True):
+                    i = next((i for i in range(len(x) - 2) if q < x[i + 1]), len(x) - 2)
+                    h = breaks[i + 1] - breaks[i]
+                    want = _power_value(pieces[i], (Fraction(q) - breaks[i]) / h, order) / h**order
+                    assert _same_value(g, want), (x, bool(ddy), q, order)
+        for x, y, dy, ddy, a, b in f.BPOLY_HERMITE_INTEGRAL.grid():
+            breaks, pieces = _hermite_powers(x, y, dy, ddy)
+
+            def from_start(q, breaks=breaks, pieces=pieces):
+                q, total = Fraction(q), Fraction(0)
+                for i, terms in enumerate(pieces):
+                    h = breaks[i + 1] - breaks[i]
+                    t = min(max((q - breaks[i]) / h, Fraction(0)), Fraction(1))
+                    total += h * _power_value(terms, t, -1)
+                return total
+
+            got = f._mp_bpoly_hermite_integral(*(mp(*v) for v in (x, y, dy, ddy, a, b)))
+            for g, lo, hi in zip(got, a, b, strict=True):
+                assert _same_value(g, from_start(hi) - from_start(lo)), (x, lo, hi)
+    assert len(seen) == 10
+
+
+def _worst_error(spec, point, values):
+    """The error of plain double values in units of the scale."""
+    with mpmath.workdps(50):
+        exact = [to_f64(v) for v in spec.mpmath_fn(*point)]
+    scale = spec.scale_fn(*point)["y"]
+    return max(
+        abs(v - r) / max(abs(r), s) if v != r else 0.0
+        for v, r, s in zip(values, exact, scale, strict=True)
+    )
+
+
+def _de_casteljau(c, t):
+    while len(c) > 1:
+        c = [(1 - t) * a + t * b for a, b in itertools.pairwise(c)]
+    return c[0]
+
+
+def test_plain_double_bernstein_and_power_forms_stay_well_within_the_tolerance():
+    f = functions
+    worst = {}
+    for c, x, xq, nu in f.BPOLY.grid():
+        values, m, nu = [], len(x) - 1, int(nu)
+        for q in xq:
+            i = f._piece(x, q)
+            h, d = x[i + 1] - x[i], c[i::m]
+            for r in range(nu):
+                d = [(len(d) - 1) * (b - a) / h for a, b in itertools.pairwise(d)]
+            values.append(_de_casteljau(list(d), (q - x[i]) / h))
+        error = _worst_error(f.BPOLY, (c, x, xq, float(nu)), values)
+        worst["bpoly"] = max(worst.get("bpoly", 0.0), error)
+    for spec in (f.BPOLY_HERMITE, f.BPOLY_HERMITE_EXTRAPOLATE, f.BPOLY_HERMITE_DERIVATIVE):
+        for point in spec.grid():
+            x, y, dy, ddy, xq, *order = point
+            nu, forms = int(order[0]) if order else 0, ([], [])
+            for q in xq:
+                i = f._piece(x, q)
+                h, step = x[i + 1] - x[i], y[i + 1] - y[i]
+                s, e, t = h * dy[i], h * dy[i + 1], (q - x[i]) / h
+                if ddy:
+                    u, v = h * ddy[i] * h, h * ddy[i + 1] * h
+                    powers = [
+                        y[i], s, u / 2,
+                        10 * step - 6 * s - 4 * e - 1.5 * u + v / 2,
+                        -15 * step + 8 * s + 7 * e + 1.5 * u - v,
+                        6 * step - 3 * s - 3 * e - u / 2 + v / 2,
+                    ]  # fmt: skip
+                    net = [0.0, s / 5, 2 * s / 5 + u / 20]
+                    net += [step - 2 * e / 5 + v / 20, step - e / 5, step]
+                else:
+                    powers = [y[i], s, 3 * step - 2 * s - e, s + e - 2 * step]
+                    net = [0.0, s / 3, step - e / 3, step]
+                forms[0].append(_power_value(powers, t, nu))
+                for _ in range(nu):
+                    net = [(len(net) - 1) * (b - a) for a, b in itertools.pairwise(net)]
+                forms[1].append(_de_casteljau(net, t) + (y[i] if nu == 0 else 0.0))
+                for form in forms:
+                    for _ in range(nu):
+                        form[-1] /= h
+            for name, form in zip(("powers", "net"), forms, strict=True):
+                worst[name] = max(worst.get(name, 0.0), _worst_error(spec, point, form))
+    assert all(1e-17 < v < 0.1 * f.BPOLY.tolerance for v in worst.values()), worst
+
+
+def _circle(p, q, r):
+    """Centre and squared radius of the circle through three points."""
+    (ax, ay), (bx, by), (cx, cy) = p, q, r
+    twice = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by))
+    a, b, c = ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy
+    x = (a * (by - cy) + b * (cy - ay) + c * (ay - by)) / twice
+    y = (a * (cx - bx) + b * (ax - cx) + c * (bx - ax)) / twice
+    return x, y, (ax - x) ** 2 + (ay - y) ** 2
+
+
+def _hull_area(points):
+    def chain(points):
+        out = []
+        for p in points:
+            while len(out) > 1 and (out[-1][0] - out[-2][0]) * (p[1] - out[-2][1]) <= (
+                out[-1][1] - out[-2][1]
+            ) * (p[0] - out[-2][0]):
+                out.pop()
+            out.append(p)
+        return out[:-1]
+
+    points = sorted(points)
+    hull = chain(points) + chain(points[::-1])
+    return sum(a[0] * b[1] - a[1] * b[0] for a, b in zip(hull, hull[1:] + hull[:1])) / 2
+
+
+def _clouds():
+    f = functions
+    seen = {}
+    for spec in (f.CLOUGH_TOCHER, f.CLOUGH_TOCHER_OFFSET):
+        for px, py, *_ in spec.grid():
+            seen[px, py] = None
+    return list(seen)
+
+
+def test_the_triangles_are_delaunays_and_the_only_ones():
+    lattices = 0
+    for px, py in _clouds():
+        points = [(Fraction(a), Fraction(b)) for a, b in zip(px, py, strict=True)]
+        triangles = functions._delaunay(*zip(*points, strict=True))
+        area = Fraction(0)
+        lattice = (px, py) == functions._LATTICE
+        lattices += lattice
+        for t in triangles:
+            a, b, c = (points[k] for k in t)
+            twice = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            assert twice > 0
+            area += twice / 2
+            x, y, r2 = _circle(a, b, c)
+            for k, p in enumerate(points):
+                d2 = (p[0] - x) ** 2 + (p[1] - y) ** 2
+                assert k in t or d2 > r2 or (lattice and d2 == r2)
+        # Circles without points inside and no gaps or overlaps: a Delaunay triangulation.
+        assert area == _hull_area(points)
+    assert lattices == 1
+
+
+def _bending_energy(px, py, z, gradients, edges):
+    """The integral of w''^2 along every edge, w the cubic with the given end values and end
+    slopes; w'' is linear, so Simpson's rule is exact."""
+    total = mpmath.mpf(0)
+    for i, j in edges:
+        e = (px[j] - px[i], py[j] - py[i])
+        length = mpmath.hypot(*e)
+        s, t = ((g[0] * e[0] + g[1] * e[1]) / length for g in (gradients[i], gradients[j]))
+        rise = (z[j] - z[i]) / length
+        first, last = (6 * rise - 4 * s - 2 * t) / length, (2 * s + 4 * t - 6 * rise) / length
+        total += length / 6 * (first**2 + (first + last) ** 2 + last**2)
+    return total
+
+
+def test_the_gradients_minimise_the_bending_energy():
+    f = functions
+    with mpmath.workdps(60):
+        for name in ("three", "five", "eight", "uneven", "flat"):
+            px, py = f._CLOUDS[name]
+            z = f._uneven_heights(len(px))
+            triangles = f._delaunay(f._exact(px), f._exact(py))
+            edges = {frozenset(e) for t in triangles for e in itertools.combinations(t, 2)}
+            edges = [tuple(e) for e in edges]
+            g = f._curvature_gradients(f._exact(px), f._exact(py), f._exact(z), triangles)
+            data = (mp(*px), mp(*py), mp(*z))
+            least = _bending_energy(*data, g, edges)
+            for i, r in itertools.product(range(len(px)), (0, 1)):
+                sides = []
+                for step in (-1, 1):
+                    moved = [list(v) for v in g]
+                    moved[i][r] += step
+                    sides.append(_bending_energy(*data, moved, edges))
+                # A quadratic is least where it rises equally on both sides.
+                assert sides[0] > least and close(sides[0], sides[1], 45), (name, i, r)
+
+
+def _cubic_through(points, values):
+    """The cubic polynomial in x and y through ten points: a function giving its value and
+    gradient."""
+    powers = [(a, b) for a in range(4) for b in range(4 - a)]
+    rows = mpmath.matrix([[x**a * y**b for a, b in powers] for x, y in points])
+    c = mpmath.lu_solve(rows, mpmath.matrix(values))
+
+    def at(x, y):
+        def total(p, q):
+            return mpmath.fsum(
+                v * math.perm(a, p) * math.perm(b, q) * x ** (a - p) * y ** (b - q)
+                for v, (a, b) in zip(c, powers, strict=True)
+                if a >= p and b >= q
+            )
+
+        return total(0, 0), total(1, 0), total(0, 1)
+
+    return at
+
+
+def _on(p, q, s):
+    return tuple(a + s * (b - a) for a, b in zip(p, q, strict=True))
+
+
+@pytest.mark.parametrize("name", ["five", "uneven", "flat"])
+def test_the_element_is_the_smooth_cubic_its_description_says(name):
+    # The reference's values alone: a cubic on each third, the data and gradients at the
+    # corners, first derivatives that agree across the cuts and across the edges, and a linear
+    # derivative in the stated direction along each edge. Together these fix the element.
+    f = functions
+    px, py = f._CLOUDS[name]
+    z = f._uneven_heights(len(px))
+    with mpmath.workdps(70):
+        points = list(zip(mp(*px), mp(*py), strict=True))
+        triangles = f._delaunay(f._exact(px), f._exact(py))
+        gradients = f._curvature_gradients(f._exact(px), f._exact(py), f._exact(z), triangles)
+        centres = {t: tuple(sum(points[k][r] for k in t) / 3 for r in (0, 1)) for t in triangles}
+        weights = [(a, b, 6 - a - b) for a in range(1, 6) for b in range(1, 6 - a)]
+        weights += [(2, 7, 11), (9, 5, 1)]
+        thirds, places = [], []
+        for t in triangles:
+            for i, j in ((0, 1), (1, 2), (2, 0)):
+                corners = (points[t[i]], points[t[j]], centres[t])
+                spots = [
+                    tuple(
+                        sum(w * c[r] for w, c in zip(u, corners, strict=True)) / sum(u)
+                        for r in (0, 1)
+                    )
+                    for u in weights
+                ]
+                thirds.append((t, t[i], t[j]))
+                places.extend(spots)
+        values = f._mp_clough_tocher(px, py, z, *zip(*places, strict=True))
+        pieces = {}
+        size = max(map(abs, z)) + 1
+
+        def same(a, b):
+            return all(abs(u - v) < size * mpmath.mpf(10) ** -40 for u, v in zip(a, b, strict=True))
+
+        for third, at in zip(thirds, range(0, len(places), len(weights)), strict=True):
+            spots, given = places[at : at + len(weights)], values[at : at + len(weights)]
+            cubic = _cubic_through(spots[:10], given[:10])
+            for p, v in zip(spots[10:], given[10:], strict=True):
+                assert same(cubic(*p)[:1], [v])
+            for k in third[1:]:
+                assert same(cubic(*points[k]), (z[k], *gradients[k]))
+            pieces[third] = cubic
+        inside = 0
+        for (t, i, j), cubic in pieces.items():
+            (after,) = (c for (u, a, _), c in pieces.items() if u == t and a == j)
+            across = [(u, c) for (u, a, b), c in pieces.items() if (a, b) == (j, i)]
+            if across:
+                goal, start = centres[across[0][0]], centres[t]
+            else:
+                (k,) = set(t) - {i, j}
+                goal, start = points[k], _on(points[i], points[j], mpmath.mpf(0.5))
+            d = (goal[0] - start[0], goal[1] - start[1])
+            slopes = []
+            for s in mp(0, 0.25, 0.5, 1):
+                spoke, edge = _on(points[j], centres[t], s), _on(points[i], points[j], s)
+                assert same(cubic(*spoke), after(*spoke))
+                for _, other in across:
+                    inside += 1
+                    assert same(cubic(*edge), other(*edge))
+                _, gx, gy = cubic(*edge)
+                slopes.append(gx * d[0] + gy * d[1])
+            line = [slopes[0] + s * (slopes[3] - slopes[0]) for s in mp(0.25, 0.5)]
+            assert same(slopes[1:3], line)
+        assert inside
+
+
+def test_clough_tocher_reproduces_planes_and_given_quadratics():
+    f = functions
+    planes = 0
+    with mpmath.workdps(50):
+        for spec in (f.CLOUGH_TOCHER, f.CLOUGH_TOCHER_OFFSET):
+            for px, py, z, xq, yq in spec.grid():
+                # Through the corners of one triangle, a plane; the others must lie on it.
+                corners = f._delaunay(f._exact(px), f._exact(py))[0]
+                a, b, c = _dense_solve(
+                    [[1, px[k], py[k]] for k in corners], [z[k] for k in corners]
+                )
+                if any(
+                    a + b * Fraction(x) + c * Fraction(y) != Fraction(v)
+                    for x, y, v in zip(px, py, z, strict=True)
+                ):
+                    continue
+                planes += 1
+                got = f._mp_clough_tocher(px, py, z, xq, yq)
+                for g, x, y in zip(got, xq, yq, strict=True):
+                    assert _same_value(g, a + b * Fraction(x) + c * Fraction(y))
+        # With the exact gradients of a quadratic the element is that quadratic.
+        px, py = (f._exact(v) for v in f._CLOUDS["eight"])
+        z = [x * x + 3 * x * y - 2 * y * y + x for x, y in zip(px, py, strict=True)]
+        slopes = [mp(2 * x + 3 * y + 1, 3 * x - 4 * y) for x, y in zip(px, py, strict=True)]
+        spots = [f._exact(v) for v in f._cloud_queries(*f._CLOUDS["eight"])]
+        triangles, places = f._clough_tocher_places(px, py, *spots)
+        got = f._clough_tocher_values(px, py, z, slopes, triangles, places)
+        for g, x, y in zip(got, *spots, strict=True):
+            assert _same_value(g, x * x + 3 * x * y - 2 * y * y + x)
+    assert planes == 22
+
+
+def _sweep(rows, rhs, g):
+    """One pass of the iteration: at each point the 2 x 2 equations with the other gradients
+    as they are. Returns the largest change, relative to the gradient or to 1."""
+    largest = mpmath.mpf(0)
+    for i in range(0, len(g), 2):
+        rest = [
+            rhs[r][0] - sum(v * g[c] for c, v in rows[r].items() if c // 2 != i // 2)
+            for r in (i, i + 1)
+        ]
+        (a, b), (c, d) = ((rows[r][i], rows[r][i + 1]) for r in (i, i + 1))
+        det = a * d - b * c
+        new = [(d * rest[0] - b * rest[1]) / det, (a * rest[1] - c * rest[0]) / det]
+        change = max(abs(u - v) for u, v in zip(new, g[i : i + 2], strict=True))
+        largest = max(largest, change / max(1, *map(abs, new)))
+        g[i : i + 2] = new
+    return largest
+
+
+def test_a_careful_double_clough_tocher_stays_well_within_the_tolerance():
+    # The formulas and the iteration with 53 bits, every length taken between points.
+    f = functions
+    for spec in (f.CLOUGH_TOCHER, f.CLOUGH_TOCHER_OFFSET):
+        worst = 0.0
+        for point in spec.grid():
+            px, py, z, xq, yq = map(f._exact, point)
+            triangles, places = f._clough_tocher_places(px, py, xq, yq)
+            with mpmath.workprec(53):
+                rows, rhs = f._curvature_system(px, py, z, f._triangle_edges(triangles))
+                g, sweeps = [mpmath.mpf(0)] * len(rows), 0
+                while _sweep(rows, rhs, g) >= f._GRADIENT_TOL:
+                    sweeps += 1
+                    assert sweeps < 100
+                slopes = list(itertools.batched(g, 2))
+                values = f._clough_tocher_values(px, py, z, slopes, triangles, places)
+            worst = max(worst, _worst_error(spec, point, [float(v) for v in values]))
+        assert 1e-17 < worst < 0.05 * spec.tolerance, (spec.name, worst)
+
+
+def test_the_iteration_and_the_condition_are_as_the_tolerance_reasons_say():
+    f = functions
+    contraction = {}
+    for spec, condition, bound in (
+        (f.CLOUGH_TOCHER, 20.4, 4.6e-14),
+        (f.CLOUGH_TOCHER_OFFSET, 8.4, 1.9e-14),
+    ):
+        moved = 0.0
+        for point in spec.grid():
+            px, py, z, xq, yq = map(f._exact, point)
+            triangles, places = f._clough_tocher_places(px, py, xq, yq)
+            with mpmath.workdps(30):
+                rows, rhs = f._curvature_system(px, py, z, f._triangle_edges(triangles))
+                n = len(rows)
+                g = [mpmath.mpf(1 + 7 * i % 5) for i in range(n)]
+                sizes = []
+                for _ in range(40):  # with z = 0 the iteration shows its error alone
+                    _sweep(rows, [[mpmath.mpf(0)]] * n, g)
+                    sizes.append(max(map(abs, g)))
+                contraction[point[:2]] = float((sizes[-1] / sizes[19]) ** (mpmath.mpf(1) / 20))
+                # |A^-1| (|A| |g| + |b|), as for the splines.
+                slopes = f._curvature_gradients(px, py, z, triangles)
+                flat = [v for pair in slopes for v in pair]
+                size = [
+                    sum(abs(v * flat[c]) for c, v in row.items()) + abs(b[0])
+                    for row, b in zip(rows, rhs, strict=True)
+                ]
+                unit = [[mpmath.mpf(i == j) for j in range(n)] for i in range(n)]
+                inverse = f._solve_rows(rows, unit)
+                full = [
+                    mpmath.fsum(abs(v) * s for v, s in zip(r, size, strict=True)) for r in inverse
+                ]
+                pairs = list(itertools.batched(full, 2))
+                for t in {t for t, _ in places}:
+                    a, b = (
+                        f._clough_tocher_size(px, py, z, v, triangles, t) for v in (pairs, slopes)
+                    )
+                    moved = max(moved, float(a / b))
+        assert 0.95 * condition < moved < condition, moved
+        assert f"{condition} at most on this grid, so {bound:.1e}" in spec.tolerance_reason
+        assert 20 * 2.0**-53 * condition < bound
+        assert bound + 0.27 / 0.73 * f._GRADIENT_TOL < spec.tolerance
+    assert 0.26 < max(contraction.values()) < 0.27, contraction
+
+
+def test_bpoly_and_clough_tocher_scipy_columns_are_as_the_tolerance_reasons_say():
+    for name, failing, worst in (
+        ("bpoly", 0, 5.5e-16),
+        ("bpoly_hermite", 0, 2.7e-16),
+        ("bpoly_hermite_extrapolate", 0, 2.1e-16),
+        ("bpoly_hermite_derivative", 18, 1.5e-14),
+        ("bpoly_hermite_integral", 0, 3.2e-16),
+        ("clough_tocher", 5, 7.5e-16),
+        ("clough_tocher_offset", 7, 1.6e-14),
+    ):
+        lines = (DATA_DIR / f"{name}.jsonl").read_text().splitlines()
+        head, points = json.loads(lines[0]), [json.loads(v) for v in lines[1:]]
+        errors = []
+        for p in points:
+            rows = zip(p["scipy"]["y"], p["mpmath"]["y"], p["scale"]["y"], strict=True)
+            each = [0.0 if v == r else abs(float(v) - r) / max(abs(r), s) for v, r, s in rows]
+            errors.append(math.inf if any(math.isnan(e) for e in each) else max(each))
+        errors.sort()
+        assert sum(e > head["tolerance"]["rel"] for e in errors) == failing, name
+        assert 0.85 * worst < errors[len(errors) - failing - 1] < worst, name
+        assert f"SciPy's worst error is {worst}" in head["tolerance"]["reason"] or (
+            f"SciPy fails {failing} points" in head["tolerance"]["reason"]
+            and f"elsewhere is {worst}" in head["tolerance"]["reason"]
+        ), name

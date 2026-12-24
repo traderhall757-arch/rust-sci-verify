@@ -2152,3 +2152,32 @@ Part 106 (Milestone 11, roadmap step 4) built eight datasets, judged by rule C: 
 - `CubicSpline` (6 packages) keeps gap 3 and its score 9.0 (rank 29 to 30), `PchipInterpolator` (4) gap 1 and 2.0 (rank 99 to 100). Both go to basis `dataset here, crate wrong` and next step `fix (verified)`. By the owner's answer to question 4 `CubicSpline` is scored by its most downloaded crate, with the right one named: scirs2-interpolate.
 - `interp1d` (24 packages, the most used row of step 4) goes from gap 0 to 1 and from score 0 to 12.0 (rank 124 to 20), through 231 alone: extrapolating the cubic or quadratic kind far outside data far from 0. Everything else about it is right.
 - The total goes from 883.1 to 895.1, step 4 (other array outputs) from 126.5 to 138.5; 10 of its rows still wait for a dataset. 90 rows, worth 787.5, now have the next step `fix (verified)`.
+
+## Part 108: datasets for CloughTocher2DInterpolator and BPoly
+
+Part 108 (Milestone 11, roadmap step 4) built seven datasets, judged by rule C, tolerance 1e-13 everywhere. Two for `CloughTocher2DInterpolator`: `clough_tocher` (31 clouds of 3 to 20 points near 0, also of very small and large size) and `clough_tocher_offset` (26 clouds far from 0). Five for `BPoly`: `bpoly`
+(41: Bernstein coefficients given, values and two derivatives) and, for `BPoly.from_derivatives` with first or first and second derivatives, `bpoly_hermite` (42: values), `bpoly_hermite_extrapolate` (40), `bpoly_hermite_derivative` (120: orders 1 to 3) and `bpoly_hermite_integral` (42).
+
+| Dataset | scirs2-interpolate 0.6.6 |
+|---|---|
+| `clough_tocher` | `TriangulationInterpolator` wrong at 4 of 31 (235: extreme sizes only) |
+| `clough_tocher_offset` | wrong at 19 of 26 (130) |
+| `bpoly` | **`BezierCurve` right at all 29** points with one interval from 0 to 1, all it can take |
+| `bpoly_hermite` and its extrapolation, derivatives and integrals | **`HermiteSpline` right at all 244** |
+
+- **For `CloughTocher2DInterpolator`: scirs2-interpolate, after subtracting the first point from all points and queries.** Then none of 180 random clouds far from 0 was wrong. Near 0 it is right as it is, and it agrees with SciPy to 2.2e-14 at the default accuracy too (300 clouds).
+- **For `BPoly.from_derivatives`: scirs2-interpolate `HermiteSpline`**, cubic or quintic; 1,200 random curves without an error. For a polynomial given by its Bernstein coefficients: its `BezierCurve`, one interval at a time, with t = (x - x_i) / (x_(i+1) - x_i) worked out first.
+- **Draft 130 is approved and lowered from medium to low:** the lost digits are real and their cause is proven, but at a distance of 1e6 widths they are the last five of sixteen.
+- **New:** 235 (high by the grading, but only for distances below about 1e-103 or above 1e102; such data hardly occur, question 10): the cube of a distance leaves the range of numbers.
+- **SciPy** fails 5 and 7 points of the two `clough_tocher` datasets. Far from 0 (from about 1e6 widths) its triangles are often not Delaunay's, and its values are off in the first digit, unlike the crate's. For `bpoly_hermite_derivative` it fails 18: with y far from 0 its derivatives lose digits (up to 7.3e-7), the crate's do not.
+- **A trap that both share:** the accuracy `tol` of the gradients (1e-6 by default) is absolute for gradients below 1. Where the coordinates are large numbers and z is not, for example metres across a country, the iteration stops too early: with values near 1 on a cloud 900 km wide in metres both are 0.6% of the data's size off the exact limit, at 3,700 km 4%. Both document it, so it is not counted as wrong; scale the coordinates
+  to a width near 1 first.
+- **No crate was added:** scirs2-interpolate is right on ordinary data (question 8, answered 2026-12-24). spade 2.15.1 (another interpolant) and splines 5.0.0 (Bezier curves between keys) stay unchecked.
+- Not covered: points on a lattice or with four on a circle, unless z is a plane, because several triangulations are equally right there and give different values; values between the default accuracy and the exact limit (the datasets ask for 1e-14); points outside the hull (NaN in both) and duplicated points; `rescale=True` (the crate has none); complex or several
+  z at once; gradients given by the user (`with_gradients`; SciPy has no such call); `BPoly` with more than one interval for `BezierCurve`; `from_derivatives` with one, four or more derivatives per point or a different number at each; `BPoly` periodic, its antiderivative and its conversions; the crate's periodic Hermite spline and estimated derivatives; NaN and infinite values.
+
+### Effect on the scores
+
+- `CloughTocher2DInterpolator` (3 packages) goes from gap 2 to 3 and from 3.0 to 4.5 (rank 78 to 68), through 235 alone, so all of the change comes from extreme sizes (question 10); by 130 alone it would be gap 1. Basis `dataset here, crate wrong`, next step `fix (verified)`.
+- `BPoly` (3) keeps gap 1 and 1.5 (rank 107), now only because the match is partial: basis `dataset here, passes; partial match`. The spot check's "inaccurate" (part 63d, 1.24e-13 for one derivative against its own value) is within what rounding may cost by rule C.
+- The total goes from 895.1 to 896.6, step 4 (other array outputs) from 138.5 to 140.0; 8 of its rows still wait for a dataset. 91 rows, worth 792.0, now have the next step `fix (verified)`. (Part 107 is not in these numbers: its pull request #132 was still open.)
