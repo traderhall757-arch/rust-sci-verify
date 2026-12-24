@@ -57,4 +57,7 @@ By symmetry `Less` for the samples exchanged must give the same as `Greater`; th
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9802, 1,500 pairs of patterns of 5 to 30 values repeated up to 3,000 times, |t| mostly below 5: 562
   fail. anofox-statistics, which uses the survival function, keeps every small p-value there.
 - Gap-map row `scipy.stats.ttest_ind`, where scirs2-stats is the other full match.
+- **`ttest_1samp`** (checked in part 102) does the same: on its dataset 60 of 324 points fail, 42 two-sided and 18 `Greater`; list `TTEST_1SAMP`. Ten values around 10 against mu = 10.5, 11.5 and 13 give p = 1.1683873213375051e-5, 8.94271545703873e-10 and
+  1.8189894035458565e-12, where mpmath gives 1.1683873213483993e-5, 8.942715524651368e-10 and 1.8189527003569621e-12 (SciPy agrees). Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10231, 900 samples of 2 to 30 values: 213 fail. Gap-map row
+  `scipy.stats.ttest_1samp`, where scirs2-stats is another full match.
 - No patch is written here; nothing was sent to the crate's authors.

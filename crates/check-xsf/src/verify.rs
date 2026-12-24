@@ -146,6 +146,18 @@ fn bessel_zeros(p: &Point) -> Outcome {
     })
 }
 
+/// The number of trials, as the crate's integer argument.
+fn trials(p: &Point) -> i32 {
+    i32::try_from(whole(p, "n")).expect("at most 1e8 trials")
+}
+
+/// The central t interval from the two quantiles.
+fn t_interval(p: &Point) -> Outcome {
+    let [c, df, loc, scale] = ["confidence", "df", "loc", "scale"].map(|k| p.scalar(k));
+    let limits = [(1.0 - c) / 2.0, (1.0 + c) / 2.0].map(|q| loc + scale * xsf::stdtri(df, q));
+    Outcome::Value(limits.map(|v| vec![v]).to_vec())
+}
+
 #[test]
 fn xsf_matches_reference() {
     let results = [
@@ -563,6 +575,166 @@ fn xsf_matches_reference() {
                 p.scalar("q"),
             ))
         }),
+        // The distribution functions for the statistics rows (part 102).
+        Check {
+            function: "xsf::ndtr (upper tail, at -x)",
+            dataset: "norm_sf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::ndtr(-p.scalar("x")))),
+        Check {
+            function: "xsf::log_ndtr",
+            dataset: "norm_logcdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::log_ndtr(p.scalar("x")))),
+        Check {
+            function: "xsf::ndtri (isf, negated)",
+            dataset: "norm_isf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(-xsf::ndtri(p.scalar("q")))),
+        Check {
+            function: "xsf::stdtr",
+            dataset: "t_cdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::stdtr(p.scalar("df"), p.scalar("x")))),
+        Check {
+            function: "xsf::stdtr (upper tail, at -x)",
+            dataset: "t_sf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::stdtr(p.scalar("df"), -p.scalar("x")))),
+        Check {
+            function: "xsf::stdtri",
+            dataset: "t_ppf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::stdtri(p.scalar("df"), p.scalar("p")))),
+        Check {
+            function: "xsf::stdtri (isf, negated)",
+            dataset: "t_isf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(-xsf::stdtri(p.scalar("df"), p.scalar("q")))),
+        Check {
+            function: "xsf::stdtri (interval)",
+            dataset: "t_interval",
+            expected: &[],
+        }
+        .run(t_interval),
+        Check {
+            function: "xsf::chdtr (at 2a and 2x)",
+            dataset: "gamma_cdf",
+            expected: &[Expected {
+                finding: "152-xsf-gammainc-subnormal",
+                points: expected::GAMMAINC_CDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(xsf::chdtr(2.0 * p.scalar("a"), 2.0 * p.scalar("x")))),
+        Check {
+            function: "xsf::chdtrc (at 2a and 2x)",
+            dataset: "gamma_sf",
+            expected: &[Expected {
+                finding: "152-xsf-gammainc-subnormal",
+                points: expected::GAMMAINCC,
+            }],
+        }
+        .run(|p| Outcome::scalar(xsf::chdtrc(2.0 * p.scalar("a"), 2.0 * p.scalar("x")))),
+        Check {
+            function: "xsf::gdtrc",
+            dataset: "gamma_sf",
+            expected: &[Expected {
+                finding: "152-xsf-gammainc-subnormal",
+                points: expected::GAMMAINCC,
+            }],
+        }
+        .run(|p| Outcome::scalar(xsf::gdtrc(1.0, p.scalar("a"), p.scalar("x")))),
+        Check {
+            function: "xsf::gammaincinv",
+            dataset: "gamma_ppf",
+            expected: &[Expected {
+                finding: "220-xsf-quantiles-subnormal",
+                points: expected::GAMMAINCINV,
+            }],
+        }
+        .run(|p| Outcome::scalar(xsf::gammaincinv(p.scalar("a"), p.scalar("p")))),
+        Check {
+            function: "xsf::betainc",
+            dataset: "beta_cdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::betainc(p.scalar("a"), p.scalar("b"), p.scalar("x")))),
+        Check {
+            function: "xsf::betaincc",
+            dataset: "beta_sf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::betaincc(p.scalar("a"), p.scalar("b"), p.scalar("x")))),
+        Check {
+            function: "xsf::betaincinv",
+            dataset: "betaincinv",
+            expected: &[Expected {
+                finding: "220-xsf-quantiles-subnormal",
+                points: expected::BETAINCINV,
+            }],
+        }
+        .run(|p| Outcome::scalar(xsf::betaincinv(p.scalar("a"), p.scalar("b"), p.scalar("p")))),
+        Check {
+            function: "xsf::fdtr",
+            dataset: "f_cdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::fdtr(p.scalar("d1"), p.scalar("d2"), p.scalar("x")))),
+        Check {
+            function: "xsf::fdtrc",
+            dataset: "f_sf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::fdtrc(p.scalar("d1"), p.scalar("d2"), p.scalar("x")))),
+        Check {
+            function: "xsf::fdtri",
+            dataset: "f_ppf",
+            expected: &[
+                Expected {
+                    finding: "220-xsf-quantiles-subnormal",
+                    points: expected::FDTRI,
+                },
+                Expected {
+                    finding: "219-xsf-fdtri",
+                    points: expected::FDTRI_DIGITS,
+                },
+            ],
+        }
+        .run(|p| Outcome::scalar(xsf::fdtri(p.scalar("d1"), p.scalar("d2"), p.scalar("p")))),
+        Check {
+            function: "xsf::fdtri (isf: 1 / fdtri(d2, d1, q))",
+            dataset: "f_isf",
+            expected: &[
+                Expected {
+                    finding: "220-xsf-quantiles-subnormal",
+                    points: expected::FDTRI_ISF,
+                },
+                Expected {
+                    finding: "219-xsf-fdtri",
+                    points: expected::FDTRI_ISF_DIGITS,
+                },
+            ],
+        }
+        .run(|p| Outcome::scalar(1.0 / xsf::fdtri(p.scalar("d2"), p.scalar("d1"), p.scalar("q")))),
+        Check {
+            function: "xsf::bdtr",
+            dataset: "binom_cdf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::bdtr(p.scalar("k"), trials(p), p.scalar("p")))),
+        Check {
+            function: "xsf::bdtrc",
+            dataset: "binom_sf",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(xsf::bdtrc(p.scalar("k"), trials(p), p.scalar("p")))),
     ];
     finish("xsf", &results);
 }

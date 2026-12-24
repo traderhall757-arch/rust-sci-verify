@@ -174,6 +174,14 @@ for most df and refines with Halley steps on the cdf, and works with both y
 and 1 - y, so none of the cancellations above occur. SciPy is also wrong at
 36 grid points (report: "both wrong"); its errors differ from statrs's.
 
+**Central intervals** (`scipy.stats.t.interval`; checked in part 102): statrs has no such
+function, and the interval taken from two `inverse_cdf` calls, at (1 - c) / 2 and (1 + c) / 2,
+carries the same errors. On `t_interval` 50 of 216 points fail; list `T_INTERVAL` in
+`crates/check-statrs/src/expected.rs`. At df = 1e6 and c = 0.5 the upper limit is
+0.672383442158132, where mpmath gives 0.6744899955310873 and SciPy 0.6744899955310875 (reproduced
+in a fresh project). No scan of its own: the one above covers the quantile. xsf's `stdtri` gives
+the interval right at all 216 points.
+
 
 ## Fix
 

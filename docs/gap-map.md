@@ -1955,3 +1955,89 @@ Part 101 (Milestone 10, roadmap step 1) built datasets for the last statistics r
 - `iqr`, `multivariate_normal.logpdf` and `t.moment` go to basis `dataset here, crate wrong` and next step `fix (verified)`; `mode`, `norm.moment` and `norm.interval` to `dataset here, passes; partial match` and `none (partial match passes)`. 80 rows, worth 670.0, now have the next step `fix (verified)`.
 - `iqr` (3 packages) goes from gap 2 to 3 and from rank 52 to 37 (9.0), `multivariate_normal.logpdf` (1) from gap 2 to 3 and from rank 102 to 90 (3.0), `t.moment` (1) from gap 1 to 3 and from rank 120 to 93 (3.0), the last through 212 alone.
 - The total goes from 836.1 to 842.1 and step 1 (statistics and distributions) from 467.0 to 473.0, still 52 rows, none of which waits for a dataset any more. The order of the steps is unchanged.
+
+## Part 102: what parts 95 to 101 left open, and the other crates for the statistics rows
+
+Part 102 (Milestone 10's wrap-up) did two things. It built datasets for the five statistics rows that parts 95 to 101 had left with a spot check: `norm.isf` (`norm_isf`, 138 points), `norm.logcdf` (`norm_logcdf`, 441), `t.isf` (`t_isf`, 475), `t.interval` (`t_interval`, 216) and
+`kurtosis` (`kurtosis`, 41, and `kurtosis_offset`, 60: samples far from 0). And it ran the other crates that were already in the build, xsf 0.7.0, cdflib 0.4.4, scirs2-stats 0.6.6, anofox-statistics 0.10.1 and ndarray-stats 0.7.0, on the older statistics datasets, 65 new checks in all, so that each row with a gap can name a
+right crate where there is one, as part 94 did for the special functions.
+
+| Dataset | xsf | cdflib | scirs2-stats | Others |
+|---|---|---|---|---|
+| `norm_isf` | passes | wrong at 9 of 138 (218) | passes | none |
+| `norm_logcdf` | passes | none | none | none |
+| `t_isf` | passes | wrong at 274 of 475 (213) | not run: its search takes far too long | none |
+| `t_interval` | passes | none | none | statrs wrong at 50 of 216 (011) |
+| `kurtosis` | none | none | wrong at 15 of 41 (222) | ndarray-stats wrong at 11 (181) |
+| `kurtosis_offset` | none | none | wrong at 41 of 60 (222) | ndarray-stats wrong at 30 (180) |
+
+**Which crate is right for each row with a gap.** "Right" means at every point of the row's dataset.
+
+| Row | Score | Matched crate (wrong) | Right at every dataset point here |
+|---|---|---|---|
+| `t.ppf` | 33.0 | statrs (011) | xsf `stdtri` |
+| `t.sf` | 21.0 | statrs (010) | xsf `stdtr` at -x |
+| `t.cdf` | 18.0 | statrs (010) | xsf `stdtr` |
+| `norm.cdf` | 15.0 | statrs (009) | xsf `ndtr`, scirs2-stats `Normal::cdf`, scirs2-special `ndtr` |
+| `binom.cdf` | 15.0 | statrs (067) | xsf `bdtr` |
+| `f.sf` | 15.0 | statrs (021) | xsf `fdtrc` (cdflib too on the dataset, but finding 217) |
+| `chi2.sf` | 10.0 | statrs (012) | scirs2-special `gammaincc` at df / 2, x / 2 |
+| `norm.sf` | 9.0 | statrs (009) | xsf `ndtr` at -x, scirs2-stats `Normal::sf` |
+| `chisquare` | 9.0 | statrs (027) | with `ddof = 0` only: anofox-statistics `chisq_goodness_of_fit` |
+| `f.cdf` | 9.0 | statrs (021) | xsf `fdtr`, cdflib `FisherSnedecor::cdf` |
+| `ttest_1samp` | 9.0 | statrs (026) | anofox-statistics `t_test_one_sample` |
+| `beta.cdf` | 6.0 | statrs (019) | xsf `betainc` (cdflib too on the dataset, but finding 217) |
+| `binom.sf` | 6.0 | statrs (067) | xsf `bdtrc` |
+| `t.interval` | 6.0 | statrs (011) | xsf `stdtri`, two calls |
+| `chi2.cdf` | 3.0 | statrs (012) | scirs2-stats `Gamma::cdf`, scirs2-special `gammainc` |
+| `beta.sf` | 3.0 | statrs (019) | xsf `betaincc` (cdflib too on the dataset, but finding 217) |
+| `t.pdf`, `t.logpdf` | 3.0 each | statrs (083, 163) | cdflib `StudentsT::pdf` and `ln_pdf` |
+| `gamma.sf` | 1.0 | statrs (012) | scirs2-special `gammaincc` |
+| `gamma.ppf`, `chi2.ppf`, `beta.ppf`, `f.ppf` | 6.0, 18.0, 3.0, 6.0 | statrs (013, 013, 019 and 020, 022) | none; xsf `gammaincinv`, `betaincinv` and `fdtri` fail only at p = 5e-324, and `fdtri` by up to 5.6e-13 with a parameter of 1e5 (219, 220) |
+| `gamma.isf`, `chi2.isf`, `beta.isf`, `f.isf` | 1.0, 2.0, 1.0, 9.0 | xsf (116, 085, 135), cdflib for F (086) | none; xsf fails only at subnormal q, and for F also in the last digits (219, 220) |
+| `gamma.pdf`, `chi2.pdf` | 9.0, 3.0 | statrs (082, 162) | none; scirs2-stats `Gamma::pdf` fails only at x below 1e-309 (168; for chi2 use shape df / 2 and scale 2) |
+| `binom.pmf`, `beta.pdf` | 6.0, 3.0 | statrs (067, 164) | none; cdflib is right below 1e4 trials and for beta parameters below 1000 (214) |
+| `mannwhitneyu` | 9.0 | statrs (050) | none; anofox-statistics has the exact p-values right and 10 digits of the others (119) |
+| `multivariate_normal.logpdf` | 3.0 | statrs (137, 211) | none; scirs2-stats is right unless the determinant leaves the double range (209) |
+| `pearsonr`, `spearmanr`, `kendalltau`, `kurtosis`, `skew`, `linregress`, `ttest_ind`, `wilcoxon`, `chi2_contingency`, `iqr`, `gmean`, `studentized_range.sf` and `.ppf`, `binom.ppf` and `.isf`, `t.moment` | 211.0 together | see `scores.csv` | none; what to use when is in the section of its part ("Part 96" to "Part 101", and below for `kurtosis`) |
+
+- **18 of the 49 statistics rows with a dataset that finds the matched crate wrong have a right alternative** at every point. They hold 185.0 of step 1's 497.0. `chisquare` is the nineteenth, for `ddof = 0`.
+- **For the everyday distributions the short answer is xsf:** it is right for the normal, t, F, beta and binomial distribution functions and for normal and t quantiles at every point, and for the gamma, beta and F quantiles at every ordinary p (F to 12 digits when a parameter is near 1e5).
+- **The two to know: 222 and 221 (high).** scirs2-stats's `kurtosis` returns 1.7 for every sample of five values, whatever they are, because its source answers its own test case. Its `mann_whitney` reports the p-value of the wrong side in one-sided tests (0.0012 instead of 0.9988), ignores ties and applies the continuity correction in the wrong direction.
+- **New, cdflib:** 213 (high: t isf has 6 to 10 digits and fails above 1e30), 214 (high: gamma, chi-squared, beta and binomial densities lose digits as the parameters grow), 215 (high, but only for |t| above 1e154), 216 (low: gamma and binomial tails for shapes above 1e6), 217 (high: beta and F tails as large as 1e-262 come
+  back as 0), 218 (low: normal isf near q = 1/2 and at subnormal q).
+- **New, xsf:** 219 (low: F quantiles with a parameter of 1e5), 220 (low: gamma, beta and F quantiles at subnormal p).
+- **Older findings that now cover more:** 011 (statrs, t intervals), 119 (anofox-statistics `mann_whitney_u`), 180 and 181 (ndarray-stats `kurtosis`), 187 (scirs2-stats `chi2_gof`: p = 0.052 instead of 0.042), 188 (`ttest_1samp`), 200 (`ChiSquare::ppf`), 202 (`Gamma::ppf`), 205 (`tukey_hsd`'s flag: wrong at 14 of 180 points, always "significant" where it is not).
+- **What to use for `kurtosis`:** ndarray-stats, after subtracting a common value from data far from 0 and checking for constant samples. scirs2-stats never with five values.
+- **SciPy** fails 3 points of `norm_logcdf`, 65 of `t_isf`, 2 of `t_interval`, 10 of `kurtosis` and 33 of `kurtosis_offset`, none of `norm_isf`.
+
+### What stays uncovered, and why
+
+| Left open by | Item | Now |
+|---|---|---|
+| 95 | other crates with these densities | cdflib checked (214; its normal and t densities pass) |
+| 95 | log densities of gamma, chi-squared and beta | open: they pass through 0 (question 2 for the owner is about the same problem), and no row asks for them |
+| 96 | Kendall's exact p-value, tau-a, confidence intervals, one-sided tests in anofox-statistics | open: no crate here computes them, or SciPy has no counterpart |
+| 97 | one-sided `linregress` p-values, `bias=False`, weights, true values of 0 | open: no crate here has the first; no row asks for the next two; the last waits for question 2 |
+| 97, 98, 101 | statskit, anofox-regression, incr_stats, u-numflow, nalgebra-mvn, statify | open: question 8 for the owner. u-numflow comes with part 109 for `boxcox`, so its `skew` and `kurtosis` can be checked then |
+| 98 | `chi2_gof`, `ttest_1samp`, `mann_whitney` of scirs2-stats and anofox-statistics | checked (119, 187, 188, 221; anofox-statistics passes the first two) |
+| 98 | the exact signed-rank test with ties, `zsplit`, more than two dimensions, `lambda_` | open: no crate here computes the first two; no row asks for the others |
+| 99 | `norm.isf`, `t.isf` | checked, datasets of their own |
+| 99 | xsf's F isf, cdflib's distribution functions and densities, `ChiSquare::ppf` | checked (219, 220; 214 to 217; 200) |
+| 99 | cdflib's quantiles (`inverse_cdf`) | open, as leads: the same search as in 086, 196 to 199 and 213, so the same errors; in a scratch run they fail 1,023 of 1,620 F, 1,423 of 1,620 beta, 307 of 432 chi-squared, 282 of 513 t, 26 of 1,713 binomial, 23 of 432 gamma and 9 of 138 normal points. A check would add 3,000 expected failures that say nothing new |
+| 100 | `tukey_hsd`'s "significant" flag | checked (205) |
+| 100 | more than 20 means or other numbers of means, fractional degrees of freedom, `studentized_range.cdf` | open: every new combination needs its own set of nodes (minutes each), no row asks for the cdf, and both crates already fail ordinary points |
+| 100 | `tukey_hsd` with unequal groups, confidence limits, `one_way_anova` | open: the p-values are meaningless for equal groups already (205), the crate returns no limits, and no row asks for the others |
+| 101 | `t.interval` | checked, a dataset of its own |
+| 101 | moments of order 4 and above | open: neither crate gives them |
+| 101 | `mode` of values that are not whole numbers | open: the crate takes integers only |
+| 101 | `quantile_simd` and `median_simd`, asymmetric covariances, samples of the multivariate normal | open: 206 names the first two and their cause; no row asks for the others |
+| new | scirs2-stats's t, F and beta distribution functions, binomial pmf and t quantile | open, as leads: 144 of 1,007, 211 of 1,999, 153 of 1,895 and 315 of 1,222 points fail in a scratch run; the quantile is too slow to run. Its t tail has the cause of 188 |
+| new | infinite or NaN data; locations and scales other than 0 and 1 except in `t_interval` and `norm_interval` | open: no row turns on it |
+
+### Effect on the scores
+
+- **`kurtosis` (8 packages) goes from gap 0 to 3 and from rank 137 to 3** (24.0), through 180 and 181: made-up values for constant samples and data far from 0. For ordinary data ndarray-stats is right. So this rests on the rules that questions 6 and 7 for the owner are about; under options B of both, the row would be at gap 2 (16.0).
+- `t.interval` goes to basis `dataset here, crate wrong` (6.0 as before). `norm.isf`, `t.isf` and `norm.logcdf` go to `dataset here, passes` and `none (no gap found)`.
+- The total goes from 842.1 to 866.1 and step 1 (statistics and distributions) from 473.0 to 497.0, now 53 rows. 81 rows, worth 694.0, have the next step `fix (verified)`. The order of the steps is unchanged.
+- Every row of step 1 now has a verdict from a dataset, except `entropy`, which the owner skipped (2026-12-01).

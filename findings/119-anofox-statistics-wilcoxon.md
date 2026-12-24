@@ -1,6 +1,6 @@
-# 119: anofox-statistics wilcoxon_signed_rank normal-approximation p-value has about 10 digits
+# 119: anofox-statistics wilcoxon_signed_rank and mann_whitney_u normal-approximation p-values have about 10 digits
 
-- **Crate / version:** anofox-statistics 0.10.1 (`wilcoxon_signed_rank` with `exact = false`; uses statrs 0.18.0)
+- **Crate / version:** anofox-statistics 0.10.1 (`wilcoxon_signed_rank` and, added in part 102, `mann_whitney_u`, both with `exact = false`; uses statrs 0.18.0)
 - **Severity:** low (inaccuracy: up to 1.0e-10 relative)
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** p-values from the normal approximation, with and without ties, zeros and the continuity correction. The rank sum and
@@ -54,4 +54,8 @@ V = 210.0, p = 8.857457688576418e-5
   not a convention: [finding 184](184-anofox-statistics-undefined-tests.md).
 - With `exact = true` and ties, or more than 300 differences, the crate uses the approximation, as documented; not covered.
 - Gap-map row `scipy.stats.wilcoxon`.
+- **`mann_whitney_u`** (added in part 102): the same cause. On `mannwhitneyu` 268 of the 390 approximate p-values fail, by up to 1.0e-10; all 105 exact ones and every U are right. List
+  `MANN_WHITNEY` in `crates/check-anofox-statistics/src/expected.rs`. Example: 1.1, 2.2, ..., 8.8 against the same plus 6.15, two-sided with the continuity correction: 0.0027616044177136284, where
+  mpmath gives 0.002761604417827476 and SciPy 0.002761604417827473 (reproduced in a fresh project). Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10226, 1,500 tests of two samples of 3 to 19 values, with and without ties: 1,106 p-values are off by more than the tolerance, none by more
+  than 1.0e-10. The route `_mp_mannwhitneyu` is tested against counting, enumeration and a published example. Gap-map row `scipy.stats.mannwhitneyu`, where this crate is another full match.
 - No patch is written here; nothing was sent to the crate's authors.

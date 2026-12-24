@@ -3017,6 +3017,73 @@ NORM_PPF = Spec(
 )
 
 
+def _mp_norm_isf(q: mpmath.mpf) -> mpmath.mpf:
+    """The x with Q(x) = 1 - Phi(x) = q: by symmetry -Phi^-1(q), so 1 - q is never formed."""
+    return -_mp_norm_ppf(q)
+
+
+NORM_ISF = Spec(
+    name="norm_isf",
+    description="Standard normal inverse survival function, the x with Q(x) = 1 - Phi(x) = q",
+    inputs=("q",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "isf(q) = -ppf(q) and the grid is norm_ppf's, so its reason and tolerance apply. SciPy's "
+        "worst error is 2.1e-16"
+    ),
+    grid_description=(
+        "the norm_ppf probabilities, as upper tails: q = 10^-k for k = 1..20 and 30..300 step 10, "
+        "the doubles nearest 1 - 10^-k for k = 1..16, i/64 for i = 0..64, 1/2 +- 10^-k for k = 5, "
+        "10, 15, and 5e-324, 1e-310, 2^-1022; q = 0 and q = 1 are tagged pole (+inf and -inf)"
+    ),
+    grid=_norm_ppf_grid,
+    mpmath_fn=_mp_norm_isf,
+    scipy_name="scipy.stats.norm.isf",
+    scipy_fn=st.norm.isf,
+    input_tags=_norm_ppf_tags,
+)
+
+
+def _mp_norm_logcdf(x: mpmath.mpf) -> mpmath.mpf:
+    """log Phi(x): from Phi itself for x <= 0, and as log(1 - Q(x)) above, where Phi rounds
+    to 1 long before the logarithm, about -Q(x), is 0 as a double."""
+    if x <= 0:
+        return mpmath.log(_mp_norm_cdf(x))
+    return mpmath.log1p(-_mp_norm_sf(x))
+
+
+def norm_logcdf_condition(x: float) -> mpmath.mpf:
+    """|x phi(x) / (Phi(x) log Phi(x))|: the relative change of log Phi per relative change of
+    x. About x^2 for large x (log Phi is about -Q there) and 2 for x far below 0 (-x^2 / 2)."""
+    x = mpmath.mpf(x)
+    return abs(x * mpmath.npdf(x) / (_mp_norm_cdf(x) * _mp_norm_logcdf(x)))
+
+
+NORM_LOGCDF = Spec(
+    name="norm_logcdf",
+    description="Logarithm of the standard normal cumulative distribution function, log Phi(x)",
+    inputs=("x",),
+    tolerance=4e-13,
+    tolerance_reason=(
+        "For large x the value is about -Q(x), so norm_sf's reason and tolerance apply: the "
+        "condition number |x phi(x) / (Phi(x) log Phi(x))| reaches 1408 at x = 37.5, the last "
+        "quarter with a normal result, so up to 1.6e-13 is unavoidable and 4e-13 allows 2x that. "
+        "It falls to 2 for x far below 0, where the value is about -x^2 / 2 (tested). Results "
+        "above -2.2e-308 are judged relative to that number (conventions). SciPy gives 0 at 37.75, "
+        "38 and 38.25, where the value is subnormal; its worst error elsewhere is 1.1e-13"
+    ),
+    grid_description=(
+        "the norm_cdf grid: x = -40..40 step 0.25, plus +-10^k for k = -300..300 step 10; the "
+        "value is subnormal from about x = 37.52 and 0 above about 38.49; below about -1.9e154 it "
+        "is under the lowest double (tagged overflow)"
+    ),
+    grid=_norm_x_grid,
+    mpmath_fn=_mp_norm_logcdf,
+    scipy_name="scipy.stats.norm.logcdf",
+    scipy_fn=st.norm.logcdf,
+)
+
+
 def _norm_pdf_grid() -> list[tuple[float]]:
     # The norm_cdf grid, where x^2 is exact for the quarters; tenths, whose
     # squares are not; the edge where the density becomes subnormal (37.52) and
@@ -3819,6 +3886,46 @@ CHI2_ISF = Spec(
     scipy_name="scipy.stats.chi2.isf",
     scipy_fn=lambda df, q: st.chi2.isf(q, df),
     input_tags=_unbounded_isf_tags,
+)
+
+# --- t_isf ------------------------------------------------------------------------
+
+
+def _t_isf_grid() -> list[tuple[float, float]]:
+    # The isf probabilities and the two next to 1/2, where the quantile is near 0.
+    qs = sorted({*_ISF_Q, 0.5 - 1e-10, 0.5 + 1e-10})
+    return [(df, q) for df in _T_DF for q in qs]
+
+
+def _mp_t_isf(df: mpmath.mpf, q: mpmath.mpf) -> mpmath.mpf:
+    """The x with 1 - F(x) = q: by symmetry -ppf(q), so 1 - q is never formed."""
+    return -_mp_t_ppf(df, q)
+
+
+T_ISF = Spec(
+    name="t_isf",
+    description="Student's t inverse survival function, the x with 1 - F(x; df) = q",
+    inputs=("df", "q"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "isf(q) = -ppf(q), so t_ppf's rule applies: the value is x = exp(L) in the tail and "
+        "rounding L to a double changes x by |L| times 2^-53. The largest |L| at a normal value "
+        "on this grid is 707.3 (df = 1, q = 2^-1022, x = 1.4e307), so up to 7.9e-14 is "
+        "unavoidable; 2e-13 allows 2.5x that. A subnormal q is an exact double too, and its "
+        "logarithm is as accurate as any other. SciPy fails 65 points: -inf (the wrong sign) for "
+        "tiny q at df from 2.5 to 100, values capped near 1e153 for df <= 1.5, up to 1.3% off at "
+        "subnormal q for df >= 50, and next to q = 1/2 for df <= 20 (0 for df = 4)"
+    ),
+    grid_description=(
+        f"{_T_DF_DESCRIPTION} x {_ISF_Q_DESCRIPTION} and 1/2 +- 1e-10; q = 0 and q = 1 are "
+        "tagged pole (+inf and -inf); values beyond the largest double (df <= 1 with a tiny q) "
+        "are tagged overflow"
+    ),
+    grid=_t_isf_grid,
+    mpmath_fn=_mp_t_isf,
+    scipy_name="scipy.stats.t.isf",
+    scipy_fn=lambda df, q: st.t.isf(q, df),
+    input_tags=_t_ppf_tags,
 )
 
 # --- gamma_pdf and chi2_pdf -------------------------------------------------------
@@ -11457,6 +11564,45 @@ def skew_rounding_bound(x: tuple[float, ...]) -> float:
     return float(kappa + n) * 2.0**-53
 
 
+# Kurtosis. The samples are skew's, from n = 4 on: with 3 values m4 / m2^2 is 3/2 whatever
+# they are. The fourth powers over- and underflow from about 1e77 and 1e-81 on.
+_KURTOSIS_N = (4, 5, 10, 30, 100)
+_KURTOSIS_BASE = (0.0, 1.0, 2.0, 10.0)
+_KURTOSIS_SCALES = (1e-200, 1e-160, 1e-90, 1e-70, 1e-9, 1e70, 1e90, 1e200)
+_KURTOSIS_CONSTANT = ((5.0,) * 10, (0.1,) * 6, (-7.0,) * 5)
+
+
+def _kurtosis_samples(locs: tuple[float, ...]) -> list[tuple[float, ...]]:
+    return [_skew_sample(n, loc, s) for n in _KURTOSIS_N for loc in locs for s in _SKEW_G1_S]
+
+
+def _kurtosis_grid() -> list[tuple[tuple[float, ...]]]:
+    points = _kurtosis_samples((0.0,))
+    points += [_KURTOSIS_BASE, (-2.0, -1.0, 0.0, 1.0, 2.0)]
+    points += [tuple(s * v for v in _KURTOSIS_BASE) for s in _KURTOSIS_SCALES]
+    points += [tuple(s * v for v in _skew_sample(10, 0.0, 0.3)) for s in _KURTOSIS_SCALES]
+    return [(x,) for x in [*points, *_KURTOSIS_CONSTANT]]
+
+
+def _mp_kurtosis(x: list[mpmath.mpf]) -> mpmath.mpf:
+    """b2 = m4 / m2^2 (Joanes and Gill 1998) from the exact moments."""
+    m2, _, d = _skew_moments(x)
+    return _mp_fraction(sum(v**4 for v in d) / len(d) / m2**2)
+
+
+def kurtosis_rounding_bound(x: tuple[float, ...]) -> float:
+    """(kappa + n) 2^-53: what a careful double-precision method may lose in b2.
+
+    kappa = sum |d_i db2/dx_i| / b2 with d the deviations from the mean and db2/dx_i =
+    (4 / n) (d_i^3 - m3 - (m4 / m2) d_i) / m2^2. As for skew, the rounded mean does not
+    count, because a second pass removes its error."""
+    m2, m3, d = _skew_moments(x)
+    n = len(d)
+    m4 = sum(v**4 for v in d) / n
+    kappa = 4 * sum(abs(v * (v**3 - m3 - m4 / m2 * v)) for v in d) / n / m4
+    return float(kappa + n) * 2.0**-53
+
+
 # Geometric means. The sample is x repeated `repeats` times, so long samples
 # (up to 10^6 values) need only their short pattern in the data; the geometric
 # mean does not change.
@@ -11614,6 +11760,60 @@ SKEW_OFFSET = Spec(
     mpmath_fn=_mp_skew,
     scipy_name="scipy.stats.skew",
     scipy_fn=lambda x: float(st.skew(x)),
+)
+
+KURTOSIS = Spec(
+    name="kurtosis",
+    description=(
+        "Sample kurtosis b2 = m4 / m2^2 with the biased central moments (Pearson's definition, "
+        "3 for a normal distribution: scipy's fisher=False, bias=True)"
+    ),
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for skew: a careful method is off by up to about (kappa + n) 2^-53 with kappa the "
+        "relative condition number of b2 in the deviations (kurtosis_rounding_bound). The largest "
+        "bound on this grid is 1.2e-14 (n = 100, s = 3); 1e-13, the usual tolerance, is above it (tested, also with "
+        "a plain double evaluation that scales the sample first). b2 is at least 1; the excess b2 "
+        "- 3, scipy's default, passes through 0, where a relative error is no fair measure. SciPy "
+        "fails 10 points: NaN for the samples times 1e-200, 1e-160, 1e-90, 1e90 and 1e200, where the "
+        "fourth powers underflow or overflow; its worst error elsewhere is 8.8e-16"
+    ),
+    grid_description=(
+        "x_i = u_i + s u_i^2 with u_i = ((7919 i) mod 1000 - 500) / 1000, i = 0..n-1, s in {-3, "
+        "0.3, 3}, and u_i with 50 added to the first value: n in {4, 5, 10, 30, 100}; (0, 1, 2, 10); "
+        "(-2, -1, 0, 1, 2); (0, 1, 2, 10) and the n = 10, s = 0.3 sample times 1e-200, 1e-160, "
+        "1e-90, 1e-70, 1e-9, 1e70, 1e90, 1e200; and constant samples (5 ten times, 0.1 six times, "
+        "-7 five times), where b2 is 0 / 0 (tagged pole)"
+    ),
+    grid=_kurtosis_grid,
+    mpmath_fn=_mp_kurtosis,
+    scipy_name="scipy.stats.kurtosis",
+    scipy_fn=lambda x: float(st.kurtosis(x, fisher=False)),
+    input_tags=_skew_tags,
+)
+
+KURTOSIS_OFFSET = Spec(
+    name="kurtosis_offset",
+    description="Sample kurtosis b2 (as kurtosis) of samples far from 0 compared with their spread",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for skew_offset: the inputs are exact and a second pass over the data removes the "
+        "error of the rounded mean, so the distance from 0 costs nothing that double precision "
+        "forces. The largest bound of kurtosis_rounding_bound is 1.2e-14 (n = 100, s = 3; tested, also with a plain "
+        "double evaluation). SciPy uses the rounded mean as it is and fails "
+        "33 points, by up to 1.2e-7 at loc = 1e8"
+    ),
+    grid_description=(
+        "x_i = loc + u_i + s u_i^2 with u_i = ((7919 i) mod 1000 - 500) / 1000, i = 0..n-1, s in "
+        "{-3, 0.3, 3}, and loc + u_i with 50 added to the first value: n in {4, 5, 10, 30, 100}, "
+        "loc in {10, 1e4, 1e8}"
+    ),
+    grid=lambda: [(x,) for x in _kurtosis_samples(_SKEW_G1_LOC)],
+    mpmath_fn=_mp_kurtosis,
+    scipy_name="scipy.stats.kurtosis",
+    scipy_fn=lambda x: float(st.kurtosis(x, fisher=False)),
 )
 
 GMEAN = Spec(
@@ -13416,6 +13616,56 @@ def _sc_norm_interval(confidence: float, loc: float, scale: float) -> tuple[floa
     return float(lower), float(upper)
 
 
+# The t intervals: fewer levels and pairs than for the normal distribution, because every limit
+# needs its own quantile at each df.
+_T_INTERVAL_C = (
+    0.0, round(1e-5 * 2**52) / 2**52, 0.1, 0.5, 0.6827, 0.9, 0.95, 0.99, 0.999,
+    1 - round(1e-6 * 2**52) / 2**52, 1 - round(1e-15 * 2**52) / 2**52, 1.0,
+)  # fmt: skip
+_T_INTERVAL_DF = (1.0, 2.5, 5.0, 30.0, 1e3, 1e6)
+_T_INTERVAL_PAIRS = ((0.0, 1.0), (10.0, 2.0), (1e6, 1.0))
+
+
+def _t_interval_grid() -> list[tuple[float, float, float, float]]:
+    return [
+        (c, df, m, s) for c in _T_INTERVAL_C for df in _T_INTERVAL_DF for m, s in _T_INTERVAL_PAIRS
+    ]
+
+
+def _t_interval_tags(confidence: float, _df: float, _loc: float, _scale: float) -> list[str]:
+    # The interval of probability 1 is the whole line.
+    return [POLE] if confidence == 1 else []
+
+
+def _mp_t_interval(
+    confidence: mpmath.mpf, df: mpmath.mpf, loc: mpmath.mpf, scale: mpmath.mpf
+) -> tuple[mpmath.mpf, mpmath.mpf]:
+    half_width = -scale * _mp_t_ppf(df, (1 - confidence) / 2)
+    return loc - half_width, loc + half_width
+
+
+def t_interval_rounding_bound(confidence: float, df: float, loc: float, scale: float) -> float:
+    """norm_interval_rounding_bound with t quantiles, whose own error in the tail is
+    2^-53 |log |t|| (t_ppf's tolerance) and not only one rounding."""
+    c = Fraction(confidence)
+    levels = [((1 - confidence) / 2, (1 - c) / 2), ((1 + confidence) / 2, (1 + c) / 2)]
+    limits = _mp_t_interval(*map(mpmath.mpf, (confidence, df, loc, scale)))
+    unit = mpmath.mpf(2) ** -53
+    bounds = []
+    for (level, exact), limit in zip(levels, limits, strict=True):
+        t = (limit - loc) / scale
+        shift = abs(_mp_fraction(Fraction(level) - exact)) / _mp_t_pdf(mpmath.mpf(df), t)
+        own = (2 + max(1, abs(mpmath.log(abs(t))) if t else 1)) * abs(t) * unit
+        size = scale * (shift + own) + abs(loc) * unit
+        bounds.append(float(size / abs(limit)) if limit else 0.0)
+    return max(bounds)
+
+
+def _sc_t_interval(confidence: float, df: float, loc: float, scale: float) -> tuple[float, float]:
+    lower, upper = st.t.interval(confidence, df, loc=loc, scale=scale)
+    return float(lower), float(upper)
+
+
 # Covariance matrices, row by row. A point's distribution is `repeats` independent copies of
 # one block: its covariance is block diagonal, so hundreds of dimensions need only a small block.
 def _mvn_ar1(d: int) -> tuple[float, ...]:
@@ -13710,6 +13960,36 @@ NORM_INTERVAL = Spec(
     scipy_name="scipy.stats.norm.interval",
     scipy_fn=_sc_norm_interval,
     input_tags=_norm_interval_tags,
+)
+
+T_INTERVAL = Spec(
+    name="t_interval",
+    description=(
+        "Central interval of Student's t distribution (df degrees of freedom, location loc, scale "
+        "scale) that holds the probability `confidence`: the quantiles at (1 - c) / 2 and "
+        "(1 + c) / 2, a confidence interval for a mean when scale is its standard error"
+    ),
+    inputs=("confidence", "df", "loc", "scale"),
+    outputs=("lower", "upper"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "As for norm_interval, with t quantiles, which t_ppf allows 2e-13: "
+        "t_interval_rounding_bound adds up the levels' rounding, the quantile's and the sum's. The "
+        "largest bound on this grid is 1.2e-13 (c = 0.999, df = 1, loc 0, where rounding c to the "
+        "level 0.0005 counts most); 2e-13, as for t_ppf, is above it (tested). SciPy fails 2 points, 7.5e-12 and "
+        "2.2e-12 off at c = 1e-5 for df = 1 and 5"
+    ),
+    grid_description=(
+        "c in {0, 1e-5, 0.1, 0.5, 0.6827, 0.9, 0.95, 0.99, 0.999, 1 - 1e-6, 1 - 1e-15, 1}, the "
+        "values next to 0 and 1 rounded to a multiple of 2^-52 so that both levels are exact "
+        "doubles, x df in {1, 2.5, 5, 30, 1e3, 1e6} x (loc, scale) in {(0, 1), (10, 2), (1e6, 1)}; "
+        "c = 1 is tagged pole (the whole line)"
+    ),
+    grid=_t_interval_grid,
+    mpmath_fn=_mp_t_interval,
+    scipy_name="scipy.stats.t.interval",
+    scipy_fn=_sc_t_interval,
+    input_tags=_t_interval_tags,
 )
 
 _MVN_INPUTS = ("x", "mean", "cov", "repeats")
@@ -18188,8 +18468,8 @@ ALL: tuple[Spec, ...] = (
     J0, J1, J0_LARGE, J1_LARGE, K0, FRESNEL_S, FRESNEL_C, FRESNEL_S_LARGE, FRESNEL_C_LARGE,
     BETALN, BINOM, EXPIT, LOGIT, INV_BOXCOX,
     LOGSUMEXP, COMB, FACTORIAL, XLOGY, ENTR, ELLIPK, HYP2F1, SPH_HARM_Y, JNYN_ZEROS,
-    NORM_CDF, NORM_SF, NORM_PPF, NORM_PDF, NORM_LOGPDF,
-    T_CDF, T_SF, T_PPF, T_PDF, T_LOGPDF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF, GAMMA_ISF, GAMMA_PDF, CHI2_PDF, CHI2_ISF,
+    NORM_CDF, NORM_SF, NORM_PPF, NORM_ISF, NORM_PDF, NORM_LOGPDF, NORM_LOGCDF,
+    T_CDF, T_SF, T_PPF, T_ISF, T_PDF, T_LOGPDF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF, GAMMA_ISF, GAMMA_PDF, CHI2_PDF, CHI2_ISF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,
     WEIBULL_CDF, WEIBULL_SF, WEIBULL_PPF, LOGNORM_CDF, LOGNORM_SF, LOGNORM_PPF,
     PARETO_CDF, PARETO_SF, PARETO_PPF,
@@ -18211,10 +18491,10 @@ ALL: tuple[Spec, ...] = (
     BETAINCINV, BETA_CDF, BETA_SF, BETA_ISF, BETA_PDF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     PEARSONR, PEARSONR_NEAR, SPEARMANR, KENDALLTAU,
-    LINREGRESS, SKEW, SKEW_OFFSET, GMEAN, GMEAN_WIDE,
+    LINREGRESS, SKEW, SKEW_OFFSET, KURTOSIS, KURTOSIS_OFFSET, GMEAN, GMEAN_WIDE,
     CHI2_CONTINGENCY, CHI2_CONTINGENCY_NEAR, TTEST_IND, TTEST_IND_OFFSET, TTEST_IND_CONSTANT, TTEST_IND_CI, WILCOXON,
     F_CDF, F_SF, F_PPF, F_ISF, STUDENTIZED_RANGE_SF, STUDENTIZED_RANGE_PPF,
-    IQR, IQR_OFFSET, MODE, NORM_MOMENT, NORM_INTERVAL, T_MOMENT,
+    IQR, IQR_OFFSET, MODE, NORM_MOMENT, NORM_INTERVAL, T_MOMENT, T_INTERVAL,
     MULTIVARIATE_NORMAL_LOGPDF, MULTIVARIATE_NORMAL_LOGPDF_NEAR,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,

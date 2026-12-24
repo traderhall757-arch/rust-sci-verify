@@ -62,4 +62,7 @@ the plain double evaluation of the dataset's tests, which scales the sample firs
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance or, where larger, the point's own rounding bound), n = 3 to 40: seed 9706, 900 exponential samples of size 10^U(-220, 220): 464 fail (454 NaN), below 2.9e-104 or above
   1e101; the 436 from 2.5e-104 to 5.4e100 pass. Seed 9708, 400 constant samples: -1 in 89, 1 in 75, NaN in the other 236.
 - Gap-map row `scipy.stats.skew`, where ndarray-stats is another full match.
+- **`kurtosis`** (checked in part 102) does the same: on its dataset 11 of 41 points fail, the 10 extreme scales (NaN) and one constant sample; lists `KURTOSIS_SIZE` and `KURTOSIS_CONSTANT`. 0.1 three or six times gives 1.0 instead of an undefined
+  value, 5 ten times gives NaN, which is right; 0, 1/4, 1/2, 1, 4, 8 times 1e-90 or 1e90 gives NaN instead of 2.7296023910444154. Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10229, 900 samples of size 10^U(-220, 220): 581 fail, with a standard deviation below about 1e-78 or
+  above 1e76; seed 10230, 300 constant samples: 124 finite values. Gap-map row `scipy.stats.kurtosis`, where ndarray-stats is the matched crate.
 - No patch is written here; nothing was sent to the crate's authors.

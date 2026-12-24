@@ -70,6 +70,7 @@ The statistics are right.
   `crates/check-scirs2-stats/src/expected.rs`.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9801, 5,987 random tables of 2 x 2 to 6 x 6 cells: 3,830 p-values are wrong, 3,809 of them by more than 1%, the
   largest p given as 0 is 3.9e-17, and 94 fall on the other side of 0.05.
-- Everything else that calls this cdf is affected too, `chi2_gof` for one; not checked here.
+- **`chi2_gof`** (checked in part 102) uses the same cdf: on the 98 points of `chisquare` with `ddof = 0` 23 p-values are wrong; list `CHI2_GOF`. For the counts 16, 18, 16, 14, 12, 30 it gives p = 0.05208049178548291, where mpmath gives
+  0.042164386081607476 and SciPy 0.04216438608160744, so the mistake crosses the usual 5% line. Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10232, 900 tests of 2 to 20 classes: 778 p-values are wrong. Gap-map row `scipy.stats.chisquare`, where scirs2-stats is another full match.
 - Gap-map row `scipy.stats.chi2_contingency`, where scirs2-stats is the other full match.
 - No patch is written here; nothing was sent to the crate's authors.

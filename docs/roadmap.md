@@ -117,7 +117,8 @@ The owner asked for new milestones after Milestone 9, to run one part after
 the other without waiting for answers. Parts are done in this order. Numbers in
 brackets are the draft or approved findings that a part takes up.
 
-**Milestone 10: statistics datasets** (step 1). Each dataset gives a draft
+**Milestone 10: statistics datasets** (step 1; done, `docs/status.md`,
+"Milestone 10 in sum"). Each dataset gives a draft
 finding its tested mpmath route, so it can be approved.
 
 - **95** (done): `chi2.pdf`, `gamma.pdf`, `t.pdf`, `t.logpdf`, `beta.pdf`,
@@ -128,7 +129,8 @@ finding its tested mpmath route, so it can be approved.
 - **99** (done): `isf` of f, gamma, chi2, beta and binom (086, 116, 085, 135)
 - **100** (done): `studentized_range` (122)
 - **101** (done): `iqr`, `mode`, multivariate normal, moments (121, 137)
-- **102:** wrap-up
+- **102** (done): wrap-up, with `norm.isf`, `norm.logcdf`, `t.isf`,
+  `t.interval`, `kurtosis` and the other crates for the statistics rows
 
 **Milestone 11: array functions** (step 4), judged by rule C.
 

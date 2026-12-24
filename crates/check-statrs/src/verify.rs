@@ -2114,6 +2114,21 @@ fn statrs_matches_reference() {
         .run_with_time_limit(TIME_LIMIT, |p| {
             Outcome::scalar(students_t(p.scalar("df")).inverse_cdf(p.scalar("p")))
         }),
+        // Two calls of the same function.
+        Check {
+            function: "statrs::distribution::StudentsT::inverse_cdf (interval)",
+            dataset: "t_interval",
+            expected: &[Expected {
+                finding: "011-statrs-students-t-inverse-cdf",
+                points: expected::T_INTERVAL,
+            }],
+        }
+        .run_with_time_limit(TIME_LIMIT, |p| {
+            let [c, df, loc, scale] = ["confidence", "df", "loc", "scale"].map(|k| p.scalar(k));
+            let d = StudentsT::new(loc, scale, df).expect("valid parameters");
+            let limits = [(1.0 - c) / 2.0, (1.0 + c) / 2.0].map(|q| vec![d.inverse_cdf(q)]);
+            Outcome::Value(limits.to_vec())
+        }),
     ]);
     finish("statrs", &results);
 }

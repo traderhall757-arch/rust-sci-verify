@@ -56,6 +56,8 @@ the dataset's tests, which corrects the deviations by their own mean and is righ
   loc = 10; list `SKEW_OFFSET` in `crates/check-ndarray-stats/src/expected.rs`.
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance or, where larger, the point's own rounding bound): seed 9707, 900 exponential samples of n = 4 to 40 moved by 10^U(0, 15): 676 fail, from 110 on; the worst error by
   offset is 1.4e-11 (up to 1e4), 3.5e-8 (up to 1e8) and 3.0e-3 (up to 1e12), a third of SciPy's in each range.
-- `kurtosis` and `central_moment` use the same coefficients but were not checked.
+- **`kurtosis`** (checked in part 102) has the same fault: on `kurtosis_offset` 30 of 60 points fail, at loc 1e4 and 1e8; list `KURTOSIS_OFFSET`. For 0, 1/4, 1/2, 1, 4, 8 the kurtosis is 2.7296023910444154 at every offset;
+  the crate gives 2.729602392997473 with 1e8 added (7e-10 off) and 2.729586390703203 with 1e12 (6e-6 off), SciPy 2.729602383232182 and 2.7296663889591977. The route `_mp_kurtosis` is tested against raw power sums, a hand calculation and a plain double evaluation.
+  Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10228, 900 exponential samples moved by 10^U(0, 15): 654 fail. `central_moment` was not checked.
 - Gap-map row `scipy.stats.skew`, where ndarray-stats is another full match.
 - No patch is written here; nothing was sent to the crate's authors.

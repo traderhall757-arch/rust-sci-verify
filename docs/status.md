@@ -3235,7 +3235,7 @@ _Updated at the end of every session. Start here._
     approved:** the draft 122 (high, corrected: far larger errors at few degrees of freedom, a switch to infinite df above 25,000, NaN or values far off from `qtukey`, 78 of its 480 wrong points). **New findings** (both approved): 204 (medium: anofox-statistics gives NaN for df = 1) and 205 (high:
     the p-values of scirs2-stats `tukey_hsd` are 0 for df <= 10 and rise with the difference above). Off-grid scans: seeds 10001 to 10006. Gap map: no gap changes, total 836.1 (`docs/gap-map.md`, "Part 100", with what is not covered). No existing
     tolerance or convention changed; no patches written. Nothing went to any other project; no new question for the owner; next finding number 206.
-  - **Part 101** (this PR): the last statistics rows. **Datasets:** `iqr` (120 points: five interpolation methods, n = 1 to 100) and `iqr_offset` (24: samples moved by 1e4 and 1e8), `mode` (17, whole numbers, exact), `norm_moment` (85) and `t_moment` (152: raw moments of
+  - **Part 101** ([PR #126](https://github.com/traderhall757-arch/rust-sci-verify/pull/126), merged): the last statistics rows. **Datasets:** `iqr` (120 points: five interpolation methods, n = 1 to 100) and `iqr_offset` (24: samples moved by 1e4 and 1e8), `mode` (17, whole numbers, exact), `norm_moment` (85) and `t_moment` (152: raw moments of
     order 1 to 3, what a mean, a variance and a skewness give), `norm_interval` (119), `multivariate_normal_logpdf` (95: 1 to 400 dimensions, large ones as a small block with a repeat count; 1e-13, like the others) and `multivariate_normal_logpdf_near` (40: correlations of 1 - 1e-5 and 1 - 1e-6;
     2e-10, the cost of rounding in a Cholesky factor). Moments that do not exist, the interval of probability 1 and covariances that are not positive definite are tagged pole. The tolerances follow part 97's rule (bounds from the exact inputs, tested, and met by a plain double evaluation).
     SciPy fails 20 points: 13 of `iqr_offset`, one midpoint near 1.5e308, and 6 covariances it calls singular because the variances are 1e12 or more apart. **Independent checks:** the standard library's quartiles and definitions by counting, sorted runs, integrals over the densities, the beta function form of the
@@ -3245,6 +3245,69 @@ _Updated at the end of every session. Start here._
     from 0, as question 7 is judged now), 208 (high: "midpoint" overflows), 209 (high: scirs2-stats has the mistake of 137), 210 (medium: NaN variance at infinite df), 211 (high: statrs `ln_pdf` of exactly three strongly correlated variables) and 212 (high: statrs's t variance overflows for scales above about 1e144). Off-grid scans: seeds 10101 to 10109. Gap map: `iqr` and
     `multivariate_normal.logpdf` gap 2 to 3, `t.moment` 1 to 3, total 836.1 to 842.1 (`docs/gap-map.md`, "Part 101", with what is not covered). No existing tolerance or convention changed; no patches written. Nothing went to any other project; no new
     question for the owner (5, 7 and 8 have a line more); next finding number 213.
+  - **Part 102** (this PR): what parts 95 to 101 left open, and the wrap-up. **Datasets:** `norm_isf` (138 points; tolerance 1e-13, as `norm_ppf`), `norm_logcdf` (441: the `norm_cdf` grid; 4e-13, from the condition number 1,408 at x = 37.5), `t_isf` (475: 19 values of df, q from 5e-324 to 1; 2e-13, as
+    `t_ppf`), `t_interval` (216: c from 0 to 1, df from 1 to 1e6, three locations and scales; 2e-13), `kurtosis` (41) and `kurtosis_offset` (60), built like `skew` and `skew_offset` (1e-13). q = 0 and 1, c = 1 and constant samples are tagged pole, results beyond the largest double overflow.
+    SciPy fails 113 points. **Independent checks:** the round trip through the separate cdf and sf routes, the integral of the hazard and the asymptotic forms of the normal tail, 1 / tan(pi q) for df = 1, raw power sums, a hand calculation, and a plain double evaluation that meets the kurtosis tolerance
+    at every scale and offset. **Crates:** 65 new checks of crates already in the build, on these and on the older statistics datasets: xsf 0.7.0 (21), cdflib 0.4.4 (25), scirs2-stats 0.6.6 (13), anofox-statistics 0.10.1 (3), ndarray-stats 0.7.0 (2), statrs 0.19.1 (1). 29 of them pass at every
+    point. **New findings** (all approved): 213 (high: cdflib t isf has 6 to 10 digits, is far off at tiny q and fails above 1e30), 214 (high: cdflib gamma, chi-squared, beta and binomial densities at large parameters), 215 (high, only for |t| above 1.3e154: cdflib's t tail is 0), 216 (low: cdflib gamma and
+    binomial tails for shapes above 1e6), 217 (high: cdflib returns 0 for beta and F tails up to 1e-262), 218 (low: cdflib normal isf next to q = 1/2 and at subnormal q), 219 (low: xsf F quantiles with a parameter of 1e5), 220 (low: xsf gamma, beta and F quantiles at subnormal p), 221 (high: scirs2-stats
+    `mann_whitney` reports the wrong side, ignores ties and corrects in the wrong direction) and 222 (high: scirs2-stats `kurtosis` always returns 1.7 for five values). **Extended:** 011, 119, 180, 181, 187, 188, 200, 202 and 205, each with the counts of its new check. Off-grid scans: seeds 10201 to 10240. Gap map:
+    `kurtosis` gap 0 to 3, total 842.1 to 866.1 (`docs/gap-map.md`, "Part 102", with every item left open and why, and the right crate for each row). No existing tolerance or convention changed; no patches written. Nothing went to any other project; no new question for the owner (1 to 8 are rewritten so that
+    each can be answered on its own); next finding number 223.
+
+  **Milestone 10 in sum** (parts 95 to 102, PRs #120 to #126 and this one):
+  44 datasets with 17,433 points (95: 8,493 in 7 datasets; 96: 491 in 4;
+  97: 233 in 5; 98: 569 in 7; 99: 4,244 in 5; 100: 1,380 in 2; 101: 652 in
+  8; 102: 1,371 in 6) and no change to a convention or an existing
+  tolerance. **Crates checked:** statrs, anofox-statistics, scirs2-stats,
+  linregress, ndarray-stats, cdflib, xsf, spec_math and scirs2-special; four
+  new check crates (`check-anofox-statistics`, `check-linregress`,
+  `check-ndarray-stats`, `check-cdflib`). **Findings approved:** 17 drafts
+  (11 high, 6 low): 082 and 083 (95), 088 and 100 (96), 101, 102 and 118
+  (97), 105, 119 and 120 (98), 085, 086, 116 and 135 (99), 122 (100), 121
+  and 137 (101). **New:** 61 (47 high, 4 medium, 10 low): 162 to 168 (95),
+  169 to 174 (96), 175 to 182 (97), 183 to 195 (98), 196 to 203 (99), 204
+  and 205 (100), 206 to 212 (101), 213 to 222 (102). **Gap total 788.1 to
+  866.1:** `kurtosis` +24, `spearmanr` +16, `kendalltau` +12, `ttest_ind`
+  +10, `wilcoxon` +8, `iqr` +3, `beta.pdf` +2, `t.moment` +2,
+  `multivariate_normal.logpdf` +1, and `binom.isf` +2 against `gamma.isf`
+  -2. It rose because rows that a spot check had passed or found nearly
+  right failed a full dataset, not because a crate got worse. **Verdicts:**
+  every row of step 1 (statistics and distributions) has a verdict from a
+  dataset except `entropy`, which the owner skipped: 49 gaps with next step
+  `fix (verified)`, 3 partial matches that pass (`mode`, `norm.interval`,
+  `norm.moment`), and 6 rows without a gap (`norm.ppf`, `norm.pdf`,
+  `norm.logpdf`, `norm.isf`, `norm.logcdf`, `t.isf`). **Of the 49 gaps, 18
+  have another crate here that is right at every dataset point:**
+  - xsf: `t.ppf`, `t.cdf`, `t.sf`, `t.interval`, `norm.cdf`, `norm.sf`,
+    `f.cdf`, `f.sf`, `beta.cdf`, `beta.sf`, `binom.cdf`, `binom.sf`;
+  - scirs2-special: `chi2.cdf`, `chi2.sf`, `gamma.sf` (its incomplete gamma
+    functions);
+  - cdflib: `t.pdf`, `t.logpdf`;
+  - anofox-statistics: `ttest_1samp` (and `chisquare`, but only with
+    `ddof = 0`, so it is not counted).
+
+  Nearly right: xsf for the gamma, chi-squared, beta and F quantiles and
+  inverse survival functions (wrong only below the smallest normal double,
+  and F in the last digits with a parameter of 1e5), and scirs2-stats
+  `Gamma::pdf` for `gamma.pdf` and `chi2.pdf` (wrong only at x below 1e-309).
+  For the tests on samples (`pearsonr`, `spearmanr`, `kendalltau`,
+  `linregress`, `skew`, `kurtosis`, `ttest_ind`, `wilcoxon`,
+  `mannwhitneyu`, `chi2_contingency`, `iqr`, `gmean`) no crate is right at every point;
+  `docs/gap-map.md` says for each which one to use and when.
+  **Not covered across the milestone, and why** (the full list is in
+  `docs/gap-map.md`, "Part 102"): the less used crates statskit,
+  anofox-regression, incr_stats, u-numflow, nalgebra-mvn and statify
+  (question 8 below); cdflib's quantiles and scirs2-stats's t, F and beta
+  distribution functions (leads: scratch runs show the faults of approved
+  findings); log densities of gamma, chi-squared and beta, and samples whose
+  skewness is exactly 0 (true values of 0: question 2 below); the
+  studentized range for other numbers of means and its lower tail (costly,
+  no row asks for it); `tukey_hsd` with unequal groups; exact p-values with
+  ties for the signed-rank test and Kendall's exact p-value, moments above
+  order 3, `mode` of numbers that are not whole, and one-sided `linregress`
+  p-values (no crate here has them). Nothing went to any other project; no
+  patch was written in this milestone.
 
 ## Next
 
@@ -3325,8 +3388,11 @@ _Updated at the end of every session. Start here._
      117, listed in `docs/roadmap.md`, "Milestones 10 to 12", one at a time
      and in that order, each merging its own PR. A piece that needs the
      owner's decision is left out, added to "Questions for the owner" below,
-     and the run goes on. Parts 95 to 101 are **done** (see above).
-     **Next:** part 102, the wrap-up of Milestone 10.
+     and the run goes on. Parts 95 to 102, Milestone 10, are **done** (see
+     above, "Milestone 10 in sum"). **Next:** part 103 (`rankdata`, `zscore`;
+     findings 089 and 106), the first of Milestone 11, array functions,
+     judged by rule C. u-numflow comes in with part 109 for `boxcox`; its
+     `skew` and `kurtosis` can be checked in the same part.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
@@ -3337,7 +3403,7 @@ _Updated at the end of every session. Start here._
      168 (part 95), 088, 100 and the new 169 to 174 (part 96), 101, 102, 118
      and the new 175 to 182 (part 97), 105, 119, 120 and the new 183 to 195
      (part 98), 085, 086, 116, 135 and the new 196 to 203 (part 99),
-     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101).
+     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101), the new 213 to 222 (part 102).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3385,106 +3451,72 @@ _Updated at the end of every session. Start here._
 
 ## Questions for the owner
 
-Collected so that the work does not wait (owner, 2026-12-23). Nothing here is
-decided; the points concerned are left out of the datasets until then. Each
-answer that changes how points are judged becomes a "Checks changed" item in
-the pull request that applies it.
+Collected so that the work does not wait (owner, 2026-12-23), and brought up to date in part 102. Nothing here is
+decided and nothing is blocked: "now" marks what is done until there is an answer. Each question stands on its own.
+A short answer is enough, for example "all as suggested" or "1 as suggested, 4 B". An answer that changes how points are
+judged becomes a "Checks changed" item in the pull request that applies it.
 
-1. **How to judge results next to a zero** (polygamma at negative x, `wofz`
-   in the lower half plane, complex `loggamma`; also complex `lambert_w`
-   near its branch point). A relative error has no fair limit where the true
-   value passes through 0.
-   - **A. Complex results by their size:** |crate - true| at most T times
-     |true| as one complex number, as rule C already does for arrays. Simple
-     and covers the whole plane, but a wrong digit in the much smaller of the
-     two parts goes unseen.
-   - **B. Leave out the points next to a zero** and judge each part strictly
-     elsewhere. Strict where it applies, but says nothing at the zeros,
-     where these functions fail most easily.
-   - **C. Allow for the rounding of the input:** a tolerance that grows near a
-     zero by the condition number, computed per point. Covers everything, but
-     a crate that could do better is not caught (the reason `logit` was
-     overruled in part 72).
-   - Suggested: A for the two complex functions, B for polygamma (real, as
-     `digamma` is judged now).
-2. **`logsumexp` where the answer cancels to almost 0**, for example
-   log(e^x + e^x) at x = -log 2. Rounding the exponentials alone can exceed
-   any relative tolerance.
-   - **A. Keep leaving these points out** (now): no rule changes, no verdict
-     there.
-   - **B. Judge against the size of the largest input**, as rule C does for
-     arrays: covers these points with a limit that sound code can meet, but
-     makes one scalar function an exception to the plain relative error.
-   - Suggested: B.
-3. **Finding 098 (rubato's `Fft` resampler)**, still a draft. It is a different
-   method from SciPy's, so it can never agree to 1e-13.
-   - **A. Its own dataset with a looser, filter-accuracy tolerance:** gives the
-     half-sample shift a verdict and lets the finding be approved, but adds the
-     first tolerance set by a filter's design rather than by rounding.
-   - **B. Leave it as a draft:** no new kind of tolerance, and the shift stays
-     written down but unverified.
-   - Suggested: A, with the tolerance taken from the filter's documented
-     attenuation and not from rubato's results.
-4. **Does a gap close when another crate is right?** (new in part 94). The gap
-   map scores each function by its most downloaded crate. 10 of the 14
-   special-function gaps have another crate here that is right at every
-   dataset point.
-   - **A. Keep scoring the most downloaded crate** (now): shows what most
-     people run into, but asks for fixes where switching crates is enough.
-   - **B. Score the best crate:** step 2 falls from 102.0 to 24.0 and the
-     total from 788.1 to 710.1, and the work moves to functions with no right
-     version, but the widely used wrong versions drop out of sight.
-   - Suggested: A for the score, with the right alternative named next to it
-     (`docs/gap-map.md`, "Part 94").
-5. **Should the held statrs patch take in more functions?** (new in part 94).
-   `ln_beta`, `beta`, `binomial`, `logistic`, `logit` and `ln_gamma` at
-   subnormal x (findings 115, 139, 153, 084, 142, 150) are verified wrong and
-   in no planned part.
-   - **A. Add one part for them after Milestone 12:** the patch then covers
-     every special function found wrong in statrs, but it grows, and a larger
-     patch is harder for the statrs authors to review.
-   - **B. Leave them:** no more work, and users are pointed to the right
-     alternatives in `docs/gap-map.md`, "Part 94" (num-integer for
-     `binomial`), but statrs itself stays wrong.
-   - Part 95 adds the densities to the list: `Gamma::pdf` (with `ChiSquared`
-     and `Erlang`), `StudentsT::pdf` and `ln_pdf`, and `Beta::pdf` (findings
-     082, 083, 162, 163, 164). They would need Loader's saddle-point forms, so A
-     would then be two parts rather than one.
-   - Part 101 adds `MultivariateNormal::ln_pdf` (137, 211: the logarithm of the determinant from the Cholesky factor statrs already has) and
-     `StudentsT::variance` (212), each a change of a few lines.
+In all of them "relative error" means the size of the mistake divided by the true value; most functions here must stay
+below about 1e-13. "The score" is the ranking of missing or wrong functions in `docs/gap-map/scores.csv` (866.1 in total now);
+it decides what is worked on next.
+
+1. **How should results be judged next to a zero of a complex or oscillating function?** Where the true value passes through 0, the relative error
+   has no fair limit: even perfect rounding of the input can exceed it. This concerns `polygamma` at negative x, and three functions of complex numbers: `wofz` in the lower half plane,
+   `loggamma`, and `lambert_w` near its branch point. Now: these regions are left out, so nothing is known about them.
+   - **A. Judge a complex result as one number:** the distance to the true value, divided by the true value's size. This is what is already done for whole arrays. Simple, and it covers the
+     whole plane, but a wrong digit in the much smaller of the two parts (real or imaginary) goes unseen.
+   - **B. Leave out only the points right next to a zero** and judge everything else strictly. Strict where it applies, but silent exactly where these
+     functions fail most easily.
+   - **C. Widen the limit near a zero** by what rounding the input can cost, computed for each point. Covers everything, but a crate that could do better is
+     not caught. You rejected this reasoning for `logit` in part 72.
+   - Suggested: A for the three complex functions, B for `polygamma` (a real function, judged as `digamma` is now).
+2. **How should a real result that cancels to almost 0 be judged?** The case in hand is `logsumexp`, log(e^a + e^b + ...), where the sum is close to 1, for example a = b = -log 2. Sound code cannot
+   meet a relative limit there. The same holds for the logarithms of the gamma, chi-squared and beta densities, which pass through 0, and for the skewness of nearly symmetric data.
+   - **A. Keep leaving these points out** (now): no rule changes, and no verdict there.
+   - **B. Judge against the size of the largest input:** for `logsumexp`, the mistake divided by the largest of |a|, |b|, ... Sound code can meet that, so these points get a verdict, but one scalar function
+     becomes an exception to the plain relative error. The densities and skewness would need their own yardstick, so they stay out for now.
+   - Suggested: B, for `logsumexp` only.
+3. **Should the resampler of the crate rubato get its own, looser limit?** Draft finding 098 says that rubato's `Fft` resampler shifts the signal in time by up to about half a sample for common conversions such as 44,100 to 48,000 Hz, which is an error of 8 to 18% on
+   a full-scale tone. It uses a different method from SciPy's, so it can never agree to 1e-13, and without a dataset the finding stays a draft.
+   - **A. Give it a dataset with a limit set by its filter's documented accuracy:** the shift gets a verdict and the finding can be approved, but it is the first limit here that
+     comes from a filter's design and not from rounding.
+   - **B. Leave it as a draft:** no new kind of limit, and the shift stays written down but unproven.
+   - Suggested: A, with the limit taken from the filter's documentation and never from rubato's own results.
+4. **Does a gap close when another crate gets the function right?** The score judges each function by its most downloaded crate. Of the 63 gaps verified in statistics and special functions, 28
+   have another crate here that is right at every point tested (for example xsf for Student's t, where statrs is wrong).
+   - **A. Keep scoring the most downloaded crate** (now): shows what most people run into, but asks for a fix where switching crates would do.
+   - **B. Score the best crate:** statistics falls from 497.0 to 312.0, special functions from 102.0 to 24.0 and the total from 866.1 to 603.1. Work moves to functions that no crate gets right (the tests on samples,
+     such as `pearsonr`), but the widely used wrong versions drop out of sight.
+   - Suggested: A, with the right crate named next to each gap, as `docs/gap-map.md` does in "Part 94" and "Part 102".
+5. **Should the statrs patch take in more functions?** The patch in `fixes/statrs/` is finished and held; nothing has been sent. Since it was written, more of statrs was verified wrong, and no planned part fixes it:
+   - special functions: `ln_beta`, `beta`, `binomial`, `logistic`, `logit`, and `ln_gamma` at subnormal x (findings 115, 139, 153, 084, 142, 150);
+   - densities: gamma (with chi-squared and Erlang), Student's t, beta (082, 083, 162, 163, 164);
+   - small ones, a few lines each: the multivariate normal density (137, 211), the variance of Student's t (212), `geometric_mean` (118) and `skewness` (102).
+
+   The choice:
+   - **A. Add them after Milestone 12**, in two or three parts: the patch then covers everything found wrong in statrs so far, but it grows, and a larger patch is harder for the
+     statrs authors to review.
+   - **B. Leave them:** no more work, and users are pointed to crates that are right (`docs/gap-map.md`), but statrs itself stays wrong.
    - Suggested: A.
-6. **How serious is a made-up result for constant input?** (new in part 96).
-   With a constant sample a correlation is 0 / 0. anofox-statistics returns 0 with p = 1 there
-   (finding 170), part 97 found the same for skewness (102, 179, 181) and for a regression on a constant x (176), and part 98 for chi-square, t and signed-rank tests (184, 190).
-   - **A. Count it as crate wrong, high severity** (now): this is what the
-     conventions say for undefined points (findings 003 and 018), and a caller gets no
-     sign that the data were unusable. But it lifts `kendalltau` from gap 1 to 3 (12.0 of the total
-     score) although nothing else in it is off by more than 1e-10, and likewise `wilcoxon` (8.0 of the score, part 98).
-   - **B. Count it as crate wrong, medium severity:** still a finding, but a
-     harmless-looking "no correlation" weighs less than a wrong number for good data; `kendalltau`
-     goes to gap 2 (12.0 instead of 18.0) and `wilcoxon` too (8.0 instead of 12.0). It needs a new line in the severity rule of
-     `findings/README.md`.
-   - **C. Accept it as a convention difference**, as the drafts did: no finding, but then a finite
-     value at an undefined point would be allowed here and not elsewhere.
+6. **How serious is a made-up result for constant data?** The correlation, skewness or kurtosis of a constant sample is 0 / 0, so there is no answer. Several crates return one anyway, such as "correlation 0, p = 1", without any sign that the data were unusable
+   (findings 102, 170, 176, 179, 181, 184, 190 and 222).
+   - **A. Wrong, high severity** (now): what the conventions say for undefined points, one rule for every function. But it alone lifts `kendalltau` (18.0 instead of 12.0) and `wilcoxon` (12.0 instead of 8.0) in the score,
+     although both are otherwise right to 1e-10.
+   - **B. Wrong, medium severity:** still a finding, but it weighs less than a wrong number for good data. The score falls by 10.0, and by 8.0 more for `kurtosis` if 7 is B too. Needs a new line in the severity rule of `findings/README.md`.
+   - **C. Accept it as a difference in convention:** no finding, but then a made-up number at an undefined point is allowed here and nowhere else.
    - Suggested: A, because one rule for all functions is easier to trust.
-7. **How to judge data far from 0** (new in part 97), for example the skewness of temperatures in kelvin
-   that differ by 0.001, or of times since 1970. Rounding the mean then costs digits: about 1e-8 at an offset of
-   1e8 times the spread, in SciPy and in all three crates.
-   - **A. Judge strictly** (now): the inputs are exact and a second pass over the data removes the error, as
-     the tests show. No crate and not even SciPy passes, so `skew_offset` names no right version, and
-     finding 180 (high) rests on it alone. 102 and 179 keep other high-severity causes.
-   - **B. Allow what the usual one-pass method loses:** the points would pass and finding 180 would be dropped,
-     although its cause, a wrong coefficient, is a plain mistake; and a crate that did better would not stand out.
-   - Part 98 judges the t-test the same way (`ttest_ind_offset`): findings 185 and 191 (both high) rest on this rule alone, and SciPy loses the same digits. Part 101 does so for the interquartile range (`iqr_offset`, finding 207, high).
-   - Either way no gap or score changes. Suggested: A, by the same reasoning as for `logit` in part 72.
-8. **Should less used crates be added as new dependencies?** (new in part 98). Each row is scored by its most downloaded crate, and
-   the parts also run other crates that are already in the build. Some full matches of part 62 are not: statskit (`wilcoxon`), anofox-regression
-   (`linregress`), incr_stats and u-numflow (`skew`), nalgebra-mvn (`multivariate_normal.logpdf`; part 101). Running one means downloading and compiling it here.
-   - **A. Leave them out** (now) and name them under "Not covered": the build stays small and no new code runs, but a right version may be missed.
-   - **B. Add each full match, pinned to an exact version:** every known version gets a verdict, but the build and the weekly job grow
-     with crates that few people use.
+7. **How strictly should data far from 0 be judged?** Examples are temperatures in kelvin that differ by 0.001, or times counted from 1970. The usual way of computing a skewness, a kurtosis, a t-test or an interquartile range then loses
+   digits, about 1e-8 at an offset of 1e8 times the spread, in SciPy and in every crate here. A second pass over the data avoids it.
+   - **A. Judge strictly** (now): the tests show that double precision allows the right answer. But nobody gives it, not even SciPy, so no crate can be recommended for such data, and findings 180, 185, 191 and 207 (all high) rest
+     on this rule alone.
+   - **B. Allow what the usual method loses:** those four findings would be dropped, although the cause of 180, a wrong coefficient, is a plain mistake; and a crate that did better would not stand out. The score changes only for `kurtosis`, and only if 6 is B or C too.
+   - Suggested: A, by the same reasoning as for `logit` in part 72.
+8. **Should less used crates be added to the build?** Each function is judged by its most downloaded crate and by others that are already in the build. Some known alternatives are not in it: statskit (`wilcoxon`, `mannwhitneyu`), anofox-regression (`linregress`), incr_stats
+   (`skew`, `kurtosis`), nalgebra-mvn (multivariate normal density) and statify (`mode`, `iqr`). u-numflow (`skew`, `kurtosis`) comes in with part 109 in any case. Running one means downloading and compiling its code here.
+   - **A. Leave them out** (now) and name them as not covered: the build stays small and no new code runs, but a right version may be missed.
+   - **B. Add each of them, pinned to an exact version:** every known version gets a verdict, but the build and the weekly job grow with crates that few people use.
    - **C. Add one only where every crate checked so far is wrong on ordinary data:** finds a right version where one is needed, with few additions.
-   - Suggested: C. No gap or score changes in any case.
+   - Suggested: C. No score changes in any case.
 
 ## Decisions recorded (owner, 2026-10-14)
 
@@ -3608,7 +3640,8 @@ the pull request that applies it.
   10 s and the other six datasets of part 93 and the five of part 97
   under 1 s each; `ttest_ind_ci` about 50 s and the other six of part 98
   under 2 s each; the five `isf` datasets about 30 s to 3 minutes each; `studentized_range_sf`
-  about 4 minutes and `studentized_range_ppf` about 6 minutes; the eight datasets of part 101 under 3 s each; a
+  about 4 minutes and `studentized_range_ppf` about 6 minutes; the eight datasets of part 101 under 3 s each;
+  `t_isf` about 2 minutes, `t_interval` about 1.2 minutes and the other four of part 102 under 1 s each; a
   full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out

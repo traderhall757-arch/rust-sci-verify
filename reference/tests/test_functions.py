@@ -2109,6 +2109,47 @@ def test_norm_ppf_matches_inverse_error_function(p):
         assert functions._mp_norm_ppf(mpmath.mpf(0.5)) == 0
 
 
+def test_norm_isf_inverts_the_survival_function():
+    with mpmath.workdps(50):
+        for q in (5e-324, 1e-300, 1e-20, 0.05, 0.5 - 1e-10, 0.75, 1 - 1e-16):
+            x = functions._mp_norm_isf(mpmath.mpf(q))
+            if q < 0.5:
+                assert x > 0 and close(functions._mp_norm_sf(x), mpmath.mpf(q))
+            else:
+                assert x < 0 and close(functions._mp_norm_cdf(x), 1 - mpmath.mpf(q))
+        assert functions._mp_norm_isf(mpmath.mpf(0.5)) == 0
+    assert [q for (q,) in functions.NORM_ISF.grid() if functions.NORM_ISF.input_tags(q)] == [0, 1]
+
+
+def test_norm_logcdf_matches_the_integral_of_the_hazard():
+    # log Phi(b) - log Phi(a) is the integral of phi / Phi, an independent route to
+    # differences, and log Phi(0) = -log 2 fixes the constant.
+    with mpmath.workdps(30):
+        assert close(functions._mp_norm_logcdf(mpmath.mpf(0)), -mpmath.log(2), digits=28)
+        for a, b in ((-10, -9), (-3, 0), (0, 2), (4, 5)):
+            got = functions._mp_norm_logcdf(mpmath.mpf(b)) - functions._mp_norm_logcdf(
+                mpmath.mpf(a)
+            )
+            route = mpmath.quad(lambda x: mpmath.npdf(x) / mpmath.ncdf(x), [a, (a + b) / 2, b])
+            assert close(got, route, digits=20)
+        # Far above 0 the value is -Q - Q^2 / 2 - ..., far below 0 the logarithm of the
+        # asymptotic form phi(x) / |x| (1 - 1 / x^2 + 3 / x^4 - ...).
+        q = functions._mp_norm_sf(mpmath.mpf(30))
+        assert close(functions._mp_norm_logcdf(mpmath.mpf(30)), -q, digits=28)
+        x = mpmath.mpf(-1e10)
+        route = -x * x / 2 - mpmath.log(2 * mpmath.pi) / 2 - mpmath.log(-x) + mpmath.log1p(-(x**-2))
+        assert close(functions._mp_norm_logcdf(x), route, digits=28)
+
+
+def test_norm_logcdf_condition_matches_the_tolerance_reason():
+    with mpmath.workdps(40):
+        normal = [x for (x,) in functions.NORM_LOGCDF.grid() if abs(x) <= 37.5]
+        worst, at = max((functions.norm_logcdf_condition(x), x) for x in normal)
+        assert at == 37.5 and 1407 < worst < 1408
+        assert 2 * worst * 2.0**-53 < functions.NORM_LOGCDF.tolerance
+        assert abs(functions.norm_logcdf_condition(-1e10) - 2) < 1e-10
+
+
 def test_norm_ppf_poles_are_tagged_by_rule():
     assert functions._norm_ppf_tags(0.0) == [POLE]
     assert functions._norm_ppf_tags(1.0) == [POLE]
@@ -2264,6 +2305,29 @@ def test_t_ppf_matches_closed_forms_for_df_1_and_2(p):
         for df, want in ((1, cauchy), (2, two)):
             got = functions._mp_t_ppf(mpmath.mpf(df), p)
             assert got == want == 0 if p == 0.5 else close(got, want, digits=40)
+
+
+def test_t_isf_inverts_the_survival_function():
+    with mpmath.workdps(50):
+        for df, q in ((0.5, 1e-20), (1.0, 2.0**-1022), (3.0, 5e-324), (10.0, 0.05), (1e4, 0.9)):
+            df, q = mp(df, q)
+            x = functions._mp_t_isf(df, q)
+            if q < 0.5:
+                assert x > 0 and close(functions._mp_t_sf(df, x), q)
+            else:
+                assert x < 0 and close(functions._mp_t_cdf(df, x), 1 - q)
+        assert functions._mp_t_isf(mpmath.mpf(3), mpmath.mpf(0.5)) == 0
+
+
+def test_t_isf_log_magnitude_matches_the_tolerance_reason():
+    # df = 1 has the closed form 1 / tan(pi q); smaller df overflow at tiny q.
+    with mpmath.workdps(40):
+        x = 1 / mpmath.tan(mpmath.pi * mpmath.mpf(2.0**-1022))
+        assert close(functions._mp_t_isf(mpmath.mpf(1), mpmath.mpf(2.0**-1022)), x, digits=35)
+        assert 1.43e307 < x < 1.44e307 and 707.2 < mpmath.log(x) < 707.3
+        assert mpmath.log(functions._T_MAX) * 2.0**-53 < functions.T_ISF.tolerance / 2
+    tagged = {q for df, q in functions.T_ISF.grid() if functions.T_ISF.input_tags(df, q)}
+    assert tagged == {0.0, 1.0}
 
 
 def test_t_ppf_poles_are_tagged_by_rule():
@@ -10680,6 +10744,54 @@ def test_a_careful_double_evaluation_meets_the_skew_tolerance():
     assert 1e-8 < worst < 1e-5 and x[0] > 9e7
 
 
+def _kurtosis_points():
+    return [x for s in (functions.KURTOSIS, functions.KURTOSIS_OFFSET) for (x,) in _untagged(s)]
+
+
+def test_kurtosis_matches_raw_moments_and_does_not_depend_on_scale():
+    for x in _kurtosis_points():
+        with mpmath.workdps(180):
+            b2 = functions._mp_kurtosis(mp(*x))
+            # From the power sums, without the mean's deviations.
+            n = len(x)
+            s1, s2, s3, s4 = (mpmath.fsum(v**k for v in mp(*x)) / n for k in (1, 2, 3, 4))
+            m4 = s4 - 4 * s1 * s3 + 6 * s1**2 * s2 - 3 * s1**4
+            assert close(b2, m4 / (s2 - s1**2) ** 2, digits=60)
+            assert b2 >= 1
+    with mpmath.workdps(50):
+        x = functions._skew_sample(10, 0.0, 0.3)
+        assert functions._mp_kurtosis([math.ldexp(v, -500) for v in x]) == functions._mp_kurtosis(x)
+        # Values -2 to 2: m2 = 2, m4 = 34/5. Values 0, 1, 2, 10: mean 13/4, deviations
+        # (-13, -9, -5, 27) / 4, so b2 = 4 (13^4 + 9^4 + 5^4 + 27^4) / (13^2 + 9^2 + 5^2 + 27^2)^2.
+        assert close(functions._mp_kurtosis([-2, -1, 0, 1, 2]), mpmath.mpf(17) / 10)
+        assert close(functions._mp_kurtosis([0, 1, 2, 10]), mpmath.mpf(4 * 567188) / 1004**2)
+
+
+def test_kurtosis_rounding_bound_matches_the_tolerance_reasons_and_the_tags():
+    for spec, loc in ((functions.KURTOSIS, 0.0), (functions.KURTOSIS_OFFSET, 1e8)):
+        worst, x = max((functions.kurtosis_rounding_bound(x), x) for (x,) in _untagged(spec))
+        assert 1.1e-14 < worst < 1.2e-14 < spec.tolerance
+        assert x == functions._skew_sample(100, loc, 3.0)
+        tagged = [x for (x,) in spec.grid() if spec.input_tags(x)]
+        assert tagged == ([] if loc else list(functions._KURTOSIS_CONSTANT))
+
+
+def test_a_careful_double_evaluation_meets_the_kurtosis_tolerance():
+    # As for skew: scaled deviations with a second pass, at every scale and offset.
+    plain = []
+    for x in _kurtosis_points():
+        d, mean, k = _scaled_deviations(x)
+        m2, m4 = (math.fsum(v**j for v in d) / len(d) for j in (2, 4))
+        with mpmath.workdps(50):
+            exact = to_f64(functions._mp_kurtosis(mp(*x)))
+        assert _relative_error(m4 / m2**2, exact) < 0.1 * functions.KURTOSIS.tolerance
+        once = [math.ldexp(v, -k) - mean for v in x]
+        m2, m4 = (math.fsum(v**j for v in once) / len(d) for j in (2, 4))
+        plain.append((_relative_error(m4 / m2**2, exact), x))
+    worst, x = max(plain)
+    assert 1e-9 < worst < 1e-5 and x[0] > 9e7
+
+
 def _gmean_points():
     return [p for s in (functions.GMEAN, functions.GMEAN_WIDE) for p in _untagged(s)]
 
@@ -11471,6 +11583,35 @@ def test_t_moment_matches_the_beta_function_and_the_integral():
                     lambda t, n=n, f=f: (1 + 2 * t) ** n * f(t), [-mpmath.inf, 0, mpmath.inf]
                 )
                 assert close(got, functions._mp_t_moment(mpmath.mpf(n), df, *mp(1, 2)), digits=10)
+
+
+def test_t_interval_holds_its_probability_and_matches_the_cauchy_form():
+    points = [p for p in functions.T_INTERVAL.grid() if p[1] in (1.0, 5.0) and p[2] == 10]
+    with mpmath.workdps(40):
+        for c, df, loc, scale in points:
+            if c == 1:
+                assert functions._t_interval_tags(c, df, loc, scale) == [POLE]
+                continue
+            c, df, m, s = mp(c, df, loc, scale)
+            lower, upper = functions._mp_t_interval(c, df, m, s)
+            assert abs((upper - m) + (lower - m)) <= mpmath.mpf(10) ** -35 * abs(upper)
+            held = 1 - 2 * functions._mp_t_sf(df, (upper - m) / s)
+            assert abs(held - c) < 1e-30
+            if df == 1 and c > 0:
+                # F^-1((1 + c) / 2) = tan(pi c / 2) = 1 / tan(pi (1 - c) / 2).
+                assert abs((upper - m) / s * mpmath.tan(mpmath.pi * (1 - c) / 2) - 1) < 1e-30
+
+
+def test_t_interval_rounding_bound_matches_the_tolerance_reason():
+    # The two smallest df carry the largest bounds (the quantile grows fastest there).
+    with mpmath.workdps(25):
+        worst, point = max(
+            (functions.t_interval_rounding_bound(*p), p)
+            for p in functions.T_INTERVAL.grid()
+            if p[0] < 1 and p[1] < 5
+        )
+    assert 1.1e-13 < worst < 1.2e-13 < functions.T_INTERVAL.tolerance
+    assert point == (0.999, 1.0, 0.0, 1.0)
 
 
 def test_norm_interval_matches_erfinv_and_holds_its_probability():
