@@ -5,6 +5,7 @@ dataset's mpmath function is compared here with a different method (an exact
 identity, a finite sum, or a different mpmath function) where both are valid.
 """
 
+import functools
 import itertools
 import json
 import math
@@ -12317,3 +12318,434 @@ def test_rule_scipy_columns_are_as_the_tolerance_reasons_say():
         )
         assert sum(e > head["tolerance"]["rel"] for e in errors) == failing
         assert 0.9 * worst < errors[len(errors) - failing - 1] < worst
+
+
+# --- interpolation (part 106) -------------------------------------------------------
+
+
+def _dense_solve(rows, rhs):
+    """Gaussian elimination with row exchanges in exact fractions."""
+    a = [[Fraction(v) for v in r] + [Fraction(b)] for r, b in zip(rows, rhs, strict=True)]
+    n = len(a)
+    for k in range(n):
+        pivot = next(i for i in range(k, n) if a[i][k] != 0)
+        a[k], a[pivot] = a[pivot], a[k]
+        for i in range(k + 1, n):
+            if a[i][k] != 0:
+                w = a[i][k] / a[k][k]
+                a[i] = [u - w * v if v else u for u, v in zip(a[i], a[k], strict=True)]
+    out = [Fraction(0)] * n
+    for k in reversed(range(n)):
+        rest = sum(a[k][j] * out[j] for j in range(k + 1, n) if a[k][j])
+        out[k] = (a[k][-1] - rest) / a[k][k]
+    return out
+
+
+class _TruncatedPowers:
+    """A spline as sum a_k q^k + sum b_j (q - t_j)_+^degree, in units of the data's range from
+    the first data point: no slopes, no pieces, so independent of the reference's route."""
+
+    def __init__(self, x, y, degree, ends=None):
+        x, y = [Fraction(v) for v in x], [Fraction(v) for v in y]
+        self.start, self.range, self.degree = x[0], x[-1] - x[0], degree
+        t = [(v - x[0]) / self.range for v in x]
+        n = len(x)
+        rhs = list(y)
+        extra = []  # conditions besides the values: (point, order, value) or the periodic pair
+        if degree == 2:
+            self.breaks = [(a + b) / 2 for a, b in itertools.pairwise(t)][1:-1]
+        elif ends is None or ends[0] == functions._PERIODIC:
+            self.breaks = t[1:-1]
+            extra = ["slope", "curvature"]
+        else:
+            left, left_value, right, right_value = ends
+            self.breaks = t[1:-1]
+            if left == functions._KNOT:
+                self.breaks = self.breaks[1:]
+            else:
+                extra.append((t[0], int(left), Fraction(left_value) * self.range ** int(left)))
+            if right == functions._KNOT:
+                self.breaks = self.breaks[:-1]
+            else:
+                extra.append((t[-1], int(right), Fraction(right_value) * self.range ** int(right)))
+        # Two or three points: a line or a parabola, SciPy's convention for not-a-knot.
+        self.top = min(degree, n - 1 + len(extra))
+        rows = [self._row(q, 0) for q in t]
+        for e in extra:
+            if isinstance(e, str):
+                order = 1 if e == "slope" else 2
+                first, last = self._row(t[0], order), self._row(t[-1], order)
+                rows.append([b - a for a, b in zip(first, last, strict=True)])
+                rhs.append(0)
+            else:
+                rows.append(self._row(e[0], e[1]))
+                rhs.append(e[2])
+        self.coefficients = _dense_solve(rows, rhs)
+
+    def _row(self, q, order):
+        """The basis functions' derivatives of the order at q (order -1: integrals from 0)."""
+
+        def power(u, k):
+            if order < 0:
+                return u ** (k + 1) / (k + 1)
+            return math.perm(k, order) * u ** (k - order) if k >= order else Fraction(0)
+
+        return [power(q, k) for k in range(self.top + 1)] + [
+            power(q - b, self.degree) if q > b else Fraction(0) for b in self.breaks
+        ]
+
+    def __call__(self, q, order=0):
+        q = (Fraction(q) - self.start) / self.range
+        row = self._row(q, order)
+        value = sum(c * v for c, v in zip(self.coefficients, row, strict=True))
+        return value / self.range**order
+
+
+@functools.cache
+def _truncated_powers(x, y, degree, ends=None):
+    """The same curves come back in several datasets."""
+    return _TruncatedPowers(x, y, degree, ends)
+
+
+def _same_value(got, want: Fraction) -> bool:
+    want = functions._mp_fraction(want)
+    return got == want or close(got, want, 45)
+
+
+def test_cubic_splines_match_the_truncated_power_basis():
+    kinds = set()
+    with mpmath.workdps(60):
+        for spec in (functions.CUBIC_SPLINE, functions.CUBIC_SPLINE_EXTRAPOLATE):
+            for x, y, *ends, xq in spec.grid():
+                spline = _truncated_powers(x, y, 3, tuple(ends))
+                points = xq
+                if ends[0] == functions._PERIODIC:
+                    start, period = Fraction(x[0]), Fraction(x[-1]) - Fraction(x[0])
+                    points = [Fraction(q) for q in xq]
+                    while min(points) < start or max(points) > start + period:
+                        points = [
+                            q + period if q < start else q - period if q > start + period else q
+                            for q in points
+                        ]
+                got = functions._mp_cubic_spline(mp(*x), mp(*y), *ends, mp(*xq))
+                for g, q in zip(got, points, strict=True):
+                    assert _same_value(g, spline(q)), (x, ends, q)
+                kinds.add((ends[0], ends[2], min(len(x), 5)))
+    assert len({k[:2] for k in kinds}) == 7
+    assert {2, 3, 4} <= {k[2] for k in kinds}
+
+
+def test_cubic_spline_derivatives_and_integrals_match_the_truncated_power_basis():
+    with mpmath.workdps(60):
+        for x, y, *ends, xq, nu in functions.CUBIC_SPLINE_DERIVATIVE.grid():
+            spline = _truncated_powers(x, y, 3, tuple(ends))
+            got = functions._mp_cubic_spline(mp(*x), mp(*y), *ends, mp(*xq), nu)
+            for g, q in zip(got, xq, strict=True):
+                assert _same_value(g, spline(q, int(nu))), (x, ends, q, nu)
+        for x, y, *ends, a, b in functions.CUBIC_SPLINE_INTEGRAL.grid():
+            spline = _truncated_powers(x, y, 3, tuple(ends))
+            got = functions._mp_cubic_spline_integral(mp(*x), mp(*y), *ends, mp(*a), mp(*b))
+            for g, lo, hi in zip(got, a, b, strict=True):
+                assert _same_value(g, spline(hi, -1) - spline(lo, -1)), (x, ends, lo, hi)
+
+
+def _pchip_by_newton(x, y, q):
+    """The slopes in the form of Fritsch and Butland's paper, S0 S1 / (alpha S1 + (1 - alpha)
+    S0) with alpha = (1 + h1 / (h0 + h1)) / 3; at the ends the slope of the parabola through
+    three points, limited; then Newton's form through both ends of the interval, each taken
+    twice (divided differences)."""
+    x, y, q = [Fraction(v) for v in x], [Fraction(v) for v in y], Fraction(q)
+    s = [(d - c) / (b - a) for (a, b), (c, d) in zip(itertools.pairwise(x), itertools.pairwise(y))]
+
+    def end(i, j, k):
+        # The derivative at x_i of the parabola through points i, j, k.
+        near, other = (y[j] - y[i]) / (x[j] - x[i]), (y[k] - y[j]) / (x[k] - x[j])
+        slope = near + (other - near) / (x[k] - x[i]) * (x[i] - x[j])
+        if slope * near <= 0:
+            return Fraction(0)
+        if near * other <= 0 and abs(slope) > 3 * abs(near):
+            return 3 * near
+        return slope
+
+    if len(x) == 2:
+        d = [s[0], s[0]]
+    else:
+        d = [end(0, 1, 2)]
+        for i in range(1, len(x) - 1):
+            h0, h1, s0, s1 = x[i] - x[i - 1], x[i + 1] - x[i], s[i - 1], s[i]
+            alpha = (1 + h1 / (h0 + h1)) / 3
+            d.append(s0 * s1 / (alpha * s1 + (1 - alpha) * s0) if s0 * s1 > 0 else Fraction(0))
+        d.append(end(len(x) - 1, len(x) - 2, len(x) - 3))
+    i = next((i for i in range(len(x) - 2) if q < x[i + 1]), len(x) - 2)
+    h, u, v = x[i + 1] - x[i], q - x[i], q - x[i + 1]
+    first = (s[i] - d[i]) / h
+    second = ((d[i + 1] - s[i]) / h - first) / h
+    return y[i] + u * d[i] + u * u * first + u * u * v * second
+
+
+def test_pchip_matches_the_papers_slopes_and_newtons_form():
+    with mpmath.workdps(60):
+        for spec in (functions.PCHIP, functions.PCHIP_EXTRAPOLATE):
+            for x, y, xq in spec.grid():
+                for g, q in zip(functions._mp_pchip(mp(*x), mp(*y), mp(*xq)), xq, strict=True):
+                    assert _same_value(g, _pchip_by_newton(x, y, q)), (x, y, q)
+
+
+def test_pchip_slopes_limit_each_case():
+    # Every branch of the end formula, and the flat and turning points inside.
+    slopes = functions._pchip_slopes
+    f = Fraction
+    assert slopes([f(0), f(1), f(2)], [f(0), f(1), f(2)]) == [1, 1, 1]
+    assert slopes([f(0), f(1), f(2)], [f(0), f(1), f(1)]) == [f(3, 2), 0, 0]  # one flat secant
+    assert slopes([f(0), f(1), f(2)], [f(0), f(1), f(9)]) == [0, f(16, 9), f(23, 2)]
+    assert slopes([f(0), f(1), f(2)], [f(0), f(1), f(-9)]) == [3, 0, f(-31, 2)]
+    assert slopes([f(0), f(2)], [f(1), f(0)]) == [f(-1, 2), f(-1, 2)]
+
+
+def _interp1d_by_definition(kind, x, y, q):
+    x, y = zip(*sorted((Fraction(a), Fraction(b)) for a, b in zip(x, y, strict=True)), strict=True)
+    q = Fraction(q)
+    match kind:
+        case "linear" | "slinear":
+            i = max([i for i in range(len(x) - 1) if x[i] <= q], default=0)
+            w = (q - x[i]) / (x[i + 1] - x[i])
+            return (1 - w) * y[i] + w * y[i + 1]
+        case "nearest":
+            return y[min(range(len(x)), key=lambda i: (abs(x[i] - q), i))]
+        case "nearest-up":
+            return y[min(range(len(x)), key=lambda i: (abs(x[i] - q), -i))]
+        case "zero" | "previous":
+            return next((b for a, b in reversed(list(zip(x, y, strict=True))) if a <= q), y[0])
+        case "next":
+            return next((b for a, b in zip(x, y, strict=True) if a >= q), y[-1])
+        case "quadratic":
+            return _truncated_powers(x, y, 2)(q)
+        case _:
+            return _truncated_powers(x, y, 3, functions._END_CONDITIONS["not-a-knot"])(q)
+
+
+def test_interp1d_matches_its_definitions():
+    ties = 0
+    with mpmath.workdps(60):
+        for spec in (functions.INTERP1D, functions.INTERP1D_EXTRAPOLATE):
+            for code, x, y, xq in spec.grid():
+                kind = functions._INTERP1D_KINDS[int(code)]
+                got = functions._mp_interp1d(code, mp(*x), mp(*y), mp(*xq))
+                for g, q in zip(got, xq, strict=True):
+                    assert _same_value(g, _interp1d_by_definition(kind, x, y, q)), (kind, x, q)
+                if kind.startswith("nearest"):
+                    s = sorted(Fraction(v) for v in x)
+                    ties += sum(
+                        (a + b) / 2 == Fraction(q) for q in xq for a, b in itertools.pairwise(s)
+                    )
+    assert ties >= 20  # halfway points, where nearest and nearest-up differ
+
+
+def test_the_quadratic_spline_is_smooth_and_breaks_halfway():
+    # The definition, checked on the reference itself: values and slopes agree on both sides
+    # of every break, and the first and the last interval have none.
+    x, y = ([Fraction(v) for v in part] for part in functions._CURVES["uneven8"])
+    d = functions._spline_slopes(x, y, *(functions._KNOT, Fraction(0)) * 2, degree=2)
+    tiny = Fraction(1, 10**30)
+    curvature = []
+    for i in range(len(x) - 1):
+        mid = (x[i] + x[i + 1]) / 2
+        for q in (mid, x[i + 1]):
+            below, at, above = (
+                functions._quadratic_terms(x, y, d, functions._piece(x, v), v)
+                for v in (q - tiny, q, q + tiny)
+            )
+            assert abs((above - at) - (at - below)) < 1000 * tiny**2
+        quarter = (x[i + 1] - x[i]) / 8
+        bends = [
+            sum(
+                w * functions._quadratic_terms(x, y, d, i, c + s * quarter)
+                for w, s in ((1, -1), (-2, 0), (1, 1))
+            )
+            for c in (mid - 2 * quarter, mid + 2 * quarter)
+        ]
+        curvature.append(bends[0] == bends[1])
+    assert curvature == [True, *[False] * 5, True]
+
+
+def _to_unit(values):
+    """The values times a power of 2 that brings the largest near 1, and that power."""
+    k = math.frexp(max(map(abs, values)))[1]
+    return [math.ldexp(v, -k) for v in values], k
+
+
+def _double_spline_errors(case, points, nu=0):
+    """Errors, in units of the scale, of a plain double evaluation: the reference's formulas in
+    double arithmetic, with x brought to size 1 by a power of 2."""
+    x, y, *ends = case
+    (x1, k), codes = _to_unit(x), (ends[0], ends[2])
+    h, m = functions._secants(x1, y)
+    values = [
+        math.ldexp(v, k * int(c)) if v else 0.0 for v, c in zip(ends[1::2], codes, strict=True)
+    ]
+    a, b, c = functions._slope_system(h, codes[0], values[0], codes[1], values[1])
+    rhs = [[float(sum(v * m[j] for j, v in r.items()) + e)] for r, e in zip(b, c, strict=True)]
+    d = [v[0] for v in functions._solve_rows([{j: float(v) for j, v in r.items()} for r in a], rhs)]
+    d = [*d, d[0]] if ends[0] == functions._PERIODIC else d
+    with mpmath.workdps(50):
+        exact = [to_f64(v) for v in functions._mp_cubic_spline(x, y, *ends, points, nu)]
+    scale = functions._cubic_spline_scales(x, y, *ends, points, nu)["y"]
+    q1 = [math.ldexp(q, -k) for q in points]
+    if ends[0] == functions._PERIODIC:
+        q1 = [x1[0] + (q - x1[0]) % (x1[-1] - x1[0]) for q in q1]
+    for q, r, s in zip(q1, exact, scale, strict=True):
+        i = functions._piece(x1, q)
+        u, terms = q - x1[i], functions._cubic_terms(x1, y, d, i)
+        value = sum(math.perm(j, nu) * terms[j] * u ** (j - nu) for j in range(nu, 4))
+        yield abs(value * 2.0 ** (-k * nu) - r) / max(abs(r), s)
+
+
+def test_a_plain_double_spline_stays_well_within_the_tolerance():
+    for spec in (
+        functions.CUBIC_SPLINE,
+        functions.CUBIC_SPLINE_EXTRAPOLATE,
+        functions.CUBIC_SPLINE_DERIVATIVE,
+    ):
+        worst = 0.0
+        for x, y, left, left_value, right, right_value, xq, *nu in spec.grid():
+            case = (x, y, left, left_value, right, right_value)
+            worst = max(worst, *_double_spline_errors(case, xq, *map(int, nu)))
+        assert 1e-17 < worst < 0.05 * spec.tolerance, (spec.name, worst)
+
+
+def test_a_plain_double_pchip_and_quadratic_stay_well_within_the_tolerance():
+    ends = functions._END_CONDITIONS["not-a-knot"]
+    for spec in (functions.PCHIP, functions.PCHIP_EXTRAPOLATE):
+        for x, y, xq in spec.grid():
+            exact = [to_f64(v) for v in functions._mp_pchip(x, y, xq)]
+            (x1, k), scale = _to_unit(x), functions._pchip_scales(x, y, xq)["y"]
+            y1, down = _to_unit(y)
+            d = [float(v) for v in functions._pchip_slopes(x1, y1)]
+            for q, r, s in zip(xq, exact, scale, strict=True):
+                i = functions._piece(x1, math.ldexp(q, -k))
+                u, terms = math.ldexp(q, -k) - x1[i], functions._cubic_terms(x1, y1, d, i)
+                value = math.ldexp(sum(t * u**j for j, t in enumerate(terms)), down)
+                assert abs(value - r) < 0.05 * spec.tolerance * max(abs(r), s)
+    for spec in (functions.INTERP1D, functions.INTERP1D_EXTRAPOLATE):
+        for code, x, y, xq in spec.grid():
+            if functions._INTERP1D_KINDS[int(code)] != "quadratic":
+                continue
+            exact = [to_f64(v) for v in functions._mp_interp1d(code, x, y, xq)]
+            scale = functions._interp1d_scales(code, x, y, xq)["y"]
+            pairs = sorted(zip(x, y, strict=True))
+            (x1, k), y1 = _to_unit([v for v, _ in pairs]), [v for _, v in pairs]
+            h, m = functions._secants(x1, y1)
+            a, b, _ = functions._slope_system(h, *ends, degree=2)
+            rhs = [[float(sum(v * m[j] for j, v in r.items()))] for r in b]
+            rows = [{j: float(v) for j, v in r.items()} for r in a]
+            d = [v[0] for v in functions._solve_rows(rows, rhs)]
+            for q, r, s in zip(xq, exact, scale, strict=True):
+                q1 = math.ldexp(q, -k)
+                value = functions._quadratic_terms(x1, y1, d, functions._piece(x1, q1), q1)
+                assert abs(value - r) < 0.05 * spec.tolerance * max(abs(r), s)
+
+
+def _condition_sizes(x, y, left, left_value, right, right_value, degree=3):
+    """How far relative errors of size 1 in the linear system for the slopes move them:
+    |A^-1| (|A| |d| + |b|), Skeel's componentwise condition (Higham, Accuracy and Stability of
+    Numerical Algorithms, 2nd ed., section 7.2)."""
+    h, m = functions._secants(x, y)
+    a, b, c = functions._slope_system(h, left, left_value, right, right_value, degree)
+    d = functions._spline_slopes(x, y, left, left_value, right, right_value, degree)
+    size = [
+        sum(abs(v * d[j]) for j, v in ra.items())
+        + sum(abs(v * m[j]) for j, v in rb.items())
+        + abs(e)
+        for ra, rb, e in zip(a, b, c, strict=True)
+    ]
+    n = len(a)
+    unit = [[mpmath.mpf(i == j) for j in range(n)] for i in range(n)]
+    rows = [{j: functions._mp_fraction(Fraction(v)) for j, v in r.items()} for r in a]
+    inverse = functions._solve_rows(rows, unit)
+    out = [
+        mpmath.fsum(abs(v) * functions._mp_fraction(s) for v, s in zip(r, size, strict=True))
+        for r in inverse
+    ]
+    return [*out, out[0]] if left == functions._PERIODIC else out
+
+
+def test_the_condition_of_the_slopes_is_as_the_tolerance_reasons_say():
+    # The scale with the moved slopes in place of the slopes, against the scale itself.
+    knots = (functions._KNOT, Fraction(0)) * 2
+    f = functions
+    seen = {}
+    with mpmath.workdps(40):
+        for spec in (f.CUBIC_SPLINE, f.CUBIC_SPLINE_EXTRAPOLATE, f.CUBIC_SPLINE_DERIVATIVE):
+            for x, y, *ends, xq, nu in (
+                p if spec is f.CUBIC_SPLINE_DERIVATIVE else (*p, 0.0) for p in spec.grid()
+            ):
+                scale = spec.scale_fn(x, y, *ends, xq, nu)["y"]
+                (x, y, xq), exact = map(f._exact, (x, y, xq)), f._exact(ends)
+                sizes = _condition_sizes(x, y, ends[0], exact[1], ends[2], exact[3])
+                points, moved = f._spline_points(x, xq, ends[0])
+                full = f._cubic_scales(x, y, sizes, points, int(nu), moved)
+                worst = max(a / b if b else 0.0 for a, b in zip(full, scale, strict=True))
+                seen[spec.name] = max(seen.get(spec.name, 0.0), worst)
+        for x, y, *ends, a, b in f.CUBIC_SPLINE_INTEGRAL.grid():
+            x, y, exact = f._exact(x), f._exact(y), f._exact(ends)
+            sizes = _condition_sizes(x, y, ends[0], exact[1], ends[2], exact[3])
+            plain = f._slope_sizes(f._spline_slopes(x, y, ends[0], exact[1], ends[2], exact[3]))
+            for lo, hi in zip(f._exact(a), f._exact(b), strict=True):
+                full, scale = (
+                    mpmath.fsum(
+                        f._cubic_primitive(f._cubic_terms(x, y, None, i, s), f._mp_fraction(v))
+                        for i, _, v in f._integral_pieces(x, min(lo, hi), max(lo, hi))
+                    )
+                    for s in (sizes, plain)
+                )
+                name = f.CUBIC_SPLINE_INTEGRAL.name
+                seen[name] = max(seen.get(name, 0.0), float(full / scale))
+        for spec in (f.INTERP1D, f.INTERP1D_EXTRAPOLATE):
+            for code, x, y, xq in spec.grid():
+                kind = f._INTERP1D_KINDS[int(code)]
+                if kind not in ("quadratic", "cubic"):
+                    continue
+                scale, xq = spec.scale_fn(code, x, y, xq)["y"], f._exact(xq)
+                x, y = f._sorted_data(x, y)
+                if kind == "cubic":
+                    full = f._cubic_scales(x, y, _condition_sizes(x, y, *knots), xq)
+                else:
+                    sizes = _condition_sizes(x, y, *knots, degree=2)
+                    full = [f._quadratic_terms(x, y, None, f._piece(x, q), q, sizes) for q in xq]
+                worst = max(float(a / b) for a, b in zip(full, scale, strict=True))
+                seen[spec.name] = max(seen.get(spec.name, 0.0), worst)
+    for spec, stated, bound in (
+        (f.CUBIC_SPLINE, 33, 3.7e-14),
+        (f.CUBIC_SPLINE_EXTRAPOLATE, 33, 3.7e-14),
+        (f.CUBIC_SPLINE_DERIVATIVE, 31, 3.5e-14),
+        (f.CUBIC_SPLINE_INTEGRAL, 37, 4.2e-14),
+        (f.INTERP1D, 33, 3.7e-14),
+        (f.INTERP1D_EXTRAPOLATE, 33, 3.7e-14),
+    ):
+        # The scales are rounded up by at most 1%.
+        assert 0.95 * stated < seen[spec.name] < 0.995 * stated, seen
+        assert f"{stated} at most on this grid, so {bound:.1e}" in spec.tolerance_reason
+        assert 10 * 2.0**-53 * stated < bound < spec.tolerance
+
+
+def test_interpolation_scipy_columns_are_as_the_tolerance_reasons_say():
+    for name, failing, worst in (
+        ("cubic_spline", 8, 1.9e-16),
+        ("cubic_spline_extrapolate", 8, 1.7e-15),
+        ("cubic_spline_derivative", 0, 1.7e-15),
+        ("cubic_spline_integral", 12, 3.0e-16),
+        ("pchip", 4, 1.5e-16),
+        ("pchip_extrapolate", 4, 1.9e-16),
+        ("interp1d", 0, 5.5e-16),
+        ("interp1d_extrapolate", 3, 6.2e-14),
+    ):
+        lines = (DATA_DIR / f"{name}.jsonl").read_text().splitlines()
+        head, points = json.loads(lines[0]), [json.loads(v) for v in lines[1:]]
+        errors = []
+        for p in points:
+            rows = zip(p["scipy"]["y"], p["mpmath"]["y"], p["scale"]["y"], strict=True)
+            each = [0.0 if v == r else abs(float(v) - r) / max(abs(r), s) for v, r, s in rows]
+            errors.append(math.inf if any(math.isnan(e) for e in each) else max(each))
+        errors.sort()
+        assert sum(e > head["tolerance"]["rel"] for e in errors) == failing, name
+        assert 0.9 * worst < errors[len(errors) - failing - 1] < worst, name

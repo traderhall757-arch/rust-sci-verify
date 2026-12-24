@@ -230,6 +230,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "check-ndarray-interp"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "ndarray 0.17.2",
+ "ndarray-interp",
+]
+
+[[package]]
 name = "check-ndarray-stats"
 version = "0.1.0"
 dependencies = [
@@ -298,6 +307,15 @@ dependencies = [
  "integrands",
  "scirs2-core",
  "scirs2-integrate",
+]
+
+[[package]]
+name = "check-scirs2-interpolate"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "scirs2-core",
+ "scirs2-interpolate",
 ]
 
 [[package]]
@@ -1022,6 +1040,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ndarray-interp"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18a7b5c99c8993e67501e620ba3d231aff1d62b13fa7f362fe6564069d67b9ea"
+dependencies = [
+ "ndarray 0.17.2",
+ "num-traits",
+ "thiserror",
+]
+
+[[package]]
 name = "ndarray-rand"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1177,6 +1206,15 @@ name = "ordered-float"
 version = "2.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68f19d67e5a2795c94e73e0bb1cc1a7edeb2e28efd39e2e1c9b7a40c1108b11c"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "ordered-float"
+version = "5.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab"
 dependencies = [
  "num-traits",
 ]
@@ -1411,7 +1449,7 @@ dependencies = [
  "nalgebra 0.33.3",
  "num-complex",
  "num-traits",
- "ordered-float",
+ "ordered-float 2.10.1",
  "thiserror",
  "trellis-runner",
 ]
@@ -1778,6 +1816,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "scirs2-interpolate"
+version = "0.6.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1acad42f7a513bbbb3377d6e6dc6a951d296859d500190498748946ce8ed7dd7"
+dependencies = [
+ "num_cpus",
+ "ordered-float 5.5.1",
+ "scirs2-core",
+ "scirs2-linalg",
+ "scirs2-spatial",
+ "statrs 0.19.1",
+ "thiserror",
+]
+
+[[package]]
 name = "scirs2-linalg"
 version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1810,6 +1863,21 @@ dependencies = [
  "scirs2-special",
  "serde",
  "serde_json",
+ "statrs 0.19.1",
+ "thiserror",
+]
+
+[[package]]
+name = "scirs2-spatial"
+version = "0.6.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86b3b7ca9d951faec2af61cb6f305a2fdaffb5d6c91241acfd35f08e54db6e11"
+dependencies = [
+ "approx",
+ "libc",
+ "num-traits",
+ "num_cpus",
+ "scirs2-core",
  "statrs 0.19.1",
  "thiserror",
 ]

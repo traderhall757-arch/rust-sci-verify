@@ -7,6 +7,7 @@ from fractions import Fraction
 import mpmath
 import numpy as np
 import scipy.integrate as si
+import scipy.interpolate as sp
 import scipy.signal as sg
 import scipy.special as sc
 import scipy.stats as st
@@ -19317,6 +19318,856 @@ SIMPSON_FUNCTION = Spec(
 )
 
 
+# --- interpolation: CubicSpline, PchipInterpolator, interp1d (roadmap step 4, part 106) ---
+#
+# Every interpolant here is a rational function of its inputs, so the reference is computed
+# in exact fractions and rounded once. Unknowns are the slopes d_i at the data points; with
+# h_i = x_(i+1) - x_i and the secants m_i = (y_(i+1) - y_i) / h_i they solve A d = B m + c,
+# from which every piece follows. Codes for the end conditions, as in the inputs `left` and
+# `right`: 0 not-a-knot, 1 first derivative given, 2 second derivative given, 3 periodic.
+
+_KNOT, _FIRST, _SECOND, _PERIODIC = 0.0, 1.0, 2.0, 3.0
+
+
+def _exact(values) -> list[Fraction]:
+    return [Fraction(*mpmath.mpf(v).as_integer_ratio()) for v in values]
+
+
+def _solve_rows(rows: list[dict], rhs: list[list]) -> list[list]:
+    """The solution of a sparse system (one {column: entry} per row) for several right-hand
+    sides, by elimination without row exchanges: every leading block of the systems below is
+    regular. Works for fractions and for mpmath numbers."""
+    rows, rhs = [dict(r) for r in rows], [list(b) for b in rhs]
+    n = len(rows)
+    for k in range(n):
+        for i in range(k + 1, n):
+            if k not in rows[i]:
+                continue
+            w = rows[i].pop(k) / rows[k][k]
+            for col, v in rows[k].items():
+                if col > k:
+                    rows[i][col] = rows[i].get(col, 0) - w * v
+            rhs[i] = [b - w * a for b, a in zip(rhs[i], rhs[k], strict=True)]
+    for k in reversed(range(n)):
+        for col, v in rows[k].items():
+            if col > k:
+                rhs[k] = [b - v * a for b, a in zip(rhs[k], rhs[col], strict=True)]
+        rhs[k] = [b / rows[k][k] for b in rhs[k]]
+    return rhs
+
+
+def _slope_system(h, left, left_value, right, right_value, degree=3):
+    """Rows of A and of B (each {column: entry}) and c for the slopes d of the interpolating
+    spline. Inside, the second derivative (degree 3) is continuous at x_i:
+    h_i d_(i-1) + 2 (h_(i-1) + h_i) d_i + h_(i-1) d_(i+1) = 3 (h_i m_(i-1) + h_(i-1) m_i).
+    For the quadratic spline with its breaks halfway between the data points, as interp1d
+    has, the factors 2 and 3 become 3 and 4."""
+    n = len(h) + 1
+    mid, right_side = (2, 3) if degree == 3 else (3, 4)
+    if left == _PERIODIC:
+        a, b = [], []
+        for i in range(n - 1):
+            before, after = h[i - 1], h[i]
+            row = {}
+            for col, v in (((i - 1) % (n - 1), after), (i, mid * (before + after)),
+                           ((i + 1) % (n - 1), before)):  # fmt: skip
+                row[col] = row.get(col, 0) + v
+            a.append(row)
+            b.append({(i - 1) % (n - 1): right_side * after})
+            b[-1][i] = b[-1].get(i, 0) + right_side * before
+        return a, b, [Fraction(0)] * (n - 1)
+    one = Fraction(1)
+    a, b, c = [None] * n, [None] * n, [Fraction(0)] * n
+    for i in range(1, n - 1):
+        a[i] = {i - 1: h[i], i: mid * (h[i - 1] + h[i]), i + 1: h[i - 1]}
+        b[i] = {i - 1: right_side * h[i], i: right_side * h[i - 1]}
+    # A straight line through two points; a parabola through three.
+    parabola = degree == 2 or (n == 3 and left == right == _KNOT)
+    for end, near, far, code, value, sign in (
+        (0, 0, 1, left, left_value, -1),
+        (n - 1, n - 2, n - 3, right, right_value, 1),
+    ):
+        inner = end - sign  # the neighbouring data point
+        if n == 2 and code == _KNOT:
+            a[end], b[end] = {end: one}, {0: one}
+        elif parabola:  # the slope is linear over the end interval
+            a[end], b[end] = {end: one, inner: one}, {near: 2 * one}
+        elif code == _KNOT:
+            both = h[near] + h[far]
+            a[end] = {end: h[far], inner: both}
+            b[end] = {near: (h[near] + 2 * both) * h[far] / both, far: h[near] ** 2 / both}
+        elif code == _FIRST:
+            a[end], b[end], c[end] = {end: one}, {}, value
+        else:
+            a[end], b[end], c[end] = (
+                {end: 2 * one, inner: one},
+                {near: 3 * one},
+                sign * value * h[near] / 2,
+            )
+    return a, b, c
+
+
+def _secants(x, y):
+    h = [b - a for a, b in itertools.pairwise(x)]
+    return h, [(b - a) / g for (a, b), g in zip(itertools.pairwise(y), h, strict=True)]
+
+
+def _spline_slopes(x, y, left, left_value, right, right_value, degree=3) -> list[Fraction]:
+    h, m = _secants(x, y)
+    a, b, c = _slope_system(h, left, left_value, right, right_value, degree)
+    rhs = [[sum(v * m[j] for j, v in r.items()) + e] for r, e in zip(b, c, strict=True)]
+    d = [v[0] for v in _solve_rows(a, rhs)]
+    return [*d, d[0]] if left == _PERIODIC else d
+
+
+def _slope_sizes(slopes: list[Fraction]) -> list[mpmath.mpf]:
+    return [abs(_mp_fraction(d)) for d in slopes]
+
+
+def _pchip_slopes(x, y, sizes=False) -> list[Fraction]:
+    """Fritsch and Butland's slopes (SIAM J. Sci. Stat. Comput. 5, 1984), as SciPy documents
+    them: 0 where the secants change sign or one is 0, else their weighted harmonic mean; at
+    the ends Moler's three-point formula (Numerical Computing with MATLAB, section 3.6). With
+    sizes=True the sum of the absolute terms instead."""
+    h, m = _secants(x, y)
+    if len(h) == 1:
+        return [abs(m[0]) if sizes else m[0]] * 2
+
+    def end(h0, h1, m0, m1):
+        d = ((2 * h0 + h1) * m0 - h0 * m1) / (h0 + h1)
+        if d * m0 <= 0:
+            d = Fraction(0)
+        elif m0 * m1 <= 0 and abs(d) > 3 * abs(m0):
+            d = 3 * m0
+        return ((2 * h0 + h1) * abs(m0) + h0 * abs(m1)) / (h0 + h1) if sizes else d
+
+    d = [end(h[0], h[1], m[0], m[1])]
+    for (h0, h1), (m0, m1) in zip(itertools.pairwise(h), itertools.pairwise(m), strict=True):
+        w0, w1 = 2 * h1 + h0, h1 + 2 * h0
+        inner = Fraction(0) if m0 * m1 <= 0 else (w0 + w1) / (w0 / m0 + w1 / m1)
+        d.append(abs(inner) if sizes else inner)
+    return [*d, end(h[-1], h[-2], m[-1], m[-2])]
+
+
+def _piece(x, q) -> int:
+    """The interval [x_i, x_(i+1)) that holds q; the first or last one outside the data."""
+    return min(max(sum(v <= q for v in x) - 1, 0), len(x) - 2)
+
+
+def _cubic_terms(x, y, d, i, sizes=None):
+    """Coefficients of u^0 .. u^3, u = q - x_i, of the cubic on interval i with the slopes d.
+    With `sizes` (the slopes' sizes) the sum of the absolute terms of each instead."""
+    h, m = x[i + 1] - x[i], (y[i + 1] - y[i]) / (x[i + 1] - x[i])
+    if sizes is None:
+        return [y[i], d[i], (3 * m - 2 * d[i] - d[i + 1]) / h, (d[i] + d[i + 1] - 2 * m) / h**2]
+    h, m, s, t = _mp_fraction(h), abs(_mp_fraction(m)), sizes[i], sizes[i + 1]
+    return [abs(_mp_fraction(y[i])), s, (3 * m + 2 * s + t) / h, (s + t + 2 * m) / h**2]
+
+
+def _cubic_values(x, y, d, xq, nu=0) -> list[mpmath.mpf]:
+    out = []
+    for q in xq:
+        i = _piece(x, q)
+        u = q - x[i]
+        terms = _cubic_terms(x, y, d, i)
+        out.append(
+            _mp_fraction(
+                sum(
+                    (math.perm(k, nu) * terms[k] * u ** (k - nu) for k in range(nu, 4)), Fraction(0)
+                )
+            )
+        )
+    return out
+
+
+def _round_up(s) -> float:
+    """A scale to three digits, enough for an allowance."""
+    return float(mpmath.nstr(mpmath.mpf(s) * mpmath.mpf("1.005"), 3))
+
+
+def _cubic_scales(x, y, sizes, xq, nu=0, moved=None) -> list[float]:
+    """The sum of the absolute terms c_k u^k with u the distance to the data point on the left,
+    or the interval's width if that is larger: also a sound evaluation leaves rounding of
+    that size next to a data point, where the terms themselves vanish (a sum of B-splines,
+    for example). `moved` adds what rounding a wrapped point (periodic) costs, |q - x_0| times
+    the size of the next derivative."""
+    out = []
+    for j, q in enumerate(xq):
+        i = _piece(x, q)
+        u = _mp_fraction(max(abs(q - x[i]), x[i + 1] - x[i]))
+        terms = _cubic_terms(x, y, None, i, sizes)
+
+        def size(nu, u=u, terms=terms):
+            return mpmath.fsum(math.perm(k, nu) * terms[k] * u ** (k - nu) for k in range(nu, 4))
+
+        s = size(nu)
+        if moved is not None:
+            s += moved[j] * size(nu + 1)
+        out.append(_round_up(s))
+    return out
+
+
+def _wrapped(x, xq) -> list[Fraction]:
+    return [x[0] + (q - x[0]) % (x[-1] - x[0]) for q in xq]
+
+
+def _spline_points(x, xq, left):
+    """The points to evaluate at and, for a periodic spline, how far they were moved."""
+    if left != _PERIODIC:
+        return xq, None
+    return _wrapped(x, xq), [abs(_mp_fraction(q - x[0])) for q in xq]
+
+
+def _mp_cubic_spline(x, y, left, left_value, right, right_value, xq, nu=0) -> list[mpmath.mpf]:
+    x, y, xq, ends = _exact(x), _exact(y), _exact(xq), _exact((left_value, right_value))
+    d = _spline_slopes(x, y, left, ends[0], right, ends[1])
+    return _cubic_values(x, y, d, _spline_points(x, xq, left)[0], int(nu))
+
+
+def _cubic_spline_scales(x, y, left, left_value, right, right_value, xq, nu=0) -> dict:
+    x, y, xq, ends = _exact(x), _exact(y), _exact(xq), _exact((left_value, right_value))
+    with mpmath.workdps(40):
+        sizes = _slope_sizes(_spline_slopes(x, y, left, ends[0], right, ends[1]))
+        points, moved = _spline_points(x, xq, left)
+        return {"y": _cubic_scales(x, y, sizes, points, int(nu), moved)}
+
+
+def _sc_spline(x, y, left, left_value, right, right_value) -> sp.CubicSpline:
+    if left == _PERIODIC:
+        return sp.CubicSpline(x, y, bc_type="periodic")
+    ends = tuple(
+        "not-a-knot" if code == _KNOT else (int(code), value)
+        for code, value in ((left, left_value), (right, right_value))
+    )
+    return sp.CubicSpline(x, y, bc_type=ends)
+
+
+def _sc_or_nan(fn, count: int) -> list[float]:
+    """SciPy's values, NaN for each where it raises (its solver refuses infinities)."""
+    try:
+        return [float(v) for v in fn()]
+    except (ValueError, np.linalg.LinAlgError):
+        return [math.nan] * count
+
+
+def _sc_cubic_spline(x, y, left, left_value, right, right_value, xq, nu=0) -> list[float]:
+    ends = (left, left_value, right, right_value)
+    return _sc_or_nan(lambda: _sc_spline(x, y, *ends)(xq, int(nu)), len(xq))
+
+
+def _cubic_primitive(terms, u):
+    return sum(t * u ** (k + 1) / (k + 1) for k, t in enumerate(terms))
+
+
+def _integral_pieces(x, a, b):
+    """(interval, from, to), measured from the interval's left end, of the way from a to b."""
+    low, high = _piece(x, a), _piece(x, b)
+    for i in range(low, high + 1):
+        yield i, (a if i == low else x[i]) - x[i], (b if i == high else x[i + 1]) - x[i]
+
+
+def _mp_cubic_spline_integral(x, y, left, left_value, right, right_value, a, b) -> list[mpmath.mpf]:
+    x, y, ends = _exact(x), _exact(y), _exact((left_value, right_value))
+    d = _spline_slopes(x, y, left, ends[0], right, ends[1])
+    out = []
+    for lo, hi in zip(_exact(a), _exact(b), strict=True):
+        total = Fraction(0)
+        for i, u, v in _integral_pieces(x, min(lo, hi), max(lo, hi)):
+            terms = _cubic_terms(x, y, d, i)
+            total += _cubic_primitive(terms, v) - _cubic_primitive(terms, u)
+        out.append(_mp_fraction(total if lo <= hi else -total))
+    return out
+
+
+def _cubic_spline_integral_scales(x, y, left, left_value, right, right_value, a, b) -> dict:
+    x, y, ends = _exact(x), _exact(y), _exact((left_value, right_value))
+    with mpmath.workdps(40):
+        sizes = _slope_sizes(_spline_slopes(x, y, left, ends[0], right, ends[1]))
+        out = []
+        for lo, hi in zip(_exact(a), _exact(b), strict=True):
+            total = mpmath.mpf(0)
+            for i, _, v in _integral_pieces(x, min(lo, hi), max(lo, hi)):
+                total += _cubic_primitive(_cubic_terms(x, y, None, i, sizes), _mp_fraction(v))
+            out.append(_round_up(total))
+    return {"y": out}
+
+
+def _sc_cubic_spline_integral(x, y, left, left_value, right, right_value, a, b) -> list[float]:
+    ends = (left, left_value, right, right_value)
+
+    def run():
+        s = _sc_spline(x, y, *ends)
+        return [s.integrate(lo, hi) for lo, hi in zip(a, b, strict=True)]
+
+    return _sc_or_nan(run, len(a))
+
+
+def _mp_pchip(x, y, xq) -> list[mpmath.mpf]:
+    x, y = _exact(x), _exact(y)
+    return _cubic_values(x, y, _pchip_slopes(x, y), _exact(xq))
+
+
+def _pchip_scales(x, y, xq) -> dict:
+    x, y = _exact(x), _exact(y)
+    with mpmath.workdps(40):
+        sizes = _slope_sizes(_pchip_slopes(x, y, sizes=True))
+        return {"y": _cubic_scales(x, y, sizes, _exact(xq))}
+
+
+def _sc_pchip(x, y, xq) -> list[float]:
+    return _sc_or_nan(lambda: sp.PchipInterpolator(x, y)(xq), len(xq))
+
+
+# The kinds of interp1d, by code.
+_INTERP1D_KINDS = (
+    "linear",
+    "nearest",
+    "nearest-up",
+    "zero",
+    "slinear",
+    "quadratic",
+    "cubic",
+    "previous",
+    "next",
+)
+
+
+def _quadratic_terms(x, y, d, i, q, sizes=None):
+    """The quadratic spline of interp1d at q: its breaks lie halfway between the data points,
+    except in the first and the last interval, which have none. The slope at the middle of
+    interval i is e = 2 m_i - (d_i + d_(i+1)) / 2, and from the nearer data point the value
+    is y + d u + (e - d) u^2 / (h / 2) / 2 with u the distance to it."""
+    h, m = x[i + 1] - x[i], (y[i + 1] - y[i]) / (x[i + 1] - x[i])
+    k = i if 2 * q <= x[i] + x[i + 1] else i + 1
+    u, other = q - x[k], 2 * i + 1 - k
+    toward = 1 if k == i else -1  # to the middle
+    if sizes is None:
+        e = 2 * m - (d[i] + d[i + 1]) / 2
+        return y[k] + d[k] * u + toward * (e - d[k]) / h * u * u
+    u, h, m = _mp_fraction(max(abs(u), h / 2)), _mp_fraction(h), abs(_mp_fraction(m))
+    bend = 2 * m + (3 * sizes[k] + sizes[other]) / 2
+    return abs(_mp_fraction(y[k])) + sizes[k] * u + bend / h * u * u
+
+
+def _interp1d_step(kind: str, x, y, q):
+    n = len(x)
+    at_or_below = sum(v <= q for v in x)
+    match kind:
+        case "previous" | "zero":
+            return y[max(at_or_below - 1, 0)]
+        case "next":
+            return y[min(sum(v < q for v in x), n - 1)]
+        case _:  # the nearest point; halfway, the lower one, or the upper one
+            i = _piece(x, q)
+            twice, both = 2 * q, x[i] + x[i + 1]
+            return y[i + 1 if twice > both or (twice == both and kind == "nearest-up") else i]
+
+
+def _sorted_data(x, y) -> tuple[list[Fraction], list[Fraction]]:
+    """interp1d takes the data in any order."""
+    pairs = sorted(zip(_exact(x), _exact(y), strict=True))
+    return [a for a, _ in pairs], [b for _, b in pairs]
+
+
+def _mp_interp1d(kind, x, y, xq) -> list[mpmath.mpf]:
+    (x, y), xq, kind = _sorted_data(x, y), _exact(xq), _INTERP1D_KINDS[int(kind)]
+    ends = (_KNOT, Fraction(0)) * 2
+    match kind:
+        case "linear" | "slinear":
+            _, m = _secants(x, y)
+            pieces = ((_piece(x, q), q) for q in xq)
+            return [_mp_fraction(y[i] + m[i] * (q - x[i])) for i, q in pieces]
+        case "cubic":
+            return _cubic_values(x, y, _spline_slopes(x, y, *ends), xq)
+        case "quadratic":
+            d = _spline_slopes(x, y, *ends, degree=2)
+            return [_mp_fraction(_quadratic_terms(x, y, d, _piece(x, q), q)) for q in xq]
+        case _:
+            return [_mp_fraction(_interp1d_step(kind, x, y, q)) for q in xq]
+
+
+def _interp1d_scales(kind, x, y, xq) -> dict:
+    (x, y), xq, kind = _sorted_data(x, y), _exact(xq), _INTERP1D_KINDS[int(kind)]
+    ends = (_KNOT, Fraction(0)) * 2
+    with mpmath.workdps(40):
+        match kind:
+            case "linear" | "slinear":
+                _, m = _secants(x, y)
+                pieces = ((_piece(x, q), q) for q in xq)
+                out = [_mp_fraction(abs(y[i]) + abs(m[i] * (q - x[i]))) for i, q in pieces]
+            case "cubic":
+                return {"y": _cubic_scales(x, y, _slope_sizes(_spline_slopes(x, y, *ends)), xq)}
+            case "quadratic":
+                sizes = _slope_sizes(_spline_slopes(x, y, *ends, degree=2))
+                out = [_quadratic_terms(x, y, None, _piece(x, q), q, sizes) for q in xq]
+            case _:
+                return {"y": [0.0] * len(xq)}  # one of the data values, exactly
+        return {"y": [_round_up(v) for v in out]}
+
+
+def _sc_interp1d(kind, x, y, xq, **options) -> list[float]:
+    kind = _INTERP1D_KINDS[int(kind)]
+    return _sc_or_nan(lambda: sp.interp1d(x, y, kind=kind, **options)(xq), len(xq))
+
+
+def _sc_interp1d_extrapolate(kind, x, y, xq) -> list[float]:
+    return _sc_interp1d(kind, x, y, xq, fill_value="extrapolate")
+
+
+# (x, y) by name: even, uneven, graded and long grids, and an end interval that is much
+# narrower than the data's range.
+_CURVES = {
+    "even5": ((0.0, 1.0, 2.0, 3.0, 4.0), (0.3, -1.2, 0.8, 2.5, 0.3)),
+    "even8": (
+        tuple(i / 10 for i in range(8)),
+        (0.71, 0.12, 0.94, 0.35, 0.58, 0.06, 0.83, 0.71),
+    ),
+    "uneven5": ((0.0, 1.0, 1.5, 3.5, 4.0), (0.3, -1.2, 0.8, 2.5, 0.3)),
+    "uneven8": (
+        (0.13, 0.5, 1.4, 1.75, 3.1, 4.0, 4.6, 6.2),
+        (2.1, -0.7, 0.4, 1.9, -1.3, 0.2, 3.3, 2.1),
+    ),
+    "graded": (
+        (0.0, 0.001, 0.003, 0.01, 0.03, 0.1, 0.4),
+        (1.0, 1.2, 0.9, 1.7, 1.1, 0.4, 1.0),
+    ),
+    "narrow": ((0.0, 1.0, 2.5, 4.0, 6.0, 6.01), (5.0, 6.5, 6.1, 7.2, 5.02, 5.0)),
+    "rising": (
+        (0.0, 0.7, 1.1, 2.6, 3.0, 4.9, 5.3),
+        (0.0, 0.1, 0.45, 2.2, 2.9, 7.75, 9.1),
+    ),
+    "flat": ((-3.0, -1.0, 0.0, 0.5, 2.0, 3.5, 4.0), (1.0, 1.0, 1.0, 2.5, 2.5, 4.0, 3.5)),
+    "long": (
+        tuple(i + (7919 * i % 1000) / 2000 for i in range(30)),
+        tuple((6101 * i % 1000) / 500 - 1 for i in range(30)),
+    ),
+}
+_SHORT_CURVES = {
+    "two": ((1.0, 3.0), (2.0, -1.0)),
+    "three": ((0.0, 1.0, 3.0), (1.0, 2.0, 0.5)),
+    "four": ((0.0, 1.0, 2.0, 4.0), (0.0, 1.0, 0.0, 1.0)),  # finding 096's data
+}
+_END_CONDITIONS = {
+    "not-a-knot": (_KNOT, 0.0, _KNOT, 0.0),
+    "natural": (_SECOND, 0.0, _SECOND, 0.0),
+    "clamped": (_FIRST, 0.0, _FIRST, 0.0),
+    "first": (_FIRST, 0.7, _FIRST, -1.3),
+    "second": (_SECOND, -0.5, _SECOND, 2.0),
+    "knot-first": (_KNOT, 0.0, _FIRST, -1.3),
+    "second-knot": (_SECOND, 0.0, _KNOT, 0.0),
+    "first-second": (_FIRST, 0.7, _SECOND, 2.0),
+}
+_PERIODIC_ENDS = (_PERIODIC, 0.0, _PERIODIC, 0.0)
+_CURVE_SIZES = ("1e-300", "1e-160", "1e160", "1e300")
+_CURVE_STEPS = ("1e-160", "1e-100", "1e100", "1e160")
+
+
+def _times(values, factor: str) -> tuple[float, ...]:
+    return tuple(float(Fraction(factor) * Fraction(repr(v))) for v in values)
+
+
+def _plus(values, offset: float) -> tuple[float, ...]:
+    return tuple(float(Fraction(offset) + Fraction(repr(v))) for v in values)
+
+
+def _moved_curves() -> list[tuple[tuple[float, ...], tuple[float, ...]]]:
+    """Data scaled in y and in x, and data far from 0 in y and in x."""
+    x, y = _CURVES["uneven5"]
+    x2, y2 = _CURVES["narrow"]
+    even, _ = _CURVES["even5"]
+    return [
+        *((x, _times(y, s)) for s in _CURVE_SIZES),
+        *((_times(x, s), y) for s in _CURVE_STEPS),
+        *((_times(even, s), y) for s in (_CURVE_STEPS[0], _CURVE_STEPS[-1])),
+        (x, _plus(y, 1e8)),
+        (_plus(x, 2.0**27), y),
+        (x2, _plus(y2, 1e4)),
+        (x2, _plus(y2, 1e8)),
+    ]
+
+
+def _spline_cases():
+    """(x, y, left, left_value, right, right_value) of the CubicSpline datasets."""
+    for name, (x, y) in _CURVES.items():
+        few = name in ("rising", "flat", "long")
+        for ends_name, ends in _END_CONDITIONS.items():
+            if not few or ends_name in ("not-a-knot", "natural"):
+                yield (x, y, *ends)
+        if y[0] == y[-1]:
+            yield (x, y, *_PERIODIC_ENDS)
+    for x, y in _SHORT_CURVES.values():
+        for ends_name in ("not-a-knot", "natural", "first", "second"):
+            yield (x, y, *_END_CONDITIONS[ends_name])
+    yield (*_SHORT_CURVES["three"], *_END_CONDITIONS["knot-first"])
+    yield ((0.0, 1.0, 3.0), (1.0, 2.0, 1.0), *_PERIODIC_ENDS)
+    yield ((0.0, 1.0, 3.0, 3.5), (1.0, 2.0, 0.5, 1.0), *_PERIODIC_ENDS)
+    for x, y in _moved_curves():
+        for ends_name in ("not-a-knot", "natural"):
+            yield (x, y, *_END_CONDITIONS[ends_name])
+
+
+_FRACTIONS = (0.5, 0.2, 0.9, 0.03, 0.65)
+
+
+def _between(x, i: int, f: float) -> float:
+    return float(Fraction(x[i]) + Fraction(repr(f)) * (Fraction(x[i + 1]) - Fraction(x[i])))
+
+
+def _inner_points(x, knots=True, ties=True) -> tuple[float, ...]:
+    """One point in every interval (every third of a long grid), at changing places, and
+    three of the data points. Without `ties` a middle that is not exact is moved to 0.45:
+    rounding would decide which data point is the nearer one."""
+    points = []
+    for i in range(0, len(x) - 1, 1 if len(x) <= 10 else 3):
+        q = _between(x, i, _FRACTIONS[i % 5])
+        exact = 2 * Fraction(q) == Fraction(x[i]) + Fraction(x[i + 1])
+        if _FRACTIONS[i % 5] == 0.5 and not (ties or exact):
+            q = _between(x, i, 0.45)
+        points.append(q)
+    return (*points, *((x[0], x[len(x) // 2], x[-1]) if knots else ()))
+
+
+def _outer_points(x) -> tuple[float, ...]:
+    """Half, 3 and 20 end intervals beyond each end, and half the data's range."""
+    first, last, span = x[1] - x[0], x[-1] - x[-2], x[-1] - x[0]
+    return (
+        *(x[0] - v for v in (first / 2, 3 * first, 20 * first, span / 2)),
+        *(x[-1] + v for v in (last / 2, 3 * last, 20 * last, span / 2)),
+    )
+
+
+def _integral_limits(x) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """The whole range, part of one interval, a way across several, the same backwards, and
+    from one data point to the next."""
+    k = (len(x) - 1) // 2
+    p, q, r = _between(x, 0, 0.2), _between(x, 0, 0.7), _between(x, len(x) - 2, 0.4)
+    return (x[0], p, p, r, x[k]), (x[-1], q, r, p, x[k + 1])
+
+
+def _cubic_spline_grid():
+    return [(*case, _inner_points(case[0])) for case in _spline_cases()]
+
+
+def _cubic_spline_extrapolate_grid():
+    return [(*case, _outer_points(case[0])) for case in _spline_cases()]
+
+
+def _cubic_spline_derivative_grid():
+    # The third derivative jumps at the data points.
+    return [
+        (*case, _inner_points(case[0], knots=nu < 3), nu)
+        for case in _spline_cases()
+        if 1e-150 < case[0][1] - case[0][0] < 1e150  # beyond, x^-3 is out of range
+        for nu in (1.0, 2.0, 3.0)
+    ]
+
+
+def _cubic_spline_integral_grid():
+    return [(*case, *_integral_limits(case[0])) for case in _spline_cases()]
+
+
+def _pchip_cases():
+    return [*_CURVES.values(), *_SHORT_CURVES.values(), *_moved_curves()]
+
+
+def _pchip_grid():
+    return [(x, y, _inner_points(x)) for x, y in _pchip_cases()]
+
+
+def _pchip_extrapolate_grid():
+    return [(x, y, _outer_points(x)) for x, y in _pchip_cases()]
+
+
+def _interp1d_cases():
+    """(code of the kind, x, y); a spline of degree k needs k + 1 points."""
+    unsorted = ((3.5, 0.0, 4.0, 1.5, 1.0), (2.5, 0.3, -0.4, 0.8, -1.2))
+    curves = [*_CURVES.values(), unsorted, *_SHORT_CURVES.values(), *_moved_curves()]
+    for code, kind in enumerate(_INTERP1D_KINDS):
+        for x, y in curves:
+            if len(x) > {"quadratic": 2, "cubic": 3}.get(kind, 1):
+                yield float(code), x, y
+
+
+def _interp1d_grid():
+    return [(kind, x, y, _inner_points(sorted(x), ties=False)) for kind, x, y in _interp1d_cases()]
+
+
+def _interp1d_extrapolate_grid():
+    """previous has no value below the data and next none above."""
+    sides = {"previous": slice(4, 8), "next": slice(0, 4)}
+    return [
+        (kind, x, y, _outer_points(sorted(x))[sides.get(_INTERP1D_KINDS[int(kind)], slice(8))])
+        for kind, x, y in _interp1d_cases()
+    ]
+
+
+_SPLINE_INPUTS = ("x", "y", "left", "left_value", "right", "right_value")
+_SPLINE_TEXT = (
+    "Interpolating cubic spline (scipy.interpolate.CubicSpline) through the points (x_i, y_i). The end "
+    "conditions `left` and `right` are codes: 0 not-a-knot, 1 the first derivative is "
+    "left_value or right_value, 2 the second derivative is (natural: 2 with value 0), 3 "
+    "periodic (both ends). Two points with not-a-knot ends give a straight line, three a parabola, as in SciPy"
+)
+_SPLINE_CASES_TEXT = (
+    "Data (n points): even steps (5 and 8), uneven steps (5 and 8), steps growing from 0.001 to 0.3 (7), a last step of 0.01 beside "
+    "steps of 1 to 2 (6), each with not-a-knot, natural, clamped (first derivatives 0), given first derivatives (0.7, -1.3), given second "
+    "derivatives (-0.5, 2), three mixed pairs of ends and, where the first and last y agree, periodic; rising, partly flat and "
+    "30-point data with not-a-knot and natural ends; 2, 3 and 4 points with four of the end conditions, 3 points with one mixed pair, "
+    "3 and 4 points periodic. With not-a-knot and natural ends: the uneven 5 points with y times "
+    "1e-300, 1e-160, 1e160 and 1e300, x times 1e-160, 1e-100, 1e100 and 1e160, y + 1e8 and x + 2^27, "
+    "the even 5 points with x times 1e-160 and 1e160, and the data with the narrow last step with y + 1e4 and y + 1e8"
+)
+_INTERPOLATION_TOLERANCE = (
+    "Every quantity comes from differences of the inputs, which double precision takes with "
+    "one rounding each, so the distance of the data from 0 allows nothing. "
+)
+_SPLINE_TOLERANCE = (
+    _INTERPOLATION_TOLERANCE
+    + "What rounding costs a careful evaluation is about 10 x 2^-53 of the scale "
+    "times the condition of the linear system for the slopes (componentwise: Higham, Accuracy and Stability of Numerical "
+    "Algorithms, section 7.2), {condition} at most on this grid, so {bound}; 1e-13, the usual tolerance, is above it "
+    "(tested, also with a plain double evaluation). "
+)
+_CUBIC_SCALE = (
+    "sum of the absolute terms c_k {power}, k = {first}..3, of the cubic on the interval in powers of u, the distance to "
+    "its left data point (or the interval's width if larger): c_0 = |y_i|, c_1 = |d_i|, c_2 = (3 |m_i| + 2 |d_i| + "
+    "|d_(i+1)|) / h_i, c_3 = (|d_i| + |d_(i+1)| + 2 |m_i|) / h_i^2 with the slopes d at the data points and the secant m_i"
+)
+_SPLINE_SCALE = _CUBIC_SCALE.format(power="u^k", first=0) + ". Rounded up to three digits"
+_PCHIP_SCALE = (
+    _CUBIC_SCALE.format(power="u^k", first=0)
+    + "; for d at the ends the absolute terms of the three-point formula. Rounded up to three digits"
+)
+_INNER_TEXT = (
+    "Points xq: one in every interval (in every third of the 30-point data), at 0.5, 0.2, 0.9, 0.03 "
+    "and 0.65 of its width in turn, then the first, the middle and the last data point"
+)
+_OUTER_TEXT = "Points xq: 0.5, 3 and 20 widths of the end interval and half the range of the data beyond each end"
+
+CUBIC_SPLINE = Spec(
+    name="cubic_spline",
+    description=f"{_SPLINE_TEXT}. Output: its values at the points xq, all within the data",
+    inputs=(*_SPLINE_INPUTS, "xq"),
+    scale_formulas=(("y", _SPLINE_SCALE),),
+    scale_fn=_cubic_spline_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _SPLINE_TOLERANCE.format(condition="33", bound="3.7e-14")
+        + "SciPy fails 8 points, x times 1e-160 and 1e160, where the square of a step underflows or "
+        "overflows (NaN); its worst error elsewhere is 1.9e-16"
+    ),
+    grid_description=f"{_SPLINE_CASES_TEXT}. {_INNER_TEXT}",
+    grid=_cubic_spline_grid,
+    mpmath_fn=_mp_cubic_spline,
+    scipy_name="scipy.interpolate.CubicSpline",
+    scipy_fn=_sc_cubic_spline,
+)
+
+CUBIC_SPLINE_EXTRAPOLATE = Spec(
+    name="cubic_spline_extrapolate",
+    description=(
+        f"{_SPLINE_TEXT}. Output: its values at the points xq outside the data, where the "
+        "first or last cubic goes on; a periodic spline repeats (SciPy's defaults)"
+    ),
+    inputs=(*_SPLINE_INPUTS, "xq"),
+    scale_formulas=(
+        (
+            "y",
+            (
+                f"{_SPLINE_SCALE}. For a periodic spline plus |xq - x_0| times the same sum for the "
+                "first derivative: what rounding the wrapped point costs"
+            ),
+        ),
+    ),
+    scale_fn=_cubic_spline_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _SPLINE_TOLERANCE.format(condition="33", bound="3.7e-14")
+        + "SciPy fails 8 points, x times 1e-160 and 1e160 (NaN); its worst error elsewhere is 1.7e-15"
+    ),
+    grid_description=f"{_SPLINE_CASES_TEXT}. {_OUTER_TEXT}",
+    grid=_cubic_spline_extrapolate_grid,
+    mpmath_fn=_mp_cubic_spline,
+    scipy_name="scipy.interpolate.CubicSpline",
+    scipy_fn=_sc_cubic_spline,
+)
+
+CUBIC_SPLINE_DERIVATIVE = Spec(
+    name="cubic_spline_derivative",
+    description=f"{_SPLINE_TEXT}. Output: its derivative of order nu at the points xq within the data",
+    inputs=(*_SPLINE_INPUTS, "xq", "nu"),
+    scale_formulas=(
+        (
+            "y",
+            _CUBIC_SCALE.format(power="k! / (k - nu)! u^(k - nu)", first="nu")
+            + ". y itself is in none of the terms, so "
+            "its distance from 0 allows nothing. Rounded up to three digits",
+        ),
+    ),
+    scale_fn=_cubic_spline_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _SPLINE_TOLERANCE.format(condition="31", bound="3.5e-14") + "SciPy's worst error is 1.7e-15"
+    ),
+    grid_description=(
+        f"nu = 1, 2, 3. {_SPLINE_CASES_TEXT}; without x times 1e-160 and 1e160, where the third derivative is "
+        f"no double. {_INNER_TEXT}; for nu = 3 without the data points, where it jumps"
+    ),
+    grid=_cubic_spline_derivative_grid,
+    mpmath_fn=_mp_cubic_spline,
+    scipy_name="scipy.interpolate.CubicSpline",
+    scipy_fn=_sc_cubic_spline,
+)
+
+CUBIC_SPLINE_INTEGRAL = Spec(
+    name="cubic_spline_integral",
+    description=f"{_SPLINE_TEXT}. Output: its integrals from a_i to b_i, limits within the data",
+    inputs=(*_SPLINE_INPUTS, "a", "b"),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "sum over the intervals on the way of the absolute terms c_k u^(k + 1) / (k + 1), k = 0..3, u the "
+                "distance from the interval's left data point to where the way leaves it, c_k as for cubic_spline. "
+                "Rounded up to three digits"
+            ),
+        ),
+    ),
+    scale_fn=_cubic_spline_integral_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _SPLINE_TOLERANCE.format(condition="37", bound="4.2e-14")
+        + "SciPy fails 12 points, x times 1e-160, 1e-100, 1e100 and 1e160, where the fourth power of a "
+        "step underflows or overflows (off by up to 4%, or NaN); its worst error elsewhere is 3.0e-16"
+    ),
+    grid_description=(
+        f"{_SPLINE_CASES_TEXT}. Limits: the whole range; from 0.2 to 0.7 of the first interval; from there to 0.4 "
+        "of the last interval, and back; from one data point in the middle to the next"
+    ),
+    grid=_cubic_spline_integral_grid,
+    mpmath_fn=_mp_cubic_spline_integral,
+    scipy_name="scipy.interpolate.CubicSpline.integrate",
+    scipy_fn=_sc_cubic_spline_integral,
+)
+
+_PCHIP_TEXT = (
+    "Monotone piecewise cubic Hermite interpolant (scipy.interpolate.PchipInterpolator) of the points (x_i, "
+    "y_i): slopes from the weighted harmonic mean of the neighbouring secants (0 where they change sign or one "
+    "is 0), at the ends from the three-point formula limited to keep the shape"
+)
+_PCHIP_CASES_TEXT = (
+    "The data of cubic_spline: even and uneven steps, steps growing from 0.001 to 0.3, a narrow last step, "
+    "rising, partly flat and 30-point data, 2, 3 and 4 points; the uneven 5 points with y times 1e-300, 1e-160, "
+    "1e160 and 1e300, x times 1e-160, 1e-100, 1e100 and 1e160, y + 1e8 and x + 2^27; the even 5 points with x "
+    "times 1e-160 and 1e160; the narrow "
+    "last step with y + 1e4 and y + 1e8"
+)
+
+_PCHIP_TOLERANCE = (
+    _INTERPOLATION_TOLERANCE
+    + "No system is solved and no slope cancels more than its size in the scale "
+    "says: a careful evaluation costs about 30 x 2^-53 of the scale, 3.4e-15; 1e-13, the usual tolerance, is above it "
+    "(tested with a plain double evaluation). "
+)
+
+PCHIP = Spec(
+    name="pchip",
+    description=f"{_PCHIP_TEXT}. Output: its values at the points xq, all within the data",
+    inputs=("x", "y", "xq"),
+    scale_formulas=(("y", _PCHIP_SCALE),),
+    scale_fn=_pchip_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _PCHIP_TOLERANCE
+        + "SciPy fails 4 points, x times 1e-160 and 1e160 (NaN); its worst error elsewhere is 1.5e-16"
+    ),
+    grid_description=f"{_PCHIP_CASES_TEXT}. {_INNER_TEXT}",
+    grid=_pchip_grid,
+    mpmath_fn=_mp_pchip,
+    scipy_name="scipy.interpolate.PchipInterpolator",
+    scipy_fn=_sc_pchip,
+)
+
+PCHIP_EXTRAPOLATE = Spec(
+    name="pchip_extrapolate",
+    description=(
+        f"{_PCHIP_TEXT}. Output: its values at the points xq outside the data, where the first or "
+        "last cubic goes on (SciPy's default)"
+    ),
+    inputs=("x", "y", "xq"),
+    scale_formulas=(("y", _PCHIP_SCALE),),
+    scale_fn=_pchip_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _PCHIP_TOLERANCE
+        + "SciPy fails 4 points, x times 1e-160 and 1e160 (NaN); its worst error elsewhere is 1.9e-16"
+    ),
+    grid_description=f"{_PCHIP_CASES_TEXT}. {_OUTER_TEXT}",
+    grid=_pchip_extrapolate_grid,
+    mpmath_fn=_mp_pchip,
+    scipy_name="scipy.interpolate.PchipInterpolator",
+    scipy_fn=_sc_pchip,
+)
+
+_INTERP1D_TEXT = (
+    "One-dimensional interpolation (scipy.interpolate.interp1d) of the points (x_i, y_i). Input kind is a "
+    "code: 0 linear, 1 nearest (halfway: the lower point), 2 nearest-up (the upper), 3 zero (the last data point at or "
+    "below), 4 slinear (as linear), 5 quadratic, 6 cubic (not-a-knot), 7 previous, 8 next. The quadratic spline is "
+    "SciPy's: its breaks lie halfway between the data points, none in the first and the last interval"
+)
+_INTERP1D_SCALE = (
+    "0 for the kinds that return a data value (nearest, nearest-up, zero, previous, next): only "
+    "that value passes. Linear and slinear: |y_i| + |m_i u| with the secant m_i. Cubic: as cubic_spline. "
+    "Quadratic: the same for its terms c_k u^k, k = 0..2, from the nearer data point, u at least "
+    "half the interval's width. Rounded up to three digits"
+)
+_INTERP1D_CASES_TEXT = f"Every kind on the data of pchip: {_PCHIP_CASES_TEXT}; and on 5 points in mixed order. Quadratic needs 3 points, cubic 4"
+
+INTERP1D = Spec(
+    name="interp1d",
+    description=f"{_INTERP1D_TEXT}. Output: the values at the points xq, all within the data",
+    inputs=("kind", "x", "y", "xq"),
+    scale_formulas=(("y", _INTERP1D_SCALE),),
+    scale_fn=_interp1d_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _SPLINE_TOLERANCE.format(condition="33", bound="3.7e-14") + "SciPy's worst error is 5.5e-16"
+    ),
+    grid_description=(
+        f"{_INTERP1D_CASES_TEXT}. {_INNER_TEXT}; the middle of an interval only where it is exact (else 0.45), "
+        "because rounding would decide which data point is nearer"
+    ),
+    grid=_interp1d_grid,
+    mpmath_fn=_mp_interp1d,
+    scipy_name="scipy.interpolate.interp1d",
+    scipy_fn=_sc_interp1d,
+)
+
+INTERP1D_EXTRAPOLATE = Spec(
+    name="interp1d_extrapolate",
+    description=(
+        f"{_INTERP1D_TEXT}. Output: the values at the points xq outside the data with "
+        "fill_value='extrapolate': the first or last piece goes on"
+    ),
+    inputs=("kind", "x", "y", "xq"),
+    scale_formulas=(("y", _INTERP1D_SCALE),),
+    scale_fn=_interp1d_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _SPLINE_TOLERANCE.format(condition="33", bound="3.7e-14")
+        + "SciPy fails 3 points, the cubic with y + 1e8 and, where the last step is narrow, y + 1e4 (up to 1.7e-12: its sum of B-splines cancels far outside the data); its worst error elsewhere is 6.2e-14"
+    ),
+    grid_description=(
+        f"{_INTERP1D_CASES_TEXT}. {_OUTER_TEXT}; previous only above the data and next only below, where SciPy "
+        "has a value"
+    ),
+    grid=_interp1d_extrapolate_grid,
+    mpmath_fn=_mp_interp1d,
+    scipy_name="scipy.interpolate.interp1d",
+    scipy_fn=_sc_interp1d_extrapolate,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
@@ -19359,4 +20210,6 @@ ALL: tuple[Spec, ...] = (
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
     QUAD, QUAD_INF, DBLQUAD,
     TRAPEZOID, SIMPSON, TRAPEZOID_FUNCTION, SIMPSON_FUNCTION,
+    CUBIC_SPLINE, CUBIC_SPLINE_EXTRAPOLATE, CUBIC_SPLINE_DERIVATIVE, CUBIC_SPLINE_INTEGRAL,
+    PCHIP, PCHIP_EXTRAPOLATE, INTERP1D, INTERP1D_EXTRAPOLATE,
 )  # fmt: skip
