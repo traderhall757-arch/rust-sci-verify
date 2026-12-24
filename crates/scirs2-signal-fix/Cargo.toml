@@ -28,7 +28,7 @@ role = "implementation"
 upstream = "scirs2-signal"
 patch = ["fixes/scirs2-signal/0001-Fix-hilbert-s-length-nine-windows-and-detrend-s-mean.patch"]
 # The release's unit tests, with the ones the patch adds. Its examples, benches and
-# 450 documentation tests are left out here (each is linked by itself, which takes
+# 418 documentation tests are left out here (each is linked by itself, which takes
 # longer than the rest of CI); see fixes/README.md for the last run of those.
 test_targets = ["--lib"]
 

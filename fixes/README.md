@@ -97,7 +97,7 @@ notes for the rest.
   needs `--directory=scirs2-signal`.
 - No expected value of an upstream test changes. The unit tests pass (1,849, of
   them 12 new), and so do the documentation tests of the changed modules (run by
-  hand on 2026-12-24; CI runs the unit tests only, because each of the 450
+  hand on 2026-12-24; CI runs the unit tests only, because each of the 418
   documentation tests is linked by itself).
 - What users notice: `hilbert`, `envelope` and the instantaneous phase and
   frequency give other (right) values for every length that is not a power of two,
