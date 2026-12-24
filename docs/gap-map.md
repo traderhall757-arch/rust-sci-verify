@@ -2095,3 +2095,29 @@ functions that are infinite at an end. Every function is asked for an accuracy o
 
 - `quad` (12 packages) and `dblquad` (4) keep gap 3, their scores (18.0 and 6.0) and their ranks (6 and 49), and go to basis `dataset here, crate wrong` and next step `fix (verified)`. 85 rows, worth 739.0, now have that next step. By the owner's answer to question 4 the row is scored by the most downloaded crate, with the right one named: for `quad` that is quad-rs.
 - The total stays 866.1 and step 4 (other array outputs) 109.5; 14 of its rows still wait for a dataset.
+
+## Part 105: datasets for trapezoid and simpson
+
+Part 105 (Milestone 11, roadmap step 4) built datasets for `trapezoid` (40 points) and `simpson` (35, an odd number of samples) as SciPy takes them, equally spaced samples and a step, and for both rules on a function (`trapezoid_function` and `simpson_function`, 95 points each), as the crates take them.
+The right answer is the value of the rule itself, not of the integral it approximates; the tolerance is 1e-13. No crate takes samples. The checks pass them as a function that looks up the nearest sample, which works for any equally spaced data.
+
+| Dataset | Matched crate | Other crates here |
+|---|---|---|
+| `trapezoid` | gauss-quad `Trapezoid` wrong at 8 of 40 (107) | numeris `trapezoid` wrong at the same 8 (228), scirs2-integrate `trapezoid` too (229) |
+| `simpson` | gauss-quad `Simpson` wrong at 7 of 35 (107) | numeris `simpson` wrong at 6 (228), scirs2-integrate `simpson` at 7 (229) |
+| `trapezoid_function`, `simpson_function` | gauss-quad right at all 95 of each | numeris and scirs2-integrate too |
+
+- **All three have one fault:** they add the values one after the other. In long runs of equal or repeating values the rounding errors pile up: 1.6e-13 at 10,000 samples of 0.1, 1.3e-11 at a million. And the sum can pass the largest double, 1.8e308, before the small step makes it a normal number again: the result is infinity (one point of each dataset; SciPy fails it too).
+- **For ordinary data they are right.** Random samples and smooth functions of up to 2 million values stay within the tolerance, or 1.2e-13 at worst (300 scanned).
+- **What to use:** any of the three, in pieces of about 1,000 steps whose results are added. No result was wrong that way in 700 random cases.
+- **Draft 107 is approved and corrected:** it named `Simpson` alone, from 1.3 million intervals on. `Trapezoid`, which part 63 passed, has the same loss, and constant samples show it from about 7,000 on. Its severity goes from low to high for the infinity, by the grading used since finding 137, and low stays for the lost digits.
+- **New:** 228 (numeris) and 229 (scirs2-integrate), the same fault and the same severity.
+- **No crate was added** (question 8, answered 2026-12-24: only where every crate checked is wrong on ordinary data). integrate 0.4.1, the last partial match with fixed steps, adds up the same way: the same results in the scans as numeris to a digit or two (a lead, no finding).
+- Not covered: unequal steps (SciPy's `x`), an even number of samples for `simpson` (SciPy's correction), which no crate here has; samples whose areas cancel to almost 0; infinite or NaN values; an axis; gauss-quad's parallel `par_integrate`, which depends on the number of threads and loses less (finding 107), its `Midpoint` and integrate's batch versions;
+  `cumulative_trapezoid`, which no crate has.
+
+### Effect on the scores
+
+- `trapezoid` (12 packages) goes from gap 1 to 3 and from score 6.0 to 18.0 (rank 45 to 7), `simpson` (5) from gap 1 to 3 and from 2.5 to 7.5 (rank 98 to 44). Both go to basis `dataset here, crate wrong` and next step `fix (verified)`. 87 rows, worth 764.5, now have that next step.
+- The total goes from 866.1 to 883.1, step 4 (other array outputs) from 109.5 to 126.5; 12 of its rows still wait for a dataset.
+- **The whole rise comes from values near the largest double.** Without the infinity both rows would keep gap 1 and the total 866.1. Question 10 in `docs/status.md` asks the owner whether such cases should weigh as much as wrong answers for ordinary data.

@@ -3319,13 +3319,18 @@ _Updated at the end of every session. Start here._
     extended). **New finding:** 223 (high: scirs2-stats `normalize_inplace` refuses data with a standard deviation of 1.5e-8 or less, gives 0 above 1e154, loses digits far from 0). Off-grid scans: seeds 10301 to 10306. Gap map: no gap changes, total
     866.1 (`docs/gap-map.md`, "Part 103", with what is not covered). No existing tolerance changed; no patches written; no crate added. The owner answered questions 1 to 8 during this part ("Decisions recorded" below; Milestone 13 in `docs/roadmap.md`). Nothing
     went to any other project; no new question for the owner; next finding number 224.
-  - **Part 104** (this PR): integrals of a function. **Datasets:** `quad` (97 points), `quad_inf` (24, infinite ranges) and `dblquad` (40, rectangles), integrals with closed forms: powers, waves, peaks, bell curves, kinks, jumps, singular ends. The integrand is an input, a code and two parameters;
+  - **Part 104** ([PR #129](https://github.com/traderhall757-arch/rust-sci-verify/pull/129), merged): integrals of a function. **Datasets:** `quad` (97 points), `quad_inf` (24, infinite ranges) and `dblquad` (40, rectangles), integrals with closed forms: powers, waves, peaks, bell curves, kinks, jumps, singular ends. The integrand is an input, a code and two parameters;
     its formulas are in the new crate `crates/integrands` (test tooling, role `harness`). Every function is asked for an accuracy of 1e-10; the tolerance is 1e-9, the largest relative error that a right answer can have, since every integral is at least 0.1. **Clarified in the conventions** ("A function that takes the accuracy as an
     argument"): what such a tolerance is, that limits on the work must not decide, that the value alone is judged. SciPy fails 1, 0 and 2 points. **Independent checks:** derivatives of the closed forms, numerical integration at 30 digits, graded Gauss-Legendre sums in double precision (within 1e-12), known integrals.
     **Crates** (three new check crates: `check-quadrature`, `check-scirs2-integrate`, `check-quad-rs`): quad-rs 0.5.0 `integrate_interval` right at all 97; quadrature 0.1.2 `integrate` wrong at 20; numeris 0.7.1 `adaptive_simpson` at 16; scirs2-integrate 0.6.6 `quad` at 7, `quad_vec` at 46, `tanhsinh` at 25 and 1 of 24, `cubature` at
     all 24, `nquad` at 22 of 40. quad-rs came in under answer 8, because the other three are wrong on ordinary data. **Findings approved:** the drafts 090 and 109 (both high, both extended). **New:** 224 (high: numeris takes a function with 4, 8, ... periods in the range for a constant), 225 (high: scirs2-integrate `quad`, the same with 20,
     40, ... periods), 226 (medium: `quad_vec` halves the wrong piece) and 227 (high: `tanhsinh` leaves out the ends of the range). Off-grid scans: seeds 10401 to 10413. Gap map: no gap changes, total 866.1 (`docs/gap-map.md`, "Part 104", with what is not covered). No existing tolerance changed; no patches written. Nothing went to any
     other project; new question 9 for the owner (error estimates); next finding number 228.
+  - **Part 105** (this PR): the trapezoid and Simpson rules. **Datasets:** `trapezoid` (40 points) and `simpson` (35) for equally spaced samples, as SciPy takes them; `trapezoid_function` and `simpson_function` (95 each) for a function on equal steps, as the crates take it, with the integrands of part 104. The reference is the exact value of the rule, not
+    of the integral; tolerance 1e-13 (the largest bound of a careful sum is 2.3e-14). Long samples (up to 1e6 values) are a pattern and its repeat count. SciPy fails 1, 1, 0 and 0 points. **Independent checks:** the exact area under the lines or parabolas through the samples in fractions, the weighted sum term by term,
+    the Euler-Maclaurin error against the integral, a compensated sum in double precision. **Crates** (new check crate `check-gauss-quad`; the samples are passed as a function, `Samples` in `crates/integrands`): gauss-quad 0.3.2 wrong at 8 and 7 points, numeris 0.7.1 at 8 and 6, scirs2-integrate 0.6.6 at 8 and 7; all three right at all 95 points of
+    both function datasets. **Finding approved:** the draft 107, corrected (it also covers `Trapezoid`, and starts at about 7,000 equal samples, not 1.3 million) and raised from low to high because the sum can overflow to infinity. **New:** 228 (numeris) and 229 (scirs2-integrate), the same fault, the same severity. Off-grid scans: seeds 10501 to 10506. Gap map: `trapezoid` and
+    `simpson` gap 1 to 3, total 866.1 to 883.1, all of it from values near the largest double (`docs/gap-map.md`, "Part 105", with what is not covered). No existing tolerance changed; no rule changed; no patches written. Nothing went to any other project; new question 10 for the owner (how much such cases should weigh); next finding number 230.
 
 ## Next
 
@@ -3408,8 +3413,8 @@ _Updated at the end of every session. Start here._
      owner's decision is left out, added to "Questions for the owner" below,
      and the run goes on. Parts 95 to 102, Milestone 10, are **done** (see
      above, "Milestone 10 in sum"). Part 103, the first of Milestone 11 (array
-     functions, judged by rule C), and part 104 are **done** too. **Next:** part 105 (`trapezoid`,
-     `simpson`; finding 107). Milestone 13 (parts 118 to 123, from the
+     functions, judged by rule C), and parts 104 and 105 are **done** too. **Next:** part 106 (`CubicSpline`,
+     `PchipInterpolator`, `interp1d`; findings 096 and 111). Milestone 13 (parts 118 to 123, from the
      owner's answers of 2026-12-24) follows part 117. u-numflow comes in with part 109 for `boxcox`; its
      `skew` and `kurtosis` can be checked in the same part.
    - Draft findings 082 to 143 become approved when a dataset gives each
@@ -3422,7 +3427,7 @@ _Updated at the end of every session. Start here._
      168 (part 95), 088, 100 and the new 169 to 174 (part 96), 101, 102, 118
      and the new 175 to 182 (part 97), 105, 119, 120 and the new 183 to 195
      (part 98), 085, 086, 116, 135 and the new 196 to 203 (part 99),
-     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101), the new 213 to 222 (part 102), 089, 106 and the new 223 (part 103), 090, 109 and the new 224 to 227 (part 104).
+     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101), the new 213 to 222 (part 102), 089, 106 and the new 223 (part 103), 090, 109 and the new 224 to 227 (part 104), 107 and the new 228 and 229 (part 105).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3496,6 +3501,28 @@ right to the accuracy asked for.
 **Suggestion: A.** The integral is what people use, and C is in the findings
 already. Nothing waits for the answer; part 116 (judging rules for solvers)
 takes it up again if it is still open.
+
+**10. Should a failure that needs numbers near the largest possible one count
+as much as a wrong everyday answer?** (part 105) A computer number ends at about
+1.8e308. The trapezoid and Simpson rules of three crates give infinity when their
+samples add up to more than that, although the true result is an ordinary number.
+Real data hardly ever come near. By the grading so far, an infinity in place of a
+number is a silent wrong answer, so findings 107, 228 and 229 are "high", and the
+gap map now ranks `trapezoid` 7th of 181, next to functions that are wrong on
+everyday data. Findings 208 and 215 are "high" for the same kind of reason.
+
+- **A. Keep the grading (as now).** One simple rule, applied to all findings. But
+  the ranking then puts rare cases beside everyday ones, and the gap total rises
+  by 17.0 for these two rows alone.
+- **B. "Medium" at most when only numbers beyond 1e150 or below 1e-150 are
+  affected.** The points still count as wrong and stay in the findings; only the
+  grade and the ranking change. One part would go through the findings graded
+  "high" and regrade those. The limit of 1e150 is a choice, not a law of nature.
+- **C. Leave such points out of the datasets.** Shorter, but real faults would no
+  longer be seen.
+
+**Suggestion: B.** The ranking is there to say what to fix first, and for that
+everyday data should come first. Nothing waits for the answer.
 
 ## Decisions recorded (owner, 2026-10-14)
 
@@ -3651,7 +3678,7 @@ takes it up again if it is still open.
   under 1 s each; `ttest_ind_ci` about 50 s and the other six of part 98
   under 2 s each; the five `isf` datasets about 30 s to 3 minutes each; `studentized_range_sf`
   about 4 minutes and `studentized_range_ppf` about 6 minutes; the eight datasets of part 101 under 3 s each;
-  `t_isf` about 2 minutes, `t_interval` about 1.2 minutes and the other four of part 102 under 1 s each, the three of part 103 too; a
+  `t_isf` about 2 minutes, `t_interval` about 1.2 minutes and the other four of part 102 under 1 s each, the three of part 103 too, and the four of part 105 under 2 s each; a
   full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out

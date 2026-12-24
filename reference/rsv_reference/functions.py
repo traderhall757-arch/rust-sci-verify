@@ -19029,6 +19029,294 @@ DBLQUAD = Spec(
 )
 
 
+# The composite trapezoid and Simpson rules (roadmap step 4, part 105): of sampled values,
+# as SciPy takes them, and of a function on equal steps, as the crates take it. The exact
+# value is that of the rule, not of the integral it approximates.
+
+
+def _u_samples(n: int) -> tuple[float, ...]:
+    return tuple((7919 * i % 1000) / 1000 for i in range(n))
+
+
+_RULE_SHORT = (
+    *(_u_samples(n) for n in (3, 5, 11, 31, 101)),
+    tuple(float(i * i) for i in range(11)),
+    tuple(1 / (1 + (i - 50) ** 2 / 100) for i in range(101)),  # a peak
+    tuple((7919 * i % 1000 - 500) / 1000 for i in range(31)),  # both signs
+    (0.0,) * 5,
+)
+# Two and four samples, and more even numbers: a trapezoid only.
+_TRAPEZOID_SHORT = ((0.3, 0.1), *(_u_samples(n) for n in (4, 10, 30, 100)))
+_RULE_STEPS = (0.1, 1e-6, 3600.0)
+_RULE_SIZES = ("1e-300", "1e-160", "1e160", "1e300")
+_RULE_EXTREMES = (
+    ((5e-324, 1e-323, 5e-324), 1.0),
+    ((1e308, 1.5e308, 1.2e308), 0.1),  # the sum of the samples is above the largest double
+    ((1e308, 1.5e308, 1.2e308), 1.0),  # and so is the result
+)
+# Long samples: a short pattern and how often it is repeated.
+_RULE_LONG = (
+    ((1.0,), (1_000_001,), 1.0),
+    ((0.1,), (101, 1001, 10_001, 100_001, 1_000_001), 1.0),
+    ((101.3,), (10_001, 100_001), 0.01),
+    (tuple(i / 10 for i in range(1, 8)), (1001, 10_001, 100_001), 1.0),
+    ((20.1, 20.4, 19.8), (1001, 10_001, 100_001), 1.0),
+    (_u_samples(101), (101, 1001), 1.0),
+)
+
+
+def _sampled_rule_grid() -> list[tuple[tuple[float, ...], float, float]]:
+    scaled = _u_samples(11)
+    return [
+        *((y, 1.0, 1.0) for y in _RULE_SHORT),
+        *((scaled, 1.0, dx) for dx in _RULE_STEPS),
+        *((tuple(float(Fraction(s) * Fraction(repr(v))) for v in scaled), 1.0, 1.0)
+          for s in _RULE_SIZES),
+        *((y, 1.0, dx) for y, dx in _RULE_EXTREMES),
+        *((y, float(k), dx) for y, repeats, dx in _RULE_LONG for k in repeats),
+    ]  # fmt: skip
+
+
+def _mp_trapezoid(y, repeats, dx) -> mpmath.mpf:
+    return dx * (repeats * mpmath.fsum(y) - (y[0] + y[-1]) / 2)
+
+
+def _mp_simpson(y, repeats, dx) -> mpmath.mpf:
+    """An odd number of samples, so an odd pattern length and an odd number of repeats:
+    sample k of the pattern has an even place in (repeats + 1) / 2 of them if k is even and
+    in one fewer if k is odd. Weights 2 at even places, 4 at odd ones, 1 at both ends."""
+    more, fewer = (repeats + 1) / 2, (repeats - 1) / 2
+    total = mpmath.fsum(
+        v * (2 * more + 4 * fewer if k % 2 == 0 else 2 * fewer + 4 * more) for k, v in enumerate(y)
+    )
+    return dx * (total - y[0] - y[-1]) / 3
+
+
+def _sc_trapezoid(y: list[float], repeats: float, dx: float) -> float:
+    return float(si.trapezoid(np.tile(y, int(repeats)), dx=dx))
+
+
+def _sc_simpson(y: list[float], repeats: float, dx: float) -> float:
+    return float(si.simpson(np.tile(y, int(repeats)), dx=dx))
+
+
+# (kind, parameters, ranges, numbers of steps), the integrands of the quad datasets.
+_FEW_STEPS = (2, 10, 100, 1000)
+_RULE_ROWS = (
+    ("power", tuple((e, 0.0) for e in (0.0, 1.0, 2.0, 3.0, 0.5)), (_UNIT,), _FEW_STEPS),
+    ("power", ((-1.0, 0.0),), ((1.0, 2.0), (1.0, 100.0)), _FEW_STEPS),
+    ("exp", ((-1.0, 0.0), (3.0, 0.0)), (_UNIT,), _FEW_STEPS),
+    ("exp", ((-0.01, 0.0),), ((1000.0, 1100.0),), _FEW_STEPS),
+    ("wave", ((1.0, 0.0), (10.0, 0.0)), (_UNIT, (0.0, 10.0)), _FEW_STEPS),
+    ("lorentz", ((1.0, 0.0), (0.1, 0.0)), ((-1.0, 1.0),), _FEW_STEPS),
+    ("lorentz", ((0.1, 0.3),), (_UNIT,), _FEW_STEPS),
+    ("gauss", ((1.0, 0.0),), ((-5.0, 5.0),), _FEW_STEPS),
+    ("gauss", ((0.1, 0.5),), (_UNIT,), _FEW_STEPS),
+    ("kink", ((0.0, 0.3),), (_UNIT,), _FEW_STEPS),
+    ("circle", ((0.0, 0.0),), ((-1.0, 1.0),), _FEW_STEPS),
+    ("exp", ((-1.0, 0.0), (1e-8, 0.0)), (_UNIT,), (10**4, 10**5, 10**6)),
+    ("wave", ((10.0, 0.0),), (_UNIT,), (10**4, 10**5, 10**6)),
+    # Limits the other way round: the step is negative.
+    ("power", ((2.0, 0.0),), ((1.0, 0.0),), (10,)),
+    ("exp", ((-1.0, 0.0),), ((1.0, 0.0),), (10,)),
+)  # fmt: skip
+_RULE_DIRECT = 1000  # steps up to which the reference adds up every term
+
+
+def _function_rule_grid() -> list[tuple[float, ...]]:
+    return [
+        (*point, float(n))
+        for *row, steps in _RULE_ROWS
+        for point in _codes(_INTEGRANDS_1D, (row,))
+        for n in steps
+    ]
+
+
+def _mp_integrand_1d(kind: float, p, q, x):
+    """The one-variable integrand at high precision (no step: it is not in the grid)."""
+    match _INTEGRANDS_1D[int(kind)]:
+        case "power":
+            return x**p
+        case "exp":
+            return mpmath.exp(p * x)
+        case "wave":
+            return 1 + mpmath.cos(p * x)
+        case "lorentz":
+            return p / (p * p + (x - q) ** 2)
+        case "gauss":
+            return mpmath.exp(-(((x - q) / p) ** 2)) / p
+        case "kink":
+            return abs(x - q)
+        case _:
+            return mpmath.sqrt(1 - x * x)
+
+
+def _mp_trapezoid_closed(kind, p, a, b, n) -> mpmath.mpf:
+    """The rule for e^(p x) and 1 + cos(p x), whose terms are geometric sums."""
+    h = (b - a) / n
+    if _INTEGRANDS_1D[int(kind)] == "exp":
+        return h / 2 * mpmath.coth(p * h / 2) * (mpmath.exp(p * b) - mpmath.exp(p * a))
+    return b - a + h / 2 * mpmath.cot(p * h / 2) * (mpmath.sin(p * b) - mpmath.sin(p * a))
+
+
+def _mp_trapezoid_function(kind, p, q, a, b, n) -> mpmath.mpf:
+    if n > _RULE_DIRECT:
+        return _mp_trapezoid_closed(kind, p, a, b, n)
+    inner = mpmath.fsum(_mp_integrand_1d(kind, p, q, a + i * (b - a) / n) for i in range(1, int(n)))
+    ends = _mp_integrand_1d(kind, p, q, a) + _mp_integrand_1d(kind, p, q, b)
+    return (b - a) / n * (inner + ends / 2)
+
+
+def _mp_simpson_function(kind, p, q, a, b, n) -> mpmath.mpf:
+    """Simpson's rule is (4 T_n - T_(n/2)) / 3 with T_n the trapezoid rule on n steps."""
+    fine = _mp_trapezoid_function(kind, p, q, a, b, n)
+    return (4 * fine - _mp_trapezoid_function(kind, p, q, a, b, n / 2)) / 3
+
+
+def _function_samples(kind, p, q, a, b, n) -> tuple[list[float], float]:
+    h = (b - a) / n
+    return [_integrand_1d(kind, p, q, a + i * h) for i in range(int(n))] + [
+        _integrand_1d(kind, p, q, b)
+    ], h
+
+
+def _sc_trapezoid_function(kind, p, q, a, b, n) -> float:
+    y, h = _function_samples(kind, p, q, a, b, n)
+    return float(si.trapezoid(y, dx=h))
+
+
+def _sc_simpson_function(kind, p, q, a, b, n) -> float:
+    y, h = _function_samples(kind, p, q, a, b, n)
+    return float(si.simpson(y, dx=h))
+
+
+_RULE_TOLERANCE_TEXT = (
+    "A careful method (a pairwise or compensated sum of the n weighted samples) is off by up to "
+    "about (C (log2 n + 4) + 3) 2^-53 with C = sum of |w_i y_i| / |sum of w_i y_i|, however long the "
+    "sample. "
+)
+_RULE_SAMPLES_TEXT = (
+    "u_i = ((7919 i) mod 1000) / 1000 for n = 3, 5, 11, 31, 101; i^2, i = 0..10; the peak 1 / (1 + (i - "
+    "50)^2 / 100), i = 0..100; u_i - 0.5, n = 31, with both signs (C = 7.3 and 5.0); five zeros; u_i, n = 11, with dx = 0.1, "
+    "1e-6 and 3600, and times 1e-300, 1e-160, 1e160 and 1e300; (5e-324, 1e-323, 5e-324); (1e308, 1.5e308, "
+    "1.2e308) with dx = 0.1, where the sum is above the largest double but the result is not, "
+    "and with dx = 1, where both are (tagged overflow). Long samples, a pattern repeated: 1 a million and one times; "
+    "0.1 repeated 101, 1001, 10001, 100001 and 1000001 times; 101.3 repeated 10001 and 100001 times with dx = 0.01; "
+    "(0.1, 0.2, ..., 0.7) and (20.1, 20.4, 19.8) repeated 1001, 10001 and 100001 times; u_i, n = 101, "
+    "repeated 101 and 1001 times"
+)
+_RULE_FUNCTION_TOLERANCE_TEXT = (
+    "As for the sampled rule, plus what rounding the nodes costs, about 3 max(|a|, |b|) 2^-53 "
+    "times the mean of |f'| over the mean of |f|. "
+)
+_RULE_FUNCTION_TEXT = (
+    "Input kind is a code for the function f, with parameters p and q, as for quad: 0 x^p; 2 e^(p x); 3 1 + "
+    "cos(p x); 4 p / (p^2 + (x - q)^2); 5 exp(-((x - q) / p)^2) / p; 6 |x - q|; 8 sqrt(1 - x^2). "
+    "Reference: the rule's exact value on the exact nodes a + i (b - a) / n, not the "
+    "integral it approximates"
+)
+_RULE_FUNCTION_GRID_TEXT = (
+    "n = 2, 10, 100, 1000 steps: x^p on [0, 1], p = 0, 1, 2, 3, 0.5; 1 / x on [1, 2] and [1, 100]; e^-x and "
+    "e^(3 x) on [0, 1], e^(-x / 100) on [1000, 1100]; 1 + cos(p x), p = 1 and 10, on [0, 1] and [0, 10]; "
+    "peaks p / (p^2 + (x - q)^2) of width 1 and 0.1 at 0 on [-1, 1] and of width 0.1 at 0.3 on [0, 1]; bell curves "
+    "of width 1 on [-5, 5] and 0.1 on [0, 1]; |x - 0.3| on [0, 1]; sqrt(1 - x^2) on [-1, 1]. n = 1e4, "
+    "1e5, 1e6: e^-x, e^(1e-8 x) and 1 + cos(10 x) on [0, 1]. Limits exchanged, n = 10: x^2 and e^-x "
+    "from 1 to 0"
+)
+
+TRAPEZOID = Spec(
+    name="trapezoid",
+    description=(
+        "Composite trapezoid rule for equally spaced samples, dx (y_0 / 2 + y_1 + ... + y_(n-2) + "
+        "y_(n-1) / 2), of the sample y repeated `repeats` times (scipy.integrate.trapezoid with dx)"
+    ),
+    inputs=("y", "repeats", "dx"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        _RULE_TOLERANCE_TEXT
+        + "The largest bound on this grid is 7.7e-15 (the sample with both signs); 1e-13, the usual tolerance, is "
+        "above it (tested, also with a plain double evaluation). SciPy fails 1 point, inf where "
+        "the sum of two samples overflows; its worst error elsewhere is 3.9e-16"
+    ),
+    grid_description=(
+        f"{_RULE_SAMPLES_TEXT}. With an even number of samples: (0.3, 0.1) and u_i for n = 4, 10, "
+        "30, 100. Left out: samples whose areas cancel to almost 0, unequal steps (no crate "
+        "takes them) and a single sample"
+    ),
+    grid=lambda: [*((y, 1.0, 1.0) for y in _TRAPEZOID_SHORT), *_sampled_rule_grid()],
+    mpmath_fn=_mp_trapezoid,
+    scipy_name="scipy.integrate.trapezoid",
+    scipy_fn=_sc_trapezoid,
+)
+
+SIMPSON = Spec(
+    name="simpson",
+    description=(
+        "Composite Simpson rule for an odd number of equally spaced samples, dx / 3 (y_0 + 4 y_1 + "
+        "2 y_2 + ... + 4 y_(n-2) + y_(n-1)), of the sample y repeated `repeats` times "
+        "(scipy.integrate.simpson with dx)"
+    ),
+    inputs=("y", "repeats", "dx"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        _RULE_TOLERANCE_TEXT
+        + "The largest bound on this grid is 5.3e-15 (the sample with both signs); 1e-13, the usual tolerance, is "
+        "above it (tested, also with a plain double evaluation). SciPy fails 1 point, inf where "
+        "the weighted sum overflows; its worst error elsewhere is 3.9e-16"
+    ),
+    grid_description=(
+        f"{_RULE_SAMPLES_TEXT}. Left out: samples whose areas cancel to almost 0, unequal steps and "
+        "an even number of samples (no crate takes them)"
+    ),
+    grid=_sampled_rule_grid,
+    mpmath_fn=_mp_simpson,
+    scipy_name="scipy.integrate.simpson",
+    scipy_fn=_sc_simpson,
+)
+
+TRAPEZOID_FUNCTION = Spec(
+    name="trapezoid_function",
+    description=(
+        "Composite trapezoid rule for a function f(x) on n equal steps from a to b "
+        "(scipy.integrate.trapezoid of f at a + i h with dx = h = (b - a) / n). "
+        f"{_RULE_FUNCTION_TEXT}"
+    ),
+    inputs=("kind", "p", "q", "a", "b", "n"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        _RULE_FUNCTION_TOLERANCE_TEXT
+        + "The largest bound on this grid is 2.3e-14; 1e-13, the usual tolerance, is "
+        "above it (tested, also with a plain double evaluation). SciPy's worst error is 4.5e-16"
+    ),
+    grid_description=_RULE_FUNCTION_GRID_TEXT,
+    grid=_function_rule_grid,
+    mpmath_fn=_mp_trapezoid_function,
+    scipy_name="scipy.integrate.trapezoid",
+    scipy_fn=_sc_trapezoid_function,
+)
+
+SIMPSON_FUNCTION = Spec(
+    name="simpson_function",
+    description=(
+        "Composite Simpson rule for a function f(x) on n equal steps from a to b, n even "
+        "(scipy.integrate.simpson of f at a + i h with dx = h = (b - a) / n). "
+        f"{_RULE_FUNCTION_TEXT}"
+    ),
+    inputs=("kind", "p", "q", "a", "b", "n"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        _RULE_FUNCTION_TOLERANCE_TEXT
+        + "The largest bound on this grid is 2.3e-14; 1e-13, the usual tolerance, is "
+        "above it (tested, also with a plain double evaluation). SciPy's worst error is 3.6e-16"
+    ),
+    grid_description=_RULE_FUNCTION_GRID_TEXT,
+    grid=_function_rule_grid,
+    mpmath_fn=_mp_simpson_function,
+    scipy_name="scipy.integrate.simpson",
+    scipy_fn=_sc_simpson_function,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
@@ -19070,4 +19358,5 @@ ALL: tuple[Spec, ...] = (
     RESAMPLE, RESAMPLE_POLY, CONVOLVE, CORRELATE, FFTCONVOLVE,
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
     QUAD, QUAD_INF, DBLQUAD,
+    TRAPEZOID, SIMPSON, TRAPEZOID_FUNCTION, SIMPSON_FUNCTION,
 )  # fmt: skip
