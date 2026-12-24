@@ -2041,3 +2041,28 @@ right crate where there is one, as part 94 did for the special functions.
 - `t.interval` goes to basis `dataset here, crate wrong` (6.0 as before). `norm.isf`, `t.isf` and `norm.logcdf` go to `dataset here, passes` and `none (no gap found)`.
 - The total goes from 842.1 to 866.1 and step 1 (statistics and distributions) from 473.0 to 497.0, now 53 rows. 81 rows, worth 694.0, have the next step `fix (verified)`. The order of the steps is unchanged.
 - Every row of step 1 now has a verdict from a dataset, except `entropy`, which the owner skipped (2026-12-01).
+
+## Part 103: datasets for rankdata and zscore
+
+Part 103 (Milestone 11, roadmap step 4) built the first datasets for functions of the "other array outputs" step: `rankdata` (84 points: 21 samples with four ways of ranking ties, some with infinities or NaN), `zscore` (65: sizes from 5e-324 to 1e308, long and constant samples)
+and `zscore_offset` (69: samples far from 0 compared with their spread). Ranks are exact; scores are judged by rule C with the scale |z| + mean |z|.
+
+| Dataset | Matched crate | Other crates here |
+|---|---|---|
+| `rankdata` | statrs `ranks` wrong at 28 of 84 (089) | anofox-statistics `rank` passes its 21 points (average ranks only) |
+| `zscore` | sci-rs `zscore` wrong at 21 of 65 (106) | scirs2-stats `normalize_inplace` wrong at 23 (223) |
+| `zscore_offset` | sci-rs `zscore` wrong at 40 of 69 (106) | scirs2-stats `normalize_inplace` wrong at 42 (223) |
+
+- **Drafts 089 and 106 are approved**, both high as before and both extended: statrs also gives rank 1 to a sample that is a single NaN; sci-rs gives -1 as well as 1 for constant data, and loses digits in long samples near 0 too.
+- **New, scirs2-stats: 223 (high).** `normalize_inplace` calls data with a standard deviation of 1.5e-8 or less constant and returns an error, so lengths in metres that differ by nanometres are refused; above about 1e154 every score is 0; and data far from 0 lose digits as in sci-rs.
+- **What to use for ranks:** anofox-statistics `rank` for average ranks, right at every point and in both random scans. statrs is right for finite samples with every tie breaker, and for infinities only with `First`.
+- **What to use for scores:** sci-rs `zscore` for ordinary data (none of 2,060 random samples fails), after subtracting a common value from data far from 0 and checking for constant samples. No crate here is right at every point.
+- **SciPy** passes every point of `rankdata`, and fails 14 of `zscore` (sizes of 1e-160 and below, 1e160 and above) and 34 of `zscore_offset`.
+- **No crate was added** (question 8, answered 2026-12-24: only where every crate checked is wrong on ordinary data). So peroxide `rank` (0-based, descending, no ties) and statify `z_scores` (sample standard deviation), the partial matches of part 62, are not checked.
+- Not covered: `rankdata`'s dense ranks (no crate here has them), its axis and `nan_policy`; the empty sample (statrs returns no ranks, anofox-statistics an error; both are sensible); `zscore` with another `ddof`, an axis or infinite or NaN values, `zmap` and `gzscore` (no row asks for them);
+  scirs2-stats `batch_normalize_simd` and scirs2-core `standardize_simd`, which always use the sample standard deviation; sci-rs `mod_zscore`.
+
+### Effect on the scores
+
+- `rankdata` (9 packages) and `zscore` (5) keep gap 3, their scores (13.5 and 7.5) and their ranks (17 and 44), and go to basis `dataset here, crate wrong` and next step `fix (verified)`. 83 rows, worth 715.0, now have that next step.
+- The total stays 866.1 and step 4 (other array outputs) 109.5; 16 of its rows still wait for a dataset.

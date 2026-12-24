@@ -46,7 +46,7 @@ Output:
 | 0.1 three times against 0.1 four times | 1.69, 0.152 | undefined (0 / 0) | 1.69, 0.152 (also wrong) |
 
 The rule is the one for poles in `docs/conventions.md`: where a function is undefined, NaN, an infinity or an error is accepted, a finite value is crate
-wrong (question 6 for the owner in `docs/status.md` is about its severity).
+wrong (high severity: question 6, decided 2026-12-24, in `docs/status.md`).
 
 ## Notes
 

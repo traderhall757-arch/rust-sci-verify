@@ -67,6 +67,10 @@ class Spec:
     # judged after pairing the crate's elements with the reference's (rule C's
     # shared rule 8), so their order carries no meaning.
     unordered_outputs: tuple[str, ...] = ()
+    # At a point tagged POLE an array output normally has no elements. Where the
+    # result's length is known although every element is undefined (0 / 0), this
+    # gives that length, and each element is recorded as NaN (shared rule 3).
+    undefined_length: Callable[..., int] | None = None
 
     def __post_init__(self) -> None:
         scaled = {name for name, _ in self.scale_formulas}

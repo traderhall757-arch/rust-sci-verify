@@ -18462,6 +18462,244 @@ FFTCONVOLVE = Spec(
 )
 
 
+# Arrays: ranks and standard scores (roadmap step 4, part 103; rule C in
+# docs/conventions.md). A rank is a count of comparisons between doubles, so ranks
+# are exact, halves included. A sample with a NaN has no order, and a constant
+# sample no standard scores (0 / 0): every element is undefined there, but the
+# result still has one element per value, so NaN is recorded for each.
+
+_RANK_METHODS = ("average", "min", "max", "ordinal")
+_RANK_FINITE = (
+    (3.0,),
+    (1.0, 3.0, 2.0, 2.0),
+    (2.0, 2.0, 2.0),
+    (1.0, 2.0, 3.0, 4.0, 5.0),
+    (5.0, 4.0, 3.0, 2.0, 1.0),
+    (0.0, -0.0, 1.0, -1.0, -0.0),  # the two zeros are equal
+    (1.0, 1.0 + 2.0**-52, 1.0, 1.0 - 2.0**-53),  # neighbouring doubles are not
+    (0.1 + 0.2, 0.3, 0.3, 0.1 + 0.2),
+    (5e-324, 0.0, -5e-324, 1e-323, 5e-324),
+    (1.7976931348623157e308, -1.7976931348623157e308, 1e308, 1.7976931348623157e308),
+    tuple(float((7919 * i) % 19 - 9) for i in range(30)),
+    tuple(((104729 * i + 17) % 23 - 11) / 10 for i in range(100)),
+)
+_RANK_INFINITE = (
+    (math.inf, 1.0, -math.inf),
+    (math.inf, math.inf),
+    (-math.inf, -math.inf, 0.0),
+    (1.0, math.inf, 1.0, math.inf, math.inf),
+    (math.inf, 1.0, math.inf, -math.inf, 2.0, -math.inf),  # finding 089's sample
+)
+_RANK_NAN = (
+    (math.nan,),
+    (1.0, math.nan, 0.5),
+    (math.nan, math.nan, 1.0),
+    (math.inf, math.nan, math.inf),
+)
+
+
+def _rankdata_grid() -> list[tuple[tuple[float, ...], float]]:
+    samples = (*_RANK_FINITE, *_RANK_INFINITE, *_RANK_NAN)
+    return [(x, float(m)) for x in samples for m in range(len(_RANK_METHODS))]
+
+
+def _mp_rankdata(x: list, method) -> list[mpmath.mpf | int]:
+    """Each value's rank by counting the values below it and equal to it: `below` + 1 is
+    the smallest rank of its group of ties, `below` + `equal` the largest."""
+    xs, kind = _floats(x), _RANK_METHODS[int(method)]
+    ranks = []
+    for i, v in enumerate(xs):
+        below, equal = sum(w < v for w in xs), xs.count(v)
+        earlier = xs[:i].count(v)
+        ranks.append(
+            {
+                "average": mpmath.mpf(2 * below + equal + 1) / 2,
+                "min": below + 1,
+                "max": below + equal,
+                "ordinal": below + earlier + 1,
+            }[kind]
+        )
+    return ranks
+
+
+RANKDATA = Spec(
+    name="rankdata",
+    description=(
+        "Ranks of the values of a sample, 1 for the smallest (scipy.stats.rankdata(x, method)). "
+        "Input method is a code for how equal values are ranked: 0 average (the mean of their "
+        "places), 1 min (the first place), 2 max (the last), 3 ordinal (one place each, in the "
+        "order of the sample). Two infinities of the same sign are equal, and so are 0 and -0. "
+        "Output: one rank per value (exact)"
+    ),
+    inputs=("x", "method"),
+    outputs=("ranks",),
+    exact_outputs=("ranks",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Unused: the only output is exact (a rank is a count of exact comparisons, a whole "
+        "number or a half)"
+    ),
+    grid_description=(
+        "Every method on 12 finite samples (single, distinct, sorted either way, tied, all equal; "
+        "0 and -0; neighbouring doubles; 0.1 + 0.2 beside 0.3; subnormal numbers; the largest "
+        "doubles of both signs; ((7919 i) mod 19) - 9, i < 30; (((104729 i + 17) mod 23) - 11) / 10, "
+        "i < 100), 5 with infinities (single or repeated) and 4 with NaN, which cannot be "
+        "ordered: every rank is undefined (tagged pole; one NaN per value recorded). The empty "
+        "sample is left out: an empty answer and an error are both sensible"
+    ),
+    grid=_rankdata_grid,
+    mpmath_fn=_mp_rankdata,
+    scipy_name="scipy.stats.rankdata",
+    scipy_fn=lambda x, method: list(st.rankdata(x, method=_RANK_METHODS[int(method)])),
+    input_tags=lambda x, _method: [POLE] if any(math.isnan(v) for v in x) else [],
+    undefined_length=lambda x, _method: len(x),
+)
+
+
+# Standard scores. The sample is x repeated `repeats` times (as for gmean), which
+# changes no score; the output is the scores of the first len(x) values.
+_ZSCORE_N = (3, 5, 10, 30, 100)
+_ZSCORE_BASE = (0.0, 1.0, 10.0)
+_ZSCORE_SCALES = (
+    *(1e-300, 1e-200, 1e-160, 1e-150, 1e-100, 1e-20, 1e-9, 1e-6),
+    *(1e6, 1e100, 1e150, 1e160, 1e200, 1e300),
+)
+_ZSCORE_REPEATS = (100.0, 1e4, 1e5)
+_ZSCORE_LONG = ((0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7), (0.0, 1.0, 10.0))
+# Constant samples: 0 / 0 (0.1: its rounded mean differs from it).
+_ZSCORE_CONSTANT = (
+    ((5.0,) * 10, 1.0),
+    ((0.1,) * 10, 1.0),
+    ((0.1,) * 3, 1.0),
+    ((-7.0,), 1.0),
+    ((0.1,), 1e4),
+    ((1e8 + 0.1,) * 6, 1.0),
+)
+
+
+def _zscore_samples(locs: tuple[float, ...]) -> list[tuple[tuple[float, ...], float]]:
+    return [(_skew_sample(n, loc, s), 1.0) for n in _ZSCORE_N for loc in locs for s in _SKEW_G1_S]
+
+
+def _zscore_grid() -> list[tuple[tuple[float, ...], float]]:
+    points = _zscore_samples((0.0,))
+    points += [(x, 1.0) for x in (_ZSCORE_BASE, (1.0, 2.0), (-2.0, -1.0, 0.0, 1.0, 2.0))]
+    points += [(tuple(s * v for v in _ZSCORE_BASE), 1.0) for s in (5e-324, *_ZSCORE_SCALES)]
+    points += [
+        (tuple(s * v for v in _skew_sample(10, 0.0, 0.3)), 1.0)
+        for s in (*_ZSCORE_SCALES, 2.0**1022)
+    ]
+    points += [(x, k) for x in _ZSCORE_LONG for k in _ZSCORE_REPEATS]
+    return [*points, *_ZSCORE_CONSTANT]
+
+
+def _zscore_offset_grid() -> list[tuple[tuple[float, ...], float]]:
+    locs = (10.0, 1e4, 1e8)
+    long = [tuple(loc + 0.37 * i for i in range(7)) for loc in locs]  # finding 106's sample
+    return _zscore_samples(locs) + [(x, k) for x in long for k in _ZSCORE_REPEATS]
+
+
+def _mp_zscore(x: list, _repeats) -> list[mpmath.mpf]:
+    """z_i = d_i / sqrt(m2) with the deviations d_i from the mean and their mean
+    square m2 in exact fractions (ddof = 0). Repeating the sample changes nothing."""
+    m2, _, d = _skew_moments(x)
+    sd = mpmath.sqrt(_mp_fraction(m2))
+    return [_mp_fraction(v) / sd for v in d]
+
+
+def _zscore_scales(x: tuple[float, ...], _repeats: float) -> dict[str, list[float]]:
+    """Rule C's scale |z_i| + mean_k |z_k|."""
+    z = [abs(v) for v in _mp_zscore(list(x), 1.0)]
+    mean = mpmath.fsum(z) / len(z)
+    return {"z": [float(v + mean) for v in z]}
+
+
+def _sc_zscore(x: list[float], repeats: float) -> list[float]:
+    return list(st.zscore(np.tile(x, int(repeats)))[: len(x)])
+
+
+_ZSCORE_SCALE = (
+    "z",
+    (
+        "|z_i| + mean_k |z_k|: the size of the value's deviation from the mean and of the mean of "
+        "the deviations, in units of the standard deviation. The inputs are exact, so a sound "
+        "evaluation subtracts a rounded mean, takes the mean of the deviations off as well (which "
+        "removes the first mean's error), and divides by the root of their mean square; each step "
+        "errs by a small multiple of 2^-53 times this (tested). How far the data lie from 0 is "
+        "not in the scale, as for skew"
+    ),
+)
+_ZSCORE_TOLERANCE = (
+    "Under rule C (|v - r| <= T max(|r|, s)): with the scale, a plain double evaluation that "
+    "scales the sample by a power of 2, subtracts the mean twice and adds with a compensated sum "
+    "is within 2^-51 max(|r|, s) at every point of zscore and zscore_offset (tested), so 1e-13, the "
+    "tolerance used where the conditioning is about 1, leaves a margin of more than 200. "
+)
+
+ZSCORE = Spec(
+    name="zscore",
+    description=(
+        "Standard scores z_i = (x_i - mean) / sd with the population standard deviation "
+        "(scipy.stats.zscore's default, ddof=0). The sample is x repeated `repeats` times, which "
+        "changes no score. Output: the scores of the first len(x) values"
+    ),
+    inputs=("x", "repeats"),
+    outputs=("z",),
+    scale_formulas=(_ZSCORE_SCALE,),
+    scale_fn=_zscore_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _ZSCORE_TOLERANCE
+        + "SciPy fails 14 points, every sample times 1e-160 or less (5e-324, 1e-300, "
+        "1e-200, 1e-160) or 1e160 or more (1e160, 1e200, 1e300, 2^1022), where the squares underflow or overflow: "
+        "NaN, all 0, or off by up to 1e-3; its worst error elsewhere is 2.4e-16. It gives "
+        "NaN at the constant samples"
+    ),
+    grid_description=(
+        "Not repeated: x_i = u_i + s u_i^2 with u_i = ((7919 i) mod 1000 - 500) / 1000, i = "
+        "0..n-1, s in {-3, 0.3, 3}, and u_i with 50 added to the first value, for n in {3, 5, 10, "
+        "30, 100}; (0, 1, 10); (1, 2); (-2, -1, 0, 1, 2); (0, 1, 10) and the n = 10, s = 0.3 sample "
+        "times 1e-300, 1e-200, 1e-160, 1e-150, 1e-100, 1e-20, 1e-9, 1e-6, 1e6, 1e100, 1e150, 1e160, "
+        "1e200, 1e300, the first also times 5e-324 and the second times 2^1022. Repeated 100, 1e4 "
+        "and 1e5 times: (0.1, 0.2, .., 0.7) and (0, 1, 10). Constant samples, where every score is "
+        "0 / 0 (tagged pole; one NaN per value recorded): 5 and 0.1 ten times, 0.1 three and 1e4 "
+        "times, -7 once, 100000000.1 six times"
+    ),
+    grid=_zscore_grid,
+    mpmath_fn=_mp_zscore,
+    scipy_name="scipy.stats.zscore",
+    scipy_fn=_sc_zscore,
+    input_tags=lambda x, _repeats: _skew_tags(x),
+    undefined_length=lambda x, _repeats: len(x),
+)
+
+ZSCORE_OFFSET = Spec(
+    name="zscore_offset",
+    description="Standard scores (as zscore) of samples far from 0 compared with their spread",
+    inputs=("x", "repeats"),
+    outputs=("z",),
+    scale_formulas=(_ZSCORE_SCALE,),
+    scale_fn=_zscore_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _ZSCORE_TOLERANCE + "The distance from 0 costs nothing that double precision forces "
+        "(owner, 2026-12-24: such data are judged strictly). A method that uses the rounded mean as "
+        "it is shifts every score by up to about |mean| 2^-53 / sd. A dataset of its own, so that "
+        "this loss is seen apart from zscore's results. SciPy is such a method and fails 34 points, by up to 8.9e-8 at loc = 1e8"
+    ),
+    grid_description=(
+        "Not repeated: x_i = loc + u_i + s u_i^2 with u_i = ((7919 i) mod 1000 - 500) / 1000, i = "
+        "0..n-1, s in {-3, 0.3, 3}, and loc + u_i with 50 added to the first value: n in {3, 5, 10, "
+        "30, 100}, loc in {10, 1e4, 1e8}. Repeated 100, 1e4 and 1e5 times: loc + 0.37 i, i = 0..6, "
+        "for the same loc"
+    ),
+    grid=_zscore_offset_grid,
+    mpmath_fn=_mp_zscore,
+    scipy_name="scipy.stats.zscore",
+    scipy_fn=_sc_zscore,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
@@ -18501,4 +18739,5 @@ ALL: tuple[Spec, ...] = (
     BUTTER, IIRFILTER, CHEBY2, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, CONVOLVE, CORRELATE, FFTCONVOLVE,
+    RANKDATA, ZSCORE, ZSCORE_OFFSET,
 )  # fmt: skip

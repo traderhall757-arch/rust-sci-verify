@@ -32,7 +32,7 @@ The generator assigns tags by fixed rules in code:
 
 | Tag | Rule | mpmath value recorded |
 |---|---|---|
-| `pole` | the function has a pole or is undefined at this input (per-function rule on the inputs) | `"nan"` (not evaluated); on array datasets `[]` for each array output (shared rule 3 under "Arrays") |
+| `pole` | the function has a pole or is undefined at this input (per-function rule on the inputs) | `"nan"` (not evaluated); on array datasets `[]`, or `"nan"` per element where the length is known, for each array output (shared rule 3 under "Arrays") |
 | `overflow` | the true value is finite but larger than the largest double | `"inf"` or `"-inf"` |
 | `unstable-reference` | mpmath at 50 and at 100 digits rounds to different doubles | the 50-digit value |
 | `near-threshold` | array datasets: a decision behind an exact output (a peak's prominence or threshold difference) is within rounding of its limit, so double precision cannot decide it (per-function rule; see "Arrays" below) | the exact decision |
@@ -139,16 +139,27 @@ Rules every array dataset shares:
    per element, NaN or an infinity accepted only at a tagged element, a
    finite value there crate wrong, a panic never accepted. Per-element tags
    are not used yet: a tag covers the whole point. A `pole` on an array
-   dataset means the whole result is undefined (for example `filtfilt` on a
-   signal not longer than its padding, where SciPy raises ValueError): the
-   generator records every array output as `[]` (a scalar output as
-   `"nan"`) with empty scales, and SciPy's ValueError there as the same
-   empty values. With nothing to compare, only an **error** is accepted
-   there; any value, even an empty one, and any panic are crate wrong. In
-   force since part 85; tested in `crates/harness/src/compare.rs`
-   (`an_undefined_array_point_accepts_only_an_error`) and
-   `reference/tests/test_generate.py`
-   (`test_undefined_array_points_record_empty_outputs`).
+   dataset means the whole result is undefined, in one of two ways:
+   - **No result of a known length** (for example `filtfilt` on a signal not
+     longer than its padding, where SciPy raises ValueError): the generator
+     records every array output as `[]` (a scalar output as `"nan"`) with
+     empty scales, and SciPy's ValueError there as the same empty values. With
+     nothing to compare, only an **error** is accepted there; any value, even
+     an empty one, and any panic are crate wrong. In force since part 85;
+     tested in `crates/harness/src/compare.rs`
+     (`an_undefined_array_point_accepts_only_an_error`) and
+     `reference/tests/test_generate.py`
+     (`test_undefined_array_points_record_empty_outputs`).
+   - **A known length, every element undefined** (`zscore` of constant data,
+     0 / 0 for each value; `rankdata` of a sample with a NaN): the generator
+     records one `"nan"` per element, with scale 0. An error is accepted, and
+     so is a result of that length whose elements are all NaN or infinite; a
+     finite element, another length and a panic are crate wrong. In force since
+     part 103 (`Spec.undefined_length`); tested in
+     `crates/harness/src/compare.rs`
+     (`undefined_elements_accept_nan_or_an_error_but_no_finite_value`) and
+     `reference/tests/test_generate.py`
+     (`test_undefined_array_points_of_known_length_record_nan_elements`).
 4. **Exact outputs and `near-threshold`.** Where a decision behind an exact
    output rests on a computed quantity (a prominence, a threshold
    difference) whose exact value is not a double and lies within 2^-52 times

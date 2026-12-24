@@ -44,8 +44,8 @@ subtracts a common value first and is right at every offset.
 ## Notes
 
 - Root cause: `ttest.rs` subtracts the two rounded means, and `src/utils/math.rs:10` takes each deviation from its rounded mean; at offset a each mean is off by up to
-  2^-53 a. The usual method, SciPy's too, but the inputs are exact and subtracting a common value first costs nothing (question 7 for the owner in
-  `docs/status.md`: judged strictly until decided).
+  2^-53 a. The usual method, SciPy's too, but the inputs are exact and subtracting a common value first costs nothing (such data are
+  judged strictly: owner, 2026-12-24, question 7 in `docs/status.md`).
 - Checklist step 2 (part 98): `_mp_ttest_ind` in `reference/rsv_reference/functions.py` (t^2 and the degrees of freedom in exact fractions),
   tested in `reference/tests/test_functions.py` against uncentred power sums of the samples written out in full, the integral of the t
   density, the one-way analysis of variance (F = t^2) and a plain double evaluation that stays inside the tolerance at every

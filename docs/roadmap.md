@@ -111,7 +111,7 @@ Milestones 7 (the statrs patch, step 1), 8 (signal, step 3) and 9 (special
 functions, step 2) are done; `docs/status.md` has a summary of each ("in
 sum").
 
-## Milestones 10 to 12 (2026-12-23)
+## Milestones 10 to 13 (2026-12-23)
 
 The owner asked for new milestones after Milestone 9, to run one part after
 the other without waiting for answers. Parts are done in this order. Numbers in
@@ -134,7 +134,7 @@ finding its tested mpmath route, so it can be approved.
 
 **Milestone 11: array functions** (step 4), judged by rule C.
 
-- **103:** `rankdata`, `zscore` (089, 106)
+- **103** (done): `rankdata`, `zscore` (089, 106)
 - **104:** `quad`, `dblquad` (090, 109)
 - **105:** `trapezoid`, `simpson` (107)
 - **106:** `CubicSpline`, `PchipInterpolator`, `interp1d` (096, 111)
@@ -156,10 +156,32 @@ crate's authors (rule 8 in `CLAUDE.md`).
 - **116:** a proposal of judging rules for solvers and random draws
 - **117:** wrap-up
 
+**Milestone 13: the owner's answers of 2026-12-24** (the eight questions, "Go
+with your picks"; `docs/status.md`, "Decisions recorded"). After part 117, in
+this order. The parts that change how points are judged (118 and 119) write it
+into `docs/conventions.md` as a "Checks changed" item of their own PR.
+
+- **118:** functions next to their zeros (questions 1 and 2): `wofz` in the
+  lower half plane, complex `loggamma` and `lambert_w` near its branch point,
+  judged as one complex number; `polygamma` at negative x without the points
+  right beside its zeros; `logsumexp` near 0, judged against its largest input
+- **119:** a dataset for the resampler of rubato (question 3, draft finding
+  098), with a limit from its filter's documented accuracy
+- **120:** less used crates, one only where every crate checked so far is wrong
+  on ordinary data (question 8)
+- **121:** the held statrs patch (question 5), special functions: `ln_beta`,
+  `beta`, `binomial`, `logistic`, `logit`, `ln_gamma` at subnormal x (115, 139,
+  153, 084, 142, 150)
+- **122:** the statrs patch, densities: gamma (with chi-squared and Erlang),
+  Student's t, beta (082, 083, 162, 163, 164)
+- **123:** the statrs patch, the small fixes: the multivariate normal density
+  (137, 211), the variance of Student's t (212), `geometric_mean` (118),
+  `skewness` (102); then one combined patch, still held (rule 8)
+
 The signal fixes come before step 5 (solvers and random draws), because step 5
 cannot start until the owner has chosen the judging rules that part 116
-proposes. Step 6 (missing special functions) stays last. Open decisions are in
-`docs/status.md`, "Questions for the owner".
+proposes. Step 6 (missing special functions) stays last. Open decisions are
+collected in `docs/status.md`, "Questions for the owner" (none now).
 
 ## Phase C: special functions
 

@@ -80,6 +80,15 @@ Every **following line** is one point:
   {"in":{"n":[2.0],"wn":[0.3],"btype":[0.0],"padlen":[6.0],"x":[-0.483,-0.439,-0.395,-0.351,-0.307,-0.263]},
    "mpmath":{"y":[]},"scipy":{"y":[]},"scale":{"y":[]},"tags":["pole"]}
   ```
+
+  Where the result has a known length and every element is undefined, each
+  array output has one `"nan"` per element instead, with scale 0 (a `Spec` with
+  `undefined_length`). Example (`zscore` of a constant sample):
+
+  ```json
+  {"in":{"x":[0.1,0.1,0.1],"repeats":[1.0]},"mpmath":{"z":["nan","nan","nan"]},
+   "scipy":{"z":["nan","nan","nan"]},"scale":{"z":[0.0,0.0,0.0]},"tags":["pole"]}
+  ```
 - Hypothesis tests already use this: a sample is a vector input and the test
   has two scalar outputs, e.g. `ttest_1samp` with inputs `x` (the sample),
   `mu`, `alternative` and outputs `statistic` and `pvalue`. In

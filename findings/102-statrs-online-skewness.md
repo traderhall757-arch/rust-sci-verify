@@ -65,7 +65,7 @@ tests, which is right at every scale and offset.
   (2) the same line returns 0 for constant data; (3) the running mean (`:162`) is rounded at every step, and
   its error enters m3 to first order.
 - The draft (part 63b) had called the 0 for constant data a convention difference; by `docs/conventions.md` a finite
-  value where a function is undefined is crate wrong (as findings 003, 018 and 170; question 6 for the owner in
+  value where a function is undefined is crate wrong (as findings 003, 018 and 170; question 6, decided 2026-12-24, in
   `docs/status.md`). It had also called offset data right, because its allowance was four times SciPy's
   own error; the repository's rules give no allowance from SciPy.
 - Checklist step 2 (part 97): `_mp_skew` in `reference/rsv_reference/functions.py` (exact rational
