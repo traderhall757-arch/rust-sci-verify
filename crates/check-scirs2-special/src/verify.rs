@@ -347,6 +347,15 @@ fn scirs2_special_matches_reference() {
             }],
         }
         .run(|p| Outcome::scalar(scirs2_special::ellipk(p.scalar("m")))),
+        Check {
+            function: "scirs2_special::gammainccinv",
+            dataset: "gamma_isf",
+            expected: &[Expected {
+                finding: "202-scirs2-special-gammainccinv-subnormal",
+                points: expected::GAMMAINCCINV,
+            }],
+        }
+        .run(|p| outcome(scirs2_special::gammainccinv(p.scalar("a"), p.scalar("q")))),
     ];
     finish("scirs2-special", &results);
 }

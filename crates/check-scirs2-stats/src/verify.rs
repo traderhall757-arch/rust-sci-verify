@@ -5,6 +5,7 @@ use scirs2_stats::distributions::{Beta, ChiSquare, Gamma, Normal, StudentT};
 use scirs2_stats::error::StatsResult;
 use scirs2_stats::spectral_density::{Window, periodogram};
 use scirs2_stats::tests::ttest::{Alternative, ttest_ind};
+use scirs2_stats::traits::ContinuousCDF;
 use scirs2_stats::{
     chi2_independence, chi2_yates, kendalltau, linregress, pearsonr, skew, spearmanr, wilcoxon,
     wilcoxon_signed_rank,
@@ -216,6 +217,38 @@ fn scirs2_stats_matches_reference() {
         .run(|p| {
             let d = Beta::new(p.scalar("a"), p.scalar("b"), 0.0, 1.0);
             scalar(d.map(|d| d.pdf(p.scalar("x"))))
+        }),
+        Check {
+            function: "scirs2_stats::distributions::Gamma::isf",
+            dataset: "gamma_isf",
+            expected: &[Expected {
+                finding: "202-scirs2-special-gammainccinv-subnormal",
+                points: expected::GAMMA_ISF,
+            }],
+        }
+        .run(|p| scalar(Gamma::new(p.scalar("a"), 1.0, 0.0).and_then(|d| d.isf(p.scalar("q"))))),
+        Check {
+            function: "scirs2_stats::distributions::ChiSquare, ContinuousCDF::isf",
+            dataset: "chi2_isf",
+            expected: &[Expected {
+                finding: "200-scirs2-stats-chi-square-isf",
+                points: expected::CHI2_ISF,
+            }],
+        }
+        .run(|p| {
+            scalar(ChiSquare::new(p.scalar("df"), 0.0, 1.0).and_then(|d| d.isf(p.scalar("q"))))
+        }),
+        Check {
+            function: "scirs2_stats::distributions::Beta, ContinuousCDF::isf",
+            dataset: "beta_isf",
+            expected: &[Expected {
+                finding: "201-scirs2-stats-beta-isf",
+                points: expected::BETA_ISF,
+            }],
+        }
+        .run(|p| {
+            let d = Beta::new(p.scalar("a"), p.scalar("b"), 0.0, 1.0);
+            scalar(d.and_then(|d| d.isf(p.scalar("q"))))
         }),
         Check {
             function: "scirs2_stats::pearsonr",

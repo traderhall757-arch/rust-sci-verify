@@ -1853,3 +1853,42 @@ anofox-statistics 0.10.1, and the other full match with that many functions, sci
   rank 73 to 21 (12.0), through 184 alone (question 6 for the owner). `chi2_contingency` stays at 3 (9.0).
 - The total goes from 818.1 to 836.1 and step 1 (statistics and distributions) from 449.0 to 467.0, still 52 rows. The order of the steps is
   unchanged.
+
+## Part 99: datasets for the inverse survival functions
+
+Part 99 (Milestone 10, roadmap step 1) built datasets for `f.isf` (`f_isf`, 1,127 points), `gamma.isf` (`gamma_isf`, 368), `chi2.isf`
+(`chi2_isf`, 345), `beta.isf` (`beta_isf`, 1,127) and `binom.isf` (`binom_isf`, 1,277), with q from the smallest double 5e-324 to 1. It checked the
+matched crates of the five rows, xsf 0.7.0 and cdflib 0.4.4 (new `check-cdflib`), and three crates that were already in the build:
+spec_math 0.1.6, scirs2-special 0.6.6 and scirs2-stats 0.6.6.
+
+| Dataset | xsf | cdflib | Others |
+|---|---|---|---|
+| `f_isf` | no isf | wrong at 677 (086) | none |
+| `gamma_isf` | wrong at 19, subnormal q only (116) | wrong at 73 (199) | spec_math `igamci` wrong at 22 (203); scirs2-special `gammainccinv` and scirs2-stats `Gamma::isf` at 27, subnormal q only (202) |
+| `chi2_isf` | wrong at 17, subnormal q only (085) | wrong at 265 (196) | spec_math `chdtri` wrong at 17, subnormal q only (203); scirs2-stats `ChiSquare` at 304 (200) |
+| `beta_isf` | wrong at 19, subnormal q only (135) | wrong at 1,006 (197) | scirs2-stats `Beta` wrong at 680 (201) |
+| `binom_isf` | no isf | wrong at 509 (198) | none |
+
+- **The one to know: 200 (high).** scirs2-stats's chi-squared isf gives wrong critical values at ordinary inputs: 13.58 instead of 18.31 for 10
+  degrees of freedom at 5%.
+- **Drafts 085, 086, 116 and 135 are approved.** 116 is corrected from high to low: only subnormal q is affected, which findings 147 and 150 grade as low, as
+  do 085 and 135. 085, 116 and 135 reach 4e-4 to 7e-4, more than the drafts had found. 086 stays high; its largest errors have a cause of their own:
+  a product of two function values underflows for q below 2.2e-162, and the search loses its bracket.
+- **New, cdflib:** 196 (high: chi-squared, as 086), 197 (high: beta, an absolute error of up to 5e-9 and errors at tiny q), 198 (high: binomial, no answer
+  for n below 5 or p = 0, far off at tiny q; the spot check of part 63 had passed it), 199 (medium: gamma, an error for q below 2.2e-298).
+- **New, others:** 200, 201 (high: scirs2-stats `Beta` loses small q), 202 and 203 (low: subnormal q).
+- **What to use:** xsf for gamma (`gammainccinv`), chi-squared (`chdtri`) and beta (`betainccinv`): right at every q from 2.2e-308 to 1. For F,
+  1 / `xsf::fdtri(d2, d1, q)`, which failed 1 of 800 random points (by 2.9e-13) in a scratch scan; it has no dataset check of its own here. For the binomial,
+  cdflib's `inverse_ccdf` rounded up, with 0 for "answer below 0", for n from 5 to 1e6, 0 < p < 1 and 1e-161 < q < 1.
+- **SciPy** fails 386 points of `f_isf` and 243 of `binom_isf`: for these two it inverts the cdf at the rounded 1 - q, so `f.isf` is infinite for
+  q <= 1e-20 and has relative errors of up to 3.3e-7 at q = 1e-10. It fails 22, 17 and 55 of the gamma, chi-squared and beta points, nearly all at subnormal q.
+- Not covered: `norm.isf` and `t.isf` (spot checks passed, no dataset); shapes above 1e6 for gamma, 1e5 for chi-squared, beta and F, and 1e8
+  trials; xsf's gamma isf at shape 1e10 was checked at 8 values of q >= 1/2 only (all right, finding 116); infinite or NaN arguments; the location and scale
+  parameters; cdflib's cdfs, densities and parameter searches; its real-valued binomial answer, judged only after rounding up; `ppf` of scirs2-stats's `ChiSquare`, which has the formula of finding 200.
+
+### Effect on the scores
+
+- The five rows go to basis `dataset here, crate wrong` and next step `fix (verified)`; 75 rows, worth 643.0, now have that next step.
+- `gamma.isf` (1 package) goes from gap 3 to 1 and from rank 89 to 115 (1.0), because 116 is low; `binom.isf` (1) goes from gap 1 to 3 and from rank 114 to 87
+  (3.0), through 198. `f.isf` stays at 9.0 (rank 35), `chi2.isf` at 2.0 (101) and `beta.isf` at 1.0 (113).
+- The two changes cancel: the total stays 836.1 and step 1 (statistics and distributions) 467.0, still 52 rows. The order of the steps is unchanged.

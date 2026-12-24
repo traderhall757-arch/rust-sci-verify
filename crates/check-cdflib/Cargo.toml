@@ -1,0 +1,23 @@
+[package]
+name = "check-cdflib"
+version = "0.1.0"
+description = "Verification of the cdflib crate against mpmath and SciPy reference data"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+harness.workspace = true
+# Exact pin: a new cdflib release is checked by the weekly job first, then
+# adopted here in its own pull request. cdflib (MIT) is a Rust translation
+# of the CDFLIB Fortran routines.
+cdflib = "=0.4.4"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "check"
+
+[lints]
+workspace = true

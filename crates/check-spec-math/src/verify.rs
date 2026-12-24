@@ -1,5 +1,6 @@
 use harness::{Check, Expected, Outcome, Point, finish};
 use spec_math::Fresnel;
+use spec_math::cephes64::{chdtri, igamci};
 
 use crate::expected;
 
@@ -46,6 +47,24 @@ fn spec_math_matches_reference() {
             }],
         }
         .run(fresnel_c),
+        Check {
+            function: "spec_math::cephes64::igamci",
+            dataset: "gamma_isf",
+            expected: &[Expected {
+                finding: "203-spec_math-igamci",
+                points: expected::IGAMCI,
+            }],
+        }
+        .run(|p| Outcome::scalar(igamci(p.scalar("a"), p.scalar("q")))),
+        Check {
+            function: "spec_math::cephes64::chdtri",
+            dataset: "chi2_isf",
+            expected: &[Expected {
+                finding: "203-spec_math-igamci",
+                points: expected::CHDTRI,
+            }],
+        }
+        .run(|p| Outcome::scalar(chdtri(p.scalar("df"), p.scalar("q")))),
     ];
     finish("spec_math", &results);
 }

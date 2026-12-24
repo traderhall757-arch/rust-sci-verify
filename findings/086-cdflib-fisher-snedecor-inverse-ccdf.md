@@ -3,11 +3,8 @@
 - **Crate / version:** cdflib 0.4.4 (`FisherSnedecor::new(d1, d2).inverse_ccdf(q)`)
 - **Severity:** high (silently wrong: 0 instead of 2.5e-20 at q = 1 - 1e-10; 1957.5 instead
   of 466.0 at q = 1e-300)
-- **Status:** draft (part 63 spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** every q: relative errors 1e-11 to 5e-7 in the bulk (by design, the
-  search tolerance is 1e-8); 0 once 1 - q is below the absolute tolerance 1e-10; errors of
-  2% to 300% for q below about 1e-100. `Err(AnswerAboveUpperBound)` where the true value
-  exceeds 1e300 is acceptable (overflow).
+- **Status:** approved (Claude, checklist complete, 2026-12-24; draft from part 63, 2026-12-11, corrected in part 99: the large errors start at q = 2.2e-162 and have a cause of their own, and an error for an answer above 1e300 is crate wrong)
+- **Affected inputs:** nearly every q: relative errors with a median of 6e-12 and up to 1e-8 in the bulk (by design, the search tolerance is 1e-8); 0 or no right digit for answers below about 1e-10, the search's absolute tolerance; errors of 0.03% to a factor of 4.8 for q below about 2.2e-162; an error (`AnswerAboveUpperBound`) for answers between 1e300, the search's upper end, and the largest double.
 
 ## Reproduction
 
@@ -39,11 +36,25 @@ mpmath: x = (d2/d1) e^-s with s = `_mp_betaincinv_logit(d2/2, d1/2, q)` (the rou
 
 ## Notes
 
-- Root cause: `src/dist/fisher_snedecor.rs:9-11` (ATOL = 1e-10, TOL = 1e-8) and the
+- Root cause, most errors: `src/dist/fisher_snedecor.rs:9-11` (ATOL = 1e-10, TOL = 1e-8) and the
   `dstinv`/`dinvr` search at `:347-351`: a relative tolerance of 1e-8 on x and an absolute
-  tolerance on cum - p, which accepts x = 0 once p = 1 - q < ATOL and accepts badly wrong x
-  at tiny q. This is CDFLIB's design, faithfully translated.
-- Off-grid (scratch scan, `default_rng(63)`): d1, d2 = 10^U(-1, 6), q = 10^U(-300, 0) or
-  1 - 10^U(-15, -0.3), 80 points: 64 errors above 1e-13, 30 above 1e-6 (5 of them the
-  acceptable overflow error); median 6.9e-10.
+  tolerance on cum - p, which accepts x = 0 where the answer is below ATOL. This is CDFLIB's design, faithfully translated.
+- Root cause, tiny q (part 99): the stepping search hands over to a bracketing root search (`src/search/dzror.rs:228`),
+  which tests whether two function values have the same sign by `0 <= fc * fb`. For q below about 2.2e-162, the square
+  root of the smallest double, the product underflows to 0, the bracket is lost, and the search ends at a point it had only
+  stepped to (1957.4999902125 again and again). Confirmed with a scratch copy that compares the signs themselves: the errors at
+  q from 1e-310 to 1e-300 fall to at most 0.2% on the dataset (in the second scan below: median 1e-9, worst 3%). Findings 196 to 198 share this cause.
+- Off-grid, part 63 (scratch scan, `default_rng(63)`): d1, d2 = 10^U(-1, 6), q = 10^U(-300, 0) or
+  1 - 10^U(-15, -0.3), 80 points: 64 errors above 1e-13, 30 above 1e-6 (5 of them an
+  error where the answer overflows, which the conventions accept); median 6.9e-10.
 - Gap-map row `scipy.stats.f.isf`.
+- Checklist step 2 (part 99): `_mp_f_isf` in `reference/rsv_reference/functions.py`, tested in `reference/tests/test_functions.py`
+  against the closed forms for d1 = 2, d2 = 2 and d1 = d2 = 1, the separate `f_sf` route and the reciprocal of `f_ppf`.
+- On `f_isf` 677 of 1,127 points fail; lists `F_TINY` (140), `F_RANGE` (12) and `F_SEARCH` (525) in
+  `crates/check-cdflib/src/expected.rs`.
+- Off-grid, part 99 (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance): seed 9905, 500 points, d1, d2 = 10^U(-0.3, 5), q normal: 10^U(-307.6, -0.3), 10^U(-20, -0.3) and 1 - 10^U(-15, -0.3): 378 fail. Seed 9906, 300 points,
+  q = 10^U(-307.6, -100): 263 fail. All 265 points of both with q < 2.2e-162 and an answer below 1e300 are off by more than 0.02%.
+- A right way to the F isf with crates checked here: 1 / `xsf::fdtri(d2, d1, q)`, because 1/X has the F(d2, d1) distribution. In
+  the same scans it fails 1 of 800 points (2.9e-13 off); on the dataset it is off at subnormal q, as findings 085, 116 and 135,
+  4.6e-12 off at one point with q = 2^-1022, and 2.0e-13 to 4.7e-13 off at six with d1 = 1e5 and q from 0.9 to 0.99999.
+- No patch is written here; nothing was sent to the crate's authors.
