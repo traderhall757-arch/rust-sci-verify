@@ -12749,3 +12749,329 @@ def test_interpolation_scipy_columns_are_as_the_tolerance_reasons_say():
         errors.sort()
         assert sum(e > head["tolerance"]["rel"] for e in errors) == failing, name
         assert 0.9 * worst < errors[len(errors) - failing - 1] < worst, name
+
+
+# --- FITPACK's splines (part 107) ---------------------------------------------------
+
+
+def _lsq_by_truncated_powers(x, columns, w, inner, k, xq):
+    """The least-squares spline as sum a_j q^j + sum b_j (q - t_j)_+^k, in units of the data's
+    range from the first data point: no B-splines and no pieces. Row exchanges, exact fractions."""
+    x, w, inner, xq = ([Fraction(v) for v in part] for part in (x, w, inner, xq))
+    start, width = x[0], x[-1] - x[0]
+
+    def row(q):
+        q = (q - start) / width
+        knots = [(t - start) / width for t in inner]
+        return [q**j for j in range(k + 1)] + [
+            (q - t) ** k if q > t else Fraction(0) for t in knots
+        ]
+
+    a = [row(q) for q in x]
+    n = len(a[0])
+    normal = [
+        [sum(v * v * r[i] * r[j] for r, v in zip(a, w, strict=True)) for j in range(n)]
+        for i in range(n)
+    ]
+    out = []
+    for y in columns:
+        rhs = [
+            sum(v * v * r[i] * Fraction(b) for r, v, b in zip(a, w, y, strict=True))
+            for i in range(n)
+        ]
+        c = _dense_solve(normal, rhs)
+        out += [sum(u * v for u, v in zip(c, row(q), strict=True)) for q in xq]
+    return out
+
+
+def _fit_problem(spec, point):
+    """(x, columns, w, all knots, k, xq) of a point in exact fractions."""
+    problem = functions._curve_problem if "s" in spec.inputs else functions._knots_problem
+    return problem(*point)
+
+
+_FITS = (
+    functions.LSQ_SPLINE,
+    functions.LSQ_SPLINE_EXTRAPOLATE,
+    functions.UNIVARIATE_SPLINE,
+    functions.UNIVARIATE_SPLINE_EXTRAPOLATE,
+    functions.SPLPREP,
+    functions.SPLPREP_KNOTS,
+)
+
+
+@pytest.mark.parametrize("spec", _FITS, ids=lambda s: s.name)
+def test_fitted_splines_match_the_truncated_power_basis(spec):
+    with mpmath.workdps(60):
+        for point in spec.grid():
+            x, columns, w, knots, k, xq = _fit_problem(spec, point)
+            inner = knots[k + 1 : -k - 1]
+            want = _lsq_by_truncated_powers(x, columns, w, inner, k, xq)
+            for g, v in zip(spec.mpmath_fn(*point), want, strict=True):
+                assert _same_value(g, v), (spec.name, point)
+
+
+def test_interpolating_fits_use_fitpacks_knots_and_meet_the_data():
+    seen = set()
+    for x, y, w, k, s, xq in functions.UNIVARIATE_SPLINE.grid():
+        knots = functions._curve_problem(x, y, w, k, s, xq)[3][int(k) : -int(k)]
+        if 1e-100 < x[-1] - x[0] < 1e100:
+            fitpack = functions.sp.UnivariateSpline(x, y, w=w, k=int(k), s=s).get_knots()
+            assert [float(v) for v in knots] == list(fitpack), (x, k, s)
+            seen.add((k, s))
+        if s == 0:
+            values = functions._mp_smoothing_spline(x, y, w, k, s, x)
+            assert [to_f64(v) for v in values] == list(y)
+    assert len(seen) == 10
+
+
+def test_the_two_kinds_of_s_without_a_choice_of_knots():
+    x, y, w = (0.0, 1.0, 2.0, 3.0, 4.0), (0.0, 1.0, 0.0, 1.0, 0.0), (1.0,) * 5
+    fx, fy = functions._exact(x), [functions._exact(y)]
+    line = Fraction(6, 5)  # the residual sum about the line y = 2/5
+    assert functions._residual_sum(fx, fy, fx[1:2] * 5, functions._full_knots(fx, (), 1), 1) == line
+    assert functions._smoothing_knots(fx, fy, fx[1:2] * 5, 1, line) == []
+    assert functions._smoothing_knots(fx, fy, fx[1:2] * 5, 1, Fraction(0)) == [1, 2, 3]
+    assert functions._smoothing_knots(fx, fy, fx[1:2] * 5, 2, Fraction(0)) == [
+        Fraction(3, 2),
+        Fraction(5, 2),
+    ]
+    with pytest.raises(ValueError, match="needs inner knots"):
+        functions._smoothing_knots(fx, fy, fx[1:2] * 5, 1, line - Fraction(1, 10**20))
+    with pytest.raises(ValueError, match="needs no inner knots"):
+        functions._mp_smooth(x, y, w, 1.0, 0.61)
+    assert functions._mp_smooth(x, y, w, 1.0, 0.59) == list(y)
+
+
+def test_the_fit_scale_is_the_sum_over_unit_data():
+    # Each g_i from its own fit; the largest difference of the neighbours; |y_1|.
+    x, y, w, t, k, xq = functions.LSQ_SPLINE.grid()[2]
+    size = functions.LSQ_SPLINE.scale_fn(x, y, w, t, k, xq)["y"]
+    n = len(x)
+    kernel = [
+        functions._mp_knots_spline(x, [float(i == j) for j in range(n)], w, t, k, xq)
+        for i in range(n)
+    ]
+    step = [max(abs(v - y[0]) for v in y[max(i - 1, 0) : i + 2]) for i in range(n)]
+    for j, s in enumerate(size):
+        want = abs(y[0]) + sum(abs(g[j]) * d for g, d in zip(kernel, step, strict=True))
+        assert want <= s <= 1.02 * want
+
+
+def _double_basis(knots, k, q):
+    """The B-splines' values at q in double arithmetic (de Boor's recurrence)."""
+    n = len(knots) - k - 1
+    i = max(j for j in range(k, n) if j == k or knots[j] <= q)
+    values = [1.0]
+    for d in range(1, k + 1):
+        new = [0.0] * (d + 1)
+        for r, b in enumerate(values):
+            j = i - d + 1 + r
+            c = b / (knots[j + d] - knots[j])
+            new[r] += (knots[j + d] - q) * c
+            new[r + 1] += (q - knots[j]) * c
+        values = new
+    out = functions.np.zeros(n)
+    out[i - k : i + 1] = values
+    return out
+
+
+def _double_fit(x, columns, w, knots, k, xq):
+    """Householder QR with the rows sorted by size and column exchanges (Cox and Higham, BIT 38,
+    1998: for weights of different size), on the data moved by their first value."""
+    from scipy import linalg  # after rsv_reference, which pins NumPy
+
+    x, w, knots, xq = ([float(v) for v in part] for part in (x, w, knots, xq))
+    a = functions.np.array([_double_basis(knots, k, q) * v for q, v in zip(x, w, strict=True)])
+    order = functions.np.argsort(-functions.np.abs(a).max(axis=1), kind="stable")
+    q, r, columns_at = linalg.qr(a[order], mode="economic", pivoting=True)
+    out = []
+    for y in columns:
+        moved = functions.np.array([float(v) - float(y[0]) for v in y]) * functions.np.array(w)
+        c = functions.np.zeros(len(columns_at))
+        c[columns_at] = linalg.solve_triangular(r, q.T @ moved[order])
+        out += [_double_basis(knots, k, v) @ c + float(y[0]) for v in xq]
+    return out
+
+
+def test_a_plain_double_fit_stays_well_within_the_tolerance():
+    for spec in _FITS:
+        worst = 0.0
+        for point in spec.grid():
+            exact = [to_f64(v) for v in spec.mpmath_fn(*point)]
+            got = _double_fit(*_fit_problem(spec, point))
+            rows = zip(got, exact, spec.scale_fn(*point)["y"], strict=True)
+            worst = max(worst, *(abs(v - r) / max(abs(r), s) for v, r, s in rows))
+        assert 1e-17 < worst < 2e-14, (spec.name, worst)
+        assert "stays within 2e-14" in spec.tolerance_reason
+
+
+def _fit_condition(x, columns, w, knots, k, xq):
+    """How far relative errors of size 1 in every entry of the least-squares problem move the
+    values, in units of the scale (Bjorck, BIT 31, 1991): |b| |G^-1| (|A|' W^2 |r| + |A' W^2| (|A|
+    |c| + |y|)) + |b| |c| with G = A' W^2 A, the data moved by their first value."""
+    mp_ = functions._mp_fraction
+    basis = functions._SplineBasis(knots, k)
+    exact = [basis.row(q) for q in x]
+    rows = [{j: mp_(v) for j, v in r.items()} for r in exact]
+    squares = [mp_(v * v) for v in w]
+    n = basis.count
+    unit = [[mpmath.mpf(i == j) for j in range(n)] for i in range(n)]
+    inverse = functions._solve_rows(functions._normal_equations(rows, [mp_(v) for v in w]), unit)
+    moved = [[v - y[0] for v in y] for y in columns]
+    c = functions._fit_coefficients(exact, w, moved)
+    scale = functions._fit_scales(x, moved, w, knots, k, xq)
+    worst = 0.0
+    for d, y in enumerate(moved):
+        terms = [[mp_(v * c[j][d]) for j, v in r.items()] for r in exact]
+        left = [abs(mp_(v) - mpmath.fsum(e)) for v, e in zip(y, terms, strict=True)]
+        size = [abs(mp_(v)) + mpmath.fsum(map(abs, e)) for v, e in zip(y, terms, strict=True)]
+        normal = [mpmath.mpf(0)] * n
+        for r, v, e in zip(rows, squares, left, strict=True):
+            for j, b in r.items():
+                normal[j] += abs(b) * v * e
+        for q, s in zip(xq, scale[d * len(xq) :], strict=False):
+            b = {j: mp_(v) for j, v in basis.row(q).items()}
+            z = [mpmath.fsum(v * inverse[j][i] for j, v in b.items()) for i in range(n)]
+            total = mpmath.fsum(abs(u) * v for u, v in zip(z, normal, strict=True))
+            total += mpmath.fsum(abs(v * mp_(c[j][d])) for j, v in b.items())
+            for r, v, e in zip(rows, squares, size, strict=True):
+                total += abs(mpmath.fsum(z[j] * a for j, a in r.items())) * v * e
+            worst = max(worst, float(total / s) if s else 0.0)
+    return worst
+
+
+@pytest.mark.parametrize(
+    ("spec", "stated", "bound"),
+    list(zip(_FITS, (13.5, 6.5, 30.5, 13, 15, 7), (1.5e-14, 7.3e-15, 3.4e-14, 1.5e-14, 1.7e-14, 7.8e-15), strict=True)),
+    ids=lambda v: getattr(v, "name", None),
+)  # fmt: skip
+def test_the_condition_of_the_fits_is_as_the_tolerance_reasons_say(spec, stated, bound):
+    with mpmath.workdps(40):
+        seen = max(_fit_condition(*_fit_problem(spec, p)) for p in spec.grid())
+    assert 0.95 * stated < seen < 0.995 * stated, seen
+    assert f"{stated} at most on this grid, so {bound:.1e}" in spec.tolerance_reason
+    assert 10 * 2.0**-53 * stated < bound < spec.tolerance
+
+
+def test_chord_points_have_scipys_default_parameters():
+    _, u = functions.sp.splprep(functions._columns(functions._CHORD_POINTS, 8), k=3, s=0)
+    assert list(u) == list(functions._CHORDS)
+
+
+def _exact_smoothing_spline(x, columns, w, k, s, inner):
+    """FITPACK's smoothing spline on given inner knots (Dierckx): the smallest sum of squared
+    jumps of the k-th derivative at the knots with a residual sum of exactly s, by bisection in
+    log p of jumps + p residuals. Returns the function and the residual sum reached."""
+    x, w, inner = ([mpmath.mpf(v) for v in part] for part in (x, w, inner))
+    knots = [x[0]] * (k + 1) + inner + [x[-1]] * (k + 1)
+    basis = functions._SplineBasis(knots, k)
+    rows = [basis.row(q) for q in x]
+    data = functions._normal_equations(rows, w)
+
+    def top(i):  # k! times the leading coefficients of the B-splines on the piece from t_i
+        basis.row((knots[i] + knots[i + 1]) / 2)
+        return {i - k + r: b[k] for r, b in enumerate(basis.pieces[i])}
+
+    jumps = []
+    for i in range(k + 1, k + 1 + len(inner)):
+        after, before = top(i), top(i - 1)
+        jumps.append({j: after.get(j, 0) - before.get(j, 0) for j in after | before})
+    rough = functions._normal_equations(jumps, [mpmath.mpf(1)] * len(jumps))
+
+    def solve(log_p):
+        p = mpmath.exp(log_p)
+        both = [
+            {j: a.get(j, 0) + p * b.get(j, 0) for j in a | b}
+            for a, b in zip(rough, data, strict=True)
+        ]
+        rhs = [[mpmath.mpf(0)] * len(columns) for _ in range(basis.count)]
+        for i, (r, v) in enumerate(zip(rows, w, strict=True)):
+            for j, b in r.items():
+                for d, y in enumerate(columns):
+                    rhs[j][d] += p * v * v * b * y[i]
+        c = functions._solve_rows(both, rhs)
+
+        def curve(q):
+            row = basis.row(mpmath.mpf(q))
+            return [mpmath.fsum(v * c[j][d] for j, v in row.items()) for d in range(len(columns))]
+
+        left = mpmath.fsum(
+            (v * (y[i] - e)) ** 2
+            for i, (q, v) in enumerate(zip(x, w, strict=True))
+            for y, e in zip(columns, curve(q), strict=True)
+        )
+        return curve, left
+
+    low, high = mpmath.mpf(-40), mpmath.mpf(60)
+    for _ in range(110):
+        middle = (low + high) / 2
+        low, high = (middle, high) if solve(middle)[1] > s else (low, middle)
+    return solve(high)
+
+
+def test_smoothing_splines_are_as_accurate_as_the_smooth_datasets_say():
+    # The bound, exactly, at every data point of every grid point; then FITPACK's own smoothing
+    # spline without its 0.1%, solved on SciPy's knots, for some of them.
+    for spec in (functions.UNIVARIATE_SPLINE_SMOOTH, functions.SPLPREP_SMOOTH):
+        for number, (x, points, w, k, s) in enumerate(spec.grid()):
+            columns = functions._columns(points, len(x))
+            most = max(
+                Fraction(1001, 1000) * Fraction(s) / (Fraction(v) * Fraction(p)) ** 2
+                for y in columns
+                for v, p in zip(w, y, strict=True)
+            )
+            assert Fraction(998, 10**6 * 1000) < most < Fraction(1, 10**6)
+            if number % 7:
+                continue
+            k = int(k)
+            tck, _ = functions.sp.splprep(columns, w=w, u=x, k=k, s=s)
+            inner = tck[0][k + 1 : -k - 1]
+            assert len(inner) > 0
+            with mpmath.workdps(30):
+                curve, left = _exact_smoothing_spline(x, columns, w, k, s, inner)
+                assert abs(left / s - 1) < 1e-20
+                for i, q in enumerate(x):
+                    for y, v in zip(columns, curve(q), strict=True):
+                        assert abs(v / y[i] - 1) < spec.tolerance
+
+
+def test_the_smoothing_spline_of_finding_103():
+    x = [i / 2 for i in range(21)]
+    y = [math.sin(v) for v in x]
+    inner = functions.sp.UnivariateSpline(x, y, s=0.01).get_knots()[1:-1]
+    assert list(inner) == [1.5, 2.5, 5.0, 7.5]
+    with mpmath.workdps(30):
+        curve, _ = _exact_smoothing_spline(x, [y], [1.0] * 21, 3, 0.01, inner)
+        assert abs(curve(2.25)[0] - mpmath.mpf("0.7392126764716164")) < 1e-15
+
+
+def test_fitted_spline_scipy_columns_are_as_the_tolerance_reasons_say():
+    for name, failing, worst in (
+        ("lsq_spline", 1, 2.6e-14),
+        ("lsq_spline_extrapolate", 3, 2.4e-14),
+        ("univariate_spline", 0, 2.1e-15),
+        ("univariate_spline_extrapolate", 1, 1.7e-15),
+        ("univariate_spline_smooth", 0, 9e-4),
+        ("splprep", 0, 1.9e-15),
+        ("splprep_knots", 1, 6.4e-14),
+        ("splprep_smooth", 0, 6e-4),
+    ):
+        lines = (DATA_DIR / f"{name}.jsonl").read_text().splitlines()
+        head, points = json.loads(lines[0]), [json.loads(v) for v in lines[1:]]
+        errors = sorted(
+            max(
+                0.0 if v == r else abs(v - r) / max(abs(r), s)
+                for v, r, s in zip(p["scipy"]["y"], p["mpmath"]["y"], p["scale"]["y"], strict=True)
+            )
+            for p in points
+        )
+        assert sum(e > head["tolerance"]["rel"] for e in errors) == failing, name
+        assert 0.9 * worst < errors[len(errors) - failing - 1] < worst, name
+        reason = head["tolerance"]["reason"]
+        size = f"{worst:.2g}".replace("0.0009", "9e-4").replace("0.0006", "6e-4")
+        if failing:
+            assert f"SciPy fails {failing} point" in reason
+            assert reason.endswith(f"its worst error elsewhere is {size}")
+        else:
+            assert reason.endswith(f"SciPy passes every point, with a worst error of {size}")

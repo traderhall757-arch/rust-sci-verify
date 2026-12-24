@@ -102,6 +102,10 @@ Every **following line** is one point:
   in `_integrand_1d` and `_integrand_2d` of `functions.py` for SciPy; the
   mpmath value is the closed form of the integral, not a numerical one (for the
   two rules, the exact value of the rule).
+- **A curve in several dimensions** (`splprep`, `splprep_knots`, `splprep_smooth`):
+  the input `points` and the output `y` list the first coordinate of all points,
+  then the second, and so on; the number of dimensions is the length of `points`
+  divided by that of the parameter `u`.
 - Numbers are written as the **shortest decimal that reads back to the same
   double** (Python `repr`). The Rust reader parses with `serde_json`'s
   `float_roundtrip` feature, so every value is bit-exact.

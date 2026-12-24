@@ -20168,6 +20168,682 @@ INTERP1D_EXTRAPOLATE = Spec(
 )
 
 
+# --- FITPACK's splines: LSQUnivariateSpline, UnivariateSpline, splprep (roadmap step 4, part 107) ---
+#
+# Every curve here is the least-squares spline on known knots, a rational function of its
+# inputs, so the reference is computed in exact fractions and rounded once: B-splines as
+# polynomials on each piece, then the normal equations. With as many coefficients as data
+# points it interpolates.
+
+
+def _basis_polynomials(t, k: int, i: int) -> list[list]:
+    """The k + 1 B-splines on the knots t that are not 0 between t_i and t_(i+1), number i - k
+    to i, each as coefficients of u^0 .. u^k with u = q - t_i (de Boor's recurrence: A
+    Practical Guide to Splines, chapter IX, formula 14)."""
+    basis = [[Fraction(1)]]
+    for d in range(1, k + 1):
+        # B_j = (q - t_j) / (t_(j+d) - t_j) B_j + (t_(j+d+1) - q) / (t_(j+d+1) - t_(j+1)) B_(j+1)
+        new = [[Fraction(0)] * (d + 1) for _ in range(d + 1)]
+        for r, lower in enumerate(basis):
+            j = i - d + 1 + r  # this B-spline of degree d - 1 lives on t_j .. t_(j+d)
+            width = t[j + d] - t[j]
+            for power, c in enumerate(lower):
+                c = c / width
+                new[r][power] += (t[j + d] - t[i]) * c
+                new[r][power + 1] -= c
+                new[r + 1][power] += (t[i] - t[j]) * c
+                new[r + 1][power + 1] += c
+        basis = new
+    return basis
+
+
+class _SplineBasis:
+    """All B-splines of degree k on the knots t. Outside the knots the first and the last
+    piece go on."""
+
+    def __init__(self, t, k: int):
+        self.t, self.k, self.count, self.pieces = t, k, len(t) - k - 1, {}
+
+    def row(self, q) -> dict:
+        """{number: value at q} of the B-splines of the piece that holds q."""
+        i = max(j for j in range(self.k, self.count) if j == self.k or self.t[j] <= q)
+        if i not in self.pieces:
+            self.pieces[i] = _basis_polynomials(self.t, self.k, i)
+        u = q - self.t[i]
+        return {
+            i - self.k + r: sum((c * u**p for p, c in enumerate(b)), Fraction(0))
+            for r, b in enumerate(self.pieces[i])
+        }
+
+
+def _normal_equations(rows, w) -> list[dict]:
+    """sum_i w_i^2 B_a(x_i) B_b(x_i), one {column: entry} per row."""
+    out = [{} for _ in range(1 + max(max(r) for r in rows))]
+    for row, v in zip(rows, w, strict=True):
+        for a, ba in row.items():
+            for b, bb in row.items():
+                out[a][b] = out[a].get(b, 0) + v * v * ba * bb
+    return out
+
+
+def _fit_coefficients(rows, w, columns) -> list[list]:
+    """The coefficients that minimise sum_i w_i^2 (y_i - S(x_i))^2 for each column y of data."""
+    rhs = [[Fraction(0)] * len(columns) for _ in range(1 + max(max(r) for r in rows))]
+    for i, (row, v) in enumerate(zip(rows, w, strict=True)):
+        for a, ba in row.items():
+            for c, y in enumerate(columns):
+                rhs[a][c] += v * v * ba * y[i]
+    return _solve_rows(_normal_equations(rows, w), rhs)
+
+
+def _fit_values(x, columns, w, t, k: int, xq) -> list[list[Fraction]]:
+    """The values at xq of the least-squares spline through each column."""
+    basis = _SplineBasis(t, k)
+    c = _fit_coefficients([basis.row(q) for q in x], w, columns)
+    rows = [basis.row(q) for q in xq]
+    return [[sum(v * c[j][d] for j, v in r.items()) for r in rows] for d in range(len(columns))]
+
+
+def _fit_scales(x, columns, w, t, k: int, xq) -> list[float]:
+    """|y_1| + sum_i |g_i(q)| D_i: g_i is the spline fitted to data that are 1 at x_i and 0
+    elsewhere, so that S(q) = y_1 + sum_i g_i(q) (y_i - y_1), and D_i is |y_i - y_1| or a
+    neighbour's if that is larger. At a data point of an interpolating spline the other terms
+    vanish, but a sound evaluation still leaves rounding of the neighbours' size."""
+    basis = _SplineBasis(t, k)
+    with mpmath.workdps(40):
+        rows = [{j: _mp_fraction(v) for j, v in basis.row(q).items()} for q in x]
+        squares = [_mp_fraction(v * v) for v in w]
+        unit = [[mpmath.mpf(0)] * len(x) for _ in range(basis.count)]
+        for i, (row, v) in enumerate(zip(rows, squares, strict=True)):
+            for a, b in row.items():
+                unit[a][i] = v * b
+        kernel = _solve_rows(_normal_equations(rows, [_mp_fraction(v) for v in w]), unit)
+        steps = [[abs(_mp_fraction(v - y[0])) for v in y] for y in columns]
+        steps = [[max(s[max(i - 1, 0) : i + 2]) for i in range(len(x))] for s in steps]
+        sizes = []
+        for q in xq:
+            row = {j: _mp_fraction(v) for j, v in basis.row(q).items()}
+            g = [abs(mpmath.fsum(v * kernel[j][i] for j, v in row.items())) for i in range(len(x))]
+            sizes.append([mpmath.fdot(g, s) for s in steps])
+        return [
+            _round_up(abs(_mp_fraction(y[0])) + s[d]) for d, y in enumerate(columns) for s in sizes
+        ]
+
+
+def _full_knots(x, inner, k: int) -> list[Fraction]:
+    return [x[0]] * (k + 1) + list(inner) + [x[-1]] * (k + 1)
+
+
+def _interpolation_knots(x, k: int) -> list[Fraction]:
+    """The inner knots with which FITPACK interpolates (curfit; P. Dierckx, Curve and Surface
+    Fitting with Splines, 1993): for odd k the data points without (k + 1) / 2 at each end, for
+    even k the middles between data points without k / 2 at each end."""
+    if k % 2:
+        half = (k + 1) // 2
+        return x[half : len(x) - half]
+    middles = [(a + b) / 2 for a, b in itertools.pairwise(x)]
+    return middles[k // 2 : len(middles) - k // 2]
+
+
+def _smoothing_knots(x, columns, w, k: int, s) -> list[Fraction]:
+    """The inner knots of a fit with sum_i w_i^2 |y_i - S(x_i)|^2 <= s where the answer needs no
+    choice of knots: the interpolating spline for s = 0, else the polynomial of degree k, if it
+    meets s already. Every other s is left to the datasets named `..._smooth`."""
+    if s == 0:
+        return _interpolation_knots(x, k)
+    if _residual_sum(x, columns, w, _full_knots(x, (), k), k) > s:
+        raise ValueError(f"s = {float(s)} needs inner knots")
+    return []
+
+
+def _residual_sum(x, columns, w, t, k: int) -> Fraction:
+    fitted = _fit_values(x, columns, w, t, k, x)
+    return sum(
+        (v * (a - b)) ** 2
+        for y, c in zip(columns, fitted, strict=True)
+        for v, a, b in zip(w, y, c, strict=True)
+    )
+
+
+def _columns(points, count: int) -> list:
+    """The coordinates of a curve's points, listed one after the other."""
+    return [points[i : i + count] for i in range(0, len(points), count)]
+
+
+def _curve_problem(u, points, w, k, s, uq):
+    u, w = _exact(u), _exact(w)
+    columns, k = _columns(_exact(points), len(u)), int(k)
+    knots = _full_knots(u, _smoothing_knots(u, columns, w, k, _exact((s,))[0]), k)
+    return u, columns, w, knots, k, _exact(uq)
+
+
+def _knots_problem(u, points, w, t, k, uq):
+    u, w, k = _exact(u), _exact(w), int(k)
+    return u, _columns(_exact(points), len(u)), w, _full_knots(u, _exact(t), k), k, _exact(uq)
+
+
+def _mp_fraction_list(columns) -> list[mpmath.mpf]:
+    return [_mp_fraction(v) for c in columns for v in c]
+
+
+def _mp_smoothing_spline(x, y, w, k, s, xq) -> list[mpmath.mpf]:
+    return _mp_fraction_list(_fit_values(*_curve_problem(x, y, w, k, s, xq)))
+
+
+def _smoothing_spline_scales(x, y, w, k, s, xq) -> dict:
+    return {"y": _fit_scales(*_curve_problem(x, y, w, k, s, xq))}
+
+
+def _mp_knots_spline(x, y, w, t, k, xq) -> list[mpmath.mpf]:
+    return _mp_fraction_list(_fit_values(*_knots_problem(x, y, w, t, k, xq)))
+
+
+def _knots_spline_scales(x, y, w, t, k, xq) -> dict:
+    return {"y": _fit_scales(*_knots_problem(x, y, w, t, k, xq))}
+
+
+def _sc_univariate_spline(x, y, w, k, s, xq) -> list[float]:
+    return _sc_or_nan(lambda: sp.UnivariateSpline(x, y, w=w, k=int(k), s=s)(xq), len(xq))
+
+
+def _sc_lsq_spline(x, y, w, t, k, xq) -> list[float]:
+    return _sc_or_nan(lambda: sp.LSQUnivariateSpline(x, y, t, w=w, k=int(k))(xq), len(xq))
+
+
+def _sc_splprep(u, points, w, k, s, uq) -> list[float]:
+    def run():
+        tck, _ = sp.splprep(_columns(points, len(u)), w=w, u=u, k=int(k), s=s)
+        return np.concatenate(sp.splev(uq, tck))
+
+    return _sc_or_nan(run, len(points) // len(u) * len(uq))
+
+
+def _sc_splprep_knots(u, points, w, t, k, uq) -> list[float]:
+    def run():
+        k1 = int(k) + 1
+        knots = [u[0]] * k1 + list(t) + [u[-1]] * k1
+        tck, _ = sp.splprep(_columns(points, len(u)), w=w, u=u, k=int(k), task=-1, t=knots)
+        return np.concatenate(sp.splev(uq, tck))
+
+    return _sc_or_nan(run, len(points) // len(u) * len(uq))
+
+
+def _wave(q: Fraction) -> Fraction:
+    """A smooth curve like sin(pi q), in fractions (Bhaskara's formula on each half period)."""
+    z = q % 1
+    return (-1) ** (q // 1) * 16 * z * (1 - z) / (5 - 4 * z * (1 - z))
+
+
+def _measured(x, period: str, noise: str) -> tuple[float, ...]:
+    """Waves with a scatter that has no pattern, to four decimals."""
+    q = [Fraction(repr(v)) / Fraction(period) for v in x]
+    scatter = [
+        Fraction((7919 * i + 311) % 1000 - 500, 500) * Fraction(noise) for i in range(len(x))
+    ]
+    return tuple(float(round(_wave(a) + b, 4)) for a, b in zip(q, scatter, strict=True))
+
+
+_EVEN_STEPS = tuple(i / 2 for i in range(21))
+_UNEVEN_STEPS = tuple(float(Fraction(2000 * i + 7919 * i % 1000, 2000)) for i in range(17))
+_CLOSE_STEPS = (0.0, 0.001, 0.003, 0.006, 0.01, 0.02, 0.05, 0.1, 0.2, 0.4, 0.7, 1.0, 1.5, 2.0)
+_REPEATED = (0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 2.25, 3.0, 3.0, 4.0, 4.5, 5.5, 6.0, 6.0)
+# (x, y, [inner knots]) by name.
+_FITTED = {
+    "even": (
+        _EVEN_STEPS,
+        _measured(_EVEN_STEPS, "3", "0.1"),
+        ((4.75,), (2.0, 4.0, 6.0, 8.0), (1.3, 2.9, 3.1, 5.5, 6.2, 8.4)),
+    ),
+    "uneven": (
+        _UNEVEN_STEPS,
+        _measured(_UNEVEN_STEPS, "5", "0.3"),
+        ((8.0,), (2.5, 6.0, 7.5, 12.0)),
+    ),
+    "close": (
+        _CLOSE_STEPS,
+        _measured(_CLOSE_STEPS, "0.7", "0.05"),
+        ((0.1,), (0.008, 0.06, 0.5)),
+    ),
+    "repeated": (
+        _REPEATED,
+        _measured(tuple(v + i / 50 for i, v in enumerate(_REPEATED)), "2", "0.2"),
+        ((2.5,), (1.5, 4.0)),
+    ),
+}
+
+
+def _weights(count: int, kind: str) -> tuple[float, ...]:
+    """All 1, or between 0.25 and 4, or 1 with a few of 1000."""
+    match kind:
+        case "equal":
+            return (1.0,) * count
+        case "mixed":
+            return tuple(((5 * i) % 16 + 1) / 4 for i in range(count))
+        case _:
+            return tuple(1000.0 if i % 5 == 2 else 1.0 for i in range(count))
+
+
+def _lsq_cases():
+    """(x, y, w, inner knots, k)."""
+    for x, y, knots in _FITTED.values():
+        for t in knots:
+            for k in (1.0, 2.0, 3.0, 4.0, 5.0):
+                yield x, y, _weights(len(x), "equal"), t, k
+        for kind in ("mixed", "strong"):
+            for k in (3.0, 5.0):
+                yield x, y, _weights(len(x), kind), knots[1], k
+    x, y, (_, t, *_) = _FITTED["even"]
+    w = _weights(len(x), "equal")
+    for size in _CURVE_SIZES:
+        yield x, _times(y, size), w, t, 3.0
+    for step in _CURVE_STEPS:
+        yield _times(x, step), y, w, _times(t, step), 3.0
+    for offset in (1e4, 1e8):
+        yield x, _plus(y, offset), w, t, 3.0
+    yield _plus(x, 2.0**27), y, w, _plus(t, 2.0**27), 3.0
+
+
+def _univariate_cases():
+    """(x, y, w, k, s): interpolation (s = 0) and an s that a polynomial meets."""
+    # Interpolation magnifies rounding on these curves from these degrees on (tested).
+    limits = {"graded": 3, "narrow": 2, "flat": 4}
+    for name, (x, y) in (*_CURVES.items(), ("four", _SHORT_CURVES["four"])):
+        for k in (1.0, 2.0, 3.0, 4.0, 5.0):
+            if len(x) > k and k <= limits.get(name, 5):
+                yield x, y, _weights(len(x), "equal"), k, 0.0
+    x, y = _CURVES["uneven8"]
+    yield x, y, _weights(len(x), "mixed"), 3.0, 0.0
+    for x, y in _moved_curves()[:-2]:  # without the narrow step
+        yield x, y, _weights(len(x), "equal"), 3.0, 0.0
+    for x, y, _ in _FITTED.values():
+        for kind in ("equal", "mixed"):
+            for k in (1.0, 2.0, 3.0, 4.0, 5.0):
+                yield x, y, _weights(len(x), kind), k, 1000.0
+
+
+def _with_points(cases, points):
+    return [(*case, points(sorted(set(case[0])))) for case in cases]
+
+
+def _lsq_grid():
+    return _with_points(_lsq_cases(), _inner_points)
+
+
+def _lsq_extrapolate_grid():
+    return _with_points(_lsq_cases(), _outer_points)
+
+
+def _univariate_grid():
+    return _with_points(_univariate_cases(), _inner_points)
+
+
+def _univariate_extrapolate_grid():
+    return _with_points(_univariate_cases(), _outer_points)
+
+
+def _curve(u, *waves, noise="0") -> tuple[float, ...]:
+    """One wave (period, start) per coordinate, listed one after the other."""
+    return tuple(
+        v
+        for period, start in waves
+        for v in _measured(tuple(float(Fraction(repr(a)) + start) for a in u), period, noise)
+    )
+
+
+# The points (0, 0), (3, 4), (3, 9), (15, 14), (21, 22), (13, 28), (13, 38), (-2, 46) lie whole
+# distances apart, so their parameters by chord length, SciPy's default, are fractions.
+_CHORDS = tuple(float(Fraction(n, 65)) for n in (0, 5, 10, 23, 33, 43, 53, 65))
+_CHORD_POINTS = (
+    *(0.0, 3.0, 3.0, 15.0, 21.0, 13.0, 13.0, 5.8),
+    *(0.0, 4.0, 9.0, 14.0, 22.0, 28.0, 38.0, 47.6),
+)
+_CIRCLE = (("1", 0), ("1", Fraction(1, 2)))
+_TENTHS = tuple(i / 10 for i in range(11))
+_UNEVEN_PARAMETER = (0.0, 0.4, 1.1, 1.5, 2.6, 3.0, 4.2, 4.9, 5.1, 6.4, 7.0, 7.7)
+_SPACE_CURVE = (("3", 0), ("2", Fraction(1, 2)), ("7", 1))
+
+
+def _splprep_cases():
+    """(u, points, w, k, s)."""
+    curves = (
+        (_TENTHS, _curve(_TENTHS, *_CIRCLE)),
+        (_UNEVEN_PARAMETER, _curve(_UNEVEN_PARAMETER, *_SPACE_CURVE, noise="0.2")),
+        (_CHORDS, _CHORD_POINTS),
+    )
+    for u, points in curves:
+        for k in (1.0, 2.0, 3.0, 4.0, 5.0):
+            yield u, points, _weights(len(u), "equal"), k, 0.0
+            yield u, points, _weights(len(u), "equal"), k, 5000.0
+        yield u, points, _weights(len(u), "mixed"), 3.0, 5000.0
+    u, points = curves[0]
+    for size in _CURVE_SIZES:
+        yield u, _times(points, size), _weights(len(u), "equal"), 3.0, 0.0
+    for offset in (1e4, 1e8):
+        yield u, _plus(points, offset), _weights(len(u), "equal"), 3.0, 0.0
+    u = tuple(float(10 * v) for v in u)
+    yield _plus(u, 2.0**27), points, _weights(len(u), "equal"), 3.0, 0.0
+
+
+def _splprep_grid():
+    return _with_points(_splprep_cases(), _inner_points)
+
+
+def _even_parameter(first: str, last: str, count: int) -> tuple[float, ...]:
+    a, b = Fraction(first), Fraction(last)
+    return tuple(float(a + (b - a) * i / (count - 1)) for i in range(count))
+
+
+def _splprep_knots_cases():
+    """(u, points, w, inner knots, k): the multiples of a step inside the range of u, then
+    uneven knots."""
+    for first, last, step, count in (
+        ("0", "1", "0.1", 30),
+        ("0.05", "0.95", "0.1", 30),
+        ("-1", "1", "0.25", 30),
+        ("0.05", "0.95", "0.5", 12),
+        ("0.063", "1.517", "0.1", 30),
+        ("-2.5", "0.3", "0.5", 20),
+        ("0.2", "3", "0.4", 20),
+    ):
+        u, d = _even_parameter(first, last, count), Fraction(step)
+        inside = range(math.floor(Fraction(first) / d) + 1, math.ceil(Fraction(last) / d))
+        knots = tuple(float(j * d) for j in inside)
+        for k in (1.0, 3.0, 5.0):
+            yield u, _curve(u, *_CIRCLE, noise="0.05"), _weights(count, "equal"), knots, k
+    u, knots = _UNEVEN_PARAMETER, (1.3, 4.5, 6.0)
+    points = _curve(u, *_SPACE_CURVE, noise="0.2")
+    for kind in ("equal", "mixed", "strong"):
+        for k in (1.0, 2.0, 3.0, 4.0, 5.0):
+            yield u, points, _weights(len(u), kind), knots, k
+
+
+def _splprep_knots_grid():
+    return _with_points(_splprep_knots_cases(), _inner_points)
+
+
+# Smoothing with inner knots. The function is asked for sum_i w_i^2 |y_i - S(x_i)|^2 <= s, and
+# FITPACK stops within 0.1% of s, so |y_i - S(x_i)| <= sqrt(1.001 s) / w_i at each data point.
+_SMOOTH_ACCURACY = Fraction(1, 1000)
+
+
+def _asked_accuracy(points, w) -> float:
+    """The s with which every curve that meets it to 0.1% is within the accuracy of each value."""
+    least = min(
+        v * abs(p)
+        for c in _columns(_exact(points), len(w))
+        for v, p in zip(_exact(w), c, strict=True)
+    )
+    return float(Fraction(998, 1000) * (_SMOOTH_ACCURACY * least) ** 2)
+
+
+def _mp_smooth(x, points, w, k, s) -> list[mpmath.mpf]:
+    """The data: what a curve within the accuracy asked for has to give at the data points.
+    Only for an s that needs inner knots."""
+    fx, fw, columns = _exact(x), _exact(w), _columns(_exact(points), len(x))
+    if _residual_sum(fx, columns, fw, _full_knots(fx, (), int(k)), int(k)) <= 2 * _exact((s,))[0]:
+        raise ValueError(f"s = {float(s)} needs no inner knots")
+    return [mpmath.mpf(v) for v in points]
+
+
+def _smooth_scales(x, points, w, k, s) -> dict:
+    return {"y": [abs(v) for v in points]}
+
+
+def _sc_univariate_smooth(x, y, w, k, s) -> list[float]:
+    return _sc_univariate_spline(x, y, w, k, s, x)
+
+
+def _sc_splprep_smooth(u, points, w, k, s) -> list[float]:
+    return _sc_splprep(u, points, w, k, s, u)
+
+
+def _smooth_cases(curves):
+    for x, points in curves:
+        for kind in ("equal", "mixed"):
+            for k in (1.0, 2.0, 3.0, 4.0, 5.0):
+                w = _weights(len(x), kind)
+                yield x, points, w, k, _asked_accuracy(points, w)
+
+
+def _univariate_smooth_grid():
+    curves = ((_EVEN_STEPS, "3"), (_UNEVEN_STEPS, "7"), (_CLOSE_STEPS, "0.7"))
+    return list(
+        _smooth_cases((x, _plus(_measured(x, period, "0.0004"), 3.0)) for x, period in curves)
+    )
+
+
+def _splprep_smooth_grid():
+    even = _even_parameter("0", "1", 25)
+    curves = ((even, _CIRCLE), (_UNEVEN_STEPS, (("9", 0), ("7", 2), ("11", 1))))
+    return list(
+        _smooth_cases((u, _plus(_curve(u, *waves, noise="0.0004"), 3.0)) for u, waves in curves)
+    )
+
+
+_FIT_TOLERANCE = (
+    "The curve is a sum of the data's differences, which double precision takes with one rounding "
+    "each, so the distance of the data from 0 allows nothing. What rounding costs a careful evaluation is about 10 x 2^-53 of the scale "
+    "times the condition of the least-squares problem (componentwise: Bjorck, BIT 31, 1991), {condition} at most on this grid, so "
+    "{bound}; 1e-13, the usual tolerance, is above it (tested; a plain double evaluation, by Householder QR with "
+    "the rows sorted by size and column exchanges, stays within 2e-14). "
+)
+_FIT_SCALE = (
+    "|y_1| + sum_i |g_i(q)| D_i, where g_i is the spline fitted to data that are 1 at x_i and 0 elsewhere, "
+    "so that the curve is y_1 + sum_i g_i(q) (y_i - y_1), and D_i is the largest of |y_j - y_1| for j = i - 1, i, i + 1 "
+    "(at a data point of an interpolating spline all other terms vanish, but a sound evaluation leaves rounding of the neighbours' size). Rounded up to three digits"
+)
+_LSQ_TEXT = (
+    "Least-squares spline of degree k with given inner knots t (scipy.interpolate.LSQUnivariateSpline): "
+    "of all splines with these knots the one with the smallest sum_i w_i^2 (y_i - S(x_i))^2"
+)
+_FIT_DATA_TEXT = "Data (n points): waves with a scatter, at even steps (21), uneven steps (17), steps growing from 0.001 to 0.5 (14) and with repeated x (15)"
+_LSQ_CASES_TEXT = (
+    f"{_FIT_DATA_TEXT}; with 1 knot, 3 or 4 knots (2 for repeated x) and, for the even steps, 6 knots, two of them "
+    "0.2 apart; k = 1 to 5 with weights 1; k = 3 and 5 also with weights from 0.25 to 4 and with weights 1 and 1000. "
+    "The even steps with 4 knots and k = 3 also with y times 1e-300, 1e-160, 1e160 and 1e300, x times 1e-160, 1e-100, 1e100 and "
+    "1e160, y + 1e4, y + 1e8 and x + 2^27"
+)
+_UNIVARIATE_TEXT = (
+    "Smoothing spline of degree k (scipy.interpolate.UnivariateSpline) with sum_i w_i^2 (y_i - S(x_i))^2 <= s and as few "
+    "inner knots as that needs, for the two kinds of s that leave no choice of knots: s = 0, the interpolating spline "
+    "(InterpolatedUnivariateSpline) with FITPACK's knots (the data points without (k + 1) / 2 at each end for odd k, the middles between them "
+    "without k / 2 at each end for even k), and an s that the least-squares polynomial of degree k already meets"
+)
+_UNIVARIATE_CASES_TEXT = (
+    "s = 0, weights 1: the data of cubic_spline (even, uneven, growing, rising, flat and narrow steps, 30 points, 4 points), k = 1 to 5 "
+    "as far as the data allow and the condition stays small (k <= 3 for growing, 2 for narrow, 4 for flat steps); one with uneven weights; k = 3 "
+    "for the uneven 5 points with y times 1e-300, 1e-160, 1e160 and 1e300, x times 1e-160, 1e-100, 1e100 and 1e160, y + 1e8 and x + 2^27 "
+    "and the even 5 points with x times 1e-160 and 1e160. s = 1000: the data of lsq_spline, k = 1 to 5, weights 1 and from 0.25 to 4"
+)
+_FIT_OUTER_TEXT = "outside the data, where the first or last piece goes on (SciPy's default)"
+_SPLPREP_TEXT = (
+    "Spline curve of degree k through or near points in 2 or 3 dimensions (scipy.interpolate.splprep with the parameter u given, evaluated "
+    "with splev): each coordinate is a spline in u, all with the same knots. `points` and the output list the first coordinate of all "
+    "points, then the second, and so on"
+)
+_SPLPREP_SCALE = _FIT_SCALE + ". For each coordinate by itself"
+_SMOOTH_TOLERANCE = (
+    "The function takes the accuracy as an argument, s: every curve with a residual sum of s is a right answer, and FITPACK, "
+    "as documented by SciPy, stops within 0.1% of s. So a right answer is within sqrt(1.001 s) / w_i of each value. Every point asks "
+    "for the same accuracy, s = 0.998 (1e-3 min_i w_i |{value}|)^2, and 1e-3 is the largest relative error that a right answer can have at a data "
+    "point (tested; rounding costs less than 1e-12). {scipy}"
+)
+_SMOOTH_SCALE = "the size of the value itself: plain relative error"
+
+LSQ_SPLINE = Spec(
+    name="lsq_spline",
+    description=f"{_LSQ_TEXT}. Output: its values at the points xq, all within the data",
+    inputs=("x", "y", "w", "t", "k", "xq"),
+    scale_formulas=(("y", _FIT_SCALE),),
+    scale_fn=_knots_spline_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _FIT_TOLERANCE.format(condition="13.5", bound="1.5e-14")
+        + "SciPy fails 1 point, k = 5 with weights 1 and 1000 (3.8e-13: its rotations do not sort the rows); its worst error elsewhere is 2.6e-14"
+    ),
+    grid_description=f"{_LSQ_CASES_TEXT}. {_INNER_TEXT}",
+    grid=_lsq_grid,
+    mpmath_fn=_mp_knots_spline,
+    scipy_name="scipy.interpolate.LSQUnivariateSpline",
+    scipy_fn=_sc_lsq_spline,
+)
+
+LSQ_SPLINE_EXTRAPOLATE = Spec(
+    name="lsq_spline_extrapolate",
+    description=f"{_LSQ_TEXT}. Output: its values at the points xq {_FIT_OUTER_TEXT}",
+    inputs=("x", "y", "w", "t", "k", "xq"),
+    scale_formulas=(("y", _FIT_SCALE),),
+    scale_fn=_knots_spline_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _FIT_TOLERANCE.format(condition="6.5", bound="7.3e-15")
+        + "SciPy fails 3 points, k = 5 with weights 1 and 1000 (4.1e-13) and y + 1e4 and y + 1e8 (1.8e-13); its worst error elsewhere is 2.4e-14"
+    ),
+    grid_description=f"{_LSQ_CASES_TEXT}. {_OUTER_TEXT}",
+    grid=_lsq_extrapolate_grid,
+    mpmath_fn=_mp_knots_spline,
+    scipy_name="scipy.interpolate.LSQUnivariateSpline",
+    scipy_fn=_sc_lsq_spline,
+)
+
+UNIVARIATE_SPLINE = Spec(
+    name="univariate_spline",
+    description=f"{_UNIVARIATE_TEXT}. Output: its values at the points xq, all within the data",
+    inputs=("x", "y", "w", "k", "s", "xq"),
+    scale_formulas=(("y", _FIT_SCALE),),
+    scale_fn=_smoothing_spline_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _FIT_TOLERANCE.format(condition="30.5", bound="3.4e-14")
+        + "SciPy passes every point, with a worst error of 2.1e-15"
+    ),
+    grid_description=f"{_UNIVARIATE_CASES_TEXT}. {_INNER_TEXT}",
+    grid=_univariate_grid,
+    mpmath_fn=_mp_smoothing_spline,
+    scipy_name="scipy.interpolate.UnivariateSpline",
+    scipy_fn=_sc_univariate_spline,
+)
+
+UNIVARIATE_SPLINE_EXTRAPOLATE = Spec(
+    name="univariate_spline_extrapolate",
+    description=f"{_UNIVARIATE_TEXT}. Output: its values at the points xq {_FIT_OUTER_TEXT}",
+    inputs=("x", "y", "w", "k", "s", "xq"),
+    scale_formulas=(("y", _FIT_SCALE),),
+    scale_fn=_smoothing_spline_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _FIT_TOLERANCE.format(condition="13", bound="1.5e-14")
+        + "SciPy fails 1 point, y + 1e8 (1.6e-12: its sum of B-splines cancels far outside the data); its worst error elsewhere is 1.7e-15"
+    ),
+    grid_description=f"{_UNIVARIATE_CASES_TEXT}. {_OUTER_TEXT}",
+    grid=_univariate_extrapolate_grid,
+    mpmath_fn=_mp_smoothing_spline,
+    scipy_name="scipy.interpolate.UnivariateSpline",
+    scipy_fn=_sc_univariate_spline,
+)
+
+UNIVARIATE_SPLINE_SMOOTH = Spec(
+    name="univariate_spline_smooth",
+    description=(
+        "Smoothing spline of degree k (scipy.interpolate.UnivariateSpline) with sum_i w_i^2 (y_i - S(x_i))^2 = s, where s is too small "
+        "for a polynomial, so that the function has to choose inner knots. Output: its values at the data points x_i; the "
+        "reference is the data y_i, which every right answer meets to the accuracy that s asks for. The curve between the data points is not judged"
+    ),
+    inputs=("x", "y", "w", "k", "s"),
+    scale_formulas=(("y", _SMOOTH_SCALE),),
+    scale_fn=_smooth_scales,
+    tolerance=1e-3,
+    tolerance_reason=_SMOOTH_TOLERANCE.format(
+        value="y_i", scipy="SciPy passes every point, with a worst error of 9e-4"
+    ),
+    grid_description=(
+        "3 + a wave with a scatter of up to 0.0004 at the even, the uneven and the growing steps of lsq_spline (21, 17 and 14 points), k = 1 to 5, "
+        "weights 1 and from 0.25 to 4"
+    ),
+    grid=_univariate_smooth_grid,
+    mpmath_fn=_mp_smooth,
+    scipy_name="scipy.interpolate.UnivariateSpline",
+    scipy_fn=_sc_univariate_smooth,
+)
+
+SPLPREP = Spec(
+    name="splprep",
+    description=(
+        f"{_SPLPREP_TEXT}. The knots are those of univariate_spline, for the two kinds of s that leave no choice of knots: s = 0 (the curve "
+        "through the points) and an s that polynomials of degree k already meet. Output: the curve at the parameters uq, all within the range of u"
+    ),
+    inputs=("u", "points", "w", "k", "s", "uq"),
+    scale_formulas=(("y", _SPLPREP_SCALE),),
+    scale_fn=_smoothing_spline_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _FIT_TOLERANCE.format(condition="15", bound="1.7e-14")
+        + "SciPy passes every point, with a worst error of 1.9e-15"
+    ),
+    grid_description=(
+        "An arc on 11 even parameters in [0, 1] (2 dimensions), waves with a scatter on 12 uneven parameters in [0, 7.7] (3 dimensions), and 8 "
+        "points whose distances are whole numbers, on SciPy's default parameters (the way along the points, divided by its length); k = 1 to 5 with s = 0 and with s = 5000, weights 1; k = 3 with "
+        "s = 5000 and weights from 0.25 to 4. The arc with k = 3 and s = 0 also with the points times 1e-300, 1e-160, 1e160 and 1e300, points + 1e4, "
+        "points + 1e8 and u = 2^27 + 0 to 10. Parameters uq as the points xq of univariate_spline: one in every interval (in every third if there are more than 10 points), "
+        "then the first, the middle and the last"
+    ),
+    grid=_splprep_grid,
+    mpmath_fn=_mp_smoothing_spline,
+    scipy_name="scipy.interpolate.splprep, splev",
+    scipy_fn=_sc_splprep,
+)
+
+SPLPREP_KNOTS = Spec(
+    name="splprep_knots",
+    description=(
+        f"{_SPLPREP_TEXT}. The least-squares curve with given inner knots t (task = -1), the smallest sum_i w_i^2 |p_i - S(u_i)|^2. "
+        "Output: the curve at the parameters uq, all within the range of u"
+    ),
+    inputs=("u", "points", "w", "t", "k", "uq"),
+    scale_formulas=(("y", _SPLPREP_SCALE),),
+    scale_fn=_knots_spline_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _FIT_TOLERANCE.format(condition="7", bound="7.8e-15")
+        + "SciPy fails 1 point, k = 4 with weights 1 and 1000 (1.3e-13); its worst error elsewhere is 6.4e-14"
+    ),
+    grid_description=(
+        "Arcs with a scatter (2 dimensions) whose inner knots are all multiples of a step inside the range of u: u in [0, 1] and in [0.05, 0.95] with step 0.1, "
+        "[-1, 1] with 0.25, [0.05, 0.95] with 0.5 (one knot), [0.063, 1.517] with 0.1, [-2.5, 0.3] with 0.5 and [0.2, 3] with 0.4; 12 to 30 "
+        "even parameters, weights 1, k = 1, 3 and 5. Waves with a scatter (3 dimensions) on 12 uneven parameters with the knots 1.3, 4.5 and 6, "
+        "k = 1 to 5, weights 1, from 0.25 to 4, and 1 and 1000. Parameters uq as in splprep"
+    ),
+    grid=_splprep_knots_grid,
+    mpmath_fn=_mp_knots_spline,
+    scipy_name="scipy.interpolate.splprep, splev",
+    scipy_fn=_sc_splprep_knots,
+)
+
+SPLPREP_SMOOTH = Spec(
+    name="splprep_smooth",
+    description=(
+        f"{_SPLPREP_TEXT}. The curve has sum_i w_i^2 |p_i - S(u_i)|^2 = s, where s is too small for polynomials, so that the function has to "
+        "choose inner knots. Output: the curve at the parameters u_i; the reference is the points p_i, which every right answer meets to the "
+        "accuracy that s asks for. The curve between them is not judged"
+    ),
+    inputs=("u", "points", "w", "k", "s"),
+    scale_formulas=(("y", _SMOOTH_SCALE),),
+    scale_fn=_smooth_scales,
+    tolerance=1e-3,
+    tolerance_reason=_SMOOTH_TOLERANCE.format(
+        value="p_id", scipy="SciPy passes every point, with a worst error of 6e-4"
+    ),
+    grid_description=(
+        "3 + waves with a scatter of up to 0.0004: 2 dimensions on 25 even parameters in [0, 1], 3 dimensions on the 17 uneven steps of lsq_spline; "
+        "k = 1 to 5, weights 1 and from 0.25 to 4"
+    ),
+    grid=_splprep_smooth_grid,
+    mpmath_fn=_mp_smooth,
+    scipy_name="scipy.interpolate.splprep, splev",
+    scipy_fn=_sc_splprep_smooth,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
@@ -20212,4 +20888,6 @@ ALL: tuple[Spec, ...] = (
     TRAPEZOID, SIMPSON, TRAPEZOID_FUNCTION, SIMPSON_FUNCTION,
     CUBIC_SPLINE, CUBIC_SPLINE_EXTRAPOLATE, CUBIC_SPLINE_DERIVATIVE, CUBIC_SPLINE_INTEGRAL,
     PCHIP, PCHIP_EXTRAPOLATE, INTERP1D, INTERP1D_EXTRAPOLATE,
+    LSQ_SPLINE, LSQ_SPLINE_EXTRAPOLATE, UNIVARIATE_SPLINE, UNIVARIATE_SPLINE_EXTRAPOLATE, UNIVARIATE_SPLINE_SMOOTH,
+    SPLPREP, SPLPREP_KNOTS, SPLPREP_SMOOTH,
 )  # fmt: skip

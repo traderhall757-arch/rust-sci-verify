@@ -2152,3 +2152,36 @@ Part 106 (Milestone 11, roadmap step 4) built eight datasets, judged by rule C: 
 - `CubicSpline` (6 packages) keeps gap 3 and its score 9.0 (rank 29 to 30), `PchipInterpolator` (4) gap 1 and 2.0 (rank 99 to 100). Both go to basis `dataset here, crate wrong` and next step `fix (verified)`. By the owner's answer to question 4 `CubicSpline` is scored by its most downloaded crate, with the right one named: scirs2-interpolate.
 - `interp1d` (24 packages, the most used row of step 4) goes from gap 0 to 1 and from score 0 to 12.0 (rank 124 to 20), through 231 alone: extrapolating the cubic or quadratic kind far outside data far from 0. Everything else about it is right.
 - The total goes from 883.1 to 895.1, step 4 (other array outputs) from 126.5 to 138.5; 10 of its rows still wait for a dataset. 90 rows, worth 787.5, now have the next step `fix (verified)`.
+
+## Part 107: datasets for UnivariateSpline, LSQUnivariateSpline and splprep
+
+Part 107 (Milestone 11, roadmap step 4) built eight datasets, 456 points, judged by rule C: least squares on given knots (`lsq_spline` and, outside the data, `lsq_spline_extrapolate`, 72 points each), `UnivariateSpline` where s leaves no choice of knots (`univariate_spline` and
+`univariate_spline_extrapolate`, 93 each: s = 0, which is also `InterpolatedUnivariateSpline`, and an s that a polynomial meets), smoothing with knots that the function chooses (`univariate_spline_smooth`, 30), and the same three for curves in 2 and 3 dimensions (`splprep` 40, `splprep_knots` 36, `splprep_smooth` 20).
+Degrees 1 to 5. Tolerance 1e-13, for the two smoothing datasets 1e-3, the accuracy that their s asks for (`docs/conventions.md`).
+
+| Dataset | rusty-fitpack 0.1.2 | splinify 0.2.2 | scirs2-interpolate 0.6.6 |
+|---|---|---|---|
+| `lsq_spline` | wrong at 1 of 72 (as SciPy) | equal steps only, below | matched: wrong at 2 of 72 (232) |
+| `lsq_spline_extrapolate` | wrong at 3 of 72 (2 of them 234, all as SciPy) | holds the end value, not comparable | matched: wrong at 3 of 72 (231, 232) |
+| `univariate_spline` | matched: right at all 93 | 10 of 10 linear interpolations refused (233), else right | s = 0: right at all 53 |
+| `univariate_spline_extrapolate` | matched: wrong at 1 of 93 (234) | holds the end value, not comparable | s = 0: wrong at 1 of 53 (231) |
+| `univariate_spline_smooth` | matched: **panics at all 30** (103) | right at 28 of 30, 2 linear ones refused (233) | has no such function |
+| `splprep` | one dimension only | matched: right at all 28 of odd degree | s = 0: right at all 22, a spline for each coordinate |
+| `splprep_knots` | one dimension only | matched: **wrong at 15 of the 21** with equal steps (138) | wrong at 2 of 36 (232), right at those 21 |
+| `splprep_smooth` | one dimension only | matched: right at all 12 of odd degree | has no such function |
+
+- **Only scirs2-interpolate runs in this repository's checks.** rusty-fitpack is GPL-3.0 and splinify needs a Fortran compiler; whether such crates may join the build is for the owner to say (questions 12 and 13 in `docs/status.md`). Both were run on the committed datasets from a scratch project with this repository's
+  harness (Ubuntu 24.04, gfortran 13.3), so the weekly job does not watch them.
+- **What to use:** for given knots and for a curve through the points, scirs2-interpolate (`make_lsq_bspline`, `make_interp_bspline`; for `splprep` one spline per coordinate). For smoothing with s, splinify, degree 2 or more, if a Fortran compiler is at hand. rusty-fitpack's smoothing never works where a knot is needed.
+- **Draft 103 approved** (medium): rusty-fitpack panics whenever a smoothing fit needs an inner knot, 300 of 300 random fits. **Draft 138 approved** (high): splinify's `cardinal_spline` refuses fits whose parameter starts or ends at 0 or a negative multiple of the step and silently drops the last knot in others; it also affects `SplineCurveFit`.
+- **New:** 232 (low: scirs2-interpolate loses digits when some weights are 1,000 times larger than others), 233 (medium: splinify refuses every interpolating linear spline), 234 (low: rusty-fitpack, extrapolating far from 0). **Extended:** 231 (low) to scirs2-interpolate's `make_interp_bspline` and `make_lsq_bspline`.
+- **LSQUnivariateSpline's spot check** ("inaccurate" at one extrapolated point) was within rounding: by rule C such points pass, and the real faults are 231 and 232.
+- **SciPy** fails 6 of the 456 points: 3 with weights 1 and 1000 (up to 4.1e-13) and 3 far outside data far from 0.
+- Not covered: the smoothed curve between the data points (question 14); the parameter u that `splprep` computes itself, except for one curve; closed curves (`per`); derivatives, integrals and roots; the boundary behaviours other than extrapolation; smoothing data of very small or large size; zero weights; data in which many points weigh more than 1,000 times the others;
+  interpolation where rounding is magnified more than 30 times (steps that grow, one narrow step, high degree); `splinify::ClosedParameterSplineCurveFit` (part 66 found it right); scirs2-interpolate's `BSplineCurve::fit`, which picks parameters and knots of its own; NaN and infinite values.
+
+### Effect on the scores
+
+- `UnivariateSpline` (5 packages) keeps gap 2 and 5.0 (rank 63), `splprep` (4) gap 3 and 6.0 (rank 52), `LSQUnivariateSpline` (3) gap 1 and 1.5 (rank 108 to 110). All go to basis `dataset here, crate wrong`.
+- `InterpolatedUnivariateSpline` (5) goes from gap 0 to 1, score 0 to 2.5 (rank 147 to 100), through 234, and `make_interp_spline` (4), whose matched function `make_interp_bspline` the s = 0 points check, from 0 to 2.0 (rank 159 to 102), through 231: extrapolating far outside data far from 0. Everything else about both is right.
+- The total goes from 895.1 to 899.6, step 4 (other array outputs) from 138.5 to 143.0; 7 of its rows still wait for a dataset. 95 rows, worth 804.5, now have the next step `fix (verified)`.

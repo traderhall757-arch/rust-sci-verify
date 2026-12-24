@@ -138,7 +138,7 @@ finding its tested mpmath route, so it can be approved.
 - **104** (done): `quad`, `dblquad` (090, 109)
 - **105** (done): `trapezoid`, `simpson` (107)
 - **106** (done): `CubicSpline`, `PchipInterpolator`, `interp1d` (096, 111)
-- **107:** smoothing splines, `splprep` (103, 138)
+- **107** (done): smoothing splines, `splprep` (103, 138)
 - **108:** Clough-Tocher interpolation, `BPoly` (130)
 - **109:** `linear_sum_assignment`, `boxcox`, `gaussian_kde` (104, 143)
 - **110:** wrap-up
@@ -182,7 +182,7 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
 The signal fixes come before step 5 (solvers and random draws), because step 5
 cannot start until the owner has chosen the judging rules that part 116
 proposes. Step 6 (missing special functions) stays last. Open decisions are
-collected in `docs/status.md`, "Questions for the owner" (questions 9 to 11).
+collected in `docs/status.md`, "Questions for the owner" (questions 9 to 14).
 
 ## Phase C: special functions
 

@@ -1,5 +1,8 @@
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 use scirs2_core::ndarray::{Array1, arr1};
+use scirs2_interpolate::bspline::{
+    BSpline, ExtrapolateMode, make_interp_bspline, make_lsq_bspline,
+};
 use scirs2_interpolate::error::InterpolateResult;
 use scirs2_interpolate::interp1d::pchip::{PchipExtrapolateMode, PchipInterpolator};
 use scirs2_interpolate::scipy_complete_parity::{SciPyBoundaryCondition, SciPyCubicSpline};
@@ -120,6 +123,91 @@ fn extrapolated_interp1d(p: &Point) -> Outcome {
     outcome(f.and_then(|f| f(&arr1(&p.inputs["xq"]).view())))
 }
 
+/// The degree k of a point.
+fn degree(p: &Point) -> usize {
+    // 1 to 5.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let k = p.scalar("k") as usize;
+    k
+}
+
+/// One spline in the parameter `at` for each coordinate of the data (one after the other
+/// in `values`), made by `fit` and evaluated at the points `query`, joined to one output.
+fn curves(
+    p: &Point,
+    [at, values, query]: [&str; 3],
+    fit: impl Fn(&Array1<f64>, &Array1<f64>) -> InterpolateResult<BSpline<f64>>,
+) -> Outcome {
+    let (x, query) = (arr1(&p.inputs[at]), arr1(&p.inputs[query]));
+    let mut out = Vec::new();
+    for y in p.inputs[values].chunks(x.len()) {
+        match fit(&x, &arr1(y)).and_then(|s| s.evaluate_array(&query.view())) {
+            Ok(y) => out.extend(y),
+            Err(e) => return Outcome::Error(e.to_string()),
+        }
+    }
+    Outcome::Value(vec![out])
+}
+
+/// The least-squares spline with the inner knots `t`: the crate takes all knots, with
+/// k + 1 copies of the first and of the last data point.
+fn least_squares(p: &Point, names: [&str; 3]) -> Outcome {
+    let (k, w) = (degree(p), arr1(&p.inputs["w"]));
+    curves(p, names, |x, y| {
+        let mut t = vec![x[0]; k + 1];
+        t.extend(&p.inputs["t"]);
+        t.extend(vec![x[x.len() - 1]; k + 1]);
+        let mode = ExtrapolateMode::Extrapolate;
+        make_lsq_bspline(
+            &x.view(),
+            &y.view(),
+            &arr1(&t).view(),
+            k,
+            Some(&w.view()),
+            mode,
+        )
+    })
+}
+
+/// `scipy.interpolate.LSQUnivariateSpline(x, y, t, w, k=k)(xq)`.
+fn lsq_spline(p: &Point) -> Outcome {
+    least_squares(p, ["x", "y", "xq"])
+}
+
+/// `scipy.interpolate.splprep(points, w, u, k=k, task=-1, t=t)`, a spline for each coordinate.
+fn lsq_curve(p: &Point) -> Outcome {
+    least_squares(p, ["u", "points", "uq"])
+}
+
+/// The interpolating spline: the crate's knots are FITPACK's.
+fn interpolating(p: &Point, names: [&str; 3]) -> Outcome {
+    curves(p, names, |x, y| {
+        make_interp_bspline(
+            &x.view(),
+            &y.view(),
+            degree(p),
+            ExtrapolateMode::Extrapolate,
+        )
+    })
+}
+
+/// `scipy.interpolate.UnivariateSpline(x, y, w, k=k, s=0)(xq)`.
+fn univariate_spline(p: &Point) -> Outcome {
+    interpolating(p, ["x", "y", "xq"])
+}
+
+/// `scipy.interpolate.splprep(points, w, u, k=k, s=0)`, a spline for each coordinate.
+fn curve(p: &Point) -> Outcome {
+    interpolating(p, ["u", "points", "uq"])
+}
+
+/// The points of a dataset with s = 0: the crate has no FITPACK smoothing.
+fn interpolation_points(name: &str) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), name).expect("dataset");
+    data.points.retain(|p| p.scalar("s") == 0.0);
+    data
+}
+
 /// The points of a `CubicSpline` dataset whose ends have conditions of one type:
 /// the crate takes no mixed pairs.
 fn spline_points(name: &str) -> Dataset {
@@ -188,6 +276,63 @@ fn scirs2_interpolate_matches_reference() {
             }],
         }
         .run(extrapolated_interp1d),
+        Check {
+            function: "scirs2_interpolate::bspline::make_lsq_bspline",
+            dataset: "lsq_spline",
+            expected: &[Expected {
+                finding: "232-scirs2-interpolate-lsq-weights",
+                points: expected::LSQ_WEIGHTS,
+            }],
+        }
+        .run(lsq_spline),
+        Check {
+            function: "scirs2_interpolate::bspline::make_lsq_bspline",
+            dataset: "lsq_spline_extrapolate",
+            expected: &[
+                Expected {
+                    finding: "231-scirs2-interpolate-interp1d-extrapolation",
+                    points: expected::LSQ_EXTRAPOLATE,
+                },
+                Expected {
+                    finding: "232-scirs2-interpolate-lsq-weights",
+                    points: expected::LSQ_EXTRAPOLATE_WEIGHTS,
+                },
+            ],
+        }
+        .run(lsq_spline),
+        Check {
+            function: "scirs2_interpolate::bspline::make_interp_bspline",
+            dataset: "univariate_spline",
+            expected: &[],
+        }
+        .run_on(interpolation_points("univariate_spline"), univariate_spline),
+        Check {
+            function: "scirs2_interpolate::bspline::make_interp_bspline",
+            dataset: "univariate_spline_extrapolate",
+            expected: &[Expected {
+                finding: "231-scirs2-interpolate-interp1d-extrapolation",
+                points: expected::INTERP_EXTRAPOLATE,
+            }],
+        }
+        .run_on(
+            interpolation_points("univariate_spline_extrapolate"),
+            univariate_spline,
+        ),
+        Check {
+            function: "scirs2_interpolate::bspline::make_interp_bspline",
+            dataset: "splprep",
+            expected: &[],
+        }
+        .run_on(interpolation_points("splprep"), curve),
+        Check {
+            function: "scirs2_interpolate::bspline::make_lsq_bspline",
+            dataset: "splprep_knots",
+            expected: &[Expected {
+                finding: "232-scirs2-interpolate-lsq-weights",
+                points: expected::CURVE_WEIGHTS,
+            }],
+        }
+        .run(lsq_curve),
     ];
     finish("scirs2-interpolate", &results);
 }

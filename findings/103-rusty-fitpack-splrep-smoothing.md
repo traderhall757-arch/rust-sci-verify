@@ -2,8 +2,8 @@
 
 - **Crate / version:** rusty-fitpack 0.1.2 (`splrep` with a smoothing factor s > 0)
 - **Severity:** medium (a panic instead of the smoothing spline; nothing silently wrong)
-- **Status:** draft (part 63b spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** every smoothing fit that needs interior knots: all 100 such cases in a scan panic with "A theoretically impossible result was found". Fits where the least-squares polynomial already meets s return SciPy's knots and pass. Interpolating fits (s = 0) are right.
+- **Status:** approved (Claude, checklist complete, 2026-12-24)
+- **Affected inputs:** every smoothing fit that needs interior knots: every such case panics (300 of 300 in two scans) with "A theoretically impossible result was found". Fits where the least-squares polynomial already meets s return SciPy's knots and pass. Interpolating fits (s = 0) are right.
 
 ## Reproduction
 
@@ -61,5 +61,13 @@ rule on fp.
 - Off-grid (scratch scan, `default_rng(63051)`): m uniform in 15..60, k in 1..5, x sorted
   U(0, 10), y = sin x + N(0, 0.2^2), s = fp0 x U(0.01, 0.95) where fp0 is the least-squares
   polynomial residual: 100 of 100 panic. 20 controls with s = 1.5 fp0 return SciPy's knots.
+- Checklist step 2 (part 107): a panic is wrong whatever the right curve is. The table's curve is recomputed in `reference/tests/test_functions.py` (`test_the_smoothing_spline_of_finding_103`: jumps
+  and residuals weighed against each other by bisection on SciPy's knots, a different program from the spot check's), with the same value. What a right answer has to give at the data points is the dataset
+  `univariate_spline_smooth`: s is the accuracy that the function is asked for, and every point needs inner knots (tested).
+- On that dataset (part 107, run from a scratch project because the crate is GPL-3.0, question 12 in `docs/status.md`) all 30 points panic; SciPy passes all 30. The points of `univariate_spline`, which need no choice of
+  knots, are right (93 of 93, worst 2.1e-15), and so are 71 of 72 of `lsq_spline` (finding 232 has the other one).
+- Second scan (part 107, `numpy.random.default_rng(10704)`, not committed): 200 fits of 15 to 39 points, degree 1 to 5, s such that the curve is within 1e-3 of each value: 200 of 200 panic. The program above was run
+  again on 2026-12-24 with the same output.
+- What to use instead: splinify 0.2.2 `SplineCurveFit::smoothing_spline` (degrees 2 to 5; needs gfortran), right at every point of `univariate_spline_smooth` that it accepts (28 of 30; finding 233 has the other two).
 - The crate is a GPL-3.0 port of FITPACK; nothing was copied from it here.
-- Gap-map row `scipy.interpolate.UnivariateSpline` (wrong).
+- Gap-map row `scipy.interpolate.UnivariateSpline` (wrong). Extrapolating is finding 234.

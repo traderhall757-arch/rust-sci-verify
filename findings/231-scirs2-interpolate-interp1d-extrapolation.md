@@ -1,6 +1,6 @@
 # 231: scirs2-interpolate interp1d (cubic, quadratic) loses digits when extrapolating data far from 0
 
-- **Crate / version:** scirs2-interpolate 0.6.6 (`spline::interp1d_scipy_with`, kinds "cubic" and "quadratic", with `Interp1dFill::Extrapolate`)
+- **Crate / version:** scirs2-interpolate 0.6.6 (`spline::interp1d_scipy_with`, kinds "cubic" and "quadratic", with `Interp1dFill::Extrapolate`; since part 107 also the splines of `bspline::make_interp_bspline` and `make_lsq_bspline` with `ExtrapolateMode::Extrapolate`, which it is built on)
 - **Severity:** low (inaccuracy: relative errors of up to 2.9e-8 at 100 and 2.2e-7 at 1,000 widths of the end interval outside the data); only absurdly far out does it reach the leading digits (2e-4 at 100,000 widths). SciPy loses the same digits
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** points outside the data by about 10 widths of the end interval or more (rarely from 1 width on), with values y far from 0 compared with their changes (from about 1e4 times the spread on). Values inside the data and the other kinds are right.
@@ -69,4 +69,8 @@ and the exact values of the line.
   0 / 0, 72 / 67, 60 / 64 and 66 / 67.
 - **Work-around:** subtract y[0] from all y first and add it to the result: none of the 1,200 is wrong then (worst 1.9e-14). Or, for the cubic,
   `scipy_complete_parity::SciPyCubicSpline`, which is right at every point of `cubic_spline_extrapolate`.
-- Gap-map row `scipy.interpolate.interp1d`. No patch is written here; nothing was sent to the crate's authors.
+- **Extended in part 107** to the B-splines themselves, same cause: `make_lsq_bspline` fails 2 of 72 points of `lsq_spline_extrapolate` (y + 1e4 and y + 1e8, up to 3.9e-13 of the scale) and `make_interp_bspline` 1 of 53 of
+  `univariate_spline_extrapolate` (y + 1e8, 8.3e-13); SciPy fails the same three. Inside the data none is wrong for this reason. Off-grid, 150 curves each of 8 to 19 points, degree 1 to 5, at 0.5, 3 and 20 widths of
+  the end interval and half the range on both sides, crate / SciPy wrong: least squares (`numpy.random.default_rng(10702)`) 0 / 0 with y as drawn and with y + 100, 84 / 86 with y + 1e4, 85 / 92 with y + 1e6,
+  88 / 95 with y + 1e8 (worst 7.8e-9); interpolating (seed 10703) 0 / 0, 0 / 0, 106 / 118, 113 / 118 and 111 / 122 (worst 4.4e-9). With y[0] subtracted first and added to the result none of the 900 is wrong.
+- Gap-map rows `scipy.interpolate.LSQUnivariateSpline` and `scipy.interpolate.interp1d`. No patch is written here; nothing was sent to the crate's authors.
