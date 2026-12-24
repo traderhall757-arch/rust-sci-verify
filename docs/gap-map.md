@@ -2066,3 +2066,32 @@ and `zscore_offset` (69: samples far from 0 compared with their spread). Ranks a
 
 - `rankdata` (9 packages) and `zscore` (5) keep gap 3, their scores (13.5 and 7.5) and their ranks (17 and 44), and go to basis `dataset here, crate wrong` and next step `fix (verified)`. 83 rows, worth 715.0, now have that next step.
 - The total stays 866.1 and step 4 (other array outputs) 109.5; 16 of its rows still wait for a dataset.
+
+## Part 104: datasets for quad and dblquad
+
+Part 104 (Milestone 11, roadmap step 4) built datasets for `quad` (97 points), for `quad` over infinite ranges (`quad_inf`, 24, apart because some crates take finite ranges only) and for `dblquad` over rectangles (`dblquad`, 40). Each point is an integral with a closed form: powers, waves, peaks, bell curves, kinks, jumps and
+functions that are infinite at an end. Every function is asked for an accuracy of 1e-10, and an answer that meets it passes (tolerance 1e-9; `docs/conventions.md`, "A function that takes the accuracy as an argument").
+
+| Dataset | Matched crate | Other crates |
+|---|---|---|
+| `quad` | quadrature `integrate` wrong at 20 of 97 (090) | **quad-rs `integrate_interval` right at all 97**; numeris `adaptive_simpson` wrong at 16 (224); scirs2-integrate `quad` at 7 (225), `tanhsinh` at 25 (227), `quad_vec` at 46 (226) |
+| `quad_inf` | quadrature takes finite ranges only | scirs2-integrate `tanhsinh` wrong at 1 of 24 (227), `cubature` at all 24 (109) |
+| `dblquad` | scirs2-integrate `nquad` wrong at 22 of 40 (109) | none |
+
+- **What to use for `quad`:** quad-rs 0.5.0 (adaptive Gauss-Kronrod, as in SciPy), with `with_minimum_segment_width(1e-300)` and a higher `with_max_function_evalutions` (the crate's spelling). With its default smallest piece of 1e-12 it gives an error for functions that are infinite at an end or jump
+  (8 of the 97 points). In 2,200 random integrals 11 were wrong, 10 jumps and a kink where all samples of a piece fell on one side; SciPy missed 39 of the same integrals.
+- **For infinite ranges:** scirs2-integrate `tanhsinh`, to about 9 digits, for tails that fall like x^-2 or faster and nothing narrow far from 0. No crate checked here is right everywhere.
+- **For `dblquad`:** no crate here; two nested calls of quad-rs are the way, not checked as such. `nquad` is right for polynomials up to degree 13 and nothing sharper than about one gentle bump, and never says when it is wrong.
+- **Drafts 090 and 109 are approved**, both high as before. 090 now names kinks and jumps too, and says that most of its wrong values come with an error estimate above the target; at a target of 1e-6 it is silently wrong for 88 of 999 kinks. 109 now covers `cubature`, wrong on every infinite range.
+- **New:** 224 (high: numeris `adaptive_simpson` gives 0 for the integral of sin^2(4 pi x) over [0, 1], which is 1/2, because its first five samples are equal), 225 (high: scirs2-integrate `quad`, the same with 20 periods), 226 (medium: `quad_vec` halves the piece with the smallest error instead of the largest; it says `success = false`),
+  227 (high: `tanhsinh` leaves out both ends of the range, with errors of 5e-9 and `success = true` at a requested 1e-10).
+- **SciPy** fails one peak of width 1e-6 (`quad` gives -2e-6 for 3.14, its extrapolation) and the two integrals of |x - y| (`dblquad`, 2.4e-8 off).
+- **quad-rs was added** (question 8, answered 2026-12-24): the crates checked before it, quadrature, numeris and scirs2-integrate, are all wrong on ordinary data (|x - 0.3|, sin^2(4 pi x), sin^2(20 pi x)). With quad-rs right, the other matches of part 62 are not added: integrate 0.4.1, bacon-sci 0.16.2, peroxide 0.43.1 and gauss-quad's fixed rule.
+  Leads from a scratch run on `quad`: integrate's `adaptive_simpson_method` has the fault of 224 and gives an error at 18 other points; bacon-sci gives an error at 32 and one wrong value; peroxide (`G10K21`) is wrong at 4 (three powers infinite at 0, and limits the other way round).
+- Not covered: error estimates and convergence flags (question 9 for the owner, `docs/status.md`); other requested accuracies, except in the scans of 090 and 227; `dblquad` with curved inner limits (no crate takes them) or infinite ones; `quad`'s `points`, `weight` and `complex_func`; peaks so narrow that no sample meets them; the empty range (0 and an error are both sensible);
+  scirs2-integrate's `romberg`, `multi_romberg` (a lead: 0.4% off for x^2 y on the unit square), its Gauss rules and Monte Carlo functions; `tplquad` and `fixed_quad` (one package each, no row).
+
+### Effect on the scores
+
+- `quad` (12 packages) and `dblquad` (4) keep gap 3, their scores (18.0 and 6.0) and their ranks (6 and 49), and go to basis `dataset here, crate wrong` and next step `fix (verified)`. 85 rows, worth 739.0, now have that next step. By the owner's answer to question 4 the row is scored by the most downloaded crate, with the right one named: for `quad` that is quad-rs.
+- The total stays 866.1 and step 4 (other array outputs) 109.5; 14 of its rows still wait for a dataset.

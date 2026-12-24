@@ -11888,3 +11888,223 @@ def test_zscore_scipy_columns_are_as_the_tolerance_reasons_say():
             assert all(size < 1e-158 or size > 1e158 for _, size in failing)
         else:
             assert _relative_error(max(failing)[0], worst) < 0.01
+
+
+# --- integrals of a function of one or two variables (part 104) --------------------
+
+
+def _quad_points(spec):
+    return [(p, *(mpmath.mpf(v) for v in p[1:])) for p in _untagged(spec)]
+
+
+def _inside(a, b):
+    """Three places inside the range from a to b, which may be infinite or reversed."""
+    a, b = min(a, b), max(a, b)
+    if math.isinf(a) and math.isinf(b):
+        return [-0.7, 0.4, 2.3]
+    if math.isinf(b):
+        return [a + 0.2, a + 0.9, a + 3.1]
+    if math.isinf(a):
+        return [b - 3.1, b - 0.9, b - 0.2]
+    return [a + (b - a) * t for t in (0.13, 0.47, 0.81)]
+
+
+def test_quad_antiderivatives_have_the_integrand_as_derivative():
+    seen = set()
+    with mpmath.workdps(50):
+        for spec in (functions.QUAD, functions.QUAD_INF):
+            for point, p, q, a, b in _quad_points(spec):
+                kind = point[0]
+                for x in _inside(float(a), float(b)):
+                    got = mpmath.diff(
+                        lambda v, k=kind, p=p, q=q: functions._mp_antiderivative(k, p, q, v), x
+                    )
+                    want = functions._integrand_1d(*point[:3], x)
+                    assert abs(got - want) <= 1e-12 * max(abs(want), 1e-3 / float(abs(p) or 1))
+                seen.add(kind)
+        assert seen == set(range(9))
+        seen = set()
+        for point, p, q, a, b, c, d in _quad_points(functions.DBLQUAD):
+            kind = point[0]
+            for x, y in itertools.product(
+                _inside(float(a), float(b)), (v + 0.01 for v in _inside(float(c), float(d)))
+            ):
+                got = mpmath.diff(
+                    lambda u, v, k=kind, p=p, q=q: functions._mp_mixed_antiderivative(
+                        k, p, q, u, v
+                    ),
+                    (x, y),
+                    (1, 1),
+                )
+                want = functions._integrand_2d(*point[:3], x, y)
+                assert abs(got - want) <= 1e-11 * max(1, want)
+            seen.add(kind)
+        assert seen == set(range(7))
+
+
+def test_quad_matches_numerical_integration_at_50_digits():
+    # Independent of the closed forms, also across the jumps and kinks and at the ends.
+    nodes = {}
+    for spec in (functions.QUAD, functions.QUAD_INF):
+        for point, p, q, a, b in _quad_points(spec):
+            kind = functions._INTEGRANDS_1D[int(point[0])]
+            f = {
+                "power": lambda x, p=p: x**p,
+                "log": mpmath.log,
+                "exp": lambda x, p=p: mpmath.exp(p * x),
+                "wave": lambda x, p=p: 1 + mpmath.cos(p * x),
+                "lorentz": lambda x, p=p, q=q: p / (p**2 + (x - q) ** 2),
+                "gauss": lambda x, p=p, q=q: mpmath.exp(-(((x - q) / p) ** 2)) / p,
+                "kink": lambda x, q=q: abs(x - q),
+                "step": lambda x, q=q: mpmath.mpf(x >= q),
+                "circle": lambda x: mpmath.sqrt(1 - x * x),
+            }[kind]
+            low, high = min(a, b), max(a, b)
+            cuts = {low, high}
+            if kind in ("lorentz", "gauss"):
+                cuts |= {q + s * p * mpmath.mpf(4) ** k for s in (-1, 1) for k in range(16)} | {q}
+            elif kind in ("kink", "step"):
+                cuts.add(q)
+            elif kind == "wave":
+                n = int(p * (high - low) / 6) + 1
+                cuts |= {low + (high - low) * k / n for k in range(n)}
+            elif kind == "power" and p < 0 and low > 0 or kind == "log" and low > 0:
+                cuts |= {low * 4**k for k in range(8)}
+            elif kind == "exp":
+                cuts |= {s * mpmath.mpf(2) ** k / abs(p) for s in (-1, 1) for k in range(8)}
+            cuts = sorted(c for c in cuts if low <= c <= high)
+            with mpmath.workdps(30):
+                # x^p near 0 with u = x^(p + 1), which leaves a constant.
+                if kind == "power" and p < 0 and low == 0:
+                    value = mpmath.quad(lambda u, p=p: 1 / (p + 1), [0, high ** (p + 1)])
+                else:
+                    value = mpmath.quad(f, cuts)
+            exact = functions._mp_quad(point[0], p, q, a, b)
+            assert abs(value * (1 if a <= b else -1) - exact) <= 1e-14 * abs(exact), point
+            nodes[kind] = nodes.get(kind, 0) + 1
+    assert sum(nodes.values()) == 97 + 24 and len(nodes) == 9
+
+
+def _graded_panels(a, b, centre, smallest):
+    """[a, b] in panels that halve towards `centre` down to the length `smallest`."""
+    cuts = {a, b} | ({centre} if a < centre < b else set())
+    step = max(b - a, 1.0)
+    while step > smallest:
+        cuts |= {c for c in (centre - step, centre + step) if a < c < b}
+        step /= 2
+    cuts = sorted(cuts)
+    return list(itertools.pairwise(cuts))
+
+
+def _gauss_legendre(panels):
+    """Nodes and weights of a 24-point Gauss-Legendre rule on every panel."""
+    import numpy as np
+
+    x, w = np.polynomial.legendre.leggauss(24)
+    return [
+        (0.5 * (a + b) + 0.5 * (b - a) * t, 0.5 * (b - a) * u)
+        for a, b in panels
+        for t, u in zip(x.tolist(), w.tolist(), strict=True)
+    ]
+
+
+def test_quad_plain_double_evaluation_is_far_within_the_tolerance():
+    # The evaluation in double precision that the tolerance's reason names: rounding does
+    # not come near 1e-9, so only the method can.
+    worst = 0.0
+    for kind, p, q, a, b in _untagged(functions.QUAD):
+        name = functions._INTEGRANDS_1D[int(kind)]
+        low, high = min(a, b), max(a, b)
+        if name == "circle":  # singular at both ends of [-1, 1]; even
+            panels = [(1 - v, 1 - u) for u, v in _graded_panels(0.0, 1.0, 0.0, 1e-9)]
+            total = math.fsum(w * math.sqrt(1 - x * x) for x, w in _gauss_legendre(panels))
+            total *= 2 if low < 0 else 1
+        else:
+            centre = q if name in ("lorentz", "gauss", "kink", "step") else low
+            smallest = p / 8 if name in ("lorentz", "gauss") else 1e-300 if low == 0 else 1e-6
+            panels = _graded_panels(low, high, centre, smallest)
+            if name == "wave":
+                n = int(p * (high - low)) + 1
+                h = (high - low) / n
+                panels = [(low + i * h, low + (i + 1) * h) for i in range(n)]
+            if name in ("exp", "gauss") and high - low > 5:
+                n = 200
+                h = (high - low) / n
+                panels = [(low + i * h, low + (i + 1) * h) for i in range(n)]
+            total = math.fsum(
+                w * functions._integrand_1d(kind, p, q, x) for x, w in _gauss_legendre(panels)
+            )
+        with mpmath.workdps(50):
+            exact = float(functions._mp_quad(kind, *mp(p, q, a, b)))
+        assert abs(exact) >= 0.1
+        error = _relative_error(math.copysign(1, b - a) * total, exact)
+        worst = max(worst, error)
+        assert error < 1e-12, (name, p, q, a, b)
+    assert worst > 0
+
+
+def test_dblquad_plain_double_evaluation_is_far_within_the_tolerance():
+    # A second route to every double integral as well: a product rule on panels graded
+    # towards the difficult place, with |x - y| split along its diagonal.
+    for kind, p, q, a, b, c, d in _untagged(functions.DBLQUAD):
+        name = functions._INTEGRANDS_2D[int(kind)]
+        centre, smallest = {
+            "gauss": (q, p / 4),
+            "point": (0.0, p / 8),
+            "power": (0.0, 1e-30 if min(p, q) < 0 else 1e-6 if (p % 1 or q % 1) else 0.5),
+            "inverse": (0.0, p / 4),
+        }.get(name, (0.0, 0.1))
+        xs = _gauss_legendre(_graded_panels(a, b, centre, smallest))
+        ys = _gauss_legendre(_graded_panels(c, d, centre, smallest))
+        if name == "power":  # a product
+            total = math.fsum(w * x**p for x, w in xs) * math.fsum(w * y**q for y, w in ys)
+        else:
+            total = math.fsum(
+                u * w * functions._integrand_2d(kind, p, q, x, y)
+                for x, u in xs
+                for y, w in (
+                    _gauss_legendre([(c, x), (x, d)] if x < d else [(c, d)])
+                    if name == "kink"
+                    else ys
+                )
+            )
+        with mpmath.workdps(50):
+            exact = float(functions._mp_dblquad(kind, *mp(p, q, a, b, c, d)))
+        assert exact >= 0.1
+        assert _relative_error(total, exact) < 1e-12, (name, p, q, a, b, c, d)
+
+
+def test_quad_known_integrals():
+    with mpmath.workdps(50):
+        kind = functions._INTEGRANDS_1D.index
+        assert functions._mp_quad(kind("step"), *mp(0, 0.5, 0, 1)) == 0.5
+        assert functions._mp_quad(kind("kink"), *mp(0, 0, -1, 2)) == 2.5
+        assert close(functions._mp_quad(kind("circle"), *mp(0, 0, -1, 1)), mpmath.pi / 2)
+        gauss = functions._mp_quad(kind("gauss"), *mp(1, 0, -math.inf, math.inf))
+        assert close(gauss, mpmath.sqrt(mpmath.pi))
+        lorentz = functions._mp_quad(kind("lorentz"), *mp(10, 0, 0, math.inf))
+        assert close(lorentz, mpmath.pi / 2)
+        assert functions._mp_quad(kind("power"), *mp(-2, 0, 1, math.inf)) == 1
+        assert functions._mp_quad(kind("exp"), *mp(1, 0, -math.inf, 0)) == 1
+        kind = functions._INTEGRANDS_2D.index
+        # One sixth of the solid angle around a cube's centre; Ei(1) - gamma as its series.
+        cube = functions._mp_dblquad(kind("point"), *mp(1, 0, -1, 1, -1, 1))
+        assert close(cube, 4 * mpmath.pi / 6)
+        series = mpmath.nsum(lambda n: 1 / (n * mpmath.factorial(n)), [1, mpmath.inf])
+        assert close(functions._mp_dblquad(kind("exp"), *mp(1, 0, 0, 1, 0, 1)), series)
+        third = functions._mp_dblquad(kind("kink"), *mp(0, 0, 0, 1, 0, 1))
+        assert close(third, mpmath.mpf(1) / 3)
+
+
+def test_quad_scipy_columns_are_as_the_tolerance_reasons_say():
+    for name, failing, worst in (
+        ("quad", 1, 2.2e-14),
+        ("quad_inf", 0, 1e-12),
+        ("dblquad", 2, 1e-12),
+    ):
+        lines = (DATA_DIR / f"{name}.jsonl").read_text().splitlines()
+        head, points = json.loads(lines[0]), [json.loads(v) for v in lines[1:]]
+        errors = sorted(_relative_error(p["scipy"]["y"][0], p["mpmath"]["y"][0]) for p in points)
+        assert sum(e > head["tolerance"]["rel"] for e in errors) == failing
+        assert errors[len(errors) - failing - 1] < worst
+    assert functions.QUAD.tolerance == 10 * functions._QUAD_REQUEST

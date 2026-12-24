@@ -1,49 +1,63 @@
-# 109: scirs2-integrate nquad is a fixed 7-point rule per axis that always reports convergence
+# 109: scirs2-integrate nquad and cubature apply one fixed rule per axis and always report convergence
 
-- **Crate / version:** scirs2-integrate 0.6.6 (`cubature::nquad`, `CubatureOptions`)
-- **Severity:** high (silently wrong: errors from 2e-2 up to a factor of 13, always with `converged = true`)
-- **Status:** draft (part 63c spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** every integrand that a 7 x 7 Gauss-Legendre tensor rule does not resolve: oscillatory (cos(w(x + y)) on [0, 1]^2 from w about 5.3 up), peaked and endpoint-singular integrands. Low-degree polynomials and smooth slowly varying integrands are right. The returned `abs_error` is about eps |I| and never bounded the true error (0 of 24 cases).
+- **Crate / version:** scirs2-integrate 0.6.6 (`cubature::nquad`, the match for SciPy's `dblquad`, and `cubature::cubature`, which it calls; `CubatureOptions`)
+- **Severity:** high (silently wrong: errors from 1e-9 up to a factor of 10, always with `converged = true`)
+- **Status:** approved (Claude, checklist complete, 2026-12-24; draft since part 63c, 2026-12-11)
+- **Affected inputs:** (1) Finite ranges: every integrand that a 7 x 7 Gauss-Legendre rule does not resolve: waves (cos(w(x + y)) on [0, 1]^2 from w about 5.3 up),
+  peaks and bell curves narrower than about the range, square roots, singular edges, |x - y|. Polynomials up to degree 13 in each variable and slowly varying functions are right. (2) Infinite ranges
+  (`cubature`): every integral tried, by 1.6e-4 for e^-x on [0, inf). The tolerances have no effect on the value, and the returned `abs_error` is about 2.2e-16 |I| whatever the true error.
 
 ## Reproduction
 
 ```rust
 // cargo new repro && cd repro && cargo add scirs2-integrate@=0.6.6
-use scirs2_integrate::cubature::{nquad, CubatureOptions};
+use scirs2_integrate::cubature::{cubature, nquad, Bound, CubatureOptions};
 
 fn main() {
     let opts = || Some(CubatureOptions { abs_tol: 1e-10, rel_tol: 1e-10, ..Default::default() });
-    // exact: Re[((e^{20i}-1)/(20i)) ((e^{10i}-1)/(10i))] = -0.0079262045857532226
-    let r = nquad(|a: &[f64]| (20.0 * a[0] + 10.0 * a[1]).cos(), &[(0.0, 1.0), (0.0, 1.0)], opts()).unwrap();
-    println!("cos(20x+10y): value={:?} abs_error={:?} converged={} n_evals={}", r.value, r.abs_error, r.converged, r.n_evals);
-    // exact: 4
-    let r = nquad(|a: &[f64]| 1.0 / (a[0] * a[1]).sqrt(), &[(0.0, 1.0), (0.0, 1.0)], opts()).unwrap();
-    println!("1/sqrt(xy):   value={:?} abs_error={:?} converged={} n_evals={}", r.value, r.abs_error, r.converged, r.n_evals);
-    // exact: (pi/100) erf(5)^2 = 0.031415926535801331
-    let r = nquad(|a: &[f64]| (-100.0 * ((a[0] - 0.5).powi(2) + (a[1] - 0.5).powi(2))).exp(), &[(0.0, 1.0), (0.0, 1.0)], opts()).unwrap();
-    println!("gauss peak:   value={:?} abs_error={:?} converged={} n_evals={}", r.value, r.abs_error, r.converged, r.n_evals);
+    let show = |name: &str, r: scirs2_integrate::cubature::CubatureResult<f64>| {
+        println!("{name}: value={:?} abs_error={:.1e} converged={} n_evals={}", r.value, r.abs_error, r.converged, r.n_evals);
+    };
+    let unit = [(0.0, 1.0), (0.0, 1.0)];
+    show("cos(20x+10y)", nquad(|a: &[f64]| (20.0 * a[0] + 10.0 * a[1]).cos(), &unit, opts()).unwrap());
+    show("1/sqrt(xy)", nquad(|a: &[f64]| 1.0 / (a[0] * a[1]).sqrt(), &unit, opts()).unwrap());
+    show("gauss peak", nquad(|a: &[f64]| (-100.0 * ((a[0] - 0.5).powi(2) + (a[1] - 0.5).powi(2))).exp(), &unit, opts()).unwrap());
+    show("|x-y|", nquad(|a: &[f64]| (a[0] - a[1]).abs(), &unit, opts()).unwrap());
+    // One dimension, infinite ranges: 1, sqrt(pi) and pi.
+    let half = [(Bound::Finite(0.0), Bound::PosInf)];
+    let line = [(Bound::NegInf, Bound::PosInf)];
+    show("e^-x on [0, inf)", cubature(|x| (-x[0]).exp(), &half, opts()).unwrap());
+    show("e^(-x^2) on the line", cubature(|x| (-x[0] * x[0]).exp(), &line, opts()).unwrap());
+    show("1/(1+x^2) on the line", cubature(|x| 1.0 / (1.0 + x[0] * x[0]), &line, opts()).unwrap());
 }
 ```
 
 Output:
 
 ```text
-cos(20x+10y): value=-0.004908914648181927 abs_error=1.4120247566186976e-16 converged=true n_evals=49
-1/sqrt(xy):   value=3.5489723588978976 abs_error=7.880301653213401e-16 converged=true n_evals=49
-gauss peak:   value=0.04630951739793211 abs_error=1.02827784948927e-17 converged=true n_evals=49
+cos(20x+10y): value=-0.004908914648181927 abs_error=1.4e-16 converged=true n_evals=49
+1/sqrt(xy): value=3.5489723588978976 abs_error=7.9e-16 converged=true n_evals=49
+gauss peak: value=0.04630951739793211 abs_error=1.0e-17 converged=true n_evals=49
+|x-y|: value=0.32845475768229154 abs_error=7.3e-17 converged=true n_evals=49
+e^-x on [0, inf): value=0.9998410997091285 abs_error=2.2e-16 converged=true n_evals=20
+e^(-x^2) on the line: value=1.7724025155529726 abs_error=3.9e-16 converged=true n_evals=20
+1/(1+x^2) on the line: value=3.1353094682826135 abs_error=7.0e-16 converged=true n_evals=20
 ```
 
 ## Expected
 
-| Integral on [0, 1]^2, tolerances 1e-10 | Crate | mpmath (true value) | SciPy `dblquad`, same tolerances |
+| Integral, tolerances 1e-10 | Crate | mpmath (true value) | SciPy `dblquad` or `quad`, same tolerances |
 |---|---|---|---|
-| cos(20x + 10y) | -0.004908914648181927 | -0.0079262045857532226 | relative error 1.5e-15 |
-| 1 / sqrt(xy) | 3.5489723588978976 | 4 | relative error 4.4e-16 |
-| exp(-100 ((x - 1/2)^2 + (y - 1/2)^2)) | 0.04630951739793211 | 0.031415926535801331 | relative error 0 |
+| cos(20x + 10y) on [0, 1]^2 | -0.004908914648181927 | -0.0079262045857532226 | relative error 1.5e-15 |
+| 1 / sqrt(xy) on [0, 1]^2 | 3.5489723588978976 | 4 | relative error 4.4e-16 |
+| exp(-100 ((x - 1/2)^2 + (y - 1/2)^2)) on [0, 1]^2 | 0.04630951739793211 | 0.031415926535801331 | relative error 0 |
+| abs(x - y) on [0, 1]^2 | 0.32845475768229154 | 0.3333333333333333 | 0.3333333254252621 (2.4e-8 off) |
+| e^-x on [0, inf) | 0.9998410997091285 | 1 | 1.0000000000000002 |
+| e^(-x^2) on the real line | 1.7724025155529726 | 1.7724538509055159 | 1.772453850905516 |
+| 1 / (1 + x^2) on the real line | 3.1353094682826135 | 3.141592653589793 | 3.141592653589793 |
 
 True values from closed forms (Re[((e^20i - 1)/20i) ((e^10i - 1)/10i)], 4,
-(pi/100) erf(5)^2) at 50 and 100 digits; `mpmath.quad` at 50 digits, split at the peak,
-agrees to 1.3e-28.
+(pi/100) erf(5)^2, 1/3, 1, sqrt(pi), pi) at 50 and 100 digits.
 
 ## Notes
 
@@ -52,11 +66,13 @@ agrees to 1.3e-28.
   no subdivision; the leaf "error" is |f| eps (292), summed with the weights (406), so it
   never measures quadrature error and `converged` is always true (421). The fields
   `max_evals` and `max_recursion_depth` (27, 29) are never read, and `gauss_rule_result`
-  (375, 402) is computed but unused.
-- Off-grid (part 63c scratch scans): cos(w(x + y)) on [0, 1]^2, w uniform in (0.5, 40),
-  numpy `default_rng(63)`, 200 draws, tolerances 1e-10: 174 beyond the allowance, 145 with
-  absolute error above 1e-6 (worst 0.448), all with `converged = true`; failures start at
-  w about 5.3. 1/(s^2 + (x - 1/2)^2 + (y - 1/2)^2), s = 10^U(-2, 0), `default_rng(64)`,
-  40 draws: 40 beyond, 35 with relative error above 1e-6 (worst 13).
-- The function integrates over rectangles only (SciPy's `dblquad` takes curved limits).
-- Gap-map row `scipy.integrate.dblquad` (`docs/gap-map/spot-checks.csv`).
+  (375, 402) is computed but unused. An infinite range gets one 20-point Gauss-Legendre rule after a change of variable, whose nodes are moved inwards by the factors 0.4999 and 0.499 instead of 0.5 (lines 499 and 501),
+  so a part of the range is left out as well.
+- Checklist step 2 (part 104): the closed forms `_mp_antiderivative` and `_mp_mixed_antiderivative` in `reference/rsv_reference/functions.py`, tested in `reference/tests/test_functions.py` against their derivatives, numerical integration at 30 digits
+  (one variable), a graded Gauss-Legendre sum in double precision (one and two variables) and known integrals.
+- On `dblquad` 22 of 40 points fail and on `quad_inf` (`cubature`) all 24, every one with `converged = true`; lists `NQUAD` and `CUBATURE_INF` in `crates/check-scirs2-integrate/src/expected.rs`.
+- Off-grid (scratch scans, not committed, rule 6; `numpy.random.default_rng`, tolerances 1e-10, wrong means off by more than 1e-9 relatively), on [0, 1]^2 unless said: seed 10410, 1 + cos(p x + q y), p and q in (0.5, 40): 148 of 150 wrong, median error 1.2%, worst 44%. Seed 10411, bell curves of width 0.1 to 3.2: 47 of 100, by up to 22%.
+  Seed 10412, x^m y^n with m, n up to 13: none. Seed 10413, p / (p^2 + x^2 + y^2)^(3/2) on [-1, 1]^2, p from 0.05 to 10: 46 of 60, by up to a factor of 11. Seed 10409, 400 one-dimensional integrals over infinite ranges: all wrong, median error 0.5%, worst a factor of 10.
+- The spot check of part 63c (seeds 63 and 64) had 24 cases, none with an `abs_error` that covered the true error; its count of failing waves starts at w about 5.3.
+- `nquad` integrates over rectangles only (SciPy's `dblquad` takes curved limits).
+- Gap-map row `scipy.integrate.dblquad`. No patch is written here; nothing was sent to the crate's authors.

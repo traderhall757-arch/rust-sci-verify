@@ -1,54 +1,75 @@
-# 090: quadrature integrate (double exponential) is wrong by up to 17% on peaked integrands and its error estimate does not bound the error
+# 090: quadrature integrate (double exponential) is wrong by up to a factor of 7,800 on peaked integrands and its error estimate does not bound the error
 
-- **Crate / version:** quadrature 0.1.2 (`quadrature::integrate(f, a, b, tol)`, used as a
-  stand-in for SciPy's `quad`)
-- **Severity:** high (silently wrong: 364.80 instead of 312.16 with tol = 1e-12, and the
-  returned error estimate is often smaller than the true error)
-- **Status:** draft (part 63 spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** integrands with an endpoint singularity x^-p (p above about 0.57) or a
-  sharp interior peak 1/(eps + x^2) (eps below about 2e-3), and long ranges; smooth
-  integrands on short ranges are fine.
+- **Crate / version:** quadrature 0.1.2 (`quadrature::integrate(f, a, b, target_absolute_error)`, the match for SciPy's `quad`)
+- **Severity:** high (silently wrong at times: an error of 2.3e-6 with an estimate of 5.9e-13 at a target of 1e-10; 88 of 999 kinks at a target of 1e-6). Most wrong values come with an estimate above the target, which is the only sign of them
+- **Status:** approved (Claude, checklist complete, 2026-12-24; draft since part 63, 2026-12-11)
+- **Affected inputs:** peaks narrower than about a thirtieth of the range, kinks (abs(x - c)) and jumps anywhere inside it, x^p with p below about -0.36 at an end, long ranges, and waves with more than 65 periods.
+  Smooth functions on ranges that fit them are right, waves with up to 65 periods and bell curves down to a fiftieth of the range included.
 
 ## Reproduction
 
 ```rust
 // cargo new repro && cd repro && cargo add quadrature@=0.1.2
+const A: f64 = -2089.6945851362075;
+const B: f64 = 1.569592418378011;
+
 fn main() {
-    let cases: [(&str, fn(f64) -> f64, f64, f64, f64); 3] = [
-        ("x^-0.5 on [0,1]", |x| x.powf(-0.5), 0.0, 1.0, 2.0),
-        ("1/(1e-4+x^2) on [-1,1]", |x| 1.0 / (1e-4 + x * x), -1.0, 1.0, 200.0 * 100f64.atan()),
-        ("1/(1+x^2) on [0,1000]", |x| 1.0 / (1.0 + x * x), 0.0, 1000.0, 1000f64.atan()),
+    // The last column is the true value.
+    let cases: [(&str, fn(f64) -> f64, f64, f64, f64); 4] = [
+        ("x^-0.5 on [0, 1]", |x| x.powf(-0.5), 0.0, 1.0, 2.0),
+        ("|x - 0.3| on [0, 1]", |x| (x - 0.3).abs(), 0.0, 1.0, 0.29),
+        ("1/(1e-4 + x^2) on [-1, 1]", |x| 1.0 / (1e-4 + x * x), -1.0, 1.0, 200.0 * 100f64.atan()),
+        ("1/(1 + x^2) on [-2089.69, 1.57]", |x| 1.0 / (1.0 + x * x), A, B, B.atan() - A.atan()),
     ];
     for (name, f, a, b, exact) in cases {
-        let o = quadrature::integrate(f, a, b, 1e-12);
-        println!("{name}: {:?} (estimate {:e}, true error {:e})",
-                 o.integral, o.error_estimate, (o.integral - exact).abs());
+        let o = quadrature::integrate(f, a, b, 1e-10);
+        println!("{name}: {:?} (estimate {:.1e}, true error {:.1e})", o.integral, o.error_estimate, (o.integral - exact).abs());
     }
+    // How often does a target of 1e-6 end with an estimate below it and a larger error?
+    let missed = (1..1000).filter(|i| {
+        let c = f64::from(*i) / 1000.0;
+        let o = quadrature::integrate(|x| (x - c).abs(), 0.0, 1.0, 1e-6);
+        let exact = 0.5 * (c * c + (1.0 - c) * (1.0 - c));
+        o.error_estimate <= 1e-6 && (o.integral - exact).abs() > 1e-6
+    });
+    println!("|x - c|, target 1e-6: {} of 999 wrong with a good estimate", missed.count());
 }
+```
+
+Output:
+
+```text
+x^-0.5 on [0, 1]: 1.9999997416581117 (estimate 3.2e-8, true error 2.6e-7)
+|x - 0.3| on [0, 1]: 0.2899872158193159 (estimate 5.1e-5, true error 1.3e-5)
+1/(1e-4 + x^2) on [-1, 1]: 364.8046471052675 (estimate 1.9e2, true error 5.3e1)
+1/(1 + x^2) on [-2089.69, 1.57]: 2.573852901914975 (estimate 5.9e-13, true error 2.3e-6)
+|x - c|, target 1e-6: 88 of 999 wrong with a good estimate
 ```
 
 ## Expected
 
-| Integral (tol 1e-12) | Crate | Error estimate | True value (mpmath) | SciPy `quad` |
+| Integral (target 1e-10) | Crate | Error estimate | mpmath (true value) | SciPy `quad`, same accuracy |
 |---|---|---|---|---|
-| x^-0.5 on [0, 1] | 1.9999997416581117 | 3.2e-8 (true error 2.6e-7) | 2 | error below 1e-13 |
-| 1/(1e-4 + x^2) on [-1, 1] | 364.8046471052675 | 189 | 312.15933202164626 | error below 1e-13 |
-| 1/(1 + x^2) on [0, 1000] | error 1.66e-11 | 4.07e-12 | atan(1000) | error below 1e-13 |
+| x^-0.5 on [0, 1] | 1.9999997416581117 | 3.2e-8 | 2 | 1.9999999999999991 |
+| abs(x - 0.3) on [0, 1] | 0.2899872158193159 | 5.1e-5 | 0.29 | 0.2899999999999998 |
+| 1/(1e-4 + x^2) on [-1, 1] | 364.8046471052675 | 189 | 312.1593320216463 | 312.1593320216462 |
+| 1/(1 + x^2) on [-2089.69, 1.57] | 2.573852901914975 | 5.9e-13 | 2.5738552126861904 | 2.57385521268619 |
 
-mpmath: closed forms (2, 200 atan(100), atan(1000)) and `mpmath.quad` agree at 50 and 100
-digits.
+True values from the closed forms (2, 0.29, 200 atan(100), atan b - atan a).
 
 ## Notes
 
 - Root cause: `src/double_exponential/constants.rs:6` truncates the tanh-sinh range at
   t in [-3, 3] (outer node 1 - 4.3e-14, so the part of x^-p nearest 0 is never sampled);
-  `src/double_exponential/mod.rs:56` caps refinement at 7 levels (385 evaluations);
-  `:86-93` estimates the error as the change between the last two levels, which is not a
-  bound; `:40` silently replaces non-finite values with 0.
-- In the 14 fixed cases the estimate fails to bound the true error in 6 (SciPy: 0 of 14;
-  SciPy's worst error 6.3e-14).
-- Off-grid (scratch scan, `default_rng(63)`, 100 points per family): x^-p, p U(0.05, 0.95):
-  37 errors above 1e-6 (p from 0.572 to 0.943), estimate below the true error in 88, worst
-  0.164 at p = 0.943. 1/(eps + x^2), eps = 10^U(-8, -1): 78 errors above 1e-6 (eps up to
-  1.8e-3), worst 74.8 relative at eps = 1.06e-8.
-- Gap-map row `scipy.integrate.quad`.
+  `src/double_exponential/mod.rs:56` caps refinement at 7 levels (385 evaluations), and the range is never
+  split, so a peak or kink inside it is met by ever finer sums over the whole range only;
+  `:86-93` estimates the error as the change between the last two levels, or as its square when the
+  last two changes look like quadratic convergence, and neither is a bound; `:40` silently replaces non-finite values with 0.
+  The documentation names the limit of about 350 evaluations and advises splitting the range at difficult places.
+- Checklist step 2 (part 104): the closed forms `_mp_antiderivative` and `_mp_mixed_antiderivative` in `reference/rsv_reference/functions.py`, tested in `reference/tests/test_functions.py` against their derivatives, numerical integration at 30 digits
+  (one variable), a graded Gauss-Legendre sum in double precision (one and two variables) and known integrals.
+- On `quad` 20 of 97 points fail (3 powers, 9 narrow peaks, 5 kinks, 3 steps; list `QUAD` in `crates/check-quadrature/src/expected.rs`). The estimate exceeds the target at all 20. It is below the true error at 30 of the 97 points, by more than rounding; estimates are not judged (question 9 in `docs/status.md`).
+- Off-grid (scratch scans, not committed, rule 6; `numpy.random.default_rng`, requested accuracy 1e-10, wrong means off by more than 1e-9 relatively): seed 10401, x^p on [0, 1], p in (-0.95, 3): 49 of 300 wrong, by up to 16%. Seed 10402, peaks of width 1 to 1e-4: 167 of 300, by up to a factor of 8. Seed 10403, |x - c|: 299 of 300, by up to 9.9e-5. Seed 10404, steps: all 300, by up to 4%. Seed 10405, 1 + cos(p x), p in (0.5, 300): none; 1 + cos(2 pi n x) for n = 1 to 100: the 35 with n above 65, by up to 28%.
+  Seed 10407, bell curves of width 0.02 to 1: none. Seed 10408, 1 / (1 + x^2) on ranges up to 2e4 long: 140 of 300, by up to a factor of 11. Of these wrong values 3 come with an estimate below the target of 1e-10; at a target of 1e-6, 17 of the 300 kinks do.
+- Corrected in part 104: the draft named singular ends, peaks and long ranges; kinks and jumps inside the range fail as well. It also called every failure silent; most come with an estimate above the target.
+- Gap-map row `scipy.integrate.quad`. No patch is written here; nothing was sent to the crate's authors.

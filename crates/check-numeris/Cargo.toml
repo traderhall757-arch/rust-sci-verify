@@ -10,10 +10,11 @@ publish.workspace = true
 
 [dev-dependencies]
 harness.workspace = true
+integrands.workspace = true
 # Exact pin: a new numeris release is checked by the weekly job first, then
 # adopted here in its own pull request. The median filter is behind the
-# imageproc feature.
-numeris = { version = "=0.7.1", features = ["imageproc"] }
+# imageproc feature, the integration functions behind quad.
+numeris = { version = "=0.7.1", features = ["imageproc", "quad"] }
 
 [package.metadata.rsv]
 # See scripts/check_api_tests.py.

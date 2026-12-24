@@ -6,6 +6,7 @@ from fractions import Fraction
 
 import mpmath
 import numpy as np
+import scipy.integrate as si
 import scipy.signal as sg
 import scipy.special as sc
 import scipy.stats as st
@@ -18700,6 +18701,334 @@ ZSCORE_OFFSET = Spec(
 )
 
 
+# Integrals of a function of one or two variables (roadmap step 4, part 104). The
+# integrand is an input: a code for its formula and its two parameters p and q, so a
+# crate's check evaluates the same formula (crates/integrands). The exact value is the
+# integral's closed form at the double inputs.
+
+# What every call is asked for, absolute and relative (SciPy's epsabs and epsrel).
+_QUAD_REQUEST = 1e-10
+_QUAD_LIMIT = 1000  # SciPy's `limit`: subintervals, 50 by default
+
+_INTEGRANDS_1D = ("power", "log", "exp", "wave", "lorentz", "gauss", "kink", "step", "circle")
+_INTEGRANDS_2D = ("power", "exp", "wave", "gauss", "point", "kink", "inverse")
+
+
+def _integrand_1d(kind: float, p: float, q: float, x: float) -> float:
+    """The integrands of quad and quad_inf in double precision."""
+    match _INTEGRANDS_1D[int(kind)]:
+        case "power":
+            return x**p
+        case "log":
+            return math.log(x)
+        case "exp":
+            return math.exp(p * x)
+        case "wave":
+            return 1.0 + math.cos(p * x)
+        case "lorentz":
+            return p / (p * p + (x - q) * (x - q))
+        case "gauss":
+            return math.exp(-(((x - q) / p) ** 2)) / p
+        case "kink":
+            return abs(x - q)
+        case "step":
+            return 1.0 if x >= q else 0.0
+        case _:
+            return math.sqrt(1.0 - x * x)
+
+
+def _integrand_2d(kind: float, p: float, q: float, x: float, y: float) -> float:
+    """The integrands of dblquad in double precision."""
+    match _INTEGRANDS_2D[int(kind)]:
+        case "power":
+            return x**p * y**q
+        case "exp":
+            return math.exp(p * x * y)
+        case "wave":
+            return 1.0 + math.cos(p * x + q * y)
+        case "gauss":
+            return math.exp(-((x - q) * (x - q) + (y - q) * (y - q)) / (p * p)) / (p * p)
+        case "point":
+            return p / (p * p + x * x + y * y) ** 1.5
+        case "kink":
+            return abs(x - y)
+        case _:
+            return 1.0 / (p + x + y)
+
+
+def _codes(kinds: tuple[str, ...], rows: tuple) -> list[tuple[float, ...]]:
+    """Grid points from (kind, parameters, ranges): every parameter set on every range."""
+    return [
+        (float(kinds.index(kind)), *params, *limits)
+        for kind, parameters, ranges in rows
+        for params in parameters
+        for limits in ranges
+    ]
+
+
+_UNIT = (0.0, 1.0)
+_QUAD_ROWS = (
+    ("power", tuple((n, 0.0) for n in (0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 8.0)), (_UNIT,)),
+    ("power", tuple((e, 0.0) for e in (0.25, 0.5, 1.5)), (_UNIT,)),
+    ("power", tuple((e, 0.0) for e in (-0.1, -0.25, -0.5, -0.75, -0.9)), (_UNIT,)),
+    ("power", ((-1.0, 0.0),), ((1.0, 2.0), (1.0, 100.0), (1e-4, 1.0))),
+    ("power", ((-2.0, 0.0),), ((1.0, 2.0), (1.0, 100.0), (1.0, 1e4))),
+    ("log", ((0.0, 0.0),), (_UNIT, (1.0, 5.0))),
+    ("exp", tuple((r, 0.0) for r in (-8.0, -1.0, 1.0, 3.0)), (_UNIT,)),
+    ("exp", ((-1.0, 0.0),), ((0.0, 10.0), (0.0, 100.0), (0.0, 1000.0))),
+    (
+        "wave",
+        tuple((w, 0.0) for w in (1.0, 5.0, 10.0, 20.0, 30.0, 50.0, 100.0, 200.0, 300.0)),
+        (_UNIT,),
+    ),
+    # Whole numbers of periods, which equally spaced samples can take for a constant.
+    (
+        "wave",
+        tuple((2 * math.pi * n, 0.0) for n in (1, 2, 3, 4, 5, 8, 10, 16, 20, 32, 50)),
+        (_UNIT,),
+    ),
+    ("wave", ((1.0, 0.0), (10.0, 0.0)), ((0.0, 10.0),)),
+    (
+        "lorentz",
+        tuple((s, 0.0) for s in (1.0, 0.3, 0.1, 0.03, 0.01, 1e-3, 1e-4, 1e-6)),
+        ((-1.0, 1.0),),
+    ),
+    ("lorentz", tuple((s, 0.3) for s in (0.3, 0.1, 0.03, 0.01, 1e-3, 1e-4)), (_UNIT,)),
+    ("lorentz", ((1.0, 0.0),), ((0.0, 5.0), (0.0, 10.0), (0.0, 100.0), (0.0, 1000.0))),
+    ("gauss", tuple((s, 0.5) for s in (1.0, 0.3, 0.1, 0.03)), (_UNIT,)),
+    ("gauss", tuple((s, 0.3) for s in (0.3, 0.1, 0.03)), (_UNIT,)),
+    ("gauss", ((1.0, 0.0),), ((-1.0, 1.0), (-5.0, 5.0), (-10.0, 10.0), (-20.0, 20.0))),
+    ("gauss", ((1e-5, 0.0),), ((-5e-5, 5e-5),)),
+    ("gauss", ((1e5, 0.0),), ((-5e5, 5e5),)),
+    ("kink", tuple((0.0, c) for c in (0.5, 0.3, 1 / 3)), (_UNIT,)),
+    ("kink", ((0.0, 0.0),), ((-1.0, 1.0), (-1.0, 2.0))),
+    ("step", tuple((0.0, c) for c in (0.5, 0.3, 1 / 3)), (_UNIT,)),
+    ("circle", ((0.0, 0.0),), ((-1.0, 1.0), _UNIT)),
+    # Limits the other way round: the integral's sign changes.
+    ("power", ((2.0, 0.0),), ((1.0, 0.0),)),
+    ("exp", ((-1.0, 0.0),), ((1.0, 0.0),)),
+    ("gauss", ((0.1, 0.5),), ((1.0, 0.0),)),
+    ("wave", ((10.0, 0.0),), ((1.0, 0.0),)),
+)  # fmt: skip
+
+_REAL_LINE = (-math.inf, math.inf)
+_QUAD_INF_ROWS = (
+    ("exp", ((-1.0, 0.0), (-0.1, 0.0), (-5.0, 0.0)), ((0.0, math.inf),)),
+    ("exp", ((1.0, 0.0),), ((-math.inf, 0.0), (-math.inf, 1.0))),
+    ("power", ((-1.5, 0.0), (-2.0, 0.0), (-4.0, 0.0)), ((1.0, math.inf),)),
+    ("lorentz", ((0.1, 0.0), (1.0, 0.0), (10.0, 0.0), (1.0, 3.0)), (_REAL_LINE,)),
+    ("lorentz", ((0.1, 0.0), (1.0, 0.0), (10.0, 0.0)), ((0.0, math.inf),)),
+    ("gauss", ((0.1, 0.0), (1.0, 0.0), (10.0, 0.0), (1.0, 3.0), (1.0, 10.0)), (_REAL_LINE,)),
+    ("gauss", ((1.0, 0.0), (1.0, 3.0)), ((0.0, math.inf),)),
+    ("gauss", ((1.0, 0.0), (1.0, 3.0)), ((-math.inf, 3.0),)),
+)  # fmt: skip
+
+_SQUARE = (0.0, 1.0, 0.0, 1.0)
+_DBLQUAD_ROWS = (
+    ("power", ((0.0, 0.0), (1.0, 1.0), (2.0, 1.0)), (_SQUARE, (0.0, 2.0, -1.0, 2.0))),
+    ("power", ((3.0, 0.0), (0.5, 0.5), (1.5, 1.0), (-0.5, 0.0), (-0.5, -0.5)), (_SQUARE,)),
+    ("exp", ((-1.0, 0.0), (1.0, 0.0), (3.0, 0.0)), (_SQUARE,)),
+    ("exp", ((-1.0, 0.0),), ((0.0, 5.0, 0.0, 5.0),)),
+    (
+        "wave",
+        ((1.0, 1.0), (3.0, 3.0), (5.0, 5.0), (8.0, 8.0), (20.0, 10.0), (50.0, 50.0)),
+        (_SQUARE,),
+    ),
+    ("wave", ((1.0, 1.0),), ((0.0, 3.0, 0.0, 2.0), (-1.0, 1.0, -1.0, 1.0))),
+    ("gauss", ((1.0, 0.5), (0.5, 0.5), (0.3, 0.5), (0.1, 0.5), (0.3, 0.3)), (_SQUARE,)),
+    ("gauss", ((1.0, 0.0),), ((-1.0, 1.0, -1.0, 1.0), (-5.0, 5.0, -5.0, 5.0))),
+    ("point", ((3.0, 0.0), (1.0, 0.0), (0.3, 0.0), (0.1, 0.0)), ((-1.0, 1.0, -1.0, 1.0),)),
+    ("point", ((1.0, 0.0), (0.1, 0.0)), (_SQUARE,)),
+    ("kink", ((0.0, 0.0),), (_SQUARE, (0.0, 1.0, 0.0, 2.0))),
+    ("inverse", ((1.0, 0.0), (0.1, 0.0)), (_SQUARE,)),
+)  # fmt: skip
+
+
+def _mp_antiderivative(kind: float, p, q, x):
+    """An antiderivative of the one-variable integrand, in closed form."""
+    match _INTEGRANDS_1D[int(kind)]:
+        case "power":
+            if p == -1:
+                return mpmath.log(x)
+            if mpmath.isinf(x):
+                return mpmath.mpf(0)  # p < -1 on every infinite range of the grid
+            return x ** (p + 1) / (p + 1)
+        case "log":
+            return x * mpmath.log(x) - x if x else mpmath.mpf(0)
+        case "exp":
+            return mpmath.exp(p * x) / p
+        case "wave":
+            return x + mpmath.sin(p * x) / p
+        case "lorentz":
+            return mpmath.atan((x - q) / p)
+        case "gauss":
+            return mpmath.sqrt(mpmath.pi) / 2 * mpmath.erf((x - q) / p)
+        case "kink":
+            return (x - q) * abs(x - q) / 2
+        case "step":
+            return max(x, q)
+        case _:
+            return (x * mpmath.sqrt(1 - x * x) + mpmath.asin(x)) / 2
+
+
+def _mp_quad(kind, p, q, a, b) -> mpmath.mpf:
+    return _mp_antiderivative(kind, p, q, b) - _mp_antiderivative(kind, p, q, a)
+
+
+def _mp_mixed_antiderivative(kind: float, p, q, x, y):
+    """F with d^2 F / dx dy = the two-variable integrand, in closed form. "exp" uses the
+    series of (Ei(t) - log |t| - gamma) / p at t = p x y (DLMF 6.6.2)."""
+    match _INTEGRANDS_2D[int(kind)]:
+        case "power":
+            return x ** (p + 1) / (p + 1) * y ** (q + 1) / (q + 1)
+        case "exp":
+            t = p * x * y
+            return (mpmath.ei(t) - mpmath.log(abs(t)) - mpmath.euler) / p if t else mpmath.mpf(0)
+        case "wave":
+            return x * y - mpmath.cos(p * x + q * y) / (p * q)
+        case "gauss":
+            return mpmath.pi / 4 * mpmath.erf((x - q) / p) * mpmath.erf((y - q) / p)
+        case "point":
+            return mpmath.atan(x * y / (p * mpmath.sqrt(p * p + x * x + y * y)))
+        case "kink":
+            return -(abs(x - y) ** 3) / 6
+        case _:
+            s = p + x + y
+            return s * mpmath.log(s)
+
+
+def _mp_dblquad(kind, p, q, a, b, c, d) -> mpmath.mpf:
+    def f(x, y):
+        return _mp_mixed_antiderivative(kind, p, q, x, y)
+
+    return f(b, d) - f(a, d) - f(b, c) + f(a, c)
+
+
+def _sc_quad(kind: float, p: float, q: float, a: float, b: float) -> float:
+    return si.quad(
+        lambda x: _integrand_1d(kind, p, q, x),
+        a,
+        b,
+        epsabs=_QUAD_REQUEST,
+        epsrel=_QUAD_REQUEST,
+        limit=_QUAD_LIMIT,
+    )[0]
+
+
+def _sc_dblquad(kind, p, q, a, b, c, d) -> float:
+    # SciPy's integrand takes the inner variable (y) first.
+    return si.dblquad(
+        lambda y, x: _integrand_2d(kind, p, q, x, y),
+        a,
+        b,
+        c,
+        d,
+        epsabs=_QUAD_REQUEST,
+        epsrel=_QUAD_REQUEST,
+    )[0]
+
+
+_QUAD_TOLERANCE_TEXT = (
+    "Every call asks for an accuracy of 1e-10, absolute and, where the function takes one, "
+    "relative, and any number that close to the integral is a right answer. Every integral here is "
+    "at least 0.1 in size (tested), so an answer that meets the request is within 1e-9 of it "
+    "relatively, and 1e-9 accepts nothing worse. Rounding costs far less: a plain Gauss-Legendre "
+    "sum in double precision with panels that narrow towards the difficult places is within 1e-12 "
+    "(tested). Judged is the value only, not an error estimate that comes with it. "
+)
+_QUAD_KINDS_TEXT = (
+    "Input kind is a code for the integrand f, with parameters p and q: 0 x^p; 1 ln x; 2 e^(p x); "
+    "3 1 + cos(p x); 4 p / (p^2 + (x - q)^2); 5 exp(-((x - q) / p)^2) / p; 6 |x - q|; 7 the step "
+    "that is 1 for x >= q and 0 below; 8 sqrt(1 - x^2). Reference: the closed form at the double "
+    "inputs"
+)
+
+QUAD = Spec(
+    name="quad",
+    description=(
+        "Integral of a function f(x) from a to b (scipy.integrate.quad) at a requested accuracy "
+        f"of 1e-10. {_QUAD_KINDS_TEXT}"
+    ),
+    inputs=("kind", "p", "q", "a", "b"),
+    tolerance=1e-9,
+    tolerance_reason=(
+        _QUAD_TOLERANCE_TEXT
+        + "SciPy (limit=1000) fails 1 point, the peak of width 1e-6 on [-1, 1], where its "
+        "extrapolation gives -2e-6 instead of 3.14; its worst error elsewhere is 2.1e-14"
+    ),
+    grid_description=(
+        "Powers x^p on [0, 1] for p = 0, 1, 2, 3, 4, 5, 8, 0.25, 0.5, 1.5 and, infinite at 0, "
+        "-0.1, -0.25, -0.5, -0.75, -0.9; 1 / x and x^-2 on ranges up to [1, 1e4] and [1e-4, 1]; ln x "
+        "on [0, 1] and [1, 5]; e^(p x), p from -8 to 3, on [0, 1] and e^-x up to 1000; 1 + cos(p x) on [0, 1] "
+        "for 9 values of p from 1 to 300 and for whole numbers of periods (p = 2 pi n, n = 1, 2, 3, "
+        "4, 5, 8, 10, 16, 20, 32, 50), and on [0, 10]; peaks p / (p^2 + (x - q)^2) of width 1 down to "
+        "1e-4 (centred also 1e-6) at 0 on [-1, 1] and at 0.3 on [0, 1], and of width 1 on [0, 5] to [0, 1000]; bell "
+        "curves of width 1 down to 0.03, on [-20, 20], and of width 1e-5 and 1e5; |x - q| and steps "
+        "at 0.5, 0.3 and 1/3; sqrt(1 - x^2); four integrals with the limits exchanged. Left out: an "
+        "empty range (0 and an error are both sensible) and peaks so narrow that no sample need "
+        "meet them"
+    ),
+    grid=lambda: _codes(_INTEGRANDS_1D, _QUAD_ROWS),
+    mpmath_fn=_mp_quad,
+    scipy_name="scipy.integrate.quad",
+    scipy_fn=_sc_quad,
+)
+
+QUAD_INF = Spec(
+    name="quad_inf",
+    description=(
+        "Integral of a function f(x) over an infinite range (scipy.integrate.quad) at a requested "
+        f"accuracy of 1e-10. {_QUAD_KINDS_TEXT}"
+    ),
+    inputs=("kind", "p", "q", "a", "b"),
+    tolerance=1e-9,
+    tolerance_reason=(
+        _QUAD_TOLERANCE_TEXT
+        + "A dataset of its own because some crates take finite ranges only. SciPy passes every point"
+    ),
+    grid_description=(
+        "e^(p x) on [0, inf) for p = -0.1, -1, -5 and e^x on (-inf, 0] and (-inf, 1]; x^p on [1, inf) for p "
+        "= -1.5, -2, -4; p / (p^2 + (x - q)^2) for p = 0.1, 1, 10 on the whole line and on [0, inf), and p = 1, q = 3; "
+        "exp(-((x - q) / p)^2) / p on the whole line for p = 0.1, 1, 10 with q = 0 and p = 1 with q = 3, 10, and for p = 1, "
+        "q = 0, 3 on [0, inf) and (-inf, 3]"
+    ),
+    grid=lambda: _codes(_INTEGRANDS_1D, _QUAD_INF_ROWS),
+    mpmath_fn=_mp_quad,
+    scipy_name="scipy.integrate.quad",
+    scipy_fn=_sc_quad,
+)
+
+DBLQUAD = Spec(
+    name="dblquad",
+    description=(
+        "Integral of a function f(x, y) over the rectangle a <= x <= b, c <= y <= d "
+        "(scipy.integrate.dblquad with constant inner limits) at a requested accuracy of 1e-10. "
+        "Input kind is a code for the integrand f, with parameters p and q: 0 x^p y^q; 1 e^(p x y); "
+        "2 1 + cos(p x + q y); 3 exp(-((x - q)^2 + (y - q)^2) / p^2) / p^2; 4 p / (p^2 + x^2 + "
+        "y^2)^(3/2); 5 |x - y|; 6 1 / (p + x + y). Reference: the closed form at the double inputs"
+    ),
+    inputs=("kind", "p", "q", "a", "b", "c", "d"),
+    tolerance=1e-9,
+    tolerance_reason=(
+        _QUAD_TOLERANCE_TEXT
+        + "SciPy fails 2 points, both of |x - y|, by 2.4e-8 (its own estimate says 1.5e-9 at most); its "
+        "worst error elsewhere is below 1e-12"
+    ),
+    grid_description=(
+        "On the unit square: 1, x y, x^2 y, x^3, sqrt(x y), x^1.5 y, 1 / sqrt(x), 1 / sqrt(x y); e^(p x y), "
+        "p = -1, 1, 3; waves with p, q from 1 to 50; bell curves of width 1 down to 0.1; the "
+        "solid-angle integrand (kind 4) with p = 1 and 0.1; |x - y|; 1 / (p + x + y), p = 1 and 0.1. On other rectangles: "
+        "1, x y and x^2 y on [0, 2] x [-1, 2], e^(-x y) on [0, 5]^2, waves on [0, 3] x [0, 2] and "
+        "[-1, 1]^2, bell curves on [-1, 1]^2 and [-5, 5]^2, kind 4 with p = 3, 1, 0.3 and 0.1 on [-1, 1]^2, |x - y| on "
+        "[0, 1] x [0, 2]"
+    ),
+    grid=lambda: _codes(_INTEGRANDS_2D, _DBLQUAD_ROWS),
+    mpmath_fn=_mp_dblquad,
+    scipy_name="scipy.integrate.dblquad",
+    scipy_fn=_sc_dblquad,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
@@ -18740,4 +19069,5 @@ ALL: tuple[Spec, ...] = (
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, CONVOLVE, CORRELATE, FFTCONVOLVE,
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
+    QUAD, QUAD_INF, DBLQUAD,
 )  # fmt: skip

@@ -26,6 +26,21 @@ Tolerances are set from the mathematics (conditioning and unavoidable rounding),
 **before** looking at any crate's results, and are never loosened to make a
 crate pass.
 
+**A function that takes the accuracy as an argument** (`quad`, part 104) has
+more than one right answer: every number within the requested accuracy of the
+true value. Its tolerance follows from that: the dataset asks every function
+for one fixed accuracy, the same as SciPy, and the tolerance is the largest
+relative error an answer within it can have, provided that rounding costs less
+(tested). For `quad`, `quad_inf` and `dblquad` that is 1e-10 asked for, true
+values of at least 0.1, and so 1e-9. Limits on the work (a number of
+evaluations or of pieces) are set high enough not to decide the result, and the
+check says how. Judged is the value alone: an answer that misses the
+tolerance is wrong also when the function reports that it did not converge (the
+finding's severity takes that into account, as it does an error), and an error
+estimate returned with the value is not judged (question 9 in
+[status.md](status.md)). Rules for solvers, whose tolerance applies to a step
+and not to the result, are still to come (roadmap, part 116).
+
 ## Tags (assigned by rules, never by hand)
 
 The generator assigns tags by fixed rules in code:
