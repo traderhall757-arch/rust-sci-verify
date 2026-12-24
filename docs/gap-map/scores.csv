@@ -66,17 +66,17 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 65,scipy.signal.sosfiltfilt,A,signal,5,name,sci-rs,full,"dataset here, crate wrong",144,2,2,array or function,5.0,3,fix (verified)
 66,scipy.special.hyp2f1,A,special,5,name,xsf,full,"dataset here, crate wrong",151,1,1,scalar,5.0,2,fix (verified)
 67,scipy.stats.mode,A,stats,5,name,scirs2-stats,partial,"dataset here, passes; partial match",,1,1,scalar,5.0,1,none (partial match passes)
-68,scipy.signal.argrelmax,B,signal,3,name,find_peaks,partial,"dataset here, crate wrong",093,3,2,array or function,4.5,3,fix (verified)
-69,scipy.signal.cheby2,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",123,3,2,array or function,4.5,3,fix (verified)
-70,scipy.signal.firwin,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",124,3,2,array or function,4.5,3,fix (verified)
-71,scipy.signal.lfilter_zi,B,signal,3,name,sci-rs,full,"dataset here, crate wrong",126,3,2,array or function,4.5,3,fix (verified)
-72,scipy.signal.periodogram,B,signal,3,name,scirs2-stats,partial,"dataset here, crate wrong",128,3,2,array or function,4.5,3,fix (verified)
-73,scipy.signal.tf2zpk,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",125,3,2,array or function,4.5,3,fix (verified)
-74,scipy.integrate.solve_ivp,B,integrate,4,name,scirs2-integrate,full,spot check wrong,110,3,3,search or random,4.0,5,dataset
-75,scipy.special.ndtr,B,special,4,name,statrs,full,"dataset here, crate wrong",009,1,1,scalar,4.0,2,fix (verified)
-76,scipy.stats.gmean,B,stats,4,name,statrs,full,"dataset here, crate wrong",118,1,1,scalar,4.0,1,fix (verified)
-77,scipy.signal.butter,A,signal,7,name,sci-rs,full,"dataset here, crate wrong",095,1,2,array or function,3.5,3,fix (verified)
-78,scipy.interpolate.CloughTocher2DInterpolator,B,interpolate,3,name,scirs2-interpolate,full,spot check wrong,130,2,2,array or function,3.0,4,dataset
+68,scipy.interpolate.CloughTocher2DInterpolator,B,interpolate,3,name,scirs2-interpolate,full,"dataset here, crate wrong",130 235,3,2,array or function,4.5,4,fix (verified)
+69,scipy.signal.argrelmax,B,signal,3,name,find_peaks,partial,"dataset here, crate wrong",093,3,2,array or function,4.5,3,fix (verified)
+70,scipy.signal.cheby2,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",123,3,2,array or function,4.5,3,fix (verified)
+71,scipy.signal.firwin,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",124,3,2,array or function,4.5,3,fix (verified)
+72,scipy.signal.lfilter_zi,B,signal,3,name,sci-rs,full,"dataset here, crate wrong",126,3,2,array or function,4.5,3,fix (verified)
+73,scipy.signal.periodogram,B,signal,3,name,scirs2-stats,partial,"dataset here, crate wrong",128,3,2,array or function,4.5,3,fix (verified)
+74,scipy.signal.tf2zpk,B,signal,3,name,scirs2-signal,partial,"dataset here, crate wrong",125,3,2,array or function,4.5,3,fix (verified)
+75,scipy.integrate.solve_ivp,B,integrate,4,name,scirs2-integrate,full,spot check wrong,110,3,3,search or random,4.0,5,dataset
+76,scipy.special.ndtr,B,special,4,name,statrs,full,"dataset here, crate wrong",009,1,1,scalar,4.0,2,fix (verified)
+77,scipy.stats.gmean,B,stats,4,name,statrs,full,"dataset here, crate wrong",118,1,1,scalar,4.0,1,fix (verified)
+78,scipy.signal.butter,A,signal,7,name,sci-rs,full,"dataset here, crate wrong",095,1,2,array or function,3.5,3,fix (verified)
 79,scipy.optimize.fmin_cg,B,optimize,3,name,argmin,full,spot check wrong,132,3,3,search or random,3.0,5,dataset
 80,scipy.optimize.fmin_powell,B,optimize,3,name,scirs2-optimize,full,spot check wrong,133,3,3,search or random,3.0,5,dataset
 81,scipy.special.gammaincc,B,special,3,name,statrs,full,spot check wrong,012,1,1,scalar,3.0,2,fix (verified)
@@ -105,7 +105,7 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 104,scipy.optimize.fminbound,B,optimize,3,name,argmin,full,spot check wrong,112,2,3,search or random,2.0,5,dataset
 105,scipy.stats.chi2.isf,A,stats,2,method,xsf,full,"dataset here, crate wrong",085,1,1,scalar,2.0,1,fix (verified)
 106,scipy.optimize.root,A,optimize,5,name,levenberg-marquardt,partial,spot check pass; partial match,,1,3,search or random,1.7,5,dataset
-107,scipy.interpolate.BPoly,B,interpolate,3,name,scirs2-interpolate,partial,spot check inaccurate,,1,2,array or function,1.5,4,dataset
+107,scipy.interpolate.BPoly,B,interpolate,3,name,scirs2-interpolate,partial,"dataset here, passes; partial match",,1,2,array or function,1.5,4,none (partial match passes)
 108,scipy.interpolate.LSQUnivariateSpline,B,interpolate,3,name,scirs2-interpolate,full,spot check inaccurate,,1,2,array or function,1.5,4,dataset
 109,scipy.signal.detrend,B,signal,3,name,scirs2-signal,full,"dataset here, crate wrong",127,1,2,array or function,1.5,3,fix (verified)
 110,scipy.signal.iirnotch,B,signal,3,name,biquad,partial,"dataset here, passes; partial match",,1,2,array or function,1.5,3,none (partial match passes)

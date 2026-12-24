@@ -20168,6 +20168,799 @@ INTERP1D_EXTRAPOLATE = Spec(
 )
 
 
+# --- interpolation: BPoly, CloughTocher2DInterpolator (roadmap step 4, part 108) ---
+#
+# BPoly is a rational function of its inputs: exact fractions again, rounded once.
+
+
+def _bernstein(t, k: int, j: int):
+    return math.comb(k, j) * t**j * (1 - t) ** (k - j)
+
+
+def _bernstein_differences(rows: list[list], h, nu: int) -> list[list]:
+    """The Bernstein coefficients of the nu-th derivative from those of a polynomial of degree
+    k on an interval of width h: k! / (k - nu)! / h^nu times their nu-th differences. Each
+    coefficient is a row of its parts, so that the parts stay apart."""
+    k = len(rows) - 1
+    for _ in range(nu):
+        rows = [[b - a for a, b in zip(p, q, strict=True)] for p, q in itertools.pairwise(rows)]
+    factor = Fraction(math.perm(k, nu)) / h**nu
+    return [[factor * v for v in row] for row in rows]
+
+
+def _bpoly_pieces(c, x) -> list[list[list[Fraction]]]:
+    """Per interval the Bernstein coefficients c_j, as c_0 and the steps c_(l+1) - c_l up to j:
+    a derivative then has no part of the size of c_0."""
+    m = len(x) - 1
+    pieces = []
+    for i in range(m):
+        column = c[i::m]
+        steps = [b - a for a, b in itertools.pairwise(column)]
+        pieces.append(
+            [
+                [column[0], *(s if k < j else Fraction(0) for k, s in enumerate(steps))]
+                for j in range(len(column))
+            ]
+        )
+    return pieces
+
+
+def _hermite_pieces(x, y, dy, ddy) -> list[list[list[Fraction]]]:
+    """Per interval the Bernstein coefficients of the polynomial with the given values, first
+    and (unless ddy is empty) second derivatives at both ends, in the parts y_i, y_(i+1) - y_i
+    and the derivatives' terms: p^(r)(0) = k! / (k - r)! times the r-th difference at the end."""
+    pieces = []
+    for i, h in enumerate(b - a for a, b in itertools.pairwise(x)):
+        step, k = y[i + 1] - y[i], 5 if ddy else 3
+        s, t = h * dy[i] / k, h * dy[i + 1] / k
+        zero = Fraction(0)
+        if ddy:
+            u, v = (h * h * w / (k * (k - 1)) for w in (ddy[i], ddy[i + 1]))
+            pieces.append(
+                [
+                    [y[i], zero, zero, zero, zero, zero],
+                    [y[i], zero, s, zero, zero, zero],
+                    [y[i], zero, 2 * s, u, zero, zero],
+                    [y[i], step, zero, zero, -2 * t, v],
+                    [y[i], step, zero, zero, -t, zero],
+                    [y[i], step, zero, zero, zero, zero],
+                ]
+            )
+        else:
+            pieces.append(
+                [
+                    [y[i], zero, zero, zero],
+                    [y[i], zero, s, zero],
+                    [y[i], step, zero, -t],
+                    [y[i], step, zero, zero],
+                ]
+            )
+    return pieces
+
+
+def _bernstein_values(pieces, x, xq, nu: int) -> list[mpmath.mpf]:
+    out = []
+    for q in xq:
+        i = _piece(x, q)
+        h = x[i + 1] - x[i]
+        c = [sum(row) for row in _bernstein_differences(pieces[i], h, nu)]
+        t, k = (q - x[i]) / h, len(c) - 1
+        out.append(_mp_fraction(sum(v * _bernstein(t, k, j) for j, v in enumerate(c))))
+    return out
+
+
+def _bernstein_sizes(rows) -> list[mpmath.mpf]:
+    return [_mp_fraction(sum(abs(v) for v in row)) for row in rows]
+
+
+def _bernstein_scales(pieces, x, xq, nu: int) -> list[float]:
+    """The largest size of a Bernstein coefficient of the derivative on the interval, which
+    bounds it there, a size being the sum of the absolute parts; outside the data the sum of
+    the sizes times the absolute Bernstein polynomials, if that is larger."""
+    out = []
+    for q in xq:
+        i = _piece(x, q)
+        h = x[i + 1] - x[i]
+        sizes = _bernstein_sizes(_bernstein_differences(pieces[i], h, nu))
+        t, k = _mp_fraction((q - x[i]) / h), len(sizes) - 1
+        s = mpmath.fsum(v * abs(_bernstein(t, k, j)) for j, v in enumerate(sizes))
+        out.append(_round_up(max(s, *sizes)))
+    return out
+
+
+def _mp_bpoly(c, x, xq, nu) -> list[mpmath.mpf]:
+    c, x, xq = _exact(c), _exact(x), _exact(xq)
+    return _bernstein_values(_bpoly_pieces(c, x), x, xq, int(nu))
+
+
+def _bpoly_scales(c, x, xq, nu) -> dict:
+    c, x, xq = _exact(c), _exact(x), _exact(xq)
+    with mpmath.workdps(40):
+        return {"y": _bernstein_scales(_bpoly_pieces(c, x), x, xq, int(nu))}
+
+
+def _sc_bpoly(c, x, xq, nu) -> list[float]:
+    return _sc_or_nan(lambda: sp.BPoly(np.reshape(c, (-1, len(x) - 1)), x)(xq, int(nu)), len(xq))
+
+
+def _mp_bpoly_hermite(x, y, dy, ddy, xq, nu=0) -> list[mpmath.mpf]:
+    x, y, dy, ddy, xq = map(_exact, (x, y, dy, ddy, xq))
+    return _bernstein_values(_hermite_pieces(x, y, dy, ddy), x, xq, int(nu))
+
+
+def _bpoly_hermite_scales(x, y, dy, ddy, xq, nu=0) -> dict:
+    x, y, dy, ddy, xq = map(_exact, (x, y, dy, ddy, xq))
+    with mpmath.workdps(40):
+        return {"y": _bernstein_scales(_hermite_pieces(x, y, dy, ddy), x, xq, int(nu))}
+
+
+def _sc_from_derivatives(x, y, dy, ddy) -> sp.BPoly:
+    return sp.BPoly.from_derivatives(x, np.transpose([y, dy, ddy] if ddy else [y, dy]))
+
+
+def _sc_bpoly_hermite(x, y, dy, ddy, xq, nu=0) -> list[float]:
+    return _sc_or_nan(lambda: _sc_from_derivatives(x, y, dy, ddy)(xq, int(nu)), len(xq))
+
+
+def _bernstein_primitive(c, t):
+    """The integral from 0 to t: a polynomial of degree k + 1 whose Bernstein coefficients are
+    the running sums of the c_j over k + 1."""
+    k = len(c)
+    sums = [Fraction(0), *itertools.accumulate(c)]
+    return sum(v / k * _bernstein(t, k, j) for j, v in enumerate(sums))
+
+
+def _mp_bpoly_hermite_integral(x, y, dy, ddy, a, b) -> list[mpmath.mpf]:
+    x, y, dy, ddy = map(_exact, (x, y, dy, ddy))
+    pieces = _hermite_pieces(x, y, dy, ddy)
+    out = []
+    for lo, hi in zip(_exact(a), _exact(b), strict=True):
+        total = Fraction(0)
+        for i, u, v in _integral_pieces(x, min(lo, hi), max(lo, hi)):
+            h, c = x[i + 1] - x[i], [sum(row) for row in pieces[i]]
+            total += h * (_bernstein_primitive(c, v / h) - _bernstein_primitive(c, u / h))
+        out.append(_mp_fraction(total if lo <= hi else -total))
+    return out
+
+
+def _bpoly_hermite_integral_scales(x, y, dy, ddy, a, b) -> dict:
+    x, y, dy, ddy = map(_exact, (x, y, dy, ddy))
+    out = []
+    with mpmath.workdps(40):
+        pieces = _hermite_pieces(x, y, dy, ddy)
+        for lo, hi in zip(_exact(a), _exact(b), strict=True):
+            total = mpmath.mpf(0)
+            for i, _, v in _integral_pieces(x, min(lo, hi), max(lo, hi)):
+                total += _mp_fraction(v) * max(_bernstein_sizes(pieces[i]))
+            out.append(_round_up(total))
+    return {"y": out}
+
+
+def _sc_bpoly_hermite_integral(x, y, dy, ddy, a, b) -> list[float]:
+    def run():
+        s = _sc_from_derivatives(x, y, dy, ddy)
+        return [s.integrate(lo, hi) for lo, hi in zip(a, b, strict=True)]
+
+    return _sc_or_nan(run, len(a))
+
+
+# Clough and Tocher's interpolant (R. W. Clough, J. L. Tocher, 1965) as SciPy documents it: on
+# the Delaunay triangles of the points a C1 function, cubic on each third of a triangle, whose
+# gradients at the points minimise the curvature (G. M. Nielson, Math. Comp. 40, 1983; R. J.
+# Renka, A. K. Cline, Rocky Mountain J. Math. 14, 1984). The triangles are found exactly, the
+# gradients solve a linear system, and every length is taken between points of the data.
+
+
+def _delaunay(px, py) -> list[tuple[int, int, int]]:
+    """The Delaunay triangles, counterclockwise: the faces of the lower hull of the points
+    lifted to x^2 + y^2, decided exactly. Where four points lie on a circle and either diagonal
+    will do, a lift by an amount too small for anything else picks one."""
+    n = len(px)
+    span = max(max(px) - min(px), max(py) - min(py))
+    tiny = span**2 / Fraction(10) ** 300
+    heights = [(px[i] - px[0]) ** 2 + (py[i] - py[0]) ** 2 + tiny * (i * i % 7) for i in range(n)]
+    lifted = list(zip(px, py, heights, strict=True))
+    triangles = []
+    for a, b, c in itertools.combinations(range(n), 3):
+        u, v = (tuple(q - p for p, q in zip(lifted[a], lifted[k], strict=True)) for k in (b, c))
+        area = u[0] * v[1] - u[1] * v[0]
+        if area == 0:
+            continue
+        if area < 0:
+            b, c, u, v, area = c, b, v, u, -area
+        # The plane through the three lifted points, height = slope_x dx + slope_y dy.
+        sx, sy = (u[2] * v[1] - u[1] * v[2]) / area, (u[0] * v[2] - u[2] * v[0]) / area
+        if all(
+            q[2] - lifted[a][2] > sx * (q[0] - px[a]) + sy * (q[1] - py[a])
+            for k, q in enumerate(lifted)
+            if k not in (a, b, c)
+        ):
+            triangles.append((a, b, c))
+    return triangles
+
+
+def _curvature_system(px, py, z, edges):
+    """Rows and right-hand sides of the equations for the gradients g_i = (g_2i, g_2i+1). Along
+    an edge e = p_j - p_i of length L the cubic with these end slopes has the bending energy
+    int w''^2 = 4 / L^3 ((e g_i)^2 + (e g_i)(e g_j) + (e g_j)^2 - 3 D e (g_i + g_j) + 3 D^2),
+    D = z_j - z_i; its sum over all edges is smallest where, for every i,
+    sum_j e (2 e g_i + e g_j) / L^3 = sum_j 3 D e / L^3."""
+    rows, rhs = [{} for _ in range(2 * len(px))], [[mpmath.mpf(0)] for _ in range(2 * len(px))]
+    for i, j in edges:
+        e = [_mp_fraction(q[j] - q[i]) for q in (px, py)]
+        rise = _mp_fraction(z[j] - z[i])
+        cube = mpmath.hypot(*e) ** 3
+        for a, b in ((i, j), (j, i)):  # e and D change sign together
+            for r in (0, 1):
+                for s in (0, 1):
+                    w = e[r] * e[s] / cube
+                    row = rows[2 * a + r]
+                    row[2 * a + s] = row.get(2 * a + s, 0) + 2 * w
+                    row[2 * b + s] = row.get(2 * b + s, 0) + w
+                rhs[2 * a + r][0] += 3 * rise * e[r] / cube
+    return rows, rhs
+
+
+def _triangle_edges(triangles) -> list[tuple[int, int]]:
+    return sorted({tuple(sorted(e)) for t in triangles for e in itertools.combinations(t, 2)})
+
+
+def _curvature_gradients(px, py, z, triangles) -> list[tuple[mpmath.mpf, mpmath.mpf]]:
+    solution = _solve_rows(*_curvature_system(px, py, z, _triangle_edges(triangles)))
+    return [(a[0], b[0]) for a, b in itertools.batched(solution, 2)]
+
+
+def _barycentric(px, py, triangle, x, y) -> list[Fraction]:
+    a, b, c = triangle
+
+    def area(i, j):
+        return (px[i] - x) * (py[j] - y) - (px[j] - x) * (py[i] - y)
+
+    parts = [area(b, c), area(c, a), area(a, b)]
+    return [p / sum(parts) for p in parts]
+
+
+def _clough_tocher_net(px, py, z, gradients, triangles, triangle, sizes=False):
+    """Bezier ordinates of the element, relative to z at the first corner: the value at Q, the
+    three next to Q on the spokes, the three next to the corners on the spokes, the three
+    inner ones and the six on the edges. Q is the centroid. The ordinates on the edges and next to
+    the corners are fixed by z and the gradients. The derivative along an edge's far side d is
+    linear between its ends, which fixes the inner ordinate m_k opposite corner k; d joins the
+    two corners opposite the edge, or, on the hull, runs from the middle of the edge to the
+    corner opposite. C1 across the spokes gives the rest (P. Alfeld, CAGD 1, 1984; G. Farin,
+    CAGD 3, 1986). With sizes=True the sum of the absolute terms of each instead."""
+    corners = [[_mp_fraction(v[k] - v[triangle[0]]) for v in (px, py)] for k in triangle]
+    g = [gradients[k] for k in triangle]
+    f = [_mp_fraction(z[k] - z[triangle[0]]) for k in triangle]
+    if sizes:
+        f = [abs(v) for v in f]
+
+    def along(v, w):
+        return mpmath.hypot(*v) * mpmath.hypot(*w) if sizes else v[0] * w[0] + v[1] * w[1]
+
+    def times(w, v):
+        return abs(w) * v if sizes else w * v
+
+    def minus(v, w):
+        return [v[0] - w[0], v[1] - w[1]]
+
+    centre = [mpmath.fsum(p[r] for p in corners) / 3 for r in (0, 1)]
+    near = [f[k] + along(g[k], minus(centre, corners[k])) / 3 for k in range(3)]
+    inner, edge = [], {}
+    for k in range(3):
+        i, j = (k + 1) % 3, (k + 2) % 3
+        e = minus(corners[j], corners[i])
+        middle = [(corners[i][r] + corners[j][r]) / 2 for r in (0, 1)]
+        ends = {triangle[i], triangle[j]}
+        across = [t for t in triangles if ends < set(t) and t != triangle]
+        if across:
+            (far,) = set(across[0]) - ends
+            d = [_mp_fraction(v[far] - v[triangle[k]]) for v in (px, py)]
+        else:
+            d = minus(corners[k], middle)
+        # d = alpha (Q - middle) + tau e
+        q = minus(centre, middle)
+        det = q[0] * e[1] - q[1] * e[0]
+        alpha = (d[0] * e[1] - d[1] * e[0]) / det
+        tau = (q[0] * d[1] - q[1] * d[0]) / det
+        edge[i, j] = f[i] + along(g[i], e) / 3
+        edge[j, i] = f[j] + along(g[j], minus([0, 0], e)) / 3
+        cross = (along(g[i], d) + along(g[j], d)) / 6
+        inner.append(
+            times(1 / alpha, cross)
+            + times((alpha / 2 + tau) / alpha, edge[i, j])
+            + times((alpha / 2 - tau) / alpha, edge[j, i])
+        )
+    spoke = [(inner[(k + 1) % 3] + inner[(k + 2) % 3] + near[k]) / 3 for k in range(3)]
+    return f, near, inner, edge, spoke, mpmath.fsum(spoke) / 3
+
+
+def _clough_tocher_places(px, py, xq, yq):
+    """The triangles, and for each point the one that holds it with the point's coordinates in
+    it: on an edge either one will do, because the function is continuous."""
+    triangles = _delaunay(px, py)
+    places = []
+    for x, y in zip(xq, yq, strict=True):
+        each = ((t, _barycentric(px, py, t, x, y)) for t in triangles)
+        places.append(next((t, w) for t, w in each if min(w) >= 0))
+    return triangles, places
+
+
+def _clough_tocher_values(px, py, z, gradients, triangles, places) -> list[mpmath.mpf]:
+    out = []
+    for triangle, w in places:
+        f, near, inner, edge, spoke, centre = _clough_tocher_net(
+            px, py, z, gradients, triangles, triangle
+        )
+        k = min(range(3), key=lambda k: w[k])  # the point is in the third opposite corner k
+        i, j = (k + 1) % 3, (k + 2) % 3
+        a, b, c = (_mp_fraction(v) for v in (w[i] - w[k], w[j] - w[k], 3 * w[k]))
+        value = (
+            a**3 * f[i] + b**3 * f[j] + c**3 * centre
+            + 3 * (a * a * b * edge[i, j] + a * b * b * edge[j, i])
+            + 3 * c * (a * a * near[i] + b * b * near[j])
+            + 3 * c * c * (a * spoke[i] + b * spoke[j])
+            + 6 * a * b * c * inner[k]
+        )  # fmt: skip
+        out.append(_mp_fraction(z[triangle[0]]) + value)
+    return out
+
+
+def _mp_clough_tocher(px, py, z, xq, yq) -> list[mpmath.mpf]:
+    px, py, z, xq, yq = map(_exact, (px, py, z, xq, yq))
+    triangles, places = _clough_tocher_places(px, py, xq, yq)
+    gradients = _curvature_gradients(px, py, z, triangles)
+    return _clough_tocher_values(px, py, z, gradients, triangles, places)
+
+
+def _clough_tocher_size(px, py, z, gradients, triangles, triangle) -> mpmath.mpf:
+    """|z| at the first corner plus the largest size of an ordinate relative to it, a size
+    being the sum of the absolute terms (lengths for the products of vectors)."""
+    f, near, inner, edge, spoke, _ = _clough_tocher_net(
+        px, py, z, gradients, triangles, triangle, sizes=True
+    )
+    return abs(_mp_fraction(z[triangle[0]])) + max(*f, *near, *inner, *edge.values(), *spoke)
+
+
+def _clough_tocher_scales(px, py, z, xq, yq) -> dict:
+    px, py, z, xq, yq = map(_exact, (px, py, z, xq, yq))
+    with mpmath.workdps(40):
+        triangles, places = _clough_tocher_places(px, py, xq, yq)
+        data = (px, py, z, _curvature_gradients(px, py, z, triangles), triangles)
+        return {"y": [_round_up(_clough_tocher_size(*data, t)) for t, _ in places]}
+
+
+_GRADIENT_TOL = 1e-14
+
+
+def _sc_clough_tocher(px, py, z, xq, yq) -> list[float]:
+    points = np.column_stack([px, py])
+    try:
+        f = sp.CloughTocher2DInterpolator(points, z, tol=_GRADIENT_TOL, maxiter=100_000)
+    except RuntimeError:  # Qhull found the points flat
+        return [math.nan] * len(xq)
+    return [float(v) for v in f(xq, yq)]
+
+
+# Clouds of points on a grid of 1/64, so that they can be moved and stretched exactly; no four
+# points of one lie on a circle with no other inside, or its triangles would not be the only ones.
+_CLOUDS = {
+    "three": ((0.0, 4.0, 1.0), (0.0, 1.0, 3.0)),
+    "four": ((0.0, 4.0, 3.5, 0.5), (0.0, 0.5, 3.0, 2.5)),
+    "five": ((0.0, 1.0, 0.25, 1.25, 0.625), (0.0, 0.125, 1.0, 1.125, 0.5)),  # finding 130's
+    "eight": (
+        (0.0, 1.5, 3.25, 0.75, 2.125, 3.5, 1.0, 2.75),
+        (0.25, 0.0, 0.5, 1.625, 1.875, 2.25, 3.0, 3.375),
+    ),
+    "uneven": (
+        (0.0, 4.0, 4.25, 0.25, 1.0, 1.125, 1.0625, 1.1875),
+        (0.0, 0.25, 4.0, 3.75, 1.0, 1.0625, 1.1875, 1.25),
+    ),
+    "flat": (
+        (0.0, 7.0, 15.0, 24.0, 32.0, 4.0, 12.0, 20.0, 29.0),
+        (0.0, 0.25, 0.0625, 0.375, 0.125, 1.0, 1.25, 1.0625, 1.375),
+    ),
+    "twenty": (
+        tuple((37 * i % 64) / 16 for i in range(20)),
+        tuple((23 * i * i + 11 * i + 5) % 61 / 16 for i in range(20)),
+    ),
+}
+_LATTICE = (
+    tuple(float(i % 4) for i in range(16)),
+    tuple(float(i // 4) for i in range(16)),
+)
+
+
+def _uneven_heights(n: int) -> tuple[float, ...]:
+    return tuple(((6101 * i + 217) % 1000) / 500 - 1 for i in range(n))
+
+
+def _plane(px, py) -> tuple[float, ...]:
+    return tuple(5 + 2 * x - 3 * y for x, y in zip(px, py, strict=True))
+
+
+_WEIGHTS = ((4, 2, 2), (1, 1, 6), (3, 4, 1), (5, 1, 2), (2, 3, 3))
+
+
+def _cloud_queries(px, py) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """A point in each triangle (in eight of them, spread evenly, if there are more), at
+    changing places, then the middle of an edge inside and of one on the hull, and a data
+    point."""
+    triangles = _delaunay(_exact(px), _exact(py))
+    some = triangles[:: -(-len(triangles) // 8)]
+    points = [
+        tuple(
+            float(sum(w * Fraction(v[k]) for w, k in zip(_WEIGHTS[n % 5], t, strict=True)) / 8)
+            for v in (px, py)
+        )
+        for n, t in enumerate(some)
+    ]
+    edges = [e for t in triangles for e in itertools.combinations(sorted(t), 2)]
+    inner = [e for e in edges if edges.count(e) == 2]
+    hull = [e for e in edges if edges.count(e) == 1]
+    for i, j in (*inner[:1], *hull[:1]):
+        points.append(tuple(float((Fraction(v[i]) + Fraction(v[j])) / 2) for v in (px, py)))
+    points.append((px[-1], py[-1]))
+    return tuple(p[0] for p in points), tuple(p[1] for p in points)
+
+
+def _cloud(px, py, z, size=1.0, move=(0.0, 0.0), z_size=1.0, z_move=0.0):
+    """One point of a dataset: the cloud times `size` and moved, z times z_size and moved."""
+    queries = _cloud_queries(px, py)
+    px, py, *queries = (
+        tuple(size * v + move[axis] for v in part)
+        for part, axis in ((px, 0), (py, 1), (queries[0], 0), (queries[1], 1))
+    )
+    return px, py, tuple(z_size * v + z_move for v in z), *queries
+
+
+def _clough_tocher_grid():
+    clouds = [(*c, _uneven_heights(len(c[0]))) for c in _CLOUDS.values()]
+    x, y = _CLOUDS["eight"]
+    bowl = tuple(a * a + a * b - b * b / 2 for a, b in zip(x, y, strict=True))
+    eight = (x, y, _uneven_heights(8))
+    return [
+        *(_cloud(*c) for c in clouds),
+        *(_cloud(*c, _plane(*c)) for c in (*_CLOUDS.values(), _LATTICE)),
+        _cloud(x, y, bowl),
+        *(_cloud(*eight, size=2.0**k, z_size=2.0**k) for k in (-332, -20, 20, 332)),
+        *(_cloud(*eight, size=2.0**k, z_size=2.0**k) for k in (-366, -358, 340, 366)),
+        *(_cloud(*eight, size=2.0**k) for k in (-332, -20)),
+        *(_cloud(*eight, z_size=2.0**k) for k in (20, 332, 1000)),
+        *(_cloud(*eight, z_move=v) for v in (1e4, 1e8)),
+    ]
+
+
+def _clough_tocher_offset_grid():
+    points = []
+    for name in ("five", "eight", "twenty"):
+        x, y = _CLOUDS[name]
+        for z in (_uneven_heights(len(x)), _plane(x, y)):
+            points.extend(_cloud(x, y, z, move=(v, -v)) for v in (100.0, 1e4, 1e6, 1e8))
+    x, y = _CLOUDS["eight"]
+    # A survey: 200 m across, eastings and northings in metres.
+    points.append(_cloud(x, y, _uneven_heights(8), size=64.0, move=(5e5, 5.4e6), z_size=100.0))
+    x, y = _CLOUDS["five"]
+    points.append(_cloud(x, y, _plane(x, y), size=2.0**-6, move=(1e10, -1e10)))  # finding 130's
+    return points
+
+
+_BPOLY_COEFFICIENTS = tuple(((3301 * i + 407) % 1000) / 250 - 2 for i in range(21))
+_UNIT = (0.0, 1.0)
+_UNIT_POINTS = (0.5, 0.2, 0.9, 0.03, 0.65, 0.0, 1.0)
+
+
+def _bpoly_grid():
+    cases = [(_BPOLY_COEFFICIENTS[: k + 1], _UNIT, _UNIT_POINTS) for k in (1, 2, 3, 5, 10, 20)]
+    quintic = _BPOLY_COEFFICIENTS[:6]
+    cases += [(_times(quintic, s), _UNIT, _UNIT_POINTS) for s in ("1e-300", "1e300")]
+    cases += [(_plus(quintic, v), _UNIT, _UNIT_POINTS) for v in (1e4, 1e8)]
+    x = _CURVES["uneven5"][0]
+    for breaks in (x, _times(x, "1e-100"), _times(x, "1e100"), _plus(x, 2.0**27)):
+        points = (*_inner_points(breaks), *_outer_points(breaks))
+        cases.append((_BPOLY_COEFFICIENTS[:16], breaks, points))
+    return [
+        # Beyond the degree a derivative is 0; of a piecewise cubic the second one jumps.
+        (c, x, xq[: len(x) - 1] if nu and len(x) > 2 else xq, float(nu))
+        for c, x, xq in cases
+        for nu in range(min(3, len(c)))
+    ]
+
+
+def _derivative_data(n: int, k: int) -> tuple[float, ...]:
+    return tuple(((4447 * k * i + 1231 * k) % 1000) / 200 - 2.5 for i in range(n))
+
+
+def _hermite_cases():
+    """(x, y, first derivatives, second derivatives, empty for the cubic): the derivatives are
+    scaled with the data."""
+
+    def both(x, y, x_size="1", y_size="1"):
+        ratio = Fraction(y_size) / Fraction(x_size)
+        first = _times(_derivative_data(len(x), 1), ratio)
+        yield x, y, first, ()
+        if x_size[-3:] != "160":  # the second derivatives are no doubles there
+            yield x, y, first, _times(_derivative_data(len(x), 2), ratio / Fraction(x_size))
+
+    for x, y in (*_CURVES.values(), _SHORT_CURVES["two"], _SHORT_CURVES["three"]):
+        if len(x) <= 10:
+            yield from both(x, y)
+    x, y = _CURVES["uneven5"]
+    for s in _CURVE_SIZES:
+        yield from both(x, _times(y, s), y_size=s)
+    for s in _CURVE_STEPS:
+        yield from both(_times(x, s), y, x_size=s)
+    x2, y2 = _CURVES["narrow"]
+    for data in (
+        (x, _plus(y, 1e8)),
+        (_plus(x, 2.0**27), y),
+        (x2, _plus(y2, 1e4)),
+        (x2, _plus(y2, 1e8)),
+    ):
+        yield from both(*data)
+
+
+def _bpoly_hermite_grid():
+    return [(*case, _inner_points(case[0])) for case in _hermite_cases()]
+
+
+def _bpoly_hermite_extrapolate_grid():
+    return [
+        (*case, _outer_points(case[0]))
+        for case in _hermite_cases()
+        if max(map(abs, case[1])) < 1e299  # beyond, the scale is no double far outside
+    ]
+
+
+def _bpoly_hermite_derivative_grid():
+    # Beyond the given orders a derivative jumps at the data points.
+    return [
+        (*case, _inner_points(case[0], knots=nu <= (2 if case[3] else 1)), float(nu))
+        for case in _hermite_cases()
+        if 1e-150 < case[0][1] - case[0][0] < 1e150  # beyond, x^-3 is out of range
+        for nu in (1, 2, 3)
+    ]
+
+
+def _bpoly_hermite_integral_grid():
+    return [(*case, *_integral_limits(case[0])) for case in _hermite_cases()]
+
+
+_BERNSTEIN_SCALE = (
+    "largest size of a Bernstein coefficient of {what} on the interval, which bounds {what} there, a size being "
+    "the sum of the absolute parts of the coefficient: {parts}{outside}. Rounded up to three digits"
+)
+_OUTSIDE_SCALE = "; outside the data the sum of the sizes times the absolute Bernstein polynomials, if that is larger"
+_HERMITE_PARTS = (
+    "y_i, y_(i+1) - y_i and the multiples of h y' and h^2 y'' at both ends (h the interval's width)"
+)
+_BPOLY_TOLERANCE = (
+    _INTERPOLATION_TOLERANCE
+    + "What rounding costs is a few units of 2^-53 of the scale for each step of de Casteljau's scheme (R. T. Farouki, V. T. Rajan, "
+    "CAGD 4, 1987), and up to 31 times as much for a careful evaluation in powers of t, whose coefficients at degree 5 are up "
+    "to 31 times as large in all: 31 x 20 x 2^-53 = 6.9e-14. 1e-13, the usual tolerance, is above it (tested, also with a plain double evaluation of "
+    "each kind). "
+)
+_HERMITE_TEXT = (
+    "Piecewise polynomial with given values y and first derivatives dy at the points x (cubic), and given second derivatives ddy "
+    "where ddy is not empty (quintic): scipy.interpolate.BPoly.from_derivatives(x, [[y, dy], ...]) or (x, [[y, dy, ddy], ...])"
+)
+_HERMITE_CASES_TEXT = (
+    "Each data set once cubic and once quintic. Data (n points): even steps (5 and 8), uneven steps (5 and 8), steps growing from 0.001 to 0.3 (7), "
+    "a last step of 0.01 beside steps of 1 to 2 (6), rising (7), partly flat (7), 2 and 3 points; derivatives between -2.5 and 2.5. The uneven 5 points with y times 1e-300, "
+    "1e-160, 1e160 and 1e300, x times 1e-160 (cubic only), 1e-100, 1e100 and 1e160 (cubic only), the derivatives scaled "
+    "alike, y + 1e8 and x + 2^27; the data with the narrow last step with y + 1e4 and y + 1e8"
+)
+_HERMITE_INPUTS = ("x", "y", "dy", "ddy")
+
+BPOLY = Spec(
+    name="bpoly",
+    description=(
+        "Piecewise polynomial in the Bernstein basis (scipy.interpolate.BPoly(c, x)(xq, nu)): on [x_i, x_(i+1)], with t = (xq - x_i) / (x_(i+1) - x_i), "
+        "the sum over j of c_(j,i) binom(k, j) t^j (1 - t)^(k - j), or its derivative of order nu. c is listed row by row (all "
+        "intervals for j = 0, then for j = 1, ...); the degree k is its length over the number of intervals, minus 1. Outside "
+        "the breakpoints x the first or last polynomial goes on"
+    ),
+    inputs=("c", "x", "xq", "nu"),
+    scale_formulas=(
+        (
+            "y",
+            _BERNSTEIN_SCALE.format(
+                what="the derivative",
+                parts="c_0 and the steps c_(j+1) - c_j, so that a derivative has no part of the size of c_0",
+                outside=_OUTSIDE_SCALE,
+            ),
+        ),
+    ),
+    scale_fn=_bpoly_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _INTERPOLATION_TOLERANCE
+        + "What rounding costs is a few units of 2^-53 of the scale for each step of de Casteljau's scheme (R. T. Farouki, V. T. Rajan, "
+        "CAGD 4, 1987), at degree 20 below 7e-15; 1e-13, the usual tolerance, is above it (tested, also with a plain "
+        "double evaluation). SciPy's worst error is 5.5e-16"
+    ),
+    grid_description=(
+        "nu = 0, 1, 2 (up to the degree). One interval [0, 1]: degrees 1, 2, 3, 5, 10 and 20 with coefficients between -2 and 2, and degree 5 with c "
+        "times 1e-300 and 1e300, c + 1e4 and c + 1e8, at xq = 0.5, 0.2, 0.9, 0.03, 0.65, 0 and 1. Four uneven intervals, cubic: "
+        "as they are, x times 1e-100 and 1e100, x + 2^27; for nu = 0 at a point in every interval, at the first, the middle and the last "
+        "breakpoint and at 0.5, 3 and 20 widths of the end interval and half the range beyond each end, for nu = 1 and 2 at the points in the intervals"
+    ),
+    grid=_bpoly_grid,
+    mpmath_fn=_mp_bpoly,
+    scipy_name="scipy.interpolate.BPoly",
+    scipy_fn=_sc_bpoly,
+)
+
+BPOLY_HERMITE = Spec(
+    name="bpoly_hermite",
+    description=f"{_HERMITE_TEXT}. Output: its values at the points xq, all within the data",
+    inputs=(*_HERMITE_INPUTS, "xq"),
+    scale_formulas=(
+        (
+            "y",
+            _BERNSTEIN_SCALE.format(what="the polynomial", parts=_HERMITE_PARTS, outside=""),
+        ),
+    ),
+    scale_fn=_bpoly_hermite_scales,
+    tolerance=1e-13,
+    tolerance_reason=_BPOLY_TOLERANCE + "SciPy's worst error is 2.7e-16",
+    grid_description=f"{_HERMITE_CASES_TEXT}. {_INNER_TEXT}",
+    grid=_bpoly_hermite_grid,
+    mpmath_fn=_mp_bpoly_hermite,
+    scipy_name="scipy.interpolate.BPoly.from_derivatives",
+    scipy_fn=_sc_bpoly_hermite,
+)
+
+BPOLY_HERMITE_EXTRAPOLATE = Spec(
+    name="bpoly_hermite_extrapolate",
+    description=(
+        f"{_HERMITE_TEXT}. Output: its values at the points xq outside the data, where the first or last polynomial goes on"
+    ),
+    inputs=(*_HERMITE_INPUTS, "xq"),
+    scale_formulas=(
+        (
+            "y",
+            _BERNSTEIN_SCALE.format(
+                what="the polynomial", parts=_HERMITE_PARTS, outside=_OUTSIDE_SCALE
+            ),
+        ),
+    ),
+    scale_fn=_bpoly_hermite_scales,
+    tolerance=1e-13,
+    tolerance_reason=_BPOLY_TOLERANCE + "SciPy's worst error is 2.1e-16",
+    grid_description=f"{_HERMITE_CASES_TEXT}; without y times 1e300, where the scale is no double far outside. {_OUTER_TEXT}",
+    grid=_bpoly_hermite_extrapolate_grid,
+    mpmath_fn=_mp_bpoly_hermite,
+    scipy_name="scipy.interpolate.BPoly.from_derivatives",
+    scipy_fn=_sc_bpoly_hermite,
+)
+
+BPOLY_HERMITE_DERIVATIVE = Spec(
+    name="bpoly_hermite_derivative",
+    description=f"{_HERMITE_TEXT}. Output: its derivative of order nu at the points xq within the data",
+    inputs=(*_HERMITE_INPUTS, "xq", "nu"),
+    scale_formulas=(
+        (
+            "y",
+            _BERNSTEIN_SCALE.format(what="the derivative", parts=_HERMITE_PARTS, outside="")
+            + ". y_i itself is in no coefficient of a derivative, so its distance from 0 allows nothing",
+        ),
+    ),
+    scale_fn=_bpoly_hermite_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _BPOLY_TOLERANCE
+        + "SciPy fails 18 points, all those with y + 1e4 and y + 1e8 (up to 7.4e-7): it adds y to the derivatives' terms before it takes "
+        "the differences; its worst error elsewhere is 1.5e-14"
+    ),
+    grid_description=(
+        f"nu = 1, 2, 3. {_HERMITE_CASES_TEXT}; without x times 1e-160 and 1e160, where the third derivative is "
+        f"no double. {_INNER_TEXT}; the data points only up to the order of the derivatives given, beyond which it jumps there"
+    ),
+    grid=_bpoly_hermite_derivative_grid,
+    mpmath_fn=_mp_bpoly_hermite,
+    scipy_name="scipy.interpolate.BPoly.from_derivatives",
+    scipy_fn=_sc_bpoly_hermite,
+)
+
+BPOLY_HERMITE_INTEGRAL = Spec(
+    name="bpoly_hermite_integral",
+    description=f"{_HERMITE_TEXT}. Output: its integrals from a_i to b_i, limits within the data",
+    inputs=(*_HERMITE_INPUTS, "a", "b"),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "sum over the intervals on the way of the distance from the interval's left end to the upper limit in it, times the largest "
+                f"size of a Bernstein coefficient there, a size being the sum of the absolute parts of the coefficient: {_HERMITE_PARTS}. Rounded up "
+                "to three digits"
+            ),
+        ),
+    ),
+    scale_fn=_bpoly_hermite_integral_scales,
+    tolerance=1e-13,
+    tolerance_reason=_BPOLY_TOLERANCE + "SciPy's worst error is 3.2e-16",
+    grid_description=(
+        f"{_HERMITE_CASES_TEXT}. Limits: the whole range, part of the first interval, from the first to the last interval, the same backwards, and from one "
+        "data point to the next"
+    ),
+    grid=_bpoly_hermite_integral_grid,
+    mpmath_fn=_mp_bpoly_hermite_integral,
+    scipy_name="scipy.interpolate.BPoly.from_derivatives",
+    scipy_fn=_sc_bpoly_hermite_integral,
+)
+
+_CLOUGH_TOCHER_TEXT = (
+    "Clough and Tocher's interpolant through the values z at the points (px, py) (scipy.interpolate.CloughTocher2DInterpolator(points, z, tol=1e-14)), at the "
+    "points (xq, yq), all inside the hull or on it. It lives on the Delaunay triangles of the points: cubic on each third of a triangle (cut at "
+    "the centroid), with continuous first derivatives. Its gradients at the points are those for which the bending energy, summed over the "
+    "edges of the triangles, is smallest (Nielson 1983; Renka and Cline 1984). The derivative across an edge is linear along it, in the direction from one triangle's centroid to the other's "
+    "(on the hull: from the middle of the edge to the corner opposite), SciPy's choice, which the crates follow. The gradients come from an iteration that stops when a sweep changes them by less than "
+    "tol, relative to their size or to 1 if they are smaller; every function is asked for tol = 1e-14. The reference is the limit, without an iteration. "
+    "No rescaling of the coordinates (SciPy's default)"
+)
+_CLOUGH_TOCHER_SCALE = (
+    "|z| at the triangle's first corner plus the largest size of a Bezier ordinate relative to it, a size being the sum of its absolute terms: "
+    "differences of z, and gradients times lengths in the triangle (for the inner ordinates also the lengths' ratios). The distance of the points from 0 is in none of the "
+    "terms. Rounded up to three digits"
+)
+_CLOUGH_TOCHER_TOLERANCE = (
+    "The function depends on differences of the coordinates only, which double precision takes with one rounding each, so the distance of the points from 0 allows nothing "
+    "(owner, 2026-12-24, question 7). In the long run a sweep of the iteration leaves at most 0.27 of the error on these points (tested), so what remains when it stops is at most 0.27 / 0.73 x 1e-14 of the gradients' "
+    "size (or of 1): 3.7e-15 of the scale. Rounding costs about 20 x 2^-53 of it times the condition of the "
+    "equations for the gradients (componentwise: Higham, Accuracy and Stability of Numerical Algorithms, section 7.2), {condition} at most on this grid, "
+    "so {bound}. 1e-13, the usual tolerance, is above the sum (tested, also with a careful evaluation in double precision, iteration included). "
+)
+_CLOUD_TEXT = "a point in each triangle (in up to 8 of them), the middle of an edge inside and of one on the hull, and a data point"
+
+CLOUGH_TOCHER = Spec(
+    name="clough_tocher",
+    description=_CLOUGH_TOCHER_TEXT,
+    inputs=("px", "py", "z", "xq", "yq"),
+    scale_formulas=(("y", _CLOUGH_TOCHER_SCALE),),
+    scale_fn=_clough_tocher_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _CLOUGH_TOCHER_TOLERANCE.format(condition="20.4", bound="4.6e-14")
+        + "SciPy fails 5 points, coordinates times 2^332 and more (Qhull calls the points flat) and times 2^-358 and 2^-366 (the cube of a length underflows); its worst error elsewhere is 7.5e-16"
+    ),
+    grid_description=(
+        "Clouds of 3, 4, 5, 8, 8 (four of them close together), 9 (32 wide, 1.4 high) and 20 points near 0, each with uneven values and with a plane 5 + 2 x - 3 y; a 4 x 4 lattice with the plane, for which "
+        "the choice among its equally good triangulations does not matter (elsewhere the triangulation is the only one); a quadratic. 8 points with coordinates and values times 2^-332, 2^-20, 2^20, 2^332 (about 1e100), "
+        "2^-366, 2^-358, 2^340 and 2^366 (1e110), coordinates alone times 2^-332 and 2^-20, values alone times 2^20, 2^332 and 2^1000, z + 1e4 and z + 1e8. "
+        f"Points (xq, yq): {_CLOUD_TEXT}"
+    ),
+    grid=_clough_tocher_grid,
+    mpmath_fn=_mp_clough_tocher,
+    scipy_name="scipy.interpolate.CloughTocher2DInterpolator",
+    scipy_fn=_sc_clough_tocher,
+)
+
+CLOUGH_TOCHER_OFFSET = Spec(
+    name="clough_tocher_offset",
+    description=f"{_CLOUGH_TOCHER_TEXT}. Points far from 0 compared with their distances",
+    inputs=("px", "py", "z", "xq", "yq"),
+    scale_formulas=(("y", _CLOUGH_TOCHER_SCALE),),
+    scale_fn=_clough_tocher_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        _CLOUGH_TOCHER_TOLERANCE.format(condition="8.4", bound="1.9e-14")
+        + "SciPy fails 7 points: moved by 1e4 to 1e8 it loses digits, and from 1e6 on Qhull can find triangles that are not Delaunay's, because it squares the coordinates as "
+        "they are (then errors of up to 0.36 of the scale; a plane comes out right all the same); its worst error elsewhere is 1.6e-14"
+    ),
+    grid_description=(
+        "The clouds of 5, 8 and 20 points of clough_tocher, with uneven values and with the plane, moved by (v, -v) with v = 100, 1e4, 1e6 and 1e8; a survey, 8 points 220 m across at easting 5e5 "
+        "and northing 5.4e6 (metres); the 5 points with the plane, 1/64 in size, moved by (1e10, -1e10). "
+        f"Points (xq, yq): {_CLOUD_TEXT}"
+    ),
+    grid=_clough_tocher_offset_grid,
+    mpmath_fn=_mp_clough_tocher,
+    scipy_name="scipy.interpolate.CloughTocher2DInterpolator",
+    scipy_fn=_sc_clough_tocher,
+)
+
+
 ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
@@ -20212,4 +21005,6 @@ ALL: tuple[Spec, ...] = (
     TRAPEZOID, SIMPSON, TRAPEZOID_FUNCTION, SIMPSON_FUNCTION,
     CUBIC_SPLINE, CUBIC_SPLINE_EXTRAPOLATE, CUBIC_SPLINE_DERIVATIVE, CUBIC_SPLINE_INTEGRAL,
     PCHIP, PCHIP_EXTRAPOLATE, INTERP1D, INTERP1D_EXTRAPOLATE,
+    BPOLY, BPOLY_HERMITE, BPOLY_HERMITE_EXTRAPOLATE, BPOLY_HERMITE_DERIVATIVE, BPOLY_HERMITE_INTEGRAL,
+    CLOUGH_TOCHER, CLOUGH_TOCHER_OFFSET,
 )  # fmt: skip

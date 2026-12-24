@@ -139,7 +139,7 @@ finding its tested mpmath route, so it can be approved.
 - **105** (done): `trapezoid`, `simpson` (107)
 - **106** (done): `CubicSpline`, `PchipInterpolator`, `interp1d` (096, 111)
 - **107:** smoothing splines, `splprep` (103, 138)
-- **108:** Clough-Tocher interpolation, `BPoly` (130)
+- **108** (done): Clough-Tocher interpolation, `BPoly` (130)
 - **109:** `linear_sum_assignment`, `boxcox`, `gaussian_kde` (104, 143)
 - **110:** wrap-up
 
