@@ -3338,7 +3338,14 @@ _Updated at the end of every session. Start here._
     **Findings approved:** the drafts 096 (high; cause confirmed with a corrected copy) and 111 (low; corrected: its example is within rounding by rule C, data far from 0 are what loses digits; cause confirmed). **New:** 230 (high, only for steps below 1e-154 or above 1e154: ndarray-interp squares the steps) and 231 (low: `interp1d` cubic and quadratic extrapolated far from 0, as in SciPy).
     Off-grid scans: seeds 10601 to 10609. Gap map: `interp1d` gap 0 to 1 through 231, total 883.1 to 895.1 (`docs/gap-map.md`, "Part 106", with what is not covered). `scripts/select_datasets.py` allows the import of `scipy.interpolate`. No existing tolerance or convention changed; no patches written. Nothing went to any other project; new question 11 for the owner
     (the quadratic kind far from 0); next finding number 232.
-  - **Part 107** (smoothing splines) is finished in [PR #132](https://github.com/traderhall757-arch/rust-sci-verify/pull/132), which waits for the owner's word to merge; findings 232 to 234 are its, and its numbers are in none of the totals here. The owner answered its questions 12 to 14 on 2026-12-24 (below).
+  - **Part 107** ([PR #132](https://github.com/traderhall757-arch/rust-sci-verify/pull/132), merged after part 110): smoothing splines and curves. **Datasets** (456 points): `lsq_spline` and `lsq_spline_extrapolate` (72 each, least squares on given knots), `univariate_spline` and `univariate_spline_extrapolate` (93 each, `UnivariateSpline` where s leaves no choice of knots), `splprep` (40) and `splprep_knots` (36, the same for curves in 2 and 3
+    dimensions), tolerance 1e-13; `univariate_spline_smooth` (30) and `splprep_smooth` (20), smoothing with knots that the function chooses, tolerance 1e-3. **Reference:** exact fractions, B-splines as polynomials and the normal equations. **Scale** (rule C): |y_1| plus the data's differences from y_1, each times the weight with which it enters the value; the problem's
+    condition stays below 31 on the grid. SciPy fails 1, 3, 0, 1, 0, 1, 0 and 0 points. **Clarified in the conventions** ("The smoothing factor s"): s is an accuracy that the function takes as an argument, so a smoothed curve is judged at the data points, against the data, to the accuracy asked for; between them it is not judged.
+    **Independent checks:** truncated powers with row exchanges at every point, FITPACK's knots from SciPy, the condition number, a plain double evaluation (within 2e-14), FITPACK's smoothing spline solved exactly on SciPy's knots.
+    **Crates:** scirs2-interpolate 0.6.6 `make_lsq_bspline` wrong at 2 of 72, 3 of 72 and 2 of 36 points, `make_interp_bspline` right at 53 and 22 and wrong at 1 of 53. rusty-fitpack 0.1.2 (GPL-3.0) and splinify 0.2.2 (needs gfortran) are **not in the build** (answers 12 and 13 below); they were run on the same datasets from a scratch project: rusty-fitpack wrong at 1, 3,
+    0, 1 and all 30 smoothing points, splinify refuses the 10 linear interpolations and 2 of 30 smoothing points and is wrong at 15 of 21 curves with equal steps. **Findings approved:** the drafts 103 (medium) and 138 (high; extended to `SplineCurveFit`). **New:** 232 (low: weights that differ by 1,000 times), 233 (medium: splinify refuses every interpolating
+    linear spline; cause confirmed) and 234 (low: rusty-fitpack extrapolated far from 0). **Extended:** 231 (low) to the B-splines of scirs2-interpolate. Off-grid scans: seeds 10701 to 10704. Gap map: `InterpolatedUnivariateSpline` and `make_interp_spline` gap 0 to 1, total 928.1 to 932.6 (`docs/gap-map.md`, "Part 107", with what is not covered). No existing
+    tolerance changed; no crate added; no patches written. Nothing went to any other project; the owner answered its questions 12 to 14 on 2026-12-24 (below); next finding number 247.
   - **Part 108** ([PR #133](https://github.com/traderhall757-arch/rust-sci-verify/pull/133), merged): interpolation on triangles and Bernstein polynomials. **Datasets** (342 points, tolerance 1e-13): `clough_tocher` (31 clouds of 3 to 20 points) and `clough_tocher_offset` (26, far from 0) for `CloughTocher2DInterpolator`; `bpoly` (41, Bernstein coefficients given), `bpoly_hermite` (42, `BPoly.from_derivatives`, cubic and quintic),
     `bpoly_hermite_extrapolate` (40), `bpoly_hermite_derivative` (120, orders 1 to 3) and `bpoly_hermite_integral` (42). **Reference:** exact fractions for `BPoly`; for Clough-Tocher Delaunay's triangles decided exactly, the gradients from the linear equations of the least bending energy (every function is asked for 1e-14, the reference is the limit), the element in lengths taken between points.
     **Scale** (rule C): the largest Bernstein or Bezier coefficient, in the absolute terms of the data; the distance of the points from 0 is in none. SciPy fails 5, 7, 0, 0, 0, 18 and 0 points. **Independent checks:** empty circles and the hull's area; the bending energy integrated edge by edge; the element's smoothness, fitted from its values alone; planes and quadratics;
@@ -3352,7 +3359,7 @@ _Updated at the end of every session. Start here._
     **Findings approved:** the drafts 104 (medium) and 143 (low), as they were. **New:** 236 (high only near the largest double: lsap's path lengths, as in SciPy), 237 (high: u-numflow skewness and kurtosis), 238 (low: scirs2-special `boxcox`), 239 (high: scirs2-stats takes 1 for a bandwidth of 0), 240 (high: scirs2-stats `KernelDensityEstimator` and
     `kernel_density_estimation`) and 241 (high: statrs takes the bandwidth for a squared distance). Off-grid scans: seeds 10901 to 10913. Gap map: `gaussian_kde` gap 1 to 3 and `linear_sum_assignment` 2 to 3, total 896.6 to 910.1 without part 107 (`docs/gap-map.md`, "Part 109", with what is not covered). `scripts/select_datasets.py` allows the import of `scipy.optimize`.
     No existing tolerance changed; one rule clarified in the conventions (inputs with several right answers); no patches written. Nothing went to any other project; new question 15 for the owner (the estimated lambda); next finding number 242.
-  - **Part 110** (this PR): what parts 103 to 109 left open, and the wrap-up. **Datasets** (625 points, tolerance 1e-13): `bspline` (71), `bspline_extrapolate` (36), `bspline_integral` (19), `rect_bivariate_spline` (64), `interpn` (53), `interpn_extrapolate` (47), `linear_nd` (30), `linear_nd_offset` (20, far from 0), `nearest_nd` (38, exact),
+  - **Part 110** ([PR #135](https://github.com/traderhall757-arch/rust-sci-verify/pull/135), merged): what parts 103 to 109 left open, and the wrap-up. **Datasets** (625 points, tolerance 1e-13): `bspline` (71), `bspline_extrapolate` (36), `bspline_integral` (19), `rect_bivariate_spline` (64), `interpn` (53), `interpn_extrapolate` (47), `linear_nd` (30), `linear_nd_offset` (20, far from 0), `nearest_nd` (38, exact),
     `rv_continuous_ppf` (232: quantiles from a distribution function alone) and `linear_constraint` (15 linear programs with one best corner). **Reference:** exact fractions for all but the quantiles, which are formulas. **Scale** (rule C): for splines through data |w| |A| |c|, the absolute terms of the equations A c = z for the coefficients, as far as they move the value; for the others the absolute
     terms of the last sum. SciPy fails 132 points. **Independent checks:** de Boor's triangle of polynomials; splines as sums of truncated powers; hats, Newton's form and sorted distances for `interpn`; empty spheres and closed hulls, planes solved directly; the distribution function in other words at 90 digits; every corner of each linear program; plain double evaluations below a tenth of the tolerance.
     **Crates** (new check crate `check-good-lp`): scirs2-interpolate 0.6.6 `BSpline` right at all 126, `make_interp_nd` at all 53 inside the grid and wrong at 3 of 47 outside, `RectBivariateSpline` wrong at 9 of 64, `LinearNdInterpolator`, `TriangulationInterpolator` and linear `griddata` right everywhere, the nearest point and `griddata` wrong at 4 of 38;
@@ -3360,14 +3367,13 @@ _Updated at the end of every session. Start here._
     (medium: scirs2-interpolate `RectBivariateSpline` refuses values above about 1e168), 244 (low: its derivatives far from 0), 245 (medium: the nearest point at extreme distances) and 246 (high: scirs2-stats's default quantile). **Extended:** 111 and 231 (both low) to `make_interp_nd`. Off-grid scans: seeds 11001 to 11020. Gap map: total 910.1 to 928.1 (`docs/gap-map.md`, "Part 110", with every item left open
     and why, and the right crate for each row). No existing tolerance or convention changed; the mutation test of a pull request now builds everything at opt-level 1, because its tests ran out of their 20 s on a slower machine (`docs/guardrails.md`); no patches written. Nothing went to any other project; the owner answered questions 9 to 15 during this part ("Decisions recorded" below); no new question; next finding number 247.
 
-  **Milestone 11 in sum** (parts 103 to 106 and 108 to 110, PRs #128 to #131,
-  #133, #134 and this one; part 107 is finished and waits in PR #132, its
-  numbers are not counted here):
-  42 datasets with 3,011 points (103: 218 in 3 datasets; 104: 161 in 3; 105:
-  265 in 4; 106: 1,126 in 8; 108: 342 in 7; 109: 274 in 6; 110: 625 in 11) and no
+  **Milestone 11 in sum** (parts 103 to 110, PRs #128 to #135):
+  50 datasets with 3,467 points (103: 218 in 3 datasets; 104: 161 in 3; 105:
+  265 in 4; 106: 1,126 in 8; 107: 456 in 8; 108: 342 in 7; 109: 274 in 6; 110: 625 in 11) and no
   change to an existing tolerance. The conventions gained one new form (one NaN
-  per value at an undefined point of known length, part 103) and three
+  per value at an undefined point of known length, part 103) and four
   clarifications (functions that take the accuracy as an argument, part 104;
+  the smoothing factor s as such an accuracy, part 107;
   iterations with a limit, part 108; inputs with several right answers, parts 108
   and 109). **Crates checked:** 16, statrs, anofox-statistics, sci-rs, scirs2-stats,
   scirs2-special, xsf, quadrature, numeris, quad-rs, scirs2-integrate,
@@ -3375,21 +3381,23 @@ _Updated at the end of every session. Start here._
   nine new check crates (`check-quadrature`, `check-scirs2-integrate`,
   `check-quad-rs`, `check-gauss-quad`, `check-ndarray-interp`,
   `check-scirs2-interpolate`, `check-lsap`, `check-u-numflow`,
-  `check-good-lp`). **Findings approved:** 11 drafts (7 high, 1 medium, 3 low):
-  089 and 106 (103), 090 and 109 (104), 107 (105), 096 and 111 (106), 130
-  (108), 104 and 143 (109), 117 (110). **New:** 21 (15 high, 3 medium, 3 low): 223
-  (103), 224 to 227 (104), 228 and 229 (105), 230 and 231 (106), 235 (108), 236
+  `check-good-lp`); rusty-fitpack and splinify were run outside the repository.
+  **Findings approved:** 13 drafts (8 high, 2 medium, 3 low):
+  089 and 106 (103), 090 and 109 (104), 107 (105), 096 and 111 (106), 103 and
+  138 (107), 130 (108), 104 and 143 (109), 117 (110). **New:** 24 (15 high, 4 medium, 5 low): 223
+  (103), 224 to 227 (104), 228 and 229 (105), 230 and 231 (106), 232 to 234 (107), 235 (108), 236
   to 241 (109), 242 to 246 (110). Of the 15 graded high, 228, 229, 230, 235 and 236
-  are so only for very large or very small numbers. **Gap total 866.1 to 928.1:**
+  are so only for very large or very small numbers. **Gap total 866.1 to 932.6:**
   `trapezoid` +12, `interp1d` +12, `gaussian_kde` +11, `RectBivariateSpline` +6,
   `simpson` +5, `NearestNDInterpolator` +5, `griddata` +5,
-  `linear_sum_assignment` +2.5, `interpn` +2, `CloughTocher2DInterpolator`
+  `linear_sum_assignment` +2.5, `InterpolatedUnivariateSpline` +2.5, `interpn` +2,
+  `make_interp_spline` +2, `CloughTocher2DInterpolator`
   +1.5. It rose because full datasets found faults that spot checks had passed,
-  not because a crate got worse; 34.0 of the 62.0 come from extreme numbers
-  alone. **Verdicts:** 23 rows have one from a dataset: 18 gaps with next step
+  not because a crate got worse; 34.0 of the 66.5 come from extreme numbers
+  alone. **Verdicts:** 28 rows have one from a dataset: 23 gaps with next step
   `fix (verified)`, 2 partial matches that pass (`BPoly`,
   `LinearConstraint`) and 3 rows without a gap (`splev`, `BSpline`,
-  `LinearNDInterpolator`). **Of the 18 gaps, 3 have another crate here that is
+  `LinearNDInterpolator`). **Of the 23 gaps, 3 have another crate here that is
   right at every dataset point:**
   - quad-rs: `quad` (finite ranges);
   - scirs2-interpolate: `CubicSpline`;
@@ -3398,11 +3406,11 @@ _Updated at the end of every session. Start here._
   Right for a part of the row: anofox-statistics `rank` (average ranks),
   scirs2-stats `KDE2D` (`gaussian_kde` in two dimensions), ndarray-interp
   `Linear` (linear `interp1d`), and scirs2-interpolate inside the data for
-  `interp1d`, `PchipInterpolator` and `interpn` and for linear `griddata`. For the
+  `interp1d`, `PchipInterpolator`, `interpn`, `InterpolatedUnivariateSpline` and
+  `make_interp_spline` and for linear `griddata`. For the
   other rows `docs/gap-map.md`, "Part 110", says which crate to use and what to
-  watch. **Not covered, and why** (the full list is there too): `UnivariateSpline`,
-  `LSQUnivariateSpline`, `splprep`, `InterpolatedUnivariateSpline` and
-  `make_interp_spline` (PR #132); `cumulative_trapezoid`, `norm.expect` and
+  watch. **Not covered, and why** (the full list is there too): smoothed
+  curves between the data points (question 14); `cumulative_trapezoid`, `norm.expect` and
   `chi2.expect` (no crate); everything whose result depends on where a search
   stops: the estimated Box-Cox lambda, cubic `griddata`, linear programs near a
   solver's own accuracy (part 116); quadratic `interp1d` with x far from 0
@@ -3491,7 +3499,7 @@ _Updated at the end of every session. Start here._
      owner's decision is left out, added to "Questions for the owner" below,
      and the run goes on. Parts 95 to 102, Milestone 10, are **done** (see
      above, "Milestone 10 in sum"). Part 103, the first of Milestone 11 (array
-     functions, judged by rule C), and parts 104 to 106 and 108 to 110 are **done** too (see above, "Milestone 11 in sum"); part 107 waits in PR #132 for the owner. **Next:** part 111
+     functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). **Next:** part 111
      (the first of Milestone 12, signal fixes). Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117.
    - Draft findings 082 to 143 become approved when a dataset gives each
@@ -3504,7 +3512,7 @@ _Updated at the end of every session. Start here._
      168 (part 95), 088, 100 and the new 169 to 174 (part 96), 101, 102, 118
      and the new 175 to 182 (part 97), 105, 119, 120 and the new 183 to 195
      (part 98), 085, 086, 116, 135 and the new 196 to 203 (part 99),
-     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101), the new 213 to 222 (part 102), 089, 106 and the new 223 (part 103), 090, 109 and the new 224 to 227 (part 104), 107 and the new 228 and 229 (part 105), 096, 111 and the new 230 and 231 (part 106), 130 and the new 235 (part 108), 104, 143 and the new 236 to 241 (part 109), 117 and the new 242 to 246 (part 110).
+     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101), the new 213 to 222 (part 102), 089, 106 and the new 223 (part 103), 090, 109 and the new 224 to 227 (part 104), 107 and the new 228 and 229 (part 105), 096, 111 and the new 230 and 231 (part 106), 103, 138 and the new 232 to 234 (part 107), 130 and the new 235 (part 108), 104, 143 and the new 236 to 241 (part 109), 117 and the new 242 to 246 (part 110).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3672,8 +3680,8 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 16.
   8. **Less used crates** are added one at a time, and only where every crate
      checked so far is wrong on ordinary data (part 120).
 - **Questions 9 to 15 answered** (owner, 2026-12-24: "Go with your picks", to the
-  suggestions made with parts 104 to 109). The answer does not cover the merge of
-  PR #132, which waits for its own word. Work that follows is in
+  suggestions made with parts 104 to 109). The merge of PR #132
+  got its own word the same day ("Merge 107 and 111"). Work that follows is in
   `docs/roadmap.md`, parts 116, 124 and 125.
   9. **Error estimates:** only the integral is judged, not the guess of its error
      that an integration function returns beside it. Findings still report guesses
@@ -3691,7 +3699,7 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 16.
      only, so the weekly job doesn't notice if it changes.
   13. **splinify, which needs a Fortran compiler,** gets a check crate outside the normal
      build with a CI check of its own, the only one that installs gfortran (part
-     125, after PR #132 is merged).
+     125).
   14. **Smoothing splines** are judged at the data points only, for now; a curve that
      swings between them is not caught. The findings may report such cases.
   15. **The lambda that `boxcox` estimates** waits for the rules for solvers (part 116).
@@ -3736,7 +3744,7 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 16.
   under 1 s each; `ttest_ind_ci` about 50 s and the other six of part 98
   under 2 s each; the five `isf` datasets about 30 s to 3 minutes each; `studentized_range_sf`
   about 4 minutes and `studentized_range_ppf` about 6 minutes; the eight datasets of part 101 under 3 s each;
-  `t_isf` about 2 minutes, `t_interval` about 1.2 minutes and the other four of part 102 under 1 s each, the three of part 103 too, the four of part 105 under 2 s each the eight of part 106 under 1 s each and the seven of part 108 under 5 s each, the six of part 109 under 4 s each, the eleven of part 110 under 10 s each; a
+  `t_isf` about 2 minutes, `t_interval` about 1.2 minutes and the other four of part 102 under 1 s each, the three of part 103 too, the four of part 105 under 2 s each, the eight of part 106 under 1 s each, the eight of part 107 under 5 s each, the seven of part 108 under 5 s each, the six of part 109 under 4 s each and the eleven of part 110 under 10 s each; a
   full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out

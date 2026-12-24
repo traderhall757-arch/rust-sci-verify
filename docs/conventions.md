@@ -41,6 +41,17 @@ estimate returned with the value is not judged (owner, 2026-12-24, question 9
 in [status.md](status.md)). Rules for solvers, whose tolerance applies to a step
 and not to the result, are still to come (roadmap, part 116).
 
+**The smoothing factor s of a smoothing spline** (`UnivariateSpline`, `splprep`,
+part 107) is such an accuracy: the function is asked for a curve whose weighted sum of
+squared distances to the data is s, and SciPy documents that it stops within 0.1% of
+s. Where a polynomial already meets s, or s = 0, the answer is one definite curve
+and is judged like any array (1e-13). Everywhere else the function chooses its
+knots, and what every right answer shares is the distance to the data: at most
+sqrt(1.001 s) / w_i at data point i. The datasets `univariate_spline_smooth` and
+`splprep_smooth` ask for the same relative accuracy, 1e-3, at every point, and
+judge the curve at the data points only, against the data. The curve between the
+data points is not judged (owner, 2026-12-24, answer 14 in [status.md](status.md)).
+
 Where the function iterates towards a limit that can be computed directly
 (`clough_tocher`: the gradients solve linear equations), the limit is the
 reference. The dataset asks for an accuracy so high that what remains when the

@@ -1,6 +1,6 @@
 # 231: scirs2-interpolate interp1d (cubic, quadratic) loses digits when extrapolating data far from 0
 
-- **Crate / version:** scirs2-interpolate 0.6.6 (`spline::interp1d_scipy_with`, kinds "cubic" and "quadratic", with `Interp1dFill::Extrapolate`; `interpnd::make_interp_nd`, methods `Cubic` and `Quintic`, with `ExtrapolateMode::Extrapolate`)
+- **Crate / version:** scirs2-interpolate 0.6.6 (`spline::interp1d_scipy_with`, kinds "cubic" and "quadratic", with `Interp1dFill::Extrapolate`; the splines of `bspline::make_interp_bspline` and `make_lsq_bspline`, on which it is built, with `ExtrapolateMode::Extrapolate`; `interpnd::make_interp_nd`, methods `Cubic` and `Quintic`, with `ExtrapolateMode::Extrapolate`)
 - **Severity:** low (inaccuracy: relative errors of up to 2.9e-8 at 100 and 2.2e-7 at 1,000 widths of the end interval outside the data); only absurdly far out does it reach the leading digits (2e-4 at 100,000 widths). SciPy loses the same digits
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** points outside the data by about 10 widths of the end interval or more (rarely from 1 width on), with values y far from 0 compared with their changes (from about 1e4 times the spread on). Values inside the data and the other kinds are right.
@@ -69,7 +69,11 @@ and the exact values of the line.
   0 / 0, 72 / 67, 60 / 64 and 66 / 67.
 - **Work-around:** subtract y[0] from all y first and add it to the result: none of the 1,200 is wrong then (worst 1.9e-14). Or, for the cubic,
   `scipy_complete_parity::SciPyCubicSpline`, which is right at every point of `cubic_spline_extrapolate`.
+- **Extended in part 107** to the B-splines themselves, same cause: `make_lsq_bspline` fails 2 of 72 points of `lsq_spline_extrapolate` (y + 1e4 and y + 1e8, up to 3.9e-13 of the scale) and `make_interp_bspline` 1 of 53 of
+  `univariate_spline_extrapolate` (y + 1e8, 8.3e-13); SciPy fails the same three. Inside the data none is wrong for this reason. Off-grid, 150 curves each of 8 to 19 points, degree 1 to 5, at 0.5, 3 and 20 widths of
+  the end interval and half the range on both sides, crate / SciPy wrong: least squares (`numpy.random.default_rng(10702)`) 0 / 0 with y as drawn and with y + 100, 84 / 86 with y + 1e4, 85 / 92 with y + 1e6,
+  88 / 95 with y + 1e8 (worst 7.8e-9); interpolating (seed 10703) 0 / 0, 0 / 0, 106 / 118, 113 / 118 and 111 / 122 (worst 4.4e-9). With y[0] subtracted first and added to the result none of the 900 is wrong.
 - On grids (part 110): `make_interp_nd` loses digits in the same way. The curve above at 9.015 with y + 1e8 gives 100000000.23577332 with `Cubic` (true 100000000.23576778739) and 100000050.35746908 with `Quintic` (true 100000050.35745906946); mpmath by `_mp_interpn`, tested against
   cardinal splines from truncated powers. On `interpn_extrapolate` 2 of 47 points fail (`INTERPN_EXTRAPOLATE` in the same file); SciPy's `interpn`, whose iterative solver stops at 1e-6, is far worse there. Scan (Rust `StdRng`, seed 11016, 100 random grids in two dimensions): with
   values + 1e4 the cubic is wrong for 67 at 3 widths outside and for all at 10; the quintic for 39 at 1 width and 95 at 3; both linear methods never. Inside the grid all 53 points of `interpn` pass.
-- Gap-map rows `scipy.interpolate.interp1d` and `scipy.interpolate.interpn`. No patch is written here; nothing was sent to the crate's authors.
+- Gap-map rows `scipy.interpolate.interp1d`, `scipy.interpolate.interpn`, `scipy.interpolate.LSQUnivariateSpline` and `scipy.interpolate.make_interp_spline`. No patch is written here; nothing was sent to the crate's authors.

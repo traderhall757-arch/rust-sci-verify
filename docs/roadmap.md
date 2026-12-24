@@ -132,14 +132,14 @@ finding its tested mpmath route, so it can be approved.
 - **102** (done): wrap-up, with `norm.isf`, `norm.logcdf`, `t.isf`,
   `t.interval`, `kurtosis` and the other crates for the statistics rows
 
-**Milestone 11: array functions** (step 4; done except part 107, `docs/status.md`,
+**Milestone 11: array functions** (step 4; **done**, `docs/status.md`,
 "Milestone 11 in sum"), judged by rule C.
 
 - **103** (done): `rankdata`, `zscore` (089, 106)
 - **104** (done): `quad`, `dblquad` (090, 109)
 - **105** (done): `trapezoid`, `simpson` (107)
 - **106** (done): `CubicSpline`, `PchipInterpolator`, `interp1d` (096, 111)
-- **107** (finished, waits in pull request #132): smoothing splines, `splprep` (103, 138)
+- **107** (done): smoothing splines, `splprep` (103, 138)
 - **108** (done): Clough-Tocher interpolation, `BPoly` (130)
 - **109** (done): `linear_sum_assignment`, `boxcox`, `gaussian_kde` (104, 143)
 - **110** (done): wrap-up, with `splev`, `BSpline`, `RectBivariateSpline`, `interpn`,
@@ -185,8 +185,7 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
   at most where only numbers beyond 1e150 or below 1e-150 are affected. The points
   still count as wrong; the grades and the gap scores change
 - **125:** a check crate for splinify (question 13), outside the normal build, with
-  a CI check of its own, the only one that installs gfortran. Needs pull request
-  #132 merged first
+  a CI check of its own, the only one that installs gfortran
 
 The signal fixes come before step 5 (solvers and random draws), because step 5
 cannot start until the owner has chosen the judging rules that part 116
