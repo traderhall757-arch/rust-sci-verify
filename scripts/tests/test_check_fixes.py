@@ -259,6 +259,8 @@ def test_patched_tests_use_the_given_lock_file_and_features(tmp_path):
         tmp_path,
         "upstream/src/lib.rs",
         UPSTREAM
+        # CI builds with -D warnings: nothing may be unused.
+        + "\npub fn h() -> f64 {\n    g(T[0])\n}\n"
         + '\n#[cfg(feature = "extra")]\n#[test]\nfn t() {\n    assert_eq!(f(1.0), 2.0);\n}\n',
     )
     found = check_fixes.problems(tmp_path / "ws", ups, run_tests=True)
