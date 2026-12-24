@@ -76,7 +76,8 @@ the mode interp are evaluated with the same polynomials, so no table and no syst
 equations is left. The other modes convolve and extend the signal as
 `scipy.ndimage.convolve1d` does, also a signal shorter than the window. Fixed in full: checked as
 `scirs2_signal_fix::savgol::savgol_filter` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)),
-all 70 points pass (60 failed), worst 5.3e-16.
+all 70 points pass (60 failed), worst 5.3e-16; the weights of `savgol_coeffs`, applied by the
+definition, pass them too (worst 4.7e-16).
 
 Off-grid (scratch scan, numpy `default_rng(11301)` and `(11302)`), judged as the
 dataset judges, against its exact fractions: 1,800 random signals of 1 to 59 samples,

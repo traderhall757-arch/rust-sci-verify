@@ -44,6 +44,56 @@ fn at(p: &Point, window: impl Fn(usize, bool) -> SignalResult<Vec<f64>>) -> Outc
     outcome(window(m, !periodic))
 }
 
+/// The Savitzky-Golay filter by its definition, from the weights of `savgol_coeffs`
+/// alone: each output is the sum of the samples of its window times the weights in the
+/// samples' order. In the mode "interp" the outputs at the edges take the first or
+/// last window and the weights for their position in it; in the others the
+/// window reaches beyond the signal (by less than its length in the dataset).
+fn filter_by_weights(
+    x: &[f64],
+    window: usize,
+    order: usize,
+    deriv: Option<usize>,
+    delta: Option<f64>,
+    mode: Option<&str>,
+    cval: Option<f64>,
+) -> SignalResult<Vec<f64>> {
+    let (n, half) = (x.len(), window / 2);
+    let mode = mode.expect("a mode");
+    // The signal with `half` samples more on both sides.
+    let before = |k: usize| match mode {
+        "mirror" => x[k],
+        "nearest" => x[0],
+        "wrap" => x[n - k],
+        _ => cval.expect("a constant"),
+    };
+    let after = |k: usize| match mode {
+        "mirror" => x[n - 1 - k],
+        "nearest" => x[n - 1],
+        "wrap" => x[k - 1],
+        _ => cval.expect("a constant"),
+    };
+    let extended: Vec<f64> = (1..=half)
+        .rev()
+        .map(before)
+        .chain(x.iter().copied())
+        .chain((1..=half).map(after))
+        .collect();
+    (0..n)
+        .map(|i| {
+            let start = if mode == "interp" {
+                i.clamp(half, n - 1 - half)
+            } else {
+                i
+            };
+            let position = f64::from(u32::try_from(i + half - start).expect("a position"));
+            let weights = savgol_coeffs(window, order, deriv, delta, Some(position), Some(false))?;
+            let samples = &extended[start..start + window];
+            Ok(weights.iter().zip(samples).map(|(w, x)| w * x).sum())
+        })
+        .collect()
+}
+
 /// Every point passes, so no expected failures are listed. The bounds are the
 /// verified accuracy documented in `scirs2_signal_fix`; the tolerance of all five
 /// datasets is 1e-13.
@@ -173,6 +223,12 @@ fn scirs2_signal_fix_matches_reference() {
             expected: &[],
         }
         .run(|p| savitzky_golay(p, savgol_filter)),
+        Check {
+            function: "scirs2_signal_fix::savgol::savgol_coeffs",
+            dataset: "savgol_filter",
+            expected: &[],
+        }
+        .run(|p| savitzky_golay(p, filter_by_weights)),
         Check {
             function: "scirs2_signal_fix::resampling::resample_poly",
             dataset: "resample_poly",
