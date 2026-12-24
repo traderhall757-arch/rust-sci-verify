@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use harness::{Check, Expected, Outcome, Point, finish};
 use quad_rs::{Integrable, IntegratorConfig, integrate_interval};
 
@@ -104,9 +102,7 @@ fn quad_rs_matches_reference() {
                 points: &[&[5.0, 0.0, 0.0, 0.0, 1.0, 0.0, 2.0]],
             }],
         }
-        // Its slowest point takes about 8 s, all others together 6 s: all at once, so
-        // that the mutation test has time for the crates after this one.
-        .run_with_time_limit(Duration::from_secs(120), dblquad),
+        .run(dblquad),
     ];
     finish("quad-rs", &results);
 }

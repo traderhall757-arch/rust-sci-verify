@@ -39,8 +39,9 @@ fails on it ("caught"). Mutants that do not compile ("unviable") are ignored.
   (`scripts/mutant_test_packages.py`), never `check-statrs`, whose single test
   (about 7 minutes) cannot finish within the 20 s each mutant gets; the statrs
   fix is checked in its own crate, `check-statrs-fix`, for this reason. The job
-  also builds statrs and `statrs-fix` at opt-level 1, so the fix checks take
-  about 3 s instead of 15 s. The weekly full run uses the whole workspace.
+  also builds everything at opt-level 1, so the fix checks take about 3 s
+  instead of 15 s, and the checks of a mutant in `integrands` 4 s instead of
+  30 s. The results are the same. The weekly full run uses the whole workspace.
 - **Hangs:** the rule counts a mutant that times out as a survivor, so a
   check crate whose code under test has loops can guard its tests with a
   watchdog (`crates/check-statrs-fix/src/watchdog.rs`): a call that runs
