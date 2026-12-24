@@ -49,6 +49,7 @@ IMPORTS = {
     "numpy",
     "scipy.integrate",
     "scipy.interpolate",
+    "scipy.optimize",
     "scipy.signal",
     "scipy.special",
     "scipy.stats",

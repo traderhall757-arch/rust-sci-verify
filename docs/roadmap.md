@@ -140,7 +140,7 @@ finding its tested mpmath route, so it can be approved.
 - **106** (done): `CubicSpline`, `PchipInterpolator`, `interp1d` (096, 111)
 - **107:** smoothing splines, `splprep` (103, 138)
 - **108** (done): Clough-Tocher interpolation, `BPoly` (130)
-- **109:** `linear_sum_assignment`, `boxcox`, `gaussian_kde` (104, 143)
+- **109** (done): `linear_sum_assignment`, `boxcox`, `gaussian_kde` (104, 143)
 - **110:** wrap-up
 
 **Milestone 12: signal fixes** (step 3), written as patches with fix crates,
@@ -182,7 +182,7 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
 The signal fixes come before step 5 (solvers and random draws), because step 5
 cannot start until the owner has chosen the judging rules that part 116
 proposes. Step 6 (missing special functions) stays last. Open decisions are
-collected in `docs/status.md`, "Questions for the owner" (questions 9 to 11).
+collected in `docs/status.md`, "Questions for the owner" (questions 9 to 11 and 15; 12 to 14 are in pull request #132).
 
 ## Phase C: special functions
 

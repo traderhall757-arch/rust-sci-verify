@@ -4,12 +4,14 @@ use scirs2_stats::contingency::chi2_contingency;
 use scirs2_stats::distributions::multivariate::normal::MultivariateNormal;
 use scirs2_stats::distributions::{Beta, ChiSquare, Gamma, Normal, StudentT};
 use scirs2_stats::error::StatsResult;
+use scirs2_stats::kde::{KDE2D, Kernel, KernelDensityEstimate};
 use scirs2_stats::spectral_density::{Window, periodogram};
 use scirs2_stats::tests::anova::tukey_hsd;
 use scirs2_stats::tests::ttest::{Alternative, ttest_1samp, ttest_ind};
 use scirs2_stats::traits::{ContinuousCDF, ContinuousDistribution, Distribution};
 use scirs2_stats::{
-    ModeMethod, chi2_gof, chi2_independence, chi2_yates, iqr, iqr_simd, kendalltau, kurtosis,
+    BandwidthMethod, KDEConfig, KernelDensityEstimator, KernelType, ModeMethod, chi2_gof,
+    chi2_independence, chi2_yates, iqr, iqr_simd, kendalltau, kernel_density_estimation, kurtosis,
     linregress, mann_whitney, mode, normalize_inplace, pearsonr, skew, spearmanr, wilcoxon,
     wilcoxon_signed_rank,
 };
@@ -299,6 +301,96 @@ fn side(p: &Point) -> Alternative {
         "greater" => Alternative::Greater,
         _ => Alternative::TwoSided,
     }
+}
+
+/// The point's sample, repeated `repeats` times.
+fn repeated(p: &Point) -> Vec<f64> {
+    // A whole number up to 1e4 (the generator's grid).
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    p.inputs["x"].repeat(p.scalar("repeats") as usize)
+}
+
+/// One coordinate per row, the shape the multivariate estimator takes.
+fn column(x: Vec<f64>) -> Array2<f64> {
+    Array2::from_shape_vec((x.len(), 1), x).expect("one column")
+}
+
+fn densities(r: StatsResult<Array1<f64>>) -> Outcome {
+    match r {
+        Ok(d) => Outcome::Value(vec![d.to_vec()]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+fn density_1d(p: &Point) -> Outcome {
+    let kde = KernelDensityEstimate::with_bandwidth(&repeated(p), p.scalar("h"), Kernel::Gaussian);
+    Outcome::Value(vec![kde.evaluate_batch(&p.inputs["xq"])])
+}
+
+/// The estimator for any number of dimensions, told to use the bandwidth it is given.
+fn fixed_bandwidth(data: &Array2<f64>, h: f64, places: &Array2<f64>) -> Outcome {
+    let config = KDEConfig {
+        bandwidth_method: BandwidthMethod::Fixed,
+        ..KDEConfig::default()
+    };
+    let mut kde = KernelDensityEstimator::new(KernelType::Gaussian, h, config);
+    densities(
+        kde.fit(&data.view())
+            .and_then(|()| kde.score_samples(&places.view())),
+    )
+}
+
+fn estimator_1d(p: &Point) -> Outcome {
+    let places = column(p.inputs["xq"].clone());
+    fixed_bandwidth(&column(repeated(p)), p.scalar("h"), &places)
+}
+
+fn one_call_1d(p: &Point) -> Outcome {
+    let (data, places) = (column(repeated(p)), column(p.inputs["xq"].clone()));
+    densities(kernel_density_estimation(
+        &data.view(),
+        &places.view(),
+        Some(KernelType::Gaussian),
+        Some(p.scalar("h")),
+    ))
+}
+
+fn density_2d(p: &Point) -> Outcome {
+    let [x, y, xq, yq] = ["x", "y", "xq", "yq"].map(|k| &p.inputs[k]);
+    match KDE2D::with_bandwidths(x, y, p.scalar("hx"), p.scalar("hy"), Kernel::Gaussian) {
+        Ok(kde) => Outcome::Value(vec![
+            xq.iter()
+                .zip(yq)
+                .map(|(a, b)| kde.evaluate(*a, *b))
+                .collect(),
+        ]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The two-dimensional points with one bandwidth, all that the estimator for any number of
+/// dimensions takes.
+fn round_kernels() -> Dataset {
+    let mut data =
+        Dataset::load(&workspace_root(), "gaussian_kde_2d").unwrap_or_else(|e| panic!("{e}"));
+    data.points
+        .retain(|p| p.scalar("hx").to_bits() == p.scalar("hy").to_bits());
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points with hx = hy, {} of them: the crate takes one bandwidth for all \
+         directions. The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+fn estimator_2d(p: &Point) -> Outcome {
+    let [data, places] = [["x", "y"], ["xq", "yq"]].map(|k| {
+        let [a, b] = k.map(|k| &p.inputs[k]);
+        Array2::from_shape_fn((a.len(), 2), |(i, j)| if j == 0 { a[i] } else { b[i] })
+    });
+    fixed_bandwidth(&data, p.scalar("hx"), &places)
 }
 
 /// Pearson's kurtosis with the biased moments, on one thread.
@@ -934,6 +1026,54 @@ fn scirs2_stats_matches_reference() {
             expected: &[Expected { finding: "205-scirs2-stats-tukey-hsd", points: expected::TUKEY_FLAG, },],
         }
         .run_on(tukey_verdicts(), |p| tukey_pair(p, |pair| f64::from(u8::from(pair.4)))),
+        Check {
+            function: "scirs2_stats::kde::KernelDensityEstimate::with_bandwidth",
+            dataset: "gaussian_kde",
+            expected: &[Expected { finding: "239-scirs2-stats-kde-bandwidth-zero", points: expected::KDE_NO_BANDWIDTH, }, Expected { finding: "239-scirs2-stats-kde-bandwidth-zero", points: expected::KDE_LONG, }, ],
+        }
+        .run(density_1d),
+        Check {
+            function: "scirs2_stats::kde::KernelDensityEstimate::with_bandwidth",
+            dataset: "gaussian_kde_offset",
+            expected: &[],
+        }
+        .run(density_1d),
+        Check {
+            function: "scirs2_stats::KernelDensityEstimator (fixed bandwidth)",
+            dataset: "gaussian_kde",
+            expected: &[Expected { finding: "240-scirs2-stats-kernel-density-estimator", points: expected::KDE_ANY_SIZE, }, Expected { finding: "240-scirs2-stats-kernel-density-estimator", points: expected::KDE_ANY_LONG, }, ],
+        }
+        .run(estimator_1d),
+        Check {
+            function: "scirs2_stats::KernelDensityEstimator (fixed bandwidth)",
+            dataset: "gaussian_kde_offset",
+            expected: &[],
+        }
+        .run(estimator_1d),
+        Check {
+            function: "scirs2_stats::kernel_density_estimation",
+            dataset: "gaussian_kde",
+            expected: &[Expected { finding: "240-scirs2-stats-kernel-density-estimator", points: expected::KDE_CALL, }, ],
+        }
+        .run(one_call_1d),
+        Check {
+            function: "scirs2_stats::kernel_density_estimation",
+            dataset: "gaussian_kde_offset",
+            expected: &[Expected { finding: "240-scirs2-stats-kernel-density-estimator", points: expected::KDE_CALL_OFFSET, }, ],
+        }
+        .run(one_call_1d),
+        Check {
+            function: "scirs2_stats::kde::KDE2D::with_bandwidths",
+            dataset: "gaussian_kde_2d",
+            expected: &[],
+        }
+        .run(density_2d),
+        Check {
+            function: "scirs2_stats::KernelDensityEstimator (fixed bandwidth)",
+            dataset: "gaussian_kde_2d",
+            expected: &[Expected { finding: "240-scirs2-stats-kernel-density-estimator", points: expected::KDE_ANY_2D, }, ],
+        }
+        .run_on(round_kernels(), estimator_2d),
         Check {
             function: "scirs2_stats::normalize_inplace (ddof 0)",
             dataset: "zscore",

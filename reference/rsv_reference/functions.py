@@ -8,6 +8,7 @@ import mpmath
 import numpy as np
 import scipy.integrate as si
 import scipy.interpolate as sp
+import scipy.optimize as so
 import scipy.signal as sg
 import scipy.special as sc
 import scipy.stats as st
@@ -18702,6 +18703,563 @@ ZSCORE_OFFSET = Spec(
 )
 
 
+# --- linear_sum_assignment, boxcox, gaussian_kde (roadmap step 4, part 109) ---------
+#
+# An assignment is a list of places, compared exactly. The optimum is found and proven in
+# exact fractions, so no rounding takes part in any comparison.
+
+
+def _assignment_entries(rows: int, columns: int, seed: int) -> tuple[float, ...]:
+    """Uneven whole numbers below 2^31, so that two assignments hardly ever cost the same."""
+    return tuple(
+        float((48271 * i**3 + 1234567 * i * i + 987654321 * i * seed) % (2**31 - 1))
+        for i in range(1, rows * columns + 1)
+    )
+
+
+# rows, columns, seed
+_ASSIGNMENT_SHAPES = (
+    *((1, 1, 1), (1, 4, 1), (4, 1, 1), (2, 2, 1), (3, 3, 1), (4, 4, 1), (5, 5, 1), (8, 8, 1)),
+    *((10, 10, 1), (3, 7, 1), (7, 3, 1), (5, 12, 1), (12, 5, 1), (20, 20, 1), (30, 30, 1)),
+)
+_ASSIGNMENT_SCALES = (5e-324, 1e-300, 1e-160, 1e-20, 1e20, 1e160, 1e290, 8e298)
+# A row (then a column) far from 0 whose two costs differ by one unit in their last place,
+# beside costs of that size: the difference decides, and no subtraction rounds it.
+_ASSIGNMENT_BESIDE = tuple(
+    m
+    for d, small in ((1e8, 1.2e-8), (1e15, 0.1))
+    for m in ((0.0, small, d, d + math.ulp(d)), (0.0, d, small, d + math.ulp(d)))
+)
+_INF = math.inf
+# Matrices with forbidden pairs (infinite cost): entries, columns.
+_ASSIGNMENT_FORBIDDEN = (
+    ((_INF, 2.0, 3.0, 4.0), 2),  # finding 104's
+    ((1.0, _INF, _INF, _INF, 2.0, _INF, _INF, _INF, 3.0), 3),  # one way only
+    ((4.0, 1.0, 3.0, 2.0, 0.0, _INF, 3.0, _INF, 2.0), 3),
+    ((_INF, 1.5, 0.5, 7.0, 2.5, _INF, 9.0, 1.0, 3.0, 0.25, _INF, 4.0), 4),
+    ((_INF, 1.5, 0.5, 7.0, 2.5, _INF, 9.0, 1.0, 3.0, 0.25, _INF, 4.0), 3),
+)
+
+
+def _assignment_with(
+    entries: tuple[float, ...], places: tuple[int, ...], value: float
+) -> tuple[float, ...]:
+    return tuple(value if i in places else v for i, v in enumerate(entries))
+
+
+def _assignment_small(entries: tuple[float, ...]) -> tuple[float, ...]:
+    return tuple(v / 2**28 for v in entries)  # below 8
+
+
+def _linear_sum_assignment_grid() -> list[tuple[tuple[float, ...], float, float]]:
+    points = []
+    for rows, columns, seed in _ASSIGNMENT_SHAPES:
+        cost = _assignment_small(_assignment_entries(rows, columns, seed))
+        points += [(cost, float(columns), m) for m in (0.0, 1.0)]
+    five = _assignment_entries(5, 5, 1)
+    eight = _assignment_small(_assignment_entries(8, 8, 1))
+    mixed = tuple(v - 5 for v in eight)
+    points += [(mixed, 8.0, m) for m in (0.0, 1.0)]
+    points += [(tuple(s * v for v in five), 5.0, 0.0) for s in _ASSIGNMENT_SCALES]
+    points += [(tuple(-8e298 * v for v in five), 5.0, 0.0)]
+    # Costs far from 0: all of them, one row, one column, each row by its own amount.
+    points += [(tuple(d + v for v in eight), 8.0, 0.0) for d in (1e4, 1e8, 1e12)]
+    for d in (1e8, 1e12, 1e15):
+        points += [
+            (tuple(d * (i // 8 == 3) + v for i, v in enumerate(eight)), 8.0, 0.0),
+            (tuple(d * (i % 8 == 3) + v for i, v in enumerate(eight)), 8.0, 0.0),
+        ]
+    points += [(tuple(10.0 ** (2 * (i // 8)) + v for i, v in enumerate(eight)), 8.0, 0.0)]
+    points += [(cost, 2.0, 0.0) for cost in _ASSIGNMENT_BESIDE]
+    # Forbidden pairs, given a large finite cost instead of an infinite one.
+    away = tuple(range(0, 64, 3))
+    points += [(_assignment_with(eight, away, d), 8.0, 0.0) for d in (1e4, 1e9, 1e15, 1e300)]
+    # Forbidden pairs given as infinite costs.
+    points += [
+        (tuple(-v if m else v for v in cost), float(columns), m)
+        for cost, columns in _ASSIGNMENT_FORBIDDEN
+        for m in (0.0, 1.0)
+    ]
+    points += [(_assignment_with(eight, away, _INF), 8.0, 0.0)]
+    # No assignment at all, or entries that are no costs.
+    undefined = (
+        ((_INF, _INF, 1.0, 2.0), 0.0),
+        ((_INF, 1.0, _INF, 2.0), 0.0),
+        ((math.nan, 1.0, 2.0, 3.0), 0.0),
+        ((-_INF, 1.0, 2.0, 3.0), 0.0),
+        ((_INF, 1.0, 2.0, 3.0), 1.0),
+        ((-_INF, -_INF, 1.0, 2.0), 1.0),
+    )
+    return points + [(cost, 2.0, m) for cost, m in undefined]
+
+
+def _assignment_costs(cost, columns, maximize) -> list[list[Fraction | None]] | None:
+    """The matrix to minimise with at most as many rows as columns (transposed if it has
+    more), exactly; None for a forbidden pair. None instead of a matrix if an entry is no cost."""
+    k, sign = int(columns), -1 if maximize else 1
+    values = [sign * v for v in _floats(cost)]
+    if any(math.isnan(v) or v == -_INF for v in values):
+        return None
+    exact = [None if v == _INF else Fraction(v) for v in values]
+    matrix = [exact[i : i + k] for i in range(0, len(exact), k)]
+    return [list(c) for c in zip(*matrix, strict=True)] if len(matrix) > k else matrix
+
+
+def _assignment_of(costs: list[list[Fraction | None]]) -> list[int] | None:
+    """The column of each row in an assignment of the smallest total cost, or None if there is
+    none: rows are added one by one along a shortest augmenting path (J. Edmonds, R. M. Karp,
+    J. ACM 19, 1972; N. Tomizawa, Networks 1, 1971), found by Bellman and Ford's method, which
+    needs no reduced costs."""
+    columns = range(len(costs[0]))
+    owner: dict[int, int] = {}
+    for start in range(len(costs)):
+        # distance[j]: the change of the total if a chain of moves that begins with the new
+        # row ends at column j; before[j]: the column that the row now taking j gives up.
+        distance: dict[int, Fraction] = {j: c for j, c in enumerate(costs[start]) if c is not None}
+        before: dict[int, int | None] = dict.fromkeys(distance)
+        changed = True
+        while changed:
+            changed = False
+            for k, row in owner.items():
+                if k not in distance:
+                    continue
+                for j in columns:
+                    if costs[row][j] is None or j == k:
+                        continue
+                    d = distance[k] - costs[row][k] + costs[row][j]
+                    if j not in distance or d < distance[j]:
+                        distance[j], before[j], changed = d, k, True
+        free = [j for j in columns if j in distance and j not in owner]
+        if not free:
+            return None
+        j = min(free, key=lambda c: distance[c])
+        while before[j] is not None:
+            owner[j] = owner[before[j]]
+            j = before[j]
+        owner[j] = start
+    return [k for _, k in sorted((row, k) for k, row in owner.items())]
+
+
+def _assignment_pairs(cost, columns, maximize) -> tuple[list[int], list[int]] | None:
+    """Rows, in increasing order, and their columns, or None if there is no assignment."""
+    costs = _assignment_costs(cost, columns, maximize)
+    chosen = None if costs is None else _assignment_of(costs)
+    if chosen is None:
+        return None
+    if len(cost) > int(columns) ** 2:  # transposed: chosen are rows
+        pairs = sorted((row, column) for column, row in enumerate(chosen))
+        return [r for r, _ in pairs], [c for _, c in pairs]
+    return list(range(len(chosen))), chosen
+
+
+def _assignment_tags(cost: tuple, columns: float, maximize: float) -> list[str]:
+    return [POLE] if _assignment_pairs(cost, columns, maximize) is None else []
+
+
+def _sc_linear_sum_assignment(cost: list[float], columns: float, maximize: float):
+    matrix = np.array(cost).reshape(-1, int(columns))
+    return so.linear_sum_assignment(matrix, maximize=maximize != 0)
+
+
+# Matrices with several optimal assignments: whole numbers and halves, so that every total is
+# a double. Entries, columns, maximize.
+def _assignment_cost_grid() -> list[tuple[tuple[float, ...], float, float]]:
+    def small(rows: int, columns: int, below: int) -> tuple[float, ...]:
+        return tuple(float(int(v) % below) for v in _assignment_entries(rows, columns, 2))
+
+    points = [
+        ((1.0,) * 16, 4.0, 0.0),
+        ((0.0,) * 15, 5.0, 0.0),
+        ((1.0, 2.0, 2.0, 3.0), 2.0, 0.0),
+        ((0.0, 1.0, 1.0, 2.0), 2.0, 1.0),
+        ((0.0, 0.0, 5.0, 0.0, 0.0, 5.0, 5.0, 0.0, 0.0), 3.0, 0.0),
+    ]
+    points += [
+        (small(rows, columns, below), float(columns), m)
+        for rows, columns, below in ((6, 6, 4), (8, 8, 3), (10, 10, 2), (4, 9, 3), (9, 4, 3))
+        for m in (0.0, 1.0)
+    ]
+    six = small(6, 6, 4)
+    points += [
+        (tuple(v / 2 - 1 for v in six), 6.0, 0.0),
+        (tuple(1e6 + v for v in six), 6.0, 0.0),
+        (tuple(2.0**900 * v for v in six), 6.0, 0.0),
+        (tuple(2.0**-1070 * v for v in six), 6.0, 0.0),
+        (_assignment_with(six, tuple(range(0, 36, 5)), _INF), 6.0, 0.0),
+        (_assignment_with(small(4, 9, 3), tuple(range(0, 36, 4)), -_INF), 9.0, 1.0),
+    ]
+    return points
+
+
+def _mp_assignment_cost(cost, columns, maximize) -> mpmath.mpf:
+    values, k = _floats(cost), int(columns)
+    rows, chosen = _assignment_pairs(cost, columns, maximize)
+    return _mp_fraction(sum(Fraction(values[r * k + c]) for r, c in zip(rows, chosen, strict=True)))
+
+
+def _sc_assignment_cost(cost: list[float], columns: float, maximize: float) -> float:
+    matrix = np.array(cost).reshape(-1, int(columns))
+    return float(matrix[so.linear_sum_assignment(matrix, maximize=maximize != 0)].sum())
+
+
+_ASSIGNMENT_INPUT_TEXT = (
+    "Input cost is the matrix row by row, `columns` its number of columns; maximize = 1 looks for the largest total. An "
+    "infinite cost (minus infinity when maximizing) forbids a pair. A matrix with more rows than columns leaves rows out, one with more columns leaves columns out"
+)
+
+LINEAR_SUM_ASSIGNMENT = Spec(
+    name="linear_sum_assignment",
+    description=(
+        "The assignment of rows to columns, each used once at most, with the smallest total cost (scipy.optimize.linear_sum_assignment(cost, maximize)). "
+        f"{_ASSIGNMENT_INPUT_TEXT}. Outputs: the rows used, in increasing order, and the column of each (exact)"
+    ),
+    inputs=("cost", "columns", "maximize"),
+    outputs=("row_ind", "col_ind"),
+    exact_outputs=("row_ind", "col_ind"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Unused: both outputs are exact. Every matrix has exactly one best assignment, and it is the best by more than rounding can hide: two assignments are "
+        "compared by the differences of their costs row by row (or column by column if there are more rows), and every other assignment is worse by more than 1/2048 of the sum of those differences' sizes (tested). An "
+        "amount added to a whole row or column is in none of the differences, so it allows nothing (owner, 2026-12-24, question 7)"
+    ),
+    grid_description=(
+        "Costs c / 100 with c = (7919 i^2 + 1237 i + 541) mod 1009, i = 1, 2, .., for 1 x 1, 1 x 4, 4 x 1, 2 x 2, 3 x 3, 4 x 4, 5 x 5, 8 x 8, 10 x 10, 3 x 7, 7 x 3, 5 x 12, 12 x 5, 20 x 20 and 30 x 30 "
+        "matrices, smallest and largest total; the 8 x 8 costs less 5; the 5 x 5 numbers c times 5e-324, 1e-300, 1e-160, 1e-20, 1e20, 1e160, 1e300, 1.7e305 and -1.7e305; the 8 x 8 costs with 1e4, 1e8 or 1e12 added to all, 1e8, 1e12 or 1e15 added to one row or "
+        "one column, 10^(2 i) added to row i, and with every third entry replaced by 1e4, 1e9, 1e15, 1e300 or infinity (forbidden pairs). Five small matrices with infinite entries, each also negated and maximized. "
+        "Undefined (tagged pole, no elements): no assignment without a forbidden pair, a NaN, a cost of minus infinity (infinity when maximizing)"
+    ),
+    grid=_linear_sum_assignment_grid,
+    mpmath_fn=_assignment_pairs,
+    scipy_name="scipy.optimize.linear_sum_assignment",
+    scipy_fn=_sc_linear_sum_assignment,
+    input_tags=_assignment_tags,
+)
+
+LINEAR_SUM_ASSIGNMENT_COST = Spec(
+    name="linear_sum_assignment_cost",
+    description=(
+        "The total cost of the best assignment of rows to columns (cost[scipy.optimize.linear_sum_assignment(cost, maximize)].sum()), for matrices with "
+        f"several best assignments, all equally right. {_ASSIGNMENT_INPUT_TEXT}. Output: the total cost of the pairs returned, which must be an assignment"
+    ),
+    inputs=("cost", "columns", "maximize"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "Every cost is a small whole number, half of one, or that times a power of 2, or 1e6 plus one, so every total is a double and is added without rounding: any best "
+        "assignment gives exactly this number"
+    ),
+    grid_description=(
+        "A constant 4 x 4 matrix, a 3 x 5 matrix of zeros, three matrices with a tie by hand; ((7919 i^2 + 2474 i + 1082) mod 1009) mod k, i = 1, 2, .., for 6 x 6 (k = 4), 8 x 8 (3), 10 x 10 (2), 4 x 9 (3) and "
+        "9 x 4 (3) matrices, smallest and largest total; the 6 x 6 one halved less 1, plus 1e6, times 2^900 and 2^-1070, and with every fifth entry infinite; the 4 x 9 one with every fourth entry minus "
+        "infinity, maximized"
+    ),
+    grid=_assignment_cost_grid,
+    mpmath_fn=_mp_assignment_cost,
+    scipy_name="scipy.optimize.linear_sum_assignment",
+    scipy_fn=_sc_assignment_cost,
+)
+
+
+# The Box-Cox transformation at a given lambda. For lambda = 0 it is the logarithm.
+_BOXCOX_LAMBDA = (
+    *(5e-324, 1e-310, 1e-30, 1e-17, 1e-13, 1e-12, 1e-11, 5e-11, 9.99e-11, 1.0001e-10, 1e-9),
+    *(1e-6, 1e-3, 0.1, 1 / 3, 0.5, 1.0),
+)
+_BOXCOX_Y = {
+    "ordinary": (0.02, 0.5, 1.0, 1.7, 2.0, 12.5, 340.0, 1e4),
+    "near 1": (
+        *(1 - 1e-3, 1 - 1e-8, 1 - 1e-15, 1 - 2.0**-53),
+        *(1 + 2.0**-52, 1 + 1e-15, 1 + 1e-8, 1 + 1e-3),
+    ),
+    "wide": (5e-324, 1e-300, 1e-100, 1e-10, 1e10, 1e100, 1e300, 1.7e308),
+}
+_BOXCOX_LARGER = (1.5, 2.0, 3.0, 5.0)  # y^lambda overflows for the wide values
+
+
+def _boxcox_grid() -> list[tuple[tuple[float, ...], float]]:
+    lambdas = [0.0] + [s * v for v in _BOXCOX_LAMBDA for s in (1.0, -1.0)]
+    points = []
+    for name, y in _BOXCOX_Y.items():
+        # At lambda = -1 the smallest double's result is no double.
+        points += [(y[1:] if name == "wide" and v == -1.0 else y, v) for v in lambdas]
+        if name == "ordinary":
+            points += [(y, s * v) for v in _BOXCOX_LARGER for s in (1.0, -1.0)]
+    return [*points, ((1e200, 1e300), 2.0), ((1e-200, 1e-300), -2.0), ((-1.0, -2.5), 0.5)]
+
+
+def _mp_boxcox(y: list[mpmath.mpf], lam: mpmath.mpf) -> list[mpmath.mpf]:
+    """(y^lambda - 1) / lambda = expm1(lambda ln y) / lambda (Box and Cox 1964). mpmath's expm1
+    keeps the digits of a small result; for a subnormal lambda the quotient is ln y."""
+    logs = [mpmath.log(v) for v in y]
+    return logs if lam == 0 else [mpmath.expm1(lam * v) / lam for v in logs]
+
+
+BOXCOX = Spec(
+    name="boxcox",
+    description=(
+        "Box-Cox transformation of positive data at a given lambda (scipy.stats.boxcox(y, lmbda)): (y_i^lambda - 1) / lambda, "
+        "and ln y_i for lambda = 0. The lambda that scipy.stats.boxcox estimates when none is given is not in this dataset"
+    ),
+    inputs=("y", "lmbda"),
+    outputs=("t",),
+    scale_formulas=(
+        (
+            "t",
+            "0: each value has one input and is judged by its own size (the scalar rule)",
+        ),
+    ),
+    scale_fn=lambda y, _lam: {"t": [0.0] * len(y)},
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The inputs are exact. With L = lambda ln y a careful method takes expm1(L) / lambda for |L| < 1, which loses a few units of 2^-53, and pow(y, lambda) - 1 beyond, where "
+        "pow is good to a unit and the subtraction loses at most a factor of 1.6: within 2^-50 everywhere on this grid (tested). 1e-13, the usual tolerance, leaves a margin of 100. "
+        "exp(L) for large L costs up to |L| 2^-53 more, 7.9e-14 at the largest double. SciPy's worst error is 3.1e-14"
+    ),
+    grid_description=(
+        "lambda = 0 and +-{5e-324, 1e-310, 1e-30, 1e-17, 1e-13, 1e-12, 1e-11, 5e-11, 9.99e-11, 1.0001e-10, 1e-9, 1e-6, 1e-3, 0.1, 1/3, 0.5, 1} for three sets of 8 values y: ordinary (0.02, 0.5, 1, 1.7, 2, 12.5, 340, 1e4), "
+        "near 1 (1 -+ 1e-3, 1e-8, 1e-15 and the neighbouring doubles) and wide (5e-324, 1e-300, 1e-100, 1e-10, 1e10, 1e100, 1e300, 1.7e308; without 5e-324 at lambda = -1, where the result is no double); the first two also for "
+        "lambda = +-{1.5, 2, 3, 5}. (1e200, 1e300) at lambda = 2 and (1e-200, 1e-300) at -2 are beyond the doubles (tagged overflow). Left out: y = 0, for which SciPy gives the limit -1 / lambda or -infinity and which the "
+        "transformation, defined for positive data, does not cover"
+    ),
+    grid=_boxcox_grid,
+    mpmath_fn=_mp_boxcox,
+    scipy_name="scipy.stats.boxcox",
+    scipy_fn=lambda y, lam: list(st.boxcox(np.array(y), lmbda=lam)),
+    input_tags=lambda y, _lam: [POLE] if min(y) < 0 else [],
+    undefined_length=lambda y, _lam: len(y),
+)
+
+
+# Gaussian kernel density estimates with the bandwidth given, as the crates take it:
+# SciPy's factor is the bandwidth over the sample's standard deviation. The sample is x
+# repeated `repeats` times, as for zscore.
+def _density_sample(n: int) -> tuple[float, ...]:
+    return tuple(3 * v for v in _skew_sample(n, 0.0, 0.3))
+
+
+_DENSITY_EVEN = tuple(i / 2 for i in range(9))  # 0, 0.5, .., 4
+_DENSITY_SCALES = (2.0**-1000, 1e-160, 1e-9, 1e9, 1e160, 2.0**1000)
+_DENSITY_OFFSETS = (1e4, 1e8, 1e12)
+_DENSITY_REPEATS = (100.0, 1e4)
+_DENSITY_LONG = ((0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7), (0.0, 1.0, 10.0))
+
+
+def _density_queries(x: tuple[float, ...], h: float) -> tuple[float, ...]:
+    """A value of the sample, a place between two, and the ends of the sample and beyond."""
+    low, high = min(x), max(x)
+    return (x[len(x) // 2], (x[0] + x[1]) / 2, high, low - h, high + 3 * h, high + 10 * h)
+
+
+def _density_scaled(x: tuple[float, ...], h: float, s: float) -> tuple:
+    return (tuple(s * v for v in x), 1.0, s * h, tuple(s * v for v in _density_queries(x, h)))
+
+
+def _gaussian_kde_grid() -> list[tuple[tuple[float, ...], float, float, tuple[float, ...]]]:
+    points = []
+    for n in (2, 5, 10, 30, 100):
+        x = _density_sample(n)
+        points += [(x, 1.0, h, _density_queries(x, h)) for h in (0.05 if n > 5 else 0.5, 0.3, 2.0)]
+    # At every one of these places a sample value lies at distance h.
+    for h in (0.5, 1.0, 2.0):
+        places = tuple(i / 2 for i in range(int(-2 * h), int(9 + 2 * h)))
+        points.append((_DENSITY_EVEN, 1.0, h, places))
+    ten = _density_sample(10)
+    points += [_density_scaled(ten, 0.3, s) for s in _DENSITY_SCALES]
+    points += [
+        (x, k, h, _density_queries(x, h))
+        for x, h in zip(_DENSITY_LONG, (0.1, 1.0), strict=True)
+        for k in _DENSITY_REPEATS
+    ]
+    # No bandwidth: 0, as every rule of thumb gives for a constant sample.
+    return [*points, ((5.0,) * 6, 1.0, 0.0, (4.0, 5.0)), (ten, 1.0, 0.0, (0.0, 0.5))]
+
+
+def _gaussian_kde_offset_grid() -> list[tuple[tuple[float, ...], float, float, tuple[float, ...]]]:
+    points = []
+    for n in (5, 10, 30):
+        for d in _DENSITY_OFFSETS:
+            x = tuple(d + v for v in _density_sample(n))
+            points += [(x, 1.0, h, _density_queries(x, h)) for h in (0.3, 2.0)]
+    return points
+
+
+def _density_exponents(x, h, xq) -> list[list[Fraction]]:
+    """Per place the exponents ((xq - x_i) / h)^2 / 2, exactly."""
+    xs, h = [Fraction(v) for v in _floats(x)], Fraction(float(h))
+    return [[((Fraction(q) - v) / h) ** 2 / 2 for v in xs] for q in _floats(xq)]
+
+
+def _density_sum(exponents: list[Fraction], norm: mpmath.mpf) -> mpmath.mpf:
+    # A sum of positive terms; repeating the sample repeats the terms and n alike.
+    with mpmath.extraprec(60):
+        total = mpmath.fsum(mpmath.exp(-_mp_fraction(e)) for e in exponents)
+        return total / (len(exponents) * norm)
+
+
+def _mp_gaussian_kde(x, _repeats, h, xq) -> list[mpmath.mpf]:
+    """(1 / (n h sqrt(2 pi))) sum_i exp(-((xq - x_i) / h)^2 / 2) (Parzen 1962)."""
+    norm = h * mpmath.sqrt(2 * mpmath.pi)
+    return [_density_sum(e, norm) for e in _density_exponents(x, h, xq)]
+
+
+def _density_rounding_bound(exponents: list[Fraction]) -> float:
+    terms = [mpmath.exp(-_mp_fraction(e)) for e in exponents]
+    mean = mpmath.fsum(_mp_fraction(e) * t for e, t in zip(exponents, terms, strict=True))
+    return float(5 * mean / mpmath.fsum(terms) + 8) * 2.0**-53
+
+
+def gaussian_kde_rounding_bound(x: tuple, _repeats: float, h: float, xq: tuple) -> float:
+    """What a careful method may lose at the worst of the places, in units of the value: with e_i the
+    exponents, (5 mean(e_i) + 8) 2^-53, the mean weighted by the terms exp(-e_i): the difference, the
+    quotient (both squared) and the square cost 5 units of e_i, and the exponential, the
+    compensated sum and the factor in front 8 of the result."""
+    return max(_density_rounding_bound(e) for e in _density_exponents(x, h, xq))
+
+
+def _sc_gaussian_kde(x: list[float], repeats: float, h: float, xq: list[float]) -> list[float]:
+    if h == 0:
+        return [math.nan] * len(xq)  # SciPy raises LinAlgError
+    sample = np.tile(x, int(repeats))
+    try:
+        return list(st.gaussian_kde(sample, bw_method=h / np.std(sample, ddof=1))(xq))
+    except ValueError:  # the variance is 0 or not a double (LinAlgError is one, too)
+        return [math.nan] * len(xq)
+
+
+_DENSITY_SCALE = (
+    "y",
+    "0: a sum of positive terms, in which nothing cancels, so each value is judged by its own size (the scalar rule)",
+)
+_DENSITY_TOLERANCE = (
+    "Differences of doubles cost one rounding however far the data lie from 0. A careful method (compensated or pairwise sum) loses (5 e + 8) 2^-53 with e the exponent "
+    "((xq - x_i) / h)^2 / 2, averaged over the terms: at most {bound} on this grid (tested, also with a plain double evaluation). 1e-13, the usual tolerance, is above it. "
+)
+_DENSITY_TEXT = (
+    "Gaussian kernel density estimate, (1 / (n h sqrt(2 pi))) sum_i exp(-((xq - x_i) / h)^2 / 2), at the places xq "
+    "(scipy.stats.gaussian_kde(x, bw_method=h / std(x, ddof=1))(xq): SciPy takes the bandwidth h as a multiple of the sample's standard deviation). The sample is x repeated `repeats` times"
+)
+_DENSITY_SAMPLE_TEXT = "x_i = 3 (u_i + 0.3 u_i^2), u_i = ((7919 i) mod 1000 - 500) / 1000"
+_DENSITY_PLACES_TEXT = "a sample value, the middle of the first two, the largest value, h below the smallest, 3 h and 10 h above the largest"
+
+GAUSSIAN_KDE = Spec(
+    name="gaussian_kde",
+    description=_DENSITY_TEXT,
+    inputs=("x", "repeats", "h", "xq"),
+    scale_formulas=(_DENSITY_SCALE,),
+    scale_fn=lambda _x, _repeats, _h, xq: {"y": [0.0] * len(xq)},
+    tolerance=1e-13,
+    tolerance_reason=_DENSITY_TOLERANCE.format(bound="3e-14")
+    + "SciPy fails 6 points: times 2^-1000, 1e-160, 1e160 and 2^1000, where the variance it works out is no double, and the samples repeated 1e4 times (a plain sum, 7.2e-13 off); its worst error elsewhere is 3.7e-14",
+    grid_description=(
+        f"{_DENSITY_SAMPLE_TEXT}, n = 2, 5 (h = 0.3, 0.5, 2), 10, 30 and 100 (h = 0.05, 0.3, 2); 0, 0.5, .., 4 with h = 0.5, 1, 2 at every half from h below to h above; the n = 10 sample with h = 0.3, all times 2^-1000, 1e-160, 1e-9, 1e9, 1e160 and "
+        "2^1000; (0.1, 0.2, .., 0.7) with h = 0.1 and (0, 1, 10) with h = 1, repeated 100 and 1e4 times; h = 0 for a constant sample and the n = 10 one (tagged pole: undefined, one NaN per place recorded). "
+        f"Places unless said otherwise: {_DENSITY_PLACES_TEXT}"
+    ),
+    grid=_gaussian_kde_grid,
+    mpmath_fn=_mp_gaussian_kde,
+    scipy_name="scipy.stats.gaussian_kde",
+    scipy_fn=_sc_gaussian_kde,
+    input_tags=lambda _x, _repeats, h, _xq: [POLE] if h == 0 else [],
+    undefined_length=lambda _x, _repeats, _h, xq: len(xq),
+)
+
+GAUSSIAN_KDE_OFFSET = Spec(
+    name="gaussian_kde_offset",
+    description=f"{_DENSITY_TEXT}. Data far from 0 compared with the bandwidth",
+    inputs=("x", "repeats", "h", "xq"),
+    scale_formulas=(_DENSITY_SCALE,),
+    scale_fn=lambda _x, _repeats, _h, xq: {"y": [0.0] * len(xq)},
+    tolerance=1e-13,
+    tolerance_reason=_DENSITY_TOLERANCE.format(bound="3e-14")
+    + "SciPy fails 10 of the 18 points, by up to 1.2e-3 at d = 1e12: it divides the data and the places by the bandwidth before it subtracts them; its worst error elsewhere is 5.9e-16",
+    grid_description=(
+        f"d + {_DENSITY_SAMPLE_TEXT[6:]}, n = 5, 10, 30, d = 1e4, 1e8, 1e12, h = 0.3, 2. Places: {_DENSITY_PLACES_TEXT}"
+    ),
+    grid=_gaussian_kde_offset_grid,
+    mpmath_fn=_mp_gaussian_kde,
+    scipy_name="scipy.stats.gaussian_kde",
+    scipy_fn=_sc_gaussian_kde,
+)
+
+
+# Two dimensions, with uncorrelated coordinates: SciPy's kernel then has the axes of the
+# coordinates, as the crates' always has. A sample that contains (-a, b), (a, -b) and
+# (-a, -b) with every (a, b) is exactly uncorrelated.
+_DENSITY_QUARTER = ((0.5, 1.0), (1.5, 0.25), (2.25, 1.75), (0.125, 3.0))
+_DENSITY_LATTICE = tuple((float(a), float(b)) for a in range(-2, 3) for b in range(-2, 3))
+
+
+def _density_mirrored(points: tuple) -> tuple[tuple[float, float], ...]:
+    return tuple((s * a, t * b) for a, b in points for s in (1, -1) for t in (1, -1))
+
+
+def _gaussian_kde_2d_grid() -> list[tuple]:
+    def point(sample, hx, hy, places, d=(0.0, 0.0), s=1.0):
+        x, y = (tuple(s * (d[k] + v[k]) for v in sample) for k in (0, 1))
+        xq, yq = (tuple(s * (d[k] + v[k]) for v in places) for k in (0, 1))
+        return (x, y, s * hx, s * hy, xq, yq)
+
+    # With its quarter turn, the cloud has the same variance in both directions.
+    quarter = _density_mirrored(_DENSITY_QUARTER)
+    cloud = (*quarter, *((-b, a) for a, b in quarter))
+    flat = tuple((a, b / 4) for a, b in cloud)
+    places = ((0.0, 0.0), (0.5, 1.0), (1.0, -0.75), (3.0, 3.0), (-4.0, 3.0))
+    points = [point(cloud, h, h, places) for h in (0.4, 0.5, 1.0, 3.0)]
+    # At the inner points of a lattice others lie at the distance h = 1.
+    inner = ((0.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (2.0, 1.0), (1.0, 3.0))
+    points += [point(_DENSITY_LATTICE, h, h, inner) for h in (1.0, 2.0)]
+    points += [point(flat, h, h / 4, tuple((a, b / 4) for a, b in places)) for h in (0.5, 1.0)]
+    points += [point(cloud, 0.5, 0.5, places, s=s) for s in (2.0**-500, 2.0**500)]
+    points += [point(cloud, 0.5, 0.5, places, d=(d, -d)) for d in (1e4, 2.0**27, 2.0**40)]
+    return points
+
+
+def _mp_gaussian_kde_2d(x, y, hx, hy, xq, yq) -> list[mpmath.mpf]:
+    """(1 / (2 pi n hx hy)) sum_i exp(-((xq - x_i) / hx)^2 / 2 - ((yq - y_i) / hy)^2 / 2)."""
+    norm = 2 * mpmath.pi * hx * hy
+    return [_density_sum(e, norm) for e in _density_exponents_2d(x, y, hx, hy, xq, yq)]
+
+
+def _density_exponents_2d(x, y, hx, hy, xq, yq) -> list[list[Fraction]]:
+    pairs = zip(_density_exponents(x, hx, xq), _density_exponents(y, hy, yq), strict=True)
+    return [[a + b for a, b in zip(p, q, strict=True)] for p, q in pairs]
+
+
+def gaussian_kde_2d_rounding_bound(*args) -> float:
+    """As gaussian_kde_rounding_bound; the sum of the two exponents costs one unit more."""
+    return max(_density_rounding_bound(e) * 1.2 for e in _density_exponents_2d(*args))
+
+
+def _sc_gaussian_kde_2d(x, y, hx, hy, xq, yq) -> list[float]:
+    try:
+        return list(st.gaussian_kde([x, y], bw_method=hx / np.std(x, ddof=1))([xq, yq]))
+    except ValueError:
+        return [math.nan] * len(xq)
+
+
+GAUSSIAN_KDE_2D = Spec(
+    name="gaussian_kde_2d",
+    description=(
+        "Gaussian kernel density estimate in two dimensions for a sample with uncorrelated coordinates, (1 / (2 pi n hx hy)) sum_i exp(-((xq - x_i) / hx)^2 / 2 - ((yq - y_i) / hy)^2 / 2) "
+        "(scipy.stats.gaussian_kde([x, y], bw_method=f)([xq, yq]), where hx = f std(x) and hy = f std(y); for correlated data SciPy also turns the kernel, which no crate does)"
+    ),
+    inputs=("x", "y", "hx", "hy", "xq", "yq"),
+    outputs=("density",),
+    scale_formulas=(("density", _DENSITY_SCALE[1]),),
+    scale_fn=lambda _x, _y, _hx, _hy, xq, _yq: {"density": [0.0] * len(xq)},
+    tolerance=1e-13,
+    tolerance_reason=_DENSITY_TOLERANCE.format(bound="1.2e-14") + "SciPy's worst error is 1.7e-15",
+    grid_description=(
+        "Clouds with (-a, b), (a, -b) and (-a, -b) beside every (a, b), which makes the coordinates uncorrelated: 32 points from (0.5, 1), (1.5, 0.25), (2.25, 1.75) and (0.125, 3) with their quarter turns, "
+        "hx = hy = 0.1, 0.5, 1, 3; the lattice of 5 x 5 whole numbers, hx = hy = 1, 2; the 16 points without the turns, y and hy divided by 4, hx = 0.5, 1; the 32 points with h = 0.5, all times 2^-500 and 2^500, "
+        "and moved by (d, -d), d = 1e4, 2^27, 2^40. Five places each"
+    ),
+    grid=_gaussian_kde_2d_grid,
+    mpmath_fn=_mp_gaussian_kde_2d,
+    scipy_name="scipy.stats.gaussian_kde",
+    scipy_fn=_sc_gaussian_kde_2d,
+)
+
+
 # Integrals of a function of one or two variables (roadmap step 4, part 104). The
 # integrand is an input: a code for its formula and its two parameters p and q, so a
 # crate's check evaluates the same formula (crates/integrands). The exact value is the
@@ -21003,6 +21561,7 @@ ALL: tuple[Spec, ...] = (
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, CONVOLVE, CORRELATE, FFTCONVOLVE,
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
+    LINEAR_SUM_ASSIGNMENT, LINEAR_SUM_ASSIGNMENT_COST, BOXCOX, GAUSSIAN_KDE, GAUSSIAN_KDE_OFFSET, GAUSSIAN_KDE_2D,
     QUAD, QUAD_INF, DBLQUAD,
     TRAPEZOID, SIMPSON, TRAPEZOID_FUNCTION, SIMPSON_FUNCTION,
     CUBIC_SPLINE, CUBIC_SPLINE_EXTRAPOLATE, CUBIC_SPLINE_DERIVATIVE, CUBIC_SPLINE_INTEGRAL,

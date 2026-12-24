@@ -246,6 +246,15 @@ fn xsf_matches_reference() {
         }
         .run(|p| Outcome::scalar(xsf::logit(p.scalar("p")))),
         Check {
+            function: "xsf::boxcox, value by value",
+            dataset: "boxcox",
+            expected: &[],
+        }
+        .run(|p| {
+            let t = |y: &f64| xsf::boxcox(*y, p.scalar("lmbda"));
+            Outcome::Value(vec![p.inputs["y"].iter().map(t).collect()])
+        }),
+        Check {
             function: "xsf::inv_boxcox",
             dataset: "inv_boxcox",
             expected: &[Expected {
