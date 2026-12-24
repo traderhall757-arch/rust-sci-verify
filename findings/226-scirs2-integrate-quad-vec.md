@@ -45,10 +45,10 @@ Output:
 ## Notes
 
 - Root cause in `src/quad_vec.rs`: the subintervals wait in a `BinaryHeap`, which hands out its largest element first, but `Ord for Subinterval` (lines 130 to 138, "we want a max heap, so reverse the ordering") puts the
-  smallest error last in the order, that is, first out. So each step halves the interval that needs it least, and the bad one is never touched. **Confirmed** in a scratch copy: with the order the other way round 2 of the 46 points still fail (x^-0.75 and x^-0.9, by 1.0e-9 and 2.4e-9).
+  smallest error last in the order, that is, first out. So each step halves the interval that needs it least, and the bad one is never touched. **Confirmed** in a scratch copy: with the order the other way round 2 of the 46 points still fail, with 200 intervals as with 1,000 (x^-0.75 and x^-0.9, by 1.0e-9 and 2.4e-9 with 1,000).
 - Checklist step 2 (part 104): the closed forms `_mp_antiderivative` and `_mp_mixed_antiderivative` in `reference/rsv_reference/functions.py`, tested in `reference/tests/test_functions.py` against their derivatives, numerical integration at 30 digits
   (one variable), a graded Gauss-Legendre sum in double precision (one and two variables) and known integrals.
-- On `quad` 46 of 97 points fail, each with `success = false`; list `QUAD_VEC` in `crates/check-scirs2-integrate/src/expected.rs`.
+- On `quad` 46 of 97 points fail with 200 intervals (as in the check) and with 1,000, each with `success = false`; list `QUAD_VEC` in `crates/check-scirs2-integrate/src/expected.rs`.
 - Off-grid (scratch scans, not committed, rule 6; `numpy.random.default_rng`, requested accuracy 1e-10, wrong means off by more than 1e-9 relatively): 1,000 intervals. Seed 10401, x^p on [0, 1], p in (-0.95, 3): 179 of 300 wrong. Seed 10402, peaks of width 1 to 1e-4: 215 of 300, by up to a factor of 47. Seed 10403, |x - c|: all 300, by up to 7.6e-4. Seed 10405, 1 + cos(p x), p in (0.5, 300): 227 of 300, by up to 25%.
   Seed 10407, bell curves of width 0.02 to 1: 87 of 300. Seed 10408, 1 / (1 + x^2) on long ranges: 257 of 300. In all but 4 of these runs `success` is false (the 4 are kinks and steps that no sample of the first rule tells from a smooth function).
 - Gap-map row `scipy.integrate.quad`, where quadrature is the match (finding 090). No patch is written here; nothing was sent to the crate's authors.

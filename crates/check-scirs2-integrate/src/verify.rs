@@ -41,13 +41,15 @@ fn adaptive_simpson(p: &Point) -> Outcome {
 }
 
 /// `scipy.integrate.quad` on the crate's adaptive Gauss-Kronrod `quad_vec`
-/// for a vector of one element, with 1,000 subintervals (50 by default).
+/// for a vector of one element, with 200 subintervals (50 by default). More
+/// do not change which points fail (finding 226), and the crate adds up every
+/// subinterval at each step, so that 1,000 take over 30 s in a debug build.
 fn gauss_kronrod(p: &Point) -> Outcome {
     let f = integrand(p);
     let options = QuadVecOptions {
         epsabs: REQUEST,
         epsrel: REQUEST,
-        limit: 1000,
+        limit: 200,
         ..QuadVecOptions::default()
     };
     let result = quad_vec(
