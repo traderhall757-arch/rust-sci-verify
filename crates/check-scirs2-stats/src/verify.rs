@@ -4,6 +4,7 @@ use scirs2_stats::contingency::chi2_contingency;
 use scirs2_stats::distributions::{Beta, ChiSquare, Gamma, Normal, StudentT};
 use scirs2_stats::error::StatsResult;
 use scirs2_stats::spectral_density::{Window, periodogram};
+use scirs2_stats::tests::anova::tukey_hsd;
 use scirs2_stats::tests::ttest::{Alternative, ttest_ind};
 use scirs2_stats::traits::ContinuousCDF;
 use scirs2_stats::{
@@ -158,6 +159,52 @@ fn without_df(outcome: Outcome) -> Outcome {
             Outcome::Value(v)
         }
         other => other,
+    }
+}
+
+/// The points a Tukey test of 2 to 6 groups of equal size n can have: df = k (n - 1). More
+/// groups are an error, as `tukey_hsd` documents.
+fn tukey_points() -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "studentized_range_sf")
+        .unwrap_or_else(|e| panic!("studentized_range_sf: {e}"));
+    data.points.retain(|p| {
+        let [k, df] = ["k", "df"].map(|name| p.scalar(name));
+        k <= 6.0 && df <= 1000.0 && df % k == 0.0
+    });
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points with k <= 6 and df <= 1000 a multiple of k, {} of them, each as the p-value \
+         of the first two of k samples of df / k + 1 values: means 0 and q, the others q / 2, and \
+         a mean square error that makes the standard error 1. The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+/// The p-value `tukey_hsd` gives for the first two groups of samples whose statistic is q.
+fn tukey_p_value(p: &Point) -> Outcome {
+    let [k, df, q] = ["k", "df", "q"].map(|name| p.scalar(name));
+    let n = df / k + 1.0;
+    // Two values this far from the mean and n - 2 at it: the sum of squares is n (n - 1), so
+    // the mean square error is n and the standard error sqrt(n / n) = 1.
+    let spread = (n * (n - 1.0) / 2.0).sqrt();
+    // Whole numbers up to 1001 (`tukey_points`).
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (groups, size) = (k as usize, n as usize);
+    let samples: Vec<Array1<f64>> = (0..groups)
+        .map(|group| {
+            let mean = [0.0, q].get(group).copied().unwrap_or(q / 2.0);
+            let mut sample = Array1::from_elem(size, mean);
+            sample[0] -= spread;
+            sample[1] += spread;
+            sample
+        })
+        .collect();
+    let views: Vec<_> = samples.iter().map(|s| s.view()).collect();
+    match tukey_hsd(&views.iter().collect::<Vec<_>>(), 0.05) {
+        Ok(pairs) => Outcome::scalar(pairs[0].3),
+        Err(e) => Outcome::Error(e.to_string()),
     }
 }
 
@@ -507,6 +554,15 @@ fn scirs2_stats_matches_reference() {
                 statistic_and_pvalue(r.map(|r| (r.statistic, r.pvalue)))
             },
         ),
+        Check {
+            function: "scirs2_stats::tests::anova::tukey_hsd (p-value)",
+            dataset: "studentized_range_sf",
+            expected: &[Expected {
+                finding: "205-scirs2-stats-tukey-hsd",
+                points: expected::TUKEY_HSD,
+            }],
+        }
+        .run_on(tukey_points(), tukey_p_value),
     ];
     finish("scirs2-stats", &results);
 }

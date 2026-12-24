@@ -2,7 +2,9 @@ use anofox_statistics::categorical::chisq_test;
 use anofox_statistics::correlation::{
     CorrelationResult, KendallVariant, kendall, pearson, spearman,
 };
-use anofox_statistics::{Alternative, TTestKind, TTestResult, t_test, wilcoxon_signed_rank};
+use anofox_statistics::{
+    Alternative, TTestKind, TTestResult, ptukey, qtukey, t_test, wilcoxon_signed_rank,
+};
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 
 use crate::expected;
@@ -282,6 +284,42 @@ fn anofox_statistics_matches_reference() {
             ],
         }
         .run_on(signed_rank_points(), signed_rank),
+        Check {
+            function: "anofox_statistics::ptukey (upper tail)",
+            dataset: "studentized_range_sf",
+            expected: &[
+                Expected {
+                    finding: "122-anofox-statistics-tukey-distribution",
+                    points: expected::PTUKEY,
+                },
+                Expected {
+                    finding: "204-anofox-statistics-tukey-one-df",
+                    points: expected::PTUKEY_ONE_DF,
+                },
+            ],
+        }
+        .run(|p| {
+            let [q, k, df] = ["q", "k", "df"].map(|name| p.scalar(name));
+            Outcome::scalar(ptukey(q, k, df, 1.0, false))
+        }),
+        Check {
+            function: "anofox_statistics::qtukey",
+            dataset: "studentized_range_ppf",
+            expected: &[
+                Expected {
+                    finding: "122-anofox-statistics-tukey-distribution",
+                    points: expected::QTUKEY,
+                },
+                Expected {
+                    finding: "204-anofox-statistics-tukey-one-df",
+                    points: expected::QTUKEY_ONE_DF,
+                },
+            ],
+        }
+        .run(|p| {
+            let [level, k, df] = ["p", "k", "df"].map(|name| p.scalar(name));
+            Outcome::scalar(qtukey(level, k, df, 1.0, true))
+        }),
     ];
     finish("anofox-statistics", &results);
 }

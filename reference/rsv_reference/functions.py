@@ -12898,6 +12898,302 @@ F_ISF = Spec(
     input_tags=_unbounded_isf_tags,
 )
 
+# --- studentized_range_sf and studentized_range_ppf ------------------------------
+
+# Q = R / S: R is the range of k independent standard normals, S^2 an independent
+# chi-squared(df) / df (S = 1 for df = inf). Tukey's test compares k means with it.
+_STUDENTIZED_K = (2.0, 3.0, 5.0, 10.0, 20.0)
+# SciPy switches to df = inf at 1e5, R's ptukey and its ports above 25000.
+_STUDENTIZED_DF = (1.0, 2.0, 3.0, 5.0, 10.0, 30.0, 100.0, 1000.0, 1e5, math.inf)
+_STUDENTIZED_Q = (0.0, 0.1, 0.5, 1.0, 2.0, 3.0, 3.5, 4.0, 5.0, 8.0, 15.0, 30.0, 50.0, 100.0, 1e4)
+_STUDENTIZED_P = (0.0, 1e-10, 1e-5, 0.01, 0.1, 0.5, 0.9, 0.95, 0.99, 0.999,
+                  1 - 1e-5, 1 - 1e-10, 1 - 1e-15, 1.0)  # fmt: skip
+
+# Digits the normal range's integral carries beyond the accuracy it aims at: 10 for
+# the smallest quantile of the grid (a range of 1e-10 is a difference of two nearly
+# equal cdf values), the rest for the sums.
+_RANGE_GUARD_DIGITS = 22
+
+
+def _range_step(digits: int) -> mpmath.mpf:
+    """The step of the trapezoidal rule for the range's integral. Its integrand is entire;
+    k normal factors grow like exp(k y^2 / 2) at height y above the real axis, so the
+    rule's error is about exp(-2 pi^2 / (k h^2)) (Trefethen & Weideman, SIAM Review 56
+    (2014), 385, section 5), here 10^-(digits + 5) at the largest k."""
+    return mpmath.pi * mpmath.sqrt(2 / (max(_STUDENTIZED_K) * (digits + 5) * mpmath.log(10)))
+
+
+# Nodes already computed, by their arguments. They are the same for every point of a
+# dataset; without them each point would take as long as all of them together.
+_RANGE_NODES: dict[tuple[int, int], tuple[mpmath.mpf, int, mpmath.mpf, int]] = {}
+_STUDENTIZED_NODES: dict[
+    tuple[Fraction, int, int],
+    tuple[mpmath.mpf, mpmath.mpf, dict[int, tuple[mpmath.mpf, mpmath.mpf]]],
+] = {}
+
+
+def _range_node(i: int, digits: int) -> tuple[mpmath.mpf, int, mpmath.mpf, int]:
+    """z = i h, Phi(z), h phi(z) and h phi(z) again, the integers in units of
+    2^-prec. Only called by _mp_range_tails, whose precision depends on digits alone."""
+    if (i, digits) not in _RANGE_NODES:
+        h = _range_step(digits)
+        weight = h * mpmath.npdf(i * h)
+        fixed = [int(mpmath.ldexp(v, mpmath.mp.prec)) for v in (mpmath.ncdf(i * h), weight)]
+        _RANGE_NODES[i, digits] = i * h, fixed[0], weight, fixed[1]
+    return _RANGE_NODES[i, digits]
+
+
+def _power_and_difference(a: int, b: int, m: int, bits: int) -> tuple[int, int]:
+    """c^m and (a^m - c^m) / (a - c) for c = a - b, by binary powering, in fixed
+    point (units of 2^-bits). Every term of the second is positive, so nothing cancels
+    however small b is."""
+    c = a - b
+    power_a, power_c, quotient = a, c, 1 << bits
+    for bit in bin(m)[3:]:
+        quotient = quotient * (power_a + power_c) >> bits
+        power_a, power_c = power_a * power_a >> bits, power_c * power_c >> bits
+        if bit == "1":
+            quotient = power_a + (quotient * c >> bits)
+            power_a, power_c = power_a * a >> bits, power_c * c >> bits
+    return power_c, quotient
+
+
+def _mp_range_tails(w: mpmath.mpf, digits: int) -> dict[int, tuple[mpmath.mpf, mpmath.mpf]]:
+    """{k: (P(R <= w), P(R > w))} for the range R of k standard normals, w > 0, for every k
+    of the grid at once (they share the normal cdf values, nearly all of the work).
+
+    P(R <= w) = k int phi(z) (Phi(z) - Phi(z - w))^(k-1) dz, z being the largest value
+    (Harter, Ann. Math. Stat. 31 (1960), 1122). Subtracting this from the same integral with
+    w = inf, which is 1, gives P(R > w) = k int phi(z) (Phi(z)^(k-1) -
+    (Phi(z) - Phi(z - w))^(k-1)) dz, whose terms are positive, so the far tail keeps its
+    digits. Trapezoidal rule from z = w / 2 outwards (the peak for k = 2)."""
+    with mpmath.workdps(digits + _RANGE_GUARD_DIGITS):
+        bits = mpmath.mp.prec
+        negligible = 10 ** (digits + 5)
+        ks = [int(k) for k in _STUDENTIZED_K]
+        below, above = dict.fromkeys(ks, 0), dict.fromkeys(ks, 0)
+        start = int(mpmath.nint(w / 2 / _range_step(digits)))
+        scale = None
+        for nodes in (itertools.count(start, -1), itertools.count(start + 1)):
+            for i in nodes:
+                z, cdf, weight, weight_fixed = _range_node(i, digits)
+                far = mpmath.ncdf(z - w)
+                product = weight * far
+                if scale is None:
+                    scale = product
+                product = int(mpmath.ldexp(product / scale, bits))
+                far = int(mpmath.ldexp(far, bits))
+                done = True
+                for k in ks:
+                    power, quotient = _power_and_difference(cdf, far, k - 1, bits)
+                    power *= weight_fixed
+                    quotient *= product
+                    below[k] += power
+                    above[k] += quotient
+                    done = (
+                        done
+                        and power * negligible <= below[k]
+                        and quotient * negligible <= above[k]
+                    )
+                if done:
+                    break
+        tails = {}
+        for k in ks:
+            sf = scale * mpmath.ldexp(k * above[k], -2 * bits)
+            # Far out the first integral's mass lies away from w / 2 and is not summed.
+            cdf = 1 - sf if 2 * sf < 1 else mpmath.ldexp(k * below[k], -2 * bits)
+            tails[k] = (cdf, sf)
+        return tails
+
+
+def _studentized_node(
+    v: Fraction, shift: int, digits: int
+) -> tuple[mpmath.mpf, mpmath.mpf, dict[int, tuple[mpmath.mpf, mpmath.mpf]]]:
+    """Node v (a multiple of a power of 1/2) of the outer integral: log w = v -
+    exp(-v - shift), its derivative in v, and the range's tails at w. The nodes do not
+    depend on q, df or k, and a coarser step's nodes are among a finer one's, so the points of a
+    dataset share them. Only called by _mp_studentized_range, whose precision depends on
+    digits alone."""
+    if (v, shift, digits) not in _STUDENTIZED_NODES:
+        x = mpmath.mpf(v.numerator) / v.denominator
+        e = mpmath.exp(-x - shift)
+        tails = _mp_range_tails(mpmath.exp(x - e), digits)
+        _STUDENTIZED_NODES[v, shift, digits] = x - e, 1 + e, tails
+    return _STUDENTIZED_NODES[v, shift, digits]
+
+
+def _mp_studentized_range(k: mpmath.mpf, df: mpmath.mpf, q: mpmath.mpf, upper: bool) -> mpmath.mpf:
+    """P(Q > q) (upper) or P(Q <= q) for q > 0, neither formed as 1 minus the other.
+
+    The mean of P(R > q s) over the density of S (Harter 1960): with w = q s,
+    int f(w / q) P(R > w) dw / q, f(s) = 2 (df/2)^(df/2) / Gamma(df/2) s^(df-1)
+    exp(-df s^2 / 2). Trapezoidal rule in v, log w = v - exp(-v - shift): the integrand then
+    falls off doubly exponentially at both ends. For the density of log S alone a step h leaves
+    a relative error of about 2 |Gamma(df/2 + i pi / h) / Gamma(df/2)| (its Fourier transform,
+    by Poisson's summation formula), which chooses h; P(R > w) is as smooth.
+
+    The quadrature aims at half the working digits: 25 at a precision of 50 and 50 at
+    100, both beyond the 17 of a double. The two use different nodes, so
+    their agreement checks it.
+    """
+    digits = mpmath.mp.dps // 2
+    tail = 1 if upper else 0
+    if mpmath.isinf(df):
+        return _mp_range_tails(q, digits)[int(k)][tail]
+    with mpmath.workdps(digits + 15):
+        n = df / 2
+        log_c = n * mpmath.log(n) - mpmath.loggamma(n)
+        level = 0
+        while mpmath.re(
+            mpmath.loggamma(mpmath.mpc(n, mpmath.ldexp(mpmath.pi, level)))
+        ) - mpmath.loggamma(n) > -(digits + 5) * mpmath.log(10):
+            level += 1
+        shift = 4 if q >= 0.1 else 25  # the nodes thin out below w = exp(-shift)
+        log_q = mpmath.log(q)
+        # About the peak: P(R > w) falls like exp(-w^2 / 4).
+        peak = log_q - mpmath.log1p(q * q / (2 * df)) / 2 if upper else log_q
+        start = int(mpmath.nint(mpmath.ldexp(peak, level)))
+        negligible = mpmath.mpf(10) ** (-digits - 5)
+        total = mpmath.mpf(0)
+        for nodes in (itertools.count(start, -1), itertools.count(start + 1)):
+            for j in nodes:
+                log_w, slope, tails = _studentized_node(Fraction(j, 2**level), shift, digits)
+                log_s = log_w - log_q
+                density = 2 * mpmath.exp(log_c + df * (log_s - mpmath.exp(2 * log_s) / 2))
+                term = density * slope * tails[int(k)][tail]
+                total += term
+                if term <= negligible * total:
+                    break
+        return mpmath.ldexp(total, -level)
+
+
+def _mp_studentized_range_sf(k: mpmath.mpf, df: mpmath.mpf, q: mpmath.mpf) -> mpmath.mpf:
+    return mpmath.mpf(1) if q == 0 else _mp_studentized_range(k, df, q, upper=True)
+
+
+def _mp_studentized_range_ppf(k: mpmath.mpf, df: mpmath.mpf, p: mpmath.mpf) -> mpmath.mpf:
+    """The q with P(Q <= q) = p (0 <= p < 1), on the smaller tail (1 - p is exact for
+    a double p): bisection on log q to 1e-2 at low precision, then the secant method on
+    the logarithm of the tail at the full one. ppf(0) = 0."""
+    if p == 0:
+        return mpmath.mpf(0)
+    upper = 2 * p > 1
+    target = 1 - p if upper else p
+
+    def too_large(u: mpmath.mpf) -> bool:
+        tail = _mp_studentized_range(k, df, mpmath.exp(u), upper)
+        return tail < target if upper else tail > target
+
+    with mpmath.workdps(_BRACKET_DPS):
+        lo = hi = mpmath.mpf(1)
+        step = mpmath.mpf(1) / 2
+        while too_large(lo):
+            lo -= step
+            step *= 2
+        step = mpmath.mpf(1) / 2
+        while not too_large(hi):
+            hi += step
+            step *= 2
+        while hi - lo > mpmath.mpf(1) / 100:
+            mid = (lo + hi) / 2
+            lo, hi = (lo, mid) if too_large(mid) else (mid, hi)
+
+    def g(u: mpmath.mpf) -> mpmath.mpf:
+        return mpmath.log(_mp_studentized_range(k, df, mpmath.exp(u), upper) / target)
+
+    g_lo, g_hi = g(lo), g(hi)
+    for _ in range(50):
+        lo, g_lo, hi = hi, g_hi, hi - g_hi * (hi - lo) / (g_hi - g_lo)
+        if abs(hi - lo) <= mpmath.mpf(10) ** -int(mpmath.mp.dps * 0.4):
+            return mpmath.exp(hi)
+        g_hi = g(hi)
+    raise ArithmeticError(f"studentized_range_ppf({k}, {df}, {p}) did not converge")
+
+
+def _scipy_studentized_range_ppf(k: float, df: float, p: float) -> float:
+    """SciPy's quantile, or NaN where its root search gives up with an exception."""
+    try:
+        return st.studentized_range.ppf(p, k, df)
+    except (RuntimeError, ValueError):
+        return math.nan
+
+
+def _studentized_range_sf_grid() -> list[tuple[float, float, float]]:
+    return list(itertools.product(_STUDENTIZED_K, _STUDENTIZED_DF, _STUDENTIZED_Q))
+
+
+def _studentized_range_ppf_grid() -> list[tuple[float, float, float]]:
+    # Without df = 1e5: every quantile there needs a few hundred nodes of its own, which
+    # would take longer than all other points together.
+    df = [v for v in _STUDENTIZED_DF if v != 1e5]
+    return list(itertools.product(_STUDENTIZED_K, df, _STUDENTIZED_P))
+
+
+def _studentized_range_ppf_tags(k: float, df: float, p: float) -> list[str]:
+    # The quantile is +inf at p = 1; at p = 0 it is 0, the end of the support.
+    return [POLE] if p == 1.0 else []
+
+
+STUDENTIZED_RANGE_SF = Spec(
+    name="studentized_range_sf",
+    description=(
+        "Studentized range distribution survival function P(Q > q) for k group means and df "
+        "error degrees of freedom, the p-value of Tukey's test"
+    ),
+    inputs=("k", "df", "q"),
+    tolerance=4e-13,
+    tolerance_reason=(
+        "norm_sf's tolerance, by the same rule: rounding a quantity proportional to q (such as "
+        "q / sqrt(2), or w in exp(-w^2 / 4)) to a double changes the value by the condition number "
+        "|q f(q) / P(Q > q)| times 2^-53. It is about q^2 / 2 for large df, tends to df in the "
+        "power-law tail and reaches 1251 at a normal result on this grid (df = inf, q = 50), so "
+        "up to 1.4e-13 is unavoidable; 4e-13 allows 2.9x that. A plain double evaluation of the "
+        "double integral meets it at every point (tested). SciPy fails 289 points: it takes "
+        "1 - cdf, which has an absolute error of up to 5e-13 and leaves no digit of a small tail "
+        "(0 at 67 points), it returns 0 to 1.8e-14 instead of 9.0e-5 to 3.0e-4 at df = 1, q = 1e4, "
+        "and it treats df = 1e5 as infinite (61 points, up to 4.4e-4 off where the value is above 1e-3)"
+    ),
+    grid_description=(
+        "k in {2, 3, 5, 10, 20} x df in {1, 2, 3, 5, 10, 30, 100, 1e3, 1e5, inf} x q in {0, 0.1, "
+        "0.5, 1, 2, 3, 3.5, 4, 5, 8, 15, 30, 50, 100, 1e4}; the value is 1 at q = 0 (the end of the support)"
+    ),
+    grid=_studentized_range_sf_grid,
+    mpmath_fn=_mp_studentized_range_sf,
+    scipy_name="scipy.stats.studentized_range.sf",
+    scipy_fn=lambda k, df, q: st.studentized_range.sf(q, k, df),
+)
+
+STUDENTIZED_RANGE_PPF = Spec(
+    name="studentized_range_ppf",
+    description=(
+        "Studentized range distribution quantile function, the q with P(Q <= q) = p, the "
+        "critical value of Tukey's test"
+    ),
+    inputs=("k", "df", "p"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "The tolerance of the other quantiles (t_ppf, f_ppf). The value is q = exp(L) with |L| at "
+        "most 35.6 on this grid (k = 20, df = 1, p = 1 - 1e-15), so rounding L costs at most 7.9e-15, and "
+        "the quantile is better conditioned than the tail it inverts: an error of the tail "
+        "probability is divided by |q f(q) / P(Q > q)|, about df or more in the upper tail, and by "
+        "about k - 1 in the lower one. A plain double evaluation of the double integral meets it at every "
+        "point (tested). SciPy fails 244 points: it inverts its cdf, whose absolute error of up to "
+        "5e-13 matters for p = 1e-10 and 1e-5 (up to 6.5e-5 off) and above all for p near 1 (at p = "
+        "1 - 1e-5 up to 97% off and at 1 - 1e-15 without any digit or, 6 times, without an answer); between "
+        "p = 0.01 and 0.99 it is within 5.6e-12"
+    ),
+    grid_description=(
+        "k in {2, 3, 5, 10, 20} x df in {1, 2, 3, 5, 10, 30, 100, 1e3, inf} x p in {0, 1e-10, "
+        "1e-5, 0.01, 0.1, 0.5, 0.9, 0.95, 0.99, 0.999, and the doubles nearest 1 - 1e-5, 1 - 1e-10, 1 - 1e-15, 1}; p = 1 is "
+        "tagged pole (+inf) and the value is 0 at p = 0 (the end of the support)"
+    ),
+    grid=_studentized_range_ppf_grid,
+    mpmath_fn=_mp_studentized_range_ppf,
+    scipy_name="scipy.stats.studentized_range.ppf",
+    scipy_fn=_scipy_studentized_range_ppf,
+    input_tags=_studentized_range_ppf_tags,
+)
+
 # --- gammaln and gammasgn --------------------------------------------------
 
 # Near the zeros of log|Gamma| at 1 and 2: x - 1 and x - 2 are exact there.
@@ -17333,7 +17629,7 @@ ALL: tuple[Spec, ...] = (
     PEARSONR, PEARSONR_NEAR, SPEARMANR, KENDALLTAU,
     LINREGRESS, SKEW, SKEW_OFFSET, GMEAN, GMEAN_WIDE,
     CHI2_CONTINGENCY, CHI2_CONTINGENCY_NEAR, TTEST_IND, TTEST_IND_OFFSET, TTEST_IND_CONSTANT, TTEST_IND_CI, WILCOXON,
-    F_CDF, F_SF, F_PPF, F_ISF,
+    F_CDF, F_SF, F_PPF, F_ISF, STUDENTIZED_RANGE_SF, STUDENTIZED_RANGE_PPF,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
     BUTTER, IIRFILTER, CHEBY2, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
