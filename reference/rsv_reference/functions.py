@@ -18923,9 +18923,10 @@ LINEAR_SUM_ASSIGNMENT = Spec(
         "amount added to a whole row or column is in none of the differences, so it allows nothing (owner, 2026-12-24, question 7)"
     ),
     grid_description=(
-        "Costs c / 100 with c = (7919 i^2 + 1237 i + 541) mod 1009, i = 1, 2, .., for 1 x 1, 1 x 4, 4 x 1, 2 x 2, 3 x 3, 4 x 4, 5 x 5, 8 x 8, 10 x 10, 3 x 7, 7 x 3, 5 x 12, 12 x 5, 20 x 20 and 30 x 30 "
-        "matrices, smallest and largest total; the 8 x 8 costs less 5; the 5 x 5 numbers c times 5e-324, 1e-300, 1e-160, 1e-20, 1e20, 1e160, 1e300, 1.7e305 and -1.7e305; the 8 x 8 costs with 1e4, 1e8 or 1e12 added to all, 1e8, 1e12 or 1e15 added to one row or "
-        "one column, 10^(2 i) added to row i, and with every third entry replaced by 1e4, 1e9, 1e15, 1e300 or infinity (forbidden pairs). Five small matrices with infinite entries, each also negated and maximized. "
+        "Costs c / 2^28 (below 8) with c = (48271 i^3 + 1234567 i^2 + 987654321 i) mod (2^31 - 1), i = 1, 2, .., for 1 x 1, 1 x 4, 4 x 1, 2 x 2, 3 x 3, 4 x 4, 5 x 5, 8 x 8, 10 x 10, 3 x 7, 7 x 3, 5 x 12, 12 x 5, 20 x 20 and 30 x 30 "
+        "matrices, smallest and largest total; the 8 x 8 costs less 5; the 5 x 5 numbers c times 5e-324, 1e-300, 1e-160, 1e-20, 1e20, 1e160, 1e290, 8e298 and -8e298; the 8 x 8 costs with 1e4, 1e8 or 1e12 added to all, 1e8, 1e12 or 1e15 added to one row or "
+        "one column, 10^(2 i) added to row i = 0, 1, .., and with every third entry replaced by 1e4, 1e9, 1e15, 1e300 or infinity (forbidden pairs). Five small matrices with infinite entries, each also negated and maximized. "
+        "Four 2 x 2 matrices with 1e8 or 1e15 in one row or column, whose two costs there differ by one unit in the last place, about the size of the other costs. "
         "Undefined (tagged pole, no elements): no assignment without a forbidden pair, a NaN, a cost of minus infinity (infinity when maximizing)"
     ),
     grid=_linear_sum_assignment_grid,
@@ -18948,7 +18949,7 @@ LINEAR_SUM_ASSIGNMENT_COST = Spec(
         "assignment gives exactly this number"
     ),
     grid_description=(
-        "A constant 4 x 4 matrix, a 3 x 5 matrix of zeros, three matrices with a tie by hand; ((7919 i^2 + 2474 i + 1082) mod 1009) mod k, i = 1, 2, .., for 6 x 6 (k = 4), 8 x 8 (3), 10 x 10 (2), 4 x 9 (3) and "
+        "A constant 4 x 4 matrix, a 3 x 5 matrix of zeros, three matrices with a tie by hand; ((48271 i^3 + 1234567 i^2 + 1975308642 i) mod (2^31 - 1)) mod k, i = 1, 2, .., for 6 x 6 (k = 4), 8 x 8 (3), 10 x 10 (2), 4 x 9 (3) and "
         "9 x 4 (3) matrices, smallest and largest total; the 6 x 6 one halved less 1, plus 1e6, times 2^900 and 2^-1070, and with every fifth entry infinite; the 4 x 9 one with every fourth entry minus "
         "infinity, maximized"
     ),
@@ -19016,8 +19017,8 @@ BOXCOX = Spec(
     ),
     grid_description=(
         "lambda = 0 and +-{5e-324, 1e-310, 1e-30, 1e-17, 1e-13, 1e-12, 1e-11, 5e-11, 9.99e-11, 1.0001e-10, 1e-9, 1e-6, 1e-3, 0.1, 1/3, 0.5, 1} for three sets of 8 values y: ordinary (0.02, 0.5, 1, 1.7, 2, 12.5, 340, 1e4), "
-        "near 1 (1 -+ 1e-3, 1e-8, 1e-15 and the neighbouring doubles) and wide (5e-324, 1e-300, 1e-100, 1e-10, 1e10, 1e100, 1e300, 1.7e308; without 5e-324 at lambda = -1, where the result is no double); the first two also for "
-        "lambda = +-{1.5, 2, 3, 5}. (1e200, 1e300) at lambda = 2 and (1e-200, 1e-300) at -2 are beyond the doubles (tagged overflow). Left out: y = 0, for which SciPy gives the limit -1 / lambda or -infinity and which the "
+        "near 1 (1 -+ 1e-3, 1e-8, 1e-15 and the neighbouring doubles) and wide (5e-324, 1e-300, 1e-100, 1e-10, 1e10, 1e100, 1e300, 1.7e308; without 5e-324 at lambda = -1, where the result is no double); the ordinary ones also for "
+        "lambda = +-{1.5, 2, 3, 5}. (1e200, 1e300) at lambda = 2 and (1e-200, 1e-300) at -2 are beyond the doubles (tagged overflow); (-1, -2.5) at 0.5 is undefined (tagged pole). Left out: y = 0, for which SciPy gives the limit -1 / lambda or -infinity and which the "
         "transformation, defined for positive data, does not cover"
     ),
     grid=_boxcox_grid,
@@ -19250,7 +19251,7 @@ GAUSSIAN_KDE_2D = Spec(
     tolerance_reason=_DENSITY_TOLERANCE.format(bound="1.2e-14") + "SciPy's worst error is 1.7e-15",
     grid_description=(
         "Clouds with (-a, b), (a, -b) and (-a, -b) beside every (a, b), which makes the coordinates uncorrelated: 32 points from (0.5, 1), (1.5, 0.25), (2.25, 1.75) and (0.125, 3) with their quarter turns, "
-        "hx = hy = 0.1, 0.5, 1, 3; the lattice of 5 x 5 whole numbers, hx = hy = 1, 2; the 16 points without the turns, y and hy divided by 4, hx = 0.5, 1; the 32 points with h = 0.5, all times 2^-500 and 2^500, "
+        "hx = hy = 0.4, 0.5, 1, 3; the lattice of 5 x 5 whole numbers, hx = hy = 1, 2; the 32 points with y and hy divided by 4, hx = 0.5, 1; the 32 points with h = 0.5, all times 2^-500 and 2^500, "
         "and moved by (d, -d), d = 1e4, 2^27, 2^40. Five places each"
     ),
     grid=_gaussian_kde_2d_grid,
