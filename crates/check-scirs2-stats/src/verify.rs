@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::cell::Cell;
 
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 use scirs2_core::ndarray::{Array1, Array2, ArrayView1};
@@ -472,8 +472,14 @@ fn standard_scores(p: &Point) -> Outcome {
 }
 
 /// A distribution of the user's own, which gives the crate its cdf alone, as
-/// `scipy.stats.rv_continuous` with `_cdf`; `ppf` is the trait's default.
-struct User(integrands::UserDistribution);
+/// `scipy.stats.rv_continuous` with `_cdf`; `ppf` is the trait's default. Counts the
+/// calls of the cdf: the default doubles its bracket until the cdf passes p, with no
+/// limit, so an endless search ends in a panic, which counts as a wrong answer.
+struct User(integrands::UserDistribution, Cell<u32>);
+
+/// Far above what the search can use: a bracket reaches infinity after 1,021
+/// doublings, and 100 halvings follow.
+const MOST_CALLS: u32 = 10_000;
 
 impl Distribution<f64> for User {
     fn mean(&self) -> f64 {
@@ -503,16 +509,16 @@ impl ContinuousDistribution<f64> for User {
     }
 
     fn cdf(&self, x: f64) -> f64 {
+        self.1.set(self.1.get() + 1);
+        assert!(self.1.get() <= MOST_CALLS, "the search does not end");
         self.0.cdf(x)
     }
 }
 
 /// `scipy.stats.rv_continuous.ppf(p, scale=scale)`.
 fn user_quantile(p: &Point) -> Outcome {
-    let d = User(integrands::UserDistribution::new(
-        p.scalar("kind"),
-        p.scalar("scale"),
-    ));
+    let d = integrands::UserDistribution::new(p.scalar("kind"), p.scalar("scale"));
+    let d = User(d, Cell::new(0));
     scalar(d.ppf(p.scalar("p")))
 }
 
@@ -1138,7 +1144,7 @@ fn scirs2_stats_matches_reference() {
             dataset: "rv_continuous_ppf",
             expected: &[Expected { finding: "246-scirs2-stats-default-ppf", points: expected::RV_CONTINUOUS_PPF }],
         }
-        .run_with_time_limit(Duration::from_secs(5), user_quantile),
+        .run(user_quantile),
     ];
     finish("scirs2-stats", &results);
 }
