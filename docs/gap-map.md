@@ -1804,3 +1804,52 @@ matches of part 62: scirs2-stats 0.6.6 and ndarray-stats 0.7.0 (new `check-ndarr
   591.0, now have that next step.
 - No gap changes: `linregress` and `skew` stay at 3 (18.0 each), `gmean` at 1 (4.0). The total stays
   818.1 and step 1 at 449.0, 52 rows.
+
+## Part 98: datasets for chi2_contingency, ttest_ind and wilcoxon
+
+Part 98 (Milestone 10, roadmap step 1) built datasets for `chi2_contingency` (63 tables: statistic and p-value) and
+`chi2_contingency_near` (16: large, nearly independent tables), `ttest_ind` (130 points: t, degrees of freedom, p-value),
+`ttest_ind_offset` (24: samples far from 0), `ttest_ind_constant` (6: equal constant samples) and `ttest_ind_ci` (58: confidence
+limits), and `wilcoxon` (272: W+, min(W+, W-), p-value). It checked the matched crate of all three rows,
+anofox-statistics 0.10.1, and the other full match with that many functions, scirs2-stats 0.6.6.
+
+| Dataset | anofox-statistics | scirs2-stats |
+|---|---|---|
+| `chi2_contingency` | wrong at 8 of 63 (120, 184) | `chi2_independence` and `chi2_yates` wrong at 20 (187), `chi2_contingency` at 24 (187, 190) |
+| `chi2_contingency_near` | wrong at 11 of 16 (120, 186) | wrong at 10 (192), both forms |
+| `ttest_ind` | wrong at 16 of 130 (105, 183) | wrong at 23 (188, 189) |
+| `ttest_ind_offset` | wrong at 22 of 24 (185) | wrong at 24 (191) |
+| `ttest_ind_constant` | wrong at 4 of 6 (184) | wrong at 4 (190) |
+| `ttest_ind_ci` | wrong at 9 of 58 (105) | none |
+| `wilcoxon` | wrong at 116 of 236 (119, 184) | `wilcoxon` wrong at 37 of 76 (193, 194), `wilcoxon_signed_rank` at 63 of 182 (194, 195) |
+
+- **The one to know: 187 (high).** scirs2-stats's chi-square cdf is wrong above its mean, by 13% at the usual 5% point for 1
+  degree of freedom, so its chi-square tests give wrong p-values for ordinary tables.
+- **Drafts 105, 119 and 120 are approved.** 120 (high) and 119 (low) as they were. 105 is corrected from low to high: the draft had not looked at
+  large samples, where the confidence limits keep only 3 to 6 digits above 1e5 degrees of freedom. The two "conventions" in 119 hold: W+ is another,
+  documented quantity than SciPy's min(W+, W-), and the exact test on the nonzero differences is right.
+- **New, anofox-statistics:** 183 (high: t = 0 or infinite for values above 1e153 or below 1e-157), 184 (high: a p-value for a table with an empty row, equal constant
+  samples or no differences), 185 (high: `t_test` far from 0), 186 (low: digits of the statistic for nearly independent tables).
+- **New, scirs2-stats:** 187, 188 (high: `ttest_ind` gives 0 for p below 1e-16), 189 to 192 (as 183 to 186), 193 (high: `wilcoxon` ignores
+  ties and counts zeros as positive with `pratt`), 194 (high: `wilcoxon_signed_rank` applies the continuity correction in the wrong direction), 195 (high: it
+  takes differences below 1e-15 for ties).
+- **What to use:** for a table, anofox-statistics `chisq_test` without the correction, after dropping empty rows and columns. For a t-test,
+  anofox-statistics `t_test`, with values near 0 (subtract a common value first), and its confidence limits only up to about 2,000 degrees of
+  freedom. For the signed-rank test, anofox-statistics `wilcoxon_signed_rank` with `exact = true` without ties (up to 300 differences); with ties, scirs2-stats
+  `wilcoxon_signed_rank` without the continuity correction, which is right to full precision for all three alternatives
+  as long as the differences are well above 1e-15 (195).
+- **SciPy** fails 10 points of `chi2_contingency_near`, 10 of `ttest_ind` and 22 of `ttest_ind_offset`. At points where the test is undefined it gives a finite t and
+  p-value for the constant samples of 0.1 (4 of the 6 of `ttest_ind_constant`) and W = 0 with p = NaN without nonzero differences.
+- Not covered: tables with one row or column (SciPy returns 0 and 1), more than two dimensions and other statistics (`lambda_`; scirs2-stats has the G-test); the expected
+  frequencies; two constant samples with different values (t is infinite); samples of one value, a hypothesised difference other than 0, one-sided confidence limits, trimmed means; the
+  exact signed-rank distribution with ties (no crate here computes it; anofox-statistics falls back to the normal approximation, as documented), `zsplit` (neither crate has it), and
+  anofox-statistics's estimate and confidence interval for the signed-rank test; infinite or NaN values. statskit 0.4.0 (`wilcoxon`, the third full match of part 62) would be a new
+  dependency (question 8 for the owner, `docs/status.md`).
+
+### Effect on the scores
+
+- The three rows go to basis `dataset here, crate wrong` and next step `fix (verified)`; 70 rows, worth 627.0, now have that next step.
+- `ttest_ind` (5 packages) goes from gap 1 to 3 and from rank 63 to 15 (15.0), through 105, 183, 184 and 185. `wilcoxon` (4) goes from gap 1 to 3 and from
+  rank 73 to 21 (12.0), through 184 alone (question 6 for the owner). `chi2_contingency` stays at 3 (9.0).
+- The total goes from 818.1 to 836.1 and step 1 (statistics and distributions) from 449.0 to 467.0, still 52 rows. The order of the steps is
+  unchanged.

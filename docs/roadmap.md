@@ -124,7 +124,7 @@ finding its tested mpmath route, so it can be approved.
   `norm.pdf` and `norm.logpdf` (082, 083)
 - **96** (done): `pearsonr`, `spearmanr`, `kendalltau` (088, 100)
 - **97** (done): `linregress`, `skew`, `gmean` (101, 102, 118)
-- **98:** `chi2_contingency`, `ttest_ind`, `wilcoxon` (120, 105, 119)
+- **98** (done): `chi2_contingency`, `ttest_ind`, `wilcoxon` (120, 105, 119)
 - **99:** `isf` of f, gamma, chi2, beta and binom (086, 116, 085, 135)
 - **100:** `studentized_range` (122)
 - **101:** `iqr`, `mode`, multivariate normal, moments (121, 137)

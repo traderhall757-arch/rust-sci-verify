@@ -1,0 +1,75 @@
+# 187: scirs2-stats chi-square tests give wrong p-values, because ChiSquare::cdf is wrong above its mean
+
+- **Crate / version:** scirs2-stats 0.6.6 (`chi2_independence`, `chi2_yates`, `contingency::chi2_contingency`; `distributions::ChiSquare::cdf`; without default features)
+- **Severity:** high (silently wrong: 0.0089 instead of 0.0098, 0.0757 instead of 0.05 at 10 degrees of freedom, 0 instead of 1e-29)
+- **Status:** approved (Claude, checklist complete, 2026-12-24)
+- **Affected inputs:** every table whose statistic is at least the degrees of freedom + 2, except with 2 degrees of freedom (there only p below about 1e-3
+  loses digits, from 1 - cdf). So with 1 degree of freedom every p-value below 0.083 is wrong, with 10 every one below 0.28.
+
+## Reproduction
+
+```rust
+// cargo new repro && cd repro && cargo add scirs2-stats@=0.6.6 scirs2-core@=0.6.6 --no-default-features
+use scirs2_core::ndarray::array;
+use scirs2_stats::contingency::chi2_contingency;
+use scirs2_stats::distributions::ChiSquare;
+use scirs2_stats::{chi2_independence, chi2_yates};
+fn main() {
+    let t = array![[20i64, 10], [10, 20]]; // statistic 20 / 3
+    let r = chi2_independence::<f64, i64>(&t.view()).unwrap();
+    println!("chi2_independence: {:?}, p = {:?}", r.statistic, r.p_value);
+    let r = chi2_yates::<f64, i64>(&t.view()).unwrap();
+    println!("chi2_yates: {:?}, p = {:?}", r.statistic, r.p_value);
+    let r = chi2_contingency(&t.mapv(|v| v as f64).view(), false, None).unwrap();
+    println!("chi2_contingency: {:?}, p = {:?}", r.0, r.1);
+    // The usual 5% points, and a table far from independence.
+    for (df, x) in [(1.0, 3.841458820694124), (4.0, 9.487729036781154), (10.0, 18.307038053275146)] {
+        let d = ChiSquare::<f64>::new(df, 0.0, 1.0).unwrap();
+        println!("df {df}, x {x}: 1 - cdf = {:?}, sf = {:?}", 1.0 - d.cdf(x), d.sf(x));
+    }
+    let r = chi2_independence::<f64, i64>(&array![[90i64, 10], [10, 90]].view()).unwrap();
+    println!("[[90, 10], [10, 90]]: {:?}, p = {:?}", r.statistic, r.p_value);
+}
+```
+
+Output:
+
+```text
+chi2_independence: 6.666666666666667, p = 0.00891390439720352
+chi2_yates: 5.4, p = 0.01800256052149296
+chi2_contingency: 6.666666666666667, p = 0.00891390439720352
+df 1, x 3.841458820694124: 1 - cdf = 0.04351376137444629, sf = 0.050000000000000086
+df 4, x 9.487729036781154: 1 - cdf = 0.05870494069627019, sf = 0.05000000000000006
+df 10, x 18.307038053275146: 1 - cdf = 0.07572832431879684, sf = 0.04999999999999984
+[[90, 10], [10, 90]]: 128.0, p = 0.0
+```
+
+## Expected
+
+| Input | Crate p | mpmath (true value) | SciPy |
+|---|---|---|---|
+| [[20, 10], [10, 20]] | 0.00891390439720352 | 0.009823274507519249 | 0.009823274507519235 |
+| the same with Yates' correction | 0.01800256052149296 | 0.020136751550346346 | 0.02013675155034633 |
+| [[90, 10], [10, 90]] | 0 | 1.1224297172982926e-29 | 1.1224297172982905e-29 |
+| 5% point, 1 degree of freedom | 0.04351376137444629 | 0.05 | 0.05 |
+| 5% point, 10 degrees of freedom | 0.07572832431879684 | 0.05 | 0.05 |
+
+The statistics are right.
+
+## Notes
+
+- Root cause: `src/distributions/chi_square.rs:418`, `lower_incomplete_gamma`. For x >= a + 1 it evaluates the continued fraction of Q(a, x) by
+  Lentz's method, but starts with `c = 1` instead of 1 / tiny (Lentz's C_0 is the infinite ratio left by a leading term of 0), so the first step
+  takes C_1 = b_1 + a_1 instead of b_1 and every value is wrong. The same code in Python gives the crate's numbers digit for digit with
+  c = 1 and the true ones with c = 1e30. The tests then use `1 - cdf`, which leaves 0 for p below about 1e-16. The crate's own `ChiSquare::sf` is right
+  (statrs `gamma_ur`), so calling it would mend the tests.
+- Checklist step 2 (part 98): `_mp_chi2_contingency` in `reference/rsv_reference/functions.py` (the statistic in exact fractions, the p-value
+  as the regularized incomplete gamma function), tested in `reference/tests/test_functions.py` against N (sum O^2 / (R C) - 1),
+  the 2 x 2 determinant formula, closed forms of the p-value and a plain double evaluation that stays inside the tolerance.
+- On `chi2_contingency` 20 of 63 points fail this way in both forms of the test, two of them (2 degrees of freedom, whose cdf is a plain exponential) by only 1.7e-10; list `CONTINGENCY_TAIL` in
+  `crates/check-scirs2-stats/src/expected.rs`.
+- Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9801, 5,987 random tables of 2 x 2 to 6 x 6 cells: 3,830 p-values are wrong, 3,809 of them by more than 1%, the
+  largest p given as 0 is 3.9e-17, and 94 fall on the other side of 0.05.
+- Everything else that calls this cdf is affected too, `chi2_gof` for one; not checked here.
+- Gap-map row `scipy.stats.chi2_contingency`, where scirs2-stats is the other full match.
+- No patch is written here; nothing was sent to the crate's authors.

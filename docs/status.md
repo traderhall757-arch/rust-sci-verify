@@ -3169,7 +3169,7 @@ _Updated at the end of every session. Start here._
     statrs 0.18.0 next to 0.19.1). No existing
     tolerance or convention changed; no patches written. Nothing went to any
     other project; next finding number 175.
-  - **Part 97** (this PR): regression, skewness and the geometric mean. **Datasets:** `linregress` (66
+  - **Part 97** ([PR #122](https://github.com/traderhall757-arch/rust-sci-verify/pull/122), merged): regression, skewness and the geometric mean. **Datasets:** `linregress` (66
     points: n = 3 to 100, x moved by up to 1e10, x or y scaled from 1e-200 to 1e200, exact lines; slope, intercept, r,
     two-sided p-value, both standard errors; tolerance 1e-12), `skew` (41; 1e-13) and `skew_offset` (60: the same samples
     moved by 10, 1e4 and 1e8; 1e-13), `gmean` (38; 1e-13) and `gmean_wide` (28: values from 5e-324 to 1.5e308;
@@ -3192,6 +3192,24 @@ _Updated at the end of every session. Start here._
     extreme scales), 182 (low: ndarray-stats `geometric_mean`). Off-grid scans: seeds 9701 to 9710. Gap map: no
     gap changes, total 818.1 (`docs/gap-map.md`, "Part 97", with what is not covered). No existing tolerance or
     convention changed; no patches written. Nothing went to any other project; next finding number 183.
+  - **Part 98** (this PR): three hypothesis tests. **Datasets:** `chi2_contingency` (63 tables, 2 x 2 to 10 x 3, with and without Yates'
+    correction; tolerance 5e-13) and `chi2_contingency_near` (16: two groups of 1e6 to 1e9 with nearly the same rate; 1e-13), `ttest_ind` (130: Student and
+    Welch, sizes 2 to 30 and patterns repeated up to 2,000 times, scaled from 1e-200 to 1e200; t, degrees of freedom, p-value; 1e-12), `ttest_ind_offset` (24: the samples moved by 1e4 and
+    1e8; 1e-12), `ttest_ind_constant` (6), `ttest_ind_ci` (58 confidence intervals; 5e-13), `wilcoxon` (272: exact, normal with and without the continuity
+    correction, ties, zeros left out or ranked by Pratt's method; W+, min(W+, W-), p-value; 1e-13). Tables with an empty row or column, equal
+    constant samples and, for the normal approximation, no nonzero difference are tagged pole (0 / 0). The tolerances follow part 97's rule (condition numbers in the exact inputs, tested, and
+    met by a plain double evaluation at every scale and offset); counts and ranks are whole numbers, so nothing cancels in them.
+    SciPy fails 42 points, and gives finite values for constant samples of 0.1. **Independent checks:** the determinant formula and closed forms, uncentred power sums of the samples in full, the integral of the t density,
+    the analysis of variance, Walsh averages, every sign pattern, the normal cdf, SciPy's documented example. **Crates:** anofox-statistics 0.10.1: `chisq_test` wrong at 8 of 63 and
+    11 of 16 points, `t_test` at 16 of 130, 22 of 24 and 4 of 6, its confidence interval at 9 of 58, `wilcoxon_signed_rank` at 116 of 236; scirs2-stats 0.6.6:
+    `chi2_independence` with `chi2_yates` at 20 of 63 and 10 of 16, `chi2_contingency` at 24 and 10, `ttest_ind` at 23 of 130, 24 of 24 and 4 of 6, `wilcoxon` at 37 of 76,
+    `wilcoxon_signed_rank` at 63 of 182. **Findings approved:** the drafts 105 (corrected from low to high: the confidence limits of
+    large samples are off by up to 0.27% of the half-width), 119 (low) and 120 (high). **New findings** (all approved): 183 to 186 for anofox-statistics (high: extreme sizes; high: undefined
+    tests; high: far from 0; low: nearly independent tables) and 187 to 195 for scirs2-stats, all high but 192 (low): 187 the chi-square cdf is wrong above its mean, so ordinary chi-square tests are off by 4 to 14%
+    and more; 188 `ttest_ind` gives 0 for small p-values; 189 to 192 as 183 to 186; 193 `wilcoxon` ignores ties and miscounts zeros; 194 the continuity
+    correction has the wrong sign; 195 tiny differences count as ties. Off-grid scans: seeds 9801 to 9809. Gap map: `ttest_ind` and `wilcoxon` gap 1 to 3, total
+    818.1 to 836.1 (`docs/gap-map.md`, "Part 98", with what is not covered). No existing tolerance or convention changed; no patches written. Nothing
+    went to any other project; next finding number 196.
 
 ## Next
 
@@ -3272,8 +3290,8 @@ _Updated at the end of every session. Start here._
      117, listed in `docs/roadmap.md`, "Milestones 10 to 12", one at a time
      and in that order, each merging its own PR. A piece that needs the
      owner's decision is left out, added to "Questions for the owner" below,
-     and the run goes on. Parts 95 to 97 are **done** (see above).
-     **Next:** part 98, `chi2_contingency`, `ttest_ind` and `wilcoxon` (drafts 120, 105 and 119).
+     and the run goes on. Parts 95 to 98 are **done** (see above).
+     **Next:** part 99, `isf` of f, gamma, chi2, beta and binom (drafts 086, 116, 085 and 135).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
@@ -3282,7 +3300,8 @@ _Updated at the end of every session. Start here._
      new 150 (part 90), 140 and 141 (part 91), 084, 134 and 142 (part 92), the
      new 151 (part 93), 152 to 161 (part 94), 082, 083 and the new 162 to
      168 (part 95), 088, 100 and the new 169 to 174 (part 96), 101, 102, 118
-     and the new 175 to 182 (part 97).
+     and the new 175 to 182 (part 97), 105, 119, 120 and the new 183 to 195
+     (part 98).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3398,14 +3417,14 @@ the pull request that applies it.
    - Suggested: A.
 6. **How serious is a made-up result for constant input?** (new in part 96).
    With a constant sample a correlation is 0 / 0. anofox-statistics returns 0 with p = 1 there
-   (finding 170), and part 97 found the same for skewness (102, 179, 181) and for a regression on a constant x (176).
+   (finding 170), part 97 found the same for skewness (102, 179, 181) and for a regression on a constant x (176), and part 98 for chi-square, t and signed-rank tests (184, 190).
    - **A. Count it as crate wrong, high severity** (now): this is what the
      conventions say for undefined points (findings 003 and 018), and a caller gets no
      sign that the data were unusable. But it lifts `kendalltau` from gap 1 to 3 (12.0 of the total
-     score) although nothing else in it is off by more than 1e-10.
+     score) although nothing else in it is off by more than 1e-10, and likewise `wilcoxon` (8.0 of the score, part 98).
    - **B. Count it as crate wrong, medium severity:** still a finding, but a
      harmless-looking "no correlation" weighs less than a wrong number for good data; `kendalltau`
-     goes to gap 2 (12.0 instead of 18.0). It needs a new line in the severity rule of
+     goes to gap 2 (12.0 instead of 18.0) and `wilcoxon` too (8.0 instead of 12.0). It needs a new line in the severity rule of
      `findings/README.md`.
    - **C. Accept it as a convention difference**, as the drafts did: no finding, but then a finite
      value at an undefined point would be allowed here and not elsewhere.
@@ -3418,7 +3437,16 @@ the pull request that applies it.
      finding 180 (high) rests on it alone. 102 and 179 keep other high-severity causes.
    - **B. Allow what the usual one-pass method loses:** the points would pass and finding 180 would be dropped,
      although its cause, a wrong coefficient, is a plain mistake; and a crate that did better would not stand out.
+   - Part 98 judges the t-test the same way (`ttest_ind_offset`): findings 185 and 191 (both high) rest on this rule alone, and SciPy loses the same digits.
    - Either way no gap or score changes. Suggested: A, by the same reasoning as for `logit` in part 72.
+8. **Should less used crates be added as new dependencies?** (new in part 98). Each row is scored by its most downloaded crate, and
+   the parts also run other crates that are already in the build. Some full matches of part 62 are not: statskit (`wilcoxon`), anofox-regression
+   (`linregress`), incr_stats and u-numflow (`skew`). Running one means downloading and compiling it here.
+   - **A. Leave them out** (now) and name them under "Not covered": the build stays small and no new code runs, but a right version may be missed.
+   - **B. Add each full match, pinned to an exact version:** every known version gets a verdict, but the build and the weekly job grow
+     with crates that few people use.
+   - **C. Add one only where every crate checked so far is wrong on ordinary data:** finds a right version where one is needed, with few additions.
+   - Suggested: C. No gap or score changes in any case.
 
 ## Decisions recorded (owner, 2026-10-14)
 
@@ -3540,7 +3568,8 @@ the pull request that applies it.
   together; `multinomial_pmf` and `multinomial_logpmf` under 1 s each;
   `jnyn_zeros` about 5 minutes, `hyp2f1` about 1 minute, `sph_harm_y` about
   10 s and the other six datasets of part 93 and the five of part 97
-  under 1 s each; a
+  under 1 s each; `ttest_ind_ci` about 50 s and the other six of part 98
+  under 2 s each; a
   full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out

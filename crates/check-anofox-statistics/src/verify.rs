@@ -1,7 +1,9 @@
+use anofox_statistics::categorical::chisq_test;
 use anofox_statistics::correlation::{
     CorrelationResult, KendallVariant, kendall, pearson, spearman,
 };
-use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
+use anofox_statistics::{Alternative, TTestKind, TTestResult, t_test, wilcoxon_signed_rank};
+use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 
 use crate::expected;
 
@@ -24,6 +26,90 @@ fn coefficient_and_pvalue(r: anofox_statistics::Result<CorrelationResult>) -> Ou
     match r {
         Ok(r) => Outcome::Value(vec![vec![r.estimate], vec![r.p_value]]),
         Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+fn alternative(p: &Point) -> Alternative {
+    match p.scalar("alternative") {
+        a if a < 0.0 => Alternative::Less,
+        a if a > 0.0 => Alternative::Greater,
+        _ => Alternative::TwoSided,
+    }
+}
+
+/// A test of independence on the point's table of counts.
+fn chisq(p: &Point) -> Outcome {
+    // Counts and the number of columns are whole numbers below 2^53 (the generator's grid).
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let table: Vec<Vec<usize>> = p.inputs["table"]
+        .chunks(p.scalar("columns") as usize)
+        .map(|row| row.iter().map(|v| *v as usize).collect())
+        .collect();
+    match chisq_test(&table, p.scalar("correction") > 0.5) {
+        Ok(r) => Outcome::Value(vec![vec![r.statistic], vec![r.p_value]]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The two-sample t-test on the point's patterns, each repeated `repeats` times.
+fn two_samples(
+    p: &Point,
+    alternative: Alternative,
+    level: Option<f64>,
+) -> anofox_statistics::Result<TTestResult> {
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let [x, y] = ["x", "y"].map(|k| p.inputs[k].repeat(p.scalar("repeats") as usize));
+    let kind = if p.scalar("equal_var") > 0.5 {
+        TTestKind::Student
+    } else {
+        TTestKind::Welch
+    };
+    t_test(&x, &y, kind, alternative, 0.0, level)
+}
+
+fn ttest(p: &Point) -> Outcome {
+    match two_samples(p, alternative(p), None) {
+        Ok(r) => Outcome::Value([r.statistic, r.df, r.p_value].map(|v| vec![v]).to_vec()),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The wilcoxon points without zeros or with zeros left out (`zero_method` 0), the only way the
+/// crate treats them, and without the output `w_min`: the crate returns W+, as R does.
+fn signed_rank_points() -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "wilcoxon").unwrap_or_else(|e| panic!("{e}"));
+    data.points.retain(|p| p.scalar("zero_method") == 0.0);
+    data.header.points = data.points.len();
+    data.header.outputs.retain(|o| o != "w_min");
+    data.header.grid = format!(
+        "the points with zero_method 0, {} of them, without the output w_min: the crate always \
+         leaves zeros out and returns W+. The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+fn signed_rank(p: &Point) -> Outcome {
+    let d = &p.inputs["d"];
+    let method = p.scalar("method");
+    let zeros = vec![0.0; d.len()];
+    // 1: exact, 2: normal approximation with the continuity correction, 3: without it.
+    let (correction, exact) = ((1.5..2.5).contains(&method), method < 1.5);
+    match wilcoxon_signed_rank(d, &zeros, alternative(p), correction, exact, None, None) {
+        Ok(r) => Outcome::Value(vec![vec![r.statistic], vec![r.p_value]]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The outcome of a t-test without its second output, the degrees of freedom.
+fn without_df(outcome: Outcome) -> Outcome {
+    match outcome {
+        Outcome::Value(mut v) => {
+            v.remove(1);
+            Outcome::Value(v)
+        }
+        other => other,
     }
 }
 
@@ -102,6 +188,100 @@ fn anofox_statistics_matches_reference() {
             };
             coefficient_and_pvalue(kendall(&p.inputs["x"], &p.inputs["y"], variant))
         }),
+        Check {
+            function: "anofox_statistics::categorical::chisq_test",
+            dataset: "chi2_contingency",
+            expected: &[
+                Expected {
+                    finding: "120-anofox-statistics-chisq-yates",
+                    points: expected::CHISQ_YATES,
+                },
+                Expected {
+                    finding: "184-anofox-statistics-undefined-tests",
+                    points: expected::CHISQ_EMPTY,
+                },
+            ],
+        }
+        .run(chisq),
+        Check {
+            function: "anofox_statistics::categorical::chisq_test",
+            dataset: "chi2_contingency_near",
+            expected: &[
+                Expected {
+                    finding: "120-anofox-statistics-chisq-yates",
+                    points: expected::CHISQ_YATES_NEAR,
+                },
+                Expected {
+                    finding: "186-anofox-statistics-chisq-near-independence",
+                    points: expected::CHISQ_NEAR,
+                },
+            ],
+        }
+        .run(chisq),
+        Check {
+            function: "anofox_statistics::t_test",
+            dataset: "ttest_ind",
+            expected: &[
+                Expected {
+                    finding: "105-anofox-statistics-t-test",
+                    points: expected::T_TEST_LONG,
+                },
+                Expected {
+                    finding: "183-anofox-statistics-t-test-size",
+                    points: expected::T_TEST_SIZE,
+                },
+            ],
+        }
+        .run(ttest),
+        Check {
+            function: "anofox_statistics::t_test",
+            dataset: "ttest_ind_offset",
+            expected: &[Expected {
+                finding: "185-anofox-statistics-t-test-offset",
+                points: expected::T_TEST_OFFSET,
+            }],
+        }
+        .run(ttest),
+        Check {
+            function: "anofox_statistics::t_test",
+            dataset: "ttest_ind_constant",
+            expected: &[Expected {
+                finding: "184-anofox-statistics-undefined-tests",
+                points: expected::T_TEST_CONSTANT,
+            }],
+        }
+        .run(|p| without_df(ttest(p))),
+        Check {
+            function: "anofox_statistics::t_test (confidence interval)",
+            dataset: "ttest_ind_ci",
+            expected: &[Expected {
+                finding: "105-anofox-statistics-t-test",
+                points: expected::T_TEST_LIMITS,
+            }],
+        }
+        .run(|p| {
+            match two_samples(p, Alternative::TwoSided, Some(p.scalar("level"))).map(|r| r.conf_int)
+            {
+                Ok(Some(ci)) => Outcome::Value(vec![vec![ci.lower], vec![ci.upper]]),
+                Ok(None) => Outcome::Error("no interval".to_string()),
+                Err(e) => Outcome::Error(e.to_string()),
+            }
+        }),
+        Check {
+            function: "anofox_statistics::wilcoxon_signed_rank",
+            dataset: "wilcoxon",
+            expected: &[
+                Expected {
+                    finding: "119-anofox-statistics-wilcoxon",
+                    points: expected::WILCOXON_NORMAL,
+                },
+                Expected {
+                    finding: "184-anofox-statistics-undefined-tests",
+                    points: expected::WILCOXON_NO_DIFFERENCE,
+                },
+            ],
+        }
+        .run_on(signed_rank_points(), signed_rank),
     ];
     finish("anofox-statistics", &results);
 }
