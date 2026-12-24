@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 use scirs2_core::ndarray::{Array1, Array2, ArrayView1};
 use scirs2_stats::contingency::chi2_contingency;
@@ -467,6 +469,51 @@ fn standard_scores(p: &Point) -> Outcome {
         Ok(()) => Outcome::Value(vec![z.iter().take(x.len()).copied().collect()]),
         Err(e) => Outcome::Error(e.to_string()),
     }
+}
+
+/// A distribution of the user's own, which gives the crate its cdf alone, as
+/// `scipy.stats.rv_continuous` with `_cdf`; `ppf` is the trait's default.
+struct User(integrands::UserDistribution);
+
+impl Distribution<f64> for User {
+    fn mean(&self) -> f64 {
+        f64::NAN
+    }
+
+    fn var(&self) -> f64 {
+        f64::NAN
+    }
+
+    fn std(&self) -> f64 {
+        f64::NAN
+    }
+
+    fn rvs(&self, _size: usize) -> StatsResult<Array1<f64>> {
+        Ok(Array1::from_vec(Vec::new()))
+    }
+
+    fn entropy(&self) -> f64 {
+        f64::NAN
+    }
+}
+
+impl ContinuousDistribution<f64> for User {
+    fn pdf(&self, _x: f64) -> f64 {
+        f64::NAN
+    }
+
+    fn cdf(&self, x: f64) -> f64 {
+        self.0.cdf(x)
+    }
+}
+
+/// `scipy.stats.rv_continuous.ppf(p, scale=scale)`.
+fn user_quantile(p: &Point) -> Outcome {
+    let d = User(integrands::UserDistribution::new(
+        p.scalar("kind"),
+        p.scalar("scale"),
+    ));
+    scalar(d.ppf(p.scalar("p")))
 }
 
 #[test]
@@ -1086,6 +1133,12 @@ fn scirs2_stats_matches_reference() {
             expected: &[Expected { finding: "223-scirs2-stats-normalize-inplace", points: expected::ZSCORE_OFFSET, },],
         }
         .run(standard_scores),
+        Check {
+            function: "scirs2_stats::traits::ContinuousDistribution::ppf (the default)",
+            dataset: "rv_continuous_ppf",
+            expected: &[Expected { finding: "246-scirs2-stats-default-ppf", points: expected::RV_CONTINUOUS_PPF }],
+        }
+        .run_with_time_limit(Duration::from_secs(5), user_quantile),
     ];
     finish("scirs2-stats", &results);
 }

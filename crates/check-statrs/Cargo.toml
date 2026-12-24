@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dev-dependencies]
 harness.workspace = true
+integrands.workspace = true
 # Exact pin: a new statrs release is checked by the weekly job first, then
 # adopted here in its own pull request.
 # kde: the density estimator for the gaussian_kde datasets, off by default.

@@ -37,8 +37,8 @@ evaluations or of pieces) are set high enough not to decide the result, and the
 check says how. Judged is the value alone: an answer that misses the
 tolerance is wrong also when the function reports that it did not converge (the
 finding's severity takes that into account, as it does an error), and an error
-estimate returned with the value is not judged (question 9 in
-[status.md](status.md)). Rules for solvers, whose tolerance applies to a step
+estimate returned with the value is not judged (owner, 2026-12-24, question 9
+in [status.md](status.md)). Rules for solvers, whose tolerance applies to a step
 and not to the result, are still to come (roadmap, part 116).
 
 Where the function iterates towards a limit that can be computed directly

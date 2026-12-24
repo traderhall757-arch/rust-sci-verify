@@ -1,6 +1,6 @@
 # 111: scirs2-interpolate PchipInterpolator loses digits when extrapolating data far from 0
 
-- **Crate / version:** scirs2-interpolate 0.6.6 (`interp1d::pchip::PchipInterpolator` with `PchipExtrapolateMode::Polynomial`)
+- **Crate / version:** scirs2-interpolate 0.6.6 (`interp1d::pchip::PchipInterpolator` with `PchipExtrapolateMode::Polynomial`; `interpnd::make_interp_nd`, method `Pchip`, with `ExtrapolateMode::Extrapolate`)
 - **Severity:** low (inaccuracy: relative errors of up to 2.2e-8 at 100 and 3.6e-7 at 1,000 widths of the end interval outside the data); only absurdly far out does it reach the leading digits (2e-4 at 100,000 widths)
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** points outside the data by about 10 widths of the end interval or more, with values y far from 0 compared with their changes (from about 1e4 times the spread on). A narrow end interval makes this easy to meet. The error is about 2 (distance / width)^3 |y| 2^-53. Values inside the data and the default linear extrapolation are right.
@@ -69,5 +69,7 @@ line: 2003.0 101024.0
   widths of the end interval): with y + 0 or + 100 none of 240 is wrong; with y + 1e4 76 of 120, + 1e6 84 of 120, + 1e8 76 of 120; at 1 width none. SciPy fails none. Inside the data 0 of 300
   random curves (seed 10606), some with x + 1e5, are wrong.
 - **Work-around:** subtract y[0] from all y first and add it to the result: none of the 600 is wrong then (worst 9.5e-15).
-- Gap-map row `scipy.interpolate.PchipInterpolator`. The cubic and quadratic kinds of `interp1d` lose digits in the same
+- On grids (part 110): `make_interp_nd` with `Pchip` gives the same numbers as the first example above, digit for digit. On `interpn_extrapolate` 1 of 47 points fails (`INTERPN_EXTRAPOLATE_PCHIP` in the same file). Scan (Rust `StdRng`, seed 11016, 100 random grids in two
+  dimensions, values + 1e4): 23 wrong at 3 widths outside, 98 at 10.
+- Gap-map rows `scipy.interpolate.PchipInterpolator` and `scipy.interpolate.interpn`. The cubic and quadratic kinds of `interp1d` lose digits in the same
   place for another reason, finding [231](231-scirs2-interpolate-interp1d-extrapolation.md). No patch is written here; nothing was sent to the crate's authors.

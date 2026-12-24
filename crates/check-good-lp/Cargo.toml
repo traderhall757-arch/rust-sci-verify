@@ -1,0 +1,23 @@
+[package]
+name = "check-good-lp"
+version = "0.1.0"
+description = "Verification of the good_lp crate against mpmath and SciPy reference data"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+harness.workspace = true
+# Exact pin: a new good_lp release is checked by the weekly job first, then
+# adopted here in its own pull request. microlp is
+# its solver in pure Rust; the default one, CBC, needs a C++ library.
+good_lp = { version = "=1.16.0", default-features = false, features = ["microlp"] }
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "check"
+
+[lints]
+workspace = true
