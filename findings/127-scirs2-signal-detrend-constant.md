@@ -44,6 +44,29 @@ Part 63's original case, the same LCG with n = 4,000 at offset 1e8 (crate r[0] =
 -1.99683915078639984, exact -1.99683954470232128), passes under C: part 69 measured 0.020
 of the allowance.
 
+## Fix
+
+Milestone 12, part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-s-length-nine-windows-and-detrend-s-mean.patch), held,
+not submitted (rule 8). The sums of the constant and the linear type are pairwise,
+in blocks of 128 terms (Higham 1993), and `detrend_axis` calls `detrend` for both.
+Checked as `scirs2_signal_fix::detrend::detrend` and `detrend_axis` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)): all 274
+points pass, as they did before (worst 3.9e-16). The Reproduction's 100,000 samples
+are a test of their own in `crates/check-scirs2-signal/src/fix.rs`, against exact
+fractions: the release is 1.70 times the allowance off for both types, the fix less than
+0.01 times. Up to 128 samples the fix gives the release's bits.
+
+Off-grid (scratch scan, `default_rng(11203)`): the shape of part 72's scans with
+offsets 0, 1e4, 1e8, 1e11, 1e12 and 1e13, 100 to 100,000 samples, both types (624
+cases), and 0, 1e8 and 1e12 with 1,000,000 samples (6 cases), all against exact
+fractions: the fix is never above 0.009 of the allowance (at 100 samples, where
+it is the release's sum), the release up to 9.0 times it at 100,000 and 12 at 1,000,000.
+The scan also met a case this finding did not list: linear detrend of 1,000,000
+samples **without** an offset, where the release is 32 times the allowance off,
+because the sums for the slope are left-to-right as well. The patch covers them.
+
+Not in the patch: `spectral/legacy.rs` has a copy of its own of both types
+(`apply_detrend`, used by `periodogram`, `welch` and `stft`).
+
 ## Notes
 
 - Root cause: `src/detrend.rs:92` computes the mean as `x.iter().sum() / n`, a left-to-right

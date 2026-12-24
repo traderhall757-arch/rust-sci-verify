@@ -601,4 +601,21 @@ exclude_re = [
   # (column 35). No frequency of 0 reaches the second test.
   # reason: equivalent, an earlier check has refused the only input that differs.
   'crates/sci-rs-fix/src/signal/filter/design/iirfilter\.rs:\d+:35: replace <= with < in iirfilter_dyn$',
+  # scirs2-signal-fix is a verbatim copy of patched upstream code. I0 comes
+  # from its power series up to x = 20 and from its expansion for large x
+  # beyond; `<` for `<=` sends only x = 20 itself to the other method, which is
+  # as accurate there (1.0e-15 against 1.1e-15 on both sides of 20).
+  # reason: equivalent up to the last ulps at a single boundary value.
+  'crates/scirs2-signal-fix/src/window/families/exponential\.rs:\d+:\d+: replace <= with < in bessel_i0e$',
+  # Parzen's two cubics meet at x = 1/2, where both give exactly 1/4.
+  # reason: equivalent, same result at the only sample that differs.
+  'crates/scirs2-signal-fix/src/window/families/triangular\.rs:\d+:\d+: replace <= with < in parzen$',
+  # The sum of the squared distances from the middle is 0 for one sample and at
+  # least 1/2 for more, never 2^-52.
+  # reason: equivalent, no input reaches the boundary.
+  'crates/scirs2-signal-fix/src/detrend\.rs:\d+:\d+: replace < with <= in detrend$',
+  # The flag `zero_endpoints` of the release's `generalized_triangular` has no
+  # effect: the function computes a position from it and does not use that.
+  # reason: equivalent, the value that changes is not used.
+  'crates/scirs2-signal-fix/src/window/mod\.rs:\d+:\d+: replace > with (==|<|>=) in get_window_with_params$',
 ]

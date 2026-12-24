@@ -17,12 +17,15 @@ of each fix crate, in order, to the pinned upstream source, checks that the copi
 for character, and runs the patched crate's own test suite. The versions of its
 dependencies come from the release's `Cargo.lock`; sci-rs ships none, so
 `fixes/sci-rs/Cargo.lock` holds them (for this check only, not part of the patch).
+Of scirs2-signal's suite the check runs the unit tests (`test_targets`); see its
+notes for the rest.
 
 | Fix | Findings | Upstream base | Status |
 |---|---|---|---|
 | [puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch](puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch) | [001](../findings/001-puruspe-betai.md) (`betai`), [033](../findings/033-puruspe-ln-gamma.md) (`ln_gamma`), [002](../findings/002-puruspe-gammp.md) and [034](../findings/034-puruspe-gammq.md) (`gammp`, `gammq`), [056](../findings/056-puruspe-invgammp.md) (`invgammp`), [057](../findings/057-puruspe-invbetai.md) (`invbetai`) | puruspe 0.4.4 = `main` at `f3eb94b` | revised (Milestone 5, part 60): one patch in place of the series of five from parts 56 to 59 (in git history, commit `ab6e5b7`), with the `betai` rounding for one small parameter and `gammq` for small a also fixed; every reference point of the six functions passes. Held: nothing is submitted until the project is finished and tested |
 | [statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch](statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch) | [004](../findings/004-statrs-erfc.md), [009](../findings/009-statrs-normal.md) and [039](../findings/039-statrs-log-normal.md) (`erfc` and `Normal`, `LogNormal` through it); [026](../findings/026-statrs-ttest-onesample.md), [027](../findings/027-statrs-chisquare.md) and [050](../findings/050-statrs-mannwhitneyu.md) (test p-values); [031](../findings/031-statrs-digamma.md) (`digamma`); [012](../findings/012-statrs-gamma-cdf.md), [032](../findings/032-statrs-gamma-lr-zero.md), [024](../findings/024-statrs-inverse-gamma-cdf.md) and [035](../findings/035-statrs-chi-cdf.md) (incomplete gamma and its distributions); [019](../findings/019-statrs-beta-cdf.md), [010](../findings/010-statrs-students-t.md), [021](../findings/021-statrs-fisher-snedecor-cdf.md) and [070](../findings/070-statrs-negative-binomial.md) (incomplete beta and its distributions); [013](../findings/013-statrs-gamma-inverse-cdf.md) and [066](../findings/066-statrs-poisson-inverse-cdf.md) (gamma and discrete quantiles); [020](../findings/020-statrs-beta-inverse-cdf.md), [011](../findings/011-statrs-students-t-inverse-cdf.md) and [022](../findings/022-statrs-fisher-snedecor-inverse-cdf.md) (beta, t and F quantiles); [067](../findings/067-statrs-binomial.md) (`Binomial` and `Bernoulli` cdf, `pmf` and `ln_pmf`) | statrs 0.19.1 (crates.io source) | Milestone 7, parts 73 to 79 (`docs/statrs-patch-proposal.md`): one patch in seven parts in place of the series of six from parts 73 to 78 (in git history at `07120f4`), with part 7, the binomial `pmf` and `ln_pmf` (Loader 2000), added in part 79. Clears 6,826 reference points (part 1: 1,697; 2: 331; 3: 1,475; 4: 900; 5: 581; 6: 1,422; 7: 420) and the property points listed in `docs/status.md`, part 79. Left: finding 069 (an API change), 029 (`skewtest`), 3 points of 035, 19 of 066 at q = 5e-324, the `Poisson` and `NegativeBinomial` pmf (065, 070), and the `Hypergeometric` and `DiscreteUniform` points of 052 and 072. Held: nothing is submitted until the project is finished and tested |
 | [sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch](sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch) | [145](../findings/145-sci-rs-resample-bins.md) (`resample`), [126](../findings/126-sci-rs-lfilter-zi-length-one.md) (`lfilter_zi_dyn`, `companion_dyn`), [095](../findings/095-sci-rs-butter-ba-length.md) (`butter_dyn`, `iirfilter_dyn`) | sci-rs 0.4.1 (crates.io source) | Milestone 12, part 111. Clears all 186 points of the three findings (110, 2 and 74). Left: [144](../findings/144-sci-rs-sosfiltfilt-short-signal.md) (`sosfiltfilt_dyn`, 2 points), which needs an API change (`docs/status.md`, question 16), and [106](../findings/106-sci-rs-zscore.md) (`zscore`), not in this part. Held: nothing is submitted until the project is finished and tested |
+| [scirs2-signal/0001-Fix-hilbert-s-length-nine-windows-and-detrend-s-mean.patch](scirs2-signal/0001-Fix-hilbert-s-length-nine-windows-and-detrend-s-mean.patch) | [091](../findings/091-scirs2-signal-hilbert.md) (`hilbert`), [092](../findings/092-scirs2-signal-get-window.md) (`get_window`, nine windows), [247](../findings/247-scirs2-signal-window-kaiser.md) (`window::kaiser`), [127](../findings/127-scirs2-signal-detrend-constant.md) (`detrend`, `detrend_axis`) | scirs2-signal 0.6.6 (crates.io source) | Milestone 12, part 112. Clears all 326 points of 091, 092 and 247 (104, 196 and 26), and 127's long signal, which no dataset holds. Left for parts 113 and 114, which extend this patch: [099](../findings/099-scirs2-signal-savgol-filter.md), [146](../findings/146-scirs2-signal-resample-poly-phase.md), [114](../findings/114-scirs2-signal-frequency-response.md), [123](../findings/123-scirs2-signal-cheby2.md), [124](../findings/124-scirs2-signal-firwin.md), [125](../findings/125-scirs2-signal-tf-to-zpk.md). Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -84,6 +87,28 @@ dependencies come from the release's `Cargo.lock`; sci-rs ships none, so
   in `convolve.rs` calls the `plot` module), and the crate does not build
   without `alloc`; both as before the patch. The patched suite runs with
   `--features plot`: 58 unit tests (53 before).
+- The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as
+  for puruspe.
+
+## Notes for submission (scirs2-signal)
+
+- The patch is against the scirs2-signal 0.6.6 crates.io source, not a git
+  clone. In the upstream repository the crate is in `scirs2-signal/`, so `git am`
+  needs `--directory=scirs2-signal`.
+- No expected value of an upstream test changes. The unit tests pass (1,849, of
+  them 12 new), and so do the documentation tests of the changed modules (run by
+  hand on 2026-12-24; CI runs the unit tests only, because each of the 450
+  documentation tests is linked by itself).
+- What users notice: `hilbert`, `envelope` and the instantaneous phase and
+  frequency give other (right) values for every length that is not a power of two,
+  and so do nine windows and everything that uses them by name (spectra, short-time
+  transforms). `get_window("lanczos")` is another window, not a more exact one:
+  code that wants the interpolation kernel calls `lanczos(m, 2.0, sym)`.
+  `kaiser_bessel_derived` changes with `window::kaiser` but stays wrong (finding
+  247, "Notes"). `detrend` changes in the last digits above 128 samples.
+- Part of the cause of 091 is in scirs2-fft: `fft(x, None)` pads to a power of two.
+  The patch leaves that crate alone; the maintainers may prefer to change it there,
+  since NumPy and SciPy take the input's length.
 - The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as
   for puruspe.
 
@@ -211,6 +236,34 @@ the technical detail.
 > bits. `b` and `a` get shorter, which code relying on the old length will
 > notice. `can_resample_like_scipy`, which was marked `should_panic` because
 > of the first fault, is an ordinary test now.
+>
+> AI disclosure: the analysis and the patch were written by Claude (an AI
+> model by Anthropic) for the rust-sci-verify project, which checks Rust
+> numerical crates against mpmath; submitted by me on the project's behalf.
+
+## Draft pull request text (scirs2-signal)
+
+For the owner to post if approved, after parts 113 and 114 have added their
+functions; the commit message in the patch carries the technical detail.
+
+> **Fix `hilbert` for lengths that are not a power of two, nine windows and `detrend` on long signals**
+>
+> Checking scirs2-signal 0.6.6 against mpmath (arbitrary precision) and SciPy
+> turned up these faults:
+>
+> - `hilbert` is wrong for every length that is not a power of two, because
+>   `scirs2_fft::fft(x, None)` pads the signal: `hilbert(&[1., 0., 0.])` starts with
+>   0.75 (true 1).
+> - `get_window` gives other values than SciPy for bartlett and triang (even
+>   lengths), parzen, nuttall, cosine, barthann, tukey, kaiser and lanczos:
+>   `bartlett(4, true)` contains 4/3, and a short `tukey` window has no taper.
+> - `window::kaiser` is 0 at both ends (true 1 / I0(beta)).
+> - `detrend` loses digits on long signals with a large offset: for 100,000 samples
+>   near 1e12 the mean is off by 0.34.
+>
+> On 670 reference points 0.6.6 is wrong at 326, and none after the patch; 6,000
+> random signals and windows agree too. `get_window("lanczos")` now gives the Lanczos
+> window (`sinc_window`); the interpolation kernel stays available as `lanczos`.
 >
 > AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust

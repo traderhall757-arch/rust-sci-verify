@@ -1,16 +1,16 @@
-use harness::{Check, Expected, Outcome, Point, finish};
+use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 use scirs2_signal::detrend::detrend;
 use scirs2_signal::filter::{cheby2, firwin, frequency_response, lfilter, tf_to_zpk};
 use scirs2_signal::hilbert::hilbert;
 use scirs2_signal::resampling::{ResamplingConfig, WindowType, resample_poly};
 use scirs2_signal::savgol_filter;
-use scirs2_signal::window::get_window;
+use scirs2_signal::window::{get_window, kaiser};
 
 use crate::expected;
 
 /// The dataset's window codes, in the order of its header
 /// (`reference/rsv_reference/functions.py`, `_WINDOWS`).
-const WINDOWS: [&str; 18] = [
+pub(crate) const WINDOWS: [&str; 18] = [
     "barthann",
     "bartlett",
     "blackman",
@@ -31,18 +31,40 @@ const WINDOWS: [&str; 18] = [
     "tukey",
 ];
 
+/// The beta of the dataset's Kaiser windows.
+pub(crate) const KAISER_BETA: f64 = 8.6;
+
+/// A point of `get_window`: the window's name, its length and whether it is
+/// periodic.
+pub(crate) fn window_inputs(p: &Point) -> (&'static str, usize, bool) {
+    // The inputs are small whole numbers (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (code, m) = (p.scalar("window") as usize, p.scalar("m") as usize);
+    (WINDOWS[code], m, p.scalar("periodic") > 0.5)
+}
+
+/// The points of `get_window` for the window `name`.
+pub(crate) fn window_points(name: &str) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "get_window").expect("get_window");
+    data.points.retain(|p| window_inputs(p).0 == name);
+    assert_eq!(data.points.len(), 27, "{name}");
+    data
+}
+
+/// A result with one output, as the harness takes it.
+pub(crate) fn outcome<E: ToString>(result: Result<Vec<f64>, E>) -> Outcome {
+    match result {
+        Ok(w) => Outcome::Value(vec![w]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
 /// `scipy.signal.get_window(name, M, fftbins=periodic)` on the crate's
 /// `get_window(name, M, periodic)`. The dataset's parameters for kaiser,
 /// gaussian, tukey and exponential are the ones the crate fixes.
 fn window(p: &Point) -> Outcome {
-    // The inputs are small whole numbers (checked by the generator).
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let (code, m) = (p.scalar("window") as usize, p.scalar("m") as usize);
-    let periodic = p.scalar("periodic") > 0.5;
-    match get_window(WINDOWS[code], m, periodic) {
-        Ok(w) => Outcome::Value(vec![w]),
-        Err(e) => Outcome::Error(e.to_string()),
-    }
+    let (name, m, periodic) = window_inputs(p);
+    outcome(get_window(name, m, periodic))
 }
 
 /// `scipy.signal.hilbert(x)` on the crate's `hilbert(x)`: the analytic
@@ -213,6 +235,18 @@ fn scirs2_signal_matches_reference() {
             }],
         }
         .run(window),
+        Check {
+            function: "scirs2_signal::window::kaiser",
+            dataset: "get_window",
+            expected: &[Expected {
+                finding: "247-scirs2-signal-window-kaiser",
+                points: expected::KAISER,
+            }],
+        }
+        .run_on(window_points("kaiser"), |p| {
+            let (_, m, periodic) = window_inputs(p);
+            outcome(kaiser(m, KAISER_BETA, !periodic))
+        }),
         Check {
             function: "scirs2_signal::hilbert::hilbert",
             dataset: "hilbert",

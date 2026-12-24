@@ -209,6 +209,32 @@ def test_missing_items_are_reported(tmp_path):
     ]
 
 
+def test_items_of_the_same_name_are_compared_in_the_file_of_the_same_path(tmp_path):
+    # Two upstream files have a function f; the fix crate has both files, and
+    # a file of its own whose path upstream does not have.
+    ups = setup(tmp_path, "mod a;\nmod b;\n" + GOOD_COPY)
+    other = "pub fn f() {\n    other();\n}\n"
+    third = "fn h() {\n    third();\n}\n"
+    write(tmp_path, "upstream/src/a.rs", other)
+    write(tmp_path, "upstream/src/deep/b.rs", third)
+    write(tmp_path, "ws/crates/up-fix/src/a.rs", other)
+    write(tmp_path, "ws/crates/up-fix/src/b.rs", third)
+    fix_toml = tmp_path / "ws/crates/up-fix/Cargo.toml"
+    items = '"T"], "src/a.rs" = ["f"], "src/deep/b.rs" = ["h"]'
+    fix_toml.write_text(fix_toml.read_text().replace('"T"]', items))
+    assert check_fixes.problems(tmp_path / "ws", ups, run_tests=False) == []
+
+    # Each file's own f counts, not the first one found.
+    write(tmp_path, "ws/crates/up-fix/src/a.rs", other.replace("other()", "wrong()"))
+    assert check_fixes.problems(tmp_path / "ws", ups, run_tests=False) == [
+        "up-fix: f differs from patched src/a.rs"
+    ]
+    write(tmp_path, "ws/crates/up-fix/src/a.rs", "")
+    assert check_fixes.problems(tmp_path / "ws", ups, run_tests=False) == [
+        "up-fix: f not found in the fix crate"
+    ]
+
+
 def test_patch_that_does_not_apply_fails(tmp_path):
     ups = setup(tmp_path, GOOD_COPY, patch=PATCH.replace("x * K\n", "x * Q\n"))
     found = check_fixes.problems(tmp_path / "ws", ups, run_tests=False)
@@ -281,6 +307,13 @@ def test_patched_tests_use_the_given_lock_file_and_features(tmp_path):
     found = check_fixes.problems(tmp_path / "ws", ups, run_tests=True)
     assert len(found) == 1
     assert "test result: FAILED. 0 passed; 1 failed" in found[0]
+
+
+def test_test_command():
+    every = ["cargo", "test", "-q", "--locked"]
+    assert check_fixes.test_command({}) == every
+    fix = {"test_targets": ["--lib"], "test_features": ["a", "b"]}
+    assert check_fixes.test_command(fix) == [*every, "--lib", "--features", "a,b"]
 
 
 PATCH_2 = """\

@@ -2360,3 +2360,15 @@ crates; `butter`, `iirfilter` and `lfilter_zi` keep their next step `fix
   sci-rs's `resample` (145), the second match of a row that rubato holds
   (draft 098, part 119).
 - `sosfiltfilt` (144) is not in the patch: it needs an API change (question 16).
+
+## Part 112: the scirs2-signal patch, first part
+
+Part 112 (Milestone 12) wrote a patch for scirs2-signal 0.6.6
+(`fixes/scirs2-signal/`, held); parts 113 and 114 extend it. No gap, score or
+total changes (932.6), because the map scores the published crates.
+
+- With the patch, `hilbert` (091) and `get_window` (092) are right at every point
+  of their datasets, and `detrend` (127) on the long signals that its dataset cannot
+  hold. The rows keep their next step `fix (verified)` until a release has the fix.
+- The new finding 247 (`window::kaiser`) has no row of its own: the corpus asks for
+  Kaiser windows through `get_window`.

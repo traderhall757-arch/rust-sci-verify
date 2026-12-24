@@ -3446,6 +3446,33 @@ _Updated at the end of every session. Start here._
     crate's exact pin holds sci-rs and statrs back as well, so the weekly job
     does not try new releases of these. Nothing went to any other project;
     next finding number still 247.
+  - **Part 112** (this PR): the first part of the scirs2-signal patch.
+    `fixes/scirs2-signal/` (one patch against 0.6.6) and the new fix crate
+    `crates/scirs2-signal-fix`, whose files have the paths of the upstream files so
+    that parts 113 and 114 can add theirs; checked in
+    `crates/check-scirs2-signal/src/fix.rs`. **Fixed in full:** 091 (`hilbert`: 104 of
+    157 points failed, now none), 092 (`get_window`: 196 of 486, now none) and 127
+    (`detrend`: its long signal was 1.70 times the allowance off, now less than 0.01;
+    the 274 points passed before and pass now); worst error 1.0e-15 at a tolerance of
+    1e-13. 091 is fixed in scirs2-signal, by giving the FFT its length, not in scirs2-fft, whose
+    default length caused it. **New finding 247** (high, approved, fixed too): the crate has a
+    second Kaiser window, `window::kaiser`, which is 0 at both ends (26 of 27
+    points, now none). **Off the grid** (seeds 11201 to 11205, 24701): 1,513
+    signals for `hilbert` against SciPy, 1,899 windows at fixed lengths up to 2,048 and 2,000 random
+    Kaiser and Tukey windows against mpmath, 630 signals up to 1,000,000 samples for
+    `detrend` against exact fractions: none wrong (the release: 1,466, 1,625, 2,000
+    and 11). scirs2-signal's own unit tests pass (1,849, of them 12
+    new, none changed). **A choice made here:** `get_window("lanczos")` gives SciPy's Lanczos
+    window through a new function, `sinc_window`, and `lanczos(m, a, sym)` stays the
+    interpolation kernel that its parameter describes. **What users notice:** see
+    `fixes/README.md`. The guardrail for fixes compares items by file, because two upstream files have a
+    `kaiser`, and can run a part of the upstream tests (`test_targets`). No dataset, tolerance or
+    gap changed (total 932.6). **Leads, not taken up:** `kaiser_bessel_derived` is wrong (finding
+    247, "Notes"); `periodogram`, `welch` and `stft` in `spectral/legacy.rs` have their own copy of
+    the old `detrend`; 16 other files call the FFT without a length as `hilbert` did; six other copies of
+    the coarse I0 remain (finding 092, "Fix"); the weekly job's lead above now holds for scirs2-signal
+    too, through the fix crate's exact pins. `docs/roadmap.md` has Milestones 14 and 15 now (owner,
+    2026-12-24). Nothing went to any other project; next finding number 248, next question 17.
 
 ## Next
 
@@ -3520,18 +3547,20 @@ _Updated at the end of every session. Start here._
    - **Milestone 9, special functions** (owner, "Start Milestone 9",
      2026-12-14): parts 88 to 94, one at a time, each merging its own PR.
      **Done** (see above, "Milestone 9 in sum").
-   - **Milestones 10 to 13** (owner, 2026-12-23: "Also create new milestones
+   - **Milestones 10 to 15** (owner, 2026-12-23: "Also create new milestones
      and cards for afterwards ... Don't stop to ask questions. Stop that part
      and move onto the next until I can answer your question."): parts 95 to
-     117, listed in `docs/roadmap.md`, "Milestones 10 to 13", one at a time
+     117, listed in `docs/roadmap.md`, "Milestones 10 to 15", one at a time
      and in that order, each merging its own PR. A piece that needs the
      owner's decision is left out, added to "Questions for the owner" below,
      and the run goes on. Parts 95 to 102, Milestone 10, are **done** (see
      above, "Milestone 10 in sum"). Part 103, the first of Milestone 11 (array
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
-     signal fixes) is **done** except finding 144 (question 16). **Next:** part 112 (scirs2-signal).
+     signal fixes) is **done** except finding 144 (question 16), and part 112 (scirs2-signal `hilbert`, windows,
+     `detrend`) is **done**. **Next:** part 113 (`savgol_filter`, `resample_poly`, in the same patch).
      Milestone 13 (parts 118 to 125, from the
-     owner's answers of 2026-12-24) follows part 117.
+     owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
+     135) and 15 (parts 136 to 142).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
