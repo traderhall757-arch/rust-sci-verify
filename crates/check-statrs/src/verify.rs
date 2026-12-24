@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
+use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 
 use crate::expected;
 
@@ -9,10 +9,11 @@ use statrs::distribution::{
     Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, Continuous, ContinuousCDF,
     Dirac, Discrete, DiscreteCDF, DiscreteUniform, Empirical, Erlang, Exp, FisherSnedecor, Gamma,
     Geometric, Gumbel, Hypergeometric, InverseGamma, Laplace, Levy, LogNormal, Multinomial,
-    NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Triangular, Uniform, Weibull,
+    MultivariateNormal, NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Triangular, Uniform,
+    Weibull,
 };
 use statrs::function::{beta, erf, factorial, gamma, logistic};
-use statrs::statistics::{Accumulate, OnlineSkewness, Statistics};
+use statrs::statistics::{Accumulate, Distribution, OnlineSkewness, Statistics};
 use statrs::stats_tests::anderson_darling::anderson_darling;
 use statrs::stats_tests::chisquare::chisquare;
 use statrs::stats_tests::f_oneway::f_oneway;
@@ -61,6 +62,54 @@ const TIME_LIMIT: Duration = Duration::from_secs(5);
 /// 0, scale 1).
 fn students_t(df: f64) -> StudentsT {
     StudentsT::new(0.0, 1.0, df).expect("valid parameters")
+}
+
+/// The normal distribution with the point's `loc` and `scale`.
+fn normal(p: &Point) -> Normal {
+    Normal::new(p.scalar("loc"), p.scalar("scale")).expect("valid parameters")
+}
+
+/// The raw moment E[X^n], n = 1, 2 or 3, from the distribution's mean, variance and skewness, or
+/// an error where the crate returns `None` for one of them.
+fn raw_moment(p: &Point, d: &impl Distribution<f64>) -> Outcome {
+    let order = p.scalar("order");
+    let moment = || {
+        let mean = d.mean()?;
+        if order < 1.5 {
+            return Some(mean);
+        }
+        let variance = d.variance()?;
+        if order < 2.5 {
+            return Some(mean * mean + variance);
+        }
+        let third_central = d.skewness()? * variance * variance.sqrt();
+        Some(mean * (mean * mean + 3.0 * variance) + third_central)
+    };
+    moment().map_or_else(|| Outcome::Error("None".to_string()), Outcome::scalar)
+}
+
+/// The log-density of `repeats` independent copies of the point's block.
+fn mvn_ln_pdf(p: &Point) -> Outcome {
+    // At most 400 (the generator's grid).
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let repeats = p.scalar("repeats") as usize;
+    let block = p.inputs["x"].len();
+    let dim = block * repeats;
+    let mut cov = vec![0.0; dim * dim];
+    for (copy, i, j) in
+        (0..repeats).flat_map(|c| (0..block * block).map(move |k| (c, k / block, k % block)))
+    {
+        cov[(copy * block + i) * dim + copy * block + j] = p.inputs["cov"][i * block + j];
+    }
+    match MultivariateNormal::new(p.inputs["mean"].repeat(repeats), cov) {
+        Ok(d) => {
+            // The crate's own vector type, without naming nalgebra as a dependency.
+            let mut x = d.mu().clone();
+            x.copy_from_slice(&p.inputs["x"].repeat(repeats));
+            Outcome::scalar(d.ln_pdf(&x))
+        }
+        Err(e) => Outcome::Error(e.to_string()),
+    }
 }
 
 /// The gamma distribution with shape `a` and rate 1 (the reference data's
@@ -682,6 +731,52 @@ fn statrs_matches_reference() {
             expected: &[],
         }
         .run(|p| Outcome::scalar(standard_normal().inverse_cdf(p.scalar("p")))),
+        Check {
+            function: "statrs::distribution::Normal, mean, variance and skewness",
+            dataset: "norm_moment",
+            expected: &[],
+        }
+        .run(|p| raw_moment(p, &normal(p))),
+        Check {
+            function: "statrs::distribution::StudentsT, mean, variance and skewness",
+            dataset: "t_moment",
+            expected: &[Expected {
+                finding: "212-statrs-students-t-variance",
+                points: expected::T_VARIANCE,
+            }],
+        }
+        .run(|p| {
+            let d = StudentsT::new(p.scalar("loc"), p.scalar("scale"), p.scalar("df"));
+            raw_moment(p, &d.expect("valid parameters"))
+        }),
+        Check {
+            function: "statrs::distribution::Normal::inverse_cdf (interval)",
+            dataset: "norm_interval",
+            expected: &[],
+        }
+        .run(|p| {
+            let c = p.scalar("confidence");
+            let limits = [(1.0 - c) / 2.0, (1.0 + c) / 2.0].map(|q| vec![normal(p).inverse_cdf(q)]);
+            Outcome::Value(limits.to_vec())
+        }),
+        Check {
+            function: "statrs::distribution::MultivariateNormal::ln_pdf",
+            dataset: "multivariate_normal_logpdf",
+            expected: &[Expected {
+                finding: "137-statrs-multivariate-normal-ln-pdf",
+                points: expected::MVN_LN_PDF,
+            }],
+        }
+        .run(mvn_ln_pdf),
+        Check {
+            function: "statrs::distribution::MultivariateNormal::ln_pdf",
+            dataset: "multivariate_normal_logpdf_near",
+            expected: &[Expected {
+                finding: "211-statrs-multivariate-normal-three-variables",
+                points: expected::MVN_LN_PDF_NEAR,
+            }],
+        }
+        .run(mvn_ln_pdf),
         Check {
             function: "statrs::distribution::Normal::pdf",
             dataset: "norm_pdf",

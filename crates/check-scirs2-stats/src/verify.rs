@@ -1,15 +1,16 @@
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 use scirs2_core::ndarray::{Array1, Array2, ArrayView1};
 use scirs2_stats::contingency::chi2_contingency;
+use scirs2_stats::distributions::multivariate::normal::MultivariateNormal;
 use scirs2_stats::distributions::{Beta, ChiSquare, Gamma, Normal, StudentT};
 use scirs2_stats::error::StatsResult;
 use scirs2_stats::spectral_density::{Window, periodogram};
 use scirs2_stats::tests::anova::tukey_hsd;
 use scirs2_stats::tests::ttest::{Alternative, ttest_ind};
-use scirs2_stats::traits::ContinuousCDF;
+use scirs2_stats::traits::{ContinuousCDF, Distribution};
 use scirs2_stats::{
-    chi2_independence, chi2_yates, kendalltau, linregress, pearsonr, skew, spearmanr, wilcoxon,
-    wilcoxon_signed_rank,
+    ModeMethod, chi2_independence, chi2_yates, iqr, iqr_simd, kendalltau, linregress, mode,
+    pearsonr, skew, spearmanr, wilcoxon, wilcoxon_signed_rank,
 };
 
 use crate::expected;
@@ -206,6 +207,89 @@ fn tukey_p_value(p: &Point) -> Outcome {
         Ok(pairs) => Outcome::scalar(pairs[0].3),
         Err(e) => Outcome::Error(e.to_string()),
     }
+}
+
+/// The name of the point's interpolation method, by the datasets' code for it.
+fn quartile_method(p: &Point) -> &'static str {
+    // A small whole number (the generator's grid).
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let code = p.scalar("method") as usize;
+    ["linear", "lower", "higher", "midpoint", "nearest"][code]
+}
+
+fn quartile_range(p: &Point) -> Outcome {
+    let x = ArrayView1::from(p.inputs["x"].as_slice());
+    scalar(iqr(&x, Some(quartile_method(p))))
+}
+
+/// The variant that selects the quartiles without sorting. Its second and last arguments (outlier
+/// bounds, kept dimensions) are unused.
+fn quartile_range_simd(p: &Point) -> Outcome {
+    let mut x = Array1::from(p.inputs["x"].clone());
+    scalar(iqr_simd(&mut x.view_mut(), 1.5, quartile_method(p), false))
+}
+
+/// The most frequent value and its count, on whole numbers.
+fn most_frequent(p: &Point) -> Outcome {
+    // Whole numbers up to 2^53 (the generator's grid).
+    #[expect(clippy::cast_possible_truncation)]
+    let x: Array1<i64> = p.inputs["x"].iter().map(|v| *v as i64).collect();
+    match mode(&x.view(), ModeMethod::Unimodal) {
+        #[expect(clippy::cast_precision_loss)]
+        Ok(m) => Outcome::Value(vec![vec![m.values[0] as f64], vec![m.counts[0] as f64]]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The first or second raw moment from the distribution's mean and variance.
+fn raw_moment(p: &Point, d: StatsResult<impl Distribution<f64>>) -> Outcome {
+    scalar(d.map(|d| {
+        if p.scalar("order") < 1.5 {
+            d.mean()
+        } else {
+            d.mean() * d.mean() + d.var()
+        }
+    }))
+}
+
+/// The points of orders 1 and 2: the crate's distributions have no skewness.
+fn two_moments(dataset: &str) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), dataset).unwrap_or_else(|e| panic!("{e}"));
+    data.points.retain(|p| p.scalar("order") < 2.5);
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points of order 1 and 2, {} of them: the crate's distributions have a mean and a \
+         variance but no skewness. The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+/// The central interval from the two quantiles.
+fn normal_interval(p: &Point) -> Outcome {
+    let c = p.scalar("confidence");
+    let limits = Normal::new(p.scalar("loc"), p.scalar("scale"))
+        .and_then(|d| Ok((d.ppf((1.0 - c) / 2.0)?, d.ppf((1.0 + c) / 2.0)?)));
+    statistic_and_pvalue(limits)
+}
+
+/// The log-density of `repeats` independent copies of the point's block.
+fn mvn_logpdf(p: &Point) -> Outcome {
+    // At most 400 (the generator's grid).
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let repeats = p.scalar("repeats") as usize;
+    let block = p.inputs["x"].len();
+    let dim = block * repeats;
+    let cov = Array2::from_shape_fn((dim, dim), |(i, j)| {
+        if i / block == j / block {
+            p.inputs["cov"][i % block * block + j % block]
+        } else {
+            0.0
+        }
+    });
+    let [x, mean] = ["x", "mean"].map(|k| Array1::from(p.inputs[k].repeat(repeats)));
+    scalar(MultivariateNormal::new(mean, cov).map(|d| d.logpdf(&x)))
 }
 
 #[test]
@@ -563,6 +647,119 @@ fn scirs2_stats_matches_reference() {
             }],
         }
         .run_on(tukey_points(), tukey_p_value),
+        Check {
+            function: "scirs2_stats::iqr",
+            dataset: "iqr",
+            expected: &[
+                Expected {
+                    finding: "121-scirs2-stats-iqr-nearest",
+                    points: expected::IQR_NEAREST,
+                },
+                Expected {
+                    finding: "208-scirs2-stats-iqr-midpoint",
+                    points: expected::IQR_MIDPOINT,
+                },
+            ],
+        }
+        .run(quartile_range),
+        Check {
+            function: "scirs2_stats::iqr",
+            dataset: "iqr_offset",
+            expected: &[
+                Expected {
+                    finding: "207-scirs2-stats-iqr-offset",
+                    points: expected::IQR_OFFSET,
+                },
+                Expected {
+                    finding: "207-scirs2-stats-iqr-offset",
+                    points: expected::IQR_OFFSET_TEN,
+                },
+            ],
+        }
+        .run(quartile_range),
+        Check {
+            function: "scirs2_stats::iqr_simd",
+            dataset: "iqr",
+            expected: &[
+                Expected {
+                    finding: "206-scirs2-stats-iqr-simd",
+                    points: expected::IQR_SIMD,
+                },
+                Expected {
+                    finding: "121-scirs2-stats-iqr-nearest",
+                    points: expected::IQR_NEAREST,
+                },
+                Expected {
+                    finding: "208-scirs2-stats-iqr-midpoint",
+                    points: expected::IQR_MIDPOINT,
+                },
+            ],
+        }
+        .run(quartile_range_simd),
+        Check {
+            function: "scirs2_stats::iqr_simd",
+            dataset: "iqr_offset",
+            expected: &[
+                Expected {
+                    finding: "206-scirs2-stats-iqr-simd",
+                    points: expected::IQR_SIMD_OFFSET,
+                },
+                Expected {
+                    finding: "207-scirs2-stats-iqr-offset",
+                    points: expected::IQR_OFFSET,
+                },
+            ],
+        }
+        .run(quartile_range_simd),
+        Check {
+            function: "scirs2_stats::mode (Unimodal)",
+            dataset: "mode",
+            expected: &[],
+        }
+        .run(most_frequent),
+        Check {
+            function: "scirs2_stats::distributions::Normal, mean and var",
+            dataset: "norm_moment",
+            expected: &[],
+        }
+        .run_on(two_moments("norm_moment"), |p| {
+            raw_moment(p, Normal::new(p.scalar("loc"), p.scalar("scale")))
+        }),
+        Check {
+            function: "scirs2_stats::distributions::StudentT, mean and var",
+            dataset: "t_moment",
+            expected: &[Expected {
+                finding: "210-scirs2-stats-student-t-variance",
+                points: expected::T_VARIANCE,
+            }],
+        }
+        .run_on(two_moments("t_moment"), |p| {
+            raw_moment(
+                p,
+                StudentT::new(p.scalar("df"), p.scalar("loc"), p.scalar("scale")),
+            )
+        }),
+        Check {
+            function: "scirs2_stats::distributions::Normal::ppf (interval)",
+            dataset: "norm_interval",
+            expected: &[],
+        }
+        .run(normal_interval),
+        Check {
+            function: "scirs2_stats::distributions::multivariate::MultivariateNormal::logpdf",
+            dataset: "multivariate_normal_logpdf",
+            expected: &[Expected {
+                finding: "209-scirs2-stats-multivariate-normal",
+                points: expected::MVN_LOGPDF,
+            }],
+        }
+        .run(mvn_logpdf),
+        Check {
+            function: "scirs2_stats::distributions::multivariate::MultivariateNormal::logpdf",
+            dataset: "multivariate_normal_logpdf_near",
+            expected: &[],
+        }
+        .run(mvn_logpdf),
     ];
     finish("scirs2-stats", &results);
 }

@@ -11333,3 +11333,261 @@ def test_studentized_range_condition_matches_the_tolerance_reason():
         worst = max(worst, math.log(down / up) / 2e-4)
     assert worst == pytest.approx(1251, abs=1)
     assert functions.STUDENTIZED_RANGE_SF.tolerance >= 2 * worst * 2.0**-53
+
+
+# --- interquartile range, mode, moments and intervals, multivariate normal ---
+
+
+def test_iqr_matches_other_definitions_of_the_quartiles():
+    # linear: the standard library's inclusive quartiles on exact fractions. The others: by
+    # counting the values below, and nearest by comparing every index's distance.
+    import statistics
+
+    ties = 0
+    for x, method in (*functions.IQR.grid(), *functions.IQR_OFFSET.grid()):
+        s = sorted(Fraction(v) for v in x)
+        n = len(s)
+        name = functions._IQR_METHODS[int(method)]
+        if name == "linear":
+            cuts = statistics.quantiles(s, n=4, method="inclusive") if n > 1 else (s[0],) * 3
+            expected = cuts[2] - cuts[0]
+        else:
+            quartiles = []
+            for quarter in (1, 3):  # the index is quarter (n - 1) / 4
+                below = max(k for k in range(n) if 4 * k <= quarter * (n - 1))
+                above = min(k for k in range(n) if 4 * k >= quarter * (n - 1))
+                near = min(range(n), key=lambda k: (abs(4 * k - quarter * (n - 1)), k % 2))
+                ties += name == "nearest" and (quarter * (n - 1)) % 4 == 2
+                quartiles.append(
+                    {
+                        "lower": s[below],
+                        "higher": s[above],
+                        "midpoint": (s[below] + s[above]) / 2,
+                        "nearest": s[near],
+                    }[name]
+                )
+            expected = quartiles[1] - quartiles[0]
+        q1, q3 = functions._iqr_terms(x, method)
+        assert q3 - q1 == expected
+    assert ties == 14  # both quartiles of the samples with n = 3 (mod 4)
+    with mpmath.workdps(50):
+        # SciPy's documented example, and 1..7 with nearest: indices 1.5 and 4.5 go to 2 and 4.
+        assert functions._mp_iqr(mp(10, 7, 4, 3, 2, 1), mpmath.mpf(0)) == 4
+        assert functions._mp_iqr(mp(*range(1, 8)), mpmath.mpf(4)) == 2
+
+
+def _iqr_points():
+    return [
+        (*p, to_f64(functions._mp_iqr(mp(*p[0]), mpmath.mpf(p[1]))))
+        for spec in (functions.IQR, functions.IQR_OFFSET)
+        for p in spec.grid()
+    ]
+
+
+def test_iqr_rounding_bounds_match_the_tolerance_reasons():
+    for spec, low, high in (
+        (functions.IQR, 9.6e-15, 9.7e-15),
+        (functions.IQR_OFFSET, 2.1e-15, 2.2e-15),
+    ):
+        worst, x, method = max((functions.iqr_rounding_bound(*p), *p) for p in spec.grid())
+        assert low < worst < high < spec.tolerance
+        if spec is functions.IQR:
+            assert (len(x), method) == (3, 2.0)
+    assert functions.iqr_rounding_bound((0.1,) * 7, 0.0) == 0
+
+
+def test_a_careful_double_evaluation_meets_the_iqr_tolerance():
+    # From differences of the values. Forming the two quartiles first loses digits far from 0.
+    subtracted = []
+    for x, method, exact in _iqr_points():
+        if math.isinf(exact):
+            continue
+        s, n = sorted(x), len(x)
+        parts = []
+        for h in ((n - 1) * 0.25, (n - 1) * 0.75):
+            low, high = math.floor(h), math.ceil(h)
+            w = (h - low, 0.0, 1.0, 0.5, float(round(h) - low))[int(method)]
+            parts.append((s[low], w * (s[high] - s[low])))
+        (a, rest1), (c, rest3) = parts
+        assert _relative_error((c - a) + rest3 - rest1, exact) < 1e-14
+        subtracted.append((_relative_error((c + rest3) - (a + rest1), exact), x[0]))
+    worst, first = max(subtracted)
+    assert 1e-8 < worst < 1e-7 and first > 9e7
+
+
+def test_mode_matches_the_longest_run_of_the_sorted_sample():
+    for (x,) in functions.MODE.grid():
+        assert all(v == int(v) and abs(v) <= 2**53 for v in x)
+        runs = [(-len(list(g)), v) for v, g in itertools.groupby(sorted(x))]
+        count, value = min(runs)  # the longest run, the first of several
+        assert functions._mp_mode(mp(*x)) == (value, -count)
+    assert functions._mp_mode(mp(3, 1, 2)) == (1, 1)
+
+
+def _t_density(df):
+    norm = mpmath.gamma((df + 1) / 2) / mpmath.gamma(df / 2) / mpmath.sqrt(df * mpmath.pi)
+    return lambda t: norm * (1 + t * t / df) ** (-(df + 1) / 2)
+
+
+def test_norm_moment_matches_the_integral_over_the_density():
+    # Integrating z^k phi(z) over the line gives the central moments; the binomial theorem the rest.
+    with mpmath.workdps(40):
+        line = [-mpmath.inf, -3, 0, 3, mpmath.inf]
+        central = [
+            mpmath.quad(lambda z, k=k: z**k * mpmath.npdf(z), line, maxdegree=10) for k in range(4)
+        ]
+        for order, loc, scale in functions.NORM_MOMENT.grid():
+            n, (m, s) = int(order), mp(loc, scale)
+            got = functions._mp_norm_moment(mpmath.mpf(order), m, s)
+            expected = mpmath.fsum(
+                mpmath.binomial(n, k) * m ** (n - k) * s**k * central[k] for k in range(n + 1)
+            )
+            size = (abs(m) + s) ** n
+            assert abs(got - expected) <= size * mpmath.mpf(10) ** -30
+
+
+def test_t_moment_matches_the_beta_function_and_the_integral():
+    with mpmath.workdps(60):
+        for order, df, loc, scale in functions.T_MOMENT.grid():
+            if functions._t_moment_tags(order, df, loc, scale):
+                assert df <= order
+                continue
+            d, m, s = mp(df, loc, scale)
+            got = functions._mp_t_moment(mpmath.mpf(order), d, m, s)
+            # E[T^2] = df B(3/2, df/2 - 1) / B(1/2, df/2), by substituting in the density; 1 in the
+            # limit df -> inf.
+            second = 1
+            if order > 1 and not math.isinf(df):
+                logs = mpmath.loggamma(d / 2 - 1) - mpmath.loggamma(d / 2)
+                second = d * mpmath.gamma(1.5) / mpmath.gamma(0.5) * mpmath.exp(logs)
+            var = s * s * second
+            expected = {1: m, 2: m * m + var, 3: m**3 + 3 * m * var}[int(order)]
+            assert close(got, expected, digits=30)
+    with mpmath.workdps(30):
+        for df in mp(5, 10, 30):
+            f = _t_density(df)
+            for n in (1, 2, 3):
+                got = mpmath.quad(
+                    lambda t, n=n, f=f: (1 + 2 * t) ** n * f(t), [-mpmath.inf, 0, mpmath.inf]
+                )
+                assert close(got, functions._mp_t_moment(mpmath.mpf(n), df, *mp(1, 2)), digits=10)
+
+
+def test_norm_interval_matches_erfinv_and_holds_its_probability():
+    with mpmath.workdps(80):  # the half-width is far below loc at some points
+        for c, loc, scale in functions.NORM_INTERVAL.grid():
+            if c == 1:
+                assert functions._norm_interval_tags(c, loc, scale) == [POLE]
+                continue
+            c, m, s = mp(c, loc, scale)
+            lower, upper = functions._mp_norm_interval(c, m, s)
+            z = mpmath.sqrt(2) * mpmath.erfinv(c)
+            assert close(upper - m, s * z) and close(m - lower, s * z)
+            assert abs(mpmath.ncdf((upper - m) / s) - mpmath.ncdf((lower - m) / s) - c) < 1e-45
+
+
+def test_norm_interval_rounding_bound_matches_the_tolerance_reason():
+    with mpmath.workdps(30):
+        worst, point = max(
+            (functions.norm_interval_rounding_bound(*p), p)
+            for p in functions.NORM_INTERVAL.grid()
+            if p[0] < 1
+        )
+    assert 2.0e-14 < worst < 2.1e-14 < functions.NORM_INTERVAL.tolerance
+    assert point[1:] == (10.0, 2.0) and abs(1 - point[0] - 1e-6) < 1e-15
+    for c in functions._INTERVAL_C[:3] + functions._INTERVAL_C[-4:]:
+        # Next to 0 and 1 both levels are exact doubles.
+        assert Fraction((1 - c) / 2) == (1 - Fraction(c)) / 2
+        assert Fraction((1 + c) / 2) == (1 + Fraction(c)) / 2
+
+
+def _mvn_points():
+    specs = (functions.MULTIVARIATE_NORMAL_LOGPDF, functions.MULTIVARIATE_NORMAL_LOGPDF_NEAR)
+    return [(spec, p) for spec in specs for p in _untagged(spec)]
+
+
+def _mvn_from_linear_algebra(x, mean, cov, repeats):
+    """The log-density from mpmath's LU solve and determinant of the full matrix."""
+    b, k = len(x), int(repeats)
+    sigma = mpmath.zeros(b * k)
+    for r in range(k):
+        for i, j in itertools.product(range(b), repeat=2):
+            sigma[r * b + i, r * b + j] = mpmath.mpf(cov[i * b + j])
+    z = mpmath.matrix([mpmath.mpf(v) - m for v, m in zip(x, mean, strict=True)] * k)
+    q = (z.T * mpmath.lu_solve(sigma, z))[0]
+    return -(b * k * mpmath.log(2 * mpmath.pi) + mpmath.log(mpmath.det(sigma)) + q) / 2
+
+
+def test_mvn_logpdf_matches_linear_algebra_and_closed_forms():
+    checked = 0
+    for _, (x, mean, cov, repeats) in _mvn_points():
+        d = len(x)
+        with mpmath.workdps(80):
+            got = functions._mp_mvn_logpdf(mp(*x), mp(*mean), mp(*cov), mpmath.mpf(repeats))
+            if d * repeats <= 10:
+                checked += 1
+                assert close(got, _mvn_from_linear_algebra(x, mean, cov, repeats), digits=50)
+            z = [a - b for a, b in zip(mp(*x), mp(*mean), strict=True)]
+            if all(cov[i * d + j] == 0 for i in range(d) for j in range(d) if i != j):
+                # Independent variables: the sum of the normal log-densities.
+                parts = [
+                    mpmath.log(mpmath.npdf(v, 0, mpmath.sqrt(mpmath.mpf(cov[i * d + i]))))
+                    for i, v in enumerate(z)
+                ]
+                assert close(got, repeats * mpmath.fsum(parts), digits=50)
+            if d > 2 and cov == functions._mvn_ar1(d):
+                # A chain of conditional densities: z_1, then z_i given z_(i-1), variance 3/4.
+                chain = [mpmath.log(mpmath.npdf(z[0]))]
+                chain += [
+                    mpmath.log(mpmath.npdf(b - a / 2, 0, mpmath.sqrt(0.75)))
+                    for a, b in itertools.pairwise(z)
+                ]
+                assert close(got, mpmath.fsum(chain), digits=50)
+    assert checked > 100
+
+
+def test_mvn_points_without_a_density_are_tagged():
+    spec = functions.MULTIVARIATE_NORMAL_LOGPDF
+    tagged = [p for p in spec.grid() if spec.input_tags(*p)]
+    assert [p[2] for p in tagged] == list(functions._MVN_UNDEFINED)
+    assert all(math.isnan(functions._sc_mvn_logpdf(*map(list, p[:3]), p[3])) for p in tagged)
+    for _, (x, _, cov, _) in _mvn_points():
+        d = len(x)
+        # Symmetric to the last bit: the crates refuse other matrices.
+        assert all(cov[i * d + j] == cov[j * d + i] for i in range(d) for j in range(d))
+
+
+def test_mvn_rounding_bounds_match_the_tolerance_reasons():
+    worst = {}
+    with mpmath.workdps(40):
+        for spec, p in _mvn_points():
+            bound = functions.mvn_rounding_bound(*p)
+            worst[spec.name] = max(worst.get(spec.name, (0, 0)), (bound, len(p[0])))
+    far, near = worst["multivariate_normal_logpdf"], worst["multivariate_normal_logpdf_near"]
+    assert 1.7e-14 < far[0] < 1.8e-14 and far[1] == 10
+    assert 1.4e-10 < near[0] < 1.5e-10 and near[1] == 6
+    assert far[0] < functions.MULTIVARIATE_NORMAL_LOGPDF.tolerance
+    assert near[0] < functions.MULTIVARIATE_NORMAL_LOGPDF_NEAR.tolerance
+
+
+def _careful_mvn_logpdf(x, mean, cov, repeats):
+    """Cholesky factor, one triangular solve and the sum of logarithms, in plain doubles."""
+    d = len(x)
+    c, w = [[0.0] * d for _ in range(d)], []
+    for i in range(d):
+        for j in range(i + 1):
+            s = cov[i * d + j] - math.fsum(c[i][k] * c[j][k] for k in range(j))
+            c[i][j] = math.sqrt(s) if i == j else s / c[j][j]
+        w.append((x[i] - mean[i] - math.fsum(c[i][k] * w[k] for k in range(i))) / c[i][i])
+    logs = 2 * math.fsum(math.log(c[i][i]) for i in range(d))
+    return -repeats * (d * math.log(2 * math.pi) + logs + math.fsum(v * v for v in w)) / 2
+
+
+def test_a_careful_double_evaluation_meets_the_mvn_tolerances():
+    for spec, (x, mean, cov, repeats) in _mvn_points():
+        with mpmath.workdps(50):
+            exact = to_f64(
+                functions._mp_mvn_logpdf(mp(*x), mp(*mean), mp(*cov), mpmath.mpf(repeats))
+            )
+        got = _careful_mvn_logpdf(x, mean, cov, repeats)
+        assert _relative_error(got, exact) < 0.1 * spec.tolerance
