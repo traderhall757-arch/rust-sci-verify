@@ -20646,15 +20646,17 @@ def _clough_tocher_offset_grid():
 
 
 _BPOLY_COEFFICIENTS = tuple(((3301 * i + 407) % 1000) / 250 - 2 for i in range(21))
-_UNIT = (0.0, 1.0)
+_UNIT_INTERVAL = (0.0, 1.0)
 _UNIT_POINTS = (0.5, 0.2, 0.9, 0.03, 0.65, 0.0, 1.0)
 
 
 def _bpoly_grid():
-    cases = [(_BPOLY_COEFFICIENTS[: k + 1], _UNIT, _UNIT_POINTS) for k in (1, 2, 3, 5, 10, 20)]
+    cases = [
+        (_BPOLY_COEFFICIENTS[: k + 1], _UNIT_INTERVAL, _UNIT_POINTS) for k in (1, 2, 3, 5, 10, 20)
+    ]
     quintic = _BPOLY_COEFFICIENTS[:6]
-    cases += [(_times(quintic, s), _UNIT, _UNIT_POINTS) for s in ("1e-300", "1e300")]
-    cases += [(_plus(quintic, v), _UNIT, _UNIT_POINTS) for v in (1e4, 1e8)]
+    cases += [(_times(quintic, s), _UNIT_INTERVAL, _UNIT_POINTS) for s in ("1e-300", "1e300")]
+    cases += [(_plus(quintic, v), _UNIT_INTERVAL, _UNIT_POINTS) for v in (1e4, 1e8)]
     x = _CURVES["uneven5"][0]
     for breaks in (x, _times(x, "1e-100"), _times(x, "1e100"), _plus(x, 2.0**27)):
         points = (*_inner_points(breaks), *_outer_points(breaks))
