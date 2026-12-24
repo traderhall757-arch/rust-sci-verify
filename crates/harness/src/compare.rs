@@ -478,6 +478,31 @@ mod tests {
     }
 
     #[test]
+    fn undefined_elements_accept_nan_or_an_error_but_no_finite_value() {
+        // A whole-point pole whose result has a known length: one NaN per
+        // element (docs/conventions.md, array rule 3).
+        let line = r#"{"in":{"x":[0.5]},"mpmath":{"i":["nan","nan"],"p":["nan","nan"]},"scipy":{"i":["nan","nan"],"p":["nan","nan"]},"scale":{"p":[0.0,0.0]},"tags":["pole"]}"#;
+        let d = Dataset::parse(&crate::data::tests::array_text(line)).unwrap();
+        let c = |o: Outcome| classify(&o, &d.points[0], &d.header).0;
+        let nan = vec![f64::NAN; 2];
+        assert_eq!(
+            c(Outcome::Value(vec![nan.clone(), nan.clone()])),
+            Verdict::Convention
+        );
+        assert_eq!(c(Outcome::Error("constant".into())), Verdict::Convention);
+        // One finite element, a missing element and a panic are wrong.
+        assert_eq!(
+            c(Outcome::Value(vec![nan.clone(), vec![f64::NAN, 1.0]])),
+            Verdict::CrateWrong
+        );
+        assert_eq!(
+            c(Outcome::Value(vec![nan, vec![f64::NAN]])),
+            Verdict::CrateWrong
+        );
+        assert_eq!(c(Outcome::Panic("NaN".into())), Verdict::CrateWrong);
+    }
+
+    #[test]
     fn unstable_reference_is_skipped() {
         let mut p = point(0);
         p.tags = vec![Tag::UnstableReference];

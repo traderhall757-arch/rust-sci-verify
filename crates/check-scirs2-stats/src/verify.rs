@@ -10,7 +10,8 @@ use scirs2_stats::tests::ttest::{Alternative, ttest_1samp, ttest_ind};
 use scirs2_stats::traits::{ContinuousCDF, ContinuousDistribution, Distribution};
 use scirs2_stats::{
     ModeMethod, chi2_gof, chi2_independence, chi2_yates, iqr, iqr_simd, kendalltau, kurtosis,
-    linregress, mann_whitney, mode, pearsonr, skew, spearmanr, wilcoxon, wilcoxon_signed_rank,
+    linregress, mann_whitney, mode, normalize_inplace, pearsonr, skew, spearmanr, wilcoxon,
+    wilcoxon_signed_rank,
 };
 
 use crate::expected;
@@ -361,6 +362,19 @@ fn tukey_verdicts() -> Dataset {
         data.header.grid
     );
     data
+}
+
+/// The standard scores of `x` repeated `repeats` times with the population
+/// standard deviation (ddof 0): those of the first period, as in the dataset.
+fn standard_scores(p: &Point) -> Outcome {
+    let x = &p.inputs["x"];
+    // A whole number of at most 1e5 (the generator's grid).
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let mut z = Array1::from(x.repeat(p.scalar("repeats") as usize));
+    match normalize_inplace(&mut z.view_mut(), 0) {
+        Ok(()) => Outcome::Value(vec![z.iter().take(x.len()).copied().collect()]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
 }
 
 #[test]
@@ -920,6 +934,18 @@ fn scirs2_stats_matches_reference() {
             expected: &[Expected { finding: "205-scirs2-stats-tukey-hsd", points: expected::TUKEY_FLAG, },],
         }
         .run_on(tukey_verdicts(), |p| tukey_pair(p, |pair| f64::from(u8::from(pair.4)))),
+        Check {
+            function: "scirs2_stats::normalize_inplace (ddof 0)",
+            dataset: "zscore",
+            expected: &[Expected { finding: "223-scirs2-stats-normalize-inplace", points: expected::ZSCORE_SMALL, }, Expected { finding: "223-scirs2-stats-normalize-inplace", points: expected::ZSCORE_LARGE, }, Expected { finding: "223-scirs2-stats-normalize-inplace", points: expected::ZSCORE_LONG, },],
+        }
+        .run(standard_scores),
+        Check {
+            function: "scirs2_stats::normalize_inplace (ddof 0)",
+            dataset: "zscore_offset",
+            expected: &[Expected { finding: "223-scirs2-stats-normalize-inplace", points: expected::ZSCORE_OFFSET, },],
+        }
+        .run(standard_scores),
     ];
     finish("scirs2-stats", &results);
 }

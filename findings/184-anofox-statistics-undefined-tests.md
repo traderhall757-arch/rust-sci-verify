@@ -50,8 +50,8 @@ differences 0, 0, 0: V = 0.0, p = 1.0
 | differences 0, 0, 0 | 0, 1 | undefined (0 / 0) | 0, NaN |
 
 The rule is the one for poles in `docs/conventions.md`: where a function is undefined, NaN, an infinity or an error
-is accepted, a finite value is crate wrong (as in [finding 170](170-anofox-statistics-correlation-constant.md); question 6 for the owner in
-`docs/status.md` is about its severity).
+is accepted, a finite value is crate wrong (as in [finding 170](170-anofox-statistics-correlation-constant.md); high severity: question 6,
+decided 2026-12-24, in `docs/status.md`).
 
 ## Notes
 

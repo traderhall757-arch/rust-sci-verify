@@ -6,6 +6,7 @@ use sci_rs::signal::filter::design::{
 };
 use sci_rs::signal::filter::{lfilter_zi_dyn, sosfilt_dyn, sosfiltfilt_dyn};
 use sci_rs::signal::resample::resample;
+use sci_rs::stats::zscore;
 
 use crate::expected;
 
@@ -111,6 +112,18 @@ fn fourier_resample(p: &Point) -> Outcome {
     Outcome::Value(vec![resample(&p.inputs["x"], num)])
 }
 
+/// `scipy.stats.zscore` of `x` repeated `repeats` times: the scores of the
+/// first period, as in the dataset.
+fn standard_scores(p: &Point) -> Outcome {
+    let x = &p.inputs["x"];
+    // A whole number of at most 1e5 (the generator's grid).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let sample = x.repeat(p.scalar("repeats") as usize);
+    let z: Vec<f64> = zscore(sample.iter()).collect();
+    assert_eq!(z.len(), sample.len(), "one score per value");
+    Outcome::Value(vec![z[..x.len()].to_vec()])
+}
+
 /// Per point, for the checks run in child processes: none of these calls
 /// takes more than milliseconds.
 const TIME_LIMIT: Duration = Duration::from_secs(20);
@@ -170,6 +183,34 @@ fn sci_rs_matches_reference() {
             }],
         }
         .run(fourier_resample),
+        Check {
+            function: "sci_rs::stats::zscore",
+            dataset: "zscore",
+            expected: &[
+                Expected {
+                    finding: "106-sci-rs-zscore",
+                    points: expected::ZSCORE_SIZE,
+                },
+                Expected {
+                    finding: "106-sci-rs-zscore",
+                    points: expected::ZSCORE_LONG,
+                },
+                Expected {
+                    finding: "106-sci-rs-zscore",
+                    points: expected::ZSCORE_CONSTANT,
+                },
+            ],
+        }
+        .run(standard_scores),
+        Check {
+            function: "sci_rs::stats::zscore",
+            dataset: "zscore_offset",
+            expected: &[Expected {
+                finding: "106-sci-rs-zscore",
+                points: expected::ZSCORE_OFFSET,
+            }],
+        }
+        .run(standard_scores),
     ];
     finish("sci-rs", &results);
 }

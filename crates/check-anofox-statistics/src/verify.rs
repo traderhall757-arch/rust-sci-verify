@@ -3,8 +3,8 @@ use anofox_statistics::correlation::{
     CorrelationResult, KendallVariant, kendall, pearson, spearman,
 };
 use anofox_statistics::{
-    Alternative, TTestKind, TTestResult, mann_whitney_u, ptukey, qtukey, t_test, t_test_one_sample,
-    wilcoxon_signed_rank,
+    Alternative, TTestKind, TTestResult, mann_whitney_u, ptukey, qtukey, rank, t_test,
+    t_test_one_sample, wilcoxon_signed_rank,
 };
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 
@@ -173,6 +173,21 @@ fn mann_whitney(p: &Point) -> Outcome {
     let (correction, exact) = ((1.5..2.5).contains(&method), method < 1.5);
     let r = mann_whitney_u(x, y, alternative(p), correction, exact, None, None);
     statistic_and_p_value(r.map(|r| (r.statistic, r.p_value)))
+}
+
+/// The points of the `rankdata` dataset with average ranks for ties, the
+/// crate's only method. The report counts only these points, and its grid line says so.
+fn average_ranks() -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "rankdata").expect("rankdata");
+    data.points.retain(|p| p.scalar("method") == 0.0);
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points of the rankdata grid with method 0 (average), {} of its points: the crate \
+         has no other method. The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
 }
 
 #[test]
@@ -404,6 +419,15 @@ fn anofox_statistics_matches_reference() {
             }],
         }
         .run_on(chosen_method(), mann_whitney),
+        Check {
+            function: "anofox_statistics::rank",
+            dataset: "rankdata",
+            expected: &[],
+        }
+        .run_on(average_ranks(), |p| match rank(&p.inputs["x"]) {
+            Ok(ranks) => Outcome::Value(vec![ranks]),
+            Err(e) => Outcome::Error(e.to_string()),
+        }),
     ];
     finish("anofox-statistics", &results);
 }

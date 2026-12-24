@@ -48838,3 +48838,65 @@ pub(crate) const T_INTERVAL: &[&[f64]] = &[
     &[0.9999999999999989, 1000000.0, 0.0, 1.0],
     &[0.9999999999999989, 1000000.0, 10.0, 2.0],
 ];
+
+/// `ranks` on `rankdata` (finding 089): the average, min and max ranks of the 4 samples with a
+/// repeated infinity. Inputs: the sample, then the method code.
+pub(crate) const RANKDATA_INFINITY: &[&[f64]] = &[
+    &[f64::INFINITY, f64::INFINITY, 0.0],
+    &[f64::INFINITY, f64::INFINITY, 1.0],
+    &[f64::INFINITY, f64::INFINITY, 2.0],
+    &[f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0, 0.0],
+    &[f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0, 1.0],
+    &[f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0, 2.0],
+    &[1.0, f64::INFINITY, 1.0, f64::INFINITY, f64::INFINITY, 0.0],
+    &[1.0, f64::INFINITY, 1.0, f64::INFINITY, f64::INFINITY, 1.0],
+    &[1.0, f64::INFINITY, 1.0, f64::INFINITY, f64::INFINITY, 2.0],
+    &[
+        f64::INFINITY,
+        1.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        2.0,
+        f64::NEG_INFINITY,
+        0.0,
+    ],
+    &[
+        f64::INFINITY,
+        1.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        2.0,
+        f64::NEG_INFINITY,
+        1.0,
+    ],
+    &[
+        f64::INFINITY,
+        1.0,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        2.0,
+        f64::NEG_INFINITY,
+        2.0,
+    ],
+];
+
+/// `ranks` on `rankdata` (finding 089): every method on the 4 samples with NaN. It panics, and gives
+/// rank 1 to a single NaN.
+pub(crate) const RANKDATA_NAN: &[&[f64]] = &[
+    &[f64::NAN, 0.0],
+    &[f64::NAN, 1.0],
+    &[f64::NAN, 2.0],
+    &[f64::NAN, 3.0],
+    &[1.0, f64::NAN, 0.5, 0.0],
+    &[1.0, f64::NAN, 0.5, 1.0],
+    &[1.0, f64::NAN, 0.5, 2.0],
+    &[1.0, f64::NAN, 0.5, 3.0],
+    &[f64::NAN, f64::NAN, 1.0, 0.0],
+    &[f64::NAN, f64::NAN, 1.0, 1.0],
+    &[f64::NAN, f64::NAN, 1.0, 2.0],
+    &[f64::NAN, f64::NAN, 1.0, 3.0],
+    &[f64::INFINITY, f64::NAN, f64::INFINITY, 0.0],
+    &[f64::INFINITY, f64::NAN, f64::INFINITY, 1.0],
+    &[f64::INFINITY, f64::NAN, f64::INFINITY, 2.0],
+    &[f64::INFINITY, f64::NAN, f64::INFINITY, 3.0],
+];

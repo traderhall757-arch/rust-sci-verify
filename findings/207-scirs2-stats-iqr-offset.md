@@ -44,7 +44,7 @@ The first sample is exact at every offset, so its range is 0.5625 at each. The s
 ## Notes
 
 - Root cause: `src/dispersion.rs:399-416` rounds each interpolated quartile to a double near the data's size before `iqr` subtracts them (line 205), so the range is off by up to about |x| 2^-53. (x_c - x_a) + w3 (x_d - x_c) - w1 (x_b - x_a), with the four values around the quartiles, loses nothing.
-  Judged strictly, as findings 185 and 191 (question 7 for the owner in `docs/status.md`, until decided).
+  Judged strictly, as findings 185 and 191 (owner, 2026-12-24, question 7 in `docs/status.md`).
 - Checklist step 2 (part 101): `_mp_iqr` in `reference/rsv_reference/functions.py` (exact order statistics and weights in fractions), tested in
   `reference/tests/test_functions.py` against the standard library's inclusive quartiles, definitions by counting the values below and by comparing every
   index's distance, SciPy's documented example, and a plain double evaluation from differences that stays inside the tolerance at every offset and scale.

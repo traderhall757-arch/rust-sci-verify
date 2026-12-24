@@ -13,7 +13,9 @@ use statrs::distribution::{
     Weibull,
 };
 use statrs::function::{beta, erf, factorial, gamma, logistic};
-use statrs::statistics::{Accumulate, Distribution, OnlineSkewness, Statistics};
+use statrs::statistics::{
+    Accumulate, Data, Distribution, OnlineSkewness, OrderStatistics, RankTieBreaker, Statistics,
+};
 use statrs::stats_tests::anderson_darling::anderson_darling;
 use statrs::stats_tests::chisquare::chisquare;
 use statrs::stats_tests::f_oneway::f_oneway;
@@ -505,6 +507,18 @@ fn online_skewness(p: &harness::Point) -> Outcome {
 fn geometric_mean(p: &harness::Point) -> Outcome {
     let repeats = usize::try_from(count(p.scalar("repeats"))).expect("at most 1e6");
     Outcome::scalar(p.inputs["x"].repeat(repeats).geometric_mean())
+}
+
+/// The ranks of `x` with the dataset's method code (`_RANK_METHODS` in
+/// `reference/rsv_reference/functions.py`) as the crate's tie breaker.
+fn ranks(p: &harness::Point) -> Outcome {
+    let tie_breaker = match p.scalar("method") {
+        0.0 => RankTieBreaker::Average,
+        1.0 => RankTieBreaker::Min,
+        2.0 => RankTieBreaker::Max,
+        _ => RankTieBreaker::First,
+    };
+    Outcome::Value(vec![Data::new(p.inputs["x"].clone()).ranks(tie_breaker)])
 }
 
 #[test]
@@ -1870,6 +1884,21 @@ fn statrs_matches_reference() {
             }],
         }
         .run(online_skewness),
+        Check {
+            function: "statrs::statistics::OrderStatistics::ranks",
+            dataset: "rankdata",
+            expected: &[
+                Expected {
+                    finding: "089-statrs-ranks",
+                    points: expected::RANKDATA_INFINITY,
+                },
+                Expected {
+                    finding: "089-statrs-ranks",
+                    points: expected::RANKDATA_NAN,
+                },
+            ],
+        }
+        .run(ranks),
         Check {
             function: "statrs::statistics::Statistics::geometric_mean",
             dataset: "gmean",

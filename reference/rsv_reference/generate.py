@@ -170,9 +170,11 @@ def record(spec: Spec, args: tuple[Arg, ...]) -> dict:
     arrays = spec.array_outputs()
     pole = POLE in tags
     if pole:
-        # The whole point is undefined: an array output has no elements, a
-        # scalar output is NaN (docs/conventions.md, arrays, shared rule 3).
-        exact = tuple(() if o in arrays else (math.nan,) for o in spec.outputs)
+        # The whole point is undefined: an array output has no elements, or NaN
+        # for each where its length is known, and a scalar output is NaN
+        # (docs/conventions.md, arrays, shared rule 3).
+        n = spec.undefined_length(*args) if spec.undefined_length else 0
+        exact = tuple((math.nan,) * (n if o in arrays else 1) for o in spec.outputs)
     else:
         exact, stable = mpmath_value(spec, args)
         if not stable:
@@ -193,7 +195,9 @@ def record(spec: Spec, args: tuple[Arg, ...]) -> dict:
     }
     if spec.scale_fn is not None:
         rec["scale"] = (
-            {name: [] for name, _ in spec.scale_formulas} if pole else scales(spec, args, exact)
+            {name: [0.0] * n for name, _ in spec.scale_formulas}
+            if pole
+            else scales(spec, args, exact)
         )
     if tags:
         rec["tags"] = sorted(tags)

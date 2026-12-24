@@ -232,6 +232,22 @@ def test_undefined_array_points_record_empty_outputs():
     assert rec["mpmath"]["y"] == ["nan"] and rec["scipy"]["y"] == ["nan"]
 
 
+def test_undefined_array_points_of_known_length_record_nan_elements():
+    # Where each element is undefined but their number is known (constant data
+    # under zscore), every array element is NaN with scale 0; a scalar stays NaN.
+    spec = _array_spec(
+        outputs=("idx", "val", "y"),
+        input_tags=lambda x: [POLE],
+        undefined_length=lambda x: len(x),
+        scipy_fn=lambda x: ([math.nan] * len(x), [1.0] * len(x), 7.0),
+    )
+    rec = record(spec, ((0.5, 0.5),))
+    assert rec["mpmath"] == {"idx": ["nan"] * 2, "val": ["nan"] * 2, "y": ["nan"]}
+    assert rec["scale"] == {"val": [0.0, 0.0]}
+    assert rec["scipy"] == {"idx": ["nan"] * 2, "val": [1.0, 1.0], "y": [7.0]}
+    assert rec["tags"] == [POLE]
+
+
 def test_untagged_nan_element_is_rejected():
     spec = _array_spec(mpmath_fn=lambda x: ([0], [mpmath.nan]), scale_fn=lambda x: {"val": [1.0]})
     with pytest.raises(ValueError, match="untagged"):

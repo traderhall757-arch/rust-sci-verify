@@ -44,8 +44,8 @@ subtracts a common value first and is right at every offset.
 
 ## Notes
 
-- Root cause: as in [finding 185](185-anofox-statistics-t-test-offset.md): `src/tests/ttest.rs` subtracts two rounded means (question 7 for the owner in `docs/status.md`: judged strictly until
-  decided).
+- Root cause: as in [finding 185](185-anofox-statistics-t-test-offset.md): `src/tests/ttest.rs` subtracts two rounded means (such data are judged strictly: owner, 2026-12-24,
+  question 7 in `docs/status.md`).
 - Checklist step 2 (part 98): `_mp_ttest_ind` in `reference/rsv_reference/functions.py` (t^2 and the degrees of freedom in exact fractions),
   tested in `reference/tests/test_functions.py` against uncentred power sums of the samples written out in full, the integral of the t
   density, the one-way analysis of variance (F = t^2) and a plain double evaluation that stays inside the tolerance at every

@@ -11732,3 +11732,159 @@ def test_a_careful_double_evaluation_meets_the_mvn_tolerances():
             )
         got = _careful_mvn_logpdf(x, mean, cov, repeats)
         assert _relative_error(got, exact) < 0.1 * spec.tolerance
+
+
+# --- ranks and standard scores (part 103) ------------------------------------------
+
+
+def test_rankdata_matches_sorting_and_scipy():
+    # The arbiter counts; here the sample is sorted and tied places are shared out.
+    import scipy.stats as st
+
+    seen = 0
+    for x, method in _untagged(functions.RANKDATA):
+        places = {}
+        order = sorted(range(len(x)), key=lambda i: x[i])  # stable
+        for place, i in enumerate(order, start=1):
+            places.setdefault(x[i], []).append((place, i))
+        want = [0.0] * len(x)
+        for group in places.values():
+            for place, i in group:
+                want[i] = {
+                    0.0: sum(p for p, _ in group) / len(group),
+                    1.0: group[0][0],
+                    2.0: group[-1][0],
+                    3.0: place,
+                }[method]
+        got = [float(r) for r in functions._mp_rankdata(mp(*x), method)]
+        assert got == want
+        assert got == list(st.rankdata(x, method=functions._RANK_METHODS[int(method)]))
+        if method in (0.0, 3.0):
+            assert sum(got) == len(x) * (len(x) + 1) / 2
+        seen += 1
+    assert seen == 4 * 17
+    # By hand: finding 089's sample [inf, 1, inf, -inf, 2, -inf].
+    x = mp(math.inf, 1, math.inf, -math.inf, 2, -math.inf)
+    assert functions._mp_rankdata(x, 0.0) == [5.5, 3, 5.5, 1.5, 4, 1.5]
+    assert functions._mp_rankdata(x, 1.0) == [5, 3, 5, 1, 4, 1]
+    assert functions._mp_rankdata(x, 2.0) == [6, 3, 6, 2, 4, 2]
+    assert functions._mp_rankdata(x, 3.0) == [5, 3, 6, 1, 4, 2]
+
+
+def test_samples_without_ranks_or_scores_are_tagged():
+    tagged = [x for x, _ in functions.RANKDATA.grid() if functions.RANKDATA.input_tags(x, 0.0)]
+    assert len(tagged) == 16 and all(any(math.isnan(v) for v in x) for x in tagged)
+    spec = functions.ZSCORE
+    assert [p for p in spec.grid() if spec.input_tags(*p)] == list(functions._ZSCORE_CONSTANT)
+    offset = functions.ZSCORE_OFFSET
+    assert not any(offset.input_tags(*p) for p in offset.grid())
+    for s in (functions.RANKDATA, spec):
+        assert all(s.undefined_length(*p) == len(p[0]) for p in s.grid())
+
+
+def _zscore_points():
+    return [p for s in (functions.ZSCORE, functions.ZSCORE_OFFSET) for p in _untagged(s)]
+
+
+def test_zscore_matches_pairwise_differences_and_its_invariants():
+    for x, repeats in _zscore_points():
+        with mpmath.workdps(60):
+            z = functions._mp_zscore(mp(*x), repeats)
+            # Without a mean: d_i = mean_j (x_i - x_j), and the variance is half the mean
+            # squared difference of all pairs. Exact in integers of the common step.
+            xs = [Fraction(v) for v in x]
+            n = len(xs)
+            total, squares = sum(xs), sum(v * v for v in xs)
+            pairs = 2 * n * squares - 2 * total * total  # sum_ij (x_i - x_j)^2
+            if n <= 10:
+                assert pairs == sum((a - b) ** 2 for a in xs for b in xs)
+            var = functions._mp_fraction(pairs / (2 * n * n))
+            for v, got in zip(xs, z, strict=True):
+                want = functions._mp_fraction(sum(v - w for w in xs) / n) / mpmath.sqrt(var)
+                assert abs(got - want) <= mpmath.mpf(10) ** -50
+            assert abs(mpmath.fsum(z)) <= mpmath.mpf(10) ** -50
+            assert close(mpmath.fsum(v * v for v in z), n, digits=50)
+    with mpmath.workdps(50):
+        # Whole numbers by hand: 0, 1, 10 has mean 11/3 and variance 182/9; neither a
+        # shift, a scale nor a repeated sample changes a score, and a sign turns it.
+        want = [mpmath.mpf(3 * v - 11) / mpmath.sqrt(182) for v in (0, 1, 10)]
+        for x in ((0, 1, 10), (2**30, 2**30 + 1, 2**30 + 10), (0, 2.0**-900, 10 * 2.0**-900)):
+            got = functions._mp_zscore(mp(*x), 1.0)
+            assert all(close(a, b) for a, b in zip(got, want, strict=True))
+        assert functions._mp_zscore(mp(0, 1, 10) * 4, 1.0)[:3] == functions._mp_zscore(
+            mp(0, 1, 10), 4.0
+        )
+        negated = functions._mp_zscore(mp(0, -1, -10), 1.0)
+        assert all(close(-a, b) for a, b in zip(negated, want, strict=True))
+
+
+def test_zscore_scale_bounds_a_careful_double_evaluation():
+    # Rule C's scale: scaled deviations with a second pass stay within 2^-51 of it at
+    # every scale, offset and length. A single pass does not, far from 0.
+    single = []
+    for x, repeats in _zscore_points():
+        d, mean, k = _scaled_deviations(x)
+        once = [math.ldexp(v, -k) - mean for v in x]
+        with mpmath.workdps(50):
+            exact = [to_f64(v) for v in functions._mp_zscore(mp(*x), repeats)]
+            scales = functions._zscore_scales(x, repeats)["z"]
+            mean_abs = mpmath.fsum(abs(v) for v in functions._mp_zscore(mp(*x), 1.0)) / len(x)
+        for r, s in zip(exact, scales, strict=True):
+            assert _relative_error(s, float(abs(r) + mean_abs)) < 1e-15
+        errors = []
+        for dev in (d, once):
+            sd = math.sqrt(math.fsum(v * v for v in dev) / len(dev))
+            errors.append(
+                max(
+                    abs(v / sd - r) / max(abs(r), s)
+                    for v, r, s in zip(dev, exact, scales, strict=True)
+                )
+            )
+        assert errors[0] < 2.0**-51
+        single.append((errors[1], x))
+    worst, x = max(single)
+    assert 1e-9 < worst < 1e-6 and x[0] > 9e7
+
+
+def test_zscore_careful_evaluation_of_long_samples():
+    # The repeated samples in full: repeating changes no exact score, and scaled
+    # deviations with a second pass and compensated sums keep the bound.
+    lengths = set()
+    for x, repeats in _zscore_points():
+        if repeats in (1.0, 1e5):
+            continue
+        with mpmath.workdps(50):
+            exact = [to_f64(v) for v in functions._mp_zscore(mp(*x), 1.0)]
+            if repeats == 100.0:
+                full = functions._mp_zscore(mp(*x) * 100, 1.0)
+                assert [to_f64(v) for v in full] == exact * 100
+        d, _, _ = _scaled_deviations(list(x) * int(repeats))
+        sd = math.sqrt(math.fsum(v * v for v in d) / len(d))
+        scales = functions._zscore_scales(x, repeats)["z"]
+        for v, r, s in zip(d[: len(x)], exact, scales, strict=True):
+            assert abs(v / sd - r) <= 2.0**-51 * max(abs(r), s)
+        lengths.add(len(d))
+    assert lengths == {300, 700, 30_000, 70_000}
+
+
+def test_zscore_scipy_columns_are_as_the_tolerance_reasons_say():
+    for name, count, worst in (("zscore", 14, None), ("zscore_offset", 34, 8.9e-8)):
+        lines = (DATA_DIR / f"{name}.jsonl").read_text().splitlines()
+        head, points = json.loads(lines[0]), [json.loads(v) for v in lines[1:]]
+        failing = []
+        for p in points:
+            z, scipy = p["mpmath"]["z"], [float(v) for v in p["scipy"]["z"]]
+            if "tags" in p:
+                assert all(math.isnan(v) for v in scipy)
+                continue
+            error = max(
+                abs(a - b) / max(abs(b), s) if math.isfinite(a) else math.inf
+                for a, b, s in zip(scipy, z, p["scale"]["z"], strict=True)
+            )
+            if error > head["tolerance"]["rel"]:
+                failing.append((error, max(abs(v) for v in p["in"]["x"])))
+        assert len(failing) == count
+        if worst is None:
+            assert all(size < 1e-158 or size > 1e158 for _, size in failing)
+        else:
+            assert _relative_error(max(failing)[0], worst) < 0.01
