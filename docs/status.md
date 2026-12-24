@@ -3446,7 +3446,7 @@ _Updated at the end of every session. Start here._
     crate's exact pin holds sci-rs and statrs back as well, so the weekly job
     does not try new releases of these. Nothing went to any other project;
     next finding number still 247.
-  - **Part 112** (this PR): the first part of the scirs2-signal patch.
+  - **Part 112** ([PR #137](https://github.com/traderhall757-arch/rust-sci-verify/pull/137), merged): the first part of the scirs2-signal patch.
     `fixes/scirs2-signal/` (one patch against 0.6.6) and the new fix crate
     `crates/scirs2-signal-fix`, whose files have the paths of the upstream files so
     that parts 113 and 114 can add theirs; checked in
@@ -3473,6 +3473,24 @@ _Updated at the end of every session. Start here._
     the coarse I0 remain (finding 092, "Fix"); the weekly job's lead above now holds for scirs2-signal
     too, through the fix crate's exact pins. `docs/roadmap.md` has Milestones 14 and 15 now (owner,
     2026-12-24). Nothing went to any other project; next finding number 248, next question 17.
+  - **Part 113** (this PR): `savgol_filter` and `resample_poly` in the scirs2-signal patch, which
+    stays one patch (its file has a new name). **Fixed in full:** 099 (`savgol_filter`: 60 of 70
+    points failed, now none, worst 5.3e-16) and 146 (`resample_poly`: 222 of 319, now none, worst
+    1.1e-16). The weights of `savgol_coeffs` come from orthonormal polynomials (Forsythe 1957;
+    Brubeck, Nakatsukasa and Trefethen 2021) for every window, order, derivative, spacing and
+    position. **New finding 248** (high, approved, fixed too): `resample_poly` never takes a
+    cutoff below 0.01, so its filter is wrong for factors above 100 (above 90 with its default), such
+    as 44,100 to 48,000 Hz. No dataset holds such a factor (their pairs go up to 5); a test in
+    `crates/check-scirs2-signal/src/fix.rs` shows the release wrong and the fix right.
+    **Off the grid** (seeds 11301 to 11307, 24801): 1,800 signals for `savgol_filter` against exact
+    fractions, 300 sets of weights, 1,020 signals for `resample_poly` against mpmath and 798
+    against SciPy: none wrong (the release: 1,339, 288, 703 and 610). scirs2-signal's own unit tests
+    pass (1,855, of them 6 new in this part, none changed). **What users notice:** see
+    `fixes/README.md`. No dataset, tolerance or gap changed (total 932.6). Not covered: even windows,
+    which the crate refuses and SciPy allows. **Leads, not taken up:** the crate's second Savitzky-Golay
+    filter, `parallel_filtering_v2::parallel_savgol_filter`, gives its result half a window late (finding
+    099, "Notes"); the default filter of `resample_poly` is too short for strong downsampling (finding 146,
+    "Notes"). Nothing went to any other project; next finding number 249, next question 17.
 
 ## Next
 
@@ -3557,7 +3575,8 @@ _Updated at the end of every session. Start here._
      above, "Milestone 10 in sum"). Part 103, the first of Milestone 11 (array
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done** except finding 144 (question 16), and part 112 (scirs2-signal `hilbert`, windows,
-     `detrend`) is **done**. **Next:** part 113 (`savgol_filter`, `resample_poly`, in the same patch).
+     `detrend`) and part 113 (`savgol_filter`, `resample_poly`) are **done**. **Next:** part 114
+     (filter design, in the same patch).
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
      135) and 15 (parts 136 to 142).

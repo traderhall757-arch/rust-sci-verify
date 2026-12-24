@@ -46,7 +46,7 @@ of the allowance.
 
 ## Fix
 
-Milestone 12, part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-s-length-nine-windows-and-detrend-s-mean.patch), held,
+Milestone 12, part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol_filter-and-resamp.patch), held,
 not submitted (rule 8). The sums of the constant and the linear type are pairwise,
 in blocks of 128 terms (Higham 1993), and `detrend_axis` calls `detrend` for both.
 Checked as `scirs2_signal_fix::detrend::detrend` and `detrend_axis` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)): all 274

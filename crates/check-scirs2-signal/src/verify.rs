@@ -1,5 +1,6 @@
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 use scirs2_signal::detrend::detrend;
+use scirs2_signal::error::SignalResult;
 use scirs2_signal::filter::{cheby2, firwin, frequency_response, lfilter, tf_to_zpk};
 use scirs2_signal::hilbert::hilbert;
 use scirs2_signal::resampling::{ResamplingConfig, WindowType, resample_poly};
@@ -169,8 +170,21 @@ fn linear_filter(p: &Point) -> Outcome {
 const SG_MODES: [&str; 5] = ["interp", "mirror", "constant", "nearest", "wrap"];
 
 /// `scipy.signal.savgol_filter(x, window_length, polyorder, deriv, delta,
-/// mode, cval)` on the crate's `savgol_filter` with every option given.
-fn savitzky_golay(p: &Point) -> Outcome {
+/// mode, cval)` on a function with the crate's `savgol_filter`'s arguments, every
+/// option given.
+#[allow(clippy::type_complexity)]
+pub(crate) fn savitzky_golay(
+    p: &Point,
+    filter: fn(
+        &[f64],
+        usize,
+        usize,
+        Option<usize>,
+        Option<f64>,
+        Option<&str>,
+        Option<f64>,
+    ) -> SignalResult<Vec<f64>>,
+) -> Outcome {
     // The window, order, derivative and mode code are small whole numbers
     // (checked by the generator).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -180,7 +194,7 @@ fn savitzky_golay(p: &Point) -> Outcome {
         p.scalar("deriv") as usize,
         p.scalar("mode") as usize,
     );
-    match savgol_filter(
+    outcome(filter(
         &p.inputs["x"],
         window,
         order,
@@ -188,10 +202,7 @@ fn savitzky_golay(p: &Point) -> Outcome {
         Some(p.scalar("delta")),
         Some(SG_MODES[mode]),
         Some(p.scalar("cval")),
-    ) {
-        Ok(y) => Outcome::Value(vec![y]),
-        Err(e) => Outcome::Error(e.to_string()),
-    }
+    ))
 }
 
 /// Greatest common divisor, to reduce up/down as both libraries do.
@@ -199,28 +210,34 @@ fn gcd(a: usize, b: usize) -> usize {
     if b == 0 { a } else { gcd(b, a % b) }
 }
 
-/// `scipy.signal.resample_poly(x, up, down)` on the crate's
-/// `resampling::resample_poly(x, up, down, config)`, configured with SciPy's
-/// default filter: cutoff 1/max(up, down) of Nyquist (`cutoff` 1.0, which the
-/// crate divides by the larger factor), a Kaiser window with beta 5.0, and
-/// 2·10·max + 1 taps. The crate makes 2·half·up + 1 taps, so `half` is
-/// 10·max/up after reducing up/down, a whole number at every dataset pair.
-fn polyphase_resample(p: &Point) -> Outcome {
-    // The factors are small whole numbers (checked by the generator).
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let (up, down) = (p.scalar("up") as usize, p.scalar("down") as usize);
+/// SciPy's default filter for `resample_poly`, as the crate's configuration: cutoff
+/// 1/max(up, down) of Nyquist (`cutoff` 1.0, which the crate divides by the larger
+/// factor), a Kaiser window with beta 5.0, and 2·10·max + 1 taps. The crate makes
+/// 2·half·up + 1 taps, so `half` is 10·max/up after reducing up/down, a whole number
+/// at every dataset pair.
+pub(crate) fn scipy_filter(up: usize, down: usize) -> ResamplingConfig {
     let g = gcd(up, down);
     let (pu, qd) = (up / g, down / g);
-    let config = ResamplingConfig {
+    ResamplingConfig {
         cutoff: 1.0,
         window: WindowType::Kaiser { beta: 5.0 },
         filter_half_length: Some(10 * pu.max(qd) / pu),
         ..ResamplingConfig::default()
-    };
-    match resample_poly(&p.inputs["x"], up, down, Some(&config)) {
-        Ok(y) => Outcome::Value(vec![y]),
-        Err(e) => Outcome::Error(e.to_string()),
     }
+}
+
+/// `scipy.signal.resample_poly(x, up, down)` on a function with the arguments of the
+/// crate's `resampling::resample_poly(x, up, down, config)`.
+#[allow(clippy::type_complexity)]
+pub(crate) fn polyphase_resample(
+    p: &Point,
+    resample: fn(&[f64], usize, usize, Option<&ResamplingConfig>) -> SignalResult<Vec<f64>>,
+) -> Outcome {
+    // The factors are small whole numbers (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (up, down) = (p.scalar("up") as usize, p.scalar("down") as usize);
+    let config = scipy_filter(up, down);
+    outcome(resample(&p.inputs["x"], up, down, Some(&config)))
 }
 
 #[test]
@@ -312,7 +329,7 @@ fn scirs2_signal_matches_reference() {
                 points: expected::SAVGOL_FILTER,
             }],
         }
-        .run(savitzky_golay),
+        .run(|p| savitzky_golay(p, savgol_filter)),
         Check {
             function: "scirs2_signal::resampling::resample_poly",
             dataset: "resample_poly",
@@ -321,7 +338,7 @@ fn scirs2_signal_matches_reference() {
                 points: expected::RESAMPLE_POLY,
             }],
         }
-        .run(polyphase_resample),
+        .run(|p| polyphase_resample(p, resample_poly)),
     ];
     finish("scirs2-signal", &results);
 }

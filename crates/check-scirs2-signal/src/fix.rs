@@ -7,9 +7,15 @@ use harness::{Check, Outcome, Point, finish};
 use scirs2_core::ndarray::Array2;
 use scirs2_signal::detrend::detrend as release_detrend;
 use scirs2_signal::error::SignalResult;
+use scirs2_signal::resampling::{
+    ResamplingConfig, ResamplingQuality, WindowType, resample_poly as release_resample_poly,
+};
+use scirs2_signal::savgol_filter as release_savgol_filter;
 use scirs2_signal::window as release;
 use scirs2_signal_fix::detrend::{detrend, detrend_axis};
 use scirs2_signal_fix::hilbert::hilbert;
+use scirs2_signal_fix::resampling::resample_poly;
+use scirs2_signal_fix::savgol::{savgol_coeffs, savgol_filter};
 use scirs2_signal_fix::window::families::cosine::{barthann, cosine, nuttall};
 use scirs2_signal_fix::window::families::exponential::{
     kaiser as family_kaiser, sinc_window, tukey,
@@ -17,7 +23,10 @@ use scirs2_signal_fix::window::families::exponential::{
 use scirs2_signal_fix::window::families::triangular::{bartlett, parzen, triang};
 use scirs2_signal_fix::window::{get_window, get_window_with_params, kaiser};
 
-use crate::verify::{KAISER_BETA, WINDOWS, outcome, window_inputs, window_points};
+use crate::verify::{
+    KAISER_BETA, WINDOWS, outcome, polyphase_resample, savitzky_golay, scipy_filter, window_inputs,
+    window_points,
+};
 
 /// The dataset's type codes.
 fn detrend_type(p: &Point) -> &'static str {
@@ -36,7 +45,7 @@ fn at(p: &Point, window: impl Fn(usize, bool) -> SignalResult<Vec<f64>>) -> Outc
 }
 
 /// Every point passes, so no expected failures are listed. The bounds are the
-/// verified accuracy documented in `scirs2_signal_fix`; the tolerance of all three
+/// verified accuracy documented in `scirs2_signal_fix`; the tolerance of all five
 /// datasets is 1e-13.
 #[test]
 fn scirs2_signal_fix_matches_reference() {
@@ -158,6 +167,18 @@ fn scirs2_signal_fix_matches_reference() {
             assert_eq!(down.as_ref().ok(), across.as_ref().ok());
             outcome(down)
         }),
+        Check {
+            function: "scirs2_signal_fix::savgol::savgol_filter",
+            dataset: "savgol_filter",
+            expected: &[],
+        }
+        .run(|p| savitzky_golay(p, savgol_filter)),
+        Check {
+            function: "scirs2_signal_fix::resampling::resample_poly",
+            dataset: "resample_poly",
+            expected: &[],
+        }
+        .run(|p| polyphase_resample(p, resample_poly)),
     ];
     finish("scirs2-signal-fix", &results);
     for result in &results {
@@ -451,4 +472,484 @@ fn the_analytic_signal_of_nothing_and_of_single_precision() {
     );
     let single = hilbert(&[1.0f32, -2.0, 0.5]).expect("a signal");
     assert_eq!(single, hilbert(&[1.0, -2.0, 0.5]).expect("a signal"));
+}
+
+/// Largest |v - e| of two lists of one length.
+fn distance(v: &[f64], e: &[f64]) -> f64 {
+    assert_eq!(v.len(), e.len(), "{v:?} {e:?}");
+    v.iter()
+        .zip(e)
+        .map(|(v, e)| (v - e).abs())
+        .fold(0.0, f64::max)
+}
+
+/// The weights themselves, which no dataset holds, are the exact fractions of the
+/// reference's rational least squares (`_sg_weights` in
+/// `reference/rsv_reference/functions.py`), also at other positions than the middle.
+#[test]
+fn savgol_weights_are_the_exact_fractions() {
+    // Window, order, derivative, spacing, position; numerators in the order of the
+    // samples, and denominator.
+    type Case<'a> = (usize, usize, usize, f64, Option<f64>, &'a [f64], f64);
+    let cases: [Case; 10] = [
+        (1, 0, 0, 1.0, None, &[1.0], 1.0),
+        (3, 1, 0, 1.0, None, &[1.0, 1.0, 1.0], 3.0),
+        (5, 2, 0, 1.0, None, &[-3.0, 12.0, 17.0, 12.0, -3.0], 35.0),
+        (5, 2, 0, 1.0, Some(0.0), &[31.0, 9.0, -3.0, -5.0, 3.0], 35.0),
+        (
+            5,
+            2,
+            0,
+            1.0,
+            Some(2.5),
+            &[-6.0, 11.0, 18.0, 15.0, 2.0],
+            40.0,
+        ),
+        (5, 2, 1, 0.25, None, &[-4.0, -2.0, 0.0, 2.0, 4.0], 5.0),
+        (5, 2, 2, 1.0, None, &[2.0, -1.0, -2.0, -1.0, 2.0], 7.0),
+        (
+            5,
+            4,
+            3,
+            2.0,
+            Some(4.0),
+            &[3.0, -14.0, 24.0, -18.0, 5.0],
+            16.0,
+        ),
+        (
+            7,
+            3,
+            1,
+            1.0,
+            Some(0.75),
+            &[-2429.0, 629.0, 1421.0, 864.0, -125.0, -629.0, 269.0],
+            4032.0,
+        ),
+        (
+            9,
+            5,
+            3,
+            1.0,
+            None,
+            &[
+                100.0, -457.0, 256.0, 459.0, 0.0, -459.0, -256.0, 457.0, -100.0,
+            ],
+            1144.0,
+        ),
+    ];
+    for (window, order, deriv, delta, position, numerators, denominator) in cases {
+        let expected: Vec<f64> = numerators.iter().map(|n| n / denominator).collect();
+        let weights = |convolution| {
+            savgol_coeffs(
+                window,
+                order,
+                Some(deriv),
+                Some(delta),
+                position,
+                Some(convolution),
+            )
+            .expect("weights")
+            .to_vec()
+        };
+        let mut samples = weights(false);
+        let error = distance(&samples, &expected);
+        assert!(
+            error <= 2e-15,
+            "{window} {order} {deriv}: {samples:?} {error:e}"
+        );
+        samples.reverse();
+        assert_eq!(samples, weights(true));
+    }
+    // The defaults, and a derivative above the order: zeros whatever the spacing.
+    let default = savgol_coeffs(5, 2, None, None, None, None).expect("weights");
+    let explicit = savgol_coeffs(5, 2, Some(0), Some(1.0), Some(2.0), Some(true));
+    assert_eq!(default, explicit.expect("weights"));
+    let zeros = savgol_coeffs(5, 2, Some(3), Some(0.0), None, None).expect("weights");
+    assert_eq!(zeros.to_vec(), [0.0; 5]);
+}
+
+/// Windows and positions that are refused, and the first that is not.
+#[test]
+fn savgol_arguments_are_checked_as_by_the_release() {
+    for (window, order, position, message) in [
+        (5, 5, None, "polyorder"),
+        (4, 2, None, "odd"),
+        (7, 4, Some(-0.5), "pos"),
+        (7, 4, Some(7.0), "pos"),
+    ] {
+        let refused = text(savgol_coeffs(window, order, None, None, position, None));
+        let release = scirs2_signal::savgol_coeffs(window, order, None, None, position, None);
+        let refused = refused.expect_err("a refusal");
+        assert!(refused.contains(message), "{refused}");
+        assert_eq!(refused, text(release).expect_err("a refusal"));
+    }
+    let x = [1.0, 2.0, 4.0, 3.0];
+    for (n, window, order, mode, message) in [
+        (0, 3, 1, None, "empty"),
+        (4, 2, 1, None, "odd"),
+        (4, 3, 3, None, "polyorder"),
+        (4, 5, 2, None, "interp"),
+        (4, 5, 4, Some("interp"), "interp"),
+        (4, 3, 2, Some("reflect"), "reflect"),
+    ] {
+        let refused = text(savgol_filter(
+            &x[..n],
+            window,
+            order,
+            None,
+            None,
+            mode,
+            None,
+        ));
+        let release = release_savgol_filter(&x[..n], window, order, None, None, mode, None);
+        let refused = refused.expect_err("a refusal");
+        assert!(refused.contains(message), "{refused}");
+        assert_eq!(refused, text(release).expect_err("a refusal"));
+    }
+    // A window as long as the signal is allowed; any float type is taken.
+    let y = savgol_filter(&x[..3], 3, 1, None, None, None, None).expect("a signal");
+    assert!(
+        distance(&y, &[5.0 / 6.0, 7.0 / 3.0, 23.0 / 6.0]) <= 2e-15,
+        "{y:?}"
+    );
+    let single = savgol_filter(&[1.0f32, 2.0, 4.0], 3, 1, None, None, None, None);
+    assert_eq!(single.expect("a signal"), y);
+}
+
+/// Derivatives at the edges and in every mode, on signals longer and shorter than the
+/// window, against exact fractions (the reference's `_sg_exact`, rounded).
+#[test]
+fn savgol_derivatives_and_short_signals_are_right() {
+    let x = [1.0, -2.0, 4.0, 0.5, 3.0, -1.5, 2.0, 5.0];
+    type Case<'a> = (usize, usize, usize, f64, &'a str, &'a [f64]);
+    let cases: [Case; 11] = [
+        (
+            7,
+            3,
+            1,
+            0.5,
+            "interp",
+            &[
+                3.0238095238095237,
+                1.3928571428571428,
+                0.2619047619047619,
+                -0.36904761904761907,
+                -3.2063492063492065,
+                -1.0873015873015872,
+                4.698412698412699,
+                14.15079365079365,
+            ],
+        ),
+        (
+            5,
+            2,
+            2,
+            0.5,
+            "interp",
+            &[
+                0.8571428571428571,
+                0.8571428571428571,
+                0.8571428571428571,
+                -8.571428571428571,
+                4.0,
+                5.142857142857143,
+                5.142857142857143,
+                5.142857142857143,
+            ],
+        ),
+        (
+            7,
+            3,
+            3,
+            2.0,
+            "interp",
+            &[
+                0.03125,
+                0.03125,
+                0.03125,
+                0.03125,
+                0.22916666666666666,
+                0.22916666666666666,
+                0.22916666666666666,
+                0.22916666666666666,
+            ],
+        ),
+        (
+            7,
+            2,
+            1,
+            0.5,
+            "mirror",
+            &[
+                0.0,
+                0.35714285714285715,
+                0.5714285714285714,
+                0.21428571428571427,
+                1.0714285714285714,
+                0.14285714285714285,
+                -0.10714285714285714,
+                0.0,
+            ],
+        ),
+        (
+            7,
+            2,
+            1,
+            0.5,
+            "constant",
+            &[
+                -3.75,
+                -2.642857142857143,
+                -2.0,
+                0.21428571428571427,
+                1.0714285714285714,
+                1.8571428571428572,
+                3.5,
+                3.7142857142857144,
+            ],
+        ),
+        (
+            7,
+            2,
+            1,
+            0.5,
+            "nearest",
+            &[
+                0.10714285714285714,
+                0.5714285714285714,
+                -0.07142857142857142,
+                0.21428571428571427,
+                1.0714285714285714,
+                0.7857142857142857,
+                1.7142857142857142,
+                1.5714285714285714,
+            ],
+        ),
+        (
+            7,
+            2,
+            1,
+            0.5,
+            "wrap",
+            &[
+                0.21428571428571427,
+                -0.21428571428571427,
+                -0.9285714285714286,
+                0.21428571428571427,
+                1.0714285714285714,
+                -0.07142857142857142,
+                -0.35714285714285715,
+                0.07142857142857142,
+            ],
+        ),
+        // The first three samples only: the extension repeats or leaves out samples.
+        (7, 2, 1, 0.5, "mirror", &[0.0, -0.42857142857142855, 0.0]),
+        (
+            7,
+            2,
+            1,
+            0.5,
+            "constant",
+            &[-1.7142857142857142, 0.21428571428571427, 2.142857142857143],
+        ),
+        (
+            7,
+            2,
+            1,
+            0.5,
+            "nearest",
+            &[0.8571428571428571, 1.2857142857142858, 1.5],
+        ),
+        (
+            7,
+            2,
+            1,
+            0.5,
+            "wrap",
+            &[
+                0.42857142857142855,
+                -0.21428571428571427,
+                -0.21428571428571427,
+            ],
+        ),
+    ];
+    for (window, order, deriv, delta, mode, expected) in cases {
+        let y = savgol_filter(
+            &x[..expected.len()],
+            window,
+            order,
+            Some(deriv),
+            Some(delta),
+            Some(mode),
+            Some(10.0),
+        )
+        .expect("a signal");
+        assert!(distance(&y, expected) <= 2e-14, "{mode}: {y:?}");
+    }
+    for mode in ["mirror", "nearest", "wrap"] {
+        let y = savgol_filter(&[5.0], 7, 0, None, None, Some(mode), None).expect("a signal");
+        assert!(distance(&y, &[5.0]) <= 2e-15, "{mode}: {y:?}");
+    }
+    for mode in ["interp", "mirror", "constant", "nearest", "wrap"] {
+        // A derivative above the order is 0, whatever the spacing.
+        let y = savgol_filter(&x, 5, 2, Some(3), Some(0.0), Some(mode), None);
+        assert_eq!(y.expect("a signal"), [0.0; 8]);
+        // The polynomial of the highest order goes through the samples, also where
+        // they differ by 18 orders of magnitude.
+        let steep = [1e-9, 3.0, -7.0, 0.3, 1e9, 0.1];
+        let y = savgol_filter(&steep, 5, 4, None, None, Some(mode), None);
+        assert_eq!(y.expect("a signal"), steep);
+    }
+}
+
+/// Orders up to one below the highest: a polynomial of the filter's order comes back,
+/// at the edges as well. The normal equations of the release have no solution there.
+#[test]
+fn savgol_keeps_polynomials_of_high_order() {
+    for (window, order) in [(9, 7), (25, 12), (25, 23), (101, 40)] {
+        let x: Vec<f64> = (0..=window)
+            .map(|i| {
+                let t = 2.0 * small(i) / small(window) - 1.0;
+                t.powi(i32::try_from(order).expect("an order"))
+            })
+            .collect();
+        let y = savgol_filter(&x, window, order, None, None, None, None).expect("a signal");
+        let error = distance(&x, &y);
+        assert!(error <= 3e-15, "{window} {order}: {error:e}");
+    }
+}
+
+/// A small whole number as a double.
+fn small(i: usize) -> f64 {
+    f64::from(u32::try_from(i).expect("a small number"))
+}
+
+/// Factors above 100 (finding 248): the release keeps its cutoff at 0.01, so its
+/// filter is another one. True values from mpmath at 50 and 100 digits.
+#[test]
+fn large_factors_get_their_own_cutoff() {
+    for (down, true_value) in [
+        (100, 0.010_006_750_776_284_438),
+        (101, 0.009_907_674_047_878_05),
+        (150, 0.006_671_167_411_110_016),
+        (200, 0.005_003_375_617_898_589),
+        (400, 0.002_501_687_837_668_524_2),
+    ] {
+        let config = scipy_filter(1, down);
+        let one = |y: SignalResult<Vec<f64>>| {
+            let y = y.expect("a signal");
+            assert_eq!(y.len(), 1);
+            y[0] / true_value - 1.0
+        };
+        let fix = one(resample_poly(&[1.0], 1, down, Some(&config)));
+        assert!(fix.abs() <= 3e-15, "{down}: fix {fix:e}");
+        let release = one(release_resample_poly(&[1.0], 1, down, Some(&config)));
+        assert_eq!(
+            release.abs() > 0.01,
+            down > 100,
+            "{down}: release {release:e}"
+        );
+    }
+    let y = resample_poly(&[1.0, 2.0], 160, 147, Some(&scipy_filter(160, 147)));
+    let expected = [1.0006751149639155, 2.0652955029810247, 0.2873825670406204];
+    assert!(distance(&y.expect("a signal"), &expected) <= 2e-15);
+    let y = resample_poly(&[1.0], 200, 1, Some(&scipy_filter(200, 1))).expect("a signal");
+    assert_eq!(y.len(), 200);
+    assert!((y[100] - 0.6335004972228462).abs() <= 3e-15, "{}", y[100]);
+}
+
+/// The crate's own filter (cutoff 0.9, beta 6), whose outermost taps are not 0, against
+/// mpmath at 50 and 100 digits.
+#[test]
+fn the_default_filter_resamples_right() {
+    let y = resample_poly(&[1.0, -2.0, 4.0], 6, 4, None).expect("a signal");
+    let expected = [
+        0.37345419282663805,
+        -1.6259635028935309,
+        0.12032361974690299,
+        3.3240507992408728,
+        2.240855660022146,
+    ];
+    assert!(distance(&y, &expected) <= 1e-14, "{y:?}");
+    let short = |half| ResamplingConfig {
+        filter_half_length: Some(half),
+        ..ResamplingConfig::default()
+    };
+    let x = [1.0, -2.0, 4.0, 3.0, 0.5, 7.0];
+    let y = resample_poly(&x, 2, 1, Some(&short(2))).expect("a signal");
+    let expected = [
+        0.8044226339095971,
+        -0.6564240553080178,
+        -1.5764441348947238,
+        0.9393131352338558,
+        3.668210280586063,
+        3.770078649853811,
+        2.924990103223057,
+        1.5192863281985212,
+        0.9252337904602328,
+        3.8959592325091394,
+        6.359090386549647,
+        3.707822820623448,
+    ];
+    assert!(distance(&y, &expected) <= 1e-14, "{y:?}");
+    let y = resample_poly(&x, 1, 2, Some(&short(1))).expect("a signal");
+    let expected = [0.9592814059057848, 3.9287424603351235, 0.5916168367119842];
+    assert!(distance(&y, &expected) <= 1e-14, "{y:?}");
+    // The quality presets stand for these lengths.
+    for (quality, half) in [
+        (ResamplingQuality::Draft, 4),
+        (ResamplingQuality::Standard, 10),
+        (ResamplingQuality::High, 20),
+        (ResamplingQuality::Audiophile, 40),
+    ] {
+        let preset = ResamplingConfig {
+            quality,
+            ..ResamplingConfig::default()
+        };
+        assert_eq!(
+            text(resample_poly(&x, 5, 3, Some(&preset))),
+            text(resample_poly(&x, 5, 3, Some(&short(half))))
+        );
+    }
+}
+
+/// Where the release is right (downsampling by a whole factor up to 90, equal factors)
+/// the fix gives its bits, with every window; both refuse the same inputs.
+#[test]
+fn whole_downsampling_is_that_of_the_release() {
+    let long = long_signal();
+    let x: Vec<f64> = long[..300].iter().map(|v| v - 1e12).collect();
+    for window in [
+        WindowType::Rectangular,
+        WindowType::Hann,
+        WindowType::Hamming,
+        WindowType::Blackman,
+        WindowType::Kaiser { beta: 6.0 },
+    ] {
+        let config = ResamplingConfig {
+            window,
+            ..ResamplingConfig::default()
+        };
+        for (up, down) in [(1, 2), (1, 3), (2, 14), (1, 40), (1, 90), (3, 3)] {
+            for n in [1, 2, 17, 300] {
+                let release = release_resample_poly(&x[..n], up, down, Some(&config));
+                let fix = resample_poly(&x[..n], up, down, Some(&config));
+                assert_eq!(text(release), text(fix), "{window:?} {up}/{down} {n}");
+            }
+        }
+    }
+    for (n, up, down) in [(0, 2, 1), (3, 0, 1), (3, 1, 0)] {
+        let release = text(release_resample_poly(&x[..n], up, down, None));
+        let fix = text(resample_poly(&x[..n], up, down, None));
+        assert!(fix.is_err());
+        assert_eq!(release, fix);
+    }
+    // A filter that lets nothing through, for which the release took the cutoff 0.01.
+    let closed = ResamplingConfig {
+        cutoff: 0.0,
+        ..ResamplingConfig::default()
+    };
+    assert!(release_resample_poly(&x, 2, 1, Some(&closed)).is_ok());
+    let refused = text(resample_poly(&x, 2, 1, Some(&closed))).expect_err("a refusal");
+    assert!(refused.contains("Cutoff"), "{refused}");
 }

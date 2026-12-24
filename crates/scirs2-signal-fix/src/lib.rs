@@ -2,8 +2,11 @@
 //! so the harness can verify them before they are offered upstream. Root causes
 //! and evidence: `findings/091-scirs2-signal-hilbert.md`,
 //! `findings/092-scirs2-signal-get-window.md`,
-//! `findings/127-scirs2-signal-detrend-constant.md` and
-//! `findings/247-scirs2-signal-window-kaiser.md`.
+//! `findings/099-scirs2-signal-savgol-filter.md`,
+//! `findings/127-scirs2-signal-detrend-constant.md`,
+//! `findings/146-scirs2-signal-resample-poly-phase.md`,
+//! `findings/247-scirs2-signal-window-kaiser.md` and
+//! `findings/248-scirs2-signal-resample-poly-cutoff.md`.
 //!
 //! The patch changes:
 //! - [`hilbert::hilbert`]: gives `scirs2_fft`'s `fft` and `ifft` the signal's
@@ -15,9 +18,14 @@
 //!   first.
 //! - [`detrend::detrend`]: sums by halves (pairwise summation) instead of from left to
 //!   right. [`detrend::detrend_axis`] calls it for every row or column.
+//! - [`savgol::savgol_coeffs`] and [`savgol::savgol_filter`]: the weights come from
+//!   orthonormal polynomials for every window, order, derivative and position, instead of from
+//!   rounded tables and a singular system; the signal is extended as its mode says.
+//! - [`resampling::resample_poly`]: every output uses its own taps, and the cutoff is no longer
+//!   raised to 0.01.
 //!
-//! The module paths follow scirs2-signal's. Its error type, and the windows that
-//! the patch does not change, are scirs2-signal's own.
+//! The module paths follow scirs2-signal's. Its error type, the windows that the patch does
+//! not change, and `resample_poly`'s configuration and filter design are scirs2-signal's own.
 //!
 //! **Source and license.** The items listed in `Cargo.toml` under
 //! `[package.metadata.rsv.fix]` are copied verbatim from scirs2-signal 0.6.6
@@ -28,19 +36,27 @@
 //! definitions and papers, and copies no code: the discrete Fourier transform;
 //! the windows' formulas (Parzen 1961, Nuttall 1981, and those stated by SciPy's
 //! documentation); I0 from DLMF 10.25.2 and 10.40.1; pairwise summation (Higham
-//! 1993).
+//! 1993); orthonormal polynomials on a grid (Forsythe 1957) and their derivatives elsewhere
+//! (Brubeck, Nakatsukasa and Trefethen 2021).
 //!
 //! **Verified accuracy** (`reports/scirs2-signal-fix-0.1.0.md`, every point of
 //! the datasets right): the error relative to max(|value|, scale), with the
 //! scale of each dataset's header, is at most 1e-15, for `hilbert` 2e-15. CI
 //! keeps each below its bound in `crates/check-scirs2-signal/src/fix.rs`. Off the
-//! grid: findings 091, 092 and 127, "Fix".
+//! grid: findings 091, 092, 099, 127, 146 and 248, "Fix".
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
 
-#![allow(clippy::needless_range_loop)]
+#![allow(
+    clippy::manual_div_ceil,
+    clippy::manual_is_multiple_of,
+    clippy::needless_range_loop,
+    clippy::unnecessary_lazy_evaluations
+)]
 
 pub mod detrend;
 pub mod hilbert;
+pub mod resampling;
+pub mod savgol;
 pub mod window;

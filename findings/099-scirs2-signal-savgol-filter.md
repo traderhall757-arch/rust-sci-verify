@@ -65,6 +65,32 @@ mpmath: the exact least-squares Savitzky-Golay coefficients (fractions, equal to
 `lu_solve` at 50 and 100 digits) applied with SciPy's mode definitions (`ndimage.convolve1d`
 extension; `interp` = exact polynomial fit of the edge windows).
 
+## Fix
+
+Milestone 12, part 113 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol_filter-and-resamp.patch), held, not
+submitted (rule 8). `savgol_coeffs` computes the weights for every window, order,
+derivative, spacing and position from the polynomials that are orthonormal on the
+window's samples (Gram-Schmidt done twice: Forsythe 1957; their derivatives at other
+points by the same steps: Brubeck, Nakatsukasa and Trefethen 2021), and the edges of
+the mode interp are evaluated with the same polynomials, so no table and no system of
+equations is left. The other modes convolve and extend the signal as
+`scipy.ndimage.convolve1d` does, also a signal shorter than the window. Fixed in full: checked as
+`scirs2_signal_fix::savgol::savgol_filter` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)),
+all 70 points pass (60 failed), worst 5.3e-16.
+
+Off-grid (scratch scan, numpy `default_rng(11301)` and `(11302)`), judged as the
+dataset judges, against its exact fractions: 1,800 random signals of 1 to 59 samples,
+odd windows up to 31, orders up to 24, derivatives 0 to 3, spacing 1 or random, all five modes:
+the release is wrong at 1,339 (680 wrong values, 602 `Err`, 33 panics and 24 results
+of another length), the fix at none (worst 2.6e-14, at window 11 and order 9). SciPy, whose
+least squares loses digits, is beyond the tolerance at 524 of them (up to 1.6e-10 off at orders up
+to 6, and wrong at the highest). `savgol_coeffs` by itself, 300 random cases with
+`pos` anywhere in the window (`default_rng(11303)`): the release is wrong at 288, the
+fix at none (worst 2.6e-15 of the largest weight).
+
+Not in the patch: even windows, which SciPy allows and the crate still refuses, and
+`parallel_filtering_v2::parallel_savgol_filter`, a separate function (see "Notes").
+
 ## Notes
 
 - Root causes (`src/savgol.rs`): hard-coded 8-digit (5, 2, 0) taps at lines 78-86 and
@@ -81,6 +107,13 @@ extension; `interp` = exact polynomial fit of the edge windows).
   109 errors above 1e-6, 1 inaccurate, 63 within the allowance (max(1e-13, 4 x SciPy)); the 63
   are the zero and identity cases named above.
 - Gap-map row `scipy.signal.savgol_filter` (wrong).
+- Seen in part 113: with mode wrap and a signal shorter than half the window the release
+  returns fewer values than it got (2 for the signal [1, 2, 3] with window 9 and order 2).
+- A lead, not a finding: the crate has a second Savitzky-Golay filter,
+  `parallel_savgol_filter` of `parallel_filtering_v2` (also exported at the top level). Its
+  weights are right, but it applies them to the samples before each output, so the result is
+  half a window late: with window 5 and order 2 an impulse at sample 5 comes out centred on
+  sample 7. Its documentation doesn't mention the delay.
 - Dataset (part 85): `reference/data/savgol_filter.jsonl`, 11 (window, polyorder, deriv,
   delta) configurations in all five modes on 21 decimals, plus three on a ramp (70 points).
   The crate fails 60: every one of the causes above shows, and also the identity filter

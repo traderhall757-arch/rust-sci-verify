@@ -152,7 +152,7 @@ crate's authors (rule 8 in `CLAUDE.md`).
 
 - **111** (done, except 144, which waits for question 16): sci-rs (095, 126, 144, 145)
 - **112** (done): scirs2-signal `hilbert`, `get_window`, `detrend` (091, 092, 127, 247)
-- **113:** scirs2-signal `savgol_filter`, `resample_poly` (099, 146)
+- **113** (done): scirs2-signal `savgol_filter`, `resample_poly` (099, 146, 248)
 - **114:** scirs2-signal filter design (114, 123, 124, 125)
 - **115:** the small crates find_peaks, welch-sde, butterworth, scirs2-stats
   and windowfunctions (093, 094, 097, 128, 129)
