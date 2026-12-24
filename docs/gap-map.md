@@ -2181,3 +2181,45 @@ Part 108 (Milestone 11, roadmap step 4) built seven datasets, judged by rule C, 
 - `CloughTocher2DInterpolator` (3 packages) goes from gap 2 to 3 and from 3.0 to 4.5 (rank 78 to 68), through 235 alone, so all of the change comes from extreme sizes (question 10); by 130 alone it would be gap 1. Basis `dataset here, crate wrong`, next step `fix (verified)`.
 - `BPoly` (3) keeps gap 1 and 1.5 (rank 107), now only because the match is partial: basis `dataset here, passes; partial match`. The spot check's "inaccurate" (part 63d, 1.24e-13 for one derivative against its own value) is within what rounding may cost by rule C.
 - The total goes from 895.1 to 896.6, step 4 (other array outputs) from 138.5 to 140.0; 8 of its rows still wait for a dataset. 91 rows, worth 792.0, now have the next step `fix (verified)`. (Part 107 is not in these numbers: its pull request #132 was still open.)
+
+## Part 109: datasets for linear_sum_assignment, boxcox and gaussian_kde
+
+Part 109 (Milestone 11, roadmap step 4) built six datasets. `linear_sum_assignment` (76 matrices up to 30 x 30 with exactly one best assignment; the rows and columns must match exactly) and `linear_sum_assignment_cost` (21 matrices with several best ones; the total cost must match exactly). `boxcox` (116: three sets of 8 values at
+a given lambda, 1e-13). `gaussian_kde` (30) and `gaussian_kde_offset` (18, data far from 0) in one dimension and `gaussian_kde_2d` (13) in two, with the bandwidth given, 1e-13.
+
+| Dataset | Crate | Result |
+|---|---|---|
+| `linear_sum_assignment` | lsap 1.0.2 | wrong at 16 of 76: 11 with forbidden pairs (104), 4 beside large costs and 1 near the largest double (236) |
+| `linear_sum_assignment_cost` | lsap | wrong at 2 of 21, both with forbidden pairs (104) |
+| `boxcox` | u-numflow 0.17.0 | wrong at 20 of 116, all with 0 < \|lambda\| < 1e-10 (143) |
+| | xsf 0.7.0 `boxcox` | **right at all 116** |
+| | scirs2-special 0.6.6 `boxcox` | wrong at 49 (238) |
+| `gaussian_kde` | statrs 0.19.1 `kde_pdf` | wrong at 1 of the 3 points it can take (241) |
+| | scirs2-stats 0.6.6 `KernelDensityEstimate` | wrong at 4 of 30: 2 without a bandwidth, 2 long samples (239) |
+| | scirs2-stats `KernelDensityEstimator` | wrong at 6 (240) |
+| | scirs2-stats `kernel_density_estimation` | wrong at all 30 (240) |
+| `gaussian_kde_offset` | scirs2-stats, the same three | **right at all 18**, **right at all 18**, wrong at all 18 (240) |
+| `gaussian_kde_2d` | statrs `kde_pdf` | wrong at 1 of 2 (241) |
+| | scirs2-stats `KDE2D` | **right at all 13** |
+| | scirs2-stats `KernelDensityEstimator` | wrong at all 11 it can take (240) |
+
+- **For `linear_sum_assignment`: lsap**, with a finite cost above the sum of all others in place of an infinite one, and a look at the result for such a pair. 1,500 random finite matrices without an error.
+- **For `boxcox` at a given lambda: xsf**, one value at a time, or u-numflow, whose fault hardly ever matters (nobody asks for lambda = 5e-11).
+- **For `gaussian_kde`: scirs2-stats `KernelDensityEstimate` in one dimension and `KDE2D` in two**, with the bandwidth SciPy would take: n^(-1/5) times the standard deviation in one dimension, n^(-1/6) times each coordinate's in two. Check first that it is not 0. Their own rules of thumb differ from SciPy's. For
+  correlated coordinates SciPy also turns the kernel, and no crate does.
+- **Drafts settled:** 104 approved as it was (medium), 143 approved as it was (low).
+- **New:** 236 (lsap; high by the grading, but only for costs near the largest double, question 10; low otherwise, and SciPy has it too), 237 (u-numflow `skewness_moment` and `kurtosis_moment`, high), 238 (scirs2-special `boxcox`, low), 239 (scirs2-stats: a bandwidth of 0 becomes 1, high), 240 (scirs2-stats: the
+  given bandwidth is not used, and the wrong constant from two dimensions on, high) and 241 (statrs: the bandwidth is taken for a squared distance, high).
+- **SciPy** fails 5 points of `linear_sum_assignment` (as 236), 6 of `gaussian_kde` (extreme sizes and long samples) and 10 of 18 of `gaussian_kde_offset`, by up to 1.2e-3 at 1e12: it divides by the bandwidth before it subtracts.
+- **u-numflow's `skewness_moment` and `kurtosis_moment`** ran against the datasets already here (237): wrong at 11 of `skew`, 30 of 60 of `skew_offset`, 11 of `kurtosis` and 29 of 60 of `kurtosis_offset`, the same three faults as ndarray-stats and scirs2-stats. So no crate is right far from 0 yet.
+- **statrs `kde_pdf` is another estimator.** Its kernel is as wide as the distance of the farthest value within the bandwidth, so it agrees with SciPy's only where a value lies exactly at the bandwidth's distance; those points are checked. Part 63 passed it against its own formula, which had the squared distance in it too.
+- **No crate was added beyond the two planned** (lsap, u-numflow): both are right on ordinary data (question 8, answered 2026-12-24). scirs2-optimize `hungarian_algorithm` was run in scratch only (finding 104): it takes infinite costs, but not costs below about 1e-10. kernel-density-estimation 0.2.0 stays unchecked.
+- Not covered: the lambda that `boxcox` estimates (question 15), its confidence interval, and y = 0; for `gaussian_kde` SciPy's own choice of the bandwidth, weights, correlated data, three and more dimensions (only scratch runs, finding 240), integrals, `logpdf` and resampling; for assignments empty matrices, more than 30
+  rows, and which of several best assignments is returned; `estimate_lambda`, `inverse_box_cox` and the adjusted `skewness` and `kurtosis` of u-numflow; `knn_pdf` of statrs, which shares 241's line.
+
+### Effect on the scores
+
+- `gaussian_kde` (11 packages) goes from gap 1 to 3 and from 5.5 to 16.5 (rank 62 to 14) through 241: statrs is the most downloaded match. scirs2-stats has right functions for it (above). Basis `dataset here, crate wrong`, next step `fix (verified)`.
+- `linear_sum_assignment` (5) goes from gap 2 to 3 and from 5.0 to 7.5 (rank 64 to 47), through 236 alone, so all of the change comes from extreme sizes (question 10); by 104 alone it stays at gap 2. The same basis and next step.
+- `boxcox` (3) keeps gap 1 and 1.5 (rank 113), now with basis `dataset here, crate wrong` and next step `fix (verified)`. `skew` and `kurtosis` do not change (their matched crates are statrs and ndarray-stats).
+- The total goes from 896.6 to 910.1, step 4 (other array outputs) from 140.0 to 153.5; 5 of its rows still wait for a dataset. 94 rows, worth 817.5, now have the next step `fix (verified)`. (Part 107 is not in these numbers: its pull request #132 was still open.)

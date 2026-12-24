@@ -35,7 +35,7 @@ dependencies = [
  "rand 0.8.8",
  "rand_chacha 0.3.1",
  "statrs 0.18.0",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -135,7 +135,7 @@ version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "10aeabc33690bd8f69450ed1ba720f675ab5998a7c6d0a8db2323d3b6dd9858c"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -218,6 +218,14 @@ version = "0.1.0"
 dependencies = [
  "harness",
  "linregress",
+]
+
+[[package]]
+name = "check-lsap"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "lsap",
 ]
 
 [[package]]
@@ -377,6 +385,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "check-u-numflow"
+version = "0.1.0"
+dependencies = [
+ "harness",
+ "u-numflow",
+]
+
+[[package]]
 name = "check-welch-sde"
 version = "0.1.0"
 dependencies = [
@@ -414,6 +430,12 @@ dependencies = [
  "wasm-bindgen",
  "windows-link 0.2.1",
 ]
+
+[[package]]
+name = "convert_case"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6245d59a3e82a7fc217c5828a6692dbc6dfb63a0c8c90495621f7b9d79704a0e"
 
 [[package]]
 name = "core-foundation-sys"
@@ -500,6 +522,19 @@ name = "crunchy"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
+
+[[package]]
+name = "derive_more"
+version = "0.99.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6edb4b64a43d977b8e99788fe3a04d483834fba1215a7e02caa415b626497f7f"
+dependencies = [
+ "convert_case",
+ "proc-macro2",
+ "quote",
+ "rustc_version",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "either"
@@ -832,6 +867,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kdtree"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f0a0e9f770b65bac9aad00f97a67ab5c5319effed07f6da385da3c2115e47ba"
+dependencies = [
+ "num-traits",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "lambert_w"
 version = "1.2.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -908,6 +953,15 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lsap"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68f4e260c26278f22a66a40b147d6e37ba24c6528210f11226c5ad6de567a774"
+dependencies = [
+ "derive_more",
+]
 
 [[package]]
 name = "lstsq"
@@ -1036,7 +1090,7 @@ dependencies = [
  "num",
  "realfft",
  "rustfft",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1047,7 +1101,7 @@ checksum = "18a7b5c99c8993e67501e620ba3d231aff1d62b13fa7f362fe6564069d67b9ea"
 dependencies = [
  "ndarray 0.17.2",
  "num-traits",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1450,7 +1504,7 @@ dependencies = [
  "num-complex",
  "num-traits",
  "ordered-float 2.10.1",
- "thiserror",
+ "thiserror 2.0.21",
  "trellis-runner",
 ]
 
@@ -1682,6 +1736,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "rustc_version"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
+dependencies = [
+ "semver",
+]
+
+[[package]]
 name = "rustfft"
 version = "6.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1779,7 +1842,7 @@ dependencies = [
  "rand_distr 0.6.0",
  "rayon",
  "regex",
- "thiserror",
+ "thiserror 2.0.21",
  "uuid",
  "wide 1.7.1",
  "windows-sys 0.101.0",
@@ -1797,7 +1860,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1812,7 +1875,7 @@ dependencies = [
  "scirs2-core",
  "scirs2-fft",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1827,7 +1890,7 @@ dependencies = [
  "scirs2-linalg",
  "scirs2-spatial",
  "statrs 0.19.1",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1842,7 +1905,7 @@ dependencies = [
  "oxicode",
  "scirs2-core",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1864,7 +1927,7 @@ dependencies = [
  "serde",
  "serde_json",
  "statrs 0.19.1",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1879,7 +1942,7 @@ dependencies = [
  "num_cpus",
  "scirs2-core",
  "statrs 0.19.1",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1894,7 +1957,7 @@ dependencies = [
  "log",
  "scirs2-core",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1914,7 +1977,7 @@ dependencies = [
  "serde",
  "serde_json",
  "statrs 0.19.1",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1922,6 +1985,12 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
@@ -2051,10 +2120,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1837f9a1bd13dabbdbb04489c39451482d3cdd35a6e1a0d0f3570dea2b8c8be"
 dependencies = [
  "approx",
+ "kdtree",
  "nalgebra 0.35.0",
  "num-traits",
  "rand 0.10.5",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2120,11 +2190,31 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
+dependencies = [
+ "thiserror-impl 1.0.69",
+]
+
+[[package]]
+name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
 dependencies = [
- "thiserror-impl",
+ "thiserror-impl 2.0.21",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2205,7 +2295,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63a1a21d660d68ba870021b145622405215456ffd34aecb6b2feecb65aec7895"
 dependencies = [
  "num-traits",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio-util",
  "tracing",
 ]
@@ -2226,6 +2316,16 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "u-numflow"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de3c2bd617c8ffebd69fc69bd75c955989e3aca367d4623a9e2d0369765c8fa4"
+dependencies = [
+ "getrandom 0.4.3",
+ "rand 0.10.5",
+]
 
 [[package]]
 name = "unicode-ident"

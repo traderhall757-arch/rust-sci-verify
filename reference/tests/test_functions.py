@@ -11891,6 +11891,281 @@ def test_zscore_scipy_columns_are_as_the_tolerance_reasons_say():
             assert _relative_error(max(failing)[0], worst) < 0.01
 
 
+def _dataset(name):
+    lines = (DATA_DIR / f"{name}.jsonl").read_text().splitlines()
+    return json.loads(lines[0]), [json.loads(v) for v in lines[1:]]
+
+
+def _numbers(values):
+    return [float(v) for v in values]
+
+
+def _brute_force_assignments(costs):
+    """Every assignment's total, by trying all of them: (total, columns), best first."""
+    found = []
+    for columns in itertools.permutations(range(len(costs[0])), len(costs)):
+        parts = [row[c] for row, c in zip(costs, columns, strict=True)]
+        if None not in parts:
+            found.append((sum(parts), list(columns)))
+    return sorted(found)
+
+
+def _exchange_cycle(costs, chosen, allowance):
+    """Whether some exchange of columns among the rows (or for a free column) costs at
+    most `allowance` times the sum of its changes' sizes (Floyd and Warshall's method on exact
+    numbers). None with allowance 0 proves that the assignment is best and the only one: any
+    other one differs from it by such exchanges (M. Klein, Management Science 14, 1967)."""
+    n, owner = len(costs), {c: i for i, c in enumerate(chosen)}
+    # Node n stands for the free columns: whoever takes one leaves its own column free.
+    w = [[None] * n + [None] for _ in range(n)] + [[Fraction(0)] * n + [None]]
+    for i, row in enumerate(costs):
+        for j, c in enumerate(row):
+            if j != chosen[i] and c is not None:
+                d = c - row[chosen[i]]
+                v, k = d - allowance * abs(d), owner.get(j, n)
+                w[i][k] = v if w[i][k] is None else min(w[i][k], v)
+    nodes = range(n + 1)
+    for k in nodes:
+        for i in nodes:
+            if w[i][k] is not None:
+                for j in nodes:
+                    if w[k][j] is not None:
+                        v = w[i][k] + w[k][j]
+                        w[i][j] = v if w[i][j] is None else min(w[i][j], v)
+    return any(w[i][i] is not None and w[i][i] <= 0 for i in nodes)
+
+
+def _assignment_points():
+    grid = functions._linear_sum_assignment_grid()
+    return [p for p in grid if functions._assignment_tags(*p) == []]
+
+
+def test_linear_sum_assignment_matches_trying_every_assignment():
+    sizes = set()
+    for cost, columns, maximize in _assignment_points():
+        costs = functions._assignment_costs(cost, columns, maximize)
+        if len(costs[0]) > 7:
+            continue
+        best = _brute_force_assignments(costs)
+        assert functions._assignment_of(costs) == best[0][1]
+        assert len(best) == 1 or best[1][0] > best[0][0]
+        sizes.add((len(costs), len(costs[0])))
+    assert {(1, 1), (1, 4), (2, 2), (3, 3), (3, 4), (3, 7), (5, 5)} <= sizes
+    # The rows and columns come back in the matrix's own terms, here for a 3 x 2 one.
+    assert functions._assignment_pairs((4, 1, 2, 9, 3, 0), 2.0, 0.0) == ([1, 2], [0, 1])
+    assert functions._assignment_pairs((4, 1, 2, 9, 3, 0), 2.0, 1.0) == ([0, 1], [0, 1])
+
+
+def test_linear_sum_assignment_is_the_only_best_one_by_more_than_rounding():
+    # Every size: no exchange is as good. The margin is taken row by row or column by
+    # column, whichever has the smaller differences (a costly column is in none of the latter).
+    margin = Fraction(1, 2**11)
+    for cost, columns, maximize in _assignment_points():
+        costs = functions._assignment_costs(cost, columns, maximize)
+        chosen = functions._assignment_of(costs)
+        assert not _exchange_cycle(costs, chosen, Fraction(0))
+        if _exchange_cycle(costs, chosen, margin):
+            assert len(costs) == len(costs[0])
+            turned = [list(c) for c in zip(*costs, strict=True)]
+            assert not _exchange_cycle(turned, functions._assignment_of(turned), margin)
+
+
+def test_linear_sum_assignment_cost_has_ties_and_exact_totals():
+    for cost, columns, maximize in functions._assignment_cost_grid():
+        costs = functions._assignment_costs(cost, columns, maximize)
+        chosen = functions._assignment_of(costs)
+        # Best (nothing is better by the least unit), and not the only one.
+        total = sum(row[c] for row, c in zip(costs, chosen, strict=True))
+        if len(costs[0]) <= 7:
+            best = _brute_force_assignments(costs)
+            assert best[0][0] == total == best[1][0]
+        assert _exchange_cycle(costs, chosen, Fraction(0))
+        unit = min(abs(v) for row in costs for v in row if v) if any(map(any, costs)) else 1
+        shifted = [
+            [v if v is None or j == chosen[i] else v + unit / 100 for j, v in enumerate(row)]
+            for i, row in enumerate(costs)
+        ]
+        assert not _exchange_cycle(shifted, chosen, Fraction(0))
+        # Added in any order in double precision, no total is rounded.
+        parts = [float(row[c]) for row, c in zip(costs, chosen, strict=True)]
+        assert sum(parts) == sum(reversed(parts)) == total
+
+
+def test_linear_sum_assignment_undefined_points():
+    tagged = [p for p in functions._linear_sum_assignment_grid() if functions._assignment_tags(*p)]
+    assert len(tagged) == 6
+    for cost, columns, maximize in tagged:
+        costs = functions._assignment_costs(cost, columns, maximize)
+        assert costs is None or _brute_force_assignments(costs) == []
+
+
+def test_boxcox_matches_its_series_and_powers():
+    series = 0
+    for y, lam in functions._boxcox_grid():
+        if functions.BOXCOX.input_tags(y, lam):
+            continue
+        with mpmath.workdps(60):
+            got = functions._mp_boxcox(mp(*y), mpmath.mpf(lam))
+            for v, t in zip(mp(*y), got, strict=True):
+                small = lam * mpmath.log(v)
+                if abs(small) < 0.5:
+                    # sum_k lambda^k (ln y)^(k + 1) / (k + 1)!
+                    terms = [small**k / mpmath.factorial(k + 1) for k in range(60)]
+                    assert close(t, mpmath.log(v) * mpmath.fsum(terms))
+                    series += 1
+                else:
+                    with mpmath.workdps(420):
+                        want = (mpmath.power(v, lam) - 1) / lam
+                    assert close(t, want)
+    assert series > 500
+    # The logarithm is the limit, and y^1 - 1, 2 (sqrt(y) - 1) are exact.
+    with mpmath.workdps(50):
+        for lam, want in ((1, (3, 8)), (0.5, (2, 4))):
+            got = functions._mp_boxcox(mp(4, 9), mpmath.mpf(lam))
+            assert all(close(t, w) for t, w in zip(got, want, strict=True))
+
+
+def test_boxcox_tolerance_covers_a_careful_double_evaluation():
+    def careful(y, lam):
+        small = lam * math.log(y)
+        if abs(lam) < 1e-300:
+            return math.log(y)
+        return math.expm1(small) / lam if abs(small) < 1 else (y**lam - 1) / lam
+
+    worst = plain = 0.0
+    for p in _dataset("boxcox")[1]:
+        if "tags" in p:
+            continue
+        lam = float(p["in"]["lmbda"][0])
+        for y, t in zip(p["in"]["y"], p["mpmath"]["t"], strict=True):
+            worst = max(worst, _relative_error(careful(y, lam), t))
+            if abs(lam) > 1e-300:
+                plain = max(plain, _relative_error(math.expm1(lam * math.log(y)) / lam, t))
+    assert worst < 2.0**-50
+    assert plain < 1e-13
+
+
+def _kde_1d_points():
+    grid = [*functions._gaussian_kde_grid(), *functions._gaussian_kde_offset_grid()]
+    return [p for p in grid if p[2] != 0]
+
+
+def test_gaussian_kde_matches_a_mixture_of_normal_densities():
+    for x, _repeats, h, xq in _kde_1d_points():
+        with mpmath.workdps(60):
+            got = functions._mp_gaussian_kde(mp(*x), 1.0, mpmath.mpf(h), mp(*xq))
+            for q, density in zip(mp(*xq), got, strict=True):
+                terms = [mpmath.npdf(q, mpmath.mpf(v), mpmath.mpf(h)) for v in x]
+                assert close(density, mpmath.fsum(terms) / len(x))
+
+
+def test_gaussian_kde_has_mass_one_and_the_samples_mean():
+    with mpmath.workdps(30):
+        x, h = mp(0, 1, 10), mpmath.mpf(1)
+
+        def density(q):
+            return functions._mp_gaussian_kde(x, 1.0, h, [float(q)])[0]
+
+        # The trapezoid rule on a smooth density that vanishes at both ends.
+        places = [mpmath.mpf(i) / 4 for i in range(-60, 104)]
+        values = [density(q) / 4 for q in places]
+        assert close(mpmath.fsum(values), 1, 25)
+        mean = mpmath.fsum(q * v for q, v in zip(places, values, strict=True))
+        assert close(mean, mpmath.mpf(11) / 3, 25)
+        # Written out in full, a repeated sample has the same density.
+        assert close(
+            functions._mp_gaussian_kde(x * 7, 1.0, h, [2.5])[0],
+            functions._mp_gaussian_kde(x, 7.0, h, [2.5])[0],
+        )
+
+
+def test_gaussian_kde_2d_matches_products_and_sums_to_one():
+    for x, y, hx, hy, xq, yq in functions._gaussian_kde_2d_grid():
+        with mpmath.workdps(60):
+            args = (mp(*x), mp(*y), mpmath.mpf(hx), mpmath.mpf(hy), mp(*xq), mp(*yq))
+            got = functions._mp_gaussian_kde_2d(*args)
+            for a, b, density in zip(args[4], args[5], got, strict=True):
+                terms = [
+                    mpmath.npdf(a, u, args[2]) * mpmath.npdf(b, v, args[3])
+                    for u, v in zip(args[0], args[1], strict=True)
+                ]
+                assert close(density, mpmath.fsum(terms) / len(x))
+        # SciPy turns its kernel with the data: the coordinates have no correlation, and
+        # one factor gives both bandwidths.
+        fx, fy = [Fraction(v) for v in x], [Fraction(v) for v in y]
+        n = len(fx)
+        dx, dy = ([v - sum(f) / n for v in f] for f in (fx, fy))
+        assert sum(a * b for a, b in zip(dx, dy, strict=True)) == 0
+        ratio = sum(a * a for a in dx) / sum(b * b for b in dy)
+        assert ratio == (Fraction(hx) / Fraction(hy)) ** 2
+
+
+def _careful_density(squares, norm):
+    return math.fsum(math.exp(-s / 2) for s in squares) / (len(squares) * norm)
+
+
+def test_gaussian_kde_tolerance_covers_a_careful_double_evaluation():
+    root = math.sqrt(2 * math.pi)
+    for name, bound in (("gaussian_kde", 3e-14), ("gaussian_kde_offset", 3e-14)):
+        for p in _dataset(name)[1]:
+            if "tags" in p:
+                continue
+            x, h, xq = p["in"]["x"], p["in"]["h"][0], p["in"]["xq"]
+            limit = functions.gaussian_kde_rounding_bound(tuple(x), 1.0, h, tuple(xq))
+            assert limit < bound
+            for q, r in zip(xq, p["mpmath"]["y"], strict=True):
+                got = _careful_density([((q - v) / h) ** 2 for v in x], h * root)
+                assert _relative_error(got, r) <= limit
+    for p in _dataset("gaussian_kde_2d")[1]:
+        x, y, xq, yq = (p["in"][k] for k in ("x", "y", "xq", "yq"))
+        hx, hy = p["in"]["hx"][0], p["in"]["hy"][0]
+        limit = functions.gaussian_kde_2d_rounding_bound(x, y, hx, hy, xq, yq)
+        assert limit < 1.2e-14
+        for a, b, r in zip(xq, yq, p["mpmath"]["density"], strict=True):
+            squares = [((a - u) / hx) ** 2 + ((b - v) / hy) ** 2 for u, v in zip(x, y, strict=True)]
+            got = _careful_density(squares, 2 * math.pi * hx * hy)
+            assert _relative_error(got, r) <= limit
+
+
+def _scipy_failures(name):
+    """The points where SciPy fails the dataset's tolerance, and its worst error elsewhere."""
+    head, points = _dataset(name)
+    failing, worst = [], 0.0
+    for p in points:
+        if "tags" in p:
+            continue
+        error = 0.0
+        for output in head["outputs"]:
+            got, want = _numbers(p["scipy"][output]), _numbers(p["mpmath"][output])
+            pairs = zip(got, want, strict=False)
+            error = max(
+                error,
+                math.inf if len(got) != len(want) else 0.0,
+                *(_relative_error(a, b) if math.isfinite(a) else math.inf for a, b in pairs),
+            )
+        if error > head["tolerance"]["rel"]:
+            failing.append((error, p))
+        else:
+            worst = max(worst, error)
+    return failing, worst
+
+
+def test_part_109_scipy_columns_are_as_the_tolerance_reasons_say():
+    counts = {
+        "linear_sum_assignment": 5,
+        "linear_sum_assignment_cost": 0,
+        "boxcox": 0,
+        "gaussian_kde": 6,
+        "gaussian_kde_offset": 10,
+        "gaussian_kde_2d": 0,
+    }
+    for name, count in counts.items():
+        failing, worst = _scipy_failures(name)
+        assert len(failing) == count, name
+        assert worst < 4e-14, name
+        assert name.startswith("linear") or worst > 0
+
+
 # --- integrals of a function of one or two variables (part 104) --------------------
 
 

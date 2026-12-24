@@ -2,7 +2,7 @@
 
 - **Crate / version:** u-numflow 0.17.0 (`transforms::box_cox`)
 - **Severity:** low (documented in the crate; at most about 3.6e-8 relative, only for nonzero |lambda| below 1e-10; SciPy 1.18.1 is accurate there)
-- **Status:** draft (part 63d spot check, 2026-12-11, judged a pass as documented behaviour; overruled by the owner in part 72, 2026-12-12: "Overrule all three"; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
+- **Status:** approved (Claude, checklist complete, 2026-12-24; draft since part 72, 2026-12-12, when the owner overruled the pass of part 63d: "Overrule all three")
 - **Affected inputs:** 0 < |lambda| < 1e-10 with y away from 1. The relative error is about |lambda ln y| / 2, so above 1e-13 once |ln y| is above about 2e-13 / |lambda|; the largest is 3.55e-8 at y near the largest double and |lambda| just below 1e-10. Every lambda of 1e-10 or more in magnitude is within 1e-13, and lambda = 0 (the exact logarithm) is right.
 
 ## Reproduction
@@ -69,3 +69,10 @@ within two ulps.
   1.55e-14. One fixed point (lambda -1.5, y 1e-300) is the crate's documented overflow
   error.
 - Gap-map row `scipy.stats.boxcox` (`docs/gap-map/spot-checks.csv`).
+- Checklist step 2 (part 109): `_mp_boxcox` in `reference/rsv_reference/functions.py`, tested in `reference/tests/test_functions.py` against the power
+  series and, for larger |lambda ln y|, against y^lambda at 420 digits. On the dataset `boxcox` the crate fails 20 of 116 points, lambda = +-1e-13, 1e-12, 1e-11, 5e-11 and
+  9.99e-11 for ordinary and for very large and small y; near y = 1 the lost term is too small to matter. List `BOXCOX` in `crates/check-u-numflow/src/expected.rs`. Every other lambda is right, up to the largest double.
+- Off-grid again (part 109, scratch scan, not committed; numpy `default_rng(10905)`): 1,500 values y from 0.01 to 1e4 with |lambda| from 1e-13 to 1e-10: 1,439 wrong,
+  worst 4.4e-10; 6,000 values with |lambda| from 1e-10 to 3, y from 1e-300 to 1e300: none wrong, worst 3.7e-14 (SciPy the same).
+- The estimate of lambda is not judged by a dataset: question 15 in `docs/status.md`.
+- xsf 0.7.0 `boxcox` (one value at a time, in `check-xsf`) is right at every point of the dataset.

@@ -49,7 +49,11 @@ and tested.
 
 **Inputs with several right answers** are left out (a lattice of points, which can be cut into
 Delaunay triangles in several ways), unless all the right answers give the same
-result (a plane on that lattice).
+result (a plane on that lattice), or a dataset of its own judges only what they
+have in common: `linear_sum_assignment_cost` (part 109) compares the total cost of
+the assignment returned, which every best assignment shares, and the check makes sure that
+it is an assignment. Where one answer must be the only right one, the
+dataset tests that it wins by more than rounding can hide.
 
 ## Tags (assigned by rules, never by hand)
 

@@ -2,8 +2,9 @@
 
 - **Crate / version:** lsap 1.0.2 (`lsap::solve`)
 - **Severity:** medium (an error where an optimal assignment exists)
-- **Status:** draft (part 63b spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** every cost matrix with a +inf entry (or -inf with maximize = true), which SciPy treats as a forbidden pairing: `Err(Invalid)` instead of the optimum. Infeasible matrices also give `Invalid` rather than `Infeasible`. Finite matrices are solved exactly (43 cases, square, rectangular, maximize, ties, entries from 1e-15 to 1e15).
+- **Status:** approved (Claude, checklist complete, 2026-12-24; draft since part 63b, 2026-12-11)
+- **Affected inputs:** every cost matrix with a +inf entry (or -inf with maximize = true), which SciPy treats as a forbidden pairing: `Err(Invalid)` instead of the optimum. Matrices without any assignment also give
+  `Invalid` rather than `Infeasible`; that is an error as it should be. Finite matrices are solved exactly, apart from finding 236 (costs near the largest double, and differences in the last digit of a large cost).
 
 ## Reproduction
 
@@ -46,4 +47,18 @@ the same matrix with inf replaced by 1e300 gives the same assignment from the cr
   1442695040888963407, seed 7): 200 matrices 2..6 x 2..6, random direction, each entry the
   forbidden infinity with probability 0.3: SciPy finds 197 feasible; lsap rejects 192 of them
   (every one with an infinite entry) and gives `Invalid` for the 3 infeasible ones.
-- Gap-map row `scipy.optimize.linear_sum_assignment` (wrong).
+- Gap-map row `scipy.optimize.linear_sum_assignment`.
+- Checklist step 2 (part 109): `_assignment_pairs` in `reference/rsv_reference/functions.py` (shortest augmenting paths in exact
+  fractions), tested in `reference/tests/test_functions.py` against trying every assignment (up to 7 columns) and, at every size up to
+  30 x 30, against a proof that no exchange of columns is as good. On `linear_sum_assignment` the crate fails 11 of the 76 points
+  through this finding, every one with a forbidden pair that has an assignment, and 2 of the 21 of `linear_sum_assignment_cost` (matrices with several
+  best assignments); lists `FORBIDDEN` and `COST_FORBIDDEN` in `crates/check-lsap/src/expected.rs`. All other matrices up to costs of 1e307 pass, 30 x 30 included.
+- Off-grid (part 109, scratch scans, not committed, rule 6; numpy `default_rng(seed)`, judged by the exact route): seed 10901, 1,500 finite matrices
+  of 1 to 12 rows and columns, both directions: all right. Seed 10902, 600 matrices of 2 to 7 rows and columns with
+  each pair forbidden with probability 0.3: `Invalid` for 571 of the 586 that have an assignment, the other 15 had no infinite entry.
+- **Way round it:** a finite cost above the sum of all others for a forbidden pair, then check that no such pair was chosen. The dataset has such
+  matrices with 1e4, 1e9, 1e15 and 1e300; all right.
+- scirs2-optimize 0.6.6 `hungarian_algorithm`, the other full match, takes infinite costs: the same 586 all right. It has faults of its own
+  (scratch runs, no dataset check): it takes differences below 1e-10 for 0, so with costs of about 1e-11 only half of 200 matrices of 8 x 8 come right and with
+  1e-12 none; and without an assignment it returns the column number 18446744073709551615 instead of an error. It was not added to the
+  build: lsap is right on ordinary data (question 8, answered 2026-12-24).

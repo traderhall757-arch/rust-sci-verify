@@ -3339,12 +3339,19 @@ _Updated at the end of every session. Start here._
     Off-grid scans: seeds 10601 to 10609. Gap map: `interp1d` gap 0 to 1 through 231, total 883.1 to 895.1 (`docs/gap-map.md`, "Part 106", with what is not covered). `scripts/select_datasets.py` allows the import of `scipy.interpolate`. No existing tolerance or convention changed; no patches written. Nothing went to any other project; new question 11 for the owner
     (the quadratic kind far from 0); next finding number 232.
   - **Part 107** (smoothing splines) is finished in [PR #132](https://github.com/traderhall757-arch/rust-sci-verify/pull/132), which was still open when part 108 was done; findings 232 to 234 and questions 12 to 14 are its.
-  - **Part 108** (this PR): interpolation on triangles and Bernstein polynomials. **Datasets** (342 points, tolerance 1e-13): `clough_tocher` (31 clouds of 3 to 20 points) and `clough_tocher_offset` (26, far from 0) for `CloughTocher2DInterpolator`; `bpoly` (41, Bernstein coefficients given), `bpoly_hermite` (42, `BPoly.from_derivatives`, cubic and quintic),
+  - **Part 108** ([PR #133](https://github.com/traderhall757-arch/rust-sci-verify/pull/133), merged): interpolation on triangles and Bernstein polynomials. **Datasets** (342 points, tolerance 1e-13): `clough_tocher` (31 clouds of 3 to 20 points) and `clough_tocher_offset` (26, far from 0) for `CloughTocher2DInterpolator`; `bpoly` (41, Bernstein coefficients given), `bpoly_hermite` (42, `BPoly.from_derivatives`, cubic and quintic),
     `bpoly_hermite_extrapolate` (40), `bpoly_hermite_derivative` (120, orders 1 to 3) and `bpoly_hermite_integral` (42). **Reference:** exact fractions for `BPoly`; for Clough-Tocher Delaunay's triangles decided exactly, the gradients from the linear equations of the least bending energy (every function is asked for 1e-14, the reference is the limit), the element in lengths taken between points.
     **Scale** (rule C): the largest Bernstein or Bezier coefficient, in the absolute terms of the data; the distance of the points from 0 is in none. SciPy fails 5, 7, 0, 0, 0, 18 and 0 points. **Independent checks:** empty circles and the hull's area; the bending energy integrated edge by edge; the element's smoothness, fitted from its values alone; planes and quadratics;
     de Casteljau's scheme, powers of t and the conditions solved directly; a careful double evaluation with its own iteration. **Crate:** scirs2-interpolate 0.6.6 `TriangulationInterpolator` wrong at 4 of 31 and 19 of 26, `BezierCurve` right at its 29 points, `HermiteSpline` right at all 244.
     **Finding approved:** the draft 130, lowered from medium to low (cause proven with a copy that takes the coordinates from a corner of the triangle). **New:** 235 (high, only for distances below about 1e-103 or above 1e102: their cube leaves the range of numbers). Off-grid scans: seeds 10801 to 10810. Gap map: `CloughTocher2DInterpolator` gap 2 to 3 through 235 alone, total 895.1 to 896.6 without part 107
     (`docs/gap-map.md`, "Part 108", with what is not covered). No existing tolerance changed; two rules clarified in the conventions (iterations with a limit; inputs with several right answers); no patches written, no crate added. Nothing went to any other project; no new question for the owner (the next one is number 15); next finding number 236.
+  - **Part 109** (this PR): assignments, the Box-Cox transformation and kernel densities. **Datasets** (274 points): `linear_sum_assignment` (76 cost matrices up to 30 x 30 with one best assignment, exact) and `linear_sum_assignment_cost` (21 with several, the total cost, exact); `boxcox` (116, a given lambda, 1e-13);
+    `gaussian_kde` (30), `gaussian_kde_offset` (18, far from 0) and `gaussian_kde_2d` (13), the bandwidth given, 1e-13. **Reference:** shortest augmenting paths in exact fractions; expm1(lambda ln y) / lambda; the sum of the kernels with exact exponents. SciPy fails 5, 0, 0, 6, 10 and 0 points. **Independent checks:** every assignment tried (up to 7 columns), at every size a proof that no
+    exchange is as good and by what margin; the power series and powers at 420 digits; sums and products of normal densities, total mass and mean; careful double evaluations. **Crates** (new check crates `check-lsap` and `check-u-numflow`; statrs with its feature `kde`): lsap 1.0.2 wrong at 16 of 76 and 2 of 21, u-numflow 0.17.0 `box_cox` at 20 of 116, xsf 0.7.0 `boxcox` right at all 116,
+    scirs2-special 0.6.6 `boxcox` wrong at 49; statrs 0.19.1 `kde_pdf` at 2 of the 5 points it can take; scirs2-stats 0.6.6 `KernelDensityEstimate` at 4 of 48, `KDE2D` right at all 13, `KernelDensityEstimator` wrong at 6 of 48 and all 11 in two dimensions, `kernel_density_estimation` at all 48. u-numflow's skewness and kurtosis against the four datasets of parts 97 and 102: wrong at 81 points.
+    **Findings approved:** the drafts 104 (medium) and 143 (low), as they were. **New:** 236 (high only near the largest double: lsap's path lengths, as in SciPy), 237 (high: u-numflow skewness and kurtosis), 238 (low: scirs2-special `boxcox`), 239 (high: scirs2-stats takes 1 for a bandwidth of 0), 240 (high: scirs2-stats `KernelDensityEstimator` and
+    `kernel_density_estimation`) and 241 (high: statrs takes the bandwidth for a squared distance). Off-grid scans: seeds 10901 to 10913. Gap map: `gaussian_kde` gap 1 to 3 and `linear_sum_assignment` 2 to 3, total 896.6 to 910.1 without part 107 (`docs/gap-map.md`, "Part 109", with what is not covered). `scripts/select_datasets.py` allows the import of `scipy.optimize`.
+    No existing tolerance changed; one rule clarified in the conventions (inputs with several right answers); no patches written. Nothing went to any other project; new question 15 for the owner (the estimated lambda); next finding number 242.
 
 ## Next
 
@@ -3427,10 +3434,9 @@ _Updated at the end of every session. Start here._
      owner's decision is left out, added to "Questions for the owner" below,
      and the run goes on. Parts 95 to 102, Milestone 10, are **done** (see
      above, "Milestone 10 in sum"). Part 103, the first of Milestone 11 (array
-     functions, judged by rule C), and parts 104 to 106 and 108 are **done** too; part 107 waits in PR #132. **Next:** part 109
-     (`linear_sum_assignment`, `boxcox`, `gaussian_kde`; findings 104 and 143). Milestone 13 (parts 118 to 123, from the
-     owner's answers of 2026-12-24) follows part 117. u-numflow comes in with part 109 for `boxcox`; its
-     `skew` and `kurtosis` can be checked in the same part.
+     functions, judged by rule C), and parts 104 to 106, 108 and 109 are **done** too; part 107 waits in PR #132. **Next:** part 110
+     (the wrap-up of Milestone 11). Milestone 13 (parts 118 to 123, from the
+     owner's answers of 2026-12-24) follows part 117.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
@@ -3441,7 +3447,7 @@ _Updated at the end of every session. Start here._
      168 (part 95), 088, 100 and the new 169 to 174 (part 96), 101, 102, 118
      and the new 175 to 182 (part 97), 105, 119, 120 and the new 183 to 195
      (part 98), 085, 086, 116, 135 and the new 196 to 203 (part 99),
-     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101), the new 213 to 222 (part 102), 089, 106 and the new 223 (part 103), 090, 109 and the new 224 to 227 (part 104), 107 and the new 228 and 229 (part 105), 096, 111 and the new 230 and 231 (part 106), 130 and the new 235 (part 108).
+     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101), the new 213 to 222 (part 102), 089, 106 and the new 223 (part 103), 090, 109 and the new 224 to 227 (part 104), 107 and the new 228 and 229 (part 105), 096, 111 and the new 230 and 231 (part 106), 130 and the new 235 (part 108), 104, 143 and the new 236 to 241 (part 109).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3556,6 +3562,23 @@ rounded, and the whole curve moves a little: 7e-13 of its size at x = 1e4, 1e-10
 
 **Suggestion: A.** Two curves that both keep the promise should not be called right
 and wrong. Nothing waits for the answer.
+
+(Questions 12 to 14 are part 107's and come with
+[PR #132](https://github.com/traderhall757-arch/rust-sci-verify/pull/132).)
+
+**15. How close must an estimated Box-Cox lambda be?** (part 109) `boxcox` can also choose lambda itself: the value that makes
+the data look most like a bell curve. It is found by a search that stops when it is close enough. u-numflow stops within 1e-6, as it
+documents; SciPy comes 50 to 4,000 times closer on ordinary data. Neither takes the accuracy as an argument, so the rule made for `quad` does not apply. The
+value at a given lambda is checked; the search is not.
+
+- **A. Wait for the rules for solvers** (part 116), which must settle how to judge any search that stops early. No verdict until then; part 63's pass stays a
+  spot check.
+- **B. Judge by what the crate documents:** 1e-6 for u-numflow. It would pass. But then the crate sets its own limit, which the project avoids elsewhere (a documented
+  inaccuracy still counts, findings 135 and 143).
+- **C. Judge strictly,** against the exact maximum at 1e-13. u-numflow and SciPy would both be wrong, although nobody can use a lambda that exact: the data themselves
+  leave it uncertain in the first or second digit.
+
+**Suggestion: A.** It is the same question for every solver, and one rule should answer it. Nothing waits for the answer.
 
 ## Decisions recorded (owner, 2026-10-14)
 
@@ -3711,7 +3734,7 @@ and wrong. Nothing waits for the answer.
   under 1 s each; `ttest_ind_ci` about 50 s and the other six of part 98
   under 2 s each; the five `isf` datasets about 30 s to 3 minutes each; `studentized_range_sf`
   about 4 minutes and `studentized_range_ppf` about 6 minutes; the eight datasets of part 101 under 3 s each;
-  `t_isf` about 2 minutes, `t_interval` about 1.2 minutes and the other four of part 102 under 1 s each, the three of part 103 too, the four of part 105 under 2 s each the eight of part 106 under 1 s each and the seven of part 108 under 5 s each; a
+  `t_isf` about 2 minutes, `t_interval` about 1.2 minutes and the other four of part 102 under 1 s each, the three of part 103 too, the four of part 105 under 2 s each the eight of part 106 under 1 s each and the seven of part 108 under 5 s each, the six of part 109 under 4 s each; a
   full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
