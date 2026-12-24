@@ -11255,16 +11255,22 @@ def _double_range_tail(k, w, upper):
     # _mp_range_tails for an array w, in double arithmetic with a fixed step.
     np, ndtr = functions.np, functions.sc.ndtr
     z = w[:, None] / 2 + 0.1 * np.arange(-160, 161)
-    largest, beyond = ndtr(z), ndtr(z - w[:, None])
-    inside = largest - beyond
+    weights = k * 0.1 / math.sqrt(2 * math.pi) * np.exp(-z * z / 2)
     if upper:
+        largest, beyond = ndtr(z), ndtr(z - w[:, None])
         total, power = np.ones_like(z), largest
         for _ in range(int(k) - 2):
-            total, power = total * inside + power, power * largest
-        value = beyond * total
-    else:
-        value = inside ** (k - 1)
-    return k * 0.1 / math.sqrt(2 * math.pi) * np.sum(np.exp(-z * z / 2) * value, axis=1)
+            total, power = total * (largest - beyond) + power, power * largest
+        return np.sum(weights * beyond * total, axis=1)
+    # Phi(z) - Phi(z - w) as the integral of the density, which keeps its digits for small w
+    # (Gauss-Legendre, enough up to w = 3); beyond, the upper tail is small enough for 1 minus it.
+    nodes, gauss = np.polynomial.legendre.leggauss(20)
+    inside = np.zeros_like(z)
+    for x, g in zip(nodes, gauss, strict=True):
+        inside += g * np.exp(-((z - w[:, None] * (1 + x) / 2) ** 2) / 2)
+    inside *= w[:, None] / 2 / math.sqrt(2 * math.pi)
+    near = np.sum(weights * inside ** (k - 1), axis=1)
+    return np.where(w < 3, near, 1 - _double_range_tail(k, w, True))
 
 
 def _double_studentized_range(k, df, q, upper):
@@ -11278,7 +11284,7 @@ def _double_studentized_range(k, df, q, upper):
         delta = math.lgamma(n) + n - (n - 0.5) * math.log(n) - math.log(2 * math.pi) / 2
     else:
         delta = 1 / (12 * n) - 1 / (360 * n**3) + 1 / (1260 * n**5)
-    step = min(0.1, 0.4 / math.sqrt(df))
+    step = min(0.1, 0.4 / math.sqrt(df + k))
     peak = -math.log1p(q * q / (2 * df)) / 2 if upper else 0.0
     width = 9 / math.sqrt(df)
     u = peak + step * np.arange(-int((45 / df + width) / step), int(min(4, width) / step) + 1)
