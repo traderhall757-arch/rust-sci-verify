@@ -13134,7 +13134,7 @@ def test_the_fit_scale_is_the_sum_over_unit_data():
         assert want <= s <= 1.02 * want
 
 
-def _double_basis(knots, k, q):
+def _double_fit_basis(knots, k, q):
     """The B-splines' values at q in double arithmetic (de Boor's recurrence)."""
     n = len(knots) - k - 1
     i = max(j for j in range(k, n) if j == k or knots[j] <= q)
@@ -13158,7 +13158,7 @@ def _double_fit(x, columns, w, knots, k, xq):
     from scipy import linalg  # after rsv_reference, which pins NumPy
 
     x, w, knots, xq = ([float(v) for v in part] for part in (x, w, knots, xq))
-    a = functions.np.array([_double_basis(knots, k, q) * v for q, v in zip(x, w, strict=True)])
+    a = functions.np.array([_double_fit_basis(knots, k, q) * v for q, v in zip(x, w, strict=True)])
     order = functions.np.argsort(-functions.np.abs(a).max(axis=1), kind="stable")
     q, r, columns_at = linalg.qr(a[order], mode="economic", pivoting=True)
     out = []
@@ -13166,7 +13166,7 @@ def _double_fit(x, columns, w, knots, k, xq):
         moved = functions.np.array([float(v) - float(y[0]) for v in y]) * functions.np.array(w)
         c = functions.np.zeros(len(columns_at))
         c[columns_at] = linalg.solve_triangular(r, q.T @ moved[order])
-        out += [_double_basis(knots, k, v) @ c + float(y[0]) for v in xq]
+        out += [_double_fit_basis(knots, k, v) @ c + float(y[0]) for v in xq]
     return out
 
 
