@@ -236,7 +236,7 @@ def test_real_file_one_spec_or_one_helper():
     assert head != REAL
     assert regenerated(selection(head, REAL)) == ["erfcx"]
     # erfc, faddeeva and faddeeva_huge (on the imaginary axis), the normal and log-normal
-    # distributions and the Levy cdf and quantile are computed from _mp_erfcx.
+    # distributions, the Levy cdf and quantile and the normal interval are computed from _mp_erfcx.
     head = REAL.replace("def _mp_erfcx(x: mpmath.mpf)", "def _mp_erfcx(x: mpmath.mpf, _unused=0)")
     assert regenerated(selection(head, REAL)) == [
         "erfcx",
@@ -251,6 +251,7 @@ def test_real_file_one_spec_or_one_helper():
         "lognorm_ppf",
         "levy_cdf",
         "levy_ppf",
+        "norm_interval",
     ]
     head = REAL.replace("range(-300, 301, 10)", "range(-300, 301, 20)")
     used = regenerated(selection(head, REAL))
