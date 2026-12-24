@@ -3192,7 +3192,7 @@ _Updated at the end of every session. Start here._
     extreme scales), 182 (low: ndarray-stats `geometric_mean`). Off-grid scans: seeds 9701 to 9710. Gap map: no
     gap changes, total 818.1 (`docs/gap-map.md`, "Part 97", with what is not covered). No existing tolerance or
     convention changed; no patches written. Nothing went to any other project; next finding number 183.
-  - **Part 98** (this PR): three hypothesis tests. **Datasets:** `chi2_contingency` (63 tables, 2 x 2 to 10 x 3, with and without Yates'
+  - **Part 98** ([PR #123](https://github.com/traderhall757-arch/rust-sci-verify/pull/123), merged): three hypothesis tests. **Datasets:** `chi2_contingency` (63 tables, 2 x 2 to 10 x 3, with and without Yates'
     correction; tolerance 5e-13) and `chi2_contingency_near` (16: two groups of 1e6 to 1e9 with nearly the same rate; 1e-13), `ttest_ind` (130: Student and
     Welch, sizes 2 to 30 and patterns repeated up to 2,000 times, scaled from 1e-200 to 1e200; t, degrees of freedom, p-value; 1e-12), `ttest_ind_offset` (24: the samples moved by 1e4 and
     1e8; 1e-12), `ttest_ind_constant` (6), `ttest_ind_ci` (58 confidence intervals; 5e-13), `wilcoxon` (272: exact, normal with and without the continuity
@@ -3210,6 +3210,22 @@ _Updated at the end of every session. Start here._
     correction has the wrong sign; 195 tiny differences count as ties. Off-grid scans: seeds 9801 to 9809. Gap map: `ttest_ind` and `wilcoxon` gap 1 to 3, total
     818.1 to 836.1 (`docs/gap-map.md`, "Part 98", with what is not covered). No existing tolerance or convention changed; no patches written. Nothing
     went to any other project; next finding number 196.
+  - **Part 99** (this PR): the inverse survival functions. **Datasets:** `f_isf` (1,127 points), `gamma_isf` (368), `chi2_isf` (345), `beta_isf` (1,127), each
+    with 23 values of q from the smallest double 5e-324 to 1, tolerance 2e-13 as for the matching quantiles, and `binom_isf` (1,277; whole numbers, exact). q = 0
+    is tagged pole where the answer is infinite. A subnormal q is an exact input whose logarithm is as good as any other's, and a plain double evaluation in the
+    tests meets the tolerance at every such point, so those points count. The mpmath routes are those of `gamma_ppf`, `betaincinv`, `f_ppf` and `binom_ppf`, solved for q itself instead of 1 - q;
+    they now bracket the root with 30 digits before Newton's method runs at full precision, which nearly halves their time and changes no
+    value (the six existing datasets whose code changed came out byte for byte the same). SciPy fails 723 points: its F and binomial isf invert the cdf at the rounded 1 - q.
+    **Independent checks:** closed forms, the finite sum for whole shapes, `mpmath.gammainc`, the beta series, the reciprocal of the F quantile, exact fractions at
+    every binomial point with n <= 1000. **Crates:** xsf 0.7.0: `gammainccinv` wrong at 19 points, `chdtri` at 17, `betainccinv` at 19, all with a subnormal q; cdflib 0.4.4 in the
+    new `check-cdflib`: `inverse_ccdf` of `FisherSnedecor` wrong at 677 points, `ChiSquared` 265, `Beta` 1,006, `Binomial` (rounded up to SciPy's whole number) 509, `Gamma` 73;
+    spec_math 0.1.6: `igamci` 22, `chdtri` 17; scirs2-special 0.6.6 `gammainccinv` 27; scirs2-stats 0.6.6: `Gamma::isf` 27, `ChiSquare` 304, `Beta` 680. **Findings approved:** the drafts
+    085 (low), 086 (high; the errors at tiny q have a cause of their own, an underflow that loses the search's bracket), 116 (corrected from high to low, as 147 and 150 grade
+    errors at subnormal arguments) and 135 (low). **New findings** (all approved): 196 to 199 for cdflib (high: chi-squared, beta, binomial; medium: gamma), 200 (high: scirs2-stats's
+    chi-squared critical values are wrong at ordinary inputs, 13.58 instead of 18.31 for 10 degrees of freedom at 5%), 201 (high: scirs2-stats `Beta`), 202 and 203 (low: subnormal q in scirs2 and
+    spec_math). Off-grid scans: seeds 9901 to 9907. Gap map: `gamma.isf` gap 3 to 1, `binom.isf` 1 to 3, total still
+    836.1 (`docs/gap-map.md`, "Part 99", with what is not covered). No existing tolerance or convention changed; no patches written. Nothing
+    went to any other project; no new question for the owner; next finding number 204.
 
 ## Next
 
@@ -3290,8 +3306,8 @@ _Updated at the end of every session. Start here._
      117, listed in `docs/roadmap.md`, "Milestones 10 to 12", one at a time
      and in that order, each merging its own PR. A piece that needs the
      owner's decision is left out, added to "Questions for the owner" below,
-     and the run goes on. Parts 95 to 98 are **done** (see above).
-     **Next:** part 99, `isf` of f, gamma, chi2, beta and binom (drafts 086, 116, 085 and 135).
+     and the run goes on. Parts 95 to 99 are **done** (see above).
+     **Next:** part 100, `studentized_range` (draft 122).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
@@ -3301,7 +3317,7 @@ _Updated at the end of every session. Start here._
      new 151 (part 93), 152 to 161 (part 94), 082, 083 and the new 162 to
      168 (part 95), 088, 100 and the new 169 to 174 (part 96), 101, 102, 118
      and the new 175 to 182 (part 97), 105, 119, 120 and the new 183 to 195
-     (part 98).
+     (part 98), 085, 086, 116, 135 and the new 196 to 203 (part 99).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3569,7 +3585,7 @@ the pull request that applies it.
   `jnyn_zeros` about 5 minutes, `hyp2f1` about 1 minute, `sph_harm_y` about
   10 s and the other six datasets of part 93 and the five of part 97
   under 1 s each; `ttest_ind_ci` about 50 s and the other six of part 98
-  under 2 s each; a
+  under 2 s each; the five `isf` datasets about 30 s to 3 minutes each; a
   full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out

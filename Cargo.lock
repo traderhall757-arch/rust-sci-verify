@@ -124,6 +124,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cdflib"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10aeabc33690bd8f69450ed1ba720f675ab5998a7c6d0a8db2323d3b6dd9858c"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -161,6 +170,14 @@ name = "check-butterworth"
 version = "0.1.0"
 dependencies = [
  "butterworth",
+ "harness",
+]
+
+[[package]]
+name = "check-cdflib"
+version = "0.1.0"
+dependencies = [
+ "cdflib",
  "harness",
 ]
 

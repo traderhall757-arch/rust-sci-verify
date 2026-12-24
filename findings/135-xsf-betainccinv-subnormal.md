@@ -1,9 +1,9 @@
-# 135: xsf betainccinv (beta.isf) is up to 4e-4 off at q near 2^-1074
+# 135: xsf betainccinv (beta.isf) is up to 6.2e-4 off at subnormal q
 
 - **Crate / version:** xsf 0.7.0 (`betainccinv`, through `cephes::incbi`)
-- **Severity:** low (only q below about 1e-320; documented in the crate)
-- **Status:** draft (part 63d spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** q at or near the smallest subnormal: 10 of 25 grid cases at q = 5e-324 beyond the allowance, 7 above 1e-6. q = 1e-310 and every normal q are fine (worst 1.9e-14).
+- **Severity:** low (tiny inaccuracy: at most 6.2e-4 relative, and only for subnormal q; the crate documents it)
+- **Status:** approved (Claude, checklist complete, 2026-12-24; draft from part 63d, 2026-12-11; part 99 found errors up to 6.2e-4 and for q up to 1.7e-315)
+- **Affected inputs:** subnormal q only: errors above 2e-13 for q up to about 1.7e-315, above 1e-9 up to 1.3e-318 and above 1e-6 up to 7.5e-322. The largest found is 6.2e-4, at a = 1, b = 1e5, q = 5e-324. Every normal q is right.
 
 ## Reproduction
 
@@ -49,7 +49,16 @@ worse than the crate on 8 of the 10 grid cases beyond the allowance.
 - Lead: `incbi.rs:395-420` (`betainccinv`) calls `incbi(b, a, y)`, whose Newton and halving
   loop (lines 128-300) works with (y - y0) / y0 in doubles, which keeps few significant bits
   when y0 is subnormal. Same pattern as finding 116 (`igami.rs`), different code.
-- Off-grid (part 63d scratch scan, numpy `default_rng(63)`, a, b = 10^U(-3, 5)): 150 points
+- Off-grid, part 63d (scratch scan, numpy `default_rng(63)`, a, b = 10^U(-3, 5)): 150 points
   with q = 2^-U(1022, 1074): q below 1e-320 11 of 28 above 1e-13 and 8 above 1e-6 (worst 2.5e-4);
   q from 1e-320 to 2.2e-308 worst 3.4e-9. 150 points with normal q: worst 1.9e-14.
 - Gap-map row `scipy.stats.beta.isf` (`docs/gap-map/spot-checks.csv`).
+- Documenting the limit does not make it a convention: `docs/conventions.md` accepts only NaN, an infinity or an error, and only at tagged
+  points. A plain double evaluation of the logarithm of the tail, in the tests, meets the tolerance at every subnormal q.
+- Checklist step 2 (part 99): `_mp_beta_isf` in `reference/rsv_reference/functions.py`, tested in `reference/tests/test_functions.py`
+  against the closed forms for a = 1, b = 1 and a = b = 1/2 and against the positive-term series.
+- On `beta_isf` 19 of 1,127 points fail, 14 at q = 5e-324 and 5 at 1e-315; list `BETAINCCINV` in
+  `crates/check-xsf/src/expected.rs`.
+- Off-grid, part 99 (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance): seed 9903, 300 points, a, b = 10^U(-1, 5), q subnormal: 68 fail, 14 by more than 1e-6.
+  Seed 9904, 500 points, q normal: 10^U(-307.6, -0.3), 10^U(-20, -0.3) and 1 - 10^U(-15, -0.3): none.
+- No patch is written here; nothing was sent to the crate's authors.

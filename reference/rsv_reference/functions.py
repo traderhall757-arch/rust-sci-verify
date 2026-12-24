@@ -3568,6 +3568,13 @@ def _mp_gamma_ppf(a: mpmath.mpf, p: mpmath.mpf) -> mpmath.mpf:
     return _mp_gamma_quantile(a, p if lower else 1 - p, lower, z)
 
 
+# The digits that _mp_gamma_quantile and _mp_betaincinv_logit bracket and
+# bisect with. That stage only has to find the root to within 1e-3; Newton's
+# method then runs at the full precision, so this changes the time a dataset
+# takes (to about half), not its values.
+_BRACKET_DPS = 30
+
+
 def _mp_gamma_quantile(a: mpmath.mpf, q: mpmath.mpf, lower: bool, z: mpmath.mpf) -> mpmath.mpf:
     """The x with P(a, x) = q (lower) or Q(a, x) = q (upper), 0 < q <= 1/2, by
     Newton's method on a logarithm.
@@ -3599,25 +3606,26 @@ def _mp_gamma_quantile(a: mpmath.mpf, q: mpmath.mpf, lower: bool, z: mpmath.mpf)
         else:
             u0 = (log_q + mpmath.loggamma(a + 1)) / a
         lo = hi = u0
-        step = mpmath.mpf(1) / 1000
-        while g(lo) > 0:
-            lo -= step
-            step *= 2
-        step = mpmath.mpf(1) / 1000
-        while g(hi) < 0:
-            hi += step
-            step *= 2
-        while hi - lo > mpmath.mpf(1) / 1000:
-            mid = (lo + hi) / 2
-            if g(mid) > 0:
-                hi = mid
-            else:
-                lo = mid
+        with mpmath.workdps(_BRACKET_DPS):
+            step = mpmath.mpf(1) / 1000
+            while g(lo) > 0:
+                lo -= step
+                step *= 2
+            step = mpmath.mpf(1) / 1000
+            while g(hi) < 0:
+                hi += step
+                step *= 2
+            while hi - lo > mpmath.mpf(1) / 1000:
+                mid = (lo + hi) / 2
+                if g(mid) > 0:
+                    hi = mid
+                else:
+                    lo = mid
         u = (lo + hi) / 2
         for _ in range(100):
             x = mpmath.exp(u)
             tail = _mp_gamma_cdf(a, x) if lower else _mp_gamma_sf(a, x)
-            step = g(u) / (x * _mp_gamma_pdf(a, x) / tail)
+            step = sign * (mpmath.log(tail) - log_q) / (x * _mp_gamma_pdf(a, x) / tail)
             u -= step
             if abs(step) <= eps:
                 return mpmath.exp(u)
@@ -3711,6 +3719,106 @@ GAMMA_PPF = Spec(
     scipy_name="scipy.stats.gamma.ppf",
     scipy_fn=lambda a, p: st.gamma.ppf(p, a),
     input_tags=_gamma_ppf_tags,
+)
+
+# --- gamma_isf and chi2_isf -------------------------------------------------------
+
+# The upper-tail probabilities of the isf datasets. isf(q) exists because
+# ppf(1 - q) loses a small q, so the grid goes down through the normal doubles
+# (2^-1022 is the smallest) and the subnormal ones to 5e-324. The other half
+# mirrors gamma_ppf's upper tail: there 1 - q is exact for a double q.
+_ISF_Q = (0.0, 5e-324, 1e-315, 1e-310, 2.0**-1022, 1e-300, 1e-100, 1e-50, 1e-20, 1e-10, 1e-5,
+          1e-3, 0.01, 0.05, 0.1, 0.5, 0.9, 0.99, 0.999, 1 - 1e-5, 1 - 1e-10, 1 - 1e-15,
+          1.0)  # fmt: skip
+_ISF_Q_DESCRIPTION = (
+    "q in {0, the subnormal 5e-324, 1e-315 and 1e-310, 2^-1022 (the smallest normal double), "
+    "1e-300, 1e-100, 1e-50, 1e-20, 1e-10, 1e-5, 1e-3, 0.01, 0.05, 0.1, 0.5, 0.9, 0.99, 0.999, "
+    "and the doubles nearest 1 - 1e-5, 1 - 1e-10, 1 - 1e-15, 1}"
+)
+_CHI2_ISF_DF = (0.02, 0.1, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 7.0, 10.0, 30.0, 100.0, 1e3, 1e4, 1e5)
+
+
+def _gamma_isf_grid() -> list[tuple[float, float]]:
+    return [(a, q) for a in _GAMMA_A for q in _ISF_Q]
+
+
+def _chi2_isf_grid() -> list[tuple[float, float]]:
+    return [(df, q) for df in _CHI2_ISF_DF for q in _ISF_Q]
+
+
+def _unbounded_isf_tags(*args: float) -> list[str]:
+    # The quantile is +inf at q = 0 (the last input). At q = 1 it is 0, the
+    # end of the support: a finite value, so not a pole.
+    return [POLE] if args[-1] == 0.0 else []
+
+
+def _mp_gamma_isf(a: mpmath.mpf, q: mpmath.mpf) -> mpmath.mpf:
+    """The x with Q(a, x) = q (0 < q <= 1): _mp_gamma_quantile on the upper
+    tail for q <= 1/2, with q itself and never 1 - q, and on the lower tail
+    P(a, x) = 1 - q (exact for a double q) above. isf(1) = 0."""
+    if q == 1:
+        return mpmath.mpf(0)
+    upper = q <= mpmath.mpf(1) / 2
+    with mpmath.extradps(20):
+        # The normal quantile of P(a, x) = 1 - q; +inf where 1 - 2q rounds to 1.
+        z = mpmath.sqrt(2) * mpmath.erfinv(1 - 2 * q)
+    return _mp_gamma_quantile(a, q if upper else 1 - q, not upper, z)
+
+
+def _mp_chi2_isf(df: mpmath.mpf, q: mpmath.mpf) -> mpmath.mpf:
+    """Twice the gamma isf with shape df / 2."""
+    return 2 * _mp_gamma_isf(df / 2, q)
+
+
+GAMMA_ISF = Spec(
+    name="gamma_isf",
+    description=(
+        "Gamma distribution inverse survival function, the x with Q(a, x) = q (shape a, rate 1)"
+    ),
+    inputs=("a", "q"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "gamma_ppf's tolerance, by the same rule: a and q are exact doubles, but the value is "
+        "x = exp(L) for small x, and rounding L to a double changes x by |L| times 2^-53. The "
+        "largest |L| at a normal value on this grid is 691.3 (a = 0.01, q = 0.999, "
+        "x = 5.7e-301), so up to 7.7e-14 is unavoidable; 2e-13 allows 2.6x that. The upper tail "
+        "is better conditioned (x is about -log q). A subnormal q is an exact double too, and its "
+        "logarithm is as accurate as any other: a plain double evaluation of log Q meets the "
+        "tolerance at every one (tested). SciPy fails 22 points: 4.7e-13 to 1.6e-4 off at 20 of "
+        "the 48 with a subnormal q, and 4.7e-11 and 1.7e-12 off at a = 1e6, q = 1 - 1e-10 and "
+        "1 - 1e-15"
+    ),
+    grid_description=(
+        f"{_GAMMA_A_DESCRIPTION} x {_ISF_Q_DESCRIPTION}; q = 0 is tagged pole (+inf) and the "
+        "value is 0 at q = 1 (the end of the support); for small a the values for q near 1 are "
+        "below the smallest double"
+    ),
+    grid=_gamma_isf_grid,
+    mpmath_fn=_mp_gamma_isf,
+    scipy_name="scipy.stats.gamma.isf",
+    scipy_fn=lambda a, q: st.gamma.isf(q, a),
+    input_tags=_unbounded_isf_tags,
+)
+
+CHI2_ISF = Spec(
+    name="chi2_isf",
+    description=("Chi-squared distribution inverse survival function, the x with Q(df/2, x/2) = q"),
+    inputs=("df", "q"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "Twice the gamma value with a = df/2, both exact in binary, so gamma_isf's tolerance and "
+        "reason; the largest |log x| at a normal value here is 690.7 (df = 0.02, q = 0.999). "
+        "SciPy fails 17 points, all with a subnormal q (4.7e-13 to 1.6e-4 off)"
+    ),
+    grid_description=(
+        "df in {0.02, 0.1, 0.5, 1, 2, 3, 4, 5, 7, 10, 30, 100, 1e3, 1e4, 1e5} x "
+        f"{_ISF_Q_DESCRIPTION}; q = 0 is tagged pole (+inf) and the value is 0 at q = 1"
+    ),
+    grid=_chi2_isf_grid,
+    mpmath_fn=_mp_chi2_isf,
+    scipy_name="scipy.stats.chi2.isf",
+    scipy_fn=lambda df, q: st.chi2.isf(q, df),
+    input_tags=_unbounded_isf_tags,
 )
 
 # --- gamma_pdf and chi2_pdf -------------------------------------------------------
@@ -3897,12 +4005,7 @@ def _mp_invgamma_ppf(a: mpmath.mpf, p: mpmath.mpf) -> mpmath.mpf:
     P(a, t) = 1 - p above (1 - p exact). ppf(0) = 0, the end of the support."""
     if p == 0:
         return mpmath.mpf(0)
-    upper = p <= mpmath.mpf(1) / 2
-    with mpmath.extradps(20):
-        # The normal quantile of P(a, t) = 1 - p; +inf where 1 - 2p rounds to 1.
-        z = mpmath.sqrt(2) * mpmath.erfinv(1 - 2 * p)
-    t = _mp_gamma_quantile(a, p if upper else 1 - p, not upper, z)
-    return _mp_reciprocal(t)
+    return _mp_reciprocal(_mp_gamma_isf(a, p))
 
 
 _INVGAMMA_A_DESCRIPTION = "a in {0.01, 0.1, 0.5, 1, 1.5, 2, 3, 5, 10, 20, 50, 100, 150, 1e3, 1e4}"
@@ -5897,14 +6000,30 @@ def binom_ppf_bracket(
 
     As poisson_ppf_bracket: for level <= 1/2 the tail is the cdf F and
     t = level (F(k - 1) < t <= F(k)); above, the sf S and t = 1 - level, exact
-    for a double (S(k) <= t < S(k - 1)). tail(-1) is 0 (cdf) or 1 (sf). One
-    tail value comes from the beta routes at a count on the far side of the
-    quantile; the walk from there adds pmf terms (pmf(k + 1) = pmf(k)
-    (n - k) p / ((k + 1)(1 - p))), so nothing cancels. The support ends at n,
-    where F = 1 and S = 0.
+    for a double (S(k) <= t < S(k - 1)). tail(-1) is 0 (cdf) or 1 (sf).
     """
     lower = level <= mpmath.mpf(1) / 2
-    t = level if lower else 1 - level
+    return _binom_quantile_bracket(n, p, level if lower else 1 - level, lower)
+
+
+def binom_isf_bracket(
+    n: mpmath.mpf, p: mpmath.mpf, q: mpmath.mpf
+) -> tuple[int, mpmath.mpf, mpmath.mpf, mpmath.mpf]:
+    """As binom_ppf_bracket for k = min{k : S(k) <= q}, the quantile of the
+    level 1 - q, but with q itself as the upper-tail probability for q <= 1/2:
+    1 - q would need more than 1074 bits for the smallest q."""
+    upper = q <= mpmath.mpf(1) / 2
+    return _binom_quantile_bracket(n, p, q if upper else 1 - q, not upper)
+
+
+def _binom_quantile_bracket(
+    n: mpmath.mpf, p: mpmath.mpf, t: mpmath.mpf, lower: bool
+) -> tuple[int, mpmath.mpf, mpmath.mpf, mpmath.mpf]:
+    """The search of binom_ppf_bracket for a lower (cdf) or upper (sf) tail
+    probability t. One tail value comes from the beta routes at a count on the
+    far side of the quantile; the walk from there adds pmf terms (pmf(k + 1) =
+    pmf(k) (n - k) p / ((k + 1)(1 - p))), so nothing cancels. The support ends
+    at n, where F = 1 and S = 0."""
     with mpmath.extradps(20):
         q = mpmath.fsub(1, p, exact=True)
         ratio = p / q
@@ -5998,6 +6117,52 @@ def _binom_ppf_grid() -> list[tuple[float, float, float]]:
             if not binom_ppf_on_step(n, p, level):
                 points.append((n, p, level))
     return points
+
+
+def _binom_isf_degenerate(n: mpmath.mpf, p: mpmath.mpf, q: mpmath.mpf) -> mpmath.mpf | None:
+    """min{k in 0..n : S(k) <= q} where no search is needed: 0 at q = 1 and for
+    p = 0 (S = 0 everywhere); n at q = 0 (S(k) > 0 below n) and for p = 1."""
+    if q == 1 or p == 0:
+        return mpmath.mpf(0)
+    if q == 0 or p == 1:
+        return n
+    return None
+
+
+def binom_isf_on_step(n: float, p: float, q: float) -> bool:
+    """True if q lies within BINOM_PPF_MARGIN of a step of the sf next to its
+    quantile (only possible for 0 < q < 1 and 0 < p < 1)."""
+    n_mp, p_mp, q_mp = mpmath.mpf(n), mpmath.mpf(p), mpmath.mpf(q)
+    if _binom_isf_degenerate(n_mp, p_mp, q_mp) is not None:
+        return False
+    _, t, here, before = binom_isf_bracket(n_mp, p_mp, q_mp)
+    return any(abs(tail - t) < BINOM_PPF_MARGIN * t for tail in (here, before))
+
+
+def _mp_binom_isf(n: mpmath.mpf, p: mpmath.mpf, q: mpmath.mpf) -> mpmath.mpf:
+    """The smallest k in 0..n with S(k) <= q. Refuses a point closer than
+    BINOM_PPF_MARGIN to a step of the sf."""
+    known = _binom_isf_degenerate(n, p, q)
+    if known is not None:
+        return known
+    k, t, here, before = binom_isf_bracket(n, p, q)
+    for tail in (here, before):
+        if abs(tail - t) < BINOM_PPF_MARGIN * t:
+            raise ArithmeticError(f"binom_isf({n}, {p}, {q}): within the margin of a step")
+    return mpmath.mpf(k)
+
+
+_BINOM_ISF_N = (1.0, 4.0, 5.0, 20.0, 1e3, 1e6, 1e8)
+
+
+def _binom_isf_grid() -> list[tuple[float, float, float]]:
+    # As for binom_ppf, points within the margin of a step are left out.
+    with mpmath.workdps(30):
+        return [
+            (n, p, q)
+            for n, p, q in itertools.product(_BINOM_ISF_N, _BINOM_PPF_P, _ISF_Q)
+            if not binom_isf_on_step(n, p, q)
+        ]
 
 
 _BINOM_NP_DESCRIPTION = (
@@ -6137,6 +6302,37 @@ BINOM_PPF = Spec(
     mpmath_fn=_mp_binom_ppf,
     scipy_name="scipy.stats.binom.ppf",
     scipy_fn=lambda n, p, q: st.binom.ppf(q, n, p),
+)
+
+BINOM_ISF = Spec(
+    name="binom_isf",
+    description=(
+        "Binomial distribution inverse survival function: the smallest k in 0..n with "
+        "S(k) = P(X > k) <= q"
+    ),
+    inputs=("n", "p", "q"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "A whole number, exact or wrong by at least 1, as for binom_ppf: every grid q with "
+        "0 < q < 1 and 0 < p < 1 is at least 1e-9 (relative to t = q for q <= 1/2, t = 1 - q above, "
+        "exact for a double q) away from the tail probabilities on either side of its answer, so "
+        "a method that compares tail probabilities within the cdf/sf tolerance (1e-12) of the "
+        "truth with t finds exactly this k. For subnormal q the sf values next to the answer are "
+        "subnormal too, so doubles alone cannot always separate them from q: a method has to "
+        "compare them in a wider range (for example as logarithms). q = 0 gives n (0 when p = 0) "
+        "and q = 1 gives 0; when p = 0 or 1 every q in (0, 1) gives 0 or n. SciPy fails 243 points: "
+        "it inverts the cdf at the rounded 1 - q, so every q <= 1e-20 gives n, and it returns -1 at "
+        "q = 1, its convention for the point below the support"
+    ),
+    grid_description=(
+        "n in {1, 4, 5, 20, 1e3, 1e6, 1e8} x p in {0, 1e-10, 1e-3, 0.1, 0.5, 0.9, the "
+        f"double nearest 1 - 1e-10, 1}} x {_ISF_Q_DESCRIPTION}, leaving out the points where q is "
+        "within 1e-9 of a step of the sf next to its answer (where it depends on the last bit of q)"
+    ),
+    grid=_binom_isf_grid,
+    mpmath_fn=_mp_binom_isf,
+    scipy_name="scipy.stats.binom.isf",
+    scipy_fn=lambda n, p, q: st.binom.isf(q, n, p),
 )
 
 # --- Geometric distribution (success probability p, support k = 1, 2, ...) ------
@@ -12190,20 +12386,21 @@ def _mp_betaincinv_logit(a: mpmath.mpf, b: mpmath.mpf, p: mpmath.mpf) -> mpmath.
 
         s0 = mpmath.log(a / b)  # the mean a / (a + b)
         lo = hi = s0
-        step = mpmath.mpf(1) / 1000
-        while g(lo) > 0:
-            lo -= step
-            step *= 2
-        step = mpmath.mpf(1) / 1000
-        while g(hi) < 0:
-            hi += step
-            step *= 2
-        while hi - lo > mpmath.mpf(1) / 1000:
-            mid = (lo + hi) / 2
-            if g(mid) > 0:
-                hi = mid
-            else:
-                lo = mid
+        with mpmath.workdps(_BRACKET_DPS):
+            step = mpmath.mpf(1) / 1000
+            while g(lo) > 0:
+                lo -= step
+                step *= 2
+            step = mpmath.mpf(1) / 1000
+            while g(hi) < 0:
+                hi += step
+                step *= 2
+            while hi - lo > mpmath.mpf(1) / 1000:
+                mid = (lo + hi) / 2
+                if g(mid) > 0:
+                    hi = mid
+                else:
+                    lo = mid
         s = (lo + hi) / 2
         for _ in range(100):
             x, y, t = tail(s)
@@ -12607,6 +12804,98 @@ F_PPF = Spec(
     scipy_name="scipy.stats.f.ppf",
     scipy_fn=lambda d1, d2, p: st.f.ppf(p, d1, d2),
     input_tags=_f_ppf_tags,
+)
+
+# --- beta_isf and f_isf --------------------------------------------------------
+
+_BETA_ISF_AB = (0.1, 0.5, 1.0, 2.0, 10.0, 100.0, 1e5)
+_F_ISF_DF = (0.5, 1.0, 2.0, 5.0, 30.0, 1000.0, 1e5)
+
+
+def _beta_isf_grid() -> list[tuple[float, float, float]]:
+    return list(itertools.product(_BETA_ISF_AB, _BETA_ISF_AB, _ISF_Q))
+
+
+def _f_isf_grid() -> list[tuple[float, float, float]]:
+    return list(itertools.product(_F_ISF_DF, _F_ISF_DF, _ISF_Q))
+
+
+def _mp_beta_isf(a: mpmath.mpf, b: mpmath.mpf, q: mpmath.mpf) -> mpmath.mpf:
+    """The x with 1 - I_x(a, b) = q (0 <= q <= 1).
+
+    By symmetry I_{1-x}(b, a) = q (DLMF 8.17.4), so s = log((1 - x) / x) is
+    _mp_betaincinv_logit(b, a, q), which works with q itself for q <= 1/2, and
+    x = 1 / (1 + e^s). x = 1 at q = 0 and x = 0 at q = 1 (the ends of the support)."""
+    if q == 0 or q == 1:
+        return 1 - q
+    s = _mp_betaincinv_logit(b, a, q)
+    with mpmath.extradps(20):
+        return 1 / (1 + mpmath.exp(s))
+
+
+def _mp_f_isf(d1: mpmath.mpf, d2: mpmath.mpf, q: mpmath.mpf) -> mpmath.mpf:
+    """The x with 1 - F(x; d1, d2) = q (0 < q <= 1): with y = d2 / (d1 x + d2),
+    1 - F(x) = I_y(d2/2, d1/2), so x = (d2 / d1) (1 - y) / y = (d2 / d1) e^-s for
+    s = log(y / (1 - y)) = _mp_betaincinv_logit(d2/2, d1/2, q). isf(1) = 0."""
+    if q == 1:
+        return mpmath.mpf(0)
+    s = _mp_betaincinv_logit(d2 / 2, d1 / 2, q)
+    with mpmath.extradps(20):
+        return d2 / d1 * mpmath.exp(-s)
+
+
+BETA_ISF = Spec(
+    name="beta_isf",
+    description=(
+        "Beta distribution inverse survival function: the x with 1 - I_x(a, b) = q "
+        "(the inverse of the complemented regularized incomplete beta function)"
+    ),
+    inputs=("a", "b", "q"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "betaincinv's tolerance, by the same rule: rounding L = log x to a double changes x by "
+        "|L| times 2^-53; the largest |L| at a normal value on this grid is 357.4 (a = 0.1, "
+        "b = 1e5, q = 1 - 1e-15). A subnormal q is an exact double, and a plain double evaluation "
+        "of the logarithm of the tail meets the tolerance at every one (tested). SciPy fails 55 "
+        "points, all with q <= 1e-300: NaN at 28, and up to a factor of 34 off (0.25 instead of "
+        "0.0074 at a = 0.5, b = 1e5, q = 5e-324)"
+    ),
+    grid_description=(
+        "a, b in {0.1, 0.5, 1, 2, 10, 100, 1e5} (every pair) x "
+        f"{_ISF_Q_DESCRIPTION}; the value is 1 at q = 0 and 0 at q = 1 (the ends of the support, "
+        "so not poles); for small b the values for small q round to 1, and for small a those for "
+        "q near 1 are below the smallest double"
+    ),
+    grid=_beta_isf_grid,
+    mpmath_fn=_mp_beta_isf,
+    scipy_name="scipy.stats.beta.isf",
+    scipy_fn=lambda a, b, q: st.beta.isf(q, a, b),
+)
+
+F_ISF = Spec(
+    name="f_isf",
+    description="F (Fisher-Snedecor) distribution inverse survival function: 1 - F(x; d1, d2) = q",
+    inputs=("d1", "d2", "q"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "f_ppf's tolerance, by the same rule: rounding L = log x to a double changes x by |L| "
+        "times 2^-53. The largest |L| at a normal value on this grid is 708.4 (d2 = 2, "
+        "q = 2^-1022, x = 4.5e307), so up to 7.9e-14 is unavoidable; 2e-13 allows 2.5x that. "
+        "A plain double evaluation of the logarithm of the tail meets the tolerance at every "
+        "subnormal q (tested). SciPy has no direct method here and fails 386 points: it inverts "
+        "the cdf at the rounded 1 - q, which gives inf for every q <= 1e-20 (294 points) and up "
+        "to 3.3e-7 relative error at q = 1e-10"
+    ),
+    grid_description=(
+        "d1, d2 in {0.5, 1, 2, 5, 30, 1000, 1e5} (every pair) x "
+        f"{_ISF_Q_DESCRIPTION}; q = 0 is tagged pole (+inf) and the value is 0 at q = 1; for "
+        "small d2 the values for the smallest q exceed the largest double (tagged overflow)"
+    ),
+    grid=_f_isf_grid,
+    mpmath_fn=_mp_f_isf,
+    scipy_name="scipy.stats.f.isf",
+    scipy_fn=lambda d1, d2, q: st.f.isf(q, d1, d2),
+    input_tags=_unbounded_isf_tags,
 )
 
 # --- gammaln and gammasgn --------------------------------------------------
@@ -17020,14 +17309,14 @@ ALL: tuple[Spec, ...] = (
     BETALN, BINOM, EXPIT, LOGIT, INV_BOXCOX,
     LOGSUMEXP, COMB, FACTORIAL, XLOGY, ENTR, ELLIPK, HYP2F1, SPH_HARM_Y, JNYN_ZEROS,
     NORM_CDF, NORM_SF, NORM_PPF, NORM_PDF, NORM_LOGPDF,
-    T_CDF, T_SF, T_PPF, T_PDF, T_LOGPDF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF, GAMMA_PDF, CHI2_PDF,
+    T_CDF, T_SF, T_PPF, T_PDF, T_LOGPDF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF, GAMMA_ISF, GAMMA_PDF, CHI2_PDF, CHI2_ISF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,
     WEIBULL_CDF, WEIBULL_SF, WEIBULL_PPF, LOGNORM_CDF, LOGNORM_SF, LOGNORM_PPF,
     PARETO_CDF, PARETO_SF, PARETO_PPF,
     GUMBEL_CDF, GUMBEL_SF, GUMBEL_PPF, LAPLACE_CDF, LAPLACE_SF, LAPLACE_PPF,
     CAUCHY_CDF, CAUCHY_SF, CAUCHY_PPF, LEVY_CDF, LEVY_SF, LEVY_PPF,
     POISSON_PMF, POISSON_LOGPMF, POISSON_CDF, POISSON_SF, POISSON_PPF,
-    BINOM_PMF, BINOM_LOGPMF, BINOM_CDF, BINOM_SF, BINOM_PPF,
+    BINOM_PMF, BINOM_LOGPMF, BINOM_CDF, BINOM_SF, BINOM_PPF, BINOM_ISF,
     GEOM_PMF, GEOM_LOGPMF, GEOM_CDF, GEOM_SF, GEOM_PPF,
     NBINOM_PMF, NBINOM_LOGPMF, NBINOM_CDF, NBINOM_SF, NBINOM_PPF,
     HYPERGEOM_PMF, HYPERGEOM_LOGPMF, HYPERGEOM_CDF, HYPERGEOM_SF, HYPERGEOM_PPF,
@@ -17039,12 +17328,12 @@ ALL: tuple[Spec, ...] = (
     DIRAC_CDF, DIRAC_SF, DIRAC_PPF,
     EMPIRICAL_CDF, EMPIRICAL_SF, EMPIRICAL_PPF,
     MULTINOMIAL_PMF, MULTINOMIAL_LOGPMF,
-    BETAINCINV, BETA_CDF, BETA_SF, BETA_PDF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
+    BETAINCINV, BETA_CDF, BETA_SF, BETA_ISF, BETA_PDF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     PEARSONR, PEARSONR_NEAR, SPEARMANR, KENDALLTAU,
     LINREGRESS, SKEW, SKEW_OFFSET, GMEAN, GMEAN_WIDE,
     CHI2_CONTINGENCY, CHI2_CONTINGENCY_NEAR, TTEST_IND, TTEST_IND_OFFSET, TTEST_IND_CONSTANT, TTEST_IND_CI, WILCOXON,
-    F_CDF, F_SF, F_PPF,
+    F_CDF, F_SF, F_PPF, F_ISF,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
     BUTTER, IIRFILTER, CHEBY2, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,

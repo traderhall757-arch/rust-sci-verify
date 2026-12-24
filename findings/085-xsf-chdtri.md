@@ -1,12 +1,9 @@
-# 085: xsf chdtri (chi-squared isf) is up to 1.6e-4 off at deep-subnormal q
+# 085: xsf chdtri (chi-squared isf) is up to 6.7e-4 off at subnormal q
 
 - **Crate / version:** xsf 0.7.0 (`xsf::chdtri(df, q)`, SciPy's `chi2.isf`)
-- **Severity:** low (only q below about 1.9e-315 is affected; the result is a normal number
-  off by up to 1.6e-4 relative)
-- **Status:** draft (part 63 spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository covers the function yet, so its mpmath route has no test in `reference/tests/test_functions.py`)
-- **Affected inputs:** errors above 1e-13 only for q <= about 1.9e-315, above 1e-6 for
-  q <= about 1.4e-318. Elsewhere (df in {0.5, 1, 2, 7, 50, 1e4}, q from 1e-300 to 1 - 1e-15)
-  the worst error is 5.45e-14.
+- **Severity:** low (tiny inaccuracy: at most 6.7e-4 relative, and only for subnormal q; the grading of findings 116 and 150)
+- **Status:** approved (Claude, checklist complete, 2026-12-24; draft from part 63, 2026-12-11, corrected in part 99: the error reaches 6.7e-4, not 1.6e-4, and starts at q = 5.8e-312, not 1.9e-315)
+- **Affected inputs:** subnormal q only, up to about 5.8e-312 (1.6e-5 off at df = 118). The largest error found is 6.7e-4, at df = 1000 and q = 5e-324. Every normal q is right.
 
 ## Reproduction
 
@@ -33,6 +30,12 @@ value is 5.575e-324, at the reference 4.9407e-324 (`_mp_gamma_sf` and `mpmath.ga
   (igamc(a, x) - q) x / (-fac) in doubles; with subnormal q and igamc that ratio has only a
   few significant bits, and line 264 returns early when `fac` underflows. It is a
   translation of SciPy's own code, which behaves identically.
-- Off-grid (scratch scan, `default_rng(63)`): q = 10^U(-323.3, -290) with df from the set
+- Off-grid, part 63 (scratch scan, `default_rng(63)`): q = 10^U(-323.3, -290) with df from the set
   above, 60 points: 5 errors above 1e-6, all at q <= 1.4e-318.
 - Gap-map row `scipy.stats.chi2.isf`.
+- Checklist step 2 (part 99): `_mp_gamma_isf` and `_mp_chi2_isf` in `reference/rsv_reference/functions.py`, tested in `reference/tests/test_functions.py` against the closed forms for a = 1 and 1/2, the finite sum for whole a, `mpmath.gammainc` and the separate `gamma_sf` route. A plain double evaluation in the tests meets the tolerance at every subnormal q, so the points are the crate's to get right.
+- On `chi2_isf` 17 of 330 points with q > 0 fail, 10 at q = 5e-324 and 7 at 1e-315; list `CHDTRI` in
+  `crates/check-xsf/src/expected.rs`.
+- Off-grid, part 99 (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance): seed 9901, 300 points, df = 2 10^U(-2, 5), q subnormal: 155 fail, 51 by more than 1e-6.
+  Seed 9902, 500 points, q normal: 10^U(-307.6, -0.3), 10^U(-20, -0.3) and 1 - 10^U(-15, -0.3): none.
+- No patch is written here; nothing was sent to the crate's authors.

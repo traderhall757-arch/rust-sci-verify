@@ -4074,6 +4074,271 @@ def test_f_ppf_log_magnitude_matches_the_tolerance_reason():
     assert functions.F_PPF.tolerance >= 2 * worst[0] * 2.0**-53
 
 
+# --- gamma_isf, chi2_isf, beta_isf, f_isf, binom_isf ---
+
+# q itself for a small q, never 1 - q: at 60 digits 1 - 5e-324 is 1.
+_ISF_SMALL_Q = [5e-324, 1e-315, 2.0**-1022, 1e-300, 1e-20, 1e-5, 0.05, 0.5]
+_ISF_LARGE_Q = [0.9, 0.999, 1 - 1e-10, 1 - 1e-15]
+
+
+@pytest.mark.parametrize("q", _ISF_SMALL_Q + _ISF_LARGE_Q)
+def test_gamma_and_chi2_isf_match_closed_forms(q):
+    # a = 1: Q = e^-x. a = 1/2: Q = erfc(sqrt x) (DLMF 7.11.2). Whole a: the finite sum
+    # Q = e^-x sum_{k<a} x^k / k! (DLMF 8.4.10). Chi-squared: df = 2 is e^(-x/2), df = 1
+    # is erfc(sqrt(x/2)), df = 4 is e^(-x/2) (1 + x/2).
+    with mpmath.workdps(60):
+        (q,) = mp(q)
+        gamma, chi2 = functions._mp_gamma_isf, functions._mp_chi2_isf
+        assert close(gamma(mpmath.mpf(1), q), -mpmath.log(q))
+        assert close(chi2(mpmath.mpf(2), q), -2 * mpmath.log(q))
+        with mpmath.extradps(20):  # erfc near 1 loses about 15 digits
+            assert close(mpmath.erfc(mpmath.sqrt(gamma(mpmath.mpf(0.5), q))), q)
+            assert close(mpmath.erfc(mpmath.sqrt(chi2(mpmath.mpf(1), q) / 2)), q)
+        for a in (3, 100):
+            x = gamma(mpmath.mpf(a), q)
+            total = mpmath.fsum(x**k / mpmath.factorial(k) for k in range(a))
+            assert close(mpmath.exp(-x) * total, q)
+        x = chi2(mpmath.mpf(4), q)
+        assert close(mpmath.exp(-x / 2) * (1 + x / 2), q)
+
+
+@pytest.mark.parametrize(
+    ("a", "q"),
+    [(0.01, 5e-324), (0.01, 0.999), (0.1, 1e-315), (1.5, 1e-310), (20.0, 1 - 1e-15),
+     (1e3, 5e-324), (1e4, 1e-100), (1e5, 5e-324), (1e6, 5e-324), (1e6, 1 - 1e-10)],
+)  # fmt: skip
+def test_gamma_isf_inverts_the_sf(a, q):
+    # Through mpmath.gammainc where it converges (a <= 1e3), and the separately
+    # tested gamma_sf route; includes points where SciPy and the crates are off.
+    with mpmath.workdps(50):
+        a, q = mp(a, q)
+        x = functions._mp_gamma_isf(a, q)
+        assert close(functions._mp_gamma_sf(a, x), q, digits=35)
+        if a <= 1e3:
+            assert close(mpmath.gammainc(a, x, mpmath.inf, regularized=True), q, digits=35)
+
+
+@pytest.mark.parametrize("q", _ISF_SMALL_Q + _ISF_LARGE_Q)
+def test_beta_and_f_isf_match_closed_forms(q):
+    # Beta: b = 1: 1 - x^a = q; a = 1: (1 - x)^b = q; a = b = 1/2: x = cos(pi q / 2)^2
+    # (the arcsine law). F: d1 = 2: (1 + 2x / d2)^(-d2/2) = q; d1 = d2 = 1: x = cot(pi q / 2)^2;
+    # d2 = 2: F = z^(d1/2), so z = (1 - q)^(2/d1) and x = (2 / d1) z / (1 - z).
+    with mpmath.workdps(60):
+        (q,) = mp(q)
+        one, two, three, five, half = mp(1, 2, 3, 5, 0.5)
+        beta, f = functions._mp_beta_isf, functions._mp_f_isf
+        assert close(beta(three, one, q), mpmath.exp(mpmath.log1p(-q) / 3))
+        assert close(beta(one, three, q), -mpmath.expm1(mpmath.log(q) / 3))
+        assert close(beta(half, half, q), mpmath.cos(mpmath.pi * q / 2) ** 2)
+        assert close(f(one, one, q), mpmath.cot(mpmath.pi * q / 2) ** 2)
+        assert close(f(two, five, q), five / 2 * mpmath.expm1(-2 * mpmath.log(q) / 5))
+        log_z = 2 * mpmath.log1p(-q) / 5
+        assert close(f(five, two, q), two / 5 * mpmath.exp(log_z) / -mpmath.expm1(log_z))
+
+
+@pytest.mark.parametrize(
+    ("a", "b", "q"),
+    [(0.5, 1e5, 5e-324), (1.0, 1e5, 5e-324), (2.0, 100.0, 5e-324), (100.0, 100.0, 1e-315),
+     (10.0, 2.0, 1e-300), (100.0, 10.0, 0.05), (0.1, 100.0, 1 - 1e-15), (0.5, 0.1, 0.9)],
+)  # fmt: skip
+def test_beta_isf_inverts_the_series(a, b, q):
+    # 1 - I_x(a, b) = I_{1-x}(b, a) = q through the positive-term series
+    # (_mp_betainc), not the continued fraction the search uses. 250 digits keep
+    # 1 - x where it is as small as 1e-162 (b = 2, q = 5e-324).
+    with mpmath.workdps(250):
+        a, b, q = mp(a, b, q)
+        x = functions._mp_beta_isf(a, b, q)
+        assert 0 < x < 1
+        assert close(functions._mp_betainc(b, a, 1 - x), q, digits=35)
+
+
+@pytest.mark.parametrize(
+    ("d1", "d2", "q"),
+    [(1000.0, 1e5, 1e-300), (1e5, 1e5, 5e-324), (30.0, 1000.0, 1e-20), (0.5, 0.5, 1e-10),
+     (5.0, 1e5, 1e-5), (1e5, 0.5, 0.5), (0.5, 1.0, 0.999)],
+)  # fmt: skip
+def test_f_isf_inverts_the_sf_and_mirrors_the_ppf(d1, d2, q):
+    # Through the separately tested f_sf route, and by the reciprocal: if X has
+    # the F(d1, d2) distribution, 1 / X has F(d2, d1), so isf(q; d1, d2) = 1 / ppf(q; d2, d1).
+    with mpmath.workdps(50):
+        d1, d2, q = mp(d1, d2, q)
+        x = functions._mp_f_isf(d1, d2, q)
+        assert close(functions._mp_f_sf(d1, d2, x), q, digits=35)
+        assert close(x, 1 / functions._mp_f_ppf(d2, d1, q))
+
+
+def test_isf_ends_tags_and_grids():
+    q_count = len(functions._ISF_Q)
+    assert q_count == 23
+    # q = 0 is +inf (a pole) where the support is unbounded; q = 1 is the lower end.
+    assert functions._unbounded_isf_tags(3.0, 0.0) == [POLE]
+    assert functions._unbounded_isf_tags(3.0, 5e-324) == []
+    assert functions._unbounded_isf_tags(3.0, 4.0, 0.0) == [POLE]
+    assert functions._unbounded_isf_tags(3.0, 4.0, 1.0) == []
+    assert functions._mp_gamma_isf(*mp(3, 1)) == functions._mp_chi2_isf(*mp(3, 1)) == 0
+    assert functions._mp_f_isf(*mp(3, 4, 1)) == 0
+    assert functions._mp_beta_isf(*mp(3, 4, 0)) == 1
+    assert functions._mp_beta_isf(*mp(3, 4, 1)) == 0
+    assert len(functions.GAMMA_ISF.grid()) == 16 * q_count
+    assert len(functions.CHI2_ISF.grid()) == 15 * q_count
+    assert len(functions.BETA_ISF.grid()) == len(functions.F_ISF.grid()) == 49 * q_count
+
+
+@pytest.mark.parametrize(
+    ("spec", "worst", "at"),
+    [
+        (functions.GAMMA_ISF, 691.35, (0.01, 0.999)),
+        (functions.CHI2_ISF, 690.66, (0.02, 0.999)),
+        (functions.BETA_ISF, 357.41, (0.1, 1e5, 1 - 1e-15)),
+        (functions.F_ISF, 708.40, (1e5, 2.0, 2.0**-1022)),
+    ],
+)
+def test_isf_log_magnitude_matches_the_tolerance_reasons(spec, worst, at):
+    # The largest |log x| at a normal value of the committed data, against the
+    # 2 |L| 2^-53 that rounding the logarithm of x costs.
+    logs = []
+    for row in _f_rows(spec.name):
+        y = float(row["mpmath"]["y"][0])
+        if not row.get("tags") and 2.0**-1022 <= y < math.inf:
+            logs.append((abs(math.log(y)), tuple(row["in"][k][0] for k in spec.inputs)))
+    assert max(logs) == (pytest.approx(worst, abs=0.01), at)
+    assert spec.tolerance >= 2 * max(logs)[0] * 2.0**-53
+
+
+def _double_lentz(b0, terms):
+    # b0 + t_1 / (b_1 + t_2 / (b_2 + ...)) in double arithmetic.
+    f = c = b0
+    d = 0.0
+    for t, b in terms:
+        d = 1 / (b + t * d)
+        c = b + t / c
+        f *= c * d
+        if abs(c * d - 1) < 1e-16:
+            return f
+    raise ArithmeticError("no convergence")
+
+
+def test_the_isf_tolerances_can_be_met_at_subnormal_q():
+    # Doubles suffice, also for a subnormal q: log q is accurate, and a Newton
+    # step on the logarithm of the tail never forms the tail itself. Plain
+    # double evaluations of the continued fractions DLMF 8.9.2 and 8.17.22,
+    # started 1e-6 off the answer.
+    def gamma(a, q, x):
+        for _ in range(6):
+            terms = ((-n * (n - a), x + 2 * n + 1 - a) for n in itertools.count(1))
+            cf = _double_lentz(x + 1 - a, terms)
+            log_tail = a * math.log(x) - x - math.lgamma(a) - math.log(cf)
+            x *= math.exp((log_tail - math.log(q)) / cf)
+        return x
+
+    def log_odds(a, b, q, s):
+        # s = log((1 - x) / x) with I_{1-x}(b, a) = q. log B(a, b) is rounded once, as
+        # a method that combines the three log-gammas before rounding has it.
+        log_beta = float(mpmath.log(mpmath.beta(a, b)))
+        for _ in range(6):
+            x, y = 1 / (1 + math.exp(s)), 1 / (1 + math.exp(-s))
+
+            def term(n, y=y):
+                m = n // 2
+                if n % 2:
+                    return -(b + m) * (a + b + m) * y / ((b + 2 * m) * (b + 2 * m + 1))
+                return m * (a - m) * y / ((b + 2 * m - 1) * (b + 2 * m))
+
+            cf = _double_lentz(1.0, ((term(n), 1.0) for n in itertools.count(1)))
+            log_tail = b * math.log(y) + a * math.log(x) - math.log(b) - log_beta - math.log(cf)
+            s -= (log_tail - math.log(q)) / (b * cf)
+        return s
+
+    checked = 0
+    for spec in (functions.GAMMA_ISF, functions.CHI2_ISF, functions.BETA_ISF, functions.F_ISF):
+        for row in _f_rows(spec.name):
+            *shape, q = (row["in"][k][0] for k in spec.inputs)
+            true = float(row["mpmath"]["y"][0])
+            if not 0 < q < 2.0**-1022 or row.get("tags") or true == 1:
+                continue
+            start = true * (1 + 1e-6)
+            if spec is functions.GAMMA_ISF:
+                got = gamma(shape[0], q, start)
+            elif spec is functions.CHI2_ISF:
+                got = 2 * gamma(shape[0] / 2, q, start / 2)
+            elif spec is functions.BETA_ISF:
+                a, b = shape
+                s = log_odds(a, b, q, math.log((1 - true) / true) + 1e-6)
+                got = 1 / (1 + math.exp(s))
+            else:
+                a, b = shape[0] / 2, shape[1] / 2
+                s = log_odds(a, b, q, math.log(b / a) - math.log(start))
+                got = b / a * math.exp(-s)
+            assert abs(got - true) <= spec.tolerance * true, (spec.name, shape, q, got, true)
+            checked += 1
+    assert checked == 219
+
+
+# From the committed data: building the grid takes half a minute.
+_BINOM_ISF_GRID = [tuple(row["in"][k][0] for k in ("n", "p", "q")) for row in _f_rows("binom_isf")]
+
+
+def test_binom_isf_grid_has_the_described_shape():
+    # 7 x 8 x 23 points, 11 of them on a step of the sf (left out).
+    assert len(_BINOM_ISF_GRID) == 7 * 8 * 23 - 11 == 1277
+    with mpmath.workdps(30):
+        assert functions.binom_isf_on_step(1.0, 0.5, 0.5)
+        with pytest.raises(ArithmeticError):
+            functions._mp_binom_isf(*mp(1.0, 0.5, 0.5))
+        assert not functions.binom_isf_on_step(1.0, 0.5, 0.4)
+        assert not functions.binom_isf_on_step(1.0, 0.0, 0.5)
+    assert (1.0, 0.5, 0.5) not in set(_BINOM_ISF_GRID)
+
+
+def test_binom_isf_matches_exact_fractions():
+    # The definition, min{k : P(X > k) <= q}, in rational arithmetic at every
+    # grid point with n <= 1000 (the ends q = 0 and 1 and p = 0 and 1 included).
+    quantiles = {}
+    for n, p in {(n, p) for n, p, _ in _BINOM_ISF_GRID if n <= 1e3}:
+        size, chance = int(n), Fraction(p)
+        # Numerators over the common denominator den^n, exact integers.
+        num, den = chance.numerator, chance.denominator
+        pmf = [math.comb(size, k) * num**k * (den - num) ** (size - k) for k in range(size + 1)]
+        above, tails = 0, [0] * (size + 1)
+        for k in range(size, 0, -1):
+            above += pmf[k]
+            tails[k - 1] = above
+        quantiles[n, p] = tails, den**size
+    checked = 0
+    with mpmath.workdps(50):
+        for n, p, q in _BINOM_ISF_GRID:
+            if n <= 1e3:
+                tails, whole = quantiles[n, p]
+                level = Fraction(q)
+                exact = next(
+                    k
+                    for k, tail in enumerate(tails)
+                    if tail * level.denominator <= level.numerator * whole
+                )
+                assert functions._mp_binom_isf(*mp(n, p, q)) == exact, (n, p, q)
+                checked += 1
+    assert checked == 909
+
+
+@pytest.mark.parametrize(
+    ("n", "p", "q"),
+    [(1e6, 0.001, 5e-324), (1e6, 0.5, 1e-300), (1e8, 1e-10, 1e-20), (1e8, 0.5, 5e-324),
+     (1e8, 0.5, 0.99), (1e8, 0.9, 1e-3), (1e8, 1 - 1e-10, 0.99)],
+)  # fmt: skip
+def test_binom_isf_bracket_matches_the_beta_routes(n, p, q):
+    # For the large n: both tail values next to the answer straight from the
+    # cdf / sf routes; they must enclose q.
+    assert (n, p, q) in set(_BINOM_ISF_GRID)
+    with mpmath.workdps(50):
+        n, p, q = mp(n, p, q)
+        k = functions._mp_binom_isf(n, p, q)
+        if q <= 0.5:
+            assert functions._mp_binom_sf(n, p, k) <= q < functions._mp_binom_sf(n, p, k - 1)
+        else:
+            t = 1 - q
+            assert functions._mp_binom_cdf(n, p, k - 1) < t <= functions._mp_binom_cdf(n, p, k)
+
+
 # --- gammaln, gammasgn, gammainc_large ---
 
 

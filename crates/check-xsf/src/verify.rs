@@ -530,6 +530,39 @@ fn xsf_matches_reference() {
             }],
         }
         .run(|p| Outcome::scalar(xsf::gammaincc(p.scalar("a"), p.scalar("x")))),
+        Check {
+            function: "xsf::gammainccinv",
+            dataset: "gamma_isf",
+            expected: &[Expected {
+                finding: "116-xsf-gammainccinv-subnormal",
+                points: expected::GAMMAINCCINV,
+            }],
+        }
+        .run(|p| Outcome::scalar(xsf::gammainccinv(p.scalar("a"), p.scalar("q")))),
+        Check {
+            function: "xsf::chdtri",
+            dataset: "chi2_isf",
+            expected: &[Expected {
+                finding: "085-xsf-chdtri",
+                points: expected::CHDTRI,
+            }],
+        }
+        .run(|p| Outcome::scalar(xsf::chdtri(p.scalar("df"), p.scalar("q")))),
+        Check {
+            function: "xsf::betainccinv",
+            dataset: "beta_isf",
+            expected: &[Expected {
+                finding: "135-xsf-betainccinv-subnormal",
+                points: expected::BETAINCCINV,
+            }],
+        }
+        .run(|p| {
+            Outcome::scalar(xsf::betainccinv(
+                p.scalar("a"),
+                p.scalar("b"),
+                p.scalar("q"),
+            ))
+        }),
     ];
     finish("xsf", &results);
 }
