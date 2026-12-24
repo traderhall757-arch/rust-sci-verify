@@ -1,4 +1,6 @@
-//! The integrands of the `quad`, `quad_inf` and `dblquad` datasets.
+//! The integrands of the `quad`, `quad_inf`, `dblquad`, `trapezoid_function` and
+//! `simpson_function` datasets, and the samples of `trapezoid` and `simpson` as
+//! a function.
 //!
 //! An integration function takes a function as its input. The datasets record
 //! that input as a code (`kind`) and two parameters, and every check crate
@@ -6,8 +8,8 @@
 //! formulas as `_integrand_1d` and `_integrand_2d` in
 //! `reference/rsv_reference/functions.py`, which SciPy integrates.
 
-/// The integrand f(x) of a `quad` or `quad_inf` point with the inputs `kind`,
-/// `p` and `q`.
+/// The integrand f(x) of a `quad`, `quad_inf`, `trapezoid_function` or
+/// `simpson_function` point with the inputs `kind`, `p` and `q`.
 ///
 /// # Panics
 ///
@@ -48,6 +50,49 @@ pub fn two_variables(kind: f64, p: f64, q: f64, x: f64, y: f64) -> f64 {
     }
 }
 
+/// Equally spaced samples as a function, for crates that integrate a function on
+/// equal steps and take no sampled values: the pattern `y` repeated `repeats`
+/// times, `dx` apart from 0 on (the inputs of a `trapezoid` or `simpson` point).
+/// A rule with [`Samples::steps`] steps from 0 to [`Samples::end`] then uses
+/// every sample once.
+#[derive(Debug, Clone, Copy)]
+pub struct Samples<'a> {
+    y: &'a [f64],
+    dx: f64,
+    steps: u32,
+}
+
+impl<'a> Samples<'a> {
+    /// The samples of one point.
+    #[must_use]
+    // The datasets hold whole numbers of repeats and at most about a million samples.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn new(y: &'a [f64], repeats: f64, dx: f64) -> Self {
+        let steps = (y.len() as f64 * repeats) as u32 - 1;
+        Self { y, dx, steps }
+    }
+
+    /// The number of steps, one less than the number of samples.
+    #[must_use]
+    pub fn steps(&self) -> u32 {
+        self.steps
+    }
+
+    /// The place of the last sample; the first is at 0.
+    #[must_use]
+    pub fn end(&self) -> f64 {
+        f64::from(self.steps) * self.dx
+    }
+
+    /// The sample nearest to `x`, which a rule computes as a multiple of `dx` with
+    /// rounding errors.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn at(&self, x: f64) -> f64 {
+        self.y[(x / self.dx).round() as usize % self.y.len()]
+    }
+}
+
 /// The code as a whole number (the generator writes small ones only).
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn code(kind: f64) -> usize {
@@ -56,7 +101,7 @@ fn code(kind: f64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{one_variable, two_variables};
+    use super::{Samples, one_variable, two_variables};
 
     #[track_caller]
     fn close(got: f64, want: f64) {
@@ -103,6 +148,24 @@ mod tests {
         close(two_variables(4.0, 3.0, 9.0, 6.0, 6.0), 3.0 / 729.0);
         close(two_variables(5.0, 9.0, 9.0, 1.0, 3.0), 2.0);
         close(two_variables(6.0, 0.5, 9.0, 1.0, 2.5), 0.25);
+    }
+
+    #[test]
+    fn samples_as_a_function() {
+        let s = Samples::new(&[3.0, 5.0, 8.0], 2.0, 0.25);
+        assert_eq!(s.steps(), 5);
+        close(s.end(), 1.25);
+        for (x, want) in [
+            (0.0, 3.0),
+            (0.25, 5.0),
+            (0.499_999, 8.0),
+            (0.500_001, 8.0),
+            (0.75, 3.0),
+            (1.0, 5.0),
+            (1.25, 8.0),
+        ] {
+            close(s.at(x), want);
+        }
     }
 
     #[test]

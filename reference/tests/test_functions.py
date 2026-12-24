@@ -12108,3 +12108,212 @@ def test_quad_scipy_columns_are_as_the_tolerance_reasons_say():
         assert sum(e > head["tolerance"]["rel"] for e in errors) == failing
         assert errors[len(errors) - failing - 1] < worst
     assert functions.QUAD.tolerance == 10 * functions._QUAD_REQUEST
+
+
+# --- the trapezoid and Simpson rules (part 105) ------------------------------------
+
+
+def _repeated(y, repeats):
+    return list(y) * int(repeats)
+
+
+def _rule_weights(name, n):
+    """The rule's weights for n samples, without dx."""
+    if name == "trapezoid":
+        return [Fraction(1, 2), *[Fraction(1)] * (n - 2), Fraction(1, 2)]
+    assert n % 2 == 1
+    inner = [Fraction(4 if i % 2 else 2, 3) for i in range(1, n - 1)]
+    return [Fraction(1, 3), *inner, Fraction(1, 3)]
+
+
+def _sampled_rules():
+    return (
+        ("trapezoid", functions.TRAPEZOID, functions._mp_trapezoid),
+        ("simpson", functions.SIMPSON, functions._mp_simpson),
+    )
+
+
+def _function_rules():
+    return (
+        ("trapezoid", functions.TRAPEZOID_FUNCTION, functions._mp_trapezoid_function),
+        ("simpson", functions.SIMPSON_FUNCTION, functions._mp_simpson_function),
+    )
+
+
+def test_sampled_rules_match_the_exact_integral_of_the_interpolant():
+    # Independent of the weights: the area under the straight line through two samples, or
+    # under the parabola through three (Newton's form), added up in exact fractions.
+    for name, spec, rule in _sampled_rules():
+        checked = 0
+        for y, repeats, dx in spec.grid():
+            if len(y) * repeats > 11_000:
+                continue
+            v = [Fraction(s) for s in _repeated(y, repeats)]
+            area = Fraction(0)
+            if name == "trapezoid":
+                for left, right in itertools.pairwise(v):
+                    area += left + (right - left) / 2
+            else:
+                for i in range(0, len(v) - 2, 2):
+                    first, second = v[i + 1] - v[i], v[i + 2] - 2 * v[i + 1] + v[i]
+                    # Integral over t from 0 to 2 of v_i + first t + second t (t - 1) / 2.
+                    area += 2 * v[i] + 2 * first + second / 3
+            with mpmath.workdps(60):
+                got = rule(mp(*y), *mp(repeats, dx))
+                assert close(got, functions._mp_fraction(area * Fraction(dx)))
+            checked += 1
+        assert checked >= 26
+
+
+def test_long_sampled_rules_follow_from_shorter_ones():
+    # The long samples of the grid, by joining pieces that share an end sample: pattern
+    # after pattern the area grows by the same amount.
+    for name, spec, rule in _sampled_rules():
+        step = 1 if name == "trapezoid" else 2
+        for y, repeats, dx in spec.grid():
+            if repeats == 1:
+                continue
+            with mpmath.workdps(60):
+                one, two = (rule(mp(*y), mpmath.mpf(k), mpmath.mpf(dx)) for k in (1, 1 + step))
+                want = one + (mpmath.mpf(repeats) - 1) / step * (two - one)
+                assert close(rule(mp(*y), *mp(repeats, dx)), want)
+
+
+def test_function_rules_match_their_weighted_sums():
+    # Term by term with the rule's weights, also where the reference uses a closed form
+    # (more than 1000 steps; checked with 10 to 1000 there).
+    for name, spec, rule in _function_rules():
+        closed = 0
+        for point in spec.grid():
+            kind, p, q, a, b, n = point
+            args = mp(p, q, a, b)
+            with mpmath.workdps(50):
+                for steps in (n,) if n <= functions._RULE_DIRECT else (10, 100, 1000):
+                    h = (args[3] - args[2]) / steps
+                    weights = _rule_weights(name, int(steps) + 1)
+                    want = h * mpmath.fsum(
+                        functions._mp_fraction(w)
+                        * functions._mp_integrand_1d(kind, args[0], args[1], args[2] + i * h)
+                        for i, w in enumerate(weights)
+                    )
+                    if n <= functions._RULE_DIRECT:
+                        assert close(rule(kind, *args, mpmath.mpf(n)), want)
+                    else:
+                        fine, coarse = (
+                            functions._mp_trapezoid_closed(
+                                kind, args[0], args[2], args[3], mpmath.mpf(m)
+                            )
+                            for m in (steps, steps / 2)
+                        )
+                        got = fine if name == "trapezoid" else (4 * fine - coarse) / 3
+                        assert close(got, want, 35)
+                        closed += 1
+        assert closed == 27
+
+
+def test_function_rules_approach_the_integral():
+    # A second opinion on the long points: the rule's error against the integral's closed form
+    # is the first term of the Euler-Maclaurin formula (DLMF 2.10.1; for Simpson's rule,
+    # (4 T_n - T_(n/2)) / 3, the h^2 terms cancel and h^4 / 180 is left).
+    for name, spec, rule in _function_rules():
+        for kind, p, q, a, b, n in spec.grid():
+            if n <= functions._RULE_DIRECT:
+                continue
+            args = mp(p, q, a, b)
+            order = 2 if name == "trapezoid" else 4
+            with mpmath.workdps(130):
+
+                def f(x, kind=kind, args=args):
+                    return functions._mp_integrand_1d(kind, args[0], args[1], x)
+
+                h = (args[3] - args[2]) / mpmath.mpf(n)
+                slope = mpmath.diff(f, args[3], order - 1) - mpmath.diff(f, args[2], order - 1)
+                want = h**order * slope / (12 if order == 2 else 180)
+                got = rule(kind, *args, mpmath.mpf(n)) - functions._mp_quad(kind, *args)
+                assert abs(got - want) <= 1e-4 * abs(want), (name, kind, p, n)
+
+
+def test_rule_rounding_bounds_match_the_tolerance_reasons():
+    unit = 2.0**-53
+    for (name, spec, _), low, high in zip(
+        _sampled_rules(), (7.5e-15, 5.2e-15), (7.7e-15, 5.3e-15), strict=True
+    ):
+        worst = 0.0
+        for y, repeats, _dx in spec.grid():
+            if max(map(abs, y)) == 0:
+                continue
+            n = len(y) * int(repeats)
+            weights = _rule_weights(name, n) if repeats == 1 else [Fraction(1)] * n
+            if repeats == 1:
+                terms = [w * Fraction(v) for w, v in zip(weights, y, strict=True)]
+                cond = float(sum(map(abs, terms)) / abs(sum(terms)))
+            else:
+                assert min(y) >= 0  # nothing cancels
+                cond = 1.0
+            worst = max(worst, (cond * (math.log2(n) + 4) + 3) * unit)
+        assert low < worst < high < spec.tolerance
+    for (name, spec, _), low, high in zip(
+        _function_rules(), (2.2e-14, 2.2e-14), (2.3e-14, 2.3e-14), strict=True
+    ):
+        worst = 0.0
+        for kind, p, q, a, b, n in spec.grid():
+            if n > 100:
+                continue
+            args, h = mp(p, q, a, b), (mpmath.mpf(b) - a) / n
+            size = nodes = mpmath.mpf(0)
+            for i, w in enumerate(_rule_weights(name, int(n) + 1)):
+                x = args[2] + i * h
+
+                def f(x, kind=kind, args=args):
+                    return functions._mp_integrand_1d(kind, args[0], args[1], x)
+
+                size += float(w) * abs(f(x))
+                if 0 < i < n:  # both ends are exact
+                    nodes += float(w) * abs(mpmath.diff(f, x)) * 3 * max(abs(a), abs(b))
+            worst = max(worst, float(math.log2(n) + 7 + nodes / size) * unit)
+        assert low < worst < high < spec.tolerance
+
+
+def test_a_careful_double_evaluation_meets_the_rule_tolerances():
+    for name, spec, rule in _sampled_rules():
+        for y, repeats, dx in spec.grid():
+            if spec.input_tags(y, repeats, dx) or max(y) * dx > 1e308:
+                continue
+            with mpmath.workdps(50):
+                exact = to_f64(rule(mp(*y), *mp(repeats, dx)))
+            v = _repeated(y, repeats)
+            scale = 2.0**-60 if max(y) > 1e300 else 1.0  # so that the sum does not overflow
+            v = [s * scale for s in v]
+            if name == "trapezoid":
+                total = math.fsum(v) - (v[0] + v[-1]) / 2
+            else:
+                total = (4 * math.fsum(v[1::2]) + 2 * math.fsum(v[2:-1:2]) + v[0] + v[-1]) / 3
+            assert _relative_error(total * dx / scale, exact) < 0.1 * spec.tolerance
+    for name, spec, rule in _function_rules():
+        for point in spec.grid():
+            with mpmath.workdps(50):
+                exact = to_f64(rule(point[0], *mp(*point[1:])))
+            v, h = functions._function_samples(*point)
+            if name == "trapezoid":
+                total = math.fsum(v) - (v[0] + v[-1]) / 2
+            else:
+                total = (4 * math.fsum(v[1::2]) + 2 * math.fsum(v[2:-1:2]) + v[0] + v[-1]) / 3
+            assert _relative_error(total * h, exact) < 0.1 * spec.tolerance
+
+
+def test_rule_scipy_columns_are_as_the_tolerance_reasons_say():
+    for name, failing, worst in (
+        ("trapezoid", 1, 3.9e-16),
+        ("simpson", 1, 3.9e-16),
+        ("trapezoid_function", 0, 4.5e-16),
+        ("simpson_function", 0, 3.6e-16),
+    ):
+        lines = (DATA_DIR / f"{name}.jsonl").read_text().splitlines()
+        head, points = json.loads(lines[0]), [json.loads(v) for v in lines[1:]]
+        errors = sorted(
+            _relative_error(float(p["scipy"]["y"][0]), p["mpmath"]["y"][0])
+            for p in points
+            if not p.get("tags")
+        )
+        assert sum(e > head["tolerance"]["rel"] for e in errors) == failing
+        assert 0.9 * worst < errors[len(errors) - failing - 1] < worst

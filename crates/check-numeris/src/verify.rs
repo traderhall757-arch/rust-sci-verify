@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use harness::{Check, Expected, Outcome, Point, finish};
-use integrands::one_variable;
+use integrands::{Samples, one_variable};
 use numeris::DynMatrix;
 use numeris::imageproc::{BorderMode, median_filter};
 use numeris::quad::adaptive_simpson;
@@ -50,6 +50,35 @@ fn quad(p: &Point) -> Outcome {
     }
 }
 
+fn trapezoid(steps: u32, a: f64, b: f64, f: &dyn Fn(f64) -> f64) -> Outcome {
+    Outcome::scalar(numeris::quad::trapezoid(f, a, b, steps as usize))
+}
+
+fn simpson(steps: u32, a: f64, b: f64, f: &dyn Fn(f64) -> f64) -> Outcome {
+    Outcome::scalar(numeris::quad::simpson(f, a, b, steps as usize))
+}
+
+/// One of the crate's rules on a number of equal steps from a to b.
+type Rule = fn(u32, f64, f64, &dyn Fn(f64) -> f64) -> Outcome;
+
+/// `scipy.integrate.trapezoid(y, dx=dx)` or `simpson(y, dx=dx)`. The crate takes a
+/// function and no samples, so it gets the samples as a function ([`Samples`]).
+fn sampled(p: &Point, rule: Rule) -> Outcome {
+    let s = Samples::new(&p.inputs["y"], p.scalar("repeats"), p.scalar("dx"));
+    rule(s.steps(), 0.0, s.end(), &|x| s.at(x))
+}
+
+/// The same rules for one of the datasets' functions, the crate's own interface.
+fn function(p: &Point, rule: Rule) -> Outcome {
+    let (kind, s, t) = (p.scalar("kind"), p.scalar("p"), p.scalar("q"));
+    // A whole number up to a million.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let steps = p.scalar("n") as u32;
+    rule(steps, p.scalar("a"), p.scalar("b"), &|x| {
+        one_variable(kind, s, t, x)
+    })
+}
+
 #[test]
 fn numeris_matches_reference() {
     let results = [
@@ -74,6 +103,36 @@ fn numeris_matches_reference() {
             ],
         }
         .run(quad),
+        Check {
+            function: "numeris::quad::trapezoid",
+            dataset: "trapezoid",
+            expected: &[Expected {
+                finding: "228-numeris-trapezoid-simpson-summation",
+                points: expected::TRAPEZOID,
+            }],
+        }
+        .run(|p| sampled(p, trapezoid)),
+        Check {
+            function: "numeris::quad::simpson",
+            dataset: "simpson",
+            expected: &[Expected {
+                finding: "228-numeris-trapezoid-simpson-summation",
+                points: expected::SIMPSON,
+            }],
+        }
+        .run(|p| sampled(p, simpson)),
+        Check {
+            function: "numeris::quad::trapezoid",
+            dataset: "trapezoid_function",
+            expected: &[],
+        }
+        .run(|p| function(p, trapezoid)),
+        Check {
+            function: "numeris::quad::simpson",
+            dataset: "simpson_function",
+            expected: &[],
+        }
+        .run(|p| function(p, simpson)),
     ];
     finish("numeris", &results);
 }

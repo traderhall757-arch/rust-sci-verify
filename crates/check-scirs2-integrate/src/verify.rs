@@ -1,5 +1,5 @@
 use harness::{Check, Expected, Outcome, Point, finish};
-use integrands::{one_variable, two_variables};
+use integrands::{Samples, one_variable, two_variables};
 use scirs2_core::ndarray::{Array1, arr1};
 use scirs2_integrate::cubature::{Bound, CubatureOptions, cubature, nquad};
 use scirs2_integrate::quad::QuadOptions;
@@ -113,6 +113,38 @@ fn dblquad(p: &Point) -> Outcome {
     outcome(result, |r| r.value)
 }
 
+fn trapezoid(steps: u32, a: f64, b: f64, f: &dyn Fn(f64) -> f64) -> Outcome {
+    Outcome::scalar(scirs2_integrate::trapezoid(f, a, b, steps as usize))
+}
+
+fn simpson(steps: u32, a: f64, b: f64, f: &dyn Fn(f64) -> f64) -> Outcome {
+    outcome(
+        scirs2_integrate::simpson(f, a, b, steps as usize),
+        |value| *value,
+    )
+}
+
+/// One of the crate's rules on a number of equal steps from a to b.
+type Rule = fn(u32, f64, f64, &dyn Fn(f64) -> f64) -> Outcome;
+
+/// `scipy.integrate.trapezoid(y, dx=dx)` or `simpson(y, dx=dx)`. The crate takes a
+/// function and no samples, so it gets the samples as a function ([`Samples`]).
+fn sampled(p: &Point, rule: Rule) -> Outcome {
+    let s = Samples::new(&p.inputs["y"], p.scalar("repeats"), p.scalar("dx"));
+    rule(s.steps(), 0.0, s.end(), &|x| s.at(x))
+}
+
+/// The same rules for one of the datasets' functions, the crate's own interface.
+fn function(p: &Point, rule: Rule) -> Outcome {
+    let (kind, s, t) = (p.scalar("kind"), p.scalar("p"), p.scalar("q"));
+    // A whole number up to a million.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let steps = p.scalar("n") as u32;
+    rule(steps, p.scalar("a"), p.scalar("b"), &|x| {
+        one_variable(kind, s, t, x)
+    })
+}
+
 #[test]
 fn scirs2_integrate_matches_reference() {
     let results = [
@@ -170,6 +202,36 @@ fn scirs2_integrate_matches_reference() {
             }],
         }
         .run(dblquad),
+        Check {
+            function: "scirs2_integrate::trapezoid",
+            dataset: "trapezoid",
+            expected: &[Expected {
+                finding: "229-scirs2-integrate-trapezoid-simpson-summation",
+                points: expected::TRAPEZOID,
+            }],
+        }
+        .run(|p| sampled(p, trapezoid)),
+        Check {
+            function: "scirs2_integrate::simpson",
+            dataset: "simpson",
+            expected: &[Expected {
+                finding: "229-scirs2-integrate-trapezoid-simpson-summation",
+                points: expected::SIMPSON,
+            }],
+        }
+        .run(|p| sampled(p, simpson)),
+        Check {
+            function: "scirs2_integrate::trapezoid",
+            dataset: "trapezoid_function",
+            expected: &[],
+        }
+        .run(|p| function(p, trapezoid)),
+        Check {
+            function: "scirs2_integrate::simpson",
+            dataset: "simpson_function",
+            expected: &[],
+        }
+        .run(|p| function(p, simpson)),
     ];
     finish("scirs2-integrate", &results);
 }

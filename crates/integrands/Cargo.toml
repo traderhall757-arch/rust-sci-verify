@@ -1,7 +1,7 @@
 [package]
 name = "integrands"
 version = "0.1.0"
-description = "The test integrands of the quad, quad_inf and dblquad datasets"
+description = "The test integrands of the quad, dblquad, trapezoid and simpson datasets"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

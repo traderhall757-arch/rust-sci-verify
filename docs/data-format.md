@@ -95,11 +95,13 @@ Every **following line** is one point:
   `reference/rsv_reference` a grid point gives a vector input as a tuple of
   floats, and a `Spec` with several `outputs` returns a tuple from its mpmath
   and SciPy functions. One tolerance covers all outputs.
-- **A function as an input** (`quad`, `quad_inf`, `dblquad`): a code `kind` for
+- **A function as an input** (`quad`, `quad_inf`, `dblquad`, `trapezoid_function`,
+  `simpson_function`): a code `kind` for
   its formula and two parameters `p` and `q`, listed in the header's
   description. The formulas are in `crates/integrands` for the check crates and
   in `_integrand_1d` and `_integrand_2d` of `functions.py` for SciPy; the
-  mpmath value is the closed form of the integral, not a numerical one.
+  mpmath value is the closed form of the integral, not a numerical one (for the
+  two rules, the exact value of the rule).
 - Numbers are written as the **shortest decimal that reads back to the same
   double** (Python `repr`). The Rust reader parses with `serde_json`'s
   `float_roundtrip` feature, so every value is bit-exact.
