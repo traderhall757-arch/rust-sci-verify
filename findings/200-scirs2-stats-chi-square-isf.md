@@ -55,4 +55,6 @@ Printed tables give 18.307 for 10 degrees of freedom at 5%.
 - On `chi2_isf` 304 of 330 points with q > 0 fail; list `CHI2_ISF` in `crates/check-scirs2-stats/src/expected.rs`. The 26 right ones are q = 1 (15) and 11 with df = 2.
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance): seed 9902, 500 points, df = 2 10^U(-2, 5), q normal: 10^U(-307.6, -0.3), 10^U(-20, -0.3) and 1 - 10^U(-15, -0.3): all 500 fail. For df above 1 and q from 0.001 to 0.5 the errors run from 0.13% (df = 1.5e5) to 47%.
 - Gap-map row `scipy.stats.chi2.isf`; not listed there as a match, checked because the crate is already in the build.
+- **`ChiSquare::ppf`** itself (checked in part 102): on `gamma_ppf`, read as chi-squared with df = 2a, 381 of 432 points fail; list `CHI2_PPF`. At 10 degrees of freedom and p = 0.95 it gives 13.575389048876506 instead of 18.307038053275143, at 5 and
+  p = 0.5 4.777777777777778 instead of 4.351460191095527, and at 1 and p = 1e-300 a negative quantile, -294.27592665551924. Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10219, 400 points with a normal p: all fail. Gap-map row `scipy.stats.chi2.ppf`.
 - No patch is written here; nothing was sent to the crate's authors.

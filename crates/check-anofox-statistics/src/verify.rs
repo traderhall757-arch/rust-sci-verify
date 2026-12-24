@@ -1,9 +1,10 @@
-use anofox_statistics::categorical::chisq_test;
+use anofox_statistics::categorical::{chisq_goodness_of_fit, chisq_test};
 use anofox_statistics::correlation::{
     CorrelationResult, KendallVariant, kendall, pearson, spearman,
 };
 use anofox_statistics::{
-    Alternative, TTestKind, TTestResult, ptukey, qtukey, t_test, wilcoxon_signed_rank,
+    Alternative, TTestKind, TTestResult, mann_whitney_u, ptukey, qtukey, t_test, t_test_one_sample,
+    wilcoxon_signed_rank,
 };
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
 
@@ -113,6 +114,65 @@ fn without_df(outcome: Outcome) -> Outcome {
         }
         other => other,
     }
+}
+
+/// A statistic and its p-value, or the test's error.
+fn statistic_and_p_value(r: anofox_statistics::Result<(f64, f64)>) -> Outcome {
+    match r {
+        Ok((statistic, p_value)) => Outcome::Value(vec![vec![statistic], vec![p_value]]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The chisquare points with ddof 0: the crate always takes k - 1 degrees of freedom.
+fn without_ddof() -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "chisquare").unwrap_or_else(|e| panic!("{e}"));
+    data.points.retain(|p| p.scalar("ddof") == 0.0);
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points with ddof 0, {} of them: the crate always takes k - 1 degrees of freedom. The \
+         full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+/// The goodness-of-fit test, with the expected frequencies as the proportions the crate takes.
+fn goodness_of_fit(p: &Point) -> Outcome {
+    let observed = &p.inputs["f_obs"];
+    let total: f64 = observed.iter().sum();
+    let props: Vec<f64> = p.inputs["f_exp"].iter().map(|e| e / total).collect();
+    // Whole numbers up to 1e6 (the generator's grid).
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let counts: Vec<usize> = observed.iter().map(|v| *v as usize).collect();
+    statistic_and_p_value(
+        chisq_goodness_of_fit(&counts, Some(&props)).map(|r| (r.statistic, r.p_value)),
+    )
+}
+
+/// The mannwhitneyu points whose method is chosen (1 to 3): the crate has no automatic choice.
+fn chosen_method() -> Dataset {
+    let mut data =
+        Dataset::load(&workspace_root(), "mannwhitneyu").unwrap_or_else(|e| panic!("{e}"));
+    data.points.retain(|p| p.scalar("method") > 0.5);
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points with methods 1 to 3, {} of them: the crate does not choose the method itself. \
+         The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+fn mann_whitney(p: &Point) -> Outcome {
+    let [x, y] = ["x", "y"].map(|k| &p.inputs[k]);
+    let method = p.scalar("method");
+    // 1: exact, 2: normal approximation with the continuity correction, 3: without it.
+    let (correction, exact) = ((1.5..2.5).contains(&method), method < 1.5);
+    let r = mann_whitney_u(x, y, alternative(p), correction, exact, None, None);
+    statistic_and_p_value(r.map(|r| (r.statistic, r.p_value)))
 }
 
 #[test]
@@ -320,6 +380,30 @@ fn anofox_statistics_matches_reference() {
             let [level, k, df] = ["p", "k", "df"].map(|name| p.scalar(name));
             Outcome::scalar(qtukey(level, k, df, 1.0, true))
         }),
+        Check {
+            function: "anofox_statistics::t_test_one_sample",
+            dataset: "ttest_1samp",
+            expected: &[],
+        }
+        .run(|p| {
+            let r = t_test_one_sample(&p.inputs["x"], alternative(p), p.scalar("mu"), None);
+            statistic_and_p_value(r.map(|r| (r.statistic, r.p_value)))
+        }),
+        Check {
+            function: "anofox_statistics::categorical::chisq_goodness_of_fit",
+            dataset: "chisquare",
+            expected: &[],
+        }
+        .run_on(without_ddof(), goodness_of_fit),
+        Check {
+            function: "anofox_statistics::mann_whitney_u",
+            dataset: "mannwhitneyu",
+            expected: &[Expected {
+                finding: "119-anofox-statistics-wilcoxon",
+                points: expected::MANN_WHITNEY,
+            }],
+        }
+        .run_on(chosen_method(), mann_whitney),
     ];
     finish("anofox-statistics", &results);
 }

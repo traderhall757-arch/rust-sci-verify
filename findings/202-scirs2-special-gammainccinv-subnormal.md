@@ -48,4 +48,6 @@ SciPy is wrong at the first four rows, so the second opinion is `mpmath.gammainc
 - On `gamma_isf` 27 of 352 points with q > 0 fail, 15 at q = 5e-324 and 12 at 1e-315; lists `GAMMAINCCINV` in `crates/check-scirs2-special/src/expected.rs` and `GAMMA_ISF` in `crates/check-scirs2-stats/src/expected.rs`.
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance): seed 9901, 300 points, a = 10^U(-2, 5), q subnormal: 159 fail, worst 2.2e-4. Seed 9902, 500 points, q normal: 10^U(-307.6, -0.3), 10^U(-20, -0.3) and 1 - 10^U(-15, -0.3): none.
 - Gap-map row `scipy.stats.gamma.isf`; not listed there as matches, checked because the crates are already in the build.
+- **`Gamma::ppf`** (scirs2-stats; checked in part 102): the same at a subnormal p: on `gamma_ppf` 6 of 432 points fail, all at p = 5e-324; list `GAMMA_PPF`. Shape 1000: 218.1332537448426, where mpmath gives 218.26424714135766 (its forward
+  check through `mpmath.gammainc` returns p) and SciPy 218.2643501534942 (also wrong). Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10219, 400 points with a normal p: none; seed 10220, 150 with a subnormal p: 54, worst 4.4e-5.
 - No patch is written here; nothing was sent to the crate's authors.

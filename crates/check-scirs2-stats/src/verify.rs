@@ -6,11 +6,11 @@ use scirs2_stats::distributions::{Beta, ChiSquare, Gamma, Normal, StudentT};
 use scirs2_stats::error::StatsResult;
 use scirs2_stats::spectral_density::{Window, periodogram};
 use scirs2_stats::tests::anova::tukey_hsd;
-use scirs2_stats::tests::ttest::{Alternative, ttest_ind};
-use scirs2_stats::traits::{ContinuousCDF, Distribution};
+use scirs2_stats::tests::ttest::{Alternative, ttest_1samp, ttest_ind};
+use scirs2_stats::traits::{ContinuousCDF, ContinuousDistribution, Distribution};
 use scirs2_stats::{
-    ModeMethod, chi2_independence, chi2_yates, iqr, iqr_simd, kendalltau, linregress, mode,
-    pearsonr, skew, spearmanr, wilcoxon, wilcoxon_signed_rank,
+    ModeMethod, chi2_gof, chi2_independence, chi2_yates, iqr, iqr_simd, kendalltau, kurtosis,
+    linregress, mann_whitney, mode, pearsonr, skew, spearmanr, wilcoxon, wilcoxon_signed_rank,
 };
 
 use crate::expected;
@@ -124,13 +124,8 @@ fn float_table(p: &Point) -> Outcome {
 fn two_samples(p: &Point) -> Outcome {
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let [x, y] = ["x", "y"].map(|k| Array1::from(p.inputs[k].repeat(p.scalar("repeats") as usize)));
-    let side = match alternative(p) {
-        "less" => Alternative::Less,
-        "greater" => Alternative::Greater,
-        _ => Alternative::TwoSided,
-    };
     let equal_var = p.scalar("equal_var") > 0.5;
-    match ttest_ind(&x.view(), &y.view(), equal_var, side, "propagate") {
+    match ttest_ind(&x.view(), &y.view(), equal_var, side(p), "propagate") {
         Ok(r) => Outcome::Value([r.statistic, r.df, r.pvalue].map(|v| vec![v]).to_vec()),
         Err(e) => Outcome::Error(e.to_string()),
     }
@@ -183,8 +178,12 @@ fn tukey_points() -> Dataset {
     data
 }
 
-/// The p-value `tukey_hsd` gives for the first two groups of samples whose statistic is q.
-fn tukey_p_value(p: &Point) -> Outcome {
+/// What `tukey_hsd` at the 5% level gives for a pair: the two groups, the difference of their
+/// means, the p-value and whether it is significant.
+type TukeyPair = (usize, usize, f64, f64, bool);
+
+/// One value of the first two groups of samples whose statistic is q.
+fn tukey_pair(p: &Point, value: impl Fn(&TukeyPair) -> f64) -> Outcome {
     let [k, df, q] = ["k", "df", "q"].map(|name| p.scalar(name));
     let n = df / k + 1.0;
     // Two values this far from the mean and n - 2 at it: the sum of squares is n (n - 1), so
@@ -204,7 +203,7 @@ fn tukey_p_value(p: &Point) -> Outcome {
         .collect();
     let views: Vec<_> = samples.iter().map(|s| s.view()).collect();
     match tukey_hsd(&views.iter().collect::<Vec<_>>(), 0.05) {
-        Ok(pairs) => Outcome::scalar(pairs[0].3),
+        Ok(pairs) => Outcome::scalar(value(&pairs[0])),
         Err(e) => Outcome::Error(e.to_string()),
     }
 }
@@ -290,6 +289,78 @@ fn mvn_logpdf(p: &Point) -> Outcome {
     });
     let [x, mean] = ["x", "mean"].map(|k| Array1::from(p.inputs[k].repeat(repeats)));
     scalar(MultivariateNormal::new(mean, cov).map(|d| d.logpdf(&x)))
+}
+
+/// The alternative in the t-tests' own type.
+fn side(p: &Point) -> Alternative {
+    match alternative(p) {
+        "less" => Alternative::Less,
+        "greater" => Alternative::Greater,
+        _ => Alternative::TwoSided,
+    }
+}
+
+/// Pearson's kurtosis with the biased moments, on one thread.
+fn pearson_kurtosis(p: &Point) -> Outcome {
+    let x = ArrayView1::from(p.inputs["x"].as_slice());
+    scalar(kurtosis(&x, false, true, None))
+}
+
+/// The chisquare points with ddof 0: the crate always takes k - 1 degrees of freedom.
+fn without_ddof() -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "chisquare").unwrap_or_else(|e| panic!("{e}"));
+    data.points.retain(|p| p.scalar("ddof") == 0.0);
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points with ddof 0, {} of them: the crate always takes k - 1 degrees of freedom. The \
+         full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+fn goodness_of_fit(p: &Point) -> Outcome {
+    // Whole numbers up to 1e6 (the generator's grid).
+    #[expect(clippy::cast_possible_truncation)]
+    let observed: Array1<i64> = p.inputs["f_obs"].iter().map(|v| *v as i64).collect();
+    let expected = ArrayView1::from(p.inputs["f_exp"].as_slice());
+    let r = chi2_gof(&observed.view(), Some(expected));
+    statistic_and_pvalue(r.map(|r| (r.statistic, r.p_value)))
+}
+
+/// The normal-approximation points of mannwhitneyu, without the statistic: the function has no
+/// exact test and returns min(U1, U2), as documented.
+fn normal_approximation() -> Dataset {
+    let mut data =
+        Dataset::load(&workspace_root(), "mannwhitneyu").unwrap_or_else(|e| panic!("{e}"));
+    data.points.retain(|p| p.scalar("method") > 1.5);
+    data.header.points = data.points.len();
+    data.header.outputs.retain(|o| o != "statistic");
+    data.header.grid = format!(
+        "the normal-approximation points (methods 2 and 3), {} of them, without the output \
+         statistic: the function returns min(U1, U2). The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+/// `tukey_points` with the verdict at the 5% level in place of the p-value: 1 where it is below
+/// 0.05, else 0.
+fn tukey_verdicts() -> Dataset {
+    let mut data = tukey_points();
+    for p in &mut data.points {
+        for v in [&mut p.mpmath, &mut p.scipy] {
+            let y = v.get_mut("y").expect("one output");
+            y[0] = f64::from(u8::from(y[0] < 0.05));
+        }
+    }
+    data.header.grid = format!(
+        "whether the p-value is below 0.05, for {}",
+        data.header.grid
+    );
+    data
 }
 
 #[test]
@@ -646,7 +717,7 @@ fn scirs2_stats_matches_reference() {
                 points: expected::TUKEY_HSD,
             }],
         }
-        .run_on(tukey_points(), tukey_p_value),
+        .run_on(tukey_points(), |p| tukey_pair(p, |pair| pair.3)),
         Check {
             function: "scirs2_stats::iqr",
             dataset: "iqr",
@@ -760,6 +831,95 @@ fn scirs2_stats_matches_reference() {
             expected: &[],
         }
         .run(mvn_logpdf),
+        Check {
+            function: "scirs2_stats::distributions::Normal::cdf",
+            dataset: "norm_cdf",
+            expected: &[],
+        }
+        .run(|p| scalar(Normal::new(0.0, 1.0).map(|d| d.cdf(p.scalar("x"))))),
+        Check {
+            function: "scirs2_stats::distributions::Normal, ContinuousCDF::sf",
+            dataset: "norm_sf",
+            expected: &[],
+        }
+        .run(|p| scalar(Normal::new(0.0, 1.0).map(|d| d.sf(p.scalar("x"))))),
+        Check {
+            function: "scirs2_stats::distributions::Normal::ppf",
+            dataset: "norm_ppf",
+            expected: &[],
+        }
+        .run(|p| scalar(Normal::new(0.0, 1.0).and_then(|d| d.ppf(p.scalar("p"))))),
+        Check {
+            function: "scirs2_stats::distributions::Normal, ContinuousCDF::isf",
+            dataset: "norm_isf",
+            expected: &[],
+        }
+        .run(|p| scalar(Normal::new(0.0, 1.0).and_then(|d| d.isf(p.scalar("q"))))),
+        Check {
+            function: "scirs2_stats::distributions::Gamma::cdf",
+            dataset: "gamma_cdf",
+            expected: &[],
+        }
+        .run(|p| scalar(Gamma::new(p.scalar("a"), 1.0, 0.0).map(|d| d.cdf(p.scalar("x"))))),
+        Check {
+            function: "scirs2_stats::distributions::Gamma::ppf",
+            dataset: "gamma_ppf",
+            expected: &[Expected { finding: "202-scirs2-special-gammainccinv-subnormal", points: expected::GAMMA_PPF, },],
+        }
+        .run(|p| scalar(Gamma::new(p.scalar("a"), 1.0, 0.0).and_then(|d| d.ppf(p.scalar("p"))))),
+        Check {
+            function: "scirs2_stats::distributions::ChiSquare, ContinuousDistribution::ppf (half of it, at df = 2a)",
+            dataset: "gamma_ppf",
+            expected: &[Expected { finding: "200-scirs2-stats-chi-square-isf", points: expected::CHI2_PPF, },],
+        }
+        .run(|p| {
+            let d = ChiSquare::new(2.0 * p.scalar("a"), 0.0, 1.0);
+            scalar(d.and_then(|d| Ok(ContinuousDistribution::ppf(&d, p.scalar("p"))? / 2.0)))
+        }),
+        Check {
+            function: "scirs2_stats::ttest_1samp",
+            dataset: "ttest_1samp",
+            expected: &[Expected { finding: "188-scirs2-stats-ttest-tail", points: expected::TTEST_1SAMP, },],
+        }
+        .run(|p| {
+            let x = ArrayView1::from(p.inputs["x"].as_slice());
+            let r = ttest_1samp(&x, p.scalar("mu"), side(p), "propagate");
+            statistic_and_pvalue(r.map(|r| (r.statistic, r.pvalue)))
+        }),
+        Check {
+            function: "scirs2_stats::chi2_gof",
+            dataset: "chisquare",
+            expected: &[Expected { finding: "187-scirs2-stats-chi-square-cdf", points: expected::CHI2_GOF, },],
+        }
+        .run_on(without_ddof(), goodness_of_fit),
+        Check {
+            function: "scirs2_stats::mann_whitney (p-value)",
+            dataset: "mannwhitneyu",
+            expected: &[Expected { finding: "221-scirs2-stats-mann-whitney", points: expected::MANN_WHITNEY_TIES, }, Expected { finding: "221-scirs2-stats-mann-whitney", points: expected::MANN_WHITNEY_SIDE, }, Expected { finding: "221-scirs2-stats-mann-whitney", points: expected::MANN_WHITNEY_CONTINUITY, },],
+        }
+        .run_on(normal_approximation(), |p| {
+            let [x, y] = samples(p);
+            let correction = p.scalar("method") < 2.5;
+            scalar(mann_whitney(&x, &y, alternative(p), correction).map(|(_, pvalue)| pvalue))
+        }),
+        Check {
+            function: "scirs2_stats::kurtosis (fisher false, bias true)",
+            dataset: "kurtosis",
+            expected: &[Expected { finding: "222-scirs2-stats-kurtosis", points: expected::KURTOSIS_FIVE, }, Expected { finding: "222-scirs2-stats-kurtosis", points: expected::KURTOSIS_CONSTANT, }, Expected { finding: "222-scirs2-stats-kurtosis", points: expected::KURTOSIS_SIZE, },],
+        }
+        .run(pearson_kurtosis),
+        Check {
+            function: "scirs2_stats::kurtosis (fisher false, bias true)",
+            dataset: "kurtosis_offset",
+            expected: &[Expected { finding: "222-scirs2-stats-kurtosis", points: expected::KURTOSIS_FIVE_OFFSET, }, Expected { finding: "222-scirs2-stats-kurtosis", points: expected::KURTOSIS_OFFSET, },],
+        }
+        .run(pearson_kurtosis),
+        Check {
+            function: "scirs2_stats::tests::anova::tukey_hsd (significant at 5%)",
+            dataset: "studentized_range_sf",
+            expected: &[Expected { finding: "205-scirs2-stats-tukey-hsd", points: expected::TUKEY_FLAG, },],
+        }
+        .run_on(tukey_verdicts(), |p| tukey_pair(p, |pair| f64::from(u8::from(pair.4)))),
     ];
     finish("scirs2-stats", &results);
 }

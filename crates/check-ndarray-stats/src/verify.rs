@@ -16,6 +16,11 @@ fn skewness(p: &Point) -> Outcome {
     scalar(ArrayView1::from(&p.inputs["x"]).skewness())
 }
 
+/// Pearson's kurtosis, without the 3 that scipy subtracts by default.
+fn kurtosis(p: &Point) -> Outcome {
+    scalar(ArrayView1::from(&p.inputs["x"]).kurtosis())
+}
+
 /// The geometric mean of `x` repeated `repeats` times.
 fn geometric_mean(p: &Point) -> Outcome {
     // A whole number of at most 1e6 (checked by the generator's tests).
@@ -69,6 +74,30 @@ fn ndarray_stats_matches_reference() {
             }],
         }
         .run(geometric_mean),
+        Check {
+            function: "ndarray_stats::SummaryStatisticsExt::kurtosis",
+            dataset: "kurtosis",
+            expected: &[
+                Expected {
+                    finding: "181-ndarray-stats-skewness-extreme-size",
+                    points: expected::KURTOSIS_CONSTANT,
+                },
+                Expected {
+                    finding: "181-ndarray-stats-skewness-extreme-size",
+                    points: expected::KURTOSIS_SIZE,
+                },
+            ],
+        }
+        .run(kurtosis),
+        Check {
+            function: "ndarray_stats::SummaryStatisticsExt::kurtosis",
+            dataset: "kurtosis_offset",
+            expected: &[Expected {
+                finding: "180-ndarray-stats-skewness-correction",
+                points: expected::KURTOSIS_OFFSET,
+            }],
+        }
+        .run(kurtosis),
     ];
     finish("ndarray-stats", &results);
 }
