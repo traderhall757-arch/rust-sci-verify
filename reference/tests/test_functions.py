@@ -9708,7 +9708,8 @@ def _resample_poly_upfirdn(x, up, down):
 
 def test_resample_poly_matches_the_upfirdn_route():
     with mpmath.workdps(50):
-        for x, up, down in functions.RESAMPLE_POLY.grid():
+        # The grid, and a factor above 100 (finding 248, which the grid leaves out).
+        for x, up, down in [*functions.RESAMPLE_POLY.grid(), ((1.0,), 1.0, 101.0)]:
             got = functions._resample_poly_parts([mpmath.mpf(v) for v in x], up, down)
             want = _resample_poly_upfirdn(x, int(up), int(down))
             size = 1 + sum(abs(mpmath.mpf(v)) for v in x)

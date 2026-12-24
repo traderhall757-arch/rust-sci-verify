@@ -43,6 +43,23 @@ down 2: [0.7869469014848792, 3.2377033668843485, 4.65899515931582, 7.64247176484
 | same | y[4] = 2.001212347107555 | 2.6810665560298037 | 2.681066556029804 |
 | x = 1..9; up 1, down 2 | y[1] = 3.2377033668843485 | 3.237703366884348 | 3.2377033668843485 (agrees) |
 
+## Fix
+
+Milestone 12, part 113 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol_filter-and-resamp.patch), held, not
+submitted (rule 8). Each output adds up the input samples times the taps at their distance on
+the upsampled grid, which is the polyphase sum of the definition; the second routine that
+ran only when the first gave 0 is gone. Fixed in full: checked as
+`scirs2_signal_fix::resampling::resample_poly` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)),
+all 319 points pass (222 failed), worst 1.1e-16. The patch also removes the lower limit on the
+cutoff, [finding 248](248-scirs2-signal-resample-poly-cutoff.md).
+
+Off-grid (scratch scan, numpy `default_rng(11304)`, `(11306)` and `(11307)`), against the
+dataset's mpmath route with other filters: 1,000 random signals of 1 to 59 samples, factors 1
+to 8, cutoffs 0.2 to 1, beta 0 to 14 and 1 to 24 zero crossings: the release is wrong at 683,
+the fix at none (worst 2.2e-16). At the 303 with up = 1 after reducing, the fix gives the
+release's bits. 20 more with factors up to 441, 44,100 to 48,000 Hz among them
+(`default_rng(11305)`): the release is wrong at all, the fix at none.
+
 ## Notes
 
 - Root cause: in `resample_poly` (`src/resampling/mod.rs`, lines 262-283) the loop for output
@@ -71,3 +88,9 @@ down 2: [0.7869469014848792, 3.2377033668843485, 4.65899515931582, 7.64247176484
   downsample convolution). Second opinion (step 3): SciPy is within 0.85 * 2^-53 of
   max(|r|, s) at every point (`test_resampling_scipy_within_the_tolerance_reason`).
 - Gap-map row `scipy.signal.resample_poly` (fail).
+- A lead, not a finding (seen in part 113): the crate's own default filter has 10 taps per
+  side for each unit of `up`, whatever `down` is, where SciPy takes 10 max(up, down). For strong
+  downsampling it is too short to remove what the new rate can't hold: with the default
+  configuration 55% of a tone at 1.5 times the new limit is left at 1/16 and 19% at 1/8, against
+  0.01% with `filter_half_length` set to 10 `down`. It is a choice of filter, so the patch leaves it alone;
+  setting `filter_half_length` avoids it.

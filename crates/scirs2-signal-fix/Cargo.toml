@@ -1,7 +1,7 @@
 [package]
 name = "scirs2-signal-fix"
 version = "0.1.0"
-description = "scirs2-signal 0.6.6 hilbert, detrend, detrend_axis, get_window and ten window functions with the fix in fixes/scirs2-signal/, so the harness can verify them"
+description = "scirs2-signal 0.6.6 hilbert, detrend, detrend_axis, savgol_filter, savgol_coeffs, resample_poly, get_window and ten window functions with the fix in fixes/scirs2-signal/, so the harness can verify them"
 edition.workspace = true
 rust-version.workspace = true
 # The copied code is under Apache-2.0 only.
@@ -26,7 +26,7 @@ role = "implementation"
 # See scripts/check_fixes.py: these items must equal the patched upstream source.
 # Each file here has the path of the upstream file its items come from.
 upstream = "scirs2-signal"
-patch = ["fixes/scirs2-signal/0001-Fix-hilbert-s-length-nine-windows-and-detrend-s-mean.patch"]
+patch = ["fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol_filter-and-resamp.patch"]
 # The release's unit tests, with the ones the patch adds. Its examples, benches and
 # 418 documentation tests are left out here (each is linked by itself, which takes
 # longer than the rest of CI); see fixes/README.md for the last run of those.
@@ -35,6 +35,8 @@ test_targets = ["--lib"]
 [package.metadata.rsv.fix.items]
 "src/hilbert.rs" = ["hilbert"]
 "src/detrend.rs" = ["detrend", "pairwise_sum", "detrend_axis"]
+"src/savgol.rs" = ["savgol_coeffs", "derivative_step", "orthonormal_polynomials", "dot", "fit_edges", "extended_index", "savgol_filter"]
+"src/resampling/mod.rs" = ["resample_poly", "gcd"]
 "src/window/mod.rs" = ["_len_guards", "_extend", "_truncate", "get_window", "get_window_with_params"]
 "src/window/kaiser.rs" = ["kaiser"]
 "src/window/families/triangular.rs" = ["bartlett", "triang", "parzen"]

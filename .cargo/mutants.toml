@@ -633,4 +633,9 @@ exclude_re = [
   # cos(t + pi) against cos(t - pi) in the Tukey taper (column 49).
   # reason: equivalent up to the last ulp, the cosine has the period 2 pi.
   'crates/scirs2-signal-fix/src/window/families/exponential\.rs:\d+:49: replace - with \+ in tukey$',
+  # `resample_poly`'s greatest common divisor: with `a / b` for `a % b` the pair
+  # (1, 1) stays (1, 1), so the loop never ends for equal factors. The dataset has
+  # them, so the test run hangs (seen in CI), which shows as a timeout, not a failure.
+  # reason: the mutant makes the test run hang, so no test can fail it.
+  'crates/scirs2-signal-fix/src/resampling/mod\.rs:\d+:\d+: replace % with / in gcd$',
 ]

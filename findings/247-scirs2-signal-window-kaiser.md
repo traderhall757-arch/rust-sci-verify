@@ -42,7 +42,7 @@ Output:
 
 ## Fix
 
-Part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-s-length-nine-windows-and-detrend-s-mean.patch), held, not
+Part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol_filter-and-resamp.patch), held, not
 submitted (rule 8). `window::kaiser` calls the window of finding 092, whose I0 the patch
 computes to full precision. Either sign of beta is accepted, as before (I0 is even). Checked as
 `scirs2_signal_fix::window::kaiser` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)):

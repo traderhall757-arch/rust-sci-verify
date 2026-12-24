@@ -2372,3 +2372,14 @@ total changes (932.6), because the map scores the published crates.
   hold. The rows keep their next step `fix (verified)` until a release has the fix.
 - The new finding 247 (`window::kaiser`) has no row of its own: the corpus asks for
   Kaiser windows through `get_window`.
+
+## Part 113: the scirs2-signal patch, second part
+
+Part 113 (Milestone 12) added `savgol_filter` and `resample_poly` to the held patch for
+scirs2-signal 0.6.6. No gap, score or total changes (932.6), because the map scores the
+published crates.
+
+- With the patch, `savgol_filter` (099) is right at every point of its dataset. The row keeps
+  its next step `fix (verified)` until a release has the fix.
+- `resample_poly` (146, and the new 248 for factors above 100) is right too. Its row is
+  scored by rubato (draft 098, part 119), with scirs2-signal as the second match.
