@@ -13194,6 +13194,590 @@ STUDENTIZED_RANGE_PPF = Spec(
     input_tags=_studentized_range_ppf_tags,
 )
 
+# --- interquartile range, mode, moments and intervals, multivariate normal --------
+
+# The methods of the quartiles, by code: scipy.stats.iqr's `interpolation`.
+_IQR_METHODS = ("linear", "lower", "higher", "midpoint", "nearest")
+_IQR_N = (*range(1, 13), 20, 50, 100)
+_IQR_TIES = (
+    (2.0, 1.0, 9.0, 2.0, 5.0, 1.0, 2.0),
+    (3.0, -1.0, 3.0, 0.0, -1.0, 3.0, 0.0, 3.0, 2.0, -1.0),
+    (0.1,) * 7,
+)
+# Near the largest double: a sum of two values overflows, and in the second sample
+# some of the ranges themselves do (tagged overflow).
+_IQR_LARGE = ((1.5e308, 1e308, 1.7e308, 1.2e308), (1.2e308, -1.5e308, 1.5e308, -1.2e308))
+_IQR_OFFSET_N = (3, 4, 6, 7, 10, 30)
+
+
+def _iqr_grid() -> list[tuple[tuple[float, ...], float]]:
+    samples = [_ttest_sample(n, 0.0) for n in _IQR_N]
+    samples += _IQR_TIES
+    samples += [
+        tuple(s * v for v in _ttest_sample(n, 0.0)) for s in (1e-300, 1e300) for n in (6, 7)
+    ]
+    samples += _IQR_LARGE
+    return [(x, float(m)) for x in samples for m in range(len(_IQR_METHODS))]
+
+
+def _iqr_offset_grid() -> list[tuple[tuple[float, ...], float]]:
+    # lower, higher and nearest are one subtraction of two values, right at any offset.
+    return [
+        (_ttest_sample(n, loc), float(_IQR_METHODS.index(m)))
+        for loc in (1e4, 1e8)
+        for n in _IQR_OFFSET_N
+        for m in ("linear", "midpoint")
+    ]
+
+
+def _iqr_terms(x: list, method: float) -> tuple[Fraction, Fraction]:
+    """The quartiles (Q1, Q3), exactly: the order statistics around h = (n - 1) p, p = 1/4
+    and 3/4, combined by the method; nearest takes the even index at h = k + 1/2."""
+    s = sorted(Fraction(float(v)) for v in x)
+    name = _IQR_METHODS[int(method)]
+    quartiles = []
+    for p in (Fraction(1, 4), Fraction(3, 4)):
+        h = (len(s) - 1) * p
+        low, high = math.floor(h), math.ceil(h)
+        weight = {
+            "linear": h - low,
+            "lower": Fraction(0),
+            "higher": Fraction(1),
+            "midpoint": Fraction(1, 2),
+            "nearest": Fraction(round(h) - low),  # Fraction rounds half to even
+        }[name]
+        quartiles.append(s[low] + weight * (s[high] - s[low]))
+    return quartiles[0], quartiles[1]
+
+
+def _mp_iqr(x: list[mpmath.mpf], method: mpmath.mpf) -> mpmath.mpf:
+    q1, q3 = _iqr_terms(x, method)
+    return _mp_fraction(q3 - q1)
+
+
+def iqr_rounding_bound(x: tuple[float, ...], method: float) -> float:
+    """What a careful double-precision method may lose: Q3 - Q1 written as
+    (x_c - x_a) + w3 (x_d - x_c) - w1 (x_b - x_a), with a, b the indices around the first
+    quartile and c, d those around the third. Each difference of two inputs is off by
+    2^-53 of itself, each product and each of the two sums by as much again, so the
+    bound is 4 2^-53 times the sum of the terms' sizes over the result. The offset of the data
+    does not count. 0 where the range is 0 (all four values equal)."""
+    s = sorted(Fraction(v) for v in x)
+    q1, q3 = _iqr_terms(x, method)
+    if q1 == q3:
+        return 0.0
+    h1, h3 = Fraction(len(s) - 1, 4), Fraction(3 * (len(s) - 1), 4)
+    a, c = s[math.floor(h1)], s[math.floor(h3)]
+    return float(4 * ((c - a) + (q3 - c) + (q1 - a)) / (q3 - q1)) * 2.0**-53
+
+
+def _sc_iqr(x: list[float], method: float) -> float:
+    return float(st.iqr(x, interpolation=_IQR_METHODS[int(method)]))
+
+
+# Whole numbers: the crates' mode functions take integers.
+_MODE_SAMPLES = (
+    (7.0,),
+    (4.0, 4.0, 4.0),
+    (3.0, 1.0, 2.0),  # every value once: the smallest
+    (1.0, 2.0, 2.0, 3.0, 3.0, 4.0),  # a tie: the smaller
+    (3.0, 3.0, -2.0, 5.0, -2.0, 0.0),
+    (0.0, -1.0, 0.0, -1.0, -1.0),
+    (2.0**53, 2.0**53 - 1, 2.0**53, 2.0**53 - 1, 2.0**53 - 1),  # neighbouring large values
+    (-(2.0**53), 2.0**53, -(2.0**53), 1.0),
+)
+_MODE_N = (10, 30, 100)
+_MODE_LEVELS = (3, 7, 50)
+
+
+def _mode_grid() -> list[tuple[tuple[float, ...]]]:
+    patterns = [
+        tuple(float(7919 * i % 1000 % k - k // 2) for i in range(n))
+        for n in _MODE_N
+        for k in _MODE_LEVELS
+    ]
+    return [(x,) for x in (*_MODE_SAMPLES, *patterns)]
+
+
+def _mp_mode(x: list[mpmath.mpf]) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """The most frequent value, the smallest one of a tie, and its count."""
+    count = max(x.count(v) for v in x)
+    return min(v for v in x if x.count(v) == count), mpmath.mpf(count)
+
+
+def _sc_mode(x: list[float]) -> tuple[float, float]:
+    r = st.mode(x)
+    return float(r.mode), float(r.count)
+
+
+# Raw moments E[X^n] for the orders the crates' mean, variance and skewness give.
+_MOMENT_ORDERS = (1.0, 2.0, 3.0)
+_NORM_MOMENT_LOC = (0.0, 1e-5, 1.0, -2.5, 10.0)
+_NORM_MOMENT_SCALE = (1e-10, 0.5, 1.0, 3.0, 1e3)
+_NORM_MOMENT_WIDE = ((0.0, 1e150), (0.0, 1e-150), (0.0, 1e200), (1.0, 1e-200), (-1e150, 1e150))
+
+
+def _norm_moment_grid() -> list[tuple[float, float, float]]:
+    pairs = [(m, s) for m in _NORM_MOMENT_LOC for s in _NORM_MOMENT_SCALE]
+    points = [(n, m, s) for n in _MOMENT_ORDERS for m, s in pairs]
+    return points + [(n, m, s) for n in _MOMENT_ORDERS[:2] for m, s in _NORM_MOMENT_WIDE]
+
+
+def _mp_raw_moment(order: mpmath.mpf, loc: mpmath.mpf, var: mpmath.mpf | None) -> mpmath.mpf:
+    """E[X^n] for n = 1, 2, 3 from the mean and variance of a distribution symmetric
+    about its mean: m, m^2 + v, m^3 + 3 m v (its third central moment is 0)."""
+    if order == 1:
+        return loc
+    return loc**2 + var if order == 2 else loc * (loc**2 + 3 * var)
+
+
+def _mp_norm_moment(order: mpmath.mpf, loc: mpmath.mpf, scale: mpmath.mpf) -> mpmath.mpf:
+    return _mp_raw_moment(order, loc, scale**2)
+
+
+# Degrees of freedom around the limits 1, 2, 3 below which a moment does not exist
+# (with the doubles next above 2 and 3), and towards the normal distribution.
+_T_MOMENT_DF = (
+    0.5, 1.0, 1.5, 2.0, 2.0 + 2.0**-51, 2.5, 3.0, 3.0 + 2.0**-51, 3.5, 5.0, 10.0, 30.0, 1e3,
+    1e10, 1e20, math.inf,
+)  # fmt: skip
+_T_MOMENT_PAIRS = ((0.0, 1.0), (1.0, 2.0), (-10.0, 0.5))
+_T_MOMENT_WIDE = ((0.0, 1e150), (0.0, 1e-150))
+
+
+def _t_moment_grid() -> list[tuple[float, float, float, float]]:
+    points = [
+        (n, df, m, s) for n in _MOMENT_ORDERS for df in _T_MOMENT_DF for m, s in _T_MOMENT_PAIRS
+    ]
+    return points + [(2.0, df, m, s) for df in (2.5, 5.0, 1e10, 1e20) for m, s in _T_MOMENT_WIDE]
+
+
+def _t_moment_tags(order: float, df: float, _loc: float, _scale: float) -> list[str]:
+    # The n-th moment exists only for df > n; below, it is infinite or undefined.
+    return [POLE] if df <= order else []
+
+
+def _mp_t_moment(
+    order: mpmath.mpf, df: mpmath.mpf, loc: mpmath.mpf, scale: mpmath.mpf
+) -> mpmath.mpf:
+    if order == 1:
+        return loc
+    var = scale**2 if mpmath.isinf(df) else scale**2 * df / (df - 2)
+    return _mp_raw_moment(order, loc, var)
+
+
+# Central intervals. The two levels (1 -+ c) / 2 are what a quantile function is given: they
+# are exact doubles when c is a multiple of 2^-52, which the c closest to 0 and 1 are made to be;
+# for the ordinary c their rounding is counted in norm_interval_rounding_bound.
+_INTERVAL_C = (
+    0.0, *(round(c * 2**52) / 2**52 for c in (1e-10, 1e-5)), 0.01, 0.1, 0.25, 0.5, 0.6827, 0.8, 0.9,
+    0.95, 0.99, 0.999, *(1 - round(q * 2**52) / 2**52 for q in (1e-6, 1e-10, 1e-15)), 1.0,
+)  # fmt: skip
+_INTERVAL_PAIRS = (
+    (0.0, 1.0), (10.0, 2.0), (-3.0, 0.5), (1.0, 1e-3), (1e6, 1.0), (0.0, 1e-200), (0.0, 1e200),
+)  # fmt: skip
+
+
+def _norm_interval_grid() -> list[tuple[float, float, float]]:
+    return [(c, m, s) for c in _INTERVAL_C for m, s in _INTERVAL_PAIRS]
+
+
+def _norm_interval_tags(confidence: float, _loc: float, _scale: float) -> list[str]:
+    # The interval of probability 1 is the whole line.
+    return [POLE] if confidence == 1 else []
+
+
+def _mp_norm_interval(
+    confidence: mpmath.mpf, loc: mpmath.mpf, scale: mpmath.mpf
+) -> tuple[mpmath.mpf, mpmath.mpf]:
+    half_width = -scale * _mp_norm_ppf((1 - confidence) / 2)
+    return loc - half_width, loc + half_width
+
+
+def norm_interval_rounding_bound(confidence: float, loc: float, scale: float) -> float:
+    """What two quantiles at the rounded levels (1 - c) / 2 and (1 + c) / 2 may lose in the worse limit,
+    relative to it: the levels' rounding errors e divided by the density, and
+    3 roundings of the quantile z (its own, the product, the sum) with 2^-53 |loc|."""
+    c = Fraction(confidence)
+    levels = [((1 - confidence) / 2, (1 - c) / 2), ((1 + confidence) / 2, (1 + c) / 2)]
+    bounds = []
+    for (level, exact), limit in zip(
+        levels, _mp_norm_interval(*map(mpmath.mpf, (confidence, loc, scale))), strict=True
+    ):
+        z = (limit - loc) / scale
+        shift = abs(_mp_fraction(Fraction(level) - exact)) / mpmath.npdf(z)
+        size = scale * (shift + 3 * abs(z) * mpmath.mpf(2) ** -53) + abs(loc) * mpmath.mpf(2) ** -53
+        bounds.append(float(size / abs(limit)) if limit else 0.0)
+    return max(bounds)
+
+
+def _sc_norm_interval(confidence: float, loc: float, scale: float) -> tuple[float, float]:
+    lower, upper = st.norm.interval(confidence, loc=loc, scale=scale)
+    return float(lower), float(upper)
+
+
+# Covariance matrices, row by row. A point's distribution is `repeats` independent copies of
+# one block: its covariance is block diagonal, so hundreds of dimensions need only a small block.
+def _mvn_ar1(d: int) -> tuple[float, ...]:
+    return tuple(0.5 ** abs(i - j) for i in range(d) for j in range(d))
+
+
+def _mvn_dense(d: int) -> tuple[float, ...]:
+    """The identity plus u u' with the t-test pattern u (products rounded once, symmetric)."""
+    u = _ttest_sample(d, 1.0)
+    return tuple(u[i] * u[j] + (i == j) for i in range(d) for j in range(d))
+
+
+_MVN_BLOCKS = (
+    (1.0,), (0.25,), (1.0, 0.5, 0.5, 2.0), (1.0, -0.9, -0.9, 1.0),
+    *(f(d) for f in (_mvn_ar1, _mvn_dense) for d in (3, 5, 10)),
+    # Different units: standard deviations 1e-6 and 1, correlation 1/2; variances 1e-20 and 1e20.
+    (1e-12, 5e-7, 5e-7, 1.0), (1e-20, 0.0, 0.0, 1e20),
+)  # fmt: skip
+_MVN_T = (0.0, 1.0, 30.0)  # x this many standard deviations times the pattern from the mean
+# (block, repeats): ordinary variances in many dimensions.
+_MVN_MANY = (
+    *(((1.0,), k) for k in (50.0, 100.0)),
+    *(((1e-4,), k) for k in (10.0, 50.0, 100.0)),
+    *(((100.0,), k) for k in (50.0, 150.0)),
+    ((1.0, 0.5, 0.5, 2.0), 50.0),
+)
+# The block (1, 1/2; 1/2, 2) times s, repeated.
+_MVN_SCALES = tuple((s, k) for s in (1e-200, 1e-40, 1e40, 1e200) for k in (1.0, 5.0))
+_MVN_UNDEFINED = ((1.0, 1.0, 1.0, 1.0), (1.0, 2.0, 2.0, 1.0), (0.0,), (-1.0,))
+
+
+def _mvn_point(cov: tuple[float, ...], mean: float, t: float, repeats: float) -> tuple:
+    d = math.isqrt(len(cov))
+    w = [((5601 * i + 17) % 997 - 498) / 1000 for i in range(d)]
+    x = tuple(mean + t * math.sqrt(abs(cov[i * d + i])) * w[i] for i in range(d))
+    return x, (mean,) * d, cov, repeats
+
+
+def _mvn_grid() -> list[tuple]:
+    points = [
+        _mvn_point(c, m, t, 1.0) for c in _MVN_BLOCKS[:-2] for m in (0.0, 10.0) for t in _MVN_T
+    ]
+    points += [_mvn_point(c, 0.0, t, 1.0) for c in _MVN_BLOCKS[-2:] for t in _MVN_T]
+    points += [_mvn_point(c, 0.0, t, k) for c, k in _MVN_MANY for t in (0.0, 1.0)]
+    points.append(_mvn_point((1.0,), 0.0, 1.0, 400.0))
+    base = _MVN_BLOCKS[2]
+    points += [_mvn_point(tuple(s * v for v in base), 0.0, 1.0, k) for s, k in _MVN_SCALES]
+    return points + [_mvn_point(c, 0.0, 1.0, 1.0) for c in _MVN_UNDEFINED]
+
+
+# Nearly collinear variables: covariance a_i a_j (1 - e), variance a_i^2, a = 1 or the pattern.
+_MVN_NEAR_E = (1e-5, 1e-6)
+_MVN_NEAR_D = (2, 3, 4, 5, 6)
+_MVN_NEAR_A = ((1.0,) * 6, (1.0, 2.0, 0.5, 3.0, 0.25, 1.5))
+
+
+def _mvn_near_grid() -> list[tuple]:
+    points = []
+    for e in _MVN_NEAR_E:
+        for d in _MVN_NEAR_D:
+            for a in _MVN_NEAR_A:
+                cov = tuple(
+                    a[i] * a[j] * (1.0 if i == j else 1.0 - e) for i in range(d) for j in range(d)
+                )
+                # Along the line on which the variables lie: x = t a.
+                points += [(tuple(t * v for v in a[:d]), (0.0,) * d, cov, 1.0) for t in (0.0, 1.0)]
+    return points
+
+
+def _mvn_ldl(cov: list) -> tuple[list[list[Fraction]], list[Fraction]]:
+    """Sigma = L D L' exactly, L unit lower triangular; stops at a pivot that is not positive
+    (then Sigma is not positive definite and D is shorter than Sigma)."""
+    d = math.isqrt(len(cov))
+    a = [[Fraction(float(v)) for v in cov[i * d : (i + 1) * d]] for i in range(d)]
+    low, pivots = [[Fraction(int(i == j)) for j in range(d)] for i in range(d)], []
+    for j in range(d):
+        pivot = a[j][j] - sum(low[j][k] ** 2 * pivots[k] for k in range(j))
+        if pivot <= 0:
+            break
+        pivots.append(pivot)
+        for i in range(j + 1, d):
+            low[i][j] = (a[i][j] - sum(low[i][k] * low[j][k] * pivots[k] for k in range(j))) / pivot
+    return low, pivots
+
+
+def _mvn_tags(x: tuple, _mean: tuple, cov: tuple, _repeats: float) -> list[str]:
+    # No density: the covariance matrix is not positive definite.
+    return [POLE] if len(_mvn_ldl(cov)[1]) < len(x) else []
+
+
+def _mp_mvn_logpdf(x: list, mean: list, cov: list, repeats: mpmath.mpf) -> mpmath.mpf:
+    """-(d log 2 pi + log det Sigma + (x - mu)' Sigma^-1 (x - mu)) / 2 for one block, times
+    the number of blocks. Determinant and quadratic form exactly, from Sigma = L D L'."""
+    low, pivots = _mvn_ldl(cov)
+    z = []  # L z = x - mu
+    for i, (v, m) in enumerate(zip(x, mean, strict=True)):
+        z.append(Fraction(float(v)) - Fraction(float(m)) - sum(low[i][k] * z[k] for k in range(i)))
+    det = math.prod(pivots, start=Fraction(1))
+    q = sum((v * v / p for v, p in zip(z, pivots, strict=True)), start=Fraction(0))
+    return (
+        -repeats
+        * (len(x) * mpmath.log(2 * mpmath.pi) + mpmath.log(_mp_fraction(det)) + _mp_fraction(q))
+        / 2
+    )
+
+
+def mvn_rounding_bound(x: tuple, mean: tuple, cov: tuple, _repeats: float) -> float:
+    """What a careful double-precision method may lose: the Cholesky factor C of Sigma, one
+    triangular solve C w = z with z = x - mu, and log det = 2 sum log C_ii.
+
+    With u = 2^-53 the computed factor is exact for a Sigma changed by up to (d + 1) u |C||C'| and
+    the solve for a C changed by up to d u |C| (Higham 2002, theorems 10.3 and 8.5). To first order that moves
+    log det by (d + 1) u sum |Sigma^-1| (|C||C'|) and the quadratic form q by (d + 1) u |y|'|C||C'||y| +
+    2 d u |y|'|C||w|, y = Sigma^-1 z. The rounding of z adds 2 u sum |y_i z_i|, the sum of
+    squares (d + 2) u q, the logarithms and their sum 2 u (d log 2 pi + sum |log D_i|).
+    Copies of a block add nothing (a compensated or pairwise sum)."""
+    d = len(x)
+    low, pivots = _mvn_ldl(cov)
+    c = mpmath.matrix(d, d)
+    for i in range(d):
+        for j in range(i + 1):
+            c[i, j] = _mp_fraction(low[i][j]) * mpmath.sqrt(_mp_fraction(pivots[j]))
+    z = mpmath.matrix([mpmath.mpf(v) - m for v, m in zip(x, mean, strict=True)])
+    c_inv = c**-1
+    w = c_inv * z
+    y = c_inv.T * w
+    size = c.apply(abs) * c.T.apply(abs)
+    ay, aw = y.apply(abs), w.apply(abs)
+    inverse = (c_inv.T * c_inv).apply(abs)
+    det_error = (d + 1) * mpmath.fsum(
+        inverse[i, j] * size[i, j] for i in range(d) for j in range(d)
+    )
+    q = mpmath.fsum(v * v for v in w)
+    q_error = (d + 1) * (ay.T * size * ay)[0] + 2 * d * (ay.T * (c.apply(abs) * aw))[0]
+    q_error += 2 * mpmath.fsum(abs(a * b) for a, b in zip(y, z, strict=True)) + (d + 2) * q
+    logs = [d * mpmath.log(2 * mpmath.pi), *(mpmath.log(_mp_fraction(p)) for p in pivots)]
+    log_error = 2 * mpmath.fsum(abs(v) for v in logs)
+    return float((det_error + q_error + log_error) / abs(mpmath.fsum(logs) + q)) * 2.0**-53
+
+
+def _sc_mvn_logpdf(x: list[float], mean: list[float], cov: list[float], repeats: float) -> float:
+    k, d = int(repeats), len(x)
+    sigma = np.kron(np.eye(k), np.reshape(cov, (d, d)))
+    try:
+        return float(st.multivariate_normal.logpdf(np.tile(x, k), np.tile(mean, k), sigma))
+    except (ValueError, np.linalg.LinAlgError):
+        return math.nan  # SciPy refuses the matrix: not positive definite, or singular to it
+
+
+IQR = Spec(
+    name="iqr",
+    description=(
+        "Interquartile range Q3 - Q1 with scipy.stats.iqr's five interpolation methods: 0 linear, "
+        "1 lower, 2 higher, 3 midpoint, 4 nearest"
+    ),
+    inputs=("x", "method"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The quartile indices (n - 1) / 4 and 3 (n - 1) / 4 are exact in double arithmetic, so "
+        "only the interpolation rounds. Written with differences of the values around the "
+        "quartiles, a careful method is off by at most 4 2^-53 times the size of its terms over the "
+        "result (iqr_rounding_bound); the largest bound on this grid is 9.7e-15 (n = 3, higher). "
+        "1e-13, the usual tolerance, is above it (tested, also with a plain double evaluation). "
+        "SciPy's worst error is 5.0e-16, except that it gives NaN for the midpoint of values "
+        "near 1.5e308, whose sum overflows"
+    ),
+    grid_description=(
+        "x_i = ((7919 i) mod 1000 - 500) / 1000, i = 0..n-1, for n = 1..12, 20, 50, 100; (2, 1, 9, "
+        "2, 5, 1, 2), (3, -1, 3, 0, -1, 3, 0, 3, 2, -1) and 0.1 seven times; the n = 6 and 7 "
+        "samples times 1e-300 and 1e300; (1.5e308, 1e308, 1.7e308, 1.2e308) and (1.2e308, "
+        "-1.5e308, 1.5e308, -1.2e308), whose range can exceed the largest double (tagged "
+        "overflow); each with the five methods. nearest rounds the index k + 1/2 to the even "
+        "neighbour, as NumPy does (n = 3, 7, 11, ...)"
+    ),
+    grid=_iqr_grid,
+    mpmath_fn=_mp_iqr,
+    scipy_name="scipy.stats.iqr",
+    scipy_fn=_sc_iqr,
+)
+
+IQR_OFFSET = Spec(
+    name="iqr_offset",
+    description="Interquartile range (as iqr) of samples far from 0 compared with their spread",
+    inputs=("x", "method"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for iqr: the inputs are exact and the range depends only on their differences, each "
+        "rounded once, so the distance from 0 costs nothing that double precision forces (the "
+        "rule of skew_offset). The largest bound of iqr_rounding_bound is 2.2e-15 (tested, also "
+        "with a plain double evaluation). A method that forms Q1 and Q3 first and then subtracts "
+        "loses about |x| 2^-53 / (Q3 - Q1). A dataset of its own, so that this loss is seen apart "
+        "from iqr's results. SciPy is such a method and fails 13 points, by up to 7.4e-8"
+    ),
+    grid_description=(
+        "x_i = loc + ((7919 i) mod 1000 - 500) / 1000, i = 0..n-1, n in {3, 4, 6, 7, 10, 30}, loc "
+        "in {1e4, 1e8}, methods 0 (linear) and 3 (midpoint); the others are one subtraction"
+    ),
+    grid=_iqr_offset_grid,
+    mpmath_fn=_mp_iqr,
+    scipy_name="scipy.stats.iqr",
+    scipy_fn=_sc_iqr,
+)
+
+MODE = Spec(
+    name="mode",
+    description="The most frequent value of a sample, the smallest one of a tie, and its count",
+    inputs=("x",),
+    outputs=("mode", "count"),
+    tolerance=0.0,
+    tolerance_reason="A value of the sample and a count: both exact. SciPy passes every point",
+    grid_description=(
+        "whole numbers, because the crates' mode functions take integers: (7), (4, 4, 4), (3, 1, "
+        "2), (1, 2, 2, 3, 3, 4), (3, 3, -2, 5, -2, 0), (0, -1, 0, -1, -1), five values 2^53 and "
+        "2^53 - 1, (-2^53, 2^53, -2^53, 1), and ((7919 i) mod 1000) mod k - floor(k / 2), i = "
+        "0..n-1, for n in {10, 30, 100}, k in {3, 7, 50}"
+    ),
+    grid=_mode_grid,
+    mpmath_fn=_mp_mode,
+    scipy_name="scipy.stats.mode",
+    scipy_fn=_sc_mode,
+)
+
+NORM_MOMENT = Spec(
+    name="norm_moment",
+    description="Raw moment E[X^n] of the normal distribution with mean loc and sd scale",
+    inputs=("order", "loc", "scale"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "loc, loc^2 + scale^2 and loc^3 + 3 loc scale^2: products and one sum of terms of the "
+        "same sign, so nothing cancels and a few units of 2^-53 are all that is lost. 1e-13 "
+        "as for the other functions; SciPy's worst error is 2.3e-16"
+    ),
+    grid_description=(
+        "order 1, 2, 3 (what a mean, a variance and a skewness give) x loc in {0, 1e-5, 1, -2.5, "
+        "10} x scale in {1e-10, 0.5, 1, 3, 1e3}; and order 1 and 2 for (loc, scale) = (0, 1e150), "
+        "(0, 1e-150), (0, 1e200), whose second moment overflows, (1, 1e-200), (-1e150, 1e150)"
+    ),
+    grid=_norm_moment_grid,
+    mpmath_fn=_mp_norm_moment,
+    scipy_name="scipy.stats.norm.moment",
+    scipy_fn=lambda order, loc, scale: float(st.norm.moment(int(order), loc=loc, scale=scale)),
+)
+
+T_MOMENT = Spec(
+    name="t_moment",
+    description=(
+        "Raw moment E[X^n] of Student's t distribution with df degrees of freedom, location loc "
+        "and scale scale"
+    ),
+    inputs=("order", "df", "loc", "scale"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for norm_moment, with the variance scale^2 df / (df - 2); df - 2 is exact near 2 "
+        "(Sterbenz's lemma) and rounded once elsewhere. SciPy's worst error is 2.3e-16"
+    ),
+    grid_description=(
+        "order 1, 2, 3 x df in {0.5, 1, 1.5, 2, 2 + 2^-51, 2.5, 3, 3 + 2^-51, 3.5, 5, 10, 30, 1e3, "
+        "1e10, 1e20, inf} x (loc, scale) in {(0, 1), (1, 2), (-10, 0.5)}; and order 2 for df in "
+        "{2.5, 5, 1e10, 1e20} with loc 0, scale 1e150 and 1e-150. For df <= order the moment is "
+        "infinite or undefined (tagged pole)"
+    ),
+    grid=_t_moment_grid,
+    mpmath_fn=_mp_t_moment,
+    scipy_name="scipy.stats.t.moment",
+    scipy_fn=lambda order, df, loc, scale: float(st.t.moment(int(order), df, loc=loc, scale=scale)),
+    input_tags=_t_moment_tags,
+)
+
+NORM_INTERVAL = Spec(
+    name="norm_interval",
+    description=(
+        "Central interval of the normal distribution with mean loc and sd scale that holds the "
+        "probability `confidence`: the quantiles at (1 - c) / 2 and (1 + c) / 2"
+    ),
+    inputs=("confidence", "loc", "scale"),
+    outputs=("lower", "upper"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Two quantiles, each good to a few 2^-53 (norm_ppf), at levels rounded to doubles, then "
+        "loc + scale z: norm_interval_rounding_bound adds these up. Near a limit of 0 the sum "
+        "cancels. The largest bound on this grid is 2.1e-14 (c = 1 - 1e-6, loc 10, scale 2, lower "
+        "limit 0.22); 1e-13, as for norm_ppf, is above it (tested). SciPy's worst error is 1.2e-14"
+    ),
+    grid_description=(
+        "c in {0, 1e-10, 1e-5, 0.01, 0.1, 0.25, 0.5, 0.6827, 0.8, 0.9, 0.95, 0.99, 0.999, 1 - 1e-6, "
+        "1 - 1e-10, 1 - 1e-15, 1}, the values next to 0 and 1 rounded to a multiple of 2^-52 so that "
+        "both levels are exact doubles, x (loc, scale) in {(0, 1), (10, 2), (-3, 0.5), (1, 1e-3), "
+        "(1e6, 1), (0, 1e-200), (0, 1e200)}; c = 1 is tagged pole (the whole line)"
+    ),
+    grid=_norm_interval_grid,
+    mpmath_fn=_mp_norm_interval,
+    scipy_name="scipy.stats.norm.interval",
+    scipy_fn=_sc_norm_interval,
+    input_tags=_norm_interval_tags,
+)
+
+_MVN_INPUTS = ("x", "mean", "cov", "repeats")
+
+MULTIVARIATE_NORMAL_LOGPDF = Spec(
+    name="multivariate_normal_logpdf",
+    description=(
+        "Log-density of the multivariate normal distribution at x: -(d log 2 pi + log det Sigma + "
+        "(x - mu)' Sigma^-1 (x - mu)) / 2. The covariance matrix is block diagonal: `repeats` "
+        "copies of the block cov (row by row), with x and mean repeated as well"
+    ),
+    inputs=_MVN_INPUTS,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A careful method (Cholesky factor, one triangular solve, the sum of the logarithms of "
+        "the diagonal) is off by the backward errors of the factor and the solve (Higham 2002) times "
+        "their effect on the result: mvn_rounding_bound. The largest bound on this grid is "
+        "1.8e-14 (10 dense dimensions); 1e-13, the usual tolerance, is above it (tested, "
+        "also with a plain double evaluation). Neither the number of dimensions nor the scale of the "
+        "covariance costs digits, as the logarithm of the determinant is summed, not the "
+        "determinant formed. SciPy's worst error is 5.4e-16 where it gives a value; it "
+        "refuses the 6 points with variances 1e-12 and 1, or 1e-20 and 1e20, as singular"
+    ),
+    grid_description=(
+        "blocks: variance 1 and 0.25; (1, 0.5; 0.5, 2); correlation -0.9; 0.5^|i-j| and I + u u' "
+        "(u_i = 1 + ((7919 i) mod 1000 - 500) / 1000) in 3, 5 and 10 dimensions, with mean 0 and 10; "
+        "standard deviations 1e-6 and 1 with correlation 0.5, and variances 1e-20 and 1e20, with "
+        "mean 0; each at x_i = mean + t sd_i w_i, w_i = ((5601 i + 17) mod 997 - 498) / 1000, t = 0, "
+        "1, 30. Many dimensions at t = 0 and 1: variance 1 (50, 100), 1e-4 (10, 50, 100), 100 (50, "
+        "150), the block (1, 0.5; 0.5, 2) 50 times; variance 1 in 400 at t = 1. That block times "
+        "1e-200, 1e-40, 1e40, 1e200, once and 5 times, at t = 1. A covariance that is not positive "
+        "definite, (1, 1; 1, 1), (1, 2; 2, 1), (0), (-1), has no density (tagged pole)"
+    ),
+    grid=_mvn_grid,
+    mpmath_fn=_mp_mvn_logpdf,
+    scipy_name="scipy.stats.multivariate_normal.logpdf",
+    scipy_fn=_sc_mvn_logpdf,
+    input_tags=_mvn_tags,
+)
+
+MULTIVARIATE_NORMAL_LOGPDF_NEAR = Spec(
+    name="multivariate_normal_logpdf_near",
+    description=(
+        "Log-density of the multivariate normal distribution, as multivariate_normal_logpdf, for "
+        "variables with correlations next to 1"
+    ),
+    inputs=_MVN_INPUTS,
+    tolerance=2e-10,
+    tolerance_reason=(
+        "As for multivariate_normal_logpdf. Rounding in the Cholesky factor acts like a relative "
+        "change of 2^-53 in the covariances, which moves 1 - r = e, and with it the determinant, by "
+        "about 2^-53 / e. The largest value of mvn_rounding_bound on this grid is 1.5e-10 (e = 1e-6, 6 "
+        "dimensions); 2e-10 is the smallest round value above it (tested, also with a plain "
+        "double evaluation). A dataset of its own, so that this limit does not loosen the other's. "
+        "SciPy's worst error is 7.9e-11"
+    ),
+    grid_description=(
+        "variances a_i^2 and covariances a_i a_j (1 - e), e = 1e-5 and 1e-6, for 2 to 6 dimensions "
+        "with a_i = 1 and a = (1, 2, 0.5, 3, 0.25, 1.5); mean 0, x = 0 and x = a"
+    ),
+    grid=_mvn_near_grid,
+    mpmath_fn=_mp_mvn_logpdf,
+    scipy_name="scipy.stats.multivariate_normal.logpdf",
+    scipy_fn=_sc_mvn_logpdf,
+    input_tags=_mvn_tags,
+)
+
+
 # --- gammaln and gammasgn --------------------------------------------------
 
 # Near the zeros of log|Gamma| at 1 and 2: x - 1 and x - 2 are exact there.
@@ -17630,6 +18214,8 @@ ALL: tuple[Spec, ...] = (
     LINREGRESS, SKEW, SKEW_OFFSET, GMEAN, GMEAN_WIDE,
     CHI2_CONTINGENCY, CHI2_CONTINGENCY_NEAR, TTEST_IND, TTEST_IND_OFFSET, TTEST_IND_CONSTANT, TTEST_IND_CI, WILCOXON,
     F_CDF, F_SF, F_PPF, F_ISF, STUDENTIZED_RANGE_SF, STUDENTIZED_RANGE_PPF,
+    IQR, IQR_OFFSET, MODE, NORM_MOMENT, NORM_INTERVAL, T_MOMENT,
+    MULTIVARIATE_NORMAL_LOGPDF, MULTIVARIATE_NORMAL_LOGPDF_NEAR,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
     BUTTER, IIRFILTER, CHEBY2, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,

@@ -3226,7 +3226,7 @@ _Updated at the end of every session. Start here._
     spec_math). Off-grid scans: seeds 9901 to 9907. Gap map: `gamma.isf` gap 3 to 1, `binom.isf` 1 to 3, total still
     836.1 (`docs/gap-map.md`, "Part 99", with what is not covered). No existing tolerance or convention changed; no patches written. Nothing
     went to any other project; no new question for the owner; next finding number 204.
-  - **Part 100** (this PR): the studentized range distribution, behind Tukey's test. **Datasets:** `studentized_range_sf` (750 points: k = 2, 3, 5, 10 and 20 means, df from 1 to
+  - **Part 100** ([PR #125](https://github.com/traderhall757-arch/rust-sci-verify/pull/125), merged): the studentized range distribution, behind Tukey's test. **Datasets:** `studentized_range_sf` (750 points: k = 2, 3, 5, 10 and 20 means, df from 1 to
     infinity, q from 0 to 1e4; tolerance 4e-13, by the rule of `norm_sf`) and `studentized_range_ppf` (630: the same without df = 1e5, p from 1e-10 to 1 - 1e-15; 2e-13). p = 1 is tagged pole (infinite). **Route:** the double integral by trapezoidal rules, with an integral of positive
     terms for each tail, so 1e-287 keeps its digits; the number of nodes follows from the transform of the density. It aims at half the working digits, 25 at a precision of 50 and 50 at 100, because the
     cost grows steeply with the digits. Every point shares its nodes with the others, which is what makes the datasets affordable; df = 1e5 is left out of the quantiles because it cannot share. SciPy fails 533 points. **Independent
@@ -3235,6 +3235,16 @@ _Updated at the end of every session. Start here._
     approved:** the draft 122 (high, corrected: far larger errors at few degrees of freedom, a switch to infinite df above 25,000, NaN or values far off from `qtukey`, 78 of its 480 wrong points). **New findings** (both approved): 204 (medium: anofox-statistics gives NaN for df = 1) and 205 (high:
     the p-values of scirs2-stats `tukey_hsd` are 0 for df <= 10 and rise with the difference above). Off-grid scans: seeds 10001 to 10006. Gap map: no gap changes, total 836.1 (`docs/gap-map.md`, "Part 100", with what is not covered). No existing
     tolerance or convention changed; no patches written. Nothing went to any other project; no new question for the owner; next finding number 206.
+  - **Part 101** (this PR): the last statistics rows. **Datasets:** `iqr` (120 points: five interpolation methods, n = 1 to 100) and `iqr_offset` (24: samples moved by 1e4 and 1e8), `mode` (17, whole numbers, exact), `norm_moment` (85) and `t_moment` (152: raw moments of
+    order 1 to 3, what a mean, a variance and a skewness give), `norm_interval` (119), `multivariate_normal_logpdf` (95: 1 to 400 dimensions, large ones as a small block with a repeat count; 1e-13, like the others) and `multivariate_normal_logpdf_near` (40: correlations of 1 - 1e-5 and 1 - 1e-6;
+    2e-10, the cost of rounding in a Cholesky factor). Moments that do not exist, the interval of probability 1 and covariances that are not positive definite are tagged pole. The tolerances follow part 97's rule (bounds from the exact inputs, tested, and met by a plain double evaluation).
+    SciPy fails 20 points: 13 of `iqr_offset`, one midpoint near 1.5e308, and 6 covariances it calls singular because the variances are 1e12 or more apart. **Independent checks:** the standard library's quartiles and definitions by counting, sorted runs, integrals over the densities, the beta function form of the
+    t variance, `erfinv`, mpmath's LU solve and determinant, conditional densities. **Crates:** scirs2-stats 0.6.6: `iqr` wrong at 7 of 120 and 13 of 24 points, `iqr_simd` at 39 and 14, `StudentT`'s variance at 3 of 104, `MultivariateNormal::logpdf` at 8 of 95; `mode`, `Normal`'s
+    moments and interval and the near-collinear points pass. statrs 0.19.1: `MultivariateNormal::ln_pdf` at 11 of 95 and 8 of 40, `StudentsT`'s moments at 2 of 152; `Normal`'s moments and interval pass. **Findings approved:** the drafts 121 and 137, both corrected from medium to high (a wrong
+    number or an infinity without an error is high); 137 needs no extreme covariance, 100 variables with a standard deviation of 0.01 are enough. **New findings** (all approved): 206 (high: scirs2-stats `iqr_simd`, `quantile_simd` and `median_simd` pick the wrong values: the median of 1 to 9 is given as 7), 207 (high: `iqr` far
+    from 0, as question 7 is judged now), 208 (high: "midpoint" overflows), 209 (high: scirs2-stats has the mistake of 137), 210 (medium: NaN variance at infinite df), 211 (high: statrs `ln_pdf` of exactly three strongly correlated variables) and 212 (high: statrs's t variance overflows for scales above about 1e144). Off-grid scans: seeds 10101 to 10109. Gap map: `iqr` and
+    `multivariate_normal.logpdf` gap 2 to 3, `t.moment` 1 to 3, total 836.1 to 842.1 (`docs/gap-map.md`, "Part 101", with what is not covered). No existing tolerance or convention changed; no patches written. Nothing went to any other project; no new
+    question for the owner (5, 7 and 8 have a line more); next finding number 213.
 
 ## Next
 
@@ -3315,8 +3325,8 @@ _Updated at the end of every session. Start here._
      117, listed in `docs/roadmap.md`, "Milestones 10 to 12", one at a time
      and in that order, each merging its own PR. A piece that needs the
      owner's decision is left out, added to "Questions for the owner" below,
-     and the run goes on. Parts 95 to 100 are **done** (see above).
-     **Next:** part 101, `iqr`, `mode`, multivariate normal and moments (drafts 121 and 137).
+     and the run goes on. Parts 95 to 101 are **done** (see above).
+     **Next:** part 102, the wrap-up of Milestone 10.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
@@ -3327,7 +3337,7 @@ _Updated at the end of every session. Start here._
      168 (part 95), 088, 100 and the new 169 to 174 (part 96), 101, 102, 118
      and the new 175 to 182 (part 97), 105, 119, 120 and the new 183 to 195
      (part 98), 085, 086, 116, 135 and the new 196 to 203 (part 99),
-     122 and the new 204 and 205 (part 100).
+     122 and the new 204 and 205 (part 100), 121, 137 and the new 206 to 212 (part 101).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3440,6 +3450,8 @@ the pull request that applies it.
      and `Erlang`), `StudentsT::pdf` and `ln_pdf`, and `Beta::pdf` (findings
      082, 083, 162, 163, 164). They would need Loader's saddle-point forms, so A
      would then be two parts rather than one.
+   - Part 101 adds `MultivariateNormal::ln_pdf` (137, 211: the logarithm of the determinant from the Cholesky factor statrs already has) and
+     `StudentsT::variance` (212), each a change of a few lines.
    - Suggested: A.
 6. **How serious is a made-up result for constant input?** (new in part 96).
    With a constant sample a correlation is 0 / 0. anofox-statistics returns 0 with p = 1 there
@@ -3463,11 +3475,11 @@ the pull request that applies it.
      finding 180 (high) rests on it alone. 102 and 179 keep other high-severity causes.
    - **B. Allow what the usual one-pass method loses:** the points would pass and finding 180 would be dropped,
      although its cause, a wrong coefficient, is a plain mistake; and a crate that did better would not stand out.
-   - Part 98 judges the t-test the same way (`ttest_ind_offset`): findings 185 and 191 (both high) rest on this rule alone, and SciPy loses the same digits.
+   - Part 98 judges the t-test the same way (`ttest_ind_offset`): findings 185 and 191 (both high) rest on this rule alone, and SciPy loses the same digits. Part 101 does so for the interquartile range (`iqr_offset`, finding 207, high).
    - Either way no gap or score changes. Suggested: A, by the same reasoning as for `logit` in part 72.
 8. **Should less used crates be added as new dependencies?** (new in part 98). Each row is scored by its most downloaded crate, and
    the parts also run other crates that are already in the build. Some full matches of part 62 are not: statskit (`wilcoxon`), anofox-regression
-   (`linregress`), incr_stats and u-numflow (`skew`). Running one means downloading and compiling it here.
+   (`linregress`), incr_stats and u-numflow (`skew`), nalgebra-mvn (`multivariate_normal.logpdf`; part 101). Running one means downloading and compiling it here.
    - **A. Leave them out** (now) and name them under "Not covered": the build stays small and no new code runs, but a right version may be missed.
    - **B. Add each full match, pinned to an exact version:** every known version gets a verdict, but the build and the weekly job grow
      with crates that few people use.
@@ -3596,7 +3608,7 @@ the pull request that applies it.
   10 s and the other six datasets of part 93 and the five of part 97
   under 1 s each; `ttest_ind_ci` about 50 s and the other six of part 98
   under 2 s each; the five `isf` datasets about 30 s to 3 minutes each; `studentized_range_sf`
-  about 4 minutes and `studentized_range_ppf` about 6 minutes; a
+  about 4 minutes and `studentized_range_ppf` about 6 minutes; the eight datasets of part 101 under 3 s each; a
   full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out

@@ -1921,3 +1921,37 @@ of both rows, anofox-statistics 0.10.1, and the p-value of the partial match, sc
 - The two rows go to basis `dataset here, crate wrong` and next step `fix (verified)`; 77 rows, worth 655.0, now have that next step.
 - `studentized_range.sf` (3 packages) stays at gap 3 and rank 38 (9.0), `studentized_range.ppf` (1) at gap 3 and rank 90 (3.0). The total stays 836.1 and step 1 (statistics and distributions) 467.0, still 52
   rows. The order of the steps is unchanged.
+
+## Part 101: datasets for iqr, mode, moments, intervals and the multivariate normal
+
+Part 101 (Milestone 10, roadmap step 1) built datasets for the last statistics rows that had only a spot check: `iqr` (120 points, five methods) and `iqr_offset` (24: samples far from 0), `mode` (17, whole numbers), `norm_moment` (85) and `t_moment` (152), `norm_interval` (119),
+`multivariate_normal_logpdf` (95, 1 to 400 dimensions) and `multivariate_normal_logpdf_near` (40: correlations next to 1). It checked the matched crates of the six rows, scirs2-stats 0.6.6 and statrs 0.19.1, and scirs2-stats also where statrs is the match.
+
+| Dataset | scirs2-stats | statrs |
+|---|---|---|
+| `iqr` | `iqr` wrong at 7 of 120 (121, 208); `iqr_simd` at 39 (121, 206, 208) | another definition of the quartiles |
+| `iqr_offset` | `iqr` wrong at 13 of 24 (207); `iqr_simd` at 14 (206, 207) | another definition of the quartiles |
+| `mode` | passes | none |
+| `norm_moment` | mean and variance pass (orders 1 and 2) | mean, variance and skewness pass (orders 1 to 3) |
+| `t_moment` | wrong at 3 of 104, infinite df only (210) | wrong at 2 of 152 (212) |
+| `norm_interval` | passes | passes |
+| `multivariate_normal_logpdf` | wrong at 8 of 95 (209) | wrong at 11 (137) |
+| `multivariate_normal_logpdf_near` | passes | wrong at 8 of 40, all points of three variables (211) |
+
+- **The one to know: 206 (high).** scirs2-stats's `iqr_simd`, `quantile_simd` and `median_simd` pick the wrong values from unsorted data: the median of 1 to 9 comes out as 7, and 92% of the ranges of 13 to 200 random values are wrong. `iqr`, which sorts, does not have this fault.
+- **Drafts 121 and 137 are approved, both corrected from medium to high**, because the severity rule counts a wrong number or an infinity without an error as high. 121 also covers `iqr_simd`. 137 needs no extreme covariance, as the draft had it: 100 variables with a standard deviation of 0.01, or 387 of
+  variance 1, are enough.
+- **New, scirs2-stats:** 207 (high: `iqr` far from 0, as in SciPy), 208 (high: "midpoint" overflows for values above 9e307, as in SciPy), 209 (high: `logpdf` infinite in many dimensions, the mistake of 137), 210 (medium: no variance for infinitely many degrees of freedom).
+- **New, statrs:** 211 (high: `ln_pdf` of exactly three strongly correlated variables, 3.5e-7 off at correlations of 1 - 1e-6 and 0.12% at 1 - 1e-8, from nalgebra's formula for a 3 x 3 determinant), 212 (high, but only for scales above about 1e144: the variance of Student's t overflows).
+- **What to use:** for the range, scirs2-stats `iqr` with any method but "nearest", on data near 0 (subtract a common value first). For the multivariate normal, scirs2-stats `logpdf` as long as the logarithm of the determinant is between -308 and 308 in base 10; beyond that no crate here is right, and
+  the sum of the logarithms of the Cholesky diagonal has to be formed by hand (statrs gives the factor, `clone_cov_chol_decomp`). For the moments and normal intervals either crate; t intervals rest on `t.ppf` (finding 011).
+- **SciPy** fails 1 point of `iqr` (NaN for the "midpoint" of values near 1.5e308), 13 of `iqr_offset` and 6 of `multivariate_normal_logpdf`: it calls a covariance singular when the variances are 1e12 apart, for example for variables in different units. It passes every point of the other five.
+- Not covered: `t.interval` (no dataset of its own: its row rests on finding 011, two calls of the quantile that `t_ppf` checks); moments of order 4 and above and other raw moments the crates do not give; `mode` of values that are not whole numbers (the crate takes only integers) and its list of all modes;
+  `iqr` with other percentiles (`rng`), a scale, an axis or NaN; scirs2-stats's `quantile_simd` family beyond `iqr_simd`; covariances that are not symmetric; `pdf`, `cdf` and samples of the multivariate normal; more than one repeated block; infinite or NaN values. statify 0.2.0 (`mode`, `iqr`) and nalgebra-mvn 0.17.0 (`logpdf`),
+  the other matches of part 62, would be new dependencies (question 8 for the owner, `docs/status.md`).
+
+### Effect on the scores
+
+- `iqr`, `multivariate_normal.logpdf` and `t.moment` go to basis `dataset here, crate wrong` and next step `fix (verified)`; `mode`, `norm.moment` and `norm.interval` to `dataset here, passes; partial match` and `none (partial match passes)`. 80 rows, worth 670.0, now have the next step `fix (verified)`.
+- `iqr` (3 packages) goes from gap 2 to 3 and from rank 52 to 37 (9.0), `multivariate_normal.logpdf` (1) from gap 2 to 3 and from rank 102 to 90 (3.0), `t.moment` (1) from gap 1 to 3 and from rank 120 to 93 (3.0), the last through 212 alone.
+- The total goes from 836.1 to 842.1 and step 1 (statistics and distributions) from 467.0 to 473.0, still 52 rows, none of which waits for a dataset any more. The order of the steps is unchanged.
