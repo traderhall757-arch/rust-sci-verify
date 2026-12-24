@@ -27,14 +27,18 @@ item are not compared, so a fix crate may document a copy and mark it
 `patch` is one path or a list of paths; a list is a series, each patch made
 on top of the previous ones (`git format-patch` of consecutive commits).
 
-Two optional keys say how the patched crate's own tests run:
+Optional keys say how the patched crate's own tests run:
 
     lock = "fixes/<crate>/Cargo.lock"   # for a release that ships none
     test_features = ["std"]             # features its tests need
+    test_targets = ["--lib"]            # cargo's target options, to run a part
 
 This script applies the patches in order to a copy of the pinned upstream
-source (from `cargo metadata`), and checks that every listed item is identical, character for character, in the patched file and in the fix
-crate. With --run-tests it also runs the patched crate's own test suite,
+source (from `cargo metadata`), and checks that every listed item is identical,
+character for character, in the patched file and in the fix crate. An item is
+looked up in the fix crate's file of the same path as the upstream file, if
+there is one, so that two files may hold items of the same name; otherwise in all
+its sources together. With --run-tests it also runs the patched crate's own test suite,
 which includes the regression tests that the patches add.
 
 Usage: scripts/check_fixes.py [--run-tests]   (from the repository root)
@@ -185,17 +189,22 @@ def apply_patches(upstream: Path, root: Path, patches: list[str], dest: Path) ->
 
 def test_command(fix: dict) -> list[str]:
     """The command that runs the patched crate's own tests, always with the
-    versions of a lock file."""
+    versions of a lock file: all of them unless `test_targets` names a part."""
     features = fix.get("test_features", [])
     extra = ["--features", ",".join(features)] if features else []
-    return ["cargo", "test", "-q", "--locked", *extra]
+    return ["cargo", "test", "-q", "--locked", *fix.get("test_targets", []), *extra]
 
 
-def compare(patched: Path, copy_source: str, items: dict[str, list[str]], label: str) -> list[str]:
-    """Problems where a listed item differs between `patched` and the copy."""
+def compare(patched: Path, crate_dir: Path, items: dict[str, list[str]], label: str) -> list[str]:
+    """Problems where a listed item differs between `patched` and the fix
+    crate in `crate_dir`: in its file of the same path if it has one, else in
+    all its sources together."""
     found = []
+    sources = "\n".join(p.read_text() for p in sorted((crate_dir / "src").rglob("*.rs")))
     for rel, names in items.items():
         upstream_source = (patched / rel).read_text()
+        same_path = crate_dir / rel
+        copy_source = same_path.read_text() if same_path.is_file() else sources
         for name in names:
             want = extract_item(upstream_source, name)
             got = extract_item(copy_source, name)
@@ -215,14 +224,13 @@ def problems(root: Path, upstreams: dict[str, Path], run_tests: bool) -> list[st
         if upstream is None:
             found.append(f"{name}: upstream crate {fix['upstream']!r} is not a locked dependency")
             continue
-        copy_source = "\n".join(p.read_text() for p in sorted((crate_dir / "src").rglob("*.rs")))
         with tempfile.TemporaryDirectory() as tmp:
             patched = Path(tmp) / "patched"
             error = apply_patches(upstream, root, patch_list(fix), patched)
             if error is not None:
                 found.append(f"{name}: {error}")
                 continue
-            found += compare(patched, copy_source, fix["items"], name)
+            found += compare(patched, crate_dir, fix["items"], name)
             if run_tests:
                 if "lock" in fix:
                     shutil.copy(root / fix["lock"], patched / "Cargo.lock")

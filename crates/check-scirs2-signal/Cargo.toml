@@ -13,6 +13,9 @@ harness.workspace = true
 # Exact pin: a new scirs2-signal release is checked by the weekly job first,
 # then adopted here in its own pull request.
 scirs2-signal = "=0.6.6"
+# The array type of `detrend_axis`.
+scirs2-core = { version = "=0.6.6", default-features = false }
+scirs2-signal-fix.workspace = true
 
 [package.metadata.rsv]
 # See scripts/check_api_tests.py.

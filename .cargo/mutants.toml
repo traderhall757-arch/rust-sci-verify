@@ -601,4 +601,36 @@ exclude_re = [
   # (column 35). No frequency of 0 reaches the second test.
   # reason: equivalent, an earlier check has refused the only input that differs.
   'crates/sci-rs-fix/src/signal/filter/design/iirfilter\.rs:\d+:35: replace <= with < in iirfilter_dyn$',
+  # scirs2-signal-fix is a verbatim copy of patched upstream code. I0 comes
+  # from its power series up to x = 20 and from its expansion for large x
+  # beyond; `<` for `<=` sends only x = 20 itself to the other method, which is
+  # as accurate there (1.0e-15 against 1.1e-15 on both sides of 20).
+  # reason: equivalent up to the last ulps at a single boundary value.
+  'crates/scirs2-signal-fix/src/window/families/exponential\.rs:\d+:\d+: replace <= with < in bessel_i0e$',
+  # Parzen's two cubics meet at x = 1/2, where both give exactly 1/4.
+  # reason: equivalent, same result at the only sample that differs.
+  'crates/scirs2-signal-fix/src/window/families/triangular\.rs:\d+:\d+: replace <= with < in parzen$',
+  # The sum of the squared distances from the middle is 0 for one sample and at
+  # least 1/2 for more, never 2^-52.
+  # reason: equivalent, no input reaches the boundary.
+  'crates/scirs2-signal-fix/src/detrend\.rs:\d+:\d+: replace < with <= in detrend$',
+  # The flag `zero_endpoints` of the release's `generalized_triangular` has no
+  # effect: the function computes a position from it and does not use that.
+  # reason: equivalent, the value that changes is not used.
+  'crates/scirs2-signal-fix/src/window/mod\.rs:\d+:\d+: replace > with (==|<|>=) in get_window_with_params$',
+  # The two minus signs in the sum of (x - m)(x - m), m the mean of the sample
+  # numbers x (its line's columns 55 and 81): the sum of (x + m)(x - m) is the same
+  # number, because the x - m add up to 0. Every term and partial sum is a
+  # multiple of 1/4 that a double holds exactly up to 100,000 samples, the longest
+  # signal in the tests, so not one bit differs.
+  # reason: equivalent, the same sum by another formula.
+  'crates/scirs2-signal-fix/src/detrend\.rs:\d+:(55|81): replace - with \+ in detrend$',
+  # `h[n / 2] = 1` for an even length sets a value that is 1 already (h starts
+  # as all ones, and the loops after it leave out n / 2); with `%` it sets h[0] to
+  # 1, which it is as well.
+  # reason: equivalent, both elements hold 1 before and after.
+  'crates/scirs2-signal-fix/src/hilbert\.rs:\d+:13: replace / with % in hilbert$',
+  # cos(t + pi) against cos(t - pi) in the Tukey taper (column 49).
+  # reason: equivalent up to the last ulp, the cosine has the period 2 pi.
+  'crates/scirs2-signal-fix/src/window/families/exponential\.rs:\d+:49: replace - with \+ in tukey$',
 ]

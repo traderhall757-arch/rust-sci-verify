@@ -111,7 +111,7 @@ Milestones 7 (the statrs patch, step 1), 8 (signal, step 3) and 9 (special
 functions, step 2) are done; `docs/status.md` has a summary of each ("in
 sum").
 
-## Milestones 10 to 13 (2026-12-23)
+## Milestones 10 to 15 (2026-12-23 and 2026-12-24)
 
 The owner asked for new milestones after Milestone 9, to run one part after
 the other without waiting for answers. Parts are done in this order. Numbers in
@@ -151,7 +151,7 @@ like the puruspe and statrs ones, and held in `fixes/`. Nothing is sent to a
 crate's authors (rule 8 in `CLAUDE.md`).
 
 - **111** (done, except 144, which waits for question 16): sci-rs (095, 126, 144, 145)
-- **112:** scirs2-signal `hilbert`, `get_window`, `detrend` (091, 092, 127)
+- **112** (done): scirs2-signal `hilbert`, `get_window`, `detrend` (091, 092, 127, 247)
 - **113:** scirs2-signal `savgol_filter`, `resample_poly` (099, 146)
 - **114:** scirs2-signal filter design (114, 123, 124, 125)
 - **115:** the small crates find_peaks, welch-sde, butterworth, scirs2-stats
@@ -186,6 +186,34 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
   still count as wrong; the grades and the gap scores change
 - **125:** a check crate for splinify (question 13), outside the normal build, with
   a CI check of its own, the only one that installs gfortran
+
+**Milestone 14: fixes for the remaining bugs** (owner, 2026-12-24: "Add the
+cards"), written as patches with fix crates like those of Milestone 12. All
+patches are held and unsent (rule 8).
+
+- **126:** statrs, continuous distributions
+- **127:** statrs, discrete distributions
+- **128:** statrs, hypothesis tests, gamma functions and ranks
+- **129:** scirs2-stats, correlations and tests
+- **130:** scirs2-stats, the rest
+- **131:** the other scirs2 crates
+- **132:** anofox-statistics and cdflib
+- **133:** puruspe and special, what is left
+- **134:** the remaining smaller crates
+- **135:** wrap-up
+
+**Milestone 15: solvers, random draws and new functions** (owner, 2026-12-24;
+steps 5 and 6). Parts 136 to 139 wait until the owner has picked the rules that
+part 116 proposes.
+
+- **136:** ODE solvers
+- **137:** minimizers
+- **138:** curve fitting and root finding
+- **139:** random draws
+- **140:** `linprog`, `nnls` and the splines work that part 107 left open
+- **141:** the functions with no Rust version: `cumulative_trapezoid`,
+  `norm.expect`, `chi2.expect`
+- **142:** wrap-up
 
 The signal fixes come before step 5 (solvers and random draws), because step 5
 cannot start until the owner has chosen the judging rules that part 116

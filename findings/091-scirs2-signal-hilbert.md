@@ -32,6 +32,28 @@ double evaluation (-1.3763819204711734 and 1.70130161670408); the true values ar
 as `test_hilbert_finding_091_values` checks. The real part of the analytic signal must equal
 the input; the crate's does not.
 
+## Fix
+
+Milestone 12, part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-s-length-nine-windows-and-detrend-s-mean.patch), held,
+not submitted (rule 8). `hilbert` gives `fft` and `ifft` the length of the signal
+(`Some(n)`). The fault is fixed in scirs2-signal, the caller, and not in
+scirs2-fft: other callers may rely on that crate's default length (the next power
+of two), and with the length given the result does not depend on it. Fixed in full: checked as `scirs2_signal_fix::hilbert::hilbert` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)),
+all 157 points pass (104 failed), worst 1.0e-15. `envelope`,
+`instantaneous_frequency` and `instantaneous_phase` call `hilbert` and change with it.
+
+Off-grid (scratch scan, numpy `default_rng(11201)`), compared with SciPy: 1,500
+random signals, five of every length from 1 to 300: the release is wrong at
+1,455 (every length that is not a power of two), the fix at none (worst 4.8e-16
+of max(|r|, sum |x|)), with the release's bits at the other 45. Thirteen longer
+signals up to 131,071 samples, primes among them: the fix is within 2.2e-15 of
+the largest |r|; the release is right at 1,024 and 65,536 only.
+
+The same calls without a length, `fft(.., None)` and `ifft(.., None)`, are in 16
+other files of scirs2-signal (the Wiener filter, higher-order
+spectra, the constant-Q transform, streaming filters, ...). They are not checked here;
+where the length is already a power of two they do no harm.
+
 ## Notes
 
 - Root cause: scirs2-fft `src/fft/algorithms.rs:171` (`fft`) and `:284` (`ifft`) use

@@ -44,6 +44,32 @@ mpmath at 50 and 100 digits on exact rational sample positions (cospi and sinpi;
 `mpmath.besseli`). Second opinion: SciPy's `get_window` agrees within the tolerance at every
 point of the dataset (most within 3 2^-53 of the scale).
 
+## Fix
+
+Milestone 12, part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-s-length-nine-windows-and-detrend-s-mean.patch), held,
+not submitted (rule 8). Each of the nine windows gets the formula of its definition
+(the patch's message lists them); I0 for the Kaiser window comes from its power
+series up to 20 (DLMF 10.25.2) and its expansion for large arguments beyond (DLMF
+10.40.1). `get_window("lanczos")` gives the Lanczos window through a new function,
+`sinc_window`; the function `lanczos(m, a, sym)` stays what its parameter says, the
+kernel of Lanczos interpolation with a lobes. Fixed in full: checked as
+`scirs2_signal_fix::window::get_window`, `get_window_with_params` and the nine
+functions by themselves ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)),
+all 486 points pass (196 failed), worst 5.9e-16.
+
+Off-grid (scratch scan, `default_rng(11202)` to `(11205)`), judged as the dataset
+judges, against its mpmath route: every length from 1 to 100 and 255, 256, 999,
+1,000, 2,047 and 2,048, symmetric and periodic (211 cases per window): the fix is wrong
+at none (worst 2.4e-15, kaiser), the release at 105 (bartlett, triang), 158
+(tukey), 207 (lanczos) and 210 (the other five). 1,000 random Kaiser windows (beta
+10^u, u uniform in -3..2.8) and 1,000 random Tukey windows (alpha uniform in 0..1) of
+length 2 to 199: the release is wrong at every one, the fix at none (worst
+3.0e-15 and 2.8e-16).
+
+Other copies in the crate of the polynomial for I0 are not in this patch: the
+vectorized windows in `window/optimization/simd_implementation.rs`, `filter_banks.rs`,
+`interpolate/spectral.rs`, `spectral/legacy.rs` and the two in `resampling/`.
+
 ## Dataset (part 81)
 
 `reference/data/get_window.jsonl`: 18 window types (the 9 above and the 9 correct ones),

@@ -4,7 +4,8 @@
 //! Each list is exact: CI fails if a listed point stops failing (fixed
 //! upstream: update the finding) or a failing point is not listed. A point is
 //! its inputs in the header's order: for `get_window` the window code, the
-//! length and periodic (1 for the periodic window), explained by finding 092;
+//! length and periodic (1 for the periodic window), explained by finding 092,
+//! and for `window::kaiser` on the same dataset by finding 247;
 //! for `hilbert` the signal x, explained by finding 091; for `cheby2` the
 //! order, the attenuation, the stopband edge and the band type code (finding
 //! 123); for `firwin` the length, the cutoff, the window code and pass_zero
@@ -221,6 +222,37 @@ pub(crate) const GET_WINDOW: &[&[f64]] = &[
     &[17.0, 32.0, 0.0],
     &[17.0, 33.0, 1.0],
     &[17.0, 64.0, 0.0],
+];
+
+/// `window::kaiser` (beta 8.6) on the Kaiser points of `get_window`: all but the
+/// length 1.
+pub(crate) const KAISER: &[&[f64]] = &[
+    &[12.0, 2.0, 0.0],
+    &[12.0, 2.0, 1.0],
+    &[12.0, 3.0, 0.0],
+    &[12.0, 3.0, 1.0],
+    &[12.0, 4.0, 0.0],
+    &[12.0, 4.0, 1.0],
+    &[12.0, 5.0, 0.0],
+    &[12.0, 5.0, 1.0],
+    &[12.0, 6.0, 0.0],
+    &[12.0, 6.0, 1.0],
+    &[12.0, 7.0, 0.0],
+    &[12.0, 7.0, 1.0],
+    &[12.0, 8.0, 0.0],
+    &[12.0, 8.0, 1.0],
+    &[12.0, 9.0, 0.0],
+    &[12.0, 9.0, 1.0],
+    &[12.0, 16.0, 0.0],
+    &[12.0, 16.0, 1.0],
+    &[12.0, 17.0, 0.0],
+    &[12.0, 17.0, 1.0],
+    &[12.0, 32.0, 0.0],
+    &[12.0, 32.0, 1.0],
+    &[12.0, 33.0, 0.0],
+    &[12.0, 33.0, 1.0],
+    &[12.0, 64.0, 0.0],
+    &[12.0, 64.0, 1.0],
 ];
 
 /// `hilbert::hilbert` on `hilbert`: 104 points, every signal of every length

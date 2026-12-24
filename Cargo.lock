@@ -340,7 +340,9 @@ name = "check-scirs2-signal"
 version = "0.1.0"
 dependencies = [
  "harness",
+ "scirs2-core",
  "scirs2-signal",
+ "scirs2-signal-fix",
 ]
 
 [[package]]
@@ -1976,6 +1978,15 @@ dependencies = [
  "serde_json",
  "statrs 0.19.1",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "scirs2-signal-fix"
+version = "0.1.0"
+dependencies = [
+ "scirs2-core",
+ "scirs2-fft",
+ "scirs2-signal",
 ]
 
 [[package]]
