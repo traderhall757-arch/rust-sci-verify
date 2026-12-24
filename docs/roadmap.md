@@ -126,7 +126,7 @@ finding its tested mpmath route, so it can be approved.
 - **97** (done): `linregress`, `skew`, `gmean` (101, 102, 118)
 - **98** (done): `chi2_contingency`, `ttest_ind`, `wilcoxon` (120, 105, 119)
 - **99** (done): `isf` of f, gamma, chi2, beta and binom (086, 116, 085, 135)
-- **100:** `studentized_range` (122)
+- **100** (done): `studentized_range` (122)
 - **101:** `iqr`, `mode`, multivariate normal, moments (121, 137)
 - **102:** wrap-up
 

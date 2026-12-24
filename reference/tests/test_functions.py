@@ -11118,3 +11118,212 @@ def test_wilcoxon_samples_have_the_ties_and_zeros_they_claim():
         assert method != 1 or ties == 0
         assert zero == 0 or (zeros > 0 and zeros < n)
     assert functions._wilcoxon_ranks(functions._WILCOXON_CENTRE, 0.0) == (6, 6, 3, 0, 0)
+
+
+# --- studentized_range_sf, studentized_range_ppf ---
+
+
+@pytest.mark.parametrize("w", [1e-10, 1e-3, 0.7, 3.5, 12.0, 50.0])
+def test_range_tails_match_one_dimensional_forms(w):
+    # The range of 2 normals is |X - Y|: P(R > w) = erfc(w / 2). The range of 3 has the density
+    # 3 / sqrt(pi) exp(-w^2 / 4) erf(w / (2 sqrt 3)) (McKay & Pearson, Biometrika 25 (1933), 415).
+    with mpmath.workdps(40):
+        (w,) = mp(w)
+        tails = functions._mp_range_tails(w, 25)
+        assert close(tails[2][1], mpmath.erfc(w / 2), digits=24)
+        assert close(tails[2][0], mpmath.erf(w / 2), digits=24)
+
+        def density(r, at=0):  # relative to exp(-at^2 / 4), because quad's accuracy is absolute
+            scale = 3 / mpmath.sqrt(mpmath.pi) * mpmath.exp((at * at - r * r) / 4)
+            return scale * mpmath.erf(r / (2 * mpmath.sqrt(3)))
+
+        near = mpmath.quad(lambda x: density(w * x), mpmath.linspace(0, 1, 9))
+        assert close(tails[3][0], w * near, digits=24)
+        far = mpmath.quad(lambda r: density(r, w), mpmath.linspace(w, w + 24, 33))
+        assert close(tails[3][1], far * mpmath.exp(-w * w / 4), digits=24)
+
+
+@pytest.mark.parametrize("w", [0.1, 1.0, 3.5, 4.0])
+def test_range_tails_are_complementary(w):
+    # The two integrals add up to 1 for every k (below w of about 4 neither is formed from the other).
+    with mpmath.workdps(40):
+        for k, (cdf, sf) in functions._mp_range_tails(mpmath.mpf(w), 25).items():
+            assert 2 * sf < 1 or close(cdf + sf, 1, digits=24), k
+
+
+def test_range_means_match_the_closed_form_and_printed_values():
+    # E(R) is the integral of P(R > w). For 5 normals it is 5 / sqrt(pi) (1/2 + 3 / pi
+    # asin(1/3)) (David & Nagaraja, Order Statistics, section 3.2); the others are the constants
+    # d2 of quality-control charts.
+    with mpmath.workdps(30):
+        step = mpmath.mpf(1) / 4
+        # The integrand in log w falls off like w towards 0 and like exp(-w^2 / 4) above.
+        nodes = [mpmath.exp(j * step) for j in range(-120, 12)]
+        tails = [functions._mp_range_tails(w, 12) for w in nodes]
+        mean = {
+            k: step * mpmath.fsum(w * t[k][1] for w, t in zip(nodes, tails, strict=True))
+            for k in (2, 3, 5, 10, 20)
+        }
+        exact = 5 / mpmath.sqrt(mpmath.pi)
+        exact *= mpmath.mpf(1) / 2 + 3 / mpmath.pi * mpmath.asin(mpmath.mpf(1) / 3)
+        assert close(mean[5], exact, digits=7)
+    printed = {2: 1.128, 3: 1.693, 5: 2.326, 10: 3.078, 20: 3.735}
+    assert {k: round(float(v), 3) for k, v in mean.items()} == printed
+
+
+@pytest.mark.parametrize("df", [1.0, 2.0, 10.0, 1000.0, math.inf])
+def test_studentized_range_for_two_means_is_student_t(df):
+    # For k = 2, Q / sqrt(2) is |T| with df degrees of freedom: the separately tested t route.
+    with mpmath.workdps(50):
+        two, root = mpmath.mpf(2), mpmath.sqrt(2)
+        for q in (0.1, 3.5, 30.0, 100.0) if df != 1000 else (3.5, 30.0):
+            df_mp, q = mp(df, q)
+            if math.isinf(df):
+                exact = 2 * functions._mp_norm_sf(q / root)
+            else:
+                exact = 2 * functions._mp_t_sf(df_mp, q / root)
+            assert close(functions._mp_studentized_range_sf(two, df_mp, q), exact, digits=24)
+        for p in (1e-10, 0.5, 0.95, 1 - 1e-15) if df != 1000 else (0.95,):
+            df_mp, p = mp(df, p)
+            q = functions._mp_studentized_range_ppf(two, df_mp, p)
+            if math.isinf(df):
+                back = 2 * functions._mp_norm_sf(q / root)
+            else:
+                back = 2 * functions._mp_t_sf(df_mp, q / root)
+            # At p = 1e-10 the comparison itself loses 10 digits in 1 - p.
+            assert abs(back - (1 - p)) <= min(p, 1 - p) * mpmath.mpf(10) ** -22
+
+
+@pytest.mark.parametrize(
+    ("df", "q"), [(1.0, 0.5), (1.0, 1e4), (5.0, 3.5), (30.0, 15.0), (100.0, 8.0)]
+)
+def test_studentized_range_for_three_means_matches_a_single_integral(df, q):
+    # Exchanging the integrals: P(Q > q) = E P(S < R / q) with the closed density of the range of
+    # three normals, by adaptive quadrature instead of the trapezoidal rule.
+    with mpmath.workdps(30):
+        df, q = mp(df, q)
+
+        def integrand(r):
+            density = 3 / mpmath.sqrt(mpmath.pi) * mpmath.exp(-r * r / 4)
+            density *= mpmath.erf(r / (2 * mpmath.sqrt(3)))
+            return density * functions._mp_gamma_cdf(df / 2, df * r * r / (2 * q * q))
+
+        sf = functions._mp_studentized_range_sf(mpmath.mpf(3), df, q)
+        # Divided by sf, because quad's accuracy is absolute.
+        assert close(
+            mpmath.quad(lambda r: integrand(r) / sf, mpmath.linspace(0, 32, 33)), 1, digits=20
+        )
+
+
+@pytest.mark.parametrize(
+    ("k", "df", "p", "printed"),
+    [(3, 5, 0.95, 4.60), (5, 10, 0.95, 4.65), (10, 10, 0.95, 5.60), (20, 10, 0.95, 6.47),
+     (2, math.inf, 0.95, 2.77), (10, math.inf, 0.95, 4.47), (20, math.inf, 0.95, 5.01),
+     (3, 10, 0.99, 5.27), (5, 30, 0.99, 5.05), (3, 2, 0.95, 8.33)],
+)  # fmt: skip
+def test_studentized_range_ppf_matches_printed_tables(k, df, p, printed):
+    # The critical values of the usual tables (Harter 1960), to two decimals.
+    with mpmath.workdps(20):
+        q = functions._mp_studentized_range_ppf(*mp(k, df, p))
+        assert abs(q - printed) < 0.0051
+
+
+@pytest.mark.parametrize(
+    ("k", "df", "p"),
+    [(3.0, 1.0, 1e-10), (20.0, 2.0, 0.99), (10.0, 30.0, 1 - 1e-15), (5.0, math.inf, 1e-5)],
+)
+def test_studentized_range_ppf_inverts_both_tails(k, df, p):
+    with mpmath.workdps(50):
+        k, df, p = mp(k, df, p)
+        q = functions._mp_studentized_range_ppf(k, df, p)
+        assert close(functions._mp_studentized_range(k, df, q, upper=False), p, digits=20)
+        # The upper tail is an integral of its own, on the same nodes.
+        upper = functions._mp_studentized_range(k, df, q, upper=True)
+        assert close(upper, 1 - p, digits=20 if p > 0.5 else 24)
+
+
+def test_studentized_range_ends_tags_and_grids():
+    assert functions._mp_studentized_range_sf(*mp(3, 10, 0)) == 1
+    assert functions._mp_studentized_range_ppf(*mp(3, 10, 0)) == 0
+    assert functions._studentized_range_ppf_tags(3.0, 10.0, 1.0) == [POLE]
+    assert functions._studentized_range_ppf_tags(3.0, 10.0, 0.0) == []
+    assert len(functions.STUDENTIZED_RANGE_SF.grid()) == 5 * 10 * 15
+    assert len(functions.STUDENTIZED_RANGE_PPF.grid()) == 5 * 9 * 14
+
+
+def _double_range_tail(k, w, upper):
+    # _mp_range_tails for an array w, in double arithmetic with a fixed step.
+    np, ndtr = functions.np, functions.sc.ndtr
+    z = w[:, None] / 2 + 0.1 * np.arange(-160, 161)
+    largest, beyond = ndtr(z), ndtr(z - w[:, None])
+    inside = largest - beyond
+    if upper:
+        total, power = np.ones_like(z), largest
+        for _ in range(int(k) - 2):
+            total, power = total * inside + power, power * largest
+        value = beyond * total
+    else:
+        value = inside ** (k - 1)
+    return k * 0.1 / math.sqrt(2 * math.pi) * np.sum(np.exp(-z * z / 2) * value, axis=1)
+
+
+def _double_studentized_range(k, df, q, upper):
+    # P(Q > q) or P(Q <= q) in double arithmetic: the density of S in Loader's form, so that
+    # no large terms cancel (delta is the error of Stirling's formula for Gamma(df / 2)).
+    np = functions.np
+    if math.isinf(df):
+        return _double_range_tail(k, np.array([q]), upper)[0]
+    n = df / 2
+    if n < 50:
+        delta = math.lgamma(n) + n - (n - 0.5) * math.log(n) - math.log(2 * math.pi) / 2
+    else:
+        delta = 1 / (12 * n) - 1 / (360 * n**3) + 1 / (1260 * n**5)
+    step = min(0.1, 0.4 / math.sqrt(df))
+    peak = -math.log1p(q * q / (2 * df)) / 2 if upper else 0.0
+    width = 9 / math.sqrt(df)
+    u = peak + step * np.arange(-int((45 / df + width) / step), int(min(4, width) / step) + 1)
+    x = 2 * u
+    series = np.ones_like(x)  # exp(x) - 1 - x = x^2 / 2 (1 + x / 3 (1 + x / 4 (...)))
+    for j in range(12, 2, -1):
+        series = 1 + x / j * series
+    excess = np.where(abs(x) < 0.1, x * x / 2 * series, np.expm1(x) - x)
+    density = math.sqrt(df / math.pi) * np.exp(-n * excess - delta)
+    return step * np.sum(density * _double_range_tail(k, q * np.exp(u), upper))
+
+
+def test_the_studentized_range_tolerances_can_be_met():
+    # A plain double evaluation of the double integral meets both tolerances at every
+    # point of the committed data.
+    worst = {"sf": 0.0, "ppf": 0.0}
+    for row in _f_rows("studentized_range_sf"):
+        k, df, q = (float(row["in"][name][0]) for name in ("k", "df", "q"))
+        y = float(row["mpmath"]["y"][0])
+        if q > 0:
+            error = abs(_double_studentized_range(k, df, q, True) - y) / max(y, 2.0**-1022)
+            worst["sf"] = max(worst["sf"], error)
+    for row in _f_rows("studentized_range_ppf"):
+        k, df, p = (float(row["in"][name][0]) for name in ("k", "df", "p"))
+        if not 0 < p < 1:
+            continue
+        # One secant step from the answer, on the logarithm of the smaller tail.
+        q, upper = float(row["mpmath"]["y"][0]), p > 0.5
+        target = 1 - p if upper else p
+        at, near = (_double_studentized_range(k, df, x, upper) for x in (q, q * (1 + 1e-5)))
+        change = math.log(at / target) * 1e-5 / math.log(near / at)
+        worst["ppf"] = max(worst["ppf"], abs(change))
+    assert worst["sf"] < functions.STUDENTIZED_RANGE_SF.tolerance / 2
+    assert worst["ppf"] < functions.STUDENTIZED_RANGE_PPF.tolerance / 2
+
+
+def test_studentized_range_condition_matches_the_tolerance_reason():
+    # The largest |q f(q) / P(Q > q)| at a normal result (df = inf, q = 50), by a central
+    # difference in log q.
+    worst = 0.0
+    for row in _f_rows("studentized_range_sf"):
+        k, df, q = (float(row["in"][name][0]) for name in ("k", "df", "q"))
+        if q == 0 or float(row["mpmath"]["y"][0]) < 2.0**-1022:
+            continue
+        up, down = (_double_studentized_range(k, df, q * math.exp(h), True) for h in (1e-4, -1e-4))
+        worst = max(worst, math.log(down / up) / 2e-4)
+    assert worst == pytest.approx(1251, abs=1)
+    assert functions.STUDENTIZED_RANGE_SF.tolerance >= 2 * worst * 2.0**-53

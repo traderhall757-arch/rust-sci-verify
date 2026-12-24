@@ -1892,3 +1892,32 @@ spec_math 0.1.6, scirs2-special 0.6.6 and scirs2-stats 0.6.6.
 - `gamma.isf` (1 package) goes from gap 3 to 1 and from rank 89 to 115 (1.0), because 116 is low; `binom.isf` (1) goes from gap 1 to 3 and from rank 114 to 87
   (3.0), through 198. `f.isf` stays at 9.0 (rank 35), `chi2.isf` at 2.0 (101) and `beta.isf` at 1.0 (113).
 - The two changes cancel: the total stays 836.1 and step 1 (statistics and distributions) 467.0, still 52 rows. The order of the steps is unchanged.
+
+## Part 100: datasets for the studentized range distribution
+
+Part 100 (Milestone 10, roadmap step 1) built datasets for `studentized_range.sf` (`studentized_range_sf`, 750 points) and `studentized_range.ppf`
+(`studentized_range_ppf`, 630), the p-value and the critical value of Tukey's test, for 2 to 20 means and 1 to infinitely many degrees of freedom. It checked the matched crate
+of both rows, anofox-statistics 0.10.1, and the p-value of the partial match, scirs2-stats 0.6.6 `tukey_hsd`.
+
+| Dataset | anofox-statistics | scirs2-stats |
+|---|---|---|
+| `studentized_range_sf` | `ptukey` wrong at 634: 564 (122) and 70 with df = 1 (204) | `tukey_hsd` wrong at all 180 points it can take (205) |
+| `studentized_range_ppf` | `qtukey` wrong at 545: 480 (122) and 65 with df = 1 (204) | critical values are private and not checked by the dataset |
+
+- **The one to know: 205 (high).** scirs2-stats's `tukey_hsd` returns a p-value that has nothing to do with the data: 0 for up to 10 error degrees of freedom, even for equal groups, and
+  above that a number that rises with the difference (0.67 where the true value is 3.4e-11). Its `significant` flag uses critical values that are too small and flags a pair with a true p of 0.10 in the crate's own
+  documentation example.
+- **Draft 122 is approved** (high) and corrected: with 2 to 5 degrees of freedom and a large statistic `ptukey` loses every digit (6.5e-7 instead of 0.0014), far more than the 2e-5 the draft had found; more than 25,000 degrees of freedom are treated as infinitely many
+  (up to 2e-3 off); and `qtukey` can return NaN or a number far away, also at ordinary levels: p = 0.1 for 20 means gives NaN. For everyday inputs (p-values above 0.001, a statistic up to 8, 5 to 1,000 degrees of freedom) `ptukey` is right to 1.4e-5 or better, and `qtukey` at p = 0.95 and 0.99 to 3.5e-5.
+- **New: 204** (medium): anofox-statistics gives NaN for one degree of freedom, as R does; `tukey_hsd` passes it on in an `Ok` result.
+- **What to use:** anofox-statistics for p-values above 0.001 with at least 5 degrees of freedom and a statistic up to 8, where four or five digits are enough. For two means, twice the Student t tail at q / sqrt 2, exact at every q. No crate here computes small tails or few degrees of freedom right.
+- **SciPy** fails 289 points of `studentized_range_sf` and 244 of `studentized_range_ppf`: its sf is 1 - cdf, right to about 5e-13 absolute, so small tails have no digits; it returns 0 at 1 degree of freedom and q = 1e4, where the value is 9e-5; and it treats 1e5
+  degrees of freedom as infinitely many. For the bulk it agrees with mpmath, which is a second opinion on the route.
+- Not covered: `studentized_range.cdf` with its lower tail (no row; the quantile dataset inverts it down to p = 1e-10); `ppf` for df = 1e5 (each quantile would need its own set of nodes; `sf` covers the crate's switch); numbers of means other than 2, 3, 5, 10 and 20, above all more than 20; degrees of
+  freedom that are not whole numbers, except in the scans; R's `nranges` above 1; `tukey_hsd` as a whole (unequal group sizes, confidence limits), scirs2-stats's `significant` flag and `one_way_anova`; infinite or NaN arguments except df = inf.
+
+### Effect on the scores
+
+- The two rows go to basis `dataset here, crate wrong` and next step `fix (verified)`; 77 rows, worth 655.0, now have that next step.
+- `studentized_range.sf` (3 packages) stays at gap 3 and rank 38 (9.0), `studentized_range.ppf` (1) at gap 3 and rank 90 (3.0). The total stays 836.1 and step 1 (statistics and distributions) 467.0, still 52
+  rows. The order of the steps is unchanged.

@@ -3210,7 +3210,7 @@ _Updated at the end of every session. Start here._
     correction has the wrong sign; 195 tiny differences count as ties. Off-grid scans: seeds 9801 to 9809. Gap map: `ttest_ind` and `wilcoxon` gap 1 to 3, total
     818.1 to 836.1 (`docs/gap-map.md`, "Part 98", with what is not covered). No existing tolerance or convention changed; no patches written. Nothing
     went to any other project; next finding number 196.
-  - **Part 99** (this PR): the inverse survival functions. **Datasets:** `f_isf` (1,127 points), `gamma_isf` (368), `chi2_isf` (345), `beta_isf` (1,127), each
+  - **Part 99** ([PR #124](https://github.com/traderhall757-arch/rust-sci-verify/pull/124), merged): the inverse survival functions. **Datasets:** `f_isf` (1,127 points), `gamma_isf` (368), `chi2_isf` (345), `beta_isf` (1,127), each
     with 23 values of q from the smallest double 5e-324 to 1, tolerance 2e-13 as for the matching quantiles, and `binom_isf` (1,277; whole numbers, exact). q = 0
     is tagged pole where the answer is infinite. A subnormal q is an exact input whose logarithm is as good as any other's, and a plain double evaluation in the
     tests meets the tolerance at every such point, so those points count. The mpmath routes are those of `gamma_ppf`, `betaincinv`, `f_ppf` and `binom_ppf`, solved for q itself instead of 1 - q;
@@ -3226,6 +3226,15 @@ _Updated at the end of every session. Start here._
     spec_math). Off-grid scans: seeds 9901 to 9907. Gap map: `gamma.isf` gap 3 to 1, `binom.isf` 1 to 3, total still
     836.1 (`docs/gap-map.md`, "Part 99", with what is not covered). No existing tolerance or convention changed; no patches written. Nothing
     went to any other project; no new question for the owner; next finding number 204.
+  - **Part 100** (this PR): the studentized range distribution, behind Tukey's test. **Datasets:** `studentized_range_sf` (750 points: k = 2, 3, 5, 10 and 20 means, df from 1 to
+    infinity, q from 0 to 1e4; tolerance 4e-13, by the rule of `norm_sf`) and `studentized_range_ppf` (630: the same without df = 1e5, p from 1e-10 to 1 - 1e-15; 2e-13). p = 1 is tagged pole (infinite). **Route:** the double integral by trapezoidal rules, with an integral of positive
+    terms for each tail, so 1e-287 keeps its digits; the number of nodes follows from the transform of the density. It aims at half the working digits, 25 at a precision of 50 and 50 at 100, because the
+    cost grows steeply with the digits. Every point shares its nodes with the others, which is what makes the datasets affordable; df = 1e5 is left out of the quantiles because it cannot share. SciPy fails 533 points. **Independent
+    checks:** Student's t for k = 2, a single integral by adaptive quadrature for k = 3, the closed-form mean range of 5 normals, printed means and critical values up to k = 20; and a plain double evaluation
+    that meets both tolerances at every point. **Crates:** anofox-statistics 0.10.1 `ptukey` wrong at 634 points and `qtukey` at 545; scirs2-stats 0.6.6 `tukey_hsd` (p-value) at all 180 points that a test of up to 6 equal groups can have. **Finding
+    approved:** the draft 122 (high, corrected: far larger errors at few degrees of freedom, a switch to infinite df above 25,000, NaN or values far off from `qtukey`, 78 of its 480 wrong points). **New findings** (both approved): 204 (medium: anofox-statistics gives NaN for df = 1) and 205 (high:
+    the p-values of scirs2-stats `tukey_hsd` are 0 for df <= 10 and rise with the difference above). Off-grid scans: seeds 10001 to 10006. Gap map: no gap changes, total 836.1 (`docs/gap-map.md`, "Part 100", with what is not covered). No existing
+    tolerance or convention changed; no patches written. Nothing went to any other project; no new question for the owner; next finding number 206.
 
 ## Next
 
@@ -3306,8 +3315,8 @@ _Updated at the end of every session. Start here._
      117, listed in `docs/roadmap.md`, "Milestones 10 to 12", one at a time
      and in that order, each merging its own PR. A piece that needs the
      owner's decision is left out, added to "Questions for the owner" below,
-     and the run goes on. Parts 95 to 99 are **done** (see above).
-     **Next:** part 100, `studentized_range` (draft 122).
+     and the run goes on. Parts 95 to 100 are **done** (see above).
+     **Next:** part 101, `iqr`, `mode`, multivariate normal and moments (drafts 121 and 137).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
@@ -3317,7 +3326,8 @@ _Updated at the end of every session. Start here._
      new 151 (part 93), 152 to 161 (part 94), 082, 083 and the new 162 to
      168 (part 95), 088, 100 and the new 169 to 174 (part 96), 101, 102, 118
      and the new 175 to 182 (part 97), 105, 119, 120 and the new 183 to 195
-     (part 98), 085, 086, 116, 135 and the new 196 to 203 (part 99).
+     (part 98), 085, 086, 116, 135 and the new 196 to 203 (part 99),
+     122 and the new 204 and 205 (part 100).
      Root sets use `unordered`
      (rule 8).
    Notes kept from Milestone 4:
@@ -3585,7 +3595,8 @@ the pull request that applies it.
   `jnyn_zeros` about 5 minutes, `hyp2f1` about 1 minute, `sph_harm_y` about
   10 s and the other six datasets of part 93 and the five of part 97
   under 1 s each; `ttest_ind_ci` about 50 s and the other six of part 98
-  under 2 s each; the five `isf` datasets about 30 s to 3 minutes each; a
+  under 2 s each; the five `isf` datasets about 30 s to 3 minutes each; `studentized_range_sf`
+  about 4 minutes and `studentized_range_ppf` about 6 minutes; a
   full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out
