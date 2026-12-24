@@ -313,6 +313,7 @@ version = "0.1.0"
 dependencies = [
  "harness",
  "sci-rs",
+ "sci-rs-fix",
 ]
 
 [[package]]
@@ -1846,6 +1847,16 @@ dependencies = [
  "ndarray 0.16.1",
  "num-traits",
  "rustfft",
+]
+
+[[package]]
+name = "sci-rs-fix"
+version = "0.1.0"
+dependencies = [
+ "nalgebra 0.33.3",
+ "num-traits",
+ "rustfft",
+ "sci-rs",
 ]
 
 [[package]]

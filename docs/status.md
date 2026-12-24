@@ -3418,6 +3418,35 @@ _Updated at the end of every session. Start here._
   and NaN or infinite data. Nothing went to any other project; no patch was
   written in this milestone.
 
+- **Milestone 12, signal fixes** (parts 111 to 117; patches held in `fixes/`,
+  nothing upstream):
+  - **Part 111** (this PR): the sci-rs patch. `fixes/sci-rs/` (one patch against
+    0.4.1) and the new fix crate `crates/sci-rs-fix`, checked in
+    `crates/check-sci-rs/src/fix.rs` on the existing datasets. **Fixed in
+    full:** 145 (`resample`: 110 of 189 points failed, now none), 126
+    (`lfilter_zi_dyn`, and `companion_dyn`, which wrote out of bounds itself:
+    2 of 12, now none) and 095 (`butter_dyn`, `iirfilter_dyn`: 74 of 112, now
+    none); worst error 3.8e-15 at a tolerance of 1e-13. **Not fixed:** 144
+    (`sosfiltfilt_dyn` panics on a short signal, 2 of 17 points), which needs
+    a change of the public API: new question 16. **Off the grid:** 4,000
+    resamplings (seed 11101) and 4,000 designs (11102) against SciPy, 3,000
+    filters (11103) against exact fractions: none wrong (the release: 2,659,
+    2,526 and 278), and the release's bits wherever it was right. sci-rs's own
+    tests pass with the patch (58, of them 5 new); one changed,
+    `can_resample_like_scipy`, which was marked as expected to fail because
+    of 145. **What users notice:** shorter b and a, other values from
+    `resample`; see `fixes/README.md`. The guardrail for fixes takes a lock
+    file and features for the patched crate's tests, because sci-rs ships no
+    `Cargo.lock`. No new finding, no dataset, tolerance or gap changed (total
+    932.6 with part 107: the gap map scores published crates). Not covered: `zscore` (106),
+    which is in no part yet; filter types other than Butterworth (sci-rs has
+    none); inputs as `f32`. **A lead, not taken up:** `scripts/relax_pins.py`
+    skips pins written as `name = { version = "=x.y.z", ... }`, 11 lines in 9
+    check crates (sci-rs, statrs and four scirs2 crates among them), and a fix
+    crate's exact pin holds sci-rs and statrs back as well, so the weekly job
+    does not try new releases of these. Nothing went to any other project;
+    next finding number still 247.
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
@@ -3499,8 +3528,9 @@ _Updated at the end of every session. Start here._
      owner's decision is left out, added to "Questions for the owner" below,
      and the run goes on. Parts 95 to 102, Milestone 10, are **done** (see
      above, "Milestone 10 in sum"). Part 103, the first of Milestone 11 (array
-     functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). **Next:** part 111
-     (the first of Milestone 12, signal fixes). Milestone 13 (parts 118 to 125, from the
+     functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
+     signal fixes) is **done** except finding 144 (question 16). **Next:** part 112 (scirs2-signal).
+     Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117.
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
@@ -3560,10 +3590,28 @@ _Updated at the end of every session. Start here._
 
 ## Questions for the owner
 
-None is open. Questions 1 to 15 were answered on 2026-12-24 ("Go with your
+Questions 1 to 15 were answered on 2026-12-24 ("Go with your
 picks", twice); the answers are the last two items of "Decisions recorded" below.
 A new question goes here with its options, their tradeoffs and a suggestion, and
-the work goes on without waiting (owner, 2026-12-23). The next number is 16.
+the work goes on without waiting (owner, 2026-12-23). The next number is 17.
+
+**16. How may a held patch let a function report an error that it cannot
+report now?** (part 111, finding 144.) sci-rs's `sosfiltfilt_dyn` returns a
+plain list of numbers, so on a signal that is too short it can only crash.
+Finding 069 (statrs quantiles at level 1) is the same kind of case, and later
+patches may meet more.
+
+- **a. Add a second function beside it** (suggested): a new
+  `try_sosfiltfilt_dyn` that returns a result or an error; the old one stays
+  and says in its documentation when it panics. No user's code breaks, and an
+  author can take it in a small release. The old function still panics, so its
+  2 points stay wrong; the new one passes all 17.
+- **b. Change the function itself** to return a result or an error. One right
+  function, and 144 is closed in full, but every program that calls it stops
+  compiling until it is changed, so it needs a breaking release and is the
+  likeliest to be refused.
+- **c. Leave it out of patches** and only record it. Least work; the crash
+  stays, and callers have to check the length themselves.
 
 ## Decisions recorded (owner, 2026-10-14)
 

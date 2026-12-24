@@ -27,6 +27,11 @@ item are not compared, so a fix crate may document a copy and mark it
 `patch` is one path or a list of paths; a list is a series, each patch made
 on top of the previous ones (`git format-patch` of consecutive commits).
 
+Two optional keys say how the patched crate's own tests run:
+
+    lock = "fixes/<crate>/Cargo.lock"   # for a release that ships none
+    test_features = ["std"]             # features its tests need
+
 This script applies the patches in order to a copy of the pinned upstream
 source (from `cargo metadata`), and checks that every listed item is identical, character for character, in the patched file and in the fix
 crate. With --run-tests it also runs the patched crate's own test suite,
@@ -178,6 +183,14 @@ def apply_patches(upstream: Path, root: Path, patches: list[str], dest: Path) ->
     return None
 
 
+def test_command(fix: dict) -> list[str]:
+    """The command that runs the patched crate's own tests, always with the
+    versions of a lock file."""
+    features = fix.get("test_features", [])
+    extra = ["--features", ",".join(features)] if features else []
+    return ["cargo", "test", "-q", "--locked", *extra]
+
+
 def compare(patched: Path, copy_source: str, items: dict[str, list[str]], label: str) -> list[str]:
     """Problems where a listed item differs between `patched` and the copy."""
     found = []
@@ -211,8 +224,10 @@ def problems(root: Path, upstreams: dict[str, Path], run_tests: bool) -> list[st
                 continue
             found += compare(patched, copy_source, fix["items"], name)
             if run_tests:
+                if "lock" in fix:
+                    shutil.copy(root / fix["lock"], patched / "Cargo.lock")
                 tests = subprocess.run(
-                    ["cargo", "test", "-q", "--locked"],
+                    test_command(fix),
                     cwd=patched,
                     capture_output=True,
                     text=True,

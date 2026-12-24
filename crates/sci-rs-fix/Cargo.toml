@@ -1,0 +1,38 @@
+[package]
+name = "sci-rs-fix"
+version = "0.1.0"
+description = "sci-rs 0.4.1 butter_dyn, iirfilter_dyn, lfilter_zi_dyn, companion_dyn and resample with the fix in fixes/sci-rs/, so the harness can verify them"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The unchanged sci-rs items the copies use (filter types, the band
+# transforms, `zpk2tf_dyn`, `zpk2sos_dyn`), and the crates sci-rs's copied
+# code calls. Exact pins, as this workspace's Cargo.lock has them for sci-rs.
+sci-rs = { version = "=0.4.1", features = ["std"] }
+nalgebra = { version = "=0.33.3", default-features = false, features = ["std"] }
+num-traits = "=0.2.19"
+rustfft = "=6.4.1"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+upstream = "sci-rs"
+patch = [
+    "fixes/sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch",
+]
+# The release ships no Cargo.lock; this one pins the versions its tests run with.
+lock = "fixes/sci-rs/Cargo.lock"
+# `resample` and its tests need sci-rs's feature `std`; the release's tests
+# compile with it only when `plot` (which includes `std`) is on as well.
+test_features = ["plot"]
+items = { "src/linalg/companion.rs" = ["companion_dyn"], "src/signal/filter/lfilter_zi.rs" = ["lfilter_zi_dyn"], "src/signal/filter/design/iirfilter.rs" = ["iirfilter_dyn"], "src/signal/filter/design/butter.rs" = ["butter_dyn"], "src/signal/resample.rs" = ["resample"] }
+
+[lints]
+workspace = true

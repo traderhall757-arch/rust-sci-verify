@@ -26,6 +26,22 @@ fn main() {
 | butter(2, 0.2, lowpass) b | [0.0674552738890719, 0.1349105477781438, 0.0674552738890719, 0, 0] | [0.06745527388907192, 0.13491054777814385, 0.06745527388907192] | [0.0674552738890719, 0.1349105477781438, 0.0674552738890719] (within 1e-15) |
 | butter(2, 0.2, lowpass) a | [1, -1.142980502539901, 0.4128015980961885, 0, 0] | [1, -1.142980502539901, 0.4128015980961886] | [1, -1.1429805025399011, 0.41280159809618877] (within 1e-15) |
 
+## Fix
+
+Milestone 12, part 111 (2026-12-24): [the sci-rs patch](../fixes/sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch),
+held, not submitted (rule 8). `iirfilter_dyn` asks `zpk2tf_dyn` for as many
+coefficients as there are poles, plus one, and cuts b to the number of
+zeros plus one. Fixed in full: checked as
+`sci_rs_fix::signal::filter::design::butter_dyn`
+([reports/sci-rs-fix-0.1.0.md](../reports/sci-rs-fix-0.1.0.md)), all 112 points
+pass (74 failed), worst 4.2e-16. Zeros, poles, gain and sections are the release's bits.
+
+Off-grid (scratch scan, numpy `default_rng(11102)`): 4,000 random designs
+(orders 1 to 8, the four band types, half of them analog) compared with SciPy's
+`butter`: the release has the wrong length at 2,526, the fix at none; the
+coefficients are the release's bits at all 4,000, and within 2.6e-14 of
+SciPy's, relative to the largest coefficient.
+
 ## Notes
 
 - Root cause: `src/signal/filter/design/iirfilter.rs:209` passes `2 * order` to

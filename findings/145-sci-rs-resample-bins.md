@@ -39,6 +39,22 @@ Output (`cargo run`):
 | x = 1..8, num = 6 (downsampling, even num) | y[0] = 2.0, y[1] = 2.043204321039534 | 1.5, 2.5432043210395337 | 1.5, 2.5432043210395343 |
 | x = 1..8, num = 12 (upsampling, even length) | y[1] = 0.8966288488714804 | 0.89662884887148013 | 0.8966288488714806 (agrees) |
 
+## Fix
+
+Milestone 12, part 111 (2026-12-24): [the sci-rs patch](../fixes/sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch),
+held, not submitted (rule 8). `resample` keeps the bins 0 to m - m // 2 - 1, which
+includes the middle one for an odd m, and adds the bins num/2 and -num/2
+when it reduces to an even num. Fixed in full: checked as
+`sci_rs_fix::signal::resample::resample`
+([reports/sci-rs-fix-0.1.0.md](../reports/sci-rs-fix-0.1.0.md)), all 189 points
+pass (110 failed), worst 1.7e-16.
+
+Off-grid (scratch scan, numpy `default_rng(11101)`): 4,000 random signals
+(length 1 to 199, standard normal times 10^u, u uniform in -3..3) to a random
+num in 1..299, compared with SciPy at 1e-13 of max(max |y|, sum |x| / len): the
+release is wrong at 2,659, the fix at none (worst 1.6e-15); at the 1,341 where
+the release is right the fix gives the same bits.
+
 ## Notes
 
 - Root cause: the crate (`src/signal/resample.rs`, steps 3 and 4 of its comment) copies the

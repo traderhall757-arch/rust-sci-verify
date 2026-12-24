@@ -1,0 +1,432 @@
+From 8810ff5250cfe615f86f62243dfa17e3d19efb0f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 19:13:21 +0000
+Subject: [PATCH] Fix resample's middle bin, b/a lengths and lfilter_zi of a
+ pure gain
+
+This patch fixes silently wrong values in `resample`, a panic (debug) or
+write out of bounds (release) in `lfilter_zi_dyn` and `companion_dyn`, and
+the length of the b, a coefficients from `iirfilter_dyn` and `butter_dyn`.
+No function signature changes. The fixes are written from the definitions
+below; no code is copied from any library.
+
+## resample
+
+With m = min(x.len(), n), the output spectrum got the bins 0 to m / 2 - 1
+and -(m / 2) to -1 of x. Two cases lose part of the signal:
+
+- For an odd m the positive bin m / 2 was left out. A single sample
+  resampled to zeros, because its only bin is bin 0.
+- When reducing to an even n, the bins n / 2 and -n / 2 of x fall on the
+  same bin of the output (at n equally spaced samples the two frequencies
+  have the same values), but only the second was kept.
+
+`resample(&[1., 2., .., 9.], 5)` started with 3.5 (true 3), and
+`resample(&[1., .., 8.], 6)` with 2 (true 1.5). The first positive bins are
+now m - m / 2, and the pair is added. Raising an even number of samples was
+right and gives the same bits as before. The result is
+`scipy.signal.resample`'s for a real signal without a window.
+
+`can_resample_like_scipy` was marked `#[should_panic]` because of this
+fault. It now runs as an ordinary test, on five cases, with the expected
+values to full precision (they had 8 decimals, too few for its own limit of
+1e-10).
+
+## lfilter_zi_dyn and companion_dyn
+
+A filter of length 1 (a pure gain) has no state; `scipy.signal.lfilter_zi`
+gives an empty array. `lfilter_zi_dyn(&[2.], &[1.])` passed m = 1 to
+`companion_dyn`, whose `0..(m - 2)` underflows: a panic in debug builds, and
+in release builds an endless range written with `get_unchecked_mut` to an
+empty matrix. `lfilter_zi_dyn` now returns an empty `Vec`. `companion_dyn`
+refuses fewer than 2 coefficients, as `scipy.linalg.companion` does, and
+writes with bounds checks, since an iterator with more than `m` items wrote
+out of bounds too. The `unsafe` loop of `lfilter_zi_dyn` is written with
+iterators; the arithmetic is the same.
+
+## iirfilter_dyn and butter_dyn
+
+The b, a output always had 2 * order + 1 coefficients. Only bandpass and
+bandstop filters have 2 * order poles, so lowpass and highpass filters
+ended in `order` zeros in both arrays, and an analog bandpass filter, which
+has `order` zeros, in b. The arrays now have one coefficient more than there
+are poles and zeros, as in SciPy. The coefficients themselves are
+unchanged. Code that relies on the old length, for example by indexing up
+to 2 * order for a lowpass filter, has to change.
+
+## Checks
+
+On reference points computed with mpmath (50 and 100 digits), 0.4.1 is
+wrong at 74 of 112 designs, 2 of 12 states and 110 of 189 resamplings;
+after the patch at none. The same holds for 4,000 random resamplings and
+4,000 random designs compared with SciPy, and 3,000 random filters compared
+with exact fractions; where 0.4.1 was right, the results are the same bits.
+Regression tests are added for each function.
+---
+ src/linalg/companion.rs               | 26 ++++++-
+ src/signal/filter/design/iirfilter.rs | 83 ++++++++++++++++++++++-
+ src/signal/filter/lfilter_zi.rs       | 27 ++++++--
+ src/signal/resample.rs                | 98 ++++++++++++++++++++++-----
+ 4 files changed, 207 insertions(+), 27 deletions(-)
+
+diff --git a/src/linalg/companion.rs b/src/linalg/companion.rs
+index 1abbd37..6e4948a 100644
+--- a/src/linalg/companion.rs
++++ b/src/linalg/companion.rs
+@@ -8,6 +8,13 @@ use num_traits::{One, Zero};
+ ///
+ /// Create a companion matrix.
+ ///
++/// `itr` yields the `m` coefficients of the polynomial, highest power first.
++///
++/// # Panics
++///
++/// If there are fewer than 2 coefficients (SciPy raises an error), or more
++/// than `m`.
++///
+ #[cfg(feature = "alloc")]
+ pub fn companion_dyn<T, B, I>(itr: I, m: usize) -> OMatrix<T, Dyn, Dyn>
+ where
+@@ -16,6 +23,7 @@ where
+     I: Iterator<Item = B>,
+     DefaultAllocator: Allocator<Dyn, Dyn>,
+ {
++    assert!(m >= 2, "A companion matrix needs at least 2 coefficients");
+     let mut itr = itr;
+     let a0: T = *itr.next().expect("Invalid data length").borrow();
+     let itr = itr
+@@ -29,9 +37,7 @@ where
+         <DefaultAllocator as allocator::Allocator<Dyn, Dyn>>::Buffer<T>,
+     >::zeros(m - 1, m - 1);
+     for (i, t) in itr {
+-        unsafe {
+-            *m.get_unchecked_mut(i) = t;
+-        }
++        m[i] = t;
+     }
+     m
+ }
+@@ -55,4 +61,18 @@ mod tests {
+ 
+         assert_eq!(expected, matrix);
+     }
++
++    #[cfg(feature = "alloc")]
++    #[test]
++    #[should_panic(expected = "A companion matrix needs at least 2 coefficients")]
++    fn one_coefficient_is_refused() {
++        let _: DMatrix<f64> = companion_dyn([2.].iter(), 1);
++    }
++
++    #[cfg(feature = "alloc")]
++    #[test]
++    #[should_panic(expected = "Matrix index out of bounds")]
++    fn more_coefficients_than_m_are_refused() {
++        let _: DMatrix<f64> = companion_dyn([1., 2., 3.].iter(), 2);
++    }
+ }
+diff --git a/src/signal/filter/design/iirfilter.rs b/src/signal/filter/design/iirfilter.rs
+index 4bf84c8..aa60aa6 100644
+--- a/src/signal/filter/design/iirfilter.rs
++++ b/src/signal/filter/design/iirfilter.rs
+@@ -206,7 +206,13 @@ where
+     let output = output.unwrap_or(FilterOutputType::Ba);
+     match output {
+         FilterOutputType::Zpk => DigitalFilter::Zpk(zpk),
+-        FilterOutputType::Ba => DigitalFilter::Ba(zpk2tf_dyn(2 * order, &zpk.z, &zpk.p, zpk.k)),
++        FilterOutputType::Ba => {
++            // One coefficient more than there are zeros in b, and poles in a,
++            // as in SciPy: only bandpass and bandstop filters have 2 * order.
++            let mut ba = zpk2tf_dyn(zpk.p.len(), &zpk.z, &zpk.p, zpk.k);
++            ba.b.truncate(zpk.z.len() + 1);
++            DigitalFilter::Ba(ba)
++        }
+         FilterOutputType::Sos => DigitalFilter::Sos(zpk2sos_dyn(order, zpk, None, Some(analog))),
+     }
+ }
+@@ -431,6 +437,81 @@ mod tests {
+         }
+     }
+ 
++    #[cfg(feature = "alloc")]
++    #[test]
++    fn matches_scipy_iirfilter_butter_ba_lengths() {
++        // scipy.signal.iirfilter(2, wn, btype=btype, analog=analog, ftype='butter')
++        let cases: [(&[f64], FilterBandType, bool, &[f64], &[f64]); 6] = [
++            (
++                &[0.2],
++                FilterBandType::Lowpass,
++                false,
++                &[0.0674552738890719, 0.1349105477781438, 0.0674552738890719],
++                &[1., -1.1429805025399011, 0.41280159809618877],
++            ),
++            (
++                &[0.2],
++                FilterBandType::Highpass,
++                false,
++                &[0.6389455251590224, -1.2778910503180448, 0.6389455251590224],
++                &[1., -1.142980502539901, 0.4128015980961886],
++            ),
++            // An analog lowpass filter has no zeros
++            (
++                &[2.],
++                FilterBandType::Lowpass,
++                true,
++                &[4.],
++                &[1., 2.8284271247461903, 4.],
++            ),
++            (
++                &[2.],
++                FilterBandType::Highpass,
++                true,
++                &[1., 0., 0.],
++                &[1., 2.8284271247461903, 4.],
++            ),
++            // An analog bandpass filter has as many zeros as its order
++            (
++                &[1., 3.],
++                FilterBandType::Bandpass,
++                true,
++                &[4., 0., 0.],
++                &[1., 2.8284271247461903, 10., 8.485281374238571, 9.],
++            ),
++            (
++                &[1., 3.],
++                FilterBandType::Bandstop,
++                true,
++                &[1., 0., 6., 0., 9.],
++                &[1., 2.8284271247461903, 10., 8.485281374238571, 9.],
++            ),
++        ];
++        for (wn, btype, analog, b, a) in cases {
++            let filter = iirfilter_dyn::<f64>(
++                2,
++                wn.to_vec(),
++                None,
++                None,
++                Some(btype),
++                Some(FilterType::Butterworth),
++                Some(analog),
++                Some(FilterOutputType::Ba),
++                None,
++            );
++            match filter {
++                DigitalFilter::Ba(ba) => {
++                    assert_eq!(ba.b.len(), b.len());
++                    assert_eq!(ba.a.len(), a.len());
++                    for (actual, expected) in ba.b.iter().chain(&ba.a).zip(b.iter().chain(a)) {
++                        assert_relative_eq!(*actual, *expected, epsilon = 1e-13);
++                    }
++                }
++                _ => panic!(),
++            }
++        }
++    }
++
+     #[cfg(all(feature = "alloc", feature = "std"))]
+     #[test]
+     fn matches_scipy_iirfilter_butter_zpk_highpass() {
+diff --git a/src/signal/filter/lfilter_zi.rs b/src/signal/filter/lfilter_zi.rs
+index 6c92df5..2002263 100644
+--- a/src/signal/filter/lfilter_zi.rs
++++ b/src/signal/filter/lfilter_zi.rs
+@@ -19,6 +19,7 @@ use alloc::vec::Vec;
+ /// output of the filter starts at the same value as the first element of
+ /// the signal to be filtered.
+ ///
++/// A filter of length 1 (a pure gain) has no state: its `zi` is empty.
+ ///
+ /// <https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.lfilter_zi.html#scipy.signal.lfilter_zi>
+ ///
+@@ -38,6 +39,10 @@ where
+         .expect("There must be at least one nonzero `a` coefficient.")
+         .0;
+ 
++    if m == 1 {
++        return Vec::new();
++    }
++
+     // Mormalize to a[0] == 1
+     let mut a = a.iter().skip(ai0).cloned().collect::<Vec<_>>();
+     let mut b = b.to_vec();
+@@ -70,13 +75,10 @@ where
+     let mut asum = F::one();
+     let mut csum = F::zero();
+     let b0 = b[0];
+-    for k in 1..m - 1 {
+-        unsafe {
+-            let ak = *a.get_unchecked(k);
+-            asum += ak;
+-            csum += *b.get_unchecked(k) - ak * b0;
+-            *zi.get_unchecked_mut(k) = asum * z0 - csum;
+-        }
++    for ((zik, ak), bk) in zi.iter_mut().zip(&a).zip(&b).skip(1) {
++        asum += *ak;
++        csum += *bk - *ak * b0;
++        *zik = asum * z0 - csum;
+     }
+ 
+     zi
+@@ -111,4 +113,15 @@ mod tests {
+             assert_relative_eq!(e, a, max_relative = 1e-6);
+         })
+     }
++
++    #[test]
++    fn a_pure_gain_has_no_state() {
++        // lfilter_zi([2.0], [1.0]) and lfilter_zi([0.5], [4.0]): array([])
++        assert!(lfilter_zi_dyn(&[2f64], &[1.]).is_empty());
++        assert!(lfilter_zi_dyn(&[0.5f64], &[4.]).is_empty());
++        // lfilter_zi([0.5, 0.5], [1.0, -0.3]): array([0.92857143])
++        let zi = lfilter_zi_dyn(&[0.5f64, 0.5], &[1., -0.3]);
++        assert_eq!(zi.len(), 1);
++        assert_relative_eq!(zi[0], 13. / 14., max_relative = 1e-14);
++    }
+ }
+diff --git a/src/signal/resample.rs b/src/signal/resample.rs
+index 9296c1d..8f8bb83 100644
+--- a/src/signal/resample.rs
++++ b/src/signal/resample.rs
+@@ -5,23 +5,24 @@ use rustfft::FftNum;
+ ///
+ /// Resample the data to the desired number of samples using the Fourier transform.
+ ///
+-/// This method is similar but not exactly equivalent to the SciPy method of resampling:
++/// This method gives the same result as the SciPy method of resampling a real signal without a window:
+ /// <https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.resample.html>
+ ///
+-/// It skips some complexity of the SciPy method, such as windowing and handling odd vs. even-length signals.
++/// It does not support windowing.
+ ///
+ /// Procedure:
+ /// 1. Convert to the frequency-domain.
+ ///   a. If upsampling, pad higher frequency bins with 0
+ ///   b. If downsampling, truncate higher frequency bins
++///      (for an even `n`, the bins `n / 2` and `-n / 2` become one and are added)
+ /// 2. Convert back to the time-domain.
+ ///
+ pub fn resample<F: Float + FftNum>(x: &[F], n: usize) -> Vec<F> {
+     // SciPy style 'Fourier' resampling
+     // 1. Compute FFT of x
+     // 2. Fill vec of zeros with the desired length, y.
+-    // 3. Set the from beginning of y to the first half of x
+-    // 4. Set the from end of y to the second half of x
++    // 3. Set the beginning of y to the bins 0, 1, .. of x (one more than in 4 for an odd number of bins)
++    // 4. Set the end of y to the bins -1, -2, .. of x
+     // 5. Compute IFFT of y
+     // 6. Multiply y by (n / x.len())
+     // 7. Take the real part of y
+@@ -42,12 +43,17 @@ pub fn resample<F: Float + FftNum>(x: &[F], n: usize) -> Vec<F> {
+         .collect::<Vec<_>>();
+     fft.process_with_scratch(&mut x, &mut scratch);
+ 
+-    // Fill y with halfs of x
++    // Fill y with the bins of x: 0 to (bins - 1) / 2 and -(bins / 2) to -1
+     let mut y = vec![Complex::zero(); n];
+     let bins = std::cmp::min(x.len(), n);
+     let half_spectrum = bins / 2;
+-    y[..half_spectrum].copy_from_slice(&x[..half_spectrum]);
++    let positive = bins - half_spectrum;
++    y[..positive].copy_from_slice(&x[..positive]);
+     y[n - half_spectrum..].copy_from_slice(&x[x.len() - half_spectrum..]);
++    if n < x.len() && n > 0 && n % 2 == 0 {
++        // The bins n / 2 and -(n / 2) of x fall on the same bin of y
++        y[half_spectrum] = y[half_spectrum] + x[half_spectrum];
++    }
+ 
+     // Compute iFFT of y
+     ifft.process_with_scratch(&mut y, &mut scratch);
+@@ -67,20 +73,80 @@ mod tests {
+     use super::*;
+ 
+     #[test]
+-    #[should_panic]
+     fn can_resample_like_scipy() {
+-        let x = vec![1., 2., 3., 4., 5., 6., 7., 8., 9.];
+-        let y = resample(&x, 5);
+-        let expected = vec![3., 2.18649851, 5.01849831, 5.98150169, 8.81350149];
+-        assert_eq!(y.len(), expected.len());
+-
+-        // Fails due to slight algorithmic differences
+-        println!("y: {:?}, scipy: {:?}", y, expected);
+-        for (y, expected) in y.iter().zip(expected.iter()) {
+-            assert_relative_eq!(y, expected, epsilon = 1e-10);
++        // scipy.signal.resample(np.arange(1., len + 1), n)
++        let cases: [(usize, &[f64]); 5] = [
++            // An odd number of bins: downsampling, upsampling, a single sample
++            (
++                9,
++                &[
++                    3.,
++                    2.1864985107604396,
++                    5.018498311892875,
++                    5.981501688107125,
++                    8.81350148923956,
++                ],
++            ),
++            (
++                5,
++                &[
++                    1.,
++                    0.994724533112816,
++                    2.6236180795288266,
++                    3.0587774879517236,
++                    3.,
++                    4.355436074421371,
++                    5.376381920471173,
++                    3.591061904514089,
++                ],
++            ),
++            (1, &[1., 1., 1.]),
++            // Downsampling to an even number of samples
++            (
++                8,
++                &[
++                    1.5,
++                    2.543204321039534,
++                    3.275255128608411,
++                    5.5,
++                    5.724744871391589,
++                    8.456795678960466,
++                ],
++            ),
++            // Upsampling an even number of samples
++            (
++                8,
++                &[
++                    1.,
++                    0.8966288488714801,
++                    2.793204321039534,
++                    3.,
++                    3.525255128608411,
++                    4.360730464009235,
++                    5.,
++                    5.871320343559643,
++                    5.974744871391589,
++                    7.,
++                    8.706795678960466,
++                    5.871320343559643,
++                ],
++            ),
++        ];
++        for (len, expected) in cases {
++            let x = (1..=len).map(|i| i as f64).collect::<Vec<_>>();
++            let y = resample(&x, expected.len());
++            assert_eq!(y.len(), expected.len());
++            for (y, expected) in y.iter().zip(expected.iter()) {
++                assert_relative_eq!(*y, *expected, max_relative = 1e-13);
++            }
+         }
+     }
+ 
++    #[test]
++    fn can_resample_to_no_samples() {
++        assert!(resample(&[1., 2., 3.], 0).is_empty());
++    }
++
+     #[test]
+     fn can_resample_to_exact_number() {
+         // Randomly generate 1000 vectors of length (10,1000)
+-- 
+2.43.0
+

@@ -50,6 +50,13 @@ len 4: PANIC
 The undefined points are recorded in the `sosfiltfilt` dataset as `pole` points with empty
 outputs (`docs/conventions.md`, array rule 3): an error is the accepted answer, a panic is not.
 
+## Fix
+
+Not fixed. Part 111 (2026-12-24) left it out of the sci-rs patch: the function
+returns a plain `Vec<F>`, so reporting an error takes a change of the public
+API, which the owner decides (`docs/status.md`, question 16). Until then,
+callers can check the length first: more than 3 (2 n + 1 - k) samples.
+
 ## Notes
 
 - Root cause: `sosfiltfilt_dyn` (`src/signal/filter/sosfiltfilt.rs:31`) calls
