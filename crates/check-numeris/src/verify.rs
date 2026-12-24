@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use harness::{Check, Expected, Outcome, Point, finish};
 use integrands::one_variable;
 use numeris::DynMatrix;
@@ -30,9 +32,18 @@ fn medfilt(p: &Point) -> Outcome {
 
 /// `scipy.integrate.quad(f, a, b, epsabs=1e-10, epsrel=1e-10)` on the crate's
 /// `quad::adaptive_simpson(f, a, b, tol)`, with the same absolute tolerance.
+/// The crate limits how often a piece is halved (50 times) but not the number
+/// of pieces, so an integrand that oscillates without end keeps it busy for
+/// ever: a million evaluations, far more than any point needs, end the call
+/// with a panic, which is crate wrong.
 fn quad(p: &Point) -> Outcome {
     let (kind, s, t) = (p.scalar("kind"), p.scalar("p"), p.scalar("q"));
-    let f = |x: f64| one_variable(kind, s, t, x);
+    let evaluations = Cell::new(0);
+    let f = |x: f64| {
+        evaluations.set(evaluations.get() + 1);
+        assert!(evaluations.get() <= 1_000_000, "over a million evaluations");
+        one_variable(kind, s, t, x)
+    };
     match adaptive_simpson(f, p.scalar("a"), p.scalar("b"), 1e-10) {
         Ok(y) => Outcome::scalar(y),
         Err(e) => Outcome::Error(format!("{e:?}")),
