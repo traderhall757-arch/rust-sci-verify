@@ -23,8 +23,11 @@ role = "implementation"
 
 [package.metadata.rsv.fix]
 # See scripts/check_fixes.py: these items must equal the patched upstream source.
-# Its documentation tests draw a chart with a crate that fails on Rust 1.97, before and after the
-# patch, so they are left out.
+# complot draws the charts of an example and a documentation test. It needs the system's font
+# libraries, which CI does not have, and it aborts on Rust 1.97 (before and after the patch). The unit
+# tests do not use it, so they run without it, with the release's Cargo.lock less its packages.
+drop_dev_dependencies = ["complot"]
+lock = "fixes/welch-sde/Cargo.lock"
 upstream = "welch-sde"
 patch = ["fixes/welch-sde/0001-Fix-the-number-of-averaged-segments-and-the-frequenc.patch"]
 # The release's unit tests, with the ones the patch adds.

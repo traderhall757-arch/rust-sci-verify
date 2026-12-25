@@ -17,7 +17,8 @@ of each fix crate, in order, to the pinned upstream source, checks that the copi
 for character, and runs the patched crate's own test suite. The versions of its
 dependencies come from the release's `Cargo.lock`; sci-rs and butterworth ship none, so
 `fixes/sci-rs/Cargo.lock` and `fixes/butterworth/Cargo.lock` hold them (for this check only, not part of
-the patch). Of the suites of scirs2-signal, scirs2-stats, find_peaks, windowfunctions, butterworth and
+the patch). `fixes/welch-sde/Cargo.lock` is the release's without the chart crate complot, which does not build in CI
+and which no unit test uses. Of the suites of scirs2-signal, scirs2-stats, find_peaks, windowfunctions, butterworth and
 welch-sde the check runs the unit tests (`test_targets`); see the notes for the rest.
 
 | Fix | Findings | Upstream base | Status |
