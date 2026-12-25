@@ -17,7 +17,7 @@ per-crate results are in [`reports/`](reports/).
 See [docs/status.md](docs/status.md) for what is done and what is next, and
 [docs/roadmap.md](docs/roadmap.md) for the plan.
 
-31 crates are checked. For 9 of them there is a patch, described in
+32 crates are checked. For 9 of them there is a patch, described in
 [fixes/README.md](fixes/README.md); none has been sent to its crate's authors.
 
 | Crate | Report | Patch |
@@ -40,6 +40,7 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 | puruspe 0.4.4 | [report](reports/puruspe-0.4.4.md) | [report with the patch](reports/puruspe-fix-0.1.0.md) |
 | quad-rs 0.7.0 | [report](reports/quad-rs-0.7.0.md) |  |
 | quadrature 0.1.2 | [report](reports/quadrature-0.1.2.md) |  |
+| rubato 5.1.1 | [report](reports/rubato-5.1.1.md) |  |
 | sci-rs 0.4.1 | [report](reports/sci-rs-0.4.1.md) | [report with the patch](reports/sci-rs-fix-0.1.0.md) |
 | scirs2-integrate 0.6.6 | [report](reports/scirs2-integrate-0.6.6.md) |  |
 | scirs2-interpolate 0.6.6 | [report](reports/scirs2-interpolate-0.6.6.md) |  |

@@ -1,9 +1,11 @@
 # 098: rubato Fft process_all is shifted by a fraction of a sample when an FFT size is odd
 
 - **Crate / version:** rubato 5.1.1 (`Fft` with `Resampler::process_all`, default feature `fft_resampler`)
-- **Severity:** high (silently wrong: errors of 0.08 to 0.18 on a full-scale sine)
-- **Status:** draft (part 63b spot check, 2026-12-11; checklist steps 1, 3, 4 and 5 done; step 2 waits: no dataset in this repository can judge rubato; part 86's `resample` and `resample_poly` datasets follow SciPy's definitions, which rubato's chunked FFT with its own filter does not, so it differs from them by far more than rounding even when aligned)
-- **Affected inputs:** every ratio and chunk size for which `fft_size_in` or `fft_size_out` is odd (for example 44100 to 48000 with chunk 1024, FFT sizes 1029 and 1120): the startup delay that `process_all` trims is off by 1/3 to 0.54 of a sample. Separately, the output is one frame too long when input length x ratio is an exact integer that the f64 ratio rounds up.
+- **Severity:** high (silently wrong: errors of 0.08 to 0.18 on a full-scale sine at a tenth of the band, and above 1 near its end)
+- **Status:** approved (Claude, checklist complete, 2026-12-25; part 119 added the dataset that can judge rubato; drafted in the part 63b spot check, 2026-12-11)
+- **Affected inputs:** every ratio and chunk size for which `fft_size_in` or `fft_size_out` is odd and the two rates differ (for example 44100 to 48000 Hz in chunks of 1024, the README's case, FFT sizes 1029 and 1120): the whole clip is shifted, by half an input sample
+  if only `fft_size_in` is odd, by half an output sample if only `fft_size_out` is odd, and by half the difference of the two if both are. That is 104 of the 490 `resample_bandlimited` points, and 3 more that also lose the clip's end (finding 271). Of the 110 pairs of
+  11 usual rates from 8000 to 192000 Hz it is 34 in chunks of 1024 with a fixed input or output and 46 with both fixed. Both sizes even, or equal rates: right.
 
 ## Reproduction
 
@@ -47,42 +49,31 @@ shift 0.5 input samples: max |y - sin| = 9.889e-11
 
 ## Expected
 
-| Input (1 kHz sine, 44100 Hz to 48000 Hz, 44100 samples, chunk 1024) | Crate | mpmath (true value) | SciPy `resample_poly` |
+| Input (1 kHz sine, 44100 Hz to 48000 Hz, 44100 samples, chunk 1024) | Crate | mpmath (true value) | SciPy `resample_poly` with the filter that rubato documents |
 |---|---|---|---|
-| max error over interior samples | 7.1e-2 | 0 (exact sine at t = m/48000) | 1.27e-3 (worst of the 11 configurations) |
+| max error, frames 2000 to 46000 | 7.1e-2 | 0 (exact sine at t = m/48000) | 7.1e-12 |
 | same, compared half an input sample later | 9.9e-11 | | |
-| output length | 48001 | 48000 | 48000 |
 
-mpmath: the sum of the input sinusoids evaluated at the output times m * fs_in / fs_out at
-50 digits (same doubles at 100), interior samples only (fft_size_in + 20 samples dropped at
-each end). Second route: over 11 configurations the error is 7.6e-2 to 1.8e-1 exactly when the
-predicted offset (delay * fs_in / fs_out - floor(fft_size_in / 2)) is non-zero, and 1.6e-11 to
-5.4e-10 after shifting by that offset.
+mpmath: the sine at the output times m * fs_in / fs_out, at 50 digits (same doubles at 100). In the dataset the signals are tones under a Gaussian, so that the
+whole clip is judged and no frame has to be left out at the ends.
 
 ## Notes
 
+- **What it is judged by:** the limit 8e-8 of full scale comes from the filter that rubato documents, never from its results (owner, question 3 of 2026-12-24; `docs/conventions.md`, "Resampling by a filter of the crate's own"). Where nothing is shifted rubato keeps it: the
+  381 points with even FFT sizes or equal rates, read to their end, pass, worst 2.6e-8. The smallest error of a failing point is 0.016.
 - Root cause: the anti-alias filter is centred at the integer `totpoints / 2` input samples
   (`src/sinc.rs:33`), while `output_delay` returns the integer `fft_size_out / 2`
   (`src/synchro.rs:693`) and `process_all` trims that many frames (`trim_startup_delay` in
   `src/lib.rs`). When either FFT size is odd, the true delay (fft_size_in / 2) *
-  fft_size_out / fft_size_in is not a whole number of output frames.
-- Length: `(self.resample_ratio() * input_len as f64).ceil()` at `src/lib.rs:337` (also
-  `:466`) rounds up an f64 ratio such as 1120/1029. Scan (`default_rng(20261211)`, 300
-  standard audio-rate pairs with lengths a multiple of fs_in / gcd): 22 of 300 lengths are one
-  too long, for example 88200 to 96000 with 7350 samples gives 8001 instead of 8000.
-- Off-grid (scratch scan, `default_rng(20261211)`): 200 configurations, fs_in and fs_out in
-  1..12, chunk 64-2048, random `FixedSync`, a sine at 10% of the lower Nyquist frequency.
-  All 93 configurations with a non-zero predicted offset have error at least 2.9e-2; 85 of
-  the 86 aligned ones are below 1e-6 (the exception, 10 to 1 with a short FFT, puts the tone in
-  the filter's documented reduced passband).
-- rubato is a different algorithm from SciPy's `resample_poly` (polyphase FIR) and
-  `resample` (one whole-signal FFT); it was judged on its own documented behaviour. When
-  aligned it is 2e-4 to 1.3e-3 from SciPy's `resample_poly` and 2.7e-11 to 4.3e-11 from
-  SciPy's `resample`.
-- Gap-map rows `scipy.signal.resample_poly` and `scipy.signal.resample` (wrong).
-- Part 86 (2026-12-14) added the `resample` and `resample_poly` datasets. They judge sci-rs
-  `resample` (finding 145) and scirs2-signal `resample_poly` (finding 146), which follow
-  SciPy's definitions, but not rubato: its aligned output is still 2e-4 to 1.3e-3 from
-  `resample_poly` and about 3e-11 from `resample`, the filter's own error. A dataset for rubato
-  would compare band-limited signals with a tolerance for the filter's accuracy, a change to
-  the conventions for the owner to decide.
+  fft_size_out / fft_size_in is not a whole number of output frames. Confirmed: compared at times moved by the difference, every shifted clip of the scan below is right.
+- Off-grid (checklist step 4; scratch scan, splitmix64, seeds 11901, 11903 and 11904): 24,000 clips of 300 to 9,000 samples, half of them between usual audio rates and half with rates from 1 to 40, chunks of 64 to
+  4,096, the three `FixedSync` modes, a pulse anywhere in the documented passband and in the clip, every output frame compared. All 11,325 clips with an odd FFT size are wrong (errors up to 1.28) and right to 7.8e-8 once the shift is taken out
+  (and the clip read to its end, finding 271); all 12,520 clips with even sizes, or equal rates, that are read to their end are right, worst 6.7e-8.
+- Workaround: a chunk size that makes both FFT sizes even, for example 44100 to 48000 Hz in chunks of 2048 with both sides fixed (FFT sizes 2058 and 2240), or an input fixed at 1024 (294 and 320; a fixed output has finding 271). `fft_size_in()` and `fft_size_out()` tell.
+  44100 to 16000 Hz (441 to 160) and 8000 to 11025 Hz (320 to 441) need an even number of blocks.
+- `Fft::new` documents FFT blocks of about 256 frames, but with `FixedSync::Both` it takes the whole chunk as one block (1029 for a chunk of 1024), so the delay is longer than the documentation says. No result is wrong because of that.
+- Part 63b's draft also had the output length; that is finding 270 now.
+- rubato is a different algorithm from SciPy's `resample_poly` with its default filter and from
+  `resample` (one whole-signal FFT), so the datasets of those names (part 86) can't judge it. When
+  aligned it is 2e-4 to 1.3e-3 from the first and 2.7e-11 to 4.3e-11 from the second.
+- Gap-map rows `scipy.signal.resample_poly` and `scipy.signal.resample`.

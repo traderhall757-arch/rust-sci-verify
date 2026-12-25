@@ -30,7 +30,7 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 29,scipy.stats.norm.sf,A,stats,9,method,statrs,full,"dataset here, crate wrong",009,1,1,scalar,9.0,1,fix (verified)
 30,scipy.interpolate.CubicSpline,A,interpolate,6,name,ndarray-interp,full,"dataset here, crate wrong",096 230,3,2,array or function,9.0,4,fix (verified)
 31,scipy.signal.filtfilt,A,signal,6,name,butterworth,partial,"dataset here, crate wrong",097,3,2,array or function,9.0,3,fix (verified)
-32,scipy.signal.resample_poly,A,signal,6,name,rubato,partial,spot check wrong,098,3,2,array or function,9.0,3,dataset
+32,scipy.signal.resample_poly,A,signal,6,name,rubato,partial,"dataset here, crate wrong",098 270 271,3,2,array or function,9.0,3,fix (verified)
 33,scipy.signal.savgol_filter,A,signal,6,name,scirs2-signal,full,"dataset here, crate wrong",099,3,2,array or function,9.0,3,fix (verified)
 34,scipy.special.beta,B,special,3,name,statrs,full,"dataset here, crate wrong",139,3,1,scalar,9.0,2,fix (verified)
 35,scipy.stats.chi2_contingency,B,stats,3,name,anofox-statistics,full,"dataset here, crate wrong",120 184 186,3,1,scalar,9.0,1,fix (verified)
@@ -45,7 +45,7 @@ rank,name,list,module,use,use_basis,crate,match,basis,findings,gap,effort,kind,s
 44,scipy.special.expit,A,special,8,name,statrs,full,"dataset here, crate wrong",084,1,1,scalar,8.0,2,fix (verified)
 45,scipy.integrate.simpson,A,integrate,5,name,gauss-quad,partial,"dataset here, crate wrong",107,3,2,array or function,7.5,4,fix (verified)
 46,scipy.optimize.linear_sum_assignment,A,optimize,5,name,lsap,full,"dataset here, crate wrong",104 236,3,2,array or function,7.5,4,fix (verified)
-47,scipy.signal.resample,A,signal,5,name,rubato,partial,spot check wrong,098,3,2,array or function,7.5,3,dataset
+47,scipy.signal.resample,A,signal,5,name,rubato,partial,"dataset here, crate wrong",098 270 271,3,2,array or function,7.5,3,fix (verified)
 48,scipy.stats.zscore,A,stats,5,name,sci-rs,full,"dataset here, crate wrong",106,3,2,array or function,7.5,4,fix (verified)
 49,scipy.integrate.cumulative_trapezoid,A,integrate,6,name,-,none,no Rust crate,,3,3,array or function,6.0,4,build (no crate)
 50,scipy.integrate.odeint,A,integrate,6,name,scirs2-integrate,full,spot check wrong,108,3,3,search or random,6.0,5,dataset

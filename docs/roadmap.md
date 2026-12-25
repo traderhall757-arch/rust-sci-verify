@@ -193,8 +193,8 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
   judged as one complex number; `polygamma` at negative x without the points
   right beside its zeros; `logsumexp` near 0, judged against its largest input. New findings 263 to 269: `lambert_w`
   of puruspe and scirs2-special can return another branch, and scirs2-special's Faddeeva function is wrong from |z| = 4
-- **119:** a dataset for the resampler of rubato (question 3, draft finding
-  098), with a limit from its filter's documented accuracy
+- **119** (done): a dataset for the resampler of rubato (question 3, finding 098), with a limit of 8e-8 from its filter's documented
+  design; the shift is confirmed, and there are two new findings: 270 (one frame too many) and 271 (`process_all` drops the end of a clip when the output size is fixed)
 - **120:** less used crates, one only where every crate checked so far is wrong
   on ordinary data (question 8). A lead from part 147: xsf 0.8.0 has exact p-values for `mannwhitneyu` and `kendalltau`
 - **121:** the held statrs patch (question 5), special functions: `ln_beta`,

@@ -10407,6 +10407,131 @@ def test_resample_poly_scale_bounds_a_double_evaluation():
     assert worst <= 2.0**-48, worst / 2.0**-53
 
 
+# Resampling by a filter of one's own (part 119). The limit and the passband come from the
+# documented filter design, the window method: the response of a windowed sinc is the integral
+# of the window's transform, a sum of sine integrals for a sum of cosines.
+
+
+def _design_tail(u):
+    """Q(u), the integral of the squared Blackman-Harris window's transform from u DFT bins to
+    infinity, divided by the whole integral: what the design passes u bins beyond its cutoff."""
+    cosines = [mpmath.mpf(str(a)) for a in functions._BLACKMAN_HARRIS]
+    line = {k: cosines[abs(k)] / (2 if k else 1) for k in range(-3, 4)}
+    square = {}
+    for i, a in line.items():
+        for j, b in line.items():
+            square[i + j] = square.get(i + j, 0) + a * b
+    # The transform of cos(2 pi k t) on |t| < 1/2 is sinc(u - k), and its integral an Si.
+    tail = mpmath.fsum(
+        c * (mpmath.mpf(1) / 2 - mpmath.si(mpmath.pi * (u - k)) / mpmath.pi)
+        for k, c in square.items()
+    )
+    return tail / mpmath.fsum(square.values())
+
+
+def test_resampler_limit_is_the_documented_filters_sidelobe():
+    f = functions
+    with mpmath.workdps(30):
+        assert abs(_design_tail(mpmath.mpf(-3000)) - 1) < 1e-12
+        # Q falls to its first zero, and the first lobe beyond it is the highest.
+        null = mpmath.findroot(_design_tail, (6.7, 6.8), solver="anderson")
+        assert abs(null - f._DESIGN_NULL) < 5e-4
+        assert all(_design_tail(null * i / 100) > 0 for i in range(100))
+        lobes = [
+            max(abs(_design_tail(null + lobe + mpmath.mpf(i) / 100)) for i in range(100))
+            for lobe in range(12)
+        ]
+        assert lobes == sorted(lobes, reverse=True)
+        assert 0.999 * f._DESIGN_SIDELOBE < lobes[0] < f._DESIGN_SIDELOBE
+    assert f._DESIGN_SIDELOBE < f.RESAMPLE_BANDLIMITED.tolerance < 1.05 * f._DESIGN_SIDELOBE
+
+
+@pytest.mark.parametrize(
+    "blocks", [(43, 258), (258, 43), (100, 300), (147, 160), (441, 160), (1029, 1120), (2048, 2048)]
+)
+def test_resampler_filters_of_every_length_keep_the_limit_in_the_passband(blocks):
+    # The response of the finite filter itself, by its cosine sum: within the limit over the
+    # passband, and past it a little further on, so the passband is not cut short either.
+    taps = functions._design_taps(*blocks, 1)
+    edge = functions._passband(*blocks)
+    index = np.arange(len(taps)) - len(taps) // 2
+
+    def error(freq):
+        return max(abs(taps @ np.cos(2 * np.pi * np.outer(index, freq)) - 1))
+
+    assert error(np.linspace(0, edge, 600)) < functions.RESAMPLE_BANDLIMITED.tolerance
+    assert error(np.array([edge + 1 / min(blocks) * edge])) > 1e-7
+
+
+def test_resampler_blocks_follow_the_documentation():
+    # Fft::new: about 256 frames, a whole number of 147 to 160 for 44100 to 48000.
+    f = functions._resampler_blocks
+    assert f(44100, 48000, 1024, 0) == (294, 320)
+    assert f(44100, 48000, 100, 1) == (147, 160)
+    assert f(44100, 48000, 300, 1) == (294, 320)
+    assert f(48000, 96000, 1024, 0) == (256, 512)
+    assert f(48000, 96000, 1024, 1) == (128, 256)
+    with pytest.raises(ValueError, match="bad sample rates"):
+        functions._rate_ratio(44100.5, 48000)
+
+
+def test_resample_bandlimited_signals_lie_in_the_passband_and_in_the_clip():
+    f = functions
+    grid = f.RESAMPLE_BANDLIMITED.grid()
+    assert len(grid) == len(set(grid)) == 490
+    assert math.exp(-(f._PULSE_REACH**2) / 2) < 1e-12
+    for fs_in, fs_out, chunk, fixed, n, freq, center, width, first, step, count in grid:
+        blocks = f._resampler_blocks(fs_in, fs_out, chunk, fixed)
+        # calculate_cutoff is documented for lengths from 32 to 2048.
+        assert 32 <= min(blocks) <= 2048
+        assert freq + f._PULSE_REACH / (2 * math.pi * width) <= f._passband(*blocks)
+        assert f._PULSE_REACH * width <= min(center, n - 1 - center)
+        assert first >= 0 and (first + step * (count - 1)) * fs_in < n * fs_out
+
+
+def test_resample_bandlimited_matches_the_sampling_theorem():
+    # Second route: the signal rebuilt from the clip's samples alone, sum_i x_i sinc(t - i).
+    # It differs from the closed form by the parts outside the band and the clip only.
+    grid = functions.RESAMPLE_BANDLIMITED.grid()
+    with mpmath.workdps(30):
+        for point in grid[::23]:
+            args = mp(*point)
+            want = functions._mp_resample_bandlimited(*args)
+            x = functions._mp_resample_bandlimited(1, 1, *args[2:8], 0, 1, args[4])
+            for k in range(0, len(want), 6):
+                t = (args[8] + args[9] * k) * args[0] / args[1]
+                if t == int(t):
+                    got = x[int(t)]
+                else:
+                    # sin(pi (t - i)) = (-1)^i sin(pi t)
+                    got = mpmath.fsum(v * (-1) ** i / (t - i) for i, v in enumerate(x))
+                    got *= mpmath.sinpi(t) / mpmath.pi
+                assert abs(got - want[k]) < 1e-11, (point, k)
+
+
+def test_resample_bandlimited_scipy_keeps_the_limit_and_a_shift_does_not():
+    spec = functions.RESAMPLE_BANDLIMITED
+    worst = _scipy_errors(spec)["y"]
+    assert 2.5e-8 < worst < 2.8e-8
+    # A clip shifted by a hundredth of a sample fails at every point.
+    with mpmath.workdps(30):
+        for point in spec.grid():
+            args = mp(*point)
+            right = spec.mpmath_fn(*args)
+            args[6] += mpmath.mpf("0.01")
+            moved = spec.mpmath_fn(*args)
+            assert max(abs(a - b) for a, b in zip(right, moved, strict=True)) > spec.tolerance
+
+
+def test_resample_length_counts_the_frames_within_the_clip():
+    grid = functions.RESAMPLE_LENGTH.grid()
+    assert len(grid) == len(set(grid)) == 440
+    for fs_in, fs_out, n in grid:
+        frames = int(functions._mp_resample_length(fs_in, fs_out, n))
+        # The last frame lies before the clip's end, n / fs_in, and the next one does not.
+        assert (frames - 1) * int(fs_in) < int(n) * int(fs_out) <= frames * int(fs_in)
+
+
 @pytest.mark.parametrize("name", ["RESAMPLE", "RESAMPLE_POLY"])
 def test_resampling_allowance_is_at_the_rounding_level(name):
     # Part 83's note: T s_i stays at most 1e-9 of the signal's size, and an

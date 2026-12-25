@@ -1,5 +1,6 @@
 """The registry of reference datasets. One entry per mathematical function."""
 
+import functools
 import itertools
 import math
 from fractions import Fraction
@@ -19154,6 +19155,258 @@ RESAMPLE_POLY = Spec(
     scipy_fn=_sc_resample_poly,
 )
 
+# Resampling by a filter of one's own (part 119; the owner's answer 3 of 2026-12-24 in
+# docs/status.md). rubato's Fft resampler follows neither scipy.signal.resample nor
+# resample_poly: it documents a windowed sinc filter. What every right answer has in common is
+# the signal itself, sampled at the new rate, as far as the filter lets its band through. So
+# the signals here are band-limited, their resampled values are known in closed form, and the
+# tolerance is what the documented filter design leaves, never a crate's result.
+#
+# The design (rubato 5.1.1: Fft::new, WindowFunction::BlackmanHarris2, calculate_cutoff and
+# SincInterpolationParameters::f_cutoff): a sinc of N samples at the lower of the two rates, under
+# the square of the 4-term Blackman-Harris window, with "the highest cutoff that keeps
+# aliasing below the window's sidelobe level", so with the first zero of its frequency response
+# at the lower Nyquist frequency. Its response is a smoothed step: 1 - Q below the cutoff and
+# Q above it, where Q is the integral of the window's transform (the window method of filter
+# design; A. V. Oppenheim, R. W. Schafer, Discrete-Time Signal Processing, section 7.5). Q first
+# crosses zero _DESIGN_NULL DFT bins from the cutoff and never exceeds _DESIGN_SIDELOBE beyond,
+# for every N. The passband is therefore everything below the lower Nyquist frequency less twice
+# that distance, and there the filter is right to within _DESIGN_SIDELOBE of the signal's size. Both
+# numbers are tested against mpmath (sine integrals).
+_DESIGN_NULL = 6.757
+_DESIGN_SIDELOBE = 7.649e-8
+_BLACKMAN_HARRIS = (0.35875, 0.48829, 0.14128, 0.01168)  # F. J. Harris, Proc. IEEE 66 (1978), 51
+
+# A Gaussian exp(-x^2 / 2) is below 1e-12 from 7.44 on: the reach of a pulse in time and frequency.
+_PULSE_REACH = 7.5
+
+
+def _resampler_blocks(fs_in, fs_out, chunk, fixed) -> tuple[int, int]:
+    """The filter length N at the input and at the output rate, as Fft::new documents it: about
+    256 frames, and at least a whole number of the smallest blocks that fit the ratio, counted on
+    the side of the fixed chunk (fixed = 1 is the output, 0 the input and 2 both)."""
+    q_in, q_out = _rate_ratio(fs_in, fs_out)
+    chunk = int(chunk)
+    wanted = chunk // max(1, chunk // 256)
+    blocks = -(-wanted // (q_out if fixed == 1 else q_in))
+    return blocks * q_in, blocks * q_out
+
+
+def _rate_ratio(fs_in, fs_out) -> tuple[int, int]:
+    if fs_in != int(fs_in) or fs_out != int(fs_out) or min(fs_in, fs_out) < 1:
+        raise ValueError(f"bad sample rates {fs_in}, {fs_out}")
+    g = math.gcd(int(fs_in), int(fs_out))
+    return int(fs_in) // g, int(fs_out) // g
+
+
+def _passband(n_in: int, n_out: int) -> float:
+    """The documented passband's end in cycles per input sample."""
+    return 0.5 * min(1.0, n_out / n_in) * (1 - 4 * _DESIGN_NULL / min(n_in, n_out))
+
+
+def _mp_resample_bandlimited(fs_in, fs_out, chunk, fixed, n, freq, center, width, *frames):
+    first, step, count = map(int, frames)
+    out = []
+    for i in range(count):
+        t = (first + step * i) * fs_in / fs_out - center
+        out.append(mpmath.cos(2 * mpmath.pi * freq * t) * mpmath.exp(-((t / width) ** 2) / 2))
+    return out
+
+
+@functools.cache
+def _design_taps(n_in: int, n_out: int, up: int) -> np.ndarray:
+    """The documented filter at `up` times the input rate, scaled to a sum of 1."""
+    half = n_in * up // 2
+    cutoff = min(1.0, n_out / n_in) * (1 - 2 * _DESIGN_NULL / min(n_in, n_out))
+    taps = []
+    for i in range(-half, half + 1):
+        w = math.fsum(
+            a * math.cos(2 * math.pi * k * i / (n_in * up)) for k, a in enumerate(_BLACKMAN_HARRIS)
+        )
+        x = math.pi * cutoff * i / up
+        taps.append(w * w * (math.sin(x) / x if i else 1.0))
+    total = math.fsum(taps)
+    return np.array([t / total for t in taps])
+
+
+def _sc_resample_bandlimited(fs_in, fs_out, chunk, fixed, n, freq, center, width, *frames):
+    first, step, count = map(int, frames)
+    q_in, q_out = _rate_ratio(fs_in, fs_out)
+    x = np.array(
+        [
+            math.cos(2 * math.pi * freq * (i - center))
+            * math.exp(-(((i - center) / width) ** 2) / 2)
+            for i in range(int(n))
+        ]
+    )
+    taps = _design_taps(*_resampler_blocks(fs_in, fs_out, chunk, fixed), q_out)
+    y = sg.resample_poly(x, q_out, q_in, window=taps)
+    return list(y[first : first + step * count : step])
+
+
+# (input rate, output rate): up and down, by whole numbers and by the ratios of the usual audio
+# rates; whether an FFT block is odd depends on the ratio and on the chunk.
+_RESAMPLER_RATES = (
+    (44100, 48000), (48000, 44100), (48000, 96000), (96000, 48000), (16000, 48000), (48000, 16000),
+    (32000, 48000), (48000, 32000), (44100, 16000), (8000, 11025), (48000, 8000), (44100, 44100),
+)  # fmt: skip
+_RESAMPLER_CHUNKS = (300, 1024)
+_RESAMPLER_FRAMES = 20
+
+
+def _resample_bandlimited_signals(n: int, edge: float) -> list[tuple[float, float, float]]:
+    """(freq, center, width) of the signals of one clip: three long tones at a twentieth, half and
+    all of the passband that their width leaves, and a short pulse at each end of the clip."""
+    out = []
+    width = float(n // 16)
+    room = edge - _PULSE_REACH / (2 * math.pi * width)
+    if room > 0:
+        center = n / 2 + 0.25
+        out += [(math.floor(f * room * 1e5) / 1e5, center, width) for f in (0.05, 0.5, 1.0)]
+    freq = math.floor(edge / 2 * 1e5) / 1e5
+    width = math.ceil(_PULSE_REACH / (2 * math.pi * (edge - freq)) * 10) / 10
+    reach = math.ceil(_PULSE_REACH * width)
+    if 2 * reach < n:
+        out += [(freq, reach + 0.25, width), (freq, n - 1 - reach - 0.25, width)]
+    return out
+
+
+def _resample_bandlimited_grid() -> list[tuple]:
+    clips = [(chunk, fixed, 3000, 5) for chunk in _RESAMPLER_CHUNKS for fixed in (0, 1, 2)]
+    clips.append((1024, 2, 700, 5))
+    # With a fixed output size the number of samples read changes from chunk to chunk, so where the
+    # last chunk ends depends on the length: more lengths, with the pulse at the clip's end alone.
+    clips += [(chunk, 1, n, 1) for chunk in _RESAMPLER_CHUNKS for n in (2000, 4000, 5000)]
+    points = []
+    for fs_in, fs_out in _RESAMPLER_RATES:
+        q_in, q_out = _rate_ratio(fs_in, fs_out)
+        for chunk, fixed, n, signals in clips:
+            edge = _passband(*_resampler_blocks(fs_in, fs_out, chunk, fixed))
+            last = -(-n * q_out // q_in) - 1
+            for freq, center, width in _resample_bandlimited_signals(n, edge)[-signals:]:
+                # The frames that the pulse covers, evenly spread, up to the last one.
+                reach = _PULSE_REACH * width
+                lo = max(0, math.ceil((center - reach) * q_out / q_in))
+                hi = min(last, math.floor((center + reach) * q_out / q_in))
+                step = max(1, (hi - lo) // (_RESAMPLER_FRAMES - 1))
+                count = min(_RESAMPLER_FRAMES, (hi - lo) // step + 1)
+                frames = (hi - step * (count - 1), step, count)
+                point = (fs_in, fs_out, chunk, fixed, n, freq, center, width, *frames)
+                points.append(tuple(map(float, point)))
+    return points
+
+
+RESAMPLE_BANDLIMITED = Spec(
+    name="resample_bandlimited",
+    description=(
+        "Resampling a clip by a filter of the resampler's own (rubato's Fft). The clip has n samples "
+        "x_i = g(i), i = 0 .. n - 1, of the band-limited signal g(t) = cos(2 pi freq (t - center)) "
+        "exp(-((t - center) / width)^2 / 2), t in input samples; it is resampled from fs_in to "
+        "fs_out in chunks of `chunk` frames, a size fixed at the input (fixed = 0), at the output (1) "
+        "or at both (2). Output: y, the output frames first, first + step, ... (count of them), "
+        "counted from the clip's start. The true value of frame m is g(m fs_in / fs_out), which is "
+        "the mpmath route"
+    ),
+    inputs=(
+        "fs_in",
+        "fs_out",
+        "chunk",
+        "fixed",
+        "n",
+        "freq",
+        "center",
+        "width",
+        "first",
+        "step",
+        "count",
+    ),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "1, the signal's full scale: its spectrum is positive and adds up to 1, so a filter "
+                "within d of 1 over the band is within d of the signal at every frame"
+            ),
+        ),
+    ),
+    scale_fn=lambda *args: {"y": [1.0] * int(args[-1])},
+    tolerance=8e-8,
+    tolerance_reason=(
+        "From the documented filter, not from any result (owner, 2026-12-24, question 3): the "
+        "highest sidelobe of a sinc under the squared Blackman-Harris window is 7.65e-8 (-142 dB) at "
+        "every length, and so is the largest error in its passband, which ends 27.03 / N below the "
+        "lower Nyquist frequency for a filter of N frames (tested with sine integrals); rounded "
+        "up to 8e-8. The signals lie within that passband and within the clip to 1e-12 (tested). "
+        "SciPy's polyphase resampler with this filter is within 2.8e-8 (tested)"
+    ),
+    grid_description=(
+        "12 pairs of rates (44100 to and from 48000, 48000 to and from 96000, 16000 and 32000, "
+        "44100 to 16000, 8000 to 11025, 48000 to 8000, 44100 to itself) x chunks of 300 and 1024 x "
+        "fixed input, output and both, with clips of 3000 samples; and clips of 700 in chunks of 1024, "
+        "both fixed. Five signals each: long tones at a twentieth, half and all of the usable "
+        "passband, and a short pulse at half the passband at each end of the clip; left out where "
+        "the clip is too short for them. For the fixed output also clips of 2000, 4000 and 5000 with the "
+        "pulse at the end alone. At most 20 frames, evenly spread over the pulse"
+    ),
+    grid=_resample_bandlimited_grid,
+    mpmath_fn=_mp_resample_bandlimited,
+    scipy_name="scipy.signal.resample_poly with the documented filter as its window",
+    scipy_fn=_sc_resample_bandlimited,
+)
+
+# The number of frames that a clip of n samples has after resampling: the output frames m with
+# m / fs_out < n / fs_in, which is ceil(n fs_out / fs_in), in whole numbers. scipy.signal.
+# resample_poly documents the same length.
+
+
+def _mp_resample_length(fs_in, fs_out, n):
+    q_in, q_out = _rate_ratio(fs_in, fs_out)
+    return mpmath.mpf(-(-int(n) * q_out // q_in))
+
+
+def _sc_resample_length(fs_in: float, fs_out: float, n: float) -> float:
+    q_in, q_out = _rate_ratio(fs_in, fs_out)
+    return float(len(sg.resample_poly(np.zeros(int(n)), q_out, q_in)))
+
+
+_USUAL_RATES = (8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000, 192000)
+
+
+def _resample_length_grid() -> list[tuple]:
+    points = []
+    for fs_in, fs_out in itertools.permutations(_USUAL_RATES, 2):
+        q_in, _ = _rate_ratio(fs_in, fs_out)
+        # Whole blocks (about 1000 and 5000 samples), where n fs_out / fs_in is a whole number,
+        # and one sample more; a tenth of a second.
+        blocks = [q_in * max(1, round(size / q_in)) for size in (1000, 5000)]
+        lengths = sorted({*blocks, blocks[0] + 1, fs_in // 10})
+        points += [(float(fs_in), float(fs_out), float(n)) for n in lengths]
+    return points
+
+
+RESAMPLE_LENGTH = Spec(
+    name="resample_length",
+    description=(
+        "The number of output frames of a clip of n samples resampled from fs_in to fs_out: "
+        "ceil(n fs_out / fs_in), the frames whose time lies within the clip. mpmath route: whole-"
+        "number division after reducing the ratio"
+    ),
+    inputs=("fs_in", "fs_out", "n"),
+    tolerance=0.0,
+    tolerance_reason="A count: only the exact value is right",
+    grid_description=(
+        "Every ordered pair of the rates 8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, "
+        "88200, 96000 and 192000; n the whole numbers of blocks nearest to 1000 and 5000 samples "
+        "(a block is fs_in / gcd(fs_in, fs_out) samples, and gives a whole number of frames), one "
+        "sample more than the first, and a tenth of a second"
+    ),
+    grid=_resample_length_grid,
+    mpmath_fn=_mp_resample_length,
+    scipy_name="len(scipy.signal.resample_poly)",
+    scipy_fn=_sc_resample_length,
+)
+
 # Convolution and cross-correlation (roadmap step 3, part 87; rule C):
 # scipy.signal.convolve, correlate and fftconvolve on 1-D and 2-D real arrays,
 # modes "full", "same" and "valid". The definition is a finite sum of products
@@ -24492,7 +24745,7 @@ ALL: tuple[Spec, ...] = (
     PERIODOGRAM, WELCH,
     BUTTER, IIRFILTER, CHEBY2, CHEBY2_BAND, CHEBY1, BESSEL, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
-    RESAMPLE, RESAMPLE_POLY, CONVOLVE, CORRELATE, FFTCONVOLVE,
+    RESAMPLE, RESAMPLE_POLY, RESAMPLE_BANDLIMITED, RESAMPLE_LENGTH, CONVOLVE, CORRELATE, FFTCONVOLVE,
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
     LINEAR_SUM_ASSIGNMENT, LINEAR_SUM_ASSIGNMENT_COST, BOXCOX, GAUSSIAN_KDE, GAUSSIAN_KDE_OFFSET, GAUSSIAN_KDE_2D,
     QUAD, QUAD_INF, DBLQUAD,

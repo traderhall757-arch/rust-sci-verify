@@ -66,6 +66,24 @@ the assignment returned, which every best assignment shares, and the check makes
 it is an assignment. Where one answer must be the only right one, the
 dataset tests that it wins by more than rounding can hide.
 
+## Resampling by a filter of the crate's own
+
+rubato's `Fft` resampler follows neither SciPy's `resample` nor `resample_poly`; it documents a filter of its own. It is judged on
+the dataset `resample_bandlimited`, and only there (owner, 2026-12-24, question 3 in [status.md](status.md); in force since part 119). No other crate has to pass
+this dataset, and no other dataset uses its limit.
+
+- **The signals are band-limited**, so that every right resampler gives the same values: a tone under a Gaussian, inside the documented
+  passband and inside the clip to 1e-12 (tested). The true value of output frame m is the signal at m fs_in / fs_out.
+- **An element passes when |v - r| <= 8e-8,** full scale being 1 (rule C with scale 1). The limit follows from the documentation alone: a sinc under the squared
+  Blackman-Harris window (`WindowFunction::BlackmanHarris2`, which `Fft::new` names), with "the highest cutoff that keeps aliasing below the window's sidelobe level"
+  (`SincInterpolationParameters::f_cutoff`, on `calculate_cutoff`, which `Fft` uses). By the window method of filter design the response of such a filter is the
+  integral of the window's transform. It first reaches zero 6.757 DFT bins from the cutoff, and its highest sidelobe beyond is **7.65e-8 (-142 dB) at every filter length;** the error in the passband has the same bound. 8e-8 is
+  that number rounded up. Both numbers are computed from the window's four coefficients with sine integrals, and tested. rubato gives no figure in decibels.
+- **The passband** ends 4 x 6.757 / N below the lower Nyquist frequency (as a share of it), N being the filter's length at the lower rate, taken from
+  the documented block size (about 256 frames, in whole numbers of the smallest block that fits the ratio). `calculate_cutoff` is documented for N from 32 to 2048, and the dataset stays there.
+- **SciPy's column** is `resample_poly` with the same documented filter as its window: an independent implementation of the design, within 2.8e-8.
+- **The number of frames** is a count, ceil(n fs_out / fs_in), and has an exact dataset of its own, `resample_length`.
+
 ## Next to a zero
 
 A relative error asks for more and more digits next to a zero of the function, sometimes more

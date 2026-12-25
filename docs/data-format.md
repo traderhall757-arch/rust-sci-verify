@@ -105,6 +105,9 @@ Every **following line** is one point:
   two rules, the exact value of the rule). In `rv_continuous_ppf` the function is a
   distribution, with a code `kind` and a `scale`: `UserDistribution` in
   `crates/integrands`, `_USER_DISTRIBUTIONS` in `functions.py`.
+- **A clip as an input** (`resample_bandlimited`): the parameters `n`, `freq`, `center` and `width` of a tone under a
+  Gaussian, with the formula in the header's description; `check-rubato` and SciPy's side compute the samples. The output `y` holds
+  the frames `first`, `first` + `step`, ... of the resampled clip, `count` of them.
 - **A curve in several dimensions** (`splprep`, `splprep_knots`, `splprep_smooth`):
   the input `points` and the output `y` list the first coordinate of all points,
   then the second, and so on; the number of dimensions is the length of `points`
