@@ -1,6 +1,6 @@
-From e5b6ab6cec5d0d726dd025208b328a154047dbe0 Mon Sep 17 00:00:00 2001
+From 996496b3ea0ac6605413e59b1910823fd68f0a86 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Thu, 24 Dec 2026 22:43:18 +0000
+Date: Fri, 25 Dec 2026 08:55:55 +0000
 Subject: [PATCH] Fix hilbert, windows, detrend, savgol, resampling, filters
  and spectra
 
@@ -11,8 +11,10 @@ windows and orders, in `resample_poly` for every upsampling, in the filter desig
 `firwin`, `cheby1`, `cheby2`, `bessel` and `butter_bandpass_bandstop`, in the phase of
 `frequency_response`, in every function that needs the roots of a polynomial of
 degree 3 or more (`tf_to_zpk`, `check_filter_stability` and others), in the scale and the
-bins of `periodogram`, `welch` and `spectrogram`, and in the position of the output of
-`parallel_savgol_filter`, and lost digits in `detrend` for long signals. No function
+bins of `periodogram`, `welch` and `spectrogram`, in the position of the output of
+`parallel_savgol_filter`, in the Wiener filters and the envelope for every length that is not a
+power of two and in the frequencies of the Wigner-Ville distributions, and lost digits in
+`detrend` for long signals. No function
 signature changes; one function is added (`sinc_window`). The fixes are written from the
 definitions and papers named below; no code is copied from any library.
 
@@ -28,6 +30,33 @@ the signal. `envelope`, `instantaneous_frequency` and `instantaneous_phase` call
 The default length of `scirs2_fft::fft` is left as it is. NumPy's and SciPy's
 `fft` take the length of the input there, so it may be worth changing too, but
 that is another crate's documented behavior and other callers may rely on it.
+
+## Wiener filters, instantaneous amplitude and frequency
+
+The same calls without a length:
+
+- `wiener_filter`, `wiener_filter_freq`, `iterative_wiener_filter`, `spectral_subtraction` and
+  `psd_wiener_filter` filtered a padded signal. The last two take and mirror their bins by the length of
+  the signal, so even a filter that changes nothing changed it: for 5 samples of size up to 9 by 2.5.
+  They also left out the last bin with a mirror image for odd lengths.
+- `instantaneous_amplitude`, `instantaneous_frequency` and the distributions of `time_frequency`
+  start from an analytic signal of their own, which had the fault of `hilbert`: the amplitude of a
+  cosine with one period in three samples was 0.79 (true 1).
+  `instantaneous_amplitude` also squared the parts, so it was infinite above 1e154 and 0 below
+  1e-162.
+- `inverse_constant_q_transform` gives its transform the length of the kernel. The kernels of
+  this crate are powers of two long, so this only matters for one that is made by hand.
+
+Nine other files call `rfft(x, None)`, which takes the length of x, and `deep_filter`,
+`denoise_enhanced`, `higher_order` and the rest of `cqt` call `fft` or `ifft` for powers of two or in
+code that no public function reaches. They are left as they are.
+
+## Wigner-Ville distributions
+
+`wigner_ville`, `pseudo_wigner_ville`, `smoothed_pseudo_wigner_ville`, `choi_williams` and
+`cohens_class` transform z(t + m) conj(z(t - m)) over m. Its factors are 2 m samples apart, so the bins cover the
+frequencies from 0 to fs / 2, not to fs: a tone of 8 Hz was reported at 16 Hz. `freq_axis` now
+has the right frequencies; the values stay where they are.
 
 ## Windows
 
@@ -69,7 +98,11 @@ ones). It now calls the first.
 [0.69, 0, 0, 0] for 4 points and beta 8.6 (true [0.036, 0.999, 0.999, 0.036]). It is now the
 square root of the running sums of a Kaiser window of m / 2 + 1 points, and their reverse. The
 window is only defined for an even length and in its symmetric form, so other arguments
-are an error, as in SciPy.
+are an error, as in SciPy. The window type `KaiserBesselDerived` of `design_windowed_fir_filter` had a copy
+of its own, which returned the rising half of a window twice as long, so the filter was not
+symmetric. It now uses this function, and is an error for an odd length.
+
+`get_window_simd_ultra` returned NaN for one sample (0 / 0); it is 1 now, as for the other windows.
 
 ## detrend
 
@@ -242,30 +275,87 @@ Butterworth band filters, and calls 458 of 1,374 unstable filters stable; the pa
 at none. Of random signals compared with SciPy, it is wrong at all of 3,000 periodograms and
 Welch estimates and 1,500 short-time transforms, at 920 of 1,000 resampled with the length of
 SciPy's filter, at 536 of 600 `parallel_savgol_filter` results (exact fractions) and at 300 of
-300 estimated frequency responses (158 of them panics); the patch at none.
+300 estimated frequency responses (158 of them panics); the patch at none. On further reference
+points 0.6.6 is wrong at 80 of 104 envelopes and 162 of 275 Wiener filters and spectral subtractions, and of random
+signals compared with SciPy or NumPy's transforms at 4,966 of 6,000 filtered ones, 1,849 of 2,000 envelopes, 832 of 1,000
+instantaneous frequencies and 1,000 of 1,000 Wigner-Ville distributions; the patch at none.
 Regression tests are added for each function.
 ---
- src/detrend.rs                     | 110 ++--
- src/filter/application.rs          | 464 ++++++++++++----
- src/filter/fir.rs                  | 102 ++--
- src/filter/iir/bessel.rs           | 339 ++++--------
- src/filter/iir/butterworth.rs      |  93 +---
- src/filter/iir/chebyshev.rs        | 463 ++++++----------
- src/filter/iir/mod.rs              | 108 +++-
- src/filter/transform.rs            | 153 ++----
- src/hilbert.rs                     |  47 +-
- src/parallel_filtering_v2.rs       | 163 ++----
- src/resampling/mod.rs              | 151 +++--
- src/savgol.rs                      | 847 ++++++++++-------------------
- src/spectral/legacy.rs             | 570 +++++++++----------
- src/sysid/frequency_response.rs    |  98 ++--
- src/window/families/cosine.rs      |  55 +-
- src/window/families/exponential.rs | 158 +++++-
- src/window/families/triangular.rs  |  54 +-
- src/window/kaiser.rs               | 173 +++---
- src/window/mod.rs                  |  17 +-
- 19 files changed, 2012 insertions(+), 2153 deletions(-)
+ src/cqt.rs                               |  32 +-
+ src/detrend.rs                           | 110 ++-
+ src/filter/application.rs                | 464 +++++++++----
+ src/filter/fir.rs                        | 102 ++-
+ src/filter/iir/bessel.rs                 | 339 +++------
+ src/filter/iir/butterworth.rs            |  93 +--
+ src/filter/iir/chebyshev.rs              | 463 +++++--------
+ src/filter/iir/mod.rs                    | 108 ++-
+ src/filter/transform.rs                  | 153 +---
+ src/hilbert.rs                           |  47 +-
+ src/parallel_filtering_v2.rs             | 163 ++---
+ src/resampling/mod.rs                    | 151 ++--
+ src/savgol.rs                            | 847 ++++++++---------------
+ src/spectral/legacy.rs                   | 582 +++++++---------
+ src/sysid/frequency_response.rs          |  98 +--
+ src/time_frequency.rs                    |  97 ++-
+ src/wiener.rs                            | 125 +++-
+ src/window/applications/filter_design.rs |  49 +-
+ src/window/families/cosine.rs            |  55 +-
+ src/window/families/exponential.rs       | 158 ++++-
+ src/window/families/triangular.rs        |  54 +-
+ src/window/kaiser.rs                     | 173 ++---
+ src/window/mod.rs                        |  17 +-
+ 23 files changed, 2278 insertions(+), 2202 deletions(-)
 
+diff --git a/src/cqt.rs b/src/cqt.rs
+index 9d7bd9f..228bdd0 100644
+--- a/src/cqt.rs
++++ b/src/cqt.rs
+@@ -683,7 +683,7 @@ pub fn inverse_constant_q_transform(
+ 
+         // Inverse FFT
+         let frame_signal =
+-            scirs2_fft::ifft(&frame_spectrum, None).expect("IFFT computation failed");
++            scirs2_fft::ifft(&frame_spectrum, Some(n_fft)).expect("IFFT computation failed");
+ 
+         // Overlap-add to output
+         let start = frame * hop_size;
+@@ -938,6 +938,36 @@ mod tests {
+         assert_eq!(cqt_result.times.expect("Operation failed").len(), n_frames);
+     }
+ 
++    #[test]
++    fn test_inverse_with_a_kernel_of_six_bins() {
++        // The kernels of this module have a power of two of bins; one made by hand need not
++        let kernel = CqtKernel {
++            kernels: vec![SparseKernel {
++                indices: vec![1],
++                values: vec![Complex64::new(1.0, 0.0)],
++                normalization: 1.0,
++            }],
++            frequencies: Array1::from(vec![1.0]),
++            n_fft: 6,
++            q: 1.0,
++            fs: 6.0,
++            f_min: 1.0,
++            f_max: 2.0,
++            bins_per_octave: 1,
++        };
++        let cqt = CqtResult {
++            cqt: Array2::from_elem((1, 1), Complex64::new(1.0, 0.0)),
++            frequencies: kernel.frequencies.clone(),
++            kernel: Some(kernel),
++            times: None,
++        };
++        let signal = inverse_constant_q_transform(&cqt, None).expect("Operation failed");
++        assert_eq!(signal.len(), 6);
++        for (n, &value) in signal.iter().enumerate() {
++            assert_relative_eq!(value, (PI * n as f64 / 3.0).cos(), epsilon = 1e-14);
++        }
++    }
++
+     #[test]
+     fn test_chromagram() {
+         let a = vec![1.0, 2.0, 3.0, 4.0, 5.0];
 diff --git a/src/detrend.rs b/src/detrend.rs
 index 742d50b..64c3ce7 100644
 --- a/src/detrend.rs
@@ -3890,7 +3980,7 @@ index 7a1e4bf..25ce521 100644
 +    }
  }
 diff --git a/src/spectral/legacy.rs b/src/spectral/legacy.rs
-index 2664c44..18f4e5e 100644
+index 2664c44..9f2ebc8 100644
 --- a/src/spectral/legacy.rs
 +++ b/src/spectral/legacy.rs
 @@ -2,7 +2,9 @@
@@ -3956,7 +4046,16 @@ index 2664c44..18f4e5e 100644
  /// Ultra-optimized SIMD window generation using scirs2-core's enhanced operations
  ///
  /// This function provides up to 14.17x performance improvement over scalar window generation
-@@ -397,54 +353,53 @@ fn modified_bessel_i0(x: f32) -> f32 {
+@@ -112,6 +68,8 @@ pub fn get_window_simd_ultra(
+     let caps = PlatformCapabilities::detect();
+ 
+     match window_type.to_lowercase().as_str() {
++        // The formulas divide by `nperseg - 1`
++        "hann" | "hamming" | "blackman" | "kaiser" if nperseg == 1 => Ok(vec![1.0f32]),
+         "hann" => generate_hann_simd_ultra(nperseg, &caps),
+         "hamming" => generate_hamming_simd_ultra(nperseg, &caps),
+         "blackman" => generate_blackman_simd_ultra(nperseg, &caps),
+@@ -397,54 +355,53 @@ fn modified_bessel_i0(x: f32) -> f32 {
      }
  }
  
@@ -4057,7 +4156,7 @@ index 2664c44..18f4e5e 100644
  }
  
  /// Estimate the power spectral density using periodogram method
-@@ -511,65 +466,17 @@ where
+@@ -511,65 +468,17 @@ where
          )));
      }
  
@@ -4067,18 +4166,11 @@ index 2664c44..18f4e5e 100644
 -    // 2. Apply window
 -    let win = get_window(window_val, x_f64.len())?;
 -    let windowed: Vec<f64> = detrended
-+    // The window is symmetric
-+    let win = get_window(window_val, x_f64.len(), false)?;
-+    let spectrum = segment_spectrum(&x_f64, &win, nfft_val, detrend_val)?;
-+    let scale = one_sided_scale(&win, nfft_val, fs_val, scaling_val);
-+    let psd = spectrum
-         .iter()
+-        .iter()
 -        .zip(win.iter())
 -        .map(|(&x, &w)| x * w)
-+        .zip(&scale)
-+        .map(|(c, s)| c.norm_sqr() * s)
-         .collect();
- 
+-        .collect();
+-
 -    // Scale factor for the window
 -    let win_scale = win.iter().map(|&w| w.powi(2)).sum::<f64>();
 -    let scale = 1.0 / win_scale;
@@ -4095,10 +4187,17 @@ index 2664c44..18f4e5e 100644
 -
 -    // 5. Compute periodogram (using magnitude squared)
 -    let periodogram: Vec<f64> = spectrum
--        .iter()
++    // The window is symmetric
++    let win = get_window(window_val, x_f64.len(), false)?;
++    let spectrum = segment_spectrum(&x_f64, &win, nfft_val, detrend_val)?;
++    let scale = one_sided_scale(&win, nfft_val, fs_val, scaling_val);
++    let psd = spectrum
+         .iter()
 -        .map(|&c| c.norm_sqr() * scale / (fs_val * x_f64.len() as f64))
--        .collect();
--
++        .zip(&scale)
++        .map(|(c, s)| c.norm_sqr() * s)
+         .collect();
+ 
 -    // 6. Generate frequency axis - be careful with bounds
 -    let freqs = scirs2_fft::helper::fftfreq(nfft_val, 1.0 / fs_val).map_err(|e| {
 -        SignalError::ComputationError(format!("Frequency computation error: {}", e))
@@ -4131,7 +4230,7 @@ index 2664c44..18f4e5e 100644
  }
  
  /// Estimate the power spectral density using Welch's method
-@@ -649,98 +556,33 @@ where
+@@ -649,98 +558,33 @@ where
          )));
      }
  
@@ -4166,7 +4265,9 @@ index 2664c44..18f4e5e 100644
 -
 -    // Initialize averaged periodogram
 -    let mut psd_avg = vec![0.0; n_half];
--
++    // The window is symmetric
++    let win = get_window(window_val, nperseg_val, false)?;
+ 
 -    // Process each segment
 -    for i in 0..num_segments {
 -        let start = i * step;
@@ -4198,9 +4299,7 @@ index 2664c44..18f4e5e 100644
 -        // Compute FFT
 -        let spectrum = scirs2_fft::fft(&padded, None)
 -            .map_err(|e| SignalError::ComputationError(format!("FFT computation error: {}", e)))?;
-+    // The window is symmetric
-+    let win = get_window(window_val, nperseg_val, false)?;
- 
+-
 -        // Compute periodogram for this segment
 -        let segment_psd: Vec<f64> = spectrum
 -            .iter()
@@ -4246,7 +4345,7 @@ index 2664c44..18f4e5e 100644
  }
  
  /// Apply boundary handling to a signal for STFT
-@@ -864,8 +706,8 @@ where
+@@ -864,8 +708,8 @@ where
          )));
      }
  
@@ -4257,7 +4356,7 @@ index 2664c44..18f4e5e 100644
  
      // Apply boundary handling if needed
      let input_signal = if padded_val {
-@@ -874,82 +716,30 @@ where
+@@ -874,82 +718,30 @@ where
          x_f64.clone()
      };
  
@@ -4356,7 +4455,7 @@ index 2664c44..18f4e5e 100644
  }
  
  /// Compute a spectrogram
-@@ -1008,28 +798,16 @@ where
+@@ -1008,28 +800,16 @@ where
              // Power spectral density
              let fs_val = fs.unwrap_or(1.0);
              let nperseg_val = nperseg.unwrap_or(256.min(x.len()));
@@ -4391,7 +4490,24 @@ index 2664c44..18f4e5e 100644
                  .collect()
          }
          "magnitude" => {
-@@ -1273,4 +1051,160 @@ mod tests {
+@@ -1068,6 +848,16 @@ mod tests {
+     use super::*;
+     use approx::assert_relative_eq;
+     use scirs2_core::random::{Rng, RngExt};
++
++    #[test]
++    fn test_window_simd_ultra_of_one_sample() {
++        for name in ["hann", "Hamming", "blackman", "kaiser", "boxcar"] {
++            let window = get_window_simd_ultra(name, 1, 8.6).expect("Operation failed");
++            assert_eq!(window, [1.0], "{name}");
++        }
++        assert!(get_window_simd_ultra("no such window", 1, 8.6).is_err());
++    }
++
+     #[test]
+     fn test_periodogram_sine_wave() {
+         let a = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+@@ -1273,4 +1063,160 @@ mod tests {
              }
          }
      }
@@ -4702,6 +4818,461 @@ index 1a8ca00..ed6b9ef 100644
 +        }
 +    }
  }
+diff --git a/src/time_frequency.rs b/src/time_frequency.rs
+index 57f7e0e..17f320e 100644
+--- a/src/time_frequency.rs
++++ b/src/time_frequency.rs
+@@ -48,7 +48,9 @@ impl TfDistribution {
+ /// Compute the analytic signal via FFT (doubling positive-frequency content).
+ fn analytic_signal(x: &[f64]) -> SignalResult<Vec<Complex64>> {
+     let n = x.len();
+-    let spectrum = scirs2_fft::fft(x, None)
++    // The length is given because `fft` and `ifft` pad to a power of two without it, which
++    // moves the bins
++    let spectrum = scirs2_fft::fft(x, Some(n))
+         .map_err(|e| SignalError::ComputationError(format!("FFT error: {e}")))?;
+ 
+     let mut h = vec![Complex64::new(0.0, 0.0); n];
+@@ -56,7 +58,7 @@ fn analytic_signal(x: &[f64]) -> SignalResult<Vec<Complex64>> {
+         return Ok(h);
+     }
+     h[0] = spectrum[0];
+-    let half = if n % 2 == 0 { n / 2 } else { (n + 1) / 2 };
++    let half = (n + 1) / 2;
+     for i in 1..half {
+         h[i] = spectrum[i] * 2.0;
+     }
+@@ -64,16 +66,24 @@ fn analytic_signal(x: &[f64]) -> SignalResult<Vec<Complex64>> {
+         h[half] = spectrum[half];
+     }
+ 
+-    let result = scirs2_fft::ifft(&h, None)
++    let result = scirs2_fft::ifft(&h, Some(n))
+         .map_err(|e| SignalError::ComputationError(format!("IFFT error: {e}")))?;
+     Ok(result)
+ }
+ 
++/// The frequency of bin `f` of a transform over the lag `tau` of `z(t+tau) * conj(z(t-tau))`.
++///
++/// The two factors are `2 tau` samples apart, so a tone of the frequency `f0` turns by
++/// `4 pi f0 tau / fs`: the `n_freq` bins cover the frequencies from 0 to `fs / 2`.
++fn lag_frequency(f: usize, n_freq: usize, fs: f64) -> f64 {
++    f as f64 * fs / (2.0 * n_freq as f64)
++}
++
+ /// Compute the Wigner-Ville Distribution of a real or complex signal.
+ ///
+ /// The WVD is the Fourier transform of the instantaneous autocorrelation:
+ ///
+-/// `W(t, f) = sum_tau  z(t+tau) * conj(z(t-tau)) * exp(-j2pi f tau)`
++/// `W(t, f) = sum_tau  z(t+tau) * conj(z(t-tau)) * exp(-j4pi f tau / fs)`
+ ///
+ /// # Arguments
+ /// * `signal` - Real-valued input signal
+@@ -81,7 +91,7 @@ fn analytic_signal(x: &[f64]) -> SignalResult<Vec<Complex64>> {
+ /// * `fs` - Sampling frequency (defaults to 1.0)
+ ///
+ /// # Returns
+-/// A `TfDistribution` with the WVD.
++/// A `TfDistribution` with the WVD. Its frequencies run from 0 to `fs / 2`.
+ pub fn wigner_ville(
+     signal: &[f64],
+     n_freq: Option<usize>,
+@@ -146,7 +156,7 @@ fn wvd_from_analytic(z: &[Complex64], n_freq: usize, fs: f64) -> SignalResult<Tf
+     }
+ 
+     let time_axis: Vec<f64> = (0..n_time).map(|t| t as f64 / fs).collect();
+-    let freq_axis: Vec<f64> = (0..n_freq).map(|f| f as f64 * fs / n_freq as f64).collect();
++    let freq_axis: Vec<f64> = (0..n_freq).map(|f| lag_frequency(f, n_freq, fs)).collect();
+ 
+     Ok(TfDistribution {
+         data,
+@@ -228,7 +238,7 @@ pub fn pseudo_wigner_ville(
+     }
+ 
+     let time_axis: Vec<f64> = (0..n_time).map(|t| t as f64 / fs_val).collect();
+-    let freq_axis: Vec<f64> = (0..nf).map(|f| f as f64 * fs_val / nf as f64).collect();
++    let freq_axis: Vec<f64> = (0..nf).map(|f| lag_frequency(f, nf, fs_val)).collect();
+ 
+     Ok(TfDistribution {
+         data,
+@@ -335,7 +345,7 @@ pub fn smoothed_pseudo_wigner_ville(
+     }
+ 
+     let time_axis: Vec<f64> = (0..n_time).map(|t| t as f64 / fs_val).collect();
+-    let freq_axis: Vec<f64> = (0..nf).map(|f| f as f64 * fs_val / nf as f64).collect();
++    let freq_axis: Vec<f64> = (0..nf).map(|f| lag_frequency(f, nf, fs_val)).collect();
+ 
+     Ok(TfDistribution {
+         data,
+@@ -455,7 +465,7 @@ pub fn choi_williams(
+     }
+ 
+     let time_axis: Vec<f64> = (0..n_time).map(|t| t as f64 / fs_val).collect();
+-    let freq_axis: Vec<f64> = (0..nf).map(|f| f as f64 * fs_val / nf as f64).collect();
++    let freq_axis: Vec<f64> = (0..nf).map(|f| lag_frequency(f, nf, fs_val)).collect();
+ 
+     Ok(TfDistribution {
+         data,
+@@ -576,7 +586,7 @@ pub fn cohens_class(
+     }
+ 
+     let time_axis: Vec<f64> = (0..n_time).map(|t| t as f64 / fs_val).collect();
+-    let freq_axis: Vec<f64> = (0..nf).map(|f| f as f64 * fs_val / nf as f64).collect();
++    let freq_axis: Vec<f64> = (0..nf).map(|f| lag_frequency(f, nf, fs_val)).collect();
+ 
+     Ok(TfDistribution {
+         data,
+@@ -650,9 +660,7 @@ pub fn instantaneous_amplitude(signal: &[f64]) -> SignalResult<Vec<f64>> {
+         ));
+     }
+     let z = analytic_signal(signal)?;
+-    Ok(z.iter()
+-        .map(|c| (c.re * c.re + c.im * c.im).sqrt())
+-        .collect())
++    Ok(z.iter().map(|c| c.norm()).collect())
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -907,6 +915,69 @@ mod tests {
+             .collect()
+     }
+ 
++    #[test]
++    fn test_instantaneous_amplitude_every_length() {
++        for n in 2..=40 {
++            let x: Vec<f64> = (0..n).map(|k| ((7919 * k) % 19) as f64 - 9.0).collect();
++            let size: f64 = x.iter().map(|v| v.abs()).sum();
++            let analytic = crate::hilbert::hilbert(&x).expect("analytic signal");
++            // Squares of the largest and the smallest values leave the range of f64
++            for scale in [1.0, 2f64.powi(996), 2f64.powi(-1000)] {
++                let scaled: Vec<f64> = x.iter().map(|v| v * scale).collect();
++                let envelope = instantaneous_amplitude(&scaled).expect("envelope");
++                assert_eq!(envelope.len(), n);
++                for (a, z) in envelope.iter().zip(&analytic) {
++                    let error = (a / scale - z.norm()).abs();
++                    assert!(error <= 1e-13 * size, "length {n}: {a} {z}");
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn test_instantaneous_frequency_whole_periods() {
++        for n in [12, 60, 63, 64, 100, 1000] {
++            // Three periods in n samples: the frequency is the same everywhere
++            let signal: Vec<f64> = (0..n)
++                .map(|i| (2.0 * PI * 3.0 * i as f64 / n as f64).cos())
++                .collect();
++            let frequency = instantaneous_frequency(&signal, Some(n as f64)).expect("frequency");
++            for f in frequency {
++                assert!((f - 3.0).abs() < 1e-9, "length {n}: {f}");
++            }
++        }
++    }
++
++    #[test]
++    fn test_distributions_have_a_tone_at_its_frequency() {
++        let fs = 64.0;
++        let window = hann_window(31);
++        let smooth = hann_window(5);
++        for n in [60, 63, 64] {
++            for tone in [4.0, 8.0, 20.0] {
++                let x = make_tone(n, tone, fs);
++                let nf = Some(64);
++                let fs = Some(fs);
++                let distributions = [
++                    wigner_ville(&x, nf, fs),
++                    pseudo_wigner_ville(&x, &window, nf, fs),
++                    smoothed_pseudo_wigner_ville(&x, &smooth, &window, nf, fs),
++                    choi_williams(&x, 1.0, nf, fs),
++                    cohens_class(&x, kernel_wigner_ville, nf, fs),
++                ];
++                for (i, tf) in distributions.into_iter().enumerate() {
++                    let tf = tf.expect("distribution");
++                    let row = &tf.data[n / 2 * 64..(n / 2 + 1) * 64];
++                    let peak = (0..64)
++                        .max_by(|&a, &b| row[a].total_cmp(&row[b]))
++                        .expect("a bin");
++                    assert_eq!(tf.freq_axis[peak], tone, "distribution {i}, length {n}");
++                    assert_eq!(tf.freq_axis[63], 31.5);
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn test_wigner_ville_basic() {
+         let signal = make_tone(64, 8.0, 64.0);
+diff --git a/src/wiener.rs b/src/wiener.rs
+index 265026e..c89989d 100644
+--- a/src/wiener.rs
++++ b/src/wiener.rs
+@@ -152,9 +152,10 @@ pub fn wiener_filter_freq(
+         None => estimate_noise_power(signal)?,
+     };
+ 
+-    // Apply FFT to signal
++    // Apply FFT to signal. The length is given because `fft` pads to a power of two without it,
++    // which moves the bins
+     let signal_vec = signal.to_vec();
+-    let fft_result = match scirs2_fft::fft(&signal_vec, None) {
++    let fft_result = match scirs2_fft::fft(&signal_vec, Some(n)) {
+         Ok(result) => result,
+         Err(e) => {
+             return Err(SignalError::ComputationError(format!(
+@@ -184,7 +185,7 @@ pub fn wiener_filter_freq(
+     }
+ 
+     // Inverse FFT to get filtered signal
+-    let ifft_result = match scirs2_fft::ifft(&filtered_fft, None) {
++    let ifft_result = match scirs2_fft::ifft(&filtered_fft, Some(n)) {
+         Ok(result) => result,
+         Err(e) => {
+             return Err(SignalError::ComputationError(format!(
+@@ -458,9 +459,10 @@ pub fn spectral_subtraction(
+     let alpha_factor = alpha.unwrap_or(1.0);
+     let beta_factor = beta.unwrap_or(0.01);
+ 
+-    // Apply FFT to signal
++    // Apply FFT to signal. The length is given because `fft` pads to a power of two without it,
++    // which moves the bins
+     let signal_vec = signal.to_vec();
+-    let fft_result = match scirs2_fft::fft(&signal_vec, None) {
++    let fft_result = match scirs2_fft::fft(&signal_vec, Some(n)) {
+         Ok(result) => result,
+         Err(e) => {
+             return Err(SignalError::ComputationError(format!(
+@@ -532,14 +534,15 @@ pub fn spectral_subtraction(
+         // Reconstruct complex value with new magnitude and original phase
+         filtered_fft[i] = Complex64::from_polar(new_mag, phase);
+ 
+-        // Apply to symmetric frequency (except DC and Nyquist)
+-        if i > 0 && i < n / 2 {
++        // Apply to symmetric frequency (except DC; the Nyquist bin of an even length is its own
++        // and has no imaginary part)
++        if i > 0 {
+             filtered_fft[n - i] = Complex64::from_polar(new_mag, -phase);
+         }
+     }
+ 
+     // Inverse FFT to get filtered signal
+-    let ifft_result = match scirs2_fft::ifft(&filtered_fft, None) {
++    let ifft_result = match scirs2_fft::ifft(&filtered_fft, Some(n)) {
+         Ok(result) => result,
+         Err(e) => {
+             return Err(SignalError::ComputationError(format!(
+@@ -575,9 +578,10 @@ pub fn psd_wiener_filter(
+ ) -> SignalResult<Array1<f64>> {
+     let n = signal.len();
+ 
+-    // Apply FFT to signal
++    // Apply FFT to signal. The length is given because `fft` pads to a power of two without it,
++    // which moves the bins
+     let signal_vec = signal.to_vec();
+-    let fft_result = match scirs2_fft::fft(&signal_vec, None) {
++    let fft_result = match scirs2_fft::fft(&signal_vec, Some(n)) {
+         Ok(result) => result,
+         Err(e) => {
+             return Err(SignalError::ComputationError(format!(
+@@ -642,14 +646,15 @@ pub fn psd_wiener_filter(
+         // Reconstruct complex value
+         filtered_fft[i] = Complex64::from_polar(new_mag, phase);
+ 
+-        // Apply to symmetric frequency (except DC and Nyquist)
+-        if i > 0 && i < n / 2 {
++        // Apply to symmetric frequency (except DC; the Nyquist bin of an even length is its own
++        // and has no imaginary part)
++        if i > 0 {
+             filtered_fft[n - i] = Complex64::from_polar(new_mag, -phase);
+         }
+     }
+ 
+     // Inverse FFT to get filtered signal
+-    let ifft_result = match scirs2_fft::ifft(&filtered_fft, None) {
++    let ifft_result = match scirs2_fft::ifft(&filtered_fft, Some(n)) {
+         Ok(result) => result,
+         Err(e) => {
+             return Err(SignalError::ComputationError(format!(
+@@ -808,3 +813,97 @@ fn smooth_psd(psd: &Array1<f64>) -> Array1<f64> {
+ 
+     smoothed
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::f64::consts::PI;
++
++    fn signal(n: usize) -> Array1<f64> {
++        (0..n).map(|k| ((7919 * k) % 19) as f64 - 9.0).collect()
++    }
++
++    /// The power of every bin from 0 to n / 2, and the signal after its bins are multiplied by
++    /// `gain(k, power)`, both by the definition of the transform
++    fn by_definition(x: &Array1<f64>, gain: impl Fn(usize, f64) -> f64) -> (Vec<f64>, Vec<f64>) {
++        let n = x.len();
++        let turn = |m: usize| Complex64::from_polar(1.0, 2.0 * PI * (m % n) as f64 / n as f64);
++        let mut powers = Vec::new();
++        let mut y = vec![0.0; n];
++        for k in 0..=n / 2 {
++            let bin: Complex64 = (0..n).map(|j| turn(j * k).conj() * x[j]).sum();
++            let twice = if k == 0 || 2 * k == n { 1.0 } else { 2.0 };
++            let factor = twice * gain(k, bin.norm_sqr()) / n as f64;
++            for (j, yj) in y.iter_mut().enumerate() {
++                *yj += (turn(j * k) * bin).re * factor;
++            }
++            powers.push(bin.norm_sqr());
++        }
++        (powers, y)
++    }
++
++    fn assert_close(got: &Array1<f64>, want: &[f64], x: &Array1<f64>) {
++        assert_eq!(got.len(), want.len());
++        let size: f64 = x.iter().map(|v| v.abs()).sum();
++        for (a, b) in got.iter().zip(want) {
++            assert!((a - b).abs() <= 1e-13 * size, "length {}: {a} {b}", x.len());
++        }
++    }
++
++    #[test]
++    fn test_wiener_filter_freq_every_length() {
++        for n in 1..=40 {
++            let x = signal(n);
++            let config = WienerConfig {
++                noise_power: Some(20.0),
++                prior_snr: Some(1.5),
++                ..WienerConfig::default()
++            };
++            let got = wiener_filter_freq(&x, &config).expect("Operation failed");
++            let (_, want) = by_definition(&x, |_, power| power / (power + 30.0 + 1e-10));
++            assert_close(&got, &want, &x);
++        }
++    }
++
++    #[test]
++    fn test_spectral_subtraction_every_length() {
++        for n in 1..=40 {
++            let x = signal(n);
++            let noise: Array1<f64> = (0..=n / 2).map(|k| 10.0 * k as f64).collect();
++            let got = spectral_subtraction(&x, Some(&noise), Some(1.5), Some(0.04))
++                .expect("Operation failed");
++            let (_, want) = by_definition(&x, |k, power| {
++                if power > 0.0 {
++                    (1.0 - 15.0 * k as f64 / power).max(0.04).sqrt()
++                } else {
++                    0.0
++                }
++            });
++            assert_close(&got, &want, &x);
++        }
++    }
++
++    #[test]
++    fn test_psd_wiener_filter_every_length() {
++        for n in 1..=40 {
++            let x = signal(n);
++            // The gain (1 + cos(2 pi k / n)) / 2 is a circular average of three samples
++            let cos = |k: usize| (2.0 * PI * k as f64 / n as f64).cos();
++            let s: Array1<f64> = (0..=n / 2).map(|k| 1.0 + cos(k)).collect();
++            let v: Array1<f64> = (0..=n / 2).map(|k| 1.0 - cos(k)).collect();
++            let got = psd_wiener_filter(&x, Some(&s), Some(&v)).expect("Operation failed");
++            let want: Vec<f64> = (0..n)
++                .map(|i| x[i] / 2.0 + (x[(i + n - 1) % n] + x[(i + 1) % n]) / 4.0)
++                .collect();
++            assert_close(&got, &want, &x);
++
++            // Without spectra: the smoothed periodogram, and a flat noise of the estimated power
++            let got = psd_wiener_filter(&x, None, None).expect("Operation failed");
++            let (powers, _) = by_definition(&x, |_, _| 1.0);
++            let s = smooth_psd(&powers.iter().map(|p| p / n as f64).collect());
++            let v = estimate_noise_power(&x).expect("Operation failed");
++            let (_, want) = by_definition(&x, |k, _| s[k] / (s[k] + v));
++            assert_close(&got, &want, &x);
++        }
++    }
++}
+diff --git a/src/window/applications/filter_design.rs b/src/window/applications/filter_design.rs
+index f7fd1c3..acd3670 100644
+--- a/src/window/applications/filter_design.rs
++++ b/src/window/applications/filter_design.rs
+@@ -67,7 +67,7 @@ pub enum FilterWindowType {
+     BlackmanHarris,
+     /// Dolph-Chebyshev window
+     DolphChebyshev { sidelobe_level: f64 },
+-    /// Kaiser-Bessel derived window
++    /// Kaiser-Bessel derived window, only defined for even lengths
+     KaiserBesselDerived { beta: f64 },
+ }
+ 
+@@ -277,8 +277,7 @@ fn generate_window_coefficients(
+             dolph_chebyshev_approximation(length, *sidelobe_level)
+         }
+         FilterWindowType::KaiserBesselDerived { beta } => {
+-            // Kaiser-Bessel derived window (simplified)
+-            kaiser_bessel_derived(length, *beta)
++            crate::window::kaiser_bessel_derived(length, *beta, true)
+         }
+     }
+ }
+@@ -293,25 +292,6 @@ fn dolph_chebyshev_approximation(length: usize, sidelobe_level_db: f64) -> Signa
+     exponential::kaiser(length, beta, true)
+ }
+ 
+-/// Kaiser-Bessel derived window
+-fn kaiser_bessel_derived(length: usize, beta: f64) -> SignalResult<Vec<f64>> {
+-    // Generate Kaiser window of double length
+-    let kaiser_extended = exponential::kaiser(2 * length - 1, beta, true)?;
+-
+-    // Integrate to get KBD window
+-    let mut kbd_window = Vec::with_capacity(length);
+-    let mut cumulative_sum = 0.0;
+-    let total_sum: f64 = kaiser_extended.iter().sum();
+-
+-    for i in 0..length {
+-        cumulative_sum += kaiser_extended[i];
+-        let kbd_val = (cumulative_sum / total_sum).sqrt();
+-        kbd_window.push(kbd_val);
+-    }
+-
+-    Ok(kbd_window)
+-}
+-
+ /// Estimate filter performance
+ fn estimate_filter_performance(
+     window_type: &FilterWindowType,
+@@ -614,6 +594,31 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn test_kaiser_bessel_derived_filter() {
++        let specs = FilterDesignSpecs {
++            filter_type: FilterType::LowPass,
++            passband_edge: 0.2,
++            stopband_edge: 0.3,
++            passband_ripple: 1.0,
++            stopband_attenuation: 40.0,
++            sample_rate: None,
++        };
++        let window_type = FilterWindowType::KaiserBesselDerived { beta: 8.6 };
++
++        // The whole window, not its rising half, so the filter is symmetric
++        let filter = design_windowed_fir_filter(&specs, &window_type, 4).expect("Operation failed");
++        let sinc = |x: f64| (PI * x).sin() / (PI * x);
++        let ends = 0.5 * sinc(0.75) * 0.03645507165884399;
++        let middle = 0.5 * sinc(0.25) * 0.999335292957448;
++        for (h, want) in filter.iter().zip([ends, middle, middle, ends]) {
++            assert!((h - want).abs() < 1e-15, "{h} {want}");
++        }
++
++        // Not defined for odd lengths
++        assert!(design_windowed_fir_filter(&specs, &window_type, 33).is_err());
++    }
++
+     #[test]
+     fn test_invalid_specs() {
+         let invalid_specs = FilterDesignSpecs {
 diff --git a/src/window/families/cosine.rs b/src/window/families/cosine.rs
 index 4274f1e..9341b04 100644
 --- a/src/window/families/cosine.rs

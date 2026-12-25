@@ -8380,6 +8380,87 @@ def test_hilbert_scipy_agrees_at_every_point():
         ), x
 
 
+def test_envelope_matches_the_direct_dft_route():
+    signals = [x for (x,) in functions.ENVELOPE.grid()]
+    with mpmath.workdps(50):
+        for x in signals:
+            got = functions._mp_envelope([mpmath.mpf(v) for v in x])
+            size = sum(abs(mpmath.mpf(v)) for v in x)
+            for g, w in zip(got, _hilbert_dft(x), strict=True):
+                assert abs(g - abs(w)) <= mpmath.mpf(10) ** -40 * size, (len(x), x[:3])
+
+
+def test_envelope_grid_and_scale():
+    grid = [x for (x,) in functions.ENVELOPE.grid()]
+    assert len(grid) == len(set(grid)) == 104
+    assert {len(x) for x in grid} == set(functions._ENVELOPE_LENGTHS)
+    assert set(functions.ENVELOPE.grid()) <= set(functions.HILBERT.grid())
+    worst = 0.0
+    for x in grid:
+        scales = functions._envelope_scales(x)["y"]
+        assert scales == [math.fsum(map(abs, x))] * len(x)
+        with mpmath.workdps(50):
+            ref = _doubles(functions._mp_envelope([mpmath.mpf(v) for v in x]))
+        worst = max(worst, *map(_rule_c, functions._sc_envelope(list(x)), ref, scales))
+    assert worst <= 2.0**-48, worst / 2.0**-53
+
+
+# The Wiener filter on the spectrum: the dataset's route takes the powers from the
+# autocorrelation and convolves; the independent route is the direct DFT, bin by bin.
+
+
+def _wiener_spectrum_dft(x, noise):
+    n = len(x)
+    turn = [mpmath.expjpi(mpmath.mpf(2 * m) / n) for m in range(n)]
+    filtered = []
+    for k in range(n):
+        xk = mpmath.fsum(x[m] * mpmath.conj(turn[k * m % n]) for m in range(n))
+        filtered.append(xk * abs(xk) ** 2 / (abs(xk) ** 2 + noise))
+    return [mpmath.fsum(filtered[k] * turn[k * j % n] for k in range(n)) / n for j in range(n)]
+
+
+def _wiener_random_inputs():
+    rng = random.Random(146)
+    for n in range(1, 41):
+        yield tuple(rng.gauss(0, 1) for _ in range(n)), 10 ** rng.uniform(-3, 3)
+        yield tuple(100 + rng.uniform(-1, 1) for _ in range(n)), 10 ** rng.uniform(-3, 3)
+
+
+def test_wiener_spectrum_matches_the_direct_dft_route():
+    points = [*functions.WIENER_SPECTRUM.grid(), *_wiener_random_inputs()]
+    with mpmath.workdps(50):
+        for x, noise in points:
+            xs = [mpmath.mpf(v) for v in x]
+            got = functions._mp_wiener_spectrum(xs, mpmath.mpf(noise))
+            want = _wiener_spectrum_dft(xs, mpmath.mpf(noise))
+            size = sum(map(abs, xs))
+            for g, w in zip(got, want, strict=True):
+                assert abs(g - w) <= mpmath.mpf(10) ** -40 * size, (len(x), noise)
+        # An impulse has the power 1 in every bin, so the output is the impulse times one gain.
+        got = functions._mp_wiener_spectrum([mpmath.mpf(1), mpmath.mpf(0), mpmath.mpf(0)], 3)
+        assert got == [0.25, 0, 0]
+        with pytest.raises(ValueError, match="no noise"):
+            functions._mp_wiener_spectrum([mpmath.mpf(1)], 0)
+        with pytest.raises(ValueError, match="empty"):
+            functions._mp_wiener_spectrum([], 1)
+
+
+def test_wiener_spectrum_scale_bounds_a_double_evaluation():
+    points = functions.WIENER_SPECTRUM.grid()
+    assert len(points) == len(set(points)) == 110
+    assert {len(x) for x, _ in points} == {*range(1, 10), 12, 15, 16, 17, 33}
+    worst = 0.0
+    for x, noise in [*points, *_wiener_random_inputs()]:
+        scales = functions._wiener_spectrum_scales(x, noise)["y"]
+        assert scales == [math.fsum(map(abs, x))] * len(x)
+        with mpmath.workdps(50):
+            xs = [mpmath.mpf(v) for v in x]
+            ref = _doubles(functions._mp_wiener_spectrum(xs, mpmath.mpf(noise)))
+        got = functions._sc_wiener_spectrum(list(x), noise)
+        worst = max(worst, *map(_rule_c, got, ref, scales))
+    assert worst <= 2.0**-48, worst / 2.0**-53
+
+
 # Detrend: the dataset's route fits the line through the centroid; the
 # independent route solves the normal equations of the uncentered fit
 # a + b t, both in exact fractions.
@@ -10056,6 +10137,65 @@ def test_scirs2_signal_findings_254_to_256_fail_rule_c():
             assert np.allclose(ref, second, rtol=1e-15, atol=0)
             scales = functions._resample_poly_scales(x, 1.0, 8.0)["y"]
             assert min(map(_rule_c, crate, ref, scales)) > t
+
+
+def _tone_distribution(f):
+    """Finding 257: the Wigner-Ville distribution of a tone of 8 Hz (64 samples a second) at the
+    frequency f and its 32nd sample: the sum over the lag m of z(32+m) conj(z(32-m)), a tone whose
+    phase advances by 2m samples, against e^(-i 2 pi f 2m / 64)."""
+    z = [mpmath.expjpi(mpmath.mpf(2 * 8 * k) / 64) for k in range(64)]
+    terms = [
+        z[32 + m] * mpmath.conj(z[32 - m]) * mpmath.expjpi(-mpmath.mpf(2 * f * 2 * m) / 64)
+        for m in range(-31, 32)
+    ]
+    return mpmath.fsum(terms)
+
+
+def _reassigned(k):
+    """Finding 259: frequency (Hz) and time (s) of bin k of 128, of the 5th frame of a tone of 20.5
+    Hz, 256 samples a second, with a Hann window of 65 samples and hops of 32: the window's derivative
+    and the window times the distance to its middle (Auger and Flandrin 1995)."""
+    start, turn = 4 * 32, lambda j: mpmath.expjpi(-mpmath.mpf(2 * k * j) / 128)
+    sums = [mpmath.mpf(0)] * 3
+    for j in range(65):
+        x = mpmath.cospi(2 * mpmath.mpf(20.5) * (start + j) / 256) * turn(j)
+        angle = mpmath.mpf(2 * j) / 64
+        w = (1 - mpmath.cospi(angle)) / 2
+        slope = mpmath.pi / 64 * mpmath.sinpi(angle)
+        sums = [s + x * v for s, v in zip(sums, (w, slope, (j - 32) * w), strict=True)]
+    f = mpmath.mpf(256 * k) / 128 - (sums[1] / sums[0]).imag * 256 / (2 * mpmath.pi)
+    return f, (start + 32 + (sums[2] / sums[0]).real) / 256
+
+
+def test_scirs2_signal_findings_257_to_260():
+    with mpmath.workdps(50):
+        # 257: the tone is at 8 Hz; at 16 Hz, where the crate says the 63 is, there is -1.
+        assert abs(_tone_distribution(8) - 63) < 1e-40
+        assert abs(_tone_distribution(16) + 1) < 1e-40
+        assert max(range(32), key=lambda f: _tone_distribution(f).real) == 8
+        # 258: noise of variance 1 has the power n = 4 in a bin on average (Parseval), so each
+        # sample is halved; the crate takes the power 1 and keeps 0.8.
+        x = [mpmath.mpf(v) for v in (1, 1, 1, -1)]
+        assert functions._mp_wiener_spectrum(x, 4) == [0.5, 0.5, 0.5, -0.5]
+        assert _wiener_spectrum_dft(x, 4) == [0.5, 0.5, 0.5, -0.5]
+        crate = [0.799999999984, 0.799999999984, 0.799999999984, -0.799999999984]
+        assert min(map(_rule_c, crate, [0.5, 0.5, 0.5, -0.5], [4.0] * 4)) > 1e-13
+        # 259: every bin next to the tone moves to it; the crate's go to -335, -47 and 227 Hz.
+        # (Its image at -20.5 Hz shifts them by about 0.01 Hz.)
+        for k, want, crate in [
+            (9, 20.512196376653588, -335.075),
+            (10, 20.495840211704834, -47.297),
+            (11, 20.49240118578946, 226.542),
+        ]:
+            f, time = _reassigned(k)
+            assert to_f64(f) == want
+            assert abs(want - 20.5) < 0.02 < abs(crate - 20.5), k
+            assert abs(time - 0.625) < 1e-4 < abs(0.752 - 0.625), (k, time)
+        # 260: with one segment |X1 X2 conj(X12)| over |X1 X2| |X12| is 1; an impulse has X = 1. The
+        # crate divides by the root of three powers P / 8, those between 0 and 4 doubled.
+        power = [mpmath.mpf(1 if k in (0, 4) else 2) / 8 for k in range(5)]
+        for i, j, crate in [(0, 0, 22.6274), (0, 1, 11.3137), (1, 1, 8.0)]:
+            assert abs(1 / mpmath.sqrt(power[i] * power[j] * power[i + j]) - crate) < 1e-4
 
 
 # Convolution and correlation (part 87): the datasets' route is the exact

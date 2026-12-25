@@ -2430,3 +2430,11 @@ because the map scores the published crates.
   keeps its next step `fix (verified)` until a release has the fix. Until then the advice of part 103 stands: subtract a common value from
   data far from 0, and look for constant data first.
 - `mean`, `variance`, `stdev` and `autocorr` of the same module had the same fault and are fixed too; none has a row.
+
+## Part 146: the scirs2-signal patch, the transform length
+
+Part 146 (Milestone 12) fixed the rest of finding 091 and finding 257 in the held patch for scirs2-signal 0.6.6. No gap, score or
+total changes (932.6), because the map scores the published crates and none of the functions has a row in `scores.csv`.
+
+- New datasets: `envelope` (104 signals; the release is wrong at 80) and `wiener_spectrum` (110 signals, for three functions; wrong at 54 of 110, 72 of 110 and
+  36 of 55). SciPy has no function for the second: `scipy.signal.wiener` works on local means and variances.

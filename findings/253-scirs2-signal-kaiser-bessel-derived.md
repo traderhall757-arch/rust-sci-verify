@@ -63,6 +63,8 @@ samples are about e^(-beta / 2) and lose digits in proportion to beta. SciPy is 
   integral, sums from the other end (the Princen-Bradley condition) and checks beta 0 in closed form. Second opinion
   (step 3): SciPy is within 2^-48 at every point (`test_kaiser_bessel_derived_scale_bounds_scipy`).
 - The window has no row in the gap map's scores.
-- A lead, not a finding: `window::applications::filter_design` has a private function of the same name for its window type
-  `KaiserBesselDerived`, which returns only the rising half of a window twice as long. Its filters have odd lengths, for which
-  the window is not defined, so what it should return is a design question.
+- **The second copy** (part 146): `window::applications::filter_design` had a private function of the same name for its window type
+  `KaiserBesselDerived`, which returned only the rising half of a window twice as long, so `design_windowed_fir_filter` gave a filter that is not
+  symmetric. The patch removes it and calls the public function: the whole window for an even length, and an error for an odd one, as
+  above and in SciPy. No function of the crate picks this window by itself, so only code that asks for it notices. Off-grid (`default_rng(14603)`): 600 random
+  lengths up to 399 and beta from 0.01 to 100 against SciPy's window times the ideal response: the release is wrong at all, the fix at none (worst 5.6e-16).

@@ -1,6 +1,9 @@
 # 091: scirs2-signal hilbert is wrong for every input length that is not a power of two
 
-- **Crate / version:** scirs2-signal 0.6.6 (`hilbert::hilbert`), through scirs2-fft 0.6.6
+- **Crate / version:** scirs2-signal 0.6.6 (`hilbert::hilbert`), through scirs2-fft 0.6.6; since part 146 also
+  `wiener::{wiener_filter, wiener_filter_freq, iterative_wiener_filter, spectral_subtraction, psd_wiener_filter}`,
+  `time_frequency::{instantaneous_amplitude, instantaneous_frequency}` and the five distributions of `time_frequency`,
+  which make the same call (see "The other files")
 - **Severity:** high (silently wrong analytic signal: errors up to 0.67 of max(|r|, s) on the
   dataset, 0.63 at the impulse of length 3)
 - **Status:** approved (Claude, checklist complete, 2026-12-14; part 82 added the `hilbert` dataset and its tested mpmath route; drafted in the part 63 spot check, 2026-12-11)
@@ -49,10 +52,46 @@ of max(|r|, sum |x|)), with the release's bits at the other 45. Thirteen longer
 signals up to 131,071 samples, primes among them: the fix is within 2.2e-15 of
 the largest |r|; the release is right at 1,024 and 65,536 only.
 
-The same calls without a length, `fft(.., None)` and `ifft(.., None)`, are in 16
-other files of scirs2-signal (the Wiener filter, higher-order
-spectra, the constant-Q transform, streaming filters, ...). They are not checked here;
-where the length is already a power of two they do no harm.
+## The other files (part 146)
+
+15 other files of scirs2-signal 0.6.6 call a transform without a length, 32 calls in all. What `None` means depends on the
+function: `fft` and `ifft` take the next power of two, `rfft` the length of its input (scirs2-fft `src/rfft.rs`; the same bits as
+with the length for 600 random signals of the lengths 1 to 600).
+
+| File | Reaches a user? | What was done |
+|---|---|---|
+| `wiener.rs` | **yes**, `fft` and `ifft` of the signal: every length that is not a power of two | fixed |
+| `time_frequency.rs` | **yes**, its own analytic signal: every length that is not a power of two | fixed |
+| `cqt.rs` | only `inverse_constant_q_transform` with a kernel made by hand; the crate's kernels are a power of two long | that call fixed, the other three left |
+| `deep_filter.rs` | no: `ola_convolve_same` picks a power of two | left |
+| `denoise_enhanced/algorithms.rs` | no: `denoise_wiener_1d` pads the signal to a power of two itself, on purpose ("for efficient FFT") | left |
+| `higher_order.rs` | no: only the "indirect" estimate has the call, and no public function can select it | left |
+| `filter/parallel/adaptive.rs`, `gpu/batched_stft.rs`, `gpu/batched_welch.rs`, `gpu/matched_filter_bank.rs`, `streaming/online_stft.rs`, `streaming/overlap_save.rs`, `streaming/stft.rs`, `streaming/ws78_block_filter.rs`, `streaming/ws78_online_stft.rs` | no: `rfft` only | left |
+
+**What was wrong.** `spectral_subtraction` and `psd_wiener_filter` take the bins 0 to n / 2 and mirror them as if the transform had the
+length n, so for 5 samples a filter that should change nothing (no noise) moves [-9, 6, 2, -2, -6] by up to 2.46. They also left the last bin without its mirror image for
+odd lengths, which only shows with the right length. `wiener_filter_freq` filters the padded signal, which is another filter: up to 0.049 of sum |x_k| off.
+`instantaneous_amplitude` of cos(2 pi k / 3) for 3 samples is 0.79 (true 1). It also squares the two parts, so
+it is infinite above about 1e154 and 0 below about 1e-162, at every length.
+
+**The fix**, in the same patch: the length is given, the mirror image is taken for every bin that has one, and the amplitude is the modulus without squares. Checked on two new datasets:
+
+| Function | Dataset | Release wrong | Fix wrong |
+|---|---|---|---|
+| `time_frequency::instantaneous_amplitude` | `envelope` | 80 of 104 (8 of them only by the squares) | 0 |
+| `wiener::wiener_filter_freq` | `wiener_spectrum` | 54 of 110 | 0 |
+| `wiener::psd_wiener_filter` | `wiener_spectrum` | 72 of 110 | 0 |
+| `wiener::spectral_subtraction` | `wiener_spectrum`, noise 0.25 | 36 of 55 | 0 |
+
+`wiener_spectrum` is the Wiener filter by its definition, the gain |X_k|^2 / (|X_k|^2 + noise) in every bin. SciPy has no such function
+(`scipy.signal.wiener` works on local means), so its column is the definition on NumPy's transforms. Arbiter routes: `test_envelope_matches_the_direct_dft_route` and
+`test_wiener_spectrum_matches_the_direct_dft_route`.
+
+Off-grid (scratch scans, `default_rng(14601)` and `default_rng(14602)`), against SciPy or the definition on NumPy's transforms, lengths 3 to 3,000,
+judged at 1e-13 of sum |x_k| or, for the frequencies, of what the phase allows: the release is wrong at 1,642, 1,661 and 1,663 of 2,000 signals each for the three filters, 1,849 of 2,000
+amplitudes (half of them scaled by 2^900 or 2^-900) and 832 of 1,000 `instantaneous_frequency`; the fix at none (worst 3.6e-16). At the powers of two the fix has the release's bits, but for the last digit of an amplitude.
+
+The two streaming short-time transforms, the overlap-save filters and the others in the last row were read, not compared with a reference.
 
 ## Notes
 

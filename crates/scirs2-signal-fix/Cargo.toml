@@ -1,7 +1,7 @@
 [package]
 name = "scirs2-signal-fix"
 version = "0.1.0"
-description = "scirs2-signal 0.6.6 hilbert, detrend, detrend_axis, savgol_filter, savgol_coeffs, resample_poly, get_window, eleven window functions, firwin, the Chebyshev, Bessel and Butterworth band designs, frequency_response, periodogram, welch, stft, spectrogram, parallel_savgol_filter and the polynomial roots behind tf_to_zpk with the fix in fixes/scirs2-signal/, so the harness can verify them"
+description = "scirs2-signal 0.6.6 hilbert, detrend, detrend_axis, savgol_filter, savgol_coeffs, resample_poly, get_window, eleven window functions, firwin, the Chebyshev, Bessel and Butterworth band designs, frequency_response, periodogram, welch, stft, spectrogram, parallel_savgol_filter, instantaneous_amplitude, three Wiener filters and the polynomial roots behind tf_to_zpk with the fix in fixes/scirs2-signal/, so the harness can verify them"
 edition.workspace = true
 rust-version.workspace = true
 # The copied code is under Apache-2.0 only.
@@ -52,6 +52,8 @@ test_targets = ["--lib"]
 "src/filter/iir/chebyshev.rs" = ["cheby1", "cheby1_bandpass_bandstop", "chebyshev_poles", "chebyshev_angles", "cheby1_prototype", "cheby2_prototype", "cheby2", "cheby2_bandpass_bandstop"]
 "src/spectral/legacy.rs" = ["segment_spectrum", "one_sided_frequencies", "one_sided_scale", "periodogram", "welch", "apply_boundary", "stft", "spectrogram"]
 "src/parallel_filtering_v2.rs" = ["parallel_savgol_filter"]
+"src/time_frequency.rs" = ["analytic_signal", "instantaneous_amplitude"]
+"src/wiener.rs" = ["wiener_filter_freq", "spectral_subtraction", "psd_wiener_filter", "estimate_noise_power", "smooth_psd"]
 
 [lints]
 workspace = true

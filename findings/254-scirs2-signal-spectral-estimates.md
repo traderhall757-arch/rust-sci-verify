@@ -96,5 +96,6 @@ both are conventions. The fix crate has no copy of `estimate_frequency_response`
   `test_scirs2_signal_findings_254_to_256_fail_rule_c` for the example. Second opinion (step 3): SciPy, in the table and the scans.
 - The rows `welch` and `periodogram` of the gap map are scored by welch-sde (094) and scirs2-stats (128); scirs2-signal is a further
   match there ("partial"), so no score changes.
-- Leads, not findings: other files call the FFT without a length too (finding 091, "Notes");
-  `spectral::legacy::get_window_simd_ultra` returns NaN for one sample.
+- The other files that call the FFT without a length: finding 091, "The other files".
+- `spectral::legacy::get_window_simd_ultra` returned NaN for one sample of a Hann, Hamming, Blackman or Kaiser window (0 / 0). It is 1 in the
+  patch since part 146. For the lengths 1 to 139 and 60 random ones up to 5,000 its single-precision values are within 1.7e-6 of NumPy's windows, before and after.

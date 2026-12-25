@@ -164,15 +164,19 @@ crate's authors (rule 8 in `CLAUDE.md`).
 - **145** (done): sci-rs `zscore` (106), in the sci-rs patch, with `mean`, `variance`, `stdev` and `autocorr`, which had the same fault
 - **116** (done; the rules wait for the owner): a proposal of judging rules for solvers and random draws (with the
   estimated Box-Cox lambda, question 15, and cubic `griddata`): `docs/solver-random-rule-proposal.md`, questions 18 to 24
-- **146:** what is left of finding 091 in the scirs2-signal patch: 15 other files call the FFT without a length and so
-  transform the wrong number of samples; with it the private `kaiser_bessel_derived` of `window::applications::filter_design`
-  (finding 253, "Notes") and the NaN that `get_window_simd_ultra` returns for one sample (finding 254, "Notes")
+- **146** (done): what was left of finding 091 in the scirs2-signal patch: of 15 other files that call a transform without a length, the
+  fault reaches results in two (Wiener filters, time-frequency), and in a third with a kernel made by hand; with it the frequencies of the Wigner-Ville
+  distributions (257), the second `kaiser_bessel_derived` (253) and the NaN of `get_window_simd_ultra` (254)
+- **147:** apply the answer to question 17 (`binom` at a negative whole n has a value where k is a whole number of 0 or more), then
+  move to xsf 0.8.0 and quad-rs 0.7.0 (part 144)
+- **148:** get the weekly full mutation run (`mutants-full`) to finish within its limit again, without testing less (part 144)
 - **117:** wrap-up
 
 Parts 143 to 145 are cards that the owner approved on 2026-12-24 ("Yes to all three"). They have later
 numbers because the parts up to 142 were numbered already; they run after part 115 and before
 part 116. `bessel` (finding 252, from part 114) joined part 143 in part 115. Part 146 is a card that the owner
-approved on 2026-12-25 ("Add the card"); it runs after part 116 and before part 117.
+approved on 2026-12-25 ("Add the card"); it runs after part 116 and before part 117. Parts 147 and 148 are cards that the owner
+approved the same day, together with the answer to question 17 ("Yes", to "Should I go with all three?"); they run after part 146 and before part 117.
 
 **Milestone 13: the owner's answers of 2026-12-24** (questions 1 to 8, then 9 to 15,
 both "Go with your picks"; `docs/status.md`, "Decisions recorded"). After part 117, in
@@ -232,7 +236,7 @@ part 116 proposes.
 The signal fixes come before step 5 (solvers and random draws), because step 5
 cannot start until the owner has chosen the judging rules that part 116
 proposes. Step 6 (missing special functions) stays last. Open decisions are
-collected in `docs/status.md`, "Questions for the owner" (question 17 is open since part 144, 18 to 24 since part 116; the next number is 25).
+collected in `docs/status.md`, "Questions for the owner" (18 to 24 are open since part 116; the next number is 25).
 
 ## Phase C: special functions
 

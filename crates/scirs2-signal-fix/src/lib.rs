@@ -17,12 +17,16 @@
 //! `findings/252-scirs2-signal-bessel.md`,
 //! `findings/253-scirs2-signal-kaiser-bessel-derived.md`,
 //! `findings/254-scirs2-signal-spectral-estimates.md`,
-//! `findings/255-scirs2-signal-parallel-savgol.md` and
-//! `findings/256-scirs2-signal-resample-poly-length.md`.
+//! `findings/255-scirs2-signal-parallel-savgol.md`,
+//! `findings/256-scirs2-signal-resample-poly-length.md` and
+//! `findings/257-scirs2-signal-wigner-ville-frequencies.md`.
 //!
 //! The patch changes:
 //! - [`hilbert::hilbert`]: gives `scirs2_fft`'s `fft` and `ifft` the signal's
-//!   length, which they otherwise raise to a power of two.
+//!   length, which they otherwise raise to a power of two. The same for
+//!   [`wiener::wiener_filter_freq`], [`wiener::spectral_subtraction`], [`wiener::psd_wiener_filter`]
+//!   and the analytic signal behind [`time_frequency::instantaneous_amplitude`], which also no longer
+//!   squares its parts.
 //! - [`window::get_window`] and [`window::get_window_with_params`], through the
 //!   window functions for bartlett, triang, parzen, nuttall, cosine, barthann,
 //!   tukey, kaiser and lanczos in [`window::families`].
@@ -76,7 +80,10 @@
 //! `minimum_phase` 2e-15 and for `bessel` 2e-14. CI
 //! keeps each below its bound in `crates/check-scirs2-signal/src/fix.rs`. Off the
 //! grid: findings 091, 092, 099, 114, 123, 124, 125, 127, 146 and 248 to 256, "Fix". The patch also
-//! changes `sysid::estimate_frequency_response`, which has no copy here (finding 254).
+//! changes `sysid::estimate_frequency_response` (finding 254), the frequencies of the five
+//! Wigner-Ville distributions in `time_frequency` (finding 257), `cqt::inverse_constant_q_transform`
+//! (finding 091), the Kaiser-Bessel derived window of `window::applications::filter_design` (finding 253)
+//! and `get_window_simd_ultra` (finding 254), which have no copy here.
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
@@ -95,4 +102,6 @@ pub mod parallel_filtering_v2;
 pub mod resampling;
 pub mod savgol;
 pub mod spectral;
+pub mod time_frequency;
+pub mod wiener;
 pub mod window;
