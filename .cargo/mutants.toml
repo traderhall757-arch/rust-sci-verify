@@ -161,20 +161,20 @@ exclude_re = [
   # The stopping test `ds.abs() <= EPS || (ds.abs() < 1e-8 && ds.abs() >
   # 0.5 * last)` (21, 28, 41, 60, 66): these mutants stop one step later or
   # at the 200-step limit, when the iterate is already at the root to
-  # rounding; in invbetai the ones not listed here or below are caught.
+  # rounding.
   # reason: equivalent, the loop stops later with the same result.
   'crates/puruspe-fix/src/lib\.rs:\d+:(21: replace <= with <|41: replace < with <=|60: replace > with >=) in (invbetai|invgammp)$',
   # reason: equivalent, the loop stops later with the same result.
   'crates/puruspe-fix/src/lib\.rs:\d+:(28: replace \|\| with &&|41: replace < with ==|60: replace > with ==|66: replace \* with (\+|/)) in invgammp$',
-  # The same three in invbetai. They switch off the second half of the test,
-  # so the loop goes on among the rounding errors of G and ends on another
-  # double near the root. Against mpmath neither is better: of 120 random
-  # points chosen among 150,000 (the 60 where the two differ most and 60
-  # others), the unchanged code is worse at 46 and the mutants at 74, with
-  # the largest error at the unchanged code (108 times the spacing of the
-  # doubles in x, the mutants 73).
+  # The same in invbetai: the loop stops one step sooner or later, or goes on
+  # among the rounding errors of G, and may end on another double near the
+  # root. Against mpmath neither is better. For `&&`, `<` and `+` each, 120 of
+  # 150,000 random points (the 60 where the two differ most and 60 others):
+  # the worst errors were 161, 50 and 93 times the spacing of the doubles
+  # with the mutant and 343, 54 and 82 times without it, and the mutant was
+  # the worse one at 71, 59 and 70 points. `==` and `/` never hold, like `+`.
   # reason: ends on another double at the same rounding level, no more and no less accurate.
-  'crates/puruspe-fix/src/lib\.rs:\d+:(41: replace < with ==|60: replace > with ==|66: replace \* with /) in invbetai$',
+  'crates/puruspe-fix/src/lib\.rs:\d+:(28: replace \|\| with &&|41: replace < with ==|60: replace > with (==|<)|66: replace \* with (\+|/)) in invbetai$',
   # betaiapprox's limits `max(10 sd, ex + 5 sd)` above the mean (`*` at
   # column 42) and `min(-10 sd, ex - 5 sd)` below it (`-` at 39, `*` at 46).
   # betai uses the quadrature only within 5 standard deviations of the mean,
@@ -283,7 +283,7 @@ exclude_re = [
   'crates/statrs-fix/src/function/gamma\.rs:163:(10: replace < with <=|14: replace \+ with \*) in checked_gamma_lr$',
   # reason: chooses between two methods that give the same verdicts (above).
   'crates/statrs-fix/src/function/gamma\.rs:22[34]:(10|14): replace < with <= in checked_gamma_ur$',
-  # The convergence tests of gamma_series (`term < sum * EPS`), gamma_cf
+  # The convergence tests of gamma_series_sum (`term < sum * EPS`), gamma_cf
   # (`(del - 1).abs() < EPS`) and gamma_ur_small_a (`t.abs() < sum.abs() *
   # EPS`), and gamma_cf's Lentz guards against division by zero
   # (`d.abs() < tiny`, `c.abs() < tiny`, which fire only on exact
@@ -293,7 +293,7 @@ exclude_re = [
   # exactly 1). CI's run of every mutant over all reference checks found no
   # change in any verdict or bound.
   # reason: equivalent, the loops stop later with the same result.
-  'crates/statrs-fix/src/function/gamma\.rs:(253:17|274:20|278:20|284:30|306:20): replace < with (<=|==) in (gamma_series|gamma_cf|gamma_ur_small_a)$',
+  'crates/statrs-fix/src/function/gamma\.rs:(253:17|274:20|278:20|284:30|306:20): replace < with (<=|==) in (gamma_series_sum|gamma_cf|gamma_ur_small_a)$',
   # gamma_cf's `tiny = MIN_POSITIVE / EPS` only feeds the Lentz start c = 1 /
   # tiny and the guards above. With `%` tiny is MIN_POSITIVE (2^-1022), with
   # `*` it is the smallest subnormal and c starts at +inf; either way the

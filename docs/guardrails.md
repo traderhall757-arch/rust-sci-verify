@@ -29,7 +29,12 @@ fails on it ("caught"). Mutants that do not compile ("unviable") are ignored.
   mutant in `.cargo/mutants.toml` with a `# reason:` comment, typically because
   the mutant does not change behaviour so no test could catch it. The
   `guardrails` job checks that every exclusion has a reason, and every change
-  to the file is a "Checks changed" item.
+  to the file is a "Checks changed" item. The `mutants` job also fails if an
+  exclusion matches no mutant any more: many name a line, and when a pull
+  request moves that line the exclusion stops fitting, while the mutant is
+  not tried again until the weekly run (part 148 found four exclusions with
+  eight such mutants). An exclusion with several lines passes while one still
+  fits; the weekly run shows the others.
 - **Weekly full run:** fails if the score over all code is below 95%, or if any
   mutant has no result. How it is split: below.
 - **Which tests run:** every test that links the mutated code, because
