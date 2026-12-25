@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`function::logistic::logit`)
 - **Severity:** low (the relative error reaches 0.5, but the absolute error is never above 2.9e-16; SciPy 1.18.1 is exact on the same inputs)
-- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1, 3, 4 and 5 were done in parts 63d and 72 (2026-12-11 and 2026-12-12; the owner overruled the part 63 pass in part 72, "Overrule all three"); part 92 added the `logit` dataset, whose mpmath route is tested in `reference/tests/test_functions.py` (step 2), and the `logit` check to `check-statrs`, so the expected failures now cite it
+- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1, 3, 4 and 5 were done in parts 63d and 72 (2026-12-11 and 2026-12-12; the owner overruled the part 63 pass in part 72, "Overrule all three"); part 92 added the `logit` dataset, whose mpmath route is tested in `reference/tests/test_functions.py` (step 2), and the `logit` check to `check-statrs`, so the expected failures now cite it. Fixed in `crates/statrs-fix` by [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch) (part 121, 2026-12-25; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** p near 1/2. The relative error is above 1e-13 when |p - 1/2| is below about 2.6e-4 and above 1e-6 when it is below about 2.6e-11; at most 3.2e-14 when |p - 1/2| is above 1e-3.
 
 ## Reproduction
@@ -42,6 +42,14 @@ logit(7.5e-1) = 1.0986122886681098e0
 Relative errors: 0.5, 2.2e-16, 2.0e-12, 2.2e-9, 4.1e-14 and 0. The mpmath value is
 log(p / (1 - p)) at 50 and 100 digits; the second route log1p(2p - 1) - log1p(1 - 2p)
 agrees to at least 39 digits at every row, and SciPy agrees within one ulp.
+
+## Fix
+
+Part 121 (2026-12-25), [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch): for p in [1/4, 3/4] `logit` is ln(1 + (2p - 1) / (1 - p)) through `ln_1p`; 2p - 1 is exact there (Sterbenz's lemma). Elsewhere nothing changes.
+
+- **Dataset** ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): all 40 failing points of `logit` pass. Worst error 2.6e-16.
+- **Off the grid:** 5,800 random p, 3,000 of them near 1/2 (numpy `default_rng(12110)`): worst 3.0e-16; statrs is beyond 1e-13 at 1,851. At 24 of the 351 grid points the last digit is one worse than before.
+- **Speed:** 6.7 ns a call instead of 5.6.
 
 ## Notes
 

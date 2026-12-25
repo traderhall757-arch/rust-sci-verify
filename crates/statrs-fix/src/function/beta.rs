@@ -3,9 +3,9 @@
 //! BGRAT for one small and one large shape, Temme's uniform expansion
 //! (BASYM) for both shapes large, and an entry that takes x and 1 - x
 //! separately for the distributions that know 1 - x better than a rounded
-//! difference (findings 019, 010, 021, 067 and 070); and its inverse
+//! difference (findings 019, 010, 021, 067 and 070); its inverse
 //! `inv_beta_reg`, solved to full relative accuracy in both x and 1 - x
-//! (finding 020).
+//! (finding 020); and the complete `beta` and `ln_beta` (115 and 139).
 
 use crate::function::{erf, gamma};
 use statrs::function::beta::BetaFuncError;
@@ -992,4 +992,169 @@ fn inv_beta_reg_start(a: f64, b: f64, p: f64, ln_p: f64, ln_a_beta: f64) -> f64 
             }
         }
     }
+}
+
+// Part 121 of the project (patch 0002); at the end of the file, so that the line numbers in
+// `.cargo/mutants.toml` stay.
+
+/// Computes the natural logarithm
+/// of the beta function
+/// where `a` is the first beta parameter
+/// and `b` is the second beta parameter
+/// and `a > 0`, `b > 0`.
+///
+/// # Panics
+///
+/// if `a <= 0.0` or `b <= 0.0`
+#[rustfmt::skip]
+pub fn ln_beta(a: f64, b: f64) -> f64 {
+    checked_ln_beta(a, b).unwrap()
+}
+
+/// Computes the natural logarithm
+/// of the beta function
+/// where `a` is the first beta parameter
+/// and `b` is the second beta parameter
+/// and `a > 0`, `b > 0`.
+///
+/// Verified accuracy: against mpmath, a relative error of at most 1e-13
+/// where `|ln B(a, b)| >= 0.002`, over the whole range of `f64`, and an
+/// absolute error of at most 5e-15 where `ln B(a, b)` is closer to 0 (3e-16
+/// of its value for `a` and `b` in `[3/4, 5/4]`).
+///
+/// # Errors
+///
+/// if `a <= 0.0` or `b <= 0.0`
+#[rustfmt::skip]
+pub fn checked_ln_beta(a: f64, b: f64) -> Result<f64, BetaFuncError> {
+    if a <= 0.0 {
+        Err(BetaFuncError::ANotGreaterThanZero)
+    } else if b <= 0.0 {
+        Err(BetaFuncError::BNotGreaterThanZero)
+    } else {
+        Ok(ln_beta_unchecked(a, b))
+    }
+}
+
+/// Computes the beta function
+/// where `a` is the first beta parameter
+/// and `b` is the second beta parameter.
+///
+///
+/// # Panics
+///
+/// if `a <= 0.0` or `b <= 0.0`
+#[rustfmt::skip]
+pub fn beta(a: f64, b: f64) -> f64 {
+    checked_beta(a, b).unwrap()
+}
+
+/// Computes the beta function
+/// where `a` is the first beta parameter
+/// and `b` is the second beta parameter.
+///
+/// Verified accuracy: against mpmath, a relative error of at most 1e-14 over
+/// the whole range of `f64` (below the smallest normal double, of that).
+///
+/// # Errors
+///
+/// if `a <= 0.0` or `b <= 0.0`
+#[rustfmt::skip]
+pub fn checked_beta(a: f64, b: f64) -> Result<f64, BetaFuncError> {
+    if a <= 0.0 {
+        Err(BetaFuncError::ANotGreaterThanZero)
+    } else if b <= 0.0 {
+        Err(BetaFuncError::BNotGreaterThanZero)
+    } else {
+        let (p, q) = beta_factors(a, b);
+        Ok(p * q)
+    }
+}
+
+/// `ln B(a, b)` for `a, b > 0`, never as a difference of large logarithms:
+///
+/// - for `a` and `b` in `[3/4, 5/4]`, where `ln B` has a zero at
+///   `a = b = 1`, from `ln_beta_near_one`;
+/// - for the smaller argument `a <= 1/2` as `ln(a B(a, b)) - ln a`, also
+///   where `B` overflows;
+/// - elsewhere the logarithm of `beta_factors`, and where that is not a
+///   normal number, for `a <= b` and `r = a / b`,
+///   `a ln(r / (1 + r)) - (b - 1/2) ln(1 + r) - ln R(a) + mu(b) - mu(a + b)`
+///   (Stirling's formula DLMF 5.11.1 for `Gamma(b) / Gamma(a + b)`, with
+///   `R` from `gamma::rgamma_scaled` and `mu` its remainder). There
+///   `ln B < -700`, so `b > 500`, and the large terms have the same sign.
+#[rustfmt::skip]
+fn ln_beta_unchecked(a: f64, b: f64) -> f64 {
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    if b == f64::INFINITY && !a.is_nan() {
+        return f64::NEG_INFINITY;
+    }
+    let near_one = 0.75..=1.25;
+    if near_one.contains(&a) && near_one.contains(&b) {
+        return ln_beta_near_one(a - 1.0, b - 1.0);
+    }
+    if a <= 0.5 {
+        return ln_a_beta_small_a(a, b) - a.ln();
+    }
+    let (p, q) = beta_factors(a, b);
+    if (p * q).is_normal() {
+        return (p * q).ln();
+    }
+    let r = a / b;
+    let l = r.ln_1p();
+    a * (r.ln() - l) - (b - 0.5) * l - gamma::rgamma_scaled(a).ln()
+        + (gamma::ln_gamma_stirling_rest(b) - gamma::ln_gamma_stirling_rest(a + b))
+}
+
+/// `ln B(1 + s, 1 + t)` for `|s|, |t| <= 1/4`, where `1 + s` and `1 + t`
+/// are `f64`s, to full relative accuracy next to the zero at `s = t = 0`.
+/// With `ln Gamma(2 + z) = sum_k c_k z^k`
+/// (DLMF 5.7.3) and `Gamma(z + 1) = z Gamma(z)` (DLMF 5.5.1) it is
+///
+/// `-ln((1 + s) (1 + t)) - sum_(k>=2) c_k q_k`, `q_k = (s + t)^k - s^k - t^k`,
+///
+/// where the terms in `c_1` have cancelled exactly. Each `q_k` is `s t`
+/// times `p_k`, with `p_2 = 2` and
+/// `p_(k+1) = (s + t) p_k + s^(k-1) + t^(k-1)`.
+#[rustfmt::skip]
+fn ln_beta_near_one(s: f64, t: f64) -> f64 {
+    // Exact: a multiple of 2^-53 of size at most 1/2, as s and t are.
+    let h = s + t;
+    let (mut s_pow, mut t_pow) = (s, t);
+    let mut p = 2.0;
+    let mut sum = 0.0;
+    for &c in &gamma::LN_GAMMA_NEAR_TWO[1..] {
+        sum += c * p;
+        p = h * p + (s_pow + t_pow);
+        s_pow *= s;
+        t_pow *= t;
+    }
+    -(h + s * t).ln_1p() - s * t * sum
+}
+
+/// `B(a, b)` for `a, b > 0` as a product of two factors, neither of which
+/// underflows where `1 / B(a, b)` is finite. With `c = a + b`,
+///
+/// `B(a, b) = (a / c)^a (b / c)^b / (R(a) R(b) / R(c))`
+///
+/// (`beta_power_terms` at `x = a / c`), where no large terms cancel. The
+/// power magnifies the rounding error of `w = a / c` by `a`, so it is put
+/// back: `(a / c)^a = w^a exp(a - w c)` up to the square of that error,
+/// with `a - w c` from a fused multiply-add and the rounding error of `c`.
+#[rustfmt::skip]
+pub(crate) fn beta_factors(a: f64, b: f64) -> (f64, f64) {
+    let (a, b) = if a <= b { (a, b) } else { (b, a) };
+    let (c, c_err) = sum_and_error(a, b);
+    if c == f64::INFINITY {
+        // Both arguments are above 1e291 (or one is infinite).
+        return (0.0, 0.0);
+    }
+    let power = |z: f64| {
+        // z / c can underflow to 0, but (z / c)^z is then 1 to rounding.
+        let w = (z / c).max(f64::from_bits(1));
+        let rest = w.mul_add(-c, z) - w * c_err;
+        // The limit only matters where w^z is 0 (0 times infinity is NaN).
+        w.powf(z) * rest.min(700.0).exp()
+    };
+    (power(a) / beta_power_scale(a, b), power(b))
 }

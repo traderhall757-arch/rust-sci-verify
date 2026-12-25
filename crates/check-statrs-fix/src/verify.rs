@@ -11,7 +11,7 @@ use statrs_fix::distribution::{
     FisherSnedecor, Gamma, Hypergeometric, InverseGamma, LogNormal, NegativeBinomial, Normal,
     Poisson, StudentsT, normal,
 };
-use statrs_fix::function::{beta, erf, gamma};
+use statrs_fix::function::{beta, erf, factorial, gamma, logistic};
 use statrs_fix::stats_tests::chisquare::chisquare;
 use statrs_fix::stats_tests::mannwhitneyu::mannwhitneyu;
 use statrs_fix::stats_tests::skewtest::skewtest;
@@ -248,6 +248,44 @@ fn fewer_draws() -> Dataset {
     data.header.grid = format!(
         "the points of the {name} grid with fewer than 1e6 draws, {} of its points (the 27 \
          points at n = 1e6 make statrs's sf add a million terms per call). The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+/// The points of the gammaln dataset where Gamma(x) is positive or x is a pole,
+/// as in `crates/check-statrs/src/verify.rs`: `ln_gamma` is documented as the
+/// logarithm of Gamma, not of |Gamma|.
+fn gamma_not_negative() -> Dataset {
+    let mut data =
+        Dataset::load(&workspace_root(), "gammaln").unwrap_or_else(|e| panic!("gammaln: {e}"));
+    data.points.retain(|p| {
+        let x = p.scalar("x");
+        x > 0.0 || p.tags.contains(&harness::Tag::Pole) || x.floor().rem_euclid(2.0) == 0.0
+    });
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points of the gammaln grid where Gamma(x) > 0 or x is a pole, {} of its points \
+         (statrs's ln_gamma is the logarithm of Gamma, not of |Gamma|). The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+/// The points of the binom dataset with whole n and k from 0 to 1e18, as in
+/// `crates/check-statrs/src/verify.rs`: `binomial` takes `u64` arguments.
+fn whole_binom() -> Dataset {
+    let mut data =
+        Dataset::load(&workspace_root(), "binom").unwrap_or_else(|e| panic!("binom: {e}"));
+    let fits = |v: f64| v.fract() == 0.0 && (0.0..=1e18).contains(&v);
+    data.points
+        .retain(|p| fits(p.scalar("n")) && fits(p.scalar("k")));
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points of the binom grid with whole n and k from 0 to 1e18, {} of its points \
+         (statrs's binomial takes u64 arguments). The full grid: {}",
         data.points.len(),
         data.header.grid
     );
@@ -936,6 +974,100 @@ fn statrs_fix_matches_reference() {
         .run(|p| {
             dog.time(|| Outcome::scalar(bernoulli(p.scalar("p")).ln_pmf(count(p.scalar("k")))))
         }),
+        // Part 121 (patch 0002): six special functions, and the
+        // hypergeometric pmf, which is made of binomial coefficients.
+        Check {
+            function: "statrs_fix::function::beta::ln_beta",
+            dataset: "betaln",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(beta::ln_beta(p.scalar("a"), p.scalar("b"))))),
+        Check {
+            function: "statrs_fix::function::beta::beta",
+            dataset: "beta",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(beta::beta(p.scalar("a"), p.scalar("b"))))),
+        Check {
+            function: "statrs_fix::function::factorial::binomial",
+            dataset: "binom",
+            expected: &[],
+        }
+        .run_on(whole_binom(), |p| {
+            dog.time(|| {
+                Outcome::scalar(factorial::binomial(
+                    count(p.scalar("n")),
+                    count(p.scalar("k")),
+                ))
+            })
+        }),
+        Check {
+            function: "statrs_fix::function::logistic::logistic",
+            dataset: "expit",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(logistic::logistic(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::function::logistic::logit",
+            dataset: "logit",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(logistic::logit(p.scalar("p"))))),
+        Check {
+            function: "statrs_fix::function::gamma::ln_gamma",
+            dataset: "gammaln",
+            expected: &[Expected {
+                finding: "030-statrs-ln-gamma",
+                points: expected::LN_GAMMA,
+            }],
+        }
+        .run_on(gamma_not_negative(), |p| {
+            dog.time(|| Outcome::scalar(gamma::ln_gamma(p.scalar("x"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::Hypergeometric::pmf",
+            dataset: "hypergeom_pmf",
+            expected: &[Expected {
+                finding: "052-statrs-hypergeometric",
+                points: expected::HYPERGEOM_PMF,
+            }],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(hypergeometric(p).pmf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::function::beta::checked_ln_beta",
+            dataset: "betaln",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(
+                || match beta::checked_ln_beta(p.scalar("a"), p.scalar("b")) {
+                    Ok(v) => Outcome::scalar(v),
+                    Err(e) => Outcome::Error(format!("{e:?}")),
+                },
+            )
+        }),
+        Check {
+            function: "statrs_fix::function::beta::checked_beta",
+            dataset: "beta",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| match beta::checked_beta(p.scalar("a"), p.scalar("b")) {
+                Ok(v) => Outcome::scalar(v),
+                Err(e) => Outcome::Error(format!("{e:?}")),
+            })
+        }),
+        Check {
+            function: "statrs_fix::function::logistic::checked_logit",
+            dataset: "logit",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                logistic::checked_logit(p.scalar("p"))
+                    .map_or_else(|| Outcome::Error("None".into()), Outcome::scalar)
+            })
+        }),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -955,6 +1087,10 @@ fn statrs_fix_matches_reference() {
         8e-14, 8e-14, 6e-14, 8e-14,
         // Part 79: the binomial and Bernoulli pmf and log pmf.
         6e-14, 3e-16, 3e-14, 2e-16,
+        // Part 121: ln_beta (its worst point is where ln B is 0.0024), beta,
+        // binomial, logistic, logit, ln_gamma and the hypergeometric pmf.
+        8e-14, 3e-15, 7e-16, 3e-16, 3e-16, 3e-14, 1e-15, // Their `checked_` forms.
+        8e-14, 3e-15, 3e-16,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -998,6 +1134,57 @@ fn agree_where_unchanged() {
         a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
     }
 
+    // `ln_gamma` for every x that is not subnormal, on both sides of 1/2.
+    for x in [
+        f64::NAN,
+        0.0,
+        -0.0,
+        f64::MIN_POSITIVE,
+        1e-300,
+        1e-5,
+        0.3,
+        0.5,
+        0.7,
+        1.0,
+        5.5,
+        1e10,
+        1e306,
+        -0.5,
+        -1.5,
+        -1e-310,
+    ] {
+        assert!(
+            same(gamma::ln_gamma(x), statrs::function::gamma::ln_gamma(x)),
+            "ln_gamma({x})"
+        );
+    }
+    // `logistic` from -705 up (at -705 the two forms differ in the last bit)
+    // and `logit` away from 1/2, with its errors.
+    for x in [f64::NAN, -705.0, -700.0, -1.0, 0.0, 1.0, 800.0] {
+        assert!(
+            same(
+                logistic::logistic(x),
+                statrs::function::logistic::logistic(x)
+            ),
+            "logistic({x})"
+        );
+    }
+    for p in [0.0, 1e-300, 0.1, 0.24, 0.76, 0.9, 1.0] {
+        assert!(
+            same(logistic::logit(p), statrs::function::logistic::logit(p)),
+            "logit({p})"
+        );
+    }
+    for p in [-1.0, -5e-324, 1.0000000000000002, f64::NAN] {
+        assert_eq!(logistic::checked_logit(p), None, "logit({p})");
+    }
+    // The errors of the complete beta function.
+    for (a, b) in [(0.0, 1.0), (-1.0, 1.0), (1.0, 0.0), (1.0, -1.0), (0.0, 0.0)] {
+        let up = statrs::function::beta::checked_beta(a, b);
+        assert!(up.is_err());
+        assert_eq!(beta::checked_beta(a, b), up, "beta({a}, {b})");
+        assert_eq!(beta::checked_ln_beta(a, b), up, "ln_beta({a}, {b})");
+    }
     // Special values of erf and erfc, and erf's two series below 0.5.
     for x in [
         f64::NAN,
@@ -1447,6 +1634,11 @@ fn agree_where_unchanged() {
                 assert!(
                     same(fix.cdf(x), up.cdf(x)) && same(fix.sf(x), up.sf(x)),
                     "Hypergeometric({n}, {k}, {d}) at {x}"
+                );
+                // Above the draws `ln_pmf` panics in a debug build (finding 071).
+                assert!(
+                    x > d || same(fix.ln_pmf(x), up.ln_pmf(x)),
+                    "Hypergeometric({n}, {k}, {d}) ln_pmf at {x}"
                 );
             }
         }
@@ -2539,6 +2731,183 @@ fn binomial_pmf_low_order_terms() {
         assert!(
             (got - ln_pmf).abs() <= 5e-17 * ln_pmf.abs(),
             "Binomial({p}, {n}).ln_pmf({k}) = {got:e}, want {ln_pmf:e}"
+        );
+    }
+}
+
+/// The complete beta function and its logarithm (patch 0002) beyond the
+/// reference grid: next to the zero of ln B at (1, 1) on both sides, both
+/// arguments large (where the rounding error of a + b counts, up to
+/// 5.7e-14, and has to enter with the right sign), a tiny argument with a huge
+/// one, results that are subnormal, and arguments whose sum overflows. True
+/// values from the reference generator's `_mp_betaln` (mpmath at 50 digits),
+/// both orders of the arguments.
+#[test]
+fn complete_beta_beyond_the_grid() {
+    let dog = Watchdog::start("complete_beta_beyond_the_grid");
+    let close = |got: f64, want: f64, bound: f64| {
+        got.to_bits() == want.to_bits() || (got / want - 1.0).abs() <= bound
+    };
+    for (a, b, want, bound) in [
+        (1.0, 1.0000000001, -1.000000082690371e-10, 4e-16),
+        (1.125, 0.90625, -0.011852701550434119, 4e-16),
+        (0.875, 1.1875, -0.023470407290542354, 4e-16),
+        (1.25, 0.75, 0.1050091150094822, 4e-16),
+        (1.25, 1.25, -0.4812265433165455, 4e-16),
+        (0.9999, 1.0002, -0.0000999621040556413, 4e-16),
+        (0.8, 1.1, 0.14117151306308107, 4e-16),
+        (0.75, 9.5, -1.4754092992474824, 2e-15),
+        (0.5625, 8.6875, -0.7432828555915901, 8e-15),
+        (520.0, 560.0, -749.7373990191131, 4e-16),
+        (550.0, 1e4, -2162.2963409259014, 4e-16),
+        (0.6, f64::MAX, -425.47139387796116, 4e-16),
+        (1.0, f64::MAX, -709.782712893384, 4e-16),
+        (1e300, f64::MAX, -2.0007184997951635e301, 4e-16),
+        (1.0, f64::INFINITY, f64::NEG_INFINITY, 0.0),
+        (0.25, f64::INFINITY, f64::NEG_INFINITY, 0.0),
+        (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, 0.0),
+    ] {
+        for (a, b) in [(a, b), (b, a)] {
+            let got = dog.time(|| beta::ln_beta(a, b));
+            assert!(
+                close(got, want, bound),
+                "ln_beta({a}, {b}) = {got:e}, not {want:e}"
+            );
+        }
+    }
+    for (a, b, want) in [
+        (
+            478.1384517816433,
+            345.78371989444537,
+            7.238203661303386e-245,
+        ),
+        (
+            518.8022495604989,
+            416.7164381422552,
+            1.0517971418128001e-280,
+        ),
+        (
+            259.2162394219399,
+            485.59896197859706,
+            1.7948624261546416e-210,
+        ),
+        (
+            340.2678829223271,
+            222.01429398522322,
+            3.253387552498244e-165,
+        ),
+        (4e-301, 1e73, 2.5e300),
+        (2e-17, 1e308, 49999999999999286.65),
+        (17.3, 1e17, 3.8642184906590298e-281),
+        (1.02, 1e300, 9.888442032639011e-307),
+        (1e20, 1.3e20, 0.0),
+        (1e300, f64::MAX, 0.0),
+        (1.0, f64::INFINITY, 0.0),
+        (3e-309, 1e-308, f64::INFINITY),
+    ] {
+        for (a, b) in [(a, b), (b, a)] {
+            let got = dog.time(|| beta::beta(a, b));
+            assert!(
+                close(got, want, 1e-15),
+                "beta({a}, {b}) = {got:e}, not {want:e}"
+            );
+        }
+    }
+    // Subnormal: judged by the distance in units of the last place.
+    for (a, b, want) in [
+        (500.0, 560.0, 6.829e-320_f64),
+        (511.5, 511.5, 1.74422570019466e-309),
+        (1.0, 1e308, 1e-308),
+    ] {
+        let got = beta::beta(a, b);
+        assert!(
+            got.to_bits().abs_diff(want.to_bits()) <= 1,
+            "beta({a}, {b}) = {got:e}, not {want:e}"
+        );
+    }
+    for (a, b) in [(f64::NAN, 1.0), (1.0, f64::NAN), (f64::INFINITY, f64::NAN)] {
+        assert!(beta::beta(a, b).is_nan() && beta::ln_beta(a, b).is_nan());
+    }
+}
+
+/// `binomial` (patch 0002) against exact integers (Python's `math.comb`):
+/// equal below 2^53, within 4e-15 above, on both sides of the switch from
+/// integers to the beta function, for k close to n (a loop over k would
+/// never end) and at the edge of overflow.
+#[test]
+fn binomial_beyond_the_grid() {
+    let dog = Watchdog::start("binomial_beyond_the_grid");
+    let e18 = 1_000_000_000_000_000_000;
+    // Pascal's rule in integers, for every coefficient below 2^53 up to n = 100.
+    let mut row = vec![1_u64];
+    for n in 1..=100_u64 {
+        let inner = row.windows(2).map(|w| w[0].saturating_add(w[1]));
+        row = std::iter::once(1).chain(inner).chain([1]).collect();
+        for (k, &c) in (0..).zip(&row) {
+            if c < 1 << 53 {
+                #[expect(clippy::cast_precision_loss, reason = "below 2^53")]
+                let want = c as f64;
+                let got = dog.time(|| factorial::binomial(n, k));
+                assert_eq!(got.to_bits(), want.to_bits(), "C({n}, {k})");
+            }
+        }
+    }
+    for (n, k, want) in [
+        (3, 4, 0.0),
+        (0, u64::MAX, 0.0),
+        (1000, 5, 8250291250200.0),
+        (1 << 53, (1 << 53) - 1, 9007199254740992.0),
+        (e18, e18 - 1, 1e18),
+        (e18, e18, 1.0),
+        (u64::MAX, u64::MAX, 1.0),
+        (1030, 515, f64::INFINITY),
+        (u64::MAX, u64::MAX / 2, f64::INFINITY),
+        (u64::MAX, u64::MAX / 3, f64::INFINITY),
+    ] {
+        let got = dog.time(|| factorial::binomial(n, k));
+        assert_eq!(got.to_bits(), f64::to_bits(want), "C({n}, {k}) = {got:e}");
+    }
+    for (n, k, want) in [
+        (57, 28, 1.503363324977052e16),
+        (67, 33, 1.4226520737620287e19),
+        (100, 50, 1.008913445455642e29),
+        (170, 85, 9.144841845131556e49),
+        (1_000_000_000_000_000, 3, 1.6666666666666617e44),
+        (u64::MAX, 2, 1.7014118346046923e38),
+        (e18 / 2, 17, 2.144971660114685e286),
+        (1029, 514, 1.429820686498904e308),
+    ] {
+        for k in [k, n - k] {
+            let got = dog.time(|| factorial::binomial(n, k));
+            assert!(
+                (got / want - 1.0).abs() <= 4e-15,
+                "C({n}, {k}) = {got:e}, not {want:e}"
+            );
+        }
+    }
+}
+
+/// The small faults of patch 0002: subnormal arguments of `ln_gamma`,
+/// subnormal results of `logistic`, and `logit` one ulp from 1/2. True values
+/// from mpmath at 50 digits.
+#[test]
+fn ln_gamma_logistic_logit_beyond_the_grid() {
+    for (got, want) in [
+        (gamma::ln_gamma(5e-324), 744.4400719213812),
+        (gamma::ln_gamma(1e-320), 736.8272408909739),
+        (gamma::ln_gamma(1e-310), 713.8013788281542),
+        (logistic::logistic(-705.5), 4.029424449153154e-307),
+        (logistic::logistic(-709.8), 5.467348342354229e-309),
+        (logistic::logistic(-720.0), 2.03223080242e-313),
+        (logistic::logistic(-745.0), 5e-324),
+        (logistic::logistic(-746.0), 0.0),
+        (logistic::logit(0.49999999999999994), -2.220446049250313e-16),
+        (logistic::logit(0.5000000000000001), 4.440892098500626e-16),
+        (logistic::logit(0.500000000001), 3.999911513119514e-12),
+    ] {
+        assert!(
+            got.to_bits().abs_diff(f64::to_bits(want)) <= 1,
+            "{got:e}, not {want:e}"
         );
     }
 }

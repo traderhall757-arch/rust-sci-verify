@@ -2,7 +2,8 @@
 //! (`0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch`, one
 //! patch in seven parts; until part 79 it was a series of six patches, kept
 //! in git history at `07120f4`, and part N below was patch 000N, as some
-//! comments still call it), so the
+//! comments still call it), and, on top of it, part 121 of the project,
+//! `0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch`, so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/004-statrs-erfc.md`, `findings/009-statrs-normal.md`,
 //! `findings/010-statrs-students-t.md`, `findings/011-statrs-students-t-inverse-cdf.md`, `findings/012-statrs-gamma-cdf.md`,
@@ -12,7 +13,11 @@
 //! `findings/035-statrs-chi-cdf.md`, `findings/039-statrs-log-normal.md` and
 //! `findings/050-statrs-mannwhitneyu.md`, `findings/066-statrs-poisson-inverse-cdf.md`,
 //! `findings/067-statrs-binomial.md` and
-//! `findings/070-statrs-negative-binomial.md`.
+//! `findings/070-statrs-negative-binomial.md`; for the second patch
+//! `findings/084-statrs-logistic.md`, `findings/115-statrs-ln-beta.md`,
+//! `findings/139-statrs-beta.md`, `findings/142-statrs-logit-near-half.md`,
+//! `findings/150-statrs-ln-gamma-subnormal.md` and
+//! `findings/153-statrs-binomial.md`.
 //!
 //! Part 1 changes `erf_impl`'s interval constants (`erf` and `erfc`),
 //! `digamma`, the p-values of `ttest_onesample`, `chisquare` and
@@ -47,7 +52,18 @@
 //! remainder `stirling_remainder`, the deviance `deviance` and `two_sum` in
 //! `distribution::internal`); `Bernoulli`'s `pmf` and `ln_pmf` call them.
 //! This crate also copies `Binomial::p`, which
-//! the checks use. `Normal`,
+//! the checks use.
+//!
+//! The second patch gives `beta` and `ln_beta` (and their `checked_` forms)
+//! the prefactor of part 3 instead of a difference of log-gammas (the
+//! private `ln_beta_unchecked`, `ln_beta_near_one` and `beta_factors`), forms
+//! `binomial` in integers below 2^53 and from `beta_factors` above, and
+//! changes `logistic` below -705, `logit` for p in [1/4, 3/4] and
+//! `ln_gamma` for subnormal x. `Hypergeometric::pmf` is 0 above its support,
+//! because its coefficients overflow now where they should; its `ln_pmf` is
+//! unchanged. Every other function that calls these gets their new values.
+//!
+//! `Normal`,
 //! `LogNormal` (their `new`, `cdf`, `sf`, `min` and `max`, and `Normal`'s
 //! `standard`, `default`, `cdf_unchecked` and `sf_unchecked`), `Gamma`,
 //! `ChiSquared`, `Erlang`, `InverseGamma`, `Chi`, `Poisson`, the other
@@ -120,7 +136,12 @@
 //! the deviance from the series of DLMF 4.6.4 where its arguments are
 //! close, and Knuth's two-sum (TAOCP vol. 2, 4.2.2) to carry the sums in two
 //! doubles; not from R's `dbinom` (GPL). The discrete
-//! search is written from the definition of the quantile. No code is copied from
+//! search is written from the definition of the quantile. The second patch's
+//! `beta` is DiDonato and Morris's BRCOMP at x = a / (a + b) (as part 3),
+//! `ln_beta` also has the series DLMF 5.7.3 and Stirling's formula DLMF 5.11.1,
+//! and `binomial` is DLMF 1.2.1 and 5.12.1. `ln_gamma` is statrs's own Lanczos
+//! sum (Pugh, "An Analysis of the Lanczos Gamma Approximation", 2004), with
+//! the first term of DLMF 5.7.3 for subnormal x. No code is copied from
 //! any other library. The
 //! `prec` module is glue written here, not copied. `scripts/check_fixes.py`
 //! (CI) checks that the copies equal the patched upstream source, so the
@@ -128,7 +149,8 @@
 //!
 //! **Verified accuracy** (relative error against mpmath; reports in
 //! `reports/statrs-fix-0.1.0.md`): no reference point is crate wrong except
-//! the 49 `skewtest` points of finding 029, 3 `Chi::cdf` points of
+//! 39 of `ln_gamma` (its poles and next to its zeros, finding 030), 188 of
+//! `Hypergeometric::pmf` where a coefficient overflows (finding 052), the 49 `skewtest` points of finding 029, 3 `Chi::cdf` points of
 //! finding 035, the discrete quantiles at q = 5e-324 (19 points, finding
 //! 066: a cdf rounded to doubles reaches 5e-324 where the true cdf is
 //! still at 2.5e-324, so no search on a double cdf can place them), at
@@ -156,7 +178,10 @@
 //! points), the `StudentsT` quantile 7.5e-14 (513 points), the
 //! `FisherSnedecor` quantile 5.8e-14 (1620 points), and every discrete
 //! quantile that is
-//! not listed exact. Shapes
+//! not listed exact, `beta` 2.1e-15, `ln_beta` 7.6e-14 where ln B is 0.0024
+//! and 9.9e-15 elsewhere, `binomial` 6.0e-16, `logistic` 2.2e-16, `logit`
+//! 2.6e-16, `ln_gamma` 2.9e-14 and `Hypergeometric::pmf` 9.6e-16 where they are
+//! not listed. Shapes
 //! above 1e5 are checked off the grid only (finding 019, "Fix": 1.9e-13 on
 //! 400 random points to 3.2e6). CI keeps
 //! each below the bound in `crates/check-statrs-fix/src/verify.rs`.

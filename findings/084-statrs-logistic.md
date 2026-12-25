@@ -3,7 +3,7 @@
 - **Crate / version:** statrs 0.19.1 (`statrs::function::logistic::logistic`)
 - **Severity:** low (only results below the smallest normal double, 2.2e-308, are affected;
   wrong under this repository's error metric, see `docs/conventions.md`)
-- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1, 3, 4 and 5 were done in part 63 (2026-12-11); part 92 added the `expit` dataset, whose mpmath route is tested in `reference/tests/test_functions.py` (step 2), and the `logistic` check to `check-statrs`, so the expected failures now cite it
+- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1, 3, 4 and 5 were done in part 63 (2026-12-11); part 92 added the `expit` dataset, whose mpmath route is tested in `reference/tests/test_functions.py` (step 2), and the `logistic` check to `check-statrs`, so the expected failures now cite it. Fixed in `crates/statrs-fix` by [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch) (part 121, 2026-12-25; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** x < -709.78, where 1/(1+e^-x) is subnormal down to x = -745.13; error
   above the tolerance 1e-13 for x in about (-738.3, -709.78), above 1e-6 in about (-722.2, -709.78).
 
@@ -29,6 +29,14 @@ Output: 1.2168e-308, 0e0, 0e0.
 
 mpmath 1/(1+exp(-x)) at 50 and 100 digits; e^x / (1 + e^x) is a second route. SciPy flushes
 the same way, so the second opinion is the second route.
+
+## Fix
+
+Part 121 (2026-12-25), [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch): below -705, where 1 + e^x is 1 in doubles, `logistic` is e^x; from there up nothing changes.
+
+- **Dataset** ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): all 11 failing points of `expit` pass. Worst error 2.2e-16.
+- **Off the grid:** 4,300 random x, 1,500 of them in [-760, -690] (numpy `default_rng(12109)`): worst 1.7e-16; statrs is beyond 1e-13 at 587.
+- **Speed:** the same.
 
 ## Notes
 

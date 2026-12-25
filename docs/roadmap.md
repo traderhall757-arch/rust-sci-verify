@@ -198,9 +198,9 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
 - **120** (done): less used crates, one only where every crate checked so far is wrong
   on ordinary data (question 8). Six came in: hilbert_transform and idsp are right for `hilbert` and `freqz`, kendalls, apodize and savgol-rs for most of
   `kendalltau`, `get_window` and `savgol_filter`, statskit for little; xsf's exact p-values for `mannwhitneyu` and `kendalltau` are right. New findings 272 to 278
-- **121:** the held statrs patch (question 5), special functions: `ln_beta`,
+- **121** (done): the held statrs patch (question 5), special functions: `ln_beta`,
   `beta`, `binomial`, `logistic`, `logit`, `ln_gamma` at subnormal x (115, 139,
-  153, 084, 142, 150)
+  153, 084, 142, 150). A second patch on top of the first; all 770 points pass
 - **122:** the statrs patch, densities: gamma (with chi-squared and Erlang),
   Student's t, beta (082, 083, 162, 163, 164)
 - **123:** the statrs patch, the small fixes: the multivariate normal density
@@ -227,6 +227,9 @@ patches are held and unsent (rule 8).
 - **132:** anofox-statistics and cdflib
 - **133:** puruspe and special, what is left
 - **134:** the remaining smaller crates (with quad-rs at jumps and kinks, 242)
+- **151:** savgol-rs (273, 274) and apodize (277, 278), and
+- **152:** kendalls (272) and statskit (275, 276): the findings of part 120 (owner, 2026-12-25: "Make a new card or cards for those 7 new findings");
+  held, unsent patches like the others. Both run after part 134 and before the wrap-up
 - **135:** wrap-up
 
 **Milestone 15: solvers, random draws and new functions** (owner, 2026-12-24;

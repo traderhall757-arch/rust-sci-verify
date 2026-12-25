@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`function::beta::ln_beta`)
 - **Severity:** high (silently wrong: 0 instead of 690.78; error above 1e-6 once a/b exceeds about 1e10)
-- **Status:** approved (Claude, checklist complete, 2026-12-15); draft from the part 63c spot check (2026-12-11) until part 90 added the `betaln` dataset
+- **Status:** approved (Claude, checklist complete, 2026-12-15); draft from the part 63c spot check (2026-12-11) until part 90 added the `betaln` dataset. Fixed in `crates/statrs-fix` by [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch) (part 121, 2026-12-25; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** a/b from about 1e5 (errors above 1e-13, up to 9.5e-8) to 1e10 (above 1e-6) and beyond (relative error 1 from about 1e15); also a small error where ln B is near 0, e.g. (1, 1) gives -8.9e-16 instead of 0 and (1, 1.0000000001) is off by 2.8e-5 relative.
 
 ## Reproduction
@@ -41,6 +41,19 @@ mpmath: log(beta(a, b)) with working precision raised by log10(max(a, b)) digits
 100 digits and against loggamma(a) + loggamma(b) - loggamma(a + b); closed forms B(a, 1) = 1/a
 and B(a, 2) = 1/(a (a + 1)) agree.
 
+## Fix
+
+Part 121 (2026-12-25), [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch): `ln_beta` no longer subtracts log-gammas. It is the logarithm of `beta` as finding 139's fix computes it
+(DiDonato and Morris, ACM TOMS 18 (1992) 360-373), with three exceptions: next to a = b = 1, where ln B is 0, a series in a - 1 and b - 1 (DLMF 5.7.3);
+for the smaller argument up to 1/2, `ln(a B(a, b)) - ln a` with the helper that the patched beta quantile has; and Stirling's formula (DLMF 5.11.1) where B
+underflows. An infinite argument gives -inf, the limit (it gave NaN). No new error and no other signature.
+
+- **Dataset** ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): all 340 failing points of `betaln` pass, the 27 of finding 150 among them. Worst error 7.6e-14, at (0.25, 171.5), where ln B is only 0.0024; 9.9e-15 elsewhere. (1, 1) gives exactly 0.
+- **Off the grid:** 19,000 random pairs (numpy `default_rng(12101)` to `(12106)`: log-uniform in [1e-3, 1e3], [1e-5, 1e5] and the whole range of `f64`, one small and one huge, both within 1/4 of 1, both in [100, 1100]).
+  Where |ln B| is at least 0.002, or both are near 1, none is beyond the dataset's tolerance (worst 6.7e-14); statrs is at 6,813 of them. Closer to 0, away from (1, 1), the absolute error is at most 4.7e-15: there
+  ln B crosses 0 at points that no formula knows, so the relative error has no limit.
+- **Speed:** 81 ns a call instead of 56 (arguments from 1e-3 to 1e3).
+
 ## Notes
 
 - Root cause: `src/function/beta.rs:69` computes
@@ -54,7 +67,7 @@ and B(a, 2) = 1/(a (a + 1)) agree.
 - SciPy has its own defect: `betaln(1e300, 1e100)` is NaN (true -4.615e102).
 - Checklist step 2 (part 90): the repository's `betaln` route (`_mp_betaln`, loggamma(a) + loggamma(b) - loggamma(a + b) with extra digits, `reference/rsv_reference/functions.py`) is tested in `reference/tests/test_functions.py` against closed forms (including (1, 1) = 0 exactly), the log of mpmath's own `beta` where a + b is exact, and asymptotics at the grid's ends. Where SciPy is also wrong (101 of the failing dataset points, mostly b from 171.5 up, and inf at a = 5e-324), those routes are the second opinion.
 - On the repository's `betaln` dataset (666 points, tolerance 2e-13), 340 points fail, 256 by more than 1e-6 (35 of them NaN, where `ln_gamma` overflows for a or b above about 2.5e305, and 157 off by 99% or more). 313 are this finding (list `LN_BETA` in `crates/check-statrs/src/expected.rs`): 305 fail even with correctly rounded `ln_gamma` values (the cancellation itself), 7 more (for example (0.25, 100) and (171.5, 1e5), errors 2.3e-13 to 1.3e-12) fail because the cancellation amplifies `ln_gamma`'s own last-digit errors, and (1, 1) gives -8.9e-16. The other 27, at a = 5e-324, fail because `ln_gamma` itself is wrong at subnormal arguments (finding 150).
-- The Milestone 7 fix crate (`crates/statrs-fix`) does not cover this: it patches `beta_reg` and the distributions, not `ln_beta`.
+- `Beta::ln_pdf` (below) has its own copy of the cancellation, which this fix does not reach: it is for part 122 (finding 164).
 - Gap-map row `scipy.special.betaln` (`docs/gap-map/spot-checks.csv`).
 
 - Part 63d (2026-12-11) checked `Beta::pdf` (gap-map row `scipy.stats.beta.pdf`): for a or b
