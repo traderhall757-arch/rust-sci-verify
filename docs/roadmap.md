@@ -174,8 +174,8 @@ crate's authors (rule 8 in `CLAUDE.md`).
 - **117** (done): wrap-up, with the small leftovers (`rmssd`, `median`, the length of windowfunctions's iterator), two new bugs found on the way and fixed (261 sci-rs `autocorr_fast32`,
   262 scirs2-signal `group_delay`), and fixed seeds for the upstream tests. `docs/status.md`, "Milestone 12 in sum"
 
-- **149:** the mutants that don't compile only because of our lint settings, tried with `--cap-lints` in the weekly and the pull-request job
-  (owner, 2026-12-25: "Add the mutation card"); runs right after part 117 and before part 118
+- **149** (done): the mutants that didn't compile only because of our lint settings are tried too, in the weekly and the pull-request job
+  (owner, 2026-12-25: "Add the mutation card"); of 1,109 more tried, the tests missed 8, one of them a real gap
 
 Parts 143 to 145 are cards that the owner approved on 2026-12-24 ("Yes to all three"). They have later
 numbers because the parts up to 142 were numbered already; they run after part 115 and before

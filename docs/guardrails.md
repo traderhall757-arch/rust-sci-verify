@@ -38,6 +38,14 @@ don't look for other seeds. Generators that ask the kernel directly (the crate `
 A *mutant* is a small deliberate bug inserted into our code; a good test suite
 fails on it ("caught"). Mutants that do not compile ("unviable") are ignored.
 
+Our lints must not be the reason that one does not compile: a mutant that
+replaces a whole function body leaves the arguments unused, which is an error
+in our code (guardrail 2). So `.cargo/mutants.toml` sets `cap_lints = true`,
+which turns lints into warnings in the builds of mutants, in both runs below
+and nowhere else. The weekly summary lists why the remaining ones do not
+compile; a lint in that list would mean that the setting is gone. What is left
+are mutants with a real type error, such as a default value for a type that has none.
+
 - **Pull requests:** the `mutants` job fails if any mutant in the changed code
   survives (missed or timed out). The only way around it is to exclude that
   mutant in `.cargo/mutants.toml` with a `# reason:` comment, typically because
