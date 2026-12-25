@@ -1,0 +1,34 @@
+[package]
+name = "butterworth-fix"
+version = "0.1.0"
+description = "butterworth 0.1.0 Filter with the fix in fixes/butterworth/, so the harness can verify it"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+num-complex = "0.4.6"
+num-traits = "0.2.19"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+# The release ships no Cargo.lock; this one pins the versions its tests run with.
+lock = "fixes/butterworth/Cargo.lock"
+upstream = "butterworth"
+patch = ["fixes/butterworth/0001-Fix-the-sign-of-even-order-high-pass-and-band-stop-f.patch"]
+# The release's unit tests, with the ones the patch adds.
+test_targets = ["--lib"]
+
+[package.metadata.rsv.fix.items]
+"src/error.rs" = ["FilterError", "impl fmt::Display for FilterError fn fmt", "check_cutoff", "check_sample_rate", "check_data_length"]
+"src/butter.rs" = ["transfer_from_frequency", "polynomial_from_roots", "convert_zeros_poles_gain_to_transfer_function"]
+"src/filter.rs" = ["Filter", "Cutoff", "impl Filter fn new", "impl Filter fn initial_state", "impl Filter fn bidirectional", "impl Filter fn bidirectional_with_padding", "impl Filter fn forward", "create_initial_state"]
+
+[lints]
+workspace = true

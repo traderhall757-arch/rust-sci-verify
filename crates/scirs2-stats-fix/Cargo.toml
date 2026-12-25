@@ -1,0 +1,35 @@
+[package]
+name = "scirs2-stats-fix"
+version = "0.1.0"
+description = "scirs2-stats 0.6.6 spectral densities with the fix in fixes/scirs2-stats/, so the harness can verify them"
+edition.workspace = true
+rust-version.workspace = true
+# The copied code is under Apache-2.0 only.
+license = "Apache-2.0"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The types that the patch does not change, and scirs2-core for the arrays. No exact pins, so
+# that the weekly job can still try a new release; Cargo.lock holds the versions.
+scirs2-core = { version = "0.6.6", default-features = false }
+scirs2-stats = { version = "0.6.6", default-features = false }
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+# Each file here has the path of the upstream file its items come from. Its documentation tests are
+# left out (each is linked by itself).
+upstream = "scirs2-stats"
+patch = ["fixes/scirs2-stats/0001-Fix-the-last-bin-of-the-one-sided-densities-for-odd-.patch"]
+# The release's unit tests, with the ones the patch adds.
+test_targets = ["--lib"]
+
+[package.metadata.rsv.fix.items]
+"src/spectral_density.rs" = ["window_coefficients", "window_power", "rfft", "dft_to_psd", "periodogram", "welch", "bartlett", "cross_spectral_density"]
+
+[lints]
+workspace = true

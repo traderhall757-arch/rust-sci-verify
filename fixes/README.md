@@ -15,10 +15,10 @@ Each fix has two parts that CI keeps identical:
 `scripts/check_fixes.py --run-tests` (CI `guardrails` job) applies the patches
 of each fix crate, in order, to the pinned upstream source, checks that the copied items match it character
 for character, and runs the patched crate's own test suite. The versions of its
-dependencies come from the release's `Cargo.lock`; sci-rs ships none, so
-`fixes/sci-rs/Cargo.lock` holds them (for this check only, not part of the patch).
-Of scirs2-signal's suite the check runs the unit tests (`test_targets`); see its
-notes for the rest.
+dependencies come from the release's `Cargo.lock`; sci-rs and butterworth ship none, so
+`fixes/sci-rs/Cargo.lock` and `fixes/butterworth/Cargo.lock` hold them (for this check only, not part of
+the patch). Of the suites of scirs2-signal, scirs2-stats, find_peaks, windowfunctions, butterworth and
+welch-sde the check runs the unit tests (`test_targets`); see the notes for the rest.
 
 | Fix | Findings | Upstream base | Status |
 |---|---|---|---|
@@ -26,6 +26,11 @@ notes for the rest.
 | [statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch](statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch) | [004](../findings/004-statrs-erfc.md), [009](../findings/009-statrs-normal.md) and [039](../findings/039-statrs-log-normal.md) (`erfc` and `Normal`, `LogNormal` through it); [026](../findings/026-statrs-ttest-onesample.md), [027](../findings/027-statrs-chisquare.md) and [050](../findings/050-statrs-mannwhitneyu.md) (test p-values); [031](../findings/031-statrs-digamma.md) (`digamma`); [012](../findings/012-statrs-gamma-cdf.md), [032](../findings/032-statrs-gamma-lr-zero.md), [024](../findings/024-statrs-inverse-gamma-cdf.md) and [035](../findings/035-statrs-chi-cdf.md) (incomplete gamma and its distributions); [019](../findings/019-statrs-beta-cdf.md), [010](../findings/010-statrs-students-t.md), [021](../findings/021-statrs-fisher-snedecor-cdf.md) and [070](../findings/070-statrs-negative-binomial.md) (incomplete beta and its distributions); [013](../findings/013-statrs-gamma-inverse-cdf.md) and [066](../findings/066-statrs-poisson-inverse-cdf.md) (gamma and discrete quantiles); [020](../findings/020-statrs-beta-inverse-cdf.md), [011](../findings/011-statrs-students-t-inverse-cdf.md) and [022](../findings/022-statrs-fisher-snedecor-inverse-cdf.md) (beta, t and F quantiles); [067](../findings/067-statrs-binomial.md) (`Binomial` and `Bernoulli` cdf, `pmf` and `ln_pmf`) | statrs 0.19.1 (crates.io source) | Milestone 7, parts 73 to 79 (`docs/statrs-patch-proposal.md`): one patch in seven parts in place of the series of six from parts 73 to 78 (in git history at `07120f4`), with part 7, the binomial `pmf` and `ln_pmf` (Loader 2000), added in part 79. Clears 6,826 reference points (part 1: 1,697; 2: 331; 3: 1,475; 4: 900; 5: 581; 6: 1,422; 7: 420) and the property points listed in `docs/status.md`, part 79. Left: finding 069 (an API change), 029 (`skewtest`), 3 points of 035, 19 of 066 at q = 5e-324, the `Poisson` and `NegativeBinomial` pmf (065, 070), and the `Hypergeometric` and `DiscreteUniform` points of 052 and 072. Held: nothing is submitted until the project is finished and tested |
 | [sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch](sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch) | [145](../findings/145-sci-rs-resample-bins.md) (`resample`), [126](../findings/126-sci-rs-lfilter-zi-length-one.md) (`lfilter_zi_dyn`, `companion_dyn`), [095](../findings/095-sci-rs-butter-ba-length.md) (`butter_dyn`, `iirfilter_dyn`), [144](../findings/144-sci-rs-sosfiltfilt-short-signal.md) (the new `try_sosfiltfilt_dyn`) | sci-rs 0.4.1 (crates.io source) | Milestone 12, part 111. Clears all 186 points of findings 145, 126 and 095 (110, 2 and 74). For 144 it adds a function that returns an error; `sosfiltfilt_dyn` still panics at its 2 points, so that no caller breaks (`docs/status.md`, answer 16). Left: [106](../findings/106-sci-rs-zscore.md) (`zscore`), not in this part. Held: nothing is submitted until the project is finished and tested |
 | [scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch](scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch) | [091](../findings/091-scirs2-signal-hilbert.md) (`hilbert`), [092](../findings/092-scirs2-signal-get-window.md) (`get_window`, nine windows), [247](../findings/247-scirs2-signal-window-kaiser.md) (`window::kaiser`), [127](../findings/127-scirs2-signal-detrend-constant.md) (`detrend`, `detrend_axis`), [099](../findings/099-scirs2-signal-savgol-filter.md) (`savgol_filter`, `savgol_coeffs`), [146](../findings/146-scirs2-signal-resample-poly-phase.md) and [248](../findings/248-scirs2-signal-resample-poly-cutoff.md) (`resample_poly`), [114](../findings/114-scirs2-signal-frequency-response.md) (`frequency_response`), [123](../findings/123-scirs2-signal-cheby2.md) (`cheby2`), [124](../findings/124-scirs2-signal-firwin.md) (`firwin`), [125](../findings/125-scirs2-signal-tf-to-zpk.md) (`tf_to_zpk`), [249](../findings/249-scirs2-signal-find-polynomial-roots.md) (`check_filter_stability`, `find_poles_zeros`, `minimum_phase`), [250](../findings/250-scirs2-signal-cheby1.md) (`cheby1`), [251](../findings/251-scirs2-signal-butter-bands.md) (`butter_bandpass_bandstop`) | scirs2-signal 0.6.6 (crates.io source) | Milestone 12, parts 112 to 114: one patch, in place of part 113's (in git history at `5f8ac4d`). Clears all 1,035 points of 091, 092, 247, 099, 146, 114, 123, 124, 125, 250 and 251 (104, 196, 26, 60, 222, 10, 168, 138, 31, 48 and 32), 249 on the points of 125, and 127's long signal and 248's large factors, which no dataset holds. Left: [252](../findings/252-scirs2-signal-bessel.md) (`bessel`), and the pieces of part 143. Held: nothing is submitted until the project is finished and tested |
+| [find_peaks/0001-Fix-steps-plateaus-and-the-order-of-distance-and-pro.patch](find_peaks/0001-Fix-steps-plateaus-and-the-order-of-distance-and-pro.patch) | [093](../findings/093-find-peaks-index-sets.md) (`PeakFinder::find_peaks`, `Peak::middle_position`) | find_peaks 0.1.5 (crates.io source) | Milestone 12, part 115. Clears all 14 points of 093 (7 of `find_peaks`, 7 of `argrelmax`); SciPy's `threshold` is a new method, and `with_min_difference` keeps its meaning. Held: nothing is submitted until the project is finished and tested |
+| [windowfunctions/0001-Fix-symmetric-windows-of-length-0-and-1.patch](windowfunctions/0001-Fix-symmetric-windows-of-length-0-and-1.patch) | [129](../findings/129-windowfunctions-hann-short.md) (`window`, symmetric windows of length 0 and 1) | windowfunctions 0.1.1 (crates.io source) | Milestone 12, part 115. Clears both points of 129, and the same fault in the other windows. Held: nothing is submitted until the project is finished and tested |
+| [butterworth/0001-Fix-the-sign-of-even-order-high-pass-and-band-stop-f.patch](butterworth/0001-Fix-the-sign-of-even-order-high-pass-and-band-stop-f.patch) | [097](../findings/097-butterworth-filter.md) (`Filter::new`, `forward`, `bidirectional`, `bidirectional_with_padding`) | butterworth 0.1.0 (crates.io source) | Milestone 12, part 115. Clears all 13 points of 097. Held: nothing is submitted until the project is finished and tested |
+| [welch-sde/0001-Fix-the-number-of-averaged-segments-and-the-frequenc.patch](welch-sde/0001-Fix-the-number-of-averaged-segments-and-the-frequenc.patch) | [094](../findings/094-welch-sde.md) (`SpectralDensity`, `PowerSpectrum`, `Periodogram::frequency`) | welch-sde 0.1.0 (crates.io source) | Milestone 12, part 115. Clears all 24 points of 094. Held: nothing is submitted until the project is finished and tested |
+| [scirs2-stats/0001-Fix-the-last-bin-of-the-one-sided-densities-for-odd-.patch](scirs2-stats/0001-Fix-the-last-bin-of-the-one-sided-densities-for-odd-.patch) | [128](../findings/128-scirs2-stats-periodogram-odd-length.md) (`periodogram`, `welch`, `bartlett`, `cross_spectral_density`) | scirs2-stats 0.6.6 (crates.io source) | Milestone 12, part 115. Clears all 120 points of 128. The rest of scirs2-stats is for parts 129 and 130, which extend this patch. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -129,6 +134,30 @@ notes for the rest.
   since NumPy and SciPy take the input's length.
 - The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as
   for puruspe.
+
+## Notes for submission (find_peaks, windowfunctions, butterworth, welch-sde, scirs2-stats)
+
+- Each patch is against the crates.io source, not a git clone. For scirs2-stats `git am` needs
+  `--directory=scirs2-stats`, because the upstream repository holds many crates. butterworth's sources
+  have Windows line ends, so `git am` needs `--keep-cr`.
+- No expected value of an upstream test changes. The unit tests pass: find_peaks 17 (8 new),
+  windowfunctions 22 (1 new), butterworth 21 (5 new), welch-sde 4 (all new; it had none) and scirs2-stats 2,479
+  (2 new, and 2 more that it ignores). The documentation tests of find_peaks, windowfunctions and butterworth pass too (run by hand on
+  2026-12-25). One of welch-sde's two fails on Rust 1.97 before and after the patch: it draws a chart with a crate that
+  aborts there. Of scirs2-stats's 562 the 6 of the changed module
+  were run, and pass.
+- What users of find_peaks notice: on data with equal neighbours, fewer peaks (steps and plateaus at the ends are gone),
+  the middle of an even plateau one index lower, and with a distance and a prominence together fewer peaks. Data without equal
+  neighbours give the same as before, unless both limits are set. New: `with_min_threshold` and `with_max_threshold`.
+- What users of windowfunctions notice: 1.0 instead of NaN for a symmetric window of length 1, and no panic for length 0.
+- What users of butterworth notice: `forward` with a highpass or bandstop filter of even order changes its sign, so code
+  that turned it back has to stop. `bidirectional` gives the same values, and an error where it panicked.
+- What users of welch-sde notice: every frequency but 0 is lower, by 3% for a transform of 64 and 0.05% for one of 4,096; for some
+  signal lengths the density or the power is higher or lower, by the ratio of the two segment counts; and
+  `n_segment` can differ from the number that was asked for.
+- What users of scirs2-stats notice: twice the value in the last bin of `periodogram`, `welch`, `bartlett` and
+  `cross_spectral_density` for odd lengths. Nothing else.
+- The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as for puruspe.
 
 ## Draft pull request text (puruspe)
 
@@ -298,6 +327,45 @@ For the owner to post if approved; the commit message in the patch carries the t
 > random signals, windows and filters agree too. A highpass `firwin` filter of even length is now an error. `get_window("lanczos")` now gives the Lanczos
 > window (`sinc_window`); the interpolation kernel stays available as `lanczos`.
 >
+> AI disclosure: the analysis and the patch were written by Claude (an AI
+> model by Anthropic) for the rust-sci-verify project, which checks Rust
+> numerical crates against mpmath; submitted by me on the project's behalf.
+
+## Draft pull request texts (find_peaks, windowfunctions, butterworth, welch-sde, scirs2-stats)
+
+For the owner to post if approved, each with the disclosure at the end; the commit message in each patch carries the
+technical detail.
+
+> **find_peaks: fix steps, plateaus and the order of distance and prominence**
+>
+> Compared with `scipy.signal.find_peaks`, 0.1.5 gives other peaks on data with equal neighbours, and
+> with a distance and a prominence together: `[0, 5, 3, 3, 1]` has a peak on the step (3, 3), `[5, 5, 4, 6, 2]` one at
+> the start, the middle of `[0, 2, 2, 0]` is 2 (documented as rounded down: 1), and a first value of NaN removes every
+> peak. After the patch 6,000 random series agree in positions, heights and prominences (before: 1,702 differ).
+> `with_min_difference` stays as it is; SciPy's `threshold` is added as `with_min_threshold` and `with_max_threshold`.
+
+> **windowfunctions: fix symmetric windows of length 0 and 1**
+>
+> The formulas divide by `length - 1`: NaN for length 1 and an overflow for length 0. They are `[1.0]` and `[]` now, as in SciPy,
+> NumPy and MATLAB. Every other window is the same, bit for bit.
+
+> **butterworth: fix the sign of even-order high-pass and band-stop filters**
+>
+> The gain was -1 / prod(p) instead of 1 / prod(-p), so `forward` returned the negated signal for every even order.
+> `bidirectional` hid it and does not change. Data exactly as long as the padding are an `InsufficientData` error now instead of a panic.
+
+> **welch-sde: fix the number of averaged segments and the frequencies**
+>
+> The rounded segment length can fit another number of segments than the builder was asked for, and the sum was divided by the requested
+> number: 25% too low for 200 samples, 4 segments and an overlap of 0.1. The frequencies ended at half the sampling
+> frequency, a bin that the periodogram does not have. After the patch 3,000 random estimates agree with `scipy.signal.welch` to 2e-15.
+
+> **scirs2-stats: fix the last bin of the one-sided densities for odd lengths**
+>
+> `periodogram`, `welch`, `bartlett` and `cross_spectral_density` never double the last bin. That is right only for an even length, where it
+> is the Nyquist frequency; for an odd length it was half of what it should be. The density of `[1, 0, 0, 0, 0]` without its mean is
+> `[0, 0.4, 0.4]`, and was `[0, 0.4, 0.2]`.
+
 > AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust
 > numerical crates against mpmath; submitted by me on the project's behalf.

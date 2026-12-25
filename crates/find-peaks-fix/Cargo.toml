@@ -1,0 +1,27 @@
+[package]
+name = "find-peaks-fix"
+version = "0.1.0"
+description = "find_peaks 0.1.5 PeakFinder with the fix in fixes/find_peaks/, so the harness can verify it"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+# `Limits`'s three methods, unchanged by the patch, are not in the list: see src/lib.rs.
+upstream = "find_peaks"
+patch = ["fixes/find_peaks/0001-Fix-steps-plateaus-and-the-order-of-distance-and-pro.patch"]
+# The release's unit tests, with the ones the patch adds.
+test_targets = ["--lib"]
+
+[package.metadata.rsv.fix.items]
+"src/lib.rs" = ["Peak", "impl<T> Peak<T> fn new", "impl<T> Peak<T> fn add_height", "impl<T> Peak<T> fn add_prominence", "impl<T> Peak<T> fn middle_position", "Limits", "PeakFinder", "impl<'a, T> PeakFinder<'a, T, usize> fn new", "impl<'a, T, S> PeakFinder<'a, T, S> fn new_with_x", "impl<'a, T, S> PeakFinder<'a, T, S> fn get_local_maxima", "impl<'a, T, S> PeakFinder<'a, T, S> fn filter_difference", "impl<'a, T, S> PeakFinder<'a, T, S> fn filter_threshold", "impl<'a, T, S> PeakFinder<'a, T, S> fn filter_plateau", "impl<'a, T, S> PeakFinder<'a, T, S> fn filter_height", "impl<'a, T, S> PeakFinder<'a, T, S> fn filter_prominence", "impl<'a, T, S> PeakFinder<'a, T, S> fn filter_distance", "impl<'a, T, S> PeakFinder<'a, T, S> fn compare_height", "impl<'a, T, S> PeakFinder<'a, T, S> fn calc_prominence", "impl<'a, T, S> PeakFinder<'a, T, S> fn find_peaks", "impl<'a, T, S> PeakFinder<'a, T, S> fn with_min_height", "impl<'a, T, S> PeakFinder<'a, T, S> fn with_min_prominence", "impl<'a, T, S> PeakFinder<'a, T, S> fn with_min_difference", "impl<'a, T, S> PeakFinder<'a, T, S> fn with_min_threshold", "impl<'a, T, S> PeakFinder<'a, T, S> fn with_max_threshold", "impl<'a, T, S> PeakFinder<'a, T, S> fn with_max_plateau_size", "impl<'a, T, S> PeakFinder<'a, T, S> fn with_min_distance"]
+
+[lints]
+workspace = true

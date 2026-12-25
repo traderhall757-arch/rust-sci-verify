@@ -13,6 +13,7 @@ harness.workspace = true
 # Exact pin: a new welch-sde release is checked by the weekly job first, then
 # adopted here in its own pull request.
 welch-sde = "=0.1.0"
+welch-sde-fix.workspace = true
 
 [package.metadata.rsv]
 # See scripts/check_api_tests.py.

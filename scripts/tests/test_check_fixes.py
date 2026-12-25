@@ -114,6 +114,27 @@ def test_extract_item_struct():
     assert check_fixes.extract_item(IMPLS, "S") == "pub struct S {\n    a: f64,\n}"
 
 
+def test_extract_item_enum():
+    source = "enum E {\n    A,\n    B,\n}\n\npub enum Other {\n    A,\n}\n"
+    assert check_fixes.extract_item(source, "E") == "enum E {\n    A,\n    B,\n}"
+    assert check_fixes.extract_item(source, "Other") == "pub enum Other {\n    A,\n}"
+    assert check_fixes.extract_item(source, "A") is None
+
+
+def test_extract_item_method_of_a_generic_impl_with_a_where_clause():
+    source = (
+        "impl<T> S<T> {\n    fn a() {\n    }\n}\n\nimpl<T> Tr for S<T>\nwhere\n    T: Copy,\n{\n"
+        "    fn a() -> T {\n        t()\n    }\n}\n"
+    )
+    assert check_fixes.extract_item(source, "impl<T> S<T> fn a") == "    fn a() {\n    }"
+    assert check_fixes.extract_item(source, "impl<T> Tr for S<T> fn a") == (
+        "    fn a() -> T {\n        t()\n    }"
+    )
+    # The start of a header is not the header.
+    assert check_fixes.extract_item(source, "impl<T> Tr fn a") is None
+    assert check_fixes.extract_item(source, "impl<T> Tr for S<T> fn b") is None
+
+
 def test_extract_item_methods():
     assert check_fixes.extract_item(IMPLS, "impl S fn new") == (
         "    pub fn new(a: f64) -> S {\n        S { a }\n    }"

@@ -1,9 +1,12 @@
-//! Verification of [scirs2-stats](https://crates.io/crates/scirs2-stats)
-//! against the committed reference data. Everything lives in the test module;
-//! run with `cargo test -p check-scirs2-stats`, which also rewrites
-//! `reports/scirs2-stats-<version>.md`.
+//! Verification of [scirs2-stats](https://crates.io/crates/scirs2-stats) against the
+//! committed reference data, and of `scirs2-stats-fix` (the patch in `fixes/scirs2-stats/`)
+//! against the same data. Everything lives in the test modules; run with
+//! `cargo test -p check-scirs2-stats`, which also rewrites `reports/scirs2-stats-<version>.md` and
+//! `reports/scirs2-stats-fix-<version>.md`.
 
 #[cfg(test)]
 mod expected;
+#[cfg(test)]
+mod fix;
 #[cfg(test)]
 mod verify;

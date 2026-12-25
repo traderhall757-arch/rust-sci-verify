@@ -49,6 +49,21 @@ closed form sin^2(pi k / (N - 1)) (or / N for the periodic window) in mpmath at 
 matches the crate. The periodic N = 1 value 0.0 is the closed form; SciPy special-cases it to
 1.0, a convention, so the dataset leaves that point out.
 
+## Fix
+
+Milestone 12, part 115 (2026-12-25): [the windowfunctions patch](../fixes/windowfunctions/0001-Fix-symmetric-windows-of-length-0-and-1.patch),
+held, not submitted (rule 8). `window` gives [1] for a symmetric window of length 1 and [] for length 0, for
+every window function, before it reaches the formulas. Fixed in full: checked as `windowfunctions_fix::window`
+([reports/windowfunctions-fix-0.1.0.md](../reports/windowfunctions-fix-0.1.0.md)), all 39 points pass (2 failed),
+worst 3.8e-16.
+
+The release has the same fault in every window but the rectangular one (length 0) and all but the
+rectangular and the triangular one (length 1), which this finding had left unchecked. Off-grid (scratch
+scan, no random numbers): all 11 window functions, both symmetries, lengths 0 to 400, as `f64` and `f32`
+(8,822 cases): the release and the fix differ at exactly those 19, and are the same bits everywhere else. Against SciPy
+1.18.1 (leaving out the periodic length 1, a convention) the release is wrong at the 19, the fix at none
+(worst 1.4e-15).
+
 ## Dataset (part 81)
 
 `reference/data/hann.jsonl`: lengths 0 to 9, 16, 17, 32, 33, 64, 65, 100, 101, 256 and 257,
@@ -68,7 +83,9 @@ they agree to 45 and 40 digits.
   length 1 the divisor is 0 and line 213 evaluates cos(2 pi * 0 / 0) = NaN; for length 0 the
   subtraction underflows. SciPy's `_len_guards` returns ones for length <= 1. The same
   constructor serves the other cosine windows (Hamming, Blackman, Blackman-Harris), which
-  probably share the length-1 NaN (not checked).
+  share the length-1 NaN (checked in part 115, "Fix").
+- A lead, not fixed: `ExactSizeIterator::len` of the iterator gives the length of the whole window, not of what is
+  left, so it is wrong after the first `next` (`size_hint` is right). No value of a window is affected.
 - Exhaustive scan (part 63d scratch): N = 1..3000, both symmetries, 6,000 windows against SciPy;
   the only non-finite output is N = 1 symmetric.
 - Off-grid against mpmath (part 81 scratch scan): N = 1..600, both symmetries (1,199 windows,

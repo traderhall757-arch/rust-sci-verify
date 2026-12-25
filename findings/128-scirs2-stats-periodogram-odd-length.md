@@ -44,12 +44,28 @@ bin is not doubled), which the crate gets right. SciPy 1.18.1 gives [0, 0.4, 0.4
 [3.1e-33, 1/3, 1/3, 1/6]; a direct DFT in mpmath at 50 digits agrees with SciPy within 3.0e-15
 on all 74 cases checked.
 
+## Fix
+
+Milestone 12, part 115 (2026-12-25): [the scirs2-stats patch](../fixes/scirs2-stats/0001-Fix-the-last-bin-of-the-one-sided-densities-for-odd-.patch),
+held, not submitted (rule 8). Every bin but 0 and, for an even length n, n / 2 is doubled. Parts 129 and 130 add their fixes to this
+patch. Fixed in full: checked as `scirs2_stats_fix::spectral_density::periodogram`
+([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 255 points pass (120 failed), worst 1.9e-15.
+
+**The same fault in three more functions**, confirmed in part 115 and fixed by the same patch: `welch` and `bartlett` for segments of odd
+length, and `cross_spectral_density`, which has its own copy of the condition (its two densities and the cross
+density). `coherence` and `spectral_granger_causality` are ratios in which the factor cancels.
+
+Off-grid (scratch scan against SciPy, `default_rng(11505)`): 1,500 random pairs of signals of 8 to 199 samples, all six windows, random
+segments and overlaps, at 1e-11 of the largest value: the release is wrong at 759 for `periodogram` (every odd length), 709 for `welch` and
+for `cross_spectral_density`, and 665 for `bartlett`, the fix at none (worst 4.1e-14). For even lengths the fix gives the same bits, and
+`coherence` does not change at any.
+
 ## Notes
 
 - Root cause: `src/spectral_density.rs:203` doubles bin k only when `k > 0 && k < n_out - 1`,
   which always skips the last bin. That is right only when n is even (the Nyquist bin). The same
-  `dft_to_psd` serves `welch` (line 346), so odd segment lengths there probably have the same
-  halved bin (not checked).
+  `dft_to_psd` serves `welch` (line 346), and `cross_spectral_density` repeats the condition, so odd segment
+  lengths there have the same halved bin (checked in part 115, "Fix").
 - Off-grid (part 63d scratch scan, Python `random.Random(64)`, n uniform in [4, 300], normal
   data, rectangular window, mean removed, 300 arrays): every odd n (161) has its last bin at
   0.5 times the true value, all other bins within 1e-13; 0 of 139 even n are beyond 1e-13.

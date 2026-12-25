@@ -15,10 +15,12 @@ The fix crate declares the link in its Cargo.toml:
     patch = ["fixes/puruspe/0001-....patch", "fixes/puruspe/0002-....patch"]
     items = { "src/beta.rs" = ["betai", ...], "src/lib.rs" = ["EPS", ...] }
 
-An item is a top-level fn, const, static or struct, named as in the source
+An item is a top-level fn, const, static, struct or enum, named as in the source
 ("betai", "EPS"), a method inside an impl block, named as
 "impl <header> fn <method>" where `impl <header> {` is the block's first line
-("impl ContinuousCDF<f64, f64> for Normal fn cdf"), or a provided (default)
+("impl ContinuousCDF<f64, f64> for Normal fn cdf"), or `impl <header>` alone if
+a where clause follows on the next lines ("impl<T> Iterator for Iter<T> fn next"),
+or a provided (default)
 method of a trait, named as "trait <Trait> fn <method>"
 ("trait DiscreteCDF fn inverse_cdf"). Attributes and doc comments above an
 item are not compared, so a fix crate may document a copy and mark it
@@ -53,7 +55,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-ITEM = r"^(?:pub(?:\([\w ]+\))? )?(?:fn|const|static|struct) {name}\b"
+ITEM = r"^(?:pub(?:\([\w ]+\))? )?(?:fn|const|static|struct|enum) {name}\b"
 METHOD = r"^    (?:pub(?:\([\w ]+\))? )?fn {name}\b"
 TRAIT = r"^(?:pub(?:\([\w ]+\))? )?trait {name}\b"
 
@@ -61,7 +63,7 @@ TRAIT = r"^(?:pub(?:\([\w ]+\))? )?trait {name}\b"
 def extract_item(source: str, name: str) -> str | None:
     """The text of the item `name` (see the module docs), from its first
     line to its closing line. None if absent."""
-    if name.startswith("impl ") and " fn " in name:
+    if re.match(r"impl\b", name) and " fn " in name:
         header, method = name.rsplit(" fn ", 1)
         return extract_method(source, header, method)
     if name.startswith("trait ") and " fn " in name:
@@ -71,7 +73,7 @@ def extract_item(source: str, name: str) -> str | None:
 
 
 def extract_top_level(source: str, name: str) -> str | None:
-    """The top-level fn/const/static/struct `name`, from its first line to
+    """The top-level fn/const/static/struct/enum `name`, from its first line to
     the closing `}` or `];` at column 0 (or the same line if it ends with
     `;`)."""
     lines = source.splitlines()
@@ -90,12 +92,12 @@ def extract_top_level(source: str, name: str) -> str | None:
 
 def extract_method(source: str, header: str, method: str) -> str | None:
     """The method `method` of the impl block whose first line is
-    `<header> {` at column 0, from its first line to the closing `}` at
-    column 4. The block ends at the next `}` at column 0."""
+    `<header> {` at column 0 (or `<header>`, before a where clause), from its first
+    line to the closing `}` at column 4. The block ends at the next `}` at column 0."""
     lines = source.splitlines()
     start = re.compile(METHOD.format(name=re.escape(method)))
     for i, line in enumerate(lines):
-        if line != f"{header} {{":
+        if line not in (header, f"{header} {{"):
             continue
         for j in range(i + 1, len(lines)):
             if lines[j] == "}":

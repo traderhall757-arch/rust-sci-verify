@@ -2,7 +2,8 @@
 resolver = "3"
 members = ["crates/harness", "crates/check-anofox-statistics", "crates/check-biquad", "crates/check-butterworth", "crates/check-cdflib", "crates/check-find-peaks", "crates/check-gauss-quad", "crates/check-good-lp", "crates/check-libm", "crates/check-linregress", "crates/check-lsap", "crates/check-ndarray-conv", "crates/check-ndarray-interp", "crates/check-ndarray-stats", "crates/check-num-integer", "crates/check-numeris", "crates/check-puruspe", "crates/check-quad-rs", "crates/check-quadrature", "crates/check-sci-rs", "crates/check-scirs2-signal", "crates/check-scirs2-special",
     "crates/check-scirs2-integrate", "crates/check-scirs2-interpolate", "crates/check-scirs2-stats", "crates/check-statrs",
-    "crates/check-statrs-fix", "crates/check-special", "crates/check-spec-math", "crates/check-u-numflow", "crates/check-welch-sde", "crates/check-windowfunctions", "crates/check-xsf", "crates/integrands", "crates/puruspe-fix", "crates/sci-rs-fix", "crates/scirs2-signal-fix", "crates/statrs-fix"]
+    "crates/check-statrs-fix", "crates/check-special", "crates/check-spec-math", "crates/check-u-numflow", "crates/check-welch-sde", "crates/check-windowfunctions", "crates/check-xsf", "crates/integrands",
+    "crates/butterworth-fix", "crates/find-peaks-fix", "crates/puruspe-fix", "crates/sci-rs-fix", "crates/scirs2-signal-fix", "crates/scirs2-stats-fix", "crates/statrs-fix", "crates/welch-sde-fix", "crates/windowfunctions-fix"]
 
 [workspace.package]
 edition = "2024"
@@ -13,11 +14,16 @@ publish = false
 
 [workspace.dependencies]
 harness = { path = "crates/harness" }
+butterworth-fix = { path = "crates/butterworth-fix" }
+find-peaks-fix = { path = "crates/find-peaks-fix" }
 integrands = { path = "crates/integrands" }
 puruspe-fix = { path = "crates/puruspe-fix" }
 sci-rs-fix = { path = "crates/sci-rs-fix" }
 scirs2-signal-fix = { path = "crates/scirs2-signal-fix" }
+scirs2-stats-fix = { path = "crates/scirs2-stats-fix" }
 statrs-fix = { path = "crates/statrs-fix" }
+welch-sde-fix = { path = "crates/welch-sde-fix" }
+windowfunctions-fix = { path = "crates/windowfunctions-fix" }
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: parse every decimal to the exactly nearest double. Without
 # it serde_json may be off by one ulp, which would corrupt the reference data.

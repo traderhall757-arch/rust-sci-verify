@@ -1,0 +1,88 @@
+From b0493f4726dbf371569fd4dc635e29374e559784 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 02:37:02 +0000
+Subject: [PATCH] Fix symmetric windows of length 0 and 1
+
+The formulas of the symmetric windows divide by `length - 1`. For length 1 that
+is 0 / 0: every window but the triangular and the rectangular one was NaN. For
+length 0 the subtraction overflows, a panic in debug builds.
+
+A symmetric window of one sample is its center, 1.0, as in
+`scipy.signal.windows`, `numpy.hanning` and MATLAB, and one of no samples is
+empty. `window` returns these before it reaches the formulas.
+
+Every other window is unchanged, bit for bit: all 11 functions, both symmetries,
+`f32` and `f64`, lengths 0 to 400. A periodic window of length 1 keeps the
+formula's value (0.0 for Hann), which is the symmetric window of length 2
+without its last value, as for every other length.
+---
+ src/lib.rs | 39 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/src/lib.rs b/src/lib.rs
+index 712a22b..4a59b03 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -274,6 +274,8 @@ fn bessel_i0<T: Float>(x: T) -> T {
+ /// # Note
+ /// Each window function may have different characteristics and uses, so choose the one
+ /// that best suits your application needs.
++///
++/// A symmetric window of length 1 is its center, `1.0`, for every window function.
+ pub fn window<T>(
+     length: usize,
+     windowfunc: WindowFunction,
+@@ -282,6 +284,10 @@ pub fn window<T>(
+ where
+     T: Float + FloatConst,
+ {
++    // The formulas of the symmetric windows divide by `length - 1`.
++    if length <= 1 && matches!(symmetry, Symmetry::Symmetric) {
++        return GenericWindowIter::new_rectangular(length);
++    }
+     match windowfunc {
+         WindowFunction::BlackmanHarris => GenericWindowIter::new_cosine(
+             length,
+@@ -747,6 +753,39 @@ mod tests {
+         check_window(WindowFunction::Kaiser { beta: 4.0 }, &expected);
+     }
+ 
++    #[test]
++    fn test_short_windows() {
++        for wfunc in [
++            WindowFunction::Blackman,
++            WindowFunction::BlackmanHarris,
++            WindowFunction::Hamming,
++            WindowFunction::Hann,
++            WindowFunction::Nuttall,
++            WindowFunction::BlackmanNuttall,
++            WindowFunction::FlatTop,
++            WindowFunction::Bartlett,
++            WindowFunction::Triangular,
++            WindowFunction::Rectangular,
++            WindowFunction::Kaiser { beta: 4.0 },
++        ] {
++            let values = |length, symmetry| -> Vec<f64> {
++                let iter = window(length, wfunc, symmetry);
++                assert_eq!(iter.len(), length);
++                iter.collect()
++            };
++            // reference: scipy.signal.windows.hann(0), hann(1), and the same for the others
++            assert_eq!(values(0, Symmetry::Symmetric), vec![]);
++            assert_eq!(values(1, Symmetry::Symmetric), vec![1.0]);
++            assert_eq!(values(0, Symmetry::Periodic), vec![]);
++            // a periodic window is a symmetric one without its last value
++            for length in 1..5 {
++                let mut longer = values(length + 1, Symmetry::Symmetric);
++                longer.pop();
++                assert_eq!(values(length, Symmetry::Periodic), longer, "{:?}", wfunc);
++            }
++        }
++    }
++
+     #[test]
+     fn test_bessel_i0_f64() {
+         // reference: scipy.special.i0()
+-- 
+2.43.0
+

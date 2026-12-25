@@ -16,6 +16,7 @@ integrands.workspace = true
 # provides the ndarray views the crate's functions take.
 scirs2-core = { version = "=0.6.6", default-features = false }
 scirs2-stats = { version = "=0.6.6", default-features = false }
+scirs2-stats-fix.workspace = true
 
 [package.metadata.rsv]
 # See scripts/check_api_tests.py.

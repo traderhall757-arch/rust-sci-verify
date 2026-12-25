@@ -85,6 +85,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "butterworth-fix"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "num-traits",
+]
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -176,6 +184,7 @@ name = "check-butterworth"
 version = "0.1.0"
 dependencies = [
  "butterworth",
+ "butterworth-fix",
  "harness",
 ]
 
@@ -191,6 +200,7 @@ dependencies = [
 name = "check-find-peaks"
 version = "0.1.0"
 dependencies = [
+ "find-peaks-fix",
  "find_peaks",
  "harness",
 ]
@@ -361,6 +371,7 @@ dependencies = [
  "integrands",
  "scirs2-core",
  "scirs2-stats",
+ "scirs2-stats-fix",
 ]
 
 [[package]]
@@ -411,6 +422,7 @@ version = "0.1.0"
 dependencies = [
  "harness",
  "welch-sde",
+ "welch-sde-fix",
 ]
 
 [[package]]
@@ -419,6 +431,7 @@ version = "0.1.0"
 dependencies = [
  "harness",
  "windowfunctions",
+ "windowfunctions-fix",
 ]
 
 [[package]]
@@ -613,6 +626,10 @@ name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+
+[[package]]
+name = "find-peaks-fix"
+version = "0.1.0"
 
 [[package]]
 name = "find_peaks"
@@ -2040,6 +2057,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scirs2-stats-fix"
+version = "0.1.0"
+dependencies = [
+ "scirs2-core",
+ "scirs2-stats",
+]
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2503,6 +2528,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "welch-sde-fix"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "num-traits",
+ "rustfft",
+ "welch-sde",
+]
+
+[[package]]
 name = "wide"
 version = "0.7.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2527,6 +2562,13 @@ name = "windowfunctions"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "90628d739333b7c5d2ee0b70210b97b8cddc38440c682c96fd9e2c24c2db5f3a"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
+name = "windowfunctions-fix"
+version = "0.1.0"
 dependencies = [
  "num-traits",
 ]

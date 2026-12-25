@@ -41,6 +41,21 @@ fftbins=False)`, `nperseg=l`, `noverlap=l-d`, `nfft=m`, `detrend=False`,
 values are exactly 3/4 of it. A direct mpmath DFT of the 3 windowed segments agrees with SciPy
 to 1e-15.
 
+## Fix
+
+Milestone 12, part 115 (2026-12-25): [the welch-sde patch](../fixes/welch-sde/0001-Fix-the-number-of-averaged-segments-and-the-frequenc.patch),
+held, not submitted (rule 8). The builder counts the segments that fit into the signal and stores that number, so the density, the power
+spectrum and `Display` all use it; the frequencies are i fs / m. Fixed in full: checked as `welch_sde_fix`
+([reports/welch-sde-fix-0.1.0.md](../reports/welch-sde-fix-0.1.0.md)), all 24 points pass (all 24 failed), worst 7.0e-17.
+
+Two more faults, found on the way and fixed with it: `PowerSpectrum` divides by the same wrong number, and an overlap that rounds to
+the whole segment (0.95 with segments of 10 samples) panics with a step of 0; the segments now move by at least one sample.
+
+Off-grid (scratch scan against SciPy's `welch`, `default_rng(11504)`): 3,000 normal signals of 8 to 399 samples with random
+segment counts, overlaps, sampling frequencies and limits of the transform's size, for the density and the power spectrum: the release has wrong
+frequencies at all 3,000 and wrong values at 449, the fix neither (worst 1.4e-15). Where the release counts right, the values are the
+same bits.
+
 ## Notes
 
 - Root cause: `src/welch.rs:86` forms segments with `windows(l).step_by(d)`, which gives
