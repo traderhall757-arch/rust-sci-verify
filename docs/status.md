@@ -3517,6 +3517,29 @@ _Updated at the end of every session. Start here._
     up:** `ellip` of an even order has the gain 1 at frequency 0, SciPy's the lower end of the ripple (meant so, by its
     source; finding 252, "Notes"); at least seven other root finders in the crate (finding 249, "Notes"); `group_delay`
     differences two phases, which can jump (finding 114, "Fix"). Nothing went to any other project; next finding number 253, next question 17.
+  - **Part 115** ([PR #141](https://github.com/traderhall757-arch/rust-sci-verify/pull/141)): patches for five smaller signal
+    crates, each with its fix crate (`crates/<crate>-fix`), checked in `fix.rs` of the crate's check crate. **Fixed in full:** 093
+    (find_peaks: 7 of 36 points of `find_peaks` and 7 of 27 of `argrelmax` failed), 129 (windowfunctions: 2 of 39), 097 (butterworth: 12
+    of 40 of `lfilter_butter` and 1 of 64 of `filtfilt`), 094 (welch-sde: 24 of 24) and 128 (scirs2-stats `periodogram`: 120 of 255), now
+    none, worst 1.9e-15. **More of the same faults, fixed with them** and written into those findings: all windows of windowfunctions
+    but the rectangular one have 129's fault; scirs2-stats's `welch`, `bartlett` and `cross_spectral_density` have 128's; welch-sde's
+    `PowerSpectrum` has 094's, and an overlap that rounds to a whole segment panics; butterworth's `forward` panics on no data. No new
+    finding number. **Off the grid** (seeds 11501 to 11505): 6,000 series for find_peaks, 8,822 windows, 3,000 filters, 3,000 Welch
+    estimates and 1,500 pairs of signals against SciPy: none wrong (the releases: 1,702, 19, 802, 3,000 and 759), and
+    the releases' bits wherever they were right. The upstream unit tests pass, none changed (20 new).
+    **A choice made here:** find_peaks's `with_min_difference` keeps its meaning, the difference at the edges of a plateau, because an
+    upstream test asks for it; SciPy's `threshold` is a new method, `with_min_threshold` (and `with_max_threshold`). So the old method
+    still differs from SciPy at one point, an expected failure under 093 in the fix crate. **What users notice:** see
+    `fixes/README.md`. **For parts 129 and 130:** `fixes/scirs2-stats/` holds one patch, and the files of `crates/scirs2-stats-fix` have the
+    paths of the upstream files; add to both. The new fix crates have no exact pins, so they do not hold back
+    the weekly job (part 144). The guardrail for fixes also compares `enum` items and methods of impl blocks with a where
+    clause, and can leave a dev-dependency out of the upstream test run (welch-sde's chart crate, which needs system font
+    libraries). **Mutation testing:** the first CI run left 26 of 816 testable mutants (96.8% caught), none of which a test can
+    fail: equal values at a boundary, a Tukey branch that never runs, a factor of 1, and three endless loops. They are excluded with
+    reasons. No dataset, tolerance or gap changed (total 932.6). `bessel` (finding 252) joined part 143 in the roadmap. **Leads, not taken up:** the
+    length that windowfunctions's iterator reports is wrong after its first value (finding 129, "Notes"); one of welch-sde's own
+    documentation tests aborts on Rust 1.97, before and after the patch, because of a chart crate. Nothing went to
+    any other project; next finding number 253, next question 17.
 
 ## Next
 
@@ -3601,8 +3624,8 @@ _Updated at the end of every session. Start here._
      above, "Milestone 10 in sum"). Part 103, the first of Milestone 11 (array
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
-     `detrend`), part 113 (`savgol_filter`, `resample_poly`) and part 114 (filter design, in the same patch) are **done**. **Next:** part 115
-     (the small signal crates), then parts 143 to 145, then part 116.
+     `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
+     small signal crates) are **done**. **Next:** parts 143 to 145, then part 116.
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
      135) and 15 (parts 136 to 142).

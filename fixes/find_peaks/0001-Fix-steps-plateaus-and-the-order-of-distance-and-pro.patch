@@ -1,0 +1,631 @@
+From 30a63cf2f880ed1fbce39238932dde8ee637653c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 02:37:01 +0000
+Subject: [PATCH] Fix steps, plateaus and the order of distance and prominence
+
+`find_peaks` reported different peaks from MATLAB's and SciPy's functions, which
+the README names as models, on data with equal neighbouring values (whole
+numbers, quantized signals), and wherever a distance and a prominence are set
+together. The fixes are written from the definitions below; no code is copied
+from any library. No existing signature changes.
+
+## Local maxima
+
+The default lower limit of the difference was 0, inclusive, so an equal
+neighbour counted as a rise: a step down, as in [0, 5, 3, 3, 1], and a plateau
+that touches the start, as in [5, 5, 4, 6, 2], were peaks. A peak is now a run of
+equal values between two lower neighbours. The limit was also
+`y[0] - y[0]`, which is NaN when the first value is NaN or infinite, and then no
+peak was found at all; and a plateau of +inf was never found. Without such a zero
+there is no subtraction left that is negative, so unsigned values work.
+
+## The middle of a plateau
+
+`middle_position` rounds down for an even plateau, says its documentation, but
+it rounded up: `position.end` is one past the last index.
+
+## Distance before prominence
+
+From the highest peak down, each peak removes the ones that are too close. The
+prominence was filtered first, so a peak that is not prominent enough did not
+remove its lower neighbours. It is filtered last now, as SciPy does. Of peaks of the
+same height the last one goes first; the order was arbitrary (an unstable sort).
+The result is sorted by height as before, and from left to right where the
+height is the same.
+
+## with_min_threshold and with_max_threshold
+
+`with_min_difference` and `with_max_difference` limit the difference at the
+edges of a plateau, as `plateau_with_diff` tests, and stay as they are. The new
+`with_min_threshold` and `with_max_threshold` limit the difference between
+the middle point and its two neighbours, which is SciPy's `threshold`.
+
+## Checks
+
+On reference points decided in exact arithmetic, 0.1.5 is wrong at 7 of 36 for
+`scipy.signal.find_peaks` and 7 of 27 for `argrelmax`; after the patch at none.
+6,000 random series with random limits agree with SciPy 1.18.1 in the positions,
+heights, prominences and plateau edges (0.1.5: 1,702 differ). Wherever 0.1.5 was
+right, the result is the same, bit for bit and in the same order. All existing
+tests pass unchanged; 8 are new.
+---
+ README.md  |   1 +
+ src/lib.rs | 457 +++++++++++++++++++++++++++++++++++------------------
+ 2 files changed, 301 insertions(+), 157 deletions(-)
+
+diff --git a/README.md b/README.md
+index 4e6fe0a..cbace70 100644
+--- a/README.md
++++ b/README.md
+@@ -12,6 +12,7 @@ Filtering conditions that can be set are:
+ * prominence,
+ * height,
+ * the absolute value of the difference between neighboring data points,
++* the difference between the middle point of a peak and its two neighbors (the `threshold` of `scipy.signal.find_peaks`),
+ * number of plateau points a peak can have,
+ * distance between peaks.
+ 
+diff --git a/src/lib.rs b/src/lib.rs
+index 7c0083d..676d3e8 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -36,7 +36,8 @@ impl<T> Peak<T> {
+ 
+     /// Get the middle index of a peak (plateau). For an even plateau size the function rounds down.
+     pub fn middle_position(&self) -> usize {
+-        (self.position.start + self.position.end) / 2
++        // `position.end` is one past the last index of the peak
++        (self.position.start + self.position.end - 1) / 2
+     }
+ }
+ 
+@@ -80,9 +81,9 @@ where
+     height: Limits<T>,
+     prominence: Limits<T>,
+     difference: Limits<T>,
++    threshold: Limits<T>,
+     plateau_size: Limits<usize>,
+     distance: Limits<S>,
+-    zero: Option<T>,
+ }
+ 
+ impl<'a, T> PeakFinder<'a, T, usize>
+@@ -92,32 +93,15 @@ where
+     /// Initialize with a data slice.
+     pub fn new(y_data: &'a [T]) -> Self {
+         let x: Vec<usize> = (0..y_data.len()).collect();
+-        if y_data.is_empty() {
+-            Self {
+-                y_data,
+-                x_data: Cow::from(x),
+-                height: Limits::empty(),
+-                prominence: Limits::empty(),
+-                difference: Limits::empty(),
+-                plateau_size: Limits::empty(),
+-                distance: Limits::empty(),
+-                zero: None,
+-            }
+-        } else {
+-            let zero = Some(y_data[0].clone() - y_data[0].clone());
+-            Self {
+-                y_data,
+-                x_data: Cow::from(x),
+-                height: Limits::empty(),
+-                prominence: Limits::empty(),
+-                difference: Limits {
+-                    lower: zero.clone(),
+-                    upper: None,
+-                },
+-                plateau_size: Limits::empty(),
+-                distance: Limits::empty(),
+-                zero,
+-            }
++        Self {
++            y_data,
++            x_data: Cow::from(x),
++            height: Limits::empty(),
++            prominence: Limits::empty(),
++            difference: Limits::empty(),
++            threshold: Limits::empty(),
++            plateau_size: Limits::empty(),
++            distance: Limits::empty(),
+         }
+     }
+ }
+@@ -129,79 +113,70 @@ where
+     [S]: ToOwned,
+ {
+     pub fn new_with_x(y_data: &'a [T], x_data: &'a [S]) -> Self {
+-        if y_data.is_empty() {
+-            Self {
+-                y_data,
+-                x_data: Cow::from(x_data),
+-                height: Limits::empty(),
+-                prominence: Limits::empty(),
+-                difference: Limits::empty(),
+-                plateau_size: Limits::empty(),
+-                distance: Limits::empty(),
+-                zero: None,
+-            }
+-        } else {
+-            let zero = Some(y_data[0].clone() - y_data[0].clone());
+-            Self {
+-                y_data,
+-                x_data: Cow::from(x_data),
+-                height: Limits::empty(),
+-                prominence: Limits::empty(),
+-                difference: Limits {
+-                    lower: zero.clone(),
+-                    upper: None,
+-                },
+-                plateau_size: Limits::empty(),
+-                distance: Limits::empty(),
+-                zero,
+-            }
++        Self {
++            y_data,
++            x_data: Cow::from(x_data),
++            height: Limits::empty(),
++            prominence: Limits::empty(),
++            difference: Limits::empty(),
++            threshold: Limits::empty(),
++            plateau_size: Limits::empty(),
++            distance: Limits::empty(),
+         }
+     }
+ 
+-    // TODO unsigned subtraction may fail
++    /// The local maxima: runs of equal values (mostly of a single one) between two lower
++    /// neighbours. So a step is not a peak, and neither is a run that touches an end of the data.
+     fn get_local_maxima<'b>(&'b self) -> impl Iterator<Item = Peak<T>> + 'b {
+-        let zero = self.zero.clone().unwrap();
+-
+-        let mut it = self.y_data.iter().cloned().enumerate();
+-        let (_i, zeroth) = it.next().unwrap();
+-        let (_i, first) = it.next().unwrap();
+-
+-        let mut back_diff = first.clone() - zeroth;
+-        let mut prev = first;
+-
+-        let limit = &self.difference;
++        let y = self.y_data;
++        let mut start = 0;
+ 
+-        let mut start: Option<usize> = None;
++        (1..y.len()).filter_map(move |i| {
++            if y[i] == y[start] {
++                return None;
++            }
+ 
+-        it.filter_map(move |(i, y)| {
+-            let ahead_diff = prev.clone() - y.clone(); // positive for downward slope
+-            let ahead_inside = limit.is_inside(&ahead_diff);
+-            let back_inside = limit.is_inside(&back_diff);
++            let run = start..i;
++            start = i;
+ 
+-            let res = if back_inside && ahead_diff == zero {
+-                if start.is_none() {
+-                    start = Some(i - 1);
+-                }
+-                None
++            let top = &y[run.start];
++            if run.start > 0 && &y[run.start - 1] < top && &y[i] < top {
++                let left_diff = top.clone() - y[run.start - 1].clone();
++                let right_diff = top.clone() - y[i].clone();
++                Some(Peak::new(run, left_diff, right_diff))
+             } else {
+-                let r = if ahead_inside && back_inside {
+-                    Some(Peak::new(
+-                        start.unwrap_or(i - 1)..i,
+-                        back_diff.clone(),
+-                        ahead_diff.clone(),
+-                    ))
+-                } else {
+-                    None
+-                };
++                None
++            }
++        })
++    }
++
++    /// The limits of the difference between a peak and the values next to it.
++    fn filter_difference<'b, I>(&'b self, peaks: I) -> impl Iterator<Item = Peak<T>> + 'b
++    where
++        I: Iterator<Item = Peak<T>> + 'b,
++    {
++        let limit = &self.difference;
+ 
+-                start = None;
+-                back_diff = zero.clone() - ahead_diff;
++        peaks.filter(move |p| limit.is_inside(&p.left_diff) && limit.is_inside(&p.right_diff))
++    }
+ 
+-                r
+-            };
+-            prev = y.clone();
++    /// The limits of the difference between the middle point of a peak and its two neighbours,
++    /// which is zero where a neighbour belongs to the plateau.
++    fn filter_threshold<'b, I>(&'b self, peaks: I) -> impl Iterator<Item = Peak<T>> + 'b
++    where
++        I: Iterator<Item = Peak<T>> + 'b,
++    {
++        let limit = &self.threshold;
++        let empty = limit.is_empty();
+ 
+-            res
++        peaks.filter(move |p| {
++            // do nothing if there are no limits
++            empty || {
++                let i = p.middle_position();
++                [i - 1, i + 1]
++                    .iter()
++                    .all(|&j| limit.is_inside(&(self.y_data[i].clone() - self.y_data[j].clone())))
++            }
+         })
+     }
+ 
+@@ -274,20 +249,9 @@ where
+         })
+     }
+ 
++    /// From the highest peak down, each peak removes those whose distance from it is outside of the
++    /// limits. Of peaks with the same height, the last one goes first.
+     fn filter_distance(&self, mut peaks: Vec<Peak<T>>) -> Vec<Peak<T>> {
+-        {
+-            for p in &mut peaks {
+-                let y = self.y_data[p.position.start].clone();
+-                p.add_height(y);
+-            }
+-
+-            peaks.sort_unstable_by(|a, b| {
+-                b.height
+-                    .partial_cmp(&a.height)
+-                    .unwrap_or(std::cmp::Ordering::Equal)
+-            });
+-        }
+-
+         let limit = &self.distance;
+         if limit.is_empty() {
+             return peaks;
+@@ -295,61 +259,59 @@ where
+ 
+         let x_data = &self.x_data;
+ 
+-        let mut filtered = Vec::with_capacity(peaks.len());
++        // the highest at the end
++        peaks.sort_by(|a, b| self.compare_height(a, b));
+ 
+-        while peaks.len() > 1 {
+-            filtered.push(peaks[0].clone());
+-            let x_i = x_data[peaks[0].middle_position()].clone();
+-
+-            peaks = peaks[1..]
+-                .iter()
+-                .cloned()
+-                .filter(|p| {
+-                    let x = x_data[p.middle_position()].clone();
+-
+-                    // done without abs because of trait bounds
+-                    let dist = if x_i > x {
+-                        x_i.clone() - x.clone()
+-                    } else {
+-                        x.clone() - x_i.clone()
+-                    };
+-
+-                    limit.is_inside(&dist)
+-                })
+-                .collect();
+-        }
+-        filtered.extend(peaks);
++        let mut filtered = Vec::with_capacity(peaks.len());
+ 
+-        filtered.shrink_to_fit();
+-        filtered
+-    }
++        while let Some(peak) = peaks.pop() {
++            let x_i = x_data[peak.middle_position()].clone();
+ 
+-    fn calc_prominence(&self, p: &Peak<T>) -> T {
+-        let i_left = p.position.start;
+-        let i_right = p.position.end - 1;
++            peaks.retain(|p| {
++                let x = x_data[p.middle_position()].clone();
+ 
+-        let data = &self.y_data;
++                // done without abs because of trait bounds
++                let dist = if x_i > x {
++                    x_i.clone() - x
++                } else {
++                    x - x_i.clone()
++                };
+ 
+-        //debug_assert_eq!(data[i_right], data[i_left]);
++                limit.is_inside(&dist)
++            });
++            filtered.push(peak);
++        }
+ 
+-        let from_peak_right = data.iter().skip(i_right + 1);
+-        let from_peak_left = data.iter().rev().skip(data.len() - i_left);
++        filtered
++    }
+ 
+-        let left_valley_y = from_peak_left
+-            .take_while(|&x| x <= &data[i_left])
+-            .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+-        let right_valley_y = from_peak_right
+-            .take_while(|&x| x <= &data[i_left])
+-            .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
++    fn compare_height(&self, a: &Peak<T>, b: &Peak<T>) -> std::cmp::Ordering {
++        self.y_data[a.position.start]
++            .partial_cmp(&self.y_data[b.position.start])
++            .unwrap_or(std::cmp::Ordering::Equal)
++    }
+ 
+-        let peak_height = data[i_left].clone();
+-        match (left_valley_y, right_valley_y) {
+-            (None, None) => self.zero.clone().unwrap(),
+-            (Some(v), None) => peak_height - v.clone(),
+-            (None, Some(v)) => peak_height - v.clone(),
+-            (Some(v1), Some(v2)) => peak_height - (if v1.ge(&v2) { v1 } else { v2 }).clone(),
+-        }
+-        .clone()
++    fn calc_prominence(&self, p: &Peak<T>) -> T {
++        let height = &self.y_data[p.position.start];
++        let lower = |low: &'a T, y: &'a T| if y < low { y } else { low };
++
++        // the lowest value on each side, up to a value that is higher than the peak
++        let left_valley_y = self.y_data[..p.position.start]
++            .iter()
++            .rev()
++            .take_while(|&y| y <= height)
++            .fold(height, lower);
++        let right_valley_y = self.y_data[p.position.end..]
++            .iter()
++            .take_while(|&y| y <= height)
++            .fold(height, lower);
++
++        let base = if left_valley_y < right_valley_y {
++            right_valley_y
++        } else {
++            left_valley_y
++        };
++        height.clone() - base.clone()
+     }
+ 
+     /// Outputs a vector of `Peak<_>` structures containing peaks that matched the criteria
+@@ -383,16 +345,25 @@ where
+             return Vec::new();
+         }
+ 
+-        let it = self
+-            .filter_prominence(self.filter_height(self.filter_plateau(self.get_local_maxima())));
++        let peaks = self.filter_plateau(self.get_local_maxima());
++        let peaks = self.filter_height(self.filter_difference(peaks));
++        let peaks: Vec<Peak<T>> = self.filter_threshold(peaks).collect();
+ 
+-        let peaks: Vec<Peak<T>> = it.collect();
++        // The distance comes before the prominence, so a peak that is not prominent enough still
++        // removes the lower ones next to it.
++        let peaks = self.filter_distance(peaks);
++        let mut peaks: Vec<Peak<T>> = self.filter_prominence(peaks.into_iter()).collect();
+ 
+-        if peaks.is_empty() {
+-            peaks
+-        } else {
+-            self.filter_distance(peaks)
++        for p in &mut peaks {
++            let y = self.y_data[p.position.start].clone();
++            p.add_height(y);
+         }
++        // the highest first, and from left to right where the height is the same
++        peaks.sort_by(|a, b| {
++            self.compare_height(b, a)
++                .then(a.position.start.cmp(&b.position.start))
++        });
++        peaks
+     }
+ 
+     pub fn with_min_height(&mut self, h: T) -> &mut Self {
+@@ -421,6 +392,8 @@ where
+         self
+     }
+ 
++    /// Sets the smallest difference between a peak and the values next to it, `left_diff` and
++    /// `right_diff`. Those of a plateau are next to its edges.
+     pub fn with_min_difference(&mut self, difference: T) -> &mut Self {
+         let zero = difference.clone() - difference.clone();
+         assert!(zero.le(&difference), "Difference must be positive!");
+@@ -429,6 +402,8 @@ where
+         self
+     }
+ 
++    /// Sets the largest difference between a peak and the values next to it, `left_diff` and
++    /// `right_diff`. Those of a plateau are next to its edges.
+     pub fn with_max_difference(&mut self, difference: T) -> &mut Self {
+         let zero = difference.clone() - difference.clone();
+         assert!(zero.le(&difference), "Difference must be positive!");
+@@ -437,6 +412,41 @@ where
+         self
+     }
+ 
++    /// Sets the smallest difference between the middle point of a peak and its two neighbours. This
++    /// is the lower `threshold` of `scipy.signal.find_peaks`: no plateau reaches one above zero,
++    /// because a neighbour of its middle point belongs to it.
++    ///
++    /// # Examples
++    ///
++    /// ```
++    /// use find_peaks::PeakFinder;
++    /// let y = [0., 5., 0., 5., 5., 0.];
++    ///
++    /// let ps = PeakFinder::new(&y).with_min_threshold(1.).find_peaks();
++    /// assert_eq!(ps.len(), 1);
++    ///
++    /// // the difference at the edges of the plateau is 5
++    /// let ps = PeakFinder::new(&y).with_min_difference(1.).find_peaks();
++    /// assert_eq!(ps.len(), 2);
++    /// ```
++    pub fn with_min_threshold(&mut self, threshold: T) -> &mut Self {
++        let zero = threshold.clone() - threshold.clone();
++        assert!(zero.le(&threshold), "Threshold must be positive!");
++
++        self.threshold.lower = Some(threshold);
++        self
++    }
++
++    /// Sets the largest difference between the middle point of a peak and its two neighbours (the
++    /// upper `threshold` of `scipy.signal.find_peaks`).
++    pub fn with_max_threshold(&mut self, threshold: T) -> &mut Self {
++        let zero = threshold.clone() - threshold.clone();
++        assert!(zero.le(&threshold), "Threshold must be positive!");
++
++        self.threshold.upper = Some(threshold);
++        self
++    }
++
+     pub fn with_min_plateau_size(&mut self, size: usize) -> &mut Self {
+         self.plateau_size.lower = Some(size);
+         self
+@@ -672,4 +682,137 @@ mod tests {
+         assert_eq!(ps2, vec![]);
+         assert_eq!(ps3, vec![]);
+     }
++
++    // The expected positions below are those of scipy.signal.find_peaks (SciPy 1.18.1).
++
++    /// Middle positions in increasing order.
++    fn positions<T>(y: &[T], options: impl Fn(&mut PeakFinder<T, usize>)) -> Vec<usize>
++    where
++        T: Clone + std::ops::Sub<Output = T> + PartialOrd,
++    {
++        let mut fp = PeakFinder::new(y);
++        options(&mut fp);
++        let mut found: Vec<usize> = fp
++            .find_peaks()
++            .iter()
++            .map(|p| p.middle_position())
++            .collect();
++        found.sort_unstable();
++        found
++    }
++
++    #[test]
++    fn steps_are_not_peaks() {
++        assert_eq!(positions(&[0., 5., 3., 3., 1.], |_| {}), vec![1]);
++        assert_eq!(positions(&[0., 1., 1., 2., 0.], |_| {}), vec![3]);
++        assert_eq!(positions(&[0., 1., 1., 2., 2., 3.], |_| {}), vec![]);
++    }
++
++    #[test]
++    fn a_plateau_at_an_end_is_not_a_peak() {
++        assert_eq!(positions(&[5., 5., 4., 6., 2.], |_| {}), vec![3]);
++        assert_eq!(positions(&[2., 6., 4., 5., 5.], |_| {}), vec![1]);
++        assert_eq!(positions(&[2., 2., 2.], |_| {}), vec![]);
++    }
++
++    #[test]
++    fn the_middle_of_an_even_plateau_rounds_down() {
++        assert_eq!(positions(&[0., 2., 2., 0.], |_| {}), vec![1]);
++        assert_eq!(positions(&[0., 2., 2., 2., 0.], |_| {}), vec![2]);
++        assert_eq!(positions(&[0., 0., 2., 2., 2., 2., 0.], |_| {}), vec![3]);
++    }
++
++    #[test]
++    fn distance_comes_before_prominence() {
++        // The peak at 5 (height 10, prominence 0.5) removes the one at 7, and is then removed.
++        let y = [0., 11., 9.5, 9.5, 9.5, 10., 0., 8., 0.];
++        let options = |fp: &mut PeakFinder<f64, usize>| {
++            fp.with_min_prominence(1.).with_min_distance(3);
++        };
++        assert_eq!(positions(&y, options), vec![1]);
++        assert_eq!(
++            positions(&y, |fp| {
++                fp.with_min_distance(3);
++            }),
++            vec![1, 5]
++        );
++        assert_eq!(
++            positions(&y, |fp| {
++                fp.with_min_prominence(1.);
++            }),
++            vec![1, 7]
++        );
++    }
++
++    #[test]
++    fn peaks_of_the_same_height() {
++        let y = [0, 1, 0, 1, 0, 1, 0, 1, 0];
++        let mut fp = PeakFinder::new(&y);
++        let starts = |ps: Vec<Peak<i32>>| ps.iter().map(|p| p.position.start).collect::<Vec<_>>();
++        assert_eq!(starts(fp.find_peaks()), vec![1, 3, 5, 7]);
++        // The last one goes first.
++        fp.with_min_distance(3);
++        assert_eq!(starts(fp.find_peaks()), vec![3, 7]);
++        fp.with_max_distance(3);
++        assert_eq!(starts(fp.find_peaks()), vec![7]);
++    }
++
++    #[test]
++    fn threshold_is_at_the_middle_of_a_plateau() {
++        let y = [0., 3., 3., 3., 0., 2., 1., 4., 4., 0.];
++        assert_eq!(positions(&y, |_| {}), vec![2, 5, 7]);
++        let min = |t| {
++            positions(&y, |fp| {
++                fp.with_min_threshold(t);
++            })
++        };
++        assert_eq!(min(0.), vec![2, 5, 7]);
++        assert_eq!(min(0.5), vec![5]);
++        assert_eq!(min(1.), vec![5]);
++        assert_eq!(min(1.5), vec![]);
++        let max = |t| {
++            positions(&y, |fp| {
++                fp.with_max_threshold(t);
++            })
++        };
++        assert_eq!(max(0.), vec![2]);
++        assert_eq!(max(2.), vec![2, 5]);
++        assert_eq!(max(3.), vec![2, 5, 7]);
++        // The difference is at the edges.
++        let max = |d| {
++            positions(&y, |fp| {
++                fp.with_max_difference(d);
++            })
++        };
++        assert_eq!(max(3.), vec![2, 5]);
++        assert_eq!(max(1.), vec![]);
++    }
++
++    #[test]
++    fn values_that_are_not_finite() {
++        let (nan, inf) = (f64::NAN, f64::INFINITY);
++        assert_eq!(positions(&[nan, 0., 1., 0.], |_| {}), vec![2]);
++        assert_eq!(positions(&[inf, 0., 1., 0.], |_| {}), vec![2]);
++        assert_eq!(positions(&[-inf, 0., 1., 0.], |_| {}), vec![2]);
++        assert_eq!(positions(&[0., inf, inf, 0.], |_| {}), vec![1]);
++        assert_eq!(positions(&[0., 1., nan, 1., 0.], |_| {}), vec![]);
++    }
++
++    #[test]
++    fn unsigned_values() {
++        let y: Vec<u32> = vec![3, 0, 2, 5, 5, 1, 4, 0, 7];
++        assert_eq!(positions(&y, |_| {}), vec![3, 6]);
++        assert_eq!(
++            positions(&y, |fp| {
++                fp.with_min_prominence(4);
++            }),
++            vec![3]
++        );
++        assert_eq!(
++            positions(&y, |fp| {
++                fp.with_min_threshold(1);
++            }),
++            vec![6]
++        );
++    }
+ }
+-- 
+2.43.0
+

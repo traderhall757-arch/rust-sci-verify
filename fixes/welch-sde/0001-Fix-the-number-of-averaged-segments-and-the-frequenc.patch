@@ -1,0 +1,205 @@
+From 2dfa5f96dbd68b211186b0bdb19948a79a9608ab Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 02:37:02 +0000
+Subject: [PATCH] Fix the number of averaged segments and the frequencies
+
+## The number of segments
+
+The builder derives the segment length from the requested number of segments and
+the overlap, and rounds both the length and the overlap to whole samples. The
+number of segments that then fit into the signal can be another one: 200 samples
+with 4 segments and an overlap of 0.1 give 3 segments of 54 samples. The
+periodogram summed those 3 and divided by 4, so the density was 25% too low.
+`Welch::n_segment` is now the number of segments that are formed, and it is the
+divisor. Where that is the requested number, the result is the same as before,
+bit for bit.
+
+An overlap that rounds to the whole segment (0.95 for 10 samples) panicked with a
+step of 0. The segments now move by at least one sample.
+
+## The frequencies
+
+The periodogram has the first m / 2 values of a discrete Fourier transform of
+size m, which belong to the frequencies i fs / m, 0 to fs / 2 - fs / m.
+`frequency` spread them from 0 to fs / 2 inclusive, i fs / (m - 2), so every
+frequency but 0 was too high, by 3% for m = 64 and 14% for m = 16.
+
+## Checks
+
+3,000 random signals, segmentings and sampling frequencies agree with
+`scipy.signal.welch` to 2e-15, for `SpectralDensity` and for `PowerSpectrum`. In
+0.1.0 the frequencies were wrong in all of them and the values in 449. The
+crate had no unit tests; 4 are new.
+
+The two `builder` functions name the lifetime of the `Builder` they return
+(`Builder<'_, T>`), which current Rust otherwise warns about.
+---
+ src/periodogram.rs      |  3 +-
+ src/power_spectrum.rs   |  2 +-
+ src/spectral_density.rs |  2 +-
+ src/welch.rs            | 88 +++++++++++++++++++++++++++++++++++++----
+ 4 files changed, 84 insertions(+), 11 deletions(-)
+
+diff --git a/src/periodogram.rs b/src/periodogram.rs
+index e8e1383..7c6a0b1 100644
+--- a/src/periodogram.rs
++++ b/src/periodogram.rs
+@@ -36,8 +36,9 @@ impl<T: Signal> Periodogram<T> {
+         let fs = self.0;
+         (0..n)
+             .map(|i| {
++                // the `n` frequencies are the first half of the discrete Fourier transform's
+                 T::from_usize(i).unwrap() * fs * T::from_f32(0.5).unwrap()
+-                    / T::from_usize(n - 1).unwrap()
++                    / T::from_usize(n).unwrap()
+             })
+             .collect()
+     }
+diff --git a/src/power_spectrum.rs b/src/power_spectrum.rs
+index 9f107df..d8f01e3 100644
+--- a/src/power_spectrum.rs
++++ b/src/power_spectrum.rs
+@@ -10,7 +10,7 @@ type WelchOne<'a, T> = Welch<'a, T, One<T>>;
+ pub struct PowerSpectrum<'a, T: Signal>(WelchOne<'a, T>);
+ impl<'a, T: Signal> PowerSpectrum<'a, T> {
+     /// Returns [Welch] [Builder] given the `signal`
+-    pub fn builder(signal: &[T]) -> Builder<T> {
++    pub fn builder(signal: &[T]) -> Builder<'_, T> {
+         Builder::new(signal)
+     }
+     /// Returns the power spectrum periodogram
+diff --git a/src/spectral_density.rs b/src/spectral_density.rs
+index 803ac83..cc116f7 100644
+--- a/src/spectral_density.rs
++++ b/src/spectral_density.rs
+@@ -10,7 +10,7 @@ type WelchHann<'a, T> = Welch<'a, T, Hann<T>>;
+ pub struct SpectralDensity<'a, T: Signal>(WelchHann<'a, T>);
+ impl<'a, T: Signal> SpectralDensity<'a, T> {
+     /// Returns [Welch] [Builder] given the `signal` sampled at `fs`Hz
+-    pub fn builder(signal: &[T], fs: T) -> Builder<T> {
++    pub fn builder(signal: &[T], fs: T) -> Builder<'_, T> {
+         Builder::new(signal).sampling_frequency(fs)
+     }
+     /// Returns the spectral density periodogram
+diff --git a/src/welch.rs b/src/welch.rs
+index 4f50e74..c2e145e 100644
+--- a/src/welch.rs
++++ b/src/welch.rs
+@@ -16,8 +16,12 @@ use std::fmt::Display;
+ /// Each segment of length `l` is  multiplied by the predetermined window and zero--padded
+ /// to the size `m = 2^p` where `p=ceil(log2(l))`.
+ /// The maximum allowed value for `p` is 12 (i.e. `m=4096`).
+-/// If with only 4 segments (`k=4`), `l` is greater than 4096, then `l` is set to 4096 and
+-/// the increased number of segments is derived from `k=(n-la)/(l(1-a))`.
++/// If with only 4 segments (`k=4`), `l` is greater than 4096, then `l` is set to 4096, which
++/// increases the number of segments.
++///
++/// As `l` and the overlap `la` are rounded to whole numbers, the number of segments that fit into
++/// the signal, `trunc((n-l)/(l-la))+1`, can differ from the requested one. It is the number that
++/// [Welch] averages over and stores as `n_segment`.
+ #[derive(Debug, Clone)]
+ pub struct Welch<'a, T: Signal, W: Window<T>> {
+     /// number of segments (`k`)
+@@ -50,21 +54,20 @@ impl<'a, T: Signal, W: Window<T>> Display for Welch<'a, T, W> {
+ }
+ impl<'a, T: Signal, W: Window<T>> Build<T, W, Welch<'a, T, W>> for Builder<'a, T> {
+     fn build(&self) -> Welch<'a, T, W> {
+-        let mut k = self.n_segment;
+         let mut l = self.segment_size;
+         let mut m = l.next_power_of_two();
+         if m > self.dft_max_size {
+             l = self.dft_max_size;
+-            let a = self.overlap;
+-            k = ((self.signal.len() as f64 - l as f64 * a) / (l as f64 * (1. - a))).trunc()
+-                as usize;
+             m = l;
+         }
++        // an overlap close to 1 can round to the whole segment
++        let d = (l - (l as f64 * self.overlap).round() as usize).max(1);
+         Welch {
+-            n_segment: k,
++            // The rounded sizes can fit another number of segments than the builder was asked for.
++            n_segment: (self.signal.len() - l) / d + 1,
+             segment_size: l,
+             dft_size: m,
+-            overlap_idx: l - (l as f64 * self.overlap).round() as usize,
++            overlap_idx: d,
+             signal: self.signal,
+             fs: self.fs.unwrap_or_else(T::one),
+             window: W::new(l),
+@@ -105,3 +108,72 @@ impl<'a, T: Signal, W: Window<T>> Welch<'a, T, W> {
+         buffer
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use crate::{Build, PowerSpectrum, SpectralDensity};
++
++    fn assert_close(x: f64, y: f64) {
++        assert!((x - y).abs() <= 1e-12 * y.abs(), "{} != {}", x, y);
++    }
++
++    #[test]
++    fn density_averages_the_segments_formed() {
++        let x: Vec<f64> = (0..200)
++            .map(|i| (0.3 * i as f64).sin() + (1.7 * i as f64).cos())
++            .collect();
++        let w: SpectralDensity<f64> = SpectralDensity::builder(&x, 1.0)
++            .n_segment(4)
++            .overlap(0.1)
++            .build();
++        // 4 segments of 54 samples with an overlap of 5 would need 201 samples
++        assert_eq!((w.segment_size, w.dft_size, w.n_segment), (54, 64, 3));
++        let p = w.periodogram();
++        // scipy.signal.welch(x, window=get_window('hann', 54, fftbins=False), noverlap=5, nfft=64,
++        //     detrend=False, return_onesided=False)
++        assert_close(p[0], 0.009432050382023896);
++        assert_close(p[1], 0.056084222324120615);
++        assert_close(p[2], 3.1211474713745333);
++        assert_close(p[3], 8.81025262983593);
++        let f = p.frequency();
++        assert_eq!((f.len(), f[1], f[31]), (32, 1.0 / 64.0, 31.0 / 64.0));
++    }
++
++    #[test]
++    fn power_of_a_constant() {
++        for n in 8..300 {
++            let x = vec![3.0; n];
++            for k in 1..8 {
++                for a in [0.0, 0.25, 0.5, 0.75] {
++                    let builder = PowerSpectrum::builder(&x).n_segment(k).overlap(a);
++                    if builder.segment_size < 4 {
++                        continue;
++                    }
++                    let w: PowerSpectrum<f64> = builder.dft_log2_max_size(6).build();
++                    assert_close(w.periodogram()[0], 9.0);
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn overlap_of_almost_a_whole_segment() {
++        let x = [1.0; 12];
++        let w: PowerSpectrum<f64> = PowerSpectrum::builder(&x).overlap(0.95).build();
++        assert_eq!((w.segment_size, w.n_segment), (10, 3));
++        assert_close(w.periodogram()[0], 1.0);
++    }
++
++    #[test]
++    fn frequencies_are_those_of_the_dft() {
++        // a sine wave with 5 periods in 32 samples, at 100 samples per second
++        let x: Vec<f64> = (0..32)
++            .map(|i| (2.0 * std::f64::consts::PI * 5.0 * i as f64 / 32.0).sin())
++            .collect();
++        let w: SpectralDensity<f64> = SpectralDensity::builder(&x, 100.0).n_segment(1).build();
++        let p = w.periodogram();
++        let peak = (0..p.len()).max_by(|&i, &j| p[i].partial_cmp(&p[j]).unwrap());
++        assert_eq!(peak, Some(5));
++        assert_eq!(p.frequency()[5], 15.625);
++    }
++}
+-- 
+2.43.0
+

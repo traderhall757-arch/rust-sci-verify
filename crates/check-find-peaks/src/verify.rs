@@ -4,7 +4,7 @@ use harness::{Check, Expected, Outcome, Point, finish};
 use crate::expected;
 
 /// The scalar option `name`, or `None` where the dataset says "no limit" (NaN).
-fn option(p: &Point, name: &str) -> Option<f64> {
+pub(crate) fn option(p: &Point, name: &str) -> Option<f64> {
     let v = p.scalar(name);
     (!v.is_nan()).then_some(v)
 }

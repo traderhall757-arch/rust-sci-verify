@@ -154,12 +154,13 @@ crate's authors (rule 8 in `CLAUDE.md`).
 - **112** (done): scirs2-signal `hilbert`, `get_window`, `detrend` (091, 092, 127, 247)
 - **113** (done): scirs2-signal `savgol_filter`, `resample_poly` (099, 146, 248)
 - **114** (done): scirs2-signal filter design (114, 123, 124, 125, 249, 250, 251)
-- **115:** the small crates find_peaks, welch-sde, butterworth, scirs2-stats
+- **115** (done): the small crates find_peaks, welch-sde, butterworth, scirs2-stats
   and windowfunctions (093, 094, 097, 128, 129)
 - **143:** what is left of scirs2-signal, in the same patch: `kaiser_bessel_derived` (finding
   247, "Notes"); the old copy of `detrend` inside `welch`, `periodogram` and `stft`; and two leads of part
   113, `parallel_savgol_filter`, whose output comes half a window late (finding 099, "Notes"), and
-  the default filter of `resample_poly`, which is too short for strong downsampling (finding 146, "Notes")
+  the default filter of `resample_poly`, which is too short for strong downsampling (finding 146, "Notes"); and
+  `bessel`, with its band filters (finding 252)
 - **144:** the weekly job tries new releases of the 9 check crates that it skips now, sci-rs,
   statrs and four scirs2 crates among them (`docs/status.md`, "Part 111")
 - **145:** sci-rs `zscore` (106), in the sci-rs patch
@@ -169,7 +170,7 @@ crate's authors (rule 8 in `CLAUDE.md`).
 
 Parts 143 to 145 are cards that the owner approved on 2026-12-24 ("Yes to all three"). They have later
 numbers because the parts up to 142 were numbered already; they run after part 115 and before
-part 116. Part 114 suggests one more piece for part 143: `bessel` (finding 252).
+part 116. `bessel` (finding 252, from part 114) joined part 143 in part 115.
 
 **Milestone 13: the owner's answers of 2026-12-24** (questions 1 to 8, then 9 to 15,
 both "Go with your picks"; `docs/status.md`, "Decisions recorded"). After part 117, in

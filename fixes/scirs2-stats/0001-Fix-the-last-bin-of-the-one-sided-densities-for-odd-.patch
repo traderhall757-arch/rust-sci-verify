@@ -1,0 +1,102 @@
+From 34005f5cc42d1b0d4d395d36c8344bdca25f1a93 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 02:37:02 +0000
+Subject: [PATCH] Fix the last bin of the one-sided densities for odd lengths
+
+`periodogram`, `welch`, `bartlett` and `cross_spectral_density` return one-sided
+densities, which double every bin that has a negative frequency beside it: all
+but bin 0 and, for an even length n, the Nyquist frequency, bin n / 2. The code
+left out the last bin for every length. An odd length has no Nyquist frequency,
+so there the last bin was half of what it should be. The density of
+[1, 0, 0, 0, 0] without its mean was [0, 0.4, 0.2]; it is [0, 0.4, 0.4].
+
+The condition is now `2 * k != n`, in the two places that had it. Even lengths
+give the same bits as before. `coherence` and `spectral_granger_causality` are
+ratios in which the factor cancels, so they do not change.
+
+Two tests are new: the example above, and Parseval's theorem (the density sums to
+the variance) for lengths 8 to 33 and all four functions. 1,500 random pairs of
+signals agree with SciPy's `periodogram`, `welch` and `csd` to 5e-14.
+---
+ src/spectral_density.rs | 51 ++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 48 insertions(+), 3 deletions(-)
+
+diff --git a/src/spectral_density.rs b/src/spectral_density.rs
+index 41c3b41..b10f900 100644
+--- a/src/spectral_density.rs
++++ b/src/spectral_density.rs
+@@ -199,8 +199,8 @@ fn dft_to_psd(real: &[f64], imag: &[f64], n: usize, fs: f64, win_power: f64) ->
+     for k in 0..n_out {
+         let power = real[k] * real[k] + imag[k] * imag[k];
+         psd[k] = power * scale;
+-        // Double for one-sided (except DC and Nyquist)
+-        if k > 0 && k < n_out - 1 {
++        // Double for one-sided (except DC and Nyquist, which only an even n has)
++        if k > 0 && 2 * k != n {
+             psd[k] *= 2.0;
+         }
+     }
+@@ -515,7 +515,7 @@ pub fn cross_spectral_density(
+             let csd_im = (xr[k] * yi[k] - xi[k] * yr[k]) * scale;
+             let psd_x = (xr[k] * xr[k] + xi[k] * xi[k]) * scale;
+             let psd_y = (yr[k] * yr[k] + yi[k] * yi[k]) * scale;
+-            let double = if k > 0 && k < n_freq - 1 { 2.0 } else { 1.0 };
++            let double = if k > 0 && 2 * k != seg_len { 2.0 } else { 1.0 };
+             avg_csd_re[k] += csd_re * double;
+             avg_csd_im[k] += csd_im * double;
+             avg_psd_x[k] += psd_x * double;
+@@ -849,6 +849,51 @@ mod tests {
+         assert!(result.is_ok());
+     }
+ 
++    /// An odd length has no Nyquist frequency, so its last bin counts twice as well.
++    #[test]
++    fn test_one_sided_odd_length() {
++        // scipy.signal.periodogram([1, 0, 0, 0, 0], window='boxcar', detrend='constant')
++        let x = Array1::from_vec(vec![1.0, 0.0, 0.0, 0.0, 0.0]);
++        let r = periodogram(&x.view(), Window::Rectangular, true).expect("odd length");
++        for (value, expected) in r.psd.iter().zip([0.0, 0.4, 0.4]) {
++            assert!((value - expected).abs() < 1e-15);
++        }
++        // The same with one more 0: the last bin is the Nyquist frequency.
++        let x = Array1::from_vec(vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
++        let r = periodogram(&x.view(), Window::Rectangular, true).expect("even length");
++        for (value, expected) in r.psd.iter().zip([0.0, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0]) {
++            assert!((value - expected).abs() < 1e-15);
++        }
++    }
++
++    /// Parseval's theorem: the one-sided density times the bandwidth sums to the variance.
++    #[test]
++    fn test_density_sums_to_the_variance() {
++        for n in 8..=33 {
++            let x = make_noise(n);
++            let mean = x.iter().sum::<f64>() / (n as f64);
++            let variance = x.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n as f64);
++            let total = |psd: &Array1<f64>| psd.iter().sum::<f64>() / (n as f64);
++            let view = x.view();
++            let one = periodogram(&view, Window::Rectangular, true).expect("periodogram");
++            let averaged = welch(&view, Some(n), Some(0.0), Window::Rectangular).expect("welch");
++            let bartlett = bartlett(&view, 1).expect("bartlett");
++            let cross =
++                cross_spectral_density(&view, &view, Some(n), Some(0.0), Window::Rectangular)
++                    .expect("cross-spectral density");
++            for psd in [
++                &one.psd,
++                &averaged.psd,
++                &bartlett.psd,
++                &cross.csd_real,
++                &cross.psd_x,
++                &cross.psd_y,
++            ] {
++                assert!((total(psd) - variance).abs() < 1e-13, "n = {n}");
++            }
++        }
++    }
++
+     #[test]
+     fn test_periodogram_insufficient() {
+         let x = Array1::from_vec(vec![1.0, 2.0]);
+-- 
+2.43.0
+

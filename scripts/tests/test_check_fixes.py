@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import check_fixes
+import pytest
 
 UPSTREAM = """\
 const K: f64 = 2.0;
@@ -112,6 +113,27 @@ impl Other for S {
 
 def test_extract_item_struct():
     assert check_fixes.extract_item(IMPLS, "S") == "pub struct S {\n    a: f64,\n}"
+
+
+def test_extract_item_enum():
+    source = "enum E {\n    A,\n    B,\n}\n\npub enum Other {\n    A,\n}\n"
+    assert check_fixes.extract_item(source, "E") == "enum E {\n    A,\n    B,\n}"
+    assert check_fixes.extract_item(source, "Other") == "pub enum Other {\n    A,\n}"
+    assert check_fixes.extract_item(source, "A") is None
+
+
+def test_extract_item_method_of_a_generic_impl_with_a_where_clause():
+    source = (
+        "impl<T> S<T> {\n    fn a() {\n    }\n}\n\nimpl<T> Tr for S<T>\nwhere\n    T: Copy,\n{\n"
+        "    fn a() -> T {\n        t()\n    }\n}\n"
+    )
+    assert check_fixes.extract_item(source, "impl<T> S<T> fn a") == "    fn a() {\n    }"
+    assert check_fixes.extract_item(source, "impl<T> Tr for S<T> fn a") == (
+        "    fn a() -> T {\n        t()\n    }"
+    )
+    # The start of a header is not the header.
+    assert check_fixes.extract_item(source, "impl<T> Tr fn a") is None
+    assert check_fixes.extract_item(source, "impl<T> Tr for S<T> fn b") is None
 
 
 def test_extract_item_methods():
@@ -307,6 +329,23 @@ def test_patched_tests_use_the_given_lock_file_and_features(tmp_path):
     found = check_fixes.problems(tmp_path / "ws", ups, run_tests=True)
     assert len(found) == 1
     assert "test result: FAILED. 0 passed; 1 failed" in found[0]
+
+
+def test_drop_dev_dependencies():
+    manifest = (
+        '[package]\nname = "up"\n\n[dependencies.a]\nversion = "1"\n[dev-dependencies.plot]\n'
+        'version = "0.3"\nfeatures = [\n    "x",\n]\n\n[dev-dependencies.plotter]\nversion = "2"\n'
+    )
+    assert check_fixes.drop_dev_dependencies(manifest, []) == manifest
+    assert check_fixes.drop_dev_dependencies(manifest, ["plot"]) == (
+        '[package]\nname = "up"\n\n[dependencies.a]\nversion = "1"\n[dev-dependencies.plotter]\n'
+        'version = "2"\n'
+    )
+    both = check_fixes.drop_dev_dependencies(manifest, ["plot", "plotter"])
+    assert both == '[package]\nname = "up"\n\n[dependencies.a]\nversion = "1"\n'
+    # A dependency that is not one of the tests' is an error, not a silent no.
+    with pytest.raises(ValueError, match="dev-dependencies.a"):
+        check_fixes.drop_dev_dependencies(manifest, ["a"])
 
 
 def test_test_command():

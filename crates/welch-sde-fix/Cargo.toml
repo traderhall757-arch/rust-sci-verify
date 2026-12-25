@@ -1,0 +1,44 @@
+[package]
+name = "welch-sde-fix"
+version = "0.1.0"
+description = "welch-sde 0.1.0 Welch, SpectralDensity and PowerSpectrum with the fix in fixes/welch-sde/, so the harness can verify them"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The traits and windows that the patch does not change, and the crates its copied code
+# calls. No exact pins, so that the weekly job can still try a new release;
+# Cargo.lock holds the versions.
+welch-sde = "0.1.0"
+num-complex = "0.4.6"
+num-traits = "0.2.19"
+rustfft = "6.4.1"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+# complot draws the charts of an example and a documentation test. It needs the system's font
+# libraries, which CI does not have, and it aborts on Rust 1.97 (before and after the patch). The unit
+# tests do not use it, so they run without it, with the release's Cargo.lock less its packages.
+drop_dev_dependencies = ["complot"]
+lock = "fixes/welch-sde/Cargo.lock"
+upstream = "welch-sde"
+patch = ["fixes/welch-sde/0001-Fix-the-number-of-averaged-segments-and-the-frequenc.patch"]
+# The release's unit tests, with the ones the patch adds.
+test_targets = ["--lib"]
+
+[package.metadata.rsv.fix.items]
+"src/builder.rs" = ["Builder", "impl<'a, T: Signal> Builder<'a, T> fn new", "impl<'a, T: Signal> Builder<'a, T> fn sampling_frequency", "impl<'a, T: Signal> Builder<'a, T> fn overlap", "impl<'a, T: Signal> Builder<'a, T> fn n_segment", "impl<'a, T: Signal> Builder<'a, T> fn dft_log2_max_size"]
+"src/periodogram.rs" = ["Periodogram", "impl<T: Signal> Deref for Periodogram<T> fn deref", "impl<T: Signal> Periodogram<T> fn new", "impl<T: Signal> Periodogram<T> fn frequency", "trait SpectralDensityPeriodogram fn periodogram", "trait PowerSpectrumPeriodogram fn periodogram", "impl<'a, T: Signal, W: Window<T>> SpectralDensityPeriodogram<T> for Welch<'a, T, W> fn periodogram", "impl<'a, T: Signal, W: Window<T>> PowerSpectrumPeriodogram<T> for Welch<'a, T, W> fn periodogram"]
+"src/power_spectrum.rs" = ["PowerSpectrum", "impl<'a, T: Signal> PowerSpectrum<'a, T> fn builder", "impl<'a, T: Signal> PowerSpectrum<'a, T> fn periodogram", "impl<'a, T: Signal> Build<T, One<T>, PowerSpectrum<'a, T>> for Builder<'a, T> fn build", "impl<'a, T: Signal> Deref for PowerSpectrum<'a, T> fn deref", "impl<'a, T: Signal> Display for PowerSpectrum<'a, T> fn fmt"]
+"src/spectral_density.rs" = ["SpectralDensity", "impl<'a, T: Signal> SpectralDensity<'a, T> fn builder", "impl<'a, T: Signal> SpectralDensity<'a, T> fn periodogram", "impl<'a, T: Signal> Build<T, Hann<T>, SpectralDensity<'a, T>> for Builder<'a, T> fn build", "impl<'a, T: Signal> Deref for SpectralDensity<'a, T> fn deref", "impl<'a, T: Signal> Display for SpectralDensity<'a, T> fn fmt"]
+"src/welch.rs" = ["Welch", "impl<'a, T: Signal, W: Window<T>> Display for Welch<'a, T, W> fn fmt", "impl<'a, T: Signal, W: Window<T>> Build<T, W, Welch<'a, T, W>> for Builder<'a, T> fn build", "impl<'a, T: Signal, W: Window<T>> Welch<'a, T, W> fn builder", "impl<'a, T: Signal, W: Window<T>> Welch<'a, T, W> fn windowed_segments", "impl<'a, T: Signal, W: Window<T>> Welch<'a, T, W> fn dfts"]
+
+[lints]
+workspace = true

@@ -74,6 +74,32 @@ so that prominences are returned); positions are `Peak::middle_position`, sorted
 that call still fails on steps (a step down is reported as a peak of width 1), on a plateau
 touching the start, and on a non-finite first value.
 
+## Fix
+
+Milestone 12, part 115 (2026-12-25): [the find_peaks patch](../fixes/find_peaks/0001-Fix-steps-plateaus-and-the-order-of-distance-and-pro.patch),
+held, not submitted (rule 8). A peak is a run of equal values between two lower neighbours (so no zero is
+needed, which was NaN for a first value that is not finite); the middle of an even plateau rounds
+down, as the documentation of `middle_position` says; the distance is filtered before the
+prominence; and of equal heights the last goes first, where the order was arbitrary. Checked as
+`find_peaks_fix` ([reports/find-peaks-fix-0.1.0.md](../reports/find-peaks-fix-0.1.0.md)): every point of
+both datasets is right (7 of 36 and 7 of 27 were wrong), the prominences exactly.
+
+**One method keeps its meaning.** `with_min_difference` limits the difference at the edges of a
+plateau, and an upstream test (`plateau_with_diff`) asks for that. SciPy's `threshold` is the difference at
+the middle point, which is 0 on a plateau. So the patch leaves that method alone and adds
+`with_min_threshold` and `with_max_threshold`, which are SciPy's. The report shows both: the old
+method as `threshold` still differs at one point ([0, 3, 3, 3, 0]), an expected failure under this finding.
+
+Off-grid (scratch scan, `default_rng(11501)`): 6,000 random series, half of small whole numbers
+(3 to 40 samples) and half normal (3 to 200), one in ten with values that are not finite, with random lower
+and upper limits of height, threshold, distance, prominence and plateau size, compared with SciPy 1.18.1 in
+positions, prominences, heights and plateau edges, all exactly: the release differs at 1,702 (1,437 of
+the 3,000 whole-number series), the fix at none. At the 4,298 where the release is right the
+fix gives the same peaks with the same bits in the same order. Where equal heights compete for a
+distance, SciPy's answer depends on NumPy's sort, which on processors with AVX2 is not a stable one; the scan ran
+without AVX2, and the fix gives the answer of a stable sort. With `with_min_difference` and `with_max_difference`
+on 2,000 series without ties (`default_rng(11502)`) nothing changes.
+
 ## Notes
 
 - The crate's prominences are right wherever both report the same peak (no element of

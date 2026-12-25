@@ -29,6 +29,11 @@ pub(crate) const FIND_PEAKS: &[&[f64]] = &[
     &[0.0, 3.0, 3.0, 3.0, 0.0, N, 0.5, N, N],
 ];
 
+/// The fix's `with_min_difference` as SciPy's `threshold`, on the points of `find_peaks`
+/// that limit it: 1 point, a plateau. The method keeps its meaning (the difference at the
+/// edges); `with_min_threshold`, which the fix adds, is right there.
+pub(crate) const MIN_DIFFERENCE: &[&[f64]] = &[&[0.0, 3.0, 3.0, 3.0, 0.0, N, 0.5, N, N]];
+
 /// `PeakFinder::find_peaks` with plateau size at most 1 on `argrelmax`:
 /// 7 points (steps counted as peaks, a plateau touching the start, and a
 /// non-finite first value that removes every peak).

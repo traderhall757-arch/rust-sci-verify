@@ -8,7 +8,7 @@ use crate::expected;
 /// fraction a. The generator derived each point's nperseg, noverlap and nfft
 /// from them with the crate's rule; every n is different, so n finds the
 /// arguments (`builder_reproduces_every_point` checks the segments).
-const CASES: [(usize, usize, f64); 12] = [
+pub(crate) const CASES: [(usize, usize, f64); 12] = [
     (200, 4, 0.1),
     (55, 7, 0.5),
     (64, 4, 0.5),

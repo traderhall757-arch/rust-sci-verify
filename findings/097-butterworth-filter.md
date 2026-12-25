@@ -54,6 +54,22 @@ Because b is negated, `forward` returns the output with the wrong sign: on the a
 sequence above its last sample is +0.9999999999587577 where SciPy's `lfilter(b, a, alt)[199]` is
 -0.999999999992469.
 
+## Fix
+
+Milestone 12, part 115 (2026-12-25): [the butterworth patch](../fixes/butterworth/0001-Fix-the-sign-of-even-order-high-pass-and-band-stop-f.patch),
+held, not submitted (rule 8). The gain is 1 / prod(-p), as SciPy's `lp2hp_zpk` and `lp2bs_zpk` have it, and
+data of the padding's own length are an `InsufficientData` error. Also fixed: `forward` panicked on no
+data, where `lfilter` gives no output. Fixed in full: checked as `butterworth_fix::filter::Filter`
+([reports/butterworth-fix-0.1.0.md](../reports/butterworth-fix-0.1.0.md)), all 40 points of `lfilter_butter` (12 failed) and
+all 64 of `filtfilt` (1 failed) pass, worst 4.9e-17, and the coefficients of `Filter::new` pass at all 88 digital designs of
+`butter`, worst 4.2e-16.
+
+Off-grid (scratch scan, `default_rng(11503)`): 3,000 random designs (orders 1 to 8, all four types, sample rates 1, 2, 100 and
+44,100) and signals: the release has the wrong sign at all 802 even-order highpass and bandstop designs, the fix at none
+(coefficients within 2.5e-14 of the largest one of SciPy's). Everything else is the same bits as in the release: the
+denominators, the other numerators, and `bidirectional` at every design. The release panics at all 212 signals exactly as long as
+their padding; the fix returns an error there and at the 376 shorter ones, as the release does for those.
+
 ## Notes
 
 - Root cause (sign): `src/butter.rs:41` (HighPass) and `:76` (BandStop) compute the gain as

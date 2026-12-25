@@ -24,7 +24,7 @@ use crate::expected;
 /// (`reference/rsv_reference/functions.py`, `_PSD_WINDOWS`): the crate's
 /// windows are the symmetric ones (`2 pi t / (n - 1)`), as in the dataset,
 /// and its Tukey window has alpha 0.5.
-const WINDOWS: [Window; 6] = [
+pub(crate) const WINDOWS: [Window; 6] = [
     Window::Rectangular,
     Window::Hann,
     Window::Hamming,

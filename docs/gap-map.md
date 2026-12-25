@@ -2396,3 +2396,14 @@ published crates.
   at all in the release, and `cheby1` (48 designs), wrong at all. `cheby1` has no row in `scores.csv`.
 - New findings 249 (`check_filter_stability`), 250 (`cheby1`), 251 (Butterworth bands) and 252 (`bessel`,
   not fixed) have no row of their own. The `butter` row is scored by sci-rs, whose band filters are right.
+
+## Part 115: patches for five smaller signal crates
+
+Part 115 (Milestone 12) wrote held patches for find_peaks 0.1.5, windowfunctions 0.1.1, butterworth 0.1.0,
+welch-sde 0.1.0 and scirs2-stats 0.6.6. No gap, score or total changes (932.6), because the map scores the
+published crates.
+
+- With the patches, `find_peaks` and `argrelmax` (093), `windows.hann` (129), `filtfilt` (097), `welch` (094) and
+  `periodogram` (128) are right at every point of their datasets, and so is `lfilter` on the designs of butterworth
+  (`lfilter_butter`). The rows keep their next step `fix (verified)` until a release has the fix.
+- The fault of 128 is also in scirs2-stats's `welch`, `bartlett` and `cross_spectral_density`, which score no row.

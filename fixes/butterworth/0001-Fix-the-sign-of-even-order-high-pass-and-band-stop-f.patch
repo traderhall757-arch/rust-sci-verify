@@ -1,0 +1,160 @@
+From b0d78fca590f7d944a65747c070f331b4ca9878d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 02:37:02 +0000
+Subject: [PATCH] Fix the sign of even-order high-pass and band-stop filters
+
+## The sign
+
+The gain of the high-pass and band-stop designs is 1 / prod(-p) over the
+prototype's poles p. It was computed as -1 / prod(p), which has the other sign for
+every even order. The numerator was negated, and so was the output of
+`forward`. `bidirectional` filters twice, so the sign cancelled there and its
+output does not change. The size of the gain is the same as before, bit for bit.
+
+## Data as long as the padding
+
+`bidirectional` and `bidirectional_with_padding` return
+`FilterError::InsufficientData` when the data are "not larger than the padding
+length", but the check let data of exactly that length through, and the
+reflection then indexed one past the end: a panic. `scipy.signal.filtfilt`
+raises an error for the same lengths.
+
+`forward` on no data panicked too (`data[0]`); it returns no data now, as
+`scipy.signal.lfilter` does.
+
+## Checks
+
+On 3,000 random designs (orders 1 to 8, all four types) the coefficients agree
+with `scipy.signal.butter` to 3e-14 of the largest one; in 0.1.0 all 802
+even-order high-pass and band-stop designs had the wrong sign. All other results
+are the same bits as in 0.1.0. The existing tests, which have only odd orders for
+these filter types, pass unchanged; 5 are new.
+---
+ src/butter.rs | 33 +++++++++++++++++++++++++++++++--
+ src/error.rs  |  2 +-
+ src/filter.rs | 31 +++++++++++++++++++++++++++++++
+ 3 files changed, 63 insertions(+), 3 deletions(-)
+
+diff --git a/src/butter.rs b/src/butter.rs
+index 2a02ad3..add9d87 100644
+--- a/src/butter.rs
++++ b/src/butter.rs
+@@ -38,7 +38,7 @@ pub(crate) fn transfer_from_frequency(order: usize, sample_rate: f64, filter_typ
+             f = 2. * f / sample_rate;
+             let warped = 4. * (pi * f / 2.).tan();
+             z = vec![Complex::from(0.); order];
+-            k = -(1. / p.iter().copied().reduce(|a, b| -a * -b)
++            k = (1. / p.iter().map(|e| -e).reduce(|a, b| a * b)
+                 .expect("Could not take product of p vector")).re();
+             p = p.iter().map(|e| warped / e).collect();
+         }
+@@ -73,7 +73,7 @@ pub(crate) fn transfer_from_frequency(order: usize, sample_rate: f64, filter_typ
+             for _i in 0..z.len() {
+                 z.push(-Complex::i() * band_center);
+             }
+-            k = -(1. / p.iter().copied().reduce(|a, b| -a * -b)
++            k = (1. / p.iter().map(|e| -e).reduce(|a, b| a * b)
+                 .expect("Could not take product of p vector")).re();
+             p = p.iter().map(|e| (band_width / 2.) / e).collect();
+             let p2 = p.clone().iter().map(|e| *e - (e.powi(2) - band_center
+@@ -193,6 +193,35 @@ mod test {
+         }
+     }
+ 
++    #[test]
++    fn test_high_pass_fourth_order() {
++        // scipy.signal.butter(4, 5, 'high', fs=100)
++        let (numerator, denominator) = super::transfer_from_frequency(4, 100., super::Cutoff::HighPass(5.)).unwrap();
++        let expected_numerator = vec![0.6620158372026176, -2.6480633488104703, 3.9720950232157053, -2.6480633488104703, 0.6620158372026176];
++        let expected_denominator = vec![1.0, -3.180638548874719, 3.8611943489942138, -2.112155355110969, 0.4382651422619799];
++        for i in 0..numerator.len() {
++            assert!((numerator[i] - expected_numerator[i]).abs() < 1e-12);
++            assert!((denominator[i] - expected_denominator[i]).abs() < 1e-12);
++        }
++    }
++
++    #[test]
++    fn test_high_pass_and_band_stop_gain() {
++        // The gain is 1 (and not -1) at the Nyquist frequency, z = -1, and for a band-stop filter
++        // at frequency 0, z = 1, too.
++        let gain = |(b, a): (Vec<f64>, Vec<f64>), z: f64| {
++            let at = |c: &[f64]| c.iter().fold(0., |sum, c| sum * z + c);
++            at(&b) / at(&a)
++        };
++        for order in 1..=8 {
++            let high = super::transfer_from_frequency(order, 100., super::Cutoff::HighPass(20.)).unwrap();
++            assert!((gain(high, -1.) - 1.).abs() < 1e-9, "order {}", order);
++            let stop = super::transfer_from_frequency(order, 100., super::Cutoff::BandStop(10., 30.)).unwrap();
++            assert!((gain(stop.clone(), -1.) - 1.).abs() < 1e-9, "order {}", order);
++            assert!((gain(stop, 1.) - 1.).abs() < 1e-9, "order {}", order);
++        }
++    }
++
+     #[test]
+     fn test_band_pass_third_order() {
+         let (numerator, denominator) = super::transfer_from_frequency(3, 81., super::Cutoff::BandPass(1., 10.)).unwrap();
+diff --git a/src/error.rs b/src/error.rs
+index 12b54ff..d310844 100644
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -38,7 +38,7 @@ pub(crate) fn check_sample_rate(sample_rate: f64) -> Result<(), FilterError> {
+ }
+ 
+ pub(crate) fn check_data_length(data: &Vec<f64>, padding_length: usize) -> Result<(), FilterError> {
+-    if data.len() < padding_length {
++    if data.len() <= padding_length {
+         Err(FilterError::InsufficientData(format!("Data length {} must be larger than the padding \
+         length {}. Default padding is 3 * filter order (doubled for band filters)",
+                                                   data.len(), padding_length)))
+diff --git a/src/filter.rs b/src/filter.rs
+index 02ae47c..bd957db 100644
+--- a/src/filter.rs
++++ b/src/filter.rs
+@@ -101,6 +101,9 @@ impl Filter {
+     /// Apply a forward filter to the input data. Note that unlike the bidirectional filter, using
+     /// `filter` alone introduces phase lag.
+     pub fn forward(&self, data: &Vec<f64>) -> Vec<f64> {
++        if data.is_empty() {
++            return vec![];
++        }
+         let mut output = vec![0.; data.len()];
+         let mut state = self.initial_state();
+         // Scale state with first data value
+@@ -219,6 +222,34 @@ mod tests {
+     }
+     }
+ 
++    #[test]
++    fn test_data_not_longer_than_padding() {
++        let filter = Filter::new(2, 100., Cutoff::LowPass(10.)).unwrap();
++        for length in 0..=6 {
++            let error = filter.bidirectional(&vec![1.; length]).unwrap_err();
++            assert!(matches!(error, FilterError::InsufficientData(_)));
++        }
++        assert_eq!(filter.bidirectional(&vec![1.; 7]).unwrap().len(), 7);
++        assert!(filter.bidirectional_with_padding(&vec![], 0).is_err());
++        assert_eq!(filter.bidirectional_with_padding(&vec![1.], 0).unwrap().len(), 1);
++    }
++
++    #[test]
++    fn test_forward_high_pass_even_order() {
++        // scipy.signal.lfilter(*scipy.signal.butter(4, 5, 'high', fs=100), x)[199] = 0.99999999999
++        // for x = -1, 1, -1, 1, ...: the highest frequency passes unchanged.
++        let filter = Filter::new(4, 100., Cutoff::HighPass(5.)).unwrap();
++        let data: Vec<f64> = (0..200).map(|i| if i % 2 == 0 { -1. } else { 1. }).collect();
++        let output = filter.forward(&data);
++        assert!((output[199] - 1.).abs() < 1e-9);
++    }
++
++    #[test]
++    fn test_forward_no_data() {
++        let filter = Filter::new(2, 100., Cutoff::LowPass(10.)).unwrap();
++        assert_eq!(filter.forward(&vec![]), Vec::<f64>::new());
++    }
++
+     #[test]
+     fn test_get_properties() {
+         let filter = Filter::new(4, 100., Cutoff::LowPass(8.)).unwrap();
+-- 
+2.43.0
+

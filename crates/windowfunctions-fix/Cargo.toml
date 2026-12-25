@@ -1,0 +1,29 @@
+[package]
+name = "windowfunctions-fix"
+version = "0.1.0"
+description = "windowfunctions 0.1.1 window with the fix in fixes/windowfunctions/, so the harness can verify it"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+num-traits = "0.2.19"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+upstream = "windowfunctions"
+patch = ["fixes/windowfunctions/0001-Fix-symmetric-windows-of-length-0-and-1.patch"]
+# The release's unit tests, with the ones the patch adds.
+test_targets = ["--lib"]
+
+[package.metadata.rsv.fix.items]
+"src/lib.rs" = ["WindowFunction", "WindowFamily", "Symmetry", "GenericWindowIter", "impl<T> Iterator for GenericWindowIter<T> fn next", "impl<T> Iterator for GenericWindowIter<T> fn size_hint", "impl<T> GenericWindowIter<T> fn new_cosine", "impl<T> GenericWindowIter<T> fn new_triangular", "impl<T> GenericWindowIter<T> fn new_rectangular", "impl<T> GenericWindowIter<T> fn new_kaiser", "impl<T> GenericWindowIter<T> fn calc_at_index", "bessel_i0", "window"]
+
+[lints]
+workspace = true
