@@ -1,6 +1,5 @@
 """The registry of reference datasets. One entry per mathematical function."""
 
-import functools
 import itertools
 import math
 from fractions import Fraction
@@ -19213,9 +19212,13 @@ def _mp_resample_bandlimited(fs_in, fs_out, chunk, fixed, n, freq, center, width
     return out
 
 
-@functools.cache
+_DESIGN_TAPS: dict[tuple[int, int, int], np.ndarray] = {}
+
+
 def _design_taps(n_in: int, n_out: int, up: int) -> np.ndarray:
     """The documented filter at `up` times the input rate, scaled to a sum of 1."""
+    if (n_in, n_out, up) in _DESIGN_TAPS:
+        return _DESIGN_TAPS[n_in, n_out, up]
     half = n_in * up // 2
     cutoff = min(1.0, n_out / n_in) * (1 - 2 * _DESIGN_NULL / min(n_in, n_out))
     taps = []
@@ -19226,7 +19229,8 @@ def _design_taps(n_in: int, n_out: int, up: int) -> np.ndarray:
         x = math.pi * cutoff * i / up
         taps.append(w * w * (math.sin(x) / x if i else 1.0))
     total = math.fsum(taps)
-    return np.array([t / total for t in taps])
+    _DESIGN_TAPS[n_in, n_out, up] = np.array([t / total for t in taps])
+    return _DESIGN_TAPS[n_in, n_out, up]
 
 
 def _sc_resample_bandlimited(fs_in, fs_out, chunk, fixed, n, freq, center, width, *frames):
