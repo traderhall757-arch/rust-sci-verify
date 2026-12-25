@@ -3653,6 +3653,17 @@ _Updated at the end of every session. Start here._
     newest on crates.io. No dataset, tolerance, convention or gap changed (total 914.6). A second pull request, [#150](https://github.com/traderhall757-arch/rust-sci-verify/pull/150), records the owner's answers to questions 18 to 26, which came
     just after the first was merged. Nothing went to any other project; next finding number 263, next question 27.
 
+  - **Part 149** ([PR #151](https://github.com/traderhall757-arch/rust-sci-verify/pull/151), question 26): the mutants that our own lints kept from compiling are tried now, in the weekly run and in the `mutants` job of a pull request
+    (`cap_lints = true` in `.cargo/mutants.toml`: lints are warnings in the builds of mutants, and errors everywhere else as before). **Count:** of 7,967 mutants 881 don't compile, before 1,986 of 7,963, and none of the 881 because of a lint; the
+    weekly summary now lists the reasons. They are type errors in what cargo-mutants puts in: values that a type does not have (E0277, E0599, E0271, 802 of them), and operators or arguments that do not fit. **First full run with the setting:** 7,086
+    tried (5,977 before), 7,078 caught (99.9%), 8 missed, none timed out. No mutant of the harness, `integrands`, sci-rs-fix, scirs2-signal-fix, scirs2-stats-fix, butterworth-fix, find-peaks-fix or windowfunctions-fix was missed.
+    **One real gap:** no test called `PowerSpectrum::builder` of welch-sde-fix, so it could have ignored the signal it was given; the test of the segments goes through it now and fails on that mutant. No reference check runs through it,
+    so no verdict depended on it. **Seven that no test can tell apart,** excluded with the reason: the start of `invgammp` (puruspe-fix) as the constant 1, and the start of the beta quantile and the bound on it (statrs-fix) as 0, 1 and -1. A solver
+    reaches the same root from any of them. Compared by hand on 200,000 points of `invgammp` and 240,000 beta and F quantiles (seeds 14901 and 14902), and against mpmath where they differ most: neither version is better. **Final version, in full:** 7,960 mutants, all 7,079
+    testable ones caught (100.0%), none timed out, 881 that don't compile, in 72 minutes. **Minutes:** 676 in 27 jobs (687 in the first run, 599 in part 148), the longest 63 of its 120. GitHub bills none of them.
+    **Lead, not taken up:** cargo-mutants knows `Result` by its name only, so for the 50 functions of scirs2-signal-fix and scirs2-stats-fix that return `SignalResult` or `StatsResult` nothing that it puts in for the whole body compiles, and they are
+    not tried empty (their operators are). The coverage report shows that the tests call every one of them. No crate, dataset, tolerance or gap changed (total 914.6). Nothing went to any other project; next finding number 263, next question 27.
+
   **Milestone 12 in sum** (parts 111 to 117 and 143 to 148, PRs #136 to #149; two of them for part 111):
   seven new held patches with their fix crates, for sci-rs, scirs2-signal, find_peaks, windowfunctions, butterworth, welch-sde and scirs2-stats. With
   the puruspe and statrs patches there are nine; none is sent (rule 8). **What was fixed,** as reference points that the release gets wrong and
@@ -3682,7 +3693,8 @@ _Updated at the end of every session. Start here._
   | Left open | Suggestion |
   |---|---|
   | 258 (Wiener filter, spectral subtraction), 259 (`reassigned_spectrogram`) and 260 (`bicoherence`) of scirs2-signal need a choice of definition | part 150, before part 131 (owner, 2026-12-25) |
-  | 1,986 mutants that don't compile and so are never tried, some only because of our lint settings | part 149, the next one (owner, 2026-12-25) |
+  | 1,986 mutants that don't compile and so are never tried, some only because of our lint settings | done in part 149: 881 are left, all with a real type error |
+  | 50 functions of the scirs2 fix crates that no mutant empties, because cargo-mutants does not know their own names for `Result` (part 149) | leave it: the tests call all 50, and their operators are mutated |
   | scirs2-signal, not checked: at least seven more root finders (249), five coarse copies of I0 (092), `cohens_class` with `kernel_wigner_ville` and the kernel of `choi_williams` (257) | part 150 too, since a fix would extend the same patch; not decided |
   | exact p-value functions of xsf 0.8.0 for `mannwhitneyu` and `kendalltau`, where no crate is right at every point | part 120, which adds crates for such rows |
   | quad-rs loses digits at jumps and kinks (242) | part 134, with the other small crates |
@@ -3775,7 +3787,7 @@ _Updated at the end of every session. Start here._
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
-     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; the owner picked its rules on 2026-12-25 (questions 18 to 24, "Decisions recorded"). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so are part 148 (the weekly full mutation run) and part 117, the wrap-up of Milestone 12 (see above, "Milestone 12 in sum"). **Next:** part 149 (the mutants that don't compile), then part 118, the first of
+     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; the owner picked its rules on 2026-12-25 (questions 18 to 24, "Decisions recorded"). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so are part 148 (the weekly full mutation run) and part 117, the wrap-up of Milestone 12 (see above, "Milestone 12 in sum"). Part 149 (the mutants that don't compile) is **done**. **Next:** part 118, the first of
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24), then Milestones 14 (parts 126 to
      135, with part 150 before part 131) and 15 (parts 136 to 142).
@@ -4016,7 +4028,7 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 27.
 - **Questions 25 and 26 answered** (owner, 2026-12-25), each with a part of its own.
   25. **scirs2-signal, findings 258, 259 and 260** ("Add this card"): part 150, after part 130 and before part 131. It takes a published definition for each (how strong the noise is in a bin, the
      derivative of a window given as samples, the scale of the bicoherence), says which, and adds the three to the held patch. Users of the patch then get other values from these functions once more.
-  26. **Mutants that don't compile** ("Add the mutation card"): part 149, right after part 117 and before part 118. It tries the mutants that fail to compile only because of our lint settings (`--cap-lints`), and
+  26. **Mutants that don't compile** ("Add the mutation card"): part 149 (done), right after part 117 and before part 118. It tries the mutants that fail to compile only because of our lint settings (`--cap-lints`), and
      closes the gaps in the tests that show up. The score can drop at first.
 
 ## Known problems / notes
