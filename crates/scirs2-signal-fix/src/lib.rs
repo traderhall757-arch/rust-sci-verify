@@ -3,10 +3,17 @@
 //! and evidence: `findings/091-scirs2-signal-hilbert.md`,
 //! `findings/092-scirs2-signal-get-window.md`,
 //! `findings/099-scirs2-signal-savgol-filter.md`,
+//! `findings/114-scirs2-signal-frequency-response.md`,
+//! `findings/123-scirs2-signal-cheby2.md`,
+//! `findings/124-scirs2-signal-firwin.md`,
+//! `findings/125-scirs2-signal-tf-to-zpk.md`,
 //! `findings/127-scirs2-signal-detrend-constant.md`,
 //! `findings/146-scirs2-signal-resample-poly-phase.md`,
-//! `findings/247-scirs2-signal-window-kaiser.md` and
-//! `findings/248-scirs2-signal-resample-poly-cutoff.md`.
+//! `findings/247-scirs2-signal-window-kaiser.md`,
+//! `findings/248-scirs2-signal-resample-poly-cutoff.md`,
+//! `findings/249-scirs2-signal-find-polynomial-roots.md`,
+//! `findings/250-scirs2-signal-cheby1.md` and
+//! `findings/251-scirs2-signal-butter-bands.md`.
 //!
 //! The patch changes:
 //! - [`hilbert::hilbert`]: gives `scirs2_fft`'s `fft` and `ifft` the signal's
@@ -23,9 +30,20 @@
 //!   rounded tables and a singular system; the signal is extended as its mode says.
 //! - [`resampling::resample_poly`]: every output uses its own taps, and the cutoff is no longer
 //!   raised to 0.01.
+//! - [`filter::application::evaluate_transfer_function`], and with it
+//!   [`filter::analysis::frequency_response`]: sums powers of e^(-jw) from the first
+//!   coefficient, and is infinite only where the denominator is 0.
+//! - [`filter::application::find_polynomial_roots`]: the eigenvalues of the balanced companion
+//!   matrix, refined by Newton's method where that is safe. [`filter::transform::tf_to_zpk`],
+//!   [`filter::analysis::check_filter_stability`], [`filter::analysis::find_poles_zeros`] and
+//!   [`filter::application::minimum_phase`] use it; the last also keeps the magnitude now.
+//! - [`filter::fir::firwin`]: the middle tap, the sign of the highpass filter, and a gain of 1.
+//! - [`filter::iir::chebyshev`] and [`filter::iir::butterworth::butter_bandpass_bandstop`]: the
+//!   prototypes, the gain, and one function that maps a prototype to each filter type.
 //!
 //! The module paths follow scirs2-signal's. Its error type, the windows that the patch does
-//! not change, and `resample_poly`'s configuration and filter design are scirs2-signal's own.
+//! not change, `resample_poly`'s configuration and filter design, and `bilinear_pole_transform` and
+//! `prewarp_frequency` are scirs2-signal's own.
 //!
 //! **Source and license.** The items listed in `Cargo.toml` under
 //! `[package.metadata.rsv.fix]` are copied verbatim from scirs2-signal 0.6.6
@@ -37,13 +55,16 @@
 //! the windows' formulas (Parzen 1961, Nuttall 1981, and those stated by SciPy's
 //! documentation); I0 from DLMF 10.25.2 and 10.40.1; pairwise summation (Higham
 //! 1993); orthonormal polynomials on a grid (Forsythe 1957) and their derivatives elsewhere
-//! (Brubeck, Nakatsukasa and Trefethen 2021).
+//! (Brubeck, Nakatsukasa and Trefethen 2021); the analog prototypes and the bilinear map as
+//! stated by SciPy's documentation; balancing (Parlett and Reinsch 1969), the double-shift QR
+//! algorithm (Francis 1961 and 1962) and the rounding error of Horner's rule (Adams 1967).
 //!
 //! **Verified accuracy** (`reports/scirs2-signal-fix-0.1.0.md`, every point of
 //! the datasets right): the error relative to max(|value|, scale), with the
-//! scale of each dataset's header, is at most 1e-15, for `hilbert` 2e-15. CI
+//! scale of each dataset's header, is at most 1e-15, for `hilbert` and
+//! `minimum_phase` 2e-15. CI
 //! keeps each below its bound in `crates/check-scirs2-signal/src/fix.rs`. Off the
-//! grid: findings 091, 092, 099, 127, 146 and 248, "Fix".
+//! grid: findings 091, 092, 099, 114, 123, 124, 125, 127, 146 and 248 to 251, "Fix".
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
@@ -56,6 +77,7 @@
 )]
 
 pub mod detrend;
+pub mod filter;
 pub mod hilbert;
 pub mod resampling;
 pub mod savgol;

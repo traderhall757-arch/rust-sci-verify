@@ -34,7 +34,7 @@ the input; the crate's does not.
 
 ## Fix
 
-Milestone 12, part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol_filter-and-resamp.patch), held,
+Milestone 12, part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held,
 not submitted (rule 8). `hilbert` gives `fft` and `ifft` the length of the signal
 (`Some(n)`). The fault is fixed in scirs2-signal, the caller, and not in
 scirs2-fft: other callers may rely on that crate's default length (the next power

@@ -41,6 +41,18 @@ triple root perturbed by up to 4.6e-6, as expected for a triple root in double p
 cubic's poles [-0.5, 0.5, 0.25]. Rebuilding the cubic from the crate's roots gives
 [1, 0.5, -0.25, -0.125] instead of [1, -0.25, -0.25, 0.0625].
 
+## Fix
+
+Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not submitted (rule 8). `tf_to_zpk` uses `application::find_polynomial_roots`,
+which finding 249 describes: the eigenvalues of the balanced companion matrix, refined where that is safe. Leading coefficients
+below 1e-15, which are all those of a narrow filter's numerator, are no longer dropped, and the gain
+comes from the first coefficient that is not 0. Fixed in full: checked as `scirs2_signal_fix::filter::transform::tf_to_zpk`
+([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)), all 41 points pass (31 failed), worst 8.5e-16.
+
+Off-grid (scratch scan against mpmath, `default_rng(11405)`, 1,500 pairs of polynomials up to degree 15): the release is
+wrong at 1,452, the fix at none (worst 6.2e-15). SciPy is beyond the tolerance at 150 of them, because NumPy takes the
+eigenvalues as they are.
+
 ## Notes
 
 - Root cause (`src/filter/transform.rs`, `find_polynomial_roots`, called from `tf_to_zpk` at

@@ -25,7 +25,7 @@ notes for the rest.
 | [puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch](puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch) | [001](../findings/001-puruspe-betai.md) (`betai`), [033](../findings/033-puruspe-ln-gamma.md) (`ln_gamma`), [002](../findings/002-puruspe-gammp.md) and [034](../findings/034-puruspe-gammq.md) (`gammp`, `gammq`), [056](../findings/056-puruspe-invgammp.md) (`invgammp`), [057](../findings/057-puruspe-invbetai.md) (`invbetai`) | puruspe 0.4.4 = `main` at `f3eb94b` | revised (Milestone 5, part 60): one patch in place of the series of five from parts 56 to 59 (in git history, commit `ab6e5b7`), with the `betai` rounding for one small parameter and `gammq` for small a also fixed; every reference point of the six functions passes. Held: nothing is submitted until the project is finished and tested |
 | [statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch](statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch) | [004](../findings/004-statrs-erfc.md), [009](../findings/009-statrs-normal.md) and [039](../findings/039-statrs-log-normal.md) (`erfc` and `Normal`, `LogNormal` through it); [026](../findings/026-statrs-ttest-onesample.md), [027](../findings/027-statrs-chisquare.md) and [050](../findings/050-statrs-mannwhitneyu.md) (test p-values); [031](../findings/031-statrs-digamma.md) (`digamma`); [012](../findings/012-statrs-gamma-cdf.md), [032](../findings/032-statrs-gamma-lr-zero.md), [024](../findings/024-statrs-inverse-gamma-cdf.md) and [035](../findings/035-statrs-chi-cdf.md) (incomplete gamma and its distributions); [019](../findings/019-statrs-beta-cdf.md), [010](../findings/010-statrs-students-t.md), [021](../findings/021-statrs-fisher-snedecor-cdf.md) and [070](../findings/070-statrs-negative-binomial.md) (incomplete beta and its distributions); [013](../findings/013-statrs-gamma-inverse-cdf.md) and [066](../findings/066-statrs-poisson-inverse-cdf.md) (gamma and discrete quantiles); [020](../findings/020-statrs-beta-inverse-cdf.md), [011](../findings/011-statrs-students-t-inverse-cdf.md) and [022](../findings/022-statrs-fisher-snedecor-inverse-cdf.md) (beta, t and F quantiles); [067](../findings/067-statrs-binomial.md) (`Binomial` and `Bernoulli` cdf, `pmf` and `ln_pmf`) | statrs 0.19.1 (crates.io source) | Milestone 7, parts 73 to 79 (`docs/statrs-patch-proposal.md`): one patch in seven parts in place of the series of six from parts 73 to 78 (in git history at `07120f4`), with part 7, the binomial `pmf` and `ln_pmf` (Loader 2000), added in part 79. Clears 6,826 reference points (part 1: 1,697; 2: 331; 3: 1,475; 4: 900; 5: 581; 6: 1,422; 7: 420) and the property points listed in `docs/status.md`, part 79. Left: finding 069 (an API change), 029 (`skewtest`), 3 points of 035, 19 of 066 at q = 5e-324, the `Poisson` and `NegativeBinomial` pmf (065, 070), and the `Hypergeometric` and `DiscreteUniform` points of 052 and 072. Held: nothing is submitted until the project is finished and tested |
 | [sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch](sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch) | [145](../findings/145-sci-rs-resample-bins.md) (`resample`), [126](../findings/126-sci-rs-lfilter-zi-length-one.md) (`lfilter_zi_dyn`, `companion_dyn`), [095](../findings/095-sci-rs-butter-ba-length.md) (`butter_dyn`, `iirfilter_dyn`), [144](../findings/144-sci-rs-sosfiltfilt-short-signal.md) (the new `try_sosfiltfilt_dyn`) | sci-rs 0.4.1 (crates.io source) | Milestone 12, part 111. Clears all 186 points of findings 145, 126 and 095 (110, 2 and 74). For 144 it adds a function that returns an error; `sosfiltfilt_dyn` still panics at its 2 points, so that no caller breaks (`docs/status.md`, answer 16). Left: [106](../findings/106-sci-rs-zscore.md) (`zscore`), not in this part. Held: nothing is submitted until the project is finished and tested |
-| [scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol_filter-and-resamp.patch](scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol_filter-and-resamp.patch) | [091](../findings/091-scirs2-signal-hilbert.md) (`hilbert`), [092](../findings/092-scirs2-signal-get-window.md) (`get_window`, nine windows), [247](../findings/247-scirs2-signal-window-kaiser.md) (`window::kaiser`), [127](../findings/127-scirs2-signal-detrend-constant.md) (`detrend`, `detrend_axis`), [099](../findings/099-scirs2-signal-savgol-filter.md) (`savgol_filter`, `savgol_coeffs`), [146](../findings/146-scirs2-signal-resample-poly-phase.md) and [248](../findings/248-scirs2-signal-resample-poly-cutoff.md) (`resample_poly`) | scirs2-signal 0.6.6 (crates.io source) | Milestone 12, parts 112 and 113: one patch, in place of part 112's (in git history at `ad687aa`). Clears all 608 points of 091, 092, 247, 099 and 146 (104, 196, 26, 60 and 222), and 127's long signal and 248's large factors, which no dataset holds. Left for part 114, which extends this patch: [114](../findings/114-scirs2-signal-frequency-response.md), [123](../findings/123-scirs2-signal-cheby2.md), [124](../findings/124-scirs2-signal-firwin.md), [125](../findings/125-scirs2-signal-tf-to-zpk.md). Held: nothing is submitted until the project is finished and tested |
+| [scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch](scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch) | [091](../findings/091-scirs2-signal-hilbert.md) (`hilbert`), [092](../findings/092-scirs2-signal-get-window.md) (`get_window`, nine windows), [247](../findings/247-scirs2-signal-window-kaiser.md) (`window::kaiser`), [127](../findings/127-scirs2-signal-detrend-constant.md) (`detrend`, `detrend_axis`), [099](../findings/099-scirs2-signal-savgol-filter.md) (`savgol_filter`, `savgol_coeffs`), [146](../findings/146-scirs2-signal-resample-poly-phase.md) and [248](../findings/248-scirs2-signal-resample-poly-cutoff.md) (`resample_poly`), [114](../findings/114-scirs2-signal-frequency-response.md) (`frequency_response`), [123](../findings/123-scirs2-signal-cheby2.md) (`cheby2`), [124](../findings/124-scirs2-signal-firwin.md) (`firwin`), [125](../findings/125-scirs2-signal-tf-to-zpk.md) (`tf_to_zpk`), [249](../findings/249-scirs2-signal-find-polynomial-roots.md) (`check_filter_stability`, `find_poles_zeros`, `minimum_phase`), [250](../findings/250-scirs2-signal-cheby1.md) (`cheby1`), [251](../findings/251-scirs2-signal-butter-bands.md) (`butter_bandpass_bandstop`) | scirs2-signal 0.6.6 (crates.io source) | Milestone 12, parts 112 to 114: one patch, in place of part 113's (in git history at `5f8ac4d`). Clears all 1,035 points of 091, 092, 247, 099, 146, 114, 123, 124, 125, 250 and 251 (104, 196, 26, 60, 222, 10, 168, 138, 31, 48 and 32), 249 on the points of 125, and 127's long signal and 248's large factors, which no dataset holds. Left: [252](../findings/252-scirs2-signal-bessel.md) (`bessel`), and the pieces of part 143. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -97,9 +97,9 @@ notes for the rest.
 - The patch is against the scirs2-signal 0.6.6 crates.io source, not a git
   clone. In the upstream repository the crate is in `scirs2-signal/`, so `git am`
   needs `--directory=scirs2-signal`.
-- No expected value of an upstream test changes. The unit tests pass (1,855, of
-  them 18 new), and so do the documentation tests of the changed modules (run by
-  hand on 2026-12-24; CI runs the unit tests only, because each of the 418
+- No expected value of an upstream test changes. The unit tests pass (1,868, of
+  them 31 new), and so do the documentation tests of the changed modules (run by
+  hand on 2026-12-24 and 25; CI runs the unit tests only, because each of the 418
   documentation tests is linked by itself).
 - What users notice: `hilbert`, `envelope` and the instantaneous phase and
   frequency give other (right) values for every length that is not a power of two,
@@ -115,6 +115,15 @@ notes for the rest.
 - What users of `resample_poly` and `resample` notice: other (right) values for all upsampling and
   every ratio such as 3/2, and for factors above 90 (the default cutoff). Downsampling by a whole
   number up to 90 gives the same bits. A `cutoff` of 0 or less is an error now.
+- What users of the filter designs notice: `cheby1`, `cheby2` and the Butterworth bandpass and bandstop
+  filters are other filters, now the ones that were asked for: their passband has a gain of about 1 (for `cheby1` it was anything from 1.4 to 1e10), and
+  the band filters are stable. Code that divides by the gain itself still works. `firwin` changes for every odd length, and
+  a highpass filter of even length is an error now. `butter` lowpass and highpass stay as they are. `bessel` stays wrong (finding 252).
+- What users of `frequency_response`, `analyze_filter` and `group_delay` notice: other (right) phases for every filter whose
+  two lengths differ, all FIR filters among them. Magnitudes stay, except where they were infinite without a reason.
+- What users of `tf_to_zpk`, `find_poles_zeros`, `check_filter_stability` and `minimum_phase` notice: as many roots as the
+  degree says, in another order, and some filters that were called stable are not. `minimum_phase` keeps the magnitude, so its
+  result is larger by the size of the zeros it reflects. Coefficients that are not finite are an error now.
 - Part of the cause of 091 is in scirs2-fft: `fft(x, None)` pads to a power of two.
   The patch leaves that crate alone; the maintainers may prefer to change it there,
   since NumPy and SciPy take the input's length.
@@ -256,10 +265,9 @@ the technical detail.
 
 ## Draft pull request text (scirs2-signal)
 
-For the owner to post if approved, after part 114 has added its
-functions; the commit message in the patch carries the technical detail.
+For the owner to post if approved; the commit message in the patch carries the technical detail.
 
-> **Fix `hilbert` for lengths that are not a power of two, nine windows, `detrend` on long signals, `savgol_filter` and `resample_poly`**
+> **Fix `hilbert` for lengths that are not a power of two, nine windows, `detrend` on long signals, `savgol_filter`, `resample_poly`, filter designs and polynomial roots**
 >
 > Checking scirs2-signal 0.6.6 against mpmath (arbitrary precision) and SciPy
 > turned up these faults:
@@ -278,9 +286,16 @@ functions; the commit message in the patch carries the technical detail.
 >   have the wrong sign in the padded modes.
 > - `resample_poly` repeats samples when upsampling (`[1, 2, 3]` by 3 starts with 1.0006 three
 >   times), and keeps its cutoff at 0.01, too high for factors above 100 such as 160/147.
+> - `cheby1`, `cheby2` and `butter_bandpass_bandstop` return other filters than asked for: `cheby2(4,
+>   40.0, 0.3, "lowpass")` passes every frequency with a gain of 1.003, and a Butterworth bandpass
+>   of order 1 from 0.2 to 0.5 has a pole at 1.96.
+> - `firwin` has a wrong middle tap for every odd length, and some highpass filters have the wrong sign.
+> - `frequency_response` has the wrong phase when `b` and `a` differ in length.
+> - `tf_to_zpk` and `find_poles_zeros` lose roots from degree 3 up, so `check_filter_stability(&[1.0,
+>   -2.9, 2.6875, -0.95625, 0.1125])` calls a filter with a pole at 1.5 stable.
 >
-> On 1,059 reference points 0.6.6 is wrong at 608, and none after the patch; 9,600
-> random signals and windows agree too. `get_window("lanczos")` now gives the Lanczos
+> On 1,568 reference points 0.6.6 is wrong at 1,035, and none after the patch; 17,700
+> random signals, windows and filters agree too. A highpass `firwin` filter of even length is now an error. `get_window("lanczos")` now gives the Lanczos
 > window (`sinc_window`); the interpolation kernel stays available as `lanczos`.
 >
 > AI disclosure: the analysis and the patch were written by Claude (an AI

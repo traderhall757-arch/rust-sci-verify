@@ -3498,6 +3498,25 @@ _Updated at the end of every session. Start here._
     filter, `parallel_filtering_v2::parallel_savgol_filter`, gives its result half a window late (finding
     099, "Notes"); the default filter of `resample_poly` is too short for strong downsampling (finding 146,
     "Notes"). Nothing went to any other project; next finding number 249, next question 17.
+  - **Part 114** ([PR #140](https://github.com/traderhall757-arch/rust-sci-verify/pull/140)): filter design and polynomial roots in the scirs2-signal patch, which stays
+    one patch (its file has a new name). **Fixed in full:** 114 (`frequency_response`: 10 of 16 points failed),
+    123 (`cheby2`: 144 of 144), 124 (`firwin`: 138 of 204) and 125 (`tf_to_zpk`: 31 of 41), now none, worst
+    8.5e-16. Finding 123's open question is answered: its bandpass and bandstop filters are wrong too (all 24
+    points of the new dataset `cheby2_band`). **New findings, all high and approved:** 249
+    (`check_filter_stability` calls 458 of 1,374 random unstable filters stable, and `find_poles_zeros` and
+    `minimum_phase` lose roots: a second copy of the root finder), 250 (`cheby1`, wrong at all 48 points of its
+    new dataset) and 251 (`butter_bandpass_bandstop`, wrong at all 32 band designs of `butter`, often unstable)
+    are fixed in the patch, because they share the code of the four; **252** (`bessel`: a gain far from 1
+    at every order, wrong poles at orders 3, 7, 8 and from 9) is **not fixed**. All filter types now go through one
+    function, and all roots come from one: the eigenvalues of the companion matrix (Parlett and Reinsch 1969;
+    Francis 1961 and 1962), refined where that is safe (Adams 1967). **Off the grid** (seeds 11401 to 11405,
+    24901, 24902, 25001, 25002, 25101): 8,100 random filters and designs against mpmath, none wrong (the release: 7,073).
+    scirs2-signal's own unit tests pass (1,868, of them 13 new in this part, none changed). **What users
+    notice:** see `fixes/README.md`; among others, `firwin` refuses a highpass filter of even length, as SciPy does. No
+    existing dataset, tolerance or gap changed (total 932.6). `docs/roadmap.md` has parts 143 to 145 now (owner, 2026-12-24). **Leads, not taken
+    up:** `ellip` of an even order has the gain 1 at frequency 0, SciPy's the lower end of the ripple (meant so, by its
+    source; finding 252, "Notes"); at least seven other root finders in the crate (finding 249, "Notes"); `group_delay`
+    differences two phases, which can jump (finding 114, "Fix"). Nothing went to any other project; next finding number 253, next question 17.
 
 ## Next
 
@@ -3582,8 +3601,8 @@ _Updated at the end of every session. Start here._
      above, "Milestone 10 in sum"). Part 103, the first of Milestone 11 (array
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
-     `detrend`) and part 113 (`savgol_filter`, `resample_poly`) are **done**. **Next:** part 114
-     (filter design, in the same patch).
+     `detrend`), part 113 (`savgol_filter`, `resample_poly`) and part 114 (filter design, in the same patch) are **done**. **Next:** part 115
+     (the small signal crates), then parts 143 to 145, then part 116.
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
      135) and 15 (parts 136 to 142).

@@ -638,4 +638,62 @@ exclude_re = [
   # them, so the test run hangs (seen in CI), which shows as a timeout, not a failure.
   # reason: the mutant makes the test run hang, so no test can fail it.
   'crates/scirs2-signal-fix/src/resampling/mod\.rs:\d+:\d+: replace % with / in gcd$',
+  # The balancing loop of the companion matrix ends when no scaling helps by 5 %
+  # any more. These mutants change that test (its columns 23, 32, 38, 47, 54, 64) or
+  # undo the scaling, so the loop never ends (each tried by hand).
+  # reason: the mutant makes the test run hang, so no test can fail it.
+  'crates/scirs2-signal-fix/src/filter/application\.rs:\d+:(32: replace \+ with (-|\*)|64: replace \+ with \*|23: replace \* with /|54: replace \* with (\+|/)|38: replace / with (%|\*)|47: replace < with >|36: replace (\*= with /=|/= with \*=)) in balance$',
+  # The sum after a scaling is exactly 0.95 of the one before.
+  # reason: equivalent, one more or one less step at a single boundary value changes no result.
+  'crates/scirs2-signal-fix/src/filter/application\.rs:\d+:47: replace < with <= in balance$',
+  # `while end > 0`: with `>=` or `==` the loop never ends or starts at 0 only, and
+  # `steps *= 1` keeps the count at 0, so the limit of steps is never reached (each tried by
+  # hand).
+  # reason: the mutant makes the test run hang, so no test can fail it.
+  'crates/scirs2-signal-fix/src/filter/application\.rs:\d+:15: replace (> with (==|>=)|\+= with \*=) in hessenberg_eigenvalues$',
+  # Every tenth step of the QR algorithm takes other shifts, only to leave a matrix
+  # that the usual ones do not change (its two lines' columns 40, 52, 61, 70 and
+  # 19, 27, 35, 42). Any shifts that differ from the usual ones do that: with each of
+  # these mutants all polynomials of the tests keep their accuracy. That the step is
+  # there at all is tested (z^n - 1).
+  # reason: equivalent, a shift changes the number of steps and not the eigenvalues.
+  'crates/scirs2-signal-fix/src/filter/application\.rs:\d+:((40|61|70): replace - with /|52: replace \+ with \*|(19|35|42): replace \* with (\+|/)|27: delete -) in hessenberg_eigenvalues$',
+  # A discriminant of 0: two equal eigenvalues by either branch.
+  # reason: equivalent, same result at the boundary.
+  'crates/scirs2-signal-fix/src/filter/application\.rs:\d+:21: replace < with <= in eigenvalues_of_two$',
+  # A Newton step of exactly 0.01 of the distance to the nearest root, and a value of
+  # exactly 32 rounding errors.
+  # reason: equivalent, no input reaches the boundary, and both answers are right there.
+  'crates/scirs2-signal-fix/src/filter/application\.rs:\d+:(43: replace < with <= in refine_roots|23: replace > with >= in logarithmic_derivative::horner)$',
+  # `value * x - c` for every coefficient gives -q(x), and with it -q'(x): the ratio
+  # is the same.
+  # reason: equivalent, both change sign.
+  'crates/scirs2-signal-fix/src/filter/application\.rs:\d+:31: replace \+ with - in logarithmic_derivative::horner$',
+  # The degree n taken too large by 1 or 2 adds that times 1/z to p'(z) / p(z), which is
+  # 1 / (z - root) near a root and so far larger: Newton's method takes slightly other steps to the
+  # same root.
+  # reason: equivalent, the iteration ends at the same roots.
+  'crates/scirs2-signal-fix/src/filter/application\.rs:\d+:36: replace - with (\+|/) in logarithmic_derivative$',
+  # A zero on the unit circle (or on the imaginary axis) is its own reflection, and the
+  # gain factor is 1.
+  # reason: equivalent, same result at the boundary.
+  'crates/scirs2-signal-fix/src/filter/application\.rs:\d+:(28|24): replace > with >= in minimum_phase$',
+  # The release's gain factor for a reflected zero s = r in the right half plane is
+  # -r / -r.
+  # reason: equivalent, multiplying and dividing by 1 are the same.
+  'crates/scirs2-signal-fix/src/filter/application\.rs:\d+:33: replace \*= with /= in minimum_phase$',
+  # The sign that adds x and its root w = sqrt(x^2 - c^2) without cancellation. Every x has
+  # the real part 0 (zeros) or below it (poles), and w one of at least 0 and at most |Re x|, so
+  # Re(x + w) is negative where Re(conj(x) w) is, and for real part 0 of the product
+  # both choices are as large.
+  # reason: equivalent, same choice for every prototype, or two choices of equal size.
+  'crates/scirs2-signal-fix/src/filter/iir/mod\.rs:\d+:(35: replace \* with \+|46: replace < with <=) in design_from_prototype$',
+  # zpk_to_tf is the release's code. An imaginary part above 1e-10 only prints a
+  # warning.
+  # reason: equivalent, no result depends on the comparison.
+  'crates/scirs2-signal-fix/src/filter/iir/mod\.rs:\d+:27: replace > with (==|<|>=) in zpk_to_tf$',
+  # Its denominator starts as [1] and only grows, by products of (z - pole), so its
+  # first coefficient a0 is always 1.
+  # reason: equivalent, the check never fires, and x / 1 is x * 1.
+  'crates/scirs2-signal-fix/src/filter/iir/mod\.rs:\d+:(35: replace < with (==|<=)|21: replace \|\| with &&|62: replace / with \*) in zpk_to_tf$',
 ]

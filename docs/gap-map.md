@@ -2383,3 +2383,16 @@ published crates.
   its next step `fix (verified)` until a release has the fix.
 - `resample_poly` (146, and the new 248 for factors above 100) is right too. Its row is
   scored by rubato (draft 098, part 119), with scirs2-signal as the second match.
+
+## Part 114: the scirs2-signal patch, third part
+
+Part 114 (Milestone 12) added the filter designs and the roots of polynomials to the held patch
+for scirs2-signal 0.6.6. No gap, score or total changes (932.6), because the map scores the
+published crates.
+
+- With the patch, `freqz` (114), `cheby2` (123), `firwin` (124) and `tf2zpk` (125) are right at every
+  point of their datasets. The rows keep their next step `fix (verified)` until a release has the fix.
+- New datasets: `cheby2_band` (24 designs) for the bandpass and bandstop filters of the `cheby2` row, wrong
+  at all in the release, and `cheby1` (48 designs), wrong at all. `cheby1` has no row in `scores.csv`.
+- New findings 249 (`check_filter_stability`), 250 (`cheby1`), 251 (Butterworth bands) and 252 (`bessel`,
+  not fixed) have no row of their own. The `butter` row is scored by sci-rs, whose band filters are right.

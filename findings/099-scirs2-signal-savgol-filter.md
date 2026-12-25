@@ -67,7 +67,7 @@ extension; `interp` = exact polynomial fit of the edge windows).
 
 ## Fix
 
-Milestone 12, part 113 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol_filter-and-resamp.patch), held, not
+Milestone 12, part 113 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not
 submitted (rule 8). `savgol_coeffs` computes the weights for every window, order,
 derivative, spacing and position from the polynomials that are orthonormal on the
 window's samples (Gram-Schmidt done twice: Forsythe 1957; their derivatives at other

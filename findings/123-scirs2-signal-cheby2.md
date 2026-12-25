@@ -3,7 +3,7 @@
 - **Crate / version:** scirs2-signal 0.6.6 (`filter::cheby2`)
 - **Severity:** high (the 40 dB filter below has gain about 1.003 at every frequency)
 - **Status:** approved (Claude, checklist complete, 2026-12-14; part 84 added the `cheby2` dataset and its tested route; drafted in the part 63d spot check, 2026-12-11)
-- **Affected inputs:** every design checked: all 144 points of the `cheby2` dataset (lowpass and highpass, orders 1 to 8, attenuation 20, 40 and 80 dB, stopband edges 0.2, 0.3 and 0.6), and in the part 63d scans orders 1 to 12 and attenuation 10 to 100 dB: the stopband gain is 10 to 10,000 times the requested 10^(-rs/20). Bandpass and bandstop share the prototype code but were not checked (the crate designs only lowpass and highpass by name).
+- **Affected inputs:** every design checked: all 144 points of the `cheby2` dataset (lowpass and highpass, orders 1 to 8, attenuation 20, 40 and 80 dB, stopband edges 0.2, 0.3 and 0.6), and in the part 63d scans orders 1 to 12 and attenuation 10 to 100 dB: the stopband gain is 10 to 10,000 times the requested 10^(-rs/20). Bandpass and bandstop designs (`iir::cheby2_bandpass_bandstop`) are wrong too, all 24 points of the `cheby2_band` dataset and 400 of 400 random ones (part 114).
 
 ## Reproduction
 
@@ -56,6 +56,18 @@ mpmath at 50 digits (same doubles at 100):
 the stopband edge is exactly 10^(-40/20). SciPy 1.18.1 agrees with these coefficients to
 2.5e-15.
 
+## Fix
+
+Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not submitted (rule 8). The poles come from asinh(1/eps) / N, odd orders have
+no zero at infinity among the finite ones, and the gain is the prototype's (`scipy.signal.cheb2ap`). All four filter types go through
+one function, `design_from_prototype`, shared with `cheby1` (finding 250) and the Butterworth bands
+(finding 251). Fixed in full: checked as `scirs2_signal_fix::filter::iir::chebyshev::cheby2` and
+`cheby2_bandpass_bandstop` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)), all 144 and 24 points pass (all failed), worst 2.2e-16.
+
+Off-grid (scratch scan against mpmath, tolerance 1e-13 by array rule C): 600 lowpass and highpass designs
+(`default_rng(11402)`, orders 1 to 12, 1 to 100 dB) and 400 band designs (`default_rng(11403)`): the release is
+wrong at all 1,000, the fix at none (worst 5.6e-16).
+
 ## Notes
 
 - Root cause (`src/filter/iir/chebyshev.rs`): line 332 computes
@@ -71,6 +83,9 @@ the stopband edge is exactly 10^(-40/20). SciPy 1.18.1 agrees with these coeffic
 - Gap-map row `scipy.signal.cheby2` (`docs/gap-map/spot-checks.csv`).
 - Dataset (part 84): `reference/data/cheby2.jsonl`, judged by array rule C with tolerance
   1e-13 and the rounding size of SciPy's formula sequence as the scale (header).
+- Bands (part 114): the band function has its own copy of the prototype, with eps for 1/eps in the same place (line
+  451), and no gain either. Dataset `reference/data/cheby2_band.jsonl`, 24 designs, compared with the closed form by
+  `test_chebyshev_band_and_type_1_filters_have_their_magnitude`.
 - Arbiter route (checklist step 2): the dataset follows SciPy's sequence (cheb2ap, lp2lp or
   lp2hp, bilinear_zpk, zpk2tf) in mpmath at 50 and 100 digits;
   `test_cheby2_has_the_chebyshev_type_2_magnitude` checks every grid design against the closed

@@ -5,14 +5,28 @@
 
 use harness::{Check, Outcome, Point, finish};
 use scirs2_core::ndarray::Array2;
+use scirs2_core::numeric::Complex64;
 use scirs2_signal::detrend::detrend as release_detrend;
 use scirs2_signal::error::SignalResult;
+use scirs2_signal::filter::{self as release_filter, FilterCoefficients, FilterType};
 use scirs2_signal::resampling::{
     ResamplingConfig, ResamplingQuality, WindowType, resample_poly as release_resample_poly,
 };
 use scirs2_signal::savgol_filter as release_savgol_filter;
 use scirs2_signal::window as release;
 use scirs2_signal_fix::detrend::{detrend, detrend_axis};
+use scirs2_signal_fix::filter::analysis::{
+    check_filter_stability, find_poles_zeros, frequency_response,
+};
+use scirs2_signal_fix::filter::application::{
+    evaluate_transfer_function, find_polynomial_roots, minimum_phase,
+};
+use scirs2_signal_fix::filter::fir::firwin;
+use scirs2_signal_fix::filter::iir::butterworth::butter_bandpass_bandstop;
+use scirs2_signal_fix::filter::iir::chebyshev::{
+    cheby1, cheby1_bandpass_bandstop, cheby2, cheby2_bandpass_bandstop,
+};
+use scirs2_signal_fix::filter::transform::tf_to_zpk;
 use scirs2_signal_fix::hilbert::hilbert;
 use scirs2_signal_fix::resampling::resample_poly;
 use scirs2_signal_fix::savgol::{savgol_coeffs, savgol_filter};
@@ -24,8 +38,9 @@ use scirs2_signal_fix::window::families::triangular::{bartlett, parzen, triang};
 use scirs2_signal_fix::window::{get_window, get_window_with_params, kaiser};
 
 use crate::verify::{
-    KAISER_BETA, WINDOWS, outcome, polyphase_resample, savitzky_golay, scipy_filter, window_inputs,
-    window_points,
+    KAISER_BETA, WINDOWS, butter_bands, cheby1_points, design, fir_window_design, outcome, parts,
+    polyphase_resample, response, savitzky_golay, scipy_filter, window_inputs, window_points,
+    with_gain, zeros_poles_gain,
 };
 
 /// The dataset's type codes.
@@ -95,7 +110,7 @@ fn filter_by_weights(
 }
 
 /// Every point passes, so no expected failures are listed. The bounds are the
-/// verified accuracy documented in `scirs2_signal_fix`; the tolerance of all five
+/// verified accuracy documented in `scirs2_signal_fix`; the tolerance of all
 /// datasets is 1e-13.
 #[test]
 fn scirs2_signal_fix_matches_reference() {
@@ -235,11 +250,128 @@ fn scirs2_signal_fix_matches_reference() {
             expected: &[],
         }
         .run(|p| polyphase_resample(p, resample_poly)),
+        Check {
+            function: "scirs2_signal_fix::filter::analysis::frequency_response",
+            dataset: "freqz",
+            expected: &[],
+        }
+        .run(|p| response(p, frequency_response)),
+        Check {
+            function: "scirs2_signal_fix::filter::application::evaluate_transfer_function",
+            dataset: "freqz",
+            expected: &[],
+        }
+        .run(|p| {
+            let (b, a, f) = (&p.inputs["b"], &p.inputs["a"], &p.inputs["f"]);
+            let h = |f: &f64| evaluate_transfer_function(b, a, f * std::f64::consts::PI);
+            Outcome::Value(vec![parts(&f.iter().map(h).collect::<Vec<_>>())])
+        }),
+        Check {
+            function: "scirs2_signal_fix::filter::transform::tf_to_zpk",
+            dataset: "tf2zpk",
+            expected: &[],
+        }
+        .run(|p| zeros_poles_gain(p, tf_to_zpk)),
+        Check {
+            function: "scirs2_signal_fix::filter::analysis::find_poles_zeros",
+            dataset: "tf2zpk",
+            expected: &[],
+        }
+        .run(|p| zeros_poles_gain(p, |b, a| Ok(with_gain(b, a, find_poles_zeros(b, a)?)))),
+        Check {
+            function: "scirs2_signal_fix::filter::application::find_polynomial_roots",
+            dataset: "tf2zpk",
+            expected: &[],
+        }
+        .run(|p| {
+            zeros_poles_gain(p, |b, a| {
+                let both = (find_polynomial_roots(b)?, find_polynomial_roots(a)?);
+                Ok(with_gain(b, a, both))
+            })
+        }),
+        Check {
+            function: "scirs2_signal_fix::filter::analysis::check_filter_stability",
+            dataset: "tf2zpk",
+            expected: &[],
+        }
+        .run(|p| {
+            // Every root of the grid is inside the unit circle.
+            zeros_poles_gain(p, |b, a| {
+                let poles = |c: &[f64]| {
+                    check_filter_stability(c).map(|found| {
+                        assert!(found.is_stable, "{c:?}");
+                        found.poles
+                    })
+                };
+                Ok(with_gain(b, a, (poles(b)?, poles(a)?)))
+            })
+        }),
+        Check {
+            function: "scirs2_signal_fix::filter::application::minimum_phase",
+            dataset: "tf2zpk",
+            expected: &[],
+        }
+        .run(|p| {
+            // As every root is inside the unit circle, the filters are of minimum phase already.
+            zeros_poles_gain(p, |b, a| {
+                tf_to_zpk(&minimum_phase(b, true)?, &minimum_phase(a, true)?)
+            })
+        }),
+        Check {
+            function: "scirs2_signal_fix::filter::fir::firwin",
+            dataset: "firwin",
+            expected: &[],
+        }
+        .run(|p| fir_window_design(p, firwin)),
+        Check {
+            function: "scirs2_signal_fix::filter::iir::chebyshev::cheby2",
+            dataset: "cheby2",
+            expected: &[],
+        }
+        .run(|p| design(p, |n, t| cheby2(n, p.scalar("rs"), p.scalar("wn"), t))),
+        Check {
+            function: "scirs2_signal_fix::filter::iir::chebyshev::cheby2_bandpass_bandstop",
+            dataset: "cheby2_band",
+            expected: &[],
+        }
+        .run(|p| {
+            let (rs, wn) = (p.scalar("rs"), &p.inputs["wn"]);
+            design(p, |n, t| cheby2_bandpass_bandstop(n, rs, wn[0], wn[1], t))
+        }),
+        Check {
+            function: "scirs2_signal_fix::filter::iir::chebyshev::cheby1",
+            dataset: "cheby1",
+            expected: &[],
+        }
+        .run_on(cheby1_points(1), |p| {
+            design(p, |n, t| cheby1(n, p.scalar("rp"), p.inputs["wn"][0], t))
+        }),
+        Check {
+            function: "scirs2_signal_fix::filter::iir::chebyshev::cheby1_bandpass_bandstop",
+            dataset: "cheby1",
+            expected: &[],
+        }
+        .run_on(cheby1_points(2), |p| {
+            let (rp, wn) = (p.scalar("rp"), &p.inputs["wn"]);
+            design(p, |n, t| cheby1_bandpass_bandstop(n, rp, wn[0], wn[1], t))
+        }),
+        Check {
+            function: "scirs2_signal_fix::filter::iir::butterworth::butter_bandpass_bandstop",
+            dataset: "butter",
+            expected: &[],
+        }
+        .run_on(butter_bands(), |p| {
+            let wn = &p.inputs["wn"];
+            design(p, |n, t| butter_bandpass_bandstop(n, wn[0], wn[1], t))
+        }),
     ];
     finish("scirs2-signal-fix", &results);
     for result in &results {
-        // The transforms of `hilbert` take other paths on other processors.
-        let bound = if result.check.dataset == "hilbert" {
+        // The transforms of `hilbert` take other paths on other processors; `minimum_phase` is
+        // checked by the roots of the coefficients that it makes from the roots.
+        let bound = if result.check.dataset == "hilbert"
+            || result.check.function.ends_with("minimum_phase")
+        {
             2e-15
         } else {
             1e-15
@@ -1011,4 +1143,664 @@ fn whole_downsampling_is_that_of_the_release() {
     assert!(release_resample_poly(&x, 2, 1, Some(&closed)).is_ok());
     let refused = text(resample_poly(&x, 2, 1, Some(&closed))).expect_err("a refusal");
     assert!(refused.contains("Cutoff"), "{refused}");
+}
+
+/// Where the denominator alone is 0 the response is infinite, where both are 0 it has no
+/// value; a small denominator is neither. The release gives infinity for all three.
+#[test]
+fn small_and_zero_denominators_are_told_apart() {
+    let at_zero = |b: &[f64], a: &[f64]| evaluate_transfer_function(b, a, 0.0);
+    let infinite = Complex64::new(f64::INFINITY, 0.0);
+    assert_eq!(at_zero(&[1.0], &[1.0, -1.0]), infinite);
+    assert_eq!(at_zero(&[3.0], &[1e-14]), Complex64::new(3.0 / 1e-14, 0.0));
+    assert!(at_zero(&[1.0, 0.0, -1.0], &[1.0, -1.0]).is_nan());
+    for a in [&[1.0, -1.0][..], &[1e-14]] {
+        let release = release_filter::application::evaluate_transfer_function(&[3.0], a, 0.0);
+        assert_eq!(release, infinite);
+    }
+}
+
+/// The inputs that the release refuses are refused with its messages, and the last ones
+/// that it takes are taken.
+#[test]
+fn filter_arguments_are_checked_as_by_the_release() {
+    use release_filter::{analysis, iir, transform};
+    fn same<T: std::fmt::Debug, U>(fix: SignalResult<T>, release: SignalResult<U>, message: &str) {
+        let fix = text(fix).expect_err("a refusal");
+        assert!(fix.contains(message), "{fix}");
+        assert_eq!(Some(fix), text(release).err());
+    }
+    for a in [&[][..], &[0.0, 1.0], &[1e-16, 1.0]] {
+        let b = [1.0];
+        let message = "denominator";
+        same(
+            frequency_response(&b, a, &[0.1]),
+            analysis::frequency_response(&b, a, &[0.1]),
+            message,
+        );
+        same(
+            check_filter_stability(a),
+            analysis::check_filter_stability(a),
+            message,
+        );
+        same(
+            find_poles_zeros(&b, a),
+            analysis::find_poles_zeros(&b, a),
+            message,
+        );
+        same(tf_to_zpk(&b, a), transform::tf_to_zpk(&b, a), message);
+    }
+    for a in [1e-15, -1e-15, -1.0] {
+        assert!(frequency_response(&[1.0], &[a], &[0.0, 1.0]).is_ok());
+        assert!(tf_to_zpk(&[1.0], &[a]).is_ok());
+        assert!(find_poles_zeros(&[1.0], &[a]).is_ok());
+        assert!(check_filter_stability(&[a]).is_ok());
+    }
+    for f in [-0.1, 1.1] {
+        same(
+            frequency_response(&[1.0], &[1.0], &[f]),
+            analysis::frequency_response(&[1.0], &[1.0], &[f]),
+            "between 0 and 1",
+        );
+    }
+    same(
+        minimum_phase(&[], true),
+        release_filter::minimum_phase(&[], true),
+        "empty",
+    );
+    let band = FilterType::Bandpass;
+    for (order, limit, message) in [
+        (0, 1.0, "order"),
+        (2, 0.0, "positive"),
+        (2, -1.0, "positive"),
+    ] {
+        same(
+            cheby1(order, limit, 0.3, "lowpass"),
+            iir::cheby1(order, limit, 0.3, "lowpass"),
+            message,
+        );
+        same(
+            cheby2(order, limit, 0.3, "lowpass"),
+            iir::cheby2(order, limit, 0.3, "lowpass"),
+            message,
+        );
+        same(
+            cheby1_bandpass_bandstop(order, limit, 0.3, 0.4, band),
+            iir::cheby1_bandpass_bandstop(order, limit, 0.3, 0.4, band),
+            message,
+        );
+        same(
+            cheby2_bandpass_bandstop(order, limit, 0.3, 0.4, band),
+            iir::cheby2_bandpass_bandstop(order, limit, 0.3, 0.4, band),
+            message,
+        );
+    }
+    for (low, high, kind) in [
+        (0.0, 0.4, band),
+        (0.3, 1.0, band),
+        (0.4, 0.3, band),
+        (0.3, 0.3, band),
+        (0.3, 0.4, FilterType::Lowpass),
+    ] {
+        same(
+            cheby1_bandpass_bandstop(2, 1.0, low, high, kind),
+            iir::cheby1_bandpass_bandstop(2, 1.0, low, high, kind),
+            "",
+        );
+        same(
+            cheby2_bandpass_bandstop(2, 1.0, low, high, kind),
+            iir::cheby2_bandpass_bandstop(2, 1.0, low, high, kind),
+            "",
+        );
+        same(
+            butter_bandpass_bandstop(2, low, high, kind),
+            iir::butter_bandpass_bandstop(2, low, high, kind),
+            "",
+        );
+    }
+    same(
+        butter_bandpass_bandstop(0, 0.3, 0.4, band),
+        iir::butter_bandpass_bandstop(0, 0.3, 0.4, band),
+        "order",
+    );
+    same(
+        cheby1(2, 1.0, 0.3, "no such type"),
+        iir::cheby1(2, 1.0, 0.3, "no such type"),
+        "no such type",
+    );
+    for (n, cutoff, window, message) in [
+        (2, 0.3, "hann", "at least 3"),
+        (5, 1.0, "hann", "Cutoff"),
+        (5, 0.3, "kaiser", "kaiser"),
+    ] {
+        same(
+            firwin(n, cutoff, window, true),
+            release_filter::firwin(n, cutoff, window, true),
+            message,
+        );
+    }
+}
+
+/// With one edge, a band filter gets the band around it that the release chooses: a tenth of
+/// the edge to both sides, but at least 0.05, at most 0.4 times the distance to 0 or 1, and
+/// not beyond 0.0001 and 0.9999.
+#[test]
+fn one_edge_makes_the_band_of_the_release() {
+    for (edge, low, high) in [
+        (0.3, 0.3 - 0.05, 0.3 + 0.05),
+        (0.7, 0.7 - 0.7 * 0.1, 0.7 + 0.7 * 0.1),
+        (0.05, 0.05 - 0.05 * 0.4, 0.05 + 0.05 * 0.4),
+        (0.96, 0.96 - (1.0 - 0.96) * 0.4, 0.96 + (1.0 - 0.96) * 0.4),
+        (0.0001, 0.0001, 0.0001 + 0.0001 * 0.4),
+        (0.9999, 0.9999 - (1.0 - 0.9999) * 0.4, 0.9999),
+    ] {
+        for (name, kind) in [
+            ("bandpass", FilterType::Bandpass),
+            ("bandstop", FilterType::Bandstop),
+        ] {
+            assert_eq!(
+                text(cheby1(2, 1.0, edge, name)),
+                text(cheby1_bandpass_bandstop(2, 1.0, low, high, kind)),
+                "{edge}"
+            );
+            assert_eq!(
+                text(cheby2(2, 40.0, edge, name)),
+                text(cheby2_bandpass_bandstop(2, 40.0, low, high, kind)),
+                "{edge}"
+            );
+        }
+    }
+}
+
+/// Designs at the ends of what the datasets hold: narrow bands, a small ripple and a small
+/// attenuation. True values from the reference's formula sequence in mpmath at 50 digits; there
+/// is less than one unit in the last place between the double inputs' values and the ones below.
+#[test]
+fn extreme_designs_are_right() {
+    let compare = |filter: SignalResult<FilterCoefficients>, b: &[f64], a: &[f64]| {
+        let filter = filter.expect("a filter");
+        for (actual, expected) in [(&filter.0, b), (&filter.1, a)] {
+            assert_eq!(actual.len(), expected.len());
+            for (x, y) in actual.iter().zip(expected) {
+                assert!(
+                    (x - y).abs() <= 1e-15 + 4e-15 * y.abs(),
+                    "{actual:?} {expected:?}"
+                );
+            }
+        }
+    };
+    compare(
+        butter_bandpass_bandstop(1, 0.3, 0.3 + 1e-9, FilterType::Bandpass),
+        &[1.5707963670990538e-09, 0.0, -1.5707963670990538e-09],
+        &[1.0, -1.1755705001967625, 0.9999999968584072],
+    );
+    compare(
+        butter_bandpass_bandstop(1, 0.3, 0.3 + 1e-9, FilterType::Bandstop),
+        &[0.9999999984292036, -1.1755705001967625, 0.9999999984292036],
+        &[1.0, -1.1755705001967625, 0.9999999968584072],
+    );
+    compare(
+        cheby1(2, 1e-6, 0.3, FilterType::Lowpass),
+        &[0.9177172856142276, 1.8354345712284552, 0.9177172856142276],
+        &[1.0, 1.8286498581709973, 0.842219706910366],
+    );
+    compare(
+        cheby2(3, 1e-6, 0.3, FilterType::Highpass),
+        &[
+            0.9998502957933445,
+            -2.3477353332149065,
+            2.3477353332149065,
+            -0.9998502957933445,
+        ],
+        &[
+            1.0,
+            -2.3478318928443813,
+            2.3476387513504564,
+            -0.9997006138216645,
+        ],
+    );
+    compare(
+        cheby2(1, 200.0, 0.9, FilterType::Lowpass),
+        &[6.313751510688699e-10, 6.313751510688699e-10],
+        &[1.0, -0.9999999987372497],
+    );
+    // Almost all frequencies: each pole pair of the band is far apart, 1e5 and 1e-5, and the
+    // smaller one is lost in a subtraction. SciPy is off by up to 2e-11.
+    compare(
+        butter_bandpass_bandstop(3, 1e-5, 1.0 - 1e-5, FilterType::Bandpass),
+        &[
+            0.9999371701207975,
+            0.0,
+            -2.9998115103623926,
+            0.0,
+            2.9998115103623926,
+            0.0,
+            -0.9999371701207975,
+        ],
+        &[
+            1.0,
+            0.0,
+            -2.9998743362938773,
+            0.0,
+            2.9997486804833144,
+            0.0,
+            -0.9998743441891889,
+        ],
+    );
+    compare(
+        cheby2_bandpass_bandstop(2, 40.0, 1e-5, 1.0 - 1e-5, FilterType::Bandpass),
+        &[
+            0.9996874643323087,
+            0.0,
+            -1.9993749266913134,
+            0.0,
+            0.9996874643323087,
+        ],
+        &[1.0, 0.0, -1.9993748290127673, 0.0, 0.9993750263431633],
+    );
+    compare(
+        cheby2_bandpass_bandstop(3, 40.0, 1e-5, 1.0 - 1e-5, FilterType::Bandstop),
+        &[
+            9.425049502308114e-07,
+            0.0,
+            -9.425049452696642e-07,
+            0.0,
+            -9.425049452696642e-07,
+            0.0,
+            9.425049502308114e-07,
+        ],
+        &[
+            1.0,
+            0.0,
+            -2.9999576137893476,
+            0.0,
+            2.9999152284752104,
+            0.0,
+            -0.9999576146858525,
+        ],
+    );
+}
+
+/// Even-length lowpass filters are the release's, bit for bit, where it is right. A highpass
+/// filter of even length is refused: the release returns taps that are not symmetric.
+#[test]
+fn even_window_filters_are_those_of_the_release_or_refused() {
+    for window in [
+        "hamming",
+        "hann",
+        "hanning",
+        "blackman",
+        "boxcar",
+        "Rectangular",
+    ] {
+        for n in [4, 6, 16, 33 * 2] {
+            for cutoff in [0.1, 0.3, 0.77] {
+                let release = release_filter::firwin(n, cutoff, window, true);
+                assert_eq!(
+                    text(release),
+                    text(firwin(n, cutoff, window, true)),
+                    "{window} {n}"
+                );
+                let refused = text(firwin(n, cutoff, window, false)).expect_err("a refusal");
+                assert!(refused.contains("odd"), "{refused}");
+            }
+        }
+    }
+    let release = release_filter::firwin(8, 0.3, "hamming", false).expect("taps");
+    assert!((release[3] - release[4]).abs() > 0.1, "{release:?}");
+    // A narrow lowpass filter is scaled to the gain 1 too: its taps are the window's.
+    let narrow = firwin(5, 1e-12, "boxcar", true).expect("a filter");
+    assert!(distance(&narrow, &[0.2; 5]) <= 1e-16, "{narrow:?}");
+}
+
+/// How far the polynomial with the computed roots is from the one given: the largest
+/// difference of two coefficients, relative to the largest coefficient.
+fn backward_error(coeffs: &[f64]) -> f64 {
+    let roots = find_polynomial_roots(coeffs).expect("roots");
+    assert_eq!(roots.len(), coeffs.len() - 1, "{coeffs:?}");
+    // Complex roots come in pairs, side by side.
+    let mut i = 0;
+    while i < roots.len() {
+        if roots[i].im == 0.0 {
+            i += 1;
+        } else {
+            assert_eq!(roots[i + 1], roots[i].conj(), "{coeffs:?}");
+            i += 2;
+        }
+    }
+    let mut again = vec![Complex64::new(coeffs[0], 0.0)];
+    for root in &roots {
+        again.push(Complex64::new(0.0, 0.0));
+        for i in (1..again.len()).rev() {
+            let before = again[i - 1];
+            again[i] -= before * root;
+        }
+    }
+    let largest = coeffs.iter().fold(0.0f64, |m, c| m.max(c.abs()));
+    again
+        .iter()
+        .zip(coeffs)
+        .map(|(x, y)| (x - y).norm() / largest)
+        .fold(0.0, f64::max)
+}
+
+/// The product of two polynomials.
+fn product(x: &[f64], y: &[f64]) -> Vec<f64> {
+    let mut z = vec![0.0; x.len() + y.len() - 1];
+    for (i, a) in x.iter().enumerate() {
+        for (j, b) in y.iter().enumerate() {
+            z[i + j] += a * b;
+        }
+    }
+    z
+}
+
+/// All roots together give the polynomial back, also where they are multiple, on which
+/// iterations from one root to the next fail: powers of (z + 1), as in every Butterworth
+/// filter; multiple roots r and -r; and 600 polynomials with small
+/// whole coefficients, many of them with multiple or symmetric roots.
+#[test]
+fn roots_give_the_polynomial_back() {
+    let mut worst = 0.0f64;
+    let mut polynomials: Vec<Vec<f64>> = Vec::new();
+    for n in 1..=16 {
+        polynomials.push((0..n).fold(vec![1.0], |p, _| product(&p, &[1.0, 1.0])));
+        polynomials.push((0..n / 2).fold(vec![1.0], |p, _| product(&p, &[1.0, 0.0, -4.0])));
+        polynomials.push((0..n / 2).fold(vec![1.0], |p, _| product(&p, &[1.0, 0.0, 1.0])));
+    }
+    polynomials.push(product(
+        &[1.0, 0.0, -1.0],
+        &[1.0, 0.0, -12.0, 0.0, 48.0, 0.0, -64.0],
+    ));
+    // Large multiple roots
+    polynomials.push((0..5).fold(vec![1.0], |p, _| product(&p, &[1.0, -1000.0])));
+    let mut state = 1u64;
+    let mut digit = |size: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % size
+    };
+    for _ in 0..600 {
+        let n = 1 + digit(12);
+        let mut p = vec![1.0 + f64::from(u32::try_from(digit(3)).expect("a digit"))];
+        for _ in 0..n {
+            p.push(f64::from(u32::try_from(digit(7)).expect("a digit")) - 3.0);
+        }
+        polynomials.push(p);
+    }
+    for p in &polynomials {
+        let error = backward_error(p);
+        assert!(error <= 1e-13, "{p:?}: {error:e}");
+        worst = worst.max(error);
+    }
+    assert!(worst > 0.0);
+    // The release loses them: (z + 1)^4 has one root of four at most.
+    let release = release_filter::tf_to_zpk(&[1.0, 4.0, 6.0, 4.0, 1.0], &[1.0]);
+    assert!(release.expect("roots").0.len() < 4);
+}
+
+/// How far the polynomial with the given roots is from the one given, each coefficient relative
+/// to the size of the terms it is the sum of. Every root counts here, however small.
+fn error_of_every_root(coeffs: &[f64], roots: &[Complex64]) -> f64 {
+    let expand = |first: f64, roots: Vec<Complex64>| {
+        roots
+            .iter()
+            .fold(vec![Complex64::new(first, 0.0)], |p, root| {
+                let mut next = p.clone();
+                next.push(Complex64::new(0.0, 0.0));
+                for (c, before) in next[1..].iter_mut().zip(&p) {
+                    *c -= before * root;
+                }
+                next
+            })
+    };
+    let again = expand(coeffs[0], roots.to_vec());
+    let sizes = expand(
+        coeffs[0].abs(),
+        roots.iter().map(|z| (-z.norm()).into()).collect(),
+    );
+    assert_eq!(again.len(), coeffs.len(), "{coeffs:?}");
+    again
+        .iter()
+        .zip(coeffs)
+        .zip(&sizes)
+        .map(|((x, y), size)| (x - y).norm() / size.re)
+        .fold(0.0, f64::max)
+}
+
+/// Roots of sizes from 1e-8 to 1e7 in one polynomial, where the matrix's eigenvalues alone
+/// have lost up to half the digits of the small ones, and the same with the roots 1/z. Zeros
+/// in the middle raise the degree by 47, so that powers of the largest root overflow.
+#[test]
+fn every_root_of_an_uneven_polynomial_is_right() {
+    for coeffs in [
+        &[1.0, -8e6, -5000.0, 0.002, 4e6, -0.1][..],
+        &[1.0, -7e6, 50.0, 2000.0, -9e6, -0.7],
+        &[1.0, -8e6, 0.0, -0.007, -1.0, -0.003],
+        &[1.0, 4e5, -4000.0, 9e5, -0.1],
+        &[1.0, -2e6, -2000.0, -3e5, -3e6, -0.9],
+        &[1.0, -3e6, -1e5, -10.0, 8e5, 2.0],
+        &[1.0, 5e5, 0.1, 0.009, 2000.0, 0.05],
+        &[1.0, 6e4, -0.6, 0.5, 2e5, 8.0],
+    ] {
+        let long = [&coeffs[..2], &[0.0; 47], &coeffs[2..]].concat();
+        let reversed = |p: &[f64]| p.iter().rev().copied().collect::<Vec<f64>>();
+        for p in [reversed(coeffs), reversed(&long), coeffs.to_vec(), long] {
+            let roots = find_polynomial_roots(&p).expect("roots");
+            let error = error_of_every_root(&p, &roots);
+            assert!(error <= 2e-15 * small(p.len()), "{p:?}: {error:e}");
+        }
+    }
+}
+
+/// Multiple roots beside others of another size. The computed roots of a multiple one lie on
+/// a small circle and are right only together, so that moving one of them alone, as Newton's method
+/// would, makes the polynomial with these roots worse (up to 1e-7 instead of 9e-13).
+#[test]
+fn multiple_roots_are_not_moved_one_by_one() {
+    for roots in [
+        &[0.0068, 0.0042, 0.0042, 0.0042, -68.0, -68.0][..],
+        &[-0.023, -0.023, -0.023, 0.18, -340.0, -340.0],
+        &[0.0045, 0.0045, 0.0045, -820.0, -820.0, 250.0, 250.0],
+        &[-43.0, -43.0, -100.0, -0.0012, -0.0012, -0.0012],
+        &[-0.057, -0.057, -0.057, 0.064, 0.064, 0.064, -880.0],
+        &[0.0042, 0.0042, 0.0042, 480.0, 480.0],
+        &[-0.0024, -0.0024, -0.0024, 0.0032, 0.0032, 0.0032],
+        &[-0.036, -0.036, -0.0022, -0.0022, -0.0022, -240.0, -240.0],
+    ] {
+        let p = roots
+            .iter()
+            .fold(vec![1.0], |p, root| product(&p, &[1.0, -root]));
+        let error = error_of_every_root(&p, &find_polynomial_roots(&p).expect("roots"));
+        assert!(error <= 2e-12, "{roots:?}: {error:e}");
+    }
+}
+
+/// The roots of z^n - 1 and z^n + 1, where a step with the usual shifts changes nothing.
+#[test]
+fn roots_of_one_are_found() {
+    for n in 1..=40 {
+        for constant in [-1.0, 1.0] {
+            let mut coeffs = vec![0.0; n + 1];
+            coeffs[0] = 1.0;
+            coeffs[n] = constant;
+            let roots = find_polynomial_roots(&coeffs).expect("roots");
+            assert_eq!(roots.len(), n);
+            for (i, root) in roots.iter().enumerate() {
+                let power = root.powi(i32::try_from(n).expect("a degree"));
+                assert!((power + constant).norm() <= 1e-14 * small(n), "{n} {root}");
+                assert!(roots[..i].iter().all(|other| (other - root).norm() > 0.1));
+            }
+        }
+    }
+}
+
+/// Roots of very different sizes, each to full precision.
+#[test]
+fn small_roots_keep_their_digits() {
+    let sorted = |coeffs: &[f64]| {
+        let mut roots = find_polynomial_roots(coeffs).expect("roots");
+        roots.sort_by(|x, y| x.re.total_cmp(&y.re).then(x.im.total_cmp(&y.im)));
+        roots
+    };
+    let close = |roots: &[Complex64], expected: &[(f64, f64)]| {
+        assert_eq!(roots.len(), expected.len(), "{roots:?}");
+        for (root, &(re, im)) in roots.iter().zip(expected) {
+            let expected = Complex64::new(re, im);
+            let error = (root - expected).norm() / expected.norm();
+            assert!(error <= 2e-14, "{roots:?} {expected}");
+        }
+    };
+    close(&sorted(&[1.0, -1e8, 1.0]), &[(1e-8, 0.0), (1e8, 0.0)]);
+    close(&sorted(&[1.0, 1e8, 1.0]), &[(-1e8, 0.0), (-1e-8, 0.0)]);
+    close(
+        &sorted(&[1.0, -1000001.000001, 1000001.000001, -1.0]),
+        &[(1e-06, 0.0), (1.0, 0.0), (1000000.0, 0.0)],
+    );
+    close(
+        &sorted(&[1e-05, 3.0, 20000.0, -7.0, 1e-06, 4e-09]),
+        &[
+            (-293178.21062442556, 0.0),
+            (-6821.789725574403, 0.0),
+            (-2.3086253716249242e-05, 0.0),
+            (2.4879357675421623e-05, 0.0),
+            (0.0003482068776733295, 0.0),
+        ],
+    );
+    close(
+        &sorted(&[2.0, -300000.0, 1000000000.0, 5000.0, 0.0001]),
+        &[
+            (-4.979919346057448e-06, 0.0),
+            (-2.0080646472551607e-08, 0.0),
+            (3410.8946887373477, 0.0),
+            (146589.10531626266, 0.0),
+        ],
+    );
+    close(
+        &sorted(&[1e-12, 1.0, 0.001, 0.004]),
+        &[
+            (-999999999999.999, 0.0),
+            (-0.0004999999999980005, -0.06324357674894744),
+            (-0.0004999999999980005, 0.06324357674894744),
+        ],
+    );
+    close(
+        &sorted(&[1.0, -0.0002, 5e-06, 3e-13, 1e-19]),
+        &[
+            (-3.0000328215867196e-08, -1.3820250494158735e-07),
+            (-3.0000328215867196e-08, 1.3820250494158735e-07),
+            (0.00010003000032821588, -0.0022338321294953544),
+            (0.00010003000032821588, 0.0022338321294953544),
+        ],
+    );
+    // Their squares are beyond the largest double.
+    let huge = sorted(&[1.0, 0.0, -7e200, 6e300]);
+    close(&huge, &[(-3e100, 0.0), (1e100, 0.0), (2e100, 0.0)]);
+    // Only the ratios of the coefficients count.
+    close(
+        &sorted(&[1e-200, -3e-200, 2e-200]),
+        &[(1.0, 0.0), (2.0, 0.0)],
+    );
+    close(&sorted(&[-1e200, 3e200, -2e200]), &[(1.0, 0.0), (2.0, 0.0)]);
+}
+
+/// Leading zeros lower the degree, trailing ones are roots at 0, and what has no finite
+/// companion matrix is refused.
+#[test]
+fn zeros_among_the_coefficients() {
+    let zero = Complex64::new(0.0, 0.0);
+    let real = |x| Complex64::new(x, 0.0);
+    let roots = |c: &[f64]| find_polynomial_roots(c).expect("roots");
+    assert_eq!(roots(&[]), []);
+    assert_eq!(roots(&[0.0, 0.0]), []);
+    assert_eq!(roots(&[5.0]), []);
+    assert_eq!(
+        roots(&[0.0, 0.0, 2.0, 1.0, 0.0, 0.0]),
+        [real(-0.5), zero, zero]
+    );
+    assert_eq!(roots(&[3.0, 0.0, 0.0]), [zero, zero]);
+    assert_eq!(roots(&[1.0, 2.0, 1.0]), [real(-1.0), real(-1.0)]);
+    assert_eq!(
+        roots(&[1.0, 0.0, 4.0]),
+        [Complex64::new(0.0, 2.0), Complex64::new(0.0, -2.0)]
+    );
+    for refused in [&[1.0, f64::NAN][..], &[f64::INFINITY, 1.0]] {
+        let message = text(find_polynomial_roots(refused)).expect_err("a refusal");
+        assert!(message.contains("finite"), "{message}");
+    }
+    let message = text(find_polynomial_roots(&[1e-300, 1e300, 1.0])).expect_err("a refusal");
+    assert!(message.contains("not found"), "{message}");
+    // The gain is that of the first coefficient that is not 0.
+    let (z, p, k) = tf_to_zpk(&[0.0, 3.0, 1.5], &[2.0, 1.0]).expect("roots");
+    assert_eq!((z, p, k), (vec![real(-0.5)], vec![real(-0.5)], 1.5));
+    let (z, p, k) = tf_to_zpk(&[0.0], &[2.0, 1.0]).expect("roots");
+    assert_eq!((z, p, k), (vec![], vec![real(-0.5)], 0.0));
+    // The numerator of a narrow filter, whose zeros the release drops
+    let small = [1e-16, 2e-16, 1e-16];
+    assert_eq!(
+        tf_to_zpk(&small, &[1.0]).expect("roots").0,
+        [real(-1.0), real(-1.0)]
+    );
+    let release = release_filter::tf_to_zpk(&small, &[1.0]).expect("roots");
+    assert!(release.0.is_empty());
+}
+
+/// Finding 249: a pole at 1.5 that the release does not find, so that it calls the filter
+/// stable.
+#[test]
+fn a_pole_outside_the_unit_circle_is_found() {
+    // Poles 1.5, 0.75, 0.4 and 0.25
+    let a = [1.0, -2.9, 2.6875, -0.95625, 0.1125];
+    let release = release_filter::check_filter_stability(&a).expect("poles");
+    assert!(release.is_stable, "{release:?}");
+    let fix = check_filter_stability(&a).expect("poles");
+    assert!(!fix.is_stable);
+    assert_eq!(fix.poles.len(), 4);
+    assert!((fix.max_pole_magnitude - 1.5).abs() <= 1e-14);
+    assert!((fix.stability_margin + 0.5).abs() <= 1e-14);
+    // On the circle, and inside it
+    assert!(
+        !check_filter_stability(&[1.0, -1.0])
+            .expect("a pole")
+            .is_stable
+    );
+    let inside = check_filter_stability(&[1.0, 0.0, -0.25]).expect("poles");
+    assert!(inside.is_stable);
+    assert_eq!(
+        (inside.stability_margin, inside.max_pole_magnitude),
+        (0.5, 0.5)
+    );
+}
+
+/// Zeros outside the unit circle (or, for a continuous-time filter, in the right half plane)
+/// are reflected, and the gain keeps the magnitude. The release loses zeros, and with them the length,
+/// or keeps the leading coefficient, which changes the magnitude.
+#[test]
+fn minimum_phase_reflects_every_zero() {
+    let minimum = |b: &[f64], discrete| minimum_phase(b, discrete).expect("a filter");
+    // (z - 2)(z - 1/2): 2 (z - 1/2)^2
+    assert_eq!(minimum(&[1.0, -2.5, 1.0], true), [2.0, -2.0, 0.5]);
+    let release = release_filter::minimum_phase(&[1.0, -2.5, 1.0], true).expect("a filter");
+    assert_eq!(release, [1.0, -1.0, 0.25]);
+    // Zeros 2, 1/2, -3 and -1/10
+    let b = [-2.0, -1.2, 12.9, -4.7, -0.6];
+    let after = minimum(&b, true);
+    assert_eq!(after.len(), 5);
+    for f in 0..=10 {
+        let w = f64::from(f) * std::f64::consts::PI / 10.0;
+        let gain = |b: &[f64]| evaluate_transfer_function(b, &[1.0], w).norm();
+        assert!((gain(&after) / gain(&b) - 1.0).abs() <= 1e-14, "{f}");
+    }
+    let zeros = find_polynomial_roots(&after).expect("roots");
+    assert!(zeros.iter().all(|z| z.norm() < 1.0), "{zeros:?}");
+    // In continuous time (s - 1)(s + 3) becomes (s + 1)(s + 3).
+    assert_eq!(minimum(&[3.0, 6.0, -9.0], false), [3.0, 12.0, 9.0]);
+    assert_eq!(minimum(&[3.0, 6.0], false), [3.0, 6.0]);
+    assert_eq!(minimum(&[1.0, -2.0], false), [1.0, 2.0]);
+    // A zero on the circle stays, a constant is its own, and a leading zero is a delay.
+    assert_eq!(minimum(&[1.0, -1.0], true), [1.0, -1.0]);
+    assert_eq!(minimum(&[-7.0], true), [-7.0]);
+    assert_eq!(minimum(&[0.0, 1.0, -2.0], true), [2.0, -1.0]);
+    assert_eq!(minimum(&[0.0, 0.0], true), [0.0]);
 }

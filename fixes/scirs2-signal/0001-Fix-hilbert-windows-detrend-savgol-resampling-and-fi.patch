@@ -1,13 +1,16 @@
-From 6ffe266b3a1c93ecab7bed3c502764126f88f3dc Mon Sep 17 00:00:00 2001
+From 5da20a6ac8ec1c97f8ca35ac5e97109bc0c16f08 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 24 Dec 2026 22:43:18 +0000
-Subject: [PATCH] Fix hilbert, windows, detrend, savgol_filter and
- resample_poly
+Subject: [PATCH] Fix hilbert, windows, detrend, savgol, resampling and filter
+ design
 
 This patch fixes silently wrong values in `hilbert` for every length that is
 not a power of two, in `get_window` for nine window types and in
 `window::kaiser` at its ends, in `savgol_filter` and `savgol_coeffs` for most
-windows and orders and in `resample_poly` for every upsampling, and lost digits
+windows and orders, in `resample_poly` for every upsampling, in the filter designs
+`firwin`, `cheby1`, `cheby2` and `butter_bandpass_bandstop`, in the phase of
+`frequency_response`, and in every function that needs the roots of a polynomial of
+degree 3 or more (`tf_to_zpk`, `check_filter_stability` and others), and lost digits
 in `detrend` for long signals. No function signature changes; one function is
 added (`sinc_window`). The fixes are
 written from the definitions and papers named below; no code is copied from any
@@ -86,17 +89,17 @@ orders and a panic for order 1:
   window, order, derivative, spacing and position from the polynomials that are
   orthonormal on the window's samples, built by Gram-Schmidt done twice (G. E.
   Forsythe, J. SIAM 5 (1957), 74-88; P. D. Brubeck, Y. Nakatsukasa and L. N.
-  Trefethen, SIAM Review 63 (2021), 405-415, for their derivatives at other
-  points). No system of equations is solved, so high orders lose no digits.
+  Trefethen, SIAM Review 63 (2021), 405-415, for their derivatives at other points).
+  No system of equations is solved, so high orders lose no digits.
 - `delta` and `pos` were ignored for order 2.
 - The modes mirror, constant, nearest and wrap applied the weights in reverse, which
-  gave odd derivatives the wrong sign, and extended the signal wrongly: the right side
-  of mirror was in reverse, wrap put the start of the signal before it instead of its end,
-  and signals shorter than half a window were padded with zeros or gave a result
-  of another length. They now extend it as `scipy.ndimage.convolve1d` does.
+  gave odd derivatives the wrong sign, and extended the signal wrongly: the right
+  side of mirror was in reverse, wrap put the start of the signal before it instead
+  of its end, and signals shorter than half a window were padded with zeros or gave
+  a result of another length. They now extend it as `scipy.ndimage.convolve1d` does.
 - The edges in the mode interp are evaluated with the same orthonormal polynomials.
-- With polyorder = window_length - 1 the polynomial goes through every sample, so the
-  signal is returned as it is.
+- With polyorder = window_length - 1 the polynomial goes through every sample, so
+  the signal is returned as it is.
 
 The private helpers that nothing uses any more are removed (`solve_lstsq`,
 `solve_system`, `calculate_savgol_coeffs`, `fit_edge`, `fit_edges_polyfit`,
@@ -118,25 +121,85 @@ The private helpers that nothing uses any more are removed (`solve_lstsq`,
 Downsampling by a whole number up to 90 gives the same bits as before. `resample` calls
 `resample_poly` and changes with it.
 
+## frequency_response
+
+`evaluate_transfer_function` took both polynomials in powers of e^(jw) from their
+last coefficient, which adds w (len(b) - len(a)) to the phase, and returned infinity
+where the denominator is below 1e-10, whatever the size of the coefficients. It now
+sums c_k e^(-jwk), as `freqz` does, and is infinite only where the denominator is 0.
+`frequency_response`, `analyze_filter` and `group_delay` change with it.
+
+## Roots: tf_to_zpk, find_polynomial_roots, check_filter_stability, minimum_phase
+
+From degree 3 up `tf_to_zpk` and `find_polynomial_roots` searched for one root after
+another from fixed starting points, and lost, repeated or misplaced roots.
+`check_filter_stability(&[1.0, -2.9, 2.6875, -0.95625, 0.1125])` called a filter with
+a pole at 1.5 stable. All roots now come from the companion matrix: balanced (B. N.
+Parlett and C. Reinsch, Numer. Math. 13 (1969), 293-304), then by the double-shift QR
+algorithm (J. G. F. Francis, Computer J. 4 (1961/62), 265-271 and 332-345). Roots that
+are well apart are then refined by Newton's method until p(z) is as small as its own
+rounding error (D. A. Adams, Comm. ACM 10 (1967), 655-658).
+
+- `tf_to_zpk` uses the same function. It dropped leading coefficients below 1e-15,
+  which are all those of a narrow filter's numerator, and now takes the gain from
+  the first coefficient that is not 0.
+- `minimum_phase` kept the leading coefficient when it reflected zeros, which
+  changes the magnitude it is meant to keep.
+
+## firwin
+
+The middle tap of an odd length was a quarter of its value for the lowpass filter,
+and the highpass filter had the wrong sign. The taps are now those of SciPy's
+`firwin`, scaled to the gain 1 at 0 (or, for highpass, at the Nyquist frequency). A
+highpass filter of even length has gain 0 there, so it is an error, as in SciPy;
+before, it returned taps that are not symmetric.
+
+## cheby1, cheby2, butter_bandpass_bandstop
+
+- The prototypes of `cheby1` and `cheby2` took the logarithm of sqrt(e + e^2 + 1)
+  for that of e + sqrt(e^2 + 1) (and in `cheby2` for e instead of 1/e), and the gain
+  was never computed: a `cheby2` filter of 40 dB passed every frequency with a gain
+  of about 1.
+- `butter_bandpass_bandstop` had the sign of a discriminant wrong, so that many of
+  its filters were unstable, and no gain either.
+
+All of them, for all four filter types, now go through one function that maps the
+prototype's zeros, poles and gain to the digital filter as `scipy.signal.iirfilter`
+does. The two roots of each band pair are computed without cancellation, and the
+bandwidth from the sine of the difference of the edges, so that narrow and wide
+bands keep their digits. `bessel` and `ellip` are not touched here.
+
 ## Checks
 
-On reference points computed with mpmath (50 and 100 digits), 0.6.6 is wrong at
-104 of 157 analytic signals, 196 of 486 windows, 26 of 27 windows of
-`window::kaiser`, 60 of 70 Savitzky-Golay filters and 222 of 319 resampled
-signals; after the patch at none. The same holds for 1,500 random
-signals of every length up to 300 and 13 lengths up to 131,071 compared with
-SciPy; for the nine windows at every length up to 100 and six up to 2,048, and
-2,000 random Kaiser and Tukey windows, compared with mpmath; and for 630 signals
-of 100 to 1,000,000 samples detrended in exact fractions, where 0.6.6 is up
-to 32 times an allowance of 1e-13 of the data's size off, and the patch at most
-0.009 times. Of 1,800 random signals filtered with random windows up to 31,
-orders up to 24 and derivatives up to 3 in every mode, 0.6.6 is wrong at 1,339,
-the patch at none (exact fractions; worst 2.6e-14 of the weighted sum's size); of 1,000
-random signals resampled by factors up to 8, at 683 and none (mpmath), and of 798
-signals downsampled by 2 to 400, at 610 and none (SciPy). Regression tests are
-added for each function.
+On reference points computed with mpmath (50 and 100 digits), 0.6.6 is wrong at 104
+of 157 analytic signals, 196 of 486 windows, 26 of 27 windows of `window::kaiser`,
+60 of 70 Savitzky-Golay filters and 222 of 319 resampled signals; after the patch at
+none. Of the filter functions, 0.6.6 is wrong at 10 of 16 frequency responses, 31 of
+41 sets of roots, 138 of 204 `firwin` filters and all 248 `cheby1`, `cheby2` and
+Butterworth band filters; after the patch at none. The same holds for 1,500 random
+signals of every length up to 300 and 13 lengths up to 131,071 compared with SciPy;
+for the nine windows at every length up to 100 and six up to 2,048, and 2,000 random
+Kaiser and Tukey windows, compared with mpmath; and for 630 signals of 100 to
+1,000,000 samples detrended in exact fractions, where 0.6.6 is up to 32 times an
+allowance of 1e-13 of the data's size off, and the patch at most 0.009 times. Of
+1,800 random signals filtered with random windows up to 31, orders up to 24 and
+derivatives up to 3 in every mode, 0.6.6 is wrong at 1,339, the patch at none (exact
+fractions; worst 2.6e-14 of the weighted sum's size); of 1,000 random signals
+resampled by factors up to 8, at 683 and none (mpmath), and of 798 signals
+downsampled by 2 to 400, at 610 and none (SciPy). Of random filters and designs
+compared with mpmath, 0.6.6 is wrong at 983 of 1,000 frequency responses, 1,452 of
+1,500 sets of roots up to degree 15, 453 of 600 `firwin` filters, 1,000 of 1,000
+designs of `cheby2`, 1,000 of 1,000 of `cheby1` and 400 of 400 Butterworth band
+filters, and calls 458 of 1,374 unstable filters stable; the patch is wrong at none.
+Regression tests are added for each function.
 ---
  src/detrend.rs                     | 110 ++--
+ src/filter/application.rs          | 464 ++++++++++++----
+ src/filter/fir.rs                  | 102 ++--
+ src/filter/iir/butterworth.rs      |  93 +---
+ src/filter/iir/chebyshev.rs        | 463 ++++++----------
+ src/filter/iir/mod.rs              | 108 +++-
+ src/filter/transform.rs            | 153 ++----
  src/hilbert.rs                     |  47 +-
  src/resampling/mod.rs              | 130 +++--
  src/savgol.rs                      | 847 ++++++++++-------------------
@@ -145,7 +208,7 @@ added for each function.
  src/window/families/triangular.rs  |  54 +-
  src/window/kaiser.rs               |  43 +-
  src/window/mod.rs                  |  17 +-
- 9 files changed, 717 insertions(+), 744 deletions(-)
+ 15 files changed, 1470 insertions(+), 1374 deletions(-)
 
 diff --git a/src/detrend.rs b/src/detrend.rs
 index 742d50b..64c3ce7 100644
@@ -315,6 +378,1630 @@ index 742d50b..64c3ce7 100644
      #[test]
      fn test_detrend_none() {
          let a = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+diff --git a/src/filter/application.rs b/src/filter/application.rs
+index 16e9afe..15f2ca6 100644
+--- a/src/filter/application.rs
++++ b/src/filter/application.rs
+@@ -246,17 +246,12 @@ pub fn minimum_phase(b: &[f64], discretetime: bool) -> SignalResult<Vec<f64>> {
+     // Reconstruct polynomial from minimum phase zeros
+     let mut min_phase_b = polynomial_from_roots(&min_phase_zeros);
+ 
+-    // Apply gain adjustment
++    // Apply the gain: the leading coefficient of `b`, which the zeros don't hold, and the
++    // adjustment for the reflected zeros
++    let leading = b.iter().copied().find(|&coeff| coeff != 0.0);
++    let gain = leading.unwrap_or(0.0) * gain_adjustment;
+     for coeff in &mut min_phase_b {
+-        *coeff *= gain_adjustment;
+-    }
+-
+-    // Normalize to match original leading coefficient if needed
+-    if !min_phase_b.is_empty() && min_phase_b[0].abs() > 1e-10 {
+-        let scale = b[0] / min_phase_b[0];
+-        for coeff in &mut min_phase_b {
+-            *coeff *= scale;
+-        }
++        *coeff *= gain;
+     }
+ 
+     Ok(min_phase_b)
+@@ -554,148 +549,274 @@ pub fn sosfilt_zi(sos: &[[f64; 6]]) -> SignalResult<Array2<f64>> {
+ 
+ // Helper functions for internal use
+ 
+-/// Evaluate transfer function H(z) = B(z)/A(z) at a frequency
++/// Evaluate the transfer function H = B/A of a digital filter at a frequency
++///
++/// B is the sum of `b[k] e^(-jwk)`, that is, `b[k]` belongs to a delay of k samples, and A
++/// likewise, so `b` and `a` may have different lengths. Where A alone is 0 the result is
++/// infinite; where B is 0 as well, it is not a number.
++///
++/// # Arguments
++///
++/// * `b` - Numerator coefficients
++/// * `a` - Denominator coefficients
++/// * `w` - Frequency in radians per sample (from 0 to pi)
+ #[allow(dead_code)]
+ pub fn evaluate_transfer_function(b: &[f64], a: &[f64], w: f64) -> Complex64 {
+-    let z = Complex64::new(w.cos(), w.sin());
+-
+-    // Evaluate numerator
+-    let mut num_val = Complex64::zero();
+-    for (i, &coeff) in b.iter().enumerate() {
+-        let power = b.len() - 1 - i;
+-        num_val += Complex64::new(coeff, 0.0) * z.powi(power as i32);
+-    }
+-
+-    // Evaluate denominator
+-    let mut den_val = Complex64::zero();
+-    for (i, &coeff) in a.iter().enumerate() {
+-        let power = a.len() - 1 - i;
+-        den_val += Complex64::new(coeff, 0.0) * z.powi(power as i32);
+-    }
+-
+-    if den_val.norm() < 1e-10 {
++    let evaluate = |coeffs: &[f64]| -> Complex64 {
++        coeffs
++            .iter()
++            .enumerate()
++            .map(|(k, &coeff)| Complex64::from_polar(1.0, -w * k as f64) * coeff)
++            .sum()
++    };
++
++    let num_val = evaluate(b);
++    let den_val = evaluate(a);
++
++    if den_val.is_zero() && !num_val.is_zero() {
+         Complex64::new(f64::INFINITY, 0.0)
+     } else {
+         num_val / den_val
+     }
+ }
+ 
+-/// Find polynomial roots using a simplified iterative method
++/// Find all roots of a polynomial with real coefficients, highest power first
+ ///
+-/// This is a basic implementation for demonstration purposes.
+-/// Production code would use more robust algorithms like Jenkins-Traub or eigenvalue methods.
++/// Returns as many roots as the degree, a multiple root as often as it occurs. Complex roots
++/// come in exact conjugate pairs, one after the other. Leading zero coefficients are skipped.
++///
++/// The roots are the eigenvalues of the companion matrix, as in `numpy.roots`. Together they
++/// are the roots of a polynomial whose coefficients differ by rounding errors only, also where
++/// they are multiple (the zeros of a Butterworth filter) and each one by itself is
++/// uncertain. Where the coefficients differ by many orders of magnitude, small roots can lose
++/// digits; those are refined by Newton's method.
++///
++/// # Errors
++///
++/// If a coefficient is infinite or not a number, or if the roots are not found.
+ #[allow(dead_code)]
+ pub fn find_polynomial_roots(coeffs: &[f64]) -> SignalResult<Vec<Complex64>> {
+-    if coeffs.is_empty() {
+-        return Ok(Vec::new());
+-    }
+-
+-    // Remove leading zeros
+-    let mut trimmed_coeffs = coeffs.to_vec();
+-    while trimmed_coeffs.len() > 1 && trimmed_coeffs[0].abs() < 1e-10 {
+-        trimmed_coeffs.remove(0);
++    if coeffs.iter().any(|c| !c.is_finite()) {
++        return Err(SignalError::ValueError(
++            "Polynomial coefficients must be finite".to_string(),
++        ));
+     }
+-
+-    let n = trimmed_coeffs.len() - 1;
+-    if n == 0 {
++    let (Some(first), Some(last)) = (
++        coeffs.iter().position(|&c| c != 0.0),
++        coeffs.iter().rposition(|&c| c != 0.0),
++    ) else {
+         return Ok(Vec::new());
+-    }
+-
+-    let mut roots = Vec::new();
+-
+-    // Handle linear case
+-    if n == 1 {
+-        if trimmed_coeffs[0].abs() > 1e-10 {
+-            roots.push(Complex64::new(-trimmed_coeffs[1] / trimmed_coeffs[0], 0.0));
++    };
++
++    // The companion matrix, whose first row holds the coefficients
++    let nonzero = &coeffs[first..=last];
++    let n = nonzero.len() - 1;
++    let mut companion = Array2::from_shape_fn((n, n), |(i, j)| {
++        if i == 0 {
++            -nonzero[j + 1] / nonzero[0]
++        } else if i == j + 1 {
++            1.0
++        } else {
++            0.0
+         }
+-        return Ok(roots);
+-    }
+-
+-    // Handle quadratic case
+-    if n == 2 {
+-        let a = trimmed_coeffs[0];
+-        let b = trimmed_coeffs[1];
+-        let c = trimmed_coeffs[2];
++    });
++    balance(&mut companion);
++    let mut roots = hessenberg_eigenvalues(companion)
++        .filter(|roots| roots.iter().all(|z| z.is_finite()))
++        .ok_or_else(|| {
++            SignalError::ComputationError("The roots of the polynomial were not found".to_string())
++        })?;
++    refine_roots(nonzero, &mut roots);
++
++    // Each trailing zero coefficient is a root at 0
++    roots.resize(coeffs.len() - 1 - first, Complex64::zero());
++    Ok(roots)
++}
+ 
+-        if a.abs() > 1e-10 {
+-            let discriminant = b * b - 4.0 * a * c;
+-            if discriminant >= 0.0 {
+-                let sqrt_disc = discriminant.sqrt();
+-                roots.push(Complex64::new((-b + sqrt_disc) / (2.0 * a), 0.0));
+-                roots.push(Complex64::new((-b - sqrt_disc) / (2.0 * a), 0.0));
+-            } else {
+-                let sqrt_disc = (-discriminant).sqrt();
+-                roots.push(Complex64::new(-b / (2.0 * a), sqrt_disc / (2.0 * a)));
+-                roots.push(Complex64::new(-b / (2.0 * a), -sqrt_disc / (2.0 * a)));
++/// Scale the rows and columns of a square matrix by powers of 2, which keeps its eigenvalues,
++/// until row k and column k are of similar size for every k (B. N. Parlett and C. Reinsch,
++/// Numer. Math. 13 (1969), 293-304)
++fn balance(matrix: &mut Array2<f64>) {
++    let n = matrix.nrows();
++    let mut changed = true;
++    while changed {
++        changed = false;
++        for k in 0..n {
++            let others = || (0..n).filter(|&i| i != k);
++            let column: f64 = others().map(|i| matrix[[i, k]].abs()).sum();
++            let row: f64 = others().map(|i| matrix[[k, i]].abs()).sum();
++            let factor = ((row / column).log2() / 2.0).round().exp2();
++            if column * factor + row / factor < 0.95 * (column + row) {
++                for i in 0..n {
++                    matrix[[i, k]] *= factor;
++                }
++                for i in 0..n {
++                    matrix[[k, i]] /= factor;
++                }
++                changed = true;
+             }
+         }
+-        return Ok(roots);
+-    }
+-
+-    // For higher-order polynomials, use a simplified iterative method
+-    let max_iterations = 100;
+-    let tolerance = 1e-10;
+-
+-    // Use initial guesses on a circle
+-    let mut estimates = Vec::with_capacity(n);
+-    for k in 0..n {
+-        let angle = 2.0 * std::f64::consts::PI * k as f64 / n as f64;
+-        estimates.push(Complex64::new(angle.cos(), angle.sin()));
+     }
++}
+ 
+-    for _iter in 0..max_iterations {
+-        let mut converged = true;
+-
+-        for estimate in estimates.iter_mut().take(n) {
+-            // Evaluate polynomial at current estimate
+-            let z = *estimate;
+-            let (p_val, p_prime) = evaluate_polynomial_and_derivative(&trimmed_coeffs, z);
+-
+-            // Simple Newton's method step
+-            if p_prime.norm() > tolerance {
+-                let correction = p_val / p_prime;
+-                *estimate = z - correction;
++/// Steps of `hessenberg_eigenvalues` for one eigenvalue or pair before it gives up; it takes two
++/// or three on average.
++const MAX_QR_STEPS: usize = 100;
++
++/// Eigenvalues of a real matrix that is 0 below its first subdiagonal, or None if they do not
++/// converge
++///
++/// The implicitly double-shifted QR algorithm (J. G. F. Francis, Computer J. 4 (1961), 265-271
++/// and 4 (1962), 332-345). Real arithmetic keeps complex eigenvalues in exact pairs.
++fn hessenberg_eigenvalues(mut h: Array2<f64>) -> Option<Vec<Complex64>> {
++    let mut eigenvalues = Vec::with_capacity(h.nrows());
++    // Rows and columns from `end` on are done.
++    let mut end = h.nrows();
++    let mut steps = 0;
++    while end > 0 {
++        let block = |k: usize| [h[[k, k]], h[[k, k + 1]], h[[k + 1, k]], h[[k + 1, k + 1]]];
++        // The last block that a negligible subdiagonal element separates from the rest
++        let negligible = |k: usize| {
++            h[[k, k - 1]].abs() <= f64::EPSILON * (h[[k - 1, k - 1]].abs() + h[[k, k]].abs())
++        };
++        let start = (1..end).rev().find(|&k| negligible(k)).unwrap_or(0);
++        if end - start == 1 {
++            eigenvalues.push(Complex64::new(h[[start, start]], 0.0));
++        } else if end - start == 2 {
++            eigenvalues.extend(eigenvalues_of_two(block(start)));
++        }
++        if end - start <= 2 {
++            end = start;
++            steps = 0;
++            continue;
++        }
+ 
+-                if correction.norm() > tolerance {
+-                    converged = false;
++        if steps == MAX_QR_STEPS {
++            return None;
++        }
++        steps += 1;
++
++        // The two shifts are x +- sqrt(w). They are the eigenvalues of the last 2 x 2 block if
++        // those are complex, and otherwise twice the one closer to its last element. Every tenth
++        // step takes others, because there are matrices (of z^n - 1, for example) that a step
++        // with those leaves as they are.
++        let (x, w) = if steps % 10 == 0 {
++            let size = h[[end - 1, end - 2]].abs() + h[[end - 2, end - 3]].abs();
++            (0.75 * size, -0.4375 * size * size)
++        } else {
++            let [_, closer] = eigenvalues_of_two(block(end - 2));
++            (closer.re, -closer.im * closer.im)
++        };
++
++        // First column of (H - shift 1)(H - shift 2), divided by the first subdiagonal element
++        let corner = h[[start, start]];
++        let mut column = [
++            ((corner - x) * (corner - x) - w) / h[[start + 1, start]] + h[[start, start + 1]],
++            (corner - x) + (h[[start + 1, start + 1]] - x),
++            h[[start + 2, start + 1]],
++        ];
++        // Reflections of three (at the end two) rows and columns make the matrix similar to one
++        // that starts with this column, and push what they leave below the subdiagonal out at
++        // the end.
++        for k in start..end - 1 {
++            let count = (end - k).min(3);
++            let largest = column[..count].iter().fold(0.0f64, |m, c| m.max(c.abs()));
++            if largest > 0.0 {
++                let mut v = column.map(|c| c / largest);
++                v[count..].fill(0.0);
++                let length = v.iter().map(|c| c * c).sum::<f64>().sqrt();
++                v[0] += length.copysign(v[0]);
++                let scale = 2.0 / v.iter().map(|c| c * c).sum::<f64>();
++                for j in k.saturating_sub(1).max(start)..end {
++                    let sum: f64 = (0..count).map(|i| v[i] * h[[k + i, j]]).sum();
++                    for i in 0..count {
++                        h[[k + i, j]] -= scale * sum * v[i];
++                    }
+                 }
++                for i in start..(k + 4).min(end) {
++                    let sum: f64 = (0..count).map(|j| h[[i, k + j]] * v[j]).sum();
++                    for j in 0..count {
++                        h[[i, k + j]] -= scale * sum * v[j];
++                    }
++                }
++            }
++            for i in 0..(end - k - 1).min(3) {
++                column[i] = h[[k + 1 + i, k]];
+             }
+         }
++    }
++    Some(eigenvalues)
++}
+ 
+-        if converged {
+-            break;
+-        }
++/// Eigenvalues of the matrix [a, b; c, d]: a conjugate pair, or two real ones, of which the
++/// second is the closer to d
++fn eigenvalues_of_two([a, b, c, d]: [f64; 4]) -> [Complex64; 2] {
++    let half = (a - d) / 2.0;
++    let discriminant = half * half + b * c;
++    if discriminant < 0.0 {
++        let z = Complex64::new(d + half, (-discriminant).sqrt());
++        return [z, z.conj()];
+     }
++    // Their differences to d, the larger one first; the product of the two is -b c
++    let larger = half + discriminant.sqrt().copysign(half);
++    let other = if larger == 0.0 { 0.0 } else { -b * c / larger };
++    [d + larger, d + other].map(|x| Complex64::new(x, 0.0))
++}
+ 
+-    // Filter out potential spurious roots
+-    for estimate in estimates {
+-        let (p_val, _) = evaluate_polynomial_and_derivative(&trimmed_coeffs, estimate);
+-        if p_val.norm() < 1e-6 {
+-            roots.push(estimate);
++/// Refine roots of a real polynomial, given with its complex pairs side by side, by Newton's
++/// method
++///
++/// A root is left as it is if the polynomial's value there is close to its own rounding error, or
++/// if a step is not small against the distance to the nearest other root: of a group of close
++/// roots each is uncertain by itself, and only all of them together are right.
++fn refine_roots(coeffs: &[f64], roots: &mut [Complex64]) {
++    for i in 0..roots.len() {
++        if roots[i].im < 0.0 {
++            // The first of the pair is refined already.
++            roots[i] = roots[i - 1].conj();
++            continue;
++        }
++        for _ in 0..10 {
++            let z = roots[i];
++            let nearest = roots
++                .iter()
++                .enumerate()
++                .filter(|&(j, _)| j != i)
++                .map(|(_, other)| (z - other).norm())
++                .fold(f64::INFINITY, f64::min);
++            match logarithmic_derivative(coeffs, z).map(|derivative| derivative.finv()) {
++                Some(step) if step.norm() < 0.01 * nearest => roots[i] = z - step,
++                _ => break,
++            }
+         }
+     }
+-
+-    Ok(roots)
+ }
+ 
+-/// Evaluate polynomial and its derivative at a complex point
+-#[allow(dead_code)]
+-fn evaluate_polynomial_and_derivative(coeffs: &[f64], z: Complex64) -> (Complex64, Complex64) {
+-    if coeffs.is_empty() {
+-        return (Complex64::zero(), Complex64::zero());
++/// p'(z) / p(z) for a polynomial with highest power first, or None if p(z) is close to the
++/// rounding error of its computation (its bound is that of D. A. Adams, Comm. ACM 10 (1967),
++/// 655-658)
++fn logarithmic_derivative(coeffs: &[f64], z: Complex64) -> Option<Complex64> {
++    // q'(x) / q(x) by Horner's rule
++    fn horner<'a>(coeffs: impl Iterator<Item = &'a f64>, x: Complex64) -> Option<Complex64> {
++        let size = x.norm();
++        let (mut value, mut slope, mut bound) = (Complex64::zero(), Complex64::zero(), 0.0);
++        for &c in coeffs {
++            slope = slope * x + value;
++            value = value * x + c;
++            bound = bound * size + value.norm();
++        }
++        (value.norm() > 32.0 * f64::EPSILON * bound).then(|| slope.fdiv(value))
+     }
+ 
+-    let n = coeffs.len() - 1;
+-    let mut p_val = Complex64::new(coeffs[0], 0.0);
+-    let mut p_prime = Complex64::zero();
+-
+-    for (i, &coeff) in coeffs.iter().enumerate().skip(1) {
+-        let power = (n - i) as i32;
+-        p_prime = p_prime * z + p_val * Complex64::new(power as f64, 0.0);
+-        p_val = p_val * z + Complex64::new(coeff, 0.0);
++    if z.norm() <= 1.0 {
++        horner(coeffs.iter(), z)
++    } else {
++        // Outside the unit circle powers of z can overflow: with q(x) = x^n p(1/x), whose
++        // coefficients are those of p in reverse, p'(z) / p(z) = x (n - x q'(x) / q(x)).
++        let x = z.finv();
++        let degree = (coeffs.len() - 1) as f64;
++        horner(coeffs.iter().rev(), x).map(|ratio| x * (degree - x * ratio))
+     }
+-
+-    (p_val, p_prime)
+ }
+ 
+ /// Reconstruct polynomial coefficients from roots
+@@ -1007,4 +1128,109 @@ mod tests {
+         // Section 0 has non-trivial state (zi[0,*] should not all be zero).
+         assert!(zi[[0, 0]].abs() > 1e-6 || zi[[0, 1]].abs() > 1e-6);
+     }
++
++    #[test]
++    fn test_evaluate_transfer_function_of_unequal_lengths() {
++        let half_pi = std::f64::consts::FRAC_PI_2;
++        // 1 + z^-1 at pi / 2 is 1 - i, whatever the length of the denominator.
++        let h = evaluate_transfer_function(&[1.0, 1.0], &[1.0], half_pi);
++        assert!((h - Complex64::new(1.0, -1.0)).norm() < 1e-15, "{h}");
++        let h = evaluate_transfer_function(&[1.0], &[1.0, 1.0], half_pi);
++        assert!((h - Complex64::new(0.5, 0.5)).norm() < 1e-15, "{h}");
++        // A small denominator is not a pole.
++        assert_eq!(evaluate_transfer_function(&[1.0], &[1e-11], 0.0).re, 1e11);
++        let pole = evaluate_transfer_function(&[1.0], &[1.0, -1.0], 0.0);
++        assert_eq!(pole, Complex64::new(f64::INFINITY, 0.0));
++        // The recursive form of a moving average has no value where both are 0.
++        let average = evaluate_transfer_function(&[1.0, 0.0, -1.0], &[1.0, -1.0], 0.0);
++        assert!(average.is_nan(), "{average}");
++    }
++
++    #[test]
++    fn test_group_delay_of_a_symmetric_filter() {
++        let delay = group_delay(&[1.0, 2.0, 1.0], &[1.0], &[0.5, 1.0]).expect("a delay");
++        assert!(delay.iter().all(|d| (d - 1.0).abs() < 1e-8), "{delay:?}");
++    }
++
++    /// How far the polynomial with the computed roots is from the one given, relative to its
++    /// largest coefficient
++    fn largest_error(coeffs: &[f64]) -> f64 {
++        let roots = find_polynomial_roots(coeffs).expect("roots");
++        assert_eq!(roots.len(), coeffs.len() - 1);
++        let again = polynomial_from_roots(&roots);
++        let largest = coeffs.iter().fold(0.0f64, |m, c| m.max(c.abs()));
++        coeffs
++            .iter()
++            .zip(&again)
++            .map(|(x, y)| (x - y * coeffs[0]).abs() / largest)
++            .fold(0.0, f64::max)
++    }
++
++    #[test]
++    fn test_polynomial_roots_give_the_polynomial_back() {
++        // Roots of unity, on which steps with the usual shifts make no progress
++        for n in 2..=12 {
++            let mut coeffs = vec![0.0; n + 1];
++            coeffs[0] = 1.0;
++            coeffs[n] = -1.0;
++            assert!(largest_error(&coeffs) < 1e-13, "{coeffs:?}");
++            coeffs[n] = 1.0;
++            assert!(largest_error(&coeffs) < 1e-13, "{coeffs:?}");
++        }
++        // (z + 1)^12, as in a Butterworth lowpass filter, and multiple roots r and -r
++        let mut binomial = vec![1.0];
++        for _ in 0..12 {
++            let shifted = [&[0.0], &binomial[..]].concat();
++            binomial.push(0.0);
++            binomial = binomial.iter().zip(&shifted).map(|(x, y)| x + y).collect();
++        }
++        assert!(largest_error(&binomial) < 1e-12);
++        assert!(largest_error(&[1.0, 0.0, -2.0, 0.0, 1.0]) < 1e-13);
++        let triple = [1.0, 0.0, -13.0, 0.0, 60.0, 0.0, -112.0, 0.0, 64.0];
++        assert!(largest_error(&triple) < 1e-13);
++    }
++
++    #[test]
++    fn test_polynomial_roots_of_different_sizes() {
++        let roots = find_polynomial_roots(&[1.0, -1e8, 1.0]).expect("roots");
++        for (root, expected) in roots.iter().zip([1e8, 1e-8]) {
++            assert!((root.re / expected - 1.0).abs() < 1e-15, "{roots:?}");
++        }
++        assert_eq!(roots.len(), 2);
++        // Roots 1e6, 1, 1e-6 and 0
++        let coeffs = [1.0, -1000001.000001, 1000001.000001, -1.0, 0.0];
++        let mut roots = find_polynomial_roots(&coeffs).expect("roots");
++        roots.sort_by(|x, y| x.re.total_cmp(&y.re));
++        for (root, expected) in roots[1..].iter().zip([1e-6, 1.0, 1e6]) {
++            assert!((root.re / expected - 1.0).abs() < 1e-14, "{roots:?}");
++        }
++        assert_eq!((roots.len(), roots[0]), (4, Complex64::zero()));
++        assert!(find_polynomial_roots(&[1.0, f64::NAN, 1.0]).is_err());
++        assert!(find_polynomial_roots(&[]).expect("no roots").is_empty());
++    }
++
++    #[test]
++    fn test_unstable_filter_is_called_unstable() {
++        // Poles 1.5, 0.75, 0.4 and 0.25
++        let a = [1.0, -2.9, 2.6875, -0.95625, 0.1125];
++        let stability = crate::filter::analysis::check_filter_stability(&a).expect("poles");
++        assert!(!stability.is_stable);
++        assert_eq!(stability.poles.len(), 4);
++        assert!((stability.max_pole_magnitude - 1.5).abs() < 1e-14);
++    }
++
++    #[test]
++    fn test_minimum_phase_keeps_the_magnitude() {
++        // Zeros 2, 0.5, -3 and -0.1: the ones outside move to 0.5 and -1/3.
++        let b = [-2.0, -1.2, 12.9, -4.7, -0.6];
++        let minimum = minimum_phase(&b, true).expect("a filter");
++        assert_eq!(minimum.len(), 5);
++        for w in [0.0, 0.4, 1.0, 2.0, 3.0] {
++            let gain = |b: &[f64]| evaluate_transfer_function(b, &[1.0], w).norm();
++            assert!((gain(&minimum) / gain(&b) - 1.0).abs() < 1e-12, "{w}");
++        }
++        // For a continuous-time filter the leading coefficient is the gain.
++        let minimum = minimum_phase(&[3.0, -6.0], false).expect("a filter");
++        assert_eq!(minimum, [3.0, 6.0]);
++    }
+ }
+diff --git a/src/filter/fir.rs b/src/filter/fir.rs
+index e175616..a5e4ed4 100644
+--- a/src/filter/fir.rs
++++ b/src/filter/fir.rs
+@@ -25,11 +25,13 @@ const BARY_MIN_DENOM: f64 = 1e-30;
+ /// * `numtaps` - Number of filter taps (filter order + 1)
+ /// * `cutoff` - Cutoff frequency (normalized from 0 to 1, where 1 is Nyquist frequency)
+ /// * `window` - Window function name ("hamming", "hann", "blackman", "kaiser", etc.)
+-/// * `pass_zero` - If true, the filter is lowpass; if false, highpass
++/// * `pass_zero` - If true, the filter is lowpass; if false, highpass. A highpass filter needs
++///   an odd number of taps: the response of an even number is 0 at the Nyquist frequency.
+ ///
+ /// # Returns
+ ///
+-/// * Filter coefficients as a vector
++/// * Filter coefficients as a vector, scaled so that the response is 1 at frequency 0
++///   (lowpass) or at the Nyquist frequency (highpass)
+ ///
+ /// # Examples
+ ///
+@@ -58,6 +60,12 @@ where
+         ));
+     }
+ 
++    if !pass_zero && _numtaps.is_multiple_of(2) {
++        return Err(SignalError::ValueError(
++            "A highpass filter needs an odd number of taps".to_string(),
++        ));
++    }
++
+     let wc = validate_cutoff_frequency(cutoff)?;
+ 
+     // Calculate the ideal impulse response
+@@ -67,27 +75,22 @@ where
+     for (i, item) in h.iter_mut().enumerate() {
+         let n = i as f64 - mid;
+ 
+-        if n == 0.0 {
+-            // At n=0, use L'Hôpital's rule result
+-            *item = if pass_zero {
+-                wc / std::f64::consts::PI
++        *item = if n == 0.0 {
++            // The limit of the general case; the highpass filter is 1 at n = 0 minus the lowpass
++            if pass_zero {
++                wc
+             } else {
+-                1.0 - wc / std::f64::consts::PI
+-            };
++                1.0 - wc
++            }
+         } else {
+             // General case: sinc function
+             let sinc_val = (wc * std::f64::consts::PI * n).sin() / (std::f64::consts::PI * n);
+-            *item = if pass_zero {
++            if pass_zero {
+                 sinc_val
+             } else {
+-                // Highpass: subtract lowpass from delta function
+-                if i == _numtaps / 2 {
+-                    1.0 - sinc_val
+-                } else {
+-                    -sinc_val
+-                }
+-            };
+-        }
++                -sinc_val
++            }
++        };
+     }
+ 
+     // Apply window function
+@@ -96,24 +99,21 @@ where
+         *coeff *= window_coeffs[i];
+     }
+ 
+-    // Normalize to ensure unity gain at DC (for lowpass) or Nyquist (for highpass)
+-    let sum: f64 = h.iter().sum();
+-    if pass_zero && sum.abs() > 1e-10 {
+-        for coeff in &mut h {
+-            *coeff /= sum;
+-        }
+-    } else if !pass_zero {
+-        // For highpass, normalize for unity gain at Nyquist
+-        let nyquist_response: f64 = h
+-            .iter()
+-            .enumerate()
+-            .map(|(i, &coeff)| coeff * (-1.0_f64).powi(i as i32))
+-            .sum();
+-        if nyquist_response.abs() > 1e-10 {
+-            for coeff in &mut h {
+-                *coeff /= nyquist_response;
++    // Normalize to ensure unity gain at DC (for lowpass) or Nyquist (for highpass), where the
++    // taps have alternating signs, + in the middle
++    let response: f64 = h
++        .iter()
++        .enumerate()
++        .map(|(i, &coeff)| {
++            if pass_zero || i.abs_diff(_numtaps / 2).is_multiple_of(2) {
++                coeff
++            } else {
++                -coeff
+             }
+-        }
++        })
++        .sum();
++    for coeff in &mut h {
++        *coeff /= response;
+     }
+ 
+     Ok(h)
+@@ -663,4 +663,38 @@ mod tests {
+             gain_stop_hi.abs()
+         );
+     }
++
++    #[test]
++    fn test_firwin_odd_length_matches_scipy() {
++        // scipy.signal.firwin(7, 0.3, window="boxcar", pass_zero=True and False)
++        let lowpass = [
++            0.02770772250333945,
++            0.12791340210172214,
++            0.21761927779377893,
++            0.25351919520231897,
++        ];
++        let highpass = [
++            -0.03352935844837585,
++            -0.1547891317629215,
++            -0.26334300011647915,
++            0.715833546396133,
++        ];
++        for (pass_zero, half) in [(true, lowpass), (false, highpass)] {
++            let h = firwin(7, 0.3, "boxcar", pass_zero).expect("a filter");
++            assert_eq!(h.len(), 7);
++            for (i, tap) in h.iter().enumerate() {
++                assert!((tap - half[i.min(6 - i)]).abs() < 1e-15, "{h:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn test_firwin_highpass_needs_an_odd_length() {
++        assert!(firwin(8, 0.3, "hamming", false).is_err());
++        // The middle tap of both parities of (length - 1) / 2 is positive.
++        for n in [9, 11] {
++            let h = firwin(n, 0.3, "hamming", false).expect("a filter");
++            assert!(h[n / 2] > 0.0, "{h:?}");
++        }
++    }
+ }
+diff --git a/src/filter/iir/butterworth.rs b/src/filter/iir/butterworth.rs
+index d33646e..a19cc72 100644
+--- a/src/filter/iir/butterworth.rs
++++ b/src/filter/iir/butterworth.rs
+@@ -1,6 +1,6 @@
+ //! Butterworth IIR filter design (maximally-flat-magnitude passband).
+ 
+-use super::zpk_to_tf;
++use super::{design_from_prototype, zpk_to_tf};
+ use crate::error::{SignalError, SignalResult};
+ use crate::filter::common::{
+     math::{add_digital_zeros, bilinear_pole_transform, butterworth_poles, prewarp_frequency},
+@@ -178,74 +178,33 @@ pub fn butter_bandpass_bandstop(
+         ));
+     }
+ 
+-    // Calculate analog Butterworth prototype poles
++    // The analog Butterworth prototype has no finite zeros and the gain 1
+     let poles = butterworth_poles(order);
++    design_from_prototype(&[], &poles, 1.0, filter_type, [low_freq, high_freq])
++}
+ 
+-    // Pre-warp frequencies
+-    let wl = prewarp_frequency(low_freq);
+-    let wh = prewarp_frequency(high_freq);
+-    let center_freq = (wl * wh).sqrt();
+-    let bandwidth = wh - wl;
+-
+-    let (analog_zeros, transformed_poles, gain) = match filter_type {
+-        FilterType::Bandpass => {
+-            // Apply bandpass transformation: s -> (s^2 + wc^2) / (s * BW)
+-            let mut bp_poles = Vec::new();
+-            let mut bp_zeros = Vec::new();
+-
+-            for &pole in &poles {
+-                // Apply bandpass transformation to each pole
+-                let discriminant = (bandwidth * pole / 2.0).powi(2) + center_freq.powi(2);
+-                let sqrt_disc = discriminant.sqrt();
+-                let p1 = bandwidth * pole / 2.0 + sqrt_disc;
+-                let p2 = bandwidth * pole / 2.0 - sqrt_disc;
+-                bp_poles.push(p1);
+-                bp_poles.push(p2);
+-            }
+-
+-            // Bandpass has zeros at origin (DC) and infinity
+-            for _ in 0..order {
+-                bp_zeros.push(Complex64::new(0.0, 0.0)); // Zero at origin
+-            }
+-
+-            (bp_zeros, bp_poles, 1.0)
+-        }
+-        FilterType::Bandstop => {
+-            // Apply bandstop transformation: s -> (s * BW) / (s^2 + wc^2)
+-            let mut bs_poles = Vec::new();
+-            let mut bs_zeros = Vec::new();
+-
+-            for &pole in &poles {
+-                let discriminant = (bandwidth / (2.0 * pole)).powi(2) + center_freq.powi(2);
+-                let sqrt_disc = discriminant.sqrt();
+-                let p1 = bandwidth / (2.0 * pole) + sqrt_disc;
+-                let p2 = bandwidth / (2.0 * pole) - sqrt_disc;
+-                bs_poles.push(p1);
+-                bs_poles.push(p2);
+-            }
+-
+-            // Bandstop has zeros at ±j*wc (notch frequencies)
+-            for _ in 0..order {
+-                bs_zeros.push(Complex64::new(0.0, center_freq)); // +j*wc
+-                bs_zeros.push(Complex64::new(0.0, -center_freq)); // -j*wc
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::filter::analysis::{check_filter_stability, frequency_response};
++
++    #[test]
++    fn test_butter_bands_are_3_db_down_at_the_edges() {
++        for order in 1..=6 {
++            for (kind, at_zero) in [(FilterType::Bandpass, 0.0), (FilterType::Bandstop, 1.0)] {
++                let (b, a) = butter_bandpass_bandstop(order, 0.2, 0.6, kind).expect("a filter");
++                assert_eq!((b.len(), a.len()), (2 * order + 1, 2 * order + 1));
++                let (gain, _) =
++                    frequency_response(&b, &a, &[0.0, 0.2, 0.6, 1.0]).expect("a response");
++                let edge = std::f64::consts::FRAC_1_SQRT_2;
++                for (actual, expected) in gain.iter().zip([at_zero, edge, edge, at_zero]) {
++                    assert!(
++                        (actual - expected).abs() < 1e-9,
++                        "{kind:?} {order}: {gain:?}"
++                    );
++                }
++                assert!(check_filter_stability(&a).expect("poles").is_stable);
+             }
+-
+-            (bs_zeros, bs_poles, 1.0)
+         }
+-        _ => unreachable!(), // Already validated above
+-    };
+-
+-    // Apply bilinear transform to convert to digital filter
+-    let digital_poles: Vec<_> = transformed_poles
+-        .iter()
+-        .map(|&pole| bilinear_pole_transform(pole))
+-        .collect();
+-
+-    let digital_zeros: Vec<_> = analog_zeros
+-        .iter()
+-        .map(|&zero| bilinear_pole_transform(zero))
+-        .collect();
+-
+-    // Convert poles and zeros to transfer function coefficients
+-    zpk_to_tf(&digital_zeros, &digital_poles, gain)
++    }
+ }
+diff --git a/src/filter/iir/chebyshev.rs b/src/filter/iir/chebyshev.rs
+index bce6365..e55605b 100644
+--- a/src/filter/iir/chebyshev.rs
++++ b/src/filter/iir/chebyshev.rs
+@@ -1,10 +1,9 @@
+ //! Chebyshev Type I (equiripple passband) and Type II (equiripple stopband)
+ //! IIR filter design.
+ 
+-use super::zpk_to_tf;
++use super::design_from_prototype;
+ use crate::error::{SignalError, SignalResult};
+ use crate::filter::common::{
+-    math::{add_digital_zeros, bilinear_pole_transform, prewarp_frequency},
+     validation::{convert_filter_type, validate_cutoff_frequency, validate_order},
+     FilterCoefficients, FilterType, FilterTypeParam,
+ };
+@@ -57,63 +56,17 @@ where
+         ));
+     }
+ 
+-    // Convert ripple from dB to linear
+-    let epsilon = (10.0_f64.powf(ripple / 10.0) - 1.0).sqrt();
+-
+-    // Calculate Chebyshev Type I analog prototype poles
+-    let mut poles = Vec::with_capacity(order);
+-    let a = ((1.0 / epsilon + (1.0 / epsilon / epsilon + 1.0)).sqrt()).ln() / order as f64;
+-
+-    for k in 0..order {
+-        let theta = std::f64::consts::PI * (2.0 * k as f64 + 1.0) / (2.0 * order as f64);
+-        let real = -a.sinh() * theta.sin();
+-        let imag = a.cosh() * theta.cos();
+-        poles.push(Complex64::new(real, imag));
+-    }
+-
+-    // Apply frequency transformation and bilinear transform
+-    let (analog_zeros, transformed_poles, gain) = match filter_type {
+-        FilterType::Lowpass => {
+-            let warped_freq = prewarp_frequency(wn);
+-            let scaled_poles: Vec<_> = poles.iter().map(|p| p * warped_freq).collect();
+-            (
+-                Vec::<Complex64>::new(),
+-                scaled_poles,
+-                warped_freq.powi(order as i32),
+-            )
+-        }
+-        FilterType::Highpass => {
+-            let warped_freq = prewarp_frequency(wn);
+-            let hp_poles: Vec<_> = poles.iter().map(|p| warped_freq / p).collect();
+-            (Vec::<Complex64>::new(), hp_poles, 1.0)
+-        }
+-        FilterType::Bandpass => {
++    // One edge gives no band: a bandpass or bandstop filter gets one around it
++    let edges = match filter_type {
++        FilterType::Bandpass | FilterType::Bandstop => {
+             let half_bw = (wn * 0.1).max(0.05).min(wn.min(1.0 - wn) * 0.4);
+-            let low = (wn - half_bw).max(1e-4);
+-            let high = (wn + half_bw).min(1.0 - 1e-4);
+-            return cheby1_bandpass_bandstop(order, ripple, low, high, FilterType::Bandpass);
+-        }
+-        FilterType::Bandstop => {
+-            let half_bw = (wn * 0.1).max(0.05).min(wn.min(1.0 - wn) * 0.4);
+-            let low = (wn - half_bw).max(1e-4);
+-            let high = (wn + half_bw).min(1.0 - 1e-4);
+-            return cheby1_bandpass_bandstop(order, ripple, low, high, FilterType::Bandstop);
++            [(wn - half_bw).max(1e-4), (wn + half_bw).min(1.0 - 1e-4)]
+         }
++        _ => [wn, wn],
+     };
+ 
+-    let digital_poles: Vec<_> = transformed_poles
+-        .iter()
+-        .map(|&pole| bilinear_pole_transform(pole))
+-        .collect();
+-
+-    let mut digital_zeros: Vec<_> = analog_zeros
+-        .iter()
+-        .map(|&zero| bilinear_pole_transform(zero))
+-        .collect();
+-
+-    digital_zeros.extend(add_digital_zeros(filter_type, order));
+-
+-    zpk_to_tf(&digital_zeros, &digital_poles, gain)
++    let (poles, gain) = cheby1_prototype(order, ripple);
++    design_from_prototype(&[], &poles, gain, filter_type, edges)
+ }
+ 
+ /// Chebyshev Type I bandpass and bandstop filter design
+@@ -176,86 +129,67 @@ where
+         ));
+     }
+ 
+-    // Convert ripple from dB to linear
+-    let epsilon = (10.0_f64.powf(ripple / 10.0) - 1.0).sqrt();
+-
+-    // Calculate Chebyshev Type I analog prototype poles
+-    let mut prototype_poles = Vec::with_capacity(order);
+-    let a = ((1.0 / epsilon + (1.0 / epsilon / epsilon + 1.0)).sqrt()).ln() / order as f64;
+-
+-    for k in 0..order {
+-        let theta = std::f64::consts::PI * (2.0 * k as f64 + 1.0) / (2.0 * order as f64);
+-        let real = -a.sinh() * theta.sin();
+-        let imag = a.cosh() * theta.cos();
+-        prototype_poles.push(Complex64::new(real, imag));
+-    }
+-
+-    // Prewarp frequencies
+-    let w1 = prewarp_frequency(low_wn);
+-    let w2 = prewarp_frequency(high_wn);
+-    let w0 = (w1 * w2).sqrt(); // Center frequency
+-    let bw = w2 - w1; // Bandwidth
+-
+-    let (analog_zeros, analog_poles, gain) = match filter_type {
+-        FilterType::Bandpass => {
+-            let mut bp_zeros = Vec::new();
+-            let mut bp_poles = Vec::new();
+-
+-            // Transform each prototype pole to bandpass using s -> (s^2 + w0^2)/(s*bw)
+-            for &pole in &prototype_poles {
+-                let temp = (pole * bw / 2.0).powi(2) - w0 * w0;
+-                let sqrt_term = temp.sqrt();
+-
+-                bp_poles.push(pole * bw / 2.0 + sqrt_term);
+-                bp_poles.push(pole * bw / 2.0 - sqrt_term);
+-            }
+-
+-            // Bandpass has zeros at origin (DC) and infinity
+-            for _ in 0..order {
+-                bp_zeros.push(Complex64::new(0.0, 0.0)); // Zero at origin
+-            }
++    let (poles, gain) = cheby1_prototype(order, ripple);
++    design_from_prototype(&[], &poles, gain, filter_type, [low_wn, high_wn])
++}
+ 
+-            let bp_gain = bw.powi(order as i32);
+-            (bp_zeros, bp_poles, bp_gain)
+-        }
+-        FilterType::Bandstop => {
+-            let mut bs_zeros = Vec::new();
+-            let mut bs_poles = Vec::new();
+-
+-            // Transform each prototype pole to bandstop using s -> (s*bw)/(s^2 + w0^2)
+-            for &pole in &prototype_poles {
+-                if pole.norm() > 1e-10 {
+-                    let temp = (bw / (2.0 * pole)).powi(2) - w0 * w0;
+-                    let sqrt_term = temp.sqrt();
+-
+-                    bs_poles.push(bw / (2.0 * pole) + sqrt_term);
+-                    bs_poles.push(bw / (2.0 * pole) - sqrt_term);
+-                }
+-            }
++/// Poles of the analog Chebyshev filters: -sinh(`mu`) cos(t) - i cosh(`mu`) sin(t) for the angles
++/// t = pi m / (2 order), m = -order + 1, -order + 3, ..., order - 1
++fn chebyshev_poles(order: usize, mu: f64) -> Vec<Complex64> {
++    chebyshev_angles(order)
++        .map(|t| -Complex64::new(mu.sinh() * t.cos(), mu.cosh() * t.sin()))
++        .collect()
++}
+ 
+-            // Bandstop has zeros at ±j*w0
+-            for _ in 0..order {
+-                bs_zeros.push(Complex64::new(0.0, w0));
+-                bs_zeros.push(Complex64::new(0.0, -w0));
+-            }
++/// The angles of `chebyshev_poles`, symmetric about 0 to the last bit
++fn chebyshev_angles(order: usize) -> impl Iterator<Item = f64> {
++    let n = order as f64;
++    (0..order).map(move |k| std::f64::consts::PI * (2.0 * k as f64 + 1.0 - n) / (2.0 * n))
++}
+ 
+-            (bs_zeros, bs_poles, 1.0)
+-        }
+-        _ => unreachable!(),
++/// Poles and gain of the analog Chebyshev Type I lowpass filter with its passband edge at
++/// 1 rad/s
++///
++/// Its gain is between 10^(-`ripple`/20) and 1 in the passband.
++fn cheby1_prototype(order: usize, ripple: f64) -> (Vec<Complex64>, f64) {
++    // 10^(ripple/10) - 1, without cancellation for a small ripple
++    let epsilon_squared = (ripple * std::f64::consts::LN_10 / 10.0).exp_m1();
++    let mu = epsilon_squared.sqrt().recip().asinh() / order as f64;
++    let poles = chebyshev_poles(order, mu);
++
++    // An odd order starts at the gain 1, an even one at the lower end of the ripple
++    let at_zero = poles.iter().map(|p| -p).product::<Complex64>().re;
++    let gain = if order.is_multiple_of(2) {
++        at_zero / (1.0 + epsilon_squared).sqrt()
++    } else {
++        at_zero
+     };
++    (poles, gain)
++}
+ 
+-    // Apply bilinear transform
+-    let digital_poles: Vec<_> = analog_poles
+-        .iter()
+-        .map(|&pole| bilinear_pole_transform(pole))
++/// Zeros, poles and gain of the analog Chebyshev Type II lowpass filter with its stopband edge at
++/// 1 rad/s
++///
++/// Its gain is 1 at 0 and at most 10^(-`attenuation`/20) in the stopband, with that value at the
++/// edge.
++fn cheby2_prototype(order: usize, attenuation: f64) -> (Vec<Complex64>, Vec<Complex64>, f64) {
++    let ratio = (attenuation * std::f64::consts::LN_10 / 10.0)
++        .exp_m1()
++        .sqrt();
++    let mu = ratio.asinh() / order as f64;
++    let poles: Vec<_> = chebyshev_poles(order, mu)
++        .into_iter()
++        .map(|p| p.inv())
+         .collect();
+-
+-    let digital_zeros: Vec<_> = analog_zeros
+-        .iter()
+-        .map(|&zero| bilinear_pole_transform(zero))
++    // The angle 0 of an odd order stands for a zero at infinity
++    let zeros: Vec<_> = chebyshev_angles(order)
++        .filter(|&t| t != 0.0)
++        .map(|t| Complex64::new(0.0, t.sin().recip()))
+         .collect();
+ 
+-    zpk_to_tf(&digital_zeros, &digital_poles, gain)
++    let product = |roots: &[Complex64]| roots.iter().map(|r| -r).product::<Complex64>().re;
++    let gain = product(&poles) / product(&zeros);
++    (zeros, poles, gain)
+ }
+ 
+ /// Chebyshev Type II filter design  
+@@ -304,92 +238,17 @@ where
+         ));
+     }
+ 
+-    // Redirect bandpass/bandstop to companion function
+-    match filter_type {
+-        FilterType::Bandpass => {
+-            let half_bw = (wn * 0.1).max(0.05).min(wn.min(1.0 - wn) * 0.4);
+-            let low = (wn - half_bw).max(1e-4);
+-            let high = (wn + half_bw).min(1.0 - 1e-4);
+-            return cheby2_bandpass_bandstop(order, attenuation, low, high, FilterType::Bandpass);
+-        }
+-        FilterType::Bandstop => {
++    // One edge gives no band: a bandpass or bandstop filter gets one around it
++    let edges = match filter_type {
++        FilterType::Bandpass | FilterType::Bandstop => {
+             let half_bw = (wn * 0.1).max(0.05).min(wn.min(1.0 - wn) * 0.4);
+-            let low = (wn - half_bw).max(1e-4);
+-            let high = (wn + half_bw).min(1.0 - 1e-4);
+-            return cheby2_bandpass_bandstop(order, attenuation, low, high, FilterType::Bandstop);
++            [(wn - half_bw).max(1e-4), (wn + half_bw).min(1.0 - 1e-4)]
+         }
+-        _ => {}
+-    }
+-
+-    // Convert attenuation from dB to linear
+-    let epsilon = 1.0 / (10.0_f64.powf(attenuation / 10.0) - 1.0).sqrt();
+-
+-    // Calculate Chebyshev Type II analog prototype poles and zeros
+-    let mut poles = Vec::with_capacity(order);
+-    let mut zeros = Vec::with_capacity(order);
+-
+-    // Calculate the parameter related to ripple
+-    let a = ((epsilon + (epsilon * epsilon + 1.0)).sqrt()).ln() / order as f64;
+-
+-    // Generate poles for Type II (inverse Chebyshev)
+-    for k in 0..order {
+-        let theta = std::f64::consts::PI * (2.0 * k as f64 + 1.0) / (2.0 * order as f64);
+-
+-        // For Type II, poles are inverted from Type I
+-        let real = -a.sinh() * theta.sin();
+-        let imag = a.cosh() * theta.cos();
+-
+-        // Invert to get Type II poles
+-        let pole = Complex64::new(real, imag);
+-        let inv_pole = 1.0 / pole;
+-        poles.push(inv_pole);
+-    }
+-
+-    // Type II has zeros on the imaginary axis
+-    for k in 0..order {
+-        let theta = std::f64::consts::PI * (2.0 * k as f64 + 1.0) / (2.0 * order as f64);
+-        let zero_imag = 1.0 / theta.cos();
+-        zeros.push(Complex64::new(0.0, zero_imag));
+-    }
+-
+-    // Apply frequency transformation and bilinear transform
+-    let (analog_zeros, transformed_poles, gain) = match filter_type {
+-        FilterType::Lowpass => {
+-            let warped_freq = prewarp_frequency(wn);
+-            let scaled_poles: Vec<_> = poles.iter().map(|p| p * warped_freq).collect();
+-            let scaled_zeros: Vec<_> = zeros.iter().map(|z| z * warped_freq).collect();
+-            (scaled_zeros, scaled_poles, 1.0)
+-        }
+-        FilterType::Highpass => {
+-            let warped_freq = prewarp_frequency(wn);
+-            let hp_poles: Vec<_> = poles.iter().map(|p| warped_freq / p).collect();
+-            let hp_zeros: Vec<_> = zeros.iter().map(|z| warped_freq / z).collect();
+-            (hp_zeros, hp_poles, 1.0)
+-        }
+-        _ => unreachable!(),
++        _ => [wn, wn],
+     };
+ 
+-    let digital_poles: Vec<_> = transformed_poles
+-        .iter()
+-        .map(|&pole| bilinear_pole_transform(pole))
+-        .collect();
+-
+-    let mut digital_zeros: Vec<_> = analog_zeros
+-        .iter()
+-        .map(|&zero| bilinear_pole_transform(zero))
+-        .collect();
+-
+-    // Add additional zeros if needed based on filter _type
+-    let additional_zeros = order.saturating_sub(analog_zeros.len());
+-    for _ in 0..additional_zeros {
+-        if filter_type == FilterType::Highpass {
+-            digital_zeros.push(Complex64::new(1.0, 0.0)); // Zero at z=1 (DC)
+-        } else {
+-            digital_zeros.push(Complex64::new(-1.0, 0.0)); // Zero at z=-1 (Nyquist)
+-        }
+-    }
+-
+-    zpk_to_tf(&digital_zeros, &digital_poles, gain)
++    let (zeros, poles, gain) = cheby2_prototype(order, attenuation);
++    design_from_prototype(&zeros, &poles, gain, filter_type, edges)
+ }
+ 
+ /// Chebyshev Type II bandpass and bandstop filter design
+@@ -446,89 +305,8 @@ where
+         ));
+     }
+ 
+-    // Build Chebyshev II analog prototype poles and zeros
+-    let epsilon = 1.0 / (10.0_f64.powf(attenuation / 10.0) - 1.0).sqrt();
+-    let a = ((epsilon + (epsilon * epsilon + 1.0).sqrt()).ln()) / order as f64;
+-
+-    let mut proto_poles = Vec::with_capacity(order);
+-    let mut proto_zeros = Vec::with_capacity(order);
+-
+-    for k in 0..order {
+-        let theta = std::f64::consts::PI * (2.0 * k as f64 + 1.0) / (2.0 * order as f64);
+-        let pole = Complex64::new(-a.sinh() * theta.sin(), a.cosh() * theta.cos());
+-        // Type II: invert poles
+-        proto_poles.push(Complex64::new(1.0, 0.0) / pole);
+-        // Zeros on imaginary axis
+-        let zero_imag = 1.0 / theta.cos();
+-        proto_zeros.push(Complex64::new(0.0, zero_imag));
+-    }
+-
+-    // Prewarp and compute band parameters
+-    let w1 = prewarp_frequency(low_wn);
+-    let w2 = prewarp_frequency(high_wn);
+-    let w0 = (w1 * w2).sqrt();
+-    let bw = w2 - w1;
+-
+-    let (analog_zeros, analog_poles, gain) = match filter_type {
+-        FilterType::Bandpass => {
+-            let mut bp_poles = Vec::new();
+-            let mut bp_zeros = Vec::new();
+-
+-            for &pole in &proto_poles {
+-                let disc = (pole * bw / 2.0).powi(2) - w0 * w0;
+-                let sqrt_disc = disc.sqrt();
+-                bp_poles.push(pole * bw / 2.0 + sqrt_disc);
+-                bp_poles.push(pole * bw / 2.0 - sqrt_disc);
+-            }
+-            for &zero in &proto_zeros {
+-                let disc = (zero * bw / 2.0).powi(2) - w0 * w0;
+-                let sqrt_disc = disc.sqrt();
+-                bp_zeros.push(zero * bw / 2.0 + sqrt_disc);
+-                bp_zeros.push(zero * bw / 2.0 - sqrt_disc);
+-            }
+-            let gain = bw.powi(order as i32);
+-            (bp_zeros, bp_poles, gain)
+-        }
+-        FilterType::Bandstop => {
+-            let mut bs_poles = Vec::new();
+-            let mut bs_zeros = Vec::new();
+-
+-            for &pole in &proto_poles {
+-                if pole.norm() > 1e-10 {
+-                    let disc = (bw / (2.0 * pole)).powi(2) - w0 * w0;
+-                    let sqrt_disc = disc.sqrt();
+-                    bs_poles.push(bw / (2.0 * pole) + sqrt_disc);
+-                    bs_poles.push(bw / (2.0 * pole) - sqrt_disc);
+-                }
+-            }
+-            for &zero in &proto_zeros {
+-                if zero.norm() > 1e-10 {
+-                    let disc = (bw / (2.0 * zero)).powi(2) - w0 * w0;
+-                    let sqrt_disc = disc.sqrt();
+-                    bs_zeros.push(bw / (2.0 * zero) + sqrt_disc);
+-                    bs_zeros.push(bw / (2.0 * zero) - sqrt_disc);
+-                }
+-            }
+-            // Zeros at ±jw0
+-            for _ in 0..order {
+-                bs_zeros.push(Complex64::new(0.0, w0));
+-                bs_zeros.push(Complex64::new(0.0, -w0));
+-            }
+-            (bs_zeros, bs_poles, 1.0)
+-        }
+-        _ => unreachable!(),
+-    };
+-
+-    let digital_poles: Vec<_> = analog_poles
+-        .iter()
+-        .map(|&p| bilinear_pole_transform(p))
+-        .collect();
+-    let digital_zeros: Vec<_> = analog_zeros
+-        .iter()
+-        .map(|&z| bilinear_pole_transform(z))
+-        .collect();
+-
+-    zpk_to_tf(&digital_zeros, &digital_poles, gain)
++    let (zeros, poles, gain) = cheby2_prototype(order, attenuation);
++    design_from_prototype(&zeros, &poles, gain, filter_type, [low_wn, high_wn])
+ }
+ 
+ #[cfg(test)]
+@@ -577,4 +355,105 @@ mod tests {
+         let result = cheby2_bandpass_bandstop(2, 40.0, 0.6_f64, 0.2_f64, FilterType::Bandpass);
+         assert!(result.is_err());
+     }
++
++    /// |H| at the frequency `f` (1 is the Nyquist frequency)
++    fn gain((b, a): &FilterCoefficients, f: f64) -> f64 {
++        crate::filter::application::evaluate_transfer_function(b, a, std::f64::consts::PI * f)
++            .norm()
++    }
++
++    fn assert_close(actual: f64, expected: f64, label: &str) {
++        assert!(
++            (actual - expected).abs() < 1e-9,
++            "{label}: {actual} instead of {expected}"
++        );
++    }
++
++    #[test]
++    fn test_cheby2_matches_scipy() {
++        // scipy.signal.cheby2(4, 40, 0.3)
++        let expected = [
++            [
++                0.018267424020139672,
++                -0.009311100530913264,
++                0.025669266122212743,
++                -0.009311100530913264,
++                0.018267424020139672,
++            ],
++            [
++                1.0,
++                -2.6566257090265157,
++                2.8076073961961803,
++                -1.3628990956390825,
++                0.25549932157008337,
++            ],
++        ];
++        let (b, a) = cheby2(4, 40.0, 0.3, "lowpass").expect("a filter");
++        for (actual, expected) in [b, a].iter().zip(&expected) {
++            assert_eq!(actual.len(), 5);
++            for (x, y) in actual.iter().zip(expected) {
++                assert!((x - y).abs() < 1e-14, "{actual:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn test_chebyshev_filters_have_their_gain_at_the_edges() {
++        let rp = 1.0;
++        let rs = 40.0;
++        // At the edge the gain is `rp` or `rs` dB down.
++        let pass = 10f64.powf(-rp / 20.0);
++        let stop = 10f64.powf(-rs / 20.0);
++        for order in 1..=6 {
++            // The gain of type I where the prototype's frequency is 0
++            let start = if order % 2 == 0 { pass } else { 1.0 };
++            for (kind, zero, one) in [
++                (FilterType::Lowpass, true, false),
++                (FilterType::Highpass, false, true),
++            ] {
++                let label = format!("{kind:?} of order {order}");
++                let first = cheby1(order, rp, 0.3, kind).expect("a filter");
++                let second = cheby2(order, rs, 0.3, kind).expect("a filter");
++                assert_close(gain(&first, 0.3), pass, &label);
++                assert_close(gain(&second, 0.3), stop, &label);
++                for (f, passes) in [(0.0, zero), (1.0, one)] {
++                    if passes {
++                        assert_close(gain(&first, f), start, &label);
++                        assert_close(gain(&second, f), 1.0, &label);
++                    } else {
++                        assert_close(gain(&first, f), 0.0, &label);
++                        assert!(gain(&second, f) < stop + 1e-9, "{label}");
++                    }
++                }
++            }
++
++            // The middle of the band, which the bilinear transform moves
++            let pi = std::f64::consts::PI;
++            let middle = ((pi * 0.1).tan() * (pi * 0.3).tan()).sqrt().atan() * 2.0 / pi;
++            for kind in [FilterType::Bandpass, FilterType::Bandstop] {
++                let label = format!("{kind:?} of order {order}");
++                let first = cheby1_bandpass_bandstop(order, rp, 0.2, 0.6, kind).expect("a filter");
++                let second = cheby2_bandpass_bandstop(order, rs, 0.2, 0.6, kind).expect("a filter");
++                assert_eq!(first.0.len(), 2 * order + 1);
++                assert_eq!(second.0.len(), 2 * order + 1);
++                for edge in [0.2, 0.6] {
++                    assert_close(gain(&first, edge), pass, &label);
++                    assert_close(gain(&second, edge), stop, &label);
++                }
++                let (passed, stopped) = if kind == FilterType::Bandpass {
++                    ([middle, middle], [0.0, 1.0])
++                } else {
++                    ([0.0, 1.0], [middle, middle])
++                };
++                for f in passed {
++                    assert_close(gain(&first, f), start, &label);
++                    assert_close(gain(&second, f), 1.0, &label);
++                }
++                for f in stopped {
++                    assert_close(gain(&first, f), 0.0, &label);
++                    assert!(gain(&second, f) < stop + 1e-9, "{label}");
++                }
++            }
++        }
++    }
+ }
+diff --git a/src/filter/iir/mod.rs b/src/filter/iir/mod.rs
+index de6eb0d..fabe790 100644
+--- a/src/filter/iir/mod.rs
++++ b/src/filter/iir/mod.rs
+@@ -15,11 +15,14 @@
+ // - `bessel`: Bessel (maximally-flat-group-delay) filter design.
+ 
+ use crate::error::{SignalError, SignalResult};
+-use crate::filter::common::FilterCoefficients;
++use crate::filter::common::{
++    math::{bilinear_pole_transform, prewarp_frequency},
++    FilterCoefficients, FilterType,
++};
+ #[allow(unused_imports)]
+ use crate::lti::design::tf as design_tf;
+ use crate::lti::TransferFunction;
+-use scirs2_core::numeric::Complex64;
++use scirs2_core::numeric::{Complex64, Zero};
+ 
+ #[allow(unused_imports)]
+ // Helper enum for handling either single values or slices
+@@ -39,6 +42,107 @@ pub use butterworth::{butter, butter_bandpass_bandstop};
+ pub use chebyshev::{cheby1, cheby1_bandpass_bandstop, cheby2, cheby2_bandpass_bandstop};
+ pub use elliptic::{ellip, ellip_bandpass_bandstop};
+ 
++/// Design a digital filter from an analog lowpass prototype
++///
++/// Moves the prototype, whose band edge is at 1 rad/s, to the band and through the bilinear
++/// transform. The gain goes through every step with the zeros and poles, so the digital filter
++/// has the prototype's response at the corresponding frequencies. A prototype with fewer zeros
++/// than poles has the rest at infinity; they end at z = 1 or z = -1 or, for a bandstop filter, in
++/// the middle of the band.
++///
++/// # Arguments
++///
++/// * `zeros` - Finite zeros of the prototype
++/// * `poles` - Poles of the prototype
++/// * `gain` - Gain of the prototype
++/// * `filter_type` - Filter type
++/// * `edges` - Band edges (normalized from 0 to 1); a lowpass or highpass filter has one edge and
++///   uses the first
++///
++/// # Returns
++///
++/// * A tuple of filter coefficients (b, a)
++fn design_from_prototype(
++    zeros: &[Complex64],
++    poles: &[Complex64],
++    gain: f64,
++    filter_type: FilterType,
++    edges: [f64; 2],
++) -> SignalResult<FilterCoefficients> {
++    let infinite_zeros = poles.len() - zeros.len();
++    // Product of (s - root) over the roots. They are symmetric about the real axis, so it is real.
++    let product =
++        |s: f64, roots: &[Complex64]| roots.iter().map(|r| s - r).product::<Complex64>().re;
++    // The gain of a filter turned upside down (highpass, bandstop): the prototype's gain at s = 0
++    let gain_at_zero = || gain * product(0.0, zeros) / product(0.0, poles);
++
++    let [low, high] = edges.map(prewarp_frequency);
++    let center = (low * high).sqrt();
++    // high - low, without its cancellation for a narrow band
++    let [low_angle, high_angle] = edges.map(|edge| std::f64::consts::FRAC_PI_2 * edge);
++    let width = 2.0 * (std::f64::consts::FRAC_PI_2 * (edges[1] - edges[0])).sin()
++        / (low_angle.cos() * high_angle.cos());
++    // The two solutions s of s + center^2 / s = 2 x; the larger one first, because their product
++    // gives the other one without cancellation
++    let split = |x: Complex64| {
++        let root = (x * x - center * center).sqrt();
++        let larger = if (x.conj() * root).re < 0.0 {
++            x - root
++        } else {
++            x + root
++        };
++        [larger, center * center / larger]
++    };
++
++    let (mut zeros, poles, gain): (Vec<_>, Vec<_>, f64) = match filter_type {
++        FilterType::Lowpass => (
++            zeros.iter().map(|z| z * low).collect(),
++            poles.iter().map(|p| p * low).collect(),
++            gain * low.powi(infinite_zeros as i32),
++        ),
++        FilterType::Highpass => (
++            zeros
++                .iter()
++                .map(|z| low / z)
++                .chain(std::iter::repeat_n(Complex64::zero(), infinite_zeros))
++                .collect(),
++            poles.iter().map(|p| low / p).collect(),
++            gain_at_zero(),
++        ),
++        FilterType::Bandpass => (
++            zeros
++                .iter()
++                .flat_map(|z| split(z * width / 2.0))
++                .chain(std::iter::repeat_n(Complex64::zero(), infinite_zeros))
++                .collect(),
++            poles.iter().flat_map(|p| split(p * width / 2.0)).collect(),
++            gain * width.powi(infinite_zeros as i32),
++        ),
++        FilterType::Bandstop => (
++            zeros
++                .iter()
++                .flat_map(|z| split(width / 2.0 / z))
++                .chain(
++                    (0..infinite_zeros)
++                        .flat_map(|_| [Complex64::new(0.0, center), Complex64::new(0.0, -center)]),
++                )
++                .collect(),
++            poles.iter().flat_map(|p| split(width / 2.0 / p)).collect(),
++            gain_at_zero(),
++        ),
++    };
++
++    // Bilinear transform z = (2 + s) / (2 - s), which moves s = infinity to z = -1
++    let gain = gain * product(2.0, &zeros) / product(2.0, &poles);
++    for zero in &mut zeros {
++        *zero = bilinear_pole_transform(*zero);
++    }
++    zeros.resize(poles.len(), Complex64::new(-1.0, 0.0));
++    let poles: Vec<_> = poles.into_iter().map(bilinear_pole_transform).collect();
++
++    zpk_to_tf(&zeros, &poles, gain)
++}
++
+ /// Convert zeros, poles, and gain to transfer function coefficients
+ ///
+ /// Converts a filter representation in zeros-poles-gain form to
+diff --git a/src/filter/transform.rs b/src/filter/transform.rs
+index ac364b4..60ee562 100644
+--- a/src/filter/transform.rs
++++ b/src/filter/transform.rs
+@@ -4,12 +4,12 @@
+ // different filter representations including analog-to-digital transforms, frequency
+ // transformations, and conversions between zeros-poles-gain and transfer function forms.
+ 
++use super::application::find_polynomial_roots;
+ use super::common::FilterCoefficients;
+ use crate::error::{SignalError, SignalResult};
+ use crate::lti::design::tf;
+ use crate::lti::TransferFunction;
+ use scirs2_core::numeric::Complex64;
+-use scirs2_core::numeric::Zero;
+ 
+ #[allow(unused_imports)]
+ /// Apply bilinear transform to convert analog filter to digital
+@@ -226,18 +226,13 @@ pub fn tf_to_zpk(b: &[f64], a: &[f64]) -> SignalResult<(Vec<Complex64>, Vec<Comp
+         ));
+     }
+ 
+-    // Find zeros (roots of numerator)
+-    let zeros = if b.is_empty() || b.iter().all(|&x: &f64| x.abs() < 1e-15) {
+-        Vec::new()
+-    } else {
+-        find_polynomial_roots(b)?
+-    };
+-
+-    // Find poles (roots of denominator)
++    // Zeros are the roots of the numerator, poles those of the denominator
++    let zeros = find_polynomial_roots(b)?;
+     let poles = find_polynomial_roots(a)?;
+ 
+-    // Calculate gain from leading coefficients
+-    let gain = if b.is_empty() { 0.0 } else { b[0] / a[0] };
++    // Gain from the leading coefficients; leading zeros of `b` only lower its degree
++    let leading = b.iter().copied().find(|&coeff| coeff != 0.0);
++    let gain = leading.unwrap_or(0.0) / a[0];
+ 
+     Ok((zeros, poles, gain))
+ }
+@@ -550,114 +545,40 @@ pub fn normalize_coefficients(b: &[f64], a: &[f64]) -> SignalResult<FilterCoeffi
+     Ok((b_norm, a_norm))
+ }
+ 
+-// Helper function for polynomial root finding
+-#[allow(dead_code)]
+-fn find_polynomial_roots(coeffs: &[f64]) -> SignalResult<Vec<Complex64>> {
+-    if coeffs.is_empty() {
+-        return Ok(Vec::new());
+-    }
+-
+-    // Remove leading zeros
+-    let mut trimmed_coeffs = coeffs.to_vec();
+-    while trimmed_coeffs.len() > 1 && trimmed_coeffs[0].abs() < 1e-10 {
+-        trimmed_coeffs.remove(0);
+-    }
+-
+-    let n = trimmed_coeffs.len() - 1;
+-    if n == 0 {
+-        return Ok(Vec::new());
+-    }
+-
+-    let mut roots = Vec::new();
+-
+-    // Handle linear case
+-    if n == 1 {
+-        if trimmed_coeffs[0].abs() > 1e-10 {
+-            roots.push(Complex64::new(-trimmed_coeffs[1] / trimmed_coeffs[0], 0.0));
+-        }
+-        return Ok(roots);
+-    }
+-
+-    // Handle quadratic case
+-    if n == 2 {
+-        let a = trimmed_coeffs[0];
+-        let b = trimmed_coeffs[1];
+-        let c = trimmed_coeffs[2];
+-
+-        if a.abs() > 1e-10 {
+-            let discriminant = b * b - 4.0 * a * c;
+-            if discriminant >= 0.0 {
+-                let sqrt_disc = discriminant.sqrt();
+-                roots.push(Complex64::new((-b + sqrt_disc) / (2.0 * a), 0.0));
+-                roots.push(Complex64::new((-b - sqrt_disc) / (2.0 * a), 0.0));
+-            } else {
+-                let sqrt_disc = (-discriminant).sqrt();
+-                roots.push(Complex64::new(-b / (2.0 * a), sqrt_disc / (2.0 * a)));
+-                roots.push(Complex64::new(-b / (2.0 * a), -sqrt_disc / (2.0 * a)));
+-            }
+-        }
+-        return Ok(roots);
+-    }
+-
+-    // For higher-order polynomials, use a simplified method
+-    // In production, would use more robust algorithms like Jenkins-Traub
+-    let max_iterations = 100;
+-    let tolerance = 1e-10;
+-
+-    let mut estimates = Vec::with_capacity(n);
+-    for k in 0..n {
+-        let angle = 2.0 * std::f64::consts::PI * k as f64 / n as f64;
+-        estimates.push(Complex64::new(angle.cos(), angle.sin()));
+-    }
+-
+-    for _iter in 0..max_iterations {
+-        let mut converged = true;
+-
+-        for estimate in estimates.iter_mut().take(n) {
+-            let z = *estimate;
+-            let (p_val, p_prime) = evaluate_polynomial_and_derivative(&trimmed_coeffs, z);
+-
+-            if p_prime.norm() > tolerance {
+-                let correction = p_val / p_prime;
+-                *estimate = z - correction;
+-
+-                if correction.norm() > tolerance {
+-                    converged = false;
+-                }
+-            }
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn test_tf_to_zpk_finds_every_root() {
++        // (z - 0.5)^3 (z + 0.25) over (z - 0.5)(z + 0.5)(z - 0.25)
++        let b = [2.0, -2.5, 0.75, 0.125, -0.0625];
++        let a = [1.0, -0.25, -0.25, 0.0625];
++        let (zeros, mut poles, gain) = tf_to_zpk(&b, &a).expect("roots");
++        assert_eq!(gain, 2.0);
++        poles.sort_by(|x, y| x.re.total_cmp(&y.re));
++        for (pole, expected) in poles.iter().zip([-0.5, 0.25, 0.5]) {
++            assert!((pole - expected).norm() < 1e-14, "{poles:?}");
+         }
+-
+-        if converged {
+-            break;
++        assert_eq!((zeros.len(), poles.len()), (4, 3));
++        // The triple root is uncertain by itself; all together give the coefficients back.
++        let (again, _) = zpk_to_tf(&zeros, &poles, gain).expect("coefficients");
++        for (x, y) in again.iter().zip(&b) {
++            assert!((x - y).abs() < 1e-13, "{again:?}");
+         }
+     }
+ 
+-    for estimate in estimates {
+-        let (p_val, p_deriv) = evaluate_polynomial_and_derivative(&trimmed_coeffs, estimate);
+-        if p_val.norm() < 1e-6 {
+-            roots.push(estimate);
+-        }
++    #[test]
++    fn test_tf_to_zpk_with_leading_zeros_and_small_coefficients() {
++        // 3 z^-1 + z^-2: one zero, and the gain of the first coefficient that is not 0
++        let (zeros, poles, gain) = tf_to_zpk(&[0.0, 3.0, 1.0], &[2.0, 1.0, 0.0]).expect("roots");
++        assert_eq!(zeros, [Complex64::new(-1.0 / 3.0, 0.0)]);
++        assert_eq!(poles, [Complex64::new(-0.5, 0.0), Complex64::new(0.0, 0.0)]);
++        assert_eq!(gain, 1.5);
++        // The numerator of a narrow lowpass filter
++        let (zeros, _, gain) = tf_to_zpk(&[1e-20, 2e-20, 1e-20], &[1.0]).expect("roots");
++        assert_eq!((zeros.len(), gain), (2, 1e-20));
++        let (zeros, _, gain) = tf_to_zpk(&[0.0, 0.0], &[1.0]).expect("roots");
++        assert_eq!((zeros.len(), gain), (0, 0.0));
+     }
+-
+-    Ok(roots)
+-}
+-
+-/// Evaluate polynomial and its derivative at a complex point
+-#[allow(dead_code)]
+-fn evaluate_polynomial_and_derivative(coeffs: &[f64], z: Complex64) -> (Complex64, Complex64) {
+-    if coeffs.is_empty() {
+-        return (Complex64::zero(), Complex64::zero());
+-    }
+-
+-    let n = coeffs.len() - 1;
+-    let mut p_val = Complex64::new(coeffs[0], 0.0);
+-    let mut p_prime = Complex64::zero();
+-
+-    for (i, &coeff) in coeffs.iter().enumerate().skip(1) {
+-        let power = (n - i) as i32;
+-        p_prime = p_prime * z + p_val * Complex64::new(power as f64, 0.0);
+-        p_val = p_val * z + Complex64::new(coeff, 0.0);
+-    }
+-
+-    (p_val, p_prime)
+ }
 diff --git a/src/hilbert.rs b/src/hilbert.rs
 index 8256d2e..a6463d3 100644
 --- a/src/hilbert.rs
