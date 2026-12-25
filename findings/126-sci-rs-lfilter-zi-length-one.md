@@ -42,7 +42,7 @@ right.
 
 ## Fix
 
-Milestone 12, part 111 (2026-12-24): [the sci-rs patch](../fixes/sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch),
+Milestone 12, part 111 (2026-12-24): [the sci-rs patch](../fixes/sci-rs/0001-Fix-resample-b-a-lengths-lfilter_zi-and-zscore.patch),
 held, not submitted (rule 8). `lfilter_zi_dyn` returns an empty `Vec` for a filter
 of length 1. `companion_dyn`, which is public and had the same fault when
 called directly, refuses fewer than 2 coefficients, as SciPy's `companion`

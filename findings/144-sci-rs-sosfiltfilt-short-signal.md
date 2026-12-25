@@ -52,7 +52,7 @@ outputs (`docs/conventions.md`, array rule 3): an error is the accepted answer, 
 
 ## Fix
 
-Milestone 12, part 111 (2026-12-24): [the sci-rs patch](../fixes/sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch),
+Milestone 12, part 111 (2026-12-24): [the sci-rs patch](../fixes/sci-rs/0001-Fix-resample-b-a-lengths-lfilter_zi-and-zscore.patch),
 held, not submitted (rule 8), adds `try_sosfiltfilt_dyn`: it returns
 `Err(SignalTooShort { len, padlen })` for a signal not longer than the padding
 and otherwise what `sosfiltfilt_dyn` returns. The owner chose a second function

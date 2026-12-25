@@ -2420,3 +2420,13 @@ or total changes (932.6), because the map scores the published crates.
 - New datasets: `bessel` (40 designs) and `kaiser_bessel_derived` (32 windows), wrong at all in the release. Neither
   function has a row in `scores.csv`.
 - `resample_poly` with SciPy's own settings needs the patch for 256 as well when downsampling.
+
+## Part 145: `zscore` in the sci-rs patch
+
+Part 145 (Milestone 12) added `zscore` (106) to the held patch for sci-rs 0.4.1. No gap, score or total changes (932.6),
+because the map scores the published crates.
+
+- With the patch, `zscore` is right at every point of `zscore` and `zscore_offset`, 48 of which SciPy itself gets wrong. The row
+  keeps its next step `fix (verified)` until a release has the fix. Until then the advice of part 103 stands: subtract a common value from
+  data far from 0, and look for constant data first.
+- `mean`, `variance`, `stdev` and `autocorr` of the same module had the same fault and are fixed too; none has a row.

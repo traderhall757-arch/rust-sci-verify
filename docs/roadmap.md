@@ -161,14 +161,18 @@ crate's authors (rule 8 in `CLAUDE.md`).
   `parallel_savgol_filter` (255) and the filter length of `resample_poly` (256)
 - **144** (done): the weekly job tries the newest release of every checked crate, also of the 9 that it
   skipped (sci-rs, statrs, good_lp, numeris and five scirs2 crates), and goes on when one does not build
-- **145:** sci-rs `zscore` (106), in the sci-rs patch
+- **145** (done): sci-rs `zscore` (106), in the sci-rs patch, with `mean`, `variance`, `stdev` and `autocorr`, which had the same fault
 - **116:** a proposal of judging rules for solvers and random draws (with the
   estimated Box-Cox lambda, question 15, and cubic `griddata`)
+- **146:** what is left of finding 091 in the scirs2-signal patch: 15 other files call the FFT without a length and so
+  transform the wrong number of samples; with it the private `kaiser_bessel_derived` of `window::applications::filter_design`
+  (finding 253, "Notes") and the NaN that `get_window_simd_ultra` returns for one sample (finding 254, "Notes")
 - **117:** wrap-up
 
 Parts 143 to 145 are cards that the owner approved on 2026-12-24 ("Yes to all three"). They have later
 numbers because the parts up to 142 were numbered already; they run after part 115 and before
-part 116. `bessel` (finding 252, from part 114) joined part 143 in part 115.
+part 116. `bessel` (finding 252, from part 114) joined part 143 in part 115. Part 146 is a card that the owner
+approved on 2026-12-25 ("Add the card"); it runs after part 116 and before part 117.
 
 **Milestone 13: the owner's answers of 2026-12-24** (questions 1 to 8, then 9 to 15,
 both "Go with your picks"; `docs/status.md`, "Decisions recorded"). After part 117, in
@@ -228,7 +232,7 @@ part 116 proposes.
 The signal fixes come before step 5 (solvers and random draws), because step 5
 cannot start until the owner has chosen the judging rules that part 116
 proposes. Step 6 (missing special functions) stays last. Open decisions are
-collected in `docs/status.md`, "Questions for the owner" (none is open; the next number is 17).
+collected in `docs/status.md`, "Questions for the owner" (question 17 is open since part 144; the next number is 18).
 
 ## Phase C: special functions
 

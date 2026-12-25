@@ -15,15 +15,17 @@ use sci_rs::signal::filter::{
     lfilter_zi_dyn as release_lfilter_zi, sosfiltfilt_dyn as release_sosfiltfilt,
 };
 use sci_rs::signal::resample::resample as release_resample;
+use sci_rs::stats::mean as release_mean;
 use sci_rs_fix::linalg::companion_dyn;
 use sci_rs_fix::signal::filter::design::{butter_dyn, iirfilter_dyn};
 use sci_rs_fix::signal::filter::{
     SignalTooShort, lfilter_zi_dyn, sosfiltfilt_dyn, try_sosfiltfilt_dyn,
 };
 use sci_rs_fix::signal::resample::resample;
+use sci_rs_fix::stats::{mean, stdev, variance, zscore};
 
 use crate::expected;
-use crate::verify::{design, sections};
+use crate::verify::{design, first_period, repeated, sections};
 
 /// `scipy.signal.butter(N, Wn, btype, analog)`, as `butter_ba` in
 /// `verify.rs`.
@@ -88,11 +90,52 @@ fn state_from_the_companion_matrix(p: &Point) -> Outcome {
     }
 }
 
+/// `scipy.stats.zscore`, as `standard_scores` in `verify.rs`.
+fn standard_scores(p: &Point) -> Outcome {
+    first_period(p, zscore(repeated(p).iter()).collect())
+}
+
+/// The scores that belong to a standard deviation, without a mean:
+/// z_i = mean_j (x_i - x_j) / sd. No digit is lost far from 0, so the scores
+/// of the dataset judge the standard deviation alone. (The quotients before
+/// the sum, which could overflow.)
+fn scores_from_differences(p: &Point, sd: f64) -> Outcome {
+    let x = &p.inputs["x"];
+    // At most 100 values.
+    #[allow(clippy::cast_precision_loss)]
+    let n = x.len() as f64;
+    let score = |v: &f64| x.iter().map(|w| (v - w) / sd).sum::<f64>() / n;
+    Outcome::Value(vec![x.iter().map(score).collect()])
+}
+
+/// The points of `dataset` whose largest value is between `low` and `high`:
+/// `left_out` points are not.
+fn sizes_between(dataset: &str, low: f64, high: f64, left_out: usize) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), dataset).expect(dataset);
+    let all = data.points.len();
+    data.points.retain(|p| {
+        let largest = p.inputs["x"].iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+        (low..high).contains(&largest)
+    });
+    assert_eq!(all - data.points.len(), left_out, "{dataset}");
+    data
+}
+
 /// Every point passes, except the 2 signals too short for `sosfiltfilt_dyn`,
 /// which the fix leaves as it is (finding 144) and which
 /// `try_sosfiltfilt_dyn`, the function it adds, reports. The bounds are
 /// the verified accuracy documented in `sci_rs_fix`, per check (worst errors
-/// 4.2e-16, 3.8e-15, 2.2e-15, 2.2e-16, 1.7e-16 and 2.4e-17 twice, rounded up); the tolerance of all six datasets is 1e-13.
+/// 4.2e-16, 3.8e-15, 2.2e-15, 2.2e-16, 1.7e-16 and 2.4e-17 twice; for the
+/// statistics 1.9e-16 twice, 4.7e-16, 5.4e-16, 4.7e-16, 5.4e-16 and 2.8e-16;
+/// rounded up); the tolerance of all eight datasets is 1e-13.
+///
+/// The standard deviation is judged by the scores that follow from it,
+/// without the one sample whose standard deviation, 2.2e-323, has only one
+/// digit as a double. The variance likewise, without the 14 samples whose
+/// variance is no normal double (`statistics_of_extreme_sizes` has such
+/// ones). The mean is judged by the scores that follow from it and the
+/// standard deviation, on `zscore` only: far from 0 the scores need more
+/// digits of the mean than a double has.
 #[test]
 fn sci_rs_fix_matches_reference() {
     let results = [
@@ -151,9 +194,65 @@ fn sci_rs_fix_matches_reference() {
             }],
         }
         .run(|p| Outcome::Value(vec![sosfiltfilt_dyn(p.inputs["x"].iter(), &sections(p))])),
+        Check {
+            function: "sci_rs_fix::stats::zscore",
+            dataset: "zscore",
+            expected: &[],
+        }
+        .run(standard_scores),
+        Check {
+            function: "sci_rs_fix::stats::zscore",
+            dataset: "zscore_offset",
+            expected: &[],
+        }
+        .run(standard_scores),
+        Check {
+            function: "sci_rs_fix::stats::stdev",
+            dataset: "zscore",
+            expected: &[],
+        }
+        .run_on(sizes_between("zscore", 1e-307, f64::INFINITY, 1), |p| {
+            scores_from_differences(p, stdev(repeated(p).iter()).0)
+        }),
+        Check {
+            function: "sci_rs_fix::stats::stdev",
+            dataset: "zscore_offset",
+            expected: &[],
+        }
+        .run(|p| scores_from_differences(p, stdev(repeated(p).iter()).0)),
+        Check {
+            function: "sci_rs_fix::stats::variance",
+            dataset: "zscore",
+            expected: &[],
+        }
+        .run_on(sizes_between("zscore", 1e-151, 1e152, 14), |p| {
+            scores_from_differences(p, variance::<_, f64>(repeated(p).iter()).0.sqrt())
+        }),
+        Check {
+            function: "sci_rs_fix::stats::variance",
+            dataset: "zscore_offset",
+            expected: &[],
+        }
+        .run(|p| scores_from_differences(p, variance::<_, f64>(repeated(p).iter()).0.sqrt())),
+        Check {
+            function: "sci_rs_fix::stats::mean",
+            dataset: "zscore",
+            expected: &[],
+        }
+        .run_on(sizes_between("zscore", 1e-307, f64::INFINITY, 1), |p| {
+            let sample = repeated(p);
+            let (mean, sd): (f64, f64) = (mean(sample.iter()).0, stdev(sample.iter()).0);
+            Outcome::Value(vec![
+                p.inputs["x"].iter().map(|v| (v - mean) / sd).collect(),
+            ])
+        }),
     ];
     finish("sci-rs-fix", &results);
-    let bounds = [1e-15, 1e-14, 5e-15, 1e-15, 5e-16, 1e-16, 1e-16];
+    let bounds = [
+        1e-15, 1e-14, 5e-15, 1e-15, 5e-16, 1e-16, 1e-16, 3e-16, 3e-16, 1e-15, 1e-15, 1e-15, 1e-15,
+        5e-16,
+    ];
+    assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
         let worst = result.points.iter().map(|p| p.error).fold(0.0, f64::max);
         assert!(
@@ -434,4 +533,89 @@ fn filtering_both_ways_is_that_of_the_release_with_an_error_for_short_signals() 
         error.to_string(),
         "the length of the signal (4) must be greater than the padding (9)"
     );
+}
+
+/// The mean and the spread of the sample 0, s, 10 s, with the mean 11 s / 3 and the
+/// variance 182 s^2 / 9, at sizes where the variance overflows or underflows:
+/// it does so in the result, and nowhere else.
+#[test]
+fn statistics_of_extreme_sizes() {
+    for (size, var) in [
+        (1e-300, 0.0),
+        (1e-170, 0.0),
+        (1e160, f64::INFINITY),
+        (1e300, f64::INFINITY),
+    ] {
+        let x = [0.0, size, 10.0 * size];
+        assert_eq!(variance(x.iter()), (var, 3));
+        let expected: [((f64, usize), f64); 2] = [
+            (mean(x.iter()), 11.0 / 3.0),
+            (stdev(x.iter()), (182.0f64 / 9.0).sqrt()),
+        ];
+        for (got, factor) in expected {
+            assert_eq!(got.1, 3);
+            assert!((got.0 / size - factor).abs() < 2e-15, "{size:e}: {got:?}");
+        }
+    }
+    // The deviations of the largest values are larger still.
+    let x = [f64::MAX, -f64::MAX];
+    assert_eq!(stdev(x.iter()), (f64::MAX, 2));
+    assert_eq!(zscore::<_, f64>(x.iter()).collect::<Vec<_>>(), [1.0, -1.0]);
+}
+
+/// Scores and spread of single-precision values, whose narrower range leaves
+/// less room for a wrong scale than the datasets do, and a long sum, in
+/// which the error of a plain one shows in the third digit.
+#[test]
+fn statistics_in_single_precision() {
+    for size in [1e-37f32, 1.0, 1e37] {
+        let x = [0.0, size, 10.0 * size];
+        let expected = [-0.815_374_25f32, -0.592_999_46, 1.408_373_7];
+        for (z, e) in zscore(x.iter()).zip(expected) {
+            let z: f32 = z;
+            assert!((z - e).abs() < 3e-7, "{size:e}: {z} for {e}");
+        }
+        let sd: f32 = stdev(x.iter()).0;
+        assert!((sd / size - 4.496_912_5).abs() < 1e-6);
+    }
+    assert_eq!(mean([0.1f32; 1_000_000].iter()), (0.1, 1_000_000));
+}
+
+/// No spread for constant values, no scores for them or for values that are
+/// not finite, and nothing for no values.
+#[test]
+fn undefined_scores() {
+    for (value, n) in [(0.0, 3), (0.1, 3), (0.1, 10), (-7.0, 1), (1e200, 49)] {
+        let x = vec![value; n];
+        assert_eq!(variance(x.iter()), (0.0, n));
+        assert_eq!(stdev(x.iter()), (0.0, n));
+        assert!(zscore(x.iter()).all(|z: f64| z.is_nan()), "{value} {n}");
+    }
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let x = [1.0, value, 3.0];
+        assert!(stdev::<_, f64>(x.iter()).0.is_nan(), "{value}");
+        assert!(zscore(x.iter()).all(|z: f64| z.is_nan()), "{value}");
+        // The mean is that of a plain sum, as in the release.
+        assert_eq!(
+            outcome(|| mean::<_, f64>(x.iter())),
+            Ok(format!("({value:?}, 3)"))
+        );
+    }
+    let none: [f64; 0] = [];
+    assert_eq!(mean(none.iter()), (0.0, 0));
+    assert_eq!(variance(none.iter()), (0.0, 0));
+    assert_eq!(stdev(none.iter()), (0.0, 0));
+    assert_eq!(zscore::<_, f64>(none.iter()).count(), 0);
+}
+
+/// Integers have no rounding error: their mean is the release's, with the
+/// quotient cut off, also at the ends of their range.
+#[test]
+fn means_of_integers_are_those_of_the_release() {
+    let bytes = [250u8, 1, 2];
+    assert_eq!(mean(bytes.iter()), (84, 3));
+    assert_eq!(release_mean(bytes.iter()), (84, 3));
+    let ends = [i32::MAX, i32::MIN, -9];
+    assert_eq!(mean(ends.iter()), (-3, 3));
+    assert_eq!(release_mean(ends.iter()), (-3, 3));
 }
