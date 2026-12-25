@@ -108,12 +108,33 @@ opens a `reference-stale` issue if anything differs.
 
 Mondays 06:23 UTC, or by hand from the Actions tab ("Run workflow").
 
-1. Lets every check crate resolve the latest release of its target crate
-   (`scripts/relax_pins.py`, then `cargo update`), and upgrades SciPy, NumPy and
-   mpmath in a separate Python environment.
-2. Regenerates the reference data and runs `cargo test` in the runner's
-   working copy. **Nothing is committed**: the job can only read the repository.
-3. `scripts/weekly_compare.py` compares with the committed data and reports. If
+1. `scripts/relax_pins.py` lets Cargo take the newest release of every checked
+   crate. It loosens the version requirement however it is written, in the check
+   crates and in the fix crates that use the same crate: Cargo allows only one
+   0.4.x of a crate in the workspace, so a fix crate's `=0.4.1` would hold the
+   check back too. The other dependencies of those crates (ndarray, nalgebra, ...)
+   are set to the version the checked crate itself uses, so that their types match.
+   Then it compares each crate with the newest release on crates.io and prints
+   the table (also in the job summary).
+2. Upgrades SciPy, NumPy and mpmath in a separate Python environment and
+   regenerates the reference data.
+3. `scripts/weekly_test.py` builds everything, leaves out the crates that do not
+   build with the new releases, and runs `cargo test` on the rest.
+4. `scripts/weekly_compare.py` compares with the committed data and reports. If
    anything differs, it opens an issue labelled `weekly-verification` in this
-   repository, or updates the open one. It never posts anywhere else.
-4. Runs mutation testing on all code and reports the score.
+   repository, or updates the open one. It never posts anywhere else. A check
+   that did not build and a newest release that Cargo did not pick (for example
+   because it needs a newer Rust than `rust-toolchain.toml` names) count as
+   differences; the issue lists them, the first with their compiler errors. A new release that
+   changes no result opens no issue; it is in the job summary's table.
+5. Runs mutation testing on all code and reports the score.
+
+All of it happens in the runner's working copy. **Nothing is committed**: the job can
+only read the repository. To try it by hand, use a throwaway clone, because the scripts
+rewrite the manifests, `Cargo.lock` and `reports/`.
+
+**No checked crate is skipped unnoticed.** On every pull request the `guardrails` job runs
+`scripts/tests/test_weekly_releases.py` on the committed manifests: it fails if a
+check crate has no dependency on the crate it is named after, or if a requirement on
+any checked crate is still limited after loosening. `scripts/relax_pins.py` also stops
+with an error when it cannot rewrite a requirement.
