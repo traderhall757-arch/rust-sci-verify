@@ -559,6 +559,16 @@ exclude_re = [
   # as stated at the top of this group).
   # reason: changes only the starting value; the solver converges to the same root.
   'crates/statrs-fix/src/function/beta\.rs:\d+:\d+: .* in inv_beta_reg_start$',
+  # The whole start as a constant, and the whole bound on it (odds, whose own
+  # operators are excluded above). Tried by hand on 120,000 random points of
+  # inv_beta_reg and as many of the F quantile (seed 14902; shapes from 1e-3 to
+  # 1e8, p from 1e-323 to 1 - 1e-16): no result is lost, and at most 14 move by
+  # more than 2e-13. Against mpmath, at the 150 points with shapes below 300
+  # where each of the six differs most, the worst error is 3.4e-12 with and
+  # without them (4e-14 to 1.4e-13 for odds), and they are the worse ones at 70
+  # to 88 of the 150, so neither is better.
+  # reason: changes only the starting value; the solver converges to the same root.
+  'crates/statrs-fix/src/function/beta\.rs:\d+:\d+: replace (inv_beta_reg_start|inv_beta_reg_lower::odds) -> f64 with (0\.0|-?1\.0)$',
   # Student's t and F with an overflowing df + x^2 or d1 x + d2. This branch
   # is reached only when beta_reg_small_x does not apply, so a shape is above
   # 9e136. For t, df + x^2 overflows only far in the tails (|x| above 1e146,
