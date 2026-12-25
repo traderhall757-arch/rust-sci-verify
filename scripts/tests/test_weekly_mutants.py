@@ -61,7 +61,7 @@ def test_the_passes_run_every_test_that_links_the_mutated_package():
     names = {p["name"] for p in packages}
     for name in names:
         tree = subprocess.run(
-            ["cargo", "tree", "--workspace", "--locked", "--offline", "--invert", name]
+            ["cargo", "tree", "--workspace", "--locked", "--invert", name]
             + ["--edges=all", "--prefix=none", "--format={p}", "--no-dedupe"],
             cwd=ROOT,
             capture_output=True,
