@@ -1,19 +1,14 @@
-"""Tests for the weekly-comparison, pin-relaxing and mutation-summary scripts."""
+"""Tests for the weekly-comparison and mutation-summary scripts (the weekly job's
+release and test steps: test_weekly_releases.py)."""
 
 import json
 import subprocess
 from pathlib import Path
 
 import mutation_score
-import relax_pins
 import weekly_compare
 
 HEADER = '{"schema":1}\n'
-
-
-def test_relax_pins_only_touches_exact_pins():
-    text = 'puruspe = "=0.4.4"\nharness.workspace = true\nserde = "1"\n'
-    assert relax_pins.relax(text) == 'puruspe = "*"\nharness.workspace = true\nserde = "1"\n'
 
 
 def report(dir_: Path, name: str, row: str) -> None:
@@ -36,6 +31,77 @@ def test_report_changes_matches_crates_across_versions(tmp_path):
     (new / "notes.txt").write_text("ignored")
     report(new, "q-1.0.0.md", "1 | 1 | 0")
     assert weekly_compare.report_changes(old, new)[0] == "### q: committed none, latest 1.0.0"
+    (new / "p-0.5.0.md").unlink()
+    lines = weekly_compare.report_changes(old, new)
+    assert lines[-2:] == ["### p: no report in this run (committed 0.4.4)", ""]
+
+
+def test_every_row_of_a_function_is_compared(tmp_path):
+    """A function has one row per dataset; a change in the first counts too."""
+    old, new = tmp_path / "old", tmp_path / "new"
+    for dir_, row in ((old, "10 | 9"), (new, "10 | 8")):
+        dir_.mkdir()
+        (dir_ / "p-1.0.0.md").write_text(f"| `p::f` | {row} |\n| `p::f` | 5 | 5 |\n")
+    assert weekly_compare.report_changes(old, new)[-2:] == ["| `p::f` | 10 | 9 | 10 | 8 |", ""]
+
+
+def release(crate: str, committed: str, tried: str, newest: str, rust: str | None = None) -> dict:
+    return {"crate": crate, "committed": committed, "tried": tried, "newest": newest, "rust": rust}
+
+
+def test_releases_tried():
+    same = release("a", "1.0.0", "1.0.0", "1.0.0", "1.60")
+    new = release("b", "1.0.0", "2.0.0", "2.0.0", "1.60")
+    old_rust = release("c", "1.0.0", "1.0.0", "1.1.0", "1.99")
+    held = release("d", "1.0.0", "1.1.0", "1.2.0")
+    assert weekly_compare.releases_tried([same]) == (
+        ["1 checked crates, 0 with a newer release than the committed one."],
+        [],
+    )
+    lines, not_tried = weekly_compare.releases_tried([same, new])
+    assert lines[0] == "2 checked crates, 1 with a newer release than the committed one."
+    assert lines[2].splitlines()[2:] == ["| `b` | 1.0.0 | 2.0.0 | 2.0.0 |"]
+    assert not_tried == []
+    lines, not_tried = weekly_compare.releases_tried([same, new, old_rust, held])
+    assert lines[2].splitlines()[3:] == [
+        "| `c` | 1.0.0 | 1.0.0 | 1.1.0 (needs Rust 1.99), **not tried** |",
+        "| `d` | 1.0.0 | 1.1.0 | 1.2.0, **not tried** |",
+    ]
+    assert lines[-1].startswith("Cargo did not pick the newest release")
+    assert not_tried == [old_rust, held]
+
+
+def test_not_built():
+    assert weekly_compare.not_built({"not_built": [], "errors": {}}) == []
+    out = weekly_compare.not_built(
+        {"not_built": ["check-p", "p-fix"], "errors": {"p-fix 0.1.0": "error[E0432]: x"}}
+    )
+    assert out[0].startswith("**Not checked:** `check-p`, `p-fix` did not build")
+    assert out[2:] == ["First error in p-fix 0.1.0:", "", "```", "error[E0432]: x", "```"]
+
+
+def test_main_reports_what_was_not_checked(tmp_path, monkeypatch):
+    """Nothing changed is quiet; a check that did not build or a release that
+    Cargo held back is a difference, even if every other result is the same."""
+    monkeypatch.setattr(weekly_compare, "data_changes", lambda root: [])
+    monkeypatch.setattr(weekly_compare, "tool_versions", lambda root: [])
+    monkeypatch.setattr(weekly_compare, "report_changes", lambda old, new: [])
+    releases, result = tmp_path / "releases.json", tmp_path / "test.json"
+    log, out = tmp_path / "test.log", tmp_path / "out.md"
+    log.write_text("")
+    argv = [str(p) for p in (tmp_path, releases, result, log, out)]
+
+    def run(rows: list[dict], not_built: list[str]) -> int:
+        releases.write_text(json.dumps(rows))
+        result.write_text(json.dumps({"status": 0, "not_built": not_built, "errors": {}}))
+        return weekly_compare.main(argv)
+
+    assert run([release("b", "1.0.0", "2.0.0", "2.0.0")], []) == 0
+    assert not out.exists()
+    assert run([release("b", "1.0.0", "1.0.0", "2.0.0")], []) == weekly_compare.CHANGED
+    assert "**not tried**" in out.read_text()
+    assert run([release("b", "1.0.0", "2.0.0", "2.0.0")], ["check-b"]) == weekly_compare.CHANGED
+    assert "## Checks that did not build\n\n**Not checked:** `check-b`" in out.read_text()
 
 
 def test_test_problems():

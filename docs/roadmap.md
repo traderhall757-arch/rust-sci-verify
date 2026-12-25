@@ -159,8 +159,8 @@ crate's authors (rule 8 in `CLAUDE.md`).
 - **143** (done): what was left of scirs2-signal, in the same patch: `bessel` (252), `kaiser_bessel_derived` (253),
   `periodogram`, `welch`, `stft` and `spectrogram` with the old copy of `detrend` and more (254),
   `parallel_savgol_filter` (255) and the filter length of `resample_poly` (256)
-- **144:** the weekly job tries new releases of the 9 check crates that it skips now, sci-rs,
-  statrs and four scirs2 crates among them (`docs/status.md`, "Part 111")
+- **144** (done): the weekly job tries the newest release of every checked crate, also of the 9 that it
+  skipped (sci-rs, statrs, good_lp, numeris and five scirs2 crates), and goes on when one does not build
 - **145:** sci-rs `zscore` (106), in the sci-rs patch
 - **116:** a proposal of judging rules for solvers and random draws (with the
   estimated Box-Cox lambda, question 15, and cubic `griddata`)

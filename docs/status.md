@@ -3563,6 +3563,26 @@ _Updated at the end of every session. Start here._
     up:** 15 other files still call the FFT without a length (finding 091); the private `kaiser_bessel_derived` of
     `window::applications::filter_design` (finding 253, "Notes"); `get_window_simd_ultra` returns NaN for one sample (finding 254, "Notes"); `ellip` and the
     root finders of part 114. Nothing went to any other project; next finding number 257, next question 17.
+  - **Part 144** ([PR #143](https://github.com/traderhall757-arch/rust-sci-verify/pull/143)): the weekly job tries the newest
+    release of all 31 checked crates. **What was skipped:** good_lp, numeris, sci-rs, scirs2-integrate, scirs2-interpolate,
+    scirs2-signal, scirs2-special, scirs2-stats and statrs, 9 crates in 10 check crates. `scripts/relax_pins.py` read only `name = "=x.y.z"`,
+    not `name = { version = "=x.y.z", ... }`, and the exact pins of three fix crates (sci-rs, scirs2-signal, statrs) and of
+    scirs2-core held theirs back as well. **Now:** it loosens every way a pin is written, in the fix crates too, sets helper crates such as
+    nalgebra to the version the checked crate uses, and compares each crate with the newest release on crates.io, so one that
+    Cargo holds back is reported. `scripts/weekly_test.py` (new) leaves out what does not build, names it with its compiler error and checks the rest;
+    before, one crate that did not build hid the results of all the others. `scripts/weekly_compare.py` now also compares every row of a function that has
+    several datasets (only the last one counted before) and names a crate without a report. A test in the `guardrails` job fails if a
+    checked crate would be skipped (`docs/guardrails.md`, "Weekly job"). **Shown to work** in throwaway clones: with the release before the
+    last one committed for those 9 crates, the old script stayed on it for all 9 and the new one took the last one for all 9; with two crates broken on purpose, the job
+    named them and checked the others. The committed pins, `Cargo.lock` and data did not change.
+    **Today's run (2026-12-25), all crates built:** two crates have a newer release than the committed one.
+    quad-rs 0.7.0 (committed 0.5.0): every verdict the same. xsf 0.8.0 (committed 0.7.0): 456 expected failures are
+    right now, all of findings 134 (`inv_boxcox`), 140 (`wofz`), 141 (`polygamma`, high) and 152 (subnormal `gammainc` and relatives) and 15
+    points of 219 (`fdtri`); 22 points of `binom` are newly counted wrong, which is question 17 below. The other 29 reports are identical, byte for byte.
+    @REGEN@
+    **A lead, not taken up:** adopting both releases in a pull request of its own. `polygamma`, `inv_boxcox` and `wofz` are rows of the gap
+    map scored on xsf 0.7.0 (18.0 of 932.6 together). No finding, dataset, tolerance or gap changed (total 932.6). Nothing went
+    to any other project; next finding number 257, next question 18.
 
 ## Next
 
@@ -3648,7 +3668,7 @@ _Updated at the end of every session. Start here._
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
-     small signal crates) are **done**, and so is part 143 (the rest of scirs2-signal). **Next:** parts 144 and 145, then part 116.
+     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal) and part 144 (the weekly job tries every checked crate). **Next:** part 145, then part 116.
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
      135) and 15 (parts 136 to 142).
@@ -3710,10 +3730,22 @@ _Updated at the end of every session. Start here._
 
 ## Questions for the owner
 
-None is open. Questions 1 to 16 were answered on 2026-12-24; the answers are
-the last three items of "Decisions recorded" below.
+Questions 1 to 16 were answered on 2026-12-24; the answers are
+the last three items of "Decisions recorded" below. One is open:
+
+17. **`binom(n, k)` at a negative whole n** (part 144). The dataset `binom` tags n = -1 and -5 as `pole`, so
+    only NaN, an infinity or an error counts as right, which is what SciPy returns (NaN). xsf 0.8.0 now returns the polynomial value where k is a whole number
+    of 0 or more: binom(-5, 3) = -35 (DLMF 1.2.6). mpmath's own `binomial` gives the same numbers at all 22 points. For other k both give no finite
+    value, except that mpmath's `binomial(-1, -1)` is 1 and `binomial(-5, -1)` is 0. The answer is needed only to adopt xsf 0.8.0, not for the parts that
+    follow.
+    - (a) Accept the polynomial value for whole k >= 0: the tag stays only at the other k. Right by the
+      definition and by mpmath, but the dataset and its tag rule change, SciPy's NaN becomes wrong at 22 points, and so does xsf 0.7.0's.
+    - (b) Keep the tag: nothing changes here, but a value that DLMF and mpmath give counts as wrong, with a finding against xsf.
+    - (c) Leave those 22 points out: no verdict on either, and a real difference between SciPy and xsf goes unreported.
+    - Suggestion: (a), since mpmath is the arbiter (rule 5 in `CLAUDE.md`).
+
 A new question goes here with its options, their tradeoffs and a suggestion, and
-the work goes on without waiting (owner, 2026-12-23). The next number is 17.
+the work goes on without waiting (owner, 2026-12-23). The next number is 18.
 
 ## Decisions recorded (owner, 2026-10-14)
 
@@ -3930,5 +3962,5 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 17.
 - Hypothesis-test tolerances follow one rule: the largest bound
   max(kappa_p, 1) (kappa + n) 2^-53 a careful method can reach on the grid,
   rounded up (tested per dataset).
-- The weekly job has been dry-run locally; its first real run is the first
-  Monday after merge, or run it by hand from the Actions tab.
+- The weekly job has been dry-run locally (last in part 144); it runs on
+  Mondays, or by hand from the Actions tab.
