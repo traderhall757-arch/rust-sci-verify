@@ -12,6 +12,13 @@
 # CI jobs pass them). Without that list, the whole workspace's.
 test_workspace = true
 
+# Our lints are errors (Cargo.toml, `-D warnings` in CI), and a mutant that
+# replaces a whole function body leaves its arguments unused. Without this
+# setting such a mutant fails to compile and is never tried (part 149). It
+# applies to the builds of mutants only: every other job keeps the lints as
+# errors.
+cap_lints = true
+
 exclude_re = [
   # puruspe-fix is a verbatim copy of upstream code. FPMIN only feeds the
   # Lentz guards below, so a smaller FPMIN matters only if a guard fires.

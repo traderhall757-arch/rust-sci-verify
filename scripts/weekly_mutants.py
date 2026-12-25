@@ -50,6 +50,9 @@ CARGO_CONFIG = "--config=profile.dev.opt-level=1"
 # A test with a watchdog (check-statrs-fix) that runs longer than this fails,
 # so that an endless mutant is caught instead of timing out.
 WATCHDOG_SECS = 12
+# The compiler flags that cargo-mutants uses for `cap_lints = true`
+# (.cargo/mutants.toml), so that the baseline shares the build of the dependencies.
+RUSTFLAGS = "--cap-lints=warn"
 
 # Mutants per shard. One takes 3 to 6 s on GitHub's runners, at worst 13 s
 # (sci-rs-fix), so a shard needs 20 to 90 of the 120 minutes that the workflow
@@ -107,7 +110,29 @@ def combine(before: dict[str, str], after: dict[str, str]) -> dict[str, str]:
     }
 
 
-def cargo_mutants(selection: list[str], tests: list[str], limit: int, out: Path) -> dict[str, str]:
+def why_unviable(log: str) -> str:
+    """The compiler's first error in a mutant's log: code and message, without the names in it."""
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", log)
+    error = re.search(r"^error(?:\[(E\d+)\])?: (.*)$", plain, re.MULTILINE)
+    if not error:
+        return "no compiler error in the log"
+    message = re.sub(r"`[^`]*`", "`_`", error[2])
+    return f"{error[1]}: {message}" if error[1] else message
+
+
+def reasons(outcomes: dict, out: Path) -> dict[str, str]:
+    """For each mutant that did not compile, why."""
+    return {
+        o["scenario"]["Mutant"]["name"]: why_unviable((out / o["log_path"]).read_text())
+        for o in outcomes["outcomes"]
+        if isinstance(o["scenario"], dict) and o["summary"] == UNVIABLE
+    }
+
+
+def cargo_mutants(
+    selection: list[str], tests: list[str], limit: int, out: Path
+) -> tuple[dict[str, str], dict[str, str]]:
+    """What became of each mutant, and why the ones that did not compile didn't."""
     env = os.environ | {"RSV_TEST_TIME_LIMIT_SECS": str(WATCHDOG_SECS)}
     cmd = ["cargo", "mutants", "--in-place", "--baseline=skip", "--no-shuffle"]
     cmd += [f"--timeout={limit}", f"--test-package={','.join(tests)}"]
@@ -116,12 +141,13 @@ def cargo_mutants(selection: list[str], tests: list[str], limit: int, out: Path)
     # 0 = all caught, 2 = some missed, 3 = some timed out; anything else is an error.
     if status not in {0, 2, 3}:
         raise RuntimeError(f"cargo mutants ended with status {status}")
-    return summaries(json.loads((out / "mutants.out/outcomes.json").read_text()))
+    outcomes = json.loads((out / "mutants.out/outcomes.json").read_text())
+    return summaries(outcomes), reasons(outcomes, out / "mutants.out")
 
 
 def baseline(tests: list[str]) -> float:
     """Runs the tests on the unchanged code; returns the seconds they took."""
-    env = os.environ | {"RSV_TEST_TIME_LIMIT_SECS": str(WATCHDOG_SECS)}
+    env = os.environ | {"RSV_TEST_TIME_LIMIT_SECS": str(WATCHDOG_SECS), "RUSTFLAGS": RUSTFLAGS}
     cmd = ["cargo", "test", "-q", "--locked", CARGO_CONFIG, *[f"--package={t}" for t in tests]]
     subprocess.run([*cmd, "--no-run"], env=env, check=True)
     start = time.monotonic()
@@ -131,6 +157,7 @@ def baseline(tests: list[str]) -> float:
 
 def run(package: str, shard: str, out: Path) -> dict:
     results: dict[str, str] = {}
+    unviable: dict[str, str] = {}
     selection = [f"--package={package}", f"--shard={shard}", "--sharding=round-robin"]
     timings = []
     for i, tests in enumerate(passes(workspace_packages(), package)):
@@ -142,7 +169,8 @@ def run(package: str, shard: str, out: Path) -> dict:
         print(f"Pass {i + 1}: tests of {', '.join(tests)}", flush=True)
         took = baseline(tests)
         start = time.monotonic()
-        tried = cargo_mutants(selection, tests, time_limit(took), out.parent / f"pass-{i + 1}")
+        tried, why = cargo_mutants(selection, tests, time_limit(took), out.parent / f"pass-{i + 1}")
+        unviable |= why
         results = combine(results, tried) if i else tried
         timings.append(
             {
@@ -152,7 +180,13 @@ def run(package: str, shard: str, out: Path) -> dict:
                 "secs": round(time.monotonic() - start),
             }
         )
-    return {"package": package, "shard": shard, "passes": timings, "mutants": results}
+    return {
+        "package": package,
+        "shard": shard,
+        "passes": timings,
+        "mutants": results,
+        "unviable": unviable,
+    }
 
 
 def merge(mutants: list[dict], shards: list[dict]) -> tuple[dict, list[str]]:
@@ -195,6 +229,16 @@ def timing_table(shards: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def unviable_table(shards: list[dict]) -> str:
+    """Why mutants did not compile: a lint among the reasons means that `cap_lints` is off."""
+    why = [(reason, name) for s in shards for name, reason in s["unviable"].items()]
+    lines = ["", "| Did not compile because | Mutants | For example |", "|---|---|---|"]
+    for reason, count in Counter(reason for reason, _ in why).most_common():
+        example = min(name for r, name in why if r == reason)
+        lines.append(f"| {reason.replace('|', chr(92) + '|')} | {count} | `{example}` |")
+    return "\n".join(lines) + "\n"
+
+
 def report(mutants: list[dict], shards: list[dict], min_score: float) -> tuple[str, int]:
     """The markdown for the job summary and the exit status."""
     outcomes, problems = merge(mutants, shards)
@@ -209,7 +253,7 @@ def report(mutants: list[dict], shards: list[dict], min_score: float) -> tuple[s
     text = mutation_score.summary(outcomes)
     low = mutation_score.violations(outcomes, None, min_score)
     text += "".join(f"\n**FAIL:** {p}\n" for p in low)
-    return text + timing_table(shards), 1 if low else 0
+    return text + timing_table(shards) + unviable_table(shards), 1 if low else 0
 
 
 def main(argv: list[str]) -> int:

@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,13 @@ def mutant(name: str, package: str = "a-fix") -> dict:
 
 def shard(package: str, k_of_n: str, mutants: dict[str, str]) -> dict:
     timing = {"tests": [package], "baseline_secs": 1.0, "mutants": len(mutants), "secs": 90}
-    return {"package": package, "shard": k_of_n, "passes": [timing], "mutants": mutants}
+    return {
+        "package": package,
+        "shard": k_of_n,
+        "passes": [timing],
+        "mutants": mutants,
+        "unviable": {name: "E0277: no" for name, s in mutants.items() if s == wm.UNVIABLE},
+    }
 
 
 def test_plan_covers_every_package_with_enough_shards(monkeypatch):
@@ -110,7 +117,8 @@ def fake_run(monkeypatch, results: list[dict[str, str]]) -> list[tuple]:
 
     def cargo_mutants(selection, tests, limit, out):
         calls.append((selection, tests, limit, out.name))
-        return results[len(calls) - 1]
+        found = results[len(calls) - 1]
+        return found, {name: "E0277: no" for name, s in found.items() if s == wm.UNVIABLE}
 
     monkeypatch.setattr(wm, "workspace_packages", lambda: PACKAGES)
     monkeypatch.setattr(wm, "baseline", lambda tests: 20.0)
@@ -133,6 +141,7 @@ def test_run_gives_only_the_survivors_to_the_next_pass(monkeypatch, tmp_path):
     ]
     assert result["mutants"] == {"a.rs:1:2: x + y": wm.CAUGHT, "b": wm.CAUGHT, "c": wm.UNVIABLE}
     assert [p["mutants"] for p in result["passes"]] == [3, 1]
+    assert result["unviable"] == {"c": "E0277: no"}
 
 
 def test_run_stops_when_the_unchanged_code_fails(monkeypatch, tmp_path):
@@ -155,9 +164,40 @@ def test_cargo_mutants_errors_are_not_results(monkeypatch, tmp_path):
     )
     with pytest.raises(RuntimeError, match="status 4"):
         wm.cargo_mutants([], ["a"], 30, tmp_path)
-    (tmp_path / "mutants.out").mkdir()
-    (tmp_path / "mutants.out/outcomes.json").write_text('{"outcomes": []}')
-    assert wm.cargo_mutants([], ["a"], 30, tmp_path) == {}
+    (tmp_path / "mutants.out/log").mkdir(parents=True)
+    (tmp_path / "mutants.out/log/b.log").write_text("error[E0308]: mismatched types\n")
+    outcomes = [
+        {"scenario": "Baseline", "summary": "Success", "log_path": "log/none.log"},
+        {"scenario": {"Mutant": {"name": "a"}}, "summary": wm.MISSED, "log_path": "log/none.log"},
+        {"scenario": {"Mutant": {"name": "b"}}, "summary": wm.UNVIABLE, "log_path": "log/b.log"},
+    ]
+    (tmp_path / "mutants.out/outcomes.json").write_text(json.dumps({"outcomes": outcomes}))
+    assert wm.cargo_mutants([], ["a"], 30, tmp_path) == (
+        {"a": wm.MISSED, "b": wm.UNVIABLE},
+        {"b": "E0308: mismatched types"},
+    )
+
+
+@pytest.mark.parametrize(
+    ("log", "reason"),
+    [
+        (
+            "warning: x\n\x1b[1m\x1b[91merror[E0277]\x1b[0m\x1b[1m: no `A` for `B`\x1b[0m\n"
+            + "error[E0308]: mismatched types\n",
+            "E0277: no `_` for `_`",
+        ),
+        ("error: unused variable: `x`\nerror: could not compile `a`\n", "unused variable: `_`"),
+        ("warning: unused variable: `x`\n", "no compiler error in the log"),
+    ],
+)
+def test_why_unviable_is_the_first_compiler_error(log, reason):
+    assert wm.why_unviable(log) == reason
+
+
+def test_our_lints_do_not_stop_mutants_from_compiling():
+    """A mutant that empties a function leaves unused arguments, an error under our lints."""
+    config = tomllib.loads((ROOT / ".cargo/mutants.toml").read_text())
+    assert config["cap_lints"] is True
 
 
 MUTANTS = [mutant("m0"), mutant("m1"), mutant("h", "harness")]
@@ -172,6 +212,7 @@ def test_a_complete_run_gives_one_score():
     assert status == 0
     assert "**Mutation score: 100.0%** (2 caught of 2 testable mutants)" in text
     assert "| harness | 0/1 | 1 | 2 (1) |" in text
+    assert "| E0277: no | 1 | `m1` |" in text
 
 
 def test_a_low_score_fails():

@@ -162,6 +162,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Build the dependencies once, for the cache that the shards use
+        env: # as cargo-mutants builds (cap_lints in .cargo/mutants.toml), or the cache would not fit
+          RUSTFLAGS: --cap-lints=warn
         run: cargo test -q --workspace --locked --config=profile.dev.opt-level=1 --no-run
 
   mutants-shard:
