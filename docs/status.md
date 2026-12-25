@@ -3597,7 +3597,7 @@ _Updated at the end of every session. Start here._
     times as long (about 10 ns more per value). No finding number used, no dataset, tolerance or gap changed (total 932.6). **Leads, not taken up** (finding 106, "Fix"): `mean`
     overflows where a plain sum does; `rmssd`, `rms_fast32` and `autocorr_fast32` square without a scale; `median` of an even number of values near the largest
     double overflows. `docs/roadmap.md` has part 146 now (owner, 2026-12-25). Nothing went to any other project; next finding number 257, next question 18.
-  - **Part 116** (PR_LINK): the proposal of judging rules for solvers and random draws, `docs/solver-random-rule-proposal.md`. **It adopts nothing:**
+  - **Part 116** ([PR #145](https://github.com/traderhall757-arch/rust-sci-verify/pull/145)): the proposal of judging rules for solvers and random draws, `docs/solver-random-rule-proposal.md`. **It adopts nothing:**
     seven decisions wait for the owner (questions 18 to 24 below), and no convention, dataset, tolerance, verdict or gap score changed (total 932.6). **Tried with real numbers**, in scratch
     programs that the proposal describes and that are not committed: ten differential equations with 15 methods, seven functions with ten minimizers, seven root problems, four curve fits, the
     samplers of statrs and rand_distr with up to 10 million draws, the Box-Cox lambda, cubic `griddata` and small linear programs, against mpmath, with SciPy and ten crates (scirs2-integrate, scirs2-interpolate,
