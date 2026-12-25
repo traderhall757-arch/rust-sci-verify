@@ -38,6 +38,14 @@ don't look for other seeds. Generators that ask the kernel directly (the crate `
 A *mutant* is a small deliberate bug inserted into our code; a good test suite
 fails on it ("caught"). Mutants that do not compile ("unviable") are ignored.
 
+Our lints must not be the reason that one does not compile: a mutant that
+replaces a whole function body leaves the arguments unused, which is an error
+in our code (guardrail 2). So `.cargo/mutants.toml` sets `cap_lints = true`,
+which turns lints into warnings in the builds of mutants, in both runs below
+and nowhere else. The weekly summary lists why the remaining ones do not
+compile; a lint in that list would mean that the setting is gone. What is left
+are mutants with a real type error, such as a default value for a type that has none.
+
 - **Pull requests:** the `mutants` job fails if any mutant in the changed code
   survives (missed or timed out). The only way around it is to exclude that
   mutant in `.cargo/mutants.toml` with a `# reason:` comment, typically because
@@ -90,9 +98,11 @@ splits the run (`scripts/weekly_mutants.py`, which explains each step):
    or was cut off, or any mutant of the list has no result or two, it fails
    and says that the run is incomplete and has no score.
 
-Measured on 2026-12-25: 7,963 mutants in 25 shards, 62 minutes from start to
-end, 599 minutes of runner time in all, and the longest shard 49 of the 120
-minutes that it may take. The repository is public, so GitHub bills none of it.
+Measured on 2026-12-25 (part 149): 7,960 mutants in 25 shards, of which 7,079
+compile, 72 minutes from start to end, 676 minutes of runner time in all, and
+the longest shard 63 of the 120 minutes that it may take (sci-rs-fix; the same
+shard took 49 in the run before). The repository is public, so GitHub bills none
+of it.
 
 To run it by hand, on any branch: Actions tab, "Weekly verification", "Run
 workflow", with "Only the mutation run on all code" ticked.

@@ -12,6 +12,13 @@
 # CI jobs pass them). Without that list, the whole workspace's.
 test_workspace = true
 
+# Our lints are errors (Cargo.toml, `-D warnings` in CI), and a mutant that
+# replaces a whole function body leaves its arguments unused. Without this
+# setting such a mutant fails to compile and is never tried (part 149). It
+# applies to the builds of mutants only: every other job keeps the lints as
+# errors.
+cap_lints = true
+
 exclude_re = [
   # puruspe-fix is a verbatim copy of upstream code. FPMIN only feeds the
   # Lentz guards below, so a smaller FPMIN matters only if a guard fires.
@@ -114,6 +121,13 @@ exclude_re = [
   # tolerance. The mutants that make a start NaN or infinite are caught.
   # reason: the start only sets the number of steps; the bracketed solver reaches the same root.
   'crates/puruspe-fix/src/lib\.rs:\d+:\d+: .* in (invbetai_start|invgammp_start)$',
+  # invgammp_start as the constant 1, the start that it gives anyway where its
+  # guess underflows. Tried by hand on 200,000 random points (seed 14901; a from
+  # 1e-3 to 1e6, p from 1e-300 to 1 - 1e-16), the 2,619 where the two differ most
+  # against mpmath: the worst error is 7.6e-13 with the mutant and 7.0e-13
+  # without it, and the mutant is the worse one at 1,333, so neither is better.
+  # reason: the start only sets the number of steps; the bracketed solver reaches the same root.
+  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace invgammp_start -> f64 with 1\.0$',
   # The remaining survivors in the two solvers, tried the same way (no
   # verdict changes on the grid or the 6,000 random points). Columns as in
   # both functions, which share the solver's layout:
@@ -545,6 +559,16 @@ exclude_re = [
   # as stated at the top of this group).
   # reason: changes only the starting value; the solver converges to the same root.
   'crates/statrs-fix/src/function/beta\.rs:\d+:\d+: .* in inv_beta_reg_start$',
+  # The whole start as a constant, and the whole bound on it (odds, whose own
+  # operators are excluded above). Tried by hand on 120,000 random points of
+  # inv_beta_reg and as many of the F quantile (seed 14902; shapes from 1e-3 to
+  # 1e8, p from 1e-323 to 1 - 1e-16): no result is lost, and at most 14 move by
+  # more than 2e-13. Against mpmath, at the 150 points with shapes below 300
+  # where each of the six differs most, the worst error is 3.4e-12 with and
+  # without them (4e-14 to 1.4e-13 for odds), and they are the worse ones at 70
+  # to 88 of the 150, so neither is better.
+  # reason: changes only the starting value; the solver converges to the same root.
+  'crates/statrs-fix/src/function/beta\.rs:\d+:\d+: replace (inv_beta_reg_start|inv_beta_reg_lower::odds) -> f64 with (0\.0|-?1\.0)$',
   # Student's t and F with an overflowing df + x^2 or d1 x + d2. This branch
   # is reached only when beta_reg_small_x does not apply, so a shape is above
   # 9e136. For t, df + x^2 overflows only far in the tails (|x| above 1e146,
