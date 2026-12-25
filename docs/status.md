@@ -3719,6 +3719,15 @@ _Updated at the end of every session. Start here._
     **Off the grid** (seeds 11800 to 11810): about 48,000 points; no failure outside the ranges that the findings give, and none of xsf's `wofz`, `polygamma` or `logsumexp`. **Gap total 914.6 to 917.6:** `loggamma` 0 to 3.0 (269); no other row moved. **Left open:** branches |k| >= 2 and
     the branch cuts themselves (no rule is missing, no row asks); `polygamma` right next to its zeros, where SciPy is far off (psi^(10)(-999.5) by a factor of 3.6e17) and xsf and scirs2-special are right at the 6 points tried. The crates
     logaddexp and logsumexp are for part 120. No patch was written and nothing went to any other project; next finding number 270, next question 27.
+  - **Part 119** ([PR #153](https://github.com/traderhall757-arch/rust-sci-verify/pull/153)): rubato's resampler, by the answer to question 3, which is a rule now (`docs/conventions.md`, "Resampling by a filter of the crate's own"). **The limit: 8e-8 of full scale,**
+    from the documentation of rubato's filter and not from its results. rubato gives no figure in decibels, but it names the window (squared Blackman-Harris) and how the cutoff is chosen, and that fixes the filter's highest sidelobe, 7.65e-8 (-142 dB) at every length, which is also the largest error
+    in its passband (computed with sine integrals, tested). **Datasets:** `resample_bandlimited` (490 points: tones under a Gaussian, inside the documented passband; 12 pairs of rates up and down, chunks of 300 and 1024, input, output or both fixed, FFT sizes odd and even, clips of 700 to 5,000 samples,
+    at most 20 frames each) and `resample_length` (440 points: the number of frames, exact, every ordered pair of 11 usual rates). Second routes: the sampling theorem (the signal rebuilt from its samples alone) and the definition of the count. SciPy's column is `resample_poly` with the documented
+    filter, right at every point, worst 2.8e-8. **Crate:** new `crates/check-rubato` (rubato 5.1.1, MIT OR Apache-2.0), `Fft::new` with `process_all`: 381 of 490 clips right (worst 2.6e-8, the smallest error of a wrong one 0.016) and 424 of 440 lengths.
+    **Finding 098 approved** (high, 104 points): with an odd FFT size the whole clip is shifted by up to half a sample, for example in the README's case, 44100 to 48000 Hz in chunks of 1024. **New, both approved:** 270 (low, 16 points; the length part of the old draft): one frame too many for whole numbers of blocks,
+    48001 for one second of 44100 to 48000 Hz; 271 (high, 5 points): with a fixed output size `process_all` can leave up to one FFT block of the clip's end unread, the last 293 samples in a quarter of all lengths from 44100 to 48000 Hz. **Off the grid** (seeds 11901 to 11904): 24,000 clips, every frame; the
+    three causes explain every failure, and with the first and third corrected all are within the limit (worst 7.8e-8). **Gap total unchanged, 917.6:** `resample` and `resample_poly` are now verified wrong. **Left open:** `f32`; the other windows and block sizes of `Fft::new_custom`;
+    the asynchronous resamplers (`Async`, where the loop of 271 left 3 samples unread in 1 of 596 clips tried); filters shorter than 32 or longer than 2048, for which rubato documents nothing. No patch was written (098, 270 and 271 are in no part yet; 134, the remaining smaller crates, would fit) and nothing went to any other project; next finding number 272, next question 27.
 
 ## Next
 
@@ -3806,7 +3815,7 @@ _Updated at the end of every session. Start here._
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
      small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; the owner picked its rules on 2026-12-25 (questions 18 to 24, "Decisions recorded"). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so are part 148 (the weekly full mutation run) and part 117, the wrap-up of Milestone 12 (see above, "Milestone 12 in sum"). Part 149 (the mutants that don't compile) is **done**. Part 118, the first of
      Milestone 13 (parts 118 to 125, from the
-     owner's answers of 2026-12-24), is **done** too. **Next:** part 119 (rubato's resampler), the rest of Milestone 13, then Milestones 14 (parts 126 to
+     owner's answers of 2026-12-24), is **done** too, and so is part 119 (rubato's resampler). **Next:** part 120 (less used crates), the rest of Milestone 13, then Milestones 14 (parts 126 to
      135, with part 150 before part 131) and 15 (parts 136 to 142).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
@@ -3966,7 +3975,7 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 27.
      **in force since part 118**.
   3. **rubato's resampler** gets a dataset with a limit from its filter's
      documented accuracy, never from rubato's own results, so that draft finding
-     098 can be settled. A conventions change, in part 119.
+     098 can be settled. A conventions change, **in force since part 119** (`docs/conventions.md`, "Resampling by a filter of the crate's own").
   4. **The gap score** keeps judging each function by its most downloaded crate,
      with the right crate named next to the gap in `docs/gap-map.md`.
   5. **The held statrs patch** takes in the functions found wrong since it was

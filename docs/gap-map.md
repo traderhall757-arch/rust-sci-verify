@@ -2521,3 +2521,24 @@ axis, `loggamma` of a complex argument, `lambert_w` around its branch point, `po
 - **xsf is the crate to use for all five.** scirs2-stats's `logsumexp` is right at the 286 points too.
 - **`polygamma` right next to a zero** is left out by the rule, but the crates are right there as well where it was tried: xsf 0.8.0 and scirs2-special give
   psi^(10)(-999.5) = -3.6e-25, where SciPy gives -1.3e-7.
+
+## Part 119: rubato's resampler
+
+Part 119 (Milestone 13) built the dataset that draft finding 098 waited for, by the owner's answer to question 3: `resample_bandlimited` (490 points, band-limited clips) with a limit of
+8e-8 of full scale from the filter that rubato documents, and `resample_length` (440 points, the number of frames). The rule is in `docs/conventions.md`, "Resampling by a filter of the crate's own".
+
+### Effect on the scores
+
+| Row | Packages | Before | Now |
+|---|---|---|---|
+| `resample_poly` | 6 | gap 3, 9.0, spot check wrong (098, draft), next `dataset` | gap 3, 9.0, dataset here, crate wrong (098, 270, 271), next `fix (verified)` |
+| `resample` | 5 | gap 3, 7.5, spot check wrong (098, draft), next `dataset` | gap 3, 7.5, dataset here, crate wrong (098, 270, 271), next `fix (verified)` |
+
+- **The total stays 917.6,** and so do the ranks: the verdicts of part 63b are confirmed, not changed. 104 rows, worth 860.0, have the next step `fix (verified)` (102 and 843.5 before). No signal row waits for a dataset any more.
+- rubato is wrong at 109 of the 490 clips (104 shifted by a fraction of a sample, 098; 5 without their end, 271) and at 16 of the 440 lengths (270, one frame too many). Everywhere else it keeps the accuracy that its filter promises, worst 2.6e-8.
+
+### What to use
+
+- **rubato is right with even FFT sizes** (`fft_size_in()` and `fft_size_out()` tell) and a fixed input or both sides fixed: 44100 to 48000 Hz in chunks of 2048 with both sides fixed, but not in chunks of 1024.
+  From 11025, 22050, 44100 or 88200 Hz to 48000 Hz and its multiples and halves, cut the clip to ceil(n fs_out / fs_in) frames.
+- For the exact definitions of SciPy: sci-rs's `resample` (145) and scirs2-signal's `resample_poly` (146, 248, 256) are wrong in their releases and right with the held patches.
