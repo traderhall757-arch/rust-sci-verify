@@ -3540,6 +3540,27 @@ _Updated at the end of every session. Start here._
     length that windowfunctions's iterator reports is wrong after its first value (finding 129, "Notes"); one of welch-sde's own
     documentation tests aborts on Rust 1.97, before and after the patch, because of a chart crate. Nothing went to
     any other project; next finding number 253, next question 17.
+  - **Part 143** ([PR #142](https://github.com/traderhall757-arch/rust-sci-verify/pull/142)): what was left of scirs2-signal, in the same
+    patch (its file has a new name). **Fixed in full:** 252 (`bessel` and its band filters: all 40 points of the new dataset `bessel`
+    failed, now none, worst 9.8e-15). **New findings, all high, approved and fixed too:** 253 (`kaiser_bessel_derived`, wrong at all 32
+    points of its new dataset), 254 (`periodogram`, `welch`, `stft` and `spectrogram`, wrong at all 245 points of the datasets
+    `periodogram` and `welch` that they can take), 255 (`parallel_savgol_filter`, half a window late, 8 of 8) and 256 (`resample_poly`
+    takes `up` samples for each of the documented zero crossings and not max(up, down), so when downsampling by 16 it lets through 57% of a
+    tone that the new rate cannot hold). **Finding 254 is more than the card said:** the old copy of `detrend` is the smallest of its faults. The
+    densities are 2 n times too small, the Nyquist bin is missing, power is at the wrong frequency for every length that is
+    not a power of two (091's cause), the times of `stft` are half a segment late, and
+    `sysid::estimate_frequency_response` panics for every even segment length, because it reads the missing bin. All of it is fixed, since the
+    three functions would have stayed wrong at every point otherwise. **Off the grid** (seeds 14301 to 14308): 550 windows, 2,000 filters, 4,500 spectra, 24 long
+    signals, 600 smoothed and 1,000 resampled signals and 300 frequency responses against mpmath, exact fractions or SciPy: the fix is
+    wrong at one, a window with beta 624 whose error of 1.25e-13 SciPy has too (the release: 550, 2,000, 4,500, 5, 536,
+    920 and 300). scirs2-signal's own unit tests pass (1,880, of them 12 new in this part, none
+    changed but one of this patch's own). **Choices made here:** the spectral windows stay symmetric and `stft` unscaled, which are conventions;
+    `kaiser_bessel_derived` refuses odd lengths and the periodic form, as SciPy does; the patch's changes to `estimate_frequency_response` have no
+    copy in the fix crate and are tested by a unit test in the patch and the random check. **What users notice:** see `fixes/README.md`; most of all, densities
+    are other numbers, so thresholds on them need new values. No existing dataset, tolerance or gap changed (total 932.6). **Leads, not taken
+    up:** 15 other files still call the FFT without a length (finding 091); the private `kaiser_bessel_derived` of
+    `window::applications::filter_design` (finding 253, "Notes"); `get_window_simd_ultra` returns NaN for one sample (finding 254, "Notes"); `ellip` and the
+    root finders of part 114. Nothing went to any other project; next finding number 257, next question 17.
 
 ## Next
 
@@ -3625,7 +3646,7 @@ _Updated at the end of every session. Start here._
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
-     small signal crates) are **done**. **Next:** parts 143 to 145, then part 116.
+     small signal crates) are **done**, and so is part 143 (the rest of scirs2-signal). **Next:** parts 144 and 145, then part 116.
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
      135) and 15 (parts 136 to 142).

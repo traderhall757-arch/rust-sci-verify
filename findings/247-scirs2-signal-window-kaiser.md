@@ -42,7 +42,7 @@ Output:
 
 ## Fix
 
-Part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not
+Part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch), held, not
 submitted (rule 8). `window::kaiser` calls the window of finding 092, whose I0 the patch
 computes to full precision. Either sign of beta is accepted, as before (I0 is even). Checked as
 `scirs2_signal_fix::window::kaiser` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)):
@@ -61,7 +61,5 @@ all 27 points pass (26 failed), worst 5.6e-16.
 - Off-grid (step 4; scratch scan): every length from 2 to 100, symmetric and periodic, at beta 8.6,
   and 500 random cases (numpy `default_rng(24701)`, beta 10^u with u uniform in -3..2.8): wrong at all
   698, the first sample 0 at all 698, the samples inside at most 3.8e-8 off.
-- A lead, not a finding: `kaiser_bessel_derived` (`src/window/kaiser.rs:95`, also a name of
-  `get_window`) starts from this window and then takes cosine sums where the definition takes
-  running sums: `kaiser_bessel_derived(4, 8.6, true)` is [0.688, 0, 0, 0], SciPy's is
-  [0.036, 0.999, 0.999, 0.036]. No dataset covers it and the patch does not fix it.
+- `kaiser_bessel_derived` (`src/window/kaiser.rs:95`, also a name of `get_window`), which starts from this window,
+  is wrong by itself: [finding 253](253-scirs2-signal-kaiser-bessel-derived.md), fixed in part 143.

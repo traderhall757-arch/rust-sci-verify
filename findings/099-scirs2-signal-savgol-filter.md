@@ -67,7 +67,7 @@ extension; `interp` = exact polynomial fit of the edge windows).
 
 ## Fix
 
-Milestone 12, part 113 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not
+Milestone 12, part 113 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch), held, not
 submitted (rule 8). `savgol_coeffs` computes the weights for every window, order,
 derivative, spacing and position from the polynomials that are orthonormal on the
 window's samples (Gram-Schmidt done twice: Forsythe 1957; their derivatives at other
@@ -89,8 +89,7 @@ to 6, and wrong at the highest). `savgol_coeffs` by itself, 300 random cases wit
 `pos` anywhere in the window (`default_rng(11303)`): the release is wrong at 288, the
 fix at none (worst 2.6e-15 of the largest weight).
 
-Not in the patch: even windows, which SciPy allows and the crate still refuses, and
-`parallel_filtering_v2::parallel_savgol_filter`, a separate function (see "Notes").
+Not in the patch: even windows, which SciPy allows and the crate still refuses.
 
 ## Notes
 
@@ -110,11 +109,8 @@ Not in the patch: even windows, which SciPy allows and the crate still refuses, 
 - Gap-map row `scipy.signal.savgol_filter` (wrong).
 - Seen in part 113: with mode wrap and a signal shorter than half the window the release
   returns fewer values than it got (2 for the signal [1, 2, 3] with window 9 and order 2).
-- A lead, not a finding: the crate has a second Savitzky-Golay filter,
-  `parallel_savgol_filter` of `parallel_filtering_v2` (also exported at the top level). Its
-  weights are right, but it applies them to the samples before each output, so the result is
-  half a window late: with window 5 and order 2 an impulse at sample 5 comes out centred on
-  sample 7. Its documentation doesn't mention the delay.
+- The crate has a second Savitzky-Golay filter, `parallel_savgol_filter` of `parallel_filtering_v2`, whose result is half a
+  window late: [finding 255](255-scirs2-signal-parallel-savgol.md), fixed in part 143.
 - Dataset (part 85): `reference/data/savgol_filter.jsonl`, 11 (window, polyorder, deriv,
   delta) configurations in all five modes on 21 decimals, plus three on a ramp (70 points).
   The crate fails 60: every one of the causes above shows, and also the identity filter

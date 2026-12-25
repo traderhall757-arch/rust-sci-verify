@@ -43,7 +43,7 @@ cubic's poles [-0.5, 0.5, 0.25]. Rebuilding the cubic from the crate's roots giv
 
 ## Fix
 
-Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not submitted (rule 8). `tf_to_zpk` uses `application::find_polynomial_roots`,
+Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch), held, not submitted (rule 8). `tf_to_zpk` uses `application::find_polynomial_roots`,
 which finding 249 describes: the eigenvalues of the balanced companion matrix, refined where that is safe. Leading coefficients
 below 1e-15, which are all those of a narrow filter's numerator, are no longer dropped, and the gain
 comes from the first coefficient that is not 0. Fixed in full: checked as `scirs2_signal_fix::filter::transform::tf_to_zpk`

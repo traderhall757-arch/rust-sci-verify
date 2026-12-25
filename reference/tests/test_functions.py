@@ -8169,7 +8169,56 @@ def test_window_scipy_agrees_at_every_point():
             assert _within_rule_c(got, ref, scales(*args)["w"], spec.tolerance), (spec.name, args)
 
 
-def test_window_parameters_are_the_crate_defaults():
+def test_kaiser_bessel_derived_scale_bounds_scipy():
+    spec, worst = functions.KAISER_BESSEL_DERIVED, 0.0
+    grid = spec.grid()
+    assert len(grid) == len(set(grid)) == 32
+    for args in grid:
+        with mpmath.workdps(50):
+            ref = [to_f64(v) for v in spec.mpmath_fn(*map(mpmath.mpf, args))]
+        scales = spec.scale_fn(*args)["w"]
+        got = zip(spec.scipy_fn(*args), ref, scales, strict=True)
+        worst = max(worst, *(abs(v - r) / max(abs(r), s) for v, r, s in got))
+    assert worst <= 2.0**-48, worst / 2.0**-53
+    assert spec.tolerance == 1e-13
+
+
+def test_kaiser_bessel_derived_matches_an_integral_route():
+    # I0(t) = (1/pi) int_0^pi exp(t cos u) du instead of mpmath.besseli, the squares summed from
+    # the other end (w_i^2 + w_(i + M/2)^2 = 1, the Princen-Bradley condition), and beta = 0, where
+    # w_i^2 = (i + 1) / (M/2 + 1).
+    with mpmath.workdps(30):
+        for m, beta in functions.KAISER_BESSEL_DERIVED.grid():
+            w = functions._mp_kaiser_bessel_derived(m, beta)
+            half = int(m) // 2
+            assert len(w) == 2 * half
+            assert w == w[::-1]
+            if beta == 0:
+                assert all(
+                    close(w[i] ** 2, mpmath.mpf(i + 1) / (half + 1), 25) for i in range(half)
+                )
+            if m > 16:
+                continue
+            args = [
+                beta * mpmath.sqrt(1 - (mpmath.mpf(2 * i) / half - 1) ** 2) for i in range(half + 1)
+            ]
+            nodes = mpmath.linspace(0, mpmath.pi, 5)
+            k = [mpmath.quad(lambda u, t=t: mpmath.exp(t * mpmath.cos(u)), nodes) for t in args]
+            for i in range(half):
+                assert close(1 - w[i] ** 2, mpmath.fsum(k[i + 1 :]) / mpmath.fsum(k), 20)
+                assert close(w[i] ** 2 + w[i + half] ** 2, mpmath.mpf(1), 25)
+
+
+def test_kaiser_bessel_derived_finding_values():
+    # 253: the reference values, and the crate's fail.
+    with mpmath.workdps(50):
+        w = [to_f64(v) for v in functions._mp_kaiser_bessel_derived(4, 8.6)]
+    assert w == [0.03645507165884399, 0.999335292957448, 0.999335292957448, 0.03645507165884399]
+    scales = functions._kaiser_bessel_derived_scales(4.0, 8.6)["w"]
+    assert not _within_rule_c([0.6876110400749931, 0.0, 0.0, 0.0], w, scales, 1e-13)
+    with pytest.raises(ValueError):
+        functions._mp_kaiser_bessel_derived(5, 8.6)
+
     # scirs2-signal's get_window fixes these (window/mod.rs); the grid uses them.
     assert functions._KAISER_BETA == 8.6
     assert functions._GAUSSIAN_STD == 1.0
@@ -8868,6 +8917,7 @@ def _scipy_errors(spec):
         ("CHEBY2", {}),
         ("CHEBY2_BAND", {}),
         ("CHEBY1", {}),
+        ("BESSEL", {}),
         ("FIRWIN", {}),
         ("TF2ZPK", {"k": 0.0}),
         ("FREQZ", {}),
@@ -9005,6 +9055,32 @@ def test_chebyshev_band_and_type_1_filters_have_their_magnitude():
                     assert abs(got - want) <= mpmath.mpf(10) ** -20 * max(want, 1e-30), (n, x)
                     if x in wn:
                         assert close(got, mpmath.mpf(10) ** (-mpmath.mpf(ripple) / 10), 20)
+
+
+def test_bessel_response_is_that_of_the_reverse_bessel_polynomial():
+    # H(s) = theta(0) / theta(size s) at the prototype's frequency for s, with theta from its
+    # recurrence theta_n = (2n - 1) theta_(n - 1) + s^2 theta_(n - 2), which needs no root.
+    def theta(n, s):
+        previous, current = mpmath.mpf(1), s + 1
+        for k in range(2, n + 1):
+            previous, current = current, (2 * k - 1) * current + s**2 * previous
+        return current
+
+    with mpmath.workdps(50):
+        for n, wn, code in functions.BESSEL.grid():
+            order, btype = int(n), functions._BTYPES[int(code)]
+            b, a = (
+                [c.v for c in part]
+                for part in functions._bessel_parts(mpmath.mpf(n), list(wn), code)
+            )
+            size = mpmath.root(mpmath.fac2(2 * order - 1), order)
+            edges = [_analog_frequency(mpmath.mpf(w), False) for w in wn]
+            for x in _FILTER_TEST_F:
+                ratio = _band_ratio(btype, _analog_frequency(mpmath.mpf(x), False), edges)
+                want = abs(theta(order, 0) / theta(order, mpmath.mpc(0, size * ratio))) ** 2
+                got = _mag2(b, a, mpmath.mpf(x), False)
+                assert abs(got - want) <= mpmath.mpf(10) ** -20 * max(want, 1e-30), (n, wn, code)
+            assert all(abs(r) < 1 for r in _companion_roots([mpmath.re(c) for c in a]))
 
 
 def _closed_window(name, n):
@@ -9170,7 +9246,7 @@ def test_iirnotch_identities():
 def test_filter_design_grids_have_the_described_sizes():
     sizes = {
         "BUTTER": 112, "IIRFILTER": 112, "CHEBY2": 144, "FIRWIN": 204,
-        "CHEBY2_BAND": 24, "CHEBY1": 48,
+        "CHEBY2_BAND": 24, "CHEBY1": 48, "BESSEL": 40,
         "TF2ZPK": 41, "FREQZ": 16, "IIRNOTCH": 42,
     }  # fmt: skip
     for name, size in sizes.items():
@@ -9942,6 +10018,44 @@ def test_resampling_findings_fail_rule_c():
         crate = [1.0006061735537775, 1.0006061735537775, 1.0006061735537775]
         assert _rule_c(crate[0], ref[0], s[0]) <= t
         assert max(map(_rule_c, crate[1:], ref[1:3], s[1:3])) > t
+
+
+def test_scirs2_signal_findings_254_to_256_fail_rule_c():
+    t = 1e-13
+    with mpmath.workdps(50):
+        # 254: a cosine with period 3, whose power is at 1/3 with the density n/2 = 3.
+        x = (1.0, -0.5, -0.5, 1.0, -0.5, -0.5)
+        f, psd = map(_doubles, functions._mp_periodogram([mpmath.mpf(v) for v in x], 0, 1))
+        assert f == [0.0, 1 / 6, 1 / 3, 0.5]
+        assert max(abs(p - w) for p, w in zip(psd, [0.0, 0.0, 3.0, 0.0], strict=True)) < 1e-40
+        scales = functions._periodogram_scales(x, 0.0, 1.0)["psd"]
+        crate = [0.0, 0.01865480209038361, 0.13888888888888887]
+        assert _rule_c(crate[1], psd[1], scales[1]) > t
+        assert _rule_c(crate[2], psd[2], scales[2]) > t
+        # 255: an impulse, whose output is centered on it; the crate's is two samples later.
+        x = tuple(35.0 * (i == 5) for i in range(12))
+        args = (5.0, 2.0, 0.0, 1.0, 0.0, 0.0, x)
+        ref = _doubles(functions._mp_savgol_filter(*args))
+        assert ref == [0, 0, 0, -3, 12, 17, 12, -3, 0, 0, 0, 0]
+        scales = functions._savgol_filter_scales(*args)["y"]
+        crate = [0.0] * 5 + [-2.9999999999999973, 12.0, 16.999999999999996, 12.0]
+        crate += [-2.9999999999999973, 0.0, 0.0]
+        assert max(map(_rule_c, crate, ref, scales)) > t
+        # 256: downsampling by 8; the crate's filter has 10 samples on each side instead of 80.
+        for x, crate, want in [
+            ((1.0,), [0.13292237049060895], [0.1250831935330283]),
+            (
+                tuple(map(float, range(1, 10))),
+                [1.7118715591693507, 3.9752123058106705],
+                [2.2397107043503515, 4.249208737922907],
+            ),
+        ]:
+            ref = _doubles(functions._mp_resample_poly([mpmath.mpf(v) for v in x], 1, 8))
+            assert ref == want
+            second = _doubles(_resample_poly_upfirdn(x, 1, 8))
+            assert np.allclose(ref, second, rtol=1e-15, atol=0)
+            scales = functions._resample_poly_scales(x, 1.0, 8.0)["y"]
+            assert min(map(_rule_c, crate, ref, scales)) > t
 
 
 # Convolution and correlation (part 87): the datasets' route is the exact

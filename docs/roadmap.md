@@ -156,11 +156,9 @@ crate's authors (rule 8 in `CLAUDE.md`).
 - **114** (done): scirs2-signal filter design (114, 123, 124, 125, 249, 250, 251)
 - **115** (done): the small crates find_peaks, welch-sde, butterworth, scirs2-stats
   and windowfunctions (093, 094, 097, 128, 129)
-- **143:** what is left of scirs2-signal, in the same patch: `kaiser_bessel_derived` (finding
-  247, "Notes"); the old copy of `detrend` inside `welch`, `periodogram` and `stft`; and two leads of part
-  113, `parallel_savgol_filter`, whose output comes half a window late (finding 099, "Notes"), and
-  the default filter of `resample_poly`, which is too short for strong downsampling (finding 146, "Notes"); and
-  `bessel`, with its band filters (finding 252)
+- **143** (done): what was left of scirs2-signal, in the same patch: `bessel` (252), `kaiser_bessel_derived` (253),
+  `periodogram`, `welch`, `stft` and `spectrogram` with the old copy of `detrend` and more (254),
+  `parallel_savgol_filter` (255) and the filter length of `resample_poly` (256)
 - **144:** the weekly job tries new releases of the 9 check crates that it skips now, sci-rs,
   statrs and four scirs2 crates among them (`docs/status.md`, "Part 111")
 - **145:** sci-rs `zscore` (106), in the sci-rs patch

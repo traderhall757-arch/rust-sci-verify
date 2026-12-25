@@ -48,7 +48,7 @@ mpmath: H = B(e^-jw)/A(e^-jw) summed at 50 and 100 digits; the closed forms in b
 
 ## Fix
 
-Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not submitted (rule 8). `evaluate_transfer_function` sums c_k e^(-jwk)
+Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch), held, not submitted (rule 8). `evaluate_transfer_function` sums c_k e^(-jwk)
 for both polynomials, and is infinite only where the denominator is exactly 0 and the numerator is not. Fixed in
 full: checked as `scirs2_signal_fix::filter::analysis::frequency_response` and
 `filter::application::evaluate_transfer_function` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)), all 16 filters pass (10 failed), worst 5.9e-17.

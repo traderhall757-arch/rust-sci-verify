@@ -12,8 +12,13 @@
 //! `findings/247-scirs2-signal-window-kaiser.md`,
 //! `findings/248-scirs2-signal-resample-poly-cutoff.md`,
 //! `findings/249-scirs2-signal-find-polynomial-roots.md`,
-//! `findings/250-scirs2-signal-cheby1.md` and
-//! `findings/251-scirs2-signal-butter-bands.md`.
+//! `findings/250-scirs2-signal-cheby1.md`,
+//! `findings/251-scirs2-signal-butter-bands.md`,
+//! `findings/252-scirs2-signal-bessel.md`,
+//! `findings/253-scirs2-signal-kaiser-bessel-derived.md`,
+//! `findings/254-scirs2-signal-spectral-estimates.md`,
+//! `findings/255-scirs2-signal-parallel-savgol.md` and
+//! `findings/256-scirs2-signal-resample-poly-length.md`.
 //!
 //! The patch changes:
 //! - [`hilbert::hilbert`]: gives `scirs2_fft`'s `fft` and `ifft` the signal's
@@ -23,13 +28,18 @@
 //!   tukey, kaiser and lanczos in [`window::families`].
 //! - [`window::kaiser`](fn@window::kaiser), the release's second Kaiser window: calls the
 //!   first.
+//! - [`window::kaiser_bessel_derived`]: the running sums of the definition.
 //! - [`detrend::detrend`]: sums by halves (pairwise summation) instead of from left to
 //!   right. [`detrend::detrend_axis`] calls it for every row or column.
 //! - [`savgol::savgol_coeffs`] and [`savgol::savgol_filter`]: the weights come from
 //!   orthonormal polynomials for every window, order, derivative and position, instead of from
 //!   rounded tables and a singular system; the signal is extended as its mode says.
-//! - [`resampling::resample_poly`]: every output uses its own taps, and the cutoff is no longer
-//!   raised to 0.01.
+//! - [`parallel_filtering_v2::parallel_savgol_filter`]: centered on each sample, with fitted ends.
+//! - [`resampling::resample_poly`]: every output uses its own taps, the cutoff is no longer
+//!   raised to 0.01, and the filter has the documented length when downsampling too.
+//! - [`spectral::legacy::periodogram`], [`spectral::legacy::welch`], [`spectral::legacy::stft`] and
+//!   [`spectral::legacy::spectrogram`]: the scale and every bin of a one-sided density, transforms of
+//!   the length that was asked for, the detrending above, and the times of the segments.
 //! - [`filter::application::evaluate_transfer_function`], and with it
 //!   [`filter::analysis::frequency_response`]: sums powers of e^(-jw) from the first
 //!   coefficient, and is infinite only where the denominator is 0.
@@ -38,7 +48,8 @@
 //!   [`filter::analysis::check_filter_stability`], [`filter::analysis::find_poles_zeros`] and
 //!   [`filter::application::minimum_phase`] use it; the last also keeps the magnitude now.
 //! - [`filter::fir::firwin`]: the middle tap, the sign of the highpass filter, and a gain of 1.
-//! - [`filter::iir::chebyshev`] and [`filter::iir::butterworth::butter_bandpass_bandstop`]: the
+//! - [`filter::iir::chebyshev`], [`filter::iir::bessel`] and
+//!   [`filter::iir::butterworth::butter_bandpass_bandstop`]: the
 //!   prototypes, the gain, and one function that maps a prototype to each filter type.
 //!
 //! The module paths follow scirs2-signal's. Its error type, the windows that the patch does
@@ -56,15 +67,16 @@
 //! documentation); I0 from DLMF 10.25.2 and 10.40.1; pairwise summation (Higham
 //! 1993); orthonormal polynomials on a grid (Forsythe 1957) and their derivatives elsewhere
 //! (Brubeck, Nakatsukasa and Trefethen 2021); the analog prototypes and the bilinear map as
-//! stated by SciPy's documentation; balancing (Parlett and Reinsch 1969), the double-shift QR
+//! stated by SciPy's documentation; the reverse Bessel polynomials (Thomson 1949); balancing (Parlett and Reinsch 1969), the double-shift QR
 //! algorithm (Francis 1961 and 1962) and the rounding error of Horner's rule (Adams 1967).
 //!
 //! **Verified accuracy** (`reports/scirs2-signal-fix-0.1.0.md`, every point of
 //! the datasets right): the error relative to max(|value|, scale), with the
 //! scale of each dataset's header, is at most 1e-15, for `hilbert` and
-//! `minimum_phase` 2e-15. CI
+//! `minimum_phase` 2e-15 and for `bessel` 2e-14. CI
 //! keeps each below its bound in `crates/check-scirs2-signal/src/fix.rs`. Off the
-//! grid: findings 091, 092, 099, 114, 123, 124, 125, 127, 146 and 248 to 251, "Fix".
+//! grid: findings 091, 092, 099, 114, 123, 124, 125, 127, 146 and 248 to 256, "Fix". The patch also
+//! changes `sysid::estimate_frequency_response`, which has no copy here (finding 254).
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
@@ -79,6 +91,8 @@
 pub mod detrend;
 pub mod filter;
 pub mod hilbert;
+pub mod parallel_filtering_v2;
 pub mod resampling;
 pub mod savgol;
+pub mod spectral;
 pub mod window;

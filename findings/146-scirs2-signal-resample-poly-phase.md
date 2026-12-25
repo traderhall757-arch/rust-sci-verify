@@ -45,7 +45,7 @@ down 2: [0.7869469014848792, 3.2377033668843485, 4.65899515931582, 7.64247176484
 
 ## Fix
 
-Milestone 12, part 113 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not
+Milestone 12, part 113 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch), held, not
 submitted (rule 8). Each output adds up the input samples times the taps at their distance on
 the upsampled grid, which is the polyphase sum of the definition; the second routine that
 ran only when the first gave 0 is gone. Fixed in full: checked as
@@ -88,9 +88,6 @@ release's bits. 20 more with factors up to 441, 44,100 to 48,000 Hz among them
   downsample convolution). Second opinion (step 3): SciPy is within 0.85 * 2^-53 of
   max(|r|, s) at every point (`test_resampling_scipy_within_the_tolerance_reason`).
 - Gap-map row `scipy.signal.resample_poly` (fail).
-- A lead, not a finding (seen in part 113): the crate's own default filter has 10 taps per
-  side for each unit of `up`, whatever `down` is, where SciPy takes 10 max(up, down). For strong
-  downsampling it is too short to remove what the new rate can't hold: with the default
-  configuration 55% of a tone at 1.5 times the new limit is left at 1/16 and 19% at 1/8, against
-  0.01% with `filter_half_length` set to 10 `down`. It is a choice of filter, so the patch leaves it alone;
-  setting `filter_half_length` avoids it.
+- The filter is too short for downsampling, with the crate's default configuration and with any other:
+  [finding 256](256-scirs2-signal-resample-poly-length.md), fixed in part 143. The check of the release therefore gives it
+  10 max(up, down) / up zero crossings to get SciPy's filter, the check of the fix 10.

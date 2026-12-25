@@ -5,9 +5,9 @@ use scirs2_signal::resampling::{ResamplingConfig, ResamplingQuality, design_anti
 
 /// `signal` at `up / down` times its rate, by a polyphase filter, as
 /// `scipy.signal.resample_poly(signal, up, down, window=h)` with h the filter that `config`
-/// describes: 2 half `up` + 1 taps (after dividing `up` and `down` by their greatest common
-/// divisor), a windowed sinc with the cutoff `config.cutoff / max(up, down)`. SciPy's own filter
-/// is the cutoff 1, a Kaiser window with beta 5 and half = 10 max(up, down) / up.
+/// describes: 2 half max(`up`, `down`) + 1 taps (after dividing `up` and `down` by their greatest
+/// common divisor), a windowed sinc with the cutoff `config.cutoff / max(up, down)`. SciPy's own
+/// filter is the cutoff 1, a Kaiser window with beta 5 and half = 10.
 ///
 /// Within 1e-15 of the reference on `resample_poly`, relative to max(|value|, scale), and
 /// within 3e-15 on 1,818 random signals with factors up to 441 (findings 146 and 248, "Fix").
@@ -43,7 +43,7 @@ pub fn resample_poly(
     let default_config = ResamplingConfig::default();
     let cfg = config.unwrap_or(&default_config);
 
-    // Determine filter length
+    // Determine filter length, in samples of the lower of the two rates on each side
     let filter_half = cfg.filter_half_length.unwrap_or_else(|| match cfg.quality {
         ResamplingQuality::Draft => 4,
         ResamplingQuality::Standard => 10,
@@ -53,7 +53,7 @@ pub fn resample_poly(
 
     // Design anti-aliasing filter at the lower of the two rates
     let cutoff = (cfg.cutoff / p.max(q) as f64).min(1.0);
-    let filter_len = 2 * filter_half * p.max(1) + 1;
+    let filter_len = 2 * filter_half * p.max(q) + 1;
     let filter = design_anti_alias_filter(filter_len, cutoff, cfg.window)?;
 
     // Scale filter for upsampling gain

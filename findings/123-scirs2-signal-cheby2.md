@@ -58,7 +58,7 @@ the stopband edge is exactly 10^(-40/20). SciPy 1.18.1 agrees with these coeffic
 
 ## Fix
 
-Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not submitted (rule 8). The poles come from asinh(1/eps) / N, odd orders have
+Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch), held, not submitted (rule 8). The poles come from asinh(1/eps) / N, odd orders have
 no zero at infinity among the finite ones, and the gain is the prototype's (`scipy.signal.cheb2ap`). All four filter types go through
 one function, `design_from_prototype`, shared with `cheby1` (finding 250) and the Butterworth bands
 (finding 251). Fixed in full: checked as `scirs2_signal_fix::filter::iir::chebyshev::cheby2` and

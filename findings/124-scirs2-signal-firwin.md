@@ -44,7 +44,7 @@ ideal centre tap is (1/pi) times the integral of 1 over [0, 0.3 pi], which is 0.
 
 ## Fix
 
-Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not submitted (rule 8). The middle tap is wc for the lowpass and 1 - wc for the
+Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch), held, not submitted (rule 8). The middle tap is wc for the lowpass and 1 - wc for the
 highpass filter, and the signs of the highpass gain alternate from the middle, as in SciPy. The taps are always scaled to the gain
 1 (at 0, or at the Nyquist frequency). A highpass filter of even length is now an error ("A highpass filter needs an odd number of
 taps"), as in SciPy. Fixed in full: checked as `scirs2_signal_fix::filter::fir::firwin` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)), all 204

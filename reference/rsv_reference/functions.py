@@ -15090,6 +15090,88 @@ GET_WINDOW = Spec(
 )
 
 
+_KBD_SCALE = (
+    "the size of each Kaiser sample (get_window's scale, with the slope in its argument) carried "
+    "through the sums, the quotient and the square root by the rounding-size rule of the filter "
+    "designs (the class _Sized). A sound double evaluation errs by a small multiple of 2^-53 "
+    "times this (tested)"
+)
+
+
+def _kbd_parts(m, beta) -> list["_Sized"]:
+    """The window, from the Kaiser window of m/2 + 1 points and its running sums."""
+    if m != int(m) or m < 2 or m % 2:
+        raise ValueError(f"kaiser_bessel_derived: bad length {m}")
+    half = int(m) // 2
+    beta = mpmath.mpf(beta)
+    samples = []
+    for i in range(half + 1):
+        # sqrt(1 - x^2) at x = 2 i/half - 1, whose square is rational
+        t = beta * mpmath.sqrt(mpmath.mpf(4 * i * (half - i)) / half**2)
+        v = mpmath.besseli(0, t) / mpmath.besseli(0, beta)
+        samples.append(_Sized(v, v * (1 + t * mpmath.besseli(1, t) / mpmath.besseli(0, t))))
+    sums = [samples[0]]
+    for x in samples[1:]:
+        sums.append(sums[-1] + x)
+    rising = [(x / sums[-1]).sqrt() for x in sums[:-1]]
+    return rising + rising[::-1]
+
+
+def _mp_kaiser_bessel_derived(m, beta):
+    return [x.v for x in _kbd_parts(m, beta)]
+
+
+def _kaiser_bessel_derived_scales(m: float, beta: float):
+    with mpmath.workdps(30):
+        return {"w": [float(x.s) for x in _kbd_parts(m, beta)]}
+
+
+def _sc_kaiser_bessel_derived(m: float, beta: float):
+    return list(sg.windows.kaiser_bessel_derived(int(m), beta))
+
+
+def _kaiser_bessel_derived_grid() -> list[tuple]:
+    return [
+        (float(m), beta)
+        for m in (2, 4, 6, 8, 10, 16, 32, 64)
+        for beta in (0.0, 2.0, _KAISER_BETA, 14.0)
+    ]
+
+
+KAISER_BESSEL_DERIVED = Spec(
+    name="kaiser_bessel_derived",
+    description=(
+        "Kaiser-Bessel derived window (scipy.signal.windows.kaiser_bessel_derived(M, beta)): "
+        "with k the symmetric Kaiser window of M/2 + 1 points, k_i = I0(beta sqrt(1 - x^2)) / "
+        "I0(beta) at x = 4 i / M - 1, sample i < M/2 is sqrt((k_0 + ... + k_i) / (k_0 + ... + "
+        "k_(M/2))), and the second half is the first in reverse. Defined for even M only. Output: "
+        "the window w"
+    ),
+    inputs=("m", "beta"),
+    outputs=("w",),
+    scale_formulas=(
+        (
+            "w",
+            _KBD_SCALE,
+        ),
+    ),
+    scale_fn=_kaiser_bessel_derived_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for get_window: with the scale SciPy is within 2^-48 max(|r|, s) on the grid "
+        "(tested), so 1e-13 leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "Lengths 2, 4, 6, 8, 10, 16, 32 and 64, each with beta 0 (running sums of a boxcar), 2, "
+        "the double 8.6 (scirs2-signal's default) and 14"
+    ),
+    grid=_kaiser_bessel_derived_grid,
+    mpmath_fn=_mp_kaiser_bessel_derived,
+    scipy_name="scipy.signal.windows.kaiser_bessel_derived",
+    scipy_fn=_sc_kaiser_bessel_derived,
+)
+
+
 def _hann_args(m, sym) -> tuple[int, bool]:
     length = int(m)
     if length != m or sym not in (0, 1):
@@ -15847,7 +15929,7 @@ WELCH = Spec(
 
 
 # Filter design (roadmap step 3, part 84; rule C in docs/conventions.md): butter,
-# iirfilter, cheby2 (its band filters and cheby1 since part 114), firwin, tf2zpk, freqz
+# iirfilter, cheby2 (its band filters and cheby1 since part 114, bessel since part 143), firwin, tf2zpk, freqz
 # and iirnotch. The references follow
 # SciPy's own definitions (scipy/signal/_filter_design.py and _fir_filter_design.py)
 # step by step in mpmath, from the exact double inputs: the analog prototype
@@ -16533,6 +16615,86 @@ CHEBY1 = Spec(
     mpmath_fn=_mp_cheby1,
     scipy_name="scipy.signal.cheby1",
     scipy_fn=_sc_cheby1,
+)
+
+
+# Bessel (scipy.signal.bessel, norm "phase", output 'ba').
+
+
+def _sz_besselap(n: int) -> tuple[list, list, _Sized]:
+    """scipy.signal.besselap(N, norm="phase"): the roots of the reverse Bessel polynomial
+    theta(s) = sum_k (2N - k)! / (2^(N - k) k! (N - k)!) s^k, divided by theta(0)^(1/N), so
+    that the product of their magnitudes is 1; no zeros, gain 1."""
+    theta = [
+        mpmath.factorial(2 * n - k)
+        / (mpmath.mpf(2) ** (n - k) * mpmath.factorial(k) * mpmath.factorial(n - k))
+        for k in range(n, -1, -1)
+    ]
+    size = mpmath.root(theta[-1], n)
+    roots = mpmath.polyroots(theta, maxsteps=500, extraprec=300)
+    # The one real root of an odd order has an imaginary residue
+    tiny = mpmath.mpf(10) ** (-mpmath.mp.dps + 5)
+    roots = [mpmath.mpc(mpmath.re(r), 0) if abs(mpmath.im(r)) <= tiny else r for r in roots]
+    return [], [_Sized(r / size) for r in roots], _Sized(mpmath.mpf(1))
+
+
+def _bessel_parts(n, wn, btype):
+    n, wn, btype, _ = _filter_args(n, wn, btype, 0)
+    return _sz_zpk2tf(*_sz_iirfilter(n, wn, btype, False, _sz_besselap(n)))
+
+
+def _mp_bessel(n, wn, btype):
+    b, a = _bessel_parts(n, wn, btype)
+    return _mp_doubles(b), _mp_doubles(a)
+
+
+def _bessel_scales(n: float, wn: tuple[float, ...], btype: float):
+    with mpmath.workdps(30):
+        b, a = _bessel_parts(mpmath.mpf(n), list(wn), btype)
+        return {"b": _sizes(b), "a": _sizes(a)}
+
+
+def _sc_bessel(n: float, wn: list[float], btype: float):
+    b, a = sg.bessel(int(n), _sc_wn(wn), btype=_BTYPES[int(btype)])
+    return list(b), list(a)
+
+
+def _bessel_grid() -> list[tuple]:
+    return [
+        (float(n), wn, float(code))
+        for code, wn in enumerate(((0.3,), (0.3,), (0.2, 0.4), (0.2, 0.4)))
+        for n in range(1, 11)
+    ]
+
+
+BESSEL = Spec(
+    name="bessel",
+    description=(
+        "Bessel digital filter design, scipy.signal.bessel(N, Wn, btype, output='ba', "
+        "norm='phase'): the prototype besselap(N) (poles: the roots of the reverse Bessel "
+        "polynomial theta(s) = sum_k (2N - k)! / (2^(N - k) k! (N - k)!) s^k divided by "
+        "theta(0)^(1/N), no zeros, gain 1), moved to the band by lp2lp/lp2hp/lp2bp/lp2bs_zpk at "
+        "4 tan(pi Wn/2), bilinear_zpk with fs = 2, zpk2tf. Outputs: b and a, highest power "
+        "first (N + 1 coefficients each, 2N + 1 for bandpass and bandstop)"
+    ),
+    inputs=("n", "wn", "btype"),
+    outputs=("b", "a"),
+    scale_formulas=(("b", _SIZE_RULE), ("a", _SIZE_RULE)),
+    scale_fn=_bessel_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for butter: with the rounding size as the scale SciPy is within 2^-48 "
+        "max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "Orders 1 to 10; lowpass and highpass with the edge Wn 0.3, bandpass and bandstop with "
+        "[0.2, 0.4] (units of the Nyquist frequency). Band types coded 0 lowpass, 1 highpass, 2 "
+        "bandpass, 3 bandstop"
+    ),
+    grid=_bessel_grid,
+    mpmath_fn=_mp_bessel,
+    scipy_name="scipy.signal.bessel",
+    scipy_fn=_sc_bessel,
 )
 
 
@@ -23653,8 +23815,8 @@ ALL: tuple[Spec, ...] = (
     IQR, IQR_OFFSET, MODE, NORM_MOMENT, NORM_INTERVAL, T_MOMENT, T_INTERVAL,
     MULTIVARIATE_NORMAL_LOGPDF, MULTIVARIATE_NORMAL_LOGPDF_NEAR,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
-    FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
-    BUTTER, IIRFILTER, CHEBY2, CHEBY2_BAND, CHEBY1, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
+    FIND_PEAKS, ARGRELMAX, GET_WINDOW, KAISER_BESSEL_DERIVED, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
+    BUTTER, IIRFILTER, CHEBY2, CHEBY2_BAND, CHEBY1, BESSEL, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, CONVOLVE, CORRELATE, FFTCONVOLVE,
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
