@@ -160,6 +160,7 @@ jobs:
           name: mutants-planned
           path: planned.json
           if-no-files-found: error
+          retention-days: 7
       - name: Build the dependencies once, for the cache that the shards use
         run: cargo test -q --workspace --locked --config=profile.dev.opt-level=1 --no-run
 
@@ -192,6 +193,7 @@ jobs:
           name: mutants-shard-${{ strategy.job-index }}
           path: ${{ runner.temp }}/mutants/*.json
           if-no-files-found: error
+          retention-days: 7
 
   mutants-full:
     # always(): when a shard fails or runs out of time, this job must still
