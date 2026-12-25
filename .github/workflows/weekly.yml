@@ -170,6 +170,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      max-parallel: 15 # GitHub runs 20 jobs at a time; the rest is for pull requests
       matrix:
         include: ${{ fromJSON(needs.mutants-plan.outputs.shards) }}
     steps:

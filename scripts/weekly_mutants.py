@@ -51,8 +51,10 @@ CARGO_CONFIG = "--config=profile.dev.opt-level=1"
 # so that an endless mutant is caught instead of timing out.
 WATCHDOG_SECS = 12
 
-# Mutants per shard. One takes 3 to 4 s on GitHub's runners (docs/guardrails.md),
-# so a shard needs about 30 of the 120 minutes that the workflow allows it.
+# Mutants per shard. One takes 3 to 6 s on GitHub's runners, at worst 13 s
+# (sci-rs-fix), so a shard needs 20 to 90 of the 120 minutes that the workflow
+# allows it. More shards of fewer mutants would only wait for a free runner:
+# GitHub runs 20 jobs at a time.
 SHARD_SIZE = 400
 
 CAUGHT, MISSED, TIMEOUT, UNVIABLE = "CaughtMutant", "MissedMutant", "Timeout", "Unviable"
