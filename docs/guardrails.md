@@ -100,7 +100,9 @@ splits the run (`scripts/weekly_mutants.py`, which explains each step):
 
 Measured on 2026-12-25 (part 149): 7,960 mutants in 25 shards, of which 7,079
 compile, 72 minutes from start to end, 676 minutes of runner time in all, and
-the longest shard 63 of the 120 minutes that it may take. The repository is public, so GitHub bills none of it.
+the longest shard 63 of the 120 minutes that it may take (sci-rs-fix; the same
+shard took 49 in the run before). The repository is public, so GitHub bills none
+of it.
 
 To run it by hand, on any branch: Actions tab, "Weekly verification", "Run
 workflow", with "Only the mutation run on all code" ticked.
