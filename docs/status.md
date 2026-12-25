@@ -3584,6 +3584,19 @@ _Updated at the end of every session. Start here._
     2026-12-21, so there has been no weekly score since 2026-12-07 (it took 13 minutes then); and adopting both releases in a pull request of its own. `polygamma`, `inv_boxcox` and `wofz` are rows of the gap
     map scored on xsf 0.7.0 (18.0 of 932.6 together). No finding, dataset, tolerance or gap changed (total 932.6). Nothing went
     to any other project; next finding number 257, next question 18.
+  - **Part 145** ([PR #144](https://github.com/traderhall757-arch/rust-sci-verify/pull/144)): `zscore` in the sci-rs patch, which stays one patch (its file
+    has a new name). **Fixed in full:** 106 (21 of 65 points of `zscore` and 40 of 69 of `zscore_offset` failed, now none, worst 1.9e-16; SciPy fails 48
+    of them). **The same fault in four more functions**, fixed with it and written into finding 106: `mean`, `variance`, `stdev` and `autocorr`,
+    which had the code that `zscore` uses. Values are scaled by a power of 2, sums are compensated (Kahan 1965), and what a rounded mean lacks is taken off the
+    deviations (Chan, Golub and LeVeque 1983). **Off the grid** (seeds 14501 to 14514): 21,836 samples against exact integer arithmetic, ordinary, far from 0, of every
+    size, constant, nearly constant, with an outlier and long: `zscore`, `variance`, `stdev` and `autocorr` wrong at none (the release: 8,791, 4,589, 6,031 and
+    6,801), `mean` at one whose sum overflows (248). Ordinary data did not get worse: worst error 3.0e-16, before 1.8e-14. 4,000 samples in single precision: none wrong. sci-rs's own
+    suite passes with the patch (66 unit tests, 6 of them new in this part, none changed). **How `stdev`, `variance` and `mean` are checked:** no dataset holds them, so
+    `crates/check-sci-rs/src/fix.rs` judges the scores that follow from them against `zscore` and `zscore_offset`; `autocorr` has no copy in the fix crate and is tested by
+    unit tests in the patch and the random check. **What users notice:** see `fixes/README.md`; constant data give NaN, and the four functions that need deviations take 4 to 8
+    times as long (about 10 ns more per value). No finding number used, no dataset, tolerance or gap changed (total 932.6). **Leads, not taken up** (finding 106, "Fix"): `mean`
+    overflows where a plain sum does; `rmssd`, `rms_fast32` and `autocorr_fast32` square without a scale; `median` of an even number of values near the largest
+    double overflows. `docs/roadmap.md` has part 146 now (owner, 2026-12-25). Nothing went to any other project; next finding number 257, next question 18.
 
 ## Next
 
@@ -3669,7 +3682,7 @@ _Updated at the end of every session. Start here._
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
-     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal) and part 144 (the weekly job tries every checked crate). **Next:** part 145, then part 116.
+     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). **Next:** part 116, then parts 146 (what is left of finding 091; owner, 2026-12-25) and 117.
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
      135) and 15 (parts 136 to 142).

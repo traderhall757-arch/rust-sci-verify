@@ -1,15 +1,17 @@
-From 9dc3a07eb448ffc5b7d38f68f33dd510d8aeeced Mon Sep 17 00:00:00 2001
+From fef9d142beb3d4dd0b29d09041a2ba0cf2175256 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 24 Dec 2026 19:13:21 +0000
-Subject: [PATCH] Fix resample's middle bin, b/a lengths and lfilter_zi of a
- pure gain
+Subject: [PATCH] Fix resample, b/a lengths, lfilter_zi and zscore
 
 This patch fixes silently wrong values in `resample`, a panic (debug) or
 write out of bounds (release) in `lfilter_zi_dyn` and `companion_dyn`, and
 the length of the b, a coefficients from `iirfilter_dyn` and `butter_dyn`.
-It also adds `try_sosfiltfilt_dyn`, which returns an error where
-`sosfiltfilt_dyn` panics. No existing function signature changes. The fixes are written from the definitions
-below; no code is copied from any library.
+It also fixes `zscore`, and with it `mean`, `variance`, `stdev` and
+`autocorr`, for data far from 0, long, constant, very large or very small.
+And it adds `try_sosfiltfilt_dyn`, which returns an error where
+`sosfiltfilt_dyn` panics. No existing function signature changes. The fixes
+are written from the definitions and papers named below; no code is copied
+from any library.
 
 ## resample
 
@@ -66,6 +68,37 @@ the same values everywhere else. `sosfiltfilt_dyn` stays as it is, and its
 documentation now says when it panics; both take the padding from one
 private function.
 
+## zscore, mean, variance, stdev and autocorr
+
+The mean was a plain running sum, and the deviations from it were squared as
+they are. So
+
+- the scores of data far from 0 compared with their spread lost digits: the
+  rounded mean shifts every score (`zscore(&[1e8, 1e8 + 1., 1e8 + 10.])` was
+  off by 1e-9), and in long samples the rounding errors of the sum add up
+  (6e-5 off for 100,000 values near 1e8);
+- the squares of values below about 1e-154 or above about 1e154 underflow or
+  overflow: infinite scores, or 0 for every value;
+- in constant data the rounding error of the mean was divided by itself, so
+  that every score was 1 or -1 (ten times 0.1), where `scipy.stats.zscore`
+  gives NaN (0 / 0).
+
+`mean` now adds with Kahan's compensated sum (Commun. ACM 8, 1965), also for
+integers, where it is the plain sum. `zscore`, `variance`, `stdev` and
+`autocorr`, which had the last two faults and the errors of the mean, share
+one computation of the deviations: the values times a power of 2 that brings
+the largest to about 1 (exact), a mean corrected by the mean of the
+deviations from it, and what a rounded mean still lacks taken off each
+deviation (the corrected two-pass algorithm; Chan, Golub and LeVeque, The
+American Statistician 37, 1983).
+
+What users notice: constant data give NaN for each score and for `autocorr`,
+and exactly 0 for `variance` and `stdev`. Ordinary data give the same scores
+within their last digits. `zscore`, `stdev`, `variance` and `autocorr` go
+through the (cloned) iterator five or six times instead of two to four, and
+take about 10 ns more per value (14 instead of 4 for `zscore` on one machine);
+`mean` 2 ns more. `mean` still overflows where the plain sum does.
+
 ## Checks
 
 On reference points computed with mpmath (50 and 100 digits), 0.4.1 is
@@ -75,14 +108,18 @@ after the patch at none. The same holds for 4,000 random resamplings and
 with exact fractions; where 0.4.1 was right, the results are the same bits.
 `try_sosfiltfilt_dyn` is right at all 17 points of its set, 2 of them
 errors, and on 4,000 random filters and signals compared with SciPy, half of
-them too short. Regression tests are added for each function.
+them too short. `zscore` was wrong at 61 of 134 reference points and is right
+at all, and on 21,800 random samples compared with exact integer arithmetic
+its error is at most 3e-16 of |z| + mean |z|. Regression tests are added for
+each function.
 ---
- src/linalg/companion.rs               |  26 +++++-
- src/signal/filter/design/iirfilter.rs |  83 +++++++++++++++++-
- src/signal/filter/lfilter_zi.rs       |  27 ++++--
- src/signal/filter/sosfiltfilt.rs      | 120 ++++++++++++++++++++++++--
- src/signal/resample.rs                |  98 +++++++++++++++++----
- 5 files changed, 321 insertions(+), 33 deletions(-)
+ src/linalg/companion.rs               |  26 ++-
+ src/signal/filter/design/iirfilter.rs |  83 ++++++++-
+ src/signal/filter/lfilter_zi.rs       |  27 ++-
+ src/signal/filter/sosfiltfilt.rs      | 120 +++++++++++-
+ src/signal/resample.rs                |  98 ++++++++--
+ src/stats.rs                          | 254 +++++++++++++++++++++++---
+ 6 files changed, 547 insertions(+), 61 deletions(-)
 
 diff --git a/src/linalg/companion.rs b/src/linalg/companion.rs
 index 1abbd37..6e4948a 100644
@@ -598,6 +635,351 @@ index 9296c1d..8f8bb83 100644
      #[test]
      fn can_resample_to_exact_number() {
          // Randomly generate 1000 vectors of length (10,1000)
+diff --git a/src/stats.rs b/src/stats.rs
+index 79cc737..5e2c214 100644
+--- a/src/stats.rs
++++ b/src/stats.rs
+@@ -105,11 +105,37 @@ where
+     }
+ }
+ 
++/// The sum of `values` and their number. The rounding error of each addition
++/// is taken off the next value (Kahan, "Further remarks on reducing truncation
++/// errors", Commun. ACM 8, 1965), so that errors do not add up in long
++/// signals. Integers have no rounding error, and give the plain sum.
++fn compensated_sum<T, I>(values: I) -> (T, usize)
++where
++    T: Num + Copy,
++    I: Iterator<Item = T>,
++{
++    let mut count = 0;
++    let (mut plain, mut sum, mut error) = (T::zero(), T::zero(), T::zero());
++    for value in values {
++        plain = plain + value;
++        let corrected = value - error;
++        let next = sum + corrected;
++        error = (next - sum) - corrected;
++        sum = next;
++        count += 1;
++    }
++    // An infinite sum has no error to take off, and turns into NaN here.
++    (if sum == sum { sum } else { plain }, count)
++}
++
+ ///
+ /// Compute the mean of the signal, `y`
+ ///
+ /// Return the mean and the number of points averaged
+ ///
++/// The sum is compensated, so that its rounding errors do not add up in long
++/// signals.
++///
+ /// ```
+ /// use approx::assert_relative_eq;
+ /// use sci_rs::stats::mean;
+@@ -131,9 +157,7 @@ where
+     YI: Iterator,
+     YI::Item: Borrow<F>,
+ {
+-    let (sum, count) = y.fold(Default::default(), |acc: (F, usize), yi| {
+-        (acc.0 + *yi.borrow(), acc.1 + 1)
+-    });
++    let (sum, count) = compensated_sum(y.map(|yi| *yi.borrow()));
+     if count > 0 {
+         (sum / F::from(count).unwrap(), count)
+     } else {
+@@ -141,11 +165,76 @@ where
+     }
+ }
+ 
++/// The largest whole number `e` with `2^e <= |v|`, for a finite `v` other than 0.
++fn exponent<F: Float>(v: F) -> i32 {
++    let (mantissa, exponent, _) = v.integer_decode();
++    exponent as i32 + 63 - mantissa.leading_zeros() as i32
++}
++
++/// What the deviations of a sample from its mean need, for a sample of any
++/// size and at any distance from 0. The values are multiplied by `scale`, a
++/// power of 2 that brings the largest to about 1, so that no square
++/// overflows or underflows and nothing is rounded. A rounded mean is off by
++/// up to a unit in its last place, which is a lot for a sample far from 0, so
++/// the mean of the deviations from it is taken off as well (the corrected
++/// two-pass algorithm; Chan, Golub and LeVeque, "Algorithms for computing the
++/// sample variance", The American Statistician 37, 1983).
++struct Centered<F> {
++    scale: F,
++    /// The mean, times `scale`: a rounded value and what it lacks.
++    mean: F,
++    correction: F,
++    /// The mean square of the deviations.
++    variance: F,
++    count: usize,
++}
++
++impl<F: Float> Centered<F> {
++    fn new<YI>(y: YI) -> Self
++    where
++        YI: Iterator + Clone,
++        YI::Item: Borrow<F>,
++    {
++        let (largest, count) = y.clone().fold((F::zero(), 0), |(largest, count), yi| {
++            (largest.max(yi.borrow().abs()), count + 1)
++        });
++        let power = (-exponent(largest)).min(exponent(F::max_value()));
++        let n = F::from(count).unwrap();
++        let mut centered = Self {
++            scale: (F::one() + F::one()).powi(power),
++            mean: F::zero(),
++            correction: F::zero(),
++            variance: F::zero(),
++            count,
++        };
++        let mean_deviation = |centered: &Self| {
++            compensated_sum(y.clone().map(|yi| centered.deviation(*yi.borrow()))).0 / n
++        };
++        // The second step corrects the last places, so that the mean of equal
++        // values is that value and every deviation is 0.
++        for _ in 0..2 {
++            centered.mean = centered.mean + mean_deviation(&centered);
++        }
++        centered.correction = mean_deviation(&centered);
++        let squares = y.map(|yi| centered.deviation(*yi.borrow()).powi(2));
++        centered.variance = compensated_sum(squares).0 / n;
++        centered
++    }
++
++    /// The deviation of a value of the sample from the mean, times `scale`.
++    fn deviation(&self, value: F) -> F {
++        value * self.scale - self.mean - self.correction
++    }
++}
++
+ ///
+ /// Compute the variance of the signal, `y`
+ ///
+ /// Return the variance and the number of points averaged
+ ///
++/// Accurate also for a signal far from 0 compared with its spread, and 0 for
++/// a constant one.
++///
+ /// ```
+ /// use approx::assert_relative_eq;
+ /// use sci_rs::stats::variance;
+@@ -164,17 +253,9 @@ where
+     YI: Iterator + Clone,
+     YI::Item: Borrow<F>,
+ {
+-    let (avg, n) = mean(y.clone());
+-    let sum: F = y
+-        .map(|f| {
+-            let delta = *f.borrow() - avg;
+-            delta * delta
+-        })
+-        .sum::<F>();
+-    if n > 0 {
+-        (sum / F::from(n).unwrap(), n)
+-    } else {
+-        Default::default()
++    match Centered::new(y) {
++        Centered { count: 0, .. } => Default::default(),
++        c => (c.variance / c.scale / c.scale, c.count),
+     }
+ }
+ 
+@@ -183,6 +264,8 @@ where
+ ///
+ /// Return the standard deviation and the number of points averaged
+ ///
++/// Accurate also where the variance is too large or too small for `F`.
++///
+ /// ```
+ /// use approx::assert_relative_eq;
+ /// use sci_rs::stats::stdev;
+@@ -200,9 +283,9 @@ where
+     YI: Iterator + Clone,
+     YI::Item: Borrow<F>,
+ {
+-    match variance(y) {
+-        (_, 0) => Default::default(),
+-        (v, n) => (v.sqrt(), n),
++    match Centered::new(y) {
++        Centered { count: 0, .. } => Default::default(),
++        c => (c.variance.sqrt() / c.scale, c.count),
+     }
+ }
+ 
+@@ -210,6 +293,8 @@ where
+ /// Autocorrelate the signal `y` with lag `k`,
+ /// using 1/N formulation
+ ///
++/// A constant signal has no autocorrelation (0 / 0), and gives NaN.
++///
+ /// <https://www.itl.nist.gov/div898/handbook/eda/section3/autocopl.htm>
+ ///
+ pub fn autocorr<YI, F>(y: YI, k: usize) -> F
+@@ -218,16 +303,13 @@ where
+     YI: Iterator + Clone,
+     YI::Item: Borrow<F>,
+ {
+-    let (avg, n) = mean(y.clone());
+-    let n = F::from(n).unwrap();
+-    let (var, _) = variance(y.clone());
+-    let autocovariance: F = y
++    let centered = Centered::new(y.clone());
++    let n = F::from(centered.count).unwrap();
++    let products = y
+         .clone()
+         .zip(y.skip(k))
+-        .map(|(fi, fik)| (*fi.borrow() - avg) * (*fik.borrow() - avg))
+-        .sum::<F>()
+-        / n;
+-    autocovariance / var
++        .map(|(fi, fik)| centered.deviation(*fi.borrow()) * centered.deviation(*fik.borrow()));
++    compensated_sum(products).0 / n / centered.variance
+ }
+ 
+ ///
+@@ -358,6 +440,9 @@ where
+ ///
+ /// <https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.zscore.html>
+ ///
++/// The scores do not depend on the size of the values or on their distance
++/// from 0. A constant sample has no scores (0 / 0), and gives NaN for each value.
++///
+ /// # Arguments
+ ///
+ /// * `y` - An array of floating point values
+@@ -389,9 +474,9 @@ where
+     YI: Iterator + Clone,
+     YI::Item: Borrow<F>,
+ {
+-    let mean = mean(y.clone()).0;
+-    let standard_deviation = stdev(y.clone()).0;
+-    y.map(move |yi| ((*yi.borrow() - mean) / standard_deviation))
++    let centered = Centered::new(y.clone());
++    let standard_deviation = centered.variance.sqrt();
++    y.map(move |yi| centered.deviation(*yi.borrow()) / standard_deviation)
+ }
+ 
+ ///
+@@ -506,4 +591,117 @@ mod tests {
+         let result = 2 + 2;
+         assert_eq!(result, 4);
+     }
++
++    /// The scores of [0, 1, 10], which has mean 11 / 3 and variance 182 / 9:
++    /// (3 x - 11) / sqrt(182).
++    #[cfg(feature = "std")]
++    fn scores_of_0_1_10() -> [f64; 3] {
++        [-11., -8., 19.].map(|v: f64| v / 182f64.sqrt())
++    }
++
++    #[cfg(feature = "std")]
++    fn scores(y: &[f64]) -> Vec<f64> {
++        zscore(y.iter()).collect()
++    }
++
++    #[cfg(feature = "std")]
++    #[test]
++    fn zscore_does_not_depend_on_size_or_offset() {
++        let max = f64::MAX / 10.;
++        for scale in [5e-324, 1e-300, 1e-160, 1., -1., 1e160, 1e300, max] {
++            let y = [0., scale, 10. * scale];
++            for (z, expected) in scores(&y).into_iter().zip(scores_of_0_1_10()) {
++                assert_relative_eq!(z, expected * scale.signum(), max_relative = 1e-15);
++            }
++            // Of the subnormal values only the digits that such a value has.
++            let sd: f64 = stdev(y.iter()).0;
++            let expected = scale.abs() * (182f64 / 9.).sqrt();
++            assert_relative_eq!(sd, expected, max_relative = 1e-15, epsilon = 5e-324);
++        }
++        for offset in [-1e15, 1e4, 1e8, 1e12] {
++            let y = [offset, offset + 1., offset + 10.];
++            for (z, expected) in scores(&y).into_iter().zip(scores_of_0_1_10()) {
++                assert_relative_eq!(z, expected, max_relative = 1e-15);
++            }
++            let var: f64 = variance(y.iter()).0;
++            assert_relative_eq!(var, 182. / 9., max_relative = 1e-15);
++        }
++        // The deviations of the largest values from their mean are larger still.
++        let z = scores(&[f64::MAX, -f64::MAX]);
++        assert_eq!(z, [1., -1.]);
++        assert_eq!(stdev::<_, f64>([f64::MAX, -f64::MAX].iter()).0, f64::MAX);
++    }
++
++    #[cfg(feature = "std")]
++    #[test]
++    fn zscore_of_long_samples() {
++        let y: Vec<f64> = (0..70_000).map(|i| 1e8 + (i % 7) as f64).collect();
++        for (i, z) in scores(&y).into_iter().enumerate() {
++            assert_relative_eq!(z, (i % 7) as f64 / 2. - 1.5, epsilon = 1e-15);
++        }
++        assert_eq!(mean(y.iter()), (100_000_003., 70_000));
++        assert_eq!(variance(y.iter()), (4., 70_000));
++        assert_eq!(stdev(y.iter()), (2., 70_000));
++        // One value that is one unit in the last place larger than the rest:
++        // -1 / sqrt(n - 1) for the rest and sqrt(n - 1) for this one.
++        let mut y = vec![0.1f64; 10_001];
++        y[0] = f64::from_bits(0.1f64.to_bits() + 1);
++        let z = scores(&y);
++        assert_relative_eq!(z[0], 100., max_relative = 1e-15);
++        assert_relative_eq!(z[1], -0.01, max_relative = 1e-15);
++        // In single precision a plain sum of 0.1 is off in the third digit.
++        assert_eq!(mean([0.1f32; 1_000_000].iter()), (0.1, 1_000_000));
++    }
++
++    #[cfg(feature = "std")]
++    #[test]
++    fn constant_samples_have_no_scores() {
++        for value in [0., 0.1, -7., 1e8 + 0.1, 5e-324, 1e-200, 1e200, f64::MAX] {
++            for n in [1, 3, 6, 10, 49, 10_000] {
++                let y = vec![value; n];
++                assert!(scores(&y).iter().all(|z| z.is_nan()), "{value} {n}");
++                assert_eq!(variance(y.iter()), (0., n));
++                assert_eq!(stdev(y.iter()), (0., n));
++                assert!(autocorr::<_, f64>(y.iter(), 1).is_nan(), "{value} {n}");
++            }
++        }
++        let none: [f64; 0] = [];
++        assert_eq!(scores(&none).len(), 0);
++        assert!(autocorr::<_, f64>(none.iter(), 0).is_nan());
++    }
++
++    #[cfg(feature = "std")]
++    #[test]
++    fn values_that_are_not_finite_have_no_scores() {
++        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
++            let y = [1., value, 3.];
++            assert!(scores(&y).iter().all(|z| z.is_nan()), "{value}");
++            assert!(stdev::<_, f64>(y.iter()).0.is_nan(), "{value}");
++            // The mean stays what the sum gives.
++            assert_eq!(mean::<_, f64>(y.iter()).0.to_string(), value.to_string());
++        }
++        assert_eq!(mean::<_, f64>([f64::MAX, f64::MAX].iter()).0, f64::INFINITY);
++    }
++
++    #[cfg(feature = "std")]
++    #[test]
++    fn mean_of_integers() {
++        assert_eq!(mean([250u8, 1, 2].iter()), (84, 3));
++        assert_eq!(mean([i32::MAX, i32::MIN, -9].iter()), (-3, 3));
++    }
++
++    #[cfg(feature = "std")]
++    #[test]
++    fn autocorr_does_not_depend_on_size_or_offset() {
++        // The deviations of 0, 1, 2, 5 are -2, -1, 0, 3, their squares add up
++        // to 14 and the products at lag 1 to 2, at lag 2 to -3, at lag 3 to -6.
++        let expected = [1., 2. / 14., -3. / 14., -6. / 14., 0.];
++        for (scale, offset) in [(1., 0.), (1., 1e8), (1e-200, 0.), (1e200, 0.)] {
++            let y = [0., 1., 2., 5.].map(|v: f64| offset + scale * v);
++            for (k, r) in expected.into_iter().enumerate() {
++                let got: f64 = autocorr(y.iter(), k);
++                assert_relative_eq!(got, r, epsilon = 1e-15);
++            }
++        }
++    }
+ }
 -- 
 2.43.0
 

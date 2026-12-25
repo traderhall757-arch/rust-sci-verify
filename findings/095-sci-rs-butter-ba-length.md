@@ -28,7 +28,7 @@ fn main() {
 
 ## Fix
 
-Milestone 12, part 111 (2026-12-24): [the sci-rs patch](../fixes/sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch),
+Milestone 12, part 111 (2026-12-24): [the sci-rs patch](../fixes/sci-rs/0001-Fix-resample-b-a-lengths-lfilter_zi-and-zscore.patch),
 held, not submitted (rule 8). `iirfilter_dyn` asks `zpk2tf_dyn` for as many
 coefficients as there are poles, plus one, and cuts b to the number of
 zeros plus one. Fixed in full: checked as

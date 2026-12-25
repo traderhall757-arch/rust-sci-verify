@@ -41,7 +41,7 @@ Output (`cargo run`):
 
 ## Fix
 
-Milestone 12, part 111 (2026-12-24): [the sci-rs patch](../fixes/sci-rs/0001-Fix-resample-s-middle-bin-b-a-lengths-and-lfilter_zi.patch),
+Milestone 12, part 111 (2026-12-24): [the sci-rs patch](../fixes/sci-rs/0001-Fix-resample-b-a-lengths-lfilter_zi-and-zscore.patch),
 held, not submitted (rule 8). `resample` keeps the bins 0 to m - m // 2 - 1, which
 includes the middle one for an odd m, and adds the bins num/2 and -num/2
 when it reduces to an even num. Fixed in full: checked as

@@ -115,13 +115,22 @@ fn fourier_resample(p: &Point) -> Outcome {
 /// `scipy.stats.zscore` of `x` repeated `repeats` times: the scores of the
 /// first period, as in the dataset.
 fn standard_scores(p: &Point) -> Outcome {
-    let x = &p.inputs["x"];
+    let sample = repeated(p);
+    first_period(p, zscore(sample.iter()).collect())
+}
+
+/// The sample of a `zscore` point: `x` repeated `repeats` times.
+pub(crate) fn repeated(p: &Point) -> Vec<f64> {
     // A whole number of at most 1e5 (the generator's grid).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let sample = x.repeat(p.scalar("repeats") as usize);
-    let z: Vec<f64> = zscore(sample.iter()).collect();
-    assert_eq!(z.len(), sample.len(), "one score per value");
-    Outcome::Value(vec![z[..x.len()].to_vec()])
+    p.inputs["x"].repeat(p.scalar("repeats") as usize)
+}
+
+/// The scores of the first `x` of [`repeated`], from the scores of all.
+pub(crate) fn first_period(p: &Point, mut z: Vec<f64>) -> Outcome {
+    assert_eq!(z.len(), repeated(p).len(), "one score per value");
+    z.truncate(p.inputs["x"].len());
+    Outcome::Value(vec![z])
 }
 
 /// Per point, for the checks run in child processes: none of these calls
