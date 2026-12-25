@@ -3579,8 +3579,9 @@ _Updated at the end of every session. Start here._
     quad-rs 0.7.0 (committed 0.5.0): every verdict the same. xsf 0.8.0 (committed 0.7.0): 456 expected failures are
     right now, all of findings 134 (`inv_boxcox`), 140 (`wofz`), 141 (`polygamma`, high) and 152 (subnormal `gammainc` and relatives) and 15
     points of 219 (`fdtri`); 22 points of `binom` are newly counted wrong, which is question 17 below. The other 29 reports are identical, byte for byte.
-    @REGEN@
-    **A lead, not taken up:** adopting both releases in a pull request of its own. `polygamma`, `inv_boxcox` and `wofz` are rows of the gap
+    All 287 datasets, rebuilt with NumPy 2.5.5 (committed: 2.5.4; SciPy and mpmath have no newer release), have the same values. No crate is held back.
+    **Leads, not taken up:** the weekly full mutation run (`mutants-full`) was cancelled at its limit of 120 minutes on 2026-12-15 and
+    2026-12-21, so there has been no weekly score since 2026-12-07 (it took 13 minutes then); and adopting both releases in a pull request of its own. `polygamma`, `inv_boxcox` and `wofz` are rows of the gap
     map scored on xsf 0.7.0 (18.0 of 932.6 together). No finding, dataset, tolerance or gap changed (total 932.6). Nothing went
     to any other project; next finding number 257, next question 18.
 
