@@ -3533,7 +3533,10 @@ _Updated at the end of every session. Start here._
     `fixes/README.md`. **For parts 129 and 130:** `fixes/scirs2-stats/` holds one patch, and the files of `crates/scirs2-stats-fix` have the
     paths of the upstream files; add to both. The new fix crates have no exact pins, so they do not hold back
     the weekly job (part 144). The guardrail for fixes also compares `enum` items and methods of impl blocks with a where
-    clause. No dataset, tolerance or gap changed (total 932.6). `bessel` (finding 252) joined part 143 in the roadmap. **Leads, not taken up:** the
+    clause, and can leave a dev-dependency out of the upstream test run (welch-sde's chart crate, which needs system font
+    libraries). **Mutation testing:** the first CI run left 26 of 816 testable mutants (96.8% caught), none of which a test can
+    fail: equal values at a boundary, a Tukey branch that never runs, a factor of 1, and three endless loops. They are excluded with
+    reasons. No dataset, tolerance or gap changed (total 932.6). `bessel` (finding 252) joined part 143 in the roadmap. **Leads, not taken up:** the
     length that windowfunctions's iterator reports is wrong after its first value (finding 129, "Notes"); one of welch-sde's own
     documentation tests aborts on Rust 1.97, before and after the patch, because of a chart crate. Nothing went to
     any other project; next finding number 253, next question 17.

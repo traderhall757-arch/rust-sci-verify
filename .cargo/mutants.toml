@@ -696,4 +696,34 @@ exclude_re = [
   # first coefficient a0 is always 1.
   # reason: equivalent, the check never fires, and x / 1 is x * 1.
   'crates/scirs2-signal-fix/src/filter/iir/mod\.rs:\d+:(35: replace < with (==|<=)|21: replace \|\| with &&|62: replace / with \*) in zpk_to_tf$',
+  # butterworth's gain takes the product of 4 - z over the zeros of the design. They are 0,
+  # or pairs +-i c, so 4 + z gives the same product.
+  # reason: equivalent, the set of zeros is its own mirror image.
+  'crates/butterworth-fix/src/butter\.rs:\d+:71: replace - with \+ in transfer_from_frequency$',
+  # A run of equal values ends where the value changes, so the values beside it are never
+  # equal to it.
+  # reason: equivalent, the values compared are never equal.
+  'crates/find-peaks-fix/src/lib\.rs:\d+:(51|66): replace < with <= in .*get_local_maxima$',
+  # Two peaks at the same position have the distance 0 by either branch, the lower of two
+  # equal values is that value, and so is the higher.
+  # reason: equivalent, same result at the boundary.
+  'crates/find-peaks-fix/src/lib\.rs:\d+:(35: replace > with >= in .*filter_distance|(49|37): replace < with <= in .*calc_prominence)$',
+  # scirs2-stats gives its Tukey window the shape 0.5 everywhere, so the branch for a
+  # shape of at least 1 (a Hann window, line 37) never runs. It is the release's code.
+  # (The line is fixed here and below where the same column holds other mutants, all caught.)
+  # reason: unreachable, no public function takes the shape.
+  'crates/scirs2-stats-fix/src/spectral_density\.rs:37:((33|47|52): replace \* with (\+|/)|(40|62): replace - with (\+|/)|56: replace / with (%|\*)) in window_coefficients$',
+  # Where the Tukey window's taper meets its flat part, the taper is 0.5 (1 - cos(pi)) = 1.
+  # reason: equivalent, same result at the boundary.
+  'crates/scirs2-stats-fix/src/spectral_density\.rs:\d+:(34: replace < with <=|41: replace > with >=) in window_coefficients$',
+  # The frequency k * fs / n: the sampling frequency `fs` is always 1.
+  # reason: equivalent, multiplying and dividing by 1 are the same.
+  'crates/scirs2-stats-fix/src/spectral_density\.rs:(138:64: replace \* with / in periodogram|(216|357):33: replace \* with / in (welch|cross_spectral_density))$',
+  # `start += step` and `index += 1` start at 0: with `*=` they stay there, so the loop
+  # over the segments and the window's iterator never end. Every test that calls them hangs (seen
+  # in CI), which shows as a timeout, not a failure.
+  # reason: the mutant makes the test run hang, so no test can fail it.
+  'crates/scirs2-stats-fix/src/spectral_density\.rs:(201|334):15: replace \+= with \*= in (welch|cross_spectral_density)$',
+  # reason: the mutant makes the test run hang, so no test can fail it.
+  'crates/windowfunctions-fix/src/lib\.rs:\d+:20: replace \+= with \*= in .*::next$',
 ]
