@@ -58,7 +58,7 @@ SciPy 1.18.1 agrees with them to 4.5e-16. The gain at the passband edge is exact
 
 ## Fix
 
-Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not submitted (rule 8). The poles come from
+Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch), held, not submitted (rule 8). The poles come from
 asinh(1/eps) / N, and the gain from the prototype, as in `scipy.signal.cheb1ap`. All four filter types go
 through one function, `design_from_prototype`, which finding 123 uses too. Fixed in full: checked as
 `scirs2_signal_fix::filter::iir::chebyshev::cheby1` and `cheby1_bandpass_bandstop`

@@ -4,15 +4,17 @@
 //! fix must not change anything.
 
 use harness::{Check, Outcome, Point, finish};
-use scirs2_core::ndarray::Array2;
+use scirs2_core::ndarray::{Array1, Array2};
 use scirs2_core::numeric::Complex64;
 use scirs2_signal::detrend::detrend as release_detrend;
 use scirs2_signal::error::SignalResult;
 use scirs2_signal::filter::{self as release_filter, FilterCoefficients, FilterType};
+use scirs2_signal::parallel_filtering_v2::parallel_savgol_filter as release_parallel_savgol_filter;
 use scirs2_signal::resampling::{
     ResamplingConfig, ResamplingQuality, WindowType, resample_poly as release_resample_poly,
 };
 use scirs2_signal::savgol_filter as release_savgol_filter;
+use scirs2_signal::spectral::legacy as release_spectral;
 use scirs2_signal::window as release;
 use scirs2_signal_fix::detrend::{detrend, detrend_axis};
 use scirs2_signal_fix::filter::analysis::{
@@ -22,25 +24,31 @@ use scirs2_signal_fix::filter::application::{
     evaluate_transfer_function, find_polynomial_roots, minimum_phase,
 };
 use scirs2_signal_fix::filter::fir::firwin;
+use scirs2_signal_fix::filter::iir::bessel::{bessel, bessel_bandpass_bandstop};
 use scirs2_signal_fix::filter::iir::butterworth::butter_bandpass_bandstop;
 use scirs2_signal_fix::filter::iir::chebyshev::{
     cheby1, cheby1_bandpass_bandstop, cheby2, cheby2_bandpass_bandstop,
 };
 use scirs2_signal_fix::filter::transform::tf_to_zpk;
 use scirs2_signal_fix::hilbert::hilbert;
+use scirs2_signal_fix::parallel_filtering_v2::parallel_savgol_filter;
 use scirs2_signal_fix::resampling::resample_poly;
 use scirs2_signal_fix::savgol::{savgol_coeffs, savgol_filter};
+use scirs2_signal_fix::spectral::legacy::{periodogram, spectrogram, stft, welch};
 use scirs2_signal_fix::window::families::cosine::{barthann, cosine, nuttall};
 use scirs2_signal_fix::window::families::exponential::{
     kaiser as family_kaiser, sinc_window, tukey,
 };
 use scirs2_signal_fix::window::families::triangular::{bartlett, parzen, triang};
-use scirs2_signal_fix::window::{get_window, get_window_with_params, kaiser};
+use scirs2_signal_fix::window::{
+    get_window, get_window_with_params, kaiser, kaiser_bessel_derived,
+};
 
 use crate::verify::{
-    KAISER_BETA, WINDOWS, butter_bands, cheby1_points, design, fir_window_design, outcome, parts,
-    polyphase_resample, response, savitzky_golay, scipy_filter, window_inputs, window_points,
-    with_gain, zeros_poles_gain,
+    KAISER_BETA, WINDOWS, butter_bands, density, density_inputs, derived_window, design,
+    fir_window_design, outcome, parallel_smoothing, parts, points_with_edges, polyphase_resample,
+    response, savitzky_golay, scipy_filter, scipy_filter_for_the_release, smoothing_points,
+    two_sided_welch, window_inputs, window_points, with_gain, zeros_poles_gain,
 };
 
 /// The dataset's type codes.
@@ -107,6 +115,62 @@ fn filter_by_weights(
             Ok(weights.iter().zip(samples).map(|(w, x)| w * x).sum())
         })
         .collect()
+}
+
+/// `periodogram` from the one segment of `stft` that is the whole signal: its squared magnitudes
+/// over the window's sum of squares, twice for the bins that have a negative frequency.
+fn density_by_stft(p: &Point) -> Outcome {
+    let (x, window, detrend) = density_inputs(p);
+    let n = x.len();
+    let (f, times, rows) = stft(
+        x,
+        None,
+        Some(window),
+        Some(n),
+        Some(0),
+        None,
+        Some(detrend),
+        Some("none"),
+        None,
+    )
+    .expect("a transform");
+    assert_eq!(times, [small(n / 2)]);
+    let power: f64 = get_window(window, n, false)
+        .expect("a window")
+        .iter()
+        .map(|w| w * w)
+        .sum();
+    let psd = rows
+        .iter()
+        .enumerate()
+        .map(|(k, row)| {
+            assert_eq!(row.len(), 1);
+            let sides = if k == 0 || 2 * k == n { 1.0 } else { 2.0 };
+            sides * row[0].norm_sqr() / power
+        })
+        .collect();
+    Outcome::Value(vec![f, psd])
+}
+
+/// `periodogram` from `spectrogram`, which puts half a segment of zeros before the signal: the second
+/// of the segments that start half a segment apart is the signal.
+fn density_by_spectrogram(p: &Point) -> Outcome {
+    let (x, window, detrend) = density_inputs(p);
+    let n = x.len();
+    let (f, times, rows) = spectrogram(
+        x,
+        None,
+        Some(window),
+        Some(n),
+        Some(n - n / 2),
+        None,
+        Some(detrend),
+        None,
+        None,
+    )
+    .expect("a spectrogram");
+    assert_eq!(times, [0.0, small(n / 2), small(n / 2 * 2)]);
+    Outcome::Value(vec![f, rows.iter().map(|row| row[1]).collect()])
 }
 
 /// Every point passes, so no expected failures are listed. The bounds are the
@@ -249,7 +313,7 @@ fn scirs2_signal_fix_matches_reference() {
             dataset: "resample_poly",
             expected: &[],
         }
-        .run(|p| polyphase_resample(p, resample_poly)),
+        .run(|p| polyphase_resample(p, |_, _| scipy_filter(), resample_poly)),
         Check {
             function: "scirs2_signal_fix::filter::analysis::frequency_response",
             dataset: "freqz",
@@ -343,7 +407,7 @@ fn scirs2_signal_fix_matches_reference() {
             dataset: "cheby1",
             expected: &[],
         }
-        .run_on(cheby1_points(1), |p| {
+        .run_on(points_with_edges("cheby1", 1), |p| {
             design(p, |n, t| cheby1(n, p.scalar("rp"), p.inputs["wn"][0], t))
         }),
         Check {
@@ -351,7 +415,7 @@ fn scirs2_signal_fix_matches_reference() {
             dataset: "cheby1",
             expected: &[],
         }
-        .run_on(cheby1_points(2), |p| {
+        .run_on(points_with_edges("cheby1", 2), |p| {
             let (rp, wn) = (p.scalar("rp"), &p.inputs["wn"]);
             design(p, |n, t| cheby1_bandpass_bandstop(n, rp, wn[0], wn[1], t))
         }),
@@ -364,12 +428,80 @@ fn scirs2_signal_fix_matches_reference() {
             let wn = &p.inputs["wn"];
             design(p, |n, t| butter_bandpass_bandstop(n, wn[0], wn[1], t))
         }),
+        Check {
+            function: "scirs2_signal_fix::filter::iir::bessel::bessel",
+            dataset: "bessel",
+            expected: &[],
+        }
+        .run_on(points_with_edges("bessel", 1), |p| {
+            design(p, |n, t| bessel(n, p.inputs["wn"][0], t))
+        }),
+        Check {
+            function: "scirs2_signal_fix::filter::iir::bessel::bessel_bandpass_bandstop",
+            dataset: "bessel",
+            expected: &[],
+        }
+        .run_on(points_with_edges("bessel", 2), |p| {
+            let wn = &p.inputs["wn"];
+            design(p, |n, t| bessel_bandpass_bandstop(n, wn[0], wn[1], t))
+        }),
+        Check {
+            function: "scirs2_signal_fix::window::kaiser_bessel_derived",
+            dataset: "kaiser_bessel_derived",
+            expected: &[],
+        }
+        .run(|p| derived_window(p, kaiser_bessel_derived)),
+        Check {
+            function: "scirs2_signal_fix::spectral::legacy::periodogram",
+            dataset: "periodogram",
+            expected: &[],
+        }
+        .run(|p| {
+            let (x, window, detrend) = density_inputs(p);
+            density(periodogram(
+                x,
+                None,
+                Some(window),
+                None,
+                Some(detrend),
+                None,
+            ))
+        }),
+        Check {
+            function: "scirs2_signal_fix::spectral::legacy::stft",
+            dataset: "periodogram",
+            expected: &[],
+        }
+        .run(density_by_stft),
+        Check {
+            function: "scirs2_signal_fix::spectral::legacy::spectrogram",
+            dataset: "periodogram",
+            expected: &[],
+        }
+        .run(density_by_spectrogram),
+        Check {
+            function: "scirs2_signal_fix::spectral::legacy::welch",
+            dataset: "welch",
+            expected: &[],
+        }
+        .run(|p| two_sided_welch(p, welch)),
+        Check {
+            function: "scirs2_signal_fix::parallel_filtering_v2::parallel_savgol_filter",
+            dataset: "savgol_filter",
+            expected: &[],
+        }
+        .run_on(smoothing_points(), |p| {
+            parallel_smoothing(p, parallel_savgol_filter)
+        }),
     ];
     finish("scirs2-signal-fix", &results);
     for result in &results {
         // The transforms of `hilbert` take other paths on other processors; `minimum_phase` is
-        // checked by the roots of the coefficients that it makes from the roots.
-        let bound = if result.check.dataset == "hilbert"
+        // checked by the roots of the coefficients that it makes from the roots; the poles of
+        // Bessel filters of high order are sensitive roots.
+        let bound = if result.check.function.ends_with("bessel::bessel") {
+            2e-14
+        } else if result.check.dataset == "hilbert"
             || result.check.function.ends_with("minimum_phase")
         {
             2e-15
@@ -406,7 +538,6 @@ fn other_windows_are_those_of_the_release() {
         "poisson",
         "dpss",
         "slepian",
-        "kaiser_bessel_derived",
         "Hamming",
         "no such window",
     ];
@@ -422,7 +553,7 @@ fn other_windows_are_those_of_the_release() {
         }
         compared += 1;
     }
-    assert_eq!(compared, 18);
+    assert_eq!(compared, 17);
     // The changed windows refuse the length 0 and give [1] for 1, as before.
     for name in changed {
         for periodic in [false, true] {
@@ -1023,14 +1154,14 @@ fn large_factors_get_their_own_cutoff() {
         (200, 0.005_003_375_617_898_589),
         (400, 0.002_501_687_837_668_524_2),
     ] {
-        let config = scipy_filter(1, down);
         let one = |y: SignalResult<Vec<f64>>| {
             let y = y.expect("a signal");
             assert_eq!(y.len(), 1);
             y[0] / true_value - 1.0
         };
-        let fix = one(resample_poly(&[1.0], 1, down, Some(&config)));
+        let fix = one(resample_poly(&[1.0], 1, down, Some(&scipy_filter())));
         assert!(fix.abs() <= 3e-15, "{down}: fix {fix:e}");
+        let config = scipy_filter_for_the_release(1, down);
         let release = one(release_resample_poly(&[1.0], 1, down, Some(&config)));
         assert_eq!(
             release.abs() > 0.01,
@@ -1038,10 +1169,10 @@ fn large_factors_get_their_own_cutoff() {
             "{down}: release {release:e}"
         );
     }
-    let y = resample_poly(&[1.0, 2.0], 160, 147, Some(&scipy_filter(160, 147)));
+    let y = resample_poly(&[1.0, 2.0], 160, 147, Some(&scipy_filter()));
     let expected = [1.0006751149639155, 2.0652955029810247, 0.2873825670406204];
     assert!(distance(&y.expect("a signal"), &expected) <= 2e-15);
-    let y = resample_poly(&[1.0], 200, 1, Some(&scipy_filter(200, 1))).expect("a signal");
+    let y = resample_poly(&[1.0], 200, 1, Some(&scipy_filter())).expect("a signal");
     assert_eq!(y.len(), 200);
     assert!((y[100] - 0.6335004972228462).abs() <= 3e-15, "{}", y[100]);
 }
@@ -1081,7 +1212,7 @@ fn the_default_filter_resamples_right() {
     ];
     assert!(distance(&y, &expected) <= 1e-14, "{y:?}");
     let y = resample_poly(&x, 1, 2, Some(&short(1))).expect("a signal");
-    let expected = [0.9592814059057848, 3.9287424603351235, 0.5916168367119842];
+    let expected = [0.19764926196628674, 2.586199297355965, 2.3125543438896328];
     assert!(distance(&y, &expected) <= 1e-14, "{y:?}");
     // A filter of one tap, 1 before the gain `up`: the samples with zeros between them.
     let y = resample_poly(&[1.0, -2.0], 3, 1, Some(&short(0))).expect("a signal");
@@ -1104,8 +1235,8 @@ fn the_default_filter_resamples_right() {
     }
 }
 
-/// Where the release is right (downsampling by a whole factor up to 90, equal factors)
-/// the fix gives its bits, with every window; both refuse the same inputs.
+/// Where the release is right (downsampling by a whole factor up to 90, with a filter as long as
+/// documented; equal factors) the fix gives its bits, with every window; both refuse the same inputs.
 #[test]
 fn whole_downsampling_is_that_of_the_release() {
     let long = long_signal();
@@ -1123,7 +1254,11 @@ fn whole_downsampling_is_that_of_the_release() {
         };
         for (up, down) in [(1, 2), (1, 3), (2, 14), (1, 40), (1, 90), (3, 3)] {
             for n in [1, 2, 17, 300] {
-                let release = release_resample_poly(&x[..n], up, down, Some(&config));
+                let longer = ResamplingConfig {
+                    filter_half_length: Some(10 * down / up),
+                    ..config.clone()
+                };
+                let release = release_resample_poly(&x[..n], up, down, Some(&longer));
                 let fix = resample_poly(&x[..n], up, down, Some(&config));
                 assert_eq!(text(release), text(fix), "{window:?} {up}/{down} {n}");
             }
@@ -1143,6 +1278,25 @@ fn whole_downsampling_is_that_of_the_release() {
     assert!(release_resample_poly(&x, 2, 1, Some(&closed)).is_ok());
     let refused = text(resample_poly(&x, 2, 1, Some(&closed))).expect_err("a refusal");
     assert!(refused.contains("Cutoff"), "{refused}");
+}
+
+/// A tone above the new Nyquist frequency is removed by the default filter (finding 256). The
+/// release's is as long as for no downsampling and lets it through.
+#[test]
+fn downsampling_removes_what_the_new_rate_cannot_hold() {
+    for (down, let_through) in [(2, 0.0), (8, 0.19), (16, 0.57), (50, 0.94)] {
+        let step = 1.5 * std::f64::consts::PI / small(down);
+        let x: Vec<f64> = (0..100 * down).map(|i| (step * small(i)).cos()).collect();
+        let worst = |y: SignalResult<Vec<f64>>| {
+            let y = y.expect("a signal");
+            assert_eq!(y.len(), 100);
+            y[15..85].iter().map(|v| v.abs()).fold(0.0, f64::max)
+        };
+        let fix = worst(resample_poly(&x, 1, down, None));
+        assert!(fix < 5e-4, "{down}: {fix}");
+        let release = worst(release_resample_poly(&x, 1, down, None));
+        assert!((release - let_through).abs() < 0.01, "{down}: {release}");
+    }
 }
 
 /// Where the denominator alone is 0 the response is infinite, where both are 0 it has no
@@ -1304,12 +1458,435 @@ fn one_edge_makes_the_band_of_the_release() {
                 "{edge}"
             );
             assert_eq!(
+                text(bessel(2, edge, name)),
+                text(bessel_bandpass_bandstop(2, low, high, kind)),
+                "{edge}"
+            );
+            assert_eq!(
                 text(cheby2(2, 40.0, edge, name)),
                 text(cheby2_bandpass_bandstop(2, 40.0, low, high, kind)),
                 "{edge}"
             );
         }
     }
+}
+
+/// The window is defined for even lengths in its symmetric form only, as in SciPy.
+#[test]
+fn derived_windows_are_refused_where_they_are_not_defined() {
+    assert_eq!(text(kaiser_bessel_derived(0, 8.6, true)), Ok(vec![]));
+    for (m, sym, message) in [
+        (1, true, "even number of points, got 1"),
+        (5, true, "even number of points, got 5"),
+        (4, false, "symmetric"),
+    ] {
+        let refused = text(kaiser_bessel_derived(m, 8.6, sym)).expect_err("a refusal");
+        assert!(refused.contains(message), "{refused}");
+    }
+    assert_eq!(
+        text(get_window("kaiser_bessel_derived", 10, false)),
+        text(kaiser_bessel_derived(10, KAISER_BETA, true))
+    );
+}
+
+/// Bessel filters refuse what the release refuses.
+#[test]
+fn bessel_arguments_are_checked_as_by_the_release() {
+    for (order, cutoff, kind) in [
+        (0, 0.3, "lowpass"),
+        (2, 0.0, "lowpass"),
+        (2, 1.0, "highpass"),
+        (2, 0.3, "other"),
+    ] {
+        let fix = text(bessel(order, cutoff, kind));
+        assert!(fix.is_err(), "{order} {cutoff} {kind}");
+        assert_eq!(fix, text(release_filter::bessel(order, cutoff, kind)));
+    }
+    for (order, low, high, kind) in [
+        (0, 0.2, 0.4, FilterType::Bandpass),
+        (2, 0.4, 0.2, FilterType::Bandpass),
+        (2, 0.4, 0.4, FilterType::Bandstop),
+        (2, 0.0, 0.4, FilterType::Bandstop),
+        (2, 0.2, 1.0, FilterType::Bandpass),
+        (2, 0.2, 0.4, FilterType::Lowpass),
+    ] {
+        let fix = text(bessel_bandpass_bandstop(order, low, high, kind));
+        assert!(fix.is_err(), "{order} {low} {high}");
+        let release = release_filter::iir::bessel_bandpass_bandstop(order, low, high, kind);
+        assert_eq!(fix, text(release));
+    }
+}
+
+/// The parallel filter is the sequential one, on both sides of its threshold of 4,096 samples and
+/// down to a signal of one window. The release's output is that, half a window late, without
+/// the fitted ends.
+#[test]
+fn the_parallel_smoother_is_the_sequential_one() {
+    for (n, window, order) in [
+        (1, 1, 0),
+        (7, 7, 3),
+        (8, 7, 6),
+        (60, 31, 9),
+        (4095, 5, 2),
+        (5000, 11, 2),
+    ] {
+        let x: Vec<f64> = (0..n).map(|i| (small(i) * 0.7).sin()).collect();
+        let signal = Array1::from(x.clone());
+        let y = parallel_savgol_filter(&signal, window, order).expect("a signal");
+        let expected = savgol_filter(&x, window, order, None, None, None, None).expect("a signal");
+        assert!(distance(&y.to_vec(), &expected) <= 1e-14, "{n} {window}");
+        let late = release_parallel_savgol_filter(&signal, window, order).expect("a signal");
+        let inside = &expected[window / 2..n - window / 2];
+        // Its weights lose digits with the order
+        assert!(
+            distance(&late.to_vec()[window - 1..], inside) <= 1e-5,
+            "{n} {window}"
+        );
+    }
+    let x = Array1::from(vec![1.0; 6]);
+    for (window, order, message) in [
+        (0, 0, "odd and positive"),
+        (4, 2, "odd and positive"),
+        (5, 5, "less than window size"),
+        (7, 2, "larger than the signal"),
+    ] {
+        let refused = text(parallel_savgol_filter(&x, window, order)).expect_err("a refusal");
+        assert!(refused.contains(message), "{refused}");
+    }
+}
+
+/// The bins 0 to `nfft / 2` of the transform of `x` with `nfft - x.len()` zeros, by its sum.
+fn transform(x: &[f64], nfft: usize) -> Vec<Complex64> {
+    (0..=nfft / 2)
+        .map(|k| {
+            x.iter()
+                .enumerate()
+                .map(|(m, v)| {
+                    let turn = small(k * m % nfft) / small(nfft);
+                    Complex64::from_polar(*v, -2.0 * std::f64::consts::PI * turn)
+                })
+                .sum()
+        })
+        .collect()
+}
+
+/// What the dataset leaves out: a sampling frequency, zero-padding, linear trends, the power
+/// spectrum and several segments, against the sums of the definition. The signal is y, not
+/// rounded, so the tolerance is relative to the largest bin.
+#[test]
+fn spectral_estimates_follow_their_definition() {
+    let x: Vec<f64> = (0..40)
+        .map(|i| (small(i) * 1.3).sin() + 0.1 * small(i) - 1.0)
+        .collect();
+    let fs = 2.5;
+    let close = |actual: &[f64], expected: &[f64], what: &str| {
+        let largest = expected.iter().copied().fold(0.0, f64::max);
+        assert_eq!(actual.len(), expected.len(), "{what}");
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() <= 1e-14 * largest, "{what}: {a} {e}");
+        }
+    };
+    for (nperseg, noverlap, nfft) in [(8, 3, 8), (9, 4, 9), (7, 0, 10), (12, 11, 15), (40, 0, 40)] {
+        for (window, trend, scaling) in [
+            ("hann", "constant", "density"),
+            ("hamming", "linear", "spectrum"),
+            ("boxcar", "none", "density"),
+            ("blackman", "none", "spectrum"),
+        ] {
+            let what = format!("{nperseg} {noverlap} {nfft} {window}");
+            let w = get_window(window, nperseg, false).expect("a window");
+            let segment_bins = |segment: &[f64]| {
+                let segment = detrend(segment, Some(trend)).expect("a segment");
+                let product: Vec<f64> = segment.iter().zip(&w).map(|(x, w)| x * w).collect();
+                transform(&product, nfft)
+            };
+            let scale = if scaling == "density" {
+                1.0 / (fs * w.iter().map(|w| w * w).sum::<f64>())
+            } else {
+                1.0 / w.iter().sum::<f64>().powi(2)
+            };
+            let power = |bins: &[Complex64]| -> Vec<f64> {
+                let sides = |k: usize| if k == 0 || 2 * k == nfft { 1.0 } else { 2.0 };
+                let power = |(k, c): (usize, &Complex64)| c.norm_sqr() * scale * sides(k);
+                bins.iter().enumerate().map(power).collect()
+            };
+            let frequencies: Vec<f64> = (0..=nfft / 2)
+                .map(|k| small(k) * fs / small(nfft))
+                .collect();
+            let (window, trend) = (Some(window), Some(trend));
+
+            let segments: Vec<&[f64]> = x.windows(nperseg).step_by(nperseg - noverlap).collect();
+            let bins: Vec<_> = segments.iter().map(|s| segment_bins(s)).collect();
+            let mut mean = vec![0.0; nfft / 2 + 1];
+            for bins in &bins {
+                for (sum, p) in mean.iter_mut().zip(power(bins)) {
+                    *sum += p / small(segments.len());
+                }
+            }
+            let (f, psd) = welch(
+                &x,
+                Some(fs),
+                window,
+                Some(nperseg),
+                Some(noverlap),
+                Some(nfft),
+                trend,
+                Some(scaling),
+            )
+            .expect("an estimate");
+            assert_eq!(f, frequencies, "{what}");
+            close(&psd, &mean, &what);
+
+            let (f, psd) = periodogram(
+                &x[..nperseg],
+                Some(fs),
+                window,
+                Some(nfft),
+                trend,
+                Some(scaling),
+            )
+            .expect("an estimate");
+            assert_eq!(f, frequencies, "{what}");
+            close(&psd, &power(&bins[0]), &what);
+
+            for padding in [Some("none"), None, Some("extend")] {
+                let half = if padding == Some("none") {
+                    0
+                } else {
+                    nperseg / 2
+                };
+                let ends = if padding.is_some() {
+                    (x[0], x[39])
+                } else {
+                    (0.0, 0.0)
+                };
+                let mut padded = vec![ends.0; half];
+                padded.extend(&x);
+                padded.extend(vec![ends.1; half]);
+                let segments = padded.windows(nperseg).step_by(nperseg - noverlap);
+                let bins: Vec<_> = segments.map(&segment_bins).collect();
+                let (f, times, rows) = stft(
+                    &x,
+                    Some(fs),
+                    window,
+                    Some(nperseg),
+                    Some(noverlap),
+                    Some(nfft),
+                    trend,
+                    padding,
+                    None,
+                )
+                .expect("a transform");
+                assert_eq!(f, frequencies, "{what}");
+                let centers: Vec<f64> = (0..bins.len())
+                    .map(|i| small(nperseg / 2 - half + i * (nperseg - noverlap)) / fs)
+                    .collect();
+                assert_eq!(times, centers, "{what}");
+                for (i, bins) in bins.iter().enumerate() {
+                    let column: Vec<Complex64> = rows.iter().map(|row| row[i]).collect();
+                    close(&parts(&column), &parts(bins), &what);
+                }
+                if padding.is_some() {
+                    continue;
+                }
+                let modes = [None, Some("magnitude"), Some("phase"), Some("angle")];
+                for (m, mode) in modes.into_iter().enumerate() {
+                    let (f, times, rows) = spectrogram(
+                        &x,
+                        Some(fs),
+                        window,
+                        Some(nperseg),
+                        Some(noverlap),
+                        Some(nfft),
+                        trend,
+                        Some(scaling),
+                        mode,
+                    )
+                    .expect("a spectrogram");
+                    assert_eq!((f, times), (frequencies.clone(), centers.clone()), "{what}");
+                    for (i, bins) in bins.iter().enumerate() {
+                        let column: Vec<f64> = rows.iter().map(|row| row[i]).collect();
+                        match m {
+                            0 => close(&column, &power(bins), &what),
+                            1 => close(
+                                &column,
+                                &bins.iter().map(|c| c.norm()).collect::<Vec<_>>(),
+                                &what,
+                            ),
+                            _ => {
+                                for (angle, c) in column.iter().zip(bins) {
+                                    let turned = c * Complex64::from_polar(1.0, -angle);
+                                    assert!((turned - c.norm()).norm() <= 1e-13, "{what}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The defaults of the release: a boxcar for `periodogram` and a Hann window for the others,
+/// segments of 256 samples or the whole signal, overlapping by half, without their mean, as
+/// densities.
+#[test]
+fn spectral_defaults_are_those_of_the_release() {
+    for n in [100, 600] {
+        let x: Vec<f64> = (0..n).map(|i| (small(i) * 0.9).cos() + 0.3).collect();
+        let (size, half) = (n.min(256), n.min(256) / 2);
+        let (s, o, c) = (Some(size), Some(half), Some("constant"));
+        let (one, hann, density) = (Some(1.0), Some("hann"), Some("density"));
+        assert_eq!(
+            text(periodogram(&x, None, None, None, None, None)),
+            text(periodogram(&x, one, Some("boxcar"), Some(n), c, density))
+        );
+        assert_eq!(
+            text(welch(&x, None, None, None, None, None, None, None)),
+            text(welch(&x, one, hann, s, o, s, c, density))
+        );
+        let zeros = Some("zeros");
+        assert_eq!(
+            text(stft(&x, None, None, None, None, None, None, None, None)),
+            text(stft(&x, one, hann, s, o, s, c, zeros, Some(true)))
+        );
+        // Without `padded` nothing is added, whatever the boundary.
+        assert_eq!(
+            text(stft(
+                &x,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                zeros,
+                Some(false)
+            )),
+            text(stft(
+                &x,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("none"),
+                None
+            ))
+        );
+        assert_eq!(
+            text(spectrogram(
+                &x, None, None, None, None, None, None, None, None
+            )),
+            text(spectrogram(&x, one, hann, s, o, s, c, density, Some("psd")))
+        );
+    }
+    // In single precision too.
+    let single = [1.0_f32, 0.5, -2.0, 0.25];
+    assert_eq!(
+        text(periodogram(&single, None, None, None, None, None)),
+        text(periodogram(
+            &single.map(f64::from),
+            None,
+            None,
+            None,
+            None,
+            None
+        ))
+    );
+}
+
+/// The spectral functions refuse what the release refuses, and a signal that is shorter than
+/// a segment: the release panics (or, without overflow checks, returns zeros) if it is also
+/// shorter than the overlap.
+#[test]
+fn spectral_arguments_are_checked_as_by_the_release() {
+    let x = [1.0, 2.0, 0.0, -1.0, 1.0, 3.0];
+    let same = |fix: Result<(), String>, release: Result<(), String>| {
+        assert!(fix.is_err());
+        assert_eq!(fix, release);
+    };
+    // Signal, sampling frequency, window, segment, overlap, transform length
+    type Case<'a> = (&'a [f64], f64, &'a str, usize, usize, usize);
+    let cases: [Case; 7] = [
+        (&[], 1.0, "hann", 4, 2, 4),
+        (&x, 0.0, "hann", 4, 2, 4),
+        (&x, -1.0, "hann", 4, 2, 4),
+        (&x, 1.0, "hann", 4, 2, 3),
+        (&x, 1.0, "hann", 4, 4, 4),
+        (&x, 1.0, "hann", 4, 5, 4),
+        (&x, 1.0, "hann", 8, 5, 8),
+    ];
+    for (x, fs, window, size, overlap, nfft) in cases {
+        let (fs, window) = (Some(fs), Some(window));
+        let (size, overlap, nfft) = (Some(size), Some(overlap), Some(nfft));
+        same(
+            text(welch(x, fs, window, size, overlap, nfft, None, None).map(drop)),
+            text(release_spectral::welch(x, fs, window, size, overlap, nfft, None, None).map(drop)),
+        );
+        let none = Some("none");
+        same(
+            text(stft(x, fs, window, size, overlap, nfft, None, none, None).map(drop)),
+            text(
+                release_spectral::stft(x, fs, window, size, overlap, nfft, None, none, None)
+                    .map(drop),
+            ),
+        );
+    }
+    for (x, fs, nfft) in [(&x[..0], 1.0, 4), (&x, 0.0, 6), (&x, 1.0, 5)] {
+        same(
+            text(periodogram(x, Some(fs), None, Some(nfft), None, None).map(drop)),
+            text(
+                release_spectral::periodogram(x, Some(fs), None, Some(nfft), None, None).map(drop),
+            ),
+        );
+    }
+    let four = Some(4);
+    same(
+        text(stft(&x, None, None, four, None, None, None, Some("other"), None).map(drop)),
+        text(
+            release_spectral::stft(&x, None, None, four, None, None, None, Some("other"), None)
+                .map(drop),
+        ),
+    );
+    for mode in ["complex", "other"] {
+        let mode = Some(mode);
+        same(
+            text(spectrogram(&x, None, None, four, None, None, None, None, mode).map(drop)),
+            text(
+                release_spectral::spectrogram(&x, None, None, four, None, None, None, None, mode)
+                    .map(drop),
+            ),
+        );
+    }
+    for (window, trend, message) in [
+        ("other", "none", "Unknown window type: other"),
+        ("hann", "other", "Unknown detrend"),
+    ] {
+        let refused = periodogram(&x, None, Some(window), None, Some(trend), None);
+        let refused = text(refused).expect_err("a refusal");
+        assert!(refused.contains(message), "{refused}");
+    }
+    // Shorter than the overlap
+    let short = text(welch(&x, None, None, Some(9), Some(8), None, None, None));
+    assert!(short.expect_err("a refusal").contains("Not enough data"));
+    let short = stft(
+        &x,
+        None,
+        None,
+        Some(9),
+        Some(8),
+        None,
+        None,
+        Some("none"),
+        None,
+    );
+    assert!(
+        text(short)
+            .expect_err("a refusal")
+            .contains("Not enough data")
+    );
 }
 
 /// Designs at the ends of what the datasets hold: narrow bands, a small ripple and a small

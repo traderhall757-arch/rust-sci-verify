@@ -2407,3 +2407,16 @@ published crates.
   `periodogram` (128) are right at every point of their datasets, and so is `lfilter` on the designs of butterworth
   (`lfilter_butter`). The rows keep their next step `fix (verified)` until a release has the fix.
 - The fault of 128 is also in scirs2-stats's `welch`, `bartlett` and `cross_spectral_density`, which score no row.
+
+## Part 143: the scirs2-signal patch, last part
+
+Part 143 (Milestone 12) added `bessel` (252), `kaiser_bessel_derived` (253), the spectral estimates (254),
+`parallel_savgol_filter` (255) and the filter length of `resample_poly` (256) to the held patch for scirs2-signal 0.6.6. No gap, score
+or total changes (932.6), because the map scores the published crates.
+
+- `welch` and `periodogram` are scored by welch-sde and scirs2-stats. scirs2-signal, a further match ("partial") for
+  both, is wrong at every point of the two datasets it can take (221 of 221 and 24 of 24, finding 254); with the patch it is right at
+  all 255 and 24, for any sampling frequency, padding and scaling, but with symmetric windows only.
+- New datasets: `bessel` (40 designs) and `kaiser_bessel_derived` (32 windows), wrong at all in the release. Neither
+  function has a row in `scores.csv`.
+- `resample_poly` with SciPy's own settings needs the patch for 256 as well when downsampling.

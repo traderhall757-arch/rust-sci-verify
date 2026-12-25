@@ -1,20 +1,20 @@
-From 5da20a6ac8ec1c97f8ca35ac5e97109bc0c16f08 Mon Sep 17 00:00:00 2001
+From e5b6ab6cec5d0d726dd025208b328a154047dbe0 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 24 Dec 2026 22:43:18 +0000
-Subject: [PATCH] Fix hilbert, windows, detrend, savgol, resampling and filter
- design
+Subject: [PATCH] Fix hilbert, windows, detrend, savgol, resampling, filters
+ and spectra
 
 This patch fixes silently wrong values in `hilbert` for every length that is
 not a power of two, in `get_window` for nine window types and in
 `window::kaiser` at its ends, in `savgol_filter` and `savgol_coeffs` for most
 windows and orders, in `resample_poly` for every upsampling, in the filter designs
-`firwin`, `cheby1`, `cheby2` and `butter_bandpass_bandstop`, in the phase of
-`frequency_response`, and in every function that needs the roots of a polynomial of
-degree 3 or more (`tf_to_zpk`, `check_filter_stability` and others), and lost digits
-in `detrend` for long signals. No function signature changes; one function is
-added (`sinc_window`). The fixes are
-written from the definitions and papers named below; no code is copied from any
-library.
+`firwin`, `cheby1`, `cheby2`, `bessel` and `butter_bandpass_bandstop`, in the phase of
+`frequency_response`, in every function that needs the roots of a polynomial of
+degree 3 or more (`tf_to_zpk`, `check_filter_stability` and others), in the scale and the
+bins of `periodogram`, `welch` and `spectrogram`, and in the position of the output of
+`parallel_savgol_filter`, and lost digits in `detrend` for long signals. No function
+signature changes; one function is added (`sinc_window`). The fixes are written from the
+definitions and papers named below; no code is copied from any library.
 
 ## hilbert
 
@@ -63,8 +63,13 @@ to the ends of long windows.
 
 `window::kaiser`, a second Kaiser window with the same polynomial for I0,
 returned 0 at both ends instead of 1 / I0(beta) (for beta = 0 the window is all
-ones). It now calls the first. `kaiser_bessel_derived` starts from it and
-changes by as much; its own formula is not touched here.
+ones). It now calls the first.
+
+`kaiser_bessel_derived` took cosine sums of a Kaiser window as long as itself, which gave
+[0.69, 0, 0, 0] for 4 points and beta 8.6 (true [0.036, 0.999, 0.999, 0.036]). It is now the
+square root of the running sums of a Kaiser window of m / 2 + 1 points, and their reverse. The
+window is only defined for an even length and in its symmetric form, so other arguments
+are an error, as in SciPy.
 
 ## detrend
 
@@ -101,6 +106,13 @@ orders and a panic for order 1:
 - With polyorder = window_length - 1 the polynomial goes through every sample, so
   the signal is returned as it is.
 
+`parallel_filtering_v2::parallel_savgol_filter` applied its weights to the samples up to each
+output, so its result was half a window late, and wrong in the first window. The output is now
+centered, and the first and last half window are fitted as in the mode interp, so the result is
+that of `savgol_filter`; the sums still run in parallel. A signal shorter than the window is an
+error. The weights come from `savgol_coeffs`: its own normal equations lost digits at high
+orders (`compute_savgol_coefficients` and `invert_matrix` are removed).
+
 The private helpers that nothing uses any more are removed (`solve_lstsq`,
 `solve_system`, `calculate_savgol_coeffs`, `fit_edge`, `fit_edges_polyfit`,
 `polyder_ascending`).
@@ -118,8 +130,13 @@ The private helpers that nothing uses any more are removed (`solve_lstsq`,
   `config.cutoff / max(up, down)` for every factor. A `config.cutoff` of 0 or
   less, which was raised to 0.01, is refused by the filter design.
 
-Downsampling by a whole number up to 90 gives the same bits as before. `resample` calls
-`resample_poly` and changes with it.
+- The filter had `filter_half_length` zero crossings on each side for upsampling, as
+  documented, but only up / down times as many for downsampling, so it hardly filtered: at 1 / 16 it let
+  through up to 57 % of a tone at 1.5 times the new Nyquist frequency. Its length now follows the
+  larger of up and down, as in SciPy. Code that raised `filter_half_length` to make up for this
+  gets a longer filter than it needs.
+
+`resample` calls `resample_poly` and changes with it.
 
 ## frequency_response
 
@@ -154,7 +171,7 @@ and the highpass filter had the wrong sign. The taps are now those of SciPy's
 highpass filter of even length has gain 0 there, so it is an error, as in SciPy;
 before, it returned taps that are not symmetric.
 
-## cheby1, cheby2, butter_bandpass_bandstop
+## cheby1, cheby2, bessel, butter_bandpass_bandstop
 
 - The prototypes of `cheby1` and `cheby2` took the logarithm of sqrt(e + e^2 + 1)
   for that of e + sqrt(e^2 + 1) (and in `cheby2` for e instead of 1/e), and the gain
@@ -162,12 +179,42 @@ before, it returned taps that are not symmetric.
   of about 1.
 - `butter_bandpass_bandstop` had the sign of a discriminant wrong, so that many of
   its filters were unstable, and no gain either.
+- `bessel` and `bessel_bandpass_bandstop` had no gain either (2.6 to 3,498 instead of 1 at
+  frequency 0), two numbers of their table of poles were mixed up for order 3 and others
+  wrong for orders 7 and 8, and from order 9 the poles were those of a kind of
+  Butterworth filter. They are now the roots of the reverse Bessel polynomial (W. E. Thomson,
+  Proc. IEE 96 (1949), 487-490), for every order, normalized as before (`norm="phase"` in SciPy).
 
 All of them, for all four filter types, now go through one function that maps the
 prototype's zeros, poles and gain to the digital filter as `scipy.signal.iirfilter`
 does. The two roots of each band pair are computed without cancellation, and the
 bandwidth from the sine of the difference of the edges, so that narrow and wide
-bands keep their digits. `bessel` and `ellip` are not touched here.
+bands keep their digits. `ellip` is not touched here.
+
+## periodogram, welch, stft, spectrogram
+
+- The power was divided by the number of samples once too often and not doubled for the
+  negative frequencies, so a density was too small by a factor of 2 n (the crate's own
+  `compute_reference_periodogram` has the right scale). "spectrum" was the density times the
+  sampling frequency; it is now scaled by the squared sum of the window, so that a sine
+  has the square of its root mean square.
+- The transform was padded to a power of two, but its bins were labeled with the
+  frequencies of the length asked for: a tone moved to another frequency for
+  every length that is not a power of two. This is the cause of the wrong `hilbert`, too.
+- `periodogram` and `welch` left out the Nyquist bin of an even length, and `stft` and
+  `spectrogram` gave it the frequency -fs / 2.
+- The times of `stft` and `spectrogram` were half a segment late when the signal is padded.
+- Each segment was detrended by a copy of the old `detrend`; it now calls `detrend`.
+- A signal shorter than `noverlap` made `welch` panic, or return zeros without overflow
+  checks. It is an error now.
+
+The windows are still symmetric; they now come from `window::get_window`, so every name it knows
+works, and a window of one sample is 1 and not NaN. `stft` is still not scaled.
+
+`estimate_frequency_response` indexed the missing Nyquist bin, so its methods Welch, H1, H2 and
+CoherenceWeighted panicked for every even segment length, the default among them. It now
+estimates all spectra from the same segments with the same window. H2 divided by the
+conjugate of the right cross spectrum, which gave the phase the wrong sign.
 
 ## Checks
 
@@ -176,7 +223,8 @@ of 157 analytic signals, 196 of 486 windows, 26 of 27 windows of `window::kaiser
 60 of 70 Savitzky-Golay filters and 222 of 319 resampled signals; after the patch at
 none. Of the filter functions, 0.6.6 is wrong at 10 of 16 frequency responses, 31 of
 41 sets of roots, 138 of 204 `firwin` filters and all 248 `cheby1`, `cheby2` and
-Butterworth band filters; after the patch at none. The same holds for 1,500 random
+Butterworth band filters, all 40 Bessel filters and all 32 Kaiser-Bessel derived windows, all
+221 periodograms and 24 Welch estimates; after the patch at none. The same holds for 1,500 random
 signals of every length up to 300 and 13 lengths up to 131,071 compared with SciPy;
 for the nine windows at every length up to 100 and six up to 2,048, and 2,000 random
 Kaiser and Tukey windows, compared with mpmath; and for 630 signals of 100 to
@@ -189,26 +237,34 @@ resampled by factors up to 8, at 683 and none (mpmath), and of 798 signals
 downsampled by 2 to 400, at 610 and none (SciPy). Of random filters and designs
 compared with mpmath, 0.6.6 is wrong at 983 of 1,000 frequency responses, 1,452 of
 1,500 sets of roots up to degree 15, 453 of 600 `firwin` filters, 1,000 of 1,000
-designs of `cheby2`, 1,000 of 1,000 of `cheby1` and 400 of 400 Butterworth band
-filters, and calls 458 of 1,374 unstable filters stable; the patch is wrong at none.
+designs of `cheby2`, 1,000 of 1,000 of `cheby1`, 2,000 of 2,000 of `bessel` and 400 of 400
+Butterworth band filters, and calls 458 of 1,374 unstable filters stable; the patch is wrong
+at none. Of random signals compared with SciPy, it is wrong at all of 3,000 periodograms and
+Welch estimates and 1,500 short-time transforms, at 920 of 1,000 resampled with the length of
+SciPy's filter, at 536 of 600 `parallel_savgol_filter` results (exact fractions) and at 300 of
+300 estimated frequency responses (158 of them panics); the patch at none.
 Regression tests are added for each function.
 ---
  src/detrend.rs                     | 110 ++--
  src/filter/application.rs          | 464 ++++++++++++----
  src/filter/fir.rs                  | 102 ++--
+ src/filter/iir/bessel.rs           | 339 ++++--------
  src/filter/iir/butterworth.rs      |  93 +---
  src/filter/iir/chebyshev.rs        | 463 ++++++----------
  src/filter/iir/mod.rs              | 108 +++-
  src/filter/transform.rs            | 153 ++----
  src/hilbert.rs                     |  47 +-
- src/resampling/mod.rs              | 130 +++--
+ src/parallel_filtering_v2.rs       | 163 ++----
+ src/resampling/mod.rs              | 151 +++--
  src/savgol.rs                      | 847 ++++++++++-------------------
+ src/spectral/legacy.rs             | 570 +++++++++----------
+ src/sysid/frequency_response.rs    |  98 ++--
  src/window/families/cosine.rs      |  55 +-
  src/window/families/exponential.rs | 158 +++++-
  src/window/families/triangular.rs  |  54 +-
- src/window/kaiser.rs               |  43 +-
+ src/window/kaiser.rs               | 173 +++---
  src/window/mod.rs                  |  17 +-
- 15 files changed, 1470 insertions(+), 1374 deletions(-)
+ 19 files changed, 2012 insertions(+), 2153 deletions(-)
 
 diff --git a/src/detrend.rs b/src/detrend.rs
 index 742d50b..64c3ce7 100644
@@ -1045,6 +1101,398 @@ index e175616..a5e4ed4 100644
 +        for n in [9, 11] {
 +            let h = firwin(n, 0.3, "hamming", false).expect("a filter");
 +            assert!(h[n / 2] > 0.0, "{h:?}");
++        }
++    }
+ }
+diff --git a/src/filter/iir/bessel.rs b/src/filter/iir/bessel.rs
+index 933249c..557cdfa 100644
+--- a/src/filter/iir/bessel.rs
++++ b/src/filter/iir/bessel.rs
+@@ -1,9 +1,9 @@
+ //! Bessel IIR filter design (maximally-flat group delay / linear phase).
+ 
+-use super::zpk_to_tf;
++use super::design_from_prototype;
+ use crate::error::{SignalError, SignalResult};
++use crate::filter::application::find_polynomial_roots;
+ use crate::filter::common::{
+-    math::{add_digital_zeros, bilinear_pole_transform, prewarp_frequency},
+     validation::{convert_filter_type, validate_cutoff_frequency, validate_order},
+     FilterCoefficients, FilterType, FilterTypeParam,
+ };
+@@ -17,6 +17,9 @@ use std::fmt::Debug;
+ /// Bessel filters provide excellent phase linearity, making them ideal
+ /// for applications requiring minimal phase distortion.
+ ///
++/// The cutoff is the frequency at which the phase reaches the middle of its range, as in
++/// `scipy.signal.bessel` with `norm = "phase"`; the magnitude there depends on the order.
++///
+ /// # Arguments
+ ///
+ /// * `order` - Filter order
+@@ -50,129 +53,44 @@ where
+     let wn = validate_cutoff_frequency(cutoff)?;
+     let filter_type = convert_filter_type(filter_type.into())?;
+ 
+-    // Redirect bandpass/bandstop to companion function
+-    match filter_type {
+-        FilterType::Bandpass => {
+-            let half_bw = (wn * 0.1).max(0.05).min(wn.min(1.0 - wn) * 0.4);
+-            let low = (wn - half_bw).max(1e-4);
+-            let high = (wn + half_bw).min(1.0 - 1e-4);
+-            return bessel_bandpass_bandstop(order, low, high, FilterType::Bandpass);
+-        }
+-        FilterType::Bandstop => {
++    // One edge gives no band: a bandpass or bandstop filter gets one around it
++    let edges = match filter_type {
++        FilterType::Bandpass | FilterType::Bandstop => {
+             let half_bw = (wn * 0.1).max(0.05).min(wn.min(1.0 - wn) * 0.4);
+-            let low = (wn - half_bw).max(1e-4);
+-            let high = (wn + half_bw).min(1.0 - 1e-4);
+-            return bessel_bandpass_bandstop(order, low, high, FilterType::Bandstop);
+-        }
+-        _ => {}
+-    }
+-
+-    // Bessel filter poles for orders 1-8 (pre-computed for standard Bessel polynomials)
+-    // These are the poles of the normalized Bessel polynomials
+-    let bessel_poles: Vec<Complex64> = match order {
+-        1 => vec![Complex64::new(-1.0, 0.0)],
+-        2 => vec![
+-            Complex64::new(-0.8660254037844387, 0.5),
+-            Complex64::new(-0.8660254037844387, -0.5),
+-        ],
+-        3 => vec![
+-            Complex64::new(-0.9416000265332069, 0.7456403858480766),
+-            Complex64::new(-0.9416000265332069, -0.7456403858480766),
+-            Complex64::new(-0.7456403858480766, 0.0),
+-        ],
+-        4 => vec![
+-            Complex64::new(-0.6572111716718829, 0.8301614350048733),
+-            Complex64::new(-0.6572111716718829, -0.8301614350048733),
+-            Complex64::new(-0.9047587967882449, 0.2709187330038746),
+-            Complex64::new(-0.9047587967882449, -0.2709187330038746),
+-        ],
+-        5 => vec![
+-            Complex64::new(-0.9264420773877602, 0.0),
+-            Complex64::new(-0.8515536193688395, 0.4427174639443327),
+-            Complex64::new(-0.8515536193688395, -0.4427174639443327),
+-            Complex64::new(-0.5905759446119191, 0.9072067564574549),
+-            Complex64::new(-0.5905759446119191, -0.9072067564574549),
+-        ],
+-        6 => vec![
+-            Complex64::new(-0.9093906830472271, 0.1856964396793046),
+-            Complex64::new(-0.9093906830472271, -0.1856964396793046),
+-            Complex64::new(-0.7996541858328288, 0.5621717346937317),
+-            Complex64::new(-0.7996541858328288, -0.5621717346937317),
+-            Complex64::new(-0.5385526816693109, 0.9616876881954277),
+-            Complex64::new(-0.5385526816693109, -0.9616876881954277),
+-        ],
+-        7 => vec![
+-            Complex64::new(-0.9195339081664588, 0.0),
+-            Complex64::new(-0.8800029341523374, 0.2789585460830486),
+-            Complex64::new(-0.8800029341523374, -0.2789585460830486),
+-            Complex64::new(-0.7527355434093214, 0.650_469_630_552_255),
+-            Complex64::new(-0.7527355434093214, -0.650_469_630_552_255),
+-            Complex64::new(-0.4966917256672316, 1.0025085824351491),
+-            Complex64::new(-0.4966917256672316, -1.0025085824351491),
+-        ],
+-        8 => vec![
+-            Complex64::new(-0.909_683_154_665_291, 0.1412437976671422),
+-            Complex64::new(-0.909_683_154_665_291, -0.1412437976671422),
+-            Complex64::new(-0.8473250802359334, 0.4259700895773585),
+-            Complex64::new(-0.8473250802359334, -0.4259700895773585),
+-            Complex64::new(-0.7111381808485399, 0.7186517314014426),
+-            Complex64::new(-0.7111381808485399, -0.7186517314014426),
+-            Complex64::new(-0.4621740412532122, 1.0344954064286434),
+-            Complex64::new(-0.4621740412532122, -1.0344954064286434),
+-        ],
+-        _ => {
+-            // For higher orders, approximate using Butterworth-like poles
+-            // with modified positions for Bessel characteristics
+-            let mut poles = Vec::with_capacity(order);
+-            for k in 0..order {
+-                let theta = std::f64::consts::PI * (2.0 * k as f64 + 1.0) / (2.0 * order as f64);
+-                let radius = 1.0 - 0.1 * (order as f64 - 8.0).min(5.0) / 10.0;
+-                let real = -radius * theta.sin();
+-                let imag = radius * theta.cos();
+-                poles.push(Complex64::new(real, imag));
+-            }
+-            poles
++            [(wn - half_bw).max(1e-4), (wn + half_bw).min(1.0 - 1e-4)]
+         }
++        _ => [wn, wn],
+     };
+ 
+-    // Apply frequency transformation based on filter _type
+-    let (analog_zeros, transformed_poles, gain) = match filter_type {
+-        FilterType::Lowpass => {
+-            let warped_freq = prewarp_frequency(wn);
+-            // Scale poles by the warped frequency
+-            let scaled_poles: Vec<_> = bessel_poles.iter().map(|p| p * warped_freq).collect();
+-            // Lowpass Bessel has no finite zeros
+-            (
+-                Vec::<Complex64>::new(),
+-                scaled_poles,
+-                warped_freq.powi(order as i32),
+-            )
+-        }
+-        FilterType::Highpass => {
+-            let warped_freq = prewarp_frequency(wn);
+-            // Highpass transformation: s -> wc/s
+-            let hp_poles: Vec<_> = bessel_poles.iter().map(|p| warped_freq / p).collect();
+-            // No finite zeros for highpass Bessel
+-            (Vec::<Complex64>::new(), hp_poles, 1.0)
+-        }
+-        _ => unreachable!(),
+-    };
++    let (poles, gain) = bessel_prototype(order)?;
++    design_from_prototype(&[], &poles, gain, filter_type, edges)
++}
+ 
+-    // Apply bilinear transform to convert to digital filter
+-    let digital_poles: Vec<_> = transformed_poles
+-        .iter()
+-        .map(|&pole| bilinear_pole_transform(pole))
+-        .collect();
++/// Poles and gain of the analog Bessel lowpass prototype, which has no finite zeros
++///
++/// The poles are the roots of the reverse Bessel polynomial
++/// `theta(s) = sum_k (2 n - k)! / (2^(n - k) k! (n - k)!) s^k` (W. E. Thomson, Proc. IEE 96
++/// (1949), 487-490), divided by the n-th root of theta(0), so that the magnitude of their
++/// product is 1. The phase then reaches the middle of its range at 1 rad/s, for every order
++/// (`norm = "phase"` in `scipy.signal.bessel`).
++fn bessel_prototype(order: usize) -> SignalResult<(Vec<Complex64>, f64)> {
++    // The coefficients of theta, from s^n down: whole numbers, each one from the one before. The
++    // last one, theta(0), is 1 * 3 * 5 * ... * (2 n - 1)
++    let mut coefficient = 1.0;
++    let mut coefficients = vec![coefficient];
++    for k in 0..order {
++        coefficient *= ((order + k + 1) * (order - k)) as f64;
++        coefficient /= (2 * (k + 1)) as f64;
++        coefficients.push(coefficient);
++    }
+ 
+-    let mut digital_zeros: Vec<_> = analog_zeros
++    let scale = coefficient.powf(1.0 / order as f64);
++    let poles: Vec<_> = find_polynomial_roots(&coefficients)?
+         .iter()
+-        .map(|&zero| bilinear_pole_transform(zero))
++        .map(|root| root / scale)
+         .collect();
+-
+-    // Add zeros in the digital domain based on filter _type
+-    digital_zeros.extend(add_digital_zeros(filter_type, order));
+-
+-    zpk_to_tf(&digital_zeros, &digital_poles, gain)
++    let gain = poles.iter().map(|p| -p).product::<Complex64>().re;
++    Ok((poles, gain))
+ }
+ 
+ /// Bessel bandpass and bandstop filter design
+@@ -182,7 +100,7 @@ where
+ ///
+ /// # Arguments
+ ///
+-/// * `order` - Filter order (1..=8 uses exact poles; higher uses approximation)
++/// * `order` - Filter order
+ /// * `low_freq` - Low cutoff frequency (normalized 0..1)
+ /// * `high_freq` - High cutoff frequency (normalized 0..1)
+ /// * `filter_type` - Filter type (must be Bandpass or Bandstop)
+@@ -218,126 +136,8 @@ pub fn bessel_bandpass_bandstop(
+         ));
+     }
+ 
+-    // Normalised Bessel prototype poles (same table as in bessel())
+-    let bessel_poles: Vec<Complex64> = match order {
+-        1 => vec![Complex64::new(-1.0, 0.0)],
+-        2 => vec![
+-            Complex64::new(-0.8660254037844387, 0.5),
+-            Complex64::new(-0.8660254037844387, -0.5),
+-        ],
+-        3 => vec![
+-            Complex64::new(-0.9416000265332069, 0.7456403858480766),
+-            Complex64::new(-0.9416000265332069, -0.7456403858480766),
+-            Complex64::new(-0.7456403858480766, 0.0),
+-        ],
+-        4 => vec![
+-            Complex64::new(-0.6572111716718829, 0.8301614350048733),
+-            Complex64::new(-0.6572111716718829, -0.8301614350048733),
+-            Complex64::new(-0.9047587967882449, 0.2709187330038746),
+-            Complex64::new(-0.9047587967882449, -0.2709187330038746),
+-        ],
+-        5 => vec![
+-            Complex64::new(-0.9264420773877602, 0.0),
+-            Complex64::new(-0.8515536193688395, 0.4427174639443327),
+-            Complex64::new(-0.8515536193688395, -0.4427174639443327),
+-            Complex64::new(-0.5905759446119191, 0.9072067564574549),
+-            Complex64::new(-0.5905759446119191, -0.9072067564574549),
+-        ],
+-        6 => vec![
+-            Complex64::new(-0.9093906830472271, 0.1856964396793046),
+-            Complex64::new(-0.9093906830472271, -0.1856964396793046),
+-            Complex64::new(-0.7996541858328288, 0.5621717346937317),
+-            Complex64::new(-0.7996541858328288, -0.5621717346937317),
+-            Complex64::new(-0.5385526816693109, 0.9616876881954277),
+-            Complex64::new(-0.5385526816693109, -0.9616876881954277),
+-        ],
+-        7 => vec![
+-            Complex64::new(-0.9195339081664588, 0.0),
+-            Complex64::new(-0.8800029341523374, 0.2789585460830486),
+-            Complex64::new(-0.8800029341523374, -0.2789585460830486),
+-            Complex64::new(-0.7527355434093214, 0.650_469_630_552_255),
+-            Complex64::new(-0.7527355434093214, -0.650_469_630_552_255),
+-            Complex64::new(-0.4966917256672316, 1.0025085824351491),
+-            Complex64::new(-0.4966917256672316, -1.0025085824351491),
+-        ],
+-        8 => vec![
+-            Complex64::new(-0.909_683_154_665_291, 0.1412437976671422),
+-            Complex64::new(-0.909_683_154_665_291, -0.1412437976671422),
+-            Complex64::new(-0.8473250802359334, 0.4259700895773585),
+-            Complex64::new(-0.8473250802359334, -0.4259700895773585),
+-            Complex64::new(-0.7111381808485399, 0.7186517314014426),
+-            Complex64::new(-0.7111381808485399, -0.7186517314014426),
+-            Complex64::new(-0.4621740412532122, 1.0344954064286434),
+-            Complex64::new(-0.4621740412532122, -1.0344954064286434),
+-        ],
+-        _ => {
+-            let mut poles = Vec::with_capacity(order);
+-            for k in 0..order {
+-                let theta = std::f64::consts::PI * (2.0 * k as f64 + 1.0) / (2.0 * order as f64);
+-                let radius = 1.0 - 0.1 * (order as f64 - 8.0).min(5.0) / 10.0;
+-                poles.push(Complex64::new(-radius * theta.sin(), radius * theta.cos()));
+-            }
+-            poles
+-        }
+-    };
+-
+-    // Prewarp and compute band parameters
+-    let w1 = prewarp_frequency(low_wn);
+-    let w2 = prewarp_frequency(high_wn);
+-    let w0 = (w1 * w2).sqrt();
+-    let bw = w2 - w1;
+-
+-    let (analog_zeros, analog_poles, gain) = match filter_type {
+-        FilterType::Bandpass => {
+-            let mut bp_poles = Vec::new();
+-            for &pole in &bessel_poles {
+-                let disc = (pole * bw / 2.0).powi(2) - w0 * w0;
+-                let sqrt_disc = disc.sqrt();
+-                bp_poles.push(pole * bw / 2.0 + sqrt_disc);
+-                bp_poles.push(pole * bw / 2.0 - sqrt_disc);
+-            }
+-            // Bandpass Bessel has zeros at DC
+-            let bp_zeros: Vec<Complex64> = (0..order).map(|_| Complex64::new(0.0, 0.0)).collect();
+-            let bp_gain = bw.powi(order as i32);
+-            (bp_zeros, bp_poles, bp_gain)
+-        }
+-        FilterType::Bandstop => {
+-            let mut bs_poles = Vec::new();
+-            for &pole in &bessel_poles {
+-                if pole.norm() > 1e-10 {
+-                    let disc = (bw / (2.0 * pole)).powi(2) - w0 * w0;
+-                    let sqrt_disc = disc.sqrt();
+-                    bs_poles.push(bw / (2.0 * pole) + sqrt_disc);
+-                    bs_poles.push(bw / (2.0 * pole) - sqrt_disc);
+-                }
+-            }
+-            // Zeros at ±jw0
+-            let bs_zeros: Vec<Complex64> = (0..order)
+-                .flat_map(|_| [Complex64::new(0.0, w0), Complex64::new(0.0, -w0)])
+-                .collect();
+-            (bs_zeros, bs_poles, 1.0)
+-        }
+-        _ => unreachable!(),
+-    };
+-
+-    let digital_poles: Vec<_> = analog_poles
+-        .iter()
+-        .map(|&p| bilinear_pole_transform(p))
+-        .collect();
+-    let mut digital_zeros: Vec<_> = analog_zeros
+-        .iter()
+-        .map(|&z| bilinear_pole_transform(z))
+-        .collect();
+-
+-    // Balance numerator degree to denominator degree: an all-pole prototype
+-    // (Bessel) bandpass has its analog DC zeros mapped to z=1 by the bilinear
+-    // transform; the remaining zeros required to make the transfer function
+-    // proper appear at z=-1 (Nyquist), matching scipy's lp2bp + bilinear result.
+-    while digital_zeros.len() < digital_poles.len() {
+-        digital_zeros.push(Complex64::new(-1.0, 0.0));
+-    }
+-
+-    zpk_to_tf(&digital_zeros, &digital_poles, gain)
++    let (poles, gain) = bessel_prototype(order)?;
++    design_from_prototype(&[], &poles, gain, filter_type, [low_wn, high_wn])
+ }
+ 
+ #[cfg(test)]
+@@ -388,4 +188,67 @@ mod tests {
+         // Denominator degree must be 2*order = 8 (9 coefficients)
+         assert_eq!(a.len(), 9, "bessel bandpass order=4 denominator length");
+     }
++
++    fn assert_close(actual: &[f64], expected: &[f64]) {
++        assert_eq!(actual.len(), expected.len());
++        for (x, y) in actual.iter().zip(expected) {
++            assert!((x - y).abs() < 1e-14, "{actual:?} {expected:?}");
++        }
++    }
++
++    #[test]
++    fn test_bessel_matches_scipy() {
++        // scipy.signal.bessel(3, 0.2)
++        let (b, a) = bessel(3, 0.2, "lowpass").expect("a filter");
++        let expected = [
++            0.016450876442181975,
++            0.049352629326545924,
++            0.049352629326545924,
++            0.016450876442181975,
++        ];
++        assert_close(&b, &expected);
++        let expected = [
++            1.0,
++            -1.6436246357718478,
++            0.9841228941698575,
++            -0.20889124686055402,
++        ];
++        assert_close(&a, &expected);
++
++        // scipy.signal.bessel(1, [0.2, 0.6], btype)
++        let a_bands = [1.0, -0.4424634841649489, 0.1583844403245364];
++        let (b, a) = bessel_bandpass_bandstop(1, 0.2, 0.6, FilterType::Bandpass).expect("a filter");
++        assert_close(&b, &[0.4208077798377318, 0.0, -0.4208077798377318]);
++        assert_close(&a, &a_bands);
++        let (b, a) = bessel_bandpass_bandstop(1, 0.2, 0.6, FilterType::Bandstop).expect("a filter");
++        let expected = [0.5791922201622683, -0.4424634841649489, 0.5791922201622683];
++        assert_close(&b, &expected);
++        assert_close(&a, &a_bands);
++    }
++
++    #[test]
++    fn test_bessel_prototype_is_the_reverse_bessel_polynomial() {
++        // theta_n(s) = (2 n - 1) theta_(n - 1)(s) + s^2 theta_(n - 2)(s) from 1 and s + 1, and the
++        // prototype's response is theta(0) / theta(scale * s)
++        for order in 1..=12 {
++            let (poles, gain) = bessel_prototype(order).expect("a prototype");
++            assert_eq!(poles.len(), order);
++            let scale: f64 = (0..order)
++                .map(|k| (2.0 * k as f64 + 1.0).powf(1.0 / order as f64))
++                .product();
++            for w in [0.0, 0.3, 1.0, 2.0] {
++                let s = Complex64::new(0.0, w);
++                let (mut previous, mut theta) = (Complex64::new(1.0, 0.0), scale * s + 1.0);
++                let mut at_zero = 1.0;
++                for n in 2..=order {
++                    let factor = 2.0 * n as f64 - 1.0;
++                    (previous, theta) = (theta, factor * theta + (scale * s).powi(2) * previous);
++                    at_zero *= factor;
++                }
++                let response = gain / poles.iter().map(|p| s - p).product::<Complex64>();
++                let error = (response * theta / at_zero - 1.0).norm();
++                assert!(error < 1e-12, "order {order}, w {w}: {error}");
++            }
 +        }
 +    }
  }
@@ -2074,21 +2522,245 @@ index 8256d2e..a6463d3 100644
      #[test]
      fn test_hilbert_transform() {
          // Test on a cosine wave
+diff --git a/src/parallel_filtering_v2.rs b/src/parallel_filtering_v2.rs
+index 5f40342..519631f 100644
+--- a/src/parallel_filtering_v2.rs
++++ b/src/parallel_filtering_v2.rs
+@@ -12,7 +12,8 @@
+ //! - Memory-efficient streaming filters
+ 
+ use crate::error::{SignalError, SignalResult};
+-use scirs2_core::ndarray::{Array1, Array2, ArrayView1};
++use crate::savgol::{savgol_coeffs, savgol_filter};
++use scirs2_core::ndarray::{Array1, ArrayView1};
+ use scirs2_core::numeric::Complex64;
+ use scirs2_core::parallel_ops::*;
+ use std::f64::consts::PI;
+@@ -860,11 +861,14 @@ pub fn parallel_median_filter(
+ 
+ /// Parallel Savitzky-Golay filter
+ ///
+-/// Applies Savitzky-Golay smoothing filter with parallel window processing.
++/// Applies Savitzky-Golay smoothing filter with parallel window processing. Each output is the
++/// value, at its own sample, of the polynomial fitted to the window centered on it; the first
++/// and last half window take the polynomials of the first and last window, as
++/// [`savgol_filter`] does by default.
+ ///
+ /// # Arguments
+ ///
+-/// * `signal` - Input signal
++/// * `signal` - Input signal, at least as long as the window
+ /// * `window_size` - Window size (must be odd)
+ /// * `poly_order` - Polynomial order (must be less than window_size)
+ ///
+@@ -890,113 +894,33 @@ pub fn parallel_savgol_filter(
+         ));
+     }
+ 
++    if n < window_size {
++        return Err(SignalError::ValueError(
++            "Window size must not be larger than the signal".to_string(),
++        ));
++    }
++
+     // Compute Savitzky-Golay coefficients
+-    let coefficients = compute_savgol_coefficients(window_size, poly_order)?;
++    let coefficients = savgol_coeffs(window_size, poly_order, None, None, None, Some(true))?;
+ 
+     // Apply as FIR filter
+     let config = ParallelFIRConfig {
+         method: FIRFilterMethod::Direct,
+         ..Default::default()
+     };
+-
+-    parallel_fir_filter(signal, &coefficients, &config)
+-}
+-
+-/// Compute Savitzky-Golay filter coefficients
+-fn compute_savgol_coefficients(window_size: usize, poly_order: usize) -> SignalResult<Vec<f64>> {
+-    let m = (window_size - 1) / 2;
+-    let n_coeffs = window_size;
+-
+-    // Build Vandermonde matrix
+-    let mut vandermonde = Array2::zeros((n_coeffs, poly_order + 1));
+-    for i in 0..n_coeffs {
+-        let x = (i as i32 - m as i32) as f64;
+-        for j in 0..=poly_order {
+-            vandermonde[[i, j]] = x.powi(j as i32);
+-        }
+-    }
+-
+-    // Compute pseudoinverse: (V^T V)^{-1} V^T
+-    let vtv = vandermonde.t().dot(&vandermonde);
+-    let vtv_inv = invert_matrix(&vtv)?;
+-    let pinv = vtv_inv.dot(&vandermonde.t());
+-
+-    // Extract smoothing coefficients (first row of pseudoinverse transposed)
+-    let coefficients: Vec<f64> = pinv.row(0).to_vec();
+-
+-    Ok(coefficients)
+-}
+-
+-/// Simple matrix inversion for small matrices
+-fn invert_matrix(a: &Array2<f64>) -> SignalResult<Array2<f64>> {
+-    let n = a.nrows();
+-    if a.ncols() != n {
+-        return Err(SignalError::ValueError("Matrix must be square".to_string()));
+-    }
+-
+-    // Gaussian elimination with augmented matrix
+-    let mut aug = Array2::zeros((n, 2 * n));
+-    for i in 0..n {
+-        for j in 0..n {
+-            aug[[i, j]] = a[[i, j]];
+-        }
+-        aug[[i, n + i]] = 1.0;
+-    }
+-
+-    // Forward elimination
+-    for k in 0..n {
+-        // Find pivot
+-        let mut max_row = k;
+-        let mut max_val = aug[[k, k]].abs();
+-        for i in (k + 1)..n {
+-            if aug[[i, k]].abs() > max_val {
+-                max_val = aug[[i, k]].abs();
+-                max_row = i;
+-            }
+-        }
+-
+-        // Swap rows
+-        if max_row != k {
+-            for j in 0..(2 * n) {
+-                let temp = aug[[k, j]];
+-                aug[[k, j]] = aug[[max_row, j]];
+-                aug[[max_row, j]] = temp;
+-            }
+-        }
+-
+-        // Check for singularity
+-        if aug[[k, k]].abs() < 1e-14 {
+-            return Err(SignalError::ComputationError(
+-                "Matrix is singular".to_string(),
+-            ));
+-        }
+-
+-        // Scale row
+-        let pivot = aug[[k, k]];
+-        for j in 0..(2 * n) {
+-            aug[[k, j]] /= pivot;
+-        }
+-
+-        // Eliminate
+-        for i in 0..n {
+-            if i != k {
+-                let factor = aug[[i, k]];
+-                for j in 0..(2 * n) {
+-                    aug[[i, j]] -= factor * aug[[k, j]];
+-                }
+-            }
+-        }
+-    }
+-
+-    // Extract inverse
+-    let mut inv = Array2::zeros((n, n));
+-    for i in 0..n {
+-        for j in 0..n {
+-            inv[[i, j]] = aug[[i, n + j]];
+-        }
+-    }
+-
+-    Ok(inv)
++    let causal = parallel_fir_filter(signal, &coefficients.to_vec(), &config)?;
++
++    // The FIR filter takes the samples up to each output, so its value for the middle of a
++    // window stands at the window's end
++    let half = window_size / 2;
++    let samples = signal.to_vec();
++    let fit =
++        |window: &[f64]| savgol_filter(window, window_size, poly_order, None, None, None, None);
++    let mut output = fit(&samples[..window_size])?;
++    output.truncate(half);
++    output.extend(causal.iter().skip(2 * half));
++    output.extend_from_slice(&fit(&samples[n - window_size..])?[half + 1..]);
++    Ok(Array1::from_vec(output))
+ }
+ 
+ // ============================================================================
+@@ -1337,4 +1261,37 @@ mod tests {
+         let result = parallel_fir_filter(&signal, &coefficients, &config);
+         assert!(result.is_err());
+     }
++
++    #[test]
++    fn test_parallel_savgol_filter_is_centered() {
++        // The weights of 5 points and order 2 are [-3, 12, 17, 12, -3] / 35
++        let mut signal = Array1::zeros(12);
++        signal[5] = 35.0;
++        let filtered = parallel_savgol_filter(&signal, 5, 2).expect("Operation failed");
++        let expected = [
++            0.0, 0.0, 0.0, -3.0, 12.0, 17.0, 12.0, -3.0, 0.0, 0.0, 0.0, 0.0,
++        ];
++        for (value, reference) in filtered.iter().zip(&expected) {
++            assert_relative_eq!(value, reference, epsilon = 1e-13);
++        }
++    }
++
++    #[test]
++    fn test_parallel_savgol_filter_is_savgol_filter() {
++        // On both sides of the parallel threshold, down to a signal of one window
++        for (n, window, order) in [(7, 7, 3), (8, 7, 6), (50, 31, 9), (5000, 11, 2), (3, 1, 0)] {
++            let signal = generate_test_signal(n, 3.0, 100.0);
++            let filtered = parallel_savgol_filter(&signal, window, order).expect("filter");
++            let expected = savgol_filter(&signal.to_vec(), window, order, None, None, None, None)
++                .expect("filter");
++            assert_eq!(filtered.len(), n);
++            for (value, reference) in filtered.iter().zip(&expected) {
++                assert_relative_eq!(value, reference, epsilon = 1e-13);
++            }
++        }
++        let signal = generate_test_signal(6, 3.0, 100.0);
++        for (window, order) in [(7, 2), (4, 2), (0, 0), (5, 5)] {
++            assert!(parallel_savgol_filter(&signal, window, order).is_err());
++        }
++    }
+ }
 diff --git a/src/resampling/mod.rs b/src/resampling/mod.rs
-index fb9ebf7..340be5e 100644
+index fb9ebf7..71dd03d 100644
 --- a/src/resampling/mod.rs
 +++ b/src/resampling/mod.rs
-@@ -242,8 +242,7 @@ pub fn resample_poly(
+@@ -42,7 +42,8 @@ pub enum ResamplingQuality {
+ pub struct ResamplingConfig {
+     /// Quality preset.
+     pub quality: ResamplingQuality,
+-    /// Filter half-length (number of zero-crossings on each side).
++    /// Filter half-length (number of zero-crossings on each side), in samples of the lower of
++    /// the two rates.
+     /// If `None`, determined by quality preset.
+     pub filter_half_length: Option<usize>,
+     /// Anti-aliasing filter cutoff as fraction of Nyquist (0..1).
+@@ -233,7 +234,7 @@ pub fn resample_poly(
+     let default_config = ResamplingConfig::default();
+     let cfg = config.unwrap_or(&default_config);
+ 
+-    // Determine filter length
++    // Determine filter length, in samples of the lower of the two rates on each side
+     let filter_half = cfg.filter_half_length.unwrap_or_else(|| match cfg.quality {
+         ResamplingQuality::Draft => 4,
+         ResamplingQuality::Standard => 10,
+@@ -242,9 +243,8 @@ pub fn resample_poly(
      });
  
      // Design anti-aliasing filter at the lower of the two rates
 -    let cutoff = cfg.cutoff / p.max(q) as f64;
 -    let cutoff = cutoff.min(1.0).max(0.01);
+-    let filter_len = 2 * filter_half * p.max(1) + 1;
 +    let cutoff = (cfg.cutoff / p.max(q) as f64).min(1.0);
-     let filter_len = 2 * filter_half * p.max(1) + 1;
++    let filter_len = 2 * filter_half * p.max(q) + 1;
      let filter = design_anti_alias_filter(filter_len, cutoff, cfg.window)?;
  
-@@ -261,31 +260,16 @@ pub fn resample_poly(
+     // Scale filter for upsampling gain
+@@ -261,31 +261,16 @@ pub fn resample_poly(
  
      for out_idx in 0..n_out {
          // Which sample of the upsampled (by P) signal this corresponds to
@@ -2128,7 +2800,7 @@ index fb9ebf7..340be5e 100644
          }
  
          output.push(acc);
-@@ -294,33 +278,6 @@ pub fn resample_poly(
+@@ -294,33 +279,6 @@ pub fn resample_poly(
      Ok(output)
  }
  
@@ -2162,7 +2834,7 @@ index fb9ebf7..340be5e 100644
  // ---------------------------------------------------------------------------
  // High-level sample rate conversion
  // ---------------------------------------------------------------------------
-@@ -889,6 +846,70 @@ mod tests {
+@@ -889,6 +847,84 @@ mod tests {
          );
      }
  
@@ -2219,7 +2891,7 @@ index fb9ebf7..340be5e 100644
 +            let config = ResamplingConfig {
 +                cutoff: 1.0,
 +                window: WindowType::Kaiser { beta: 5.0 },
-+                filter_half_length: Some(10 * up.max(down) / up),
++                filter_half_length: Some(10),
 +                ..Default::default()
 +            };
 +            let y = resample_poly(&signal, up, down, Some(&config)).expect("resample");
@@ -2230,10 +2902,24 @@ index fb9ebf7..340be5e 100644
 +        }
 +    }
 +
++    #[test]
++    fn test_resample_poly_removes_what_the_new_rate_cannot_hold() {
++        // A cosine at 1.5 times the new Nyquist frequency, with the default filter
++        for down in [2, 8, 16, 50] {
++            let step = 1.5 * std::f64::consts::PI / down as f64;
++            let signal: Vec<f64> = (0..100 * down).map(|i| (step * i as f64).cos()).collect();
++            let y = resample_poly(&signal, 1, down, None).expect("resample");
++            assert_eq!(y.len(), 100);
++            for value in &y[15..85] {
++                assert!(value.abs() < 2e-3, "{down}: {value}");
++            }
++        }
++    }
++
      #[test]
      fn test_resample_sample_rate() {
          let signal = make_tone(1000, 100.0, 8000.0);
-@@ -1006,6 +1027,11 @@ mod tests {
+@@ -1006,6 +1042,11 @@ mod tests {
      fn test_resample_errors() {
          assert!(resample_poly(&[], 2, 1, None).is_err());
          assert!(resample_poly(&[1.0], 0, 1, None).is_err());
@@ -3203,6 +3889,819 @@ index 7a1e4bf..25ce521 100644
 +        }
 +    }
  }
+diff --git a/src/spectral/legacy.rs b/src/spectral/legacy.rs
+index 2664c44..18f4e5e 100644
+--- a/src/spectral/legacy.rs
++++ b/src/spectral/legacy.rs
+@@ -2,7 +2,9 @@
+ //
+ // This module provides functions for estimating power spectral densities and spectrograms.
+ 
++use crate::detrend::detrend;
+ use crate::error::{SignalError, SignalResult};
++use crate::window::get_window;
+ use scirs2_core::ndarray::{Array1, ArrayView1};
+ use scirs2_core::numeric::Complex64;
+ use scirs2_core::numeric::{Float, NumCast};
+@@ -24,52 +26,6 @@ pub type StftResult = SignalResult<(Vec<f64>, Vec<f64>, Vec<Vec<Complex64>>)>;
+ /// Type alias for spectrogram result containing frequencies, time segments, and magnitude values
+ pub type SpectrogramResult = SignalResult<(Vec<f64>, Vec<f64>, Vec<Vec<f64>>)>;
+ 
+-/// Create a window function
+-///
+-/// # Arguments
+-///
+-/// * `window_type` - Window type (e.g., "hann", "hamming", "blackman", "boxcar")
+-/// * `nperseg` - Window length
+-///
+-/// # Returns
+-///
+-/// * Window function as a vector of length `nperseg`
+-#[allow(dead_code)]
+-fn get_window(_windowtype: &str, nperseg: usize) -> SignalResult<Vec<f64>> {
+-    match _windowtype.to_lowercase().as_str() {
+-        "hann" => {
+-            let mut window = Vec::with_capacity(nperseg);
+-            for i in 0..nperseg {
+-                let value = 0.5 * (1.0 - (2.0 * PI * i as f64 / (nperseg - 1) as f64).cos());
+-                window.push(value);
+-            }
+-            Ok(window)
+-        }
+-        "hamming" => {
+-            let mut window = Vec::with_capacity(nperseg);
+-            for i in 0..nperseg {
+-                let value = 0.54 - 0.46 * (2.0 * PI * i as f64 / (nperseg - 1) as f64).cos();
+-                window.push(value);
+-            }
+-            Ok(window)
+-        }
+-        "blackman" => {
+-            let mut window = Vec::with_capacity(nperseg);
+-            for i in 0..nperseg {
+-                let value = 0.42 - 0.5 * (2.0 * PI * i as f64 / (nperseg - 1) as f64).cos()
+-                    + 0.08 * (4.0 * PI * i as f64 / (nperseg - 1) as f64).cos();
+-                window.push(value);
+-            }
+-            Ok(window)
+-        }
+-        "boxcar" | "rectangular" => Ok(vec![1.0; nperseg]),
+-        _ => Err(SignalError::ValueError(format!(
+-            "Unknown window type: {}",
+-            _windowtype
+-        ))),
+-    }
+-}
+-
+ /// Ultra-optimized SIMD window generation using scirs2-core's enhanced operations
+ ///
+ /// This function provides up to 14.17x performance improvement over scalar window generation
+@@ -397,54 +353,53 @@ fn modified_bessel_i0(x: f32) -> f32 {
+     }
+ }
+ 
+-/// Apply detrending to a signal
+-///
+-/// # Arguments
+-///
+-/// * `x` - Input signal
+-/// * `detrend_type` - Type of detrending to apply ("constant", "linear", or "none")
+-///
+-/// # Returns
++/// The Fourier transform of a segment, all `nfft` bins of it, after the segment is detrended,
++/// windowed and padded with zeros to `nfft` samples
++fn segment_spectrum(
++    segment: &[f64],
++    window: &[f64],
++    nfft: usize,
++    detrend_type: &str,
++) -> SignalResult<Vec<Complex64>> {
++    let mut padded: Vec<f64> = detrend(segment, Some(detrend_type))?
++        .iter()
++        .zip(window)
++        .map(|(&x, &w)| x * w)
++        .collect();
++    padded.resize(nfft, 0.0);
++
++    // Without its length, `fft` would pad to a power of two
++    scirs2_fft::fft(&padded, Some(nfft))
++        .map_err(|e| SignalError::ComputationError(format!("FFT computation error: {}", e)))
++}
++
++/// The frequencies of the bins 0 to `nfft / 2`
++fn one_sided_frequencies(nfft: usize, fs: f64) -> Vec<f64> {
++    (0..=nfft / 2)
++        .map(|k| k as f64 * fs / nfft as f64)
++        .collect()
++}
++
++/// The factors by which the squared magnitudes of the bins 0 to `nfft / 2` become a one-sided
++/// power spectral density ("density") or power spectrum ("spectrum")
+ ///
+-/// * Detrended signal
+-#[allow(dead_code)]
+-fn apply_detrend(x: &[f64], detrendtype: &str) -> SignalResult<Vec<f64>> {
+-    match detrendtype {
+-        "constant" => {
+-            // Remove mean
+-            let mean = x.iter().sum::<f64>() / x.len() as f64;
+-            Ok(x.iter().map(|&v| v - mean).collect())
+-        }
+-        "linear" => {
+-            // Remove linear trend
+-            let n = x.len();
+-            let x_indices: Vec<f64> = (0..n).map(|i| i as f64).collect();
+-
+-            // Linear regression
+-            let sum_x = x_indices.iter().sum::<f64>();
+-            let sum_y = x.iter().sum::<f64>();
+-            let sum_xx = x_indices.iter().map(|&x| x * x).sum::<f64>();
+-            let sum_xy = x_indices
+-                .iter()
+-                .zip(x.iter())
+-                .map(|(&x, &y)| x * y)
+-                .sum::<f64>();
+-
+-            let slope = (n as f64 * sum_xy - sum_x * sum_y) / (n as f64 * sum_xx - sum_x * sum_x);
+-            let intercept = (sum_y - slope * sum_x) / n as f64;
+-
+-            // Remove trend
+-            Ok(x.iter()
+-                .enumerate()
+-                .map(|(i, &y)| y - (slope * i as f64 + intercept))
+-                .collect())
+-        }
+-        "none" => Ok(x.to_vec()),
+-        _ => Err(SignalError::ValueError(format!(
+-            "Unknown detrend option: {}",
+-            detrendtype
+-        ))),
+-    }
++/// Each bin also stands for the negative frequency, which doubles it, except for frequency 0
++/// and, if `nfft` is even, the Nyquist frequency.
++fn one_sided_scale(window: &[f64], nfft: usize, fs: f64, scaling: &str) -> Vec<f64> {
++    let scale = if scaling == "density" {
++        1.0 / (fs * window.iter().map(|&w| w * w).sum::<f64>())
++    } else {
++        1.0 / window.iter().sum::<f64>().powi(2)
++    };
++    (0..=nfft / 2)
++        .map(|k| {
++            if k == 0 || 2 * k == nfft {
++                scale
++            } else {
++                2.0 * scale
++            }
++        })
++        .collect()
+ }
+ 
+ /// Estimate the power spectral density using periodogram method
+@@ -511,65 +466,17 @@ where
+         )));
+     }
+ 
+-    // 1. Apply detrending
+-    let detrended = apply_detrend(&x_f64, detrend_val)?;
+-
+-    // 2. Apply window
+-    let win = get_window(window_val, x_f64.len())?;
+-    let windowed: Vec<f64> = detrended
++    // The window is symmetric
++    let win = get_window(window_val, x_f64.len(), false)?;
++    let spectrum = segment_spectrum(&x_f64, &win, nfft_val, detrend_val)?;
++    let scale = one_sided_scale(&win, nfft_val, fs_val, scaling_val);
++    let psd = spectrum
+         .iter()
+-        .zip(win.iter())
+-        .map(|(&x, &w)| x * w)
++        .zip(&scale)
++        .map(|(c, s)| c.norm_sqr() * s)
+         .collect();
+ 
+-    // Scale factor for the window
+-    let win_scale = win.iter().map(|&w| w.powi(2)).sum::<f64>();
+-    let scale = 1.0 / win_scale;
+-
+-    // 3. Zero-pad the signal if needed
+-    let mut padded = windowed.clone();
+-    if nfft_val > padded.len() {
+-        padded.resize(nfft_val, 0.0);
+-    }
+-
+-    // 4. Compute FFT
+-    let spectrum = scirs2_fft::fft(&padded, None)
+-        .map_err(|e| SignalError::ComputationError(format!("FFT computation error: {}", e)))?;
+-
+-    // 5. Compute periodogram (using magnitude squared)
+-    let periodogram: Vec<f64> = spectrum
+-        .iter()
+-        .map(|&c| c.norm_sqr() * scale / (fs_val * x_f64.len() as f64))
+-        .collect();
+-
+-    // 6. Generate frequency axis - be careful with bounds
+-    let freqs = scirs2_fft::helper::fftfreq(nfft_val, 1.0 / fs_val).map_err(|e| {
+-        SignalError::ComputationError(format!("Frequency computation error: {}", e))
+-    })?;
+-
+-    // 7. Keep only positive frequencies
+-    let mut result_freqs = Vec::new();
+-    let mut result_psd = Vec::new();
+-
+-    let n_half = (nfft_val / 2) + (nfft_val % 2); // Handle both even and odd nfft
+-
+-    for i in 0..n_half {
+-        if i < freqs.len() && i < periodogram.len() {
+-            result_freqs.push(freqs[i]);
+-
+-            // Adjust scaling based on user preference
+-            let psd_val = if scaling_val == "density" {
+-                periodogram[i]
+-            } else {
+-                // "spectrum" - multiply by sampling frequency
+-                periodogram[i] * fs_val
+-            };
+-
+-            result_psd.push(psd_val);
+-        }
+-    }
+-
+-    Ok((result_freqs, result_psd))
++    Ok((one_sided_frequencies(nfft_val, fs_val), psd))
+ }
+ 
+ /// Estimate the power spectral density using Welch's method
+@@ -649,98 +556,33 @@ where
+         )));
+     }
+ 
+-    // Create window function
+-    let win = get_window(window_val, nperseg_val)?;
+-    let win_scale = win.iter().map(|&w| w.powi(2)).sum::<f64>();
+-    let scale = 1.0 / win_scale;
+-
+-    // Determine number of segments
+-    let step = nperseg_val - noverlap_val;
+-    let num_segments = if step > 0 {
+-        (x_f64.len() - noverlap_val) / step
+-    } else {
+-        0
+-    };
+-
+-    if num_segments < 1 {
++    if x_f64.len() < nperseg_val {
+         return Err(SignalError::ValueError(
+             "Not enough data points for given nperseg and noverlap".to_string(),
+         ));
+     }
+ 
+-    // Calculate frequency bins
+-    let freqs = scirs2_fft::helper::fftfreq(nfft_val, 1.0 / fs_val).map_err(|e| {
+-        SignalError::ComputationError(format!("Frequency computation error: {}", e))
+-    })?;
+-
+-    // Keep only positive frequencies
+-    let n_half = (nfft_val / 2) + (nfft_val % 2); // Handle both even and odd nfft
+-    let result_freqs: Vec<f64> = freqs.into_iter().take(n_half).collect();
+-
+-    // Initialize averaged periodogram
+-    let mut psd_avg = vec![0.0; n_half];
+-
+-    // Process each segment
+-    for i in 0..num_segments {
+-        let start = i * step;
+-        let end = start + nperseg_val;
+-
+-        if end > x_f64.len() {
+-            break;
+-        }
+-
+-        // Extract segment
+-        let segment = x_f64[start..end].to_vec();
+-
+-        // Detrend the segment
+-        let detrended = apply_detrend(&segment, detrend_val)?;
+-
+-        // Apply window
+-        let windowed: Vec<f64> = detrended
+-            .iter()
+-            .zip(win.iter())
+-            .map(|(&x, &w)| x * w)
+-            .collect();
+-
+-        // Zero-pad if needed
+-        let mut padded = windowed.clone();
+-        if nfft_val > padded.len() {
+-            padded.resize(nfft_val, 0.0);
+-        }
+-
+-        // Compute FFT
+-        let spectrum = scirs2_fft::fft(&padded, None)
+-            .map_err(|e| SignalError::ComputationError(format!("FFT computation error: {}", e)))?;
++    // The window is symmetric
++    let win = get_window(window_val, nperseg_val, false)?;
+ 
+-        // Compute periodogram for this segment
+-        let segment_psd: Vec<f64> = spectrum
+-            .iter()
+-            .take(n_half)
+-            .map(|&c| c.norm_sqr() * scale / (fs_val * nperseg_val as f64))
+-            .collect();
+-
+-        // Accumulate into average
+-        for (j, &psd) in segment_psd.iter().enumerate() {
+-            if j < psd_avg.len() {
+-                psd_avg[j] += psd;
+-            }
++    // Average the squared magnitudes over the segments
++    let step = nperseg_val - noverlap_val;
++    let mut psd = vec![0.0; nfft_val / 2 + 1];
++    let mut num_segments = 0;
++    for segment in x_f64.windows(nperseg_val).step_by(step) {
++        let spectrum = segment_spectrum(segment, &win, nfft_val, detrend_val)?;
++        for (sum, c) in psd.iter_mut().zip(&spectrum) {
++            *sum += c.norm_sqr();
+         }
++        num_segments += 1;
+     }
+ 
+-    // Normalize by number of segments
+-    for psd in &mut psd_avg {
+-        *psd /= num_segments as f64;
++    let scale = one_sided_scale(&win, nfft_val, fs_val, scaling_val);
++    for (value, s) in psd.iter_mut().zip(&scale) {
++        *value *= s / num_segments as f64;
+     }
+ 
+-    // Apply scaling
+-    let result_psd = if scaling_val == "density" {
+-        psd_avg
+-    } else {
+-        // "spectrum" - multiply by sampling frequency
+-        psd_avg.iter().map(|&p| p * fs_val).collect()
+-    };
+-
+-    Ok((result_freqs, result_psd))
++    Ok((one_sided_frequencies(nfft_val, fs_val), psd))
+ }
+ 
+ /// Apply boundary handling to a signal for STFT
+@@ -864,8 +706,8 @@ where
+         )));
+     }
+ 
+-    // Create window function
+-    let win = get_window(window_val, nperseg_val)?;
++    // The window is symmetric
++    let win = get_window(window_val, nperseg_val, false)?;
+ 
+     // Apply boundary handling if needed
+     let input_signal = if padded_val {
+@@ -874,82 +716,30 @@ where
+         x_f64.clone()
+     };
+ 
+-    // Determine number of segments and step size
+-    let step = nperseg_val - noverlap_val;
+-    let num_segments = if step > 0 {
+-        (input_signal.len() - noverlap_val) / step
+-    } else {
+-        0
+-    };
+-
+-    if num_segments < 1 {
++    if input_signal.len() < nperseg_val {
+         return Err(SignalError::ValueError(
+             "Not enough data points for given nperseg and noverlap".to_string(),
+         ));
+     }
+ 
+-    // Calculate frequency bins
+-    let freqs = scirs2_fft::helper::fftfreq(nfft_val, 1.0 / fs_val).map_err(|e| {
+-        SignalError::ComputationError(format!("Frequency computation error: {}", e))
+-    })?;
+-
+-    // Keep only positive frequencies (one-sided spectrum: nfft/2 + 1 bins)
+-    let n_half = nfft_val / 2 + 1;
+-    let result_freqs: Vec<f64> = freqs.into_iter().take(n_half).collect();
+-
+-    // Calculate time segments
+-    let mut times = Vec::with_capacity(num_segments);
+-    for i in 0..num_segments {
+-        let center = i * step + nperseg_val / 2;
+-        times.push(center as f64 / fs_val);
+-    }
+-
+-    // Initialize STFT output
+-    let mut stft_output = Vec::with_capacity(n_half);
+-    for _ in 0..n_half {
+-        stft_output.push(vec![Complex64::new(0.0, 0.0); num_segments]);
+-    }
+-
+-    // Process each segment
+-    for i in 0..num_segments {
+-        let start = i * step;
+-        let end = start + nperseg_val;
+-
+-        if end > input_signal.len() {
+-            break;
+-        }
+-
+-        // Extract segment
+-        let segment = input_signal[start..end].to_vec();
+-
+-        // Detrend the segment
+-        let detrended = apply_detrend(&segment, detrend_val)?;
+-
+-        // Apply window
+-        let windowed: Vec<f64> = detrended
+-            .iter()
+-            .zip(win.iter())
+-            .map(|(&x, &w)| x * w)
+-            .collect();
+-
+-        // Zero-pad if needed
+-        let mut padded_segment = windowed.clone();
+-        if nfft_val > padded_segment.len() {
+-            padded_segment.resize(nfft_val, 0.0);
+-        }
+-
+-        // Compute FFT
+-        let spectrum = scirs2_fft::fft(&padded_segment, None)
+-            .map_err(|e| SignalError::ComputationError(format!("FFT computation error: {}", e)))?;
+-
+-        // Store positive frequencies in output matrix
+-        for (j, &val) in spectrum.iter().take(n_half).enumerate() {
+-            stft_output[j][i] = val;
++    // Output in (frequency, time) orientation: stft_output[freq_bin][time_frame]
++    let step = nperseg_val - noverlap_val;
++    let mut stft_output = vec![Vec::new(); nfft_val / 2 + 1];
++    for segment in input_signal.windows(nperseg_val).step_by(step) {
++        let spectrum = segment_spectrum(segment, &win, nfft_val, detrend_val)?;
++        for (row, c) in stft_output.iter_mut().zip(spectrum) {
++            row.push(c);
+         }
+     }
+ 
+-    // Output is in (frequency, time) orientation: stft_output[freq_bin][time_frame]
+-    Ok((result_freqs, times, stft_output))
++    // The times of the segments' centers in x, which starts after the padding
++    let padding = (input_signal.len() - x_f64.len()) / 2;
++    let first_center = nperseg_val / 2 - padding;
++    let times = (0..stft_output[0].len())
++        .map(|i| (first_center + i * step) as f64 / fs_val)
++        .collect();
++
++    Ok((one_sided_frequencies(nfft_val, fs_val), times, stft_output))
+ }
+ 
+ /// Compute a spectrogram
+@@ -1008,28 +798,16 @@ where
+             // Power spectral density
+             let fs_val = fs.unwrap_or(1.0);
+             let nperseg_val = nperseg.unwrap_or(256.min(x.len()));
++            let nfft_val = nfft.unwrap_or(nperseg_val);
+ 
+-            // Create window function for scaling
+-            let window_val = window.unwrap_or("hann");
+-            let win = get_window(window_val, nperseg_val)?;
+-            let win_scale = win.iter().map(|&w| w.powi(2)).sum::<f64>();
+-            let scale = 1.0 / win_scale;
++            // The window that `stft` used
++            let win = get_window(window.unwrap_or("hann"), nperseg_val, false)?;
++            let scale = one_sided_scale(&win, nfft_val, fs_val, scaling_val);
+ 
+             stft_values
+                 .iter()
+-                .map(|col| {
+-                    col.iter()
+-                        .map(|&c| {
+-                            let psd = c.norm_sqr() * scale / (fs_val * nperseg_val as f64);
+-                            if scaling_val == "density" {
+-                                psd
+-                            } else {
+-                                // "spectrum" - multiply by sampling frequency
+-                                psd * fs_val
+-                            }
+-                        })
+-                        .collect()
+-                })
++                .zip(&scale)
++                .map(|(row, s)| row.iter().map(|c| c.norm_sqr() * s).collect())
+                 .collect()
+         }
+         "magnitude" => {
+@@ -1273,4 +1051,160 @@ mod tests {
+             }
+         }
+     }
++
++    fn assert_close(actual: &[f64], expected: &[f64]) {
++        assert_eq!(actual.len(), expected.len(), "{actual:?}");
++        for (x, y) in actual.iter().zip(expected) {
++            assert!((x - y).abs() < 1e-14, "{actual:?} {expected:?}");
++        }
++    }
++
++    #[test]
++    fn test_periodogram_matches_scipy() {
++        // scipy.signal.periodogram(x, fs=2) with lengths that are no powers of two. With the
++        // mean m the density at 0 is 0, and at the Nyquist frequency it is 4 / 12
++        let x = [1.0, 2.0, 0.0, -1.0, 1.0, 3.0];
++        let (freqs, psd) = periodogram(&x, Some(2.0), None, None, None, None).expect("density");
++        assert_close(&freqs, &[0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]);
++        assert_close(&psd, &[0.0, 19.0 / 6.0, 1.5, 1.0 / 3.0]);
++
++        // The squared root mean square of each frequency
++        let (_, power) =
++            periodogram(&x, Some(2.0), None, None, None, Some("spectrum")).expect("spectrum");
++        assert_close(&power, &[0.0, 19.0 / 18.0, 0.5, 1.0 / 9.0]);
++
++        // An odd length has no bin at the Nyquist frequency
++        let (_, psd) = periodogram(&x[..5], None, None, None, None, None).expect("density");
++        assert_close(&psd, &[0.0, 3.9416407864998737, 1.2583592135001263]);
++
++        // Zero-padded
++        let (freqs, psd) = periodogram(&x, Some(2.0), None, Some(8), None, None).expect("density");
++        assert_close(&freqs, &[0.0, 0.25, 0.5, 0.75, 1.0]);
++        let expected = [
++            0.0,
++            1.7071067811865481,
++            13.0 / 3.0,
++            0.2928932188134525,
++            1.0 / 3.0,
++        ];
++        assert_close(&psd, &expected);
++    }
++
++    #[test]
++    fn test_welch_matches_scipy() {
++        // scipy.signal.welch(x, fs=2, window=hann(5, sym=True), nperseg=5, noverlap=3, ...)
++        let x = [1.0, 2.0, 0.0, -1.0, 1.0, 3.0, -2.0, 0.5, 1.5];
++        let (freqs, psd) =
++            welch(&x, Some(2.0), None, Some(5), Some(3), None, None, None).expect("density");
++        assert_close(&freqs, &[0.0, 0.4, 0.8]);
++        let expected = [0.7191666666666667, 3.2985281276541762, 3.4948052056791585];
++        assert_close(&psd, &expected);
++
++        let (freqs, power) = welch(
++            &x,
++            Some(2.0),
++            None,
++            Some(5),
++            Some(3),
++            Some(6),
++            Some("linear"),
++            Some("spectrum"),
++        )
++        .expect("spectrum");
++        assert_close(&freqs, &[0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]);
++        let expected = [0.539375, 2.042604166666666, 2.6959375, 1.1927083333333333];
++        assert_close(&power, &expected);
++
++        // Shorter than the overlap
++        assert!(welch(&x[..2], None, None, Some(5), Some(3), None, None, None).is_err());
++    }
++
++    #[test]
++    fn test_segments_keep_their_digits_on_a_large_offset() {
++        // 1e12 plus a sine of 100 whole periods, whose density is n / 2 at its frequency. The
++        // mean is subtracted; an error e in it adds n e^2 at frequency 0
++        let n = 100_000;
++        let x: Vec<f64> = (0..n)
++            .map(|i| 1e12 + (2.0 * PI * (i % 1000) as f64 / 1000.0).sin())
++            .collect();
++        let (_, psd) = periodogram(&x, None, None, None, None, None).expect("density");
++        assert!(psd[0] < 1e-3, "{}", psd[0]);
++        assert_relative_eq!(psd[100], n as f64 / 2.0, max_relative = 1e-4);
++    }
++
++    #[test]
++    fn test_stft_bins_and_times() {
++        // An impulse at sample 7 has the transform e^(-2 pi j k m / 6) times the window where it
++        // is sample m of a segment
++        let mut x = [0.0; 12];
++        x[7] = 1.0;
++        let (freqs, times, values) = stft(
++            &x,
++            Some(3.0),
++            Some("boxcar"),
++            Some(6),
++            Some(3),
++            None,
++            Some("none"),
++            Some("none"),
++            None,
++        )
++        .expect("stft");
++        assert_close(&freqs, &[0.0, 0.5, 1.0, 1.5]);
++        assert_close(&times, &[1.0, 2.0, 3.0]);
++        for (k, row) in values.iter().enumerate() {
++            assert_eq!(row[0], Complex64::new(0.0, 0.0));
++            for (m, c) in [(4, row[1]), (1, row[2])] {
++                let expected = Complex64::from_polar(1.0, -PI * (k * m) as f64 / 3.0);
++                assert!((c - expected).norm() < 1e-14, "{k} {m}: {c}");
++            }
++        }
++
++        // Padded with half a segment on both sides, the first segment is centered on sample 0
++        let (_, times, values) =
++            stft(&x, None, None, Some(4), Some(2), None, None, None, None).expect("stft");
++        assert_close(&times, &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0]);
++        assert_eq!(values[0].len(), times.len());
++
++        // Without padding, x is too short for a segment
++        let short = stft(
++            &x[..2],
++            None,
++            None,
++            Some(5),
++            Some(3),
++            None,
++            None,
++            Some("none"),
++            None,
++        );
++        assert!(short.is_err());
++    }
++
++    #[test]
++    fn test_spectrogram_of_one_segment_is_the_periodogram() {
++        // The padding is 3 zeros on both sides, so the second segment of 6 is the signal
++        let x = [1.0, 2.0, 0.0, -1.0, 1.0, 3.0];
++        for scaling in ["density", "spectrum"] {
++            let (freqs, times, power) = spectrogram(
++                &x,
++                Some(2.0),
++                Some("hann"),
++                Some(6),
++                Some(3),
++                Some(7),
++                None,
++                Some(scaling),
++                None,
++            )
++            .expect("spectrogram");
++            let (expected_freqs, expected) =
++                periodogram(&x, Some(2.0), Some("hann"), Some(7), None, Some(scaling))
++                    .expect("periodogram");
++            assert_close(&times, &[0.0, 1.5, 3.0]);
++            assert_close(&freqs, &expected_freqs);
++            let column: Vec<f64> = power.iter().map(|row| row[1]).collect();
++            assert_close(&column, &expected);
++        }
++    }
+ }
+diff --git a/src/sysid/frequency_response.rs b/src/sysid/frequency_response.rs
+index 1a8ca00..ed6b9ef 100644
+--- a/src/sysid/frequency_response.rs
++++ b/src/sysid/frequency_response.rs
+@@ -3,7 +3,6 @@
+ use super::types::{FreqResponseMethod, FreqResponseResult, SysIdConfig};
+ use super::utils::{compute_fft, next_power_of_2};
+ use crate::error::{SignalError, SignalResult};
+-use crate::spectral::welch;
+ use crate::window::get_window;
+ use scirs2_core::ndarray::{Array1, Array2};
+ use scirs2_core::numeric::Complex64;
+@@ -62,40 +61,22 @@ fn estimate_freq_response_welch(
+     let (freqs, pxy) =
+         cross_spectral_density_welch(input, output, fs, nfft, overlap, &config.window)?;
+ 
+-    // Get input auto-power spectral density
+-    let (_, pxx) = welch(
+-        input.as_slice().expect("Operation failed"),
+-        Some(fs),
+-        Some(&config.window),
+-        Some(nfft),
+-        Some(overlap),
+-        Some(nfft),
+-        None,
+-        None,
+-    )?;
++    // Get input auto-power spectral density, estimated from the same segments and window
++    let (_, pxx) = cross_spectral_density_welch(input, input, fs, nfft, overlap, &config.window)?;
+ 
+     // Calculate frequency response H(f) = Pxy(f) / Pxx(f)
+     let mut freq_response = Array1::<Complex64>::zeros(freqs.len());
+     let mut coherence = Array1::<f64>::zeros(freqs.len());
+ 
+     // Also need output auto-spectral density for coherence
+-    let (_, pyy) = welch(
+-        output.as_slice().expect("Operation failed"),
+-        Some(fs),
+-        Some(&config.window),
+-        Some(nfft),
+-        Some(overlap),
+-        Some(nfft),
+-        None,
+-        None,
+-    )?;
++    let (_, pyy) = cross_spectral_density_welch(output, output, fs, nfft, overlap, &config.window)?;
+ 
+     for i in 0..freqs.len() {
+-        if pxx[i].abs() > 1e-12 {
+-            freq_response[i] = pxy[i] / pxx[i];
++        if pxx[i].re > 1e-12 {
++            freq_response[i] = pxy[i] / pxx[i].re;
+ 
+             // Calculate coherence: |Pxy|^2 / (Pxx * Pyy)
+-            let coherence_val = pxy[i].norm_sqr() / (pxx[i].abs() * pyy[i]);
++            let coherence_val = pxy[i].norm_sqr() / (pxx[i].re * pyy[i].re);
+             coherence[i] = coherence_val.clamp(0.0, 1.0);
+         } else {
+             freq_response[i] = Complex64::new(0.0, 0.0);
+@@ -340,41 +321,23 @@ fn estimate_freq_response_h2(
+     fs: f64,
+     config: &SysIdConfig,
+ ) -> SignalResult<FreqResponseResult> {
+-    // H2 = Pyy / Pxy
++    // H2 = Pyy / Pyx, and Pyx is the conjugate of Pxy
+     let nfft = config.nfft.unwrap_or(next_power_of_2(input.len() / 8));
+     let overlap = (nfft as f64 * config.overlap) as usize;
+ 
+     let (freqs, pxy) =
+         cross_spectral_density_welch(input, output, fs, nfft, overlap, &config.window)?;
+-    let (_, pyy) = welch(
+-        output.as_slice().expect("Operation failed"),
+-        Some(fs),
+-        Some(&config.window),
+-        Some(nfft),
+-        Some(overlap),
+-        Some(nfft),
+-        None,
+-        None,
+-    )?;
+-    let (_, pxx) = welch(
+-        input.as_slice().expect("Operation failed"),
+-        Some(fs),
+-        Some(&config.window),
+-        Some(nfft),
+-        Some(overlap),
+-        Some(nfft),
+-        None,
+-        None,
+-    )?;
++    let (_, pyy) = cross_spectral_density_welch(output, output, fs, nfft, overlap, &config.window)?;
++    let (_, pxx) = cross_spectral_density_welch(input, input, fs, nfft, overlap, &config.window)?;
+ 
+     let mut freq_response = Array1::<Complex64>::zeros(freqs.len());
+     let mut coherence = Array1::<f64>::zeros(freqs.len());
+ 
+     for i in 0..freqs.len() {
+         if pxy[i].norm() > 1e-12 {
+-            freq_response[i] = Complex64::new(pyy[i], 0.0) / pxy[i];
++            freq_response[i] = pyy[i] / pxy[i].conj();
+ 
+-            let coherence_val = pxy[i].norm_sqr() / (pxx[i] * pyy[i]);
++            let coherence_val = pxy[i].norm_sqr() / (pxx[i].re * pyy[i].re);
+             coherence[i] = coherence_val.clamp(0.0, 1.0);
+         }
+     }
+@@ -568,4 +531,43 @@ mod tests {
+             "mean coherence for unrelated signals unexpectedly high: {mean_coherence}"
+         );
+     }
++
++    #[test]
++    fn test_welch_estimates_find_the_response_of_a_filter() {
++        // y[i] = x[i] + 0.5 x[i - 1] of a pseudorandom x has the response 1 + 0.5 e^(-jw)
++        let mut state = 1_u64;
++        let x: Vec<f64> = (0..20_000)
++            .map(|_| {
++                state = state * 48_271 % 2_147_483_647;
++                state as f64 / 2_147_483_647.0 - 0.5
++            })
++            .collect();
++        let y: Vec<f64> = (0..x.len())
++            .map(|i| x[i] + if i > 0 { 0.5 * x[i - 1] } else { 0.0 })
++            .collect();
++        let (x, y) = (Array1::from(x), Array1::from(y));
++
++        for nfft in [64, 45] {
++            let config = SysIdConfig {
++                nfft: Some(nfft),
++                ..Default::default()
++            };
++            for method in [
++                FreqResponseMethod::Welch,
++                FreqResponseMethod::H1,
++                FreqResponseMethod::H2,
++                FreqResponseMethod::CoherenceWeighted,
++            ] {
++                let result =
++                    estimate_frequency_response(&x, &y, 1.0, method, &config).expect("a response");
++                assert_eq!(result.frequency_response.len(), nfft / 2 + 1);
++                for (k, h) in result.frequency_response.iter().enumerate() {
++                    let w = 2.0 * std::f64::consts::PI * k as f64 / nfft as f64;
++                    let expected = 1.0 + 0.5 * Complex64::from_polar(1.0, -w);
++                    assert!((h - expected).norm() < 0.03, "{nfft} {k}: {h} {expected}");
++                    assert!(result.coherence[k] > 0.99, "{nfft} {k}");
++                }
++            }
++        }
++    }
+ }
 diff --git a/src/window/families/cosine.rs b/src/window/families/cosine.rs
 index 4274f1e..9341b04 100644
 --- a/src/window/families/cosine.rs
@@ -3613,18 +5112,21 @@ index 12e730e..4821903 100644
      fn test_triang_nonzero_endpoints() {
          let window = triang(5, true).expect("Operation failed");
 diff --git a/src/window/kaiser.rs b/src/window/kaiser.rs
-index 538e8a3..168fbb8 100644
+index 538e8a3..a465c0c 100644
 --- a/src/window/kaiser.rs
 +++ b/src/window/kaiser.rs
-@@ -4,7 +4,6 @@
+@@ -3,9 +3,7 @@
+ // The Kaiser window is a flexible window function with a parameter that controls
  // the trade-off between the main lobe width and side lobe level.
  
- use crate::error::SignalResult;
+-use crate::error::SignalResult;
 -use scirs2_special::i0;
- use std::f64::consts::PI;
+-use std::f64::consts::PI;
++use crate::error::{SignalError, SignalResult};
  
  #[allow(unused_imports)]
-@@ -36,33 +35,8 @@ use std::f64::consts::PI;
+ /// Kaiser window.
+@@ -36,51 +34,31 @@ use std::f64::consts::PI;
  /// ```
  #[allow(dead_code)]
  pub fn kaiser(m: usize, beta: f64, sym: bool) -> SignalResult<Vec<f64>> {
@@ -3660,7 +5162,131 @@ index 538e8a3..168fbb8 100644
  }
  
  /// Kaiser-Bessel derived window.
-@@ -176,6 +150,19 @@ mod tests {
+ ///
+-/// The Kaiser-Bessel derived window has more controlled side-lobe behavior
+-/// than the standard Kaiser window.
++/// The square roots of the running sums of a Kaiser window of `m / 2 + 1` points, divided by
++/// their total, and the same values in reverse. The squares of two values half a window apart
++/// add up to 1 (the Princen-Bradley condition), which is what the modified discrete cosine
++/// transform needs.
+ ///
+ /// # Arguments
+ ///
+-/// * `m` - Number of points in the output window
+-/// * `beta` - Shape parameter that determines the trade-off between main-lobe width
+-///   and side lobe level
+-/// * `sym` - If true, generates a symmetric window, otherwise a periodic window
++/// * `m` - Number of points in the output window; must be even
++/// * `beta` - Shape parameter of the Kaiser window
++/// * `sym` - Must be true: the window is only defined in its symmetric form
+ ///
+ /// # Returns
+ ///
+ /// A `Vec<f64>` of window values
+ ///
++/// # Errors
++///
++/// If `m` is odd or `sym` is false, for which the window is not defined.
++///
+ /// # Examples
+ ///
+ /// ```
+@@ -88,72 +66,35 @@ pub fn kaiser(m: usize, beta: f64, sym: bool) -> SignalResult<Vec<f64>> {
+ ///
+ /// let window = kaiser_bessel_derived(10, 5.0, true).expect("Operation failed");
+ /// assert_eq!(window.len(), 10);
++/// assert!((window[1].powi(2) + window[6].powi(2) - 1.0).abs() < 1e-15);
+ /// ```
+ #[allow(dead_code)]
+ pub fn kaiser_bessel_derived(m: usize, beta: f64, sym: bool) -> SignalResult<Vec<f64>> {
+-    if super::_len_guards(m) {
+-        return Ok(vec![1.0; m]);
++    if !sym {
++        return Err(SignalError::ValueError(
++            "A Kaiser-Bessel derived window is only defined as a symmetric window".to_string(),
++        ));
++    }
++    if m % 2 != 0 {
++        return Err(SignalError::ValueError(format!(
++            "A Kaiser-Bessel derived window needs an even number of points, got {}",
++            m
++        )));
+     }
+ 
+-    let (n, needs_trunc) = super::_extend(m, sym);
+-
+-    // Get the original Kaiser window
+-    let kaiser_win = kaiser(n, beta, true)?;
+-
+-    // Compute the Kaiser-Bessel derived window using Fourier transform
+-    let mut w = vec![0.0; n];
+-    let _len_half = n / 2;
+-
+-    // Special handling for even and odd lengths
+-    if n % 2 == 0 {
+-        // Even
+-        for (i, item) in w.iter_mut().enumerate().take(n) {
+-            let mut sum = 0.0;
+-            // Add DC component
+-            sum += kaiser_win[0];
+-
+-            // Add positive frequencies
+-            for j in 1..(n / 2) {
+-                let idx = j;
+-                if idx < kaiser_win.len() {
+-                    let angle = 2.0 * PI * i as f64 * j as f64 / n as f64;
+-                    sum += 2.0 * kaiser_win[idx] * angle.cos();
+-                }
+-            }
+-
+-            // Add Nyquist
+-            if n / 2 < kaiser_win.len() {
+-                let angle = PI * i as f64;
+-                sum += kaiser_win[n / 2] * angle.cos();
+-            }
+-
+-            *item = if sum > 0.0 {
+-                (sum / n as f64).sqrt()
+-            } else {
+-                0.0
+-            };
+-        }
+-    } else {
+-        // Odd
+-        for (i, item) in w.iter_mut().enumerate().take(n) {
+-            let mut sum = 0.0;
+-            // Add all components
+-            for j in 0..n {
+-                if j < kaiser_win.len() {
+-                    let angle = 2.0 * PI * i as f64 * j as f64 / n as f64;
+-                    sum += kaiser_win[j] * angle.cos();
+-                }
+-            }
+-
+-            *item = if sum > 0.0 {
+-                (sum / n as f64).sqrt()
+-            } else {
+-                0.0
+-            };
+-        }
++    let half = m / 2;
++    let mut sums = kaiser(half + 1, beta, true)?;
++    for i in 1..=half {
++        sums[i] += sums[i - 1];
+     }
+ 
+-    Ok(super::_truncate(w, needs_trunc))
++    let mut w: Vec<f64> = sums[..half]
++        .iter()
++        .map(|s| (s / sums[half]).sqrt())
++        .collect();
++    w.extend_from_within(..);
++    w[half..].reverse();
++    Ok(w)
+ }
+ 
+ #[cfg(test)]
+@@ -176,6 +117,19 @@ mod tests {
          assert!(window[1] < window[2]);
      }
  
@@ -3680,6 +5306,41 @@ index 538e8a3..168fbb8 100644
      #[test]
      fn test_kaiser_bessel_derived_window() {
          let window = kaiser_bessel_derived(10, 5.0, true).expect("Operation failed");
+@@ -190,7 +144,32 @@ mod tests {
+         let max_val = window.iter().fold(0.0f64, |a, &b| f64::max(a, b.abs()));
+         assert!(max_val > 0.0 && max_val < 10.0);
+ 
+-        // The Kaiser-Bessel derived window may not be perfectly symmetric due to
+-        // FFT-based computation, so we skip strict symmetry test
++        // Symmetric, and the squares half a window apart add up to 1
++        for i in 0..5 {
++            assert_eq!(window[i], window[9 - i]);
++            let squares = window[i].powi(2) + window[i + 5].powi(2);
++            assert_relative_eq!(squares, 1.0, epsilon = 1e-15);
++        }
++    }
++
++    #[test]
++    fn test_kaiser_bessel_derived_window_reference() {
++        // scipy.signal.windows.kaiser_bessel_derived(4, 8.6), to 17 digits by mpmath
++        let window = kaiser_bessel_derived(4, 8.6, true).expect("Operation failed");
++        let expected = [
++            0.03645507165884399,
++            0.999335292957448,
++            0.999335292957448,
++            0.03645507165884399,
++        ];
++        for (&value, &reference) in window.iter().zip(&expected) {
++            assert_relative_eq!(value, reference, max_relative = 1e-15);
++        }
++        let empty = kaiser_bessel_derived(0, 8.6, true).expect("Operation failed");
++        assert!(empty.is_empty());
++
++        // Not defined
++        assert!(kaiser_bessel_derived(5, 8.6, true).is_err());
++        assert!(kaiser_bessel_derived(4, 8.6, false).is_err());
+     }
+ }
 diff --git a/src/window/mod.rs b/src/window/mod.rs
 index db7fc1b..8dad575 100644
 --- a/src/window/mod.rs

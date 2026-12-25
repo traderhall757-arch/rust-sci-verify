@@ -66,7 +66,7 @@ crate's result has 0.25 there.
 
 ## Fix
 
-Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not submitted (rule 8). `find_polynomial_roots` takes the
+Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch), held, not submitted (rule 8). `find_polynomial_roots` takes the
 eigenvalues of the companion matrix: balanced (Parlett and Reinsch 1969), then the double-shift QR
 algorithm (Francis 1961 and 1962). Roots that are well apart are refined by Newton's method until the
 polynomial's value is as small as its rounding error (Adams 1967); roots close together are left as they are,

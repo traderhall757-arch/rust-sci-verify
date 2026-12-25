@@ -7,7 +7,7 @@
   designs beside finding 123)
 - **Affected inputs:** the numerator of every design checked (orders 1 to 12, lowpass and highpass). The
   denominator is right at orders 1, 2, 4, 5 and 6 and wrong at 3, 7, 8 and from 9 up. The band function has the same table
-  of poles and the same gain; it was not checked by itself.
+  of poles and the same gain, and is wrong at all 20 designs of the dataset (part 143).
 
 ## Reproduction
 
@@ -61,11 +61,23 @@ order 3:
 
 SciPy 1.18.1 agrees with them to 2.5e-16. |H(0)| is 1 for every order.
 
+## Fix
+
+Milestone 12, part 143 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch), held,
+not submitted (rule 8). The poles are the roots of the reverse Bessel polynomial
+(Thomson 1949) for every order, divided by the n-th root of theta(0) as before (SciPy's norm "phase"), and all four filter types
+go through `design_from_prototype`, the function of findings 250 and 251. Fixed in full: checked as
+`scirs2_signal_fix::filter::iir::bessel::bessel` and `bessel_bandpass_bandstop`
+([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)), all 40 points of the new dataset `bessel` pass (all 40
+failed), worst 9.8e-15.
+
+Off-grid (scratch scan against mpmath, `default_rng(14308)`, tolerance 1e-13 of the largest coefficient): 2,000 random designs of all four
+types, up to order 12 (6 for the band filters): the release is wrong at all, the fix at none (worst 3.2e-14, as SciPy's 3.1e-14).
+The roots get sensitive with the order: among 400 designs up to order 25 (`default_rng(5)`) the fix is beyond the
+tolerance at one, of order 22, by 1.1e-13; SciPy at five, by up to 3.6e-13.
+
 ## Notes
 
-- **Not fixed.** The scirs2-signal patch (part 114) leaves `bessel` as it is. The fix is small: the
-  function `design_from_prototype` of findings 250 and 251, with poles that are the roots of the reverse Bessel
-  polynomial, which the patch's `find_polynomial_roots` can find.
 - Root causes (`src/filter/iir/bessel.rs`): the gain is the one of an analog prototype whose poles have the product 1
   and is never multiplied by the bilinear transform's factor. The table of poles for order 3 mixes up
   two of its numbers: it has -0.9416 +- 0.7456i and -0.7456, and the poles are -0.7456 +- 0.7114i and -0.9416. The table for
@@ -78,6 +90,8 @@ SciPy 1.18.1 agrees with them to 2.5e-16. |H(0)| is 1 for every order.
   Bessel polynomial at 50 digits and compares the response with theta(0) / theta(s), which needs no root
   (1e-35). It checks the coefficients above and that the crate's fail. Second opinion (step 3): SciPy, at every order, in the
   same test.
-- No dataset holds it, and `bessel` has no row in the gap map's scores.
+- Dataset (part 143): `reference/data/bessel.jsonl`, orders 1 to 10 in all four filter types, judged by array rule C; its route
+  is checked without any root by `test_bessel_response_is_that_of_the_reverse_bessel_polynomial`. `bessel` has no row in the gap
+  map's scores.
 - A lead, not a finding: `filter::ellip` of an even order has the gain 1 at frequency 0, where SciPy's has the
   ripple's lower end, 10^(-rp/20). Its source says that this is meant, so it is another convention and not an error.

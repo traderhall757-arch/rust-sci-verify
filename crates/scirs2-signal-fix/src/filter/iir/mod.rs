@@ -6,6 +6,7 @@ use scirs2_signal::filter::{
     FilterCoefficients, FilterType, bilinear_pole_transform, prewarp_frequency,
 };
 
+pub mod bessel;
 pub mod butterworth;
 pub mod chebyshev;
 

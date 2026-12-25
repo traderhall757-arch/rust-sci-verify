@@ -48,13 +48,14 @@ pub(crate) fn _truncate(w: Vec<f64>, needed: bool) -> Vec<f64> {
 /// `scipy.signal.get_window(name, length, fftbins=periodic)`.
 ///
 /// Within 1e-15 of the reference on `get_window` (18 names), relative to
-/// max(|value|, scale). The other names, "welch", "poisson", "dpss" (or
-/// "slepian") and "kaiser_bessel_derived", are not in the dataset and are the
-/// release's.
+/// max(|value|, scale), and for "kaiser_bessel_derived" on its points of the dataset of that
+/// name. The other names, "welch", "poisson" and "dpss" (or "slepian"), are not in the dataset
+/// and are the release's.
 ///
 /// # Errors
 ///
-/// If `length` is 0 or the name is unknown.
+/// If `length` is 0 or the name is unknown, and for a periodic window or an odd length of
+/// "kaiser_bessel_derived".
 #[rustfmt::skip]
 pub fn get_window(window_type: &str, length: usize, periodic: bool) -> SignalResult<Vec<f64>> {
     if length == 0 {

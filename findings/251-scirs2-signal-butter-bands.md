@@ -75,7 +75,7 @@ SciPy 1.18.1 agrees with them to 9e-16. The gain at both edges is 1 / sqrt(2).
 
 ## Fix
 
-Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not submitted (rule 8). The band function uses
+Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch), held, not submitted (rule 8). The band function uses
 `design_from_prototype` (finding 250). The two poles that belong to one of the prototype are computed without
 cancellation, so also bands of nearly all frequencies are right to the last digits (edges 1e-5 and 1 - 1e-5, where SciPy is
 off by up to 2e-11). Fixed in full: checked as

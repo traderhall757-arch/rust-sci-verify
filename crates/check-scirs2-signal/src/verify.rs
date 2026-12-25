@@ -1,16 +1,21 @@
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
+use scirs2_core::ndarray::Array1;
 use scirs2_core::numeric::Complex64;
 use scirs2_signal::detrend::detrend;
 use scirs2_signal::error::SignalResult;
-use scirs2_signal::filter::iir::{cheby1_bandpass_bandstop, cheby2_bandpass_bandstop};
+use scirs2_signal::filter::iir::{
+    bessel, bessel_bandpass_bandstop, cheby1_bandpass_bandstop, cheby2_bandpass_bandstop,
+};
 use scirs2_signal::filter::{
     FilterCoefficients, FilterType, butter_bandpass_bandstop, cheby1, cheby2, find_poles_zeros,
     firwin, frequency_response, lfilter, tf_to_zpk,
 };
 use scirs2_signal::hilbert::hilbert;
+use scirs2_signal::parallel_filtering_v2::parallel_savgol_filter;
 use scirs2_signal::resampling::{ResamplingConfig, WindowType, resample_poly};
 use scirs2_signal::savgol_filter;
-use scirs2_signal::window::{get_window, kaiser};
+use scirs2_signal::spectral::legacy::{PeriodogramResult, periodogram, welch};
+use scirs2_signal::window::{get_window, kaiser, kaiser_bessel_derived};
 
 use crate::expected;
 
@@ -129,12 +134,109 @@ pub(crate) fn butter_bands() -> Dataset {
     data
 }
 
-/// The points of `cheby1` with one edge (lowpass and highpass) or with two.
-pub(crate) fn cheby1_points(edges: usize) -> Dataset {
-    let mut data = Dataset::load(&workspace_root(), "cheby1").expect("cheby1");
+/// The points of `cheby1` or `bessel` with one edge (lowpass and highpass) or with two.
+pub(crate) fn points_with_edges(dataset: &str, edges: usize) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), dataset).expect(dataset);
+    let all = data.points.len();
     data.points.retain(|p| p.inputs["wn"].len() == edges);
-    assert_eq!(data.points.len(), 24);
+    assert_eq!(2 * data.points.len(), all);
     data
+}
+
+/// `scipy.signal.windows.kaiser_bessel_derived(M, beta)` on a function with the arguments of the
+/// crate's `window::kaiser_bessel_derived`.
+pub(crate) fn derived_window(
+    p: &Point,
+    window: fn(usize, f64, bool) -> SignalResult<Vec<f64>>,
+) -> Outcome {
+    // A small whole number (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let m = p.scalar("m") as usize;
+    outcome(window(m, p.scalar("beta"), true))
+}
+
+/// The window codes of `periodogram` (`_PSD_WINDOWS`). The release's spectral functions know the
+/// first four.
+pub(crate) const PSD_WINDOWS: [&str; 6] =
+    ["boxcar", "hann", "hamming", "blackman", "bartlett", "tukey"];
+
+/// A point of `periodogram`: the signal, the window's name and the kind of detrending.
+pub(crate) fn density_inputs(p: &Point) -> (&[f64], &'static str, &'static str) {
+    // A small whole number (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let window = PSD_WINDOWS[p.scalar("window") as usize];
+    let detrend = if p.scalar("detrend") > 0.5 {
+        "constant"
+    } else {
+        "none"
+    };
+    (&p.inputs["x"], window, detrend)
+}
+
+/// Frequencies and densities, the outputs of `periodogram` and `welch`.
+pub(crate) fn density(result: PeriodogramResult) -> Outcome {
+    match result {
+        Ok((f, psd)) => Outcome::Value(vec![f, psd]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The dataset `welch`, whose densities are two-sided and end before the Nyquist bin, on
+/// a function with the arguments of the crate's `welch`: the bins from 1 of a one-sided density
+/// are twice as large.
+#[allow(clippy::type_complexity)]
+pub(crate) fn two_sided_welch(
+    p: &Point,
+    welch: fn(
+        &[f64],
+        Option<f64>,
+        Option<&str>,
+        Option<usize>,
+        Option<usize>,
+        Option<usize>,
+        Option<&str>,
+        Option<&str>,
+    ) -> PeriodogramResult,
+) -> Outcome {
+    // Small whole numbers (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let size = |name| Some(p.scalar(name) as usize);
+    let (nperseg, noverlap, nfft) = (size("nperseg"), size("noverlap"), size("nfft"));
+    let x = &p.inputs["x"];
+    density(
+        welch(x, None, None, nperseg, noverlap, nfft, Some("none"), None).map(
+            |(mut f, mut psd)| {
+                let bins = p.mpmath["f"].len();
+                f.truncate(bins);
+                psd.truncate(bins);
+                psd[1..].iter_mut().for_each(|v| *v /= 2.0);
+                (f, psd)
+            },
+        ),
+    )
+}
+
+/// The points of `savgol_filter` that `parallel_savgol_filter` covers: smoothing in the mode
+/// "interp".
+pub(crate) fn smoothing_points() -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "savgol_filter").expect("savgol_filter");
+    data.points
+        .retain(|p| p.scalar("mode") < 0.5 && p.scalar("deriv") < 0.5);
+    assert_eq!(data.points.len(), 8);
+    data
+}
+
+/// `scipy.signal.savgol_filter(x, window_length, polyorder)` on a function with the arguments of
+/// the crate's `parallel_filtering_v2::parallel_savgol_filter`.
+pub(crate) fn parallel_smoothing(
+    p: &Point,
+    filter: fn(&Array1<f64>, usize, usize) -> SignalResult<Array1<f64>>,
+) -> Outcome {
+    // Small whole numbers (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (window, order) = (p.scalar("window") as usize, p.scalar("polyorder") as usize);
+    let x = Array1::from(p.inputs["x"].clone());
+    outcome(filter(&x, window, order).map(|y| y.to_vec()))
 }
 
 /// The dataset's firwin window codes (`_FIR_WINDOWS`).
@@ -258,17 +360,24 @@ fn gcd(a: usize, b: usize) -> usize {
 
 /// SciPy's default filter for `resample_poly`, as the crate's configuration: cutoff
 /// 1/max(up, down) of Nyquist (`cutoff` 1.0, which the crate divides by the larger
-/// factor), a Kaiser window with beta 5.0, and 2·10·max + 1 taps. The crate makes
-/// 2·half·up + 1 taps, so `half` is 10·max/up after reducing up/down, a whole number
-/// at every dataset pair.
-pub(crate) fn scipy_filter(up: usize, down: usize) -> ResamplingConfig {
-    let g = gcd(up, down);
-    let (pu, qd) = (up / g, down / g);
+/// factor), a Kaiser window with beta 5.0, and 2·10·max + 1 taps, that is `half` 10.
+pub(crate) fn scipy_filter() -> ResamplingConfig {
     ResamplingConfig {
         cutoff: 1.0,
         window: WindowType::Kaiser { beta: 5.0 },
-        filter_half_length: Some(10 * pu.max(qd) / pu),
+        filter_half_length: Some(10),
         ..ResamplingConfig::default()
+    }
+}
+
+/// The same for the release, which makes 2·half·up + 1 taps (finding 256): `half` is 10·max/up
+/// after reducing up/down, a whole number at every dataset pair.
+pub(crate) fn scipy_filter_for_the_release(up: usize, down: usize) -> ResamplingConfig {
+    let g = gcd(up, down);
+    let (pu, qd) = (up / g, down / g);
+    ResamplingConfig {
+        filter_half_length: Some(10 * pu.max(qd) / pu),
+        ..scipy_filter()
     }
 }
 
@@ -277,13 +386,22 @@ pub(crate) fn scipy_filter(up: usize, down: usize) -> ResamplingConfig {
 #[allow(clippy::type_complexity)]
 pub(crate) fn polyphase_resample(
     p: &Point,
+    config: impl Fn(usize, usize) -> ResamplingConfig,
     resample: fn(&[f64], usize, usize, Option<&ResamplingConfig>) -> SignalResult<Vec<f64>>,
 ) -> Outcome {
     // The factors are small whole numbers (checked by the generator).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (up, down) = (p.scalar("up") as usize, p.scalar("down") as usize);
-    let config = scipy_filter(up, down);
+    let config = config(up, down);
     outcome(resample(&p.inputs["x"], up, down, Some(&config)))
+}
+
+/// The points of `periodogram` with a window that the release's spectral functions know.
+fn known_windows() -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "periodogram").expect("periodogram");
+    data.points.retain(|p| p.scalar("window") < 3.5);
+    assert_eq!(data.points.len(), 221);
+    data
 }
 
 #[test]
@@ -354,7 +472,7 @@ fn scirs2_signal_matches_reference() {
                 points: expected::CHEBY1,
             }],
         }
-        .run_on(cheby1_points(1), |p| {
+        .run_on(points_with_edges("cheby1", 1), |p| {
             design(p, |n, t| cheby1(n, p.scalar("rp"), p.inputs["wn"][0], t))
         }),
         Check {
@@ -365,7 +483,7 @@ fn scirs2_signal_matches_reference() {
                 points: expected::CHEBY1_BAND,
             }],
         }
-        .run_on(cheby1_points(2), |p| {
+        .run_on(points_with_edges("cheby1", 2), |p| {
             let (rp, wn) = (p.scalar("rp"), &p.inputs["wn"]);
             design(p, |n, t| cheby1_bandpass_bandstop(n, rp, wn[0], wn[1], t))
         }),
@@ -440,7 +558,78 @@ fn scirs2_signal_matches_reference() {
                 points: expected::RESAMPLE_POLY,
             }],
         }
-        .run(|p| polyphase_resample(p, resample_poly)),
+        .run(|p| polyphase_resample(p, scipy_filter_for_the_release, resample_poly)),
+        Check {
+            function: "scirs2_signal::filter::iir::bessel",
+            dataset: "bessel",
+            expected: &[Expected {
+                finding: "252-scirs2-signal-bessel",
+                points: expected::BESSEL,
+            }],
+        }
+        .run_on(points_with_edges("bessel", 1), |p| {
+            design(p, |n, t| bessel(n, p.inputs["wn"][0], t))
+        }),
+        Check {
+            function: "scirs2_signal::filter::iir::bessel_bandpass_bandstop",
+            dataset: "bessel",
+            expected: &[Expected {
+                finding: "252-scirs2-signal-bessel",
+                points: expected::BESSEL_BAND,
+            }],
+        }
+        .run_on(points_with_edges("bessel", 2), |p| {
+            let wn = &p.inputs["wn"];
+            design(p, |n, t| bessel_bandpass_bandstop(n, wn[0], wn[1], t))
+        }),
+        Check {
+            function: "scirs2_signal::window::kaiser_bessel_derived",
+            dataset: "kaiser_bessel_derived",
+            expected: &[Expected {
+                finding: "253-scirs2-signal-kaiser-bessel-derived",
+                points: expected::KAISER_BESSEL_DERIVED,
+            }],
+        }
+        .run(|p| derived_window(p, kaiser_bessel_derived)),
+        Check {
+            function: "scirs2_signal::spectral::legacy::periodogram",
+            dataset: "periodogram",
+            expected: &[Expected {
+                finding: "254-scirs2-signal-spectral-estimates",
+                points: expected::PERIODOGRAM,
+            }],
+        }
+        .run_on(known_windows(), |p| {
+            let (x, window, detrend) = density_inputs(p);
+            density(periodogram(
+                x,
+                None,
+                Some(window),
+                None,
+                Some(detrend),
+                None,
+            ))
+        }),
+        Check {
+            function: "scirs2_signal::spectral::legacy::welch",
+            dataset: "welch",
+            expected: &[Expected {
+                finding: "254-scirs2-signal-spectral-estimates",
+                points: expected::WELCH,
+            }],
+        }
+        .run(|p| two_sided_welch(p, welch)),
+        Check {
+            function: "scirs2_signal::parallel_filtering_v2::parallel_savgol_filter",
+            dataset: "savgol_filter",
+            expected: &[Expected {
+                finding: "255-scirs2-signal-parallel-savgol",
+                points: expected::PARALLEL_SAVGOL,
+            }],
+        }
+        .run_on(smoothing_points(), |p| {
+            parallel_smoothing(p, parallel_savgol_filter)
+        }),
     ];
     finish("scirs2-signal", &results);
 }
