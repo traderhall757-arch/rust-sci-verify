@@ -8,7 +8,8 @@
 # Adding or changing an entry is a "Checks changed" item in the PR.
 # Implementation crates (e.g. puruspe-fix) are verified by reference checks
 # in the check crates, not by their own tests, so every mutant runs the
-# whole workspace's tests (about one second).
+# tests of all the packages that link it (scripts/mutant_test_packages.py; the
+# CI jobs pass them). Without that list, the whole workspace's.
 test_workspace = true
 
 exclude_re = [
@@ -188,11 +189,20 @@ exclude_re = [
   # The stopping test `ds.abs() <= EPS || (ds.abs() < 1e-8 && ds.abs() >
   # 0.5 * last)` (21, 28, 41, 60, 66): these mutants stop one step later or
   # at the 200-step limit, when the iterate is already at the root to
-  # rounding; in invbetai the ones not listed here are caught.
+  # rounding; in invbetai the ones not listed here or below are caught.
   # reason: equivalent, the loop stops later with the same result.
   'crates/puruspe-fix/src/lib\.rs:\d+:(21: replace <= with <|41: replace < with <=|60: replace > with >=) in (invbetai|invgammp)$',
   # reason: equivalent, the loop stops later with the same result.
   'crates/puruspe-fix/src/lib\.rs:\d+:(28: replace \|\| with &&|41: replace < with ==|60: replace > with ==|66: replace \* with (\+|/)) in invgammp$',
+  # The same three in invbetai. They switch off the second half of the test,
+  # so the loop goes on among the rounding errors of G and ends on another
+  # double near the root. Against mpmath neither is better: of 120 random
+  # points chosen among 150,000 (the 60 where the two differ most and 60
+  # others), the unchanged code is worse at 46 and the mutants at 74, with
+  # the largest error at the unchanged code (108 times the spacing of the
+  # doubles in x, the mutants 73).
+  # reason: ends on another double at the same rounding level, no more and no less accurate.
+  'crates/puruspe-fix/src/lib\.rs:\d+:(41: replace < with ==|60: replace > with ==|66: replace \* with /) in invbetai$',
   # betaiapprox's limits `max(10 sd, ex + 5 sd)` above the mean (`*` at
   # column 42) and `min(-10 sd, ex - 5 sd)` below it (`-` at 39, `*` at 46).
   # betai uses the quadrature only within 5 standard deviations of the mean,
@@ -389,7 +399,7 @@ exclude_re = [
   'crates/statrs-fix/src/distribution/internal\.rs:45:20: replace > with >= in integral_quantile$',
   # Erlang wraps a Gamma, whose min is always 0.
   # reason: equivalent, same result for every input.
-  'crates/statrs-fix/src/distribution/erlang\.rs:38:9: replace <impl Min<f64> for Erlang>::min -> f64 with 0\.0$',
+  'crates/statrs-fix/src/distribution/erlang\.rs:42:9: replace <impl Min<f64> for Erlang>::min -> f64 with 0\.0$',
   # rankdata_mwu's comparability check `for k in i + 1..y.len()`: with
   # `i * 1` it also compares each value with itself. The samples together
   # have at least two values (both are non-empty), so a NaN, the only value
@@ -448,7 +458,7 @@ exclude_re = [
   # there: cdf 0 and sf 1 (Beta: the pair of beta_reg_xy at x = 0 is (0, 1);
   # F: cdf_sf_pair at x = 0 takes beta_reg_small_x, whose power is 0).
   # reason: equivalent, same result for every input.
-  'crates/statrs-fix/src/distribution/(beta\.rs:(37|49)|fisher_snedecor\.rs:(68|78)):14: replace < with <= in <impl ContinuousCDF<f64, f64> for (Beta|FisherSnedecor)>::(cdf|sf)$',
+  'crates/statrs-fix/src/distribution/(beta\.rs:(39|51)|fisher_snedecor\.rs:(69|79)):14: replace < with <= in <impl ContinuousCDF<f64, f64> for (Beta|FisherSnedecor)>::(cdf|sf)$',
   # beta_reg_pair's `a > BASYM_MIN_SHAPE && b > BASYM_MIN_SHAPE`: `>=` also
   # sends a or b of exactly 3000 to basym. There basym and the methods it
   # replaces agree to 3.1e-15 (both shapes 3000, and one 3000 with the other

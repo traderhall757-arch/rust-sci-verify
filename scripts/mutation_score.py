@@ -13,8 +13,8 @@ Usage:
   scripts/mutation_score.py MUTANTS_OUT [--max-survivors N] [--min-score PCT]
   scripts/mutation_score.py --check-config .cargo/mutants.toml [--all-mutants LIST]
 
-LIST is `cargo mutants --workspace --list --no-config`: with it, an exclusion
-that matches no mutant is an error too. Exclusions name lines, and a pull
+LIST is `cargo mutants --workspace --list --no-config --colors=never`: an exclusion
+that matches none of them is an error too. Exclusions name lines, and a pull
 request that moves a line does not try the mutants on it again, so without
 this check nobody would notice that the exclusion no longer fits.
 """

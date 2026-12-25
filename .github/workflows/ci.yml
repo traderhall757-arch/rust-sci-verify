@@ -145,7 +145,7 @@ jobs:
           tool: cargo-mutants@27.1.0
       - name: Every mutation-testing exclusion still matches a mutant
         run: |
-          cargo mutants --workspace --list --no-config > all-mutants.txt
+          cargo mutants --workspace --list --no-config --colors=never > all-mutants.txt
           python3 scripts/mutation_score.py --check-config .cargo/mutants.toml --all-mutants all-mutants.txt
           rm all-mutants.txt
       - name: Mutation testing on changed code
