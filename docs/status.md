@@ -3607,6 +3607,19 @@ _Updated at the end of every session. Start here._
     values far from the root, numeris `minimize_bfgs` runs out of steps on a long valley, cubic `griddata` of scirs2-interpolate loses digits when the heights are small, exactly as SciPy does. **CI:** the harness's own test `time_limit_counts_from_the_start_of_each_call` failed once, because it started its clock after the thread it times
     (499.85 ms measured for a limit of 500); it now starts the clock first, with the same limits. Nothing went to any other project; next finding number 257, next question 25.
 
+  - **Part 146** ([PR #146](https://github.com/traderhall757-arch/rust-sci-verify/pull/146)): what was left of finding 091 in the scirs2-signal patch, which stays one patch. **15 other files call a transform without a
+    length, but only two give a user wrong results for it:** `wiener` (`wiener_filter`, `wiener_filter_freq`, `iterative_wiener_filter`, `spectral_subtraction`, `psd_wiener_filter`) and `time_frequency`
+    (`instantaneous_amplitude`, `instantaneous_frequency` and five Wigner-Ville distributions), at every length that is not a power of two. A third, `cqt`, does so only with a kernel made by hand. Nine files call `rfft`, which takes the
+    signal's own length, and three pass powers of two or have the call in code that no public function reaches; finding 091, "The other files", has the reason for each. All that reaches a user is fixed. **Two datasets:** `envelope`
+    (104 points, the release wrong at 80) and `wiener_spectrum` (110 points for three functions, wrong at 162 of 275); the fix is right at all. **Off the grid** (seeds 14601 to 14603): 10,600 signals and windows against SciPy or the
+    definition on NumPy's transforms: the release wrong at 8,647 of 10,000 signals and at all 600 windows, the fix at none, and nothing that was right got worse. scirs2-signal's own unit tests pass (1,889, of them 9 new, none changed). **Two small
+    faults fixed with it:** the second `kaiser_bessel_derived` (finding 253, "Notes") and the NaN of `get_window_simd_ultra` for one sample (finding 254, "Notes"). **Four new findings in the same files, all high and
+    approved:** 257 (the Wigner-Ville distributions report twice the frequency; fixed here, one formula) and three **not fixed**, because each needs a choice of definition or method: 258 (the Wiener filter and
+    spectral subtraction leave more than 99% of the noise), 259 (`reassigned_spectrogram` moves a tone of 20.5 Hz to -47 Hz) and 260 (`bicoherence` is up to 2.5e8 instead of at most 1). They have no part yet. **Not in the fix crate:**
+    the changes to the five distributions, `cqt`, `filter_design` and `get_window_simd_ultra`, which unit tests in the patch and the random checks cover. **What users notice:** see `fixes/README.md`. **Leads, not taken up:** `cohens_class` with
+    `kernel_wigner_ville` is not `wigner_ville`, and the kernel of `choi_williams` (finding 257, "Notes"). The answer to question 17 is recorded below, and `docs/roadmap.md` has parts 147 and 148 (owner,
+    2026-12-25). No existing dataset, tolerance or gap changed (total 932.6). Nothing went to any other project; next finding number 261, next question 25.
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
@@ -3691,7 +3704,7 @@ _Updated at the end of every session. Start here._
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
-     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; its rules wait for the owner (questions 18 to 24). **Next:** parts 146 (what is left of finding 091; owner, 2026-12-25) and 117.
+     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; its rules wait for the owner (questions 18 to 24). Part 146 (what was left of finding 091) is **done** too. **Next:** parts 147 (question 17, then xsf 0.8.0 and quad-rs 0.7.0) and 148 (the weekly full mutation run), both approved on 2026-12-25, then 117.
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
      135) and 15 (parts 136 to 142).
@@ -3754,18 +3767,7 @@ _Updated at the end of every session. Start here._
 ## Questions for the owner
 
 Questions 1 to 16 were answered on 2026-12-24; the answers are
-the last three items of "Decisions recorded" below. Eight are open: 17, and 18 to 24 from part 116.
-
-17. **`binom(n, k)` at a negative whole n** (part 144). The dataset `binom` tags n = -1 and -5 as `pole`, so
-    only NaN, an infinity or an error counts as right, which is what SciPy returns (NaN). xsf 0.8.0 now returns the polynomial value where k is a whole number
-    of 0 or more: binom(-5, 3) = -35 (DLMF 1.2.6). mpmath's own `binomial` gives the same numbers at all 22 points. For other k both give no finite
-    value, except that mpmath's `binomial(-1, -1)` is 1 and `binomial(-5, -1)` is 0. The answer is needed only to adopt xsf 0.8.0, not for the parts that
-    follow.
-    - (a) Accept the polynomial value for whole k >= 0: the tag stays only at the other k. Right by the
-      definition and by mpmath, but the dataset and its tag rule change, SciPy's NaN becomes wrong at 22 points, and so does xsf 0.7.0's.
-    - (b) Keep the tag: nothing changes here, but a value that DLMF and mpmath give counts as wrong, with a finding against xsf.
-    - (c) Leave those 22 points out: no verdict on either, and a real difference between SciPy and xsf goes unreported.
-    - Suggestion: (a), since mpmath is the arbiter (rule 5 in `CLAUDE.md`).
+in "Decisions recorded" below, and so is the answer to question 17 (2026-12-25). Seven are open: 18 to 24, from part 116.
 
 Questions 18 to 24 come from [solver-random-rule-proposal.md](solver-random-rule-proposal.md) (part 116), which has the numbers behind each. None of
 the suggestions is in force. Parts 136 to 139 wait for 18 to 23, the Box-Cox lambda and a piece of part 140 for 24.
@@ -3960,6 +3962,12 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 25.
      one must be right at all. The rejected ways: a new signature for the old
      function, and leaving such faults out of patches. It holds for later patches
      too, for example finding 069 (statrs quantiles at level 1), which is in no part yet.
+
+- **Question 17 answered** (owner, 2026-12-25: "Yes", to "Should I go with all three?", after part 144).
+  17. **`binom(n, k)` at a negative whole n** has a value where k is a whole number of 0 or more: option (a), accept the polynomial value (DLMF 1.2.6; binom(-5, 3) = -35),
+     which mpmath's `binomial` gives too. The tag `pole` stays only at the other k. SciPy's NaN and xsf 0.7.0's then count as wrong at 22 points. Rejected: keeping the tag, so that a value that DLMF and
+     mpmath give counts as wrong, and leaving the 22 points out, so that a real difference goes unreported. **Not in force yet:** the rule, the dataset and the verdicts change in part 147.
+  The same answer approved two parts: 147, which applies this and then moves to xsf 0.8.0 and quad-rs 0.7.0, and 148, which gets the weekly full mutation run to finish again without testing less.
 
 ## Known problems / notes
 

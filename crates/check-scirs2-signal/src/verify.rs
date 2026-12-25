@@ -15,6 +15,10 @@ use scirs2_signal::parallel_filtering_v2::parallel_savgol_filter;
 use scirs2_signal::resampling::{ResamplingConfig, WindowType, resample_poly};
 use scirs2_signal::savgol_filter;
 use scirs2_signal::spectral::legacy::{PeriodogramResult, periodogram, welch};
+use scirs2_signal::time_frequency::instantaneous_amplitude;
+use scirs2_signal::wiener::{
+    WienerConfig, psd_wiener_filter, spectral_subtraction, wiener_filter_freq,
+};
 use scirs2_signal::window::{get_window, kaiser, kaiser_bessel_derived};
 
 use crate::expected;
@@ -86,6 +90,86 @@ fn analytic_signal(p: &Point) -> Outcome {
         Ok(z) => Outcome::Value(vec![z.iter().flat_map(|c| [c.re, c.im]).collect()]),
         Err(e) => Outcome::Error(e.to_string()),
     }
+}
+
+/// The inputs of `wiener_spectrum`: the signal and the noise's power in a bin.
+fn noisy_signal(p: &Point) -> (Array1<f64>, f64) {
+    (Array1::from(p.inputs["x"].clone()), p.scalar("noise"))
+}
+
+/// |X_k|^2 for k from 0 to n / 2, with X the discrete Fourier transform of `x`, summed term by term.
+pub(crate) fn powers(x: &Array1<f64>) -> Array1<f64> {
+    let n = x.len();
+    let turn = |m: usize| {
+        let part = f64::from(u32::try_from(m % n).expect("an index"));
+        let whole = f64::from(u32::try_from(n).expect("a length"));
+        Complex64::from_polar(1.0, -std::f64::consts::TAU * part / whole)
+    };
+    (0..=n / 2)
+        .map(|k| {
+            let bin: Complex64 = x.iter().enumerate().map(|(m, v)| turn(k * m) * v).sum();
+            bin.norm_sqr()
+        })
+        .collect()
+}
+
+/// `wiener_spectrum` on `wiener_filter_freq`, whose gain is |X|^2 / (|X|^2 + `noise_power`)
+/// without the regularization.
+pub(crate) fn wiener_by_noise_power(
+    p: &Point,
+    filter: impl Fn(&Array1<f64>, &WienerConfig) -> SignalResult<Array1<f64>>,
+) -> Outcome {
+    let (x, noise) = noisy_signal(p);
+    let config = WienerConfig {
+        noise_power: Some(noise),
+        regularization: 0.0,
+        ..WienerConfig::default()
+    };
+    outcome(filter(&x, &config).map(|y| y.to_vec()))
+}
+
+/// `wiener_spectrum` on `psd_wiener_filter`, whose gain is S / (S + N): S is the signal's own
+/// spectrum and N is flat.
+pub(crate) fn wiener_by_spectra(
+    p: &Point,
+    filter: impl Fn(
+        &Array1<f64>,
+        Option<&Array1<f64>>,
+        Option<&Array1<f64>>,
+    ) -> SignalResult<Array1<f64>>,
+) -> Outcome {
+    let (x, noise) = noisy_signal(p);
+    let signal = powers(&x);
+    let flat = Array1::from_elem(signal.len(), noise);
+    outcome(filter(&x, Some(&signal), Some(&flat)).map(|y| y.to_vec()))
+}
+
+/// The points of `wiener_spectrum` with the noise 0.25, for `wiener_by_subtraction`: with 16 most of
+/// the power is taken off, and the rounding of the difference would be judged, not the filter.
+pub(crate) fn little_noise() -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "wiener_spectrum").expect("wiener_spectrum");
+    data.points.retain(|p| p.scalar("noise") < 1.0);
+    assert_eq!(data.points.len(), 55);
+    data
+}
+
+/// `wiener_spectrum` on `spectral_subtraction`, which takes N off each power P: with
+/// N = P (1 - g^2) the size of the bin is multiplied by the gain g = P / (P + noise).
+pub(crate) fn wiener_by_subtraction(
+    p: &Point,
+    filter: impl Fn(
+        &Array1<f64>,
+        Option<&Array1<f64>>,
+        Option<f64>,
+        Option<f64>,
+    ) -> SignalResult<Array1<f64>>,
+) -> Outcome {
+    let (x, noise) = noisy_signal(p);
+    let taken = powers(&x).mapv(|power| {
+        let gain = power / (power + noise);
+        power * (1.0 - gain) * (1.0 + gain)
+    });
+    outcome(filter(&x, Some(&taken), Some(1.0), Some(0.0)).map(|y| y.to_vec()))
 }
 
 /// `scipy.signal.detrend(x, type)` on the crate's `detrend(x, Some(type))`,
@@ -437,6 +521,44 @@ fn scirs2_signal_matches_reference() {
             }],
         }
         .run(analytic_signal),
+        Check {
+            function: "scirs2_signal::time_frequency::instantaneous_amplitude",
+            dataset: "envelope",
+            expected: &[Expected {
+                finding: "091-scirs2-signal-hilbert",
+                points: expected::ENVELOPE,
+            }],
+        }
+        .run(|p| outcome(instantaneous_amplitude(&p.inputs["x"]))),
+        Check {
+            function: "scirs2_signal::wiener::wiener_filter_freq",
+            dataset: "wiener_spectrum",
+            expected: &[Expected {
+                finding: "091-scirs2-signal-hilbert",
+                points: expected::WIENER_FREQ,
+            }],
+        }
+        .run(|p| wiener_by_noise_power(p, wiener_filter_freq)),
+        Check {
+            function: "scirs2_signal::wiener::psd_wiener_filter",
+            dataset: "wiener_spectrum",
+            expected: &[Expected {
+                finding: "091-scirs2-signal-hilbert",
+                points: expected::WIENER_PSD,
+            }],
+        }
+        .run(|p| wiener_by_spectra(p, psd_wiener_filter)),
+        Check {
+            function: "scirs2_signal::wiener::spectral_subtraction",
+            dataset: "wiener_spectrum",
+            expected: &[Expected {
+                finding: "091-scirs2-signal-hilbert",
+                points: expected::SPECTRAL_SUBTRACTION,
+            }],
+        }
+        .run_on(little_noise(), |p| {
+            wiener_by_subtraction(p, spectral_subtraction)
+        }),
         Check {
             function: "scirs2_signal::detrend::detrend",
             dataset: "detrend",

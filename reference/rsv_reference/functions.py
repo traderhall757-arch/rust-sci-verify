@@ -15379,6 +15379,157 @@ HILBERT = Spec(
 )
 
 
+# The envelope of a signal, the modulus of the analytic signal above (part 146): the output of
+# scirs2-signal's `time_frequency::instantaneous_amplitude`.
+
+
+def _mp_envelope(x: list) -> list:
+    return [mpmath.hypot(z.real, z.imag) for z in _mp_hilbert(x)]
+
+
+def _sc_envelope(x: list[float]):
+    return list(np.abs(sg.hilbert(np.array(x, dtype=float))))
+
+
+def _envelope_scales(x: tuple[float, ...]):
+    return {"y": _hilbert_scales(x)["z"]}
+
+
+_ENVELOPE_LENGTHS = (*range(2, 10), 12, 15, 16, 17, 33)
+
+
+def _envelope_grid() -> list[tuple]:
+    return [(x,) for (x,) in _hilbert_grid() if len(x) in _ENVELOPE_LENGTHS]
+
+
+ENVELOPE = Spec(
+    name="envelope",
+    description=(
+        "Envelope of a real signal x of length n: the modulus of its analytic signal, "
+        "|scipy.signal.hilbert(x)| with N = n. mpmath route: the analytic signal of the dataset "
+        "hilbert (a circular convolution with the closed-form kernel) and its modulus"
+    ),
+    inputs=("x",),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "sum_k |x_k| for every element, the scale of the dataset hilbert: the modulus "
+                "is not further off than the analytic signal itself (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_envelope_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): | |v| - |r| | <= |v - r|, so the reason of the "
+        "dataset hilbert holds here too; SciPy's evaluation is within 2^-48 max(|r|, s) on the "
+        "grid (tested), a margin of more than 25"
+    ),
+    grid_description=(
+        "Lengths 2 to 9, 12, 15, 16, 17 and 33 of the grid of hilbert: an impulse at 0, the ramp "
+        "1..n, the alternating signal (-1)^k, a constant 1, whole numbers ((7919 k) mod 19) - 9, "
+        "decimals ((104729 k + 17) mod 997 - 500) / 1000, and those decimals times 2^996 (near "
+        "1e300) and times 2^-1000 (near 1e-303), whose squares are no doubles"
+    ),
+    grid=_envelope_grid,
+    mpmath_fn=_mp_envelope,
+    scipy_name="numpy.abs(scipy.signal.hilbert(x))",
+    scipy_fn=_sc_envelope,
+)
+
+
+# The Wiener filter on the spectrum of a signal (part 146): every bin X_k of the DFT of x is
+# multiplied by the gain |X_k|^2 / (|X_k|^2 + c), with c the power of the noise in a bin. The powers
+# |X_k|^2 = sum_m r_m cos(2 pi k m / n) come from the exact circular autocorrelation
+# r_m = sum_j x_j x_(j+m), and the output is the circular convolution of x with
+# h_m = (1/n) sum_k g_k cos(2 pi k m / n) (written as g_0 x plus the rest). The tests compare with the direct DFT.
+
+
+def _mp_wiener_spectrum(x: list, noise) -> list:
+    n = len(x)
+    if n == 0 or noise <= 0:
+        raise ValueError("wiener_spectrum: an empty signal or no noise")
+    cos = [mpmath.cospi(mpmath.mpf(2 * m) / n) for m in range(n)]
+    r = [mpmath.fsum(x[j] * x[(j + m) % n] for j in range(n)) for m in range(n)]
+    powers = [mpmath.fsum(r[m] * cos[k * m % n] for m in range(n)) for k in range(n)]
+    gains = [p / (p + noise) for p in powers]
+    # Taken from the gain at frequency 0, so that an impulse, whose gains are all equal, keeps its zeros.
+    h = [
+        mpmath.fsum((g - gains[0]) * cos[k * m % n] for k, g in enumerate(gains)) for m in range(n)
+    ]
+    return [
+        gains[0] * x[j] + mpmath.fsum(h[m] * x[(j - m) % n] for m in range(n)) / n for j in range(n)
+    ]
+
+
+def _sc_wiener_spectrum(x: list[float], noise: float):
+    spectrum = np.fft.fft(np.array(x, dtype=float))
+    power = np.abs(spectrum) ** 2
+    return list(np.fft.ifft(spectrum * (power / (power + noise))).real)
+
+
+def _wiener_spectrum_scales(x: tuple[float, ...], _noise: float):
+    return {"y": _hilbert_scales(x)["z"]}
+
+
+def _wiener_spectrum_grid() -> list[tuple]:
+    seen, grid = set(), []
+    for n in (*range(1, 10), 12, 15, 16, 17, 33):
+        impulse, ramp, _, _, whole, decimals, _, _ = _hilbert_signals(n)
+        for x in (impulse, ramp, whole, decimals):
+            for noise in (0.25, 16.0):
+                if (x, noise) not in seen:
+                    seen.add((x, noise))
+                    grid.append((x, noise))
+    return grid
+
+
+WIENER_SPECTRUM = Spec(
+    name="wiener_spectrum",
+    description=(
+        "Wiener filter on the spectrum of a real signal x of length n: each bin X_k of its DFT is "
+        "multiplied by |X_k|^2 / (|X_k|^2 + noise), with noise the power of the noise in a bin, "
+        "and transformed back; the output is real. SciPy has no such function "
+        "(scipy.signal.wiener works on local means and variances), so its column is the "
+        "definition on NumPy's transforms. mpmath route: the powers from the exact circular "
+        "autocorrelation, and the circular convolution of x with the filter's impulse response"
+    ),
+    inputs=("x", "noise"),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "sum_k |x_k| for every element: a bin X_k and the output are sums of all the "
+                "inputs with weights of modulus at most 1, and the derivative of "
+                "p^3 / (p^2 + noise), the size of a filtered bin of size p, is between 0 and 9/8, "
+                "so a sound double evaluation errs by a small multiple of 2^-53 times this (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_wiener_spectrum_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): with the scale, the double evaluation with "
+        "NumPy's FFT is within 2^-48 max(|r|, s) on the grid and on random signals of every "
+        "length from 1 to 40 (tested), so 1e-13, the tolerance used where the conditioning is "
+        "about 1, leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "Lengths 1 to 9, 12, 15, 16, 17 and 33 (odd, even, powers of two and not); at each length "
+        "an impulse at 0, the ramp 1..n, whole numbers ((7919 k) mod 19) - 9 and decimals "
+        "((104729 k + 17) mod 997 - 500) / 1000 with the noise 0.25 and 16, each once. Signals "
+        "whose squares are no doubles are left out: the gain is made of squares"
+    ),
+    grid=_wiener_spectrum_grid,
+    mpmath_fn=_mp_wiener_spectrum,
+    scipy_name="numpy.fft.fft and ifft with the gain",
+    scipy_fn=_sc_wiener_spectrum,
+)
+
+
 # Spectral estimates and detrending (roadmap step 3, part 83; rule C in
 # docs/conventions.md). The references are exact where the arithmetic is
 # rational: detrend is a rational function of its inputs and is computed in
@@ -23815,7 +23966,8 @@ ALL: tuple[Spec, ...] = (
     IQR, IQR_OFFSET, MODE, NORM_MOMENT, NORM_INTERVAL, T_MOMENT, T_INTERVAL,
     MULTIVARIATE_NORMAL_LOGPDF, MULTIVARIATE_NORMAL_LOGPDF_NEAR,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
-    FIND_PEAKS, ARGRELMAX, GET_WINDOW, KAISER_BESSEL_DERIVED, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
+    FIND_PEAKS, ARGRELMAX, GET_WINDOW, KAISER_BESSEL_DERIVED, HANN, HILBERT, ENVELOPE, WIENER_SPECTRUM, DETREND,
+    PERIODOGRAM, WELCH,
     BUTTER, IIRFILTER, CHEBY2, CHEBY2_BAND, CHEBY1, BESSEL, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, CONVOLVE, CORRELATE, FFTCONVOLVE,
