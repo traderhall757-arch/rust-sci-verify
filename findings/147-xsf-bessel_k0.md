@@ -1,6 +1,6 @@
 # 147: xsf bessel_k0 is inf or wrong in the fourth digit at subnormal x
 
-- **Crate / version:** xsf 0.7.0 (`bessel_k0`, the modified Bessel function K_0(x))
+- **Crate / version:** xsf 0.8.0, found in 0.7.0 (`bessel_k0`, the modified Bessel function K_0(x))
 - **Severity:** low (a silently wrong value, but only for subnormal arguments x below about 5.6e-314; SciPy 1.18.1 gives the same values)
 - **Status:** approved (Claude, checklist complete, 2026-12-15)
 - **Affected inputs:** subnormal x = k * 2^-1074 with k odd and k below about 1.1e10 (x below about 5.6e-314): K_0(x) is off by up to 3.9e-4 relative (x = 1.5e-323), and x = 5e-324 (k = 1) gives inf instead of 744.556. Every normal x and every subnormal x with k even is within 1e-13.
@@ -8,7 +8,7 @@
 ## Reproduction
 
 ```rust
-// cargo new repro && cd repro && cargo add xsf@=0.7.0
+// cargo new repro && cd repro && cargo add xsf@=0.8.0
 fn main() {
     for x in [5e-324, 1e-323, 1.5e-323, 2.5e-323, 1e-310, 1e-300] {
         println!("bessel_k0({x:e}) = {:e}", xsf::bessel_k0(x));
@@ -49,3 +49,4 @@ SciPy is wrong in the same way, so the second opinion is a second mpmath route: 
 - Off-grid (scratch scan, not committed, rule 6): the 64 multiples k * 2^-1074 for k = 1 to 64, plus numpy `default_rng(147)`: 1,000 x log-uniform over the subnormal doubles, 500 log-uniform in [2^-1022, 2] and 500 in [2, 745]; mpmath at 50 and 100 digits. 372 of the 2,064 points fail: the 32 odd k up to 63, and 281 of the 1,000 random subnormals (every one an odd multiple of 2^-1074; the largest failing x is 5.58e-314). The worst error at a normal x is 7.2e-16.
 - On the repository's `k0` dataset (172 points), the 2 failures are x = 5e-324 and x = 1.5e-323, both also SciPy's (both wrong).
 - Gap-map row `scipy.special.k0` (`docs/gap-map/spot-checks.csv`): part 71's scan started at x = 1e-300 and so did not reach these inputs.
+- **xsf 0.8.0** (part 147, 2026-12-25): not fixed. The program above prints the same digits, and the same points of the datasets fail with the same values. File and line numbers above are those of 0.7.0.

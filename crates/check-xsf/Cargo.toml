@@ -13,8 +13,8 @@ harness.workspace = true
 # Exact pin: a new xsf release is checked by the weekly job first, then
 # adopted here in its own pull request. xsf (BSD-3-Clause) is a Rust
 # translation of SciPy's own special-function library.
-xsf = "=0.7.0"
-# Exact pin, the version xsf 0.7.0 resolves to: xsf's `wofz` takes and
+xsf = "=0.8.0"
+# Exact pin, the version xsf 0.8.0 resolves to: xsf's `wofz` takes and
 # returns `num_complex::Complex64`.
 num-complex = "=0.4.6"
 

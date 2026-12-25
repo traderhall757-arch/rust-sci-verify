@@ -1202,7 +1202,7 @@ version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35bd024e8b2ff75562e5f34e7f4905839deb4b22955ef5e73d2fea1b9813cb23"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-complex",
  "num-integer",
  "num-iter",
@@ -1215,6 +1215,16 @@ name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
+name = "num-bigint"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0"
 dependencies = [
  "num-integer",
  "num-traits",
@@ -1261,7 +1271,7 @@ version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f83d14da390562dca69fc84082e73e548e1ad308d24accdedd2720017cb37824"
 dependencies = [
- "num-bigint",
+ "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
 ]
@@ -1553,9 +1563,9 @@ version = "0.1.0"
 
 [[package]]
 name = "quad-rs"
-version = "0.5.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2490e75dba25c9cc7b422f8127ac914f700e655ae3415b52cce99db971c4f425"
+checksum = "bcc18a33ab718cd67089cea29d9ed714075a8fd5aae0ee3cfe2cd876b5bd3b49"
 dependencies = [
  "nalgebra 0.33.3",
  "num-complex",
@@ -2664,10 +2674,11 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xsf"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a79ffbd60b1726955e20c8c01d055849164c739a10628c56e6cb557822e94f5"
+checksum = "006570008d1a8161ab9733a4562f33eafb7338a0a20d10ce362057d93cf7e525"
 dependencies = [
+ "num-bigint 0.5.1",
  "num-complex",
  "num-traits",
 ]

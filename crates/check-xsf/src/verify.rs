@@ -257,43 +257,25 @@ fn xsf_matches_reference() {
         Check {
             function: "xsf::inv_boxcox",
             dataset: "inv_boxcox",
-            expected: &[Expected {
-                finding: "134-xsf-inv-boxcox-subnormal-lambda",
-                points: expected::INV_BOXCOX,
-            }],
+            expected: &[],
         }
         .run(|p| Outcome::scalar(xsf::inv_boxcox(p.scalar("y"), p.scalar("lmbda")))),
         Check {
             function: "xsf::wofz",
             dataset: "faddeeva",
-            expected: &[Expected {
-                finding: "140-xsf-wofz-huge",
-                points: expected::WOFZ,
-            }],
+            expected: &[],
         }
         .run(wofz),
         Check {
             function: "xsf::wofz",
             dataset: "faddeeva_huge",
-            expected: &[Expected {
-                finding: "140-xsf-wofz-huge",
-                points: expected::WOFZ_HUGE,
-            }],
+            expected: &[],
         }
         .run(wofz),
         Check {
             function: "xsf::polygamma",
             dataset: "polygamma",
-            expected: &[
-                Expected {
-                    finding: "141-xsf-polygamma",
-                    points: expected::POLYGAMMA_FACTORIAL,
-                },
-                Expected {
-                    finding: "141-xsf-polygamma",
-                    points: expected::POLYGAMMA_ZETA,
-                },
-            ],
+            expected: &[],
         }
         .run(polygamma),
         Check {
@@ -521,10 +503,7 @@ fn xsf_matches_reference() {
         Check {
             function: "xsf::gammainc",
             dataset: "gammainc",
-            expected: &[Expected {
-                finding: "152-xsf-gammainc-subnormal",
-                points: expected::GAMMAINC,
-            }],
+            expected: &[],
         }
         .run(|p| Outcome::scalar(xsf::gammainc(p.scalar("a"), p.scalar("x")))),
         Check {
@@ -536,19 +515,13 @@ fn xsf_matches_reference() {
         Check {
             function: "xsf::gammainc",
             dataset: "gamma_cdf",
-            expected: &[Expected {
-                finding: "152-xsf-gammainc-subnormal",
-                points: expected::GAMMAINC_CDF,
-            }],
+            expected: &[],
         }
         .run(|p| Outcome::scalar(xsf::gammainc(p.scalar("a"), p.scalar("x")))),
         Check {
             function: "xsf::gammaincc",
             dataset: "gamma_sf",
-            expected: &[Expected {
-                finding: "152-xsf-gammainc-subnormal",
-                points: expected::GAMMAINCC,
-            }],
+            expected: &[],
         }
         .run(|p| Outcome::scalar(xsf::gammaincc(p.scalar("a"), p.scalar("x")))),
         Check {
@@ -636,28 +609,19 @@ fn xsf_matches_reference() {
         Check {
             function: "xsf::chdtr (at 2a and 2x)",
             dataset: "gamma_cdf",
-            expected: &[Expected {
-                finding: "152-xsf-gammainc-subnormal",
-                points: expected::GAMMAINC_CDF,
-            }],
+            expected: &[],
         }
         .run(|p| Outcome::scalar(xsf::chdtr(2.0 * p.scalar("a"), 2.0 * p.scalar("x")))),
         Check {
             function: "xsf::chdtrc (at 2a and 2x)",
             dataset: "gamma_sf",
-            expected: &[Expected {
-                finding: "152-xsf-gammainc-subnormal",
-                points: expected::GAMMAINCC,
-            }],
+            expected: &[],
         }
         .run(|p| Outcome::scalar(xsf::chdtrc(2.0 * p.scalar("a"), 2.0 * p.scalar("x")))),
         Check {
             function: "xsf::gdtrc",
             dataset: "gamma_sf",
-            expected: &[Expected {
-                finding: "152-xsf-gammainc-subnormal",
-                points: expected::GAMMAINCC,
-            }],
+            expected: &[],
         }
         .run(|p| Outcome::scalar(xsf::gdtrc(1.0, p.scalar("a"), p.scalar("x")))),
         Check {
@@ -720,16 +684,10 @@ fn xsf_matches_reference() {
         Check {
             function: "xsf::fdtri (isf: 1 / fdtri(d2, d1, q))",
             dataset: "f_isf",
-            expected: &[
-                Expected {
-                    finding: "220-xsf-quantiles-subnormal",
-                    points: expected::FDTRI_ISF,
-                },
-                Expected {
-                    finding: "219-xsf-fdtri",
-                    points: expected::FDTRI_ISF_DIGITS,
-                },
-            ],
+            expected: &[Expected {
+                finding: "220-xsf-quantiles-subnormal",
+                points: expected::FDTRI_ISF,
+            }],
         }
         .run(|p| Outcome::scalar(1.0 / xsf::fdtri(p.scalar("d2"), p.scalar("d1"), p.scalar("q")))),
         Check {

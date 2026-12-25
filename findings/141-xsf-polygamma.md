@@ -2,7 +2,7 @@
 
 - **Crate / version:** xsf 0.7.0 (`polygamma`)
 - **Severity:** high (silently wrong: `polygamma(100, 7175)` is -0 instead of -2.46e-230, and `polygamma(171, 11)` is inf instead of 9.42e129; SciPy 1.18.1 gives the same values)
-- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1, 3, 4 and 5 were done in part 71 (2026-12-12); part 91 added the `polygamma` dataset, whose mpmath route is tested in `reference/tests/test_functions.py` (step 2), and the `polygamma` check to `check-xsf`, so the expected failures now cite it
+- **Status:** fixed upstream (xsf 0.8.0, checked in part 147, 2026-12-25); before that approved (Claude, checklist complete, 2026-12-15); checklist steps 1, 3, 4 and 5 were done in part 71 (2026-12-12); part 91 added the `polygamma` dataset, whose mpmath route is tested in `reference/tests/test_functions.py` (step 2), and the `polygamma` check to `check-xsf`, so the expected failures now cite it
 - **Affected inputs:**
   - Every n of 171 or more: inf or -inf where the true value is finite, and NaN where it underflows.
   - For n from about 10 to 170: a window of x where the result is 0 but the true value is a normal or subnormal number. The window is about 1.4e16 to 1e17 for n = 20, 2.2e6 to 5e7 for n = 50, 1.8e3 to 5.6e4 for n = 100, 140 to 7.1e3 for n = 150, and 79 to 4.5e3 for n = 170. Just below the window a few digits are lost (2.3e-11 at n = 10, x = 2e31).
@@ -69,3 +69,10 @@ SciPy is wrong in the same way, so the second opinion is a second mpmath route.
 - On the `polygamma` dataset (part 91; tolerance 1e-13, which covers the loss (n + 1) 2^-53 that the condition number allows at n = 300): 263 of 1,344 points fail, all also SciPy's (both wrong). 220 are at n of 171 or more (list `POLYGAMMA_FACTORIAL` in `crates/check-xsf/src/expected.rs`): +inf or -inf where the true value is finite (47), NaN where it is a normal or subnormal number (46) and NaN where it rounds to 0 (127). 43 are at n from 10 to 170 (list `POLYGAMMA_ZETA`): 0 where the true value is normal or subnormal (40), and digits lost just below the window (3: (10, 2e31) at 2.3e-11, (50, 2.2e6) at 0.44, (150, 100) at 1.0e-12). The 229 conventions are the poles at x = 0 (21) and 208 `overflow` points where xsf returns an infinity of the right sign. The other 852 points pass.
 - The dataset's mpmath route (`mpmath.polygamma`) is tested against the recurrence shifted up to n + 40 followed by the asymptotic series (DLMF 5.15.5, 5.15.8) at 21 points including every point in the table above, against (-1)^(n+1) n! zeta(n + 1, x) where that is stable, and against the closed forms at x = 1 and 1/2 (DLMF 5.15.2, 5.15.3).
 - Gap-map row `scipy.special.polygamma` (`docs/gap-map/spot-checks.csv`).
+
+## Fixed in 0.8.0
+
+Checked in part 147 (2026-12-25) with the program above and `xsf@=0.8.0`: every line is within 1e-15 of the true value, for example -2.459439315994783e-230 for (100, 7175), 9.424024260469295e129 for (171, 11) and -3.0795503770888537e218 for (200, 6). 0.8.0 rescales the product where one of its factors leaves the double range.
+
+- On `polygamma` no point fails (worst 7.9e-16): 852 pass as before, the 263 that failed are now right (`SciPy wrong`, because SciPy 1.18.1 still fails there) and the 229 conventions are unchanged. The lists `POLYGAMMA_FACTORIAL` and `POLYGAMMA_ZETA` are gone.
+- Off-grid (scratch scan, not committed, rule 6; numpy `default_rng(14712)`): 1,600 points, n in {2, 3, 5, 10, 20, 50, 100, 150, 170, 171, 200, 300} with x = 10^U(-3, 6) and 10^U(-3, 40), and n in {2, 3, 5, 10, 50, 101, 170, 200} with x in U(-20, 0). 0.7.0 fails 274, 0.8.0 none (worst 7.8e-16).

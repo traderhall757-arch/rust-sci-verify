@@ -1,9 +1,9 @@
-# 219: xsf fdtri (F quantile) is off by up to 5.6e-13 when a parameter is about 1e5
+# 219: xsf fdtri (F quantile) is off by up to 5.6e-13 when a parameter is about 1e5 (in part fixed in 0.8.0)
 
-- **Crate / version:** xsf 0.7.0 (`fdtri(d1, d2, p)`, and 1 / `fdtri(d2, d1, q)` as the F isf)
-- **Severity:** low (tiny inaccuracy: up to 5.6e-13; 4.6e-12 at the smallest normal q)
+- **Crate / version:** xsf 0.8.0, found in 0.7.0 (`fdtri(d1, d2, p)`, and 1 / `fdtri(d2, d1, q)` as the F isf)
+- **Severity:** low (tiny inaccuracy: in 0.8.0 up to 5.6e-13 on the data and 7.3e-13 in the scan; in 0.7.0 also 4.6e-12 at the smallest normal q)
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
-- **Affected inputs:** some points with a parameter of 1e5 (the largest in the data). Right elsewhere for every normal p.
+- **Affected inputs:** some points with a parameter of about 1.7e4 or more (1e5 is the largest in the data). Right elsewhere for every normal p.
 
 ## Reproduction
 
@@ -42,3 +42,13 @@ fdtri(5e0, 3e1, 0.95) = 2.53355454755927
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 and 100 digits, judged with the dataset's tolerance): seed 10217, 500 points with a normal p and both parameters 10^U(-0.3, 5): none, so it takes a parameter at the top of that range. Nothing beyond 1e5 was tried.
 - Gap-map rows `scipy.stats.f.ppf`, where xsf is the other full match, and `scipy.stats.f.isf`.
 - No patch is written here; nothing was sent to the crate's authors.
+
+## xsf 0.8.0: fixed in part
+
+Checked in part 147 (2026-12-25). The output, the table and the notes above are those of 0.7.0.
+
+- The program above prints 34.16136229705151 and 1.3251599755353087 in lines 1 and 3, which are right now. Line 2, (1e5, 5, 0.25), still gives 0.7546258704324343.
+- 15 of the 17 points are right now: 8 of 10 on `f_ppf` and all 7 on `f_isf`. **Two are left:** (1e5, 5, 0.25), off by 5.6e-13, and (1e5, 10, 0.25), off by 2.0e-13, both a large d1 with a small d2 (`FDTRI_DIGITS` in `crates/check-xsf/src/expected.rs`; the list `FDTRI_ISF_DIGITS` is gone).
+- 0.8.0 takes 1 - w from a refined inverse of the complement instead of subtracting (`fdtri` and `fdtri_x` in `src/xsf/cephes/fdtr.rs`). What is still lost at the two points is not traced; the refinement itself is the lead.
+- Off-grid (scratch scan, not committed, rule 6; Python `random.Random(14714)`, 700 points each, one parameter 10^U(4, 5) and the other 10^U(-0.3, 2), p in the bulk and in both tails): for the quantile 0.7.0 fails 10 and 0.8.0 5 (worst 7.3e-13 for both, at (59512.4, 3.404, 0.300)), for the isf 13 (worst 8.4e-13) and 5 (worst 3.4e-13).
+  All ten that are left have a large parameter from 1.7e4 up, a small one from 2.9 to 8.6 and p between 0.11 and 0.48.

@@ -1,6 +1,6 @@
 # 116: xsf gammainccinv is off by up to 4.4e-4 at subnormal q
 
-- **Crate / version:** xsf 0.7.0 (`gammainccinv`, the gamma distribution's isf)
+- **Crate / version:** xsf 0.8.0, found in 0.7.0 (`gammainccinv`, the gamma distribution's isf)
 - **Severity:** low (tiny inaccuracy: at most 4.4e-4 relative, and only for subnormal q; SciPy 1.18.1 has the same error)
 - **Status:** approved (Claude, checklist complete, 2026-12-24; draft from part 63c, 2026-12-11, corrected in part 99: severity low instead of high, and the error reaches 4.4e-4)
 - **Affected inputs:** subnormal q only, up to about 5.8e-312 (1.6e-5 off at a = 59). The largest error found is 4.4e-4, at a = 1000 and q = 5e-324. Every normal q is right (worst on the dataset within the tolerance of 2e-13).
@@ -8,7 +8,7 @@
 ## Reproduction
 
 ```rust
-// cargo new repro && cd repro && cargo add xsf@=0.7.0
+// cargo new repro && cd repro && cargo add xsf@=0.8.0
 // isf of the gamma distribution (scale 1) at the smallest subnormal q = 2^-1074
 fn main() {
     for a in [0.5, 100.0, 1e4] {
@@ -60,3 +60,4 @@ agrees with the reference.
 - The case that part 63c had left out, a = 1e10 with q >= 0.5, is right: at q = 0.5, 0.75, 0.9, 0.99, 0.999, 1 - 1e-5,
   1 - 1e-10 and 1 - 1e-15 the crate is within 9e-17 (one Newton step from its value with P(a, x) at 30 digits).
 - No patch is written here; nothing was sent to the crate's authors.
+- **xsf 0.8.0** (part 147, 2026-12-25): not fixed. The program above prints the same digits, and the same points of the datasets fail with the same values. File and line numbers above are those of 0.7.0.

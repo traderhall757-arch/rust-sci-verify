@@ -1,6 +1,6 @@
 # 085: xsf chdtri (chi-squared isf) is up to 6.7e-4 off at subnormal q
 
-- **Crate / version:** xsf 0.7.0 (`xsf::chdtri(df, q)`, SciPy's `chi2.isf`)
+- **Crate / version:** xsf 0.8.0, found in 0.7.0 (`xsf::chdtri(df, q)`, SciPy's `chi2.isf`)
 - **Severity:** low (tiny inaccuracy: at most 6.7e-4 relative, and only for subnormal q; the grading of findings 116 and 150)
 - **Status:** approved (Claude, checklist complete, 2026-12-24; draft from part 63, 2026-12-11, corrected in part 99: the error reaches 6.7e-4, not 1.6e-4, and starts at q = 5.8e-312, not 1.9e-315)
 - **Affected inputs:** subnormal q only, up to about 5.8e-312 (1.6e-5 off at df = 118). The largest error found is 6.7e-4, at df = 1000 and q = 5e-324. Every normal q is right.
@@ -8,7 +8,7 @@
 ## Reproduction
 
 ```rust
-// cargo new repro && cd repro && cargo add xsf@=0.7.0
+// cargo new repro && cd repro && cargo add xsf@=0.8.0
 fn main() {
     println!("chdtri(1, 5e-324) = {:?}", xsf::chdtri(1.0, 5e-324));
 }
@@ -39,3 +39,4 @@ value is 5.575e-324, at the reference 4.9407e-324 (`_mp_gamma_sf` and `mpmath.ga
 - Off-grid, part 99 (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance): seed 9901, 300 points, df = 2 10^U(-2, 5), q subnormal: 155 fail, 51 by more than 1e-6.
   Seed 9902, 500 points, q normal: 10^U(-307.6, -0.3), 10^U(-20, -0.3) and 1 - 10^U(-15, -0.3): none.
 - No patch is written here; nothing was sent to the crate's authors.
+- **xsf 0.8.0** (part 147, 2026-12-25): not fixed. The program above prints the same digits, and the same points of the datasets fail with the same values. File and line numbers above are those of 0.7.0.

@@ -2438,3 +2438,39 @@ total changes (932.6), because the map scores the published crates and none of t
 
 - New datasets: `envelope` (104 signals; the release is wrong at 80) and `wiener_spectrum` (110 signals, for three functions; wrong at 54 of 110, 72 of 110 and
   36 of 55). SciPy has no function for the second: `scipy.signal.wiener` works on local means and variances.
+
+## Part 147: xsf 0.8.0 and quad-rs 0.7.0
+
+Part 147 (Milestone 12) moved `check-xsf` from xsf 0.7.0 to 0.8.0 and `check-quad-rs` from quad-rs 0.5.0 to 0.7.0. From here on the
+rows of these crates are scored on the new releases. The tables of parts 62 to 110, `rust-match.csv`, `rust-crates.csv` and
+`spot-checks.csv` keep the releases and line numbers they were made with.
+
+### Effect on the scores
+
+| Row | Packages | Before (xsf 0.7.0) | Now (xsf 0.8.0) |
+|---|---|---|---|
+| `polygamma` | 4 | gap 3, 12.0, rank 24 (141) | gap 0, 0.0, rank 162 |
+| `inv_boxcox` | 3 | gap 1, 3.0, rank 85 (134) | gap 0, 0.0, rank 170 |
+| `wofz` | 3 | gap 1, 3.0, rank 88 (140) | gap 0, 0.0, rank 174 |
+
+- All three go to basis `dataset here, passes` and next step `none (no gap found)`. **The total goes from 932.6 to 914.6,** step 2 (special
+  functions) from 102.0 to 84.0. 126 rows are gaps (129 before), and 101 rows, worth 840.5, have the next step `fix (verified)` (104 and 858.5 before).
+  These are the first rows that a crate's own release has closed.
+- **No other row moves.** xsf stays the matched crate, with a low-severity finding, of `binom` (087, 13.0), `hyp2f1` (151, 5.0), `k0` (147, 3.0), `chi2.isf` (085, 2.0),
+  `beta.isf` (135, 1.0) and `gamma.isf` (116, 1.0). `quad` and `dblquad` are scored by quadrature and scirs2-integrate; quad-rs is only the right crate named beside them.
+- `binom` at a negative whole n has a value where k is a whole number of 0 or more (owner, question 17). xsf 0.7.0 was NaN at those 22 points and 0.8.0 is right; the row's gap comes
+  from the other 71, which have not changed.
+
+### What to use
+
+- **xsf 0.8.0 for `polygamma`, `wofz` and `inv_boxcox`:** right at every point, also where SciPy is not. scirs2-special stays a second right crate for `polygamma`.
+- **For F quantiles xsf is nearly right now:** `fdtri` fails at 2 points of `f_ppf` by at most 5.6e-13 (10 before), at none of `f_isf` (7 before), apart from subnormal p and q (219, 220).
+
+### Leads, not taken up
+
+- **The 3 rows without a Rust crate stay without one:** neither release has `cumulative_trapezoid` or the expectation of a function under a distribution (`norm.expect`, `chi2.expect`).
+- xsf 0.8.0 adds about 110 functions. The ones close to rows with a gap are the null distributions, without the statistic: `mannwhitneyu` and `mannwhitneyuc` (exact, for the row
+  `mannwhitneyu`, 9.0), `kendalltau` and `kendalltauc` (exact without ties, for `kendalltau`, 18.0), and `kolmogn2` and `kolmogn2c` for the exact two-sample Kolmogorov-Smirnov test. A right p-value could be put
+  together from them. `multivariate_normal_cdf` and `multivariate_t_cdf` are new too, but the row on the map is the density (`multivariate_normal.logpdf`).
+- Of the functions Phase C lists as missing, 0.8.0 adds zeros of the Fresnel integrals, polylogarithms and Dirichlet functions; Fresnel, `expi`, `exp1`, `sici`, Struve and zeta were in 0.7.0 already.
+- quad-rs 0.7.0 adds integration of periodic functions over closed contours and fixed rules with prepared nodes; no row needs either.

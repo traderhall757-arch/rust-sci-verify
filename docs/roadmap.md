@@ -167,8 +167,8 @@ crate's authors (rule 8 in `CLAUDE.md`).
 - **146** (done): what was left of finding 091 in the scirs2-signal patch: of 15 other files that call a transform without a length, the
   fault reaches results in two (Wiener filters, time-frequency), and in a third with a kernel made by hand; with it the frequencies of the Wigner-Ville
   distributions (257), the second `kaiser_bessel_derived` (253) and the NaN of `get_window_simd_ultra` (254)
-- **147:** apply the answer to question 17 (`binom` at a negative whole n has a value where k is a whole number of 0 or more), then
-  move to xsf 0.8.0 and quad-rs 0.7.0 (part 144)
+- **147** (done): the answer to question 17 (`binom` at a negative whole n has a value where k is a whole number of 0 or more), and
+  the move to xsf 0.8.0, which closes `polygamma`, `inv_boxcox` and `wofz` (141, 134, 140), and to quad-rs 0.7.0
 - **148:** get the weekly full mutation run (`mutants-full`) to finish within its limit again, without testing less (part 144)
 - **117:** wrap-up
 
