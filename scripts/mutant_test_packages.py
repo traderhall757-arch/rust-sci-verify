@@ -15,8 +15,8 @@ The statrs fix is checked in `check-statrs-fix` instead. Prints every package
 but `check-statrs` if the diff names no other package (nothing is narrowed
 then).
 
-The weekly full run tests every mutant with the whole workspace and is not
-affected.
+The weekly full run (`scripts/weekly_mutants.py`) picks its tests by the same
+rule and tries `check-statrs` last, with enough time.
 """
 
 import json
@@ -33,6 +33,28 @@ def changed_files(diff: str) -> list[str]:
     return FILE.findall(diff)
 
 
+def workspace_packages() -> list[dict]:
+    """The workspace's packages, as `cargo metadata` describes them."""
+    meta = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(meta.stdout)["packages"]
+
+
+def dependents(packages: list[dict], names: set[str]) -> set[str]:
+    """The packages that depend on one of `names`, directly or through others."""
+    found: set[str] = set()
+    while True:
+        reached = names | found
+        more = {p["name"] for p in packages if any(d["name"] in reached for d in p["dependencies"])}
+        if more <= found:
+            return found
+        found |= more
+
+
 def select(packages: list[dict], root: Path, files: list[str]) -> list[str]:
     """packages: `cargo metadata --no-deps` entries (name, manifest_path, dependencies)."""
     dirs = {p["name"]: Path(p["manifest_path"]).parent.resolve() for p in packages}
@@ -45,22 +67,13 @@ def select(packages: list[dict], root: Path, files: list[str]) -> list[str]:
     if not changed:
         chosen = set(dirs)
     else:
-        chosen = set(changed)
-        for p in packages:
-            if any(dep["name"] in changed for dep in p["dependencies"]):
-                chosen.add(p["name"])
+        chosen = changed | dependents(packages, changed)
     return sorted((chosen - SLOW) or (set(dirs) - SLOW))
 
 
 def main(argv: list[str]) -> int:
     root = Path.cwd()
-    meta = subprocess.run(
-        ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    packages = json.loads(meta.stdout)["packages"]
+    packages = workspace_packages()
     files = changed_files(Path(argv[1]).read_text())
     print(",".join(select(packages, root, files)))
     return 0
