@@ -1,4 +1,4 @@
-From ee403623d65fe54a6aa88bb151277bf877254c20 Mon Sep 17 00:00:00 2001
+From 996496b3ea0ac6605413e59b1910823fd68f0a86 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 08:55:55 +0000
 Subject: [PATCH] Fix hilbert, windows, detrend, savgol, resampling, filters
@@ -296,15 +296,15 @@ Regression tests are added for each function.
  src/savgol.rs                            | 847 ++++++++---------------
  src/spectral/legacy.rs                   | 582 +++++++---------
  src/sysid/frequency_response.rs          |  98 +--
- src/time_frequency.rs                    |  95 ++-
- src/wiener.rs                            | 123 +++-
+ src/time_frequency.rs                    |  97 ++-
+ src/wiener.rs                            | 125 +++-
  src/window/applications/filter_design.rs |  49 +-
  src/window/families/cosine.rs            |  55 +-
  src/window/families/exponential.rs       | 158 ++++-
  src/window/families/triangular.rs        |  54 +-
  src/window/kaiser.rs                     | 173 ++---
  src/window/mod.rs                        |  17 +-
- 23 files changed, 2275 insertions(+), 2201 deletions(-)
+ 23 files changed, 2278 insertions(+), 2202 deletions(-)
 
 diff --git a/src/cqt.rs b/src/cqt.rs
 index 9d7bd9f..228bdd0 100644
@@ -4819,7 +4819,7 @@ index 1a8ca00..ed6b9ef 100644
 +    }
  }
 diff --git a/src/time_frequency.rs b/src/time_frequency.rs
-index 57f7e0e..c535102 100644
+index 57f7e0e..17f320e 100644
 --- a/src/time_frequency.rs
 +++ b/src/time_frequency.rs
 @@ -48,7 +48,9 @@ impl TfDistribution {
@@ -4833,6 +4833,15 @@ index 57f7e0e..c535102 100644
          .map_err(|e| SignalError::ComputationError(format!("FFT error: {e}")))?;
  
      let mut h = vec![Complex64::new(0.0, 0.0); n];
+@@ -56,7 +58,7 @@ fn analytic_signal(x: &[f64]) -> SignalResult<Vec<Complex64>> {
+         return Ok(h);
+     }
+     h[0] = spectrum[0];
+-    let half = if n % 2 == 0 { n / 2 } else { (n + 1) / 2 };
++    let half = (n + 1) / 2;
+     for i in 1..half {
+         h[i] = spectrum[i] * 2.0;
+     }
 @@ -64,16 +66,24 @@ fn analytic_signal(x: &[f64]) -> SignalResult<Vec<Complex64>> {
          h[half] = spectrum[half];
      }
@@ -4996,7 +5005,7 @@ index 57f7e0e..c535102 100644
      fn test_wigner_ville_basic() {
          let signal = make_tone(64, 8.0, 64.0);
 diff --git a/src/wiener.rs b/src/wiener.rs
-index 265026e..1c11c4f 100644
+index 265026e..c89989d 100644
 --- a/src/wiener.rs
 +++ b/src/wiener.rs
 @@ -152,9 +152,10 @@ pub fn wiener_filter_freq(
@@ -5034,14 +5043,15 @@ index 265026e..1c11c4f 100644
          Ok(result) => result,
          Err(e) => {
              return Err(SignalError::ComputationError(format!(
-@@ -532,14 +534,14 @@ pub fn spectral_subtraction(
+@@ -532,14 +534,15 @@ pub fn spectral_subtraction(
          // Reconstruct complex value with new magnitude and original phase
          filtered_fft[i] = Complex64::from_polar(new_mag, phase);
  
 -        // Apply to symmetric frequency (except DC and Nyquist)
 -        if i > 0 && i < n / 2 {
-+        // Apply to symmetric frequency (except DC and, for an even length, Nyquist)
-+        if i > 0 && i != n - i {
++        // Apply to symmetric frequency (except DC; the Nyquist bin of an even length is its own
++        // and has no imaginary part)
++        if i > 0 {
              filtered_fft[n - i] = Complex64::from_polar(new_mag, -phase);
          }
      }
@@ -5052,7 +5062,7 @@ index 265026e..1c11c4f 100644
          Ok(result) => result,
          Err(e) => {
              return Err(SignalError::ComputationError(format!(
-@@ -575,9 +577,10 @@ pub fn psd_wiener_filter(
+@@ -575,9 +578,10 @@ pub fn psd_wiener_filter(
  ) -> SignalResult<Array1<f64>> {
      let n = signal.len();
  
@@ -5065,14 +5075,15 @@ index 265026e..1c11c4f 100644
          Ok(result) => result,
          Err(e) => {
              return Err(SignalError::ComputationError(format!(
-@@ -642,14 +645,14 @@ pub fn psd_wiener_filter(
+@@ -642,14 +646,15 @@ pub fn psd_wiener_filter(
          // Reconstruct complex value
          filtered_fft[i] = Complex64::from_polar(new_mag, phase);
  
 -        // Apply to symmetric frequency (except DC and Nyquist)
 -        if i > 0 && i < n / 2 {
-+        // Apply to symmetric frequency (except DC and, for an even length, Nyquist)
-+        if i > 0 && i != n - i {
++        // Apply to symmetric frequency (except DC; the Nyquist bin of an even length is its own
++        // and has no imaginary part)
++        if i > 0 {
              filtered_fft[n - i] = Complex64::from_polar(new_mag, -phase);
          }
      }
@@ -5083,7 +5094,7 @@ index 265026e..1c11c4f 100644
          Ok(result) => result,
          Err(e) => {
              return Err(SignalError::ComputationError(format!(
-@@ -808,3 +811,97 @@ fn smooth_psd(psd: &Array1<f64>) -> Array1<f64> {
+@@ -808,3 +813,97 @@ fn smooth_psd(psd: &Array1<f64>) -> Array1<f64> {
  
      smoothed
  }

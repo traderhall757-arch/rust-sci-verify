@@ -189,8 +189,9 @@ pub fn spectral_subtraction(
         // Reconstruct complex value with new magnitude and original phase
         filtered_fft[i] = Complex64::from_polar(new_mag, phase);
 
-        // Apply to symmetric frequency (except DC and, for an even length, Nyquist)
-        if i > 0 && i != n - i {
+        // Apply to symmetric frequency (except DC; the Nyquist bin of an even length is its own
+        // and has no imaginary part)
+        if i > 0 {
             filtered_fft[n - i] = Complex64::from_polar(new_mag, -phase);
         }
     }
@@ -297,8 +298,9 @@ pub fn psd_wiener_filter(
         // Reconstruct complex value
         filtered_fft[i] = Complex64::from_polar(new_mag, phase);
 
-        // Apply to symmetric frequency (except DC and, for an even length, Nyquist)
-        if i > 0 && i != n - i {
+        // Apply to symmetric frequency (except DC; the Nyquist bin of an even length is its own
+        // and has no imaginary part)
+        if i > 0 {
             filtered_fft[n - i] = Complex64::from_polar(new_mag, -phase);
         }
     }

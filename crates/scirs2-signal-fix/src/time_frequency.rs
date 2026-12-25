@@ -19,7 +19,7 @@ fn analytic_signal(x: &[f64]) -> SignalResult<Vec<Complex64>> {
         return Ok(h);
     }
     h[0] = spectrum[0];
-    let half = if n % 2 == 0 { n / 2 } else { (n + 1) / 2 };
+    let half = (n + 1) / 2;
     for i in 1..half {
         h[i] = spectrum[i] * 2.0;
     }

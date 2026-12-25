@@ -724,6 +724,10 @@ exclude_re = [
   # in CI), which shows as a timeout, not a failure.
   # reason: the mutant makes the test run hang, so no test can fail it.
   'crates/scirs2-stats-fix/src/spectral_density\.rs:(201|334):15: replace \+= with \*= in (welch|cross_spectral_density)$',
+  # The noise spectra have a value for each bin from 0 to n / 2, and only those are read.
+  # It is the release's code.
+  # reason: equivalent, a longer list than n / 2 + 1 has values that nothing reads.
+  'crates/scirs2-signal-fix/src/wiener\.rs:\d+:(37: replace / with \* in spectral_subtraction|33: replace / with \* in psd_wiener_filter)$',
   # reason: the mutant makes the test run hang, so no test can fail it.
   'crates/windowfunctions-fix/src/lib\.rs:\d+:20: replace \+= with \*= in .*::next$',
 ]

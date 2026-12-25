@@ -834,8 +834,11 @@ fn whole_numbers(n: usize) -> Array1<f64> {
 /// release's there, bit for bit, also where they estimate the noise and the spectra.
 #[test]
 fn spectral_filters_at_powers_of_two_are_those_of_the_release() {
-    for n in (0..=12).map(|k| 1 << k) {
-        let x = whole_numbers(n);
+    // The squares have no two equal values, so the median lies between two different ones.
+    let squares = |n| (0..n).map(|k| f64::from(k) * f64::from(k)).collect();
+    let signals = (0..=12).flat_map(|k| [whole_numbers(1 << k), squares(1 << k)]);
+    for x in signals {
+        let n = x.len();
         for (noise_power, prior_snr) in [(None, None), (Some(20.0), Some(1.5))] {
             let config = WienerConfig {
                 noise_power,

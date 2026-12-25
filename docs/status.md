@@ -3616,7 +3616,8 @@ _Updated at the end of every session. Start here._
     faults fixed with it:** the second `kaiser_bessel_derived` (finding 253, "Notes") and the NaN of `get_window_simd_ultra` for one sample (finding 254, "Notes"). **Four new findings in the same files, all high and
     approved:** 257 (the Wigner-Ville distributions report twice the frequency; fixed here, one formula) and three **not fixed**, because each needs a choice of definition or method: 258 (the Wiener filter and
     spectral subtraction leave more than 99% of the noise), 259 (`reassigned_spectrogram` moves a tone of 20.5 Hz to -47 Hz) and 260 (`bicoherence` is up to 2.5e8 instead of at most 1). They have no part yet. **Not in the fix crate:**
-    the changes to the five distributions, `cqt`, `filter_design` and `get_window_simd_ultra`, which unit tests in the patch and the random checks cover. **What users notice:** see `fixes/README.md`. **Leads, not taken up:** `cohens_class` with
+    the changes to the five distributions, `cqt`, `filter_design` and `get_window_simd_ultra`, which unit tests in the patch and the random checks cover. **What users notice:** see `fixes/README.md`. **Mutation testing:** the first CI run left 8 of 143 testable mutants
+    (94.4% caught): two showed a gap in the tests, now closed, four are gone because the patch is simpler, and two that change nothing are excluded with a reason. **Leads, not taken up:** `cohens_class` with
     `kernel_wigner_ville` is not `wigner_ville`, and the kernel of `choi_williams` (finding 257, "Notes"). The answer to question 17 is recorded below, and `docs/roadmap.md` has parts 147 and 148 (owner,
     2026-12-25). No existing dataset, tolerance or gap changed (total 932.6). Nothing went to any other project; next finding number 261, next question 25.
 
