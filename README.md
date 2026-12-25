@@ -23,12 +23,16 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 | Crate | Report | Patch |
 |---|---|---|
 | anofox-statistics 0.10.1 | [report](reports/anofox-statistics-0.10.1.md) |  |
+| apodize 1.0.0 | [report](reports/apodize-1.0.0.md) |  |
 | biquad 0.6.0 | [report](reports/biquad-0.6.0.md) |  |
 | butterworth 0.1.0 | [report](reports/butterworth-0.1.0.md) | [report with the patch](reports/butterworth-fix-0.1.0.md) |
 | cdflib 0.4.4 | [report](reports/cdflib-0.4.4.md) |  |
 | find_peaks 0.1.5 | [report](reports/find_peaks-0.1.5.md) | [report with the patch](reports/find-peaks-fix-0.1.0.md) |
 | gauss-quad 0.3.2 | [report](reports/gauss-quad-0.3.2.md) |  |
 | good_lp 1.16.0 | [report](reports/good_lp-1.16.0.md) |  |
+| hilbert_transform 0.1.2 | [report](reports/hilbert_transform-0.1.2.md) |  |
+| idsp 0.23.1 | [report](reports/idsp-0.23.1.md) |  |
+| kendalls 1.0.0 | [report](reports/kendalls-1.0.0.md) |  |
 | libm 0.2.16 | [report](reports/libm-0.2.16.md) |  |
 | linregress 0.5.4 | [report](reports/linregress-0.5.4.md) |  |
 | lsap 1.0.2 | [report](reports/lsap-1.0.2.md) |  |
@@ -41,6 +45,7 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 | quad-rs 0.7.0 | [report](reports/quad-rs-0.7.0.md) |  |
 | quadrature 0.1.2 | [report](reports/quadrature-0.1.2.md) |  |
 | rubato 5.1.1 | [report](reports/rubato-5.1.1.md) |  |
+| savgol-rs 0.1.0 | [report](reports/savgol-rs-0.1.0.md) |  |
 | sci-rs 0.4.1 | [report](reports/sci-rs-0.4.1.md) | [report with the patch](reports/sci-rs-fix-0.1.0.md) |
 | scirs2-integrate 0.6.6 | [report](reports/scirs2-integrate-0.6.6.md) |  |
 | scirs2-interpolate 0.6.6 | [report](reports/scirs2-interpolate-0.6.6.md) |  |
@@ -50,6 +55,7 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 | spec_math 0.1.6 | [report](reports/spec_math-0.1.6.md) |  |
 | special 0.14.2 | [report](reports/special-0.14.2.md) |  |
 | statrs 0.19.1 | [report](reports/statrs-0.19.1.md) | [report with the patch](reports/statrs-fix-0.1.0.md) |
+| statskit 0.4.0 | [report](reports/statskit-0.4.0.md) |  |
 | u-numflow 0.17.0 | [report](reports/u-numflow-0.17.0.md) |  |
 | welch-sde 0.1.0 | [report](reports/welch-sde-0.1.0.md) | [report with the patch](reports/welch-sde-fix-0.1.0.md) |
 | windowfunctions 0.1.1 | [report](reports/windowfunctions-0.1.1.md) | [report with the patch](reports/windowfunctions-fix-0.1.0.md) |

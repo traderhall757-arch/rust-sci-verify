@@ -195,8 +195,9 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
   of puruspe and scirs2-special can return another branch, and scirs2-special's Faddeeva function is wrong from |z| = 4
 - **119** (done): a dataset for the resampler of rubato (question 3, finding 098), with a limit of 8e-8 from its filter's documented
   design; the shift is confirmed, and there are two new findings: 270 (one frame too many) and 271 (`process_all` drops the end of a clip when the output size is fixed)
-- **120:** less used crates, one only where every crate checked so far is wrong
-  on ordinary data (question 8). A lead from part 147: xsf 0.8.0 has exact p-values for `mannwhitneyu` and `kendalltau`
+- **120** (done): less used crates, one only where every crate checked so far is wrong
+  on ordinary data (question 8). Six came in: hilbert_transform and idsp are right for `hilbert` and `freqz`, kendalls, apodize and savgol-rs for most of
+  `kendalltau`, `get_window` and `savgol_filter`, statskit for little; xsf's exact p-values for `mannwhitneyu` and `kendalltau` are right. New findings 272 to 278
 - **121:** the held statrs patch (question 5), special functions: `ln_beta`,
   `beta`, `binomial`, `logistic`, `logit`, `ln_gamma` at subnormal x (115, 139,
   153, 084, 142, 150)

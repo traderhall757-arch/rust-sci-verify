@@ -1997,9 +1997,9 @@ right crate where there is one, as part 94 did for the special functions.
 | `gamma.isf`, `chi2.isf`, `beta.isf`, `f.isf` | 1.0, 2.0, 1.0, 9.0 | xsf (116, 085, 135), cdflib for F (086) | none; xsf fails only at subnormal q, and for F also in the last digits (219, 220) |
 | `gamma.pdf`, `chi2.pdf` | 9.0, 3.0 | statrs (082, 162) | none; scirs2-stats `Gamma::pdf` fails only at x below 1e-309 (168; for chi2 use shape df / 2 and scale 2) |
 | `binom.pmf`, `beta.pdf` | 6.0, 3.0 | statrs (067, 164) | none; cdflib is right below 1e4 trials and for beta parameters below 1000 (214) |
-| `mannwhitneyu` | 9.0 | statrs (050) | none; anofox-statistics has the exact p-values right and 10 digits of the others (119) |
+| `mannwhitneyu` | 9.0 | statrs (050) | none; anofox-statistics has the exact p-values right and 10 digits of the others (119); more in "Part 120" |
 | `multivariate_normal.logpdf` | 3.0 | statrs (137, 211) | none; scirs2-stats is right unless the determinant leaves the double range (209) |
-| `pearsonr`, `spearmanr`, `kendalltau`, `kurtosis`, `skew`, `linregress`, `ttest_ind`, `wilcoxon`, `chi2_contingency`, `iqr`, `gmean`, `studentized_range.sf` and `.ppf`, `binom.ppf` and `.isf`, `t.moment` | 211.0 together | see `scores.csv` | none; what to use when is in the section of its part ("Part 96" to "Part 101", and below for `kurtosis`) |
+| `pearsonr`, `spearmanr`, `kendalltau`, `kurtosis`, `skew`, `linregress`, `ttest_ind`, `wilcoxon`, `chi2_contingency`, `iqr`, `gmean`, `studentized_range.sf` and `.ppf`, `binom.ppf` and `.isf`, `t.moment` | 211.0 together | see `scores.csv` | none; what to use when is in the section of its part ("Part 96" to "Part 101", below for `kurtosis`, and "Part 120" for `kendalltau` and `wilcoxon`) |
 
 - **18 of the 49 statistics rows with a dataset that finds the matched crate wrong have a right alternative** at every point. They hold 185.0 of step 1's 497.0. `chisquare` is the nineteenth, for `ddof = 0`.
 - **For the everyday distributions the short answer is xsf:** it is right for the normal, t, F, beta and binomial distribution functions and for normal and t quantiles at every point, and for the gamma, beta and F quantiles at every ordinary p (F to 12 digits when a parameter is near 1e5).
@@ -2017,9 +2017,9 @@ right crate where there is one, as part 94 did for the special functions.
 |---|---|---|
 | 95 | other crates with these densities | cdflib checked (214; its normal and t densities pass) |
 | 95 | log densities of gamma, chi-squared and beta | open: they pass through 0 (question 2 for the owner is about the same problem), and no row asks for them |
-| 96 | Kendall's exact p-value, tau-a, confidence intervals, one-sided tests in anofox-statistics | open: no crate here computes them, or SciPy has no counterpart |
+| 96 | Kendall's exact p-value, tau-a, confidence intervals, one-sided tests in anofox-statistics | the exact p-value is checked (xsf, "Part 120"); the others are open: no crate here computes them, or SciPy has no counterpart |
 | 97 | one-sided `linregress` p-values, `bias=False`, weights, true values of 0 | open: no crate here has the first; no row asks for the next two; the last waits for question 2 |
-| 97, 98, 101 | statskit, anofox-regression, incr_stats, u-numflow, nalgebra-mvn, statify | open: question 8 for the owner. u-numflow comes with part 109 for `boxcox`, so its `skew` and `kurtosis` can be checked then |
+| 97, 98, 101 | statskit, anofox-regression, incr_stats, u-numflow, nalgebra-mvn, statify | settled: statskit is checked, the others are left out ("Part 120"). u-numflow came with part 109 for `boxcox` |
 | 98 | `chi2_gof`, `ttest_1samp`, `mann_whitney` of scirs2-stats and anofox-statistics | checked (119, 187, 188, 221; anofox-statistics passes the first two) |
 | 98 | the exact signed-rank test with ties, `zsplit`, more than two dimensions, `lambda_` | open: no crate here computes the first two; no row asks for the others |
 | 99 | `norm.isf`, `t.isf` | checked, datasets of their own |
@@ -2542,3 +2542,73 @@ Part 119 (Milestone 13) built the dataset that draft finding 098 waited for, by 
 - **rubato is right with even FFT sizes** (`fft_size_in()` and `fft_size_out()` tell) and a fixed input or both sides fixed: 44100 to 48000 Hz in chunks of 2048 with both sides fixed, but not in chunks of 1024.
   From 11025, 22050, 44100 or 88200 Hz to 48000 Hz and its multiples and halves, cut the clip to ceil(n fs_out / fs_in) frames.
 - For the exact definitions of SciPy: sci-rs's `resample` (145) and scirs2-signal's `resample_poly` (146, 248, 256) are wrong in their releases and right with the held patches.
+
+## Part 120: less used crates
+
+Part 120 (Milestone 13) carried out the owner's answer to question 8: a less used crate comes into the checks only for a function where every crate checked so far is wrong on ordinary data. Six crates came in and xsf's exact p-values are checked too.
+Three datasets are new: `kendalltau_long` (12 points: samples of 100 to 8,000 values, written as a short sample and a number of repeats), `kendalltau_exact` (168: Kendall's exact p-value, 2 to 33 values without ties) and `savgol_filter_high` (21: windows up to 101 samples, degrees up to 7).
+
+**"Ordinary data"** here means the points that have a value (no pole or overflow), sizes between 1e-150 and 1e150 (question 10), and none of the special cases that the rows' own sections set apart: data far from 0 compared with their spread, constant samples, points next to
+a boundary, very long samples, determinants outside the double range. That is how parts 97, 102, 103 and 109 used the words.
+
+### The rows that qualify, and the crates added
+
+| Row | Score | Wrong so far | Added | Result |
+|---|---|---|---|---|
+| `kendalltau` | 18.0 | anofox-statistics (100, 170), scirs2-stats (171, 172) | kendalls 1.0.0 (tau-b and z; the p-value from xsf `ndtr`) | **right at all 149 tau-b points** of `kendalltau`; wrong at 5 of 12 of `kendalltau_long`, samples with ties from about 2,300 values on (272) |
+| | | | xsf 0.8.0 `kendalltau`, `kendalltauc` (exact p-value; the check counts the pairs) | **right at all 168** of `kendalltau_exact` |
+| `wilcoxon` | 12.0 | anofox-statistics (119, 184), scirs2-stats (193 to 195) | statskit 0.4.0 `wilcoxon` | the 10 exact p-values right, the 20 of the normal approximation wrong (275) |
+| `mannwhitneyu` | 9.0 | statrs (050), anofox-statistics (119), scirs2-stats (221) | xsf 0.8.0 `mannwhitneyuc` (exact p-value; the check counts U) | **right at all 105 exact points** |
+| | | | statskit 0.4.0 `mann_whitney` | wrong at all 65 (275) |
+| `hilbert` | 10.5 | scirs2-signal (091) | hilbert_transform 0.1.2 | **right at all 157** |
+| `get_window` | 10.5 | scirs2-signal (092), windowfunctions (129) | apodize 1.0.0 (Hann, Hamming, Blackman, Blackman-Harris, Nuttall, Bartlett, `triang`) | **right at all 183 points of these windows longer than one sample**; 6 points of length 1 wrong (277), and digits lost at the ends of triangular windows beyond about 1,900 samples (278) |
+| `savgol_filter` | 9.0 | scirs2-signal (099, 255) | savgol-rs 0.1.0 (mode `interp` only) | **right at all 14 points** of `savgol_filter`; wrong at 18 of 21 of `savgol_filter_high`: degree 3 and more (273), derivatives two or more above the degree (274) |
+| `freqz` | 6.0 | scirs2-signal (114) | idsp 0.23.1 (one frequency per call) | **right at all 16** |
+
+- **Off the grid:** hilbert_transform on 3,000 random signals of up to 20,000 samples and idsp on 20,000 random filters are never wrong (worst 2.1e-16 and 1.5e-16; seeds 12010 and 12011). The other scans are in the findings.
+- **All six crates** are published on crates.io, MIT or MIT/Apache-2.0, pinned to their newest release, and read before they were added: the archives have the SHA-256 of `rust-crates.csv`, and none has unsafe code, network access or a build script that
+  runs anything (idsp's writes a sine table to its own build folder).
+- **Older findings that now cover more:** 100 (11 of 12 points of `kendalltau_long`), 172 (the same 11: NaN, or an overflow from 400 values on) and 099 (19 of 21 of `savgol_filter_high`). The held patch of scirs2-signal is right at all 21, where SciPy is wrong at 9.
+
+### Rows that qualify and have no other crate to add
+
+`chi2_contingency` (9.0), `studentized_range.sf` and `.ppf` (9.0, 3.0), `welch` (10.5), `periodogram` (4.5), `resample` and `resample_poly` (7.5, 9.0), `cheby2`, `firwin`, `lfilter_zi`, `tf2zpk` and `argrelmax` (4.5 each), `binom.pmf` (6.0), `binom.isf` and `binom.ppf` (3.0 each), `beta.pdf` (3.0),
+`f.ppf` (6.0), `hyp2f1` (5.0), `dblquad` (6.0), and a few points each of `RectBivariateSpline`, `CloughTocher2DInterpolator` and `LSQUnivariateSpline` (6.0, 4.5, 1.5). Part 62 lists no crate for them that isn't checked already,
+or only one that doesn't compute the function: for `argrelmax` scirs2-ndimage calls its own version a placeholder.
+
+### Crates left out, and why
+
+| Crate | For | Why not |
+|---|---|---|
+| logaddexp 0.1.4, logsumexp 0.1.0 | `logsumexp` | **the rule doesn't let them in:** xsf is right at every point, near 0 too, and the row has no gap. In a scratch run logaddexp is right at all 582 points and logsumexp wrong at 8 |
+| anofox-regression 0.12.2 | `linregress` | scirs2-stats is right on ordinary data; in a scratch run it is wrong at 18 of 66 points, for the reasons of the other crates |
+| incr_stats 1.0.2 | `skew`, `kurtosis` | ndarray-stats is right on ordinary data; in a scratch run incr_stats fails where the others do (data far from 0, constant samples, extreme sizes) |
+| nalgebra-mvn 0.17.0 | `multivariate_normal.logpdf` | scirs2-stats is right unless the determinant leaves the double range |
+| iir_filters 0.1.3 | `butter` | sci-rs `iirfilter_dyn` is right at all 112 points |
+| statify 0.2.0 | `iqr`, `zscore`, `skew`, `kurtosis` | other definitions (nearest-rank quartiles, sample standard deviation, adjusted moments); of `pearsonr` it gives the coefficient only |
+| staged-sg-filter 0.2.3 | `savgol_filter` | weights from a table at compile time, and the edges are left as they were |
+| the other partial matches of part 62 (peroxide, kernel-density-estimation, integrate, bacon-sci, ninterp, splines, spade, csaps, kiddo and others) | several | a checked crate is right on ordinary data, or the crate computes something else |
+| scilib 1.0.0 | several | GPL (question 12) |
+| splinify; the solver and optimizer crates | `splprep`; `minimize` and others | parts 125 and 136 to 140 |
+
+### Effect on the scores
+
+None: the score judges each row by its most downloaded crate (question 4), and that has not changed. **The total stays 917.6.** The right crate stands next to the gap instead:
+
+| Row | Score | Matched crate (wrong) | Right here |
+|---|---|---|---|
+| `kendalltau` | 18.0 | anofox-statistics (100, 170) | kendalls `tau_b` with xsf `ndtr` for the normal approximation up to about 1,400 values with ties, far longer without; xsf `kendalltau` and `kendalltauc` for the exact p-value without ties |
+| `hilbert` | 10.5 | scirs2-signal (091) | hilbert_transform `hilbert` |
+| `get_window` | 10.5 | scirs2-signal (092) | apodize, for the seven windows above, longer than one sample |
+| `mannwhitneyu` | 9.0 | statrs (050) | xsf `mannwhitneyuc` for the exact p-value without ties, U counted by the caller; none for the approximation |
+| `savgol_filter` | 9.0 | scirs2-signal (099) | savgol-rs, mode `interp`, degree 2 or less |
+| `freqz` | 6.0 | scirs2-signal (114) | idsp `iir::response::freqz` |
+| `wilcoxon` | 12.0 | anofox-statistics (119, 184) | none. As before: anofox-statistics `wilcoxon_signed_rank` with `exact = true` without ties, scirs2-stats `wilcoxon_signed_rank` without the continuity correction for the rest ("Part 98"). statskit adds nothing to them |
+
+- **Never for small p-values: statskit.** Its normal tail is good to about 7 decimals, so a p of 1e-9 is 0.4% off and one below 1e-16 is 0.
+- **apodize's `nuttall_iter` and `blackman_iter` are not SciPy's `nuttall` and `blackman`:** the first has other coefficients, the second is `blackmanharris`. Give `cosine_iter` SciPy's coefficients for those two, as the check does.
+
+### What stays uncovered, and why
+
+- tau-a and tau-c in kendalls (it has neither); the exact p-values with ties (no crate here has them); one-sided tests in statskit (it has none); savgol-rs with even windows (it returns an error, by its documentation).
+- savgol-rs has no spacing (`delta`): the check divides by delta^deriv.

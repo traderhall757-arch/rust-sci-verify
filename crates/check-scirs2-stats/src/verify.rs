@@ -683,6 +683,21 @@ fn scirs2_stats_matches_reference() {
             statistic_and_pvalue(kendalltau(&x, &y, variant, alternative(p)))
         }),
         Check {
+            function: "scirs2_stats::kendalltau",
+            dataset: "kendalltau_long",
+            expected: &[Expected {
+                finding: "172-scirs2-stats-kendalltau-ties",
+                points: expected::KENDALL_LONG,
+            }],
+        }
+        .run(|p| {
+            // A whole number up to 500 (the generator's grid).
+            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let repeats = p.scalar("repeats") as usize;
+            let [x, y] = ["x", "y"].map(|k| Array1::from(p.inputs[k].repeat(repeats)));
+            statistic_and_pvalue(kendalltau(&x.view(), &y.view(), "b", "two-sided"))
+        }),
+        Check {
             function: "scirs2_stats::linregress",
             dataset: "linregress",
             expected: &[

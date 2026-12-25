@@ -53,6 +53,7 @@ p rel error = 4.492e-11
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance or, where larger, the point's own rounding bound): seed 9604, 485 two-sided samples of n = 4 to 60, half
   with ties, tau-b and tau-c: 416 fail (worst 1.03e-10); the smallest failing |z| is 0.7071, the
   largest passing one 0.7006. tau is right in all (worst 2.2e-16).
+- On `kendalltau_long` (part 120, 12 long samples of up to 8,000 values, tolerance 5e-13) 11 fail the same way, every one with |z| >= 0.7071; list `KENDALL_LONG`. tau is right in all, and the variance doesn't overflow.
 - The crate always uses the normal approximation, as it documents; SciPy's default is the exact
   distribution for samples without ties up to n = 33. No crate here computes the exact p-value,
   so the dataset does not cover it. Distance from SciPy's default p: 0.40 relative at n = 5, 0.17 at n = 8

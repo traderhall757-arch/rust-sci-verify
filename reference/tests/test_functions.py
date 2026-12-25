@@ -10155,6 +10155,45 @@ def test_savgol_weights_match_mpmath_least_squares_and_reproduce_polynomials():
             assert ys[lo:hi] == want[lo:hi], (window, mode)
 
 
+def _orthogonal_savgol_weights(window: int, order: int, deriv: int, t0: int) -> list[float]:
+    """Savitzky-Golay weights in double arithmetic from the polynomials that are orthogonal
+    on the window (Gram's), by their recurrence p_(k+1) = t p_k - b_k p_(k-1) on centered
+    positions, its derivatives from the same recurrence differentiated."""
+    half = window // 2
+    t = np.arange(-half, half + 1, dtype=float)
+    before, now = np.zeros(window), np.ones(window)
+    # at[j] is the j-th derivative at t0 of the current and of the last polynomial.
+    at, at_before = [1.0] + [0.0] * deriv, [0.0] * (deriv + 1)
+    weights, last = np.zeros(window), 1.0
+    for k in range(order + 1):
+        norm = math.fsum(now * now)
+        weights += now * (at[deriv] / norm)
+        b = norm / last if k else 0.0
+        before, now = now, t * now - b * before
+        up = [
+            (t0 - half) * at[j] + (j * at[j - 1] if j else 0.0) - b * at_before[j]
+            for j in range(deriv + 1)
+        ]
+        at_before, at, last = at, up, norm
+    return list(weights)
+
+
+def test_savgol_filter_high_can_be_had_in_double_precision():
+    worst = 0.0
+    for args in functions.SAVGOL_FILTER_HIGH.grid():
+        window, order, deriv = (int(v) for v in args[:3])
+        x, n, half = args[-1], len(args[-1]), window // 2
+        ref = _doubles(functions._mp_savgol_filter(*args))
+        scales = functions._savgol_filter_scales(*args)["y"]
+        for i in range(n):
+            start = min(max(i - half, 0), n - window)
+            w = _orthogonal_savgol_weights(window, order, deriv, i - start)
+            got = math.fsum(a * b for a, b in zip(w, x[start : start + window], strict=True))
+            error = abs(got - ref[i]) if deriv > order else _rule_c(got, ref[i], scales[i])
+            worst = max(worst, error)
+    assert worst < 2**-46 < functions.SAVGOL_FILTER_HIGH.tolerance / 7
+
+
 def test_savgol_extensions_follow_ndimage():
     n = 6
     ext = {
@@ -11534,6 +11573,97 @@ def test_kendalltau_rounding_bound_matches_the_tolerance_reason():
         assert 7.7 < abs(functions._mp_kendall_z(point[0], point[1])) < 7.8
     assert 2.0e-13 < worst <= functions.KENDALLTAU.tolerance
     assert len(point[0]) == 30 and point[0][:2] == (0.0, 1.0)
+
+
+def test_kendalltau_long_matches_the_repeated_sample():
+    # The counts of the short sample, scaled, against every pair of the long one: with the
+    # exact routes of kendalltau up to 400 values, with NumPy's signs above.
+    for x, y, repeats in functions._kendalltau_long_grid():
+        r = int(repeats)
+        s, t, u, n = functions._kendall_long(x, y, repeats)
+        long_x, long_y = x * r, y * r
+        assert n == len(long_x)
+        assert sorted(t) == sorted(functions._kendall_ties(long_x))
+        assert sorted(u) == sorted(functions._kendall_ties(long_y))
+        a, b = np.array(long_x), np.array(long_y)
+        pairs = (np.sign(a[i] - a[:i]) * np.sign(b[i] - b[:i]) for i in range(1, n))
+        assert s == sum(int(v.sum()) for v in pairs)
+        if n <= 400:
+            with mpmath.workdps(50):
+                args = [mp(*v) for v in (x, y)]
+                got = functions._mp_kendalltau_long(*args, mpmath.mpf(repeats))
+                want = functions._mp_kendalltau(long_x, long_y, mpmath.mpf(0), mpmath.mpf(0))
+                assert close(got[0], want[0]) and close(got[1], want[1])
+
+
+def test_kendalltau_long_bound_and_a_plain_evaluation_are_within_the_tolerance():
+    worst = 0.0
+    for x, y, repeats in functions._kendalltau_long_grid():
+        with mpmath.workdps(50):
+            worst = max(worst, functions.kendalltau_long_rounding_bound(x, y, repeats))
+            tau, p = _doubles(functions._mp_kendalltau_long(x, y, repeats))
+        s, t, u, n = functions._kendall_long(x, y, repeats)
+        n = float(n)
+        two, three, five = (
+            [math.fsum(f(float(k)) for k in v) for v in (t, u)]
+            for f in (
+                lambda k: k * (k - 1),
+                lambda k: k * (k - 1) * (k - 2),
+                lambda k: k * (k - 1) * (2 * k + 5),
+            )
+        )
+        m = n * (n - 1)
+        var = (m * (2 * n + 5) - five[0] - five[1]) / 18
+        var += two[0] * two[1] / (2 * m) + three[0] * three[1] / (9 * m * (n - 2))
+        assert abs(2 * s / math.sqrt((m - two[0]) * (m - two[1])) / tau - 1) < 1e-15
+        plain = math.erfc(abs(s) / math.sqrt(var) / math.sqrt(2))
+        assert abs(plain / p - 1) < functions.KENDALLTAU_LONG.tolerance / 4
+    assert 1.4e-13 < worst < functions.KENDALLTAU_LONG.tolerance
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 5, 6, 7])
+def test_kendall_null_counts_match_enumeration(n):
+    counts = [0] * (n * (n - 1) // 2 + 1)
+    for p in itertools.permutations(range(n)):
+        counts[functions._kendall_discordant(list(range(n)), list(p))] += 1
+    assert functions._kendall_null_counts(n) == counts
+
+
+def test_kendall_null_counts_have_the_known_sum_mean_and_variance():
+    # n! orderings, symmetric, with mean n (n - 1) / 4 and the variance of S over 4.
+    for n in functions._KENDALL_EXACT_N + (100,):
+        c = functions._kendall_null_counts(n)
+        total = math.factorial(n)
+        assert len(c) == n * (n - 1) // 2 + 1 and sum(c) == total and c == c[::-1]
+        mean = Fraction(sum(d * k for d, k in enumerate(c)), total)
+        assert mean == Fraction(n * (n - 1), 4)
+        var = Fraction(sum(d * d * k for d, k in enumerate(c)), total) - mean**2
+        assert 4 * var == functions._kendall_var([1] * n, [1] * n, n)
+
+
+def test_kendalltau_exact_p_values_match_enumeration_and_a_double_evaluation():
+    for x, y, alt in functions._kendalltau_exact_grid():
+        n = len(x)
+        p = functions._kendall_exact_p(x, y, alt)
+        d = functions._kendall_discordant(x, y)
+        if n <= 5:
+            all_d = [functions._kendall_discordant(x, q) for q in itertools.permutations(y)]
+            low, high = sum(v <= d for v in all_d), sum(v >= d for v in all_d)
+            count = {1.0: low, -1.0: high, 0.0: min(2 * min(low, high), len(all_d))}[alt]
+            assert p == Fraction(count, len(all_d))
+        # The recurrence in double arithmetic, the shorter tail summed.
+        probability = [1.0]
+        for i in range(2, n + 1):
+            wide = np.zeros(len(probability) + i - 1)
+            for shift in range(i):
+                wide[shift : shift + len(probability)] += np.array(probability) / i
+            probability = wide
+        low, high = math.fsum(probability[: d + 1]), math.fsum(probability[d:])
+        got = {1.0: low, -1.0: high, 0.0: min(2 * min(low, high), 1.0)}[alt]
+        assert abs(got / float(p) - 1) < 200 * 2**-53, (n, alt)
+    assert 200 * 2**-53 < functions.KENDALLTAU_EXACT.tolerance / 4
+    with pytest.raises(ValueError, match="without ties"):
+        functions._kendall_discordant([1.0, 1.0], [1.0, 2.0])
 
 
 # --- simple linear regression, sample skewness, geometric mean -------------------

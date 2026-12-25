@@ -190,6 +190,12 @@ fn average_ranks() -> Dataset {
     data
 }
 
+/// The samples of `kendalltau_long`, each repeated.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn long_samples(p: &Point) -> [Vec<f64>; 2] {
+    ["x", "y"].map(|k| p.inputs[k].repeat(p.scalar("repeats") as usize)) // a whole number
+}
+
 #[test]
 fn anofox_statistics_matches_reference() {
     let results = [
@@ -264,6 +270,18 @@ fn anofox_statistics_matches_reference() {
                 KendallVariant::TauB
             };
             coefficient_and_pvalue(kendall(&p.inputs["x"], &p.inputs["y"], variant))
+        }),
+        Check {
+            function: "anofox_statistics::correlation::kendall",
+            dataset: "kendalltau_long",
+            expected: &[Expected {
+                finding: "100-anofox-statistics-kendall-p-value",
+                points: expected::KENDALL_LONG,
+            }],
+        }
+        .run(|p| {
+            let [x, y] = long_samples(p);
+            coefficient_and_pvalue(kendall(&x, &y, KendallVariant::TauB))
         }),
         Check {
             function: "anofox_statistics::categorical::chisq_test",

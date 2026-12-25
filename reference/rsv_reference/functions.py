@@ -11558,14 +11558,16 @@ def _kendall_s(x: list, y: list) -> int:
 
 
 def _kendall_var_s(x: list, y: list) -> Fraction:
-    """The null variance of S with ties of sizes t in x and u in y (Kendall 1970,
+    return _kendall_var(_kendall_ties(x), _kendall_ties(y), len(x))
+
+
+def _kendall_var(t: list[int], u: list[int], n: int) -> Fraction:
+    """The null variance of S for n values with ties of sizes t in x and u in y (Kendall 1970,
     Rank Correlation Methods, eq. 4.8), exactly:
 
         (n (n-1) (2n+5) - sum t (t-1) (2t+5) - sum u (u-1) (2u+5)) / 18
         + sum t (t-1) sum u (u-1) / (2 n (n-1))
         + sum t (t-1) (t-2) sum u (u-1) (u-2) / (9 n (n-1) (n-2))."""
-    n = len(x)
-    t, u = _kendall_ties(x), _kendall_ties(y)
 
     def five(v: list[int]) -> int:
         return sum(k * (k - 1) * (2 * k + 5) for k in v)
@@ -11658,6 +11660,185 @@ KENDALLTAU = Spec(
     scipy_name="scipy.stats.kendalltau(method='asymptotic')",
     scipy_fn=_sc_kendalltau,
     input_tags=_corr_tags,
+)
+
+# Kendall's test on long samples with few distinct values (grades, yes or no): the
+# products over the ties grow like n^6 and leave 64-bit integers from about 2,300
+# values on. A sample is a short one repeated r times. Two copies of one pair tie, and
+# every other pair of the short sample occurs r^2 times, so S grows by r^2 and every
+# tie group by r: exact integers, without listing the pairs.
+_KENDALL_LONG_REPEATS = (10, 100, 200, 500)
+_KENDALL_LONG_PATTERNS = (
+    ((0.0,) * 20 + (1.0,) * 20, (0.0, 1.0) * 10 + (0.0,) * 8 + (1.0,) * 12),
+    ((0.0,) * 9 + (1.0,), (0.0,) * 8 + (1.0, 0.0)),
+    _rank_tied_sample(10, 0.0),
+)
+
+
+def _kendalltau_long_grid() -> list[tuple[tuple[float, ...], tuple[float, ...], float]]:
+    """The patterns that keep |z| at 9 or less, and a long sample of distinct values."""
+    points = [(x, y, float(r)) for x, y in _KENDALL_LONG_PATTERNS for r in _KENDALL_LONG_REPEATS]
+    points = [p for p in points if abs(_kendall_long_z(*p)) <= 9]
+    x = tuple(float(i) for i in range(3000))
+    return [*points, (x, tuple(float((7919 * i) % 3001) for i in range(3000)), 1.0)]
+
+
+def _kendall_long(x, y, repeats) -> tuple[int, list[int], list[int], int]:
+    """(S, the tie groups of x, those of y, n) of the repeated sample, exactly."""
+    r = int(repeats)
+    xs, ys = [float(v) for v in x], [float(v) for v in y]
+    ties = [[r * k for k in _kendall_ties(v)] for v in (xs, ys)]
+    return r * r * _kendall_s(xs, ys), *ties, r * len(xs)
+
+
+def _kendall_long_z(x, y, repeats) -> mpmath.mpf:
+    s, t, u, n = _kendall_long(x, y, repeats)
+    return s / mpmath.sqrt(_mp_fraction(_kendall_var(t, u, n)))
+
+
+def _mp_kendalltau_long(x, y, repeats):
+    s, t, u, n = _kendall_long(x, y, repeats)
+    pairs = [n * (n - 1) - sum(k * (k - 1) for k in v) for v in (t, u)]
+    tau = 2 * s / mpmath.sqrt(mpmath.mpf(pairs[0] * pairs[1]))
+    return tau, _mp_norm_tail(_kendall_long_z(x, y, repeats), 0.0)
+
+
+def kendalltau_long_rounding_bound(x: tuple, y: tuple, repeats: float) -> float:
+    """max(kappa_p, 1) 16 2^-53 with kappa_p = |z phi(z) / P|: whatever the length, a
+    formula takes S and the tie sums, whole numbers rounded once each, through at most 16
+    rounded operations to tau and z."""
+    z = _kendall_long_z(x, y, repeats)
+    kappa_p = 2 * abs(z * mpmath.npdf(z) / _mp_norm_tail(z, 0.0))
+    return float(max(kappa_p, 1) * 16 * mpmath.mpf(2) ** -53)
+
+
+def _sc_kendalltau_long(x: list, y: list, repeats: float) -> tuple[float, float]:
+    r = int(repeats)
+    result = st.kendalltau(np.tile(x, r), np.tile(y, r), method="asymptotic")
+    return float(result.statistic), float(result.pvalue)
+
+
+KENDALLTAU_LONG = Spec(
+    name="kendalltau_long",
+    description=(
+        "Kendall's tau-b of two samples and its two-sided p-value from the normal approximation, "
+        "as kendalltau, for long samples: x and y, each repeated `repeats` times "
+        "(numpy.tile)"
+    ),
+    inputs=("x", "y", "repeats"),
+    outputs=("statistic", "pvalue"),
+    tolerance=5e-13,
+    tolerance_reason=(
+        "For both outputs. S and the tie sums are whole numbers, at most a few 2^-53 off as "
+        "doubles, and at most 16 rounded operations lead from them to tau and z, whatever the "
+        "length; the p-value adds kappa_p = |z phi(z) / P| (kendalltau_long_rounding_bound). "
+        "The largest bound is 1.5e-13 (n = 8000, z = 9.0); 5e-13, the tolerance of kendalltau, is above it "
+        "(tested). SciPy's worst error is 1.2e-14"
+    ),
+    grid_description=(
+        "Two groups of 20 and a yes-or-no answer (x = 0 and 1; y = 1 for 10 of the first group "
+        "and 12 of the second); two rare answers (10 values each, x = 1 for the last, y = 1 for "
+        "the ninth); and the tied sample of kendalltau with n = 10, a = 0; each repeated 10, 100, "
+        "200 and 500 times, as long as |z| is 9 or less; and 0..2999 against (7919 i) mod "
+        "3001, no ties"
+    ),
+    grid=_kendalltau_long_grid,
+    mpmath_fn=_mp_kendalltau_long,
+    scipy_name="scipy.stats.kendalltau(method='asymptotic')",
+    scipy_fn=_sc_kendalltau_long,
+)
+
+# Kendall's exact test: without ties every ordering of y against x is equally likely, so the
+# number of discordant pairs has the distribution of the inversions of a random
+# permutation. SciPy's default for up to 33 values, or next to a perfect correlation.
+_KENDALL_EXACT_N = (3, 4, 5, 10, 20, 33, 60)
+
+
+def _kendalltau_exact_grid() -> list[tuple[tuple[float, ...], tuple[float, ...], float]]:
+    pairs = [
+        _corr_sample(n, 0.0, s, c) for n in _KENDALL_EXACT_N for s in (1.0, -1.0) for c in _RANK_C
+    ]
+    pairs += [_corr_sample(100, 0.0, 1.0, c) for c in _RANK_C]
+    pairs += [*_PEARSON_PERFECT, _RANK_ZERO]
+    pairs += [_rank_swapped_sample(n, s) for n in (10, 33, 100) for s in (1.0, -1.0)]
+    return [(x, y, alt) for x, y in pairs for alt in _TTEST_ALTERNATIVES]
+
+
+def _kendall_null_counts(n: int) -> list[int]:
+    """c[d] = number of the n! orderings with d discordant pairs (inversions): the
+    coefficients of the product of 1 + q + ... + q^(i-1) for i = 1..n (Kendall 1970, Rank
+    Correlation Methods, section 5.2)."""
+    c = [1]
+    for i in range(2, n + 1):
+        new = [0] * (len(c) + i - 1)
+        for d, k in enumerate(c):
+            new[d] += k
+            if d + i < len(new):
+                new[d + i] -= k
+        c = list(itertools.accumulate(new))
+    return c
+
+
+def _kendall_discordant(x: list, y: list) -> int:
+    n = len(x)
+    if len(set(x)) < n or len(set(y)) < n:
+        raise ValueError("Kendall's exact test needs samples without ties")
+    return (n * (n - 1) // 2 - _kendall_s(x, y)) // 2
+
+
+def _kendall_exact_p(x: list, y: list, alternative: float) -> Fraction:
+    """P(D <= d) (greater), P(D >= d) (less), or twice the smaller of the two, at most 1."""
+    d = _kendall_discordant(x, y)
+    c = _kendall_null_counts(len(x))
+    lower, upper, total = sum(c[: d + 1]), sum(c[d:]), sum(c)
+    if alternative > 0:
+        return Fraction(lower, total)
+    if alternative < 0:
+        return Fraction(upper, total)
+    return min(Fraction(2 * min(lower, upper), total), Fraction(1))
+
+
+def _mp_kendalltau_exact(x: list, y: list, alternative: mpmath.mpf):
+    xs, ys = [float(v) for v in x], [float(v) for v in y]
+    n = len(xs)
+    tau = Fraction(2 * _kendall_s(xs, ys), n * (n - 1))
+    return _mp_fraction(tau), _mp_fraction(_kendall_exact_p(xs, ys, float(alternative)))
+
+
+def _sc_kendalltau_exact(x: list[float], y: list[float], alternative: float) -> tuple[float, float]:
+    r = st.kendalltau(x, y, alternative=_TTEST_ALTERNATIVES[alternative], method="exact")
+    return float(r.statistic), float(r.pvalue)
+
+
+KENDALLTAU_EXACT = Spec(
+    name="kendalltau_exact",
+    description=(
+        "Kendall's rank correlation tau of two samples without ties and its exact p-value "
+        "(scipy's method='exact', its default for up to 33 values and next to a perfect "
+        "correlation): every ordering of y against x is equally likely; alternative -1 less, "
+        "0 two-sided (twice the smaller tail, at most 1), 1 greater"
+    ),
+    inputs=("x", "y", "alternative"),
+    outputs=("statistic", "pvalue"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "tau is a ratio of two whole numbers and the p-value of two counts, so the inputs "
+        "are not a source of error, and the counts are sums of positive numbers: with the "
+        "recurrence over n in double arithmetic, at most two rounded operations for each of the up "
+        "to 100 values, the p-value is off by at most 200 2^-53 = 2.2e-14. 1e-13, the usual tolerance, is above "
+        "that (tested, with such an evaluation). SciPy's worst error is 8.6e-16"
+    ),
+    grid_description=(
+        "The untied samples of kendalltau: x_i = u_i, y_i = sign x_i + c w_i, n in {3, 4, 5, 10, "
+        "20, 33, 60}, sign +-1, c in {0.3, 1, 3}, and n = 100 with sign 1; the pearsonr "
+        "samples with r = 1 and -1; x = (1, 2, 3, 4), y = (2, 4, 1, 3), where tau is 0; and 0..n-1 "
+        "against +-(0..n-1 with the first two swapped), n in {10, 33, 100}; each with alternative -1 "
+        "(less), 0 (two-sided) and 1 (greater). p from 1.1e-156 to 1"
+    ),
+    grid=_kendalltau_exact_grid,
+    mpmath_fn=_mp_kendalltau_exact,
+    scipy_name="scipy.stats.kendalltau(method='exact')",
+    scipy_fn=_sc_kendalltau_exact,
 )
 
 
@@ -18578,13 +18759,22 @@ def _frac_inverse(m: list[list[Fraction]]) -> list[list[Fraction]]:
     return [row[n:] for row in aug]
 
 
+def _sg_normal_equations(positions: list[int], m: int) -> tuple[list, list]:
+    """The powers 0..m-1 of the positions, one row each, and the inverse of their Gram matrix."""
+    v = [[Fraction(t) ** k for k in range(m)] for t in positions]
+    gram = [[sum(row[i] * row[j] for row in v) for j in range(m)] for i in range(m)]
+    return v, _frac_inverse(gram)
+
+
 def _sg_weights(positions: list[int], order: int, deriv: int, t0: Fraction) -> list[Fraction]:
     """Weights e with sum_j e_j x_j the deriv-th derivative at t0 of the
     least-squares polynomial of degree `order` through (positions_j, x_j)."""
-    m = order + 1
-    v = [[Fraction(t) ** k for k in range(m)] for t in positions]
-    gram = [[sum(row[i] * row[j] for row in v) for j in range(m)] for i in range(m)]
-    inv = _frac_inverse(gram)
+    return _sg_solved_weights(*_sg_normal_equations(positions, order + 1), deriv, t0)
+
+
+def _sg_solved_weights(v: list, inv: list, deriv: int, t0: Fraction) -> list[Fraction]:
+    """The weights of _sg_weights from the powers of the positions and the inverse."""
+    m = len(inv)
     d = [
         Fraction(math.factorial(k) // math.factorial(k - deriv)) * t0 ** (k - deriv)
         if k >= deriv
@@ -18617,11 +18807,12 @@ def _sg_terms(n: int, window: int, order: int, deriv: int, mode: str) -> list[li
     occurrence, as SciPy's convolution adds it."""
     half = window // 2
     centre = _sg_weights(list(range(-half, half + 1)), order, deriv, Fraction(0))
+    ends = _sg_normal_equations(list(range(window)), order + 1)  # one for every edge output
     out = []
     for i in range(n):
         if mode == "interp" and not half <= i < n - half:
             start = 0 if i < half else n - window
-            edge = _sg_weights(list(range(window)), order, deriv, Fraction(i - start))
+            edge = _sg_solved_weights(*ends, deriv, Fraction(i - start))
             out.append([(start + j, e) for j, e in enumerate(edge)])
         else:
             ext = "constant" if mode == "interp" else mode
@@ -18750,6 +18941,58 @@ SAVGOL_FILTER = Spec(
         "three also on the ramp j/4 (21 samples)"
     ),
     grid=_savgol_filter_grid,
+    mpmath_fn=_mp_savgol_filter,
+    scipy_name="scipy.signal.savgol_filter",
+    scipy_fn=_sc_savgol_filter,
+)
+
+
+# Long windows and high orders, smoothing and derivatives, mode interp: the weights are
+# moderate numbers, but a solver that works in powers of the position meets numbers up to
+# window^order and loses their digits.
+_SG_HIGH_CONFIGS = (
+    *((w, 2, 0) for w in (31, 101)),
+    *((w, 3, 0) for w in (15, 31, 51, 101)),
+    *((w, 5, 0) for w in (7, 15, 31, 101)),
+    *((w, 7, 0) for w in (9, 21, 51, 101)),
+    *((w, 3, 1) for w in (31, 101)),
+    *((w, 5, 2) for w in (15, 31, 101)),
+    (5, 2, 4),
+    (7, 0, 2),
+)
+
+
+def _savgol_filter_high_grid() -> list[tuple]:
+    return [
+        (float(w), float(p), float(d), 1.0, 0.0, 0.0, _lf_signal(0, w + 10))
+        for w, p, d in _SG_HIGH_CONFIGS
+    ]
+
+
+SAVGOL_FILTER_HIGH = Spec(
+    name="savgol_filter_high",
+    description=(
+        "Savitzky-Golay filter, as savgol_filter, for windows up to 101 samples and polynomials "
+        "up to degree 7, in mode interp (coded 0)"
+    ),
+    inputs=SAVGOL_FILTER.inputs,
+    outputs=("y",),
+    scale_formulas=SAVGOL_FILTER.scale_formulas,
+    scale_fn=_savgol_filter_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C, as savgol_filter: with the weights from polynomials that are orthogonal on "
+        "the window (their three-term recurrence, in double arithmetic) every output on this "
+        "grid is within 2^-46 max(|r|, s) (tested), so 1e-13 leaves a margin of 7. A solver that works "
+        "in powers of the position loses more, SciPy too: it is wrong at 9 of the 11 points of degree 5 and 7, by up to 2.7e-8 at (101, 7, 0)"
+    ),
+    grid_description=(
+        "(window_length, polyorder, deriv) = (31, 101; 2; 0), (15, 31, 51, 101; 3; 0), "
+        "(7, 15, 31, 101; 5; 0), (9, 21, 51, 101; 7; 0), (31, 101; 3; 1), (15, 31, 101; 5; 2), "
+        "and two derivatives above the degree, zeros: (5, 2, 4) and (7, 0, 2); each on "
+        "window_length + 10 decimals ((104729 j + 17) mod 997 - 500) / 1000, delta 1"
+    ),
+    grid=_savgol_filter_high_grid,
     mpmath_fn=_mp_savgol_filter,
     scipy_name="scipy.signal.savgol_filter",
     scipy_fn=_sc_savgol_filter,
@@ -24738,7 +24981,7 @@ ALL: tuple[Spec, ...] = (
     MULTINOMIAL_PMF, MULTINOMIAL_LOGPMF,
     BETAINCINV, BETA_CDF, BETA_SF, BETA_ISF, BETA_PDF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
-    PEARSONR, PEARSONR_NEAR, SPEARMANR, KENDALLTAU,
+    PEARSONR, PEARSONR_NEAR, SPEARMANR, KENDALLTAU, KENDALLTAU_LONG, KENDALLTAU_EXACT,
     LINREGRESS, SKEW, SKEW_OFFSET, KURTOSIS, KURTOSIS_OFFSET, GMEAN, GMEAN_WIDE,
     CHI2_CONTINGENCY, CHI2_CONTINGENCY_NEAR, TTEST_IND, TTEST_IND_OFFSET, TTEST_IND_CONSTANT, TTEST_IND_CI, WILCOXON,
     F_CDF, F_SF, F_PPF, F_ISF, STUDENTIZED_RANGE_SF, STUDENTIZED_RANGE_PPF,
@@ -24748,7 +24991,7 @@ ALL: tuple[Spec, ...] = (
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, KAISER_BESSEL_DERIVED, HANN, HILBERT, ENVELOPE, WIENER_SPECTRUM, DETREND,
     PERIODOGRAM, WELCH,
     BUTTER, IIRFILTER, CHEBY2, CHEBY2_BAND, CHEBY1, BESSEL, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
-    LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
+    LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, SAVGOL_FILTER_HIGH, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, RESAMPLE_BANDLIMITED, RESAMPLE_LENGTH, CONVOLVE, CORRELATE, FFTCONVOLVE,
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
     LINEAR_SUM_ASSIGNMENT, LINEAR_SUM_ASSIGNMENT_COST, BOXCOX, GAUSSIAN_KDE, GAUSSIAN_KDE_OFFSET, GAUSSIAN_KDE_2D,

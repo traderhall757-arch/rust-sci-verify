@@ -117,6 +117,9 @@ Not in the patch: even windows, which SciPy allows and the crate still refuses.
   (5, 4) in interp mode, whose edge fit is about 2e-8 off (outside interp it passes). The
   10 that pass: deriv 3 > polyorder 2 (zeros), (5, 4) outside interp, and the first
   derivative of the ramp in interp mode.
+- Dataset (part 120): `reference/data/savgol_filter_high.jsonl`, 21 points in mode interp with windows up to 101 samples and degrees up to 7. The crate fails 19,
+  9 with `Err("Matrix is singular ...")` and 10 with wrong values, for example 1.27 where the smoothed value is 0.15 at (31, 2, 0); only the two derivatives above the degree (zeros) pass. List `SAVGOL_FILTER_HIGH`.
+  The held patch is right at all 21, worst 1.05e-15, where SciPy is wrong at 9.
 - Arbiter route (checklist step 2): exact Fraction least-squares weights (Gauss-Jordan
   inverse of the normal equations) applied with SciPy's mode definitions;
   `test_savgol_weights_match_mpmath_least_squares_and_reproduce_polynomials` checks the

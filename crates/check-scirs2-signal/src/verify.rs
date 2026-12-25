@@ -673,6 +673,15 @@ fn scirs2_signal_matches_reference() {
         }
         .run(|p| savitzky_golay(p, savgol_filter)),
         Check {
+            function: "scirs2_signal::savgol_filter",
+            dataset: "savgol_filter_high",
+            expected: &[Expected {
+                finding: "099-scirs2-signal-savgol-filter",
+                points: expected::SAVGOL_FILTER_HIGH,
+            }],
+        }
+        .run(|p| savitzky_golay(p, savgol_filter)),
+        Check {
             function: "scirs2_signal::resampling::resample_poly",
             dataset: "resample_poly",
             expected: &[Expected {
