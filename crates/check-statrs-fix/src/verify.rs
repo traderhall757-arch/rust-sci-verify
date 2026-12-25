@@ -1507,6 +1507,19 @@ fn beta_reg_limits() {
             "beta_reg({a}, {b}, {x}) = {got}, want {want}"
         );
     }
+    // Results close to the smallest normal double, where `bgrat` underflows
+    // and the sum that is left lacks up to 6e-6 of the value: the continued
+    // fraction must take over.
+    for (a, b, x, want) in [
+        (1400.0, 2.875, 0.6, 2.060692666864571e-306),
+        (1200.0, 2.875, 0.55, 2.0322253550117182e-307),
+    ] {
+        let got = beta::beta_reg(a, b, x);
+        assert!(
+            (got - want).abs() <= 2e-13 * want,
+            "beta_reg({a}, {b}, {x}) = {got:e}, want {want:e}"
+        );
+    }
     // I_0(a, b) = 0 and I_1(a, b) = 1 exactly, also for shapes so small or
     // large that the general formulas lose them (a = 5e-324, b = 2.5 gives
     // 1 at x = 0 there, and b = 1e300 gives NaN at x = 1).

@@ -8,7 +8,8 @@
 # Adding or changing an entry is a "Checks changed" item in the PR.
 # Implementation crates (e.g. puruspe-fix) are verified by reference checks
 # in the check crates, not by their own tests, so every mutant runs the
-# whole workspace's tests (about one second).
+# tests of all the packages that link it (scripts/mutant_test_packages.py; the
+# CI jobs pass them). Without that list, the whole workspace's.
 test_workspace = true
 
 exclude_re = [
@@ -41,11 +42,7 @@ exclude_re = [
   # lines; no other `+` in betaiapprox is at either column.
   # reason: the change is invisible in double precision.
   'crates/puruspe-fix/src/lib\.rs:\d+:(53|35): replace \+ with (-|\*) in betaiapprox$',
-  # ln_gamma. `z <= 0` against `z < 0`: at z = 0 (and
-  # -0) the series branch returns ln Gamma(2) - ln 1 - ln 0 = +inf, the same
-  # as the pole branch.
-  # reason: equivalent, same result for every input.
-  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace <= with < in ln_gamma$',
+  # ln_gamma.
   # The method boundaries z < 0.5, z < 1.5, z < 10, the shift test t > 2.5
   # and the cut-off z >= 2^52 only decide which of two methods handles the
   # boundary point itself, and both are accurate there (each boundary lies
@@ -68,19 +65,6 @@ exclude_re = [
   'crates/puruspe-fix/src/lib\.rs:\d+:(31|49|53): replace \+ with \* in betai_pair$',
   # reason: chooses between two methods that give the same verdicts.
   'crates/puruspe-fix/src/lib\.rs:\d+:53: replace \+ with - in betai_pair$',
-  # `(x - mu).abs() <= 5f64 * sd` (column 27); matched by column because
-  # the small-b tests below it have other `<=` that the tests must catch.
-  # reason: decides only the point on the window's edge, where both are accurate.
-  'crates/puruspe-fix/src/lib\.rs:\d+:27: replace <= with < in betai_pair$',
-  # rlog1_scaled sums the series for -1/2 <= t <= 1 and uses d - n ln(1 + t)
-  # elsewhere; both are accurate to a few ulps at t = -1/2 and t = 1.
-  # reason: equivalent up to the last ulps at a single boundary value.
-  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace (>= with >|<= with <) in rlog1_scaled$',
-  # rgamma_scaled's boundaries z >= 10 and z >= 0.5 only decide which of two
-  # methods handles the boundary point, and both are accurate there (errors
-  # below 5e-15 against mpmath on both sides).
-  # reason: equivalent up to the last ulps at a single boundary value.
-  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace >= with > in rgamma_scaled$',
   # In the quadrature, `x * c_err +` (column 24) adds the rounding error of
   # a + b to e = c x - a. It is zero wherever a + b is exact, which holds for
   # every reference point that reaches the quadrature (a and b integers up
@@ -103,13 +87,6 @@ exclude_re = [
   'crates/puruspe-fix/src/lib\.rs:\d+:17: replace < with <= in (gammp|gammq)$',
   # reason: chooses between two methods that give the same verdicts.
   'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace \+ with \* in gammp$',
-  # Temme's expansion is used for a >= 20 and |x - a| <= 0.4 a; `>` and `<`
-  # only hand the boundary itself to the series or continued fraction,
-  # which are accurate there too (all three grids have points at a = 20;
-  # none lies on |x - a| = 0.4 a). Tried by hand: no change in any verdict
-  # or bound.
-  # reason: equivalent up to the last ulps at a single boundary value.
-  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace (>= with >|<= with <) in use_temme$',
   # The convergence tests of gser (now in gser_sum) and gcf (`del.abs() < sum.abs() * EPS`,
   # `(del - 1).abs() < EPS`) and gcf's Lentz guards against division by
   # zero (`d.abs() < FPMIN`, `c.abs() < FPMIN`, which fire only on exact
@@ -140,10 +117,6 @@ exclude_re = [
   # The remaining survivors in the two solvers, tried the same way (no
   # verdict changes on the grid or the 6,000 random points). Columns as in
   # both functions, which share the solver's layout:
-  # `if p <= 0` (10) and `else if p >= 1` (17): the general solver also
-  # returns 0 at p = 0 and 1 at p = 1 (the bracket closes on the end point).
-  # reason: equivalent, same result at the boundary value.
-  'crates/puruspe-fix/src/lib\.rs:\d+:(10: replace <= with <|17: replace >= with >) in invbetai$',
   # `let lower = p < 0.5` (19): at p = 1/2 both tails are 1/2 and either
   # may be solved for. `next > lo && next < hi` (19 and 32) and the second
   # bracket check (36, and `&&` at 28): accepting a step that lands exactly
@@ -188,11 +161,20 @@ exclude_re = [
   # The stopping test `ds.abs() <= EPS || (ds.abs() < 1e-8 && ds.abs() >
   # 0.5 * last)` (21, 28, 41, 60, 66): these mutants stop one step later or
   # at the 200-step limit, when the iterate is already at the root to
-  # rounding; in invbetai the ones not listed here are caught.
+  # rounding.
   # reason: equivalent, the loop stops later with the same result.
   'crates/puruspe-fix/src/lib\.rs:\d+:(21: replace <= with <|41: replace < with <=|60: replace > with >=) in (invbetai|invgammp)$',
   # reason: equivalent, the loop stops later with the same result.
   'crates/puruspe-fix/src/lib\.rs:\d+:(28: replace \|\| with &&|41: replace < with ==|60: replace > with ==|66: replace \* with (\+|/)) in invgammp$',
+  # The same in invbetai: the loop stops one step sooner or later, or goes on
+  # among the rounding errors of G, and may end on another double near the
+  # root. Against mpmath neither is better. For `&&`, `<` and `+` each, 120 of
+  # 150,000 random points (the 60 where the two differ most and 60 others):
+  # the worst errors were 161, 50 and 93 times the spacing of the doubles
+  # with the mutant and 343, 54 and 82 times without it, and the mutant was
+  # the worse one at 71, 59 and 70 points. `==` and `/` never hold, like `+`.
+  # reason: ends on another double at the same rounding level, no more and no less accurate.
+  'crates/puruspe-fix/src/lib\.rs:\d+:(28: replace \|\| with &&|41: replace < with ==|60: replace > with (==|<)|66: replace \* with (\+|/)) in invbetai$',
   # betaiapprox's limits `max(10 sd, ex + 5 sd)` above the mean (`*` at
   # column 42) and `min(-10 sd, ex - 5 sd)` below it (`-` at 39, `*` at 46).
   # betai uses the quadrature only within 5 standard deviations of the mean,
@@ -241,10 +223,6 @@ exclude_re = [
   # the line moves only if the patch changes, which check_fixes.py tracks.
   # reason: chooses between two methods that give the same verdicts.
   'crates/puruspe-fix/src/lib\.rs:879:14: replace < with <= in gammq$',
-  # erfc (unchanged upstream code, copied because gamma_temme calls it):
-  # at x = 0 both branches return erfccheb(0) = 1.
-  # reason: equivalent, same result for every input.
-  'crates/puruspe-fix/src/lib\.rs:\d+:\d+: replace >= with > in erfc$',
   # erfccheb sums COF[1..NCOEF - 1] and so skips the last coefficient,
   # COF[27] (upstream's choice); `NCOEF / 1` (column 24) adds it, which
   # changes no result on the erfc grid beyond its bound.
@@ -305,7 +283,7 @@ exclude_re = [
   'crates/statrs-fix/src/function/gamma\.rs:163:(10: replace < with <=|14: replace \+ with \*) in checked_gamma_lr$',
   # reason: chooses between two methods that give the same verdicts (above).
   'crates/statrs-fix/src/function/gamma\.rs:22[34]:(10|14): replace < with <= in checked_gamma_ur$',
-  # The convergence tests of gamma_series (`term < sum * EPS`), gamma_cf
+  # The convergence tests of gamma_series_sum (`term < sum * EPS`), gamma_cf
   # (`(del - 1).abs() < EPS`) and gamma_ur_small_a (`t.abs() < sum.abs() *
   # EPS`), and gamma_cf's Lentz guards against division by zero
   # (`d.abs() < tiny`, `c.abs() < tiny`, which fire only on exact
@@ -315,7 +293,7 @@ exclude_re = [
   # exactly 1). CI's run of every mutant over all reference checks found no
   # change in any verdict or bound.
   # reason: equivalent, the loops stop later with the same result.
-  'crates/statrs-fix/src/function/gamma\.rs:(253:17|274:20|278:20|284:30|306:20): replace < with (<=|==) in (gamma_series|gamma_cf|gamma_ur_small_a)$',
+  'crates/statrs-fix/src/function/gamma\.rs:(253:17|274:20|278:20|284:30|306:20): replace < with (<=|==) in (gamma_series_sum|gamma_cf|gamma_ur_small_a)$',
   # gamma_cf's `tiny = MIN_POSITIVE / EPS` only feeds the Lentz start c = 1 /
   # tiny and the guards above. With `%` tiny is MIN_POSITIVE (2^-1022), with
   # `*` it is the smallest subnormal and c starts at +inf; either way the
@@ -386,10 +364,10 @@ exclude_re = [
   # that is not, both return a count reached whose predecessor is not, as
   # the search promises.
   # reason: equivalent for every monotone predicate; the same guarantee otherwise.
-  'crates/statrs-fix/src/distribution/internal\.rs:45:20: replace > with >= in integral_quantile$',
+  'crates/statrs-fix/src/distribution/internal\.rs:46:20: replace > with >= in integral_quantile$',
   # Erlang wraps a Gamma, whose min is always 0.
   # reason: equivalent, same result for every input.
-  'crates/statrs-fix/src/distribution/erlang\.rs:38:9: replace <impl Min<f64> for Erlang>::min -> f64 with 0\.0$',
+  'crates/statrs-fix/src/distribution/erlang\.rs:42:9: replace <impl Min<f64> for Erlang>::min -> f64 with 0\.0$',
   # rankdata_mwu's comparability check `for k in i + 1..y.len()`: with
   # `i * 1` it also compares each value with itself. The samples together
   # have at least two values (both are non-empty), so a NaN, the only value
@@ -448,7 +426,7 @@ exclude_re = [
   # there: cdf 0 and sf 1 (Beta: the pair of beta_reg_xy at x = 0 is (0, 1);
   # F: cdf_sf_pair at x = 0 takes beta_reg_small_x, whose power is 0).
   # reason: equivalent, same result for every input.
-  'crates/statrs-fix/src/distribution/(beta\.rs:(37|49)|fisher_snedecor\.rs:(68|78)):14: replace < with <= in <impl ContinuousCDF<f64, f64> for (Beta|FisherSnedecor)>::(cdf|sf)$',
+  'crates/statrs-fix/src/distribution/(beta\.rs:(39|51)|fisher_snedecor\.rs:(69|79)):14: replace < with <= in <impl ContinuousCDF<f64, f64> for (Beta|FisherSnedecor)>::(cdf|sf)$',
   # beta_reg_pair's `a > BASYM_MIN_SHAPE && b > BASYM_MIN_SHAPE`: `>=` also
   # sends a or b of exactly 3000 to basym. There basym and the methods it
   # replaces agree to 3.1e-15 (both shapes 3000, and one 3000 with the other
@@ -595,21 +573,6 @@ exclude_re = [
   # log pmf error 1.9e-16 before, 1.7e-16 after).
   # reason: equivalent up to the last ulps at a single boundary value.
   'crates/statrs-fix/src/distribution/internal\.rs:106:16: replace < with <= in deviance$',
-  # sci-rs-fix is a verbatim copy of patched upstream code. iirfilter_dyn
-  # refuses frequencies `<= 0` at its start (column 31), for digital and
-  # analog designs, and tests a digital design's again, `<= 0 || >= 1`
-  # (column 35). No frequency of 0 reaches the second test.
-  # reason: equivalent, an earlier check has refused the only input that differs.
-  'crates/sci-rs-fix/src/signal/filter/design/iirfilter\.rs:\d+:35: replace <= with < in iirfilter_dyn$',
-  # scirs2-signal-fix is a verbatim copy of patched upstream code. I0 comes
-  # from its power series up to x = 20 and from its expansion for large x
-  # beyond; `<` for `<=` sends only x = 20 itself to the other method, which is
-  # as accurate there (1.0e-15 against 1.1e-15 on both sides of 20).
-  # reason: equivalent up to the last ulps at a single boundary value.
-  'crates/scirs2-signal-fix/src/window/families/exponential\.rs:\d+:\d+: replace <= with < in bessel_i0e$',
-  # Parzen's two cubics meet at x = 1/2, where both give exactly 1/4.
-  # reason: equivalent, same result at the only sample that differs.
-  'crates/scirs2-signal-fix/src/window/families/triangular\.rs:\d+:\d+: replace <= with < in parzen$',
   # The sum of the squared distances from the middle is 0 for one sample and at
   # least 1/2 for more, never 2^-52.
   # reason: equivalent, no input reaches the boundary.

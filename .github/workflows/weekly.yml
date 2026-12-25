@@ -8,6 +8,11 @@ on:
   schedule:
     - cron: "23 6 * * 1" # Mondays 06:23 UTC
   workflow_dispatch:
+    inputs:
+      only-mutants:
+        description: Only the mutation run on all code
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,6 +22,7 @@ env:
 
 jobs:
   latest:
+    if: ${{ !inputs.only-mutants }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -79,6 +85,7 @@ jobs:
   reference-fresh:
     # With the pinned versions, the committed data must equal a regeneration
     # of every dataset (pull requests regenerate only what they can change).
+    if: ${{ !inputs.only-mutants }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -124,21 +131,91 @@ jobs:
           fi
           exit 1
 
-  mutants-full:
+  # Mutation testing on all code, split over jobs (scripts/weekly_mutants.py;
+  # docs/guardrails.md, "Weekly full run"): mutants-plan lists the mutants and
+  # splits them, mutants-shard tries one part each, mutants-full puts the
+  # results together into the score and fails without one if any is missing.
+  mutants-plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mutants-weekly
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-mutants@27.1.0
-      - name: Mutation testing on all code
+      - name: List the mutants and split them
+        id: plan
         run: |
+          cargo mutants --workspace --list --json > planned.json
+          shards=$(python3 scripts/weekly_mutants.py plan planned.json)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "$shards"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutants-planned
+          path: planned.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build the dependencies once, for the cache that the shards use
+        run: cargo test -q --workspace --locked --config=profile.dev.opt-level=1 --no-run
+
+  mutants-shard:
+    needs: mutants-plan
+    name: mutants ${{ matrix.package }} ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 15 # GitHub runs 20 jobs at a time; the rest is for pull requests
+      matrix:
+        include: ${{ fromJSON(needs.mutants-plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mutants-weekly
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: Try the mutants of this shard
+        run: |
+          mkdir "$RUNNER_TEMP/mutants"
+          python3 scripts/weekly_mutants.py run "${{ matrix.package }}" "${{ matrix.shard }}" \
+            "$RUNNER_TEMP/mutants/shard-${{ strategy.job-index }}.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutants-shard-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/mutants/*.json
+          if-no-files-found: error
+          retention-days: 7
+
+  mutants-full:
+    # always(): when a shard fails or runs out of time, this job must still
+    # run, to say that the run is incomplete and has no score.
+    needs: [mutants-plan, mutants-shard]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mutants-planned
+          path: planned
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mutants-shard-*
+          path: shards
+      - name: One score for all shards, or none if any is missing
+        run: |
+          mkdir -p shards
           status=0
-          cargo mutants --workspace --no-shuffle || status=$?
-          case "$status" in 0|2|3) ;; *) exit "$status" ;; esac
-          rule=0
-          python3 scripts/mutation_score.py mutants.out --min-score 95 > score.md || rule=$?
+          python3 scripts/weekly_mutants.py merge planned/planned.json shards --min-score 95 > score.md || status=$?
           cat score.md >> "$GITHUB_STEP_SUMMARY"
-          exit "$rule"
+          cat score.md
+          exit "$status"

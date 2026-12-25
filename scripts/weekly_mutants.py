@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""The weekly mutation run on all code, split over several CI jobs.
+
+One job cannot try every mutant within its time limit any more, so the weekly
+workflow does it in three steps (docs/guardrails.md, "Weekly full run"):
+
+  plan LIST_JSON            split the mutants of `cargo mutants --workspace
+                            --list --json` into shards; prints the job matrix
+  run PACKAGE K/N OUT_JSON  try one shard and write what became of each mutant
+  merge LIST_JSON DIR       put the shards' results together: one score, or an
+                            error if any mutant of the list has no result
+
+Run from the repository root. `run` changes the sources while it works (cargo
+mutants --in-place), so it is for a throwaway checkout.
+
+**Which tests a mutant gets.** Every test that links the mutated code: those of
+its own package and of every package that depends on it. No other test can
+notice the change. Together the passes below run all of them; a mutant
+goes to the next pass only if no test has failed on it yet, which saves time
+and cannot change whether it is caught:
+
+1. its own package's tests, if several packages depend on it (`harness`,
+   `integrands`): most mutants fail there, without linking 30 test programs;
+2. the tests of all its dependents but the slow ones;
+3. the slow ones (`check-statrs`).
+
+**Baseline.** cargo-mutants runs only the mutated package's own tests on the
+unchanged code. If another package's tests failed there, every mutant would
+look caught. So `run` first runs each pass's tests itself, stops if they fail,
+and allows a mutant a multiple of the time they took.
+"""
+
+import argparse
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+import mutation_score
+from mutant_test_packages import SLOW, dependents, workspace_packages
+
+# At opt-level 1 the slowest fix checks take 3 s instead of 15 s, with the
+# same results (Rust's floating-point semantics do not depend on it).
+CARGO_CONFIG = "--config=profile.dev.opt-level=1"
+# A test with a watchdog (check-statrs-fix) that runs longer than this fails,
+# so that an endless mutant is caught instead of timing out.
+WATCHDOG_SECS = 12
+
+# Mutants per shard. One takes 3 to 6 s on GitHub's runners, at worst 13 s
+# (sci-rs-fix), so a shard needs 20 to 90 of the 120 minutes that the workflow
+# allows it. More shards of fewer mutants would only wait for a free runner:
+# GitHub runs 20 jobs at a time.
+SHARD_SIZE = 400
+
+CAUGHT, MISSED, TIMEOUT, UNVIABLE = "CaughtMutant", "MissedMutant", "Timeout", "Unviable"
+SUMMARIES = {CAUGHT, MISSED, TIMEOUT, UNVIABLE}
+
+
+def plan(mutants: list[dict]) -> list[dict]:
+    """The job matrix: one entry per shard, the packages in the list's order."""
+    shards = []
+    for package, count in Counter(m["package"] for m in mutants).items():
+        n = math.ceil(count / SHARD_SIZE)
+        shards += [{"package": package, "shard": f"{k}/{n}"} for k in range(n)]
+    return shards
+
+
+def passes(packages: list[dict], package: str) -> list[list[str]]:
+    """The test packages of each pass for a mutant in `package`."""
+    users = dependents(packages, {package})
+    quick, slow = sorted(users - SLOW), sorted(users & SLOW)
+    first = [[package], quick] if len(quick) > 1 else [sorted([package, *quick])]
+    return [*first, slow] if slow else first
+
+
+def time_limit(baseline_secs: float) -> int:
+    """How long a mutant's tests may take, from the time the unchanged code takes."""
+    return max(30, math.ceil(3 * baseline_secs))
+
+
+def summaries(outcomes: dict) -> dict[str, str]:
+    """Mutant name to outcome, from cargo-mutants' outcomes.json."""
+    found = {}
+    for o in outcomes["outcomes"]:
+        if isinstance(o["scenario"], dict):
+            name = o["scenario"]["Mutant"]["name"]
+            if name in found:
+                raise ValueError(f"two mutants are named {name}")
+            found[name] = o["summary"]
+    return found
+
+
+def combine(before: dict[str, str], after: dict[str, str]) -> dict[str, str]:
+    """The results after a further pass, which tries exactly the survivors."""
+    survivors = {name for name, s in before.items() if s in {MISSED, TIMEOUT}}
+    if set(after) != survivors:
+        raise ValueError(f"a pass tried {len(after)} mutants, not the {len(survivors)} survivors")
+    # A mutant that hung one pass's tests and is missed by the next one still
+    # hung a test: it stays a timeout.
+    return before | {
+        name: TIMEOUT if s == MISSED and before[name] == TIMEOUT else s for name, s in after.items()
+    }
+
+
+def cargo_mutants(selection: list[str], tests: list[str], limit: int, out: Path) -> dict[str, str]:
+    env = os.environ | {"RSV_TEST_TIME_LIMIT_SECS": str(WATCHDOG_SECS)}
+    cmd = ["cargo", "mutants", "--in-place", "--baseline=skip", "--no-shuffle"]
+    cmd += [f"--timeout={limit}", f"--test-package={','.join(tests)}"]
+    cmd += [f"--cargo-arg={CARGO_CONFIG}", f"--output={out}", *selection]
+    status = subprocess.run(cmd, env=env, check=False).returncode
+    # 0 = all caught, 2 = some missed, 3 = some timed out; anything else is an error.
+    if status not in {0, 2, 3}:
+        raise RuntimeError(f"cargo mutants ended with status {status}")
+    return summaries(json.loads((out / "mutants.out/outcomes.json").read_text()))
+
+
+def baseline(tests: list[str]) -> float:
+    """Runs the tests on the unchanged code; returns the seconds they took."""
+    env = os.environ | {"RSV_TEST_TIME_LIMIT_SECS": str(WATCHDOG_SECS)}
+    cmd = ["cargo", "test", "-q", "--locked", CARGO_CONFIG, *[f"--package={t}" for t in tests]]
+    subprocess.run([*cmd, "--no-run"], env=env, check=True)
+    start = time.monotonic()
+    subprocess.run(cmd, env=env, check=True)
+    return time.monotonic() - start
+
+
+def run(package: str, shard: str, out: Path) -> dict:
+    results: dict[str, str] = {}
+    selection = [f"--package={package}", f"--shard={shard}", "--sharding=round-robin"]
+    timings = []
+    for i, tests in enumerate(passes(workspace_packages(), package)):
+        if i:
+            left = [name for name, s in results.items() if s in {MISSED, TIMEOUT}]
+            if not left:
+                break
+            selection = [f"--package={package}", *[f"--re=^{re.escape(n)}$" for n in left]]
+        print(f"Pass {i + 1}: tests of {', '.join(tests)}", flush=True)
+        took = baseline(tests)
+        start = time.monotonic()
+        tried = cargo_mutants(selection, tests, time_limit(took), out.parent / f"pass-{i + 1}")
+        results = combine(results, tried) if i else tried
+        timings.append(
+            {
+                "tests": tests,
+                "baseline_secs": round(took, 1),
+                "mutants": len(tried),
+                "secs": round(time.monotonic() - start),
+            }
+        )
+    return {"package": package, "shard": shard, "passes": timings, "mutants": results}
+
+
+def merge(mutants: list[dict], shards: list[dict]) -> tuple[dict, list[str]]:
+    """The outcomes of all shards in cargo-mutants' form, and why they are incomplete."""
+    planned = Counter(m["name"] for m in mutants)
+    tried: Counter[str] = Counter()
+    outcomes = []
+    problems = []
+    for s in shards:
+        tried.update(s["mutants"].keys())
+        for name, summary in s["mutants"].items():
+            if summary not in SUMMARIES:
+                problems.append(f"`{name}` ended as {summary}")
+            outcomes.append({"scenario": {"Mutant": {"name": name}}, "summary": summary})
+    done = {(s["package"], s["shard"]) for s in shards}
+    for p in plan(mutants):
+        if (p["package"], p["shard"]) not in done:
+            problems.append(f"no result from shard {p['shard']} of `{p['package']}`")
+    if not planned:
+        problems.append("the list of mutants is empty")
+    if lacking := (planned - tried).total():
+        problems.append(f"{lacking} of {planned.total()} mutants were not tried")
+    if extra := (tried - planned).total():
+        problems.append(f"{extra} results are for mutants tried twice or not in the list")
+    count = Counter(o["summary"] for o in outcomes)
+    return {
+        "caught": count[CAUGHT],
+        "missed": count[MISSED],
+        "timeout": count[TIMEOUT],
+        "unviable": count[UNVIABLE],
+        "outcomes": outcomes,
+    }, problems
+
+
+def timing_table(shards: list[dict]) -> str:
+    lines = ["", "| Package | Shard | Mutants | Minutes per pass |", "|---|---|---|---|"]
+    for s in shards:
+        minutes = ", ".join(f"{p['secs'] / 60:.0f} ({p['mutants']})" for p in s["passes"])
+        lines.append(f"| {s['package']} | {s['shard']} | {len(s['mutants'])} | {minutes} |")
+    return "\n".join(lines) + "\n"
+
+
+def report(mutants: list[dict], shards: list[dict], min_score: float) -> tuple[str, int]:
+    """The markdown for the job summary and the exit status."""
+    outcomes, problems = merge(mutants, shards)
+    if problems:
+        lines = [
+            "## Mutation testing",
+            "",
+            "**FAIL: the run is incomplete, so it has no score.**",
+            "",
+        ]
+        return "\n".join([*lines, *[f"- {p}" for p in problems]]) + "\n", 1
+    text = mutation_score.summary(outcomes)
+    low = mutation_score.violations(outcomes, None, min_score)
+    text += "".join(f"\n**FAIL:** {p}\n" for p in low)
+    return text + timing_table(shards), 1 if low else 0
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="The weekly mutation run, split over jobs.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("plan")
+    p.add_argument("list", type=Path)
+    p = sub.add_parser("run")
+    p.add_argument("package")
+    p.add_argument("shard")
+    p.add_argument("out", type=Path)
+    p = sub.add_parser("merge")
+    p.add_argument("list", type=Path)
+    p.add_argument("dir", type=Path)
+    p.add_argument("--min-score", type=float, required=True)
+    args = parser.parse_args(argv)
+    if args.command == "plan":
+        print(json.dumps(plan(json.loads(args.list.read_text()))))
+        return 0
+    if args.command == "run":
+        args.out.write_text(json.dumps(run(args.package, args.shard, args.out.resolve())))
+        return 0
+    shards = [json.loads(f.read_text()) for f in sorted(args.dir.rglob("*.json"))]
+    text, status = report(json.loads(args.list.read_text()), shards, args.min_score)
+    print(text, end="")
+    return status
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

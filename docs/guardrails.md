@@ -9,7 +9,7 @@ pull request. Each one is listed with how it works and why.
 | 2 | Warnings are errors | `clippy`, all jobs | `cargo clippy --all-targets -- -D warnings`, `RUSTFLAGS=-D warnings`, and workspace lints deny `dead_code`, `unused`, `unreachable_pub`, `missing_docs`, `unsafe_code`. |
 | 3 | No stubs | `clippy` | Workspace lints deny `clippy::todo`, `clippy::unimplemented`, `clippy::dbg_macro`. One exception: the verbatim copy of sci-rs's `iirfilter_dyn` in `sci-rs-fix` keeps the release's own `todo!()` for the filter types it does not have. |
 | 4 | Coverage at least 90% of lines | `coverage` | `cargo llvm-cov --workspace --fail-under-lines 90`; the table goes to the job summary. |
-| 5 | Mutation testing | `mutants` (PRs), weekly `mutants-full` | `cargo-mutants` on the PR's changed Rust code; all code weekly. Score in the job summary (`scripts/mutation_score.py`). Rule below. |
+| 5 | Mutation testing | `mutants` (PRs), weekly `mutants-full` | `cargo-mutants` on the PR's changed Rust code; all code weekly. Score in the job summary (`scripts/mutation_score.py`; the weekly run is split by `scripts/weekly_mutants.py`). Rule below. |
 | 6 | Every public function has a reference test | `guardrails` | `scripts/check_api_tests.py`; see below. |
 | 7 | No unused dependencies | `guardrails` | `cargo machete`. |
 | 8 | Pinned versions | `guardrails` | `scripts/check_pins.py`: exact toolchain in `rust-toolchain.toml`; `Cargo.lock` and `reference/uv.lock` committed; Python deps `==`; target crates `=x.y.z`; CI tools `@version`. |
@@ -29,26 +29,61 @@ fails on it ("caught"). Mutants that do not compile ("unviable") are ignored.
   mutant in `.cargo/mutants.toml` with a `# reason:` comment, typically because
   the mutant does not change behaviour so no test could catch it. The
   `guardrails` job checks that every exclusion has a reason, and every change
-  to the file is a "Checks changed" item.
-- **Weekly full run:** fails if the score over all code is below 95%.
-- **Which tests run:** every mutant runs the whole workspace's tests
-  (`test_workspace = true`), because implementation crates such as
-  `puruspe-fix` are tested by the reference checks in the check crates. The
-  pull-request job narrows this to the packages that can catch a mutant: the
-  changed packages and every package that depends on them
-  (`scripts/mutant_test_packages.py`), never `check-statrs`, whose single test
-  (about 7 minutes) cannot finish within the 20 s each mutant gets; the statrs
-  fix is checked in its own crate, `check-statrs-fix`, for this reason. The job
-  also builds everything at opt-level 1, so the fix checks take about 3 s
-  instead of 15 s, and the checks of a mutant in `integrands` 4 s instead of
-  30 s. The results are the same. The weekly full run uses the whole workspace.
+  to the file is a "Checks changed" item. The `mutants` job also fails if an
+  exclusion matches no mutant any more: many name a line, and when a pull
+  request moves that line the exclusion stops fitting, while the mutant is
+  not tried again until the weekly run (part 148 found four exclusions with
+  eight such mutants). An exclusion with several lines passes while one still
+  fits; the weekly run shows the others.
+- **Weekly full run:** fails if the score over all code is below 95%, or if any
+  mutant has no result. How it is split: below.
+- **Which tests run:** every test that links the mutated code, because
+  implementation crates such as `puruspe-fix` are tested by the reference
+  checks in the check crates: the tests of the mutated package and of every
+  package that depends on it (`scripts/mutant_test_packages.py`). No other
+  test can catch the mutant. The pull-request job leaves out `check-statrs`,
+  whose single test (about 7 minutes) cannot finish within the 20 s each
+  mutant gets there; the statrs fix is checked in its own crate,
+  `check-statrs-fix`, for this reason. The weekly run includes it. Both build
+  everything at opt-level 1, so the fix checks take about 3 s instead of 15 s,
+  and the checks of a mutant in `integrands` 4 s instead of 30 s. The results
+  are the same.
 - **Hangs:** the rule counts a mutant that times out as a survivor, so a
   check crate whose code under test has loops can guard its tests with a
   watchdog (`crates/check-statrs-fix/src/watchdog.rs`): a call that runs
   over 5 s ends the test process with an error, and so does a whole test
-  that runs over `RSV_TEST_TIME_LIMIT_SECS`, which the pull-request job sets
-  to 12 (ordinary runs set no total limit). An endless or very slow mutant
+  that runs over `RSV_TEST_TIME_LIMIT_SECS`, which the mutation jobs
+  set to 12 (ordinary runs set no total limit). An endless or very slow mutant
   then fails instead of timing out.
+
+### Weekly full run
+
+One job cannot try every mutant within its limit any more, so `weekly.yml`
+splits the run (`scripts/weekly_mutants.py`, which explains each step):
+
+1. `mutants-plan` lists every mutant of the workspace and splits the list into
+   shards of one package each. The number of shards follows from the number of
+   mutants, so new code gets new jobs, not longer ones.
+2. `mutants-shard` tries one shard. It first runs the same tests on the
+   unchanged code and stops if they fail, because then every mutant would look
+   caught (cargo-mutants itself runs only the mutated package's own tests
+   there). A mutant's tests run in up to three passes, and only the mutants
+   that no test has failed on go to the next one: for `harness` and
+   `integrands` their own tests first, then all their dependents, and
+   `check-statrs` last, with three times the time that it takes on the
+   unchanged code.
+3. `mutants-full` puts the results together into one score. If a shard failed
+   or was cut off, or any mutant of the list has no result or two, it fails
+   and says that the run is incomplete and has no score.
+
+Measured on 2026-12-25: 7,963 mutants in 25 shards, 62 minutes from start to
+end, 599 minutes of runner time in all, and the longest shard 49 of the 120
+minutes that it may take. The repository is public, so GitHub bills none of it.
+
+To run it by hand, on any branch: Actions tab, "Weekly verification", "Run
+workflow", with "Only the mutation run on all code" ticked.
+
+### Why not a percentage for pull requests
 
 A fixed percentage is not used for pull requests because they are small: one
 survivor out of five mutants would already be 80%.
@@ -127,7 +162,8 @@ Mondays 06:23 UTC, or by hand from the Actions tab ("Run workflow").
    because it needs a newer Rust than `rust-toolchain.toml` names) count as
    differences; the issue lists them, the first with their compiler errors. A new release that
    changes no result opens no issue; it is in the job summary's table.
-5. Runs mutation testing on all code and reports the score.
+5. Runs mutation testing on all code, split over several jobs, and reports one score
+   ("Weekly full run" above).
 
 All of it happens in the runner's working copy. **Nothing is committed**: the job can
 only read the repository. To try it by hand, use a throwaway clone, because the scripts

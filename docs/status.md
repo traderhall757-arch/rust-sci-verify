@@ -3630,6 +3630,17 @@ _Updated at the end of every session. Start here._
     near the grid for each of 62 pairs of function and dataset, with mpmath where they differ: nothing got worse. Five larger scans of what is fixed (16,042 points): 0.8.0 wrong at none. 38,000 integrals: the two quad-rs releases are wrong at the same ones.
     **Gap total 932.6 to 914.6:** `polygamma` (12.0), `inv_boxcox` (3.0) and `wofz` (3.0) are closed, the first rows that a crate's own release has closed. No tolerance changed and no new finding. **Leads, not taken up** (`docs/gap-map.md`, "Part 147"): neither release has
     one of the 3 missing functions; xsf 0.8.0 adds exact null distributions for `mannwhitneyu`, `kendalltau` and the two-sample Kolmogorov-Smirnov test. Nothing went to any other project; next finding number 261, next question 25.
+  - **Part 148** ([PR #148](https://github.com/traderhall757-arch/rust-sci-verify/pull/148)): the weekly mutation run on all code finishes again. **Why it ran out of time:** it had 363 mutants on 2026-12-07 and
+    4,434 on 2026-12-15 and 2026-12-21 (7,977 on 2026-12-25), nearly all in the fix crates, still in one job. And every mutant ran the tests of the whole workspace in alphabetical order, so a mutant in statrs-fix met `check-statrs` first,
+    which cannot see that crate and needs over 5 minutes: it was stopped after 20 s and counted as not caught. Of the 160 mutants counted that way before the job was cut off on 2026-12-15, 118 were in statrs-fix. **Now**
+    (`scripts/weekly_mutants.py`; `docs/guardrails.md`, "Weekly full run"): one job lists the mutants, up to 15 at a time try up to 400 each, and one puts the results together. A mutant gets every test that links its code, `check-statrs`
+    included where it does, last and with enough time. A shard first runs those tests on the unchanged code, which cargo-mutants does only for the mutated package's own. A shard that fails or is cut off, or a mutant with no result, makes the run fail
+    with no score (seen on a run cancelled part way). **First full run:** 7,977 mutants, 5,975 of 5,991 testable ones caught (99.7%), 16 missed, none timed out, in 47 minutes. **The 16:** two have a test now, `ln_gamma` of puruspe-fix (stays within 1 ulp, but is
+    correctly rounded at 461 instead of 647 of 714 points) and `beta_reg` of statrs-fix near the smallest double (6e-6 off). Eight were excluded already, by entries whose line or function name had moved. Six are in the stopping test of
+    `invbetai`, whose result is as accurate with them (random points against mpmath). A new step in the pull-request job fails when an exclusion fits no mutant any more; ten others were for mutants that cargo-mutants does not make, and are gone. **Final version, in full:** 7,963 mutants, all 5,977 testable ones caught (100.0%), none timed out, in 62 minutes.
+    **Minutes:** 599 in 27 jobs, the longest 49 of its 120; before, the run took 120 without finishing. GitHub bills none of them: the repository is public, and its record of these runs says 0. No crate, dataset, tolerance or gap changed (total 914.6).
+    **Leads, not taken up:** a mutant that replaces a whole function body leaves its arguments unused, which our lint settings turn into a compile error, so it counts as "does not compile" and is never tried (1,986 of the 7,977
+    do not compile, for this and other reasons; not counted apart). cargo-mutants has `--cap-lints` for this, for the weekly and the pull-request job. Nothing went to any other project; next finding number 261, next question 25.
 
 ## Next
 
@@ -3715,7 +3726,7 @@ _Updated at the end of every session. Start here._
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
-     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; its rules wait for the owner (questions 18 to 24). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too. **Next:** part 148 (the weekly full mutation run), approved on 2026-12-25, then 117.
+     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; its rules wait for the owner (questions 18 to 24). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so is part 148 (the weekly full mutation run). **Next:** part 117, the wrap-up of Milestone 12.
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
      135) and 15 (parts 136 to 142).
