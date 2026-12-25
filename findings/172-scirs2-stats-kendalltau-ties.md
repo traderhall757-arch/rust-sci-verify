@@ -61,6 +61,8 @@ The first is the example of SciPy's documentation.
 - On `kendalltau` (tolerance 5e-13) 36 points fail this way: 24 tau-b p-values (6 NaN) and
   all 12 tau-c points; list `KENDALL_TIES` in `crates/check-scirs2-stats/src/expected.rs`. The other tied
   points, one-sided against the sign, are finding 171.
+- On `kendalltau_long` (part 120, 12 samples of up to 8,000 values) all 11 with ties fail: 2 with NaN and 9 with a panic, `attempt to multiply with overflow`, because the same products (`:1783-1791`) pass 2^64 in `usize`.
+  A release build wraps around instead: for the two groups of 20 and the yes-or-no answer of [finding 272](272-kendalls-tau-b-long-ties.md) at 4,000 values it gives p = 1.4e-11 where it is 2.1e-10. The 3,000 values without ties are right. List `KENDALL_LONG`.
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance or, where larger, the point's own rounding bound): seed 9604, samples of n = 4 to 60 on 2 to 8 levels:
   all 305 tau-b p-values not covered by finding 171 are wrong, 242 of them NaN, the others by 0.2% or more. tau-c
   is wrong in 495 of 544 tests (above 1 in size in 220).

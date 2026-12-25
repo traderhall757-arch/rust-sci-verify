@@ -188,6 +188,75 @@ fn t_interval(p: &Point) -> Outcome {
     Outcome::Value(limits.map(|v| vec![v]).to_vec())
 }
 
+/// Without the test statistic: xsf has the null distribution and no function for the statistic.
+fn p_value_only(mut data: Dataset, points: &str) -> Dataset {
+    data.header.points = data.points.len();
+    data.header.outputs.retain(|o| o != "statistic");
+    data.header.grid = format!(
+        "{points}, {} of them, without the output statistic: xsf has the null distribution only, \
+         and the check counts the pairs. The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+/// The exact points of `mannwhitneyu` (method 1).
+fn exact_rank_sum_points() -> Dataset {
+    let mut data =
+        Dataset::load(&workspace_root(), "mannwhitneyu").unwrap_or_else(|e| panic!("{e}"));
+    data.points
+        .retain(|p| (0.5..1.5).contains(&p.scalar("method")));
+    p_value_only(data, "the exact points (method 1)")
+}
+
+fn kendall_exact_points() -> Dataset {
+    let data =
+        Dataset::load(&workspace_root(), "kendalltau_exact").unwrap_or_else(|e| panic!("{e}"));
+    p_value_only(data, "all points")
+}
+
+/// A length or a count of pairs as the crate takes it.
+fn size(n: usize) -> i32 {
+    i32::try_from(n).expect("a short sample")
+}
+
+/// The Mann-Whitney U test: U1 is the number of pairs with x above y (no ties here), and the tail
+/// is taken at U1 (greater), U2 (less) or, twice, at the larger of them.
+fn rank_sum_p_value(p: &Point) -> Outcome {
+    let [x, y] = ["x", "y"].map(|k| &p.inputs[k]);
+    let above = x.iter().map(|a| y.iter().filter(|b| a > b).count()).sum();
+    let [u1, u2] = [above, x.len() * y.len() - above].map(|u: usize| f64::from(size(u)));
+    let tail = |u| xsf::mannwhitneyuc(size(x.len()), size(y.len()), u);
+    let alternative = p.scalar("alternative");
+    Outcome::scalar(if alternative > 0.0 {
+        tail(u1)
+    } else if alternative < 0.0 {
+        tail(u2)
+    } else {
+        (2.0 * tail(u1.max(u2))).min(1.0)
+    })
+}
+
+/// Kendall's exact test from the number of discordant pairs (no ties here).
+fn kendall_p_value(p: &Point) -> Outcome {
+    let [x, y] = ["x", "y"].map(|k| &p.inputs[k]);
+    let n = x.len();
+    let discordant = (0..n)
+        .map(|i| (0..i).filter(|&j| (x[i] > x[j]) != (y[i] > y[j])).count())
+        .sum();
+    let d = f64::from(size(discordant));
+    let (lower, upper) = (xsf::kendalltau(size(n), d), xsf::kendalltauc(size(n), d));
+    let alternative = p.scalar("alternative");
+    Outcome::scalar(if alternative > 0.0 {
+        lower
+    } else if alternative < 0.0 {
+        upper
+    } else {
+        (2.0 * lower.min(upper)).min(1.0)
+    })
+}
+
 #[test]
 fn xsf_matches_reference() {
     let results = [
@@ -792,6 +861,18 @@ fn xsf_matches_reference() {
             expected: &[],
         }
         .run(|p| Outcome::Value(vec![vec![xsf::logsumexp(&p.inputs["x"])]])),
+        Check {
+            function: "xsf::mannwhitneyuc (exact p-value; U counted by the check)",
+            dataset: "mannwhitneyu",
+            expected: &[],
+        }
+        .run_on(exact_rank_sum_points(), rank_sum_p_value),
+        Check {
+            function: "xsf::kendalltau, kendalltauc (exact p-value; pairs counted by the check)",
+            dataset: "kendalltau_exact",
+            expected: &[],
+        }
+        .run_on(kendall_exact_points(), kendall_p_value),
     ];
     finish("xsf", &results);
 }

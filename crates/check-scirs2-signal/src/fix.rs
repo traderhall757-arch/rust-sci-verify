@@ -333,6 +333,12 @@ fn scirs2_signal_fix_matches_reference() {
         }
         .run(|p| savitzky_golay(p, savgol_filter)),
         Check {
+            function: "scirs2_signal_fix::savgol::savgol_filter",
+            dataset: "savgol_filter_high",
+            expected: &[],
+        }
+        .run(|p| savitzky_golay(p, savgol_filter)),
+        Check {
             function: "scirs2_signal_fix::savgol::savgol_coeffs",
             dataset: "savgol_filter",
             expected: &[],
@@ -535,6 +541,9 @@ fn scirs2_signal_fix_matches_reference() {
             || result.check.function.ends_with("minimum_phase")
         {
             2e-15
+        } else if result.check.dataset == "savgol_filter_high" {
+            // Polynomials up to degree 7 on 101 samples: more operations than anywhere else here.
+            1.5e-15
         } else {
             1e-15
         };
