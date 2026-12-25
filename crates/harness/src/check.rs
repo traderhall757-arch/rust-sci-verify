@@ -444,9 +444,11 @@ mod tests {
         let (started, done) = point(300, 300);
         assert_eq!(result_within(&started, &done, limit), Outcome::scalar(0.1));
         // A call that itself takes longer than the limit still times out,
-        // however soon its thread starts.
-        let (started, done) = point(0, 800);
+        // however soon its thread starts. The clock here starts before the
+        // thread does: started after it, it could miss the first moments of
+        // the call and measure less than the limit.
         let begin = Instant::now();
+        let (started, done) = point(0, 800);
         assert_eq!(
             result_within(&started, &done, limit),
             Outcome::Timeout(limit)

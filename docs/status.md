@@ -3597,6 +3597,15 @@ _Updated at the end of every session. Start here._
     times as long (about 10 ns more per value). No finding number used, no dataset, tolerance or gap changed (total 932.6). **Leads, not taken up** (finding 106, "Fix"): `mean`
     overflows where a plain sum does; `rmssd`, `rms_fast32` and `autocorr_fast32` square without a scale; `median` of an even number of values near the largest
     double overflows. `docs/roadmap.md` has part 146 now (owner, 2026-12-25). Nothing went to any other project; next finding number 257, next question 18.
+  - **Part 116** ([PR #145](https://github.com/traderhall757-arch/rust-sci-verify/pull/145)): the proposal of judging rules for solvers and random draws, `docs/solver-random-rule-proposal.md`. **It adopts nothing:**
+    seven decisions wait for the owner (questions 18 to 24 below), and no convention, dataset, tolerance, verdict or gap score changed (total 932.6). **Tried with real numbers**, in scratch
+    programs that the proposal describes and that are not committed: ten differential equations with 15 methods, seven functions with ten minimizers, seven root problems, four curve fits, the
+    samplers of statrs and rand_distr with up to 10 million draws, the Box-Cox lambda, cubic `griddata` and small linear programs, against mpmath, with SciPy and ten crates (scirs2-integrate, scirs2-interpolate,
+    numeris, statrs, rand_distr, good_lp, u-numflow, argmin, levenberg-marquardt, roots). **What decided the suggestions:** a fixed multiple of the requested accuracy blames sound
+    differential equation solvers in 49 of 240 runs, the same multiple carried forward by the equation in 2; a fixed distance of 1e-6 blames sound minimizers 15 times in 61, the distance that the request allows never; a limit of 1 in 100 blamed two sound
+    samplers, 1 in a million none, and with 10 million draws it still finds a spread 0.5% too wide every time. **Leads for parts 136 to 140** (no findings, the list is in the proposal): numeris `brent` and roots `find_root_brent` stop on small function
+    values far from the root, numeris `minimize_bfgs` runs out of steps on a long valley, cubic `griddata` of scirs2-interpolate loses digits when the heights are small, exactly as SciPy does. **CI:** the harness's own test `time_limit_counts_from_the_start_of_each_call` failed once, because it started its clock after the thread it times
+    (499.85 ms measured for a limit of 500); it now starts the clock first, with the same limits. Nothing went to any other project; next finding number 257, next question 25.
 
 ## Next
 
@@ -3682,7 +3691,7 @@ _Updated at the end of every session. Start here._
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
-     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). **Next:** part 116, then parts 146 (what is left of finding 091; owner, 2026-12-25) and 117.
+     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; its rules wait for the owner (questions 18 to 24). **Next:** parts 146 (what is left of finding 091; owner, 2026-12-25) and 117.
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
      135) and 15 (parts 136 to 142).
@@ -3745,7 +3754,7 @@ _Updated at the end of every session. Start here._
 ## Questions for the owner
 
 Questions 1 to 16 were answered on 2026-12-24; the answers are
-the last three items of "Decisions recorded" below. One is open:
+the last three items of "Decisions recorded" below. Eight are open: 17, and 18 to 24 from part 116.
 
 17. **`binom(n, k)` at a negative whole n** (part 144). The dataset `binom` tags n = -1 and -5 as `pole`, so
     only NaN, an infinity or an error counts as right, which is what SciPy returns (NaN). xsf 0.8.0 now returns the polynomial value where k is a whole number
@@ -3758,8 +3767,50 @@ the last three items of "Decisions recorded" below. One is open:
     - (c) Leave those 22 points out: no verdict on either, and a real difference between SciPy and xsf goes unreported.
     - Suggestion: (a), since mpmath is the arbiter (rule 5 in `CLAUDE.md`).
 
+Questions 18 to 24 come from [solver-random-rule-proposal.md](solver-random-rule-proposal.md) (part 116), which has the numbers behind each. None of
+the suggestions is in force. Parts 136 to 139 wait for 18 to 23, the Box-Cox lambda and a piece of part 140 for 24.
+
+18. **Differential equations: how far off may the end value be?** A solver promises an accuracy for each step, not for the end.
+    - (a) A fixed multiple of the accuracy asked for: simple, but 100 times blames sound solvers in 49 of 240 runs.
+    - (b) 100 times that accuracy, carried forward by the equation: blames 2 of 240, catches 57 of 60 broken runs. SciPy's BDF method counts as wrong on one long swing.
+    - (c) The error must shrink when more accuracy is asked for: blames none, but misses a solver that is always too sloppy by the same factor.
+    - (d) As (b) with 1,000 times: blames none, catches 55 of 60 and fewer small faults.
+    - Suggestion: (b).
+19. **Minimizers: how far off may the lowest point be?**
+    - (a) One fixed distance: blames 15 of 61 sound answers, where the ground is flat.
+    - (b) The height only: excuses points far away in a flat valley, and depends on the size of the function.
+    - (c) The slope only: excuses a mountain pass, and does not fit methods that never see a slope.
+    - (d) 10 times the distance that the accuracy asked for allows, worked out by mpmath: blames none. Costs a calculation per problem, and problems where the request says too little drop out.
+    - Suggestion: (d).
+20. **Root finders and curve fits.**
+    - (a) How close f(x) is to 0, or how small the leftover error is: excuses 0.0 for a root at 0.3 when the function is small everywhere.
+    - (b) One fixed distance: blames SciPy at a triple root.
+    - (c) The rule of 19: one rule for all three kinds. A crate with one setting for x and f can only be held to that setting.
+    - Suggestion: (c).
+21. **Random draws.**
+    - (a) The test of part 63 with a limit of 1 in 100: blamed two sound samplers in the trial, and is blind far out and to links between draws.
+    - (b) Counts of 10 million draws in bins, limit 1 in a million, fixed seeds and a generator that never changes: no false alarm, finds a spread 0.5% too wide every time. A fault of 0.1% stays unseen, and the check needs an optimised build.
+    - (c) Leave random draws out: no work and no verdict.
+    - Suggestion: (b).
+22. **A solver that says it did not finish.**
+    - (a) Its answer is judged like any other; no right answer is wrong, graded medium, or high if it claimed success. The rule that `quad` has. An honest crate and a silent one look alike in the counts.
+    - (b) A verdict of its own that does not count as wrong: fairer to honest crates, but one that solves almost nothing would have no fault on record.
+    - (c) Leave such points out: the data shrink to what the weakest crate can do.
+    - Suggestion: (a).
+23. **Problems with several right answers.**
+    - (a) Any answer on the full list of right ones counts; a method that promises the best one overall must find it (one that searches at random: in 28 of 40 fixed seeds). Only problems whose list is provably complete.
+    - (b) Only the one nearest to the start: blames SciPy's Nelder-Mead in 38 of 300 runs.
+    - (c) Leave such problems out: safe, but these are where a solver goes astray.
+    - Suggestion: (a).
+24. **Three leftovers:** the lambda that `boxcox` estimates, cubic `griddata`, linear programs with tiny sizes.
+    - (a) The rule of 19 with accuracy 1e-6 for lambda; 1e-6 of the largest height for `griddata`; linear programs judged as now, but only with sizes of 1e-4 and more. SciPy and scirs2-interpolate would then be wrong on `griddata` with
+      heights of about 0.001 and less. Linear programs with tiny sizes stay unchecked, although every solver tried is up to 20% off there.
+    - (b) All three as strictly as everything else: SciPy and every crate wrong on the first two, only because they stop early.
+    - (c) Leave all three out, as now.
+    - Suggestion: (a).
+
 A new question goes here with its options, their tradeoffs and a suggestion, and
-the work goes on without waiting (owner, 2026-12-23). The next number is 18.
+the work goes on without waiting (owner, 2026-12-23). The next number is 25.
 
 ## Decisions recorded (owner, 2026-10-14)
 
