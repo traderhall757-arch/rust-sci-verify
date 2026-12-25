@@ -162,8 +162,8 @@ crate's authors (rule 8 in `CLAUDE.md`).
 - **144** (done): the weekly job tries the newest release of every checked crate, also of the 9 that it
   skipped (sci-rs, statrs, good_lp, numeris and five scirs2 crates), and goes on when one does not build
 - **145** (done): sci-rs `zscore` (106), in the sci-rs patch, with `mean`, `variance`, `stdev` and `autocorr`, which had the same fault
-- **116:** a proposal of judging rules for solvers and random draws (with the
-  estimated Box-Cox lambda, question 15, and cubic `griddata`)
+- **116** (done; the rules wait for the owner): a proposal of judging rules for solvers and random draws (with the
+  estimated Box-Cox lambda, question 15, and cubic `griddata`): `docs/solver-random-rule-proposal.md`, questions 18 to 24
 - **146:** what is left of finding 091 in the scirs2-signal patch: 15 other files call the FFT without a length and so
   transform the wrong number of samples; with it the private `kaiser_bessel_derived` of `window::applications::filter_design`
   (finding 253, "Notes") and the NaN that `get_window_simd_ultra` returns for one sample (finding 254, "Notes")
@@ -232,7 +232,7 @@ part 116 proposes.
 The signal fixes come before step 5 (solvers and random draws), because step 5
 cannot start until the owner has chosen the judging rules that part 116
 proposes. Step 6 (missing special functions) stays last. Open decisions are
-collected in `docs/status.md`, "Questions for the owner" (question 17 is open since part 144; the next number is 18).
+collected in `docs/status.md`, "Questions for the owner" (question 17 is open since part 144, 18 to 24 since part 116; the next number is 25).
 
 ## Phase C: special functions
 
