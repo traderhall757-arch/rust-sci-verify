@@ -13,11 +13,25 @@ pull request. Each one is listed with how it works and why.
 | 6 | Every public function has a reference test | `guardrails` | `scripts/check_api_tests.py`; see below. |
 | 7 | No unused dependencies | `guardrails` | `cargo machete`. |
 | 8 | Pinned versions | `guardrails` | `scripts/check_pins.py`: exact toolchain in `rust-toolchain.toml`; `Cargo.lock` and `reference/uv.lock` committed; Python deps `==`; target crates `=x.y.z`; CI tools `@version`. |
-| 9 | A tested fix is the patch offered upstream | `guardrails` | `scripts/check_fixes.py --run-tests`: applies the `fixes/` patches of each fix crate, in order, to the pinned upstream source, checks that the items listed under `[package.metadata.rsv.fix]` in the fix crate (top-level `fn`, `const`, `static`, `struct` and `enum` items, impl methods named `impl <header> fn <method>`, where the header may go on with a where clause, and trait methods named `trait <Trait> fn <method>`; attributes and doc comments are not compared) equal the patched ones character for character, each looked up in the fix crate's file of the same path if there is one, and runs the patched crate's own tests, for a release without a `Cargo.lock` with the one named by `lock`, with the features in `test_features`, without the dev-dependencies in `drop_dev_dependencies` (welch-sde: a chart crate that its unit tests do not use), and only the targets in `test_targets` if it is given (scirs2-signal and the crates of part 115: the unit tests). See `fixes/README.md`. |
+| 9 | A tested fix is the patch offered upstream | `guardrails` | `scripts/check_fixes.py --run-tests`: applies the `fixes/` patches of each fix crate, in order, to the pinned upstream source, checks that the items listed under `[package.metadata.rsv.fix]` in the fix crate (top-level `fn`, `const`, `static`, `struct` and `enum` items, impl methods named `impl <header> fn <method>`, where the header may go on with a where clause, and trait methods named `trait <Trait> fn <method>`; attributes and doc comments are not compared) equal the patched ones character for character, each looked up in the fix crate's file of the same path if there is one, and runs the patched crate's own tests, for a release without a `Cargo.lock` with the one named by `lock`, with the features in `test_features`, without the dev-dependencies in `drop_dev_dependencies` (welch-sde: a chart crate that its unit tests do not use), and only the targets in `test_targets` if it is given (scirs2-signal and the crates of part 115: the unit tests). The tests get fixed seeds for their random numbers, because some judge a mean of unseeded draws and a sound crate fails those now and then (below). See `fixes/README.md`. |
 | 10 | Committed data equals a fresh regeneration | `reference-fresh`, weekly `reference-fresh` | `python -m rsv_reference` regenerates the data, then `git status` must show no change in `reference/data/` (untracked files included). Pushes to `main` and the weekly run regenerate every dataset; pull requests only the datasets `scripts/select_datasets.py` says they can have changed. See below. |
 
 The guardrail scripts have their own tests (`scripts/tests/`), run in the
 `guardrails` job.
+
+## Random numbers in the upstream tests
+
+Some upstream suites draw random numbers without a seed. `test_pareto_rvs` of
+scirs2-stats asks that the mean of 1,000 draws is within 0.2 of 1.5, which a right
+generator misses about once in 7,400 runs (108 of 800,000 simulated ones); it did on
+`main` on 2026-12-25 and failed the `guardrails` job. `scripts/check_fixes.py`
+therefore puts a small library in front of the C library's `getrandom` in the test
+programs, so that each test draws the same numbers in every run. Every test still runs,
+with its own limits; what is lost is that each run tried other numbers. The seeds
+are the first ones tried (the bytes 1, 1, 1, ...), and all suites pass with them. If an
+upstream test ever fails with them, it fails every time, so look at the test and
+don't look for other seeds. Generators that ask the kernel directly (the crate `getrandom` 0.2, so
+`rand` 0.8) are not reached; no upstream test that uses them has failed by chance.
 
 ## Mutation-testing rule (approved by the owner)
 

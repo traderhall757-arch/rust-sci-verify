@@ -1,4 +1,4 @@
-From fef9d142beb3d4dd0b29d09041a2ba0cf2175256 Mon Sep 17 00:00:00 2001
+From d40c7f38a9a57bf9b0b93afe8e90c97dff6fd6c7 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 24 Dec 2026 19:13:21 +0000
 Subject: [PATCH] Fix resample, b/a lengths, lfilter_zi and zscore
@@ -7,7 +7,9 @@ This patch fixes silently wrong values in `resample`, a panic (debug) or
 write out of bounds (release) in `lfilter_zi_dyn` and `companion_dyn`, and
 the length of the b, a coefficients from `iirfilter_dyn` and `butter_dyn`.
 It also fixes `zscore`, and with it `mean`, `variance`, `stdev` and
-`autocorr`, for data far from 0, long, constant, very large or very small.
+`autocorr`, for data far from 0, long, constant, very large or very small,
+`autocorr_fast32` for most lags, and `rmssd` and `median` for very large or
+very small values.
 And it adds `try_sosfiltfilt_dyn`, which returns an error where
 `sosfiltfilt_dyn` panics. No existing function signature changes. The fixes
 are written from the definitions and papers named below; no code is copied
@@ -99,6 +101,20 @@ through the (cloned) iterator five or six times instead of two to four, and
 take about 10 ns more per value (14 instead of 4 for `zscore` on one machine);
 `mean` 2 ns more. `mean` still overflows where the plain sum does.
 
+## autocorr_fast32, rmssd and median
+
+`autocorr_fast32` adds up the products of a lag in tiles of 4, after the ones
+that are left over. The sum of the tiles replaced the sum of those instead of
+being added to it, so every lag that leaves 1 to 3 products over lost them:
+for `[-2., -1., 0., 1., 2.]` lag 0 gave 6 (true 10) and lag 2 gave 0 (true -1).
+
+`rmssd` squared the differences as they are, so values below about 1e-162 gave
+0 and values above about 1e154 infinity. The values are multiplied by a power
+of 2 first, as in `zscore`. It takes about 2 ns more per value. `median` of an
+even number of values halved the sum of the two in the middle, which can
+overflow; it adds the halves in that case, and only then, so all other results
+and those for integers stay as they are.
+
 ## Checks
 
 On reference points computed with mpmath (50 and 100 digits), 0.4.1 is
@@ -110,16 +126,19 @@ with exact fractions; where 0.4.1 was right, the results are the same bits.
 errors, and on 4,000 random filters and signals compared with SciPy, half of
 them too short. `zscore` was wrong at 61 of 134 reference points and is right
 at all, and on 21,800 random samples compared with exact integer arithmetic
-its error is at most 3e-16 of |z| + mean |z|. Regression tests are added for
-each function.
+its error is at most 3e-16 of |z| + mean |z|. `autocorr_fast32` was wrong for
+each of 1,200 random signals, at 17,964 of 23,600 lags, and is within 4e-7 of
+the value at lag 0 at all; `rmssd` was wrong for 2,033 of 6,000 random samples
+and `median` for 1,714 of 6,000, both now for none. Regression tests are added
+for each function.
 ---
- src/linalg/companion.rs               |  26 ++-
- src/signal/filter/design/iirfilter.rs |  83 ++++++++-
- src/signal/filter/lfilter_zi.rs       |  27 ++-
- src/signal/filter/sosfiltfilt.rs      | 120 +++++++++++-
- src/signal/resample.rs                |  98 ++++++++--
- src/stats.rs                          | 254 +++++++++++++++++++++++---
- 6 files changed, 547 insertions(+), 61 deletions(-)
+ src/linalg/companion.rs               |  26 +-
+ src/signal/filter/design/iirfilter.rs |  83 +++++-
+ src/signal/filter/lfilter_zi.rs       |  27 +-
+ src/signal/filter/sosfiltfilt.rs      | 120 ++++++++-
+ src/signal/resample.rs                |  98 ++++++--
+ src/stats.rs                          | 349 +++++++++++++++++++++++---
+ 6 files changed, 633 insertions(+), 70 deletions(-)
 
 diff --git a/src/linalg/companion.rs b/src/linalg/companion.rs
 index 1abbd37..6e4948a 100644
@@ -636,10 +655,27 @@ index 9296c1d..8f8bb83 100644
      fn can_resample_to_exact_number() {
          // Randomly generate 1000 vectors of length (10,1000)
 diff --git a/src/stats.rs b/src/stats.rs
-index 79cc737..5e2c214 100644
+index 79cc737..06efadd 100644
 --- a/src/stats.rs
 +++ b/src/stats.rs
-@@ -105,11 +105,37 @@ where
+@@ -98,18 +98,50 @@ where
+     } else if n % 2 == 1 {
+         (quickselect(&y, n / 2), n)
+     } else {
+-        (
+-            (quickselect(&y, n / 2 - 1) + quickselect(&y, n / 2)) / T::from(2).unwrap(),
+-            n,
+-        )
++        let (lower, upper) = (quickselect(&y, n / 2 - 1), quickselect(&y, n / 2));
++        let two = T::from(2).unwrap();
++        let sum = lower + upper;
++        // The sum of two large values can overflow to infinity; their halves cannot.
++        let median = if sum - sum == T::zero() {
++            sum / two
++        } else {
++            lower / two + upper / two
++        };
++        (median, n)
      }
  }
  
@@ -677,7 +713,7 @@ index 79cc737..5e2c214 100644
  /// ```
  /// use approx::assert_relative_eq;
  /// use sci_rs::stats::mean;
-@@ -131,9 +157,7 @@ where
+@@ -131,9 +163,7 @@ where
      YI: Iterator,
      YI::Item: Borrow<F>,
  {
@@ -688,7 +724,7 @@ index 79cc737..5e2c214 100644
      if count > 0 {
          (sum / F::from(count).unwrap(), count)
      } else {
-@@ -141,11 +165,76 @@ where
+@@ -141,11 +171,76 @@ where
      }
  }
  
@@ -765,7 +801,7 @@ index 79cc737..5e2c214 100644
  /// ```
  /// use approx::assert_relative_eq;
  /// use sci_rs::stats::variance;
-@@ -164,17 +253,9 @@ where
+@@ -164,17 +259,9 @@ where
      YI: Iterator + Clone,
      YI::Item: Borrow<F>,
  {
@@ -786,7 +822,7 @@ index 79cc737..5e2c214 100644
      }
  }
  
-@@ -183,6 +264,8 @@ where
+@@ -183,6 +270,8 @@ where
  ///
  /// Return the standard deviation and the number of points averaged
  ///
@@ -795,7 +831,7 @@ index 79cc737..5e2c214 100644
  /// ```
  /// use approx::assert_relative_eq;
  /// use sci_rs::stats::stdev;
-@@ -200,9 +283,9 @@ where
+@@ -200,9 +289,9 @@ where
      YI: Iterator + Clone,
      YI::Item: Borrow<F>,
  {
@@ -808,7 +844,7 @@ index 79cc737..5e2c214 100644
      }
  }
  
-@@ -210,6 +293,8 @@ where
+@@ -210,6 +299,8 @@ where
  /// Autocorrelate the signal `y` with lag `k`,
  /// using 1/N formulation
  ///
@@ -817,7 +853,7 @@ index 79cc737..5e2c214 100644
  /// <https://www.itl.nist.gov/div898/handbook/eda/section3/autocopl.htm>
  ///
  pub fn autocorr<YI, F>(y: YI, k: usize) -> F
-@@ -218,16 +303,13 @@ where
+@@ -218,16 +309,13 @@ where
      YI: Iterator + Clone,
      YI::Item: Borrow<F>,
  {
@@ -839,7 +875,58 @@ index 79cc737..5e2c214 100644
  }
  
  ///
-@@ -358,6 +440,9 @@ where
+@@ -268,7 +356,7 @@ pub fn autocorr_fast32<const N: usize, const M: usize, const SKIP: usize>(
+             .zip(right.remainder().iter())
+             .map(|(a, b)| a * b)
+             .sum::<f32>();
+-        *xi = left
++        *xi += left
+             .zip(right)
+             .map(|(left, right)| {
+                 left.iter()
+@@ -276,7 +364,7 @@ pub fn autocorr_fast32<const N: usize, const M: usize, const SKIP: usize>(
+                     .map(|(a, b)| a * b)
+                     .sum::<f32>()
+             })
+-            .sum();
++            .sum::<f32>();
+     }
+ 
+     var
+@@ -340,17 +428,29 @@ where
+ /// assert_relative_eq!(2.1602468995, rmssd(y.iter()), max_relative = 1e-8);
+ /// ```
+ ///
++/// Accurate also where the squares are too large or too small for `F`.
++///
+ pub fn rmssd<YI, F>(y: YI) -> F
+ where
+     F: Float + Add + Sum + Default,
+     YI: Iterator + Clone,
+     YI::Item: Borrow<F> + Copy,
+ {
++    let largest = y
++        .clone()
++        .fold(F::zero(), |largest, yi| largest.max(yi.borrow().abs()));
++    // As in `Centered`: a power of 2 that brings the largest value to about 1.
++    let power = if largest.is_finite() {
++        (-exponent(largest)).min(exponent(F::max_value()))
++    } else {
++        0
++    };
++    let scale = (F::one() + F::one()).powi(power);
+     let square_diffs = y
+         .tuple_windows()
+-        .map(|(yi0, yi1)| (*yi1.borrow() - *yi0.borrow()).powi(2));
+-    let (sum, n): (F, usize) = mean(square_diffs);
+-    sum.sqrt()
++        .map(|(yi0, yi1)| (*yi1.borrow() * scale - *yi0.borrow() * scale).powi(2));
++    let (mean_square, _): (F, usize) = mean(square_diffs);
++    mean_square.sqrt() / scale
+ }
+ 
+ ///
+@@ -358,6 +458,9 @@ where
  ///
  /// <https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.zscore.html>
  ///
@@ -849,7 +936,7 @@ index 79cc737..5e2c214 100644
  /// # Arguments
  ///
  /// * `y` - An array of floating point values
-@@ -389,9 +474,9 @@ where
+@@ -389,9 +492,9 @@ where
      YI: Iterator + Clone,
      YI::Item: Borrow<F>,
  {
@@ -862,7 +949,7 @@ index 79cc737..5e2c214 100644
  }
  
  ///
-@@ -506,4 +591,117 @@ mod tests {
+@@ -506,4 +609,176 @@ mod tests {
          let result = 2 + 2;
          assert_eq!(result, 4);
      }
@@ -978,6 +1065,65 @@ index 79cc737..5e2c214 100644
 +                assert_relative_eq!(got, r, epsilon = 1e-15);
 +            }
 +        }
++    }
++
++    #[cfg(feature = "std")]
++    #[test]
++    fn median_of_values_near_the_largest() {
++        let max = f64::MAX;
++        assert_eq!(median([max, max].iter()), (max, 2));
++        assert_eq!(median([-max, -max, 1., -max].iter()), (-max, 4));
++        assert_eq!(median([0.5 * max, max].iter()), (0.75 * max, 2));
++        assert_eq!(median([-max, max].iter()), (0., 2));
++        assert_eq!(median([f64::INFINITY, 1.].iter()), (f64::INFINITY, 2));
++        // The halves of these two would both be rounded.
++        let (a, b) = (f64::from_bits(1), f64::from_bits(3));
++        assert_eq!(median([a, b].iter()), (f64::from_bits(2), 2));
++        assert_eq!(median([-3i64, -2].iter()), (-2, 2));
++    }
++
++    #[cfg(feature = "std")]
++    #[test]
++    fn rmssd_does_not_depend_on_size() {
++        let of = |y: &[f64]| -> f64 { rmssd(y.iter()) };
++        // The squared differences are 1, 4 and 9.
++        let expected = (14f64 / 3.).sqrt();
++        for scale in [1., 1e-200, 1e-160, 1e153, 1e160, 1e307] {
++            let y = [1., 2., 4., 7.].map(|v: f64| scale * v);
++            assert_relative_eq!(of(&y) / scale, expected, max_relative = 1e-15);
++        }
++        assert_eq!(of(&[f64::from_bits(1), 0.]), f64::from_bits(1));
++        assert_eq!(of(&[5f64; 3]), 0.);
++        assert_eq!(of(&[0f64; 3]), 0.);
++        assert_eq!(of(&[1f64]), 0.);
++        assert_eq!(of(&[1., f64::INFINITY]), f64::INFINITY);
++        assert!(of(&[1., f64::NAN, 2.]).is_nan());
++    }
++
++    /// Whole numbers whose mean is 0, so that every sum below is exact.
++    fn fast_autocorrelation<const N: usize>() {
++        let signal: [f32; N] =
++            core::array::from_fn(|i| 2. * ((i * i + i) % N) as f32 - (N as f32 - 1.));
++        let mean = signal.iter().sum::<f32>() / N as f32;
++        let y = signal.map(|v| (v - mean) * N as f32);
++        let mut x = [0.; N];
++        let variance = autocorr_fast32::<N, N, 0>(&mut y.clone(), &mut x);
++        for (lag, got) in x.into_iter().enumerate() {
++            let products = y.iter().zip(&y[lag..]).map(|(a, b)| a * b);
++            assert_relative_eq!(got, products.sum::<f32>(), epsilon = 1e-6 * x[0]);
++        }
++        assert_relative_eq!(variance, x[0] / N as f32, max_relative = 1e-6);
++    }
++
++    /// Lags that leave 0 to 3 products beside the tiles of 4.
++    #[test]
++    fn autocorr_fast32_adds_up_every_product() {
++        fast_autocorrelation::<3>();
++        fast_autocorrelation::<8>();
++        fast_autocorrelation::<11>();
++        let mut x = [0.; 2];
++        autocorr_fast32::<5, 2, 1>(&mut [-2., -1., 0., 1., 2.], &mut x);
++        assert_eq!(x, [4., -1.]);
 +    }
  }
 -- 

@@ -117,9 +117,21 @@ overflows where the plain sum does**, because it takes integers and so cannot sc
 The price is time: `zscore` goes through the iterator 6 times instead of 4 and takes 12 ms instead of 3 ms for 1e6 values here; `stdev` 10 ms
 instead of 1, `mean` 2 ms instead of 0.6.
 
-**Seen beside it, not changed** (leads, not findings; each run once on such values): `rmssd` squares differences without a scale and so has fault (1), as have
-`rms_fast32` and `autocorr_fast32`, single-precision functions for arrays of a fixed length, whose sums are plain too; `mod_zscore` divides by a median
-deviation that is 0 when more than half of the values are equal, which its definition implies; `median` of an even number of values near the largest double overflows.
+**Fault (1) in two more functions**, seen in part 145 and fixed in part 117 (2026-12-25) in the same patch: `rmssd` squared the differences without a scale, and `median` of an
+even number of values halved a sum that can overflow. In the release `rmssd` of 1e-200 x [1, 2, 4, 7] is 0 (true 2.160246899469287e-200) and of 1e160 times it infinity, and the `median` of
+two copies of the largest double is infinity. Neither has a dataset, so unit tests in the patch and a random check cover them (scratch scan against mpmath and exact fractions, splitmix64):
+
+| Samples | Number | Release wrong | Fix wrong |
+|---|---|---|---|
+| `rmssd`, ordinary sizes (1e-3 to 1e3; seed 11702) | 2,000 | 0 (worst 5.1e-16) | 0 (worst 2.2e-16) |
+| `rmssd`, sizes 1e-306 to 1e306 (the same seed) | 4,000 | 2,033 | 0 (2.2e-16) |
+| `median`, half of them near the largest double, half of every size (seed 11701) | 6,000 | 1,714 | 0 (exact), and the release's bits wherever it was right |
+
+`rmssd` takes about 2 ns more per value.
+
+**Seen beside it, not changed:** `mean` (above); `rms_fast32` and `autocorr_fast32`, single-precision functions for arrays of a fixed length, square without a scale and add
+plainly, which their purpose, speed, explains (sizes beyond about 1e19 or below 1e-19); `mod_zscore` divides by a median deviation that is 0 when more than half of the values are equal, which its
+definition implies. Another fault of `autocorr_fast32`, on ordinary data, is [finding 261](261-sci-rs-autocorr-fast32.md).
 
 ## Notes
 

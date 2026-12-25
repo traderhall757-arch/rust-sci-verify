@@ -58,8 +58,8 @@ and 12 coefficients, scaled by up to 1e-14, at 5 frequencies each: the release i
 the fix at none (worst 1.0e-16).
 
 `analyze_filter` and `group_delay` call the same function and change with it. The group delay of a filter whose two
-lengths differ was off by the difference of the lengths. `group_delay` still takes the difference of two phases, which can jump
-by 2 pi between them (a lead, not checked).
+lengths differ was off by the difference of the lengths. `group_delay` also took the difference of two phases, which can jump
+by 2 pi between them: [finding 262](262-scirs2-signal-group-delay.md), fixed in part 117.
 
 ## Notes
 

@@ -3641,6 +3641,54 @@ _Updated at the end of every session. Start here._
     **Minutes:** 599 in 27 jobs, the longest 49 of its 120; before, the run took 120 without finishing. GitHub bills none of them: the repository is public, and its record of these runs says 0. No crate, dataset, tolerance or gap changed (total 914.6).
     **Leads, not taken up:** a mutant that replaces a whole function body leaves its arguments unused, which our lint settings turn into a compile error, so it counts as "does not compile" and is never tried (1,986 of the 7,977
     do not compile, for this and other reasons; not counted apart). cargo-mutants has `--cap-lints` for this, for the weekly and the pull-request job. Nothing went to any other project; next finding number 261, next question 25.
+  - **Part 117** ([PR #149](https://github.com/traderhall757-arch/rust-sci-verify/pull/149)): the wrap-up. **Leftovers fixed** in the held patches, which keep their names: sci-rs `rmssd` and `median` at extreme sizes (finding 106, "Fix") and
+    the length that windowfunctions's iterator reports (finding 129, "Fix"). **Two new findings, both high, approved and fixed too,** found by checking two leads: 261 (sci-rs `autocorr_fast32` loses up to three products at three lags in four: 6 instead of
+    10 for lag 0 of -2, -1, 0, 1, 2) and 262 (scirs2-signal `group_delay` is 3.14 million samples off where the phase wraps, for example at pi / 2 for a delay of 2 samples; the patch had left this in). None of the four has a dataset or a copy in the fix
+    crates; unit tests in the patches cover them, `len` has a copy. **Off the grid** (seeds 11701 to 11703 and 11705): `median` wrong at 1,714 of 6,000 samples in the release, `rmssd` at 2,033 of 6,000, `autocorr_fast32` at 17,964 of 23,600 lags,
+    `group_delay` at 894 of 68,641 frequencies; the fixes at none. The upstream suites pass (sci-rs 69 unit tests, scirs2-signal 1,890, windowfunctions 23).
+    **A test that failed by chance:** `test_pareto_rvs` runs in the `guardrails` job, where `scripts/check_fixes.py` runs scirs2-stats's own unit tests on the patched crate. It asks that the mean of 1,000 unseeded draws is
+    within 0.2, which a right generator misses about once in 7,400 runs (108 of 800,000 simulated), and it did on `main` on 2026-12-25. The upstream tests get fixed seeds now, from a small library in front of `getrandom`
+    (`docs/guardrails.md`, "Random numbers in the upstream tests"): the same tests with the same limits, and the same numbers in every run. **Checked against each other:** 262 findings, 40 reports, the gap map and the roadmap. Corrected: a link to
+    finding 034 in puruspe-fix, the list of the crate's copies of I0 in finding 092, and `README.md`, which listed 3 of the 31 crates and said that the owner merges. All nine patches apply to the release that they name, and each is still the
+    newest on crates.io. No dataset, tolerance, convention or gap changed (total 914.6). Nothing went to any other project; next finding number 263, next question 27.
+
+  **Milestone 12 in sum** (parts 111 to 117 and 143 to 148, PRs #136 to #149; two of them for part 111):
+  seven new held patches with their fix crates, for sci-rs, scirs2-signal, find_peaks, windowfunctions, butterworth, welch-sde and scirs2-stats. With
+  the puruspe and statrs patches there are nine; none is sent (rule 8). **What was fixed,** as reference points that the release gets wrong and
+  the patch gets right:
+
+  | Crate | Wrong before | Wrong now | Functions |
+  |---|---|---|---|
+  | scirs2-signal 0.6.6 | 1,633 | 0 | `hilbert`, windows, `savgol_filter`, `resample_poly`, all filter designs, `freqz`, roots, spectra, Wiener filters, envelope |
+  | sci-rs 0.4.1 | 249 | 2 | `resample`, `butter`, `iirfilter`, `lfilter_zi`, `zscore`; `sosfiltfilt_dyn` still panics at 2, and the new `try_sosfiltfilt_dyn` returns an error there (answer 16) |
+  | scirs2-stats 0.6.6 | 120 | 0 | `periodogram`, `welch`, `bartlett`, `cross_spectral_density` |
+  | welch-sde 0.1.0 | 24 | 0 | the densities and their frequencies |
+  | find_peaks 0.1.5 | 14 | 0 | `find_peaks`, `argrelmax` (the old `with_min_difference` keeps its own meaning, at 1 point) |
+  | butterworth 0.1.0 | 13 | 0 | `forward`, `bidirectional_with_padding` |
+  | windowfunctions 0.1.1 | 2 | 0 | symmetric windows of length 0 and 1 |
+  | all | 2,055 | 2 | |
+
+  Outside the datasets the patches also fix `detrend` on long signals, `group_delay`, the Wigner-Ville distributions, `minimum_phase`, `check_filter_stability`, `mean`, `variance`, `stdev`,
+  `autocorr`, `autocorr_fast32`, `rmssd` and `median`. **New releases:** xsf 0.8.0 is right at 456 points where 0.7.0 was wrong (134, 140, 141, 152), the first findings fixed upstream, and quad-rs 0.7.0 has
+  the same verdicts as 0.5.0. **New datasets:** 6 with 358 points (`cheby1`, `cheby2_band`, `bessel`, `kaiser_bessel_derived`, `envelope`, `wiener_spectrum`), and no change to an existing tolerance. One
+  convention changed: `binom` at a negative whole n (question 17). **New findings:** 16, all high and approved: 247 to 260 and 262 in scirs2-signal, 261 in sci-rs. All are fixed
+  in the patches but 258 to 260. **The checks themselves:** the weekly job tries the newest release of all 31 crates (part 144), the full mutation run finishes again with a score of
+  100.0% of 5,977 mutants (part 148), and the upstream tests give the same answer in every run (part 117).
+  **Gap total 932.6 to 914.6:** `polygamma` 12.0 to 0, `inv_boxcox` 3.0 to 0 and `wofz` 3.0 to 0, all by xsf 0.8.0; no other row moved. The patches move none, because the map scores the published crates. **If their authors took the
+  seven patches of this milestone, 18 more rows would close, worth 110.5:** 17 of the signal step (103.0 of its 127.5) and `zscore` (7.5).
+  **What is left, with a suggestion for each:**
+
+  | Left open | Suggestion |
+  |---|---|
+  | 258 (Wiener filter, spectral subtraction), 259 (`reassigned_spectrogram`) and 260 (`bicoherence`) of scirs2-signal need a choice of definition | a part of their own before part 131: question 25 |
+  | 1,986 mutants that don't compile and so are never tried, some only because of our lint settings | a part of its own: question 26 |
+  | scirs2-signal, not checked: at least seven more root finders (249), five coarse copies of I0 (092), `cohens_class` with `kernel_wigner_ville` and the kernel of `choi_williams` (257) | the same part as 258 to 260, since they extend the same patch |
+  | exact p-value functions of xsf 0.8.0 for `mannwhitneyu` and `kendalltau`, where no crate is right at every point | part 120, which adds crates for such rows |
+  | quad-rs loses digits at jumps and kinks (242) | part 134, with the other small crates |
+  | what part 116 saw in numeris, roots, argmin, scirs2-integrate and scirs2-interpolate | parts 136 to 140, once questions 18 to 24 are answered |
+  | sci-rs `mean` of values whose plain sum overflows, `rms_fast32` and `autocorr_fast32` beyond about 1e19 | leave it: `mean` also takes integers and so cannot scale, and the other two are meant to be fast; finding 106 says so |
+  | `ellip` of even order (252) and even windows of `savgol_filter` (part 113) | leave it: a convention that its source explains, and an error instead of a wrong value |
+  | a welch-sde documentation test that aborts on Rust 1.97 | leave it: a chart crate's fault, the same without the patch |
 
 ## Next
 
@@ -3726,9 +3774,9 @@ _Updated at the end of every session. Start here._
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
-     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; its rules wait for the owner (questions 18 to 24). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so is part 148 (the weekly full mutation run). **Next:** part 117, the wrap-up of Milestone 12.
+     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; its rules wait for the owner (questions 18 to 24). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so are part 148 (the weekly full mutation run) and part 117, the wrap-up of Milestone 12 (see above, "Milestone 12 in sum"). **Next:** part 118, the first of
      Milestone 13 (parts 118 to 125, from the
-     owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
+     owner's answers of 2026-12-24), then Milestones 14 (parts 126 to
      135) and 15 (parts 136 to 142).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
@@ -3789,7 +3837,8 @@ _Updated at the end of every session. Start here._
 ## Questions for the owner
 
 Questions 1 to 16 were answered on 2026-12-24; the answers are
-in "Decisions recorded" below, and so is the answer to question 17 (2026-12-25). Seven are open: 18 to 24, from part 116.
+in "Decisions recorded" below, and so is the answer to question 17 (2026-12-25). Nine are open: 18 to 24, from part 116, and 25 and 26, from part 117.
+Parts 118 to 135 need none of them.
 
 Questions 18 to 24 come from [solver-random-rule-proposal.md](solver-random-rule-proposal.md) (part 116), which has the numbers behind each. None of
 the suggestions is in force. Parts 136 to 139 wait for 18 to 23, the Box-Cox lambda and a piece of part 140 for 24.
@@ -3835,6 +3884,18 @@ the suggestions is in force. Parts 136 to 139 wait for 18 to 23, the Box-Cox lam
 
 A new question goes here with its options, their tradeoffs and a suggestion, and
 the work goes on without waiting (owner, 2026-12-23). The next number is 25.
+
+Questions 25 and 26 are about new parts (part 117).
+
+25. **scirs2-signal, findings 258, 259 and 260:** should they get a part of their own, just before part 131?
+    - (a) Yes: the part takes a published definition for each (how strong the noise is in a bin, the derivative of a window given as samples, the scale of the bicoherence), names it, and adds the three to the held patch. It can also check
+      the leads in the same crate (root finders, I0, `cohens_class`, `choi_williams`). Users of the patch then get other values from these functions once more.
+    - (b) No: they stay as findings, and the held patch leaves the noise in, the energy at wrong places and a bicoherence above 1.
+    - Suggestion: (a).
+26. **Mutants that don't compile** (part 148): 1,986 of 7,963 to 7,977 are never tried, some only because our strict compiler settings turn an unused argument into an error.
+    - (a) A part that runs cargo-mutants with `--cap-lints`, in the weekly and the pull-request job, and closes the test gaps that show up. More bugs in our tests can be found; the runs take longer, and pull requests can meet new survivors.
+    - (b) Leave it: the score of 100% keeps meaning "of those that compile".
+    - Suggestion: (a).
 
 ## Decisions recorded (owner, 2026-10-14)
 

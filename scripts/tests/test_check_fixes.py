@@ -331,6 +331,30 @@ def test_patched_tests_use_the_given_lock_file_and_features(tmp_path):
     assert "test result: FAILED. 0 passed; 1 failed" in found[0]
 
 
+def test_patched_tests_draw_the_same_numbers_in_every_run(tmp_path):
+    # The standard library takes the keys of a `RandomState` from the operating system
+    # once per thread, by the same call as the crate `rand` its seeds.
+    ups = setup(tmp_path, GOOD_COPY)
+    package = 'name = "up"\nversion = "0.1.0"\n'
+    write(tmp_path, "upstream/Cargo.toml", f'[package]\n{package}edition = "2021"\n')
+    write(tmp_path, "upstream/Cargo.lock", f"version = 4\n\n[[package]]\n{package}")
+    write(
+        tmp_path,
+        "upstream/src/lib.rs",
+        UPSTREAM
+        + "\npub fn h() -> f64 {\n    g(T[0])\n}\n"
+        + "\n#[test]\nfn t() {\n    use std::hash::{BuildHasher, RandomState};\n"
+        + "    let draw = || std::thread::spawn(|| RandomState::new().hash_one(1)).join();\n"
+        + "    assert_eq!(draw().unwrap(), draw().unwrap());\n}\n",
+    )
+    assert check_fixes.problems(tmp_path / "ws", ups, run_tests=True) == []
+
+
+def test_seeds_are_for_linux_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(check_fixes.sys, "platform", "darwin")
+    assert check_fixes.fixed_seeds(tmp_path) == {}
+
+
 def test_drop_dev_dependencies():
     manifest = (
         '[package]\nname = "up"\n\n[dependencies.a]\nversion = "1"\n[dev-dependencies.plot]\n'

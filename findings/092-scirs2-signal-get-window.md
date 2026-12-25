@@ -66,9 +66,9 @@ at none (worst 2.4e-15, kaiser), the release at 105 (bartlett, triang), 158
 length 2 to 199: the release is wrong at every one, the fix at none (worst
 3.0e-15 and 2.8e-16).
 
-Other copies in the crate of the polynomial for I0 are not in this patch: the
-vectorized windows in `window/optimization/simd_implementation.rs`, `filter_banks.rs`,
-`interpolate/spectral.rs`, `spectral/legacy.rs` and the two in `resampling/`.
+Five other copies in the crate of the polynomial for I0 are not in this patch: in `window/optimization/simd_implementation.rs`
+(the vectorized windows), `window/families/specialized.rs`, `filter_banks.rs`, `spectral/legacy.rs` and `resampling/multirate.rs`. (The ones in
+`interpolate/spectral.rs`, `resampling/mod.rs` and `echo_cancellation/multi_delay.rs` add up the power series.)
 
 ## Dataset (part 81)
 

@@ -5,7 +5,7 @@
 //! applied, so the harness can verify it before it is offered upstream.
 //! Root causes and evidence: `findings/001-puruspe-betai.md`,
 //! `findings/033-puruspe-ln-gamma.md`, `findings/002-puruspe-gammp.md`,
-//! `findings/034-puruspe-gammp-shortcuts.md`,
+//! `findings/034-puruspe-gammq.md`,
 //! `findings/056-puruspe-invgammp.md` and `findings/057-puruspe-invbetai.md`.
 //! `erfc` is unchanged upstream code, copied because the new `gammp` and
 //! `gammq` call it.

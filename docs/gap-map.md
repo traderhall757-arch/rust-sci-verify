@@ -2474,3 +2474,19 @@ rows of these crates are scored on the new releases. The tables of parts 62 to 1
   together from them. `multivariate_normal_cdf` and `multivariate_t_cdf` are new too, but the row on the map is the density (`multivariate_normal.logpdf`).
 - Of the functions Phase C lists as missing, 0.8.0 adds zeros of the Fresnel integrals, polylogarithms and Dirichlet functions; Fresnel, `expi`, `exp1`, `sici`, Struve and zeta were in 0.7.0 already.
 - quad-rs 0.7.0 adds integration of periodic functions over closed contours and fixed rules with prepared nodes; no row needs either.
+
+## Part 117: Milestone 12 in sum
+
+Part 117 (the wrap-up of Milestone 12) added sci-rs `autocorr_fast32` (261), `rmssd` and `median` (106) and scirs2-signal `group_delay` (262) to the held patches. None has a row. No gap, score or total
+changes (914.6).
+
+Milestone 12 took the total from 932.6 to 914.6, all of it by xsf 0.8.0 ("Part 147"). The held patches move no row until a release has them. If their
+authors took them, these 18 rows would close, worth 110.5:
+
+- find_peaks: `find_peaks` (12.0), `argrelmax` (4.5);
+- scirs2-signal: `get_window` (10.5), `hilbert` (10.5), `savgol_filter` (9.0), `freqz` (6.0), `cheby2`, `firwin` and `tf2zpk` (4.5 each), `detrend` (1.5);
+- welch-sde: `welch` (10.5);
+- butterworth: `filtfilt` (9.0);
+- sci-rs: `zscore` (7.5), `lfilter_zi` (4.5), `butter` (3.5), `iirfilter` (2.0);
+- scirs2-stats: `periodogram` (4.5);
+- windowfunctions: `windows.hann` (1.5).
