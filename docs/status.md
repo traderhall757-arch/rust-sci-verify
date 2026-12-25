@@ -3604,7 +3604,8 @@ _Updated at the end of every session. Start here._
     numeris, statrs, rand_distr, good_lp, u-numflow, argmin, levenberg-marquardt, roots). **What decided the suggestions:** a fixed multiple of the requested accuracy blames sound
     differential equation solvers in 49 of 240 runs, the same multiple carried forward by the equation in 2; a fixed distance of 1e-6 blames sound minimizers 15 times in 61, the distance that the request allows never; a limit of 1 in 100 blamed two sound
     samplers, 1 in a million none, and with 10 million draws it still finds a spread 0.5% too wide every time. **Leads for parts 136 to 140** (no findings, the list is in the proposal): numeris `brent` and roots `find_root_brent` stop on small function
-    values far from the root, numeris `minimize_bfgs` runs out of steps on a long valley, cubic `griddata` of scirs2-interpolate loses digits when the heights are small, exactly as SciPy does. Nothing went to any other project; next finding number 257, next question 25.
+    values far from the root, numeris `minimize_bfgs` runs out of steps on a long valley, cubic `griddata` of scirs2-interpolate loses digits when the heights are small, exactly as SciPy does. **CI:** the harness's own test `time_limit_counts_from_the_start_of_each_call` failed once, because it started its clock after the thread it times
+    (499.85 ms measured for a limit of 500); it now starts the clock first, with the same limits. Nothing went to any other project; next finding number 257, next question 25.
 
 ## Next
 
