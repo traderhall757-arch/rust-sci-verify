@@ -3704,7 +3704,7 @@ _Updated at the end of every session. Start here._
   | a welch-sde documentation test that aborts on Rust 1.97 | leave it: a chart crate's fault, the same without the patch |
 
 - **Milestone 13, the owner's answers of 2026-12-24** (parts 118 to 125, one at a time, each merging its own PR):
-  - **Part 118** (this PR): functions next to their zeros, by the answers to questions 1 and 2, which are rules now (`docs/conventions.md`, "Next to a zero"). **Five datasets, 7,115 points, all with tolerance 1e-13:**
+  - **Part 118** ([PR 152](https://github.com/traderhall757-arch/rust-sci-verify/pull/152)): functions next to their zeros, by the answers to questions 1 and 2, which are rules now (`docs/conventions.md`, "Next to a zero"). **Five datasets, 7,115 points, all with tolerance 1e-13:**
     `faddeeva_lower` (1,223: `wofz` below the real axis), `loggamma_complex` (2,120) and `lambertw_near` (1,910: around -1/e and 0, where `lambertw` has no points), each judged as one complex number; `polygamma_negative`
     (1,576: x <= 0, orders 2 to 200, 398 overflow, 64 poles; of its x values 120 are left out as right next to a zero, 106 of them exactly halfway between two poles); `logsumexp_near_zero` (286: log-probabilities that add up to almost 1, judged against
     the largest input). **The rule for "right next to a zero"** comes from the defining sum: (n + 3) times how much its terms cancel is above 800, which is a distance of 0.001 or less. **No point that was judged before is judged more
