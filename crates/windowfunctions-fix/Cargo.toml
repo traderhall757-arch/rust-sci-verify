@@ -23,7 +23,7 @@ patch = ["fixes/windowfunctions/0001-Fix-symmetric-windows-of-length-0-and-1.pat
 test_targets = ["--lib"]
 
 [package.metadata.rsv.fix.items]
-"src/lib.rs" = ["WindowFunction", "WindowFamily", "Symmetry", "GenericWindowIter", "impl<T> Iterator for GenericWindowIter<T> fn next", "impl<T> Iterator for GenericWindowIter<T> fn size_hint", "impl<T> GenericWindowIter<T> fn new_cosine", "impl<T> GenericWindowIter<T> fn new_triangular", "impl<T> GenericWindowIter<T> fn new_rectangular", "impl<T> GenericWindowIter<T> fn new_kaiser", "impl<T> GenericWindowIter<T> fn calc_at_index", "bessel_i0", "window"]
+"src/lib.rs" = ["WindowFunction", "WindowFamily", "Symmetry", "GenericWindowIter", "impl<T> Iterator for GenericWindowIter<T> fn next", "impl<T> Iterator for GenericWindowIter<T> fn size_hint", "impl<T> ExactSizeIterator for GenericWindowIter<T> fn len", "impl<T> GenericWindowIter<T> fn new_cosine", "impl<T> GenericWindowIter<T> fn new_triangular", "impl<T> GenericWindowIter<T> fn new_rectangular", "impl<T> GenericWindowIter<T> fn new_kaiser", "impl<T> GenericWindowIter<T> fn calc_at_index", "bessel_i0", "window"]
 
 [lints]
 workspace = true

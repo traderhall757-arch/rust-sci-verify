@@ -1,4 +1,4 @@
-From 996496b3ea0ac6605413e59b1910823fd68f0a86 Mon Sep 17 00:00:00 2001
+From a55bdc4a02870b4604879497c7b9b58cafcdea56 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 08:55:55 +0000
 Subject: [PATCH] Fix hilbert, windows, detrend, savgol, resampling, filters
@@ -9,7 +9,7 @@ not a power of two, in `get_window` for nine window types and in
 `window::kaiser` at its ends, in `savgol_filter` and `savgol_coeffs` for most
 windows and orders, in `resample_poly` for every upsampling, in the filter designs
 `firwin`, `cheby1`, `cheby2`, `bessel` and `butter_bandpass_bandstop`, in the phase of
-`frequency_response`, in every function that needs the roots of a polynomial of
+`frequency_response`, in `group_delay` where the phase wraps, in every function that needs the roots of a polynomial of
 degree 3 or more (`tf_to_zpk`, `check_filter_stability` and others), in the scale and the
 bins of `periodogram`, `welch` and `spectrogram`, in the position of the output of
 `parallel_savgol_filter`, in the Wiener filters and the envelope for every length that is not a
@@ -177,7 +177,12 @@ The private helpers that nothing uses any more are removed (`solve_lstsq`,
 last coefficient, which adds w (len(b) - len(a)) to the phase, and returned infinity
 where the denominator is below 1e-10, whatever the size of the coefficients. It now
 sums c_k e^(-jwk), as `freqz` does, and is infinite only where the denominator is 0.
-`frequency_response`, `analyze_filter` and `group_delay` change with it.
+`frequency_response` and `analyze_filter` change with it.
+
+`group_delay` subtracted the phases at two frequencies 2e-6 apart without looking
+at the jump of 2 pi between them, which put it 3.14e6 samples off wherever the phase
+passes pi (at pi / 2 for a delay of 2 samples). It now takes the delay from
+its formula, as `parallel_group_delay` does. Where the response is 0 it is not a number.
 
 ## Roots: tf_to_zpk, find_polynomial_roots, check_filter_stability, minimum_phase
 
@@ -278,12 +283,13 @@ SciPy's filter, at 536 of 600 `parallel_savgol_filter` results (exact fractions)
 300 estimated frequency responses (158 of them panics); the patch at none. On further reference
 points 0.6.6 is wrong at 80 of 104 envelopes and 162 of 275 Wiener filters and spectral subtractions, and of random
 signals compared with SciPy or NumPy's transforms at 4,966 of 6,000 filtered ones, 1,849 of 2,000 envelopes, 832 of 1,000
-instantaneous frequencies and 1,000 of 1,000 Wigner-Ville distributions; the patch at none.
-Regression tests are added for each function.
+instantaneous frequencies and 1,000 of 1,000 Wigner-Ville distributions; the patch at none. Of 68,641 group delays of
+1,000 filters, 0.6.6 is wrong at 894, the patch at none (mpmath; frequencies next to a zero of
+the response left out). Regression tests are added for each function.
 ---
  src/cqt.rs                               |  32 +-
  src/detrend.rs                           | 110 ++-
- src/filter/application.rs                | 464 +++++++++----
+ src/filter/application.rs                | 523 ++++++++++----
  src/filter/fir.rs                        | 102 ++-
  src/filter/iir/bessel.rs                 | 339 +++------
  src/filter/iir/butterworth.rs            |  93 +--
@@ -304,7 +310,7 @@ Regression tests are added for each function.
  src/window/families/triangular.rs        |  54 +-
  src/window/kaiser.rs                     | 173 ++---
  src/window/mod.rs                        |  17 +-
- 23 files changed, 2278 insertions(+), 2202 deletions(-)
+ 23 files changed, 2312 insertions(+), 2227 deletions(-)
 
 diff --git a/src/cqt.rs b/src/cqt.rs
 index 9d7bd9f..228bdd0 100644
@@ -525,7 +531,7 @@ index 742d50b..64c3ce7 100644
      fn test_detrend_none() {
          let a = vec![1.0, 2.0, 3.0, 4.0, 5.0];
 diff --git a/src/filter/application.rs b/src/filter/application.rs
-index 16e9afe..15f2ca6 100644
+index 16e9afe..56da839 100644
 --- a/src/filter/application.rs
 +++ b/src/filter/application.rs
 @@ -246,17 +246,12 @@ pub fn minimum_phase(b: &[f64], discretetime: bool) -> SignalResult<Vec<f64>> {
@@ -551,7 +557,65 @@ index 16e9afe..15f2ca6 100644
      }
  
      Ok(min_phase_b)
-@@ -554,148 +549,274 @@ pub fn sosfilt_zi(sos: &[[f64; 6]]) -> SignalResult<Array2<f64>> {
+@@ -267,6 +262,9 @@ pub fn minimum_phase(b: &[f64], discretetime: bool) -> SignalResult<Vec<f64>> {
+ /// Group delay is the negative derivative of the phase response with respect to frequency.
+ /// It represents the time delay experienced by different frequency components.
+ ///
++/// Where the response is 0 it has no phase, and the delay is not a number. Right next to such
++/// a frequency (π for most lowpass filters) rounding errors take over.
++///
+ /// # Arguments
+ ///
+ /// * `b` - Numerator coefficients
+@@ -296,33 +294,22 @@ pub fn group_delay(b: &[f64], a: &[f64], w: &[f64]) -> SignalResult<Vec<f64>> {
+         ));
+     }
+ 
+-    let mut gd = Vec::with_capacity(w.len());
+-
+-    for &freq in w {
+-        // Compute the group delay using the derivative method
+-        // gd = -d(phase)/dw = -d(arg(H(e^jw)))/dw
+-
+-        // For numerical computation, use a small frequency step
+-        let eps = 1e-6;
+-        let freq_minus = (freq - eps).max(0.0);
+-        let freq_plus = (freq + eps).min(std::f64::consts::PI);
+-
+-        // Evaluate transfer function at freq-eps and freq+eps
+-        let h_minus = evaluate_transfer_function(b, a, freq_minus);
+-        let h_plus = evaluate_transfer_function(b, a, freq_plus);
+-
+-        // Compute phase difference and normalize by frequency difference
+-        let phase_diff = h_plus.arg() - h_minus.arg();
+-        let freq_diff = freq_plus - freq_minus;
+-
+-        if freq_diff > 0.0 {
+-            gd.push(-phase_diff / freq_diff);
+-        } else {
+-            gd.push(0.0);
++    // The delay of a polynomial C(w), the sum of c[k] e^(-jwk), is the average of k with
++    // the weights c[k] e^(-jwk): the real part of (sum of k c[k] e^(-jwk)) / C(w).
++    let delay = |coeffs: &[f64], freq: f64| -> f64 {
++        let mut value = Complex64::zero();
++        let mut weighted = Complex64::zero();
++        for (k, &coeff) in coeffs.iter().enumerate() {
++            let term = Complex64::from_polar(1.0, -freq * k as f64) * coeff;
++            value += term;
++            weighted += term * k as f64;
+         }
+-    }
++        (weighted / value).re
++    };
+ 
+-    Ok(gd)
++    Ok(w.iter()
++        .map(|&freq| delay(b, freq) - delay(a, freq))
++        .collect())
+ }
+ 
+ /// Design a matched filter for detecting a known signal in noise
+@@ -554,148 +541,274 @@ pub fn sosfilt_zi(sos: &[[f64; 6]]) -> SignalResult<Array2<f64>> {
  
  // Helper functions for internal use
  
@@ -606,9 +670,7 @@ index 16e9afe..15f2ca6 100644
  
 -/// Find polynomial roots using a simplified iterative method
 +/// Find all roots of a polynomial with real coefficients, highest power first
- ///
--/// This is a basic implementation for demonstration purposes.
--/// Production code would use more robust algorithms like Jenkins-Traub or eigenvalue methods.
++///
 +/// Returns as many roots as the degree, a multiple root as often as it occurs. Complex roots
 +/// come in exact conjugate pairs, one after the other. Leading zero coefficients are skipped.
 +///
@@ -619,7 +681,9 @@ index 16e9afe..15f2ca6 100644
 +/// digits; those are refined by Newton's method.
 +///
 +/// # Errors
-+///
+ ///
+-/// This is a basic implementation for demonstration purposes.
+-/// Production code would use more robust algorithms like Jenkins-Traub or eigenvalue methods.
 +/// If a coefficient is infinite or not a number, or if the roots are not found.
  #[allow(dead_code)]
  pub fn find_polynomial_roots(coeffs: &[f64]) -> SignalResult<Vec<Complex64>> {
@@ -721,8 +785,9 @@ index 16e9afe..15f2ca6 100644
              }
          }
 -        return Ok(roots);
--    }
--
+     }
++}
+ 
 -    // For higher-order polynomials, use a simplified iterative method
 -    let max_iterations = 100;
 -    let tolerance = 1e-10;
@@ -732,9 +797,8 @@ index 16e9afe..15f2ca6 100644
 -    for k in 0..n {
 -        let angle = 2.0 * std::f64::consts::PI * k as f64 / n as f64;
 -        estimates.push(Complex64::new(angle.cos(), angle.sin()));
-     }
-+}
- 
+-    }
+-
 -    for _iter in 0..max_iterations {
 -        let mut converged = true;
 -
@@ -822,17 +886,17 @@ index 16e9afe..15f2ca6 100644
 +                    for i in 0..count {
 +                        h[[k + i, j]] -= scale * sum * v[i];
 +                    }
-                 }
++                }
 +                for i in start..(k + 4).min(end) {
 +                    let sum: f64 = (0..count).map(|j| h[[i, k + j]] * v[j]).sum();
 +                    for j in 0..count {
 +                        h[[i, k + j]] -= scale * sum * v[j];
 +                    }
-+                }
-+            }
+                 }
+             }
 +            for i in 0..(end - k - 1).min(3) {
 +                column[i] = h[[k + 1 + i, k]];
-             }
++            }
          }
 +    }
 +    Some(eigenvalues)
@@ -935,7 +999,7 @@ index 16e9afe..15f2ca6 100644
  }
  
  /// Reconstruct polynomial coefficients from roots
-@@ -1007,4 +1128,109 @@ mod tests {
+@@ -1007,4 +1120,126 @@ mod tests {
          // Section 0 has non-trivial state (zi[0,*] should not all be zero).
          assert!(zi[[0, 0]].abs() > 1e-6 || zi[[0, 1]].abs() > 1e-6);
      }
@@ -960,7 +1024,24 @@ index 16e9afe..15f2ca6 100644
 +    #[test]
 +    fn test_group_delay_of_a_symmetric_filter() {
 +        let delay = group_delay(&[1.0, 2.0, 1.0], &[1.0], &[0.5, 1.0]).expect("a delay");
-+        assert!(delay.iter().all(|d| (d - 1.0).abs() < 1e-8), "{delay:?}");
++        assert!(delay.iter().all(|d| (d - 1.0).abs() < 1e-15), "{delay:?}");
++    }
++
++    #[test]
++    fn test_group_delay_does_not_jump_with_the_phase() {
++        use std::f64::consts::PI;
++        // The phase of a delay of 2 samples goes from -pi to pi at pi / 2.
++        let w: Vec<f64> = (0..=16).map(|i| PI * i as f64 / 16.0).collect();
++        let delay = group_delay(&[0.0, 0.0, 1.0], &[1.0], &w).expect("a delay");
++        assert!(delay.iter().all(|&d| d == 2.0), "{delay:?}");
++        // 1 / (1 - e^(-jw) / 2): (cos(w) / 2 - 1 / 4) / (5 / 4 - cos(w)), negated
++        let delay = group_delay(&[1.0], &[1.0, -0.5], &[0.0, PI / 2.0, PI]).expect("a delay");
++        for (got, want) in delay.iter().zip([1.0, -0.2, -1.0 / 3.0]) {
++            assert!((got - want).abs() < 1e-15, "{delay:?}");
++        }
++        // No phase where the response is 0
++        let delay = group_delay(&[1.0, -1.0], &[1.0], &[0.0]).expect("a delay");
++        assert!(delay[0].is_nan(), "{delay:?}");
 +    }
 +
 +    /// How far the polynomial with the computed roots is from the one given, relative to its

@@ -2,11 +2,11 @@
 //! applied, so the harness can verify them before they are offered upstream. Root
 //! cause and evidence: `findings/129-windowfunctions-hann-short.md`.
 //!
-//! The patch changes [`window`]: a symmetric window of length 1 is [1] and one of
+//! The patch changes two things. [`window`]: a symmetric window of length 1 is [1] and one of
 //! length 0 is empty, for every window function. The release divides by `length - 1`,
 //! which gives NaN for length 1 and overflows for length 0. Every other window is the
-//! release's, bit for bit. The iterator's `ExactSizeIterator` is left out: the patch does not
-//! change it (finding 129, "Notes").
+//! release's, bit for bit. And `len` of its iterator counts the values that are left, not those of
+//! the whole window (finding 129, "Fix").
 //!
 //! **Source and license.** The items listed in `Cargo.toml` under
 //! `[package.metadata.rsv.fix.items]` are copied verbatim from windowfunctions 0.1.1
@@ -131,6 +131,17 @@ where
     fn size_hint(&self) -> (usize, Option<usize>) {
         let remaining = self.length - self.index;
         (remaining, Some(remaining))
+    }
+}
+
+#[rustfmt::skip]
+impl<T> ExactSizeIterator for GenericWindowIter<T>
+where
+    T: Float + FloatConst,
+{
+    #[inline]
+    fn len(&self) -> usize {
+        self.length - self.index
     }
 }
 

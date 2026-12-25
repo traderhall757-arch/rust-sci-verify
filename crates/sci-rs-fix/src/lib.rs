@@ -6,7 +6,7 @@
 //! `findings/144-sci-rs-sosfiltfilt-short-signal.md` and
 //! `findings/145-sci-rs-resample-bins.md`.
 //!
-//! The patch changes nine functions and adds one:
+//! The patch changes twelve functions and adds one:
 //! - [`signal::filter::design::iirfilter_dyn`]: the b, a output has one
 //!   coefficient more than the filter has zeros and poles, without the
 //!   zeros the release appends. [`signal::filter::design::butter_dyn`],
@@ -24,7 +24,8 @@
 //!   power of 2 so that no square overflows or underflows, and what a rounded
 //!   mean lacks is taken off the deviations; constant data have the
 //!   variance 0 and the scores NaN. `autocorr`, which the patch changes in the same way,
-//!   is not copied, because no dataset covers it (finding 106, "Fix").
+//!   is not copied, because no dataset covers it (finding 106, "Fix"), and for the same reason neither
+//!   are `rmssd`, `median` (finding 106) and `autocorr_fast32` (finding 261), which it changes too.
 //! - [`signal::filter::try_sosfiltfilt_dyn`], new: an error for a signal not
 //!   longer than the padding. [`signal::filter::sosfiltfilt_dyn`] returns a
 //!   plain `Vec` and still panics there: it keeps its signature so that no

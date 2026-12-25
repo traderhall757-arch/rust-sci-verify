@@ -10220,6 +10220,89 @@ def test_scirs2_signal_findings_257_to_260():
             assert abs(1 / mpmath.sqrt(power[i] * power[j] * power[i + j]) - crate) < 1e-4
 
 
+def test_sci_rs_finding_261():
+    with mpmath.workdps(50):
+        line = [mpmath.mpf(v) for v in range(-2, 3)]
+        sine = [mpmath.sinpi(mpmath.mpf(i) / 5) for i in range(38)]
+        lines = [(6, 10), (4, 4), (0, -1), (0, -4), (0, -4)]
+        sines = [
+            (17.30977, 18.687683316085529),
+            (13.991371, 14.614343970562139),
+            (5.3036876, 5.3036870634525995),
+        ]
+        for x, rows in [(line, lines), (sine, sines)]:
+            n, mean = len(x), mpmath.fsum(x) / len(x)
+            y = [v - mean for v in x]
+            # The lags are also the inverse transform of the power spectrum of the
+            # signal with n zeros behind it (Wiener-Khinchin).
+            m = 2 * n
+            power = [
+                abs(
+                    mpmath.fsum(
+                        v * mpmath.expjpi(-2 * mpmath.mpf(k * i) / m) for i, v in enumerate(y)
+                    )
+                )
+                ** 2
+                for k in range(m)
+            ]
+            for h, (crate, want) in enumerate(rows):
+                products = [y[i] * y[i + h] for i in range(n - h)]
+                true = mpmath.fsum(products)
+                spectral = mpmath.fsum(
+                    p * mpmath.cospi(mpmath.mpf(2 * k * h) / m) for k, p in enumerate(power)
+                )
+                assert abs(spectral / m - true) < 1e-40
+                assert to_f64(true) == want
+                # The crate's value has only the products in whole tiles of 4.
+                tiles = mpmath.fsum(products[: (n - h) // 4 * 4])
+                assert abs(tiles - crate) < 1e-5
+                assert (abs(true - crate) > 0.1) == ((n - h) % 4 != 0)
+
+
+def _group_delay(b, a, w):
+    """-d arg H / dw: for each polynomial the average of k with the weights c_k e^(-jwk)."""
+
+    def delay(c):
+        terms = [v * mpmath.expj(-w * k) for k, v in enumerate(c)]
+        return (mpmath.fsum(k * t for k, t in enumerate(terms)) / mpmath.fsum(terms)).real
+
+    return delay(b) - delay(a)
+
+
+def test_scirs2_signal_finding_262():
+    import scipy.signal as sg
+
+    def phase(w):
+        z = mpmath.expj(-w)
+        return mpmath.arg(mpmath.polyval(b[::-1], z) / mpmath.polyval(a[::-1], z))
+
+    # The crate's step: 1e-6 to each side.
+    with mpmath.workdps(50):
+        step = mpmath.mpf(1e-6)
+        pi = mpmath.mpf(math.pi)
+        shift, triangle = ([0, 0, 1], [1, 0, 0]), ([1, 2, 3, 4, 3, 2, 1], [1])
+        for (b, a), w, want, crate in [
+            (shift, pi / 4, 2, 2),
+            (shift, pi / 2, 2, -3141590.653848242),
+            (triangle, pi / 3, 3, -3141589.653848241),
+            (triangle, mpmath.mpf(1), 3, 3),
+            (([1], [1, -0.5]), pi / 2, -0.2, None),
+        ]:
+            true = _group_delay(b, a, w)
+            assert abs(true - want) < 1e-15
+            # The independent route: the derivative of the phase, by a short step
+            # over which the phase is unwrapped.
+            h = mpmath.mpf(10) ** -15
+            change = mpmath.arg(mpmath.expj(phase(w + h) - phase(w - h)))
+            assert abs(-change / (2 * h) - true) < 1e-25
+            if crate is not None:
+                plain = -(phase(w + step) - phase(w - step)) / (2 * step)
+                assert abs(plain - crate) < 1e-3
+        for (b, a), w in [(shift, math.pi / 2), (triangle, math.pi / 3)]:
+            ours = sg.group_delay((b, a), [w])[1][0]
+            assert abs(ours - _group_delay(b, a, mpmath.mpf(w))) < 1e-14
+
+
 # Convolution and correlation (part 87): the datasets' route is the exact
 # sum of products; the independent route is the convolution (or correlation)
 # theorem, a zero-padded DFT in mpmath, and the modes are checked against

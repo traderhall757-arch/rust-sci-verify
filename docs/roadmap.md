@@ -107,8 +107,8 @@ Part 64 scored every gap (use x gap / effort; `docs/gap-map.md`, "Part
 
 Phase A keeps running on schedule after B and C start.
 
-Milestones 7 (the statrs patch, step 1), 8 (signal, step 3) and 9 (special
-functions, step 2) are done; `docs/status.md` has a summary of each ("in
+Milestones 7 (the statrs patch, step 1), 8 (signal, step 3), 9 (special
+functions, step 2), 10, 11 and 12 (below) are done; `docs/status.md` has a summary of each ("in
 sum").
 
 ## Milestones 10 to 15 (2026-12-23 and 2026-12-24)
@@ -146,7 +146,7 @@ finding its tested mpmath route, so it can be approved.
   `LinearNDInterpolator`, `NearestNDInterpolator`, `griddata`, `rv_continuous` and
   `LinearConstraint` (117)
 
-**Milestone 12: signal fixes** (step 3), written as patches with fix crates,
+**Milestone 12: signal fixes** (step 3; **done**, `docs/status.md`, "Milestone 12 in sum"), written as patches with fix crates,
 like the puruspe and statrs ones, and held in `fixes/`. Nothing is sent to a
 crate's authors (rule 8 in `CLAUDE.md`).
 
@@ -171,7 +171,8 @@ crate's authors (rule 8 in `CLAUDE.md`).
   the move to xsf 0.8.0, which closes `polygamma`, `inv_boxcox` and `wofz` (141, 134, 140), and to quad-rs 0.7.0
 - **148** (done): the weekly full mutation run finishes again, split over several jobs, with one score or none; the mutants it
   missed are caught or excluded with a reason
-- **117:** wrap-up
+- **117** (done): wrap-up, with the small leftovers (`rmssd`, `median`, the length of windowfunctions's iterator), two new bugs found on the way and fixed (261 sci-rs `autocorr_fast32`,
+  262 scirs2-signal `group_delay`), and fixed seeds for the upstream tests. `docs/status.md`, "Milestone 12 in sum"
 
 Parts 143 to 145 are cards that the owner approved on 2026-12-24 ("Yes to all three"). They have later
 numbers because the parts up to 142 were numbered already; they run after part 115 and before
@@ -191,7 +192,7 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
 - **119:** a dataset for the resampler of rubato (question 3, draft finding
   098), with a limit from its filter's documented accuracy
 - **120:** less used crates, one only where every crate checked so far is wrong
-  on ordinary data (question 8)
+  on ordinary data (question 8). A lead from part 147: xsf 0.8.0 has exact p-values for `mannwhitneyu` and `kendalltau`
 - **121:** the held statrs patch (question 5), special functions: `ln_beta`,
   `beta`, `binomial`, `logistic`, `logit`, `ln_gamma` at subnormal x (115, 139,
   153, 084, 142, 150)
@@ -218,7 +219,7 @@ patches are held and unsent (rule 8).
 - **131:** the other scirs2 crates
 - **132:** anofox-statistics and cdflib
 - **133:** puruspe and special, what is left
-- **134:** the remaining smaller crates
+- **134:** the remaining smaller crates (with quad-rs at jumps and kinks, 242)
 - **135:** wrap-up
 
 **Milestone 15: solvers, random draws and new functions** (owner, 2026-12-24;
@@ -237,7 +238,7 @@ part 116 proposes.
 The signal fixes come before step 5 (solvers and random draws), because step 5
 cannot start until the owner has chosen the judging rules that part 116
 proposes. Step 6 (missing special functions) stays last. Open decisions are
-collected in `docs/status.md`, "Questions for the owner" (18 to 24 are open since part 116; the next number is 25).
+collected in `docs/status.md`, "Questions for the owner" (18 to 24 are open since part 116, 25 and 26 since part 117; the next number is 27).
 
 ## Phase C: special functions
 

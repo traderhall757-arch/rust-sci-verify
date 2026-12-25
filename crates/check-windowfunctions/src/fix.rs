@@ -122,3 +122,18 @@ fn short_windows_are_those_of_scipy() {
     }
     assert_eq!(wrong, functions().len() - 2);
 }
+
+/// `len` counts the values that are left, as `ExactSizeIterator` promises. The release gives
+/// the length of the whole window after every step.
+#[test]
+fn len_counts_what_is_left() {
+    for (old, new) in functions() {
+        let mut release = release::window::<f64>(5, old, release::Symmetry::Periodic);
+        let mut fix = fix::window::<f64>(5, new, fix::Symmetry::Periodic);
+        for left in (0..=5).rev() {
+            assert_eq!((release.len(), fix.len()), (5, left));
+            assert_eq!(release.next().is_some(), left > 0);
+            assert_eq!(fix.next().is_some(), left > 0);
+        }
+    }
+}

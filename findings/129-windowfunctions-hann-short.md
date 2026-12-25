@@ -64,6 +64,11 @@ scan, no random numbers): all 11 window functions, both symmetries, lengths 0 to
 1.18.1 (leaving out the periodic length 1, a convention) the release is wrong at the 19, the fix at none
 (worst 1.4e-15).
 
+Beside it, and fixed in the same patch in part 117 (2026-12-25): `ExactSizeIterator::len` of the iterator gave the length of the whole
+window also after some of its values were taken, so it disagreed with `size_hint`, which is right (after one value of a window of 5: 5
+instead of 4). No value of a window is affected. `len_counts_what_is_left` in `crates/check-windowfunctions/src/fix.rs` shows the release wrong and the fix
+right for every window function.
+
 ## Dataset (part 81)
 
 `reference/data/hann.jsonl`: lengths 0 to 9, 16, 17, 32, 33, 64, 65, 100, 101, 256 and 257,
@@ -84,8 +89,6 @@ they agree to 45 and 40 digits.
   subtraction underflows. SciPy's `_len_guards` returns ones for length <= 1. The same
   constructor serves the other cosine windows (Hamming, Blackman, Blackman-Harris), which
   share the length-1 NaN (checked in part 115, "Fix").
-- A lead, not fixed: `ExactSizeIterator::len` of the iterator gives the length of the whole window, not of what is
-  left, so it is wrong after the first `next` (`size_hint` is right). No value of a window is affected.
 - Exhaustive scan (part 63d scratch): N = 1..3000, both symmetries, 6,000 windows against SciPy;
   the only non-finite output is N = 1 symmetric.
 - Off-grid against mpmath (part 81 scratch scan): N = 1..600, both symmetries (1,199 windows,

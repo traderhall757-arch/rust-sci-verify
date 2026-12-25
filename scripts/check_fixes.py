@@ -45,10 +45,17 @@ there is one, so that two files may hold items of the same name; otherwise in al
 its sources together. With --run-tests it also runs the patched crate's own test suite,
 which includes the regression tests that the patches add.
 
+Some of those suites draw random numbers without a seed and judge a mean, so a
+sound crate fails them now and then: `test_pareto_rvs` of scirs2-stats once in about
+7,400 runs, and once on `main`. So that every run gives the same answer, the tests get
+their seeds from `SEEDS` below instead of the operating system. Every test still
+runs, with its own limits. This needs Linux; elsewhere the seeds stay random.
+
 Usage: scripts/check_fixes.py [--run-tests]   (from the repository root)
 """
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -60,6 +67,27 @@ from pathlib import Path
 ITEM = r"^(?:pub(?:\([\w ]+\))? )?(?:fn|const|static|struct|enum) {name}\b"
 METHOD = r"^    (?:pub(?:\([\w ]+\))? )?fn {name}\b"
 TRAIT = r"^(?:pub(?:\([\w ]+\))? )?trait {name}\b"
+
+
+# A library that stands in front of the C library's `getrandom`, from which the
+# crates `getrandom` 0.3 and 0.4 (and so `rand`) and the standard library take their
+# seeds. Each thread, and so each test, gets the bytes 1, 1, 1, ... at its first
+# call, 2, 2, 2, ... at its second, and so on, whatever the other threads do.
+SEEDS = """
+use std::cell::Cell;
+
+thread_local!(static CALLS: Cell<u8> = const { Cell::new(0) });
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn getrandom(buffer: *mut u8, length: usize, _flags: u32) -> isize {
+    let call = CALLS.get().wrapping_add(1);
+    CALLS.set(call);
+    if length > 0 {
+        unsafe { buffer.write_bytes(call, length) };
+    }
+    length as isize
+}
+"""
 
 
 def extract_item(source: str, name: str) -> str | None:
@@ -212,6 +240,22 @@ def test_command(fix: dict) -> list[str]:
     return ["cargo", "test", "-q", "--locked", *fix.get("test_targets", []), *extra]
 
 
+def fixed_seeds(build_dir: Path) -> dict[str, str]:
+    """Builds `SEEDS` in `build_dir`; the environment variable with which cargo
+    puts it in front of the C library in the test programs, and only there.
+    Empty where the system is not Linux."""
+    if not sys.platform.startswith("linux"):
+        return {}
+    source, library = build_dir / "seeds.rs", build_dir / "libseeds.so"
+    source.write_text(SEEDS)
+    options = ["--edition", "2024", "--crate-type", "cdylib", "-o", str(library)]
+    subprocess.run(["rustc", *options, str(source)], check=True)
+    version = subprocess.run(["rustc", "-vV"], capture_output=True, text=True, check=True)
+    host = re.search(r"^host: (.+)$", version.stdout, re.MULTILINE)[1]
+    runner = f"CARGO_TARGET_{host.upper().replace('-', '_')}_RUNNER"
+    return {runner: f"env LD_PRELOAD={library}"}
+
+
 def compare(patched: Path, crate_dir: Path, items: dict[str, list[str]], label: str) -> list[str]:
     """Problems where a listed item differs between `patched` and the fix
     crate in `crate_dir`: in its file of the same path if it has one, else in
@@ -257,6 +301,7 @@ def problems(root: Path, upstreams: dict[str, Path], run_tests: bool) -> list[st
                 tests = subprocess.run(
                     test_command(fix),
                     cwd=patched,
+                    env=os.environ | fixed_seeds(Path(tmp)),
                     capture_output=True,
                     text=True,
                     check=False,

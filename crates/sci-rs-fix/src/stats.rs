@@ -1,6 +1,6 @@
 //! `sci_rs::stats` with the fix: `mean`, `variance`, `stdev` and `zscore`.
-//! The patch also changes `autocorr`, which has no reference dataset and is
-//! not copied (finding 106, "Fix").
+//! The patch also changes `autocorr`, `rmssd`, `median` (finding 106, "Fix") and
+//! `autocorr_fast32` (finding 261), which have no reference dataset and are not copied.
 
 use std::borrow::Borrow;
 use std::iter::Sum;

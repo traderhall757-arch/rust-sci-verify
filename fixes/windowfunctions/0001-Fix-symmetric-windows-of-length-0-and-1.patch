@@ -1,4 +1,4 @@
-From b0493f4726dbf371569fd4dc635e29374e559784 Mon Sep 17 00:00:00 2001
+From 35c2665adf4a7e3fe4596ddd4fec79f8d7e559f2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Fri, 25 Dec 2026 02:37:02 +0000
 Subject: [PATCH] Fix symmetric windows of length 0 and 1
@@ -15,14 +15,27 @@ Every other window is unchanged, bit for bit: all 11 functions, both symmetries,
 `f32` and `f64`, lengths 0 to 400. A periodic window of length 1 keeps the
 formula's value (0.0 for Hann), which is the symmetric window of length 2
 without its last value, as for every other length.
+
+`ExactSizeIterator::len` of the iterator gave the length of the whole window
+also after some of its values were taken. It now counts the values that are
+left, as `size_hint` does.
 ---
- src/lib.rs | 39 +++++++++++++++++++++++++++++++++++++++
- 1 file changed, 39 insertions(+)
+ src/lib.rs | 54 +++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 53 insertions(+), 1 deletion(-)
 
 diff --git a/src/lib.rs b/src/lib.rs
-index 712a22b..4a59b03 100644
+index 712a22b..d8b8e82 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
+@@ -112,7 +112,7 @@ where
+ {
+     #[inline]
+     fn len(&self) -> usize {
+-        self.length
++        self.length - self.index
+     }
+ }
+ 
 @@ -274,6 +274,8 @@ fn bessel_i0<T: Float>(x: T) -> T {
  /// # Note
  /// Each window function may have different characteristics and uses, so choose the one
@@ -43,7 +56,7 @@ index 712a22b..4a59b03 100644
      match windowfunc {
          WindowFunction::BlackmanHarris => GenericWindowIter::new_cosine(
              length,
-@@ -747,6 +753,39 @@ mod tests {
+@@ -747,6 +753,52 @@ mod tests {
          check_window(WindowFunction::Kaiser { beta: 4.0 }, &expected);
      }
  
@@ -78,6 +91,19 @@ index 712a22b..4a59b03 100644
 +                assert_eq!(values(length, Symmetry::Periodic), longer, "{:?}", wfunc);
 +            }
 +        }
++    }
++
++    #[test]
++    fn test_len_counts_what_is_left() {
++        let mut iter = window::<f64>(3, WindowFunction::Hann, Symmetry::Symmetric);
++        for left in [3, 2, 1] {
++            assert_eq!(iter.len(), left);
++            assert_eq!(iter.size_hint(), (left, Some(left)));
++            assert!(iter.next().is_some());
++        }
++        assert_eq!(iter.len(), 0);
++        assert!(iter.next().is_none());
++        assert_eq!(iter.len(), 0);
 +    }
 +
      #[test]
