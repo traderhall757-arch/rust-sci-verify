@@ -20,15 +20,13 @@ def shard(package: str, k_of_n: str, mutants: dict[str, str]) -> dict:
 
 
 def test_plan_covers_every_package_with_enough_shards(monkeypatch):
-    monkeypatch.setattr(wm, "DEFAULT_SHARD_SIZE", 2)
-    monkeypatch.setattr(wm, "SHARD_SIZE", {"harness": 1})
+    monkeypatch.setattr(wm, "SHARD_SIZE", 2)
     mutants = [mutant(f"m{i}") for i in range(5)] + [mutant(f"h{i}", "harness") for i in range(2)]
     assert wm.plan(mutants) == [
         {"package": "a-fix", "shard": "0/3"},
         {"package": "a-fix", "shard": "1/3"},
         {"package": "a-fix", "shard": "2/3"},
-        {"package": "harness", "shard": "0/2"},
-        {"package": "harness", "shard": "1/2"},
+        {"package": "harness", "shard": "0/1"},
     ]
 
 

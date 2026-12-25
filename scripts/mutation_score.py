@@ -11,7 +11,12 @@ The rule (approved by the owner, see docs/guardrails.md):
 
 Usage:
   scripts/mutation_score.py MUTANTS_OUT [--max-survivors N] [--min-score PCT]
-  scripts/mutation_score.py --check-config .cargo/mutants.toml
+  scripts/mutation_score.py --check-config .cargo/mutants.toml [--all-mutants LIST]
+
+LIST is `cargo mutants --workspace --list --no-config`: with it, an exclusion
+that matches no mutant is an error too. Exclusions name lines, and a pull
+request that moves a line does not try the mutants on it again, so without
+this check nobody would notice that the exclusion no longer fits.
 """
 
 import argparse
@@ -74,17 +79,28 @@ def unexplained_exclusions(text: str) -> list[str]:
     return out
 
 
+def stale_exclusions(text: str, mutants: list[str]) -> list[str]:
+    """exclude_re entries that match none of the mutants (named without exclusions)."""
+    entries = tomllib.loads(text).get("exclude_re", [])
+    return [e for e in entries if not any(re.search(e, m) for m in mutants)]
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("mutants_out", nargs="?", default="mutants.out")
     parser.add_argument("--max-survivors", type=int)
     parser.add_argument("--min-score", type=float)
     parser.add_argument("--check-config", type=Path)
+    parser.add_argument("--all-mutants", type=Path)
     args = parser.parse_args(argv)
     if args.check_config:
-        bad = unexplained_exclusions(args.check_config.read_text())
-        for entry in bad:
-            print(f"{args.check_config}: exclusion {entry} has no '# reason:' comment")
+        text = args.check_config.read_text()
+        bad = [f"{e} has no '# reason:' comment" for e in unexplained_exclusions(text)]
+        if args.all_mutants:
+            mutants = args.all_mutants.read_text().splitlines()
+            bad += [f"'{e}' matches no mutant" for e in stale_exclusions(text, mutants)]
+        for problem in bad:
+            print(f"{args.check_config}: exclusion {problem}")
         print(f"mutants config check: {len(bad)} problem(s)")
         return 1 if bad else 0
     path = Path(args.mutants_out) / "outcomes.json"

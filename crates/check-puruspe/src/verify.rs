@@ -610,9 +610,13 @@ fn ulps(a: f64, b: f64) -> u64 {
 /// most 2 ulps from the correctly rounded mpmath value for 0.5 <= x < 1.5
 /// (the zero at 1, where the result is formed from the small t = x - 1) and
 /// at most 1 ulp everywhere else, and +inf at the poles and where the value
-/// overflows.
+/// overflows. From x = 10 on the product that rounding would spoil is
+/// recovered exactly, which gives the correctly rounded value at 647 of the
+/// 714 points; without that all 714 stay within 1 ulp, but only 461 are
+/// correctly rounded, so the test asks for 600.
 #[test]
 fn puruspe_fix_ln_gamma_within_ulps() {
+    let mut correctly_rounded = 0;
     for p in gamma_not_negative().points {
         let x = p.scalar("x");
         let got = puruspe_fix::ln_gamma(x);
@@ -627,5 +631,12 @@ fn puruspe_fix_ln_gamma_within_ulps() {
             off <= limit,
             "ln_gamma({x:e}) = {got:e} is {off} ulps from {want:e}"
         );
+        if x >= 10.0 && off == 0 {
+            correctly_rounded += 1;
+        }
     }
+    assert!(
+        correctly_rounded >= 600,
+        "ln_gamma is correctly rounded at only {correctly_rounded} points from x = 10 on"
+    );
 }

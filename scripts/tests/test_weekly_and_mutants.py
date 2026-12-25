@@ -228,3 +228,17 @@ def test_exclusions_need_reasons(tmp_path):
     assert mutation_score.main(["--check-config", str(cfg)]) == 1
     cfg.write_text(ok)
     assert mutation_score.main(["--check-config", str(cfg)]) == 0
+
+
+def test_exclusions_must_match_a_mutant(tmp_path, capsys):
+    cfg = tmp_path / "mutants.toml"
+    names = tmp_path / "all.txt"
+    check = ["--check-config", str(cfg), "--all-mutants", str(names)]
+    cfg.write_text(
+        "exclude_re = [\n  # reason: equivalent\n  'a\\.rs:7:\\d+: replace < with <=',\n]\n"
+    )
+    names.write_text("a.rs:7:12: replace < with <= in f\na.rs:9:2: replace f -> f64 with 0.0\n")
+    assert mutation_score.main(check) == 0
+    names.write_text("a.rs:8:12: replace < with <= in f\n")
+    assert mutation_score.main(check) == 1
+    assert "matches no mutant" in capsys.readouterr().out

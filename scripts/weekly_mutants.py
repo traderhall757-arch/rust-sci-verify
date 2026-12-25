@@ -51,10 +51,9 @@ CARGO_CONFIG = "--config=profile.dev.opt-level=1"
 # so that an endless mutant is caught instead of timing out.
 WATCHDOG_SECS = 12
 
-# Mutants per shard, so that a shard takes about 30 minutes (measured on
-# GitHub's runners, docs/guardrails.md). A new package gets the default.
-SHARD_SIZE = {"harness": 60}
-DEFAULT_SHARD_SIZE = 200
+# Mutants per shard. One takes 3 to 4 s on GitHub's runners (docs/guardrails.md),
+# so a shard needs about 30 of the 120 minutes that the workflow allows it.
+SHARD_SIZE = 400
 
 CAUGHT, MISSED, TIMEOUT, UNVIABLE = "CaughtMutant", "MissedMutant", "Timeout", "Unviable"
 SUMMARIES = {CAUGHT, MISSED, TIMEOUT, UNVIABLE}
@@ -64,7 +63,7 @@ def plan(mutants: list[dict]) -> list[dict]:
     """The job matrix: one entry per shard, the packages in the list's order."""
     shards = []
     for package, count in Counter(m["package"] for m in mutants).items():
-        n = math.ceil(count / SHARD_SIZE.get(package, DEFAULT_SHARD_SIZE))
+        n = math.ceil(count / SHARD_SIZE)
         shards += [{"package": package, "shard": f"{k}/{n}"} for k in range(n)]
     return shards
 
