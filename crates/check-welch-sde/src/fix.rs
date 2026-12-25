@@ -175,7 +175,7 @@ fn segments_are_counted_as_they_are_formed() {
         for k in 1..=6 {
             for a in [0.0, 0.1, 0.5, 0.7] {
                 for log2 in [3, 5, 12] {
-                    let settings = Builder::new(&x).n_segment(k).overlap(a);
+                    let settings = PowerSpectrum::builder(&x).n_segment(k).overlap(a);
                     let settings = settings.dft_log2_max_size(log2);
                     let w: PowerSpectrum<f64> = settings.build();
                     let d: SpectralDensity<f64> = settings.build();
