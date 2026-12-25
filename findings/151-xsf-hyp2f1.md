@@ -1,6 +1,6 @@
 # 151: xsf::hyp2f1 is off by up to 1e-12 near z = 1, for a or b above c + 1, and for large negative z
 
-- **Crate / version:** xsf 0.7.0 (`hyp2f1` with a real `z`)
+- **Crate / version:** xsf 0.8.0, found in 0.7.0 (`hyp2f1` with a real `z`)
 - **Severity:** low (tiny inaccuracy: relative errors of 1.0e-13 to 1.3e-13 on the dataset and up to 1.0e-12 in the scans below, where a sound evaluation stays below 4.4e-14)
 - **Status:** approved (Claude, checklist complete, 2026-12-23)
 - **Affected inputs:** scattered points, not whole regions. In the scans below (a, b in [-1, 10], c in [0.2, 16]): z within 1.8e-4 of 1 with c - a - b between 3.2 and 4.5 (21 of 1,161 points, worst 2.5e-13); z from about -100 to -7.4e5, mostly with a or b above c + 1 (47 of 2,387 points with z < -1, 43 of them so, worst 1.0e-12); 0.5 < z < 1 with a or b above c + 1 (1 of 2,354, 1.7e-13). None for -1 < z < 0.5 (4,884 points).
@@ -58,3 +58,5 @@ SciPy 1.18.1 gives the same wrong doubles (xsf is a translation of SciPy's own c
 - Off-grid (scratch scans, not committed, rule 6): Python `random.Random(93)`, 2,500 points for each of five ranges of z ((0.5, 1), (0, 0.5), 1 - 10^-U(1, 8), (-1, 0), -10^U(0, 6)), with a, b uniform in [-1, 10] and c in [0.2, 16], rounded to 3 decimals, keeping the points that satisfy the dataset's 400 2^-53 rule. SciPy fails at 404 of the kept points, xsf at 69.
 - Part 63's spot check passed this row: its allowance was max(1e-13, 2 kappa 2^-53) and its 54 cases had none of these inputs.
 - No patch is written here.
+- **xsf 0.8.0** (part 147, 2026-12-25): fixed only in part. The output and the table above are those of 0.7.0. In 0.8.0 rows 1 to 4 print the same digits, and the same 3 points of the dataset fail; rows 5 and 6 (z < -1) are right now (4.0417167440523165e-28 and 1.257365897417162e-13).
+  Off-grid (scratch scan, not committed, rule 6; Python `random.Random(14716)`, 700 points for each range, a, b and c as above): z = -10^U(0, 6): 0.7.0 fails 7 (worst 9.2e-13), 0.8.0 fails 4 (worst 2.0e-13); z = 1 - 10^U(-6, -2): both fail the same number, 16, by at most 2.7e-13. This scan does not leave out points by the 400 2^-53 rule.

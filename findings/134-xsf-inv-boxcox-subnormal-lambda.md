@@ -2,7 +2,7 @@
 
 - **Crate / version:** xsf 0.7.0 (`inv_boxcox`)
 - **Severity:** low (only subnormal lambda, |lambda| below about 8.3e-312; SciPy gives the same values)
-- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1, 3, 4 and 5 were done in part 63d (2026-12-11); part 92 added the `inv_boxcox` dataset, whose mpmath route is tested in `reference/tests/test_functions.py` (step 2), and the `inv_boxcox` check to `check-xsf`, so the expected failures now cite it
+- **Status:** fixed upstream (xsf 0.8.0, checked in part 147, 2026-12-25); before that approved (Claude, checklist complete, 2026-12-15); checklist steps 1, 3, 4 and 5 were done in part 63d (2026-12-11); part 92 added the `inv_boxcox` dataset, whose mpmath route is tested in `reference/tests/test_functions.py` (step 2), and the `inv_boxcox` check to `check-xsf`, so the expected failures now cite it
 - **Affected inputs:** subnormal lambda: lambda * y keeps only a few bits, so the result is exp(round(lambda y) / lambda) instead of about e^y (43 of 139 subnormal cases above 1e-6). Normal lambda, down to 1e-305, gives the same values as SciPy (worst 1.1e-13 on the fixed cases, 7.1e-15 on the scan).
 
 ## Reproduction
@@ -63,3 +63,10 @@ bits gives the same doubles.
   exp(y (1 - t/2 + t^2/3 - ...)), t = lambda y (`test_inv_boxcox_matches_the_power_at_3000_bits`,
   `test_inv_boxcox_matches_the_series_for_tiny_lambda_y`).
 - Gap-map row `scipy.special.inv_boxcox` (`docs/gap-map/spot-checks.csv`).
+
+## Fixed in 0.8.0
+
+Checked in part 147 (2026-12-25) with the program above and `xsf@=0.8.0`: 1.3498588075760032, 3.0041660239464334, 257.23755590577474 and 3.0041660239464334 for the first four lines, the true values. Where |lambda y| is below 1.5e-154, 0.8.0 returns exp(y), the limit, so the product is no longer needed.
+
+- On `inv_boxcox` all 1,261 points pass (worst 1.4e-14), so the list `INV_BOXCOX` is gone. SciPy 1.18.1 still fails at the 52.
+- Off-grid (scratch scan, not committed, rule 6; numpy `default_rng(14713)`): 3,000 points with y in U(-50, 50) and |lambda| = 10^U(-323.3, -290), and 1,442 with y in U(-20, 20), |lambda| = 10^U(-20, 1) and 1 + lambda y > 0. 0.7.0 fails 1,090 of the 4,442, 0.8.0 none (worst 5.2e-15).

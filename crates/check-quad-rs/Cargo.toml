@@ -13,7 +13,7 @@ harness.workspace = true
 integrands.workspace = true
 # Exact pin: a new quad-rs release is checked by the weekly job first, then
 # adopted here in its own pull request.
-quad-rs = "=0.5.0"
+quad-rs = "=0.7.0"
 
 [package.metadata.rsv]
 # See scripts/check_api_tests.py.

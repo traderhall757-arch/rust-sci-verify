@@ -2,7 +2,7 @@
 
 - **Crate / version:** xsf 0.7.0 (`wofz`, the Faddeeva function w(z) = exp(-z^2) erfc(-iz))
 - **Severity:** low (silently 0, but only where the true value is subnormal, below 4.5e-309; SciPy 1.18.1 gives the same 0)
-- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1 to 5 were done in part 71 (2026-12-12), and part 91 added the `wofz` checks to `check-xsf` on `faddeeva` and the new `faddeeva_huge` dataset, so the expected failures now cite it
+- **Status:** fixed upstream (xsf 0.8.0, checked in part 147, 2026-12-25); before that approved (Claude, checklist complete, 2026-12-15); checklist steps 1 to 5 were done in part 71 (2026-12-12), and part 91 added the `wofz` checks to `check-xsf` on `faddeeva` and the new `faddeeva_huge` dataset, so the expected failures now cite it
 - **Affected inputs:** z in the upper half plane where x + y^2/x (for |x| > y) or y + x^2/y (otherwise) overflows. This needs |z| above about 1.27e308, where |w(z)| is below 4.5e-309. The lower half plane takes the same branch for -z. Every other point checked is within the allowance.
 
 ## Reproduction
@@ -49,3 +49,10 @@ SciPy is wrong in the same way, so the second opinion is a second mpmath route. 
 - On the repository's `faddeeva` dataset (1,755 points), the 2 failures are z = (+-`f64::MAX`) + `f64::MAX` i, both also SciPy's (both wrong).
 - On the `faddeeva_huge` dataset (part 91: 324 points, x in +-{0, 1e300, ..., `f64::MAX`} and y in {0, 1e300, ..., `f64::MAX`}, crossing |z| = 1.27e308), 118 points fail, every one a point where x + y^2/x (for |x| > y) or y + x^2/y overflows, and both parts are 0 (lists `WOFZ` and `WOFZ_HUGE` in `crates/check-xsf/src/expected.rs`). The other 206 points pass, including the axes and every point with |z| below 1.27e308. SciPy fails at the same 118. The dataset's mpmath values are tested against the leading term i/(sqrt(pi) z) of the asymptotic series (`test_faddeeva_huge_matches_the_leading_term_of_the_asymptotic_series`).
 - Gap-map row `scipy.special.wofz` (`docs/gap-map/spot-checks.csv`).
+
+## Fixed in 0.8.0
+
+Checked in part 147 (2026-12-25) with the program above and `xsf@=0.8.0`: 1.56920436699272e-309, 2.82094791773878e-309 and 3.134386575265314e-309 for both parts of the first three lines, the true values.
+
+- On `faddeeva` all 1,755 points pass (worst 5.8e-14) and on `faddeeva_huge` all 324 (worst 2.2e-16), so the lists `WOFZ` and `WOFZ_HUGE` are gone. SciPy 1.18.1 still fails at the 120.
+- Off-grid (scratch scan, not committed, rule 6; numpy `default_rng(14711)`): 2,000 points in the upper half plane, |z| log-uniform up to `f64::MAX`, half of them from 1e300 and half from 9e307. 0.7.0 fails 162, 0.8.0 none (worst 3.8e-16).

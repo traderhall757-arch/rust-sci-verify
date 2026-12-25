@@ -3621,6 +3621,16 @@ _Updated at the end of every session. Start here._
     `kernel_wigner_ville` is not `wigner_ville`, and the kernel of `choi_williams` (finding 257, "Notes"). The answer to question 17 is recorded below, and `docs/roadmap.md` has parts 147 and 148 (owner,
     2026-12-25). No existing dataset, tolerance or gap changed (total 932.6). Nothing went to any other project; next finding number 261, next question 25.
 
+  - **Part 147** ([PR #147](https://github.com/traderhall757-arch/rust-sci-verify/pull/147)): the answer to question 17, then the checks moved to two new releases. **The `binom` rule:** at a negative
+    whole n and whole k of 0 or more the value counts (DLMF 1.2.6), so 22 points of `binom` lost the tag `pole`; the other 22 with a negative whole n keep it. SciPy 1.18.1 and xsf 0.7.0 are NaN at all 22 and count as wrong there,
+    xsf 0.8.0 is right at all. No other crate is affected: statrs, scirs2-special and num-integer take unsigned whole numbers.
+    **xsf 0.7.0 to 0.8.0:** 456 expected failures are right now. Fixed upstream, the first findings with that status: 134 (`inv_boxcox`), 140 (`wofz`), 141 (`polygamma`, high) and 152 (subnormal `gammainc`
+    and relatives); 219 (`fdtri`) at 15 of its 17 points and 151 (`hyp2f1`) for part of z < -1, off the dataset. Not fixed, with the same digits: 085, 087 (71 points), 116, 135, 147, 220. No point that was right is wrong now.
+    **quad-rs 0.5.0 to 0.7.0:** every verdict the same; 242 stays, now with jumps as well as kinks (4% of random jumps lose more than asked for, up to 1.2e-3; SciPy more). **Off the grid** (seeds 14700 to 14761, 14710 to 14721): both xsf releases on 3,000 random points
+    near the grid for each of 62 pairs of function and dataset, with mpmath where they differ: nothing got worse. Five larger scans of what is fixed (16,042 points): 0.8.0 wrong at none. 38,000 integrals: the two quad-rs releases are wrong at the same ones.
+    **Gap total 932.6 to 914.6:** `polygamma` (12.0), `inv_boxcox` (3.0) and `wofz` (3.0) are closed, the first rows that a crate's own release has closed. No tolerance changed and no new finding. **Leads, not taken up** (`docs/gap-map.md`, "Part 147"): neither release has
+    one of the 3 missing functions; xsf 0.8.0 adds exact null distributions for `mannwhitneyu`, `kendalltau` and the two-sample Kolmogorov-Smirnov test. Nothing went to any other project; next finding number 261, next question 25.
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
@@ -3705,7 +3715,7 @@ _Updated at the end of every session. Start here._
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
-     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; its rules wait for the owner (questions 18 to 24). Part 146 (what was left of finding 091) is **done** too. **Next:** parts 147 (question 17, then xsf 0.8.0 and quad-rs 0.7.0) and 148 (the weekly full mutation run), both approved on 2026-12-25, then 117.
+     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; its rules wait for the owner (questions 18 to 24). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too. **Next:** part 148 (the weekly full mutation run), approved on 2026-12-25, then 117.
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24) follows part 117, then Milestones 14 (parts 126 to
      135) and 15 (parts 136 to 142).
@@ -3967,7 +3977,7 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 25.
 - **Question 17 answered** (owner, 2026-12-25: "Yes", to "Should I go with all three?", after part 144).
   17. **`binom(n, k)` at a negative whole n** has a value where k is a whole number of 0 or more: option (a), accept the polynomial value (DLMF 1.2.6; binom(-5, 3) = -35),
      which mpmath's `binomial` gives too. The tag `pole` stays only at the other k. SciPy's NaN and xsf 0.7.0's then count as wrong at 22 points. Rejected: keeping the tag, so that a value that DLMF and
-     mpmath give counts as wrong, and leaving the 22 points out, so that a real difference goes unreported. **Not in force yet:** the rule, the dataset and the verdicts change in part 147.
+     mpmath give counts as wrong, and leaving the 22 points out, so that a real difference goes unreported. **In force since part 147** (`docs/conventions.md`, "Tags").
   The same answer approved two parts: 147, which applies this and then moves to xsf 0.8.0 and quad-rs 0.7.0, and 148, which gets the weekly full mutation run to finish again without testing less.
 
 ## Known problems / notes

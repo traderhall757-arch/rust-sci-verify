@@ -1,6 +1,6 @@
 # 220: xsf gamma, beta and F quantiles lose digits at subnormal p
 
-- **Crate / version:** xsf 0.7.0 (`gammaincinv`, `betaincinv`, `fdtri`)
+- **Crate / version:** xsf 0.8.0, found in 0.7.0 (`gammaincinv`, `betaincinv`, `fdtri`)
 - **Severity:** low (inaccuracy at p below 2.2e-308 only: up to 5e-5 for gamma and 2% for beta and F in the scans, 22% at p = 5e-324)
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** subnormal p (below 2.2e-308). Right for every normal p, except for the F digits of finding 219.
@@ -8,7 +8,7 @@
 ## Reproduction
 
 ```rust
-// cargo new repro && cd repro && cargo add xsf@=0.7.0
+// cargo new repro && cd repro && cargo add xsf@=0.8.0
 fn main() {
     for a in [100.0, 1e5] {
         println!("gammaincinv({a:e}, 5e-324) = {:?}", xsf::gammaincinv(a, 5e-324));
@@ -57,3 +57,4 @@ SciPy is wrong at the subnormal rows, so the second route is forward: `mpmath.ga
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 and 100 digits, judged with the dataset's tolerance): subnormal p: seed 10218, 150 F points: 93 fail, worst 1.5e-2. Seed 10220, 150 gamma points: 52 fail, worst 5.0e-5. Seed 10222, 100 beta points: 49 fail, worst 1.9e-2. Normal p: seeds 10217 (500 F), 10219 (400 gamma) and 10221 (300 beta): none.
 - Gap-map rows `scipy.stats.gamma.ppf` and `f.ppf`, where xsf is the other full match, and `chi2.ppf`, `beta.ppf` and `f.isf`.
 - No patch is written here; nothing was sent to the crate's authors.
+- **xsf 0.8.0** (part 147, 2026-12-25): not fixed. The program above prints the same digits, and the same points of the datasets fail with the same values. File and line numbers above are those of 0.7.0.
