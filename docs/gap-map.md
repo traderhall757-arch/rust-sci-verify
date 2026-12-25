@@ -2490,3 +2490,34 @@ authors took them, these 18 rows would close, worth 110.5:
 - sci-rs: `zscore` (7.5), `lfilter_zi` (4.5), `butter` (3.5), `iirfilter` (2.0);
 - scirs2-stats: `periodogram` (4.5);
 - windowfunctions: `windows.hann` (1.5).
+
+## Part 118: functions next to their zeros
+
+Part 118 (Milestone 13) judged the points that waited for the owner's answers to questions 1 and 2: `wofz` below the real
+axis, `loggamma` of a complex argument, `lambert_w` around its branch point, `polygamma` at negative x and `logsumexp` where it cancels (five datasets,
+7,115 points; the rules are in `docs/conventions.md`, "Next to a zero").
+
+### Effect on the scores
+
+| Row | Packages | Before | Now |
+|---|---|---|---|
+| `loggamma` | 3 | gap 0, 0.0, rank 173 | gap 1, 3.0, rank 85 (269, low) |
+
+- xsf's complex `loggamma` is up to 6.2e-5 off at 10 of 2,120 points, all with the imaginary part 5e-324 next to a pole, SciPy too. That is the
+  size of fault that `k0` (147) and, until part 147, `wofz` (140) were scored for, so it counts the same. **The total goes from 914.6 to 917.6,** step 2 (special
+  functions) from 84.0 to 87.0. 127 rows are gaps, and 102, worth 843.5, have the next step `fix (verified)`.
+- **`wofz`, `polygamma` and `logsumexp` stay at gap 0:** xsf 0.8.0 is right at every new point. `lambertw` has no row (2 packages use it).
+
+### What to use
+
+| Function | xsf 0.8.0 | puruspe 0.4.4 | scirs2-special 0.6.6 | SciPy 1.18.1 |
+|---|---|---|---|---|
+| `wofz`, y < 0 (1,223 points) | right | 360 wrong, next to the real axis (061, 062) | 710 wrong (266) | right |
+| complex `loggamma` (2,120) | 10 wrong (269) | - | 66 wrong, next to 1 and 2 (267) | 10 wrong |
+| `lambert_w` around -1/e and 0 (1,910) | 14 wrong, at 5e-324 (268) | 179 wrong, 27 on another branch (263) | 929 wrong, many on another branch (265) | 130 wrong, next to -1/e |
+| `polygamma`, x < 0 (1,576) | right | - | right | right |
+| `logsumexp` near 0 (286) | right | - | right | right |
+
+- **xsf is the crate to use for all five.** scirs2-stats's `logsumexp` is right at the 286 points too.
+- **`polygamma` right next to a zero** is left out by the rule, but the crates are right there as well where it was tried: xsf 0.8.0 and scirs2-special give
+  psi^(10)(-999.5) = -3.6e-25, where SciPy gives -1.3e-7.

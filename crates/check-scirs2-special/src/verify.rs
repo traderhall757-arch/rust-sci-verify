@@ -1,4 +1,5 @@
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
+use num_complex::Complex64;
 
 use crate::expected;
 
@@ -53,6 +54,29 @@ fn u32_points(dataset: &str, names: &[&str]) -> Dataset {
         data.header.grid
     );
     data
+}
+
+/// The argument z = x + iy of a complex function.
+fn argument(p: &Point) -> Complex64 {
+    Complex64::new(p.scalar("x"), p.scalar("y"))
+}
+
+/// One complex result, judged by its modulus.
+fn complex(w: Complex64) -> Outcome {
+    Outcome::Value(vec![vec![w.re, w.im]])
+}
+
+/// The stopping tolerance that `lambert_w`'s documentation calls its default,
+/// SciPy's too.
+const LAMBERT_W_TOL: f64 = 1e-8;
+
+/// W_k(x + iy) on the dataset's branch k = -1, 0 or 1.
+fn lambert_w(p: &Point) -> scirs2_special::SpecialResult<Complex64> {
+    let k = p.scalar("k");
+    let k = [-1, 0, 1]
+        .into_iter()
+        .find(|b| f64::from(*b).to_bits() == k.to_bits());
+    scirs2_special::lambert_w(argument(p), k.expect("a branch -1, 0 or 1"), LAMBERT_W_TOL)
 }
 
 fn fresnel_s(p: &Point) -> Outcome {
@@ -374,6 +398,86 @@ fn scirs2_special_matches_reference() {
             }],
         }
         .run(|p| outcome(scirs2_special::gammainccinv(p.scalar("a"), p.scalar("q")))),
+        Check {
+            function: "scirs2_special::faddeeva_complex",
+            dataset: "faddeeva",
+            expected: &[Expected {
+                finding: "266-scirs2-special-faddeeva_complex",
+                points: expected::FADDEEVA_COMPLEX,
+            }],
+        }
+        .run(|p| {
+            let w = scirs2_special::faddeeva_complex(argument(p));
+            Outcome::Value(vec![vec![w.re], vec![w.im]])
+        }),
+        Check {
+            function: "scirs2_special::faddeeva_complex",
+            dataset: "faddeeva_lower",
+            expected: &[Expected {
+                finding: "266-scirs2-special-faddeeva_complex",
+                points: expected::FADDEEVA_COMPLEX_LOWER,
+            }],
+        }
+        .run(|p| complex(scirs2_special::faddeeva_complex(argument(p)))),
+        Check {
+            function: "scirs2_special::loggamma_complex",
+            dataset: "loggamma_complex",
+            expected: &[Expected {
+                finding: "267-scirs2-special-loggamma_complex",
+                points: expected::LOGGAMMA_COMPLEX,
+            }],
+        }
+        .run(|p| complex(scirs2_special::loggamma_complex(argument(p)))),
+        Check {
+            function: "scirs2_special::lambert_w",
+            dataset: "lambertw",
+            expected: &[Expected {
+                finding: "265-scirs2-special-lambert_w",
+                points: expected::LAMBERT_W,
+            }],
+        }
+        .run(|p| match lambert_w(p) {
+            Ok(w) => Outcome::Value(vec![vec![w.re], vec![w.im]]),
+            Err(e) => Outcome::Error(e.to_string()),
+        }),
+        Check {
+            function: "scirs2_special::lambert_w",
+            dataset: "lambertw_near",
+            expected: &[Expected {
+                finding: "265-scirs2-special-lambert_w",
+                points: expected::LAMBERT_W_NEAR,
+            }],
+        }
+        .run(|p| match lambert_w(p) {
+            Ok(w) => complex(w),
+            Err(e) => Outcome::Error(e.to_string()),
+        }),
+        Check {
+            function: "scirs2_special::lambert_w_real",
+            dataset: "lambertw0",
+            expected: &[Expected {
+                finding: "265-scirs2-special-lambert_w",
+                points: expected::LAMBERT_W_REAL,
+            }],
+        }
+        .run(|p| outcome(scirs2_special::lambert_w_real(p.scalar("x"), LAMBERT_W_TOL))),
+        Check {
+            function: "scirs2_special::polygamma",
+            dataset: "polygamma_negative",
+            expected: &[],
+        }
+        .run(|p| Outcome::scalar(scirs2_special::polygamma(whole(p, "n"), p.scalar("x")))),
+        Check {
+            function: "scirs2_special::logsumexp",
+            dataset: "logsumexp_near_zero",
+            expected: &[],
+        }
+        .run(
+            |p| match scirs2_special::logsumexp(p.inputs["x"].as_slice().into()) {
+                Ok(y) => Outcome::Value(vec![vec![y]]),
+                Err(e) => Outcome::Error(e.to_string()),
+            },
+        ),
     ];
     finish("scirs2-special", &results);
 }

@@ -512,6 +512,126 @@ FADDEEVA_HUGE = Spec(
 )
 
 
+# w in the lower half plane, where w(z) = 2 exp(-z^2) - w(-z) (DLMF 7.4.3) is a
+# difference and both parts pass through zeros on whole curves, so the value is
+# judged as one complex number (owner, 2026-12-24, question 1;
+# docs/conventions.md, "Next to a zero").
+_FADDEEVA_LOWER_X = (
+    1e-300, 1e-20, 1e-10, 0.01, 0.1, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.5, 8.0, 10.0,
+    15.0, 20.0, 26.0, 30.0, 100.0, 1e3, 1e6, 1e10, 1e20, 1e100, 1e300,
+)  # fmt: skip
+_FADDEEVA_LOWER_Y = (
+    5e-324, 1e-300, 1e-20, 1e-10, 1e-5, 0.01, 0.1, 0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 6.5, 8.0,
+    10.0, 15.0, 20.0, 26.0, 26.5, 30.0, 100.0, 1e3, 1e6, 1e10, 1e20, 1e100, 1e300,
+)  # fmt: skip
+# The first five zeros of w with x > 0 (there is one at -conj(z) too), to the
+# digits needed here (tested), and the distances from them on the grid.
+_FADDEEVA_ZEROS = (
+    (1.9914668428, -1.3548101281),
+    (2.6911490243, -2.1770449061),
+    (3.2353308684, -2.7843876132),
+    (3.6973097025, -3.2874107894),
+    (4.1061072847, -3.7259487194),
+)
+_FADDEEVA_ZERO_OFFSETS = (0.1, 0.01)
+# The rounding loss that a grid point may have, in units of 2^-53.
+_FADDEEVA_LOWER_LOSS = 800
+
+
+def _faddeeva_lower_loss(x: float, y: float) -> float:
+    """Rounding error of a sound evaluation of 2 exp(-z^2) - w(-z), y < 0, in
+    units of 2^-53 of |w(z)|: the exponent y^2 - x^2 = (y - x)(y + x) (one
+    rounding, and one more for each factor that is not an exact double) and the
+    phase 2xy (one rounding) become relative errors of the exponential; exp, the
+    sine and cosine and the products cost 4 more, and w(-z) 4."""
+    if y * y - x * x > 709:  # exp(y^2 - x^2) leaves the double range
+        return math.inf
+    fx, fy = Fraction(x), Fraction(y)
+    roundings = 1 + sum(Fraction(float(v)) != v for v in (fy - fx, fy + fx))
+    with mpmath.workdps(30):
+        mx, my = mpmath.mpf(x), mpmath.mpf(y)
+        w = mpmath.mpc(*_mp_faddeeva(-mx, -my))
+        exponent, phase = (my - mx) * (my + mx), 2 * mx * my
+        if exponent < -10000:  # the exponential is below every double
+            return 4.0
+        e = 2 * mpmath.exp(exponent)
+        value = e * mpmath.expj(-phase) - w
+        error = (roundings * abs(exponent) + abs(phase) + 4) * e + 4 * abs(w)
+        return float(error / abs(value))
+
+
+def _faddeeva_lower_grid() -> list[tuple[float, float]]:
+    xs = [0.0] + [s * x for x in _FADDEEVA_LOWER_X for s in (1, -1)]
+    points = {(x, -y) for x in xs for y in _FADDEEVA_LOWER_Y}
+    for x0, y0 in _FADDEEVA_ZEROS:
+        for d in _FADDEEVA_ZERO_OFFSETS:
+            for dx, dy in ((d, 0.0), (-d, 0.0), (0.0, d), (0.0, -d)):
+                points.update({(x0 + dx, y0 + dy), (-(x0 + dx), y0 + dy)})
+    return sorted(p for p in points if _faddeeva_lower_loss(*p) <= _FADDEEVA_LOWER_LOSS)
+
+
+def _mp_faddeeva_lower(x: mpmath.mpf, y: mpmath.mpf) -> list[mpmath.mpc]:
+    # w(z) = 2 exp(-z^2) - w(-z) (DLMF 7.4.3), with w(-z) in the upper half
+    # plane by the route of `faddeeva`. Extra digits cover the cancellation next
+    # to a zero, the size of z^2 in the sine and cosine, and the smaller part
+    # beside the larger one (each part is rounded to a double on its own); the
+    # 50- and 100-digit agreement confirms it. Where x^2 - y^2 is huge the
+    # exponential is far below every double and mpmath gives it as such.
+    if y == 0:
+        raise ValueError("y < 0 is needed")
+    ratio = 0 if x == 0 else int(abs(mpmath.log10(abs(x)) - mpmath.log10(abs(y))))
+    size = max(0, int(mpmath.log10(1 + x * x + y * y)))
+    with mpmath.extradps(ratio + 20):
+        re, im = _mp_faddeeva(-x, -y)
+        with mpmath.extradps(size):
+            e = 2 * mpmath.exp(y * y - x * x)
+            re_e, im_e = e * mpmath.cos(2 * x * y), -e * mpmath.sin(2 * x * y)
+        value = mpmath.mpc(re_e - re, im_e - im)
+    return [value]
+
+
+def _sc_faddeeva_lower(x: float, y: float) -> list[complex]:
+    return [complex(sc.wofz(complex(x, y)))]
+
+
+FADDEEVA_LOWER = Spec(
+    name="faddeeva_lower",
+    description=(
+        "Faddeeva function w(z) = exp(-z^2) erfc(-iz) for z = x + iy in the lower half plane, "
+        "y < 0. Output: one complex number, stored as real and imaginary part"
+    ),
+    inputs=("x", "y"),
+    outputs=("w",),
+    scale_formulas=(("w", "0: the distance to the true value against its size, |v - r| <= T |r|"),),
+    scale_fn=lambda x, y: {"w": [0.0]},
+    complex_outputs=("w",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Judged as one complex number (owner, 2026-12-24, question 1): both parts of w pass "
+        "through zeros on curves in the lower half plane, where a relative error of each part "
+        "asks for more than the inputs allow. x and y are exact doubles; a sound evaluation of "
+        "2 exp(-z^2) - w(-z) rounds the exponent (y - x)(y + x) and the phase 2xy and loses "
+        "digits to cancellation next to the zeros of w itself. That loss is computed for every "
+        "point and is at most 800 2^-53 = 8.9e-14 on the grid (tested). Points where it can be "
+        "larger are left out: where the exponential counts and its exponent or phase is large, "
+        "and closer than about 0.005 to a zero of w. 1e-13 as for faddeeva"
+    ),
+    grid_description=(
+        "every pair of x in +-{0, 1e-300, 1e-20, 1e-10, 0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 4, "
+        "5, 6.5, 8, 10, 15, 20, 26, 30, 100, 1e3, 1e6, 1e10, 1e20, 1e100, 1e300} and -y in "
+        "{5e-324, 1e-300, 1e-20, 1e-10, 1e-5, 0.01, 0.1, 0.25, 0.5, 1, 1.5, 2, 3, 5, 6.5, 8, 10, "
+        "15, 20, 26, 26.5, 30, 100, 1e3, 1e6, 1e10, 1e20, 1e100, 1e300}, and the points at "
+        "distances 0.1 and 0.01 to the left, right, above and below the first five zeros of w "
+        "on each side (1.99147 - 1.35481i, ...). Left out: points where a sound evaluation can "
+        "lose more than 800 2^-53 (computed), and y^2 - x^2 > 709, where w leaves the double range"
+    ),
+    grid=_faddeeva_lower_grid,
+    mpmath_fn=_mp_faddeeva_lower,
+    scipy_name="scipy.special.wofz",
+    scipy_fn=_sc_faddeeva_lower,
+)
+
+
 # --- Lambert W -------------------------------------------------------------
 
 
@@ -750,7 +870,8 @@ def _mp_lambertw(k: mpmath.mpf, x: mpmath.mpf, y: mpmath.mpf) -> tuple[mpmath.mp
         with mpmath.extradps(extra):
             w = mpmath.lambertw(mpmath.mpc(x, y), k)
             smaller = min(abs(w.real), abs(w.imag))
-            need = int(mpmath.log10(abs(w) / smaller)) + 20
+            # 0 when the part is below the digits used so far.
+            need = int(mpmath.log10(abs(w) / smaller)) + 20 if smaller else 2 * extra
         if need <= extra:
             return +w.real, +w.imag
         extra = need
@@ -791,6 +912,82 @@ LAMBERTW = Spec(
     mpmath_fn=_mp_lambertw,
     scipy_name="scipy.special.lambertw",
     scipy_fn=_sc_lambertw,
+)
+
+
+# The complex plane that `lambertw` leaves out, because parts of W pass through
+# zeros there: around the branch point -1/e and inside the circles of
+# _lambertw_in_region. Judged as one complex number (owner, 2026-12-24,
+# question 1; docs/conventions.md, "Next to a zero").
+_LAMBERTW_NEAR_PARTS = (
+    5e-324, 1e-300, 1e-20, 1e-8, 0.1, 0.25, 0.36, 0.375, 0.5, 1.0, 2.0, 4.0, 8.0,
+)  # fmt: skip
+# The directions of the compass from -1/e without the real axis: to the left it
+# is the branch cut, and to the right it is in `lambertw0` and `lambertwm1`.
+_LAMBERTW_NEAR_DIRECTIONS = ((-1, -1), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 1))
+
+
+def _lambertw_near_grid() -> list[tuple[float, float, float]]:
+    values = [0.0] + [s * v for v in _LAMBERTW_NEAR_PARTS for s in (1, -1)]
+    pairs = {(x, y) for x in values for y in values}
+    for k in range(1, 17):
+        d = mpmath.mpf(10) ** -k
+        for dx, dy in _LAMBERTW_NEAR_DIRECTIONS:
+            pairs.add((_neg_inv_e(dx * d), dy * float(f"1e-{k}")))
+    return sorted(
+        (float(k), x, y)
+        for k in (-1, 0, 1)
+        for x, y in pairs
+        # The negative real axis is the cut (or in the real datasets), and
+        # W_k(0) is a logarithmic singularity for k = -1, 1.
+        if not (y == 0 and x <= 0) and not _lambertw_in_region(k, x, y)
+    )
+
+
+def _mp_lambertw_near(k: mpmath.mpf, x: mpmath.mpf, y: mpmath.mpf) -> list[mpmath.mpc]:
+    # The route of `lambertw`; here tested against the defining equation, the
+    # branch and the series at the branch point.
+    return [mpmath.mpc(*_mp_lambertw(k, x, y))]
+
+
+def _sc_lambertw_near(k: float, x: float, y: float) -> list[complex]:
+    return [complex(sc.lambertw(complex(x, y), int(k)))]
+
+
+LAMBERTW_NEAR = Spec(
+    name="lambertw_near",
+    description=(
+        "Lambert W function W_k(z) on branch k = -1, 0, 1 for z = x + iy around the branch "
+        "point -1/e and around 0, where lambertw has no points. Output: one complex number, "
+        "stored as real and imaginary part"
+    ),
+    inputs=("k", "x", "y"),
+    outputs=("w",),
+    scale_formulas=(("w", "0: the distance to the true value against its size, |v - r| <= T |r|"),),
+    scale_fn=lambda k, x, y: {"w": [0.0]},
+    complex_outputs=("w",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Judged as one complex number (owner, 2026-12-24, question 1): here the parts of W pass "
+        "through zeros on curves, while W itself is 0 only at z = 0 for k = 0, where it is "
+        "close to z. The inputs are exact doubles. Next to the branch point W is close to -1 + p "
+        "- p^2/3 with p = +-sqrt(2 (e z + 1)), so an error in e z + 1 counts, but z + 1/e is "
+        "within an ulp of exact when 1/e is carried as two doubles (Sterbenz's lemma, as for "
+        "lambertw0). Elsewhere W is well conditioned: |z W'(z) / W(z)| = 1/|1 + W(z)|. 1e-13 as "
+        "for lambertw"
+    ),
+    grid_description=(
+        "k = -1, 0, 1 and every pair of x and y in +-{0, 5e-324, 1e-300, 1e-20, 1e-8, "
+        "0.1, 0.25, 0.36, 0.375, 0.5, 1, 2, 4, 8}, and the doubles nearest -1/e + "
+        "10^-j (dx + i dy) for j = 1..16, dx = -1, 0, 1 and dy = -1, 1; of these the points that "
+        "lambertw leaves out: for k = 0, x < 0 and |z| <= pi/2; for k = +-1, |z| <= 3 pi. Without "
+        "the negative real axis (the branch cut, and the points of lambertw0 and lambertwm1) "
+        "and z = 0"
+    ),
+    grid=_lambertw_near_grid,
+    mpmath_fn=_mp_lambertw_near,
+    scipy_name="scipy.special.lambertw",
+    scipy_fn=_sc_lambertw_near,
 )
 
 
@@ -1337,6 +1534,98 @@ LOGSUMEXP = Spec(
     mpmath_fn=_mp_logsumexp,
     scipy_name="scipy.special.logsumexp",
     scipy_fn=_sc_logsumexp,
+)
+
+
+def _logsumexp_near_zero_grid() -> list[tuple]:
+    # Logarithms of numbers that add up to almost 1, so that the largest element
+    # cancels against the logarithm of the sum: normalized log-probabilities,
+    # the usual use. Pairs t and log(1 - e^t) in both orders, n equal elements
+    # -log n, binomial and other weights; each also moved by a shift, which is
+    # then the result. Kept: the points that _logsumexp_grid's rule leaves out.
+    with mpmath.workdps(40):
+        weights = [
+            [mpmath.mpf(1) / n] * n for n in (1, 2, 3, 7, 10, 100)
+        ]  # fmt: skip
+        weights += [
+            [mpmath.binomial(n, k) / mpmath.mpf(2) ** n for k in range(n + 1)] for n in (4, 10, 30)
+        ]
+        weights += [
+            [mpmath.mpf(w) / 10 for w in (1, 2, 3, 4)],
+            [mpmath.mpf(w) / 55 for w in range(1, 11)],
+        ]
+        for t in _LOGSUMEXP_PAIR:
+            p = mpmath.exp(mpmath.mpf(t))
+            weights += [[p, 1 - p], [1 - p, p]]
+        vectors = [
+            tuple(float(mpmath.log(p) + shift) for p in ps)
+            for ps in weights
+            for shift in _LOGSUMEXP_SHIFTS
+        ]
+    return [
+        (v,) for v in dict.fromkeys(vectors) if len(v) > 1 and _logsumexp_loss(v) > _LOGSUMEXP_LOSS
+    ]
+
+
+_LOGSUMEXP_PAIR = (-1e-8, -1e-5, -0.001, -0.01, -0.1, -0.25, -0.5, -1.0, -2.0, -5.0, -10.0, -20.0)
+_LOGSUMEXP_SHIFTS = (0.0, 1e-15, -1e-15, 1e-12, -1e-9, 1e-6, -1e-6, 1e-4, -0.001, 0.001)
+
+
+def _logsumexp_near_zero_loss(x: tuple[float, ...]) -> float:
+    """Rounding error of a sound evaluation, in units of 2^-53 of the largest
+    |x_i|: _logsumexp_loss before it is divided by the result."""
+    top = max(x)
+    m = x.count(top)
+    with mpmath.workdps(30):
+        shifts = [mpmath.mpf(v) - top for v in x if v != top]
+        s = mpmath.fsum(mpmath.exp(d) for d in shifts) / m
+        s_err = mpmath.fsum(mpmath.exp(d) * (abs(d) + 2 + len(shifts)) for d in shifts) / m
+        part, count = mpmath.log1p(s), mpmath.log(m)
+        err = s_err / (1 + s) + 2 * part + 2 * count + (part + count)
+        result = abs(part + count + top)
+        return float((err + result) / max(abs(v) for v in x))
+
+
+LOGSUMEXP_NEAR_ZERO = Spec(
+    name="logsumexp_near_zero",
+    description=(
+        "logsumexp(x) = log(sum_i exp(x_i)) where the sum is close to 1, so that the result "
+        "cancels to almost 0 (normalized log-probabilities)"
+    ),
+    inputs=("x",),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "the largest |x_i| (owner, 2026-12-24, question 2, for logsumexp only): the "
+                "mistake is measured against the size of the largest input"
+            ),
+        ),
+    ),
+    scale_fn=lambda x: {"y": [max(abs(v) for v in x)]},
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The result max + log m + log1p(s / m) is a sum of two terms that cancel, each about as "
+        "large as the largest |x_i| or smaller, so rounding them leaves an error of a few 2^-53 "
+        "times that size, whatever the size of the result: a relative error of the result would "
+        "ask for digits that no double evaluation has (owner, 2026-12-24, question 2). The "
+        "rounding error of a sound evaluation, computed for every point, is at most 200 2^-53 = "
+        "2.3e-14 of the largest |x_i| (tested). 1e-13 as for logsumexp"
+    ),
+    grid_description=(
+        "the doubles nearest log(p_i) + d for weights p_i that add up to 1: n equal weights for "
+        "n = 2, 3, 7, 10, 100, the binomial weights C(n, k) / 2^n for n = 4, 10, 30, the weights "
+        "1..4 / 10 and 1..10 / 55, and the pairs e^t and 1 - e^t in both orders for -t in {1e-8, "
+        "1e-5, 0.001, 0.01, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20}; d, which is about the result, in "
+        "{0, +-1e-15, 1e-12, -1e-9, +-1e-6, 1e-4, +-0.001}. Only the points that the logsumexp "
+        "grid leaves out by its rule (a sound evaluation can lose more than 400 2^-53 of the "
+        "result), so that no point is judged by both"
+    ),
+    grid=_logsumexp_near_zero_grid,
+    mpmath_fn=lambda x: [_mp_logsumexp(x)],
+    scipy_name="scipy.special.logsumexp",
+    scipy_fn=lambda x: [_sc_logsumexp(x)],
 )
 
 
@@ -14153,6 +14442,117 @@ GAMMALN = Spec(
 )
 
 
+# log Gamma(z) off the real axis: the principal branch, analytic everywhere but
+# on the negative real axis. Its parts pass through zeros on curves, so the
+# value is judged as one complex number (owner, 2026-12-24, question 1;
+# docs/conventions.md, "Next to a zero"). It is 0 only at z = 1 and 2 (tested).
+_LOGGAMMA_X = (
+    -1e20, -1e10, -1000000.75, -1000.25, -100.5, -20.3, -10.5, -7.5, -5.0, -3.5, -2.75, -2.5, -2.0,
+    -1.5, -1.0, -0.5, -0.25, -0.1, 0.0, 0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
+    5.0, 7.0, 10.0, 20.3, 100.5, 171.5, 1e3, 1e6, 1e10, 1e20, 1e100, 1e300,
+)  # fmt: skip
+_LOGGAMMA_Y = (
+    5e-324, 1e-300, 1e-20, 1e-10, 1e-5, 0.01, 0.1, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0, 7.0, 10.0, 30.0,
+    100.0, 1e3, 1e6, 1e10, 1e20, 1e100, 1e300,
+)  # fmt: skip
+# Distances from the zeros at 1 and 2 and from the poles at 0, -1 and -2, in the
+# eight directions of the compass.
+_LOGGAMMA_OFFSETS = (0.3, 0.1, 0.01, 1e-5, 1e-10, 1e-15)
+
+
+def _loggamma_complex_grid() -> list[tuple[float, float]]:
+    points = {(x, s * y) for x in _LOGGAMMA_X for y in _LOGGAMMA_Y for s in (1, -1)}
+    points.update((x, 0.0) for x in _LOGGAMMA_X)
+    for centre in (1.0, 2.0, 0.0, -1.0, -2.0):
+        for d in _LOGGAMMA_OFFSETS:
+            points.update(
+                (centre + dx * d, dy * d) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy
+            )
+    # Without the negative real axis (the branch cut; `gammaln` has its real
+    # part) and the pole at 0.
+    return sorted((x, y) for x, y in points if y != 0 or x > 0)
+
+
+def _mp_loggamma_complex(x: mpmath.mpf, y: mpmath.mpf) -> list[mpmath.mpc]:
+    # For Re z >= 1/2 mpmath's loggamma. For Re z < 1/2 the reflection formula
+    # log Gamma(z) = log pi - L(z) - log Gamma(1 - z), with L the branch of
+    # log sin(pi z) that is analytic in the upper half plane, -i pi z + log(i/2) +
+    # log(1 - e^(2 pi i z)) (DLMF 5.5.3), and the mirror symmetry below the axis.
+    # Extra digits for the size of z, for the smaller part beside the larger one
+    # and next to the zeros at 1 and 2.
+    if y < 0:
+        return [mpmath.conj(_mp_loggamma_complex(x, -y)[0])]
+    if y == 0:
+        return [mpmath.mpc(mpmath.loggamma(x), 0)]
+    extra = 40 + int(abs(mpmath.log10(y))) + int(mpmath.log10(1 + abs(x)))
+    with mpmath.extradps(extra):
+        z = mpmath.mpc(x, y)
+        if x >= 0.5:
+            value = mpmath.loggamma(z)
+        else:
+            reduced = mpmath.mpc(x - mpmath.nint(x), y)  # e^(2 pi i z) has period 1
+            # Below every digit kept for large y, where its exponent is too
+            # large for mpmath to form 1 - e^(2 pi i z).
+            wave = mpmath.exp(2j * mpmath.pi * reduced) if y < mpmath.mp.dps else 0
+            log_sine = (
+                mpmath.mpc(mpmath.pi * y, mpmath.pi * (0.5 - x))
+                - mpmath.log(2)
+                + mpmath.log(1 - wave)
+            )
+            value = mpmath.log(mpmath.pi) - log_sine - mpmath.loggamma(1 - z)
+    return [value]
+
+
+def loggamma_reflection_amplification(x: float, y: float) -> mpmath.mpf:
+    """For x < 1/2: (|log(pi / sin(pi z))| + |log Gamma(1 - z)|) / |log Gamma(z)|, what
+    rounding the two terms of the reflection formula costs, in units of 2^-53 of the
+    modulus of the result."""
+    value = _mp_loggamma_complex(mpmath.mpf(x), mpmath.mpf(y))[0]
+    other = mpmath.loggamma(1 - mpmath.mpc(x, y))
+    return (abs(value + other) + abs(other)) / abs(value)
+
+
+def _sc_loggamma_complex(x: float, y: float) -> list[complex]:
+    return [complex(sc.loggamma(complex(x, y)))]
+
+
+LOGGAMMA_COMPLEX = Spec(
+    name="loggamma_complex",
+    description=(
+        "Principal branch of log Gamma(z) for complex z = x + iy, off its branch cut (the "
+        "negative real axis). Output: one complex number, stored as real and imaginary part"
+    ),
+    inputs=("x", "y"),
+    outputs=("w",),
+    scale_formulas=(("w", "0: the distance to the true value against its size, |v - r| <= T |r|"),),
+    scale_fn=lambda x, y: {"w": [0.0]},
+    complex_outputs=("w",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Judged as one complex number (owner, 2026-12-24, question 1): each part passes through "
+        "zeros on curves, while log Gamma itself is 0 only at z = 1 and 2. There z - 1 and z - 2 "
+        "are exact (Sterbenz's lemma), and a series in them, as for gammaln, keeps every digit; "
+        "log(Gamma(z)) would lose them. For Re z < 1/2 the reflection formula subtracts two "
+        "terms; rounding them costs (|term 1| + |term 2|) / |result| times 2^-53, at most 3 on "
+        "this grid (tested), provided that sin(pi z) is formed from the exactly reduced real "
+        "part. 1e-13 as for the other functions"
+    ),
+    grid_description=(
+        "every pair of x in {-1e20, -1e10, -1000000.75, -1000.25, -100.5, -20.3, -10.5, -7.5, -5, "
+        "-3.5, -2.75, -2.5, -2, -1.5, -1, -0.5, -0.25, -0.1, 0, 0.1, 0.25, 0.5, 0.75, 1, 1.25, "
+        "1.5, 1.75, 2, 2.5, 3, 5, 7, 10, 20.3, 100.5, 171.5, 1e3, 1e6, 1e10, 1e20, 1e100, 1e300} "
+        "and y in +-{0, 5e-324, 1e-300, 1e-20, 1e-10, 1e-5, 0.01, 0.1, 0.5, 1, 1.5, 2, 3, 5, 7, "
+        "10, 30, 100, 1e3, 1e6, 1e10, 1e20, 1e100, 1e300}, and the points c + d (dx + i dy) next "
+        "to the zeros c = 1, 2 and the poles c = 0, -1, -2, for d in {0.3, 0.1, 0.01, 1e-5, "
+        "1e-10, 1e-15} and dx, dy = -1, 0, 1. Without the negative real axis (the branch cut)"
+    ),
+    grid=_loggamma_complex_grid,
+    mpmath_fn=_mp_loggamma_complex,
+    scipy_name="scipy.special.loggamma",
+    scipy_fn=_sc_loggamma_complex,
+)
+
+
 def _gammasgn_grid() -> list[tuple[float]]:
     # The poles are left out: log|Gamma| is +inf there, and the conventions
     # accept an infinity of either sign at a pole, so no sign is wrong there.
@@ -14484,6 +14884,119 @@ POLYGAMMA = Spec(
     scipy_name="scipy.special.polygamma",
     scipy_fn=_sc_polygamma,
     input_tags=_polygamma_tags,
+)
+
+# Polygamma at negative x. For odd n every term of psi^(n)(x) = (-1)^(n+1) n!
+# sum of 1/(x + k)^(n+1) is positive; for even n the terms left of the pole
+# nearest x have the other sign, and between any two poles there is one zero.
+# The owner's rule (2026-12-24, question 1): judged strictly, with only the
+# points right next to a zero left out. "Right next to" is decided here, from the
+# definition alone (docs/conventions.md, "Next to a zero").
+_POLYGAMMA_NEGATIVE_N = (2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 50, 100, 150, 170, 171, 200)
+_POLYGAMMA_NEGATIVE_M = (1, 2, 3, 5, 10, 30, 100, 1000, 100000)
+_POLYGAMMA_NEGATIVE_F = (0.001, 0.1, 0.25, 0.49, 0.499, 0.5, 0.501, 0.51, 0.75, 0.9, 0.999)
+# In units of 2^-53 of the result: the loss from which a point counts as next to a zero.
+_POLYGAMMA_NEXT_TO_ZERO = 800
+
+
+def polygamma_cancellation(n: float, x: float) -> mpmath.mpf:
+    """sum of |1/(x + k)^(n+1)| over k >= 0, divided by |sum of 1/(x + k)^(n+1)|:
+    how many times larger the terms of psi^(n)(x) are than the result (DLMF 5.15.1).
+    1 for x > 0 and for odd n; infinite at a zero of psi^(n)."""
+    with mpmath.workdps(30):
+        x, s = mpmath.mpf(x), int(n) + 1
+        steps = int(mpmath.floor(-x)) + 1 if x < 0 else 0  # terms with x + k < 0
+        below = mpmath.zeta(s, -x - (steps - 1)) - mpmath.zeta(s, 1 - x) if steps else 0
+        above = mpmath.zeta(s, x + steps)
+        total = above + (-1) ** s * below
+        return (above + below) / abs(total) if total else mpmath.inf
+
+
+def _polygamma_next_to_zero(n: float, x: float) -> bool:
+    # Rounding x + k moves its term by up to n + 1 units of 2^-53, the power and the
+    # sum by about two more, and the cancellation multiplies that. Next to a zero x0
+    # the cancellation is about 1/(2(n + 1)|x - x0|), so this leaves out |x - x0| below
+    # (n + 3)/(1600(n + 1)): 0.001 for n = 2 and 0.0006 for large n (tested).
+    return n % 2 == 0 and (n + 3) * polygamma_cancellation(n, x) > _POLYGAMMA_NEXT_TO_ZERO
+
+
+def _polygamma_negative_grid() -> list[tuple[float, float]]:
+    xs = [-1e-300, -1e-10, -1e-5, 0.0, -1.0, -2.0, -30.0]
+    xs += [-m + f for m in _POLYGAMMA_NEGATIVE_M for f in _POLYGAMMA_NEGATIVE_F]
+    return [
+        (float(n), x)
+        for n in _POLYGAMMA_NEGATIVE_N
+        for x in sorted(xs)
+        if _polygamma_negative_tags(n, x) or not _polygamma_next_to_zero(n, x)
+    ]
+
+
+def _polygamma_negative_tags(n: float, x: float) -> list[str]:
+    # psi^(n) has poles at 0, -1, -2, ... (DLMF 5.15.1).
+    return [POLE] if x <= 0 and x == math.floor(x) else []
+
+
+def _cot_derivative(n: int) -> list[int]:
+    # The coefficients of P_n (constant term first), d^n/du^n cot(u) = P_n(cot u):
+    # P_0(c) = c and P_(k+1)(c) = -(1 + c^2) P_k'(c), exact integers.
+    p = [0, 1]
+    for _ in range(n):
+        up = [0] * (len(p) + 1)
+        for j in range(1, len(p)):
+            up[j - 1] -= j * p[j]
+            up[j + 1] -= j * p[j]
+        p = up
+    return p
+
+
+def _mp_polygamma_negative(n: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    # The reflection formula psi^(n)(x) = (-1)^n psi^(n)(1 - x) - pi d^n/dx^n
+    # cot(pi x) (DLMF 5.15.6): mpmath.polygamma sums one term per unit step up from
+    # negative x. x - nint(x) is exact and cot(pi x) has period 1. Extra digits for
+    # the cancellation next to a zero (at most 160 on the grid) and for 1 - x.
+    n = int(n)
+    with mpmath.extradps(40):
+        reduced = x - mpmath.nint(x)
+        c = mpmath.cospi(reduced) / mpmath.sinpi(reduced)
+        derivative = mpmath.mpf(0)
+        for a in reversed(_cot_derivative(n)):
+            derivative = derivative * c + a
+        value = (-1) ** n * mpmath.polygamma(n, 1 - x) - derivative * mpmath.pi ** (n + 1)
+    return +value
+
+
+POLYGAMMA_NEGATIVE = Spec(
+    name="polygamma_negative",
+    description=(
+        "Polygamma function psi^(n)(x), the n-th derivative of digamma, for n >= 2 and x <= 0, "
+        "without the points right next to a zero"
+    ),
+    inputs=("n", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "psi^(n)(x) = (-1)^(n+1) n! sum over k >= 0 of 1/(x + k)^(n+1) (DLMF 5.15.1), and x + k is "
+        "exact next to the poles that dominate. For odd n all terms are positive. For even n the "
+        "terms with x + k < 0 have the other sign, and psi^(n) has one zero between any two poles. "
+        "Rounding x + k, the power and the sum costs about (n + 3) 2^-53 of each term, so (n + 3) C "
+        "2^-53 of the result, where C is the sum of the absolute values of the terms divided by "
+        "the size of their sum. The points with (n + 3) C > 800, which lie within 0.001 of a zero, "
+        "are the ones right next to it and are left out (owner, 2026-12-24, question 1; "
+        "docs/conventions.md). At the others the loss is at most 800 2^-53 = 8.9e-14. 1e-13 as for "
+        "polygamma"
+    ),
+    grid_description=(
+        "n in {2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 50, 100, 150, 170, 171, 200} and x in {0, -1, -2, "
+        "-30 (poles), -1e-300, -1e-10, -1e-5} and -m + f for m in {1, 2, 3, 5, 10, 30, 100, 1000, "
+        "100000} and f in {0.001, 0.1, 0.25, 0.49, 0.499, 0.5, 0.501, 0.51, 0.75, 0.9, 0.999}, "
+        "without the points right next to a zero of psi^(n) (the rule above): for even n these are "
+        "-m + 1/2, except -1/2 and -3/2 for n = 2, and for n = 2 also most of the points 0.001 "
+        "beside them"
+    ),
+    grid=_polygamma_negative_grid,
+    mpmath_fn=_mp_polygamma_negative,
+    scipy_name="scipy.special.polygamma",
+    scipy_fn=_sc_polygamma,
+    input_tags=_polygamma_negative_tags,
 )
 
 # Arrays: peak finding (roadmap step 3; rule C and the shared array rules in
@@ -23941,11 +24454,11 @@ LINEAR_CONSTRAINT = Spec(
 
 
 ALL: tuple[Spec, ...] = (
-    ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, LAMBERTW0, LAMBERTWM1, LAMBERTW, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
+    ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, FADDEEVA_LOWER, LAMBERTW0, LAMBERTWM1, LAMBERTW, LAMBERTW_NEAR, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
     J0, J1, J0_LARGE, J1_LARGE, K0, FRESNEL_S, FRESNEL_C, FRESNEL_S_LARGE, FRESNEL_C_LARGE,
     BETALN, BINOM, EXPIT, LOGIT, INV_BOXCOX,
-    LOGSUMEXP, COMB, FACTORIAL, XLOGY, ENTR, ELLIPK, HYP2F1, SPH_HARM_Y, JNYN_ZEROS,
+    LOGSUMEXP, LOGSUMEXP_NEAR_ZERO, COMB, FACTORIAL, XLOGY, ENTR, ELLIPK, HYP2F1, SPH_HARM_Y, JNYN_ZEROS,
     NORM_CDF, NORM_SF, NORM_PPF, NORM_ISF, NORM_PDF, NORM_LOGPDF, NORM_LOGCDF,
     T_CDF, T_SF, T_PPF, T_ISF, T_PDF, T_LOGPDF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF, GAMMA_ISF, GAMMA_PDF, CHI2_PDF, CHI2_ISF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,
@@ -23974,7 +24487,7 @@ ALL: tuple[Spec, ...] = (
     F_CDF, F_SF, F_PPF, F_ISF, STUDENTIZED_RANGE_SF, STUDENTIZED_RANGE_PPF,
     IQR, IQR_OFFSET, MODE, NORM_MOMENT, NORM_INTERVAL, T_MOMENT, T_INTERVAL,
     MULTIVARIATE_NORMAL_LOGPDF, MULTIVARIATE_NORMAL_LOGPDF_NEAR,
-    GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
+    GAMMALN, LOGGAMMA_COMPLEX, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA, POLYGAMMA_NEGATIVE,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, KAISER_BESSEL_DERIVED, HANN, HILBERT, ENVELOPE, WIENER_SPECTRUM, DETREND,
     PERIODOGRAM, WELCH,
     BUTTER, IIRFILTER, CHEBY2, CHEBY2_BAND, CHEBY1, BESSEL, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,

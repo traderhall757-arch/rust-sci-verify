@@ -144,3 +144,6 @@ with mpmath within the tolerance at every row and at every grid point
 - Dawson's integral is odd and well conditioned
   (|x F'(x) / F(x)| <= 1.37), so the dataset uses the usual 1e-13; the
   reason is in `reference/data/dawson.jsonl`.
+- Part 118 (2026-12-25): the same error reaches `puruspe::faddeeva` below the
+  real axis, at 318 points of `faddeeva_lower` (list `FADDEEVA_LOWER_DAWSON`,
+  finding 062, "Notes").

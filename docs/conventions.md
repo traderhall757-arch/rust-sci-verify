@@ -66,6 +66,49 @@ the assignment returned, which every best assignment shares, and the check makes
 it is an assignment. Where one answer must be the only right one, the
 dataset tests that it wins by more than rounding can hide.
 
+## Next to a zero
+
+A relative error asks for more and more digits next to a zero of the function, sometimes more
+than any double-precision method has. Three rules, for the functions they name and no other
+(owner, 2026-12-24, questions 1 and 2 in [status.md](status.md); in force since part 118):
+
+1. **Complex functions are judged as one number.** `wofz` in the lower half plane, `loggamma` of
+   a complex argument and `lambert_w` around its branch point pass when |v - r| <= T |r| with |.| the
+   complex modulus: the distance to the true value divided by its size, as complex elements
+   of arrays (shared rule 2 below, with scale 0). One part may pass through zero while the
+   other carries the value; next to a zero of the function itself the rule stays strict.
+   Datasets `faddeeva_lower`, `loggamma_complex` and `lambertw_near`. The older datasets
+   `faddeeva`, `faddeeva_huge` and `lambertw` hold only points where neither part comes near a
+   zero, and keep their stricter rule, a relative error for each part; no point is in both.
+2. **`polygamma` at negative x is judged strictly, without the points right next to a zero**
+   (dataset `polygamma_negative`). Which points those are follows from the definition
+   alone, psi^(n)(x) = (-1)^(n+1) n! sum over k >= 0 of 1 / (x + k)^(n+1) (DLMF 5.15.1), never from
+   a crate's or SciPy's result. Let C be the sum of the absolute values of the terms divided by
+   the absolute value of their sum. For odd n every term is positive, C = 1, there is no zero
+   and nothing is left out. For even n there is one zero between any two poles, close to
+   halfway, and C grows without limit towards it. A point is right next to a zero when
+
+   ```
+   (n + 3) C > 800
+   ```
+
+   Rounding x + k, the power and the sum costs a sound evaluation about n + 3 units of 2^-53 per
+   term, so at every other point it loses at most 800 2^-53 = 8.9e-14, within the
+   tolerance 1e-13. In distance, that leaves out the points within 0.001 of a zero for n = 2 and
+   within 0.0006 for large n (tested). The rule is `_polygamma_next_to_zero` in
+   `reference/rsv_reference/functions.py`; the generator applies it to the grid.
+3. **`logsumexp` is judged against its largest input** where it cancels: |v - r| <= T max(|r|, s), with s
+   the largest |x_i| (dataset `logsumexp_near_zero`). The result is the largest element plus the
+   logarithm of a sum, both rounded at about the size of that element, so for log-probabilities that add up
+   to 1 the true result can be 1e-17 while no double evaluation comes closer than about 1e-16. The dataset
+   holds only the points that `logsumexp` leaves out by its own rule (a sound evaluation can lose more than
+   400 2^-53 of the result); all others keep the relative error. No other real function has this rule:
+   the log densities of gamma, chi-squared and beta and the skewness of nearly symmetric
+   data stay left out where they cancel.
+
+`digamma` at negative x keeps its rule (a relative error, on a grid where the cancellation is
+bounded and tested).
+
 ## Tags (assigned by rules, never by hand)
 
 The generator assigns tags by fixed rules in code:

@@ -51,6 +51,36 @@ fn wofz(p: &Point) -> Outcome {
     Outcome::Value(vec![vec![w.re], vec![w.im]])
 }
 
+/// The argument z = x + iy of a complex function.
+fn argument(p: &Point) -> Complex64 {
+    Complex64::new(p.scalar("x"), p.scalar("y"))
+}
+
+/// One complex result, judged by its modulus.
+fn complex(w: Complex64) -> Outcome {
+    Outcome::Value(vec![vec![w.re, w.im]])
+}
+
+/// The stopping tolerance of SciPy's `lambertw`, which xsf has no default for.
+const LAMBERTW_TOL: f64 = 1e-8;
+
+/// W_k(x + iy) on the dataset's branch k = -1, 0 or 1.
+fn lambertw(p: &Point) -> Complex64 {
+    let k = p.scalar("k");
+    let k = [-1, 0, 1]
+        .into_iter()
+        .find(|b: &i32| f64::from(*b).to_bits() == k.to_bits());
+    let k = k.expect("a branch -1, 0 or 1") as isize;
+    xsf::lambertw(argument(p), k, LAMBERTW_TOL)
+}
+
+/// W_k(x) of a real x: the real part where the imaginary part is 0, as the
+/// dataset takes SciPy's value, and NaN otherwise.
+fn real_lambertw(p: &Point, k: isize) -> Outcome {
+    let w = xsf::lambertw(Complex64::new(p.scalar("x"), 0.0), k, LAMBERTW_TOL);
+    Outcome::scalar(if w.im == 0.0 { w.re } else { f64::NAN })
+}
+
 /// psi^(n)(x); the dataset's orders are whole numbers from 2 to 300, exact
 /// as doubles, so the conversion to `u32` is exact.
 fn polygamma(p: &Point) -> Outcome {
@@ -702,6 +732,66 @@ fn xsf_matches_reference() {
             expected: &[],
         }
         .run(|p| Outcome::scalar(xsf::bdtrc(p.scalar("k"), trials(p), p.scalar("p")))),
+        Check {
+            function: "xsf::wofz",
+            dataset: "faddeeva_lower",
+            expected: &[],
+        }
+        .run(|p| complex(xsf::wofz(argument(p)))),
+        Check {
+            function: "xsf::loggamma (complex)",
+            dataset: "loggamma_complex",
+            expected: &[Expected {
+                finding: "269-xsf-loggamma-complex",
+                points: expected::LOGGAMMA_COMPLEX,
+            }],
+        }
+        .run(|p| complex(xsf::loggamma(argument(p)))),
+        Check {
+            function: "xsf::lambertw",
+            dataset: "lambertw",
+            expected: &[Expected {
+                finding: "268-xsf-lambertw",
+                points: expected::LAMBERTW,
+            }],
+        }
+        .run(|p| {
+            let w = lambertw(p);
+            Outcome::Value(vec![vec![w.re], vec![w.im]])
+        }),
+        Check {
+            function: "xsf::lambertw",
+            dataset: "lambertw_near",
+            expected: &[Expected {
+                finding: "268-xsf-lambertw",
+                points: expected::LAMBERTW_NEAR,
+            }],
+        }
+        .run(|p| complex(lambertw(p))),
+        Check {
+            function: "xsf::lambertw",
+            dataset: "lambertw0",
+            expected: &[],
+        }
+        .run(|p| real_lambertw(p, 0)),
+        Check {
+            function: "xsf::lambertw",
+            dataset: "lambertwm1",
+            expected: &[],
+        }
+        .run(|p| real_lambertw(p, -1)),
+        Check {
+            function: "xsf::polygamma",
+            dataset: "polygamma_negative",
+            expected: &[],
+        }
+        .run(polygamma),
+        Check {
+            function: "xsf::logsumexp",
+            dataset: "logsumexp_near_zero",
+            expected: &[],
+        }
+        .run(|p| Outcome::Value(vec![vec![xsf::logsumexp(&p.inputs["x"])]])),
     ];
     finish("xsf", &results);
 }

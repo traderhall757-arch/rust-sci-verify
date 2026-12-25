@@ -15,6 +15,9 @@ harness.workspace = true
 # default only adds Python interop); the release matches scirs2-stats and
 # scirs2-signal.
 scirs2-special = { version = "=0.6.6", default-features = false }
+# Exact pin, the version scirs2-special 0.6.6 resolves to: its complex
+# functions take and return `num_complex::Complex64`.
+num-complex = "=0.4.6"
 
 [package.metadata.rsv]
 # See scripts/check_api_tests.py.

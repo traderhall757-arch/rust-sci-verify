@@ -360,6 +360,7 @@ name = "check-scirs2-special"
 version = "0.1.0"
 dependencies = [
  "harness",
+ "num-complex",
  "scirs2-special",
 ]
 
