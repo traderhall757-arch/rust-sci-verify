@@ -619,6 +619,151 @@ def test_lambertw_grid_is_the_region_of_its_tolerance_reason():
 
 
 @pytest.mark.parametrize(
+    "x, y", [(0.1, -0.2), (1.0, -1.0), (-3.0, -0.5), (0.5, -5.0), (2.0, -1.35), (-3.24, -2.78)]
+)
+def test_faddeeva_lower_matches_kummer_function(x, y):
+    # As test_faddeeva_matches_kummer_function, below the real axis and next to
+    # two of the zeros.
+    with mpmath.workdps(150):
+        z = mpmath.mpc(x, y)
+        m = mpmath.hyp1f1(0.5, 1.5, z * z)
+        route = mpmath.exp(-z * z) * (1 + 2j * z / mpmath.sqrt(mpmath.pi) * m)
+    with mpmath.workdps(50):
+        (w,) = functions.FADDEEVA_LOWER.mpmath_fn(*mp(x, y))
+        assert close(w.real, route.real) and close(w.imag, route.imag)
+
+
+@pytest.mark.parametrize("x, y", [(5.0, -8.0), (1e3, -1e-300), (30.0, -30.0), (-100.0, -3.0)])
+def test_faddeeva_lower_matches_complex_erfc(x, y):
+    # exp(-z^2) erfc(-iz) directly, without the step to the upper half plane.
+    with mpmath.workdps(900):
+        z = mpmath.mpc(x, y)
+        direct = mpmath.exp(-z * z) * mpmath.erfc(-1j * z)
+    with mpmath.workdps(50):
+        (w,) = functions.FADDEEVA_LOWER.mpmath_fn(*mp(x, y))
+        assert close(w.real, direct.real) and close(w.imag, direct.imag)
+
+
+def test_faddeeva_zeros_are_the_first_five():
+    # Each listed point is within 1e-9 of a root of w, and the number of zeros
+    # with 0 < x < 4.3, -4 < y < 0 is five (the argument principle, w' = -2 z w + 2i /
+    # sqrt(pi), DLMF 7.10.2).
+    def w(z):
+        return functions._mp_faddeeva_lower(z.real, z.imag)[0]
+
+    with mpmath.workdps(20):
+        for x0, y0 in functions._FADDEEVA_ZEROS:
+            root = mpmath.findroot(w, mpmath.mpc(x0, y0))
+            assert abs(root - mpmath.mpc(x0, y0)) < 1e-9 and abs(w(root)) < 1e-15
+        corners = [mpmath.mpc(*c) for c in ((0.01, -4), (4.3, -4), (4.3, -0.01), (0.01, -0.01))]
+        path = [*corners, corners[0]]
+        turns = mpmath.mpf(0)
+        for a, b in itertools.pairwise(path):
+            steps = [w(a + (b - a) * mpmath.mpf(i) / 200) for i in range(201)]
+            turns += mpmath.fsum(mpmath.arg(q / p) for p, q in itertools.pairwise(steps))
+        assert round(float(turns / (2 * mpmath.pi)), 6) == 5
+
+
+def test_faddeeva_lower_loss_covers_a_double_evaluation():
+    # 2 exp(-z^2) - w(-z) in doubles, with the correctly rounded w(-z), stays
+    # within the loss computed for every grid point, which is at most 800 units of
+    # 2^-53, below the tolerance.
+    spec = functions.FADDEEVA_LOWER
+    assert functions._FADDEEVA_LOWER_LOSS * 2.0**-53 < spec.tolerance
+    points = _data_points("faddeeva_lower")
+    assert len(points) == len({p for p, _ in points}) == 1223
+    checked = 0
+    for (x, y), record in points:
+        assert y < 0 and y * y - x * x <= 709
+        exponent = (y - x) * (y + x)
+        if exponent < -745:  # exp(-z^2) is 0 in doubles
+            continue
+        true = complex(*record["mpmath"]["w"])
+        with mpmath.workdps(30):
+            w = complex(*(to_f64(v) for v in functions._mp_faddeeva(*mp(-x, -y))))
+        e = 2 * math.exp(exponent)
+        got = complex(e * math.cos(2 * x * y), -e * math.sin(2 * x * y)) - w
+        loss = functions._faddeeva_lower_loss(x, y)
+        assert loss <= functions._FADDEEVA_LOWER_LOSS
+        assert abs(got - true) <= loss * 2.0**-53 * abs(true), (x, y)
+        checked += 1
+    assert checked > 700
+    # The rule leaves out the closest points to a zero.
+    x0, y0 = functions._FADDEEVA_ZEROS[0]
+    assert functions._faddeeva_lower_loss(x0 + 0.001, y0) > functions._FADDEEVA_LOWER_LOSS
+
+
+def _lambertw_range(k, w):
+    """Whether w lies inside the range of W_k for k = -1, 0, 1 (Corless et al. 1996,
+    section 4): the ranges are separated by the curves xi = -eta cot(eta)."""
+    if k == -1:
+        return _lambertw_range(1, mpmath.conj(w))
+    xi, eta = w.real, w.imag
+    curve = -eta * mpmath.cot(eta)
+    if k == 0:
+        return abs(eta) < mpmath.pi and xi > curve
+    if eta <= mpmath.pi:
+        return eta > 0 and xi < curve
+    return eta <= 2 * mpmath.pi or (eta < 3 * mpmath.pi and xi > curve)
+
+
+def test_lambertw_near_satisfies_its_defining_equation_on_its_branch():
+    spec = functions.LAMBERTW_NEAR
+    with mpmath.workdps(30):
+        for k, x, y in spec.grid():
+            (w,) = spec.mpmath_fn(*mp(k, x, y))
+            z = mpmath.mpc(x, y)
+            assert abs(w * mpmath.exp(w) - z) <= abs(z) * mpmath.mpf(10) ** -13, (k, x, y)
+            if abs(y) < 1e-16:
+                # Closer to the edge of the range than 30 digits show: the same
+                # branch as at the distance 1e-16, which is on the same side.
+                side = mpmath.mpf("1e-16") * (1 if y > 0 else -1)
+                if y == 0 or abs(z) < 1e-14:  # inside the range, not near an edge
+                    assert k != 0 or abs(w) < 1e-13, (k, x, y)
+                    side = mpmath.mpf(y)
+                (moved,) = spec.mpmath_fn(mpmath.mpf(k), mpmath.mpf(x), side)
+                assert abs(moved - w) < 1e-6, (k, x, y)
+                w = moved if y != 0 and abs(z) >= 1e-14 else w
+                if abs(z) < 1e-14 and k != 0:
+                    # W_k is about L - log L with L = log z + 2 pi i k.
+                    big_l = mpmath.log(z) + 2j * mpmath.pi * k
+                    if k * (big_l.imag) > 1e-3:
+                        assert abs(w - (big_l - mpmath.log(big_l))) < 0.2, (k, x, y)
+                    continue
+                if k == 0 and abs(z) < 1e-14:
+                    continue
+            assert _lambertw_range(int(k), w), (k, x, y, w)
+
+
+@pytest.mark.parametrize("j", [4, 8, 12, 16])
+def test_lambertw_near_branch_point_matches_its_series(j):
+    # W = -1 + p - p^2/3 + 11 p^3/72 - 43 p^4/540 + ..., p = sqrt(2 (e z + 1)) for k = 0,
+    # and -sqrt for k = 1 below and k = -1 above the real axis (Corless et al., 4.22).
+    spec = functions.LAMBERTW_NEAR
+    d = mpmath.mpf(10) ** -j
+    for dx, dy in functions._LAMBERTW_NEAR_DIRECTIONS:
+        x, y = functions._neg_inv_e(dx * d), dy * float(f"1e-{j}")
+        for k in (0, -dy):
+            assert (float(k), x, y) in spec.grid()
+            with mpmath.workdps(60):
+                p = mpmath.sqrt(2 * (mpmath.e * mpmath.mpc(x, y) + 1)) * (1 if k == 0 else -1)
+                series = -1 + p - p**2 / 3 + 11 * p**3 / 72 - 43 * p**4 / 540
+                (w,) = spec.mpmath_fn(*mp(k, x, y))
+                assert abs(w - series) < abs(p) ** 5 / 10
+
+
+def test_lambertw_near_grid_is_what_lambertw_leaves_out():
+    grid = functions.LAMBERTW_NEAR.grid()
+    assert len(grid) == len(set(grid)) == 1910
+    assert not set(grid) & set(functions.LAMBERTW.grid())
+    with mpmath.workdps(30):
+        for k, x, y in grid:
+            assert y != 0 or x > 0
+            r = abs(mpmath.mpc(x, y))
+            assert (x < 0 and r <= mpmath.pi / 2) if k == 0 else r <= 3 * mpmath.pi
+
+
+@pytest.mark.parametrize(
     "a, b, exact",
     [
         # B(1, b) = 1/b (integrate the definition), also for b at both ends of the grid.
@@ -1173,6 +1318,39 @@ def test_logsumexp_loss_bound_holds_and_covers_a_double_evaluation():
         assert abs(got - true) <= (loss + 1) * 2.0**-53 * max(abs(true), 2.0**-1022), x
     # The rule leaves out a full cancellation: log 2 - 0.693...
     assert functions._logsumexp_loss((-math.log(2), -math.log(2))) > 1e6
+
+
+def test_logsumexp_near_zero_matches_the_log_of_the_sum():
+    spec = functions.LOGSUMEXP_NEAR_ZERO
+    grid = spec.grid()
+    assert len(grid) == len(set(grid)) == 286
+    # No point is judged by both rules, and all of these cancel.
+    assert not set(grid) & set(functions.LOGSUMEXP.grid())
+    for (x,) in grid:
+        assert functions._logsumexp_loss(x) > functions._LOGSUMEXP_LOSS
+        with mpmath.workdps(200):
+            route = mpmath.log(mpmath.fsum(mpmath.exp(mpmath.mpf(v)) for v in x))
+        with mpmath.workdps(50):
+            (y,) = spec.mpmath_fn([mpmath.mpf(v) for v in x])
+            assert abs(y - route) <= abs(route) * mpmath.mpf(10) ** -20, x
+        (scale,) = spec.scale_fn(x)["y"]
+        assert scale == max(-v for v in x) and abs(route) < scale / 50
+
+
+def test_logsumexp_near_zero_loss_bound_holds_and_covers_a_double_evaluation():
+    # The tolerance reason: a sound evaluation is within 200 units of 2^-53 of the
+    # largest |x_i|, and a plain double evaluation stays within its bound.
+    spec = functions.LOGSUMEXP_NEAR_ZERO
+    for (x,) in spec.grid():
+        loss = functions._logsumexp_near_zero_loss(x)
+        assert loss <= 200
+        top = max(x)
+        m = x.count(top)
+        s = sum(math.exp(v - top) for v in x if v != top)
+        got = (math.log1p(s / m) + math.log(m)) + top
+        with mpmath.workdps(50):
+            true = to_f64(spec.mpmath_fn([mpmath.mpf(v) for v in x])[0])
+        assert abs(got - true) <= (loss + 1) * 2.0**-53 * max(-v for v in x), x
 
 
 def test_comb_matches_pascal_and_the_product():
@@ -4491,6 +4669,78 @@ def test_gammaln_reflection_amplification_matches_the_tolerance_reason():
     assert functions.GAMMALN.tolerance >= 2.5 * worst * 2.0**-53
 
 
+def _log_gamma_by_shift(z):
+    # The recurrence to z + 80 and Stirling's series there (DLMF 5.5.1, 5.11.1): the
+    # principal logarithms of z + k add up to the principal branch off the cut.
+    shifted = z + 80
+    series = mpmath.fsum(
+        mpmath.bernoulli(2 * j) / (2 * j * (2 * j - 1) * shifted ** (2 * j - 1))
+        for j in range(1, 40)
+    )
+    stirling = (shifted - 0.5) * mpmath.log(shifted) - shifted + mpmath.log(2 * mpmath.pi) / 2
+    return stirling + series - mpmath.fsum(mpmath.log(z + k) for k in range(80))
+
+
+def test_loggamma_complex_matches_the_recurrence_and_stirling():
+    checked = 0
+    for x, y in functions.LOGGAMMA_COMPLEX.grid():
+        if not (-30 < x < 1e6 and 1e-20 <= abs(y) <= 1e6) or checked % 3:
+            checked += -30 < x < 1e6 and 1e-20 <= abs(y) <= 1e6
+            continue
+        checked += 1
+        with mpmath.workdps(90):
+            route = _log_gamma_by_shift(mpmath.mpc(x, y))
+        with mpmath.workdps(50):
+            (w,) = functions.LOGGAMMA_COMPLEX.mpmath_fn(*mp(x, y))
+            assert abs(w - route) <= abs(route) * mpmath.mpf(10) ** -35, (x, y)
+    assert checked > 900
+
+
+@pytest.mark.parametrize("x, y", [(-1e10, 0.5), (-1000000.75, -1e-5), (-1e20, 3.0), (-100.5, 7.0)])
+def test_loggamma_complex_matches_mpmath_far_left(x, y):
+    # mpmath's own loggamma, whose reflection works differently, with enough digits
+    # for the fraction of a large x.
+    with mpmath.workdps(120):
+        direct = mpmath.loggamma(mpmath.mpc(x, y))
+    with mpmath.workdps(50):
+        (w,) = functions.LOGGAMMA_COMPLEX.mpmath_fn(*mp(x, y))
+        assert close(w.real, direct.real) and close(w.imag, direct.imag)
+
+
+def test_loggamma_complex_next_to_its_zeros_and_poles():
+    # log Gamma(1 + d) = -gamma d + zeta(2) d^2/2 - ..., log Gamma(2 + d) = log(1 + d) +
+    # log Gamma(1 + d) (DLMF 5.7.3), and -log(d) - gamma d + ... at the pole 0.
+    d = mpmath.mpc(1e-10, -1e-10)
+    with mpmath.workdps(60):
+        one = -mpmath.euler * d + mpmath.fsum(mpmath.zeta(k) * (-d) ** k / k for k in range(2, 8))
+        for centre, route in ((1, one), (2, one + mpmath.log1p(d)), (0, one - mpmath.log(d))):
+            z = centre + d
+            (w,) = functions.LOGGAMMA_COMPLEX.mpmath_fn(z.real, z.imag)
+            assert abs(w - route) <= abs(route) * mpmath.mpf(10) ** -40
+
+
+def test_loggamma_complex_is_zero_only_at_one_and_two():
+    # On a dense sample away from the two zeros |log Gamma| stays above 0.05.
+    with mpmath.workdps(20):
+        for i in range(-40, 80):
+            for j in range(60):
+                x, y = i / 8, j / 8
+                if (y == 0 and x <= 0) or min(math.hypot(x - 1, y), math.hypot(x - 2, y)) < 0.2:
+                    continue
+                assert abs(functions._mp_loggamma_complex(*mp(x, y))[0]) > 0.05, (x, y)
+
+
+def test_loggamma_complex_amplification_and_grid():
+    spec = functions.LOGGAMMA_COMPLEX
+    grid = spec.grid()
+    assert len(grid) == len(set(grid)) == 2120
+    assert all(y != 0 or x > 0 for x, y in grid)
+    assert {(x, -y) for x, y in grid} == set(grid)
+    with mpmath.workdps(30):
+        worst = max(functions.loggamma_reflection_amplification(x, y) for x, y in grid if x < 0.5)
+    assert 2 < worst < 3
+
+
 def test_gammaln_overflows_where_the_grid_description_says():
     # log Gamma(x) = 1.797e308 at x of about 2.553e305.
     data = Path(__file__).resolve().parent.parent / "data" / "gammaln.jsonl"
@@ -4810,6 +5060,84 @@ def test_polygamma_grid_and_tags():
     # The points of draft finding 141's table are on the grid.
     assert {(100.0, 7175.0), (50.0, 1e7), (170.0, 1e3), (50.0, 1e6), (10.0, 2e31)} <= set(grid)
     assert {(171.0, 11.0), (171.0, 200.0), (200.0, 6.0)} <= set(grid)
+
+
+def _polygamma_by_recurrence(n, x):
+    # psi^(n)(x) = psi^(n)(x + N) - (-1)^n n! sum of 1/(x + k)^(n+1), k < N (DLMF 5.15.5).
+    steps = int(mpmath.ceil(-x)) + 5
+    low = mpmath.fsum(1 / (x + k) ** (n + 1) for k in range(steps))
+    return mpmath.polygamma(n, x + steps) - (-1) ** n * mpmath.factorial(n) * low
+
+
+def test_polygamma_negative_matches_the_recurrence():
+    spec = functions.POLYGAMMA_NEGATIVE
+    checked = 0
+    for n, x in spec.grid():
+        if spec.input_tags(n, x) or x < -31:
+            continue
+        with mpmath.workdps(80):
+            route = _polygamma_by_recurrence(int(n), mpmath.mpf(x))
+        with mpmath.workdps(50):
+            assert close(spec.mpmath_fn(*mp(n, x)), route), (n, x)
+        checked += 1
+    assert checked > 900
+
+
+@pytest.mark.parametrize("n, x", [(2, -999.75), (3, -99999.5), (20, -99999.25), (171, -999.9)])
+def test_polygamma_negative_matches_hurwitz_zeta_far_left(n, x):
+    # The defining sum split at the pole nearest x: two differences of Hurwitz zeta values.
+    with mpmath.workdps(60):
+        xm, steps = mpmath.mpf(x), math.floor(-x) + 1
+        below = mpmath.zeta(n + 1, -xm - (steps - 1)) - mpmath.zeta(n + 1, 1 - xm)
+        total = mpmath.zeta(n + 1, xm + steps) + (-1) ** (n + 1) * below
+        route = (-1) ** (n + 1) * mpmath.factorial(n) * total
+    with mpmath.workdps(50):
+        assert close(functions.POLYGAMMA_NEGATIVE.mpmath_fn(*mp(n, x)), route)
+
+
+def test_cot_derivative_matches_numerical_differentiation():
+    with mpmath.workdps(60):
+        u = mpmath.mpf("0.7")
+        for n in range(6):
+            c = mpmath.cot(u)
+            got = mpmath.fsum(a * c**j for j, a in enumerate(functions._cot_derivative(n)))
+            assert close(got, mpmath.diff(mpmath.cot, u, n), digits=20)
+
+
+@pytest.mark.parametrize("n", [2, 4, 10, 50, 170])
+@pytest.mark.parametrize("m", [1, 3, 30])
+def test_polygamma_points_next_to_a_zero_are_within_a_thousandth(n, m):
+    # Between the poles -m and 1 - m psi^(n) has a zero for even n. The rule leaves out the
+    # points up to (n + 3) / (1600 (n + 1)) away from it, and none further than 0.0011.
+    with mpmath.workdps(80):
+        half = mpmath.mpf(0.5) - m
+        zero = mpmath.findroot(
+            lambda x: _polygamma_by_recurrence(n, x) / _polygamma_by_recurrence(n + 1, half),
+            (half - mpmath.mpf("1e-3"), half + mpmath.mpf("1e-3")),
+            solver="anderson",
+        )
+    reach = (n + 3) / (1600 * (n + 1))
+    for side in (-1, 1):
+        assert functions._polygamma_next_to_zero(n, float(zero + side * 0.9 * reach))
+        assert not functions._polygamma_next_to_zero(n, float(zero + side * 1.1 * reach))
+        assert not functions._polygamma_next_to_zero(n + 1, float(zero + side * 0.1 * reach))
+    assert reach * 1.1 < 0.0012
+
+
+def test_polygamma_negative_grid_leaves_out_what_its_description_says():
+    spec = functions.POLYGAMMA_NEGATIVE
+    grid = set(spec.grid())
+    assert len(spec.grid()) == len(grid) == 1576
+    orders, starts = functions._POLYGAMMA_NEGATIVE_N, functions._POLYGAMMA_NEGATIVE_M
+    every = {
+        (float(n), -m + f) for n in orders for m in starts for f in functions._POLYGAMMA_NEGATIVE_F
+    }
+    left_out = every - grid
+    assert len(left_out) == 120 and all(n % 2 == 0 for n, _ in left_out)
+    assert {(n, x) for n, x in grid if n % 2 == 0 and x % 1 == 0.5} == {(2, -0.5), (2, -1.5)}
+    assert all(abs(x % 1 - 0.5) < 0.0011 for _, x in left_out)
+    assert {n for n, x in left_out if x % 1 != 0.5} == {2.0, 4.0}
+    assert spec.input_tags(2.0, -3.0) == [POLE] and spec.input_tags(2.0, -3.5) == []
 
 
 def test_polygamma_grids_and_poles():

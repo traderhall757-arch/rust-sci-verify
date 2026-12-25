@@ -1145,6 +1145,12 @@ fn scirs2_stats_matches_reference() {
             expected: &[Expected { finding: "246-scirs2-stats-default-ppf", points: expected::RV_CONTINUOUS_PPF }],
         }
         .run(user_quantile),
+        Check {
+            function: "scirs2_stats::bayesian::smc_model_comparison::logsumexp",
+            dataset: "logsumexp_near_zero",
+            expected: &[],
+        }
+        .run(|p| Outcome::Value(vec![vec![scirs2_stats::bayesian::smc_model_comparison::logsumexp(&p.inputs["x"])]])),
     ];
     finish("scirs2-stats", &results);
 }

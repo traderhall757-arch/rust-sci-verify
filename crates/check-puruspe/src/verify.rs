@@ -158,6 +158,36 @@ fn puruspe_matches_reference() {
             Outcome::Value(vec![vec![re], vec![im]])
         }),
         Check {
+            function: "puruspe::lambert_w",
+            dataset: "lambertw_near",
+            expected: &[Expected {
+                finding: "263-puruspe-lambert_w-branches",
+                points: expected::LAMBERT_W_NEAR,
+            }],
+        }
+        .run(|p| {
+            let (re, im) = puruspe::lambert_w(p.scalar("k") as i32, p.scalar("x"), p.scalar("y"));
+            Outcome::Value(vec![vec![re, im]])
+        }),
+        Check {
+            function: "puruspe::faddeeva",
+            dataset: "faddeeva_lower",
+            expected: &[
+                Expected {
+                    finding: "062-puruspe-faddeeva",
+                    points: expected::FADDEEVA_LOWER,
+                },
+                Expected {
+                    finding: "061-puruspe-dawson",
+                    points: expected::FADDEEVA_LOWER_DAWSON,
+                },
+            ],
+        }
+        .run(|p| {
+            let (re, im) = puruspe::faddeeva(p.scalar("x"), p.scalar("y"));
+            Outcome::Value(vec![vec![re, im]])
+        }),
+        Check {
             function: "puruspe::erfc",
             dataset: "erfc",
             expected: &[],

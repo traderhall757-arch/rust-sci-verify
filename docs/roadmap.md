@@ -188,10 +188,11 @@ both "Go with your picks"; `docs/status.md`, "Decisions recorded"). After part 1
 this order. The parts that change how points are judged (118 and 119) write it
 into `docs/conventions.md` as a "Checks changed" item of their own PR.
 
-- **118:** functions next to their zeros (questions 1 and 2): `wofz` in the
+- **118** (done): functions next to their zeros (questions 1 and 2): `wofz` in the
   lower half plane, complex `loggamma` and `lambert_w` near its branch point,
   judged as one complex number; `polygamma` at negative x without the points
-  right beside its zeros; `logsumexp` near 0, judged against its largest input
+  right beside its zeros; `logsumexp` near 0, judged against its largest input. New findings 263 to 269: `lambert_w`
+  of puruspe and scirs2-special can return another branch, and scirs2-special's Faddeeva function is wrong from |z| = 4
 - **119:** a dataset for the resampler of rubato (question 3, draft finding
   098), with a limit from its filter's documented accuracy
 - **120:** less used crates, one only where every crate checked so far is wrong

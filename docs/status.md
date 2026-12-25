@@ -3703,6 +3703,23 @@ _Updated at the end of every session. Start here._
   | `ellip` of even order (252) and even windows of `savgol_filter` (part 113) | leave it: a convention that its source explains, and an error instead of a wrong value |
   | a welch-sde documentation test that aborts on Rust 1.97 | leave it: a chart crate's fault, the same without the patch |
 
+- **Milestone 13, the owner's answers of 2026-12-24** (parts 118 to 125, one at a time, each merging its own PR):
+  - **Part 118** ([PR #152](https://github.com/traderhall757-arch/rust-sci-verify/pull/152)): functions next to their zeros, by the answers to questions 1 and 2, which are rules now (`docs/conventions.md`, "Next to a zero"). **Five datasets, 7,115 points, all with tolerance 1e-13:**
+    `faddeeva_lower` (1,223: `wofz` below the real axis), `loggamma_complex` (2,120) and `lambertw_near` (1,910: around -1/e and 0, where `lambertw` has no points), each judged as one complex number; `polygamma_negative`
+    (1,576: x <= 0, orders 2 to 200, 398 overflow, 64 poles; of its x values 120 are left out as right next to a zero, 106 of them exactly halfway between two poles); `logsumexp_near_zero` (286: log-probabilities that add up to almost 1, judged against
+    the largest input). **The rule for "right next to a zero"** comes from the defining sum: (n + 3) times how much its terms cancel is above 800, which is a distance of 0.001 or less. **No point that was judged before is judged more
+    loosely:** the old datasets keep their rules, and no point is in two (tested). **mpmath routes** are tested against Kummer's function, `mpmath.erfc` at 900 digits, the argument principle (the first five zeros of w), the
+    equation and range of each Lambert W branch at every point, the recurrence with Stirling's series, Hurwitz zeta and direct sums.
+    **Crates:** xsf 0.8.0 right at 7,091 of 7,115 (14 of `lambertw_near`, 10 of `loggamma_complex`); scirs2-special 0.6.6 wrong at 710, 66, 929, 0 and 0 of the five in the order above; puruspe 0.4.4 wrong at 360 of `faddeeva_lower` and 179 of
+    `lambertw_near`; scirs2-stats 0.6.6 `logsumexp` right. SciPy 1.18.1 is wrong at 130 of `lambertw_near` and 10 of `loggamma_complex`. Lambert W and Faddeeva functions that had no check yet are now also checked on the older datasets: special `lambert_w0` and `lambert_wm1` (131 wrong),
+    xsf `lambertw` (40 wrong), scirs2-special `lambert_w`, `lambert_w_real` and `faddeeva_complex` (733, 155 and 1,477 wrong).
+    **Findings, all approved:** 263 (high: puruspe `lambert_w` returns W_0 for k = 1 just below the real axis up to x = 0.63, loses digits next to -1/e, NaN for tiny z), 264 (high: special `lambert_w0`, the same code as finding 063), 265 (high: scirs2-special
+    `lambert_w` returns W_1 for k = -1 below the real axis next to -1/e, and stops too early), 266 (high: scirs2-special `faddeeva_complex` has few or no digits from |z| = 4, NaN from 27), 267 (low: scirs2-special `loggamma_complex` next to its zeros at 1 and 2), 268 (medium by
+    answer 10: xsf `lambertw`, imaginary part 3 times too large where y / x^2 underflows), 269 (low: xsf complex `loggamma` for a subnormal imaginary part next to a pole). 061 and 062 now cover the lower half plane.
+    **Off the grid** (seeds 11800 to 11810): about 48,000 points; no failure outside the ranges that the findings give, and none of xsf's `wofz`, `polygamma` or `logsumexp`. **Gap total 914.6 to 917.6:** `loggamma` 0 to 3.0 (269); no other row moved. **Left open:** branches |k| >= 2 and
+    the branch cuts themselves (no rule is missing, no row asks); `polygamma` right next to its zeros, where SciPy is far off (psi^(10)(-999.5) by a factor of 3.6e17) and xsf and scirs2-special are right at the 6 points tried. The crates
+    logaddexp and logsumexp are for part 120. No patch was written and nothing went to any other project; next finding number 270, next question 27.
+
 ## Next
 
 1. **Milestones 5 and 6 are done** (owner's go-ahead 2026-12-10: run
@@ -3787,9 +3804,9 @@ _Updated at the end of every session. Start here._
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
-     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; the owner picked its rules on 2026-12-25 (questions 18 to 24, "Decisions recorded"). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so are part 148 (the weekly full mutation run) and part 117, the wrap-up of Milestone 12 (see above, "Milestone 12 in sum"). Part 149 (the mutants that don't compile) is **done**. **Next:** part 118, the first of
+     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; the owner picked its rules on 2026-12-25 (questions 18 to 24, "Decisions recorded"). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so are part 148 (the weekly full mutation run) and part 117, the wrap-up of Milestone 12 (see above, "Milestone 12 in sum"). Part 149 (the mutants that don't compile) is **done**. Part 118, the first of
      Milestone 13 (parts 118 to 125, from the
-     owner's answers of 2026-12-24), then Milestones 14 (parts 126 to
+     owner's answers of 2026-12-24), is **done** too. **Next:** part 119 (rubato's resampler), the rest of Milestone 13, then Milestones 14 (parts 126 to
      135, with part 150 before part 131) and 15 (parts 136 to 142).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
@@ -3819,16 +3836,10 @@ _Updated at the end of every session. Start here._
      point. Done for Poisson, Geometric and NegativeBinomial (finding 069);
      every later
      distribution with an unbounded support includes q = 1 the same way.
-   - Optional: complex `lambert_w` outside that region (around the branch
-     point -1/e, |z| < 3 pi on branches +-1, branches |k| >= 2, the branch
-     cut). As for `faddeeva` below the real axis, the parts pass through
-     zeros there, so it needs a decision on how to judge those points (a
-     change to the conventions), which the owner makes.
-   - Optional: `faddeeva` in the lower half plane. Both parts of w pass
-     through zeros there, so a relative error per part is not a fair
-     standard near them; it needs a decision on how to judge those points
-     (for example the error relative to |w|), which would be a change to
-     the conventions, so the owner decides.
+   - Done in part 118, by the owner's answer to question 1: complex
+     `lambert_w` around the branch point (`lambertw_near`) and `faddeeva` in the
+     lower half plane (`faddeeva_lower`). Optional: branches |k| >= 2 and the
+     values on the branch cut.
    - Done from that decision: every remaining distribution, the last
      being `Multinomial` (part 54). The default discrete
      `inverse_cdf` of finding 066 is shared by every discrete distribution
@@ -3940,18 +3951,19 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 27.
   helps `gammp`) becomes a later milestone, after Milestone 4.
 - **Questions 1 to 8 answered** (owner, 2026-12-24: "Go with your picks", to the
   suggestions in part 102's list). Work that follows from them is Milestone 13 in
-  `docs/roadmap.md`, parts 118 to 123, after part 117. Until those parts are
-  done, the points named in 1 to 3 stay left out.
+  `docs/roadmap.md`, parts 118 to 123, after part 117. Until part 119 is
+  done, the points named in 3 stay left out.
   1. **Next to a zero of a complex or oscillating function:** `wofz` in the
      lower half plane, `loggamma` and `lambert_w` near its branch point are judged
      as one complex number (the distance to the true value divided by its size), as
      arrays are. `polygamma` at negative x is judged strictly, with only the
-     points right next to a zero left out. A conventions change, in part 118.
+     points right next to a zero left out. A conventions change, **in force since part 118**
+     (`docs/conventions.md`, "Next to a zero").
   2. **Real results that cancel to almost 0:** `logsumexp`, and only it, is judged
      against the size of its largest input (the mistake divided by the largest of
      |a|, |b|, ...). The log densities of gamma, chi-squared and beta and the
-     skewness of nearly symmetric data stay left out. A conventions change, in
-     part 118.
+     skewness of nearly symmetric data stay left out. A conventions change,
+     **in force since part 118**.
   3. **rubato's resampler** gets a dataset with a limit from its filter's
      documented accuracy, never from rubato's own results, so that draft finding
      098 can be settled. A conventions change, in part 119.
@@ -4051,7 +4063,7 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 27.
   `digamma` and `trigamma` about 3 s together; `beta_cdf` and `beta_sf`
   about 17 s together; `f_cdf` and `f_sf` about 23 s together, `f_ppf`
   about 6 minutes; the three `expon` datasets about 3 s; `chi_ppf` about
-  15 s and `chi_cdf` + `chi_sf` about 1 s; the three `weibull` datasets under 1 s; the three `gumbel` datasets about 1 s; the three `laplace` datasets about 1 s; the three `levy` datasets about 1 s; `mannwhitneyu` under 1 s; `fisher_exact` about 2 s; `ks_1samp` about 8 s; `ks_2samp` under 1 s; `anderson` under 1 s; `erf` and `erfinv` under 1 s each; `faddeeva` about 11 s; `lambertw0` and `lambertwm1` under 1 s, `lambertw` about 8 s;
+  15 s and `chi_cdf` + `chi_sf` about 1 s; the three `weibull` datasets under 1 s; the three `gumbel` datasets about 1 s; the three `laplace` datasets about 1 s; the three `levy` datasets about 1 s; `mannwhitneyu` under 1 s; `fisher_exact` about 2 s; `ks_1samp` about 8 s; `ks_2samp` under 1 s; `anderson` under 1 s; `erf` and `erfinv` under 1 s each; `faddeeva` about 11 s, `faddeeva_lower` about 40 s, `loggamma_complex`, `lambertw_near` and `polygamma_negative` about 4 to 12 s each, `logsumexp_near_zero` under 1 s; `lambertw0` and `lambertwm1` under 1 s, `lambertw` about 8 s;
   `poisson_pmf` and `poisson_logpmf` under 1 s each, `poisson_cdf` +
   `poisson_sf` about 33 s, `poisson_ppf` about 1.7 minutes (with p = 1);
   `binom_pmf` and `binom_logpmf` under 1 s each, `binom_cdf` + `binom_sf`

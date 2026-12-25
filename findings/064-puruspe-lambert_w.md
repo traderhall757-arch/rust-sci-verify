@@ -95,7 +95,8 @@ scaling z and w e^w down before the step) would avoid the overflow.
 |k| >= 2, the branch cut, and the parts of the plane where a part of W
 changes sign (around the branch point -1/e, and for |z| < 3 pi on
 branches +-1), where judging each part by its relative error needs a
-decision on the conventions.
+decision on the conventions. Part 118 (2026-12-25) covers the last of these with
+the dataset `lambertw_near`: finding 263.
 
 **Checklist** (findings/README.md):
 

@@ -184,7 +184,14 @@ group 3 points.
 - The absolute error of the small part is not small next to |w| either:
   at (1e10, 1) the true |w| is 5.6e-11 and the real part is off by 4.5e-7
   (by about 2.5e-16 with the true Dawson integral, still 4e-6 of |w|).
-- The lower half plane y < 0 is not in the dataset (both parts of w pass
-  through zeros there, see the tolerance reason). The same two branches
-  serve it (they test |y| and |x|, not the sign of y), so the same loss is
-  expected there; it was not measured.
+- **The lower half plane** (part 118, 2026-12-25). `faddeeva_lower` (1,223
+  points, y < 0) judges w as one complex number, so a tiny real part that is
+  wrong counts only when its error is large next to |w|. 360 points fail,
+  every one next to the real axis (|y| < 1e-8 |x|): 318 only because of
+  `dawson` (finding 061; list `FADDEEVA_LOWER_DAWSON`), and 42 because of group 1
+  above (list `FADDEEVA_LOWER`), where 2y (x Im w(x) - 1/sqrt(pi)) carries an
+  error of about |y| 1e-16 against |w| = 1/(sqrt(pi) |x|), so by that
+  estimate from |x y| of a few hundred on (on the grid from 1e8). For example `faddeeva(1e10, -0.1)` has the real part 4.5e-8 where
+  |w| is 5.6e-11. Group 2 has no failure by this measure. Off the grid (Python
+  `random.Random(11800)`, 2,200 points): 825 fail, all with |y| < 1e-8 |x|, 825 of
+  856 there and none of the other 1,344. SciPy and xsf 0.8.0 fail none.

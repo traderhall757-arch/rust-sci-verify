@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use harness::{Check, Expected, Outcome, finish};
-use special::{Beta, Elliptic, Gamma};
+use special::{Beta, Elliptic, Gamma, LambertW as _};
 
 use crate::expected;
 
@@ -161,6 +161,24 @@ fn special_matches_reference() {
             expected: &[],
         }
         .run(|p| Outcome::scalar(p.scalar("m").elliptic_k())),
+        Check {
+            function: "special::LambertW::lambert_w0",
+            dataset: "lambertw0",
+            expected: &[Expected {
+                finding: "264-special-lambert_w0",
+                points: expected::LAMBERT_W0,
+            }],
+        }
+        .run(|p| Outcome::scalar(p.scalar("x").lambert_w0())),
+        Check {
+            function: "special::LambertW::lambert_wm1",
+            dataset: "lambertwm1",
+            expected: &[Expected {
+                finding: "264-special-lambert_w0",
+                points: expected::LAMBERT_WM1,
+            }],
+        }
+        .run(|p| Outcome::scalar(p.scalar("x").lambert_wm1())),
     ];
     finish("special", &results);
 }
