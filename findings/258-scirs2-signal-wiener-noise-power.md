@@ -3,7 +3,7 @@
 - **Crate / version:** scirs2-signal 0.6.6 (`wiener::{wiener_filter, wiener_filter_freq, iterative_wiener_filter,
   spectral_subtraction}`)
 - **Severity:** high (silently wrong: the filter returns almost exactly its input)
-- **Status:** approved (Claude, checklist complete, 2026-12-25; found in part 146 while fixing finding 091 in the same functions). **Not fixed.**
+- **Status:** approved (Claude, checklist complete, 2026-12-25; found in part 146 while fixing finding 091 in the same functions). **Not fixed;** planned for part 150.
 - **Affected inputs:** every signal; the longer it is, the less is filtered.
 
 ## Reproduction
