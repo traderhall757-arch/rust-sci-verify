@@ -2333,10 +2333,10 @@ Part 110 (Milestone 11's wrap-up) built datasets for the rows of step 4 that par
 | 106 | roots, antiderivatives, derivatives of `PchipInterpolator`, several curves at once, NaN | open: the crates have no counterpart, or no row asks |
 | 107 | smoothing splines, `splprep`, `make_interp_spline` | done ("Part 107" above, with what it leaves out); splinify's own check is part 125 |
 | 108 | lattices with a z that is no plane, points outside the hull, `rescale`, weights | open: several answers are equally right, or the crate has no such option |
-| 109 | the estimated Box-Cox lambda | waits for question 24 (the proposal of part 116) |
+| 109 | the estimated Box-Cox lambda | part 137, by the rule of question 24 (part 116; picked 2026-12-25) |
 | 109 | SciPy's own bandwidth, weights, correlated data, three dimensions; more than 30 rows | open: no crate has SciPy's rule or turns the kernel; the size limit keeps the lists small |
-| 110 | cubic `griddata` | waits for question 24 (the proposal of part 116): the crate fixes the accuracy of its iteration at 1e-6 and offers no way to ask for more |
-| 110 | linear programs with sizes near a solver's own accuracy, whole-number variables, `linprog`, `nnls` | wait for question 24 (the proposal of part 116): they turn on where a solver stops |
+| 110 | cubic `griddata` | part 140, by the rule of question 24 (part 116; picked 2026-12-25): the crate fixes the accuracy of its iteration at 1e-6 and offers no way to ask for more |
+| 110 | linear programs with sizes near a solver's own accuracy, whole-number variables, `linprog`, `nnls` | part 140, by the rule of question 24 (part 116; picked 2026-12-25): they turn on where a solver stops |
 | 110 | integrals of B-splines beyond the knots, points outside the hull, equally near points, p = 1/2 for the user's quantiles | open: no row asks, or several answers are right; at p = 1/2 the logistic quantile is 0, for which no relative accuracy can be asked |
 | 110 | the default `sf` of statrs and scirs2-stats, 1 - F | open: it loses the upper tail by design, and both crates let the user write a better one |
 

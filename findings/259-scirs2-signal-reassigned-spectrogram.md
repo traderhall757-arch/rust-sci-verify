@@ -2,7 +2,7 @@
 
 - **Crate / version:** scirs2-signal 0.6.6 (`time_frequency::reassigned_spectrogram`)
 - **Severity:** high (silently wrong: a tone of 20.5 Hz is moved to -47 Hz)
-- **Status:** approved (Claude, checklist complete, 2026-12-25; found in part 146 while fixing finding 091 in the same file). **Not fixed.**
+- **Status:** approved (Claude, checklist complete, 2026-12-25; found in part 146 while fixing finding 091 in the same file). **Not fixed;** planned for part 150.
 - **Affected inputs:** the reassigned frequencies and times of every signal, and the distribution made from them. The plain
   spectrogram that is returned with them (`original`) is right.
 

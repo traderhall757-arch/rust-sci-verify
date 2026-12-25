@@ -162,7 +162,7 @@ crate's authors (rule 8 in `CLAUDE.md`).
 - **144** (done): the weekly job tries the newest release of every checked crate, also of the 9 that it
   skipped (sci-rs, statrs, good_lp, numeris and five scirs2 crates), and goes on when one does not build
 - **145** (done): sci-rs `zscore` (106), in the sci-rs patch, with `mean`, `variance`, `stdev` and `autocorr`, which had the same fault
-- **116** (done; the rules wait for the owner): a proposal of judging rules for solvers and random draws (with the
+- **116** (done; the owner picked the rules on 2026-12-25): a proposal of judging rules for solvers and random draws (with the
   estimated Box-Cox lambda, question 15, and cubic `griddata`): `docs/solver-random-rule-proposal.md`, questions 18 to 24
 - **146** (done): what was left of finding 091 in the scirs2-signal patch: of 15 other files that call a transform without a length, the
   fault reaches results in two (Wiener filters, time-frequency), and in a third with a kernel made by hand; with it the frequencies of the Wigner-Ville
@@ -173,6 +173,9 @@ crate's authors (rule 8 in `CLAUDE.md`).
   missed are caught or excluded with a reason
 - **117** (done): wrap-up, with the small leftovers (`rmssd`, `median`, the length of windowfunctions's iterator), two new bugs found on the way and fixed (261 sci-rs `autocorr_fast32`,
   262 scirs2-signal `group_delay`), and fixed seeds for the upstream tests. `docs/status.md`, "Milestone 12 in sum"
+
+- **149:** the mutants that don't compile only because of our lint settings, tried with `--cap-lints` in the weekly and the pull-request job
+  (owner, 2026-12-25: "Add the mutation card"); runs right after part 117 and before part 118
 
 Parts 143 to 145 are cards that the owner approved on 2026-12-24 ("Yes to all three"). They have later
 numbers because the parts up to 142 were numbered already; they run after part 115 and before
@@ -216,6 +219,8 @@ patches are held and unsent (rule 8).
 - **128:** statrs, hypothesis tests, gamma functions and ranks
 - **129:** scirs2-stats, correlations and tests
 - **130:** scirs2-stats, the rest
+- **150:** scirs2-signal, what is left: the Wiener filter and spectral subtraction (258), `reassigned_spectrogram` (259) and `bicoherence` (260), each
+  by a published definition that the part names (owner, 2026-12-25: "Add this card"); runs after part 130 and before part 131
 - **131:** the other scirs2 crates
 - **132:** anofox-statistics and cdflib
 - **133:** puruspe and special, what is left
@@ -223,8 +228,9 @@ patches are held and unsent (rule 8).
 - **135:** wrap-up
 
 **Milestone 15: solvers, random draws and new functions** (owner, 2026-12-24;
-steps 5 and 6). Parts 136 to 139 wait until the owner has picked the rules that
-part 116 proposes.
+steps 5 and 6). Parts 136 to 140 no longer wait: the owner picked all seven rules that
+part 116 suggested on 2026-12-25 (`docs/status.md`, "Decisions recorded", 18 to 24). Each rule goes into
+`docs/conventions.md` as a "Checks changed" item in the first part that uses it.
 
 - **136:** ODE solvers
 - **137:** minimizers
@@ -235,10 +241,9 @@ part 116 proposes.
   `norm.expect`, `chi2.expect`
 - **142:** wrap-up
 
-The signal fixes come before step 5 (solvers and random draws), because step 5
-cannot start until the owner has chosen the judging rules that part 116
-proposes. Step 6 (missing special functions) stays last. Open decisions are
-collected in `docs/status.md`, "Questions for the owner" (18 to 24 are open since part 116, 25 and 26 since part 117; the next number is 27).
+The signal fixes came before step 5 (solvers and random draws), because step 5
+needed the judging rules that part 116 proposed. Step 6 (missing special functions) stays last. Open decisions are
+collected in `docs/status.md`, "Questions for the owner" (none is open; the next number is 27).
 
 ## Phase C: special functions
 

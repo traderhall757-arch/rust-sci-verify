@@ -3650,7 +3650,8 @@ _Updated at the end of every session. Start here._
     within 0.2, which a right generator misses about once in 7,400 runs (108 of 800,000 simulated), and it did on `main` on 2026-12-25. The upstream tests get fixed seeds now, from a small library in front of `getrandom`
     (`docs/guardrails.md`, "Random numbers in the upstream tests"): the same tests with the same limits, and the same numbers in every run. **Checked against each other:** 262 findings, 40 reports, the gap map and the roadmap. Corrected: a link to
     finding 034 in puruspe-fix, the list of the crate's copies of I0 in finding 092, and `README.md`, which listed 3 of the 31 crates and said that the owner merges. All nine patches apply to the release that they name, and each is still the
-    newest on crates.io. No dataset, tolerance, convention or gap changed (total 914.6). Nothing went to any other project; next finding number 263, next question 27.
+    newest on crates.io. No dataset, tolerance, convention or gap changed (total 914.6). A second pull request, [#150](https://github.com/traderhall757-arch/rust-sci-verify/pull/150), records the owner's answers to questions 18 to 26, which came
+    just after the first was merged. Nothing went to any other project; next finding number 263, next question 27.
 
   **Milestone 12 in sum** (parts 111 to 117 and 143 to 148, PRs #136 to #149; two of them for part 111):
   seven new held patches with their fix crates, for sci-rs, scirs2-signal, find_peaks, windowfunctions, butterworth, welch-sde and scirs2-stats. With
@@ -3680,12 +3681,12 @@ _Updated at the end of every session. Start here._
 
   | Left open | Suggestion |
   |---|---|
-  | 258 (Wiener filter, spectral subtraction), 259 (`reassigned_spectrogram`) and 260 (`bicoherence`) of scirs2-signal need a choice of definition | a part of their own before part 131: question 25 |
-  | 1,986 mutants that don't compile and so are never tried, some only because of our lint settings | a part of its own: question 26 |
-  | scirs2-signal, not checked: at least seven more root finders (249), five coarse copies of I0 (092), `cohens_class` with `kernel_wigner_ville` and the kernel of `choi_williams` (257) | the same part as 258 to 260, since they extend the same patch |
+  | 258 (Wiener filter, spectral subtraction), 259 (`reassigned_spectrogram`) and 260 (`bicoherence`) of scirs2-signal need a choice of definition | part 150, before part 131 (owner, 2026-12-25) |
+  | 1,986 mutants that don't compile and so are never tried, some only because of our lint settings | part 149, the next one (owner, 2026-12-25) |
+  | scirs2-signal, not checked: at least seven more root finders (249), five coarse copies of I0 (092), `cohens_class` with `kernel_wigner_ville` and the kernel of `choi_williams` (257) | part 150 too, since a fix would extend the same patch; not decided |
   | exact p-value functions of xsf 0.8.0 for `mannwhitneyu` and `kendalltau`, where no crate is right at every point | part 120, which adds crates for such rows |
   | quad-rs loses digits at jumps and kinks (242) | part 134, with the other small crates |
-  | what part 116 saw in numeris, roots, argmin, scirs2-integrate and scirs2-interpolate | parts 136 to 140, once questions 18 to 24 are answered |
+  | what part 116 saw in numeris, roots, argmin, scirs2-integrate and scirs2-interpolate | parts 136 to 140 (questions 18 to 24 are answered) |
   | sci-rs `mean` of values whose plain sum overflows, `rms_fast32` and `autocorr_fast32` beyond about 1e19 | leave it: `mean` also takes integers and so cannot scale, and the other two are meant to be fast; finding 106 says so |
   | `ellip` of even order (252) and even windows of `savgol_filter` (part 113) | leave it: a convention that its source explains, and an error instead of a wrong value |
   | a welch-sde documentation test that aborts on Rust 1.97 | leave it: a chart crate's fault, the same without the patch |
@@ -3774,10 +3775,10 @@ _Updated at the end of every session. Start here._
      functions, judged by rule C), and parts 104 to 110 are **done** too (see above, "Milestone 11 in sum"). Part 111 (the first of Milestone 12,
      signal fixes) is **done**, and part 112 (scirs2-signal `hilbert`, windows,
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
-     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; its rules wait for the owner (questions 18 to 24). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so are part 148 (the weekly full mutation run) and part 117, the wrap-up of Milestone 12 (see above, "Milestone 12 in sum"). **Next:** part 118, the first of
+     small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; the owner picked its rules on 2026-12-25 (questions 18 to 24, "Decisions recorded"). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so are part 148 (the weekly full mutation run) and part 117, the wrap-up of Milestone 12 (see above, "Milestone 12 in sum"). **Next:** part 149 (the mutants that don't compile), then part 118, the first of
      Milestone 13 (parts 118 to 125, from the
      owner's answers of 2026-12-24), then Milestones 14 (parts 126 to
-     135) and 15 (parts 136 to 142).
+     135, with part 150 before part 131) and 15 (parts 136 to 142).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
      092 and 129 (part 81), 091 (part 82), 094, 127 and 128 (part 83),
@@ -3836,66 +3837,11 @@ _Updated at the end of every session. Start here._
 
 ## Questions for the owner
 
-Questions 1 to 16 were answered on 2026-12-24; the answers are
-in "Decisions recorded" below, and so is the answer to question 17 (2026-12-25). Nine are open: 18 to 24, from part 116, and 25 and 26, from part 117.
-Parts 118 to 135 need none of them.
-
-Questions 18 to 24 come from [solver-random-rule-proposal.md](solver-random-rule-proposal.md) (part 116), which has the numbers behind each. None of
-the suggestions is in force. Parts 136 to 139 wait for 18 to 23, the Box-Cox lambda and a piece of part 140 for 24.
-
-18. **Differential equations: how far off may the end value be?** A solver promises an accuracy for each step, not for the end.
-    - (a) A fixed multiple of the accuracy asked for: simple, but 100 times blames sound solvers in 49 of 240 runs.
-    - (b) 100 times that accuracy, carried forward by the equation: blames 2 of 240, catches 57 of 60 broken runs. SciPy's BDF method counts as wrong on one long swing.
-    - (c) The error must shrink when more accuracy is asked for: blames none, but misses a solver that is always too sloppy by the same factor.
-    - (d) As (b) with 1,000 times: blames none, catches 55 of 60 and fewer small faults.
-    - Suggestion: (b).
-19. **Minimizers: how far off may the lowest point be?**
-    - (a) One fixed distance: blames 15 of 61 sound answers, where the ground is flat.
-    - (b) The height only: excuses points far away in a flat valley, and depends on the size of the function.
-    - (c) The slope only: excuses a mountain pass, and does not fit methods that never see a slope.
-    - (d) 10 times the distance that the accuracy asked for allows, worked out by mpmath: blames none. Costs a calculation per problem, and problems where the request says too little drop out.
-    - Suggestion: (d).
-20. **Root finders and curve fits.**
-    - (a) How close f(x) is to 0, or how small the leftover error is: excuses 0.0 for a root at 0.3 when the function is small everywhere.
-    - (b) One fixed distance: blames SciPy at a triple root.
-    - (c) The rule of 19: one rule for all three kinds. A crate with one setting for x and f can only be held to that setting.
-    - Suggestion: (c).
-21. **Random draws.**
-    - (a) The test of part 63 with a limit of 1 in 100: blamed two sound samplers in the trial, and is blind far out and to links between draws.
-    - (b) Counts of 10 million draws in bins, limit 1 in a million, fixed seeds and a generator that never changes: no false alarm, finds a spread 0.5% too wide every time. A fault of 0.1% stays unseen, and the check needs an optimised build.
-    - (c) Leave random draws out: no work and no verdict.
-    - Suggestion: (b).
-22. **A solver that says it did not finish.**
-    - (a) Its answer is judged like any other; no right answer is wrong, graded medium, or high if it claimed success. The rule that `quad` has. An honest crate and a silent one look alike in the counts.
-    - (b) A verdict of its own that does not count as wrong: fairer to honest crates, but one that solves almost nothing would have no fault on record.
-    - (c) Leave such points out: the data shrink to what the weakest crate can do.
-    - Suggestion: (a).
-23. **Problems with several right answers.**
-    - (a) Any answer on the full list of right ones counts; a method that promises the best one overall must find it (one that searches at random: in 28 of 40 fixed seeds). Only problems whose list is provably complete.
-    - (b) Only the one nearest to the start: blames SciPy's Nelder-Mead in 38 of 300 runs.
-    - (c) Leave such problems out: safe, but these are where a solver goes astray.
-    - Suggestion: (a).
-24. **Three leftovers:** the lambda that `boxcox` estimates, cubic `griddata`, linear programs with tiny sizes.
-    - (a) The rule of 19 with accuracy 1e-6 for lambda; 1e-6 of the largest height for `griddata`; linear programs judged as now, but only with sizes of 1e-4 and more. SciPy and scirs2-interpolate would then be wrong on `griddata` with
-      heights of about 0.001 and less. Linear programs with tiny sizes stay unchecked, although every solver tried is up to 20% off there.
-    - (b) All three as strictly as everything else: SciPy and every crate wrong on the first two, only because they stop early.
-    - (c) Leave all three out, as now.
-    - Suggestion: (a).
+None is open. Questions 1 to 16 were answered on 2026-12-24 and 17 to 26 on 2026-12-25; the answers are
+in "Decisions recorded" below.
 
 A new question goes here with its options, their tradeoffs and a suggestion, and
-the work goes on without waiting (owner, 2026-12-23). The next number is 25.
-
-Questions 25 and 26 are about new parts (part 117).
-
-25. **scirs2-signal, findings 258, 259 and 260:** should they get a part of their own, just before part 131?
-    - (a) Yes: the part takes a published definition for each (how strong the noise is in a bin, the derivative of a window given as samples, the scale of the bicoherence), names it, and adds the three to the held patch. It can also check
-      the leads in the same crate (root finders, I0, `cohens_class`, `choi_williams`). Users of the patch then get other values from these functions once more.
-    - (b) No: they stay as findings, and the held patch leaves the noise in, the energy at wrong places and a bicoherence above 1.
-    - Suggestion: (a).
-26. **Mutants that don't compile** (part 148): 1,986 of 7,963 to 7,977 are never tried, some only because our strict compiler settings turn an unused argument into an error.
-    - (a) A part that runs cargo-mutants with `--cap-lints`, in the weekly and the pull-request job, and closes the test gaps that show up. More bugs in our tests can be found; the runs take longer, and pull requests can meet new survivors.
-    - (b) Leave it: the score of 100% keeps meaning "of those that compile".
-    - Suggestion: (a).
+the work goes on without waiting (owner, 2026-12-23). The next number is 27.
 
 ## Decisions recorded (owner, 2026-10-14)
 
@@ -4051,6 +3997,27 @@ Questions 25 and 26 are about new parts (part 117).
      which mpmath's `binomial` gives too. The tag `pole` stays only at the other k. SciPy's NaN and xsf 0.7.0's then count as wrong at 22 points. Rejected: keeping the tag, so that a value that DLMF and
      mpmath give counts as wrong, and leaving the 22 points out, so that a real difference goes unreported. **In force since part 147** (`docs/conventions.md`, "Tags").
   The same answer approved two parts: 147, which applies this and then moves to xsf 0.8.0 and quad-rs 0.7.0, and 148, which gets the weekly full mutation run to finish again without testing less.
+
+- **Questions 18 to 24 answered** (owner, 2026-12-25: "Do the pick for all seven", to "Should I use my pick for all seven?", the suggestions of
+  part 116). [solver-random-rule-proposal.md](solver-random-rule-proposal.md) has the options and the numbers behind each. **Not in force yet:** each rule goes into `docs/conventions.md`, as a "Checks changed" item, in the first
+  part that uses it (parts 136 to 140, which no longer wait).
+  18. **Differential equations:** (b), the end value may be off by 100 times the accuracy asked for, carried forward by the equation. SciPy's BDF method counts as wrong on one long swing.
+     Rejected: a fixed multiple, an error that only has to shrink, and 1,000 times.
+  19. **Minimizers:** (d), the lowest point may be off by 10 times the distance that the accuracy asked for allows, worked out by mpmath. Problems where the request says too little are left out. Rejected: one
+     fixed distance, the height only, the slope only.
+  20. **Root finders and curve fits:** (c), the rule of 19 for the root and for the fitted numbers. Rejected: how close f(x) is to 0, and one fixed distance.
+  21. **Random draws:** (b), 10 million draws counted in bins, with a limit of 1 in a million, fixed seeds and a generator that never changes, in an optimised build. Faults of about 0.1% stay unseen. Rejected: the
+     test of part 63 with 1 in 100, and leaving draws out.
+  22. **A solver that says it did not finish:** (a), its answer is judged like any other; no right answer is wrong, graded medium, or high if it claimed success. Rejected: a verdict of its own, and leaving such points out.
+  23. **Problems with several right answers:** (a), any answer on the full list counts, only for problems whose list is provably complete; a method that promises the best one overall must find it.
+     Rejected: only the one nearest to the start, and leaving such problems out.
+  24. **Three leftovers:** (a), the rule of 19 with accuracy 1e-6 for the lambda of `boxcox` (question 15), 1e-6 of the largest height for cubic `griddata`, and linear programs judged as now but only with
+     sizes of 1e-4 and more. Rejected: all three as strictly as everything else, and leaving them out.
+- **Questions 25 and 26 answered** (owner, 2026-12-25), each with a part of its own.
+  25. **scirs2-signal, findings 258, 259 and 260** ("Add this card"): part 150, after part 130 and before part 131. It takes a published definition for each (how strong the noise is in a bin, the
+     derivative of a window given as samples, the scale of the bicoherence), says which, and adds the three to the held patch. Users of the patch then get other values from these functions once more.
+  26. **Mutants that don't compile** ("Add the mutation card"): part 149, right after part 117 and before part 118. It tries the mutants that fail to compile only because of our lint settings (`--cap-lints`), and
+     closes the gaps in the tests that show up. The score can drop at first.
 
 ## Known problems / notes
 

@@ -1,9 +1,9 @@
 # Proposal: how to judge solvers and random draws
 
-Status: **proposal, waiting for the owner's decision** (Milestone 12, part 116, 2026-12-25). **Nothing here is
-in force.** Merging this file adopts none of its rules: no convention, dataset, tolerance, verdict or gap score
-changes until the owner has answered, and then only in the part that uses the rule (parts 136 to 140 in
-`docs/roadmap.md`), as a "Checks changed" item. Nothing goes to any other project (rule 8 in `CLAUDE.md`).
+Status: **decided** (proposed in Milestone 12, part 116; owner, 2026-12-25: "Do the pick for all seven"): 18 (b), 19 (d), 20 (c),
+21 (b), 22 (a), 23 (a), 24 (a), all as suggested here. **Not in force yet:** no convention, dataset, tolerance, verdict or gap score
+changes until the first part that uses a rule (parts 136 to 140 in
+`docs/roadmap.md`) writes it into `docs/conventions.md`, as a "Checks changed" item. Nothing goes to any other project (rule 8 in `CLAUDE.md`).
 
 ## The seven decisions
 
@@ -240,7 +240,7 @@ between the best answer found and the best one possible; the same idea holds for
 ## What follows from an answer
 
 Each rule goes into `docs/conventions.md` with the first dataset that uses it: 18 in part 136, 19, 22 and 23 in part 137, 20 in part 138, 21 in part 139. The
-Box-Cox lambda joins part 137, and `griddata` and the linear programs part 140. Until a question is answered, the parts that need it wait, and the others go on.
+Box-Cox lambda joins part 137, and `griddata` and the linear programs part 140.
 
 ## What the trials showed about the crates
 

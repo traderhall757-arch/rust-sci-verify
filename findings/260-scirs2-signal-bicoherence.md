@@ -3,7 +3,7 @@
 - **Crate / version:** scirs2-signal 0.6.6 (`higher_order::bicoherence`, and `detect_phase_coupling`, which compares it with a
   threshold)
 - **Severity:** high (silently wrong: up to 2.5e8 for a quantity between 0 and 1)
-- **Status:** approved (Claude, checklist complete, 2026-12-25; found in part 146 while checking the file for finding 091). **Not fixed.**
+- **Status:** approved (Claude, checklist complete, 2026-12-25; found in part 146 while checking the file for finding 091). **Not fixed;** planned for part 150.
 - **Affected inputs:** every signal.
 
 ## Reproduction
