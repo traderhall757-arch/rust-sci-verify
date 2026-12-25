@@ -169,7 +169,8 @@ crate's authors (rule 8 in `CLAUDE.md`).
   distributions (257), the second `kaiser_bessel_derived` (253) and the NaN of `get_window_simd_ultra` (254)
 - **147** (done): the answer to question 17 (`binom` at a negative whole n has a value where k is a whole number of 0 or more), and
   the move to xsf 0.8.0, which closes `polygamma`, `inv_boxcox` and `wofz` (141, 134, 140), and to quad-rs 0.7.0
-- **148:** get the weekly full mutation run (`mutants-full`) to finish within its limit again, without testing less (part 144)
+- **148** (done): the weekly full mutation run finishes again, split over several jobs, with one score or none; the mutants it
+  missed are caught or excluded with a reason
 - **117:** wrap-up
 
 Parts 143 to 145 are cards that the owner approved on 2026-12-24 ("Yes to all three"). They have later

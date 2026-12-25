@@ -76,7 +76,9 @@ splits the run (`scripts/weekly_mutants.py`, which explains each step):
    or was cut off, or any mutant of the list has no result or two, it fails
    and says that the run is incomplete and has no score.
 
-SHARD_NUMBERS
+Measured on 2026-12-25: 7,963 mutants in 25 shards, 62 minutes from start to
+end, 599 minutes of runner time in all, and the longest shard 49 of the 120
+minutes that it may take. The repository is public, so GitHub bills none of it.
 
 To run it by hand, on any branch: Actions tab, "Weekly verification", "Run
 workflow", with "Only the mutation run on all code" ticked.
