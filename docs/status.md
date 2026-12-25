@@ -3584,7 +3584,7 @@ _Updated at the end of every session. Start here._
     2026-12-21, so there has been no weekly score since 2026-12-07 (it took 13 minutes then); and adopting both releases in a pull request of its own. `polygamma`, `inv_boxcox` and `wofz` are rows of the gap
     map scored on xsf 0.7.0 (18.0 of 932.6 together). No finding, dataset, tolerance or gap changed (total 932.6). Nothing went
     to any other project; next finding number 257, next question 18.
-  - **Part 145** (PRLINK): `zscore` in the sci-rs patch, which stays one patch (its file
+  - **Part 145** ([PR #144](https://github.com/traderhall757-arch/rust-sci-verify/pull/144)): `zscore` in the sci-rs patch, which stays one patch (its file
     has a new name). **Fixed in full:** 106 (21 of 65 points of `zscore` and 40 of 69 of `zscore_offset` failed, now none, worst 1.9e-16; SciPy fails 48
     of them). **The same fault in four more functions**, fixed with it and written into finding 106: `mean`, `variance`, `stdev` and `autocorr`,
     which had the code that `zscore` uses. Values are scaled by a power of 2, sums are compensated (Kahan 1965), and what a rounded mean lacks is taken off the
