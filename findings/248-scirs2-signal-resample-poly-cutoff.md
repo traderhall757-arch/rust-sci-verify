@@ -52,7 +52,7 @@ down 400: [0.010001849081463754]
 
 ## Fix
 
-Part 113 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol_filter-and-resamp.patch), held, not submitted (rule 8). The
+Part 113 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not submitted (rule 8). The
 cutoff is `config.cutoff / max(up, down)` for every factor. A `config.cutoff` of 0 or less, which the
 release raised to 0.01 without a word, is now refused by the crate's filter design ("Cutoff must be in
 (0, 1]"). Checked as `scirs2_signal_fix::resampling::resample_poly` by

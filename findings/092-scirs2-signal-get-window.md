@@ -46,7 +46,7 @@ point of the dataset (most within 3 2^-53 of the scale).
 
 ## Fix
 
-Milestone 12, part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol_filter-and-resamp.patch), held,
+Milestone 12, part 112 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held,
 not submitted (rule 8). Each of the nine windows gets the formula of its definition
 (the patch's message lists them); I0 for the Kaiser window comes from its power
 series up to 20 (DLMF 10.25.2) and its expansion for large arguments beyond (DLMF

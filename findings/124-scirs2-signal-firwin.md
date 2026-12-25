@@ -42,6 +42,19 @@ SciPy 1.18.1 `firwin(7, 0.3, window="boxcar")` (and `pass_zero=False`) agree to 
 ideal centre tap is (1/pi) times the integral of 1 over [0, 0.3 pi], which is 0.3 (checked by
 `mpmath.quad`); the crate uses 0.3/pi.
 
+## Fix
+
+Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not submitted (rule 8). The middle tap is wc for the lowpass and 1 - wc for the
+highpass filter, and the signs of the highpass gain alternate from the middle, as in SciPy. The taps are always scaled to the gain
+1 (at 0, or at the Nyquist frequency). A highpass filter of even length is now an error ("A highpass filter needs an odd number of
+taps"), as in SciPy. Fixed in full: checked as `scirs2_signal_fix::filter::fir::firwin` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)), all 204
+points pass (138 failed), worst 2.5e-16. Even-length lowpass filters keep their bits.
+
+Off-grid (scratch scan against mpmath, `default_rng(11404)`, 600 filters of 3 to 151 taps): the release is wrong at
+453, the fix at none (worst 2.6e-16).
+
+A lead: the documentation names the window "kaiser", which `firwin` refuses, before and after the patch.
+
 ## Notes
 
 - Root cause (`src/filter/fir.rs`): the lowpass centre tap is `wc / PI` (line 73) and the

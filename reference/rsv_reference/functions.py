@@ -15847,10 +15847,11 @@ WELCH = Spec(
 
 
 # Filter design (roadmap step 3, part 84; rule C in docs/conventions.md): butter,
-# iirfilter, cheby2, firwin, tf2zpk, freqz and iirnotch. The references follow
+# iirfilter, cheby2 (its band filters and cheby1 since part 114), firwin, tf2zpk, freqz
+# and iirnotch. The references follow
 # SciPy's own definitions (scipy/signal/_filter_design.py and _fir_filter_design.py)
 # step by step in mpmath, from the exact double inputs: the analog prototype
-# (buttap, cheb2ap), the frequency transformation (lp2lp_zpk, lp2hp_zpk, lp2bp_zpk,
+# (buttap, cheb1ap, cheb2ap), the frequency transformation (lp2lp_zpk, lp2hp_zpk, lp2bp_zpk,
 # lp2bs_zpk), the bilinear transform (bilinear_zpk, fs = 2, prewarping
 # 4 tan(pi Wn / 2)) and the polynomial expansion (zpk2tf, np.poly). Every
 # quantity is carried as a _Sized value: its value at the working precision and
@@ -15997,6 +15998,32 @@ def _sz_buttap(n: int) -> tuple[list, list, _Sized]:
     ]
     poles = [_Sized(e, p.s) for e, p in zip(exact, poles, strict=True)]
     return [], poles, _Sized(mpmath.mpf(1))
+
+
+def _sz_cheb1ap(n: int, rp) -> tuple[list, list, _Sized]:
+    """scipy.signal.cheb1ap(N, rp): passband edge at 1, rp dB down there."""
+    rp = _Sized(mpmath.mpf(rp))
+    tenth = _Sized(mpmath.mpf(1) / 10, mpmath.mpf(1) / 10)
+    power = (tenth * rp).apply(
+        lambda t: mpmath.power(10, t), lambda t: mpmath.log(10) * mpmath.power(10, t)
+    )
+    eps2 = power - 1
+    mu = (1 / eps2.sqrt()).apply(mpmath.asinh, lambda t: 1 / mpmath.sqrt(1 + t * t)) / n
+    sh = mu.apply(mpmath.sinh, mpmath.cosh)
+    ch = mu.apply(mpmath.cosh, mpmath.sinh)
+    poles = []
+    for m in range(-n + 1, n, 2):
+        # -sinh(mu + 1j theta) = -(sinh(mu) cos(theta) + 1j cosh(mu) sin(theta))
+        angle = _sz_pi() * m / (2 * n)
+        c = mpmath.cospi(mpmath.mpf(m) / (2 * n))
+        s = mpmath.sinpi(mpmath.mpf(m) / (2 * n))
+        re = -_Sized(c, abs(c) + abs(s) * angle.s)
+        im = -_Sized(s, abs(s) + abs(c) * angle.s)
+        poles.append(sh * re + _Sized(mpmath.mpc(0, 1)) * (ch * im))
+    k = _sz_prod([-p for p in poles]).real()
+    if n % 2 == 0:
+        k = k / (1 + eps2).sqrt()
+    return [], poles, k
 
 
 def _sz_cheb2ap(n: int, rs) -> tuple[list, list, _Sized]:
@@ -16380,6 +16407,132 @@ CHEBY2 = Spec(
     mpmath_fn=_mp_cheby2,
     scipy_name="scipy.signal.cheby2",
     scipy_fn=_sc_cheby2,
+)
+
+
+# Chebyshev type II band filters (the same function with two edges).
+
+
+def _cheby2_band_parts(n, rs, wn, btype):
+    n, wn, btype, _ = _filter_args(n, wn, btype, 0)
+    return _sz_zpk2tf(*_sz_iirfilter(n, wn, btype, False, _sz_cheb2ap(n, rs)))
+
+
+def _mp_cheby2_band(n, rs, wn, btype):
+    b, a = _cheby2_band_parts(n, rs, wn, btype)
+    return _mp_doubles(b), _mp_doubles(a)
+
+
+def _cheby2_band_scales(n: float, rs: float, wn: tuple[float, ...], btype: float):
+    with mpmath.workdps(30):
+        b, a = _cheby2_band_parts(mpmath.mpf(n), rs, list(wn), btype)
+        return {"b": _sizes(b), "a": _sizes(a)}
+
+
+def _sc_cheby2_band(n: float, rs: float, wn: list[float], btype: float):
+    b, a = sg.cheby2(int(n), rs, list(wn), btype=_BTYPES[int(btype)])
+    return list(b), list(a)
+
+
+def _cheby2_band_grid() -> list[tuple]:
+    return [
+        (float(n), rs, (0.2, 0.4), float(code))
+        for code in (2, 3)
+        for n in range(1, 7)
+        for rs in (20.0, 60.0)
+    ]
+
+
+CHEBY2_BAND = Spec(
+    name="cheby2_band",
+    description=(
+        "Chebyshev type II digital band filter design, scipy.signal.cheby2(N, rs, [low, "
+        "high], btype, output='ba'): the prototype of the dataset cheby2, moved to the band "
+        "by lp2bp_zpk or lp2bs_zpk at 4 tan(pi Wn/2), then bilinear_zpk with fs = 2 and "
+        "zpk2tf. Outputs: b and a, highest power first (2N + 1 coefficients each)"
+    ),
+    inputs=("n", "rs", "wn", "btype"),
+    outputs=("b", "a"),
+    scale_formulas=(("b", _SIZE_RULE), ("a", _SIZE_RULE)),
+    scale_fn=_cheby2_band_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for butter: with the rounding size as the scale SciPy is within 2^-48 "
+        "max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "Orders 1 to 6, stopband attenuation rs 20 and 60 dB, stopband edges Wn [0.2, 0.4] "
+        "(units of the Nyquist frequency), bandpass (code 2) and bandstop (code 3)"
+    ),
+    grid=_cheby2_band_grid,
+    mpmath_fn=_mp_cheby2_band,
+    scipy_name="scipy.signal.cheby2",
+    scipy_fn=_sc_cheby2_band,
+)
+
+
+# Chebyshev type I (scipy.signal.cheby1, output 'ba').
+
+
+def _cheby1_parts(n, rp, wn, btype):
+    n, wn, btype, _ = _filter_args(n, wn, btype, 0)
+    return _sz_zpk2tf(*_sz_iirfilter(n, wn, btype, False, _sz_cheb1ap(n, rp)))
+
+
+def _mp_cheby1(n, rp, wn, btype):
+    b, a = _cheby1_parts(n, rp, wn, btype)
+    return _mp_doubles(b), _mp_doubles(a)
+
+
+def _cheby1_scales(n: float, rp: float, wn: tuple[float, ...], btype: float):
+    with mpmath.workdps(30):
+        b, a = _cheby1_parts(mpmath.mpf(n), rp, list(wn), btype)
+        return {"b": _sizes(b), "a": _sizes(a)}
+
+
+def _sc_cheby1(n: float, rp: float, wn: list[float], btype: float):
+    b, a = sg.cheby1(int(n), rp, _sc_wn(wn), btype=_BTYPES[int(btype)])
+    return list(b), list(a)
+
+
+def _cheby1_grid() -> list[tuple]:
+    return [
+        (float(n), rp, wn, float(code))
+        for code, wn in enumerate(((0.3,), (0.3,), (0.2, 0.4), (0.2, 0.4)))
+        for n in range(1, 7)
+        for rp in (0.5, 3.0)
+    ]
+
+
+CHEBY1 = Spec(
+    name="cheby1",
+    description=(
+        "Chebyshev type I digital filter design, scipy.signal.cheby1(N, rp, Wn, btype, "
+        "output='ba'): the prototype cheb1ap(N, rp) (passband edge 1, rp dB down there: "
+        "eps^2 = 10^(rp/10) - 1, mu = asinh(1/eps)/N, no zeros, poles -sinh(mu + 1j pi m/(2N)) "
+        "for m = -N+1, -N+3, ..., N-1, gain 1 at frequency 0 for odd N and 1/sqrt(1 + eps^2) "
+        "for even N), moved to the band by lp2lp/lp2hp/lp2bp/lp2bs_zpk at 4 tan(pi Wn/2), "
+        "bilinear_zpk with fs = 2, zpk2tf. Outputs: b and a, highest power first (N + 1 "
+        "coefficients each, 2N + 1 for bandpass and bandstop)"
+    ),
+    inputs=("n", "rp", "wn", "btype"),
+    outputs=("b", "a"),
+    scale_formulas=(("b", _SIZE_RULE), ("a", _SIZE_RULE)),
+    scale_fn=_cheby1_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for butter: with the rounding size as the scale SciPy is within 2^-48 "
+        "max(|r|, s) on the grid (tested), so 1e-13 leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "Orders 1 to 6, passband ripple rp 0.5 and 3 dB; lowpass and highpass with the edge "
+        "Wn 0.3, bandpass and bandstop with [0.2, 0.4] (units of the Nyquist frequency). Band "
+        "types coded 0 lowpass, 1 highpass, 2 bandpass, 3 bandstop"
+    ),
+    grid=_cheby1_grid,
+    mpmath_fn=_mp_cheby1,
+    scipy_name="scipy.signal.cheby1",
+    scipy_fn=_sc_cheby1,
 )
 
 
@@ -23501,7 +23654,7 @@ ALL: tuple[Spec, ...] = (
     MULTIVARIATE_NORMAL_LOGPDF, MULTIVARIATE_NORMAL_LOGPDF_NEAR,
     GAMMALN, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, HANN, HILBERT, DETREND, PERIODOGRAM, WELCH,
-    BUTTER, IIRFILTER, CHEBY2, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
+    BUTTER, IIRFILTER, CHEBY2, CHEBY2_BAND, CHEBY1, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, CONVOLVE, CORRELATE, FFTCONVOLVE,
     RANKDATA, ZSCORE, ZSCORE_OFFSET,

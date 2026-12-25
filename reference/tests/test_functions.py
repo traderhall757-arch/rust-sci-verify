@@ -8866,6 +8866,8 @@ def _scipy_errors(spec):
         ("BUTTER", {}),
         ("IIRFILTER", {"k": 2.0**-46}),
         ("CHEBY2", {}),
+        ("CHEBY2_BAND", {}),
+        ("CHEBY1", {}),
         ("FIRWIN", {}),
         ("TF2ZPK", {"k": 0.0}),
         ("FREQZ", {}),
@@ -8974,6 +8976,35 @@ def test_cheby2_has_the_chebyshev_type_2_magnitude():
                 assert abs(got - want) <= mpmath.mpf(10) ** -20 * max(want, 1e-30), (n, rs, wn, x)
             stop = _mag2(b, a, mpmath.mpf(wn), False)
             assert close(stop, mpmath.mpf(10) ** (-mpmath.mpf(rs) / 10), 20)
+
+
+def test_chebyshev_band_and_type_1_filters_have_their_magnitude():
+    # Type I: |H|^2 = 1 / (1 + eps^2 T_N(x)^2) with x the band-transformed frequency and
+    # eps^2 = 10^(rp/10) - 1; type II band filters: as above, with 1/x. The gain at every edge is
+    # rp or rs dB down.
+    with mpmath.workdps(50):
+        for spec, parts in (
+            (functions.CHEBY1, functions._cheby1_parts),
+            (functions.CHEBY2_BAND, functions._cheby2_band_parts),
+        ):
+            for n, ripple, wn, code in spec.grid():
+                btype = functions._BTYPES[int(code)]
+                b, a = (
+                    [c.v for c in part] for part in parts(mpmath.mpf(n), ripple, list(wn), code)
+                )
+                eps2 = mpmath.mpf(10) ** (mpmath.mpf(ripple) / 10) - 1
+                edges = [_analog_frequency(mpmath.mpf(w), False) for w in wn]
+                for x in (*_FILTER_TEST_F, *wn):
+                    om = _analog_frequency(mpmath.mpf(x), False)
+                    ratio = _band_ratio(btype, om, edges)
+                    if spec is functions.CHEBY1:
+                        want = 1 / (1 + eps2 * mpmath.chebyt(int(n), ratio) ** 2)
+                    else:
+                        want = 1 / (1 + eps2 / mpmath.chebyt(int(n), 1 / ratio) ** 2)
+                    got = _mag2(b, a, mpmath.mpf(x), False)
+                    assert abs(got - want) <= mpmath.mpf(10) ** -20 * max(want, 1e-30), (n, x)
+                    if x in wn:
+                        assert close(got, mpmath.mpf(10) ** (-mpmath.mpf(ripple) / 10), 20)
 
 
 def _closed_window(name, n):
@@ -9139,6 +9170,7 @@ def test_iirnotch_identities():
 def test_filter_design_grids_have_the_described_sizes():
     sizes = {
         "BUTTER": 112, "IIRFILTER": 112, "CHEBY2": 144, "FIRWIN": 204,
+        "CHEBY2_BAND": 24, "CHEBY1": 48,
         "TF2ZPK": 41, "FREQZ": 16, "IIRNOTCH": 42,
     }  # fmt: skip
     for name, size in sizes.items():
@@ -9191,6 +9223,108 @@ def test_filter_finding_values():
         assert to_f64(abs(_freqz_direct([1.0], [1e-11], 0.25))) == 1e11
         h = _freqz_direct([1e-12], [1.0, -(1.0 - 1e-11)], 0)
         assert to_f64(abs(h)) == 0.09999999172596358
+        # 250: cheby1(4, 1, 0.3) lowpass.
+        b, a = functions._cheby1_parts(mpmath.mpf(4), 1.0, [0.3], 0)
+        assert _doubles(c.v for c in b) == [
+            0.008363239555554522, 0.03345295822221809, 0.05017943733332714,
+            0.03345295822221809, 0.008363239555554522,
+        ]  # fmt: skip
+        assert _doubles(c.v for c in a) == [
+            1.0, -2.3741231747266083, 2.7056566602050567, -1.5917092215474797,
+            0.41031508197431676,
+        ]  # fmt: skip
+        # 251: Butterworth bandpass of order 1 and bandstop of order 2, edges 0.2 and 0.5.
+        edges = [mpmath.mpf(0.2), mpmath.mpf(0.5)]
+        b, a = functions._mp_butter(mpmath.mpf(1), edges, 2, 0)
+        assert _doubles(b) == [0.3375401518835468, 0.0, -0.3375401518835468]
+        assert _doubles(a) == [1.0, -0.6750803037670936, 0.32491969623290634]
+        b, a = functions._mp_butter(mpmath.mpf(2), edges, 3, 0)
+        assert _doubles(b) == [
+            0.5050010290458776, -1.0292435052789997, 1.534427817758259,
+            -1.0292435052789997, 0.5050010290458776,
+        ]  # fmt: skip
+        assert _doubles(a) == [
+            1.0, -1.400068516168091, 1.2722149379250072, -0.6584184943899082,
+            0.2722149379250072,
+        ]  # fmt: skip
+
+
+def test_roots_finding_values():
+    # 249: the poles and the minimum phase filter of the finding, from their factors.
+    with mpmath.workdps(50):
+        poly = [mpmath.mpf(1)]
+        for root in (1.5, 0.75, 0.4, 0.25):
+            poly = [x - mpmath.mpf(root) * y for x, y in zip([*poly, 0], [0, *poly], strict=True)]
+        assert _doubles(poly) == [1.0, -2.9, 2.6875, -0.95625, 0.1125]
+        poles = mpmath.polyroots([mpmath.mpf(x) for x in (1.0, -2.9, 2.6875, -0.95625, 0.1125)])
+        assert _doubles(sorted(mpmath.re(p) for p in poles)) == pytest.approx(
+            [0.25, 0.4, 0.75, 1.5], rel=1e-15
+        )
+        # [2, -2, 1/2] has the magnitude of [1, -5/2, 1]; the release's [1, -1, 1/4] half of it.
+        for f in _FILTER_TEST_F:
+            before = abs(_freqz_direct([1.0, -2.5, 1.0], [1.0], f))
+            assert close(abs(_freqz_direct([2.0, -2.0, 0.5], [1.0], f)), before, 40)
+            assert close(2 * abs(_freqz_direct([1.0, -1.0, 0.25], [1.0], f)), before, 40)
+
+
+def _mp_bessel_lowpass(n, wn):
+    """b, a of scipy.signal.bessel(n, wn) from the roots of the reverse Bessel polynomial."""
+    theta = _reverse_bessel(n)
+    size = mpmath.root(theta[-1], n)
+    warped = mpmath.tan(mpmath.pi * mpmath.mpf(wn) / 2)
+    roots = mpmath.polyroots(theta, maxsteps=500, extraprec=300)
+    poles = [warped * r / size for r in roots]
+    gain = mpmath.re(warped**n / mpmath.fprod(1 - p for p in poles))
+    a = [mpmath.mpf(1)]
+    for p in poles:
+        z = (1 + p) / (1 - p)
+        a = [x - z * y for x, y in zip([*a, 0], [0, *a], strict=True)]
+    return [gain * mpmath.binomial(n, k) for k in range(n + 1)], [mpmath.re(x) for x in a]
+
+
+def _reverse_bessel(n):
+    """Coefficients of the reverse Bessel polynomial, highest power first."""
+    return [
+        mpmath.factorial(2 * n - k)
+        / (mpmath.mpf(2) ** (n - k) * mpmath.factorial(k) * mpmath.factorial(n - k))
+        for k in range(n, -1, -1)
+    ]
+
+
+def test_bessel_finding_values():
+    import scipy.signal as sg
+
+    # 252: SciPy's Bessel filters (norm="phase") by two routes, and the crate's values.
+    with mpmath.workdps(50):
+        for n in range(1, 13):
+            b, a = _mp_bessel_lowpass(n, 0.2)
+            theta = _reverse_bessel(n)
+            scale = mpmath.root(theta[-1], n) / mpmath.tan(mpmath.pi * mpmath.mpf(0.2) / 2)
+            for f in _FILTER_TEST_F:
+                # Second route: theta(0) / theta(s) at the analog frequency, without any root
+                s = mpmath.mpc(0, scale * mpmath.tan(mpmath.pi * mpmath.mpf(f) / 2))
+                want = theta[-1] / mpmath.polyval(theta, s)
+                z = mpmath.expjpi(-mpmath.mpf(f))
+                got = mpmath.polyval(b[::-1], z) / mpmath.polyval(a[::-1], z)
+                assert abs(got - want) <= mpmath.mpf(10) ** -35
+            sb, sa = sg.bessel(n, 0.2)
+            assert np.allclose(sb, _doubles(b), rtol=1e-12, atol=0)
+            assert np.allclose(sa, _doubles(a), rtol=1e-13, atol=0)
+            assert close(mpmath.fsum(b) / mpmath.fsum(a), mpmath.mpf(1), 35)
+        b, a = _mp_bessel_lowpass(3, 0.2)
+        assert _doubles(b) == [
+            0.016450876442181975, 0.049352629326545924, 0.049352629326545924,
+            0.016450876442181975,
+        ]  # fmt: skip
+        assert _doubles(a) == [
+            1.0, -1.6436246357718478, 0.9841228941698575, -0.20889124686055402,
+        ]  # fmt: skip
+        # The crate's: |H(0)| is 16.3, and the poles are others.
+        crate_b = [0.27442148024609564, 0.823264440738287, 0.823264440738287, 0.27442148024609564]
+        crate_a = [1.0, -1.5709628743474155, 0.8924925293660092, -0.18684170927329757]
+        assert abs(sum(crate_b) / sum(crate_a) - 16.29969) < 1e-4
+        assert max(map(_rule_c, crate_b, _doubles(b), [1.0] * 4)) > 1e-13
+        assert max(map(_rule_c, crate_a, _doubles(a), [3.0] * 4)) > 1e-13
 
 
 def test_filter_findings_fail_rule_c():
@@ -9218,6 +9352,16 @@ def test_filter_findings_fail_rule_c():
         (s,) = functions._freqz_scales((1.0, 1.0), (1.0,), (0.5,))["h"]
         assert _rule_c(complex(1, 1), complex(1, -1), s) > t
         assert _rule_c(math.inf, 1e11, 0.0) > t
+        # 250: the crate's cheby1(4, 1, 0.3).
+        b, a = functions._cheby1_parts(mpmath.mpf(4), 1.0, [0.3], 0)
+        crate_b = [1.078409005277847, 4.313636021111388, 6.4704540316670816]
+        crate_a = [1.0, -2.623878973297429, 3.1955498667564584, -2.005696146017371]
+        for crate, ref in ((crate_b, b), (crate_a, a)):
+            wrong = [_rule_c(x, to_f64(c.v), to_f64(c.s)) for x, c in zip(crate, ref, strict=False)]
+            assert max(wrong) > t
+        # 251: the crate's bandpass of order 1, which has a pole at 1.96.
+        _, a = functions._mp_butter(mpmath.mpf(1), [mpmath.mpf(0.2), mpmath.mpf(0.5)], 2, 0)
+        assert _rule_c(-1.9626105055051506, to_f64(a[1]), 2.0) > t
 
 
 # Linear filtering (part 85): lfilter, lfilter_zi, sosfilt, sosfiltfilt,

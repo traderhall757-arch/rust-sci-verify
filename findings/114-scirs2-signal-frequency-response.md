@@ -46,6 +46,21 @@ one-pole near 1: mag [inf]
 
 mpmath: H = B(e^-jw)/A(e^-jw) summed at 50 and 100 digits; the closed forms in brackets agree.
 
+## Fix
+
+Milestone 12, part 114 (2026-12-25): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not submitted (rule 8). `evaluate_transfer_function` sums c_k e^(-jwk)
+for both polynomials, and is infinite only where the denominator is exactly 0 and the numerator is not. Fixed in
+full: checked as `scirs2_signal_fix::filter::analysis::frequency_response` and
+`filter::application::evaluate_transfer_function` ([reports/scirs2-signal-fix-0.1.0.md](../reports/scirs2-signal-fix-0.1.0.md)), all 16 filters pass (10 failed), worst 5.9e-17.
+
+Off-grid (scratch scan against mpmath, `default_rng(11401)`): 1,000 random filters with up to 40
+and 12 coefficients, scaled by up to 1e-14, at 5 frequencies each: the release is wrong at 983,
+the fix at none (worst 1.0e-16).
+
+`analyze_filter` and `group_delay` call the same function and change with it. The group delay of a filter whose two
+lengths differ was off by the difference of the lengths. `group_delay` still takes the difference of two phases, which can jump
+by 2 pi between them (a lead, not checked).
+
 ## Notes
 
 - Root cause (`src/filter/application.rs`): lines 560, 566 and 573 evaluate

@@ -45,7 +45,7 @@ down 2: [0.7869469014848792, 3.2377033668843485, 4.65899515931582, 7.64247176484
 
 ## Fix
 
-Milestone 12, part 113 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol_filter-and-resamp.patch), held, not
+Milestone 12, part 113 (2026-12-24): [the scirs2-signal patch](../fixes/scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-and-fi.patch), held, not
 submitted (rule 8). Each output adds up the input samples times the taps at their distance on
 the upsampled grid, which is the polyphase sum of the definition; the second routine that
 ran only when the first gave 0 is gone. Fixed in full: checked as

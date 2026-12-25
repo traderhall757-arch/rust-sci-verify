@@ -1,7 +1,12 @@
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
+use scirs2_core::numeric::Complex64;
 use scirs2_signal::detrend::detrend;
 use scirs2_signal::error::SignalResult;
-use scirs2_signal::filter::{cheby2, firwin, frequency_response, lfilter, tf_to_zpk};
+use scirs2_signal::filter::iir::{cheby1_bandpass_bandstop, cheby2_bandpass_bandstop};
+use scirs2_signal::filter::{
+    FilterCoefficients, FilterType, butter_bandpass_bandstop, cheby1, cheby2, find_poles_zeros,
+    firwin, frequency_response, lfilter, tf_to_zpk,
+};
 use scirs2_signal::hilbert::hilbert;
 use scirs2_signal::resampling::{ResamplingConfig, WindowType, resample_poly};
 use scirs2_signal::savgol_filter;
@@ -92,30 +97,55 @@ fn detrended(p: &Point) -> Outcome {
     }
 }
 
-/// `scipy.signal.cheby2(N, rs, Wn, btype)` (output 'ba') on the crate's
-/// `filter::cheby2(N, rs, Wn, "lowpass" | "highpass")`, the two band types it
-/// designs (dataset codes 0 and 1).
-fn chebyshev2(p: &Point) -> Outcome {
-    // The order is a small whole number (checked by the generator).
+/// The band type codes of the filter design datasets (`_BTYPES`).
+pub(crate) const BAND_TYPES: [FilterType; 4] = [
+    FilterType::Lowpass,
+    FilterType::Highpass,
+    FilterType::Bandpass,
+    FilterType::Bandstop,
+];
+
+/// A filter design's result, b and a, on a function of the order and the band type; the
+/// other inputs differ between the datasets.
+pub(crate) fn design(
+    p: &Point,
+    function: impl Fn(usize, FilterType) -> SignalResult<FilterCoefficients>,
+) -> Outcome {
+    // The order and the code are small whole numbers (checked by the generator).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let n = p.scalar("n") as usize;
-    let btype = if p.scalar("btype") > 0.5 {
-        "highpass"
-    } else {
-        "lowpass"
-    };
-    match cheby2(n, p.scalar("rs"), p.scalar("wn"), btype) {
+    let (n, code) = (p.scalar("n") as usize, p.scalar("btype") as usize);
+    match function(n, BAND_TYPES[code]) {
         Ok((b, a)) => Outcome::Value(vec![b, a]),
         Err(e) => Outcome::Error(e.to_string()),
     }
 }
 
+/// The digital band filters of `butter`, the ones `butter_bandpass_bandstop` designs.
+pub(crate) fn butter_bands() -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "butter").expect("butter");
+    data.points
+        .retain(|p| p.scalar("btype") > 1.5 && p.scalar("analog") < 0.5);
+    assert_eq!(data.points.len(), 32);
+    data
+}
+
+/// The points of `cheby1` with one edge (lowpass and highpass) or with two.
+pub(crate) fn cheby1_points(edges: usize) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "cheby1").expect("cheby1");
+    data.points.retain(|p| p.inputs["wn"].len() == edges);
+    assert_eq!(data.points.len(), 24);
+    data
+}
+
 /// The dataset's firwin window codes (`_FIR_WINDOWS`).
 const FIR_WINDOWS: [&str; 4] = ["boxcar", "hamming", "hann", "blackman"];
 
-/// `scipy.signal.firwin(numtaps, cutoff, window, pass_zero)` on the crate's
-/// `filter::firwin` with the same arguments.
-fn fir_window_design(p: &Point) -> Outcome {
+/// `scipy.signal.firwin(numtaps, cutoff, window, pass_zero)` on a function with the arguments
+/// of the crate's `filter::firwin`, which are the same.
+pub(crate) fn fir_window_design(
+    p: &Point,
+    firwin: fn(usize, f64, &str, bool) -> SignalResult<Vec<f64>>,
+) -> Outcome {
     // Small whole numbers (checked by the generator).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let (numtaps, window) = (p.scalar("numtaps") as usize, p.scalar("window") as usize);
@@ -126,26 +156,42 @@ fn fir_window_design(p: &Point) -> Outcome {
     }
 }
 
-/// `scipy.signal.tf2zpk(b, a)` on the crate's `filter::tf_to_zpk(b, a)`:
-/// zeros and poles as real and imaginary parts in turn (compared as sets),
-/// and the gain.
-fn zeros_poles_gain(p: &Point) -> Outcome {
-    match tf_to_zpk(&p.inputs["b"], &p.inputs["a"]) {
-        Ok((z, poles, k)) => Outcome::Value(vec![
-            z.iter().flat_map(|c| [c.re, c.im]).collect(),
-            poles.iter().flat_map(|c| [c.re, c.im]).collect(),
-            vec![k],
-        ]),
+/// Real and imaginary parts in turn, the datasets' complex outputs.
+pub(crate) fn parts(z: &[Complex64]) -> Vec<f64> {
+    z.iter().flat_map(|c| [c.re, c.im]).collect()
+}
+
+/// `scipy.signal.tf2zpk(b, a)` on a function with the arguments and results of the crate's
+/// `filter::tf_to_zpk(b, a)`: zeros and poles (compared as sets), and the gain.
+pub(crate) fn zeros_poles_gain(
+    p: &Point,
+    function: impl Fn(&[f64], &[f64]) -> SignalResult<(Vec<Complex64>, Vec<Complex64>, f64)>,
+) -> Outcome {
+    match function(&p.inputs["b"], &p.inputs["a"]) {
+        Ok((z, poles, k)) => Outcome::Value(vec![parts(&z), parts(&poles), vec![k]]),
         Err(e) => Outcome::Error(e.to_string()),
     }
 }
 
-/// `scipy.signal.freqz(b, a, worN=f, fs=2)` on the crate's
+/// The gain of `tf2zpk`, for functions that return only zeros and poles.
+pub(crate) fn with_gain(
+    b: &[f64],
+    a: &[f64],
+    (zeros, poles): (Vec<Complex64>, Vec<Complex64>),
+) -> (Vec<Complex64>, Vec<Complex64>, f64) {
+    (zeros, poles, b[0] / a[0])
+}
+
+/// `scipy.signal.freqz(b, a, worN=f, fs=2)` on a function with the arguments of the crate's
 /// `filter::frequency_response(b, a, f)`, whose frequencies are also in units
 /// of the Nyquist frequency and which returns the magnitude and the phase:
 /// the response is rebuilt as magnitude e^(j phase), real and imaginary parts
 /// in turn.
-fn response(p: &Point) -> Outcome {
+#[allow(clippy::type_complexity)]
+pub(crate) fn response(
+    p: &Point,
+    frequency_response: fn(&[f64], &[f64], &[f64]) -> SignalResult<(Vec<f64>, Vec<f64>)>,
+) -> Outcome {
     match frequency_response(&p.inputs["b"], &p.inputs["a"], &p.inputs["f"]) {
         Ok((mag, phase)) => Outcome::Value(vec![
             mag.iter()
@@ -287,7 +333,54 @@ fn scirs2_signal_matches_reference() {
                 points: expected::CHEBY2,
             }],
         }
-        .run(chebyshev2),
+        .run(|p| design(p, |n, t| cheby2(n, p.scalar("rs"), p.scalar("wn"), t))),
+        Check {
+            function: "scirs2_signal::filter::iir::cheby2_bandpass_bandstop",
+            dataset: "cheby2_band",
+            expected: &[Expected {
+                finding: "123-scirs2-signal-cheby2",
+                points: expected::CHEBY2_BAND,
+            }],
+        }
+        .run(|p| {
+            let (rs, wn) = (p.scalar("rs"), &p.inputs["wn"]);
+            design(p, |n, t| cheby2_bandpass_bandstop(n, rs, wn[0], wn[1], t))
+        }),
+        Check {
+            function: "scirs2_signal::filter::cheby1",
+            dataset: "cheby1",
+            expected: &[Expected {
+                finding: "250-scirs2-signal-cheby1",
+                points: expected::CHEBY1,
+            }],
+        }
+        .run_on(cheby1_points(1), |p| {
+            design(p, |n, t| cheby1(n, p.scalar("rp"), p.inputs["wn"][0], t))
+        }),
+        Check {
+            function: "scirs2_signal::filter::iir::cheby1_bandpass_bandstop",
+            dataset: "cheby1",
+            expected: &[Expected {
+                finding: "250-scirs2-signal-cheby1",
+                points: expected::CHEBY1_BAND,
+            }],
+        }
+        .run_on(cheby1_points(2), |p| {
+            let (rp, wn) = (p.scalar("rp"), &p.inputs["wn"]);
+            design(p, |n, t| cheby1_bandpass_bandstop(n, rp, wn[0], wn[1], t))
+        }),
+        Check {
+            function: "scirs2_signal::filter::butter_bandpass_bandstop",
+            dataset: "butter",
+            expected: &[Expected {
+                finding: "251-scirs2-signal-butter-bands",
+                points: expected::BUTTER_BAND,
+            }],
+        }
+        .run_on(butter_bands(), |p| {
+            let wn = &p.inputs["wn"];
+            design(p, |n, t| butter_bandpass_bandstop(n, wn[0], wn[1], t))
+        }),
         Check {
             function: "scirs2_signal::filter::firwin",
             dataset: "firwin",
@@ -296,7 +389,7 @@ fn scirs2_signal_matches_reference() {
                 points: expected::FIRWIN,
             }],
         }
-        .run(fir_window_design),
+        .run(|p| fir_window_design(p, firwin)),
         Check {
             function: "scirs2_signal::filter::tf_to_zpk",
             dataset: "tf2zpk",
@@ -305,7 +398,16 @@ fn scirs2_signal_matches_reference() {
                 points: expected::TF2ZPK,
             }],
         }
-        .run(zeros_poles_gain),
+        .run(|p| zeros_poles_gain(p, tf_to_zpk)),
+        Check {
+            function: "scirs2_signal::filter::find_poles_zeros",
+            dataset: "tf2zpk",
+            expected: &[Expected {
+                finding: "249-scirs2-signal-find-polynomial-roots",
+                points: expected::TF2ZPK,
+            }],
+        }
+        .run(|p| zeros_poles_gain(p, |b, a| Ok(with_gain(b, a, find_poles_zeros(b, a)?)))),
         Check {
             function: "scirs2_signal::filter::frequency_response",
             dataset: "freqz",
@@ -314,7 +416,7 @@ fn scirs2_signal_matches_reference() {
                 points: expected::FREQZ,
             }],
         }
-        .run(response),
+        .run(|p| response(p, frequency_response)),
         Check {
             function: "scirs2_signal::filter::lfilter",
             dataset: "lfilter",
