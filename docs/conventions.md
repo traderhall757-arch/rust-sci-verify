@@ -77,6 +77,11 @@ The generator assigns tags by fixed rules in code:
 | `unstable-reference` | mpmath at 50 and at 100 digits rounds to different doubles | the 50-digit value |
 | `near-threshold` | array datasets: a decision behind an exact output (a peak's prominence or threshold difference) is within rounding of its limit, so double precision cannot decide it (per-function rule; see "Arrays" below) | the exact decision |
 
+A point is a `pole` only where the function has no value. **`binom(n, k)` at a negative whole n** has
+one where k is a whole number of 0 or more: the polynomial n (n - 1) ... (n - k + 1) / k!
+(DLMF 1.2.6), for example binom(-5, 3) = -35. These are ordinary points, and NaN there is wrong;
+at every other k a negative whole n is a pole (owner, 2026-12-25, question 17 in [status.md](status.md)).
+
 ## Verdicts
 
 | Verdict | Meaning | Fails CI? |

@@ -812,7 +812,25 @@ def test_binom_matches_the_exact_product_for_integer_k():
                 continue  # an overflow point; the tag rule handles it
             assert got == want if want == 0 else close(got, want), (n, k)
             checked += 1
-    assert checked == 333  # 360 points, 27 of them overflow
+    assert checked == 353  # 380 points, 27 of them overflow
+
+
+def test_binom_at_negative_whole_n_matches_the_exact_integer():
+    # n (n - 1) ... (n - k + 1) / k! = (-1)^k C(k - n - 1, k) (DLMF 1.2.6 with
+    # 26.3.1: factor -1 out of each of the k factors), an ordinary binomial
+    # coefficient of whole numbers, exact with math.comb. All 22 grid points,
+    # k = 1e5 among them.
+    checked = 0
+    with mpmath.workdps(50):
+        for n, k in functions.BINOM.grid():
+            if n not in (-1.0, -5.0) or functions._binomcoef_tags(n, k):
+                continue
+            m, h = int(n), int(k)
+            exact = (-1) ** h * math.comb(h - m - 1, h)
+            assert functions.BINOM.mpmath_fn(*mp(n, k)) == exact, (n, k)
+            checked += 1
+    assert checked == 22
+    assert _binom_by_product(-5.0, 3.0) == -35
 
 
 @pytest.mark.parametrize(
@@ -894,12 +912,16 @@ def test_binom_is_exactly_zero_where_one_over_gamma_is(n, k):
 
 def test_binom_poles_are_tagged_by_rule():
     assert functions._binomcoef_tags(-1.0, 0.5) == [POLE]
-    assert functions._binomcoef_tags(-5.0, 2.0) == [POLE]
+    assert functions._binomcoef_tags(-5.0, -1.0) == [POLE]
+    assert functions._binomcoef_tags(-5.0, 2.5) == [POLE]
+    # Whole k >= 0: the polynomial of DLMF 1.2.6, not a pole (question 17).
+    assert functions._binomcoef_tags(-5.0, 2.0) == []
+    assert functions._binomcoef_tags(-1.0, 0.0) == []
     assert functions._binomcoef_tags(-0.5, 1.0) == []
     assert functions._binomcoef_tags(0.0, 1.0) == []
     grid = functions.BINOM.grid()
     assert len(grid) == len(set(grid)) == 38 * 22 == 836
-    assert sum(1 for n, k in grid if functions._binomcoef_tags(n, k)) == 44
+    assert sum(1 for n, k in grid if functions._binomcoef_tags(n, k)) == 22
 
 
 def test_mpmath_binomial_needs_the_extra_digits():

@@ -923,7 +923,8 @@ BETALN = Spec(
 # n (-1)^(k-1) / k for integer k there, and finding 087's range |n| from
 # about 5e-13 to 3.7e-8 is covered), ordinary integers and half-integers,
 # large decades where n^k overflows, negative non-integers, and two negative
-# integers, where the gamma ratio is undefined (tagged pole).
+# integers, where binom is a polynomial value for whole k >= 0 and undefined
+# (tagged pole) for every other k.
 _BINOMCOEF_N = (
     0.0, 1e-300, 1e-15, 1e-12, 1e-10, 1e-9, 3e-8, 1e-6, 1e-4, 0.01, 0.5, 1.0, 2.0, 2.5,
     3.0, 5.0, 10.0, 10.5, 20.0, 30.25, 100.0, 170.5, 1000.0, 1e5, 1e10, 1e15, 1e20, 1e50,
@@ -943,16 +944,21 @@ def _binomcoef_grid() -> list[tuple[float, float]]:
 
 
 def _binomcoef_tags(n: float, k: float) -> list[str]:
-    # binom(n, k) = Gamma(n + 1) / (Gamma(k + 1) Gamma(n - k + 1)) is
-    # undefined at a negative integer n: Gamma(n + 1) has a pole, and the
-    # limit of the ratio depends on the direction in (n, k) (SciPy is NaN).
-    return [POLE] if n < 0 and n == math.floor(n) else []
+    # For whole k >= 0, binom(n, k) = n (n - 1) ... (n - k + 1) / k! is a
+    # polynomial in n, defined for every n (DLMF 1.2.6), so a negative whole n
+    # is an ordinary point there (owner, 2026-12-25, question 17). At every
+    # other k only the gamma ratio defines binom, and at a negative whole n
+    # Gamma(n + 1) has a pole and the limit of the ratio depends on the
+    # direction in (n, k): undefined. SciPy returns NaN for every k.
+    if not (n < 0 and n == math.floor(n)):
+        return []
+    return [] if k >= 0 and k == math.floor(k) else [POLE]
 
 
 def _mp_binomcoef(n: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
     # mpmath.binomial (the gamma ratio, with its limits where n - k + 1 or
     # k + 1 is a non-positive integer and the result is 0 or a polynomial in
-    # n), with enough extra digits that n - k + 1 is exact: log10 of the
+    # n, the polynomial of DLMF 1.2.6 also at a negative whole n), with enough extra digits that n - k + 1 is exact: log10 of the
     # size of the arguments and of the log-gammas, as for _mp_beta, and the
     # decades below 1 of a tiny n or k, which n - k + 1 must keep (binom is
     # about n / k there for integer k). Tested against the exact product for
@@ -971,7 +977,9 @@ BINOM = Spec(
     name="binom",
     description=(
         "Binomial coefficient as a function of two real variables, binom(n, k) = "
-        "Gamma(n + 1) / (Gamma(k + 1) Gamma(n - k + 1))"
+        "Gamma(n + 1) / (Gamma(k + 1) Gamma(n - k + 1)); at a negative whole n, where the "
+        "gamma functions have poles, n (n - 1) ... (n - k + 1) / k! for whole k >= 0 (DLMF "
+        "1.2.6)"
     ),
     inputs=("n", "k"),
     tolerance=1e-13,
@@ -988,15 +996,16 @@ BINOM = Spec(
         "n = 3e-8, k = 19: its product forms i + n - k as (i + n) - k, which rounds n) or "
         "non-integer k of order 1 (up to 8.4e-10: its large-k expansion, finding 087), n = 1e5 "
         "or 1000 (up to 2.6e-10), k = 1000.5 or 1e5 (up to 4e-10), and a few other points "
-        "(up to 2.6e-13)"
+        "(up to 2.6e-13). It is also NaN at the 22 points with a negative whole n and whole "
+        "k >= 0"
     ),
     grid_description=(
         "n in {0, 1e-300, 1e-15, 1e-12, 1e-10, 1e-9, 3e-8, 1e-6, 1e-4, 0.01, 0.5, 1, 2, 2.5, "
         "3, 5, 10, 10.5, 20, 30.25, 100, 170.5, 1000, 1e5, 1e10, 1e15, 1e20, 1e50, 1e100, "
         "1e300, -1e-9, -1e-6, -0.5, -2.5, -10.25, -100.5, -1, -5} x k in {0, 0.25, 0.5, 1, "
         "1.5, 2, 2.5, 3, 3.75, 5, 10, 10.5, 19, 20, 25, 50.5, 100, 1000.5, 1e5, -0.5, -1, "
-        "-2.5}: 836 points. n = -1 and -5 (a negative integer) are tagged pole; the result is "
-        "exactly 0 where k or n - k is a negative integer (1 / Gamma is 0 there), it "
+        "-2.5}: 836 points. n = -1 and -5 (a negative integer) are tagged pole except at whole "
+        "k >= 0, where binom is a polynomial in n (22 points); the result is exactly 0 where k or n - k is a negative integer (1 / Gamma is 0 there), it "
         "underflows for a few large k or negative k with n = 1e300, and large n with large k "
         "is tagged overflow"
     ),
