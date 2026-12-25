@@ -40,14 +40,15 @@ pub fn kaiser_bessel_derived(m: usize, beta: f64, sym: bool) -> SignalResult<Vec
     }
 
     let half = m / 2;
-    let mut sum = 0.0;
-    let mut sums = Vec::with_capacity(half + 1);
-    for value in kaiser(half + 1, beta, true)? {
-        sum += value;
-        sums.push(sum);
+    let mut sums = kaiser(half + 1, beta, true)?;
+    for i in 1..=half {
+        sums[i] += sums[i - 1];
     }
 
-    let mut w: Vec<f64> = sums[..half].iter().map(|s| (s / sum).sqrt()).collect();
+    let mut w: Vec<f64> = sums[..half]
+        .iter()
+        .map(|s| (s / sums[half]).sqrt())
+        .collect();
     w.extend_from_within(..);
     w[half..].reverse();
     Ok(w)

@@ -1,4 +1,4 @@
-From f44eee9d706cc91bd2a80a733d8734bfd268f59d Mon Sep 17 00:00:00 2001
+From e5b6ab6cec5d0d726dd025208b328a154047dbe0 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Thu, 24 Dec 2026 22:43:18 +0000
 Subject: [PATCH] Fix hilbert, windows, detrend, savgol, resampling, filters
@@ -257,14 +257,14 @@ Regression tests are added for each function.
  src/parallel_filtering_v2.rs       | 163 ++----
  src/resampling/mod.rs              | 151 +++--
  src/savgol.rs                      | 847 ++++++++++-------------------
- src/spectral/legacy.rs             | 572 +++++++++----------
+ src/spectral/legacy.rs             | 570 +++++++++----------
  src/sysid/frequency_response.rs    |  98 ++--
  src/window/families/cosine.rs      |  55 +-
  src/window/families/exponential.rs | 158 +++++-
  src/window/families/triangular.rs  |  54 +-
- src/window/kaiser.rs               | 172 +++---
+ src/window/kaiser.rs               | 173 +++---
  src/window/mod.rs                  |  17 +-
- 19 files changed, 2013 insertions(+), 2153 deletions(-)
+ 19 files changed, 2012 insertions(+), 2153 deletions(-)
 
 diff --git a/src/detrend.rs b/src/detrend.rs
 index 742d50b..64c3ce7 100644
@@ -3890,7 +3890,7 @@ index 7a1e4bf..25ce521 100644
 +    }
  }
 diff --git a/src/spectral/legacy.rs b/src/spectral/legacy.rs
-index 2664c44..20e3297 100644
+index 2664c44..18f4e5e 100644
 --- a/src/spectral/legacy.rs
 +++ b/src/spectral/legacy.rs
 @@ -2,7 +2,9 @@
@@ -3956,7 +3956,7 @@ index 2664c44..20e3297 100644
  /// Ultra-optimized SIMD window generation using scirs2-core's enhanced operations
  ///
  /// This function provides up to 14.17x performance improvement over scalar window generation
-@@ -397,54 +353,55 @@ fn modified_bessel_i0(x: f32) -> f32 {
+@@ -397,54 +353,53 @@ fn modified_bessel_i0(x: f32) -> f32 {
      }
  }
  
@@ -3968,7 +3968,7 @@ index 2664c44..20e3297 100644
 -/// * `detrend_type` - Type of detrending to apply ("constant", "linear", or "none")
 -///
 -/// # Returns
-+/// The bins 0 to `nfft / 2` of the Fourier transform of a segment, after it is detrended,
++/// The Fourier transform of a segment, all `nfft` bins of it, after the segment is detrended,
 +/// windowed and padded with zeros to `nfft` samples
 +fn segment_spectrum(
 +    segment: &[f64],
@@ -3984,10 +3984,8 @@ index 2664c44..20e3297 100644
 +    padded.resize(nfft, 0.0);
 +
 +    // Without its length, `fft` would pad to a power of two
-+    let mut spectrum = scirs2_fft::fft(&padded, Some(nfft))
-+        .map_err(|e| SignalError::ComputationError(format!("FFT computation error: {}", e)))?;
-+    spectrum.truncate(nfft / 2 + 1);
-+    Ok(spectrum)
++    scirs2_fft::fft(&padded, Some(nfft))
++        .map_err(|e| SignalError::ComputationError(format!("FFT computation error: {}", e)))
 +}
 +
 +/// The frequencies of the bins 0 to `nfft / 2`
@@ -4059,7 +4057,7 @@ index 2664c44..20e3297 100644
  }
  
  /// Estimate the power spectral density using periodogram method
-@@ -511,65 +468,17 @@ where
+@@ -511,65 +466,17 @@ where
          )));
      }
  
@@ -4133,7 +4131,7 @@ index 2664c44..20e3297 100644
  }
  
  /// Estimate the power spectral density using Welch's method
-@@ -649,98 +558,33 @@ where
+@@ -649,98 +556,33 @@ where
          )));
      }
  
@@ -4183,9 +4181,7 @@ index 2664c44..20e3297 100644
 -
 -        // Detrend the segment
 -        let detrended = apply_detrend(&segment, detrend_val)?;
-+    // The window is symmetric
-+    let win = get_window(window_val, nperseg_val, false)?;
- 
+-
 -        // Apply window
 -        let windowed: Vec<f64> = detrended
 -            .iter()
@@ -4202,7 +4198,9 @@ index 2664c44..20e3297 100644
 -        // Compute FFT
 -        let spectrum = scirs2_fft::fft(&padded, None)
 -            .map_err(|e| SignalError::ComputationError(format!("FFT computation error: {}", e)))?;
--
++    // The window is symmetric
++    let win = get_window(window_val, nperseg_val, false)?;
+ 
 -        // Compute periodogram for this segment
 -        let segment_psd: Vec<f64> = spectrum
 -            .iter()
@@ -4248,7 +4246,7 @@ index 2664c44..20e3297 100644
  }
  
  /// Apply boundary handling to a signal for STFT
-@@ -864,8 +708,8 @@ where
+@@ -864,8 +706,8 @@ where
          )));
      }
  
@@ -4259,7 +4257,7 @@ index 2664c44..20e3297 100644
  
      // Apply boundary handling if needed
      let input_signal = if padded_val {
-@@ -874,82 +718,30 @@ where
+@@ -874,82 +716,30 @@ where
          x_f64.clone()
      };
  
@@ -4358,7 +4356,7 @@ index 2664c44..20e3297 100644
  }
  
  /// Compute a spectrogram
-@@ -1008,28 +800,16 @@ where
+@@ -1008,28 +798,16 @@ where
              // Power spectral density
              let fs_val = fs.unwrap_or(1.0);
              let nperseg_val = nperseg.unwrap_or(256.min(x.len()));
@@ -4393,7 +4391,7 @@ index 2664c44..20e3297 100644
                  .collect()
          }
          "magnitude" => {
-@@ -1273,4 +1053,160 @@ mod tests {
+@@ -1273,4 +1051,160 @@ mod tests {
              }
          }
      }
@@ -5114,7 +5112,7 @@ index 12e730e..4821903 100644
      fn test_triang_nonzero_endpoints() {
          let window = triang(5, true).expect("Operation failed");
 diff --git a/src/window/kaiser.rs b/src/window/kaiser.rs
-index 538e8a3..101c7c9 100644
+index 538e8a3..a465c0c 100644
 --- a/src/window/kaiser.rs
 +++ b/src/window/kaiser.rs
 @@ -3,9 +3,7 @@
@@ -5193,7 +5191,7 @@ index 538e8a3..101c7c9 100644
  /// # Examples
  ///
  /// ```
-@@ -88,72 +66,34 @@ pub fn kaiser(m: usize, beta: f64, sym: bool) -> SignalResult<Vec<f64>> {
+@@ -88,72 +66,35 @@ pub fn kaiser(m: usize, beta: f64, sym: bool) -> SignalResult<Vec<f64>> {
  ///
  /// let window = kaiser_bessel_derived(10, 5.0, true).expect("Operation failed");
  /// assert_eq!(window.len(), 10);
@@ -5272,22 +5270,23 @@ index 538e8a3..101c7c9 100644
 -            };
 -        }
 +    let half = m / 2;
-+    let mut sum = 0.0;
-+    let mut sums = Vec::with_capacity(half + 1);
-+    for value in kaiser(half + 1, beta, true)? {
-+        sum += value;
-+        sums.push(sum);
++    let mut sums = kaiser(half + 1, beta, true)?;
++    for i in 1..=half {
++        sums[i] += sums[i - 1];
      }
  
 -    Ok(super::_truncate(w, needs_trunc))
-+    let mut w: Vec<f64> = sums[..half].iter().map(|s| (s / sum).sqrt()).collect();
++    let mut w: Vec<f64> = sums[..half]
++        .iter()
++        .map(|s| (s / sums[half]).sqrt())
++        .collect();
 +    w.extend_from_within(..);
 +    w[half..].reverse();
 +    Ok(w)
  }
  
  #[cfg(test)]
-@@ -176,6 +116,19 @@ mod tests {
+@@ -176,6 +117,19 @@ mod tests {
          assert!(window[1] < window[2]);
      }
  
@@ -5307,7 +5306,7 @@ index 538e8a3..101c7c9 100644
      #[test]
      fn test_kaiser_bessel_derived_window() {
          let window = kaiser_bessel_derived(10, 5.0, true).expect("Operation failed");
-@@ -190,7 +143,32 @@ mod tests {
+@@ -190,7 +144,32 @@ mod tests {
          let max_val = window.iter().fold(0.0f64, |a, &b| f64::max(a, b.abs()));
          assert!(max_val > 0.0 && max_val < 10.0);
  

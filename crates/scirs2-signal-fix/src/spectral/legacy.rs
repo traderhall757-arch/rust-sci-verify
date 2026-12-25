@@ -9,7 +9,7 @@ use scirs2_signal::spectral::legacy::{PeriodogramResult, SpectrogramResult, Stft
 use crate::detrend::detrend;
 use crate::window::get_window;
 
-/// The bins 0 to `nfft / 2` of the transform of a segment without its trend, times the window.
+/// The transform, all `nfft` bins, of a segment without its trend, times the window.
 #[rustfmt::skip]
 fn segment_spectrum(
     segment: &[f64],
@@ -25,10 +25,8 @@ fn segment_spectrum(
     padded.resize(nfft, 0.0);
 
     // Without its length, `fft` would pad to a power of two
-    let mut spectrum = scirs2_fft::fft(&padded, Some(nfft))
-        .map_err(|e| SignalError::ComputationError(format!("FFT computation error: {}", e)))?;
-    spectrum.truncate(nfft / 2 + 1);
-    Ok(spectrum)
+    scirs2_fft::fft(&padded, Some(nfft))
+        .map_err(|e| SignalError::ComputationError(format!("FFT computation error: {}", e)))
 }
 
 /// `scipy.fft.rfftfreq(nfft, 1 / fs)`.

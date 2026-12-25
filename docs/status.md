@@ -3557,7 +3557,9 @@ _Updated at the end of every session. Start here._
     changed but one of this patch's own). **Choices made here:** the spectral windows stay symmetric and `stft` unscaled, which are conventions;
     `kaiser_bessel_derived` refuses odd lengths and the periodic form, as SciPy does; the patch's changes to `estimate_frequency_response` have no
     copy in the fix crate and are tested by a unit test in the patch and the random check. **What users notice:** see `fixes/README.md`; most of all, densities
-    are other numbers, so thresholds on them need new values. No existing dataset, tolerance or gap changed (total 932.6). **Leads, not taken
+    are other numbers, so thresholds on them need new values. **Mutation testing:** the first
+    CI run left 3 of 167 testable mutants (98.2% caught), all in steps that could not change a result; the patch is simpler without those
+    steps, so nothing had to be excluded. No existing dataset, tolerance or gap changed (total 932.6). **Leads, not taken
     up:** 15 other files still call the FFT without a length (finding 091); the private `kaiser_bessel_derived` of
     `window::applications::filter_design` (finding 253, "Notes"); `get_window_simd_ultra` returns NaN for one sample (finding 254, "Notes"); `ellip` and the
     root finders of part 114. Nothing went to any other project; next finding number 257, next question 17.
