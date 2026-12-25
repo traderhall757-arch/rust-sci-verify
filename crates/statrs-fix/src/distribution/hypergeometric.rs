@@ -1,11 +1,13 @@
 //! The hypergeometric distribution, unchanged from statrs 0.19.1 apart from
 //! the patched default `inverse_cdf` of the `DiscreteCDF` trait it
-//! implements (finding 066; its cdf and sf are still finding 052).
+//! implements (finding 066), and its `pmf`, which is 0 above the support and
+//! takes its coefficients from the patched `binomial`. Its cdf, sf and `ln_pmf`,
+//! and its pmf where a coefficient overflows, are still finding 052.
 
 use super::DiscreteCDF;
+use crate::function::factorial;
 use core::cmp;
-use statrs::distribution::HypergeometricError;
-use statrs::function::factorial;
+use statrs::distribution::{Discrete, HypergeometricError};
 use statrs::statistics::{Max, Min};
 
 /// The hypergeometric distribution, as `statrs::distribution::Hypergeometric`.
@@ -91,5 +93,25 @@ impl Min<u64> for Hypergeometric {
 impl Max<u64> for Hypergeometric {
     fn max(&self) -> u64 {
         cmp::min(self.successes, self.draws)
+    }
+}
+
+#[rustfmt::skip]
+impl Discrete<u64, f64> for Hypergeometric {
+    fn pmf(&self, x: u64) -> f64 {
+        // Above the support a coefficient is 0, but the others can overflow.
+        if x > self.max() {
+            0.0
+        } else {
+            factorial::binomial(self.successes, x)
+                * factorial::binomial(self.population - self.successes, self.draws - x)
+                / factorial::binomial(self.population, self.draws)
+        }
+    }
+
+    fn ln_pmf(&self, x: u64) -> f64 {
+        factorial::ln_binomial(self.successes, x)
+            + factorial::ln_binomial(self.population - self.successes, self.draws - x)
+            - factorial::ln_binomial(self.population, self.draws)
     }
 }

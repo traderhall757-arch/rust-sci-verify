@@ -1,12 +1,12 @@
 //! `digamma` with a Taylor series at its positive root and an exact
-//! reflection (finding 031), and the regularized incomplete gamma functions
+//! reflection (finding 031), the regularized incomplete gamma functions
 //! `gamma_lr` and `gamma_ur` with the DiDonato-Morris prefactor and Temme's
-//! uniform expansion (findings 012 and 032).
+//! uniform expansion (012 and 032), and `ln_gamma` for subnormal x (150).
 
 use crate::function::erf;
 use core::f64::consts as f64_consts;
-use statrs::function::evaluate;
-use statrs::function::gamma::{GammaFuncError, ln_gamma};
+use statrs::consts;
+use statrs::function::{evaluate, gamma::GammaFuncError};
 
 /// The positive root of digamma, x0 = 1.46163214496836234126..., split
 /// into the nearest double and the remainder.
@@ -639,7 +639,7 @@ fn gamma_temme_lower_ln(a: f64, x: f64) -> f64 {
 /// Taylor coefficients of `ln Gamma(2 + t)` (DLMF 5.7.3): `1 - gamma` and
 /// `(-1)^k (zeta(k) - 1) / k` for `k = 2..28`, computed with mpmath.
 #[rustfmt::skip]
-const LN_GAMMA_NEAR_TWO: [f64; 28] = [
+pub(crate) const LN_GAMMA_NEAR_TWO: [f64; 28] = [
     0.42278433509846713,
     0.3224670334241132,
     -0.0673523010531981,
@@ -941,3 +941,64 @@ const TEMME: [[f64; 19]; 12] = [
         -3.5609886164949055e-08,
     ],
 ];
+
+// Part 121 of the project (patch 0002); at the end of the file, so that the line numbers in
+// `.cargo/mutants.toml` stay.
+
+/// Auxiliary variable when evaluating the `gamma_ln` function
+#[rustfmt::skip]
+const GAMMA_R: f64 = 10.900511;
+
+/// Polynomial coefficients for approximating the `gamma_ln` function
+#[rustfmt::skip]
+const GAMMA_DK: &[f64] = &[
+    2.48574089138753565546e-5,
+    1.05142378581721974210,
+    -3.45687097222016235469,
+    4.51227709466894823700,
+    -2.98285225323576655721,
+    1.05639711577126713077,
+    -1.95428773191645869583e-1,
+    1.70970543404441224307e-2,
+    -5.71926117404305781283e-4,
+    4.63399473359905636708e-6,
+    -2.71994908488607703910e-9,
+];
+
+/// Computes the logarithm of the gamma function
+/// with an accuracy of 16 floating point digits.
+/// The implementation is derived from
+/// "An Analysis of the Lanczos Gamma Approximation",
+/// Glendon Ralph Pugh, 2004 p. 116
+///
+/// For subnormal `x` it is `-ln x`, the first term of DLMF 5.7.3.
+#[rustfmt::skip]
+pub fn ln_gamma(x: f64) -> f64 {
+    if (0.0..f64::MIN_POSITIVE).contains(&x) {
+        // The other terms are below 1e-307. PI * x, which the reflection
+        // formula needs, would be rounded to a multiple of 5e-324.
+        -x.ln()
+    } else if x < 0.5 {
+        let s = GAMMA_DK
+            .iter()
+            .enumerate()
+            .skip(1)
+            .fold(GAMMA_DK[0], |s, t| s + t.1 / (t.0 as f64 - x));
+
+        consts::LN_PI
+            - (f64_consts::PI * x).sin().ln()
+            - s.ln()
+            - consts::LN_2_SQRT_E_OVER_PI
+            - (0.5 - x) * ((0.5 - x + GAMMA_R) / f64_consts::E).ln()
+    } else {
+        let s = GAMMA_DK
+            .iter()
+            .enumerate()
+            .skip(1)
+            .fold(GAMMA_DK[0], |s, t| s + t.1 / (x + t.0 as f64 - 1.0));
+
+        s.ln()
+            + consts::LN_2_SQRT_E_OVER_PI
+            + (x - 0.5) * ((x - 0.5 + GAMMA_R) / f64_consts::E).ln()
+    }
+}
