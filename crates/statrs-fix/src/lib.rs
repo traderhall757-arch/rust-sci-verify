@@ -1,9 +1,9 @@
 //! Items of statrs 0.19.1 with the fix in `fixes/statrs/` applied
 //! (`0001-Fix-wrong-answers-in-special-functions-distributions.patch`, one
-//! patch in eleven parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
+//! patch in twelve parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
 //! project, kept in git history at `07120f4`, and part N below was patch 000N, as some
 //! comments still call it; parts 8 and 9 were patches 0002 and 0003 on top of the
-//! first until part 123, at `508c000`, and part 10 is what part 123 added, part 11 what part 126 added), so the
+//! first until part 123, at `508c000`, and part 10 is what part 123 added, parts 11 and 12 what part 126 added), so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/004-statrs-erfc.md`, `findings/009-statrs-normal.md`,
 //! `findings/010-statrs-students-t.md`, `findings/011-statrs-students-t-inverse-cdf.md`, `findings/012-statrs-gamma-cdf.md`,
@@ -24,7 +24,8 @@
 //! `findings/118-statrs-geometric-mean.md`, `findings/137-statrs-multivariate-normal-ln-pdf.md`,
 //! `findings/211-statrs-multivariate-normal-three-variables.md` and
 //! `findings/212-statrs-students-t-variance.md`; for part 11 findings 023, 025, 036 to 038,
-//! 040 to 049, 073 to 076 and 117 (`findings/NNN-statrs-*.md`), the rest of 035, and 079.
+//! 040 to 049, 073 to 076 and 117 (`findings/NNN-statrs-*.md`), the rest of 035, and 079; for
+//! part 12 findings 279 to 286.
 //!
 //! Part 1 changes `erf_impl`'s interval constants (`erf` and `erfc`),
 //! `digamma`, the p-values of `ttest_onesample`, `chisquare` and
@@ -85,8 +86,7 @@
 //! `geometric_mean` a compensated sum; and `OnlineMoments` of order 3 a
 //! `skewness` from sums of powers in twice the working precision (the private
 //! `PowerSums`). Copied unchanged beside them: the constructors of the two
-//! multivariate distributions, the density of `MultivariateStudent` for finite degrees of
-//! freedom, `StudentsT`'s `mean` and `skewness`, and the `mean` and `variance` of `OnlineMoments<3>`.
+//! multivariate distributions, `StudentsT`'s `mean` and `skewness`, and the `mean` and `variance` of `OnlineMoments<3>`.
 //!
 //! Part 11 rewrites the `cdf`, `sf` and `inverse_cdf` of `Exp` (only `cdf`), `Weibull`, `Pareto`,
 //! `Gumbel`, `Laplace`, `Cauchy`, `Levy`, `Triangular` and `Uniform`: from (x - location) / scale in two
@@ -98,6 +98,14 @@
 //! `ContinuousCDF::inverse_cdf` bisects in the logarithm of x and then in x (`real_quantile`), and refuses
 //! a p outside [0, 1]; `Dirac` takes it. The constructors, `min` and `max` of these distributions
 //! are copied unchanged.
+//!
+//! Part 12 gives `Exp`, `InverseGamma`, `Chi`, `FisherSnedecor`, `Dirichlet` and
+//! `MultivariateStudent` a new `pdf` and `ln_pdf` in the form of part 9: `InverseGamma` and `Chi` from
+//! the density of a gamma variable (the private `gamma_power_split`), `FisherSnedecor` and `Dirichlet`
+//! from the binomial and multinomial probability, `MultivariateStudent` from the Cholesky factor and a
+//! product in place of two gamma functions (`gamma_ratio`, `ln_1p_square`). It gives
+//! `MultivariateStudent` a `variance` that neither overflows nor is NaN for infinite degrees of
+//! freedom, and `harmonic_mean` a compensated, scaled sum. `Dirichlet`'s constructors are copied unchanged.
 //!
 //! `Normal`,
 //! `LogNormal` (their `new`, `cdf`, `sf`, `min` and `max`, and `Normal`'s
@@ -183,7 +191,9 @@
 //! Numerical Algorithms", 2002, chapters 8 and 10); its compensated sums are Knuth's two-sum and
 //! Neumaier's sum (ZAMM 54 (1974) 39-51), and the skewness is written from the definition of the
 //! central moments. Part 11 is written from the definitions of the distributions and identities of
-//! elementary functions, with Knuth's two-sum and fused multiply-adds for the rounding errors. No code is copied from
+//! elementary functions, with Knuth's two-sum and fused multiply-adds for the rounding errors. Part 12's
+//! densities are Loader's form once more, from the paper, with DLMF 5.5.1 and 5.12.1 for the
+//! ratio of gamma functions. No code is copied from
 //! any other library. The
 //! `prec` module is glue written here, not copied. `scripts/check_fixes.py`
 //! (CI) checks that the copies equal the patched upstream source, so the
@@ -228,7 +238,10 @@
 //! 1 - 1e-5 and 1 - 1e-6, the moments of `StudentsT` 4.0e-16, `geometric_mean` 1.5e-14, and
 //! 1.4e-13 for values near the ends of the range, `OnlineMoments::<3>::skewness` 2.5e-16, the cdf of `Weibull` 2.2e-16 and its sf 5.4e-14,
 //! the cdf of `Gumbel` 4.8e-14 and of `Levy` 5.5e-14, the quantiles of `InverseGamma` 4.4e-14 and `Chi` 2.3e-14, and every
-//! other cdf, sf and quantile of part 11 1.1e-15 (off the grid 1.6e-14, except `Weibull`'s sf and quantile: findings 037 and 038, "Fix"). Shapes
+//! other cdf, sf and quantile of part 11 1.1e-15 (off the grid 1.6e-14, except `Weibull`'s sf and quantile: findings 037 and 038, "Fix"),
+//! `Exp::pdf` 4.4e-16, `InverseGamma::pdf` 6.6e-14, `Chi::pdf` 1.1e-13, `FisherSnedecor::pdf` 7.3e-14,
+//! `Dirichlet::ln_pdf` 7.3e-15, `MultivariateStudent::ln_pdf` 6.8e-16 and `variance` 2.0e-16, and
+//! `harmonic_mean` 2.4e-16 (off the grid: findings 279 to 286, "Fix"). Shapes
 //! above 1e5 are checked off the grid only (finding 019, "Fix": 1.9e-13 on
 //! 400 random points to 3.2e6). CI keeps
 //! each below the bound in `crates/check-statrs-fix/src/verify.rs`.

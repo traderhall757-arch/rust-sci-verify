@@ -1,6 +1,6 @@
-From b45a210c3dd5811db18a864c5dda39a742bcfd3d Mon Sep 17 00:00:00 2001
+From 605ffdd019ab5a90e9613f9d3509e55fe9f77108 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sat, 26 Dec 2026 07:03:03 +0000
+Date: Sat, 26 Dec 2026 09:23:56 +0000
 Subject: [PATCH] Fix wrong answers in special functions, distributions, test
  p-values and sample moments
 
@@ -9,11 +9,11 @@ functions (`erfc`, `digamma`, the regularized incomplete gamma and beta
 functions and their inverses, `beta`, `ln_beta`, `binomial`, `logistic`,
 `logit`, `ln_gamma`), in the cdf, sf, quantile, pmf, pdf and variance of
 distributions, in the default `ContinuousCDF::inverse_cdf`, in the p-values of four hypothesis tests, and in the
-geometric mean and the online skewness. The public API is unchanged. Each
+geometric and harmonic means and the online skewness. The public API is unchanged. Each
 part uses only published formulas and the DLMF, cited below, or code that
 statrs already had; no code is copied from any library.
 
-It has eleven parts, one per section:
+It has twelve parts, one per section:
 
 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 2. Fix incomplete gamma accuracy for large shape and accept x = 0 and x = inf
@@ -26,6 +26,7 @@ It has eleven parts, one per section:
 9. Fix the gamma, chi-squared, Erlang, Student's t and beta densities
 10. Fix the multivariate normal density, Student's t variance, the geometric mean and the online skewness
 11. Fix the cdf, sf and quantile of the other continuous distributions, and the default quantile
+12. Fix the densities of six more distributions, a variance and the harmonic mean
 
 ## 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 
@@ -808,17 +809,77 @@ were wrong.
   `test_real_quantile_finds_every_number` and
   `test_standardize_keeps_the_rounding_error`.
 
+## 12. Fix the densities of six more distributions, a variance and the harmonic mean
+
+### What was wrong
+
+- `InverseGamma::pdf` and `ln_pdf` multiplied powers that overflow: infinite
+  at the mode for shapes from 143 on, NaN from 172 on, and NaN close to 0 for every
+  shape. `FisherSnedecor` did the same: 0 at x = 1 with 72 and 72 degrees of
+  freedom, NaN with 100 and 100 and for every larger pair.
+- `Chi::pdf` lost digits in the tail from x = 38 on, where exp(-x^2 / 2) alone is
+  subnormal, was 0 from x = 39 on, and NaN for a large x; above 160 degrees of freedom, and in `ln_pdf`, large terms cancelled (8e-6 off
+  at 1e10 degrees of freedom).
+- `Dirichlet` and `MultivariateStudent` subtracted `ln_gamma` values: 1.7e-6 off for
+  parameters of 1e10, no right digit at 1e15. `MultivariateStudent` also formed the
+  determinant, so its log-density was infinite for 100 variables with variances of
+  1e-4, and a square that overflows far out.
+- `Exp::pdf` formed exp(-rate x) alone, which is 0 or subnormal where rate times it is
+  not: 0.26% off for a rate of 1e16 at rate x = 740.
+- `MultivariateStudent::variance` was NaN for infinite degrees of freedom, and infinite where
+  scale times freedom overflows.
+- `harmonic_mean` lost digits with the length of the sample (1.2e-11 for 7 million
+  values), and was 0 where a reciprocal or their sum overflows.
+
+### How it is computed now
+
+- The densities are kept as a factor and an exponent (`internal::SplitDensity`, part
+  9) from which nothing large cancels. `InverseGamma` and `Chi` are densities of a
+  power of a gamma variable and share `internal::gamma_power_split`:
+  t^a e^-t / Gamma(a) = R(a) exp(-D(a, t)) with R(a) = a^a e^-a / Gamma(a) and the
+  deviance D of Loader (2000), with the rounding errors of t = rate / x and x^2 / 2
+  put back.
+- `FisherSnedecor` is a binomial probability and `Dirichlet` a multinomial one
+  in the same form; the means, and for F their distances from the shapes, are formed in two
+  doubles.
+- `MultivariateStudent` takes Gamma((v + p) / 2) / Gamma(v / 2) as a product, with
+  the beta function for an odd p (DLMF 5.5.1 and 5.12.1), the determinant and the quadratic
+  form from the Cholesky factor as part 10 does for the normal distribution, and
+  its power from ln_1p. `ln_pdf_const` gives the right constant too.
+- `harmonic_mean` has a compensated sum, and scales the reciprocals by 2^-128 for
+  values below 1 and by 2^128 for the others.
+
+Loader's form is written from the paper of 2000, not from R.
+
+On the reference data (mpmath, 50 digits) all 1,623 points where statrs 0.19.1 fails
+pass, worst 1.1e-13. On 440,780 random inputs over the whole range of f64 (seeds
+12605 to 12607) 36 densities are more than 2e-13 off, 29 of them of
+`MultivariateStudent` (at most 5.9e-13, below 1e-160 where the exponent magnifies the
+rounding of the solve), 6 of `Dirichlet` and 1 of `FisherSnedecor` (at most 2.5e-13); no
+log-density is more than 1e-13 off. 0.19.1 is off at 174,371.
+
+### Test changes
+
+- The documentation examples of `Dirichlet` and `MultivariateStudent` compared
+  with the old results to the last digit (7e-15 and 3e-15 off); they hold the new ones,
+  which are nearer to the true values.
+- New: `test_density_over_the_whole_range` for `Exp`, `InverseGamma`, `Chi`,
+  `FisherSnedecor` and `MultivariateStudent`, `test_density_large_parameters`
+  for `Dirichlet`, `test_density_many_variables` and `test_variance_does_not_overflow` for
+  `MultivariateStudent`, and
+  `test_harmonic_mean_long_samples_and_extreme_sizes`.
+
 ## Verification of the whole patch
 
 Each function was compared with mpmath (50 digits) on the rust-sci-verify
-reference grid: 11,638 grid points that failed before now pass (6,826 from
-parts 1 to 7, 798 from part 8, 1,795 from part 9, 97 from part 10 and 2,122
-from part 11), with no point that passed before failing. The binomial pmf was also
+reference grid: 13,261 grid points that failed before now pass (6,826 from
+parts 1 to 7, 798 from part 8, 1,795 from part 9, 97 from part 10, 2,122
+from part 11 and 1,623 from part 12), with no point that passed before failing. The binomial pmf was also
 checked on 33,000 random points with n up to 1e12 (worst relative error
 7.3e-14 for the pmf, 3.1e-16 for ln_pmf) and on 150,000 far-tail points
 with ln pmf between -745 and -1 (none above 2e-13), the functions of part
 8 on 42,100 random inputs, the densities of part 9 on 255,000 and the
-functions of part 10 on 59,860 and those of part 11 on 219,000; the exceptions are named in the sections
+functions of part 10 on 59,860, those of part 11 on 219,000 and those of part 12 on 440,780; the exceptions are named in the sections
 above. The property checks (cdf plus sf, round trips, running sums of the
 pmf, the pmf summing to 1) pass for every Binomial point. statrs's own
 test suite passes.
@@ -826,20 +887,21 @@ test suite passes.
  src/distribution/beta.rs                    |  195 ++-
  src/distribution/binomial/mod.rs            |  112 +-
  src/distribution/cauchy.rs                  |   96 +-
- src/distribution/chi.rs                     |   60 +-
- src/distribution/exponential.rs             |   19 +-
- src/distribution/fisher_snedecor.rs         |   94 +-
+ src/distribution/chi.rs                     |  110 +-
+ src/distribution/dirichlet.rs               |  108 +-
+ src/distribution/exponential.rs             |   54 +-
+ src/distribution/fisher_snedecor.rs         |  192 ++-
  src/distribution/gamma.rs                   |  226 +++-
  src/distribution/gumbel.rs                  |   78 +-
  src/distribution/hypergeometric.rs          |    5 +-
- src/distribution/internal.rs                |  606 ++++++---
- src/distribution/inverse_gamma.rs           |   56 +-
+ src/distribution/internal.rs                |  695 +++++++---
+ src/distribution/inverse_gamma.rs           |  102 +-
  src/distribution/laplace.rs                 |   56 +-
  src/distribution/levy.rs                    |   72 +-
  src/distribution/log_normal.rs              |   14 +-
  src/distribution/mod.rs                     |  288 +++--
  src/distribution/multivariate_normal.rs     |  166 ++-
- src/distribution/multivariate_students_t.rs |   48 +-
+ src/distribution/multivariate_students_t.rs |  230 +++-
  src/distribution/negative_binomial.rs       |   22 +-
  src/distribution/pareto.rs                  |   64 +-
  src/distribution/poisson.rs                 |    3 +-
@@ -853,12 +915,12 @@ test suite passes.
  src/function/gamma.rs                       | 1108 +++++++++++++---
  src/function/logistic.rs                    |   33 +-
  src/prec.rs                                 |    8 -
- src/statistics/iter_statistics.rs           |   28 +-
+ src/statistics/iter_statistics.rs           |   72 +-
  src/statistics/online.rs                    |  188 ++-
  src/stats_tests/chisquare.rs                |   14 +-
  src/stats_tests/mannwhitneyu.rs             |   65 +-
  src/stats_tests/ttest_onesample.rs          |   20 +-
- 35 files changed, 4723 insertions(+), 941 deletions(-)
+ 36 files changed, 5300 insertions(+), 1016 deletions(-)
 
 diff --git a/src/distribution/beta.rs b/src/distribution/beta.rs
 index 38ae151..449957c 100644
@@ -1474,13 +1536,33 @@ index 0d978b6..ba7b85d 100644
 +    }
  }
 diff --git a/src/distribution/chi.rs b/src/distribution/chi.rs
-index 208047d..c85ec1a 100644
+index 208047d..7a4272b 100644
 --- a/src/distribution/chi.rs
 +++ b/src/distribution/chi.rs
-@@ -106,6 +106,10 @@ impl ::rand::distr::Distribution<f64> for Chi {
+@@ -1,3 +1,4 @@
++use crate::distribution::internal::{self, SplitDensity};
+ use crate::distribution::{Continuous, ContinuousCDF};
+ use crate::function::gamma;
+ use crate::statistics::*;
+@@ -106,6 +107,25 @@ impl ::rand::distr::Distribution<f64> for Chi {
      }
  }
  
++impl Chi {
++    /// The density at a finite `x > 0`, `2 t^(k/2) e^-t / (Gamma(k/2) x)` with
++    /// `t = x^2 / 2`, whose rounding error counts, magnified by up to `sqrt(k)`.
++    fn density_split(&self, x: f64) -> SplitDensity {
++        let half = 0.5 * x;
++        let t = half * x;
++        let t = (t, half.mul_add(x, -t));
++        if self.freedom.get() == 1 {
++            return SplitDensity::new(SQRT_2_DIV_PI, 1.0, t);
++        }
++        let ln_t = 2.0 * x.ln() - f64_consts::LN_2;
++        internal::gamma_power_split(0.5 * self.freedom() as f64, t, ln_t, (2.0, x))
++    }
++}
++
 +/// `sqrt(2 / pi)`, the density of the chi distribution with one degree of
 +/// freedom at 0.
 +const SQRT_2_DIV_PI: f64 = 0.7978845608028654;
@@ -1488,7 +1570,7 @@ index 208047d..c85ec1a 100644
  impl ContinuousCDF<f64, f64> for Chi {
      /// Calculates the cumulative distribution function for the chi
      /// distribution at `x`.
-@@ -123,6 +127,9 @@ impl ContinuousCDF<f64, f64> for Chi {
+@@ -123,6 +143,9 @@ impl ContinuousCDF<f64, f64> for Chi {
              1.0
          } else if x <= 0.0 {
              0.0
@@ -1498,7 +1580,7 @@ index 208047d..c85ec1a 100644
          } else {
              gamma::gamma_lr(self.freedom() as f64 / 2.0, x * x / 2.0)
          }
-@@ -165,14 +172,12 @@ impl ContinuousCDF<f64, f64> for Chi {
+@@ -165,14 +188,12 @@ impl ContinuousCDF<f64, f64> for Chi {
          if p == 1.0 {
              return self.max();
          }
@@ -1519,7 +1601,33 @@ index 208047d..c85ec1a 100644
      }
  }
  
-@@ -365,6 +370,7 @@ impl Continuous<f64, f64> for Chi {
+@@ -333,12 +354,8 @@ impl Continuous<f64, f64> for Chi {
+     fn pdf(&self, x: f64) -> f64 {
+         if x == f64::INFINITY || x <= 0.0 {
+             0.0
+-        } else if self.freedom() > 160 {
+-            self.ln_pdf(x).exp()
+         } else {
+-            let freedom = self.freedom() as f64;
+-            (2.0f64).powf(1.0 - freedom / 2.0) * x.powf(freedom - 1.0) * (-x * x / 2.0).exp()
+-                / gamma::gamma(freedom / 2.0)
++            self.density_split(x).value()
+         }
+     }
+ 
+@@ -354,10 +371,7 @@ impl Continuous<f64, f64> for Chi {
+         if x == f64::INFINITY || x <= 0.0 {
+             f64::NEG_INFINITY
+         } else {
+-            let freedom = self.freedom() as f64;
+-            (1.0 - freedom / 2.0) * (2.0f64).ln() + ((freedom - 1.0) * x.ln())
+-                - x * x / 2.0
+-                - gamma::ln_gamma(freedom / 2.0)
++            self.density_split(x).ln()
+         }
+     }
+ }
+@@ -365,6 +379,7 @@ impl Continuous<f64, f64> for Chi {
  #[rustfmt::skip]
  #[cfg(test)]
  mod tests {
@@ -1527,7 +1635,7 @@ index 208047d..c85ec1a 100644
      use super::*;
      use crate::distribution::internal::density_util;
      crate::distribution::internal::testing_boiler!(freedom: u64; Chi; ChiError);
-@@ -598,4 +604,42 @@ mod tests {
+@@ -598,4 +613,65 @@ mod tests {
      fn test_inverse_cdf_p_below_zero() {
          create_ok(3).inverse_cdf(-1e-300);
      }
@@ -1569,12 +1677,190 @@ index 208047d..c85ec1a 100644
 +            );
 +        }
 +    }
++
++    #[test]
++    fn test_density_over_the_whole_range() {
++        // mpmath, 300 digits.
++        let table = [
++            (1, 5e-324, 0.7978845608028654, -0.22579135264472744),
++            (1, 37.0, 4.240013103049211e-298, -684.7257913526447),
++            (2, 1e-160, 1e-160, -368.4136148790473),
++            (3, 1e-120, 7.978845608028653e-241, -552.8462136712157),
++            (160, 40.0, 3.621977145273254e-234, -537.5178917111397),
++            (160, 12.6, 0.5644341827808457, -0.5719314960237641),
++            (161, 12.7, 0.5630254887834919, -0.5744303787171704),
++            (10000, 103.0, 7.381725866942957e-05, -9.513917996388862),
++            (1000000, 1001.0, 0.2074154429142793, -1.5730315263912835),
++            (10000000000, 100001.5, 0.05946492161611322, -2.822368692955429),
++            (1000000000000000, 31622777.5, 0.2517454122779013, -1.3793369708746313),
++        ];
++        for (freedom, x, pdf, ln_pdf) in table {
++            let d = create_ok(freedom);
++            prec::assert_relative_eq!(d.pdf(x), pdf, epsilon = 1e-323, max_relative = 2e-13);
++            prec::assert_relative_eq!(d.ln_pdf(x), ln_pdf, epsilon = 1e-14, max_relative = 1e-14);
++        }
++    }
+ }
+diff --git a/src/distribution/dirichlet.rs b/src/distribution/dirichlet.rs
+index 399db09..0bd7fb0 100644
+--- a/src/distribution/dirichlet.rs
++++ b/src/distribution/dirichlet.rs
+@@ -1,4 +1,5 @@
+ use crate::distribution::Continuous;
++use crate::distribution::internal::{product_deviance, two_product, two_sum};
+ use crate::function::gamma;
+ use crate::prec;
+ use crate::statistics::*;
+@@ -18,7 +19,7 @@ use nalgebra::{Dim, Dyn, OMatrix, OVector};
+ ///
+ /// let n = Dirichlet::new(vec![1.0, 2.0, 3.0]).unwrap();
+ /// assert_eq!(n.mean().unwrap(), DVector::from_vec(vec![1.0 / 6.0, 1.0 / 3.0, 0.5]));
+-/// assert_eq!(n.pdf(&DVector::from_vec(vec![0.33333, 0.33333, 0.33333])), 2.222155556222205);
++/// assert_eq!(n.pdf(&DVector::from_vec(vec![0.33333, 0.33333, 0.33333])), 2.222155556222219);
+ /// ```
+ #[derive(Clone, PartialEq, Debug)]
+ pub struct Dirichlet<D>
+@@ -269,6 +270,63 @@ where
+     }
+ }
+ 
++impl<D> Dirichlet<D>
++where
++    D: Dim,
++    nalgebra::DefaultAllocator: nalgebra::allocator::Allocator<D>,
++{
++    /// The logarithm of the density as an unevaluated sum.
++    ///
++    /// `ln Γ(Σ α_i) - Σ ln Γ(α_i)` and `Σ (α_i - 1) ln x_i` are of the size of `Σ α_i` and
++    /// cancel. With `A = Σ α_i`, `R(z) = z^z e^-z / Γ(z)` (`gamma::rgamma_scaled`) and the
++    /// deviances `D` of Loader ("Fast and Accurate Computation of Binomial
++    /// Probabilities", 2000; `internal::deviance`) the same number is
++    ///
++    /// `Σ (ln R(α_i) - ln x_i - D(α_i, A x_i)) - ln R(A) + A (Σ x_i - 1)`,
++    ///
++    /// where no large terms cancel. The last one is not 0, as `Σ x_i` is only close to 1.
++    ///
++    /// # Panics
++    ///
++    /// As `pdf` and `ln_pdf` say.
++    fn ln_density(&self, x: &OVector<f64, D>) -> (f64, f64) {
++        if self.alpha.len() != x.len() {
++            panic!("Arguments must have correct dimensions.");
++        }
++
++        let add = |sum: (f64, f64), term: (f64, f64)| {
++            let (hi, lo) = two_sum(sum.0, term.0);
++            (hi, sum.1 + (lo + term.1))
++        };
++        let total = self
++            .alpha
++            .iter()
++            .fold((0.0, 0.0), |sum, &alpha_i| add(sum, (alpha_i, 0.0)));
++        let mut excess = (-1.0, 0.0);
++        let mut sum = (-gamma::rgamma_scaled(total.0).ln(), 0.0);
++        for (&x_i, &alpha_i) in x.iter().zip(self.alpha.iter()) {
++            assert!(
++                (f64::MIN_POSITIVE..1.0).contains(&x_i),
++                "Arguments must be in (0, 1)"
++            );
++
++            excess = add(excess, (x_i, 0.0));
++            let (dev, _) = product_deviance((alpha_i, 0.0), total, x_i);
++            sum = add(sum, (gamma::rgamma_scaled(alpha_i).ln(), 0.0));
++            sum = add(sum, (-x_i.ln(), 0.0));
++            sum = add(sum, (-dev.0, -dev.1));
++        }
++
++        assert!(
++            prec::abs_diff_eq!(excess.0, 0.0, epsilon = 1e-4),
++            "Arguments must sum up to 1"
++        );
++        let (hi, lo) = two_product(total.0, excess.0);
++        let sum = add(sum, (hi, lo + total.0 * excess.1));
++        two_sum(sum.0, sum.1)
++    }
++}
++
+ impl<D> Continuous<&OVector<f64, D>, f64> for Dirichlet<D>
+ where
+     D: Dim,
+@@ -307,7 +365,8 @@ where
+     /// `Π` is the product from `1` to `K`, `Σ` is the sum from `1` to `K`,
+     /// and `K` is the number of concentration parameters
+     fn pdf(&self, x: &OVector<f64, D>) -> f64 {
+-        self.ln_pdf(x).exp()
++        let (hi, lo) = self.ln_density(x);
++        hi.exp() * (1.0 + lo)
+     }
+ 
+     /// Calculates the log probabiliy density function for the dirichlet
+@@ -340,30 +399,7 @@ where
+     /// `Π` is the product from `1` to `K`, `Σ` is the sum from `1` to `K`,
+     /// and `K` is the number of concentration parameters
+     fn ln_pdf(&self, x: &OVector<f64, D>) -> f64 {
+-        if self.alpha.len() != x.len() {
+-            panic!("Arguments must have correct dimensions.");
+-        }
+-
+-        let mut term = 0.0;
+-        let mut sum_x = 0.0;
+-        let mut sum_alpha = 0.0;
+-
+-        for (&x_i, &alpha_i) in x.iter().zip(self.alpha.iter()) {
+-            assert!(
+-                (f64::MIN_POSITIVE..1.0).contains(&x_i),
+-                "Arguments must be in (0, 1)"
+-            );
+-
+-            term += (alpha_i - 1.0) * x_i.ln() - gamma::ln_gamma(alpha_i);
+-            sum_x += x_i;
+-            sum_alpha += alpha_i;
+-        }
+-
+-        assert!(
+-            prec::abs_diff_eq!(sum_x, 1.0, epsilon = 1e-4),
+-            "Arguments must sum up to 1"
+-        );
+-        term + gamma::ln_gamma(sum_alpha)
++        self.ln_density(x).0
+     }
+ }
+ 
+@@ -603,4 +639,24 @@ mod tests {
+         fn assert_sync_send<T: Sync + Send>() {}
+         assert_sync_send::<DirichletError>();
+     }
++
++    #[test]
++    fn test_density_large_parameters() {
++        // mpmath, 300 digits.
++        let table = [
++            (vec![100000.0, 100000.0], vec![0.5, 0.5], 356.82437719980396, 5.87724372012036),
++            (vec![10000000000.0, 30000000000.0], vec![0.25, 0.75], 184263.54638304876, 12.12412232910231),
++            (vec![1000000000000000.0, 1000000000000000.0], vec![0.5, 0.5], 35682482.32305542, 17.39017043509059),
++            (vec![1000000.0, 1.0, 3000000.0], vec![0.25, 1e-09, 0.75], 7370541189.99238, 22.72075697192963),
++            (vec![0.5, 0.25, 1e-300], vec![0.5, 0.25, 0.25], 3.051039054007253e-300, -689.6600456921655),
++            (vec![200.0, 180.0], vec![0.5, 0.5], 9.167713695441366, 2.2156879308025337),
++            (vec![2.0, 3.0], vec![1e-300, 0.9999999999999999], 1.1999999999999998e-299, -688.2906212484257),
++        ];
++        for (alpha, x, pdf, ln_pdf) in table {
++            let d = Dirichlet::new(alpha).unwrap();
++            let x = OVector::<f64, Dyn>::from_vec(x);
++            prec::assert_relative_eq!(d.pdf(&x), pdf, epsilon = 0.0, max_relative = 2e-13);
++            prec::assert_relative_eq!(d.ln_pdf(&x), ln_pdf, epsilon = 1e-14, max_relative = 1e-14);
++        }
++    }
  }
 diff --git a/src/distribution/exponential.rs b/src/distribution/exponential.rs
-index 9fce393..7e77450 100644
+index 9fce393..223796c 100644
 --- a/src/distribution/exponential.rs
 +++ b/src/distribution/exponential.rs
-@@ -117,7 +117,7 @@ impl ContinuousCDF<f64, f64> for Exp {
+@@ -1,3 +1,4 @@
++use crate::distribution::internal::SplitDensity;
+ use crate::distribution::{Continuous, ContinuousCDF};
+ use crate::statistics::*;
+ use core::f64::consts as f64_consts;
+@@ -117,7 +118,7 @@ impl ContinuousCDF<f64, f64> for Exp {
          if x < 0.0 {
              0.0
          } else {
@@ -1583,7 +1869,28 @@ index 9fce393..7e77450 100644
          }
      }
  
-@@ -298,6 +298,7 @@ impl Continuous<f64, f64> for Exp {
+@@ -272,7 +273,19 @@ impl Continuous<f64, f64> for Exp {
+         if x < 0.0 {
+             0.0
+         } else {
+-            self.rate * (-self.rate * x).exp()
++            let t = self.rate * x;
++            let t_lo = self.rate.mul_add(x, -t);
++            if t <= 700.0 {
++                return self.rate * (1.0 - t_lo) * (-t).exp();
++            }
++            // Out here exp(-t) alone can lose digits or be 0 where rate times it is
++            // an ordinary number.
++            SplitDensity {
++                factor: self.rate,
++                ln_factor: self.rate.ln(),
++                exponent: (t, t_lo),
++            }
++            .value()
+         }
+     }
+ 
+@@ -298,6 +311,7 @@ impl Continuous<f64, f64> for Exp {
  #[rustfmt::skip]
  #[cfg(test)]
  mod tests {
@@ -1591,7 +1898,7 @@ index 9fce393..7e77450 100644
      use super::*;
      use crate::distribution::internal::density_util;
      use crate::distribution::internal::testing_boiler;
-@@ -506,4 +507,20 @@ mod tests {
+@@ -506,4 +520,40 @@ mod tests {
          density_util::check_continuous_distribution(&create_ok(1.5), 0.0, 20.0);
          density_util::check_continuous_distribution(&create_ok(2.5), 0.0, 50.0);
      }
@@ -1611,12 +1918,37 @@ index 9fce393..7e77450 100644
 +            prec::assert_relative_eq!(dist.sf(x), sf, epsilon = 0.0, max_relative = 5e-14);
 +        }
 +    }
++
++    #[test]
++    fn test_density_over_the_whole_range() {
++        // mpmath, 300 digits.
++        let table = [
++            (100000.0, 0.0072, 2.032230802424333e-308, -708.4870745350297),
++            (1e16, 7.4e-14, 4.1887398800480395e-306, -703.1586385120953),
++            (1e16, 7.6e-14, 8.633636377e-315, -723.1586385120953),
++            (1e100, 7.6e-98, 8.63363637721323e-231, -529.7414907005955),
++            (1e300, 7.45e-298, 2.8223507304717747e-24, -54.224472101786354),
++            (1e300, 1.3e-297, 2.613205272531567e-265, -609.2244721017864),
++            (1e-300, 7e302, 0.0, -1390.7755278982136),
++            (3.0, 250.0, 0.0, -748.9013877113318),
++        ];
++        for (rate, x, pdf, ln_pdf) in table {
++            let d = create_ok(rate);
++            prec::assert_relative_eq!(d.pdf(x), pdf, epsilon = 1e-323, max_relative = 2e-13);
++            prec::assert_relative_eq!(d.ln_pdf(x), ln_pdf, epsilon = 1e-14, max_relative = 1e-14);
++        }
++    }
  }
 diff --git a/src/distribution/fisher_snedecor.rs b/src/distribution/fisher_snedecor.rs
-index 24f1104..5abc3cd 100644
+index 24f1104..1a17d53 100644
 --- a/src/distribution/fisher_snedecor.rs
 +++ b/src/distribution/fisher_snedecor.rs
-@@ -133,6 +133,33 @@ impl ::rand::distr::Distribution<f64> for FisherSnedecor {
+@@ -1,3 +1,4 @@
++use crate::distribution::internal::{self, SplitDensity};
+ use crate::distribution::{Continuous, ContinuousCDF};
+ use crate::function::beta;
+ use crate::statistics::*;
+@@ -133,6 +134,90 @@ impl ::rand::distr::Distribution<f64> for FisherSnedecor {
      }
  }
  
@@ -1647,10 +1979,67 @@ index 24f1104..5abc3cd 100644
 +    beta::beta_reg_xy(a, b, z, y)
 +}
 +
++/// The density at a finite `x > 0`. With `a = d1 / 2`, `b = d2 / 2` and
++/// `z = d1 x / (d1 x + d2)` it is `z^a (1 - z)^b / (B(a, b) x)`, a binomial
++/// probability up to its factor, which Loader ("Fast and Accurate Computation of
++/// Binomial Probabilities", 2000) writes with no large terms that cancel:
++///
++/// `R(a) R(b) / R(n) exp(-D(a, n z) - D(b, n (1 - z))) / x`, `n = a + b`,
++///
++/// with `R(s) = s^s e^-s / Gamma(s)` (`beta::beta_power_scale`) and the deviance
++/// `D` of `internal::deviance`. The powers of the definition overflow from about
++/// 140 degrees of freedom on. The deviances magnify the errors of the means `n z` and
++/// `n (1 - z)` and of their distances from `a` and `b`,
++/// `n z - a = a b (x - 1) / (a x + b)`, so all are formed in two doubles. For
++/// `x > 1` numerator and denominator are divided by `x`, so that `a x` does not
++/// overflow. NaN where `a + b` overflows.
++fn density_split(d1: f64, d2: f64, x: f64) -> SplitDensity {
++    let (a, b) = (0.5 * d1, 0.5 * d2);
++    let above = internal::two_sum(x, -1.0);
++    // z : 1 - z = p : q.
++    let (p, q) = if x <= 1.0 {
++        (internal::two_product(a, x), (b, 0.0))
++    } else {
++        ((a, 0.0), internal::quotient(b, x))
++    };
++    let (sum, sum_lo) = internal::two_sum(p.0, q.0);
++    let sum = (sum, sum_lo + p.1 + q.1);
++    let (z, y) = (
++        internal::sum_quotient(p, sum),
++        internal::sum_quotient(q, sum),
++    );
++    let gap = if x <= 1.0 {
++        internal::sum_product(internal::sum_product(y, (a, 0.0)), above)
++    } else {
++        let share = internal::sum_quotient(above, (x, 0.0));
++        internal::sum_product(internal::sum_product(z, (b, 0.0)), share)
++    };
++    let n = internal::two_sum(a, b);
++    let deviance = |shape: f64, mean: (f64, f64), gap: (f64, f64), ln_x: f64| {
++        if mean.0.is_normal() {
++            internal::deviance(shape, mean, gap)
++        } else {
++            // shape / mean from logarithms, as the mean has lost its digits.
++            (shape * ((sum.0 / n.0).ln() + ln_x - 1.0), 0.0)
++        }
++    };
++    let ln_x = x.ln();
++    let dev_a = deviance(a, internal::sum_product(z, n), gap, -ln_x.min(0.0));
++    let dev_b = deviance(
++        b,
++        internal::sum_product(y, n),
++        (-gap.0, -gap.1),
++        ln_x.max(0.0),
++    );
++    let (hi, lo) = internal::two_sum(dev_a.0, dev_b.0);
++    let c = beta::beta_power_scale(a.min(b), a.max(b));
++    SplitDensity::new(c, x, internal::normalize(hi, lo + dev_a.1 + dev_b.1))
++}
++
  impl ContinuousCDF<f64, f64> for FisherSnedecor {
      /// Calculates the cumulative distribution function for the fisher-snedecor
      /// distribution
-@@ -153,11 +180,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+@@ -153,11 +238,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
          } else if x.is_infinite() {
              1.0
          } else {
@@ -1663,7 +2052,7 @@ index 24f1104..5abc3cd 100644
          }
      }
  
-@@ -179,11 +202,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+@@ -179,11 +260,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
          } else if x.is_infinite() {
              0.0
          } else {
@@ -1676,7 +2065,7 @@ index 24f1104..5abc3cd 100644
          }
      }
  
-@@ -194,7 +213,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+@@ -194,7 +271,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
      ///
      /// ```text
      /// z = I^{-1}_(x)(d1 / 2, d2 / 2)
@@ -1685,7 +2074,7 @@ index 24f1104..5abc3cd 100644
      /// ```
      ///
      /// where `d1` is the first degree of freedom, `d2` is
-@@ -204,8 +223,16 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+@@ -204,8 +281,16 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
          if !(0.0..=1.0).contains(&x) {
              panic!("x must be in [0, 1]");
          } else {
@@ -1704,7 +2093,40 @@ index 24f1104..5abc3cd 100644
          }
      }
  }
-@@ -623,4 +650,45 @@ mod tests {
+@@ -383,10 +468,7 @@ impl Continuous<f64, f64> for FisherSnedecor {
+         if x.is_infinite() || x <= 0.0 {
+             0.0
+         } else {
+-            ((self.freedom_1 * x).powf(self.freedom_1) * self.freedom_2.powf(self.freedom_2)
+-                / (self.freedom_1 * x + self.freedom_2).powf(self.freedom_1 + self.freedom_2))
+-            .sqrt()
+-                / (x * beta::beta(self.freedom_1 / 2.0, self.freedom_2 / 2.0))
++            density_split(self.freedom_1, self.freedom_2, x).value()
+         }
+     }
+ 
+@@ -409,7 +491,11 @@ impl Continuous<f64, f64> for FisherSnedecor {
+     /// where `d1` is the first degree of freedom, `d2` is
+     /// the second degree of freedom, and `β` is the beta function
+     fn ln_pdf(&self, x: f64) -> f64 {
+-        self.pdf(x).ln()
++        if x.is_infinite() || x <= 0.0 {
++            f64::NEG_INFINITY
++        } else {
++            density_split(self.freedom_1, self.freedom_2, x).ln_of_value()
++        }
+     }
+ }
+ 
+@@ -417,6 +503,7 @@ impl Continuous<f64, f64> for FisherSnedecor {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::prec;
+     use crate::distribution::internal::density_util;
+     use crate::distribution::internal::testing_boiler;
+ 
+@@ -623,4 +710,73 @@ mod tests {
      fn test_continuous() {
          density_util::check_continuous_distribution(&create_ok(10.0, 10.0), 0.0, 10.0);
      }
@@ -1747,6 +2169,34 @@ index 24f1104..5abc3cd 100644
 +        ] {
 +            let d = FisherSnedecor::new(freedom_1, freedom_2).unwrap();
 +            crate::prec::assert_relative_eq!(d.inverse_cdf(p), expected, max_relative = 1e-13);
++        }
++    }
++
++    #[test]
++    fn test_density_over_the_whole_range() {
++        // mpmath, 300 digits.
++        let table = [
++            (150.0, 150.0, 1.0, 2.43894429321297, 0.8915652789618638),
++            (1000.0, 1000.0, 1.1, 1.8425628922550632, 0.6111574786942172),
++            (100000.0, 10.0, 0.3, 0.010333302539781116, -4.572383343190723),
++            (100000.0, 100000.0, 1.01, 18.116366248898405, 2.896815742364107),
++            (10000000000.0, 10000000000.0, 1.00002, 12098.415241254896, 9.400829751210162),
++            (1000000000000000.0, 30.0, 2.0, 0.04239083672127946, -3.1608230551646144),
++            (30.0, 1000000000000000.0, 0.5, 0.16956334688511784, -1.7745286940447236),
++            (30.0, 100.0, 1e-20, 3.4333849406447705e-273, -627.3721837496641),
++            (5.0, 10.0, 1e100, 0.0, -1374.0136923576897),
++            (0.5, 0.5, 1e-300, 1.3483815029709485e224, 516.0779658171888),
++            (1.0, 2.0, 1e300, 0.0, -1381.5510557964274),
++            (1e-200, 3.0, 2.0, 2.5e-201, -461.90331295992905),
++            (3.0, 1e-200, 0.5, 1e-200, -460.51701859880916),
++            (1e200, 1e200, 1.0, 1.9947114020071634e99, 228.64642358563995),
++            (2.0, 1e-300, 10000000000.0, 5e-311, -714.4945260087142),
++            (1e-300, 2.0, 1e-10, 4.9999999999999996e-291, -668.4428241488332),
++        ];
++        for (freedom_1, freedom_2, x, pdf, ln_pdf) in table {
++            let d = create_ok(freedom_1, freedom_2);
++            prec::assert_relative_eq!(d.pdf(x), pdf, epsilon = 1e-323, max_relative = 2e-13);
++            prec::assert_relative_eq!(d.ln_pdf(x), ln_pdf, epsilon = 1e-14, max_relative = 1e-14);
 +        }
 +    }
  }
@@ -2209,10 +2659,10 @@ index 250ebc9..e734eca 100644
  
      #[test]
 diff --git a/src/distribution/internal.rs b/src/distribution/internal.rs
-index 792b3b6..9af475c 100644
+index 792b3b6..d4f636c 100644
 --- a/src/distribution/internal.rs
 +++ b/src/distribution/internal.rs
-@@ -1,127 +1,390 @@
+@@ -1,127 +1,477 @@
 -use num_traits::Num;
 -
 -/// Implements univariate function bisection searching for criteria
@@ -2227,6 +2677,7 @@ index 792b3b6..9af475c 100644
 -pub fn integral_bisection_search<K: Num + Clone, T: Num + PartialOrd>(
 -    f: impl Fn(&K) -> T,
 -    z: T,
++use crate::function::gamma;
 +use num_traits::{Float, Num};
 +
 +/// The smallest `k` in `(lb, ub]` with `reached(k)`, by bisection, for
@@ -2300,6 +2751,27 @@ index 792b3b6..9af475c 100644
 -    while cdf(low) > p {
 -        high = low;
 -        low /= 2.0;
+-    }
+-    while cdf(high) < p {
+-        low = high;
+-        high *= 2.0;
+-    }
+-
+-    // Solve `sf(x) = 1 - p` in the upper half and `cdf(x) = p` otherwise; either
+-    // way the residual is increasing in `x` with derivative `pdf(x)`.
+-    let upper = p > 0.5;
+-    let target = if upper { 1.0 - p } else { p };
+-
+-    // A *relative* accuracy target: quantiles span many orders of magnitude, so
+-    // an absolute tolerance (as in `prec::convergence`) is meaningless deep in a
+-    // tail where the quantile itself is far smaller than that tolerance.
+-    let accuracy = crate::prec::DEFAULT_RELATIVE_ACC;
+-    const MAX_ITERATIONS: usize = 100;
+-    let mut x = (low + high) / 2.0;
+-    let mut last_step = high - low;
+-    for _ in 0..MAX_ITERATIONS {
+-        let residual = if upper {
+-            target - sf(x)
 +/// The smallest `k` in `min..=max` with `reached(k)`, or `max` when no
 +/// smaller count is reached: `min` itself if it is reached, otherwise a
 +/// bracket found by doubling from 2 (capped at `max`, so it never
@@ -2311,10 +2783,7 @@ index 792b3b6..9af475c 100644
 +) -> K {
 +    if reached(&min) {
 +        return min;
-     }
--    while cdf(high) < p {
--        low = high;
--        high *= 2.0;
++    }
 +    let two = K::one() + K::one();
 +    let mut lb = min.clone();
 +    let mut ub = two.clone().clamp(min, max.clone());
@@ -2322,10 +2791,22 @@ index 792b3b6..9af475c 100644
 +        lb = ub.clone();
 +        ub = if ub > max.clone() / two.clone() {
 +            max.clone()
-+        } else {
+         } else {
+-            cdf(x) - target
 +            ub * two.clone()
-+        };
-     }
+         };
+-        let newton = x - residual / pdf(x);
+-        // A full Newton step below the relative tolerance means we have
+-        // converged; accept it before the bracket bookkeeping below, which would
+-        // otherwise reject a converged step that has rounded onto the very
+-        // endpoint we are about to move to `x`.
+-        if (newton - x).abs() <= accuracy * x.abs() {
+-            return newton;
+-        }
+-        // Tighten the bracket by the sign of the (increasing) residual.
+-        if residual >= 0.0 {
+-            high = x;
++    }
 +    integral_search(reached, lb, ub)
 +}
 +
@@ -2374,22 +2855,7 @@ index 792b3b6..9af475c 100644
 +    let b_part = s - a;
 +    (s, (a - (s - b_part)) + (b - b_part))
 +}
- 
--    // Solve `sf(x) = 1 - p` in the upper half and `cdf(x) = p` otherwise; either
--    // way the residual is increasing in `x` with derivative `pdf(x)`.
--    let upper = p > 0.5;
--    let target = if upper { 1.0 - p } else { p };
--
--    // A *relative* accuracy target: quantiles span many orders of magnitude, so
--    // an absolute tolerance (as in `prec::convergence`) is meaningless deep in a
--    // tail where the quantile itself is far smaller than that tolerance.
--    let accuracy = crate::prec::DEFAULT_RELATIVE_ACC;
--    const MAX_ITERATIONS: usize = 100;
--    let mut x = (low + high) / 2.0;
--    let mut last_step = high - low;
--    for _ in 0..MAX_ITERATIONS {
--        let residual = if upper {
--            target - sf(x)
++
 +/// The deviance term `x ln(x / m) + m - x` of a count `x >= 1` from its mean
 +/// `m > 0` (Loader 2000), given `m` and `d = m - x` each as an unevaluated
 +/// sum `hi + lo`; returned the same way, to well within an ulp, so that a log
@@ -2498,35 +2964,26 @@ index 792b3b6..9af475c 100644
 +}
 +
 +impl SplitDensity {
++    /// `c / x exp(-e)` for `c, x > 0`, where `c / x` may leave the range of `f64`.
++    pub(crate) fn new(c: f64, x: f64, exponent: (f64, f64)) -> Self {
++        let factor = c / x;
++        SplitDensity {
++            factor,
++            ln_factor: if factor.is_normal() {
++                factor.ln()
++            } else {
++                c.ln() - x.ln()
++            },
++            exponent,
++        }
++    }
++
 +    /// The density. A factor that is no normal number joins the exponent;
 +    /// where `exp(-e)` alone would underflow or overflow, its fourth root
 +    /// (`e / 4` is exact) is multiplied in one at a time.
 +    pub(crate) fn value(&self) -> f64 {
 +        let (factor, e) = if self.factor.is_normal() {
 +            (self.factor, self.exponent)
-         } else {
--            cdf(x) - target
-+            let (hi, lo) = self.exponent;
-+            (1.0, normalize(hi - self.ln_factor, lo))
-         };
--        let newton = x - residual / pdf(x);
--        // A full Newton step below the relative tolerance means we have
--        // converged; accept it before the bracket bookkeeping below, which would
--        // otherwise reject a converged step that has rounded onto the very
--        // endpoint we are about to move to `x`.
--        if (newton - x).abs() <= accuracy * x.abs() {
--            return newton;
--        }
--        // Tighten the bracket by the sign of the (increasing) residual.
--        if residual >= 0.0 {
--            high = x;
-+        let factor = factor * (1.0 - e.1);
-+        if e.0 > 1500.0 {
-+            // exp(-1500) is below 1e-651.
-+            0.0
-+        } else if e.0.abs() > 700.0 {
-+            let root = (-0.25 * e.0).exp();
-+            factor * root * root * root * root
          } else {
 -            low = x;
 -        }
@@ -2541,13 +2998,38 @@ index 792b3b6..9af475c 100644
 -        if newton.is_finite() && newton > low && newton < high && 2.0 * step <= last_step {
 -            x = newton;
 -            last_step = step;
++            let (hi, lo) = self.exponent;
++            (1.0, normalize(hi - self.ln_factor, lo))
++        };
++        let factor = factor * (1.0 - e.1);
++        if e.0 > 1500.0 {
++            // exp(-1500) is below 1e-651.
++            0.0
++        } else if e.0.abs() > 700.0 {
++            let root = (-0.25 * e.0).exp();
++            factor * root * root * root * root
+         } else {
+-            last_step = (high - low) / 2.0;
+-            x = low + last_step;
 +            factor * (-e.0).exp()
-+        }
-+    }
+         }
+     }
+-    x
 +
 +    /// The logarithm of the density.
 +    pub(crate) fn ln(&self) -> f64 {
 +        self.ln_factor - self.exponent.0
++    }
++
++    /// The logarithm of the density, taken of the density itself where that is a
++    /// normal number, which saves a rounding.
++    pub(crate) fn ln_of_value(&self) -> f64 {
++        let value = self.value();
++        if value.is_normal() {
++            value.ln()
++        } else {
++            self.ln()
++        }
 +    }
 +}
 +
@@ -2574,6 +3056,67 @@ index 792b3b6..9af475c 100644
 +    } else {
 +        (z / unit, 0.0)
 +    }
++}
++
++/// `a b` as the rounded product and its error.
++pub(crate) fn two_product(a: f64, b: f64) -> (f64, f64) {
++    let p = a * b;
++    (p, a.mul_add(b, -p))
++}
++
++/// The product of two unevaluated sums, as one.
++pub(crate) fn sum_product(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
++    let (hi, lo) = two_product(a.0, b.0);
++    (hi, lo + (a.0 * b.1 + a.1 * b.0))
++}
++
++/// The quotient of two unevaluated sums, as one.
++pub(crate) fn sum_quotient(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
++    let q = a.0 / b.0;
++    (q, ((-q).mul_add(b.0, a.0) + a.1 - q * b.1) / b.0)
++}
++
++/// `x / y` for `x, y > 0` as an unevaluated sum `hi + lo`, where `lo` is what the
++/// exact remainder of the division adds. The remainder of two tiny numbers is that
++/// of [`BOOST`] times both; `lo` is 0 where it leaves the range of `f64`.
++pub(crate) fn quotient(x: f64, y: f64) -> (f64, f64) {
++    let q = x / y;
++    let boost = if x.min(y) < 1e-270 { BOOST } else { 1.0 };
++    let rest = (-q).mul_add(boost * y, boost * x) / (boost * y);
++    (q, if rest.is_finite() { rest } else { 0.0 })
++}
++
++/// `n t^a e^-t / (Gamma(a) x)` for finite `a, n, x > 0` and `t > 0`, given as an
++/// unevaluated sum, with `ln t` in `ln_t`: the density of a power of a gamma
++/// variable.
++///
++/// The sum `a ln t - t - ln Gamma(a)` rounds terms far larger than itself, and the
++/// product of powers overflows. The value is
++/// `n R(a) exp(-D(a, t)) / x`, with `R(a) = a^a e^-a / Gamma(a)`
++/// (`gamma::rgamma_scaled`) and the deviance `D(a, t) = a ln(a / t) + t - a` of
++/// Loader (see [`deviance`]), where nothing large cancels. `ln_t` counts only
++/// where `t` is no normal number.
++pub(crate) fn gamma_power_split(
++    a: f64,
++    t: (f64, f64),
++    ln_t: f64,
++    (n, x): (f64, f64),
++) -> SplitDensity {
++    if t.0 == f64::INFINITY {
++        return SplitDensity {
++            factor: 1.0,
++            ln_factor: 0.0,
++            exponent: t,
++        };
++    }
++    let (c, exponent) = if !t.0.is_normal() {
++        (gamma::rgamma_scaled(a), (a * (a.ln() - ln_t - 1.0), 0.0))
++    } else if a == 1.0 {
++        (t.0, t)
++    } else {
++        (gamma::rgamma_scaled(a), real_deviance((a, 0.0), t))
++    };
++    SplitDensity::new(n * c, x, exponent)
 +}
 +
 +/// `(x / y)^power` for `x, y >= 0` and `power > 0` as an unevaluated sum
@@ -2681,13 +3224,10 @@ index 792b3b6..9af475c 100644
 +        }
 +        if reached(mid) {
 +            high = mid;
-         } else {
--            last_step = (high - low) / 2.0;
--            x = low + last_step;
++        } else {
 +            low = mid;
-         }
-     }
--    x
++        }
++    }
 +}
 +
 +/// A point between `low` and `high`, which do not lie on two sides of 0: their
@@ -2706,7 +3246,7 @@ index 792b3b6..9af475c 100644
  }
  
  #[cfg(test)]
-@@ -523,60 +786,105 @@ pub(super) mod density_util {
+@@ -523,60 +873,105 @@ pub(super) mod density_util {
  #[cfg(test)]
  mod test {
  
@@ -2716,12 +3256,6 @@ index 792b3b6..9af475c 100644
 -        use super::integral_bisection_search;
 -        fn search(z: usize, data: &[usize]) -> Option<usize> {
 -            integral_bisection_search(|idx: &usize| data[*idx], z, 0, data.len() - 1)
--        }
--
--        let needle = 3;
--        let data = (0..5)
--            .map(|n| if n >= needle { n + 1 } else { n })
--            .collect::<Vec<_>>();
 +    fn test_integral_search() {
 +        use super::integral_search;
 +        // The first index whose value reaches z, for every z, on a strictly
@@ -2735,7 +3269,7 @@ index 792b3b6..9af475c 100644
 +                integral_search(|i: &usize| data[*i] >= z, 0, data.len() - 1)
 +            };
 +            assert_eq!(found, first, "z = {z}");
-+        }
+         }
 +        // Brackets at the ends of i64 and u64, where (lb + ub) / 2 overflows.
 +        for (lb, ub, k) in [
 +            (i64::MIN, i64::MAX, 0i64),
@@ -2755,14 +3289,13 @@ index 792b3b6..9af475c 100644
 +        assert_eq!(integral_search(|_: &u64| false, 0, 100), 100);
 +    }
  
+-        let needle = 3;
+-        let data = (0..5)
+-            .map(|n| if n >= needle { n + 1 } else { n })
+-            .collect::<Vec<_>>();
+-
 -        for i in 0..(data.len()) {
 -            assert_eq!(search(data[i], &data), Some(i),)
--        }
--        {
--            let infimum = search(needle, &data);
--            let found_element = search(needle + 1, &data); // 4 > needle && member of range
--            assert_eq!(found_element, Some(needle));
--            assert_eq!(infimum, found_element)
 +    #[test]
 +    fn test_integral_quantile() {
 +        use super::integral_quantile;
@@ -2773,6 +3306,11 @@ index 792b3b6..9af475c 100644
 +                assert_eq!(integral_quantile(|i: &i64| *i >= k, min, max), k);
 +            }
          }
+-        {
+-            let infimum = search(needle, &data);
+-            let found_element = search(needle + 1, &data); // 4 > needle && member of range
+-            assert_eq!(found_element, Some(needle));
+-            assert_eq!(infimum, found_element)
 +        for k in [
 +            i64::MIN,
 +            -(1i64 << 62) - 4095,
@@ -2796,7 +3334,7 @@ index 792b3b6..9af475c 100644
 +            u64::MAX,
 +        ] {
 +            assert_eq!(integral_quantile(|i: &u64| *i >= k, 0, u64::MAX), k);
-+        }
+         }
 +        // Nothing is reached: max.
 +        assert_eq!(integral_quantile(|_: &u64| false, 3, 1000), 1000);
      }
@@ -2859,15 +3397,32 @@ index 792b3b6..9af475c 100644
  
      pub mod boiler_tests {
 diff --git a/src/distribution/inverse_gamma.rs b/src/distribution/inverse_gamma.rs
-index 3630b07..930e0e4 100644
+index 3630b07..43343a5 100644
 --- a/src/distribution/inverse_gamma.rs
 +++ b/src/distribution/inverse_gamma.rs
 @@ -1,3 +1,4 @@
-+use crate::distribution::internal;
++use crate::distribution::internal::{self, SplitDensity};
  use crate::distribution::{Continuous, ContinuousCDF};
  use crate::function::gamma;
  use crate::statistics::*;
-@@ -188,15 +189,25 @@ impl ContinuousCDF<f64, f64> for InverseGamma {
+@@ -127,6 +128,16 @@ impl ::rand::distr::Distribution<f64> for InverseGamma {
+     }
+ }
+ 
++impl InverseGamma {
++    /// The density at a finite `x > 0`, `t^shape e^-t / (Gamma(shape) x)` with
++    /// `t = rate / x`, whose rounding error counts, magnified by up to
++    /// `sqrt(shape)`.
++    fn density_split(&self, x: f64) -> SplitDensity {
++        let t = internal::quotient(self.rate, x);
++        internal::gamma_power_split(self.shape, t, self.rate.ln() - x.ln(), (1.0, x))
++    }
++}
++
+ impl ContinuousCDF<f64, f64> for InverseGamma {
+     /// Calculates the cumulative distribution function for the inverse gamma
+     /// distribution at `x`
+@@ -188,15 +199,25 @@ impl ContinuousCDF<f64, f64> for InverseGamma {
          if p == 1.0 {
              return self.max();
          }
@@ -2902,7 +3457,33 @@ index 3630b07..930e0e4 100644
      }
  }
  
-@@ -597,4 +608,31 @@ mod tests {
+@@ -342,11 +363,8 @@ impl Continuous<f64, f64> for InverseGamma {
+     fn pdf(&self, x: f64) -> f64 {
+         if x <= 0.0 || x.is_infinite() {
+             0.0
+-        } else if self.shape == 1.0 {
+-            self.rate / (x * x) * (-self.rate / x).exp()
+         } else {
+-            self.rate.powf(self.shape) * x.powf(-self.shape - 1.0) * (-self.rate / x).exp()
+-                / gamma::gamma(self.shape)
++            self.density_split(x).value()
+         }
+     }
+ 
+@@ -361,7 +379,11 @@ impl Continuous<f64, f64> for InverseGamma {
+     ///
+     /// where `α` is the shape, `β` is the rate, and `Γ` is the gamma function
+     fn ln_pdf(&self, x: f64) -> f64 {
+-        self.pdf(x).ln()
++        if x <= 0.0 || x.is_infinite() {
++            f64::NEG_INFINITY
++        } else {
++            self.density_split(x).ln_of_value()
++        }
+     }
+ }
+ 
+@@ -597,4 +619,56 @@ mod tests {
      fn test_inverse_cdf_p_below_zero() {
          create_ok(1.0, 1.0).inverse_cdf(-1e-300);
      }
@@ -2931,6 +3512,31 @@ index 3630b07..930e0e4 100644
 +                epsilon = 0.0,
 +                max_relative = 5e-14
 +            );
++        }
++    }
++
++    #[test]
++    fn test_density_over_the_whole_range() {
++        // mpmath, 300 digits.
++        let table = [
++            (120.0, 1.0, 0.0085, 501.91355906353783, 6.218427911764273),
++            (150.0, 1.0, 0.006666666666666667, 732.4967127788224, 6.59645885320719),
++            (180.0, 2.0, 0.01, 190.02201505344917, 5.24713993415059),
++            (10000.0, 1.0, 0.000101, 241157.57065995183, 12.393205818991282),
++            (10000000000.0, 1.0, 1.00002e-10, 53992766188170.88, 31.619871194041135),
++            (1000000000000000.0, 1.0, 1.00000003e-15, 8.044101517584608e21, 50.43922604499223),
++            (2.0, 1e-200, 1e-203, 5.075958897549732e-226, -518.7597155642444),
++            (1.0, 1e-200, 1e-160, 1e120, 276.3102111592855),
++            (0.01, 1.0, 0.001, 0.0, -997.62264704627),
++            (0.75, 1.0, 1e200, 0.0, -806.1080634993473),
++            (0.001, 2.0, 5.0, 0.00013401844897801494, -8.917533088549828),
++            (0.5, 1.0, 1e300, 0.0, -1036.7356567902452),
++            (3.0, 5e-324, 1e-100, 0.0, -1312.9793257470856),
++        ];
++        for (shape, rate, x, pdf, ln_pdf) in table {
++            let d = create_ok(shape, rate);
++            prec::assert_relative_eq!(d.pdf(x), pdf, epsilon = 1e-323, max_relative = 2e-13);
++            prec::assert_relative_eq!(d.ln_pdf(x), ln_pdf, epsilon = 1e-14, max_relative = 1e-14);
 +        }
 +    }
  }
@@ -3764,17 +4370,67 @@ index f039db6..bdbf416 100644
      #[should_panic]
      fn test_pdf_mismatched_arg_size() {
 diff --git a/src/distribution/multivariate_students_t.rs b/src/distribution/multivariate_students_t.rs
-index 2ad6988..a7eba37 100644
+index 2ad6988..719ce1b 100644
 --- a/src/distribution/multivariate_students_t.rs
 +++ b/src/distribution/multivariate_students_t.rs
-@@ -1,4 +1,6 @@
+@@ -1,5 +1,7 @@
 +use super::multivariate_normal::{density_normalization, density_split};
  use crate::distribution::Continuous;
-+use crate::distribution::internal::SplitDensity;
- use crate::function::gamma;
+-use crate::function::gamma;
++use crate::distribution::internal::{self, SplitDensity};
++use crate::function::beta;
  use crate::statistics::{Max, MeanN, Min, Mode, VarianceN};
  use core::f64::consts::PI;
-@@ -196,6 +198,19 @@ where
+ use nalgebra::{Cholesky, Const, DMatrix, Dim, DimMin, Dyn, OMatrix, OVector};
+@@ -19,7 +21,7 @@ use nalgebra::{Cholesky, Const, DMatrix, Dim, DimMin, Dyn, OMatrix, OVector};
+ /// let mvs = MultivariateStudent::new(vec![0., 0.], vec![1., 0., 0., 1.], 4.).unwrap();
+ /// assert_eq!(mvs.mean().unwrap(), DVector::from_vec(vec![0., 0.]));
+ /// assert_eq!(mvs.variance().unwrap(), DMatrix::from_vec(2, 2, vec![2., 0., 0., 2.]));
+-/// assert_eq!(mvs.pdf(&DVector::from_vec(vec![1.,  1.])), 0.04715702017537655);
++/// assert_eq!(mvs.pdf(&DVector::from_vec(vec![1.,  1.])), 0.047157020175376395);
+ /// ```
+ #[derive(Debug, Clone, PartialEq)]
+ pub struct MultivariateStudent<D>
+@@ -34,6 +36,8 @@ where
+     freedom: f64,
+     precision: OMatrix<f64, D, D>,
+     ln_pdf_const: f64,
++    /// The factor whose logarithm is `ln_pdf_const`, unless it is no normal `f64`.
++    pdf_const: f64,
+ }
+ 
+ /// Represents the errors that can occur when creating a [`MultivariateStudent`].
+@@ -140,23 +144,21 @@ where
+             return Err(MultivariateStudentError::DimensionMismatch);
+         }
+ 
+-        let scale_det = scale.determinant();
+-        let ln_pdf_const = gamma::ln_gamma(0.5 * (freedom + dim as f64))
+-            - gamma::ln_gamma(0.5 * freedom)
+-            - 0.5 * (dim as f64) * (freedom * PI).ln()
+-            - 0.5 * scale_det.ln();
+-
+         match Cholesky::new(scale.clone()) {
+             None => Err(MultivariateStudentError::CholeskyFailed),
+             Some(cholesky_decomp) => {
+                 let precision = cholesky_decomp.inverse();
++                let scale_chol_decomp = cholesky_decomp.unpack();
++                let (normal, ln_normal) = density_normalization(&scale_chol_decomp);
++                let (ratio, ln_ratio) = gamma_ratio(freedom, dim);
+                 Ok(MultivariateStudent {
+-                    scale_chol_decomp: cholesky_decomp.unpack(),
++                    scale_chol_decomp,
+                     location,
+                     scale,
+                     freedom,
+                     precision,
+-                    ln_pdf_const,
++                    ln_pdf_const: ln_normal + ln_ratio,
++                    pdf_const: normal * ratio,
+                 })
+             }
+         }
+@@ -196,6 +198,104 @@ where
      }
  }
  
@@ -3784,20 +4440,121 @@ index 2ad6988..a7eba37 100644
 +    nalgebra::DefaultAllocator:
 +        nalgebra::allocator::Allocator<D> + nalgebra::allocator::Allocator<D, D>,
 +{
-+    /// The density at `x` for infinite degrees of freedom.
-+    fn normal_density(&self, x: &OVector<f64, D>) -> SplitDensity {
-+        let normalization = density_normalization(&self.scale_chol_decomp);
-+        density_split(&self.location, &self.scale_chol_decomp, normalization, x)
++    /// The density at `x`, `c exp(-e)` with `c` from the constructor and
++    ///
++    /// `e = (v + p) / 2 ln(1 + q / v)`, `q = |inv(L) (x - μ)|²`
++    ///
++    /// for `v` degrees of freedom, `p` variables and `Σ = L Lᵀ`; `e = q / 2` for an
++    /// infinite `v`. `ln_1p` keeps the digits of a small `q / v`. `e` magnifies the
++    /// rounding errors of `q / v` and `v + p`, so they are put back.
++    fn density_split(&self, x: &OVector<f64, D>) -> SplitDensity {
++        let constant = (self.pdf_const, self.ln_pdf_const);
++        let v = self.freedom;
++        if v.is_infinite() {
++            return density_split(&self.location, &self.scale_chol_decomp, constant, x);
++        }
++        let mut z = x - &self.location;
++        self.scale_chol_decomp
++            .solve_lower_triangular_unchecked_mut(&mut z);
++        let q = z.dot(&z);
++        let u = q / v;
++        let w = if ((1e-290..=1e300).contains(&q) && u.is_finite()) || q.is_nan() {
++            u.ln_1p()
++        } else {
++            ln_1p_square(z.amax(), &z, v)
++        };
++        SplitDensity {
++            factor: constant.0,
++            ln_factor: constant.1,
++            exponent: internal::two_product(0.5 * (v + x.len() as f64), w),
++        }
 +    }
++}
++
++/// `ln(1 + |z|² / v)`, where the square may leave the range of `f64`, from the
++/// largest entry of `z` by size.
++fn ln_1p_square<D>(largest: f64, z: &OVector<f64, D>, v: f64) -> f64
++where
++    D: Dim,
++    nalgebra::DefaultAllocator: nalgebra::allocator::Allocator<D>,
++{
++    if largest == 0.0 {
++        return 0.0;
++    }
++    let size = z
++        .iter()
++        .map(|z_i| (z_i / largest) * (z_i / largest))
++        .sum::<f64>()
++        .sqrt();
++    let root = largest * size / v.sqrt();
++    let u = root * root;
++    if u.is_finite() {
++        u.ln_1p()
++    } else {
++        // ln(1 + u) = ln u to rounding.
++        2.0 * (largest.ln() + size.ln()) - v.ln()
++    }
++}
++
++/// `Γ((v + p) / 2) (2 / v)^(p / 2) / Γ(v / 2)` for `v` degrees of freedom and `p`
++/// variables, by which the constant of the density differs from that of the normal
++/// distribution, and its logarithm. 1 for an infinite `v`.
++///
++/// A difference of `ln_gamma` values loses about `v ln(v)` units in the last place. By
++/// `Γ(z + 1) = z Γ(z)` the ratio is the product of `1 + 2 j / v` for `j < p / 2` and, for
++/// an odd `p`, of the ratio for one variable and `v + p - 1` degrees of freedom, which
++/// the beta function gives (DLMF 5.12.1) as for Student's t distribution.
++fn gamma_ratio(v: f64, p: usize) -> (f64, f64) {
++    if v.is_infinite() {
++        return (1.0, 0.0);
++    }
++    let (mut product, mut sum) = (1.0, 0.0);
++    if p % 2 == 1 {
++        let w = v + (p - 1) as f64;
++        let factor = if w.is_normal() {
++            (2.0 * PI).sqrt() / (v.sqrt() * beta::beta(0.5 * w, 0.5))
++        } else {
++            // B(w / 2, 1 / 2) is 2 / w to rounding, and can overflow.
++            (0.5 * PI * v).sqrt()
++        };
++        (product, sum) = (factor, factor.ln());
++    }
++    for j in 1..p / 2 {
++        let u = (2 * j) as f64 / v;
++        let ln = if u.is_finite() {
++            u.ln_1p()
++        } else {
++            ((2 * j) as f64).ln() - v.ln()
++        };
++        sum += ln;
++        product *= 1.0 + u;
++    }
++    (product, sum)
 +}
 +
  #[cfg(feature = "rand")]
  #[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
  impl<D> ::rand::distr::Distribution<OVector<f64, D>> for MultivariateStudent<D>
-@@ -350,15 +365,7 @@ where
+@@ -298,7 +398,13 @@ where
+     /// Only defined if freedom is larger than 2.
+     fn variance(&self) -> Option<OMatrix<f64, D, D>> {
+         if self.freedom > 2. {
+-            Some(self.scale.clone() * self.freedom / (self.freedom - 2.))
++            // The quotient first: scale * freedom can overflow.
++            let factor = if self.freedom.is_infinite() {
++                1.0
++            } else {
++                self.freedom / (self.freedom - 2.)
++            };
++            Some(self.scale.clone() * factor)
+         } else {
+             None
+         }
+@@ -349,43 +455,13 @@ where
+     /// - `det(Σ)` is the determinant of the scale matrix, and
      /// - `k` is the dimension of the distribution.
      fn pdf(&self, x: &OVector<f64, D>) -> f64 {
-         if self.freedom.is_infinite() {
+-        if self.freedom.is_infinite() {
 -            use super::multivariate_normal::density_normalization_and_exponential;
 -            let (pdf_const, exp_arg) = density_normalization_and_exponential(
 -                &self.location,
@@ -3807,14 +4564,19 @@ index 2ad6988..a7eba37 100644
 -            )
 -            .unwrap();
 -            return pdf_const * exp_arg.exp();
-+            return self.normal_density(x).value();
-         }
+-        }
+-
+-        let dv = x - &self.location;
+-        let exp_arg: f64 = (&self.precision * &dv).dot(&dv);
+-        let base_term = 1. + exp_arg / self.freedom;
+-        self.ln_pdf_const.exp() * base_term.powf(-(self.freedom + self.location.len() as f64) / 2.)
++        self.density_split(x).value()
+     }
  
-         let dv = x - &self.location;
-@@ -371,15 +378,7 @@ where
+     /// Calculates the log probability density function for the multivariate
      /// student distribution at `x`. Equivalent to pdf(x).ln().
      fn ln_pdf(&self, x: &OVector<f64, D>) -> f64 {
-         if self.freedom.is_infinite() {
+-        if self.freedom.is_infinite() {
 -            use super::multivariate_normal::density_normalization_and_exponential;
 -            let (pdf_const, exp_arg) = density_normalization_and_exponential(
 -                &self.location,
@@ -3824,11 +4586,17 @@ index 2ad6988..a7eba37 100644
 -            )
 -            .unwrap();
 -            return pdf_const.ln() + exp_arg;
-+            return self.normal_density(x).ln();
-         }
+-        }
+-
+-        let dv = x - &self.location;
+-        let exp_arg: f64 = (&self.precision * &dv).dot(&dv);
+-        let base_term = 1. + exp_arg / self.freedom;
+-        self.ln_pdf_const - (self.freedom + self.location.len() as f64) / 2. * base_term.ln()
++        self.density_split(x).ln()
+     }
+ }
  
-         let dv = x - &self.location;
-@@ -598,6 +597,19 @@ mod tests  {
+@@ -598,6 +674,19 @@ mod tests  {
          test_abs_diff_multivariate_normal(vec![0., 0.,], vec![1., 0.99, 0.99, 1.], f64::INFINITY, 1e-300, dvec![1., 1.], pdf_mvs, pdf_mvn);
      }
  
@@ -3848,6 +4616,66 @@ index 2ad6988..a7eba37 100644
      #[test]
      fn test_immut_field_access() {
          // init as Dyn
+@@ -625,4 +714,59 @@ mod tests  {
+         fn assert_sync_send<T: Sync + Send>() {}
+         assert_sync_send::<MultivariateStudentError>();
+     }
++
++    #[test]
++    fn test_density_over_the_whole_range() {
++        // mpmath, 300 digits.
++        let table = [
++            (vec![1.0, 0.5, 0.5, 2.0], 1000000.0, vec![0.0, 0.0], 0.12030982838508354, -2.1176849603770567),
++            (vec![1.0, 0.5, 0.5, 2.0], 10000000000.0, vec![0.5, -1.0], 0.06794114033915397, -2.6891135318872608),
++            (vec![1.0, 0.5, 0.5, 2.0], 1000000000000000.0, vec![3.0, 4.0], 0.00022410424249206523, -8.403399246091315),
++            (vec![1.0, 0.5, 0.5, 2.0], 0.001, vec![1.0, 1.0], 0.00010480937541216654, -9.163367330038886),
++            (vec![1.0, 0.5, 0.5, 2.0], 2.5, vec![1e200, 10000000000.0], 0.0, -2072.6830601417064),
++            (vec![4.0], 1000000000000000.0, vec![1.0], 0.17603266338214968, -1.7370857137646185),
++            (vec![1.0], 3.0, vec![1e-200], 0.36755259694786135, -1.0008888496235098),
++            (vec![1.0], 1e-18, vec![2.0], 2.5e-19, -42.832826035012715),
++            (vec![1.0], 1e-300, vec![1e100], 0.0, -921.7271843781782),
++            (vec![1e-200, 5e-201, 5e-201, 2e-200], 4.0, vec![1e-101, 2e-101], 1.1827072251341712e199, 458.3822395750882),
++            (vec![1.0, 0.5, 0.25, 0.5, 1.0, 0.5, 0.25, 0.5, 1.0], 10000000000.0, vec![0.1, 0.2, 0.3], 0.0807982320900833, -2.5158001937676864),
++            (vec![1.0, 0.5, 0.25, 0.5, 1.0, 0.5, 0.25, 0.5, 1.0], 0.1, vec![1.0, 2.0, 3.0], 0.0003005747429076051, -8.109814106438924),
++        ];
++        for (scale, freedom, x, pdf, ln_pdf) in table {
++            let d = MultivariateStudent::new(vec![0.0; x.len()], scale, freedom).unwrap();
++            let x = DVector::from_vec(x);
++            prec::assert_relative_eq!(d.pdf(&x), pdf, epsilon = 1e-323, max_relative = 2e-13);
++            prec::assert_relative_eq!(d.ln_pdf(&x), ln_pdf, epsilon = 1e-14, max_relative = 1e-14);
++        }
++    }
++
++    #[test]
++    fn test_density_many_variables() {
++        // Independent scales, every x 0.01 (mpmath, 60 digits).
++        let table = [
++            (100, 0.0001, 1.0, 316.16382875365144),
++            (101, 0.0001, 1.0, 319.345118080753),
++            (101, 100.0, 1000000.0, -325.3714370844919),
++            (300, 100.0, 2.5, -393.57469302549725),
++        ];
++        for (dim, variance, freedom, ln_pdf) in table {
++            let scale = DMatrix::from_diagonal_element(dim, dim, variance);
++            let d = MultivariateStudent::new_from_nalgebra(DVector::zeros(dim), scale, freedom);
++            let x = DVector::from_element(dim, 0.01);
++            let got = d.unwrap().ln_pdf(&x);
++            prec::assert_relative_eq!(got, ln_pdf, epsilon = 0.0, max_relative = 1e-14);
++        }
++    }
++
++    #[test]
++    fn test_variance_does_not_overflow() {
++        let variance = |scale, freedom| {
++            let d = MultivariateStudent::new(vec![0.0], vec![scale], freedom).unwrap();
++            d.variance().unwrap()[(0, 0)]
++        };
++        let large = variance(1e300, 1e10);
++        prec::assert_relative_eq!(large, 1.0000000002e300, epsilon = 0.0, max_relative = 4e-16);
++        assert_eq!(variance(1e300, 1e300), 1e300);
++        assert_eq!(variance(3.0, f64::INFINITY), 3.0);
++    }
+ }
 diff --git a/src/distribution/negative_binomial.rs b/src/distribution/negative_binomial.rs
 index fff7919..67fbd12 100644
 --- a/src/distribution/negative_binomial.rs
@@ -7895,7 +8723,7 @@ index ebf1b6d..8590c6e 100644
      (
          $approx_macro:ident,
 diff --git a/src/statistics/iter_statistics.rs b/src/statistics/iter_statistics.rs
-index dace560..98e5d88 100644
+index dace560..15b6cc6 100644
 --- a/src/statistics/iter_statistics.rs
 +++ b/src/statistics/iter_statistics.rs
 @@ -1,3 +1,4 @@
@@ -7903,7 +8731,7 @@ index dace560..98e5d88 100644
  use crate::statistics::*;
  use core::borrow::Borrow;
  #[cfg(not(feature = "std"))]
-@@ -62,11 +63,20 @@ where
+@@ -62,18 +63,33 @@ where
      }
  
      fn geometric_mean(self) -> f64 {
@@ -7925,7 +8753,49 @@ index dace560..98e5d88 100644
          }
          if i > 0.0 { (sum / i).exp() } else { f64::NAN }
      }
-@@ -187,6 +197,22 @@ mod tests {
+ 
+     fn harmonic_mean(self) -> f64 {
++        // The rounding errors are added up beside the sum, as for the geometric mean.
++        // The reciprocals are scaled by a power of two each side of 1, as those of the
++        // smallest numbers, or their sum, would overflow and those of the largest numbers
++        // are subnormal.
++        const SCALE: f64 = 340282366920938463463374607431768211456.0;
+         let mut i = 0.0;
+-        let mut sum = 0.0;
++        let mut large = (0.0, 0.0);
++        let mut small = (0.0, 0.0);
+         for x in self {
+             i += 1.0;
+ 
+@@ -81,9 +97,25 @@ where
+             if borrow < 0f64 {
+                 return f64::NAN;
+             }
+-            sum += 1.0 / borrow;
++            let (sum, term) = if borrow < 1.0 {
++                (&mut small, 1.0 / SCALE / borrow)
++            } else {
++                (&mut large, SCALE / borrow)
++            };
++            let (next, error) = two_sum(sum.0, term);
++            *sum = (next, sum.1 + error);
++        }
++        if i == 0.0 {
++            f64::NAN
++        } else if small.0 == 0.0 {
++            i / (large.0 + large.1) * SCALE
++        } else if small.0.is_infinite() {
++            // An entry is 0.
++            i / small.0
++        } else {
++            let (sum, error) = (large.0 / SCALE / SCALE, large.1 / SCALE / SCALE);
++            (i / SCALE) / ((small.0 + sum) + (small.1 + error))
+         }
+-        if i > 0.0 { i / sum } else { f64::NAN }
+     }
+ 
+     fn variance(self) -> f64 {
+@@ -187,6 +219,38 @@ mod tests {
      use crate::prec;
      use crate::statistics::Statistics;
  
@@ -7943,6 +8813,22 @@ index dace560..98e5d88 100644
 +        assert_eq!([0.0, 3.0, 2.0].geometric_mean(), 0.0);
 +        assert_eq!([3.0, f64::INFINITY].geometric_mean(), f64::INFINITY);
 +        assert!([3.0, -1.0].geometric_mean().is_nan());
++    }
++
++    #[test]
++    fn test_harmonic_mean_long_samples_and_extreme_sizes() {
++        // The harmonic mean of equal numbers is that number.
++        for x in [3.0, 0.1, f64::MAX, 1e-300, f64::from_bits(1)] {
++            let mean = core::iter::repeat_n(x, 100_000).harmonic_mean();
++            prec::assert_relative_eq!(mean, x, epsilon = 0.0, max_relative = 1e-15);
++        }
++        // 3 / (1 / 4 + 1 / 0.5 + 2^1000).
++        let mean = [4.0, 0.5, 2f64.powi(-1000)].harmonic_mean();
++        assert_eq!(mean, 3.0 * 2f64.powi(-1000));
++        let mean = [4.0, 0.5].harmonic_mean();
++        assert_eq!(mean, 2.0 / 2.25);
++        assert_eq!([0.0, 1.0].harmonic_mean(), 0.0);
++        assert_eq!([f64::INFINITY, 2.0].harmonic_mean(), 4.0);
 +    }
 +
      #[test]

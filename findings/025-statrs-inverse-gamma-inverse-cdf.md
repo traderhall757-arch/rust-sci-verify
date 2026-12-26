@@ -164,8 +164,8 @@ Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/00
 
 `InverseGamma::pdf` itself is public, so the overflow in cause 1 also gives
 direct callers +inf or NaN for shapes above about 108 (seen in the
-reproduction; the density is not checked against reference data in this
-project). The bracket and the stopping rule are in the shared
+reproduction; the density has a dataset since part 126:
+[finding 280](280-statrs-inverse-gamma-pdf.md)). The bracket and the stopping rule are in the shared
 `newton_raphson_quantile`, so `Chi::inverse_cdf`, its only other caller,
 was checked next: [finding 036](036-statrs-chi-inverse-cdf.md) (cause 3 at
 subnormal p; causes 1 and 2 do not occur on its grid or scan). Boost.Math computes this quantile as

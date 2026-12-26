@@ -11225,7 +11225,10 @@ def test_scipy_beta_pdf_raises_only_at_the_smallest_double():
             assert x == 5e-324 and a < 1
 
 
-@pytest.mark.parametrize("name", ["norm_pdf", "t_pdf", "gamma_pdf", "chi2_pdf", "beta_pdf"])
+@pytest.mark.parametrize(
+    "name",
+    ["norm_pdf", "t_pdf", "gamma_pdf", "chi2_pdf", "beta_pdf", "invgamma_pdf", "chi_pdf", "f_pdf"],
+)
 def test_density_log_magnitude_matches_the_tolerance_reason(name):
     # exp of a correctly rounded log f loses |log f| 2^-53 at a normal result;
     # the largest |log f| is log(2^1024) = 709.8 (2^-1022 gives 708.4).
@@ -12800,8 +12803,8 @@ def test_mvn_rounding_bounds_match_the_tolerance_reasons():
     assert near[0] < functions.MULTIVARIATE_NORMAL_LOGPDF_NEAR.tolerance
 
 
-def _careful_mvn_logpdf(x, mean, cov, repeats):
-    """Cholesky factor, one triangular solve and the sum of logarithms, in plain doubles."""
+def _careful_factor_and_solve(x, mean, cov):
+    """The Cholesky factor C of cov and w with C w = x - mean, in plain doubles."""
     d = len(x)
     c, w = [[0.0] * d for _ in range(d)], []
     for i in range(d):
@@ -12809,6 +12812,17 @@ def _careful_mvn_logpdf(x, mean, cov, repeats):
             s = cov[i * d + j] - math.fsum(c[i][k] * c[j][k] for k in range(j))
             c[i][j] = math.sqrt(s) if i == j else s / c[j][j]
         w.append((x[i] - mean[i] - math.fsum(c[i][k] * w[k] for k in range(i))) / c[i][i])
+    return c, w
+
+
+def _careful_quadratic_form(x, mean, cov):
+    return math.fsum(v * v for v in _careful_factor_and_solve(x, mean, cov)[1])
+
+
+def _careful_mvn_logpdf(x, mean, cov, repeats):
+    """Cholesky factor, one triangular solve and the sum of logarithms, in plain doubles."""
+    d = len(x)
+    c, w = _careful_factor_and_solve(x, mean, cov)
     logs = 2 * math.fsum(math.log(c[i][i]) for i in range(d))
     return -repeats * (d * math.log(2 * math.pi) + logs + math.fsum(v * v for v in w)) / 2
 
@@ -15467,3 +15481,261 @@ def test_part_110_scipy_columns_are_as_the_tolerance_reasons_say():
             assert any(
                 f"{text} is {worst:.1e}" in reason for text in ("worst error", "elsewhere")
             ), name
+
+
+# --- more densities and the harmonic mean (part 126) ---------------------------------
+
+
+def test_expon_density_matches_the_gamma_density_and_a_power():
+    grid = _density_grid(functions.EXPON_PDF, 176)
+    for rate, x in grid:
+        with mpmath.workdps(80):
+            r, xm = mp(rate, x)
+            v = functions._mp_expon_pdf(r, xm)
+            # Shape 1; and (e^(-1))^(rate x).
+            assert _same_density(v, r * functions._mp_gamma_density(mpmath.mpf(1), r * xm))
+            assert _same_density(v, r * mpmath.power(mpmath.exp(-1), r * xm))
+
+
+def test_invgamma_density_matches_the_direct_product_and_a_derivative():
+    grid = _density_grid(functions.INVGAMMA_PDF, 852)
+    for a, x in grid:
+        v = functions._mp_invgamma_pdf(*mp(a, x))
+        if x == 0:
+            assert v == 0
+            continue
+        with mpmath.workdps(80):
+            am, xm = mp(a, x)
+            route = xm ** (-am - 1) * mpmath.exp(-1 / xm) / mpmath.gamma(am)
+        with mpmath.workdps(50):
+            assert _same_density(functions._mp_invgamma_pdf(*mp(a, x)), route), (a, x)
+    with mpmath.workdps(60):
+        for a, x in ((2.5, 0.3), (20.0, 0.05), (0.5, 7.0)):
+            # The slope of the cdf, gamma_ur(a, 1 / x).
+            def cdf(v, a=a):
+                return mpmath.gammainc(a, 1 / v, regularized=True)
+
+            assert close(functions._mp_invgamma_pdf(*mp(a, x)), mpmath.diff(cdf, x), digits=15)
+
+
+def test_chi_density_matches_the_direct_product_and_closed_forms():
+    grid = _density_grid(functions.CHI_PDF, 469)
+    for k, x in grid:
+        with mpmath.workdps(80):
+            km, xm = mp(k, x)
+            route = xm ** (km - 1) * mpmath.exp(-xm * xm / 2)
+            route /= 2 ** (km / 2 - 1) * mpmath.gamma(km / 2)
+        with mpmath.workdps(50):
+            assert _same_density(functions._mp_chi_pdf(*mp(k, x)), route), (k, x)
+    with mpmath.workdps(50):
+        for x in (1e-5, 0.7, 3.0, 30.0):
+            (z,) = mp(x)
+            half = 2 * functions._mp_norm_pdf(z)
+            # Half-normal, Rayleigh and Maxwell.
+            assert close(functions._mp_chi_pdf(*mp(1.0, x)), half)
+            assert close(functions._mp_chi_pdf(*mp(2.0, x)), z * mpmath.exp(-z * z / 2))
+            assert close(functions._mp_chi_pdf(*mp(3.0, x)), z * z * half)
+
+
+def test_f_density_matches_the_direct_product_and_closed_forms():
+    grid = _density_grid(functions.F_PDF, 2128)
+    for d1, d2, x in grid:
+        with mpmath.workdps(90):
+            a, b, xm = mp(d1, d2, x)
+            if x == 0:
+                route = mpmath.mpf(0)
+            else:
+                y, rest = a * xm / (a * xm + b), b / (a * xm + b)
+                route = y ** (a / 2) * rest ** (b / 2) / (xm * mpmath.beta(a / 2, b / 2))
+        with mpmath.workdps(50):
+            assert _same_density(functions._mp_f_pdf(*mp(d1, d2, x)), route), (d1, d2, x)
+    with mpmath.workdps(60):
+        for d, x in ((0.5, 1e-10), (5.0, 1.0), (1e5, 1.001), (30.0, 100.0)):
+            v, xm = mp(d, x)
+            # d1 = 2: (1 + 2 x / d2)^(-d2 / 2 - 1). d1 = 1: the density of T^2.
+            assert close(functions._mp_f_pdf(*mp(2.0, d, x)), (1 + 2 * xm / v) ** (-v / 2 - 1))
+            root = mpmath.sqrt(xm)
+            square = functions._mp_t_density(v, root) / root
+            assert close(functions._mp_f_pdf(*mp(1.0, d, x)), square)
+            # The density of 1 / X swaps the degrees of freedom.
+            mirrored = functions._mp_f_pdf(*mp(d, 3.0), 1 / xm) / xm**2
+            assert close(functions._mp_f_pdf(*mp(3.0, d, x)), mirrored)
+
+
+def test_dirichlet_logpdf_matches_exact_products_and_the_beta_density():
+    whole = pairs = 0
+    for x, alpha in functions.DIRICHLET_LOGPDF.grid():
+        assert sum(map(Fraction, x)) == 1 and len(x) == len(alpha)
+        with mpmath.workdps(80):
+            got = functions._mp_dirichlet_logpdf(mp(*x), mp(*alpha))
+            if sum(alpha) <= 1e4 and all(a == int(a) for a in alpha):
+                whole += 1
+                exact = Fraction(math.factorial(int(sum(alpha)) - 1))
+                for v, a in zip(x, alpha, strict=True):
+                    exact *= Fraction(v) ** (int(a) - 1) / math.factorial(int(a) - 1)
+                assert close(got, mpmath.log(functions._mp_fraction(exact)), digits=50)
+            if len(x) == 2:
+                pairs += 1
+                a, b = mp(*alpha)
+                beta = mpmath.beta(a, b) if a + b < 1e6 else functions._mp_beta(a, b)
+                route = (a - 1) * mpmath.log(x[0]) + (b - 1) * mpmath.log(x[1])
+                assert close(got, route - mpmath.log(beta))
+    assert whole >= 12 and pairs == 36
+
+
+def _careful_log_r(z):
+    # log(z^z e^-z / Gamma(z))
+    if z < 1:
+        return z * math.log(z) - z - math.lgamma(z)
+    return math.log(z / (2 * math.pi)) / 2 - _stirling_remainder(z)
+
+
+def test_a_careful_double_evaluation_meets_the_dirichlet_tolerance():
+    # Loader's form in plain doubles, and its rounding bound.
+    spec, worst = functions.DIRICHLET_LOGPDF, (0, None)
+    for x, alpha in spec.grid():
+        worst = max(worst, (functions.dirichlet_rounding_bound(x, alpha), (x, alpha)))
+        with mpmath.workdps(50):
+            exact = to_f64(functions._mp_dirichlet_logpdf(mp(*x), mp(*alpha)))
+        total = math.fsum(alpha)
+        terms = [-_careful_log_r(total)]
+        for v, a in zip(x, alpha, strict=True):
+            terms += [_careful_log_r(a), -math.log(v), -_deviance(a, total * v)]
+        assert _relative_error(math.fsum(terms), exact) < 0.1 * spec.tolerance, (x, alpha)
+    assert 8.1e-15 < worst[0] < 8.2e-15 < spec.tolerance
+    assert worst[1] == ((0.25, 0.75), (0.5, 0.5))
+
+
+def _mvt_points():
+    return _untagged(functions.MULTIVARIATE_T_LOGPDF)
+
+
+def test_mvt_logpdf_matches_linear_algebra_and_closed_forms():
+    dense = single = double = 0
+    for x, loc, shape, df, repeats in _mvt_points():
+        d = len(x)
+        with mpmath.workdps(80):
+            args = (mp(*x), mp(*loc), mp(*shape))
+            got = functions._mp_mvt_logpdf(*args, mpmath.mpf(df), mpmath.mpf(repeats))
+            if math.isinf(df):
+                assert close(got, _mvn_from_linear_algebra(x, loc, shape, repeats), digits=50)
+                continue
+            v = mpmath.mpf(df)
+            if repeats == 1:
+                dense += 1
+                sigma = mpmath.matrix(d, d)
+                for i, j in itertools.product(range(d), repeat=2):
+                    sigma[i, j] = mpmath.mpf(shape[i * d + j])
+                z = mpmath.matrix([a - b for a, b in zip(*args[:2], strict=True)])
+                q = (z.T * mpmath.lu_solve(sigma, z))[0]
+                # The ratio of gamma functions as a beta function (DLMF 5.12.1).
+                half = mpmath.mpf(d) / 2
+                ratio = mpmath.gamma(half) / functions._mp_beta(half, v / 2)
+                route = mpmath.log(ratio) - mpmath.log(mpmath.det(sigma * v * mpmath.pi)) / 2
+                route -= (v + d) * mpmath.log(1 + q / v) / 2
+                assert close(got, route)
+            if d * repeats == 1:
+                single += 1
+                sd = mpmath.sqrt(mpmath.mpf(shape[0]))
+                route = functions._mp_t_logpdf(v, (args[0][0] - args[1][0]) / sd) - mpmath.log(sd)
+                assert close(got, route)
+            if d * repeats == 2:
+                double += 1
+                # Two variables: (1 + q / df)^(-df / 2 - 1) / (2 pi sqrt(det)).
+                a, b, _, c = args[2]
+                det = a * c - b * b
+                y, z = (p - m for p, m in zip(*args[:2], strict=True))
+                q = (c * y * y - 2 * b * y * z + a * z * z) / det
+                route = -(v / 2 + 1) * mpmath.log1p(q / v)
+                route -= mpmath.log(2 * mpmath.pi * mpmath.sqrt(det))
+                assert close(got, route)
+    assert dense > 150 and single > 25 and double > 80
+
+
+def test_mvt_points_without_a_density_are_tagged():
+    spec = functions.MULTIVARIATE_T_LOGPDF
+    tagged = [p for p in spec.grid() if spec.input_tags(*p)]
+    assert [p[2] for p in tagged] == list(functions._MVN_UNDEFINED)
+
+
+def test_mvt_rounding_bound_matches_the_tolerance_reason():
+    with mpmath.workdps(40):
+        bounds = [
+            (functions.mvt_rounding_bound(*p), p) for p in _mvt_points() if not math.isinf(p[3])
+        ]
+    worst, at = max(bounds)
+    assert 2.1e-14 < worst < 2.2e-14 < functions.MULTIVARIATE_T_LOGPDF.tolerance
+    assert at[2] == (1e-12, 5e-7, 5e-7, 1.0) and at[3] == 2.5
+
+
+def _careful_log_gamma_ratio(df, d):
+    """log(Gamma((df + d) / 2) (2 / df)^(d / 2) / Gamma(df / 2)) in plain doubles."""
+    terms = [math.log1p(2 * i / df) for i in range(d // 2)]
+    if d % 2:
+        z = df / 2 + d // 2  # Gamma(z + 1/2) / Gamma(z) is left
+        if z < 16:
+            half = math.lgamma(z + 0.5) - math.lgamma(z) - math.log(z) / 2
+        else:  # from the expansion of DLMF 5.11.8 at 1/2
+            w = 1 / (z * z)
+            half = (-1 / 8 + w * (1 / 192 - w * (1 / 640 - w * (17 / 14336 - w * 31 / 18432)))) / z
+        terms += [half, math.log1p(2 * (d // 2) / df) / 2]
+    return math.fsum(terms)
+
+
+def test_a_careful_double_evaluation_meets_the_mvt_tolerance():
+    spec = functions.MULTIVARIATE_T_LOGPDF
+    for x, loc, shape, df, repeats in _mvt_points():
+        with mpmath.workdps(50):
+            exact = to_f64(functions._mp_mvt_logpdf(mp(*x), mp(*loc), mp(*shape), *mp(df, repeats)))
+        d, k = len(x), int(repeats)
+        if math.isinf(df):
+            got = _careful_mvn_logpdf(x, loc, shape, repeats)
+        else:
+            center = _careful_mvn_logpdf(loc, loc, shape, repeats)
+            # So far out that the squares overflow, 1 + q / df is q / df.
+            size = 1e150 if max(x) > 1e150 else 1.0
+            q = _careful_quadratic_form([v / size for v in x], loc, shape) * repeats
+            log = math.log1p(q / df) if size == 1 else math.log(q / df) + 2 * math.log(size)
+            got = math.fsum((_careful_log_gamma_ratio(df, d * k), center, -(df + d * k) * log / 2))
+        assert _relative_error(got, exact) < 0.1 * spec.tolerance, (x, shape, df)
+
+
+def test_hmean_matches_exact_fractions_and_a_double_evaluation():
+    spec = functions.HMEAN
+    tagged = [p[0] for p in spec.grid() if spec.input_tags(*p)]
+    assert tagged == list(functions._GMEAN_NEGATIVE)
+    for x, repeats in _untagged(spec):
+        assert repeats == int(repeats) and 1 <= repeats <= 1e6
+        with mpmath.workdps(60):
+            got = functions._mp_hmean(mp(*x), mpmath.mpf(repeats))
+        if min(x) == 0:
+            assert got == 0
+            continue
+        exact = len(x) / sum(1 / Fraction(v) for v in x)
+        with mpmath.workdps(60):
+            assert close(got, functions._mp_fraction(exact))
+        # A reciprocal, a compensated sum and a division; scaled, as 1 / x can overflow.
+        scale = 2.0**-128 if min(x) < 1 else 1.0
+        total = math.fsum([scale / v for v in x] * int(min(repeats, 1e4)))
+        double = len(x) * min(repeats, 1e4) / total * scale
+        assert _relative_error(double, float(exact)) < 1e-15
+
+
+def test_part_126_scipy_columns_are_as_the_tolerance_reasons_say():
+    for name, failing in (
+        ("expon_pdf", 20),
+        ("invgamma_pdf", 72),
+        ("chi_pdf", 50),
+        ("f_pdf", 507),
+        ("dirichlet_logpdf", 6),
+        ("multivariate_t_logpdf", 84),
+        ("hmean", 0),
+    ):
+        (spec,) = [s for s in functions.ALL if s.name == name]
+        errors = []
+        for _, record in _data_points(name):
+            if "tags" not in record or POLE not in record["tags"]:
+                value, true = float(record["scipy"]["y"][0]), float(record["mpmath"]["y"][0])
+                errors.append(math.inf if math.isnan(value) else _relative_error(value, true))
+        assert sum(e > spec.tolerance for e in errors) == failing, name
+        assert f"fails at {failing} points" in spec.tolerance_reason or not failing, name

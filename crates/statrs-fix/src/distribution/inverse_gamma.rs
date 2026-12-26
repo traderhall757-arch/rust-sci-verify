@@ -1,9 +1,11 @@
 //! The inverse gamma distribution's cdf, sf and quantile on the patched
-//! incomplete gamma functions (findings 012, 024 and 025).
+//! incomplete gamma functions (findings 012, 024 and 025), and its density in Loader's
+//! form (finding 280).
 
-use super::{ContinuousCDF, internal};
+use super::ContinuousCDF;
+use super::internal::{self, SplitDensity};
 use crate::function::gamma;
-use statrs::distribution::InverseGammaError;
+use statrs::distribution::{Continuous, InverseGammaError};
 use statrs::statistics::{Max, Min};
 
 /// The inverse gamma distribution, as `statrs::distribution::InverseGamma`
@@ -98,5 +100,37 @@ impl Min<f64> for InverseGamma {
 impl Max<f64> for InverseGamma {
     fn max(&self) -> f64 {
         f64::INFINITY
+    }
+}
+
+#[rustfmt::skip]
+impl InverseGamma {
+    /// The density at a finite `x > 0`, `t^shape e^-t / (Gamma(shape) x)` with
+    /// `t = rate / x`, whose rounding error counts, magnified by up to
+    /// `sqrt(shape)`.
+    fn density_split(&self, x: f64) -> SplitDensity {
+        let t = internal::quotient(self.rate, x);
+        internal::gamma_power_split(self.shape, t, self.rate.ln() - x.ln(), (1.0, x))
+    }
+}
+
+/// Verified accuracy: relative error of at most 1.5e-13 for `pdf`, and 4.2e-15 for `ln_pdf` (absolute
+/// where the density is close to 1), for shapes from 1e-300 to 1e15.
+#[rustfmt::skip]
+impl Continuous<f64, f64> for InverseGamma {
+    fn pdf(&self, x: f64) -> f64 {
+        if x <= 0.0 || x.is_infinite() {
+            0.0
+        } else {
+            self.density_split(x).value()
+        }
+    }
+
+    fn ln_pdf(&self, x: f64) -> f64 {
+        if x <= 0.0 || x.is_infinite() {
+            f64::NEG_INFINITY
+        } else {
+            self.density_split(x).ln_of_value()
+        }
     }
 }

@@ -3808,7 +3808,7 @@ _Updated at the end of every session. Start here._
   | 263 and 264 (puruspe, special); 265 to 267 (scirs2-special); 098, 270 and 271 (rubato) | parts 133; 131; 134 |
   | 272 to 278 (kendalls, savgol-rs, statskit, apodize) | parts 151 and 152 |
   | 268 and 269 (xsf, tiny numbers only) | in no part |
-  | statrs leads without a dataset: the four of part 123 above; `Exp`, `InverseGamma`, `Chi`, `FisherSnedecor` and `Dirichlet` densities (part 122); `ln_binomial` and `multinomial` (part 121) | parts 126 and 127, which work on the same files; not decided |
+  | statrs leads without a dataset: `ln_binomial` and `multinomial` (part 121); the leads of parts 122 and 123 are findings 279 to 286, fixed in part 126, except `MultivariateNormal::entropy` (skipped) | part 127, which works on the same file; not decided |
 
   - **Part 126** (first of two pull requests, [PR #160](https://github.com/traderhall757-arch/rust-sci-verify/pull/160); the first part of Milestone 14): the held statrs patch, the cdf, sf and quantiles of the other continuous distributions, and the default quantile. **The patch has eleven parts now;** part 11 is new and copied in `crates/statrs-fix`, and
     `check-statrs-fix` runs 31 more pairs of a dataset and a function. **Every point of the 20 findings passes,** 2,122 that parts 1 to 10 left wrong. Wrong in the release, all right now: `Exp` cdf 45 (023); `Weibull` cdf 177, sf 180, quantile 214 (037, 038); `Pareto` 121, 9 and 1 (040, 041); `Gumbel` 4, 4 and 20 (042, 043); `Laplace` 4, 4 and 13 (044, 045);
@@ -3819,6 +3819,16 @@ _Updated at the end of every session. Start here._
     wrong `anderson_darling` points have another value, still wrong (028, for part 128). **The patch** applies to the published statrs 0.19.1; statrs's own suite passes (851 tests in the library, 24 more, and 193 documentation tests), with four expected values corrected (`fixes/README.md`). **Speed:** 1 to 14 ns more a call; the searching quantiles 1.76 us instead of 1.45 (`InverseGamma`),
     1.50 instead of 1.37 (`Chi`) and about 1.0 instead of 0.73 (default). **Seen, in no dataset:** the densities of these distributions (`Weibull::pdf` still uses scale^-shape), and `Gumbel`'s random draws: every draw is NaN (`((-x).ln()).ln()` with x in (0, 1); 100,000 of 100,000), for part 139. The leads of parts 122 and 123 (densities, a variance, `harmonic_mean`) are the second pull request. Held: nothing went to any other project. The gap total stays 906.6, because the scores judge published crates.
     No new finding; next finding number 279, next question 28.
+
+  - **Part 126, second pull request** ([PR #161](https://github.com/traderhall757-arch/rust-sci-verify/pull/161)): the leads of parts 122 and 123. **All eight are real faults,** findings 279 to 286, approved and fixed in the held statrs patch, which has **twelve parts** now. Wrong in statrs 0.19.1, all right with the patch: `Exp::pdf` 20 of 176 points (279, high: 0 or lost digits where exp(-rate x) alone leaves the range);
+    `InverseGamma::pdf` 312 of 852 (280, high: infinite or NaN at the mode from shapes of 137 on); `Chi::pdf` 76 of 469 (281, high: 0 or NaN far out, no right digit at 1e15 degrees of freedom); `FisherSnedecor::pdf` 1,108 of 2,128 (282, high: 0 or NaN from 68 and 68 degrees of freedom on); `Dirichlet::ln_pdf` 9 of 62 (283, high: digits lost for large parameters);
+    `MultivariateStudent::ln_pdf` 71 of 201 (284, high: infinite for many variables, digits lost for many degrees of freedom); `MultivariateStudent::variance` 3 of 24 (285, medium: NaN for infinite degrees of freedom); `harmonic_mean` 24 of 66 (286, medium: digits lost for long data, 0 for tiny values). Together 1,623 of 3,978, and the patch clears 13,261 points in all.
+    **Datasets** (seven new, 3,954 points; the variance is checked on the 24 points of `t_moment` that one gives): `expon_pdf`, `invgamma_pdf`, `chi_pdf`, `f_pdf` (tolerance 2e-13, as the other densities), `dirichlet_logpdf`, `multivariate_t_logpdf`, `hmean` (1e-13). Each true value is tested against a second route (direct products, closed forms, exact fractions,
+    linear algebra), and the last three tolerances against a careful evaluation in doubles too. SciPy fails at 20, 72, 50, 507, 6, 84 and 0 points. **Methods:** Loader's saddle-point form (the paper of 2000) with the rounding errors of the arguments put back, the Cholesky factor, products in place of differences of log-gammas, a compensated sum. No signature changes, so question 16's rule was not needed.
+    **Off the grid** (seeds 12605 to 12607, 440,780 inputs over the whole range of `f64`): 36 beyond the limits, all `pdf` (`MultivariateStudent` 29, at most 5.9e-13; `Dirichlet` 6; `FisherSnedecor` 1), where the release has 174,371; at 6 of the 36 the release was within the limits. **What else changed in statrs:** nothing: all 179,427 other points of `check-statrs` were run on statrs with parts 1 to 11
+    and with part 12, and only these eight functions differ. statrs's own suite passes (860 tests in the library, 9 new, and 193 documentation tests; two documentation examples held the old errors). **Speed:** the densities 1.2 to 4 times as long (`fixes/README.md`), `MultivariateStudent` with 100 variables 1.26 us instead of 6.9, `harmonic_mean` 3.1 ns a value instead of 1.0.
+    **Left:** the densities at x = 0 for `Chi` with one degree of freedom and `FisherSnedecor` with up to two (new question 28); `MultivariateNormal::entropy` (entropy is skipped); no dataset has the densities of `Weibull`, `Pareto`, `Gumbel`, `Laplace`, `Cauchy`, `Levy`, `Triangular` and `Uniform`, nor `Dirichlet`'s variance. The gap total stays 906.6: no scanned package calls these functions
+    often enough for a row. Held: nothing went to any other project. Next finding number 287, next question 29.
 
 ## Next
 
@@ -3906,7 +3916,7 @@ _Updated at the end of every session. Start here._
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
      small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; the owner picked its rules on 2026-12-25 (questions 18 to 24, "Decisions recorded"). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so are part 148 (the weekly full mutation run) and part 117, the wrap-up of Milestone 12 (see above, "Milestone 12 in sum"). Part 149 (the mutants that don't compile) is **done**. Part 118, the first of
      Milestone 13 (parts 118 to 125, from the
-     owner's answers of 2026-12-24), is **done** too, and so are part 119 (rubato's resampler), part 120 (less used crates), part 121 (the statrs patch, special functions), part 122 (its densities), part 123 (its small fixes, and one combined patch), part 124 (the grades of findings that need extreme numbers) and part 125 (a check of splinify), the last of Milestone 13 (see above, "Milestone 13 in sum"). **Next:** the second half of part 126 (the statrs leads), then the rest of Milestones 14 (parts 127 to
+     owner's answers of 2026-12-24), is **done** too, and so are part 119 (rubato's resampler), part 120 (less used crates), part 121 (the statrs patch, special functions), part 122 (its densities), part 123 (its small fixes, and one combined patch), part 124 (the grades of findings that need extreme numbers) and part 125 (a check of splinify), the last of Milestone 13 (see above, "Milestone 13 in sum"). Part 126, the first of Milestone 14 (statrs's continuous distributions), is **done**. **Next:** the rest of Milestones 14 (parts 127 to
      135, with part 150 before part 131, and parts 151 and 152 before part 135) and 15 (parts 136 to 142).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
@@ -3960,7 +3970,7 @@ _Updated at the end of every session. Start here._
 
 ## Questions for the owner
 
-One is open, 27. Questions 1 to 16 were answered on 2026-12-24 and 17 to 26 on 2026-12-25; the answers are
+Two are open, 27 and 28. Questions 1 to 16 were answered on 2026-12-24 and 17 to 26 on 2026-12-25; the answers are
 in "Decisions recorded" below.
 
 27. **Do infinite values count as extreme numbers?** (part 124) By the answer to question 10, a fault that shows only with
@@ -3973,8 +3983,16 @@ in "Decisions recorded" below.
 
     Suggestion: (a). Both findings keep their grade until the answer.
 
+28. **What is a density at the edge of its support, where the formula has a value and statrs answers 0?** (part 126) `Chi::pdf(0)` with one degree
+    of freedom is 0 in statrs, and the half-normal density sqrt(2/pi) = 0.798 by the formula. `FisherSnedecor::pdf(0)` is 0 too; the formula gives infinity for fewer than two degrees of freedom in the numerator and 1 for two. A density may take any value at
+    a single point without changing a probability, so both can be defended. The datasets `chi_pdf` and `f_pdf` leave these points out until the answer, and the patch leaves statrs's 0.
+    - (a) **The formula's value counts, so the 0 is wrong.** SciPy gives it, and statrs's own `Gamma::pdf(0)` does too (infinity for shapes below 1). It is the limit from the right, which a plot or a likelihood needs. Cost: one more finding, and the patch would change a value that statrs's own `Chi` test expects (0 at 0).
+    - (b) **0 is a convention.** Nothing changes. Cost: statrs then answers the same question in two ways, and a check that skips it would not show it.
+
+    Suggestion: (a).
+
 A new question goes here with its options, their tradeoffs and a suggestion, and
-the work goes on without waiting (owner, 2026-12-23). The next number is 28.
+the work goes on without waiting (owner, 2026-12-23). The next number is 29.
 
 ## Decisions recorded (owner, 2026-10-14)
 
@@ -4191,7 +4209,7 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 28.
   under 1 s each; `ttest_ind_ci` about 50 s and the other six of part 98
   under 2 s each; the five `isf` datasets about 30 s to 3 minutes each; `studentized_range_sf`
   about 4 minutes and `studentized_range_ppf` about 6 minutes; the eight datasets of part 101 under 3 s each;
-  `t_isf` about 2 minutes, `t_interval` about 1.2 minutes and the other four of part 102 under 1 s each, the three of part 103 too, the four of part 105 under 2 s each, the eight of part 106 under 1 s each, the eight of part 107 under 5 s each, the seven of part 108 under 5 s each, the six of part 109 under 4 s each and the eleven of part 110 under 10 s each; a
+  `t_isf` about 2 minutes, `t_interval` about 1.2 minutes and the other four of part 102 under 1 s each, the three of part 103 too, the four of part 105 under 2 s each, the eight of part 106 under 1 s each, the eight of part 107 under 5 s each, the seven of part 108 under 5 s each, the six of part 109 under 4 s each, the eleven of part 110 under 10 s each and the seven of part 126 under 2 s each; a
   full regeneration took about
   26 minutes before the Poisson datasets.
 - `yv` and `yv_large` take about 10 s together; `jv` and `jv_large` about 1 s; the three `iv` datasets about 1 s; the three `norm` datasets about 2 s. The `yv` grids leave out

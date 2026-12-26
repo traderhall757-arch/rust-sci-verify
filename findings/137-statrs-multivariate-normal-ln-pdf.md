@@ -70,4 +70,4 @@ Part 123 (2026-12-26), part 10 of [the combined statrs patch](../fixes/statrs/00
 - **On the data:** all 11 points of `multivariate_normal_logpdf` pass; the worst error of all 95 is 2.7e-16.
 - **Off the grid** (seed 12304, together with finding 211): of 300 covariances with standard deviations from 1e-150 to 1e150 the release is wrong at 177 for `ln_pdf` and 89 for `pdf`, and of 300 with up to 200 variables at 78 and 54; the patch at none, within half of what a careful method may lose (`mvn_rounding_bound`).
 - **Speed:** 26 ns instead of 49 for `ln_pdf` of 2 variables, 105 instead of 82 for 10, 1.6 us instead of 2.3 for 100; `pdf` about as long. With nalgebra's fixed-size types for 3 variables `pdf` takes 14 ns instead of 9.
-- **Not changed:** `entropy` (skipped by the owner's decision) forms the same determinant, and so does `MultivariateStudent` for finite degrees of freedom; neither has a dataset.
+- **Not changed:** `entropy` (skipped by the owner's decision) forms the same determinant and has no dataset. `MultivariateStudent` for finite degrees of freedom formed it too, until part 126 ([finding 284](284-statrs-multivariate-student-ln-pdf.md)).

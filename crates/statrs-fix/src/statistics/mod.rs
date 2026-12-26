@@ -6,8 +6,10 @@ pub mod online;
 pub use online::{OnlineMoments, OnlineSkewness};
 pub use statrs::statistics::Accumulate;
 
-/// The patched method of `statrs::statistics::Statistics`.
+/// The patched methods of `statrs::statistics::Statistics`.
 pub trait Statistics<T> {
     /// The geometric mean: NaN for no data, a NaN or a negative value.
     fn geometric_mean(self) -> T;
+    /// The harmonic mean: NaN for no data, a NaN or a negative value, 0 if a value is 0.
+    fn harmonic_mean(self) -> T;
 }

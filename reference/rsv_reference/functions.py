@@ -14238,15 +14238,20 @@ def _mvn_tags(x: tuple, _mean: tuple, cov: tuple, _repeats: float) -> list[str]:
     return [POLE] if len(_mvn_ldl(cov)[1]) < len(x) else []
 
 
-def _mp_mvn_logpdf(x: list, mean: list, cov: list, repeats: mpmath.mpf) -> mpmath.mpf:
-    """-(d log 2 pi + log det Sigma + (x - mu)' Sigma^-1 (x - mu)) / 2 for one block, times
-    the number of blocks. Determinant and quadratic form exactly, from Sigma = L D L'."""
+def _mvn_parts(x: list, mean: list, cov: list) -> tuple[Fraction, Fraction]:
+    """det Sigma and (x - mu)' Sigma^-1 (x - mu), exactly, from Sigma = L D L'."""
     low, pivots = _mvn_ldl(cov)
     z = []  # L z = x - mu
     for i, (v, m) in enumerate(zip(x, mean, strict=True)):
         z.append(Fraction(float(v)) - Fraction(float(m)) - sum(low[i][k] * z[k] for k in range(i)))
     det = math.prod(pivots, start=Fraction(1))
-    q = sum((v * v / p for v, p in zip(z, pivots, strict=True)), start=Fraction(0))
+    return det, sum((v * v / p for v, p in zip(z, pivots, strict=True)), start=Fraction(0))
+
+
+def _mp_mvn_logpdf(x: list, mean: list, cov: list, repeats: mpmath.mpf) -> mpmath.mpf:
+    """-(d log 2 pi + log det Sigma + (x - mu)' Sigma^-1 (x - mu)) / 2 for one block, times
+    the number of blocks. Determinant and quadratic form exactly, from Sigma = L D L'."""
+    det, q = _mvn_parts(x, mean, cov)
     return (
         -repeats
         * (len(x) * mpmath.log(2 * mpmath.pi) + mpmath.log(_mp_fraction(det)) + _mp_fraction(q))
@@ -14264,6 +14269,16 @@ def mvn_rounding_bound(x: tuple, mean: tuple, cov: tuple, _repeats: float) -> fl
     2 d u |y|'|C||w|, y = Sigma^-1 z. The rounding of z adds 2 u sum |y_i z_i|, the sum of
     squares (d + 2) u q, the logarithms and their sum 2 u (d log 2 pi + sum |log D_i|).
     Copies of a block add nothing (a compensated or pairwise sum)."""
+    det_error, q_error, _, q = _mvn_error_parts(x, mean, cov)
+    d, low = len(x), _mvn_ldl(cov)[1]
+    logs = [d * mpmath.log(2 * mpmath.pi), *(mpmath.log(_mp_fraction(p)) for p in low)]
+    log_error = 2 * mpmath.fsum(abs(v) for v in logs)
+    return float((det_error + q_error + log_error) / abs(mpmath.fsum(logs) + q)) * 2.0**-53
+
+
+def _mvn_error_parts(x: tuple, mean: tuple, cov: tuple) -> tuple:
+    """The errors of log det Sigma and of the quadratic form q in mvn_rounding_bound, in units
+    of 2^-53, with det Sigma and q."""
     d = len(x)
     low, pivots = _mvn_ldl(cov)
     c = mpmath.matrix(d, d)
@@ -14283,9 +14298,7 @@ def mvn_rounding_bound(x: tuple, mean: tuple, cov: tuple, _repeats: float) -> fl
     q = mpmath.fsum(v * v for v in w)
     q_error = (d + 1) * (ay.T * size * ay)[0] + 2 * d * (ay.T * (c.apply(abs) * aw))[0]
     q_error += 2 * mpmath.fsum(abs(a * b) for a, b in zip(y, z, strict=True)) + (d + 2) * q
-    logs = [d * mpmath.log(2 * mpmath.pi), *(mpmath.log(_mp_fraction(p)) for p in pivots)]
-    log_error = 2 * mpmath.fsum(abs(v) for v in logs)
-    return float((det_error + q_error + log_error) / abs(mpmath.fsum(logs) + q)) * 2.0**-53
+    return det_error, q_error, mpmath.fprod(_mp_fraction(p) for p in pivots), q
 
 
 def _sc_mvn_logpdf(x: list[float], mean: list[float], cov: list[float], repeats: float) -> float:
@@ -14537,6 +14550,441 @@ MULTIVARIATE_NORMAL_LOGPDF_NEAR = Spec(
     scipy_name="scipy.stats.multivariate_normal.logpdf",
     scipy_fn=_sc_mvn_logpdf,
     input_tags=_mvn_tags,
+)
+
+
+# --- more densities and the harmonic mean (part 126) ---------------------------------
+#
+# The densities that statrs computes with code of its own beside the ones above.
+
+_EXPON_PDF_RATE = (1e-300, 1e-10, 1e-3, 1.0, 3.0, 1e3, 1e5, 1e10, 1e16, 1e100, 1e300)
+_EXPON_PDF_T = (0.0, 1e-20, 1e-5, 0.1, 0.5, 1.0, 5.0, 50.0, 300.0, 700.0, 708.0, 720.0, 740.0,
+                745.0, 760.0, 1300.0)  # fmt: skip
+
+
+def _expon_pdf_grid() -> list[tuple[float, float]]:
+    return sorted({(rate, t / rate) for rate in _EXPON_PDF_RATE for t in _EXPON_PDF_T})
+
+
+def _mp_expon_pdf(rate: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """rate e^(-rate x) for x >= 0."""
+    with mpmath.extraprec(100):
+        return rate * mpmath.exp(-rate * x)
+
+
+EXPON_PDF = Spec(
+    name="expon_pdf",
+    description="Exponential density rate e^(-rate x), x >= 0",
+    inputs=("rate", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "Two exact inputs. The exponent rate x is one product, whose rounding costs rate x 2^-53, "
+        "at most 1.4e-13 (rate x = 1300, where a rate of 1e300 brings the density back into "
+        "the range) and nothing if the product's error is kept; 2e-13 as for gamma_pdf. Results "
+        "below 2.2e-308 are judged relative to that number (conventions). SciPy fails at 20 points, "
+        "where exp(-rate x) alone is subnormal or 0"
+    ),
+    grid_description=(
+        "rate in {1e-300, 1e-10, 1e-3, 1, 3, 1e3, 1e5, 1e10, 1e16, 1e100, 1e300} x x = t / rate "
+        "(rounded to a double) for t in {0, 1e-20, 1e-5, 0.1, 0.5, 1, 5, 50, 300, 700, 708, 720, "
+        "740, 745, 760, 1300}"
+    ),
+    grid=_expon_pdf_grid,
+    mpmath_fn=_mp_expon_pdf,
+    scipy_name="scipy.stats.expon.pdf (scale 1 / rate)",
+    scipy_fn=lambda rate, x: st.expon.pdf(x, scale=1 / rate),
+)
+
+_INVGAMMA_PDF_X = (0.0, 5e-324, 1e-300, 1e-100, 1e-10, 1e-5, 1 / 750, 1 / 700, 0.01, 0.1, 0.5, 1.0,
+                   2.0, 10.0, 100.0, 1e3, 1e5, 1e10, 1e100, 1e300, _T_MAX)  # fmt: skip
+
+
+def _invgamma_pdf_grid() -> list[tuple[float, float]]:
+    # x across the whole axis and 1 / (a + k sqrt(a)) (rounded to doubles).
+    points = set(itertools.product(_GAMMA_PDF_A, _INVGAMMA_PDF_X))
+    for a in _GAMMA_PDF_A:
+        points.update((a, 1 / t) for k in _GAMMA_PDF_K if (t := a + k * math.sqrt(a)) > 0)
+    return sorted(points)
+
+
+def _mp_invgamma_pdf(a: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """X is inverse gamma(a, rate 1) exactly when T = 1 / X is gamma(a, rate 1), so
+    f(x) = f_T(1 / x) / x^2; 0 at x = 0, where e^(-1/x) vanishes faster than any power."""
+    if x == 0:
+        return mpmath.mpf(0)
+    with mpmath.extraprec(200):
+        return _mp_gamma_density(a, 1 / x) / x**2
+
+
+INVGAMMA_PDF = Spec(
+    name="invgamma_pdf",
+    description="Inverse gamma density x^(-a - 1) e^(-1/x) / Gamma(a) (shape a, rate 1)",
+    inputs=("a", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "a and x are exact. With t = 1 / x the density is t^a e^-t / Gamma(a) / x, the gamma density "
+        "of gamma_pdf up to exact factors, so its tolerance for the same reasons (|log f| <= 709.8 at "
+        "a normal result; tested). Rounding 1 / x changes log f by |a - t| 2^-53, which reaches "
+        "1.1e-7 at a = 1e15, but the remainder of the division is exact in double arithmetic and "
+        "puts it back. SciPy adds up logarithms and fails at 72 points, most with a from 1e4 up"
+    ),
+    grid_description=(
+        "the shapes of gamma_pdf (0.01 to 1e15) x x in {0, 5e-324, 1e-300, 1e-100, 1e-10, 1e-5, "
+        "1/750, 1/700, 0.01, 0.1, 0.5, 1, 2, 10, 100, 1e3, 1e5, 1e10, 1e100, 1e300, the largest "
+        "double}, plus x = 1 / (a + k sqrt(a)) (rounded to a double) for k in {-30, -10, -5, -3, "
+        "-1, 0, 1, 3, 5, 10, 30} where positive"
+    ),
+    grid=_invgamma_pdf_grid,
+    mpmath_fn=_mp_invgamma_pdf,
+    scipy_name="scipy.stats.invgamma.pdf",
+    scipy_fn=lambda a, x: st.invgamma.pdf(x, a),
+)
+
+_CHI_PDF_K = (*_CHI_K, 1e6, 1e10, 1e15)
+_CHI_PDF_X = (0.0, 5e-324, 1e-170, 1e-160, 1e-20, 1e-5, 0.01, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0,
+              37.0, 38.6, 40.0, 100.0, 1e3, 1e155, 1e300)  # fmt: skip
+
+
+def _chi_pdf_grid() -> list[tuple[float, float]]:
+    # x across the whole axis and sqrt(2 t), t = k/2 + j sqrt(k/2) (rounded to doubles). x = 0
+    # with k = 1 is left out: the formula gives sqrt(2 / pi) there, and whether the end of
+    # the support belongs to it is open (docs/status.md, question 28).
+    points = set(itertools.product(_CHI_PDF_K, _CHI_PDF_X)) - {(1.0, 0.0)}
+    for k in _CHI_PDF_K:
+        a = k / 2
+        points.update(
+            (k, math.sqrt(2 * t)) for j in _GAMMA_PDF_K if (t := a + j * math.sqrt(a)) > 0
+        )
+    return sorted(points)
+
+
+def _mp_chi_pdf(k: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """X^2 / 2 is gamma(k/2, rate 1), so f(x) = x f_T(x^2 / 2)."""
+    if x == 0:
+        return mpmath.mpf(0)  # k >= 2 on the grid
+    with mpmath.extraprec(200):
+        return x * _mp_gamma_density(k / 2, x * x / 2)
+
+
+CHI_PDF = Spec(
+    name="chi_pdf",
+    description="Chi density 2^(1 - k/2) x^(k - 1) e^(-x^2/2) / Gamma(k/2) (k degrees of freedom)",
+    inputs=("k", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "k and x are exact. With t = x^2 / 2 the density is x times the gamma density of shape k/2 "
+        "at t, so gamma_pdf's tolerance for the same reasons (|log f| <= 709.8 at a normal result; "
+        "tested). Rounding x * x changes log f by |k/2 - t| 2^-53, but the product's error is exact "
+        "in double arithmetic and puts it back. SciPy adds up logarithms and fails at 50 points, "
+        "most with k from 1e4 up"
+    ),
+    grid_description=(
+        "k in {1, 2, 3, 5, 10, 20, 50, 100, 160, 161, 300, 1e3, 1e4, 1e6, 1e10, 1e15} x x in {0, "
+        "5e-324, 1e-170, 1e-160, 1e-20, 1e-5, 0.01, 0.1, 0.5, 1, 2, 5, 10, 30, 37, 38.6, 40, 100, "
+        "1e3, 1e155, 1e300}, plus x = sqrt(k + 2 j sqrt(k/2)) (rounded to a double) for j in {-30, "
+        "-10, -5, -3, -1, 0, 1, 3, 5, 10, 30} where positive; without k = 1, x = 0, the end of the "
+        "support where the formula is not 0 (docs/status.md, question 28)"
+    ),
+    grid=_chi_pdf_grid,
+    mpmath_fn=_mp_chi_pdf,
+    scipy_name="scipy.stats.chi.pdf",
+    scipy_fn=lambda k, x: st.chi.pdf(x, k),
+)
+
+_F_PDF_LARGE = ((1e10, 1e10), (1e10, 5.0), (5.0, 1e10), (1e15, 1e15), (1e15, 30.0), (30.0, 1e15))
+
+
+def _f_pdf_grid() -> list[tuple[float, float, float]]:
+    # The f_cdf grid and pairs with large degrees of freedom. x = 0 only where the density is 0
+    # there (d1 > 2; docs/status.md, question 28).
+    points = set(_f_x_grid())
+    for d1, d2 in _F_PDF_LARGE:
+        points.update((d1, d2, x) for x in _F_X)
+        sd = math.sqrt(2 / d1 + 2 / d2)
+        points.update((d1, d2, x) for k in _F_K if (x := 1 + k * sd) > 0)
+    return sorted(p for p in points if p[2] > 0 or p[0] > 2)
+
+
+def _mp_f_pdf(d1: mpmath.mpf, d2: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """z = d1 x / (d1 x + d2) is Beta(d1/2, d2/2) and dz/dx = z (1 - z) / x, so
+    f(x) = z^a (1 - z)^b / (B(a, b) x), formed from its logarithm."""
+    if x == 0:
+        return mpmath.mpf(0)  # d1 > 2 on the grid
+    with mpmath.extraprec(200):
+        a, b, z, y = _mp_f_beta_args(d1, d2, x)
+        log_b = mpmath.loggamma(a) + mpmath.loggamma(b) - mpmath.loggamma(a + b)
+        return mpmath.exp(a * mpmath.log(z) + b * mpmath.log(y) - log_b) / x
+
+
+F_PDF = Spec(
+    name="f_pdf",
+    description=(
+        "F density z^(d1/2) (1 - z)^(d2/2) / (x B(d1/2, d2/2)) with z = d1 x / (d1 x + d2) "
+        "(d1 and d2 degrees of freedom)"
+    ),
+    inputs=("d1", "d2", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "d1, d2 and x are exact. The density is a binomial probability in Loader's form up to exact "
+        "factors, as beta_pdf's, whose tolerance it gets for the same reasons (|log f| <= 709.8 at a "
+        "normal result; tested). Rounding z changes log f by up to |d1 x - d1| 2^-53 or so, which a "
+        "method avoids by forming the deviations from the mean, d1 d2 (x - 1) / (d1 x + d2) / 2, with "
+        "their rounding errors. SciPy adds up logarithms and fails at 507 points"
+    ),
+    grid_description=(
+        "d1, d2 in {0.5, 1, 2, 5, 10, 30, 100, 1e3, 1e5} and (1e10, 1e10), (1e10, 5), (5, 1e10), "
+        "(1e15, 1e15), (1e15, 30), (30, 1e15) x x in {0, 1e-300, 1e-100, 1e-20, 1e-10, 1e-5, 1e-3, "
+        "0.01, 0.1, 0.5, 1, 2, 5, 10, 100, 1e3, 1e5, 1e10, 1e20, 1e100, 1e300}, plus x = 1 + k "
+        "sqrt(2/d1 + 2/d2) (rounded to a double) for k in {-10, -3, -1, 1, 3, 10} where positive; "
+        "x = 0 only with d1 > 2, where the density is 0 (docs/status.md, question 28)"
+    ),
+    grid=_f_pdf_grid,
+    mpmath_fn=_mp_f_pdf,
+    scipy_name="scipy.stats.f.pdf",
+    scipy_fn=lambda d1, d2, x: st.f.pdf(x, d1, d2),
+)
+
+# Points of the simplex whose coordinates are multiples of 2^-40, so that they add up to
+# exactly 1, and parameters: the density is one number for each pair of equal length.
+_SIMPLEX = {
+    2: ((0.5, 0.5), (0.25, 0.75), (2.0**-30, 1 - 2.0**-30), (0.625, 0.375)),
+    3: ((0.25, 0.25, 0.5), (0.125, 0.5, 0.375), (2.0**-40, 0.5 - 2.0**-40, 0.5)),
+    10: ((0.0625,) * 8 + (0.25, 0.25), tuple(i / 64 for i in range(1, 10)) + (19 / 64,)),
+}
+_DIRICHLET_ALPHA = {
+    2: ((0.5, 0.5), (3.0, 5.0), (1e-3, 1e-3), (200.0, 180.0), (1e5, 1e5), (1e6, 3e6), (1e10, 1e10),
+        (1e15, 1e15), (1e-300, 1.0)),
+    3: ((2.0, 3.0, 4.0), (0.1, 0.2, 0.7), (10.0, 20.0, 30.0), (1e3, 1e3, 2e3), (1e6, 1e6, 2e6),
+        (1e10, 1.0, 1e10)),
+    10: ((1.5,) * 10, tuple(float(i) for i in range(1, 11)), tuple(100.0 * i for i in range(1, 11)),
+         (1e8,) * 10),
+}  # fmt: skip
+
+
+def _dirichlet_grid() -> list[tuple[tuple[float, ...], tuple[float, ...]]]:
+    return [(x, a) for d, xs in _SIMPLEX.items() for x in xs for a in _DIRICHLET_ALPHA[d]]
+
+
+def _mp_dirichlet_logpdf(x: list[mpmath.mpf], alpha: list[mpmath.mpf]) -> mpmath.mpf:
+    """log Gamma(A) - sum log Gamma(alpha_i) + sum (alpha_i - 1) log x_i, A = sum alpha_i."""
+    with mpmath.extraprec(200):
+        terms = [
+            (a - 1) * mpmath.log(v) - mpmath.loggamma(a) for v, a in zip(x, alpha, strict=True)
+        ]
+        return mpmath.loggamma(mpmath.fsum(alpha)) + mpmath.fsum(terms)
+
+
+def dirichlet_rounding_bound(x: tuple[float, ...], alpha: tuple[float, ...]) -> float:
+    """What a careful double-precision method may lose, relative to the log-density: 4 units of
+    2^-53 for each of its terms and a compensated sum. The terms are Loader's: with
+    R(z) = z^z e^-z / Gamma(z), A = sum alpha_i and D(a, m) = a log(a / m) + m - a >= 0,
+    log f = sum (log R(alpha_i) - log x_i - D(alpha_i, A x_i)) - log R(A) for x_i that add
+    up to 1."""
+
+    def log_r(z):
+        return z * mpmath.log(z) - z - mpmath.loggamma(z)
+
+    with mpmath.workdps(60):
+        am = [mpmath.mpf(a) for a in alpha]
+        total = mpmath.fsum(am)
+        size = abs(log_r(total))
+        for v, a in zip(x, am, strict=True):
+            m = total * v
+            size += abs(log_r(a)) + abs(mpmath.log(v)) + a * mpmath.log(a / m) + m - a
+        value = _mp_dirichlet_logpdf([mpmath.mpf(v) for v in x], am)
+        return float(4 * size / abs(value)) * 2.0**-53
+
+
+DIRICHLET_LOGPDF = Spec(
+    name="dirichlet_logpdf",
+    description=(
+        "Log-density of the Dirichlet distribution at a point x of the simplex: log Gamma(sum "
+        "alpha_i) + sum ((alpha_i - 1) log x_i - log Gamma(alpha_i))"
+    ),
+    inputs=("x", "alpha"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The inputs are exact and the x_i add up to exactly 1. A careful method (the multinomial "
+        "probability in Loader's form, a compensated sum) is off by a few units of 2^-53 of its "
+        "terms (dirichlet_rounding_bound); the largest bound on this grid is 8.2e-15 (x = (1/4, 3/4), "
+        "alpha = (0.5, 0.5)). 1e-13, the usual tolerance, is above it (tested). Adding up log-gamma values loses about the "
+        "largest of them (3.5e16 for alpha = 1e15) times 2^-53. SciPy is such a method and fails at 6 points, with alpha "
+        "from 1e10 up (0.31 off at 1e15)"
+    ),
+    grid_description=(
+        "2 variables: x = (1/2, 1/2), (1/4, 3/4), (2^-30, 1 - 2^-30), (5/8, 3/8) with alpha = (0.5, "
+        "0.5), (3, 5), (1e-3, 1e-3), (200, 180), (1e5, 1e5), (1e6, 3e6), (1e10, 1e10), (1e15, "
+        "1e15), (1e-300, 1); 3: x = (1/4, 1/4, 1/2), (1/8, 1/2, 3/8), (2^-40, 1/2 - 2^-40, 1/2) "
+        "with (2, 3, 4), (0.1, 0.2, 0.7), (10, 20, 30), (1e3, 1e3, 2e3), (1e6, 1e6, 2e6), (1e10, 1, "
+        "1e10); 10: x = 8 times 1/16 and twice 1/4, or (1, 2, ..., 9, 19) / 64, with 1.5, i, 100 i "
+        "and 1e8 (i = 1..10)"
+    ),
+    grid=_dirichlet_grid,
+    mpmath_fn=_mp_dirichlet_logpdf,
+    scipy_name="scipy.stats.dirichlet.logpdf",
+    scipy_fn=lambda x, alpha: float(st.dirichlet.logpdf(x, alpha)),
+)
+
+_MVT_DF = (0.5, 1.0, 2.5, 4.0, 30.0, 1e3, 1e6, 1e10, 1e15)
+_MVT_BLOCKS = (
+    (1.0,), (1.0, 0.5, 0.5, 2.0), (1.0, -0.9, -0.9, 1.0), _mvn_ar1(3), _mvn_dense(5),
+    (1e-12, 5e-7, 5e-7, 1.0),
+)  # fmt: skip
+_MVT_MANY = (((1.0,), 50.0), ((1.0,), 100.0), ((1e-4,), 100.0), ((100.0,), 150.0))
+
+
+def _mvt_point(block, t: float, repeats: float, df: float) -> tuple:
+    x, mean, cov, repeats = _mvn_point(block, 0.0, t, repeats)
+    return x, mean, cov, df, repeats
+
+
+def _mvt_grid() -> list[tuple]:
+    points = [_mvt_point(c, t, 1.0, df) for c in _MVT_BLOCKS for t in _MVN_T for df in _MVT_DF]
+    points += [
+        _mvt_point(c, t, k, df) for c, k in _MVT_MANY for t in (0.0, 1.0) for df in (1.0, 30.0, 1e6)
+    ]
+    base = _MVN_BLOCKS[2]
+    points += [
+        _mvt_point(tuple(s * v for v in base), 1.0, k, 4.0) for s, k in _MVN_SCALES if k == 1
+    ]
+    # So far out that the quadratic form overflows.
+    points += [((x,), (0.0,), (1.0,), df, 1.0) for x in (1e100, 1e200) for df in (1.0, 4.0)]
+    # Infinite degrees of freedom: the normal distribution.
+    points += [_mvt_point(c, 1.0, 1.0, math.inf) for c in _MVT_BLOCKS[:3]]
+    return points + [_mvt_point(c, 1.0, 1.0, 4.0) for c in _MVN_UNDEFINED]
+
+
+def _mvt_tags(x: tuple, loc: tuple, shape: tuple, _df: float, repeats: float) -> list[str]:
+    return _mvn_tags(x, loc, shape, repeats)
+
+
+def _mp_mvt_logpdf(
+    x: list, loc: list, shape: list, df: mpmath.mpf, repeats: mpmath.mpf
+) -> mpmath.mpf:
+    """log Gamma((df + d) / 2) - log Gamma(df / 2) - (d log(df pi) + log det Sigma +
+    (df + d) log(1 + q / df)) / 2, for d variables in `repeats` equal blocks."""
+    if mpmath.isinf(df):
+        return _mp_mvn_logpdf(x, loc, shape, repeats)
+    det, q = _mvn_parts(x, loc, shape)
+    with mpmath.extraprec(200):
+        d, log_det = len(x) * repeats, repeats * mpmath.log(_mp_fraction(det))
+        q = repeats * _mp_fraction(q)
+        gammas = mpmath.loggamma((df + d) / 2) - mpmath.loggamma(df / 2)
+        return (
+            gammas
+            - (d * mpmath.log(df * mpmath.pi) + log_det + (df + d) * mpmath.log1p(q / df)) / 2
+        )
+
+
+def mvt_rounding_bound(x: tuple, loc: tuple, shape: tuple, df: float, repeats: float) -> float:
+    """What a careful double-precision method may lose, relative to the log-density: the errors
+    of log det Sigma and of q as in mvn_rounding_bound, q's times (df + d) / (df + q), and 4
+    units of 2^-53 for each of the terms d log(2 pi), log det Sigma, (df + d) log(1 + q / df) and
+    2 log(Gamma((df + d) / 2) (2 / df)^(d/2) / Gamma(df / 2)), the last of which has no large terms
+    that cancel when it is formed as a product."""
+    det_error, q_error, det, q = _mvn_error_parts(x, loc, shape)
+    k, df = mpmath.mpf(repeats), mpmath.mpf(df)
+    d = len(x) * k
+    q = k * q
+    with mpmath.extraprec(200):
+        gammas = (
+            mpmath.loggamma((df + d) / 2) - mpmath.loggamma(df / 2) - d / 2 * mpmath.log(df / 2)
+        )
+    terms = [d * mpmath.log(2 * mpmath.pi), k * mpmath.log(det), 2 * gammas]
+    terms.append((df + d) * mpmath.log1p(q / df))
+    error = k * det_error + (df + d) / (df + q) * k * q_error
+    error += 4 * mpmath.fsum(abs(v) for v in terms)
+    value = 2 * _mp_mvt_logpdf([mpmath.mpf(v) for v in x], [mpmath.mpf(v) for v in loc],
+                               [mpmath.mpf(v) for v in shape], df, k)  # fmt: skip
+    return float(error / abs(value)) * 2.0**-53
+
+
+def _sc_mvt_logpdf(x: list, loc: list, shape: list, df: float, repeats: float) -> float:
+    k, d = int(repeats), len(x)
+    sigma = np.kron(np.eye(k), np.reshape(shape, (d, d)))
+    try:
+        y = st.multivariate_t.logpdf(np.tile(x, k), np.tile(loc, k), sigma, df)
+        return float(np.ravel(y)[0])
+    except (ValueError, np.linalg.LinAlgError):
+        return math.nan  # SciPy refuses the matrix, as for the normal distribution
+
+
+MULTIVARIATE_T_LOGPDF = Spec(
+    name="multivariate_t_logpdf",
+    description=(
+        "Log-density of the multivariate t distribution (df degrees of freedom, location loc, shape "
+        "matrix Sigma) at x. The matrix is block diagonal, as in multivariate_normal_logpdf: "
+        "`repeats` copies of the block shape (row by row), with x and loc repeated as well"
+    ),
+    inputs=("x", "loc", "shape", "df", "repeats"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for multivariate_normal_logpdf: a careful method is off by the backward errors of the "
+        "Cholesky factor and the solve and by a few units of 2^-53 of its terms (mvt_rounding_bound); "
+        "the largest bound on this grid is 2.2e-14 (standard deviations 1e-6 and 1, df = 2.5, "
+        "t = 30; not formed for df infinite). 1e-13, the usual tolerance, is above it "
+        "(tested). The difference of log Gamma((df + d) / 2) and log Gamma(df / 2) loses about "
+        "df log(df) 2^-53, a product does not. SciPy takes the difference and fails at 84 points: -inf at "
+        "x = 1e200, and wrong from df = 1e6 up"
+    ),
+    grid_description=(
+        "blocks of multivariate_normal_logpdf: variance 1; (1, 0.5; 0.5, 2); correlation -0.9; "
+        "0.5^|i-j| in 3 and I + u u' in 5 dimensions; standard deviations 1e-6 and 1 with correlation "
+        "0.5; loc 0; x at t = 0, 1, 30 of that dataset; df in {0.5, 1, 2.5, 4, 30, 1e3, 1e6, 1e10, "
+        "1e15}. Many dimensions at t = 0 and 1, df = 1, 30, 1e6: variance 1 (50, 100), 1e-4 (100), "
+        "100 (150). The block (1, 0.5; 0.5, 2) times 1e-200, 1e-40, 1e40, 1e200 with df = 4; x = 1e100 "
+        "and 1e200 with df = 1 and 4; df infinite (the normal distribution) for the first three blocks "
+        "at t = 1. A matrix that is not positive definite, (1, 1; 1, 1), (1, 2; 2, 1), (0), (-1), "
+        "has no density (tagged pole)"
+    ),
+    grid=_mvt_grid,
+    mpmath_fn=_mp_mvt_logpdf,
+    scipy_name="scipy.stats.multivariate_t.logpdf",
+    scipy_fn=_sc_mvt_logpdf,
+    input_tags=_mvt_tags,
+)
+
+_HMEAN_SAMPLES = (*_GMEAN_SAMPLES, *_GMEAN_WIDE_SAMPLES)
+
+
+def _hmean_grid() -> list[tuple[tuple[float, ...], float]]:
+    points = [(x, k) for x in _HMEAN_SAMPLES for k in _GMEAN_REPEATS]
+    points += [(_ttest_sample(n, 1.0), 1.0) for n in (10, 30, 100)]
+    points += [((3.0,), 1e6), (_GMEAN_SAMPLES[2], 1e6)]
+    return points + [(x, 1.0) for x in (*_GMEAN_ZERO, *_GMEAN_NEGATIVE)]
+
+
+def _mp_hmean(x: list[mpmath.mpf], _repeats: mpmath.mpf) -> mpmath.mpf:
+    """n / sum(1 / x_i); 0, its limit, if a value is 0. Repeating the sample changes nothing."""
+    if 0 in x:
+        return mpmath.mpf(0)
+    return len(x) / mpmath.fsum(1 / v for v in x)
+
+
+HMEAN = Spec(
+    name="hmean",
+    description=(
+        "Harmonic mean n / sum(1 / x_i) of the sample x repeated `repeats` times (which does not "
+        "change it)"
+    ),
+    inputs=("x", "repeats"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Every term of the sum is positive, so nothing cancels: a reciprocal, a compensated or "
+        "pairwise sum and a division cost about 4 units of 2^-53, however long the sample "
+        "(tested with a plain double evaluation). 1e-13, the usual tolerance, is far above. "
+        "SciPy passes every point (worst 6.7e-16)"
+    ),
+    grid_description=(
+        "the samples of gmean and gmean_wide, repeated 1, 100, 1e4 and 1e5 times, the samples (3) and "
+        "(0.1, ..., 0.7) also 1e6 times, and gmean's others: with a 0 the harmonic mean is 0, and "
+        "with a negative value it is undefined (tagged pole)"
+    ),
+    grid=_hmean_grid,
+    mpmath_fn=_mp_hmean,
+    scipy_name="scipy.stats.hmean",
+    scipy_fn=lambda x, repeats: float(st.hmean(np.tile(x, int(repeats)))),
+    input_tags=_gmean_tags,
 )
 
 
@@ -24962,6 +25410,7 @@ ALL: tuple[Spec, ...] = (
     NORM_CDF, NORM_SF, NORM_PPF, NORM_ISF, NORM_PDF, NORM_LOGPDF, NORM_LOGCDF,
     T_CDF, T_SF, T_PPF, T_ISF, T_PDF, T_LOGPDF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF, GAMMA_ISF, GAMMA_PDF, CHI2_PDF, CHI2_ISF,
     INVGAMMA_CDF, INVGAMMA_SF, INVGAMMA_PPF, CHI_CDF, CHI_SF, CHI_PPF, EXPON_CDF, EXPON_SF, EXPON_PPF,
+    EXPON_PDF, INVGAMMA_PDF, CHI_PDF, F_PDF, DIRICHLET_LOGPDF, MULTIVARIATE_T_LOGPDF, HMEAN,
     WEIBULL_CDF, WEIBULL_SF, WEIBULL_PPF, LOGNORM_CDF, LOGNORM_SF, LOGNORM_PPF,
     PARETO_CDF, PARETO_SF, PARETO_PPF,
     GUMBEL_CDF, GUMBEL_SF, GUMBEL_PPF, LAPLACE_CDF, LAPLACE_SF, LAPLACE_PPF,
