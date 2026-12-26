@@ -365,12 +365,6 @@ exclude_re = [
   'crates/statrs-fix/src/function/gamma\.rs:464:(19: replace - with \+|(30|52|67): replace \+ with (-|\*)|(40|56|77): replace \* with (\+|/)|45: replace / with %) in gamma_lr_inv_start$',
   # reason: changes only the starting value (above).
   'crates/statrs-fix/src/function/gamma\.rs:466:(11: replace \* with (\+|/)|18: replace - with \+|(31|47): replace \* with \+) in gamma_lr_inv_start$',
-  # DiscreteUniform's clamp `if ans > 1.0 { 1.0 } else { ans }` in cdf and
-  # sf (copied from statrs) never fires: there min <= x < max, and rounding
-  # to f64 is monotone, so (x - min + 1) <= (max - min + 1) and ans <= 1.
-  # With `==` or `>=` it returns 1.0 only where ans is already 1.0.
-  # reason: equivalent, same result for every input.
-  'crates/statrs-fix/src/distribution/discrete_uniform\.rs:(42|56):20: replace > with (==|>=) in <impl DiscreteCDF<i64, f64> for DiscreteUniform>::(cdf|sf)$',
   # integral_quantile's doubling `ub > max / 2` against `>=`: at ub = max / 2
   # the next upper end is max instead of 2 ub <= max, and both brackets hold
   # the least count reached (all counts up to ub are unreached). For a

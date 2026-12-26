@@ -6,7 +6,7 @@
   every k above the number of draws n, but only where integer overflow
   checks are on, as in a debug build or a test; a release build returns
   the right answer, -inf)
-- **Status:** approved (Claude, checklist complete, 2026-12-01)
+- **Status:** approved (Claude, checklist complete, 2026-12-01). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 25 of the 80 points of
   `reference/data/hypergeom_logpmf.jsonl` that are tagged pole (the log of
   a zero probability, where -inf is the answer): every point with
@@ -75,6 +75,13 @@ k > n; statrs's own `pmf` returns 0 there.
    the answer happens to be right. `pmf` has the guard `if x > self.draws
    { 0.0 }` before the same subtraction; `ln_pmf` does not. Adding the same
    guard (`f64::NEG_INFINITY`) removes the panic.
+
+## Fix
+
+Part 127 (2026-12-26), part 13 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). `ln_pmf` asks first whether x is in the support, and nothing is subtracted before that. `min` had the same fault for counts whose sum exceeds 2^64 and is fixed too. No signature changes.
+
+- **On the data:** all 25 points pass.
+- **Off the grid:** none of the 32,000 `ln_pmf` values of finding [052](052-statrs-hypergeometric.md), "Fix", panics; 5% of the random counts were not held to the support.
 
 ## Notes
 

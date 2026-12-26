@@ -5,7 +5,7 @@
 - **Severity:** high (silently wrong answers: `pmf` returns 9.9e29 where the
   true value is 4.0e-14, NaN where it is 1, and is 1.3e-12 off at r = 1000,
   p = 0.5; `sf` returns exactly 1 where the true value is 4.5e-5)
-- **Status:** approved (Claude, checklist complete, 2026-12-01)
+- **Status:** approved (Claude, checklist complete, 2026-12-01). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 381 of the 1772 points of
   `reference/data/nbinom_pmf.jsonl` (tolerance 2e-13), 422 of the 1632
   points of `reference/data/nbinom_logpmf.jsonl` that are not tagged pole
@@ -194,7 +194,14 @@ Functions (1996), 11.3.3; DLMF 8.18(ii); DiDonato and Morris, ACM TOMS 18
 fix crate's `NBINOM_SF_ROUNDED` are cleared, and it moves the pair from
 the f64 nearest k + 1 to the exact k + 1 (DLMF 8.17.21). `cdf` and `sf` are
 within 2.3e-13 on `nbinom_cdf` and `nbinom_sf`. Causes 1 and 2 (`pmf` and
-`ln_pmf`) are untouched (part 79).
+`ln_pmf`) were left (part 79).
+
+Part 127 (2026-12-26), part 13 of the same patch, fixes causes 1 and 2. The probability of k > 0 failures is written from the deviances of r and k from their means in Loader's form (Loader (2000)), with 1 - p and r + k in two doubles, and Stirling remainders in place of the log-gammas; k = 0 is p^r, which is 1 at p = 1. No signature changes.
+
+- **On the data:** all 381 `pmf` and 422 `ln_pmf` points pass, worst 4.8e-14 and 5.2e-16. The property checks pass too.
+- **Off the grid** (seeds 12701, 12702, 12704 and 12705; the release beside it): none of 32,000 `pmf` and as many `ln_pmf` values is beyond the limits, worst 9.3e-14 and 1.7e-15; the release misses them at 7,376 and 17,423.
+- **Speed:** `pmf` 129 to 241 ns instead of 72, `ln_pmf` 139 to 238 instead of 63.
+- **Not changed:** `cdf` and `inverse_cdf` panic for r = 0, which `new` accepts (the release does too; no dataset holds it). `try_inverse_cdf` gives 0 there.
 
 ## Notes
 

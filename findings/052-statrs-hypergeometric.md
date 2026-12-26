@@ -9,7 +9,7 @@
   6.1e-12 off. `pmf` itself is NaN at the most probable value for a
   population of 1900; `cdf` is 3.3e-6 off at a population of 1e9 and
   returns 638 at 1e18; `inverse_cdf` panics)
-- **Status:** approved (Claude, checklist complete, 2026-10-30)
+- **Status:** approved (Claude, checklist complete, 2026-10-30). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 114 of 411 points of `reference/data/fisher_exact.jsonl`
   (tolerance 1e-13), which pass with an accurate pmf and cdf and statrs's
   Fisher code otherwise unchanged.
@@ -297,6 +297,15 @@ appears.
 | `Hypergeometric` | the cdf equals the running sum of the pmf | 207 | `PROPERTIES_HYPERGEOMETRIC` |
 | `Hypergeometric` | the pmf sums to 1 | 15 | `PROPERTIES_HYPERGEOMETRIC` |
 
+## Fix
+
+Part 127 (2026-12-26), part 13 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The probability is formed from the four counts of the 2 x 2 table (successes and failures, drawn and left): the terms of Stirling's formula, and the deviances of the four counts from their means, each mean in two doubles (Loader (2000)). No coefficient is formed, so none overflows, and no large logarithms cancel. Up to a population of 56, where every coefficient is an exact double, `pmf` is the quotient that it was. `cdf` and `sf` add up the quotients of neighbouring probabilities from x away from the mode; the other tail is 1 minus that one. No signature changes.
+
+- **On the data:** the 188 `pmf`, 163 `ln_pmf`, 142 `cdf`, 173 `sf` and 40 `inverse_cdf` points that parts 1 to 12 left all pass, worst 4.6e-14, 1.8e-15, 2.2e-14 and 2.5e-14 (the quantiles are exact). The 27 quantiles with a million draws, which the check left out because each took up to 10 s, are in it now. Two quantiles at q = 5e-324 that were right are one count too small now: finding [066](066-statrs-poisson-inverse-cdf.md), "Fix". 117 of the 165 points of `fisher_exact` that still failed pass through the new `pmf` and `cdf`; the other 48 are finding 051.
+- **Property checks:** all of this finding's points pass.
+- **Off the grid** (seeds 12701, 12702, 12704 and 12705; the release beside it): none of 32,000 `pmf`, 32,000 `ln_pmf`, 27,096 `cdf`, 27,096 `sf` and 3,200 quantiles is beyond the limits, worst 9.2e-14, 5.1e-15, 7.2e-14 and 7.1e-14, with populations up to 2^64 - 1; the release misses them at 20,543, 21,061, 8,249, 8,310 and 1,496. 92 distributions with standard deviations from 1e4 to 5e5 (seed 12703): worst 5.0e-14.
+- **Speed:** `pmf` 58 to 256 ns instead of 54 to 335, `ln_pmf` 221 to 242 instead of 50 to 169, `cdf` and `sf` 78 ns to 7 us instead of 208 ns to 5.8 ms: they take a few standard deviations of terms, not x of them. At a standard deviation of 2^31 (a population of 2^64, half of it drawn) that would still be about two minutes.
+
 ## Notes
 
 Through Fisher's test the population is the table total, so the causes
@@ -321,8 +330,7 @@ at N = 1e18 now fail through this finding's sf: 18 with q from
 search answered correctly, and one that was finding 066's
 (K = 10, n = 100, q = 1 - 1e-15). 40 points of `hypergeom_ppf` fail in
 `crates/check-statrs-fix` (list `HYPERGEOM_PPF`), all through this
-finding. A fix of the Hypergeometric cdf and sf would clear them; the
-patch plan has none yet. The rerun of the property checks with patches
+finding. Part 127 clears them (section "Fix"). The rerun of the property checks with patches
 0001 to 0005 found the 41 `inverse_cdf(cdf(x))` round-trip points of this
 finding at N = 1e18 passing; the other property points are unchanged,
 since `cdf` and `sf` are.
@@ -334,4 +342,4 @@ stay (list `HYPERGEOM_PMF` in `crates/check-statrs-fix/src/expected.rs`) are the
 with K = 5e17, N = 1e18 and n = 50, gave 1 and are NaN now, because the
 coefficients are no longer wrong finite numbers. In the property checks the running sums of the
 new pmf are right where this finding's cdf is not, so 3 of them (N = 10,000, K = 9,990, n = 20, k = 10, 18 and 19) differ from the
-cdf by up to 7.7e-12, where the errors of both agreed before; exact fractions confirm the sums. A pmf that never forms the coefficients is for part 127.
+cdf by up to 7.7e-12, where the errors of both agreed before; exact fractions confirm the sums. Part 127 fixes the rest (section "Fix").

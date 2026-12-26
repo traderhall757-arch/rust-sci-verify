@@ -5,7 +5,7 @@
 - **Severity:** high (silently wrong answers: 2.5e-7 too large at
   lambda = 1e8, 3.8% at lambda = 1e14, and up to 53 times the true value
   near lambda = 6.5e14)
-- **Status:** approved (Claude, checklist complete, 2026-12-01)
+- **Status:** approved (Claude, checklist complete, 2026-12-01). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 50 of the 525 points of `reference/data/poisson_pmf.jsonl`
   (tolerance 2e-13) and 33 of the 525 points of
   `reference/data/poisson_logpmf.jsonl` (tolerance 1e-13), all with
@@ -127,6 +127,14 @@ appears.
 |---|---|---|---|
 | `Poisson` | the cdf equals the running sum of the pmf | 2 | `PROPERTIES_POISSON` |
 | `Poisson` | the pmf sums to 1 | 3 | `PROPERTIES_POISSON` |
+
+## Fix
+
+Part 127 (2026-12-26), part 13 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). `pmf` and `ln_pmf` are Loader's form (Loader (2000)): the Stirling remainder of k!, and the deviance k ln(k / lambda) + lambda - k from the exact count, in two doubles. No signature changes.
+
+- **On the data:** all 50 `pmf` and 33 `ln_pmf` points pass, worst 1.1e-13 and 4.4e-16. The property checks pass too.
+- **Off the grid** (seeds 12701, 12702, 12704 and 12705; the release beside it): none of 35,200 `pmf` and as many `ln_pmf` values is beyond the limits, worst 1.2e-13 and 6e-16; the release misses them at 13,636 and 12,946.
+- **Speed:** `pmf` 36 to 55 ns instead of 15 to 32, `ln_pmf` 43 to 50 instead of 11 to 25.
 
 ## Notes
 

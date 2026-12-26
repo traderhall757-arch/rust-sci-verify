@@ -2,8 +2,6 @@
 //! above (finding 153).
 
 use crate::function::beta;
-// Unchanged by the patch; `Hypergeometric` calls it.
-pub(crate) use statrs::function::factorial::ln_binomial;
 
 /// Computes the binomial coefficient `n choose k`
 /// where `k` and `n` are non-negative values.
