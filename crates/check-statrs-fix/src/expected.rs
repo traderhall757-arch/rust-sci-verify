@@ -2,8 +2,7 @@
 //!
 //! Each list is exact: CI fails if a listed point stops failing or a failing
 //! point is not listed. The fix leaves these causes alone; `SKEWTEST` is the
-//! same list as in `crates/check-statrs/src/expected.rs`, and `CHI_CDF_SQUARE`
-//! the part of finding 035's lists there that still fails. The lists of the
+//! same list as in `crates/check-statrs/src/expected.rs`. The lists of the
 //! `beta_reg` callers (Beta sf, StudentsT, FisherSnedecor, Binomial and
 //! NegativeBinomial cdf and sf) went in part 76, which fixed every point.
 //! The discrete quantile lists (part 77) hold what patch 0005 leaves: the
@@ -952,13 +951,6 @@ pub(crate) const SKEWTEST: &[&[f64]] = &[
         47.5, 48.5, 49.5, 50.5, 51.5, 52.5, 53.5, 54.5, 55.5, 56.5, 57.5, 58.5, 59.5, 1.0,
     ],
 ];
-
-/// `statrs::distribution::Chi::cdf` at k = 1 where `x * x / 2` underflows (finding 035,
-/// which the fix does not touch): 0 at x = 1e-170 (`x * x` is 0) and digits lost at
-/// x = 4e-162 and 1e-160 (`x * x / 2` is subnormal). The other points of finding 035
-/// now pass, since `gamma_lr` and `gamma_ur` accept 0 and +inf and the true results there
-/// round to 0 or 1; 3 points, inputs (k, x).
-pub(crate) const CHI_CDF_SQUARE: &[&[f64]] = &[&[1.0, 1e-170], &[1.0, 4e-162], &[1.0, 1e-160]];
 
 /// `statrs_fix::distribution::Poisson::inverse_cdf`, finding 066's lower tail at
 /// q = 5e-324 (its section "Fix"): 4 points, inputs (lambda, p).

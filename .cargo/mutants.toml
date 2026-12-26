@@ -297,9 +297,9 @@ exclude_re = [
   'crates/statrs-fix/src/function/gamma\.rs:163:(10: replace < with <=|14: replace \+ with \*) in checked_gamma_lr$',
   # reason: chooses between two methods that give the same verdicts (above).
   'crates/statrs-fix/src/function/gamma\.rs:22[34]:(10|14): replace < with <= in checked_gamma_ur$',
-  # The convergence tests of gamma_series_sum (`term < sum * EPS`), gamma_cf
+  # The convergence tests of gamma_series_sum (`term < sum * EPS`), gamma_cf_sum
   # (`(del - 1).abs() < EPS`) and gamma_ur_small_a (`t.abs() < sum.abs() *
-  # EPS`), and gamma_cf's Lentz guards against division by zero
+  # EPS`), and gamma_cf_sum's Lentz guards against division by zero
   # (`d.abs() < tiny`, `c.abs() < tiny`, which fire only on exact
   # cancellation). With `<=` the tests differ only at equality; with `==`
   # the loop runs all its iterations, but the terms after convergence no
@@ -307,64 +307,64 @@ exclude_re = [
   # exactly 1). CI's run of every mutant over all reference checks found no
   # change in any verdict or bound.
   # reason: equivalent, the loops stop later with the same result.
-  'crates/statrs-fix/src/function/gamma\.rs:(253:17|274:20|278:20|284:30|306:20): replace < with (<=|==) in (gamma_series_sum|gamma_cf|gamma_ur_small_a)$',
-  # gamma_cf's `tiny = MIN_POSITIVE / EPS` only feeds the Lentz start c = 1 /
+  'crates/statrs-fix/src/function/gamma\.rs:(253:17|281:20|285:20|291:30|313:20): replace < with (<=|==) in (gamma_series_sum|gamma_cf_sum|gamma_ur_small_a)$',
+  # gamma_cf_sum's `tiny = MIN_POSITIVE / EPS` only feeds the Lentz start c = 1 /
   # tiny and the guards above. With `%` tiny is MIN_POSITIVE (2^-1022), with
   # `*` it is the smallest subnormal and c starts at +inf; either way the
   # first step gives c = b + an / c = b (an / c is below b's last ulp, or 0),
   # as with 2^-970, and the guards never fire.
   # reason: equivalent, no input makes a guard fire and the start is the same.
-  'crates/statrs-fix/src/function/gamma\.rs:265:34: replace / with (%|\*) in gamma_cf$',
+  'crates/statrs-fix/src/function/gamma\.rs:272:34: replace / with (%|\*) in gamma_cf_sum$',
   # ln_gamma_below_ten's boundaries z < 1.5 and the shift test t > 2.5 only
   # decide whether z = 1.5 or t = 2.5 itself takes the DLMF 5.7.3 series at
   # t - 2 = -0.5 or 0.5, both inside its range, so the result is the same to
   # an ulp (as in puruspe-fix's ln_gamma above).
   # reason: equivalent up to the last ulp at a single boundary value.
-  'crates/statrs-fix/src/function/gamma\.rs:(519:10: replace < with <=|528:13: replace > with >=) in ln_gamma_below_ten$',
+  'crates/statrs-fix/src/function/gamma\.rs:(534:10: replace < with <=|543:13: replace > with >=) in ln_gamma_below_ten$',
   # gamma_tail_inv (patch 0005 as gamma_lr_inv, split out in 0006),
   # comparisons that differ only at equality:
-  # `g > 0` (382, 392) after `g == 0` has returned; `|du| >= 16` (391:36)
+  # `g > 0` (389, 399) after `g == 0` has returned; `|du| >= 16` (398:36)
   # clamps a step of exactly 16 to itself; the stopping test at |du| exactly
-  # 1e-8 or exactly half the last step (407:50, 407:69); the tail exactly
-  # 1e-290 (426:19), whose log is the same to an ulp from either branch;
-  # and a start of exactly +inf (458:21), which no input gives (the
+  # 1e-8 or exactly half the last step (414:50, 414:69); the tail exactly
+  # 1e-290 (436:10), whose log is the same to an ulp from either branch;
+  # and a start of exactly +inf (473:21), which no input gives (the
   # Wilson-Hilferty factor is below 4 cubed in the upper tail, the other
   # starts are below 1 or finite logs). None changed any of 4,680 quantiles
   # (shapes 1e-300 to 1e100, p from 5e-324 to 1 - 2^-53).
   # reason: equivalent, the comparisons differ only at an equality no input reaches.
-  'crates/statrs-fix/src/function/gamma\.rs:(382:21|392:23|391:36): replace > with >= in gamma_tail_inv$',
+  'crates/statrs-fix/src/function/gamma\.rs:(389:21|399:23|398:36): replace > with >= in gamma_tail_inv$',
   # reason: equivalent, the comparisons differ only at an equality no input reaches (above).
-  'crates/statrs-fix/src/function/gamma\.rs:(407:50: replace < with <=|407:69: replace > with >=) in gamma_tail_inv$',
+  'crates/statrs-fix/src/function/gamma\.rs:(414:50: replace < with <=|414:69: replace > with >=) in gamma_tail_inv$',
   # reason: equivalent, the comparisons differ only at an equality no input reaches (above).
-  'crates/statrs-fix/src/function/gamma\.rs:426:19: replace < with <= in gamma_tail_and_ln$',
+  'crates/statrs-fix/src/function/gamma\.rs:436:10: replace < with <= in gamma_tail_and_ln$',
   # reason: equivalent, the comparisons differ only at an equality no input reaches (above).
-  'crates/statrs-fix/src/function/gamma\.rs:458:21: replace < with <= in gamma_lr_inv_start$',
-  # gamma_tail_inv's step clamp (391: a NaN or longer step becomes 16 in ln x)
-  # and its bisection fallback (395, 401, 402: a step that leaves the bracket
+  'crates/statrs-fix/src/function/gamma\.rs:473:21: replace < with <= in gamma_lr_inv_start$',
+  # gamma_tail_inv's step clamp (398: a NaN or longer step becomes 16 in ln x)
+  # and its bisection fallback (402, 408, 409: a step that leaves the bracket
   # is replaced by the bracket's geometric mean) only change the path of the
   # iteration, which still converges to the same root under the same
   # stopping test. Over the 4,680 quantiles above the largest change is
   # 1.2e-13, at shape 4.4e-4 where one ulp of p moves the quantile by
   # 2.5e-13; at the 37 points of largest change every mutant is as close to
   # mpmath as the patch (worst 1.9e-13 for both, within the 2e-13
-  # tolerance). The stopping test's own mutants (407) and the choice of
+  # tolerance). The stopping test's own mutants (414) and the choice of
   # tail at p = 1/2 (gamma_lr_inv, 348) are caught by `gamma_quantile_beyond_the_grid`.
   # reason: changes only the path to the same root; no verdict or bound changes.
-  'crates/statrs-fix/src/function/gamma\.rs:391:(24: replace \|\| with &&|36: replace > with ==) in gamma_tail_inv$',
+  'crates/statrs-fix/src/function/gamma\.rs:398:(24: replace \|\| with &&|36: replace > with ==) in gamma_tail_inv$',
   # reason: changes only the path to the same root (above).
-  'crates/statrs-fix/src/function/gamma\.rs:(395:19: replace > with >=|401:30: replace \* with (\+|/)|402:28: replace && with \|\||402:23: replace > with (==|<|>=)|402:36: replace < with (==|>|<=)) in gamma_tail_inv$',
+  'crates/statrs-fix/src/function/gamma\.rs:(402:19: replace > with >=|408:30: replace \* with (\+|/)|409:28: replace && with \|\||409:23: replace > with (==|<|>=)|409:36: replace < with (==|>|<=)) in gamma_tail_inv$',
   # gamma_lr_inv_start's starting value: the A&S 26.2.22 coefficients and
-  # the Wilson-Hilferty cube (447 to 451) and the upper-tail start for
-  # a <= 1 (455). Newton's method from a worse start reaches the same root:
+  # the Wilson-Hilferty cube (462 to 466) and the upper-tail start for
+  # a <= 1 (470). Newton's method from a worse start reaches the same root:
   # over the 4,680 quantiles above the start mutants change none by more
-  # than 4.7e-15, except 455:21 (up to 1.2e-13 at shapes below 1e-3, as for
+  # than 4.7e-15, except 470:21 (up to 1.2e-13 at shapes below 1e-3, as for
   # the path mutants above, and no farther from mpmath).
   # reason: changes only the starting value; the solver converges to the same root.
-  'crates/statrs-fix/src/function/gamma\.rs:(447:18: replace > with >=|455:21: replace \+ with (-|\*)) in gamma_lr_inv_start$',
+  'crates/statrs-fix/src/function/gamma\.rs:(462:18: replace > with >=|470:21: replace \+ with (-|\*)) in gamma_lr_inv_start$',
   # reason: changes only the starting value (above).
-  'crates/statrs-fix/src/function/gamma\.rs:449:(19: replace - with \+|(30|52|67): replace \+ with (-|\*)|(40|56|77): replace \* with (\+|/)|45: replace / with %) in gamma_lr_inv_start$',
+  'crates/statrs-fix/src/function/gamma\.rs:464:(19: replace - with \+|(30|52|67): replace \+ with (-|\*)|(40|56|77): replace \* with (\+|/)|45: replace / with %) in gamma_lr_inv_start$',
   # reason: changes only the starting value (above).
-  'crates/statrs-fix/src/function/gamma\.rs:451:(11: replace \* with (\+|/)|18: replace - with \+|(31|47): replace \* with \+) in gamma_lr_inv_start$',
+  'crates/statrs-fix/src/function/gamma\.rs:466:(11: replace \* with (\+|/)|18: replace - with \+|(31|47): replace \* with \+) in gamma_lr_inv_start$',
   # DiscreteUniform's clamp `if ans > 1.0 { 1.0 } else { ans }` in cdf and
   # sf (copied from statrs) never fires: there min <= x < max, and rounding
   # to f64 is monotone, so (x - min + 1) <= (max - min + 1) and ans <= 1.

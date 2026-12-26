@@ -8,10 +8,12 @@ use nalgebra::{Cholesky, DMatrix, DVector};
 // discrete distributions.
 use statrs::distribution::{Continuous as _, ContinuousCDF, Discrete as _, DiscreteCDF as _};
 use statrs::statistics::Distribution as _;
+// The same holds for `ContinuousCDF` since part 126, for the distributions that it copies.
 use statrs_fix::distribution::{
-    Bernoulli, Beta, Binomial, Chi, ChiSquared, DiscreteCDF, DiscreteUniform, Erlang,
-    FisherSnedecor, Gamma, Hypergeometric, InverseGamma, LogNormal, MultivariateNormal,
-    MultivariateStudent, NegativeBinomial, Normal, Poisson, StudentsT, normal,
+    Bernoulli, Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF as FixedCDF, Dirac,
+    DiscreteCDF, DiscreteUniform, Erlang, Exp, FisherSnedecor, Gamma, Gumbel, Hypergeometric,
+    InverseGamma, Laplace, Levy, LogNormal, MultivariateNormal, MultivariateStudent,
+    NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Triangular, Uniform, Weibull, normal,
 };
 use statrs_fix::function::{beta, erf, factorial, gamma, logistic};
 use statrs_fix::statistics::{Accumulate as _, OnlineSkewness, Statistics as _};
@@ -122,6 +124,95 @@ fn chi(k: f64) -> Chi {
         "chi data has a non-integer k: {k}"
     );
     Chi::new(k as u64).expect("valid parameters")
+}
+
+/// The exponential distribution with rate 1 (the reference data's parametrisation).
+fn exponential() -> Exp {
+    Exp::new(1.0).expect("valid parameters")
+}
+
+/// The point's Weibull distribution, shape first.
+fn weibull(p: &harness::Point) -> Weibull {
+    Weibull::new(p.scalar("k"), p.scalar("lambda")).expect("valid parameters")
+}
+
+/// The point's Pareto distribution, scale first.
+fn pareto(p: &harness::Point) -> Pareto {
+    Pareto::new(p.scalar("xm"), p.scalar("alpha")).expect("valid parameters")
+}
+
+/// The point's Gumbel distribution.
+fn gumbel(p: &harness::Point) -> Gumbel {
+    Gumbel::new(p.scalar("mu"), p.scalar("beta")).expect("valid parameters")
+}
+
+/// The point's Laplace distribution.
+fn laplace(p: &harness::Point) -> Laplace {
+    Laplace::new(p.scalar("mu"), p.scalar("b")).expect("valid parameters")
+}
+
+/// The point's Cauchy distribution.
+fn cauchy(p: &harness::Point) -> Cauchy {
+    Cauchy::new(p.scalar("mu"), p.scalar("b")).expect("valid parameters")
+}
+
+/// The point's Levy distribution.
+fn levy(p: &harness::Point) -> Levy {
+    Levy::new(p.scalar("mu"), p.scalar("c")).expect("valid parameters")
+}
+
+/// The point's triangular distribution on `[a, b]` with the mode `c`.
+fn triangular(p: &harness::Point) -> Triangular {
+    Triangular::new(p.scalar("a"), p.scalar("b"), p.scalar("c")).expect("valid parameters")
+}
+
+/// The point's uniform distribution on `[a, b]`.
+fn uniform(p: &harness::Point) -> Uniform {
+    Uniform::new(p.scalar("a"), p.scalar("b")).expect("valid parameters")
+}
+
+/// All probability at `v`.
+fn dirac(v: f64) -> Dirac {
+    Dirac::new(v).expect("valid parameters")
+}
+
+/// A distribution of the user's own, with only its cdf and sf; its quantile is the patched
+/// trait's default.
+struct User(integrands::UserDistribution);
+
+impl statrs::statistics::Min<f64> for User {
+    fn min(&self) -> f64 {
+        self.0.support().0
+    }
+}
+
+impl statrs::statistics::Max<f64> for User {
+    fn max(&self) -> f64 {
+        self.0.support().1
+    }
+}
+
+impl FixedCDF<f64, f64> for User {
+    fn cdf(&self, x: f64) -> f64 {
+        self.0.cdf(x)
+    }
+
+    fn sf(&self, x: f64) -> f64 {
+        self.0.sf(x)
+    }
+}
+
+/// `scipy.stats.rv_continuous.ppf(p, scale=scale)`: `try_inverse_cdf`, which can refuse a p
+/// outside [0, 1].
+fn user_quantile(p: &harness::Point) -> Outcome {
+    let d = User(integrands::UserDistribution::new(
+        p.scalar("kind"),
+        p.scalar("scale"),
+    ));
+    match d.try_inverse_cdf(p.scalar("p")) {
+        Ok(x) => Outcome::scalar(x),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
 }
 
 /// The Poisson distribution with rate `lambda`.
@@ -640,13 +731,7 @@ fn statrs_fix_matches_reference() {
         Check {
             function: "statrs_fix::distribution::Chi::cdf",
             dataset: "chi_cdf",
-            // `x * x / 2` still under- and overflows (finding 035); with
-            // `gamma_lr` accepting 0 and +inf, only these 3 of its 54 points
-            // still fail.
-            expected: &[Expected {
-                finding: "035-statrs-chi-cdf",
-                points: expected::CHI_CDF_SQUARE,
-            }],
+            expected: &[],
         }
         .run(|p| dog.time(|| Outcome::scalar(chi(p.scalar("k")).cdf(p.scalar("x"))))),
         Check {
@@ -1303,6 +1388,195 @@ fn statrs_fix_matches_reference() {
             expected: &[],
         }
         .run(|p| dog.time(|| ttest_from_moments(p))),
+        // Part 126: the other continuous distributions.
+        Check {
+            function: "statrs_fix::distribution::Exp::cdf",
+            dataset: "expon_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(exponential().cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Exp::sf",
+            dataset: "expon_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(exponential().sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Exp::inverse_cdf",
+            dataset: "expon_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(exponential().inverse_cdf(p.scalar("p"))))),
+        Check {
+            function: "statrs_fix::distribution::Weibull::cdf",
+            dataset: "weibull_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(weibull(p).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Weibull::sf",
+            dataset: "weibull_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(weibull(p).sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Weibull::inverse_cdf",
+            dataset: "weibull_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(weibull(p).inverse_cdf(p.scalar("p"))))),
+        Check {
+            function: "statrs_fix::distribution::Pareto::cdf",
+            dataset: "pareto_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(pareto(p).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Pareto::sf",
+            dataset: "pareto_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(pareto(p).sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Pareto::inverse_cdf",
+            dataset: "pareto_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(pareto(p).inverse_cdf(p.scalar("p"))))),
+        Check {
+            function: "statrs_fix::distribution::Gumbel::cdf",
+            dataset: "gumbel_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(gumbel(p).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Gumbel::sf",
+            dataset: "gumbel_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(gumbel(p).sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Gumbel::inverse_cdf",
+            dataset: "gumbel_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(gumbel(p).inverse_cdf(p.scalar("p"))))),
+        Check {
+            function: "statrs_fix::distribution::Laplace::cdf",
+            dataset: "laplace_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(laplace(p).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Laplace::sf",
+            dataset: "laplace_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(laplace(p).sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Laplace::inverse_cdf",
+            dataset: "laplace_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(laplace(p).inverse_cdf(p.scalar("p"))))),
+        Check {
+            function: "statrs_fix::distribution::Cauchy::cdf",
+            dataset: "cauchy_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(cauchy(p).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Cauchy::sf",
+            dataset: "cauchy_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(cauchy(p).sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Cauchy::inverse_cdf",
+            dataset: "cauchy_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(cauchy(p).inverse_cdf(p.scalar("p"))))),
+        Check {
+            function: "statrs_fix::distribution::Levy::cdf",
+            dataset: "levy_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(levy(p).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Levy::sf",
+            dataset: "levy_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(levy(p).sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Levy::inverse_cdf",
+            dataset: "levy_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(levy(p).inverse_cdf(p.scalar("p"))))),
+        Check {
+            function: "statrs_fix::distribution::Triangular::cdf",
+            dataset: "triang_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(triangular(p).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Triangular::sf",
+            dataset: "triang_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(triangular(p).sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Triangular::inverse_cdf",
+            dataset: "triang_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(triangular(p).inverse_cdf(p.scalar("p"))))),
+        Check {
+            function: "statrs_fix::distribution::Uniform::cdf",
+            dataset: "uniform_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(uniform(p).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Uniform::sf",
+            dataset: "uniform_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(uniform(p).sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Uniform::inverse_cdf",
+            dataset: "uniform_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(uniform(p).inverse_cdf(p.scalar("p"))))),
+        Check {
+            function: "statrs_fix::distribution::InverseGamma::inverse_cdf",
+            dataset: "invgamma_ppf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(inverse_gamma(p.scalar("a")).inverse_cdf(p.scalar("p"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::Chi::inverse_cdf",
+            dataset: "chi_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(chi(p.scalar("k")).inverse_cdf(p.scalar("p"))))),
+        Check {
+            function: "statrs_fix::distribution::ContinuousCDF::try_inverse_cdf (the default)",
+            dataset: "rv_continuous_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| user_quantile(p))),
+        Check {
+            function: "statrs_fix::distribution::Dirac::inverse_cdf (the default)",
+            dataset: "dirac_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(dirac(p.scalar("v")).inverse_cdf(p.scalar("p"))))),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -1329,6 +1603,11 @@ fn statrs_fix_matches_reference() {
         7e-14, 7e-14, 2e-13, 8e-14, 2e-15, 6e-14, 6e-14, 3e-16,
         // Part 123: the multivariate normal, Student's t moments, geometric mean, skewness.
         3e-16, 2e-12, 2e-12, 3e-16, 5e-16, 3e-16, 2e-14, 2e-13, 3e-16, 3e-16, 2e-12, 2e-12,
+        // Part 126: cdf, sf and quantile of Exp, Weibull, Pareto, Gumbel, Laplace, Cauchy, Levy,
+        // Triangular and Uniform, then the quantiles of InverseGamma, Chi and the default.
+        3e-16, 0.0, 3e-16, 3e-16, 7e-14, 2e-15, 3e-16, 7e-16, 3e-16, 6e-14, 3e-16, 6e-16, 3e-16,
+        3e-16, 4e-16, 4e-16, 4e-16, 4e-16, 7e-14, 3e-16, 2e-15, 3e-16, 3e-16, 6e-16, 3e-16, 3e-16,
+        0.0, 6e-14, 3e-14, 9e-16, 0.0,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -3718,6 +3997,760 @@ fn students_t_variance_beyond_the_grid() {
         let d = StudentsT::new(0.0, 1.0, freedom).expect("valid parameters");
         assert_eq!((d.variance(), d.std_dev()), (None, None));
     }
+}
+
+/// The probabilities of part 126 beyond the reference grid: the findings' own examples, parameters
+/// that are no powers of two, and every branch. True values from the datasets' routes (mpmath
+/// at 60 digits); each row ends with the relative error allowed, about twice the one found.
+#[test]
+fn continuous_probabilities_beyond_the_grid() {
+    const BIG: f64 = 8.98846567431158e307; // 2^1023
+    const TINY: f64 = 3.054936363499605e-151; // 2^-500
+    const HUGE: f64 = 3.273390607896142e150; // 2^500
+    for (a, x, cdf, sf, tolerance) in [
+        (1.0, 1e-20, 1e-20, 1.0, 4e-16),
+        (1.0, 1e-10, 9.999999999500001e-11, 0.9999999999, 4e-16),
+        (0.3, 1e-05, 2.9999955000045e-06, 0.9999970000045, 4e-16),
+        (1e-200, 1e190, 9.999999999500001e-11, 0.9999999999, 4e-16),
+        (4.0, 150.0, 1.0, 2.6503965530043108e-261, 4e-16),
+    ] {
+        let d = Exp::new(a).expect("valid parameters");
+        let label = format!("Exp({a:?}) at {x:e}");
+        assert_close(&label, d.cdf(x), cdf, tolerance);
+        assert_close(&label, d.sf(x), sf, tolerance);
+    }
+    for (a, b, x, cdf, sf, tolerance) in [
+        (
+            3.5,
+            TINY,
+            TINY,
+            0.6321205588285577,
+            0.36787944117144233,
+            4e-16,
+        ),
+        (
+            3.5,
+            HUGE,
+            HUGE,
+            0.6321205588285577,
+            0.36787944117144233,
+            4e-16,
+        ),
+        (
+            2.1,
+            HUGE,
+            HUGE,
+            0.6321205588285577,
+            0.36787944117144233,
+            4e-16,
+        ),
+        (
+            2.0,
+            TINY,
+            3.0549363634996048e-161,
+            1.0000000000000001e-20,
+            1.0,
+            4e-16,
+        ),
+        (
+            2.1,
+            TINY,
+            6.955155764017214e-150,
+            1.0,
+            2.0061323053314493e-308,
+            8e-14,
+        ),
+        (
+            100.0,
+            0.0009765625,
+            9.765625e-05,
+            1.0000000000000056e-100,
+            1.0,
+            4e-16,
+        ),
+        (300.0, 0.3, 0.3063, 1.0, 2.7042765004645683e-222, 4e-14),
+        (0.005, 1e-200, 1e200, 1.0, 3.7200759760208003e-44, 7e-14),
+        (
+            0.01,
+            1e200,
+            1e-200,
+            9.999500016666248e-05,
+            0.9999000049998333,
+            4e-16,
+        ),
+        (
+            150.0,
+            1.6e-315,
+            1.66e-315,
+            1.0,
+            2.277282892795206e-109,
+            2e-14,
+        ),
+    ] {
+        let d = Weibull::new(a, b).expect("valid parameters");
+        let label = format!("Weibull({a:?}, {b:?}) at {x:e}");
+        assert_close(&label, d.cdf(x), cdf, tolerance);
+        assert_close(&label, d.sf(x), sf, tolerance);
+    }
+    for (a, b, x, cdf, sf, tolerance) in [
+        (
+            1.0,
+            0.03125,
+            1.0000000000000002,
+            6.9388939039072276e-18,
+            1.0,
+            4e-16,
+        ),
+        (
+            1.0,
+            1.0,
+            1.0000000001,
+            1.000000082640371e-10,
+            0.9999999999,
+            4e-16,
+        ),
+        (
+            1.0,
+            100.0,
+            1.00001,
+            0.000999495171662341,
+            0.9990005048283377,
+            4e-16,
+        ),
+        (
+            0.3,
+            100.0,
+            0.3003,
+            0.09511736910223066,
+            0.9048826308977693,
+            4e-16,
+        ),
+        (
+            TINY,
+            0.03125,
+            4.149515568880993e180,
+            0.9999999999551158,
+            4.488424239121205e-11,
+            4e-16,
+        ),
+        (
+            TINY,
+            0.5,
+            1.0715086071862673e301,
+            1.0,
+            1.688508503057271e-226,
+            9e-16,
+        ),
+        (1e-20, 0.5, 1e300, 1.0, 1e-160, 2e-15),
+        (0.7, 3000.0, 0.8, 1.0, 1.0572046555466261e-174, 4e-16),
+        (
+            1.0,
+            0.01,
+            1.0072,
+            7.173946408157429e-05,
+            0.9999282605359184,
+            4e-16,
+        ),
+    ] {
+        let d = Pareto::new(a, b).expect("valid parameters");
+        let label = format!("Pareto({a:?}, {b:?}) at {x:e}");
+        assert_close(&label, d.cdf(x), cdf, tolerance);
+        assert_close(&label, d.sf(x), sf, tolerance);
+    }
+    for (a, b, x, cdf, sf, tolerance) in [
+        (
+            -BIG,
+            BIG,
+            BIG,
+            0.8734230184931167,
+            0.12657698150688335,
+            4e-16,
+        ),
+        (0.0, 0.001, -0.0065, 1.3572476073253937e-289, 1.0, 6e-14),
+        (0.3, 0.007, 0.2549, 1.5017598638153337e-273, 1.0, 3e-15),
+        (0.0, 1.0, 40.0, 1.0, 4.248354255291589e-18, 4e-16),
+        (0.7, 2.3, 1.1, 0.4315508329723877, 0.5684491670276123, 4e-16),
+        (0.0, 1.0, -10.0, 0.0, 1.0, 4e-16),
+        (
+            1.0,
+            3e-310,
+            1.0,
+            0.36787944117144233,
+            0.6321205588285577,
+            4e-16,
+        ),
+        (
+            0.0,
+            4.7e-310,
+            -2.99e-309,
+            2.773194179411109e-252,
+            1.0,
+            8e-14,
+        ),
+    ] {
+        let d = Gumbel::new(a, b).expect("valid parameters");
+        let label = format!("Gumbel({a:?}, {b:?}) at {x:e}");
+        assert_close(&label, d.cdf(x), cdf, tolerance);
+        assert_close(&label, d.sf(x), sf, tolerance);
+    }
+    for (a, b, x, cdf, sf, tolerance) in [
+        (
+            -BIG,
+            BIG,
+            BIG,
+            0.9323323583816937,
+            0.06766764161830635,
+            4e-16,
+        ),
+        (
+            -BIG,
+            BIG,
+            1.348269851146737e308,
+            0.9589575006880506,
+            0.0410424993119494,
+            4e-16,
+        ),
+        (
+            BIG,
+            BIG,
+            -BIG,
+            0.06766764161830635,
+            0.9323323583816937,
+            4e-16,
+        ),
+        (0.7, 0.003, -1.3, 1.4767786401330708e-290, 1.0, 4e-16),
+        (0.7, 0.003, 2.71, 1.0, 5.2682591383471455e-292, 4e-16),
+        (0.7, 2.3, 0.9, 0.5416415239872568, 0.4583584760127432, 4e-16),
+    ] {
+        let d = Laplace::new(a, b).expect("valid parameters");
+        let label = format!("Laplace({a:?}, {b:?}) at {x:e}");
+        assert_close(&label, d.cdf(x), cdf, tolerance);
+        assert_close(&label, d.sf(x), sf, tolerance);
+    }
+    for (a, b, x, cdf, sf, tolerance) in [
+        (
+            -BIG,
+            BIG,
+            BIG,
+            0.8524163823495667,
+            0.14758361765043326,
+            4e-16,
+        ),
+        (
+            0.0,
+            1.0,
+            -10000000000.0,
+            3.1830988618379065e-11,
+            0.999999999968169,
+            4e-16,
+        ),
+        (
+            0.0,
+            1.0,
+            10000000000.0,
+            0.999999999968169,
+            3.1830988618379065e-11,
+            4e-16,
+        ),
+        (
+            0.7,
+            2.3,
+            -1.7,
+            0.24322847091593722,
+            0.7567715290840628,
+            4e-16,
+        ),
+        (
+            0.7,
+            2.3,
+            0.9,
+            0.5276096707117239,
+            0.47239032928827607,
+            4e-16,
+        ),
+        (0.0, 1e-10, -1e300, 3.183098861838e-311, 1.0, 4e-16),
+        (
+            BIG,
+            BIG,
+            -BIG,
+            0.14758361765043326,
+            0.8524163823495667,
+            4e-16,
+        ),
+        (3.0, 1e-300, -100000.0, 3.183003371736755e-306, 1.0, 4e-16),
+    ] {
+        let d = Cauchy::new(a, b).expect("valid parameters");
+        let label = format!("Cauchy({a:?}, {b:?}) at {x:e}");
+        assert_close(&label, d.cdf(x), cdf, tolerance);
+        assert_close(&label, d.sf(x), sf, tolerance);
+    }
+    for (a, b, x, cdf, sf, tolerance) in [
+        (
+            -BIG,
+            BIG,
+            BIG,
+            0.4795001221869535,
+            0.5204998778130465,
+            4e-16,
+        ),
+        (0.0, TINY, BIG, 1.0, 4.651557173616831e-230, 4e-16),
+        (
+            0.0,
+            TINY,
+            1.105653054146936e166,
+            1.0,
+            4.19403171776275e-159,
+            4e-16,
+        ),
+        (0.0, 1.0, 0.00076, 4.1875840299704104e-288, 1.0, 3e-14),
+        (0.3, 0.7, 0.3007, 1.795832784844348e-219, 1.0, 3e-14),
+        (0.0, 1.0, 2.0, 0.4795001221869535, 0.5204998778130465, 4e-16),
+        (0.3, 0.7, 1.1, 0.3495748061232982, 0.6504251938767017, 4e-16),
+        (-1e308, 1e-10, 1e308, 1.0, 5.641895835477563e-160, 4e-16),
+    ] {
+        let d = Levy::new(a, b).expect("valid parameters");
+        let label = format!("Levy({a:?}, {b:?}) at {x:e}");
+        assert_close(&label, d.cdf(x), cdf, tolerance);
+        assert_close(&label, d.sf(x), sf, tolerance);
+    }
+    for (a, b, c, x, cdf, sf, tolerance) in [
+        (0.0, 1.0, 0.0, 1e-17, 2e-17, 1.0, 4e-16),
+        (
+            0.0,
+            1.0,
+            1.0,
+            0.9999999999999999,
+            0.9999999999999998,
+            2.220446049250313e-16,
+            4e-16,
+        ),
+        (
+            0.0,
+            TINY,
+            7.637340908749012e-152,
+            2.778448436856347e-163,
+            3.308722450212111e-24,
+            1.0,
+            4e-16,
+        ),
+        (
+            0.0,
+            1.0715086071862673e301,
+            5.357543035931337e300,
+            2.6787715179656683e300,
+            0.125,
+            0.875,
+            4e-16,
+        ),
+        (
+            0.0,
+            9.332636185032189e-302,
+            4.6663180925160944e-302,
+            6.999477138774142e-302,
+            0.875,
+            0.125,
+            4e-16,
+        ),
+        (-BIG, BIG, 0.0, 4.49423283715579e307, 0.875, 0.125, 4e-16),
+        (-BIG, BIG, 0.0, -4.49423283715579e307, 0.125, 0.875, 4e-16),
+        (-1.0, 3.0, 0.5, 0.7, 0.471, 0.529, 4e-16),
+        (-1.0, 3.0, 0.5, 0.5, 0.375, 0.625, 4e-16),
+    ] {
+        let d = Triangular::new(a, b, c).expect("valid parameters");
+        let label = format!("Triangular({a:?}, {b:?}, {c:?}) at {x:e}");
+        assert_close(&label, d.cdf(x), cdf, tolerance);
+        assert_close(&label, d.sf(x), sf, tolerance);
+    }
+    for (a, b, x, cdf, sf, tolerance) in [
+        (-1e308, 1e308, 0.0, 0.5, 0.5, 4e-16),
+        (
+            -1e308,
+            1e308,
+            9e307,
+            0.9500000000000001,
+            0.04999999999999998,
+            4e-16,
+        ),
+        (-BIG, BIG, -6.741349255733685e307, 0.125, 0.875, 4e-16),
+        (-1.0, 3.0, 0.5, 0.375, 0.625, 4e-16),
+    ] {
+        let d = Uniform::new(a, b).expect("valid parameters");
+        let label = format!("Uniform({a:?}, {b:?}) at {x:e}");
+        assert_close(&label, d.cdf(x), cdf, tolerance);
+        assert_close(&label, d.sf(x), sf, tolerance);
+    }
+    for (a, x, cdf, sf, tolerance) in [
+        (1, 1e-200, 7.978845608028653e-201, 1.0, 4e-16),
+        (1, 1e-160, 7.978845608028654e-161, 1.0, 4e-16),
+        (1, 1e-90, 7.978845608028654e-91, 1.0, 3e-15),
+        (3, 2.0, 0.7385358700508894, 0.2614641299491106, 10e-16),
+    ] {
+        let d = Chi::new(a).expect("valid parameters");
+        let label = format!("Chi({a:?}) at {x:e}");
+        assert_close(&label, d.cdf(x), cdf, tolerance);
+        assert_close(&label, d.sf(x), sf, tolerance);
+    }
+}
+
+/// The quantiles of part 126 beyond the reference grid: the findings' own examples, parameters
+/// that are no powers of two, and every branch. True values from the datasets' routes (mpmath
+/// at 60 digits); each row ends with the relative error allowed, about twice the one found.
+#[test]
+fn continuous_quantiles_beyond_the_grid() {
+    const BIG: f64 = 8.98846567431158e307; // 2^1023
+    const TINY: f64 = 3.054936363499605e-151; // 2^-500
+    const HUGE: f64 = 3.273390607896142e150; // 2^500
+    for (a, b, p, quantile, tolerance) in [
+        (3.5, TINY, 0.5, 2.7512099172225064e-151, 4e-16),
+        (3.5, HUGE, 0.5, 2.9479451064801336e150, 4e-16),
+        (3.5, HUGE, 0.0, 0.0, 4e-16),
+        (2.1, HUGE, 1e-05, 1.3615904136475406e148, 4e-16),
+        (100.0, 0.0009765625, 1e-50, 0.0003088161777508183, 4e-16),
+        (0.02, 1e200, 1e-09, 1.000000025000025e-250, 8e-15),
+        (0.004, 1e-200, 0.9, 3.580322723307114e-110, 10e-16),
+        (1.7, 2.3, 1.0, f64::INFINITY, 4e-16),
+    ] {
+        let d = Weibull::new(a, b).expect("valid parameters");
+        assert_close(
+            &format!("Weibull({a:?}, {b:?}) at {p:e}"),
+            d.inverse_cdf(p),
+            quantile,
+            tolerance,
+        );
+    }
+    for (a, b, p, quantile, tolerance) in [
+        (TINY, 0.03125, 0.9999999999, 3.054928274980468e169, 4e-16),
+        (1e-10, 0.032, 0.9999999999, 3.1622694836784034e302, 4e-16),
+        (1.0, 0.03, 0.7, 2.6871475212426013e17, 4e-16),
+        (1.0, 0.003, 0.3, 4.3051338832829547e51, 4e-16),
+        (1.0, 0.001, 1e-17, 1.00000000000001, 4e-16),
+        (2.3, 1.7, 0.4, 3.1061834434394697, 4e-16),
+        (2.3, 1.7, 0.0, 2.3, 4e-16),
+        (2.3, 1.7, 1.0, f64::INFINITY, 4e-16),
+    ] {
+        let d = Pareto::new(a, b).expect("valid parameters");
+        assert_close(
+            &format!("Pareto({a:?}, {b:?}) at {p:e}"),
+            d.inverse_cdf(p),
+            quantile,
+            tolerance,
+        );
+    }
+    for (a, b, p, quantile, tolerance) in [
+        (0.0, 1.0, 0.36787944117144233, 3.3784855259134224e-17, 4e-16),
+        (0.0, 1.0, 0.36787944127144234, 2.7182823912192446e-10, 4e-16),
+        (0.0, 10.0, 0.3679, 0.0005588469011184362, 4e-16),
+        (0.0, 1.0, 0.28, -0.24134935598542942, 4e-16),
+        (0.0, 1.0, 0.45, 0.22501067302940878, 4e-16),
+        (0.0, 1.0, 1e-300, -6.537814919904156, 4e-16),
+        (0.0, 1.0, 0.9999999999, 23.02585084715009, 4e-16),
+        (-BIG, BIG, 0.9, 1.1238883801828629e308, 4e-16),
+        (0.7, 2.3, 0.0, f64::NEG_INFINITY, 4e-16),
+        (0.7, 2.3, 1.0, f64::INFINITY, 4e-16),
+    ] {
+        let d = Gumbel::new(a, b).expect("valid parameters");
+        assert_close(
+            &format!("Gumbel({a:?}, {b:?}) at {p:e}"),
+            d.inverse_cdf(p),
+            quantile,
+            tolerance,
+        );
+    }
+    for (a, b, p, quantile, tolerance) in [
+        (-BIG, BIG, 0.95, 1.1708241396246928e308, 4e-16),
+        (BIG, BIG, 0.05, -1.1708241396246936e308, 4e-16),
+        (0.7, 2.3, 0.3, -0.4748989346617786, 4e-16),
+        (0.7, 2.3, 0.0, f64::NEG_INFINITY, 4e-16),
+        (0.7, 2.3, 1.0, f64::INFINITY, 4e-16),
+    ] {
+        let d = Laplace::new(a, b).expect("valid parameters");
+        assert_close(
+            &format!("Laplace({a:?}, {b:?}) at {p:e}"),
+            d.inverse_cdf(p),
+            quantile,
+            tolerance,
+        );
+    }
+    for (a, b, p, quantile, tolerance) in [
+        (0.0, 1.0, 0.0, f64::NEG_INFINITY, 4e-16),
+        (0.0, 1.0, 1.0, f64::INFINITY, 4e-16),
+        (0.0, 1.0, 1e-20, -3.1830988618379067e19, 4e-16),
+        (0.0, 1.0, 1e-10, -3183098861.837907, 4e-16),
+        (0.0, 1.0, 0.9999999999, 3183098598.467148, 4e-16),
+        (-BIG, BIG, 0.75, 0.0, 4e-16),
+        (BIG, BIG, 0.25, 0.0, 4e-16),
+        (-BIG, BIG, 0.875, 1.2711610061536464e308, 4e-16),
+        (0.0, 1e-20, 5e-324, -6.442663821359281e302, 4e-16),
+        (0.0, 1e-20, 1e-300, -3.1830988618379066e279, 4e-16),
+        (0.7, 2.3, 0.2, -2.4656784170836987, 4e-16),
+        (0.7, 2.3, 0.3, -0.9710478144123301, 4e-16),
+        (0.7, 2.3, 0.45, 0.3357157872535666, 4e-16),
+        (0.7, 2.3, 0.9, 7.778672135503084, 4e-16),
+    ] {
+        let d = Cauchy::new(a, b).expect("valid parameters");
+        assert_close(
+            &format!("Cauchy({a:?}, {b:?}) at {p:e}"),
+            d.inverse_cdf(p),
+            quantile,
+            tolerance,
+        );
+    }
+    for (a, b, p, quantile, tolerance) in [
+        (-BIG, BIG, 0.5, 1.0769164661541097e308, 5e-16),
+        (0.3, 0.7, 0.2, 0.7262121922644212, 4e-16),
+        (0.3, 0.7, 0.0, 0.3, 4e-16),
+        (0.3, 0.7, 1.0, f64::INFINITY, 4e-16),
+        (0.0, 1e-10, 1e-300, 7.278695108077498e-14, 4e-16),
+    ] {
+        let d = Levy::new(a, b).expect("valid parameters");
+        assert_close(
+            &format!("Levy({a:?}, {b:?}) at {p:e}"),
+            d.inverse_cdf(p),
+            quantile,
+            tolerance,
+        );
+    }
+    for (a, b, c, p, quantile, tolerance) in [
+        (0.0, 1.0, 0.0, 1e-20, 5e-21, 4e-16),
+        (0.0, 1.0, 0.0, 1e-10, 5.000000000125e-11, 4e-16),
+        (0.0, 1.0, 1.0, 0.9999999999, 0.99999999995, 4e-16),
+        (
+            0.0,
+            1.0715086071862673e301,
+            5.357543035931337e300,
+            0.4,
+            4.7919321682892267e300,
+            4e-16,
+        ),
+        (
+            0.0,
+            9.332636185032189e-302,
+            4.6663180925160944e-302,
+            0.6,
+            5.158954401230932e-302,
+            4e-16,
+        ),
+        (
+            0.0,
+            TINY,
+            7.637340908749012e-152,
+            1e-300,
+            1.5274681817498024e-301,
+            4e-16,
+        ),
+        (-BIG, BIG, 0.0, 0.3, -2.026030101398426e307, 4e-16),
+        (-BIG, BIG, 0.0, 0.9, 4.968701622074745e307, 4e-16),
+        (-1.0, 3.0, 0.5, 0.0, -1.0, 4e-16),
+        (-1.0, 3.0, 0.5, 0.2, 0.09544511501033226, 3e-15),
+        (-1.0, 3.0, 0.5, 0.8, 1.585786437626905, 4e-16),
+        (-1.0, 3.0, 0.5, 1.0, 3.0, 4e-16),
+        (
+            -1.0,
+            0.0,
+            -1.0,
+            0.9999999999,
+            -1.0000000413701846e-05,
+            4e-16,
+        ),
+    ] {
+        let d = Triangular::new(a, b, c).expect("valid parameters");
+        assert_close(
+            &format!("Triangular({a:?}, {b:?}, {c:?}) at {p:e}"),
+            d.inverse_cdf(p),
+            quantile,
+            tolerance,
+        );
+    }
+    for (a, b, p, quantile, tolerance) in [
+        (-1.0, 9.0, 0.1, 5.551115123125783e-17, 4e-16),
+        (
+            -10000000000.0,
+            1.0,
+            0.999999999999999,
+            0.9999900079927774,
+            4e-16,
+        ),
+        (-1e308, 1e308, 0.5, 0.0, 4e-16),
+        (-1e308, 1e308, 0.9, 8.000000000000001e307, 4e-16),
+        (-BIG, BIG, 0.3, -3.595386269724632e307, 4e-16),
+        (0.1, 0.7, 0.3, 0.27999999999999997, 4e-16),
+    ] {
+        let d = Uniform::new(a, b).expect("valid parameters");
+        assert_close(
+            &format!("Uniform({a:?}, {b:?}) at {p:e}"),
+            d.inverse_cdf(p),
+            quantile,
+            tolerance,
+        );
+    }
+    for (a, b, p, quantile, tolerance) in [
+        (150.0, 1.0, 0.5, 0.006681508583437417, 4e-16),
+        (150.0, 1.0, 1e-100, 0.0017296089000173908, 4e-16),
+        (0.1, 1.0, 0.999999999999999, 1.6598386301668927e150, 5e-14),
+        (0.5, 1.0, 0.999999999999999, 1.2752773318461996e30, 3e-15),
+        (1.0, 1.0, 5e-324, 0.001343291471963653, 4e-16),
+        (10000.0, 1.0, 0.5000000001, 0.0001000033334249437, 4e-16),
+        (2.0, 3.0, 5e-324, 0.003994339265666591, 4e-16),
+        (300.0, 2.0, 5e-324, 0.001309285745214975, 4e-16),
+        (1000000.0, 1.0, 5e-324, 9.62499216260779e-07, 4e-16),
+        (
+            0.05,
+            1e-20,
+            0.9999999999999999,
+            2.1136750842274126e299,
+            4e-16,
+        ),
+        (0.001, 1.0, 0.4, 1.2562445061426903e222, 4e-14),
+        (0.0005, 1e-100, 0.35, 2.6533206649428633e274, 4e-16),
+    ] {
+        let d = InverseGamma::new(a, b).expect("valid parameters");
+        assert_close(
+            &format!("InverseGamma({a:?}, {b:?}) at {p:e}"),
+            d.inverse_cdf(p),
+            quantile,
+            tolerance,
+        );
+    }
+    for (a, p, quantile, tolerance) in [
+        (1, 1e-300, 1.2533141373155002e-300, 4e-16),
+        (1, 5e-324, 5e-324, 4e-16),
+        (1, 1e-120, 1.2533141373155002e-120, 4e-16),
+        (2, 5e-324, 3.1434555694052576e-162, 4e-16),
+        (10, 5e-324, 1.0661334955280734e-32, 2e-15),
+        (300, 5e-324, 0.8897194915468506, 4e-16),
+        (3, 0.5, 1.5381722544550522, 4e-16),
+        (3, 0.999999999999999, 8.540734082684544, 4e-16),
+    ] {
+        let d = Chi::new(a).expect("valid parameters");
+        assert_close(
+            &format!("Chi({a:?}) at {p:e}"),
+            d.inverse_cdf(p),
+            quantile,
+            tolerance,
+        );
+    }
+}
+
+/// What part 126 leaves as it was: the constructors' errors, the ends of the support, and
+/// answers for ordinary numbers, equal to statrs's own to within a few ulps.
+#[test]
+fn continuous_distributions_agree_with_statrs() {
+    use statrs::distribution as up;
+    use statrs::statistics::{Max as _, Min as _};
+
+    /// Compares one distribution with statrs's own of the same parameters. Levy's cdf and sf
+    /// have the errors of statrs's `erfc`, 1e-10 (finding 004).
+    macro_rules! agree {
+        ($name:ident, ($($arg:expr),*), $xs:expr) => {
+            match ($name::new($($arg),*), up::$name::new($($arg),*)) {
+                (Err(fix), Err(up)) => assert_eq!(fix, up),
+                (Ok(fix), Ok(up)) => {
+                    let label = format!("{up:?}");
+                    let tolerance = if label.starts_with("Levy") { 2e-10 } else { 2e-14 };
+                    assert_eq!((fix.min(), fix.max()), (up.min(), up.max()), "{label}");
+                    for x in $xs {
+                        let at = format!("{label} at {x}");
+                        assert_close(&at, fix.cdf(x), ContinuousCDF::cdf(&up, x), tolerance);
+                        assert_close(&at, fix.sf(x), ContinuousCDF::sf(&up, x), tolerance);
+                    }
+                    for p in [0.01, 0.1, 0.24, 0.26, 0.4, 0.6, 0.74, 0.76, 0.9] {
+                        let at = format!("{label}, quantile at {p}");
+                        assert_close(&at, fix.inverse_cdf(p), up.inverse_cdf(p), 1e-13);
+                    }
+                    for p in [-0.1, 1.1, f64::NAN] {
+                        assert!(fix.try_inverse_cdf(p).is_err(), "{label} at {p}");
+                    }
+                }
+                (fix, up) => panic!("{fix:?}, not {up:?}"),
+            }
+        };
+    }
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+    let line = [-inf, -40.0, -3.0, -0.4, 0.5, 0.7, 2.0, 3.1, 9.0, 40.0, inf];
+    for rate in [0.4, 1.0, 3.0, 0.0, -1.0, nan] {
+        agree!(Exp, (rate), line);
+    }
+    for (a, b) in [
+        (0.7, 2.3),
+        (3.0, 0.8),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (nan, 1.0),
+        (1.0, 0.0),
+        (1.0, -1.0),
+        (1.0, nan),
+        (inf, 1.0),
+    ] {
+        if a.is_infinite() {
+            agree!(Levy, (a, b), line);
+        } else {
+            agree!(Weibull, (a, b), line);
+            agree!(Pareto, (a, b), line);
+            agree!(InverseGamma, (a, b), line);
+            agree!(Gumbel, (a, b), [-3.0, -0.4, 0.5, 0.7, 2.0, 3.1, 9.0, inf]);
+            agree!(Laplace, (a, b), line);
+            agree!(Cauchy, (a, b), line);
+        }
+        agree!(Levy, (a, b), line);
+        agree!(Levy, (b, a), line);
+    }
+    for (a, b) in [
+        (-1.0, 3.0),
+        (2.0, 2.0),
+        (3.0, 1.0),
+        (nan, 1.0),
+        (0.0, nan),
+        (-inf, 0.0),
+        (0.0, inf),
+    ] {
+        agree!(Uniform, (a, b), line);
+        for c in [0.5, 3.0, -1.0, -2.0, 4.0, nan, inf] {
+            agree!(Triangular, (a, b, c), line);
+        }
+    }
+    for k in [0, 1, 2, 7] {
+        agree!(Chi, (k), line);
+    }
+    for v in [-inf, -3.0, 0.0, 1e-300, 2.0, inf] {
+        let d = dirac(v);
+        assert_eq!((d.min(), d.max()), (v, v));
+        for p in [0.0, 1e-300, 0.5, 0.9, 1.0] {
+            assert_eq!(d.inverse_cdf(p).to_bits(), v.to_bits(), "Dirac({v}) at {p}");
+        }
+    }
+    assert_eq!(Dirac::new(nan).err(), up::Dirac::new(nan).err());
+}
+
+/// The quantiles that part 126 changes panic for a `p` outside [0, 1], as statrs's do, but at
+/// 0 and 1 they do not; a Gumbel quantile is infinite outside, as before.
+#[test]
+fn continuous_quantiles_refuse_what_is_no_probability() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let user = User(integrands::UserDistribution::new(0.0, 1.0));
+    for p in [-0.1, 1.5, f64::NAN] {
+        let quantiles: [&dyn Fn() -> f64; 10] = [
+            &|| Weibull::new(1.0, 1.0).unwrap().inverse_cdf(p),
+            &|| Pareto::new(1.0, 1.0).unwrap().inverse_cdf(p),
+            &|| Laplace::new(1.0, 1.0).unwrap().inverse_cdf(p),
+            &|| Cauchy::new(1.0, 1.0).unwrap().inverse_cdf(p),
+            &|| Levy::new(1.0, 1.0).unwrap().inverse_cdf(p),
+            &|| Triangular::new(0.0, 1.0, 0.5).unwrap().inverse_cdf(p),
+            &|| Uniform::new(0.0, 1.0).unwrap().inverse_cdf(p),
+            &|| inverse_gamma(1.0).inverse_cdf(p),
+            &|| chi(2.0).inverse_cdf(p),
+            &|| user.inverse_cdf(p),
+        ];
+        for (i, quantile) in quantiles.iter().enumerate() {
+            let got = catch_unwind(AssertUnwindSafe(quantile));
+            assert!(got.is_err(), "quantile {i} at {p}: {got:?}");
+        }
+    }
+    let gumbel = Gumbel::new(1.0, 1.0).unwrap();
+    assert_eq!(
+        gumbel.inverse_cdf(-0.1).to_bits(),
+        f64::NEG_INFINITY.to_bits()
+    );
+    assert_eq!(gumbel.inverse_cdf(1.5).to_bits(), f64::INFINITY.to_bits());
 }
 
 /// The multivariate normal density (patch 0004) beyond the reference grid, `pdf` beside

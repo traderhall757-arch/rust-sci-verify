@@ -493,6 +493,7 @@ name = "check-statrs-fix"
 version = "0.1.0"
 dependencies = [
  "harness",
+ "integrands",
  "nalgebra 0.35.0",
  "statrs 0.19.1",
  "statrs-fix",

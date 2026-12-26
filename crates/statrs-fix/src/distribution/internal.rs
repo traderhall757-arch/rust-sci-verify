@@ -1,7 +1,7 @@
 //! The bisection over whole numbers behind the default `inverse_cdf`, and the
 //! Stirling remainder, deviance and two-sum behind the binomial pmf and the densities.
 
-use num_traits::Num;
+use num_traits::{Float, Num};
 
 /// The smallest `k` in `(lb, ub]` with `reached(k)` (fix 0005); `ub` when
 /// no smaller count is reached. The midpoint never leaves the range of `K`.
@@ -230,5 +230,162 @@ impl SplitDensity {
     /// The logarithm of the density.
     pub(crate) fn ln(&self) -> f64 {
         self.ln_factor - self.exponent.0
+    }
+}
+
+/// 2^200, which lifts numbers below 1e-270 to where the rounding errors of their
+/// sums and products are numbers too.
+#[rustfmt::skip]
+pub(crate) const BOOST: f64 = 1.6069380442589903e60;
+
+/// `(x - location) / scale` as an unevaluated sum `hi + lo`, so that a function
+/// with a large condition number in it, like `exp`, keeps its last digits. The
+/// low part holds the rounding errors of the subtraction (Knuth's two-sum) and
+/// of the division (its exact remainder); it is 0 where `hi` is infinite, NaN or
+/// too large to matter. Where `x - location` overflows, half of it does not.
+/// For a tiny scale the remainder is formed from [`BOOST`] times both numbers, as
+/// it would underflow.
+#[rustfmt::skip]
+pub(crate) fn standardize(x: f64, location: f64, scale: f64) -> (f64, f64) {
+    let unit = if (x - location).is_finite() { 1.0 } else { 0.5 };
+    let (d, d_err) = two_sum(unit * x, -unit * location);
+    let z = d / scale;
+    let boost = if scale < 1e-270 { BOOST } else { 1.0 };
+    let scale = boost * scale;
+    let rest = ((-z).mul_add(scale, boost * d) + boost * d_err) / scale;
+    if z.abs() < 1e10 && rest.is_finite() {
+        (z / unit, rest / unit)
+    } else {
+        (z / unit, 0.0)
+    }
+}
+
+/// `(x / y)^power` for `x, y >= 0` and `power > 0` as an unevaluated sum
+/// `hi + lo`, where `lo` is what the rounding error of `x / y` makes of the
+/// result (its exact remainder times `power`). Where the quotient leaves the
+/// range of the normal numbers although its power need not, the power is built
+/// from the fourth roots of `x` and `y`, whose quotient does not. The remainder of
+/// two tiny numbers is that of [`BOOST`] times both.
+#[rustfmt::skip]
+pub(crate) fn quotient_power(x: f64, y: f64, power: f64) -> (f64, f64) {
+    let q = x / y;
+    if !q.is_normal() {
+        let root = (x.sqrt().sqrt() / y.sqrt().sqrt()).powf(power);
+        return ((root * root) * (root * root), 0.0);
+    }
+    let value = q.powf(power);
+    let boost = if x.min(y) < 1e-270 { BOOST } else { 1.0 };
+    let (x, y) = (boost * x, boost * y);
+    let rest = value * (power * ((-q).mul_add(y, x) / x));
+    (value, if rest.is_finite() { rest } else { 0.0 })
+}
+
+/// `scale * (base + base_lo)^(1 / power)` for `base >= 0`. Where the root is no
+/// normal number, its square root is multiplied in twice, so that nothing
+/// overflows or underflows where the result does not. The rounding error of
+/// `1 / power`, which a large logarithm of the base would magnify, is put back
+/// with that of the base.
+#[rustfmt::skip]
+pub(crate) fn scaled_root(scale: f64, (base, base_lo): (f64, f64), power: f64) -> f64 {
+    let inverse = 1.0 / power;
+    let root = base.powf(inverse);
+    let value = if root.is_normal() {
+        scale * root
+    } else {
+        let root = base.powf(0.5 * inverse);
+        scale * root * root
+    };
+    let rest = inverse * ((-inverse).mul_add(power, 1.0) * base.ln() + base_lo / base);
+    if rest.is_finite() {
+        value * (1.0 + rest)
+    } else {
+        value
+    }
+}
+
+/// The smallest `x` in `[min, max]` with `reached(x)`, for a condition that
+/// holds from some `x` on (`F(x) >= p`): the quantile of a distribution of which
+/// only that is known. An end of the support that is not finite is replaced by a
+/// bracket that doubles outward from 2 or -2. The bracket is then halved until no
+/// number lies between its ends: in the logarithm while they are more than a
+/// factor of 4 apart, so that a quantile near 0 is found as fast as any other
+/// and to the same relative accuracy, and at 0 first if that lies inside. At most
+/// about 70 steps for `f64` after the bracket. Returns `max` where nothing is
+/// reached.
+#[rustfmt::skip]
+pub(crate) fn real_quantile<K: Float>(reached: impl Fn(K) -> bool, min: K, max: K) -> K {
+    let zero = K::zero();
+    let two = K::one() + K::one();
+    let mut low = min;
+    if min.is_finite() {
+        if reached(min) {
+            return min;
+        }
+    } else {
+        low = -two;
+        while reached(low) {
+            if low.is_infinite() {
+                return low;
+            }
+            low = low + low;
+        }
+    }
+    let mut high = max;
+    if !max.is_finite() {
+        high = two;
+        while !reached(high) {
+            if high.is_infinite() {
+                return max;
+            }
+            low = low.max(high);
+            high = high + high;
+        }
+    }
+    // Doubling past the largest number: the quantile may still be below it.
+    if low.is_infinite() {
+        low = K::min_value();
+        if reached(low) {
+            return low;
+        }
+    }
+    if high.is_infinite() {
+        high = K::max_value();
+        if !reached(high) {
+            return max;
+        }
+    }
+    if low < zero && high > zero {
+        if reached(zero) {
+            high = zero;
+        } else {
+            low = zero;
+        }
+    }
+    loop {
+        let mid = middle(low, high);
+        if !(mid > low && mid < high) {
+            return high;
+        }
+        if reached(mid) {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+}
+
+/// A point between `low` and `high`, which do not lie on two sides of 0: their
+/// geometric mean where they are more than a factor of 4 apart (from the smallest
+/// positive number where one of them is 0), else their mean.
+#[rustfmt::skip]
+fn middle<K: Float>(low: K, high: K) -> K {
+    let two = K::one() + K::one();
+    let (near, far) = (low.abs().min(high.abs()), low.abs().max(high.abs()));
+    if far / two / two > near {
+        let smallest = K::min_positive_value() * K::epsilon();
+        let mean = near.max(smallest).sqrt() * far.sqrt();
+        if high > K::zero() { mean } else { -mean }
+    } else {
+        low + (high - low) / two
     }
 }

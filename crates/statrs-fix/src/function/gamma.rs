@@ -258,10 +258,17 @@ fn gamma_series_sum(a: f64, x: f64) -> f64 {
 }
 
 /// `Q(a, x)` from Legendre's continued fraction DLMF 8.9.2 (in its even
-/// form) for `x >= a + 1`, evaluated by the modified Lentz method
-/// (Thompson and Barnett, J. Comput. Phys. 64 (1986) 490-509).
+/// form) for `x >= a + 1`.
 #[rustfmt::skip]
 fn gamma_cf(a: f64, x: f64) -> f64 {
+    gamma_cf_sum(a, x) * gamma_power_terms(a, x)
+}
+
+/// The continued fraction of [`gamma_cf`] without its factor, evaluated by the
+/// modified Lentz method (Thompson and Barnett, J. Comput. Phys. 64 (1986)
+/// 490-509).
+#[rustfmt::skip]
+fn gamma_cf_sum(a: f64, x: f64) -> f64 {
     let tiny = f64::MIN_POSITIVE / f64::EPSILON;
     let mut b = x + 1.0 - a;
     let mut c = 1.0 / tiny;
@@ -285,7 +292,7 @@ fn gamma_cf(a: f64, x: f64) -> f64 {
             break;
         }
     }
-    h * gamma_power_terms(a, x)
+    h
 }
 
 /// `Q(a, x)` for `0 < a < 1/2` and `0 < x < a + 1`, where `P(a, x)` can be
@@ -413,9 +420,12 @@ pub(crate) fn gamma_tail_inv(a: f64, lower: bool, target: f64) -> f64 {
     x
 }
 
-/// The tail `P(a, x)` or `Q(a, x)` and its logarithm, where `P` is below
-/// `GAMMA_INV_TINY` from Temme's expansion in its region and the series
-/// elsewhere.
+/// The tail `P(a, x)` (`lower`) or `Q(a, x)`, and its logarithm. Where the
+/// tail is below `GAMMA_INV_TINY` (`x` well below `a` for `P`, so
+/// `x < a + 1`, and well above it for `Q`) the logarithm is taken from the
+/// method's own form, finite where the tail is subnormal or underflows to 0:
+/// Temme's expansion in its region (see `gamma_temme_tail_ln`), elsewhere the
+/// logarithm of the series or the continued fraction plus its factor's.
 #[rustfmt::skip]
 fn gamma_tail_and_ln(a: f64, x: f64, lower: bool) -> (f64, f64) {
     let t = if lower {
@@ -423,11 +433,16 @@ fn gamma_tail_and_ln(a: f64, x: f64, lower: bool) -> (f64, f64) {
     } else {
         gamma_ur(a, x)
     };
-    if lower && t < GAMMA_INV_TINY {
+    if t < GAMMA_INV_TINY {
         let ln_t = if use_temme(a, x) {
-            gamma_temme_lower_ln(a, x)
+            gamma_temme_tail_ln(a, x)
         } else {
-            gamma_power_terms_ln(a, x) + gamma_series_sum(a, x).ln()
+            let sum = if lower {
+                gamma_series_sum(a, x)
+            } else {
+                gamma_cf_sum(a, x)
+            };
+            gamma_power_terms_ln(a, x) + sum.ln()
         };
         (t, ln_t)
     } else {
@@ -610,20 +625,23 @@ fn temme_sum(a: f64, eta: f64) -> f64 {
     sum
 }
 
-/// The logarithm of `P(a, x)` from `gamma_temme`'s expansion, for `x < a`
-/// in its region where `P` is below `GAMMA_INV_TINY` and may underflow.
-/// With `y^2 = a eta^2 / 2` and `erfc(y) = exp(-y^2) erfcx(y)`,
+/// The logarithm of the smaller tail from `gamma_temme`'s expansion, `P(a, x)`
+/// for `x < a` and `Q(a, x)` above, in its region where that tail is below
+/// `GAMMA_INV_TINY` and may underflow. With `y^2 = a eta^2 / 2` and
+/// `erfc(y) = exp(-y^2) erfcx(y)`,
 /// `P = exp(-y^2) (erfcx(y) / 2 - sum_k c_k(eta) a^-k / sqrt(2 pi a))`,
-/// two positive parts (`c_0 < 0` for `eta < 0`). There `y > 17` (the
-/// second part is at least `exp(-y^2) / (8 sqrt(a))` and `a < 2^1024`), so
+/// two positive parts (`c_0 < 0`), and `Q` is the same with a plus sign. There
+/// `y > 17` (for `P` the second part is at least `exp(-y^2) / (8 sqrt(a))` and
+/// `a < 2^1024`; `Q` is at least `exp(-y^2) erfcx(y) / 4`), so
 /// `erfcx(y) = sum_m (-1)^m (2m - 1)!! / (2 y^2)^m / (y sqrt(pi))` (DLMF
 /// 7.12.1), whose remainder is below its first omitted term (DLMF 7.12(i));
 /// with 8 terms that is below 1e-16 of the sum. The series in
 /// `gamma_series` would need of the order of `sqrt(a)` terms here.
 #[rustfmt::skip]
-fn gamma_temme_lower_ln(a: f64, x: f64) -> f64 {
-    let half_eta2_a = rlog1_near_zero(a, x - a);
-    let eta = -(2.0 * half_eta2_a / a).sqrt();
+fn gamma_temme_tail_ln(a: f64, x: f64) -> f64 {
+    let d = x - a;
+    let half_eta2_a = rlog1_near_zero(a, d);
+    let eta = (2.0 * half_eta2_a / a).sqrt().copysign(d);
     let w = 0.5 / half_eta2_a;
     let mut term = 1.0;
     let mut erfcx = 1.0;
@@ -633,7 +651,12 @@ fn gamma_temme_lower_ln(a: f64, x: f64) -> f64 {
     }
     erfcx /= (half_eta2_a * f64_consts::PI).sqrt();
     let rest = temme_sum(a, eta) / (2.0 * f64_consts::PI * a).sqrt();
-    (0.5 * erfcx - rest).ln() - half_eta2_a
+    let sum = if d < 0.0 {
+        0.5 * erfcx - rest
+    } else {
+        0.5 * erfcx + rest
+    };
+    sum.ln() - half_eta2_a
 }
 
 /// Taylor coefficients of `ln Gamma(2 + t)` (DLMF 5.7.3): `1 - gamma` and
