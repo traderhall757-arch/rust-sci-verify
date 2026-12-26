@@ -1,6 +1,6 @@
-From 4d9175db3565a5491e460d39c397b962f4d88caf Mon Sep 17 00:00:00 2001
+From 3fa7ede67e2b72661e807d67c6b1d80ac3fe747c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sat, 26 Dec 2026 17:55:19 +0000
+Date: Sat, 26 Dec 2026 21:02:45 +0000
 Subject: [PATCH] Fix wrong answers in special functions, distributions, test
  p-values and sample moments
 
@@ -15,7 +15,7 @@ online skewness. No signature changes. There is one new method,
 `InverseCdfError` (part 13). Each part uses only published formulas and the DLMF, cited below, or code that
 statrs already had; no code is copied from any library.
 
-It has fourteen parts, one per section:
+It has fifteen parts, one per section:
 
 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 2. Fix incomplete gamma accuracy for large shape and accept x = 0 and x = inf
@@ -31,6 +31,7 @@ It has fourteen parts, one per section:
 12. Fix the densities of six more distributions, a variance and the harmonic mean
 13. Fix the discrete distributions, and add a quantile that can report an error
 14. Fix ln_binomial, multinomial, and two densities at 0
+15. Tie equal infinities in ranks, and accept NaN
 
 ## 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 
@@ -998,12 +999,31 @@ inputs each (seeds 12706 and 12707) the worst errors are 5.3e-16 for
   more lines in the tests of `checked_multinomial`, `Chi` and
   `FisherSnedecor` the rest.
 
+## 15. Tie equal infinities in ranks, and accept NaN
+
+`OrderStatistics::ranks` tested ties with `(a - b).abs() <= 0.0`, which is
+false for two infinities of the same sign, so they got different ranks with
+the `Average`, `Min` and `Max` tie breakers. It sorted with
+`partial_cmp(..).unwrap()`, which panics on a NaN, and a sample that is one
+NaN got rank 1.
+
+Values tie now where they are equal. Where a sample holds a NaN every rank is
+NaN, because the sample has no order; SciPy's `rankdata` answers the same. The
+ranks of samples without NaN or repeated infinities do not change.
+
+On the reference data all 28 points that failed now pass (12 with repeated
+infinities, 16 with a NaN). On 20,000 random samples (seed 12715) with every
+tie breaker each rank equals its definition, the count of smaller and equal
+values; 0.19.1 is wrong for every sample with a repeated infinity, except with
+`First`, and gives the same ranks for all finite samples. `test_ranks_not_finite` is new, and
+no test changes. Nothing else in statrs calls `ranks`.
+
 ## Verification of the whole patch
 
 Each function was compared with mpmath (50 digits) on the rust-sci-verify
-reference grid: 16,415 grid points that failed before now pass (6,826 from
+reference grid: 16,443 grid points that failed before now pass (6,826 from
 parts 1 to 7, 798 from part 8, 1,795 from part 9, 97 from part 10, 2,122
-from part 11, 1,623 from part 12, 3,016 from part 13, less 2, and 140 from part 14), and
+from part 11, 1,623 from part 12, 3,016 from part 13, less 2, 140 from part 14 and 28 from part 15), and
 no point that passed before fails but those 2, the quantiles at p = 5e-324 named
 in part 13. The binomial pmf was also
 checked on 33,000 random points with n up to 1e12 (worst relative error
@@ -1011,7 +1031,8 @@ checked on 33,000 random points with n up to 1e12 (worst relative error
 with ln pmf between -745 and -1 (none above 2e-13), the functions of part
 8 on 42,100 random inputs, the densities of part 9 on 255,000 and the
 functions of part 10 on 59,860, those of part 11 on 219,000, those of part 12 on 440,780,
-those of part 13 on 755,304 and those of part 14 on 80,000; the exceptions are named in the sections
+those of part 13 on 755,304 those of part 14 on 80,000
+and part 15 on 20,000 samples; the exceptions are named in the sections
 above. The property checks (cdf plus sf, round trips, running sums of the
 pmf, the pmf summing to 1) pass for every point of the discrete
 distributions whose answers are finite. statrs's own
@@ -1055,10 +1076,12 @@ test suite passes.
  src/prec.rs                                 |    8 -
  src/statistics/iter_statistics.rs           |   72 +-
  src/statistics/online.rs                    |  188 ++-
+ src/statistics/order_statistics.rs          |    5 +
+ src/statistics/slice_statistics.rs          |   27 +-
  src/stats_tests/chisquare.rs                |   14 +-
  src/stats_tests/mannwhitneyu.rs             |   65 +-
  src/stats_tests/ttest_onesample.rs          |   20 +-
- 41 files changed, 6397 insertions(+), 1204 deletions(-)
+ 43 files changed, 6428 insertions(+), 1205 deletions(-)
 
 diff --git a/src/distribution/beta.rs b/src/distribution/beta.rs
 index 38ae151..449957c 100644
@@ -11061,6 +11084,74 @@ index 8fdb055..4fb1040 100644
      #[test]
      fn order_3_mean_and_variance_match_order_2() {
          let data = [2.0_f64, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0];
+diff --git a/src/statistics/order_statistics.rs b/src/statistics/order_statistics.rs
+index 7685543..2eff306 100644
+--- a/src/statistics/order_statistics.rs
++++ b/src/statistics/order_statistics.rs
+@@ -196,6 +196,11 @@ pub trait OrderStatistics<T> {
+ 
+     /// Evaluates the rank of each entry of the data.
+     ///
++    /// # Remarks
++    ///
++    /// Equal values are tied, two infinities of the same sign too. Every rank
++    /// is `f64::NAN` if an entry is `f64::NAN`, because the data have no order.
++    ///
+     /// # Examples
+     ///
+     /// ```
+diff --git a/src/statistics/slice_statistics.rs b/src/statistics/slice_statistics.rs
+index 354945b..998beae 100644
+--- a/src/statistics/slice_statistics.rs
++++ b/src/statistics/slice_statistics.rs
+@@ -161,6 +161,10 @@ impl<D: AsMut<[f64]> + AsRef<[f64]>> OrderStatistics<f64> for Data<D> {
+     #[cfg(feature = "std")]
+     fn ranks(&mut self, tie_breaker: RankTieBreaker) -> Vec<f64> {
+         let n = self.len();
++        // A sample with a NaN has no order.
++        if self.iter().any(|x| x.is_nan()) {
++            return vec![f64::NAN; n];
++        }
+         let mut ranks: Vec<f64> = vec![0.0; n];
+         let mut enumerated: Vec<_> = self.iter().enumerate().collect();
+         enumerated.sort_by(|(_, el_a), (_, el_b)| el_a.partial_cmp(el_b).unwrap());
+@@ -180,7 +184,7 @@ impl<D: AsMut<[f64]> + AsRef<[f64]>> OrderStatistics<f64> for Data<D> {
+                         prev_idx = idx;
+                         prev_elt = *elt;
+                     }
+-                    if (*elt - prev_elt).abs() <= 0.0 {
++                    if *elt == prev_elt {
+                         continue;
+                     }
+                     if i == prev + 1 {
+@@ -486,6 +490,27 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    #[cfg(feature = "std")]
++    fn test_ranks_not_finite() {
++        const INF: f64 = f64::INFINITY;
++        let infinities = Data::new([INF, 1.0, INF, -INF, 2.0, -INF]);
++        for (tie_breaker, expected) in [
++            (RankTieBreaker::Average, [5.5, 3.0, 5.5, 1.5, 4.0, 1.5]),
++            (RankTieBreaker::Min, [5.0, 3.0, 5.0, 1.0, 4.0, 1.0]),
++            (RankTieBreaker::Max, [6.0, 3.0, 6.0, 2.0, 4.0, 2.0]),
++            (RankTieBreaker::First, [5.0, 3.0, 6.0, 1.0, 4.0, 2.0]),
++        ] {
++            assert_eq!(infinities.clone().ranks(tie_breaker), expected);
++            assert_eq!(Data::new([-0.0, INF, 0.0]).ranks(tie_breaker)[1], 3.0);
++            for sample in [vec![f64::NAN], vec![1.0, f64::NAN, 0.5]] {
++                let ranks = Data::new(sample.clone()).ranks(tie_breaker);
++                assert_eq!(ranks.len(), sample.len());
++                assert!(ranks.iter().all(|rank| rank.is_nan()));
++            }
++        }
++    }
++
+     #[test]
+     fn test_median_short() {
+         let even = [-1.0, 5.0, 0.0, -3.0, 10.0, -0.5, 4.0, 0.2, 1.0, 6.0];
 diff --git a/src/stats_tests/chisquare.rs b/src/stats_tests/chisquare.rs
 index 12b8995..bec4efe 100644
 --- a/src/stats_tests/chisquare.rs

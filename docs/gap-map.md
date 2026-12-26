@@ -2722,5 +2722,5 @@ Part 127 (Milestone 14) checked two leads of statrs, which are both faults, and 
 | `chi_pdf`, x = 0 added | `chi.pdf` | 77 of 470 (281, and 289 for x = 0) | 50 |
 | `f_pdf`, x = 0 added | `f.pdf` | 1,135 of 2,155 (282, and 289 for x = 0) | 508 |
 
-- **Effect on the scores:** none. No row stands for one of these functions, so the total stays 906.6.
+- **Effect on the scores:** none. No row stands for one of these functions, so the total stays 906.6. The held patch also fixes statrs `ranks` (089) since this part; the row `rankdata` (13.5) keeps its score, because the scores judge published crates. With it the patch would close 41 rows worth 361.5 once a release has it (40 and 348.0 before).
 - **What to use** until a release has the patch: the logarithm of statrs's `binomial` is no better (finding 153); xsf's `comb` and num-integer's `binomial` are right for whole numbers (finding 153).

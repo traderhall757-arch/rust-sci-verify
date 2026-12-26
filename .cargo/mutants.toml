@@ -814,6 +814,10 @@ exclude_re = [
   # 1/2 both are right to the last digit (at most 3.2e-16 apart).
   # reason: equivalent up to the last digit at a single boundary value.
   'crates/statrs-fix/src/distribution/categorical\.rs:133:14: replace > with >= in <impl Discrete<u64, f64> for Categorical>::ln_pmf$',
+  # A value without a tie gets its rank by a shortcut. Without the shortcut
+  # `handle_rank_ties` gives the group of one the same rank, for every tie breaker.
+  # reason: equivalent, a shortcut that is not taken.
+  'crates/statrs-fix/src/statistics/slice_statistics\.rs:61:34: replace \+ with \* in <impl OrderStatistics<f64> for Data<D>>::ranks$',
   # `NonNan` is statrs's code, copied unchanged. A BTreeMap orders its keys by
   # `Ord::cmp`; `partial_cmp` has to exist because `Ord` requires it.
   # reason: never called.

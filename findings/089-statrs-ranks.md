@@ -3,7 +3,7 @@
 - **Crate / version:** statrs 0.19.1 (`Data::ranks(RankTieBreaker)`, SciPy's `rankdata`)
 - **Severity:** high (silently wrong ranks for any sample with a repeated +inf or -inf; a panic for NaN)
   **Kept high in part 124** (2026-12-26): the rule on extreme numbers ([README.md](README.md), "Severity") speaks of sizes. Whether it covers infinite values is question 27 in `docs/status.md`.
-- **Status:** approved (Claude, checklist complete, 2026-12-24)
+- **Status:** approved (Claude, checklist complete, 2026-12-24). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** repeated +inf or -inf with the Average, Min or Max tie breakers (First is right); any sample with a NaN: a panic, or rank 1
   where the NaN is the only value. Finite samples are ranked correctly with every tie breaker.
 
@@ -62,4 +62,14 @@ A sample with a NaN has no order, so its ranks are undefined: SciPy returns NaN 
   the largest doubles: right with every tie breaker. 3,000 more with infinities: wrong at exactly the 2,458 with a repeated one, for Average, Min and Max; First always right. Part 63's scan (seed
   6303) had found the same.
 - A right version here: `anofox_statistics::rank` 0.10.1 (average ranks only; an error for NaN) passes every point and both scans.
-- Gap-map row `scipy.stats.rankdata`. No patch is written here; nothing was sent to the crate's authors.
+- Gap-map row `scipy.stats.rankdata`. Nothing was sent to the crate's authors.
+
+## Fix
+
+Part 127 (2026-12-26, asked for by the owner), part 15 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). Two values tie where they are equal (`*elt == prev_elt`), and a sample with a NaN gets NaN for every rank, as SciPy gives, before it is sorted. No signature changes.
+
+- **On the data:** all 84 points of `rankdata` pass, the 28 that failed too (the 16 with a NaN by a NaN for every value, which is accepted there).
+- **Off the grid** (`crates/check-statrs-fix/src/ranks.rs` keeps 200 such samples; the scan of 20,000, xorshift seed 12715, is not committed, rule 6): samples of 1 to 60 whole numbers, decimals, zeros of both signs, subnormal numbers and the largest doubles, half of them with infinities, each with every tie breaker. Every rank equals its definition, the
+  count of smaller and equal values; statrs 0.19.1 is wrong at every sample with a repeated infinity, except with `First`. A NaN put anywhere into each sample makes every rank NaN.
+- **Finite samples** keep their ranks: identical at all 42,748 pairs of a finite sample and a tie breaker.
+- **Speed:** the same to within 3% (112 instead of 109 ns for 10 values, 26 instead of 26 us for 1,000).

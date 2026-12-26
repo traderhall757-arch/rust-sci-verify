@@ -2,8 +2,10 @@
 
 mod iter_statistics;
 pub mod online;
+mod slice_statistics;
 
 pub use online::{OnlineMoments, OnlineSkewness};
+pub use slice_statistics::{Data, OrderStatistics, RankTieBreaker};
 pub use statrs::statistics::Accumulate;
 
 /// The patched methods of `statrs::statistics::Statistics`.

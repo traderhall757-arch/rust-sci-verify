@@ -17,7 +17,9 @@ use statrs_fix::distribution::{
     Poisson, StudentsT, Triangular, Uniform, Weibull, normal,
 };
 use statrs_fix::function::{beta, erf, factorial, gamma, logistic};
-use statrs_fix::statistics::{Accumulate as _, OnlineSkewness, Statistics as _};
+use statrs_fix::statistics::{
+    Accumulate as _, Data, OnlineSkewness, OrderStatistics as _, RankTieBreaker, Statistics as _,
+};
 use statrs_fix::stats_tests::chisquare::chisquare;
 use statrs_fix::stats_tests::mannwhitneyu::mannwhitneyu;
 use statrs_fix::stats_tests::skewtest::skewtest;
@@ -2012,6 +2014,21 @@ fn statrs_fix_matches_reference() {
                 },
             )
         }),
+        // Section 15 of the patch.
+        Check {
+            function: "statrs_fix::statistics::OrderStatistics::ranks",
+            dataset: "rankdata",
+            expected: &[],
+        }
+        .run(|p| {
+            let tie_breaker = match p.scalar("method") {
+                0.0 => RankTieBreaker::Average,
+                1.0 => RankTieBreaker::Min,
+                2.0 => RankTieBreaker::Max,
+                _ => RankTieBreaker::First,
+            };
+            Outcome::Value(vec![Data::new(p.inputs["x"].clone()).ranks(tie_breaker)])
+        }),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -2052,7 +2069,8 @@ fn statrs_fix_matches_reference() {
         3e-14, 3e-16, 2e-16, 3e-16, 3e-16, 2e-16, 2e-16, 1e-16, 2e-16, 0.0, 5e-14, 4e-16, 5e-14,
         0.0, 0.0, 0.0, 0.0, 0.0,
         // Section 14: ln_binomial and the multinomial coefficient.
-        3e-16, 2.2e-15, 2.2e-15,
+        3e-16, 2.2e-15, 2.2e-15, // Section 15: ranks (exact).
+        0.0,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
