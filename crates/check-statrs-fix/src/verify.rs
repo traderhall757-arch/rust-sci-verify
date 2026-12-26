@@ -4615,6 +4615,9 @@ fn continuous_quantiles_beyond_the_grid() {
         (-1e308, 1e308, 0.9, 8.000000000000001e307, 4e-16),
         (-BIG, BIG, 0.3, -3.595386269724632e307, 4e-16),
         (0.1, 0.7, 0.3, 0.27999999999999997, 4e-16),
+        // The sum cancels: the rounding error of the width counts.
+        (-0.3, 0.1, 0.75, 6.938893903907228e-18, 4e-16),
+        (-0.1, 0.9, 0.1, 2.7755575615628915e-18, 4e-16),
     ] {
         let d = Uniform::new(a, b).expect("valid parameters");
         assert_close(
