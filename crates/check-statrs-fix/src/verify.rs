@@ -4348,6 +4348,15 @@ fn continuous_probabilities_beyond_the_grid() {
         (0.0, 1.0, 2.0, 0.4795001221869535, 0.5204998778130465, 4e-16),
         (0.3, 0.7, 1.1, 0.3495748061232982, 0.6504251938767017, 4e-16),
         (-1e308, 1e-10, 1e308, 1.0, 5.641895835477563e-160, 4e-16),
+        // x - location overflows, and the quotient is above 1e10.
+        (
+            -1.5e308,
+            1e290,
+            1.5e308,
+            0.9999999995393412,
+            4.6065886596178063e-10,
+            4e-16,
+        ),
     ] {
         let d = Levy::new(a, b).expect("valid parameters");
         let label = format!("Levy({a:?}, {b:?}) at {x:e}");
@@ -4742,6 +4751,7 @@ fn continuous_distributions_agree_with_statrs() {
     }
     for (a, b) in [
         (-1.0, 3.0),
+        (0.5, 3.0),
         (2.0, 2.0),
         (3.0, 1.0),
         (nan, 1.0),
@@ -4764,7 +4774,83 @@ fn continuous_distributions_agree_with_statrs() {
             assert_eq!(d.inverse_cdf(p).to_bits(), v.to_bits(), "Dirac({v}) at {p}");
         }
     }
+    let d = dirac(2.0);
+    for (x, cdf) in [(-inf, 0.0), (1.0, 0.0), (2.0, 1.0), (3.0, 1.0)] {
+        assert_eq!((d.cdf(x), d.sf(x)), (cdf, 1.0 - cdf), "Dirac(2) at {x}");
+    }
     assert_eq!(Dirac::new(nan).err(), up::Dirac::new(nan).err());
+}
+
+/// A user's distribution with one jump, whose cdf is NaN far out, as a formula such as
+/// x / (1 + x) can be. It has no sf of its own, and counts the calls of its cdf.
+struct Jump {
+    at: f64,
+    support: (f64, f64),
+    calls: std::cell::Cell<u32>,
+}
+
+impl statrs::statistics::Min<f64> for Jump {
+    fn min(&self) -> f64 {
+        self.support.0
+    }
+}
+
+impl statrs::statistics::Max<f64> for Jump {
+    fn max(&self) -> f64 {
+        self.support.1
+    }
+}
+
+impl FixedCDF<f64, f64> for Jump {
+    fn cdf(&self, x: f64) -> f64 {
+        self.calls.set(self.calls.get() + 1);
+        if x.abs() > 1e305 {
+            f64::NAN
+        } else if x < self.at {
+            0.25
+        } else {
+            0.875
+        }
+    }
+}
+
+/// The default quantile finds the smallest x with cdf(x) >= p to the last bit, by the cdf or by the
+/// trait's default sf, in few calls, and does not ask for the cdf where it need not.
+#[test]
+fn default_quantile_finds_a_jump_exactly() {
+    let inf = f64::INFINITY;
+    let mut state = 126_u64;
+    for i in 0..400 {
+        // 0.5 to 1 times a power of ten from 1e-300 to 1e300 (Knuth's generator, TAOCP 3.3.4).
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let mantissa =
+            0.5 + f64::from(u32::try_from(state >> 32).expect("32 bits")) / 2f64.powi(33);
+        let size = mantissa * 10f64.powi(i * 3 / 2 - 300);
+        let doublings = size.log2().max(0.0);
+        for (at, support, limit) in [
+            (size, (-inf, inf), doublings + 66.0),
+            (size, (0.0, inf), doublings + 66.0),
+            (size, (size / 8.0, size * 3.0), 56.0),
+            (size, (size / 1e9, (size * 1e9).min(1e304)), 60.0),
+            (-size, (-inf, inf), doublings + 66.0),
+            (-size, (-inf, 0.0), doublings + 66.0),
+        ] {
+            for p in [0.5, 0.75] {
+                let calls = std::cell::Cell::new(0);
+                let d = Jump { at, support, calls };
+                let got = d.inverse_cdf(p);
+                assert_eq!(
+                    got.to_bits(),
+                    at.to_bits(),
+                    "{got:e}, not {at:e}, {support:?}"
+                );
+                let calls = f64::from(d.calls.get());
+                assert!(calls <= limit, "{at:e}, {support:?}: {calls} calls");
+            }
+        }
+    }
 }
 
 /// The quantiles that part 126 changes panic for a `p` outside [0, 1], as statrs's do, but at

@@ -790,6 +790,14 @@ exclude_re = [
   # the same number.
   # reason: equivalent, another bracket around the same answer.
   'crates/statrs-fix/src/distribution/internal\.rs:\d+:(24|25): replace \+ with \* in real_quantile$',
+  # At a bracket that begins or ends at 0, the check of 0 in between only repeats an answer that
+  # is already known: `low` is never reached and `high` always is.
+  # reason: equivalent, same bracket.
+  'crates/statrs-fix/src/distribution/internal\.rs:\d+:(12: replace < with <=|27: replace > with >=) in real_quantile$',
+  # middle takes the geometric or the arithmetic mean from a factor of 4 apart; at exactly 4
+  # both lie between the ends, and the bisection ends at the same number.
+  # reason: equivalent, another path to the same answer.
+  'crates/statrs-fix/src/distribution/internal\.rs:\d+:24: replace > with >= in middle$',
   # Levy's cdf corrects erfc(s) for the rounding errors of s, with the condition number
   # s (s + sqrt(s^2 + 1.5)); with `s^2 * 1.5` under the root it is up to 11% larger,
   # which moves the result by at most 2e-14, below erfc's own rounding error there (up to 5e-14).
