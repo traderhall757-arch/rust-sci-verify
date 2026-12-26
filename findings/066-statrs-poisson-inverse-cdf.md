@@ -708,6 +708,13 @@ The property checks were rerun once with statrs patched by 0001 to 0005
 property points of this finding pass (the `DiscreteUniform` 27 and
 `NegativeBinomial` 73 round trips).
 
+Part 127 (2026-12-26), part 13 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch): with the
+new cdf of `Hypergeometric` (finding 052) two more points at q = 5e-324 fail, which
+0.19.1 gets right because its cdf is wrong there: (N, K, n) = (1e5, 3e4, 2e4) gives 3841 instead of 3842, and
+(1e9, 5e8, 1e4) 3100 instead of 3101. The true cdf at the count returned is 0.57 and 0.83 times 5e-324, so its nearest
+double is 5e-324. That is the cause described above, and 21 points remain now (list
+`HYPERGEOM_PPF` in `crates/check-statrs-fix/src/expected.rs`). The 27 points with n = 1e6 are in the check now.
+
 ## Notes
 
 statrs documents the default discrete `inverse_cdf` as possibly

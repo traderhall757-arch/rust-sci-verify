@@ -7,7 +7,7 @@
   the probability is 1/2, ln_pmf 0 or -inf where it is finite and not 0,
   up to 7 digits lost from 1,000 trials on, and a panic for counts that add
   up past the largest u64)
-- **Status:** approved (Claude, checklist complete, 2026-12-06)
+- **Status:** approved (Claude, checklist complete, 2026-12-06). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 251 of 910 points of
   `reference/data/multinomial_pmf.jsonl` (tolerance 2e-13) and 272 of 910
   of `reference/data/multinomial_logpmf.jsonl` (tolerance 1e-13). The
@@ -206,3 +206,11 @@ appears.
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
 | `Multinomial` | the pmf sums to 1 | 17 | `PROPERTIES_MULTINOMIAL` |
+
+## Fix
+
+Part 127 (2026-12-26), part 13 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). `ln_pmf` is Loader's form for each category: Stirling remainders and the deviance of the count from n p, with the rounding error of p kept from the constructor. Ratios next to 1, below the smallest normal number (their square root is kept) and weights whose sum overflows are handled as in finding [077](077-statrs-categorical.md), and the counts are added up in 128 bits. `new` refuses an infinite weight. No signature changes.
+
+- **On the data:** all 251 `pmf` and 272 `ln_pmf` points pass, worst 4.4e-14 and 3.8e-16. The property checks pass too.
+- **Off the grid** (seeds 12701, 12702, 12704 and 12705; the release beside it), with 2 to 9 categories and up to 1e17 trials: none of 32,000 `pmf` and as many `ln_pmf` values is beyond the limits, worst 7.3e-14 and 1.7e-15; the release misses them at 6,174 and 20,402.
+- **Speed:** `pmf` 142 ns instead of 38 for 2 categories, 568 instead of 144 for 10.

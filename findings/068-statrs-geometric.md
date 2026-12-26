@@ -7,7 +7,7 @@
   `pmf(0.5, 2^31 + 1) = inf` where the true value is 0; a panic in debug
   builds at k = 2^31; `ln_pmf` up to 20% off at p = 1e-17; `pmf` 5.1e-10 off
   at p = 1e-5, k = 1e7; `inverse_cdf` returns 0, below the support)
-- **Status:** approved (Claude, checklist complete, 2026-12-01)
+- **Status:** approved (Claude, checklist complete, 2026-12-01). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 128 of the 436 points of
   `reference/data/geom_pmf.jsonl` (tolerance 2e-13), 59 of the 436 points of
   `reference/data/geom_logpmf.jsonl` (tolerance 1e-13) and 3 of the 311
@@ -147,6 +147,15 @@ p = 0.9 >= q, so the smallest k with cdf(k) >= q is 1.
      -ln(1 - p) > 1, the quotient of a subnormal q by it can round to 0,
      and the ceiling of 0 is 0. A `max(1)` restores the support's first
      point.
+
+## Fix
+
+Part 127 (2026-12-26), part 13 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). Cause 1: the count stays a 64-bit number. Cause 2: up to 64 trials the power of 1 - p is formed by squaring in two doubles, with the rounding error of 1 - p; beyond that it is exp((x - 1) ln_1p(-p)) with the rounding error of the product. Cause 3: the quantile is at least 1. No signature changes.
+
+- **On the data:** all 128 `pmf`, 59 `ln_pmf` and 3 `inverse_cdf` points pass, worst 4.6e-14 and 2.2e-16. The 15 quantiles at q = 1 are finding [069](069-statrs-discrete-inverse-cdf-at-one.md).
+- **Off the grid** (seeds 12701, 12702, 12704 and 12705; the release beside it): none of 32,000 `pmf`, 32,000 `ln_pmf` and 29,471 quantiles is beyond the limits, worst 6.1e-14 and 3.3e-16; the release misses them at 19,797, 17,346 and 1,147.
+- **`inverse_cdf` still panics** where the quantile exceeds 2^64, as documented; the new `try_inverse_cdf` returns an error there (finding 069, "Fix").
+- **Speed:** `pmf` 17 to 41 ns instead of 3 to 16, `ln_pmf` 11 instead of 1.3.
 
 ## Notes
 

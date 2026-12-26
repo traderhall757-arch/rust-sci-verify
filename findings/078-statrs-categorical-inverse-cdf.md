@@ -5,7 +5,7 @@
 - **Severity:** high (silently wrong answers: 0 instead of 1 at
   w = (1, 1.000000085e-10), q = 1 - 1e-10, and off the grid a category with
   weight 0), plus panics
-- **Status:** approved (Claude, checklist complete, 2026-12-05)
+- **Status:** approved (Claude, checklist complete, 2026-12-05). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 93 of 625 points of `reference/data/categorical_ppf.jsonl`
   (tolerance 0). The exact list is `CATEGORICAL_PPF` in
   `crates/check-statrs/src/expected.rs`, the report is
@@ -159,3 +159,12 @@ appears.
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
 | `Categorical` | `inverse_cdf(cdf(x))` round trip | 132 | `PROPERTIES_CATEGORICAL` |
+
+## Fix
+
+Part 127 (2026-12-26), part 13 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). Cause 1: 0 and 1 are accepted; the quantile at 1 is the last category with a positive weight. Cause 2 goes with finding [077](077-statrs-categorical.md). Cause 3: above 1/2 the search compares 1 - q with the stored upper sums. Cause 4 (zero weights): the search returns the first category that reaches q. Outside [0, 1] and for NaN it still panics. No signature changes.
+
+- **On the data:** all 93 points pass.
+- **Off the grid** (seeds 12701, 12702, 12704 and 12705; the release beside it): none of 32,000 quantiles is wrong; the release is wrong or panics at 12,937.
+- **Speed:** 5 ns instead of 5.5 for 4 categories, 17 instead of 14 for 1,000.
+- **Changed in kind:** a level of exactly 0 or 1 gives a category, where it was a documented panic; two of statrs's tests expected that and ask for -0.1 and 1.1 now.

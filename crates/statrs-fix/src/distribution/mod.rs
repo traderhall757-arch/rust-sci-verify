@@ -4,22 +4,24 @@
 //! (findings 066 and 117), which the discrete ones and those of part 11 implement.
 
 use num_traits::{Float, Num, NumAssignOps};
-use statrs::distribution::InverseCdfError;
 use statrs::statistics::{Max, Min};
 
 pub mod bernoulli;
 pub mod beta;
 pub mod binomial;
+pub mod categorical;
 pub mod cauchy;
 pub mod chi;
 pub mod chi_squared;
 pub mod dirac;
 pub mod dirichlet;
 pub mod discrete_uniform;
+pub mod empirical;
 pub mod erlang;
 pub mod exponential;
 pub mod fisher_snedecor;
 pub mod gamma;
+pub mod geometric;
 pub mod gumbel;
 pub mod hypergeometric;
 pub(crate) mod internal;
@@ -27,6 +29,7 @@ pub mod inverse_gamma;
 pub mod laplace;
 pub mod levy;
 pub mod log_normal;
+pub mod multinomial;
 pub mod multivariate_normal;
 pub mod multivariate_students_t;
 pub mod negative_binomial;
@@ -41,22 +44,26 @@ pub mod weibull;
 pub use bernoulli::Bernoulli;
 pub use beta::Beta;
 pub use binomial::Binomial;
+pub use categorical::Categorical;
 pub use cauchy::Cauchy;
 pub use chi::Chi;
 pub use chi_squared::ChiSquared;
 pub use dirac::Dirac;
 pub use dirichlet::Dirichlet;
 pub use discrete_uniform::DiscreteUniform;
+pub use empirical::Empirical;
 pub use erlang::Erlang;
 pub use exponential::Exp;
 pub use fisher_snedecor::FisherSnedecor;
 pub use gamma::Gamma;
+pub use geometric::Geometric;
 pub use gumbel::Gumbel;
 pub use hypergeometric::Hypergeometric;
 pub use inverse_gamma::InverseGamma;
 pub use laplace::Laplace;
 pub use levy::Levy;
 pub use log_normal::LogNormal;
+pub use multinomial::Multinomial;
 pub use multivariate_normal::MultivariateNormal;
 pub use multivariate_students_t::MultivariateStudent;
 pub use negative_binomial::NegativeBinomial;
@@ -68,10 +75,24 @@ pub use triangular::Triangular;
 pub use uniform::Uniform;
 pub use weibull::Weibull;
 
+/// What the `try_inverse_cdf` methods return where there is no quantile: statrs's error with the
+/// second variant of part 13.
+#[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
+#[non_exhaustive]
+#[rustfmt::skip]
+pub enum InverseCdfError {
+    /// The argument `p` is outside the closed interval `[0, 1]`.
+    ArgumentOutOfRange,
+
+    /// The quantile is infinite, or larger than the largest number of its type.
+    QuantileOutOfRange,
+}
+
 /// statrs's `DiscreteCDF` trait (`statrs::distribution::DiscreteCDF`), with
 /// the default `inverse_cdf` of fix 0005: an overflow-free bracket and
 /// bisection on the cdf whose answer, above the median, is checked with the
-/// survival function against 1 - p (and searched again on it when wrong).
+/// survival function against 1 - p (and searched again on it when wrong), and the
+/// `try_inverse_cdf` of part 13.
 #[rustfmt::skip]
 pub trait DiscreteCDF<K: Sized + Num + Ord + Clone + NumAssignOps, T: Float>:
     Min<K> + Max<K>
@@ -109,6 +130,20 @@ pub trait DiscreteCDF<K: Sized + Num + Ord + Clone + NumAssignOps, T: Float>:
             k
         } else {
             internal::integral_quantile(by_sf, min, max)
+        }
+    }
+
+    /// The quantile, or an error if `p` is not in [0, 1] or no number of the type `K` is the
+    /// answer (finding 069).
+    fn try_inverse_cdf(&self, p: T) -> Result<K, InverseCdfError> {
+        if !(T::zero()..=T::one()).contains(&p) {
+            return Err(InverseCdfError::ArgumentOutOfRange);
+        }
+        let k = self.inverse_cdf(p);
+        if k == self.max() && self.cdf(k.clone()) < p {
+            Err(InverseCdfError::QuantileOutOfRange)
+        } else {
+            Ok(k)
         }
     }
 }

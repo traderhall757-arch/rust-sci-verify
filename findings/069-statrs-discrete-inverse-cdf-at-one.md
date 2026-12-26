@@ -7,7 +7,7 @@
 - **Severity:** high (silently wrong answers: an ordinary finite count,
   18446744073709551615, where no finite count is the answer; for a Poisson
   rate below about 5.55e-17 the answer is 0)
-- **Status:** approved (Claude, checklist complete, 2026-12-01)
+- **Status:** approved (Claude, checklist complete, 2026-12-01). `crates/statrs-fix` has a second function that reports the error, `try_inverse_cdf`, from [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"); `inverse_cdf` keeps its answer. Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** every point at level 1 with an unbounded support: the
   20 points with p = 1 of `reference/data/poisson_ppf.jsonl` (one per rate)
   the 15 points with q = 1 and p < 1 of `reference/data/geom_ppf.jsonl`
@@ -184,6 +184,15 @@ appears.
 | `Geometric` | `inverse_cdf(cdf(x))` round trip | 189 | `PROPERTIES_GEOMETRIC` |
 | `NegativeBinomial` | `inverse_cdf(cdf(x))` round trip | 276 | `PROPERTIES_NEGATIVE_BINOMIAL` |
 | `Poisson` | `inverse_cdf(cdf(x))` round trip | 292 | `PROPERTIES_POISSON` |
+
+## Fix
+
+Part 127 (2026-12-26), part 13 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). By the owner's rule for faults that need another signature (question 16, 2026-12-24), a second function is added and the old one stays as it is.
+
+- **`DiscreteCDF::try_inverse_cdf(p)`** returns the quantile, or an error: `InverseCdfError::ArgumentOutOfRange` for a p that is no probability, and the new `InverseCdfError::QuantileOutOfRange` where no number of the type is the answer. That is the case at p = 1 for a distribution without a largest value, and below 1 where the quantile is above 2^64 (`Geometric` with p = 1e-19 at 0.9, where `inverse_cdf` panics; `Poisson` with a rate of 1e30, where it returns `u64::MAX`). `ContinuousCDF` has a method of the same name and error type. It is a provided method on a trait, and the enum is `#[non_exhaustive]`, so no caller and no implementor breaks.
+- **`inverse_cdf` is unchanged at 1:** its 20 `Poisson`, 15 `Geometric` and 42 `NegativeBinomial` points stay failures, in the lists `POISSON_PPF_AT_ONE`, `GEOM_PPF_AT_ONE` and `NBINOM_PPF_AT_ONE` of `crates/check-statrs-fix/src/expected.rs`.
+- **On the data:** `try_inverse_cdf` gives the error at all 77 of these points (an error at a pole is an accepted answer, `docs/conventions.md`) and the right quantile at every other point, except the 10 `Poisson` and `NegativeBinomial` points at 5e-324 of finding 066.
+- **Where one count holds everything** (`NegativeBinomial` with p = 1 or r = 0, `Geometric` with p = 1), the quantile at 1 is that count, not an error.
 
 ## Notes
 

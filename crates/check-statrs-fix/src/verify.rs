@@ -2,7 +2,7 @@
 //! originals it replaces.
 
 use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
-use nalgebra::{Cholesky, DMatrix, DVector, SVector};
+use nalgebra::{Cholesky, DMatrix, DVector, Dyn, SVector};
 // statrs's `DiscreteCDF` for the statrs originals; the fix crate's own
 // `DiscreteCDF` (whose default `inverse_cdf` patch 0005 replaces) for its
 // discrete distributions.
@@ -10,11 +10,11 @@ use statrs::distribution::{Continuous as _, ContinuousCDF, Discrete as _, Discre
 use statrs::statistics::{Distribution as _, VarianceN as _};
 // The same holds for `ContinuousCDF` since part 126, for the distributions that it copies.
 use statrs_fix::distribution::{
-    Bernoulli, Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF as FixedCDF, Dirac,
-    Dirichlet, DiscreteCDF, DiscreteUniform, Erlang, Exp, FisherSnedecor, Gamma, Gumbel,
-    Hypergeometric, InverseGamma, Laplace, Levy, LogNormal, MultivariateNormal,
-    MultivariateStudent, NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Triangular, Uniform,
-    Weibull, normal,
+    Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, ContinuousCDF as FixedCDF,
+    Dirac, Dirichlet, DiscreteCDF, DiscreteUniform, Empirical, Erlang, Exp, FisherSnedecor, Gamma,
+    Geometric, Gumbel, Hypergeometric, InverseCdfError, InverseGamma, Laplace, Levy, LogNormal,
+    Multinomial, MultivariateNormal, MultivariateStudent, NegativeBinomial, Normal, Pareto,
+    Poisson, StudentsT, Triangular, Uniform, Weibull, normal,
 };
 use statrs_fix::function::{beta, erf, factorial, gamma, logistic};
 use statrs_fix::statistics::{Accumulate as _, OnlineSkewness, Statistics as _};
@@ -212,7 +212,7 @@ fn user_quantile(p: &harness::Point) -> Outcome {
     ));
     match d.try_inverse_cdf(p.scalar("p")) {
         Ok(x) => Outcome::scalar(x),
-        Err(e) => Outcome::Error(e.to_string()),
+        Err(e) => Outcome::Error(format!("{e:?}")),
     }
 }
 
@@ -374,6 +374,59 @@ fn hypergeometric(p: &harness::Point) -> Hypergeometric {
     .expect("valid parameters")
 }
 
+/// The geometric distribution (trials up to the first success) with success
+/// probability `p`.
+fn geometric(p: f64) -> Geometric {
+    Geometric::new(p).expect("valid parameters")
+}
+
+/// The categorical distribution on 0..n-1 with the point's (unnormalised)
+/// weight vector `w`.
+fn categorical(p: &harness::Point) -> Categorical {
+    Categorical::new(&p.inputs["w"]).expect("valid parameters")
+}
+
+/// The multinomial distribution of `n` trials with the point's (unnormalised) weight vector `w`,
+/// and the count vector `x`: whole numbers below 2^64, some above `count`'s 1e18.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "checked: a whole number below 2^64"
+)]
+fn multinomial(p: &harness::Point) -> (Multinomial<Dyn>, DVector<u64>) {
+    let weights = DVector::from_vec(p.inputs["w"].clone());
+    let dist =
+        Multinomial::new_from_nalgebra(weights, count(p.scalar("n"))).expect("valid parameters");
+    let x: Vec<u64> = p.inputs["x"]
+        .iter()
+        .map(|&c| {
+            assert!(
+                c.fract() == 0.0 && (0.0..2f64.powi(64)).contains(&c),
+                "count vector has a value that is not a u64: {c}"
+            );
+            c as u64
+        })
+        .collect();
+    (dist, x.into())
+}
+
+/// The empirical distribution of the point's sample `s`, built with `add`.
+fn empirical(p: &harness::Point) -> Empirical {
+    let mut sample = Empirical::new().expect("never an error");
+    for &x in &p.inputs["s"] {
+        sample.add(x);
+    }
+    sample
+}
+
+/// What `try_inverse_cdf` returned: the quantile, or its error.
+fn checked_quantile(k: Result<u64, InverseCdfError>) -> Outcome {
+    match k {
+        Ok(k) => Outcome::scalar(quantile(k)),
+        Err(e) => Outcome::Error(format!("{e:?}")),
+    }
+}
+
 /// The discrete uniform distribution on the whole numbers `a..=b` (both ends
 /// of the data).
 fn discrete_uniform(p: &harness::Point) -> DiscreteUniform {
@@ -443,27 +496,6 @@ fn integer_shapes(name: &str) -> Dataset {
         } else {
             ""
         },
-        data.points.len(),
-        data.header.grid
-    );
-    data
-}
-
-/// The points of the hypergeom_ppf dataset with fewer than 1e6 draws. Above
-/// the median the default `inverse_cdf` checks its answer with `sf`, and
-/// statrs's `Hypergeometric::sf` adds one term for every count up to the
-/// number of draws: at n = 1e6 (N = 1e12) a quantile takes 0.2 to 1 s
-/// optimized and up to 10 s unoptimized, past the time the mutation tests
-/// give this whole test. Part 77 ran those 27 points once (all pass); the
-/// report counts only the others, and its grid line says so.
-fn fewer_draws() -> Dataset {
-    let name = "hypergeom_ppf";
-    let mut data = Dataset::load(&workspace_root(), name).unwrap_or_else(|e| panic!("{name}: {e}"));
-    data.points.retain(|p| p.scalar("n") < 1e6);
-    data.header.points = data.points.len();
-    data.header.grid = format!(
-        "the points of the {name} grid with fewer than 1e6 draws, {} of its points (the 27 \
-         points at n = 1e6 make statrs's sf add a million terms per call). The full grid: {}",
         data.points.len(),
         data.header.grid
     );
@@ -1056,21 +1088,17 @@ fn statrs_fix_matches_reference() {
             function: "statrs_fix::distribution::Hypergeometric::inverse_cdf",
             dataset: "hypergeom_ppf",
             expected: &[Expected {
-                finding: "052-statrs-hypergeometric",
+                finding: "066-statrs-poisson-inverse-cdf",
                 points: expected::HYPERGEOM_PPF,
             }],
         }
-        // Without the 27 points at n = 1e6 (`fewer_draws`).
-        .run_on(fewer_draws(), |p| {
+        .run(|p| {
             dog.time(|| Outcome::scalar(quantile(hypergeometric(p).inverse_cdf(p.scalar("q")))))
         }),
         Check {
             function: "statrs_fix::distribution::DiscreteUniform::inverse_cdf",
             dataset: "randint_ppf",
-            expected: &[Expected {
-                finding: "072-statrs-discrete-uniform",
-                points: expected::RANDINT_PPF,
-            }],
+            expected: &[],
         }
         .run(|p| {
             dog.time(|| Outcome::scalar(quantile(discrete_uniform(p).inverse_cdf(p.scalar("q")))))
@@ -1237,10 +1265,7 @@ fn statrs_fix_matches_reference() {
         Check {
             function: "statrs_fix::distribution::Hypergeometric::pmf",
             dataset: "hypergeom_pmf",
-            expected: &[Expected {
-                finding: "052-statrs-hypergeometric",
-                points: expected::HYPERGEOM_PMF,
-            }],
+            expected: &[],
         }
         .run(|p| dog.time(|| Outcome::scalar(hypergeometric(p).pmf(count(p.scalar("k")))))),
         Check {
@@ -1689,6 +1714,270 @@ fn statrs_fix_matches_reference() {
             expected: &[],
         }
         .run(|p| dog.time(|| harmonic_mean(p))),
+        // Section 13 of the patch: the discrete distributions.
+        Check {
+            function: "statrs_fix::distribution::Poisson::pmf",
+            dataset: "poisson_pmf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(poisson(p.scalar("lambda")).pmf(count(p.scalar("k")))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::Poisson::ln_pmf",
+            dataset: "poisson_logpmf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(poisson(p.scalar("lambda")).ln_pmf(count(p.scalar("k")))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::Poisson::try_inverse_cdf",
+            dataset: "poisson_ppf",
+            expected: &[Expected {
+                finding: "066-statrs-poisson-inverse-cdf",
+                points: expected::POISSON_PPF,
+            }],
+        }
+        .run(|p| {
+            dog.time(|| {
+                checked_quantile(poisson(p.scalar("lambda")).try_inverse_cdf(p.scalar("p")))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Geometric::pmf",
+            dataset: "geom_pmf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(geometric(p.scalar("p")).pmf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Geometric::ln_pmf",
+            dataset: "geom_logpmf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(geometric(p.scalar("p")).ln_pmf(count(p.scalar("k")))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::Geometric::cdf",
+            dataset: "geom_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(geometric(p.scalar("p")).cdf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Geometric::sf",
+            dataset: "geom_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(geometric(p.scalar("p")).sf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Geometric::inverse_cdf",
+            dataset: "geom_ppf",
+            expected: &[Expected {
+                finding: "069-statrs-discrete-inverse-cdf-at-one",
+                points: expected::GEOM_PPF_AT_ONE,
+            }],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(quantile(
+                    geometric(p.scalar("p")).inverse_cdf(p.scalar("q")),
+                ))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Geometric::try_inverse_cdf",
+            dataset: "geom_ppf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| checked_quantile(geometric(p.scalar("p")).try_inverse_cdf(p.scalar("q"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::NegativeBinomial::pmf",
+            dataset: "nbinom_pmf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(
+                    negative_binomial(p.scalar("r"), p.scalar("p")).pmf(count(p.scalar("k"))),
+                )
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::NegativeBinomial::ln_pmf",
+            dataset: "nbinom_logpmf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                Outcome::scalar(
+                    negative_binomial(p.scalar("r"), p.scalar("p")).ln_pmf(count(p.scalar("k"))),
+                )
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::NegativeBinomial::try_inverse_cdf",
+            dataset: "nbinom_ppf",
+            expected: &[Expected {
+                finding: "066-statrs-poisson-inverse-cdf",
+                points: expected::NBINOM_PPF,
+            }],
+        }
+        .run(|p| {
+            dog.time(|| {
+                checked_quantile(
+                    negative_binomial(p.scalar("r"), p.scalar("p")).try_inverse_cdf(p.scalar("q")),
+                )
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Hypergeometric::ln_pmf",
+            dataset: "hypergeom_logpmf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(hypergeometric(p).ln_pmf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Hypergeometric::cdf",
+            dataset: "hypergeom_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(hypergeometric(p).cdf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Hypergeometric::sf",
+            dataset: "hypergeom_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(hypergeometric(p).sf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::DiscreteUniform::pmf",
+            dataset: "randint_pmf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(discrete_uniform(p).pmf(whole(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::DiscreteUniform::ln_pmf",
+            dataset: "randint_logpmf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(discrete_uniform(p).ln_pmf(whole(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::DiscreteUniform::cdf",
+            dataset: "randint_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(discrete_uniform(p).cdf(whole(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::DiscreteUniform::sf",
+            dataset: "randint_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(discrete_uniform(p).sf(whole(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Categorical::pmf",
+            dataset: "categorical_pmf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(categorical(p).pmf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Categorical::ln_pmf",
+            dataset: "categorical_logpmf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(categorical(p).ln_pmf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Categorical::cdf",
+            dataset: "categorical_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(categorical(p).cdf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Categorical::sf",
+            dataset: "categorical_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(categorical(p).sf(count(p.scalar("k")))))),
+        Check {
+            function: "statrs_fix::distribution::Categorical::inverse_cdf",
+            dataset: "categorical_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(quantile(categorical(p).inverse_cdf(p.scalar("q")))))),
+        Check {
+            function: "statrs_fix::distribution::Multinomial::pmf",
+            dataset: "multinomial_pmf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                let (dist, x) = multinomial(p);
+                Outcome::scalar(dist.pmf(&x))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Multinomial::ln_pmf",
+            dataset: "multinomial_logpmf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                let (dist, x) = multinomial(p);
+                Outcome::scalar(dist.ln_pmf(&x))
+            })
+        }),
+        // The constructor that the two checks above use.
+        Check {
+            function: "statrs_fix::distribution::Multinomial::new_from_nalgebra",
+            dataset: "multinomial_pmf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                let (dist, x) = multinomial(p);
+                Outcome::scalar(dist.pmf(&x))
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::Empirical::cdf",
+            dataset: "empirical_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(empirical(p).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Empirical::sf",
+            dataset: "empirical_sf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(empirical(p).sf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Empirical::inverse_cdf",
+            dataset: "empirical_ppf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(empirical(p).inverse_cdf(p.scalar("p"))))),
+        // `empirical` builds the sample with `add`.
+        Check {
+            function: "statrs_fix::distribution::Empirical::add",
+            dataset: "empirical_cdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(empirical(p).cdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Empirical::remove",
+            dataset: "empirical_ppf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| {
+                let mut sample = empirical(p);
+                sample.add(0.25);
+                sample.add(p.inputs["s"][0]);
+                sample.remove(0.25);
+                sample.remove(p.inputs["s"][0]);
+                Outcome::scalar(sample.inverse_cdf(p.scalar("p")))
+            })
+        }),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -1710,7 +1999,7 @@ fn statrs_fix_matches_reference() {
         6e-14, 3e-16, 3e-14, 2e-16,
         // Part 121: ln_beta (its worst point is where ln B is 0.0024), beta,
         // binomial, logistic, logit, ln_gamma and the hypergeometric pmf.
-        8e-14, 3e-15, 7e-16, 3e-16, 3e-16, 3e-14, 1e-15, // Their `checked_` forms.
+        8e-14, 3e-15, 7e-16, 3e-16, 3e-16, 3e-14, 5e-14, // Their `checked_` forms.
         8e-14, 3e-15, 3e-16, // Part 122: the densities.
         7e-14, 7e-14, 2e-13, 8e-14, 2e-15, 6e-14, 6e-14, 3e-16,
         // Part 123: the multivariate normal, Student's t moments, geometric mean, skewness.
@@ -1723,6 +2012,11 @@ fn statrs_fix_matches_reference() {
         // Section 12 of the patch: the densities of Exp, InverseGamma, Chi, FisherSnedecor,
         // Dirichlet and the multivariate t, the variance of the last, the harmonic mean.
         5e-16, 7e-14, 1.2e-13, 8e-14, 8e-15, 7e-16, 3e-16, 3e-16,
+        // Section 13: Poisson, Geometric, NegativeBinomial, Hypergeometric, DiscreteUniform,
+        // Categorical (its cdf is the nearest double), Multinomial and Empirical (exact).
+        1.2e-13, 5e-16, 0.0, 5e-14, 3e-16, 3e-16, 7e-14, 0.0, 0.0, 5e-14, 6e-16, 0.0, 2e-15, 3e-14,
+        3e-14, 3e-16, 2e-16, 3e-16, 3e-16, 2e-16, 2e-16, 1e-16, 2e-16, 0.0, 5e-14, 4e-16, 5e-14,
+        0.0, 0.0, 0.0, 0.0, 0.0,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -2242,9 +2536,10 @@ fn agree_where_unchanged() {
         }
     }
 
-    // The copies of `Hypergeometric` and `DiscreteUniform` (part 77): `new`,
-    // `cdf`, `sf`, `min` and `max` answer exactly as statrs's; only the
-    // default `inverse_cdf` they use differs. `Bernoulli`'s `new`, `min` and
+    // The copies of `Hypergeometric` and `DiscreteUniform`: `new`, `min` and `max`
+    // answer exactly as statrs's, and so do the cdf and sf of `DiscreteUniform`
+    // up to 2^53. The probabilities that part 13 of the patch changes are checked
+    // against true values in `discrete.rs`. `Bernoulli`'s `new`, `min` and
     // `max` too (its cdf and sf are the patched `Binomial`'s, checked on the
     // reference data).
     {
@@ -2262,17 +2557,6 @@ fn agree_where_unchanged() {
             let fix = Hypergeometric::new(n, k, d).expect("valid parameters");
             let up = UpHypergeometric::new(n, k, d).expect("valid parameters");
             assert_eq!((fix.min(), fix.max()), (up.min(), up.max()));
-            for x in [0u64, 1, 2, 3, 4, 5, 25, 50, 100, 998, 999, 1000, u64::MAX] {
-                assert!(
-                    same(fix.cdf(x), up.cdf(x)) && same(fix.sf(x), up.sf(x)),
-                    "Hypergeometric({n}, {k}, {d}) at {x}"
-                );
-                // Above the draws `ln_pmf` panics in a debug build (finding 071).
-                assert!(
-                    x > d || same(fix.ln_pmf(x), up.ln_pmf(x)),
-                    "Hypergeometric({n}, {k}, {d}) ln_pmf at {x}"
-                );
-            }
         }
         for (n, k, d) in [(10, 11, 1), (10, 1, 11)] {
             assert_eq!(
@@ -2280,7 +2564,8 @@ fn agree_where_unchanged() {
                 format!("{:?}", UpHypergeometric::new(n, k, d).err())
             );
         }
-        let far = 1_000_000_000_000_000_000_i64;
+        // The size of the support is at most 2^53 here.
+        let far = 1_000_000_000_000_000_i64;
         for (a, b) in [(1i64, 10), (-5, 5), (0, 0), (far, far + 1024)] {
             let fix = DiscreteUniform::new(a, b).expect("valid parameters");
             let up = UpDiscreteUniform::new(a, b).expect("valid parameters");

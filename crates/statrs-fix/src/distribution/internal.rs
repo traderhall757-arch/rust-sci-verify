@@ -484,3 +484,104 @@ pub(crate) fn gamma_power_split(
     };
     SplitDensity::new(n * c, x, exponent)
 }
+
+// Part 13 of the patch. It stands at the end so that the line numbers in `.cargo/mutants.toml` stay.
+
+use super::{DiscreteCDF, InverseCdfError};
+use core::f64::consts as f64_consts;
+
+/// A count as an unevaluated sum `hi + lo`, exact beyond 2^53 too.
+#[rustfmt::skip]
+pub(crate) fn split_count(k: u64) -> (f64, f64) {
+    let hi = k as f64;
+    (hi, (i128::from(k) - hi as i128) as f64)
+}
+
+/// The deviance of a count `x`, 0 included, from its mean `m > 0`, with `m - x` formed from the
+/// exact count.
+#[rustfmt::skip]
+pub(crate) fn count_deviance(x: u64, m: (f64, f64)) -> (f64, f64) {
+    if x == 0 {
+        return m;
+    }
+    let x = split_count(x);
+    let (d, d_err) = two_sum(m.0, -x.0);
+    deviance(x.0, m, two_sum(d, d_err + (m.1 - x.1)))
+}
+
+/// `ln(k!) - (k ln k - k)` for a count `k`, 0 for `k = 0`.
+#[rustfmt::skip]
+pub(crate) fn stirling_term(k: u64) -> f64 {
+    if k == 0 {
+        return 0.0;
+    }
+    let k = k as f64;
+    0.5 * (2.0 * f64_consts::PI * k).ln() + stirling_remainder(k)
+}
+
+/// The sum of the weights as an unevaluated sum, after multiplying each by the power of 2 that is
+/// returned with it, so that nothing overflows or underflows.
+#[rustfmt::skip]
+pub(crate) fn total_weight(weights: impl Iterator<Item = f64> + Clone) -> (f64, (f64, f64)) {
+    let total = |unit: f64| {
+        let (hi, lo) = weights.clone().fold((0.0, 0.0), |(hi, lo), w| {
+            let (hi, err) = two_sum(hi, unit * w);
+            (hi, lo + err)
+        });
+        two_sum(hi, lo)
+    };
+    let sum: f64 = weights.clone().sum();
+    let unit = if sum == f64::INFINITY {
+        1.0 / 18446744073709551616.0
+    } else if sum < 1e-270 {
+        BOOST
+    } else {
+        1.0
+    };
+    (unit, total(unit))
+}
+
+/// The probability `w / total` and its rounding error, or where it is no normal number, 2^64 times
+/// its square root.
+#[rustfmt::skip]
+pub(crate) fn weight_ratio(w: f64, unit: f64, total: (f64, f64)) -> (f64, f64) {
+    let (p, rest) = sum_quotient((unit * w, 0.0), total);
+    if p.is_normal() {
+        (p, rest)
+    } else {
+        // `unit * w` can be 0 where `w` is not
+        let scale = 18446744073709551616.0 * unit.sqrt();
+        (p, scale * w.sqrt() / total.0.sqrt())
+    }
+}
+
+/// `ln p` from the `2^64 sqrt(p)` of `weight_ratio`.
+#[rustfmt::skip]
+pub(crate) fn ln_of_root(root: f64) -> f64 {
+    2.0 * root.ln() - 128.0 * f64_consts::LN_2
+}
+
+/// The quantile of a distribution on all counts from 0 on, or an error where no `u64` holds it.
+#[rustfmt::skip]
+pub(crate) fn unbounded_quantile<D: DiscreteCDF<u64, f64>>(
+    dist: &D,
+    p: f64,
+) -> Result<u64, InverseCdfError> {
+    if !(0.0..=1.0).contains(&p) {
+        return Err(InverseCdfError::ArgumentOutOfRange);
+    }
+    if p == 1.0 {
+        return Err(InverseCdfError::QuantileOutOfRange);
+    }
+    let k = dist.inverse_cdf(p);
+    let reached = if p <= 0.5 {
+        dist.cdf(k) >= p
+    } else {
+        dist.sf(k) <= 1.0 - p
+    };
+    if k == u64::MAX && !reached {
+        Err(InverseCdfError::QuantileOutOfRange)
+    } else {
+        Ok(k)
+    }
+}
