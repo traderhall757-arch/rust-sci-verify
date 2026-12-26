@@ -23,7 +23,10 @@ check `foo`, and a fix crate names its target in `[package.metadata.rsv.fix]`.
 Prints a markdown table and writes the same rows as JSON. It stops with an
 error if a requirement could not be rewritten, so no crate is skipped quietly.
 
-Usage: scripts/relax_pins.py OUT_JSON   (from the repository root)
+Given the directory of a crate outside the workspace (outside.py), it does the same for
+that crate alone, in its own workspace.
+
+Usage: scripts/relax_pins.py [CRATE_DIR] OUT_JSON   (from the repository root)
 """
 
 import json
@@ -33,6 +36,8 @@ import sys
 import tomllib
 import urllib.request
 from pathlib import Path
+
+from outside import members
 
 ANY = "*"
 
@@ -151,8 +156,11 @@ def cargo(root: Path, *args: str) -> str:
 
 def main(argv: list[str]) -> int:
     root = Path(__file__).resolve().parent.parent
-    members = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["members"]
-    committed = {root / m / "Cargo.toml": (root / m / "Cargo.toml").read_text() for m in members}
+    *crate_dir, out_json = argv
+    if crate_dir:
+        root /= crate_dir[0]
+    manifests = [root / m / "Cargo.toml" for m in ([""] if crate_dir else members(root))]
+    committed = {path: path.read_text() for path in manifests}
     for path, text in committed.items():
         path.write_text(loosen(text))
     cargo(root, "update", "-q")
@@ -179,7 +187,7 @@ def main(argv: list[str]) -> int:
             "rust": rust,
         }
     ordered = sorted(rows.values(), key=lambda r: r["crate"])
-    Path(argv[0]).write_text(json.dumps(ordered, indent=1) + "\n")
+    Path(out_json).write_text(json.dumps(ordered, indent=1) + "\n")
     print(table(ordered))
     return 0
 

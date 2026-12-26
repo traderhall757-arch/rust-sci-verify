@@ -2,11 +2,13 @@
 """Guardrail 8: every version that affects results is pinned exactly.
 
 - rust-toolchain.toml names an exact release (x.y.z);
-- Cargo.lock and reference/uv.lock are committed;
+- Cargo.lock, also of a crate outside the workspace, and reference/uv.lock are committed;
 - reference/pyproject.toml pins every dependency with ==;
 - check crates pin their target crate with =x.y.z (new releases are tried by
   the weekly job, then adopted in a pull request);
-- CI tools installed with taiki-e/install-action carry an @version.
+- CI tools installed with taiki-e/install-action carry an @version;
+- a crate outside the workspace (outside.py) has the workspace's own Rust edition,
+  version and lints, which it cannot inherit, and its own jobs in ci.yml and weekly.yml.
 
 Usage: scripts/check_pins.py   (from the repository root)
 """
@@ -16,6 +18,8 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+
+from outside import members, missing_jobs, outside
 
 EXACT = re.compile(r"^\d+\.\d+\.\d+$")
 
@@ -32,7 +36,7 @@ def problems(root: Path) -> list[str]:
     channel = tomllib.loads((root / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
     if not EXACT.match(channel):
         found.append(f"rust-toolchain.toml: channel {channel!r} is not an exact x.y.z release")
-    for lock in ("Cargo.lock", "reference/uv.lock"):
+    for lock in ("Cargo.lock", *(f"{d}/Cargo.lock" for d in outside(root)), "reference/uv.lock"):
         if not tracked(root, lock):
             found.append(f"{lock}: not committed")
     project = tomllib.loads((root / "reference/pyproject.toml").read_text())
@@ -40,8 +44,7 @@ def problems(root: Path) -> list[str]:
     for dep in [*project["project"]["dependencies"], *[d for g in groups for d in g]]:
         if not re.match(r"^[\w.-]+==[\w.]+$", dep):
             found.append(f"reference/pyproject.toml: {dep!r} is not pinned with ==")
-    members = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["members"]
-    for m in members:
+    for m in members(root) + outside(root):
         manifest = tomllib.loads((root / m / "Cargo.toml").read_text())
         if manifest["package"].get("metadata", {}).get("rsv", {}).get("role") != "check":
             continue
@@ -57,7 +60,15 @@ def problems(root: Path) -> list[str]:
             for t in tool.split(","):
                 if "@" not in t:
                     found.append(f"{wf.name}: install-action tool {t!r} has no @version")
-    return found
+    ours = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]
+    for d in outside(root):
+        theirs = tomllib.loads((root / d / "Cargo.toml").read_text())["workspace"]
+        found += [
+            f"{d}: [workspace.{table}] differs from the root's"
+            for table in ("package", "lints")
+            if theirs.get(table) != ours.get(table)
+        ]
+    return found + missing_jobs(root)
 
 
 def main() -> int:

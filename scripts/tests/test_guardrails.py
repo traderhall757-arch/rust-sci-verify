@@ -6,6 +6,8 @@ from pathlib import Path
 import check_api_tests
 import check_orphans
 import check_pins
+import outside
+import pytest
 
 
 def write(root: Path, rel: str, text: str) -> None:
@@ -52,9 +54,13 @@ def test_parse_dep_info_and_orphans(tmp_path):
         (tmp_path / "crates/a/src/lib.rs").resolve(),
         (tmp_path / "crates/a/src/used.rs").resolve(),
     }
-    assert check_orphans.orphans(tmp_path, compiled) == [
-        (tmp_path / "crates/a/src/stray.rs").resolve()
-    ]
+    stray = (tmp_path / "crates/a/src/stray.rs").resolve()
+    assert check_orphans.orphans(tmp_path / "crates", compiled, []) == [stray]
+    # A crate outside the workspace is left out, and only that crate.
+    write(tmp_path, "crates/ab/src/lib.rs", "")
+    other = (tmp_path / "crates/ab/src/lib.rs").resolve()
+    left_out = [tmp_path / "crates/a"]
+    assert check_orphans.orphans(tmp_path / "crates", compiled, left_out) == [other]
 
 
 # check_api_tests
@@ -128,4 +134,75 @@ def test_pins_violations(tmp_path):
         "reference/pyproject.toml: 'scipy>=1' is not pinned with ==",
         "crates/check-p: p = '0.4' is not pinned with =x.y.z",
         "ci.yml: install-action tool 'y' has no @version",
+    ]
+
+
+# outside.py: crates outside the workspace
+
+TABLES = """[workspace.package]
+edition = "2024"
+[workspace.lints.rust]
+unused = "deny"
+"""
+
+
+def repo_with_a_crate_outside(root: Path) -> None:
+    """A clean repository whose crate check-q is excluded from the workspace."""
+    pinned_repo(root)
+    members = (root / "Cargo.toml").read_text()
+    write(root, "Cargo.toml", f'{members}exclude = ["crates/check-q"]\n{TABLES}')
+    crate(root, "check-q", "check", "", f'[dev-dependencies]\nq = "=1.0.0"\n{TABLES}')
+    write(root, "crates/check-q/Cargo.lock", "")
+    for file, steps in (("ci.yml", outside.CI_STEPS), ("weekly.yml", outside.WEEKLY_STEPS)):
+        lines = "".join(f"      - run: {s.format(dir='crates/check-q')}\n" for s in steps)
+        other = "  other:\n    steps:\n      - run: true\n"
+        write(root, f".github/workflows/{file}", f"jobs:\n  q:\n    steps:\n{lines}\n{other}")
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+
+
+def test_a_crate_outside_the_workspace_is_covered(tmp_path):
+    repo_with_a_crate_outside(tmp_path)
+    assert outside.members(tmp_path) == ["crates/check-p"]
+    assert outside.outside(tmp_path) == ["crates/check-q"]
+    assert outside.report_prefix("crates/check-q") == "q-"
+    assert check_pins.problems(tmp_path) == []
+    assert check_api_tests.problems(tmp_path) == []
+    write(tmp_path, "crates/check-q/src/lib.rs", "pub fn helper() {}\n")
+    assert check_api_tests.problems(tmp_path) == [
+        "check-q: check crates must not define pub fn (helper)"
+    ]
+
+
+def test_a_crate_outside_must_be_pinned_and_keep_our_lints(tmp_path):
+    repo_with_a_crate_outside(tmp_path)
+    manifest = tmp_path / "crates/check-q/Cargo.toml"
+    text = manifest.read_text().replace('"=1.0.0"', '"1.0"').replace('"deny"', '"allow"')
+    manifest.write_text(text.replace('"2024"', '"2021"'))
+    subprocess.run(
+        ["git", "rm", "-q", "--cached", "crates/check-q/Cargo.lock"], cwd=tmp_path, check=True
+    )
+    assert check_pins.problems(tmp_path) == [
+        "crates/check-q/Cargo.lock: not committed",
+        "crates/check-q: q = '1.0' is not pinned with =x.y.z",
+        "crates/check-q: [workspace.package] differs from the root's",
+        "crates/check-q: [workspace.lints] differs from the root's",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("file", "steps"), [("ci.yml", outside.CI_STEPS), ("weekly.yml", outside.WEEKLY_STEPS)]
+)
+def test_a_crate_outside_must_have_its_jobs(tmp_path, file, steps):
+    """No step of the job may go missing, nor move to another job, nor the job itself."""
+    repo_with_a_crate_outside(tmp_path)
+    workflow = tmp_path / ".github/workflows" / file
+    text = workflow.read_text()
+    for step in (s.format(dir="crates/check-q") for s in steps):
+        line = f"      - run: {step}\n"
+        assert text.count(line) == 1
+        workflow.write_text(text.replace(line, "") + line)
+        assert outside.missing_jobs(tmp_path) == [f"{file}: job 'q' does not run `{step}`"]
+    workflow.write_text(text.replace("  q:\n", "  r:\n"))
+    assert outside.missing_jobs(tmp_path) == [
+        f"{file}: no job 'q' for crates/check-q, which is outside the workspace"
     ]

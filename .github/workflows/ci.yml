@@ -100,6 +100,7 @@ jobs:
           tool: cargo-llvm-cov@0.9.1
       - name: Line coverage at least 90%
         run: |
+          set -o pipefail # the default shell is bash -e only; tee must not hide a failure
           cargo llvm-cov -q --workspace --locked --summary-only --fail-under-lines 90 | tee coverage.txt
           { echo '## Coverage'; echo '```'; tail -n 12 coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
@@ -129,6 +130,41 @@ jobs:
         run: python3 scripts/mutation_score.py --check-config .cargo/mutants.toml
       - name: Every fix crate equals its upstream patch, and the patched crate's tests pass
         run: python3 scripts/check_fixes.py --run-tests
+
+  splinify:
+    # crates/check-splinify is outside the workspace because it compiles Fortran
+    # (docs/guardrails.md, "The crate outside the workspace"). This job runs for it
+    # what the jobs above run for the others, and only it installs gfortran, from
+    # Ubuntu's own packages. The compiler can change the last digits in the
+    # report, so another release than the one named here stops the job.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install gfortran 13
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends gfortran
+          gfortran --version | head -n 1
+          test "$(gfortran -dumpversion)" = 13
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/check-splinify
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov@0.9.1
+      - run: cargo fmt --manifest-path crates/check-splinify/Cargo.toml --check
+      - run: cargo clippy -q --manifest-path crates/check-splinify/Cargo.toml --all-targets --locked -- -D warnings
+      - run: cargo test -q --manifest-path crates/check-splinify/Cargo.toml --locked
+      - name: Reports match committed data
+        run: git diff --exit-code --stat -- reports/
+      - name: Line coverage at least 90%
+        run: |
+          set -o pipefail # tee must not hide a failure
+          cargo llvm-cov -q --manifest-path crates/check-splinify/Cargo.toml --locked --summary-only --fail-under-lines 90 | tee coverage.txt
+          { echo '## Coverage of check-splinify'; echo '```'; tail -n 5 coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          rm coverage.txt
+      - name: No orphan .rs files (compared with compiler dep-info)
+        run: python3 scripts/check_orphans.py crates/check-splinify
 
   mutants:
     # Rule (docs/guardrails.md): no surviving mutant in changed code, except

@@ -4,6 +4,10 @@ members = ["crates/harness", "crates/check-anofox-statistics", "crates/check-apo
     "crates/check-scirs2-integrate", "crates/check-scirs2-interpolate", "crates/check-scirs2-stats", "crates/check-statrs",
     "crates/check-statrs-fix", "crates/check-statskit", "crates/check-special", "crates/check-spec-math", "crates/check-u-numflow", "crates/check-welch-sde", "crates/check-windowfunctions", "crates/check-xsf", "crates/integrands",
     "crates/butterworth-fix", "crates/find-peaks-fix", "crates/puruspe-fix", "crates/sci-rs-fix", "crates/scirs2-signal-fix", "crates/scirs2-stats-fix", "crates/statrs-fix", "crates/welch-sde-fix", "crates/windowfunctions-fix"]
+# Crates with a workspace and a Cargo.lock of their own, each built and tested by its own
+# CI job and weekly job (scripts/outside.py): splinify compiles Fortran, and nobody who
+# builds this workspace should need gfortran (question 13 in docs/status.md).
+exclude = ["crates/check-splinify"]
 
 [workspace.package]
 edition = "2024"

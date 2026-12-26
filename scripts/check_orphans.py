@@ -6,13 +6,18 @@ cargo reports for a workspace package has a dep-info file (target/.../deps/
 <name>-<hash>.d) listing the sources rustc read. Only artifacts from this run
 are used, so stale dep-info from earlier builds cannot hide an orphan.
 
-Usage: scripts/check_orphans.py   (from the repository root)
+A crate outside the workspace (outside.py) is not built here: it is left out, and its
+own CI job runs this script on it, with its directory as the argument.
+
+Usage: scripts/check_orphans.py [CRATE_DIR]   (from the repository root)
 """
 
 import json
 import subprocess
 import sys
 from pathlib import Path
+
+from outside import outside
 
 BUILDS = (
     ["cargo", "build", "-q", "--locked", "--workspace", "--all-targets"],
@@ -54,14 +59,20 @@ def compiled_sources(root: Path) -> set[Path]:
     return sources
 
 
-def orphans(root: Path, compiled: set[Path]) -> list[Path]:
-    present = {p.resolve() for p in (root / "crates").rglob("*.rs") if "target" not in p.parts}
-    return sorted(present - compiled)
+def orphans(directory: Path, compiled: set[Path], left_out: list[Path]) -> list[Path]:
+    """The .rs files under `directory`, but not under `left_out`, that were not compiled."""
+    present = {p.resolve() for p in directory.rglob("*.rs") if "target" not in p.parts}
+    skipped = [d.resolve() for d in left_out]
+    return sorted(p for p in present - compiled if not any(d in p.parents for d in skipped))
 
 
-def main() -> int:
+def main(argv: list[str]) -> int:
     root = Path(__file__).resolve().parent.parent
-    found = orphans(root, compiled_sources(root))
+    if argv:
+        found = orphans(root / argv[0], compiled_sources(root / argv[0]), [])
+    else:
+        found = orphans(root / "crates", compiled_sources(root), [root / d for d in outside(root)])
+        print(f"left to their own CI jobs: {', '.join(outside(root)) or 'none'}")
     for p in found:
         print(f"orphan (not compiled): {p.relative_to(root)}")
     print(f"orphan check: {len(found)} orphan file(s)")
@@ -69,4 +80,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
