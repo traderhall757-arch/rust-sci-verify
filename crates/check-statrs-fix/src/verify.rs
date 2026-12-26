@@ -2,18 +2,19 @@
 //! originals it replaces.
 
 use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
-use nalgebra::{Cholesky, DMatrix, DVector};
+use nalgebra::{Cholesky, DMatrix, DVector, SVector};
 // statrs's `DiscreteCDF` for the statrs originals; the fix crate's own
 // `DiscreteCDF` (whose default `inverse_cdf` patch 0005 replaces) for its
 // discrete distributions.
 use statrs::distribution::{Continuous as _, ContinuousCDF, Discrete as _, DiscreteCDF as _};
-use statrs::statistics::Distribution as _;
+use statrs::statistics::{Distribution as _, VarianceN as _};
 // The same holds for `ContinuousCDF` since part 126, for the distributions that it copies.
 use statrs_fix::distribution::{
     Bernoulli, Beta, Binomial, Cauchy, Chi, ChiSquared, ContinuousCDF as FixedCDF, Dirac,
-    DiscreteCDF, DiscreteUniform, Erlang, Exp, FisherSnedecor, Gamma, Gumbel, Hypergeometric,
-    InverseGamma, Laplace, Levy, LogNormal, MultivariateNormal, MultivariateStudent,
-    NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Triangular, Uniform, Weibull, normal,
+    Dirichlet, DiscreteCDF, DiscreteUniform, Erlang, Exp, FisherSnedecor, Gamma, Gumbel,
+    Hypergeometric, InverseGamma, Laplace, Levy, LogNormal, MultivariateNormal,
+    MultivariateStudent, NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Triangular, Uniform,
+    Weibull, normal,
 };
 use statrs_fix::function::{beta, erf, factorial, gamma, logistic};
 use statrs_fix::statistics::{Accumulate as _, OnlineSkewness, Statistics as _};
@@ -116,7 +117,7 @@ fn inverse_gamma(a: f64) -> InverseGamma {
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "`k` is a whole number from 1 to 1e4 in the data"
+    reason = "`k` is a whole number from 1 to 1e15 in the data"
 )]
 fn chi(k: f64) -> Chi {
     assert!(
@@ -263,17 +264,27 @@ fn t_moment(p: &harness::Point, sd: impl Fn(&StudentsT) -> Option<f64>) -> Outco
 /// `x`, the mean and the covariance matrix of a multivariate normal point: `repeats` independent
 /// copies of its block.
 fn mvn_inputs(p: &harness::Point) -> (DVector<f64>, DVector<f64>, DMatrix<f64>) {
+    block_inputs(p, "mean", "cov")
+}
+
+/// `x` and the inputs called `center` and `matrix` of a multivariate point: `repeats` independent
+/// copies of its block.
+fn block_inputs(
+    p: &harness::Point,
+    center: &str,
+    matrix: &str,
+) -> (DVector<f64>, DVector<f64>, DMatrix<f64>) {
     let repeats = usize::try_from(count(p.scalar("repeats"))).expect("at most 400");
     let block = p.inputs["x"].len();
     let whole = |name: &str| DVector::from_vec(p.inputs[name].repeat(repeats));
     let cov = DMatrix::from_fn(block * repeats, block * repeats, |i, j| {
         if i / block == j / block {
-            p.inputs["cov"][i % block * block + j % block]
+            p.inputs[matrix][i % block * block + j % block]
         } else {
             0.0
         }
     });
-    (whole("x"), whole("mean"), cov)
+    (whole("x"), whole(center), cov)
 }
 
 /// The accumulator over the values `x`.
@@ -311,6 +322,23 @@ fn ttest_from_moments(p: &harness::Point) -> Outcome {
 fn geometric_mean(p: &harness::Point) -> Outcome {
     let repeats = usize::try_from(count(p.scalar("repeats"))).expect("at most 1e6");
     Outcome::scalar(p.inputs["x"].repeat(repeats).geometric_mean())
+}
+
+/// The harmonic mean of the point's pattern repeated as often as it says.
+fn harmonic_mean(p: &harness::Point) -> Outcome {
+    let repeats = usize::try_from(count(p.scalar("repeats"))).expect("at most 1e6");
+    Outcome::scalar(p.inputs["x"].repeat(repeats).harmonic_mean())
+}
+
+/// The variance of the multivariate t distribution in one dimension, for a `t_moment` point of
+/// order 2 with location 0. The shape matrix holds the square of the scale.
+fn mvt_variance(p: &harness::Point) -> Outcome {
+    let scale = p.scalar("scale");
+    let d = MultivariateStudent::new(vec![0.0], vec![scale * scale], p.scalar("df"));
+    match d.expect("valid parameters").variance() {
+        Some(v) => Outcome::scalar(v[(0, 0)]),
+        None => Outcome::Error("None".to_string()),
+    }
 }
 
 /// The beta distribution with shapes `a` and `b`.
@@ -381,6 +409,23 @@ fn whole(x: f64) -> i64 {
 )]
 fn quantile<K: Into<i128>>(k: K) -> f64 {
     k.into() as f64
+}
+
+/// The points of `t_moment` that a variance alone gives: order 2 and location 0. The report
+/// counts only these, and its grid line says so.
+fn second_moments_at_zero() -> Dataset {
+    let mut data =
+        Dataset::load(&workspace_root(), "t_moment").unwrap_or_else(|e| panic!("t_moment: {e}"));
+    data.points
+        .retain(|p| p.inputs["order"] == [2.0] && p.inputs["loc"] == [0.0]);
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points of the t_moment grid with order 2 and location 0, {} of its points. The full \
+         grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
 }
 
 /// The points of a gamma dataset whose shape `a` is a whole number, the shapes
@@ -1577,6 +1622,73 @@ fn statrs_fix_matches_reference() {
             expected: &[],
         }
         .run(|p| dog.time(|| Outcome::scalar(dirac(p.scalar("v")).inverse_cdf(p.scalar("p"))))),
+        // Part 126 (section 12 of the patch): more densities, a variance and the harmonic mean.
+        Check {
+            function: "statrs_fix::distribution::Exp::pdf",
+            dataset: "expon_pdf",
+            expected: &[],
+        }
+        .run(|p| {
+            let d = Exp::new(p.scalar("rate")).expect("valid parameters");
+            dog.time(|| Outcome::scalar(d.pdf(p.scalar("x"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::InverseGamma::pdf",
+            dataset: "invgamma_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(inverse_gamma(p.scalar("a")).pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Chi::pdf",
+            dataset: "chi_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(chi(p.scalar("k")).pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::FisherSnedecor::pdf",
+            dataset: "f_pdf",
+            expected: &[],
+        }
+        .run(|p| {
+            let d = fisher_snedecor(p.scalar("d1"), p.scalar("d2"));
+            dog.time(|| Outcome::scalar(d.pdf(p.scalar("x"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::Dirichlet::ln_pdf",
+            dataset: "dirichlet_logpdf",
+            expected: &[],
+        }
+        .run(|p| {
+            let d = Dirichlet::new(p.inputs["alpha"].clone()).expect("valid parameters");
+            let x = DVector::from_vec(p.inputs["x"].clone());
+            dog.time(|| Outcome::scalar(d.ln_pdf(&x)))
+        }),
+        Check {
+            function: "statrs_fix::distribution::MultivariateStudent::ln_pdf",
+            dataset: "multivariate_t_logpdf",
+            expected: &[],
+        }
+        .run(|p| {
+            let (x, location, scale) = block_inputs(p, "loc", "shape");
+            dog.time(|| {
+                match MultivariateStudent::new_from_nalgebra(location, scale, p.scalar("df")) {
+                    Ok(d) => Outcome::scalar(d.ln_pdf(&x)),
+                    Err(e) => Outcome::Error(e.to_string()),
+                }
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::MultivariateStudent::variance",
+            dataset: "t_moment",
+            expected: &[],
+        }
+        .run_on(second_moments_at_zero(), |p| dog.time(|| mvt_variance(p))),
+        Check {
+            function: "statrs_fix::statistics::Statistics::harmonic_mean",
+            dataset: "hmean",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| harmonic_mean(p))),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -1608,6 +1720,9 @@ fn statrs_fix_matches_reference() {
         3e-16, 0.0, 3e-16, 3e-16, 7e-14, 2e-15, 3e-16, 7e-16, 3e-16, 6e-14, 3e-16, 6e-16, 3e-16,
         3e-16, 4e-16, 4e-16, 4e-16, 4e-16, 7e-14, 3e-16, 2e-15, 3e-16, 3e-16, 6e-16, 3e-16, 3e-16,
         0.0, 6e-14, 3e-14, 9e-16, 0.0,
+        // Section 12 of the patch: the densities of Exp, InverseGamma, Chi, FisherSnedecor,
+        // Dirichlet and the multivariate t, the variance of the last, the harmonic mean.
+        5e-16, 7e-14, 1.2e-13, 8e-14, 8e-15, 7e-16, 3e-16, 3e-16,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -5060,7 +5175,7 @@ fn multivariate_constructors_agree_with_statrs() {
         MultivariateNormal::new_from_cholesky(mean.clone(), chol).expect("valid"),
         MultivariateNormal::new_from_nalgebra(mean, cov).expect("valid")
     );
-    // Finite degrees of freedom: statrs's density, bit for bit.
+    // Finite degrees of freedom: statrs's density, to a few ulps.
     for freedom in [0.5, 1.0, 3.0, 40.0] {
         for x in [[0.0, 0.0], [1.0, -2.0], [30.0, 0.5]] {
             let parameters = || (vec![0.5, -1.0], vec![2.0, 0.5, 0.5, 1.0], freedom);
@@ -5069,10 +5184,1582 @@ fn multivariate_constructors_agree_with_statrs() {
             let (location, scale, freedom) = parameters();
             let old = UpStudent::new(location, scale, freedom).expect("valid");
             let x = DVector::from_vec(x.to_vec());
-            assert_eq!(new.pdf(&x).to_bits(), old.pdf(&x).to_bits());
-            assert_eq!(new.ln_pdf(&x).to_bits(), old.ln_pdf(&x).to_bits());
+            assert_close("pdf", new.pdf(&x), old.pdf(&x), 2e-14);
+            assert_close("ln_pdf", new.ln_pdf(&x), old.ln_pdf(&x), 2e-14);
         }
     }
     let infinite = MultivariateNormal::new(vec![0.0; 2], vec![inf, 0.0, 0.0, inf]);
     assert!(infinite.is_ok(), "infinite variances are allowed");
+}
+
+/// A density and its logarithm within `tolerances`: the density relative to the smallest normal
+/// double below it (conventions.md), the logarithm absolute below 1.
+fn assert_density(label: &str, got: (f64, f64), want: (f64, f64), tolerances: (f64, f64)) {
+    let near = |got: f64, want: f64, error: f64| {
+        got.to_bits() == want.to_bits() || (got - want).abs() <= error
+    };
+    let ((pdf, ln_pdf), (want_pdf, want_ln)) = (got, want);
+    assert!(
+        near(
+            pdf,
+            want_pdf,
+            tolerances.0 * want_pdf.max(f64::MIN_POSITIVE)
+        ),
+        "{label}: pdf {pdf:e}, not {want_pdf:e}"
+    );
+    assert!(
+        near(ln_pdf, want_ln, tolerances.1 * want_ln.abs().max(1.0)),
+        "{label}: ln_pdf {ln_pdf:e}, not {want_ln:e}"
+    );
+}
+
+/// The densities of `Exp`, `InverseGamma`, `Chi` and `FisherSnedecor` (part 126) beyond the
+/// reference grid: other scales, parameters that are no round numbers and every branch. True
+/// values from the datasets' formulas (mpmath at 400 digits); each row ends with the errors
+/// allowed, about twice the ones found.
+#[test]
+fn more_densities_beyond_the_grid() {
+    let dog = Watchdog::start("more_densities_beyond_the_grid");
+    let check = |label: String, density: &dyn Fn() -> (f64, f64), want, tolerances| {
+        assert_density(&label, dog.time(density), want, tolerances);
+    };
+    for (rate, x, pdf, ln_pdf, error, ln_error) in [
+        (
+            100000.0,
+            0.0072,
+            2.032230802424333e-308,
+            -708.4870745350297,
+            4.6e-16,
+            3.0e-16,
+        ),
+        (
+            1e16,
+            7.45e-14,
+            2.8223507304719906e-308,
+            -708.1586385120952,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1e100,
+            7.6e-98,
+            8.63363637721323e-231,
+            -529.7414907005955,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1e300,
+            1.3e-297,
+            2.613205272531567e-265,
+            -609.2244721017864,
+            7.6e-16,
+            3.0e-16,
+        ),
+        (
+            0.3,
+            7.0,
+            0.036736928475894576,
+            -3.303972804325936,
+            4.0e-16,
+            3.2e-16,
+        ),
+        (3.0, 0.0, 3.0, 1.0986122886681098, 4.0e-16, 3.0e-16),
+        (
+            7.0,
+            99.0,
+            7.568713760486386e-301,
+            -691.0540898509447,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1e300,
+            7.61e-298,
+            3.1761373257266345e-31,
+            -70.22447210178638,
+            9.2e-16,
+            1.9e-15,
+        ),
+        (
+            1.7e308,
+            1e-310,
+            1.6713442638793464e308,
+            709.7098368932283,
+            4.0e-16,
+            3.0e-16,
+        ),
+    ] {
+        let d = Exp::new(rate).expect("valid parameters");
+        let density = || (d.pdf(x), d.ln_pdf(x));
+        let label = format!("Exp({rate}) at {x}");
+        check(label, &density, (pdf, ln_pdf), (error, ln_error));
+    }
+    for (shape, rate, x, pdf, ln_pdf, error, ln_error) in [
+        (
+            150.0,
+            1.0,
+            0.006666666666666667,
+            732.4967127788224,
+            6.59645885320719,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            180.0,
+            180.0,
+            1.0,
+            5.349894974356185,
+            1.6770769297537647,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            180.0,
+            180.0,
+            1.13,
+            1.3016725421572888,
+            0.26365000843457287,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            10000.0,
+            3.0,
+            0.000297,
+            80923.47738864983,
+            11.301259263525067,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            10000000000.0,
+            0.7,
+            7.0001e-11,
+            205426576240007.03,
+            32.956109792784424,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1000000000000000.0,
+            1.3,
+            1.3000000401e-15,
+            6.030513886874843e21,
+            50.151119181686845,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            0.3,
+            1e-200,
+            1e-203,
+            1.347780207382183e-231,
+            -531.5986975333321,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1.0,
+            1e-200,
+            1e-160,
+            1e120,
+            276.3102111592855,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (0.01, 1.0, 0.001, 0.0, -997.62264704627, 4.0e-16, 3.0e-16),
+        (0.75, 1.0, 1e200, 0.0, -806.1080634993473, 4.0e-16, 3.0e-16),
+        (
+            1e-300,
+            2.0,
+            5.0,
+            1.3406400920712786e-301,
+            -692.7849658106478,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            3.0,
+            5e-324,
+            1e-100,
+            0.0,
+            -1312.9793257470856,
+            4.0e-16,
+            5.7e-16,
+        ),
+        (
+            37.3,
+            2.9,
+            0.0613,
+            12.653361525788306,
+            2.537922913136597,
+            4.3e-16,
+            3.0e-16,
+        ),
+        (
+            2.7,
+            3.1,
+            0.9,
+            0.6474942348597293,
+            -0.4346453891396201,
+            6.1e-16,
+            6.0e-16,
+        ),
+        (
+            6.2,
+            0.3,
+            0.004,
+            1.668417190421913e-21,
+            -47.84241156604992,
+            9.1e-16,
+            3.0e-16,
+        ),
+        (
+            523.7,
+            11.3,
+            0.0231,
+            120.15704750980711,
+            4.788799616390768,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1.0,
+            3.0,
+            0.7,
+            0.08426808203908408,
+            -2.4737521091687116,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (2.0, 1e200, 3e197, 0.0, -776.4229229612004, 4.0e-16, 3.0e-16),
+        (
+            88.8,
+            1e-140,
+            1.3e-142,
+            1.2067206587321784e142,
+            327.1549896861287,
+            4.4e-16,
+            3.0e-16,
+        ),
+        (
+            1000000.0,
+            3e-295,
+            2.9991e-301,
+            1.2716512168392261e303,
+            697.9235994039158,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1000000.0,
+            3e200,
+            3.0021e194,
+            1.0403559553978062e-192,
+            -442.05677493545716,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            100000000.0,
+            3e-310,
+            3.0002e-318,
+            f64::INFINITY,
+            739.1952113044418,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            0.3,
+            2.0,
+            3.0,
+            0.05065504325387696,
+            -2.9827164825853014,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            0.7,
+            1.0,
+            0.02,
+            1.1487663524523527e-19,
+            -43.61042813730382,
+            4.4e-16,
+            3.0e-16,
+        ),
+        (
+            1.0,
+            1e-310,
+            0.7,
+            2.0408163265306e-310,
+            -713.0880289402767,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1000000000000.0,
+            3e-300,
+            2.99994e-312,
+            1.8305796912450755e230,
+            530.1992040764947,
+            9.7e-14,
+            3.0e-16,
+        ),
+        (
+            1000000000000.0,
+            3e-300,
+            3.00007e-312,
+            7.995435066951318e198,
+            457.9907191750062,
+            3.8e-14,
+            3.0e-16,
+        ),
+        (
+            1000000.0,
+            3e-310,
+            2.9557e-316,
+            6.797124435425436e269,
+            621.3118896609993,
+            1.4e-13,
+            3.0e-16,
+        ),
+        (
+            1000000.0,
+            3e-310,
+            3.0451e-316,
+            1.0212318422865585e270,
+            621.7189846955356,
+            1.7e-14,
+            3.0e-16,
+        ),
+    ] {
+        let d = InverseGamma::new(shape, rate).expect("valid parameters");
+        let density = || (d.pdf(x), d.ln_pdf(x));
+        let label = format!("InverseGamma({shape}, {rate}) at {x}");
+        check(label, &density, (pdf, ln_pdf), (error, ln_error));
+    }
+    for (freedom, x, pdf, ln_pdf, error, ln_error) in [
+        (
+            1,
+            5e-324,
+            0.7978845608028654,
+            -0.22579135264472744,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1,
+            37.0,
+            4.240013103049211e-298,
+            -684.7257913526447,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1,
+            0.3,
+            0.7627756309210482,
+            -0.2707913526447274,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (2, 1e-160, 1e-160, -368.4136148790473, 9.4e-14, 3.1e-16),
+        (
+            2,
+            1.7,
+            0.40076833014496804,
+            -0.9143717489378296,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            3,
+            1e-120,
+            7.978845608028653e-241,
+            -552.8462136712157,
+            1.2e-13,
+            3.0e-16,
+        ),
+        (
+            3,
+            2.3,
+            0.29970005930614046,
+            -1.204973106774519,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            4,
+            0.9,
+            0.24311304755791394,
+            -1.4142287275334242,
+            4.7e-16,
+            4.3e-16,
+        ),
+        (
+            160,
+            38.6,
+            9.855324340545186e-213,
+            -488.1626129564007,
+            2.1e-14,
+            3.0e-16,
+        ),
+        (
+            160,
+            39.0,
+            9.232336746005227e-219,
+            -502.0434231806417,
+            2.0e-14,
+            3.0e-16,
+        ),
+        (
+            160,
+            12.6,
+            0.5644341827808457,
+            -0.5719314960237641,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            161,
+            12.7,
+            0.5630254887834919,
+            -0.5744303787171704,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            10000,
+            103.3,
+            1.1445116508928911e-05,
+            -11.377947424713883,
+            5.7e-16,
+            3.0e-16,
+        ),
+        (
+            1000000,
+            1001.7,
+            0.03135354046616485,
+            -3.4624280847497393,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1000000,
+            993.1,
+            1.0711929502212176e-21,
+            -48.28551401869931,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            10000000000,
+            100001.7,
+            0.03135550070127081,
+            -3.462365566329106,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1000000000000000,
+            31622777.9,
+            0.1045604475276869,
+            -2.257989929571209,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1000000000000000,
+            31622775.1,
+            0.0591653541845358,
+            -2.8274191417773964,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            7,
+            30.1,
+            7.238957075316178e-190,
+            -435.511690523218,
+            3.5e-15,
+            3.0e-16,
+        ),
+        (
+            57,
+            4.3,
+            2.6438271097343115e-06,
+            -12.84328302777459,
+            7.4e-15,
+            6.5e-16,
+        ),
+        (1, 1e200, 0.0, f64::NEG_INFINITY, 4.0e-16, 3.0e-16),
+        (
+            1000000000000000000,
+            1000000000.7,
+            0.34563740692905315,
+            -1.0623650102675712,
+            4.1e-16,
+            3.0e-16,
+        ),
+    ] {
+        let d = Chi::new(freedom).expect("valid parameters");
+        let density = || (d.pdf(x), d.ln_pdf(x));
+        let label = format!("Chi({freedom}) at {x}");
+        check(label, &density, (pdf, ln_pdf), (error, ln_error));
+    }
+    for (d1, d2, x, pdf, ln_pdf, error, ln_error) in [
+        (
+            150.0,
+            150.0,
+            1.0,
+            2.43894429321297,
+            0.8915652789618638,
+            4.6e-16,
+            3.8e-16,
+        ),
+        (
+            1000.0,
+            1000.0,
+            1.1,
+            1.8425628922550632,
+            0.6111574786942172,
+            7.0e-16,
+            6.7e-16,
+        ),
+        (
+            100000.0,
+            10.0,
+            0.3,
+            0.010333302539781116,
+            -4.572383343190723,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            100000.0,
+            100000.0,
+            1.01,
+            18.116366248898405,
+            2.896815742364107,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            10000000000.0,
+            10000000000.0,
+            1.00002,
+            12098.415241254896,
+            9.400829751210162,
+            5.2e-16,
+            3.0e-16,
+        ),
+        (
+            1000000000000000.0,
+            1000000000000000.0,
+            1.00000003,
+            5636661.168445797,
+            15.54480245676782,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1000000000000000.0,
+            30.0,
+            2.0,
+            0.04239083672127946,
+            -3.1608230551646144,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            30.0,
+            1000000000000000.0,
+            0.5,
+            0.16956334688511784,
+            -1.7745286940447236,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            30.0,
+            100.0,
+            1e-20,
+            3.4333849406447705e-273,
+            -627.3721837496641,
+            3.8e-14,
+            3.0e-16,
+        ),
+        (5.0, 10.0, 1e100, 0.0, -1374.0136923576897, 4.0e-16, 3.0e-16),
+        (
+            0.5,
+            0.5,
+            1e-300,
+            1.3483815029709485e224,
+            516.0779658171888,
+            1.8e-14,
+            3.0e-16,
+        ),
+        (1.0, 2.0, 1e300, 0.0, -1381.5510557964274, 4.0e-16, 3.0e-16),
+        (
+            1e-200,
+            3.0,
+            2.0,
+            2.5e-201,
+            -461.90331295992905,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            3.0,
+            1e-200,
+            0.5,
+            1e-200,
+            -460.51701859880916,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1e200,
+            1e200,
+            1.0,
+            1.9947114020071634e99,
+            228.64642358563995,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            2.0,
+            1e-300,
+            10000000000.0,
+            5e-311,
+            -714.4945260087142,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1e-300,
+            2.0,
+            1e-10,
+            4.9999999999999996e-291,
+            -668.4428241488332,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            2.7,
+            3.9,
+            0.77,
+            0.4167555210627721,
+            -0.8752555095379135,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            12.3,
+            47.1,
+            1.9,
+            0.14793763608531063,
+            -1.9109644718245509,
+            3.3e-15,
+            1.8e-15,
+        ),
+        (
+            47.1,
+            12.3,
+            0.31,
+            0.048563332629048446,
+            -3.024886505486742,
+            2.8e-15,
+            7.6e-16,
+        ),
+        (
+            733.1,
+            9131.7,
+            0.913,
+            2.045281023805049,
+            0.7155352000070774,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            9131.7,
+            733.1,
+            1.17,
+            0.11493303470007744,
+            -2.163405627181276,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            1300000.0,
+            21000.0,
+            1.021,
+            4.328485781959904,
+            1.465217776918361,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            21000.0,
+            1300000.0,
+            0.979,
+            4.106048552477199,
+            1.412461143289908,
+            4.1e-16,
+            3.0e-16,
+        ),
+        (
+            3300000000000.0,
+            770000000000.0,
+            1.0000021,
+            111986.97673894053,
+            11.626137864399688,
+            5.7e-16,
+            3.0e-16,
+        ),
+        (
+            0.7,
+            0.3,
+            4.1,
+            0.018509530112523122,
+            -3.9894695383200784,
+            6.1e-16,
+            3.0e-16,
+        ),
+        (
+            1.0,
+            1.0,
+            1.0,
+            0.15915494309189535,
+            -1.8378770664093456,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (2.0, 2.0, 3.0, 0.0625, -2.772588722239781, 4.9e-16, 3.0e-16),
+        (2.0, 3.0, 5e-324, 1.0, -1e-323, 9.6e-14, 9.6e-14),
+        (2.0, 0.4, 1e-310, 1.0, -6e-310, 1.1e-13, 1.1e-13),
+        (
+            3.0,
+            2.0,
+            1e-309,
+            8.714212528966695e-155,
+            -354.73573409730966,
+            6.1e-16,
+            3.0e-16,
+        ),
+        (
+            0.02,
+            3.0,
+            1e-320,
+            f64::INFINITY,
+            724.8097937533825,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            0.3,
+            2.0,
+            1.7e308,
+            0.0,
+            -1419.4536737864564,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            3.0,
+            0.02,
+            1e308,
+            7.9595601663e-314,
+            -720.9373454572694,
+            4.0e-16,
+            3.4e-16,
+        ),
+        (0.6, 0.4, 1.7e308, 0.0, -853.8007941678197, 4.0e-16, 3.0e-16),
+        (
+            100000.0,
+            100000.0,
+            1.21,
+            5.725419642861101e-196,
+            -449.5617623800159,
+            5.0e-16,
+            3.0e-16,
+        ),
+        (
+            100000.0,
+            300000.0,
+            0.88,
+            5.372748391947146e-129,
+            -295.35213741380664,
+            1.9e-15,
+            3.0e-16,
+        ),
+        (
+            300000.0,
+            100000.0,
+            1.13,
+            4.961193353688238e-118,
+            -270.10339466599737,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            13000000.0,
+            2100000.0,
+            1.031,
+            8.954351992009143e-180,
+            -412.2731770687352,
+            6.3e-16,
+            3.0e-16,
+        ),
+        (
+            13000000.0,
+            2100000.0,
+            0.9706,
+            3.4432376923727768e-174,
+            -399.41339396257666,
+            1.6e-15,
+            3.0e-16,
+        ),
+    ] {
+        let d = fisher_snedecor(d1, d2);
+        let density = || (d.pdf(x), d.ln_pdf(x));
+        let label = format!("FisherSnedecor({d1}, {d2}) at {x}");
+        check(label, &density, (pdf, ln_pdf), (error, ln_error));
+    }
+}
+
+/// The densities of `Dirichlet` and `MultivariateStudent` (part 126) beyond the reference grid,
+/// as [`more_densities_beyond_the_grid`].
+#[test]
+fn multivariate_densities_beyond_the_grid() {
+    let dog = Watchdog::start("multivariate_densities_beyond_the_grid");
+    for (alpha, x, pdf, ln_pdf, error, ln_error) in [
+        (
+            &[100000.0, 100000.0][..],
+            &[0.5, 0.5][..],
+            356.82437719980396,
+            5.87724372012036,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[10000000000.0, 30000000000.0][..],
+            &[0.25, 0.75][..],
+            184263.54638304876,
+            12.12412232910231,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1000000000000000.0, 1000000000000000.0][..],
+            &[0.5, 0.5][..],
+            35682482.32305542,
+            17.39017043509059,
+            6.1e-15,
+            3.2e-16,
+        ),
+        (
+            &[1000000.0, 1.0, 3000000.0][..],
+            &[0.25, 1e-09, 0.75][..],
+            7370541189.99238,
+            22.72075697192963,
+            1.9e-15,
+            3.0e-16,
+        ),
+        (
+            &[0.5, 0.25, 1e-300][..],
+            &[0.5, 0.25, 0.25][..],
+            3.051039054007253e-300,
+            -689.6600456921655,
+            5.3e-14,
+            3.0e-16,
+        ),
+        (
+            &[200.0, 180.0][..],
+            &[0.5, 0.5][..],
+            9.167713695441366,
+            2.2156879308025337,
+            6.8e-16,
+            3.0e-16,
+        ),
+        (
+            &[2.0, 3.0][..],
+            &[1e-300, 0.9999999999999999][..],
+            1.1999999999999998e-299,
+            -688.2906212484257,
+            5.3e-15,
+            3.0e-16,
+        ),
+        (
+            &[2.3, 0.7, 11.9][..],
+            &[0.15, 0.05, 0.8][..],
+            25.810898946714158,
+            3.250796842520125,
+            1.7e-15,
+            4.9e-16,
+        ),
+        (
+            &[733.1, 9131.7, 20.3][..],
+            &[0.0753, 0.9223, 0.0024][..],
+            78002.61528064522,
+            11.264497634348677,
+            7.6e-16,
+            3.0e-16,
+        ),
+        (
+            &[1300000.0, 21000.0, 330000.0, 7.1][..],
+            &[0.7861, 0.0132, 0.2, 0.0007][..],
+            0.0,
+            -1106.0324669301663,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[3300000000000.0, 770000000000.0][..],
+            &[0.81081, 0.18919][..],
+            335.1096809377741,
+            5.814457884023889,
+            1.3e-15,
+            3.7e-16,
+        ),
+        (
+            &[1.1, 1.2, 1.3, 1.4, 1.5][..],
+            &[0.1, 0.2, 0.3, 0.15, 0.25][..],
+            43.86187294303016,
+            3.7810454448374706,
+            4.9e-16,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 1.0, 2.0][..],
+            &[0.2, 0.3, 0.5][..],
+            3.0,
+            1.0986122886681098,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[100000.0, 100000.0][..],
+            &[0.53, 0.47][..],
+            8.431546596756013e-155,
+            -354.7687091954558,
+            1.2e-15,
+            3.0e-16,
+        ),
+        (
+            &[310000.0, 170000.0, 23000.0][..],
+            &[0.64, 0.32, 0.04][..],
+            1.4520959622403753e-285,
+            -655.863743499387,
+            5.3e-15,
+            3.0e-16,
+        ),
+        (
+            &[1300000.0, 2100000.0][..],
+            &[0.394, 0.606][..],
+            0.0,
+            -961.9845712111082,
+            4.0e-16,
+            3.0e-16,
+        ),
+    ] {
+        let d = Dirichlet::new(alpha.to_vec()).expect("valid parameters");
+        let x = DVector::from_row_slice(x);
+        let got = dog.time(|| (d.pdf(&x), d.ln_pdf(&x)));
+        let label = format!("{d:?}");
+        assert_density(&label, got, (pdf, ln_pdf), (error, ln_error));
+    }
+    for (scale, freedom, x, pdf, ln_pdf, error, ln_error) in [
+        (
+            &[1.0, 0.5, 0.5, 2.0][..],
+            1000000.0,
+            &[0.0, 0.0][..],
+            0.12030982838508354,
+            -2.1176849603770567,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 0.5, 0.5, 2.0][..],
+            10000000000.0,
+            &[0.5, -1.0][..],
+            0.06794114033915397,
+            -2.6891135318872608,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 0.5, 0.5, 2.0][..],
+            1000000000000000.0,
+            &[3.0, 4.0][..],
+            0.00022410424249206523,
+            -8.403399246091315,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 0.5, 0.5, 2.0][..],
+            0.001,
+            &[1.0, 1.0][..],
+            0.00010480937541216654,
+            -9.163367330038886,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 0.5, 0.5, 2.0][..],
+            2.5,
+            &[1e200, 10000000000.0][..],
+            0.0,
+            -2072.6830601417064,
+            4.0e-16,
+            3.7e-16,
+        ),
+        (
+            &[4.0][..],
+            1000000000000000.0,
+            &[1.0][..],
+            0.17603266338214968,
+            -1.7370857137646185,
+            7.4e-16,
+            4.4e-16,
+        ),
+        (
+            &[1.0][..],
+            3.0,
+            &[1e-200][..],
+            0.36755259694786135,
+            -1.0008888496235098,
+            4.0e-16,
+            3.6e-16,
+        ),
+        (
+            &[1.0][..],
+            1e-18,
+            &[2.0][..],
+            2.5e-19,
+            -42.832826035012715,
+            2.5e-15,
+            3.0e-16,
+        ),
+        (
+            &[1.0][..],
+            1e-300,
+            &[1e100][..],
+            0.0,
+            -921.7271843781782,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1.0][..],
+            1e-300,
+            &[3.0][..],
+            1.6666666666666667e-301,
+            -692.5672873674417,
+            3.2e-14,
+            3.0e-16,
+        ),
+        (
+            &[1e-200, 5e-201, 5e-201, 2e-200][..],
+            4.0,
+            &[1e-101, 2e-101][..],
+            1.1827072251341712e199,
+            458.3822395750882,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 0.5, 0.25, 0.5, 1.0, 0.5, 0.25, 0.5, 1.0][..],
+            10000000000.0,
+            &[0.1, 0.2, 0.3][..],
+            0.0807982320900833,
+            -2.5158001937676864,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 0.5, 0.25, 0.5, 1.0, 0.5, 0.25, 0.5, 1.0][..],
+            0.1,
+            &[1.0, 2.0, 3.0][..],
+            0.0003005747429076051,
+            -8.109814106438924,
+            1.9e-15,
+            3.0e-16,
+        ),
+        (
+            &[4.0, 2.0, -1.0, 2.0, 5.0, 0.5, -1.0, 0.5, 3.0][..],
+            3.7,
+            &[0.5, -1.0, 2.0][..],
+            0.0017789731883206621,
+            -6.331718941620183,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[4.0, 2.0, -1.0, 2.0, 5.0, 0.5, -1.0, 0.5, 3.0][..],
+            41.3,
+            &[7.5, -9.0, 2.0][..],
+            1.1988627187133255e-12,
+            -27.449647742924363,
+            4.1e-15,
+            3.0e-16,
+        ),
+        (
+            &[4.0, 2.0, -1.0, 2.0, 5.0, 0.5, -1.0, 0.5, 3.0][..],
+            20011.7,
+            &[0.5, -1.0, 2.0][..],
+            0.002438984130969654,
+            -6.016173666137026,
+            9.7e-16,
+            3.0e-16,
+        ),
+        (
+            &[
+                2.0, 0.3, 0.3, 0.3, 0.3, 2.0, 0.3, 0.3, 0.3, 0.3, 2.0, 0.3, 0.3, 0.3, 0.3, 2.0,
+            ][..],
+            5.3,
+            &[0.3, -0.7, 1.1, 2.9][..],
+            0.00038281056960679985,
+            -7.86797028746363,
+            2.5e-15,
+            3.6e-16,
+        ),
+        (
+            &[
+                2.0, 0.3, 0.3, 0.3, 0.3, 2.0, 0.3, 0.3, 0.3, 0.3, 2.0, 0.3, 0.3, 0.3, 0.3, 2.0,
+            ][..],
+            811.9,
+            &[0.3, -0.7, 1.1, 2.9][..],
+            0.0004946102259076201,
+            -7.6117405279842965,
+            1.4e-15,
+            3.5e-16,
+        ),
+        (
+            &[
+                2.0, 0.3, 0.3, 0.3, 0.3, 0.3, 2.0, 0.3, 0.3, 0.3, 0.3, 0.3, 2.0, 0.3, 0.3, 0.3,
+                0.3, 0.3, 2.0, 0.3, 0.3, 0.3, 0.3, 0.3, 2.0,
+            ][..],
+            0.9,
+            &[0.3, -0.7, 1.1, 2.9, 0.2][..],
+            4.872927150106029e-05,
+            -9.929230650921813,
+            8.5e-16,
+            3.0e-16,
+        ),
+        (
+            &[
+                2.0, 0.3, 0.3, 0.3, 0.3, 0.3, 2.0, 0.3, 0.3, 0.3, 0.3, 0.3, 2.0, 0.3, 0.3, 0.3,
+                0.3, 0.3, 2.0, 0.3, 0.3, 0.3, 0.3, 0.3, 2.0,
+            ][..],
+            12.7,
+            &[0.3, -0.7, 1.1, 2.9, 0.2][..],
+            0.00012095569100714188,
+            -9.020086269455094,
+            3.6e-15,
+            3.0e-16,
+        ),
+        (
+            &[
+                2.0, 0.3, 0.3, 0.3, 0.3, 0.3, 2.0, 0.3, 0.3, 0.3, 0.3, 0.3, 2.0, 0.3, 0.3, 0.3,
+                0.3, 0.3, 2.0, 0.3, 0.3, 0.3, 0.3, 0.3, 2.0,
+            ][..],
+            100000000.0,
+            &[0.3, -0.7, 1.1, 2.9, 0.2][..],
+            0.00014322015887224698,
+            -8.85112753909796,
+            9.3e-16,
+            3.0e-16,
+        ),
+        (
+            &[3.0][..],
+            1.0,
+            &[1e160][..],
+            5.514e-321,
+            -737.42265349961,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1e-300][..],
+            2.0,
+            &[1e-150][..],
+            1.9245008972987526e149,
+            343.7398455161047,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 0.5, 0.5, 2.0][..],
+            1e308,
+            &[1.0, 2.0][..],
+            0.03836759318252469,
+            -3.2605421032341995,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 0.5, 0.25, 0.5, 1.0, 0.5, 0.25, 0.5, 1.0][..],
+            100.1,
+            &[1000.0, 30.0, -400.0][..],
+            2.0724521314192285e-217,
+            -498.93223266897064,
+            5.6e-14,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 0.5, 0.25, 0.5, 1.0, 0.5, 0.25, 0.5, 1.0][..],
+            57.3,
+            &[10000.0, 2.0, 1.0][..],
+            9.492049285210683e-194,
+            -444.45105350999546,
+            1.8e-14,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 0.5, 0.5, 2.0][..],
+            3.0,
+            &[1e200, 1e200][..],
+            0.0,
+            -2302.290075714314,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 0.0, 0.0, 1.0][..],
+            2.5,
+            &[1e-200, 2e-200][..],
+            0.15915494309189535,
+            -1.8378770664093456,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ][..],
+            1e-310,
+            &[1.0, 2.0, 3.0, 4.0][..],
+            5.628954645e-315,
+            -723.5863805437373,
+            4.0e-16,
+            5.2e-16,
+        ),
+        (
+            &[
+                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ][..],
+            1e-310,
+            &[1.0, 2.0, 3.0, 4.0, 5.0][..],
+            1.6936544e-316,
+            -727.0900008159458,
+            4.0e-16,
+            5.3e-16,
+        ),
+        (
+            &[
+                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 1.0,
+            ][..],
+            1e-320,
+            &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0][..],
+            0.0,
+            -753.7940090680727,
+            4.0e-16,
+            5.9e-16,
+        ),
+        (
+            &[1.0][..],
+            1e-310,
+            &[3.0][..],
+            1.6666666666666e-311,
+            -715.5931382973822,
+            4.0e-16,
+            3.0e-16,
+        ),
+        (
+            &[1.0][..],
+            100.1,
+            &[1000.0][..],
+            2.6276686818160507e-203,
+            -466.45867685748505,
+            3.4e-14,
+            3.0e-16,
+        ),
+        (
+            &[1.0, 0.0, 0.0, 1.0][..],
+            1e-300,
+            &[1e-150, 2e-150][..],
+            0.026525823848649224,
+            -3.6296365356374003,
+            4.7e-16,
+            3.0e-16,
+        ),
+    ] {
+        let d = MultivariateStudent::new(vec![0.0; x.len()], scale.to_vec(), freedom)
+            .expect("valid parameters");
+        let x = DVector::from_row_slice(x);
+        let got = dog.time(|| (d.pdf(&x), d.ln_pdf(&x)));
+        let label = format!("{d:?}");
+        assert_density(&label, got, (pdf, ln_pdf), (error, ln_error));
+    }
+    // Many independent variables of one variance, all at the same x.
+    for (dim, variance, freedom, x, pdf, ln_pdf, error, ln_error) in [
+        (
+            60,
+            1.0,
+            1.7,
+            0.5,
+            5.1935129359962745e-21,
+            -46.706876618387234,
+            1.9e-14,
+            6.4e-16,
+        ),
+        (
+            61,
+            1.0,
+            1.7,
+            0.5,
+            2.489357098954997e-21,
+            -47.44226246892671,
+            6.3e-16,
+            3.0e-16,
+        ),
+        (
+            100,
+            0.0001,
+            4.0,
+            0.01,
+            4.48268015997277e137,
+            316.95437885772486,
+            7.4e-15,
+            3.0e-16,
+        ),
+        (
+            101,
+            0.0001,
+            3.3,
+            0.01,
+            9.753619322495564e138,
+            320.0343812618694,
+            5.6e-15,
+            3.0e-16,
+        ),
+        (
+            180,
+            1.0,
+            10000000.0,
+            0.1,
+            5.933182149870719e-73,
+            -166.30815110061891,
+            6.1e-15,
+            3.0e-16,
+        ),
+        (
+            150,
+            100.0,
+            2.5,
+            3.0,
+            2.0136946215243492e-169,
+            -388.43690956103694,
+            7.4e-15,
+            3.1e-16,
+        ),
+        (
+            33,
+            1.0,
+            3e-304,
+            0.2,
+            4.998224087161695e-302,
+            -693.7716154174276,
+            4.7e-12,
+            9.0e-15,
+        ),
+    ] {
+        let scale = DMatrix::from_diagonal_element(dim, dim, variance);
+        let d = MultivariateStudent::new_from_nalgebra(DVector::zeros(dim), scale, freedom)
+            .expect("valid parameters");
+        let x = DVector::from_element(dim, x);
+        let got = dog.time(|| (d.pdf(&x), d.ln_pdf(&x)));
+        let label = format!("{dim} variables of variance {variance}, freedom {freedom}");
+        assert_density(&label, got, (pdf, ln_pdf), (error, ln_error));
+    }
+    // nalgebra's fixed-size types, and a location: the same density.
+    let location = SVector::from([0.5, -1.0]);
+    let scale = nalgebra::Matrix2::new(1.0, 0.5, 0.5, 2.0);
+    let d = MultivariateStudent::new_from_nalgebra(location, scale, 1e10).expect("valid");
+    let x = SVector::from([1.0, -2.0]);
+    assert_density(
+        "fixed size",
+        (d.pdf(&x), d.ln_pdf(&x)),
+        (0.067_941_140_339_153_97, -2.689_113_531_887_260_8),
+        (4e-16, 4e-16),
+    );
+    let d = Dirichlet::new_from_nalgebra(SVector::from([200.0, 180.0])).expect("valid");
+    let x = SVector::from([0.5, 0.5]);
+    assert_density(
+        "fixed size",
+        (d.pdf(&x), d.ln_pdf(&x)),
+        (9.167_713_695_441_366, 2.215_687_930_802_533_7),
+        (7e-16, 4e-16),
+    );
+}
+
+/// What part 126 leaves as it was in these densities: the values at the ends of the support and
+/// outside it bit for bit, and those at ordinary numbers to within a few ulps.
+#[test]
+fn more_densities_agree_with_statrs() {
+    use statrs::distribution as up;
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+
+    macro_rules! agree {
+        ($name:ident, ($($arg:expr),*)) => {{
+            let fix = $name::new($($arg),*).expect("valid parameters");
+            let up = up::$name::new($($arg),*).expect("valid parameters");
+            let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
+            for x in [-inf, -1.0, -5e-324, -0.0, 0.0, inf] {
+                let (new, old) = ([fix.pdf(x), fix.ln_pdf(x)], [up.pdf(x), up.ln_pdf(x)]);
+                let equal = same(new[0], old[0]) && same(new[1], old[1]);
+                assert!(equal, "{fix:?} at {x}: {new:?}, not {old:?}");
+            }
+            assert!(fix.pdf(nan).is_nan() && fix.ln_pdf(nan).is_nan(), "{fix:?} at NaN");
+            for x in [0.2, 0.9, 1.0, 1.3, 4.0] {
+                let want = (up.pdf(x), up.ln_pdf(x));
+                let label = format!("{fix:?} at {x}");
+                // statrs's own `ln_gamma` costs up to 1e-13 here.
+                assert_density(&label, (fix.pdf(x), fix.ln_pdf(x)), want, (2e-13, 2e-13));
+            }
+        }};
+    }
+    for rate in [0.3, 1.0, 7.0] {
+        agree!(Exp, (rate));
+    }
+    for (a, b) in [(0.4, 1.0), (1.0, 1.0), (3.7, 2.1), (12.0, 9.0)] {
+        agree!(InverseGamma, (a, b));
+        agree!(FisherSnedecor, (a, b));
+    }
+    for k in [1, 2, 3, 9] {
+        agree!(Chi, (k));
+    }
+}
+
+/// The constructor of `Dirichlet` and what its density refuses: statrs's errors and panics.
+#[test]
+fn dirichlet_agrees_with_statrs() {
+    use statrs::distribution::Dirichlet as Up;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    for alpha in [
+        vec![],
+        vec![1.0],
+        vec![1.0, 0.0],
+        vec![1.0, -2.0],
+        vec![1.0, f64::NAN],
+        vec![f64::INFINITY, 1.0],
+    ] {
+        let (new, old) = (Dirichlet::new(alpha.clone()), Up::new(alpha));
+        assert_eq!(new.expect_err("invalid"), old.expect_err("invalid"));
+    }
+    let alpha = vec![1.5, 2.0, 0.7];
+    let new = Dirichlet::new(alpha.clone()).expect("valid");
+    let old = Up::new(alpha).expect("valid");
+    for x in [
+        &[0.2, 0.3, 0.5][..],
+        &[0.2, 0.300_05, 0.5],
+        &[0.98, 0.01, 0.01],
+    ] {
+        let x = DVector::from_row_slice(x);
+        let want = (old.pdf(&x), old.ln_pdf(&x));
+        assert_density(
+            "ordinary numbers",
+            (new.pdf(&x), new.ln_pdf(&x)),
+            want,
+            (2e-14, 2e-14),
+        );
+    }
+    // Another length, values outside (0, 1), and a sum that is not 1.
+    for x in [
+        &[0.5, 0.5][..],
+        &[0.0, 0.5, 0.5],
+        &[1.0, 0.5, 0.5],
+        &[-0.5, 1.0, 0.5],
+        &[0.2, 0.301, 0.5],
+        &[0.2, 0.299, 0.5],
+    ] {
+        let x = DVector::from_row_slice(x);
+        for refused in [
+            catch_unwind(AssertUnwindSafe(|| new.ln_pdf(&x))),
+            catch_unwind(AssertUnwindSafe(|| new.pdf(&x))),
+            catch_unwind(AssertUnwindSafe(|| old.ln_pdf(&x))),
+        ] {
+            assert!(refused.is_err(), "{x}: {refused:?}");
+        }
+    }
+}
+
+/// The variance of the multivariate t distribution (part 126) at both ends of the range.
+#[test]
+fn multivariate_t_variance_beyond_the_grid() {
+    let variance = |scale: f64, freedom: f64| {
+        let cov = vec![scale, 0.0, 0.0, scale / 4.0];
+        let d = MultivariateStudent::new(vec![0.0; 2], cov, freedom).expect("valid parameters");
+        d.variance().map(|v| (v[(0, 0)], v[(0, 1)], v[(1, 1)]))
+    };
+    for (scale, freedom, want) in [
+        (1.0, 5.0, 1.666_666_666_666_666_7),
+        (1.0, f64::INFINITY, 1.0),
+        (3.0, f64::MAX, 3.0),
+        (1e300, 1e10, 1.000_000_000_2e300),
+        (1e300, 3.0, 3e300),
+        (1e-300, 1e10, 1.000_000_000_2e-300),
+    ] {
+        let label = format!("scale {scale:e}, freedom {freedom:e}");
+        let (first, covariance, second) = variance(scale, freedom).expect("freedom > 2");
+        assert_close(&label, first, want, 4e-16);
+        assert_close(&label, second, want / 4.0, 4e-16);
+        assert_eq!(covariance.to_bits(), 0);
+    }
+    assert_eq!((variance(1.0, 2.0), variance(1.0, 0.5)), (None, None));
+}
+
+/// The harmonic mean (part 126) of long samples, of sizes whose reciprocals overflow, and what
+/// it answers for data without one, as statrs.
+#[test]
+fn harmonic_mean_beyond_the_grid() {
+    for v in [3.0, 0.1, 1e300, 1e-300, 5e-324, f64::MIN_POSITIVE, f64::MAX] {
+        assert_close("equal values", vec![v; 200_000].harmonic_mean(), v, 3e-16);
+    }
+    for (x, want) in [
+        (&[1.0, 2.0, 4.0][..], 1.714_285_714_285_714_3),
+        (&[0.25, 3.0, 70.0], 0.690_032_858_707_557_5),
+        (&[1e-309, 2e-309], 1.333_333_333_333_333e-309),
+        (&[1e-300, 1e300], 2e-300),
+        (&[f64::MAX, 1.0], 2.0),
+        (&[0.999, 1.001, 1e-5], 2.999_940_001_139_978_6e-5),
+        (&[f64::INFINITY, 4.0], 8.0),
+    ] {
+        // A subnormal answer is right to its last place.
+        assert_close("sizes", x.harmonic_mean(), want, 4e-16 + 5e-324 / want);
+    }
+    for x in [
+        &[][..],
+        &[0.0, 3.0],
+        &[-0.0, 3.0],
+        &[3.0, -1.0],
+        &[f64::NAN, 1.0],
+        &[f64::INFINITY],
+        &[0.0, f64::INFINITY],
+    ] {
+        let (new, old) = (
+            x.harmonic_mean(),
+            statrs::statistics::Statistics::harmonic_mean(x),
+        );
+        assert!(
+            new.to_bits() == old.to_bits() || (new.is_nan() && old.is_nan()),
+            "{x:?}: {new:e}, not {old:e}"
+        );
+    }
 }

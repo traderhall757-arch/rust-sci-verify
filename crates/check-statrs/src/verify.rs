@@ -9,15 +9,15 @@ use statrs::density::DensityError;
 use statrs::density::kde::kde_pdf;
 use statrs::distribution::{
     Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, Continuous, ContinuousCDF,
-    Dirac, Discrete, DiscreteCDF, DiscreteUniform, Empirical, Erlang, Exp, FisherSnedecor, Gamma,
-    Geometric, Gumbel, Hypergeometric, InverseGamma, Laplace, Levy, LogNormal, Multinomial,
-    MultivariateNormal, NegativeBinomial, Normal, Pareto, Poisson, StudentsT, Triangular, Uniform,
-    Weibull,
+    Dirac, Dirichlet, Discrete, DiscreteCDF, DiscreteUniform, Empirical, Erlang, Exp,
+    FisherSnedecor, Gamma, Geometric, Gumbel, Hypergeometric, InverseGamma, Laplace, Levy,
+    LogNormal, Multinomial, MultivariateNormal, MultivariateStudent, NegativeBinomial, Normal,
+    Pareto, Poisson, StudentsT, Triangular, Uniform, Weibull,
 };
 use statrs::function::{beta, erf, factorial, gamma, logistic};
 use statrs::statistics::{
     Accumulate, Data, Distribution, Max, Min, OnlineSkewness, OrderStatistics, RankTieBreaker,
-    Statistics,
+    Statistics, VarianceN,
 };
 use statrs::stats_tests::anderson_darling::anderson_darling;
 use statrs::stats_tests::chisquare::chisquare;
@@ -93,19 +93,26 @@ fn raw_moment(p: &Point, d: &impl Distribution<f64>) -> Outcome {
     moment().map_or_else(|| Outcome::Error("None".to_string()), Outcome::scalar)
 }
 
-/// The log-density of `repeats` independent copies of the point's block.
-fn mvn_ln_pdf(p: &Point) -> Outcome {
+/// How often the point's block is repeated, and the matrix with the block `name` that often on
+/// its diagonal.
+fn block_diagonal(p: &Point, name: &str) -> (usize, Vec<f64>) {
     // At most 400 (the generator's grid).
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let repeats = p.scalar("repeats") as usize;
     let block = p.inputs["x"].len();
     let dim = block * repeats;
-    let mut cov = vec![0.0; dim * dim];
+    let mut matrix = vec![0.0; dim * dim];
     for (copy, i, j) in
         (0..repeats).flat_map(|c| (0..block * block).map(move |k| (c, k / block, k % block)))
     {
-        cov[(copy * block + i) * dim + copy * block + j] = p.inputs["cov"][i * block + j];
+        matrix[(copy * block + i) * dim + copy * block + j] = p.inputs[name][i * block + j];
     }
+    (repeats, matrix)
+}
+
+/// The log-density of `repeats` independent copies of the point's block.
+fn mvn_ln_pdf(p: &Point) -> Outcome {
+    let (repeats, cov) = block_diagonal(p, "cov");
     match MultivariateNormal::new(p.inputs["mean"].repeat(repeats), cov) {
         Ok(d) => {
             // The crate's own vector type, without naming nalgebra as a dependency.
@@ -136,6 +143,38 @@ fn chi_squared(a: f64) -> ChiSquared {
 /// data's parametrisation).
 fn inverse_gamma(a: f64) -> InverseGamma {
     InverseGamma::new(a, 1.0).expect("valid parameters")
+}
+
+/// The log-density of the multivariate t distribution of `repeats` copies of the point's block.
+fn mvt_ln_pdf(p: &Point) -> Outcome {
+    let (repeats, shape) = block_diagonal(p, "shape");
+    match MultivariateStudent::new(p.inputs["loc"].repeat(repeats), shape, p.scalar("df")) {
+        Ok(d) => {
+            let mut x = d.location().clone();
+            x.copy_from_slice(&p.inputs["x"].repeat(repeats));
+            Outcome::scalar(d.ln_pdf(&x))
+        }
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The log-density of the Dirichlet distribution with the point's parameters.
+fn dirichlet_ln_pdf(p: &Point) -> Outcome {
+    let d = Dirichlet::new(p.inputs["alpha"].clone()).expect("valid parameters");
+    let mut x = d.alpha().clone();
+    x.copy_from_slice(&p.inputs["x"]);
+    Outcome::scalar(d.ln_pdf(&x))
+}
+
+/// The variance of the multivariate t distribution in one dimension: the second moment of a
+/// `t_moment` point with location 0. The shape matrix holds the square of the scale.
+fn mvt_variance(p: &Point) -> Outcome {
+    let scale = p.scalar("scale");
+    let d = MultivariateStudent::new(vec![0.0], vec![scale * scale], p.scalar("df"));
+    match d.expect("valid parameters").variance() {
+        Some(v) => Outcome::scalar(v[(0, 0)]),
+        None => Outcome::Error("None".to_string()),
+    }
 }
 
 /// The chi distribution with `k` degrees of freedom (an integer in the data).
@@ -344,6 +383,23 @@ fn integer_shapes(name: &str) -> Dataset {
     data.header.points = data.points.len();
     data.header.grid = format!(
         "the whole-number shapes of the {name} grid (a = {shapes}), {} of its points. The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+/// The points of `t_moment` that a variance alone gives: order 2 and location 0. The report
+/// counts only these, and its grid line says so.
+fn second_moments_at_zero() -> Dataset {
+    let mut data =
+        Dataset::load(&workspace_root(), "t_moment").unwrap_or_else(|e| panic!("t_moment: {e}"));
+    data.points
+        .retain(|p| p.inputs["order"] == [2.0] && p.inputs["loc"] == [0.0]);
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points of the t_moment grid with order 2 and location 0, {} of its points. The full \
+         grid: {}",
         data.points.len(),
         data.header.grid
     );
@@ -570,6 +626,12 @@ fn online_skewness(p: &harness::Point) -> Outcome {
 fn geometric_mean(p: &harness::Point) -> Outcome {
     let repeats = usize::try_from(count(p.scalar("repeats"))).expect("at most 1e6");
     Outcome::scalar(p.inputs["x"].repeat(repeats).geometric_mean())
+}
+
+/// The harmonic mean of the point's pattern repeated as often as it says.
+fn harmonic_mean(p: &harness::Point) -> Outcome {
+    let repeats = usize::try_from(count(p.scalar("repeats"))).expect("at most 1e6");
+    Outcome::scalar(p.inputs["x"].repeat(repeats).harmonic_mean())
 }
 
 /// The ranks of `x` with the dataset's method code (`_RANK_METHODS` in
@@ -894,6 +956,75 @@ fn statrs_matches_reference() {
             }],
         }
         .run(mvn_ln_pdf),
+        Check {
+            function: "statrs::distribution::Exp::pdf",
+            dataset: "expon_pdf",
+            expected: &[Expected {
+                finding: "279-statrs-exp-pdf",
+                points: expected::EXP_PDF,
+            }],
+        }
+        .run(|p| {
+            let d = Exp::new(p.scalar("rate")).expect("valid parameters");
+            Outcome::scalar(d.pdf(p.scalar("x")))
+        }),
+        Check {
+            function: "statrs::distribution::InverseGamma::pdf",
+            dataset: "invgamma_pdf",
+            expected: &[Expected {
+                finding: "280-statrs-inverse-gamma-pdf",
+                points: expected::INVGAMMA_PDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(inverse_gamma(p.scalar("a")).pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Chi::pdf",
+            dataset: "chi_pdf",
+            expected: &[Expected {
+                finding: "281-statrs-chi-pdf",
+                points: expected::CHI_PDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(chi(p.scalar("k")).pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::FisherSnedecor::pdf",
+            dataset: "f_pdf",
+            expected: &[Expected {
+                finding: "282-statrs-fisher-snedecor-pdf",
+                points: expected::F_PDF,
+            }],
+        }
+        .run(|p| {
+            let d = fisher_snedecor(p.scalar("d1"), p.scalar("d2"));
+            Outcome::scalar(d.pdf(p.scalar("x")))
+        }),
+        Check {
+            function: "statrs::distribution::Dirichlet::ln_pdf",
+            dataset: "dirichlet_logpdf",
+            expected: &[Expected {
+                finding: "283-statrs-dirichlet-ln-pdf",
+                points: expected::DIRICHLET_LN_PDF,
+            }],
+        }
+        .run(dirichlet_ln_pdf),
+        Check {
+            function: "statrs::distribution::MultivariateStudent::ln_pdf",
+            dataset: "multivariate_t_logpdf",
+            expected: &[Expected {
+                finding: "284-statrs-multivariate-student-ln-pdf",
+                points: expected::MVT_LN_PDF,
+            }],
+        }
+        .run(mvt_ln_pdf),
+        Check {
+            function: "statrs::distribution::MultivariateStudent::variance",
+            dataset: "t_moment",
+            expected: &[Expected {
+                finding: "285-statrs-multivariate-student-variance",
+                points: expected::MVT_VARIANCE,
+            }],
+        }
+        .run_on(second_moments_at_zero(), mvt_variance),
         Check {
             function: "statrs::distribution::Normal::pdf",
             dataset: "norm_pdf",
@@ -2038,6 +2169,15 @@ fn statrs_matches_reference() {
             }],
         }
         .run(geometric_mean),
+        Check {
+            function: "statrs::statistics::Statistics::harmonic_mean",
+            dataset: "hmean",
+            expected: &[Expected {
+                finding: "286-statrs-harmonic-mean",
+                points: expected::HMEAN,
+            }],
+        }
+        .run(harmonic_mean),
         Check {
             function: "statrs::stats_tests::ttest_onesample::ttest_onesample",
             dataset: "ttest_1samp",

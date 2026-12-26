@@ -218,7 +218,7 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
 cards"), written as patches with fix crates like those of Milestone 12. All
 patches are held and unsent (rule 8).
 
-- **126:** statrs, continuous distributions: the 20 findings are fixed (first pull request); the leads of parts 122 and 123 follow in a second one
+- **126:** statrs, continuous distributions: done: the 20 findings, and the leads of parts 122 and 123, which were all real faults (279 to 286, fixed in the same patch)
 - **127:** statrs, discrete distributions
 - **128:** statrs, hypothesis tests, gamma functions and ranks
 - **129:** scirs2-stats, correlations and tests

@@ -378,7 +378,7 @@ exclude_re = [
   # that is not, both return a count reached whose predecessor is not, as
   # the search promises.
   # reason: equivalent for every monotone predicate; the same guarantee otherwise.
-  'crates/statrs-fix/src/distribution/internal\.rs:46:20: replace > with >= in integral_quantile$',
+  'crates/statrs-fix/src/distribution/internal\.rs:47:20: replace > with >= in integral_quantile$',
   # Erlang wraps a Gamma, whose min is always 0.
   # reason: equivalent, same result for every input.
   'crates/statrs-fix/src/distribution/erlang\.rs:42:9: replace <impl Min<f64> for Erlang>::min -> f64 with 0\.0$',
@@ -440,7 +440,7 @@ exclude_re = [
   # there: cdf 0 and sf 1 (Beta: the pair of beta_reg_xy at x = 0 is (0, 1);
   # F: cdf_sf_pair at x = 0 takes beta_reg_small_x, whose power is 0).
   # reason: equivalent, same result for every input.
-  'crates/statrs-fix/src/distribution/(beta\.rs:(39|51)|fisher_snedecor\.rs:(69|79)):14: replace < with <= in <impl ContinuousCDF<f64, f64> for (Beta|FisherSnedecor)>::(cdf|sf)$',
+  'crates/statrs-fix/src/distribution/(beta\.rs:(39|51)|fisher_snedecor\.rs:(71|81)):14: replace < with <= in <impl ContinuousCDF<f64, f64> for (Beta|FisherSnedecor)>::(cdf|sf)$',
   # beta_reg_pair's `a > BASYM_MIN_SHAPE && b > BASYM_MIN_SHAPE`: `>=` also
   # sends a or b of exactly 3000 to basym. There basym and the methods it
   # replaces agree to 3.1e-15 (both shapes 3000, and one 3000 with the other
@@ -588,7 +588,7 @@ exclude_re = [
   # mutants of cdf_sf_pair are caught there (F(1.7e308, 1.7e308) at 1),
   # except q % (1 + q), which is q for every q >= 0.
   # reason: equivalent, q % (1 + q) equals q.
-  'crates/statrs-fix/src/distribution/fisher_snedecor\.rs:61:29: replace / with % in cdf_sf_pair$',
+  'crates/statrs-fix/src/distribution/fisher_snedecor\.rs:63:29: replace / with % in cdf_sf_pair$',
   # deviance picks the series in v = d / (m + x) for |v| < 1/2 and
   # x ln(x / m) + d otherwise; `<=` differs only where |v| is exactly 1/2
   # (m = 3x or x = 3m, as in n = 3, k = 2 with p tiny). Both forms are
@@ -596,20 +596,20 @@ exclude_re = [
   # the last ulps (worst pmf error 5.32e-14 before, 5.34e-14 after; worst
   # log pmf error 1.9e-16 before, 1.7e-16 after).
   # reason: equivalent up to the last ulps at a single boundary value.
-  'crates/statrs-fix/src/distribution/internal\.rs:106:16: replace < with <= in deviance$',
+  'crates/statrs-fix/src/distribution/internal\.rs:107:16: replace < with <= in deviance$',
   # The densities of patch 0003 (part 122): limits between two ways that are
   # both accurate there. Above 1e300 the deviance is formed from terms scaled by
   # a power of 2; only its overflow, from about 9e307, needs that.
   # reason: equivalent, scaling by a power of 2 changes nothing at exactly 1e300.
-  'crates/statrs-fix/src/distribution/internal\.rs:163:33: replace > with >= in real_deviance$',
+  'crates/statrs-fix/src/distribution/internal\.rs:164:33: replace > with >= in real_deviance$',
   # Where r y is exactly the smallest normal double, it has all its digits, and
   # its logarithm and the sum of those of r and y agree.
   # reason: equivalent up to the last ulps at a single boundary value.
-  'crates/statrs-fix/src/distribution/internal\.rs:185:23: replace < with <= in product_deviance$',
+  'crates/statrs-fix/src/distribution/internal\.rs:186:23: replace < with <= in product_deviance$',
   # At e = 1500 the density is below 1e-343 for every factor, so it is 0 either
   # way; at |e| = 700 exp(-e) is a normal double, as good as its fourth root.
   # reason: equivalent up to the last ulps at a single boundary value.
-  'crates/statrs-fix/src/distribution/internal\.rs:(219:16|222:29): replace > with >= in SplitDensity::value$',
+  'crates/statrs-fix/src/distribution/internal\.rs:(220:16|223:29): replace > with >= in SplitDensity::value$',
   # As in product_deviance: ln t and ln(rate) + ln x agree where t is exactly
   # the smallest normal double.
   # reason: equivalent up to the last ulps at a single boundary value.
@@ -629,6 +629,15 @@ exclude_re = [
   # other branch returns.
   # reason: equivalent, same result for every input.
   'crates/statrs-fix/src/statistics/iter_statistics\.rs:\d+:\d+: replace > with >= in <impl Statistics.* for T>::geometric_mean$',
+  # quotient multiplies both numbers by BOOST (a power of two) when the smaller is
+  # below 1e-270, so that the remainder of the division does not underflow; at exactly
+  # 1e-270 it does not underflow either way, and the power of two cancels.
+  # reason: equivalent, the same remainder with and without the factor at 1e-270.
+  'crates/statrs-fix/src/distribution/internal\.rs:\d+:\d+: replace < with <= in quotient$',
+  # harmonic_mean adds the reciprocals of values below 1 and of the others in two sums,
+  # each scaled by a power of two; a value of exactly 1 has an exact reciprocal in both.
+  # reason: equivalent, 1 is added exactly in either sum.
+  'crates/statrs-fix/src/statistics/iter_statistics\.rs:\d+:\d+: replace < with <= in <impl Statistics.* for T>::harmonic_mean$',
   # The arm for a covariance and a Cholesky factor together, copied from statrs: no
   # constructor passes both.
   # reason: equivalent, the lines are never run.

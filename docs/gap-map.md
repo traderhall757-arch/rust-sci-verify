@@ -2693,3 +2693,20 @@ installs gfortran (`docs/guardrails.md`, "The crate outside the workspace"). Nob
 - **Not covered,** besides what part 107 lists: `ClosedParameterSplineCurveFit` (part 66 found it right in a scratch check), `smoothing_spline_optimize`, end constraints.
 
 **Effect on the scores:** none. `splprep` keeps gap 3 and 6.0, and the total stays 906.6.
+
+## Part 126: more statrs densities
+
+Part 126 (Milestone 14) gave the densities that statrs computes with code of its own a dataset each, and `harmonic_mean` too. All were wrong somewhere (findings 279 to 286).
+
+| Dataset | SciPy's name | statrs 0.19.1 | SciPy fails |
+|---|---|---|---|
+| `expon_pdf` | `expon.pdf` | wrong at 20 of 176 (279) | 20 |
+| `invgamma_pdf` | `invgamma.pdf` | 312 of 852 (280) | 72 |
+| `chi_pdf` | `chi.pdf` | 76 of 469 (281) | 50 |
+| `f_pdf` | `f.pdf` | 1,108 of 2,128 (282) | 507 |
+| `dirichlet_logpdf` | `dirichlet.logpdf` | 9 of 62 (283) | 6 |
+| `multivariate_t_logpdf` | `multivariate_t.logpdf` | 71 of 201 (284) | 84 |
+| `hmean` | `hmean` | 24 of 66 (286) | 0 |
+
+- **Effect on the scores:** none. No row stands for one of these functions, so the total stays 906.6. The held statrs patch, which fixes them all, would still close 40 rows worth 348.0.
+- **What to use** until a release has the patch: statrs's `Exp::ln_pdf` is right everywhere. The F density is right at ordinary x for degrees of freedom whose sum is below about 130, `InverseGamma` for shapes below about 100 with x not close to 0, `Dirichlet` to 1e-10 for parameters up to 1e4, `MultivariateStudent` to 1e-10 for up to 50 variables of variance 1e-6 or more and up to 1e6 degrees of freedom.

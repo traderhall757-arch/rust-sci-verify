@@ -1,6 +1,7 @@
 //! The bisection over whole numbers behind the default `inverse_cdf`, and the
 //! Stirling remainder, deviance and two-sum behind the binomial pmf and the densities.
 
+use crate::function::gamma;
 use num_traits::{Float, Num};
 
 /// The smallest `k` in `(lb, ub]` with `reached(k)` (fix 0005); `ub` when
@@ -388,4 +389,98 @@ fn middle<K: Float>(low: K, high: K) -> K {
     } else {
         low + (high - low) / two
     }
+}
+
+#[rustfmt::skip]
+impl SplitDensity {
+    /// `c / x exp(-e)` for `c, x > 0`, where `c / x` may leave the range of `f64`.
+    pub(crate) fn new(c: f64, x: f64, exponent: (f64, f64)) -> Self {
+        let factor = c / x;
+        SplitDensity {
+            factor,
+            ln_factor: if factor.is_normal() {
+                factor.ln()
+            } else {
+                c.ln() - x.ln()
+            },
+            exponent,
+        }
+    }
+
+    /// The logarithm of the density, taken of the density itself where that is a
+    /// normal number, which saves a rounding.
+    pub(crate) fn ln_of_value(&self) -> f64 {
+        let value = self.value();
+        if value.is_normal() {
+            value.ln()
+        } else {
+            self.ln()
+        }
+    }
+}
+
+/// `a b` as the rounded product and its error.
+#[rustfmt::skip]
+pub(crate) fn two_product(a: f64, b: f64) -> (f64, f64) {
+    let p = a * b;
+    (p, a.mul_add(b, -p))
+}
+
+/// The product of two unevaluated sums, as one.
+#[rustfmt::skip]
+pub(crate) fn sum_product(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let (hi, lo) = two_product(a.0, b.0);
+    (hi, lo + (a.0 * b.1 + a.1 * b.0))
+}
+
+/// The quotient of two unevaluated sums, as one.
+#[rustfmt::skip]
+pub(crate) fn sum_quotient(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let q = a.0 / b.0;
+    (q, ((-q).mul_add(b.0, a.0) + a.1 - q * b.1) / b.0)
+}
+
+/// `x / y` for `x, y > 0` as an unevaluated sum `hi + lo`, where `lo` is what the
+/// exact remainder of the division adds. The remainder of two tiny numbers is that
+/// of [`BOOST`] times both; `lo` is 0 where it leaves the range of `f64`.
+#[rustfmt::skip]
+pub(crate) fn quotient(x: f64, y: f64) -> (f64, f64) {
+    let q = x / y;
+    let boost = if x.min(y) < 1e-270 { BOOST } else { 1.0 };
+    let rest = (-q).mul_add(boost * y, boost * x) / (boost * y);
+    (q, if rest.is_finite() { rest } else { 0.0 })
+}
+
+/// `n t^a e^-t / (Gamma(a) x)` for finite `a, n, x > 0` and `t > 0`, given as an
+/// unevaluated sum, with `ln t` in `ln_t`: the density of a power of a gamma
+/// variable.
+///
+/// The sum `a ln t - t - ln Gamma(a)` rounds terms far larger than itself, and the
+/// product of powers overflows. The value is
+/// `n R(a) exp(-D(a, t)) / x`, with `R(a) = a^a e^-a / Gamma(a)`
+/// (`gamma::rgamma_scaled`) and the deviance `D(a, t) = a ln(a / t) + t - a` of
+/// Loader (see [`deviance`]), where nothing large cancels. `ln_t` counts only
+/// where `t` is no normal number.
+#[rustfmt::skip]
+pub(crate) fn gamma_power_split(
+    a: f64,
+    t: (f64, f64),
+    ln_t: f64,
+    (n, x): (f64, f64),
+) -> SplitDensity {
+    if t.0 == f64::INFINITY {
+        return SplitDensity {
+            factor: 1.0,
+            ln_factor: 0.0,
+            exponent: t,
+        };
+    }
+    let (c, exponent) = if !t.0.is_normal() {
+        (gamma::rgamma_scaled(a), (a * (a.ln() - ln_t - 1.0), 0.0))
+    } else if a == 1.0 {
+        (t.0, t)
+    } else {
+        (gamma::rgamma_scaled(a), real_deviance((a, 0.0), t))
+    };
+    SplitDensity::new(n * c, x, exponent)
 }
