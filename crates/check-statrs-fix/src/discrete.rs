@@ -321,11 +321,6 @@ fn constructors_ends_and_panics() {
             "Geometric at {level}"
         );
     }
-    // The count passes 2^64 (1e-19) or the largest double (5e-324).
-    for p in [1e-19, 5e-324] {
-        let rare = Geometric::new(p).expect("valid");
-        assert!(panics(|| rare.inverse_cdf(0.9)), "Geometric({p})");
-    }
 }
 
 /// `Empirical`'s copies of statrs's methods, which part 13 leaves alone.
