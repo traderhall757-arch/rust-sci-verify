@@ -1,4 +1,4 @@
-//! The discrete distributions of part 127 (patch section 13) off the reference grid: large counts,
+//! The discrete distributions of part 127 (patch sections 13 and 14) off the reference grid: large counts,
 //! extreme parameters, weights of all sizes, the ends of the quantiles and `try_inverse_cdf`.
 //!
 //! The tables hold true values: closed forms and exact fractions, evaluated with mpmath at 420 bits
@@ -7,12 +7,13 @@
 use std::f64::consts::{LN_2, LN_10};
 
 use nalgebra::Vector2;
-use statrs::distribution::Discrete as _;
+use statrs::distribution::{Continuous as _, Discrete as _};
 use statrs::statistics::{Max, Min};
 use statrs_fix::distribution::{
-    Categorical, ContinuousCDF as _, DiscreteCDF, DiscreteUniform, Empirical, Geometric,
-    Hypergeometric, InverseCdfError, Multinomial, NegativeBinomial, Poisson,
+    Categorical, Chi, ContinuousCDF as _, DiscreteCDF, DiscreteUniform, Empirical, FisherSnedecor,
+    Geometric, Hypergeometric, InverseCdfError, Multinomial, NegativeBinomial, Poisson,
 };
+use statrs_fix::function::factorial;
 
 use crate::watchdog::Watchdog;
 
@@ -487,6 +488,86 @@ fn empirical_samples_change_as_in_statrs() {
         (fix.min(), fix.max(), fix.inverse_cdf(0.3)),
         (4.0, 4.0, 4.0)
     );
+}
+
+/// Section 14 of the patch. The largest errors found on 40,000 random inputs each are 5.3e-16
+/// and 3.6e-15; coefficients below 2^53 are exact.
+#[test]
+fn coefficients_beyond_the_grid() {
+    let dog = Watchdog::start("coefficients_beyond_the_grid");
+    for &(n, k, want) in LN_BINOMIAL {
+        let got = dog.time(|| factorial::ln_binomial(n, k));
+        assert_near(&format!("ln_binomial({n}, {k})"), [got], [want], [1e-15]);
+    }
+    for (n, k) in [(0, 1), (3, 4), (1_000_000, u64::MAX)] {
+        let got = factorial::ln_binomial(n, k);
+        assert!(
+            got.is_infinite() && got < 0.0,
+            "ln_binomial({n}, {k}): {got}"
+        );
+    }
+    for &(x, want) in MULTINOMIAL_COEFFICIENT {
+        let n = x.iter().sum();
+        let got = dog.time(|| factorial::checked_multinomial(n, x).expect("the sum of the counts"));
+        let error = if want < 2f64.powi(53) { 0.0 } else { 5e-15 };
+        assert_near(&format!("{x:?}"), [got], [want], [error]);
+        assert_eq!(
+            factorial::multinomial(n, x).to_bits(),
+            got.to_bits(),
+            "{x:?}"
+        );
+    }
+    // Counts that do not add up to n, or to more than 2^64.
+    for (n, x) in [
+        (0, &[1][..]),
+        (1, &[]),
+        (4, &[2, 3]),
+        (6, &[2, 3]),
+        (0, &[1 << 63, 1 << 63]),
+        (1, &[u64::MAX, 2]),
+    ] {
+        assert_eq!(factorial::checked_multinomial(n, x), None, "{n}, {x:?}");
+        assert!(panics(|| factorial::multinomial(n, x)), "{n}, {x:?}");
+    }
+}
+
+/// Section 14 of the patch: at the lower end of the support the densities of `Chi` and
+/// `FisherSnedecor` have the value of their formulas (finding 289), where statrs answers 0.
+#[test]
+fn densities_at_zero() {
+    let inf = f64::INFINITY;
+    let half_normal = std::f64::consts::FRAC_2_SQRT_PI * std::f64::consts::FRAC_1_SQRT_2;
+    for x in [0.0, -0.0] {
+        for (k, want) in [(1, half_normal), (2, 0.0), (3, 0.0), (200, 0.0)] {
+            let d = Chi::new(k).expect("valid parameters");
+            let got = [d.pdf(x), d.ln_pdf(x)];
+            assert_near(&format!("Chi({k})"), got, [want, want.ln()], [2.3e-16; 2]);
+        }
+        for d2 in [0.3, 2.0, 1e10] {
+            for (d1, want) in [
+                (1e-3, inf),
+                (2.0_f64.next_down(), inf),
+                (2.0, 1.0),
+                (2.0_f64.next_up(), 0.0),
+                (300.0, 0.0),
+            ] {
+                let d = FisherSnedecor::new(d1, d2).expect("valid parameters");
+                let got = [d.pdf(x), d.ln_pdf(x)];
+                assert_near(&format!("F({d1}, {d2})"), got, [want, want.ln()], [0.0; 2]);
+            }
+        }
+    }
+    for x in [-5e-324, -1.0, -inf, inf] {
+        let (chi, f) = (Chi::new(1), FisherSnedecor::new(1.0, 2.0));
+        let (chi, f) = (chi.expect("valid"), f.expect("valid"));
+        let got = [chi.pdf(x), f.pdf(x), chi.ln_pdf(x), f.ln_pdf(x)];
+        assert_near(
+            &format!("beyond the ends, {x}"),
+            got,
+            [0.0, 0.0, -inf, -inf],
+            [0.0; 4],
+        );
+    }
 }
 
 /// (rate, count, [pmf, ln pmf]).
@@ -1976,4 +2057,104 @@ const EMPIRICAL_QUANTILES: &[(&[f64], f64, f64)] = &[
         3.078338521874268e77,
     ),
     (&[1.0, f64::INFINITY], 0.5878078363672466, f64::INFINITY),
+];
+
+/// n, k, ln C(n, k): `random.Random(12708)`.
+const LN_BINOMIAL: &[(u64, u64, f64)] = &[
+    (0, 0, 0.0),
+    (1, 0, 0.0),
+    (5, 5, 0.0),
+    (1, 1, 0.0),
+    (2, 1, LN_2),
+    (61, 30, 39.988587385699425),
+    (62, 31, 40.68173456625937),
+    (1029, 514, 709.5537576845187),
+    (1030, 515, 710.2469048650786),
+    (1500, 3, 20.14590058004201),
+    (1500, 1497, 20.14590058004201),
+    (1000000000, 2, 40.75338449233288),
+    (1000000000000000000, 1, 41.44653167389282),
+    (1000000000000000000, 999999999999999999, 41.44653167389282),
+    (18446744073709551615, 1, 44.3614195558365),
+    (18446744073709551615, 18446744073709551614, 44.3614195558365),
+    (18446744073709551615, 2, 88.02969193111305),
+    (
+        18446744073709551615,
+        9223372036854775808,
+        1.2786308645202655e19,
+    ),
+    (18446744073709551615, 16, 679.1108527873033),
+    (18446744073709551615, 17, 720.6390589990837),
+    (18446744073709551615, 18, 762.110106797024),
+    (1675795513, 8028, 106356.4395475132),
+    (443540631660646, 83613907, 1378299159.809398),
+    (
+        8409816154032960512,
+        795288820135949440,
+        2.6320886431963116e18,
+    ),
+    (12192296, 51167, 331113.91733309574),
+    (73851325096229456, 5471, 170873.87773202924),
+    (156472, 28, 267.0055470116907),
+    (23581867013126, 23580892659494, 10809667874.397846),
+    (241341932104, 241341928290, 72320.01822728287),
+    (22, 13, 13.117190018630332),
+    (770748735524, 769854423072, 6938507147.849097),
+    (17, 8, 10.098643067310169),
+    (42, 1, 3.7376696182833684),
+    (3136963350870002176, 3136908282797555256, 658073759401467.6),
+    (12686, 150, 811.3336662886396),
+    (151239492767588384, 151239492767588382, 78.42213485964672),
+    (17187903825246, 17185427402902, 24380561692.894043),
+    (39, 14, 23.43693385492426),
+    (57762314571171, 57762314555312, 365002.8521557496),
+    (3526012848935279, 3466456323785239, 302100704959973.7),
+    (2887839295543135744, 160350950, 3946904705.0463343),
+];
+
+/// Counts and their multinomial coefficient, from exact integers.
+const MULTINOMIAL_COEFFICIENT: &[(&[u64], f64)] = &[
+    (&[], 1.0),
+    (&[0], 1.0),
+    (&[7], 1.0),
+    (&[0, 0, 3], 1.0),
+    (
+        &[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        6402373705728000.0,
+    ),
+    (
+        &[
+            1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        ],
+        1.5511210043330986e25,
+    ),
+    (&[170, 1], 171.0),
+    (&[100, 71], 1.5635474518259883e49),
+    (&[250, 250], 1.1674431578827768e149),
+    (&[343, 343, 343], f64::INFINITY),
+    (&[1000000000000, 1], 1000000000001.0),
+    (&[1, 1000000000000000, 1], 1.000000000000003e30),
+    (&[1000000000000000000, 1], 1e18),
+    (&[18446744073709551614, 1], 1.8446744073709552e19),
+    (&[18446744073709551615], 1.0),
+    (
+        &[4611686018427387904, 4611686018427387904, 1],
+        f64::INFINITY,
+    ),
+    (&[55, 106, 114, 36], 4.892545627453249e170),
+    (&[7, 994730275245, 0, 3, 12], 6.146086170518107e250),
+    (&[2, 3, 78, 141, 8, 94], 2.144514292175826e169),
+    (&[35, 43, 3, 7, 3, 4, 0], 3.79993194776706e48),
+    (&[2, 35], 666.0),
+    (&[28, 79, 13, 24, 66, 3, 7], 1.3165853595292415e144),
+    (&[76, 1, 7], 348761164752.0),
+    (&[23, 1, 4, 91, 7, 92], 9.014141016416663e106),
+    (&[22, 73, 18916], 5.037516276587936e279),
+    (&[31, 3, 1, 101, 3, 88], 1.248337204671304e108),
+    (&[77, 3, 34, 98, 109, 12], 6.163476397121545e205),
+    (&[3, 21, 16], 127212653739600.0),
+    (&[18, 132, 35, 22], 1.3940394211556654e90),
+    (&[2, 126, 0, 74, 9], 3.9208044107865906e75),
+    (&[29193989356988, 2], 4.261445072880081e26),
+    (&[76861322081311, 35, 131], f64::INFINITY),
 ];

@@ -54,7 +54,7 @@ y^(d1/2) (1-y)^(d2/2) / (x B(d1/2, d2/2)) with y = d1 x / (d1 x + d2).
 - Root cause: `src/distribution/fisher_snedecor.rs`, `pdf`: the square root of (d1 x)^d1 d2^d2 / (d1 x + d2)^(d1 + d2), whose three powers overflow long before the quotient does. `ln_pdf` is the logarithm of the result.
 - Checklist step 2: `_mp_f_pdf`, tested in `reference/tests/test_functions.py` against the direct product with mpmath's beta function, the closed form for d1 = 2, the density of T^2 for d1 = 1 and the symmetry 1 / X.
 - On `f_pdf` (new, 2,128 points) 1,108 fail (`F_PDF`), 985 of them NaN. SciPy fails at 507, most with 1e5 degrees of freedom and more.
-- Left out of the dataset: x = 0 with d1 up to 2, where statrs answers 0 and the formula infinity (d1 < 2) or 1 (d1 = 2) (question 28 in `docs/status.md`).
+- x = 0 with d1 up to 2, where statrs answers 0 and the formula infinity (d1 < 2) or 1 (d1 = 2), is in the dataset since part 127 (2,155 points) and is [finding 289](289-statrs-density-at-zero.md) (question 28, answered on 2026-12-26).
 - Off-grid (as finding 279, the same seeds): degrees of freedom both 10^U(-1, 2.3), 10^U(2, 6), 10^U(6, 15), mixed small and large, and 10^U(-200, 0), 12,000 inputs each: `pdf` wrong at 3,047, 11,893, 12,000, 9,002 and 483; `ln_pdf` at 4,171, 12,000, 12,000, 9,206 and 1,049.
 
 ## Fix

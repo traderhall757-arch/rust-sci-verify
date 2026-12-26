@@ -887,6 +887,36 @@ fn statrs_matches_reference() {
             ))
         }),
         Check {
+            function: "statrs::function::factorial::ln_binomial",
+            dataset: "log_binom",
+            expected: &[Expected {
+                finding: "287-statrs-ln-binomial",
+                points: expected::LN_BINOMIAL,
+            }],
+        }
+        .run(|p| {
+            Outcome::scalar(factorial::ln_binomial(
+                count(p.scalar("n")),
+                count(p.scalar("k")),
+            ))
+        }),
+        // `multinomial` calls it.
+        Check {
+            function: "statrs::function::factorial::checked_multinomial",
+            dataset: "multinomial_coefficient",
+            expected: &[Expected {
+                finding: "288-statrs-multinomial-coefficient",
+                points: expected::MULTINOMIAL_COEFFICIENT,
+            }],
+        }
+        .run(|p| {
+            let x: Vec<u64> = p.inputs["x"].iter().copied().map(count).collect();
+            match factorial::checked_multinomial(x.iter().sum(), &x) {
+                Some(y) => Outcome::scalar(y),
+                None => Outcome::Error("None".to_owned()),
+            }
+        }),
+        Check {
             function: "statrs::distribution::Normal::cdf",
             dataset: "norm_cdf",
             expected: &[Expected {
@@ -980,19 +1010,31 @@ fn statrs_matches_reference() {
         Check {
             function: "statrs::distribution::Chi::pdf",
             dataset: "chi_pdf",
-            expected: &[Expected {
-                finding: "281-statrs-chi-pdf",
-                points: expected::CHI_PDF,
-            }],
+            expected: &[
+                Expected {
+                    finding: "281-statrs-chi-pdf",
+                    points: expected::CHI_PDF,
+                },
+                Expected {
+                    finding: "289-statrs-density-at-zero",
+                    points: expected::CHI_PDF_AT_ZERO,
+                },
+            ],
         }
         .run(|p| Outcome::scalar(chi(p.scalar("k")).pdf(p.scalar("x")))),
         Check {
             function: "statrs::distribution::FisherSnedecor::pdf",
             dataset: "f_pdf",
-            expected: &[Expected {
-                finding: "282-statrs-fisher-snedecor-pdf",
-                points: expected::F_PDF,
-            }],
+            expected: &[
+                Expected {
+                    finding: "282-statrs-fisher-snedecor-pdf",
+                    points: expected::F_PDF,
+                },
+                Expected {
+                    finding: "289-statrs-density-at-zero",
+                    points: expected::F_PDF_AT_ZERO,
+                },
+            ],
         }
         .run(|p| {
             let d = fisher_snedecor(p.scalar("d1"), p.scalar("d2"));

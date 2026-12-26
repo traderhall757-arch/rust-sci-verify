@@ -1,6 +1,6 @@
-From 4e33f1623003174697296d0c5bbeb444fd107381 Mon Sep 17 00:00:00 2001
+From 3fa7ede67e2b72661e807d67c6b1d80ac3fe747c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sat, 26 Dec 2026 16:59:58 +0000
+Date: Sat, 26 Dec 2026 21:02:45 +0000
 Subject: [PATCH] Fix wrong answers in special functions, distributions, test
  p-values and sample moments
 
@@ -15,7 +15,7 @@ online skewness. No signature changes. There is one new method,
 `InverseCdfError` (part 13). Each part uses only published formulas and the DLMF, cited below, or code that
 statrs already had; no code is copied from any library.
 
-It has thirteen parts, one per section:
+It has fifteen parts, one per section:
 
 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 2. Fix incomplete gamma accuracy for large shape and accept x = 0 and x = inf
@@ -30,6 +30,8 @@ It has thirteen parts, one per section:
 11. Fix the cdf, sf and quantile of the other continuous distributions, and the default quantile
 12. Fix the densities of six more distributions, a variance and the harmonic mean
 13. Fix the discrete distributions, and add a quantile that can report an error
+14. Fix ln_binomial, multinomial, and two densities at 0
+15. Tie equal infinities in ranks, and accept NaN
 
 ## 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 
@@ -957,20 +959,80 @@ limits at 229,270 of the 755,304.
 - 18 new tests cover large, small and extreme parameters, the ends of the
   quantiles and `try_inverse_cdf`.
 
+## 14. Fix ln_binomial, multinomial, and two densities at 0
+
+### What was wrong
+
+- `ln_binomial` subtracted the logarithms of three factorials. They are about
+  n ln n and are rounded separately, so digits are lost from n = 1,000 on:
+  ln C(1e15, 1) is 36 (true 34.54), and ln C(1e18, 1) is 0 (true 41.45).
+- `multinomial` and `checked_multinomial` took the exponential of such a
+  difference: 1.0018e12 for the counts (1e12, 1), where the answer is
+  1e12 + 1. The sum of the counts was formed in a `u64`, which can overflow (a
+  panic in a debug build, a wrong sum in a release build).
+- `Chi::pdf` with one degree of freedom and `FisherSnedecor::pdf` with up to
+  two in the numerator are 0 at x = 0, where the formulas give sqrt(2 / pi),
+  infinity (fewer than two) and 1 (two). `Gamma`, `ChiSquared`, `Beta` and
+  `Weibull` follow their formulas at that point.
+
+### How it is computed now
+
+- `ln_binomial` is the logarithm of `binomial` (part 8) where that is finite,
+  and ln(n / (k (n - k))) - ln B(k, n - k) beyond (DLMF 1.2.1, 5.12.1).
+- The multinomial coefficient is the product of the binomial coefficients
+  C(n1 + ... + ni, ni), none of which is below 1. Coefficients below 2^53 are
+  exact. Counts that add up to more than a `u64` holds give `None`.
+- The two densities have the limit from the right at 0, and `ln_pdf` its
+  logarithm.
+
+On the reference data all 90 points of `ln_binomial`, 22 of the multinomial
+coefficient and 28 of the densities at 0 that failed now pass. On 40,000 random
+inputs each (seeds 12706 and 12707) the worst errors are 5.3e-16 for
+`ln_binomial` and 3.6e-15 for `multinomial`; 0.19.1 is beyond 1e-13 at 14,825 and
+16,074 of them. Nothing else in statrs calls these functions.
+
+### Test changes
+
+- `Chi`'s `test_pdf` and `test_ln_pdf` expected 0 and minus infinity at 0 for
+  one degree of freedom; the density there is sqrt(2 / pi).
+- Two new tests cover large arguments of `ln_binomial` and `multinomial`, and
+  more lines in the tests of `checked_multinomial`, `Chi` and
+  `FisherSnedecor` the rest.
+
+## 15. Tie equal infinities in ranks, and accept NaN
+
+`OrderStatistics::ranks` tested ties with `(a - b).abs() <= 0.0`, which is
+false for two infinities of the same sign, so they got different ranks with
+the `Average`, `Min` and `Max` tie breakers. It sorted with
+`partial_cmp(..).unwrap()`, which panics on a NaN, and a sample that is one
+NaN got rank 1.
+
+Values tie now where they are equal. Where a sample holds a NaN every rank is
+NaN, because the sample has no order; SciPy's `rankdata` answers the same. The
+ranks of samples without NaN or repeated infinities do not change.
+
+On the reference data all 28 points that failed now pass (12 with repeated
+infinities, 16 with a NaN). On 20,000 random samples (seed 12715) with every
+tie breaker each rank equals its definition, the count of smaller and equal
+values; 0.19.1 is wrong for every sample with a repeated infinity, except with
+`First`, and gives the same ranks for all finite samples. `test_ranks_not_finite` is new, and
+no test changes. Nothing else in statrs calls `ranks`.
+
 ## Verification of the whole patch
 
 Each function was compared with mpmath (50 digits) on the rust-sci-verify
-reference grid: 16,275 grid points that failed before now pass (6,826 from
+reference grid: 16,443 grid points that failed before now pass (6,826 from
 parts 1 to 7, 798 from part 8, 1,795 from part 9, 97 from part 10, 2,122
-from part 11, 1,623 from part 12 and 3,016 from part 13, less 2), and
+from part 11, 1,623 from part 12, 3,016 from part 13, less 2, 140 from part 14 and 28 from part 15), and
 no point that passed before fails but those 2, the quantiles at p = 5e-324 named
 in part 13. The binomial pmf was also
 checked on 33,000 random points with n up to 1e12 (worst relative error
 7.3e-14 for the pmf, 3.1e-16 for ln_pmf) and on 150,000 far-tail points
 with ln pmf between -745 and -1 (none above 2e-13), the functions of part
 8 on 42,100 random inputs, the densities of part 9 on 255,000 and the
-functions of part 10 on 59,860, those of part 11 on 219,000, those of part 12 on 440,780
-and those of part 13 on 755,304; the exceptions are named in the sections
+functions of part 10 on 59,860, those of part 11 on 219,000, those of part 12 on 440,780,
+those of part 13 on 755,304 those of part 14 on 80,000
+and part 15 on 20,000 samples; the exceptions are named in the sections
 above. The property checks (cdf plus sf, round trips, running sums of the
 pmf, the pmf summing to 1) pass for every point of the discrete
 distributions whose answers are finite. statrs's own
@@ -980,12 +1042,12 @@ test suite passes.
  src/distribution/binomial/mod.rs            |  112 +-
  src/distribution/categorical.rs             |  171 ++-
  src/distribution/cauchy.rs                  |   96 +-
- src/distribution/chi.rs                     |  110 +-
+ src/distribution/chi.rs                     |  129 +-
  src/distribution/dirichlet.rs               |  108 +-
  src/distribution/discrete_uniform.rs        |   43 +-
  src/distribution/empirical.rs               |   88 +-
  src/distribution/exponential.rs             |   54 +-
- src/distribution/fisher_snedecor.rs         |  192 ++-
+ src/distribution/fisher_snedecor.rs         |  227 +++-
  src/distribution/gamma.rs                   |  226 +++-
  src/distribution/geometric.rs               |  110 +-
  src/distribution/gumbel.rs                  |   78 +-
@@ -1008,16 +1070,18 @@ test suite passes.
  src/distribution/weibull.rs                 |   63 +-
  src/function/beta.rs                        | 1295 ++++++++++++++++---
  src/function/erf.rs                         |   54 +-
- src/function/factorial.rs                   |   51 +-
+ src/function/factorial.rs                   |  126 +-
  src/function/gamma.rs                       | 1108 +++++++++++++---
  src/function/logistic.rs                    |   33 +-
  src/prec.rs                                 |    8 -
  src/statistics/iter_statistics.rs           |   72 +-
  src/statistics/online.rs                    |  188 ++-
+ src/statistics/order_statistics.rs          |    5 +
+ src/statistics/slice_statistics.rs          |   27 +-
  src/stats_tests/chisquare.rs                |   14 +-
  src/stats_tests/mannwhitneyu.rs             |   65 +-
  src/stats_tests/ttest_onesample.rs          |   20 +-
- 41 files changed, 6287 insertions(+), 1185 deletions(-)
+ 43 files changed, 6428 insertions(+), 1205 deletions(-)
 
 diff --git a/src/distribution/beta.rs b/src/distribution/beta.rs
 index 38ae151..449957c 100644
@@ -1914,7 +1978,7 @@ index 0d978b6..ba7b85d 100644
 +    }
  }
 diff --git a/src/distribution/chi.rs b/src/distribution/chi.rs
-index 208047d..7a4272b 100644
+index 208047d..bc4efdf 100644
 --- a/src/distribution/chi.rs
 +++ b/src/distribution/chi.rs
 @@ -1,3 +1,4 @@
@@ -1922,7 +1986,7 @@ index 208047d..7a4272b 100644
  use crate::distribution::{Continuous, ContinuousCDF};
  use crate::function::gamma;
  use crate::statistics::*;
-@@ -106,6 +107,25 @@ impl ::rand::distr::Distribution<f64> for Chi {
+@@ -106,6 +107,31 @@ impl ::rand::distr::Distribution<f64> for Chi {
      }
  }
  
@@ -1939,6 +2003,12 @@ index 208047d..7a4272b 100644
 +        let ln_t = 2.0 * x.ln() - f64_consts::LN_2;
 +        internal::gamma_power_split(0.5 * self.freedom() as f64, t, ln_t, (2.0, x))
 +    }
++
++    /// Whether the density is 0 at `x`: outside the support, and at its end 0
++    /// for more than one degree of freedom.
++    fn is_density_zero(&self, x: f64) -> bool {
++        x < 0.0 || x == f64::INFINITY || (x == 0.0 && self.freedom.get() > 1)
++    }
 +}
 +
 +/// `sqrt(2 / pi)`, the density of the chi distribution with one degree of
@@ -1948,7 +2018,7 @@ index 208047d..7a4272b 100644
  impl ContinuousCDF<f64, f64> for Chi {
      /// Calculates the cumulative distribution function for the chi
      /// distribution at `x`.
-@@ -123,6 +143,9 @@ impl ContinuousCDF<f64, f64> for Chi {
+@@ -123,6 +149,9 @@ impl ContinuousCDF<f64, f64> for Chi {
              1.0
          } else if x <= 0.0 {
              0.0
@@ -1958,7 +2028,7 @@ index 208047d..7a4272b 100644
          } else {
              gamma::gamma_lr(self.freedom() as f64 / 2.0, x * x / 2.0)
          }
-@@ -165,14 +188,12 @@ impl ContinuousCDF<f64, f64> for Chi {
+@@ -165,14 +194,12 @@ impl ContinuousCDF<f64, f64> for Chi {
          if p == 1.0 {
              return self.max();
          }
@@ -1979,9 +2049,17 @@ index 208047d..7a4272b 100644
      }
  }
  
-@@ -333,12 +354,8 @@ impl Continuous<f64, f64> for Chi {
+@@ -329,16 +356,14 @@ impl Continuous<f64, f64> for Chi {
+     /// (2^(1 - (k / 2)) * x^(k - 1) * e^(-x^2 / 2)) / Γ(k / 2)
+     /// ```
+     ///
+-    /// where `k` is the degrees of freedom and `Γ` is the gamma function
++    /// where `k` is the degrees of freedom and `Γ` is the gamma function. It
++    /// holds at 0 too, where it is `sqrt(2 / π)` for `k = 1` and 0 for a larger
++    /// `k`.
      fn pdf(&self, x: f64) -> f64 {
-         if x == f64::INFINITY || x <= 0.0 {
+-        if x == f64::INFINITY || x <= 0.0 {
++        if self.is_density_zero(x) {
              0.0
 -        } else if self.freedom() > 160 {
 -            self.ln_pdf(x).exp()
@@ -1993,8 +2071,12 @@ index 208047d..7a4272b 100644
          }
      }
  
-@@ -354,10 +371,7 @@ impl Continuous<f64, f64> for Chi {
-         if x == f64::INFINITY || x <= 0.0 {
+@@ -351,13 +376,10 @@ impl Continuous<f64, f64> for Chi {
+     /// ln((2^(1 - (k / 2)) * x^(k - 1) * e^(-x^2 / 2)) / Γ(k / 2))
+     /// ```
+     fn ln_pdf(&self, x: f64) -> f64 {
+-        if x == f64::INFINITY || x <= 0.0 {
++        if self.is_density_zero(x) {
              f64::NEG_INFINITY
          } else {
 -            let freedom = self.freedom() as f64;
@@ -2005,7 +2087,7 @@ index 208047d..7a4272b 100644
          }
      }
  }
-@@ -365,6 +379,7 @@ impl Continuous<f64, f64> for Chi {
+@@ -365,6 +387,7 @@ impl Continuous<f64, f64> for Chi {
  #[rustfmt::skip]
  #[cfg(test)]
  mod tests {
@@ -2013,7 +2095,26 @@ index 208047d..7a4272b 100644
      use super::*;
      use crate::distribution::internal::density_util;
      crate::distribution::internal::testing_boiler!(freedom: u64; Chi; ChiError);
-@@ -598,4 +613,65 @@ mod tests {
+@@ -445,7 +468,8 @@ mod tests {
+     #[test]
+     fn test_pdf() {
+         let pdf = |arg: f64| move |x: Chi| x.pdf(arg);
+-        test_exact(1, 0.0, pdf(0.0));
++        test_exact(1, SQRT_2_DIV_PI, pdf(0.0));
++        test_exact(1, SQRT_2_DIV_PI, pdf(-0.0));
+         test_absolute(1, 0.79390509495402353102, 1e-15, pdf(0.1));
+         test_absolute(1, 0.48394144903828669960, 1e-15, pdf(1.0));
+         test_absolute(1, 2.1539520085086552718e-7, 1e-22, pdf(5.5));
+@@ -469,7 +493,7 @@ mod tests {
+     #[test]
+     fn test_ln_pdf() {
+         let ln_pdf = |arg: f64| move |x: Chi| x.ln_pdf(arg);
+-        test_exact(1, f64::NEG_INFINITY, ln_pdf(0.0));
++        test_exact(1, SQRT_2_DIV_PI.ln(), ln_pdf(0.0));
+         test_absolute(1, -0.23079135264472743236, 1e-15, ln_pdf(0.1));
+         test_absolute(1, -0.72579135264472743236, 1e-15, ln_pdf(1.0));
+         test_absolute(1, -15.350791352644727432, 1e-14, ln_pdf(5.5));
+@@ -598,4 +622,65 @@ mod tests {
      fn test_inverse_cdf_p_below_zero() {
          create_ok(3).inverse_cdf(-1e-300);
      }
@@ -2524,7 +2625,7 @@ index 9fce393..223796c 100644
 +    }
  }
 diff --git a/src/distribution/fisher_snedecor.rs b/src/distribution/fisher_snedecor.rs
-index 24f1104..1a17d53 100644
+index 24f1104..dceeb0c 100644
 --- a/src/distribution/fisher_snedecor.rs
 +++ b/src/distribution/fisher_snedecor.rs
 @@ -1,3 +1,4 @@
@@ -2532,7 +2633,7 @@ index 24f1104..1a17d53 100644
  use crate::distribution::{Continuous, ContinuousCDF};
  use crate::function::beta;
  use crate::statistics::*;
-@@ -133,6 +134,90 @@ impl ::rand::distr::Distribution<f64> for FisherSnedecor {
+@@ -133,6 +134,102 @@ impl ::rand::distr::Distribution<f64> for FisherSnedecor {
      }
  }
  
@@ -2561,6 +2662,18 @@ index 24f1104..1a17d53 100644
 +        (1.0 / (1.0 + q), q / (1.0 + q))
 +    };
 +    beta::beta_reg_xy(a, b, z, y)
++}
++
++/// The density at 0, its limit from the right: next to 0 it is `x^(d1 / 2 - 1)`
++/// times a factor that is 1 for `d1 = 2`.
++fn density_at_zero(d1: f64) -> f64 {
++    if d1 < 2.0 {
++        f64::INFINITY
++    } else if d1 == 2.0 {
++        1.0
++    } else {
++        0.0
++    }
 +}
 +
 +/// The density at a finite `x > 0`. With `a = d1 / 2`, `b = d2 / 2` and
@@ -2623,7 +2736,7 @@ index 24f1104..1a17d53 100644
  impl ContinuousCDF<f64, f64> for FisherSnedecor {
      /// Calculates the cumulative distribution function for the fisher-snedecor
      /// distribution
-@@ -153,11 +238,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+@@ -153,11 +250,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
          } else if x.is_infinite() {
              1.0
          } else {
@@ -2636,7 +2749,7 @@ index 24f1104..1a17d53 100644
          }
      }
  
-@@ -179,11 +260,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+@@ -179,11 +272,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
          } else if x.is_infinite() {
              0.0
          } else {
@@ -2649,7 +2762,7 @@ index 24f1104..1a17d53 100644
          }
      }
  
-@@ -194,7 +271,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+@@ -194,7 +283,7 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
      ///
      /// ```text
      /// z = I^{-1}_(x)(d1 / 2, d2 / 2)
@@ -2658,7 +2771,7 @@ index 24f1104..1a17d53 100644
      /// ```
      ///
      /// where `d1` is the first degree of freedom, `d2` is
-@@ -204,8 +281,16 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
+@@ -204,8 +293,16 @@ impl ContinuousCDF<f64, f64> for FisherSnedecor {
          if !(0.0..=1.0).contains(&x) {
              panic!("x must be in [0, 1]");
          } else {
@@ -2677,9 +2790,20 @@ index 24f1104..1a17d53 100644
          }
      }
  }
-@@ -383,10 +468,7 @@ impl Continuous<f64, f64> for FisherSnedecor {
-         if x.is_infinite() || x <= 0.0 {
+@@ -378,15 +475,16 @@ impl Continuous<f64, f64> for FisherSnedecor {
+     /// ```
+     ///
+     /// where `d1` is the first degree of freedom, `d2` is
+-    /// the second degree of freedom, and `β` is the beta function
++    /// the second degree of freedom, and `β` is the beta function. At 0 it is
++    /// the limit from the right: infinite for `d1 < 2`, 1 for `d1 = 2` and 0
++    /// for a larger `d1`.
+     fn pdf(&self, x: f64) -> f64 {
+-        if x.is_infinite() || x <= 0.0 {
++        if x.is_infinite() || x < 0.0 {
              0.0
++        } else if x == 0.0 {
++            density_at_zero(self.freedom_1)
          } else {
 -            ((self.freedom_1 * x).powf(self.freedom_1) * self.freedom_2.powf(self.freedom_2)
 -                / (self.freedom_1 * x + self.freedom_2).powf(self.freedom_1 + self.freedom_2))
@@ -2689,20 +2813,22 @@ index 24f1104..1a17d53 100644
          }
      }
  
-@@ -409,7 +491,11 @@ impl Continuous<f64, f64> for FisherSnedecor {
+@@ -409,7 +507,13 @@ impl Continuous<f64, f64> for FisherSnedecor {
      /// where `d1` is the first degree of freedom, `d2` is
      /// the second degree of freedom, and `β` is the beta function
      fn ln_pdf(&self, x: f64) -> f64 {
 -        self.pdf(x).ln()
-+        if x.is_infinite() || x <= 0.0 {
++        if x.is_infinite() || x < 0.0 {
 +            f64::NEG_INFINITY
++        } else if x == 0.0 {
++            density_at_zero(self.freedom_1).ln()
 +        } else {
 +            density_split(self.freedom_1, self.freedom_2, x).ln_of_value()
 +        }
      }
  }
  
-@@ -417,6 +503,7 @@ impl Continuous<f64, f64> for FisherSnedecor {
+@@ -417,6 +521,7 @@ impl Continuous<f64, f64> for FisherSnedecor {
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -2710,7 +2836,34 @@ index 24f1104..1a17d53 100644
      use crate::distribution::internal::density_util;
      use crate::distribution::internal::testing_boiler;
  
-@@ -623,4 +710,73 @@ mod tests {
+@@ -534,6 +639,15 @@ mod tests {
+         test_absolute(0.1, 10.0, 0.00305087016058573989694, 1e-15, pdf(10.0));
+         test_absolute(1.0, 10.0, 0.00271897749113479577864, 1e-17, pdf(10.0));
+         test_absolute(10.0, 10.0, 2.4289227234060500084E-4, 1e-18, pdf(10.0));
++        for zero in [0.0, -0.0] {
++            let pdf = |x: f64| move |arg: FisherSnedecor| arg.pdf(x);
++            test_exact(0.5, 3.0, f64::INFINITY, pdf(zero));
++            test_exact(1.9, 1e5, f64::INFINITY, pdf(zero));
++            test_exact(2.0, 0.1, 1.0, pdf(zero));
++            test_exact(2.0, 1e5, 1.0, pdf(zero));
++            test_exact(2.1, 3.0, 0.0, pdf(zero));
++        }
++        test_exact(0.5, 3.0, 0.0, pdf(-1e-300));
+     }
+ 
+     #[test]
+@@ -554,6 +668,10 @@ mod tests {
+         test_absolute(0.1, 10.0, 0.00305087016058573989694f64.ln(), 1e-13, ln_pdf(10.0));
+         test_exact(1.0, 10.0, 0.00271897749113479577864f64.ln(), ln_pdf(10.0));
+         test_absolute(10.0, 10.0, 2.4289227234060500084E-4f64.ln(), 1e-14, ln_pdf(10.0));
++        test_exact(0.5, 3.0, f64::INFINITY, ln_pdf(0.0));
++        test_exact(2.0, 3.0, 0.0, ln_pdf(0.0));
++        test_exact(2.1, 3.0, f64::NEG_INFINITY, ln_pdf(0.0));
++        test_exact(0.5, 3.0, f64::NEG_INFINITY, ln_pdf(-1e-300));
+     }
+ 
+     #[test]
+@@ -623,4 +741,73 @@ mod tests {
      fn test_continuous() {
          density_util::check_continuous_distribution(&create_ok(10.0, 10.0), 0.0, 10.0);
      }
@@ -8910,7 +9063,7 @@ index a0eefb6..5f1f507 100644
      fn test_erf_inv() {
          assert!(erf_inv(f64::NAN).is_nan());
 diff --git a/src/function/factorial.rs b/src/function/factorial.rs
-index d833888..72151dc 100644
+index d833888..b081fa9 100644
 --- a/src/function/factorial.rs
 +++ b/src/function/factorial.rs
 @@ -1,7 +1,7 @@
@@ -8941,7 +9094,7 @@ index d833888..72151dc 100644
 -    } else {
 -        (0.5 + (ln_factorial(n) - ln_factorial(k) - ln_factorial(n - k)).exp()).floor()
 +        return 0.0;
-     }
++    }
 +    let k = k.min(n - k);
 +    // C(n - k + i, i) = C(n - k + i - 1, i - 1) (n - k + i) / i, exact in
 +    // integers. The product is i C(n - k + i, i), so it fits in 64 bits for
@@ -8956,12 +9109,55 @@ index d833888..72151dc 100644
 +            return n as f64 / a / b / p / q;
 +        };
 +        c = product / i;
-+    }
+     }
 +    c as f64
  }
  
  /// Computes the natural logarithm of the binomial coefficient
-@@ -158,6 +177,28 @@ mod tests {
+@@ -56,11 +75,14 @@ pub fn binomial(n: u64, k: u64) -> f64 {
+ ///
+ /// Returns `f64::NEG_INFINITY` if `k > n`
+ pub fn ln_binomial(n: u64, k: u64) -> f64 {
+-    if k > n {
+-        f64::NEG_INFINITY
+-    } else {
+-        ln_factorial(n) - ln_factorial(k) - ln_factorial(n - k)
++    let c = binomial(n, k);
++    if c.is_finite() {
++        return c.ln();
+     }
++    // The form that `binomial` uses for large results. The three logarithms of
++    // factorials would cancel.
++    let (a, b) = (k as f64, (n - k) as f64);
++    (n as f64 / a / b).ln() - beta::ln_beta(a, b)
+ }
+ 
+ /// Computes the multinomial coefficient: `n choose n1, n2, n3, ...`
+@@ -76,15 +98,15 @@ pub fn multinomial(n: u64, ni: &[u64]) -> f64 {
+ ///
+ /// Returns `None` if the elements in `ni` do not sum to `n`.
+ pub fn checked_multinomial(n: u64, ni: &[u64]) -> Option<f64> {
+-    let (sum, ret) = ni.iter().fold((0, ln_factorial(n)), |acc, &x| {
+-        (acc.0 + x, acc.1 - ln_factorial(x))
+-    });
+-
+-    if sum == n {
+-        Some((0.5 + ret.exp()).floor())
+-    } else {
+-        None
++    // The product of the binomial coefficients `n1 + ... + ni choose ni`. None
++    // is below 1, so it overflows only where the result does.
++    let mut sum = 0_u64;
++    let mut coefficient = 1.0;
++    for &x in ni {
++        sum = sum.checked_add(x)?;
++        coefficient *= binomial(sum, x);
+     }
++    (sum == n).then_some(coefficient)
+ }
+ 
+ // Initialization for pre-computed cache of 171 factorial
+@@ -158,6 +180,28 @@ mod tests {
          assert_eq!(binomial(5, 7), 0.0);
      }
  
@@ -8990,6 +9186,70 @@ index d833888..72151dc 100644
      #[test]
      fn test_ln_binomial() {
          assert_eq!(ln_binomial(1, 1), 1f64.ln());
+@@ -168,6 +212,29 @@ mod tests {
+         assert_eq!(ln_binomial(5, 7), 0f64.ln());
+     }
+ 
++    #[test]
++    fn test_ln_binomial_large() {
++        const E18: u64 = 1_000_000_000_000_000_000;
++        // True values from mpmath.
++        for (n, k, expected) in [
++            (1000, 1, 6.907755278982137),
++            (10_000_000_000, 3, 67.28579332029332),
++            (E18, 1, 41.44653167389282),
++            (E18, 100, 3780.9137918337187),
++            (E18, E18 - 100, 3780.9137918337187),
++            // The coefficient itself overflows.
++            (1030, 515, 710.2469048650786),
++            (5000, 1234, 2789.624694472832),
++            (u64::MAX, 1 << 63, 1.2786308645202655e+19),
++            (u64::MAX, u64::MAX - 1, 44.3614195558365),
++            (1_000_000, 17, 201.35847003450777),
++        ] {
++            prec::assert_relative_eq!(ln_binomial(n, k), expected, epsilon = 0.0, max_relative = 1e-14);
++        }
++        assert_eq!(ln_binomial(E18, 0), 0.0);
++        assert_eq!(ln_binomial(E18, E18), 0.0);
++    }
++
+     #[test]
+     fn test_multinomial() {
+         assert_eq!(1.0, multinomial(1, &[1, 0]));
+@@ -182,8 +249,33 @@ mod tests {
+         multinomial(1, &[1, 1]);
+     }
+ 
++    #[test]
++    fn test_multinomial_large() {
++        const E15: u64 = 1_000_000_000_000_000;
++        // Exact below 2^53.
++        assert_eq!(multinomial(20, &[5, 5, 5, 5]), 11732745024.0);
++        assert_eq!(multinomial(18, &[1; 18]), 6402373705728000.0);
++        assert_eq!(multinomial(E15 + 1, &[E15, 1]), 1_000_000_000_000_001.0);
++        assert_eq!(multinomial(E15 + 1, &[1, E15]), 1_000_000_000_000_001.0);
++        assert_eq!(multinomial(0, &[]), 1.0);
++        // True values from exact integers.
++        for (ni, expected) in [
++            (vec![E15, 1, 1], 1.000000000000003e+30),
++            (vec![E15, 2, 3], 8.333333333333458e+73),
++            (vec![250, 250], 1.1674431578827768e+149),
++            (vec![2; 60], 5.802218873287724e+180),
++            (vec![1; 170], 7.257415615307999e+306),
++            (vec![0, 100, 0, 50, 21], 8.557672584671058e+66),
++        ] {
++            prec::assert_relative_eq!(multinomial(ni.iter().sum(), &ni), expected, epsilon = 0.0, max_relative = 2e-14);
++        }
++        assert_eq!(multinomial(171, &[1; 171]), f64::INFINITY);
++    }
++
+     #[test]
+     fn test_checked_multinomial_bad_ni() {
+         assert!(checked_multinomial(1, &[1, 1]).is_none());
++        // The sum is 2^64 and must not wrap to 0.
++        assert!(checked_multinomial(0, &[1 << 63, 1 << 63]).is_none());
+     }
+ }
 diff --git a/src/function/gamma.rs b/src/function/gamma.rs
 index b098367..b360af4 100644
 --- a/src/function/gamma.rs
@@ -10824,6 +11084,74 @@ index 8fdb055..4fb1040 100644
      #[test]
      fn order_3_mean_and_variance_match_order_2() {
          let data = [2.0_f64, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0];
+diff --git a/src/statistics/order_statistics.rs b/src/statistics/order_statistics.rs
+index 7685543..2eff306 100644
+--- a/src/statistics/order_statistics.rs
++++ b/src/statistics/order_statistics.rs
+@@ -196,6 +196,11 @@ pub trait OrderStatistics<T> {
+ 
+     /// Evaluates the rank of each entry of the data.
+     ///
++    /// # Remarks
++    ///
++    /// Equal values are tied, two infinities of the same sign too. Every rank
++    /// is `f64::NAN` if an entry is `f64::NAN`, because the data have no order.
++    ///
+     /// # Examples
+     ///
+     /// ```
+diff --git a/src/statistics/slice_statistics.rs b/src/statistics/slice_statistics.rs
+index 354945b..998beae 100644
+--- a/src/statistics/slice_statistics.rs
++++ b/src/statistics/slice_statistics.rs
+@@ -161,6 +161,10 @@ impl<D: AsMut<[f64]> + AsRef<[f64]>> OrderStatistics<f64> for Data<D> {
+     #[cfg(feature = "std")]
+     fn ranks(&mut self, tie_breaker: RankTieBreaker) -> Vec<f64> {
+         let n = self.len();
++        // A sample with a NaN has no order.
++        if self.iter().any(|x| x.is_nan()) {
++            return vec![f64::NAN; n];
++        }
+         let mut ranks: Vec<f64> = vec![0.0; n];
+         let mut enumerated: Vec<_> = self.iter().enumerate().collect();
+         enumerated.sort_by(|(_, el_a), (_, el_b)| el_a.partial_cmp(el_b).unwrap());
+@@ -180,7 +184,7 @@ impl<D: AsMut<[f64]> + AsRef<[f64]>> OrderStatistics<f64> for Data<D> {
+                         prev_idx = idx;
+                         prev_elt = *elt;
+                     }
+-                    if (*elt - prev_elt).abs() <= 0.0 {
++                    if *elt == prev_elt {
+                         continue;
+                     }
+                     if i == prev + 1 {
+@@ -486,6 +490,27 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    #[cfg(feature = "std")]
++    fn test_ranks_not_finite() {
++        const INF: f64 = f64::INFINITY;
++        let infinities = Data::new([INF, 1.0, INF, -INF, 2.0, -INF]);
++        for (tie_breaker, expected) in [
++            (RankTieBreaker::Average, [5.5, 3.0, 5.5, 1.5, 4.0, 1.5]),
++            (RankTieBreaker::Min, [5.0, 3.0, 5.0, 1.0, 4.0, 1.0]),
++            (RankTieBreaker::Max, [6.0, 3.0, 6.0, 2.0, 4.0, 2.0]),
++            (RankTieBreaker::First, [5.0, 3.0, 6.0, 1.0, 4.0, 2.0]),
++        ] {
++            assert_eq!(infinities.clone().ranks(tie_breaker), expected);
++            assert_eq!(Data::new([-0.0, INF, 0.0]).ranks(tie_breaker)[1], 3.0);
++            for sample in [vec![f64::NAN], vec![1.0, f64::NAN, 0.5]] {
++                let ranks = Data::new(sample.clone()).ranks(tie_breaker);
++                assert_eq!(ranks.len(), sample.len());
++                assert!(ranks.iter().all(|rank| rank.is_nan()));
++            }
++        }
++    }
++
+     #[test]
+     fn test_median_short() {
+         let even = [-1.0, 5.0, 0.0, -3.0, 10.0, -0.5, 4.0, 0.2, 1.0, 6.0];
 diff --git a/src/stats_tests/chisquare.rs b/src/stats_tests/chisquare.rs
 index 12b8995..bec4efe 100644
 --- a/src/stats_tests/chisquare.rs

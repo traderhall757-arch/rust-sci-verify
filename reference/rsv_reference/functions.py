@@ -1214,6 +1214,133 @@ BINOM = Spec(
 )
 
 
+# --- log_binom, multinomial_coefficient (whole numbers) -----------------------
+
+# n on both sides of 170, the end of statrs's table of factorials, of 1029, where C(n, n/2)
+# leaves the range of a double, and of 2^53, up to 1e18.
+_LOG_BINOM_N = (
+    0, 1, 2, 3, 5, 10, 20, 30, 50, 57, 100, 170, 171, 300, 500, 1000, 1029, 1030, 5000, 10**4,
+    10**5, 10**6, 10**8, 10**10, 10**12, 10**15, 10**18,
+)  # fmt: skip
+
+
+def _log_binom_grid() -> list[tuple[float, float]]:
+    points = set()
+    for n in _LOG_BINOM_N:
+        ks = {0, 1, 2, 3, 10, 20, 100, 1000, n // 4, n // 2, n - 20, n - 3, n - 2, n - 1, n, n + 1}
+        # From 1e18 on a double cannot hold n - 1; n - 128 is the next one below.
+        ks.add(n - 128)
+        points.update((float(n), float(k)) for k in ks if k >= 0 and int(float(k)) == k)
+    return sorted(points)
+
+
+def _log_binom_tags(n: float, k: float) -> list[str]:
+    # C(n, k) = 0 for k > n: log 0 = -inf, a pole of the logarithm.
+    return [POLE] if k > n else []
+
+
+def _mp_log_binom(n: mpmath.mpf, k: mpmath.mpf) -> mpmath.mpf:
+    """log n! - log k! - log (n - k)!. The terms reach 4e19 and the result is at least log 2
+    where it is not 0, so they cancel to at most 20 digits; 100 extra bits are 30."""
+    k = min(k, n - k)
+    if k == 0:
+        return mpmath.mpf(0)
+    with mpmath.extraprec(100):
+        return mpmath.loggamma(n + 1) - mpmath.loggamma(k + 1) - mpmath.loggamma(n - k + 1)
+
+
+def _sc_log_binom(n: float, k: float) -> float:
+    return -math.inf if k > n else float(-sc.betaln(k + 1, n - k + 1) - math.log1p(n))
+
+
+LOG_BINOM = Spec(
+    name="log_binom",
+    description="Logarithm of the binomial coefficient, log C(n, k) = log(n! / (k! (n - k)!)), for whole n and k",
+    inputs=("n", "k"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "n and k are exact, and log C(n, k) is 0 (k = 0 or n) or at least log 2. With m = n - k and "
+        "Stirling's formula it is k log(n / k) + m log(n / m) + log(n / (2 pi k m)) / 2 + d(n) - "
+        "d(k) - d(m), d being the remainder of the formula; the first two terms are positive and "
+        "larger than the rest, so nothing cancels, and a double evaluation is within 1e-15 at "
+        "every grid point (tested). The naive difference of three log-factorials loses about "
+        "log(n!) / log C(n, k) times 2^-53: every digit at n = 1e18 and k = 1. 1e-13 as for binom and "
+        "gammaln. The value is -inf for k > n (tagged pole). The SciPy column is what its functions "
+        "give for it, -betaln(k + 1, n - k + 1) - log1p(n); it fails at 65 points"
+    ),
+    grid_description=(
+        "n in {0, 1, 2, 3, 5, 10, 20, 30, 50, 57, 100, 170, 171, 300, 500, 1000, 1029, 1030, 5000, "
+        "1e4, 1e5, 1e6, 1e8, 1e10, 1e12, 1e15, 1e18} x k in {0, 1, 2, 3, 10, 20, 100, 1000, n/4 and "
+        "n/2 (rounded down), n - 128, n - 20, n - 3, n - 2, n - 1, n, n + 1} where k >= 0 is a double; "
+        "k > n is tagged pole"
+    ),
+    grid=_log_binom_grid,
+    mpmath_fn=_mp_log_binom,
+    scipy_name="-scipy.special.betaln(k + 1, n - k + 1) - log1p(n)",
+    scipy_fn=_sc_log_binom,
+    input_tags=_log_binom_tags,
+)
+
+# Counts whose coefficient is exact in a double, large, near the end of the range and beyond it;
+# many small counts; zeros; sums beyond 170 and beyond 2^53.
+_MULTINOMIAL_COEFFICIENT_X = (
+    (0,), (5,), (10**18,), (0, 0), (1, 1), (2, 3), (3, 2), (0, 4, 0), (1, 2, 3), (1, 2, 3, 4),
+    (5, 5, 5), (10, 10, 10), (4, 4, 4, 4, 4), (20, 10, 5), (17, 9, 2, 2), (1,) * 5, (1,) * 18,
+    (1,) * 20, (1,) * 25, (1,) * 100, (1,) * 170, (1,) * 171, (2,) * 10, (2,) * 60, (2,) * 110,
+    (3,) * 40, (10,) * 15, (30, 30), (50, 50), (85, 85), (86, 85), (100, 100), (250, 250),
+    (500, 500), (514, 515), (515, 515), (20, 20, 20), (50, 30, 20), (60, 60, 60), (100, 50, 21),
+    (100, 100, 100), (200, 150, 150), (300, 200, 100), (170, 1), (171, 1), (1, 171), (1000, 1),
+    (1000, 10, 1), (1000, 40, 20), (5000, 3, 2, 1), (10**5, 1, 1, 1), (10**6, 1), (10**6, 1, 1),
+    (10**6, 5, 5), (1, 10**8, 2), (10**10, 3, 3), (10**12, 1), (10**15, 1, 1), (10**15, 2, 3),
+    (10**18, 1), (10**18, 5), (10**18, 7, 7), (10**18, 10**6), (3, 0, 2, 0, 1),
+)  # fmt: skip
+
+
+def _multinomial_coefficient_grid() -> list[tuple[tuple[float, ...]]]:
+    return [(tuple(float(c) for c in x),) for x in _MULTINOMIAL_COEFFICIENT_X]
+
+
+def _mp_multinomial_coefficient(x: list[mpmath.mpf]) -> mpmath.mpf:
+    """exp(log n! - sum of log x_i!) with n the sum of the counts. The terms reach 4e19, so
+    20 digits before the point and the working precision after it are kept."""
+    counts = [int(c) for c in x]
+    with mpmath.extraprec(100):
+        logs = [mpmath.loggamma(c + 1) for c in counts]
+        value = mpmath.exp(mpmath.loggamma(sum(counts) + 1) - mpmath.fsum(logs))
+        # A whole number; below 1e40 the 30 extra digits show which.
+        return mpmath.nint(value) if value < mpmath.mpf(10) ** 40 else value
+
+
+def _sc_multinomial_coefficient(x: list[float]) -> float:
+    with np.errstate(over="ignore"):
+        return float(np.prod(sc.binom(np.cumsum(x), x)))
+
+
+MULTINOMIAL_COEFFICIENT = Spec(
+    name="multinomial_coefficient",
+    description="Multinomial coefficient (x_1 + ... + x_m)! / (x_1! ... x_m!) for whole counts x",
+    inputs=("x",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "The counts are exact and the coefficient is a whole number, the product of the binomial "
+        "coefficients C(x_1 + ... + x_i, x_i). Every factor is at least 1, so no step overflows "
+        "unless the result does; at most 170 factors of a finite result are above 1, and with each one within "
+        "an ulp the product is within 170 x 2 x 2^-53 = 3.8e-14 (tested with exact factors: 1e-14 at "
+        "most on the grid). 1e-13 as for binom. exp of a difference of log-factorials loses "
+        "about log(n!) times 2^-53. Coefficients beyond the largest double are tagged overflow. The SciPy "
+        "column is that product of scipy.special.binom; it fails at 8 points"
+    ),
+    grid_description=(
+        "64 count vectors: small ones, 5 to 171 ones, equal counts, two and three counts on both "
+        "sides of the largest double, zeros, and one large count (up to 1e18) with small ones"
+    ),
+    grid=_multinomial_coefficient_grid,
+    mpmath_fn=_mp_multinomial_coefficient,
+    scipy_name="product of scipy.special.binom(x_1 + ... + x_i, x_i)",
+    scipy_fn=_sc_multinomial_coefficient,
+)
+
+
 # --- expit, logit (the logistic function and its inverse) ----------------------
 
 # Where expit(x) = 1 / (1 + e^-x) is subnormal: e^-x overflows for x below
@@ -14646,10 +14773,9 @@ _CHI_PDF_X = (0.0, 5e-324, 1e-170, 1e-160, 1e-20, 1e-5, 0.01, 0.1, 0.5, 1.0, 2.0
 
 
 def _chi_pdf_grid() -> list[tuple[float, float]]:
-    # x across the whole axis and sqrt(2 t), t = k/2 + j sqrt(k/2) (rounded to doubles). x = 0
-    # with k = 1 is left out: the formula gives sqrt(2 / pi) there, and whether the end of
-    # the support belongs to it is open (docs/status.md, question 28).
-    points = set(itertools.product(_CHI_PDF_K, _CHI_PDF_X)) - {(1.0, 0.0)}
+    # x across the whole axis and sqrt(2 t), t = k/2 + j sqrt(k/2) (rounded to doubles). At
+    # x = 0 the formula counts (owner, 2026-12-26, question 28).
+    points = set(itertools.product(_CHI_PDF_K, _CHI_PDF_X))
     for k in _CHI_PDF_K:
         a = k / 2
         points.update(
@@ -14660,8 +14786,8 @@ def _chi_pdf_grid() -> list[tuple[float, float]]:
 
 def _mp_chi_pdf(k: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
     """X^2 / 2 is gamma(k/2, rate 1), so f(x) = x f_T(x^2 / 2)."""
-    if x == 0:
-        return mpmath.mpf(0)  # k >= 2 on the grid
+    if x == 0:  # x^(k - 1) is 1 for k = 1, and 0 for the larger k of the grid
+        return mpmath.sqrt(2 / mpmath.pi) if k == 1 else mpmath.mpf(0)
     with mpmath.extraprec(200):
         return x * _mp_gamma_density(k / 2, x * x / 2)
 
@@ -14682,8 +14808,8 @@ CHI_PDF = Spec(
         "k in {1, 2, 3, 5, 10, 20, 50, 100, 160, 161, 300, 1e3, 1e4, 1e6, 1e10, 1e15} x x in {0, "
         "5e-324, 1e-170, 1e-160, 1e-20, 1e-5, 0.01, 0.1, 0.5, 1, 2, 5, 10, 30, 37, 38.6, 40, 100, "
         "1e3, 1e155, 1e300}, plus x = sqrt(k + 2 j sqrt(k/2)) (rounded to a double) for j in {-30, "
-        "-10, -5, -3, -1, 0, 1, 3, 5, 10, 30} where positive; without k = 1, x = 0, the end of the "
-        "support where the formula is not 0 (docs/status.md, question 28)"
+        "-10, -5, -3, -1, 0, 1, 3, 5, 10, 30} where positive. At x = 0, the end of the "
+        "support, the value is the formula's: sqrt(2/pi) for k = 1 (docs/status.md, question 28)"
     ),
     grid=_chi_pdf_grid,
     mpmath_fn=_mp_chi_pdf,
@@ -14695,21 +14821,26 @@ _F_PDF_LARGE = ((1e10, 1e10), (1e10, 5.0), (5.0, 1e10), (1e15, 1e15), (1e15, 30.
 
 
 def _f_pdf_grid() -> list[tuple[float, float, float]]:
-    # The f_cdf grid and pairs with large degrees of freedom. x = 0 only where the density is 0
-    # there (d1 > 2; docs/status.md, question 28).
+    # The f_cdf grid and pairs with large degrees of freedom. At x = 0 the formula counts
+    # (owner, 2026-12-26, question 28).
     points = set(_f_x_grid())
     for d1, d2 in _F_PDF_LARGE:
         points.update((d1, d2, x) for x in _F_X)
         sd = math.sqrt(2 / d1 + 2 / d2)
         points.update((d1, d2, x) for k in _F_K if (x := 1 + k * sd) > 0)
-    return sorted(p for p in points if p[2] > 0 or p[0] > 2)
+    return sorted(points)
+
+
+def _f_pdf_tags(d1: float, d2: float, x: float) -> list[str]:
+    # The density is x^(d1/2 - 1) times a finite factor next to 0: infinite there for d1 < 2.
+    return [POLE] if x == 0 and d1 < 2 else []
 
 
 def _mp_f_pdf(d1: mpmath.mpf, d2: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
     """z = d1 x / (d1 x + d2) is Beta(d1/2, d2/2) and dz/dx = z (1 - z) / x, so
     f(x) = z^a (1 - z)^b / (B(a, b) x), formed from its logarithm."""
-    if x == 0:
-        return mpmath.mpf(0)  # d1 > 2 on the grid
+    if x == 0:  # (d1 / d2) / B(1, d2/2) = 1 for d1 = 2, 0 above, tagged pole below
+        return mpmath.mpf(1 if d1 == 2 else 0)
     with mpmath.extraprec(200):
         a, b, z, y = _mp_f_beta_args(d1, d2, x)
         log_b = mpmath.loggamma(a) + mpmath.loggamma(b) - mpmath.loggamma(a + b)
@@ -14729,19 +14860,21 @@ F_PDF = Spec(
         "factors, as beta_pdf's, whose tolerance it gets for the same reasons (|log f| <= 709.8 at a "
         "normal result; tested). Rounding z changes log f by up to |d1 x - d1| 2^-53 or so, which a "
         "method avoids by forming the deviations from the mean, d1 d2 (x - 1) / (d1 x + d2) / 2, with "
-        "their rounding errors. SciPy adds up logarithms and fails at 507 points"
+        "their rounding errors. SciPy adds up logarithms and fails at 508 points"
     ),
     grid_description=(
         "d1, d2 in {0.5, 1, 2, 5, 10, 30, 100, 1e3, 1e5} and (1e10, 1e10), (1e10, 5), (5, 1e10), "
         "(1e15, 1e15), (1e15, 30), (30, 1e15) x x in {0, 1e-300, 1e-100, 1e-20, 1e-10, 1e-5, 1e-3, "
         "0.01, 0.1, 0.5, 1, 2, 5, 10, 100, 1e3, 1e5, 1e10, 1e20, 1e100, 1e300}, plus x = 1 + k "
-        "sqrt(2/d1 + 2/d2) (rounded to a double) for k in {-10, -3, -1, 1, 3, 10} where positive; "
-        "x = 0 only with d1 > 2, where the density is 0 (docs/status.md, question 28)"
+        "sqrt(2/d1 + 2/d2) (rounded to a double) for k in {-10, -3, -1, 1, 3, 10} where positive. "
+        "At x = 0, the end of the support, the value is the formula's (docs/status.md, question 28): 0 "
+        "for d1 > 2, 1 for d1 = 2, and infinite for d1 < 2 (tagged pole)"
     ),
     grid=_f_pdf_grid,
     mpmath_fn=_mp_f_pdf,
     scipy_name="scipy.stats.f.pdf",
     scipy_fn=lambda d1, d2, x: st.f.pdf(x, d1, d2),
+    input_tags=_f_pdf_tags,
 )
 
 # Points of the simplex whose coordinates are multiples of 2^-40, so that they add up to
@@ -25405,7 +25538,7 @@ ALL: tuple[Spec, ...] = (
     ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, FADDEEVA_LOWER, LAMBERTW0, LAMBERTWM1, LAMBERTW, LAMBERTW_NEAR, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
     YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
     J0, J1, J0_LARGE, J1_LARGE, K0, FRESNEL_S, FRESNEL_C, FRESNEL_S_LARGE, FRESNEL_C_LARGE,
-    BETALN, BINOM, EXPIT, LOGIT, INV_BOXCOX,
+    BETALN, BINOM, LOG_BINOM, MULTINOMIAL_COEFFICIENT, EXPIT, LOGIT, INV_BOXCOX,
     LOGSUMEXP, LOGSUMEXP_NEAR_ZERO, COMB, FACTORIAL, XLOGY, ENTR, ELLIPK, HYP2F1, SPH_HARM_Y, JNYN_ZEROS,
     NORM_CDF, NORM_SF, NORM_PPF, NORM_ISF, NORM_PDF, NORM_LOGPDF, NORM_LOGCDF,
     T_CDF, T_SF, T_PPF, T_ISF, T_PDF, T_LOGPDF, GAMMA_CDF, GAMMA_SF, GAMMA_PPF, GAMMA_ISF, GAMMA_PDF, CHI2_PDF, CHI2_ISF,

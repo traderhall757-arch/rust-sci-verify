@@ -1,9 +1,9 @@
 //! Items of statrs 0.19.1 with the fix in `fixes/statrs/` applied
 //! (`0001-Fix-wrong-answers-in-special-functions-distributions.patch`, one
-//! patch in thirteen parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
+//! patch in fifteen parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
 //! project, kept in git history at `07120f4`, and part N below was patch 000N, as some
 //! comments still call it; parts 8 and 9 were patches 0002 and 0003 on top of the
-//! first until part 123, at `508c000`, and part 10 is what part 123 added, parts 11 and 12 what part 126 added, part 13 what part 127 added), so the
+//! first until part 123, at `508c000`, and part 10 is what part 123 added, parts 11 and 12 what part 126 added, parts 13 to 15 what part 127 added), so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/004-statrs-erfc.md`, `findings/009-statrs-normal.md`,
 //! `findings/010-statrs-students-t.md`, `findings/011-statrs-students-t-inverse-cdf.md`, `findings/012-statrs-gamma-cdf.md`,
@@ -255,7 +255,8 @@
 //! `Poisson` 1.1e-13, `Geometric` 4.6e-14, `NegativeBinomial` 4.8e-14, `Hypergeometric` 4.6e-14 and `Multinomial`
 //! 4.4e-14, their `ln_pmf` 1.8e-15 (`Hypergeometric`) and at most 5.2e-16, the cdf and sf of `Hypergeometric`
 //! 2.2e-14 and 2.5e-14, `Geometric::sf` 6.8e-14 and its cdf 2.2e-16, all of `DiscreteUniform` and `Categorical` at most 2.2e-16 and
-//! `Empirical` exact (off the grid: findings 052 to 081, "Fix"; worst 1.2e-13). Shapes
+//! `Empirical` exact (off the grid: findings 052 to 081, "Fix"; worst 1.2e-13), `ln_binomial` 2.9e-16 and `multinomial`
+//! 2.2e-15 (off the grid: findings 287 and 288, "Fix"), `ranks` exact (finding 089). Shapes
 //! above 1e5 are checked off the grid only (finding 019, "Fix": 1.9e-13 on
 //! 400 random points to 3.2e6). CI keeps
 //! each below the bound in `crates/check-statrs-fix/src/verify.rs`.

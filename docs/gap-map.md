@@ -2710,3 +2710,17 @@ Part 126 (Milestone 14) gave the densities that statrs computes with code of its
 
 - **Effect on the scores:** none. No row stands for one of these functions, so the total stays 906.6. The held statrs patch, which fixes them all, would still close 40 rows worth 348.0.
 - **What to use** until a release has the patch: statrs's `Exp::ln_pdf` is right everywhere. The F density is right at ordinary x for degrees of freedom whose sum is below about 130, `InverseGamma` for shapes below about 100 with x not close to 0, `Dirichlet` to 1e-10 for parameters up to 1e4, `MultivariateStudent` to 1e-10 for up to 50 variables of variance 1e-6 or more and up to 1e6 degrees of freedom.
+
+## Part 127: logarithm of a binomial coefficient, multinomial coefficient, densities at 0
+
+Part 127 (Milestone 14) checked two leads of statrs, which are both faults, and counts the density at an end of its support (owner, 2026-12-26, question 28).
+
+| Dataset | SciPy's name | statrs 0.19.1 | SciPy fails |
+|---|---|---|---|
+| `log_binom` | none; `betaln` gives it | `ln_binomial` wrong at 90 of 397 (287) | 65 |
+| `multinomial_coefficient` | none; a product of `binom` | `multinomial` 22 of 64 (288) | 8 |
+| `chi_pdf`, x = 0 added | `chi.pdf` | 77 of 470 (281, and 289 for x = 0) | 50 |
+| `f_pdf`, x = 0 added | `f.pdf` | 1,135 of 2,155 (282, and 289 for x = 0) | 508 |
+
+- **Effect on the scores:** none. No row stands for one of these functions, so the total stays 906.6. The held patch also fixes statrs `ranks` (089) since this part; the row `rankdata` (13.5) keeps its score, because the scores judge published crates. With it the patch would close 41 rows worth 361.5 once a release has it (40 and 348.0 before).
+- **What to use** until a release has the patch: the logarithm of statrs's `binomial` is no better (finding 153); xsf's `comb` and num-integer's `binomial` are right for whole numbers (finding 153).

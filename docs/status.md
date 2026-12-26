@@ -3804,11 +3804,11 @@ _Updated at the end of every session. Start here._
   | Left open | Where |
   |---|---|
   | splinify's own faults (138, 233) | not named in any part (134, the remaining smaller crates, would fit): a patch would need gfortran in the job that tests the patches; scirs2-interpolate is right where 138 fails, and `ParameterSplineCurveFit` where 233 does |
-  | the other statrs findings (the continuous distributions are fixed since part 126, the discrete ones and 069 since part 127): hypothesis tests, `ranks`, density estimation | part 128 |
+  | the other statrs findings (the continuous distributions are fixed since part 126, the discrete ones and 069 since part 127): hypothesis tests, density estimation (`ranks`, 089, is fixed since part 127) | part 128 |
   | 263 and 264 (puruspe, special); 265 to 267 (scirs2-special); 098, 270 and 271 (rubato) | parts 133; 131; 134 |
   | 272 to 278 (kendalls, savgol-rs, statskit, apodize) | parts 151 and 152 |
   | 268 and 269 (xsf, tiny numbers only) | in no part |
-  | statrs leads without a dataset: `ln_binomial` and `multinomial` (part 121); the leads of parts 122 and 123 are findings 279 to 286, fixed in part 126, except `MultivariateNormal::entropy` (skipped) | part 127, which works on the same file; not decided |
+  | statrs leads without a dataset: `ln_binomial` and `multinomial` (part 121) are findings 287 and 288, fixed in part 127; those of parts 122 and 123 are findings 279 to 286, fixed in part 126, except `MultivariateNormal::entropy` (skipped) | done |
 
   - **Part 126** (first of two pull requests, [PR #160](https://github.com/traderhall757-arch/rust-sci-verify/pull/160); the first part of Milestone 14): the held statrs patch, the cdf, sf and quantiles of the other continuous distributions, and the default quantile. **The patch has eleven parts now;** part 11 is new and copied in `crates/statrs-fix`, and
     `check-statrs-fix` runs 31 more pairs of a dataset and a function. **Every point of the 20 findings passes,** 2,122 that parts 1 to 10 left wrong. Wrong in the release, all right now: `Exp` cdf 45 (023); `Weibull` cdf 177, sf 180, quantile 214 (037, 038); `Pareto` 121, 9 and 1 (040, 041); `Gumbel` 4, 4 and 20 (042, 043); `Laplace` 4, 4 and 13 (044, 045);
@@ -3839,6 +3839,13 @@ _Updated at the end of every session. Start here._
     **The patch** applies to the published statrs 0.19.1; statrs's own suite passes (878 tests in the library, 18 new, and 194 documentation tests), with five tests corrected (`fixes/README.md`). **Changes in kind:** `Categorical::inverse_cdf` accepts 0 and 1; `Empirical::inverse_cdf` panics outside [0, 1] and, like its random draws, returns data points; `Categorical::new` and `Multinomial::new` refuse an infinite weight.
     **Speed:** the probabilities 1.2 to 5 times as long (`Geometric` up to 8 times: 11 ns instead of 1.3), the hypergeometric cdf and sf 1.6 to 850 times faster, the `Empirical` quantile 14 to 25 times faster. **Seen, in no dataset:** `Hypergeometric::mode` overflows u64 for large counts, `DiscreteUniform::mean`, `median`, `mode` and `variance` overflow i64 near its ends (072, "Notes"), and `NegativeBinomial`'s cdf and `inverse_cdf` panic for r = 0,
     which `new` accepts. Left for the second pull request: the leads `ln_binomial` and `multinomial`, and question 28, which the owner answered on 2026-12-26 ("Count them as wrong"). Held: nothing went to any other project. The gap total stays 906.6, because the scores judge published crates. No new finding; next finding number 287, next question 29.
+  - **Part 127, the leads, question 28 and `ranks`** (second pull request, [PR #163](https://github.com/traderhall757-arch/rust-sci-verify/pull/163)). **The patch has fifteen parts now;** parts 14 and 15 are new. **Both leads are faults,** three new findings, all high and approved: 287 (`ln_binomial`, 90 of 397 points: ln C(1e18, 1) is 0 instead of 41.4), 288 (`multinomial` and
+    `checked_multinomial`, 22 of 64: 1.0018e12 for the counts (1e12, 1)) and 289 (the density at x = 0 is 0 for `Chi` with one degree of freedom, 1 point, and `FisherSnedecor` with up to two in the numerator, 27 points), which follows from the owner's answer to question 28. **Datasets:** `log_binom` (397 points, 65 of them poles; tolerance 1e-13) and `multinomial_coefficient` (64 vectors
+    of counts; 1e-13) are new; `chi_pdf` has 470 points and `f_pdf` 2,155, with x = 0. **Fixed in the patch,** all 140 points: `ln_binomial` is the logarithm of the patched `binomial`, or -ln B where that overflows; the multinomial coefficient is a product of binomials; the two densities have the limit from the right at 0. **Off the grid** (seeds 12706 and 12707, 40,000 inputs of each function): none beyond 1e-13, worst 5.3e-16 and
+    3.6e-15, where the release has 14,825 and 16,074. **What else changed in statrs:** nothing, on all 183,935 points of `check-statrs`. **Speed:** `ln_binomial` 14 to 243 ns instead of 26 to 92, `multinomial` 7 to 331 instead of 43 to 131. Two of statrs's own `Chi` tests are corrected (`fixes/README.md`). **Seen, in no dataset (for part 128):** `Triangular` with the mode at the minimum has a NaN density there, and `Levy::pdf(1e-300)` is NaN; no other
+    statrs density answers 0 at an end of its support where the formula has another value.
+    **`ranks` (089)** moved here from part 128: the owner asked on 2026-12-26 for the two statrs faults that need infinite values next ("fix those two next"); the other, `Dirac` (079), is right since part 126. Equal infinities tie now, and a sample with a NaN gets NaN for every rank: all 28 failing points of `rankdata` pass, 20,000 random samples (seed 12715) equal the definition, and
+    finite samples keep their ranks. Nothing else in statrs changes. If statrs took the patch, the row `rankdata` (13.5) would close too: 41 rows worth 361.5. Question 27, the grade of 079 and 089, is still open. Held: nothing went to any other project. The gap total stays 906.6. **Part 127 is done.** Next finding number 290, next question 29.
 
 ## Next
 
@@ -3992,14 +3999,6 @@ in "Decisions recorded" below.
       total from 906.6 to 902.1. Cost: wrong ranks without a warning count as much as an error message.
 
     Suggestion: (a). Both findings keep their grade until the answer.
-
-28. **What is a density at the edge of its support, where the formula has a value and statrs answers 0?** (part 126) `Chi::pdf(0)` with one degree
-    of freedom is 0 in statrs, and the half-normal density sqrt(2/pi) = 0.798 by the formula. `FisherSnedecor::pdf(0)` is 0 too; the formula gives infinity for fewer than two degrees of freedom in the numerator and 1 for two. A density may take any value at
-    a single point without changing a probability, so both can be defended. The datasets `chi_pdf` and `f_pdf` leave these points out until the answer, and the patch leaves statrs's 0.
-    - (a) **The formula's value counts, so the 0 is wrong.** SciPy gives it, and statrs's own `Gamma::pdf(0)` does too (infinity for shapes below 1). It is the limit from the right, which a plot or a likelihood needs. Cost: one more finding, and the patch would change a value that statrs's own `Chi` test expects (0 at 0).
-    - (b) **0 is a convention.** Nothing changes. Cost: statrs then answers the same question in two ways, and a check that skips it would not show it.
-
-    Suggestion: (a). **Answered on 2026-12-26: "Count them as wrong", (a).** The second pull request of part 127 applies it and moves this question to "Decisions recorded".
 
 A new question goes here with its options, their tradeoffs and a suggestion, and
 the work goes on without waiting (owner, 2026-12-23). The next number is 29.
@@ -4179,6 +4178,10 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 29.
      derivative of a window given as samples, the scale of the bicoherence), says which, and adds the three to the held patch. Users of the patch then get other values from these functions once more.
   26. **Mutants that don't compile** ("Add the mutation card"): part 149 (done), right after part 117 and before part 118. It tries the mutants that fail to compile only because of our lint settings (`--cap-lints`), and
      closes the gaps in the tests that show up. The score can drop at first.
+- **Question 28 answered** (owner, 2026-12-26: "Count them as wrong", to "Should those zeros count as wrong?", after part 126): at an end of
+  its support a density has the value of its formula, the limit from inside. A 0 there is wrong where the formula gives another number or infinity: `Chi::pdf(0)`
+  of statrs with one degree of freedom (0.798) and `FisherSnedecor::pdf(0)` with up to two in the numerator (infinity, or 1 for two). The reasons: SciPy and statrs's own `Gamma` do so, and a plot
+  or a likelihood needs the limit. The cost: the held patch corrects a value that statrs's own `Chi` tests expect. Applied in part 127 (finding 289, `docs/conventions.md`).
 
 ## Known problems / notes
 

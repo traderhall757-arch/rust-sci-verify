@@ -111,6 +111,12 @@ impl Chi {
         let ln_t = 2.0 * x.ln() - f64_consts::LN_2;
         internal::gamma_power_split(0.5 * self.freedom() as f64, t, ln_t, (2.0, x))
     }
+
+    /// Whether the density is 0 at `x`: outside the support, and at its end 0
+    /// for more than one degree of freedom.
+    fn is_density_zero(&self, x: f64) -> bool {
+        x < 0.0 || x == f64::INFINITY || (x == 0.0 && self.freedom.get() > 1)
+    }
 }
 
 /// Verified accuracy: relative error of at most 1.4e-13 for `pdf`, and 3.5e-14 for `ln_pdf` (absolute
@@ -118,7 +124,7 @@ impl Chi {
 #[rustfmt::skip]
 impl Continuous<f64, f64> for Chi {
     fn pdf(&self, x: f64) -> f64 {
-        if x == f64::INFINITY || x <= 0.0 {
+        if self.is_density_zero(x) {
             0.0
         } else {
             self.density_split(x).value()
@@ -126,7 +132,7 @@ impl Continuous<f64, f64> for Chi {
     }
 
     fn ln_pdf(&self, x: f64) -> f64 {
-        if x == f64::INFINITY || x <= 0.0 {
+        if self.is_density_zero(x) {
             f64::NEG_INFINITY
         } else {
             self.density_split(x).ln()

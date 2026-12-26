@@ -17,7 +17,9 @@ use statrs_fix::distribution::{
     Poisson, StudentsT, Triangular, Uniform, Weibull, normal,
 };
 use statrs_fix::function::{beta, erf, factorial, gamma, logistic};
-use statrs_fix::statistics::{Accumulate as _, OnlineSkewness, Statistics as _};
+use statrs_fix::statistics::{
+    Accumulate as _, Data, OnlineSkewness, OrderStatistics as _, RankTieBreaker, Statistics as _,
+};
 use statrs_fix::stats_tests::chisquare::chisquare;
 use statrs_fix::stats_tests::mannwhitneyu::mannwhitneyu;
 use statrs_fix::stats_tests::skewtest::skewtest;
@@ -1978,6 +1980,55 @@ fn statrs_fix_matches_reference() {
                 Outcome::scalar(sample.inverse_cdf(p.scalar("p")))
             })
         }),
+        // Section 14 of the patch.
+        Check {
+            function: "statrs_fix::function::factorial::ln_binomial",
+            dataset: "log_binom",
+            expected: &[],
+        }
+        .run(|p| {
+            let (n, k) = (count(p.scalar("n")), count(p.scalar("k")));
+            dog.time(|| Outcome::scalar(factorial::ln_binomial(n, k)))
+        }),
+        Check {
+            function: "statrs_fix::function::factorial::multinomial",
+            dataset: "multinomial_coefficient",
+            expected: &[],
+        }
+        .run(|p| {
+            let x: Vec<u64> = p.inputs["x"].iter().copied().map(count).collect();
+            dog.time(|| Outcome::scalar(factorial::multinomial(x.iter().sum(), &x)))
+        }),
+        // `multinomial` calls it.
+        Check {
+            function: "statrs_fix::function::factorial::checked_multinomial",
+            dataset: "multinomial_coefficient",
+            expected: &[],
+        }
+        .run(|p| {
+            let x: Vec<u64> = p.inputs["x"].iter().copied().map(count).collect();
+            dog.time(
+                || match factorial::checked_multinomial(x.iter().sum(), &x) {
+                    Some(y) => Outcome::scalar(y),
+                    None => Outcome::Error("None".to_owned()),
+                },
+            )
+        }),
+        // Section 15 of the patch.
+        Check {
+            function: "statrs_fix::statistics::OrderStatistics::ranks",
+            dataset: "rankdata",
+            expected: &[],
+        }
+        .run(|p| {
+            let tie_breaker = match p.scalar("method") {
+                0.0 => RankTieBreaker::Average,
+                1.0 => RankTieBreaker::Min,
+                2.0 => RankTieBreaker::Max,
+                _ => RankTieBreaker::First,
+            };
+            Outcome::Value(vec![Data::new(p.inputs["x"].clone()).ranks(tie_breaker)])
+        }),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -2017,6 +2068,9 @@ fn statrs_fix_matches_reference() {
         1.2e-13, 5e-16, 0.0, 5e-14, 3e-16, 3e-16, 7e-14, 0.0, 0.0, 5e-14, 6e-16, 0.0, 2e-15, 3e-14,
         3e-14, 3e-16, 2e-16, 3e-16, 3e-16, 2e-16, 2e-16, 1e-16, 2e-16, 0.0, 5e-14, 4e-16, 5e-14,
         0.0, 0.0, 0.0, 0.0, 0.0,
+        // Section 14: ln_binomial and the multinomial coefficient.
+        3e-16, 2.2e-15, 2.2e-15, // Section 15: ranks (exact).
+        0.0,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -6902,11 +6956,15 @@ fn more_densities_agree_with_statrs() {
     let (inf, nan) = (f64::INFINITY, f64::NAN);
 
     macro_rules! agree {
-        ($name:ident, ($($arg:expr),*)) => {{
+        ($name:ident, ($($arg:expr),*), $finding_289:expr) => {{
             let fix = $name::new($($arg),*).expect("valid parameters");
             let up = up::$name::new($($arg),*).expect("valid parameters");
             let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
             for x in [-inf, -1.0, -5e-324, -0.0, 0.0, inf] {
+                // statrs is wrong at 0; `densities_at_zero` has the right values.
+                if $finding_289 && x == 0.0 {
+                    continue;
+                }
                 let (new, old) = ([fix.pdf(x), fix.ln_pdf(x)], [up.pdf(x), up.ln_pdf(x)]);
                 let equal = same(new[0], old[0]) && same(new[1], old[1]);
                 assert!(equal, "{fix:?} at {x}: {new:?}, not {old:?}");
@@ -6921,14 +6979,14 @@ fn more_densities_agree_with_statrs() {
         }};
     }
     for rate in [0.3, 1.0, 7.0] {
-        agree!(Exp, (rate));
+        agree!(Exp, (rate), false);
     }
     for (a, b) in [(0.4, 1.0), (1.0, 1.0), (3.7, 2.1), (12.0, 9.0)] {
-        agree!(InverseGamma, (a, b));
-        agree!(FisherSnedecor, (a, b));
+        agree!(InverseGamma, (a, b), false);
+        agree!(FisherSnedecor, (a, b), a <= 2.0);
     }
     for k in [1, 2, 3, 9] {
-        agree!(Chi, (k));
+        agree!(Chi, (k), k == 1);
     }
 }
 

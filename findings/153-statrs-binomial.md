@@ -55,7 +55,7 @@ overflow gives +inf, as before.
 - **Off the grid**, against exact integers (Python's `math.comb`): 5,000 points with n = 10^U(0.5, 19.2) and k up to 2,000 (`default_rng(12107)`) and 5,000 with n to 1,100 and any k (`(12108)`). None beyond 1e-13, worst 2.3e-15;
   statrs is beyond it at 5,078. Every coefficient below 2^53 up to n = 100 is exact.
 - **Speed:** faster at n = 20 (10 ns instead of 20), slower above: 35 instead of 20 ns at n = 50, 99 instead of 19 at n = 170 (where statrs has a table), 96 instead of 56 at n = 1,000.
-- `Hypergeometric::pmf` divides three such coefficients: 28 more points pass (finding 052, "Notes"). `ln_binomial` and `multinomial` keep the old formula: they are not in this finding.
+- `Hypergeometric::pmf` divides three such coefficients: 28 more points pass (finding 052, "Notes"). `ln_binomial` and `multinomial` kept the old formula then; they are findings [287](287-statrs-ln-binomial.md) and [288](288-statrs-multinomial-coefficient.md), fixed in part 127.
 
 ## Notes
 

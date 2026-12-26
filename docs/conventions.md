@@ -143,6 +143,10 @@ one where k is a whole number of 0 or more: the polynomial n (n - 1) ... (n - k 
 (DLMF 1.2.6), for example binom(-5, 3) = -35. These are ordinary points, and NaN there is wrong;
 at every other k a negative whole n is a pole (owner, 2026-12-25, question 17 in [status.md](status.md)).
 
+**A density at an end of its support** has the value of its formula there, the limit from inside: sqrt(2/pi) for the chi density with
+one degree of freedom at x = 0, and 1 for the F density with two degrees of freedom in the numerator. Where that limit is infinite the point is a
+pole. A 0 is wrong at both, although one point changes no probability (owner, 2026-12-26, question 28 in [status.md](status.md)).
+
 ## Verdicts
 
 | Verdict | Meaning | Fails CI? |
