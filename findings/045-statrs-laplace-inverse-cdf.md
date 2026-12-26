@@ -10,7 +10,7 @@
   show too, is medium by itself. A scan of 20,000 ordinary locations, scales
   and p (part 124) finds no other error (rule in [README.md](README.md),
   "Severity").
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 13 of 174 points of `reference/data/laplace_ppf.jsonl`
   (tolerance 1e-13). The exact list is `LAPLACE_PPF` in
   `crates/check-statrs/src/expected.rs`, the report is
@@ -101,3 +101,11 @@ appears.
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
 | `Laplace` | `inverse_cdf(cdf(x))` round trip | 204 | `PROPERTIES_LAPLACE` |
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The ends p = 0 and p = 1 give -inf and +inf instead of a panic, and the location is added with a fused multiply-add, which does not overflow before the sum. No signature changes.
+
+- **On the data:** all 13 points of `laplace_ppf` pass, worst 2.9e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): 2 wrong before, none now, worst 4.5e-15.
+- **Speed:** 5.7 ns instead of 4.8.

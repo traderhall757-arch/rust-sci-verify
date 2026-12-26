@@ -9,7 +9,7 @@
   double is needed. A scan of supports with ends of any size from 1e-150 to
   1e150 (part 124, 40,000 values) finds no error (rule in
   [README.md](README.md), "Severity").
-- **Status:** approved (Claude, checklist complete, 2026-12-05)
+- **Status:** approved (Claude, checklist complete, 2026-12-05). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 146 of 1122 points of `reference/data/uniform_cdf.jsonl`
   and 146 of 1122 of `reference/data/uniform_sf.jsonl` (tolerance 1e-13):
   every grid point strictly inside the two supports whose width is above
@@ -128,3 +128,11 @@ appears.
 |---|---|---|---|
 | `Uniform` | `cdf + sf = 1` | 146 | `PROPERTIES_UNIFORM` |
 | `Uniform` | the cdf never decreases | 12 | `PROPERTIES_UNIFORM` |
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). Where max - min overflows, both differences are formed from halves; `sf` is measured from max. No signature changes.
+
+- **On the data:** all 146 points of `uniform_cdf` and 146 of `uniform_sf` pass, worst 1.2e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): `cdf` wrong at 26 before and `sf` at 22, now none, worst 2.7e-16.
+- **Speed:** the same.

@@ -5,7 +5,7 @@
 - **Severity:** high (silently wrong answers: with location 0 and scale 1,
   `inverse_cdf(0.0)` is -1.6e16 instead of -inf, `inverse_cdf(1e-20)` is
   -1.6e16 instead of -3.2e19 and `inverse_cdf(1e-10)` is off by 5e-7)
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 62 of 186 points of `reference/data/cauchy_ppf.jsonl`
   (tolerance 1e-13). The exact list is `CAUCHY_PPF` in
   `crates/check-statrs/src/expected.rs`, the report is
@@ -221,3 +221,11 @@ appears.
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
 | `Cauchy` | `inverse_cdf(cdf(x))` round trip | 59 | `PROPERTIES_CAUCHY` |
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The quantile is the cotangent of pi times the smaller tail, so p is not rounded against 1/2 first; the location is added with a fused multiply-add. No signature changes.
+
+- **On the data:** all 62 points of `cauchy_ppf` pass, worst 2.9e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): 4,029 wrong before, none now, worst 2.7e-15.
+- **Speed:** 8 ns instead of 7.

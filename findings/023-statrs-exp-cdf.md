@@ -6,7 +6,7 @@
   1e-20, and every x from 1e-310 to about 5.6e-17 gives 0), plus an
   accuracy loss of about 1.1e-16 / x for larger x: 3.1e-4 at x = 1e-13,
   8.3e-8 at 1e-10, 5.7e-13 at 1e-5
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 45 of 325 points of `reference/data/expon_cdf.jsonl`
   (tolerance 1e-13): every grid x from 1e-310 to 1e-5 (the decades
   1e-300 .. 1e-30, 10^-k for k = 5..20, and 1e-310). The exact list is
@@ -97,6 +97,14 @@ x - x^2/2 + x^3/6 - ... gives the mpmath value too (tested in
    counterpart of the `ln_1p` that statrs already uses in `inverse_cdf`,
    passes every grid point (325 of 325, worst 1.3e-16) and all 20,000
    random points (worst 1.7e-16).
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). `cdf` is `-exp_m1(-rate x)`. `sf` and `inverse_cdf` were right and are unchanged. No signature changes.
+
+- **On the data:** all 45 points of `expon_cdf` pass, worst 1.3e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): 3,902 of 8,000 wrong before, none now, worst 1.8e-16.
+- **Speed:** 5.4 ns a call instead of 4.0.
 
 ## Notes
 

@@ -9,7 +9,7 @@
   Was high until part 124 (2026-12-26): p below 1e-157 is needed. A scan of p
   from 1e-150 to 1e-12 (part 124, 4,592 results, k = 1 to 9) finds no error
   above 1e-9 (rule in [README.md](README.md), "Severity").
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 14 of 351 points of `reference/data/chi_ppf.jsonl`
   (tolerance 2e-13). The exact list is `CHI_PPF` in
   `crates/check-statrs/src/expected.rs`, the report is
@@ -126,6 +126,14 @@ route, and the k = 300 and 1e4 values by F(ppf(p)) = p with
      with subnormal p, up to 4.4% and 6.1% off: finding 025's cause 3 (a
      subnormal cdf has too few bits to locate the root; only a search on
      log F avoids it).
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The quantile is sqrt(2 t), with t the gamma quantile at shape k/2 (part 5's solver), instead of a Newton search on the cdf; for k = 1 below p = 1e-100 it is p sqrt(pi / 2). The solver also takes the logarithm of a subnormal upper tail now. No signature changes.
+
+- **On the data:** all 14 points of `chi_ppf` pass, worst 2.3e-14.
+- **Off the grid** (seed 12603, 500 inputs): 3 wrong before, none now, worst 2.5e-14.
+- **Speed:** 1.50 us a call instead of 1.37.
 
 ## Notes
 

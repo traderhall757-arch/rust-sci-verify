@@ -1,49 +1,70 @@
 //! The distributions whose cdf and sf call the patched `erfc`, `gamma_lr`,
-//! `gamma_ur` or `beta_reg`, and statrs's `DiscreteCDF` trait with the
-//! patched default `inverse_cdf` (finding 066), which the discrete ones
-//! implement.
+//! `gamma_ur` or `beta_reg`, or that part 11 of the patch changes, and statrs's
+//! `DiscreteCDF` and `ContinuousCDF` traits with the patched default `inverse_cdf`
+//! (findings 066 and 117), which the discrete ones and those of part 11 implement.
 
 use num_traits::{Float, Num, NumAssignOps};
+use statrs::distribution::InverseCdfError;
 use statrs::statistics::{Max, Min};
 
 pub mod bernoulli;
 pub mod beta;
 pub mod binomial;
+pub mod cauchy;
 pub mod chi;
 pub mod chi_squared;
+pub mod dirac;
 pub mod discrete_uniform;
 pub mod erlang;
+pub mod exponential;
 pub mod fisher_snedecor;
 pub mod gamma;
+pub mod gumbel;
 pub mod hypergeometric;
 pub(crate) mod internal;
 pub mod inverse_gamma;
+pub mod laplace;
+pub mod levy;
 pub mod log_normal;
 pub mod multivariate_normal;
 pub mod multivariate_students_t;
 pub mod negative_binomial;
 pub mod normal;
+pub mod pareto;
 pub mod poisson;
 pub mod students_t;
+pub mod triangular;
+pub mod uniform;
+pub mod weibull;
 
 pub use bernoulli::Bernoulli;
 pub use beta::Beta;
 pub use binomial::Binomial;
+pub use cauchy::Cauchy;
 pub use chi::Chi;
 pub use chi_squared::ChiSquared;
+pub use dirac::Dirac;
 pub use discrete_uniform::DiscreteUniform;
 pub use erlang::Erlang;
+pub use exponential::Exp;
 pub use fisher_snedecor::FisherSnedecor;
 pub use gamma::Gamma;
+pub use gumbel::Gumbel;
 pub use hypergeometric::Hypergeometric;
 pub use inverse_gamma::InverseGamma;
+pub use laplace::Laplace;
+pub use levy::Levy;
 pub use log_normal::LogNormal;
 pub use multivariate_normal::MultivariateNormal;
 pub use multivariate_students_t::MultivariateStudent;
 pub use negative_binomial::NegativeBinomial;
 pub use normal::Normal;
+pub use pareto::Pareto;
 pub use poisson::Poisson;
 pub use students_t::StudentsT;
+pub use triangular::Triangular;
+pub use uniform::Uniform;
+pub use weibull::Weibull;
 
 /// statrs's `DiscreteCDF` trait (`statrs::distribution::DiscreteCDF`), with
 /// the default `inverse_cdf` of fix 0005: an overflow-free bracket and
@@ -86,6 +107,48 @@ pub trait DiscreteCDF<K: Sized + Num + Ord + Clone + NumAssignOps, T: Float>:
             k
         } else {
             internal::integral_quantile(by_sf, min, max)
+        }
+    }
+}
+
+/// statrs's `ContinuousCDF` trait (`statrs::distribution::ContinuousCDF`), with the
+/// default `inverse_cdf` and `try_inverse_cdf` of part 11: a search in the logarithm
+/// of `x` that reaches quantiles of any size, and an error for a `p` outside [0, 1].
+#[rustfmt::skip]
+pub trait ContinuousCDF<K: Float, T: Float>: Min<K> + Max<K> {
+    /// The cumulative distribution function at `x`.
+    fn cdf(&self, x: K) -> T;
+
+    /// The survival function at `x`.
+    fn sf(&self, x: K) -> T {
+        T::one() - self.cdf(x)
+    }
+
+    /// The smallest `x` with `cdf(x) >= p`; panics unless `p` is in [0, 1].
+    fn inverse_cdf(&self, p: T) -> K {
+        if !(T::zero()..=T::one()).contains(&p) {
+            panic!("p must be in [0, 1]")
+        }
+        if p == T::zero() {
+            return self.min();
+        };
+        if p == T::one() {
+            return self.max();
+        };
+        let q = T::one() - p;
+        if q < p {
+            internal::real_quantile(|x| self.sf(x) <= q, self.min(), self.max())
+        } else {
+            internal::real_quantile(|x| self.cdf(x) >= p, self.min(), self.max())
+        }
+    }
+
+    /// The quantile, or an error unless `p` is in [0, 1].
+    fn try_inverse_cdf(&self, p: T) -> Result<K, InverseCdfError> {
+        if (T::zero()..=T::one()).contains(&p) {
+            Ok(self.inverse_cdf(p))
+        } else {
+            Err(InverseCdfError::ArgumentOutOfRange)
         }
     }
 }

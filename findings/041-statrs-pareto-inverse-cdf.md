@@ -9,7 +9,7 @@
   `Pareto::new(1e-10, 0.032).inverse_cdf(1.0 - 1e-10)` is inf instead of
   3.16e302 (mpmath, 50 and 100 digits), because only the power overflows
   ([README.md](README.md), "Severity").
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 1 of 1215 points of `reference/data/pareto_ppf.jsonl`
   (tolerance 1e-13): shape 2^-5, scale 2^-500, p = 1 - 1e-10. The exact
   list is `PARETO_PPF` in `crates/check-statrs/src/expected.rs`, the report
@@ -90,6 +90,14 @@ appears.
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
 | `Pareto` | `inverse_cdf(cdf(x))` round trip | 2 | `PROPERTIES_PARETO` |
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The power is taken in steps that leave the range of `f64` only where the quantile does (`internal::scaled_root`). No signature changes.
+
+- **On the data:** the 1 point of `pareto_ppf` passes, worst of all 2.2e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): 12 wrong before, none now, worst 4.4e-16.
+- **Speed:** 18 ns instead of 12.
 
 ## Notes
 

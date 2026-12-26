@@ -6,7 +6,7 @@
 - **Severity:** high (silently wrong answers: `InverseGamma(150, 1)` gives
   the median as 0.005859375 instead of 0.0066815, 12% off, and 42% off at
   p = 1e-10)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 38 of 405 points of
   `reference/data/invgamma_ppf.jsonl` (tolerance 2e-13). The exact list is
   `INVGAMMA_PPF` in `crates/check-statrs/src/expected.rs`, the report is
@@ -151,6 +151,14 @@ appears.
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
 | `InverseGamma` | `inverse_cdf(cdf(x))` round trip | 9 | `PROPERTIES_INVERSE_GAMMA` |
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The quantile is rate / t, with t the quantile of the gamma distribution at the other tail (part 5's solver), instead of a Newton search on the cdf and density, which overflowed. That solver now also takes the logarithm of an upper tail that is subnormal, from the continued fraction or Temme's expansion. No signature changes.
+
+- **On the data:** all 38 points of `invgamma_ppf` pass (1 of them did through part 2 already), worst 4.4e-14.
+- **Off the grid** (seed 12603, 500 inputs): 69 wrong before, none now, worst 5.4e-14.
+- **Speed:** 1.76 us a call instead of 1.45.
 
 ## Notes
 

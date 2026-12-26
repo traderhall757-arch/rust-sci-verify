@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dev-dependencies]
 harness.workspace = true
+integrands.workspace = true
 # The vectors and matrices of the multivariate normal distribution, as statrs 0.19.1 locks it.
 nalgebra = { version = "=0.35.0", default-features = false, features = ["std"] }
 # The statrs release the fix is based on, for the parts the fix copies

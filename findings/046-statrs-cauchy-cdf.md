@@ -6,7 +6,7 @@
   `cdf(-1e16)` is 0 instead of 3.2e-17 and `cdf(-1e10)` is off by 2e-7;
   with location -2^1023 and scale 2^1023, `cdf(2^1023)` is 1 instead of
   0.852)
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 56 of 1762 points of `reference/data/cauchy_cdf.jsonl`
   and 56 of `reference/data/cauchy_sf.jsonl` (tolerance 1e-13). The exact
   lists are `CAUCHY_CDF` and `CAUCHY_SF` in
@@ -117,6 +117,14 @@ branches and the mirror Q(x) = F(2 mu - x).
    otherwise (sf as F(-z)). This copy passes every grid point and all
    20,000 + 2,000 + 2,000 random points of each scan (worst 4.2e-16 on
    the first, 4.2e-16 on the second, 4.1e-16 on the third).
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The lower tail is atan(-1 / z) / pi, which does not cancel, with z from `internal::standardize`, which does not overflow; between z = -1 and the upper tail the old formula stays. No signature changes.
+
+- **On the data:** all 56 points of `cauchy_cdf` and 56 of `cauchy_sf` pass, worst 2.9e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): both wrong at 1,079 before, now none, worst 3.4e-16.
+- **Speed:** 8 ns instead of 6. Two expected values of statrs's own `test_sf` were the old code's results (1.4e-15 and 6e-16 off) and are the true ones now.
 
 ## Notes
 

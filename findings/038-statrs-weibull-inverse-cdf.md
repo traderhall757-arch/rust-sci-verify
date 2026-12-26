@@ -5,7 +5,7 @@
 - **Severity:** high (silently wrong answers: with shape 3.5 and scale
   2^500, the median is inf instead of 2.95e150, and with shape 100 and
   scale 1/1024, `inverse_cdf(1e-50)` is 0 instead of 3.09e-4)
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 214 of 1215 points of `reference/data/weibull_ppf.jsonl`
   (tolerance 1e-13; 45 of the 1215 are p = 1, tagged pole). The exact list
   is `WEIBULL_PPF` in `crates/check-statrs/src/expected.rs`, the report is
@@ -117,6 +117,14 @@ appears.
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
 | `Weibull` | `inverse_cdf(cdf(x))` round trip | 7 | `PROPERTIES_WEIBULL` |
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). scale (-ln(1 - p))^(1 / shape) is formed with the rounding error of 1 / shape put back (`internal::scaled_root`), and never from scale^-shape. No signature changes.
+
+- **On the data:** all 214 points of `weibull_ppf` pass, worst 1.1e-15.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): 2,575 wrong before, none now, worst 7.0e-14.
+- **Speed:** 31 ns instead of 25.
 
 ## Notes
 

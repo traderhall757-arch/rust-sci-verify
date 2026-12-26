@@ -7,7 +7,7 @@
   -2^1023 and scale 2^1023, `inverse_cdf(0.9)` is inf instead of 1.12e308),
   plus an accuracy loss of about 1.1e-16 / |e p - 1| next to p = 1/e for
   ordinary parameters
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 20 of 192 non-pole points of
   `reference/data/gumbel_ppf.jsonl` (204 points, tolerance 1e-13). The exact
   list is `GUMBEL_PPF` in `crates/check-statrs/src/expected.rs`, the report
@@ -88,6 +88,14 @@ generator's 60 extra bits.
    L = ln_1p(-ln_1p(d)); and that returns beta (mu / beta - L) where
    beta L overflows. This copy passes every grid point (worst 4.9e-16) and
    all 20,000 random points (worst 9.6e-15).
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). Next to p = 1/e, -ln(-ln p) is formed from e p - 1, with e in two doubles, and `ln_1p`; the location is added with a fused multiply-add, which does not overflow before the sum. No signature changes.
+
+- **On the data:** all 20 points of `gumbel_ppf` pass, worst 4.9e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): 88 wrong before, none now, worst 2.6e-15.
+- **Speed:** 11 ns instead of 9.
 
 ## Notes
 

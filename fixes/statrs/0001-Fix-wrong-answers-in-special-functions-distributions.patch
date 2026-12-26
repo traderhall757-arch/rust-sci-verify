@@ -1,6 +1,6 @@
-From 393e5d548ccd70bd268877960052c34060a70378 Mon Sep 17 00:00:00 2001
+From b45a210c3dd5811db18a864c5dda39a742bcfd3d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sat, 26 Dec 2026 02:45:22 +0000
+Date: Sat, 26 Dec 2026 07:03:03 +0000
 Subject: [PATCH] Fix wrong answers in special functions, distributions, test
  p-values and sample moments
 
@@ -8,12 +8,12 @@ This patch fixes wrong answers and accuracy losses in statrs's special
 functions (`erfc`, `digamma`, the regularized incomplete gamma and beta
 functions and their inverses, `beta`, `ln_beta`, `binomial`, `logistic`,
 `logit`, `ln_gamma`), in the cdf, sf, quantile, pmf, pdf and variance of
-distributions, in the p-values of four hypothesis tests, and in the
+distributions, in the default `ContinuousCDF::inverse_cdf`, in the p-values of four hypothesis tests, and in the
 geometric mean and the online skewness. The public API is unchanged. Each
 part uses only published formulas and the DLMF, cited below, or code that
 statrs already had; no code is copied from any library.
 
-It has ten parts, one per section:
+It has eleven parts, one per section:
 
 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 2. Fix incomplete gamma accuracy for large shape and accept x = 0 and x = inf
@@ -25,6 +25,7 @@ It has ten parts, one per section:
 8. Fix ln_beta, beta, binomial, logistic, logit and ln_gamma at the ends of their range
 9. Fix the gamma, chi-squared, Erlang, Student's t and beta densities
 10. Fix the multivariate normal density, Student's t variance, the geometric mean and the online skewness
+11. Fix the cdf, sf and quantile of the other continuous distributions, and the default quantile
 
 ## 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 
@@ -716,38 +717,140 @@ Cholesky factor costs.
 
 This part changes no existing test. The new tests compare with values from mpmath.
 
+## 11. Fix the cdf, sf and quantile of the other continuous distributions, and the default quantile
+
+### What was wrong
+
+- `Exp::cdf` was 1 - exp(-rate x): 0 for rate x below 5.6e-17, 8e-8 off at
+  1e-10. `Pareto::cdf` cancelled the same way next to the scale, `Cauchy::cdf`
+  and `sf` in the tails (atan(z) / pi + 1/2 is 0 from z = -1e16 on, true
+  value 3e-17), and `Triangular::cdf` and `sf` next to an end that is the mode
+  or close to it.
+- `Weibull` formed scale^-shape in its constructor, which leaves the range of
+  f64 for ordinary parameters: with shape 100 and scale 1/1024, `cdf` was 0
+  for true values down from 1e-90 and `inverse_cdf(1e-50)` was 0 (true
+  3.1e-4). `Triangular` formed products of two differences: NaN for widths
+  above 1e154 or below 1e-154.
+- x - location overflowed in `Gumbel`, `Laplace`, `Cauchy` and `Levy`, and
+  max - min in `Triangular` and `Uniform`; the quantiles formed
+  scale times a factor that overflowed before the location was added.
+- `Cauchy::inverse_cdf` was tan(pi (p - 1/2)) with a rounded argument:
+  -1.6e16 at p = 0 and for every p below 1e-17, 5e-7 off at p = 1e-10.
+  `Gumbel::inverse_cdf` lost all digits next to p = 1/e,
+  `Triangular::inverse_cdf` next to an end that is the mode, and
+  `Uniform::inverse_cdf` where the quantile is close to 0 between large ends
+  (0 instead of 5.6e-17 on [-1, 9] at p = 0.1). `Laplace::inverse_cdf`
+  panicked at p = 0 and 1.
+- `InverseGamma::inverse_cdf` and `Chi::inverse_cdf` ran a Newton search on
+  their own cdf and density: up to 46% off for inverse gamma shapes from 108
+  to 170, where the density overflowed, and wrong in the far tails.
+- The default `ContinuousCDF::inverse_cdf`, which any distribution without one
+  of its own takes (`Dirac` in this crate), halved a bracket 100 times, so
+  no quantile below about 1e-30 could be reached; for p > 1 it never
+  returned, nor for a `Dirac` at -inf. `try_inverse_cdf` returned a number for
+  p < 0 and NaN.
+
+### How it is computed now
+
+- `internal::standardize` gives (x - location) / scale in two doubles, with the
+  rounding errors of both steps (Knuth's two-sum, a fused multiply-add for
+  the remainder of the division) and halves where the difference overflows.
+  `Gumbel`, `Laplace` and `Levy` put the low part back to first order, since
+  their condition number in it reaches several hundred.
+- `internal::quotient_power` gives (x / y)^power for `Weibull` and `Pareto`, also
+  with the rounding error of the quotient put back, from fourth roots where the
+  quotient is no normal number; `internal::scaled_root` gives scale
+  base^(1 / power) in the same way for the quantiles.
+- Next to 0 the probabilities come from exp_m1, ln_1p, atan(1 / z) and sums of
+  positive terms. The quantiles add the location with a fused multiply-add,
+  which rounds once and does not overflow before the sum. Cauchy's is a
+  cotangent of the smaller tail, Gumbel's takes e p - 1 from e in two doubles
+  next to 1/e, Triangular's measures from the nearer end.
+- `InverseGamma::inverse_cdf` is rate / t and `Chi::inverse_cdf` sqrt(2 t), with
+  t from the gamma quantile of part 5, whose solver now also takes the
+  logarithm of an upper tail that is subnormal from the continued fraction or
+  Temme's expansion. `newton_raphson_quantile`, which only these two
+  used, is removed.
+- The default quantile bisects in the logarithm of x until its ends are within
+  a factor of 4, then in x, until no number is left between them
+  (`internal::real_quantile`). It panics for a p outside [0, 1], like the
+  other quantiles; the default `try_inverse_cdf` returns
+  `InverseCdfError::ArgumentOutOfRange` there, also for the distributions
+  whose `inverse_cdf` panics.
+- `Chi::cdf` with one degree of freedom takes the first term of its series
+  below 1e-100, where x^2 can underflow.
+
+These are written from the definitions and from identities of elementary
+functions; no source is needed beyond the ones named.
+
+On the reference data (mpmath, 50 digits) all 2,122 points that failed after
+parts 1 to 10 pass, most within 1e-15; worst 5.5e-14, for the far tails of
+`Weibull`, `Gumbel` and `Levy`. On 219,000 random inputs over the whole range
+of f64 (seeds 12601 to 12603) 3 are more than 1e-13 off (2e-13 and 3.5e-13
+for `Chi` and `InverseGamma`), at most 1.5e-13: `Weibull::sf` where x / scale is
+itself beyond the largest double. With parts 1 to 10 alone 27,921 are. The
+default quantile was within 8e-16 on 34,930 random p and units, where 17,140
+were wrong.
+
+### Test changes
+
+- `Weibull` `test_sf`: two expected values for a scale of 0.1 were e^-10 and
+  e^-100; the f64 nearest to 0.1 is above it by 5.6e-18, and the true values are
+  4.5399929762484875e-5 and 3.7200759760208565e-44.
+- `Cauchy` `test_sf`: two expected values were the old code's results in the
+  upper tail (1.4e-15 and 6e-16 off); they are the true values now, to the
+  tolerance of the values beside them.
+- `test_newton_raphson_quantile` goes with the function it tested.
+- New: `test_cdf_sf_over_the_whole_range` and
+  `test_inverse_cdf_over_the_whole_range` in the files of the eleven
+  distributions, `test_default_inverse_cdf_of_any_size`,
+  `test_default_try_inverse_cdf`, `test_default_inverse_cdf_above_one`,
+  `test_real_quantile_finds_every_number` and
+  `test_standardize_keeps_the_rounding_error`.
+
 ## Verification of the whole patch
 
 Each function was compared with mpmath (50 digits) on the rust-sci-verify
-reference grid: 9,516 grid points that failed before now pass (6,826 from
-parts 1 to 7, 798 from part 8, 1,795 from part 9 and 97 from part 10),
-with no point that passed before failing. The binomial pmf was also
+reference grid: 11,638 grid points that failed before now pass (6,826 from
+parts 1 to 7, 798 from part 8, 1,795 from part 9, 97 from part 10 and 2,122
+from part 11), with no point that passed before failing. The binomial pmf was also
 checked on 33,000 random points with n up to 1e12 (worst relative error
 7.3e-14 for the pmf, 3.1e-16 for ln_pmf) and on 150,000 far-tail points
 with ln pmf between -745 and -1 (none above 2e-13), the functions of part
 8 on 42,100 random inputs, the densities of part 9 on 255,000 and the
-functions of part 10 on 59,860; the exceptions are named in the sections
+functions of part 10 on 59,860 and those of part 11 on 219,000; the exceptions are named in the sections
 above. The property checks (cdf plus sf, round trips, running sums of the
 pmf, the pmf summing to 1) pass for every Binomial point. statrs's own
 test suite passes.
 ---
  src/distribution/beta.rs                    |  195 ++-
  src/distribution/binomial/mod.rs            |  112 +-
+ src/distribution/cauchy.rs                  |   96 +-
+ src/distribution/chi.rs                     |   60 +-
+ src/distribution/exponential.rs             |   19 +-
  src/distribution/fisher_snedecor.rs         |   94 +-
  src/distribution/gamma.rs                   |  226 +++-
+ src/distribution/gumbel.rs                  |   78 +-
  src/distribution/hypergeometric.rs          |    5 +-
- src/distribution/internal.rs                |  337 ++++-
+ src/distribution/internal.rs                |  606 ++++++---
+ src/distribution/inverse_gamma.rs           |   56 +-
+ src/distribution/laplace.rs                 |   56 +-
+ src/distribution/levy.rs                    |   72 +-
  src/distribution/log_normal.rs              |   14 +-
- src/distribution/mod.rs                     |  124 +-
+ src/distribution/mod.rs                     |  288 +++--
  src/distribution/multivariate_normal.rs     |  166 ++-
  src/distribution/multivariate_students_t.rs |   48 +-
  src/distribution/negative_binomial.rs       |   22 +-
+ src/distribution/pareto.rs                  |   64 +-
  src/distribution/poisson.rs                 |    3 +-
  src/distribution/students_t.rs              |  265 +++-
+ src/distribution/triangular.rs              |  131 +-
+ src/distribution/uniform.rs                 |   61 +-
+ src/distribution/weibull.rs                 |   63 +-
  src/function/beta.rs                        | 1295 ++++++++++++++++---
  src/function/erf.rs                         |   54 +-
  src/function/factorial.rs                   |   51 +-
- src/function/gamma.rs                       | 1088 +++++++++++++---
+ src/function/gamma.rs                       | 1108 +++++++++++++---
  src/function/logistic.rs                    |   33 +-
  src/prec.rs                                 |    8 -
  src/statistics/iter_statistics.rs           |   28 +-
@@ -755,7 +858,7 @@ test suite passes.
  src/stats_tests/chisquare.rs                |   14 +-
  src/stats_tests/mannwhitneyu.rs             |   65 +-
  src/stats_tests/ttest_onesample.rs          |   20 +-
- 24 files changed, 3757 insertions(+), 698 deletions(-)
+ 35 files changed, 4723 insertions(+), 941 deletions(-)
 
 diff --git a/src/distribution/beta.rs b/src/distribution/beta.rs
 index 38ae151..449957c 100644
@@ -1215,6 +1318,300 @@ index acf3d1f..44c2cf6 100644
 +        prec::assert_relative_eq!(d.cdf(0), 0.9900498337486731, max_relative = 1e-13);
 +    }
  }
+diff --git a/src/distribution/cauchy.rs b/src/distribution/cauchy.rs
+index 0d978b6..ba7b85d 100644
+--- a/src/distribution/cauchy.rs
++++ b/src/distribution/cauchy.rs
+@@ -1,3 +1,4 @@
++use crate::distribution::internal::BOOST;
+ use crate::distribution::{Continuous, ContinuousCDF};
+ use crate::statistics::*;
+ use core::f64::consts as f64_consts;
+@@ -104,6 +105,21 @@ impl Cauchy {
+     pub fn scale(&self) -> f64 {
+         self.scale
+     }
++
++    /// The probability below `x` around `location`; with the two exchanged, that
++    /// above `location` around `x`. In the lower tail from `atan(1 / z)`, as
++    /// `atan(z) / pi + 1/2` would cancel.
++    fn below(&self, x: f64, location: f64) -> f64 {
++        // Halves, where the difference overflows.
++        let unit = if (x - location).is_finite() { 1.0 } else { 0.5 };
++        let distance = unit * x - unit * location;
++        let scale = unit * self.scale;
++        if distance < -scale {
++            (scale / -distance).atan() / f64_consts::PI
++        } else {
++            (1.0 / f64_consts::PI) * (distance / scale).atan() + 0.5
++        }
++    }
+ }
+ 
+ impl core::fmt::Display for Cauchy {
+@@ -133,7 +149,7 @@ impl ContinuousCDF<f64, f64> for Cauchy {
+     ///
+     /// where `x_0` is the location and `γ` is the scale
+     fn cdf(&self, x: f64) -> f64 {
+-        (1.0 / f64_consts::PI) * ((x - self.location) / self.scale).atan() + 0.5
++        self.below(x, self.location)
+     }
+ 
+     /// Calculates the survival function for the
+@@ -149,7 +165,7 @@ impl ContinuousCDF<f64, f64> for Cauchy {
+     /// note that this is identical to the cdf except for
+     /// the negative argument to the arctan function
+     fn sf(&self, x: f64) -> f64 {
+-        (1.0 / f64_consts::PI) * ((self.location - x) / self.scale).atan() + 0.5
++        self.below(self.location, x)
+     }
+ 
+     /// Calculates the inverse cumulative distribution function for the
+@@ -166,7 +182,26 @@ impl ContinuousCDF<f64, f64> for Cauchy {
+         if !(0.0..=1.0).contains(&x) {
+             panic!("x must be in [0, 1]");
+         } else {
+-            self.location + self.scale * (f64_consts::PI * (x - 0.5)).tan()
++            // The quantile is location -+ scale cot(pi tail), with the tail exact.
++            let (tail, scale) = if x < 0.5 {
++                (x, -self.scale)
++            } else {
++                (1.0 - x, self.scale)
++            };
++            // One rounding, and no overflow where the sum does not.
++            if tail < 1e-270 {
++                // cot(pi tail) can overflow where scale times it does not.
++                let cotangent = 1.0 / (f64_consts::PI * (tail * BOOST));
++                (scale * BOOST).mul_add(cotangent, self.location)
++            } else if tail < 0.125 {
++                scale.mul_add(1.0 / (f64_consts::PI * tail).tan(), self.location)
++            } else if tail < 0.375 {
++                // cot(pi / 4 - y) = (1 + tan y) / (1 - tan y), exactly 1 at 1/4.
++                let t = (f64_consts::PI * (0.25 - tail)).tan();
++                scale.mul_add((1.0 + t) / (1.0 - t), self.location)
++            } else {
++                scale.mul_add((f64_consts::PI * (0.5 - tail)).tan(), self.location)
++            }
+         }
+     }
+ }
+@@ -282,6 +317,7 @@ impl Continuous<f64, f64> for Cauchy {
+ #[rustfmt::skip]
+ #[cfg(test)]
+ mod tests {
++    use crate::prec;
+     use super::*;
+     use crate::distribution::internal::density_util;
+     crate::distribution::internal::testing_boiler!(location: f64, scale: f64; Cauchy; CauchyError);
+@@ -468,12 +504,12 @@ mod tests {
+         test_absolute(0.0, 0.1, 0.9682744825694465, 1e-16, sf(-1.0));
+         test_exact(0.0, 0.1, 0.5, sf(0.0));
+         test_absolute(0.0, 0.1, 0.03172551743055352, 1e-16, sf(1.0));
+-        test_exact(0.0, 0.1, 0.006365349100972806, sf(5.0));
++        test_absolute(0.0, 0.1, 0.006365349100972796679298, 1e-16, sf(5.0));
+         test_absolute(0.0, 1.0, 0.9371670418109989, 1e-16, sf(-5.0));
+         test_exact(0.0, 1.0, 0.75, sf(-1.0));
+         test_exact(0.0, 1.0, 0.5, sf(0.0));
+         test_exact(0.0, 1.0, 0.25, sf(1.0));
+-        test_exact(0.0, 1.0, 0.06283295818900114, sf(5.0));
++        test_absolute(0.0, 1.0, 0.06283295818900118381375, 1e-16, sf(5.0));
+         test_exact(0.0, 10.0, 0.6475836176504333, sf(-5.0));
+         test_exact(0.0, 10.0, 0.5317255174305535, sf(-1.0));
+         test_exact(0.0, 10.0, 0.5, sf(0.0));
+@@ -526,4 +562,54 @@ mod tests {
+         density_util::check_continuous_distribution(&create_ok(-1.2, 3.4), -1500.0, 1500.0);
+         density_util::check_continuous_distribution(&create_ok(-4.5, 6.7), -5000.0, 5000.0);
+     }
++
++    // True values from mpmath: cdf and sf.
++    #[test]
++    fn test_cdf_sf_over_the_whole_range() {
++        const BIG: f64 = 8.98846567431158e307; // 2^1023
++        for (location, scale, x, cdf, sf) in [
++            (-BIG, BIG, BIG, 0.8524163823495667, 0.14758361765043326),
++            (0.0, 1.0, -10000000000.0, 3.1830988618379065e-11, 0.999999999968169),
++            (0.0, 1.0, 10000000000.0, 0.999999999968169, 3.1830988618379065e-11),
++            (0.7, 2.3, -1.7, 0.24322847091593722, 0.7567715290840628),
++            (0.7, 2.3, 0.9, 0.5276096707117239, 0.47239032928827607),
++            (0.0, 1e-10, -1e300, 3.183098861838e-311, 1.0),
++            (BIG, BIG, -BIG, 0.14758361765043326, 0.8524163823495667),
++            (3.0, 1e-300, -100000.0, 3.183003371736755e-306, 1.0),
++        ] {
++            let dist = create_ok(location, scale);
++            prec::assert_relative_eq!(dist.cdf(x), cdf, epsilon = 0.0, max_relative = 5e-14);
++            prec::assert_relative_eq!(dist.sf(x), sf, epsilon = 0.0, max_relative = 5e-14);
++        }
++    }
++
++    // True values from mpmath.
++    #[test]
++    fn test_inverse_cdf_over_the_whole_range() {
++        const BIG: f64 = 8.98846567431158e307; // 2^1023
++        for (location, scale, p, quantile) in [
++            (0.0, 1.0, 0.0, f64::NEG_INFINITY),
++            (0.0, 1.0, 1.0, f64::INFINITY),
++            (0.0, 1.0, 1e-20, -3.1830988618379067e19),
++            (0.0, 1.0, 1e-10, -3183098861.837907),
++            (0.0, 1.0, 0.9999999999, 3183098598.467148),
++            (-BIG, BIG, 0.75, 0.0),
++            (BIG, BIG, 0.25, 0.0),
++            (-BIG, BIG, 0.875, 1.2711610061536464e308),
++            (0.0, 1e-20, 5e-324, -6.442663821359281e302),
++            (0.0, 1e-20, 1e-300, -3.1830988618379066e279),
++            (0.7, 2.3, 0.2, -2.4656784170836987),
++            (0.7, 2.3, 0.3, -0.9710478144123301),
++            (0.7, 2.3, 0.45, 0.3357157872535666),
++            (0.7, 2.3, 0.9, 7.778672135503084),
++        ] {
++            let dist = create_ok(location, scale);
++            prec::assert_relative_eq!(
++                dist.inverse_cdf(p),
++                quantile,
++                epsilon = 0.0,
++                max_relative = 5e-14
++            );
++        }
++    }
+ }
+diff --git a/src/distribution/chi.rs b/src/distribution/chi.rs
+index 208047d..c85ec1a 100644
+--- a/src/distribution/chi.rs
++++ b/src/distribution/chi.rs
+@@ -106,6 +106,10 @@ impl ::rand::distr::Distribution<f64> for Chi {
+     }
+ }
+ 
++/// `sqrt(2 / pi)`, the density of the chi distribution with one degree of
++/// freedom at 0.
++const SQRT_2_DIV_PI: f64 = 0.7978845608028654;
++
+ impl ContinuousCDF<f64, f64> for Chi {
+     /// Calculates the cumulative distribution function for the chi
+     /// distribution at `x`.
+@@ -123,6 +127,9 @@ impl ContinuousCDF<f64, f64> for Chi {
+             1.0
+         } else if x <= 0.0 {
+             0.0
++        } else if self.freedom() == 1 && x < 1e-100 {
++            // The first term of the series, where x^2 can underflow.
++            x * SQRT_2_DIV_PI
+         } else {
+             gamma::gamma_lr(self.freedom() as f64 / 2.0, x * x / 2.0)
+         }
+@@ -165,14 +172,12 @@ impl ContinuousCDF<f64, f64> for Chi {
+         if p == 1.0 {
+             return self.max();
+         }
+-        // The chi cdf has no closed-form inverse; solve it with the shared
+-        // safeguarded Newton search instead of the generic bisection default.
+-        super::internal::newton_raphson_quantile(
+-            p,
+-            |x| self.cdf(x),
+-            |x| self.sf(x),
+-            |x| self.pdf(x),
+-        )
++        if self.freedom() == 1 && p < 1e-100 {
++            // F(x) = x sqrt(2 / pi), where x^2 can underflow.
++            return p / SQRT_2_DIV_PI;
++        }
++        // F(x) = P(k / 2, x^2 / 2).
++        (2.0 * gamma::gamma_lr_inv(self.freedom() as f64 / 2.0, p)).sqrt()
+     }
+ }
+ 
+@@ -365,6 +370,7 @@ impl Continuous<f64, f64> for Chi {
+ #[rustfmt::skip]
+ #[cfg(test)]
+ mod tests {
++    use crate::prec;
+     use super::*;
+     use crate::distribution::internal::density_util;
+     crate::distribution::internal::testing_boiler!(freedom: u64; Chi; ChiError);
+@@ -598,4 +604,42 @@ mod tests {
+     fn test_inverse_cdf_p_below_zero() {
+         create_ok(3).inverse_cdf(-1e-300);
+     }
++
++    // True values from mpmath: cdf and sf.
++    #[test]
++    fn test_cdf_sf_over_the_whole_range() {
++        for (freedom, x, cdf, sf) in [
++            (1, 1e-200, 7.978845608028653e-201, 1.0),
++            (1, 1e-160, 7.978845608028654e-161, 1.0),
++            (1, 1e-90, 7.978845608028654e-91, 1.0),
++            (3, 2.0, 0.7385358700508894, 0.2614641299491106),
++        ] {
++            let dist = create_ok(freedom);
++            prec::assert_relative_eq!(dist.cdf(x), cdf, epsilon = 0.0, max_relative = 5e-14);
++            prec::assert_relative_eq!(dist.sf(x), sf, epsilon = 0.0, max_relative = 5e-14);
++        }
++    }
++
++    // True values from mpmath.
++    #[test]
++    fn test_inverse_cdf_over_the_whole_range() {
++        for (freedom, p, quantile) in [
++            (1, 1e-300, 1.2533141373155002e-300),
++            (1, 5e-324, 5e-324),
++            (1, 1e-120, 1.2533141373155002e-120),
++            (2, 5e-324, 3.1434555694052576e-162),
++            (10, 5e-324, 1.0661334955280734e-32),
++            (300, 5e-324, 0.8897194915468506),
++            (3, 0.5, 1.5381722544550522),
++            (3, 0.999999999999999, 8.540734082684544),
++        ] {
++            let dist = create_ok(freedom);
++            prec::assert_relative_eq!(
++                dist.inverse_cdf(p),
++                quantile,
++                epsilon = 0.0,
++                max_relative = 5e-14
++            );
++        }
++    }
+ }
+diff --git a/src/distribution/exponential.rs b/src/distribution/exponential.rs
+index 9fce393..7e77450 100644
+--- a/src/distribution/exponential.rs
++++ b/src/distribution/exponential.rs
+@@ -117,7 +117,7 @@ impl ContinuousCDF<f64, f64> for Exp {
+         if x < 0.0 {
+             0.0
+         } else {
+-            1.0 - (-self.rate * x).exp()
++            -(-self.rate * x).exp_m1()
+         }
+     }
+ 
+@@ -298,6 +298,7 @@ impl Continuous<f64, f64> for Exp {
+ #[rustfmt::skip]
+ #[cfg(test)]
+ mod tests {
++    use crate::prec;
+     use super::*;
+     use crate::distribution::internal::density_util;
+     use crate::distribution::internal::testing_boiler;
+@@ -506,4 +507,20 @@ mod tests {
+         density_util::check_continuous_distribution(&create_ok(1.5), 0.0, 20.0);
+         density_util::check_continuous_distribution(&create_ok(2.5), 0.0, 50.0);
+     }
++
++    // True values from mpmath: cdf and sf.
++    #[test]
++    fn test_cdf_sf_over_the_whole_range() {
++        for (rate, x, cdf, sf) in [
++            (1.0, 1e-20, 1e-20, 1.0),
++            (1.0, 1e-10, 9.999999999500001e-11, 0.9999999999),
++            (0.3, 1e-05, 2.9999955000045e-06, 0.9999970000045),
++            (1e-200, 1e190, 9.999999999500001e-11, 0.9999999999),
++            (4.0, 150.0, 1.0, 2.6503965530043108e-261),
++        ] {
++            let dist = create_ok(rate);
++            prec::assert_relative_eq!(dist.cdf(x), cdf, epsilon = 0.0, max_relative = 5e-14);
++            prec::assert_relative_eq!(dist.sf(x), sf, epsilon = 0.0, max_relative = 5e-14);
++        }
++    }
+ }
 diff --git a/src/distribution/fisher_snedecor.rs b/src/distribution/fisher_snedecor.rs
 index 24f1104..5abc3cd 100644
 --- a/src/distribution/fisher_snedecor.rs
@@ -1659,6 +2056,135 @@ index 6c37677..95b25e9 100644
      #[test]
      fn test_sf() {
          let f = |arg: f64| move |x: Gamma| x.sf(arg);
+diff --git a/src/distribution/gumbel.rs b/src/distribution/gumbel.rs
+index d476ae2..5dd9dd4 100644
+--- a/src/distribution/gumbel.rs
++++ b/src/distribution/gumbel.rs
+@@ -1,7 +1,8 @@
++use super::internal::standardize;
+ use super::{Continuous, ContinuousCDF};
+ use crate::consts::EULER_MASCHERONI;
+ use crate::statistics::*;
+-use core::f64::consts::PI;
++use core::f64::consts::{E, PI};
+ #[cfg(not(feature = "std"))]
+ use num_traits::Float as _;
+ 
+@@ -122,6 +123,9 @@ impl ::rand::distr::Distribution<f64> for Gumbel {
+     }
+ }
+ 
++/// `e` less the `f64` nearest to it.
++const E_LO: f64 = 1.4456468917292502e-16;
++
+ impl ContinuousCDF<f64, f64> for Gumbel {
+     /// Calculates the cumulative distribution function for the
+     /// Gumbel distribution at `x`
+@@ -134,7 +138,15 @@ impl ContinuousCDF<f64, f64> for Gumbel {
+     ///
+     /// where `μ` is the location and `β` is the scale
+     fn cdf(&self, x: f64) -> f64 {
+-        (-(-(x - self.location) / self.scale).exp()).exp()
++        let (z, z_lo) = standardize(x, self.location, self.scale);
++        let w = (-z).exp();
++        let value = (-w).exp();
++        // The condition number in z is w |z|, up to 4,600.
++        if value > 0.0 {
++            value * (1.0 + w * z_lo)
++        } else {
++            value
++        }
+     }
+ 
+     /// Calculates the inverse cumulative distribution function for the
+@@ -155,7 +167,17 @@ impl ContinuousCDF<f64, f64> for Gumbel {
+         } else if p >= 1.0 {
+             f64::INFINITY
+         } else {
+-            self.location - self.scale * ((-(p.ln())).ln())
++            // Next to p = 1 / e, ln(-ln(p)) = ln(1 - ln(e p)) with e p - 1 from
++            // e in two doubles, as ln p is close to -1.
++            let product = p * E;
++            let ln_ln = if (0.75..=1.25).contains(&product) {
++                let rest = p.mul_add(E, -product) + p * E_LO;
++                (-((product - 1.0) + rest).ln_1p()).ln_1p()
++            } else {
++                (-(p.ln())).ln()
++            };
++            // One rounding, and no overflow where the sum does not.
++            (-self.scale).mul_add(ln_ln, self.location)
+         }
+     }
+ 
+@@ -170,7 +192,8 @@ impl ContinuousCDF<f64, f64> for Gumbel {
+     ///
+     /// where `μ` is the location and `β` is the scale
+     fn sf(&self, x: f64) -> f64 {
+-        -(-(-(x - self.location) / self.scale).exp()).exp_m1()
++        let (z, z_lo) = standardize(x, self.location, self.scale);
++        -(-(-z).exp() * (1.0 - z_lo)).exp_m1()
+     }
+ }
+ 
+@@ -341,6 +364,7 @@ impl Continuous<f64, f64> for Gumbel {
+ #[rustfmt::skip]
+ #[cfg(test)]
+ mod tests {
++    use crate::prec;
+     use super::*;
+     use crate::distribution::internal::testing_boiler;
+ 
+@@ -558,4 +582,50 @@ mod tests {
+         test_exact(-2.0, f64::INFINITY, 0.0_f64.ln(), ln_pdf(1.0));
+         test_exact(-2.0, f64::INFINITY, 0.0_f64.ln(), ln_pdf(5.0));
+     }
++
++    // True values from mpmath: cdf and sf.
++    #[test]
++    fn test_cdf_sf_over_the_whole_range() {
++        const BIG: f64 = 8.98846567431158e307; // 2^1023
++        for (location, scale, x, cdf, sf) in [
++            (-BIG, BIG, BIG, 0.8734230184931167, 0.12657698150688335),
++            (0.0, 0.001, -0.0065, 1.3572476073253937e-289, 1.0),
++            (0.3, 0.007, 0.2549, 1.5017598638153337e-273, 1.0),
++            (0.0, 1.0, 40.0, 1.0, 4.248354255291589e-18),
++            (0.7, 2.3, 1.1, 0.4315508329723877, 0.5684491670276123),
++            (0.0, 1.0, -10.0, 0.0, 1.0),
++            (1.0, 3e-310, 1.0, 0.36787944117144233, 0.6321205588285577),
++            (0.0, 4.7e-310, -2.99e-309, 2.773194179411109e-252, 1.0),
++        ] {
++            let dist = create_ok(location, scale);
++            prec::assert_relative_eq!(dist.cdf(x), cdf, epsilon = 0.0, max_relative = 5e-14);
++            prec::assert_relative_eq!(dist.sf(x), sf, epsilon = 0.0, max_relative = 5e-14);
++        }
++    }
++
++    // True values from mpmath.
++    #[test]
++    fn test_inverse_cdf_over_the_whole_range() {
++        const BIG: f64 = 8.98846567431158e307; // 2^1023
++        for (location, scale, p, quantile) in [
++            (0.0, 1.0, 0.36787944117144233, 3.3784855259134224e-17),
++            (0.0, 1.0, 0.36787944127144234, 2.7182823912192446e-10),
++            (0.0, 10.0, 0.3679, 0.0005588469011184362),
++            (0.0, 1.0, 0.28, -0.24134935598542942),
++            (0.0, 1.0, 0.45, 0.22501067302940878),
++            (0.0, 1.0, 1e-300, -6.537814919904156),
++            (0.0, 1.0, 0.9999999999, 23.02585084715009),
++            (-BIG, BIG, 0.9, 1.1238883801828629e308),
++            (0.7, 2.3, 0.0, f64::NEG_INFINITY),
++            (0.7, 2.3, 1.0, f64::INFINITY),
++        ] {
++            let dist = create_ok(location, scale);
++            prec::assert_relative_eq!(
++                dist.inverse_cdf(p),
++                quantile,
++                epsilon = 0.0,
++                max_relative = 5e-14
++            );
++        }
++    }
+ }
 diff --git a/src/distribution/hypergeometric.rs b/src/distribution/hypergeometric.rs
 index 250ebc9..e734eca 100644
 --- a/src/distribution/hypergeometric.rs
@@ -1683,14 +2209,12 @@ index 250ebc9..e734eca 100644
  
      #[test]
 diff --git a/src/distribution/internal.rs b/src/distribution/internal.rs
-index 792b3b6..a57959a 100644
+index 792b3b6..9af475c 100644
 --- a/src/distribution/internal.rs
 +++ b/src/distribution/internal.rs
-@@ -1,40 +1,241 @@
-+#[cfg(not(feature = "std"))]
-+use num_traits::Float as _;
- use num_traits::Num;
- 
+@@ -1,127 +1,390 @@
+-use num_traits::Num;
+-
 -/// Implements univariate function bisection searching for criteria
 -/// ```text
 -/// smallest k such that f(k) >= z
@@ -1703,6 +2227,8 @@ index 792b3b6..a57959a 100644
 -pub fn integral_bisection_search<K: Num + Clone, T: Num + PartialOrd>(
 -    f: impl Fn(&K) -> T,
 -    z: T,
++use num_traits::{Float, Num};
++
 +/// The smallest `k` in `(lb, ub]` with `reached(k)`, by bisection, for
 +/// `lb < ub` with `reached(lb)` false; returns `ub` when no smaller count is
 +/// reached. Where `reached` is monotone that is the first count it holds
@@ -1742,8 +2268,38 @@ index 792b3b6..a57959a 100644
          }
      }
 +    ub
-+}
-+
+ }
+ 
+-/// Quantile `F^{-1}(p)` for a continuous distribution supported on `(0, ∞)`
+-/// whose cdf has no closed-form inverse, found with a safeguarded Newton–Raphson
+-/// step (Numerical Recipes' `rtsafe`); `cdf`, `sf` and `pdf` are the
+-/// distribution's own functions and `p` must lie strictly inside `(0, 1)`.
+-///
+-/// The bracket `[low, high]` is kept as an invariant and only ever tightened, so
+-/// a Newton step that is non-finite, would leave the bracket, or is not shrinking
+-/// at least as fast as a bisection falls back to bisection; the iterate can never
+-/// escape the support — the guard that keeps a quantile sitting against a
+-/// boundary from diverging to NaN (cf. Gamma in #382) — and the bracket is halved
+-/// often enough to reach the root within the iteration budget. In the upper half
+-/// the survival function is inverted rather than the cdf: as `cdf` saturates to
+-/// one it can no longer resolve a deep upper-tail quantile, whereas `sf` stays
+-/// well conditioned there.
+-pub fn newton_raphson_quantile(
+-    p: f64,
+-    cdf: impl Fn(f64) -> f64,
+-    sf: impl Fn(f64) -> f64,
+-    pdf: impl Fn(f64) -> f64,
+-) -> f64 {
+-    // Bracket the quantile within a factor of two, `cdf(low) <= p <= cdf(high)`,
+-    // by walking a unit interval out toward it. Moving *both* ends keeps the
+-    // bracket tight when the quantile is far from 1 (deep in either tail), so the
+-    // Newton phase starts close and converges in a handful of steps rather than
+-    // bisecting the whole span.
+-    let mut low = 1.0;
+-    let mut high = 2.0;
+-    while cdf(low) > p {
+-        high = low;
+-        low /= 2.0;
 +/// The smallest `k` in `min..=max` with `reached(k)`, or `max` when no
 +/// smaller count is reached: `min` itself if it is reached, otherwise a
 +/// bracket found by doubling from 2 (capped at `max`, so it never
@@ -1755,7 +2311,10 @@ index 792b3b6..a57959a 100644
 +) -> K {
 +    if reached(&min) {
 +        return min;
-+    }
+     }
+-    while cdf(high) < p {
+-        low = high;
+-        high *= 2.0;
 +    let two = K::one() + K::one();
 +    let mut lb = min.clone();
 +    let mut ub = two.clone().clamp(min, max.clone());
@@ -1766,7 +2325,7 @@ index 792b3b6..a57959a 100644
 +        } else {
 +            ub * two.clone()
 +        };
-+    }
+     }
 +    integral_search(reached, lb, ub)
 +}
 +
@@ -1815,7 +2374,22 @@ index 792b3b6..a57959a 100644
 +    let b_part = s - a;
 +    (s, (a - (s - b_part)) + (b - b_part))
 +}
-+
+ 
+-    // Solve `sf(x) = 1 - p` in the upper half and `cdf(x) = p` otherwise; either
+-    // way the residual is increasing in `x` with derivative `pdf(x)`.
+-    let upper = p > 0.5;
+-    let target = if upper { 1.0 - p } else { p };
+-
+-    // A *relative* accuracy target: quantiles span many orders of magnitude, so
+-    // an absolute tolerance (as in `prec::convergence`) is meaningless deep in a
+-    // tail where the quantile itself is far smaller than that tolerance.
+-    let accuracy = crate::prec::DEFAULT_RELATIVE_ACC;
+-    const MAX_ITERATIONS: usize = 100;
+-    let mut x = (low + high) / 2.0;
+-    let mut last_step = high - low;
+-    for _ in 0..MAX_ITERATIONS {
+-        let residual = if upper {
+-            target - sf(x)
 +/// The deviance term `x ln(x / m) + m - x` of a count `x >= 1` from its mean
 +/// `m > 0` (Loader 2000), given `m` and `d = m - x` each as an unevaluated
 +/// sum `hi + lo`; returned the same way, to well within an ulp, so that a log
@@ -1930,10 +2504,22 @@ index 792b3b6..a57959a 100644
 +    pub(crate) fn value(&self) -> f64 {
 +        let (factor, e) = if self.factor.is_normal() {
 +            (self.factor, self.exponent)
-+        } else {
+         } else {
+-            cdf(x) - target
 +            let (hi, lo) = self.exponent;
 +            (1.0, normalize(hi - self.ln_factor, lo))
-+        };
+         };
+-        let newton = x - residual / pdf(x);
+-        // A full Newton step below the relative tolerance means we have
+-        // converged; accept it before the bracket bookkeeping below, which would
+-        // otherwise reject a converged step that has rounded onto the very
+-        // endpoint we are about to move to `x`.
+-        if (newton - x).abs() <= accuracy * x.abs() {
+-            return newton;
+-        }
+-        // Tighten the bracket by the sign of the (increasing) residual.
+-        if residual >= 0.0 {
+-            high = x;
 +        let factor = factor * (1.0 - e.1);
 +        if e.0 > 1500.0 {
 +            // exp(-1500) is below 1e-651.
@@ -1941,7 +2527,20 @@ index 792b3b6..a57959a 100644
 +        } else if e.0.abs() > 700.0 {
 +            let root = (-0.25 * e.0).exp();
 +            factor * root * root * root * root
-+        } else {
+         } else {
+-            low = x;
+-        }
+-        // Take the Newton step only while it stays strictly inside the bracket
+-        // *and* shrinks at least as fast as a bisection would, else bisect. The
+-        // second half of that test is what bounds the iteration count: a tail
+-        // where the step is merely linear — the inverse gamma's `exp(-b/x)`
+-        // advances `b/x` by one per step regardless of how far the root is —
+-        // otherwise creeps toward the root and runs out of iterations short of
+-        // it, e.g. `InverseGamma(1, 1).inverse_cdf(1e-200)` off by 4%.
+-        let step = (newton - x).abs();
+-        if newton.is_finite() && newton > low && newton < high && 2.0 * step <= last_step {
+-            x = newton;
+-            last_step = step;
 +            factor * (-e.0).exp()
 +        }
 +    }
@@ -1950,10 +2549,164 @@ index 792b3b6..a57959a 100644
 +    pub(crate) fn ln(&self) -> f64 {
 +        self.ln_factor - self.exponent.0
 +    }
++}
++
++/// 2^200, which lifts numbers below 1e-270 to where the rounding errors of their
++/// sums and products are numbers too.
++pub(crate) const BOOST: f64 = 1.6069380442589903e60;
++
++/// `(x - location) / scale` as an unevaluated sum `hi + lo`, so that a function
++/// with a large condition number in it, like `exp`, keeps its last digits. The
++/// low part holds the rounding errors of the subtraction (Knuth's two-sum) and
++/// of the division (its exact remainder); it is 0 where `hi` is infinite, NaN or
++/// too large to matter. Where `x - location` overflows, half of it does not.
++/// For a tiny scale the remainder is formed from [`BOOST`] times both numbers, as
++/// it would underflow.
++pub(crate) fn standardize(x: f64, location: f64, scale: f64) -> (f64, f64) {
++    let unit = if (x - location).is_finite() { 1.0 } else { 0.5 };
++    let (d, d_err) = two_sum(unit * x, -unit * location);
++    let z = d / scale;
++    let boost = if scale < 1e-270 { BOOST } else { 1.0 };
++    let scale = boost * scale;
++    let rest = ((-z).mul_add(scale, boost * d) + boost * d_err) / scale;
++    if z.abs() < 1e10 && rest.is_finite() {
++        (z / unit, rest / unit)
++    } else {
++        (z / unit, 0.0)
++    }
++}
++
++/// `(x / y)^power` for `x, y >= 0` and `power > 0` as an unevaluated sum
++/// `hi + lo`, where `lo` is what the rounding error of `x / y` makes of the
++/// result (its exact remainder times `power`). Where the quotient leaves the
++/// range of the normal numbers although its power need not, the power is built
++/// from the fourth roots of `x` and `y`, whose quotient does not. The remainder of
++/// two tiny numbers is that of [`BOOST`] times both.
++pub(crate) fn quotient_power(x: f64, y: f64, power: f64) -> (f64, f64) {
++    let q = x / y;
++    if !q.is_normal() {
++        let root = (x.sqrt().sqrt() / y.sqrt().sqrt()).powf(power);
++        return ((root * root) * (root * root), 0.0);
++    }
++    let value = q.powf(power);
++    let boost = if x.min(y) < 1e-270 { BOOST } else { 1.0 };
++    let (x, y) = (boost * x, boost * y);
++    let rest = value * (power * ((-q).mul_add(y, x) / x));
++    (value, if rest.is_finite() { rest } else { 0.0 })
++}
++
++/// `scale * (base + base_lo)^(1 / power)` for `base >= 0`. Where the root is no
++/// normal number, its square root is multiplied in twice, so that nothing
++/// overflows or underflows where the result does not. The rounding error of
++/// `1 / power`, which a large logarithm of the base would magnify, is put back
++/// with that of the base.
++pub(crate) fn scaled_root(scale: f64, (base, base_lo): (f64, f64), power: f64) -> f64 {
++    let inverse = 1.0 / power;
++    let root = base.powf(inverse);
++    let value = if root.is_normal() {
++        scale * root
++    } else {
++        let root = base.powf(0.5 * inverse);
++        scale * root * root
++    };
++    let rest = inverse * ((-inverse).mul_add(power, 1.0) * base.ln() + base_lo / base);
++    if rest.is_finite() {
++        value * (1.0 + rest)
++    } else {
++        value
++    }
++}
++
++/// The smallest `x` in `[min, max]` with `reached(x)`, for a condition that
++/// holds from some `x` on (`F(x) >= p`): the quantile of a distribution of which
++/// only that is known. An end of the support that is not finite is replaced by a
++/// bracket that doubles outward from 2 or -2. The bracket is then halved until no
++/// number lies between its ends: in the logarithm while they are more than a
++/// factor of 4 apart, so that a quantile near 0 is found as fast as any other
++/// and to the same relative accuracy, and at 0 first if that lies inside. At most
++/// about 70 steps for `f64` after the bracket. Returns `max` where nothing is
++/// reached.
++pub(crate) fn real_quantile<K: Float>(reached: impl Fn(K) -> bool, min: K, max: K) -> K {
++    let zero = K::zero();
++    let two = K::one() + K::one();
++    let mut low = min;
++    if min.is_finite() {
++        if reached(min) {
++            return min;
++        }
++    } else {
++        low = -two;
++        while reached(low) {
++            if low.is_infinite() {
++                return low;
++            }
++            low = low + low;
++        }
++    }
++    let mut high = max;
++    if !max.is_finite() {
++        high = two;
++        while !reached(high) {
++            if high.is_infinite() {
++                return max;
++            }
++            low = low.max(high);
++            high = high + high;
++        }
++    }
++    // Doubling past the largest number: the quantile may still be below it.
++    if low.is_infinite() {
++        low = K::min_value();
++        if reached(low) {
++            return low;
++        }
++    }
++    if high.is_infinite() {
++        high = K::max_value();
++        if !reached(high) {
++            return max;
++        }
++    }
++    if low < zero && high > zero {
++        if reached(zero) {
++            high = zero;
++        } else {
++            low = zero;
++        }
++    }
++    loop {
++        let mid = middle(low, high);
++        if !(mid > low && mid < high) {
++            return high;
++        }
++        if reached(mid) {
++            high = mid;
+         } else {
+-            last_step = (high - low) / 2.0;
+-            x = low + last_step;
++            low = mid;
+         }
+     }
+-    x
++}
++
++/// A point between `low` and `high`, which do not lie on two sides of 0: their
++/// geometric mean where they are more than a factor of 4 apart (from the smallest
++/// positive number where one of them is 0), else their mean.
++fn middle<K: Float>(low: K, high: K) -> K {
++    let two = K::one() + K::one();
++    let (near, far) = (low.abs().min(high.abs()), low.abs().max(high.abs()));
++    if far / two / two > near {
++        let smallest = K::min_positive_value() * K::epsilon();
++        let mean = near.max(smallest).sqrt() * far.sqrt();
++        if high > K::zero() { mean } else { -mean }
++    } else {
++        low + (high - low) / two
++    }
  }
  
- /// Quantile `F^{-1}(p)` for a continuous distribution supported on `(0, ∞)`
-@@ -523,28 +724,76 @@ pub(super) mod density_util {
+ #[cfg(test)]
+@@ -523,60 +786,105 @@ pub(super) mod density_util {
  #[cfg(test)]
  mod test {
  
@@ -2048,7 +2801,360 @@ index 792b3b6..a57959a 100644
 +        assert_eq!(integral_quantile(|_: &u64| false, 3, 1000), 1000);
      }
  
-     #[cfg(feature = "std")]
+-    #[cfg(feature = "std")]
+     #[test]
+-    fn test_newton_raphson_quantile() {
+-        use super::newton_raphson_quantile;
+-        // Exponential(λ) has the closed-form quantile -ln(1 - p)/λ, so it is an
+-        // exact oracle for the shared solver across both tails.
+-        for lambda in [0.5f64, 1.0, 4.0] {
+-            let cdf = |x: f64| -(-lambda * x).exp_m1();
+-            let sf = |x: f64| (-lambda * x).exp();
+-            let pdf = |x: f64| lambda * (-lambda * x).exp();
+-            for p in [
+-                1e-12,
+-                1e-8,
+-                1e-4,
+-                1e-2,
+-                0.25,
+-                0.5,
+-                0.75,
+-                0.99,
+-                1.0 - 1e-6,
+-                1.0 - 1e-12,
+-            ] {
+-                let got = newton_raphson_quantile(p, cdf, sf, pdf);
+-                let want = -(-p).ln_1p() / lambda; // -ln(1 - p)/λ, accurate in both tails
+-                assert!(
+-                    (got - want).abs() <= 1e-12 * want,
+-                    "Exp({lambda}).inverse_cdf({p}) = {got}, want {want}"
+-                );
++    fn test_real_quantile_finds_every_number() {
++        use super::real_quantile;
++        for x in [5e-324, 1e-310, 1e-200, 0.3, 2.0, 1e200, f64::MAX] {
++            assert_eq!(real_quantile(|y| y >= x, 0.0, f64::INFINITY), x);
++            assert_eq!(real_quantile(|y| y >= x, 0.0, f64::MAX), x);
++            for x in [x, -x, 0.0] {
++                let all = (f64::NEG_INFINITY, f64::INFINITY);
++                assert_eq!(real_quantile(|y| y >= x, all.0, all.1), x);
+             }
+         }
++        assert_eq!(real_quantile(|y: f32| y >= 1e-45, 0.0, 1.0), 1e-45);
++        // Nothing or everything is reached, and a cdf that is not a number.
++        assert_eq!(real_quantile(|_| false, 0.0, 3.0), 3.0);
++        assert_eq!(real_quantile(|_| true, 1.0, 3.0), 1.0);
++        assert_eq!(real_quantile(|y: f64| y.is_nan(), -3.0, 3.0), 3.0);
++    }
++
++    #[test]
++    fn test_standardize_keeps_the_rounding_error() {
++        use super::standardize;
++        // (0.2549 - 0.3) / 0.007 in twice the precision (mpmath).
++        let (z, z_lo) = standardize(0.2549, 0.3, 0.007);
++        assert_eq!((z, z_lo), (-6.442857142857139, -3.09970303393113e-16));
++        assert_eq!(standardize(f64::INFINITY, 0.0, 1.0), (f64::INFINITY, 0.0));
++        assert_eq!(standardize(1.0, 0.0, f64::INFINITY), (0.0, 0.0));
++        assert_eq!(standardize(1.5e308, -1.5e308, 1e308), (3.0, 0.0));
+     }
+ 
+     pub mod boiler_tests {
+diff --git a/src/distribution/inverse_gamma.rs b/src/distribution/inverse_gamma.rs
+index 3630b07..930e0e4 100644
+--- a/src/distribution/inverse_gamma.rs
++++ b/src/distribution/inverse_gamma.rs
+@@ -1,3 +1,4 @@
++use crate::distribution::internal;
+ use crate::distribution::{Continuous, ContinuousCDF};
+ use crate::function::gamma;
+ use crate::statistics::*;
+@@ -188,15 +189,25 @@ impl ContinuousCDF<f64, f64> for InverseGamma {
+         if p == 1.0 {
+             return self.max();
+         }
+-        // The inverse gamma cdf has no closed-form inverse; solve it with the
+-        // shared safeguarded Newton search instead of the generic bisection
+-        // default, which loses precision far into the (very heavy) upper tail.
+-        super::internal::newton_raphson_quantile(
+-            p,
+-            |x| self.cdf(x),
+-            |x| self.sf(x),
+-            |x| self.pdf(x),
+-        )
++        // F(x) = Q(shape, rate / x): the smaller tail of the gamma quantile.
++        let t = if p < 0.5 {
++            gamma::gamma_tail_inv(self.shape, false, p)
++        } else {
++            gamma::gamma_tail_inv(self.shape, true, 1.0 - p)
++        };
++        if t >= f64::MIN_POSITIVE {
++            self.rate / t
++        } else {
++            // A small shape, whose t can underflow where rate / t does not
++            // overflow: 1 - p = t^shape / Gamma(shape + 1) (DLMF 8.7.1), with
++            // ln Gamma(1 + z) = ln Gamma(2 + z) - ln(1 + z).
++            let ln_gamma = gamma::ln_gamma_near_two(self.shape) - self.shape.ln_1p();
++            internal::scaled_root(
++                self.rate * (-ln_gamma / self.shape).exp(),
++                internal::two_sum(1.0, -p),
++                -self.shape,
++            )
++        }
+     }
+ }
+ 
+@@ -597,4 +608,31 @@ mod tests {
+     fn test_inverse_cdf_p_below_zero() {
+         create_ok(1.0, 1.0).inverse_cdf(-1e-300);
+     }
++
++    // True values from mpmath.
++    #[test]
++    fn test_inverse_cdf_over_the_whole_range() {
++        for (shape, rate, p, quantile) in [
++            (150.0, 1.0, 0.5, 0.006681508583437417),
++            (150.0, 1.0, 1e-100, 0.0017296089000173908),
++            (0.1, 1.0, 0.999999999999999, 1.6598386301668927e150),
++            (0.5, 1.0, 0.999999999999999, 1.2752773318461996e30),
++            (1.0, 1.0, 5e-324, 0.001343291471963653),
++            (10000.0, 1.0, 0.5000000001, 0.0001000033334249437),
++            (2.0, 3.0, 5e-324, 0.003994339265666591),
++            (300.0, 2.0, 5e-324, 0.001309285745214975),
++            (1000000.0, 1.0, 5e-324, 9.62499216260779e-07),
++            (0.05, 1e-20, 0.9999999999999999, 2.1136750842274126e299),
++            (0.001, 1.0, 0.4, 1.2562445061426903e222),
++            (0.0005, 1e-100, 0.35, 2.6533206649428633e274),
++        ] {
++            let dist = create_ok(shape, rate);
++            prec::assert_relative_eq!(
++                dist.inverse_cdf(p),
++                quantile,
++                epsilon = 0.0,
++                max_relative = 5e-14
++            );
++        }
++    }
+ }
+diff --git a/src/distribution/laplace.rs b/src/distribution/laplace.rs
+index 3543dca..c4b7987 100644
+--- a/src/distribution/laplace.rs
++++ b/src/distribution/laplace.rs
+@@ -1,3 +1,4 @@
++use crate::distribution::internal::standardize;
+ use crate::distribution::{Continuous, ContinuousCDF};
+ use crate::statistics::{Distribution, Max, Median, Min, Mode};
+ #[cfg(not(feature = "std"))]
+@@ -103,6 +104,12 @@ impl Laplace {
+     pub fn scale(&self) -> f64 {
+         self.scale
+     }
++
++    /// The probability beyond `x`, on its side of the location: at most 1/2.
++    fn tail(&self, x: f64) -> f64 {
++        let (z, z_lo) = standardize(x, self.location, self.scale);
++        (-z.abs()).exp() * (1. - z.signum() * z_lo) / 2.
++    }
+ }
+ 
+ impl core::fmt::Display for Laplace {
+@@ -132,7 +139,7 @@ impl ContinuousCDF<f64, f64> for Laplace {
+     ///
+     /// where `μ` is the location, `b` is the scale
+     fn cdf(&self, x: f64) -> f64 {
+-        let y = (-(x - self.location).abs() / self.scale).exp() / 2.;
++        let y = self.tail(x);
+         if x >= self.location { 1. - y } else { y }
+     }
+ 
+@@ -147,7 +154,7 @@ impl ContinuousCDF<f64, f64> for Laplace {
+     ///
+     /// where `μ` is the location, `b` is the scale
+     fn sf(&self, x: f64) -> f64 {
+-        let y = (-(x - self.location).abs() / self.scale).exp() / 2.;
++        let y = self.tail(x);
+         if x >= self.location { y } else { 1. - y }
+     }
+ 
+@@ -167,13 +174,13 @@ impl ContinuousCDF<f64, f64> for Laplace {
+     ///
+     /// where `μ` is the location, `b` is the scale
+     fn inverse_cdf(&self, p: f64) -> f64 {
+-        if p <= 0. || 1. <= p {
++        if !(0.0..=1.0).contains(&p) {
+             panic!("p must be in [0, 1]");
+         };
+         if p <= 0.5 {
+-            self.location + self.scale * (2. * p).ln()
++            self.scale.mul_add((2. * p).ln(), self.location)
+         } else {
+-            self.location - self.scale * (2. - 2. * p).ln()
++            (-self.scale).mul_add((2. - 2. * p).ln(), self.location)
+         }
+     }
+ }
+@@ -589,4 +596,43 @@ mod tests {
+             );
+         }
+     }
++
++    // True values from mpmath: cdf and sf.
++    #[test]
++    fn test_cdf_sf_over_the_whole_range() {
++        const BIG: f64 = 8.98846567431158e307; // 2^1023
++        for (location, scale, x, cdf, sf) in [
++            (-BIG, BIG, BIG, 0.9323323583816937, 0.06766764161830635),
++            (-BIG, BIG, 1.348269851146737e308, 0.9589575006880506, 0.0410424993119494),
++            (BIG, BIG, -BIG, 0.06766764161830635, 0.9323323583816937),
++            (0.7, 0.003, -1.3, 1.4767786401330708e-290, 1.0),
++            (0.7, 0.003, 2.71, 1.0, 5.2682591383471455e-292),
++            (0.7, 2.3, 0.9, 0.5416415239872568, 0.4583584760127432),
++        ] {
++            let dist = create_ok(location, scale);
++            prec::assert_relative_eq!(dist.cdf(x), cdf, epsilon = 0.0, max_relative = 5e-14);
++            prec::assert_relative_eq!(dist.sf(x), sf, epsilon = 0.0, max_relative = 5e-14);
++        }
++    }
++
++    // True values from mpmath.
++    #[test]
++    fn test_inverse_cdf_over_the_whole_range() {
++        const BIG: f64 = 8.98846567431158e307; // 2^1023
++        for (location, scale, p, quantile) in [
++            (-BIG, BIG, 0.95, 1.1708241396246928e308),
++            (BIG, BIG, 0.05, -1.1708241396246936e308),
++            (0.7, 2.3, 0.3, -0.4748989346617786),
++            (0.7, 2.3, 0.0, f64::NEG_INFINITY),
++            (0.7, 2.3, 1.0, f64::INFINITY),
++        ] {
++            let dist = create_ok(location, scale);
++            prec::assert_relative_eq!(
++                dist.inverse_cdf(p),
++                quantile,
++                epsilon = 0.0,
++                max_relative = 5e-14
++            );
++        }
++    }
+ }
+diff --git a/src/distribution/levy.rs b/src/distribution/levy.rs
+index 8102bd7..0158d91 100644
+--- a/src/distribution/levy.rs
++++ b/src/distribution/levy.rs
+@@ -1,3 +1,4 @@
++use crate::distribution::internal::standardize;
+ use crate::distribution::{Continuous, ContinuousCDF};
+ use crate::function::erf::{erf, erfc, erfc_inv};
+ 
+@@ -100,6 +101,23 @@ impl Levy {
+     pub fn c(&self) -> f64 {
+         self.c
+     }
++
++    /// `sqrt(c / (2 (x - mu)))` for a finite `x > mu`, and what its rounding
++    /// errors take from it, relative to it.
++    fn erfc_argument(&self, x: f64) -> (f64, f64) {
++        let (z, z_lo) = standardize(x, self.mu, self.c);
++        if z > 1e200 {
++            // 1 / (2 z) can underflow where its root does not.
++            let half = 0.5 * x - 0.5 * self.mu;
++            return (0.5 * (self.c.sqrt() / half.sqrt()), 0.0);
++        }
++        let u = 0.5 / z;
++        let s = u.sqrt();
++        // c / (2 (x - mu)) = u + u_lo, and its root is s + (u - s^2 + u_lo) / (2 s).
++        let u_lo = ((-u).mul_add(z, 0.5) - u * z_lo) / z;
++        let rest = ((-s).mul_add(s, u) + u_lo) / (2.0 * u);
++        (s, if rest.is_finite() { rest } else { 0.0 })
++    }
+ }
+ 
+ impl core::fmt::Display for Levy {
+@@ -138,7 +156,10 @@ impl ContinuousCDF<f64, f64> for Levy {
+         } else if x > 0.0 && x.is_infinite() {
+             1.0
+         } else {
+-            erfc(((0.5 * self.c) / (x - self.mu)).sqrt())
++            let (s, rest) = self.erfc_argument(x);
++            // erfc(s (1 + rest)): its condition number in s is s times
++            // 2 e^(-s^2) / (sqrt(pi) erfc(s)), about s + sqrt(s^2 + 3/2).
++            erfc(s) * (1.0 - s * (s + (s * s + 1.5).sqrt()) * rest)
+         }
+     }
+ 
+@@ -159,7 +180,7 @@ impl ContinuousCDF<f64, f64> for Levy {
+         } else if x > 0.0 && x.is_infinite() {
+             0.0
+         } else {
+-            erf(((0.5 * self.c) / (x - self.mu)).sqrt())
++            erf(self.erfc_argument(x).0)
+         }
+     }
+ 
+@@ -182,7 +203,9 @@ impl ContinuousCDF<f64, f64> for Levy {
+         if !(0.0..=1.0).contains(&x) {
+             panic!("x must be in [0, 1]");
+         } else {
+-            self.mu + 0.5 * self.c / (erfc_inv(x).powf(2.0))
++            let y = erfc_inv(x);
++            // One rounding, and no overflow where the sum does not.
++            self.c.mul_add(0.5 / (y * y), self.mu)
+         }
+     }
+ }
+@@ -337,6 +360,7 @@ impl Continuous<f64, f64> for Levy {
+ #[rustfmt::skip]
+ #[cfg(test)]
+ mod tests {
++    use crate::prec;
+     use super::*;
+     use crate::distribution::internal::density_util;
+     crate::distribution::internal::testing_boiler!(mu: f64, c: f64; Levy; LevyError);
+@@ -741,4 +765,46 @@ mod tests {
+             328.2932192553111008237465284764766693115234375,
+         );
+     }
++
++    // True values from mpmath: cdf and sf.
++    #[test]
++    fn test_cdf_sf_over_the_whole_range() {
++        const BIG: f64 = 8.98846567431158e307; // 2^1023
++        const TINY: f64 = 3.054936363499605e-151; // 2^-500
++        for (mu, c, x, cdf, sf) in [
++            (-BIG, BIG, BIG, 0.4795001221869535, 0.5204998778130465),
++            (0.0, TINY, BIG, 1.0, 4.651557173616831e-230),
++            (0.0, TINY, 1.105653054146936e166, 1.0, 4.19403171776275e-159),
++            (0.0, 1.0, 0.00076, 4.1875840299704104e-288, 1.0),
++            (0.3, 0.7, 0.3007, 1.795832784844348e-219, 1.0),
++            (0.0, 1.0, 2.0, 0.4795001221869535, 0.5204998778130465),
++            (0.3, 0.7, 1.1, 0.3495748061232982, 0.6504251938767017),
++            (-1e308, 1e-10, 1e308, 1.0, 5.641895835477563e-160),
++        ] {
++            let dist = create_ok(mu, c);
++            prec::assert_relative_eq!(dist.cdf(x), cdf, epsilon = 0.0, max_relative = 5e-14);
++            prec::assert_relative_eq!(dist.sf(x), sf, epsilon = 0.0, max_relative = 5e-14);
++        }
++    }
++
++    // True values from mpmath.
++    #[test]
++    fn test_inverse_cdf_over_the_whole_range() {
++        const BIG: f64 = 8.98846567431158e307; // 2^1023
++        for (mu, c, p, quantile) in [
++            (-BIG, BIG, 0.5, 1.0769164661541097e308),
++            (0.3, 0.7, 0.2, 0.7262121922644212),
++            (0.3, 0.7, 0.0, 0.3),
++            (0.3, 0.7, 1.0, f64::INFINITY),
++            (0.0, 1e-10, 1e-300, 7.278695108077498e-14),
++        ] {
++            let dist = create_ok(mu, c);
++            prec::assert_relative_eq!(
++                dist.inverse_cdf(p),
++                quantile,
++                epsilon = 0.0,
++                max_relative = 5e-14
++            );
++        }
++    }
+ }
 diff --git a/src/distribution/log_normal.rs b/src/distribution/log_normal.rs
 index f8e9e83..795c2fa 100644
 --- a/src/distribution/log_normal.rs
@@ -2077,7 +3183,7 @@ index f8e9e83..795c2fa 100644
  
      #[test]
 diff --git a/src/distribution/mod.rs b/src/distribution/mod.rs
-index 1f89612..fb79da7 100644
+index 1f89612..c215336 100644
 --- a/src/distribution/mod.rs
 +++ b/src/distribution/mod.rs
 @@ -71,7 +71,7 @@ mod geometric;
@@ -2089,7 +3195,120 @@ index 1f89612..fb79da7 100644
  mod inverse_gamma;
  mod laplace;
  mod levy;
-@@ -266,28 +266,48 @@ pub trait DiscreteCDF<K: Sized + Num + Ord + Clone + NumAssignOps, T: Float>:
+@@ -152,83 +152,50 @@ pub trait ContinuousCDF<K: Float, T: Float>: Min<K> + Max<K> {
+         T::one() - self.cdf(x)
+     }
+ 
+-    /// Due to issues with rounding and floating-point accuracy the default
+-    /// implementation may be ill-behaved.
+-    /// Specialized inverse cdfs should be used whenever possible.
+-    /// Performs a binary search on the domain of `cdf` to obtain an approximation
+-    /// of `F^-1(p) := inf { x | F(x) >= p }`. Needless to say, performance may
+-    /// be lacking.
++    /// The quantile: the smallest `x` with `cdf(x) >= p`, `min` for `p = 0` and
++    /// `max` for `p = 1`. This default searches the cdf, and above the median the
++    /// survival function (`sf(x) <= 1 - p`), which keeps its relative accuracy
++    /// where the cdf is close to 1. It halves a bracket in the logarithm of `x`
++    /// until its ends are within a factor of 4 of each other, then in `x`
++    /// itself, so it reaches quantiles of any size, and it stops when no number
++    /// is left between them: about 60 calls of `cdf` or `sf` for `f64`. The
++    /// result is as accurate as those. Specialized inverse cdfs should be used
++    /// whenever possible.
++    ///
++    /// # Panics
++    ///
++    /// If `p` is not in `[0, 1]`. [`ContinuousCDF::try_inverse_cdf`] returns an
++    /// error there.
+     #[doc(alias = "quantile function")]
+     #[doc(alias = "quantile")]
+     fn inverse_cdf(&self, p: T) -> K {
++        if !(T::zero()..=T::one()).contains(&p) {
++            panic!("p must be in [0, 1]")
++        }
+         if p == T::zero() {
+             return self.min();
+         };
+         if p == T::one() {
+             return self.max();
+         };
+-        let two = K::one() + K::one();
+-
+-        // Bracket the root, preferring the distribution's own domain bounds and
+-        // only doubling outward from ±2 when a bound is not finite.
+-        let mut low = self.min();
+-        if !low.is_finite() {
+-            low = -two;
+-            while self.cdf(low) > p {
+-                low = low + low;
+-            }
+-        }
+-        let mut high = self.max();
+-        if !high.is_finite() {
+-            high = two;
+-            while self.cdf(high) < p {
+-                high = high + high;
+-            }
+-        }
+-
+-        // In the upper half invert the survival function instead of the cdf:
+-        // as `cdf` saturates to one it loses the resolution needed to place the
+-        // quantile, whereas `sf` keeps that tail well conditioned.
+-        let upper = p > T::one() / (T::one() + T::one());
+-        let target = if upper { T::one() - p } else { p };
+-
+-        // Bisect until the bracket agrees to the crate's relative accuracy. A
+-        // fixed iteration count cannot approach this when the bracket is wide or
+-        // the quantile lies deep in a tail, where the search would otherwise
+-        // return the bracket midpoint rather than the true value.
+-        let accuracy = K::from(crate::prec::DEFAULT_RELATIVE_ACC).unwrap();
+-        for _ in 0..100 {
+-            let mid = low + (high - low) / two;
+-            if mid <= low || mid >= high {
+-                break;
+-            }
+-            let above = if upper {
+-                self.sf(mid) <= target
+-            } else {
+-                self.cdf(mid) >= target
+-            };
+-            if above {
+-                high = mid;
+-            } else {
+-                low = mid;
+-            }
+-            if (high - low).abs() <= accuracy * low.abs().max(high.abs()) {
+-                break;
+-            }
++        let q = T::one() - p;
++        if q < p {
++            internal::real_quantile(|x| self.sf(x) <= q, self.min(), self.max())
++        } else {
++            internal::real_quantile(|x| self.cdf(x) >= p, self.min(), self.max())
+         }
+-        low + (high - low) / two
+     }
+ 
+-    /// Due to issues with rounding and floating-point accuracy the default
+-    /// implementation may be ill-behaved.
+-    /// Specialized inverse cdfs should be used whenever possible.
+-    /// Performs a binary search on the domain of `cdf` to obtain an approximation
+-    /// of `F^-1(p) := inf { x | F(x) >= p }`. Needless to say, performance may
+-    /// may be lacking.
++    /// The quantile as from [`ContinuousCDF::inverse_cdf`], or an error if `p` is
++    /// not in `[0, 1]`.
+     #[doc(alias = "quantile function")]
+     #[doc(alias = "quantile")]
+     fn try_inverse_cdf(&self, p: T) -> Result<K, InverseCdfError> {
+-        Ok(self.inverse_cdf(p))
++        if (T::zero()..=T::one()).contains(&p) {
++            Ok(self.inverse_cdf(p))
++        } else {
++            Err(InverseCdfError::ArgumentOutOfRange)
++        }
+     }
+ }
+ 
+@@ -266,28 +233,48 @@ pub trait DiscreteCDF<K: Sized + Num + Ord + Clone + NumAssignOps, T: Float>:
          T::one() - self.cdf(x)
      }
  
@@ -2153,13 +3372,13 @@ index 1f89612..fb79da7 100644
      }
  }
  
-@@ -371,7 +391,77 @@ pub trait Discrete<K, T> {
+@@ -371,7 +358,77 @@ pub trait Discrete<K, T> {
  
  #[cfg(test)]
  mod tests {
 -    use super::{ContinuousCDF, Max, Min};
-+    use super::{ContinuousCDF, DiscreteCDF, Max, Min};
-+    use crate::distribution::{Bernoulli, Binomial, DiscreteUniform, Poisson};
++    use super::{ContinuousCDF, DiscreteCDF, InverseCdfError, Max, Min};
++    use crate::distribution::{Bernoulli, Binomial, Dirac, DiscreteUniform, Poisson};
 +
 +    #[test]
 +    fn test_discrete_inverse_cdf_default() {
@@ -2232,6 +3451,84 @@ index 1f89612..fb79da7 100644
  
      // Standard logistic distribution, used to exercise the ContinuousCDF default
      // inverse_cdf on an infinite (two-sided) support with a closed-form quantile.
+@@ -412,4 +469,77 @@ mod tests {
+             );
+         }
+     }
++
++    // The exponential distribution with mean 1 in units of `self.0`, with only the
++    // default quantile.
++    struct Units(f64);
++
++    impl Min<f64> for Units {
++        fn min(&self) -> f64 {
++            0.0
++        }
++    }
++
++    impl Max<f64> for Units {
++        fn max(&self) -> f64 {
++            f64::INFINITY
++        }
++    }
++
++    impl ContinuousCDF<f64, f64> for Units {
++        fn cdf(&self, x: f64) -> f64 {
++            -(-x / self.0).exp_m1()
++        }
++        fn sf(&self, x: f64) -> f64 {
++            (-x / self.0).exp()
++        }
++    }
++
++    #[test]
++    fn test_default_inverse_cdf_of_any_size() {
++        for unit in [1e-300, 1e-100, 1e-20, 1.0, 1e20, 1e300] {
++            for p in [1e-300f64, 1e-30, 1e-10, 0.25, 0.5, 0.75, 1.0 - 1e-10] {
++                let expected = -(-p).ln_1p() * unit;
++                if expected > f64::MIN_POSITIVE {
++                    let q = Units(unit).inverse_cdf(p);
++                    assert!(
++                        ((q - expected) / expected).abs() <= 1e-15,
++                        "inverse_cdf({p}) = {q} in units of {unit}, want {expected}"
++                    );
++                }
++            }
++        }
++        // The median 0, to where the cdf rounds to 1/2; and a quantile beyond the
++        // largest number.
++        assert!(Logistic.inverse_cdf(0.5).abs() < 1e-15);
++        assert_eq!(Units(f64::MAX).inverse_cdf(0.9), f64::INFINITY);
++        assert_eq!(Units(1.0).inverse_cdf(0.0), 0.0);
++        assert_eq!(Units(1.0).inverse_cdf(1.0), f64::INFINITY);
++        // A point mass, also at the ends of the line.
++        for v in [f64::NEG_INFINITY, -3.0, 0.0, 1e-300, f64::INFINITY] {
++            for p in [1e-10, 0.5, 0.9] {
++                assert_eq!(Dirac::new(v).unwrap().inverse_cdf(p), v);
++            }
++        }
++    }
++
++    #[test]
++    fn test_default_try_inverse_cdf() {
++        assert_eq!(
++            Logistic.try_inverse_cdf(0.25),
++            Ok(Logistic.inverse_cdf(0.25))
++        );
++        for p in [-0.1, 1.5, f64::NAN] {
++            assert_eq!(
++                Logistic.try_inverse_cdf(p),
++                Err(InverseCdfError::ArgumentOutOfRange)
++            );
++        }
++    }
++
++    #[test]
++    #[should_panic(expected = "p must be in [0, 1]")]
++    fn test_default_inverse_cdf_above_one() {
++        Logistic.inverse_cdf(1.5);
++    }
+ }
 diff --git a/src/distribution/multivariate_normal.rs b/src/distribution/multivariate_normal.rs
 index f039db6..bdbf416 100644
 --- a/src/distribution/multivariate_normal.rs
@@ -2594,6 +3891,111 @@ index fff7919..67fbd12 100644
 +            0.4986701916598439,
 +            max_relative = 1e-13
 +        );
++    }
+ }
+diff --git a/src/distribution/pareto.rs b/src/distribution/pareto.rs
+index 241a240..7f5eaaf 100644
+--- a/src/distribution/pareto.rs
++++ b/src/distribution/pareto.rs
+@@ -1,3 +1,4 @@
++use crate::distribution::internal::{quotient_power, scaled_root, two_sum};
+ use crate::distribution::{Continuous, ContinuousCDF};
+ use crate::statistics::*;
+ #[cfg(not(feature = "std"))]
+@@ -144,7 +145,17 @@ impl ContinuousCDF<f64, f64> for Pareto {
+         if x < self.scale {
+             0.0
+         } else {
+-            1.0 - (self.scale / x).powf(self.shape)
++            // ln(x / scale), without rounding x / scale next to 1, where
++            // x - scale is exact, or losing it where it is no normal number.
++            let ratio = x / self.scale;
++            let ln_ratio = if ratio <= 2.0 {
++                ((x - self.scale) / self.scale).ln_1p()
++            } else if ratio.is_finite() {
++                ratio.ln()
++            } else {
++                x.ln() - self.scale.ln()
++            };
++            -(-self.shape * ln_ratio).exp_m1()
+         }
+     }
+ 
+@@ -166,7 +177,8 @@ impl ContinuousCDF<f64, f64> for Pareto {
+         if x < self.scale {
+             1.0
+         } else {
+-            (self.scale / x).powf(self.shape)
++            let (value, rest) = quotient_power(self.scale, x, self.shape);
++            value + rest
+         }
+     }
+ 
+@@ -184,7 +196,7 @@ impl ContinuousCDF<f64, f64> for Pareto {
+         if !(0.0..=1.0).contains(&p) {
+             panic!("x must be in [0, 1]");
+         } else {
+-            self.scale * (1.0 - p).powf(-1.0 / self.shape)
++            scaled_root(self.scale, two_sum(1.0, -p), -self.shape)
+         }
+     }
+ }
+@@ -382,6 +394,7 @@ impl Continuous<f64, f64> for Pareto {
+ #[rustfmt::skip]
+ #[cfg(test)]
+ mod tests {
++    use crate::prec;
+     use super::*;
+     use crate::distribution::internal::density_util;
+ 
+@@ -553,4 +566,49 @@ mod tests {
+         density_util::check_continuous_distribution(&create_ok(1.0, 10.0), 1.0, 10.0);
+         density_util::check_continuous_distribution(&create_ok(0.1, 2.0), 0.1, 100.0);
+     }
++
++    // True values from mpmath: cdf and sf.
++    #[test]
++    fn test_cdf_sf_over_the_whole_range() {
++        const TINY: f64 = 3.054936363499605e-151; // 2^-500
++        for (scale, shape, x, cdf, sf) in [
++            (1.0, 0.03125, 1.0000000000000002, 6.9388939039072276e-18, 1.0),
++            (1.0, 1.0, 1.0000000001, 1.000000082640371e-10, 0.9999999999),
++            (1.0, 100.0, 1.00001, 0.000999495171662341, 0.9990005048283377),
++            (0.3, 100.0, 0.3003, 0.09511736910223066, 0.9048826308977693),
++            (TINY, 0.03125, 4.149515568880993e180, 0.9999999999551158, 4.488424239121205e-11),
++            (TINY, 0.5, 1.0715086071862673e301, 1.0, 1.688508503057271e-226),
++            (1e-20, 0.5, 1e300, 1.0, 1e-160),
++            (0.7, 3000.0, 0.8, 1.0, 1.0572046555466261e-174),
++            (1.0, 0.01, 1.0072, 7.173946408157429e-05, 0.9999282605359184),
++        ] {
++            let dist = create_ok(scale, shape);
++            prec::assert_relative_eq!(dist.cdf(x), cdf, epsilon = 0.0, max_relative = 5e-14);
++            prec::assert_relative_eq!(dist.sf(x), sf, epsilon = 0.0, max_relative = 5e-14);
++        }
++    }
++
++    // True values from mpmath.
++    #[test]
++    fn test_inverse_cdf_over_the_whole_range() {
++        const TINY: f64 = 3.054936363499605e-151; // 2^-500
++        for (scale, shape, p, quantile) in [
++            (TINY, 0.03125, 0.9999999999, 3.054928274980468e169),
++            (1e-10, 0.032, 0.9999999999, 3.1622694836784034e302),
++            (1.0, 0.03, 0.7, 2.6871475212426013e17),
++            (1.0, 0.003, 0.3, 4.3051338832829547e51),
++            (1.0, 0.001, 1e-17, 1.00000000000001),
++            (2.3, 1.7, 0.4, 3.1061834434394697),
++            (2.3, 1.7, 0.0, 2.3),
++            (2.3, 1.7, 1.0, f64::INFINITY),
++        ] {
++            let dist = create_ok(scale, shape);
++            prec::assert_relative_eq!(
++                dist.inverse_cdf(p),
++                quantile,
++                epsilon = 0.0,
++                max_relative = 5e-14
++            );
++        }
 +    }
  }
 diff --git a/src/distribution/poisson.rs b/src/distribution/poisson.rs
@@ -2980,6 +4382,400 @@ index d1130c6..236c201 100644
 +            -2.5066282748960009e-5,
 +            max_relative = 1e-13
 +        );
++    }
+ }
+diff --git a/src/distribution/triangular.rs b/src/distribution/triangular.rs
+index 8f92611..4859979 100644
+--- a/src/distribution/triangular.rs
++++ b/src/distribution/triangular.rs
+@@ -178,18 +178,7 @@ impl ContinuousCDF<f64, f64> for Triangular {
+     /// }
+     /// ```
+     fn cdf(&self, x: f64) -> f64 {
+-        let a = self.min;
+-        let b = self.max;
+-        let c = self.mode;
+-        if x <= a {
+-            0.0
+-        } else if x <= c {
+-            (x - a) * (x - a) / ((b - a) * (c - a))
+-        } else if x < b {
+-            1.0 - (b - x) * (b - x) / ((b - a) * (b - c))
+-        } else {
+-            1.0
+-        }
++        probability_below(x, self.min, self.max, self.mode)
+     }
+ 
+     /// Calculates the survival function for the triangular
+@@ -209,18 +198,8 @@ impl ContinuousCDF<f64, f64> for Triangular {
+     /// }
+     /// ```
+     fn sf(&self, x: f64) -> f64 {
+-        let a = self.min;
+-        let b = self.max;
+-        let c = self.mode;
+-        if x <= a {
+-            1.0
+-        } else if x <= c {
+-            1.0 - ((x - a) * (x - a) / ((b - a) * (c - a)))
+-        } else if x < b {
+-            (b - x) * (b - x) / ((b - a) * (b - c))
+-        } else {
+-            0.0
+-        }
++        // The mirror image, which is exact.
++        probability_below(-x, -self.max, -self.min, -self.mode)
+     }
+ 
+     /// Calculates the inverse cumulative distribution function for the triangular
+@@ -237,17 +216,34 @@ impl ContinuousCDF<f64, f64> for Triangular {
+     /// }
+     /// ```
+     fn inverse_cdf(&self, p: f64) -> f64 {
+-        let a = self.min;
+-        let b = self.max;
+-        let c = self.mode;
+         if !(0.0..=1.0).contains(&p) {
+             panic!("x must be in [0, 1]");
+         }
+ 
+-        if p < (c - a) / (b - a) {
+-            a + ((c - a) * (b - a) * p).sqrt()
++        // Halves, where the width overflows.
++        let unit = if (self.max - self.min).is_finite() {
++            1.0
++        } else {
++            0.5
++        };
++        let (a, b, c) = (unit * self.min, unit * self.max, unit * self.mode);
++        let width = b - a;
++        // The distances of the quantile from both ends. The one that is a square
++        // root comes from the roots of its factors, as their product can leave the
++        // range of f64; the other from their sum, the width, without cancelling.
++        let (from_a, from_b) = if p < (c - a) / width {
++            let near = (c - a).sqrt() * width.sqrt() * p.sqrt();
++            let rest = (b - c) + (c - a) * (1.0 - p);
++            (near, rest / (1.0 + near / width))
++        } else {
++            let near = (b - c).sqrt() * width.sqrt() * (1.0 - p).sqrt();
++            let rest = (c - a) + (b - c) * p;
++            (rest / (1.0 + near / width), near)
++        };
++        if from_a <= from_b {
++            (a + from_a) / unit
+         } else {
+-            b - ((b - a) * (b - c) * (1.0 - p)).sqrt()
++            (b - from_b) / unit
+         }
+     }
+ }
+@@ -423,6 +419,28 @@ impl Continuous<f64, f64> for Triangular {
+     }
+ }
+ 
++/// The probability below `x` for the support `[a, b]` with the mode `c`: below
++/// the mode a product of two ratios of at most 1, which neither overflows nor
++/// underflows before the result does; above it the part below the mode and the
++/// rest, a sum without cancellation.
++fn probability_below(x: f64, a: f64, b: f64, c: f64) -> f64 {
++    if x <= a {
++        return 0.0;
++    }
++    if x >= b {
++        return 1.0;
++    }
++    // Halves, where the width overflows.
++    let unit = if (b - a).is_finite() { 1.0 } else { 0.5 };
++    let (x, a, b, c) = (unit * x, unit * a, unit * b, unit * c);
++    let width = b - a;
++    if x <= c {
++        ((x - a) / width) * ((x - a) / (c - a))
++    } else {
++        (c - a) / width + ((x - c) / width) * (1.0 + (b - x) / (b - c))
++    }
++}
++
+ #[cfg(feature = "rand")]
+ #[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
+ fn sample_unchecked<R: ::rand::Rng + ?Sized>(rng: &mut R, min: f64, max: f64, mode: f64) -> f64 {
+@@ -437,6 +455,7 @@ fn sample_unchecked<R: ::rand::Rng + ?Sized>(rng: &mut R, min: f64, max: f64, mo
+ #[rustfmt::skip]
+ #[cfg(test)]
+ mod tests {
++    use crate::prec;
+     use super::*;
+     use crate::distribution::internal::density_util;
+ 
+@@ -641,4 +660,56 @@ mod tests {
+         density_util::check_continuous_distribution(&create_ok(-5.0, 5.0, 0.0), -5.0, 5.0);
+         density_util::check_continuous_distribution(&create_ok(-15.0, -2.0, -3.0), -15.0, -2.0);
+     }
++
++    // True values from mpmath: cdf and sf.
++    #[test]
++    fn test_cdf_sf_over_the_whole_range() {
++        const BIG: f64 = 8.98846567431158e307; // 2^1023
++        const TINY: f64 = 3.054936363499605e-151; // 2^-500
++        for (min, max, mode, x, cdf, sf) in [
++            (0.0, 1.0, 0.0, 1e-17, 2e-17, 1.0),
++            (0.0, 1.0, 1.0, 0.9999999999999999, 0.9999999999999998, 2.220446049250313e-16),
++            (0.0, TINY, 7.637340908749012e-152, 2.778448436856347e-163, 3.308722450212111e-24, 1.0),
++            (0.0, 1.0715086071862673e301, 5.357543035931337e300, 2.6787715179656683e300, 0.125, 0.875),
++            (0.0, 9.332636185032189e-302, 4.6663180925160944e-302, 6.999477138774142e-302, 0.875, 0.125),
++            (-BIG, BIG, 0.0, 4.49423283715579e307, 0.875, 0.125),
++            (-BIG, BIG, 0.0, -4.49423283715579e307, 0.125, 0.875),
++            (-1.0, 3.0, 0.5, 0.7, 0.471, 0.529),
++            (-1.0, 3.0, 0.5, 0.5, 0.375, 0.625),
++        ] {
++            let dist = create_ok(min, max, mode);
++            prec::assert_relative_eq!(dist.cdf(x), cdf, epsilon = 0.0, max_relative = 5e-14);
++            prec::assert_relative_eq!(dist.sf(x), sf, epsilon = 0.0, max_relative = 5e-14);
++        }
++    }
++
++    // True values from mpmath.
++    #[test]
++    fn test_inverse_cdf_over_the_whole_range() {
++        const BIG: f64 = 8.98846567431158e307; // 2^1023
++        const TINY: f64 = 3.054936363499605e-151; // 2^-500
++        for (min, max, mode, p, quantile) in [
++            (0.0, 1.0, 0.0, 1e-20, 5e-21),
++            (0.0, 1.0, 0.0, 1e-10, 5.000000000125e-11),
++            (0.0, 1.0, 1.0, 0.9999999999, 0.99999999995),
++            (0.0, 1.0715086071862673e301, 5.357543035931337e300, 0.4, 4.7919321682892267e300),
++            (0.0, 9.332636185032189e-302, 4.6663180925160944e-302, 0.6, 5.158954401230932e-302),
++            (0.0, TINY, 7.637340908749012e-152, 1e-300, 1.5274681817498024e-301),
++            (-BIG, BIG, 0.0, 0.3, -2.026030101398426e307),
++            (-BIG, BIG, 0.0, 0.9, 4.968701622074745e307),
++            (-1.0, 3.0, 0.5, 0.0, -1.0),
++            (-1.0, 3.0, 0.5, 0.2, 0.09544511501033226),
++            (-1.0, 3.0, 0.5, 0.8, 1.585786437626905),
++            (-1.0, 3.0, 0.5, 1.0, 3.0),
++            (-1.0, 0.0, -1.0, 0.9999999999, -1.0000000413701846e-05),
++        ] {
++            let dist = create_ok(min, max, mode);
++            prec::assert_relative_eq!(
++                dist.inverse_cdf(p),
++                quantile,
++                epsilon = 0.0,
++                max_relative = 5e-14
++            );
++        }
++    }
+ }
+diff --git a/src/distribution/uniform.rs b/src/distribution/uniform.rs
+index 07b7c50..7606bee 100644
+--- a/src/distribution/uniform.rs
++++ b/src/distribution/uniform.rs
+@@ -1,3 +1,4 @@
++use crate::distribution::internal::two_sum;
+ use crate::distribution::{Continuous, ContinuousCDF};
+ use crate::statistics::*;
+ #[cfg(not(feature = "std"))]
+@@ -134,6 +135,16 @@ impl Uniform {
+     pub fn max(&self) -> f64 {
+         self.max
+     }
++
++    /// The factor that keeps the width finite: 1, or 1/2 where `max - min`
++    /// overflows.
++    fn unit(&self) -> f64 {
++        if (self.max - self.min).is_finite() {
++            1.0
++        } else {
++            0.5
++        }
++    }
+ }
+ 
+ impl Default for Uniform {
+@@ -173,7 +184,8 @@ impl ContinuousCDF<f64, f64> for Uniform {
+         } else if x >= self.max {
+             1.0
+         } else {
+-            (x - self.min) / (self.max - self.min)
++            let unit = self.unit();
++            (unit * x - unit * self.min) / (unit * self.max - unit * self.min)
+         }
+     }
+ 
+@@ -191,7 +203,8 @@ impl ContinuousCDF<f64, f64> for Uniform {
+         } else if x >= self.max {
+             0.0
+         } else {
+-            (self.max - x) / (self.max - self.min)
++            let unit = self.unit();
++            (unit * self.max - unit * x) / (unit * self.max - unit * self.min)
+         }
+     }
+ 
+@@ -204,7 +217,11 @@ impl ContinuousCDF<f64, f64> for Uniform {
+         } else if p == 1.0 {
+             self.max
+         } else {
+-            (self.max - self.min) * p + self.min
++            // One rounding of the sum, with the exact width.
++            let unit = self.unit();
++            let min = unit * self.min;
++            let (width, rest) = two_sum(unit * self.max, -min);
++            (width.mul_add(p, min) + rest * p) / unit
+         }
+     }
+ }
+@@ -562,4 +579,42 @@ mod tests {
+         // Check that the standard deviation of the distribution is close to 1 / sqrt(12)
+         prec::assert_abs_diff_eq!(n_std, 0.288_675_134_594_812_9, epsilon = 1e-15);
+     }
++
++    // True values from mpmath: cdf and sf.
++    #[test]
++    fn test_cdf_sf_over_the_whole_range() {
++        const BIG: f64 = 8.98846567431158e307; // 2^1023
++        for (min, max, x, cdf, sf) in [
++            (-1e308, 1e308, 0.0, 0.5, 0.5),
++            (-1e308, 1e308, 9e307, 0.9500000000000001, 0.04999999999999998),
++            (-BIG, BIG, -6.741349255733685e307, 0.125, 0.875),
++            (-1.0, 3.0, 0.5, 0.375, 0.625),
++        ] {
++            let dist = create_ok(min, max);
++            prec::assert_relative_eq!(dist.cdf(x), cdf, epsilon = 0.0, max_relative = 5e-14);
++            prec::assert_relative_eq!(dist.sf(x), sf, epsilon = 0.0, max_relative = 5e-14);
++        }
++    }
++
++    // True values from mpmath.
++    #[test]
++    fn test_inverse_cdf_over_the_whole_range() {
++        const BIG: f64 = 8.98846567431158e307; // 2^1023
++        for (min, max, p, quantile) in [
++            (-1.0, 9.0, 0.1, 5.551115123125783e-17),
++            (-10000000000.0, 1.0, 0.999999999999999, 0.9999900079927774),
++            (-1e308, 1e308, 0.5, 0.0),
++            (-1e308, 1e308, 0.9, 8.000000000000001e307),
++            (-BIG, BIG, 0.3, -3.595386269724632e307),
++            (0.1, 0.7, 0.3, 0.27999999999999997),
++        ] {
++            let dist = create_ok(min, max);
++            prec::assert_relative_eq!(
++                dist.inverse_cdf(p),
++                quantile,
++                epsilon = 0.0,
++                max_relative = 5e-14
++            );
++        }
++    }
+ }
+diff --git a/src/distribution/weibull.rs b/src/distribution/weibull.rs
+index f61b163..6ba65d0 100644
+--- a/src/distribution/weibull.rs
++++ b/src/distribution/weibull.rs
+@@ -1,4 +1,5 @@
+ use crate::consts;
++use crate::distribution::internal::{quotient_power, scaled_root};
+ use crate::distribution::{Continuous, ContinuousCDF};
+ use crate::function::gamma;
+ use crate::statistics::*;
+@@ -146,7 +147,8 @@ impl ContinuousCDF<f64, f64> for Weibull {
+         if x < 0.0 {
+             0.0
+         } else {
+-            -(-x.powf(self.shape) * self.scale_pow_shape_inv).exp_m1()
++            let (t, t_lo) = quotient_power(x, self.scale, self.shape);
++            -(-(t + t_lo)).exp_m1()
+         }
+     }
+ 
+@@ -164,7 +166,8 @@ impl ContinuousCDF<f64, f64> for Weibull {
+         if x < 0.0 {
+             1.0
+         } else {
+-            (-x.powf(self.shape) * self.scale_pow_shape_inv).exp()
++            let (t, t_lo) = quotient_power(x, self.scale, self.shape);
++            (-t).exp() * (1.0 - t_lo)
+         }
+     }
+ 
+@@ -183,7 +186,7 @@ impl ContinuousCDF<f64, f64> for Weibull {
+             panic!("x must be in [0, 1]");
+         }
+ 
+-        (-((-p).ln_1p() / self.scale_pow_shape_inv)).powf(1.0 / self.shape)
++        scaled_root(self.scale, (-(-p).ln_1p(), 0.0), self.shape)
+     }
+ }
+ 
+@@ -379,6 +382,7 @@ impl Continuous<f64, f64> for Weibull {
+ #[rustfmt::skip]
+ #[cfg(test)]
+ mod tests {
++    use crate::prec;
+     use super::*;
+     use crate::distribution::internal::density_util;
+ 
+@@ -531,8 +535,9 @@ mod tests {
+     fn test_sf() {
+         let sf = |arg: f64| move |x: Weibull| x.sf(arg);
+         test_exact(1.0, 0.1, 1.0, sf(0.0));
+-        test_exact(1.0, 0.1, 4.5399929762484854e-5, sf(1.0));
+-        test_exact(1.0, 0.1, 3.720075976020836e-44, sf(10.0));
++        // 0.1 is above 1 / 10 by 5.6e-18, and x / 0.1 below 10.
++        test_exact(1.0, 0.1, 4.5399929762484875e-5, sf(1.0));
++        test_exact(1.0, 0.1, 3.7200759760208565e-44, sf(10.0));
+         test_exact(1.0, 1.0, 1.0, sf(0.0));
+         test_exact(1.0, 1.0, 0.36787944117144233, sf(1.0));
+         test_exact(1.0, 1.0, 4.5399929762484854e-5, sf(10.0));
+@@ -563,4 +568,52 @@ mod tests {
+     fn test_continuous() {
+         density_util::check_continuous_distribution(&create_ok(1.0, 0.2), 0.0, 10.0);
+     }
++
++    // True values from mpmath: cdf and sf.
++    #[test]
++    fn test_cdf_sf_over_the_whole_range() {
++        const TINY: f64 = 3.054936363499605e-151; // 2^-500
++        const HUGE: f64 = 3.273390607896142e150; // 2^500
++        for (shape, scale, x, cdf, sf) in [
++            (3.5, TINY, TINY, 0.6321205588285577, 0.36787944117144233),
++            (3.5, HUGE, HUGE, 0.6321205588285577, 0.36787944117144233),
++            (2.1, HUGE, HUGE, 0.6321205588285577, 0.36787944117144233),
++            (2.0, TINY, 3.0549363634996048e-161, 1.0000000000000001e-20, 1.0),
++            (2.1, TINY, 6.955155764017214e-150, 1.0, 2.0061323053314493e-308),
++            (100.0, 0.0009765625, 9.765625e-05, 1.0000000000000056e-100, 1.0),
++            (300.0, 0.3, 0.3063, 1.0, 2.7042765004645683e-222),
++            (0.005, 1e-200, 1e200, 1.0, 3.7200759760208003e-44),
++            (0.01, 1e200, 1e-200, 9.999500016666248e-05, 0.9999000049998333),
++            (150.0, 1.6e-315, 1.66e-315, 1.0, 2.277282892795206e-109),
++        ] {
++            let dist = create_ok(shape, scale);
++            prec::assert_relative_eq!(dist.cdf(x), cdf, epsilon = 0.0, max_relative = 5e-14);
++            prec::assert_relative_eq!(dist.sf(x), sf, epsilon = 0.0, max_relative = 5e-14);
++        }
++    }
++
++    // True values from mpmath.
++    #[test]
++    fn test_inverse_cdf_over_the_whole_range() {
++        const TINY: f64 = 3.054936363499605e-151; // 2^-500
++        const HUGE: f64 = 3.273390607896142e150; // 2^500
++        for (shape, scale, p, quantile) in [
++            (3.5, TINY, 0.5, 2.7512099172225064e-151),
++            (3.5, HUGE, 0.5, 2.9479451064801336e150),
++            (3.5, HUGE, 0.0, 0.0),
++            (2.1, HUGE, 1e-05, 1.3615904136475406e148),
++            (100.0, 0.0009765625, 1e-50, 0.0003088161777508183),
++            (0.02, 1e200, 1e-09, 1.000000025000025e-250),
++            (0.004, 1e-200, 0.9, 3.580322723307114e-110),
++            (1.7, 2.3, 1.0, f64::INFINITY),
++        ] {
++            let dist = create_ok(shape, scale);
++            prec::assert_relative_eq!(
++                dist.inverse_cdf(p),
++                quantile,
++                epsilon = 0.0,
++                max_relative = 5e-14
++            );
++        }
 +    }
  }
 diff --git a/src/function/beta.rs b/src/function/beta.rs
@@ -4628,7 +6424,7 @@ index d833888..72151dc 100644
      fn test_ln_binomial() {
          assert_eq!(ln_binomial(1, 1), 1f64.ln());
 diff --git a/src/function/gamma.rs b/src/function/gamma.rs
-index b098367..6a1cb5a 100644
+index b098367..b360af4 100644
 --- a/src/function/gamma.rs
 +++ b/src/function/gamma.rs
 @@ -2,7 +2,8 @@
@@ -4904,7 +6700,7 @@ index b098367..6a1cb5a 100644
  pub fn checked_gamma_lr(a: f64, x: f64) -> Result<f64, GammaFuncError> {
      if a.is_nan() || x.is_nan() {
          return Ok(f64::NAN);
-@@ -286,92 +271,788 @@ pub fn checked_gamma_lr(a: f64, x: f64) -> Result<f64, GammaFuncError> {
+@@ -286,92 +271,808 @@ pub fn checked_gamma_lr(a: f64, x: f64) -> Result<f64, GammaFuncError> {
      if a <= 0.0 || a == f64::INFINITY {
          return Err(GammaFuncError::AInvalid);
      }
@@ -4962,9 +6758,15 @@ index b098367..6a1cb5a 100644
 +}
 +
 +/// `Q(a, x)` from Legendre's continued fraction DLMF 8.9.2 (in its even
-+/// form) for `x >= a + 1`, evaluated by the modified Lentz method
-+/// (Thompson and Barnett, J. Comput. Phys. 64 (1986) 490-509).
++/// form) for `x >= a + 1`.
 +fn gamma_cf(a: f64, x: f64) -> f64 {
++    gamma_cf_sum(a, x) * gamma_power_terms(a, x)
++}
++
++/// The continued fraction of [`gamma_cf`] without its factor, evaluated by the
++/// modified Lentz method (Thompson and Barnett, J. Comput. Phys. 64 (1986)
++/// 490-509).
++fn gamma_cf_sum(a: f64, x: f64) -> f64 {
 +    let tiny = f64::MIN_POSITIVE / f64::EPSILON;
 +    let mut b = x + 1.0 - a;
 +    let mut c = 1.0 / tiny;
@@ -4988,7 +6790,7 @@ index b098367..6a1cb5a 100644
 +            break;
 +        }
      }
-+    h * gamma_power_terms(a, x)
++    h
 +}
  
 -    let ax = a * x.ln() - x - ln_gamma(a);
@@ -5175,23 +6977,33 @@ index b098367..6a1cb5a 100644
 +    }
 +    x
 +}
-+
-+/// The tail `P(a, x)` (`lower`) or `Q(a, x)`, and its logarithm. Where `P`
-+/// is below `GAMMA_INV_TINY` (`x` well below `a`, so `x < a + 1`) the
-+/// logarithm is taken from the method's own form, finite where `P` is
-+/// subnormal or underflows to 0: Temme's expansion in its region (see
-+/// `gamma_temme_lower_ln`), elsewhere the series' sum's plus its factor's.
+ 
+-        if q != 0.0 {
+-            let nextans = p / q;
+-            let error = ((ans - nextans) / nextans).abs();
+-            ans = nextans;
++/// The tail `P(a, x)` (`lower`) or `Q(a, x)`, and its logarithm. Where the
++/// tail is below `GAMMA_INV_TINY` (`x` well below `a` for `P`, so
++/// `x < a + 1`, and well above it for `Q`) the logarithm is taken from the
++/// method's own form, finite where the tail is subnormal or underflows to 0:
++/// Temme's expansion in its region (see `gamma_temme_tail_ln`), elsewhere the
++/// logarithm of the series or the continued fraction plus its factor's.
 +fn gamma_tail_and_ln(a: f64, x: f64, lower: bool) -> (f64, f64) {
 +    let t = if lower {
 +        gamma_lr(a, x)
 +    } else {
 +        gamma_ur(a, x)
 +    };
-+    if lower && t < GAMMA_INV_TINY {
++    if t < GAMMA_INV_TINY {
 +        let ln_t = if use_temme(a, x) {
-+            gamma_temme_lower_ln(a, x)
++            gamma_temme_tail_ln(a, x)
 +        } else {
-+            gamma_power_terms_ln(a, x) + gamma_series_sum(a, x).ln()
++            let sum = if lower {
++                gamma_series_sum(a, x)
++            } else {
++                gamma_cf_sum(a, x)
++            };
++            gamma_power_terms_ln(a, x) + sum.ln()
 +        };
 +        (t, ln_t)
 +    } else {
@@ -5199,10 +7011,9 @@ index b098367..6a1cb5a 100644
 +    }
 +}
  
--        if q != 0.0 {
--            let nextans = p / q;
--            let error = ((ans - nextans) / nextans).abs();
--            ans = nextans;
+-            if error <= eps {
+-                break;
+-            }
 +/// A starting value for `gamma_lr_inv`; it sets the number of steps, not
 +/// the root found. For `a > 1` Wilson and Hilferty's approximation
 +/// (Abramowitz and Stegun 26.4.17) with the normal quantile from
@@ -5232,10 +7043,7 @@ index b098367..6a1cb5a 100644
 +    let x = x.max(bound);
 +    if x > 0.0 && x < f64::INFINITY { x } else { 1.0 }
 +}
- 
--            if error <= eps {
--                break;
--            }
++
 +/// `n g(t)` with `t = d / n > -1` and `g(t) = t - ln(1 + t)`, given
 +/// `l = ln(1 + t)`. For `-1/2 <= t <= 1` from the series in
 +/// `rlog1_near_zero`. Elsewhere `g(t)` is at least `0.19 |t|`, so
@@ -5380,19 +7188,22 @@ index b098367..6a1cb5a 100644
 +    sum
  }
  
-+/// The logarithm of `P(a, x)` from `gamma_temme`'s expansion, for `x < a`
-+/// in its region where `P` is below `GAMMA_INV_TINY` and may underflow.
-+/// With `y^2 = a eta^2 / 2` and `erfc(y) = exp(-y^2) erfcx(y)`,
++/// The logarithm of the smaller tail from `gamma_temme`'s expansion, `P(a, x)`
++/// for `x < a` and `Q(a, x)` above, in its region where that tail is below
++/// `GAMMA_INV_TINY` and may underflow. With `y^2 = a eta^2 / 2` and
++/// `erfc(y) = exp(-y^2) erfcx(y)`,
 +/// `P = exp(-y^2) (erfcx(y) / 2 - sum_k c_k(eta) a^-k / sqrt(2 pi a))`,
-+/// two positive parts (`c_0 < 0` for `eta < 0`). There `y > 17` (the
-+/// second part is at least `exp(-y^2) / (8 sqrt(a))` and `a < 2^1024`), so
++/// two positive parts (`c_0 < 0`), and `Q` is the same with a plus sign. There
++/// `y > 17` (for `P` the second part is at least `exp(-y^2) / (8 sqrt(a))` and
++/// `a < 2^1024`; `Q` is at least `exp(-y^2) erfcx(y) / 4`), so
 +/// `erfcx(y) = sum_m (-1)^m (2m - 1)!! / (2 y^2)^m / (y sqrt(pi))` (DLMF
 +/// 7.12.1), whose remainder is below its first omitted term (DLMF 7.12(i));
 +/// with 8 terms that is below 1e-16 of the sum. The series in
 +/// `gamma_series` would need of the order of `sqrt(a)` terms here.
-+fn gamma_temme_lower_ln(a: f64, x: f64) -> f64 {
-+    let half_eta2_a = rlog1_near_zero(a, x - a);
-+    let eta = -(2.0 * half_eta2_a / a).sqrt();
++fn gamma_temme_tail_ln(a: f64, x: f64) -> f64 {
++    let d = x - a;
++    let half_eta2_a = rlog1_near_zero(a, d);
++    let eta = (2.0 * half_eta2_a / a).sqrt().copysign(d);
 +    let w = 0.5 / half_eta2_a;
 +    let mut term = 1.0;
 +    let mut erfcx = 1.0;
@@ -5402,7 +7213,12 @@ index b098367..6a1cb5a 100644
 +    }
 +    erfcx /= (half_eta2_a * f64_consts::PI).sqrt();
 +    let rest = temme_sum(a, eta) / (2.0 * f64_consts::PI * a).sqrt();
-+    (0.5 * erfcx - rest).ln() - half_eta2_a
++    let sum = if d < 0.0 {
++        0.5 * erfcx - rest
++    } else {
++        0.5 * erfcx + rest
++    };
++    sum.ln() - half_eta2_a
 +}
 +
 +/// Taylor coefficients of `ln Gamma(2 + t)` (DLMF 5.7.3): `1 - gamma` and
@@ -5757,7 +7573,7 @@ index b098367..6a1cb5a 100644
  pub fn digamma(x: f64) -> f64 {
      let c = 12.0;
      let d1 = -0.57721566490153286;
-@@ -390,7 +1071,16 @@ pub fn digamma(x: f64) -> f64 {
+@@ -390,7 +1091,16 @@ pub fn digamma(x: f64) -> f64 {
          return f64::NEG_INFINITY;
      }
      if x < 0.0 {
@@ -5775,7 +7591,7 @@ index b098367..6a1cb5a 100644
      }
      if x <= s {
          return d1 - 1.0 / x + d2 * x;
-@@ -569,6 +1259,10 @@ mod tests {
+@@ -569,6 +1279,10 @@ mod tests {
      #[test]
      fn test_ln_gamma() {
          assert!(super::ln_gamma(f64::NAN).is_nan());
@@ -5786,7 +7602,7 @@ index b098367..6a1cb5a 100644
          assert_eq!(
              super::ln_gamma(1.000001e-35),
              80.59047725479209894029636783061921392709972287131139201585211
-@@ -802,9 +1496,8 @@ mod tests {
+@@ -802,9 +1516,8 @@ mod tests {
      }
  
      #[test]
@@ -5797,7 +7613,7 @@ index b098367..6a1cb5a 100644
      }
  
      #[test]
-@@ -824,7 +1517,50 @@ mod tests {
+@@ -824,7 +1537,50 @@ mod tests {
  
      #[test]
      fn test_checked_gamma_lr_x_upper_bound() {
@@ -5849,7 +7665,7 @@ index b098367..6a1cb5a 100644
      }
  
      #[test]
-@@ -863,12 +1599,14 @@ mod tests {
+@@ -863,12 +1619,14 @@ mod tests {
          prec::assert_abs_diff_eq!(
              gamma_li(2.5, 1.0),
              0.20053759629003473411039172879412733941722170263949,
@@ -5866,7 +7682,7 @@ index b098367..6a1cb5a 100644
          );
          prec::assert_abs_diff_eq!(
              gamma_li(2.5, 8.0),
-@@ -878,12 +1616,14 @@ mod tests {
+@@ -878,12 +1636,14 @@ mod tests {
          prec::assert_abs_diff_eq!(
              gamma_li(5.5, 1.0),
              0.078729729026968321691794205337720556329618007004848672,
@@ -5883,7 +7699,7 @@ index b098367..6a1cb5a 100644
          );
          prec::assert_abs_diff_eq!(
              gamma_li(5.5, 8.0),
-@@ -911,9 +1651,8 @@ mod tests {
+@@ -911,9 +1671,8 @@ mod tests {
      }
  
      #[test]
@@ -5894,7 +7710,7 @@ index b098367..6a1cb5a 100644
      }
  
      #[test]
-@@ -933,7 +1672,7 @@ mod tests {
+@@ -933,7 +1692,7 @@ mod tests {
  
      #[test]
      fn test_checked_gamma_li_x_upper_bound() {
@@ -5903,7 +7719,7 @@ index b098367..6a1cb5a 100644
      }
  
      // TODO: precision testing could be more accurate, borrowed wholesale from Math.NET
-@@ -1061,9 +1800,8 @@ mod tests {
+@@ -1061,9 +1820,8 @@ mod tests {
      }
  
      #[test]
@@ -5914,7 +7730,7 @@ index b098367..6a1cb5a 100644
      }
  
      #[test]
-@@ -1083,7 +1821,7 @@ mod tests {
+@@ -1083,7 +1841,7 @@ mod tests {
  
      #[test]
      fn test_checked_gamma_ur_x_upper_bound() {
@@ -5923,7 +7739,7 @@ index b098367..6a1cb5a 100644
      }
  
      #[test]
-@@ -1132,7 +1870,8 @@ mod tests {
+@@ -1132,7 +1890,8 @@ mod tests {
          prec::assert_abs_diff_eq!(
              gamma_ui(2.5, 8.0),
              0.0090981038847570846537821465810058289147856041616617,
@@ -5933,7 +7749,7 @@ index b098367..6a1cb5a 100644
          );
          prec::assert_abs_diff_eq!(
              gamma_ui(5.5, 1.0),
-@@ -1170,9 +1909,8 @@ mod tests {
+@@ -1170,9 +1929,8 @@ mod tests {
      }
  
      #[test]
@@ -5944,7 +7760,7 @@ index b098367..6a1cb5a 100644
      }
  
      #[test]
-@@ -1192,7 +1930,7 @@ mod tests {
+@@ -1192,7 +1950,7 @@ mod tests {
  
      #[test]
      fn test_checked_gamma_ui_x_upper_bound() {
@@ -5953,7 +7769,7 @@ index b098367..6a1cb5a 100644
      }
  
      // TODO: precision testing could be more accurate
-@@ -1286,6 +2024,38 @@ mod tests {
+@@ -1286,6 +2044,38 @@ mod tests {
          assert!(super::digamma(-1.0 + 5e-10).is_finite());
      }
  

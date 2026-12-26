@@ -10,10 +10,10 @@
   needed. A scan of x from 1e-150 to 1e-7 and from 1e3 to 1e150 (part 124,
   75,000 results, k = 1 to 9) finds no error above 8e-8 (rule in
   [README.md](README.md), "Severity").
-- **Status:** approved (Claude, checklist complete, 2026-10-16). Partly fixed in `crates/statrs-fix` by
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by
   patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
-  (Milestone 7, part 74, 2026-12-13; section "Fix"): the panics are gone;
-  groups 2 and 3 and one point of group 1 remain. Not submitted:
+  (Milestone 7, part 74, 2026-12-13; section "Fix"): the panics are gone,
+  and the rest since part 126, 2026-12-26). Not submitted:
   nothing goes upstream without the owner's approval.
 - **Affected inputs:** 54 of 514 points of `reference/data/chi_cdf.jsonl`
   and 52 of 514 of `reference/data/chi_sf.jsonl` (tolerance 1e-12). The
@@ -174,6 +174,9 @@ The property checks were rerun once with statrs patched by 0001 to 0005
 `[patch.crates-io]`, not committed): all 117 property points of this
 finding pass (`cdf + sf = 1` 52, the cdf never decreases 65), and no new
 `Chi` property point fails.
+
+Part 126 (2026-12-26), part 11 of the combined patch: for k = 1 and x below 1e-100, `cdf` is x sqrt(2 / pi), the first term of its series, which needs no square. The 3 points
+that were left pass, so all 106 are cleared (worst error of `chi_cdf` below 2e-13).
 
 ## Notes
 
