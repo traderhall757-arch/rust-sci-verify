@@ -39,6 +39,10 @@ impl ContinuousCDF<f64, f64> for Exp {
         if x < 0.0 { 1.0 } else { (-self.rate * x).exp() }
     }
 
+    fn ln_sf(&self, x: f64) -> f64 {
+        if x < 0.0 { 0.0 } else { -self.rate * x }
+    }
+
     fn inverse_cdf(&self, p: f64) -> f64 {
         -(-p).ln_1p() / self.rate
     }

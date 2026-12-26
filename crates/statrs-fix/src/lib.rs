@@ -1,9 +1,9 @@
 //! Items of statrs 0.19.1 with the fix in `fixes/statrs/` applied
 //! (`0001-Fix-wrong-answers-in-special-functions-distributions.patch`, one
-//! patch in fifteen parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
+//! patch in sixteen parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
 //! project, kept in git history at `07120f4`, and part N below was patch 000N, as some
 //! comments still call it; parts 8 and 9 were patches 0002 and 0003 on top of the
-//! first until part 123, at `508c000`, and part 10 is what part 123 added, parts 11 and 12 what part 126 added, parts 13 to 15 what part 127 added), so the
+//! first until part 123, at `508c000`, and part 10 is what part 123 added, parts 11 and 12 what part 126 added, parts 13 to 15 what part 127 added, part 16 what part 128 added), so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/004-statrs-erfc.md`, `findings/009-statrs-normal.md`,
 //! `findings/010-statrs-students-t.md`, `findings/011-statrs-students-t-inverse-cdf.md`, `findings/012-statrs-gamma-cdf.md`,
@@ -26,7 +26,7 @@
 //! `findings/212-statrs-students-t-variance.md`; for part 11 findings 023, 025, 036 to 038,
 //! 040 to 049, 073 to 076 and 117 (`findings/NNN-statrs-*.md`), the rest of 035, and 079; for
 //! part 12 findings 279 to 286; for part 13 findings 052, 065, 068, 069, 071, 072, 077, 078, 080,
-//! 081 and the rest of 070.
+//! 081 and the rest of 070; for part 16 findings 003, 028 to 030, 051, 053 to 055 and 241.
 //!
 //! Part 1 changes `erf_impl`'s interval constants (`erf` and `erfc`),
 //! `digamma`, the p-values of `ttest_onesample`, `chisquare` and
@@ -120,6 +120,15 @@
 //! crate's own copy of statrs's enum, with the new variant. The constructors, `min` and `max`, the cdf and
 //! sf of `Geometric` and `Empirical`, and `Empirical::add` and `remove` are copied unchanged.
 //!
+//! Part 16 rewrites `gamma` and `ln_gamma` (Stirling's series, the Taylor series at 2 and the
+//! reflection formula with an exact argument), and the tests `f_oneway` (sums of squared deviations
+//! in two doubles), `skewtest` (the skewness of part 10, and 0 for a symmetric sample),
+//! `fishers_exact` (both tails summed, a tie window of 1e-14), `ks_onesample` and `ks_twosample` (sums
+//! of the tail itself, no overflow) and `anderson_darling` (from the new `ContinuousCDF::ln_cdf` and
+//! `ln_sf`, which `Exp` and `Normal` have in a form of their own). `kde_pdf` and `knn_pdf` are upstream's but for
+//! the bandwidth, which is a distance now. The enums of the Kolmogorov-Smirnov methods are copies, because a
+//! `match` on statrs's own needs an arm for methods to come.
+//!
 //! `Normal`,
 //! `LogNormal` (their `new`, `cdf`, `sf`, `min` and `max`, and `Normal`'s
 //! `standard`, `default`, `cdf_unchecked` and `sf_unchecked`), `Gamma`,
@@ -129,7 +138,7 @@
 //! `freedom`), `Bernoulli` (its
 //! `new`, `cdf`, `sf`, `min` and `max`, which call the copied
 //! `Binomial`), the `new`, `min` and `max` of `Hypergeometric` and `DiscreteUniform`, `Beta`'s `inverse_cdf` and `try_inverse_cdf`, the
-//! `DiscreteCDF` trait's `cdf` and `sf`, and `skewtest` are
+//! `DiscreteCDF` trait's `cdf` and `sf` are
 //! unchanged upstream code, copied because they call a patched function or
 //! distribution or because part 5 changes the trait's default. The
 //! module paths follow statrs's. Their other methods are not copied; the
@@ -194,9 +203,7 @@
 //! search is written from the definition of the quantile. Part 8's
 //! `beta` is DiDonato and Morris's BRCOMP at x = a / (a + b) (as part 3),
 //! `ln_beta` also has the series DLMF 5.7.3 and Stirling's formula DLMF 5.11.1,
-//! and `binomial` is DLMF 1.2.1 and 5.12.1. `ln_gamma` is statrs's own Lanczos
-//! sum (Pugh, "An Analysis of the Lanczos Gamma Approximation", 2004), with
-//! the first term of DLMF 5.7.3 for subnormal x. Part 9's gamma and
+//! and `binomial` is DLMF 1.2.1 and 5.12.1. Part 9's gamma and
 //! beta densities are Loader's saddle-point form again (the paper of 2000, for
 //! real arguments), not R's `dgamma` and `dbeta` (GPL), and Student's t has its
 //! constant from DLMF 5.12.1. Part 10's multivariate normal density is its definition, with the
@@ -208,7 +215,11 @@
 //! densities are Loader's form once more, from the paper, with DLMF 5.5.1 and 5.12.1 for the
 //! ratio of gamma functions. Part 13's probabilities are Loader's form for each count (the paper of
 //! 2000), not R's `dpois`, `dnbinom` and `dhyper` (GPL); its sums and quantiles are written from the
-//! definitions. No code is copied from
+//! definitions. Part 16's gamma functions are DLMF 5.5.3, 5.7.3, 5.11.1 and 5.11.3; its exact
+//! Kolmogorov-Smirnov p-values are the sum of Birnbaum and Tingey (Ann. Math. Statist. 22 (1951)
+//! 592-596) and a sum over the first exit from the band (after Durbin, "Distribution Theory for Tests
+//! Based on the Sample Distribution Function", 1973), its limit distribution DLMF 20.7.32, the
+//! logarithm of the normal tail DLMF 7.12.1. No code is copied from
 //! any other library. The
 //! `prec` module is glue written here, not copied. `scripts/check_fixes.py`
 //! (CI) checks that the copies equal the patched upstream source, so the
@@ -216,7 +227,7 @@
 //!
 //! **Verified accuracy** (relative error against mpmath; reports in
 //! `reports/statrs-fix-0.1.0.md`): no reference point is crate wrong except
-//! 39 of `ln_gamma` (its poles and next to its zeros, finding 030), the 49 `skewtest` points of finding 029, the discrete quantiles at q = 5e-324 (21 points, finding
+//! the discrete quantiles at q = 5e-324 (21 points, finding
 //! 066: a cdf rounded to doubles reaches 5e-324 where the true cdf is
 //! still at 2.5e-324, so no search on a double cdf can place them) and `inverse_cdf` at
 //! q = 1 (77 points, finding 069: the true quantile is infinite, and `try_inverse_cdf` says so; the exact lists are in
@@ -224,7 +235,7 @@
 //! Worst errors: `erf` 2.2e-16, `erfc` 3.8e-16, `digamma` 7.8e-15, `Normal`
 //! cdf and sf 2.3e-13 (the rounding of the scaled argument near |x| = 37),
 //! `LogNormal` cdf and sf 1.2e-13, `ttest_onesample` 1.7e-12, `chisquare`
-//! 1.6e-13, `skewtest` 9.7e-13, `mannwhitneyu` 2.6e-15, `gamma_lr` 7.7e-14,
+//! 1.6e-13, `skewtest` 5.8e-15, `mannwhitneyu` 2.6e-15, `gamma_lr` 7.7e-14,
 //! `gamma_ur` and `Gamma`, `ChiSquared` and `Erlang` cdf and sf 1.6e-13,
 //! `InverseGamma` cdf and sf 2.7e-13 (rounding 1/x costs up to 3.4e-13),
 //! `Chi` cdf and sf below 2e-13, `Poisson` cdf and sf 1.2e-13, `beta_reg`
@@ -241,13 +252,12 @@
 //! quantile that is
 //! not listed exact, `beta` 2.1e-15, `ln_beta` 7.6e-14 where ln B is 0.0024
 //! and 9.9e-15 elsewhere, `binomial` 6.0e-16, `logistic` 2.2e-16, `logit`
-//! 2.6e-16, `ln_gamma` 2.9e-14 where it is
-//! not listed, `Gamma::pdf` and `Erlang::pdf` 6.6e-14, `ChiSquared::pdf` 1.5e-13,
+//! 2.6e-16, `gamma` 6.1e-16, `ln_gamma` 3.5e-16, `Gamma::pdf` and `Erlang::pdf` 6.6e-14, `ChiSquared::pdf` 1.5e-13,
 //! `StudentsT::pdf` 7.1e-14 and `ln_pdf` 1.3e-15, `Beta::pdf` 5.3e-14, the unchanged
 //! normal density 5.6e-14, `MultivariateNormal::ln_pdf` 2.7e-16, and 1.6e-12 for correlations of
 //! 1 - 1e-5 and 1 - 1e-6, the moments of `StudentsT` 4.0e-16, `geometric_mean` 1.5e-14, and
 //! 1.4e-13 for values near the ends of the range, `OnlineMoments::<3>::skewness` 2.5e-16, the cdf of `Weibull` 2.2e-16 and its sf 5.4e-14,
-//! the cdf of `Gumbel` 4.8e-14 and of `Levy` 5.5e-14, the quantiles of `InverseGamma` 4.4e-14 and `Chi` 2.3e-14, and every
+//! the cdf of `Gumbel` 4.8e-14 and of `Levy` 5.5e-14, the quantiles of `InverseGamma` 1.3e-13 and `Chi` 2.3e-14, and every
 //! other cdf, sf and quantile of part 11 1.1e-15 (off the grid 1.6e-14, except `Weibull`'s sf and quantile: findings 037 and 038, "Fix"),
 //! `Exp::pdf` 4.4e-16, `InverseGamma::pdf` 6.6e-14, `Chi::pdf` 1.1e-13, `FisherSnedecor::pdf` 7.3e-14,
 //! `Dirichlet::ln_pdf` 7.3e-15, `MultivariateStudent::ln_pdf` 6.8e-16 and `variance` 2.0e-16, and
@@ -256,7 +266,10 @@
 //! 4.4e-14, their `ln_pmf` 1.8e-15 (`Hypergeometric`) and at most 5.2e-16, the cdf and sf of `Hypergeometric`
 //! 2.2e-14 and 2.5e-14, `Geometric::sf` 6.8e-14 and its cdf 2.2e-16, all of `DiscreteUniform` and `Categorical` at most 2.2e-16 and
 //! `Empirical` exact (off the grid: findings 052 to 081, "Fix"; worst 1.2e-13), `ln_binomial` 2.9e-16 and `multinomial`
-//! 2.2e-15 (off the grid: findings 287 and 288, "Fix"), `ranks` exact (finding 089). Shapes
+//! 2.2e-15 (off the grid: findings 287 and 288, "Fix"), `ranks` exact (finding 089), `f_oneway` 6.3e-14,
+//! `fishers_exact` 1.4e-14, `ks_onesample` and `ks_twosample` 1.5e-14, `anderson_darling` 2.0e-13, `Normal::ln_cdf` and
+//! `ln_sf` 2.3e-13, `kde_pdf` 4.0e-16 and `knn_pdf` 2.3e-16 (off the grid: the "Fix" sections of the
+//! findings of part 16). Shapes
 //! above 1e5 are checked off the grid only (finding 019, "Fix": 1.9e-13 on
 //! 400 random points to 3.2e6). CI keeps
 //! each below the bound in `crates/check-statrs-fix/src/verify.rs`.
@@ -266,8 +279,12 @@
 
 #![allow(clippy::float_cmp, clippy::excessive_precision)]
 
+pub mod density;
 pub mod distribution;
 pub mod function;
 mod prec;
 pub mod statistics;
 pub mod stats_tests;
+
+// The copies name it by this path.
+pub(crate) use statrs::consts;

@@ -3,7 +3,7 @@
 - **Crate / version:** statrs 0.19.1 (`statrs::function::gamma::gamma`)
 - **Severity:** high (silently wrong: a large finite number where the function
   has a pole), plus medium (infinity for finite values) and low (accuracy)
-- **Status:** approved by owner (2026-10-14)
+- **Status:** approved by owner (2026-10-14). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 128, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 187 of 901 points of `reference/data/gamma.jsonl`
   (tolerance 1e-13); the exact list is `GAMMA` in
   `crates/check-statrs/src/expected.rs`, the report is
@@ -63,3 +63,12 @@ Root cause (from the source, not yet tested with a fix):
   back into range.
 - Accuracy: the same power, with the base rounded to a double and raised to
   x - 0.5, plausibly accounts for part of the error; not analysed further.
+
+## Fix
+
+Part 128 (2026-12-26), part 16 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). From 10 on the gamma function is Stirling's formula (DLMF 5.11.3), with the power taken as a square, so that nothing overflows before the result does. From -1/2 to 10 it comes from the Taylor series of ln Gamma at 2 (DLMF 5.7.3) and the recurrence, whose shifts are exact. Below that it is the reflection formula with sin(pi x) from the exact distance to the nearest integer. No signature changes.
+
+- **On the data:** all 187 points pass, worst 6.1e-16.
+- **Values that change in kind:** NaN at the negative integers, -inf at -0 (+inf at 0, as before), and finite numbers up to 171.624.
+- **Off the grid** (scratch scan, not committed, rule 6; seed 12801): 20,000 arguments between -180 and 175, half of them next to an integer or close to 0. None is beyond 2e-15; statrs 0.19.1 is beyond 1e-13 at 7,192. `crates/check-statrs-fix/src/hypothesis.rs` keeps 46 values at the changes of method, the poles and the ends of the range.
+- **Speed:** 36 to 46 ns a call instead of 24 to 34, and 80 instead of 26 for a negative argument.

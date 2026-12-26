@@ -21251,6 +21251,84 @@ GAUSSIAN_KDE_OFFSET = Spec(
 )
 
 
+# The nearest-neighbour estimate. Every coordinate is a multiple of 1 / 128 and every place one of
+# 1 / 256, so that each squared distance is exact and no rounding decides what lies within h.
+_KNN_SIZES = (2, 5, 10, 30, 100)
+_KNN_DISTANCES = (0.25, 0.5, 1.0, 2.0, 4.0)
+_KNN_SCALES = (2.0**-300, 2.0**-30, 2.0**30, 2.0**300)
+
+
+def _knn_sample(n: int, dim: int) -> tuple[float, ...]:
+    """n places with dim coordinates between -2 and 2, one after the other."""
+    return tuple(((7919 * i) % 512 - 256) / 128 for i in range(1, n * dim + 1))
+
+
+def _knn_squares(x, dim, q) -> list[Fraction]:
+    """The squares of the distances of the places in x from q, exactly."""
+    xs, qs, dim = [Fraction(v) for v in _floats(x)], [Fraction(v) for v in _floats(q)], int(dim)
+    places = [xs[i : i + dim] for i in range(0, len(xs), dim)]
+    return [sum((a - b) ** 2 for a, b in zip(place, qs, strict=True)) for place in places]
+
+
+def _knn_grid() -> list[tuple[tuple[float, ...], float, float, tuple[float, ...]]]:
+    points = [
+        (_knn_sample(n, dim), float(dim), h, (1 / 256, -0.5, 0.25)[:dim])
+        for dim in (1, 2, 3)
+        for n in _KNN_SIZES
+        for h in _KNN_DISTANCES
+    ]
+    # A value at the distance h itself counts.
+    points += [(_DENSITY_EVEN, 1.0, h, (2.0,)) for h in (0.5, 1.0, 2.0)]
+    x = _knn_sample(10, 1)
+    points += [(tuple(s * v for v in x), 1.0, 2.0 * s, (s / 256,)) for s in _KNN_SCALES]
+    # Without a value within h there is no estimate.
+    return [p for p in points if min(_knn_squares(p[0], p[1], p[3])) <= Fraction(p[2]) ** 2]
+
+
+def _knn_ball(x, dim, h, q) -> tuple[int, Fraction]:
+    """How many places lie within h of q, and the square of the distance of the farthest of them."""
+    near = [s for s in _knn_squares(x, dim, q) if s <= Fraction(float(h)) ** 2]
+    return len(near), max(near)
+
+
+def _mp_knn_density(x, dim, h, q) -> mpmath.mpf:
+    """k / (n V), V = pi^(d / 2) r^d / Gamma(d / 2 + 1) (Loftsgaarden and Quesenberry 1965)."""
+    k, square = _knn_ball(x, dim, h, q)
+    volume = mpmath.pi ** (dim / 2) * _mp_fraction(square) ** (dim / 2) / mpmath.gamma(dim / 2 + 1)
+    return k / (len(x) / dim * volume)
+
+
+def _sc_knn_density(x: list[float], dim: float, h: float, q: list[float]) -> float:
+    distances = np.linalg.norm(np.reshape(x, (-1, int(dim))) - np.array(q), axis=1)
+    near = distances[distances <= h]
+    ball = np.pi ** (dim / 2) / sc.gamma(dim / 2 + 1) * near.max() ** dim
+    return float(len(near) / (len(distances) * ball))
+
+
+KNN_DENSITY = Spec(
+    name="knn_density",
+    description=(
+        "Density estimate from the neighbours of a place q in d dimensions: k / (n V), with k the number of the n sample points within the distance h of q and V the volume of the "
+        "ball around q that reaches the farthest of them (Loftsgaarden and Quesenberry, Ann. Math. Statist. 36 (1965) 1049-1051). x lists the points one after the other, dim numbers each"
+    ),
+    inputs=("x", "dim", "h", "q"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A square root, a power up to 3 and a few products of exact numbers: a few units of 2^-53 (tested with a plain double evaluation, at most 2e-15). 1e-13 is the usual "
+        "tolerance. SciPy has no such estimate; the formula in NumPy with scipy.special.gamma has a worst error of 2.3e-16"
+    ),
+    grid_description=(
+        "x_i = ((7919 i) mod 512 - 256) / 128 in 1, 2 and 3 dimensions, n = 2, 5, 10, 30 and 100, h = 0.25, 0.5, 1, 2 and 4, q = (1/256, -1/2, 1/4), without the points where nothing lies "
+        "within h; 0, 0.5, .., 4 with h = 0.5, 1 and 2 at q = 2, where values lie at the distance h itself; the n = 10 sample in one dimension with h = 2, all times 2^-300, 2^-30, 2^30 and "
+        "2^300. Every squared distance is exact in doubles"
+    ),
+    grid=_knn_grid,
+    mpmath_fn=_mp_knn_density,
+    scipy_name="numpy and scipy.special.gamma, k / (n V)",
+    scipy_fn=_sc_knn_density,
+)
+
+
 # Two dimensions, with uncorrelated coordinates: SciPy's kernel then has the axes of the
 # coordinates, as the crates' always has. A sample that contains (-a, b), (a, -b) and
 # (-a, -b) with every (a, b) is exactly uncorrelated.
@@ -25576,7 +25654,7 @@ ALL: tuple[Spec, ...] = (
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, SAVGOL_FILTER_HIGH, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, RESAMPLE_BANDLIMITED, RESAMPLE_LENGTH, CONVOLVE, CORRELATE, FFTCONVOLVE,
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
-    LINEAR_SUM_ASSIGNMENT, LINEAR_SUM_ASSIGNMENT_COST, BOXCOX, GAUSSIAN_KDE, GAUSSIAN_KDE_OFFSET, GAUSSIAN_KDE_2D,
+    LINEAR_SUM_ASSIGNMENT, LINEAR_SUM_ASSIGNMENT_COST, BOXCOX, GAUSSIAN_KDE, GAUSSIAN_KDE_OFFSET, KNN_DENSITY, GAUSSIAN_KDE_2D,
     QUAD, QUAD_INF, DBLQUAD,
     TRAPEZOID, SIMPSON, TRAPEZOID_FUNCTION, SIMPSON_FUNCTION,
     CUBIC_SPLINE, CUBIC_SPLINE_EXTRAPOLATE, CUBIC_SPLINE_DERIVATIVE, CUBIC_SPLINE_INTEGRAL,

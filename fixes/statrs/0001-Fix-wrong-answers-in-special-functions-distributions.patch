@@ -1,21 +1,22 @@
-From 3fa7ede67e2b72661e807d67c6b1d80ac3fe747c Mon Sep 17 00:00:00 2001
+From e630ebbcf3b4d203b88fc131fbdaf80a3b1ba59c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sat, 26 Dec 2026 21:02:45 +0000
+Date: Sat, 26 Dec 2026 22:28:28 +0000
 Subject: [PATCH] Fix wrong answers in special functions, distributions, test
  p-values and sample moments
 
 This patch fixes wrong answers and accuracy losses in statrs's special
 functions (`erfc`, `digamma`, the regularized incomplete gamma and beta
 functions and their inverses, `beta`, `ln_beta`, `binomial`, `logistic`,
-`logit`, `ln_gamma`), in the cdf, sf, quantile, pmf, pdf and variance of
-distributions, in the default `ContinuousCDF::inverse_cdf`, in the p-values
-of four hypothesis tests, and in the geometric and harmonic means and the
-online skewness. No signature changes. There is one new method,
-`DiscreteCDF::try_inverse_cdf`, and one new variant of the non-exhaustive
+`logit`, `gamma`, `ln_gamma`), in the cdf, sf, quantile, pmf, pdf and variance of
+distributions, in the default `ContinuousCDF::inverse_cdf`, in nine
+hypothesis tests, in the density estimates, and in the geometric and harmonic
+means and the online skewness. No signature changes. There are three new
+methods, `DiscreteCDF::try_inverse_cdf` (part 13) and `ContinuousCDF::ln_cdf`
+and `ln_sf` (part 16), and one new variant of the non-exhaustive
 `InverseCdfError` (part 13). Each part uses only published formulas and the DLMF, cited below, or code that
 statrs already had; no code is copied from any library.
 
-It has fifteen parts, one per section:
+It has sixteen parts, one per section:
 
 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 2. Fix incomplete gamma accuracy for large shape and accept x = 0 and x = inf
@@ -32,6 +33,7 @@ It has fifteen parts, one per section:
 13. Fix the discrete distributions, and add a quantile that can report an error
 14. Fix ln_binomial, multinomial, and two densities at 0
 15. Tie equal infinities in ranks, and accept NaN
+16. Fix gamma, ln_gamma, six hypothesis tests and the density bandwidth
 
 ## 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 
@@ -1018,12 +1020,104 @@ values; 0.19.1 is wrong for every sample with a repeated infinity, except with
 `First`, and gives the same ranks for all finite samples. `test_ranks_not_finite` is new, and
 no test changes. Nothing else in statrs calls `ranks`.
 
+## 16. Fix gamma, ln_gamma, six hypothesis tests and the density bandwidth
+
+### What was wrong
+
+- `gamma` was finite at the negative integers (gamma(-1) = -2.6e16),
+  infinite from 169.75 on (it is finite up to 171.62) and up to 2.5e-13 off.
+- `ln_gamma` was finite at half of its poles (36.4 at -2) and had no right
+  digit next to its zeros 1 and 2, because it is a sum of logarithms that
+  cancel there; ln_gamma(1) was -4.4e-16. Next to a pole the rounded product
+  pi x cost up to all digits.
+- `f_oneway` subtracted sums of squares: for values near 1e5 with a spread of
+  0.1, F was 0.80014 (true 0.80000). Its p-value was 1 - cdf, 0 below 1e-16.
+- `skewtest` replaced a statistic of 0 by one of a sample that is skewed, so
+  that 1, 2, ..., 8 had z = 1.01 and p = 0.31 (true 0 and 1), and its p-values
+  were 1 - cdf too.
+- `fishers_exact` took an upper tail as 1 - cdf (-2.1e-13 for a table of
+  statrs's own tests, true 9.0e-16), and counted tables as equally
+  probable that are up to 1.0001 times as probable (0.529, true 0.368, for
+  [6, 9, 16, 41]).
+- `ks_onesample` took the exact p-value as 1 - P(D < d) (2.7e-15, true
+  6.6e-27), was NaN or 1 for 144 to 169 values, where n^n overflows, and 1
+  or NaN from 1030 values on for the one-sided tests, where the binomial
+  coefficients overflow. The asymptotic series stopped at an absolute 1e-10.
+- `ks_twosample` never returned for two samples with the same empirical cdf,
+  and gave a negative exact p-value (-6.0e-15, true 2.2e-59).
+- `anderson_darling` took ln(1 - cdf), which has no digits left far out in the
+  upper tail: an infinite statistic and a p-value of NaN for one value at 38
+  in an exponential sample (true 8.98).
+- `kde_pdf` and `knn_pdf` compared the bandwidth, documented as a radius, with
+  squares of distances: a bandwidth of 4 took in the neighbours up to 2.
+
+### How it is computed now
+
+- `gamma`: from 10 on Stirling's formula (DLMF 5.11.3) with the power as a
+  square, from -1/2 on the Taylor series of ln Gamma at 2 (DLMF 5.7.3) with
+  the recurrence, whose shifts are exact, below that the reflection formula
+  (DLMF 5.5.3) with sin(pi x) from the exact distance to the nearest integer.
+  NaN at the negative integers, and an infinity with the sign of x at 0.
+- `ln_gamma`: DLMF 5.11.1 and 5.7.3 in the same ranges; infinite at every
+  pole, and NaN where the gamma function is negative, as before.
+- `f_oneway`: sums of squared deviations, from values scaled by a power of two
+  and moved by the first one, in two doubles; the p-value from `sf`.
+- `skewtest`: the skewness from `OnlineSkewness` (part 10), the statistic as
+  delta asinh(y / alpha), which is 0 for a symmetric sample, the p-value from
+  `sf`. SciPy still makes the replacement that this part removes.
+- `fishers_exact`: both tails from the `cdf` and `sf` of part 13, the other
+  end by bisection, and a factor of 1 + 1e-14 between equally probable
+  tables, which only absorbs rounding (SciPy's). The odds ratio's products
+  have 128 bits. Four counts that add up to 2^64 or more are an error.
+- `ks_onesample`: the sum of Birnbaum and Tingey (Ann. Math. Statist. 22
+  (1951) 592-596) with each term a binomial probability in the form of part 7;
+  for the exact two-sided p-value a sum over the first time that the empirical
+  cdf leaves the band around the uniform one, seen as a Poisson process
+  (after Durbin, Distribution Theory for Tests Based on the Sample
+  Distribution Function, 1973), twice the one-sided value from d = 1/2 on;
+  the asymptotic one from its series, for small d in the form of
+  DLMF 20.7.32, to the last digit. `TwoSidedExact` no longer needs
+  `nalgebra`; samples of 170 and more are refused as before.
+- `ks_twosample`: distances as whole multiples of 1 / (n1 n2), and a count of
+  the orders that reach the distance instead of those that do not.
+- `anderson_darling`: from ln(cdf) and ln(sf), with a compensated sum.
+  `ContinuousCDF` has two new methods with a default for them, `ln_cdf` and
+  `ln_sf`: the logarithm of the smaller of the two probabilities, or
+  ln(1 - the other). `Exp` and `Normal` have their own, which hold where the
+  probability is below the smallest double (DLMF 7.12.1 for `Normal`).
+- The densities pass the square of the bandwidth to the tree.
+
+On the reference data all 467 points that still failed now pass: 187 of
+`gamma`, 39 of `ln_gamma`, 34 of `f_oneway`, 49 of `skewtest`, 48 of
+`fishers_exact`, 30 of `ks_onesample`, 30 of `ks_twosample`, 48 of
+`anderson_darling` and 2 of `kde_pdf`, and 35 of 51 of `knn_pdf`, whose dataset is
+new. No point fails that passed. On random inputs (seeds 12801 to 12816:
+20,000 each for the two gamma functions, 1,000 to 3,000 for the tests and
+densities) none fails; 0.19.1 fails at 15% to 100% of them. The quantiles of
+`Gamma`, `ChiSquared`, `Erlang`, `InverseGamma` and `Chi`, which start their search
+from `ln_gamma`, differ in the last digits, with errors of the same size (up to 4e-13 for shapes
+near 0.001, where one ulp of p moves the quantile by 1e-13).
+
+### Test changes
+
+- `skewtest`'s tests expected SciPy's replacement for symmetric samples
+  (z = 1.0108, p = 0.312, 0.844 and 0.156); they expect 0, 1, 0.5 and 0.5.
+- The test of Marsaglia's matrix (K(10, 0.274) = 0.6284796154565043, a
+  published value) asks the new function for 1 minus that value. The two tests of the
+  function that counts orders pass it the distance as a whole number.
+- `ln_gamma(1.000001e-2)`, `ln_gamma(1.001e7)` and `ln_factorial(1 << 15)`
+  were compared exactly with values that are right to within an ulp; they
+  allow a relative 4e-16.
+- 12 new tests cover the poles, the ends of the ranges, small p-values, large counts
+  and samples, equal samples, `ln_cdf` and `ln_sf`, and the bandwidth.
+
 ## Verification of the whole patch
 
 Each function was compared with mpmath (50 digits) on the rust-sci-verify
-reference grid: 16,443 grid points that failed before now pass (6,826 from
+reference grid: 16,945 grid points that failed before now pass (6,826 from
 parts 1 to 7, 798 from part 8, 1,795 from part 9, 97 from part 10, 2,122
-from part 11, 1,623 from part 12, 3,016 from part 13, less 2, 140 from part 14 and 28 from part 15), and
+from part 11, 1,623 from part 12, 3,016 from part 13, less 2, 140 from part 14, 28 from part 15 and 502
+from part 16), and
 no point that passed before fails but those 2, the quantiles at p = 5e-324 named
 in part 13. The binomial pmf was also
 checked on 33,000 random points with n up to 1e12 (worst relative error
@@ -1031,13 +1125,15 @@ checked on 33,000 random points with n up to 1e12 (worst relative error
 with ln pmf between -745 and -1 (none above 2e-13), the functions of part
 8 on 42,100 random inputs, the densities of part 9 on 255,000 and the
 functions of part 10 on 59,860, those of part 11 on 219,000, those of part 12 on 440,780,
-those of part 13 on 755,304 those of part 14 on 80,000
-and part 15 on 20,000 samples; the exceptions are named in the sections
+those of part 13 on 755,304, those of part 14 on 80,000,
+part 15 on 20,000 samples and part 16 on 40,000 arguments and
+10,000 samples and tables; the exceptions are named in the sections
 above. The property checks (cdf plus sf, round trips, running sums of the
 pmf, the pmf summing to 1) pass for every point of the discrete
 distributions whose answers are finite. statrs's own
 test suite passes.
 ---
+ src/density/mod.rs                          |   27 +-
  src/distribution/beta.rs                    |  195 ++-
  src/distribution/binomial/mod.rs            |  112 +-
  src/distribution/categorical.rs             |  171 ++-
@@ -1046,43 +1142,93 @@ test suite passes.
  src/distribution/dirichlet.rs               |  108 +-
  src/distribution/discrete_uniform.rs        |   43 +-
  src/distribution/empirical.rs               |   88 +-
- src/distribution/exponential.rs             |   54 +-
+ src/distribution/exponential.rs             |   79 +-
  src/distribution/fisher_snedecor.rs         |  227 +++-
  src/distribution/gamma.rs                   |  226 +++-
  src/distribution/geometric.rs               |  110 +-
  src/distribution/gumbel.rs                  |   78 +-
  src/distribution/hypergeometric.rs          |  271 +++-
- src/distribution/internal.rs                |  796 +++++++++---
+ src/distribution/internal.rs                |  801 ++++++++---
  src/distribution/inverse_gamma.rs           |  102 +-
  src/distribution/laplace.rs                 |   56 +-
  src/distribution/levy.rs                    |   72 +-
  src/distribution/log_normal.rs              |   14 +-
- src/distribution/mod.rs                     |  332 +++--
+ src/distribution/mod.rs                     |  366 +++--
  src/distribution/multinomial.rs             |  128 +-
  src/distribution/multivariate_normal.rs     |  166 ++-
  src/distribution/multivariate_students_t.rs |  230 +++-
- src/distribution/negative_binomial.rs       |  146 ++-
+ src/distribution/negative_binomial.rs       |  146 +-
+ src/distribution/normal.rs                  |   56 +-
  src/distribution/pareto.rs                  |   64 +-
  src/distribution/poisson.rs                 |   84 +-
  src/distribution/students_t.rs              |  265 +++-
  src/distribution/triangular.rs              |  131 +-
  src/distribution/uniform.rs                 |   61 +-
  src/distribution/weibull.rs                 |   63 +-
- src/function/beta.rs                        | 1295 ++++++++++++++++---
+ src/function/beta.rs                        | 1295 +++++++++++++++---
  src/function/erf.rs                         |   54 +-
- src/function/factorial.rs                   |  126 +-
- src/function/gamma.rs                       | 1108 +++++++++++++---
+ src/function/factorial.rs                   |  133 +-
+ src/function/gamma.rs                       | 1335 +++++++++++++++----
  src/function/logistic.rs                    |   33 +-
  src/prec.rs                                 |    8 -
  src/statistics/iter_statistics.rs           |   72 +-
- src/statistics/online.rs                    |  188 ++-
+ src/statistics/mod.rs                       |    2 +-
+ src/statistics/online.rs                    |  193 ++-
  src/statistics/order_statistics.rs          |    5 +
  src/statistics/slice_statistics.rs          |   27 +-
+ src/stats_tests/anderson_darling.rs         |   58 +-
  src/stats_tests/chisquare.rs                |   14 +-
+ src/stats_tests/f_oneway.rs                 |   94 +-
+ src/stats_tests/fisher.rs                   |  189 ++-
+ src/stats_tests/ks_test.rs                  |  405 ++++--
  src/stats_tests/mannwhitneyu.rs             |   65 +-
+ src/stats_tests/skewtest.rs                 |   63 +-
  src/stats_tests/ttest_onesample.rs          |   20 +-
- 43 files changed, 6428 insertions(+), 1205 deletions(-)
+ 51 files changed, 7290 insertions(+), 1540 deletions(-)
 
+diff --git a/src/density/mod.rs b/src/density/mod.rs
+index b5c7896..60ce7e0 100644
+--- a/src/density/mod.rs
++++ b/src/density/mod.rs
+@@ -97,7 +97,10 @@ where
+         tree.add(sample.clone(), position)?;
+     }
+     if let Some(bandwidth) = bandwidth {
+-        let neighbors = tree.within(x.as_ref(), bandwidth, &squared_euclidean)?;
++        // The tree compares squares of distances. The sign stays, so that nothing
++        // lies within a negative bandwidth.
++        let radius = bandwidth * bandwidth.abs();
++        let neighbors = tree.within(x.as_ref(), radius, &squared_euclidean)?;
+         let k = neighbors.len() as f64;
+         Ok((neighbors.into_iter().map(|r| r.0).collect(), k))
+     } else {
+@@ -124,4 +127,26 @@ mod tests {
+         let v2 = Vector3::new(1.0, 2.0, 3.0);
+         assert_eq!(v2.length(), 3);
+     }
++
++    #[test]
++    fn test_bandwidth_is_a_distance() {
++        // The samples lie at the distances 0.05, 0.25, 1.45 and 2.95 from 0.05.
++        let samples = vec![[0.0], [0.3], [1.5], [3.0]];
++        // Expected: the density with the kernel as wide as the farthest sample within
++        // the bandwidth, and the share of samples within over that length.
++        for (bandwidth, kde, knn) in [
++            (0.1, 1.2098610561932904, 2.5),
++            (2.0, 0.18691300609955828, 0.75 / 2.9),
++            (4.0, 0.11795894772920831, 1.0 / 5.9),
++        ] {
++            let kde_density = kde::kde_pdf(&[0.05], &samples, Some(bandwidth)).unwrap();
++            assert!((kde_density / kde - 1.0).abs() < 1e-14, "{kde_density}");
++            let knn_density = knn::knn_pdf(&[0.05], &samples, Some(bandwidth)).unwrap();
++            assert!((knn_density / knn - 1.0).abs() < 1e-14, "{knn_density}");
++        }
++        for bandwidth in [0.01, 0.0, -1.0] {
++            let empty = kde::kde_pdf(&[0.05], &samples, Some(bandwidth));
++            assert_eq!(empty, Err(DensityError::EmptyNeighborhood));
++        }
++    }
+ }
 diff --git a/src/distribution/beta.rs b/src/distribution/beta.rs
 index 38ae151..449957c 100644
 --- a/src/distribution/beta.rs
@@ -2537,7 +2683,7 @@ index 99f1bd9..3ae638f 100644
 +    }
  }
 diff --git a/src/distribution/exponential.rs b/src/distribution/exponential.rs
-index 9fce393..223796c 100644
+index 9fce393..4164407 100644
 --- a/src/distribution/exponential.rs
 +++ b/src/distribution/exponential.rs
 @@ -1,3 +1,4 @@
@@ -2554,7 +2700,28 @@ index 9fce393..223796c 100644
          }
      }
  
-@@ -272,7 +273,19 @@ impl Continuous<f64, f64> for Exp {
+@@ -135,6 +136,20 @@ impl ContinuousCDF<f64, f64> for Exp {
+         if x < 0.0 { 1.0 } else { (-self.rate * x).exp() }
+     }
+ 
++    /// Calculates the logarithm of the survival function for the
++    /// exponential distribution at `x`
++    ///
++    /// # Formula
++    ///
++    /// ```text
++    /// -λ * x
++    /// ```
++    ///
++    /// where `λ` is the rate
++    fn ln_sf(&self, x: f64) -> f64 {
++        if x < 0.0 { 0.0 } else { -self.rate * x }
++    }
++
+     /// Calculates the inverse cumulative distribution function.
+     ///
+     /// # Formula
+@@ -272,7 +287,19 @@ impl Continuous<f64, f64> for Exp {
          if x < 0.0 {
              0.0
          } else {
@@ -2575,7 +2742,7 @@ index 9fce393..223796c 100644
          }
      }
  
-@@ -298,6 +311,7 @@ impl Continuous<f64, f64> for Exp {
+@@ -298,6 +325,7 @@ impl Continuous<f64, f64> for Exp {
  #[rustfmt::skip]
  #[cfg(test)]
  mod tests {
@@ -2583,7 +2750,7 @@ index 9fce393..223796c 100644
      use super::*;
      use crate::distribution::internal::density_util;
      use crate::distribution::internal::testing_boiler;
-@@ -506,4 +520,40 @@ mod tests {
+@@ -506,4 +534,51 @@ mod tests {
          density_util::check_continuous_distribution(&create_ok(1.5), 0.0, 20.0);
          density_util::check_continuous_distribution(&create_ok(2.5), 0.0, 50.0);
      }
@@ -2622,6 +2789,17 @@ index 9fce393..223796c 100644
 +            prec::assert_relative_eq!(d.pdf(x), pdf, epsilon = 1e-323, max_relative = 2e-13);
 +            prec::assert_relative_eq!(d.ln_pdf(x), ln_pdf, epsilon = 1e-14, max_relative = 1e-14);
 +        }
++    }
++
++    #[test]
++    fn test_ln_cdf_and_ln_sf() {
++        let e = create_ok(2.0);
++        assert_eq!(e.ln_sf(-1.0), 0.0);
++        assert_eq!(e.ln_cdf(-1.0), f64::NEG_INFINITY);
++        assert_eq!(e.ln_sf(0.25), -0.5);
++        assert_eq!(e.ln_sf(500.0), -1000.0);
++        prec::assert_relative_eq!(e.ln_cdf(1e-20), -45.35855467932097, epsilon = 0.0, max_relative = 1e-15);
++        prec::assert_relative_eq!(e.ln_cdf(20.0), -4.248354255291589e-18, epsilon = 0.0, max_relative = 1e-15);
 +    }
  }
 diff --git a/src/distribution/fisher_snedecor.rs b/src/distribution/fisher_snedecor.rs
@@ -3547,7 +3725,7 @@ index d476ae2..5dd9dd4 100644
 +    }
  }
 diff --git a/src/distribution/hypergeometric.rs b/src/distribution/hypergeometric.rs
-index 250ebc9..eaa414a 100644
+index 250ebc9..42ea719 100644
 --- a/src/distribution/hypergeometric.rs
 +++ b/src/distribution/hypergeometric.rs
 @@ -1,3 +1,4 @@
@@ -3562,7 +3740,7 @@ index 250ebc9..eaa414a 100644
 +
 +    /// The most probable value, `floor((n + 1) (K + 1) / (N + 2))`. The product
 +    /// need not fit in 64 bits.
-+    fn peak(&self) -> u64 {
++    pub(crate) fn peak(&self) -> u64 {
 +        let product = (u128::from(self.draws) + 1) * (u128::from(self.successes) + 1);
 +        // At most min(n, K), so it fits.
 +        (product / (u128::from(self.population) + 2)) as u64
@@ -3908,10 +4086,10 @@ index 250ebc9..eaa414a 100644
 +    }
  }
 diff --git a/src/distribution/internal.rs b/src/distribution/internal.rs
-index 792b3b6..97e92a2 100644
+index 792b3b6..a696cb3 100644
 --- a/src/distribution/internal.rs
 +++ b/src/distribution/internal.rs
-@@ -1,127 +1,580 @@
+@@ -1,127 +1,585 @@
 -use num_traits::Num;
 -
 -/// Implements univariate function bisection searching for criteria
@@ -4334,8 +4512,7 @@ index 792b3b6..97e92a2 100644
 +        } else if e.0.abs() > 700.0 {
 +            let root = (-0.25 * e.0).exp();
 +            factor * root * root * root * root
-         } else {
--            cdf(x) - target
++        } else {
 +            factor * (-e.0).exp()
 +        }
 +    }
@@ -4351,7 +4528,8 @@ index 792b3b6..97e92a2 100644
 +        let value = self.value();
 +        if value.is_normal() {
 +            value.ln()
-+        } else {
+         } else {
+-            cdf(x) - target
 +            self.ln()
 +        }
 +    }
@@ -4495,6 +4673,11 @@ index 792b3b6..97e92a2 100644
 +    }
 +}
 +
++/// `ln p` for a probability `p` and its complement `q`, from the smaller one.
++pub(crate) fn ln_of_smaller<T: Float>(p: T, q: T) -> T {
++    if q < p { (-q).ln_1p() } else { p.ln() }
++}
++
 +/// The smallest `x` in `[min, max]` with `reached(x)`, for a condition that
 +/// holds from some `x` on (`F(x) >= p`): the quantile of a distribution of which
 +/// only that is known. An end of the support that is not finite is replaced by a
@@ -4597,7 +4780,7 @@ index 792b3b6..97e92a2 100644
  }
  
  #[cfg(test)]
-@@ -523,60 +976,105 @@ pub(super) mod density_util {
+@@ -523,60 +981,105 @@ pub(super) mod density_util {
  #[cfg(test)]
  mod test {
  
@@ -5140,7 +5323,7 @@ index f8e9e83..795c2fa 100644
  
      #[test]
 diff --git a/src/distribution/mod.rs b/src/distribution/mod.rs
-index 1f89612..435aadf 100644
+index 1f89612..566067f 100644
 --- a/src/distribution/mod.rs
 +++ b/src/distribution/mod.rs
 @@ -71,7 +71,7 @@ mod geometric;
@@ -5180,7 +5363,7 @@ index 1f89612..435aadf 100644
          }
      }
  }
-@@ -152,83 +159,50 @@ pub trait ContinuousCDF<K: Float, T: Float>: Min<K> + Max<K> {
+@@ -152,83 +159,84 @@ pub trait ContinuousCDF<K: Float, T: Float>: Min<K> + Max<K> {
          T::one() - self.cdf(x)
      }
  
@@ -5190,6 +5373,40 @@ index 1f89612..435aadf 100644
 -    /// Performs a binary search on the domain of `cdf` to obtain an approximation
 -    /// of `F^-1(p) := inf { x | F(x) >= p }`. Needless to say, performance may
 -    /// be lacking.
++    /// The natural logarithm of [`ContinuousCDF::cdf`]. This default takes it from
++    /// the smaller of `cdf(x)` and `sf(x)`, so that it keeps its relative accuracy
++    /// where the cdf is close to 1. It is negative infinity where the cdf underflows
++    /// to 0; distributions that can do better there have their own.
++    ///
++    /// # Examples
++    ///
++    /// ```
++    /// use statrs::distribution::{ContinuousCDF, Normal};
++    ///
++    /// let n = Normal::standard();
++    /// assert_eq!(n.cdf(-40.0), 0.0);
++    /// assert!((n.ln_cdf(-40.0) + 804.608442013754).abs() < 1e-12);
++    /// ```
++    fn ln_cdf(&self, x: K) -> T {
++        internal::ln_of_smaller(self.cdf(x), self.sf(x))
++    }
++
++    /// The natural logarithm of [`ContinuousCDF::sf`], as
++    /// [`ContinuousCDF::ln_cdf`] is that of the cdf.
++    ///
++    /// # Examples
++    ///
++    /// ```
++    /// use statrs::distribution::{ContinuousCDF, Exp};
++    ///
++    /// let e = Exp::new(1.0).unwrap();
++    /// assert_eq!(e.sf(800.0), 0.0);
++    /// assert_eq!(e.ln_sf(800.0), -800.0);
++    /// ```
++    fn ln_sf(&self, x: K) -> T {
++        internal::ln_of_smaller(self.sf(x), self.cdf(x))
++    }
++
 +    /// The quantile: the smallest `x` with `cdf(x) >= p`, `min` for `p = 0` and
 +    /// `max` for `p = 1`. This default searches the cdf, and above the median the
 +    /// survival function (`sf(x) <= 1 - p`), which keeps its relative accuracy
@@ -5293,7 +5510,7 @@ index 1f89612..435aadf 100644
      }
  }
  
-@@ -266,28 +240,85 @@ pub trait DiscreteCDF<K: Sized + Num + Ord + Clone + NumAssignOps, T: Float>:
+@@ -266,28 +274,85 @@ pub trait DiscreteCDF<K: Sized + Num + Ord + Clone + NumAssignOps, T: Float>:
          T::one() - self.cdf(x)
      }
  
@@ -5343,12 +5560,12 @@ index 1f89612..435aadf 100644
 +            } else {
 +                max
 +            };
-         }
++        }
 +        let by_cdf = |k: &K| self.cdf(k.clone()) >= p;
 +        let k = internal::integral_quantile(by_cdf, min.clone(), max.clone());
 +        if p <= T::from(0.5).unwrap() {
 +            return k;
-+        }
+         }
 +        let q = T::one() - p;
 +        let by_sf = |k: &K| self.sf(k.clone()) <= q;
 +        if by_sf(&k) && (k == min || !by_sf(&(k.clone() - K::one()))) {
@@ -5393,7 +5610,7 @@ index 1f89612..435aadf 100644
      }
  }
  
-@@ -371,7 +402,77 @@ pub trait Discrete<K, T> {
+@@ -371,7 +436,77 @@ pub trait Discrete<K, T> {
  
  #[cfg(test)]
  mod tests {
@@ -5472,7 +5689,7 @@ index 1f89612..435aadf 100644
  
      // Standard logistic distribution, used to exercise the ContinuousCDF default
      // inverse_cdf on an infinite (two-sided) support with a closed-form quantile.
-@@ -412,4 +513,77 @@ mod tests {
+@@ -412,4 +547,77 @@ mod tests {
              );
          }
      }
@@ -6493,6 +6710,90 @@ index fff7919..02bd8ee 100644
 +            create_ok(4.0, 1.0).try_inverse_cdf(1.5),
 +            Err(InverseCdfError::ArgumentOutOfRange)
 +        );
++    }
+ }
+diff --git a/src/distribution/normal.rs b/src/distribution/normal.rs
+index d555cef..c5caceb 100644
+--- a/src/distribution/normal.rs
++++ b/src/distribution/normal.rs
+@@ -1,5 +1,5 @@
+ use crate::consts;
+-use crate::distribution::{Continuous, ContinuousCDF};
++use crate::distribution::{Continuous, ContinuousCDF, internal};
+ use crate::function::erf;
+ use crate::statistics::*;
+ use core::f64::consts as f64_consts;
+@@ -155,6 +155,25 @@ impl ContinuousCDF<f64, f64> for Normal {
+         sf_unchecked(x, self.mean, self.std_dev)
+     }
+ 
++    /// Calculates the logarithm of the cumulative distribution function for the
++    /// normal distribution at `x`, also where the cdf itself underflows
++    ///
++    /// # Remarks
++    ///
++    /// More than 30 standard deviations below the mean it is the asymptotic
++    /// expansion of the Mills ratio (DLMF 7.12.1), elsewhere the logarithm of the
++    /// cdf or of 1 minus the survival function
++    fn ln_cdf(&self, x: f64) -> f64 {
++        ln_tail((self.mean - x) / self.std_dev)
++    }
++
++    /// Calculates the logarithm of the survival function for the
++    /// normal distribution at `x`, also where the survival function itself
++    /// underflows (see [`Normal::ln_cdf`])
++    fn ln_sf(&self, x: f64) -> f64 {
++        ln_tail((x - self.mean) / self.std_dev)
++    }
++
+     /// Calculates the inverse cumulative distribution function for the
+     /// normal distribution at `x`.
+     /// In other languages, such as R, this is known as the the quantile function.
+@@ -324,6 +343,17 @@ impl Continuous<f64, f64> for Normal {
+     }
+ }
+ 
++/// The logarithm of the probability beyond `z` standard deviations.
++fn ln_tail(z: f64) -> f64 {
++    if z > 30.0 {
++        let u = 1.0 / (z * z);
++        let rest = -u * (1.0 - u * (3.0 - u * (15.0 - u * 105.0)));
++        -0.5 * z * z - z.ln() - consts::LN_SQRT_2PI + rest.ln_1p()
++    } else {
++        internal::ln_of_smaller(sf_unchecked(z, 0.0, 1.0), cdf_unchecked(z, 0.0, 1.0))
++    }
++}
++
+ /// performs an unchecked cdf calculation for a normal distribution
+ /// with the given mean and standard deviation at x
+ pub fn cdf_unchecked(x: f64, mean: f64, std_dev: f64) -> f64 {
+@@ -567,4 +597,28 @@ mod tests {
+         // Check that the standard deviation of the distribution is close to 1
+         prec::assert_abs_diff_eq!(n_std, 1.0, epsilon = 1e-15);
+     }
++
++    #[test]
++    fn test_ln_cdf_and_ln_sf() {
++        // Expected values from mpmath.
++        for (x, ln_cdf, ln_sf) in [
++            (-40.0, -804.60844201375378817, 0.0),
++            (-30.5, -469.46273732291211439, 0.0),
++            (-29.5, -439.42947460915022775, 0.0),
++            (-1.0, -1.8410216450092635058, -0.17275377902344988953),
++            (0.5, -0.36894641528865639307, -1.1759117615936186089),
++            (3.0, -0.0013508099647481937988, -6.6077262215103495433),
++        ] {
++            let n = create_ok(0.0, 1.0);
++            prec::assert_relative_eq!(n.ln_cdf(x), ln_cdf, epsilon = 1e-190, max_relative = 1e-14);
++            prec::assert_relative_eq!(n.ln_sf(x), ln_sf, epsilon = 1e-190, max_relative = 1e-14);
++            let n = create_ok(3.0, 4.0);
++            prec::assert_relative_eq!(n.ln_cdf(3.0 - 4.0 * x), ln_sf, epsilon = 1e-190, max_relative = 1e-14);
++            prec::assert_relative_eq!(n.ln_sf(3.0 - 4.0 * x), ln_cdf, epsilon = 1e-190, max_relative = 1e-14);
++        }
++        let n = create_ok(0.0, 1.0);
++        assert_eq!(n.ln_cdf(f64::NEG_INFINITY), f64::NEG_INFINITY);
++        assert_eq!(n.ln_cdf(f64::INFINITY), 0.0);
++        assert!(n.ln_cdf(f64::NAN).is_nan());
 +    }
  }
 diff --git a/src/distribution/pareto.rs b/src/distribution/pareto.rs
@@ -9063,7 +9364,7 @@ index a0eefb6..5f1f507 100644
      fn test_erf_inv() {
          assert!(erf_inv(f64::NAN).is_nan());
 diff --git a/src/function/factorial.rs b/src/function/factorial.rs
-index d833888..b081fa9 100644
+index d833888..1188c79 100644
 --- a/src/function/factorial.rs
 +++ b/src/function/factorial.rs
 @@ -1,7 +1,7 @@
@@ -9157,7 +9458,21 @@ index d833888..b081fa9 100644
  }
  
  // Initialization for pre-computed cache of 171 factorial
-@@ -158,6 +180,28 @@ mod tests {
+@@ -144,7 +166,12 @@ mod tests {
+             29978.648060844048236,
+             epsilon = 1e-11
+         );
+-        assert_eq!(ln_factorial(1 << 15), 307933.81973375485425);
++        prec::assert_relative_eq!(
++            ln_factorial(1 << 15),
++            307933.81973375485425,
++            epsilon = 0.0,
++            max_relative = 4e-16
++        );
+         assert_eq!(ln_factorial(1 << 17), 1413421.9939462073242);
+     }
+ 
+@@ -158,6 +185,28 @@ mod tests {
          assert_eq!(binomial(5, 7), 0.0);
      }
  
@@ -9186,7 +9501,7 @@ index d833888..b081fa9 100644
      #[test]
      fn test_ln_binomial() {
          assert_eq!(ln_binomial(1, 1), 1f64.ln());
-@@ -168,6 +212,29 @@ mod tests {
+@@ -168,6 +217,29 @@ mod tests {
          assert_eq!(ln_binomial(5, 7), 0f64.ln());
      }
  
@@ -9216,7 +9531,7 @@ index d833888..b081fa9 100644
      #[test]
      fn test_multinomial() {
          assert_eq!(1.0, multinomial(1, &[1, 0]));
-@@ -182,8 +249,33 @@ mod tests {
+@@ -182,8 +254,33 @@ mod tests {
          multinomial(1, &[1, 1]);
      }
  
@@ -9251,7 +9566,7 @@ index d833888..b081fa9 100644
      }
  }
 diff --git a/src/function/gamma.rs b/src/function/gamma.rs
-index b098367..b360af4 100644
+index b098367..46e58fb 100644
 --- a/src/function/gamma.rs
 +++ b/src/function/gamma.rs
 @@ -2,7 +2,8 @@
@@ -9273,7 +9588,7 @@ index b098367..b360af4 100644
      XInvalid,
  }
  
-@@ -23,7 +24,7 @@ impl core::fmt::Display for GammaFuncError {
+@@ -23,168 +24,199 @@ impl core::fmt::Display for GammaFuncError {
      fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
          match self {
              GammaFuncError::AInvalid => write!(f, "a is infinite, zero or less than zero"),
@@ -9282,23 +9597,178 @@ index b098367..b360af4 100644
          }
      }
  }
-@@ -53,8 +54,14 @@ const GAMMA_DK: &[f64] = &[
- /// The implementation is derived from
- /// "An Analysis of the Lanczos Gamma Approximation",
- /// Glendon Ralph Pugh, 2004 p. 116
+ 
+ impl core::error::Error for GammaFuncError {}
+ 
+-/// Auxiliary variable when evaluating the `gamma_ln` function
+-const GAMMA_R: f64 = 10.900511;
+-
+-/// Polynomial coefficients for approximating the `gamma_ln` function
+-const GAMMA_DK: &[f64] = &[
+-    2.48574089138753565546e-5,
+-    1.05142378581721974210,
+-    -3.45687097222016235469,
+-    4.51227709466894823700,
+-    -2.98285225323576655721,
+-    1.05639711577126713077,
+-    -1.95428773191645869583e-1,
+-    1.70970543404441224307e-2,
+-    -5.71926117404305781283e-4,
+-    4.63399473359905636708e-6,
+-    -2.71994908488607703910e-9,
+-];
+-
+-/// Computes the logarithm of the gamma function
+-/// with an accuracy of 16 floating point digits.
+-/// The implementation is derived from
+-/// "An Analysis of the Lanczos Gamma Approximation",
+-/// Glendon Ralph Pugh, 2004 p. 116
++/// Computes the logarithm of the gamma function: positive infinity at its
++/// poles (0 and the negative integers), and NaN where the gamma function is
++/// negative.
 +///
-+/// For subnormal `x` it is `-ln x`, the first term of DLMF 5.7.3.
++/// From 10 on it is Stirling's series (DLMF 5.11.1), in which nothing cancels;
++/// between 0 and 10 the series in `x - 1` or `x - 2` that vanishes at 1 and 2 as
++/// the function does (DLMF 5.7.3), with the recurrence DLMF 5.5.1. Below 0 it is the
++/// logarithm of [`gamma`], or the reflection formula (DLMF 5.5.3) where that
++/// underflows. The relative error is below 1e-15 for `x > 0`; below 0 the absolute
++/// error is, next to the points where the gamma function is 1.
  pub fn ln_gamma(x: f64) -> f64 {
 -    if x < 0.5 {
-+    if (0.0..f64::MIN_POSITIVE).contains(&x) {
-+        // The other terms are below 1e-307. PI * x, which the reflection
-+        // formula needs, would be rounded to a multiple of 5e-324.
-+        -x.ln()
-+    } else if x < 0.5 {
-         let s = GAMMA_DK
-             .iter()
-             .enumerate()
-@@ -108,83 +115,86 @@ pub fn gamma(x: f64) -> f64 {
+-        let s = GAMMA_DK
+-            .iter()
+-            .enumerate()
+-            .skip(1)
+-            .fold(GAMMA_DK[0], |s, t| s + t.1 / (t.0 as f64 - x));
+-
+-        consts::LN_PI
+-            - (f64_consts::PI * x).sin().ln()
+-            - s.ln()
+-            - consts::LN_2_SQRT_E_OVER_PI
+-            - (0.5 - x) * ((0.5 - x + GAMMA_R) / f64_consts::E).ln()
++    if x >= 10.0 {
++        ln_gamma_from_ten(x)
++    } else if x >= 0.5 {
++        ln_gamma_below_ten(x)
++    } else if x >= 0.0 {
++        // ln Gamma(2 + x) - ln(x (1 + x))
++        ln_gamma_near_two(x) - x.ln_1p() - x.ln()
++    } else if x.floor() == x {
++        f64::INFINITY
++    } else if x > -150.0 {
++        gamma(x).ln()
+     } else {
+-        let s = GAMMA_DK
+-            .iter()
+-            .enumerate()
+-            .skip(1)
+-            .fold(GAMMA_DK[0], |s, t| s + t.1 / (x + t.0 as f64 - 1.0));
+-
+-        s.ln()
+-            + consts::LN_2_SQRT_E_OVER_PI
+-            + (x - 0.5) * ((x - 0.5 + GAMMA_R) / f64_consts::E).ln()
++        // The gamma function has the sign of the sine.
++        consts::LN_PI - sin_pi(x).ln() - (-x).ln() - ln_gamma_from_ten(-x)
+     }
+ }
+ 
+-/// Computes the gamma function with an accuracy
+-/// of 16 floating point digits. The implementation
+-/// is derived from "An Analysis of the Lanczos Gamma Approximation",
+-/// Glendon Ralph Pugh, 2004 p. 116
++/// `ln Gamma(z)` for `z >= 10`, Stirling's series (DLMF 5.11.1).
++fn ln_gamma_from_ten(z: f64) -> f64 {
++    (z - 0.5) * (z.ln() - 1.0) + (consts::LN_SQRT_2PI - 0.5 + ln_gamma_stirling_rest(z))
++}
++
++/// Computes the gamma function. At its poles it is NaN for a negative integer
++/// and an infinity with the sign of `x` for `x = 0`. It overflows above 171.624.
++///
++/// From 10 on it is Stirling's formula (DLMF 5.11.3), between -0.5 and 10 the
++/// Taylor series of `ln_gamma` at 2 (DLMF 5.7.3) with the recurrence DLMF 5.5.1, and
++/// below that the reflection formula (DLMF 5.5.3), with the sine of the exact
++/// distance to the nearest integer. The relative error is below 2e-15.
+ pub fn gamma(x: f64) -> f64 {
+-    if x < 0.5 {
+-        let s = GAMMA_DK
+-            .iter()
+-            .enumerate()
+-            .skip(1)
+-            .fold(GAMMA_DK[0], |s, t| s + t.1 / (t.0 as f64 - x));
+-
+-        f64_consts::PI
+-            / ((f64_consts::PI * x).sin()
+-                * s
+-                * consts::TWO_SQRT_E_OVER_PI
+-                * ((0.5 - x + GAMMA_R) / f64_consts::E).powf(0.5 - x))
++    if x >= 10.0 {
++        if x > 172.0 {
++            return f64::INFINITY;
++        }
++        let (factor, root) = gamma_stirling_split(x);
++        factor * root * root
++    } else if x >= -0.5 {
++        gamma_below_ten(x)
++    } else if x.floor() == x {
++        f64::NAN
+     } else {
+-        let s = GAMMA_DK
+-            .iter()
+-            .enumerate()
+-            .skip(1)
+-            .fold(GAMMA_DK[0], |s, t| s + t.1 / (x + t.0 as f64 - 1.0));
++        // Gamma(x) Gamma(-x) = -pi / (x sin(pi x)), where -x is exact.
++        let numerator = -f64_consts::PI / (x * sin_pi(x));
++        if x > -10.0 {
++            numerator / gamma_below_ten(-x)
++        } else {
++            // Below -200 it is less than 1e-350 next to a pole too.
++            let (factor, root) = gamma_stirling_split((-x).min(200.0));
++            numerator / factor / root / root
++        }
++    }
++}
+ 
+-        s * consts::TWO_SQRT_E_OVER_PI * ((x - 0.5 + GAMMA_R) / f64_consts::E).powf(x - 0.5)
++/// `sin(pi x)`, from the exact distance of `x` to the nearest integer.
++fn sin_pi(x: f64) -> f64 {
++    let nearest = x.round();
++    let sine = (f64_consts::PI * (x - nearest)).sin();
++    if nearest % 2.0 == 0.0 { sine } else { -sine }
++}
++
++/// `(c, r)` with `Gamma(z) = c r^2` for `z >= 10` (DLMF 5.11.3): `r` is
++/// `(z / e)^(z / 2) / z^(1 / 4)`, whose exponents are exact and which neither
++/// overflows nor loses digits as `(z / e)^z` would.
++fn gamma_stirling_split(z: f64) -> (f64, f64) {
++    (
++        consts::SQRT_2PI * ln_gamma_stirling_rest(z).exp(),
++        z.powf(0.5 * z - 0.25) * (-0.5 * z).exp(),
++    )
++}
++
++/// `Gamma(z)` for `-1/2 <= z < 10`, from its values between 1.5 and 2.5.
++fn gamma_below_ten(z: f64) -> f64 {
++    if z < 0.5 {
++        return ln_gamma_near_two(z).exp() / (z * (1.0 + z));
++    }
++    if z < 1.5 {
++        return ln_gamma_near_two(z - 1.0).exp() / z;
+     }
++    let (t, p) = shift_to_two(z);
++    ln_gamma_near_two(t).exp() * p
++}
++
++/// `(t, p)` with `Gamma(z) = p Gamma(2 + t)` and `|t| <= 1/2`, for
++/// `1.5 <= z < 10`: `p = (2 + t) (3 + t) ... (z - 1)`. Every subtraction is exact.
++fn shift_to_two(z: f64) -> (f64, f64) {
++    let mut t = z;
++    let mut p = 1.0;
++    while t > 2.5 {
++        t -= 1.0;
++        p *= t;
++    }
++    (t - 2.0, p)
  }
  
  /// Computes the upper incomplete gamma function
@@ -9399,7 +9869,7 @@ index b098367..b360af4 100644
  pub fn checked_gamma_ur(a: f64, x: f64) -> Result<f64, GammaFuncError> {
      if a.is_nan() || x.is_nan() {
          return Ok(f64::NAN);
-@@ -192,93 +202,68 @@ pub fn checked_gamma_ur(a: f64, x: f64) -> Result<f64, GammaFuncError> {
+@@ -192,93 +224,68 @@ pub fn checked_gamma_ur(a: f64, x: f64) -> Result<f64, GammaFuncError> {
      if a <= 0.0 || a == f64::INFINITY {
          return Err(GammaFuncError::AInvalid);
      }
@@ -9527,7 +9997,7 @@ index b098367..b360af4 100644
  pub fn checked_gamma_lr(a: f64, x: f64) -> Result<f64, GammaFuncError> {
      if a.is_nan() || x.is_nan() {
          return Ok(f64::NAN);
-@@ -286,92 +271,808 @@ pub fn checked_gamma_lr(a: f64, x: f64) -> Result<f64, GammaFuncError> {
+@@ -286,92 +293,801 @@ pub fn checked_gamma_lr(a: f64, x: f64) -> Result<f64, GammaFuncError> {
      if a <= 0.0 || a == f64::INFINITY {
          return Err(GammaFuncError::AInvalid);
      }
@@ -9804,11 +10274,7 @@ index b098367..b360af4 100644
 +    }
 +    x
 +}
- 
--        if q != 0.0 {
--            let nextans = p / q;
--            let error = ((ans - nextans) / nextans).abs();
--            ans = nextans;
++
 +/// The tail `P(a, x)` (`lower`) or `Q(a, x)`, and its logarithm. Where the
 +/// tail is below `GAMMA_INV_TINY` (`x` well below `a` for `P`, so
 +/// `x < a + 1`, and well above it for `Q`) the logarithm is taken from the
@@ -9838,9 +10304,10 @@ index b098367..b360af4 100644
 +    }
 +}
  
--            if error <= eps {
--                break;
--            }
+-        if q != 0.0 {
+-            let nextans = p / q;
+-            let error = ((ans - nextans) / nextans).abs();
+-            ans = nextans;
 +/// A starting value for `gamma_lr_inv`; it sets the number of steps, not
 +/// the root found. For `a > 1` Wilson and Hilferty's approximation
 +/// (Abramowitz and Stegun 26.4.17) with the normal quantile from
@@ -9870,7 +10337,10 @@ index b098367..b360af4 100644
 +    let x = x.max(bound);
 +    if x > 0.0 && x < f64::INFINITY { x } else { 1.0 }
 +}
-+
+ 
+-            if error <= eps {
+-                break;
+-            }
 +/// `n g(t)` with `t = d / n > -1` and `g(t) = t - ln(1 + t)`, given
 +/// `l = ln(1 + t)`. For `-1/2 <= t <= 1` from the series in
 +/// `rlog1_near_zero`. Elsewhere `g(t)` is at least `0.19 |t|`, so
@@ -9930,15 +10400,8 @@ index b098367..b360af4 100644
 +        let t = z - 1.0;
 +        return ln_gamma_near_two(t) - t.ln_1p();
 +    }
-+    // Gamma(z) = Gamma(t) t (t + 1) ... (z - 1) with t in [1.5, 2.5]; every
-+    // subtraction is exact.
-+    let mut t = z;
-+    let mut p = 1.0;
-+    while t > 2.5 {
-+        t -= 1.0;
-+        p *= t;
-+    }
-+    ln_gamma_near_two(t - 2.0) + p.ln()
++    let (t, p) = shift_to_two(z);
++    ln_gamma_near_two(t) + p.ln()
 +}
 +
 +/// `ln Gamma(2 + t)` for `-1/2 <= t <= 1/2` from its Taylor series (DLMF
@@ -10013,8 +10476,8 @@ index b098367..b360af4 100644
      }
 -    Ok(1.0 - ax.exp() * ans)
 +    sum
- }
- 
++}
++
 +/// The logarithm of the smaller tail from `gamma_temme`'s expansion, `P(a, x)`
 +/// for `x < a` and `Q(a, x)` above, in its region where that tail is below
 +/// `GAMMA_INV_TINY` and may underflow. With `y^2 = a eta^2 / 2` and
@@ -10046,8 +10509,8 @@ index b098367..b360af4 100644
 +        0.5 * erfcx + rest
 +    };
 +    sum.ln() - half_eta2_a
-+}
-+
+ }
+ 
 +/// Taylor coefficients of `ln Gamma(2 + t)` (DLMF 5.7.3): `1 - gamma` and
 +/// `(-1)^k (zeta(k) - 1) / k` for `k = 2..28`, computed with mpmath.
 +pub(crate) const LN_GAMMA_NEAR_TWO: [f64; 28] = [
@@ -10400,7 +10863,7 @@ index b098367..b360af4 100644
  pub fn digamma(x: f64) -> f64 {
      let c = 12.0;
      let d1 = -0.57721566490153286;
-@@ -390,7 +1091,16 @@ pub fn digamma(x: f64) -> f64 {
+@@ -390,7 +1106,16 @@ pub fn digamma(x: f64) -> f64 {
          return f64::NEG_INFINITY;
      }
      if x < 0.0 {
@@ -10418,7 +10881,7 @@ index b098367..b360af4 100644
      }
      if x <= s {
          return d1 - 1.0 / x + d2 * x;
-@@ -569,6 +1279,10 @@ mod tests {
+@@ -569,6 +1294,10 @@ mod tests {
      #[test]
      fn test_ln_gamma() {
          assert!(super::ln_gamma(f64::NAN).is_nan());
@@ -10429,7 +10892,35 @@ index b098367..b360af4 100644
          assert_eq!(
              super::ln_gamma(1.000001e-35),
              80.59047725479209894029636783061921392709972287131139201585211
-@@ -802,9 +1516,8 @@ mod tests {
+@@ -583,9 +1312,11 @@ mod tests {
+             11.51291869289055371493077240324332039045238086972508869965363,
+             epsilon = 1e-14
+         );
+-        assert_eq!(
++        prec::assert_relative_eq!(
+             super::ln_gamma(1.000001e-2),
+-            4.599478872433667224554543378460164306444416156144779542513592
++            4.599478872433667224554543378460164306444416156144779542513592,
++            epsilon = 0.0,
++            max_relative = 4e-16
+         );
+         prec::assert_abs_diff_eq!(
+             super::ln_gamma(0.1),
+@@ -674,10 +1405,11 @@ mod tests {
+             600.0094705553324354062157737572509902987070089159051628001813,
+             epsilon = 1e-12
+         );
+-        prec::assert_abs_diff_eq!(
++        prec::assert_relative_eq!(
+             super::ln_gamma(1.001e+7),
+             1.51342135323817913130119829455205139905331697084416059779e+8,
+-            epsilon = 1e-13
++            epsilon = 0.0,
++            max_relative = 4e-16
+         );
+     }
+ 
+@@ -802,9 +1534,8 @@ mod tests {
      }
  
      #[test]
@@ -10440,7 +10931,7 @@ index b098367..b360af4 100644
      }
  
      #[test]
-@@ -824,7 +1537,50 @@ mod tests {
+@@ -824,7 +1555,50 @@ mod tests {
  
      #[test]
      fn test_checked_gamma_lr_x_upper_bound() {
@@ -10492,7 +10983,7 @@ index b098367..b360af4 100644
      }
  
      #[test]
-@@ -863,12 +1619,14 @@ mod tests {
+@@ -863,12 +1637,14 @@ mod tests {
          prec::assert_abs_diff_eq!(
              gamma_li(2.5, 1.0),
              0.20053759629003473411039172879412733941722170263949,
@@ -10509,7 +11000,7 @@ index b098367..b360af4 100644
          );
          prec::assert_abs_diff_eq!(
              gamma_li(2.5, 8.0),
-@@ -878,12 +1636,14 @@ mod tests {
+@@ -878,12 +1654,14 @@ mod tests {
          prec::assert_abs_diff_eq!(
              gamma_li(5.5, 1.0),
              0.078729729026968321691794205337720556329618007004848672,
@@ -10526,7 +11017,7 @@ index b098367..b360af4 100644
          );
          prec::assert_abs_diff_eq!(
              gamma_li(5.5, 8.0),
-@@ -911,9 +1671,8 @@ mod tests {
+@@ -911,9 +1689,8 @@ mod tests {
      }
  
      #[test]
@@ -10537,7 +11028,7 @@ index b098367..b360af4 100644
      }
  
      #[test]
-@@ -933,7 +1692,7 @@ mod tests {
+@@ -933,7 +1710,7 @@ mod tests {
  
      #[test]
      fn test_checked_gamma_li_x_upper_bound() {
@@ -10546,7 +11037,7 @@ index b098367..b360af4 100644
      }
  
      // TODO: precision testing could be more accurate, borrowed wholesale from Math.NET
-@@ -1061,9 +1820,8 @@ mod tests {
+@@ -1061,9 +1838,8 @@ mod tests {
      }
  
      #[test]
@@ -10557,7 +11048,7 @@ index b098367..b360af4 100644
      }
  
      #[test]
-@@ -1083,7 +1841,7 @@ mod tests {
+@@ -1083,7 +1859,7 @@ mod tests {
  
      #[test]
      fn test_checked_gamma_ur_x_upper_bound() {
@@ -10566,7 +11057,7 @@ index b098367..b360af4 100644
      }
  
      #[test]
-@@ -1132,7 +1890,8 @@ mod tests {
+@@ -1132,7 +1908,8 @@ mod tests {
          prec::assert_abs_diff_eq!(
              gamma_ui(2.5, 8.0),
              0.0090981038847570846537821465810058289147856041616617,
@@ -10576,7 +11067,7 @@ index b098367..b360af4 100644
          );
          prec::assert_abs_diff_eq!(
              gamma_ui(5.5, 1.0),
-@@ -1170,9 +1929,8 @@ mod tests {
+@@ -1170,9 +1947,8 @@ mod tests {
      }
  
      #[test]
@@ -10587,7 +11078,7 @@ index b098367..b360af4 100644
      }
  
      #[test]
-@@ -1192,7 +1950,7 @@ mod tests {
+@@ -1192,7 +1968,7 @@ mod tests {
  
      #[test]
      fn test_checked_gamma_ui_x_upper_bound() {
@@ -10596,7 +11087,7 @@ index b098367..b360af4 100644
      }
  
      // TODO: precision testing could be more accurate
-@@ -1286,6 +2044,38 @@ mod tests {
+@@ -1286,6 +2062,38 @@ mod tests {
          assert!(super::digamma(-1.0 + 5e-10).is_finite());
      }
  
@@ -10635,6 +11126,82 @@ index b098367..b360af4 100644
      #[test]
      fn test_inv_digamma() {
          assert!(super::inv_digamma(f64::NAN).is_nan());
+@@ -1367,4 +2175,75 @@ mod tests {
+         fn assert_sync_send<T: Sync + Send>() {}
+         assert_sync_send::<GammaFuncError>();
+     }
++
++    // In the tests below the true values are from mpmath.
++    #[test]
++    fn test_gamma_poles_and_range() {
++        for x in [-1.0, -2.0, -6.0, -30.0, -1e15, -1e300, f64::NEG_INFINITY] {
++            assert!(gamma(x).is_nan(), "gamma({x})");
++        }
++        assert_eq!(gamma(0.0), f64::INFINITY);
++        assert_eq!(gamma(-0.0), f64::NEG_INFINITY);
++        assert_eq!(gamma(172.0), f64::INFINITY);
++        assert_eq!(gamma(171.7), f64::INFINITY);
++        assert_eq!(gamma(1e300), f64::INFINITY);
++        assert_eq!(gamma(f64::INFINITY), f64::INFINITY);
++        assert_eq!(gamma(-300.5), 0.0);
++        assert_eq!(gamma(-1000.5), 0.0);
++        for (x, expected) in [
++            (-0.5000000001, -3.5449077017980966947),
++            (-1.0000000001, 9999999172.1735741338),
++            (-6.000001, -1388.8862876100121564),
++            (-10.5, -2.6401218205477163162e-7),
++            (-18.5, -1.1331539656129361148e-16),
++            (-100.25, -1.5030877093227509089e-158),
++            (-170.5, -3.3127395215386073148e-308),
++            (1e-300, 9.9999999999999997494e+299),
++            (-1e-300, -9.9999999999999997494e+299),
++            (5.7e-309, 1.7543859649122799788e+308),
++            (0.3, 2.9915689876875907446),
++            (1.2, 0.91816874239976062243),
++            (9.99, 354802.01701983109757),
++            (10.0, 362880.0),
++            (65.0, 1.268869321858841641e+89),
++            (169.75, 1.1833701183095099206e+304),
++            (171.6, 1.585896909667256509e+308),
++        ] {
++            prec::assert_relative_eq!(gamma(x), expected, epsilon = 0.0, max_relative = 2e-15);
++        }
++        // A subnormal result.
++        prec::assert_relative_eq!(gamma(-180.5), -1.163e-330, epsilon = 5e-324);
++    }
++
++    #[test]
++    fn test_ln_gamma_poles_and_zeros() {
++        for x in [0.0, -1.0, -2.0, -17.0, -150.0, -151.0, -1e15, -1e300] {
++            assert_eq!(super::ln_gamma(x), f64::INFINITY, "ln_gamma({x})");
++        }
++        // The gamma function is negative there.
++        for x in [-0.5, -1e-300, -2.5, -150.5, -1000.5] {
++            assert!(super::ln_gamma(x).is_nan(), "ln_gamma({x})");
++        }
++        assert_eq!(super::ln_gamma(1.0), 0.0);
++        assert_eq!(super::ln_gamma(f64::INFINITY), f64::INFINITY);
++        assert_eq!(super::ln_gamma(1e306), f64::INFINITY);
++        for (x, expected) in [
++            (0.25, 1.2880225246980774574),
++            (0.999999999999999, 5.7675430921320138175e-16),
++            (1.00001, -5.7720744027504826216e-6),
++            (1.9999999999, -4.2278437004755316937e-11),
++            (2.00001, 4.2278755976483595969e-6),
++            (9.5, 11.689333420797268483),
++            (10.0, 12.801827480081469611),
++            (1e300, 6.8977552789821374147e+302),
++            (2.5e305, 1.755511860237645252e+308),
++            (-1.5, 0.86004701537648101451),
++            (-3.0000000001, 21.234091377846422486),
++            (-3.5, -1.3090066849930420464),
++            (-151.5, -611.40377369387436603),
++            (-1001.5, -5921.3469552719577496),
++        ] {
++            prec::assert_relative_eq!(super::ln_gamma(x), expected, epsilon = 0.0, max_relative = 1e-15);
++        }
++    }
+ }
 diff --git a/src/function/logistic.rs b/src/function/logistic.rs
 index d852b92..921f64f 100644
 --- a/src/function/logistic.rs
@@ -10833,8 +11400,21 @@ index dace560..15b6cc6 100644
      #[test]
      fn test_empty_data_returns_nan() {
          let data = [0.0; 0];
+diff --git a/src/statistics/mod.rs b/src/statistics/mod.rs
+index 730f4a5..1c02336 100644
+--- a/src/statistics/mod.rs
++++ b/src/statistics/mod.rs
+@@ -9,7 +9,7 @@ pub use self::traits::*;
+ 
+ mod accumulate;
+ mod iter_statistics;
+-mod online;
++pub(crate) mod online;
+ mod order_statistics;
+ // TODO: fix later
+ mod slice_statistics;
 diff --git a/src/statistics/online.rs b/src/statistics/online.rs
-index 8fdb055..4fb1040 100644
+index 8fdb055..bf3b02d 100644
 --- a/src/statistics/online.rs
 +++ b/src/statistics/online.rs
 @@ -8,6 +8,8 @@
@@ -10922,15 +11502,15 @@ index 8fdb055..4fb1040 100644
          }
  
          self.m[0] = new_mean;
-@@ -176,6 +176,105 @@ impl<const ORDER: usize> crate::statistics::Accumulate for OnlineMoments<ORDER>
+@@ -176,6 +176,110 @@ impl<const ORDER: usize> crate::statistics::Accumulate for OnlineMoments<ORDER>
      }
  }
  
 +/// An unevaluated sum `hi + lo` of two doubles.
-+type Pair = (f64, f64);
++pub(crate) type Pair = (f64, f64);
 +
 +/// `a + b`, off by a few 2^-106 of the larger term.
-+fn add(a: Pair, b: Pair) -> Pair {
++pub(crate) fn add(a: Pair, b: Pair) -> Pair {
 +    let (hi, lo) = two_sum(a.0, b.0);
 +    two_sum(hi, lo + (a.1 + b.1))
 +}
@@ -10940,6 +11520,12 @@ index 8fdb055..4fb1040 100644
 +    let hi = a.0 * b.0;
 +    let lo = a.0.mul_add(b.0, -hi) + (a.0 * b.1 + a.1 * b.0);
 +    two_sum(hi, lo)
++}
++
++/// The power of two that brings `d` to between 1 and 2, within 2^-1000 to 2^1000.
++pub(crate) fn unit_scale(d: f64) -> f64 {
++    let exponent = (d.to_bits() >> 52) & 0x7ff;
++    f64::from_bits((2046 - exponent.clamp(23, 2023)) << 52)
 +}
 +
 +/// 2^200, the largest scaled deviation of [`PowerSums`], so that nothing in its
@@ -10991,8 +11577,7 @@ index 8fdb055..4fb1040 100644
 +    /// Takes the power of two that brings `d` to between 1 and 2 (within
 +    /// 2^-1000 to 2^1000, which leaves every deviation between 2^-74 and 2^25).
 +    fn rescale(&mut self, d: f64) {
-+        let exponent = (d.to_bits() >> 52) & 0x7ff;
-+        let scale = f64::from_bits((2046 - exponent.clamp(23, 2023)) << 52);
++        let scale = unit_scale(d);
 +        if self.scale != 0.0 {
 +            let ratio = scale / self.scale;
 +            let mut factor = 1.0;
@@ -11028,7 +11613,7 @@ index 8fdb055..4fb1040 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -230,6 +329,55 @@ mod tests {
+@@ -230,6 +334,55 @@ mod tests {
          prec::assert_abs_diff_eq!(s.skewness().unwrap(), 0.65625);
      }
  
@@ -11152,6 +11737,85 @@ index 354945b..998beae 100644
      #[test]
      fn test_median_short() {
          let even = [-1.0, 5.0, 0.0, -3.0, 10.0, -0.5, 4.0, 0.2, 1.0, 6.0];
+diff --git a/src/stats_tests/anderson_darling.rs b/src/stats_tests/anderson_darling.rs
+index 1a48b22..26c82df 100644
+--- a/src/stats_tests/anderson_darling.rs
++++ b/src/stats_tests/anderson_darling.rs
+@@ -1,4 +1,5 @@
+ use crate::distribution::ContinuousCDF;
++use crate::distribution::internal::two_sum;
+ 
+ #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
+ #[non_exhaustive]
+@@ -31,14 +32,21 @@ pub fn anderson_darling<T: ContinuousCDF<f64, f64>>(
+     f_obs.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap());
+ 
+     let n_float = n as f64;
+-    let beta: f64 = (1.0 / n_float)
+-        * (0..n)
+-            .map(|i| {
+-                (2.0 * (i + 1) as f64 - 1.0)
+-                    * (f64::ln(dist.cdf(f_obs[i])) + f64::ln(1.0 - dist.cdf(f_obs[n - 1 - i])))
+-            })
+-            .sum::<f64>();
+-    let a_squared = -n_float - beta;
++    // n^2 plus the sum of the weighted logarithms, which cancel to a number of the
++    // size of n, so the rounding errors of the sum are kept. The logarithm of the
++    // survival function is taken directly: 1 - cdf has no digits left far out in the
++    // upper tail, and the survival function itself underflows further out.
++    let (sum, rest) = (0..n)
++        .map(|i| {
++            (2.0 * (i + 1) as f64 - 1.0) * (dist.ln_cdf(f_obs[i]) + dist.ln_sf(f_obs[n - 1 - i]))
++        })
++        .fold((n_float * n_float, 0.0), |(sum, rest), term| {
++            let (sum, err) = two_sum(sum, term);
++            (sum, rest + err)
++        });
++    // An infinite sum has no rounding error.
++    let sum = if sum.is_finite() { sum + rest } else { sum };
++    let a_squared = -sum / n_float;
+     let a_squared_adjusted = a_squared * (1.0 + (0.75 / n_float) + (2.25 / n_float.powi(2)));
+     let p_value = if a_squared_adjusted >= 0.6 {
+         (1.2937 - 5.709 * a_squared_adjusted + 0.0186 * a_squared_adjusted.powi(2)).exp()
+@@ -115,4 +123,38 @@ mod tests {
+         let result = anderson_darling(&data, &normal_dist);
+         assert!(result.is_err());
+     }
++
++    #[test]
++    fn test_far_tail() {
++        // Expected values from mpmath.
++        let exponential = crate::distribution::Exp::new(1.0).unwrap();
++        for (far, statistic, p) in [
++            (30.0, 6.9826346443400086564, 5.0089354902923338476e-21),
++            (40.0, 8.9826346443398402268, 8.8605331811523290998e-27),
++            (800.0, 160.98263464433984022, 3.2647883892135295738e-173),
++        ] {
++            let x = [
++                far,
++                1.233642578125,
++                1.100341796875,
++                0.967041015625,
++                0.833740234375,
++            ];
++            let got = anderson_darling(&x, &exponential).unwrap();
++            assert!((got.0 / statistic - 1.0).abs() < 1e-14, "{got:?}");
++            assert!((got.1 / p - 1.0).abs() < 1e-12, "{got:?}");
++        }
++        // Both ends of a normal sample, where the cdf and the survival function are 0.
++        let x = [-50.0, -0.5, 0.25, 1.0, 45.0];
++        let got = anderson_darling(&x, &Normal::standard()).unwrap();
++        assert!(
++            (got.0 / 453.40607723249369795 - 1.0).abs() < 1e-14,
++            "{got:?}"
++        );
++        // A value outside the support.
++        assert_eq!(
++            anderson_darling(&[-1.0, 1.0], &exponential).unwrap().0,
++            f64::INFINITY
++        );
++    }
+ }
 diff --git a/src/stats_tests/chisquare.rs b/src/stats_tests/chisquare.rs
 index 12b8995..bec4efe 100644
 --- a/src/stats_tests/chisquare.rs
@@ -11184,6 +11848,888 @@ index 12b8995..bec4efe 100644
      fn test_wiki_example() {
          // fairness of dice - p-value not provided
          let (statistic, _) = chisquare(&[5, 8, 9, 8, 10, 20], None, None).unwrap();
+diff --git a/src/stats_tests/f_oneway.rs b/src/stats_tests/f_oneway.rs
+index 65ee61f..7ca8a31 100644
+--- a/src/stats_tests/f_oneway.rs
++++ b/src/stats_tests/f_oneway.rs
+@@ -1,7 +1,9 @@
+ //! Provides the [one-way ANOVA F-test](https://en.wikipedia.org/wiki/One-way_analysis_of_variance)
+ //! and related functions
+ 
++use crate::distribution::internal::{sum_quotient, two_sum};
+ use crate::distribution::{ContinuousCDF, FisherSnedecor};
++use crate::statistics::online::{add, unit_scale};
+ use crate::stats_tests::NaNPolicy;
+ 
+ /// Represents the errors that occur when computing the f_oneway function
+@@ -41,6 +43,46 @@ impl core::fmt::Display for FOneWayTestError {
+ 
+ impl core::error::Error for FOneWayTestError {}
+ 
++/// The sums of squares between and within the groups, both times the same power of
++/// two, so that no square overflows.
++///
++/// Both are sums of squared deviations from means. The differences of squared sums
++/// of the textbook formulas cancel where the data are large compared with their
++/// spread. Values are taken relative to the first one, and their sums and means are
++/// kept in two doubles, so that the deviations lose nothing either.
++fn sums_of_squares(samples: &[Vec<f64>]) -> (f64, f64) {
++    let largest = samples
++        .iter()
++        .flatten()
++        .fold(0.0, |m: f64, x| m.max(x.abs()));
++    let scale = unit_scale(largest);
++    let origin = samples[0][0] * scale;
++    let deviation = |x: &f64| two_sum(x * scale, -origin);
++    let minus = |(hi, lo): (f64, f64)| (-hi, -lo);
++
++    let sums = samples.iter().map(|v| {
++        let sum = v.iter().fold((0.0, 0.0), |sum, x| add(sum, deviation(x)));
++        (sum, v.len() as f64)
++    });
++    let (total, n) = sums
++        .clone()
++        .fold(((0.0, 0.0), 0.0), |(total, n), (sum, n_i)| {
++            (add(total, sum), n + n_i)
++        });
++    let mean = sum_quotient(total, (n, 0.0));
++
++    let mut between = 0.0;
++    let mut within = 0.0;
++    for (v, (sum, n_i)) in samples.iter().zip(sums) {
++        let group_mean = sum_quotient(sum, (n_i, 0.0));
++        between += n_i * add(group_mean, minus(mean)).0.powi(2);
++        for x in v {
++            within += add(deviation(x), minus(group_mean)).0.powi(2);
++        }
++    }
++    (between, within)
++}
++
+ /// Perform a one-way Analysis of Variance (ANOVA) F-test
+ ///
+ /// Takes in a set (outer vector) of samples (inner vector) and returns the F-statistic and p-value
+@@ -115,19 +157,8 @@ pub fn f_oneway(
+     }
+ 
+     let n = n_i.iter().sum::<usize>();
+-    let g = samples.iter().flatten().sum::<f64>();
+-
+-    let tsq = samples
+-        .iter()
+-        .map(|v| v.iter().sum::<f64>().powi(2) / v.len() as f64)
+-        .sum::<f64>();
+-    let ysq = samples.iter().flatten().map(|x| x.powi(2)).sum::<f64>();
+-
+-    // Sum of Squares (SS) and Mean Square (MS) between and within groups
+-    let sst = tsq - (g.powi(2) / n as f64);
++    let (sst, sse) = sums_of_squares(&samples);
+     let mst = sst / (k - 1) as f64;
+-
+-    let sse = ysq - tsq;
+     let mse = sse / (n - k) as f64;
+ 
+     let fstat = mst / mse;
+@@ -140,7 +171,7 @@ pub fn f_oneway(
+     // meaning that the minimum value of n will always be at least one greater than k so dfe must
+     // be > 0
+     let f_dist = FisherSnedecor::new(dft, dfe).expect("degrees of freedom should always be >0 ");
+-    let pvalue = 1.0 - f_dist.cdf(fstat);
++    let pvalue = f_dist.sf(fstat);
+ 
+     Ok((fstat, pvalue))
+ }
+@@ -288,4 +319,41 @@ mod tests {
+         let result = f_oneway(sample_input, NaNPolicy::Error);
+         assert_eq!(result, Err(FOneWayTestError::SampleContainsSameConstants));
+     }
++
++    // Expected values from mpmath.
++    #[test]
++    fn test_large_offset_small_pvalue_and_size() {
++        let relative = |samples: Vec<Vec<f64>>, statistic: f64, pvalue: f64| {
++            let got = f_oneway(samples, NaNPolicy::Error).unwrap();
++            prec::assert_relative_eq!(got.0, statistic, epsilon = 0.0, max_relative = 1e-14);
++            prec::assert_relative_eq!(got.1, pvalue, epsilon = 0.0, max_relative = 1e-13);
++        };
++        relative(
++            vec![
++                vec![100000.1, 100000.2, 100000.4],
++                vec![100000.2, 100000.3, 100000.6],
++            ],
++            0.80000000003492459655,
++            0.42164825516691156872,
++        );
++        relative(
++            vec![
++                vec![1.0, 2.0, 3.0, 4.0],
++                vec![101.0, 102.0, 103.0, 104.0],
++                vec![51.0, 52.0, 53.0, 54.0],
++            ],
++            6000.0,
++            8.6359573883369720966e-15,
++        );
++        for unit in [1e-200, 1e200] {
++            relative(
++                vec![
++                    vec![unit, 2.0 * unit, 3.0 * unit],
++                    vec![2.0 * unit, 4.0 * unit, 3.0 * unit],
++                ],
++                1.5,
++                0.287864134726690662,
++            );
++        }
++    }
+ }
+diff --git a/src/stats_tests/fisher.rs b/src/stats_tests/fisher.rs
+index 3bacc4b..27dfe30 100644
+--- a/src/stats_tests/fisher.rs
++++ b/src/stats_tests/fisher.rs
+@@ -1,87 +1,48 @@
+ use super::Alternative;
++use crate::distribution::internal::integral_search;
+ use crate::distribution::{Discrete, DiscreteCDF, Hypergeometric, HypergeometricError};
++use crate::statistics::{Max, Min};
+ 
+-const EPSILON: f64 = 1.0 - 1e-4;
++/// Two tables whose probabilities differ by less than this factor count as equally
++/// probable in the two-sided test. It only absorbs rounding errors (SciPy has the
++/// same), because a table that is more probable than the observed one, by however
++/// little, does not belong to the p-value.
++const TIE: f64 = 1.0 + 1e-14;
+ 
+-/// Binary search in two-sided test with starting bound as argument
+-fn binary_search(
+-    n: u64,
+-    n1: u64,
+-    n2: u64,
+-    mode: u64,
+-    p_exact: f64,
+-    epsilon: f64,
+-    upper: bool,
+-) -> u64 {
+-    let (mut min_val, mut max_val) = { if upper { (mode, n) } else { (0, mode) } };
+-
+-    let population = n1 + n2;
+-    let successes = n1;
+-    let draws = n;
+-    let dist = Hypergeometric::new(population, successes, draws).unwrap();
+-
+-    let mut guess = 0;
+-    loop {
+-        if max_val - min_val <= 1 {
+-            break;
+-        }
+-        guess = {
+-            if max_val == min_val + 1 && guess == min_val {
+-                max_val
+-            } else {
+-                (max_val + min_val) / 2
+-            }
+-        };
+-
+-        let ng = { if upper { guess - 1 } else { guess + 1 } };
+-
+-        let pmf_comp = dist.pmf(ng);
+-        let p_guess = dist.pmf(guess);
+-        if p_guess <= p_exact && p_exact < pmf_comp {
+-            break;
+-        }
+-        if p_guess < p_exact {
+-            max_val = guess
+-        } else {
+-            min_val = guess
+-        }
+-    }
+-
+-    if guess == 0 {
+-        guess = min_val
++/// The probability of all tables that are at most as probable as the one with
++/// `observed` successes drawn.
++///
++/// The probabilities rise up to the mode and fall from there, so these tables are
++/// the two ends of the support. The end that `observed` is on starts there, and
++/// bisection finds where the other one does.
++fn two_sided_pvalue(dist: &Hypergeometric, observed: u64) -> f64 {
++    let limit = dist.pmf(observed) * TIE;
++    let mode = dist.peak();
++    if dist.pmf(mode) <= limit {
++        return 1.0;
+     }
+-    if upper {
+-        loop {
+-            if guess > 0 && dist.pmf(guess) < p_exact * epsilon {
+-                guess -= 1;
+-            } else {
+-                break;
+-            }
+-        }
+-        loop {
+-            if dist.pmf(guess) > p_exact / epsilon {
+-                guess += 1;
+-            } else {
+-                break;
+-            }
+-        }
++    let (min, max) = (dist.min(), dist.max());
++    let above = if observed > mode {
++        observed
++    } else if dist.pmf(max) <= limit {
++        integral_search(|&x| dist.pmf(x) <= limit, mode, max)
+     } else {
+-        loop {
+-            if dist.pmf(guess) < p_exact * epsilon {
+-                guess += 1;
+-            } else {
+-                break;
+-            }
+-        }
+-        loop {
+-            if guess > 0 && dist.pmf(guess) > p_exact / epsilon {
+-                guess -= 1;
+-            } else {
+-                break;
+-            }
+-        }
+-    }
+-    guess
++        max + 1
++    };
++    // The first count that is too probable, so that the lower end stops before it.
++    let below = if observed < mode {
++        observed + 1
++    } else if dist.pmf(min) <= limit {
++        integral_search(|&x| dist.pmf(x) > limit, min, mode)
++    } else {
++        min
++    };
++    let lower = if below > min {
++        dist.cdf(below - 1)
++    } else {
++        0.0
++    };
++    lower + dist.sf(above - 1)
+ }
+ 
+ #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
+@@ -141,7 +102,9 @@ pub fn fishers_exact_with_odds_ratio(
+ 
+     let odds_ratio = {
+         if table[1] > 0 && table[2] > 0 {
+-            (table[0] * table[3]) as f64 / (table[1] * table[2]) as f64
++            // The products need not fit in 64 bits.
++            let product = |a: u64, b: u64| (u128::from(a) * u128::from(b)) as f64;
++            product(table[0], table[3]) / product(table[1], table[2])
+         } else {
+             f64::INFINITY
+         }
+@@ -174,6 +137,16 @@ pub fn fishers_exact(
+         _ => (),                                       // continue
+     }
+ 
++    // The sums below are no larger than that of all four counts. Where it needs more
++    // than 64 bits, there is no such population for the successes to be from.
++    if table
++        .iter()
++        .try_fold(0_u64, |sum, &count| sum.checked_add(count))
++        .is_none()
++    {
++        return Err(HypergeometricError::TooManySuccesses.into());
++    }
++
+     let n1 = table[0] + table[1];
+     let n2 = table[2] + table[3];
+     let n = table[0] + table[2];
+@@ -197,30 +170,7 @@ pub fn fishers_exact(
+                 let draws = n;
+                 let dist = Hypergeometric::new(population, successes, draws)?;
+ 
+-                let p_exact = dist.pmf(table[0]);
+-                let mode = ((n + 1) * (n1 + 1)) / (n1 + n2 + 2);
+-                let p_mode = dist.pmf(mode);
+-
+-                if (p_exact - p_mode).abs() / p_exact.max(p_mode) <= 1.0 - EPSILON {
+-                    return Ok(1.0);
+-                }
+-
+-                if table[0] < mode {
+-                    let p_lower = dist.cdf(table[0]);
+-                    if dist.pmf(n) > p_exact / EPSILON {
+-                        return Ok(p_lower);
+-                    }
+-                    let guess = binary_search(n, n1, n2, mode, p_exact, EPSILON, true);
+-                    return Ok(p_lower + 1.0 - dist.cdf(guess - 1));
+-                }
+-
+-                let p_upper = 1.0 - dist.cdf(table[0] - 1);
+-                if dist.pmf(0) > p_exact / EPSILON {
+-                    return Ok(p_upper);
+-                }
+-
+-                let guess = binary_search(n, n1, n2, mode, p_exact, EPSILON, false);
+-                p_upper + dist.cdf(guess)
++                two_sided_pvalue(&dist, table[0])
+             }
+         }
+     };
+@@ -386,4 +336,37 @@ mod tests {
+         prec::assert_abs_diff_eq!(p_value, 0.9963034765672599);
+         prec::assert_abs_diff_eq!(odds_ratio, 7.5);
+     }
++
++    #[test]
++    fn test_fishers_exact_two_sided_tails() {
++        // Exact counts of tables, divided by mpmath.
++        for (table, expected) in [
++            ([172, 46, 90, 127], 9.0410090365260759368e-16),
++            ([18, 147, 123, 58], 7.6862247745951320334e-29),
++            ([0, 100, 100, 0], 2.2087606931995025549e-59),
++            ([100, 0, 0, 100], 2.2087606931995025549e-59),
++            ([700, 300, 0, 900], 2.59895853643967379e-278),
++            // Another table is up to 1e-4 more probable than these.
++            ([6, 9, 16, 41], 0.36760077924289339036),
++            ([1, 28, 32, 25], 4.8585053271024822759e-7),
++        ] {
++            let p_value = fishers_exact(&table, Alternative::TwoSided).unwrap();
++            prec::assert_relative_eq!(p_value, expected, epsilon = 0.0, max_relative = 1e-13);
++        }
++        // The two most probable tables are equally probable, and the only two.
++        assert_eq!(fishers_exact(&[1, 0, 0, 1], Alternative::TwoSided).unwrap(), 1.0);
++        assert_eq!(fishers_exact(&[0, 1, 1, 0], Alternative::TwoSided).unwrap(), 1.0);
++    }
++
++    #[test]
++    fn test_fishers_exact_large_counts() {
++        let big = 1 << 40;
++        let (odds_ratio, p_value) =
++            fishers_exact_with_odds_ratio(&[big, big, big, big], Alternative::TwoSided).unwrap();
++        assert_eq!((odds_ratio, p_value), (1.0, 1.0));
++        assert_eq!(
++            fishers_exact(&[u64::MAX, 1, 1, 1], Alternative::TwoSided),
++            Err(HypergeometricError::TooManySuccesses.into())
++        );
++    }
+ }
+diff --git a/src/stats_tests/ks_test.rs b/src/stats_tests/ks_test.rs
+index f5e8844..9fe215f 100644
+--- a/src/stats_tests/ks_test.rs
++++ b/src/stats_tests/ks_test.rs
+@@ -5,9 +5,13 @@ use core::iter::zip;
+ 
+ use num_traits::clamp;
+ 
++use core::f64::consts::PI;
++
++use crate::consts::SQRT_2PI;
+ use crate::distribution::ContinuousCDF;
++use crate::distribution::internal::stirling_remainder;
+ 
+-use crate::function::factorial;
++use crate::function::gamma::rlog1_scaled;
+ 
+ use super::NaNPolicy;
+ 
+@@ -74,13 +78,10 @@ pub enum KSOneSampleAlternativeMethod {
+     /// uses [Birnbaum & Tingey (1951)](doi.org/10.1214/aoms/1177729550) to calculate the p-value
+     /// for the one-sided hypothesis test.
+     Greater,
+-    /// uses [Marsaglia, Tsang & Wang (2003)](doi.org/10.18637/jss.v008.i18) to calculate the
+-    /// p-value for the two-sided hypothesis test. This implementation can become slow for larger
+-    /// `n`s and will error with if there are ties in the input data or the input data is too
+-    /// large. The threshold for too large is data with length 170 lining up with the
+-    /// implementation of [`factorial::factorial`] being used. Exact calculation requires the use of
+-    /// [`nalgebra`] crate/feature.
+-    #[cfg(feature = "nalgebra")]
++    /// sums the exact p-value for the two-sided hypothesis test over the ways to reach the
++    /// statistic (Durbin (1973)), so that small p-values are right too. This implementation can
++    /// become slow for larger `n`s and will error with if there are ties in the input data or the
++    /// input data is too large. The threshold for too large is data with length 170.
+     TwoSidedExact,
+     /// calculates an approximated p-value based on asymptotic approximation described in
+     /// Kolmogorov (1933). The asymptotic approximation is commonly used in other languages when
+@@ -91,87 +92,152 @@ pub enum KSOneSampleAlternativeMethod {
+     TwoSidedApproximate,
+ }
+ 
++/// `P(D+ >= d)` for `n` values by Birnbaum & Tingey (1951):
++/// `d sum_j C(n, j) (d + j / n)^(j - 1) (1 - d - j / n)^(n - j)`.
++///
++/// The term of `j > 0` is `d / p` times the probability of `j` successes in `n`
++/// trials of probability `p = d + j / n`, so it is formed as Loader, "Fast and
++/// Accurate Computation of Binomial Probabilities" (2000) does: neither the
++/// binomial coefficient, which is infinite from `n = 1030` on, nor the powers, which
++/// underflow, appear. The deviations of `j` and `n - j` from their means are `-n d`
++/// and `n d` for every `j`.
+ fn onesample_birnbaum_tingey_onesided_pvalue(d: f64, n: f64) -> f64 {
+-    // Birnbaum & Tingey (1951)
+-    let mut sum = 0.0;
+-    for j in 0..=(n * (1.0 - d)).floor() as u64 {
+-        sum += factorial::binomial(n as u64, j)
+-            * (j as f64 / n + d).powi(j as i32 - 1)
+-            * (1.0 - d - j as f64 / n).powi(n as i32 - j as i32);
++    if d <= 0.0 {
++        return 1.0;
++    }
++    let nd = n * d;
++    let mut sum = (n * (-d).ln_1p()).exp();
++    let mut j = 1.0;
++    while n - j > nd {
++        let rest = n - j;
++        // j ln(j / (n p)) + (n - j) ln((n - j) / (n - n p))
++        let deviance =
++            rlog1_scaled(j, nd, (nd / j).ln_1p()) + rlog1_scaled(rest, -nd, (-nd / rest).ln_1p());
++        let remainders = stirling_remainder(n) - stirling_remainder(j) - stirling_remainder(rest);
++        sum += nd / (nd + j) * (n / (j * rest)).sqrt() / SQRT_2PI * (remainders - deviance).exp();
++        j += 1.0;
+     }
+-    d * sum
++    sum
+ }
+ 
++/// `1 - K(d sqrt(n))` for the limit distribution of Kolmogorov (1933): with
++/// `x = d sqrt(n)` the alternating series `2 (e^(-2 x^2) - e^(-8 x^2) + ...)`, or for
++/// `x < 1`, where that takes many terms, its form after Jacobi's transformation
++/// (DLMF 20.7.32), `1 - sqrt(2 pi) / x sum_k e^(-(2 k - 1)^2 pi^2 / (8 x^2))`.
++/// Each sum ends where a term no longer changes it.
+ fn onesample_kolmogorov_twosided_pvalue(d: f64, n: f64) -> f64 {
+-    // Kolmogorov (1933)
+-    // https://en.wikipedia.org/wiki/Kolmogorov%E2%80%93Smirnov_test#Kolmogorov_distribution
+-    // 1-2\sum _{k=1}^{\infty }(-1)^{k-1}e^{-2k^{2}x^{2}}
+-    let x = d * n.sqrt();
+-
++    let square = d * d * n;
++    // Every term of the second form is 0 there.
++    if square < 0.0016 {
++        return 1.0;
++    }
++    let (rate, sign) = if square < 1.0 {
++        (PI * PI / (8.0 * square), 1.0)
++    } else {
++        (2.0 * square, -1.0)
++    };
+     let mut sum = 0.0;
+-    let mut k: f64 = 1.0;
++    let mut k = 1.0;
++    let mut weight = 1.0;
+     loop {
+-        let term = (-2.0 * k * k * x * x).exp();
+-        sum += (-1.0f64).powf(k - 1.0) * term;
+-        if term.abs() < 1e-10 {
+-            break; // break when added term is relatively small
++        let factor: f64 = if square < 1.0 { 2.0 * k - 1.0 } else { k };
++        let next = sum + weight * (-rate * factor * factor).exp();
++        if next == sum || next.is_nan() {
++            break;
+         }
++        sum = next;
++        weight *= sign;
+         k += 1.0;
+     }
+-
+-    2.0 * sum
++    if square < 1.0 {
++        1.0 - SQRT_2PI / square.sqrt() * sum
++    } else {
++        2.0 * sum
++    }
+ }
+ 
+-#[cfg(feature = "nalgebra")]
+-fn onesample_marsaglia_et_al_twosided_pvalue(d: f64, n: f64) -> Result<f64, KSTestError> {
+-    use nalgebra::{DMatrix, DVector};
+-    // Marsaglia, Tsang & Wang (2003)
+-    // `factorial` can only handle up to 170... could use ln factorial
+-    if n as usize >= 170 {
+-        return Err(KSTestError::ExactAndTooLarge);
++/// `P(D >= d)` for `n` values, all of it as a sum of positive terms, so that small
++/// probabilities keep their digits.
++///
++/// The empirical distribution function of `n` uniform values is a Poisson process
++/// `N(t)` of rate 1 on `[0, n]` that ends at `N(n) = n` (Durbin, "Distribution
++/// Theory for Tests Based on the Sample Distribution Function", 1973, sections 2 and
++/// 3; the exact methods that Simard & L'Ecuyer (2011) compare rest on it). `D < d`
++/// if it stays within `n d` of `t`, which only has to hold at the times
++/// `m + n d`, where at least `m + 1` values must have come, and `k - n d`, where at
++/// most `k - 1` may have. Between these times the counts are Poisson variables.
++/// Marsaglia, Tsang & Wang (2003) sum the paths that stay inside; here those that
++/// leave are summed, each at the first time where it is outside, times the
++/// probability that it still ends at `n`.
++fn onesample_durbin_twosided_pvalue(d: f64, n: usize) -> f64 {
++    if d >= 0.5 {
++        // Both one-sided distances cannot be as large as that.
++        return 2.0 * onesample_birnbaum_tingey_onesided_pvalue(d, n as f64);
+     }
+-
+-    let k = (n * d).ceil();
+-    let m = 2 * k as usize - 1;
+-    let h = k - n * d;
+-
+-    let mut mm = DMatrix::<f64>::zeros(m, m);
+-
+-    for j in 0..m {
+-        for i in 0..m {
+-            if j == 0 {
+-                mm[(i, j)] = (1.0 - h.powi(i as i32 + 1)) / factorial::factorial(i as u64 + 1);
+-                if i == (m - 1) {
+-                    // bottom left corner
+-                    mm[(i, j)] = (1.0 - 2.0 * h.powi(m as i32)
+-                        + (2.0 * h - 1.0).powi(m as i32).max(0.0))
+-                        / factorial::factorial(m as u64);
+-                }
+-            } else if i == (m - 1) {
+-                mm[(i, j)] = mm[(m - j - 1, 0)]
+-            } else if (i as isize - j as isize + 1) >= 0 {
+-                mm[(i, j)] = 1.0 / factorial::factorial((i as isize - j as isize + 1) as u64)
++    // The probabilities of 0 to `last` events at the rate `rate`.
++    let poisson = |rate: f64, last: usize| {
++        let mut term = (-rate).exp();
++        let mut terms = vec![term; last + 1];
++        for (count, slot) in terms.iter_mut().enumerate().skip(1) {
++            term *= rate / count as f64;
++            *slot = term;
++        }
++        terms
++    };
++    let nd = n as f64 * d;
++    let whole = nd.floor() as usize;
++    let part = nd.fract();
++    // Each interval from u to u + 1 holds the time u + part of a lower limit and
++    // the time u + 1 - part of an upper one: one at u + first, one at u + 1 - first.
++    let first = part.min(1.0 - part);
++    let lower_first = part <= 0.5;
++    // More than 32 values in one step of a length of at most 1 have a share in the
++    // sum that no digit shows, as many steps with a few more than usual get there far
++    // more often.
++    let jumps = n.min(32);
++    let start = poisson(first, jumps);
++    let steps = [
++        poisson(2.0 * first, jumps),
++        poisson(1.0 - 2.0 * first, jumps),
++    ];
++
++    // The probabilities of the counts inside the limits. At least `least` values must
++    // have come by now and at most `most` may have.
++    let mut inside = vec![0.0; n + 1];
++    let mut next = inside.clone();
++    inside[0] = 1.0;
++    let (mut least, mut most) = (0, 0);
++    let mut outside = 0.0;
++    for u in 0..n {
++        for second in [false, true] {
++            let counts = least..=most;
++            let is_lower = second != lower_first;
++            most = (if second && is_lower { u + 1 } else { u } + whole).min(n);
++            let time = if second { 1.0 - first } else { first };
++            let end = poisson((n - u) as f64 - time, n - least);
++            let step = if u == 0 && !second {
++                &start
+             } else {
+-                continue;
++                &steps[usize::from(second)]
++            };
++            next[least..=most].fill(0.0);
++            for (from, &mass) in counts.clone().zip(&inside[counts]) {
++                let last = jumps.min(n - from);
++                let stay = last.min(most - from) + 1;
++                for (slot, probability) in next[from..].iter_mut().zip(&step[..stay]) {
++                    *slot += mass * probability;
++                }
++                let left: f64 = (stay..=last).map(|k| step[k] * end[n - from - k]).sum();
++                outside += mass * left;
+             }
++            if is_lower && u >= whole {
++                outside += next[least] * end[n - least];
++                least += 1;
++            }
++            core::mem::swap(&mut inside, &mut next);
+         }
+     }
+-    let mut nn = n as usize;
+-    let k = k as usize - 1; // now have k reflect the index
+-
+-    let mut v = DVector::<f64>::zeros(m); // unit vector
+-    v[k] = 1.0;
+-    let mut a = mm.clone();
+-
+-    while nn > 0 {
+-        if !nn.is_multiple_of(2) {
+-            v = &a * v;
+-        }
+-        a = &a * &a;
+-        nn /= 2; //floor division
+-    }
+-
+-    Ok(v[k] * factorial::factorial(n as u64) / n.powi(n as i32))
++    outside / poisson(n as f64, n)[n]
+ }
+ 
+ /// Kolmogorov-Smirnov (KS) Test for one sample against [`ContinuousCDF`]
+@@ -258,7 +324,6 @@ where
+             let pvalue = onesample_birnbaum_tingey_onesided_pvalue(statistic, n);
+             (statistic, pvalue)
+         }
+-        #[cfg(feature = "nalgebra")]
+         KSOneSampleAlternativeMethod::TwoSidedExact => {
+             let mut duplicate_check = data.clone(); // should be for small n so not a big deal
+             duplicate_check.dedup(); // data should already be sorted above
+@@ -266,7 +331,10 @@ where
+                 return Err(KSTestError::ExactAndTies);
+             }
+             let statistic = d_plus.max(d_minus);
+-            let pvalue = 1.0 - onesample_marsaglia_et_al_twosided_pvalue(statistic, n)?;
++            if n >= 170.0 {
++                return Err(KSTestError::ExactAndTooLarge);
++            }
++            let pvalue = onesample_durbin_twosided_pvalue(statistic, n as usize);
+             (statistic, pvalue)
+         }
+         KSOneSampleAlternativeMethod::TwoSidedApproximate => {
+@@ -323,36 +391,31 @@ fn twosample_hodge_equation_53_onesided_pvalue(d: f64, m: f64, n: f64) -> f64 {
+     (-2.0 * z.powi(2) - 2.0 * z / 3.0 * (m + 2.0 * n) / ((m * n) * (m + n)).sqrt()).exp()
+ }
+ 
+-fn twosample_schroer_and_trenkler_twosided_pvalue(d: f64, m: usize, n: usize) -> f64 {
+-    let (m, n) = if m > n { (n, m) } else { (m, n) };
+-
+-    let md = m as f64;
+-    let nd = n as f64;
+-
+-    // scale + adjustment for rounding
+-    let d_scaled = (0.5 + (d * md * nd - 1e-7).floor()) / (md * nd);
+-    let total_paths = factorial::binomial((m + n) as u64, m as u64);
+-
+-    let mut a = vec![vec![0.0; n + 1]; m + 1];
+-    a[0][0] = 1.0;
+-
++/// The share of the orders of `m` and `n` values in which the distance of the
++/// empirical distribution functions reaches `distance / (m n)`.
++///
++/// An order is a path of steps `x + 1` and `y + 1` from (0, 0) to (m, n), and its
++/// distance is the largest `|n x - m y| / (m n)` on it. Those that reach
++/// `distance` are counted, not the others, whose share is close to 1 where the
++/// p-value is small: every path to a point that is that far out counts, and to any
++/// other point those that already counted at one of the two points before it.
++fn twosample_schroer_and_trenkler_twosided_pvalue(distance: usize, m: usize, n: usize) -> f64 {
++    // The paths to (x, y) for the current x: all of them, and those that count.
++    let mut paths = vec![1.0; n + 1];
++    let mut reaching = vec![0.0; n + 1];
+     for x in 0..=m {
+         for y in 0..=n {
+-            if x == 0 && y == 0 {
+-                continue;
++            if x > 0 && y > 0 {
++                paths[y] += paths[y - 1];
+             }
+-
+-            // outside of constraint
+-            if (x as f64 / md - y as f64 / nd).abs() > d_scaled {
+-                a[x][y] = 0.0;
+-            } else {
+-                a[x][y] = (if x > 0 { a[x - 1][y] } else { 0.0 })
+-                    + (if y > 0 { a[x][y - 1] } else { 0.0 });
++            if (n * x).abs_diff(m * y) >= distance {
++                reaching[y] = paths[y];
++            } else if y > 0 {
++                reaching[y] += reaching[y - 1];
+             }
+         }
+     }
+-    let valid_paths = a[m][n];
+-    1.0 - valid_paths / total_paths
++    reaching[n] / paths[n]
+ }
+ 
+ /// Kolmogorov-Smirnov (KS) Test for two data samples
+@@ -444,25 +507,26 @@ pub fn ks_twosample(
+     });
+     data_all.dedup();
+ 
++    // The distances are multiples of 1 / (n1 n2), so they are compared as whole
++    // numbers. Sums of 1 / n1 and 1 / n2 are not 0 where the two functions meet.
++    let (len1, len2) = (data1.len(), data2.len());
+     let mut i = 0;
+     let mut j = 0;
+-    let mut f1 = 0.0;
+-    let mut f2 = 0.0;
+-    let mut d_plus: f64 = 0.0;
+-    let mut d_minus: f64 = 0.0;
++    let mut above = 0;
++    let mut below = 0;
+ 
+     for x in data_all.iter() {
+-        while i < n1 as usize && &data1[i] == x {
+-            f1 += 1.0 / n1;
++        while i < len1 && &data1[i] == x {
+             i += 1;
+         }
+-        while j < n2 as usize && &data2[j] == x {
+-            f2 += 1.0 / n2;
++        while j < len2 && &data2[j] == x {
+             j += 1;
+         }
+-        d_plus = d_plus.max(f1 - f2);
+-        d_minus = d_minus.max(f2 - f1);
++        above = above.max((i * len2).saturating_sub(j * len1));
++        below = below.max((j * len1).saturating_sub(i * len2));
+     }
++    let d_plus = above as f64 / (n1 * n2);
++    let d_minus = below as f64 / (n1 * n2);
+ 
+     let (statistic, pvalue) = match method {
+         KSTwoSampleAlternativeMethod::LessAsymptotic => {
+@@ -480,7 +544,7 @@ pub fn ks_twosample(
+                 return Err(KSTestError::ExactAndTooLarge);
+             }
+             let statistic = d_plus.max(d_minus);
+-            let pvalue = twosample_schroer_and_trenkler_twosided_pvalue(statistic, m, n);
++            let pvalue = twosample_schroer_and_trenkler_twosided_pvalue(above.max(below), m, n);
+             (statistic, pvalue)
+         }
+         KSTwoSampleAlternativeMethod::TwoSidedAsymptotic => {
+@@ -627,13 +691,9 @@ mod tests {
+     }
+     #[test]
+     fn test_ks_onesample_marsaglia_tsang_wang_2003_exact() {
+-        // In their example, the value of h appears to be a typo and should really be 0.26
+-        // which is what is calcualted within the function
+-        let d = 0.274;
+-        let n = 10;
+-
+-        let pvalue = onesample_marsaglia_et_al_twosided_pvalue(d, n as f64).unwrap();
+-        prec::assert_abs_diff_eq!(pvalue, 0.6284796154565043, epsilon = 1e-9);
++        // Their K(10, 0.274) is the probability below the statistic.
++        let pvalue = onesample_durbin_twosided_pvalue(0.274, 10);
++        prec::assert_abs_diff_eq!(1.0 - pvalue, 0.6284796154565043, epsilon = 1e-15);
+     }
+     #[test]
+     fn test_ks_onesample_bad_data_data_too_small() {
+@@ -889,10 +949,10 @@ mod tests {
+         prec::assert_abs_diff_eq!(statistic, 1.0 / 3.0, epsilon = 1e-9);
+         prec::assert_abs_diff_eq!(pvalue, 97.0 / 105.0, epsilon = 1e-9);
+ 
+-        let pvalue = twosample_schroer_and_trenkler_twosided_pvalue(1.0 / 3.0, 6, 4);
++        let pvalue = twosample_schroer_and_trenkler_twosided_pvalue(8, 6, 4);
+         prec::assert_abs_diff_eq!(pvalue, 97.0 / 105.0, epsilon = 1e-9);
+ 
+-        let pvalue = twosample_schroer_and_trenkler_twosided_pvalue(1.0 / 3.0, 4, 6);
++        let pvalue = twosample_schroer_and_trenkler_twosided_pvalue(8, 4, 6);
+         prec::assert_abs_diff_eq!(pvalue, 97.0 / 105.0, epsilon = 1e-9);
+     }
+     #[test]
+@@ -1097,4 +1157,113 @@ mod tests {
+         );
+         assert_eq!(result, Err(KSTestError::SampleContainsNaN));
+     }
++
++    /// `scale` times whole numbers and a half over 2048, spread over (0, 1).
++    fn spread(n: usize, scale: f64) -> Vec<f64> {
++        let place = |i| (((7919 * (i + 1)) % 2048) as f64 + 0.5) / 2048.0;
++        (0..n).map(|i| scale * place(i)).collect()
++    }
++
++    #[test]
++    fn test_ks_onesample_against_mpmath() {
++        use KSOneSampleAlternativeMethod::*;
++        let even = (1..=100).map(|i| (2 * i - 1) as f64 / 200.0).collect();
++        for (data, method, statistic, expected) in [
++            (
++                spread(100, 0.5),
++                TwoSidedExact,
++                0.5316162109375,
++                6.5603408958515153413e-27,
++            ),
++            (
++                spread(100, 0.75),
++                TwoSidedExact,
++                0.29742431640625,
++                2.4451666097829057347e-8,
++            ),
++            (
++                spread(150, 1.0),
++                TwoSidedExact,
++                0.0619954427083333,
++                0.58955701656672710482,
++            ),
++            (
++                spread(5, 1.0),
++                TwoSidedExact,
++                0.333740234375,
++                0.53127957865527060464,
++            ),
++            (
++                spread(8, 1.0),
++                TwoSidedExact,
++                0.116943359375,
++                0.99920325415120182061,
++            ),
++            // K(1 / 2, 1) = 0: with one value the distance is never below 1/2.
++            (vec![0.5], TwoSidedExact, 0.5, 1.0),
++            (
++                spread(1100, 1.0),
++                Greater,
++                0.0310484730113636,
++                0.11747311668035498855,
++            ),
++            (
++                spread(1100, 1.0),
++                TwoSidedApproximate,
++                0.0310484730113636,
++                0.23494623336070997711,
++            ),
++            (
++                spread(700, 0.6),
++                Greater,
++                0.426220703125,
++                3.1555618012429308573e-116,
++            ),
++            (even, TwoSidedAsymptotic, 0.005, 1.0),
++            (
++                spread(40, 0.8),
++                TwoSidedAsymptotic,
++                0.2521484375,
++                0.012361607011942136256,
++            ),
++            // No value lies above the distribution function, or below it.
++            (vec![1.0], Greater, 0.0, 1.0),
++            (vec![0.0], Less, 0.0, 1.0),
++        ] {
++            let got = ks_onesample(data, &Uniform::default(), method, NaNPolicy::Error).unwrap();
++            prec::assert_relative_eq!(got.0, statistic, epsilon = 1e-15, max_relative = 1e-13);
++            prec::assert_relative_eq!(got.1, expected, epsilon = 0.0, max_relative = 2e-13);
++        }
++    }
++
++    #[test]
++    fn test_ks_twosample_equal_and_disjoint() {
++        use KSTwoSampleAlternativeMethod::*;
++        let x = vec![0.0, 800.0, 800.0];
++        let twice = [x.clone(), x.clone()].concat();
++        for method in [
++            LessAsymptotic,
++            GreaterAsymptotic,
++            TwoSidedExact,
++            TwoSidedAsymptotic,
++        ] {
++            let got = ks_twosample(x.clone(), twice.clone(), method, NaNPolicy::Error).unwrap();
++            assert_eq!(got, (0.0, 1.0));
++        }
++        let low: Vec<f64> = (0..100).map(f64::from).collect();
++        let high: Vec<f64> = (1000..1100).map(f64::from).collect();
++        let got = ks_twosample(low, high, TwoSidedExact, NaNPolicy::Error).unwrap();
++        assert_eq!(got.0, 1.0);
++        // 2 / C(200, 100)
++        prec::assert_relative_eq!(
++            got.1,
++            2.2087606931995025549e-59,
++            epsilon = 0.0,
++            max_relative = 1e-13
++        );
++        let a: Vec<f64> = (1..=50).map(|i| f64::from(100 * i)).collect();
++        let b: Vec<f64> = (1..=50).map(|i| f64::from(100 * i - 1)).collect();
++        let got = ks_twosample(a, b, TwoSidedAsymptotic, NaNPolicy::Error).unwrap();
++        assert_eq!(got, (0.02, 1.0));
++    }
+ }
 diff --git a/src/stats_tests/mannwhitneyu.rs b/src/stats_tests/mannwhitneyu.rs
 index fd77808..53e65dc 100644
 --- a/src/stats_tests/mannwhitneyu.rs
@@ -11278,6 +12824,130 @@ index fd77808..53e65dc 100644
 -        prec::assert_abs_diff_eq!(pvalue, 0.6);
 +        prec::assert_abs_diff_eq!(pvalue, 0.4);
      }
+ }
+diff --git a/src/stats_tests/skewtest.rs b/src/stats_tests/skewtest.rs
+index ec5f0fe..de52cf1 100644
+--- a/src/stats_tests/skewtest.rs
++++ b/src/stats_tests/skewtest.rs
+@@ -2,6 +2,7 @@
+ //! to test whether or not provided data is different than a normal distribution
+ 
+ use crate::distribution::{ContinuousCDF, Normal};
++use crate::statistics::{Accumulate, OnlineSkewness};
+ use crate::stats_tests::{Alternative, NaNPolicy};
+ 
+ /// Represents the errors that can occur when computing the skewtest function
+@@ -36,12 +37,13 @@ impl core::error::Error for SkewTestError {}
+ fn calc_root_b1(data: &[f64]) -> f64 {
+     // Fisher's moment coefficient of skewness
+     // https://en.wikipedia.org/wiki/Skewness#Definition
+-    let n = data.len() as f64;
+-    let mu = data.iter().sum::<f64>() / n;
+-
+-    // NOTE: population not sample skewness
+-    (data.iter().map(|x_i| (x_i - mu).powi(3)).sum::<f64>() / n)
+-        / (data.iter().map(|x_i| (x_i - mu).powi(2)).sum::<f64>() / n).powf(1.5)
++    // NOTE: population not sample skewness. The accumulator keeps the sums in twice
++    // the working precision: the cubes cancel where the skewness is close to 0.
++    data.iter()
++        .copied()
++        .fold(OnlineSkewness::default(), OnlineSkewness::push)
++        .skewness()
++        .unwrap_or(f64::NAN)
+ }
+ 
+ /// Perform a skewness test for whether the skew of the sample provided is different than a normal
+@@ -95,24 +97,22 @@ pub fn skewtest(
+     let n = n as f64;
+ 
+     let root_b1 = calc_root_b1(&a);
+-    let mut y = root_b1 * ((n + 1.0) * (n + 3.0) / (6.0 * (n - 2.0))).sqrt();
++    let y = root_b1 * ((n + 1.0) * (n + 3.0) / (6.0 * (n - 2.0))).sqrt();
+     let beta2_root_b1 = 3.0 * (n.powi(2) + 27.0 * n - 70.0) * (n + 1.0) * (n + 3.0)
+         / ((n - 2.0) * (n + 5.0) * (n + 7.0) * (n + 9.0));
+     let w_sq = -1.0 + (2.0 * (beta2_root_b1 - 1.0)).sqrt();
+     let delta = 1.0 / (0.5 * w_sq.ln()).sqrt();
+     let alpha = (2.0 / (w_sq - 1.0)).sqrt();
+-    // correction from scipy version to`match scipy example results
+-    if y == 0.0 {
+-        y = 1.0;
+-    }
+-    let zscore = delta * (y / alpha + ((y / alpha).powi(2) + 1.0).sqrt()).ln();
++    // ln(t + sqrt(t^2 + 1)), which is 0 for a symmetric sample. (SciPy takes y = 1
++    // where y is 0.)
++    let zscore = delta * (y / alpha).asinh();
+ 
+     let norm_dist = Normal::default();
+ 
+     let pvalue = match alternative {
+-        Alternative::TwoSided => 2.0 * (1.0 - norm_dist.cdf(zscore.abs())),
++        Alternative::TwoSided => 2.0 * norm_dist.sf(zscore.abs()),
+         Alternative::Less => norm_dist.cdf(zscore),
+-        Alternative::Greater => 1.0 - norm_dist.cdf(zscore),
++        Alternative::Greater => norm_dist.sf(zscore),
+     };
+ 
+     Ok((zscore, pvalue))
+@@ -143,8 +143,8 @@ mod tests {
+             NaNPolicy::Error,
+         )
+         .unwrap();
+-        prec::assert_relative_eq!(statistic, 1.0108048609177787);
+-        prec::assert_abs_diff_eq!(pvalue, 0.3121098361421897);
++        prec::assert_relative_eq!(statistic, 0.0);
++        prec::assert_abs_diff_eq!(pvalue, 1.0);
+         let (statistic, pvalue) = skewtest(
+             Vec::from([
+                 2.0f64, 8.0f64, 0.0f64, 4.0f64, 1.0f64, 9.0f64, 9.0f64, 0.0f64,
+@@ -183,8 +183,8 @@ mod tests {
+             NaNPolicy::Error,
+         )
+         .unwrap();
+-        prec::assert_relative_eq!(statistic, 1.0108048609177787);
+-        prec::assert_abs_diff_eq!(pvalue, 0.8439450819289052);
++        prec::assert_relative_eq!(statistic, 0.0);
++        prec::assert_abs_diff_eq!(pvalue, 0.5);
+         let (statistic, pvalue) = skewtest(
+             Vec::from([
+                 1.0f64, 2.0f64, 3.0f64, 4.0f64, 5.0f64, 6.0f64, 7.0f64, 8.0f64,
+@@ -193,8 +193,8 @@ mod tests {
+             NaNPolicy::Error,
+         )
+         .unwrap();
+-        prec::assert_relative_eq!(statistic, 1.0108048609177787);
+-        prec::assert_abs_diff_eq!(pvalue, 0.15605491807109484);
++        prec::assert_relative_eq!(statistic, 0.0);
++        prec::assert_abs_diff_eq!(pvalue, 0.5);
+     }
+     #[test]
+     fn test_nan_in_data_w_emit() {
+@@ -253,4 +253,27 @@ mod tests {
+         let result = calc_root_b1(&sample_input);
+         prec::assert_abs_diff_eq!(result, 0.2650554122698573);
+     }
++
++    #[test]
++    fn test_small_pvalue_and_large_offset() {
++        // Expected values from mpmath.
++        let mut outlier = vec![0.0; 99];
++        outlier.push(1.0);
++        for (alternative, expected) in [
++            (Alternative::TwoSided, 6.626687632846101844e-34),
++            (Alternative::Greater, 3.313343816423050922e-34),
++            (Alternative::Less, 1.0),
++        ] {
++            let (statistic, pvalue) = skewtest(outlier.clone(), alternative, NaNPolicy::Error).unwrap();
++            prec::assert_relative_eq!(statistic, 12.138201136046696635, epsilon = 0.0, max_relative = 1e-14);
++            prec::assert_relative_eq!(pvalue, expected, epsilon = 0.0, max_relative = 1e-12);
++        }
++        let shifted = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 9.0].map(|x| 1e8 + x).to_vec();
++        let (statistic, pvalue) = skewtest(shifted, Alternative::TwoSided, NaNPolicy::Error).unwrap();
++        prec::assert_relative_eq!(statistic, 0.39934683848657335593, epsilon = 0.0, max_relative = 1e-14);
++        prec::assert_relative_eq!(pvalue, 0.68963765935955008925, epsilon = 0.0, max_relative = 1e-14);
++        // The skewness of equal values is 0 / 0.
++        let (statistic, pvalue) = skewtest(vec![0.1; 9], Alternative::TwoSided, NaNPolicy::Error).unwrap();
++        assert!(statistic.is_nan() && pvalue.is_nan());
++    }
  }
 diff --git a/src/stats_tests/ttest_onesample.rs b/src/stats_tests/ttest_onesample.rs
 index 050cf9f..e58923c 100644

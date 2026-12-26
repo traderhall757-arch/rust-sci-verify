@@ -5,7 +5,7 @@
   skewness is exactly 0, it returns z = 1.0108 and a two-sided p-value of
   0.312 instead of z = 0 and p = 1; a two-sided p-value of 6.6e-34 is
   returned as 0)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 128, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 49 of 210 points of `reference/data/skewtest.jsonl`
   (tolerance 2e-12, for the statistic and the p-value). The exact list is
   `SKEWTEST` in `crates/check-statrs/src/expected.rs`, the report is
@@ -119,3 +119,12 @@ Cause 1 matters most in practice: textbook and test data are often
 perfectly symmetric (equally spaced values, mirrored values), and the test
 then reports skewness (one-sided p = 0.16) where there is none. The same
 code is used by every caller of `skewtest`.
+
+## Fix
+
+Part 128 (2026-12-26), part 16 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The skewness comes from `OnlineSkewness` (part 10), whose sums are in twice the working precision. The transform is delta asinh(y / alpha), so a symmetric sample has the statistic 0; the line that replaced 0 by 1 is gone. The p-values come from the survival function of the normal distribution. No signature changes.
+
+- **On the data:** all 49 points pass, worst 5.7e-15.
+- **Off the grid** (scratch scan, not committed, rule 6; seed 12804): 1,500 samples of 8 to 100 values, one in ten symmetric. None fails; statrs 0.19.1 fails at 1,189.
+- **A difference from SciPy:** SciPy still replaces 0 by 1, so for a symmetric sample its p-value is 0.31 where the patched one is 1. statrs's own tests expected SciPy's number and are changed.
+- **Speed:** 3.7 us instead of 0.39 for 100 values, because of the accumulator in twice the precision.

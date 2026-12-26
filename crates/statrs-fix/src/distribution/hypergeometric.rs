@@ -44,7 +44,7 @@ impl Hypergeometric {
     }
 
     /// The most probable value, `floor((n + 1) (K + 1) / (N + 2))`.
-    fn peak(&self) -> u64 {
+    pub(crate) fn peak(&self) -> u64 {
         let product = (u128::from(self.draws) + 1) * (u128::from(self.successes) + 1);
         // At most min(n, K), so it fits.
         (product / (u128::from(self.population) + 2)) as u64

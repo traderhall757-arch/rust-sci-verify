@@ -1,7 +1,7 @@
 //! `digamma` with a Taylor series at its positive root and an exact
 //! reflection (finding 031), the regularized incomplete gamma functions
 //! `gamma_lr` and `gamma_ur` with the DiDonato-Morris prefactor and Temme's
-//! uniform expansion (012 and 032), and `ln_gamma` for subnormal x (150).
+//! uniform expansion (012 and 032), and `gamma` and `ln_gamma` (003, 030 and 150).
 
 use crate::function::erf;
 use core::f64::consts as f64_consts;
@@ -536,19 +536,19 @@ fn ln_gamma_below_ten(z: f64) -> f64 {
         let t = z - 1.0;
         return ln_gamma_near_two(t) - t.ln_1p();
     }
-    // Gamma(z) = Gamma(t) t (t + 1) ... (z - 1) with t in [1.5, 2.5]; every
-    // subtraction is exact.
-    let mut t = z;
-    let mut p = 1.0;
-    while t > 2.5 {
-        t -= 1.0;
-        p *= t;
-    }
-    ln_gamma_near_two(t - 2.0) + p.ln()
+    let (t, p) = shift_to_two(z);
+    ln_gamma_near_two(t) + p.ln()
 }
 
 /// `ln Gamma(2 + t)` for `-1/2 <= t <= 1/2` from its Taylor series (DLMF
 /// 5.7.3 with `ln Gamma(2 + t) = ln(1 + t) + ln Gamma(1 + t)`).
+///
+/// `ln_gamma_below_ten`, `gamma_below_ten` and `ln_gamma` reach their other
+/// arguments from here, with the recurrence, whose shifts are exact. It is 0 at
+/// `t = 0`, so `ln_gamma` keeps its relative accuracy next to its zeros 1 and 2,
+/// where the sums of logarithms that statrs had cancel to noise. It takes 28
+/// terms, the last of them below 1e-17 of the first at the ends of the range,
+/// where the series converges most slowly.
 #[rustfmt::skip]
 pub(crate) fn ln_gamma_near_two(t: f64) -> f64 {
     let mut s = 0.0;
@@ -965,63 +965,104 @@ const TEMME: [[f64; 19]; 12] = [
     ],
 ];
 
-// Part 121 of the project (patch 0002); at the end of the file, so that the line numbers in
-// `.cargo/mutants.toml` stay.
+// Parts 121 and 128 of the project (patch sections 8 and 16); at the end of the file, so that the
+// line numbers in `.cargo/mutants.toml` stay.
 
-/// Auxiliary variable when evaluating the `gamma_ln` function
-#[rustfmt::skip]
-const GAMMA_R: f64 = 10.900511;
-
-/// Polynomial coefficients for approximating the `gamma_ln` function
-#[rustfmt::skip]
-const GAMMA_DK: &[f64] = &[
-    2.48574089138753565546e-5,
-    1.05142378581721974210,
-    -3.45687097222016235469,
-    4.51227709466894823700,
-    -2.98285225323576655721,
-    1.05639711577126713077,
-    -1.95428773191645869583e-1,
-    1.70970543404441224307e-2,
-    -5.71926117404305781283e-4,
-    4.63399473359905636708e-6,
-    -2.71994908488607703910e-9,
-];
-
-/// Computes the logarithm of the gamma function
-/// with an accuracy of 16 floating point digits.
-/// The implementation is derived from
-/// "An Analysis of the Lanczos Gamma Approximation",
-/// Glendon Ralph Pugh, 2004 p. 116
-///
-/// For subnormal `x` it is `-ln x`, the first term of DLMF 5.7.3.
+/// The logarithm of the gamma function: infinite at its poles, and NaN where the gamma
+/// function is negative. Stirling's series from 10 on, the Taylor series at 2 with the
+/// recurrence below, and the reflection formula for negative `x` (finding 030).
 #[rustfmt::skip]
 pub fn ln_gamma(x: f64) -> f64 {
-    if (0.0..f64::MIN_POSITIVE).contains(&x) {
-        // The other terms are below 1e-307. PI * x, which the reflection
-        // formula needs, would be rounded to a multiple of 5e-324.
-        -x.ln()
-    } else if x < 0.5 {
-        let s = GAMMA_DK
-            .iter()
-            .enumerate()
-            .skip(1)
-            .fold(GAMMA_DK[0], |s, t| s + t.1 / (t.0 as f64 - x));
-
-        consts::LN_PI
-            - (f64_consts::PI * x).sin().ln()
-            - s.ln()
-            - consts::LN_2_SQRT_E_OVER_PI
-            - (0.5 - x) * ((0.5 - x + GAMMA_R) / f64_consts::E).ln()
+    if x >= 10.0 {
+        ln_gamma_from_ten(x)
+    } else if x >= 0.5 {
+        ln_gamma_below_ten(x)
+    } else if x >= 0.0 {
+        // ln Gamma(2 + x) - ln(x (1 + x))
+        ln_gamma_near_two(x) - x.ln_1p() - x.ln()
+    } else if x.floor() == x {
+        f64::INFINITY
+    } else if x > -150.0 {
+        gamma(x).ln()
     } else {
-        let s = GAMMA_DK
-            .iter()
-            .enumerate()
-            .skip(1)
-            .fold(GAMMA_DK[0], |s, t| s + t.1 / (x + t.0 as f64 - 1.0));
-
-        s.ln()
-            + consts::LN_2_SQRT_E_OVER_PI
-            + (x - 0.5) * ((x - 0.5 + GAMMA_R) / f64_consts::E).ln()
+        // The gamma function has the sign of the sine.
+        consts::LN_PI - sin_pi(x).ln() - (-x).ln() - ln_gamma_from_ten(-x)
     }
+}
+
+/// `ln Gamma(z)` for `z >= 10`, Stirling's series (DLMF 5.11.1).
+#[rustfmt::skip]
+fn ln_gamma_from_ten(z: f64) -> f64 {
+    (z - 0.5) * (z.ln() - 1.0) + (consts::LN_SQRT_2PI - 0.5 + ln_gamma_stirling_rest(z))
+}
+
+/// The gamma function: NaN at the negative integers, an infinity with the sign of `x` at 0.
+/// Stirling's formula from 10 on, the Taylor series of `ln_gamma` at 2 with the recurrence
+/// from -0.5 on, and the reflection formula below (finding 003).
+#[rustfmt::skip]
+pub fn gamma(x: f64) -> f64 {
+    if x >= 10.0 {
+        if x > 172.0 {
+            return f64::INFINITY;
+        }
+        let (factor, root) = gamma_stirling_split(x);
+        factor * root * root
+    } else if x >= -0.5 {
+        gamma_below_ten(x)
+    } else if x.floor() == x {
+        f64::NAN
+    } else {
+        // Gamma(x) Gamma(-x) = -pi / (x sin(pi x)), where -x is exact.
+        let numerator = -f64_consts::PI / (x * sin_pi(x));
+        if x > -10.0 {
+            numerator / gamma_below_ten(-x)
+        } else {
+            // Below -200 it is less than 1e-350 next to a pole too.
+            let (factor, root) = gamma_stirling_split((-x).min(200.0));
+            numerator / factor / root / root
+        }
+    }
+}
+
+/// `sin(pi x)`, from the exact distance of `x` to the nearest integer.
+#[rustfmt::skip]
+fn sin_pi(x: f64) -> f64 {
+    let nearest = x.round();
+    let sine = (f64_consts::PI * (x - nearest)).sin();
+    if nearest % 2.0 == 0.0 { sine } else { -sine }
+}
+
+/// `(c, r)` with `Gamma(z) = c r^2` for `z >= 10`: Stirling's formula (DLMF 5.11.3) with
+/// exact exponents.
+#[rustfmt::skip]
+fn gamma_stirling_split(z: f64) -> (f64, f64) {
+    (
+        consts::SQRT_2PI * ln_gamma_stirling_rest(z).exp(),
+        z.powf(0.5 * z - 0.25) * (-0.5 * z).exp(),
+    )
+}
+
+/// `Gamma(z)` for `-1/2 <= z < 10`, from its values between 1.5 and 2.5.
+#[rustfmt::skip]
+fn gamma_below_ten(z: f64) -> f64 {
+    if z < 0.5 {
+        return ln_gamma_near_two(z).exp() / (z * (1.0 + z));
+    }
+    if z < 1.5 {
+        return ln_gamma_near_two(z - 1.0).exp() / z;
+    }
+    let (t, p) = shift_to_two(z);
+    ln_gamma_near_two(t).exp() * p
+}
+
+/// `(t, p)` with `Gamma(z) = p Gamma(2 + t)` and `|t| <= 1/2`, for `1.5 <= z < 10`.
+#[rustfmt::skip]
+fn shift_to_two(z: f64) -> (f64, f64) {
+    let mut t = z;
+    let mut p = 1.0;
+    while t > 2.5 {
+        t -= 1.0;
+        p *= t;
+    }
+    (t - 2.0, p)
 }

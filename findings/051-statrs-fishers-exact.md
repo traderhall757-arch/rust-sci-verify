@@ -6,7 +6,7 @@
   -2.1e-13, for a table of statrs's own tests whose true p is 9.0e-16;
   2.2e-14 instead of 2.2e-59; 0.529 instead of 0.368 for the 6 x 9 x 16 x
   41 table)
-- **Status:** approved (Claude, checklist complete, 2026-10-30)
+- **Status:** approved (Claude, checklist complete, 2026-10-30). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 128, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 51 of 411 points of `reference/data/fisher_exact.jsonl`
   (tolerance 1e-13, for the odds ratio and the p-value), all two-sided.
   The exact list is `FISHER_EXACT` in `crates/check-statrs/src/expected.rs`,
@@ -130,3 +130,11 @@ p-value fails there too (no listed points): (100, 0, 0, 100) two-sided
 gives 2.2315482794965646e-14 instead of 2.2087606931995028e-59, and
 (700, 300, 0, 900) two-sided gives 0.4649603749233522 instead of
 2.5989585364396736e-278 (exact counts).
+
+## Fix
+
+Part 128 (2026-12-26), part 16 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The two-sided p-value adds two tails that are both summed directly (`Hypergeometric::cdf` and `sf` of part 13). The other end is found by bisection of the probabilities on the far side of the mode. Two tables count as equally probable within a factor 1 + 1e-14, SciPy's window. The products of the odds ratio are formed in 128 bits, and counts that add up to 2^64 or more give an error instead of an overflow. No signature changes.
+
+- **On the data:** the 48 points that part 13 left (of 165 of this finding and 052) pass, worst 1.3e-14.
+- **Off the grid** (scratch scans, not committed, rule 6): 3,000 tables up to a total of 3,160 (seed 12805) and 300 with totals from 1e4 to 1e7 (seed 12816). None fails; statrs 0.19.1 fails at 939 and at all 300. The tables with an empty cell named in the notes are among them and pass too.
+- **Speed:** 1.4 us instead of 0.9 for a small table, and faster for large ones: 4.9 us instead of 15.9, 7.4 instead of 253, and 27 us instead of 25 ms.

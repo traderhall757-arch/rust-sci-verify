@@ -220,7 +220,7 @@ patches are held and unsent (rule 8).
 
 - **126:** statrs, continuous distributions: done: the 20 findings, and the leads of parts 122 and 123, which were all real faults (279 to 286, fixed in the same patch)
 - **127:** statrs, discrete distributions: done in two pull requests: the listed findings and the rest of 070, and `try_inverse_cdf` for 069; then the leads `ln_binomial` and `multinomial` (287, 288) the densities at x = 0 (289, question 28), and `ranks` (089, moved here from 128 by the owner)
-- **128:** statrs, hypothesis tests and gamma functions
+- **128:** statrs, hypothesis tests, gamma functions and density estimates: the listed findings are done (003, 028 to 030, 051, 053 to 055, 241); the leads of parts 126 and 127 follow in a second pull request
 - **129:** scirs2-stats, correlations and tests
 - **130:** scirs2-stats, the rest
 - **150:** scirs2-signal, what is left: the Wiener filter and spectral subtraction (258), `reassigned_spectrogram` (259) and `bicoherence` (260), each

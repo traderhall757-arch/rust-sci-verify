@@ -5,7 +5,7 @@
 - **Severity:** high (the call never returns when the two samples have the
   same empirical cdf; a negative two-sided exact p-value, -6.0e-15 instead
   of 2.2e-59)
-- **Status:** approved (Claude, checklist complete, 2026-10-30)
+- **Status:** approved (Claude, checklist complete, 2026-10-30). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 128, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 30 of 363 points of `reference/data/ks_2samp.jsonl`
   (tolerance 5e-12, for the statistic and the p-value). The exact list is
   `KS_2SAMP` in `crates/check-statrs/src/expected.rs`, the report is
@@ -179,3 +179,12 @@ distribution, so their accuracy as approximations is not judged (it is
 within 25% at the sizes in the sanity test). statrs returns
 `ExactAndTooLarge` for n1 n2 > 10000 (documented); the grid's (101, 100)
 samples skip the exact method.
+
+## Fix
+
+Part 128 (2026-12-26), part 16 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The distances are compared as whole multiples of 1 / (n1 n2), so they are exactly 0 where the two empirical cdfs meet. The exact p-value counts the orders that reach the distance, not those that stay inside. The asymptotic series is finding 053's, which is 1 at a distance of 0. No signature changes.
+
+- **On the data:** all 30 points pass, the 4 that never returned too, worst 1.4e-14.
+- **Off the grid** (scratch scan, not committed, rule 6; seed 12807): 1,500 pairs of samples of 1 to 100 values, a third with ties or equal cdfs. None fails; statrs 0.19.1 fails at 222.
+- **Not changed:** with ties the exact method still counts the orders of an untied sample (notes above).
+- **Speed:** 34 us instead of 27 for the exact method with 100 and 100 values.

@@ -1,10 +1,11 @@
 //! The normal distribution's cdf and sf on the patched `erfc` (finding 009), and
 //! its density, unchanged, for Student's t with infinite degrees of freedom.
 
+use super::{ContinuousCDF, internal};
 use crate::function::erf;
 use core::f64::consts as f64_consts;
 use statrs::consts;
-use statrs::distribution::{ContinuousCDF, NormalError};
+use statrs::distribution::NormalError;
 use statrs::statistics::{Max, Min};
 
 /// The normal distribution, as `statrs::distribution::Normal` but with the
@@ -49,6 +50,14 @@ impl ContinuousCDF<f64, f64> for Normal {
 
     fn sf(&self, x: f64) -> f64 {
         sf_unchecked(x, self.mean, self.std_dev)
+    }
+
+    fn ln_cdf(&self, x: f64) -> f64 {
+        ln_tail((self.mean - x) / self.std_dev)
+    }
+
+    fn ln_sf(&self, x: f64) -> f64 {
+        ln_tail((x - self.mean) / self.std_dev)
     }
 }
 
@@ -103,4 +112,17 @@ pub fn pdf_unchecked(x: f64, mean: f64, std_dev: f64) -> f64 {
 pub fn ln_pdf_unchecked(x: f64, mean: f64, std_dev: f64) -> f64 {
     let d = (x - mean) / std_dev;
     (-0.5 * d * d) - consts::LN_SQRT_2PI - std_dev.ln()
+}
+
+/// The logarithm of the probability beyond `z` standard deviations (finding 055): the
+/// asymptotic expansion of `erfc` (DLMF 7.12.1) beyond 30, where `erfc` underflows soon.
+#[rustfmt::skip]
+fn ln_tail(z: f64) -> f64 {
+    if z > 30.0 {
+        let u = 1.0 / (z * z);
+        let rest = -u * (1.0 - u * (3.0 - u * (15.0 - u * 105.0)));
+        -0.5 * z * z - z.ln() - consts::LN_SQRT_2PI + rest.ln_1p()
+    } else {
+        internal::ln_of_smaller(sf_unchecked(z, 0.0, 1.0), cdf_unchecked(z, 0.0, 1.0))
+    }
 }

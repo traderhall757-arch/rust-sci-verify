@@ -14,6 +14,8 @@ mod discrete;
 #[cfg(test)]
 mod expected;
 #[cfg(test)]
+mod hypothesis;
+#[cfg(test)]
 mod ranks;
 #[cfg(test)]
 mod verify;

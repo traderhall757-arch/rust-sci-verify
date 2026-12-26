@@ -1,9 +1,9 @@
 //! The Mann-Whitney U test with the exact tail fixed and asymptotic
 //! p-values from `sf` (finding 050).
 
-use crate::distribution::Normal;
+use crate::distribution::{ContinuousCDF as _, Normal};
 use num_traits::clamp;
-use statrs::distribution::ContinuousCDF;
+
 use statrs::stats_tests::Alternative;
 use statrs::stats_tests::mannwhitneyu::{MannWhitneyUError, MannWhitneyUMethod};
 

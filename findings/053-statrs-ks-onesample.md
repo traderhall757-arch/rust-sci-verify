@@ -5,7 +5,7 @@
 - **Severity:** high (silently wrong answers: a two-sided exact p-value of
   2.7e-15 instead of 6.6e-27; NaN or 1 for samples of 144 to 169 values; a
   one-sided p-value of 1 instead of 0.117 for 1100 values)
-- **Status:** approved (Claude, checklist complete, 2026-10-30)
+- **Status:** approved (Claude, checklist complete, 2026-10-30). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 128, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 30 of 544 points of `reference/data/ks_1samp.jsonl`
   (tolerance 5e-12, for the statistic and the p-value; samples tested
   against the uniform distribution on (0, 1), whose cdf statrs computes
@@ -180,3 +180,17 @@ return an error (documented), and samples of 170 or more values make it
 return `ExactAndTooLarge` (documented). Only the uniform distribution is
 used; with another distribution the statistic also carries that
 distribution's cdf error (for example finding 009 for `Normal`).
+
+## Fix
+
+Part 128 (2026-12-26), part 16 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). Every p-value is a sum of positive terms now. No signature changes.
+
+- **One-sided and approximate:** the sum of Birnbaum and Tingey with each term as a binomial probability (Loader's form, part 7), which neither overflows nor underflows on the way.
+- **Two-sided exact:** the probability that the empirical cdf reaches the distance, summed over the first time that it does (after Durbin 1973), in place of 1 minus Marsaglia's matrix power. From a distance of 1/2 on it is twice the one-sided value, which is exact there. Samples of 170 or more are still refused, and this method no longer needs the feature `nalgebra`.
+- **Asymptotic:** the series runs until a term changes nothing, in the theta form (DLMF 20.7.32) for small distances.
+
+Results:
+
+- **On the data:** all 30 points pass, worst 1.5e-14.
+- **Off the grid** (scratch scans, not committed, rule 6): 250 samples of 1 to 1,500 values with every method (seeds 12806 and 12821), 60 exact two-sided (12814) and 12 one-sided of 3,000 to 20,000 values (12815). None fails; statrs 0.19.1 fails at 41, 19 and 12. In each step the exact sum leaves out the chance of more than 32 values at once; against the full sum it differs by at most 4.6e-14 on 8,000 random cases (12813), at p-values near 1.
+- **Speed:** the exact method takes 2.4 to 2.8 us for 10 values instead of 0.5 to 0.8, 122 to 295 instead of 5 to 134 for 100 and 390 to 710 instead of 26 to 627 for 160, and 7 us instead of 3 ms for a distance of 1/2 or more. The one-sided p-value takes 0.8 us instead of 0.2 for 10 values and 97 instead of 154 for 1,000.

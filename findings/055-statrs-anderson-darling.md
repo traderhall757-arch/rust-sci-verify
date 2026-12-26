@@ -6,7 +6,7 @@
   p-value 5.6% off with one value at x = 36 in an exponential sample; inf
   and NaN from x = 37.43 on, where the true statistic is an ordinary number
   such as 8.98)
-- **Status:** approved (Claude, checklist complete, 2026-10-30)
+- **Status:** approved (Claude, checklist complete, 2026-10-30). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 128, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 48 of 128 points of `reference/data/anderson.jsonl`
   (tolerance 3e-12, for the statistic and the p-value), all exponential
   samples (dist 1) whose largest value is 20 or more. The exact list is
@@ -129,3 +129,12 @@ infinite too. Only the uniform and exponential
 distributions are used; with others the statistic also carries that
 distribution's own cdf error (for example finding 009 for `Normal`, or
 finding 023 for `Exp` below x = 1/2).
+
+## Fix
+
+Part 128 (2026-12-26), part 16 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The statistic is formed from ln F(x) and ln S(x) directly. For that `ContinuousCDF` has two new methods, `ln_cdf` and `ln_sf`. By default each is the logarithm of the smaller of the cdf and the survival function, or ln(1 - the other). `Exp` and `Normal` have their own, which stay right where the probability is below the smallest double. The sum keeps its rounding errors. No signature changes: the methods are provided, so a user's own distribution gets them without a change.
+
+- **On the data:** all 48 points pass, worst 1.9e-13.
+- **Off the grid** (scratch scans, not committed, rule 6): 1,000 uniform and exponential samples (seed 12808) and 300 normal ones with values up to 400 standard deviations out (12811). None fails; statrs 0.19.1 fails at 231 of the first. `Normal::ln_cdf` and `ln_sf` are within 3.4e-13 of mpmath at 5,000 random arguments (12809), on the grid within 2.3e-13.
+- **What stays:** for the other distributions the statistic is infinite once a tail is below the smallest double (`Gamma` about 745 scale lengths out).
+- **Speed:** 4.2 us instead of 3.2 for 100 values and `Exp`, 10 instead of 4.1 for `Normal`.
