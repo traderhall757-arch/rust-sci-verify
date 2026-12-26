@@ -2,6 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`distribution::StudentsT`, `variance` of the `Distribution` trait, and `std_dev`, its root)
 - **Severity:** high (silently wrong: infinity where the variance is 1e300); for df up to 1e20 only for scales above about 1e144
+  **Kept high in part 124** (2026-12-26): scales from 1e144 to 1e150 are ordinary sizes by the rule on extreme numbers ([README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-12-24). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 123, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** df scale^2 above the largest double, 1.8e308, while the variance itself is below it, so the more degrees of freedom the smaller the scale: 1e149 at df = 1e10, 1e144 at 1e20.
 

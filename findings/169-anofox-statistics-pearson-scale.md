@@ -1,7 +1,8 @@
 # 169: anofox-statistics pearson is wrong for samples of very small or very large values
 
 - **Crate / version:** anofox-statistics 0.10.1 (`correlation::pearson`)
-- **Severity:** high (silently wrong just above the underflow: r = 0.614 where it is 0.468); mostly medium (NaN)
+- **Severity:** medium (silently wrong just above the underflow: r = 0.614 where it is 0.468; mostly NaN)
+  Was high until part 124 (2026-12-26): deviations below 1e-155 or above 1e154 are needed. 20,000 samples with x and y each of any size from 1e-149 to 1e149 (part 124) keep r and p to 8e-13 (rule in [README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-12-23)
 - **Affected inputs:** samples whose largest deviation is below about 1e-155 or above about 1e154. NaN
   for most; between about 1e-162 and 1e-155 a finite, wrong r and p. `spearman` and `kendall` use ranks and

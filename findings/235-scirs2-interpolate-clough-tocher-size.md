@@ -2,8 +2,9 @@
 
 - **Crate / version:** scirs2-interpolate 0.6.6 (`triangulation_interp::TriangulationInterpolator`, Clough-Tocher with estimated gradients, also through `make_clough_tocher_interpolator`)
 - **Severity:** high (silently wrong: up to 13% of the data's size), but only where distances between the points are of the size of 1e-107 to 1e-103 or 1e102 to 1e103; medium beyond (an error). SciPy gives the same wrong values and NaN
+  **Kept high in part 124** (2026-12-26): distances of 1e-107 to 1e-103 and of 1e102 to 1e103 are ordinary sizes by the rule on extreme numbers ([README.md](README.md), "Severity"), though real data hardly ever have them.
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
-- **Affected inputs:** points whose distances from their neighbours are below about 1e-103 or above about 2e102, whatever the values are. Real data hardly ever come near (question 10 in `docs/status.md`).
+- **Affected inputs:** points whose distances from their neighbours are below about 1e-103 or above about 2e102, whatever the values are. Real data hardly ever come near.
 
 ## Reproduction
 

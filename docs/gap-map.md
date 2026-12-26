@@ -944,7 +944,8 @@ untested, only a partial match, or missing. Each row gets three numbers.
 2. **Gap**, 0 to 3: how badly the matched crate fails, from part 62's
    `checked_here` and part 63's verdict, using the severity already recorded
    in each finding (`findings/README.md`: silently wrong is high, an error,
-   panic or NaN is medium, a small inaccuracy is low).
+   panic or NaN is medium, a small inaccuracy is low; since part 124 a fault
+   that only numbers beyond 1e150 or below 1e-150 show is medium at most).
 
    | Gap | When |
    |---|---|
@@ -2120,7 +2121,7 @@ The right answer is the value of the rule itself, not of the integral it approxi
 
 - `trapezoid` (12 packages) goes from gap 1 to 3 and from score 6.0 to 18.0 (rank 45 to 7), `simpson` (5) from gap 1 to 3 and from 2.5 to 7.5 (rank 98 to 44). Both go to basis `dataset here, crate wrong` and next step `fix (verified)`. 87 rows, worth 764.5, now have that next step.
 - The total goes from 866.1 to 883.1, step 4 (other array outputs) from 109.5 to 126.5; 12 of its rows still wait for a dataset.
-- **The whole rise comes from values near the largest double.** Without the infinity both rows would keep gap 1 and the total 866.1. Question 10 in `docs/status.md` asks the owner whether such cases should weigh as much as wrong answers for ordinary data.
+- **The whole rise comes from values near the largest double.** Without the infinity both rows would keep gap 1 and the total 866.1. The owner's answer to question 10 (`docs/status.md`) made that medium at most, and part 124 took both rows to gap 2 (section "Part 124").
 
 ## Part 106: datasets for CubicSpline, PchipInterpolator and interp1d
 
@@ -2612,3 +2613,55 @@ None: the score judges each row by its most downloaded crate (question 4), and t
 
 - tau-a and tau-c in kendalls (it has neither); the exact p-values with ties (no crate here has them); one-sided tests in statskit (it has none); savgol-rs with even windows (it returns an error, by its documentation).
 - savgol-rs has no spacing (`delta`): the check divides by delta^deriv.
+
+## Part 124: the grades of findings that need extreme numbers
+
+Part 124 (Milestone 13) carried out the owner's answer to question 10: a fault that shows only with numbers beyond 1e150 or below 1e-150 is graded medium at most. The rule is in `findings/README.md`, "Severity". Grades and scores changed, and nothing else: every wrong point is still wrong and listed.
+
+### How the findings were sorted
+
+- **What counts is the numbers given to the function.** An ordinary number whose square overflows inside the function is ordinary.
+- All 202 findings graded high were gone through. The check crates' 47,137 failing points gave a first cut: 152 findings have a failing point with every input 0 or between 1e-150 and 1e150 in size and a wrong number more than 1e-6 off, an endless loop or a crash. 16 have no failing point in a dataset; their examples are ordinary numbers.
+  The other 34 were read one by one: 15 were regraded, 6 are close calls (below), and 13 fail on ordinary numbers by their own text (010, 065, 072, 073, 105, 126, 178, 180, 185, 207, 211, 242, 272). Of the 152, those with few such points or a text about extreme sizes were read too; that gave 236, whose ordinary fault is only a rounding, and the other close calls.
+- **Each of the 16 regraded findings was then run on ordinary numbers of every combination of sizes** (scratch scans, not committed, rule 6; seeds 12401 to 12403). That step mattered: four candidates (177, 183, 189 and 230) turned out to be silently wrong there too, because two inputs of ordinary size overflow or underflow together. They keep their grade, and their affected inputs are corrected.
+
+### Regraded from high to medium: 16
+
+| Finding | What | The numbers it takes |
+|---|---|---|
+| 035, 036 | statrs `Chi` cdf, sf, quantile | x below 2e-156 or above 1.34e154; p below 1e-157 |
+| 042, 044, 045, 048, 049 | statrs `Gumbel`, `Laplace` and `Levy` cdf, sf, `Laplace` and `Levy` quantile | locations and scales near 1e308, or 1e-151 with x above 1e165 |
+| 064 | puruspe `lambert_w` | sizes above 1.7e151 |
+| 075 | statrs `Uniform` cdf, sf | a support wider than 1.8e308 |
+| 107, 228, 229 | `trapezoid` and `simpson` of gauss-quad, numeris, scirs2-integrate | samples that add up to more than 1.8e308 |
+| 169 | anofox-statistics `pearson` | deviations below 1e-155 or above 1e154 |
+| 208 | scirs2-stats `iqr`, "midpoint" | values above 9e307 |
+| 215 | cdflib `StudentsT` cdf, ccdf | abs(t) above 1.34e154 |
+| 236 | lsap | costs above 1e308 |
+
+### Close calls that stay high: 10
+
+| Finding | Why |
+|---|---|
+| 177 (scirs2-stats `linregress`) | r = 0 and p = 1 instead of 0.8 and 0.10 for x and y of 1e77 each, or 1e100 and 1e60: **new**, the finding said above 1e154 |
+| 183, 189 (Welch's t-test in anofox-statistics and scirs2-stats) | p up to 2.2 times too large for data of 2e-81 to 6e-79: **new**, the findings named only NaN and errors there |
+| 230 (ndarray-interp's spline) | -0.04 instead of -1.13 for steps and values of 1e-110: **new**, the finding said that the size of y does not matter |
+| 235 (scirs2-interpolate, Clough-Tocher) | wrong at distances of 1e-107 to 1e-103 and 1e102 to 1e103. Real data hardly ever have them, but they are inside the rule's limits |
+| 212 (statrs, variance of Student's t) | infinite from a scale of 1e144 on, with 1e20 degrees of freedom |
+| 041 (statrs `Pareto` quantile) | its one failing grid point has a scale of 3e-151, but a scale of 1e-10 fails too, with shape 0.032 and p = 1 - 1e-10 |
+| 198 (cdflib binomial quantile) | named for q below 1e-162, but q = 1 gives 5 instead of 0 |
+| 079, 089 (statrs `Dirac` at -inf; ranks of repeated infinities) | they need infinite values, and the rule speaks of sizes: question 27 |
+
+Findings that have an extreme fault beside an ordinary one of that weight keep their grade, for example 010, 037, 038, 043, 046, 047, 073, 074, 076 to 078, 102, 174, 175, 181, 223 and 237.
+
+### Effect on the scores
+
+| Row | Packages | Before | Now |
+|---|---|---|---|
+| `trapezoid` | 12 | gap 3, 18.0, rank 7 | gap 2, 12.0, rank 21 (107) |
+| `simpson` | 5 | gap 3, 7.5, rank 45 | gap 2, 5.0, rank 62 (107) |
+| `linear_sum_assignment` | 5 | gap 3, 7.5, rank 46 | gap 2, 5.0, rank 66 (104, medium by itself, and 236) |
+
+- **The total goes from 917.6 to 906.6,** step 4 (other array outputs) from 176.0 to 165.0. Still 127 rows are gaps: 74 with gap 3 (77 before), 14 with gap 2 (11) and 39 with gap 1. 104 rows, worth 849.0 (860.0), have the next step `fix (verified)`.
+- **No other row changes its score.** The other regraded findings belong to crates or functions that no row is matched to (035, 036, 042, 044, 045, 048, 049, 064, 075, 215, 228, 229), or stand beside an ordinary fault graded high (169 in `pearsonr`, 208 in `iqr`). The scores recomputed from the findings' grades agree with `scores.csv` in every other row.
+- **What the grades no longer say:** that `trapezoid` and `simpson` give infinity without a warning, for data near the largest double. The finding, the failing points and the reports still do. On ordinary data these rows have low faults only (gap 1, 6.0 and 2.5), so a part of their score is still the extreme case.

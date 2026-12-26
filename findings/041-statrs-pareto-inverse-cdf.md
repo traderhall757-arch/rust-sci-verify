@@ -5,6 +5,10 @@
 - **Severity:** high (a silently wrong answer: with shape 2^-5 and scale
   2^-500, `inverse_cdf(0.9999999999)` is inf instead of 3.05e169), in a
   narrow range: shapes below about 0.05 with small scales and p close to 1
+  **Kept high in part 124** (2026-12-26): ordinary numbers show the fault too.
+  `Pareto::new(1e-10, 0.032).inverse_cdf(1.0 - 1e-10)` is inf instead of
+  3.16e302 (mpmath, 50 and 100 digits), because only the power overflows
+  ([README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-10-16)
 - **Affected inputs:** 1 of 1215 points of `reference/data/pareto_ppf.jsonl`
   (tolerance 1e-13): shape 2^-5, scale 2^-500, p = 1 - 1e-10. The exact

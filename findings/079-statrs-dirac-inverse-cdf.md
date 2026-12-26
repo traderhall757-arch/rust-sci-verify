@@ -5,6 +5,9 @@
   not override)
 - **Severity:** high (an endless loop: the call never returns, for every
   p strictly between 0 and 1, at a parameter that `Dirac::new` accepts)
+  **Kept high in part 124** (2026-12-26): the rule on extreme numbers
+  ([README.md](README.md), "Severity") speaks of sizes. Whether it covers
+  infinite values is question 27 in `docs/status.md`.
 - **Status:** approved (Claude, checklist complete, 2026-12-05)
 - **Affected inputs:** 25 of 513 points of `reference/data/dirac_ppf.jsonl`
   (tolerance 0): v = -inf with every grid p strictly between 0 and 1. The

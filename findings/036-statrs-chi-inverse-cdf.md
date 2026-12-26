@@ -3,9 +3,12 @@
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Chi`, method
   `inverse_cdf` of `ContinuousCDF`; the search is
   `distribution::internal::newton_raphson_quantile`)
-- **Severity:** high (silently wrong answers: `Chi::new(1).inverse_cdf(1e-300)`
+- **Severity:** medium (silently wrong answers: `Chi::new(1).inverse_cdf(1e-300)`
   is 6.67e-162 instead of 1.25e-300, and `Chi::new(300).inverse_cdf(5e-324)`
   is 10% off)
+  Was high until part 124 (2026-12-26): p below 1e-157 is needed. A scan of p
+  from 1e-150 to 1e-12 (part 124, 4,592 results, k = 1 to 9) finds no error
+  above 1e-9 (rule in [README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-10-16)
 - **Affected inputs:** 14 of 351 points of `reference/data/chi_ppf.jsonl`
   (tolerance 2e-13). The exact list is `CHI_PPF` in

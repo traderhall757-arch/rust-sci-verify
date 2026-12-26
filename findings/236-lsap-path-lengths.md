@@ -1,7 +1,8 @@
 # 236: lsap adds small costs to large ones, and overflows near the largest double
 
 - **Crate / version:** lsap 1.0.2 (`lsap::solve`)
-- **Severity:** high (silently wrong: another assignment than the best), but only for costs whose sums pass the largest double, 1.8e308; low for the rounding beside a large cost (the total is then off by less than the last digit of the largest cost)
+- **Severity:** medium (silently wrong: another assignment than the best), but only for costs whose sums pass the largest double, 1.8e308; low for the rounding beside a large cost (the total is then off by less than the last digit of the largest cost)
+  Was high until part 124 (2026-12-26): another assignment that costs more needs costs above 1e308, and the rounding beside a large cost is low by itself. 20,000 matrices of 3 x 3 costs up to 1e150, half of them of very different sizes (part 124), give no total worse than the best by more than the rounding of the largest cost (rule in [README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** (1) Costs above about 1e308, where a sum of two or three of them overflows: another assignment, up to 27% too expensive in the example below, or `Err(Infeasible)`. (2) A row, a column or a whole matrix of large
   costs whose differences are about as small as their last digit (0.1 beside 1e15, 1e-8 beside 1e8): the second-best assignment. SciPy has the same fault, since lsap is a translation of its code.
@@ -62,5 +63,5 @@ The exact optimum is the smaller of two sums of two numbers. SciPy is right only
   lists `BESIDE` and `LARGE` in `crates/check-lsap/src/expected.rs`.
 - Off-grid (scratch scans, not committed, rule 6; numpy `default_rng(seed)`, judged in exact fractions): seed 10903, 6 x 6 matrices of costs up to 8 with an amount added to one row, one column or all, 200 each: none wrong with 1e4, 1e8, 1e12 and
   1e14, 6 of 600 with 1e15, by at most 8.3e-17 of the total. Seed 10904, 6 x 6 matrices, 100 each: none wrong with costs up to 8e307; up to 1.7e308 5 of 100 positive ones wrong (up to 9% too expensive) and 87 of 100 with both signs `Infeasible`.
-- Gap-map row `scipy.optimize.linear_sum_assignment`. How much such extreme sizes should weigh is question 10 in `docs/status.md`.
+- Gap-map row `scipy.optimize.linear_sum_assignment`.
 - No patch is written here; nothing was sent to the crate's authors.

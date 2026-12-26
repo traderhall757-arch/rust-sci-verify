@@ -1,10 +1,11 @@
 # 183: anofox-statistics t_test gives t = 0, p = 1 for very large values and t = inf, p = 0 for very small ones
 
 - **Crate / version:** anofox-statistics 0.10.1 (`t_test`, Student and Welch)
-- **Severity:** high (silently wrong: p = 1 or 0 where p = 0.017); medium for Welch's test (NaN)
+- **Severity:** high (silently wrong: p = 1 or 0 where p = 0.017, beyond 1e153 or below 1e-157; in Welch's test p up to 2.2 times too large for spreads from 2e-81 to 6e-79); medium for Welch's test beyond that (NaN)
+  **Kept high in part 124** (2026-12-26): 1e-80 is an ordinary size by the rule on extreme numbers ([README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
-- **Affected inputs:** Student: spreads above about 1e153 (t = 0, p = 1), below about 1e-157 (t too large, then infinite with p = 0). Welch: spreads above about 1e77 or
-  below about 1e-78 (NaN for the degrees of freedom and p).
+- **Affected inputs:** Student: spreads above about 1e153 (t = 0, p = 1), below about 1e-157 (t too large, then infinite with p = 0). Welch: spreads above about 1e77 or below about 2e-81
+  (NaN for the degrees of freedom and p); between 2e-81 and 6e-79 the degrees of freedom and p are wrong without a sign of it.
 
 ## Reproduction
 
@@ -47,6 +48,7 @@ times 1e160, Welch: t = -0.0, df = NaN, p = NaN
 |---|---|---|---|
 | 1e160, Student | -0, 1 | -3, 0.01707168123378265 | -0, 1 (also wrong) |
 | 1e-200, Student | -inf, 0 | -3, 0.01707168123378265 | -inf, 0 (also wrong) |
+| 1e-80, Welch | -3, 0.016994615953530277 (df 8.0317) | -3, 0.01707168123378265 (df 8) | -3, 0.016994615953530166 (also wrong) |
 | 1e90, Welch | -3.0000000000000004, NaN | -3, 0.01707168123378265 | -3.0000000000000004, 0.20483276469913342 (also wrong) |
 
 t does not change when both samples are multiplied by a constant. The second route is the plain double evaluation of the
@@ -65,5 +67,7 @@ dataset's tests, which divides the samples by a power of two first and is right 
   `T_TEST_SIZE` in `crates/check-anofox-statistics/src/expected.rs`. SciPy fails the same 10.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9803, 1,000 pairs of size 10^U(-220, 220). Student: right (to 1e-9) from 1e-156.8 to 1e152.2; t infinite and p = 0 in 73 (below
   1e-161.9), t = 0 and p = 1 in 74 (above 1e153.8), 5 others off in between. Welch: right from 1e-77.5 to 1e77.4; NaN in 319 (below 1e-81.3, above 1e77.2), 1 other off.
+- Added in part 124: between the sizes where Welch's test is right and where it gives NaN lies a window, spreads from about 2e-81 to 6e-79, in which the squared variances are subnormal and keep a few bits only. Scratch scan (not committed, rule 6; xorshift64, seed 12402): 20,000 pairs
+  of 3 to 32 values, size 10^U(-82, -76), of which 4,635 of the 14,070 with a value have a p more than 1e-6 off, by up to 122% of it. mpmath computes the new row of the table with 50 and with 100 digits.
 - Gap-map row `scipy.stats.ttest_ind`.
 - No patch is written here; nothing was sent to the crate's authors.

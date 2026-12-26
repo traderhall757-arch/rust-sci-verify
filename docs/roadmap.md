@@ -207,9 +207,9 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
 - **123** (done): the statrs patch, the small fixes: the multivariate normal density
   (137, 211), the variance of Student's t (212), `geometric_mean` (118),
   `skewness` (102); all 97 points pass. One combined patch in ten parts, still held (rule 8)
-- **124:** the grades of findings that need extreme numbers (question 10): "medium"
-  at most where only numbers beyond 1e150 or below 1e-150 are affected. The points
-  still count as wrong; the grades and the gap scores change
+- **124** (done): the grades of findings that need extreme numbers (question 10): "medium"
+  at most where only numbers beyond 1e150 or below 1e-150 are affected. 16 findings
+  regraded, 10 close calls kept; the points still count as wrong; gap total 917.6 to 906.6
 - **125:** a check crate for splinify (question 13), outside the normal build, with
   a CI check of its own, the only one that installs gfortran
 

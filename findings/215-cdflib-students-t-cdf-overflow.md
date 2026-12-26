@@ -1,7 +1,8 @@
 # 215: cdflib StudentsT::cdf and ccdf return 0 when the square of t overflows
 
 - **Crate / version:** cdflib 0.4.4 (`StudentsT::cdf`, `StudentsT::ccdf`)
-- **Severity:** high (silently wrong: 0 instead of 4e-31), but only for |t| above 1.34e154
+- **Severity:** medium (silently wrong: 0 instead of 4e-31), but only for |t| above 1.34e154
+  Was high until part 124 (2026-12-26): |t| above 1.34e154 is needed. 17,000 values of |t| from 1e6 to 1e150 with df from 0.01 to 10 (part 124) are right to 2e-11 (rule in [README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** |t| above about 1.34e154 with df small enough that the tail is not 0 there: below about 2.1. Right for every smaller |t|.
 
