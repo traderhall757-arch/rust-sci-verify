@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`StudentsT::pdf`, `StudentsT::ln_pdf`)
 - **Severity:** low (inaccuracy: up to 2.2e-7 relative just below df = 1e8, where the crate switches to the normal density, finding 083)
-- **Status:** approved (Claude, checklist complete, 2026-12-23)
+- **Status:** approved (Claude, checklist complete, 2026-12-23). Fixed in `crates/statrs-fix` by [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch) (part 122, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** df from about 30 (`ln_pdf`) or 44 (`pdf`) up to 1e8, at every x. The worst errors of the scan below per decade of df, `pdf` / `ln_pdf`: 6.3e-13 / 3.0e-13 for 100 to 1e3, 7.8e-12 / 2.3e-12 to 1e4, 9.5e-11 / 3.5e-11 to 1e5, 1.2e-9 / 5.1e-10 to 1e6, 1.1e-8 / 5.9e-9 to 1e7, 2.2e-7 / 4.3e-8 to 1e8.
 
 ## Reproduction
@@ -41,6 +41,14 @@ df=1e7 x=5: pdf = 1.4867408748860665e-6, ln_pdf = -1.341892416183171e1
 SciPy 1.18.1 loses up to 2.1e-12 at df = 1e4 (its `poch`); there the second opinion is the
 second mpmath route (`_mp_t_pdf`, a power and mpmath's beta function).
 
+## Fix
+
+Part 122 (2026-12-26), [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch), the same change as for finding 083: the ratio of the two gamma functions comes from the patched `beta(v / 2, 1 / 2)`, which subtracts no logarithms, and the power from `ln_1p`. The rounding errors
+of k^2, of its quotient by v and of v + 1, which the exponent magnifies by up to 745, are put back.
+
+- **Datasets:** all 103 points of `t_pdf` and 134 of `t_logpdf` pass.
+- **Off the grid** (finding 083, "Fix"): for df from 1e3 to 1e20 the worst errors are 6.8e-14 (`pdf`) and 4.8e-16 (`ln_pdf`).
+
 ## Notes
 
 - Root cause: `src/distribution/students_t.rs:409-410` and `:438-441` subtract
@@ -56,4 +64,4 @@ second mpmath route (`_mp_t_pdf`, a power and mpmath's beta function).
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance and the repository's error metric): seed 9506, df = 10^U(0, 8), x U(-20, 20): `pdf` fails 959 of 1,500, `ln_pdf`
   712; none below df = 44, none by more than 1e-6.
 - Gap-map rows `scipy.stats.t.pdf` and `scipy.stats.t.logpdf` (with finding 083).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

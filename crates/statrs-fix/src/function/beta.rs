@@ -343,7 +343,7 @@ fn beta_power_terms(a: f64, b: f64, x: f64, y: f64) -> f64 {
 
 /// `R(a) R(b) / R(a + b)` of `beta_power_terms`.
 #[rustfmt::skip]
-fn beta_power_scale(a: f64, b: f64) -> f64 {
+pub(crate) fn beta_power_scale(a: f64, b: f64) -> f64 {
     let (c, _) = sum_and_error(a, b);
     // R(b) / R(c) first: for tiny a and b, R(a) R(b) alone could underflow.
     gamma::rgamma_scaled(a) * (gamma::rgamma_scaled(b) / gamma::rgamma_scaled(c))

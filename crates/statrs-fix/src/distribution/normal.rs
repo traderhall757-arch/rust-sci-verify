@@ -1,7 +1,9 @@
-//! The normal distribution's cdf and sf on the patched `erfc` (finding 009).
+//! The normal distribution's cdf and sf on the patched `erfc` (finding 009), and
+//! its density, unchanged, for Student's t with infinite degrees of freedom.
 
 use crate::function::erf;
 use core::f64::consts as f64_consts;
+use statrs::consts;
 use statrs::distribution::{ContinuousCDF, NormalError};
 use statrs::statistics::{Max, Min};
 
@@ -83,4 +85,22 @@ impl core::default::Default for Normal {
     fn default() -> Self {
         Self::standard()
     }
+}
+
+// Part 122 of the project (patch 0003); at the end of the file, so that the line numbers in
+// `.cargo/mutants.toml` stay.
+
+/// The density of the normal distribution with mean `mean` and standard
+/// deviation `std_dev` at `x`, without checking the parameters.
+#[rustfmt::skip]
+pub fn pdf_unchecked(x: f64, mean: f64, std_dev: f64) -> f64 {
+    let d = (x - mean) / std_dev;
+    (-0.5 * d * d).exp() / (consts::SQRT_2PI * std_dev)
+}
+
+/// The logarithm of `pdf_unchecked`.
+#[rustfmt::skip]
+pub fn ln_pdf_unchecked(x: f64, mean: f64, std_dev: f64) -> f64 {
+    let d = (x - mean) / std_dev;
+    (-0.5 * d * d) - consts::LN_SQRT_2PI - std_dev.ln()
 }

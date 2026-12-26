@@ -5,7 +5,7 @@ use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
 // statrs's `DiscreteCDF` for the statrs originals; the fix crate's own
 // `DiscreteCDF` (whose default `inverse_cdf` patch 0005 replaces) for its
 // discrete distributions.
-use statrs::distribution::{ContinuousCDF, Discrete as _, DiscreteCDF as _};
+use statrs::distribution::{Continuous as _, ContinuousCDF, Discrete as _, DiscreteCDF as _};
 use statrs_fix::distribution::{
     Bernoulli, Beta, Binomial, Chi, ChiSquared, DiscreteCDF, DiscreteUniform, Erlang,
     FisherSnedecor, Gamma, Hypergeometric, InverseGamma, LogNormal, NegativeBinomial, Normal,
@@ -96,7 +96,7 @@ fn chi_squared(a: f64) -> ChiSquared {
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "`a` is a whole number from 1 to 1e6 (`integer_shapes`)"
+    reason = "`a` is a whole number from 1 to 1e15 (`integer_shapes`)"
 )]
 fn erlang(a: f64) -> Erlang {
     Erlang::new(a as u64, 1.0).expect("valid parameters")
@@ -226,7 +226,12 @@ fn integer_shapes(name: &str) -> Dataset {
     data.header.points = data.points.len();
     data.header.grid = format!(
         "the whole-number shapes of the {name} grid (a = 1, 2, 3, 5, 10, 20, 50, 100, 1e3, \
-         1e4, 1e5, 1e6), {} of its points. The full grid: {}",
+         1e4, 1e5, 1e6{}), {} of its points. The full grid: {}",
+        if name == "gamma_pdf" {
+            "; for the density also 143, 144, 150, 160, 161, 200, 1e8, 1e10, 1e15"
+        } else {
+            ""
+        },
         data.points.len(),
         data.header.grid
     );
@@ -1068,6 +1073,62 @@ fn statrs_fix_matches_reference() {
                     .map_or_else(|| Outcome::Error("None".into()), Outcome::scalar)
             })
         }),
+        // Part 122 (patch 0003): the densities, and the normal density that
+        // Student's t takes for infinite degrees of freedom.
+        Check {
+            function: "statrs_fix::distribution::Gamma::pdf",
+            dataset: "gamma_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(gamma_dist(p.scalar("a")).pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Erlang::pdf",
+            dataset: "gamma_pdf",
+            expected: &[],
+        }
+        .run_on(integer_shapes("gamma_pdf"), |p| {
+            dog.time(|| Outcome::scalar(erlang(p.scalar("a")).pdf(p.scalar("x"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::ChiSquared::pdf",
+            dataset: "chi2_pdf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(chi_squared(0.5 * p.scalar("df")).pdf(p.scalar("x"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::StudentsT::pdf",
+            dataset: "t_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(students_t(p.scalar("df")).pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::StudentsT::ln_pdf",
+            dataset: "t_logpdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(students_t(p.scalar("df")).ln_pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Beta::pdf",
+            dataset: "beta_pdf",
+            expected: &[],
+        }
+        .run(|p| {
+            dog.time(|| Outcome::scalar(beta_dist(p.scalar("a"), p.scalar("b")).pdf(p.scalar("x"))))
+        }),
+        Check {
+            function: "statrs_fix::distribution::normal::pdf_unchecked",
+            dataset: "norm_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(normal::pdf_unchecked(p.scalar("x"), 0.0, 1.0)))),
+        Check {
+            function: "statrs_fix::distribution::normal::ln_pdf_unchecked",
+            dataset: "norm_logpdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(normal::ln_pdf_unchecked(p.scalar("x"), 0.0, 1.0)))),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -1090,7 +1151,8 @@ fn statrs_fix_matches_reference() {
         // Part 121: ln_beta (its worst point is where ln B is 0.0024), beta,
         // binomial, logistic, logit, ln_gamma and the hypergeometric pmf.
         8e-14, 3e-15, 7e-16, 3e-16, 3e-16, 3e-14, 1e-15, // Their `checked_` forms.
-        8e-14, 3e-15, 3e-16,
+        8e-14, 3e-15, 3e-16, // Part 122: the densities.
+        7e-14, 7e-14, 2e-13, 8e-14, 2e-15, 6e-14, 6e-14, 3e-16,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -2909,5 +2971,397 @@ fn ln_gamma_logistic_logit_beyond_the_grid() {
             got.to_bits().abs_diff(f64::to_bits(want)) <= 1,
             "{got:e}, not {want:e}"
         );
+    }
+}
+
+/// The densities (patch 0003) beyond the reference grid: other rates, locations
+/// and scales, parameters from 5e-324 to 1e308, results that are subnormal,
+/// factors and exponents that underflow or overflow alone, and shapes above
+/// 2^53, where the shape less 1 is no `f64`. Chosen so that every rounding error the
+/// code puts back shows in one of them. True values from the routes of
+/// `gamma_pdf`, `t_pdf` and `beta_pdf` (mpmath at 60 digits and more), density and
+/// logarithm.
+#[test]
+fn densities_beyond_the_grid() {
+    let dog = Watchdog::start("densities_beyond_the_grid");
+    let check = |label: String, density: &dyn Fn() -> (f64, f64), pdf: f64, ln_pdf: f64| {
+        let (p, l) = dog.time(density);
+        // Relative to the smallest normal double below it (conventions.md).
+        let error = (p - pdf).abs() / pdf.max(f64::MIN_POSITIVE);
+        assert!(error <= 4e-15, "{label}: pdf {p:e}, not {pdf:e}");
+        assert!(
+            (l - ln_pdf).abs() <= 1.2e-15 * ln_pdf.abs(),
+            "{label}: ln_pdf {l:e}, not {ln_pdf:e}"
+        );
+    };
+    for (shape, rate, x, pdf, ln_pdf) in [
+        (
+            0.14610211165470505,
+            1.0,
+            1.64e-321,
+            1.2937537442502716e+273,
+            628.8632782595083,
+        ),
+        (
+            0.8468315598505843,
+            1.0,
+            2.465668820811677e-191,
+            1.4049630542793078e+29,
+            67.11497870338067,
+        ),
+        (
+            1.075625038388861,
+            1.837075850037501e-30,
+            4.6568349363290396e-281,
+            6.795567979618945e-54,
+            -122.42332438969241,
+        ),
+        (
+            1.3220516225598777,
+            1.400173550284378e-98,
+            2.599421591804032e-283,
+            4.717204469411427e-221,
+            -507.3200892009796,
+        ),
+        (
+            0.09870587349591016,
+            1.0,
+            4.50012387277e-313,
+            3.4046922000212563e+280,
+            645.9489805773787,
+        ),
+        (
+            0.7310921460500286,
+            3.806380289090956,
+            61.39018033634008,
+            2.3050649669986055e-102,
+            -234.0285706240924,
+        ),
+        (
+            9.65035075475699e+307,
+            0.5,
+            9.65035075475699e+307,
+            0.0,
+            -1.8639380396958526e+307,
+        ),
+        (
+            9.475365119703656e+307,
+            0.5,
+            9.475365119703656e+307,
+            0.0,
+            -1.8301400576468097e+307,
+        ),
+        (3e-200, 2e-200, 1e-150, 3e-50, -114.03064236103417),
+        (
+            0.0641260985248314,
+            55.2029612691005,
+            9.116311095949102,
+            3.0030715139599823e-221,
+            -507.77166994879394,
+        ),
+        (
+            8.147142815651301e-157,
+            6.396244180254098e-291,
+            9.300932387944116e-79,
+            8.759490420779363e-79,
+            -179.7340846144172,
+        ),
+        (
+            1.0,
+            1e+200,
+            8e-198,
+            3.6678745841780325e-148,
+            -339.4829814011908,
+        ),
+        (
+            1.47563677568498e+271,
+            3.279891761581528e+69,
+            7.503024935514606e+237,
+            0.0,
+            -2.460910967293513e+307,
+        ),
+        (
+            1.0,
+            1.5,
+            2.043065085821226,
+            0.07000892671077574,
+            -2.659132520623675,
+        ),
+    ] {
+        let d = Gamma::new(shape, rate).expect("valid parameters");
+        let label = format!("Gamma({shape:e}, {rate:e}) at {x:e}");
+        check(label, &|| (d.pdf(x), d.ln_pdf(x)), pdf, ln_pdf);
+    }
+    for (freedom, location, scale, x, pdf, ln_pdf) in [
+        (
+            2.7248708789156355e+17,
+            0.0,
+            1.0,
+            -37.55885483082089,
+            1.8981826237973136e-307,
+            -706.2527266345418,
+        ),
+        (
+            1.1851286649254658,
+            0.0,
+            1.0061057264947542e-208,
+            1.4383056273187975e+34,
+            2.87e-322,
+            -740.387110561232,
+        ),
+        (
+            236900.4828414306,
+            -3.7254361080325236,
+            0.3835706113529796,
+            5.321986595630406,
+            2.2144471301956914e-121,
+            -277.8177934825588,
+        ),
+        (
+            7.069306689002327e-175,
+            0.0,
+            1.0,
+            6.7574947498347125e+199,
+            0.0,
+            -861.8148617712526,
+        ),
+        (
+            110.23242030924641,
+            -6.945389959238039,
+            0.0016903479123976904,
+            -21.293069356366402,
+            8.84e-322,
+            -739.2521601801691,
+        ),
+        (
+            2.5e-323,
+            0.0,
+            1.0,
+            2.613760399007349e-08,
+            4.72562106e-316,
+            -726.0638903958852,
+        ),
+        (
+            9686153678042950.0,
+            0.0,
+            1.0,
+            -13.67701354803561,
+            9.576245222624851e-42,
+            -94.4492883297786,
+        ),
+        (1e+300, 0.0, 1.0, 1e+155, 0.0, -1.151292546502023e+301),
+        (
+            78.96540534832229,
+            0.0,
+            1.0,
+            9.34307605648462,
+            4.6908461331615224e-14,
+            -30.690578323542816,
+        ),
+        (
+            79.04106970849844,
+            0.0,
+            1.0,
+            8.855786187131848,
+            4.1689642247985586e-13,
+            -28.505938591303604,
+        ),
+        (
+            4.106287948761321,
+            0.0,
+            9e-322,
+            1.324506887627548e-13,
+            0.0,
+            -2881.47449601053,
+        ),
+    ] {
+        let d = StudentsT::new(location, scale, freedom).expect("valid parameters");
+        let label = format!("StudentsT({location:e}, {scale:e}, {freedom:e}) at {x:e}");
+        check(label, &|| (d.pdf(x), d.ln_pdf(x)), pdf, ln_pdf);
+    }
+    for (a, b, x, pdf, ln_pdf) in [
+        (
+            1.0709691864971793e+18,
+            6027185198113999.0,
+            0.9944037071365619,
+            2.9292000241347894e-123,
+            -282.1432370818235,
+        ),
+        (
+            2.4380087243455024e+17,
+            5753194497891483.0,
+            0.976946091603061,
+            3.483504904774161e-162,
+            -371.7707461215466,
+        ),
+        (
+            0.3023452714125567,
+            3.8543222765872947e+21,
+            1.2904251723550625e-25,
+            2.61795466084404e+23,
+            53.921850487959404,
+        ),
+        (
+            0.016264110108702032,
+            2.6550164469806227e+26,
+            1.1701500063449334e-30,
+            1.2296676077604124e+28,
+            64.67912649910369,
+        ),
+        (
+            1.3741053776974446,
+            1078.009769419693,
+            0.47404297898308995,
+            3.612228501575621e-297,
+            -682.5834477238905,
+        ),
+        (
+            8.891090854670244,
+            0.0017885967306912568,
+            0.9999999999999986,
+            1171426448181.0627,
+            27.78924330861344,
+        ),
+        (
+            3608488.254547955,
+            4804209.547097683,
+            0.4323461955880379,
+            4.215598918277365e-84,
+            -191.97835613802215,
+        ),
+        (1.0, 1.0, 0.3, 1.0, 0.0),
+        (
+            5.3827952184e-314,
+            1.7e-322,
+            0.44912661035962254,
+            6.77e-322,
+            -739.5170106727796,
+        ),
+        (
+            8.8e-322,
+            0.7883723062644089,
+            0.10793018379837538,
+            8.35e-321,
+            -737.0078474787113,
+        ),
+        (
+            0.461487135835712,
+            7.945471927869662,
+            0.9999996049712224,
+            4.477962116311901e-45,
+            -102.11716112654842,
+        ),
+        (
+            0.07755329911329087,
+            2355781234.369788,
+            6.322471061353257e-184,
+            4.219177443998103e+168,
+            388.27393581356466,
+        ),
+        (
+            3.509715664251268,
+            0.3524044569622434,
+            0.9999999999998903,
+            147170667.47684038,
+            18.80710347454375,
+        ),
+        (
+            2.1187012046824963e+214,
+            6138.03170079707,
+            0.4241762134415158,
+            0.0,
+            -1.8170115271141217e+214,
+        ),
+        (
+            1.870066267004712e+233,
+            2558914.218185033,
+            0.27546618684534563,
+            0.0,
+            -2.411058469882624e+233,
+        ),
+    ] {
+        let d = beta_dist(a, b);
+        let label = format!("Beta({a:e}, {b:e}) at {x:e}");
+        check(label, &|| (d.pdf(x), d.ln_pdf(x)), pdf, ln_pdf);
+    }
+    // The logarithms of the distributions that call `Gamma`.
+    for (got, want) in [
+        (chi_squared(25.0).ln_pdf(1500.0), -646.5961196219437),
+        (erlang(3.0).ln_pdf(2.0), -1.3068528194400546),
+    ] {
+        assert!(
+            f64::abs(got - want) <= 1.2e-15 * f64::abs(want),
+            "{got:e}, not {want:e}"
+        );
+    }
+}
+
+/// The densities (patch 0003) at and outside the ends of the support, and for
+/// infinite and NaN arguments: exact, and never a NaN where there is a limit.
+#[test]
+fn densities_at_the_ends() {
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+    let gamma = |shape, rate, x| {
+        let d = Gamma::new(shape, rate).expect("valid parameters");
+        (d.pdf(x), d.ln_pdf(x))
+    };
+    let t = |freedom, location, x| {
+        let d = StudentsT::new(location, 1.0, freedom).expect("valid parameters");
+        (d.pdf(x), d.ln_pdf(x))
+    };
+    let beta = |a, b, x| {
+        let d = beta_dist(a, b);
+        (d.pdf(x), d.ln_pdf(x))
+    };
+    for (label, got, want) in [
+        ("gamma below 0", gamma(2.0, 3.0, -1.0), (0.0, -inf)),
+        ("gamma at -inf", gamma(2.0, 3.0, -inf), (0.0, -inf)),
+        ("gamma at 0, a < 1", gamma(0.5, 3.0, 0.0), (inf, inf)),
+        ("gamma at 0, a = 1", gamma(1.0, 1.0, 0.0), (1.0, 0.0)),
+        (
+            "gamma at -0, a = 1",
+            gamma(1.0, 2.0, -0.0),
+            (2.0, 2f64.ln()),
+        ),
+        ("gamma at 0, a > 1", gamma(1.5, 3.0, 0.0), (0.0, -inf)),
+        ("gamma at inf", gamma(0.5, 3.0, inf), (0.0, -inf)),
+        ("gamma, rate x = inf", gamma(1.0, 1e10, 1e300), (0.0, -inf)),
+        ("gamma, a = inf", gamma(inf, 1.0, 1.0), (nan, nan)),
+        ("gamma, rate = inf", gamma(2.0, inf, 1.0), (nan, nan)),
+        ("gamma at NaN", gamma(2.0, 1.0, nan), (nan, nan)),
+        ("t at inf", t(5.0, 0.0, inf), (0.0, -inf)),
+        ("t at -inf", t(inf, 0.0, -inf), (0.0, -inf)),
+        ("t at NaN", t(5.0, 0.0, nan), (nan, nan)),
+        ("t, location = -inf", t(5.0, -inf, 1.0), (0.0, -inf)),
+        // The logarithm is finite, but x - location is not.
+        ("t, x - location = inf", t(5.0, -1e308, 1e308), (0.0, -inf)),
+        ("beta below 0", beta(2.0, 3.0, -1.0), (0.0, -inf)),
+        ("beta above 1", beta(2.0, 3.0, 2.0), (0.0, -inf)),
+        ("beta at NaN", beta(2.0, 3.0, nan), (0.0, -inf)),
+        ("beta at 0, a < 1", beta(0.5, 3.0, 0.0), (inf, inf)),
+        ("beta at 0, a = 1", beta(1.0, 3.0, 0.0), (3.0, 3f64.ln())),
+        ("beta at 0, a > 1", beta(2.0, 0.5, 0.0), (0.0, -inf)),
+        ("beta at 1, b < 1", beta(3.0, 0.5, 1.0), (inf, inf)),
+        ("beta at 1, b = 1", beta(3.0, 1.0, 1.0), (3.0, 3f64.ln())),
+        ("beta at 1, b > 1", beta(0.5, 2.0, 1.0), (0.0, -inf)),
+        ("beta, a = b = 1", beta(1.0, 1.0, 0.0), (1.0, 0.0)),
+        ("beta, a + b = inf", beta(1e308, 1e308, 0.5), (nan, nan)),
+    ] {
+        let same = |g: f64, w: f64| g.to_bits() == w.to_bits() || (g.is_nan() && w.is_nan());
+        assert!(
+            same(got.0, want.0) && same(got.1, want.1),
+            "{label}: {got:?}, not {want:?}"
+        );
+    }
+    // Infinite degrees of freedom: the normal density.
+    let d = StudentsT::new(0.25, 2.0, f64::INFINITY).expect("valid parameters");
+    for x in [-3.0_f64, 0.0, 1.5] {
+        let z = (x - 0.25) / 2.0;
+        let want = (-0.5 * z * z).exp() / (8.0 * std::f64::consts::PI).sqrt();
+        assert!(
+            (d.pdf(x) / want - 1.0).abs() <= 4e-16,
+            "normal density at {x}"
+        );
+        assert!((d.ln_pdf(x) - want.ln()).abs() <= 1e-15, "normal at {x}");
     }
 }

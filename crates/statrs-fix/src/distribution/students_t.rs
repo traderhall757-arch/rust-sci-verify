@@ -1,10 +1,10 @@
-//! Student's t distribution's cdf and sf on the patched `beta_reg`, with
-//! both of its arguments unrounded (finding 010), and its quantile from the
-//! patched `inv_beta_reg_odds` without cancellation (finding 011).
+//! Student's t distribution's cdf and sf on the patched `beta_reg`, both arguments unrounded (finding 010),
+//! its quantile without cancellation (011) and its density at every finite df (083, 163).
 
+use super::internal::{self, SplitDensity};
 use crate::function::beta;
 use core::f64::consts as f64_consts;
-use statrs::distribution::{ContinuousCDF, StudentsTError};
+use statrs::distribution::{Continuous, ContinuousCDF, StudentsTError};
 use statrs::function::erf;
 use statrs::statistics::{Max, Min};
 
@@ -133,5 +133,81 @@ impl Min<f64> for StudentsT {
 impl Max<f64> for StudentsT {
     fn max(&self) -> f64 {
         f64::INFINITY
+    }
+}
+
+// Part 122 of the project (patch 0003); at the end of the file, so that the line numbers in
+// `.cargo/mutants.toml` stay.
+
+/// Verified accuracy: against mpmath, for location 0 and scale 1, a relative
+/// error of at most 2e-13 for `pdf` and 1e-14 for `ln_pdf` over the whole range
+/// of `f64`; 4e-13 for `pdf` at other locations and scales.
+#[rustfmt::skip]
+impl Continuous<f64, f64> for StudentsT {
+    fn pdf(&self, x: f64) -> f64 {
+        if x.is_infinite() {
+            0.0
+        } else if self.freedom.is_infinite() {
+            super::normal::pdf_unchecked(x, self.location, self.scale)
+        } else {
+            density_split(self.freedom, x - self.location, self.scale).value()
+        }
+    }
+
+    fn ln_pdf(&self, x: f64) -> f64 {
+        if x.is_infinite() {
+            f64::NEG_INFINITY
+        } else if self.freedom.is_infinite() {
+            super::normal::ln_pdf_unchecked(x, self.location, self.scale)
+        } else {
+            density_split(self.freedom, x - self.location, self.scale).ln()
+        }
+    }
+}
+
+/// The density at the distance `d` from the location, for a finite
+/// `v = freedom`. With `k = d / scale` it is `c exp(-e) / scale`,
+///
+/// `c = 1 / (sqrt(v) B(v / 2, 1 / 2))`, `e = (v + 1) / 2 ln(1 + k^2 / v)`
+///
+/// (DLMF 5.12.1 for the ratio of the gamma functions). `beta::beta` forms
+/// `c` without the difference of `ln_gamma((v + 1) / 2)` and `ln_gamma(v / 2)`,
+/// whose rounding errors grow with `v`, and `ln_1p` keeps the digits of a
+/// small `k^2 / v`, so no switch to the normal density is needed. `e` magnifies
+/// the rounding errors of `k^2`, of its quotient and of `v + 1` by up to 745, so
+/// they are put back.
+#[rustfmt::skip]
+fn density_split(v: f64, d: f64, scale: f64) -> SplitDensity {
+    let c = if v < 1e-17 {
+        // B(v / 2, 1 / 2) is 2 / v to rounding, and can overflow.
+        0.5 * v.sqrt()
+    } else {
+        1.0 / (v.sqrt() * beta::beta(0.5 * v, 0.5))
+    };
+    let k = d / scale;
+    let k2 = k * k;
+    let (w, w_lo) = if (1e-290..=1e300).contains(&k2) {
+        let u = k2 / v;
+        let u_lo = ((-u).mul_add(v, k2) + k.mul_add(k, -k2)) / v;
+        (u.ln_1p(), u_lo / (1.0 + u))
+    } else {
+        // k^2 can overflow or lose its digits: k / sqrt(v) first.
+        let root = k.abs() / v.sqrt();
+        ((root * root).ln_1p(), 0.0)
+    };
+    let (w, w_lo) = if w.is_finite() {
+        (w, w_lo)
+    } else {
+        // ln(1 + k^2 / v) = ln(k^2 / v) to rounding.
+        (2.0 * (d.abs().ln() - scale.ln()) - v.ln(), 0.0)
+    };
+    let (n, n_lo) = internal::two_sum(v, 1.0);
+    let (h, h_lo) = (0.5 * n, 0.5 * n_lo);
+    let e = h * w;
+    let e_lo = h.mul_add(w, -e) + h_lo * w + h * w_lo;
+    SplitDensity {
+        factor: c / scale,
+        ln_factor: c.ln() - scale.ln(),
+        exponent: internal::normalize(e, e_lo),
     }
 }

@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`Gamma::pdf` for shapes up to 160, and `ChiSquared::pdf` and `Erlang::pdf`, which call it; `ln_pdf` has no such overflow)
 - **Severity:** high (silently wrong: inf at the mode of an ordinary gamma density, 0 instead of 1.54e-281; NaN where the answer is 0)
-- **Status:** approved (Claude, checklist complete, 2026-12-23); draft from the part 63 spot check (2026-12-11) until part 95 added the `gamma_pdf` and `chi2_pdf` datasets
+- **Status:** approved (Claude, checklist complete, 2026-12-23); draft from the part 63 spot check (2026-12-11) until part 95 added the `gamma_pdf` and `chi2_pdf` datasets. Fixed in `crates/statrs-fix` by [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch) (part 122, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** shapes a up to 160 (chi-squared: df = 2a up to 320), other than a = 1:
   - **inf** near the mode for a from about 133 (df from about 266), and at x of a few hundred from a of about 123, where `x^(a - 1)` overflows;
   - **NaN** in the upper tail for a > 1 (true value 0 or a small normal number), once `x^(a - 1)` overflows while `exp(-x)` underflows: x of about 1e3 at a = 150, 4e4 at a = 76, 1e300 at a = 2.5;
@@ -67,6 +67,21 @@ Gamma(0.005, 1).pdf(1e-310) = inf
 
 SciPy 1.18.1 is within the tolerance (2e-13) at every row.
 
+## Fix
+
+Part 122 (2026-12-26), [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch): for a shape a > 1 the density is `rate` times the Poisson probability of k = a - 1 at the mean t = rate x, computed in
+Loader's saddle-point form (from the paper, "Fast and Accurate Computation of Binomial Probabilities", 2000; not R's code, which is GPL):
+`rate R(k) / k exp(-D(k, t))`, R(k) = k^k e^-k / Gamma(k), with the deviance D(k, t) = k ln(k / t) + t - k carried in two doubles. For a <= 1 it is the plain formula
+with one exponential. The factor and the exponent are only multiplied at the end, so neither overflows or underflows alone. An infinite x gives 0, as
+before, and an infinite shape or rate NaN.
+
+- **Datasets** ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): all 116 points of `gamma_pdf`, 98 of `chi2_pdf` and 110 of `Erlang` pass, and so do those of finding 162. Worst errors
+  6.6e-14 (`Gamma`, `Erlang`) and 1.5e-13 (`ChiSquared`, at df = 0.1, x = 5e-324).
+- **Off the grid:** 105,000 random points (Python `random.Random(seed + i)`, seeds 12201 to 12204, one stream for each of 14 regions: ordinary shapes, the mode from shape 100 to 160, shapes to 1.8e308, tiny and subnormal x, shapes
+  within 1e-15 of 1, rates from 1e-300 to 1e300, chi-squared and Erlang). None beyond 2e-13, worst 1.6e-13 (subnormal x); `ln_pdf` within 3.6e-14, or 2.0e-14 absolute where the density is close to 1. The released crate is beyond 2e-13 at
+  46,286 of them.
+- **Speed:** 74 ns a call instead of 42 for shapes 0.1 to 100, 58 instead of 26 for 200 to 1e6 (`ln_pdf` 66 instead of 24 and 52 instead of 20), `ChiSquared` 96 instead of 59; shape 1 takes 13 instead of 5.
+
 ## Notes
 
 - Root cause: `src/distribution/gamma.rs:369` computes
@@ -95,6 +110,6 @@ SciPy 1.18.1 is within the tolerance (2e-13) at every row.
   Where `exp(-x)` is subnormal (x from 708; chi-squared 1416) but not yet 0, the product keeps
   only its few digits: chi-squared(6.98) at x = 1476 is 6.578653643e-315 instead of
   6.575927927e-315.
-- Gap-map rows `scipy.stats.chi2.pdf` and `scipy.stats.gamma.pdf`. The Milestone 7 fix crate
-  (`crates/statrs-fix`) does not cover the densities.
-- No patch is written here; nothing was sent to the crate's authors.
+- Gap-map rows `scipy.stats.chi2.pdf` and `scipy.stats.gamma.pdf`. The Milestone 7 patch does
+  not cover the densities; part 122's does.
+- Nothing was sent to the crate's authors.

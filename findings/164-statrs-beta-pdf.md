@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`Beta::pdf` where a or b is above 80, through `Beta::ln_pdf`)
 - **Severity:** high (silently wrong: 3.2e-5 off at a = b = 1e10, 100% and more from about 1e14); for shapes up to 1e5 only an inaccuracy of at most 8e-10
-- **Status:** approved (Claude, checklist complete, 2026-12-23)
+- **Status:** approved (Claude, checklist complete, 2026-12-23). Fixed in `crates/statrs-fix` by [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch) (part 122, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** every x with max(a, b) above 80, with an error of roughly m log(m) 2^-53 for m = max(a, b). The scans below give up to 1.3e-12 for m up to 1e3, 4.0e-11 up to 1e4, 2.7e-10 up to 1e5, 2.4e-8 up to 1e7, 6.7e-6 up to 1e9, 3.7e-4 up to 1e11, 4.4% up to 1e13 and any value above 1e14.
 
 ## Reproduction
@@ -39,6 +39,19 @@ SciPy 1.18.1 (Boost) agrees with mpmath within the tolerance at every row. So do
 product x^(a - 1) (1 - x)^(b - 1) / B(a, b) with mpmath's beta function, tested at every grid
 point, and exact rational arithmetic for whole shapes with a + b up to 200.
 
+## Fix
+
+Part 122 (2026-12-26), [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch): for both shapes above 1 the density is a + b - 1 times the binomial probability of k = a - 1 in n = a + b - 2 trials, in Loader's saddle-point form for real arguments (from the paper of 2000, not
+R's code, which is GPL), with n x and n (1 - x) formed in two doubles. With a shape of at most 1 it is the plain formula in logarithms with the patched `beta` (finding 139), where nothing large
+cancels. `ln_pdf` has the same form, so its own copy of finding 115's cancellation is gone.
+
+- **Dataset** ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): all 432 points of `beta_pdf` pass. Worst error 5.2e-14.
+- **Off the grid:** 90,000 random points (seeds 12201 to 12204, 12 regions: shapes 0.1 to 100, to 1e5, 1e5 to 1e16, to 1e300, one small and one huge, both tiny, both next to 1, x from 5e-324 and up to 1 - 2^-53). With shapes up to 1e30 none is beyond
+  2e-13 (worst 9.9e-14; `ln_pdf` 5.7e-14, or 2.7e-14 absolute where the density is close to 1). Above, the doubles next to x are standard deviations apart; where x lies close to the mean all the same, the error grows like the square root of the shapes, to 1.4e-11 at
+  about 1e38 (83 points beyond 2e-13). The released crate is beyond 2e-13 at 47,472.
+- **Limit:** NaN where a + b overflows, as before.
+- **Speed:** 164 ns a call instead of 75 for shapes 0.1 to 60, 125 instead of 53 for 100 to 1e5; `ln_pdf` 157 instead of 57 and 117 instead of 48.
+
 ## Notes
 
 - Root cause: `src/distribution/beta.rs:369-370` switches to `ln_pdf(x).exp()` when a shape is
@@ -56,4 +69,4 @@ point, and exact rational arithmetic for whole shapes with a + b up to 200.
   direct product of three gamma values). Seed 9515, a, b = 10^U(5, 16), within 5: all 600 fail,
   528 by more than 1e-6, worst a factor of 5e40.
 - Gap-map row `scipy.stats.beta.pdf`, until part 95 scored under finding 115's note.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
