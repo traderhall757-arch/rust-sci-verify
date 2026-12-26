@@ -6,7 +6,7 @@
 - **Severity:** high (silently wrong answers: for the weights (1e308, 1e308)
   `pmf(0)` and `cdf(0)` are 0 instead of 0.5 and `sf(0)` is 1; for (1, 1e-20)
   `sf(0)` is 0 instead of 1e-20), plus NaN for `cdf` and `sf`
-- **Status:** approved (Claude, checklist complete, 2026-12-05)
+- **Status:** approved (Claude, checklist complete, 2026-12-05). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 5 of 168 points of `reference/data/categorical_pmf.jsonl`,
   12 of 168 of `categorical_logpmf.jsonl`, 5 of 168 of `categorical_cdf.jsonl`
   and 14 of 168 of `categorical_sf.jsonl` (tolerance 1e-13 each). The exact
@@ -161,3 +161,11 @@ appears.
 | `Categorical` | the cdf never decreases | 4 | `PROPERTIES_CATEGORICAL` |
 | `Categorical` | the cdf equals the running sum of the pmf | 6 | `PROPERTIES_CATEGORICAL` |
 | `Categorical` | the pmf sums to 1 | 2 | `PROPERTIES_CATEGORICAL` |
+
+## Fix
+
+Part 127 (2026-12-26), part 13 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). Cause 1: the weights are scaled by a power of 2 where their sum needs it (`internal::total_weight`), and every sum keeps its rounding error. Cause 2: the sum after each category is stored too, so `sf` is no difference. Cause 3: `ln_pmf` takes the logarithm of what is missing where the probability is above 1/2, and a stored logarithm where it is no normal number. `new` refuses an infinite weight, with which every probability was 0 or NaN. No signature changes.
+
+- **On the data:** all 5 `pmf`, 12 `ln_pmf`, 5 `cdf` and 14 `sf` points pass, worst 1.9e-16.
+- **Off the grid** (seeds 12701, 12702, 12704 and 12705; the release beside it), with weights of all sizes: none of 32,000 values of each is beyond the limits, worst 3.5e-16; the release misses them at 95, 3,475, 120 and 3,456. The third seed first found three values of `ln_pmf` (one here, two in `Multinomial`) that were -inf for a subnormal weight beside weights whose sum overflows; the scale is now applied after the square root that `internal::weight_ratio` stores, and the unit tests hold the case.
+- **Speed:** `new` 98 ns instead of 38 for 4 weights and 15 us instead of 5.6 for 1,000; `ln_pmf` 6 ns instead of 5; the rest is the same.

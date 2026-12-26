@@ -5,7 +5,7 @@
 - **Severity:** high (silently wrong answers at every p strictly between 0
   and 1: about 5 digits at best, inf or -inf where the true answer is
   finite, and an endless loop where -inf values carry more than p)
-- **Status:** approved (Claude, checklist complete, 2026-12-06)
+- **Status:** approved (Claude, checklist complete, 2026-12-06). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 453 of 503 points of
   `reference/data/empirical_ppf.jsonl` (tolerance 0): every point with
   0 < p < 1, except the 9 where the true quantile is +inf and statrs
@@ -185,3 +185,12 @@ appears.
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
 | `Empirical` | `inverse_cdf(cdf(x))` round trip | 140 | `PROPERTIES_EMPIRICAL` |
+
+## Fix
+
+Part 127 (2026-12-26), part 13 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). `inverse_cdf` walks the sorted data and returns the first value whose cdf reaches p, so it is always a data point and always returns. The random draws used the same bisection and are data points now. No signature changes.
+
+- **On the data:** all 453 points pass, exactly. The round trips pass too.
+- **Off the grid** (seeds 12701, 12702, 12704 and 12705; the release beside it), samples of up to 20 values with infinities: none of 29,641 quantiles is wrong; the release is wrong at 23,654 (samples with an infinite value were not given to it, because it may not return).
+- **Speed:** 10 ns instead of 245 for 4 values, 1.4 us instead of 20 for 1,000.
+- **Changed in kind:** a p outside [0, 1] panics, as in the other quantiles.

@@ -1,9 +1,9 @@
 //! Items of statrs 0.19.1 with the fix in `fixes/statrs/` applied
 //! (`0001-Fix-wrong-answers-in-special-functions-distributions.patch`, one
-//! patch in twelve parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
+//! patch in thirteen parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
 //! project, kept in git history at `07120f4`, and part N below was patch 000N, as some
 //! comments still call it; parts 8 and 9 were patches 0002 and 0003 on top of the
-//! first until part 123, at `508c000`, and part 10 is what part 123 added, parts 11 and 12 what part 126 added), so the
+//! first until part 123, at `508c000`, and part 10 is what part 123 added, parts 11 and 12 what part 126 added, part 13 what part 127 added), so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/004-statrs-erfc.md`, `findings/009-statrs-normal.md`,
 //! `findings/010-statrs-students-t.md`, `findings/011-statrs-students-t-inverse-cdf.md`, `findings/012-statrs-gamma-cdf.md`,
@@ -25,7 +25,8 @@
 //! `findings/211-statrs-multivariate-normal-three-variables.md` and
 //! `findings/212-statrs-students-t-variance.md`; for part 11 findings 023, 025, 036 to 038,
 //! 040 to 049, 073 to 076 and 117 (`findings/NNN-statrs-*.md`), the rest of 035, and 079; for
-//! part 12 findings 279 to 286.
+//! part 12 findings 279 to 286; for part 13 findings 052, 065, 068, 069, 071, 072, 077, 078, 080,
+//! 081 and the rest of 070.
 //!
 //! Part 1 changes `erf_impl`'s interval constants (`erf` and `erfc`),
 //! `digamma`, the p-values of `ttest_onesample`, `chisquare` and
@@ -107,15 +108,27 @@
 //! `MultivariateStudent` a `variance` that neither overflows nor is NaN for infinite degrees of
 //! freedom, and `harmonic_mean` a compensated, scaled sum. `Dirichlet`'s constructors are copied unchanged.
 //!
+//! Part 13 gives `Poisson`, `Geometric`, `NegativeBinomial`, `Hypergeometric`, `DiscreteUniform`,
+//! `Categorical` and `Multinomial` a new `pmf` and `ln_pmf`: the form of part 7 with the counts and their
+//! means in two doubles (the private `count_deviance`, `split_count` and `stirling_term` of
+//! `distribution::internal`), for the hypergeometric distribution from the four counts of the 2 x 2 table
+//! (`Table`). `Hypergeometric` gets a `cdf` and `sf` that sum from x away from the mode, `Categorical`
+//! an `sf` and `inverse_cdf` from stored upper sums, and `Empirical` an `inverse_cdf` that returns data
+//! points. The weights of `Categorical` and `Multinomial` are scaled where their sum overflows
+//! (`total_weight`, `weight_ratio`). `DiscreteCDF::try_inverse_cdf` is new: the quantile, or an
+//! `InverseCdfError` where `inverse_cdf` saturates or panics (finding 069). `InverseCdfError` is this
+//! crate's own copy of statrs's enum, with the new variant. The constructors, `min` and `max`, the cdf and
+//! sf of `Geometric` and `Empirical`, and `Empirical::add` and `remove` are copied unchanged.
+//!
 //! `Normal`,
 //! `LogNormal` (their `new`, `cdf`, `sf`, `min` and `max`, and `Normal`'s
 //! `standard`, `default`, `cdf_unchecked` and `sf_unchecked`), `Gamma`,
 //! `ChiSquared`, `Erlang`, `InverseGamma`, `Chi`, `Poisson`, the other
 //! copied items of `Beta`, `StudentsT`, `FisherSnedecor`, `Binomial` and
 //! `NegativeBinomial` (their `new`, `cdf`, `sf`, `min` and `max`, and `Chi`'s
-//! `freedom`), `Hypergeometric`, `DiscreteUniform` and `Bernoulli` (their
-//! `new`, `cdf`, `sf`, `min` and `max`; `Bernoulli` calls the copied
-//! `Binomial`), `Beta`'s `inverse_cdf` and `try_inverse_cdf`, the
+//! `freedom`), `Bernoulli` (its
+//! `new`, `cdf`, `sf`, `min` and `max`, which call the copied
+//! `Binomial`), the `new`, `min` and `max` of `Hypergeometric` and `DiscreteUniform`, `Beta`'s `inverse_cdf` and `try_inverse_cdf`, the
 //! `DiscreteCDF` trait's `cdf` and `sf`, and `skewtest` are
 //! unchanged upstream code, copied because they call a patched function or
 //! distribution or because part 5 changes the trait's default. The
@@ -193,7 +206,9 @@
 //! central moments. Part 11 is written from the definitions of the distributions and identities of
 //! elementary functions, with Knuth's two-sum and fused multiply-adds for the rounding errors. Part 12's
 //! densities are Loader's form once more, from the paper, with DLMF 5.5.1 and 5.12.1 for the
-//! ratio of gamma functions. No code is copied from
+//! ratio of gamma functions. Part 13's probabilities are Loader's form for each count (the paper of
+//! 2000), not R's `dpois`, `dnbinom` and `dhyper` (GPL); its sums and quantiles are written from the
+//! definitions. No code is copied from
 //! any other library. The
 //! `prec` module is glue written here, not copied. `scripts/check_fixes.py`
 //! (CI) checks that the copies equal the patched upstream source, so the
@@ -201,16 +216,11 @@
 //!
 //! **Verified accuracy** (relative error against mpmath; reports in
 //! `reports/statrs-fix-0.1.0.md`): no reference point is crate wrong except
-//! 39 of `ln_gamma` (its poles and next to its zeros, finding 030), 188 of
-//! `Hypergeometric::pmf` where a coefficient overflows (finding 052), the 49 `skewtest` points of finding 029, the discrete quantiles at q = 5e-324 (19 points, finding
+//! 39 of `ln_gamma` (its poles and next to its zeros, finding 030), the 49 `skewtest` points of finding 029, the discrete quantiles at q = 5e-324 (21 points, finding
 //! 066: a cdf rounded to doubles reaches 5e-324 where the true cdf is
-//! still at 2.5e-324, so no search on a double cdf can place them), at
-//! q = 1 (62 points, finding 069: the true quantile is infinite) and where
-//! `Hypergeometric` (40, finding 052) and `DiscreteUniform` (14, finding
-//! 072) cdf and sf are wrong (the exact lists are in
-//! `crates/check-statrs-fix/src/expected.rs`). The hypergeometric quantile
-//! check leaves out the 27 points with a million draws, where statrs's `sf`
-//! makes each call slow (part 77 ran them once; all pass).
+//! still at 2.5e-324, so no search on a double cdf can place them) and `inverse_cdf` at
+//! q = 1 (77 points, finding 069: the true quantile is infinite, and `try_inverse_cdf` says so; the exact lists are in
+//! `crates/check-statrs-fix/src/expected.rs`).
 //! Worst errors: `erf` 2.2e-16, `erfc` 3.8e-16, `digamma` 7.8e-15, `Normal`
 //! cdf and sf 2.3e-13 (the rounding of the scaled argument near |x| = 37),
 //! `LogNormal` cdf and sf 1.2e-13, `ttest_onesample` 1.7e-12, `chisquare`
@@ -231,7 +241,7 @@
 //! quantile that is
 //! not listed exact, `beta` 2.1e-15, `ln_beta` 7.6e-14 where ln B is 0.0024
 //! and 9.9e-15 elsewhere, `binomial` 6.0e-16, `logistic` 2.2e-16, `logit`
-//! 2.6e-16, `ln_gamma` 2.9e-14 and `Hypergeometric::pmf` 9.6e-16 where they are
+//! 2.6e-16, `ln_gamma` 2.9e-14 where it is
 //! not listed, `Gamma::pdf` and `Erlang::pdf` 6.6e-14, `ChiSquared::pdf` 1.5e-13,
 //! `StudentsT::pdf` 7.1e-14 and `ln_pdf` 1.3e-15, `Beta::pdf` 5.3e-14, the unchanged
 //! normal density 5.6e-14, `MultivariateNormal::ln_pdf` 2.7e-16, and 1.6e-12 for correlations of
@@ -241,7 +251,11 @@
 //! other cdf, sf and quantile of part 11 1.1e-15 (off the grid 1.6e-14, except `Weibull`'s sf and quantile: findings 037 and 038, "Fix"),
 //! `Exp::pdf` 4.4e-16, `InverseGamma::pdf` 6.6e-14, `Chi::pdf` 1.1e-13, `FisherSnedecor::pdf` 7.3e-14,
 //! `Dirichlet::ln_pdf` 7.3e-15, `MultivariateStudent::ln_pdf` 6.8e-16 and `variance` 2.0e-16, and
-//! `harmonic_mean` 2.4e-16 (off the grid: findings 279 to 286, "Fix"). Shapes
+//! `harmonic_mean` 2.4e-16 (off the grid: findings 279 to 286, "Fix"), the pmf of
+//! `Poisson` 1.1e-13, `Geometric` 4.6e-14, `NegativeBinomial` 4.8e-14, `Hypergeometric` 4.6e-14 and `Multinomial`
+//! 4.4e-14, their `ln_pmf` 1.8e-15 (`Hypergeometric`) and at most 5.2e-16, the cdf and sf of `Hypergeometric`
+//! 2.2e-14 and 2.5e-14, `Geometric::sf` 6.8e-14 and its cdf 2.2e-16, all of `DiscreteUniform` and `Categorical` at most 2.2e-16 and
+//! `Empirical` exact (off the grid: findings 052 to 081, "Fix"; worst 1.2e-13). Shapes
 //! above 1e5 are checked off the grid only (finding 019, "Fix": 1.9e-13 on
 //! 400 random points to 3.2e6). CI keeps
 //! each below the bound in `crates/check-statrs-fix/src/verify.rs`.

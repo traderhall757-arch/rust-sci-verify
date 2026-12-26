@@ -6,7 +6,7 @@
 - **Severity:** high (silently wrong answers in a release build: a negative
   probability, NaN, or a cdf off by up to a factor of 40; a panic in a debug
   build)
-- **Status:** approved (Claude, checklist complete, 2026-12-01)
+- **Status:** approved (Claude, checklist complete, 2026-12-01). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** two groups, by cause (section "Root cause"):
   1. **Wide supports** (`pmf` and `ln_pmf`): every k in the support when the
      support has more than i64::MAX = 2^63 - 1 points (b - a >= 2^63 - 1).
@@ -146,6 +146,15 @@ rows: F(1e18 + 1) counts the 2 points 1e18 and 1e18 + 1 of 1025, so it is
    Forming the counts in `i128` (or `u64` for n) before the conversion
    removes both problems (the scratch copy above).
 
+## Fix
+
+Part 127 (2026-12-26), part 13 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The size of the support and the distances from its ends are formed with `abs_diff`, exactly, before they are rounded to a double. No signature changes.
+
+- **On the data:** all 45 `pmf` and 45 `ln_pmf` points and the 14 quantiles that part 5 left pass; `ln_pmf` is exact and `pmf`, `cdf` and `sf` are within 2.2e-16.
+- **Off the grid** (seeds 12701, 12702, 12704 and 12705; the release beside it), with ends that are no doubles: none of 32,000 values each of `pmf`, `ln_pmf`, `cdf` and `sf` and 24,400 quantiles is beyond the limits, worst 3e-16; the release misses them at 232, 232, 3,173, 3,686 and 2,304.
+- **Speed:** the same (0.7 to 1.3 ns).
+- **Not changed:** `mean`, `median`, `mode` and `variance` still overflow for ends near the limits of `i64` (see "Notes"); no dataset holds them.
+
 ## Notes
 
 A support of more than 2^63 points, or values beyond 2^53, is unusual, but
@@ -167,4 +176,5 @@ supports (2^62, 2^62 + 4096) and (-2^62 - 4096, -2^62), q = 0.001 to
 0.6) that were finding 066's now reach statrs's `cdf` and fail through
 this finding: the cdf rounds k - min to a double. With the 4 points of
 this finding at 1e18 that makes 14 (list `RANDINT_PPF` in
-`crates/check-statrs-fix/src/expected.rs`).
+`crates/check-statrs-fix/src/expected.rs`). Part 127 clears them
+(section "Fix").

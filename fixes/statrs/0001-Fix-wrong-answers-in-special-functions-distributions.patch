@@ -1,6 +1,6 @@
-From 605ffdd019ab5a90e9613f9d3509e55fe9f77108 Mon Sep 17 00:00:00 2001
+From 4e33f1623003174697296d0c5bbeb444fd107381 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sat, 26 Dec 2026 09:23:56 +0000
+Date: Sat, 26 Dec 2026 16:59:58 +0000
 Subject: [PATCH] Fix wrong answers in special functions, distributions, test
  p-values and sample moments
 
@@ -8,12 +8,14 @@ This patch fixes wrong answers and accuracy losses in statrs's special
 functions (`erfc`, `digamma`, the regularized incomplete gamma and beta
 functions and their inverses, `beta`, `ln_beta`, `binomial`, `logistic`,
 `logit`, `ln_gamma`), in the cdf, sf, quantile, pmf, pdf and variance of
-distributions, in the default `ContinuousCDF::inverse_cdf`, in the p-values of four hypothesis tests, and in the
-geometric and harmonic means and the online skewness. The public API is unchanged. Each
-part uses only published formulas and the DLMF, cited below, or code that
+distributions, in the default `ContinuousCDF::inverse_cdf`, in the p-values
+of four hypothesis tests, and in the geometric and harmonic means and the
+online skewness. No signature changes. There is one new method,
+`DiscreteCDF::try_inverse_cdf`, and one new variant of the non-exhaustive
+`InverseCdfError` (part 13). Each part uses only published formulas and the DLMF, cited below, or code that
 statrs already had; no code is copied from any library.
 
-It has twelve parts, one per section:
+It has thirteen parts, one per section:
 
 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 2. Fix incomplete gamma accuracy for large shape and accept x = 0 and x = inf
@@ -27,6 +29,7 @@ It has twelve parts, one per section:
 10. Fix the multivariate normal density, Student's t variance, the geometric mean and the online skewness
 11. Fix the cdf, sf and quantile of the other continuous distributions, and the default quantile
 12. Fix the densities of six more distributions, a variance and the harmonic mean
+13. Fix the discrete distributions, and add a quantile that can report an error
 
 ## 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 
@@ -869,42 +872,136 @@ log-density is more than 1e-13 off. 0.19.1 is off at 174,371.
   `MultivariateStudent`, and
   `test_harmonic_mean_long_samples_and_extreme_sizes`.
 
+## 13. Fix the discrete distributions, and add a quantile that can report an error
+
+### What was wrong
+
+- `Hypergeometric::pmf` divided binomial coefficients that overflow: NaN
+  from populations of about 1,030 on. `ln_pmf`, `cdf` and `sf` cancelled
+  logarithms of factorials, which left no right digit at a population of
+  1e18 (a cdf of 638). `ln_pmf` panicked above the number of draws in a
+  debug build, and `min` for large counts.
+- `Poisson` and `NegativeBinomial` (`pmf`, `ln_pmf`) and `Multinomial`
+  cancelled in the same way: 3.8% off for a Poisson rate of 1e14, and a
+  negative binomial "probability" of 9.9e29. `NegativeBinomial::pmf(0)` was
+  NaN where every trial succeeds.
+- `Geometric::pmf` took the count as an `i32`: 1 or infinite for some counts
+  above 2^31, and a panic at 2^31 in a debug build. `pmf` and `ln_pmf`
+  rounded 1 - p. The quantile could be 0, which is below the support.
+- `DiscreteUniform` formed the size of its support as an `i64`, which
+  overflows from 2^63 values on (a negative probability, or a panic), and
+  rounded the values to `f64` before it subtracted them.
+- `Categorical` and `Multinomial` gave 0, 1 or NaN for weights whose sum
+  overflows, lost the logarithm of probabilities next to 1 and next to 0,
+  and `Multinomial` overflowed adding up the counts. `Categorical::sf` was
+  1 - cdf, and its `inverse_cdf` panicked at 0 and at 1.
+- `Empirical::inverse_cdf` returned the middle of a bracket after 16
+  halvings, never a data point, and did not return where the data hold
+  enough values of minus infinity.
+- `inverse_cdf(1.0)` of `Poisson`, `Geometric` and `NegativeBinomial` is
+  `u64::MAX`, where the quantile is infinite.
+
+### How it is computed now
+
+- The probabilities are in Loader's form (2000; part 7): the terms of
+  Stirling's formula, and the deviances of the counts from their means, with
+  each count and mean in two doubles (`internal::count_deviance`). For the
+  hypergeometric distribution these are the four counts of the 2 x 2 table.
+  Up to a population of 56 every coefficient is an exact `f64` and the
+  quotient is used as it was. The formulas are from the paper, not from R.
+- The hypergeometric cdf and sf add up the quotients of neighbouring
+  probabilities from x away from the mode, until the rest cannot matter. The
+  other tail is 1 minus that one. This takes a few standard deviations of
+  terms at most, where it took x terms.
+- `Geometric::pmf` multiplies up to 63 factors 1 - p by squaring in two
+  doubles; beyond that it uses ln_1p(-p).
+- `Categorical` and `Multinomial` scale the weights by a power of 2 where
+  their sum needs it (`internal::total_weight`) and keep the rounding error
+  of each probability or, below the smallest normal number, its square root
+  (`internal::weight_ratio`). `Categorical` stores the sum after each
+  category too, and searches it in the upper tail.
+- `Empirical::inverse_cdf` walks the sorted data. The random draws, which
+  use the same function, are data points now.
+- `DiscreteCDF::try_inverse_cdf` is new: the quantile, or
+  `InverseCdfError::ArgumentOutOfRange` for a p outside [0, 1], or the new
+  `InverseCdfError::QuantileOutOfRange` where no number of the type is the
+  answer. `inverse_cdf` keeps its signature and, at 1, its answer. It is a
+  provided method and the enum is non-exhaustive, so no caller and no
+  implementor breaks.
+
+What changes in kind: `Categorical::inverse_cdf` accepts 0 and 1,
+`Empirical::inverse_cdf` panics for a p outside [0, 1], as the other
+quantiles do, and `Categorical::new` and `Multinomial::new` refuse an infinite
+weight, with which every probability was 0 or NaN.
+
+On the reference data (mpmath, 50 digits) all 3,016 points of these
+distributions at which parts 1 to 12 still failed now pass, and 117 of the
+165 that failed for `fishers_exact_with_odds_ratio`. Two quantiles of `Hypergeometric` at p = 5e-324,
+the smallest `f64`, are right in 0.19.1 and one count too small now: the
+true cdf one count lower is between p / 2 and p, so its nearest `f64` is p.
+(0.19.1 is right there because its cdf is wrong.) The same happens at that p
+for `Poisson`, `Binomial` and `NegativeBinomial`, before and after the patch. On 755,304 values at random inputs (seeds 12701,
+12702, 12704 and 12705), and for 92 hypergeometric distributions with standard deviations up to
+5e5 (seed 12703), nothing is off by more than the limits of the data
+(2e-13 for a pmf, 1e-12 for the hypergeometric cdf and sf, 1e-13 for the
+rest; the quantiles are exact); the worst is 1.2e-13. 0.19.1 misses the
+limits at 229,270 of the 755,304.
+
+### Test changes
+
+- `NegativeBinomial`'s `test_pmf` and `test_ln_pmf` expected NaN for no
+  failures where every trial succeeds; the probability is 1.
+- `Categorical`'s `test_inverse_cdf_input_low` and `_high` expected a panic
+  at 0 and at 1, which are probabilities; they use -0.1 and 1.1 now.
+- `Hypergeometric`'s `test_ln_pmf` compared ln(1/2) exactly; it allows 2e-16.
+- 18 new tests cover large, small and extreme parameters, the ends of the
+  quantiles and `try_inverse_cdf`.
+
 ## Verification of the whole patch
 
 Each function was compared with mpmath (50 digits) on the rust-sci-verify
-reference grid: 13,261 grid points that failed before now pass (6,826 from
+reference grid: 16,275 grid points that failed before now pass (6,826 from
 parts 1 to 7, 798 from part 8, 1,795 from part 9, 97 from part 10, 2,122
-from part 11 and 1,623 from part 12), with no point that passed before failing. The binomial pmf was also
+from part 11, 1,623 from part 12 and 3,016 from part 13, less 2), and
+no point that passed before fails but those 2, the quantiles at p = 5e-324 named
+in part 13. The binomial pmf was also
 checked on 33,000 random points with n up to 1e12 (worst relative error
 7.3e-14 for the pmf, 3.1e-16 for ln_pmf) and on 150,000 far-tail points
 with ln pmf between -745 and -1 (none above 2e-13), the functions of part
 8 on 42,100 random inputs, the densities of part 9 on 255,000 and the
-functions of part 10 on 59,860, those of part 11 on 219,000 and those of part 12 on 440,780; the exceptions are named in the sections
+functions of part 10 on 59,860, those of part 11 on 219,000, those of part 12 on 440,780
+and those of part 13 on 755,304; the exceptions are named in the sections
 above. The property checks (cdf plus sf, round trips, running sums of the
-pmf, the pmf summing to 1) pass for every Binomial point. statrs's own
+pmf, the pmf summing to 1) pass for every point of the discrete
+distributions whose answers are finite. statrs's own
 test suite passes.
 ---
  src/distribution/beta.rs                    |  195 ++-
  src/distribution/binomial/mod.rs            |  112 +-
+ src/distribution/categorical.rs             |  171 ++-
  src/distribution/cauchy.rs                  |   96 +-
  src/distribution/chi.rs                     |  110 +-
  src/distribution/dirichlet.rs               |  108 +-
+ src/distribution/discrete_uniform.rs        |   43 +-
+ src/distribution/empirical.rs               |   88 +-
  src/distribution/exponential.rs             |   54 +-
  src/distribution/fisher_snedecor.rs         |  192 ++-
  src/distribution/gamma.rs                   |  226 +++-
+ src/distribution/geometric.rs               |  110 +-
  src/distribution/gumbel.rs                  |   78 +-
- src/distribution/hypergeometric.rs          |    5 +-
- src/distribution/internal.rs                |  695 +++++++---
+ src/distribution/hypergeometric.rs          |  271 +++-
+ src/distribution/internal.rs                |  796 +++++++++---
  src/distribution/inverse_gamma.rs           |  102 +-
  src/distribution/laplace.rs                 |   56 +-
  src/distribution/levy.rs                    |   72 +-
  src/distribution/log_normal.rs              |   14 +-
- src/distribution/mod.rs                     |  288 +++--
+ src/distribution/mod.rs                     |  332 +++--
+ src/distribution/multinomial.rs             |  128 +-
  src/distribution/multivariate_normal.rs     |  166 ++-
  src/distribution/multivariate_students_t.rs |  230 +++-
- src/distribution/negative_binomial.rs       |   22 +-
+ src/distribution/negative_binomial.rs       |  146 ++-
  src/distribution/pareto.rs                  |   64 +-
- src/distribution/poisson.rs                 |    3 +-
+ src/distribution/poisson.rs                 |   84 +-
  src/distribution/students_t.rs              |  265 +++-
  src/distribution/triangular.rs              |  131 +-
  src/distribution/uniform.rs                 |   61 +-
@@ -920,7 +1017,7 @@ test suite passes.
  src/stats_tests/chisquare.rs                |   14 +-
  src/stats_tests/mannwhitneyu.rs             |   65 +-
  src/stats_tests/ttest_onesample.rs          |   20 +-
- 36 files changed, 5300 insertions(+), 1016 deletions(-)
+ 41 files changed, 6287 insertions(+), 1185 deletions(-)
 
 diff --git a/src/distribution/beta.rs b/src/distribution/beta.rs
 index 38ae151..449957c 100644
@@ -1378,6 +1475,287 @@ index acf3d1f..44c2cf6 100644
 +        // True value from mpmath at 50 digits; 1 - p is not rounded.
 +        let d = Binomial::new(1e-10, 100_000_000).unwrap();
 +        prec::assert_relative_eq!(d.cdf(0), 0.9900498337486731, max_relative = 1e-13);
++    }
+ }
+diff --git a/src/distribution/categorical.rs b/src/distribution/categorical.rs
+index 26d77d8..d2b05d9 100644
+--- a/src/distribution/categorical.rs
++++ b/src/distribution/categorical.rs
+@@ -1,4 +1,4 @@
+-use crate::distribution::{Discrete, DiscreteCDF};
++use crate::distribution::{Discrete, DiscreteCDF, internal};
+ use crate::statistics::*;
+ 
+ /// Implements the
+@@ -22,6 +22,12 @@ use crate::statistics::*;
+ pub struct Categorical {
+     norm_pmf: Vec<f64>,
+     norm_cdf: Vec<f64>,
++    /// `norm_sf[i]` is the sum of the probabilities after the `i`th, which
++    /// `1 - norm_cdf[i]` would round.
++    norm_sf: Vec<f64>,
++    /// The index and the logarithm of each probability that is not 0 but too
++    /// small for a normal `f64`.
++    ln_tiny: Vec<(usize, f64)>,
+ }
+ 
+ /// Represents the errors that can occur when creating a [`Categorical`].
+@@ -34,7 +40,7 @@ pub enum CategoricalError {
+     /// The probabilities sums up to zero.
+     ProbMassSumZero,
+ 
+-    /// The probability mass contains at least one element which is NaN or less than zero.
++    /// The probability mass contains at least one element which is NaN, infinite or less than zero.
+     ProbMassHasInvalidElements,
+ }
+ 
+@@ -46,7 +52,7 @@ impl core::fmt::Display for CategoricalError {
+             CategoricalError::ProbMassSumZero => write!(f, "Probabilities sum up to zero"),
+             CategoricalError::ProbMassHasInvalidElements => write!(
+                 f,
+-                "Probability mass contains at least one element which is NaN or less than zero"
++                "Probability mass contains at least one element which is NaN, infinite or less than zero"
+             ),
+         }
+     }
+@@ -62,11 +68,12 @@ impl Categorical {
+     ///
+     /// Returns an error if `prob_mass` is empty, the sum of
+     /// the elements in `prob_mass` is 0, or any element is less than
+-    /// 0 or is `f64::NAN`
++    /// 0, infinite or `f64::NAN`
+     ///
+     /// # Note
+     ///
+-    /// The elements in `prob_mass` do not need to be normalized
++    /// The elements in `prob_mass` do not need to be normalized, and their sum
++    /// may be larger than the largest `f64`
+     ///
+     /// # Examples
+     ///
+@@ -84,47 +91,57 @@ impl Categorical {
+             return Err(CategoricalError::ProbMassEmpty);
+         }
+ 
+-        let mut prob_sum = 0.0;
+-        for &p in prob_mass {
+-            if p.is_nan() || p < 0.0 {
+-                return Err(CategoricalError::ProbMassHasInvalidElements);
+-            }
+-
+-            prob_sum += p;
++        if prob_mass.iter().any(|p| !(0.0..=f64::MAX).contains(p)) {
++            return Err(CategoricalError::ProbMassHasInvalidElements);
+         }
+-
+-        if prob_sum == 0.0 {
++        if prob_mass.iter().all(|&p| p == 0.0) {
+             return Err(CategoricalError::ProbMassSumZero);
+         }
+ 
+-        let mut cdf_sum = 0.0;
++        // The running sums keep their rounding errors, so that those of many
++        // categories are as good as those of a few.
++        let (unit, total) = internal::total_weight(prob_mass.iter().copied());
++        let share = |sum: &mut (f64, f64), prob: f64| {
++            let (hi, err) = internal::two_sum(sum.0, unit * prob);
++            *sum = (hi, sum.1 + err);
++            let (share, rest) = internal::sum_quotient(*sum, total);
++            share + rest
++        };
+ 
+         let mut norm_cdf = Vec::with_capacity(prob_mass.len());
+         let mut norm_pmf = Vec::with_capacity(prob_mass.len());
+-
+-        for &prob in prob_mass {
+-            cdf_sum += prob;
+-
+-            norm_cdf.push(cdf_sum / prob_sum);
+-            norm_pmf.push(prob / prob_sum);
++        let mut norm_sf = Vec::with_capacity(prob_mass.len());
++        let mut ln_tiny = Vec::new();
++
++        let mut below = (0.0, 0.0);
++        for (i, &prob) in prob_mass.iter().enumerate() {
++            norm_cdf.push(share(&mut below, prob));
++            let (p, rest) = internal::weight_ratio(prob, unit, total);
++            norm_pmf.push(p);
++            if prob > 0.0 && !p.is_normal() {
++                ln_tiny.push((i, internal::ln_of_root(rest)));
++            }
++        }
++        let mut above = (0.0, 0.0);
++        for &prob in prob_mass.iter().rev() {
++            norm_sf.push((above.0 + above.1) / total.0);
++            share(&mut above, prob);
+         }
++        norm_sf.reverse();
+ 
+-        Ok(Categorical { norm_pmf, norm_cdf })
++        Ok(Categorical {
++            norm_pmf,
++            norm_cdf,
++            norm_sf,
++            ln_tiny,
++        })
+     }
+ 
+     /// Returns the first index `i` such that `norm_cdf[i] >= x`.
+     ///
+-    /// Used by both `inverse_cdf` and the `rand` sampler, which query
+-    /// the same sorted `norm_cdf` data but have different domain
+-    /// requirements on `x` (see call sites).
++    /// Used by both `inverse_cdf` and the `rand` sampler.
+     fn locate(&self, x: f64) -> u64 {
+-        match self
+-            .norm_cdf
+-            .binary_search_by(|v| v.partial_cmp(&x).unwrap())
+-        {
+-            Ok(idx) => idx as u64,
+-            Err(idx) => idx as u64,
+-        }
++        self.norm_cdf.partition_point(|&cdf| cdf < x) as u64
+     }
+ }
+ 
+@@ -174,13 +191,28 @@ impl DiscreteCDF<u64, f64> for Categorical {
+         *self.norm_cdf.get(x as usize).unwrap_or(&1.0)
+     }
+ 
++    /// Calculates the survival function for the categorical distribution at
++    /// `x`, from the probabilities after `x`, so that a small one keeps its
++    /// digits
++    ///
++    /// # Formula
++    ///
++    /// ```text
++    /// sum(p_j) for j > x
++    /// ```
++    ///
++    /// where `p_j` is the probability mass for the `j`th category
++    fn sf(&self, x: u64) -> f64 {
++        *self.norm_sf.get(x as usize).unwrap_or(&0.0)
++    }
++
+     /// Calculates the inverse cumulative distribution function for the
+     /// categorical
+     /// distribution at `x`
+     ///
+     /// # Panics
+     ///
+-    /// If `x <= 0.0` or `x >= 1.0`
++    /// If `x` is not in `[0, 1]`
+     ///
+     /// # Formula
+     ///
+@@ -188,15 +220,26 @@ impl DiscreteCDF<u64, f64> for Categorical {
+     /// i
+     /// ```
+     ///
+-    /// where `i` is the first index such that `x < f(i)`
++    /// where `i` is the first index such that `x <= f(i)`
+     /// and `f(x)` is defined as `p_x + f(x - 1)` and `f(0) = p_0` where
+-    /// `p_x` is the `x`th probability mass
++    /// `p_x` is the `x`th probability mass. Above the median the sums after `i`
++    /// are compared with `1 - x`, which is exact there. At `x = 1` it is the
++    /// last category with a probability above 0
+     fn inverse_cdf(&self, x: f64) -> u64 {
+-        if x >= 1.0 || x <= 0.0 {
++        if !(0.0..=1.0).contains(&x) {
+             panic!("x must be in [0, 1]")
+         }
+ 
+-        self.locate(x)
++        if x == 1.0 {
++            (0..=self.max())
++                .rev()
++                .find(|&i| self.ln_pmf(i) > f64::NEG_INFINITY)
++                .unwrap_or(0)
++        } else if x > 0.5 {
++            self.norm_sf.partition_point(|&sf| sf > 1.0 - x) as u64
++        } else {
++            self.locate(x)
++        }
+     }
+ }
+ 
+@@ -325,7 +368,18 @@ impl Discrete<u64, f64> for Categorical {
+     /// Calculates the log probability mass function for the categorical
+     /// distribution at `x`
+     fn ln_pmf(&self, x: u64) -> f64 {
+-        self.pmf(x).ln()
++        let p = self.pmf(x);
++        if p > 0.5 {
++            // The logarithm of a number near 1 is that of what is missing.
++            let below = if x == 0 { 0.0 } else { self.cdf(x - 1) };
++            (-(below + self.sf(x))).ln_1p()
++        } else if p.is_normal() {
++            p.ln()
++        } else {
++            self.ln_tiny
++                .binary_search_by_key(&x, |&(i, _)| i as u64)
++                .map_or(f64::NEG_INFINITY, |i| self.ln_tiny[i].1)
++        }
+     }
+ }
+ 
+@@ -517,14 +571,14 @@ mod tests {
+     #[should_panic]
+     fn test_inverse_cdf_input_low() {
+         let dist = create_ok(&[4.0, 2.5, 2.5, 1.0]);
+-        dist.inverse_cdf(0.0);
++        dist.inverse_cdf(-0.1);
+     }
+ 
+     #[test]
+     #[should_panic]
+     fn test_inverse_cdf_input_high() {
+         let dist = create_ok(&[4.0, 2.5, 2.5, 1.0]);
+-        dist.inverse_cdf(1.0);
++        dist.inverse_cdf(1.1);
+     }
+ 
+     #[test]
+@@ -532,4 +586,41 @@ mod tests {
+         density_util::check_discrete_distribution(&create_ok(&[1.0, 2.0, 3.0, 4.0]), 4);
+         density_util::check_discrete_distribution(&create_ok(&[0.0, 1.0, 2.0, 3.0, 4.0]), 5);
+     }
++
++    #[test]
++    fn test_weights_of_all_sizes() {
++        const M: f64 = f64::MAX;
++        // The weights, the category, then the pmf, its logarithm, the cdf and the sf.
++        let cases: [(&[f64], u64, [f64; 4]); 8] = [
++            (&[1e308, 1e308], 0, [0.5, -core::f64::consts::LN_2, 0.5, 0.5]),
++            (&[M, 1.0, M], 1, [2.7813423231340017e-309, -710.4758600739439, 0.5, 0.5]),
++            (&[1.5e308, 3e-309, 1.5e308], 1, [0.0, -1420.6950023773262, 0.5, 0.5]),
++            (&[1.0, 1e-20], 0, [1.0, -1e-20, 1.0, 1e-20]),
++            (&[1e-20, 1.0], 1, [1.0, -1e-20, 1.0, 0.0]),
++            (&[1.0, 1e-10, 1e-10], 1, [9.999999998e-11, -23.025850930140457, 0.9999999999, 9.999999998e-11]),
++            (&[1e-300, 1e300], 0, [0.0, -1381.5510557964274, 0.0, 1.0]),
++            (&[5e-324, 0.0, 5e-324], 1, [0.0, f64::NEG_INFINITY, 0.5, 0.5]),
++        ];
++        for (weights, x, expected) in cases {
++            let dist = create_ok(weights);
++            let got = [dist.pmf(x), dist.ln_pmf(x), dist.cdf(x), dist.sf(x)];
++            for (got, expected) in got.into_iter().zip(expected) {
++                crate::prec::assert_relative_eq!(got, expected, epsilon = 0.0, max_relative = 5e-16);
++            }
++        }
++        test_create_err(&[1.0, f64::INFINITY], CategoricalError::ProbMassHasInvalidElements);
++    }
++
++    #[test]
++    fn test_inverse_cdf_at_the_ends() {
++        let quantile = |p: f64| move |x: Categorical| x.inverse_cdf(p);
++        test_exact(&[1.0, 2.0, 3.0, 4.0], 0, quantile(0.0));
++        test_exact(&[1.0, 2.0, 3.0, 4.0], 3, quantile(1.0));
++        test_exact(&[1.0, 1.0, 0.0], 1, quantile(1.0));
++        test_exact(&[1e300, 1e-300, 0.0], 1, quantile(1.0));
++        test_exact(&[1e308, 1e308], 0, quantile(0.25));
++        test_exact(&[1.0, 1.000000085e-10], 1, quantile(0.9999999999));
++        // The first category that reaches 1/2, not one of weight 0.
++        test_exact(&[1.0, 0.0, 0.0, 1.0], 0, quantile(0.5));
 +    }
  }
 diff --git a/src/distribution/cauchy.rs b/src/distribution/cauchy.rs
@@ -1849,6 +2227,212 @@ index 399db09..0bd7fb0 100644
 +            prec::assert_relative_eq!(d.pdf(&x), pdf, epsilon = 0.0, max_relative = 2e-13);
 +            prec::assert_relative_eq!(d.ln_pdf(&x), ln_pdf, epsilon = 1e-14, max_relative = 1e-14);
 +        }
++    }
+ }
+diff --git a/src/distribution/discrete_uniform.rs b/src/distribution/discrete_uniform.rs
+index a54de8c..aa6df66 100644
+--- a/src/distribution/discrete_uniform.rs
++++ b/src/distribution/discrete_uniform.rs
+@@ -106,6 +106,13 @@ impl DiscreteUniform {
+     pub fn max(&self) -> i64 {
+         self.max
+     }
++
++    /// The number of values in the support, up to 2^64. The differences of two
++    /// `i64` are formed as `u64` here and in the methods below: they need not
++    /// fit in an `i64`, and the values themselves may be no `f64`.
++    fn size(&self) -> f64 {
++        self.max.abs_diff(self.min) as f64 + 1.0
++    }
+ }
+ 
+ impl core::fmt::Display for DiscreteUniform {
+@@ -145,10 +152,7 @@ impl DiscreteCDF<i64, f64> for DiscreteUniform {
+         } else if x >= self.max {
+             1.0
+         } else {
+-            let lower = self.min as f64;
+-            let upper = self.max as f64;
+-            let ans = (x as f64 - lower + 1.0) / (upper - lower + 1.0);
+-            if ans > 1.0 { 1.0 } else { ans }
++            (x.abs_diff(self.min) as f64 + 1.0) / self.size()
+         }
+     }
+ 
+@@ -159,10 +163,7 @@ impl DiscreteCDF<i64, f64> for DiscreteUniform {
+         } else if x >= self.max {
+             0.0
+         } else {
+-            let lower = self.min as f64;
+-            let upper = self.max as f64;
+-            let ans = (upper - x as f64) / (upper - lower + 1.0);
+-            if ans > 1.0 { 1.0 } else { ans }
++            self.max.abs_diff(x) as f64 / self.size()
+         }
+     }
+ }
+@@ -285,7 +286,7 @@ impl Discrete<i64, f64> for DiscreteUniform {
+     /// ```
+     fn pmf(&self, x: i64) -> f64 {
+         if x >= self.min && x <= self.max {
+-            1.0 / (self.max - self.min + 1) as f64
++            1.0 / self.size()
+         } else {
+             0.0
+         }
+@@ -305,7 +306,7 @@ impl Discrete<i64, f64> for DiscreteUniform {
+     /// ```
+     fn ln_pmf(&self, x: i64) -> f64 {
+         if x >= self.min && x <= self.max {
+-            -((self.max - self.min + 1) as f64).ln()
++            -self.size().ln()
+         } else {
+             f64::NEG_INFINITY
+         }
+@@ -453,4 +454,26 @@ mod tests {
+         test_exact(3, 10, 3, invcdf(0.005));
+         test_exact(3, 10, 10, invcdf(0.9995));
+     }
++
++    #[test]
++    fn test_more_values_than_an_i64_counts() {
++        for (min, max, pmf, ln_pmf) in [
++            (i64::MIN, -1, 1.0842021724855044e-19, -43.66827237527655),
++            (i64::MIN, 0, 1.0842021724855044e-19, -43.66827237527655),
++            (i64::MIN, i64::MAX, 5.421010862427522e-20, -44.3614195558365),
++        ] {
++            test_exact(min, max, pmf, |dist| dist.pmf(-5));
++            test_exact(min, max, ln_pmf, |dist| dist.ln_pmf(-5));
++        }
++        test_exact(i64::MIN, i64::MAX, 0.5, |dist| dist.cdf(-1));
++        test_exact(i64::MIN, i64::MAX, 5.421010862427522e-20, |dist| dist.sf(i64::MAX - 1));
++    }
++
++    #[test]
++    fn test_values_that_are_no_f64() {
++        const E18: i64 = 1_000_000_000_000_000_000;
++        test_exact(E18, E18 + 1024, 2.0 / 1025.0, |dist| dist.cdf(E18 + 1));
++        test_exact(E18, E18 + 1024, 1023.0 / 1025.0, |dist| dist.sf(E18 + 1));
++        test_exact(E18, E18 + 1024, E18 + 1, |dist| dist.inverse_cdf(0.001));
++    }
+ }
+diff --git a/src/distribution/empirical.rs b/src/distribution/empirical.rs
+index 99f1bd9..3ae638f 100644
+--- a/src/distribution/empirical.rs
++++ b/src/distribution/empirical.rs
+@@ -138,40 +138,18 @@ impl Empirical {
+         self.sum -= 1;
+     }
+ 
+-    // Due to issues with rounding and floating-point accuracy the default
+-    // implementation may be ill-behaved.
+-    // Specialized inverse cdfs should be used whenever possible.
+-    // Performs a binary search on the domain of `cdf` to obtain an approximation
+-    // of `F^-1(p) := inf { x | F(x) >= p }`. Needless to say, performance may
+-    // may be lacking.
+-    // This function is identical to the default method implementation in the
+-    // `ContinuousCDF` trait and is used to implement the rand trait `Distribution`.
+-    fn __inverse_cdf(&self, p: f64) -> f64 {
+-        if p == 0.0 {
+-            return self.min();
+-        };
+-        if p == 1.0 {
+-            return self.max();
+-        };
+-        let mut high = 2.0;
+-        let mut low = -high;
+-        while self.cdf(low) > p {
+-            low = low + low;
+-        }
+-        while self.cdf(high) < p {
+-            high = high + high;
+-        }
+-        let mut i = 16;
+-        while i != 0 {
+-            let mid = (high + low) / 2.0;
+-            if self.cdf(mid) >= p {
+-                high = mid;
+-            } else {
+-                low = mid;
+-            }
+-            i -= 1;
+-        }
+-        (high + low) / 2.0
++    /// The sample quantile: the smallest data point `x` with `cdf(x) >= p`, found
++    /// by walking up the sorted data. Also used by the rand trait
++    /// `Distribution`.
++    fn sample_quantile(&self, p: f64) -> f64 {
++        let mut count = 0;
++        self.data
++            .iter()
++            .find(|(_, c)| {
++                count += *c;
++                count as f64 / self.sum as f64 >= p
++            })
++            .map_or_else(|| self.max(), |(x, _)| x.get())
+     }
+ }
+ 
+@@ -215,7 +193,7 @@ impl ::rand::distr::Distribution<f64> for Empirical {
+         use crate::distribution::Uniform;
+ 
+         let uniform = Uniform::new(0.0, 1.0).unwrap();
+-        self.__inverse_cdf(uniform.sample(rng))
++        self.sample_quantile(uniform.sample(rng))
+     }
+ }
+ 
+@@ -268,8 +246,17 @@ impl ContinuousCDF<f64, f64> for Empirical {
+         sum as f64 / self.sum as f64
+     }
+ 
++    /// The sample quantile: the smallest data point `x` with `cdf(x) >= p`, and
++    /// the smallest of all for `p = 0`.
++    ///
++    /// # Panics
++    ///
++    /// If `p` is not in `[0, 1]`, or the number of samples is zero
+     fn inverse_cdf(&self, p: f64) -> f64 {
+-        self.__inverse_cdf(p)
++        if !(0.0..=1.0).contains(&p) {
++            panic!("p must be in [0, 1]")
++        }
++        self.sample_quantile(p)
+     }
+ }
+ 
+@@ -432,4 +419,33 @@ mod tests {
+             "Empirical([1.000e0, 1.000e0, 2.000e0, 2.000e0, 5.000e0, ...])"
+         );
+     }
++
++    #[test]
++    fn test_inverse_cdf_is_a_data_point() {
++        const M: f64 = f64::MAX;
++        let cases: [(&[f64], f64, f64); 11] = [
++            (&[5.0, 10.0], 0.0, 5.0),
++            (&[5.0, 10.0], 0.25, 5.0),
++            (&[5.0, 10.0], 0.5, 5.0),
++            (&[5.0, 10.0], 0.75, 10.0),
++            (&[5.0, 10.0], 1.0, 10.0),
++            (&[2.0, 5.0, 2.0, 10.0], 0.1, 2.0),
++            (&[2.0, 5.0, 2.0, 10.0], 0.6, 5.0),
++            (&[1e-300, 2e-300], 0.75, 2e-300),
++            (&[1e308, M], 0.25, 1e308),
++            (&[0.0, 1.0, f64::INFINITY], 0.25, 0.0),
++            (&[f64::NEG_INFINITY, 1.0], 0.3, f64::NEG_INFINITY),
++        ];
++        for (data, p, x) in cases {
++            let dist: Empirical = data.iter().copied().collect();
++            assert_eq!(dist.inverse_cdf(p), x, "{data:?}, {p}");
++        }
++    }
++
++    #[test]
++    #[should_panic(expected = "p must be in [0, 1]")]
++    fn test_inverse_cdf_of_no_probability() {
++        let dist: Empirical = [5.0, 10.0].into_iter().collect();
++        dist.inverse_cdf(1.5);
 +    }
  }
 diff --git a/src/distribution/exponential.rs b/src/distribution/exponential.rs
@@ -2506,6 +3090,180 @@ index 6c37677..95b25e9 100644
      #[test]
      fn test_sf() {
          let f = |arg: f64| move |x: Gamma| x.sf(arg);
+diff --git a/src/distribution/geometric.rs b/src/distribution/geometric.rs
+index 9c6ea3d..af0cbc4 100644
+--- a/src/distribution/geometric.rs
++++ b/src/distribution/geometric.rs
+@@ -1,4 +1,4 @@
+-use crate::distribution::{Discrete, DiscreteCDF};
++use crate::distribution::{Discrete, DiscreteCDF, InverseCdfError, internal};
+ use crate::statistics::*;
+ use core::f64::consts as f64_consts;
+ #[cfg(not(feature = "std"))]
+@@ -88,6 +88,18 @@ impl Geometric {
+     pub fn p(&self) -> f64 {
+         self.p
+     }
++
++    /// The quantile at `0 < x <= 1` for `p < 1`, before it is made a count. The
++    /// quotient can underflow, but the support starts at 1.
++    fn real_quantile(&self, x: f64) -> f64 {
++        ((-x).ln_1p() / (-self.p).ln_1p()).ceil().max(1.0)
++    }
++
++    /// `(x - 1) ln(1 - p)` for `x > 0` and `p < 1`, with its rounding error and
++    /// that of `x - 1`, so that `1 - p` is never rounded.
++    fn ln_failures(&self, x: u64) -> (f64, f64) {
++        internal::sum_product(internal::split_count(x - 1), ((-self.p).ln_1p(), 0.0))
++    }
+ }
+ 
+ impl core::fmt::Display for Geometric {
+@@ -165,9 +177,15 @@ impl DiscreteCDF<u64, f64> for Geometric {
+     /// # Formula
+     ///
+     /// ```text
+-    /// k = ceil(log(1 - x) / log(1 - p))
++    /// k = max(1, ceil(log(1 - x) / log(1 - p)))
+     /// ```
+     ///
++    /// # Remarks
++    ///
++    /// The quantile is infinite at `x = 1` unless `p = 1`; `u64::MAX` stands
++    /// for it. `try_inverse_cdf` returns an error there, and wherever this
++    /// method panics.
++    ///
+     /// # Panics
+     ///
+     /// Panics if `x` is not in `[0, 1]`.
+@@ -188,14 +206,13 @@ impl DiscreteCDF<u64, f64> for Geometric {
+             // degenerate distribution: all mass at k=1
+             return self.min();
+         }
+-        let k = (-x).ln_1p() / (-self.p).ln_1p();
++        let k = self.real_quantile(x);
+         if !k.is_finite() {
+             panic!(
+                 "inverse_cdf: intermediate value overflowed f64; p ({}) is too small",
+                 self.p
+             );
+         }
+-        let k = k.ceil();
+         if k >= u64::MAX as f64 {
+             panic!(
+                 "inverse_cdf: result exceeds u64::MAX; p ({}) is too small for x ({})",
+@@ -204,6 +221,24 @@ impl DiscreteCDF<u64, f64> for Geometric {
+         }
+         k as u64
+     }
++
++    /// The quantile as from `inverse_cdf`, or an error if `x` is not in
++    /// `[0, 1]` or the quantile is no `u64`: it is infinite at `x = 1` unless
++    /// `p = 1`, and too large for a tiny `p`.
++    fn try_inverse_cdf(&self, x: f64) -> Result<u64, InverseCdfError> {
++        if !(0.0..=1.0).contains(&x) {
++            return Err(InverseCdfError::ArgumentOutOfRange);
++        }
++        if x == 0.0 || self.p == 1.0 {
++            return Ok(self.min());
++        }
++        let k = self.real_quantile(x);
++        if k < u64::MAX as f64 {
++            Ok(k as u64)
++        } else {
++            Err(InverseCdfError::QuantileOutOfRange)
++        }
++    }
+ }
+ 
+ impl Min<u64> for Geometric {
+@@ -326,8 +361,27 @@ impl Discrete<u64, f64> for Geometric {
+     fn pmf(&self, x: u64) -> f64 {
+         if x == 0 {
+             0.0
++        } else if self.p == 1.0 {
++            if x == 1 { 1.0 } else { 0.0 }
++        } else if x <= 64 {
++            // (1 - p)^(x - 1) by squaring in two doubles, which gives the nearest
++            // `f64` for short waits.
++            let mut square = internal::two_sum(1.0, -self.p);
++            let mut failures = (1.0, 0.0);
++            let mut n = x - 1;
++            while n > 0 {
++                if n % 2 == 1 {
++                    failures = internal::sum_product(failures, square);
++                }
++                square = internal::sum_product(square, square);
++                n /= 2;
++            }
++            let (pmf, rest) = internal::sum_product(failures, (self.p, 0.0));
++            pmf + rest
+         } else {
+-            (1.0 - self.p).powi(x as i32 - 1) * self.p
++            let (hi, lo) = self.ln_failures(x);
++            let failures = hi.exp();
++            failures.mul_add(lo, failures) * self.p
+         }
+     }
+ 
+@@ -347,7 +401,7 @@ impl Discrete<u64, f64> for Geometric {
+         } else if self.p == 1.0 {
+             f64::NEG_INFINITY
+         } else {
+-            ((x - 1) as f64 * (1.0 - self.p).ln()) + self.p.ln()
++            self.ln_failures(x).0 + self.p.ln()
+         }
+     }
+ }
+@@ -662,4 +716,48 @@ mod tests {
+             test_exact(p, k + 1, k_plus(k));
+         }
+     }
++
++    // True values from mpmath: the count, the probability and its logarithm.
++    #[test]
++    fn test_pmf_of_long_waits() {
++        for (p, x, pmf, ln_pmf) in [
++            (0.01, 64, 0.005309055429551135, -5.238341344758682),
++            (0.01, 65, 0.005255964875255623, -5.248391680612183),
++            (0.001, 100_000, 3.5420697581015364e-47, -106.95678813700191),
++            (1e-5, 10_000_000, 3.718253573106384e-49, -111.5134154682536),
++            (1e-10, 4_294_967_297, 6.508365590762948e-11, -23.45534765956193),
++            (1e-17, 100_000_000_000_000_000, 3.6787944117144234e-18, -40.14394658089878),
++            (1e-300, 3, 1e-300, -690.7755278982137),
++        ] {
++            let dist = create_ok(p);
++            prec::assert_relative_eq!(dist.pmf(x), pmf, epsilon = 0.0, max_relative = 1e-14);
++            prec::assert_relative_eq!(dist.ln_pmf(x), ln_pmf, epsilon = 0.0, max_relative = 1e-15);
++        }
++        // 2^31 and the counts after it do not fit in an i32.
++        for x in [1 << 31, (1 << 31) + 1, 1 << 32, u64::MAX] {
++            test_exact(0.5, 0.0, |dist| dist.pmf(x));
++            test_exact(1.0, 0.0, |dist| dist.pmf(x));
++        }
++    }
++
++    #[test]
++    fn test_inverse_cdf_starts_at_one() {
++        test_exact(0.9, 1, |dist| dist.inverse_cdf(5e-324));
++        test_exact(0.9, Ok(1), |dist| dist.try_inverse_cdf(5e-324));
++    }
++
++    #[test]
++    fn test_try_inverse_cdf() {
++        let dist = create_ok(0.3);
++        assert_eq!(dist.try_inverse_cdf(0.0), Ok(1));
++        assert_eq!(dist.try_inverse_cdf(0.5), Ok(2));
++        assert_eq!(dist.try_inverse_cdf(1.0), Err(InverseCdfError::QuantileOutOfRange));
++        assert_eq!(dist.try_inverse_cdf(1.1), Err(InverseCdfError::ArgumentOutOfRange));
++        assert_eq!(dist.try_inverse_cdf(f64::NAN), Err(InverseCdfError::ArgumentOutOfRange));
++        assert_eq!(create_ok(1.0).try_inverse_cdf(1.0), Ok(1));
++        // `inverse_cdf` panics for these.
++        for p in [1e-25, 5e-324] {
++            assert_eq!(create_ok(p).try_inverse_cdf(0.5), Err(InverseCdfError::QuantileOutOfRange));
++        }
++    }
+ }
 diff --git a/src/distribution/gumbel.rs b/src/distribution/gumbel.rs
 index d476ae2..5dd9dd4 100644
 --- a/src/distribution/gumbel.rs
@@ -2636,20 +3394,295 @@ index d476ae2..5dd9dd4 100644
 +    }
  }
 diff --git a/src/distribution/hypergeometric.rs b/src/distribution/hypergeometric.rs
-index 250ebc9..e734eca 100644
+index 250ebc9..eaa414a 100644
 --- a/src/distribution/hypergeometric.rs
 +++ b/src/distribution/hypergeometric.rs
-@@ -395,7 +395,8 @@ impl Discrete<u64, f64> for Hypergeometric {
+@@ -1,3 +1,4 @@
++use crate::distribution::internal::{self, SplitDensity};
+ use crate::distribution::{Discrete, DiscreteCDF};
+ use crate::function::factorial;
+ use crate::statistics::*;
+@@ -146,6 +147,162 @@ impl Hypergeometric {
+             self.draws as f64,
+         )
+     }
++
++    /// The most probable value, `floor((n + 1) (K + 1) / (N + 2))`. The product
++    /// need not fit in 64 bits.
++    fn peak(&self) -> u64 {
++        let product = (u128::from(self.draws) + 1) * (u128::from(self.successes) + 1);
++        // At most min(n, K), so it fits.
++        (product / (u128::from(self.population) + 2)) as u64
++    }
++
++    /// The counts for `x` in the support.
++    fn table(&self, x: u64) -> Table {
++        Table {
++            hits: x,
++            left: self.successes - x,
++            misses: self.draws - x,
++            rest: self.population - self.successes - (self.draws - x),
++        }
++    }
++}
++
++/// The four counts that a value `x` of the distribution stands for: the
++/// successes and failures that were drawn and those that were not.
++#[derive(Copy, Clone)]
++struct Table {
++    /// Successes drawn, `x`.
++    hits: u64,
++    /// Successes left, `K - x`.
++    left: u64,
++    /// Failures drawn, `n - x`.
++    misses: u64,
++    /// Failures left, `N - K - n + x`.
++    rest: u64,
++}
++
++impl Table {
++    /// The same table with successes and failures exchanged: `x` successes are
++    /// `n - x` failures.
++    fn mirrored(self) -> Table {
++        Table {
++            hits: self.misses,
++            left: self.rest,
++            misses: self.hits,
++            rest: self.left,
++        }
++    }
++
++    /// The same table with what was drawn and what was left exchanged.
++    fn exchanged(self) -> Table {
++        Table {
++            hits: self.left,
++            left: self.hits,
++            misses: self.rest,
++            rest: self.misses,
++        }
++    }
++
++    /// The logarithm of the probability of the table as an unevaluated sum.
++    ///
++    /// The probability is a quotient of factorials, `K! (N - K)! n! (N - n)!`
++    /// over `N!` and those of the four counts. With `ln(k!) = k ln k - k + s(k)`
++    /// (`internal::stirling_term`) the large terms add up to the deviances
++    /// `D(c, e) = c ln(c / e) + e - c` of the counts from their means
++    /// `e = row * column / N`, as Loader, "Fast and Accurate Computation of
++    /// Binomial Probabilities" (2000) has them for the binomial distribution. They
++    /// are not negative, so nothing cancels; the means are formed in two doubles.
++    ///
++    /// The probability comes close to 1 only if a count is 0. The terms `s` are
++    /// ordered so that they then cancel exactly, but for
++    /// `ln(1 + row * column / (N * opposite)) / 2` and the remainders of
++    /// Stirling's formula, which are far below the deviances.
++    fn ln_probability(self) -> (f64, f64) {
++        // The smallest count first; the probability is the same.
++        let t = if self.left.min(self.rest) < self.hits.min(self.misses) {
++            self.exchanged()
++        } else {
++            self
++        };
++        let t = if t.misses < t.hits { t.mirrored() } else { t };
++        let row = (t.hits + t.left, t.misses + t.rest);
++        let column = (t.hits + t.misses, t.left + t.rest);
++        let population = internal::split_count(row.0 + row.1);
++        let mean = |row: u64, column: u64| {
++            let product =
++                internal::sum_product(internal::split_count(row), internal::split_count(column));
++            internal::sum_quotient(product, population)
++        };
++        let mean_hits = mean(row.0, column.0);
++        let mut small = if t.hits > 0 || t.rest == 0 {
++            internal::stirling_term(row.0) - internal::stirling_term(t.left)
++                + (internal::stirling_term(column.0) - internal::stirling_term(t.misses))
++                - internal::stirling_term(t.hits)
++                + (internal::stirling_term(row.1) - internal::stirling_term(t.rest))
++                + (internal::stirling_term(column.1) - internal::stirling_term(row.0 + row.1))
++        } else {
++            let remainder = |k: u64| internal::stirling_remainder(k as f64);
++            0.5 * (mean_hits.0 / t.rest as f64).ln_1p()
++                + (remainder(row.1) - remainder(t.rest))
++                + (remainder(column.1) - remainder(row.0 + row.1))
++        };
++        let mut small_lo = 0.0;
++        for (count, mean) in [
++            (t.hits, mean_hits),
++            (t.left, mean(row.0, column.1)),
++            (t.misses, mean(row.1, column.0)),
++            (t.rest, mean(row.1, column.1)),
++        ] {
++            let (hi, lo) = internal::count_deviance(count, mean);
++            let err;
++            (small, err) = internal::two_sum(small, -hi);
++            small_lo += err - lo;
++        }
++        internal::two_sum(small, small_lo)
++    }
++
++    /// `factor` times the probability of the table. For a population of up to
++    /// 56 the binomial coefficients are below 2^53, so that their quotient is
++    /// rounded once.
++    fn probability(self, factor: f64) -> f64 {
++        let (successes, failures) = (self.hits + self.left, self.misses + self.rest);
++        if successes + failures <= 56 {
++            factorial::binomial(successes, self.hits) * factorial::binomial(failures, self.misses)
++                / factorial::binomial(successes + failures, self.hits + self.misses)
++                * factor
++        } else {
++            let (hi, lo) = self.ln_probability();
++            SplitDensity::new(factor, 1.0, (-hi, -lo)).value()
++        }
++    }
++
++    /// The probability of this value and all smaller ones, for a value that is
++    /// not above the most probable one: its own probability times the sum of
++    /// the quotients to it, `P(x - 1) / P(x) = x (N - K - n + x) / ((K - x + 1)
++    /// (n - x + 1))` and so on. They fall, so the sum stops where a geometric
++    /// series with the last quotient could not change it.
++    fn lower_tail(mut self) -> f64 {
++        let first = self;
++        let mut term = 1.0;
++        let mut sum = (1.0, 0.0);
++        while self.hits > 0 && self.rest > 0 {
++            let ratio = (self.hits as f64 * self.rest as f64)
++                / ((self.left + 1) as f64 * (self.misses + 1) as f64);
++            term *= ratio;
++            let (hi, err) = internal::two_sum(sum.0, term);
++            sum = (hi, sum.1 + err);
++            if term * ratio <= (1.0 - ratio) * 1e-17 * hi {
++                break;
++            }
++            self = Table {
++                hits: self.hits - 1,
++                left: self.left + 1,
++                misses: self.misses + 1,
++                rest: self.rest - 1,
++            };
++        }
++        first.probability(sum.0 + sum.1)
++    }
+ }
+ 
+ impl core::fmt::Display for Hypergeometric {
+@@ -206,22 +363,22 @@ impl DiscreteCDF<u64, f64> for Hypergeometric {
+     /// and `p_F_q` is the
+     /// [generalized hypergeometric function](https://en.wikipedia.org/wiki/Generalized_hypergeometric_function)
+     ///
+-    /// Calculated as a discrete integral over the probability mass
+-    /// function evaluated from 0..x+1
++    /// Calculated as a sum over the probability mass function away from its
++    /// peak, up to `x`, or as 1 minus that from `x + 1` on where `x` is not
++    /// below the peak
+     fn cdf(&self, x: u64) -> f64 {
+         if x < self.min() {
+             0.0
+         } else if x >= self.max() {
+             1.0
+         } else {
+-            let k = x;
+-            let ln_denom = factorial::ln_binomial(self.population, self.draws);
+-            (0..k + 1).fold(0.0, |acc, i| {
+-                acc + (factorial::ln_binomial(self.successes, i)
+-                    + factorial::ln_binomial(self.population - self.successes, self.draws - i)
+-                    - ln_denom)
+-                    .exp()
+-            })
++            // Successes above x are failures below n - x.
++            let (tail, whole) = if x < self.peak() {
++                (self.table(x), 0.0)
++            } else {
++                (self.table(x + 1).mirrored(), 1.0)
++            };
++            (whole - tail.lower_tail()).abs()
+         }
+     }
+ 
+@@ -239,22 +396,21 @@ impl DiscreteCDF<u64, f64> for Hypergeometric {
+     /// and `p_F_q` is the
+     /// [generalized hypergeometric function](https://en.wikipedia.org/wiki/Generalized_hypergeometric_function)
+     ///
+-    /// Calculated as a discrete integral over the probability mass
+-    /// function evaluated from (x+1)..max
++    /// Calculated as a sum over the probability mass function away from its
++    /// peak, from `x + 1` on, or as 1 minus that up to `x` where `x` is below
++    /// the peak
+     fn sf(&self, x: u64) -> f64 {
+         if x < self.min() {
+             1.0
+         } else if x >= self.max() {
+             0.0
+         } else {
+-            let k = x;
+-            let ln_denom = factorial::ln_binomial(self.population, self.draws);
+-            (k + 1..=self.max()).fold(0.0, |acc, i| {
+-                acc + (factorial::ln_binomial(self.successes, i)
+-                    + factorial::ln_binomial(self.population - self.successes, self.draws - i)
+-                    - ln_denom)
+-                    .exp()
+-            })
++            let (tail, whole) = if x < self.peak() {
++                (self.table(x), 1.0)
++            } else {
++                (self.table(x + 1).mirrored(), 0.0)
++            };
++            (whole - tail.lower_tail()).abs()
+         }
+     }
+ }
+@@ -272,7 +428,8 @@ impl Min<u64> for Hypergeometric {
+     ///
+     /// where `N` is population, `K` is successes, and `n` is draws
+     fn min(&self) -> u64 {
+-        (self.draws + self.successes).saturating_sub(self.population)
++        // n + K need not fit in 64 bits.
++        self.draws.saturating_sub(self.population - self.successes)
+     }
+ }
+ 
+@@ -395,12 +552,12 @@ impl Discrete<u64, f64> for Hypergeometric {
      ///
      /// where `N` is population, `K` is successes, and `n` is draws
      fn pmf(&self, x: u64) -> f64 {
 -        if x > self.draws {
-+        // Above the support a coefficient is 0, but the others can overflow.
-+        if x > self.max() {
++        if x < self.min() || x > self.max() {
              0.0
++        } else if self.min() == self.max() {
++            1.0
          } else {
-             factorial::binomial(self.successes, x)
-@@ -534,6 +535,8 @@ mod tests {
+-            factorial::binomial(self.successes, x)
+-                * factorial::binomial(self.population - self.successes, self.draws - x)
+-                / factorial::binomial(self.population, self.draws)
++            self.table(x).probability(1.0)
+         }
+     }
+ 
+@@ -415,9 +572,13 @@ impl Discrete<u64, f64> for Hypergeometric {
+     ///
+     /// where `N` is population, `K` is successes, and `n` is draws
+     fn ln_pmf(&self, x: u64) -> f64 {
+-        factorial::ln_binomial(self.successes, x)
+-            + factorial::ln_binomial(self.population - self.successes, self.draws - x)
+-            - factorial::ln_binomial(self.population, self.draws)
++        if x < self.min() || x > self.max() {
++            f64::NEG_INFINITY
++        } else if self.min() == self.max() {
++            0.0
++        } else {
++            self.table(x).ln_probability().0
++        }
+     }
+ }
+ 
+@@ -427,6 +588,7 @@ mod tests {
+     use super::*;
+     use crate::distribution::internal::density_util;
+     use crate::distribution::internal::testing_boiler;
++    use crate::prec;
+     use core::f64::consts as f64_consts;
+ 
+     testing_boiler!(population: u64, successes: u64, draws: u64; Hypergeometric; HypergeometricError);
+@@ -534,6 +696,8 @@ mod tests {
          test_exact(10, 1, 1, 0.1, pmf(1));
          test_exact(10, 5, 3, 0.41666666666666666667, pmf(1));
          test_exact(10, 5, 3, 0.083333333333333333333, pmf(3));
@@ -2658,11 +3691,74 @@ index 250ebc9..e734eca 100644
      }
  
      #[test]
+@@ -541,8 +705,8 @@ mod tests {
+         let ln_pmf = |arg: u64| move |x: Hypergeometric| x.ln_pmf(arg);
+         test_exact(0, 0, 0, 0.0, ln_pmf(0));
+         test_exact(1, 1, 1, 0.0, ln_pmf(1));
+-        test_exact(2, 1, 1, -f64_consts::LN_2, ln_pmf(0));
+-        test_exact(2, 1, 1, -f64_consts::LN_2, ln_pmf(1));
++        test_absolute(2, 1, 1, -f64_consts::LN_2, 2e-16, ln_pmf(0));
++        test_absolute(2, 1, 1, -f64_consts::LN_2, 2e-16, ln_pmf(1));
+         test_exact(2, 2, 2, 0.0, ln_pmf(2));
+         test_absolute(10, 1, 1, -0.1053605156578263012275, 1e-14, ln_pmf(0));
+         test_absolute(10, 1, 1, -f64_consts::LN_10, 1e-14, ln_pmf(1));
+@@ -609,4 +773,51 @@ mod tests {
+         test_exact(100, 2, 5, 0, invcdf(0.5));
+     }
+ 
++    // True values from mpmath: N, K, n, x, then the probability, its logarithm, the cdf
++    // and the sf.
++    #[test]
++    fn test_large_populations() {
++        const E18: u64 = 1_000_000_000_000_000_000;
++        for (population, successes, draws, x, pmf, ln_pmf, cdf, sf) in [
++            (56, 28, 28, 14, 0.21040746443580785, -1.5587093213913876, 0.6052037322179039, 0.3947962677820961),
++            (57, 20, 30, 12, 0.15866006693052123, -1.8409913092596284, 0.8637874730034526, 0.13621252699654743),
++            (1200, 600, 300, 90, 3.646642650066757e-16, -35.54755456550561, 5.382263667523354e-16, 0.9999999999999994),
++            (1900, 1000, 700, 368, 0.03795160236675016, -3.2714435529290973, 0.5029119772898911, 0.49708802271010893),
++            (10_000, 100, 9000, 0, 9.791751388296586e-103, -234.88472424220615, 9.791751388296586e-103, 1.0),
++            (1_000_000_000, 1000, 1000, 0, 0.9990004988348729, -0.0010000009995011657, 0.9990004988348729, 0.000999501165127172),
++            (E18, 10, 100, 0, 0.999999999999999, -1e-15, 0.999999999999999, 9.999999999999995e-16),
++            (E18, 1000, 1000, 5, 8.168076685567115e-63, -142.96262738926995, 1.0, 1.3477666867716235e-75),
++            (E18, E18 / 2, 50, 25, 0.11227517265921705, -2.1868025221852734, 0.5561375863296085, 0.4438624136703915),
++            (u64::MAX, u64::MAX - 5, u64::MAX - 8, u64::MAX - 13, 1.0, -2.168404344971009e-18, 1.0, 2.168404344971009e-18),
++        ] {
++            let dist = create_ok(population, successes, draws);
++            for (got, want, accuracy) in [
++                (dist.pmf(x), pmf, 5e-14),
++                (dist.ln_pmf(x), ln_pmf, 2e-15),
++                (dist.cdf(x), cdf, 5e-14),
++                (dist.sf(x), sf, 5e-14),
++            ] {
++                prec::assert_relative_eq!(got, want, epsilon = 0.0, max_relative = accuracy);
++            }
++        }
++    }
++
++    #[test]
++    fn test_outside_the_support() {
++        // The support is 2..=5.
++        let dist = create_ok(10, 5, 7);
++        for x in [0, 1, 6, 7, 8, u64::MAX] {
++            assert_eq!((dist.pmf(x), dist.ln_pmf(x)), (0.0, f64::NEG_INFINITY));
++        }
++        // One value only: every draw is a success.
++        let dist = create_ok(1_000_000, 1_000_000, 7);
++        assert_eq!((dist.pmf(7), dist.ln_pmf(7), dist.min(), dist.max()), (1.0, 0.0, 7, 7));
++    }
++
++    #[test]
++    fn test_inverse_cdf_near_the_ends() {
++        test_exact(100, 50, 50, 44, |dist| dist.inverse_cdf(0.999999999999999));
++        test_exact(1000, 500, 500, 260, |dist| dist.inverse_cdf(0.9));
++        test_exact(1000, 500, 500, Ok(500), |dist| dist.try_inverse_cdf(1.0));
++    }
+ }
 diff --git a/src/distribution/internal.rs b/src/distribution/internal.rs
-index 792b3b6..d4f636c 100644
+index 792b3b6..97e92a2 100644
 --- a/src/distribution/internal.rs
 +++ b/src/distribution/internal.rs
-@@ -1,127 +1,477 @@
+@@ -1,127 +1,580 @@
 -use num_traits::Num;
 -
 -/// Implements univariate function bisection searching for criteria
@@ -2677,7 +3773,9 @@ index 792b3b6..d4f636c 100644
 -pub fn integral_bisection_search<K: Num + Clone, T: Num + PartialOrd>(
 -    f: impl Fn(&K) -> T,
 -    z: T,
++use crate::distribution::{DiscreteCDF, InverseCdfError};
 +use crate::function::gamma;
++use core::f64::consts as f64_consts;
 +use num_traits::{Float, Num};
 +
 +/// The smallest `k` in `(lb, ub]` with `reached(k)`, by bisection, for
@@ -2736,42 +3834,6 @@ index 792b3b6..d4f636c 100644
 -/// one it can no longer resolve a deep upper-tail quantile, whereas `sf` stays
 -/// well conditioned there.
 -pub fn newton_raphson_quantile(
--    p: f64,
--    cdf: impl Fn(f64) -> f64,
--    sf: impl Fn(f64) -> f64,
--    pdf: impl Fn(f64) -> f64,
--) -> f64 {
--    // Bracket the quantile within a factor of two, `cdf(low) <= p <= cdf(high)`,
--    // by walking a unit interval out toward it. Moving *both* ends keeps the
--    // bracket tight when the quantile is far from 1 (deep in either tail), so the
--    // Newton phase starts close and converges in a handful of steps rather than
--    // bisecting the whole span.
--    let mut low = 1.0;
--    let mut high = 2.0;
--    while cdf(low) > p {
--        high = low;
--        low /= 2.0;
--    }
--    while cdf(high) < p {
--        low = high;
--        high *= 2.0;
--    }
--
--    // Solve `sf(x) = 1 - p` in the upper half and `cdf(x) = p` otherwise; either
--    // way the residual is increasing in `x` with derivative `pdf(x)`.
--    let upper = p > 0.5;
--    let target = if upper { 1.0 - p } else { p };
--
--    // A *relative* accuracy target: quantiles span many orders of magnitude, so
--    // an absolute tolerance (as in `prec::convergence`) is meaningless deep in a
--    // tail where the quantile itself is far smaller than that tolerance.
--    let accuracy = crate::prec::DEFAULT_RELATIVE_ACC;
--    const MAX_ITERATIONS: usize = 100;
--    let mut x = (low + high) / 2.0;
--    let mut last_step = high - low;
--    for _ in 0..MAX_ITERATIONS {
--        let residual = if upper {
--            target - sf(x)
 +/// The smallest `k` in `min..=max` with `reached(k)`, or `max` when no
 +/// smaller count is reached: `min` itself if it is reached, otherwise a
 +/// bracket found by doubling from 2 (capped at `max`, so it never
@@ -2791,21 +3853,9 @@ index 792b3b6..d4f636c 100644
 +        lb = ub.clone();
 +        ub = if ub > max.clone() / two.clone() {
 +            max.clone()
-         } else {
--            cdf(x) - target
++        } else {
 +            ub * two.clone()
-         };
--        let newton = x - residual / pdf(x);
--        // A full Newton step below the relative tolerance means we have
--        // converged; accept it before the bracket bookkeeping below, which would
--        // otherwise reject a converged step that has rounded onto the very
--        // endpoint we are about to move to `x`.
--        if (newton - x).abs() <= accuracy * x.abs() {
--            return newton;
--        }
--        // Tighten the bracket by the sign of the (increasing) residual.
--        if residual >= 0.0 {
--            high = x;
++        };
 +    }
 +    integral_search(reached, lb, ub)
 +}
@@ -2907,6 +3957,142 @@ index 792b3b6..d4f636c 100644
 +    (hi, lo + prod_lo + d.1)
 +}
 +
++/// A count as an unevaluated sum `hi + lo`, exact beyond 2^53 too.
++pub(crate) fn split_count(k: u64) -> (f64, f64) {
++    let hi = k as f64;
++    (hi, (i128::from(k) - hi as i128) as f64)
++}
++
++/// The deviance term `x ln(x / m) + m - x` of a count `x`, 0 included, from its
++/// mean `m > 0` (see [`deviance`]). `m - x` is formed from the exact count, so
++/// that counts beyond 2^53 lose nothing where it cancels.
++pub(crate) fn count_deviance(x: u64, m: (f64, f64)) -> (f64, f64) {
++    if x == 0 {
++        return m;
++    }
++    let x = split_count(x);
++    let (d, d_err) = two_sum(m.0, -x.0);
++    deviance(x.0, m, two_sum(d, d_err + (m.1 - x.1)))
++}
++
++/// `ln(k!) - (k ln k - k)` for a count `k`: `ln(2 pi k) / 2` and the remainder of
++/// Stirling's formula ([`stirling_remainder`]), or 0 for `k = 0`.
++pub(crate) fn stirling_term(k: u64) -> f64 {
++    if k == 0 {
++        return 0.0;
++    }
++    let k = k as f64;
++    0.5 * (2.0 * f64_consts::PI * k).ln() + stirling_remainder(k)
++}
++
++/// The sum of the weights of a distribution over categories as an unevaluated
++/// sum `hi + lo`, after multiplying each by the power of 2 that is returned
++/// with it: 1, unless the plain sum overflows or is so small that rounding
++/// errors of the weights would underflow. `hi` is infinite or NaN only if a
++/// weight is infinite.
++#[cfg(feature = "std")]
++pub(crate) fn total_weight(weights: impl Iterator<Item = f64> + Clone) -> (f64, (f64, f64)) {
++    let total = |unit: f64| {
++        let (hi, lo) = weights.clone().fold((0.0, 0.0), |(hi, lo), w| {
++            let (hi, err) = two_sum(hi, unit * w);
++            (hi, lo + err)
++        });
++        two_sum(hi, lo)
++    };
++    let sum: f64 = weights.clone().sum();
++    let unit = if sum == f64::INFINITY {
++        1.0 / 18446744073709551616.0
++    } else if sum < 1e-270 {
++        BOOST
++    } else {
++        1.0
++    };
++    (unit, total(unit))
++}
++
++/// The probability `unit * w / total` ([`total_weight`]) as an `f64` and what
++/// completes it: the rounding error, or where the probability is no normal
++/// number, 2^64 times its square root, which is one unless `w` is 0 (see
++/// [`ln_of_root`]).
++#[cfg(feature = "std")]
++pub(crate) fn weight_ratio(w: f64, unit: f64, total: (f64, f64)) -> (f64, f64) {
++    let (p, rest) = sum_quotient((unit * w, 0.0), total);
++    if p.is_normal() {
++        (p, rest)
++    } else {
++        // `unit * w` can be 0 where `w` is not
++        let scale = 18446744073709551616.0 * unit.sqrt();
++        (p, scale * w.sqrt() / total.0.sqrt())
++    }
++}
++
++/// `ln p` from the `2^64 sqrt(p)` of [`weight_ratio`].
++#[cfg(feature = "std")]
++pub(crate) fn ln_of_root(root: f64) -> f64 {
++    2.0 * root.ln() - 128.0 * f64_consts::LN_2
++}
++
++/// The quantile of a distribution on all counts from 0 on, or an error where no
++/// `u64` holds it: for `p = 1`, where it is infinite, and where the last count
++/// does not reach `p`.
++pub(crate) fn unbounded_quantile<D: DiscreteCDF<u64, f64>>(
++    dist: &D,
+     p: f64,
+-    cdf: impl Fn(f64) -> f64,
+-    sf: impl Fn(f64) -> f64,
+-    pdf: impl Fn(f64) -> f64,
+-) -> f64 {
+-    // Bracket the quantile within a factor of two, `cdf(low) <= p <= cdf(high)`,
+-    // by walking a unit interval out toward it. Moving *both* ends keeps the
+-    // bracket tight when the quantile is far from 1 (deep in either tail), so the
+-    // Newton phase starts close and converges in a handful of steps rather than
+-    // bisecting the whole span.
+-    let mut low = 1.0;
+-    let mut high = 2.0;
+-    while cdf(low) > p {
+-        high = low;
+-        low /= 2.0;
+-    }
+-    while cdf(high) < p {
+-        low = high;
+-        high *= 2.0;
+-    }
+-
+-    // Solve `sf(x) = 1 - p` in the upper half and `cdf(x) = p` otherwise; either
+-    // way the residual is increasing in `x` with derivative `pdf(x)`.
+-    let upper = p > 0.5;
+-    let target = if upper { 1.0 - p } else { p };
+-
+-    // A *relative* accuracy target: quantiles span many orders of magnitude, so
+-    // an absolute tolerance (as in `prec::convergence`) is meaningless deep in a
+-    // tail where the quantile itself is far smaller than that tolerance.
+-    let accuracy = crate::prec::DEFAULT_RELATIVE_ACC;
+-    const MAX_ITERATIONS: usize = 100;
+-    let mut x = (low + high) / 2.0;
+-    let mut last_step = high - low;
+-    for _ in 0..MAX_ITERATIONS {
+-        let residual = if upper {
+-            target - sf(x)
++) -> Result<u64, InverseCdfError> {
++    if !(0.0..=1.0).contains(&p) {
++        return Err(InverseCdfError::ArgumentOutOfRange);
++    }
++    if p == 1.0 {
++        return Err(InverseCdfError::QuantileOutOfRange);
++    }
++    let k = dist.inverse_cdf(p);
++    let reached = if p <= 0.5 {
++        dist.cdf(k) >= p
++    } else {
++        dist.sf(k) <= 1.0 - p
++    };
++    if k == u64::MAX && !reached {
++        Err(InverseCdfError::QuantileOutOfRange)
++    } else {
++        Ok(k)
++    }
++}
++
 +/// `hi + lo` as the rounded sum and its error, or an infinite `hi` alone.
 +pub(crate) fn normalize(hi: f64, lo: f64) -> (f64, f64) {
 +    if hi.is_infinite() {
@@ -2984,20 +4170,7 @@ index 792b3b6..d4f636c 100644
 +    pub(crate) fn value(&self) -> f64 {
 +        let (factor, e) = if self.factor.is_normal() {
 +            (self.factor, self.exponent)
-         } else {
--            low = x;
--        }
--        // Take the Newton step only while it stays strictly inside the bracket
--        // *and* shrinks at least as fast as a bisection would, else bisect. The
--        // second half of that test is what bounds the iteration count: a tail
--        // where the step is merely linear — the inverse gamma's `exp(-b/x)`
--        // advances `b/x` by one per step regardless of how far the root is —
--        // otherwise creeps toward the root and runs out of iterations short of
--        // it, e.g. `InverseGamma(1, 1).inverse_cdf(1e-200)` off by 4%.
--        let step = (newton - x).abs();
--        if newton.is_finite() && newton > low && newton < high && 2.0 * step <= last_step {
--            x = newton;
--            last_step = step;
++        } else {
 +            let (hi, lo) = self.exponent;
 +            (1.0, normalize(hi - self.ln_factor, lo))
 +        };
@@ -3009,12 +4182,10 @@ index 792b3b6..d4f636c 100644
 +            let root = (-0.25 * e.0).exp();
 +            factor * root * root * root * root
          } else {
--            last_step = (high - low) / 2.0;
--            x = low + last_step;
+-            cdf(x) - target
 +            factor * (-e.0).exp()
-         }
-     }
--    x
++        }
++    }
 +
 +    /// The logarithm of the density.
 +    pub(crate) fn ln(&self) -> f64 {
@@ -3107,7 +4278,18 @@ index 792b3b6..d4f636c 100644
 +            factor: 1.0,
 +            ln_factor: 0.0,
 +            exponent: t,
-+        };
+         };
+-        let newton = x - residual / pdf(x);
+-        // A full Newton step below the relative tolerance means we have
+-        // converged; accept it before the bracket bookkeeping below, which would
+-        // otherwise reject a converged step that has rounded onto the very
+-        // endpoint we are about to move to `x`.
+-        if (newton - x).abs() <= accuracy * x.abs() {
+-            return newton;
+-        }
+-        // Tighten the bracket by the sign of the (increasing) residual.
+-        if residual >= 0.0 {
+-            high = x;
 +    }
 +    let (c, exponent) = if !t.0.is_normal() {
 +        (gamma::rgamma_scaled(a), (a * (a.ln() - ln_t - 1.0), 0.0))
@@ -3213,7 +4395,20 @@ index 792b3b6..d4f636c 100644
 +    if low < zero && high > zero {
 +        if reached(zero) {
 +            high = zero;
-+        } else {
+         } else {
+-            low = x;
+-        }
+-        // Take the Newton step only while it stays strictly inside the bracket
+-        // *and* shrinks at least as fast as a bisection would, else bisect. The
+-        // second half of that test is what bounds the iteration count: a tail
+-        // where the step is merely linear — the inverse gamma's `exp(-b/x)`
+-        // advances `b/x` by one per step regardless of how far the root is —
+-        // otherwise creeps toward the root and runs out of iterations short of
+-        // it, e.g. `InverseGamma(1, 1).inverse_cdf(1e-200)` off by 4%.
+-        let step = (newton - x).abs();
+-        if newton.is_finite() && newton > low && newton < high && 2.0 * step <= last_step {
+-            x = newton;
+-            last_step = step;
 +            low = zero;
 +        }
 +    }
@@ -3224,10 +4419,13 @@ index 792b3b6..d4f636c 100644
 +        }
 +        if reached(mid) {
 +            high = mid;
-+        } else {
+         } else {
+-            last_step = (high - low) / 2.0;
+-            x = low + last_step;
 +            low = mid;
-+        }
-+    }
+         }
+     }
+-    x
 +}
 +
 +/// A point between `low` and `high`, which do not lie on two sides of 0: their
@@ -3246,7 +4444,7 @@ index 792b3b6..d4f636c 100644
  }
  
  #[cfg(test)]
-@@ -523,60 +873,105 @@ pub(super) mod density_util {
+@@ -523,60 +976,105 @@ pub(super) mod density_util {
  #[cfg(test)]
  mod test {
  
@@ -3789,7 +4987,7 @@ index f8e9e83..795c2fa 100644
  
      #[test]
 diff --git a/src/distribution/mod.rs b/src/distribution/mod.rs
-index 1f89612..c215336 100644
+index 1f89612..435aadf 100644
 --- a/src/distribution/mod.rs
 +++ b/src/distribution/mod.rs
 @@ -71,7 +71,7 @@ mod geometric;
@@ -3801,7 +4999,35 @@ index 1f89612..c215336 100644
  mod inverse_gamma;
  mod laplace;
  mod levy;
-@@ -152,83 +152,50 @@ pub trait ContinuousCDF<K: Float, T: Float>: Min<K> + Max<K> {
+@@ -100,12 +100,16 @@ mod ziggurat;
+ #[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
+ mod ziggurat_tables;
+ 
+-/// Represents the errors that can occur when computing [`ContinuousCDF::try_inverse_cdf`].
++/// Represents the errors that can occur when computing [`ContinuousCDF::try_inverse_cdf`]
++/// or [`DiscreteCDF::try_inverse_cdf`].
+ #[derive(Copy, Clone, PartialEq, Eq, Debug, Hash)]
+ #[non_exhaustive]
+ pub enum InverseCdfError {
+     /// The argument `p` is outside the closed interval `[0, 1]`.
+     ArgumentOutOfRange,
++
++    /// The quantile is infinite, or larger than the largest number of its type.
++    QuantileOutOfRange,
+ }
+ 
+ impl core::fmt::Display for InverseCdfError {
+@@ -113,6 +117,9 @@ impl core::fmt::Display for InverseCdfError {
+     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+         match self {
+             InverseCdfError::ArgumentOutOfRange => write!(f, "argument is outside [0, 1]"),
++            InverseCdfError::QuantileOutOfRange => {
++                write!(f, "quantile is infinite or too large for its type")
++            }
+         }
+     }
+ }
+@@ -152,83 +159,50 @@ pub trait ContinuousCDF<K: Float, T: Float>: Min<K> + Max<K> {
          T::one() - self.cdf(x)
      }
  
@@ -3914,7 +5140,7 @@ index 1f89612..c215336 100644
      }
  }
  
-@@ -266,28 +233,48 @@ pub trait DiscreteCDF<K: Sized + Num + Ord + Clone + NumAssignOps, T: Float>:
+@@ -266,28 +240,85 @@ pub trait DiscreteCDF<K: Sized + Num + Ord + Clone + NumAssignOps, T: Float>:
          T::one() - self.cdf(x)
      }
  
@@ -3934,6 +5160,10 @@ index 1f89612..c215336 100644
 +    /// where a rounded cdf is not monotone it returns one of the counts
 +    /// where it crosses `p`. Specialized inverse cdfs should still be used
 +    /// where a distribution has one.
++    ///
++    /// A count cannot be infinite: where the support has no end, `max` stands
++    /// for infinity at `p = 1`, and for every quantile that is too large.
++    /// [`DiscreteCDF::try_inverse_cdf`] returns an error there.
      ///
      /// # Panics
      /// this default impl panics if provided `p` not on interval [0.0, 1.0]
@@ -3960,7 +5190,7 @@ index 1f89612..c215336 100644
 +            } else {
 +                max
 +            };
-+        }
+         }
 +        let by_cdf = |k: &K| self.cdf(k.clone()) >= p;
 +        let k = internal::integral_quantile(by_cdf, min.clone(), max.clone());
 +        if p <= T::from(0.5).unwrap() {
@@ -3972,13 +5202,45 @@ index 1f89612..c215336 100644
 +            k
 +        } else {
 +            internal::integral_quantile(by_sf, min, max)
-         }
--
++        }
++    }
+ 
 -        internal::integral_bisection_search(|p| self.cdf(p.clone()), p, lb, ub).unwrap()
++    /// The quantile as from [`DiscreteCDF::inverse_cdf`], or an error if `p` is
++    /// not in `[0, 1]` or no number of the type `K` is the answer: a count
++    /// cannot be infinite, as the quantile at `p = 1` is for a distribution
++    /// whose support has no end.
++    ///
++    /// This default asks whether `max` reaches `p`. For `p = 1` a rounded cdf
++    /// cannot tell, so a distribution whose `max` only stands for infinity has
++    /// to override this method, as those of this crate do.
++    ///
++    /// # Examples
++    ///
++    /// ```
++    /// use statrs::distribution::{DiscreteCDF, InverseCdfError, Poisson};
++    ///
++    /// let n = Poisson::new(3.0).unwrap();
++    /// assert_eq!(n.try_inverse_cdf(0.5), Ok(3));
++    /// assert_eq!(n.try_inverse_cdf(1.0), Err(InverseCdfError::QuantileOutOfRange));
++    /// assert_eq!(n.try_inverse_cdf(1.5), Err(InverseCdfError::ArgumentOutOfRange));
++    /// ```
++    #[doc(alias = "quantile function")]
++    #[doc(alias = "quantile")]
++    fn try_inverse_cdf(&self, p: T) -> Result<K, InverseCdfError> {
++        if !(T::zero()..=T::one()).contains(&p) {
++            return Err(InverseCdfError::ArgumentOutOfRange);
++        }
++        let k = self.inverse_cdf(p);
++        if k == self.max() && self.cdf(k.clone()) < p {
++            Err(InverseCdfError::QuantileOutOfRange)
++        } else {
++            Ok(k)
++        }
      }
  }
  
-@@ -371,7 +358,77 @@ pub trait Discrete<K, T> {
+@@ -371,7 +402,77 @@ pub trait Discrete<K, T> {
  
  #[cfg(test)]
  mod tests {
@@ -4057,7 +5319,7 @@ index 1f89612..c215336 100644
  
      // Standard logistic distribution, used to exercise the ContinuousCDF default
      // inverse_cdf on an infinite (two-sided) support with a closed-form quantile.
-@@ -412,4 +469,77 @@ mod tests {
+@@ -412,4 +513,77 @@ mod tests {
              );
          }
      }
@@ -4133,6 +5395,192 @@ index 1f89612..c215336 100644
 +    #[should_panic(expected = "p must be in [0, 1]")]
 +    fn test_default_inverse_cdf_above_one() {
 +        Logistic.inverse_cdf(1.5);
++    }
+ }
+diff --git a/src/distribution/multinomial.rs b/src/distribution/multinomial.rs
+index 3504ee2..3c9e863 100644
+--- a/src/distribution/multinomial.rs
++++ b/src/distribution/multinomial.rs
+@@ -1,5 +1,4 @@
+-use crate::distribution::Discrete;
+-use crate::function::factorial;
++use crate::distribution::{Discrete, internal};
+ use crate::statistics::*;
+ use nalgebra::{Dim, Dyn, OMatrix, OVector};
+ 
+@@ -27,6 +26,9 @@ where
+ {
+     /// normalized probabilities for each species
+     p: OVector<f64, D>,
++    /// what completes each `p`: its rounding error, or where `p` is no normal
++    /// number, 2^64 times the square root of the probability
++    p_rest: OVector<f64, D>,
+     /// count of trials
+     n: u64,
+ }
+@@ -68,11 +70,13 @@ impl Multinomial<Dyn> {
+     /// # Errors
+     ///
+     /// Returns an error if `p` is empty, the sum of the elements
+-    /// in `p` is 0, or any element in `p` is less than 0 or is `f64::NAN`
++    /// in `p` is 0, or any element in `p` is less than 0, infinite or
++    /// `f64::NAN`
+     ///
+     /// # Note
+     ///
+-    /// The elements in `p` do not need to be normalized
++    /// The elements in `p` do not need to be normalized, and their sum may be
++    /// larger than the largest `f64`
+     ///
+     /// # Examples
+     ///
+@@ -100,21 +104,20 @@ where
+             return Err(MultinomialError::NotEnoughProbabilities);
+         }
+ 
+-        let mut sum = 0.0;
+-        for &val in &p {
+-            if val.is_nan() || val < 0.0 {
+-                return Err(MultinomialError::ProbabilityInvalid);
+-            }
+-
+-            sum += val;
++        if p.iter().any(|val| !(0.0..=f64::MAX).contains(val)) {
++            return Err(MultinomialError::ProbabilityInvalid);
+         }
+ 
+-        if sum == 0.0 {
++        if p.iter().all(|&val| val == 0.0) {
+             return Err(MultinomialError::ProbabilitySumZero);
+         }
+ 
+-        p.unscale_mut(p.lp_norm(1));
+-        Ok(Self { p, n })
++        let (unit, total) = internal::total_weight(p.iter().copied());
++        let mut p_rest = p.clone();
++        for (val, rest) in p.iter_mut().zip(p_rest.iter_mut()) {
++            (*val, *rest) = internal::weight_ratio(*val, unit, total);
++        }
++        Ok(Self { p, p_rest, n })
+     }
+ 
+     /// Returns the probabilities of the multinomial
+@@ -363,7 +366,9 @@ where
+     /// `x_i` is the `i`th `x` value, and `k` is the total number of
+     /// probabilities
+     fn pmf(&self, x: &OVector<u64, D>) -> f64 {
+-        self.ln_pmf(x).exp()
++        let (hi, lo) = ln_pmf_split(self, x);
++        let pmf = hi.exp();
++        pmf.mul_add(lo, pmf)
+     }
+ 
+     /// Calculates the log probability mass function for the multinomial
+@@ -385,23 +390,54 @@ where
+     /// `x_i` is the `i`th `x` value, and `k` is the total number of
+     /// probabilities
+     fn ln_pmf(&self, x: &OVector<u64, D>) -> f64 {
+-        if self.p.len() != x.len() {
+-            panic!("Expected x and p to have equal lengths.");
+-        }
+-        if x.iter().sum::<u64>() != self.n {
+-            return f64::NEG_INFINITY;
++        ln_pmf_split(self, x).0
++    }
++}
++
++/// The multinomial log pmf as an unevaluated sum `hi + lo`, or `-inf` and 0.
++///
++/// The log factorials and the logarithms of the powers are far larger than their
++/// sum. In the form of Loader, "Fast and Accurate Computation of Binomial
++/// Probabilities" (2000), for more than two categories, it is
++///
++/// ```text
++/// s(n) - Σ s(x_i) - Σ D(x_i, n * p_i)
++/// ```
++///
++/// with `s(k) = ln(k!) - (k ln k - k)` (`internal::stirling_term`) and the
++/// deviance `D(x, m) = x ln(x / m) + m - x`, which is not negative, so that
++/// nothing large cancels. `n * p_i` is formed in two doubles.
++fn ln_pmf_split<D>(dist: &Multinomial<D>, x: &OVector<u64, D>) -> (f64, f64)
++where
++    D: Dim,
++    nalgebra::DefaultAllocator: nalgebra::allocator::Allocator<D>,
++{
++    if dist.p.len() != x.len() {
++        panic!("Expected x and p to have equal lengths.");
++    }
++    if x.iter().map(|&xi| u128::from(xi)).sum::<u128>() != u128::from(dist.n) {
++        return (f64::NEG_INFINITY, 0.0);
++    }
++    let n = internal::split_count(dist.n);
++    let mut sum = (internal::stirling_term(dist.n), 0.0);
++    for ((&xi, &p), &rest) in x.iter().zip(dist.p.iter()).zip(dist.p_rest.iter()) {
++        let deviance = if p.is_normal() {
++            internal::count_deviance(xi, internal::sum_product(n, (p, rest)))
++        } else if xi == 0 {
++            let root = rest / 18446744073709551616.0;
++            (n.0 * root * root, 0.0)
++        } else if rest == 0.0 {
++            return (f64::NEG_INFINITY, 0.0);
++        } else {
++            let k = xi as f64;
++            (k * ((k / n.0).ln() - internal::ln_of_root(rest) - 1.0), 0.0)
++        };
++        for term in [internal::stirling_term(xi), deviance.0, deviance.1] {
++            let (hi, err) = internal::two_sum(sum.0, -term);
++            sum = (hi, sum.1 + err);
+         }
+-        let coeff = factorial::ln_factorial(self.n)
+-            - x.iter().map(|&xi| factorial::ln_factorial(xi)).sum::<f64>();
+-
+-        coeff
+-            + self
+-                .p
+-                .iter()
+-                .zip(x.iter())
+-                .map(|(pi, xi)| if *xi > 0 { *xi as f64 * pi.ln() } else { 0.0 })
+-                .fold(0.0, |acc, x| acc + x)
+     }
++    internal::two_sum(sum.0, sum.1)
+ }
+ 
+ #[rustfmt::skip]
+@@ -685,4 +721,36 @@ mod tests {
+     //         let n = Multinomial::new(&[0.3, 0.7], 10).unwrap();
+     //         n.ln_pmf(&[1, 3]);
+     //     }
++
++    #[test]
++    fn test_pmf_over_the_whole_range() {
++        const HALF: u64 = 1 << 63;
++        // True values from mpmath: the weights, n, the counts, the pmf and its logarithm.
++        for (p, n, x, pmf, ln_pmf) in [
++            (vec![0.3, 0.7], 1000, vec![314, 686], 0.017109129819617687, -4.068143050371482),
++            (vec![0.3, 0.7], 100_000_000, vec![30_000_000, 70_000_000], 8.70563424822216e-05, -9.348955034183442),
++            (vec![1.0, 1e-20], 100_000_000, vec![100_000_000, 0], 0.999999999999, -1e-12),
++            (vec![1e-200, 1e200], 1, vec![1, 0], 0.0, -921.0340371976183),
++            (vec![1e308; 3], 4, vec![1, 2, 1], 0.14814814814814814, -1.9095425048844386),
++            (vec![1.5e308, 3e-309, 1.5e308], 3, vec![1, 1, 1], 0.0, -1420.289537269218),
++            (vec![1e-300, 1e8], 100_000_000, vec![0, 100_000_000], 1.0, -1e-300),
++            (vec![1e-320, 2e-320], 3, vec![1, 2], 0.4444444444444444, -0.8109302162163288),
++            (vec![1.0, 0.0], 3, vec![2, 1], 0.0, f64::NEG_INFINITY),
++            // The counts add up to 2^64.
++            (vec![1.0, 1.0], 0, vec![HALF, HALF], 0.0, f64::NEG_INFINITY),
++        ] {
++            let dist = Multinomial::new(p, n).unwrap();
++            let x = x.into();
++            prec::assert_relative_eq!(dist.pmf(&x), pmf, epsilon = 0.0, max_relative = 5e-15);
++            prec::assert_relative_eq!(dist.ln_pmf(&x), ln_pmf, epsilon = 0.0, max_relative = 1e-15);
++        }
++    }
++
++    #[test]
++    fn test_infinite_weight() {
++        assert_eq!(
++            Multinomial::new(vec![1.0, f64::INFINITY], 3),
++            Err(MultinomialError::ProbabilityInvalid)
++        );
 +    }
  }
 diff --git a/src/distribution/multivariate_normal.rs b/src/distribution/multivariate_normal.rs
@@ -4677,10 +6125,19 @@ index 2ad6988..719ce1b 100644
 +    }
  }
 diff --git a/src/distribution/negative_binomial.rs b/src/distribution/negative_binomial.rs
-index fff7919..67fbd12 100644
+index fff7919..02bd8ee 100644
 --- a/src/distribution/negative_binomial.rs
 +++ b/src/distribution/negative_binomial.rs
-@@ -159,7 +159,7 @@ impl DiscreteCDF<u64, f64> for NegativeBinomial {
+@@ -1,5 +1,6 @@
+-use crate::distribution::{Discrete, DiscreteCDF};
+-use crate::function::{beta, gamma};
++use crate::distribution::internal::{self, SplitDensity};
++use crate::distribution::{Discrete, DiscreteCDF, InverseCdfError};
++use crate::function::beta;
+ use crate::statistics::*;
+ #[cfg(not(feature = "std"))]
+ use num_traits::Float as _;
+@@ -159,7 +160,7 @@ impl DiscreteCDF<u64, f64> for NegativeBinomial {
      ///
      /// where `I_(x)(a, b)` is the regularized incomplete beta function.
      fn cdf(&self, x: u64) -> f64 {
@@ -4689,16 +6146,141 @@ index fff7919..67fbd12 100644
      }
  
      /// Calculates the survival function for the
-@@ -179,7 +179,7 @@ impl DiscreteCDF<u64, f64> for NegativeBinomial {
+@@ -179,7 +180,19 @@ impl DiscreteCDF<u64, f64> for NegativeBinomial {
      ///
      /// where `I_(x)(a, b)` is the regularized incomplete beta function
      fn sf(&self, x: u64) -> f64 {
 -        beta::beta_reg(x as f64 + 1.0, self.r, 1. - self.p)
 +        beta::beta_reg_xy_whole_b(self.r, u128::from(x) + 1, self.p, 1.0 - self.p).1
++    }
++
++    /// The quantile as from `inverse_cdf`, or an error if `p` is not in
++    /// `[0, 1]` or the quantile is no `u64`: it is infinite at `p = 1`, where
++    /// `inverse_cdf` returns `u64::MAX`, unless every trial succeeds or no
++    /// success is needed.
++    fn try_inverse_cdf(&self, p: f64) -> Result<u64, InverseCdfError> {
++        if (self.p == 1.0 || self.r == 0.0) && (0.0..=1.0).contains(&p) {
++            Ok(0)
++        } else {
++            internal::unbounded_quantile(self, p)
++        }
      }
  }
  
-@@ -515,4 +515,22 @@ mod tests {
+@@ -289,7 +302,11 @@ impl Discrete<u64, f64> for NegativeBinomial {
+     ///
+     /// where Γ(x) is the Gamma function.
+     fn pmf(&self, x: u64) -> f64 {
+-        self.ln_pmf(x).exp()
++        if x == 0 {
++            self.p.powf(self.r)
++        } else {
++            self.pmf_split(x).map_or(0.0, |pmf| pmf.value())
++        }
+     }
+ 
+     /// Calculates the log probability mass function for the negative binomial
+@@ -311,10 +328,47 @@ impl Discrete<u64, f64> for NegativeBinomial {
+     ///
+     /// where Γ(x) is the Gamma function.
+     fn ln_pmf(&self, x: u64) -> f64 {
+-        let k = x as f64;
+-        gamma::ln_gamma(self.r + k) - gamma::ln_gamma(self.r) - gamma::ln_gamma(k + 1.0)
+-            + (self.r * self.p.ln())
+-            + (k * (-self.p).ln_1p())
++        if x > 0 {
++            self.pmf_split(x).map_or(f64::NEG_INFINITY, |pmf| pmf.ln())
++        } else if self.r == 0.0 || self.p == 1.0 {
++            0.0
++        } else {
++            self.r * self.p.ln()
++        }
++    }
++}
++
++impl NegativeBinomial {
++    /// The probability of `x > 0` failures, or `None` where there cannot be
++    /// any or their probability is 0.
++    ///
++    /// The formula in `ln_pmf` rounds terms far larger than their sum. With
++    /// `n = r + x` and `R(z) = z^z e^-z / Γ(z)` (`beta::beta_power_scale`) the
++    /// probability is
++    ///
++    /// `R(r) R(x) / R(n) / x * exp(-D(r, n p) - D(x, n (1 - p)))`
++    ///
++    /// with the deviances `D` of Loader, "Fast and Accurate Computation of
++    /// Binomial Probabilities" (2000) (`internal::deviance`), where nothing large
++    /// cancels. `1 - p`, `n` and the two means are formed with their rounding
++    /// errors.
++    fn pmf_split(&self, x: u64) -> Option<SplitDensity> {
++        if self.r == 0.0 || self.r == f64::INFINITY || self.p == 0.0 || self.p == 1.0 {
++            return None;
++        }
++        let k = internal::split_count(x);
++        let (n, n_err) = internal::two_sum(self.r, k.0);
++        let n = (n, n_err + k.1);
++        let (dev_r, _) = internal::product_deviance((self.r, 0.0), n, self.p);
++        let failures = internal::sum_product(n, internal::two_sum(1.0, -self.p));
++        let dev_k = internal::count_deviance(x, failures);
++        let (hi, lo) = internal::two_sum(dev_r.0, dev_k.0);
++        let exponent = internal::normalize(hi, lo + dev_r.1 + dev_k.1);
++        Some(SplitDensity::new(
++            beta::beta_power_scale(self.r, k.0),
++            k.0,
++            exponent,
++        ))
+     }
+ }
+ 
+@@ -323,6 +377,7 @@ impl Discrete<u64, f64> for NegativeBinomial {
+ mod tests {
+     use super::*;
+     use crate::distribution::internal::density_util;
++    use crate::prec;
+ 
+     testing_boiler!(r: f64, p: f64; NegativeBinomial; NegativeBinomialError);
+ 
+@@ -400,15 +455,15 @@ mod tests {
+         test_absolute(3.0, 0.3, 0.027, 1e-15, pmf(0));
+         test_exact(0.3, 1.0, 0.0, pmf(1));
+         test_exact(0.3, 1.0, 0.0, pmf(3));
+-        test_is_nan(0.3, 1.0, pmf(0));
++        test_exact(0.3, 1.0, 1.0, pmf(0));
+         test_exact(0.3, 1.0, 0.0, pmf(1));
+         test_exact(0.3, 1.0, 0.0, pmf(10));
+-        test_is_nan(1.0, 1.0, pmf(0));
++        test_exact(1.0, 1.0, 1.0, pmf(0));
+         test_exact(1.0, 1.0, 0.0, pmf(1));
+-        test_is_nan(3.0, 1.0, pmf(0));
++        test_exact(3.0, 1.0, 1.0, pmf(0));
+         test_exact(3.0, 1.0, 0.0, pmf(1));
+         test_exact(3.0, 1.0, 0.0, pmf(3));
+-        test_is_nan(10.0, 1.0, pmf(0));
++        test_exact(10.0, 1.0, 1.0, pmf(0));
+         test_exact(10.0, 1.0, 0.0, pmf(1));
+         test_exact(10.0, 1.0, 0.0, pmf(10));
+     }
+@@ -429,15 +484,15 @@ mod tests {
+         test_absolute(3.0, 0.3, -3.611918413, 1e-08, ln_pmf(0));
+         test_exact(0.3, 1.0, f64::NEG_INFINITY, ln_pmf(1));
+         test_exact(0.3, 1.0, f64::NEG_INFINITY, ln_pmf(3));
+-        test_is_nan(0.3, 1.0, ln_pmf(0));
++        test_exact(0.3, 1.0, 0.0, ln_pmf(0));
+         test_exact(0.3, 1.0, f64::NEG_INFINITY, ln_pmf(1));
+         test_exact(0.3, 1.0, f64::NEG_INFINITY, ln_pmf(10));
+-        test_is_nan(1.0, 1.0, ln_pmf(0));
++        test_exact(1.0, 1.0, 0.0, ln_pmf(0));
+         test_exact(1.0, 1.0, f64::NEG_INFINITY, ln_pmf(1));
+-        test_is_nan(3.0, 1.0, ln_pmf(0));
++        test_exact(3.0, 1.0, 0.0, ln_pmf(0));
+         test_exact(3.0, 1.0, f64::NEG_INFINITY, ln_pmf(1));
+         test_exact(3.0, 1.0, f64::NEG_INFINITY, ln_pmf(3));
+-        test_is_nan(10.0, 1.0, ln_pmf(0));
++        test_exact(10.0, 1.0, 0.0, ln_pmf(0));
+         test_exact(10.0, 1.0, f64::NEG_INFINITY, ln_pmf(1));
+         test_exact(10.0, 1.0, f64::NEG_INFINITY, ln_pmf(10));
+     }
+@@ -515,4 +570,61 @@ mod tests {
          let invcdf = |arg: f64| move |x: NegativeBinomial| x.inverse_cdf(arg);
          test_exact(3.0, 0.5, u64::MAX, invcdf(1.));
      }
@@ -4718,6 +6300,45 @@ index fff7919..67fbd12 100644
 +            d.sf(99_999_999_990_000),
 +            0.4986701916598439,
 +            max_relative = 1e-13
++        );
++    }
++
++    // True values from mpmath: the count, the probability and its logarithm.
++    #[test]
++    fn test_pmf_over_the_whole_range() {
++        for (r, p, x, pmf, ln_pmf) in [
++            (1000.0, 0.5, 955, 0.005499677506461733, -5.203065823651597),
++            (0.5, 0.001, 10_000, 8.059384853556254e-09, -18.63642860423919),
++            (1e6, 1e-10, 9_999_999_999_000_000, 3.9894224717619114e-14, -30.8525448254106),
++            (0.01, 1e-300, 1_000_000_000_000_000_000, 1.5221984288374876e-23, -52.53930151417805),
++            (0.5, 0.999, 0, 0.999499874937461, -0.0005002501667917672),
++            (1e-300, 0.5, 3, 4.166666666666667e-302, -693.9535817285616),
++            (1e10, 1.0 - 1e-9, 12, 0.0947803248822743, -2.3561934346972055),
++            (2.5, 1e-310, 7, 0.0, -1781.6239578811264),
++            (0.0, 0.5, 0, 1.0, 0.0),
++            (0.0, 0.5, 1, 0.0, f64::NEG_INFINITY),
++            (f64::INFINITY, 0.5, 1, 0.0, f64::NEG_INFINITY),
++        ] {
++            let dist = create_ok(r, p);
++            prec::assert_relative_eq!(dist.pmf(x), pmf, epsilon = 0.0, max_relative = 5e-14);
++            prec::assert_relative_eq!(dist.ln_pmf(x), ln_pmf, epsilon = 0.0, max_relative = 1e-15);
++        }
++    }
++
++    #[test]
++    fn test_try_inverse_cdf() {
++        assert_eq!(create_ok(4.0, 0.5).try_inverse_cdf(0.4), Ok(3));
++        assert_eq!(create_ok(4.0, 1.0).try_inverse_cdf(1.0), Ok(0));
++        assert_eq!(create_ok(0.0, 0.5).try_inverse_cdf(0.4), Ok(0));
++        for (r, p, level) in [(4.0, 0.5, 1.0), (0.001, 0.99999999999999, 1.0), (4.0, 0.0, 0.5)] {
++            assert_eq!(
++                create_ok(r, p).try_inverse_cdf(level),
++                Err(InverseCdfError::QuantileOutOfRange)
++            );
++        }
++        assert_eq!(
++            create_ok(4.0, 1.0).try_inverse_cdf(1.5),
++            Err(InverseCdfError::ArgumentOutOfRange)
 +        );
 +    }
  }
@@ -4827,10 +6448,90 @@ index 241a240..7f5eaaf 100644
 +    }
  }
 diff --git a/src/distribution/poisson.rs b/src/distribution/poisson.rs
-index df72d79..1ad16cd 100644
+index df72d79..7fede65 100644
 --- a/src/distribution/poisson.rs
 +++ b/src/distribution/poisson.rs
-@@ -485,7 +485,8 @@ mod tests {
+@@ -1,5 +1,8 @@
+-use crate::distribution::{Discrete, DiscreteCDF};
+-use crate::function::{factorial, gamma};
++use crate::distribution::internal::{self, SplitDensity};
++use crate::distribution::{Discrete, DiscreteCDF, InverseCdfError};
++#[cfg(feature = "rand")]
++use crate::function::factorial;
++use crate::function::gamma;
+ use crate::statistics::*;
+ use core::f64::consts as f64_consts;
+ #[cfg(not(feature = "std"))]
+@@ -145,6 +148,13 @@ impl DiscreteCDF<u64, f64> for Poisson {
+     fn sf(&self, x: u64) -> f64 {
+         gamma::gamma_lr(x as f64 + 1.0, self.lambda)
+     }
++
++    /// The quantile as from `inverse_cdf`, or an error if `p` is not in
++    /// `[0, 1]` or the quantile is no `u64`: it is infinite at `p = 1`, where
++    /// `inverse_cdf` returns `u64::MAX`.
++    fn try_inverse_cdf(&self, p: f64) -> Result<u64, InverseCdfError> {
++        internal::unbounded_quantile(self, p)
++    }
+ }
+ 
+ impl Min<u64> for Poisson {
+@@ -276,7 +286,7 @@ impl Discrete<u64, f64> for Poisson {
+     ///
+     /// where `λ` is the rate
+     fn pmf(&self, x: u64) -> f64 {
+-        (-self.lambda + x as f64 * self.lambda.ln() - factorial::ln_factorial(x)).exp()
++        pmf_split(self.lambda, x).value()
+     }
+ 
+     /// Calculates the log probability mass function for the poisson
+@@ -291,7 +301,36 @@ impl Discrete<u64, f64> for Poisson {
+     ///
+     /// where `λ` is the rate
+     fn ln_pmf(&self, x: u64) -> f64 {
+-        -self.lambda + x as f64 * self.lambda.ln() - factorial::ln_factorial(x)
++        pmf_split(self.lambda, x).ln()
++    }
++}
++
++/// The probability of the count `x` in the form of Loader, "Fast and Accurate
++/// Computation of Binomial Probabilities" (2000), in which no large terms
++/// cancel:
++///
++/// ```text
++/// exp(-δ(x)) / sqrt(2πx) * exp(-D(x, λ))
++/// ```
++///
++/// with `δ` the remainder of Stirling's formula and the deviance
++/// `D(x, λ) = x ln(x / λ) + λ - x`; at `x = 0` it is `exp(-λ)`. For an infinite
++/// rate it is 0.
++fn pmf_split(lambda: f64, x: u64) -> SplitDensity {
++    let factor = if x == 0 {
++        1.0
++    } else {
++        let k = x as f64;
++        (-internal::stirling_remainder(k)).exp() / (2.0 * f64_consts::PI * k).sqrt()
++    };
++    SplitDensity {
++        factor,
++        ln_factor: factor.ln(),
++        exponent: if lambda == f64::INFINITY {
++            (lambda, 0.0)
++        } else {
++            internal::count_deviance(x, (lambda, 0.0))
++        },
+     }
+ }
+ 
+@@ -345,6 +384,7 @@ pub fn sample_unchecked<R: ::rand::Rng + ?Sized>(rng: &mut R, lambda: f64) -> f6
+ mod tests {
+     use super::*;
+     use crate::distribution::internal::density_util;
++    use crate::prec;
+     testing_boiler!(lambda: f64; Poisson; PoissonError);
+ 
+     #[test]
+@@ -485,7 +525,8 @@ mod tests {
          test_absolute(5.4, 0.022513699310235582, 1e-15, sf(10));
          test_absolute(5.4, 0.0000002800071708975261, 1e-15, sf(20));
          test_absolute(10.8, 0.9997592858597482, 1e-16, sf(1));
@@ -4840,6 +6541,44 @@ index df72d79..1ad16cd 100644
          test_absolute(10.8, 0.003819923039191422, 1e-15, sf(20));
      }
  
+@@ -500,4 +541,37 @@ mod tests {
+         let invcdf = |arg: f64| move |x: Poisson| x.inverse_cdf(arg);
+         test_exact(1.5, 0, invcdf(0.));
+     }
++
++    // True values from mpmath: the count, the probability and its logarithm.
++    #[test]
++    fn test_pmf_of_large_rates() {
++        for (lambda, x, pmf, ln_pmf) in [
++            (500.0, 432, 0.0001503567383770334, -8.802499831595663),
++            (1e4, 10_000, 0.003989389558962826, -5.524117052526095),
++            (1e8, 100_000_000, 3.989422800689808e-05, -10.12927890601419),
++            (1e19, 10_000_000_000_000_000_000, 1.26156626101008e-10, -22.793496916648106),
++            (1e-300, 1, 1e-300, -690.7755278982137),
++            (5e-324, 2, 0.0, -1489.5732910233226),
++            (f64::INFINITY, 7, 0.0, f64::NEG_INFINITY),
++        ] {
++            let dist = create_ok(lambda);
++            prec::assert_relative_eq!(dist.pmf(x), pmf, epsilon = 0.0, max_relative = 5e-14);
++            prec::assert_relative_eq!(dist.ln_pmf(x), ln_pmf, epsilon = 0.0, max_relative = 1e-15);
++        }
++    }
++
++    #[test]
++    fn test_try_inverse_cdf() {
++        let dist = create_ok(3.0);
++        assert_eq!(dist.try_inverse_cdf(0.0), Ok(0));
++        assert_eq!(dist.try_inverse_cdf(0.9), Ok(5));
++        assert_eq!(dist.inverse_cdf(1.0), u64::MAX);
++        assert_eq!(dist.try_inverse_cdf(1.0), Err(InverseCdfError::QuantileOutOfRange));
++        assert_eq!(dist.try_inverse_cdf(-0.1), Err(InverseCdfError::ArgumentOutOfRange));
++        assert_eq!(dist.try_inverse_cdf(f64::NAN), Err(InverseCdfError::ArgumentOutOfRange));
++        // The quantiles are about 1e25.
++        for p in [0.1, 0.9] {
++            assert_eq!(create_ok(1e25).try_inverse_cdf(p), Err(InverseCdfError::QuantileOutOfRange));
++        }
++    }
+ }
 diff --git a/src/distribution/students_t.rs b/src/distribution/students_t.rs
 index d1130c6..236c201 100644
 --- a/src/distribution/students_t.rs
