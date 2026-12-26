@@ -54,7 +54,7 @@ x^(k-1) e^(-x^2/2) / (2^(k/2-1) Gamma(k/2)). SciPy is wrong for large k in the s
 - Root cause: `src/distribution/chi.rs`, `pdf`. Up to 160 degrees of freedom it multiplies the power and exp(-x^2/2), which alone is subnormal from x = 37.7 on and 0 from 38.6; far out the power overflows, and inf * 0 is NaN. Above 160, and in `ln_pdf`, it takes the exponential of a sum of large terms (k/2 ln 2, k ln x, x^2/2, ln Gamma(k/2)) that cancel.
 - Checklist step 2: `_mp_chi_pdf`, tested in `reference/tests/test_functions.py` against the direct product and the half-normal, Rayleigh and Maxwell densities.
 - On `chi_pdf` (new, 469 points) 76 fail (`CHI_PDF`): 16 NaN, 3 zero, 57 off by 2.4e-13 to a factor of 21. SciPy fails at 50.
-- Left out of the dataset: x = 0 with one degree of freedom, where statrs answers 0 and the formula sqrt(2/pi) (question 28 in `docs/status.md`).
+- x = 0 with one degree of freedom, where statrs answers 0 and the formula sqrt(2/pi), is in the dataset since part 127 (470 points) and is [finding 289](289-statrs-density-at-zero.md) (question 28, answered on 2026-12-26).
 - Off-grid (as finding 279, the same seeds): degrees of freedom 10^U(0, 2.3), 10^U(2, 6) and 10^U(6, 15), 12,000 inputs each: `pdf` wrong at 300, 3,630 and 3,728, `ln_pdf` at 42, 1,942 and 4,028.
 
 ## Fix

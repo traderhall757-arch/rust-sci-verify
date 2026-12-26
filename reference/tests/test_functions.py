@@ -15519,7 +15519,7 @@ def test_invgamma_density_matches_the_direct_product_and_a_derivative():
 
 
 def test_chi_density_matches_the_direct_product_and_closed_forms():
-    grid = _density_grid(functions.CHI_PDF, 469)
+    grid = _density_grid(functions.CHI_PDF, 470)
     for k, x in grid:
         with mpmath.workdps(80):
             km, xm = mp(k, x)
@@ -15535,15 +15535,21 @@ def test_chi_density_matches_the_direct_product_and_closed_forms():
             assert close(functions._mp_chi_pdf(*mp(1.0, x)), half)
             assert close(functions._mp_chi_pdf(*mp(2.0, x)), z * mpmath.exp(-z * z / 2))
             assert close(functions._mp_chi_pdf(*mp(3.0, x)), z * z * half)
+        # At 0 the half-normal density has its largest value, the limit from the right.
+        end = functions._mp_chi_pdf(*mp(1.0, 0.0))
+        assert close(end, 2 * functions._mp_norm_pdf(mpmath.mpf(0)))
+        assert close(functions._mp_chi_pdf(*mp(1.0, 1e-300)), end)
 
 
 def test_f_density_matches_the_direct_product_and_closed_forms():
-    grid = _density_grid(functions.F_PDF, 2128)
+    grid = _density_grid(functions.F_PDF, 2155)
+    poles = set(functions.F_PDF.grid()) - set(grid)
+    assert len(poles) == 18 and all(x == 0 and d1 in (0.5, 1.0) for d1, _, x in poles)
     for d1, d2, x in grid:
         with mpmath.workdps(90):
             a, b, xm = mp(d1, d2, x)
             if x == 0:
-                route = mpmath.mpf(0)
+                route = xm ** (a / 2 - 1) * (a / b) ** (a / 2) / mpmath.beta(a / 2, b / 2)
             else:
                 y, rest = a * xm / (a * xm + b), b / (a * xm + b)
                 route = y ** (a / 2) * rest ** (b / 2) / (xm * mpmath.beta(a / 2, b / 2))
@@ -15560,6 +15566,9 @@ def test_f_density_matches_the_direct_product_and_closed_forms():
             # The density of 1 / X swaps the degrees of freedom.
             mirrored = functions._mp_f_pdf(*mp(d, 3.0), 1 / xm) / xm**2
             assert close(functions._mp_f_pdf(*mp(3.0, d, x)), mirrored)
+            # Next to 0: the limits 1 and infinity for d1 = 2 and below.
+            assert close(functions._mp_f_pdf(*mp(2.0, d, 1e-300)), mpmath.mpf(1), digits=30)
+            assert functions._mp_f_pdf(*mp(0.5, d, 1e-300)) > 1e200
 
 
 def test_dirichlet_logpdf_matches_exact_products_and_the_beta_density():
@@ -15726,7 +15735,7 @@ def test_part_126_scipy_columns_are_as_the_tolerance_reasons_say():
         ("expon_pdf", 20),
         ("invgamma_pdf", 72),
         ("chi_pdf", 50),
-        ("f_pdf", 507),
+        ("f_pdf", 508),
         ("dirichlet_logpdf", 6),
         ("multivariate_t_logpdf", 84),
         ("hmean", 0),
@@ -15739,3 +15748,84 @@ def test_part_126_scipy_columns_are_as_the_tolerance_reasons_say():
                 errors.append(math.inf if math.isnan(value) else _relative_error(value, true))
         assert sum(e > spec.tolerance for e in errors) == failing, name
         assert f"fails at {failing} points" in spec.tolerance_reason or not failing, name
+
+
+def _log_factorial_by_stirling(n):
+    """log n! for a large n from Stirling's series (DLMF 5.11.1), a second route to loggamma."""
+    n = mpmath.mpf(n)
+    total = (n + 0.5) * mpmath.log(n) - n + mpmath.log(2 * mpmath.pi) / 2
+    for j in range(1, 16):
+        total += mpmath.bernoulli(2 * j) / (2 * j * (2 * j - 1) * n ** (2 * j - 1))
+    return total
+
+
+def test_log_binom_matches_exact_integers_and_two_expansions():
+    spec, exact, wide = functions.LOG_BINOM, 0, 0
+    assert len(spec.grid()) == 397
+    for n, k in _untagged(spec):
+        with mpmath.workdps(60):
+            got = functions._mp_log_binom(*mp(n, k))
+            small = min(int(k), int(n) - int(k))
+            if small <= 5000:
+                exact += 1
+                assert close(got, mpmath.log(math.comb(int(n), small))), (n, k)
+            if small >= 1000:
+                wide += 1
+                parts = [_log_factorial_by_stirling(int(v)) for v in (n, k, int(n) - int(k))]
+                assert close(got, parts[0] - parts[1] - parts[2], digits=35), (n, k)
+    assert exact == 318 and wide == 27
+    tagged = [p for p in spec.grid() if spec.input_tags(*p)]
+    assert len(tagged) == 65 and all(math.comb(int(n), int(k)) == 0 for n, k in tagged)
+
+
+def test_a_careful_double_evaluation_meets_the_log_binom_tolerance():
+    for n, k in _untagged(functions.LOG_BINOM):
+        with mpmath.workdps(50):
+            exact = to_f64(functions._mp_log_binom(*mp(n, k)))
+        k = min(k, n - k)
+        if k == 0:
+            assert exact == 0
+            continue
+        m = n - k
+        terms = [k * math.log(n / k), -m * math.log1p(-k / n)]
+        terms += [math.log(n / k / m / (2 * math.pi)) / 2, _stirling_remainder(n)]
+        terms += [-_stirling_remainder(k), -_stirling_remainder(m)]
+        assert _relative_error(math.fsum(terms), exact) < 1e-15, (n, k)
+
+
+def test_multinomial_coefficient_matches_exact_integers():
+    spec, checked, overflow = functions.MULTINOMIAL_COEFFICIENT, 0, 0
+    assert f"{len(spec.grid())} count vectors" in spec.grid_description
+    for (x,) in spec.grid():
+        counts = [int(c) for c in x]
+        exact, partial = 1, 0
+        for c in counts:
+            partial += c
+            exact *= math.comb(partial, c) if min(c, partial - c) <= 10**6 else 0
+        with mpmath.workdps(50):
+            got = functions._mp_multinomial_coefficient(mp(*x))
+            if sum(counts) <= 1000:
+                product = math.prod(math.factorial(c) for c in counts)
+                assert exact == math.factorial(sum(counts)) // product
+            assert got == exact if exact < 1e40 else close(got, mpmath.mpf(exact)), x
+        if exact > MAX_DOUBLE:
+            overflow += 1
+            continue
+        checked += 1
+        # The product of the factors, each rounded to a double.
+        partials = itertools.accumulate(counts)
+        double = math.prod(float(math.comb(p, c)) for p, c in zip(partials, counts, strict=True))
+        assert _relative_error(double, float(exact)) < 1e-14, x
+        assert exact >= 2**53 or double == exact
+    assert (checked, overflow) == (60, 4)
+
+
+def test_part_127_scipy_columns_are_as_the_tolerance_reasons_say():
+    for name, failing in (("log_binom", 65), ("multinomial_coefficient", 8)):
+        (spec,) = [s for s in functions.ALL if s.name == name]
+        records = [r for _, r in _data_points(name) if "tags" not in r]
+        errors = [
+            _relative_error(*(float(r[c]["y"][0]) for c in ("scipy", "mpmath"))) for r in records
+        ]
+        assert sum(e > spec.tolerance for e in errors) == failing, name
+        assert f"fails at {failing} points" in spec.tolerance_reason, name

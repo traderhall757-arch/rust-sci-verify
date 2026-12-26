@@ -182,18 +182,35 @@ fn density_split(d1: f64, d2: f64, x: f64) -> SplitDensity {
 #[rustfmt::skip]
 impl Continuous<f64, f64> for FisherSnedecor {
     fn pdf(&self, x: f64) -> f64 {
-        if x.is_infinite() || x <= 0.0 {
+        if x.is_infinite() || x < 0.0 {
             0.0
+        } else if x == 0.0 {
+            density_at_zero(self.freedom_1)
         } else {
             density_split(self.freedom_1, self.freedom_2, x).value()
         }
     }
 
     fn ln_pdf(&self, x: f64) -> f64 {
-        if x.is_infinite() || x <= 0.0 {
+        if x.is_infinite() || x < 0.0 {
             f64::NEG_INFINITY
+        } else if x == 0.0 {
+            density_at_zero(self.freedom_1).ln()
         } else {
             density_split(self.freedom_1, self.freedom_2, x).ln_of_value()
         }
+    }
+}
+
+/// The density at 0, its limit from the right: next to 0 it is `x^(d1 / 2 - 1)`
+/// times a factor that is 1 for `d1 = 2`.
+#[rustfmt::skip]
+fn density_at_zero(d1: f64) -> f64 {
+    if d1 < 2.0 {
+        f64::INFINITY
+    } else if d1 == 2.0 {
+        1.0
+    } else {
+        0.0
     }
 }
