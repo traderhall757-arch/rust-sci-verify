@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`statistics::OnlineMoments::<3>::skewness`, alias `OnlineSkewness`)
 - **Severity:** high (silently wrong: 0 where the true skewness is 0.68, and 0 where it is undefined)
-- **Status:** approved (Claude, checklist complete, 2026-12-23)
+- **Status:** approved (Claude, checklist complete, 2026-12-23). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 123, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** (1) data whose spread is below about 1e-104 (wrong finite values, mostly exactly 0) or above about
   1e102 (NaN). (2) Constant data, where g1 is 0 / 0: always 0. (3) Data far from 0 compared with their spread: the relative
   error is about 1e-16 times that ratio, 1e-12 at 1e4, 1e-8 at 1e8 and 1e-4 at 1e12.
@@ -81,4 +81,13 @@ tests, which is right at every scale and offset.
   10^U(0, 15): 675 fail, from 180 on; median error 1e-12 at 1e4 to 1e6, 1e-8 at 1e8 to 1e10, 1e-4 at 1e12 to 1e14, 4 to 8 times
   smaller than that of scirs2-stats, which computes as SciPy does. Seed 9708: 0 for all 400 constant samples.
 - `bias=False` has no counterpart. Gap-map row `scipy.stats.skew`.
-- No patch is written here; nothing was sent to the crate's authors.
+
+## Fix
+
+Part 123 (2026-12-26), part 10 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). `skewness` no longer uses the rounded mean. The accumulator keeps the first observation and the sums of the first three powers of the deviations from it, in twice the working precision (Knuth's two-sum and a fused multiply-add) and scaled by a power of two,
+and forms g1 = (n^2 s3 - 3 n s1 s2 + 2 s1^3) / (n s2 - s1^2)^(3/2) at the end, so no division enters the sums. The first observation is at most sqrt(n - 1) standard deviations from the mean, which bounds what can cancel between the sums. For constant data it
+returns `Some(NaN)`, as SciPy (question 6); `None` still means fewer than two observations, so a caller that unwraps does not panic. No signature changes; the mean and the variance of the accumulator are the same to the last bit.
+
+- **On the data:** all 12 points of `skew` and all 33 of `skew_offset` pass; the worst error on both is 2.5e-16.
+- **Off the grid** (seed 12301, 5,660 samples: sizes from the smallest subnormal number to the ends of the range, positions up to 1e15 away, an outlier first, values that grow by up to 1e8 each, 2 to 2,001 values, constant data): the release is wrong at 4,268, the patch at none, worst 4.0e-16.
+- **Speed:** 32 ns per value instead of 7. `OnlineMoments::<2>` and `Statistics::mean` and `variance`, which use it, take the same time as before.

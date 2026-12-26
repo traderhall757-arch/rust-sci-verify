@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`function::beta::beta`, also `checked_beta`)
 - **Severity:** high (silently wrong: `beta(1.5, 1e300)` is 1 instead of 8.9e-451, and `beta(1e-300, 1e10)` is off by 1.5e-5)
-- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1 to 5 were done in part 71 (2026-12-12), and part 90 added the `beta` check to `check-statrs`, so the expected failures now cite it. Fixed in `crates/statrs-fix` by [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch) (part 121, 2026-12-25; section "Fix"). Held: nothing goes upstream without the owner's approval.
+- **Status:** approved (Claude, checklist complete, 2026-12-15); checklist steps 1 to 5 were done in part 71 (2026-12-12), and part 90 added the `beta` check to `check-statrs`, so the expected failures now cite it. Fixed in `crates/statrs-fix` by patch 0002 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)) (part 121, 2026-12-25; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** the ratio of the larger to the smaller parameter, or the size of both. Up to about 1e5 for both parameters the error is at most 2.5e-10 (SciPy is off by up to 2.4e-10 there too). Beyond that, in a scan of a and b from 1e-300 to 1e300, 79% of points are beyond the allowance and 71% return a completely wrong value (1, 0, inf or NaN where the true value is something else). NaN whenever a or b is above about 2.5e305, where `ln_gamma` overflows (for example `beta(1, 1e306)`, true value 1e-306).
 
 ## Reproduction
@@ -47,7 +47,7 @@ Second opinion: SciPy is within the allowance at the first five rows. At (2, 1e5
 
 ## Fix
 
-Part 121 (2026-12-25), [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch): `beta` is computed as (a / c)^a (b / c)^b / (R(a) R(b) / R(c)), c = a + b, R(z) = z^z e^-z / Gamma(z): the prefactor
+Part 121 (2026-12-25), patch 0002 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)): `beta` is computed as (a / c)^a (b / c)^b / (R(a) R(b) / R(c)), c = a + b, R(z) = z^z e^-z / Gamma(z): the prefactor
 of the incomplete beta function at x = a / c (DiDonato and Morris, ACM TOMS 18 (1992) 360-373), whose parts the first patch has. No large terms cancel. The
 rounding errors of a / c and of c, which the powers magnify, are put back as exp(a - (a / c) c), formed with a fused multiply-add. An infinite argument gives
 0, the limit (it gave NaN).

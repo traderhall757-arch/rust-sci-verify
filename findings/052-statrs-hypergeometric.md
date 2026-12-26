@@ -327,7 +327,7 @@ patch plan has none yet. The rerun of the property checks with patches
 finding at N = 1e18 passing; the other property points are unchanged,
 since `cdf` and `sf` are.
 
-Since part 121 (2026-12-25, [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch)) `pmf` takes its coefficients from the patched
+Since part 121 (2026-12-25, patch 0002 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))) `pmf` takes its coefficients from the patched
 `binomial` (finding 153) and is 0 above the support. That clears 28 of the 216 points of
 `HYPERGEOM_PMF`: 19 that had lost digits and the 9 above the support that were NaN. The 188 that
 stay (list `HYPERGEOM_PMF` in `crates/check-statrs-fix/src/expected.rs`) are the ones where a coefficient overflows; 4 of them,

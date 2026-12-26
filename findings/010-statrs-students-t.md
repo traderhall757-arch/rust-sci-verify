@@ -9,7 +9,7 @@
   digits)
 - **Status:** approved (Claude, checklist complete, 2026-10-14). Cause 3 fixed in
   `crates/statrs-fix` by
-  patch 0003 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+  patch 0003 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
   (Milestone 7, part 75, 2026-12-13; section "Fix"); causes 1 and 2 are
   part 76's. Not submitted: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 144 of 1007 points of `reference/data/t_cdf.jsonl` and
@@ -145,7 +145,7 @@ closed form F(x) = atan(-1/x) / pi (tested in
 
 ## Fix
 
-Milestone 7, part 75 (2026-12-13): patch 0003 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+Milestone 7, part 75 (2026-12-13): patch 0003 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
 rewrites `beta_reg` with the method of the puruspe fix (Milestone 5,
 parts 57 and 60): the prefactor x^a (1 - x)^b / B(a, b) is
 R(a) R(b) / R(a + b) exp(-(a g(d / a) + b g(-d / b))) with
@@ -167,7 +167,7 @@ and 2), so 118 `t_cdf` and 118 `t_sf` points still fail (fix crate lists
 the rounded argument the caller gives it, so the error is cause 2's. Part
 76 is planned to pass x^2 / (df + x^2) and df / (df + x^2) separately.
 
-Milestone 7, part 76 (2026-12-13): patch 0004 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+Milestone 7, part 76 (2026-12-13): patch 0004 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
 makes the callers give `beta_reg` x and 1 - x separately (a crate-private
 `beta_reg_xy` returns both tails, each computed directly where it is the
 smaller) and adds Temme's uniform expansion (BASYM; Temme, Special

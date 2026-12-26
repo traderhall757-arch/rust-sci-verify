@@ -3759,6 +3759,41 @@ _Updated at the end of every session. Start here._
     instead of 59, `StudentsT` 143 instead of 46, `Beta` 164 instead of 75. **Not covered:** the log densities of gamma and beta still have no dataset (question 2) and are tested at 40 points and off the grid. **Leads, in no finding:** `Exp::pdf` multiplies `rate` and `exp(-rate x)`, which underflows alone for rates far above 1; `InverseGamma` (its overflow is in 025), `Chi`, `FisherSnedecor`, `Dirichlet` and
     `MultivariateStudent` have densities of their own, with powers or log-gammas like the ones fixed here, and no dataset. **For part 123:** patches go on top of 0003 (as 0004), and are then merged into one; `internal::SplitDensity`, `real_deviance` and `product_deviance` serve any density of this kind. Held: nothing went to any other
     project. The gap total stays 917.6, because the scores judge published crates. No new finding; next finding number 279, next question 27.
+  - **Part 123** ([PR #157](https://github.com/traderhall757-arch/rust-sci-verify/pull/157)): the held statrs patch, the small fixes (question 5), **and one combined patch**, `fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch`, in ten parts, in place of the
+    three before it. **All 97 points of the five findings pass** (102, 118, 137, 211, 212): `OnlineMoments` skewness 12 of 41 and 33 of 60 were wrong, `geometric_mean` 16 of 38 and 15 of 28, `MultivariateNormal::ln_pdf` 11 of 95 and 8 of 40, the t variance 2 of 152. `check-statrs-fix` runs
+    these seven datasets now. **Methods:** the multivariate normal density takes the determinant from the diagonal of its Cholesky factor, with the exponent kept apart, and the quadratic form from a triangular solve instead of the inverse matrix; `pdf` shared both faults and is right too, and so is `MultivariateStudent`
+    for infinite degrees of freedom, which shares the code. The t variance divides before it multiplies, and `std_dev` no longer is the root of a variance that overflows. `geometric_mean` has a compensated sum. The skewness comes from sums of powers of the deviations from the first observation in twice the working precision, scaled by a power of two. No signature changes, so question 16's rule was not needed. **Two results change in kind:** the skewness of constant data is
+    `Some(NaN)` instead of `Some(0.0)` (question 6; `None` still means fewer than two values, so no caller that unwraps panics), and `std_dev` can be finite where the variance is infinite. **Off the grid** (seeds 12301 to 12304, 59,860 inputs over the whole range of `f64`): no result beyond the datasets' limits, where the release has 4,268 of 5,660 for the skewness, 917 of 2,120 for the geometric mean,
+    2,884 of 50,000 for the variance and 13,566 for the standard deviation, 534 and 436 of 2,080 for the log density and the density. Worst errors: skewness 4.0e-16, variance 3.2e-16, geometric mean 1.4e-13, densities at most half of what a careful method may lose. **Correction to finding 211:** two strongly correlated variables also lose a little more than they should
+    (80 of 2,100, seed 12305), through the inverse matrix; the patch fixes that too. **What else changed in statrs:** nothing. All 179,032 points of `check-statrs` were run on statrs with three and with four patches, and only these seven rows differ. **The combined patch** applies to the published statrs 0.19.1 with `git apply` and `git am`, and gives the same files, byte for byte, as the four patches one after the other
+    (0001 to 0003 at `508c000`, 0004 at `3b1e4ba`); statrs's own suite passes (827 tests in the library, 7 new, and 193 documentation tests), with no existing test changed by this part. **Speed:** the skewness 32 ns per value instead of 7, `geometric_mean` 5.3 instead of 4.8, the t variance the same, the multivariate normal density 26 to 33 ns instead of 50 for 2 variables, 105 to 117 instead of 82 for 10, 1.6 us instead of 2.3 for 100.
+    **Leads, in no finding, left as they are:** `MultivariateNormal::entropy` (entropy is skipped) and the density of `MultivariateStudent` for finite degrees of freedom form the determinant that overflows and cancels, `MultivariateStudent::variance` multiplies before it divides, and `harmonic_mean` adds one by one like the old `geometric_mean`. Held: nothing went to any other project. The gap total stays 917.6. The mutation result is in the pull request. No new finding; next finding number 279, next question 27.
+
+  **Milestone 13 so far, in sum** (parts 118 to 123, PRs #152 to #157; **parts 124 and 125 are still to come**):
+
+  | Part | What | Result |
+  |---|---|---|
+  | 118 | functions next to their zeros (questions 1, 2) | 5 datasets, 7,115 points; 7 findings |
+  | 119 | rubato's resampler (question 3) | 2 datasets, 930 points; 2 findings, and 098 settled |
+  | 120 | less used crates (question 8) | 6 crates, 3 datasets with 201 points; 7 findings |
+  | 121 | statrs patch, special functions (question 5) | 6 findings fixed, 770 points, and 28 of 052 |
+  | 122 | statrs patch, densities (question 5) | 5 findings fixed, 1,795 points |
+  | 123 | statrs patch, small fixes, one patch (question 5) | 5 findings fixed, 97 points |
+
+  **New data:** 10 datasets with 8,246 points, 7 more crates (rubato, hilbert_transform, idsp, kendalls, apodize, savgol-rs, statskit). No tolerance of an existing dataset changed; three rules came into the conventions (complex results as one number, `logsumexp` against its largest input, a resampler by its own documented filter).
+  **Findings:** 16 new, 263 to 278, all approved: 9 high, 3 medium, 4 low; 098 went from draft to approved. **The statrs patch:** 16 findings fixed in this milestone, 2,690 points; with Milestone 7's, 9,516 points of 0.19.1 that were wrong are right, and none that was right is wrong. **Gap total 914.6 to 917.6** (`loggamma` 0 to 3.0, finding 269).
+  The patch moves no row until a release has it; **if statrs took it, 40 rows would close, worth 348.0 of the 917.6,** 13 of them (81.0) through this milestone's parts.
+  **What is left, with its place:**
+
+  | Left open | Where |
+  |---|---|
+  | the grades of findings that need extreme numbers (question 10) | part 124 |
+  | a check of splinify with gfortran (question 13) | part 125 |
+  | the other statrs findings: distributions, hypothesis tests, `ranks`, density estimation, and 069 with a second function (question 16) | parts 126 to 128 |
+  | 263 and 264 (puruspe, special); 265 to 267 (scirs2-special); 098, 270 and 271 (rubato) | parts 133; 131; 134 |
+  | 272 to 278 (kendalls, savgol-rs, statskit, apodize) | parts 151 and 152 |
+  | 268 and 269 (xsf, tiny numbers only) | in no part |
+  | statrs leads without a dataset: the four of part 123 above; `Exp`, `InverseGamma`, `Chi`, `FisherSnedecor` and `Dirichlet` densities (part 122); `ln_binomial` and `multinomial` (part 121) | parts 126 and 127, which work on the same files; not decided |
 
 ## Next
 
@@ -3846,7 +3881,7 @@ _Updated at the end of every session. Start here._
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
      small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; the owner picked its rules on 2026-12-25 (questions 18 to 24, "Decisions recorded"). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so are part 148 (the weekly full mutation run) and part 117, the wrap-up of Milestone 12 (see above, "Milestone 12 in sum"). Part 149 (the mutants that don't compile) is **done**. Part 118, the first of
      Milestone 13 (parts 118 to 125, from the
-     owner's answers of 2026-12-24), is **done** too, and so are part 119 (rubato's resampler), part 120 (less used crates), part 121 (the statrs patch, special functions) and part 122 (its densities). **Next:** part 123 (the statrs patch, small fixes and one combined patch), the rest of Milestone 13, then Milestones 14 (parts 126 to
+     owner's answers of 2026-12-24), is **done** too, and so are part 119 (rubato's resampler), part 120 (less used crates), part 121 (the statrs patch, special functions), part 122 (its densities) and part 123 (its small fixes, and one combined patch; see above, "Milestone 13 so far, in sum"). **Next:** part 124 (the grades of findings that need extreme numbers) and part 125 (splinify), the rest of Milestone 13, then Milestones 14 (parts 126 to
      135, with part 150 before part 131, and parts 151 and 152 before part 135) and 15 (parts 136 to 142).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),

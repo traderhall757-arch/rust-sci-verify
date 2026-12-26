@@ -2,8 +2,8 @@
 
 - **Crate / version:** statrs 0.19.1 (`distribution::MultivariateNormal::ln_pdf`; the cause is in nalgebra 0.35.0, `determinant` of a 3 x 3 matrix)
 - **Severity:** high (silent: 3.5e-7 off at correlations of 1 - 1e-6, 0.12% at 1 - 1e-8, 1% at 1 - 1e-10 and up to 29% there off the grid)
-- **Status:** approved (Claude, checklist complete, 2026-12-24)
-- **Affected inputs:** exactly three variables whose correlations are all near 1 (in size). With 1 - r = e the error is about 2^-53 / e^2, the square of what the problem costs. One, two, four or more variables are right.
+- **Status:** approved (Claude, checklist complete, 2026-12-24). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 123, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
+- **Affected inputs:** exactly three variables whose correlations are all near 1 (in size). With 1 - r = e the error is about 2^-53 / e^2, the square of what the problem costs. One, four or more variables are right. Two are too, except that off the grid 1 in 25 is a little outside what a careful method may lose (corrected in part 123, see "Notes").
 
 ## Reproduction
 
@@ -62,5 +62,13 @@ SciPy is inside the dataset's tolerance at e = 1e-6. Second route: the determina
 - On `multivariate_normal_logpdf_near` (tolerance 2e-10, what a Cholesky factor costs at e = 1e-6) all 8 points with 3 variables fail, by 1.7e-9 to 3.7e-7 (`MVN_LN_PDF_NEAR` in `crates/check-statrs/src/expected.rs`); the 32 with 2, 4, 5 and 6 variables pass, at most 6.2e-12 off.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's exact route): seed 10106, 200 covariances of three variables with standard deviations in (0.5, 2) and 1 - r in e (0.5, 1.5), points along the common line. Largest error: 4.0e-11 at e = 1e-2, 1.5e-9 at 1e-4, 1.0e-5 at 1e-6, 0.16 at 1e-8, 0.29 at 1e-10; outside the bound at 0 of 200 for e = 0.1, 117 at 1e-2 and at least 190 below.
   scirs2-stats stays within 1.8e-6 at e = 1e-10.
+- Two variables (part 123; seed 12305, 2,100 covariances, 1 - r from 1e-2 to 1e-10, points along the common line): 80 are outside the bound, none at 1e-2, by up to 8.5e-11 at 1e-4 and 1.5e-6 at 1e-10; the patched code is within a third of the bound at all of them. The cause is not the determinant but the quadratic form,
+  a product with the explicit inverse of Sigma, whose entries are about 1 / e. No point of the dataset shows it.
 - Gap-map row `scipy.stats.multivariate_normal.logpdf`.
-- No patch is written here; nothing was sent to the crate's authors.
+
+## Fix
+
+Part 123 (2026-12-26), part 10 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The determinant comes from the diagonal of the Cholesky factor (finding 137, "Fix"), and `pdf` is right with it. The triangular solve also ends the small excess for two variables.
+
+- **On the data:** all 8 points of `multivariate_normal_logpdf_near` pass; the worst error of all 40 is 1.6e-12.
+- **Off the grid** (seed 12304, 1,080 covariances of 2, 3 and 4 variables with 1 - r from 1e-1 to 1e-10): the release is wrong at 279 for `ln_pdf` and 293 for `pdf` (271 and 284 of them with 3 variables, by up to 0.31 and 0.99), the patch at none, at most a quarter of `mvn_rounding_bound`.

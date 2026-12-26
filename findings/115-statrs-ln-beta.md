@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`function::beta::ln_beta`)
 - **Severity:** high (silently wrong: 0 instead of 690.78; error above 1e-6 once a/b exceeds about 1e10)
-- **Status:** approved (Claude, checklist complete, 2026-12-15); draft from the part 63c spot check (2026-12-11) until part 90 added the `betaln` dataset. Fixed in `crates/statrs-fix` by [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch) (part 121, 2026-12-25; section "Fix"). Held: nothing goes upstream without the owner's approval.
+- **Status:** approved (Claude, checklist complete, 2026-12-15); draft from the part 63c spot check (2026-12-11) until part 90 added the `betaln` dataset. Fixed in `crates/statrs-fix` by patch 0002 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)) (part 121, 2026-12-25; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** a/b from about 1e5 (errors above 1e-13, up to 9.5e-8) to 1e10 (above 1e-6) and beyond (relative error 1 from about 1e15); also a small error where ln B is near 0, e.g. (1, 1) gives -8.9e-16 instead of 0 and (1, 1.0000000001) is off by 2.8e-5 relative.
 
 ## Reproduction
@@ -43,7 +43,7 @@ and B(a, 2) = 1/(a (a + 1)) agree.
 
 ## Fix
 
-Part 121 (2026-12-25), [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch): `ln_beta` no longer subtracts log-gammas. It is the logarithm of `beta` as finding 139's fix computes it
+Part 121 (2026-12-25), patch 0002 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)): `ln_beta` no longer subtracts log-gammas. It is the logarithm of `beta` as finding 139's fix computes it
 (DiDonato and Morris, ACM TOMS 18 (1992) 360-373), with three exceptions: next to a = b = 1, where ln B is 0, a series in a - 1 and b - 1 (DLMF 5.7.3);
 for the smaller argument up to 1/2, `ln(a B(a, b)) - ln a` with the helper that the patched beta quantile has; and Stirling's formula (DLMF 5.11.1) where B
 underflows. An infinite argument gives -inf, the limit (it gave NaN). No new error and no other signature.

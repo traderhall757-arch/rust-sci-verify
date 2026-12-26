@@ -7,7 +7,7 @@
   which end the calling thread, for every k where `x * x` under- or
   overflows)
 - **Status:** approved (Claude, checklist complete, 2026-10-16). Partly fixed in `crates/statrs-fix` by
-  patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+  patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
   (Milestone 7, part 74, 2026-12-13; section "Fix"): the panics are gone;
   groups 2 and 3 and one point of group 1 remain. Not submitted:
   nothing goes upstream without the owner's approval.
@@ -149,7 +149,7 @@ appears.
 
 ## Fix
 
-Milestone 7, part 74 (2026-12-13): patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+Milestone 7, part 74 (2026-12-13): patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
 makes `gamma_lr` and `gamma_ur` accept x = 0 and x = +inf (finding 032).
 `Chi` itself is unchanged (copied into `crates/statrs-fix` because it calls
 them), so `x * x / 2` still under- and overflows, but where it is 0 or +inf

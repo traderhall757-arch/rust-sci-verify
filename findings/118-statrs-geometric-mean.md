@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`statistics::Statistics::geometric_mean`)
 - **Severity:** low (inaccuracy: up to 5.5e-9 relative for 1e6 values, never above 1e-6)
-- **Status:** approved (Claude, checklist complete, 2026-12-23)
+- **Status:** approved (Claude, checklist complete, 2026-12-23). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 123, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** samples from about 100 values on, growing with the length and with |log x|: 1.7e-13 for 1e5 copies of 3,
   2.1e-11 for 1e6 copies, 1.9e-9 for 1e5 copies of 1e300. Zeros and negative values give SciPy's answers (0 and NaN).
 
@@ -53,4 +53,12 @@ The geometric mean of equal values is that value.
   6.1e-10 and 5.5e-9. Random samples without repetition do better, because their rounding errors partly cancel:
   2 of 12 fail at n = 1e4 (seed 9710; worst 2.7e-12), and part 63c's scan reached 1.9e-11 at 1e6. SciPy passes all 512.
 - Gap-map row `scipy.stats.gmean`.
-- No patch is written here; nothing was sent to the crate's authors.
+
+## Fix
+
+Part 123 (2026-12-26), part 10 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The rounding errors of the sum of the logarithms are added up beside it (Neumaier's compensated sum, 1974). Zeros, infinities, negative values and empty data give what they gave.
+
+- **On the data:** all 16 points of `gmean` and all 15 of `gmean_wide` pass; the worst errors are 1.5e-14 and 1.4e-13, most of it from the exponential of the mean logarithm, as for one value.
+- **Off the grid** (seed 12302, 2,120 samples up to 1e6 values, sizes 1e-300 to 1e300): the release is wrong at 917, by up to 4.4e-9, the patch at none, worst 1.4e-13.
+- **Speed:** 5.3 ns per value instead of 4.8.
+- `harmonic_mean` adds its reciprocals the same way and is not changed: it is in no finding and has no dataset.

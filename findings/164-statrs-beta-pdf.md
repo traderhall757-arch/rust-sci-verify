@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`Beta::pdf` where a or b is above 80, through `Beta::ln_pdf`)
 - **Severity:** high (silently wrong: 3.2e-5 off at a = b = 1e10, 100% and more from about 1e14); for shapes up to 1e5 only an inaccuracy of at most 8e-10
-- **Status:** approved (Claude, checklist complete, 2026-12-23). Fixed in `crates/statrs-fix` by [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch) (part 122, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
+- **Status:** approved (Claude, checklist complete, 2026-12-23). Fixed in `crates/statrs-fix` by patch 0003 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)) (part 122, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** every x with max(a, b) above 80, with an error of roughly m log(m) 2^-53 for m = max(a, b). The scans below give up to 1.3e-12 for m up to 1e3, 4.0e-11 up to 1e4, 2.7e-10 up to 1e5, 2.4e-8 up to 1e7, 6.7e-6 up to 1e9, 3.7e-4 up to 1e11, 4.4% up to 1e13 and any value above 1e14.
 
 ## Reproduction
@@ -41,7 +41,7 @@ point, and exact rational arithmetic for whole shapes with a + b up to 200.
 
 ## Fix
 
-Part 122 (2026-12-26), [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch): for both shapes above 1 the density is a + b - 1 times the binomial probability of k = a - 1 in n = a + b - 2 trials, in Loader's saddle-point form for real arguments (from the paper of 2000, not
+Part 122 (2026-12-26), patch 0003 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)): for both shapes above 1 the density is a + b - 1 times the binomial probability of k = a - 1 in n = a + b - 2 trials, in Loader's saddle-point form for real arguments (from the paper of 2000, not
 R's code, which is GPL), with n x and n (1 - x) formed in two doubles. With a shape of at most 1 it is the plain formula in logarithms with the patched `beta` (finding 139), where nothing large
 cancels. `ln_pdf` has the same form, so its own copy of finding 115's cancellation is gone.
 

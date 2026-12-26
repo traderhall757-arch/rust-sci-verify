@@ -162,7 +162,7 @@ decides a point by itself, because cause 1 fails the same points first.
 
 Milestone 7, part 79 (2026-12-13): with statrs patched by the combined
 statrs patch
-([fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch),
+([fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch),
 whose part 1 fixes `erfc`, finding 004), statrs's own `Levy` passes 833 of
 the 873 `LEVY_CDF` points and 371 of the 381 `LEVY_SF` points (a rerun of
 `crates/check-statrs` against the patched source, not committed). The

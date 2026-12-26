@@ -10,7 +10,7 @@
   n = 1e9)
 - **Status:** approved (Claude, checklist complete, 2026-12-01). Fixed in
   `crates/statrs-fix` by
-  [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch)
+  [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)
   (Milestone 7: `cdf` in parts 75 and 76, `pmf` and `ln_pmf` in part 79,
   2026-12-13; section "Fix"). Not submitted: nothing goes upstream without
   the owner's approval.
@@ -242,14 +242,14 @@ appears.
 
 ## Fix
 
-Milestone 7, part 75 (2026-12-13): patch 0003 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+Milestone 7, part 75 (2026-12-13): patch 0003 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
 fixes `beta_reg` (finding 019). With it, 1 of the 7 `BINOM_CDF_ROUNDED`
 points passes. Of the other 6, 5 still fail only through the rounded
 1 - p (fix crate list `BINOM_CDF_ROUNDED`), and 1, at n = 1e8, also needs
 the large-shape method and is listed under finding 019 there. `pmf` and
 `ln_pmf` are untouched (part 79).
 
-Milestone 7, part 76 (2026-12-13): patch 0004 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+Milestone 7, part 76 (2026-12-13): patch 0004 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
 makes the callers give `beta_reg` x and 1 - x separately (a crate-private
 `beta_reg_xy` returns both tails, each computed directly where it is the
 smaller) and adds Temme's uniform expansion (BASYM; Temme, Special

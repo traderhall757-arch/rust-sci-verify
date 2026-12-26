@@ -11,7 +11,7 @@
   3.4e-9 off it, about 9 correct digits), plus subnormal results
   flushed to 0
 - **Status:** approved (Claude, checklist complete, 2026-10-14). Fixed in `crates/statrs-fix` by
-  patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+  patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
   (Milestone 7, part 74, 2026-12-13; section "Fix"). Not submitted:
   nothing goes upstream without the owner's approval.
 - **Affected inputs:** 25 of 538 points of `reference/data/gamma_cdf.jsonl`
@@ -200,7 +200,7 @@ appears.
 
 ## Fix
 
-Milestone 7, part 74 (2026-12-13): patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+Milestone 7, part 74 (2026-12-13): patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
 rewrites `gamma_lr` and `gamma_ur` with the method of the puruspe fix
 (Milestone 5, part 58): the prefactor x^a e^-x / Gamma(a) is
 R(a) exp(-a g((x - a) / a)) with g(t) = t - ln(1 + t) evaluated without

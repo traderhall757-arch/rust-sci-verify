@@ -617,6 +617,22 @@ exclude_re = [
   # At 1e-17 degrees of freedom B(v / 2, 1 / 2) is 2 / v to rounding.
   # reason: equivalent up to the last ulps at a single boundary value.
   'crates/statrs-fix/src/distribution/students_t\.rs:181:18: replace < with <= in density_split$',
+  # Part 10 of the statrs patch (part 123). A scaled deviation of exactly 2^200 keeps the scale or
+  # takes the next one: both are powers of two, and nothing overflows or underflows with either.
+  # reason: equivalent, scaling by a power of 2 changes nothing at exactly 2^200.
+  'crates/statrs-fix/src/statistics/online\.rs:\d+:\d+: replace > with >= in PowerSums::push$',
+  # With `>=` the accumulator of order 2 also keeps the sums of powers, which only the
+  # skewness of order 3 reads.
+  # reason: equivalent, the value that changes is not used.
+  'crates/statrs-fix/src/statistics/online\.rs:\d+:\d+: replace > with >= in <impl .*Accumulate for OnlineMoments.*::push$',
+  # For no data the mean of the logarithms is 0 / 0 and its exponential the NaN that the
+  # other branch returns.
+  # reason: equivalent, same result for every input.
+  'crates/statrs-fix/src/statistics/iter_statistics\.rs:\d+:\d+: replace > with >= in <impl Statistics.* for T>::geometric_mean$',
+  # The arm for a covariance and a Cholesky factor together, copied from statrs: no
+  # constructor passes both.
+  # reason: equivalent, the lines are never run.
+  'crates/statrs-fix/src/distribution/multivariate_normal\.rs:(109|115):\d+: replace != with == in normalize_constructor_arguments$',
   # The sum of the squared distances from the middle is 0 for one sample and at
   # least 1/2 for more, never 2^-52.
   # reason: equivalent, no input reaches the boundary.

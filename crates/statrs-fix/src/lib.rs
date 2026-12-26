@@ -1,10 +1,9 @@
 //! Items of statrs 0.19.1 with the fix in `fixes/statrs/` applied
-//! (`0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch`, one
-//! patch in seven parts; until part 79 it was a series of six patches, kept
-//! in git history at `07120f4`, and part N below was patch 000N, as some
-//! comments still call it), and, on top of it, parts 121 and 122 of the project,
-//! `0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch` and
-//! `0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch`, so the
+//! (`0001-Fix-wrong-answers-in-special-functions-distributions.patch`, one
+//! patch in ten parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
+//! project, kept in git history at `07120f4`, and part N below was patch 000N, as some
+//! comments still call it; parts 8 and 9 were patches 0002 and 0003 on top of the
+//! first until part 123, at `508c000`, and part 10 is what part 123 added), so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/004-statrs-erfc.md`, `findings/009-statrs-normal.md`,
 //! `findings/010-statrs-students-t.md`, `findings/011-statrs-students-t-inverse-cdf.md`, `findings/012-statrs-gamma-cdf.md`,
@@ -14,14 +13,17 @@
 //! `findings/035-statrs-chi-cdf.md`, `findings/039-statrs-log-normal.md` and
 //! `findings/050-statrs-mannwhitneyu.md`, `findings/066-statrs-poisson-inverse-cdf.md`,
 //! `findings/067-statrs-binomial.md` and
-//! `findings/070-statrs-negative-binomial.md`; for the second patch
+//! `findings/070-statrs-negative-binomial.md`; for part 8
 //! `findings/084-statrs-logistic.md`, `findings/115-statrs-ln-beta.md`,
 //! `findings/139-statrs-beta.md`, `findings/142-statrs-logit-near-half.md`,
 //! `findings/150-statrs-ln-gamma-subnormal.md` and
-//! `findings/153-statrs-binomial.md`; for the third
+//! `findings/153-statrs-binomial.md`; for part 9
 //! `findings/082-statrs-chi-squared-pdf.md`, `findings/083-statrs-students-t-pdf.md`,
 //! `findings/162-statrs-gamma-ln-pdf.md`, `findings/163-statrs-students-t-pdf-digits.md`
-//! and `findings/164-statrs-beta-pdf.md`.
+//! and `findings/164-statrs-beta-pdf.md`; for part 10 `findings/102-statrs-online-skewness.md`,
+//! `findings/118-statrs-geometric-mean.md`, `findings/137-statrs-multivariate-normal-ln-pdf.md`,
+//! `findings/211-statrs-multivariate-normal-three-variables.md` and
+//! `findings/212-statrs-students-t-variance.md`.
 //!
 //! Part 1 changes `erf_impl`'s interval constants (`erf` and `erfc`),
 //! `digamma`, the p-values of `ttest_onesample`, `chisquare` and
@@ -58,7 +60,7 @@
 //! This crate also copies `Binomial::p`, which
 //! the checks use.
 //!
-//! The second patch gives `beta` and `ln_beta` (and their `checked_` forms)
+//! Part 8 gives `beta` and `ln_beta` (and their `checked_` forms)
 //! the prefactor of part 3 instead of a difference of log-gammas (the
 //! private `ln_beta_unchecked`, `ln_beta_near_one` and `beta_factors`), forms
 //! `binomial` in integers below 2^53 and from `beta_factors` above, and
@@ -67,13 +69,23 @@
 //! because its coefficients overflow now where they should; its `ln_pmf` is
 //! unchanged. Every other function that calls these gets their new values.
 //!
-//! The third patch gives `Gamma` (and through it `ChiSquared` and `Erlang`),
+//! Part 9 gives `Gamma` (and through it `ChiSquared` and `Erlang`),
 //! `StudentsT` and `Beta` a new `pdf` and `ln_pdf`: a factor and an exponent
 //! (the private `SplitDensity` of `distribution::internal`) that no large
 //! terms cancel in, from the deviance of part 7 for real arguments
 //! (`real_deviance`, `product_deviance`) or from the patched `beta`.
 //! `StudentsT` takes the normal density (`pdf_unchecked` and
 //! `ln_pdf_unchecked`, unchanged) only for infinite degrees of freedom.
+//!
+//! Part 10 gives `MultivariateNormal` its `pdf` and `ln_pdf` from the Cholesky
+//! factor (the private `density_split`, `density_normalization` and
+//! `split_exponent`), which `MultivariateStudent` takes for infinite degrees of freedom;
+//! `StudentsT` a `variance` whose steps do not overflow and a `std_dev` of its own;
+//! `geometric_mean` a compensated sum; and `OnlineMoments` of order 3 a
+//! `skewness` from sums of powers in twice the working precision (the private
+//! `PowerSums`). Copied unchanged beside them: the constructors of the two
+//! multivariate distributions, the density of `MultivariateStudent` for finite degrees of
+//! freedom, `StudentsT`'s `mean` and `skewness`, and the `mean` and `variance` of `OnlineMoments<3>`.
 //!
 //! `Normal`,
 //! `LogNormal` (their `new`, `cdf`, `sf`, `min` and `max`, and `Normal`'s
@@ -148,15 +160,19 @@
 //! the deviance from the series of DLMF 4.6.4 where its arguments are
 //! close, and Knuth's two-sum (TAOCP vol. 2, 4.2.2) to carry the sums in two
 //! doubles; not from R's `dbinom` (GPL). The discrete
-//! search is written from the definition of the quantile. The second patch's
+//! search is written from the definition of the quantile. Part 8's
 //! `beta` is DiDonato and Morris's BRCOMP at x = a / (a + b) (as part 3),
 //! `ln_beta` also has the series DLMF 5.7.3 and Stirling's formula DLMF 5.11.1,
 //! and `binomial` is DLMF 1.2.1 and 5.12.1. `ln_gamma` is statrs's own Lanczos
 //! sum (Pugh, "An Analysis of the Lanczos Gamma Approximation", 2004), with
-//! the first term of DLMF 5.7.3 for subnormal x. The third patch's gamma and
+//! the first term of DLMF 5.7.3 for subnormal x. Part 9's gamma and
 //! beta densities are Loader's saddle-point form again (the paper of 2000, for
 //! real arguments), not R's `dgamma` and `dbeta` (GPL), and Student's t has its
-//! constant from DLMF 5.12.1. No code is copied from
+//! constant from DLMF 5.12.1. Part 10's multivariate normal density is its definition, with the
+//! determinant and the quadratic form from the Cholesky factor (Higham, "Accuracy and Stability of
+//! Numerical Algorithms", 2002, chapters 8 and 10); its compensated sums are Knuth's two-sum and
+//! Neumaier's sum (ZAMM 54 (1974) 39-51), and the skewness is written from the definition of the
+//! central moments. No code is copied from
 //! any other library. The
 //! `prec` module is glue written here, not copied. `scripts/check_fixes.py`
 //! (CI) checks that the copies equal the patched upstream source, so the
@@ -197,8 +213,10 @@
 //! and 9.9e-15 elsewhere, `binomial` 6.0e-16, `logistic` 2.2e-16, `logit`
 //! 2.6e-16, `ln_gamma` 2.9e-14 and `Hypergeometric::pmf` 9.6e-16 where they are
 //! not listed, `Gamma::pdf` and `Erlang::pdf` 6.6e-14, `ChiSquared::pdf` 1.5e-13,
-//! `StudentsT::pdf` 7.1e-14 and `ln_pdf` 1.3e-15, `Beta::pdf` 5.3e-14, and the unchanged
-//! normal density 5.6e-14. Shapes
+//! `StudentsT::pdf` 7.1e-14 and `ln_pdf` 1.3e-15, `Beta::pdf` 5.3e-14, the unchanged
+//! normal density 5.6e-14, `MultivariateNormal::ln_pdf` 2.7e-16, and 1.6e-12 for correlations of
+//! 1 - 1e-5 and 1 - 1e-6, the moments of `StudentsT` 4.0e-16, `geometric_mean` 1.5e-14, and
+//! 1.4e-13 for values near the ends of the range, and `OnlineMoments::<3>::skewness` 2.5e-16. Shapes
 //! above 1e5 are checked off the grid only (finding 019, "Fix": 1.9e-13 on
 //! 400 random points to 3.2e6). CI keeps
 //! each below the bound in `crates/check-statrs-fix/src/verify.rs`.
@@ -211,4 +229,5 @@
 pub mod distribution;
 pub mod function;
 mod prec;
+pub mod statistics;
 pub mod stats_tests;
