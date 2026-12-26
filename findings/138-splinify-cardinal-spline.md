@@ -92,6 +92,9 @@ right: 3 other `cardinal_spline` cases with valid knots agree with mpmath to 2.2
 - On `splprep_knots` (part 107, run from a scratch project because the crate needs gfortran, answer 13 in `docs/status.md`): 15 of the 21 points whose knots are multiples of a step are wrong. 9 are refused with `FitError(53)`
   (u in [0, 1], [-1, 1] and [-2.5, 0.3]), 3 with `FitError(205)` (one knot), and 3 silently miss the last knot ([0.063, 1.517]), which moves the curve by 5.9e-4 to 2.5e-2 of its size. The other 6 are
   right to 6.5e-16. So are its interpolating and polynomial curves on `splprep` (28 of 28) and its smoothing curves on `splprep_smooth` (12 of 12).
+- Since part 125 `crates/check-splinify` runs this on every pull request, in a CI job of its own that installs gfortran. It gives the numbers above again for `ParameterSplineCurveFit`. New there: `SplineCurveFit`, one coordinate at a
+  time, is wrong at the same 15 of the 21 points (12 refused with `FitError(33)` or `FitError(205)`, 3 short of a knot by the same amounts), and at all 20 points of `lsq_spline` whose knots are the multiples of 2 (or 2e-160 to 2e160) inside the range:
+  their x starts and ends at a multiple of the step (0 to 10, and 134217728 to 134217738), so every one is refused with `FitError(33)`.
 - What to use instead: scirs2-interpolate `make_lsq_bspline` for each coordinate, with the knots written as j dt; it is right at all 21.
 - Off-grid (scratch scan, splitmix64 seed 66, 20,000 cubic 2-D fits, m = 60 points of
   (cos u, sin 2u)): dt drawn from {0.1, 0.125, 0.2, 0.25, 0.5, 1}; u(1) a multiple j dt with

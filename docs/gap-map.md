@@ -2171,7 +2171,7 @@ Degrees 1 to 5. Tolerance 1e-13, for the two smoothing datasets 1e-3, the accura
 | `splprep_knots` | one dimension only | matched: **wrong at 15 of the 21** with equal steps (138) | wrong at 2 of 36 (232), right at those 21 |
 | `splprep_smooth` | one dimension only | matched: right at all 12 of odd degree | has no such function |
 
-- **Only scirs2-interpolate runs in this repository's checks.** rusty-fitpack is GPL-3.0 and splinify needs a Fortran compiler; by the owner's answers 12 and 13 (`docs/status.md`) rusty-fitpack stays out, and splinify gets a separate check in part 125. Both were run on the committed datasets from a scratch project with this repository's
+- **When this was written, only scirs2-interpolate ran in this repository's checks** (splinify does since part 125, section "Part 125"). rusty-fitpack is GPL-3.0 and splinify needs a Fortran compiler; by the owner's answers 12 and 13 (`docs/status.md`) rusty-fitpack stays out, and splinify gets a separate check in part 125. Both were run on the committed datasets from a scratch project with this repository's
   harness (Ubuntu 24.04, gfortran 13.3), so the weekly job does not watch them.
 - **What to use:** for given knots and for a curve through the points, scirs2-interpolate (`make_lsq_bspline`, `make_interp_bspline`; for `splprep` one spline per coordinate). For smoothing with s, splinify, degree 2 or more, if a Fortran compiler is at hand. rusty-fitpack's smoothing never works where a knot is needed.
 - **Draft 103 approved** (medium): rusty-fitpack panics whenever a smoothing fit needs an inner knot, 300 of 300 random fits. **Draft 138 approved** (high): splinify's `cardinal_spline` refuses fits whose parameter starts or ends at 0 or a negative multiple of the step and silently drops the last knot in others; it also affects `SplineCurveFit`.
@@ -2332,7 +2332,7 @@ Part 110 (Milestone 11's wrap-up) built datasets for the rows of step 4 that par
 | 105 | unequal steps, an even number of samples, `cumulative_trapezoid` | open: no crate has them |
 | 106 | quadratic `interp1d` with x far from 0 | settled: left out (question 11) |
 | 106 | roots, antiderivatives, derivatives of `PchipInterpolator`, several curves at once, NaN | open: the crates have no counterpart, or no row asks |
-| 107 | smoothing splines, `splprep`, `make_interp_spline` | done ("Part 107" above, with what it leaves out); splinify's own check is part 125 |
+| 107 | smoothing splines, `splprep`, `make_interp_spline` | done ("Part 107" above, with what it leaves out); splinify's own check is part 125 (done) |
 | 108 | lattices with a z that is no plane, points outside the hull, `rescale`, weights | open: several answers are equally right, or the crate has no such option |
 | 109 | the estimated Box-Cox lambda | part 137, by the rule of question 24 (part 116; picked 2026-12-25) |
 | 109 | SciPy's own bandwidth, weights, correlated data, three dimensions; more than 30 rows | open: no crate has SciPy's rule or turns the kernel; the size limit keeps the lists small |
@@ -2590,7 +2590,7 @@ or only one that doesn't compute the function: for `argrelmax` scirs2-ndimage ca
 | staged-sg-filter 0.2.3 | `savgol_filter` | weights from a table at compile time, and the edges are left as they were |
 | the other partial matches of part 62 (peroxide, kernel-density-estimation, integrate, bacon-sci, ninterp, splines, spade, csaps, kiddo and others) | several | a checked crate is right on ordinary data, or the crate computes something else |
 | scilib 1.0.0 | several | GPL (question 12) |
-| splinify; the solver and optimizer crates | `splprep`; `minimize` and others | parts 125 and 136 to 140 |
+| splinify; the solver and optimizer crates | `splprep`; `minimize` and others | part 125 (done) and parts 136 to 140 |
 
 ### Effect on the scores
 
@@ -2665,3 +2665,31 @@ Findings that have an extreme fault beside an ordinary one of that weight keep t
 - **The total goes from 917.6 to 906.6,** step 4 (other array outputs) from 176.0 to 165.0. Still 127 rows are gaps: 74 with gap 3 (77 before), 14 with gap 2 (11) and 39 with gap 1. 104 rows, worth 849.0 (860.0), have the next step `fix (verified)`.
 - **No other row changes its score.** The other regraded findings belong to crates or functions that no row is matched to (035, 036, 042, 044, 045, 048, 049, 064, 075, 215, 228, 229), or stand beside an ordinary fault graded high (169 in `pearsonr`, 208 in `iqr`). The scores recomputed from the findings' grades agree with `scores.csv` in every other row.
 - **What the grades no longer say:** that `trapezoid` and `simpson` give infinity without a warning, for data near the largest double. The finding, the failing points and the reports still do. On ordinary data these rows have low faults only (gap 1, 6.0 and 2.5), so a part of their score is still the extreme case.
+
+## Part 125: a check of splinify
+
+Part 125 (Milestone 13) carried out the owner's answer to question 13: splinify 0.2.2, the matched crate of `splprep`, has a check crate, `crates/check-splinify`. It compiles the Fortran library Dierckx, so the crate is outside the workspace, and a CI job of its own is the only one that
+installs gfortran (`docs/guardrails.md`, "The crate outside the workspace"). Nobody who builds the workspace needs a Fortran compiler. Until now its results came from a scratch project (parts 66 and 107).
+
+- **Versions:** splinify 0.2.2, dierckx-sys 0.1.1 and spliny 0.3.0 (which evaluates the curves) were the newest releases on 2026-12-26. gfortran is Ubuntu 24.04's, release 13.
+- **Licences:** all three are MIT OR Apache-2.0. The Fortran files inside dierckx-sys come from netlib.org; its README says that they have no licence restrictions and asks to acknowledge Paul Dierckx's work. Nothing was copied here.
+
+| Dataset | Function of splinify | Points | Right | Wrong |
+|---|---|---|---|---|
+| `univariate_spline` | `SplineCurveFit`, `interpolating_spline` and `smoothing_spline` | 83 | 73 | 10 (233: refuses every linear interpolation) |
+| `univariate_spline_smooth` | `SplineCurveFit::smoothing_spline` | 30 | 28 | 2 (233: linear) |
+| `lsq_spline` | `SplineCurveFit::cardinal_spline` | 20 | 0 | 20 (138: x starts and ends at a multiple of the step) |
+| `splprep_knots` | `SplineCurveFit::cardinal_spline`, one coordinate at a time | 21 | 6 | 15 (138) |
+| `splprep` | `ParameterSplineCurveFit`, `interpolating_spline` and `smoothing_spline` | 28 | 28 | 0 |
+| `splprep_smooth` | `ParameterSplineCurveFit::smoothing_spline` | 12 | 12 | 0 |
+| `splprep_knots` | `ParameterSplineCurveFit::cardinal_spline` | 21 | 6 | 15 (138) |
+| All | | 215 | 153 | 62 |
+
+- **Part 107's numbers are confirmed,** point for point. New are the two rows of `SplineCurveFit::cardinal_spline`. Every wrong point is explained by finding 138 or 233: 56 are refused with an error, and 6 are silently short of a knot (off by 5.9e-4 to 2.5e-2). Where splinify gives the documented curve, its worst error is
+  1.9e-15 for the datasets with tolerance 1e-13.
+- **What to use** stays as in part 107: scirs2-interpolate for a curve through the points and for given knots; splinify, degree 2 or more, for smoothing.
+- **Left out, and not counted against splinify,** because its interface cannot express them or documents that it does not take them: 10 points of `univariate_spline` with repeated x; the even degrees of `splprep` and `splprep_smooth` (12 and 8 points); the points with given knots that are not the multiples of one step (52 of `lsq_spline`
+  and 15 of `splprep_knots`); `lsq_spline_extrapolate` and `univariate_spline_extrapolate`, because outside the data splinify holds the end value.
+- **Not covered,** besides what part 107 lists: `ClosedParameterSplineCurveFit` (part 66 found it right in a scratch check), `smoothing_spline_optimize`, end constraints.
+
+**Effect on the scores:** none. `splprep` keeps gap 3 and 6.0, and the total stays 906.6.

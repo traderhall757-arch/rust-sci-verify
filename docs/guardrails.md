@@ -5,19 +5,42 @@ pull request. Each one is listed with how it works and why.
 
 | # | Guardrail | CI job | How |
 |---|---|---|---|
-| 1 | No orphan `.rs` files | `guardrails` | `scripts/check_orphans.py` builds everything (`cargo build` and `cargo test --no-run`, all targets) and reads the compiler's own dep-info files for the artifacts of *that* run. Any `.rs` under `crates/` not listed is an orphan. |
+| 1 | No orphan `.rs` files | `guardrails` | `scripts/check_orphans.py` builds everything (`cargo build` and `cargo test --no-run`, all targets) and reads the compiler's own dep-info files for the artifacts of *that* run. Any `.rs` under `crates/` not listed is an orphan. The crate outside the workspace is left to its own job, which runs the script on it. |
 | 2 | Warnings are errors | `clippy`, all jobs | `cargo clippy --all-targets -- -D warnings`, `RUSTFLAGS=-D warnings`, and workspace lints deny `dead_code`, `unused`, `unreachable_pub`, `missing_docs`, `unsafe_code`. |
 | 3 | No stubs | `clippy` | Workspace lints deny `clippy::todo`, `clippy::unimplemented`, `clippy::dbg_macro`. One exception: the verbatim copy of sci-rs's `iirfilter_dyn` in `sci-rs-fix` keeps the release's own `todo!()` for the filter types it does not have. |
 | 4 | Coverage at least 90% of lines | `coverage` | `cargo llvm-cov --workspace --fail-under-lines 90`; the table goes to the job summary. |
 | 5 | Mutation testing | `mutants` (PRs), weekly `mutants-full` | `cargo-mutants` on the PR's changed Rust code; all code weekly. Score in the job summary (`scripts/mutation_score.py`; the weekly run is split by `scripts/weekly_mutants.py`). Rule below. |
 | 6 | Every public function has a reference test | `guardrails` | `scripts/check_api_tests.py`; see below. |
 | 7 | No unused dependencies | `guardrails` | `cargo machete`. |
-| 8 | Pinned versions | `guardrails` | `scripts/check_pins.py`: exact toolchain in `rust-toolchain.toml`; `Cargo.lock` and `reference/uv.lock` committed; Python deps `==`; target crates `=x.y.z`; CI tools `@version`. |
+| 8 | Pinned versions | `guardrails` | `scripts/check_pins.py`: exact toolchain in `rust-toolchain.toml`; `Cargo.lock` and `reference/uv.lock` committed; Python deps `==`; target crates `=x.y.z`; CI tools `@version`. It also fails if a crate outside the workspace has other lints than the workspace, or lacks its jobs (below). |
 | 9 | A tested fix is the patch offered upstream | `guardrails` | `scripts/check_fixes.py --run-tests`: applies the `fixes/` patches of each fix crate, in order, to the pinned upstream source, checks that the items listed under `[package.metadata.rsv.fix]` in the fix crate (top-level `fn`, `const`, `static`, `struct` and `enum` items, impl methods named `impl <header> fn <method>`, where the header may go on with a where clause, and trait methods named `trait <Trait> fn <method>`; attributes and doc comments are not compared) equal the patched ones character for character, each looked up in the fix crate's file of the same path if there is one, and runs the patched crate's own tests, for a release without a `Cargo.lock` with the one named by `lock`, with the features in `test_features`, without the dev-dependencies in `drop_dev_dependencies` (welch-sde: a chart crate that its unit tests do not use), and only the targets in `test_targets` if it is given (scirs2-signal and the crates of part 115: the unit tests). The tests get fixed seeds for their random numbers, because some judge a mean of unseeded draws and a sound crate fails those now and then (below). See `fixes/README.md`. |
 | 10 | Committed data equals a fresh regeneration | `reference-fresh`, weekly `reference-fresh` | `python -m rsv_reference` regenerates the data, then `git status` must show no change in `reference/data/` (untracked files included). Pushes to `main` and the weekly run regenerate every dataset; pull requests only the datasets `scripts/select_datasets.py` says they can have changed. See below. |
 
 The guardrail scripts have their own tests (`scripts/tests/`), run in the
 `guardrails` job.
+
+## The crate outside the workspace
+
+splinify compiles Fortran, so `crates/check-splinify` is a workspace of its own, with its own `Cargo.lock`: nobody
+who builds the normal workspace should need gfortran (owner, question 13 in `docs/status.md`). The root `Cargo.toml`
+lists it under `exclude`, and `scripts/outside.py` reads that list. Nothing is waived for it:
+
+| Guardrail | Where it runs for `check-splinify` |
+|---|---|
+| format, clippy, tests, "reports match", coverage, orphans | the CI job `splinify`, the only one that installs gfortran (Ubuntu's package; another release than 13 stops the job, because the compiler can change last digits) |
+| public functions, pins (its `Cargo.lock` included), unused dependencies | the `guardrails` job, with all other crates: these only read files |
+| lints and Rust version | copied into its manifest, which cannot inherit them; `check_pins.py` compares them with the root's |
+| reference data | the datasets are those of the other crates, so `reference-fresh` covers them |
+| mutation testing | **left out on purpose:** like every check crate it has only test code, which cargo-mutants does not mutate. What it uses of `harness` is mutated and tested in the workspace |
+| weekly run on the newest releases | the job `splinify` in `weekly.yml`, on the committed data; it reports in an issue of its own, labelled `weekly-splinify` |
+
+A crate cannot be put on the `exclude` list and forgotten: `check_pins.py` fails if the CI or the weekly job for it is
+missing, or a step in it. By hand:
+
+```sh
+sudo apt-get install gfortran
+cargo test --manifest-path crates/check-splinify/Cargo.toml   # also rewrites reports/splinify-0.2.2.md
+```
 
 ## Random numbers in the upstream tests
 

@@ -17,7 +17,7 @@ per-crate results are in [`reports/`](reports/).
 See [docs/status.md](docs/status.md) for what is done and what is next, and
 [docs/roadmap.md](docs/roadmap.md) for the plan.
 
-32 crates are checked. For 9 of them there is a patch, described in
+39 crates are checked. For 9 of them there is a patch, described in
 [fixes/README.md](fixes/README.md); none has been sent to its crate's authors.
 
 | Crate | Report | Patch |
@@ -54,6 +54,7 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 | scirs2-stats 0.6.6 | [report](reports/scirs2-stats-0.6.6.md) | [report with the patch](reports/scirs2-stats-fix-0.1.0.md) |
 | spec_math 0.1.6 | [report](reports/spec_math-0.1.6.md) |  |
 | special 0.14.2 | [report](reports/special-0.14.2.md) |  |
+| splinify 0.2.2 | [report](reports/splinify-0.2.2.md) |  |
 | statrs 0.19.1 | [report](reports/statrs-0.19.1.md) | [report with the patch](reports/statrs-fix-0.1.0.md) |
 | statskit 0.4.0 | [report](reports/statskit-0.4.0.md) |  |
 | u-numflow 0.17.0 | [report](reports/u-numflow-0.17.0.md) |  |
@@ -66,6 +67,7 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 ```sh
 cargo test                                   # uses committed reference data; no Python needed
 cd reference && uv sync && uv run python -m rsv_reference   # regenerate the data
+cargo test --manifest-path crates/check-splinify/Cargo.toml   # splinify only: needs gfortran
 ```
 
 The data format is described in [docs/data-format.md](docs/data-format.md).
