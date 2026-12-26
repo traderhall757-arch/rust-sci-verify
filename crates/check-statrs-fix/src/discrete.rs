@@ -8,7 +8,7 @@ use std::f64::consts::{LN_2, LN_10};
 
 use nalgebra::Vector2;
 use statrs::distribution::Discrete as _;
-use statrs::statistics::{Max as _, Min as _};
+use statrs::statistics::{Max, Min};
 use statrs_fix::distribution::{
     Categorical, ContinuousCDF as _, DiscreteCDF, DiscreteUniform, Empirical, Geometric,
     Hypergeometric, InverseCdfError, Multinomial, NegativeBinomial, Poisson,
@@ -323,6 +323,128 @@ fn constructors_ends_and_panics() {
     }
 }
 
+/// Where one more term, one more digit or the other tail decides the result.
+#[test]
+fn details_of_the_sums() {
+    let dog = Watchdog::start("details_of_the_sums");
+    let table = |population, successes, draws| {
+        Hypergeometric::new(population, successes, draws).expect("valid parameters")
+    };
+    // A probability next to 1 with no success left: the logarithm needs the smallest count first.
+    let got = table(1_000_000_000, 5, 999_999_998).ln_pmf(5);
+    assert_near("ln_pmf next to 1", [got], [-1.000000003e-08], [1e-15]);
+    // Probabilities below a mode of 1: 1 minus the rest would lose half of their digits.
+    for (successes, draws) in [(1, 999_999), (999_999, 1)] {
+        let got = table(1_000_000, successes, draws).cdf(0);
+        assert_near("a small cdf below the mode", [got], [1e-6], [1e-14]);
+    }
+    // The nearest double, which the sum has only with its rounding errors put back.
+    let got = table(46, 16, 22).cdf(7);
+    assert_near("a compensated sum", [got], [0.46310234447207715], [2e-16]);
+    // A standard deviation of 4e5: the sum must not stop early.
+    let got = dog.time(|| {
+        table(4_000_000_000_000, 2_000_000_000_000, 1_000_000_000_000).cdf(499_999_500_000)
+    });
+    assert_near("a wide distribution", [got], [0.12410677600526346], [3e-13]);
+    // 2e10 values below x, of which the sum needs a millionth.
+    let long = table(
+        4_000_000_000_000_000_000,
+        2_000_000_000_000_000_000,
+        40_000_000_000,
+    );
+    let got = dog.time(|| long.cdf(19_999_800_000));
+    assert_near("a long support", [got], [0.02275040136377295], [3e-13]);
+
+    // Counts that no `f64` holds.
+    for (r, p, x, want) in [
+        (
+            10_000_000_000_000_000_000.0,
+            0.5,
+            10000000006000000333,
+            [3.626853311220639e-11, -24.040070607008083],
+        ),
+        (
+            10_000_000_000_000_000_000.0,
+            0.5,
+            9999999991000000777,
+            [1.1774674054986873e-11, -25.165070157514343],
+        ),
+    ] {
+        let d = NegativeBinomial::new(r, p).expect("valid parameters");
+        assert_near(
+            &format!("NegativeBinomial({r}, {p}) at {x}"),
+            [d.pmf(x), d.ln_pmf(x)],
+            want,
+            DENSITY,
+        );
+    }
+
+    // The rounding of the count itself moves the density by 1e-13 here.
+    let d = NegativeBinomial::new(2.5, 1e-19).expect("valid parameters");
+    let got = [d.pmf(18_446_744_073_709_548_545)];
+    assert_near("a rounded count", got, [2.9792810069614694e-20], [3e-14]);
+
+    // Weights of any size: the same digits after a multiplication by a power of 2.
+    for weights in [
+        &[0.3, 7.1, 0.7, 11.3, 2.9, 0.1, 5.3, 1.7, 3.1][..],
+        &[1.5, 8.8, 5.2, 1.3],
+        &[2.0, 4.9, 2.2, 2.1],
+        &[1.0, 1.4, 8.8],
+    ] {
+        let plain = Categorical::new(weights).expect("valid parameters");
+        for scale in [2f64.powi(-1000), 2f64.powi(-900), 2f64.powi(1018)] {
+            let scaled: Vec<f64> = weights.iter().map(|w| w * scale).collect();
+            let scaled = Categorical::new(&scaled).expect("valid parameters");
+            assert_eq!(scaled, plain, "{scale:e}");
+        }
+    }
+}
+
+/// Levels at which the two ways to a quantile, or two neighbouring counts, meet.
+#[test]
+fn quantiles_at_the_limits() {
+    let none = Err(InverseCdfError::QuantileOutOfRange);
+    // The cdf is exactly 3/4 at 0.
+    let d = Categorical::new(&[3.0, 1.0]).expect("valid parameters");
+    assert_eq!(d.inverse_cdf(0.75), 0);
+    // The cdf at 0 is the double below 1/2, but the sf rounds to 1/2.
+    let tiny = 2f64.powi(-54);
+    let d = Categorical::new(&[0.5 - tiny, 0.5, tiny]).expect("valid parameters");
+    assert_eq!((d.cdf(0), d.sf(0)), (0.5 - tiny, 0.5));
+    assert_eq!(d.inverse_cdf(0.5), 1);
+
+    // By symmetry the cdf of the count 2^64 - 1 is exactly 1/2, so it is the quantile.
+    let d = NegativeBinomial::new(2f64.powi(64), 0.5).expect("valid parameters");
+    assert_eq!(d.try_inverse_cdf(0.5), Ok(u64::MAX));
+    // 1 - p is 1 here, as the sf is.
+    let d = Poisson::new(1e25).expect("valid parameters");
+    assert_eq!(d.try_inverse_cdf(1e-20), none);
+    // The quantile is just above 2^64.
+    let d = Geometric::new(2f64.powi(-124)).expect("valid parameters");
+    assert_eq!(d.try_inverse_cdf(2f64.powi(-60)), none);
+
+    /// A distribution that a third party could write: its largest value falls short of 1.
+    struct Short;
+    impl Min<u64> for Short {
+        fn min(&self) -> u64 {
+            0
+        }
+    }
+    impl Max<u64> for Short {
+        fn max(&self) -> u64 {
+            3
+        }
+    }
+    impl DiscreteCDF<u64, f64> for Short {
+        fn cdf(&self, x: u64) -> f64 {
+            [0.25, 0.5, 0.75, 0.875][x.min(3) as usize]
+        }
+    }
+    assert_eq!(Short.try_inverse_cdf(0.6), Ok(2));
+    assert_eq!(Short.try_inverse_cdf(0.875), Ok(3));
+    assert_eq!(Short.try_inverse_cdf(0.9), none);
+}
+
 /// `Empirical`'s copies of statrs's methods, which part 13 leaves alone.
 #[test]
 fn empirical_samples_change_as_in_statrs() {
@@ -351,6 +473,8 @@ fn empirical_samples_change_as_in_statrs() {
             fix.remove(x);
             up.remove(x);
         }
+        // All fields, the mean and the variance too.
+        assert_eq!(format!("{fix:?}"), format!("{up:?}"));
         for at in [-2.0, -1.0, 2.0, 4.0, 6.0] {
             let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
             assert!(

@@ -806,4 +806,42 @@ exclude_re = [
   # which moves the result by at most 2e-14, below erfc's own rounding error there (up to 5e-14).
   # reason: the change is smaller than the rounding error of the function that it corrects.
   'crates/statrs-fix/src/distribution/levy\.rs:63:46: replace \+ with \* in <impl ContinuousCDF<f64, f64> for Levy>::cdf$',
+  # The discrete distributions of patch section 13 (part 127). Each of these was
+  # put into a copy of statrs and compared with the original on random inputs
+  # (43,000 to 109,000 hypergeometric points, 350,000 categories, 200,000
+  # geometric quantiles; xorshift seeds 12711 and 12713).
+  # `p > 0.5` picks between ln(p) and ln_1p of minus what is missing; at exactly
+  # 1/2 both are right to the last digit (at most 3.2e-16 apart).
+  # reason: equivalent up to the last digit at a single boundary value.
+  'crates/statrs-fix/src/distribution/categorical\.rs:133:14: replace > with >= in <impl Discrete<u64, f64> for Categorical>::ln_pmf$',
+  # `NonNan` is statrs's code, copied unchanged. A BTreeMap orders its keys by
+  # `Ord::cmp`; `partial_cmp` has to exist because `Ord` requires it.
+  # reason: never called.
+  'crates/statrs-fix/src/distribution/empirical\.rs:36:13: replace non_nan::<impl PartialOrd for NonNan<T>>::partial_cmp -> Option<Ordering> with None$',
+  # Without the early return the formula gives the same count: 0 or -0 for x = 0,
+  # and 0 or NaN (ln_1p(-1) is -inf) for p = 1, which `ceil().max(1.0)` makes 1.
+  # reason: equivalent, no quantile changes.
+  'crates/statrs-fix/src/distribution/geometric\.rs:97:21: replace \|\| with && in <impl DiscreteCDF<u64, f64> for Geometric>::try_inverse_cdf$',
+  # A table and its mirror or exchange have the same probability, and with
+  # equal counts either order is the smallest first (at most 4.7e-16 apart).
+  # reason: equivalent up to the last digit, two equal counts change places.
+  'crates/statrs-fix/src/distribution/hypergeometric\.rs:(104:45|109:29): replace < with <= in Table::ln_probability$',
+  # Where a count reaches 0 the next ratio is 0, so one more round adds 0 and
+  # then stops, because 0 <= 1e-17 times the sum.
+  # reason: equivalent, the extra term is exactly 0.
+  'crates/statrs-fix/src/distribution/hypergeometric\.rs:164:(29: replace && with \|\||(25|42): replace > with >=) in Table::lower_tail$',
+  # These end the sum a few terms later than needed (at most 4.4e-16 apart).
+  # reason: only adds terms that are below the last digit.
+  'crates/statrs-fix/src/distribution/hypergeometric\.rs:170:(21|54): replace \* with / in Table::lower_tail$',
+  # At the mode itself both tails are sums of the same kind, and neither is
+  # small. At the 12 of 400,000 tables where the two differ most (1.5e-14), both
+  # are within 9e-15 of the true value, and either is the better one.
+  # reason: equivalent in accuracy, either tail may be summed at the mode.
+  'crates/statrs-fix/src/distribution/hypergeometric\.rs:193:38: replace < with <= in <impl DiscreteCDF<u64, f64> for Hypergeometric>::cdf$',
+  # reason: equivalent, scaling by a power of 2 changes nothing at exactly 1e-270.
+  'crates/statrs-fix/src/distribution/internal\.rs:536:19: replace < with <= in total_weight$',
+  # With p = 0 or 1 the deviance is infinite, so the density is 0 without the
+  # early return too (140 pairs of r from 1e-300 to 1.7e308 and x up to 2^64 - 1).
+  # reason: equivalent, the probability is 0 either way.
+  'crates/statrs-fix/src/distribution/negative_binomial\.rs:38:70: replace \|\| with && in NegativeBinomial::pmf_split$',
 ]
