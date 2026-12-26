@@ -178,8 +178,9 @@ fn density_split(a: f64, b: f64, x: f64) -> SplitDensity {
             exponent: internal::normalize(hi, lo - p_lo - q_lo),
         };
     }
-    let (n, n_err) = internal::two_sum(k.0, m.0);
-    let n = (n, n_err + k.1 + m.1);
+    // The exponent is stationary in n at n = k + m, so the low parts of k and m
+    // (at most 1, and 0 for shapes up to 2^53) need not enter n.
+    let n = internal::two_sum(k.0, m.0);
     let (dev_k, nx) = internal::product_deviance(k, n, x);
     let (ny, ny_err) = internal::two_sum(n.0, -nx.0);
     let ny = internal::two_sum(ny, ny_err + n.1 - nx.1);

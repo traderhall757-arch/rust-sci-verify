@@ -1,4 +1,4 @@
-From c0787fb0b570e1824043d575c2ab982321e1a895 Mon Sep 17 00:00:00 2001
+From 622220b7e29e872076066ea1e7928ca18892dcd6 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 26 Dec 2026 00:14:16 +0000
 Subject: [PATCH] Fix the gamma, chi-squared, Erlang, Student's t and beta
@@ -49,15 +49,15 @@ ln_pdf where the density is not close to 1 (absolute there).
 
 No existing test changes. The new tests compare with values from mpmath.
 ---
- src/distribution/beta.rs       | 169 +++++++++++++++++++++++++++------
- src/distribution/gamma.rs      | 154 ++++++++++++++++++++++++++----
+ src/distribution/beta.rs       | 170 +++++++++++++++++++++++++++------
+ src/distribution/gamma.rs      | 154 +++++++++++++++++++++++++----
  src/distribution/internal.rs   |  85 +++++++++++++++++
  src/distribution/students_t.rs | 100 ++++++++++++++++---
  src/function/beta.rs           |   2 +-
- 5 files changed, 443 insertions(+), 67 deletions(-)
+ 5 files changed, 444 insertions(+), 67 deletions(-)
 
 diff --git a/src/distribution/beta.rs b/src/distribution/beta.rs
-index 82916eb..988f9ab 100644
+index 82916eb..449957c 100644
 --- a/src/distribution/beta.rs
 +++ b/src/distribution/beta.rs
 @@ -1,3 +1,4 @@
@@ -106,7 +106,7 @@ index 82916eb..988f9ab 100644
      /// # Formula
      ///
      /// ```text
-@@ -389,41 +400,82 @@ impl Continuous<f64, f64> for Beta {
+@@ -389,41 +400,83 @@ impl Continuous<f64, f64> for Beta {
              f64::NEG_INFINITY
          } else if self.shape_a == 1.0 && self.shape_b == 1.0 {
              0.0
@@ -191,8 +191,9 @@ index 82916eb..988f9ab 100644
 +            exponent: internal::normalize(hi, lo - p_lo - q_lo),
 +        };
 +    }
-+    let (n, n_err) = internal::two_sum(k.0, m.0);
-+    let n = (n, n_err + k.1 + m.1);
++    // The exponent is stationary in n at n = k + m, so the low parts of k and m
++    // (at most 1, and 0 for shapes up to 2^53) need not enter n.
++    let n = internal::two_sum(k.0, m.0);
 +    let (dev_k, nx) = internal::product_deviance(k, n, x);
 +    let (ny, ny_err) = internal::two_sum(n.0, -nx.0);
 +    let ny = internal::two_sum(ny, ny_err + n.1 - nx.1);
@@ -215,7 +216,7 @@ index 82916eb..988f9ab 100644
  
      crate::distribution::internal::testing_boiler!(a: f64, b: f64; Beta; BetaError);
  
-@@ -578,6 +630,61 @@ mod tests {
+@@ -578,6 +631,61 @@ mod tests {
          }
      }
  
