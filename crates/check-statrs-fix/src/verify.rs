@@ -4086,6 +4086,15 @@ fn continuous_probabilities_beyond_the_grid() {
             2.277282892795206e-109,
             2e-14,
         ),
+        (
+            300.0,
+            0.3,
+            0.29,
+            3.828376488866306e-05,
+            0.9999617162351113,
+            6e-16,
+        ),
+        (411.0, 1.7, 1.1, 1.9855778231418806e-78, 1.0, 6e-16),
     ] {
         let d = Weibull::new(a, b).expect("valid parameters");
         let label = format!("Weibull({a:?}, {b:?}) at {x:e}");
@@ -4187,6 +4196,18 @@ fn continuous_probabilities_beyond_the_grid() {
             1.0,
             8e-14,
         ),
+        (0.3, 1.7, 100.9, 1.0, 1.995195079176978e-26, 6e-16),
+        (-2.9, 0.07, 31.3, 1.0, 6.548239509229344e-213, 6e-16),
+        (13.1, 0.3, 30.7, 1.0, 3.3219293749889463e-26, 6e-16),
+        // An infinite scale: the remainder of the division is NaN.
+        (
+            -2.0,
+            f64::INFINITY,
+            1.0,
+            0.36787944117144233,
+            0.6321205588285577,
+            4e-16,
+        ),
     ] {
         let d = Gumbel::new(a, b).expect("valid parameters");
         let label = format!("Gumbel({a:?}, {b:?}) at {x:e}");
@@ -4221,6 +4242,26 @@ fn continuous_probabilities_beyond_the_grid() {
         (0.7, 0.003, -1.3, 1.4767786401330708e-290, 1.0, 4e-16),
         (0.7, 0.003, 2.71, 1.0, 5.2682591383471455e-292, 4e-16),
         (0.7, 2.3, 0.9, 0.5416415239872568, 0.4583584760127432, 4e-16),
+        // x - location overflows; and a scale whose remainders underflow.
+        (
+            1.3e308,
+            9e306,
+            -1.1e308,
+            1.311546884834648e-12,
+            0.9999999999986885,
+            6e-16,
+        ),
+        (-1.7e308, 7e306, 9e307, 1.0, 3.698555202136651e-17, 6e-16),
+        (0.0, 3e-312, -2e-310, 5.5719157892445315e-30, 1.0, 6e-16),
+        (
+            1e-310,
+            7.3e-313,
+            2.3e-310,
+            1.0,
+            2.284845236260005e-78,
+            6e-16,
+        ),
+        (1e-309, 7e-312, 2e-311, 7.90210030122863e-62, 1.0, 6e-16),
     ] {
         let d = Laplace::new(a, b).expect("valid parameters");
         let label = format!("Laplace({a:?}, {b:?}) at {x:e}");
@@ -4648,6 +4689,8 @@ fn continuous_distributions_agree_with_statrs() {
                     let label = format!("{up:?}");
                     let tolerance = if label.starts_with("Levy") { 2e-10 } else { 2e-14 };
                     assert_eq!((fix.min(), fix.max()), (up.min(), up.max()), "{label}");
+                    // The same private fields, also those that only statrs's densities use.
+                    assert_eq!(format!("{fix:?}"), format!("{up:?}"));
                     for x in $xs {
                         let at = format!("{label} at {x}");
                         assert_close(&at, fix.cdf(x), ContinuousCDF::cdf(&up, x), tolerance);

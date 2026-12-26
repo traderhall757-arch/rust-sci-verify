@@ -753,4 +753,46 @@ exclude_re = [
   'crates/scirs2-signal-fix/src/wiener\.rs:\d+:(37: replace / with \* in spectral_subtraction|33: replace / with \* in psd_wiener_filter)$',
   # reason: the mutant makes the test run hang, so no test can fail it.
   'crates/windowfunctions-fix/src/lib\.rs:\d+:20: replace \+= with \*= in .*::next$',
+  # Part 126 (the cdf, sf and quantiles of the simple continuous distributions).
+  # The ends of a support: at x = 0 (Exp, Weibull) and x = scale (Pareto) the general
+  # formula gives the same 0 and 1 as the early return.
+  # reason: equivalent, same result at the boundary.
+  'crates/statrs-fix/src/distribution/(exponential|weibull|pareto)\.rs:\d+:\d+: replace < with <= in <impl ContinuousCDF<f64, f64> for (Exp|Weibull|Pareto)>::(cdf|sf)$',
+  # Levy's `x > 0.0 && x.is_infinite()` is upstream's early return for +inf. Without it the
+  # general branch takes erfc and erf of 0, which are the same 1 and 0.
+  # reason: equivalent, same result for every input.
+  'crates/statrs-fix/src/distribution/levy\.rs:\d+:\d+: replace > with (==|<|>=) in <impl ContinuousCDF<f64, f64> for Levy>::(cdf|sf)$',
+  # The boundaries between two methods that are both right there: z = 1e200 (Levy's argument),
+  # a distance of one scale (Cauchy's probability), p = 1/2 (whose two tails are equal), p
+  # = 1/8, 3/8 and 1e-270 (Cauchy's quantile), p at the mode (Triangular's quantile, which
+  # is the mode from both sides), and x or p = 1e-100 (Chi with one degree of freedom).
+  # reason: chooses between two methods that give the same result to rounding at one value.
+  'crates/statrs-fix/src/distribution/levy\.rs:\d+:\d+: replace > with >= in Levy::erfc_argument$',
+  # reason: chooses between two methods that give the same result to rounding at one value (above).
+  'crates/statrs-fix/src/distribution/cauchy\.rs:\d+:\d+: replace < with <= in (Cauchy::below|<impl ContinuousCDF<f64, f64> for Cauchy>::inverse_cdf)$',
+  # reason: chooses between two methods that give the same result to rounding at one value (above).
+  'crates/statrs-fix/src/distribution/triangular\.rs:\d+:37: replace < with <= in <impl ContinuousCDF<f64, f64> for Triangular>::inverse_cdf$',
+  # reason: chooses between two methods that give the same result to rounding at one value (above).
+  'crates/statrs-fix/src/distribution/(chi\.rs:\d+:(37|44)|inverse_gamma\.rs:\d+:22): replace < with <= in <impl ContinuousCDF<f64, f64> for (Chi|InverseGamma)>::(cdf|inverse_cdf)$',
+  # reason: chooses between two methods that give the same result to rounding at one value (above).
+  'crates/statrs-fix/src/distribution/mod\.rs:\d+:14: replace < with <= in ContinuousCDF::inverse_cdf$',
+  # gamma_temme_tail_ln is called for a tail below 1e-290, where d = x / a - 1 is never 0.
+  # reason: unreachable, d = 0 is the middle of the distribution.
+  'crates/statrs-fix/src/function/gamma\.rs:654:20: replace < with <= in gamma_temme_tail_ln$',
+  # standardize and quotient_power multiply both numbers by a power of two when they are below
+  # 1e-270, so that a remainder does not underflow; at exactly 1e-270 it does not
+  # underflow either way. Above |z| = 1e10 standardize drops the remainder, which no caller
+  # can tell at exactly 1e10.
+  # reason: equivalent, same result at the boundary.
+  'crates/statrs-fix/src/distribution/internal\.rs:\d+:\d+: replace < with <= in (standardize|quotient_power)$',
+  # real_quantile's search for a bracket starts at 2 (`one + one`, with `*` at 1) and doubles
+  # (`high + high`, with `*` it squares). Any bracket will do: the bisection after it ends at
+  # the same number.
+  # reason: equivalent, another bracket around the same answer.
+  'crates/statrs-fix/src/distribution/internal\.rs:\d+:(24|25): replace \+ with \* in real_quantile$',
+  # Levy's cdf corrects erfc(s) for the rounding errors of s, with the condition number
+  # s (s + sqrt(s^2 + 1.5)); with `s^2 * 1.5` under the root it is up to 11% larger,
+  # which moves the result by at most 2e-14, below erfc's own rounding error there (up to 5e-14).
+  # reason: the change is smaller than the rounding error of the function that it corrects.
+  'crates/statrs-fix/src/distribution/levy\.rs:63:46: replace \+ with \* in <impl ContinuousCDF<f64, f64> for Levy>::cdf$',
 ]
