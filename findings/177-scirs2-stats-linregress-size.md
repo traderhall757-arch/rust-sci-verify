@@ -1,11 +1,12 @@
 # 177: scirs2-stats linregress refuses small x and returns slope 0 or p = 1 for large values
 
 - **Crate / version:** scirs2-stats 0.6.6 (`linregress`, in `regression/linear.rs`; without default features)
-- **Severity:** high (silently wrong: slope 0, r = 0 and p = 1 where r = 0.8, above 1e154); medium for small x (an error)
+- **Severity:** high (silently wrong: r = 0 and p = 1 where r = 0.8, once the sizes of x and y multiply to more than about 1e154; slope 0 for x above 1e154); medium for small x (an error)
+  **Kept high in part 124** (2026-12-26): these are ordinary sizes by the rule on extreme numbers ([README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-12-23)
 - **Affected inputs:** x whose sum of squared deviations is at most 2.2e-16, that is, spreads below about 1e-8 (lengths in metres of
-  nanometre size): the error "No variation in input x". Values of x or y above about 1e154: slope 0 or
-  r = 0 with p = 1. Values of y below about 1e-157: r infinite or slightly off, p NaN.
+  nanometre size): the error "No variation in input x". Values of x above about 1e154: slope 0. Values of x and y whose sizes
+  multiply to more than about 1e154, such as 1e77 and 1e77 or 1e100 and 1e60: r = 0 with p = 1. Values of y below about 1e-157: r infinite or slightly off, p NaN.
 
 ## Reproduction
 
@@ -41,6 +42,7 @@ y * 1e155: (8e154, 5.999999999999999e154, 0.0, 1.0, NaN)
 | Input | Crate (slope, r, p) | mpmath (true value) | SciPy `linregress` |
 |---|---|---|---|
 | x * 1e-9 | error | 8e8, 0.8, 0.10408803866182785 | 8e8, 0.7999999999999999, 0.10408803866182788 |
+| x * 1e77, y * 1e77 | 0.8, 0, 1 | 0.8, 0.8, 0.10408803866182786 | 0.7999999999999999, 0, 1 (also wrong) |
 | x * 1e155 | 0, 0, 1 | 8e-156, 0.8, 0.10408803866182785 | 0, 0, 1 |
 | y * 1e-170 | 8e-171, inf, NaN | 8e-171, 0.8, 0.10408803866182786 | 8e-171, 0, 1 |
 
@@ -65,4 +67,7 @@ samples by powers of two first and is right at every scale.
   6.1e-10), wrong values in 56 (from 1.2e153); the 179 between 2.9e-8 and 1.8e151 pass. y times 10^U(-220, 220), 450 fits: 138 fail, below
   3.3e-158 or above 1e154.
 - Gap-map row `scipy.stats.linregress`, where scirs2-stats is another full match.
+- Added in part 124: r is formed as s_xy / sqrt(s_xx s_yy), and the product under the root overflows long before either sum does. The scans above changed x or y alone, so they missed it.
+  Scratch scan (not committed, rule 6; xorshift64, seed 12403): 20,000 samples of 5 to 34 values, x and y each of its own size 10^U(-149, 149): 9,337 give the error, 2,418 r = 0 and p = 1 (one of them for a true p of 3.7e-8), and the other 8,245 are right. mpmath
+  computes the new row of the table with 50 and with 100 digits.
 - No patch is written here; nothing was sent to the crate's authors.

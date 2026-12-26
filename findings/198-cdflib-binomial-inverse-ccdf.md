@@ -2,6 +2,7 @@
 
 - **Crate / version:** cdflib 0.4.4 (`Binomial::new(n, p).inverse_ccdf(q)`)
 - **Severity:** high (silently wrong for q below about 1e-162: 395 instead of 163); medium for n < 5 (an error for every q > 0)
+  **Kept high in part 124** (2026-12-26): q = 1, an ordinary number, gives 5 where the smallest count is 0, without an error ([README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** n from 1 to 4: an error for every q above 0. p = 0: an error for 0 < q < 1 (the answer is 0). q below about 2.2e-162: most answers wrong, by up to the whole range. n about 1e8: off by 1 at some ordinary q, because the search stops at 1e-8 relative. q = 1: 5, where the smallest count is 0.
 

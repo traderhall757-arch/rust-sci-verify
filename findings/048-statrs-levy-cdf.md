@@ -2,10 +2,14 @@
 
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Levy`,
   methods `cdf` and `sf` of `ContinuousCDF`)
-- **Severity:** high (silently wrong answers: with location -2^1023 and
+- **Severity:** medium (silently wrong answers: with location -2^1023 and
   scale 2^1023, `cdf(2^1023)` is 1 instead of 0.480 and `sf(2^1023)` is 0
   instead of 0.520; with location 0 and scale 2^-500, `sf(2^1023)` is 0
   instead of 4.7e-230. Elsewhere about 10 correct digits instead of 15 to 16)
+  Was high until part 124 (2026-12-26): the results 0 and 1 need numbers near
+  the largest double or a scale of 2^-500 with x above 2^550. Ordinary numbers
+  lose digits only, 1.03e-10 at most (part 124, 40,000 values), which is low
+  by itself (rule in [README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-10-17)
 - **Affected inputs:** 873 of 1776 points of `reference/data/levy_cdf.jsonl`
   and 381 of 1776 of `reference/data/levy_sf.jsonl` (tolerance 1e-13). The

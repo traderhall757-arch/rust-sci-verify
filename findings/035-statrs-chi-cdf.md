@@ -2,10 +2,14 @@
 
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Chi`, methods
   `cdf` and `sf` of `ContinuousCDF`)
-- **Severity:** high (silently wrong answers: `Chi::new(1).cdf(4e-162)` is
+- **Severity:** medium (silently wrong answers: `Chi::new(1).cdf(4e-162)` is
   0 instead of 3.19e-162, and `cdf(8.7e-161)` is 3.7e-4 off; plus panics,
   which end the calling thread, for every k where `x * x` under- or
   overflows)
+  Was high until part 124 (2026-12-26): x below 2e-156 or from 1.34e154 up is
+  needed. A scan of x from 1e-150 to 1e-7 and from 1e3 to 1e150 (part 124,
+  75,000 results, k = 1 to 9) finds no error above 8e-8 (rule in
+  [README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-10-16). Partly fixed in `crates/statrs-fix` by
   patch 0002 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
   (Milestone 7, part 74, 2026-12-13; section "Fix"): the panics are gone;

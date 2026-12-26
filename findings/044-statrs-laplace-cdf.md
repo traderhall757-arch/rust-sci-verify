@@ -2,9 +2,13 @@
 
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Laplace`,
   methods `cdf` and `sf` of `ContinuousCDF`)
-- **Severity:** high (silently wrong answers: with location -2^1023 and
+- **Severity:** medium (silently wrong answers: with location -2^1023 and
   scale 2^1023, `cdf(2^1023)` is 1 instead of 0.932 and `sf(2^1023)` is 0
   instead of 0.068)
+  Was high until part 124 (2026-12-26): location and x must be near the
+  largest double. A scan of locations, scales and x of any size from 1e-150 to
+  1e150 (part 124, 40,000 values) finds no error (rule in
+  [README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-10-16)
 - **Affected inputs:** 4 of 1828 points of `reference/data/laplace_cdf.jsonl`
   and the same 4 of `reference/data/laplace_sf.jsonl` (tolerance 1e-13).

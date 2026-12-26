@@ -2,9 +2,13 @@
 
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Levy`,
   method `inverse_cdf` of `ContinuousCDF`)
-- **Severity:** high, narrow range (silently wrong answers: with location
+- **Severity:** medium, narrow range (silently wrong answers: with location
   -2^1023 and scale 2^1023, `inverse_cdf(0.5)` is inf instead of 1.077e308;
   only where the location is near minus the largest double)
+  Was high until part 124 (2026-12-26): the location must be near the largest
+  double. In a scan of 20,000 ordinary locations, scales and p (part 124) no
+  result is infinite, and none with location 0 is wrong (rule in
+  [README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-10-17)
 - **Affected inputs:** 5 of 180 points of `reference/data/levy_ppf.jsonl`
   (tolerance 1e-13). The exact list is `LEVY_PPF` in

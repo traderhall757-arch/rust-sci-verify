@@ -4,10 +4,14 @@
   1.2.34 (`Cargo.lock`): `puruspe::lambert_w(k, re, im)`, branch k of the
   complex Lambert W function (the w on branch k with w e^w = z,
   z = re + i im), returned as (Re w, Im w)
-- **Severity:** high (silently wrong answers just above the threshold:
+- **Severity:** medium (silently wrong answers just above the threshold:
   `lambert_w(0, -4.6866146832034013e151, -6.2735095911643776e150)` is
   (343.388, -2.99991) instead of (343.405, -2.99979); NaN in one or both
   parts for larger |z|)
+  Was high until part 124 (2026-12-26): |z| above 1.7e151 is needed. A scan of
+  45,000 z of size 3 to 1e150 on the three branches (part 124) finds no error.
+  Small z has a fault of its own, finding 263, which stays high (rule in
+  [README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-12-01)
 - **Affected inputs:** 642 of the 1,821 points of
   `reference/data/lambertw.jsonl` (branches k = -1, 0, 1, tolerance 1e-13
@@ -118,5 +122,6 @@ the dataset `lambertw_near`: finding 263.
    passed, and no point below 1.7e151 failed (worst 4.2e-16). 1,535 give
    NaN (all with |z| >= 1.9e152), 5 between 4.7e151 and 1.5e152 return the
    starting guess, 4.9e-5 off.
-5. Root cause from the source, above. Severity high by the template's rule
+5. Root cause from the source, above. Severity high by the template's rule of that
+   time, medium since part 124
    (silently wrong answers just above the threshold).

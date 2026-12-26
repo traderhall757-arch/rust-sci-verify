@@ -1,9 +1,11 @@
 # 230: ndarray-interp CubicSpline fails for very small and very large steps in x
 
 - **Crate / version:** ndarray-interp 0.6.0 (`interp1d::cubic_spline::CubicSpline`)
-- **Severity:** high (silently wrong: 68% off with steps of 1e-162), but only for steps in x below about 1e-154; medium above about 1e154 (NaN)
+- **Severity:** high (silently wrong: -0.0375 instead of -1.128 with steps and values of 1e-110), where a step squared times a value, or a step squared, is out of the range of doubles; medium where that is infinite (NaN)
+  **Kept high in part 124** (2026-12-26): steps and values of 1e-110 are ordinary sizes by the rule on extreme numbers ([README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
-- **Affected inputs:** not-a-knot ends with steps below about 1e-154 (digits lost, 1.2e-5 at 1e-160) or above 1e154 (NaN); natural ends and given second derivatives with steps above 1e154 (NaN). Clamped ends and given first derivatives are right. No size of y matters.
+- **Affected inputs:** not-a-knot ends with steps below about 1e-154 (digits lost, 1.2e-5 at 1e-160) or above 1e154 (NaN); natural ends and given second derivatives with steps above 1e154 (NaN). Clamped ends and given first derivatives are right.
+  **Corrected in part 124:** with not-a-knot ends the size of y matters too. What counts is step^2 times value: below the smallest normal double, 2.2e-308, digits are lost (2e-10 off with steps and values of 1e-105, everything at 1e-110), above 1.8e308 the result is NaN or infinite (steps and values of 1e103).
 
 ## Reproduction
 
@@ -45,6 +47,8 @@ Output:
 |---|---|---|---|
 | 1 | -1.1281249999999998 / -0.7834821428571428 | -1.128125 / -0.78348214285714286 | -1.1281249999999998 / -0.7834821428571428 |
 | 1e-160 | -1.1281113143159704 / -0.7834821428571428 | the same | NaN / NaN (also wrong) |
+| 1e-110, y times 1e-110 | -0.0375 / -0.7834821428571429 (times 1e-110) | the same (times 1e-110) | -1.0479166666666662 / -0.8946428571428569 (times 1e-110, also wrong) |
+| 1e103, y times 1e103 | NaN / -0.7834821428571429 (times 1e103) | the same (times 1e103) | -1.1281250000000003 / -0.783482142857143 (times 1e103) |
 | 1e155 | NaN / NaN | the same | NaN / NaN (also wrong) |
 
 Scaling x does not change an interpolant's values, so h = 1, where SciPy agrees, gives the second opinion for every other h.
@@ -63,5 +67,6 @@ Scaling x does not change an interpolant's values, so h = 1, where SciPy agrees,
   not-a-knot, natural, clamped): 9 of 100 not-a-knot (2 with steps below 1e-163, by up to 8% of the scale; 7 NaN from 2.6e154 on), 9 of 100 natural (NaN from 1.2e155 on), no clamped one.
   SciPy, whose coefficients divide by the square of a step, fails 129 of the 300, from about 1e-105 down and 1e103 up.
 - **Work-around:** divide x and the points by the size of a step first. scirs2-interpolate 0.6.6 `CubicSpline` is right at every size.
-- Such steps hardly occur in real data; how much they should weigh is question 10 in `docs/status.md`.
+- Added in part 124: the not-a-knot rows also multiply the square of a step into the slopes of y. The scan above kept y near 1, so it missed this. Scratch scan (not committed, rule 6; xorshift64, seed 12403): 10,000 splines each with not-a-knot, natural and clamped ends, steps from 1e-8 to 1e8, x and y each times a power of 2 from about 1e-140 to 1e144,
+  which changes no digit of a right answer: 338 with not-a-knot ends are more than 1e-6 off and 377 NaN, none of the others. A direct solution in mpmath (50 and 100 digits) gives -1.128125 at every size.
 - Gap-map row `scipy.interpolate.CubicSpline`. No patch is written here; nothing was sent to the crate's authors.

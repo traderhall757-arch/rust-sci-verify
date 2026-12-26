@@ -1,7 +1,8 @@
 # 228: numeris trapezoid and simpson lose digits in long samples of nearly equal values, and overflow in the sum
 
 - **Crate / version:** numeris 0.7.1 (`quad::trapezoid`, `quad::simpson`, feature `quad`)
-- **Severity:** high (silently wrong: infinity in place of a finite value), but only where the sum of the samples is above the largest double, 1.8e308; low for the digits lost in long samples (at most 4.3e-11 for 2 million samples)
+- **Severity:** medium (silently wrong: infinity in place of a finite value), but only where the sum of the samples is above the largest double, 1.8e308; low for the digits lost in long samples (at most 4.3e-11 for 2 million samples)
+  Was high until part 124 (2026-12-26): the infinity needs values above 1e150, and the lost digits are low by themselves. With values and widths from 1e-150 to 1e150 (part 124, 300 integrals by each method) the result differs from that of the same data near 1 by 1.4e-14 at most (rule in [README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** (1) Long runs of equal, repeating or nearly equal values, from about 7,000 samples on: 1.6e-13 at 10,000, 1.9e-12 at 100,000 and 1.3e-11 at a million samples of 0.1. Samples that vary at random and smooth functions stay
   within 1.2e-13 up to 2 million. (2) Values whose sum is above 1.8e308 although the result, the sum times a small step, is not: 1e306 with 1,000 steps on [0, 1].

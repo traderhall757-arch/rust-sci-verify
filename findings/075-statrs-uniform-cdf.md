@@ -2,9 +2,13 @@
 
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Uniform`,
   methods `cdf` and `sf` of `ContinuousCDF`)
-- **Severity:** high (silently wrong answers: on the support
+- **Severity:** medium (silently wrong answers: on the support
   (-1e308, 1e308), `cdf(0)` and `sf(0)` are 0 instead of 0.5), plus NaN
   near the ends of such a support
+  Was high until part 124 (2026-12-26): a support wider than the largest
+  double is needed. A scan of supports with ends of any size from 1e-150 to
+  1e150 (part 124, 40,000 values) finds no error (rule in
+  [README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-12-05)
 - **Affected inputs:** 146 of 1122 points of `reference/data/uniform_cdf.jsonl`
   and 146 of 1122 of `reference/data/uniform_sf.jsonl` (tolerance 1e-13):

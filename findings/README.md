@@ -31,6 +31,33 @@ Root cause if known; the identity or source the expected value relies on.
 Statuses move only forward. "Reported" requires the owner's approval for that
 specific report.
 
+## Severity
+
+- **high:** a wrong answer without any sign of it (another number, or an
+  infinity in place of a finite value), an endless loop, or a crash of the
+  whole process.
+- **medium:** an error, a panic or NaN where an answer exists.
+- **low:** a small inaccuracy.
+
+With several faults in one finding, the worst one counts.
+
+**Extreme numbers** (owner, 2026-12-24, question 10 in `docs/status.md`): a
+fault that shows only with numbers beyond 1e150 or below 1e-150 in size is
+**medium at most**. The points still count as wrong, with every other rule
+unchanged.
+
+- What counts is the numbers **given to the function**: arguments, parameters
+  and data. Ordinary numbers whose square, sum or product overflows inside the
+  function are ordinary numbers, and so is an ordinary input whose answer is
+  extreme. 0 is ordinary.
+- A finding with an extreme fault and an ordinary one takes the worse of
+  medium and the ordinary fault's own grade.
+- Before a finding is graded this way, try ordinary numbers of **every**
+  combination of sizes, not one size for all inputs: two inputs of 1e77 can
+  overflow together where either alone does not (findings 177 and 230).
+- Say in the finding which numbers it takes.
+- Whether infinite values count as extreme is open (question 27).
+
 ## Approval
 
 Claude approves findings itself (owner, 2026-10-14), but only after every

@@ -2,9 +2,14 @@
 
 - **Crate / version:** statrs 0.19.1 (`statrs::distribution::Laplace`,
   method `inverse_cdf` of `ContinuousCDF`)
-- **Severity:** high (silently wrong answers: with location -2^1023 and
+- **Severity:** medium (silently wrong answers: with location -2^1023 and
   scale 2^1023, `inverse_cdf(0.95)` is inf instead of 1.17e308), plus a
   panic at p = 0 and p = 1 for every location and scale
+  Was high until part 124 (2026-12-26): the infinity needs a scale near the
+  largest double, and the panic at p = 0 and p = 1, which ordinary parameters
+  show too, is medium by itself. A scan of 20,000 ordinary locations, scales
+  and p (part 124) finds no other error (rule in [README.md](README.md),
+  "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-10-16)
 - **Affected inputs:** 13 of 174 points of `reference/data/laplace_ppf.jsonl`
   (tolerance 1e-13). The exact list is `LAPLACE_PPF` in

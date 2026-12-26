@@ -1,7 +1,8 @@
 # 208: scirs2-stats iqr with "midpoint" overflows for values above 9e307
 
 - **Crate / version:** scirs2-stats 0.6.6 (`iqr` and `iqr_simd` with "midpoint"; without default features)
-- **Severity:** high (silently wrong: infinity where the range is 1.45e308); medium where both quartiles overflow (NaN). Only for values above about 9e307
+- **Severity:** medium (silently wrong: infinity where the range is 1.45e308; NaN where both quartiles overflow). Only for values above about 9e307
+  Was high until part 124 (2026-12-26): values above 9e307 are needed. 5,000 samples of sizes from 1e-149 to 1e150 (part 124) are right (rule in [README.md](README.md), "Severity").
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** "midpoint" when the two values around a quartile add up to more than the largest double, 1.8e308. "linear" and the other methods are right there.
 

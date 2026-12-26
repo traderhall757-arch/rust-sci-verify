@@ -3769,7 +3769,13 @@ _Updated at the end of every session. Start here._
     (0001 to 0003 at `508c000`, 0004 at `3b1e4ba`); statrs's own suite passes (827 tests in the library, 7 new, and 193 documentation tests), with no existing test changed by this part. **Speed:** the skewness 32 ns per value instead of 7, `geometric_mean` 5.3 instead of 4.8, the t variance the same, the multivariate normal density 26 to 33 ns instead of 50 for 2 variables, 105 to 117 instead of 82 for 10, 1.6 us instead of 2.3 for 100.
     **Leads, in no finding, left as they are:** `MultivariateNormal::entropy` (entropy is skipped) and the density of `MultivariateStudent` for finite degrees of freedom form the determinant that overflows and cancels, `MultivariateStudent::variance` multiplies before it divides, and `harmonic_mean` adds one by one like the old `geometric_mean`. Held: nothing went to any other project. The gap total stays 917.6. The mutation result is in the pull request. No new finding; next finding number 279, next question 27.
 
-  **Milestone 13 so far, in sum** (parts 118 to 123, PRs #152 to #157; **parts 124 and 125 are still to come**):
+  - **Part 124** ([PR #158](https://github.com/traderhall757-arch/rust-sci-verify/pull/158)): the grades of findings that need extreme numbers (question 10). **The rule** is in `findings/README.md`, "Severity": a fault that shows only with numbers beyond 1e150 or below 1e-150, given to the function, is medium at most. All 202 findings graded high were gone through.
+    **16 regraded from high to medium:** 035, 036, 042, 044, 045, 048, 049, 064, 075, 107, 169, 208, 215, 228, 229, 236. Each was run on ordinary numbers of every combination of sizes first (seeds 12401 to 12403). **10 close calls stay high,** with the reason in the finding:
+    177, 183, 189 and 230 are silently wrong for ordinary sizes too, which their text did not say (corrected: `linregress` gives p = 1 for x and y of 1e77, Welch's test a wrong p near 1e-80, ndarray-interp's spline a wrong curve for steps and values of 1e-110); 235 fails at 1e-107 to 1e-103 and 1e102 to 1e103, inside the limits; 212 from a scale of 1e144 on; 041 with a scale of 1e-10; 198 at q = 1;
+    079 and 089 need infinite values (new question 27). **Gap total 917.6 to 906.6:** `trapezoid` 18.0 to 12.0, `simpson` 7.5 to 5.0, `linear_sum_assignment` 7.5 to 5.0; no other score changes (`docs/gap-map.md`, "Part 124"). Findings now: 186 high, 41 medium, 51 low. No code, data, tolerance, expected failure or tag changed, and nothing went to any other project.
+    **For parts 126 to 134:** the fixes of 177, 183, 189 and 230 must hold for x and y of different sizes, not for one size at a time. No new finding; next finding number 279, next question 28.
+
+  **Milestone 13 so far, in sum** (parts 118 to 124, PRs #152 to #158; **part 125 is still to come**):
 
   | Part | What | Result |
   |---|---|---|
@@ -3779,15 +3785,15 @@ _Updated at the end of every session. Start here._
   | 121 | statrs patch, special functions (question 5) | 6 findings fixed, 770 points, and 28 of 052 |
   | 122 | statrs patch, densities (question 5) | 5 findings fixed, 1,795 points |
   | 123 | statrs patch, small fixes, one patch (question 5) | 5 findings fixed, 97 points |
+  | 124 | grades of findings that need extreme numbers (question 10) | 16 findings from high to medium |
 
   **New data:** 10 datasets with 8,246 points, 7 more crates (rubato, hilbert_transform, idsp, kendalls, apodize, savgol-rs, statskit). No tolerance of an existing dataset changed; three rules came into the conventions (complex results as one number, `logsumexp` against its largest input, a resampler by its own documented filter).
-  **Findings:** 16 new, 263 to 278, all approved: 9 high, 3 medium, 4 low; 098 went from draft to approved. **The statrs patch:** 16 findings fixed in this milestone, 2,690 points; with Milestone 7's, 9,516 points of 0.19.1 that were wrong are right, and none that was right is wrong. **Gap total 914.6 to 917.6** (`loggamma` 0 to 3.0, finding 269).
-  The patch moves no row until a release has it; **if statrs took it, 40 rows would close, worth 348.0 of the 917.6,** 13 of them (81.0) through this milestone's parts.
+  **Findings:** 16 new, 263 to 278, all approved: 9 high, 3 medium, 4 low; 098 went from draft to approved. **The statrs patch:** 16 findings fixed in this milestone, 2,690 points; with Milestone 7's, 9,516 points of 0.19.1 that were wrong are right, and none that was right is wrong. **Gap total 914.6 to 917.6** (`loggamma` 0 to 3.0, finding 269), **then 906.6** with part 124's grades.
+  The patch moves no row until a release has it; **if statrs took it, 40 rows would close, worth 348.0 of the 906.6,** 13 of them (81.0) through this milestone's parts.
   **What is left, with its place:**
 
   | Left open | Where |
   |---|---|
-  | the grades of findings that need extreme numbers (question 10) | part 124 |
   | a check of splinify with gfortran (question 13) | part 125 |
   | the other statrs findings: distributions, hypothesis tests, `ranks`, density estimation, and 069 with a second function (question 16) | parts 126 to 128 |
   | 263 and 264 (puruspe, special); 265 to 267 (scirs2-special); 098, 270 and 271 (rubato) | parts 133; 131; 134 |
@@ -3881,7 +3887,7 @@ _Updated at the end of every session. Start here._
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
      small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; the owner picked its rules on 2026-12-25 (questions 18 to 24, "Decisions recorded"). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so are part 148 (the weekly full mutation run) and part 117, the wrap-up of Milestone 12 (see above, "Milestone 12 in sum"). Part 149 (the mutants that don't compile) is **done**. Part 118, the first of
      Milestone 13 (parts 118 to 125, from the
-     owner's answers of 2026-12-24), is **done** too, and so are part 119 (rubato's resampler), part 120 (less used crates), part 121 (the statrs patch, special functions), part 122 (its densities) and part 123 (its small fixes, and one combined patch; see above, "Milestone 13 so far, in sum"). **Next:** part 124 (the grades of findings that need extreme numbers) and part 125 (splinify), the rest of Milestone 13, then Milestones 14 (parts 126 to
+     owner's answers of 2026-12-24), is **done** too, and so are part 119 (rubato's resampler), part 120 (less used crates), part 121 (the statrs patch, special functions), part 122 (its densities), part 123 (its small fixes, and one combined patch) and part 124 (the grades of findings that need extreme numbers; see above, "Milestone 13 so far, in sum"). **Next:** part 125 (splinify), the rest of Milestone 13, then Milestones 14 (parts 126 to
      135, with part 150 before part 131, and parts 151 and 152 before part 135) and 15 (parts 136 to 142).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
@@ -3935,11 +3941,21 @@ _Updated at the end of every session. Start here._
 
 ## Questions for the owner
 
-None is open. Questions 1 to 16 were answered on 2026-12-24 and 17 to 26 on 2026-12-25; the answers are
+One is open, 27. Questions 1 to 16 were answered on 2026-12-24 and 17 to 26 on 2026-12-25; the answers are
 in "Decisions recorded" below.
 
+27. **Do infinite values count as extreme numbers?** (part 124) By the answer to question 10, a fault that shows only with
+    numbers beyond 1e150 is medium at most. Two findings graded high need an infinite value: 089 (statrs `ranks` gives repeated
+    infinities different ranks) and 079 (statrs `Dirac` at -inf never returns a quantile).
+    - (a) **No, the rule is about sizes: both stay high.** Infinities turn up in ordinary work, such as the logarithm of 0 or a missing
+      limit, and a rank is well defined for them. Cost: `rankdata` keeps 13.5 points for a fault that finite data never show.
+    - (b) **Yes, infinity is beyond 1e150: both become medium.** One plain limit, no exception. `rankdata` goes from 13.5 to 9.0 and the
+      total from 906.6 to 902.1. Cost: wrong ranks without a warning count as much as an error message.
+
+    Suggestion: (a). Both findings keep their grade until the answer.
+
 A new question goes here with its options, their tradeoffs and a suggestion, and
-the work goes on without waiting (owner, 2026-12-23). The next number is 27.
+the work goes on without waiting (owner, 2026-12-23). The next number is 28.
 
 ## Decisions recorded (owner, 2026-10-14)
 
@@ -4065,9 +4081,8 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 27.
      that are too small.
   10. **Extreme numbers:** a fault that shows only with numbers beyond 1e150 or below
      1e-150 is graded "medium" at most. The points still count as wrong. New findings
-     follow this from part 110 on (243, 245); older ones (107, 208, 215, 228, 229, 230, 236 and
-     others) keep their grades, and the gap map its scores, until part 124
-     regrades them.
+     follow this from part 110 on (243, 245). **In force for all since part 124**, which
+     regraded 16 older ones (`findings/README.md`, "Severity").
   11. **Quadratic `interp1d` with x far from 0** stays out of the datasets: SciPy and
      scirs2-interpolate round the places halfway between the data points, where the
      curve changes its piece, and both curves go through every data point.
