@@ -5,7 +5,7 @@
 - **Severity:** high (silently wrong answers: with shape 3.5 and scale
   2^-500, `cdf(scale)` is NaN instead of 1 - 1/e = 0.632, and with shape 100
   and scale 1/1024, `cdf(9.765625e-5)` is 0 instead of 1e-100)
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 177 of 1139 points of `reference/data/weibull_cdf.jsonl`
   and 180 of 1139 of `reference/data/weibull_sf.jsonl` (tolerance 1e-13).
   The exact lists are `WEIBULL_CDF` and `WEIBULL_SF` in
@@ -131,6 +131,14 @@ appears.
 |---|---|---|---|
 | `Weibull` | `cdf + sf = 1` | 150 | `PROPERTIES_WEIBULL` |
 | `Weibull` | the cdf never decreases | 152 | `PROPERTIES_WEIBULL` |
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). (x / scale)^shape is formed from the quotient and its rounding error (`internal::quotient_power`) instead of from scale^-shape, which left the range of `f64` in the constructor; where the quotient is no normal number, from fourth roots. No signature changes.
+
+- **On the data:** all 177 points of `weibull_cdf` and 180 of `weibull_sf` pass, worst 2.2e-16 and 5.4e-14.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): `cdf` wrong at 2,657 before and `sf` at 2,627; now `cdf` at none and `sf` at 3, by at most 1.5e-13 (limit 1e-13), all where x / scale is itself beyond the largest double. Other seeds gave up to 3e-13 there.
+- **Speed:** `cdf` 24 ns instead of 19, `sf` 22 instead of 17. Two expected values of statrs's own `test_sf` changed: they were e^-10 and e^-100 for a scale of 0.1, and the double next to 0.1 is not 0.1. `pdf` still uses scale^-shape; it has no dataset.
 
 ## Notes
 

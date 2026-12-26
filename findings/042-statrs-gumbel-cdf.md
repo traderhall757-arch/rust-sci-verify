@@ -10,7 +10,7 @@
   largest double. A scan of locations, scales and x of any size from 1e-150 to
   1e150 (part 124, 40,000 values) finds no error (rule in
   [README.md](README.md), "Severity").
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 4 of 1092 points of `reference/data/gumbel_cdf.jsonl`
   and 4 of 1092 of `reference/data/gumbel_sf.jsonl` (tolerance 1e-13). The
   exact lists are `GUMBEL_CDF` and `GUMBEL_SF` in
@@ -116,6 +116,14 @@ the exponential distribution of exp(-Z).
    4.8e-14 for `cdf`, 2.2e-16 for `sf`), all 20,000 random points (worst
    5.5e-14 and 2.4e-16) and all 2,000 targeted points (worst 2.1e-16 and
    1.2e-15).
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). `x - location` can overflow, and its rounding error is multiplied by up to several hundred in the result. `internal::standardize` forms (x - location) / scale in two doubles, with the rounding errors of both steps, and from halves where the difference overflows. The low part goes into the result to first order. No signature changes.
+
+- **On the data:** all 4 points of `gumbel_cdf` and 4 of `gumbel_sf` pass, worst 4.8e-14 and 2.2e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): `cdf` wrong at 45 before and `sf` at 10, now none, worst 5.2e-14.
+- **Speed:** `cdf` 18 ns instead of 11, `sf` 19 instead of 12.
 
 ## Notes
 

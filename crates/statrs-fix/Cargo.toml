@@ -1,7 +1,7 @@
 [package]
 name = "statrs-fix"
 version = "0.1.0"
-description = "statrs 0.19.1 erfc, digamma, incomplete gamma and beta (with BASYM), the gamma and beta quantiles, the default discrete quantile search, Normal, LogNormal, Gamma, ChiSquared, Erlang, InverseGamma, Chi, Poisson, Beta, StudentsT, FisherSnedecor, Binomial, NegativeBinomial, Hypergeometric, DiscreteUniform, Bernoulli and four hypothesis tests, and the Binomial, Bernoulli and Hypergeometric pmf, beta, ln_beta, ln_gamma, binomial, logistic and logit, and the densities of Gamma, ChiSquared, Erlang, StudentsT, Beta and MultivariateNormal, the variance of StudentsT, geometric_mean and the online skewness, with the fix in fixes/statrs/, so the harness can verify them"
+description = "statrs 0.19.1 erfc, digamma, incomplete gamma and beta (with BASYM), the gamma and beta quantiles, the default discrete quantile search, Normal, LogNormal, Gamma, ChiSquared, Erlang, InverseGamma, Chi, Poisson, Beta, StudentsT, FisherSnedecor, Binomial, NegativeBinomial, Hypergeometric, DiscreteUniform, Bernoulli and four hypothesis tests, and the Binomial, Bernoulli and Hypergeometric pmf, beta, ln_beta, ln_gamma, binomial, logistic and logit, and the densities of Gamma, ChiSquared, Erlang, StudentsT, Beta and MultivariateNormal, the variance of StudentsT, geometric_mean and the online skewness, and the cdf, sf and quantiles of Exp, Weibull, Pareto, Gumbel, Laplace, Cauchy, Levy, Triangular and Uniform, the quantiles of InverseGamma and Chi and the default continuous quantile, with the fix in fixes/statrs/, so the harness can verify them"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

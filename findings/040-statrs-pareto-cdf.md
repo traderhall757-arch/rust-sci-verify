@@ -6,7 +6,7 @@
   `cdf(1.0000000000000002)` is 0 instead of 6.9e-18; with shape 2^-5 and
   scale 2^-500, `sf(4.15e180)` is 0 instead of 4.5e-11), plus an accuracy
   loss of about 1.1e-16 / F(x) just above the scale
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 121 of 1062 points of `reference/data/pareto_cdf.jsonl`
   and 9 of 1062 of `reference/data/pareto_sf.jsonl` (tolerance 1e-13). The
   exact lists are `PARETO_CDF` and `PARETO_SF` in
@@ -123,6 +123,14 @@ alpha) checks only the logarithm, at 1200 bits.
    2.2e-308. This copy passes every grid point (worst 2.2e-16 for `cdf`,
    5.6e-15 for `sf`) and all 20,000 random points (worst 4.4e-16 and
    7.9e-15).
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). `cdf` is `-exp_m1` of the logarithm of `sf` next to the scale, and `sf` is (scale / x)^shape with the rounding error of the quotient put back (`internal::quotient_power`), also where the quotient is no normal number. No signature changes.
+
+- **On the data:** all 121 points of `pareto_cdf` and 9 of `pareto_sf` pass, worst 2.2e-16 and 5.8e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): `cdf` wrong at 3,347 before and `sf` at 276, now none, worst 6.2e-16.
+- **Speed:** `cdf` 15 ns instead of 13, `sf` 16 instead of 13.
 
 ## Notes
 

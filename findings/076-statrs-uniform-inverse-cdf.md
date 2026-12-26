@@ -6,7 +6,7 @@
   `inverse_cdf(0.1)` is 0 instead of 5.6e-17; on (-1e10, 1),
   `inverse_cdf(1 - 1e-15)` is 0.99999046 instead of 0.99999001), plus inf
   for every p strictly between 0 and 1 where b - a overflows
-- **Status:** approved (Claude, checklist complete, 2026-12-05)
+- **Status:** approved (Claude, checklist complete, 2026-12-05). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 58 of 406 points of `reference/data/uniform_ppf.jsonl`
   (tolerance 1e-13). The exact list is `UNIFORM_PPF` in
   `crates/check-statrs/src/expected.rs`, the report is
@@ -110,3 +110,11 @@ stay within 1 ulp everywhere on the grid.
    b - a is not finite, forms b - a exactly as a two-sum (w plus its
    rounding error e) and returns `w.mul_add(p, a) + e * p`, doubled back:
    it passes every grid point (all exactly) and all 2,000 random points.
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). p (max - min) + min is formed with one rounding of the sum and the exact width in two doubles, and from halves where max - min overflows. p = 0 and p = 1 give the ends themselves. No signature changes.
+
+- **On the data:** all 58 points of `uniform_ppf` pass, exactly.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): 21 wrong before, none now, worst 2.2e-16.
+- **Speed:** 4 ns instead of 2.

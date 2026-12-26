@@ -7,7 +7,7 @@
   is 8.3e-8 off; with b = 2^1000, mode 2^999, `inverse_cdf(0.4)` is inf
   instead of 4.8e300; with b = 2^-1000, mode 2^-1001, `inverse_cdf(0.6)` is
   b, the end of the support, instead of 5.2e-302)
-- **Status:** approved (Claude, checklist complete, 2026-12-01)
+- **Status:** approved (Claude, checklist complete, 2026-12-01). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 97 of 377 points of `reference/data/triang_ppf.jsonl`
   (tolerance 1e-13). The exact list is `TRIANG_PPF` in
   `crates/check-statrs/src/expected.rs`, the report is
@@ -155,3 +155,11 @@ appears.
 | Distribution | Property | Failing points | List in `expected.rs` |
 |---|---|---|---|
 | `Triangular` | `inverse_cdf(cdf(x))` round trip | 14 | `PROPERTIES_TRIANGULAR` |
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The distance is measured from the nearer end, with square roots taken one factor at a time and the end added with a fused multiply-add; where max - min overflows, all numbers are halved. No signature changes.
+
+- **On the data:** all 97 points of `triang_ppf` pass, worst 4.9e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): 2,182 wrong before, none now, worst 1.2e-14.
+- **Speed:** 9 ns instead of 3.

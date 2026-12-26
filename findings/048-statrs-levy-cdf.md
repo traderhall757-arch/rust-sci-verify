@@ -10,7 +10,7 @@
   the largest double or a scale of 2^-500 with x above 2^550. Ordinary numbers
   lose digits only, 1.03e-10 at most (part 124, 40,000 values), which is low
   by itself (rule in [README.md](README.md), "Severity").
-- **Status:** approved (Claude, checklist complete, 2026-10-17)
+- **Status:** approved (Claude, checklist complete, 2026-10-17). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 873 of 1776 points of `reference/data/levy_cdf.jsonl`
   and 381 of 1776 of `reference/data/levy_sf.jsonl` (tolerance 1e-13). The
   exact lists are `LEVY_CDF` and `LEVY_SF` in
@@ -154,6 +154,14 @@ F = 1 - Q there), and outside the support.
    and every point of the three scans (worst 6.8e-14 for `cdf`, in the
    deep lower tail where rounding u once costs up to 7.8e-14, and 4.2e-16
    for `sf`).
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). Part 1's `erfc` had cleared most points. The argument sqrt(scale / (2 (x - location))) now comes from the difference with its rounding error, and from halves where the difference overflows. No signature changes.
+
+- **On the data:** 0.19.1 is wrong at 873 points of `levy_cdf` and 381 of `levy_sf`; part 1 cleared 833 and 371, this part the other 40 and 10. Worst 5.5e-14 and 2.2e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): `cdf` wrong at 99 before and `sf` at 89, now none, worst 5.5e-14.
+- **Speed:** `cdf` 24 ns instead of 10, `sf` 17 instead of 10.
 
 ## Notes
 

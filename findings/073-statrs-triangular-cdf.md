@@ -6,7 +6,7 @@
   c = 0, `cdf(1e-17)` is 0 instead of 2e-17; with b = 2^-500, mode
   2^-502, `cdf(2^-540)` is 0 instead of 3.3e-24), plus NaN at every point
   inside the support for widths beyond about 2^+-511
-- **Status:** approved (Claude, checklist complete, 2026-12-01)
+- **Status:** approved (Claude, checklist complete, 2026-12-01). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 239 of 1115 points of `reference/data/triang_cdf.jsonl`
   and 239 of 1115 of `reference/data/triang_sf.jsonl` (tolerance 1e-13).
   The exact lists are `TRIANG_CDF` and `TRIANG_SF` in
@@ -167,3 +167,11 @@ appears.
 |---|---|---|---|
 | `Triangular` | `cdf + sf = 1` | 234 | `PROPERTIES_TRIANGULAR` |
 | `Triangular` | the cdf never decreases | 237 | `PROPERTIES_TRIANGULAR` |
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). Each side is a product of two quotients instead of a quotient of two products, so nothing under- or overflows alone, and above the mode the cdf is a sum of positive terms instead of 1 minus the other side. `sf` is the cdf of the mirror image. Where max - min overflows, all four numbers are halved. No signature changes.
+
+- **On the data:** all 239 points of `triang_cdf` and 239 of `triang_sf` pass, worst 2.2e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): `cdf` wrong at 1,638 before and `sf` at 1,995, now none, worst 4.8e-16.
+- **Speed:** 3 ns instead of 1.

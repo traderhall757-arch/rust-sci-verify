@@ -9,7 +9,7 @@
   largest double. A scan of locations, scales and x of any size from 1e-150 to
   1e150 (part 124, 40,000 values) finds no error (rule in
   [README.md](README.md), "Severity").
-- **Status:** approved (Claude, checklist complete, 2026-10-16)
+- **Status:** approved (Claude, checklist complete, 2026-10-16). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 4 of 1828 points of `reference/data/laplace_cdf.jsonl`
   and the same 4 of `reference/data/laplace_sf.jsonl` (tolerance 1e-13).
   The exact lists are `LAPLACE_CDF` and `LAPLACE_SF` in
@@ -114,6 +114,14 @@ survival function for the branches and the mirror Q(x) = F(2 mu - x).
    This copy passes every grid point and all 40,000 + 4,000 + 4,000
    random evaluations (worst 3.1e-16 on the first scan, 1.4e-15 on the
    second, 1.3e-15 on the third).
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). `x - location` can overflow, and its rounding error is multiplied by up to several hundred in the result. `internal::standardize` forms (x - location) / scale in two doubles, with the rounding errors of both steps, and from halves where the difference overflows. The low part goes into the exponent. No signature changes.
+
+- **On the data:** all 4 points of `laplace_cdf` and 4 of `laplace_sf` pass, worst 2.9e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): `cdf` wrong at 16 before and `sf` at 18, now none, worst 3.0e-16.
+- **Speed:** 10.5 ns instead of 5.6.
 
 ## Notes
 

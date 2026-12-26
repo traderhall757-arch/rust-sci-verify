@@ -1,9 +1,9 @@
 //! Items of statrs 0.19.1 with the fix in `fixes/statrs/` applied
 //! (`0001-Fix-wrong-answers-in-special-functions-distributions.patch`, one
-//! patch in ten parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
+//! patch in eleven parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
 //! project, kept in git history at `07120f4`, and part N below was patch 000N, as some
 //! comments still call it; parts 8 and 9 were patches 0002 and 0003 on top of the
-//! first until part 123, at `508c000`, and part 10 is what part 123 added), so the
+//! first until part 123, at `508c000`, and part 10 is what part 123 added, part 11 what part 126 added), so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/004-statrs-erfc.md`, `findings/009-statrs-normal.md`,
 //! `findings/010-statrs-students-t.md`, `findings/011-statrs-students-t-inverse-cdf.md`, `findings/012-statrs-gamma-cdf.md`,
@@ -23,7 +23,8 @@
 //! and `findings/164-statrs-beta-pdf.md`; for part 10 `findings/102-statrs-online-skewness.md`,
 //! `findings/118-statrs-geometric-mean.md`, `findings/137-statrs-multivariate-normal-ln-pdf.md`,
 //! `findings/211-statrs-multivariate-normal-three-variables.md` and
-//! `findings/212-statrs-students-t-variance.md`.
+//! `findings/212-statrs-students-t-variance.md`; for part 11 findings 023, 025, 036 to 038,
+//! 040 to 049, 073 to 076 and 117 (`findings/NNN-statrs-*.md`), the rest of 035, and 079.
 //!
 //! Part 1 changes `erf_impl`'s interval constants (`erf` and `erfc`),
 //! `digamma`, the p-values of `ttest_onesample`, `chisquare` and
@@ -87,6 +88,17 @@
 //! multivariate distributions, the density of `MultivariateStudent` for finite degrees of
 //! freedom, `StudentsT`'s `mean` and `skewness`, and the `mean` and `variance` of `OnlineMoments<3>`.
 //!
+//! Part 11 rewrites the `cdf`, `sf` and `inverse_cdf` of `Exp` (only `cdf`), `Weibull`, `Pareto`,
+//! `Gumbel`, `Laplace`, `Cauchy`, `Levy`, `Triangular` and `Uniform`: from (x - location) / scale in two
+//! doubles (`standardize`), from (x / scale)^shape and its inverse with the rounding errors put
+//! back (`quotient_power`, `scaled_root`), and without a difference that cancels or a step that leaves
+//! the range of `f64` where the result does not. `InverseGamma` and `Chi` take their
+//! quantiles from `gamma_tail_inv` of part 5, which also takes the logarithm of a subnormal upper tail now, and
+//! `Chi::cdf` with one degree of freedom starts with the first term of its series. The default
+//! `ContinuousCDF::inverse_cdf` bisects in the logarithm of x and then in x (`real_quantile`), and refuses
+//! a p outside [0, 1]; `Dirac` takes it. The constructors, `min` and `max` of these distributions
+//! are copied unchanged.
+//!
 //! `Normal`,
 //! `LogNormal` (their `new`, `cdf`, `sf`, `min` and `max`, and `Normal`'s
 //! `standard`, `default`, `cdf_unchecked` and `sf_unchecked`), `Gamma`,
@@ -100,10 +112,8 @@
 //! unchanged upstream code, copied because they call a patched function or
 //! distribution or because part 5 changes the trait's default. The
 //! module paths follow statrs's. Their other methods are not copied; the
-//! continuous distributions other than `Gamma`, `ChiSquared`, `Erlang`,
-//! `Beta`, `StudentsT` and `FisherSnedecor` use statrs's `ContinuousCDF`
-//! default `inverse_cdf`, and the discrete ones
-//! this crate's `DiscreteCDF` default. `GammaFuncError`, `BetaFuncError` and the
+//! distributions without an `inverse_cdf` of their own here use the default of
+//! this crate's `ContinuousCDF` or `DiscreteCDF`. `GammaFuncError`, `BetaFuncError` and the
 //! distributions' error types are statrs's own. `ttest_onesample` uses the
 //! copied `StudentsT`, as the patched statrs does.
 //!
@@ -172,7 +182,8 @@
 //! determinant and the quadratic form from the Cholesky factor (Higham, "Accuracy and Stability of
 //! Numerical Algorithms", 2002, chapters 8 and 10); its compensated sums are Knuth's two-sum and
 //! Neumaier's sum (ZAMM 54 (1974) 39-51), and the skewness is written from the definition of the
-//! central moments. No code is copied from
+//! central moments. Part 11 is written from the definitions of the distributions and identities of
+//! elementary functions, with Knuth's two-sum and fused multiply-adds for the rounding errors. No code is copied from
 //! any other library. The
 //! `prec` module is glue written here, not copied. `scripts/check_fixes.py`
 //! (CI) checks that the copies equal the patched upstream source, so the
@@ -181,8 +192,7 @@
 //! **Verified accuracy** (relative error against mpmath; reports in
 //! `reports/statrs-fix-0.1.0.md`): no reference point is crate wrong except
 //! 39 of `ln_gamma` (its poles and next to its zeros, finding 030), 188 of
-//! `Hypergeometric::pmf` where a coefficient overflows (finding 052), the 49 `skewtest` points of finding 029, 3 `Chi::cdf` points of
-//! finding 035, the discrete quantiles at q = 5e-324 (19 points, finding
+//! `Hypergeometric::pmf` where a coefficient overflows (finding 052), the 49 `skewtest` points of finding 029, the discrete quantiles at q = 5e-324 (19 points, finding
 //! 066: a cdf rounded to doubles reaches 5e-324 where the true cdf is
 //! still at 2.5e-324, so no search on a double cdf can place them), at
 //! q = 1 (62 points, finding 069: the true quantile is infinite) and where
@@ -216,7 +226,9 @@
 //! `StudentsT::pdf` 7.1e-14 and `ln_pdf` 1.3e-15, `Beta::pdf` 5.3e-14, the unchanged
 //! normal density 5.6e-14, `MultivariateNormal::ln_pdf` 2.7e-16, and 1.6e-12 for correlations of
 //! 1 - 1e-5 and 1 - 1e-6, the moments of `StudentsT` 4.0e-16, `geometric_mean` 1.5e-14, and
-//! 1.4e-13 for values near the ends of the range, and `OnlineMoments::<3>::skewness` 2.5e-16. Shapes
+//! 1.4e-13 for values near the ends of the range, `OnlineMoments::<3>::skewness` 2.5e-16, the cdf of `Weibull` 2.2e-16 and its sf 5.4e-14,
+//! the cdf of `Gumbel` 4.8e-14 and of `Levy` 5.5e-14, the quantiles of `InverseGamma` 4.4e-14 and `Chi` 2.3e-14, and every
+//! other cdf, sf and quantile of part 11 1.1e-15 (off the grid 1.6e-14, except `Weibull`'s sf and quantile: findings 037 and 038, "Fix"). Shapes
 //! above 1e5 are checked off the grid only (finding 019, "Fix": 1.9e-13 on
 //! 400 random points to 3.2e6). CI keeps
 //! each below the bound in `crates/check-statrs-fix/src/verify.rs`.

@@ -9,7 +9,7 @@
   double. In a scan of 20,000 ordinary locations, scales and p (part 124) no
   result is infinite, and none with location 0 is wrong (rule in
   [README.md](README.md), "Severity").
-- **Status:** approved (Claude, checklist complete, 2026-10-17)
+- **Status:** approved (Claude, checklist complete, 2026-10-17). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 5 of 180 points of `reference/data/levy_ppf.jsonl`
   (tolerance 1e-13). The exact list is `LEVY_PPF` in
   `crates/check-statrs/src/expected.rs`, the report is
@@ -100,6 +100,14 @@ p = 1/2 - 2^-54 and 1/2 + 2^-53 with these parameters among others.
    point of both scans apart from the cancelling point above (worst
    passing 7.0e-15 on scan 4, 6.8e-14 on scan 5, both where mu and c q
    nearly cancel).
+
+## Fix
+
+Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The factor of the scale and the location are put together with a fused multiply-add, so the product does not leave the range of `f64` where the sum is inside. No signature changes.
+
+- **On the data:** all 5 points of `levy_ppf` pass, worst 9.1e-16.
+- **Off the grid** (seeds 12601 and 12602, 8,000 inputs for each function, over the whole range of `f64` and at ordinary sizes; the release with parts 1 to 10 of the patch beside it): 12 wrong before, none now, worst 1.6e-14.
+- **Speed:** the same.
 
 ## Notes
 
