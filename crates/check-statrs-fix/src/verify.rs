@@ -3579,6 +3579,14 @@ fn online_skewness_beyond_the_grid() {
         .map(|i| (-1.0_f64).powi(i) * 2.0_f64.powi(61 * i))
         .collect();
     check("growing", &growing, -3.015_113_445_777_636);
+    // Values that shrink: the sums keep the scale of the largest one. Scaling them again for a
+    // smaller value, here by 2^190 each time, would overflow the sum of cubes.
+    let shrinking = [570, 380, 190].map(|e| 2.0_f64.powi(e));
+    check(
+        "shrinking",
+        &[0.0, shrinking[0], shrinking[1], shrinking[2], 1.0],
+        1.5,
+    );
     let p = |e: f64| 1024.0 * 2.0_f64.powf(e);
     check(
         "around 2^200",
@@ -3592,8 +3600,14 @@ fn online_skewness_beyond_the_grid() {
         x.extend((1..=1000).map(|i| 0.1 + (f64::from((7919 * i) % 1000) - 500.0) / 1000.0));
         check("outlier first", &x, want);
     }
-    // Exactly 0, and undefined.
-    for x in [&[-0.1, 0.3][..], &[0.3, -0.1], &[-2.0, -1.0, 0.0, 1.0, 2.0]] {
+    // Exactly 0, and undefined. Without the case for two values, the last two pairs give 5e-32.
+    for x in [
+        &[-2.0, -1.0, 0.0, 1.0, 2.0][..],
+        &[-0.1, 0.3],
+        &[0.3, -0.1],
+        &[-0.001_865_779_347_283_544_5, 0.243_087_688_472_950_37],
+        &[-247.486_670_534_379_02, 0.915_290_297_401_141_9],
+    ] {
         let got = online(x).skewness().expect("n >= 2");
         assert!(got == 0.0, "{x:?}: {got:e}");
     }
