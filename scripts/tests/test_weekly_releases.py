@@ -5,12 +5,14 @@ import json
 import tomllib
 from pathlib import Path
 
+import outside
 import pytest
 import relax_pins
 import weekly_test
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-MEMBERS = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["members"]
+# Also the crates outside the workspace: each has a weekly job of its own.
+MEMBERS = outside.members(ROOT) + outside.outside(ROOT)
 MANIFESTS = {m: (ROOT / m / "Cargo.toml").read_text() for m in MEMBERS}
 
 
@@ -218,6 +220,20 @@ def test_checks_that_do_not_build():
     assert weekly_test.first_errors(metadata, {}, "x\nbuild script failed") == {
         "cargo": "x\nbuild script failed"
     }
+
+
+def test_a_run_removes_only_the_reports_it_writes(tmp_path):
+    """The workspace's run and that of the crate outside it share `reports/`."""
+    (tmp_path / "Cargo.toml").write_text('[workspace]\nmembers = []\nexclude = ["c/check-q"]\n')
+    (tmp_path / "reports").mkdir()
+    for name in ("p-1.0.0.md", "q-2.0.0.md", "quad-1.0.0.md"):
+        (tmp_path / "reports" / name).write_text("")
+
+    def own(crate_dir: str | None) -> list[str]:
+        return [r.name for r in weekly_test.own_reports(tmp_path, crate_dir)]
+
+    assert own(None) == ["p-1.0.0.md", "quad-1.0.0.md"]
+    assert own("c/check-q") == ["q-2.0.0.md"]
 
 
 def target(name: str, test: bool = True) -> dict:

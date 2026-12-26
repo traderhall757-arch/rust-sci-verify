@@ -3775,7 +3775,15 @@ _Updated at the end of every session. Start here._
     079 and 089 need infinite values (new question 27). **Gap total 917.6 to 906.6:** `trapezoid` 18.0 to 12.0, `simpson` 7.5 to 5.0, `linear_sum_assignment` 7.5 to 5.0; no other score changes (`docs/gap-map.md`, "Part 124"). Findings now: 186 high, 41 medium, 51 low. No code, data, tolerance, expected failure or tag changed, and nothing went to any other project.
     **For parts 126 to 134:** the fixes of 177, 183, 189 and 230 must hold for x and y of different sizes, not for one size at a time. No new finding; next finding number 279, next question 28.
 
-  **Milestone 13 so far, in sum** (parts 118 to 124, PRs #152 to #158; **part 125 is still to come**):
+  - **Part 125** ([PR #159](https://github.com/traderhall757-arch/rust-sci-verify/pull/159)): a check of splinify, by the answer to question 13. **New crate** `crates/check-splinify` (splinify 0.2.2 with dierckx-sys 0.1.1 and spliny 0.3.0, the newest releases; MIT OR Apache-2.0, the Fortran files inside from netlib without licence restrictions), **outside the workspace**, with its
+    own `Cargo.lock`: it compiles Fortran, and nobody who builds the workspace needs gfortran. **New CI job `splinify`,** the only one that installs gfortran (Ubuntu's own package, release 13): format, clippy, tests, unchanged report, coverage (99% of lines) and orphans for this crate. The pins, the public-function rule and unused dependencies are checked for it in `guardrails` with all others;
+    the weekly job has a job of its own for it, with an issue of its own (label `weekly-splinify`); mutation testing leaves it out, because check crates have only test code. `scripts/outside.py` reads the `exclude` list of `Cargo.toml`, and `scripts/check_pins.py` fails if a crate on it lacks one of these jobs or steps (`docs/guardrails.md`, "The crate outside the workspace").
+    **Results** on six datasets of part 107, 153 of 215 points right: `univariate_spline` 73 of 83, `univariate_spline_smooth` 28 of 30, `splprep` 28 of 28, `splprep_smooth` 12 of 12, `splprep_knots` 6 of 21 with `ParameterSplineCurveFit::cardinal_spline` and 6 of 21 with `SplineCurveFit::cardinal_spline`, `lsq_spline` 0 of 20 with the latter. This confirms part 107's scratch run point for point;
+    the two rows of `SplineCurveFit::cardinal_spline` are new. Every wrong point is finding 138 (50) or 233 (12): 56 refused with an error, 6 silently a knot short. **No new finding.** **Also corrected:** the `coverage` job piped its command into `tee` without `pipefail`, so neither coverage below 90% nor a failing test could turn that job red; now either does (this part measured 98.9%
+    of lines). The new job takes 1 minute on GitHub, 13 seconds of it for gfortran. Mutation testing caught all 5 mutants in the changed `harness` code. README's number of checked crates was 32 and is 39. **For the owner:** GitHub's rules on `main` require seven checks by name, and `splinify` is not one of them, so a red `splinify` does not block a merge by itself until the owner adds it (Settings, Rules); sessions wait for it by rule 11 of `CLAUDE.md` all the same. Gap total unchanged, 906.6. No dataset, tolerance, convention or tag
+    changed, and nothing went to any other project. Next finding number 279, next question 28.
+
+  **Milestone 13 in sum** (parts 118 to 125, PRs #152 to #159; **done**):
 
   | Part | What | Result |
   |---|---|---|
@@ -3786,15 +3794,16 @@ _Updated at the end of every session. Start here._
   | 122 | statrs patch, densities (question 5) | 5 findings fixed, 1,795 points |
   | 123 | statrs patch, small fixes, one patch (question 5) | 5 findings fixed, 97 points |
   | 124 | grades of findings that need extreme numbers (question 10) | 16 findings from high to medium |
+  | 125 | a check of splinify with gfortran (question 13) | 1 crate, outside the workspace, with CI and weekly jobs of its own; 153 of 215 points right, the rest known |
 
-  **New data:** 10 datasets with 8,246 points, 7 more crates (rubato, hilbert_transform, idsp, kendalls, apodize, savgol-rs, statskit). No tolerance of an existing dataset changed; three rules came into the conventions (complex results as one number, `logsumexp` against its largest input, a resampler by its own documented filter).
+  **New data:** 10 datasets with 8,246 points, 8 more crates (rubato, hilbert_transform, idsp, kendalls, apodize, savgol-rs, statskit, splinify). No tolerance of an existing dataset changed; three rules came into the conventions (complex results as one number, `logsumexp` against its largest input, a resampler by its own documented filter).
   **Findings:** 16 new, 263 to 278, all approved: 9 high, 3 medium, 4 low; 098 went from draft to approved. **The statrs patch:** 16 findings fixed in this milestone, 2,690 points; with Milestone 7's, 9,516 points of 0.19.1 that were wrong are right, and none that was right is wrong. **Gap total 914.6 to 917.6** (`loggamma` 0 to 3.0, finding 269), **then 906.6** with part 124's grades.
   The patch moves no row until a release has it; **if statrs took it, 40 rows would close, worth 348.0 of the 906.6,** 13 of them (81.0) through this milestone's parts.
   **What is left, with its place:**
 
   | Left open | Where |
   |---|---|
-  | a check of splinify with gfortran (question 13) | part 125 |
+  | splinify's own faults (138, 233) | not named in any part (134, the remaining smaller crates, would fit): a patch would need gfortran in the job that tests the patches; scirs2-interpolate is right where 138 fails, and `ParameterSplineCurveFit` where 233 does |
   | the other statrs findings: distributions, hypothesis tests, `ranks`, density estimation, and 069 with a second function (question 16) | parts 126 to 128 |
   | 263 and 264 (puruspe, special); 265 to 267 (scirs2-special); 098, 270 and 271 (rubato) | parts 133; 131; 134 |
   | 272 to 278 (kendalls, savgol-rs, statskit, apodize) | parts 151 and 152 |
@@ -3887,7 +3896,7 @@ _Updated at the end of every session. Start here._
      `detrend`), part 113 (`savgol_filter`, `resample_poly`), part 114 (filter design, in the same patch) and part 115 (five
      small signal crates) are **done**, and so are part 143 (the rest of scirs2-signal), part 144 (the weekly job tries every checked crate) and part 145 (sci-rs `zscore`). Part 116 (the proposal for solvers and random draws) is **done**; the owner picked its rules on 2026-12-25 (questions 18 to 24, "Decisions recorded"). Part 146 (what was left of finding 091) and part 147 (question 17, xsf 0.8.0 and quad-rs 0.7.0) are **done** too, and so are part 148 (the weekly full mutation run) and part 117, the wrap-up of Milestone 12 (see above, "Milestone 12 in sum"). Part 149 (the mutants that don't compile) is **done**. Part 118, the first of
      Milestone 13 (parts 118 to 125, from the
-     owner's answers of 2026-12-24), is **done** too, and so are part 119 (rubato's resampler), part 120 (less used crates), part 121 (the statrs patch, special functions), part 122 (its densities), part 123 (its small fixes, and one combined patch) and part 124 (the grades of findings that need extreme numbers; see above, "Milestone 13 so far, in sum"). **Next:** part 125 (splinify), the rest of Milestone 13, then Milestones 14 (parts 126 to
+     owner's answers of 2026-12-24), is **done** too, and so are part 119 (rubato's resampler), part 120 (less used crates), part 121 (the statrs patch, special functions), part 122 (its densities), part 123 (its small fixes, and one combined patch), part 124 (the grades of findings that need extreme numbers) and part 125 (a check of splinify), the last of Milestone 13 (see above, "Milestone 13 in sum"). **Next:** Milestones 14 (parts 126 to
      135, with part 150 before part 131, and parts 151 and 152 before part 135) and 15 (parts 136 to 142).
    - Draft findings 082 to 143 become approved when a dataset gives each
      its tested mpmath route (checklist step 2); 093 is approved (part 80),
@@ -4091,7 +4100,7 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 28.
      only, so the weekly job doesn't notice if it changes.
   13. **splinify, which needs a Fortran compiler,** gets a check crate outside the normal
      build with a CI check of its own, the only one that installs gfortran (part
-     125).
+     125, done; the weekly run of this crate, in a job of its own, installs it too).
   14. **Smoothing splines** are judged at the data points only, for now; a curve that
      swings between them is not caught. The findings may report such cases.
   15. **The lambda that `boxcox` estimates** waits for the rules for solvers (part 116).

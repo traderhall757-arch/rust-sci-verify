@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guardrail 6: every public function has a reference test.
 
-Every workspace crate declares its role in Cargo.toml:
+Every crate, in the workspace or outside it (outside.py), declares its role in Cargo.toml:
 
     [package.metadata.rsv]
     role = "harness" | "check" | "implementation"
@@ -21,6 +21,8 @@ import sys
 import tomllib
 from pathlib import Path
 
+from outside import members, outside
+
 ROLES = {"harness", "check", "implementation"}
 # `pub fn` only: pub(crate) items are internal, and the unreachable_pub lint
 # guarantees that every plain `pub` item is part of the public API.
@@ -29,10 +31,9 @@ CHECKED = re.compile(r'function:\s*"([\w:]+)"')
 
 
 def crates(root: Path) -> list[tuple[str, str, Path]]:
-    """(package name, role, crate dir) for every workspace member."""
-    members = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["members"]
+    """(package name, role, crate dir) for every crate."""
     out = []
-    for m in members:
+    for m in members(root) + outside(root):
         manifest = tomllib.loads((root / m / "Cargo.toml").read_text())
         role = manifest.get("package", {}).get("metadata", {}).get("rsv", {}).get("role")
         out.append((manifest["package"]["name"], role, root / m))

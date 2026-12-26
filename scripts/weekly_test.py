@@ -5,8 +5,8 @@
 release with a changed interface would hide the results of all the others.
 This script
 
-1. removes the committed reports from the working copy, so that every report
-   there afterwards comes from this run;
+1. removes the committed reports of these checks from the working copy, so that
+   each of their reports there afterwards comes from this run;
 2. builds all tests with `--keep-going`. A workspace crate whose test programs
    are not all there afterwards was *not built*, whatever the reason (its own
    code, a fix crate, or the new release itself);
@@ -16,13 +16,19 @@ Writes {"status": exit status of cargo test, "not_built": [crates],
 "errors": {package: first error}} as JSON, and the output of cargo test.
 Exits 0 unless cargo itself cannot run: weekly_compare.py judges the results.
 
-Usage: scripts/weekly_test.py OUT_JSON OUT_LOG   (from the repository root)
+Without a directory it runs the workspace; the reports of the crates outside it
+(outside.py) stay as committed, so weekly_compare.py finds no difference in them. With
+the directory of such a crate it runs that crate alone, and the others' stay.
+
+Usage: scripts/weekly_test.py [CRATE_DIR] OUT_JSON OUT_LOG   (from the repository root)
 """
 
 import json
 import subprocess
 import sys
 from pathlib import Path
+
+from outside import outside, report_prefix
 
 LINES = 15
 
@@ -58,10 +64,21 @@ def first_errors(metadata: dict, errors: dict[str, str], stderr: str) -> dict[st
     return out or {"cargo": "\n".join(stderr.strip().splitlines()[-LINES:])}
 
 
+def own_reports(root: Path, crate_dir: str | None) -> list[Path]:
+    """The reports that the run writes: those of the crate in `crate_dir`, or, without
+    one, all but those of the crates outside the workspace."""
+    apart = tuple(report_prefix(d) for d in ([crate_dir] if crate_dir else outside(root)))
+    reports = sorted((root / "reports").glob("*.md"))
+    return [r for r in reports if r.name.startswith(apart) == bool(crate_dir)]
+
+
 def main(argv: list[str]) -> int:
     root = Path(__file__).resolve().parent.parent
-    for report in (root / "reports").glob("*.md"):
+    *crate_dir, out_json, out_log = argv
+    for report in own_reports(root, crate_dir[0] if crate_dir else None):
         report.unlink()
+    if crate_dir:
+        root /= crate_dir[0]
     metadata = json.loads(
         subprocess.run(
             ["cargo", "metadata", "--format-version=1"],
@@ -80,7 +97,7 @@ def main(argv: list[str]) -> int:
     built, errors = parse(build.stdout)
     missing = not_built(metadata, built)
     skip = [arg for name in missing for arg in ("--exclude", name)]
-    with Path(argv[1]).open("w") as log:
+    with Path(out_log).open("w") as log:
         tests = subprocess.run(
             ["cargo", "test", "-q", "--no-fail-fast", "--workspace", *skip],
             cwd=root,
@@ -93,7 +110,7 @@ def main(argv: list[str]) -> int:
         "not_built": missing,
         "errors": first_errors(metadata, errors, build.stderr) if missing else {},
     }
-    Path(argv[0]).write_text(json.dumps(result, indent=1) + "\n")
+    Path(out_json).write_text(json.dumps(result, indent=1) + "\n")
     print(f"weekly test: cargo test exit {tests.returncode}; not built: {missing or 'none'}")
     return 0
 

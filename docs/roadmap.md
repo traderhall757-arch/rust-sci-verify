@@ -210,8 +210,9 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
 - **124** (done): the grades of findings that need extreme numbers (question 10): "medium"
   at most where only numbers beyond 1e150 or below 1e-150 are affected. 16 findings
   regraded, 10 close calls kept; the points still count as wrong; gap total 917.6 to 906.6
-- **125:** a check crate for splinify (question 13), outside the normal build, with
-  a CI check of its own, the only one that installs gfortran
+- **125** (done): a check crate for splinify (question 13), outside the normal build, with
+  a CI check of its own, the only one that installs gfortran. 153 of 215 points right; the other
+  62 are findings 138 and 233. Milestone 13 is done
 
 **Milestone 14: fixes for the remaining bugs** (owner, 2026-12-24: "Add the
 cards"), written as patches with fix crates like those of Milestone 12. All

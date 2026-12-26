@@ -1,0 +1,56 @@
+# A workspace of its own, outside the repository's: splinify compiles Fortran, and
+# nobody who builds the normal workspace should need gfortran (owner, question 13 in
+# docs/status.md). The root Cargo.toml lists this crate under `exclude`, and the CI job
+# `splinify` builds, checks and tests it. docs/guardrails.md, "The crate outside the
+# workspace", says which guardrail covers it where.
+
+[workspace]
+
+# These tables equal the root's (scripts/check_pins.py): a crate cannot inherit from a
+# workspace that it is not in.
+[workspace.package]
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/traderhall757-arch/rust-sci-verify"
+publish = false
+
+[workspace.dependencies]
+harness = { path = "../harness" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unreachable_pub = "deny"
+dead_code = "deny"
+unused = { level = "deny", priority = -1 }
+
+[workspace.lints.clippy]
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+float_cmp = "deny"
+
+[package]
+name = "check-splinify"
+version = "0.1.0"
+description = "Verification of the splinify crate against mpmath and SciPy reference data"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dev-dependencies]
+harness.workspace = true
+# Exact pin: a new splinify release is checked by the weekly job first, then adopted
+# here in its own pull request. Cargo.lock beside this file pins what splinify brings
+# in: dierckx-sys (the Fortran library) and spliny (which evaluates the curves).
+splinify = "=0.2.2"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "check"
+
+[lints]
+workspace = true

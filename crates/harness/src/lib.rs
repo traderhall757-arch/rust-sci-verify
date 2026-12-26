@@ -41,14 +41,33 @@ pub fn workspace_root() -> PathBuf {
 /// On any unexpected failure, unexpected pass, missing findings file, or if
 /// the report or `Cargo.lock` cannot be read or written.
 pub fn finish(crate_name: &str, results: &[FunctionResult]) {
+    // Package names use hyphens: find_peaks is checked by check-find-peaks.
+    let test = format!("cargo test -p check-{}", crate_name.replace('_', "-"));
+    write_and_judge("Cargo.lock", &test, crate_name, results);
+}
+
+/// [`finish`] for a check crate outside the workspace, in the directory `dir`
+/// of the repository, which has a `Cargo.lock` of its own.
+///
+/// # Panics
+///
+/// As [`finish`].
+pub fn finish_outside(dir: &str, crate_name: &str, results: &[FunctionResult]) {
+    let test = format!("cargo test --manifest-path {dir}/Cargo.toml");
+    write_and_judge(&format!("{dir}/Cargo.lock"), &test, crate_name, results);
+}
+
+/// `lock`: the lock file that has the crate's version, relative to the
+/// repository; `test`: the command that runs the check, for the report.
+fn write_and_judge(lock: &str, test: &str, crate_name: &str, results: &[FunctionResult]) {
     let root = workspace_root();
-    let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("read Cargo.lock");
+    let lock = std::fs::read_to_string(root.join(lock)).expect("read Cargo.lock");
     let version = locked_version(&lock, crate_name).expect("crate version in Cargo.lock");
     let path = root
         .join("reports")
         .join(format!("{crate_name}-{version}.md"));
     std::fs::create_dir_all(root.join("reports")).expect("create reports/");
-    std::fs::write(&path, render(crate_name, &version, results)).expect("write report");
+    std::fs::write(&path, render(crate_name, &version, test, results)).expect("write report");
     let problems = expectation_problems(results, &root.join("findings"));
     assert!(
         problems.is_empty(),
@@ -91,7 +110,9 @@ mod tests {
         let written = std::fs::read_to_string(&report);
         std::fs::remove_file(&report).unwrap();
         assert!(clean.is_ok());
-        assert!(written.unwrap().starts_with("# harness "));
+        let written = written.unwrap();
+        assert!(written.starts_with("# harness "));
+        assert!(written.contains("`cargo test -p check-harness`"));
 
         let outcome = std::panic::catch_unwind(|| finish("harness", &[result]));
         let written = std::fs::read_to_string(&report);
@@ -113,5 +134,39 @@ mod tests {
             2,
             "{message}"
         );
+    }
+
+    /// `finish_outside` takes the version from the lock file in the given
+    /// directory (the workspace's has no dierckx-sys), names the command that
+    /// works there, and panics on a problem as `finish` does.
+    #[test]
+    fn finish_outside_uses_the_other_lock_file() {
+        let dir = "crates/check-splinify";
+        let root = workspace_root();
+        let lock = std::fs::read_to_string(root.join(dir).join("Cargo.lock")).unwrap();
+        let version = locked_version(&lock, "dierckx-sys").unwrap();
+        let report = root
+            .join("reports")
+            .join(format!("dierckx-sys-{version}.md"));
+        assert!(!report.exists());
+
+        let check = Check {
+            function: "t::f",
+            dataset: "f",
+            expected: &[],
+        };
+        let result = check.run_on(Dataset::parse(&sample()).unwrap(), |_| Outcome::scalar(0.2));
+        let outcome = std::panic::catch_unwind(|| finish_outside(dir, "dierckx-sys", &[result]));
+        let written = std::fs::read_to_string(&report);
+        std::fs::remove_file(&report).unwrap();
+
+        assert!(
+            written
+                .unwrap()
+                .contains("`cargo test --manifest-path crates/check-splinify/Cargo.toml`")
+        );
+        let payload = outcome.expect_err("finish_outside must panic");
+        let message = payload.downcast_ref::<String>().unwrap();
+        assert!(message.starts_with("2 problem(s)"), "{message}");
     }
 }

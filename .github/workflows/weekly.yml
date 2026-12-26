@@ -131,6 +131,66 @@ jobs:
           fi
           exit 1
 
+  splinify:
+    # The job `latest` for the crate outside the workspace, which needs gfortran: the
+    # newest splinify, and whatever versions it brings in, on the committed data. New
+    # SciPy, NumPy and mpmath releases are tried in `latest`. An issue of its own.
+    if: ${{ !inputs.only-mutants }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install gfortran 13
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends gfortran
+          gfortran --version | head -n 1
+          test "$(gfortran -dumpversion)" = 13
+      - name: Keep the committed reports for comparison
+        run: cp -r reports "$RUNNER_TEMP/committed-reports"
+      - name: Latest release of splinify
+        run: |
+          python3 scripts/relax_pins.py crates/check-splinify "$RUNNER_TEMP/releases.json" > "$RUNNER_TEMP/releases.md"
+          cat "$RUNNER_TEMP/releases.md"
+          { echo '## Releases tried'; cat "$RUNNER_TEMP/releases.md"; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Run the check
+        run: |
+          python3 scripts/weekly_test.py crates/check-splinify "$RUNNER_TEMP/test.json" "$RUNNER_TEMP/test.log"
+          tail -n 5 "$RUNNER_TEMP/test.log"
+      - name: Compare with committed results
+        run: |
+          status=0
+          python3 scripts/weekly_compare.py "$RUNNER_TEMP/committed-reports" "$RUNNER_TEMP/releases.json" \
+            "$RUNNER_TEMP/test.json" "$RUNNER_TEMP/test.log" "$RUNNER_TEMP/weekly.md" || status=$?
+          case "$status" in
+            0) echo "CHANGED=false" >> "$GITHUB_ENV" ;;
+            10) echo "CHANGED=true" >> "$GITHUB_ENV"; cat "$RUNNER_TEMP/weekly.md" >> "$GITHUB_STEP_SUMMARY" ;;
+            *) exit "$status" ;;
+          esac
+      - name: Open or update the splinify issue (this repository only)
+        if: env.CHANGED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          repo="$GITHUB_REPOSITORY"
+          echo "" >> "$RUNNER_TEMP/weekly.md"
+          echo "Run: $RUN_URL" >> "$RUNNER_TEMP/weekly.md"
+          gh label create weekly-splinify --repo "$repo" --force \
+            --color 1d76db --description "Weekly run on the latest splinify differs from committed results"
+          num=$(gh issue list --repo "$repo" --state open --label weekly-splinify \
+            --json number --jq '.[0].number // empty')
+          if [ -n "$num" ]; then
+            gh issue edit "$num" --repo "$repo" --body-file "$RUNNER_TEMP/weekly.md"
+            gh issue comment "$num" --repo "$repo" --body "Updated by the weekly run: $RUN_URL"
+          else
+            gh issue create --repo "$repo" --label weekly-splinify \
+              --title "Weekly verification: splinify's results differ from committed data" \
+              --body-file "$RUNNER_TEMP/weekly.md"
+          fi
+
   # Mutation testing on all code, split over jobs (scripts/weekly_mutants.py;
   # docs/guardrails.md, "Weekly full run"): mutants-plan lists the mutants and
   # splits them, mutants-shard tries one part each, mutants-full puts the

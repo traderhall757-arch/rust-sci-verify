@@ -48,6 +48,7 @@ cubic, through the points:  Ok([1.1249999999999996, 0.37499999999999944])
 - On the datasets, run from a scratch project because splinify needs gfortran (answer 13 in `docs/status.md`): all 10 points of `univariate_spline` with k = 1 and s = 0 and 2 of the 30 points of
   `univariate_spline_smooth` (both k = 1) are refused. The other 43 points with s = 0 are right (worst 1.9e-15). It also refuses the 10 points with repeated x, which its error text documents (x
   must increase; SciPy's newer FITPACK allows it for s > 0): not counted.
+- Since part 125 `crates/check-splinify` runs both datasets on every pull request (a CI job of its own installs gfortran), with these 12 points as expected failures.
 - Off-grid (scratch scans, not committed, rule 6): waves at 3 to 59 uneven steps, `interpolating_spline`: K = 1 refused at all 57 sizes, K = 2 to 5 at none of 222. Smoothing close to the data
   (`numpy.random.default_rng(10704)`, 200 fits of 15 to 39 points): `FitError(1)` at 32 of the 38 with K = 1 and at none of the others.
 - Work-around: `LinearSplineFit1D` (`ParameterSplineCurveFit::<1, 1>`), whose room for knots is large enough.
