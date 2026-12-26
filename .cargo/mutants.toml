@@ -597,6 +597,18 @@ exclude_re = [
   # log pmf error 1.9e-16 before, 1.7e-16 after).
   # reason: equivalent up to the last ulps at a single boundary value.
   'crates/statrs-fix/src/distribution/internal\.rs:106:16: replace < with <= in deviance$',
+  # The densities of patch 0003 (part 122): limits between two ways that are
+  # both accurate there. Above 1e300 the deviance is formed from scaled terms
+  # (only its overflow, from about 9e307, needs that); from 700 to 745 `exp(-e)`
+  # is as good as its fourth root, and beyond 1500 the density is 0 either way; where
+  # `r y` is the smallest normal double, its logarithm and the sum of theirs
+  # agree; at 1e-17 degrees of freedom B(v / 2, 1 / 2) is 2 / v to rounding.
+  # reason: equivalent, the same result to the last digits at a single boundary value.
+  'crates/statrs-fix/src/distribution/internal\.rs:163:33: replace > with >= in real_deviance$',
+  'crates/statrs-fix/src/distribution/internal\.rs:185:23: replace < with <= in product_deviance$',
+  'crates/statrs-fix/src/distribution/internal\.rs:(219:16|222:29): replace > with >= in SplitDensity::value$',
+  'crates/statrs-fix/src/distribution/gamma\.rs:186:21: replace < with <= in density_split$',
+  'crates/statrs-fix/src/distribution/students_t\.rs:181:18: replace < with <= in density_split$',
   # The sum of the squared distances from the middle is 0 for one sample and at
   # least 1/2 for more, never 2^-52.
   # reason: equivalent, no input reaches the boundary.

@@ -201,8 +201,9 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
 - **121** (done): the held statrs patch (question 5), special functions: `ln_beta`,
   `beta`, `binomial`, `logistic`, `logit`, `ln_gamma` at subnormal x (115, 139,
   153, 084, 142, 150). A second patch on top of the first; all 770 points pass
-- **122:** the statrs patch, densities: gamma (with chi-squared and Erlang),
-  Student's t, beta (082, 083, 162, 163, 164)
+- **122** (done): the statrs patch, densities: gamma (with chi-squared and Erlang),
+  Student's t, beta (082, 083, 162, 163, 164). A third patch on top of the
+  other two; all 1,795 points pass
 - **123:** the statrs patch, the small fixes: the multivariate normal density
   (137, 211), the variance of Student's t (212), `geometric_mean` (118),
   `skewness` (102); then one combined patch, still held (rule 8)

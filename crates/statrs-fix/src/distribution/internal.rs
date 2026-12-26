@@ -1,5 +1,5 @@
 //! The bisection over whole numbers behind the default `inverse_cdf`, and the
-//! Stirling remainder, deviance and two-sum behind the binomial pmf.
+//! Stirling remainder, deviance and two-sum behind the binomial pmf and the densities.
 
 use num_traits::Num;
 
@@ -138,4 +138,97 @@ pub(crate) fn deviance(x: f64, m: (f64, f64), d: (f64, f64)) -> (f64, f64) {
     let prod_lo = x.mul_add(ln_ratio, -prod) + x * ratio_lo;
     let (hi, lo) = two_sum(prod, d.0);
     (hi, lo + prod_lo + d.1)
+}
+
+// Part 122 of the project (patch 0003); at the end of the file, so that the line numbers in
+// `.cargo/mutants.toml` stay.
+
+/// `hi + lo` as the rounded sum and its error, or an infinite `hi` alone.
+#[rustfmt::skip]
+pub(crate) fn normalize(hi: f64, lo: f64) -> (f64, f64) {
+    if hi.is_infinite() {
+        (hi, 0.0)
+    } else {
+        two_sum(hi, lo)
+    }
+}
+
+/// The deviance term of [`deviance`] for a real `x > 0`, given like `m` as an
+/// unevaluated sum (a shape less 1, which is no `f64` above 2^53). The low
+/// part moves the term by `x.1 ln(x / m)`, its derivative in `x`; the next
+/// order is below `1 / x`. The term scales with `x` and `m`, so next to the
+/// largest double it is formed from 2^-64 times both.
+#[rustfmt::skip]
+pub(crate) fn real_deviance(x: (f64, f64), m: (f64, f64)) -> (f64, f64) {
+    let scale = if x.0.max(m.0) > 1e300 {
+        1.0 / 18446744073709551616.0
+    } else {
+        1.0
+    };
+    let (x0, m) = (x.0 * scale, (m.0 * scale, m.1 * scale));
+    let (d, d_err) = two_sum(m.0, -x0);
+    let (hi, mut lo) = deviance(x0, m, two_sum(d, d_err + m.1));
+    if x.1 != 0.0 {
+        lo += x.1 * (x0 / m.0).min(f64::MAX).ln();
+    }
+    // Where the term was scaled, `lo` is below the last digit of `hi`.
+    normalize(hi / scale, lo)
+}
+
+/// The deviance term of `x` from the product `m = r y` (see
+/// [`real_deviance`]), with `m`, whose rounding error is kept. Where `m`
+/// underflows, its logarithm comes from those of `r` and `y`.
+#[rustfmt::skip]
+pub(crate) fn product_deviance(x: (f64, f64), r: (f64, f64), y: f64) -> ((f64, f64), (f64, f64)) {
+    let m = r.0 * y;
+    let m = (m, r.0.mul_add(y, -m) + r.1 * y);
+    let term = if m.0 < f64::MIN_POSITIVE {
+        (x.0 * (x.0.ln() - r.0.ln() - y.ln() - 1.0), 0.0)
+    } else {
+        real_deviance(x, m)
+    };
+    (term, m)
+}
+
+/// A density in the form `c exp(-e)`, kept apart because either part alone can
+/// underflow or overflow where the density does not.
+#[rustfmt::skip]
+pub(crate) struct SplitDensity {
+    /// The factor `c`, unless that is no normal `f64`.
+    pub(crate) factor: f64,
+    /// `ln c`.
+    pub(crate) ln_factor: f64,
+    /// The exponent `e` as an unevaluated sum of two doubles, so that
+    /// `exp(-e)` keeps its last digits near `e = 745`.
+    pub(crate) exponent: (f64, f64),
+}
+
+#[rustfmt::skip]
+impl SplitDensity {
+    /// The density. A factor that is no normal number joins the exponent;
+    /// where `exp(-e)` alone would underflow or overflow, its fourth root
+    /// (`e / 4` is exact) is multiplied in one at a time.
+    pub(crate) fn value(&self) -> f64 {
+        let (factor, e) = if self.factor.is_normal() {
+            (self.factor, self.exponent)
+        } else {
+            let (hi, lo) = self.exponent;
+            (1.0, normalize(hi - self.ln_factor, lo))
+        };
+        let factor = factor * (1.0 - e.1);
+        if e.0 > 1500.0 {
+            // exp(-1500) is below 1e-651.
+            0.0
+        } else if e.0.abs() > 700.0 {
+            let root = (-0.25 * e.0).exp();
+            factor * root * root * root * root
+        } else {
+            factor * (-e.0).exp()
+        }
+    }
+
+    /// The logarithm of the density.
+    pub(crate) fn ln(&self) -> f64 {
+        self.ln_factor - self.exponent.0
+    }
 }

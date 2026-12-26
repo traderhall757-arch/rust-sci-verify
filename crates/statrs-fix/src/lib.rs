@@ -2,8 +2,9 @@
 //! (`0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch`, one
 //! patch in seven parts; until part 79 it was a series of six patches, kept
 //! in git history at `07120f4`, and part N below was patch 000N, as some
-//! comments still call it), and, on top of it, part 121 of the project,
-//! `0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch`, so the
+//! comments still call it), and, on top of it, parts 121 and 122 of the project,
+//! `0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch` and
+//! `0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch`, so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/004-statrs-erfc.md`, `findings/009-statrs-normal.md`,
 //! `findings/010-statrs-students-t.md`, `findings/011-statrs-students-t-inverse-cdf.md`, `findings/012-statrs-gamma-cdf.md`,
@@ -17,7 +18,10 @@
 //! `findings/084-statrs-logistic.md`, `findings/115-statrs-ln-beta.md`,
 //! `findings/139-statrs-beta.md`, `findings/142-statrs-logit-near-half.md`,
 //! `findings/150-statrs-ln-gamma-subnormal.md` and
-//! `findings/153-statrs-binomial.md`.
+//! `findings/153-statrs-binomial.md`; for the third
+//! `findings/082-statrs-chi-squared-pdf.md`, `findings/083-statrs-students-t-pdf.md`,
+//! `findings/162-statrs-gamma-ln-pdf.md`, `findings/163-statrs-students-t-pdf-digits.md`
+//! and `findings/164-statrs-beta-pdf.md`.
 //!
 //! Part 1 changes `erf_impl`'s interval constants (`erf` and `erfc`),
 //! `digamma`, the p-values of `ttest_onesample`, `chisquare` and
@@ -62,6 +66,14 @@
 //! `ln_gamma` for subnormal x. `Hypergeometric::pmf` is 0 above its support,
 //! because its coefficients overflow now where they should; its `ln_pmf` is
 //! unchanged. Every other function that calls these gets their new values.
+//!
+//! The third patch gives `Gamma` (and through it `ChiSquared` and `Erlang`),
+//! `StudentsT` and `Beta` a new `pdf` and `ln_pdf`: a factor and an exponent
+//! (the private `SplitDensity` of `distribution::internal`) that no large
+//! terms cancel in, from the deviance of part 7 for real arguments
+//! (`real_deviance`, `product_deviance`) or from the patched `beta`.
+//! `StudentsT` takes the normal density (`pdf_unchecked` and
+//! `ln_pdf_unchecked`, unchanged) only for infinite degrees of freedom.
 //!
 //! `Normal`,
 //! `LogNormal` (their `new`, `cdf`, `sf`, `min` and `max`, and `Normal`'s
@@ -141,7 +153,10 @@
 //! `ln_beta` also has the series DLMF 5.7.3 and Stirling's formula DLMF 5.11.1,
 //! and `binomial` is DLMF 1.2.1 and 5.12.1. `ln_gamma` is statrs's own Lanczos
 //! sum (Pugh, "An Analysis of the Lanczos Gamma Approximation", 2004), with
-//! the first term of DLMF 5.7.3 for subnormal x. No code is copied from
+//! the first term of DLMF 5.7.3 for subnormal x. The third patch's gamma and
+//! beta densities are Loader's saddle-point form again (the paper of 2000, for
+//! real arguments), not R's `dgamma` and `dbeta` (GPL), and Student's t has its
+//! constant from DLMF 5.12.1. No code is copied from
 //! any other library. The
 //! `prec` module is glue written here, not copied. `scripts/check_fixes.py`
 //! (CI) checks that the copies equal the patched upstream source, so the
@@ -181,7 +196,9 @@
 //! not listed exact, `beta` 2.1e-15, `ln_beta` 7.6e-14 where ln B is 0.0024
 //! and 9.9e-15 elsewhere, `binomial` 6.0e-16, `logistic` 2.2e-16, `logit`
 //! 2.6e-16, `ln_gamma` 2.9e-14 and `Hypergeometric::pmf` 9.6e-16 where they are
-//! not listed. Shapes
+//! not listed, `Gamma::pdf` and `Erlang::pdf` 6.6e-14, `ChiSquared::pdf` 1.5e-13,
+//! `StudentsT::pdf` 7.1e-14 and `ln_pdf` 1.3e-15, `Beta::pdf` 5.3e-14, and the unchanged
+//! normal density 5.6e-14. Shapes
 //! above 1e5 are checked off the grid only (finding 019, "Fix": 1.9e-13 on
 //! 400 random points to 3.2e6). CI keeps
 //! each below the bound in `crates/check-statrs-fix/src/verify.rs`.
