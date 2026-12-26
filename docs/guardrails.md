@@ -34,7 +34,7 @@ lists it under `exclude`, and `scripts/outside.py` reads that list. Nothing is w
 | mutation testing | **left out on purpose:** like every check crate it has only test code, which cargo-mutants does not mutate. What it uses of `harness` is mutated and tested in the workspace |
 | weekly run on the newest releases | the job `splinify` in `weekly.yml`, on the committed data; it reports in an issue of its own, labelled `weekly-splinify` |
 
-A crate cannot be put on the `exclude` list and forgotten: `check_pins.py` fails if the CI or the weekly job for it is
+The CI job takes about 1 minute, 13 seconds of it to install gfortran (measured 2026-12-26, nothing cached). A crate cannot be put on the `exclude` list and forgotten: `check_pins.py` fails if the CI or the weekly job for it is
 missing, or a step in it. By hand:
 
 ```sh
