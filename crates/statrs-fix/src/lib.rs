@@ -211,4 +211,5 @@
 pub mod distribution;
 pub mod function;
 mod prec;
+pub mod statistics;
 pub mod stats_tests;

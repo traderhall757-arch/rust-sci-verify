@@ -493,6 +493,7 @@ name = "check-statrs-fix"
 version = "0.1.0"
 dependencies = [
  "harness",
+ "nalgebra 0.35.0",
  "statrs 0.19.1",
  "statrs-fix",
 ]
@@ -2585,6 +2586,7 @@ name = "statrs-fix"
 version = "0.1.0"
 dependencies = [
  "approx",
+ "nalgebra 0.35.0",
  "num-traits",
  "statrs 0.19.1",
 ]

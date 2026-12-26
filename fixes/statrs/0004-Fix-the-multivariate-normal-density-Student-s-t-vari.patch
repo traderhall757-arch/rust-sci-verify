@@ -1,0 +1,798 @@
+From d18135c8711b0569a7ead01c1ef9be081c8c96f0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 02:43:22 +0000
+Subject: [PATCH] Fix the multivariate normal density, Student's t variance,
+ the geometric mean and the online skewness
+
+This patch applies on top of the three patches before it and uses their
+private helpers `two_sum` and `SplitDensity` (the module
+`distribution::internal` becomes `pub(crate)`). The public API is
+unchanged, and no code is copied from any library.
+
+### Multivariate normal density
+
+pdf and ln_pdf formed ((2 pi)^d det(Sigma))^(-1/2) in one number, which
+overflows or underflows in many dimensions: ln_pdf was inf for 100
+variables with a standard deviation of 0.01 (true 368.6) and -inf for 400
+of variance 1 (true -367.6). For three variables the determinant was
+expanded along a row, which cancels when they are strongly correlated:
+ln_pdf was 1% off at correlations of 1 - 1e-10.
+
+The determinant now comes from the diagonal of the Cholesky factor L,
+which the distribution holds already, as a product whose exponent is kept
+apart. The quadratic form is |inv(L) (x - mu)|^2, by one triangular solve
+instead of a product with inv(Sigma), whose entries overflow for variances
+near the ends of the range and lose more digits for correlations next to
+1. `MultivariateStudent` with infinite degrees of freedom takes the same
+density. Its density for finite degrees of freedom is unchanged.
+
+### Student's t variance and standard deviation
+
+freedom * scale^2 / (freedom - 2) overflowed before the division: the
+variance was inf at 1e10 degrees of freedom and a scale of 1e150 (true
+1e300). It is now scale (freedom / (freedom - 2)) scale. std_dev was its
+root, inf from a scale of about 1e154 on and 0 below 1e-162; it is now
+scale sqrt(freedom / (freedom - 2)).
+
+### geometric_mean
+
+The logarithms were added one by one, and the rounding error of the sum
+grew with the number of entries: 1.9e-9 for 1e5 copies of 1e300. The sum
+is now compensated (Neumaier 1974).
+
+### OnlineMoments::<3>::skewness
+
+The third moment was updated from the rounded running mean, whose error
+enters it to first order: 1e-8 relative for data 1e8 times farther from 0
+than their spread. Its cubes overflowed or underflowed for a spread above
+1e102 (NaN) or below 1e-104 (0). For equal observations, where the
+skewness is 0 / 0, it returned 0.
+
+It is now formed from the sums of the first three powers of the deviations
+from the first observation, in twice the working precision and scaled by a
+power of two. The first observation is at most sqrt(n - 1) standard
+deviations from the mean, which bounds what can cancel. Equal
+observations give Some(NaN), as in SciPy; None still means fewer than two
+observations. The mean and the variance are unchanged to the last bit.
+
+Verified against mpmath: the skewness within 4e-16, the variance and the
+standard deviation within 4e-16, the geometric mean within 1.4e-13 (most
+of it from the exponential of the mean logarithm, for values near the
+ends of the range), and the multivariate normal density within what a
+Cholesky factor costs.
+
+No existing test changes. The new tests compare with values from mpmath.
+---
+ src/distribution/mod.rs                     |   2 +-
+ src/distribution/multivariate_normal.rs     | 166 ++++++++++-------
+ src/distribution/multivariate_students_t.rs |  48 +++--
+ src/distribution/students_t.rs              |  60 ++++++-
+ src/statistics/iter_statistics.rs           |  28 ++-
+ src/statistics/online.rs                    | 188 +++++++++++++++++---
+ 6 files changed, 390 insertions(+), 102 deletions(-)
+
+diff --git a/src/distribution/mod.rs b/src/distribution/mod.rs
+index 9dc9523..fb79da7 100644
+--- a/src/distribution/mod.rs
++++ b/src/distribution/mod.rs
+@@ -71,7 +71,7 @@ mod geometric;
+ mod gumbel;
+ mod hypergeometric;
+ #[macro_use]
+-mod internal;
++pub(crate) mod internal;
+ mod inverse_gamma;
+ mod laplace;
+ mod levy;
+diff --git a/src/distribution/multivariate_normal.rs b/src/distribution/multivariate_normal.rs
+index f039db6..bdbf416 100644
+--- a/src/distribution/multivariate_normal.rs
++++ b/src/distribution/multivariate_normal.rs
+@@ -1,71 +1,81 @@
+ use crate::distribution::Continuous;
++use crate::distribution::internal::SplitDensity;
+ use crate::statistics::{Max, MeanN, Min, Mode, VarianceN};
+-use core::f64::consts::{E, PI};
++use core::f64::consts::{E, LN_2, PI};
+ use nalgebra::{Cholesky, Const, DMatrix, DVector, Dim, DimMin, Dyn, OMatrix, OVector};
+ 
+-/// Computes both the normalization and exponential argument in the normal
+-/// distribution, returning `None` on dimension mismatch.
+-pub(super) fn density_normalization_and_exponential<D>(
++/// The normal density at `x` from the Cholesky factor `L` of the covariance,
++/// `Σ = L Lᵀ`, and the result of [`density_normalization`]. Panics if `x` has
++/// another dimension than `mu`.
++///
++/// The exponent is `(x - μ)ᵀ inv(Σ) (x - μ) / 2 = |inv(L) (x - μ)|² / 2`. The
++/// triangular solve costs no more than a product with `inv(Σ)`, whose entries
++/// can overflow or underflow, and loses fewer digits for correlations next to 1.
++pub(super) fn density_split<D>(
+     mu: &OVector<f64, D>,
+-    cov: &OMatrix<f64, D, D>,
+-    precision: &OMatrix<f64, D, D>,
++    cov_chol: &OMatrix<f64, D, D>,
++    (factor, ln_factor): (f64, f64),
+     x: &OVector<f64, D>,
+-) -> Option<(f64, f64)>
++) -> SplitDensity
+ where
+-    D: DimMin<D, Output = D>,
++    D: Dim,
+     nalgebra::DefaultAllocator:
+         nalgebra::allocator::Allocator<D> + nalgebra::allocator::Allocator<D, D>,
+ {
+-    Some((
+-        density_distribution_pdf_const(mu, cov)?,
+-        density_distribution_exponential(mu, precision, x)?,
+-    ))
++    let mut z = x - mu;
++    cov_chol.solve_lower_triangular_unchecked_mut(&mut z);
++    SplitDensity {
++        factor,
++        ln_factor,
++        exponent: (0.5 * z.dot(&z), 0.0),
++    }
+ }
+ 
+-/// Computes the argument of the exponential term in the normal distribution,
+-/// returning `None` on dimension mismatch.
+-#[inline]
+-fn density_distribution_exponential<D>(
+-    mu: &OVector<f64, D>,
+-    precision: &OMatrix<f64, D, D>,
+-    x: &OVector<f64, D>,
+-) -> Option<f64>
++/// The normalization `((2 π)^d det(Σ))^(-1/2)` and its logarithm.
++///
++/// The determinant is the product of the squares of the diagonal of `L`: for
++/// three strongly correlated variables an expansion of `det(Σ)` along a row
++/// cancels, and the diagonal does not. The product is kept as `p 2^e` with `p`
++/// in [1, 2), because `(2 π)^d det(Σ)` overflows or underflows in many
++/// dimensions where the logarithm of the density is an ordinary number.
++pub(super) fn density_normalization<D>(cov_chol: &OMatrix<f64, D, D>) -> (f64, f64)
+ where
+     D: Dim,
+-    nalgebra::DefaultAllocator:
+-        nalgebra::allocator::Allocator<D> + nalgebra::allocator::Allocator<D, D>,
++    nalgebra::DefaultAllocator: nalgebra::allocator::Allocator<D, D>,
+ {
+-    if x.shape_generic().0 != precision.shape_generic().0
+-        || x.shape_generic().0 != mu.shape_generic().0
+-        || !precision.is_square()
+-    {
+-        return None;
++    let (mut p, mut e) = (1.0, 0);
++    for i in 0..cov_chol.nrows() {
++        for factor in [2. * PI, cov_chol[(i, i)], cov_chol[(i, i)]] {
++            let (mantissa, exponent) = split_exponent(factor);
++            let (product, carry) = split_exponent(p * mantissa);
++            p = product;
++            e += exponent + carry;
++        }
++    }
++    // The root of 1 / (p 2^e), with an even exponent.
++    if e % 2 != 0 {
++        p *= 2.0;
++        e -= 1;
++    }
++    let root = p.recip().sqrt();
++    let normalization = root * 2f64.powi(-e / 2);
++    if normalization.is_normal() {
++        (normalization, normalization.ln())
++    } else {
++        (normalization, root.ln() - f64::from(e / 2) * LN_2)
+     }
+-
+-    let dv = x - mu;
+-    let exp_term: f64 = -0.5 * (precision * &dv).dot(&dv);
+-    Some(exp_term)
+ }
+ 
+-/// Computes the argument of the normalization term in the normal distribution,
+-/// returning `None` on dimension mismatch.
+-#[inline]
+-fn density_distribution_pdf_const<D>(mu: &OVector<f64, D>, cov: &OMatrix<f64, D, D>) -> Option<f64>
+-where
+-    D: DimMin<D, Output = D>,
+-    nalgebra::DefaultAllocator: nalgebra::allocator::Allocator<D>
+-        + nalgebra::allocator::Allocator<D, D>
+-        + nalgebra::allocator::Allocator<D>,
+-{
+-    if cov.shape_generic().0 != mu.shape_generic().0 || !cov.is_square() {
+-        return None;
+-    }
+-    let cov_det = cov.determinant();
+-    Some(
+-        ((2. * PI).powi(mu.nrows() as i32) * cov_det.abs())
+-            .recip()
+-            .sqrt(),
+-    )
++/// `x = m 2^e` with `m` in [1, 2) for a normal `x > 0`, and `(x, 0)` for 0 and
++/// infinity. The diagonal of a Cholesky factor holds no subnormal number, as
++/// it is made of square roots.
++fn split_exponent(x: f64) -> (f64, i32) {
++    if !x.is_normal() {
++        return (x, 0);
++    }
++    let e = ((x.to_bits() >> 52) & 0x7ff) as i32 - 1023;
++    let mantissa = f64::from_bits((x.to_bits() & ((1 << 52) - 1)) + (1023 << 52));
++    (mantissa, e)
+ }
+ 
+ /// Implements the [Multivariate Normal](https://en.wikipedia.org/wiki/Multivariate_normal_distribution)
+@@ -94,7 +104,8 @@ where
+     mu: OVector<f64, D>,
+     cov: OMatrix<f64, D, D>,
+     precision: OMatrix<f64, D, D>,
+-    pdf_const: f64,
++    /// The normalization and its logarithm.
++    pdf_const: (f64, f64),
+ }
+ 
+ /// Represents the errors that can occur when creating a [`MultivariateNormal`].
+@@ -292,10 +303,11 @@ where
+     ) -> MultivariateNormal<D> {
+         // Grab precision
+         let precision = cholesky.inverse();
++        let cov_chol_decomp = cholesky.unpack();
+ 
+         MultivariateNormal {
+-            pdf_const: density_distribution_pdf_const(&mean, &cov).unwrap(),
+-            cov_chol_decomp: cholesky.unpack(),
++            pdf_const: density_normalization(&cov_chol_decomp),
++            cov_chol_decomp,
+             mu: mean,
+             cov,
+             precision,
+@@ -512,17 +524,13 @@ where
+     /// where `μ` is the mean, `inv(Σ)` is the precision matrix, `det(Σ)` is the determinant
+     /// of the covariance matrix, and `k` is the dimension of the distribution
+     fn pdf(&self, x: &OVector<f64, D>) -> f64 {
+-        self.pdf_const
+-            * density_distribution_exponential(&self.mu, &self.precision, x)
+-                .unwrap()
+-                .exp()
++        density_split(&self.mu, &self.cov_chol_decomp, self.pdf_const, x).value()
+     }
+ 
+     /// Calculates the log probability density function for the multivariate
+     /// normal distribution at `x`. Equivalent to pdf(x).ln().
+     fn ln_pdf(&self, x: &OVector<f64, D>) -> f64 {
+-        self.pdf_const.ln()
+-            + density_distribution_exponential(&self.mu, &self.precision, x).unwrap()
++        density_split(&self.mu, &self.cov_chol_decomp, self.pdf_const, x).ln()
+     }
+ }
+ 
+@@ -531,7 +539,7 @@ where
+ mod tests  {
+     use core::fmt::Debug;
+     use crate::prec;
+-    use nalgebra::{dmatrix, dvector, matrix, vector, DimMin, OMatrix, OVector};
++    use nalgebra::{dmatrix, dvector, matrix, vector, DMatrix, DVector, DimMin, OMatrix, OVector};
+ 
+     use crate::{
+         distribution::{Continuous, MultivariateNormal},
+@@ -848,6 +856,44 @@ mod tests  {
+         );
+     }
+ 
++    // Expected values computed with mpmath at 50 digits.
++    #[test]
++    fn test_density_extreme_determinant() {
++        let case = |d: usize, variance: f64, x: f64, ln_pdf: f64, pdf: f64| {
++            let cov = DMatrix::from_diagonal_element(d, d, variance);
++            let mvn = MultivariateNormal::new_from_nalgebra(DVector::zeros(d), cov).unwrap();
++            let x = DVector::from_element(d, x);
++            prec::assert_relative_eq!(mvn.ln_pdf(&x), ln_pdf, epsilon = 0.0, max_relative = 1e-15);
++            prec::assert_relative_eq!(mvn.pdf(&x), pdf, epsilon = 0.0, max_relative = 5e-13);
++        };
++        case(100, 1e-4, 0.0, 368.62316527834184, 1.2331235221003364e160);
++        case(150, 100.0, 0.0, -483.22854392980776, 1.3693355181661506e-210);
++        case(400, 1.0, 0.0, -367.5754132818691, 2.3122049594873276e-160);
++        case(10, 1e-40, 1e-20, 446.3276332667624, 6.880630697635051e193);
++        case(2, 1e200, 0.0, -462.35489566521846, 1.5915494309189533e-201);
++        // The normalization alone overflows.
++        case(400, 1e-4, 0.02, 674.4926611133675, 8.48087780431313e292);
++        // The density itself does.
++        case(200, 1e-4, 0.0, 737.2463305566837, f64::INFINITY);
++    }
++
++    #[test]
++    fn test_density_correlations_next_to_one() {
++        // Three variables of variance 1 with correlations 1 - e, at (1, 1, 1);
++        // the last digits of 1 - e cost a relative 2^-53 / e.
++        for (e, ln_pdf, pdf) in [
++            (1e-6, 10.009388813987334, 22234.242044949842),
++            (1e-8, 14.614558994979532, 2223424.1933869957),
++            (1e-10, 19.219729103252018, 222342402.0592239),
++        ] {
++            let cov = matrix![1., 1. - e, 1. - e; 1. - e, 1., 1. - e; 1. - e, 1. - e, 1.];
++            let mvn = MultivariateNormal::new_from_nalgebra(vector![0., 0., 0.], cov).unwrap();
++            let x = vector![1., 1., 1.];
++            prec::assert_relative_eq!(mvn.ln_pdf(&x), ln_pdf, epsilon = 0.0, max_relative = 1e-16 / e);
++            prec::assert_relative_eq!(mvn.pdf(&x), pdf, epsilon = 0.0, max_relative = 1e-15 / e);
++        }
++    }
++
+     #[test]
+     #[should_panic]
+     fn test_pdf_mismatched_arg_size() {
+diff --git a/src/distribution/multivariate_students_t.rs b/src/distribution/multivariate_students_t.rs
+index 2ad6988..a7eba37 100644
+--- a/src/distribution/multivariate_students_t.rs
++++ b/src/distribution/multivariate_students_t.rs
+@@ -1,4 +1,6 @@
++use super::multivariate_normal::{density_normalization, density_split};
+ use crate::distribution::Continuous;
++use crate::distribution::internal::SplitDensity;
+ use crate::function::gamma;
+ use crate::statistics::{Max, MeanN, Min, Mode, VarianceN};
+ use core::f64::consts::PI;
+@@ -196,6 +198,19 @@ where
+     }
+ }
+ 
++impl<D> MultivariateStudent<D>
++where
++    D: Dim,
++    nalgebra::DefaultAllocator:
++        nalgebra::allocator::Allocator<D> + nalgebra::allocator::Allocator<D, D>,
++{
++    /// The density at `x` for infinite degrees of freedom.
++    fn normal_density(&self, x: &OVector<f64, D>) -> SplitDensity {
++        let normalization = density_normalization(&self.scale_chol_decomp);
++        density_split(&self.location, &self.scale_chol_decomp, normalization, x)
++    }
++}
++
+ #[cfg(feature = "rand")]
+ #[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
+ impl<D> ::rand::distr::Distribution<OVector<f64, D>> for MultivariateStudent<D>
+@@ -350,15 +365,7 @@ where
+     /// - `k` is the dimension of the distribution.
+     fn pdf(&self, x: &OVector<f64, D>) -> f64 {
+         if self.freedom.is_infinite() {
+-            use super::multivariate_normal::density_normalization_and_exponential;
+-            let (pdf_const, exp_arg) = density_normalization_and_exponential(
+-                &self.location,
+-                &self.scale,
+-                &self.precision,
+-                x,
+-            )
+-            .unwrap();
+-            return pdf_const * exp_arg.exp();
++            return self.normal_density(x).value();
+         }
+ 
+         let dv = x - &self.location;
+@@ -371,15 +378,7 @@ where
+     /// student distribution at `x`. Equivalent to pdf(x).ln().
+     fn ln_pdf(&self, x: &OVector<f64, D>) -> f64 {
+         if self.freedom.is_infinite() {
+-            use super::multivariate_normal::density_normalization_and_exponential;
+-            let (pdf_const, exp_arg) = density_normalization_and_exponential(
+-                &self.location,
+-                &self.scale,
+-                &self.precision,
+-                x,
+-            )
+-            .unwrap();
+-            return pdf_const.ln() + exp_arg;
++            return self.normal_density(x).ln();
+         }
+ 
+         let dv = x - &self.location;
+@@ -598,6 +597,19 @@ mod tests  {
+         test_abs_diff_multivariate_normal(vec![0., 0.,], vec![1., 0.99, 0.99, 1.], f64::INFINITY, 1e-300, dvec![1., 1.], pdf_mvs, pdf_mvn);
+     }
+ 
++    #[test]
++    fn test_infinite_freedom_extreme_determinant() {
++        let mvs = MultivariateStudent::new_from_nalgebra(
++            DVector::zeros(100),
++            DMatrix::from_diagonal_element(100, 100, 1e-4),
++            f64::INFINITY,
++        )
++        .unwrap();
++        let x = DVector::zeros(100);
++        prec::assert_relative_eq!(mvs.ln_pdf(&x), 368.62316527834184, epsilon = 0.0, max_relative = 1e-15);
++        prec::assert_relative_eq!(mvs.pdf(&x), 1.2331235221003364e160, epsilon = 0.0, max_relative = 5e-13);
++    }
++
+     #[test]
+     fn test_immut_field_access() {
+         // init as Dyn
+diff --git a/src/distribution/students_t.rs b/src/distribution/students_t.rs
+index 47c8f4f..236c201 100644
+--- a/src/distribution/students_t.rs
++++ b/src/distribution/students_t.rs
+@@ -334,7 +334,7 @@ impl Distribution<f64> for StudentsT {
+     /// if v == f64::INFINITY {
+     ///     Some(σ^2)
+     /// } else if freedom > 2.0 {
+-    ///     Some(v * σ^2 / (v - 2))
++    ///     Some(σ^2 * (v / (v - 2)))
+     /// } else {
+     ///     None
+     /// }
+@@ -345,7 +345,39 @@ impl Distribution<f64> for StudentsT {
+         if self.freedom.is_infinite() {
+             Some(self.scale * self.scale)
+         } else if self.freedom > 2.0 {
+-            Some(self.freedom * self.scale * self.scale / (self.freedom - 2.0))
++            // In this order no intermediate result overflows or underflows
++            // unless the variance does.
++            Some(self.scale * (self.freedom / (self.freedom - 2.0)) * self.scale)
++        } else {
++            None
++        }
++    }
++
++    /// Returns the standard deviation of the student's t-distribution
++    ///
++    /// # Remarks
++    ///
++    /// Not the root of the variance, which can overflow or underflow where
++    /// the standard deviation does not.
++    ///
++    /// # Formula
++    ///
++    /// ```text
++    /// if v == f64::INFINITY {
++    ///     Some(σ)
++    /// } else if freedom > 2.0 {
++    ///     Some(σ * sqrt(v / (v - 2)))
++    /// } else {
++    ///     None
++    /// }
++    /// ```
++    ///
++    /// where `σ` is the scale and `v` is the freedom
++    fn std_dev(&self) -> Option<f64> {
++        if self.freedom.is_infinite() {
++            Some(self.scale)
++        } else if self.freedom > 2.0 {
++            Some(self.scale * (self.freedom / (self.freedom - 2.0)).sqrt())
+         } else {
+             None
+         }
+@@ -597,6 +629,30 @@ mod tests {
+         test_none(0.0, f64::INFINITY, 1.0, variance);
+     }
+ 
++    // Expected values computed with mpmath at 50 digits.
++    #[test]
++    fn test_variance_and_std_dev_extreme_scale() {
++        let case = |scale, freedom, variance: f64, std_dev: f64| {
++            let t = StudentsT::new(0.0, scale, freedom).unwrap();
++            for (value, expected) in [(t.variance(), variance), (t.std_dev(), std_dev)] {
++                prec::assert_relative_eq!(
++                    value.unwrap(),
++                    expected,
++                    epsilon = 0.0,
++                    max_relative = 1e-15
++                );
++            }
++        };
++        case(1.0, 5.0, 1.6666666666666667, 1.2909944487358056);
++        case(1e150, 1e10, 1.0000000001999998e300, 1.0000000001e150);
++        case(1e150, 1e20, 1e300, 1e150);
++        // The variance overflows or underflows, the standard deviation does not.
++        case(1e200, 5.0, f64::INFINITY, 1.2909944487358056e200);
++        case(1e200, f64::INFINITY, f64::INFINITY, 1e200);
++        case(1e-200, 5.0, 0.0, 1.2909944487358057e-200);
++        test_none(0.0, 1.0, 2.0, |x: StudentsT| x.std_dev());
++    }
++
+     #[test]
+     fn test_variance_freedom_lte1() {
+         test_none(1.0, 1.0, 0.5, |dist| dist.variance());
+diff --git a/src/statistics/iter_statistics.rs b/src/statistics/iter_statistics.rs
+index dace560..98e5d88 100644
+--- a/src/statistics/iter_statistics.rs
++++ b/src/statistics/iter_statistics.rs
+@@ -1,3 +1,4 @@
++use crate::distribution::internal::two_sum;
+ use crate::statistics::*;
+ use core::borrow::Borrow;
+ #[cfg(not(feature = "std"))]
+@@ -62,11 +63,20 @@ where
+     }
+ 
+     fn geometric_mean(self) -> f64 {
++        // The rounding errors of the sum of the logarithms are added up beside it
++        // (Neumaier's compensated sum), or they would grow with the number of entries.
+         let mut i = 0.0;
+         let mut sum = 0.0;
++        let mut errors = 0.0;
+         for x in self {
+             i += 1.0;
+-            sum += x.borrow().ln();
++            let (next, error) = two_sum(sum, x.borrow().ln());
++            sum = next;
++            errors += error;
++        }
++        // An entry of 0 or infinity makes the sum infinite, and its errors NaN.
++        if sum.is_finite() {
++            sum += errors;
+         }
+         if i > 0.0 { (sum / i).exp() } else { f64::NAN }
+     }
+@@ -187,6 +197,22 @@ mod tests {
+     use crate::prec;
+     use crate::statistics::Statistics;
+ 
++    #[test]
++    fn test_geometric_mean_long_samples() {
++        // The geometric mean of equal values is that value.
++        for v in [3.0, 1e300, 1e-300] {
++            prec::assert_relative_eq!(
++                vec![v; 100_000].geometric_mean(),
++                v,
++                epsilon = 0.0,
++                max_relative = 1e-13
++            );
++        }
++        assert_eq!([0.0, 3.0, 2.0].geometric_mean(), 0.0);
++        assert_eq!([3.0, f64::INFINITY].geometric_mean(), f64::INFINITY);
++        assert!([3.0, -1.0].geometric_mean().is_nan());
++    }
++
+     #[test]
+     fn test_empty_data_returns_nan() {
+         let data = [0.0; 0];
+diff --git a/src/statistics/online.rs b/src/statistics/online.rs
+index 8fdb055..4fb1040 100644
+--- a/src/statistics/online.rs
++++ b/src/statistics/online.rs
+@@ -8,6 +8,8 @@
+ #[cfg(not(feature = "std"))]
+ use num_traits::Float as _;
+ 
++use crate::distribution::internal::two_sum;
++
+ /// Single-pass accumulator for central moments via Welford's online algorithm.
+ ///
+ /// `ORDER` controls which moments are tracked:
+@@ -16,8 +18,13 @@ use num_traits::Float as _;
+ /// - `3` + skewness
+ /// - above does not presently implement further moments
+ pub struct OnlineMoments<const ORDER: usize> {
++    /// The number of observations.
+     pub count: u64,
++    /// The mean and, from order 2 on, the sum of squared deviations from it.
++    /// The third moment is in `powers`.
+     m: [f64; ORDER],
++    /// Kept from order 3 on.
++    powers: PowerSums,
+ }
+ 
+ impl<const ORDER: usize> Default for OnlineMoments<ORDER> {
+@@ -25,6 +32,7 @@ impl<const ORDER: usize> Default for OnlineMoments<ORDER> {
+         Self {
+             count: 0,
+             m: [0.0; ORDER],
++            powers: PowerSums::default(),
+         }
+     }
+ }
+@@ -115,19 +123,13 @@ impl OnlineMoments<3> {
+     }
+ 
+     /// Returns the skewness, or `None` if fewer than two observations have
+-    /// been pushed.
++    /// been pushed. It is `f64::NAN` if all observations are equal, because
++    /// the skewness is 0 / 0 then.
+     pub fn skewness(&self) -> Option<f64> {
+         if self.count < 2 {
+-            return None;
+-        }
+-        let n = self.count as f64;
+-        let m2_mean = self.m[1] / n;
+-        let m3_mean = self.m[2] / n;
+-        let denom = m2_mean.powf(1.5);
+-        if denom == 0.0 {
+-            Some(0.0)
++            None
+         } else {
+-            Some(m3_mean / denom)
++            Some(self.powers.skewness(self.count))
+         }
+     }
+ }
+@@ -154,21 +156,19 @@ impl<const ORDER: usize> crate::statistics::Accumulate for OnlineMoments<ORDER>
+         self.count += 1;
+         let n = self.count as f64;
+ 
+-        // Welford / Pebay (2008) central moment update. Update order: M3
+-        // before M2 before mean; each step uses the previous observation's
+-        // lower-order accumulators.
++        // Welford / Pebay (2008) central moment update. Update order: M2
++        // before mean. The third moment does not come from the rounded mean,
++        // whose error would enter it to first order.
+         let delta = x - self.m[0];
+         let delta_n = delta / n;
+         let new_mean = self.m[0] + delta_n;
+         let delta2 = x - new_mean;
+ 
+-        if let Some(&old_m2) = self.m.get(1) {
+-            if let Some(inc) = self.m.get(2).map(|_| {
+-                delta * (delta_n * delta_n) * (n - 1.0) * (n - 2.0) - 3.0 * delta_n * old_m2
+-            }) {
+-                self.m[2] += inc;
+-            }
+-            self.m[1] += delta * delta2;
++        if let Some(m2) = self.m.get_mut(1) {
++            *m2 += delta * delta2;
++        }
++        if ORDER > 2 {
++            self.powers.push(self.count, x);
+         }
+ 
+         self.m[0] = new_mean;
+@@ -176,6 +176,105 @@ impl<const ORDER: usize> crate::statistics::Accumulate for OnlineMoments<ORDER>
+     }
+ }
+ 
++/// An unevaluated sum `hi + lo` of two doubles.
++type Pair = (f64, f64);
++
++/// `a + b`, off by a few 2^-106 of the larger term.
++fn add(a: Pair, b: Pair) -> Pair {
++    let (hi, lo) = two_sum(a.0, b.0);
++    two_sum(hi, lo + (a.1 + b.1))
++}
++
++/// `a b`, off by a few 2^-106 of itself.
++fn mul(a: Pair, b: Pair) -> Pair {
++    let hi = a.0 * b.0;
++    let lo = a.0.mul_add(b.0, -hi) + (a.0 * b.1 + a.1 * b.0);
++    two_sum(hi, lo)
++}
++
++/// 2^200, the largest scaled deviation of [`PowerSums`], so that nothing in its
++/// `skewness` overflows with up to 2^64 observations.
++const DEVIATION_LIMIT: f64 = f64::from_bits((1023 + 200) << 52);
++
++/// The sums of the first three powers of the deviations from the first
++/// observation, in twice the working precision, from which the skewness
++/// follows without the mean.
++///
++/// The first observation is at most `sqrt(n - 1)` standard deviations from the
++/// mean, so what cancels between the sums stays far below the digits that they
++/// have to spare, wherever the data lie. The deviations are multiplied by a
++/// power of two, so that no cube overflows or underflows.
++#[derive(Clone, Copy, Default)]
++struct PowerSums {
++    first: f64,
++    /// The power of two, or 0 while all observations are equal.
++    scale: f64,
++    sums: [Pair; 3],
++}
++
++impl PowerSums {
++    /// Adds the observation number `count`.
++    fn push(&mut self, count: u64, x: f64) {
++        if count == 1 {
++            self.first = x;
++        }
++        if x == self.first {
++            return;
++        }
++        let mut d = self.deviation(x);
++        // Also when `scale` is still 0, where `d` is 0.
++        if d.0.abs() > DEVIATION_LIMIT || self.scale == 0.0 {
++            self.rescale(x - self.first);
++            d = self.deviation(x);
++        }
++        let square = mul(d, d);
++        for (sum, power) in self.sums.iter_mut().zip([d, square, mul(square, d)]) {
++            *sum = add(*sum, power);
++        }
++    }
++
++    /// `x - first`, scaled.
++    fn deviation(&self, x: f64) -> Pair {
++        two_sum(x * self.scale, -(self.first * self.scale))
++    }
++
++    /// Takes the power of two that brings `d` to between 1 and 2 (within
++    /// 2^-1000 to 2^1000, which leaves every deviation between 2^-74 and 2^25).
++    fn rescale(&mut self, d: f64) {
++        let exponent = (d.to_bits() >> 52) & 0x7ff;
++        let scale = f64::from_bits((2046 - exponent.clamp(23, 2023)) << 52);
++        if self.scale != 0.0 {
++            let ratio = scale / self.scale;
++            let mut factor = 1.0;
++            for sum in &mut self.sums {
++                factor *= ratio;
++                *sum = mul(*sum, (factor, 0.0));
++            }
++        }
++        self.scale = scale;
++    }
++
++    /// With the sums `s1`, `s2`, `s3` the central moments are
++    /// `m2 = (n s2 - s1^2) / n^2` and `m3 = (n^2 s3 - 3 n s1 s2 + 2 s1^3) / n^3`,
++    /// and the skewness `m3 / m2^(3/2)` needs only the two numerators.
++    fn skewness(&self, count: u64) -> f64 {
++        let [s1, s2, s3] = self.sums;
++        if count == 2 && s2.0 > 0.0 {
++            // Exactly 0, which rounding would hide. Two equal observations have
++            // the skewness 0 / 0, as more of them have below.
++            return 0.0;
++        }
++        let n = (count as f64, 0.0);
++        let minus = |a: Pair| (-a.0, -a.1);
++        let square = mul(s1, s1);
++        let n_s2 = mul(n, s2);
++        let second = add(n_s2, minus(square));
++        let inner = add(mul((3.0, 0.0), n_s2), mul((-2.0, 0.0), square));
++        let third = add(mul(mul(n, n), s3), minus(mul(s1, inner)));
++        third.0 / (second.0 * second.0.sqrt())
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -230,6 +329,55 @@ mod tests {
+         prec::assert_abs_diff_eq!(s.skewness().unwrap(), 0.65625);
+     }
+ 
++    fn skewness(data: &[f64]) -> f64 {
++        data.iter()
++            .copied()
++            .fold(OnlineSkewness::default(), OnlineSkewness::push)
++            .skewness()
++            .unwrap()
++    }
++
++    // Expected values computed with mpmath at 50 digits.
++    #[test]
++    fn skewness_does_not_depend_on_size_or_position() {
++        let close = |data: &[f64], expected| {
++            prec::assert_relative_eq!(
++                skewness(data),
++                expected,
++                epsilon = 0.0,
++                max_relative = 1e-15
++            );
++        };
++        for scale in [1e-300, 1e-160, 1e-110, 1.0, 1e110, 1e160, 1e300] {
++            close(&[0.0, scale, 10.0 * scale], 0.6809718997018468);
++        }
++        for a in [0.0, 1e4, 1e8, 1e12, -1e12] {
++            close(
++                &[0.0, 0.25, 0.5, 1.0, 4.0].map(|v| v + a),
++                1.3174202147343306,
++            );
++        }
++        // The range is larger than the largest double, or subnormal.
++        close(&[-1.7e308, 1.7e308, 1.6e308], -0.7049822743390263);
++        close(&[0.0, 5e-324, 3.5e-323], 0.6520121170440463);
++        // One observation far larger than the others, first or last.
++        close(&[1e200, 1.0, 2.0, 4.0], 1.1547005383792515);
++        close(&[1.0, 2.0, 4.0, 1e200], 1.1547005383792515);
++    }
++
++    #[test]
++    fn skewness_zero_and_undefined() {
++        assert_eq!(skewness(&[-0.1, 0.3]), 0.0);
++        assert_eq!(skewness(&[-2.0, -1.0, 0.0, 1.0, 2.0]), 0.0);
++        // 0 / 0 for equal observations
++        assert!(skewness(&[0.1; 2]).is_nan());
++        assert!(skewness(&[0.1; 10]).is_nan());
++        assert!(skewness(&[1.0, 2.0, f64::NAN]).is_nan());
++        assert!(skewness(&[f64::NAN, 1.0, 2.0]).is_nan());
++        assert!(skewness(&[1.0, 2.0, f64::INFINITY]).is_nan());
++        assert_eq!(OnlineSkewness::default().push(1.0).skewness(), None);
++    }
++
+     #[test]
+     fn order_3_mean_and_variance_match_order_2() {
+         let data = [2.0_f64, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0];
+-- 
+2.43.0
+

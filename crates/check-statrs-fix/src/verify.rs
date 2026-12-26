@@ -2,16 +2,19 @@
 //! originals it replaces.
 
 use harness::{Check, Dataset, Expected, Outcome, finish, workspace_root};
+use nalgebra::{Cholesky, DMatrix, DVector};
 // statrs's `DiscreteCDF` for the statrs originals; the fix crate's own
 // `DiscreteCDF` (whose default `inverse_cdf` patch 0005 replaces) for its
 // discrete distributions.
 use statrs::distribution::{Continuous as _, ContinuousCDF, Discrete as _, DiscreteCDF as _};
+use statrs::statistics::Distribution as _;
 use statrs_fix::distribution::{
     Bernoulli, Beta, Binomial, Chi, ChiSquared, DiscreteCDF, DiscreteUniform, Erlang,
-    FisherSnedecor, Gamma, Hypergeometric, InverseGamma, LogNormal, NegativeBinomial, Normal,
-    Poisson, StudentsT, normal,
+    FisherSnedecor, Gamma, Hypergeometric, InverseGamma, LogNormal, MultivariateNormal,
+    MultivariateStudent, NegativeBinomial, Normal, Poisson, StudentsT, normal,
 };
 use statrs_fix::function::{beta, erf, factorial, gamma, logistic};
+use statrs_fix::statistics::{Accumulate as _, OnlineSkewness, Statistics as _};
 use statrs_fix::stats_tests::chisquare::chisquare;
 use statrs_fix::stats_tests::mannwhitneyu::mannwhitneyu;
 use statrs_fix::stats_tests::skewtest::skewtest;
@@ -145,6 +148,78 @@ fn count(k: f64) -> u64 {
 /// 0, scale 1).
 fn students_t(df: f64) -> StudentsT {
     StudentsT::new(0.0, 1.0, df).expect("valid parameters")
+}
+
+/// The raw moment E[X^n], n = 1, 2 or 3, of the point's Student's t distribution, from its mean
+/// and skewness and `sd`, its standard deviation; `Error` where one of them does not exist.
+fn t_moment(p: &harness::Point, sd: impl Fn(&StudentsT) -> Option<f64>) -> Outcome {
+    let (loc, scale) = (p.scalar("loc"), p.scalar("scale"));
+    let d = StudentsT::new(loc, scale, p.scalar("df")).expect("valid parameters");
+    let moment = || {
+        let mean = d.mean()?;
+        if p.scalar("order") < 1.5 {
+            return Some(mean);
+        }
+        let sd = sd(&d)?;
+        if p.scalar("order") < 2.5 {
+            return Some(mean * mean + sd * sd);
+        }
+        Some(mean * (mean * mean + 3.0 * sd * sd) + d.skewness()? * sd * sd * sd)
+    };
+    moment().map_or_else(|| Outcome::Error("None".into()), Outcome::scalar)
+}
+
+/// `x`, the mean and the covariance matrix of a multivariate normal point: `repeats` independent
+/// copies of its block.
+fn mvn_inputs(p: &harness::Point) -> (DVector<f64>, DVector<f64>, DMatrix<f64>) {
+    let repeats = usize::try_from(count(p.scalar("repeats"))).expect("at most 400");
+    let block = p.inputs["x"].len();
+    let whole = |name: &str| DVector::from_vec(p.inputs[name].repeat(repeats));
+    let cov = DMatrix::from_fn(block * repeats, block * repeats, |i, j| {
+        if i / block == j / block {
+            p.inputs["cov"][i % block * block + j % block]
+        } else {
+            0.0
+        }
+    });
+    (whole("x"), whole("mean"), cov)
+}
+
+/// The accumulator over the values `x`.
+fn online(x: &[f64]) -> OnlineSkewness {
+    x.iter()
+        .copied()
+        .fold(OnlineSkewness::default(), OnlineSkewness::push)
+}
+
+/// The skewness of the point's sample, `Error` where it is `None`.
+fn skewness(p: &harness::Point) -> Outcome {
+    online(&p.inputs["x"])
+        .skewness()
+        .map_or_else(|| Outcome::Error("None".into()), Outcome::scalar)
+}
+
+/// The one-sample t-test of the point from the accumulator's mean and variance: neither has a
+/// dataset of its own.
+fn ttest_from_moments(p: &harness::Point) -> Outcome {
+    let x = &p.inputs["x"];
+    let moments = online(x);
+    let (mean, variance) = (moments.mean(), moments.variance());
+    let n = x.iter().fold(0.0, |n, _| n + 1.0);
+    let t = (mean.expect("n >= 2") - p.scalar("mu")) / (variance.expect("n >= 2") / n).sqrt();
+    let d = students_t(n - 1.0);
+    let pvalue = match alternative(p.scalar("alternative")) {
+        Alternative::Less => d.cdf(t),
+        Alternative::TwoSided => 2.0 * d.sf(t.abs()),
+        Alternative::Greater => d.sf(t),
+    };
+    Outcome::Value(vec![vec![t], vec![pvalue]])
+}
+
+/// The geometric mean of the point's sample, repeated.
+fn geometric_mean(p: &harness::Point) -> Outcome {
+    let repeats = usize::try_from(count(p.scalar("repeats"))).expect("at most 1e6");
+    Outcome::scalar(p.inputs["x"].repeat(repeats).geometric_mean())
 }
 
 /// The beta distribution with shapes `a` and `b`.
@@ -1129,6 +1204,105 @@ fn statrs_fix_matches_reference() {
             expected: &[],
         }
         .run(|p| dog.time(|| Outcome::scalar(normal::ln_pdf_unchecked(p.scalar("x"), 0.0, 1.0)))),
+        // Part 123 (patch 0004): the multivariate normal density, the variance and standard
+        // deviation of Student's t, the geometric mean and the online skewness.
+        Check {
+            function: "statrs_fix::distribution::MultivariateNormal::ln_pdf",
+            dataset: "multivariate_normal_logpdf",
+            expected: &[],
+        }
+        .run(|p| {
+            let (x, mean, cov) = mvn_inputs(p);
+            let (mean, cov) = (mean.as_slice().to_vec(), cov.as_slice().to_vec());
+            dog.time(|| match MultivariateNormal::new(mean, cov) {
+                Ok(d) => Outcome::scalar(d.ln_pdf(&x)),
+                Err(e) => Outcome::Error(e.to_string()),
+            })
+        }),
+        Check {
+            function: "statrs_fix::distribution::MultivariateNormal::new_from_nalgebra",
+            dataset: "multivariate_normal_logpdf_near",
+            expected: &[],
+        }
+        .run(|p| {
+            let (x, mean, cov) = mvn_inputs(p);
+            let d = MultivariateNormal::new_from_nalgebra(mean, cov).expect("positive definite");
+            dog.time(|| Outcome::scalar(d.ln_pdf(&x)))
+        }),
+        Check {
+            function: "statrs_fix::distribution::MultivariateNormal::new_from_cholesky",
+            dataset: "multivariate_normal_logpdf_near",
+            expected: &[],
+        }
+        .run(|p| {
+            let (x, mean, cov) = mvn_inputs(p);
+            let chol = Cholesky::new(cov).expect("positive definite");
+            let d = MultivariateNormal::new_from_cholesky(mean, chol).expect("equal dimensions");
+            dog.time(|| Outcome::scalar(d.ln_pdf(&x)))
+        }),
+        Check {
+            function: "statrs_fix::distribution::MultivariateStudent::new (infinite freedom)",
+            dataset: "multivariate_normal_logpdf",
+            expected: &[],
+        }
+        .run(|p| {
+            let (x, mean, cov) = mvn_inputs(p);
+            let (mean, cov) = (mean.as_slice().to_vec(), cov.as_slice().to_vec());
+            dog.time(
+                || match MultivariateStudent::new(mean, cov, f64::INFINITY) {
+                    Ok(d) => Outcome::scalar(d.ln_pdf(&x)),
+                    Err(e) => Outcome::Error(e.to_string()),
+                },
+            )
+        }),
+        Check {
+            function: "statrs_fix::distribution::StudentsT::variance (and mean, skewness)",
+            dataset: "t_moment",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| t_moment(p, |d| d.variance().map(f64::sqrt)))),
+        Check {
+            function: "statrs_fix::distribution::StudentsT::std_dev (and mean, skewness)",
+            dataset: "t_moment",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| t_moment(p, StudentsT::std_dev))),
+        Check {
+            function: "statrs_fix::statistics::Statistics::geometric_mean",
+            dataset: "gmean",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| geometric_mean(p))),
+        Check {
+            function: "statrs_fix::statistics::Statistics::geometric_mean",
+            dataset: "gmean_wide",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| geometric_mean(p))),
+        Check {
+            function: "statrs_fix::statistics::OnlineSkewness::skewness",
+            dataset: "skew",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| skewness(p))),
+        Check {
+            function: "statrs_fix::statistics::OnlineSkewness::skewness",
+            dataset: "skew_offset",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| skewness(p))),
+        Check {
+            function: "statrs_fix::statistics::OnlineSkewness::mean",
+            dataset: "ttest_1samp",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| ttest_from_moments(p))),
+        Check {
+            function: "statrs_fix::statistics::OnlineSkewness::variance",
+            dataset: "ttest_1samp",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| ttest_from_moments(p))),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -1153,6 +1327,8 @@ fn statrs_fix_matches_reference() {
         8e-14, 3e-15, 7e-16, 3e-16, 3e-16, 3e-14, 1e-15, // Their `checked_` forms.
         8e-14, 3e-15, 3e-16, // Part 122: the densities.
         7e-14, 7e-14, 2e-13, 8e-14, 2e-15, 6e-14, 6e-14, 3e-16,
+        // Part 123: the multivariate normal, Student's t moments, geometric mean, skewness.
+        3e-16, 2e-12, 2e-12, 3e-16, 5e-16, 3e-16, 2e-14, 2e-13, 3e-16, 3e-16, 2e-12, 2e-12,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -3364,4 +3540,360 @@ fn densities_at_the_ends() {
         );
         assert!((d.ln_pdf(x) - want.ln()).abs() <= 1e-15, "normal at {x}");
     }
+}
+
+/// `got` within the relative error `tolerance` of `want`, or equal to it (0, infinity).
+fn assert_close(label: &str, got: f64, want: f64, tolerance: f64) {
+    assert!(
+        got.to_bits() == want.to_bits() || (got - want).abs() <= tolerance * want.abs(),
+        "{label}: {got:e}, not {want:e}"
+    );
+}
+
+/// The online skewness (patch 0004) beyond the reference grid. True values from the route of
+/// `skew` (exact moments, mpmath at 60 digits).
+#[test]
+fn online_skewness_beyond_the_grid() {
+    let check = |label: &str, x: &[f64], want: f64| {
+        let got = online(x).skewness().expect("n >= 2");
+        assert_close(label, got, want, 4e-16);
+    };
+    // The range is above the largest double, or subnormal.
+    check(
+        "range",
+        &[-1.7e308, 1.7e308, 1.6e308],
+        -0.704_982_274_339_026_3,
+    );
+    check(
+        "subnormal",
+        &[0.0, 5e-324, 3.5e-323],
+        0.652_012_117_044_046_3,
+    );
+    // One value far larger than the others, first or last, and values that grow until the
+    // sums have to be scaled again, some of them only a little above the limit of 2^200.
+    let far = 1.154_700_538_379_251_5;
+    check("far first", &[1e200, 1.0, 2.0, 4.0], far);
+    check("far last", &[1.0, 2.0, 4.0, 1e200], far);
+    check("far below", &[-1e200, 1.0, 2.0, 4.0], -far);
+    let growing: Vec<f64> = (0..12)
+        .map(|i| (-1.0_f64).powi(i) * 2.0_f64.powi(61 * i))
+        .collect();
+    check("growing", &growing, -3.015_113_445_777_636);
+    let p = |e: f64| 1024.0 * 2.0_f64.powf(e);
+    check(
+        "around 2^200",
+        &[0.0, p(0.0), -p(1.0), p(199.0), p(201.0), -p(200.5)],
+        0.324_746_785_214_444_2,
+    );
+    // The first of 1,001 values is an outlier of either sign, 32 standard deviations from the mean,
+    // and no deviation from it is a double: nearly all digits of the sums cancel.
+    for (sign, want) in [(1.0, 31.591_153_429_006_84), (-1.0, -31.591_153_429_008_42)] {
+        let mut x = vec![sign * (1e5 + 0.1)];
+        x.extend((1..=1000).map(|i| 0.1 + (f64::from((7919 * i) % 1000) - 500.0) / 1000.0));
+        check("outlier first", &x, want);
+    }
+    // Exactly 0, and undefined.
+    for x in [&[-0.1, 0.3][..], &[0.3, -0.1], &[-2.0, -1.0, 0.0, 1.0, 2.0]] {
+        let got = online(x).skewness().expect("n >= 2");
+        assert!(got == 0.0, "{x:?}: {got:e}");
+    }
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+    for x in [
+        &[0.1, 0.1][..],
+        &[0.1; 10],
+        &[1.0, nan],
+        &[nan, 1.0, 2.0],
+        &[1.0, 2.0, nan],
+        &[1.0, 2.0, inf],
+        &[-inf, 1.0, 2.0],
+    ] {
+        let got = online(x).skewness().expect("n >= 2");
+        assert!(got.is_nan(), "{x:?}: {got:e}");
+    }
+    assert_eq!(online(&[]).skewness(), None);
+    assert_eq!(online(&[1.0]).skewness(), None);
+}
+
+/// The mean and the variance of the online moments are the code of statrs, bit for bit.
+#[test]
+fn online_mean_and_variance_unchanged() {
+    use statrs::statistics::OnlineSkewness as Upstream;
+    for x in [
+        &[][..],
+        &[3.0],
+        &[0.1, 0.2],
+        &[2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0],
+        &[1e8, 1e8 + 0.25, -7.5, 1e-200, 3.0],
+        &[1e200, -1e200, 5.0],
+    ] {
+        let (new, old) = (
+            online(x),
+            x.iter().copied().fold(Upstream::default(), Upstream::push),
+        );
+        assert_eq!(new.count, old.count);
+        assert_eq!(new.mean().map(f64::to_bits), old.mean().map(f64::to_bits));
+        assert_eq!(
+            new.variance().map(f64::to_bits),
+            old.variance().map(f64::to_bits)
+        );
+    }
+}
+
+/// The geometric mean (patch 0004) of equal values is that value, for any number of them; and
+/// the answers for 0, infinity, negative values, NaN and no data are statrs's.
+#[test]
+fn geometric_mean_beyond_the_grid() {
+    for v in [3.0, 1e300, 1e-300, 5e-324, f64::MAX] {
+        assert_close("equal values", vec![v; 200_000].geometric_mean(), v, 1e-13);
+    }
+    // The errors of the sum are many times larger than one in the last place here.
+    let x: Vec<f64> = (0..100_000)
+        .map(|i| if i % 2 == 0 { 3e300 } else { 1e-3 })
+        .collect();
+    assert_close(
+        "two values",
+        x.geometric_mean(),
+        5.477_225_575_051_661e148,
+        8e-14,
+    );
+    for x in [
+        &[][..],
+        &[0.0, 3.0, 2.0],
+        &[3.0, f64::INFINITY],
+        &[0.0, f64::INFINITY],
+        &[3.0, -1.0],
+        &[f64::NAN, 1.0],
+    ] {
+        let (new, old) = (
+            x.geometric_mean(),
+            statrs::statistics::Statistics::geometric_mean(x),
+        );
+        assert!(
+            new.to_bits() == old.to_bits() || (new.is_nan() && old.is_nan()),
+            "{x:?}: {new:e}, not {old:e}"
+        );
+    }
+}
+
+/// The variance and the standard deviation of Student's t (patch 0004) over the whole range of
+/// `f64`; the standard deviation exists where the variance overflows or underflows.
+#[test]
+fn students_t_variance_beyond_the_grid() {
+    let inf = f64::INFINITY;
+    for (scale, freedom, variance, std_dev) in [
+        (1.0, 5.0, 1.666_666_666_666_666_7, 1.290_994_448_735_805_6),
+        (
+            1e150,
+            1e10,
+            1.000_000_000_199_999_8e300,
+            1.000_000_000_1e150,
+        ),
+        (1e150, 1e20, 1e300, 1e150),
+        (1e150, f64::MAX, 1e300, 1e150),
+        (1e200, 5.0, inf, 1.290_994_448_735_805_6e200),
+        (1e200, inf, inf, 1e200),
+        (3.0, inf, 9.0, 3.0),
+        (1e-200, 5.0, 0.0, 1.290_994_448_735_805_7e-200),
+    ] {
+        let d = StudentsT::new(0.0, scale, freedom).expect("valid parameters");
+        let label = format!("StudentsT(0, {scale:e}, {freedom:e})");
+        assert_close(&label, d.variance().expect("df > 2"), variance, 4e-16);
+        assert_close(&label, d.std_dev().expect("df > 2"), std_dev, 4e-16);
+    }
+    for freedom in [0.5, 2.0] {
+        let d = StudentsT::new(0.0, 1.0, freedom).expect("valid parameters");
+        assert_eq!((d.variance(), d.std_dev()), (None, None));
+    }
+}
+
+/// The multivariate normal density (patch 0004) beyond the reference grid, `pdf` beside
+/// `ln_pdf`, and Student's t with infinite degrees of freedom, which is the same. True values from the route
+/// of `multivariate_normal_logpdf` (exact determinant and quadratic form, mpmath at 60 digits).
+#[test]
+fn multivariate_normal_beyond_the_grid() {
+    let dog = Watchdog::start("multivariate_normal_beyond_the_grid");
+    let check = |x: Vec<f64>, mean: Vec<f64>, cov: Vec<f64>, ln_pdf: f64, pdf: f64| {
+        let label = format!("{} variables, variance {:e}", x.len(), cov[0]);
+        let x = DVector::from_vec(x);
+        let normal = MultivariateNormal::new(mean.clone(), cov.clone()).expect("valid parameters");
+        let t = MultivariateStudent::new(mean, cov, f64::INFINITY).expect("valid parameters");
+        let results = dog.time(|| {
+            [
+                (normal.ln_pdf(&x), normal.pdf(&x)),
+                (t.ln_pdf(&x), t.pdf(&x)),
+            ]
+        });
+        for (l, p) in results {
+            assert_close(&label, l, ln_pdf, 8e-16);
+            // The exponent's rounding error, up to 709 units in the last place.
+            assert_close(&label, p, pdf, 4e-16 * ln_pdf.abs().max(4.0));
+        }
+    };
+    let independent = |d: usize, variance: f64, x: f64, ln_pdf: f64, pdf: f64| {
+        let cov = DMatrix::from_diagonal_element(d, d, variance);
+        check(
+            vec![x; d],
+            vec![0.0; d],
+            cov.as_slice().to_vec(),
+            ln_pdf,
+            pdf,
+        );
+    };
+    independent(
+        1,
+        8.0,
+        1.0,
+        -2.021_159_304_044_590_8,
+        0.132_501_766_172_014_28,
+    );
+    independent(
+        100,
+        1e-4,
+        0.0,
+        368.623_165_278_341_84,
+        1.233_123_522_100_336_4e160,
+    );
+    independent(
+        150,
+        100.0,
+        0.0,
+        -483.228_543_929_807_8,
+        1.369_335_518_166_150_6e-210,
+    );
+    independent(
+        10,
+        1e-40,
+        1e-20,
+        446.327_633_266_762_4,
+        6.880_630_697_635_051e193,
+    );
+    independent(
+        2,
+        1e200,
+        0.0,
+        -462.354_895_665_218_5,
+        1.591_549_430_918_953_3e-201,
+    );
+    // The normalization alone overflows; then the density too, and only the logarithm is left.
+    independent(
+        200,
+        1e-4,
+        0.01,
+        637.246_330_556_683_7,
+        5.656_723_797_869_174e276,
+    );
+    independent(200, 1e-4, 0.0, 737.246_330_556_683_7, f64::INFINITY);
+    let cov = vec![4.0, 2.0, -1.0, 2.0, 5.0, 0.5, -1.0, 0.5, 3.0];
+    check(
+        vec![0.5, -1.0, 2.0],
+        vec![0.25, 0.5, -0.75],
+        cov,
+        -7.011_216_264_170_986_5,
+        9.017_112_021_478_563e-4,
+    );
+    check(
+        vec![1e-150, -2e-150],
+        vec![0.0; 2],
+        vec![1e-300, 5e-301, 5e-301, 2e-300],
+        686.372_128_652_122_3,
+        1.223_567_705_464_558_5e298,
+    );
+    check(
+        vec![1e150, -2e150],
+        vec![0.0; 2],
+        vec![1e300, 5e299, 5e299, 2e300],
+        -695.178_927_144_305,
+        1.223_567_705_464_558_7e-302,
+    );
+    // Infinite variances: the density is 0.
+    check(
+        vec![10.0; 2],
+        vec![0.0; 2],
+        vec![f64::INFINITY, 0.0, 0.0, f64::INFINITY],
+        f64::NEG_INFINITY,
+        0.0,
+    );
+}
+
+/// The constructors of the multivariate normal distribution: statrs's code, so its errors, and
+/// the same distribution from a covariance and from its Cholesky factor.
+#[test]
+fn multivariate_constructors_agree_with_statrs() {
+    use statrs::distribution::{MultivariateNormal as UpNormal, MultivariateStudent as UpStudent};
+    let (inf, nan) = (f64::INFINITY, f64::NAN);
+    let unit = [1.0, 0.0, 0.0, 1.0];
+    for (mean, cov) in [
+        (vec![0.0; 2], vec![1.0, 0.5, 0.25, 1.0]),
+        (vec![0.0; 2], vec![1.0, 2.0, 2.0, 1.0]),
+        (vec![0.0, nan], unit.to_vec()),
+        (vec![0.0; 2], vec![1.0, 0.0, 0.0, nan]),
+    ] {
+        let (new, old) = (
+            MultivariateNormal::new(mean.clone(), cov.clone()),
+            UpNormal::new(mean.clone(), cov.clone()),
+        );
+        assert_eq!(new.expect_err("invalid"), old.expect_err("invalid"));
+        let (new, old) = (
+            MultivariateStudent::new(mean.clone(), cov.clone(), 3.0),
+            UpStudent::new(mean, cov, 3.0),
+        );
+        assert_eq!(new.expect_err("invalid"), old.expect_err("invalid"));
+    }
+    for freedom in [nan, 0.0, -1.0] {
+        let (new, old) = (
+            MultivariateStudent::new(vec![0.0; 2], unit.to_vec(), freedom),
+            UpStudent::new(vec![0.0; 2], unit.to_vec(), freedom),
+        );
+        assert_eq!(new.expect_err("invalid"), old.expect_err("invalid"));
+    }
+    // Different dimensions, and a matrix that is not square.
+    let (mean, eye) = (DVector::zeros(3), DMatrix::identity(2, 2));
+    let wide = DMatrix::identity(2, 3);
+    let chol = Cholesky::new(eye.clone()).expect("positive definite");
+    for (new, old) in [
+        (
+            MultivariateNormal::new_from_nalgebra(mean.clone(), eye.clone()),
+            UpNormal::new_from_nalgebra(mean.clone(), eye.clone()),
+        ),
+        (
+            MultivariateNormal::new_from_nalgebra(DVector::zeros(2), wide.clone()),
+            UpNormal::new_from_nalgebra(DVector::zeros(2), wide.clone()),
+        ),
+        (
+            MultivariateNormal::new_from_cholesky(mean.clone(), chol.clone()),
+            UpNormal::new_from_cholesky(mean.clone(), chol),
+        ),
+    ] {
+        assert_eq!(new.expect_err("invalid"), old.expect_err("invalid"));
+    }
+    for (location, scale) in [(mean, eye), (DVector::zeros(2), wide)] {
+        let (new, old) = (
+            MultivariateStudent::new_from_nalgebra(location.clone(), scale.clone(), 3.0),
+            UpStudent::new_from_nalgebra(location, scale, 3.0),
+        );
+        assert_eq!(new.expect_err("invalid"), old.expect_err("invalid"));
+    }
+    // An exact factor: L = (2, 0; 1, 2).
+    let mean = DVector::from_vec(vec![1.0, -2.0]);
+    let cov = DMatrix::from_vec(2, 2, vec![4.0, 2.0, 2.0, 5.0]);
+    let chol = Cholesky::new(cov.clone()).expect("positive definite");
+    assert_eq!(
+        MultivariateNormal::new_from_cholesky(mean.clone(), chol).expect("valid"),
+        MultivariateNormal::new_from_nalgebra(mean, cov).expect("valid")
+    );
+    // Finite degrees of freedom: statrs's density, bit for bit.
+    for freedom in [0.5, 1.0, 3.0, 40.0] {
+        for x in [[0.0, 0.0], [1.0, -2.0], [30.0, 0.5]] {
+            let parameters = || (vec![0.5, -1.0], vec![2.0, 0.5, 0.5, 1.0], freedom);
+            let (location, scale, freedom) = parameters();
+            let new = MultivariateStudent::new(location, scale, freedom).expect("valid");
+            let (location, scale, freedom) = parameters();
+            let old = UpStudent::new(location, scale, freedom).expect("valid");
+            let x = DVector::from_vec(x.to_vec());
+            assert_eq!(new.pdf(&x).to_bits(), old.pdf(&x).to_bits());
+            assert_eq!(new.ln_pdf(&x).to_bits(), old.ln_pdf(&x).to_bits());
+        }
+    }
+    let infinite = MultivariateNormal::new(vec![0.0; 2], vec![inf, 0.0, 0.0, inf]);
+    assert!(infinite.is_ok(), "infinite variances are allowed");
 }
