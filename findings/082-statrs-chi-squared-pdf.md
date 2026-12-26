@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`Gamma::pdf` for shapes up to 160, and `ChiSquared::pdf` and `Erlang::pdf`, which call it; `ln_pdf` has no such overflow)
 - **Severity:** high (silently wrong: inf at the mode of an ordinary gamma density, 0 instead of 1.54e-281; NaN where the answer is 0)
-- **Status:** approved (Claude, checklist complete, 2026-12-23); draft from the part 63 spot check (2026-12-11) until part 95 added the `gamma_pdf` and `chi2_pdf` datasets. Fixed in `crates/statrs-fix` by [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch) (part 122, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
+- **Status:** approved (Claude, checklist complete, 2026-12-23); draft from the part 63 spot check (2026-12-11) until part 95 added the `gamma_pdf` and `chi2_pdf` datasets. Fixed in `crates/statrs-fix` by patch 0003 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)) (part 122, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** shapes a up to 160 (chi-squared: df = 2a up to 320), other than a = 1:
   - **inf** near the mode for a from about 133 (df from about 266), and at x of a few hundred from a of about 123, where `x^(a - 1)` overflows;
   - **NaN** in the upper tail for a > 1 (true value 0 or a small normal number), once `x^(a - 1)` overflows while `exp(-x)` underflows: x of about 1e3 at a = 150, 4e4 at a = 76, 1e300 at a = 2.5;
@@ -69,7 +69,7 @@ SciPy 1.18.1 is within the tolerance (2e-13) at every row.
 
 ## Fix
 
-Part 122 (2026-12-26), [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch): for a shape a > 1 the density is `rate` times the Poisson probability of k = a - 1 at the mean t = rate x, computed in
+Part 122 (2026-12-26), patch 0003 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)): for a shape a > 1 the density is `rate` times the Poisson probability of k = a - 1 at the mean t = rate x, computed in
 Loader's saddle-point form (from the paper, "Fast and Accurate Computation of Binomial Probabilities", 2000; not R's code, which is GPL):
 `rate R(k) / k exp(-D(k, t))`, R(k) = k^k e^-k / Gamma(k), with the deviance D(k, t) = k ln(k / t) + t - k carried in two doubles. For a <= 1 it is the plain formula
 with one exponential. The factor and the exponent are only multiplied at the end, so neither overflows or underflows alone. An infinite x gives 0, as

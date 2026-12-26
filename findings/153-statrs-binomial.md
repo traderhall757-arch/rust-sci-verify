@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`statrs::function::factorial::binomial`, integer n and k, `f64` result)
 - **Severity:** high (silently wrong answers at ordinary arguments: C(1e15, 1) = 4.3e15)
-- **Status:** approved (Claude, checklist complete, 2026-12-23). Fixed in `crates/statrs-fix` by [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch) (part 121, 2026-12-25; section "Fix"). Held: nothing goes upstream without the owner's approval.
+- **Status:** approved (Claude, checklist complete, 2026-12-23). Fixed in `crates/statrs-fix` by patch 0002 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)) (part 121, 2026-12-25; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** n from about 160 up, for every size of k. In the scan below the error passes 1e-12 from n of about 800, 1e-9 from about 4e5, 1e-6 from about 3e8 and 100% from about 2e14. Up to n = 170 the relative error is at most 1.4e-13 (all k tried), but from C(48, 25) on (the first such case) the result can be a whole number off by one or more units, although the exact value fits in a double there.
 
 ## Reproduction
@@ -47,7 +47,7 @@ SciPy 1.18.1 agrees with mpmath within 1e-13 at every row, and so does the exact
 
 ## Fix
 
-Part 121 (2026-12-25), [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch): the product of (n - k + i) / i in integers, exact while it fits in 64 bits, which covers every coefficient below 2^53. Above that
+Part 121 (2026-12-25), patch 0002 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)): the product of (n - k + i) / i in integers, exact while it fits in 64 bits, which covers every coefficient below 2^53. Above that
 C(n, k) = n / (k (n - k) B(k, n - k)) (DLMF 1.2.1, 5.12.1), with the factors of finding 139's `beta` divided out one by one, since B itself can underflow. An
 overflow gives +inf, as before.
 

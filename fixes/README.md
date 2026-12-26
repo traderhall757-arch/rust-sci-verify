@@ -22,15 +22,13 @@ and which no unit test uses. Of the suites of scirs2-signal, scirs2-stats, find_
 welch-sde the check runs the unit tests (`test_targets`); see the notes for the rest. All suites run with fixed seeds for
 their random numbers ([docs/guardrails.md](../docs/guardrails.md), "Random numbers in the upstream tests").
 
-Checked on 2026-12-25 (part 117, before statrs/0002): every patch applies to the release that its row names, and each of these nine releases is
+Checked on 2026-12-25 (part 117; statrs again on 2026-12-26, part 123): every patch applies to the release that its row names, and each of these nine releases is
 still the newest one on crates.io, so no patch belongs to an old release.
 
 | Fix | Findings | Upstream base | Status |
 |---|---|---|---|
 | [puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch](puruspe/0001-Fix-betai-ln_gamma-gammp-gammq-invgammp-and-invbetai.patch) | [001](../findings/001-puruspe-betai.md) (`betai`), [033](../findings/033-puruspe-ln-gamma.md) (`ln_gamma`), [002](../findings/002-puruspe-gammp.md) and [034](../findings/034-puruspe-gammq.md) (`gammp`, `gammq`), [056](../findings/056-puruspe-invgammp.md) (`invgammp`), [057](../findings/057-puruspe-invbetai.md) (`invbetai`) | puruspe 0.4.4 = `main` at `f3eb94b` | revised (Milestone 5, part 60): one patch in place of the series of five from parts 56 to 59 (in git history, commit `ab6e5b7`), with the `betai` rounding for one small parameter and `gammq` for small a also fixed; every reference point of the six functions passes. Held: nothing is submitted until the project is finished and tested |
-| [statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch](statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch) | [004](../findings/004-statrs-erfc.md), [009](../findings/009-statrs-normal.md) and [039](../findings/039-statrs-log-normal.md) (`erfc` and `Normal`, `LogNormal` through it); [026](../findings/026-statrs-ttest-onesample.md), [027](../findings/027-statrs-chisquare.md) and [050](../findings/050-statrs-mannwhitneyu.md) (test p-values); [031](../findings/031-statrs-digamma.md) (`digamma`); [012](../findings/012-statrs-gamma-cdf.md), [032](../findings/032-statrs-gamma-lr-zero.md), [024](../findings/024-statrs-inverse-gamma-cdf.md) and [035](../findings/035-statrs-chi-cdf.md) (incomplete gamma and its distributions); [019](../findings/019-statrs-beta-cdf.md), [010](../findings/010-statrs-students-t.md), [021](../findings/021-statrs-fisher-snedecor-cdf.md) and [070](../findings/070-statrs-negative-binomial.md) (incomplete beta and its distributions); [013](../findings/013-statrs-gamma-inverse-cdf.md) and [066](../findings/066-statrs-poisson-inverse-cdf.md) (gamma and discrete quantiles); [020](../findings/020-statrs-beta-inverse-cdf.md), [011](../findings/011-statrs-students-t-inverse-cdf.md) and [022](../findings/022-statrs-fisher-snedecor-inverse-cdf.md) (beta, t and F quantiles); [067](../findings/067-statrs-binomial.md) (`Binomial` and `Bernoulli` cdf, `pmf` and `ln_pmf`) | statrs 0.19.1 (crates.io source) | Milestone 7, parts 73 to 79 (`docs/statrs-patch-proposal.md`): one patch in seven parts in place of the series of six from parts 73 to 78 (in git history at `07120f4`), with part 7, the binomial `pmf` and `ln_pmf` (Loader 2000), added in part 79. Clears 6,826 reference points (part 1: 1,697; 2: 331; 3: 1,475; 4: 900; 5: 581; 6: 1,422; 7: 420) and the property points listed in `docs/status.md`, part 79. Left: finding 069 (an API change), 029 (`skewtest`), 3 points of 035, 19 of 066 at q = 5e-324, the `Poisson` and `NegativeBinomial` pmf (065, 070), and the `Hypergeometric` and `DiscreteUniform` points of 052 and 072. Held: nothing is submitted until the project is finished and tested |
-| [statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch) | [115](../findings/115-statrs-ln-beta.md) (`ln_beta`), [139](../findings/139-statrs-beta.md) (`beta`), [153](../findings/153-statrs-binomial.md) (`binomial`), [084](../findings/084-statrs-logistic.md) (`logistic`), [142](../findings/142-statrs-logit-near-half.md) (`logit`), [150](../findings/150-statrs-ln-gamma-subnormal.md) (`ln_gamma` for subnormal x); part of [052](../findings/052-statrs-hypergeometric.md) (`Hypergeometric::pmf`) | statrs 0.19.1 with the patch above | Milestone 13, part 121: goes on top of 0001, whose private helpers it uses. Clears all 770 points of its six findings (340 of `ln_beta`, 27 of them finding 150's, 353, 26, 11 and 40) and 28 of 052. Patch 0003 adds the densities, and part 123 the small fixes and makes one combined patch. Held: nothing is submitted until the project is finished and tested |
-| [statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch) | [082](../findings/082-statrs-chi-squared-pdf.md) and [162](../findings/162-statrs-gamma-ln-pdf.md) (`Gamma`, `ChiSquared` and `Erlang` densities), [083](../findings/083-statrs-students-t-pdf.md) and [163](../findings/163-statrs-students-t-pdf-digits.md) (`StudentsT`), [164](../findings/164-statrs-beta-pdf.md) (`Beta`): `pdf` and `ln_pdf` | statrs 0.19.1 with the two patches above | Milestone 13, part 122: goes on top of 0002, whose `beta` and `ln_beta` it uses, and 0001, whose binomial helpers it uses. Clears all 1,795 points of its five findings (`Gamma` 197, `Erlang` 186, `ChiSquared` 192, `StudentsT` 244 and 544, `Beta` 432). Part 123 adds the small fixes and makes one combined patch. Held: nothing is submitted until the project is finished and tested |
+| [statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch](statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) | [004](../findings/004-statrs-erfc.md), [009](../findings/009-statrs-normal.md) and [039](../findings/039-statrs-log-normal.md) (`erfc` and `Normal`, `LogNormal` through it); [026](../findings/026-statrs-ttest-onesample.md), [027](../findings/027-statrs-chisquare.md) and [050](../findings/050-statrs-mannwhitneyu.md) (test p-values); [031](../findings/031-statrs-digamma.md) (`digamma`); [012](../findings/012-statrs-gamma-cdf.md), [032](../findings/032-statrs-gamma-lr-zero.md), [024](../findings/024-statrs-inverse-gamma-cdf.md) and [035](../findings/035-statrs-chi-cdf.md) (incomplete gamma and its distributions); [019](../findings/019-statrs-beta-cdf.md), [010](../findings/010-statrs-students-t.md), [021](../findings/021-statrs-fisher-snedecor-cdf.md) and [070](../findings/070-statrs-negative-binomial.md) (incomplete beta and its distributions); [013](../findings/013-statrs-gamma-inverse-cdf.md) and [066](../findings/066-statrs-poisson-inverse-cdf.md) (gamma and discrete quantiles); [020](../findings/020-statrs-beta-inverse-cdf.md), [011](../findings/011-statrs-students-t-inverse-cdf.md) and [022](../findings/022-statrs-fisher-snedecor-inverse-cdf.md) (beta, t and F quantiles); [067](../findings/067-statrs-binomial.md) (`Binomial` and `Bernoulli` cdf, `pmf` and `ln_pmf`); [115](../findings/115-statrs-ln-beta.md) (`ln_beta`), [139](../findings/139-statrs-beta.md) (`beta`), [153](../findings/153-statrs-binomial.md) (`binomial`), [084](../findings/084-statrs-logistic.md) (`logistic`), [142](../findings/142-statrs-logit-near-half.md) (`logit`), [150](../findings/150-statrs-ln-gamma-subnormal.md) (`ln_gamma` for subnormal x); part of [052](../findings/052-statrs-hypergeometric.md) (`Hypergeometric::pmf`); [082](../findings/082-statrs-chi-squared-pdf.md) and [162](../findings/162-statrs-gamma-ln-pdf.md) (`Gamma`, `ChiSquared` and `Erlang` densities), [083](../findings/083-statrs-students-t-pdf.md) and [163](../findings/163-statrs-students-t-pdf-digits.md) (`StudentsT`), [164](../findings/164-statrs-beta-pdf.md) (`Beta`): `pdf` and `ln_pdf`; [102](../findings/102-statrs-online-skewness.md) (`OnlineMoments` skewness), [118](../findings/118-statrs-geometric-mean.md) (`geometric_mean`), [137](../findings/137-statrs-multivariate-normal-ln-pdf.md) and [211](../findings/211-statrs-multivariate-normal-three-variables.md) (`MultivariateNormal` density), [212](../findings/212-statrs-students-t-variance.md) (`StudentsT` variance and standard deviation) | statrs 0.19.1 (crates.io source) | Milestones 7 and 13, parts 73 to 79 and 121 to 123: one patch in ten parts, in place of three (parts 1 to 7, 8 and 9, in git history at `508c000`; before part 79 the first was a series of six, at `07120f4`). Clears 9,516 reference points: 6,826 in parts 1 to 7 (1: 1,697; 2: 331; 3: 1,475; 4: 900; 5: 581; 6: 1,422; 7: 420), 798 in part 8 (all 770 of its six findings and 28 of 052), all 1,795 in part 9 and all 97 in part 10. Left: finding 069 (an API change), 029 (`skewtest`), 030 (`ln_gamma` at its poles and next to 1 and 2), 3 points of 035, 19 of 066 at q = 5e-324, the `Poisson` and `NegativeBinomial` pmf (065, 070), the `Hypergeometric` and `DiscreteUniform` points of 052 and 072, and the findings for parts 126 to 128. Held: nothing is submitted until the project is finished and tested |
 | [sci-rs/0001-Fix-resample-b-a-lengths-lfilter_zi-and-zscore.patch](sci-rs/0001-Fix-resample-b-a-lengths-lfilter_zi-and-zscore.patch) | [145](../findings/145-sci-rs-resample-bins.md) (`resample`), [126](../findings/126-sci-rs-lfilter-zi-length-one.md) (`lfilter_zi_dyn`, `companion_dyn`), [095](../findings/095-sci-rs-butter-ba-length.md) (`butter_dyn`, `iirfilter_dyn`), [144](../findings/144-sci-rs-sosfiltfilt-short-signal.md) (the new `try_sosfiltfilt_dyn`), [106](../findings/106-sci-rs-zscore.md) (`zscore`, `mean`, `variance`, `stdev`, `autocorr`, `rmssd`, `median`), [261](../findings/261-sci-rs-autocorr-fast32.md) (`autocorr_fast32`) | sci-rs 0.4.1 (crates.io source) | Milestone 12, parts 111, 145 and 117: one patch, in place of part 145's (in git history at `493eb25`). Clears all 247 points of findings 145, 126, 095 and 106 (110, 2, 74 and 61), and 261, which no dataset holds. For 144 it adds a function that returns an error; `sosfiltfilt_dyn` still panics at its 2 points, so that no caller breaks (`docs/status.md`, answer 16). Held: nothing is submitted until the project is finished and tested |
 | [scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch](scirs2-signal/0001-Fix-hilbert-windows-detrend-savgol-resampling-filter.patch) | [091](../findings/091-scirs2-signal-hilbert.md) (`hilbert`), [092](../findings/092-scirs2-signal-get-window.md) (`get_window`, nine windows), [247](../findings/247-scirs2-signal-window-kaiser.md) (`window::kaiser`), [127](../findings/127-scirs2-signal-detrend-constant.md) (`detrend`, `detrend_axis`), [099](../findings/099-scirs2-signal-savgol-filter.md) (`savgol_filter`, `savgol_coeffs`), [146](../findings/146-scirs2-signal-resample-poly-phase.md) and [248](../findings/248-scirs2-signal-resample-poly-cutoff.md) (`resample_poly`), [114](../findings/114-scirs2-signal-frequency-response.md) (`frequency_response`), [123](../findings/123-scirs2-signal-cheby2.md) (`cheby2`), [124](../findings/124-scirs2-signal-firwin.md) (`firwin`), [125](../findings/125-scirs2-signal-tf-to-zpk.md) (`tf_to_zpk`), [249](../findings/249-scirs2-signal-find-polynomial-roots.md) (`check_filter_stability`, `find_poles_zeros`, `minimum_phase`), [250](../findings/250-scirs2-signal-cheby1.md) (`cheby1`), [251](../findings/251-scirs2-signal-butter-bands.md) (`butter_bandpass_bandstop`), [252](../findings/252-scirs2-signal-bessel.md) (`bessel`, `bessel_bandpass_bandstop`), [253](../findings/253-scirs2-signal-kaiser-bessel-derived.md) (`kaiser_bessel_derived`), [254](../findings/254-scirs2-signal-spectral-estimates.md) (`periodogram`, `welch`, `stft`, `spectrogram`, `estimate_frequency_response`), [255](../findings/255-scirs2-signal-parallel-savgol.md) (`parallel_savgol_filter`), [256](../findings/256-scirs2-signal-resample-poly-length.md) (`resample_poly`, downsampling), [257](../findings/257-scirs2-signal-wigner-ville-frequencies.md) (the Wigner-Ville distributions), [262](../findings/262-scirs2-signal-group-delay.md) (`group_delay`); 091 also covers the spectral Wiener filters and the instantaneous amplitude and frequency | scirs2-signal 0.6.6 (crates.io source) | Milestone 12, parts 112 to 114, 143, 146 and 117: one patch, in place of part 146's (in git history at `493eb25`). Clears all 1,602 points of 091, 092, 247, 099, 146, 114, 123, 124, 125, 250, 251, 252, 253, 254 and 255 (346, 196, 26, 60, 222, 10, 168, 138, 31, 48, 32, 40, 32, 245 and 8), 249 on the points of 125, and 127's long signal, 248's large factors, 256's short filter, 257's frequencies and 262's jumps, which no dataset holds. Left: [258](../findings/258-scirs2-signal-wiener-noise-power.md), [259](../findings/259-scirs2-signal-reassigned-spectrogram.md) and [260](../findings/260-scirs2-signal-bicoherence.md), found in part 146, and leads (`docs/status.md`, "Milestone 12 in sum"). Held: nothing is submitted until the project is finished and tested |
 | [find_peaks/0001-Fix-steps-plateaus-and-the-order-of-distance-and-pro.patch](find_peaks/0001-Fix-steps-plateaus-and-the-order-of-distance-and-pro.patch) | [093](../findings/093-find-peaks-index-sets.md) (`PeakFinder::find_peaks`, `Peak::middle_position`) | find_peaks 0.1.5 (crates.io source) | Milestone 12, part 115. Clears all 14 points of 093 (7 of `find_peaks`, 7 of `argrelmax`); SciPy's `threshold` is a new method, and `with_min_difference` keeps its meaning. Held: nothing is submitted until the project is finished and tested |
@@ -53,8 +51,8 @@ still the newest one on crates.io, so no patch belongs to an old release.
 
 - The patch is against the statrs 0.19.1 crates.io source, not a git clone:
   check that it applies to the upstream tag before offering it. statrs may
-  prefer it split; the seven parts are the series in git history (part 7
-  on top), and the commit message has one section per part.
+  prefer it split; the parts are separate patches in git history (1 to 6 at `07120f4`, 1 to 7 as one, 8 and 9 at `508c000`,
+  10 at `3b1e4ba`), and the commit message has one section per part.
 - Part 1 corrects four expected values in statrs's own tests that matched
   the old errors (three `LogNormal` sf values, one Mann-Whitney exact
   p-value); the commit message says why.
@@ -77,13 +75,18 @@ still the newest one on crates.io, so no patch belongs to an old release.
   `pub(crate)` for the prefactor.
 - Parts 4 and 6 add tests and change none. statrs's own suite passes
   (814 tests in the library).
-- Patch 0002 changes no existing test and adds three (817 in the library). What users notice: other (right) values of `beta`, `ln_beta` and
+- Part 8 changes no existing test and adds three (817 in the library). What users notice: other (right) values of `beta`, `ln_beta` and
   `binomial`, and of what is made from them (`beta_inc`, the F density, the hypergeometric pmf, the Kolmogorov-Smirnov p-values);
   0 and -inf instead of NaN for `beta` and `ln_beta` with an infinite argument; and `binomial` gives +inf for some large n where it gave a wrong finite number. A call of `beta` takes 126 ns
   instead of 64, `ln_beta` 81 instead of 56, and `binomial` 10 instead of 20 at n = 20 and about 90 instead of 20 to 55 from n = 170 on. `logistic`, `logit` and `ln_gamma` take the same time to within 1 ns.
-- Patch 0003 changes no existing test and adds three (820 in the library). What users notice: other (right) values of `pdf` and `ln_pdf` for `Gamma`, `ChiSquared`, `Erlang`, `StudentsT` and `Beta`, in the last digits for ordinary
+- Part 9 changes no existing test and adds three (820 in the library). What users notice: other (right) values of `pdf` and `ln_pdf` for `Gamma`, `ChiSquared`, `Erlang`, `StudentsT` and `Beta`, in the last digits for ordinary
   parameters and altogether for large ones and far out; numbers where there were infinities, zeros and NaN; Student's t with 1e8 degrees of freedom or more is no longer replaced by the normal density. A call takes about
   1.7 to 3 times as long: `Gamma` 74 ns instead of 42, `ChiSquared` 96 instead of 59, `StudentsT` 143 instead of 46, `Beta` 164 instead of 75 (`ln_pdf` about as long as `pdf`, where it took 20 to 57).
+- Part 10 changes no existing test and adds seven (827 in the library). What users of `MultivariateNormal` notice: numbers where `ln_pdf` was infinite and `pdf` 0 or infinite (many variables, small or large variances), right digits for three strongly
+  correlated variables, and other last digits elsewhere. `pdf` and `ln_pdf` take 26 to 33 ns for 2 variables instead of about 50, 105 to 117 instead of 82 for 10, and 1.6 us instead of 2.3 for 100; making the distribution takes 50 ns more for 2 or 3 variables and less from 10 on.
+- What users of `OnlineMoments::<3>::skewness` notice: right values for data of any size and position, and `Some(NaN)` instead of `Some(0.0)` when all observations are equal, so code that relied on the 0 has to look for NaN. Each observation takes 32 ns
+  instead of 7, and the accumulator is larger (12 numbers instead of 4), also for order 2, whose time does not change. The struct has a new private field, which breaks no caller: it had one before.
+- What users of `StudentsT` notice: a finite `variance` and `std_dev` for large scales; `std_dev` can be finite where `variance` is infinite. `geometric_mean` differs in the last digits, and from the 10th digit on for a million values. Both take the same time to within 0.5 ns.
 - The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as
   for puruspe.
 
@@ -254,14 +257,14 @@ the technical detail (each method, its source, and the checks).
 
 For the owner to post if approved; the commit message in the patch carries
 the technical detail (each part, its method and source, the test changes
-and the checks). statrs may prefer one pull request per part; the seven
-sections of the commit message split cleanly.
+and the checks). statrs may prefer one pull request per part; the ten
+sections of the commit message split cleanly, each part on top of the ones before it.
 
-> **Fix wrong answers and accuracy loss in erfc, digamma, the incomplete gamma and beta functions, the quantiles, the binomial pmf and four test p-values**
+> **Fix wrong answers and accuracy loss in special functions, distributions, four test p-values and sample moments**
 >
 > Checking statrs 0.19.1 against mpmath (arbitrary precision) turned up
 > wrong answers and accuracy losses in the special functions under the
-> distributions. Examples, with the true values:
+> distributions, in some densities and in two sample statistics. Examples, with the true values:
 >
 > - `Beta::new(1e4, 0.1)` cdf at x = 1 - 1e-15 is 1.0 (true 0.9165);
 >   `StudentsT` (1 degree of freedom) cdf at -1e300 is 0 (true 3.2e-301).
@@ -278,8 +281,22 @@ sections of the commit message split cleanly.
 > - `erfc` is up to 1.0e-10 off for x from 0.5 (its interval constants
 >   were Boost's floats written as doubles), and so are the `Normal` and
 >   `LogNormal` cdf and sf; the gamma cdf is 1.2e-9 off at shape 1e6.
+> - `ln_beta(1e300, 0.5)` is 0 (true -344.8), and `beta(1.5, 1e300)` is 1
+>   (true value below the smallest double, so 0).
+> - `Gamma::new(150.0, 1.0)` has an infinite `pdf` at its mode (true
+>   0.0326); the `StudentsT` density is 0 for |x| above 1.34e154 and that
+>   of the normal distribution from 1e8 degrees of freedom on.
+> - `MultivariateNormal` has an infinite `ln_pdf` for 100 variables with a
+>   standard deviation of 0.01 (true 368.6), and one that is 1% off for 3
+>   variables with correlations of 1 - 1e-10.
+> - `OnlineSkewness` gives 0 for [0, 1e-110, 1e-109] (true 0.68) and for
+>   constant data, where the skewness is undefined.
 >
-> The patch keeps the public API. It replaces the parts that fail with
+> The patch keeps the public API. Two results change in kind: the online
+> skewness of constant data is NaN instead of 0, and `StudentsT::std_dev`
+> can be finite where the variance overflows. Some functions are slower:
+> `beta` and `ln_beta` up to 2 times, the gamma, beta and t densities 1.7
+> to 3 times, and the online skewness 4 to 5 times. It replaces the parts that fail with
 > methods from published papers and the DLMF (DiDonato and Morris 1986
 > and 1992, Temme 1979, 1987 and 1996, Loader 2000; cited in the code)
 > and keeps statrs's own code where it works. No code is copied from any
@@ -287,10 +304,12 @@ sections of the commit message split cleanly.
 >
 > On the reference datasets for these functions (mpmath, 40 to 100
 > digits), 0.19.1 is wrong or out of tolerance (1e-13 to
-> 5e-12 depending on the function) at 6,826 points that pass after the
+> 5e-12 depending on the function; 2e-10 for a normal density with
+> correlations of 1 - 1e-6) at 9,516 points that pass after the
 > patch. Random off-grid checks of each part are in the commit message
 > (for example 30,000 random beta, t and F quantiles, and 180,000 random
-> binomial probabilities, down to 1e-323, all within 2e-13 of mpmath).
+> binomial probabilities, down to 1e-323, all within 2e-13 of mpmath, and
+> 255,000 random densities, with the exceptions named there).
 > Regression tests for each fix are added in statrs's own style, and
 > statrs's test suite passes; a few expected values that matched the old
 > errors are corrected, with the reason in the commit message.
@@ -298,7 +317,9 @@ sections of the commit message split cleanly.
 > Not changed: `inverse_cdf(1.0)` of `Poisson`, `Geometric` and
 > `NegativeBinomial` returns a finite count where the true quantile is
 > infinite; fixing that needs an API change, so it is left for a separate
-> discussion.
+> discussion. `MultivariateNormal::entropy` and the density of
+> `MultivariateStudent` for finite degrees of freedom still form the
+> determinant that overflows.
 >
 > AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust

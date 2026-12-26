@@ -7,7 +7,7 @@
   of 1 instead of 0.0238; a two-sided asymptotic p-value of 7.1e-18 is
   returned as 0)
 - **Status:** approved (Claude, checklist complete, 2026-10-29). Fixed in `crates/statrs-fix` by
-  patch 0001 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+  patch 0001 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
   (Milestone 7, part 73, 2026-12-12; section "Fix"). Not submitted:
   nothing goes upstream without the owner's approval.
 - **Affected inputs:** 180 of 690 points of `reference/data/mannwhitneyu.jsonl`
@@ -127,7 +127,7 @@ one split of C(9, 3) = 84 and one of C(30, 8) = 5852925 is as extreme.
 
 ## Fix
 
-Milestone 7, part 73 (2026-12-12): patch 0001 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch)) counts P(U >= u) for the exact
+Milestone 7, part 73 (2026-12-12): patch 0001 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)) counts P(U >= u) for the exact
 p-value whichever sample is shorter (the null distribution of U is
 symmetric in the two samples), computes the asymptotic p-value as `sf(z)`
 in place of `1 - cdf(z)`, and corrects statrs's own unit test that asserted

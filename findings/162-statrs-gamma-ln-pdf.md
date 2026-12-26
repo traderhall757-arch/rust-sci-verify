@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`Gamma::pdf` for shapes above 160, through `Gamma::ln_pdf`; `ChiSquared::pdf` for df above 320 and `Erlang::pdf`, which call it)
 - **Severity:** high (silently wrong: 9.5e-6 off at shape 1e10, 100% at 1e15); below shape 1e8 only an inaccuracy of at most 5e-7
-- **Status:** approved (Claude, checklist complete, 2026-12-23). Fixed in `crates/statrs-fix` by [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch) (part 122, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
+- **Status:** approved (Claude, checklist complete, 2026-12-23). Fixed in `crates/statrs-fix` by patch 0003 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)) (part 122, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** every shape a above 160, with an error of roughly a log(a) 2^-53. Near the mean the scans below give up to 1.4e-12 for a up to 1e3, 2.2e-10 up to 1e5, 4.7e-8 up to 1e7, 4.2e-6 up to 1e9, 5e-4 up to 1e11, 7% up to 1e13 and any value above 1e14.
 
 ## Reproduction
@@ -47,7 +47,7 @@ in `reference/tests/test_functions.py`).
 
 ## Fix
 
-Part 122 (2026-12-26), [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch), the same change as for finding 082: Loader's form has no terms larger than the logarithm of the density needs, and the rounding error of `rate * x`, which the density magnifies by up to the
+Part 122 (2026-12-26), patch 0003 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)), the same change as for finding 082: Loader's form has no terms larger than the logarithm of the density needs, and the rounding error of `rate * x`, which the density magnifies by up to the
 square root of the shape, is carried along. `ln_pdf` has the same form.
 
 - **Datasets:** all 81 points of `gamma_pdf`, 94 of `chi2_pdf` and 76 of `Erlang` pass.

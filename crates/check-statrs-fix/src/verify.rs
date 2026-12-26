@@ -3653,7 +3653,7 @@ fn geometric_mean_beyond_the_grid() {
     assert_close(
         "two values",
         x.geometric_mean(),
-        5.477_225_575_051_661e148,
+        5.477_225_575_051_66e148,
         8e-14,
     );
     for x in [

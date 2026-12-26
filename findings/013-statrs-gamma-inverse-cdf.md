@@ -7,7 +7,7 @@
   quantiles down to 1e-300, wrong by factors up to 4e298; 0.2% off near
   p = 1; 2% to 8% off in the far lower tail for large shape)
 - **Status:** approved (Claude, checklist complete, 2026-10-14). Fixed in `crates/statrs-fix` by
-  patch 0005 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+  patch 0005 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
   (Milestone 7, part 77, 2026-12-13; section "Fix"). Not submitted:
   nothing goes upstream without the owner's approval.
 - **Affected inputs:** 170 of 432 points of `reference/data/gamma_ppf.jsonl`
@@ -182,7 +182,7 @@ appears.
 
 ## Fix
 
-Milestone 7, part 77 (2026-12-13): patch 0005 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+Milestone 7, part 77 (2026-12-13): patch 0005 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
 replaces the solver with `gamma_lr_inv(a, p)`, the method of the puruspe
 fix (Milestone 5, part 59) written again for statrs: a start from the
 Wilson-Hilferty approximation (A&S 26.2.17, 26.2.22) or, in the tails and

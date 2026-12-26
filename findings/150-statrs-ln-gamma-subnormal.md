@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`function::gamma::ln_gamma`, and through it `function::beta::ln_beta`)
 - **Severity:** low (tiny inaccuracy: at most 6.2e-5 relative, and only for subnormal x below about 3.8e-315)
-- **Status:** approved (Claude, checklist complete, 2026-12-15). Fixed in `crates/statrs-fix` by [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch) (part 121, 2026-12-25; section "Fix"). Held: nothing goes upstream without the owner's approval.
+- **Status:** approved (Claude, checklist complete, 2026-12-15). Fixed in `crates/statrs-fix` by patch 0002 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)) (part 121, 2026-12-25; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** subnormal x below about 3.8e-315: `ln_gamma(x)` is off by up to 6.2e-5 relative (at x = 5e-324 and 1.5e-323). Every normal x is within 3.7e-16 in the scan below. `ln_beta(a, b)` inherits the error whenever a or b is such an x: on the repository's `betaln` dataset (666 points, tolerance 2e-13) the 27 points with a = 5e-324 that would otherwise pass fail by 6.2e-5 (list `LN_BETA_SUBNORMAL` in `crates/check-statrs/src/expected.rs`).
 
 ## Reproduction
@@ -43,7 +43,7 @@ SciPy 1.18.1 is wrong too (inf), so the second opinion is a second route: ln Gam
 
 ## Fix
 
-Part 121 (2026-12-25), [fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch](../fixes/statrs/0002-Fix-ln_beta-beta-binomial-logistic-logit-and-ln_gamm.patch): for subnormal x (and 0) `ln_gamma` is -ln x, the first term of DLMF 5.7.3; the others are below 1e-307. For every other x nothing changes.
+Part 121 (2026-12-25), patch 0002 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)): for subnormal x (and 0) `ln_gamma` is -ln x, the first term of DLMF 5.7.3; the others are below 1e-307. For every other x nothing changes.
 
 - The `gammaln` dataset has no subnormal x, so 5e-324, 1e-320 and 1e-310 are in a test of the fix (`ln_gamma_logistic_logit_beyond_the_grid`). The 27 points of `betaln` pass, now through the new `ln_beta`.
 - **Off the grid:** 1,000 subnormal and 500 normal x up to 0.1 (numpy `default_rng(12111)`): worst 3.7e-16; statrs is beyond 2e-13 at 564.

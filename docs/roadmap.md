@@ -204,9 +204,9 @@ into `docs/conventions.md` as a "Checks changed" item of their own PR.
 - **122** (done): the statrs patch, densities: gamma (with chi-squared and Erlang),
   Student's t, beta (082, 083, 162, 163, 164). A third patch on top of the
   other two; all 1,795 points pass
-- **123:** the statrs patch, the small fixes: the multivariate normal density
+- **123** (done): the statrs patch, the small fixes: the multivariate normal density
   (137, 211), the variance of Student's t (212), `geometric_mean` (118),
-  `skewness` (102); then one combined patch, still held (rule 8)
+  `skewness` (102); all 97 points pass. One combined patch in ten parts, still held (rule 8)
 - **124:** the grades of findings that need extreme numbers (question 10): "medium"
   at most where only numbers beyond 1e150 or below 1e-150 are affected. The points
   still count as wrong; the grades and the gap scores change

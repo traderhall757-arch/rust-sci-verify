@@ -176,7 +176,7 @@ appears.
 
 ## Fix
 
-Milestone 7, part 75 (2026-12-13): patch 0003 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+Milestone 7, part 75 (2026-12-13): patch 0003 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
 fixes `beta_reg` (finding 019), which shows how much of `sf` is this
 finding's: in `crates/statrs-fix` all 89 `NBINOM_SF_ROUNDED` points still
 fail, and so do 52 points that statrs lists under `NBINOM_SF` (finding 019),
@@ -184,7 +184,7 @@ because with `beta_reg` fixed only the rounded 1 - p is left; the fix
 crate's list `NBINOM_SF_ROUNDED` has these 141. Part 76 is planned to take
 the complement from p.
 
-Milestone 7, part 76 (2026-12-13): patch 0004 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-erfc-incomplete-gamma-and-beta-quantiles-and-the.patch))
+Milestone 7, part 76 (2026-12-13): patch 0004 (in git history at `07120f4`; since part 79 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch))
 makes the callers give `beta_reg` x and 1 - x separately (a crate-private
 `beta_reg_xy` returns both tails, each computed directly where it is the
 smaller) and adds Temme's uniform expansion (BASYM; Temme, Special

@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`StudentsT::pdf`, `StudentsT::ln_pdf`)
 - **Severity:** high (silently wrong: `ln_pdf` is -inf where the true value is about -537, and -5e19 where it is -1.4e9; `pdf` is 0 where the true value is a normal double)
-- **Status:** approved (Claude, checklist complete, 2026-12-23); draft from the part 63 spot check (2026-12-11) until part 95 added the `t_pdf` and `t_logpdf` datasets. Fixed in `crates/statrs-fix` by [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch) (part 122, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
+- **Status:** approved (Claude, checklist complete, 2026-12-23); draft from the part 63 spot check (2026-12-11) until part 95 added the `t_pdf` and `t_logpdf` datasets. Fixed in `crates/statrs-fix` by patch 0003 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)) (part 122, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs** (d = (x - location) / scale):
   - every df below 1e8 once d^2 / df overflows: |d| >= 1.3407807929942642e154 (the square root of the largest double), or that times sqrt(df) for df below 1. `ln_pdf` is then -inf; `pdf` is 0, which is wrong where the true value is representable (df below about 1);
   - every df from 1e8 up: both return the normal density. In the body the error is about (x^4 - 2 x^2 - 1) / (4 df): 1.4e-6 at x = 5 and 3.7e-3 at x = 35 for df = 1e8, below the tolerance only from df of about 1e16. In the far tail, where t falls like a power of x, `ln_pdf` has nothing to do with the true value.
@@ -58,7 +58,7 @@ df = 1 to 4 the closed forms, both tested at |x| up to 1e200 and more.
 
 ## Fix
 
-Part 122 (2026-12-26), [fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch](../fixes/statrs/0003-Fix-the-gamma-chi-squared-Erlang-Student-s-t-and-bet.patch): `pdf` and `ln_pdf` are `c exp(-e) / scale` with c = 1 / (sqrt(v) B(v / 2, 1 / 2)) from the patched `beta` (DLMF 5.12.1) and e = (v + 1) / 2 ln_1p(k^2 / v). Where k^2 leaves the range of `f64`
+Part 122 (2026-12-26), patch 0003 (in git history at `508c000`; since part 123 part of [the combined patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch)): `pdf` and `ln_pdf` are `c exp(-e) / scale` with c = 1 / (sqrt(v) B(v / 2, 1 / 2)) from the patched `beta` (DLMF 5.12.1) and e = (v + 1) / 2 ln_1p(k^2 / v). Where k^2 leaves the range of `f64`
 the quotient comes from k / sqrt(v), or its logarithm from ln|k| and ln v. The normal density is used for infinite degrees of freedom only.
 
 - **Datasets** ([reports/statrs-fix-0.1.0.md](../reports/statrs-fix-0.1.0.md)): all 141 points of `t_pdf` and 410 of `t_logpdf` pass, and so do those of finding 163. Worst errors 7.1e-14 and 1.3e-15.
