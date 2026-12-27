@@ -41,6 +41,14 @@ At (2, 0) the density e^(-x/2) / 2 is 1/2. Where SciPy 1.18.1 is also wrong, the
 opinion is the direct product with mpmath's gamma function at 80 digits, tested at every grid
 point.
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fourth scirs2-stats patch](../fixes/scirs2-stats/0004-Fix-the-beta-chi-square-and-Student-s-t-densities-ta.patch), held, not submitted (rule 8). `pdf` is half the density of the gamma distribution,
+from scirs2-core's `standard_density`, with its limit at 0. Fixed in full: checked as `scirs2_stats_fix::distributions::chi_square::ChiSquare::pdf` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 1,032 points of `chi2_pdf` pass (95 failed),
+worst 7.3e-14 (tolerance 2e-13). The release's own test `test_chi_square_pdf` expected the density 0 at x = 0 for two degrees of freedom, although its comment says 1/2; the patch corrects it.
+
+Off-grid (scratch scan, seed 13022): 1,000 densities with 0.01 to 1e5 degrees of freedom and x down to 1e-320: the release is wrong at 39, the fix at none (worst 1.1e-13).
+
 ## Notes
 
 - Root cause: `src/distributions/chi_square.rs` returns 0 for every `x_std <= 0`, 0 itself included
@@ -54,4 +62,4 @@ point.
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance and the repository's error metric): seed 9510, df = 10^U(-1, 6), x within 8 standard deviations: 671 of 1,500
   fail, none with df below 270, none by more than 1e-6. Seed 9516, df = 10^U(6, 16), within 5: all
   600 fail, 398 by more than 1e-6, worst a factor of 2e12.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

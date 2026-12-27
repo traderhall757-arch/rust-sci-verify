@@ -44,6 +44,14 @@ StudentT(df=5e-1).pdf(1e155) = 0e0
 
 Where SciPy 1.18.1 is also wrong, the second opinion is the second mpmath route of finding 083.
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fourth scirs2-stats patch](../fixes/scirs2-stats/0004-Fix-the-beta-chi-square-and-Student-s-t-densities-ta.patch), held, not submitted (rule 8). `pdf` takes Gamma((n + 1) / 2) / Gamma(n / 2) from the
+series of the ratio (DLMF 5.11.14) after a recurrence up to 15, and (1 + t^2 / n)^(-(n + 1) / 2) from `ln_1p` with the rounding errors of its argument and of n + 1 put back. Infinitely many degrees of freedom are
+the normal distribution. Fixed in full: checked as `scirs2_stats_fix::distributions::student_t::StudentT::pdf` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 1,470 points of `t_pdf` pass (292 failed), worst 7.0e-14 (tolerance 2e-13).
+
+Off-grid (scratch scan, seed 13022): 500 densities above 1e-290 with n from 1e-5 to 1e10 and t up to 1e20: the release is wrong at 95, the fix at none (worst 4.9e-14).
+
 ## Notes
 
 - Root cause: `src/distributions/student_t.rs:142-146` subtracts `ln_gamma(df / 2)` from
@@ -55,4 +63,4 @@ Where SciPy 1.18.1 is also wrong, the second opinion is the second mpmath route 
   from the overflow); list `T_PDF` in `crates/check-scirs2-stats/src/expected.rs`.
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance and the repository's error metric): seed 9509, df = 10^U(-1, 20), x U(-38, 38): 1,203 of 1,500 fail, 750 by more
   than 1e-6; none with df below 100; the worst is a factor of 4.4e47 (df = 1.5e16, x = -24.3).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

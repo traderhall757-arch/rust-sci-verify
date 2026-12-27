@@ -19,6 +19,12 @@
 //!    [`tests::nonparametric`] and [`nonparametric`] share one normal approximation, with ties, zeros
 //!    and the correction in the right direction; [`tests::anova::tukey_hsd`] integrates the
 //!    studentized range distribution.
+//! 4. The distributions (findings 165 to 168, 200 to 202, 209, 210, 246 and 310). The densities, tails and
+//!    quantiles of [`distributions::beta`] come from the private module `incomplete_beta`, those of
+//!    [`distributions::gamma`] and [`distributions::chi_square`] from scirs2-core through the private module
+//!    `incomplete_gamma`; [`distributions::student_t`] has a new density and the normal distribution as its
+//!    limit; [`distributions::multivariate::normal`] keeps the logarithm of the determinant; the default
+//!    quantiles in [`traits`] search down to neighbouring numbers.
 //!
 //! The module paths follow scirs2-stats's, and each file here has the path of the
 //! upstream file its items come from. The error and result types and `Window` are scirs2-stats's own.
@@ -33,7 +39,9 @@
 //! Dot2); DLMF 8.17.20 and 5.11.14, and DiDonato and Morris, ACM Trans. Math. Softw. 18 (1992) 360-373,
 //! section 9 (the incomplete beta function for `b = 1/2`); Kendall, Rank Correlation Methods,
 //! chapter 4 (the variance with ties); Lehmann, Nonparametrics, 1975, and Cureton, J. Amer. Statist.
-//! Assoc. 62 (1967) 1068-1069 (the variances of the rank sums); the definition of the studentized range.
+//! Assoc. 62 (1967) 1068-1069 (the variances of the rank sums); the definition of the studentized range; DLMF
+//! 8.17.22 (the continued fraction of the incomplete beta function), 8.7.1 and 8.9.2 (the incomplete
+//! gamma function); Takahasi and Mori, Publ. RIMS 9 (1974) 721-741 (the double-exponential change of variables).
 //!
 //! **Verified accuracy** (`reports/scirs2-stats-fix-0.1.0.md`, every point of every dataset
 //! right). The errors relative to max(|value|, scale), with the scale of the dataset's header, are at most
@@ -49,14 +57,22 @@
 //! - 1.5e-14 for `ttest_ind` on `ttest_ind`, `ttest_ind_offset` and `ttest_ind_constant`, 3.2e-14 for
 //!   `ttest_ind_from_stats` on `ttest_ind`, 6.9e-14 for `ttest_1samp` and `ttest_rel` on `ttest_1samp`;
 //! - 2.4e-15 for the rank tests on `wilcoxon` and `mannwhitneyu`;
-//! - 3.0e-14 for `tukey_hsd` on `studentized_range_sf` and 1.2e-13 for `one_way_anova` on `f_oneway`.
+//! - 3.0e-14 for `tukey_hsd` on `studentized_range_sf` and 1.2e-13 for `one_way_anova` on `f_oneway`;
+//! - 7.3e-14 for the densities on `t_pdf`, `gamma_pdf` and `chi2_pdf`, and 3.6e-14 on `beta_pdf`;
+//! - 4.7e-14 for the tails on `beta_cdf` and `beta_sf`, and 2.6e-15 on `gamma_cdf` and `gamma_sf`;
+//! - 4.0e-14 for the quantiles on `gamma_ppf`, `gamma_isf` and `chi2_isf`, 1.3e-13 on `betaincinv` and 8.1e-15 on
+//!   `beta_isf`; 7.4e-16 for the default quantiles on `rv_continuous_ppf`;
+//! - 1.9e-15 for `MultivariateNormal` on `multivariate_normal_logpdf` and 9.7e-12 on
+//!   `multivariate_normal_logpdf_near`.
 //!
 //! Off the grid: the section "Fix" of each finding. Student's t is within 1.9e-13 for up to 1e9
 //! degrees of freedom and tails down to 1e-290. Speed: `linregress` and the p-value of
 //! `pearsonr` cost more than in the release (19 instead of 1.8 microseconds for 1,000 pairs, and 19
 //! instead of 12); `kendalltau` and `pearson_r` cost less from 100 pairs up, and Student's t always. The
 //! tests take 0.7 to 3 times as long as in the release, but for `tukey_hsd`: about 0.1 ms for each pair
-//! of groups.
+//! of groups. The densities take up to 5 times as long (at most 0.3 microseconds), the tails of the beta distribution 2 to
+//! 6 times and its quantiles 0.3 to 0.7 times; a quantile of the chi-square distribution takes 1 to 4 microseconds
+//! instead of 0.07.
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
@@ -74,9 +90,17 @@ pub mod contingency;
 pub mod correlation;
 /// The distributions of scirs2-stats.
 pub mod distributions {
+    pub mod beta;
     pub mod chi_square;
+    pub mod gamma;
+    /// The multivariate distributions.
+    pub mod multivariate {
+        pub mod normal;
+    }
     pub mod student_t;
 }
+mod incomplete_beta;
+mod incomplete_gamma;
 pub mod nonparametric;
 /// The regressions of scirs2-stats.
 pub mod regression {
@@ -84,6 +108,7 @@ pub mod regression {
 }
 pub mod spectral_density;
 pub mod tests;
+pub mod traits;
 
 // The paths by which the copies name what the patches leave as it is.
 use scirs2_stats::{error, error_standardization};

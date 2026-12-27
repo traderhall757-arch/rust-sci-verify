@@ -41,6 +41,14 @@ Output:
 
 SciPy is wrong at the first four rows, so the second opinion is `mpmath.gammainc(a, x, inf, regularized=True)`: at the true value it equals q to 80 digits.
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fourth scirs2-stats patch](../fixes/scirs2-stats/0004-Fix-the-beta-chi-square-and-Student-s-t-densities-ta.patch), held, not submitted (rule 8). For scirs2-stats only: below a tail of 1e-290
+`src/incomplete_gamma.rs` adds two steps of Newton's method with the logarithm of the tail, which keeps its digits. Fixed there in full: checked as `scirs2_stats_fix::distributions::gamma::Gamma::isf` and `ppf` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 368 points of `gamma_isf` (27 failed) and
+all 432 of `gamma_ppf` (6 failed) pass, worst 4.0e-14 (tolerance 2e-13). scirs2-special's `gammainccinv` calls the shared routine directly and is unchanged (Milestone 14, part 131).
+
+Off-grid (scratch scan, seed 13022): 500 subnormal probabilities with shapes from 0.1 to 1e4: the release is wrong at 226 (`isf`) and 125 (`ppf`), the fix at none (worst 9.7e-14).
+
 ## Notes
 
 - Root cause: `scirs2-core` 0.6.6, `src/numeric/gammainc.rs:1330` (`standard_quantile`): the Newton residual is ln(tail / target) with the tail Q(a, z) as a double, which has few significant bits when it is subnormal. The logarithm of the tail is available without forming it (`ln_gamma_prefix`) and would keep them: a plain double evaluation in the tests does so and meets the tolerance at every subnormal q.
@@ -50,4 +58,4 @@ SciPy is wrong at the first four rows, so the second opinion is `mpmath.gammainc
 - Gap-map row `scipy.stats.gamma.isf`; not listed there as matches, checked because the crates are already in the build.
 - **`Gamma::ppf`** (scirs2-stats; checked in part 102): the same at a subnormal p: on `gamma_ppf` 6 of 432 points fail, all at p = 5e-324; list `GAMMA_PPF`. Shape 1000: 218.1332537448426, where mpmath gives 218.26424714135766 (its forward
   check through `mpmath.gammainc` returns p) and SciPy 218.2643501534942 (also wrong). Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10219, 400 points with a normal p: none; seed 10220, 150 with a subnormal p: 54, worst 4.4e-5.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

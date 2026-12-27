@@ -46,6 +46,14 @@ Output:
 
 Printed tables give 18.307 for 10 degrees of freedom at 5%.
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fourth scirs2-stats patch](../fixes/scirs2-stats/0004-Fix-the-beta-chi-square-and-Student-s-t-densities-ta.patch), held, not submitted (rule 8). `ppf` and a new `isf` are twice the quantile of the gamma
+distribution, from scirs2-core's `standard_quantile`, each from the tail that is given. Fixed in full: checked as `scirs2_stats_fix::distributions::chi_square::ChiSquare` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 345 points of `chi2_isf` (304 failed) and all 432 of
+`gamma_ppf` at twice the shape (381 failed) pass, worst 4.0e-14 (tolerance 2e-13). A quantile takes 1 to 4 microseconds; the approximation took 0.07.
+
+Off-grid (scratch scan, seed 13022): 500 probabilities from 1e-300 to 1 with 0.1 to 1e5 degrees of freedom, each for `ppf` and for `isf`: the release is wrong at 483 and 500, the fix at none (worst 8.4e-15).
+
 ## Notes
 
 - Root cause: `src/distributions/chi_square.rs`, `ContinuousDistribution::ppf`: "Wilson-Hilferty transformation". The approximation is df (1 - 2/(9 df) + z sqrt(2/(9 df)))^3 (Wilson and Hilferty, 1931); the code computes df (1 - 2/(9 df)) (1 + (2/9) z / sqrt(df))^3, with 2/9 where its square root 0.471 belongs and the first factor outside the cube. Even written correctly it would only be an approximation; nothing refines it against the cdf. df = 2 uses the exact logarithm; df = 1 and 5 return table constants for q near 0.05 and 0.01.
@@ -57,4 +65,4 @@ Printed tables give 18.307 for 10 degrees of freedom at 5%.
 - Gap-map row `scipy.stats.chi2.isf`; not listed there as a match, checked because the crate is already in the build.
 - **`ChiSquare::ppf`** itself (checked in part 102): on `gamma_ppf`, read as chi-squared with df = 2a, 381 of 432 points fail; list `CHI2_PPF`. At 10 degrees of freedom and p = 0.95 it gives 13.575389048876506 instead of 18.307038053275143, at 5 and
   p = 0.5 4.777777777777778 instead of 4.351460191095527, and at 1 and p = 1e-300 a negative quantile, -294.27592665551924. Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10219, 400 points with a normal p: all fail. Gap-map row `scipy.stats.chi2.ppf`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

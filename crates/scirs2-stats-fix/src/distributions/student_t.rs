@@ -1,14 +1,15 @@
-//! `scirs2_stats::distributions::student_t` with the fix: construction, `cdf` and `sf`.
+//! `scirs2_stats::distributions::student_t` with the fix: everything but the quantiles and the draws.
 
 use crate::error::{StatsError, StatsResult};
+use crate::traits::Distribution as ScirsDist;
 use scirs2_core::numeric::erf::erfc;
 use scirs2_core::numeric::{Float, NumCast};
 use scirs2_core::random::StudentT as RandStudentT;
 use std::f64::consts::{FRAC_1_PI, FRAC_2_SQRT_PI};
 
 /// Helper to convert f64 constants to generic Float type
-#[rustfmt::skip]
 #[inline(always)]
+#[rustfmt::skip]
 fn const_f64<F: Float + NumCast>(value: f64) -> F {
     F::from(value).expect("Failed to convert constant to target float type")
 }
@@ -44,6 +45,7 @@ fn gamma_ratio(a: f64) -> f64 {
 pub(crate) fn upper_tail(t: f64, df: f64) -> f64 {
     // The quotient has fewer roundings than the square of w. Where the square of t is infinite, w is
     // above 1e150, which needs no square, or the tail is 0.
+    let df = df.min(NORMAL_DF);
     upper_tail_at(t / df.sqrt(), t * t / df, df)
 }
 
@@ -169,6 +171,45 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
         }
     }
 
+    /// Calculate the probability density function (PDF) at a given point
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - The point at which to evaluate the PDF
+    ///
+    /// # Returns
+    ///
+    /// * The value of the PDF at the given point
+    #[inline]
+    pub fn pdf(&self, x: F) -> F {
+        // Standardize the variable
+        let x_std = (x - self.loc) / self.scale;
+
+        let x_f64: f64 = match NumCast::from(x_std) {
+            Some(value) => value,
+            None => return F::nan(),
+        };
+        let df_f64: f64 = match NumCast::from(self.df) {
+            Some(value) => value,
+            None => return F::nan(),
+        };
+        let scale_f64: f64 = match NumCast::from(self.scale) {
+            Some(value) => value,
+            None => return F::nan(),
+        };
+
+        if x_f64.is_nan() || df_f64.is_nan() {
+            return F::nan();
+        }
+
+        // The density vanishes in the tails.
+        if x_f64.is_infinite() {
+            return F::zero();
+        }
+
+        F::from(density(x_f64, df_f64) / scale_f64).unwrap_or_else(F::nan)
+    }
+
     /// Calculate the cumulative distribution function (CDF) at a given point
     ///
     /// Uses the regularized incomplete beta function for accuracy matching scipy.
@@ -180,7 +221,6 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
     /// # Returns
     ///
     /// * The value of the CDF at the given point
-    ///
     #[inline]
     pub fn cdf(&self, x: F) -> F {
         // Standardize the variable
@@ -232,5 +272,75 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
         let tail = upper_tail(t.abs(), df);
         let sf = if t <= 0.0 { 1.0 - tail } else { tail };
         F::from(sf).unwrap_or_else(F::nan)
+    }
+}
+
+/// The density of Student's t with `df > 0` degrees of freedom at `t`,
+/// `Gamma(a + 1/2) / (Gamma(a) sqrt(2 a pi)) (1 + t^2 / df)^-(a + 1/2)` with `a = df / 2`.
+///
+/// The ratio of the gamma functions comes from [`gamma_ratio`], after raising `a` to 15 or more with
+/// `Gamma(a + 1) = a Gamma(a)`, and not from the difference of two logarithms, which loses more digits
+/// the larger `df` is. The exponent multiplies the rounding errors of `t^2`, `t^2 / df` and `df + 1`, so
+/// they are put back.
+#[rustfmt::skip]
+fn density(t: f64, df: f64) -> f64 {
+    let df = df.min(NORMAL_DF);
+    let (mut a, mut ratio) = (0.5 * df, 1.0);
+    while a < 15.0 {
+        ratio *= a / (a + 0.5);
+        a += 1.0;
+    }
+    let factor = ratio * gamma_ratio(a) * ((a - 0.25) / df).sqrt() * FRAC_1_PI.sqrt();
+
+    let square = t * t;
+    let (log, log_error) = if square < 1e300 {
+        let u = square / df;
+        let error = ((-u).mul_add(df, square) + t.mul_add(t, -square)) / df;
+        (u.ln_1p(), error / (1.0 + u))
+    } else {
+        // 1 is negligible, or the density is 0.
+        (2.0 * t.abs().ln() - df.ln(), 0.0)
+    };
+    let power = 0.5 * (df + 1.0);
+    // The rounding error of df + 1 (Knuth's two-sum).
+    let part = 2.0 * power - df;
+    let power_error = 0.5 * ((df - (2.0 * power - part)) + (1.0 - part));
+    let exponent = power * log;
+    let error = power.mul_add(log, -exponent) + power * log_error + power_error * log;
+    factor * (-exponent).exp() * (1.0 - error)
+}
+
+/// From here on Student's t is the normal distribution, to far more digits than a double has. Infinitely
+/// many degrees of freedom are taken for this number.
+#[rustfmt::skip]
+const NORMAL_DF: f64 = 1e100;
+
+#[rustfmt::skip]
+impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ScirsDist<F> for StudentT<F> {
+    fn mean(&self) -> F {
+        // Mean is 0 for df > 1, undefined for df <= 1
+        if self.df <= F::one() {
+            F::nan()
+        } else {
+            self.loc
+        }
+    }
+
+    fn var(&self) -> F {
+        // Variance is df/(df-2) * scale^2 for df > 2
+        // Undefined for df <= 2
+        if self.df <= const_f64::<F>(2.0) {
+            F::nan()
+        } else if self.df.is_infinite() {
+            // The normal distribution
+            self.scale * self.scale
+        } else {
+            self.df / (self.df - const_f64::<F>(2.0)) * self.scale * self.scale
+        }
+    }
+
+    fn std(&self) -> F {
+        // Standard deviation is sqrt(var)
+        self.var().sqrt()
     }
 }
