@@ -134,21 +134,13 @@ impl<F: Float + NumCast + Debug + std::fmt::Display> Beta<F> {
         // Adjust for location and scale
         let x_adj = (x - self.loc) / self.scale;
 
-        // If x is less than loc, CDF is 0
-        if x_adj < F::zero() {
+        // If x is not greater than loc, CDF is 0
+        if x_adj <= F::zero() {
             return F::zero();
         }
 
-        // If x is greater than loc+scale, CDF is 1
-        if x_adj > F::one() {
-            return F::one();
-        }
-
-        // Special case for x=0 or x=1
-        if x_adj == F::zero() {
-            return F::zero();
-        }
-        if x_adj == F::one() {
+        // If x is not less than loc+scale, CDF is 1
+        if x_adj >= F::one() {
             return F::one();
         }
 

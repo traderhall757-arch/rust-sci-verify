@@ -92,10 +92,10 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ChiSquare<F
         // Half the density of the gamma distribution with shape df / 2 at x / 2. Where half of x can be
         // rounded, the density is a pure power, and is taken at x.
         let shape = 0.5 * df;
-        let value = if x_std > 0.0 && x_std < 1e-290 {
-            density(shape, x_std) * 0.5f64.powf(shape)
-        } else {
+        let value = if x_std <= 0.0 || x_std >= 1e-290 {
             0.5 * density(shape, 0.5 * x_std)
+        } else {
+            density(shape, x_std) * 0.5f64.powf(shape)
         };
         F::from(value / scale).unwrap_or_else(F::nan)
     }
@@ -142,7 +142,7 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ChiSquare<F
             return F::nan();
         };
         // P(X > x) = Q(df/2, x/2), the regularized upper incomplete gamma; 1 for x <= 0.
-        let x_std = if x_std < 0.0 { 0.0 } else { x_std };
+        let x_std = if x_std <= 0.0 { 0.0 } else { x_std };
         F::from(tails(0.5 * df, 0.5 * x_std).1).unwrap_or_else(F::nan)
     }
 

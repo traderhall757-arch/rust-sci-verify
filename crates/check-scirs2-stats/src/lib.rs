@@ -5,6 +5,7 @@
 //! `reports/scirs2-stats-fix-<version>.md`.
 
 #[cfg(test)]
+mod clock;
 mod correlation_copies;
 #[cfg(test)]
 mod expected;

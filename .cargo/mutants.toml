@@ -995,6 +995,18 @@ exclude_re = [
   # Leaves out values beyond the edge, where the kernel itself is 0.
   # reason: equivalent, more terms of 0.
   'crates/scirs2-stats-fix/src/kde\.rs:227:\d+: replace && with \|\| in KDE2D::evaluate$',
+  # Patch 0004 (part 130). Only the scale of the substitution in the integral: the sum runs outwards from
+  # there until its terms are negligible, and the trapezoidal rule converges for every scale that starts it.
+  # reason: equivalent up to the last digits, only a few more or fewer terms.
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:215:(31: replace \* with [+/]|45: replace \* with \+) in integral$',
+  # Only where Newton's method starts. Its function is concave, so it converges from every start, and the end of
+  # the iteration does not depend on it.
+  # reason: equivalent up to the last digits, only a few more or fewer steps.
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:435:(36: replace / with [%*]|48: replace \* with \+) in lower_quantile$',
+  # reason: equivalent, as for the entry above.
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:438:25: replace >= with < in lower_quantile$',
+  # reason: equivalent, as for the entry above.
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:(441|443):(25: replace - with \+|28: delete -) in lower_quantile$',
   # Patch 0006 (part 130). A time without a death adds 0 to all three sums, and there is always somebody at risk.
   # reason: equivalent, the terms of such a time are 0.
   'crates/scirs2-stats-fix/src/survival/(legacy\.rs:92|mod\.rs:97):\d+: replace (&& with \|\||> with >=) in (LogRankTest::compare_two_groups|KaplanMeier::log_rank_test)$',
@@ -1007,9 +1019,6 @@ exclude_re = [
   # Where the F distribution is taken at a scaled x; both are right around 1e-290.
   # reason: equivalent, two forms of one function.
   'crates/scirs2-stats-fix/src/distributions/f\.rs:(257|260|271|275):\d+: replace < with <= in (density|standard_tails)$',
-  # Where a quotient of odds is replaced by its logarithm; both are right around 1e-290.
-  # reason: equivalent, two forms of one function.
-  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:(332|341):\d+: replace > with >= in Quantile::(odds_times|root_of_odds)$',
   # Patch 0007 (part 130). `pearson_r_simd_enhanced` and `pearson_r` are one function by two names now.
   # reason: equivalent, the same value either way.
   'crates/scirs2-stats-fix/src/correlation_parallel_enhanced\.rs:86:\d+: replace match guard config\.use_simd with (true|false) in corrcoef_parallel_enhanced$',

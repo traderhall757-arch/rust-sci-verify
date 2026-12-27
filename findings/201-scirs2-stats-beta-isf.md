@@ -48,7 +48,7 @@ Milestone 14, part 130 (2026-12-27): [the fourth scirs2-stats patch](../fixes/sc
 method in ln(x / (1 - x)) from the given tail, and the power law of the density for the smallest answers. Fixed in full: checked as `scirs2_stats_fix::distributions::beta::Beta` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 1,127 points of `beta_isf` (680 failed) and all
 1,620 of `betaincinv` (1,287 failed) pass, worst 1.3e-13 (tolerance 2e-13). The quantiles take 0.3 to 0.7 times as long as before.
 
-Off-grid (scratch scan, seed 13022): 500 probabilities from 1e-300 to 1 with shapes from 0.03 to 1e4, each for `ppf` and for `isf`: the release is wrong at 417 and 352, the fix at none (worst 2.7e-14).
+Off-grid (scratch scan, seed 13022): 500 probabilities from 1e-300 to 1 with shapes from 0.03 to 1e4, each for `ppf` and for `isf`: the release is wrong at 417 and 352, the fix at none (worst 2.7e-14). With one shape up to 1e150 (`hard_arguments` in `crates/check-scirs2-stats/src/fix_distributions.rs`) it is right too; with both above 1e17 it loses digits next to the mean, like the tails.
 
 ## Notes
 

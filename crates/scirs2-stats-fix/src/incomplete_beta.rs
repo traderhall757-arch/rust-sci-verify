@@ -10,7 +10,9 @@ use scirs2_core::numeric::gammainc::{gamma_prefix, ln_gamma_prefix, standard_den
 /// with `G(a, z) = z^a e^-z / Gamma(a)` and the gamma density `D(a, z) = G(a, z) / z`: the
 /// powers of `c` and the exponentials cancel. scirs2-core forms `G` from a logarithm in twice the working
 /// precision. `G(a, z)` multiplies a relative error of `z` by `a - z`, so the effect of the
-/// rounding errors of `c x`, `c y`, and of the larger one of `x` and `y`, is put back.
+/// rounding errors of `c x`, `c y`, and of the larger one of `x` and `y`, is put back. The square of that effect
+/// is not: next to the mean it costs a part in 1e11 for two shapes of 1e18 and all digits for two of 1e30. One
+/// large shape alone costs nothing.
 #[rustfmt::skip]
 struct Arguments {
     x: f64,
@@ -59,10 +61,15 @@ fn power_terms(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
     (value * (1.0 + z.correction), ln + z.correction)
 }
 
-/// Below `SMALL` the density is a pure power of `x`, and is taken at `x * LIFT`, where all products
-/// are normal numbers.
+/// Below `SMALL` the density and the tail are taken at `x * LIFT`, where all products are normal numbers. They are
+/// pure powers of `x` there for `b` up to `LARGE`; for larger `b` they depend on `b x` alone, up to a
+/// factor `b` in the density, so `b` is divided by `LIFT`.
 #[rustfmt::skip]
 const SMALL: f64 = 1e-290;
+
+/// See [`SMALL`].
+#[rustfmt::skip]
+const LARGE: f64 = 1e150;
 
 /// 2^200
 #[rustfmt::skip]
@@ -87,22 +94,24 @@ pub(crate) fn density(a: f64, b: f64, x: f64, y: f64) -> f64 {
     if y == 0.0 {
         return at_end(b, a);
     }
-    if x < SMALL {
-        return density(a, b, x * LIFT, y) * LIFT.powf(1.0 - a);
-    }
-    if y < SMALL {
-        return density(b, a, y, x);
+    if x <= SMALL {
+        return if b <= LARGE {
+            density(a, b, x * LIFT, y) * LIFT.powf(1.0 - a)
+        } else {
+            density(a, b / LIFT, x * LIFT, y) * LIFT
+        };
     }
     let Some(z) = Arguments::new(a, b, x, y) else {
         return 0.0;
     };
     let c = a + b;
     let (near, far) = (standard_density(a, z.x), standard_density(b, z.y));
-    if near.min(far) < SMALL {
+    if near.min(far) <= SMALL {
         // One factor may have lost its digits where the density has not.
         return (power_terms(a, b, x, y).1 - (x.ln() + y.ln())).exp();
     }
-    c * (near / standard_density(c, c)) * far * (1.0 + z.correction)
+    // In this order nothing overflows before the density does.
+    near * (far / standard_density(c, c)) * c * (1.0 + z.correction)
 }
 
 /// The density of the logarithm of the odds, `x^a y^b / B(a, b)`, for `a, b > 0` and `0 < x < 1`, `y = 1 - x`.
@@ -120,7 +129,7 @@ pub(crate) fn density_by_odds(a: f64, b: f64, x: f64, y: f64) -> f64 {
 /// `t - ln(1 + t)` for `t >= 0`.
 #[rustfmt::skip]
 fn log_deficit(t: f64) -> f64 {
-    if t > 1.0 {
+    if t >= 1.0 {
         return t - t.ln_1p();
     }
     // ln(1 + t) = 2 artanh(v) with v = t / (2 + t) <= 1/3 (DLMF 4.6.4).
@@ -135,12 +144,10 @@ fn log_deficit(t: f64) -> f64 {
     t * v - rest
 }
 
-/// `u - (1 - exp(-u))` for `u >= 0`.
+/// `u - (1 - exp(-u))` for `0 <= u <= 1`. [`integral`] asks for no more: it takes over only from about 100
+/// for the larger shape, where the integrand is negligible long before.
 #[rustfmt::skip]
 fn exponential_deficit(u: f64) -> f64 {
-    if u > 1.0 {
-        return u + (-u).exp_m1();
-    }
     let mut term = u;
     let mut sum = 0.0;
     for k in 2..20 {
@@ -175,7 +182,7 @@ fn continued_fraction(a: f64, b: f64, x: f64) -> Option<f64> {
         let change = c * d;
         f *= change;
         if (change - 1.0).abs() <= f64::EPSILON {
-            return (f > 0.01).then(|| 1.0 / (a * f));
+            return (f >= 0.01).then(|| 1.0 / (a * f));
         }
     }
     None
@@ -193,7 +200,7 @@ fn nonzero(v: f64, tiny: f64) -> f64 {
 /// `I_x(a, b) / (x^a y^b / B(a, b))` for `x` up to about the mean, given `below = a - (a + b) x`.
 ///
 /// With `t = x e^-u` in the integral of `t^(a-1) (1 - t)^(b-1)` it is `1 / y` times the integral over `u` from 0 to
-/// infinity of `exp(-a u) (1 + r)^(b-1)`, `r = (x / y) (1 - e^-u)`. For `b > 1` the exponent is written as
+/// infinity of `exp(-a u) (1 + r)^(b-1)`, `r = (x / y) (1 - e^-u)`. For `b >= 1` the exponent is written as
 ///
 /// `-((below + x) / y) u - (b - 1) ((x / y) (u - 1 + e^-u) + r - ln(1 + r))`,
 ///
@@ -204,7 +211,7 @@ fn nonzero(v: f64, tiny: f64) -> f64 {
 fn integral(a: f64, b: f64, x: f64, y: f64, below: f64) -> f64 {
     let (odds, excess) = (x / y, b - 1.0);
     let slope = (below + x).max(0.0) / y;
-    let width = if excess > 0.0 {
+    let width = if excess >= 0.0 {
         2.0 / (slope + (slope * slope + 2.0 * excess * odds / y).sqrt())
     } else {
         1.0 / a
@@ -213,7 +220,7 @@ fn integral(a: f64, b: f64, x: f64, y: f64, below: f64) -> f64 {
         let decay = (-t).exp();
         let u = width * (t - decay).exp();
         let r = -odds * (-u).exp_m1();
-        let exponent = if excess > 0.0 {
+        let exponent = if excess >= 0.0 {
             slope * u + excess * (odds * exponential_deficit(u) + log_deficit(r))
         } else {
             a * u - excess * r.ln_1p()
@@ -256,16 +263,26 @@ fn below_mean(a: f64, b: f64, x: f64, y: f64) -> f64 {
     }
 }
 
+/// Where `y` is smaller, [`continued_fraction`] loses digits.
+#[rustfmt::skip]
+const NEAR: f64 = 1e-3;
+
 /// The lower tail for `x` up to about the mean, as a multiple of `x^a y^b / B(a, b)`.
 #[rustfmt::skip]
 fn lower_ratio(a: f64, b: f64, x: f64, y: f64, below: f64) -> f64 {
-    continued_fraction(a, b, x).unwrap_or_else(|| integral(a, b, x, y, below))
+    // Next to 1, `x` alone does not tell how near it is.
+    let fraction = if y >= NEAR {
+        continued_fraction(a, b, x)
+    } else {
+        None
+    };
+    fraction.unwrap_or_else(|| integral(a, b, x, y, below))
 }
 
 /// `I_x(a, b)` and `1 - I_x(a, b)` for `a, b > 0` and `0 <= x <= 1`, `y = 1 - x`.
 #[rustfmt::skip]
 pub(crate) fn tails(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
-    if (a + b + x + y).is_nan() {
+    if [a, b, x, y].iter().any(|v| v.is_nan()) {
         return (f64::NAN, f64::NAN);
     }
     if x <= 0.0 {
@@ -274,11 +291,15 @@ pub(crate) fn tails(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
     if y <= 0.0 {
         return (1.0, 0.0);
     }
-    if x < SMALL {
-        let lower = tails(a, b, x * LIFT, y).0 * LIFT.powf(-a);
-        return (lower, 1.0 - lower);
+    if x <= SMALL {
+        return if b <= LARGE {
+            let lower = tails(a, b, x * LIFT, y).0 * LIFT.powf(-a);
+            (lower, 1.0 - lower)
+        } else {
+            tails(a, b / LIFT, x * LIFT, y)
+        };
     }
-    if y < SMALL {
+    if y <= SMALL {
         let (upper, lower) = tails(b, a, y, x);
         return (lower, upper);
     }
@@ -329,7 +350,7 @@ impl Quantile {
     /// `factor * x / y`, also where `x` or `y` has no digits.
     pub(crate) fn odds_times(self, factor: f64) -> f64 {
         let odds = factor * (self.x / self.y);
-        if self.x > SMALL && self.y > SMALL && odds.is_normal() {
+        if self.x >= SMALL && self.y >= SMALL && odds.is_normal() {
             odds
         } else {
             (self.log_odds + factor.ln()).exp()
@@ -338,13 +359,14 @@ impl Quantile {
 
     /// The square root of `x / y`, likewise; the quotient itself can overflow.
     pub(crate) fn root_of_odds(self) -> f64 {
-        if self.x > SMALL && self.y > SMALL {
+        if self.x >= SMALL && self.y >= SMALL {
             (self.x / self.y).sqrt()
         } else {
             (self.log_odds / 2.0).exp()
         }
     }
 
+    /// The point with this logarithm of the odds `x / y`.
     fn at(log_odds: f64) -> Self {
         Quantile {
             x: 1.0 / (1.0 + (-log_odds).exp()),
@@ -362,14 +384,16 @@ fn ln_small_quantile(a: f64, b: f64, ln_p: f64) -> f64 {
     let c = a + b;
     let (x, y) = (a / c, b / c);
     let (_, ln_terms) = power_terms(a, b, x, y);
-    x.ln() + (ln_p + a.ln() + b * (-x).ln_1p() - ln_terms) / a
+    // From the smaller one of the two, because the other can round to 1.
+    let ln_y = if x <= y { (-x).ln_1p() } else { y.ln() };
+    x.ln() + (ln_p + a.ln() + b * ln_y - ln_terms) / a
 }
 
-/// The quantile where `x` or `y` is too small to be a normal number, if it is.
+/// The quantile where it is about to be no normal number any more, if it is.
 #[rustfmt::skip]
 fn tiny_quantile(a: f64, b: f64, ln_p: f64) -> Option<Quantile> {
     let ln_x = ln_small_quantile(a, b, ln_p);
-    (ln_x < -700.0 && ln_x + (a + b).ln() < -40.0).then(|| Quantile {
+    (ln_x <= -700.0 && ln_x + a.max(b).ln() <= -40.0).then(|| Quantile {
         x: ln_x.exp(),
         y: 1.0,
         log_odds: ln_x,
@@ -380,7 +404,7 @@ fn tiny_quantile(a: f64, b: f64, ln_p: f64) -> Option<Quantile> {
 /// must be exact.
 #[rustfmt::skip]
 pub(crate) fn quantile(a: f64, b: f64, p: f64, q: f64) -> Quantile {
-    if (a + b + p + q).is_nan() {
+    if [a, b, p, q].iter().any(|v| v.is_nan()) {
         return Quantile::at(f64::NAN);
     }
     let (ln_p, ln_q) = if p <= q {
@@ -432,7 +456,7 @@ fn lower_quantile(a: f64, b: f64, p: f64, ln_p: f64) -> Quantile {
             let tail = 1.0 - terms * lower_ratio(b, a, y, x, -below);
             (tail / terms, tail)
         };
-        let residual = if tail > 1e-290 && p > 1e-290 {
+        let residual = if tail >= 1e-290 && p >= 1e-290 {
             (tail / p).ln()
         } else {
             ln_terms + ratio.ln() - ln_p

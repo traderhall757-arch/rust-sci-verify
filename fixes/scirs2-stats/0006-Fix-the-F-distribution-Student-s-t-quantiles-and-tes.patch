@@ -1,4 +1,4 @@
-From 1166f4b889e0c98c45c0b23e17f966fa385664f6 Mon Sep 17 00:00:00 2001
+From 374dd70a877bf6552b9ece857e63827be22f3648 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:10:51 +0000
 Subject: [PATCH 6/7] Fix the F distribution, Student's t quantiles and tests
@@ -52,7 +52,7 @@ time, the quantiles of `StudentT` 2.3 times; `friedman` and `friedman_test` 2.6 
  src/distributions/student_t.rs                |  58 ++-
  src/econometrics/instrumental_variables.rs    |   6 +-
  src/econometrics/mod.rs                       |  59 ---
- src/incomplete_beta.rs                        |  32 +-
+ src/incomplete_beta.rs                        |  43 +-
  src/nonparametric.rs                          | 451 +++++++-----------
  src/panel/random_effects.rs                   |  75 ++-
  src/survival/legacy.rs                        |  24 +-
@@ -60,7 +60,7 @@ time, the quantiles of `StudentT` 2.3 times; `friedman` and `friedman_test` 2.6 
  src/tests/nonparametric.rs                    | 223 +--------
  .../nonparametric_tests/friedman_tests.rs     |   8 +-
  src/tests/normality.rs                        | 398 +++-------------
- 17 files changed, 719 insertions(+), 1576 deletions(-)
+ 17 files changed, 729 insertions(+), 1577 deletions(-)
 
 diff --git a/src/causal/conditional_independence.rs b/src/causal/conditional_independence.rs
 index 1b2145b..e04d58a 100644
@@ -1106,7 +1106,7 @@ index b4194f9..b432959 100644
 +    }
  }
 diff --git a/src/distributions/student_t.rs b/src/distributions/student_t.rs
-index 2ca366e..5c14e52 100644
+index 7d5e8a4..fd4a6e0 100644
 --- a/src/distributions/student_t.rs
 +++ b/src/distributions/student_t.rs
 @@ -3,14 +3,14 @@
@@ -1126,7 +1126,7 @@ index 2ca366e..5c14e52 100644
  use statrs::function::gamma::{digamma, ln_gamma};
  use std::f64::consts::{FRAC_1_PI, FRAC_2_SQRT_PI};
  
-@@ -349,6 +349,18 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
+@@ -345,6 +345,18 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
          Ok(self.loc + self.loc - lower)
      }
  
@@ -1145,7 +1145,7 @@ index 2ca366e..5c14e52 100644
      /// Generate random samples from the distribution as an Array1
      ///
      /// # Arguments
-@@ -546,27 +558,12 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ContinuousD
+@@ -542,27 +554,12 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ContinuousD
              return Ok(self.loc); // t-distribution is symmetric around loc
          }
  
@@ -1177,7 +1177,7 @@ index 2ca366e..5c14e52 100644
      }
  }
  
-@@ -933,4 +930,23 @@ mod tests {
+@@ -929,4 +926,23 @@ mod tests {
          assert_relative_eq!(dist.sf(4.0), 0.06680720126885807, max_relative = 1e-14);
          assert_eq!(dist.var(), 4.0);
      }
@@ -1305,11 +1305,11 @@ index dbf726f..492a633 100644
  pub(crate) fn t_critical(alpha: f64, df: usize) -> f64 {
      let df_f = df as f64;
 diff --git a/src/incomplete_beta.rs b/src/incomplete_beta.rs
-index 232caee..6a5636c 100644
+index 00f703e..050133c 100644
 --- a/src/incomplete_beta.rs
 +++ b/src/incomplete_beta.rs
-@@ -107,6 +107,17 @@ pub(crate) fn density(a: f64, b: f64, x: f64, y: f64) -> f64 {
-     c * (near / standard_density(c, c)) * far * (1.0 + z.correction)
+@@ -115,6 +115,17 @@ pub(crate) fn density(a: f64, b: f64, x: f64, y: f64) -> f64 {
+     near * (far / standard_density(c, c)) * c * (1.0 + z.correction)
  }
  
 +/// The density of the logarithm of the odds, `x^a y^b / B(a, b)`, for `a, b > 0` and `0 < x < 1`, `y = 1 - x`.
@@ -1325,8 +1325,30 @@ index 232caee..6a5636c 100644
 +
  /// `t - ln(1 + t)` for `t >= 0`.
  fn log_deficit(t: f64) -> f64 {
-     if t > 1.0 {
-@@ -282,7 +293,7 @@ pub(crate) struct Quantile {
+     if t >= 1.0 {
+@@ -276,6 +287,10 @@ pub(crate) fn tails(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
+             tails(a, b / LIFT, x * LIFT, y)
+         };
+     }
++    if y <= SMALL {
++        let (upper, lower) = tails(b, a, y, x);
++        return (lower, upper);
++    }
+     let (terms, _) = power_terms(a, b, x, y);
+     let below = below_mean(a, b, x, y);
+     if below >= 0.0 {
+@@ -287,19 +302,21 @@ pub(crate) fn tails(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
+     }
+ }
+ 
+-/// A quantile `x` with `y = 1 - x`.
++/// A quantile `x` with `y = 1 - x` and `ln(x / y)`, which has digits where `x` or `y` underflows.
+ #[derive(Clone, Copy)]
+ pub(crate) struct Quantile {
+     pub(crate) x: f64,
+     pub(crate) y: f64,
++    pub(crate) log_odds: f64,
+ }
  
  impl Quantile {
      /// The same point seen from the other end.
@@ -1335,14 +1357,22 @@ index 232caee..6a5636c 100644
          Quantile {
              x: self.y,
              y: self.x,
-@@ -303,6 +314,25 @@ impl Quantile {
++            log_odds: -self.log_odds,
          }
      }
  
+@@ -312,6 +329,26 @@ impl Quantile {
+         Quantile {
+             x: x / (x + y),
+             y: y / (x + y),
++            log_odds: self.log_odds + step,
++        }
++    }
++
 +    /// `factor * x / y`, also where `x` or `y` has no digits.
 +    pub(crate) fn odds_times(self, factor: f64) -> f64 {
 +        let odds = factor * (self.x / self.y);
-+        if self.x > SMALL && self.y > SMALL && odds.is_normal() {
++        if self.x >= SMALL && self.y >= SMALL && odds.is_normal() {
 +            odds
 +        } else {
 +            (self.log_odds + factor.ln()).exp()
@@ -1351,16 +1381,29 @@ index 232caee..6a5636c 100644
 +
 +    /// The square root of `x / y`, likewise; the quotient itself can overflow.
 +    pub(crate) fn root_of_odds(self) -> f64 {
-+        if self.x > SMALL && self.y > SMALL {
++        if self.x >= SMALL && self.y >= SMALL {
 +            (self.x / self.y).sqrt()
 +        } else {
 +            (self.log_odds / 2.0).exp()
-+        }
-+    }
-+
-     fn at(log_odds: f64) -> Self {
+         }
+     }
+ 
+@@ -320,6 +357,7 @@ impl Quantile {
          Quantile {
              x: 1.0 / (1.0 + (-log_odds).exp()),
+             y: 1.0 / (1.0 + log_odds.exp()),
++            log_odds,
+         }
+     }
+ }
+@@ -342,6 +380,7 @@ fn tiny_quantile(a: f64, b: f64, ln_p: f64) -> Option<Quantile> {
+     (ln_x <= -700.0 && ln_x + a.max(b).ln() <= -40.0).then(|| Quantile {
+         x: ln_x.exp(),
+         y: 1.0,
++        log_odds: ln_x,
+     })
+ }
+ 
 diff --git a/src/nonparametric.rs b/src/nonparametric.rs
 index f012010..055b44a 100644
 --- a/src/nonparametric.rs
