@@ -9,4 +9,6 @@ mod expected;
 #[cfg(test)]
 mod fix;
 #[cfg(test)]
+mod fix_correlation;
+#[cfg(test)]
 mod verify;

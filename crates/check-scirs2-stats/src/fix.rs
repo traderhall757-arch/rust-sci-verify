@@ -1,13 +1,22 @@
 //! The fix in `fixes/scirs2-stats/` (`scirs2_stats_fix`) on the same data as
 //! scirs2-stats, and against scirs2-stats itself where the fix must not change anything.
 
-use harness::{Check, Dataset, Outcome, Point, finish, workspace_root};
+use harness::{Check, Dataset, FunctionResult, Outcome, Point, finish, workspace_root};
 use scirs2_core::ndarray::ArrayView1;
 use scirs2_stats::error::StatsResult;
 use scirs2_stats::spectral_density::{self as release, SpectralDensityResult, Window};
+use scirs2_stats_fix::correlation::{
+    kendall_tau, kendalltau, partial_corr, partial_corrr, pearson_r, pearsonr, point_biserial,
+    point_biserialr, spearman_r, spearmanr,
+};
+use scirs2_stats_fix::distributions::student_t::StudentT;
+use scirs2_stats_fix::regression::linear::linregress;
 use scirs2_stats_fix::spectral_density::{bartlett, cross_spectral_density, periodogram, welch};
 
-use crate::verify::WINDOWS;
+use crate::verify::{
+    WINDOWS, control, correlation, correlation_pvalue, kendall_repeated, regression,
+    regression_test, samples as pairs, scalar, variant, without_intercept_stderr,
+};
 
 /// The point's window.
 fn window(p: &Point) -> Window {
@@ -40,12 +49,10 @@ fn one_segment(any_window: bool, count: usize) -> Dataset {
     data
 }
 
-/// Every point passes. The bound is the verified accuracy documented in `scirs2_stats_fix`
-/// (worst error 1.9e-15, rounded up);
-/// the tolerance is 1e-13.
-#[test]
-fn scirs2_stats_fix_matches_reference() {
-    let results = [
+/// The spectral densities, with their worst error 1.9e-15 rounded up as the bound; the tolerance
+/// is 1e-13.
+fn spectral_densities() -> (f64, Vec<FunctionResult>) {
+    let results = vec![
         Check {
             function: "scirs2_stats_fix::spectral_density::periodogram",
             dataset: "periodogram",
@@ -89,13 +96,198 @@ fn scirs2_stats_fix_matches_reference() {
             }
         }),
     ];
+    (3e-15, results)
+}
+
+/// The dataset without its p-values and without the points that differ from others only in the
+/// alternative.
+fn coefficients(name: &str) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), name).expect("a dataset");
+    data.points
+        .retain(|p| !p.inputs.contains_key("alternative") || p.scalar("alternative") == 0.0);
+    data.header.points = data.points.len();
+    data.header.outputs.retain(|o| o != "pvalue");
+    data.header.grid = format!(
+        "the {} points with alternative 0, without the p-value. The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+/// Student's t, with its worst error 7.1e-14 rounded up as the bound; the tolerance is 2e-13.
+fn student_t() -> (f64, Vec<FunctionResult>) {
+    let at = |p: &Point, value: fn(&StudentT<f64>, f64) -> f64| {
+        let d = StudentT::new(p.scalar("df"), 0.0, 1.0);
+        scalar(d.map(|d| value(&d, p.scalar("x"))))
+    };
+    let results = vec![
+        Check {
+            function: "scirs2_stats_fix::distributions::student_t::StudentT::cdf",
+            dataset: "t_cdf",
+            expected: &[],
+        }
+        .run(|p| at(p, StudentT::cdf)),
+        Check {
+            function: "scirs2_stats_fix::distributions::student_t::StudentT::sf",
+            dataset: "t_sf",
+            expected: &[],
+        }
+        .run(|p| at(p, StudentT::sf)),
+        // The distribution is symmetric.
+        Check {
+            function: "scirs2_stats_fix::distributions::student_t::StudentT::new",
+            dataset: "t_cdf",
+            expected: &[],
+        }
+        .run(|p| at(p, |d, x| d.sf(-x))),
+    ];
+    (8e-14, results)
+}
+
+/// The correlations and the regression line, with their worst error 4.2e-14 (`partial_corrr`)
+/// rounded up as the bound; the tolerances are 5e-13 to 2e-12, and 5e-7 for `pearsonr_near`.
+fn correlations() -> (f64, Vec<FunctionResult>) {
+    let results = vec![
+        Check {
+            function: "scirs2_stats_fix::correlation::pearsonr",
+            dataset: "pearsonr",
+            expected: &[],
+        }
+        .run(|p| correlation(p, pearsonr)),
+        Check {
+            function: "scirs2_stats_fix::correlation::pearsonr",
+            dataset: "pearsonr_near",
+            expected: &[],
+        }
+        .run(|p| correlation_pvalue(p, pearsonr)),
+        Check {
+            function: "scirs2_stats_fix::correlation::pearsonr",
+            dataset: "pearsonr_offset",
+            expected: &[],
+        }
+        .run(|p| correlation(p, pearsonr)),
+        Check {
+            function: "scirs2_stats_fix::correlation::pearson_r",
+            dataset: "pearsonr",
+            expected: &[],
+        }
+        .run_on(coefficients("pearsonr"), |p| {
+            let [x, y] = pairs(p);
+            scalar(pearson_r(&x, &y))
+        }),
+        Check {
+            function: "scirs2_stats_fix::correlation::pearson_r",
+            dataset: "pearsonr_offset",
+            expected: &[],
+        }
+        .run_on(coefficients("pearsonr_offset"), |p| {
+            let [x, y] = pairs(p);
+            scalar(pearson_r(&x, &y))
+        }),
+        Check {
+            function: "scirs2_stats_fix::correlation::spearmanr",
+            dataset: "spearmanr",
+            expected: &[],
+        }
+        .run(|p| correlation(p, spearmanr)),
+        Check {
+            function: "scirs2_stats_fix::correlation::spearman_r",
+            dataset: "spearmanr",
+            expected: &[],
+        }
+        .run_on(coefficients("spearmanr"), |p| {
+            let [x, y] = pairs(p);
+            scalar(spearman_r(&x, &y))
+        }),
+        Check {
+            function: "scirs2_stats_fix::correlation::kendalltau",
+            dataset: "kendalltau",
+            expected: &[],
+        }
+        .run(|p| correlation(p, |x, y, side| kendalltau(x, y, variant(p), side))),
+        Check {
+            function: "scirs2_stats_fix::correlation::kendalltau",
+            dataset: "kendalltau_long",
+            expected: &[],
+        }
+        .run(|p| kendall_repeated(p, kendalltau)),
+        Check {
+            function: "scirs2_stats_fix::correlation::kendall_tau",
+            dataset: "kendalltau",
+            expected: &[],
+        }
+        .run_on(coefficients("kendalltau"), |p| {
+            let [x, y] = pairs(p);
+            scalar(kendall_tau(&x, &y, variant(p)))
+        }),
+        Check {
+            function: "scirs2_stats_fix::correlation::point_biserialr",
+            dataset: "pointbiserialr",
+            expected: &[],
+        }
+        .run(|p| correlation(p, point_biserialr)),
+        Check {
+            function: "scirs2_stats_fix::correlation::point_biserial",
+            dataset: "pointbiserialr",
+            expected: &[],
+        }
+        .run_on(coefficients("pointbiserialr"), |p| {
+            let [x, y] = pairs(p);
+            scalar(point_biserial(&x, &y))
+        }),
+        Check {
+            function: "scirs2_stats_fix::correlation::partial_corrr",
+            dataset: "partial_corr",
+            expected: &[],
+        }
+        .run(|p| {
+            let control = control(p);
+            correlation(p, |x, y, side| partial_corrr(x, y, &control, side))
+        }),
+        Check {
+            function: "scirs2_stats_fix::correlation::partial_corr",
+            dataset: "partial_corr",
+            expected: &[],
+        }
+        .run_on(coefficients("partial_corr"), |p| {
+            let [x, y] = pairs(p);
+            scalar(partial_corr(&x, &y, &control(p)))
+        }),
+        Check {
+            function: "scirs2_stats_fix::regression::linear::linregress",
+            dataset: "linregress",
+            expected: &[],
+        }
+        .run_on(without_intercept_stderr(), |p| regression(p, linregress)),
+        Check {
+            function: "scirs2_stats_fix::regression::linear::linregress",
+            dataset: "pearsonr_offset",
+            expected: &[],
+        }
+        .run(|p| regression_test(p, linregress)),
+    ];
+    (5e-14, results)
+}
+
+/// Every point of every dataset passes, and no error is above the bound of its group: the
+/// verified accuracy documented in `scirs2_stats_fix`.
+#[test]
+fn scirs2_stats_fix_matches_reference() {
+    let groups = [spectral_densities(), student_t(), correlations()];
+    let bounds: Vec<f64> = groups
+        .iter()
+        .flat_map(|(bound, results)| vec![*bound; results.len()])
+        .collect();
+    let results: Vec<FunctionResult> = groups.into_iter().flat_map(|(_, r)| r).collect();
     finish("scirs2-stats-fix", &results);
-    for result in &results {
+    for (result, bound) in results.iter().zip(bounds) {
         let worst = result.points.iter().map(|p| p.error).fold(0.0, f64::max);
         assert!(
-            worst <= 3e-15,
-            "{}: worst error {worst:e}",
-            result.check.function
+            worst <= bound,
+            "{} on {}: worst error {worst:e}",
+            result.check.function,
+            result.check.dataset
         );
     }
 }

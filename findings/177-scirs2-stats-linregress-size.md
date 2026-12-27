@@ -50,6 +50,15 @@ r and p do not change when a sample is multiplied by a constant. SciPy fails at 
 well; the second route there is the plain double evaluation of the dataset's tests, which scales the
 samples by powers of two first and is right at every scale.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the second scirs2-stats patch](../fixes/scirs2-stats/0002-Fix-the-correlations-linregress-and-Student-s-t-tail.patch), held, not submitted (rule 8). `linregress` takes x and y each in units of its own power of two and scales the slope, the
+intercept and the standard error back at the end; only a constant x gives the error. Fixed in full: checked as `scirs2_stats_fix::regression::linear::linregress`
+([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 66 points of `linregress` pass (13 failed, with finding 178), worst 8.0e-15.
+
+Off-grid (scratch scan, seed 12902): 600 samples, x and y each of its own size 10^U(-300, 300), 1e77 and 1e77 among such sizes: the release is wrong at 538 in some result,
+the fix at none (worst 1.0e-14; a slope beyond the largest double is infinite, as it must be). The exact sums cost time: 0.64 instead of 0.33 microseconds for 10 pairs, 19 instead of 1.8 for 1,000.
+
 ## Notes
 
 - Root cause: `src/regression/linear.rs:438` compares the sum of squares of x with `F::epsilon()`, a relative
@@ -70,4 +79,4 @@ samples by powers of two first and is right at every scale.
 - Added in part 124: r is formed as s_xy / sqrt(s_xx s_yy), and the product under the root overflows long before either sum does. The scans above changed x or y alone, so they missed it.
   Scratch scan (not committed, rule 6; xorshift64, seed 12403): 20,000 samples of 5 to 34 values, x and y each of its own size 10^U(-149, 149): 9,337 give the error, 2,418 r = 0 and p = 1 (one of them for a true p of 3.7e-8), and the other 8,245 are right. mpmath
   computes the new row of the table with 50 and with 100 digits.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

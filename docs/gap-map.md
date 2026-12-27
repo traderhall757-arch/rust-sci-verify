@@ -2758,3 +2758,18 @@ The second pull request of part 128 checked the leads of parts 126 and 127. All 
 - **Effect on the scores:** none. No row stands for one of these functions, so the total stays 906.6.
 - **The held statrs patch in sum** (`docs/status.md`, "The whole statrs patch in sum"): once a release has it, 40 rows with a full match go to gap 0 (355.5) and four partial ones from gap 3 to 1 (31.5 to 10.5), so 906.6 would become 530.1.
 - **What to use** until then: `Weibull` and `Pareto` densities are right while scale^shape and x^shape stay between 1e-300 and 1e300. The other densities of the table are right at ordinary x.
+
+## Part 129: correlations, regression line and Student's t of scirs2-stats
+
+Part 129 (Milestone 14) fixed the correlations and `linregress` of scirs2-stats 0.6.6 in the held patch. On the way it gave three functions or kinds of data a dataset, and checked `StudentT` on the ones that exist.
+
+| Dataset | SciPy's name | scirs2-stats 0.6.6 is wrong at | SciPy fails at |
+|---|---|---|---|
+| `t_cdf`, `t_sf` | `t.cdf`, `t.sf` | 144 and 144 of 1,007 (302) | 5 and 5 |
+| `pearsonr_offset` | `pearsonr`, `linregress` | 24 of 36, both functions (303) | 24 |
+| `pointbiserialr` | `pointbiserialr` | 53 of 122 (171, 174, 302) | 0 |
+| `partial_corr` | none; NumPy's least squares | `partial_corrr` 111 of 150 (171, 174, 304) | 39 (the formula in NumPy) |
+
+- **Effect on the scores:** none. The scores judge published crates, so the total stays 906.6.
+- **With the patch,** once a release has it, four rows with a full match would go to gap 0: `pearsonr` (39.0), `spearmanr` (24.0), `kendalltau` (18.0) and `linregress` (18.0), together 99.0. `t.sf` and `t.cdf` are among the rows that the statrs patch closes.
+- **What to use** until then: scirs2-stats's `pearson_r`, `spearman_r` and `kendall_tau` ("b") are right for ordinary data. For p-values double the one-sided one on the side of the coefficient, or use the two-sided one, for four or more pairs without ties.

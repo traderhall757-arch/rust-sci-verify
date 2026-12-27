@@ -35,7 +35,8 @@ still the newest one on crates.io, so no patch belongs to an old release.
 | [windowfunctions/0001-Fix-symmetric-windows-of-length-0-and-1.patch](windowfunctions/0001-Fix-symmetric-windows-of-length-0-and-1.patch) | [129](../findings/129-windowfunctions-hann-short.md) (`window`, symmetric windows of length 0 and 1; `len` of its iterator) | windowfunctions 0.1.1 (crates.io source) | Milestone 12, parts 115 and 117. Clears both points of 129, and the same fault in the other windows; `len` counts the values that are left. Held: nothing is submitted until the project is finished and tested |
 | [butterworth/0001-Fix-the-sign-of-even-order-high-pass-and-band-stop-f.patch](butterworth/0001-Fix-the-sign-of-even-order-high-pass-and-band-stop-f.patch) | [097](../findings/097-butterworth-filter.md) (`Filter::new`, `forward`, `bidirectional`, `bidirectional_with_padding`) | butterworth 0.1.0 (crates.io source) | Milestone 12, part 115. Clears all 13 points of 097. Held: nothing is submitted until the project is finished and tested |
 | [welch-sde/0001-Fix-the-number-of-averaged-segments-and-the-frequenc.patch](welch-sde/0001-Fix-the-number-of-averaged-segments-and-the-frequenc.patch) | [094](../findings/094-welch-sde.md) (`SpectralDensity`, `PowerSpectrum`, `Periodogram::frequency`) | welch-sde 0.1.0 (crates.io source) | Milestone 12, part 115. Clears all 24 points of 094. Held: nothing is submitted until the project is finished and tested |
-| [scirs2-stats/0001-Fix-the-last-bin-of-the-one-sided-densities-for-odd-.patch](scirs2-stats/0001-Fix-the-last-bin-of-the-one-sided-densities-for-odd-.patch) | [128](../findings/128-scirs2-stats-periodogram-odd-length.md) (`periodogram`, `welch`, `bartlett`, `cross_spectral_density`) | scirs2-stats 0.6.6 (crates.io source) | Milestone 12, part 115. Clears all 120 points of 128. The rest of scirs2-stats is for parts 129 and 130, which extend this patch. Held: nothing is submitted until the project is finished and tested |
+| [scirs2-stats/0001-Fix-the-last-bin-of-the-one-sided-densities-for-odd-.patch](scirs2-stats/0001-Fix-the-last-bin-of-the-one-sided-densities-for-odd-.patch) | [128](../findings/128-scirs2-stats-periodogram-odd-length.md) (`periodogram`, `welch`, `bartlett`, `cross_spectral_density`) | scirs2-stats 0.6.6 (crates.io source) | Milestone 12, part 115. Clears all 120 points of 128. Parts 129 and 130 add the rest of scirs2-stats, as further patches on top of this one. Held: nothing is submitted until the project is finished and tested |
+| [scirs2-stats/0002-Fix-the-correlations-linregress-and-Student-s-t-tail.patch](scirs2-stats/0002-Fix-the-correlations-linregress-and-Student-s-t-tail.patch) | [171](../findings/171-scirs2-stats-correlation-p-value-one.md), [173](../findings/173-scirs2-stats-correlation-p-value-near-one.md), [174](../findings/174-scirs2-stats-pearsonr-scale.md) and [303](../findings/303-scirs2-stats-correlation-offset.md) (`pearson_r`, `pearsonr`, `spearmanr`, `kendalltau`, `point_biserialr`, `partial_corrr`), [172](../findings/172-scirs2-stats-kendalltau-ties.md) (`kendall_tau`, `kendalltau`), [304](../findings/304-scirs2-stats-partial-correlation-control.md) (`partial_corr`, `partial_corrr`), [177](../findings/177-scirs2-stats-linregress-size.md), [178](../findings/178-scirs2-stats-linregress-near-line.md) and [303](../findings/303-scirs2-stats-correlation-offset.md) (`linregress`), [302](../findings/302-scirs2-stats-student-t-cdf.md) (`StudentT::cdf`, `sf`) | scirs2-stats 0.6.6 (crates.io source), after the patch above | Milestone 14, part 129. Clears all 757 points of these findings. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -228,7 +229,7 @@ still the newest one on crates.io, so no patch belongs to an old release.
   have Windows line ends, so `git am` needs `--keep-cr`.
 - No expected value of an upstream test changes. The unit tests pass: find_peaks 17 (8 new),
   windowfunctions 23 (2 new), butterworth 21 (5 new), welch-sde 4 (all new; it had none) and scirs2-stats 2,479
-  (2 new, and 2 more that it ignores). The documentation tests of find_peaks, windowfunctions and butterworth pass too (run by hand on
+  (2 new, and 2 more that it ignores), 2,488 with the second patch (9 new). The documentation tests of find_peaks, windowfunctions and butterworth pass too (run by hand on
   2026-12-25). One of welch-sde's two fails on Rust 1.97 before and after the patch: it draws a chart with a crate that
   aborts there. Of scirs2-stats's 562 the 6 of the changed module
   were run, and pass.
@@ -244,6 +245,14 @@ still the newest one on crates.io, so no patch belongs to an old release.
   `n_segment` can differ from the number that was asked for.
 - What users of scirs2-stats notice: twice the value in the last bin of `periodogram`, `welch`, `bartlett` and
   `cross_spectral_density` for odd lengths. Nothing else.
+- What users of scirs2-stats notice in the correlations (the second patch): one-sided p-values against the sign of the coefficient are 0.5 to 1
+  instead of always 1, tests of three pairs have a p-value, and so have partial correlations with one or two degrees of freedom. `kendalltau` with ties has another p-value, and
+  tau-c another value. Data of any size and position give their coefficient where there was an error, 0, NaN or a wrong digit; the
+  error "zero variance" is left for constant samples, now also for tau-c. `pearson_r`, `spearman_r`, tau-b and `corrcoef` do not change for ordinary data. The p-values of the
+  other regressions, which use Student's t too, move by up to 1e-11, towards the true value.
+  **Speed** for 10, 100 and 1,000 pairs, release and patch, in microseconds: `linregress` 0.33 and 0.64, 0.40 and 2.1, 1.8 and 19; `pearsonr` 0.27 and 0.54, 1.5 and 2.3,
+  12 and 19; `spearmanr` 0.54 and 0.90, 4.3 and 4.8, 43 and 48; `kendalltau` 0.25 and 0.56, 24 and 7.7, 3,400 and 480;
+  `pearson_r` 0.021 and 0.074, 1.5 and 0.31, 12 and 2.9. `StudentT::sf` takes 110 to 145 ns instead of 209 to 720.
 - The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as for puruspe.
 
 ## Draft pull request text (puruspe)
@@ -525,6 +534,13 @@ technical detail.
 > `periodogram`, `welch`, `bartlett` and `cross_spectral_density` never double the last bin. That is right only for an even length, where it
 > is the Nyquist frequency; for an odd length it was half of what it should be. The density of `[1, 0, 0, 0, 0]` without its mean is
 > `[0, 0.4, 0.4]`, and was `[0, 0.4, 0.2]`.
+
+> **scirs2-stats: fix the p-values of the correlations, `kendalltau` with ties and `linregress` at any size**
+>
+> Compared with mpmath, 0.6.6 returns p = 1 for every one-sided correlation test against the sign of the coefficient, for `spearmanr` and `kendalltau` with
+> three pairs and for `partial_corrr` with one or two degrees of freedom (p = 1 instead of 1.3e-8 in one example). `kendalltau` leaves ties out of its variance. `pearsonr` and `linregress`
+> give r = 0 and p = 1 for values around 1e77, an error for values around 1e-9, and lose the p-value of points close to a line. After the patch
+> 18,000 random samples of all these kinds agree with mpmath to 1e-12. No signature changes; `linregress` takes 0.6 instead of 0.3 microseconds for 10 points and 19 instead of 1.8 for 1,000.
 
 > AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust
