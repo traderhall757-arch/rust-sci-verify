@@ -1,4 +1,4 @@
-From 71cf4881acb3d5bf6b26ab7ead491cc764a71d62 Mon Sep 17 00:00:00 2001
+From 305626370063c6fdd63ae2aa9bd997cfae34afd5 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 08:16:41 +0000
 Subject: [PATCH] Fix the correlations, linregress and Student's t tails
@@ -51,13 +51,13 @@ On 600 random samples of each of six kinds (ordinary, next to a line, on a line,
 1e-300 to 1e300, far from 0, with ties) every result is within 1e-13 of mpmath's; Student's
 t tail within 2e-13 for 7,773 random points down to 1e-290.
 ---
- src/centered.rs                |  258 ++++++++
- src/correlation.rs             | 1119 +++++++++++++-------------------
+ src/centered.rs                |  258 +++++++
+ src/correlation.rs             | 1145 +++++++++++++-------------------
  src/correlation/pvalue.rs      |  123 ++--
- src/distributions/student_t.rs |  142 +++-
+ src/distributions/student_t.rs |  154 ++++-
  src/lib.rs                     |    1 +
  src/regression/linear.rs       |  129 ++--
- 6 files changed, 945 insertions(+), 827 deletions(-)
+ 6 files changed, 952 insertions(+), 858 deletions(-)
  create mode 100644 src/centered.rs
 
 diff --git a/src/centered.rs b/src/centered.rs
@@ -325,7 +325,7 @@ index 0000000..dce1d7a
 +    })
 +}
 diff --git a/src/correlation.rs b/src/correlation.rs
-index 7923561..0b0657a 100644
+index 7923561..1beddff 100644
 --- a/src/correlation.rs
 +++ b/src/correlation.rs
 @@ -8,19 +8,13 @@ pub mod intraclass;
@@ -553,7 +553,7 @@ index 7923561..0b0657a 100644
  {
      // Use standardized validation
      if x.is_empty() {
-@@ -258,23 +230,18 @@ where
+@@ -258,45 +230,27 @@ where
      y_idx.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
  
      // Calculate ranks, handling ties
@@ -577,20 +577,41 @@ index 7923561..0b0657a 100644
  /// Helper function to assign ranks to sorted data
  #[allow(dead_code)]
 -fn assign_ranks<F: Float>(sorteddata: &[(F, usize)], ranks: &mut [F]) -> StatsResult<()> {
+-    let n = sorteddata.len();
+-
+-    let mut i = 0;
+-    while i < n {
+-        let current_val = sorteddata[i].0;
+-        let mut j = i;
+-
+-        // Find the end of the tie group
+-        while j < n - 1 && sorteddata[j + 1].0 == current_val {
+-            j += 1;
 +fn assign_ranks<F: Float>(sorteddata: &[(F, usize)], ranks: &mut [f64]) -> StatsResult<()> {
-     let n = sorteddata.len();
- 
-     let mut i = 0;
-@@ -288,7 +255,7 @@ fn assign_ranks<F: Float>(sorteddata: &[(F, usize)], ranks: &mut [F]) -> StatsRe
++    let mut before = 0;
++    for group in sorteddata.chunk_by(|a, b| a.0 == b.0) {
++        // Twice the average rank of the tied values, less 1: a correlation does not depend on
++        // the unit and the origin of the ranks.
++        let position = (2 * before + group.len()) as f64;
++        for &(_, original_idx) in group {
++            ranks[original_idx] = position;
          }
- 
-         // Calculate average rank for this tie group
+-
+-        // Calculate average rank for this tie group
 -        let avg_rank = F::from((i + j) as f64 / 2.0 + 1.0).expect("Test/example failed");
-+        let avg_rank = (i + j) as f64 / 2.0 + 1.0;
+-
+-        // Assign average rank to all tied values
+-        for item in sorteddata.iter().take(j + 1).skip(i) {
+-            let original_idx = item.1;
+-            ranks[original_idx] = avg_rank;
+-        }
+-
+-        i = j + 1;
++        before += group.len();
+     }
  
-         // Assign average rank to all tied values
-         for item in sorteddata.iter().take(j + 1).skip(i) {
-@@ -342,6 +309,28 @@ where
+     Ok(())
+@@ -342,6 +296,28 @@ where
      F: Float + std::fmt::Debug + NumCast + std::iter::Sum<F> + std::fmt::Display,
      D: Data<Elem = F>,
      Ix1: Dimension,
@@ -619,7 +640,7 @@ index 7923561..0b0657a 100644
  {
      // Validate method parameter
      if method != "b" && method != "c" {
-@@ -364,64 +353,62 @@ where
+@@ -364,64 +340,61 @@ where
          return Err(ErrorMessages::length_mismatch("x", x.len(), "y", y.len()));
      }
  
@@ -656,8 +677,7 @@ index 7923561..0b0657a 100644
 +            untied_x += (!tied_x) as i64;
 +            untied_y += (!tied_y) as i64;
 +            if !tied_x && !tied_y {
-+                let concordant = (x_diff > F::zero() && y_diff > F::zero())
-+                    || (x_diff < F::zero() && y_diff < F::zero());
++                let concordant = x_diff.signum() == y_diff.signum();
 +                difference += if concordant { 1 } else { -1 };
              }
          }
@@ -727,7 +747,7 @@ index 7923561..0b0657a 100644
  }
  
  /// Compute the partial correlation coefficient between two variables,
-@@ -475,6 +462,24 @@ where
+@@ -475,6 +448,24 @@ where
      D2: Data<Elem = F>,
      Ix1: Dimension,
      Ix2: Dimension,
@@ -752,7 +772,7 @@ index 7923561..0b0657a 100644
  {
      // Use standardized validation
      if x.is_empty() {
-@@ -498,12 +503,45 @@ where
+@@ -498,12 +489,45 @@ where
          ));
      }
  
@@ -803,7 +823,7 @@ index 7923561..0b0657a 100644
  }
  
  /// Calculates the partial correlation coefficient and p-value.
-@@ -564,206 +602,13 @@ where
+@@ -564,206 +588,13 @@ where
      D1: Data<Elem = F>,
      D2: Data<Elem = F>,
  {
@@ -893,9 +913,7 @@ index 7923561..0b0657a 100644
 -
 -    // X'X
 -    let xtx = x_with_const.t().dot(&x_with_const);
-+    check_alternative(alternative)?;
-+    let (x_resid, y_resid) = partial_residuals(x, y, z)?;
- 
+-
 -    // X'y
 -    let mut xty = Array1::<F>::zeros(p + 1);
 -    for j in 0..p + 1 {
@@ -917,7 +935,9 @@ index 7923561..0b0657a 100644
 -        }
 -        y_hat[i] = pred;
 -    }
--
++    check_alternative(alternative)?;
++    let (x_resid, y_resid) = partial_residuals(x, y, z)?;
+ 
 -    // Compute residuals
 -    let mut residuals = Array1::<F>::zeros(n);
 -    for i in 0..n {
@@ -1015,7 +1035,7 @@ index 7923561..0b0657a 100644
  }
  
  /// Compute the point-biserial correlation coefficient between a binary variable and a continuous variable.
-@@ -807,6 +652,22 @@ where
+@@ -807,6 +638,22 @@ where
          + scirs2_core::simd_ops::SimdUnifiedOps,
      D: Data<Elem = F>,
      Ix1: Dimension,
@@ -1038,7 +1058,7 @@ index 7923561..0b0657a 100644
  {
      // Check that arrays have the same length
      if binary.len() != continuous.len() {
-@@ -833,52 +694,17 @@ where
+@@ -833,52 +680,17 @@ where
          }
      }
  
@@ -1094,7 +1114,7 @@ index 7923561..0b0657a 100644
  }
  
  /// Calculates the point-biserial correlation coefficient and p-value.
-@@ -935,59 +761,12 @@ where
+@@ -935,59 +747,12 @@ where
          + scirs2_core::simd_ops::SimdUnifiedOps,
      D: Data<Elem = F>,
  {
@@ -1159,7 +1179,7 @@ index 7923561..0b0657a 100644
  }
  
  /// Compute a correlation matrix for a set of variables.
-@@ -1123,7 +902,7 @@ where
+@@ -1123,7 +888,7 @@ where
  mod tests {
      use super::*;
      use approx::assert_abs_diff_eq;
@@ -1168,7 +1188,7 @@ index 7923561..0b0657a 100644
  
      #[test]
      fn test_pearson_correlation() {
-@@ -1410,6 +1189,169 @@ mod tests {
+@@ -1410,6 +1175,169 @@ mod tests {
              );
          }
      }
@@ -1338,7 +1358,7 @@ index 7923561..0b0657a 100644
  }
  
  /// Calculates the Pearson correlation coefficient and p-value for testing non-correlation.
-@@ -1492,59 +1434,13 @@ where
+@@ -1492,59 +1420,13 @@ where
          ));
      }
  
@@ -1352,11 +1372,11 @@ index 7923561..0b0657a 100644
 -            )));
 -        }
 -    }
-+    check_alternative(alternative)?;
- 
+-
 -    // Calculate correlation coefficient
 -    let r = pearson_r::<F, D>(x, y)?;
--
++    check_alternative(alternative)?;
+ 
 -    // Special case: n=2
 -    if n == 2 {
 -        // For n=2, the correlation coefficient is always -1 or 1, and the p-value is always 1
@@ -1402,7 +1422,7 @@ index 7923561..0b0657a 100644
  }
  
  /// Calculates the Spearman rank correlation coefficient and p-value.
-@@ -1600,62 +1496,13 @@ where
+@@ -1600,62 +1482,13 @@ where
          + 'static,
      D: Data<Elem = F>,
  {
@@ -1416,7 +1436,9 @@ index 7923561..0b0657a 100644
 -    if n <= 3 {
 -        return Ok((rho, F::one()));
 -    }
--
++    check_alternative(alternative)?;
++    let [x_ranks, y_ranks] = ranks_of_both(x, y)?;
+ 
 -    // Validate alternative parameter
 -    match alternative {
 -        "two-sided" | "less" | "greater" => {}
@@ -1460,9 +1482,7 @@ index 7923561..0b0657a 100644
 -            pvalue::two_sided(rho, df)
 -        }
 -    };
-+    check_alternative(alternative)?;
-+    let [x_ranks, y_ranks] = ranks_of_both(x, y)?;
- 
+-
 -    Ok((rho, p_value))
 +    // t = rho * sqrt((n-2)/(1-rho^2)) has approximately a t-distribution with n-2 degrees
 +    // of freedom under the null hypothesis; the approximation works well for n > 10.
@@ -1471,7 +1491,7 @@ index 7923561..0b0657a 100644
  }
  
  /// Calculates the Kendall tau rank correlation coefficient and p-value.
-@@ -1707,124 +1554,40 @@ where
+@@ -1707,124 +1540,40 @@ where
      F: Float + std::fmt::Debug + NumCast + std::iter::Sum<F> + std::fmt::Display,
      D: Data<Elem = F>,
  {
@@ -1628,7 +1648,7 @@ index 7923561..0b0657a 100644
 +    Ok(results((score.tau, p_value)))
  }
 diff --git a/src/correlation/pvalue.rs b/src/correlation/pvalue.rs
-index 61b96f0..9d558cd 100644
+index 61b96f0..c164e06 100644
 --- a/src/correlation/pvalue.rs
 +++ b/src/correlation/pvalue.rs
 @@ -9,99 +9,58 @@
@@ -1696,8 +1716,8 @@ index 61b96f0..9d558cd 100644
 +    }
 +    let tail = upper_tail_at(ratio.abs(), ratio * ratio, df);
 +    let along_r = match alternative {
-+        "less" => ratio < 0.0,
-+        "greater" => ratio > 0.0,
++        "less" => ratio <= 0.0,
++        "greater" => ratio >= 0.0,
 +        _ => return 2.0 * tail,
      };
 -
@@ -1773,7 +1793,7 @@ index 61b96f0..9d558cd 100644
      /// deep-tail comparisons below vacuous (every value under 1e-16 is within
      /// `f64::EPSILON` of every other), so compare relative error directly.
 diff --git a/src/distributions/student_t.rs b/src/distributions/student_t.rs
-index c8cd581..db042e8 100644
+index c8cd581..becf0b1 100644
 --- a/src/distributions/student_t.rs
 +++ b/src/distributions/student_t.rs
 @@ -6,12 +6,13 @@ use crate::error::{StatsError, StatsResult};
@@ -1792,13 +1812,13 @@ index c8cd581..db042e8 100644
  
  /// Helper to convert f64 constants to generic Float type
  #[inline(always)]
-@@ -19,6 +20,103 @@ fn const_f64<F: Float + NumCast>(value: f64) -> F {
+@@ -19,6 +20,102 @@ fn const_f64<F: Float + NumCast>(value: f64) -> F {
      F::from(value).expect("Failed to convert constant to target float type")
  }
  
 +/// The coefficients `p_n`, `n = 1, 2, ...`, of the expansion in [`upper_tail`]:
 +/// `p_n = -1 / (2 (2n + 1)!) + (1 / n) sum_(m=1)^(n-1) (m / 2 - n) p_(n-m) / (2m + 1)!`, `p_0 = 1`.
-+const TAIL_COEFFICIENTS: [f64; 9] = [
++const TAIL_COEFFICIENTS: [f64; 8] = [
 +    -8.333_333_333_333_333e-2,
 +    6.25e-3,
 +    -5.042_989_417_989_418e-4,
@@ -1807,7 +1827,6 @@ index c8cd581..db042e8 100644
 +    3.583_335_463_450_790_8e-7,
 +    -3.349_747_072_060_578e-8,
 +    3.167_585_434_316_114_8e-9,
-+    -3.021_036_851_737_096e-10,
 +];
 +
 +/// `Gamma(a + 1/2) / (Gamma(a) sqrt(a - 1/4))` for `a >= 15`, by its expansion in
@@ -1823,10 +1842,9 @@ index c8cd581..db042e8 100644
 +
 +/// `P(T > t)` for Student's t with `df > 0` degrees of freedom and `t >= 0`.
 +pub(crate) fn upper_tail(t: f64, df: f64) -> f64 {
-+    let w = t / df.sqrt();
-+    // Fewer roundings than the square of w.
-+    let square = if t < 1e150 { t * t / df } else { w * w };
-+    upper_tail_at(w, square, df)
++    // The quotient has fewer roundings than the square of w. Where the square of t is infinite, w is
++    // above 1e150, which needs no square, or the tail is 0.
++    upper_tail_at(t / df.sqrt(), t * t / df, df)
 +}
 +
 +/// `P(T > w sqrt(df))` for `w >= 0`, given `w` and its square: half of the regularized
@@ -1845,9 +1863,6 @@ index c8cd581..db042e8 100644
 +/// Nothing cancels in any of these, so small tails keep their digits, and the cost does not grow
 +/// with `df`. For `x < 1/2` the sum runs on until its terms are negligible, and is all of the tail.
 +pub(crate) fn upper_tail_at(w: f64, square: f64, df: f64) -> f64 {
-+    if w.is_nan() || df.is_nan() {
-+        return f64::NAN;
-+    }
 +    if w == 0.0 {
 +        return 0.5;
 +    }
@@ -1855,17 +1870,21 @@ index c8cd581..db042e8 100644
 +        return 0.0;
 +    }
 +    // -ln x, and sqrt(1 - x).
-+    let (log, root) = if w < 1e150 {
-+        (square.ln_1p(), w / (1.0 + square).sqrt())
-+    } else {
++    let (log, root) = if w >= 1e150 {
 +        (2.0 * w.ln(), 1.0)
++    } else {
++        (square.ln_1p(), w / (1.0 + square).sqrt())
 +    };
 +    let x = (-log).exp();
 +    let mut a = df / 2.0;
 +    // Terms relative to T_0, and Gamma(a + 1/2) / Gamma(a) relative to its value at the end.
 +    let (mut term, mut sum, mut gamma) = (1.0, 0.0, 1.0);
 +    let start = a;
-+    while a < 15.0 || (x < 0.5 && term > 1e-17 * sum) {
++    // At most 15 terms bring a to 15, and 57 halvings a term below 1e-17.
++    for _ in 0..100 {
++        if a >= 15.0 && (x >= 0.5 || term <= 1e-17 * sum) {
++            break;
++        }
 +        sum += term;
 +        term *= x * (a + 0.5) / (a + 1.0);
 +        gamma *= a / (a + 0.5);
@@ -1896,7 +1915,7 @@ index c8cd581..db042e8 100644
  /// Student's t distribution structure
  pub struct StudentT<F: Float + Send + Sync> {
      /// Degrees of freedom
-@@ -192,18 +290,13 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
+@@ -192,18 +289,13 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
              return const_f64::<F>(0.5);
          }
  
@@ -1918,21 +1937,34 @@ index c8cd581..db042e8 100644
  
          const_f64::<F>(result)
      }
-@@ -229,10 +322,9 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
-         if t == f64::NEG_INFINITY {
-             return F::one();
-         }
+@@ -220,21 +312,11 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
+         ) else {
+             return F::nan();
+         };
+-        if t.is_nan() || df.is_nan() {
+-            return F::nan();
+-        }
+-        if t == f64::INFINITY {
+-            return F::zero();
+-        }
+-        if t == f64::NEG_INFINITY {
+-            return F::one();
+-        }
 -        // One tail is 0.5 * I_{df/(df+t^2)}(df/2, 1/2); take it directly for
 -        // t > 0 and its complement (no cancellation: it is >= 0.5) otherwise.
 -        let h = (df / (df + t * t)).clamp(0.0, 1.0);
 -        let tail = 0.5 * beta_reg(df / 2.0, 0.5, h);
+-        let sf = if t > 0.0 { tail } else { 1.0 - tail };
+-        F::from(sf.clamp(0.0, 1.0)).unwrap_or_else(F::nan)
 +        // Take the tail directly for t > 0 and its complement (no cancellation:
 +        // it is >= 0.5) otherwise.
 +        let tail = upper_tail(t.abs(), df);
-         let sf = if t > 0.0 { tail } else { 1.0 - tail };
-         F::from(sf.clamp(0.0, 1.0)).unwrap_or_else(F::nan)
++        let sf = if t <= 0.0 { 1.0 - tail } else { tail };
++        F::from(sf).unwrap_or_else(F::nan)
      }
-@@ -778,4 +870,26 @@ mod tests {
+ 
+     /// Inverse survival function: the `x` with `sf(x) = q`.
+@@ -778,4 +860,26 @@ mod tests {
              epsilon = 1e-12
          );
      }

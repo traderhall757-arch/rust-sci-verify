@@ -297,3 +297,105 @@ fn student_t_shifts_and_ends() {
         assert_eq!(refusal(fix), refusal(release));
     }
 }
+
+/// Points on a line but for the rounding of `y`: the residuals are near 1e-17, and 1 - r^2 near
+/// 1e-33. Reference values: mpmath with 80 digits, from the exact values of the doubles.
+#[test]
+fn rounded_points_of_a_line() {
+    let x = Array1::from_iter((1..8).map(f64::from));
+    for (y, slope, p, error) in [
+        (
+            x.mapv(|v| 0.3 * v),
+            0.3,
+            1.1042025657760642e-80,
+            1.698518309382208e-17,
+        ),
+        (
+            x.mapv(|v| v / 3.0 - 1.0),
+            0.33333333333333337,
+            6.287852836692953e-82,
+            1.0639432085345455e-17,
+        ),
+    ] {
+        let fit = linregress(&x.view(), &y.view()).expect("a line");
+        close(fit.0, slope, 2e-16);
+        close(fit.3, p, 1e-13);
+        close(fit.4, error, 1e-13);
+        close(pearsonr(&x, &y, "two-sided").expect("r").1, p, 1e-13);
+    }
+    // Exact points of lines through 0, far from it, with slopes that are not doubles.
+    for (count, rise) in (1..40).flat_map(|rise| [(6, rise), (1000, rise)]) {
+        let steps = Array1::from_iter((0..count).map(|i| 1e9 + f64::from(i * i)));
+        let rise = f64::from(rise);
+        let (x, y) = (&steps * 41.0, &steps * rise);
+        let fit = linregress(&x.view(), &y.view()).expect("a line");
+        assert_eq!((fit.0, fit.1, fit.3, fit.4), (rise / 41.0, 0.0, 0.0, 0.0));
+        close(fit.2, 1.0, 3e-16);
+    }
+}
+
+/// A long sample far from 0, whose sum is rounded so often that its mean is off by many times
+/// the spread. The coefficient is that of the whole numbers `steps`, which do not depend on it.
+#[test]
+fn long_samples_far_from_zero() {
+    let steps = |m: usize| Array1::from_iter((0..1000).map(|i| if i % m == 0 { 2.0 } else { 0.0 }));
+    let (x, y) = (steps(7), steps(7) + steps(5));
+    for offset in [0.0, 1e15, 3_333_333_333_333_333.0] {
+        let (x, y) = (&x + offset, &y + offset);
+        close(pearson_r(&x, &y).expect("r"), 0.6597984041831128, 1e-14);
+    }
+}
+
+/// What a control leaves is compared with the rounding of the values: more than that counts far
+/// from 0 too, and no more than that is nothing.
+#[test]
+fn controls_far_from_zero() {
+    let sample = |n, seed| decimals(n, seed).mapv(|v| (v * 32.0).round() / 32.0);
+    let control = |v: &Array1<f64>| v.clone().insert_axis(scirs2_core::ndarray::Axis(1));
+    let (x, y, z) = (sample(900, 1), sample(900, 2), sample(900, 3));
+    let want = partial_corr(&x, &y, &control(&z)).expect("r");
+    let far = |v: &Array1<f64>| v + 2e14;
+    let got = partial_corr(&far(&x), &far(&y), &control(&far(&z))).expect("r");
+    close(got, want, 1e-12);
+    // Three times the control, rounded to a multiple of 1/512 far from 0.
+    let (x, y) = (decimals(10_000, 1), decimals(10_000, 2));
+    let tripled = x.mapv(|v| 3.0 * v + 1e13);
+    let result = partial_corr(&tripled, &y, &control(&x.mapv(|v| v + 1e13)));
+    let text = refusal(result);
+    assert!(text.contains("zero variance"), "{text}");
+}
+
+/// Two pairs: the variance of Kendall's score is 1.
+#[test]
+fn kendall_of_two_pairs() {
+    let (x, y) = (array![1.0, 2.0], array![5.0, 3.0]);
+    close_pair(
+        kendalltau(&x, &y, "b", "two-sided"),
+        (-1.0, 0.31731050786291415),
+    );
+    close_pair(kendalltau(&x, &y, "b", "less"), (-1.0, 0.15865525393145707));
+}
+
+/// From 30 degrees of freedom up an expansion gives the tail; next to 30 its last terms count.
+/// Reference values: mpmath with 50 digits.
+#[test]
+fn student_t_where_the_expansion_starts() {
+    for (df, t, want) in [
+        (30.0, 0.5, 0.31036150244256366),
+        (30.0, 1.0, 0.16265430771301495),
+        (30.0, 3.0, 0.002694982032825973),
+        (30.0, 5.0, 1.1648342733503898e-05),
+        (31.0, 0.5, 0.31030297562385944),
+        (31.0, 1.0, 0.16252636636176673),
+        (31.0, 3.0, 0.002644373344495676),
+        (40.0, 0.5, 0.309907367616724),
+        (40.0, 1.0, 0.16166090587414544),
+    ] {
+        let dist = StudentT::new(df, 0.0, 1.0).expect("a distribution");
+        close(dist.sf(t), want, 3e-15);
+    }
+    // The square of t is infinite: 1 / (pi t) for one degree of freedom, and 0 for many.
+    let sf = |df, t| StudentT::new(df, 0.0, 1.0).expect("a distribution").sf(t);
+    close(sf(1.0, 1e200), 1e-200 / std::f64::consts::PI, 5e-14);
+    assert_eq!((sf(1e12, 1e155), sf(1e12, 1e157)), (0.0, 0.0));
+}

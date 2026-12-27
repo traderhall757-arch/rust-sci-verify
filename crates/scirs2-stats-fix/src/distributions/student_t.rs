@@ -16,7 +16,7 @@ fn const_f64<F: Float + NumCast>(value: f64) -> F {
 /// The coefficients `p_n`, `n = 1, 2, ...`, of the expansion in [`upper_tail`]:
 /// `p_n = -1 / (2 (2n + 1)!) + (1 / n) sum_(m=1)^(n-1) (m / 2 - n) p_(n-m) / (2m + 1)!`, `p_0 = 1`.
 #[rustfmt::skip]
-const TAIL_COEFFICIENTS: [f64; 9] = [
+const TAIL_COEFFICIENTS: [f64; 8] = [
     -8.333_333_333_333_333e-2,
     6.25e-3,
     -5.042_989_417_989_418e-4,
@@ -25,7 +25,6 @@ const TAIL_COEFFICIENTS: [f64; 9] = [
     3.583_335_463_450_790_8e-7,
     -3.349_747_072_060_578e-8,
     3.167_585_434_316_114_8e-9,
-    -3.021_036_851_737_096e-10,
 ];
 
 /// `Gamma(a + 1/2) / (Gamma(a) sqrt(a - 1/4))` for `a >= 15`, by its expansion in
@@ -43,10 +42,9 @@ fn gamma_ratio(a: f64) -> f64 {
 /// `P(T > t)` for Student's t with `df > 0` degrees of freedom and `t >= 0`.
 #[rustfmt::skip]
 pub(crate) fn upper_tail(t: f64, df: f64) -> f64 {
-    let w = t / df.sqrt();
-    // Fewer roundings than the square of w.
-    let square = if t < 1e150 { t * t / df } else { w * w };
-    upper_tail_at(w, square, df)
+    // The quotient has fewer roundings than the square of w. Where the square of t is infinite, w is
+    // above 1e150, which needs no square, or the tail is 0.
+    upper_tail_at(t / df.sqrt(), t * t / df, df)
 }
 
 /// `P(T > w sqrt(df))` for `w >= 0`, given `w` and its square: half of the regularized
@@ -66,9 +64,6 @@ pub(crate) fn upper_tail(t: f64, df: f64) -> f64 {
 /// with `df`. For `x < 1/2` the sum runs on until its terms are negligible, and is all of the tail.
 #[rustfmt::skip]
 pub(crate) fn upper_tail_at(w: f64, square: f64, df: f64) -> f64 {
-    if w.is_nan() || df.is_nan() {
-        return f64::NAN;
-    }
     if w == 0.0 {
         return 0.5;
     }
@@ -76,17 +71,21 @@ pub(crate) fn upper_tail_at(w: f64, square: f64, df: f64) -> f64 {
         return 0.0;
     }
     // -ln x, and sqrt(1 - x).
-    let (log, root) = if w < 1e150 {
-        (square.ln_1p(), w / (1.0 + square).sqrt())
-    } else {
+    let (log, root) = if w >= 1e150 {
         (2.0 * w.ln(), 1.0)
+    } else {
+        (square.ln_1p(), w / (1.0 + square).sqrt())
     };
     let x = (-log).exp();
     let mut a = df / 2.0;
     // Terms relative to T_0, and Gamma(a + 1/2) / Gamma(a) relative to its value at the end.
     let (mut term, mut sum, mut gamma) = (1.0, 0.0, 1.0);
     let start = a;
-    while a < 15.0 || (x < 0.5 && term > 1e-17 * sum) {
+    // At most 15 terms bring a to 15, and 57 halvings a term below 1e-17.
+    for _ in 0..100 {
+        if a >= 15.0 && (x >= 0.5 || term <= 1e-17 * sum) {
+            break;
+        }
         sum += term;
         term *= x * (a + 0.5) / (a + 1.0);
         gamma *= a / (a + 0.5);
@@ -228,19 +227,10 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
         ) else {
             return F::nan();
         };
-        if t.is_nan() || df.is_nan() {
-            return F::nan();
-        }
-        if t == f64::INFINITY {
-            return F::zero();
-        }
-        if t == f64::NEG_INFINITY {
-            return F::one();
-        }
         // Take the tail directly for t > 0 and its complement (no cancellation:
         // it is >= 0.5) otherwise.
         let tail = upper_tail(t.abs(), df);
-        let sf = if t > 0.0 { tail } else { 1.0 - tail };
-        F::from(sf.clamp(0.0, 1.0)).unwrap_or_else(F::nan)
+        let sf = if t <= 0.0 { 1.0 - tail } else { tail };
+        F::from(sf).unwrap_or_else(F::nan)
     }
 }

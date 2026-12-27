@@ -212,28 +212,15 @@ where
 /// Helper function to assign ranks to sorted data
 #[rustfmt::skip]
 fn assign_ranks<F: Float>(sorteddata: &[(F, usize)], ranks: &mut [f64]) -> StatsResult<()> {
-    let n = sorteddata.len();
-
-    let mut i = 0;
-    while i < n {
-        let current_val = sorteddata[i].0;
-        let mut j = i;
-
-        // Find the end of the tie group
-        while j < n - 1 && sorteddata[j + 1].0 == current_val {
-            j += 1;
+    let mut before = 0;
+    for group in sorteddata.chunk_by(|a, b| a.0 == b.0) {
+        // Twice the average rank of the tied values, less 1: a correlation does not depend on
+        // the unit and the origin of the ranks.
+        let position = (2 * before + group.len()) as f64;
+        for &(_, original_idx) in group {
+            ranks[original_idx] = position;
         }
-
-        // Calculate average rank for this tie group
-        let avg_rank = (i + j) as f64 / 2.0 + 1.0;
-
-        // Assign average rank to all tied values
-        for item in sorteddata.iter().take(j + 1).skip(i) {
-            let original_idx = item.1;
-            ranks[original_idx] = avg_rank;
-        }
-
-        i = j + 1;
+        before += group.len();
     }
 
     Ok(())
@@ -325,8 +312,7 @@ where
             untied_x += (!tied_x) as i64;
             untied_y += (!tied_y) as i64;
             if !tied_x && !tied_y {
-                let concordant = (x_diff > F::zero() && y_diff > F::zero())
-                    || (x_diff < F::zero() && y_diff < F::zero());
+                let concordant = x_diff.signum() == y_diff.signum();
                 difference += if concordant { 1 } else { -1 };
             }
         }
