@@ -1,4 +1,4 @@
-From 374dd70a877bf6552b9ece857e63827be22f3648 Mon Sep 17 00:00:00 2001
+From 4dc7fa9cd5115e13cf99007f57be24a02ae5cda3 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:10:51 +0000
 Subject: [PATCH 6/7] Fix the F distribution, Student's t quantiles and tests
@@ -594,7 +594,7 @@ index 0c8c9fd..f3ab0a6 100644
              .distances(correction)
              .map(|(product, distance)| product * entropy_term(distance / product))
 diff --git a/src/distributions/f.rs b/src/distributions/f.rs
-index b4194f9..b432959 100644
+index b4194f9..7c9931a 100644
 --- a/src/distributions/f.rs
 +++ b/src/distributions/f.rs
 @@ -3,11 +3,11 @@
@@ -732,8 +732,8 @@ index b4194f9..b432959 100644
 +    fn in_f64(&self, x: T) -> Option<(f64, f64, f64)> {
 +        Some((
 +            <f64 as NumCast>::from(x)?,
-+            <f64 as NumCast>::from(self.dfn)?,
-+            <f64 as NumCast>::from(self.dfd)?,
++            <f64 as NumCast>::from(self.dfn)?.min(MOST),
++            <f64 as NumCast>::from(self.dfd)?.min(MOST),
 +        ))
      }
  
@@ -750,7 +750,7 @@ index b4194f9..b432959 100644
      ///
      /// # Arguments
      ///
-@@ -280,57 +264,21 @@ impl<T: Float + NumCast> F<T> {
+@@ -280,57 +264,17 @@ impl<T: Float + NumCast> F<T> {
              return Ok(self.loc);
          }
  
@@ -772,9 +772,8 @@ index b4194f9..b432959 100644
 -                .ok_or_else(|| {
 -                    StatsError::ComputationError("Overflow in F ppf upper bound".to_string())
 -                });
-+            return Ok(T::infinity());
-         }
- 
+-        }
+-
 -        let two = const_f64::<T>(2.0);
 -        let dfn_half = self.dfn / two;
 -        let dfd_half = self.dfd / two;
@@ -802,17 +801,14 @@ index b4194f9..b432959 100644
 -            if (hi - lo) < eps {
 -                break;
 -            }
--        }
--
++            return Ok(T::infinity());
+         }
+ 
 -        let z = (lo + hi) * const_f64::<T>(0.5);
 -        let x_std = self.dfd * z / (self.dfn * (T::one() - z));
 -
 +        // z = d1*x / (d1*x + d2) has the beta distribution with d1/2 and d2/2, and x = d2/d1 * z/(1-z).
-+        let (Some(p), Some(d1), Some(d2)) = (
-+            <f64 as NumCast>::from(p),
-+            <f64 as NumCast>::from(self.dfn),
-+            <f64 as NumCast>::from(self.dfd),
-+        ) else {
++        let Some((p, d1, d2)) = self.in_f64(p) else {
 +            return Ok(T::nan());
 +        };
 +        let odds = quantile(d1 / 2.0, d2 / 2.0, p, 1.0 - p).odds_times(d2 / d1);
@@ -820,7 +816,7 @@ index b4194f9..b432959 100644
          Ok(self.loc + x_std * self.scale)
      }
  }
-@@ -341,108 +289,6 @@ fn beta_function<T: Float>(a: T, b: T) -> T {
+@@ -341,108 +285,6 @@ fn beta_function<T: Float>(a: T, b: T) -> T {
      gamma_function(a) * gamma_function(b) / gamma_function(a + b)
  }
  
@@ -929,7 +925,7 @@ index b4194f9..b432959 100644
  /// Lanczos approximation for the log-gamma function
  #[allow(dead_code)]
  fn ln_gamma<T: Float>(x: T) -> T {
-@@ -524,6 +370,77 @@ fn gamma_function<T: Float>(x: T) -> T {
+@@ -524,6 +366,81 @@ fn gamma_function<T: Float>(x: T) -> T {
      sqrt_2pi * sum * t.powf(x_adj + const_f64::<T>(0.5)) * (-t).exp()
  }
  
@@ -970,16 +966,20 @@ index b4194f9..b432959 100644
 +/// are normal numbers; the upper tail likewise for such a `1 - z`.
 +const SMALL: f64 = 1e-290;
 +
++/// More degrees of freedom than this change no digit, and are taken for it: the powers above need `d2 z` and
++/// `d1 (1 - z)` to be small.
++const MOST: f64 = 1e150;
++
 +/// 2^200
 +const LIFT: f64 = 1.6069380442589903e60;
 +
 +/// The density for `0 < x < inf`: with `z` as in [`BetaVariable`], `dz/dx = z (1 - z) / x`.
 +fn density(x: f64, d1: f64, d2: f64) -> f64 {
 +    let BetaVariable { z, rest, error } = BetaVariable::new(x, d1, d2);
-+    if z < SMALL {
++    if z <= SMALL {
 +        return density(x * LIFT, d1, d2) * LIFT.powf(1.0 - d1 / 2.0);
 +    }
-+    if rest < SMALL {
++    if rest <= SMALL {
 +        return density(x / LIFT, d1, d2) * LIFT.powf(-1.0 - d2 / 2.0);
 +    }
 +    let slope = d1 / 2.0 * rest - d2 / 2.0 * z;
@@ -989,11 +989,11 @@ index b4194f9..b432959 100644
 +/// `I_z(d1/2, d2/2)`, the regularized incomplete beta function, and `I_(1-z)(d2/2, d1/2)` for `x > 0`.
 +fn standard_tails(x: f64, d1: f64, d2: f64) -> (f64, f64) {
 +    let BetaVariable { z, rest, error } = BetaVariable::new(x, d1, d2);
-+    if z < SMALL {
++    if z <= SMALL {
 +        let lower = standard_tails(x * LIFT, d1, d2).0 * LIFT.powf(-d1 / 2.0);
 +        return (lower, 1.0 - lower);
 +    }
-+    if rest < SMALL {
++    if rest <= SMALL {
 +        let upper = standard_tails(x / LIFT, d1, d2).1 * LIFT.powf(-d2 / 2.0);
 +        return (1.0 - upper, upper);
 +    }

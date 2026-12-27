@@ -480,6 +480,30 @@ mod elsewhere {
             close(d.cdf(x), cdf);
             close(d.sf(x), sf);
         }
+        // One number of degrees of freedom without limit: a chi-square variable over its mean, or the inverse of one.
+        for many in [1e300, INFINITY] {
+            let d = F::new(1.0, many, 0.0, 1.0).expect("a distribution");
+            close(d.cdf(1.5), 0.779_328_638_080_153_2);
+            close(d.pdf(1.5), 0.153_866_322_805_455_26);
+            let d = F::new(many, 7.0, 0.0, 1.0).expect("a distribution");
+            close(d.sf(1.5), 0.299_434_078_455_234_4);
+            close(d.pdf(1.5), 0.377_483_080_021_233_8);
+            let d = F::new(3.0, many, 0.0, 1.0).expect("a distribution");
+            close(d.ppf(0.5).expect("a quantile"), 0.788_657_961_458_446_1);
+        }
+        // Small quantiles keep every digit.
+        for (d1, d2, x) in [
+            (3.0, 4.0, 1.559_476_127_046_862e-167),
+            (2.5, 6.0, 8.507_119_530_619_121e-201),
+        ] {
+            let d = F::new(d1, d2, 0.0, 1.0).expect("a distribution");
+            close(d.ppf(1e-250).expect("a quantile"), x);
+        }
+        let t = StudentT::new(1.0, 0.0, 1.0).expect("a distribution");
+        close(
+            t.isf(1e-120).expect("a quantile"),
+            3.183_098_861_837_907e119,
+        );
         // The beta variable is 3e-315, with ten digits, and its odds times 1e12 are a normal number.
         let near = |got: f64, want: f64| assert!((got / want - 1.0).abs() < 1e-11, "{got:e}");
         let d = F::new(0.01, 1e10, 0.0, 1.0).expect("a distribution");

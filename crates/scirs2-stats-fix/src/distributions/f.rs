@@ -157,8 +157,8 @@ impl<T: Float + NumCast> F<T> {
     fn in_f64(&self, x: T) -> Option<(f64, f64, f64)> {
         Some((
             <f64 as NumCast>::from(x)?,
-            <f64 as NumCast>::from(self.dfn)?,
-            <f64 as NumCast>::from(self.dfd)?,
+            <f64 as NumCast>::from(self.dfn)?.min(MOST),
+            <f64 as NumCast>::from(self.dfd)?.min(MOST),
         ))
     }
 
@@ -193,11 +193,7 @@ impl<T: Float + NumCast> F<T> {
         }
 
         // z = d1*x / (d1*x + d2) has the beta distribution with d1/2 and d2/2, and x = d2/d1 * z/(1-z).
-        let (Some(p), Some(d1), Some(d2)) = (
-            <f64 as NumCast>::from(p),
-            <f64 as NumCast>::from(self.dfn),
-            <f64 as NumCast>::from(self.dfd),
-        ) else {
+        let Some((p, d1, d2)) = self.in_f64(p) else {
             return Ok(T::nan());
         };
         let odds = quantile(d1 / 2.0, d2 / 2.0, p, 1.0 - p).odds_times(d2 / d1);
@@ -246,6 +242,11 @@ impl BetaVariable {
 #[rustfmt::skip]
 const SMALL: f64 = 1e-290;
 
+/// More degrees of freedom than this change no digit, and are taken for it: the powers above need `d2 z` and
+/// `d1 (1 - z)` to be small.
+#[rustfmt::skip]
+const MOST: f64 = 1e150;
+
 /// 2^200
 #[rustfmt::skip]
 const LIFT: f64 = 1.6069380442589903e60;
@@ -254,10 +255,10 @@ const LIFT: f64 = 1.6069380442589903e60;
 #[rustfmt::skip]
 fn density(x: f64, d1: f64, d2: f64) -> f64 {
     let BetaVariable { z, rest, error } = BetaVariable::new(x, d1, d2);
-    if z < SMALL {
+    if z <= SMALL {
         return density(x * LIFT, d1, d2) * LIFT.powf(1.0 - d1 / 2.0);
     }
-    if rest < SMALL {
+    if rest <= SMALL {
         return density(x / LIFT, d1, d2) * LIFT.powf(-1.0 - d2 / 2.0);
     }
     let slope = d1 / 2.0 * rest - d2 / 2.0 * z;
@@ -268,11 +269,11 @@ fn density(x: f64, d1: f64, d2: f64) -> f64 {
 #[rustfmt::skip]
 fn standard_tails(x: f64, d1: f64, d2: f64) -> (f64, f64) {
     let BetaVariable { z, rest, error } = BetaVariable::new(x, d1, d2);
-    if z < SMALL {
+    if z <= SMALL {
         let lower = standard_tails(x * LIFT, d1, d2).0 * LIFT.powf(-d1 / 2.0);
         return (lower, 1.0 - lower);
     }
-    if rest < SMALL {
+    if rest <= SMALL {
         let upper = standard_tails(x / LIFT, d1, d2).1 * LIFT.powf(-d2 / 2.0);
         return (1.0 - upper, upper);
     }

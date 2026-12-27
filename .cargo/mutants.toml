@@ -1010,18 +1010,18 @@ exclude_re = [
   # Patch 0006 (part 130). A time without a death adds 0 to all three sums, and there is always somebody at risk.
   # reason: equivalent, the terms of such a time are 0.
   'crates/scirs2-stats-fix/src/survival/(legacy\.rs:92|mod\.rs:97):\d+: replace (&& with \|\||> with >=) in (LogRankTest::compare_two_groups|KaplanMeier::log_rank_test)$',
+  # The sum changes its sign, and only its square is used.
+  # reason: equivalent, the square does not depend on the sign.
+  'crates/scirs2-stats-fix/src/survival/mod\.rs:99:41: replace \+= with -= in KaplanMeier::log_rank_test$',
   # Every variance is set to a positive number above.
   # reason: equivalent, vj is never 0.
   'crates/scirs2-stats-fix/src/panel/random_effects\.rs:70:\d+: replace > with >= in HausmanTest::test$',
   # Both series hold at z = 1.
   # reason: equivalent up to the last digit, two series of one function.
   'crates/scirs2-stats-fix/src/nonparametric\.rs:513:\d+: replace < with <= in kolmogorov_upper_tail$',
-  # Where the F distribution is taken at a scaled x; both are right around 1e-290.
-  # reason: equivalent, two forms of one function.
-  'crates/scirs2-stats-fix/src/distributions/f\.rs:(257|260|271|275):\d+: replace < with <= in (density|standard_tails)$',
   # Patch 0007 (part 130). `pearson_r_simd_enhanced` and `pearson_r` are one function by two names now.
   # reason: equivalent, the same value either way.
-  'crates/scirs2-stats-fix/src/correlation_parallel_enhanced\.rs:86:\d+: replace match guard config\.use_simd with (true|false) in corrcoef_parallel_enhanced$',
+  'crates/scirs2-stats-fix/src/correlation_parallel_enhanced\.rs:86:\d+: (replace match guard config\.use_simd with (true|false)|delete match arm .*) in corrcoef_parallel_enhanced$',
   # Whether the pairs are taken in parts, and in how large ones.
   # reason: equivalent, only the speed.
   'crates/scirs2-stats-fix/src/correlation_parallel_enhanced\.rs:(94:\d+: replace >= with <|100:\d+: replace / with [%*]) in corrcoef_parallel_enhanced$',

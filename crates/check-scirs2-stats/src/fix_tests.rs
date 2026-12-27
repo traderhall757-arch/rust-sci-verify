@@ -131,7 +131,7 @@ mod elsewhere {
 
     use super::*;
     use crate::more_tests::estimates;
-    use scirs2_core::ndarray::{Array1, Array2, Axis, array, stack};
+    use scirs2_core::ndarray::{Array1, Array2, Axis, array, concatenate, stack};
     use scirs2_stats::error::StatsResult;
 
     #[track_caller]
@@ -322,6 +322,13 @@ mod elsewhere {
         assert!(
             !r.reject && !test(r.p_value.next_down(), &[1]).reject && test(r.p_value, &[1]).reject
         );
+        // A level of the third variable with one kind of observation adds nothing, but has its degrees of freedom.
+        let more = Array2::from_shape_fn((9, 3), |(_, j)| [0.0, 1.0, -1.0][j]);
+        let more = concatenate![Axis(0), data, more];
+        let r = GSquaredTest::new(0.05, 0)
+            .test(2, 0, &[1], more.view())
+            .expect("a test");
+        close(r.statistic, 6.208522143533131);
         let first = data.view().split_at(Axis(0), 17).0;
         let r = GSquaredTest::new(0.2, 0)
             .test(2, 0, &[], first)
