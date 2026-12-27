@@ -502,3 +502,19 @@ fn pareto_densities_without_the_rounding_of_the_quotients() {
         assert_eq!(d.pdf(x), want, "scale {scale}, shape {shape}, x = {x}");
     }
 }
+
+/// The rounding error of the width counts in proportion to the width: here `-ln(max - min)` is
+/// the nearest double.
+#[test]
+fn uniform_log_densities_without_the_rounding_of_the_width() {
+    for (min, max, want) in [
+        (-0.11, 1.37, -0.3920420877760238),
+        (-0.98, 1.34, -0.8415671856782186),
+        (-1.18, 1.56, -1.007957920399979),
+        (-1.08, 1.39, -0.9042181506398859),
+        (-0.92, 1.55, -0.9042181506398859),
+    ] {
+        let d = Uniform::new(min, max).expect("valid");
+        assert_eq!(d.ln_pdf(1.0), want, "min {min}, max {max}");
+    }
+}
