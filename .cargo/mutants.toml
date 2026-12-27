@@ -1007,4 +1007,15 @@ exclude_re = [
   'crates/scirs2-stats-fix/src/incomplete_beta\.rs:398:25: replace >= with < in lower_quantile$',
   # reason: equivalent, as for the entry above.
   'crates/scirs2-stats-fix/src/incomplete_beta\.rs:(401|403):(25: replace - with \+|28: delete -) in lower_quantile$',
+  # Patch 0005 (part 130). The kernel itself is 0 beyond its edge; the filter only leaves out values that add nothing.
+  # reason: equivalent, a value that passes adds 0.
+  'crates/scirs2-stats-fix/src/kde\.rs:(92:74|106:79|227:(35|70)): replace / with % in (KernelDensityEstimate|KDE2D)::evaluate$',
+  # The pivot stays in the part that is searched next, which shrinks all the same.
+  # reason: equivalent, only a few more steps.
+  'crates/scirs2-stats-fix/src/quantile_simd\.rs:30:31: replace - with / in quickselect_simd$',
+  # The scan starts at the value that was just swapped in, which is not larger than the pivot.
+  # reason: equivalent, the value is passed or swapped with an equal one.
+  'crates/scirs2-stats-fix/src/quantile_simd\.rs:72:11: replace \+= with \*= in partition$',
+  # reason: equivalent, 2 + 2 = 2 * 2.
+  'crates/scirs2-stats-fix/src/quantile_simd\.rs:(156:80|173:19): replace \* with \+ in quartile_range$',
 ]
