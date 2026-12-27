@@ -6,6 +6,7 @@
 
 #[cfg(test)]
 mod clock;
+#[cfg(test)]
 mod correlation_copies;
 #[cfg(test)]
 mod expected;
