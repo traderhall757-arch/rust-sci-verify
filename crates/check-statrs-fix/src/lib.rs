@@ -10,6 +10,8 @@
 #[cfg(test)]
 mod coefficients;
 #[cfg(test)]
+mod densities;
+#[cfg(test)]
 mod discrete;
 #[cfg(test)]
 mod expected;

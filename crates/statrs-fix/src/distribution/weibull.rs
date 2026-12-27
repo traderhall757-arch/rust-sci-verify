@@ -1,8 +1,8 @@
-//! The Weibull distribution's cdf, sf and quantile (findings 037 and 038).
+//! The Weibull distribution's cdf, sf, quantile and density (findings 037, 038 and 290).
 
 use super::ContinuousCDF;
-use super::internal::{quotient_power, scaled_root};
-use statrs::distribution::WeibullError;
+use super::internal::{ln_power_density, power_density, quotient_power, scaled_root};
+use statrs::distribution::{Continuous, WeibullError};
 use statrs::statistics::{Max, Min};
 
 /// The Weibull distribution, as `statrs::distribution::Weibull` but
@@ -77,5 +77,43 @@ impl Min<f64> for Weibull {
 impl Max<f64> for Weibull {
     fn max(&self) -> f64 {
         f64::INFINITY
+    }
+}
+
+#[rustfmt::skip]
+impl Continuous<f64, f64> for Weibull {
+    fn pdf(&self, x: f64) -> f64 {
+        if x < 0.0 {
+            0.0
+        } else if x == 0.0 {
+            // (x / scale)^(shape - 1) at 0
+            if self.shape == 1.0 {
+                1.0 / self.scale
+            } else if self.shape < 1.0 {
+                f64::INFINITY
+            } else {
+                0.0
+            }
+        } else if x.is_infinite() {
+            0.0
+        } else {
+            power_density(self.shape, x, (x, self.scale), true)
+        }
+    }
+
+    fn ln_pdf(&self, x: f64) -> f64 {
+        if x < 0.0 {
+            f64::NEG_INFINITY
+        } else if x == 0.0 {
+            if self.shape == 1.0 {
+                -self.scale.ln()
+            } else {
+                self.pdf(x).ln()
+            }
+        } else if x.is_infinite() {
+            f64::NEG_INFINITY
+        } else {
+            ln_power_density(self.shape, x, (x, self.scale), true)
+        }
     }
 }

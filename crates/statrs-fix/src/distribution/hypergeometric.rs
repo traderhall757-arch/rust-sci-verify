@@ -1,4 +1,4 @@
-//! The hypergeometric distribution (findings 052 and 071): probabilities from Stirling's
+//! The hypergeometric distribution (findings 052, 071 and 298): probabilities from Stirling's
 //! formula and deviances, and a cdf and sf that add up the quotients of neighbouring
 //! probabilities away from the mode.
 
@@ -7,7 +7,7 @@ use super::internal::{self, SplitDensity};
 use crate::function::factorial;
 use core::cmp;
 use statrs::distribution::{Discrete, HypergeometricError};
-use statrs::statistics::{Max, Min};
+use statrs::statistics::{Max, Min, Mode};
 
 /// The hypergeometric distribution, as `statrs::distribution::Hypergeometric`.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -45,7 +45,7 @@ impl Hypergeometric {
 
     /// The most probable value, `floor((n + 1) (K + 1) / (N + 2))`.
     pub(crate) fn peak(&self) -> u64 {
-        let product = (u128::from(self.draws) + 1) * (u128::from(self.successes) + 1);
+        let product = (u128::from(self.draws) + 1).saturating_mul(u128::from(self.successes) + 1);
         // At most min(n, K), so it fits.
         (product / (u128::from(self.population) + 2)) as u64
     }
@@ -250,5 +250,12 @@ impl Discrete<u64, f64> for Hypergeometric {
         } else {
             self.table(x).ln_probability().0
         }
+    }
+}
+
+#[rustfmt::skip]
+impl Mode<Option<u64>> for Hypergeometric {
+    fn mode(&self) -> Option<u64> {
+        Some(self.peak())
     }
 }

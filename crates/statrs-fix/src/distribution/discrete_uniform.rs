@@ -1,9 +1,9 @@
-//! The discrete uniform distribution, with its counts formed in whole numbers (finding 072), on the
+//! The discrete uniform distribution, with its counts formed in whole numbers (findings 072 and 299), on the
 //! patched default `inverse_cdf` (finding 066).
 
 use super::DiscreteCDF;
 use statrs::distribution::{Discrete, DiscreteUniformError};
-use statrs::statistics::{Max, Min};
+use statrs::statistics::{Distribution, Max, Min, Mode};
 
 /// The whole numbers from `min` to `max`, all as probable, as
 /// `statrs::distribution::DiscreteUniform`.
@@ -85,5 +85,26 @@ impl Discrete<i64, f64> for DiscreteUniform {
         } else {
             f64::NEG_INFINITY
         }
+    }
+}
+
+#[rustfmt::skip]
+impl Distribution<f64> for DiscreteUniform {
+    fn mean(&self) -> Option<f64> {
+        // The sum need not fit in 64 bits.
+        Some((i128::from(self.min) + i128::from(self.max)) as f64 / 2.0)
+    }
+
+    fn variance(&self) -> Option<f64> {
+        let diff = i128::from(self.max) - i128::from(self.min);
+        Some(diff as f64 * ((diff + 2) as f64 / 12.0))
+    }
+}
+
+#[rustfmt::skip]
+impl Mode<Option<i64>> for DiscreteUniform {
+    fn mode(&self) -> Option<i64> {
+        // Between min and max, so it fits.
+        Some((i128::from(self.min) + i128::from(self.max)).div_euclid(2) as i64)
     }
 }

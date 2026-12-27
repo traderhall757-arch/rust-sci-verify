@@ -1,5 +1,5 @@
 //! The negative binomial distribution's cdf and sf on the patched `beta_reg`
-//! (findings 019 and 070), its probabilities in Loader's form (finding 070), and a quantile that
+//! (findings 019 and 070), its probabilities in Loader's form (findings 070 and 300), and a quantile that
 //! reports an error where no count holds it (finding 069).
 
 use super::internal::{self, SplitDensity};
@@ -57,10 +57,17 @@ impl NegativeBinomial {
 #[rustfmt::skip]
 impl DiscreteCDF<u64, f64> for NegativeBinomial {
     fn cdf(&self, x: u64) -> f64 {
+        if self.r == 0.0 {
+            // No failure comes before no success.
+            return 1.0;
+        }
         beta::beta_reg_xy_whole_b(self.r, u128::from(x) + 1, self.p, 1.0 - self.p).0
     }
 
     fn sf(&self, x: u64) -> f64 {
+        if self.r == 0.0 {
+            return 0.0;
+        }
         beta::beta_reg_xy_whole_b(self.r, u128::from(x) + 1, self.p, 1.0 - self.p).1
     }
 

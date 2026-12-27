@@ -1,7 +1,8 @@
-//! The triangular distribution's cdf, sf and quantile (findings 073 and 074).
+//! The triangular distribution's cdf, sf, quantile and density (findings 073, 074 and 296).
 
 use super::ContinuousCDF;
-use statrs::distribution::TriangularError;
+use super::internal::BOOST;
+use statrs::distribution::{Continuous, TriangularError};
 use statrs::statistics::{Max, Min};
 
 /// The triangular distribution, as `statrs::distribution::Triangular` but
@@ -122,5 +123,52 @@ impl Min<f64> for Triangular {
 impl Max<f64> for Triangular {
     fn max(&self) -> f64 {
         self.max
+    }
+}
+
+#[rustfmt::skip]
+impl Continuous<f64, f64> for Triangular {
+    fn pdf(&self, x: f64) -> f64 {
+        let (distance, side, half_range) = self.height(x);
+        let ratio = distance / side;
+        if ratio.is_normal() {
+            ratio / half_range
+        } else {
+            BOOST * distance / side / half_range / BOOST
+        }
+    }
+
+    fn ln_pdf(&self, x: f64) -> f64 {
+        let value = self.pdf(x);
+        if value.is_normal() {
+            value.ln()
+        } else {
+            let (distance, side, half_range) = self.height(x);
+            distance.ln() - side.ln() - half_range.ln()
+        }
+    }
+}
+
+#[rustfmt::skip]
+impl Triangular {
+    fn height(&self, x: f64) -> (f64, f64, f64) {
+        // Differences of halves do not overflow.
+        let unit = if (self.max - self.min).is_finite() {
+            1.0
+        } else {
+            0.5
+        };
+        let minus = |a: f64, b: f64| unit * a - unit * b;
+        let (distance, side) = if x < self.min || x > self.max || x.is_nan() {
+            (0.0, 1.0)
+        } else if x == self.mode {
+            // The mode may be an end of the support.
+            (1.0, 1.0)
+        } else if x < self.mode {
+            (minus(x, self.min), minus(self.mode, self.min))
+        } else {
+            (minus(self.max, x), minus(self.max, self.mode))
+        };
+        (distance, side, 0.5 / unit * minus(self.max, self.min))
     }
 }

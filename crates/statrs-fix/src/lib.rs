@@ -1,9 +1,9 @@
 //! Items of statrs 0.19.1 with the fix in `fixes/statrs/` applied
 //! (`0001-Fix-wrong-answers-in-special-functions-distributions.patch`, one
-//! patch in sixteen parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
+//! patch in seventeen parts; parts 1 to 7 were patches 0001 to 0006 of a series until part 79 of the
 //! project, kept in git history at `07120f4`, and part N below was patch 000N, as some
 //! comments still call it; parts 8 and 9 were patches 0002 and 0003 on top of the
-//! first until part 123, at `508c000`, and part 10 is what part 123 added, parts 11 and 12 what part 126 added, parts 13 to 15 what part 127 added, part 16 what part 128 added), so the
+//! first until part 123, at `508c000`, and part 10 is what part 123 added, parts 11 and 12 what part 126 added, parts 13 to 15 what part 127 added, parts 16 and 17 what part 128 added), so the
 //! harness can verify them before they are offered upstream. Root causes and
 //! evidence: `findings/004-statrs-erfc.md`, `findings/009-statrs-normal.md`,
 //! `findings/010-statrs-students-t.md`, `findings/011-statrs-students-t-inverse-cdf.md`, `findings/012-statrs-gamma-cdf.md`,
@@ -26,7 +26,8 @@
 //! `findings/212-statrs-students-t-variance.md`; for part 11 findings 023, 025, 036 to 038,
 //! 040 to 049, 073 to 076 and 117 (`findings/NNN-statrs-*.md`), the rest of 035, and 079; for
 //! part 12 findings 279 to 286; for part 13 findings 052, 065, 068, 069, 071, 072, 077, 078, 080,
-//! 081 and the rest of 070; for part 16 findings 003, 028 to 030, 051, 053 to 055 and 241.
+//! 081 and the rest of 070; for part 16 findings 003, 028 to 030, 051, 053 to 055 and 241; for part 17
+//! findings 290 to 301.
 //!
 //! Part 1 changes `erf_impl`'s interval constants (`erf` and `erfc`),
 //! `digamma`, the p-values of `ttest_onesample`, `chisquare` and
@@ -119,6 +120,12 @@
 //! `InverseCdfError` where `inverse_cdf` saturates or panics (finding 069). `InverseCdfError` is this
 //! crate's own copy of statrs's enum, with the new variant. The constructors, `min` and `max`, the cdf and
 //! sf of `Geometric` and `Empirical`, and `Empirical::add` and `remove` are copied unchanged.
+//!
+//! Part 17 rewrites `pdf` and `ln_pdf` of `Weibull`, `Pareto`, `Gumbel`, `Laplace`, `Cauchy`, `Levy`,
+//! `Triangular` and `Uniform` (quotients in place of powers and squares that leave the range of `f64`,
+//! and exponents kept apart from their factors), `Dirichlet`'s covariances (shares of the sum),
+//! `Hypergeometric::mode` and the mean, variance and mode of `DiscreteUniform` (whole numbers of 128
+//! bits), and gives `NegativeBinomial` with r = 0 a cdf and sf.
 //!
 //! Part 16 rewrites `gamma` and `ln_gamma` (Stirling's series, the Taylor series at 2 and the
 //! reflection formula with an exact argument), and the tests `f_oneway` (sums of squared deviations
@@ -219,7 +226,8 @@
 //! Kolmogorov-Smirnov p-values are the sum of Birnbaum and Tingey (Ann. Math. Statist. 22 (1951)
 //! 592-596) and a sum over the first exit from the band (after Durbin, "Distribution Theory for Tests
 //! Based on the Sample Distribution Function", 1973), its limit distribution DLMF 20.7.32, the
-//! logarithm of the normal tail DLMF 7.12.1. No code is copied from
+//! logarithm of the normal tail DLMF 7.12.1. Part 17 is written from the definitions of the
+//! distributions. No code is copied from
 //! any other library. The
 //! `prec` module is glue written here, not copied. `scripts/check_fixes.py`
 //! (CI) checks that the copies equal the patched upstream source, so the
@@ -269,7 +277,10 @@
 //! 2.2e-15 (off the grid: findings 287 and 288, "Fix"), `ranks` exact (finding 089), `f_oneway` 6.3e-14,
 //! `fishers_exact` 1.4e-14, `ks_onesample` and `ks_twosample` 1.5e-14, `anderson_darling` 2.0e-13, `Normal::ln_cdf` and
 //! `ln_sf` 2.3e-13, `kde_pdf` 4.0e-16 and `knn_pdf` 2.3e-16 (off the grid: the "Fix" sections of the
-//! findings of part 16). Shapes
+//! findings of part 16), the densities of `Weibull` 5.4e-14, `Pareto` 2.3e-14, `Gumbel` 3.0e-14 and at most
+//! 4.8e-16 for `Laplace`, `Cauchy`, `Levy`, `Triangular` and `Uniform` (up to 9e-14 below the smallest
+//! normal number), their `ln_pdf` 4.8e-15 (`Weibull`), 1.2e-15 (`Gumbel`) and at most 4.7e-16,
+//! `Dirichlet::variance` 3.2e-16, the moments of `DiscreteUniform` 1.7e-16 and the modes exact. Shapes
 //! above 1e5 are checked off the grid only (finding 019, "Fix": 1.9e-13 on
 //! 400 random points to 3.2e6). CI keeps
 //! each below the bound in `crates/check-statrs-fix/src/verify.rs`.

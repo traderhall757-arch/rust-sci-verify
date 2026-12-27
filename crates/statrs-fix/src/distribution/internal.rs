@@ -591,3 +591,55 @@ pub(crate) fn unbounded_quantile<D: DiscreteCDF<u64, f64>>(
 pub(crate) fn ln_of_smaller<T: Float>(p: T, q: T) -> T {
     if q < p { (-q).ln_1p() } else { p.ln() }
 }
+
+#[rustfmt::skip]
+pub(crate) fn power_density(shape: f64, x: f64, (y, z): (f64, f64), damped: bool) -> f64 {
+    let (power, power_lo) = quotient_power(y, z, shape);
+    let (e, e_lo) = if damped {
+        (power, power_lo)
+    } else {
+        (0.0, 0.0)
+    };
+    if e > 3000.0 {
+        // The other factors are below 1e640.
+        return 0.0;
+    }
+    let (factor, rest) = (shape / x, power_lo / power - e_lo);
+    if factor.is_normal() && power.is_normal() && (factor * power).is_normal() && e < 700.0 {
+        // What the rounding of shape / x costs.
+        let rest = rest + (-factor).mul_add(x, shape) / shape;
+        return factor * power * (-e).exp() * (1.0 + rest);
+    }
+    let fourth_root = |v: f64| v.sqrt().sqrt();
+    let (root, rest) = if power.is_normal() {
+        (fourth_root(power), rest)
+    } else {
+        (quotient_power(y, z, 0.25 * shape).0, 0.0)
+    };
+    let root = fourth_root(shape) / fourth_root(x) * root * (-0.25 * e).exp();
+    (root * root) * (root * root) * (1.0 + rest)
+}
+
+#[rustfmt::skip]
+pub(crate) fn ln_power_density(shape: f64, x: f64, (y, z): (f64, f64), damped: bool) -> f64 {
+    let value = power_density(shape, x, (y, z), damped);
+    if value.is_normal() {
+        return value.ln();
+    }
+    let e = if damped {
+        let (power, power_lo) = quotient_power(y, z, shape);
+        power + power_lo
+    } else {
+        0.0
+    };
+    if e == f64::INFINITY {
+        return f64::NEG_INFINITY;
+    }
+    let ratio = y / z;
+    let ln_ratio = if ratio.is_normal() {
+        ratio.ln()
+    } else {
+        y.ln() - z.ln()
+    };
+    shape * ln_ratio + shape.ln() - x.ln() - e
+}

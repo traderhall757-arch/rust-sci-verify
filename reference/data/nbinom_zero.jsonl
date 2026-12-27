@@ -1,0 +1,25 @@
+{"schema":1,"function":"nbinom_zero","description":"Negative binomial distribution for r = 0 successes: pmf(k), cdf(k), sf(k) and the quantile at q. No failure comes before the zeroth success, so all the mass is at k = 0","inputs":["p","k","q"],"outputs":["pmf","cdf","sf","ppf"],"points":24,"tolerance":{"rel":0.0,"reason":"0 and 1 are exact. As at p = 1 in nbinom_ppf, every q gives the quantile 0. SciPy does not take r = 0: its column is NaN at all 24 points"},"grid":"p in {1e-300, 1e-3, 0.5, 1} x k in {0, 1, 1e18} x q in {0.25, 1}","mpmath":{"version":"1.4.1","dps":[50,100]},"scipy":{"version":"1.18.1","function":"scipy.stats.nbinom (pmf, cdf, sf and ppf)"},"numpy":"2.5.4","python":"3.13"}
+{"in":{"p":[1e-300],"k":[0.0],"q":[0.25]},"mpmath":{"pmf":[1.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[1e-300],"k":[0.0],"q":[1.0]},"mpmath":{"pmf":[1.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[1e-300],"k":[1.0],"q":[0.25]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[1e-300],"k":[1.0],"q":[1.0]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[1e-300],"k":[1e+18],"q":[0.25]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[1e-300],"k":[1e+18],"q":[1.0]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[0.001],"k":[0.0],"q":[0.25]},"mpmath":{"pmf":[1.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[0.001],"k":[0.0],"q":[1.0]},"mpmath":{"pmf":[1.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[0.001],"k":[1.0],"q":[0.25]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[0.001],"k":[1.0],"q":[1.0]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[0.001],"k":[1e+18],"q":[0.25]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[0.001],"k":[1e+18],"q":[1.0]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[0.5],"k":[0.0],"q":[0.25]},"mpmath":{"pmf":[1.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[0.5],"k":[0.0],"q":[1.0]},"mpmath":{"pmf":[1.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[0.5],"k":[1.0],"q":[0.25]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[0.5],"k":[1.0],"q":[1.0]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[0.5],"k":[1e+18],"q":[0.25]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[0.5],"k":[1e+18],"q":[1.0]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[1.0],"k":[0.0],"q":[0.25]},"mpmath":{"pmf":[1.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[1.0],"k":[0.0],"q":[1.0]},"mpmath":{"pmf":[1.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[1.0],"k":[1.0],"q":[0.25]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[1.0],"k":[1.0],"q":[1.0]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[1.0],"k":[1e+18],"q":[0.25]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
+{"in":{"p":[1.0],"k":[1e+18],"q":[1.0]},"mpmath":{"pmf":[0.0],"cdf":[1.0],"sf":[0.0],"ppf":[0.0]},"scipy":{"pmf":["nan"],"cdf":["nan"],"sf":["nan"],"ppf":["nan"]}}
