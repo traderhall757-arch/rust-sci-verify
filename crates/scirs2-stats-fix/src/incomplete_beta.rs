@@ -105,6 +105,18 @@ pub(crate) fn density(a: f64, b: f64, x: f64, y: f64) -> f64 {
     c * (near / standard_density(c, c)) * far * (1.0 + z.correction)
 }
 
+/// The density of the logarithm of the odds, `x^a y^b / B(a, b)`, for `a, b > 0` and `0 < x < 1`, `y = 1 - x`.
+#[rustfmt::skip]
+pub(crate) fn density_by_odds(a: f64, b: f64, x: f64, y: f64) -> f64 {
+    let (value, ln) = power_terms(a, b, x, y);
+    // One of the three factors may have lost its digits where the product has not.
+    if value.is_normal() && value > SMALL {
+        value
+    } else {
+        ln.exp()
+    }
+}
+
 /// `t - ln(1 + t)` for `t >= 0`.
 #[rustfmt::skip]
 fn log_deficit(t: f64) -> f64 {
@@ -293,7 +305,7 @@ pub(crate) struct Quantile {
 #[rustfmt::skip]
 impl Quantile {
     /// The same point seen from the other end.
-    fn mirrored(self) -> Self {
+    pub(crate) fn mirrored(self) -> Self {
         Quantile {
             x: self.y,
             y: self.x,
@@ -311,6 +323,25 @@ impl Quantile {
             x: x / (x + y),
             y: y / (x + y),
             log_odds: self.log_odds + step,
+        }
+    }
+
+    /// `factor * x / y`, also where `x` or `y` has no digits.
+    pub(crate) fn odds_times(self, factor: f64) -> f64 {
+        let odds = factor * (self.x / self.y);
+        if self.x > SMALL && self.y > SMALL && odds.is_normal() {
+            odds
+        } else {
+            (self.log_odds + factor.ln()).exp()
+        }
+    }
+
+    /// The square root of `x / y`, likewise; the quotient itself can overflow.
+    pub(crate) fn root_of_odds(self) -> f64 {
+        if self.x > SMALL && self.y > SMALL {
+            (self.x / self.y).sqrt()
+        } else {
+            (self.log_odds / 2.0).exp()
         }
     }
 

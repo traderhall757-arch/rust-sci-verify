@@ -17,6 +17,12 @@ mod fix_hypothesis;
 #[cfg(test)]
 mod fix_summaries;
 #[cfg(test)]
+mod fix_tests;
+#[cfg(test)]
 mod hypothesis;
 #[cfg(test)]
+mod more_tests;
+#[cfg(test)]
 mod verify;
+#[cfg(test)]
+mod verify_tests;

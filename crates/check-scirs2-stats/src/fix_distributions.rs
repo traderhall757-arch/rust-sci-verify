@@ -5,6 +5,7 @@ use harness::{Check, Dataset, FunctionResult, Outcome, Point, workspace_root};
 use scirs2_stats::error::StatsResult;
 use scirs2_stats_fix::distributions::beta::Beta;
 use scirs2_stats_fix::distributions::chi_square::ChiSquare;
+use scirs2_stats_fix::distributions::f::F;
 use scirs2_stats_fix::distributions::gamma::Gamma;
 use scirs2_stats_fix::distributions::multivariate::normal::MultivariateNormal;
 use scirs2_stats_fix::distributions::student_t::StudentT;
@@ -22,6 +23,14 @@ fn beta(p: &Point, f: impl Fn(Beta<f64>) -> StatsResult<f64>) -> Outcome {
 
 fn chi_square(df: f64, f: impl Fn(ChiSquare<f64>) -> StatsResult<f64>) -> Outcome {
     scalar(ChiSquare::new(df, 0.0, 1.0).and_then(f))
+}
+
+fn fisher(p: &Point, f: impl Fn(F<f64>) -> StatsResult<f64>) -> Outcome {
+    scalar(F::new(p.scalar("d1"), p.scalar("d2"), 0.0, 1.0).and_then(f))
+}
+
+fn student(p: &Point, f: impl Fn(StudentT<f64>) -> StatsResult<f64>) -> Outcome {
+    scalar(StudentT::new(p.scalar("df"), 0.0, 1.0).and_then(f))
 }
 
 /// The densities, with their worst error rounded up as the bound; the tolerance is 2e-13.
@@ -55,7 +64,20 @@ pub(crate) fn densities() -> (f64, Vec<FunctionResult>) {
     (8e-14, results)
 }
 
-/// The tails of the beta and gamma distributions; the tolerances are 5e-13.
+/// The density of the F distribution, with more rounding errors of its arguments; the tolerance is 2e-13.
+pub(crate) fn density_of_f() -> (f64, Vec<FunctionResult>) {
+    let results = vec![
+        Check {
+            function: "scirs2_stats_fix::distributions::f::F::pdf",
+            dataset: "f_pdf",
+            expected: &[],
+        }
+        .run(|p| fisher(p, |d| Ok(d.pdf(p.scalar("x"))))),
+    ];
+    (1.1e-13, results)
+}
+
+/// The tails of the beta, gamma and F distributions; the tolerances are 5e-13 and, for F, 1e-12.
 pub(crate) fn tails() -> (f64, Vec<FunctionResult>) {
     let results = vec![
         Check {
@@ -82,6 +104,18 @@ pub(crate) fn tails() -> (f64, Vec<FunctionResult>) {
             expected: &[],
         }
         .run(|p| gamma(p, |d| Ok(d.sf(p.scalar("x"))))),
+        Check {
+            function: "scirs2_stats_fix::distributions::f::F::cdf",
+            dataset: "f_cdf",
+            expected: &[],
+        }
+        .run(|p| fisher(p, |d| Ok(d.cdf(p.scalar("x"))))),
+        Check {
+            function: "scirs2_stats_fix::distributions::f::F::sf",
+            dataset: "f_sf",
+            expected: &[],
+        }
+        .run(|p| fisher(p, |d| Ok(d.sf(p.scalar("x"))))),
     ];
     (5e-14, results)
 }
@@ -137,6 +171,24 @@ pub(crate) fn quantiles() -> (f64, Vec<FunctionResult>) {
             expected: &[],
         }
         .run_on(upper_half(), |p| scalar(User::new(p).isf(1.0 - p.scalar("p")))),
+        Check {
+            function: "scirs2_stats_fix::distributions::f::F::ppf",
+            dataset: "f_ppf",
+            expected: &[],
+        }
+        .run(|p| fisher(p, |d| d.ppf(p.scalar("p")))),
+        Check {
+            function: "scirs2_stats_fix::distributions::student_t::StudentT, ContinuousDistribution::ppf",
+            dataset: "t_ppf",
+            expected: &[],
+        }
+        .run(|p| student(p, |d| ContinuousDistribution::ppf(&d, p.scalar("p")))),
+        Check {
+            function: "scirs2_stats_fix::distributions::student_t::StudentT::isf",
+            dataset: "t_isf",
+            expected: &[],
+        }
+        .run(|p| student(p, |d| d.isf(p.scalar("q")))),
     ];
     (1.4e-13, results)
 }
@@ -238,6 +290,7 @@ mod elsewhere {
     use scirs2_core::ndarray::{Array2, array};
     use scirs2_stats::distributions as release;
     use scirs2_stats::error::StatsResult;
+    use scirs2_stats_fix::distributions::f::F;
     use scirs2_stats_fix::traits::{ContinuousCDF, ContinuousDistribution, Distribution};
     use std::cell::Cell;
 
@@ -301,7 +354,22 @@ mod elsewhere {
         close(d.sf(4.0), 0.6999858358786275);
         close(d.ppf(0.3).expect("a quantile"), 3.999908132759906);
         close(d.isf(0.3).expect("a quantile"), 7.064429984154905);
+        let d = F::new(5.0, 3.5, 1.0, 2.0).expect("a distribution");
+        close(d.pdf(4.0), 0.11696280814272222);
+        close(d.cdf(4.0), 0.6266131055409241);
+        close(d.sf(4.0), 0.3733868944590759);
+        close(d.ppf(0.3).expect("a quantile"), 2.2354869221764813);
         let d = StudentT::new(3.0, 1.0, 2.0).expect("a distribution");
+        for (p, want) in [(0.3, -0.16877945487963741), (0.8, 2.956944624726609)] {
+            close(
+                ContinuousDistribution::ppf(&d, p).expect("a quantile"),
+                want,
+            );
+        }
+        close(
+            ContinuousCDF::isf(&d, 0.3).expect("a quantile"),
+            2.1687794548796373,
+        );
         close(d.pdf(4.0), 0.06000858725679369);
         close(d.pdf(-2.0), 0.06000858725679369);
         assert_eq!([d.mean(), d.var(), d.std()], [1.0, 12.0, 12f64.sqrt()]);
@@ -356,6 +424,19 @@ mod elsewhere {
             same(d.cdf(x), cdf);
             same(d.sf(x), 1.0 - cdf);
         }
+        for (d1, low) in [(1.0, INFINITY), (2.0, 0.5), (3.0, 0.0)] {
+            let d = F::new(d1, 3.5, 1.0, 2.0).expect("a distribution");
+            for (x, pdf, cdf) in [
+                (0.5, 0.0, 0.0),
+                (1.0, low, 0.0),
+                (INFINITY, 0.0, 1.0),
+                (NAN, NAN, NAN),
+            ] {
+                same(d.pdf(x), pdf);
+                same(d.cdf(x), cdf);
+                same(d.sf(x), 1.0 - cdf);
+            }
+        }
         let d = StudentT::new(3.0, 1.0, 2.0).expect("a distribution");
         for (x, pdf) in [(INFINITY, 0.0), (-INFINITY, 0.0), (NAN, NAN)] {
             same(d.pdf(x), pdf);
@@ -370,11 +451,25 @@ mod elsewhere {
         let even = Beta::new(2.5, 2.5, -1.0, 4.0).expect("a distribution");
         let chi = ChiSquare::new(3.0, 1.0, 2.0).expect("a distribution");
         let gamma = Gamma::new(2.5, 2.0, 1.0).expect("a distribution");
-        let cases: [(Quantile, Quantile, f64, f64); 4] = [
+        let t = StudentT::new(2.5, 1.0, 2.0).expect("a distribution");
+        let limit = StudentT::new(INFINITY, 1.0, 2.0).expect("a distribution");
+        let cases: [(Quantile, Quantile, f64, f64); 6] = [
             (&|p| beta.ppf(p), &|q| beta.isf(q), -1.0, 3.0),
             (&|p| even.ppf(p), &|q| even.isf(q), -1.0, 3.0),
             (&|p| chi.ppf(p), &|q| chi.isf(q), 1.0, INFINITY),
             (&|p| gamma.ppf(p), &|q| gamma.isf(q), 1.0, INFINITY),
+            (
+                &|p| ContinuousDistribution::ppf(&t, p),
+                &|q| t.isf(q),
+                -INFINITY,
+                INFINITY,
+            ),
+            (
+                &|p| ContinuousDistribution::ppf(&limit, p),
+                &|q| limit.isf(q),
+                -INFINITY,
+                INFINITY,
+            ),
         ];
         for (ppf, isf, low, high) in cases {
             for (f, at_zero, at_one) in [(ppf, low, high), (isf, high, low)] {
@@ -388,6 +483,23 @@ mod elsewhere {
             }
         }
         same(even.ppf(0.5).expect("a quantile"), 1.0);
+        same(
+            ContinuousDistribution::ppf(&t, 0.5).expect("a quantile"),
+            1.0,
+        );
+        // The normal distribution's: mpmath
+        close(
+            ContinuousDistribution::ppf(&limit, 0.3).expect("a quantile"),
+            1.0 - 2.0 * 0.5244005127080408,
+        );
+        let f = F::new(5.0, 3.5, 1.0, 2.0).expect("a distribution");
+        for (p, want) in [(0.0, 1.0), (1.0, INFINITY), (NAN, NAN)] {
+            same(f.ppf(p).expect("a quantile"), want);
+        }
+        for p in [-1e-300, 1.0 + 1e-15] {
+            let e = f.ppf(p).expect_err("no probability").to_string();
+            assert!(e.contains("Probability must be between 0 and 1"), "{e}");
+        }
     }
 
     /// The numbers of single precision that are next to the values in double precision.
@@ -408,6 +520,25 @@ mod elsewhere {
         near(d.sf(x), w.sf(wide));
         near(d.ppf(p).expect("a quantile"), w.ppf(q).expect("a quantile"));
         near(d.isf(p).expect("a quantile"), w.isf(q).expect("a quantile"));
+        let (d, w) = (
+            F::new(5.0f32, 3.5, 0.0, 1.0).expect("a distribution"),
+            F::new(5.0f64, 3.5, 0.0, 1.0).expect("a distribution"),
+        );
+        near(d.pdf(x), w.pdf(wide));
+        near(d.cdf(x), w.cdf(wide));
+        near(d.sf(x), w.sf(wide));
+        near(d.ppf(p).expect("a quantile"), w.ppf(q).expect("a quantile"));
+        let (d, w) = (
+            StudentT::new(3.0f32, 0.0, 1.0).expect("a distribution"),
+            StudentT::new(3.0f64, 0.0, 1.0).expect("a distribution"),
+        );
+        let quantiles = |p, q| {
+            let d = ContinuousDistribution::ppf(&d, p).expect("a quantile");
+            (d, ContinuousDistribution::ppf(&w, q).expect("a quantile"))
+        };
+        let (got, want) = quantiles(p, q);
+        near(got, want);
+        near(d.isf(p).expect("a quantile"), -want);
         let (d, w) = (
             ChiSquare::new(3.0f32, 0.0, 1.0).expect("a distribution"),
             ChiSquare::new(3.0f64, 0.0, 1.0).expect("a distribution"),
@@ -542,6 +673,10 @@ mod elsewhere {
             assert_eq!(
                 text(Beta::new(a, b, 0.0, scale).err()),
                 text(release::Beta::new(a, b, 0.0, scale).err())
+            );
+            assert_eq!(
+                text(F::new(a, b, 0.0, scale).err()),
+                text(release::F::new(a, b, 0.0, scale).err())
             );
             if b > 0.0 {
                 assert_eq!(

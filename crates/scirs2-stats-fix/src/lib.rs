@@ -97,6 +97,10 @@
 )]
 
 mod centered;
+/// The tests of conditional independence.
+pub mod causal {
+    pub mod conditional_independence;
+}
 pub mod contingency;
 pub mod correlation;
 mod descriptive;
@@ -106,6 +110,7 @@ mod dispersion_simd;
 pub mod distributions {
     pub mod beta;
     pub mod chi_square;
+    pub mod f;
     pub mod gamma;
     /// The multivariate distributions.
     pub mod multivariate {
@@ -119,12 +124,17 @@ pub mod kde;
 mod memory_efficient;
 pub mod mixture_models;
 pub mod nonparametric;
+/// Panel data.
+pub mod panel {
+    pub mod random_effects;
+}
 mod quantile_simd;
 /// The regressions of scirs2-stats.
 pub mod regression {
     pub mod linear;
 }
 pub mod spectral_density;
+pub mod survival;
 pub mod tests;
 pub mod traits;
 

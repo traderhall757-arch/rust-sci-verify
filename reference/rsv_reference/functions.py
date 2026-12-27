@@ -21853,6 +21853,293 @@ BANDWIDTH_RULES = Spec(
     scipy_fn=_sc_bandwidth_rules,
 )
 
+# --- rank tests, the omnibus test of normality and the log-rank test (part 130) ---------------
+
+
+def _pattern(n: int) -> list[int]:
+    return [(7919 * i) % 1000 for i in range(n)]
+
+
+def _groups_grid(shapes, shifts, scaled) -> list[tuple[tuple[float, ...], tuple[float, ...]]]:
+    """Groups of the given sizes, one after the other; value i of group j is v_i + d j, or both rounded down to a
+    multiple of 200; the shape `scaled` also in other units, and all values equal."""
+    points = []
+    for sizes in shapes:
+        group = [j for j, size in enumerate(sizes) for _ in range(size)]
+        v = _pattern(len(group))
+        for d, tied in shifts:
+            x = [200 * (w // 200) if tied else w for w in v]
+            x = [w + d * j for w, j in zip(x, group, strict=True)]
+            units = (1.0, 2.0**-60, 2.0**-900, 2.0**900) if sizes == scaled and d == 200 else (1.0,)
+            points += [(tuple(w * u for w in x), tuple(map(float, sizes))) for u in units]
+    points.append(((7.0,) * sum(scaled), tuple(map(float, scaled))))
+    return points
+
+
+_RANK_SHIFTS = ((0, False), (0.5, False), (50.5, False), (200, True), (200, False), (1000.5, False))
+
+
+def _kruskal_grid() -> list[tuple[tuple[float, ...], tuple[float, ...]]]:
+    shapes = ((3, 4), (5, 5, 5), (2, 4, 6, 8, 10), (30, 30, 30), (200, 100))
+    return _groups_grid(shapes, _RANK_SHIFTS, (5, 5, 5))
+
+
+def _friedman_grid() -> list[tuple[tuple[float, ...], float]]:
+    """The same samples, with the k groups as columns: value j n + i is that of row i in column j."""
+    shapes = ((3, 3, 3), (6, 6, 6, 6), (10,) * 5, (60, 60, 60))
+    points = []
+    for x, sizes in _groups_grid(shapes, _RANK_SHIFTS, (6, 6, 6, 6)):
+        points.append((x, float(len(sizes))))
+    return points
+
+
+def _all_equal(x: tuple, *_) -> list[str]:
+    return [POLE] if len(set(x)) == 1 else []
+
+
+def _rank_statistic(sums: list[tuple[int, int]], squares: int, ranks: int, n: int) -> Fraction:
+    """(groups or ranks - 1) times the share of the sum of squares of the ranks that lies between the groups, each
+    given by twice its rank sum and its size. `squares` is the sum of (2 r)^2 and `ranks` that of 2 r over n ranks."""
+    mean = Fraction(ranks, n)
+    between = sum((total - size * mean) ** 2 / size for total, size in sums)
+    return between / (squares - n * mean * mean)
+
+
+def _mp_chi2_test(statistic: Fraction, df: int):
+    with mpmath.extraprec(60):
+        h = mpmath.mpf(statistic.numerator) / statistic.denominator
+        return h, _mp_gamma_sf(mpmath.mpf(df) / 2, h / 2)
+
+
+def _kruskal_statistic(x: list, sizes: list) -> Fraction:
+    """H with the correction for ties: (N - 1) times the share of the ranks' sum of squares between the groups."""
+    ranks = _mwu_twice_ranks([float(v) for v in x])
+    groups = _anova_groups(ranks, sizes)
+    sums = [(sum(g), len(g)) for g in groups]
+    n = len(ranks)
+    return (n - 1) * _rank_statistic(sums, sum(r * r for r in ranks), sum(ranks), n)
+
+
+def _mp_kruskal(x: list, sizes: list):
+    return _mp_chi2_test(_kruskal_statistic(x, sizes), len(sizes) - 1)
+
+
+def _friedman_rows(x: list, k: float) -> list[list[float]]:
+    n = len(x) // int(k)
+    return [[float(v) for v in x[i::n]] for i in range(n)]
+
+
+def _friedman_statistic(x: list, k: float) -> Fraction:
+    """Friedman's statistic with the correction for ties: with the ranks within the rows, n (k - 1) times the share of
+    their sum of squares that lies between the columns."""
+    ranks = [_mwu_twice_ranks(row) for row in _friedman_rows(x, k)]
+    n, k = len(ranks), int(k)
+    sums = [(sum(column), n) for column in zip(*ranks, strict=True)]
+    flat = [r for row in ranks for r in row]
+    return n * (k - 1) * _rank_statistic(sums, sum(r * r for r in flat), sum(flat), n * k)
+
+
+def _mp_friedman(x: list, k: mpmath.mpf):
+    return _mp_chi2_test(_friedman_statistic(x, k), int(k) - 1)
+
+
+def chi2_test_rounding_bound(statistic: float, df: float, operations: int) -> float:
+    """max(kappa_p, 1) (operations + 4) 2^-53, kappa_p = |x f(x) / Q| for the chi-squared p-value of x."""
+    kappa = max(gamma_sf_condition(df / 2, statistic / 2), 1) if statistic > 0 else 1
+    return float(kappa * (operations + 4) * mpmath.mpf(2) ** -53)
+
+
+def _two(r) -> tuple[float, float]:
+    return float(r.statistic), float(r.pvalue)
+
+
+_CHI2_TEST_TOLERANCE = (
+    "For both outputs. The statistic comes from {what}, and a method that forms it from deviations loses a few units of 2^-53; the p-value multiplies its error by |x f(x) / Q|, about half the "
+    "statistic. The largest bound (chi2_test_rounding_bound) on this grid is {bound} (tested), and 1e-12 is the tolerance of the other chi-squared tests' tails. {scipy}"
+)
+
+KRUSKAL = Spec(
+    name="kruskal",
+    description=(
+        "Kruskal-Wallis test: H = (N - 1) (sum of squares of the ranks between the groups) / (total sum of squares of the ranks), which has the correction for ties, and its p-value, the "
+        "chi-squared survival function with one degree of freedom less than there are groups; the groups are given as one sample x and their sizes"
+    ),
+    inputs=("x", "sizes"),
+    outputs=("statistic", "pvalue"),
+    tolerance=1e-12,
+    tolerance_reason=_CHI2_TEST_TOLERANCE.format(
+        what="rank sums, exact in double arithmetic",
+        bound="6.7e-14",
+        scipy="SciPy is within 9.1e-14.",
+    ),
+    grid_description=(
+        "value i (counted over all groups) of group j is ((7919 i) mod 1000) + d j, group sizes (3, 4), (5, 5, 5), (2, 4, 6, 8, 10), (30, 30, 30) and (200, 100), d in {0, 0.5, 50.5, 200, 1000.5}, and "
+        "d = 200 with the pattern rounded down to a multiple of 200 (ties); sizes (5, 5, 5) with d = 200 also times 2^-60, 2^-900 and 2^900; 15 equal values, where H is 0 / 0 (pole)"
+    ),
+    grid=_kruskal_grid,
+    mpmath_fn=_mp_kruskal,
+    scipy_name="scipy.stats.kruskal",
+    scipy_fn=lambda x, sizes: _two(st.kruskal(*_anova_groups(x, sizes))),
+    input_tags=_all_equal,
+)
+
+FRIEDMANCHISQUARE = Spec(
+    name="friedmanchisquare",
+    description=(
+        "Friedman's test for k treatments of the same n subjects: with the ranks within each subject, n (k - 1) (sum of squares between the treatments) / (total sum of squares), which has the "
+        "correction for ties, and its p-value, the chi-squared survival function with k - 1 degrees of freedom; x lists the values of the first treatment, then those of the second, ..."
+    ),
+    inputs=("x", "k"),
+    outputs=("statistic", "pvalue"),
+    tolerance=1e-12,
+    tolerance_reason=_CHI2_TEST_TOLERANCE.format(
+        what="rank sums, exact in double arithmetic",
+        bound="4.7e-14",
+        scipy="SciPy is within 2.3e-14.",
+    ),
+    grid_description=(
+        "value i (counted over all treatments) of treatment j is ((7919 i) mod 1000) + d j, for n x k = 3 x 3, 6 x 4, 10 x 5 and 60 x 3, d as for kruskal; 6 x 4 with d = 200 also times 2^-60, 2^-900 and "
+        "2^900; 24 equal values, where the statistic is 0 / 0 (pole)"
+    ),
+    grid=_friedman_grid,
+    mpmath_fn=_mp_friedman,
+    scipy_name="scipy.stats.friedmanchisquare",
+    scipy_fn=lambda x, k: _two(
+        st.friedmanchisquare(*np.array(_friedman_rows(x, k), dtype=float).T)
+    ),
+    input_tags=_all_equal,
+)
+
+
+def _normaltest_grid() -> list[tuple[tuple[float, ...]]]:
+    points = []
+    for n in (20, 50, 100, 500):
+        u = [(w - 500) / 1000 for w in _pattern(n)]
+        for s in (0.0, 0.3, 3.0):
+            points.append(tuple(v + s * v * v for v in u))
+        points.append((50.0, *u[1:]))
+        points.append(tuple(v**3 for v in u))
+    points += [tuple(v * 2.0**e for v in points[1]) for e in (-900, -30, 900)]
+    # Multiples of 1/1024 stay exact at these distances.
+    v = [round(1024 * w) / 1024 for w in points[1]]
+    points += [tuple(w + a for w in v) for a in (1e4, 1e8, 1e12)]
+    points += [(5.0,) * 20, (0.1,) * 20]
+    return [(x,) for x in points]
+
+
+def _mp_kurtosistest_z(x: list[mpmath.mpf]) -> mpmath.mpf:
+    """The transform of the sample kurtosis b2 to a standard normal z (Anscombe and Glynn 1983, as in D'Agostino, Belanger
+    and D'Agostino 1990, eqs. 13-19): u = (b2 - E) / sqrt(var), and with A the degrees of freedom of the
+    chi-squared distribution that has the skewness of b2,
+    z = (1 - 2 / (9 A) - cbrt((1 - 2 / A) / (1 + u sqrt(2 / (A - 4))))) / sqrt(2 / (9 A))."""
+    n = mpmath.mpf(len(x))
+    with mpmath.extraprec(60):
+        variance = 24 * n * (n - 2) * (n - 3) / ((n + 1) ** 2 * (n + 3) * (n + 5))
+        u = (_mp_kurtosis(x) - 3 * (n - 1) / (n + 1)) / mpmath.sqrt(variance)
+        beta = 36 * (n**2 - 5 * n + 2) ** 2 / ((n + 7) * (n + 9)) ** 2
+        beta *= 6 * (n + 3) * (n + 5) / (n * (n - 2) * (n - 3))
+        a = 6 + 16 / beta + 8 * mpmath.sqrt(1 / beta + 4 / beta**2)
+        ratio = (1 - 2 / a) / (1 + u * mpmath.sqrt(2 / (a - 4)))
+        root = mpmath.sign(ratio) * mpmath.cbrt(abs(ratio))
+        return (1 - 2 / (9 * a) - root) / mpmath.sqrt(2 / (9 * a))
+
+
+def _mp_normaltest(x: list[mpmath.mpf]):
+    with mpmath.extraprec(60):
+        k2 = _mp_skewtest_z(x) ** 2 + _mp_kurtosistest_z(x) ** 2
+        return k2, mpmath.exp(-k2 / 2)
+
+
+NORMALTEST = Spec(
+    name="normaltest",
+    description=(
+        "D'Agostino and Pearson's omnibus test of normality: K2 = z1^2 + z2^2 with the skewness (D'Agostino 1970) and the kurtosis (Anscombe and Glynn 1983) as standard normal variables, and its "
+        "p-value exp(-K2 / 2), the chi-squared survival function with 2 degrees of freedom"
+    ),
+    inputs=("x",),
+    outputs=("statistic", "pvalue"),
+    tolerance=2e-12,
+    tolerance_reason=(
+        "For both outputs. A method that takes the moments from deviations relative to the exact mean and in a unit of the size of the spread loses a few units of 2^-53 in them, whatever the size of the "
+        "data and their distance from 0; z2 is a difference that costs one or two digits, and the p-value multiplies the error by K2 / 2, up to 610 (n = 500 with an outlier). A careful double evaluation is within 6.0e-13 (tested); 2e-12 as for skewtest. SciPy gives NaN at 2^-900 and 2^900 and is within 2.4e-13 elsewhere"
+    ),
+    grid_description=(
+        "u_i = (((7919 i) mod 1000) - 500) / 1000 for n = 20, 50, 100 and 500: u + s u^2 with s in {0, 0.3, 3}, u with 50 in the place of the first value, and u^3; the sample with n = 20 and s = 0.3 also times "
+        "2^-900, 2^-30 and 2^900, and rounded to multiples of 1/1024 and moved by 1e4, 1e8 and 1e12; 20 times 5 and 20 times 0.1, where the moments are 0 / 0 (pole)"
+    ),
+    grid=_normaltest_grid,
+    mpmath_fn=_mp_normaltest,
+    scipy_name="scipy.stats.normaltest",
+    scipy_fn=lambda x: _two(st.normaltest(x)),
+    input_tags=_all_equal,
+)
+
+
+def _logrank_grid() -> list[tuple[tuple[float, ...], ...]]:
+    points = []
+    for n1, n2 in ((5, 6), (20, 25), (60, 60), (200, 150)):
+        v = _pattern(n1 + n2)
+        for factor in (1.0, 1.5, 4.0, 20.0):
+            for unit in (1, 100):
+                # Whole numbers, in the second case with many ties.
+                t = [float(w // unit + 1) for w in v]
+                t = t[:n1] + [math.ceil(w * factor) * 1.0 for w in t[n1:]]
+                e = [float(i % 3 != 1) for i in range(n1 + n2)]
+                points.append((tuple(t[:n1]), tuple(e[:n1]), tuple(t[n1:]), tuple(e[n1:])))
+    return points
+
+
+def _logrank_statistic(t1: list, e1: list, t2: list, e2: list) -> Fraction:
+    """(O1 - E1)^2 / V over the times with events: with d events among r at risk, r1 of them in the first group, E1
+    is the sum of d r1 / r and V that of the hypergeometric variances d r1 r2 (r - d) / (r^2 (r - 1))."""
+    difference, variance = Fraction(0), Fraction(0)
+    for t in {float(v) for v, e in zip([*t1, *t2], [*e1, *e2], strict=True) if e}:
+        r1, r2 = (sum(v >= t for v in group) for group in (t1, t2))
+        d1, d2 = (
+            sum(v == t and e != 0 for v, e in zip(*group, strict=True))
+            for group in ((t1, e1), (t2, e2))
+        )
+        r, d = r1 + r2, d1 + d2
+        difference += d1 - Fraction(d * r1, r)
+        if r > 1:
+            variance += Fraction(d * r1 * r2 * (r - d), r * r * (r - 1))
+    return difference**2 / variance
+
+
+def _mp_logrank(t1: list, e1: list, t2: list, e2: list):
+    return _mp_chi2_test(_logrank_statistic(t1, e1, t2, e2), 1)
+
+
+def _sc_logrank(t1: list, e1: list, t2: list, e2: list) -> tuple[float, float]:
+    r = st.logrank(
+        *(st.CensoredData.right_censored(t, [v == 0 for v in e]) for t, e in ((t1, e1), (t2, e2)))
+    )
+    return float(r.statistic) ** 2, float(r.pvalue)
+
+
+LOGRANK = Spec(
+    name="logrank",
+    description=(
+        "Log-rank test of two right-censored samples (times t and events e, 1 for an event and 0 for a censored time): (O1 - E1)^2 / V with the observed and the expected events of the first "
+        "sample and the hypergeometric variance (Mantel 1966), and its two-sided p-value, the chi-squared survival function with 1 degree of freedom. SciPy's statistic is O1 - E1 over the root of V, squared here"
+    ),
+    inputs=("t1", "e1", "t2", "e2"),
+    outputs=("statistic", "pvalue"),
+    tolerance=1e-12,
+    tolerance_reason=(
+        "For both outputs. O1 - E1 is a sum with one term for each time with events, and the p-value multiplies the error of the statistic by up to about half of it, 120 on this grid. A double evaluation with "
+        "exact sums is within 1e-13 (tested), SciPy within 4.7e-14; 1e-12 is the tolerance of the other chi-squared tests' tails"
+    ),
+    grid_description=(
+        "times 1 + (7919 i) mod 1000, or a hundredth of that rounded up (many ties), over both samples, those of the second one times 1, 1.5, 4 or 20 and rounded up; sizes (5, 6), (20, 25), (60, 60) "
+        "and (200, 150); every third time, from the second on, is censored"
+    ),
+    grid=_logrank_grid,
+    mpmath_fn=_mp_logrank,
+    scipy_name="scipy.stats.logrank",
+    scipy_fn=_sc_logrank,
+)
+
 
 # Integrals of a function of one or two variables (roadmap step 4, part 104). The
 # integrand is an input: a code for its formula and its two parameters p and q, so a
@@ -26839,7 +27126,7 @@ ALL: tuple[Spec, ...] = (
     RESAMPLE, RESAMPLE_POLY, RESAMPLE_BANDLIMITED, RESAMPLE_LENGTH, CONVOLVE, CORRELATE, FFTCONVOLVE,
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
     LINEAR_SUM_ASSIGNMENT, LINEAR_SUM_ASSIGNMENT_COST, BOXCOX, GAUSSIAN_KDE, GAUSSIAN_KDE_OFFSET, KNN_DENSITY, GAUSSIAN_KDE_2D, KERNEL_DENSITY,
-    BANDWIDTH_RULES,
+    BANDWIDTH_RULES, KRUSKAL, FRIEDMANCHISQUARE, NORMALTEST, LOGRANK,
     QUAD, QUAD_INF, DBLQUAD,
     TRAPEZOID, SIMPSON, TRAPEZOID_FUNCTION, SIMPSON_FUNCTION,
     CUBIC_SPLINE, CUBIC_SPLINE_EXTRAPOLATE, CUBIC_SPLINE_DERIVATIVE, CUBIC_SPLINE_INTEGRAL,

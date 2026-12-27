@@ -27,6 +27,7 @@ use crate::hypothesis::{
     tukey_points, tukey_verdicts, two_samples, two_sided_ranks, wilcoxon_test, without_ddof,
     without_df,
 };
+use crate::verify_tests;
 
 /// The dataset's window codes, in the order of its header
 /// (`reference/rsv_reference/functions.py`, `_PSD_WINDOWS`): the crate's
@@ -514,7 +515,7 @@ fn user_quantile(p: &Point) -> Outcome {
 
 #[test]
 fn scirs2_stats_matches_reference() {
-    let results = [
+    let mut results = vec![
         Check {
             function: "scirs2_stats::spectral_density::periodogram",
             dataset: "periodogram",
@@ -1324,5 +1325,6 @@ fn scirs2_stats_matches_reference() {
             Outcome::Value(vec![vec![silverman_bandwidth(x)], vec![scott_bandwidth(x)]])
         }),
     ];
+    results.extend(verify_tests::tests());
     finish("scirs2-stats", &results);
 }

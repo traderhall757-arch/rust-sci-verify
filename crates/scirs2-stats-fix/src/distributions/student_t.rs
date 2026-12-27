@@ -1,8 +1,9 @@
-//! `scirs2_stats::distributions::student_t` with the fix: everything but the quantiles and the draws.
+//! `scirs2_stats::distributions::student_t` with the fix: everything but the draws.
 
 use crate::error::{StatsError, StatsResult};
-use crate::traits::Distribution as ScirsDist;
-use scirs2_core::numeric::erf::erfc;
+use crate::incomplete_beta::quantile;
+use crate::traits::{ContinuousCDF, ContinuousDistribution, Distribution as ScirsDist};
+use scirs2_core::numeric::erf::{erfc, norm_isf};
 use scirs2_core::numeric::{Float, NumCast};
 use scirs2_core::random::StudentT as RandStudentT;
 use std::f64::consts::{FRAC_1_PI, FRAC_2_SQRT_PI};
@@ -273,6 +274,27 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
         let sf = if t <= 0.0 { 1.0 - tail } else { tail };
         F::from(sf).unwrap_or_else(F::nan)
     }
+
+    /// Inverse survival function: the `x` with `sf(x) = q`.
+    ///
+    /// By symmetry `isf(q) = 2*loc - ppf(q)`, which keeps full precision for
+    /// small `q` where `ppf(1 - q)` would round `1 - q` to 1.
+    pub fn isf(&self, q: F) -> StatsResult<F> {
+        let lower = <Self as ContinuousDistribution<F>>::ppf(self, q)?;
+        Ok(self.loc + self.loc - lower)
+    }
+
+    /// The number with the probability `tail`, at most 1/2, beyond it, for location 0 and scale 1.
+    fn standard_quantile(&self, tail: f64) -> f64 {
+        let df: f64 = NumCast::from(self.df).unwrap_or(f64::NAN);
+        if df == f64::INFINITY {
+            return norm_isf(tail);
+        }
+        // |t| is beyond its quantile where z = df / (df + t^2), which has the beta distribution with df/2 and
+        // 1/2, is below its own; and t^2 = df * (1 - z) / z.
+        let beta = quantile(df / 2.0, 0.5, 2.0 * tail, 1.0 - 2.0 * tail);
+        beta.mirrored().root_of_odds() * df.sqrt()
+    }
 }
 
 /// The density of Student's t with `df > 0` degrees of freedom at `t`,
@@ -342,5 +364,62 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ScirsDist<F
     fn std(&self) -> F {
         // Standard deviation is sqrt(var)
         self.var().sqrt()
+    }
+}
+
+#[rustfmt::skip]
+impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ContinuousDistribution<F>
+    for StudentT<F>
+{
+    fn pdf(&self, x: F) -> F {
+        // Call the implementation from the struct
+        StudentT::pdf(self, x)
+    }
+
+    fn cdf(&self, x: F) -> F {
+        // Call the implementation from the struct
+        StudentT::cdf(self, x)
+    }
+
+    fn ppf(&self, p: F) -> StatsResult<F> {
+        // Inverse CDF using the inverse regularized incomplete beta function
+        if p < F::zero() || p > F::one() {
+            return Err(StatsError::DomainError(
+                "Probability must be between 0 and 1".to_string(),
+            ));
+        }
+
+        // Special cases
+        if p == F::zero() {
+            return Ok(F::neg_infinity());
+        }
+        if p == F::one() {
+            return Ok(F::infinity());
+        }
+        if p == const_f64::<F>(0.5) {
+            return Ok(self.loc); // t-distribution is symmetric around loc
+        }
+
+        // Only the smaller tail is needed; the distribution is symmetric.
+        let p_f64: f64 = NumCast::from(p).unwrap_or(f64::NAN);
+        let t_value = self.standard_quantile(p_f64.min(1.0 - p_f64));
+        let signed_t = if p_f64 >= 0.5 { t_value } else { -t_value };
+
+        Ok(F::from(signed_t).unwrap_or_else(F::nan) * self.scale + self.loc)
+    }
+}
+
+#[rustfmt::skip]
+impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ContinuousCDF<F>
+    for StudentT<F>
+{
+    /// Direct upper tail (see the inherent `sf`), not `1 - cdf`.
+    fn sf(&self, x: F) -> F {
+        StudentT::sf(self, x)
+    }
+
+    /// Tail-accurate inverse survival function (see the inherent `isf`).
+    fn isf(&self, q: F) -> StatsResult<F> {
+        StudentT::isf(self, q)
     }
 }
