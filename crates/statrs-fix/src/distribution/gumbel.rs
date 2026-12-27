@@ -1,9 +1,9 @@
-//! The Gumbel distribution's cdf, sf and quantile (findings 042 and 043).
+//! The Gumbel distribution's cdf, sf, quantile and density (findings 042, 043 and 292).
 
 use super::ContinuousCDF;
-use super::internal::standardize;
+use super::internal::{SplitDensity, standardize, two_sum};
 use core::f64::consts::E;
-use statrs::distribution::GumbelError;
+use statrs::distribution::{Continuous, GumbelError};
 use statrs::statistics::{Max, Min};
 
 /// The Gumbel distribution, as `statrs::distribution::Gumbel` but
@@ -88,5 +88,31 @@ impl Min<f64> for Gumbel {
 impl Max<f64> for Gumbel {
     fn max(&self) -> f64 {
         f64::INFINITY
+    }
+}
+
+#[rustfmt::skip]
+impl Continuous<f64, f64> for Gumbel {
+    fn pdf(&self, x: f64) -> f64 {
+        self.density_split(x).value()
+    }
+
+    fn ln_pdf(&self, x: f64) -> f64 {
+        self.density_split(x).ln_of_value()
+    }
+}
+
+#[rustfmt::skip]
+impl Gumbel {
+    fn density_split(&self, x: f64) -> SplitDensity {
+        let (z, z_lo) = standardize(x, self.location, self.scale);
+        let w = (-z).exp();
+        let (e, e_lo) = two_sum(z, w);
+        let exponent = if w.is_infinite() {
+            (f64::INFINITY, 0.0)
+        } else {
+            (e, e_lo + z_lo * (1.0 - w))
+        };
+        SplitDensity::new(1.0, self.scale, exponent)
     }
 }

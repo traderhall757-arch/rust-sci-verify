@@ -1,14 +1,14 @@
-From f7678edab8e90593af159b3e19dfceb8e5d338fb Mon Sep 17 00:00:00 2001
+From 7a3e753cb4c686a30e834093a8fe5e8db909f70f Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sun, 27 Dec 2026 02:01:27 +0000
+Date: Sun, 27 Dec 2026 02:04:00 +0000
 Subject: [PATCH] Fix wrong answers in special functions, distributions, test
  p-values and sample moments
 
 This patch fixes wrong answers and accuracy losses in statrs's special
 functions (`erfc`, `digamma`, the regularized incomplete gamma and beta
 functions and their inverses, `beta`, `ln_beta`, `binomial`, `logistic`,
-`logit`, `gamma`, `ln_gamma`), in the cdf, sf, quantile, pmf, pdf and variance of
-distributions, in the default `ContinuousCDF::inverse_cdf`, in nine
+`logit`, `gamma`, `ln_gamma`), in the cdf, sf, quantile, pmf, pdf, mean, mode and
+variance of distributions, in the default `ContinuousCDF::inverse_cdf`, in nine
 hypothesis tests, in the density estimates, and in the geometric and harmonic
 means and the online skewness. No signature changes. There are three new
 methods, `DiscreteCDF::try_inverse_cdf` (part 13) and `ContinuousCDF::ln_cdf`
@@ -16,7 +16,7 @@ and `ln_sf` (part 16), and one new variant of the non-exhaustive
 `InverseCdfError` (part 13). Each part uses only published formulas and the DLMF, cited below, or code that
 statrs already had; no code is copied from any library.
 
-It has sixteen parts, one per section:
+It has seventeen parts, one per section:
 
 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 2. Fix incomplete gamma accuracy for large shape and accept x = 0 and x = inf
@@ -34,6 +34,7 @@ It has sixteen parts, one per section:
 14. Fix ln_binomial, multinomial, and two densities at 0
 15. Tie equal infinities in ranks, and accept NaN
 16. Fix gamma, ln_gamma, six hypothesis tests and the density bandwidth
+17. Fix the densities of eight distributions, and four moments and modes
 
 ## 1. Fix erfc, digamma near its root, test p-values and Mann-Whitney exact tail
 
@@ -1111,13 +1112,73 @@ near 0.001, where one ulp of p moves the quantile by 1e-13).
 - 12 new tests cover the poles, the ends of the ranges, small p-values, large counts
   and samples, equal samples, `ln_cdf` and `ln_sf`, and the bandwidth.
 
+## 17. Fix the densities of eight distributions, and four moments and modes
+
+### What was wrong
+
+- `Weibull`: `pdf` and `ln_pdf` were NaN or infinite where x^shape or
+  scale^-shape leaves the range of f64 (shape 300, scale 20: NaN everywhere).
+- `Pareto`: `pdf` was NaN, infinite or 0 where scale^shape or x^(shape + 1)
+  does (shape 400, scale 10: NaN, true 40 at x = 10), and lost up to 12 digits
+  before that; `ln_pdf` lost digits next to its zero.
+- `Gumbel` and `Laplace`: `ln_pdf` was -inf where the density is below the
+  smallest double (-10000000000.7 for `Laplace` 1e10 scales out), and had
+  few digits just above that. `Gumbel::pdf` was NaN at -inf and far below.
+- `Cauchy`: 0 and -inf where the square of a distance beyond 1e154 scales
+  overflows.
+- `Levy`: `pdf` was up to 9e-9 off where it is small, and NaN at x = 1e-300.
+- `Triangular`: `pdf` and `ln_pdf` were NaN at the mode where that is an end
+  of the support, and in general where a product of two lengths overflows.
+- `Uniform`: 0 and -inf where max - min overflows.
+- `Dirichlet::variance` formed sum - alpha, which cancels for one large entry
+  (alpha = 1e10, 1e-5: 9.54e-26, true 1.00e-25), and the cube of the sum.
+- `Hypergeometric::mode` and `DiscreteUniform::mean`, `variance` and `mode`
+  overflowed in 64 bits: a panic, or without overflow checks a wrong number
+  (the mode for N = 1e10, K = 8e9, n = 6e9 was 1110651186, true 4800000000).
+- `NegativeBinomial` accepts r = 0, for which all the mass is at 0; its `cdf`,
+  `sf` and `inverse_cdf` panicked. (Its `pmf` was NaN until part 13.)
+
+### How it is computed now
+
+- `Weibull` and `Pareto`: shape / x (y / z)^shape, for `Weibull` times
+  exp(-(y / z)^shape), with the power and its rounding error from part 11; from
+  fourth roots where a factor leaves the range of f64.
+- `Gumbel`, `Laplace` and `Levy`: a factor and an exponent kept apart, as in
+  part 9, with the rounding errors of (x - location) / scale from part 11.
+- `Cauchy`: as before, and from `hypot` where a square leaves the range.
+- `Triangular`: the ratio of two distances over half the width, and 1 at the
+  mode. `Uniform`: halves where the width overflows.
+- `ln_pdf` is the logarithm of the density where that is a normal number, and
+  the sum of the logarithms of its factors elsewhere.
+- `Dirichlet::variance`: products of the shares alpha / sum, with 1 - share as
+  the sum of the others. The two modes and the moments use 128-bit integers.
+
+These functions were in no reference dataset before. On 20 new ones (3,759
+points) 0.19.1 fails at 675 points, and all pass now: 297 of `Weibull`, 132 of
+`Pareto`, 50 of `Gumbel`, 58 of `Laplace`, 30 of `Cauchy`, 9 of `Levy`, 42 of
+`Triangular`, 6 of `Uniform`, 15 of `Dirichlet`, 7 of `Hypergeometric`, 5 of
+`DiscreteUniform` and 24 of `NegativeBinomial`. On random inputs (seeds 12832 to
+12835, 1,200 per density with parameters of ordinary size and as many of any
+size, 3,000 to 6,000 for the others) none fails.
+`DiscreteUniform::median` still adds min and max in 64 bits.
+
+### Test changes
+
+- `Weibull` with shape 1 and scale 0.1 expected exact values for a scale of
+  one tenth; they are now the ones for the double 0.1.
+- `Gumbel::ln_pdf(-5)` with location 0 and scale 0.1 expected -inf, and
+  expects -5.184705528587072e21.
+- Two `Pareto` densities with the exact values 128/243 and 1/78125000 allow
+  the last digit.
+- 12 new tests.
+
 ## Verification of the whole patch
 
 Each function was compared with mpmath (50 digits) on the rust-sci-verify
-reference grid: 16,945 grid points that failed before now pass (6,826 from
+reference grid: 17,620 grid points that failed before now pass (6,826 from
 parts 1 to 7, 798 from part 8, 1,795 from part 9, 97 from part 10, 2,122
-from part 11, 1,623 from part 12, 3,016 from part 13, less 2, 140 from part 14, 28 from part 15 and 502
-from part 16), and
+from part 11, 1,623 from part 12, 3,016 from part 13, less 2, 140 from part 14, 28 from part 15, 502
+from part 16 and 675 from part 17), and
 no point that passed before fails but those 2, the quantiles at p = 5e-324 named
 in part 13. The binomial pmf was also
 checked on 33,000 random points with n up to 1e12 (worst relative error
@@ -1126,8 +1187,8 @@ with ln pmf between -745 and -1 (none above 2e-13), the functions of part
 8 on 42,100 random inputs, the densities of part 9 on 255,000 and the
 functions of part 10 on 59,860, those of part 11 on 219,000, those of part 12 on 440,780,
 those of part 13 on 755,304, those of part 14 on 80,000,
-part 15 on 20,000 samples and part 16 on 40,000 arguments and
-10,000 samples and tables; the exceptions are named in the sections
+part 15 on 20,000 samples, part 16 on 40,000 arguments and
+10,000 samples and tables and part 17 on 37,000 arguments; the exceptions are named in the sections
 above. The property checks (cdf plus sf, round trips, running sums of the
 pmf, the pmf summing to 1) pass for every point of the discrete
 distributions whose answers are finite. statrs's own
@@ -1137,34 +1198,34 @@ test suite passes.
  src/distribution/beta.rs                    |  195 ++-
  src/distribution/binomial/mod.rs            |  112 +-
  src/distribution/categorical.rs             |  171 ++-
- src/distribution/cauchy.rs                  |   96 +-
+ src/distribution/cauchy.rs                  |  152 ++-
  src/distribution/chi.rs                     |  129 +-
- src/distribution/dirichlet.rs               |  108 +-
- src/distribution/discrete_uniform.rs        |   43 +-
+ src/distribution/dirichlet.rs               |  152 ++-
+ src/distribution/discrete_uniform.rs        |   64 +-
  src/distribution/empirical.rs               |   88 +-
  src/distribution/exponential.rs             |   79 +-
  src/distribution/fisher_snedecor.rs         |  227 +++-
  src/distribution/gamma.rs                   |  226 +++-
  src/distribution/geometric.rs               |  110 +-
- src/distribution/gumbel.rs                  |   78 +-
- src/distribution/hypergeometric.rs          |  271 +++-
- src/distribution/internal.rs                |  801 ++++++++---
+ src/distribution/gumbel.rs                  |  121 +-
+ src/distribution/hypergeometric.rs          |  281 +++-
+ src/distribution/internal.rs                |  857 +++++++++---
  src/distribution/inverse_gamma.rs           |  102 +-
- src/distribution/laplace.rs                 |   56 +-
- src/distribution/levy.rs                    |   72 +-
+ src/distribution/laplace.rs                 |   84 +-
+ src/distribution/levy.rs                    |  115 +-
  src/distribution/log_normal.rs              |   14 +-
  src/distribution/mod.rs                     |  366 +++--
  src/distribution/multinomial.rs             |  128 +-
  src/distribution/multivariate_normal.rs     |  166 ++-
  src/distribution/multivariate_students_t.rs |  230 +++-
- src/distribution/negative_binomial.rs       |  146 +-
+ src/distribution/negative_binomial.rs       |  164 ++-
  src/distribution/normal.rs                  |   56 +-
- src/distribution/pareto.rs                  |   64 +-
+ src/distribution/pareto.rs                  |   91 +-
  src/distribution/poisson.rs                 |   84 +-
  src/distribution/students_t.rs              |  265 +++-
- src/distribution/triangular.rs              |  131 +-
- src/distribution/uniform.rs                 |   61 +-
- src/distribution/weibull.rs                 |   63 +-
+ src/distribution/triangular.rs              |  196 ++-
+ src/distribution/uniform.rs                 |   82 +-
+ src/distribution/weibull.rs                 |  113 +-
  src/function/beta.rs                        | 1295 +++++++++++++++---
  src/function/erf.rs                         |   54 +-
  src/function/factorial.rs                   |  133 +-
@@ -1184,7 +1245,7 @@ test suite passes.
  src/stats_tests/mannwhitneyu.rs             |   65 +-
  src/stats_tests/skewtest.rs                 |   63 +-
  src/stats_tests/ttest_onesample.rs          |   20 +-
- 51 files changed, 7289 insertions(+), 1540 deletions(-)
+ 51 files changed, 7704 insertions(+), 1607 deletions(-)
 
 diff --git a/src/density/mod.rs b/src/density/mod.rs
 index b5c7896..60ce7e0 100644
@@ -1969,7 +2030,7 @@ index 26d77d8..d2b05d9 100644
 +    }
  }
 diff --git a/src/distribution/cauchy.rs b/src/distribution/cauchy.rs
-index 0d978b6..ba7b85d 100644
+index 0d978b6..bbb7c3c 100644
 --- a/src/distribution/cauchy.rs
 +++ b/src/distribution/cauchy.rs
 @@ -1,3 +1,4 @@
@@ -2045,7 +2106,61 @@ index 0d978b6..ba7b85d 100644
          }
      }
  }
-@@ -282,6 +317,7 @@ impl Continuous<f64, f64> for Cauchy {
+@@ -256,9 +291,18 @@ impl Continuous<f64, f64> for Cauchy {
+     ///
+     /// where `x_0` is the location and `γ` is the scale
+     fn pdf(&self, x: f64) -> f64 {
+-        1.0 / (f64_consts::PI
+-            * self.scale
+-            * (1.0 + ((x - self.location) / self.scale) * ((x - self.location) / self.scale)))
++        let (z, area) = (
++            (x - self.location) / self.scale,
++            f64_consts::PI * self.scale,
++        );
++        let value = 1.0 / (area * (1.0 + z * z));
++        // The infinite scale that `new` accepts leaves no density anywhere.
++        if (value.is_normal() && area.is_normal()) || self.scale == f64::INFINITY {
++            return value;
++        }
++        // A square may have left the range of f64 where the density has not.
++        let (h, unit) = self.distance(x);
++        unit * self.scale / h * unit / h / f64_consts::PI
+     }
+ 
+     /// Calculates the log probability density function for the cauchy
+@@ -272,16 +316,35 @@ impl Continuous<f64, f64> for Cauchy {
+     ///
+     /// where `x_0` is the location and `γ` is the scale
+     fn ln_pdf(&self, x: f64) -> f64 {
+-        -(f64_consts::PI
+-            * self.scale
+-            * (1.0 + ((x - self.location) / self.scale) * ((x - self.location) / self.scale)))
+-            .ln()
++        let value = self.pdf(x);
++        if value.is_normal() || self.scale == f64::INFINITY {
++            value.ln()
++        } else {
++            let (h, unit) = self.distance(x);
++            self.scale.ln() - 2.0 * (h.ln() - unit.ln()) - f64_consts::PI.ln()
++        }
++    }
++}
++
++impl Cauchy {
++    /// `(unit h, unit)` with `h^2 = scale^2 + (x - location)^2`, formed without squares
++    /// that leave the range of `f64`. The density is `scale / (pi h^2)`. The unit is 1, or
++    /// 1/2 where `x - location` overflows.
++    fn distance(&self, x: f64) -> (f64, f64) {
++        let unit = if (x - self.location).is_finite() {
++            1.0
++        } else {
++            0.5
++        };
++        let d = unit * x - unit * self.location;
++        ((unit * self.scale).hypot(d), unit)
+     }
+ }
+ 
  #[rustfmt::skip]
  #[cfg(test)]
  mod tests {
@@ -2053,7 +2168,7 @@ index 0d978b6..ba7b85d 100644
      use super::*;
      use crate::distribution::internal::density_util;
      crate::distribution::internal::testing_boiler!(location: f64, scale: f64; Cauchy; CauchyError);
-@@ -468,12 +504,12 @@ mod tests {
+@@ -468,12 +531,12 @@ mod tests {
          test_absolute(0.0, 0.1, 0.9682744825694465, 1e-16, sf(-1.0));
          test_exact(0.0, 0.1, 0.5, sf(0.0));
          test_absolute(0.0, 0.1, 0.03172551743055352, 1e-16, sf(1.0));
@@ -2068,7 +2183,7 @@ index 0d978b6..ba7b85d 100644
          test_exact(0.0, 10.0, 0.6475836176504333, sf(-5.0));
          test_exact(0.0, 10.0, 0.5317255174305535, sf(-1.0));
          test_exact(0.0, 10.0, 0.5, sf(0.0));
-@@ -526,4 +562,54 @@ mod tests {
+@@ -526,4 +589,69 @@ mod tests {
          density_util::check_continuous_distribution(&create_ok(-1.2, 3.4), -1500.0, 1500.0);
          density_util::check_continuous_distribution(&create_ok(-4.5, 6.7), -5000.0, 5000.0);
      }
@@ -2120,6 +2235,21 @@ index 0d978b6..ba7b85d 100644
 +                epsilon = 0.0,
 +                max_relative = 5e-14
 +            );
++        }
++    }
++
++    #[test]
++    fn test_density_against_mpmath() {
++        // Correctly rounded values, where a factor or the density leaves the range of f64 too.
++        for (location, scale, x, pdf, ln_pdf) in [
++            (0.0, 1.0, 0.3, 0.2920274185172391, -1.2309075820904525),
++            (0.0, 1.0, 1e+150, 3.183098861837907e-301, -691.9202577840631),
++            (0.0, 1.0, 1e+161, 3e-323, -742.5771298299321),
++            (0.0, 1e+200, 1e+150, 3.1830988618379067e-201, -461.6617484846585),
++        ] {
++            let dist = create_ok(location, scale);
++            prec::assert_relative_eq!(dist.pdf(x), pdf, epsilon = 1e-321, max_relative = 1e-15);
++            prec::assert_relative_eq!(dist.ln_pdf(x), ln_pdf, epsilon = 0.0, max_relative = 1e-15);
 +        }
 +    }
  }
@@ -2327,7 +2457,7 @@ index 208047d..bc4efdf 100644
 +    }
  }
 diff --git a/src/distribution/dirichlet.rs b/src/distribution/dirichlet.rs
-index 399db09..0bd7fb0 100644
+index 399db09..b69e4b3 100644
 --- a/src/distribution/dirichlet.rs
 +++ b/src/distribution/dirichlet.rs
 @@ -1,4 +1,5 @@
@@ -2345,7 +2475,42 @@ index 399db09..0bd7fb0 100644
  /// ```
  #[derive(Clone, PartialEq, Debug)]
  pub struct Dirichlet<D>
-@@ -269,6 +270,63 @@ where
+@@ -252,23 +253,89 @@ where
+     /// for the `i`th element where `α_i` is the `i`th concentration parameter
+     /// and `α_0` is the sum of all concentration parameters
+     fn variance(&self) -> Option<OMatrix<f64, D, D>> {
+-        let sum = self.alpha_sum();
+-        let normalizing = sum * sum * (sum + 1.0);
+-        let mut cov = OMatrix::from_diagonal(&self.alpha.map(|x| x * (sum - x) / normalizing));
+-        let mut offdiag = |x: usize, y: usize| {
+-            let elt = -self.alpha[x] * self.alpha[y] / normalizing;
+-            cov[(x, y)] = elt;
+-            cov[(y, x)] = elt;
++        let n = self.alpha.len();
++        // The mean of one entry, and what all the others take, as a sum without a
++        // difference that cancels. Where the sum overflows, that of small parts does not.
++        let unit = if self.alpha.sum().is_finite() {
++            1.0
++        } else {
++            0.5 / n as f64
+         };
+-        for i in 0..self.alpha.len() {
++        let part = self.alpha.map(|x| unit * x);
++        let sum = part.sum();
++        let share = part.map(|x| x / sum);
++        let spread = |x: f64| x * (unit / (sum + unit));
++        let mut cov = OMatrix::from_diagonal(&share);
++        for i in 0..n {
++            let rest: f64 = (0..n).filter(|&j| j != i).map(|j| share[j]).sum();
++            cov[(i, i)] = spread(share[i] * rest);
+             for j in 0..i {
+-                offdiag(i, j);
++                let elt = -spread(share[i] * share[j]);
++                cov[(i, j)] = elt;
++                cov[(j, i)] = elt;
+             }
+         }
+         Some(cov)
      }
  }
  
@@ -2409,7 +2574,7 @@ index 399db09..0bd7fb0 100644
  impl<D> Continuous<&OVector<f64, D>, f64> for Dirichlet<D>
  where
      D: Dim,
-@@ -307,7 +365,8 @@ where
+@@ -307,7 +374,8 @@ where
      /// `Π` is the product from `1` to `K`, `Σ` is the sum from `1` to `K`,
      /// and `K` is the number of concentration parameters
      fn pdf(&self, x: &OVector<f64, D>) -> f64 {
@@ -2419,7 +2584,7 @@ index 399db09..0bd7fb0 100644
      }
  
      /// Calculates the log probabiliy density function for the dirichlet
-@@ -340,30 +399,7 @@ where
+@@ -340,30 +408,7 @@ where
      /// `Π` is the product from `1` to `K`, `Σ` is the sum from `1` to `K`,
      /// and `K` is the number of concentration parameters
      fn ln_pdf(&self, x: &OVector<f64, D>) -> f64 {
@@ -2451,7 +2616,7 @@ index 399db09..0bd7fb0 100644
      }
  }
  
-@@ -603,4 +639,24 @@ mod tests {
+@@ -603,4 +648,41 @@ mod tests {
          fn assert_sync_send<T: Sync + Send>() {}
          assert_sync_send::<DirichletError>();
      }
@@ -2475,9 +2640,26 @@ index 399db09..0bd7fb0 100644
 +            prec::assert_relative_eq!(d.ln_pdf(&x), ln_pdf, epsilon = 1e-14, max_relative = 1e-14);
 +        }
 +    }
++
++    #[test]
++    fn test_variance_of_unequal_and_extreme_sizes() {
++        // Rounded from exact fractions: the entries (0, 0), (1, 0) and (1, 1).
++        for (alpha, first, both, second) in [
++            (vec![1e10, 1e-5], 9.999999998999972e-26, -9.999999998999972e-26, 9.999999998999972e-26),
++            (vec![1000.0, 0.001], 9.98998003001995e-10, -9.98998003001995e-10, 9.98998003001995e-10),
++            (vec![1e-170, 2e-170], 2.0 / 9.0, -2.0 / 9.0, 2.0 / 9.0),
++        ] {
++            let v = VarianceN::variance(&Dirichlet::new(alpha).unwrap()).unwrap();
++            for (got, want) in [(v[(0, 0)], first), (v[(1, 0)], both), (v[(0, 1)], both), (v[(1, 1)], second)] {
++                prec::assert_relative_eq!(got, want, epsilon = 0.0, max_relative = 1e-15);
++            }
++        }
++        let v = VarianceN::variance(&Dirichlet::new(vec![1e308, 1e308]).unwrap()).unwrap();
++        prec::assert_relative_eq!(v[(0, 0)], 1.25e-309, epsilon = 1e-323, max_relative = 0.0);
++    }
  }
 diff --git a/src/distribution/discrete_uniform.rs b/src/distribution/discrete_uniform.rs
-index a54de8c..aa6df66 100644
+index a54de8c..a7ac827 100644
 --- a/src/distribution/discrete_uniform.rs
 +++ b/src/distribution/discrete_uniform.rs
 @@ -106,6 +106,13 @@ impl DiscreteUniform {
@@ -2518,7 +2700,38 @@ index a54de8c..aa6df66 100644
          }
      }
  }
-@@ -285,7 +286,7 @@ impl Discrete<i64, f64> for DiscreteUniform {
+@@ -200,7 +201,8 @@ impl Distribution<f64> for DiscreteUniform {
+     /// (min + max) / 2
+     /// ```
+     fn mean(&self) -> Option<f64> {
+-        Some((self.min + self.max) as f64 / 2.0)
++        // The sum need not fit in 64 bits.
++        Some((i128::from(self.min) + i128::from(self.max)) as f64 / 2.0)
+     }
+ 
+     /// Returns the variance of the discrete uniform distribution
+@@ -211,8 +213,8 @@ impl Distribution<f64> for DiscreteUniform {
+     /// ((max - min + 1)^2 - 1) / 12
+     /// ```
+     fn variance(&self) -> Option<f64> {
+-        let diff = (self.max - self.min) as f64;
+-        Some(((diff + 1.0) * (diff + 1.0) - 1.0) / 12.0)
++        let diff = i128::from(self.max) - i128::from(self.min);
++        Some(diff as f64 * ((diff + 2) as f64 / 12.0))
+     }
+ 
+     /// Returns the entropy of the discrete uniform distribution
+@@ -266,7 +268,8 @@ impl Mode<Option<i64>> for DiscreteUniform {
+     /// N/A // (max + min) / 2 for the middle element
+     /// ```
+     fn mode(&self) -> Option<i64> {
+-        Some(((self.min + self.max) as f64 / 2.0).floor() as i64)
++        // Between min and max, so it fits.
++        Some((i128::from(self.min) + i128::from(self.max)).div_euclid(2) as i64)
+     }
+ }
+ 
+@@ -285,7 +288,7 @@ impl Discrete<i64, f64> for DiscreteUniform {
      /// ```
      fn pmf(&self, x: i64) -> f64 {
          if x >= self.min && x <= self.max {
@@ -2527,7 +2740,7 @@ index a54de8c..aa6df66 100644
          } else {
              0.0
          }
-@@ -305,7 +306,7 @@ impl Discrete<i64, f64> for DiscreteUniform {
+@@ -305,7 +308,7 @@ impl Discrete<i64, f64> for DiscreteUniform {
      /// ```
      fn ln_pmf(&self, x: i64) -> f64 {
          if x >= self.min && x <= self.max {
@@ -2536,7 +2749,7 @@ index a54de8c..aa6df66 100644
          } else {
              f64::NEG_INFINITY
          }
-@@ -453,4 +454,26 @@ mod tests {
+@@ -453,4 +456,37 @@ mod tests {
          test_exact(3, 10, 3, invcdf(0.005));
          test_exact(3, 10, 10, invcdf(0.9995));
      }
@@ -2561,6 +2774,17 @@ index a54de8c..aa6df66 100644
 +        test_exact(E18, E18 + 1024, 2.0 / 1025.0, |dist| dist.cdf(E18 + 1));
 +        test_exact(E18, E18 + 1024, 1023.0 / 1025.0, |dist| dist.sf(E18 + 1));
 +        test_exact(E18, E18 + 1024, E18 + 1, |dist| dist.inverse_cdf(0.001));
++    }
++
++    #[test]
++    fn test_moments_near_the_ends_of_i64() {
++        const TWO_63: f64 = 9_223_372_036_854_775_808.0;
++        test_exact(i64::MAX - 2, i64::MAX, TWO_63, |dist| dist.mean().unwrap());
++        test_exact(i64::MAX - 2, i64::MAX, 2.0 / 3.0, |dist| dist.variance().unwrap());
++        test_exact(i64::MAX - 2, i64::MAX, i64::MAX - 1, |dist| dist.mode().unwrap());
++        test_exact(i64::MIN, i64::MIN + 1, i64::MIN, |dist| dist.mode().unwrap());
++        test_exact(i64::MIN, i64::MAX, -0.5, |dist| dist.mean().unwrap());
++        test_exact(i64::MIN, i64::MAX, 2.0 * TWO_63 * (2.0 * TWO_63 / 12.0), |dist| dist.variance().unwrap());
 +    }
  }
 diff --git a/src/distribution/empirical.rs b/src/distribution/empirical.rs
@@ -3596,11 +3820,11 @@ index 9c6ea3d..af0cbc4 100644
 +    }
  }
 diff --git a/src/distribution/gumbel.rs b/src/distribution/gumbel.rs
-index d476ae2..5dd9dd4 100644
+index d476ae2..5937854 100644
 --- a/src/distribution/gumbel.rs
 +++ b/src/distribution/gumbel.rs
 @@ -1,7 +1,8 @@
-+use super::internal::standardize;
++use super::internal::{SplitDensity, standardize, two_sum};
  use super::{Continuous, ContinuousCDF};
  use crate::consts::EULER_MASCHERONI;
  use crate::statistics::*;
@@ -3665,7 +3889,44 @@ index d476ae2..5dd9dd4 100644
      }
  }
  
-@@ -341,6 +364,7 @@ impl Continuous<f64, f64> for Gumbel {
+@@ -315,9 +338,7 @@ impl Continuous<f64, f64> for Gumbel {
+     ///
+     /// where `μ` is the location, `β` is the scale
+     fn pdf(&self, x: f64) -> f64 {
+-        (1.0_f64 / self.scale)
+-            * (-(x - self.location) / (self.scale)).exp()
+-            * (-((-(x - self.location) / self.scale).exp())).exp()
++        self.density_split(x).value()
+     }
+ 
+     /// Calculates the log probability density function for the Gumbel
+@@ -331,16 +352,29 @@ impl Continuous<f64, f64> for Gumbel {
+     ///
+     /// where `μ` is the location, `β` is the scale
+     fn ln_pdf(&self, x: f64) -> f64 {
+-        ((1.0_f64 / self.scale)
+-            * (-(x - self.location) / (self.scale)).exp()
+-            * (-((-(x - self.location) / self.scale).exp())).exp())
+-        .ln()
++        self.density_split(x).ln_of_value()
++    }
++}
++
++impl Gumbel {
++    /// The density `exp(-z - e^-z) / scale`, `z = (x - location) / scale`.
++    fn density_split(&self, x: f64) -> SplitDensity {
++        let (z, z_lo) = standardize(x, self.location, self.scale);
++        let w = (-z).exp();
++        let (e, e_lo) = two_sum(z, w);
++        let exponent = if w.is_infinite() {
++            (f64::INFINITY, 0.0)
++        } else {
++            (e, e_lo + z_lo * (1.0 - w))
++        };
++        SplitDensity::new(1.0, self.scale, exponent)
+     }
+ }
+ 
  #[rustfmt::skip]
  #[cfg(test)]
  mod tests {
@@ -3673,7 +3934,16 @@ index d476ae2..5dd9dd4 100644
      use super::*;
      use crate::distribution::internal::testing_boiler;
  
-@@ -558,4 +582,50 @@ mod tests {
+@@ -541,7 +575,7 @@ mod tests {
+     #[test]
+     fn test_ln_pdf() {
+         let ln_pdf = |a: f64| move |x: Gumbel| x.ln_pdf(a);
+-        test_exact(0.0, 0.1, 0.0_f64.ln(), ln_pdf(-5.0));
++        test_relative(0.0, 0.1, -5.184705528587072e21, ln_pdf(-5.0));
+         test_exact(0.0, 0.1, 3.678794411714423215_f64.ln(), ln_pdf(0.0));
+         test_absolute(0.0, 0.1, 0.0004539786865564_f64.ln(), 1e-12, ln_pdf(1.0));
+         test_absolute(0.0, 1.0, 0.1793740787340171_f64.ln(), 1e-12, ln_pdf(-1.0));
+@@ -558,4 +592,67 @@ mod tests {
          test_exact(-2.0, f64::INFINITY, 0.0_f64.ln(), ln_pdf(1.0));
          test_exact(-2.0, f64::INFINITY, 0.0_f64.ln(), ln_pdf(5.0));
      }
@@ -3723,9 +3993,26 @@ index d476ae2..5dd9dd4 100644
 +            );
 +        }
 +    }
++
++    #[test]
++    fn test_density_against_mpmath() {
++        // Correctly rounded values, where a factor or the density leaves the range of f64 too.
++        for (location, scale, x, pdf, ln_pdf) in [
++            (0.0, 1.0, 0.3, 0.35316559631200717, -1.0408182206817178),
++            (1.5, 0.1, 0.9, 2.5053478702011214e-172, -395.12620839974085),
++            (1.5, 0.1, -0.5, 0.0, -485165173.1072047),
++            (0.0, 1.0, 700.0, 9.85967654375977e-305, -700.0),
++            (0.0, 1e-310, 1e-310, f64::INFINITY, 712.4334993869827),
++            (0.1, 0.001, 0.12, 2.061153618190225e-06, -13.092244723079006),
++        ] {
++            let dist = create_ok(location, scale);
++            prec::assert_relative_eq!(dist.pdf(x), pdf, epsilon = 1e-321, max_relative = 6e-14);
++            prec::assert_relative_eq!(dist.ln_pdf(x), ln_pdf, epsilon = 0.0, max_relative = 2e-15);
++        }
++    }
  }
 diff --git a/src/distribution/hypergeometric.rs b/src/distribution/hypergeometric.rs
-index 250ebc9..42ea719 100644
+index 250ebc9..dd21098 100644
 --- a/src/distribution/hypergeometric.rs
 +++ b/src/distribution/hypergeometric.rs
 @@ -1,3 +1,4 @@
@@ -3733,15 +4020,16 @@ index 250ebc9..42ea719 100644
  use crate::distribution::{Discrete, DiscreteCDF};
  use crate::function::factorial;
  use crate::statistics::*;
-@@ -146,6 +147,162 @@ impl Hypergeometric {
+@@ -146,6 +147,163 @@ impl Hypergeometric {
              self.draws as f64,
          )
      }
 +
 +    /// The most probable value, `floor((n + 1) (K + 1) / (N + 2))`. The product
-+    /// need not fit in 64 bits.
++    /// need not fit in 64 bits; at 2^128, where all three are 2^64 - 1, 1 less gives the
++    /// same.
 +    pub(crate) fn peak(&self) -> u64 {
-+        let product = (u128::from(self.draws) + 1) * (u128::from(self.successes) + 1);
++        let product = (u128::from(self.draws) + 1).saturating_mul(u128::from(self.successes) + 1);
 +        // At most min(n, K), so it fits.
 +        (product / (u128::from(self.population) + 2)) as u64
 +    }
@@ -3896,7 +4184,7 @@ index 250ebc9..42ea719 100644
  }
  
  impl core::fmt::Display for Hypergeometric {
-@@ -206,22 +363,22 @@ impl DiscreteCDF<u64, f64> for Hypergeometric {
+@@ -206,22 +364,22 @@ impl DiscreteCDF<u64, f64> for Hypergeometric {
      /// and `p_F_q` is the
      /// [generalized hypergeometric function](https://en.wikipedia.org/wiki/Generalized_hypergeometric_function)
      ///
@@ -3929,7 +4217,7 @@ index 250ebc9..42ea719 100644
          }
      }
  
-@@ -239,22 +396,21 @@ impl DiscreteCDF<u64, f64> for Hypergeometric {
+@@ -239,22 +397,21 @@ impl DiscreteCDF<u64, f64> for Hypergeometric {
      /// and `p_F_q` is the
      /// [generalized hypergeometric function](https://en.wikipedia.org/wiki/Generalized_hypergeometric_function)
      ///
@@ -3961,7 +4249,7 @@ index 250ebc9..42ea719 100644
          }
      }
  }
-@@ -272,7 +428,8 @@ impl Min<u64> for Hypergeometric {
+@@ -272,7 +429,8 @@ impl Min<u64> for Hypergeometric {
      ///
      /// where `N` is population, `K` is successes, and `n` is draws
      fn min(&self) -> u64 {
@@ -3971,7 +4259,16 @@ index 250ebc9..42ea719 100644
      }
  }
  
-@@ -395,12 +552,12 @@ impl Discrete<u64, f64> for Hypergeometric {
+@@ -379,7 +537,7 @@ impl Mode<Option<u64>> for Hypergeometric {
+     ///
+     /// where `N` is population, `K` is successes, and `n` is draws
+     fn mode(&self) -> Option<u64> {
+-        Some(((self.draws + 1) * (self.successes + 1)) / (self.population + 2))
++        Some(self.peak())
+     }
+ }
+ 
+@@ -395,12 +553,12 @@ impl Discrete<u64, f64> for Hypergeometric {
      ///
      /// where `N` is population, `K` is successes, and `n` is draws
      fn pmf(&self, x: u64) -> f64 {
@@ -3988,7 +4285,7 @@ index 250ebc9..42ea719 100644
          }
      }
  
-@@ -415,9 +572,13 @@ impl Discrete<u64, f64> for Hypergeometric {
+@@ -415,9 +573,13 @@ impl Discrete<u64, f64> for Hypergeometric {
      ///
      /// where `N` is population, `K` is successes, and `n` is draws
      fn ln_pmf(&self, x: u64) -> f64 {
@@ -4005,7 +4302,7 @@ index 250ebc9..42ea719 100644
      }
  }
  
-@@ -427,6 +588,7 @@ mod tests {
+@@ -427,6 +589,7 @@ mod tests {
      use super::*;
      use crate::distribution::internal::density_util;
      use crate::distribution::internal::testing_boiler;
@@ -4013,7 +4310,7 @@ index 250ebc9..42ea719 100644
      use core::f64::consts as f64_consts;
  
      testing_boiler!(population: u64, successes: u64, draws: u64; Hypergeometric; HypergeometricError);
-@@ -534,6 +696,8 @@ mod tests {
+@@ -534,6 +697,8 @@ mod tests {
          test_exact(10, 1, 1, 0.1, pmf(1));
          test_exact(10, 5, 3, 0.41666666666666666667, pmf(1));
          test_exact(10, 5, 3, 0.083333333333333333333, pmf(3));
@@ -4022,7 +4319,7 @@ index 250ebc9..42ea719 100644
      }
  
      #[test]
-@@ -541,8 +705,8 @@ mod tests {
+@@ -541,8 +706,8 @@ mod tests {
          let ln_pmf = |arg: u64| move |x: Hypergeometric| x.ln_pmf(arg);
          test_exact(0, 0, 0, 0.0, ln_pmf(0));
          test_exact(1, 1, 1, 0.0, ln_pmf(1));
@@ -4033,7 +4330,7 @@ index 250ebc9..42ea719 100644
          test_exact(2, 2, 2, 0.0, ln_pmf(2));
          test_absolute(10, 1, 1, -0.1053605156578263012275, 1e-14, ln_pmf(0));
          test_absolute(10, 1, 1, -f64_consts::LN_10, 1e-14, ln_pmf(1));
-@@ -609,4 +773,51 @@ mod tests {
+@@ -609,4 +774,58 @@ mod tests {
          test_exact(100, 2, 5, 0, invcdf(0.5));
      }
  
@@ -4084,12 +4381,19 @@ index 250ebc9..42ea719 100644
 +        test_exact(1000, 500, 500, 260, |dist| dist.inverse_cdf(0.9));
 +        test_exact(1000, 500, 500, Ok(500), |dist| dist.try_inverse_cdf(1.0));
 +    }
++
++    #[test]
++    fn test_mode_of_large_counts() {
++        test_exact(10_000_000_000, 8_000_000_000, 6_000_000_000, 4_800_000_000, |dist| dist.mode().unwrap());
++        test_exact(u64::MAX, 5, 5, 0, |dist| dist.mode().unwrap());
++        test_exact(u64::MAX, u64::MAX, u64::MAX, u64::MAX, |dist| dist.mode().unwrap());
++    }
  }
 diff --git a/src/distribution/internal.rs b/src/distribution/internal.rs
-index 792b3b6..a696cb3 100644
+index 792b3b6..bde0398 100644
 --- a/src/distribution/internal.rs
 +++ b/src/distribution/internal.rs
-@@ -1,127 +1,585 @@
+@@ -1,127 +1,641 @@
 -use num_traits::Num;
 -
 -/// Implements univariate function bisection searching for criteria
@@ -4501,7 +4805,8 @@ index 792b3b6..a696cb3 100644
 +    pub(crate) fn value(&self) -> f64 {
 +        let (factor, e) = if self.factor.is_normal() {
 +            (self.factor, self.exponent)
-+        } else {
+         } else {
+-            cdf(x) - target
 +            let (hi, lo) = self.exponent;
 +            (1.0, normalize(hi - self.ln_factor, lo))
 +        };
@@ -4528,8 +4833,7 @@ index 792b3b6..a696cb3 100644
 +        let value = self.value();
 +        if value.is_normal() {
 +            value.ln()
-         } else {
--            cdf(x) - target
++        } else {
 +            self.ln()
 +        }
 +    }
@@ -4673,6 +4977,62 @@ index 792b3b6..a696cb3 100644
 +    }
 +}
 +
++/// `shape / x * (y / z)^shape`, times `exp(-(y / z)^shape)` where `damped`: the density of
++/// the Weibull distribution (`y = x`) and of the Pareto distribution (`z = x`). Where a
++/// factor leaves the range of `f64` the fourth roots of all of them are multiplied, which do
++/// not, unless the density does.
++pub(crate) fn power_density(shape: f64, x: f64, (y, z): (f64, f64), damped: bool) -> f64 {
++    let (power, power_lo) = quotient_power(y, z, shape);
++    let (e, e_lo) = if damped {
++        (power, power_lo)
++    } else {
++        (0.0, 0.0)
++    };
++    if e > 3000.0 {
++        // The other factors are below 1e640.
++        return 0.0;
++    }
++    let (factor, rest) = (shape / x, power_lo / power - e_lo);
++    if factor.is_normal() && power.is_normal() && (factor * power).is_normal() && e < 700.0 {
++        // What the rounding of shape / x costs.
++        let rest = rest + (-factor).mul_add(x, shape) / shape;
++        return factor * power * (-e).exp() * (1.0 + rest);
++    }
++    let fourth_root = |v: f64| v.sqrt().sqrt();
++    let (root, rest) = if power.is_normal() {
++        (fourth_root(power), rest)
++    } else {
++        (quotient_power(y, z, 0.25 * shape).0, 0.0)
++    };
++    let root = fourth_root(shape) / fourth_root(x) * root * (-0.25 * e).exp();
++    (root * root) * (root * root) * (1.0 + rest)
++}
++
++/// The logarithm of [`power_density`], of the density itself where that is a normal
++/// number.
++pub(crate) fn ln_power_density(shape: f64, x: f64, (y, z): (f64, f64), damped: bool) -> f64 {
++    let value = power_density(shape, x, (y, z), damped);
++    if value.is_normal() {
++        return value.ln();
++    }
++    let e = if damped {
++        let (power, power_lo) = quotient_power(y, z, shape);
++        power + power_lo
++    } else {
++        0.0
++    };
++    if e == f64::INFINITY {
++        return f64::NEG_INFINITY;
++    }
++    let ratio = y / z;
++    let ln_ratio = if ratio.is_normal() {
++        ratio.ln()
++    } else {
++        y.ln() - z.ln()
++    };
++    shape * ln_ratio + shape.ln() - x.ln() - e
++}
++
 +/// `ln p` for a probability `p` and its complement `q`, from the smaller one.
 +pub(crate) fn ln_of_smaller<T: Float>(p: T, q: T) -> T {
 +    if q < p { (-q).ln_1p() } else { p.ln() }
@@ -4780,7 +5140,7 @@ index 792b3b6..a696cb3 100644
  }
  
  #[cfg(test)]
-@@ -523,60 +981,105 @@ pub(super) mod density_util {
+@@ -523,60 +1037,105 @@ pub(super) mod density_util {
  #[cfg(test)]
  mod test {
  
@@ -5075,11 +5435,11 @@ index 3630b07..43343a5 100644
 +    }
  }
 diff --git a/src/distribution/laplace.rs b/src/distribution/laplace.rs
-index 3543dca..c4b7987 100644
+index 3543dca..5b28406 100644
 --- a/src/distribution/laplace.rs
 +++ b/src/distribution/laplace.rs
 @@ -1,3 +1,4 @@
-+use crate::distribution::internal::standardize;
++use crate::distribution::internal::{SplitDensity, standardize};
  use crate::distribution::{Continuous, ContinuousCDF};
  use crate::statistics::{Distribution, Max, Median, Min, Mode};
  #[cfg(not(feature = "std"))]
@@ -5131,7 +5491,34 @@ index 3543dca..c4b7987 100644
          }
      }
  }
-@@ -589,4 +596,43 @@ mod tests {
+@@ -299,7 +306,7 @@ impl Continuous<f64, f64> for Laplace {
+     /// ```
+     /// where `μ` is the location and `b` is the scale
+     fn pdf(&self, x: f64) -> f64 {
+-        (-(x - self.location).abs() / self.scale).exp() / (2. * self.scale)
++        self.density_split(x).value()
+     }
+ 
+     /// Calculates the log probability density function for the laplace
+@@ -313,7 +320,16 @@ impl Continuous<f64, f64> for Laplace {
+     ///
+     /// where `μ` is the location and `b` is the scale
+     fn ln_pdf(&self, x: f64) -> f64 {
+-        ((-(x - self.location).abs() / self.scale).exp() / (2. * self.scale)).ln()
++        self.density_split(x).ln_of_value()
++    }
++}
++
++impl Laplace {
++    /// The density `exp(-|x - location| / scale) / (2 scale)`.
++    fn density_split(&self, x: f64) -> SplitDensity {
++        let (z, z_lo) = standardize(x, self.location, self.scale);
++        let exponent = (z.abs(), if z < 0.0 { -z_lo } else { z_lo });
++        SplitDensity::new(0.5, self.scale, exponent)
+     }
+ }
+ 
+@@ -589,4 +605,58 @@ mod tests {
              );
          }
      }
@@ -5174,13 +5561,28 @@ index 3543dca..c4b7987 100644
 +            );
 +        }
 +    }
++
++    #[test]
++    fn test_density_against_mpmath() {
++        // Correctly rounded values, where a factor or the density leaves the range of f64 too.
++        for (location, scale, x, pdf, ln_pdf) in [
++            (0.0, 1.0, 0.3, 0.37040911034085894, -0.9931471805599453),
++            (1.5, 0.1, -74.0, 0.0, -753.3905620875659),
++            (0.0, 1.0, -10000000000.0, 0.0, -10000000000.693148),
++            (0.1, 0.001, 0.12, 1.0305768112192896e-06, -13.785391901577798),
++        ] {
++            let dist = create_ok(location, scale);
++            prec::assert_relative_eq!(dist.pdf(x), pdf, epsilon = 1e-321, max_relative = 1e-15);
++            prec::assert_relative_eq!(dist.ln_pdf(x), ln_pdf, epsilon = 0.0, max_relative = 1e-15);
++        }
++    }
  }
 diff --git a/src/distribution/levy.rs b/src/distribution/levy.rs
-index 8102bd7..0158d91 100644
+index 8102bd7..679d7cb 100644
 --- a/src/distribution/levy.rs
 +++ b/src/distribution/levy.rs
 @@ -1,3 +1,4 @@
-+use crate::distribution::internal::standardize;
++use crate::distribution::internal::{SplitDensity, standardize, two_sum};
  use crate::distribution::{Continuous, ContinuousCDF};
  use crate::function::erf::{erf, erfc, erfc_inv};
  
@@ -5240,7 +5642,53 @@ index 8102bd7..0158d91 100644
          }
      }
  }
-@@ -337,6 +360,7 @@ impl Continuous<f64, f64> for Levy {
+@@ -305,11 +328,10 @@ impl Continuous<f64, f64> for Levy {
+     ///
+     /// where `μ` is the mean and `c` is the dispersion.
+     fn pdf(&self, x: f64) -> f64 {
+-        if x <= self.mu {
++        if x <= self.mu || x == f64::INFINITY {
+             0.0
+         } else {
+-            let diff = x - self.mu;
+-            (self.c / f64_consts::TAU).sqrt() * (-((0.5 * self.c) / diff)).exp() / diff.powf(1.5)
++            self.density_split(x).value()
+         }
+     }
+ 
+@@ -323,20 +345,34 @@ impl Continuous<f64, f64> for Levy {
+     ///
+     /// where `μ` is the mean and `σ` is the standard deviation
+     fn ln_pdf(&self, x: f64) -> f64 {
+-        use crate::consts::LN_SQRT_2PI;
+-
+-        if x <= self.mu {
++        if x <= self.mu || x == f64::INFINITY {
+             f64::NEG_INFINITY
+         } else {
+-            let diff = x - self.mu;
+-            0.5 * (self.c.ln() - self.c / diff) - (1.5 * diff.ln() + LN_SQRT_2PI)
++            self.density_split(x).ln_of_value()
+         }
+     }
+ }
+ 
++impl Levy {
++    /// The density `sqrt(c / (2 pi)) d^(-3/2) e^-u` for `d = x - mu > 0` and `u = c / (2 d)`.
++    fn density_split(&self, x: f64) -> SplitDensity {
++        let unit = if (x - self.mu).is_finite() { 1.0 } else { 0.5 };
++        let (d, d_err) = two_sum(unit * x, -unit * self.mu);
++        let (u, u_lo) = standardize(0.5 * unit * self.c, 0.0, d);
++        let rest = u_lo - u * (d_err / d);
++        let root = (unit * self.c / f64_consts::TAU).sqrt() / d.sqrt();
++        SplitDensity::new(
++            unit * root,
++            d,
++            (u, if rest.is_finite() { rest } else { 0.0 }),
++        )
++    }
++}
++
  #[rustfmt::skip]
  #[cfg(test)]
  mod tests {
@@ -5248,7 +5696,7 @@ index 8102bd7..0158d91 100644
      use super::*;
      use crate::distribution::internal::density_util;
      crate::distribution::internal::testing_boiler!(mu: f64, c: f64; Levy; LevyError);
-@@ -741,4 +765,46 @@ mod tests {
+@@ -741,4 +777,61 @@ mod tests {
              328.2932192553111008237465284764766693115234375,
          );
      }
@@ -5292,6 +5740,21 @@ index 8102bd7..0158d91 100644
 +                epsilon = 0.0,
 +                max_relative = 5e-14
 +            );
++        }
++    }
++
++    #[test]
++    fn test_density_against_mpmath() {
++        // Correctly rounded values, where a factor or the density leaves the range of f64 too.
++        for (mu, c, x, pdf, ln_pdf) in [
++            (0.0, 1.0, 0.3, 0.4585683187940245, -0.7796459933824355),
++            (0.0, 1.0, 1e-300, 0.0, -4.9999999999999995e+299),
++            (10000000000.0, 0.001, 10000000000.1, 0.3969502836783432, -0.9239442361662437),
++            (0.0, 1e-300, 1e+300, 0.0, -1382.469994329632),
++        ] {
++            let dist = create_ok(mu, c);
++            prec::assert_relative_eq!(dist.pdf(x), pdf, epsilon = 1e-321, max_relative = 1e-15);
++            prec::assert_relative_eq!(dist.ln_pdf(x), ln_pdf, epsilon = 0.0, max_relative = 1e-15);
 +        }
 +    }
  }
@@ -6495,7 +6958,7 @@ index 2ad6988..719ce1b 100644
 +    }
  }
 diff --git a/src/distribution/negative_binomial.rs b/src/distribution/negative_binomial.rs
-index fff7919..02bd8ee 100644
+index fff7919..27b44b6 100644
 --- a/src/distribution/negative_binomial.rs
 +++ b/src/distribution/negative_binomial.rs
 @@ -1,5 +1,6 @@
@@ -6507,20 +6970,27 @@ index fff7919..02bd8ee 100644
  use crate::statistics::*;
  #[cfg(not(feature = "std"))]
  use num_traits::Float as _;
-@@ -159,7 +160,7 @@ impl DiscreteCDF<u64, f64> for NegativeBinomial {
+@@ -159,7 +160,11 @@ impl DiscreteCDF<u64, f64> for NegativeBinomial {
      ///
      /// where `I_(x)(a, b)` is the regularized incomplete beta function.
      fn cdf(&self, x: u64) -> f64 {
 -        beta::beta_reg(self.r, x as f64 + 1.0, self.p)
++        if self.r == 0.0 {
++            // No failure comes before no success.
++            return 1.0;
++        }
 +        beta::beta_reg_xy_whole_b(self.r, u128::from(x) + 1, self.p, 1.0 - self.p).0
      }
  
      /// Calculates the survival function for the
-@@ -179,7 +180,19 @@ impl DiscreteCDF<u64, f64> for NegativeBinomial {
+@@ -179,7 +184,22 @@ impl DiscreteCDF<u64, f64> for NegativeBinomial {
      ///
      /// where `I_(x)(a, b)` is the regularized incomplete beta function
      fn sf(&self, x: u64) -> f64 {
 -        beta::beta_reg(x as f64 + 1.0, self.r, 1. - self.p)
++        if self.r == 0.0 {
++            return 0.0;
++        }
 +        beta::beta_reg_xy_whole_b(self.r, u128::from(x) + 1, self.p, 1.0 - self.p).1
 +    }
 +
@@ -6537,7 +7007,7 @@ index fff7919..02bd8ee 100644
      }
  }
  
-@@ -289,7 +302,11 @@ impl Discrete<u64, f64> for NegativeBinomial {
+@@ -289,7 +309,11 @@ impl Discrete<u64, f64> for NegativeBinomial {
      ///
      /// where Γ(x) is the Gamma function.
      fn pmf(&self, x: u64) -> f64 {
@@ -6550,7 +7020,7 @@ index fff7919..02bd8ee 100644
      }
  
      /// Calculates the log probability mass function for the negative binomial
-@@ -311,10 +328,47 @@ impl Discrete<u64, f64> for NegativeBinomial {
+@@ -311,10 +335,47 @@ impl Discrete<u64, f64> for NegativeBinomial {
      ///
      /// where Γ(x) is the Gamma function.
      fn ln_pmf(&self, x: u64) -> f64 {
@@ -6602,7 +7072,7 @@ index fff7919..02bd8ee 100644
      }
  }
  
-@@ -323,6 +377,7 @@ impl Discrete<u64, f64> for NegativeBinomial {
+@@ -323,6 +384,7 @@ impl Discrete<u64, f64> for NegativeBinomial {
  mod tests {
      use super::*;
      use crate::distribution::internal::density_util;
@@ -6610,7 +7080,7 @@ index fff7919..02bd8ee 100644
  
      testing_boiler!(r: f64, p: f64; NegativeBinomial; NegativeBinomialError);
  
-@@ -400,15 +455,15 @@ mod tests {
+@@ -400,15 +462,15 @@ mod tests {
          test_absolute(3.0, 0.3, 0.027, 1e-15, pmf(0));
          test_exact(0.3, 1.0, 0.0, pmf(1));
          test_exact(0.3, 1.0, 0.0, pmf(3));
@@ -6630,7 +7100,7 @@ index fff7919..02bd8ee 100644
          test_exact(10.0, 1.0, 0.0, pmf(1));
          test_exact(10.0, 1.0, 0.0, pmf(10));
      }
-@@ -429,15 +484,15 @@ mod tests {
+@@ -429,15 +491,15 @@ mod tests {
          test_absolute(3.0, 0.3, -3.611918413, 1e-08, ln_pmf(0));
          test_exact(0.3, 1.0, f64::NEG_INFINITY, ln_pmf(1));
          test_exact(0.3, 1.0, f64::NEG_INFINITY, ln_pmf(3));
@@ -6650,7 +7120,7 @@ index fff7919..02bd8ee 100644
          test_exact(10.0, 1.0, f64::NEG_INFINITY, ln_pmf(1));
          test_exact(10.0, 1.0, f64::NEG_INFINITY, ln_pmf(10));
      }
-@@ -515,4 +570,61 @@ mod tests {
+@@ -515,4 +577,72 @@ mod tests {
          let invcdf = |arg: f64| move |x: NegativeBinomial| x.inverse_cdf(arg);
          test_exact(3.0, 0.5, u64::MAX, invcdf(1.));
      }
@@ -6710,6 +7180,17 @@ index fff7919..02bd8ee 100644
 +            create_ok(4.0, 1.0).try_inverse_cdf(1.5),
 +            Err(InverseCdfError::ArgumentOutOfRange)
 +        );
++    }
++
++    #[test]
++    fn test_no_successes() {
++        // No failure comes before no success.
++        for p in [0.0, 0.3, 1.0] {
++            let dist = create_ok(0.0, p);
++            assert_eq!((dist.pmf(0), dist.cdf(0), dist.sf(0)), (1.0, 1.0, 0.0));
++            assert_eq!((dist.pmf(3), dist.cdf(3), dist.sf(3)), (0.0, 1.0, 0.0));
++            assert_eq!(dist.inverse_cdf(1.0), 0);
++        }
 +    }
  }
 diff --git a/src/distribution/normal.rs b/src/distribution/normal.rs
@@ -6797,15 +7278,17 @@ index d555cef..c5caceb 100644
 +    }
  }
 diff --git a/src/distribution/pareto.rs b/src/distribution/pareto.rs
-index 241a240..7f5eaaf 100644
+index 241a240..e064c9c 100644
 --- a/src/distribution/pareto.rs
 +++ b/src/distribution/pareto.rs
-@@ -1,3 +1,4 @@
-+use crate::distribution::internal::{quotient_power, scaled_root, two_sum};
+@@ -1,3 +1,6 @@
++use crate::distribution::internal::{
++    ln_power_density, power_density, quotient_power, scaled_root, two_sum,
++};
  use crate::distribution::{Continuous, ContinuousCDF};
  use crate::statistics::*;
  #[cfg(not(feature = "std"))]
-@@ -144,7 +145,17 @@ impl ContinuousCDF<f64, f64> for Pareto {
+@@ -144,7 +147,17 @@ impl ContinuousCDF<f64, f64> for Pareto {
          if x < self.scale {
              0.0
          } else {
@@ -6824,7 +7307,7 @@ index 241a240..7f5eaaf 100644
          }
      }
  
-@@ -166,7 +177,8 @@ impl ContinuousCDF<f64, f64> for Pareto {
+@@ -166,7 +179,8 @@ impl ContinuousCDF<f64, f64> for Pareto {
          if x < self.scale {
              1.0
          } else {
@@ -6834,7 +7317,7 @@ index 241a240..7f5eaaf 100644
          }
      }
  
-@@ -184,7 +196,7 @@ impl ContinuousCDF<f64, f64> for Pareto {
+@@ -184,7 +198,7 @@ impl ContinuousCDF<f64, f64> for Pareto {
          if !(0.0..=1.0).contains(&p) {
              panic!("x must be in [0, 1]");
          } else {
@@ -6843,7 +7326,25 @@ index 241a240..7f5eaaf 100644
          }
      }
  }
-@@ -382,6 +394,7 @@ impl Continuous<f64, f64> for Pareto {
+@@ -352,7 +366,7 @@ impl Continuous<f64, f64> for Pareto {
+         if x < self.scale {
+             0.0
+         } else {
+-            (self.shape * self.scale.powf(self.shape)) / x.powf(self.shape + 1.0)
++            power_density(self.shape, x, (self.scale, x), false)
+         }
+     }
+ 
+@@ -374,7 +388,7 @@ impl Continuous<f64, f64> for Pareto {
+         if x < self.scale {
+             f64::NEG_INFINITY
+         } else {
+-            self.shape.ln() + self.shape * self.scale.ln() - (self.shape + 1.0) * x.ln()
++            ln_power_density(self.shape, x, (self.scale, x), false)
+         }
+     }
+ }
+@@ -382,6 +396,7 @@ impl Continuous<f64, f64> for Pareto {
  #[rustfmt::skip]
  #[cfg(test)]
  mod tests {
@@ -6851,7 +7352,18 @@ index 241a240..7f5eaaf 100644
      use super::*;
      use crate::distribution::internal::density_util;
  
-@@ -553,4 +566,49 @@ mod tests {
+@@ -484,8 +499,8 @@ mod tests {
+         test_exact(1.0, 1.0, 1.0/25.0, pdf(5.0));
+         test_exact(1.0, 1.0, 1.0/2500.0, pdf(50.0));
+         test_exact(1.0, 4.0, 4.0, pdf(1.0));
+-        test_exact(1.0, 4.0, 128.0/243.0, pdf(1.5));
+-        test_exact(1.0, 4.0, 1.0/78125000.0, pdf(50.0));
++        test_absolute(1.0, 4.0, 128.0/243.0, 2e-16, pdf(1.5));
++        test_absolute(1.0, 4.0, 1.0/78125000.0, 2e-24, pdf(50.0));
+         test_exact(3.0, 2.0, 2.0/3.0, pdf(3.0));
+         test_exact(3.0, 2.0, 18.0/125.0, pdf(5.0));
+         test_absolute(25.0, 100.0, 1.5777218104420236e-30, 1e-50, pdf(50.0));
+@@ -553,4 +568,66 @@ mod tests {
          density_util::check_continuous_distribution(&create_ok(1.0, 10.0), 1.0, 10.0);
          density_util::check_continuous_distribution(&create_ok(0.1, 2.0), 0.1, 100.0);
      }
@@ -6898,6 +7410,23 @@ index 241a240..7f5eaaf 100644
 +                epsilon = 0.0,
 +                max_relative = 5e-14
 +            );
++        }
++    }
++
++    #[test]
++    fn test_density_against_mpmath() {
++        // Correctly rounded values, where a factor or the density leaves the range of f64 too.
++        for (shape, scale, x, pdf, ln_pdf) in [
++            (4.0, 1.0, 1.5, 0.5267489711934157, -0.6410311794209312),
++            (400.0, 10.0, 10.0, 40.0, 3.6888794541139363),
++            (400.0, 10.0, 10.5, 1.273946131297486e-07, -15.875976377828296),
++            (100.0, 10.0, 10000.0, 1e-302, -695.3806980842018),
++            (100.0, 10.0, 100000.0, 0.0, -927.9417924766004),
++            (0.01, 1e-300, 1e+300, 1e-308, -709.1962086421661),
++        ] {
++            let dist = create_ok(scale, shape);
++            prec::assert_relative_eq!(dist.pdf(x), pdf, epsilon = 1e-321, max_relative = 6e-14);
++            prec::assert_relative_eq!(dist.ln_pdf(x), ln_pdf, epsilon = 0.0, max_relative = 1e-15);
 +        }
 +    }
  }
@@ -7406,10 +7935,15 @@ index d1130c6..236c201 100644
 +    }
  }
 diff --git a/src/distribution/triangular.rs b/src/distribution/triangular.rs
-index 8f92611..4859979 100644
+index 8f92611..4005f55 100644
 --- a/src/distribution/triangular.rs
 +++ b/src/distribution/triangular.rs
-@@ -178,18 +178,7 @@ impl ContinuousCDF<f64, f64> for Triangular {
+@@ -1,3 +1,4 @@
++use crate::distribution::internal::BOOST;
+ use crate::distribution::{Continuous, ContinuousCDF};
+ use crate::statistics::*;
+ use core::f64::consts as f64_consts;
+@@ -178,18 +179,7 @@ impl ContinuousCDF<f64, f64> for Triangular {
      /// }
      /// ```
      fn cdf(&self, x: f64) -> f64 {
@@ -7429,7 +7963,7 @@ index 8f92611..4859979 100644
      }
  
      /// Calculates the survival function for the triangular
-@@ -209,18 +198,8 @@ impl ContinuousCDF<f64, f64> for Triangular {
+@@ -209,18 +199,8 @@ impl ContinuousCDF<f64, f64> for Triangular {
      /// }
      /// ```
      fn sf(&self, x: f64) -> f64 {
@@ -7450,7 +7984,7 @@ index 8f92611..4859979 100644
      }
  
      /// Calculates the inverse cumulative distribution function for the triangular
-@@ -237,17 +216,34 @@ impl ContinuousCDF<f64, f64> for Triangular {
+@@ -237,17 +217,34 @@ impl ContinuousCDF<f64, f64> for Triangular {
      /// }
      /// ```
      fn inverse_cdf(&self, p: f64) -> f64 {
@@ -7491,10 +8025,42 @@ index 8f92611..4859979 100644
          }
      }
  }
-@@ -423,6 +419,28 @@ impl Continuous<f64, f64> for Triangular {
+@@ -389,15 +386,12 @@ impl Continuous<f64, f64> for Triangular {
+     /// }
+     /// ```
+     fn pdf(&self, x: f64) -> f64 {
+-        let a = self.min;
+-        let b = self.max;
+-        let c = self.mode;
+-        if a <= x && x <= c {
+-            2.0 * (x - a) / ((b - a) * (c - a))
+-        } else if c < x && x <= b {
+-            2.0 * (b - x) / ((b - a) * (b - c))
++        let (distance, side, half_range) = self.height(x);
++        let ratio = distance / side;
++        if ratio.is_normal() {
++            ratio / half_range
+         } else {
+-            0.0
++            BOOST * distance / side / half_range / BOOST
+         }
      }
- }
  
+@@ -419,7 +413,35 @@ impl Continuous<f64, f64> for Triangular {
+     /// } )
+     /// ```
+     fn ln_pdf(&self, x: f64) -> f64 {
+-        self.pdf(x).ln()
++        let value = self.pdf(x);
++        if value.is_normal() {
++            value.ln()
++        } else {
++            let (distance, side, half_range) = self.height(x);
++            distance.ln() - side.ln() - half_range.ln()
++        }
++    }
++}
++
 +/// The probability below `x` for the support `[a, b]` with the mode `c`: below
 +/// the mode a product of two ratios of at most 1, which neither overflows nor
 +/// underflows before the result does; above it the part below the mode and the
@@ -7514,13 +8080,38 @@ index 8f92611..4859979 100644
 +        ((x - a) / width) * ((x - a) / (c - a))
 +    } else {
 +        (c - a) / width + ((x - c) / width) * (1.0 + (b - x) / (b - c))
+     }
+ }
+ 
+@@ -434,9 +456,35 @@ fn sample_unchecked<R: ::rand::Rng + ?Sized>(rng: &mut R, min: f64, max: f64, mo
+     }
+ }
+ 
++impl Triangular {
++    /// The distance of `x` from the end of the support on its side of the mode, that of the mode,
++    /// and `(max - min) / 2`: the density is the quotient of the first two over the third.
++    fn height(&self, x: f64) -> (f64, f64, f64) {
++        // Differences of halves do not overflow.
++        let unit = if (self.max - self.min).is_finite() {
++            1.0
++        } else {
++            0.5
++        };
++        let minus = |a: f64, b: f64| unit * a - unit * b;
++        let (distance, side) = if x < self.min || x > self.max || x.is_nan() {
++            (0.0, 1.0)
++        } else if x == self.mode {
++            // The mode may be an end of the support.
++            (1.0, 1.0)
++        } else if x < self.mode {
++            (minus(x, self.min), minus(self.mode, self.min))
++        } else {
++            (minus(self.max, x), minus(self.max, self.mode))
++        };
++        (distance, side, 0.5 / unit * minus(self.max, self.min))
 +    }
 +}
 +
- #[cfg(feature = "rand")]
- #[cfg_attr(docsrs, doc(cfg(feature = "rand")))]
- fn sample_unchecked<R: ::rand::Rng + ?Sized>(rng: &mut R, min: f64, max: f64, mode: f64) -> f64 {
-@@ -437,6 +455,7 @@ fn sample_unchecked<R: ::rand::Rng + ?Sized>(rng: &mut R, min: f64, max: f64, mo
  #[rustfmt::skip]
  #[cfg(test)]
  mod tests {
@@ -7528,7 +8119,7 @@ index 8f92611..4859979 100644
      use super::*;
      use crate::distribution::internal::density_util;
  
-@@ -641,4 +660,56 @@ mod tests {
+@@ -641,4 +689,74 @@ mod tests {
          density_util::check_continuous_distribution(&create_ok(-5.0, 5.0, 0.0), -5.0, 5.0);
          density_util::check_continuous_distribution(&create_ok(-15.0, -2.0, -3.0), -15.0, -2.0);
      }
@@ -7584,9 +8175,27 @@ index 8f92611..4859979 100644
 +            );
 +        }
 +    }
++
++    #[test]
++    fn test_density_against_mpmath() {
++        // Correctly rounded values, where a factor or the density leaves the range of f64 too.
++        for (min, max, mode, x, pdf, ln_pdf) in [
++            (0.0, 5.0, 0.0, 1.0, 0.32, -1.1394342831883648),
++            (0.0, 5.0, 0.0, 0.0, 0.4, -0.9162907318741551),
++            (0.0, 5.0, 5.0, 5.0, 0.4, -0.9162907318741551),
++            (0.0, 5.0, 5.0, 1.0, 0.08, -2.5257286443082556),
++            (-1.0, 2.0, 0.5, -1.0, 0.0, -f64::INFINITY),
++            (-1.0, 2.0, 0.5, -1.1, 0.0, -f64::INFINITY),
++            (-1e+308, 1e+308, 0.0, 5e+307, 5e-309, -709.889355822726),
++        ] {
++            let dist = create_ok(min, max, mode);
++            prec::assert_relative_eq!(dist.pdf(x), pdf, epsilon = 1e-321, max_relative = 1e-15);
++            prec::assert_relative_eq!(dist.ln_pdf(x), ln_pdf, epsilon = 0.0, max_relative = 1e-15);
++        }
++    }
  }
 diff --git a/src/distribution/uniform.rs b/src/distribution/uniform.rs
-index 07b7c50..7606bee 100644
+index 07b7c50..c954828 100644
 --- a/src/distribution/uniform.rs
 +++ b/src/distribution/uniform.rs
 @@ -1,3 +1,4 @@
@@ -7644,7 +8253,28 @@ index 07b7c50..7606bee 100644
          }
      }
  }
-@@ -562,4 +579,42 @@ mod tests {
+@@ -315,7 +332,8 @@ impl Continuous<f64, f64> for Uniform {
+         if x < self.min || x > self.max {
+             0.0
+         } else {
+-            1.0 / (self.max - self.min)
++            let unit = self.unit();
++            unit / (unit * self.max - unit * self.min)
+         }
+     }
+ 
+@@ -336,7 +354,9 @@ impl Continuous<f64, f64> for Uniform {
+         if x < self.min || x > self.max {
+             f64::NEG_INFINITY
+         } else {
+-            -(self.max - self.min).ln()
++            let unit = self.unit();
++            let (range, rest) = two_sum(unit * self.max, -unit * self.min);
++            unit.ln() - (range.ln() + rest / range)
+         }
+     }
+ }
+@@ -562,4 +582,56 @@ mod tests {
          // Check that the standard deviation of the distribution is close to 1 / sqrt(12)
          prec::assert_abs_diff_eq!(n_std, 0.288_675_134_594_812_9, epsilon = 1e-15);
      }
@@ -7686,14 +8316,28 @@ index 07b7c50..7606bee 100644
 +            );
 +        }
 +    }
++
++    #[test]
++    fn test_density_against_mpmath() {
++        // Correctly rounded values, where a factor or the density leaves the range of f64 too.
++        for (min, max, x, pdf, ln_pdf) in [
++            (0.0, 5.0, 1.0, 0.2, -1.6094379124341003),
++            (-1e+308, 1e+308, 3.0, 5e-309, -709.889355822726),
++            (0.1, 0.3, 0.2, 5.0, 1.6094379124341005),
++        ] {
++            let dist = create_ok(min, max);
++            prec::assert_relative_eq!(dist.pdf(x), pdf, epsilon = 1e-321, max_relative = 1e-15);
++            prec::assert_relative_eq!(dist.ln_pdf(x), ln_pdf, epsilon = 0.0, max_relative = 1e-15);
++        }
++    }
  }
 diff --git a/src/distribution/weibull.rs b/src/distribution/weibull.rs
-index f61b163..6ba65d0 100644
+index f61b163..009d8a0 100644
 --- a/src/distribution/weibull.rs
 +++ b/src/distribution/weibull.rs
 @@ -1,4 +1,5 @@
  use crate::consts;
-+use crate::distribution::internal::{quotient_power, scaled_root};
++use crate::distribution::internal::{ln_power_density, power_density, quotient_power, scaled_root};
  use crate::distribution::{Continuous, ContinuousCDF};
  use crate::function::gamma;
  use crate::statistics::*;
@@ -7726,7 +8370,55 @@ index f61b163..6ba65d0 100644
      }
  }
  
-@@ -379,6 +382,7 @@ impl Continuous<f64, f64> for Weibull {
+@@ -339,15 +342,19 @@ impl Continuous<f64, f64> for Weibull {
+     fn pdf(&self, x: f64) -> f64 {
+         if x < 0.0 {
+             0.0
+-        } else if x == 0.0 && self.shape == 1.0 {
+-            1.0 / self.scale
++        } else if x == 0.0 {
++            // (x / scale)^(shape - 1) at 0
++            if self.shape == 1.0 {
++                1.0 / self.scale
++            } else if self.shape < 1.0 {
++                f64::INFINITY
++            } else {
++                0.0
++            }
+         } else if x.is_infinite() {
+             0.0
+         } else {
+-            self.shape
+-                * (x / self.scale).powf(self.shape - 1.0)
+-                * (-(x.powf(self.shape)) * self.scale_pow_shape_inv).exp()
+-                / self.scale
++            power_density(self.shape, x, (x, self.scale), true)
+         }
+     }
+ 
+@@ -364,14 +371,16 @@ impl Continuous<f64, f64> for Weibull {
+     fn ln_pdf(&self, x: f64) -> f64 {
+         if x < 0.0 {
+             f64::NEG_INFINITY
+-        } else if x == 0.0 && self.shape == 1.0 {
+-            0.0 - self.scale.ln()
++        } else if x == 0.0 {
++            if self.shape == 1.0 {
++                -self.scale.ln()
++            } else {
++                self.pdf(x).ln()
++            }
+         } else if x.is_infinite() {
+             f64::NEG_INFINITY
+         } else {
+-            self.shape.ln() + (self.shape - 1.0) * (x / self.scale).ln()
+-                - x.powf(self.shape) * self.scale_pow_shape_inv
+-                - self.scale.ln()
++            ln_power_density(self.shape, x, (x, self.scale), true)
+         }
+     }
+ }
+@@ -379,6 +388,7 @@ impl Continuous<f64, f64> for Weibull {
  #[rustfmt::skip]
  #[cfg(test)]
  mod tests {
@@ -7734,7 +8426,18 @@ index f61b163..6ba65d0 100644
      use super::*;
      use crate::distribution::internal::density_util;
  
-@@ -531,8 +535,9 @@ mod tests {
+@@ -472,8 +482,8 @@ mod tests {
+     fn test_pdf() {
+         let pdf = |arg: f64| move |x: Weibull| x.pdf(arg);
+         test_exact(1.0, 0.1, 10.0, pdf(0.0));
+-        test_exact(1.0, 0.1, 0.00045399929762484851535591515560550610237918088866565, pdf(1.0));
+-        test_exact(1.0, 0.1, 3.7200759760208359629596958038631183373588922923768e-43, pdf(10.0));
++        test_exact(1.0, 0.1, 0.00045399929762484877, pdf(1.0));
++        test_exact(1.0, 0.1, 3.720075976020856e-43, pdf(10.0));
+         test_exact(1.0, 1.0, 1.0, pdf(0.0));
+         test_exact(1.0, 1.0, 0.36787944117144232159552377016146086744581113103177, pdf(1.0));
+         test_exact(1.0, 1.0, 0.000045399929762484851535591515560550610237918088866565, pdf(10.0));
+@@ -531,8 +541,9 @@ mod tests {
      fn test_sf() {
          let sf = |arg: f64| move |x: Weibull| x.sf(arg);
          test_exact(1.0, 0.1, 1.0, sf(0.0));
@@ -7746,7 +8449,7 @@ index f61b163..6ba65d0 100644
          test_exact(1.0, 1.0, 1.0, sf(0.0));
          test_exact(1.0, 1.0, 0.36787944117144233, sf(1.0));
          test_exact(1.0, 1.0, 4.5399929762484854e-5, sf(10.0));
-@@ -563,4 +568,52 @@ mod tests {
+@@ -563,4 +574,70 @@ mod tests {
      fn test_continuous() {
          density_util::check_continuous_distribution(&create_ok(1.0, 0.2), 0.0, 10.0);
      }
@@ -7796,6 +8499,24 @@ index f61b163..6ba65d0 100644
 +                epsilon = 0.0,
 +                max_relative = 5e-14
 +            );
++        }
++    }
++
++    #[test]
++    fn test_density_against_mpmath() {
++        // Correctly rounded values, where a factor or the density leaves the range of f64 too.
++        for (shape, scale, x, pdf, ln_pdf) in [
++            (1.5, 2.0, 0.7, 0.3607190324635773, -1.0196559271096064),
++            (0.5, 2.0, 1e-310, 3.535533905932743e+154, 355.8609686432372),
++            (3.0, 2.0, 1e-120, 3.75e-241, -553.6012515715827),
++            (300.0, 0.001, 0.001001, 104896.75654648873, 11.560731874425807),
++            (300.0, 20.0, 19.0, 3.2767940795995756e-06, -12.628645028305733),
++            (1.5, 2.0, 150.0, 5.370953054361733e-282, -647.6479908540126),
++            (100000.0, 1.0, 1.00001, 17937.38260600887, 9.794642227867815),
++        ] {
++            let dist = create_ok(shape, scale);
++            prec::assert_relative_eq!(dist.pdf(x), pdf, epsilon = 1e-321, max_relative = 6e-14);
++            prec::assert_relative_eq!(dist.ln_pdf(x), ln_pdf, epsilon = 0.0, max_relative = 5e-15);
 +        }
 +    }
  }

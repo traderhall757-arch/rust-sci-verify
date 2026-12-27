@@ -1,8 +1,8 @@
-//! The Laplace distribution's cdf, sf and quantile (findings 044 and 045).
+//! The Laplace distribution's cdf, sf, quantile and density (findings 044, 045 and 293).
 
 use super::ContinuousCDF;
-use super::internal::standardize;
-use statrs::distribution::LaplaceError;
+use super::internal::{SplitDensity, standardize};
+use statrs::distribution::{Continuous, LaplaceError};
 use statrs::statistics::{Max, Min};
 
 /// The Laplace distribution, as `statrs::distribution::Laplace` but
@@ -73,5 +73,25 @@ impl Min<f64> for Laplace {
 impl Max<f64> for Laplace {
     fn max(&self) -> f64 {
         f64::INFINITY
+    }
+}
+
+#[rustfmt::skip]
+impl Continuous<f64, f64> for Laplace {
+    fn pdf(&self, x: f64) -> f64 {
+        self.density_split(x).value()
+    }
+
+    fn ln_pdf(&self, x: f64) -> f64 {
+        self.density_split(x).ln_of_value()
+    }
+}
+
+#[rustfmt::skip]
+impl Laplace {
+    fn density_split(&self, x: f64) -> SplitDensity {
+        let (z, z_lo) = standardize(x, self.location, self.scale);
+        let exponent = (z.abs(), if z < 0.0 { -z_lo } else { z_lo });
+        SplitDensity::new(0.5, self.scale, exponent)
     }
 }

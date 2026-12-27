@@ -1,10 +1,12 @@
-//! The Dirichlet distribution's density without large terms that cancel (finding 283).
+//! The Dirichlet distribution's density without large terms that cancel (finding 283), and its
+//! covariances without products that leave the range of `f64` (finding 297).
 
 use super::internal::{product_deviance, two_product, two_sum};
 use crate::function::gamma;
 use crate::prec;
-use nalgebra::{Dim, Dyn, OVector};
+use nalgebra::{Dim, Dyn, OMatrix, OVector};
 use statrs::distribution::{Continuous, DirichletError};
+use statrs::statistics::VarianceN;
 
 /// The Dirichlet distribution, as `statrs::distribution::Dirichlet` but with a density
 /// in Loader's form.
@@ -115,5 +117,39 @@ where
 
     fn ln_pdf(&self, x: &OVector<f64, D>) -> f64 {
         self.ln_density(x).0
+    }
+}
+
+#[rustfmt::skip]
+impl<D> VarianceN<OMatrix<f64, D, D>> for Dirichlet<D>
+where
+    D: Dim,
+    nalgebra::DefaultAllocator:
+        nalgebra::allocator::Allocator<D> + nalgebra::allocator::Allocator<D, D>,
+{
+    fn variance(&self) -> Option<OMatrix<f64, D, D>> {
+        let n = self.alpha.len();
+        // The mean of one entry, and what all the others take, as a sum without a
+        // difference that cancels. Where the sum overflows, that of small parts does not.
+        let unit = if self.alpha.sum().is_finite() {
+            1.0
+        } else {
+            0.5 / n as f64
+        };
+        let part = self.alpha.map(|x| unit * x);
+        let sum = part.sum();
+        let share = part.map(|x| x / sum);
+        let spread = |x: f64| x * (unit / (sum + unit));
+        let mut cov = OMatrix::from_diagonal(&share);
+        for i in 0..n {
+            let rest: f64 = (0..n).filter(|&j| j != i).map(|j| share[j]).sum();
+            cov[(i, i)] = spread(share[i] * rest);
+            for j in 0..i {
+                let elt = -spread(share[i] * share[j]);
+                cov[(i, j)] = elt;
+                cov[(j, i)] = elt;
+            }
+        }
+        Some(cov)
     }
 }

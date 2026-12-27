@@ -805,7 +805,7 @@ exclude_re = [
   # s (s + sqrt(s^2 + 1.5)); with `s^2 * 1.5` under the root it is up to 11% larger,
   # which moves the result by at most 2e-14, below erfc's own rounding error there (up to 5e-14).
   # reason: the change is smaller than the rounding error of the function that it corrects.
-  'crates/statrs-fix/src/distribution/levy\.rs:63:46: replace \+ with \* in <impl ContinuousCDF<f64, f64> for Levy>::cdf$',
+  'crates/statrs-fix/src/distribution/levy\.rs:64:46: replace \+ with \* in <impl ContinuousCDF<f64, f64> for Levy>::cdf$',
   # The discrete distributions of patch section 13 (part 127). Each of these was
   # put into a copy of statrs and compared with the original on random inputs
   # (43,000 to 109,000 hypergeometric points, 350,000 categories, 200,000
@@ -890,4 +890,18 @@ exclude_re = [
   # A product divided by 0 is infinite too, so the test for empty cells changes nothing.
   # reason: equivalent, the odds ratio is infinite either way.
   'crates/statrs-fix/src/stats_tests/fisher\.rs:\d+:\d+: replace (> with >=|&& with \|\|) in fishers_exact_with_odds_ratio$',
+  # Patch section 17 (part 128). From an exponent of 3000 on the density is 0 with and
+  # without the early return, which is needed where the exponent is infinite.
+  # reason: equivalent, the density is 0 either way.
+  'crates/statrs-fix/src/distribution/internal\.rs:\d+:\d+: replace > with >= in power_density$',
+  # The fourth roots give the same density to an ulp or two as the product; the branch
+  # for exponents below 700 saves the time of the roots.
+  # reason: equivalent up to the last digits, only slower.
+  'crates/statrs-fix/src/distribution/internal\.rs:\d+:\d+: replace < with (<=|==) in power_density$',
+  # reason: equivalent, at z = 0 the low part of z is 0.
+  'crates/statrs-fix/src/distribution/laplace\.rs:\d+:\d+: replace < with <= in Laplace::density_split$',
+  # reason: equivalent, the branch before has answered x = mode.
+  'crates/statrs-fix/src/distribution/triangular\.rs:167:21: replace < with <= in Triangular::height$',
+  # reason: equivalent, the branch before has answered shape = 1.
+  'crates/statrs-fix/src/distribution/weibull\.rs:92:34: replace < with <= in <impl Continuous<f64, f64> for Weibull>::pdf$',
 ]

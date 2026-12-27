@@ -8,7 +8,7 @@ use nalgebra::{Cholesky, DMatrix, DVector, Dyn, SVector};
 // discrete distributions.
 use statrs::density::DensityError;
 use statrs::distribution::{Continuous as _, ContinuousCDF, Discrete as _, DiscreteCDF as _};
-use statrs::statistics::{Distribution as _, VarianceN as _};
+use statrs::statistics::{Distribution as _, Mode as _, VarianceN as _};
 // The same holds for `ContinuousCDF` since part 126, for the distributions that it copies.
 use statrs_fix::density::{kde::kde_pdf, knn::knn_pdf};
 use statrs_fix::distribution::{
@@ -698,6 +698,44 @@ fn at_bandwidth(name: &str, neighbour: fn(&harness::Point) -> bool) -> Dataset {
 /// The 2 x 2 table of a point; whole numbers, at most 2000.
 fn table(p: &harness::Point) -> [u64; 4] {
     ["a", "b", "c", "d"].map(|k| count(p.scalar(k)))
+}
+
+/// The entry (i, j) of the covariance matrix.
+fn dirichlet_covariance(p: &harness::Point) -> Outcome {
+    let d = Dirichlet::new(p.inputs["alpha"].clone()).expect("valid parameters");
+    let covariance = d.variance().expect("always given");
+    let [i, j] = ["i", "j"].map(|k| usize::try_from(count(p.scalar(k))).expect("an index"));
+    Outcome::scalar(covariance[(i, j)])
+}
+
+fn hypergeometric_mode(p: &harness::Point) -> Outcome {
+    // Whole numbers below 2^64, exact as doubles.
+    let [population, successes, draws] = ["N", "K", "n"].map(|k| p.scalar(k) as u64);
+    let d = Hypergeometric::new(population, successes, draws).expect("valid parameters");
+    Outcome::scalar(d.mode().expect("always given") as f64)
+}
+
+fn discrete_uniform_moments(p: &harness::Point) -> Outcome {
+    let d = discrete_uniform(p);
+    let moments = [d.mean(), d.variance(), d.mode().map(|m| m as f64)];
+    Outcome::Value(
+        moments
+            .iter()
+            .map(|m| vec![m.expect("always given")])
+            .collect(),
+    )
+}
+
+/// A negative binomial distribution that waits for no success.
+fn no_successes(p: &harness::Point) -> Outcome {
+    let d = negative_binomial(0.0, p.scalar("p"));
+    let k = count(p.scalar("k"));
+    let quantile = d.inverse_cdf(p.scalar("q")) as f64;
+    Outcome::Value(
+        [d.pmf(k), d.cdf(k), d.sf(k), quantile]
+            .map(|v| vec![v])
+            .to_vec(),
+    )
 }
 
 #[test]
@@ -2277,6 +2315,126 @@ fn statrs_fix_matches_reference() {
             expected: &[],
         }
         .run(|p| dog.time(|| density_from_neighbours(p))),
+        Check {
+            function: "statrs_fix::distribution::Weibull::pdf",
+            dataset: "weibull_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(weibull(p).pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Weibull::ln_pdf",
+            dataset: "weibull_logpdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(weibull(p).ln_pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Pareto::pdf",
+            dataset: "pareto_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(pareto(p).pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Pareto::ln_pdf",
+            dataset: "pareto_logpdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(pareto(p).ln_pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Gumbel::pdf",
+            dataset: "gumbel_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(gumbel(p).pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Gumbel::ln_pdf",
+            dataset: "gumbel_logpdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(gumbel(p).ln_pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Laplace::pdf",
+            dataset: "laplace_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(laplace(p).pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Laplace::ln_pdf",
+            dataset: "laplace_logpdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(laplace(p).ln_pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Cauchy::pdf",
+            dataset: "cauchy_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(cauchy(p).pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Cauchy::ln_pdf",
+            dataset: "cauchy_logpdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(cauchy(p).ln_pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Levy::pdf",
+            dataset: "levy_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(levy(p).pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Levy::ln_pdf",
+            dataset: "levy_logpdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(levy(p).ln_pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Triangular::pdf",
+            dataset: "triang_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(triangular(p).pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Triangular::ln_pdf",
+            dataset: "triang_logpdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(triangular(p).ln_pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Uniform::pdf",
+            dataset: "uniform_pdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(uniform(p).pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Uniform::ln_pdf",
+            dataset: "uniform_logpdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(uniform(p).ln_pdf(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Dirichlet::variance",
+            dataset: "dirichlet_cov",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| dirichlet_covariance(p))),
+        Check {
+            function: "statrs_fix::distribution::Hypergeometric::mode",
+            dataset: "hypergeom_mode",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| hypergeometric_mode(p))),
+        Check {
+            function: "statrs_fix::distribution::DiscreteUniform::mean (and variance, mode)",
+            dataset: "randint_stats",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| discrete_uniform_moments(p))),
+        Check {
+            function: "statrs_fix::distribution::NegativeBinomial::cdf (and pmf, sf, inverse_cdf) at r = 0",
+            dataset: "nbinom_zero",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| no_successes(p))),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -2322,6 +2480,11 @@ fn statrs_fix_matches_reference() {
         // Section 16: gamma, the logarithms of the normal cdf and sf, f_oneway, Fisher's test (twice),
         // the Kolmogorov-Smirnov tests, Anderson-Darling, kde_pdf (twice) and knn_pdf.
         7e-16, 3e-13, 3e-13, 7e-14, 2e-14, 2e-14, 2e-14, 2e-14, 2e-13, 4e-16, 4e-16, 3e-16,
+        // Section 17: pdf and ln_pdf of Weibull, Pareto, Gumbel, Laplace, Cauchy, Levy, Triangular and
+        // Uniform, Dirichlet's covariance, the hypergeometric mode, the discrete uniform moments
+        // and the negative binomial distribution at r = 0.
+        6e-14, 5e-15, 3e-14, 3e-16, 4e-14, 2e-15, 3e-16, 2e-16, 3e-16, 5e-16, 5e-16, 5e-16, 2e-16,
+        2e-16, 0.0, 0.0, 4e-16, 0.0, 2e-16, 0.0,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {

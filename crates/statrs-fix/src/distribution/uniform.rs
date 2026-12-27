@@ -1,8 +1,8 @@
-//! The continuous uniform distribution's cdf, sf and quantile (findings 075 and 076).
+//! The continuous uniform distribution's cdf, sf, quantile and density (findings 075, 076 and 301).
 
 use super::ContinuousCDF;
 use super::internal::two_sum;
-use statrs::distribution::UniformError;
+use statrs::distribution::{Continuous, UniformError};
 use statrs::statistics::{Max, Min};
 
 /// The continuous uniform distribution, as `statrs::distribution::Uniform` but
@@ -98,5 +98,27 @@ impl Min<f64> for Uniform {
 impl Max<f64> for Uniform {
     fn max(&self) -> f64 {
         self.max
+    }
+}
+
+#[rustfmt::skip]
+impl Continuous<f64, f64> for Uniform {
+    fn pdf(&self, x: f64) -> f64 {
+        if x < self.min || x > self.max {
+            0.0
+        } else {
+            let unit = self.unit();
+            unit / (unit * self.max - unit * self.min)
+        }
+    }
+
+    fn ln_pdf(&self, x: f64) -> f64 {
+        if x < self.min || x > self.max {
+            f64::NEG_INFINITY
+        } else {
+            let unit = self.unit();
+            let (range, rest) = two_sum(unit * self.max, -unit * self.min);
+            unit.ln() - (range.ln() + rest / range)
+        }
     }
 }

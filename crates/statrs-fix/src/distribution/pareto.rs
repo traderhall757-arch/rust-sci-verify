@@ -1,8 +1,8 @@
-//! The Pareto distribution's cdf, sf and quantile (findings 040 and 041).
+//! The Pareto distribution's cdf, sf, quantile and density (findings 040, 041 and 291).
 
 use super::ContinuousCDF;
-use super::internal::{quotient_power, scaled_root, two_sum};
-use statrs::distribution::ParetoError;
+use super::internal::{ln_power_density, power_density, quotient_power, scaled_root, two_sum};
+use statrs::distribution::{Continuous, ParetoError};
 use statrs::statistics::{Max, Min};
 
 /// The Pareto distribution, as `statrs::distribution::Pareto` but
@@ -81,5 +81,24 @@ impl Min<f64> for Pareto {
 impl Max<f64> for Pareto {
     fn max(&self) -> f64 {
         f64::INFINITY
+    }
+}
+
+#[rustfmt::skip]
+impl Continuous<f64, f64> for Pareto {
+    fn pdf(&self, x: f64) -> f64 {
+        if x < self.scale {
+            0.0
+        } else {
+            power_density(self.shape, x, (self.scale, x), false)
+        }
+    }
+
+    fn ln_pdf(&self, x: f64) -> f64 {
+        if x < self.scale {
+            f64::NEG_INFINITY
+        } else {
+            ln_power_density(self.shape, x, (self.scale, x), false)
+        }
     }
 }

@@ -1,9 +1,10 @@
-//! The Levy distribution's cdf, sf and quantile (findings 048 and 049).
+//! The Levy distribution's cdf, sf, quantile and density (findings 048, 049 and 295).
 
 use super::ContinuousCDF;
-use super::internal::standardize;
+use super::internal::{SplitDensity, standardize, two_sum};
 use crate::function::erf::{erf, erfc};
-use statrs::distribution::LevyError;
+use core::f64::consts as f64_consts;
+use statrs::distribution::{Continuous, LevyError};
 use statrs::function::erf::erfc_inv;
 use statrs::statistics::{Max, Min};
 
@@ -96,5 +97,40 @@ impl Min<f64> for Levy {
 impl Max<f64> for Levy {
     fn max(&self) -> f64 {
         f64::INFINITY
+    }
+}
+
+#[rustfmt::skip]
+impl Continuous<f64, f64> for Levy {
+    fn pdf(&self, x: f64) -> f64 {
+        if x <= self.mu || x == f64::INFINITY {
+            0.0
+        } else {
+            self.density_split(x).value()
+        }
+    }
+
+    fn ln_pdf(&self, x: f64) -> f64 {
+        if x <= self.mu || x == f64::INFINITY {
+            f64::NEG_INFINITY
+        } else {
+            self.density_split(x).ln_of_value()
+        }
+    }
+}
+
+#[rustfmt::skip]
+impl Levy {
+    fn density_split(&self, x: f64) -> SplitDensity {
+        let unit = if (x - self.mu).is_finite() { 1.0 } else { 0.5 };
+        let (d, d_err) = two_sum(unit * x, -unit * self.mu);
+        let (u, u_lo) = standardize(0.5 * unit * self.c, 0.0, d);
+        let rest = u_lo - u * (d_err / d);
+        let root = (unit * self.c / f64_consts::TAU).sqrt() / d.sqrt();
+        SplitDensity::new(
+            unit * root,
+            d,
+            (u, if rest.is_finite() { rest } else { 0.0 }),
+        )
     }
 }

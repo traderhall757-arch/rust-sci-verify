@@ -1,9 +1,9 @@
-//! The Cauchy distribution's cdf, sf and quantile (findings 046 and 047).
+//! The Cauchy distribution's cdf, sf, quantile and density (findings 046, 047 and 294).
 
 use super::ContinuousCDF;
 use super::internal::BOOST;
 use core::f64::consts as f64_consts;
-use statrs::distribution::CauchyError;
+use statrs::distribution::{CauchyError, Continuous};
 use statrs::statistics::{Max, Min};
 
 /// The Cauchy distribution, as `statrs::distribution::Cauchy` but
@@ -97,5 +97,46 @@ impl Min<f64> for Cauchy {
 impl Max<f64> for Cauchy {
     fn max(&self) -> f64 {
         f64::INFINITY
+    }
+}
+
+#[rustfmt::skip]
+impl Continuous<f64, f64> for Cauchy {
+    fn pdf(&self, x: f64) -> f64 {
+        let (z, area) = (
+            (x - self.location) / self.scale,
+            f64_consts::PI * self.scale,
+        );
+        let value = 1.0 / (area * (1.0 + z * z));
+        // The infinite scale that `new` accepts leaves no density anywhere.
+        if (value.is_normal() && area.is_normal()) || self.scale == f64::INFINITY {
+            return value;
+        }
+        // A square may have left the range of f64 where the density has not.
+        let (h, unit) = self.distance(x);
+        unit * self.scale / h * unit / h / f64_consts::PI
+    }
+
+    fn ln_pdf(&self, x: f64) -> f64 {
+        let value = self.pdf(x);
+        if value.is_normal() || self.scale == f64::INFINITY {
+            value.ln()
+        } else {
+            let (h, unit) = self.distance(x);
+            self.scale.ln() - 2.0 * (h.ln() - unit.ln()) - f64_consts::PI.ln()
+        }
+    }
+}
+
+#[rustfmt::skip]
+impl Cauchy {
+    fn distance(&self, x: f64) -> (f64, f64) {
+        let unit = if (x - self.location).is_finite() {
+            1.0
+        } else {
+            0.5
+        };
+        let d = unit * x - unit * self.location;
+        ((unit * self.scale).hypot(d), unit)
     }
 }

@@ -17,8 +17,8 @@ use statrs::distribution::{
 };
 use statrs::function::{beta, erf, factorial, gamma, logistic};
 use statrs::statistics::{
-    Accumulate, Data, Distribution, Max, Min, OnlineSkewness, OrderStatistics, RankTieBreaker,
-    Statistics, VarianceN,
+    Accumulate, Data, Distribution, Max, Min, Mode, OnlineSkewness, OrderStatistics,
+    RankTieBreaker, Statistics, VarianceN,
 };
 use statrs::stats_tests::anderson_darling::anderson_darling;
 use statrs::stats_tests::chisquare::chisquare;
@@ -706,6 +706,44 @@ fn user_quantile(p: &Point) -> Outcome {
         Ok(x) => Outcome::scalar(x),
         Err(e) => Outcome::Error(e.to_string()),
     }
+}
+
+/// The entry (i, j) of the covariance matrix.
+fn dirichlet_covariance(p: &harness::Point) -> Outcome {
+    let d = Dirichlet::new(p.inputs["alpha"].clone()).expect("valid parameters");
+    let covariance = VarianceN::variance(&d).expect("always given");
+    let [i, j] = ["i", "j"].map(|k| usize::try_from(count(p.scalar(k))).expect("an index"));
+    Outcome::scalar(covariance[(i, j)])
+}
+
+fn hypergeometric_mode(p: &harness::Point) -> Outcome {
+    // Whole numbers below 2^64, exact as doubles.
+    let [population, successes, draws] = ["N", "K", "n"].map(|k| p.scalar(k) as u64);
+    let d = Hypergeometric::new(population, successes, draws).expect("valid parameters");
+    Outcome::scalar(d.mode().expect("always given") as f64)
+}
+
+fn discrete_uniform_moments(p: &harness::Point) -> Outcome {
+    let d = discrete_uniform(p);
+    let moments = [d.mean(), d.variance(), d.mode().map(|m| m as f64)];
+    Outcome::Value(
+        moments
+            .iter()
+            .map(|m| vec![m.expect("always given")])
+            .collect(),
+    )
+}
+
+/// A negative binomial distribution that waits for no success.
+fn no_successes(p: &harness::Point) -> Outcome {
+    let d = negative_binomial(0.0, p.scalar("p"));
+    let k = count(p.scalar("k"));
+    let quantile = d.inverse_cdf(p.scalar("q")) as f64;
+    Outcome::Value(
+        [d.pmf(k), d.cdf(k), d.sf(k), quantile]
+            .map(|v| vec![v])
+            .to_vec(),
+    )
 }
 
 #[test]
@@ -2209,6 +2247,186 @@ fn statrs_matches_reference() {
             }],
         }
         .run(density_from_neighbours),
+        Check {
+            function: "statrs::distribution::Weibull::pdf",
+            dataset: "weibull_pdf",
+            expected: &[Expected {
+                finding: "290-statrs-weibull-pdf",
+                points: expected::WEIBULL_PDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(weibull(p.scalar("k"), p.scalar("lambda")).pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Weibull::ln_pdf",
+            dataset: "weibull_logpdf",
+            expected: &[Expected {
+                finding: "290-statrs-weibull-pdf",
+                points: expected::WEIBULL_LOGPDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(weibull(p.scalar("k"), p.scalar("lambda")).ln_pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Pareto::pdf",
+            dataset: "pareto_pdf",
+            expected: &[Expected {
+                finding: "291-statrs-pareto-pdf",
+                points: expected::PARETO_PDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(pareto(p.scalar("alpha"), p.scalar("xm")).pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Pareto::ln_pdf",
+            dataset: "pareto_logpdf",
+            expected: &[Expected {
+                finding: "291-statrs-pareto-pdf",
+                points: expected::PARETO_LOGPDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(pareto(p.scalar("alpha"), p.scalar("xm")).ln_pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Gumbel::pdf",
+            dataset: "gumbel_pdf",
+            expected: &[Expected {
+                finding: "292-statrs-gumbel-ln-pdf",
+                points: expected::GUMBEL_PDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(gumbel(p.scalar("mu"), p.scalar("beta")).pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Gumbel::ln_pdf",
+            dataset: "gumbel_logpdf",
+            expected: &[Expected {
+                finding: "292-statrs-gumbel-ln-pdf",
+                points: expected::GUMBEL_LOGPDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(gumbel(p.scalar("mu"), p.scalar("beta")).ln_pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Laplace::pdf",
+            dataset: "laplace_pdf",
+            expected: &[Expected {
+                finding: "293-statrs-laplace-ln-pdf",
+                points: expected::LAPLACE_PDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(laplace(p.scalar("mu"), p.scalar("b")).pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Laplace::ln_pdf",
+            dataset: "laplace_logpdf",
+            expected: &[Expected {
+                finding: "293-statrs-laplace-ln-pdf",
+                points: expected::LAPLACE_LOGPDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(laplace(p.scalar("mu"), p.scalar("b")).ln_pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Cauchy::pdf",
+            dataset: "cauchy_pdf",
+            expected: &[Expected {
+                finding: "294-statrs-cauchy-pdf",
+                points: expected::CAUCHY_PDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(cauchy(p.scalar("mu"), p.scalar("b")).pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Cauchy::ln_pdf",
+            dataset: "cauchy_logpdf",
+            expected: &[Expected {
+                finding: "294-statrs-cauchy-pdf",
+                points: expected::CAUCHY_LOGPDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(cauchy(p.scalar("mu"), p.scalar("b")).ln_pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Levy::pdf",
+            dataset: "levy_pdf",
+            expected: &[Expected {
+                finding: "295-statrs-levy-pdf",
+                points: expected::LEVY_PDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(levy(p.scalar("mu"), p.scalar("c")).pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Levy::ln_pdf",
+            dataset: "levy_logpdf",
+            expected: &[Expected {
+                finding: "295-statrs-levy-pdf",
+                points: expected::LEVY_LOGPDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(levy(p.scalar("mu"), p.scalar("c")).ln_pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Triangular::pdf",
+            dataset: "triang_pdf",
+            expected: &[Expected {
+                finding: "296-statrs-triangular-pdf",
+                points: expected::TRIANG_PDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(triangular(p).pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Triangular::ln_pdf",
+            dataset: "triang_logpdf",
+            expected: &[Expected {
+                finding: "296-statrs-triangular-pdf",
+                points: expected::TRIANG_LOGPDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(triangular(p).ln_pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Uniform::pdf",
+            dataset: "uniform_pdf",
+            expected: &[Expected {
+                finding: "301-statrs-uniform-pdf",
+                points: expected::UNIFORM_PDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(uniform(p).pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Uniform::ln_pdf",
+            dataset: "uniform_logpdf",
+            expected: &[Expected {
+                finding: "301-statrs-uniform-pdf",
+                points: expected::UNIFORM_LOGPDF,
+            }],
+        }
+        .run(|p| Outcome::scalar(uniform(p).ln_pdf(p.scalar("x")))),
+        Check {
+            function: "statrs::distribution::Dirichlet::variance",
+            dataset: "dirichlet_cov",
+            expected: &[Expected {
+                finding: "297-statrs-dirichlet-variance",
+                points: expected::DIRICHLET_COV,
+            }],
+        }
+        .run(dirichlet_covariance),
+        Check {
+            function: "statrs::distribution::Hypergeometric::mode",
+            dataset: "hypergeom_mode",
+            expected: &[Expected {
+                finding: "298-statrs-hypergeometric-mode",
+                points: expected::HYPERGEOM_MODE,
+            }],
+        }
+        .run(hypergeometric_mode),
+        Check {
+            function: "statrs::distribution::DiscreteUniform::mean (and variance, mode)",
+            dataset: "randint_stats",
+            expected: &[Expected {
+                finding: "299-statrs-discrete-uniform-moments",
+                points: expected::RANDINT_STATS,
+            }],
+        }
+        .run(discrete_uniform_moments),
+        Check {
+            function: "statrs::distribution::NegativeBinomial::cdf (and pmf, sf, inverse_cdf) at r = 0",
+            dataset: "nbinom_zero",
+            expected: &[Expected {
+                finding: "300-statrs-negative-binomial-zero",
+                points: expected::NBINOM_ZERO,
+            }],
+        }
+        .run(no_successes),
         Check {
             function: "statrs::statistics::OrderStatistics::ranks",
             dataset: "rankdata",

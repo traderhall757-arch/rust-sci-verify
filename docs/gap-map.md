@@ -2735,3 +2735,26 @@ Part 128 (Milestone 14) fixed the statrs findings about hypothesis tests, gamma 
 
 - **Effect on the scores:** none. No row stands for `knn_pdf`, and the scores judge published crates, so the total stays 906.6.
 - **With the patch,** once a release has it: `gaussian_kde` (16.5) would fall to gap 1, which is 5.5, because the match is partial (statrs's bandwidth is a radius, SciPy's a width). The rows `gamma` and `gammaln` belong to libm, and no row stands for the hypothesis tests of this part, so nothing else moves.
+
+## Part 128: eight densities, a covariance, modes and moments
+
+The second pull request of part 128 checked the leads of parts 126 and 127. All are faults of statrs 0.19.1 (findings 290 to 301), fixed in the held patch.
+
+| Dataset | SciPy's name | statrs 0.19.1 is wrong at | SciPy fails at |
+|---|---|---|---|
+| `weibull_pdf`, `weibull_logpdf` | `weibull_min.pdf`, `.logpdf` | 160 of 701, 137 of 610 (290) | 42, 0 |
+| `pareto_pdf`, `pareto_logpdf` | `pareto` | 130 of 512, 2 of 466 (291) | 4, 87 |
+| `gumbel_pdf`, `gumbel_logpdf` | `gumbel_r` | 10 of 132, 40 of 125 (292) | 4, 0 |
+| `laplace_pdf`, `laplace_logpdf` | `laplace` | 6 of 162, 52 of 162 (293) | 6, 48 |
+| `cauchy_pdf`, `cauchy_logpdf` | `cauchy` | 6 of 146, 24 of 146 (294) | 6, 0 |
+| `levy_pdf`, `levy_logpdf` | `levy` | 8 of 120, 1 of 107 (295) | 7, 25 |
+| `triang_pdf`, `triang_logpdf` | `triang` | 22 of 120, 20 of 90 (296) | 0, 0 |
+| `uniform_pdf`, `uniform_logpdf` | `uniform` | 3 of 36, 3 of 21 (301) | 4, 3 |
+| `dirichlet_cov` | `dirichlet.cov` | 15 of 51 (297) | 8 |
+| `hypergeom_mode` | none | 7 of 15 (298) | none |
+| `randint_stats` | `randint.mean`, `.var` | 5 of 13 (299) | 0 |
+| `nbinom_zero` | `nbinom` with n = 0 | 24 of 24 (300) | 24 (NaN) |
+
+- **Effect on the scores:** none. No row stands for one of these functions, so the total stays 906.6.
+- **The held statrs patch in sum** (`docs/status.md`, "The whole statrs patch in sum"): once a release has it, 40 rows with a full match go to gap 0 (355.5) and four partial ones from gap 3 to 1 (31.5 to 10.5), so 906.6 would become 530.1.
+- **What to use** until then: `Weibull` and `Pareto` densities are right while scale^shape and x^shape stay between 1e-300 and 1e300. The other densities of the table are right at ordinary x.

@@ -15855,3 +15855,185 @@ def test_part_127_scipy_columns_are_as_the_tolerance_reasons_say():
         ]
         assert sum(e > spec.tolerance for e in errors) == failing, name
         assert f"fails at {failing} points" in spec.tolerance_reason, name
+
+
+# --- the other densities, and moments of discrete distributions (part 128) -----------
+
+# Each density as one product, without logarithms, on its support.
+_DENSITY_PRODUCTS = {
+    "weibull": lambda k, s, x: (
+        k * x ** (k - 1) / s**k * mpmath.exp(-(x**k) / s**k) if x > 0 else 1 / s
+    ),
+    "pareto": lambda a, m, x: a * m**a / x ** (a + 1),
+    "gumbel": lambda m, b, x: (
+        mpmath.exp((m - x) / b) / mpmath.e ** mpmath.exp((m - x) / b) / b
+    ),
+    "laplace": lambda m, b, x: mpmath.exp(max(x, m) / -b) * mpmath.exp(min(x, m) / b) / (2 * b),
+    "cauchy": lambda m, b, x: 1 / (mpmath.pi * b * (1 + ((x - m) / b) ** 2)),
+    "levy": lambda m, c, x: (
+        mpmath.sqrt(c / (2 * mpmath.pi * (x - m) ** 3)) / mpmath.exp(c / (x - m) / 2)
+    ),
+    "triang": lambda a, b, c, x: (
+        2 * (x - a) / ((b - a) * (c - a)) if x < c else 2 * (b - x) / ((b - a) * (b - c))
+        if x > c else 2 / (b - a)
+    ),
+    "uniform": lambda a, b, x: 1 / (b - a),
+}  # fmt: skip
+
+
+# Where a density is 0.
+_OUTSIDE = {
+    "weibull": lambda k, _, x: x < 0 or (x == 0 and k > 1),
+    "pareto": lambda _, m, x: x < m,
+    "levy": lambda m, _, x: x <= m,
+    "triang": lambda a, b, c, x: x < a or x > b or (x in (a, b) and x != c),
+    "uniform": lambda a, b, x: not a <= x <= b,
+}
+
+
+@pytest.mark.parametrize("name", _DENSITY_PRODUCTS)
+def test_part_128_densities_match_one_product(name):
+    spec = {s.name: s for s in functions.ALL}
+    pdf, logpdf = spec[f"{name}_pdf"], spec[f"{name}_logpdf"]
+    checked = 0
+    for p in _untagged(pdf):
+        want = pdf.mpmath_fn(*mp(*p))
+        if name in _OUTSIDE and _OUTSIDE[name](*p):
+            assert want == 0, p
+            continue
+        with mpmath.workdps(420):
+            far = name == "gumbel" and (p[0] - p[2]) / p[1] > 500
+            product = mpmath.mpf(0) if far else _DENSITY_PRODUCTS[name](*mp(*p))
+        if want == 0:
+            assert product < mpmath.mpf(10) ** -400, p
+            continue
+        checked += 1
+        assert close(want, product, digits=14 if name == "laplace" else 30), p
+    assert checked > 0.6 * len(_untagged(pdf))
+    for p in logpdf.grid():
+        value = logpdf.mpmath_fn(*mp(*p))
+        assert functions.LOGPDF_MIN <= abs(value) and mpmath.isfinite(value)
+        if value > -1000:
+            with mpmath.workdps(420):
+                product = _DENSITY_PRODUCTS[name](*mp(*p))
+                assert abs(mpmath.log(product) - value) < 1e-14 * abs(value), p
+
+
+def test_part_128_densities_are_the_slopes_of_the_cdfs():
+    places = {
+        "weibull": ((1.5, 20.0, 7.0), (0.5, 1.0, 3.0), (10.0, 1e-3, 1.1e-3)),
+        "pareto": ((3.5, 10.0, 12.0), (0.5, 1.0, 40.0), (100.0, 10.0, 10.5)),
+        "gumbel": ((0.0, 1.0, -1.5), (100.0, 8.0, 130.0), (1.5, 0.1, 1.4)),
+        "laplace": ((0.0, 1.0, -1.5), (100.0, 8.0, 130.0), (1.5, 0.1, 1.4)),
+        "cauchy": ((0.0, 1.0, -1.5), (100.0, 8.0, 130.0), (1.5, 0.1, 1.4)),
+        "levy": ((0.0, 1.0, 0.3), (100.0, 8.0, 130.0), (-10.0, 0.25, -9.9)),
+        "triang": ((0.0, 3.0, 1.0, 0.7), (0.0, 3.0, 1.0, 1.9), (-10.0, -6.0, -6.0, -7.0)),
+        "uniform": ((0.0, 1.0, 0.4), (-1.0, 2.0, 0.0), (100.0, 104.0, 101.0)),
+    }
+    spec = {s.name: s for s in functions.ALL}
+    with mpmath.workdps(60):
+        for name, points in places.items():
+            cdf = getattr(functions, f"_mp_{name}_cdf")
+            for *parameters, x in points:
+                q = mp(*parameters)
+                slope = mpmath.diff(functools.partial(cdf, *q), mpmath.mpf(x))
+                assert close(spec[f"{name}_pdf"].mpmath_fn(*mp(*parameters, x)), slope, digits=15)
+
+
+def test_part_128_density_poles_are_tagged_by_rule():
+    # Only the Weibull density is infinite: at 0 for a shape below 1.
+    spec = {s.name: s for s in functions.ALL}
+    for name in _DENSITY_PRODUCTS:
+        pdf = spec[f"{name}_pdf"]
+        poles = [p for p in pdf.grid() if pdf.input_tags(*p) == [POLE]]
+        assert poles == [p for p in pdf.grid() if name == "weibull" and p[2] == 0 and p[0] < 1]
+        assert all(pdf.mpmath_fn(*mp(*p)) == mpmath.inf for p in poles)
+        assert not any(p in poles for p in spec[f"{name}_logpdf"].grid())
+    assert len(functions.WEIBULL_PDF.grid()) - len(_untagged(functions.WEIBULL_PDF)) == 10
+
+
+def test_dirichlet_cov_matches_exact_fractions_and_a_plain_double_evaluation():
+    points = functions.DIRICHLET_COV.grid()
+    assert len(points) == 51
+    for alpha, i, j in points:
+        i, j = int(i), int(j)
+        parts = [Fraction(a) for a in alpha]
+        total = sum(parts)
+        # E[x_i x_j] - E[x_i] E[x_j], from the moments of the beta function.
+        second = parts[i] * (parts[j] + (i == j)) / (total * (total + 1))
+        exact = second - parts[i] * parts[j] / total**2
+        with mpmath.workdps(50):
+            got = functions._mp_dirichlet_cov(mp(*alpha), mpmath.mpf(i), mpmath.mpf(j))
+            want = mpmath.mpf(exact.numerator) / exact.denominator
+            assert close(got, want, digits=45), (alpha, i, j)
+        # Halves, so that no sum overflows.
+        share = [a / 2 / math.fsum(a / 2 for a in alpha) for a in alpha]
+        rest = math.fsum(s for k, s in enumerate(share) if k != i)
+        value = share[i] * rest if i == j else -share[i] * share[j]
+        value *= 0.5 / (math.fsum(a / 2 for a in alpha) + 0.5)
+        assert _relative_error(value, float(want)) < 2e-15, (alpha, i, j)
+
+
+def test_hypergeom_mode_is_the_most_probable_count():
+    for big_n, big_k, n in functions.HYPERGEOM_MODE.grid():
+        big_n, big_k, n = int(big_n), int(big_k), int(n)
+        with mpmath.workdps(50):
+            k = int(functions._mp_hypergeom_mode(*mp(big_n, big_k, n)))
+        assert max(0, n + big_k - big_n) <= k <= min(n, big_k)
+        # pmf(k + 1) / pmf(k) is below 1 at the mode, and at least 1 just before it.
+        above = Fraction((big_k - k) * (n - k), (k + 1) * (big_n - big_k - n + k + 1))
+        assert above < 1
+        if k > max(0, n + big_k - big_n):
+            assert k * (big_n - big_k - n + k) <= (big_k - k + 1) * (n - k + 1)
+
+
+def test_randint_stats_match_a_sum_over_the_values():
+    for a, b in functions.RANDINT_STATS.grid():
+        a, b = int(a), int(b)
+        mean, variance, mode = functions.RANDINT_STATS.mpmath_fn(*mp(a, b))
+        if b - a <= 10**6:
+            count = b - a + 1
+            values = range(a, b + 1)
+            exact = Fraction(sum(values), count)
+            assert mean == mpmath.mpf(exact.numerator) / exact.denominator
+            spread = Fraction(sum(v * v for v in values), count) - exact**2
+            with mpmath.workdps(50):
+                want = functions.RANDINT_STATS.mpmath_fn(*mp(a, b))[1]
+                assert close(want, mpmath.mpf(spread.numerator) / spread.denominator, digits=45)
+        with mpmath.workdps(50):
+            mean, variance, mode = functions.RANDINT_STATS.mpmath_fn(*mp(a, b))
+            assert 0 <= mean - mode < 1 and a <= mode <= b
+            exact = Fraction((b - a + 1) ** 2 - 1, 12)
+            assert close(variance, mpmath.mpf(exact.numerator) / exact.denominator)
+        for got, want in zip(
+            ((a + b) / 2, float(b - a) * (float(b - a + 2) / 12)), (mean, variance), strict=True
+        ):
+            assert _relative_error(got, float(want)) < 3e-16
+
+
+def test_nbinom_without_successes_is_the_limit_of_small_r():
+    # The pmf of k failures before r successes for r towards 0.
+    for p, k, _ in functions.NBINOM_ZERO.grid():
+        pmf, cdf, sf, ppf = functions.NBINOM_ZERO.mpmath_fn(*mp(p, k, 0.5))
+        with mpmath.workdps(60):
+            if k < 1e6:
+                near = mpmath.exp(functions._mp_nbinom_logpmf(*mp(1e-30, p, k))) if p < 1 else pmf
+                assert abs(near - pmf) < 1e-26
+        assert (cdf, sf, ppf) == (1, 0, 0) and pmf == (k == 0)
+
+
+def test_part_128_scipy_columns_are_as_the_tolerance_reasons_say():
+    counts = {
+        "weibull": (42, 0), "pareto": (4, 87), "gumbel": (4, 0), "laplace": (6, 48),
+        "cauchy": (6, 0), "levy": (7, 25), "triang": (0, 0), "uniform": (4, 3),
+    }  # fmt: skip
+    names = {
+        f"{k}_{s}": c for k, v in counts.items() for s, c in zip(("pdf", "logpdf"), v, strict=True)
+    }
+    names |= {"dirichlet_cov": 8, "hypergeom_mode": 0, "randint_stats": 0, "nbinom_zero": 24}
+    specs = {s.name: s for s in functions.ALL}
+    for name, count in names.items():
+        assert len(_scipy_failures(name)[0]) == count, name
+        reason = specs[name].tolerance_reason
+        if count and name != "nbinom_zero":
+            assert f"fails at {count} points" in reason, name
