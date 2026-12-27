@@ -1,6 +1,6 @@
 # 174: scirs2-stats pearsonr gives r = 0 and p = 1 for large values and an error for small ones
 
-- **Crate / version:** scirs2-stats 0.6.6 (`pearsonr`, `pearson_r`; without default features)
+- **Crate / version:** scirs2-stats 0.6.6 (`pearsonr`, `pearson_r`, `point_biserialr`, `partial_corrr`; without default features)
 - **Severity:** high (silently wrong: r = 0, p = 1 where r = 0.8, for values above about 1e77); medium below about 1e-8 (an error)
 - **Status:** approved (Claude, checklist complete, 2026-12-23)
 - **Affected inputs:** samples whose sum of squared deviations is at most 2.2e-16, that is, spreads below
@@ -45,6 +45,15 @@ times 1e154: (NaN, NaN)
 
 r does not change when a sample is multiplied by a constant.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the second scirs2-stats patch](../fixes/scirs2-stats/0002-Fix-the-correlations-linregress-and-Student-s-t-tail.patch), held, not submitted (rule 8). The deviations are taken in units of a power of two next to the largest
+one, so no size of the data overflows or underflows, and only constant samples give the error. Fixed in full, `pearson_r` included: checked as
+`scirs2_stats_fix::correlation::pearsonr` and `pearson_r` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), every point passes, worst 3.9e-15. The new datasets show the same fault at 3 points each of `point_biserialr` (values
+of y around 1e-200, 1e-160 and 1e200) and `partial_corrr` (1e-9, 1e-200 and 1e200), which pass as well.
+
+Off-grid (scratch scan, seed 12902): 600 samples, x and y each of its own size 10^U(-300, 300): the release is wrong at 589 for `pearsonr` and 581 for `pearson_r`, the fix at none (worst 9.2e-15).
+
 ## Notes
 
 - Root cause: `src/correlation.rs:169` compares the sums of squares with `F::epsilon()`, a relative
@@ -62,4 +71,4 @@ r does not change when a sample is multiplied by a constant.
   10^U(-220, 220): 1,198 fail: 720 errors (largest value up to 1e-8.2), 273 with r = 0 and p = 1 (from
   1e77.1) and 205 NaN. All with largest value from 1e-7.9 to 1e76.8 pass.
 - Gap-map row `scipy.stats.pearsonr`, where scirs2-stats is the other full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

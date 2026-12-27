@@ -47,6 +47,14 @@ n = 100, two swapped: (0.99998799879988, 3.448065872967321e-228)
 
 SciPy 1.18.1 has the same problem, so the second opinion is the second mpmath route of finding 088.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the second scirs2-stats patch](../fixes/scirs2-stats/0002-Fix-the-correlations-linregress-and-Student-s-t-tail.patch), held, not submitted (rule 8). 1 - r^2 comes from the residuals of the regression line, in twice the working
+precision, and the p-value from r / sqrt(1 - r^2) instead of r. Fixed in full: checked as `scirs2_stats_fix::correlation::pearsonr` and `spearmanr`
+([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 16 points of `pearsonr_near` pass (all failed), and those of `pearsonr` and `spearmanr`, worst 1.6e-14.
+
+Off-grid (scratch scan, seed 12902): 600 samples 10^U(-17, -1) off a line: the release is wrong at 419, the fix at none (worst 7.7e-14; SciPy has the same fault).
+
 ## Notes
 
 - Root cause: `src/correlation/pvalue.rs:95` forms 1 - r^2 as (1 - |r|) (1 + |r|). That avoids
@@ -66,4 +74,4 @@ SciPy 1.18.1 has the same problem, so the second opinion is the second mpmath ro
   above 1e-2 fail (worst 1.4e-12). Seed 9602, 599 nearly sorted rank samples: 132 fail (worst 4.9e-10). Seed
   9608, moderate correlations with n = 32 to 1000: none of 500 fails.
 - Gap-map rows `scipy.stats.pearsonr` and `scipy.stats.spearmanr`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

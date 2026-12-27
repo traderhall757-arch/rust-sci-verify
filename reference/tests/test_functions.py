@@ -11409,6 +11409,11 @@ def test_pearsonr_rounding_bounds_match_the_tolerance_reasons():
     assert len(point[0]) == 30 and point[0][0] == 9.5
     assert 9.2e-14 < max(b[0] for b, _ in bounds) < 9.3e-14
     assert 4.8e-7 < max(near) <= functions.PEARSONR_NEAR.tolerance
+    with mpmath.workdps(30):
+        # In the deviations, which the distance from 0 does not change.
+        far = [functions.linregress_rounding_bounds(*p) for p in functions.PEARSONR_OFFSET.grid()]
+    assert 4.0e-15 < max(b[2] for b in far) < 4.1e-15
+    assert 1.0e-13 < max(b[3] for b in far) < 1.1e-13 < functions.PEARSONR_OFFSET.tolerance
 
 
 def _careful_pearsonr(x, y, alternative):
@@ -11454,6 +11459,92 @@ def test_a_careful_double_evaluation_meets_the_pearsonr_tolerances():
             _, exact = functions._mp_pearsonr(mp(*x), mp(*y), mpmath.mpf(0))
             error = _relative_error(_careful_pearsonr(x, y, 0.0)[1], to_f64(exact))
             assert error < 0.2 * functions.PEARSONR_NEAR.tolerance
+        for x, y in functions.PEARSONR_OFFSET.grid():
+            exact = functions._mp_pearsonr(mp(*x), mp(*y), mpmath.mpf(0))
+            got = _careful_pearsonr(x, y, 0.0)
+            errors = [_relative_error(v, to_f64(t)) for v, t in zip(got, exact, strict=True)]
+            assert max(errors) < 0.1 * functions.PEARSONR_OFFSET.tolerance
+        for x, y, alt in _correlation_points(functions.POINTBISERIALR):
+            exact = functions._mp_pearsonr(mp(*x), mp(*y), mpmath.mpf(alt))
+            got = _careful_pearsonr(x, y, alt)
+            errors = [_relative_error(v, to_f64(t)) for v, t in zip(got, exact, strict=True)]
+            assert max(errors) < 0.1 * functions.POINTBISERIALR.tolerance
+
+
+def test_pointbiserialr_bounds_and_group_means():
+    points = _correlation_points(functions.POINTBISERIALR)
+    assert len(points) == 122 and len(functions.POINTBISERIALR.grid()) == 123
+    with mpmath.workdps(50):
+        bounds = [functions.pearsonr_rounding_bounds(*p) for p in points]
+        assert 5.9e-15 < max(b[0] for b in bounds) < 6.0e-15
+        assert 1.2e-13 < max(b[1] for b in bounds) < 1.3e-13 < functions.POINTBISERIALR.tolerance
+        for x, y, alt in points:
+            # (mean of the ones - mean of the zeros) / s sqrt(n1 n0 / n^2) (Tate 1954).
+            ones = mp(*(b for a, b in zip(x, y, strict=True) if a == 1))
+            zeros = mp(*(b for a, b in zip(x, y, strict=True) if a == 0))
+            n, mean = len(y), mpmath.fsum(mp(*y)) / len(y)
+            sd = mpmath.sqrt(mpmath.fsum((b - mean) ** 2 for b in mp(*y)) / n)
+            gap = mpmath.fsum(ones) / len(ones) - mpmath.fsum(zeros) / len(zeros)
+            r = gap / sd * mpmath.sqrt(mpmath.mpf(len(ones) * len(zeros)) / n**2)
+            assert close(functions._mp_pearsonr(mp(*x), mp(*y), mpmath.mpf(alt))[0], r, digits=30)
+
+
+def _careful_partial_corr(x, y, z, alternative):
+    """The partial correlation test in plain doubles: x and y less their projections on
+    the centred control, taken twice, then as _careful_pearsonr."""
+
+    def unit(v):
+        k = math.frexp(max(abs(a) for a in v))[1]
+        v = [math.ldexp(a, -k) for a in v]
+        for _ in range(2):
+            mean = math.fsum(v) / len(v)
+            v = [a - mean for a in v]
+        size = math.sqrt(math.fsum(a * a for a in v))
+        return [a / size for a in v]
+
+    def rest(v):
+        v = unit(v)
+        for _ in range(2):
+            projection = math.fsum(a * b for a, b in zip(v, q, strict=True))
+            v = [a - projection * b for a, b in zip(v, q, strict=True)]
+        return v
+
+    import scipy.special as sc
+
+    q = unit(z)
+    dx, dy = rest(x), rest(y)
+    sxx, syy = math.fsum(a * a for a in dx), math.fsum(b * b for b in dy)
+    sxy = math.fsum(a * b for a, b in zip(dx, dy, strict=True))
+    residual = math.fsum((b - sxy / sxx * a) ** 2 for a, b in zip(dx, dy, strict=True))
+    both = float(sc.betainc((len(x) - 3) / 2, 0.5, residual / syy))
+    p = both if alternative == 0 else both / 2 if alternative * sxy >= 0 else 1 - both / 2
+    return sxy / math.sqrt(sxx * syy), p
+
+
+def test_partial_corr_matches_the_recursion_and_is_attainable():
+    spec = functions.PARTIAL_CORR
+    points = spec.grid()
+    assert len(points) == 150
+    with mpmath.workdps(60):
+        bounds = [functions.partial_corr_rounding_bounds(*p) for p in points]
+        assert 6.7e-14 < max(b[0] for b in bounds) < 6.8e-14
+        assert 1.9e-12 < max(b[1] for b in bounds) < 1.93e-12 < spec.tolerance
+        for x, y, z, alt in points:
+            args = mp(*x), mp(*y), mp(*z)
+            r, p = functions._mp_partial_corr(*args, mpmath.mpf(alt))
+            # (r_xy - r_xz r_yz) / sqrt((1 - r_xz^2) (1 - r_yz^2)) (Yule 1907).
+            xy, xz, yz = (
+                functions._mp_pearsonr(a, b, mpmath.mpf(0))[0]
+                for a, b in ((args[0], args[1]), (args[0], args[2]), (args[1], args[2]))
+            )
+            assert close(r, (xy - xz * yz) / mpmath.sqrt((1 - xz**2) * (1 - yz**2)), digits=40)
+            # Student's t with n - 3 degrees of freedom, by the null density of r.
+            tail = _null_tail(len(x) - 1, abs(r), 1 - r * r)
+            expected = 2 * tail if alt == 0 else tail if alt * r > 0 else 1 - tail
+            assert close(p, expected, digits=25)
+            got = _careful_partial_corr(x, y, z, alt)
+            errors = [_relative_error(v, to_f64(t)) for v, t in zip(got, (r, p), strict=True)]
+            assert max(errors) < 0.1 * spec.tolerance
 
 
 def test_spearmanr_statistic_matches_the_difference_formula_and_counted_ranks():

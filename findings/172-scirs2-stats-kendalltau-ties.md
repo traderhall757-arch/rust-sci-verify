@@ -49,6 +49,16 @@ n = 20, tau-c: (0.97, 5.5757356973980854e-142)
 
 The first is the example of SciPy's documentation.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the second scirs2-stats patch](../fixes/scirs2-stats/0002-Fix-the-correlations-linregress-and-Student-s-t-tail.patch), held, not submitted (rule 8). `kendalltau` takes the variance of the score from the sizes of the
+tied groups (Kendall, Rank Correlation Methods, chapter 4), in wide integers, and tau-c the smaller number of distinct values. The pairs are counted in 64 bits; before, the count overflowed
+above about 65,000 values. Fixed in full: checked as `scirs2_stats_fix::correlation::kendalltau` and `kendall_tau` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 161 points of
+`kendalltau` pass (101 failed, with finding 171) and all 12 of `kendalltau_long` (11 failed), worst 9.5e-15.
+
+Off-grid (scratch scan, seed 12902): 600 tests on 2 to 8 levels, tau-b and tau-c: the release is wrong at 584, the fix at none (worst 2.5e-15). It is also faster: 0.48 instead
+of 3.4 ms for 1,000 values.
+
 ## Notes
 
 - Root cause: `src/correlation.rs:1783-1791`. The tie terms of the variance of S are sums over the
@@ -68,4 +78,4 @@ The first is the example of SciPy's documentation.
   is wrong in 495 of 544 tests (above 1 in size in 220).
 - Gap-map row `scipy.stats.kendalltau`, where scirs2-stats is the other full match. For tied data
   anofox-statistics `kendall` is right to 10 digits (finding 100).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

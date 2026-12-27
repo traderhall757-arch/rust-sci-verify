@@ -14,8 +14,8 @@ use scirs2_stats::traits::{ContinuousCDF, ContinuousDistribution, Distribution};
 use scirs2_stats::{
     BandwidthMethod, KDEConfig, KernelDensityEstimator, KernelType, ModeMethod, chi2_gof,
     chi2_independence, chi2_yates, iqr, iqr_simd, kendalltau, kernel_density_estimation, kurtosis,
-    linregress, mann_whitney, mode, normalize_inplace, pearsonr, skew, spearmanr, wilcoxon,
-    wilcoxon_signed_rank,
+    linregress, mann_whitney, mode, normalize_inplace, partial_corrr, pearsonr, point_biserialr,
+    skew, spearmanr, wilcoxon, wilcoxon_signed_rank,
 };
 
 use crate::expected;
@@ -48,7 +48,7 @@ fn density(p: &Point) -> Outcome {
 }
 
 /// A density value, or the constructor's error.
-fn scalar(r: StatsResult<f64>) -> Outcome {
+pub(crate) fn scalar(r: StatsResult<f64>) -> Outcome {
     match r {
         Ok(v) => Outcome::scalar(v),
         Err(e) => Outcome::Error(e.to_string()),
@@ -56,19 +56,19 @@ fn scalar(r: StatsResult<f64>) -> Outcome {
 }
 
 /// The statistic (a correlation coefficient, a rank sum) and p-value of a test, or its error.
-fn statistic_and_pvalue(r: StatsResult<(f64, f64)>) -> Outcome {
+pub(crate) fn statistic_and_pvalue(r: StatsResult<(f64, f64)>) -> Outcome {
     match r {
         Ok((c, pvalue)) => Outcome::Value(vec![vec![c], vec![pvalue]]),
         Err(e) => Outcome::Error(e.to_string()),
     }
 }
 
-fn samples(p: &Point) -> [ArrayView1<'_, f64>; 2] {
+pub(crate) fn samples(p: &Point) -> [ArrayView1<'_, f64>; 2] {
     ["x", "y"].map(|k| ArrayView1::from(p.inputs[k].as_slice()))
 }
 
 /// The datasets' alternative code as the crate's name for it.
-fn alternative(p: &Point) -> &'static str {
+pub(crate) fn alternative(p: &Point) -> &'static str {
     match p.scalar("alternative") {
         a if a < 0.0 => "less",
         a if a > 0.0 => "greater",
@@ -76,8 +76,81 @@ fn alternative(p: &Point) -> &'static str {
     }
 }
 
+type Sample<'a> = ArrayView1<'a, f64>;
+
+/// The coefficient and p-value of a correlation test on the point's pairs, with its alternative.
+pub(crate) fn correlation<'a>(
+    p: &'a Point,
+    test: impl Fn(&Sample<'a>, &Sample<'a>, &str) -> StatsResult<(f64, f64)>,
+) -> Outcome {
+    let [x, y] = samples(p);
+    let alternative = if p.inputs.contains_key("alternative") {
+        alternative(p)
+    } else {
+        "two-sided"
+    };
+    statistic_and_pvalue(test(&x, &y, alternative))
+}
+
+/// The control variable of a partial correlation, as a matrix of one column.
+pub(crate) fn control(p: &Point) -> Array2<f64> {
+    let z = &p.inputs["z"];
+    Array2::from_shape_vec((z.len(), 1), z.clone()).expect("a column")
+}
+
+/// The two-sided p-value alone.
+pub(crate) fn correlation_pvalue<'a>(
+    p: &'a Point,
+    test: impl Fn(&Sample<'a>, &Sample<'a>, &str) -> StatsResult<(f64, f64)>,
+) -> Outcome {
+    let [x, y] = samples(p);
+    scalar(test(&x, &y, "two-sided").map(|(_, pvalue)| pvalue))
+}
+
+/// The point's variant of Kendall's tau.
+pub(crate) fn variant(p: &Point) -> &'static str {
+    if p.scalar("variant") > 0.5 { "c" } else { "b" }
+}
+
+/// Kendall's test on the pairs, repeated `repeats` times.
+pub(crate) fn kendall_repeated(
+    p: &Point,
+    test: impl Fn(&Array1<f64>, &Array1<f64>, &str, &str) -> StatsResult<(f64, f64)>,
+) -> Outcome {
+    // A whole number up to 500 (the generator's grid).
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let repeats = p.scalar("repeats") as usize;
+    let [x, y] = ["x", "y"].map(|k| Array1::from(p.inputs[k].repeat(repeats)));
+    statistic_and_pvalue(test(&x, &y, "b", "two-sided"))
+}
+
+/// Slope, intercept, r, p-value and standard error of a regression line.
+pub(crate) fn regression<'a>(
+    p: &'a Point,
+    fit: impl Fn(&Sample<'a>, &Sample<'a>) -> StatsResult<(f64, f64, f64, f64, f64)>,
+) -> Outcome {
+    let [x, y] = samples(p);
+    match fit(&x, &y) {
+        Ok((slope, intercept, r, pvalue, stderr)) => Outcome::Value(
+            [slope, intercept, r, pvalue, stderr]
+                .map(|v| vec![v])
+                .to_vec(),
+        ),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The regression line's r and p-value.
+pub(crate) fn regression_test<'a>(
+    p: &'a Point,
+    fit: impl Fn(&Sample<'a>, &Sample<'a>) -> StatsResult<(f64, f64, f64, f64, f64)>,
+) -> Outcome {
+    let [x, y] = samples(p);
+    statistic_and_pvalue(fit(&x, &y).map(|(_, _, r, pvalue, _)| (r, pvalue)))
+}
+
 /// The dataset without `intercept_stderr`, which the crate does not return.
-fn without_intercept_stderr() -> Dataset {
+pub(crate) fn without_intercept_stderr() -> Dataset {
     let mut data = Dataset::load(&workspace_root(), "linregress").unwrap_or_else(|e| panic!("{e}"));
     data.header.outputs.retain(|o| o != "intercept_stderr");
     data.header.grid = format!(
@@ -612,6 +685,30 @@ fn scirs2_stats_matches_reference() {
             scalar(d.and_then(|d| d.isf(p.scalar("q"))))
         }),
         Check {
+            function: "scirs2_stats::distributions::StudentT::cdf",
+            dataset: "t_cdf",
+            expected: &[Expected {
+                finding: "302-scirs2-stats-student-t-cdf",
+                points: expected::T_CDF,
+            }],
+        }
+        .run(|p| {
+            let d = StudentT::new(p.scalar("df"), 0.0, 1.0);
+            scalar(d.map(|d| d.cdf(p.scalar("x"))))
+        }),
+        Check {
+            function: "scirs2_stats::distributions::StudentT::sf",
+            dataset: "t_sf",
+            expected: &[Expected {
+                finding: "302-scirs2-stats-student-t-cdf",
+                points: expected::T_SF,
+            }],
+        }
+        .run(|p| {
+            let d = StudentT::new(p.scalar("df"), 0.0, 1.0);
+            scalar(d.map(|d| d.sf(p.scalar("x"))))
+        }),
+        Check {
             function: "scirs2_stats::pearsonr",
             dataset: "pearsonr",
             expected: &[
@@ -629,10 +726,7 @@ fn scirs2_stats_matches_reference() {
                 },
             ],
         }
-        .run(|p| {
-            let [x, y] = samples(p);
-            statistic_and_pvalue(pearsonr(&x, &y, alternative(p)))
-        }),
+        .run(|p| correlation(p, pearsonr)),
         Check {
             function: "scirs2_stats::pearsonr",
             dataset: "pearsonr_near",
@@ -641,10 +735,66 @@ fn scirs2_stats_matches_reference() {
                 points: expected::PEARSON_NEAR,
             }],
         }
+        .run(|p| correlation_pvalue(p, pearsonr)),
+        Check {
+            function: "scirs2_stats::pearsonr",
+            dataset: "pearsonr_offset",
+            expected: &[Expected {
+                finding: "303-scirs2-stats-correlation-offset",
+                points: expected::PEARSON_OFFSET,
+            }],
+        }
+        .run(|p| correlation(p, pearsonr)),
+        Check {
+            function: "scirs2_stats::point_biserialr",
+            dataset: "pointbiserialr",
+            expected: &[
+                Expected {
+                    finding: "171-scirs2-stats-correlation-p-value-one",
+                    points: expected::BISERIAL_SIDE,
+                },
+                Expected {
+                    finding: "174-scirs2-stats-pearsonr-scale",
+                    points: expected::BISERIAL_SCALE,
+                },
+                Expected {
+                    finding: "302-scirs2-stats-student-t-cdf",
+                    points: expected::BISERIAL_TAIL,
+                },
+            ],
+        }
+        .run(|p| correlation(p, point_biserialr)),
+        Check {
+            function: "scirs2_stats::partial_corrr",
+            dataset: "partial_corr",
+            expected: &[
+                Expected {
+                    finding: "171-scirs2-stats-correlation-p-value-one",
+                    points: expected::PARTIAL_SIDE,
+                },
+                Expected {
+                    finding: "174-scirs2-stats-pearsonr-scale",
+                    points: expected::PARTIAL_SCALE,
+                },
+                Expected {
+                    finding: "304-scirs2-stats-partial-correlation-control",
+                    points: expected::PARTIAL_CONTROL,
+                },
+            ],
+        }
         .run(|p| {
-            let [x, y] = samples(p);
-            scalar(pearsonr(&x, &y, "two-sided").map(|(_, pvalue)| pvalue))
+            let control = control(p);
+            correlation(p, |x, y, side| partial_corrr(x, y, &control, side))
         }),
+        Check {
+            function: "scirs2_stats::linregress (r and p-value)",
+            dataset: "pearsonr_offset",
+            expected: &[Expected {
+                finding: "303-scirs2-stats-correlation-offset",
+                points: expected::PEARSON_OFFSET,
+            }],
+        }
+        .run(|p| regression_test(p, linregress)),
         Check {
             function: "scirs2_stats::spearmanr",
             dataset: "spearmanr",
@@ -659,10 +809,7 @@ fn scirs2_stats_matches_reference() {
                 },
             ],
         }
-        .run(|p| {
-            let [x, y] = samples(p);
-            statistic_and_pvalue(spearmanr(&x, &y, alternative(p)))
-        }),
+        .run(|p| correlation(p, spearmanr)),
         Check {
             function: "scirs2_stats::kendalltau",
             dataset: "kendalltau",
@@ -677,11 +824,7 @@ fn scirs2_stats_matches_reference() {
                 },
             ],
         }
-        .run(|p| {
-            let [x, y] = samples(p);
-            let variant = if p.scalar("variant") > 0.5 { "c" } else { "b" };
-            statistic_and_pvalue(kendalltau(&x, &y, variant, alternative(p)))
-        }),
+        .run(|p| correlation(p, |x, y, side| kendalltau(x, y, variant(p), side))),
         Check {
             function: "scirs2_stats::kendalltau",
             dataset: "kendalltau_long",
@@ -690,13 +833,7 @@ fn scirs2_stats_matches_reference() {
                 points: expected::KENDALL_LONG,
             }],
         }
-        .run(|p| {
-            // A whole number up to 500 (the generator's grid).
-            #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let repeats = p.scalar("repeats") as usize;
-            let [x, y] = ["x", "y"].map(|k| Array1::from(p.inputs[k].repeat(repeats)));
-            statistic_and_pvalue(kendalltau(&x.view(), &y.view(), "b", "two-sided"))
-        }),
+        .run(|p| kendall_repeated(p, kendalltau)),
         Check {
             function: "scirs2_stats::linregress",
             dataset: "linregress",
@@ -711,17 +848,7 @@ fn scirs2_stats_matches_reference() {
                 },
             ],
         }
-        .run_on(without_intercept_stderr(), |p| {
-            let [x, y] = samples(p);
-            match linregress(&x, &y) {
-                Ok((slope, intercept, r, pvalue, stderr)) => Outcome::Value(
-                    [slope, intercept, r, pvalue, stderr]
-                        .map(|v| vec![v])
-                        .to_vec(),
-                ),
-                Err(e) => Outcome::Error(e.to_string()),
-            }
-        }),
+        .run_on(without_intercept_stderr(), |p| regression(p, linregress)),
         Check {
             function: "scirs2_stats::skew",
             dataset: "skew",
