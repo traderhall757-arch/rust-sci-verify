@@ -56,13 +56,25 @@ df 10, x 18.307038053275146: 1 - cdf = 0.07572832431879684, sf = 0.0499999999999
 
 The statistics are right.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the third scirs2-stats patch](../fixes/scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch), held, not submitted (rule 8). `ChiSquare::cdf` takes scirs2-core's `gammainc::chi2_cdf`,
+which also removes the exponential formula that stood in for every number of degrees of freedom within 0.001 of 2, and the p-values of the tests take the upper tail
+`chi2_sf` instead of `1 - cdf`. Fixed in full: checked as `scirs2_stats_fix::tests::chi2_test::chi2_independence`, `chi2_yates` and `chi2_gof`, `contingency::chi2_contingency` and
+`distributions::chi_square::ChiSquare::cdf` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)): every point passes, worst 7.2e-15 for the tables, 1.3e-13 for `chi2_gof` (tolerance 5e-12) and 1.4e-15 for the cdf.
+
+Off-grid (scratch scans, seed 12905): 2,400 tests of tables of up to 5 x 5 counts, 1,200 G-tests of the same kind, 800 tests of nearly equal counts and 1,500 cdf and sf values from 0.1 to 1e6 degrees of freedom: the fix is within 2.5e-13 everywhere;
+the release is wrong at 1,546 of the 2,400 and at 648 of the 1,500 values. Other results that change with the cdf: the Jarque-Bera p-value of `advanced_bootstrap` and the posterior p-value of
+`bayesian_advanced::diagnostics`, both towards the true value. `ppf` and `isf` do not use it ([finding 200](200-scirs2-stats-chi-square-isf.md)).
+
 ## Notes
 
 - Root cause: `src/distributions/chi_square.rs:418`, `lower_incomplete_gamma`. For x >= a + 1 it evaluates the continued fraction of Q(a, x) by
   Lentz's method, but starts with `c = 1` instead of 1 / tiny (Lentz's C_0 is the infinite ratio left by a leading term of 0), so the first step
   takes C_1 = b_1 + a_1 instead of b_1 and every value is wrong. The same code in Python gives the crate's numbers digit for digit with
-  c = 1 and the true ones with c = 1e30. The tests then use `1 - cdf`, which leaves 0 for p below about 1e-16. The crate's own `ChiSquare::sf` is right
-  (statrs `gamma_ur`), so calling it would mend the tests.
+  c = 1 and the true ones with c = 1e30. The tests then use `1 - cdf`, which leaves 0 for p below about 1e-16. The crate's own `ChiSquare::sf` is right for these numbers
+  of degrees of freedom ([finding 306](306-scirs2-stats-chi-square-sf.md) for large ones), so calling it would mend the tests.
+- The cdf itself (checked in part 129): 79 of the 538 points of `gamma_cdf` fail, at 2a degrees of freedom and 2x; list `CHI2_CDF`: 62 from the continued fraction and 17 below or at the mean for a >= 1000, where the log gamma function loses digits. The G-test of `chi2_contingency` fails this way at 13 points of `chi2_contingency_g`; list `G_TEST_TAIL`.
 - Checklist step 2 (part 98): `_mp_chi2_contingency` in `reference/rsv_reference/functions.py` (the statistic in exact fractions, the p-value
   as the regularized incomplete gamma function), tested in `reference/tests/test_functions.py` against N (sum O^2 / (R C) - 1),
   the 2 x 2 determinant formula, closed forms of the p-value and a plain double evaluation that stays inside the tolerance.
@@ -73,4 +85,4 @@ The statistics are right.
 - **`chi2_gof`** (checked in part 102) uses the same cdf: on the 98 points of `chisquare` with `ddof = 0` 23 p-values are wrong; list `CHI2_GOF`. For the counts 16, 18, 16, 14, 12, 30 it gives p = 0.05208049178548291, where mpmath gives
   0.042164386081607476 and SciPy 0.04216438608160744, so the mistake crosses the usual 5% line. Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10232, 900 tests of 2 to 20 classes: 778 p-values are wrong. Gap-map row `scipy.stats.chisquare`, where scirs2-stats is another full match.
 - Gap-map row `scipy.stats.chi2_contingency`, where scirs2-stats is the other full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

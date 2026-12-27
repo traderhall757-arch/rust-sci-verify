@@ -12786,6 +12786,54 @@ def _sc_chi2_contingency(table: list[float], columns: float, correction: float):
     return float(r.statistic), float(r.pvalue)
 
 
+def _contingency_g_grid() -> list[tuple[tuple[float, ...], float, float]]:
+    return _contingency_grid() + _contingency_near_grid()
+
+
+def _mp_chi2_contingency_g(table: list[mpmath.mpf], columns: mpmath.mpf, correction: mpmath.mpf):
+    """(G, p-value) with G = 2 sum O ln(O / E), O ln O = 0 for O = 0 (Wilks 1938). Yates' correction
+    moves every O by min(1/2, |O - E|) towards E first, for 1 degree of freedom only. O and E are
+    exact fractions; the terms of a table close to independence cancel, by up to 1e-10
+    of their size squared on the grid, hence the extra bits."""
+    rows, cols = _contingency_margins(table, columns)
+    n, dof = sum(rows), (len(rows) - 1) * (len(cols) - 1)
+    with mpmath.extraprec(150):
+        total = mpmath.mpf(0)
+        for k, count in enumerate(table):
+            o = Fraction(int(count))
+            e = Fraction(rows[k // len(cols)] * cols[k % len(cols)], n)
+            if correction != 0 and dof == 1:
+                o += max(min(e - o, Fraction(1, 2)), Fraction(-1, 2))
+            if o != 0:
+                total += _mp_fraction(o) * mpmath.log(_mp_fraction(o / e))
+        # Proportional rows: the logarithms are of 1.
+        g = 2 * total
+    g = +g
+    return g, _mp_gamma_sf(mpmath.mpf(dof) / 2, g / 2)
+
+
+def contingency_g_rounding_bound(table: tuple, columns: float, correction: float) -> float:
+    """max(kappa_p, 1) (k + 16) 2^-53 for k cells, as contingency_rounding_bound: a careful method
+    sums E ((1 + d) ln(1 + d) - d) with d = (O - E) / E from whole numbers, whose terms are not
+    negative; where a term is not summed from its series (|d| > 0.2) the difference in it
+    costs up to 12 more roundings."""
+    g, _ = _mp_chi2_contingency_g(table, columns, correction)
+    if g == 0:
+        return 0.0
+    rows, cols = _contingency_margins(table, columns)
+    dof = (len(rows) - 1) * (len(cols) - 1)
+    kappa_p = gamma_sf_condition(mpmath.mpf(dof) / 2, g / 2)
+    return float(max(kappa_p, 1) * (len(table) + 16)) * 2.0**-53
+
+
+def _sc_chi2_contingency_g(table: list[float], columns: float, correction: float):
+    if _contingency_tags(table, columns, correction):
+        return math.nan, math.nan  # SciPy raises ValueError (NaN if every count is 0)
+    observed = np.array(table).astype(np.int64).reshape(-1, int(columns))
+    r = st.chi2_contingency(observed, correction=correction != 0, lambda_="log-likelihood")
+    return float(r.statistic), float(r.pvalue)
+
+
 # Two samples x_i = loc + u_i and y_i = loc + d + s w_i with the patterns u_i and w_i of
 # linregress, both repeated `repeats` times: long samples need only their short patterns.
 _TTEST_IND_SIZES = ((2, 3), (5, 8), (30, 10), (30, 30))
@@ -13178,6 +13226,34 @@ CHI2_CONTINGENCY_NEAR = Spec(
     mpmath_fn=_mp_chi2_contingency,
     scipy_name="scipy.stats.chi2_contingency",
     scipy_fn=_sc_chi2_contingency,
+)
+
+CHI2_CONTINGENCY_G = Spec(
+    name="chi2_contingency_g",
+    description=(
+        "G-test of independence on a contingency table of counts (row by row, with the number of "
+        "columns): the likelihood ratio statistic 2 sum O ln(O / E) with E = row sum x column sum / "
+        "total and its chi-squared p-value with (rows - 1)(columns - 1) degrees of freedom; correction 1 "
+        "moves every O by min(1/2, |O - E|) towards E where there is 1 degree of freedom"
+    ),
+    inputs=("table", "columns", "correction"),
+    outputs=("statistic", "pvalue"),
+    tolerance=5e-13,
+    tolerance_reason=(
+        "For both numbers, as for chi2_contingency. The sum of O - E is 0, so the statistic is also "
+        "2 sum E ((1 + d) ln(1 + d) - d) with d = (O N - R C) / (R C), a ratio of whole numbers; no term "
+        "is negative and nothing cancels in a careful method, which is off by up to about "
+        "(k + 16) 2^-53 for k cells; the p-value adds kappa_p = |x f(x) / Q| "
+        "(contingency_g_rounding_bound). The largest bound is 2.9e-13 (10 x 3 cells of 1e5, "
+        "p 3.1e-18); 5e-13 as for chi2_contingency (tested). Summing O ln(O / E) as it stands loses "
+        "about 2^-53 N / G. SciPy does that and fails 26 points, by up to 9.0e-4"
+    ),
+    grid_description="all points of chi2_contingency and then all of chi2_contingency_near",
+    grid=_contingency_g_grid,
+    mpmath_fn=_mp_chi2_contingency_g,
+    scipy_name="scipy.stats.chi2_contingency",
+    scipy_fn=_sc_chi2_contingency_g,
+    input_tags=_contingency_tags,
 )
 
 _TTEST_IND_DESCRIPTION = (
@@ -26586,7 +26662,7 @@ ALL: tuple[Spec, ...] = (
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
     PEARSONR, PEARSONR_NEAR, PEARSONR_OFFSET, POINTBISERIALR, PARTIAL_CORR, SPEARMANR, KENDALLTAU, KENDALLTAU_LONG, KENDALLTAU_EXACT,
     LINREGRESS, SKEW, SKEW_OFFSET, KURTOSIS, KURTOSIS_OFFSET, GMEAN, GMEAN_WIDE,
-    CHI2_CONTINGENCY, CHI2_CONTINGENCY_NEAR, TTEST_IND, TTEST_IND_OFFSET, TTEST_IND_CONSTANT, TTEST_IND_CI, WILCOXON,
+    CHI2_CONTINGENCY, CHI2_CONTINGENCY_NEAR, CHI2_CONTINGENCY_G, TTEST_IND, TTEST_IND_OFFSET, TTEST_IND_CONSTANT, TTEST_IND_CI, WILCOXON,
     F_CDF, F_SF, F_PPF, F_ISF, STUDENTIZED_RANGE_SF, STUDENTIZED_RANGE_PPF,
     IQR, IQR_OFFSET, MODE, NORM_MOMENT, NORM_INTERVAL, T_MOMENT, T_INTERVAL,
     MULTIVARIATE_NORMAL_LOGPDF, MULTIVARIATE_NORMAL_LOGPDF_NEAR,

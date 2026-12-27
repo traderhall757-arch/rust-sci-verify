@@ -67,6 +67,15 @@ example 1 2: difference 9.80, p = 0.16666666666666663, significant: true
 
 The 5% critical value for 3 groups and 30 degrees of freedom is 3.4864 (printed tables: 3.49); the crate uses 3.08.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the third scirs2-stats patch](../fixes/scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch), held, not submitted (rule 8). The p-value is the upper tail of the studentized range
+distribution, integrated from its definition with the trapezoidal rule in both variables, for any number of groups; a difference is significant if its p-value is below `alpha`, which may be any level between 0 and 1. Groups of different sizes keep Kramer's standard error. Fixed in full:
+checked as `scirs2_stats_fix::tests::anova::tukey_hsd` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)): all 330 points that a test of 2 to 20 groups can have pass, the p-values (worst 3.0e-14, tolerance 4e-13) and the verdicts at 5%. The old formula's limit of six groups and two levels is gone.
+
+Off-grid (scratch scan, seed 12905): 200 tests of 2 to 40 groups of different sizes, some far from 0 or of any size 10^U(-300, 290): the p-values are within 1.4e-14, every one of the release's tests is wrong. For two groups the p-value is that of Student's t at q / sqrt(2), checked for q from 1e-8 to 1e200.
+A p-value costs about 0.1 ms, where the formula cost 0.2 microseconds.
+
 ## Notes
 
 - Root cause of the p-value: `src/tests/anova.rs`, `calculate_studentized_range_p_value`, "a very rough approximation for educational purposes" according to its own comment, which the function's public documentation does not repeat. It does not use the studentized
@@ -80,4 +89,4 @@ The 5% critical value for 3 groups and 30 degrees of freedom is 3.4864 (printed 
   df <= 10 are all 0; the others lie between 0.159 and 0.857, and all 101 pairs with a true p below 0.01 get more than 0.05. The flag is wrong for 53 pairs, every time "significant" where the true p is above 0.05.
 - `one_way_anova` in the same file, which `tukey_hsd` calls for the mean square error, is not checked here.
 - Gap map: named in `docs/gap-map/rust-match.csv` as a partial match of `scipy.stats.studentized_range.sf`; `scipy.stats.tukey_hsd` itself has one user in the corpus and no scored row.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

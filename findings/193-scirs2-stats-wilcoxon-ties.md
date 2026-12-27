@@ -40,6 +40,13 @@ pratt: W = 16.0, p = 0.012453304046185144
 With ties the variance of W+ is (n (n + 1)(2n + 1) - sum(t^3 - t) / 2) / 24, t the sizes of the tied groups. Pratt's method ranks the zeros, then leaves their ranks out of
 both sums, the mean and the variance (Pratt 1959, Cureton 1967).
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the third scirs2-stats patch](../fixes/scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch), held, not submitted (rule 8). The variance has the term for ties (Lehmann 1975, section 3.2), and with `pratt` the
+mean and the variance leave the zeros' ranks out (Cureton 1967). Fixed in full: checked as `scirs2_stats_fix::tests::nonparametric::wilcoxon` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 76 points pass, worst 2.4e-15.
+
+Off-grid (scratch scan, seed 12905): 600 samples of whole numbers from -5 to 5, with both treatments of zeros, with and without the correction: the release is wrong at 545, the fix at none (worst 6.8e-16).
+
 ## Notes
 
 - Root causes in `src/tests/nonparametric.rs`: `w_sd` is the formula without ties. With `pratt` the zeros stay in the list, `diff_.is_sign_positive()` is true for 0.0, so their ranks go to W+,
@@ -53,4 +60,4 @@ both sums, the mean and the variance (Pratt 1959, Cureton 1967).
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9807, samples of 5 to 100 differences: with ties and `wilcox` 977 of 985 p-values are wrong, all too large, 13 on the
   other side of 0.05; with `pratt` all 334, 41 on the other side of 0.05, and the statistic in 63.
 - Gap-map row `scipy.stats.wilcoxon`, where scirs2-stats is another full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

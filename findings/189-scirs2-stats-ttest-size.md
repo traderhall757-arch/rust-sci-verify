@@ -56,6 +56,20 @@ times 1e160, equal_var false: Computation error: Failed to create Student's t di
 t does not change when both samples are multiplied by a constant. The second route is the plain double evaluation of the
 dataset's tests, which divides the samples by a power of two first and is right at every scale.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the third scirs2-stats patch](../fixes/scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch), held, not submitted (rule 8). The sums are formed relative to the first value and to a power of
+two next to the largest deviation, Welch's degrees of freedom from the two variances' shares of their sum, and `ttest_ind_from_stats` scales the standard deviations. Fixed in full for `ttest_ind`, `ttest_1samp`, `ttest_rel` and
+`ttest_ind_from_stats`, which had the same fault: checked as `scirs2_stats_fix::tests::ttest::ttest_ind` and, from the means and standard deviations, `ttest_ind_from_stats` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), every point passes, worst 1.5e-14 and 3.2e-14.
+
+Off-grid (scratch scan, seed 12905), numbers of wrong results of the release; the fix has none, worst 2.8e-14:
+
+| Samples | `ttest_ind` | `ttest_1samp` | `ttest_rel` | `ttest_ind_from_stats` |
+|---|---|---|---|---|
+| both of one size, 10^U(-300, 300) | 494 of 800 | 478 of 800 | 200 of 400 | 565 of 800 |
+| x and y each of its own size | 478 of 800 | | 195 of 400 | 594 of 800 |
+| each of its own size, 1e-90 to 1e-70 | 158 of 800 | | | |
+
 ## Notes
 
 - Root cause: as in [finding 183](183-anofox-statistics-t-test-size.md): `src/descriptive.rs` squares the deviations as they are and `src/tests/ttest.rs` squares
@@ -69,4 +83,4 @@ dataset's tests, which divides the samples by a power of two first and is right 
 - Added in part 124: between the sizes where Welch's test is right and where it gives an error lies a window, spreads from about 2e-81 to 6e-79, in which the squared variances are subnormal and keep a few bits only. Scratch scan (not committed, rule 6; xorshift64, seed 12402): 20,000 pairs
   of 3 to 32 values, size 10^U(-82, -76), run with anofox-statistics, which computes the same way (finding 183): 4,635 of the 14,070 with a value have a p more than 1e-6 off, by up to 122% of it. In a scan with this crate (splitmix64, seed 12401, sizes 10^U(-149, 149)) 79 p-values or statistics are, by up to 28%. mpmath computes the new row of the table with 50 and with 100 digits.
 - Gap-map row `scipy.stats.ttest_ind`, where scirs2-stats is the other full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

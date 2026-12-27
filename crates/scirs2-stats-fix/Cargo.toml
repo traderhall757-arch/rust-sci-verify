@@ -1,7 +1,7 @@
 [package]
 name = "scirs2-stats-fix"
 version = "0.1.0"
-description = "scirs2-stats 0.6.6 correlations, linregress, Student's t tails and spectral densities with the fixes in fixes/scirs2-stats/, so the harness can verify them"
+description = "scirs2-stats 0.6.6 correlations, linregress, hypothesis tests, t and chi-square tails and spectral densities with the fixes in fixes/scirs2-stats/, so the harness can verify them"
 edition.workspace = true
 rust-version.workspace = true
 # The copied code is under Apache-2.0 only.
@@ -27,17 +27,27 @@ upstream = "scirs2-stats"
 patch = [
   "fixes/scirs2-stats/0001-Fix-the-last-bin-of-the-one-sided-densities-for-odd-.patch",
   "fixes/scirs2-stats/0002-Fix-the-correlations-linregress-and-Student-s-t-tail.patch",
+  "fixes/scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch",
 ]
 # The release's unit tests, with the ones the patch adds.
 test_targets = ["--lib"]
 
 [package.metadata.rsv.fix.items]
-"src/centered.rs" = ["to_f64", "power_of_two", "times_power_of_two", "difference", "Total", "impl Total fn add", "impl Total fn add_product", "impl Total fn value", "common_exponent", "Sample", "impl Sample fn new", "impl Sample fn scaled_squares", "impl Sample fn mean_minus", "impl Sample fn scaled_mean", "center", "deviations", "Line", "impl Line fn slope_error", "line"]
+"src/centered.rs" = ["to_f64", "power_of_two", "times_power_of_two", "difference", "value_difference", "Total", "impl Total fn add", "impl Total fn add_product", "impl Total fn value", "exponent", "common_exponent", "sums", "Sample", "impl Sample fn new", "impl Sample fn scaled_squares", "impl Sample fn squares_about_mean", "impl Sample fn mean_minus", "impl Sample fn mean_difference", "impl Sample fn mean", "impl Sample fn scaled_mean", "center", "in_units", "center_groups", "paired_differences", "deviations", "Line", "impl Line fn slope_error", "line"]
+"src/contingency/mod.rs" = ["Table", "impl Table fn new", "impl Table fn expected", "impl Table fn distances", "impl Table fn chi_square", "impl Table fn log_likelihood", "entropy_term", "chi2_contingency"]
 "src/correlation.rs" = ["pearson_r", "pearson_coefficient", "is_constant", "zero_variance", "correlation_test", "check_alternative", "results", "spearman_r", "ranks_of_both", "assign_ranks", "kendall_tau", "KendallScore", "kendall_score", "tie_groups", "partial_corr", "partial_residuals", "left_by", "partial_corrr", "point_biserial", "point_biserial_samples", "point_biserialr", "pearsonr", "spearmanr", "kendalltau"]
 "src/correlation/pvalue.rs" = ["p_value"]
+"src/distributions/chi_square.rs" = ["ChiSquare", "impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ChiSquare<F> fn new", "impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ChiSquare<F> fn cdf", "impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ChiSquare<F> fn sf"]
 "src/distributions/student_t.rs" = ["const_f64", "TAIL_COEFFICIENTS", "gamma_ratio", "upper_tail", "upper_tail_at", "StudentT", "impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F> fn new", "impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F> fn cdf", "impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F> fn sf"]
+"src/nonparametric.rs" = ["rank_data", "tie_term", "rank_sum_pvalue", "SignedRanks", "impl SignedRanks fn new", "impl SignedRanks fn pvalue", "RankSums", "impl RankSums fn new", "impl RankSums fn pvalue", "wilcoxon_signed_rank", "mann_whitney_u"]
 "src/regression/linear.rs" = ["linregress"]
 "src/spectral_density.rs" = ["window_coefficients", "window_power", "rfft", "dft_to_psd", "periodogram", "welch", "bartlett", "cross_spectral_density"]
+"src/tests/anova.rs" = ["one_way_anova", "centered", "squares_within", "tukey_hsd"]
+"src/tests/chi2_test.rs" = ["chi2_result", "chi2_gof", "chi2_independence", "chi2_yates"]
+"src/tests/mod.rs" = ["ttest_ind", "ttest_rel"]
+"src/tests/nonparametric.rs" = ["wilcoxon", "mann_whitney"]
+"src/tests/studentized_range.rs" = ["sum_outwards", "range_upper_tail", "upper_tail"]
+"src/tests/ttest.rs" = ["NanPolicy", "impl NanPolicy fn new", "impl NanPolicy fn apply", "t_result", "from_f64", "one_sample_statistic", "two_sample_statistic", "two_sample_name", "ttest_1samp", "ttest_ind", "ttest_rel", "ttest_ind_from_stats"]
 
 [lints]
 workspace = true

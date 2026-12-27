@@ -42,6 +42,13 @@ plus 1e12: t = -2.7484761034947485, p = 0.021799230347365972
 The samples' doubles are exact at every offset, so t is the same. The second route is the plain double evaluation of the dataset's tests, which
 subtracts a common value first and is right at every offset.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the third scirs2-stats patch](../fixes/scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch), held, not submitted (rule 8). The difference of the means is formed from the deviations from the two first values and the exact difference of those,
+in twice the working precision. Fixed in full: checked as `scirs2_stats_fix::tests::ttest::ttest_ind` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 24 points of `ttest_ind_offset` pass, worst 9.9e-15. `ttest_1samp` and `ttest_rel` had the same fault; the latter now takes the differences of the pairs without rounding them.
+
+Off-grid (scratch scan, seed 12905), samples moved by 10^U(0, 15): the release is wrong at 654 of 800 `ttest_ind`, 621 of 800 `ttest_1samp` and 23 of 400 `ttest_rel` results, the fix at none (worst 2.1e-14).
+
 ## Notes
 
 - Root cause: as in [finding 185](185-anofox-statistics-t-test-offset.md): `src/tests/ttest.rs` subtracts two rounded means (such data are judged strictly: owner, 2026-12-24,
@@ -54,4 +61,4 @@ subtracts a common value first and is right at every offset.
   `crates/check-scirs2-stats/src/expected.rs`. SciPy fails 22.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9804, 1,500 pairs of 5 to 40 values moved by 10^U(0, 15): 1,194 fail, with the same worst errors by offset as finding 185.
 - Gap-map row `scipy.stats.ttest_ind`, where scirs2-stats is the other full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

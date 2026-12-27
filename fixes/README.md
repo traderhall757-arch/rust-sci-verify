@@ -37,6 +37,7 @@ still the newest one on crates.io, so no patch belongs to an old release.
 | [welch-sde/0001-Fix-the-number-of-averaged-segments-and-the-frequenc.patch](welch-sde/0001-Fix-the-number-of-averaged-segments-and-the-frequenc.patch) | [094](../findings/094-welch-sde.md) (`SpectralDensity`, `PowerSpectrum`, `Periodogram::frequency`) | welch-sde 0.1.0 (crates.io source) | Milestone 12, part 115. Clears all 24 points of 094. Held: nothing is submitted until the project is finished and tested |
 | [scirs2-stats/0001-Fix-the-last-bin-of-the-one-sided-densities-for-odd-.patch](scirs2-stats/0001-Fix-the-last-bin-of-the-one-sided-densities-for-odd-.patch) | [128](../findings/128-scirs2-stats-periodogram-odd-length.md) (`periodogram`, `welch`, `bartlett`, `cross_spectral_density`) | scirs2-stats 0.6.6 (crates.io source) | Milestone 12, part 115. Clears all 120 points of 128. Parts 129 and 130 add the rest of scirs2-stats, as further patches on top of this one. Held: nothing is submitted until the project is finished and tested |
 | [scirs2-stats/0002-Fix-the-correlations-linregress-and-Student-s-t-tail.patch](scirs2-stats/0002-Fix-the-correlations-linregress-and-Student-s-t-tail.patch) | [171](../findings/171-scirs2-stats-correlation-p-value-one.md), [173](../findings/173-scirs2-stats-correlation-p-value-near-one.md), [174](../findings/174-scirs2-stats-pearsonr-scale.md) and [303](../findings/303-scirs2-stats-correlation-offset.md) (`pearson_r`, `pearsonr`, `spearmanr`, `kendalltau`, `point_biserialr`, `partial_corrr`), [172](../findings/172-scirs2-stats-kendalltau-ties.md) (`kendall_tau`, `kendalltau`), [304](../findings/304-scirs2-stats-partial-correlation-control.md) (`partial_corr`, `partial_corrr`), [177](../findings/177-scirs2-stats-linregress-size.md), [178](../findings/178-scirs2-stats-linregress-near-line.md) and [303](../findings/303-scirs2-stats-correlation-offset.md) (`linregress`), [302](../findings/302-scirs2-stats-student-t-cdf.md) (`StudentT::cdf`, `sf`) | scirs2-stats 0.6.6 (crates.io source), after the patch above | Milestone 14, part 129. Clears all 757 points of these findings. Held: nothing is submitted until the project is finished and tested |
+| [scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch](scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch) | [187](../findings/187-scirs2-stats-chi-square-cdf.md) and [306](../findings/306-scirs2-stats-chi-square-sf.md) (`ChiSquare::cdf`, `sf`), [187](../findings/187-scirs2-stats-chi-square-cdf.md), [190](../findings/190-scirs2-stats-undefined-tests.md), [192](../findings/192-scirs2-stats-chi2-near-independence.md) and [309](../findings/309-scirs2-stats-g-test.md) (`chi2_contingency`, `chi2_independence`, `chi2_yates`, `chi2_gof`), [188](../findings/188-scirs2-stats-ttest-tail.md), [189](../findings/189-scirs2-stats-ttest-size.md), [190](../findings/190-scirs2-stats-undefined-tests.md), [191](../findings/191-scirs2-stats-ttest-offset.md) and [305](../findings/305-scirs2-stats-tests-module-ttest.md) (`ttest_ind`, `ttest_1samp`, `ttest_rel`, `ttest_ind_from_stats`), [193](../findings/193-scirs2-stats-wilcoxon-ties.md), [194](../findings/194-scirs2-stats-wilcoxon-continuity.md) and [195](../findings/195-scirs2-stats-wilcoxon-small-differences.md) (`wilcoxon`, `wilcoxon_signed_rank`), [221](../findings/221-scirs2-stats-mann-whitney.md) and [307](../findings/307-scirs2-stats-mann-whitney-u.md) (`mann_whitney`, `mann_whitney_u`), [308](../findings/308-scirs2-stats-one-way-anova.md) (`one_way_anova`), [205](../findings/205-scirs2-stats-tukey-hsd.md) (`tukey_hsd`) | scirs2-stats 0.6.6 (crates.io source), after the two patches above | Milestone 14, part 129. Clears all 1,344 points of these findings. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -229,7 +230,7 @@ still the newest one on crates.io, so no patch belongs to an old release.
   have Windows line ends, so `git am` needs `--keep-cr`.
 - No expected value of an upstream test changes. The unit tests pass: find_peaks 17 (8 new),
   windowfunctions 23 (2 new), butterworth 21 (5 new), welch-sde 4 (all new; it had none) and scirs2-stats 2,479
-  (2 new, and 2 more that it ignores), 2,488 with the second patch (9 new). The documentation tests of find_peaks, windowfunctions and butterworth pass too (run by hand on
+  (2 new, and 2 more that it ignores), 2,488 with the second patch (9 new), 2,513 with the third (25 new). The documentation tests of find_peaks, windowfunctions and butterworth pass too (run by hand on
   2026-12-25). One of welch-sde's two fails on Rust 1.97 before and after the patch: it draws a chart with a crate that
   aborts there. Of scirs2-stats's 562 the 6 of the changed module
   were run, and pass.
@@ -253,6 +254,13 @@ still the newest one on crates.io, so no patch belongs to an old release.
   **Speed** for 10, 100 and 1,000 pairs, release and patch, in microseconds: `linregress` 0.33 and 0.64, 0.40 and 2.1, 1.8 and 19; `pearsonr` 0.27 and 0.54, 1.5 and 2.3,
   12 and 19; `spearmanr` 0.54 and 0.90, 4.3 and 4.8, 43 and 48; `kendalltau` 0.25 and 0.56, 24 and 7.7, 3,400 and 480;
   `pearson_r` 0.021 and 0.074, 1.5 and 0.31, 12 and 2.9. `StudentT::sf` takes 110 to 145 ns instead of 209 to 720.
+- What users of scirs2-stats notice in the tests (the third patch): other p-values from nearly every chi-square, rank and Tukey test, and from t-tests and `one_way_anova` where p is below 1e-5, the values are far from 0 or beyond 1e153 or
+  below 1e-157. `chi2_contingency` refuses a table with an empty row or column, as its two sisters do, and corrects the G-test if asked to. `tests::ttest_ind` and `tests::ttest_rel` heed the alternative and the NaN policy, and
+  `ttest_rel` with "propagate" gives NaN for a pair with a NaN. Equal constant samples give NaN, Welch's test of different constant ones an infinite t where it gave an error, and the pooled t-test takes a sample of one value. `mann_whitney_u` of equal values without the correction gives
+  NaN instead of 1. `tukey_hsd` takes more than six groups and every level. No signature changes.
+  **Speed** for samples of 10, 100 and 1,000 values, release and patch, in microseconds: `ttest_ind` 0.78 and 0.97, 3.4 and 2.3, 25 and 17; `ttest_1samp` 0.44 and 0.58, 2.0 and 1.3, 13 and 8.6; `ttest_rel` 1.0 and 1.2, 3.5 and 4.3, 19 and 35; `wilcoxon` 0.19 and 0.38, 1.8 and
+  2.2, 22 and 22; `mann_whitney` 0.32 and 0.43, 4.6 and 3.3, 57 and 43; `one_way_anova` 0.24 and 0.70, 2.3 and 2.9, 20 and 24. `chi2_contingency` takes 0.49 instead of 0.25 for 2 x 2 cells and 1.6 instead of 0.3 for 5 x 6. **`tukey_hsd` is much slower,** 0.08 to 0.13
+  milliseconds for each pair of groups instead of 0.2 microseconds, because it integrates the distribution where a formula stood that is not that distribution.
 - The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as for puruspe.
 
 ## Draft pull request text (puruspe)
@@ -541,6 +549,12 @@ technical detail.
 > three pairs and for `partial_corrr` with one or two degrees of freedom (p = 1 instead of 1.3e-8 in one example). `kendalltau` leaves ties out of its variance. `pearsonr` and `linregress`
 > give r = 0 and p = 1 for values around 1e77, an error for values around 1e-9, and lose the p-value of points close to a line. After the patch
 > 18,000 random samples of all these kinds agree with mpmath to 1e-12. No signature changes; `linregress` takes 0.6 instead of 0.3 microseconds for 10 points and 19 instead of 1.8 for 1,000.
+
+> **scirs2-stats: fix the p-values of the chi-square, t, rank, ANOVA and Tukey tests**
+>
+> Compared with mpmath, 0.6.6 gives wrong p-values for most chi-square tests (`ChiSquare::cdf` starts its continued fraction from the wrong value: 0.0089 instead of 0.0098 in one example), for `mann_whitney` and `wilcoxon` with ties, for one-sided
+> tests of the larger sample, and for every `tukey_hsd` (p = 0 for equal groups with few values). The t-tests and `one_way_anova` give 0 for p-values below 1e-16, and t = 0 or infinite for very large or small values. After the patch 35,000 random tests of all these kinds agree
+> with mpmath to 4e-13. No signature changes; `tukey_hsd` takes about 0.1 ms for each pair of groups, because it integrates the studentized range distribution.
 
 > AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust

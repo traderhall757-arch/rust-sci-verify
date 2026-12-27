@@ -910,17 +910,17 @@ exclude_re = [
   # The deviations are at most about 2 here (they are in units of the largest one).
   # Rounding v to the last bit of 2^27 + 1 splits it into two short halves too.
   # reason: equivalent up to the last digits.
-  'crates/scirs2-stats-fix/src/centered\.rs:86:35: replace \* with \+ in Total::add_product$',
+  'crates/scirs2-stats-fix/src/centered\.rs:92:35: replace \* with \+ in Total::add_product$',
   # Only the power of two that the values are divided by, which changes no digit: with the
   # sum it is that of the values instead of the deviations, at most 53 powers more.
   # reason: equivalent, another exact unit.
-  'crates/scirs2-stats-fix/src/centered\.rs:108:38: replace - with \+ in common_exponent$',
+  'crates/scirs2-stats-fix/src/centered\.rs:125:38: replace - with \+ in common_exponent$',
   # Only chooses between two ways to the sum of squared residuals: the slower one is right
   # everywhere, the faster one unless 1 - r^2 is below about 1e-17.
   # reason: equivalent, both ways are right for such a limit.
-  'crates/scirs2-stats-fix/src/centered\.rs:241:25: replace \* with [+/] in line$',
+  'crates/scirs2-stats-fix/src/centered\.rs:336:25: replace \* with [+/] in line$',
   # reason: equivalent, as for the entry above.
-  'crates/scirs2-stats-fix/src/centered\.rs:241:33: replace \* with [+/] in line$',
+  'crates/scirs2-stats-fix/src/centered\.rs:336:33: replace \* with [+/] in line$',
   # The direct sums are only the fast way. What these changes make wrong either is corrected
   # by the sums of the deviations or fails the test `accurate`, and then `line` answers.
   # reason: equivalent, the slower way gives the same coefficient.
@@ -946,4 +946,25 @@ exclude_re = [
   # Raises the first parameter further than needed, up to 100 steps: the formula holds there too.
   # reason: equivalent up to the last digits, only slower.
   'crates/scirs2-stats-fix/src/distributions/student_t\.rs:86:35: replace \|\| with && in upper_tail_at$',
+  # Patch 0003 (part 129). As in `common_exponent` above.
+  # reason: equivalent, another exact unit.
+  'crates/scirs2-stats-fix/src/centered\.rs:236:40: replace - with \+ in center_groups$',
+  # reason: equivalent, another exact unit.
+  'crates/scirs2-stats-fix/src/centered\.rs:255:41: replace - with \+ in paired_differences$',
+  # reason: equivalent, 1e300 itself does not overflow either way.
+  'crates/scirs2-stats-fix/src/centered\.rs:245:50: replace > with >= in paired_differences$',
+  # The sums run over positive and negative i alike.
+  # reason: equivalent, the same terms in another order.
+  'crates/scirs2-stats-fix/src/tests/studentized_range\.rs:38:25: replace \+ with - in range_upper_tail$',
+  # reason: equivalent, the same terms in another order.
+  'crates/scirs2-stats-fix/src/tests/studentized_range\.rs:79:23: replace \+ with - in upper_tail$',
+  # A finer step for the same integral.
+  # reason: equivalent, only slower.
+  'crates/scirs2-stats-fix/src/tests/studentized_range\.rs:75:27: replace \+ with \* in upper_tail$',
+  # The sum changes its sign, and only its square is used.
+  # reason: equivalent, the square does not depend on the sign.
+  'crates/scirs2-stats-fix/src/tests/anova\.rs:66:19: replace \+ with - in one_way_anova$',
+  # Only how far the sum may run: it stops at the first negligible term, long before.
+  # reason: equivalent, a longer limit that is not reached.
+  'crates/scirs2-stats-fix/src/tests/studentized_range\.rs:78:41: replace \* with / in upper_tail$',
 ]

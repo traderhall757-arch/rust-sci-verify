@@ -60,6 +60,12 @@ fn difference(a: f64, b: f64, scale: [f64; 2]) -> DoubleDouble {
     }
 }
 
+/// `a - b` in units of `2^exponent`.
+#[rustfmt::skip]
+pub(crate) fn value_difference(a: f64, b: f64, exponent: i32) -> f64 {
+    difference(a, b, power_of_two(-exponent)).hi
+}
+
 /// A sum of doubles and products that keeps the rounding error of every step (Ogita, Rump
 /// and Oishi, algorithms Sum2 and Dot2): as if summed in twice the working precision.
 #[rustfmt::skip]
@@ -98,6 +104,17 @@ impl Total {
     }
 }
 
+/// The power of two next to `largest`, a largest deviation; 0 for 0.
+#[rustfmt::skip]
+pub(crate) fn exponent(largest: f64) -> i32 {
+    if largest == 0.0 {
+        0
+    } else {
+        // The difference of two values can overflow, by less than a factor of 2.
+        largest.log2().min(1024.0) as i32
+    }
+}
+
 /// The power of two next to the largest deviation of a value from the first one of
 /// its sample; 0 if every sample is constant.
 #[rustfmt::skip]
@@ -108,22 +125,30 @@ fn common_exponent(samples: &[&[f64]]) -> i32 {
             largest = largest.max((v - sample[0]).abs());
         }
     }
-    if largest == 0.0 {
-        0
-    } else {
-        // The difference of two values can overflow, by less than a factor of 2.
-        largest.log2().min(1024.0) as i32
+    exponent(largest)
+}
+
+/// The sum of the deviations and the sum of their squares.
+#[rustfmt::skip]
+#[inline]
+fn sums(deviations: impl Iterator<Item = DoubleDouble>) -> (DoubleDouble, DoubleDouble) {
+    let (mut sum, mut squares) = (Total::default(), Total::default());
+    for d in deviations {
+        sum.add(d.hi, d.lo);
+        squares.add_product(d, d);
     }
+    (sum.value(), squares.value())
 }
 
 /// A sample by its first value and the sums of the deviations `d` from that value
 /// and of their squares, with `d` in units of `2^exponent`.
 #[rustfmt::skip]
 #[derive(Clone, Copy)]
-struct Sample {
+pub(crate) struct Sample {
     /// The number of values
-    n: f64,
-    first: f64,
+    pub(crate) n: f64,
+    /// The first value
+    pub(crate) first: f64,
     /// `2^-exponent`
     scale: [f64; 2],
     sum: DoubleDouble,
@@ -134,18 +159,13 @@ struct Sample {
 impl Sample {
     fn new(values: &[f64], scale: [f64; 2]) -> Self {
         let first = values.first().copied().unwrap_or(f64::NAN);
-        let (mut sum, mut squares) = (Total::default(), Total::default());
-        for &v in values {
-            let d = difference(v, first, scale);
-            sum.add(d.hi, d.lo);
-            squares.add_product(d, d);
-        }
+        let (sum, squares) = sums(values.iter().map(|&v| difference(v, first, scale)));
         Sample {
             n: values.len() as f64,
             first,
             scale,
-            sum: sum.value(),
-            squares: squares.value(),
+            sum,
+            squares,
         }
     }
 
@@ -155,9 +175,34 @@ impl Sample {
         self.squares.mul_f64(self.n) - self.sum.square()
     }
 
+    /// The sum of the squared deviations from the mean, in units of `4^exponent`; exactly 0 for
+    /// a constant sample.
+    pub(crate) fn squares_about_mean(&self) -> f64 {
+        self.scaled_squares().hi / self.n
+    }
+
     /// The mean minus `point`, in units of `2^exponent`.
-    fn mean_minus(&self, point: f64) -> DoubleDouble {
-        difference(self.first, point, self.scale) + self.sum / DoubleDouble::new(self.n)
+    pub(crate) fn mean_minus(&self, point: f64) -> DoubleDouble {
+        let distance = difference(self.first, point, self.scale);
+        if distance.hi.is_infinite() {
+            return DoubleDouble::new(distance.hi);
+        }
+        distance + self.sum / DoubleDouble::new(self.n)
+    }
+
+    /// The mean minus the mean of `other`, a sample in the same units, in units of
+    /// `2^exponent`.
+    pub(crate) fn mean_difference(&self, other: &Sample) -> f64 {
+        let distance = self.mean_minus(other.first);
+        if distance.hi.is_infinite() {
+            return distance.hi;
+        }
+        (distance - other.sum / DoubleDouble::new(other.n)).hi
+    }
+
+    /// The mean, for the `exponent` of the units.
+    pub(crate) fn mean(&self, exponent: i32) -> f64 {
+        self.first + times_power_of_two((self.sum / DoubleDouble::new(self.n)).hi, exponent)
     }
 
     /// The mean in units of `2^exponent`.
@@ -169,11 +214,61 @@ impl Sample {
 /// The samples in one unit, `2^exponent`, and that exponent. A value that is
 /// not finite makes every sum of its sample NaN.
 #[rustfmt::skip]
-fn center(samples: &[&[f64]]) -> (Vec<Sample>, i32) {
-    let exponent = common_exponent(samples);
+pub(crate) fn center(samples: &[&[f64]]) -> (Vec<Sample>, i32) {
+    in_units(samples, common_exponent(samples))
+}
+
+#[rustfmt::skip]
+fn in_units(samples: &[&[f64]], exponent: i32) -> (Vec<Sample>, i32) {
     let scale = power_of_two(-exponent);
     let centered = samples.iter().map(|s| Sample::new(s, scale)).collect();
     (centered, exponent)
+}
+
+/// As [`center`], with units next to the largest distance from the first value of the first
+/// sample, so that the squares of the differences between the means are ordinary numbers too.
+#[rustfmt::skip]
+pub(crate) fn center_groups(samples: &[&[f64]]) -> (Vec<Sample>, i32) {
+    let origin = samples[0][0];
+    let largest = samples
+        .iter()
+        .flat_map(|s| s.iter())
+        .fold(0.0_f64, |m, v| m.max((v - origin).abs()));
+    in_units(samples, exponent(largest))
+}
+
+/// The differences `a[i] - b[i]` of pairs, which are not rounded: their mean and the sum of their
+/// squared deviations from it, in units of `2^exponent` and `4^exponent`, and that exponent.
+#[rustfmt::skip]
+pub(crate) fn paired_differences(a: &[f64], b: &[f64]) -> (f64, f64, i32) {
+    // Quarters where a difference could overflow.
+    let huge = a.iter().chain(b).any(|v| v.abs() > 1e300);
+    let units = [if huge { 0.25 } else { 1.0 }, 1.0];
+    let differences: Vec<DoubleDouble> = a
+        .iter()
+        .zip(b)
+        .map(|(&a, &b)| difference(a, b, units))
+        .collect();
+    let first = differences[0];
+    let largest = differences
+        .iter()
+        .fold(0.0_f64, |m, &d| m.max((d - first).hi.abs()));
+    let exponent = exponent(largest);
+    let [s, t] = power_of_two(-exponent);
+    let scaled = |d: DoubleDouble| DoubleDouble {
+        hi: d.hi * s * t,
+        lo: d.lo * s * t,
+    };
+    let n = differences.len() as f64;
+    let (sum, squares) = sums(differences.iter().map(|&d| scaled(d - first)));
+    let start = scaled(first);
+    let mean = if start.hi.is_infinite() {
+        start.hi
+    } else {
+        (start + sum / DoubleDouble::new(n)).hi
+    };
+    let squares = (squares.mul_f64(n) - sum.square()).hi / n;
+    (mean, squares, exponent + if huge { 2 } else { 0 })
 }
 
 /// The deviations of the values from their mean, and the size of the values, both in units of a

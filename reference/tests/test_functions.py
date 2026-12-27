@@ -12086,6 +12086,37 @@ def test_contingency_pvalue_matches_closed_forms():
             assert close(p, expected, digits=35)
 
 
+def test_g_statistic_matches_the_entropies_and_the_closed_forms():
+    # G / 2 = sum O ln O - sum R ln R - sum C ln C + N ln N, the logarithms of the counts and
+    # sums alone, on the corrected table: the correction keeps the sums.
+    def entropy(values):
+        logs = (functions._mp_fraction(Fraction(v)) for v in values if v != 0)
+        return mpmath.fsum(v * mpmath.log(v) for v in logs)
+
+    with mpmath.workdps(60):
+        for table, columns, correction in _untagged(functions.CHI2_CONTINGENCY_G):
+            g, p = functions._mp_chi2_contingency_g(table, columns, correction)
+            rows, cols = functions._contingency_margins(table, columns)
+            n, dof = sum(rows), (len(rows) - 1) * (len(cols) - 1)
+            counts = [Fraction(int(o)) for o in table]
+            if correction and dof == 1:
+                moved = counts[0] - Fraction(rows[0] * cols[0], n)
+                step = min(abs(moved), Fraction(1, 2)) * (1 if moved > 0 else -1)
+                counts = [o - s * step for o, s in zip(counts, (1, -1, -1, 1), strict=True)]
+            total = entropy(counts) - entropy(rows) - entropy(cols) + entropy([n])
+            assert abs(g - 2 * total) < mpmath.mpf(10) ** -45 * n
+            if dof == 1:
+                assert close(p, mpmath.erfc(mpmath.sqrt(g / 2)), digits=35)
+            else:
+                terms = ((g / 2) ** k / mpmath.factorial(k) for k in range(dof // 2))
+                assert close(p, mpmath.exp(-g / 2) * mpmath.fsum(terms), digits=35)
+        # Without the correction G is close to Pearson's statistic for nearly independent tables.
+        table = functions._contingency_near_grid()[4][0]
+        g, _ = functions._mp_chi2_contingency_g(table, 2.0, 0.0)
+        x, _ = functions._mp_chi2_contingency(table, 2.0, 0.0)
+        assert 0 < abs(g / x - 1) < 1e-5
+
+
 def test_yates_correction_is_limited_to_the_difference():
     # Draft finding 120's tables: |O - E| < 1/2 everywhere, so statistic 0 and p-value 1.
     for table in functions._CONTINGENCY_SMALL[:4]:
@@ -12116,6 +12147,45 @@ def _careful_contingency(table, columns, correction):
             d = max(d - n / 2, 0.0)
         stat += d / rc * (d / n)
     return stat, float(sc.gammaincc(dof / 2, stat / 2))
+
+
+def _careful_contingency_g(table, columns, correction):
+    """The G-test in doubles from the whole numbers O N - R C, without negative terms."""
+    import scipy.special as sc
+
+    rows, cols = functions._contingency_margins(table, columns)
+    n, dof = sum(rows), (len(rows) - 1) * (len(cols) - 1)
+    total = 0.0
+    for k, o in enumerate(table):
+        rc = rows[k // len(cols)] * cols[k % len(cols)]
+        distance = float(int(o) * n - rc)
+        if correction and dof == 1:
+            distance = math.copysign(max(abs(distance) - n / 2, 0.0), distance)
+        d = distance / rc
+        if d == -1:
+            term = 1.0
+        elif abs(d) > 0.2:
+            term = (1 + d) * math.log1p(d) - d
+        else:
+            term = d * d * math.fsum((-d) ** (k - 2) / (k * (k - 1)) for k in range(2, 30))
+        total += rc * term
+    g = 2 * total / n
+    return g, float(sc.gammaincc(dof / 2, g / 2))
+
+
+def test_the_g_test_tolerance_matches_its_reason_and_is_met_by_a_careful_method():
+    spec = functions.CHI2_CONTINGENCY_G
+    with mpmath.workdps(30):
+        worst = max(functions.contingency_g_rounding_bound(*p) for p in _untagged(spec))
+    assert 2.8e-13 < worst < 2.9e-13 < spec.tolerance
+    for p in _untagged(spec):
+        with mpmath.workdps(50):
+            exact = [to_f64(v) for v in functions._mp_chi2_contingency_g(*p)]
+        errors = [
+            _relative_error(v, t) for v, t in zip(_careful_contingency_g(*p), exact, strict=True)
+        ]
+        assert max(errors) < 0.5 * spec.tolerance
+        assert exact[0] != 0 or errors == [0.0, 0.0]
 
 
 def test_contingency_tolerances_match_their_reasons_and_are_met_by_a_careful_method():
