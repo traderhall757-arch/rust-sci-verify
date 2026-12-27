@@ -2724,3 +2724,14 @@ Part 127 (Milestone 14) checked two leads of statrs, which are both faults, and 
 
 - **Effect on the scores:** none. No row stands for one of these functions, so the total stays 906.6. The held patch also fixes statrs `ranks` (089) since this part; the row `rankdata` (13.5) keeps its score, because the scores judge published crates. With it the patch would close 41 rows worth 361.5 once a release has it (40 and 348.0 before).
 - **What to use** until a release has the patch: the logarithm of statrs's `binomial` is no better (finding 153); xsf's `comb` and num-integer's `binomial` are right for whole numbers (finding 153).
+
+## Part 128: the nearest-neighbour density
+
+Part 128 (Milestone 14) fixed the statrs findings about hypothesis tests, gamma functions and density estimates in the held patch, and gave `knn_pdf` a dataset, which finding 241 named without one.
+
+| Dataset | SciPy's name | statrs 0.19.1 | SciPy fails |
+|---|---|---|---|
+| `knn_density` | none; scikit-learn's `NearestNeighbors` gives the counts | `knn_pdf` wrong at 35 of 51 (241) | none (the formula in NumPy) |
+
+- **Effect on the scores:** none. No row stands for `knn_pdf`, and the scores judge published crates, so the total stays 906.6.
+- **With the patch,** once a release has it: `gaussian_kde` (16.5) would fall to gap 1, which is 5.5, because the match is partial (statrs's bandwidth is a radius, SciPy's a width). The rows `gamma` and `gammaln` belong to libm, and no row stands for the hypothesis tests of this part, so nothing else moves.

@@ -88,11 +88,11 @@ impl<const ORDER: usize> crate::statistics::Accumulate for OnlineMoments<ORDER> 
 }
 
 /// An unevaluated sum `hi + lo` of two doubles.
-type Pair = (f64, f64);
+pub(crate) type Pair = (f64, f64);
 
 /// `a + b`, off by a few 2^-106 of the larger term.
 #[rustfmt::skip]
-fn add(a: Pair, b: Pair) -> Pair {
+pub(crate) fn add(a: Pair, b: Pair) -> Pair {
     let (hi, lo) = two_sum(a.0, b.0);
     two_sum(hi, lo + (a.1 + b.1))
 }
@@ -156,8 +156,7 @@ impl PowerSums {
     /// Takes the power of two that brings `d` to between 1 and 2 (within
     /// 2^-1000 to 2^1000, which leaves every deviation between 2^-74 and 2^25).
     fn rescale(&mut self, d: f64) {
-        let exponent = (d.to_bits() >> 52) & 0x7ff;
-        let scale = f64::from_bits((2046 - exponent.clamp(23, 2023)) << 52);
+        let scale = unit_scale(d);
         if self.scale != 0.0 {
             let ratio = scale / self.scale;
             let mut factor = 1.0;
@@ -172,6 +171,7 @@ impl PowerSums {
     /// With the sums `s1`, `s2`, `s3` the central moments are
     /// `m2 = (n s2 - s1^2) / n^2` and `m3 = (n^2 s3 - 3 n s1 s2 + 2 s1^3) / n^3`,
     /// and the skewness `m3 / m2^(3/2)` needs only the two numerators.
+    /// (`skewtest` takes its skewness from here since part 128.)
     fn skewness(&self, count: u64) -> f64 {
         let [s1, s2, s3] = self.sums;
         if count == 2 && s2.0 > 0.0 {
@@ -188,4 +188,11 @@ impl PowerSums {
         let third = add(mul(mul(n, n), s3), minus(mul(s1, inner)));
         third.0 / (second.0 * second.0.sqrt())
     }
+}
+
+/// The power of two that brings `d` to between 1 and 2, within 2^-1000 to 2^1000.
+#[rustfmt::skip]
+pub(crate) fn unit_scale(d: f64) -> f64 {
+    let exponent = (d.to_bits() >> 52) & 0x7ff;
+    f64::from_bits((2046 - exponent.clamp(23, 2023)) << 52)
 }

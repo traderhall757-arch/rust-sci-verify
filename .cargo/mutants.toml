@@ -315,12 +315,12 @@ exclude_re = [
   # as with 2^-970, and the guards never fire.
   # reason: equivalent, no input makes a guard fire and the start is the same.
   'crates/statrs-fix/src/function/gamma\.rs:272:34: replace / with (%|\*) in gamma_cf_sum$',
-  # ln_gamma_below_ten's boundaries z < 1.5 and the shift test t > 2.5 only
+  # ln_gamma_below_ten's boundaries z < 1.5 and shift_to_two's test t > 2.5 only
   # decide whether z = 1.5 or t = 2.5 itself takes the DLMF 5.7.3 series at
   # t - 2 = -0.5 or 0.5, both inside its range, so the result is the same to
   # an ulp (as in puruspe-fix's ln_gamma above).
   # reason: equivalent up to the last ulp at a single boundary value.
-  'crates/statrs-fix/src/function/gamma\.rs:(534:10: replace < with <=|543:13: replace > with >=) in ln_gamma_below_ten$',
+  'crates/statrs-fix/src/function/gamma\.rs:(534:10: replace < with <= in ln_gamma_below_ten|\d+:13: replace > with >= in shift_to_two)$',
   # gamma_tail_inv (patch 0005 as gamma_lr_inv, split out in 0006),
   # comparisons that differ only at equality:
   # `g > 0` (389, 399) after `g == 0` has returned; `|du| >= 16` (398:36)
@@ -848,4 +848,46 @@ exclude_re = [
   # early return too (140 pairs of r from 1e-300 to 1.7e308 and x up to 2^64 - 1).
   # reason: equivalent, the probability is 0 either way.
   'crates/statrs-fix/src/distribution/negative_binomial\.rs:38:70: replace \|\| with && in NegativeBinomial::pmf_split$',
+  # Patch section 16 (part 128). The gamma functions change their method at these
+  # arguments, and both methods hold there: the Taylor series at 2 at z = 1/2 and 3/2
+  # (as in ln_gamma_below_ten above).
+  # reason: equivalent up to the last ulp at a single boundary value.
+  'crates/statrs-fix/src/function/gamma\.rs:\d+:\d+: replace < with <= in gamma_below_ten$',
+  # -10 and -150 are poles, which the branch before has answered, and gamma(172)
+  # is infinite with and without the early return.
+  # reason: equivalent, the boundary value gives the same answer either way.
+  'crates/statrs-fix/src/function/gamma\.rs:\d+:\d+: replace > with >= in (gamma|ln_gamma)$',
+  # reason: equivalent up to the last digit, at z = 30 both forms of the tail hold.
+  'crates/statrs-fix/src/distribution/normal\.rs:\d+:\d+: replace > with >= in ln_tail$',
+  # reason: equivalent up to the last digit, ln(1/2) and ln_1p(-1/2) at p = q = 1/2.
+  'crates/statrs-fix/src/distribution/internal\.rs:\d+:\d+: replace < with <= in ln_of_smaller$',
+  # reason: equivalent, ln_sf(0) is 0 or -0.
+  'crates/statrs-fix/src/distribution/exponential\.rs:\d+:\d+: replace < with <= in <impl ContinuousCDF<f64, f64> for Exp>::ln_sf$',
+  # Below 0.0016 every term of the series is 0, so the p-value is 1 with and without
+  # the early return, which is needed for a distance of 0 only.
+  # reason: equivalent, the p-value is 1 either way.
+  'crates/statrs-fix/src/stats_tests/ks_test\.rs:68:15: replace < with <= in onesample_kolmogorov_twosided_pvalue$',
+  # two_sided_pvalue has returned already where the observed count is the mode.
+  # In the bisection the two differ where a probability equals the limit exactly.
+  # reason: equivalent, the values that would tell them apart do not get there.
+  'crates/statrs-fix/src/stats_tests/fisher\.rs:(25|33|36):\d+: replace (< with <=|> with >=) in two_sided_pvalue$',
+  # Without these branches the bisection looks for the end on the side of the observed
+  # count, which is the count itself; they save the search.
+  # reason: equivalent, the same end of the support, only slower.
+  'crates/statrs-fix/src/stats_tests/fisher\.rs:(25|33):\d+: replace (<|>) with == in two_sided_pvalue$',
+  # The term with n - j = n d is a probability of 0 to the power n - j.
+  # reason: equivalent, the term is 0.
+  'crates/statrs-fix/src/stats_tests/ks_test\.rs:50:17: replace > with >= in onesample_birnbaum_tingey_onesided_pvalue$',
+  # reason: equivalent, the sign is 1 or -1.
+  'crates/statrs-fix/src/stats_tests/ks_test\.rs:86:16: replace \*= with /= in onesample_kolmogorov_twosided_pvalue$',
+  # The rates of the steps to any point and of the rest after it add up to n, so
+  # e^rate for e^-rate changes every way by the factor e^(2 n), and the division by the
+  # probability of n values at the rate n takes it out again (n is below 170).
+  # reason: equivalent up to the last digits.
+  'crates/statrs-fix/src/stats_tests/ks_test\.rs:105:25: delete - in onesample_durbin_twosided_pvalue$',
+  # reason: equivalent, a list that is longer than the part of it that is read.
+  'crates/statrs-fix/src/stats_tests/ks_test\.rs:143:56: replace - with \+ in onesample_durbin_twosided_pvalue$',
+  # A product divided by 0 is infinite too, so the test for empty cells changes nothing.
+  # reason: equivalent, the odds ratio is infinite either way.
+  'crates/statrs-fix/src/stats_tests/fisher\.rs:\d+:\d+: replace (> with >=|&& with \|\|) in fishers_exact_with_odds_ratio$',
 ]

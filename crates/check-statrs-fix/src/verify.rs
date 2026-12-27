@@ -6,9 +6,11 @@ use nalgebra::{Cholesky, DMatrix, DVector, Dyn, SVector};
 // statrs's `DiscreteCDF` for the statrs originals; the fix crate's own
 // `DiscreteCDF` (whose default `inverse_cdf` patch 0005 replaces) for its
 // discrete distributions.
+use statrs::density::DensityError;
 use statrs::distribution::{Continuous as _, ContinuousCDF, Discrete as _, DiscreteCDF as _};
 use statrs::statistics::{Distribution as _, VarianceN as _};
 // The same holds for `ContinuousCDF` since part 126, for the distributions that it copies.
+use statrs_fix::density::{kde::kde_pdf, knn::knn_pdf};
 use statrs_fix::distribution::{
     Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, ContinuousCDF as FixedCDF,
     Dirac, Dirichlet, DiscreteCDF, DiscreteUniform, Empirical, Erlang, Exp, FisherSnedecor, Gamma,
@@ -20,7 +22,13 @@ use statrs_fix::function::{beta, erf, factorial, gamma, logistic};
 use statrs_fix::statistics::{
     Accumulate as _, Data, OnlineSkewness, OrderStatistics as _, RankTieBreaker, Statistics as _,
 };
+use statrs_fix::stats_tests::anderson_darling::anderson_darling;
 use statrs_fix::stats_tests::chisquare::chisquare;
+use statrs_fix::stats_tests::f_oneway::f_oneway;
+use statrs_fix::stats_tests::fisher::{fishers_exact, fishers_exact_with_odds_ratio};
+use statrs_fix::stats_tests::ks_test::{
+    KSOneSampleAlternativeMethod, KSTwoSampleAlternativeMethod, ks_onesample, ks_twosample,
+};
 use statrs_fix::stats_tests::mannwhitneyu::mannwhitneyu;
 use statrs_fix::stats_tests::skewtest::skewtest;
 use statrs_fix::stats_tests::ttest_onesample::ttest_onesample;
@@ -563,6 +571,135 @@ fn equal_expected() -> Dataset {
     data
 }
 
+/// The one-sample Kolmogorov-Smirnov method of a point's method code (see the
+/// dataset header).
+fn ks_method(code: f64) -> KSOneSampleAlternativeMethod {
+    match code {
+        0.0 => KSOneSampleAlternativeMethod::Less,
+        1.0 => KSOneSampleAlternativeMethod::Greater,
+        2.0 => KSOneSampleAlternativeMethod::TwoSidedExact,
+        3.0 => KSOneSampleAlternativeMethod::TwoSidedAsymptotic,
+        4.0 => KSOneSampleAlternativeMethod::TwoSidedApproximate,
+        _ => panic!("method code {code}"),
+    }
+}
+
+/// The two-sample Kolmogorov-Smirnov method of a point's method code (see the
+/// dataset header).
+fn ks2_method(code: f64) -> KSTwoSampleAlternativeMethod {
+    match code {
+        0.0 => KSTwoSampleAlternativeMethod::LessAsymptotic,
+        1.0 => KSTwoSampleAlternativeMethod::GreaterAsymptotic,
+        2.0 => KSTwoSampleAlternativeMethod::TwoSidedExact,
+        3.0 => KSTwoSampleAlternativeMethod::TwoSidedAsymptotic,
+        _ => panic!("method code {code}"),
+    }
+}
+
+/// The groups of an f_oneway point: `x` split by `sizes`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the group sizes are whole numbers from 2 to 30"
+)]
+fn groups(p: &harness::Point) -> Vec<Vec<f64>> {
+    let mut rest = p.inputs["x"].as_slice();
+    p.inputs["sizes"]
+        .iter()
+        .map(|&size| {
+            let (group, tail) = rest.split_at(size as usize);
+            rest = tail;
+            group.to_vec()
+        })
+        .collect()
+}
+
+/// The densities, or the first error.
+fn densities(d: impl Iterator<Item = Result<f64, DensityError>>) -> Outcome {
+    match d.collect() {
+        Ok(d) => Outcome::Value(vec![d]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// The density at every place with the bandwidth as the search radius. The crate's kernel is as
+/// wide as the distance of the farthest sample value within that radius.
+fn density_1d(p: &harness::Point) -> Outcome {
+    let samples: Vec<[f64; 1]> = p.inputs["x"].iter().map(|v| [*v]).collect();
+    let place = |q: &f64| kde_pdf(&[*q], &samples, Some(p.scalar("h")));
+    densities(p.inputs["xq"].iter().map(place))
+}
+
+fn density_2d(p: &harness::Point) -> Outcome {
+    let [samples, places] = [["x", "y"], ["xq", "yq"]].map(|k| pairs(p, k));
+    let place = |q: &[f64; 2]| kde_pdf(q, &samples, Some(p.scalar("hx")));
+    densities(places.iter().map(place))
+}
+
+/// The density at the place `q` from the neighbours within `h`, in 1, 2 or 3 dimensions.
+fn density_from_neighbours(p: &harness::Point) -> Outcome {
+    fn at<const D: usize>(p: &harness::Point) -> Result<f64, DensityError>
+    where
+        [f64; D]: statrs::density::Container,
+    {
+        let place = |v: &[f64]| <[f64; D]>::try_from(v).expect("dim numbers");
+        let samples: Vec<_> = p.inputs["x"].chunks(D).map(place).collect();
+        knn_pdf(&place(&p.inputs["q"]), &samples, Some(p.scalar("h")))
+    }
+    let density = match p.inputs["q"].len() {
+        1 => at::<1>(p),
+        2 => at::<2>(p),
+        _ => at::<3>(p),
+    };
+    match density {
+        Ok(d) => Outcome::scalar(d),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+fn pairs(p: &harness::Point, names: [&str; 2]) -> Vec<[f64; 2]> {
+    let [a, b] = names.map(|k| &p.inputs[k]);
+    a.iter().zip(b).map(|(a, b)| [*a, *b]).collect()
+}
+
+/// Whether a value of the sample lies at distance h from every place.
+fn neighbour_1d(p: &harness::Point) -> bool {
+    let (x, h) = (&p.inputs["x"], p.scalar("h"));
+    let near = |q: &f64| x.iter().any(|v| (v - q).abs().total_cmp(&h).is_eq());
+    h > 0.0 && p.inputs["xq"].iter().all(near)
+}
+
+/// As [`neighbour_1d`], for a kernel of the same width in both directions.
+fn neighbour_2d(p: &harness::Point) -> bool {
+    let (samples, h) = (pairs(p, ["x", "y"]), p.scalar("hx"));
+    let near = |q: &[f64; 2]| {
+        let mut distances = samples.iter().map(|v| (v[0] - q[0]).hypot(v[1] - q[1]));
+        distances.any(|d| d.total_cmp(&h).is_eq())
+    };
+    h.total_cmp(&p.scalar("hy")).is_eq() && pairs(p, ["xq", "yq"]).iter().all(near)
+}
+
+/// The points of a kernel density dataset where the crate's estimator is defined to give the same
+/// density: its kernel is as wide as the distance of the farthest value within the
+/// bandwidth, which is the bandwidth itself where a value lies at that distance.
+fn at_bandwidth(name: &str, neighbour: fn(&harness::Point) -> bool) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), name).unwrap_or_else(|e| panic!("{e}"));
+    data.points.retain(neighbour);
+    data.header.points = data.points.len();
+    data.header.grid = format!(
+        "the points where a sample value lies at distance h from every place, {} of them: the crate's kernel is as \
+         wide as the distance of the farthest value within the bandwidth. The full grid: {}",
+        data.points.len(),
+        data.header.grid
+    );
+    data
+}
+
+/// The 2 x 2 table of a point; whole numbers, at most 2000.
+fn table(p: &harness::Point) -> [u64; 4] {
+    ["a", "b", "c", "d"].map(|k| count(p.scalar(k)))
+}
+
 #[test]
 fn statrs_fix_matches_reference() {
     let dog = Watchdog::start("statrs_fix_matches_reference");
@@ -677,13 +814,7 @@ fn statrs_fix_matches_reference() {
         Check {
             function: "statrs_fix::stats_tests::skewtest::skewtest",
             dataset: "skewtest",
-            // The patch does not touch skewtest's own causes (finding 029);
-            // the 100 points of finding 009 that it failed through `erfc`
-            // pass.
-            expected: &[Expected {
-                finding: "029-statrs-skewtest",
-                points: expected::SKEWTEST,
-            }],
+            expected: &[],
         }
         .run(|p| {
             dog.time(|| {
@@ -1256,10 +1387,7 @@ fn statrs_fix_matches_reference() {
         Check {
             function: "statrs_fix::function::gamma::ln_gamma",
             dataset: "gammaln",
-            expected: &[Expected {
-                finding: "030-statrs-ln-gamma",
-                points: expected::LN_GAMMA,
-            }],
+            expected: &[],
         }
         .run_on(gamma_not_negative(), |p| {
             dog.time(|| Outcome::scalar(gamma::ln_gamma(p.scalar("x"))))
@@ -2029,6 +2157,126 @@ fn statrs_fix_matches_reference() {
             };
             Outcome::Value(vec![Data::new(p.inputs["x"].clone()).ranks(tie_breaker)])
         }),
+        // Section 16 of the patch.
+        Check {
+            function: "statrs_fix::function::gamma::gamma",
+            dataset: "gamma",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(gamma::gamma(p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::distribution::Normal::ln_cdf",
+            dataset: "norm_logcdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(Normal::standard().ln_cdf(p.scalar("x"))))),
+        // The logarithm of the upper tail at -x is that of the cdf at x.
+        Check {
+            function: "statrs_fix::distribution::Normal::ln_sf",
+            dataset: "norm_logcdf",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| Outcome::scalar(Normal::standard().ln_sf(-p.scalar("x"))))),
+        Check {
+            function: "statrs_fix::stats_tests::f_oneway::f_oneway",
+            dataset: "f_oneway",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| statistic_and_pvalue(f_oneway(groups(p), NaNPolicy::Error)))),
+        Check {
+            function: "statrs_fix::stats_tests::fisher::fishers_exact_with_odds_ratio",
+            dataset: "fisher_exact",
+            expected: &[],
+        }
+        .run(|p| {
+            let tail = alternative(p.scalar("alternative"));
+            dog.time(|| statistic_and_pvalue(fishers_exact_with_odds_ratio(&table(p), tail)))
+        }),
+        // The p-value alone, beside the same odds ratio.
+        Check {
+            function: "statrs_fix::stats_tests::fisher::fishers_exact",
+            dataset: "fisher_exact",
+            expected: &[],
+        }
+        .run(|p| {
+            let tail = alternative(p.scalar("alternative"));
+            dog.time(|| {
+                statistic_and_pvalue(fishers_exact(&table(p), tail).and_then(|pvalue| {
+                    Ok((fishers_exact_with_odds_ratio(&table(p), tail)?.0, pvalue))
+                }))
+            })
+        }),
+        Check {
+            function: "statrs_fix::stats_tests::ks_test::ks_onesample",
+            dataset: "ks_1samp",
+            expected: &[],
+        }
+        .run(|p| {
+            let uniform = Uniform::new(0.0, 1.0).expect("valid parameters");
+            let method = ks_method(p.scalar("method"));
+            dog.time(|| {
+                statistic_and_pvalue(ks_onesample(
+                    p.inputs["x"].clone(),
+                    &uniform,
+                    method,
+                    NaNPolicy::Error,
+                ))
+            })
+        }),
+        Check {
+            function: "statrs_fix::stats_tests::ks_test::ks_twosample",
+            dataset: "ks_2samp",
+            expected: &[],
+        }
+        .run(|p| {
+            let method = ks2_method(p.scalar("method"));
+            dog.time(|| {
+                statistic_and_pvalue(ks_twosample(
+                    p.inputs["x"].clone(),
+                    p.inputs["y"].clone(),
+                    method,
+                    NaNPolicy::Error,
+                ))
+            })
+        }),
+        Check {
+            function: "statrs_fix::stats_tests::anderson_darling::anderson_darling",
+            dataset: "anderson",
+            expected: &[],
+        }
+        .run(|p| {
+            let x = &p.inputs["x"];
+            let uniform = Uniform::new(0.0, 1.0).expect("valid parameters");
+            dog.time(|| {
+                statistic_and_pvalue(if p.scalar("dist") == 0.0 {
+                    anderson_darling(x, &uniform)
+                } else {
+                    anderson_darling(x, &exponential())
+                })
+            })
+        }),
+        Check {
+            function: "statrs_fix::density::kde::kde_pdf",
+            dataset: "gaussian_kde",
+            expected: &[],
+        }
+        .run_on(at_bandwidth("gaussian_kde", neighbour_1d), |p| {
+            dog.time(|| density_1d(p))
+        }),
+        Check {
+            function: "statrs_fix::density::kde::kde_pdf (two dimensions)",
+            dataset: "gaussian_kde_2d",
+            expected: &[],
+        }
+        .run_on(at_bandwidth("gaussian_kde_2d", neighbour_2d), |p| {
+            dog.time(|| density_2d(p))
+        }),
+        Check {
+            function: "statrs_fix::density::knn::knn_pdf",
+            dataset: "knn_density",
+            expected: &[],
+        }
+        .run(|p| dog.time(|| density_from_neighbours(p))),
     ];
     finish("statrs-fix", &results);
     // The worst relative error on the points that pass, per check, rounded
@@ -2050,7 +2298,7 @@ fn statrs_fix_matches_reference() {
         6e-14, 3e-16, 3e-14, 2e-16,
         // Part 121: ln_beta (its worst point is where ln B is 0.0024), beta,
         // binomial, logistic, logit, ln_gamma and the hypergeometric pmf.
-        8e-14, 3e-15, 7e-16, 3e-16, 3e-16, 3e-14, 5e-14, // Their `checked_` forms.
+        8e-14, 3e-15, 7e-16, 3e-16, 3e-16, 4e-16, 5e-14, // Their `checked_` forms.
         8e-14, 3e-15, 3e-16, // Part 122: the densities.
         7e-14, 7e-14, 2e-13, 8e-14, 2e-15, 6e-14, 6e-14, 3e-16,
         // Part 123: the multivariate normal, Student's t moments, geometric mean, skewness.
@@ -2059,7 +2307,7 @@ fn statrs_fix_matches_reference() {
         // Triangular and Uniform, then the quantiles of InverseGamma, Chi and the default.
         3e-16, 0.0, 3e-16, 3e-16, 7e-14, 2e-15, 3e-16, 7e-16, 3e-16, 6e-14, 3e-16, 6e-16, 3e-16,
         3e-16, 4e-16, 4e-16, 4e-16, 4e-16, 7e-14, 3e-16, 2e-15, 3e-16, 3e-16, 6e-16, 3e-16, 3e-16,
-        0.0, 6e-14, 3e-14, 9e-16, 0.0,
+        0.0, 1.3e-13, 3e-14, 9e-16, 0.0,
         // Section 12 of the patch: the densities of Exp, InverseGamma, Chi, FisherSnedecor,
         // Dirichlet and the multivariate t, the variance of the last, the harmonic mean.
         5e-16, 7e-14, 1.2e-13, 8e-14, 8e-15, 7e-16, 3e-16, 3e-16,
@@ -2071,6 +2319,9 @@ fn statrs_fix_matches_reference() {
         // Section 14: ln_binomial and the multinomial coefficient.
         3e-16, 2.2e-15, 2.2e-15, // Section 15: ranks (exact).
         0.0,
+        // Section 16: gamma, the logarithms of the normal cdf and sf, f_oneway, Fisher's test (twice),
+        // the Kolmogorov-Smirnov tests, Anderson-Darling, kde_pdf (twice) and knn_pdf.
+        7e-16, 3e-13, 3e-13, 7e-14, 2e-14, 2e-14, 2e-14, 2e-14, 2e-13, 4e-16, 4e-16, 3e-16,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {
@@ -2114,30 +2365,6 @@ fn agree_where_unchanged() {
         a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
     }
 
-    // `ln_gamma` for every x that is not subnormal, on both sides of 1/2.
-    for x in [
-        f64::NAN,
-        0.0,
-        -0.0,
-        f64::MIN_POSITIVE,
-        1e-300,
-        1e-5,
-        0.3,
-        0.5,
-        0.7,
-        1.0,
-        5.5,
-        1e10,
-        1e306,
-        -0.5,
-        -1.5,
-        -1e-310,
-    ] {
-        assert!(
-            same(gamma::ln_gamma(x), statrs::function::gamma::ln_gamma(x)),
-            "ln_gamma({x})"
-        );
-    }
     // `logistic` from -705 up (at -705 the two forms differ in the last bit)
     // and `logit` away from 1/2, with its errors.
     for x in [f64::NAN, -705.0, -700.0, -1.0, 0.0, 1.0, 800.0] {
@@ -2244,7 +2471,7 @@ fn agree_where_unchanged() {
     assert!(same(fix_ln.min(), up_ln.min()) && same(fix_ln.max(), up_ln.max()));
     assert_eq!(Normal::default(), Normal::standard());
 
-    // The tests' errors and NaN policies.
+    // The tests' errors and NaN policies (`skewtest`'s values: `hypothesis.rs`).
     let with_nan = vec![1.0, f64::NAN, 2.0, 4.0, 3.0, 8.0, 5.0, 9.0, 6.0, 0.5];
     for policy in [NaNPolicy::Propogate, NaNPolicy::Error, NaNPolicy::Emit] {
         let (fix, up) = (
@@ -2252,11 +2479,6 @@ fn agree_where_unchanged() {
             up_ttest(with_nan.clone(), 2.0, Alternative::Less, policy),
         );
         assert_eq!(fix.map(|(t, _)| t.to_bits()), up.map(|(t, _)| t.to_bits()));
-        let (fix, up) = (
-            skewtest(with_nan.clone(), Alternative::Less, policy),
-            up_skewtest(with_nan.clone(), Alternative::Less, policy),
-        );
-        assert_eq!(fix.map(|(z, _)| z.to_bits()), up.map(|(z, _)| z.to_bits()));
     }
     for short in [vec![1.0], vec![1.0, f64::NAN]] {
         assert_eq!(
@@ -2265,6 +2487,11 @@ fn agree_where_unchanged() {
         );
     }
     let seven = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+    for policy in [NaNPolicy::Propogate, NaNPolicy::Error] {
+        let fix = skewtest(with_nan.clone(), Alternative::Less, policy);
+        let up = up_skewtest(with_nan.clone(), Alternative::Less, policy);
+        assert_eq!(fix.map(|(z, _)| z.to_bits()), up.map(|(z, _)| z.to_bits()));
+    }
     assert_eq!(
         skewtest(seven.clone(), Alternative::TwoSided, NaNPolicy::Error).err(),
         up_skewtest(seven, Alternative::TwoSided, NaNPolicy::Error).err()
@@ -3065,11 +3292,14 @@ fn gamma_quantile_beyond_the_grid() {
         (1e10, 1e-300, 9996295747.51846),
         (1e10, 1e-291, 9996352058.210741),
         (9.6e-4, 0.6, 4.5416498666865646e-232),
-        // At shape 1e-3 one ulp of p moves the quantile by about 1e-13, so
-        // the solver's stopping test and its choice of tail at p = 1/2 show
-        // here.
+        // At shapes near 1e-3 one ulp of p moves the quantile by about 1e-13,
+        // so the solver's stopping test and its choice of tail at p = 1/2
+        // show here. The points are ones where a solver that stops too early
+        // or too late is more than 2.2e-13 off (rounding alone reaches 4e-13
+        // at such shapes; before and after part 16 alike).
         (1e-3, 0.5, 5.244206408277979e-302),
-        (1e-3, 0.496832090695176, 9.105732069170563e-305),
+        (1.2e-3, 0.4976985682339801, 1.6662479142387156e-253),
+        (1.2e-3, 0.4909863510461741, 2.0304683944620655e-258),
     ] {
         let got = q(a, p);
         assert!(

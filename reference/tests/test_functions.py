@@ -13181,6 +13181,32 @@ def test_gaussian_kde_has_mass_one_and_the_samples_mean():
         )
 
 
+def test_knn_density_matches_volumes_and_a_double_evaluation():
+    spec = functions.KNN_DENSITY
+    worst, at_h, inside = 0.0, 0, 0
+    assert len(spec.grid()) == 51
+    for x, dim, h, q in spec.grid():
+        d = int(dim)
+        with mpmath.workdps(60):
+            got = functions._mp_knn_density(mp(*x), mpmath.mpf(dim), mpmath.mpf(h), mp(*q))
+        # Counted again in doubles, which hold every square exactly.
+        rows = [x[i : i + d] for i in range(0, len(x), d)]
+        squares = [sum((a - b) ** 2 for a, b in zip(row, q, strict=True)) for row in rows]
+        near = sorted(s for s in squares if s <= h * h)
+        at_h += near[-1] == h * h
+        inside += len(near) < len(rows)
+        # The length 2 r, the area pi r^2 or the volume 4 pi r^3 / 3 of the ball.
+        with mpmath.workdps(60):
+            r = mpmath.sqrt(mpmath.mpf(near[-1]))
+            ball = {1: 2 * r, 2: mpmath.pi * r**2, 3: 4 * mpmath.pi * r**3 / 3}[d]
+            assert close(got, len(near) / (len(rows) * ball)), (d, h, len(rows))
+        r = math.sqrt(near[-1])
+        double = len(near) / len(rows) * (math.gamma(d / 2 + 1) / (math.pi ** (d / 2) * r**d))
+        worst = max(worst, _relative_error(double, to_f64(got)))
+    assert at_h == 3 and inside == 26
+    assert worst < 2e-15
+
+
 def test_gaussian_kde_2d_matches_products_and_sums_to_one():
     for x, y, hx, hy, xq, yq in functions._gaussian_kde_2d_grid():
         with mpmath.workdps(60):

@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`density::kde::kde_pdf`, `density::knn::knn_pdf`; feature `kde`)
 - **Severity:** high (silently wrong: the density for another bandwidth)
-- **Status:** approved (Claude, checklist complete, 2026-12-24)
+- **Status:** approved (Claude, checklist complete, 2026-12-24). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 128, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** every call with a bandwidth other than 1. The crate documents it as "a fixed search radius", but takes the values up to a distance of sqrt(bandwidth): too many below 1, too few above. The result differs whenever a value lies between the two distances. Without a bandwidth
   (the number of neighbours by Orava's formula) nothing is affected.
 
@@ -51,3 +51,12 @@ With 4 the crate gives the right answer for a radius of 2.
 - Part 63 passed `kde_pdf` because its cases were compared with the formula as the crate computes it. `knn_pdf` has no row in the gap map; it is named here because the line is the same.
 - Gap-map row `scipy.stats.gaussian_kde` (statrs is its matched crate, a partial match).
 - No patch is written here; the held statrs patch (`fixes/statrs/`) does not cover this file. Nothing was sent to the crate's authors.
+
+## Fix
+
+Part 128 (2026-12-26), part 16 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The tree gets the square of the bandwidth, with the sign of the bandwidth, so that a negative one still finds nothing. No signature changes.
+
+- **On the data:** the points of `gaussian_kde` and `gaussian_kde_2d` with h = 2 pass (worst 3.9e-16), and so do all 51 of the new dataset `knn_density` (part 128: `knn_pdf` in 1, 2 and 3 dimensions), 35 of which statrs 0.19.1 gets wrong. Their list is `KNN` in `crates/check-statrs/src/expected.rs`.
+- **Off the grid** (scratch scan, not committed, rule 6; seed 12810): 1,000 samples of 5 to 60 values with a bandwidth from 0.05 to 4. Neither function fails; statrs 0.19.1 is wrong at 855.
+- **What users notice:** other densities for every bandwidth but 1. Code that passed the square of its radius to work around the fault has to pass the radius.
+- **Speed:** the same.

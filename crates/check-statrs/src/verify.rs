@@ -7,6 +7,7 @@ use crate::expected;
 mod properties;
 use statrs::density::DensityError;
 use statrs::density::kde::kde_pdf;
+use statrs::density::knn::knn_pdf;
 use statrs::distribution::{
     Bernoulli, Beta, Binomial, Categorical, Cauchy, Chi, ChiSquared, Continuous, ContinuousCDF,
     Dirac, Dirichlet, Discrete, DiscreteCDF, DiscreteUniform, Empirical, Erlang, Exp,
@@ -570,6 +571,27 @@ fn density_2d(p: &harness::Point) -> Outcome {
     let [samples, places] = [["x", "y"], ["xq", "yq"]].map(|k| pairs(p, k));
     let place = |q: &[f64; 2]| kde_pdf(q, &samples, Some(p.scalar("hx")));
     densities(places.iter().map(place))
+}
+
+/// The density at the place `q` from the neighbours within `h`, in 1, 2 or 3 dimensions.
+fn density_from_neighbours(p: &harness::Point) -> Outcome {
+    fn at<const D: usize>(p: &harness::Point) -> Result<f64, DensityError>
+    where
+        [f64; D]: statrs::density::Container,
+    {
+        let place = |v: &[f64]| <[f64; D]>::try_from(v).expect("dim numbers");
+        let samples: Vec<_> = p.inputs["x"].chunks(D).map(place).collect();
+        knn_pdf(&place(&p.inputs["q"]), &samples, Some(p.scalar("h")))
+    }
+    let density = match p.inputs["q"].len() {
+        1 => at::<1>(p),
+        2 => at::<2>(p),
+        _ => at::<3>(p),
+    };
+    match density {
+        Ok(d) => Outcome::scalar(d),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
 }
 
 fn pairs(p: &harness::Point, names: [&str; 2]) -> Vec<[f64; 2]> {
@@ -2178,6 +2200,15 @@ fn statrs_matches_reference() {
             }],
         }
         .run_on(at_bandwidth("gaussian_kde_2d", neighbour_2d), density_2d),
+        Check {
+            function: "statrs::density::knn::knn_pdf",
+            dataset: "knn_density",
+            expected: &[Expected {
+                finding: "241-statrs-kde-bandwidth",
+                points: expected::KNN,
+            }],
+        }
+        .run(density_from_neighbours),
         Check {
             function: "statrs::statistics::OrderStatistics::ranks",
             dataset: "rankdata",

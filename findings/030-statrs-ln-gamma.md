@@ -4,7 +4,7 @@
 - **Severity:** high (silently wrong answers: `ln_gamma(-2.0)` is 36.4 instead
   of +inf, `ln_gamma(1.0)` is -4.4e-16 instead of 0, and
   `ln_gamma(0.999999999999999)` is 0 instead of 5.8e-16)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 128, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 39 of the 885 points of `reference/data/gammaln.jsonl`
   (tolerance 2e-13) where Gamma(x) > 0 or x is a pole. The exact list is
   `LN_GAMMA` in `crates/check-statrs/src/expected.rs`, the report is
@@ -128,3 +128,12 @@ The poles and the values next to 1 and 2 matter in practice: ln Gamma(1) =
 0). statrs's distributions call `ln_gamma` in 17 places (`Gamma`, `Beta`,
 `StudentsT`, `Chi`, `InverseGamma`, `Dirichlet` and others), mostly for
 densities and entropies.
+
+## Fix
+
+Part 128 (2026-12-26), part 16 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). Stirling's series (DLMF 5.11.1) from 10 on, the Taylor series at 2 with the recurrence down to 0, which is exactly 0 at 1 and 2, and for negative x the logarithm of the patched `gamma`, or the reflection formula where that is below the range of a double (x < -150). The poles are found by comparing x with its floor. No signature changes, and NaN is still the answer where the gamma function is negative.
+
+- **On the data:** all 39 points pass, worst 3.4e-16.
+- **Off the grid** (scratch scan, not committed, rule 6; seed 12802): 20,000 arguments, a quarter of them next to 1 and 2 and a third next to or at a pole. None fails, and those above 0 are within 1e-15; statrs 0.19.1 fails at 7,671.
+- **What else moves:** the quantiles of `Gamma`, `ChiSquared`, `Erlang`, `InverseGamma` and `Chi` start their search from `ln_gamma`, so their last digits change. For shapes near 0.001 to 0.01 rounding alone is worth up to 4e-13 in a quantile, before and after: on 1,500 random quantiles (seed 12820) the mean error is 1.1e-14 where it was 1.2e-14, the worst 3.6e-13 where it was 4.9e-13. On the grid the worst `InverseGamma` quantile is 1.2e-13 off (4.4e-14 before; tolerance 2e-13).
+- **Speed:** 13 to 38 ns a call instead of 15 to 24, and about 100 instead of 23 for a negative argument.

@@ -150,7 +150,8 @@ pub trait DiscreteCDF<K: Sized + Num + Ord + Clone + NumAssignOps, T: Float>:
 
 /// statrs's `ContinuousCDF` trait (`statrs::distribution::ContinuousCDF`), with the
 /// default `inverse_cdf` and `try_inverse_cdf` of part 11: a search in the logarithm
-/// of `x` that reaches quantiles of any size, and an error for a `p` outside [0, 1].
+/// of `x` that reaches quantiles of any size, and an error for a `p` outside [0, 1]; and the
+/// `ln_cdf` and `ln_sf` of part 16 (finding 055).
 #[rustfmt::skip]
 pub trait ContinuousCDF<K: Float, T: Float>: Min<K> + Max<K> {
     /// The cumulative distribution function at `x`.
@@ -159,6 +160,16 @@ pub trait ContinuousCDF<K: Float, T: Float>: Min<K> + Max<K> {
     /// The survival function at `x`.
     fn sf(&self, x: K) -> T {
         T::one() - self.cdf(x)
+    }
+
+    /// The logarithm of the cdf, from the smaller of the cdf and the survival function.
+    fn ln_cdf(&self, x: K) -> T {
+        internal::ln_of_smaller(self.cdf(x), self.sf(x))
+    }
+
+    /// The logarithm of the survival function, from the smaller of the two.
+    fn ln_sf(&self, x: K) -> T {
+        internal::ln_of_smaller(self.sf(x), self.cdf(x))
     }
 
     /// The smallest `x` with `cdf(x) >= p`; panics unless `p` is in [0, 1].

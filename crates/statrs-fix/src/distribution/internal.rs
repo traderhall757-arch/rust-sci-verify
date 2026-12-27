@@ -585,3 +585,9 @@ pub(crate) fn unbounded_quantile<D: DiscreteCDF<u64, f64>>(
         Ok(k)
     }
 }
+
+/// `ln p` for a probability `p` and its complement `q`, from the smaller one.
+#[rustfmt::skip]
+pub(crate) fn ln_of_smaller<T: Float>(p: T, q: T) -> T {
+    if q < p { (-q).ln_1p() } else { p.ln() }
+}

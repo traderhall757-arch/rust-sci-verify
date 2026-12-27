@@ -4,7 +4,7 @@
 - **Severity:** high (silently wrong answers: for two groups of three values
   near 1e5 with spread 0.1 the statistic is 0.80014 instead of 0.80000, and
   a p-value of 8.6e-15 is 0.28% off; p-values below about 1e-16 are 0)
-- **Status:** approved (Claude, checklist complete, 2026-10-15)
+- **Status:** approved (Claude, checklist complete, 2026-10-15). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 128, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 34 of 48 points of `reference/data/f_oneway.jsonl`
   (tolerance 5e-12, for the statistic and the p-value). The exact list is
   `F_ONEWAY` in `crates/check-statrs/src/expected.rs`, the report is
@@ -106,3 +106,11 @@ Even moderately offset data are affected: values around 1000 with a spread
 of 0.1 (the first row) lose half the digits of F. SciPy subtracts the
 overall mean before forming the sums of squares, which removes the offset
 part of cause 1.
+
+## Fix
+
+Part 128 (2026-12-26), part 16 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The sums of squares are sums of squared deviations now: the values are scaled by a power of two and summed in two doubles, so that neither a large offset nor the unit costs digits. The p-value is the survival function of the F distribution. No signature changes, and the errors are the same.
+
+- **On the data:** all 34 points pass, worst 6.3e-14.
+- **Off the grid** (scratch scan, not committed, rule 6; seed 12803): 1,000 analyses of 2 to 6 groups with offsets up to 1e8 and units from 1e-250 to 1e250. None fails; statrs 0.19.1 fails at 614.
+- **Speed:** 3.9 us instead of 1.1 for two groups of 100 values.
