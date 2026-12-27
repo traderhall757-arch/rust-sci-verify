@@ -961,4 +961,10 @@ exclude_re = [
   # A finer step for the same integral.
   # reason: equivalent, only slower.
   'crates/scirs2-stats-fix/src/tests/studentized_range\.rs:75:27: replace \+ with \* in upper_tail$',
+  # The sum changes its sign, and only its square is used.
+  # reason: equivalent, the square does not depend on the sign.
+  'crates/scirs2-stats-fix/src/tests/anova\.rs:66:19: replace \+ with - in one_way_anova$',
+  # Only how far the sum may run: it stops at the first negligible term, long before.
+  # reason: equivalent, a longer limit that is not reached.
+  'crates/scirs2-stats-fix/src/tests/studentized_range\.rs:78:41: replace \* with / in upper_tail$',
 ]

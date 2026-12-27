@@ -234,6 +234,11 @@ fn chi_square_tails_match_reference_values() {
         }
     }
     let dist = ChiSquare::new(3.0, 0.0, 1.0).expect("a distribution");
+    let moved = ChiSquare::new(3.0, 1.0, 2.0).expect("a distribution");
+    for x in [0.5, 3.0, 9.0] {
+        let y = 1.0 + 2.0 * x;
+        assert_eq!((moved.cdf(y), moved.sf(y)), (dist.cdf(x), dist.sf(x)));
+    }
     let ends = [f64::NEG_INFINITY, -1.0, 0.0, f64::INFINITY];
     assert_eq!(ends.map(|x| dist.cdf(x)), [0.0, 0.0, 0.0, 1.0]);
     assert_eq!(ends.map(|x| dist.sf(x)), [1.0, 1.0, 1.0, 0.0]);
@@ -395,6 +400,11 @@ fn mann_whitney_u_matches_reference_values() {
             let result = mann_whitney_u(&x.view(), &y.view(), alternative, true);
             assert_pvalue(result, (6.0, p));
         }
+    }
+    // The smaller U for both sides, the first sample's for one side
+    for (alternative, u) in [("less", 30.0), ("greater", 30.0), ("two-sided", 6.0)] {
+        let result = mann_whitney_u(&y.view(), &x.view(), alternative, true);
+        assert_eq!(result.expect("a result").statistic, u);
     }
     // U is at its expected value.
     let (x, y) = (array![1.0, 4.0], array![2.0, 3.0]);
@@ -760,6 +770,8 @@ fn refusals_name_the_reason() {
             assert!(text.contains("cannot be empty"), "{text}");
         }
     }
+    let text = reason(wilcoxon(&two, &two, "zsplit", false));
+    assert!(text.contains("not implemented"), "{text}");
     let text = reason(one_way_anova(&[&two, &empty]));
     assert!(text.contains("Group 2 is empty"), "{text}");
     for line in [array![[1, 2, 3]], array![[1], [2], [3]]] {
