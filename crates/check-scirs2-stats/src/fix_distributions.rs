@@ -458,7 +458,9 @@ mod elsewhere {
         assert!(Line.ppf(f32::NAN).expect("a quantile").is_nan());
         assert!(Line.isf(f32::NAN).expect("a quantile").is_nan());
         for p in [-0.1, 1.1] {
-            assert!(Line.ppf(p).is_err() && Line.isf(p).is_err());
+            assert!(Line.ppf(p).is_err());
+            let refused = Line.isf(p).expect_err("no probability").to_string();
+            assert!(refused.contains("Probability must be in"), "{refused}");
         }
         // Small tails have all digits only where the distribution gives its own.
         let exact = f64::from(2).ln() * 50.0;
@@ -470,7 +472,18 @@ mod elsewhere {
     }
 
     /// A step: everything lies at one number, which the search has to find on its own.
-    struct Step(f64, Cell<u32>);
+    struct Step {
+        at: f64,
+        calls: Cell<u32>,
+        support: (Option<f64>, Option<f64>),
+    }
+
+    impl Step {
+        fn within(at: f64, support: (Option<f64>, Option<f64>)) -> Self {
+            let calls = Cell::new(0);
+            Self { at, calls, support }
+        }
+    }
 
     impl ContinuousDistribution<f64> for Step {
         fn pdf(&self, _x: f64) -> f64 {
@@ -478,8 +491,12 @@ mod elsewhere {
         }
 
         fn cdf(&self, x: f64) -> f64 {
-            self.1.set(self.1.get() + 1);
-            if x >= self.0 { 1.0 } else { 0.0 }
+            self.calls.set(self.calls.get() + 1);
+            if x >= self.at { 1.0 } else { 0.0 }
+        }
+
+        fn support(&self) -> (Option<f64>, Option<f64>) {
+            self.support
         }
     }
 
@@ -508,23 +525,171 @@ mod elsewhere {
         ] {
             for x in [x, -x] {
                 for upper in [false, true] {
-                    let step = Step(x, Cell::new(0));
+                    let step = Step::within(x, (None, None));
                     let got = if upper {
                         step.isf(0.25)
                     } else {
                         step.ppf(0.25)
                     };
                     assert_eq!(got.expect("a number"), x);
-                    assert!(step.1.get() < 1100, "{x:e}: {}", step.1.get());
+                    let calls = step.calls.get();
+                    assert!(calls < 1100, "{x:e}: {calls}");
                     if (1e-5..1e6).contains(&x.abs()) {
-                        assert!(step.1.get() < 80, "{x:e}: {}", step.1.get());
+                        assert!(calls < 80, "{x:e}: {calls}");
                     }
                 }
             }
         }
         // Nothing below infinity is reached.
-        let step = Step(INFINITY, Cell::new(0));
+        let step = Step::within(INFINITY, (None, None));
         same(step.ppf(0.25).expect("a number"), INFINITY);
+        // Given ends on both sides of 0 or many powers of two apart.
+        for (x, low, high) in [
+            (-5.0, -1e300, 2.0),
+            (5.0, -2.0, 1e300),
+            (3.0, 1.0, 1e300),
+            (-3.0, -1e300, -1.0),
+            (0.0, -1e300, 2.0),
+            (0.0, -1e300, 0.0),
+        ] {
+            let step = Step::within(x, (Some(low), Some(high)));
+            assert_eq!(step.ppf(0.25).expect("a number"), x);
+            let calls = step.calls.get();
+            assert!(calls < 80, "{x} in [{low:e}, {high:e}]: {calls}");
+        }
+    }
+
+    /// Where the digits are easily lost: far tails, large shapes, shapes next to 0 and the smallest numbers.
+    /// Reference values: mpmath with 60 digits.
+    #[test]
+    fn hard_arguments() {
+        let t = |x: f64, df: f64| {
+            let d = StudentT::new(df, 0.0, 1.0).expect("a distribution");
+            d.pdf(x)
+        };
+        assert!(t(NAN, 1.0).is_nan());
+        close(t(33.87, 23638.3), 2.1888780386416793e-244);
+        close(t(33.86, 109579.9), 8.566451331817484e-249);
+        close(t(9.12e69, 3.11), 1.1055678653458931e-287);
+        close(t(8.47e32, 7.39), 9.231740949144346e-274);
+        let beta = |a: f64, b: f64| Beta::new(a, b, 0.0, 1.0).expect("a distribution");
+        for (a, b, x, sf) in [
+            (
+                0.0010239875114426361,
+                0.0020968537417924145,
+                0.3272535905048575,
+                0.3286068426181938,
+            ),
+            (
+                6235.665993979574,
+                1.520285251530576e8,
+                4.1019463335768076e-05,
+                0.4946874025870285,
+            ),
+            (
+                2697348493.1719613,
+                4.437520767840642e9,
+                0.3780535407060219,
+                0.36538897638355977,
+            ),
+            (
+                9.11425308299056e9,
+                7.69058700566331e9,
+                0.542365156209958,
+                0.04935491421208341,
+            ),
+            (
+                2.738619126554593e9,
+                2077457292.5096722,
+                0.5686399691175246,
+                0.5644889184984158,
+            ),
+            (
+                2134613211.4903376,
+                4.073166197743306e9,
+                0.34385403785255564,
+                0.8757911998844627,
+            ),
+            (
+                0.0010244356684419773,
+                140626577.25765774,
+                1e-300,
+                0.4973416482544628,
+            ),
+            // One shape alone may be as large as it will.
+            (
+                6.0,
+                1.72450561400943e54,
+                6.261353946727605e-54,
+                0.04231165730839324,
+            ),
+            (0.5, 1e290, 7e-291, 0.23672357063785734),
+        ] {
+            close(ContinuousCDF::sf(&beta(a, b), x), sf);
+        }
+        close(beta(30.0, 1e300).cdf(2.1e-299), 0.03741879727923305);
+        let near = |got: f64, want: f64, error: f64| {
+            assert!((got / want - 1.0).abs() <= error, "{got:e} {want:e}");
+        };
+        // The error grows with the logarithm of the density.
+        for (a, b, x, pdf) in [
+            (0.5, 1e250, 7e-251, 3.3486511469016698e+249),
+            (1.0, 1e300, 7e-301, 4.9658530379140954e+299),
+            (30.0, 1e300, 2.1e-299, 1.8951195295016782e+298),
+            (1e9, 1e12, 0.000997854811921, 5.629661163193634e-280),
+            (1e9, 1e12, 0.00100015192239, 6.604905815937136e-282),
+            (2.5e9, 3e12, 0.000832035222574, 1.28463792482586e-279),
+        ] {
+            near(ContinuousDistribution::pdf(&beta(a, b), x), pdf, 2e-13);
+        }
+        // Here it is that of p, or of its logarithm, over the smaller shape.
+        for (a, b, p, x, error) in [
+            (
+                0.0010106988863071674,
+                8.147862313701645e-3,
+                0.8846870016951766,
+                0.0039033794518193005,
+                1e-12,
+            ),
+            (
+                0.0012839765266482322,
+                30518150.529035747,
+                0.6114406351862028,
+                7.437770849297394e-175,
+                1e-12,
+            ),
+            (1.0, 1e17, 0.5, 6.931471805599453e-18, 1e-14),
+            (1.0, 1e306, 0.5, 6.931471805599453e-307, 1e-14),
+            (30.0, 1e18, 0.5, 2.966733313822123e-17, 1e-14),
+            (0.5, 1e17, 0.5, 2.274682115597864e-18, 1e-14),
+        ] {
+            near(beta(a, b).ppf(p).expect("a quantile"), x, error);
+        }
+        let q = 0.39611454570451377;
+        let x = beta(0.0012311490249506723, 9.13627239547806).isf(q);
+        near(x.expect("a quantile"), 7.827963205965476e-180, 1e-12);
+        for (a, b, p, x) in [
+            (0.5, 0.5, 3.75e-129, 3.469782797257977e-257),
+            (0.75, 3.0, 5.75e-189, 3.1947444949192916e-252),
+        ] {
+            close(beta(a, b).ppf(p).expect("a quantile"), x);
+        }
+        // Quantiles that are no normal numbers any more.
+        for (a, b, p, x) in [
+            (7.1e-4, 2.0, 0.6, 1.2671615633e-313),
+            (7e-4, 3.0, 0.6, 2.642184e-318),
+            (1.4e-3, 2.0, 0.36, 4.357367e-318),
+            (1e-4, 2.0, 0.3, 0.0),
+            (1e-12, 2.0, 0.3, 0.0),
+        ] {
+            assert_eq!(beta(a, b).ppf(p).expect("a quantile"), x);
+        }
+        let x = beta(7.1e-4, 2.0).isf(0.4).expect("a quantile");
+        assert_eq!(x, 1.2671615633e-313);
+        assert_eq!(beta(1e17, 1.0).ppf(0.5).expect("a quantile"), 1.0);
+        let x = beta(4.36214575867638e-7, 1.0).ppf(0.9996855128788772);
+        near(x.expect("a quantile"), 7.0456175947e-314, 2e-8);
+        assert_eq!(beta(1.0, 4e-7).isf(0.9997).expect("a quantile"), 1.0);
     }
 
     #[test]

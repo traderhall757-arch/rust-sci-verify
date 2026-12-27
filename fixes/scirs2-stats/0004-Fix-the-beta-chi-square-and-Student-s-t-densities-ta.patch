@@ -1,4 +1,4 @@
-From 45f0461576103e7ac3525b9534b3023ee78d5490 Mon Sep 17 00:00:00 2001
+From 18a26843678f94782a6e1b82becb5583daaf76d7 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 16:22:47 +0000
 Subject: [PATCH] Fix the beta, chi-square and Student's t densities, tails and
@@ -51,21 +51,21 @@ Cost: the densities take 1 to 5 times as long, at most 0.3 microseconds, the tai
 distribution 2 to 6 times. Its quantiles take 0.3 to 0.7 times as long, those of
 the chi-square distribution 1 to 4 microseconds instead of 0.07.
 ---
- src/distributions/beta.rs                | 252 ++++--------
+ src/distributions/beta.rs                | 268 ++++--------
  src/distributions/chi_square.rs          | 158 +++----
  src/distributions/gamma.rs               |  20 +-
  src/distributions/multivariate/normal.rs |  51 ++-
- src/distributions/student_t.rs           |  91 ++++-
- src/incomplete_beta.rs                   | 497 +++++++++++++++++++++++
- src/incomplete_gamma.rs                  | 113 ++++++
+ src/distributions/student_t.rs           |  95 +++--
+ src/incomplete_beta.rs                   | 520 +++++++++++++++++++++++
+ src/incomplete_gamma.rs                  | 113 +++++
  src/lib.rs                               |   2 +
  src/traits.rs                            | 224 ++++++++--
- 9 files changed, 1086 insertions(+), 322 deletions(-)
+ 9 files changed, 1113 insertions(+), 338 deletions(-)
  create mode 100644 src/incomplete_beta.rs
  create mode 100644 src/incomplete_gamma.rs
 
 diff --git a/src/distributions/beta.rs b/src/distributions/beta.rs
-index ea9b6da..b757e95 100644
+index ea9b6da..164ebd3 100644
 --- a/src/distributions/beta.rs
 +++ b/src/distributions/beta.rs
 @@ -3,12 +3,12 @@
@@ -134,7 +134,33 @@ index ea9b6da..b757e95 100644
      }
  
      /// Calculate the cumulative distribution function (CDF) at a given point
-@@ -203,17 +186,11 @@ impl<F: Float + NumCast + Debug + std::fmt::Display> Beta<F> {
+@@ -180,21 +163,13 @@ impl<F: Float + NumCast + Debug + std::fmt::Display> Beta<F> {
+         // Adjust for location and scale
+         let x_adj = (x - self.loc) / self.scale;
+ 
+-        // If x is less than loc, CDF is 0
+-        if x_adj < F::zero() {
++        // If x is not greater than loc, CDF is 0
++        if x_adj <= F::zero() {
+             return F::zero();
+         }
+ 
+-        // If x is greater than loc+scale, CDF is 1
+-        if x_adj > F::one() {
+-            return F::one();
+-        }
+-
+-        // Special case for x=0 or x=1
+-        if x_adj == F::zero() {
+-            return F::zero();
+-        }
+-        if x_adj == F::one() {
++        // If x is not less than loc+scale, CDF is 1
++        if x_adj >= F::one() {
+             return F::one();
+         }
+ 
+@@ -203,17 +178,11 @@ impl<F: Float + NumCast + Debug + std::fmt::Display> Beta<F> {
              return x_adj; // CDF = x for uniform on [0,1]
          }
  
@@ -157,7 +183,7 @@ index ea9b6da..b757e95 100644
      }
  
      /// Survival function `P(X > x) = 1 - CDF(x)`, evaluated directly.
-@@ -229,18 +206,10 @@ impl<F: Float + NumCast + Debug + std::fmt::Display> Beta<F> {
+@@ -229,18 +198,10 @@ impl<F: Float + NumCast + Debug + std::fmt::Display> Beta<F> {
          if x_adj >= F::one() {
              return F::zero();
          }
@@ -178,7 +204,7 @@ index ea9b6da..b757e95 100644
      }
  
      /// Inverse of the cumulative distribution function (quantile function)
-@@ -285,30 +254,33 @@ impl<F: Float + NumCast + Debug + std::fmt::Display> Beta<F> {
+@@ -285,30 +246,33 @@ impl<F: Float + NumCast + Debug + std::fmt::Display> Beta<F> {
              }
          }
  
@@ -205,7 +231,9 @@ index ea9b6da..b757e95 100644
 -        }
 +        self.quantile_from_tails(p, false)
 +    }
-+
+ 
+-        let x_unit = (lo + hi) * const_f64::<F>(0.5);
+-        Ok(self.loc + x_unit * self.scale)
 +    /// The standardized `x`, `1 - x` and the two shapes, in `f64`.
 +    fn terms(&self, x: F) -> Option<(f64, f64, f64, f64)> {
 +        let x = <f64 as NumCast>::from(x)?;
@@ -216,9 +244,7 @@ index ea9b6da..b757e95 100644
 +            <f64 as NumCast>::from(self.beta)?,
 +        ))
 +    }
- 
--        let x_unit = (lo + hi) * const_f64::<F>(0.5);
--        Ok(self.loc + x_unit * self.scale)
++
 +    /// The number with the probability `tail` in (0, 1) below it, or beyond it where `upper`.
 +    fn quantile_from_tails(&self, tail: F, upper: bool) -> StatsResult<F> {
 +        let (Some(tail), Some(a), Some(b)) = (
@@ -235,7 +261,7 @@ index ea9b6da..b757e95 100644
      }
  
      /// Generate random samples from the distribution
-@@ -475,99 +447,6 @@ fn initial_beta_quantile_guess<F: Float + NumCast>(p: F, alpha: F, beta: F) -> F
+@@ -475,99 +439,6 @@ fn initial_beta_quantile_guess<F: Float + NumCast>(p: F, alpha: F, beta: F) -> F
      }
  }
  
@@ -335,7 +361,7 @@ index ea9b6da..b757e95 100644
  /// Natural logarithm of the Beta function: ln B(a,b) = ln Γ(a) + ln Γ(b) - ln Γ(a+b)
  #[allow(dead_code)]
  fn ln_beta_fn<F: Float + NumCast>(a: F, b: F) -> F {
-@@ -683,6 +562,22 @@ impl<F: Float + NumCast + Debug + std::fmt::Display> ContinuousCDF<F> for Beta<F
+@@ -683,6 +554,22 @@ impl<F: Float + NumCast + Debug + std::fmt::Display> ContinuousCDF<F> for Beta<F
      fn sf(&self, x: F) -> F {
          Beta::sf(self, x)
      }
@@ -358,7 +384,7 @@ index ea9b6da..b757e95 100644
  }
  
  #[cfg(test)]
-@@ -991,4 +886,31 @@ mod tests {
+@@ -991,4 +878,31 @@ mod tests {
              );
          }
      }
@@ -391,7 +417,7 @@ index ea9b6da..b757e95 100644
 +    }
  }
 diff --git a/src/distributions/chi_square.rs b/src/distributions/chi_square.rs
-index 2421ca3..6905a07 100644
+index 2421ca3..6e88922 100644
 --- a/src/distributions/chi_square.rs
 +++ b/src/distributions/chi_square.rs
 @@ -3,10 +3,10 @@
@@ -454,10 +480,10 @@ index 2421ca3..6905a07 100644
 +        // Half the density of the gamma distribution with shape df / 2 at x / 2. Where half of x can be
 +        // rounded, the density is a pure power, and is taken at x.
 +        let shape = 0.5 * df;
-+        let value = if x_std > 0.0 && x_std < 1e-290 {
-+            density(shape, x_std) * 0.5f64.powf(shape)
-+        } else {
++        let value = if x_std <= 0.0 || x_std >= 1e-290 {
 +            0.5 * density(shape, 0.5 * x_std)
++        } else {
++            density(shape, x_std) * 0.5f64.powf(shape)
 +        };
 +        F::from(value / scale).unwrap_or_else(F::nan)
      }
@@ -477,7 +503,7 @@ index 2421ca3..6905a07 100644
          };
          // P(X > x) = Q(df/2, x/2), the regularized upper incomplete gamma; 1 for x <= 0.
 -        F::from(chi2_sf(x_std, df)).unwrap_or_else(F::nan)
-+        let x_std = if x_std < 0.0 { 0.0 } else { x_std };
++        let x_std = if x_std <= 0.0 { 0.0 } else { x_std };
 +        F::from(tails(0.5 * df, 0.5 * x_std).1).unwrap_or_else(F::nan)
 +    }
 +
@@ -789,7 +815,7 @@ index 852aee7..2fbcd03 100644
 +    }
  }
 diff --git a/src/distributions/student_t.rs b/src/distributions/student_t.rs
-index becf0b1..2ca366e 100644
+index becf0b1..7d5e8a4 100644
 --- a/src/distributions/student_t.rs
 +++ b/src/distributions/student_t.rs
 @@ -12,7 +12,7 @@ use scirs2_core::random::prelude::*;
@@ -808,21 +834,21 @@ index becf0b1..2ca366e 100644
 +/// The density of Student's t with `df > 0` degrees of freedom at `t`,
 +/// `Gamma(a + 1/2) / (Gamma(a) sqrt(2 a pi)) (1 + t^2 / df)^-(a + 1/2)` with `a = df / 2`.
 +///
-+/// The ratio of the gamma functions comes from [`gamma_ratio`], after raising `a` to 15 or more with
++/// The ratio of the gamma functions comes from [`gamma_ratio`], after raising `a` above 15 with
 +/// `Gamma(a + 1) = a Gamma(a)`, and not from the difference of two logarithms, which loses more digits
 +/// the larger `df` is. The exponent multiplies the rounding errors of `t^2`, `t^2 / df` and `df + 1`, so
 +/// they are put back.
 +fn density(t: f64, df: f64) -> f64 {
 +    let df = df.min(NORMAL_DF);
 +    let (mut a, mut ratio) = (0.5 * df, 1.0);
-+    while a < 15.0 {
++    while a <= 15.0 {
 +        ratio *= a / (a + 0.5);
 +        a += 1.0;
 +    }
 +    let factor = ratio * gamma_ratio(a) * ((a - 0.25) / df).sqrt() * FRAC_1_PI.sqrt();
 +
 +    let square = t * t;
-+    let (log, log_error) = if square < 1e300 {
++    let (log, log_error) = if square <= 1e300 {
 +        let u = square / df;
 +        let error = ((-u).mul_add(df, square) + t.mul_add(t, -square)) / df;
 +        (u.ln_1p(), error / (1.0 + u))
@@ -868,7 +894,16 @@ index becf0b1..2ca366e 100644
          let x_f64: f64 = match NumCast::from(x_std) {
              Some(value) => value,
              None => return F::nan(),
-@@ -234,15 +263,7 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
+@@ -225,24 +254,12 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
+             None => return F::nan(),
+         };
+ 
+-        if x_f64.is_nan() || df_f64.is_nan() {
+-            return F::nan();
+-        }
+-
+         // The density vanishes in the tails.
+         if x_f64.is_infinite() {
              return F::zero();
          }
  
@@ -885,7 +920,7 @@ index becf0b1..2ca366e 100644
      }
  
      /// Calculate the cumulative distribution function (CDF) at a given point
-@@ -430,6 +451,9 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ScirsDist<F
+@@ -430,6 +447,9 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ScirsDist<F
          // Undefined for df <= 2
          if self.df <= const_f64::<F>(2.0) {
              F::nan()
@@ -895,7 +930,7 @@ index becf0b1..2ca366e 100644
          } else {
              self.df / (self.df - const_f64::<F>(2.0)) * self.scale * self.scale
          }
-@@ -882,4 +906,31 @@ mod tests {
+@@ -882,4 +902,31 @@ mod tests {
              assert_relative_eq!(d.sf(-t), 1.0 - tail, max_relative = 1e-15);
          }
      }
@@ -929,10 +964,10 @@ index becf0b1..2ca366e 100644
  }
 diff --git a/src/incomplete_beta.rs b/src/incomplete_beta.rs
 new file mode 100644
-index 0000000..232caee
+index 0000000..00f703e
 --- /dev/null
 +++ b/src/incomplete_beta.rs
-@@ -0,0 +1,497 @@
+@@ -0,0 +1,520 @@
 +//! The regularized incomplete beta function, its density and its inverse, for the distributions that
 +//! are written in it.
 +//!
@@ -953,7 +988,9 @@ index 0000000..232caee
 +/// with `G(a, z) = z^a e^-z / Gamma(a)` and the gamma density `D(a, z) = G(a, z) / z`: the
 +/// powers of `c` and the exponentials cancel. scirs2-core forms `G` from a logarithm in twice the working
 +/// precision. `G(a, z)` multiplies a relative error of `z` by `a - z`, so the effect of the
-+/// rounding errors of `c x`, `c y`, and of the larger one of `x` and `y`, is put back.
++/// rounding errors of `c x`, `c y`, and of the larger one of `x` and `y`, is put back. The square of that effect
++/// is not: next to the mean it costs a part in 1e11 for two shapes of 1e18 and all digits for two of 1e30. One
++/// large shape alone costs nothing.
 +struct Arguments {
 +    x: f64,
 +    y: f64,
@@ -999,9 +1036,13 @@ index 0000000..232caee
 +    (value * (1.0 + z.correction), ln + z.correction)
 +}
 +
-+/// Below `SMALL` the density is a pure power of `x`, and is taken at `x * LIFT`, where all products
-+/// are normal numbers.
++/// Below `SMALL` the density and the tail are taken at `x * LIFT`, where all products are normal numbers. They are
++/// pure powers of `x` there for `b` up to `LARGE`; for larger `b` they depend on `b x` alone, up to a
++/// factor `b` in the density, so `b` is divided by `LIFT`.
 +const SMALL: f64 = 1e-290;
++
++/// See [`SMALL`].
++const LARGE: f64 = 1e150;
 +
 +/// 2^200
 +const LIFT: f64 = 1.6069380442589903e60;
@@ -1024,27 +1065,29 @@ index 0000000..232caee
 +    if y == 0.0 {
 +        return at_end(b, a);
 +    }
-+    if x < SMALL {
-+        return density(a, b, x * LIFT, y) * LIFT.powf(1.0 - a);
-+    }
-+    if y < SMALL {
-+        return density(b, a, y, x);
++    if x <= SMALL {
++        return if b <= LARGE {
++            density(a, b, x * LIFT, y) * LIFT.powf(1.0 - a)
++        } else {
++            density(a, b / LIFT, x * LIFT, y) * LIFT
++        };
 +    }
 +    let Some(z) = Arguments::new(a, b, x, y) else {
 +        return 0.0;
 +    };
 +    let c = a + b;
 +    let (near, far) = (standard_density(a, z.x), standard_density(b, z.y));
-+    if near.min(far) < SMALL {
++    if near.min(far) <= SMALL {
 +        // One factor may have lost its digits where the density has not.
 +        return (power_terms(a, b, x, y).1 - (x.ln() + y.ln())).exp();
 +    }
-+    c * (near / standard_density(c, c)) * far * (1.0 + z.correction)
++    // In this order nothing overflows before the density does.
++    near * (far / standard_density(c, c)) * c * (1.0 + z.correction)
 +}
 +
 +/// `t - ln(1 + t)` for `t >= 0`.
 +fn log_deficit(t: f64) -> f64 {
-+    if t > 1.0 {
++    if t >= 1.0 {
 +        return t - t.ln_1p();
 +    }
 +    // ln(1 + t) = 2 artanh(v) with v = t / (2 + t) <= 1/3 (DLMF 4.6.4).
@@ -1059,11 +1102,9 @@ index 0000000..232caee
 +    t * v - rest
 +}
 +
-+/// `u - (1 - exp(-u))` for `u >= 0`.
++/// `u - (1 - exp(-u))` for `0 <= u <= 1`. [`integral`] asks for no more: it takes over only from about 100
++/// for the larger shape, where the integrand is negligible long before.
 +fn exponential_deficit(u: f64) -> f64 {
-+    if u > 1.0 {
-+        return u + (-u).exp_m1();
-+    }
 +    let mut term = u;
 +    let mut sum = 0.0;
 +    for k in 2..20 {
@@ -1096,7 +1137,7 @@ index 0000000..232caee
 +        let change = c * d;
 +        f *= change;
 +        if (change - 1.0).abs() <= f64::EPSILON {
-+            return (f > 0.01).then(|| 1.0 / (a * f));
++            return (f >= 0.01).then(|| 1.0 / (a * f));
 +        }
 +    }
 +    None
@@ -1113,7 +1154,7 @@ index 0000000..232caee
 +/// `I_x(a, b) / (x^a y^b / B(a, b))` for `x` up to about the mean, given `below = a - (a + b) x`.
 +///
 +/// With `t = x e^-u` in the integral of `t^(a-1) (1 - t)^(b-1)` it is `1 / y` times the integral over `u` from 0 to
-+/// infinity of `exp(-a u) (1 + r)^(b-1)`, `r = (x / y) (1 - e^-u)`. For `b > 1` the exponent is written as
++/// infinity of `exp(-a u) (1 + r)^(b-1)`, `r = (x / y) (1 - e^-u)`. For `b >= 1` the exponent is written as
 +///
 +/// `-((below + x) / y) u - (b - 1) ((x / y) (u - 1 + e^-u) + r - ln(1 + r))`,
 +///
@@ -1123,7 +1164,7 @@ index 0000000..232caee
 +fn integral(a: f64, b: f64, x: f64, y: f64, below: f64) -> f64 {
 +    let (odds, excess) = (x / y, b - 1.0);
 +    let slope = (below + x).max(0.0) / y;
-+    let width = if excess > 0.0 {
++    let width = if excess >= 0.0 {
 +        2.0 / (slope + (slope * slope + 2.0 * excess * odds / y).sqrt())
 +    } else {
 +        1.0 / a
@@ -1132,7 +1173,7 @@ index 0000000..232caee
 +        let decay = (-t).exp();
 +        let u = width * (t - decay).exp();
 +        let r = -odds * (-u).exp_m1();
-+        let exponent = if excess > 0.0 {
++        let exponent = if excess >= 0.0 {
 +            slope * u + excess * (odds * exponential_deficit(u) + log_deficit(r))
 +        } else {
 +            a * u - excess * r.ln_1p()
@@ -1172,14 +1213,23 @@ index 0000000..232caee
 +    }
 +}
 +
++/// Where `y` is smaller, [`continued_fraction`] loses digits.
++const NEAR: f64 = 1e-3;
++
 +/// The lower tail for `x` up to about the mean, as a multiple of `x^a y^b / B(a, b)`.
 +fn lower_ratio(a: f64, b: f64, x: f64, y: f64, below: f64) -> f64 {
-+    continued_fraction(a, b, x).unwrap_or_else(|| integral(a, b, x, y, below))
++    // Next to 1, `x` alone does not tell how near it is.
++    let fraction = if y >= NEAR {
++        continued_fraction(a, b, x)
++    } else {
++        None
++    };
++    fraction.unwrap_or_else(|| integral(a, b, x, y, below))
 +}
 +
 +/// `I_x(a, b)` and `1 - I_x(a, b)` for `a, b > 0` and `0 <= x <= 1`, `y = 1 - x`.
 +pub(crate) fn tails(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
-+    if (a + b + x + y).is_nan() {
++    if [a, b, x, y].iter().any(|v| v.is_nan()) {
 +        return (f64::NAN, f64::NAN);
 +    }
 +    if x <= 0.0 {
@@ -1188,13 +1238,13 @@ index 0000000..232caee
 +    if y <= 0.0 {
 +        return (1.0, 0.0);
 +    }
-+    if x < SMALL {
-+        let lower = tails(a, b, x * LIFT, y).0 * LIFT.powf(-a);
-+        return (lower, 1.0 - lower);
-+    }
-+    if y < SMALL {
-+        let (upper, lower) = tails(b, a, y, x);
-+        return (lower, upper);
++    if x <= SMALL {
++        return if b <= LARGE {
++            let lower = tails(a, b, x * LIFT, y).0 * LIFT.powf(-a);
++            (lower, 1.0 - lower)
++        } else {
++            tails(a, b / LIFT, x * LIFT, y)
++        };
 +    }
 +    let (terms, _) = power_terms(a, b, x, y);
 +    let below = below_mean(a, b, x, y);
@@ -1207,12 +1257,11 @@ index 0000000..232caee
 +    }
 +}
 +
-+/// A quantile `x` with `y = 1 - x` and `ln(x / y)`, which has digits where `x` or `y` underflows.
++/// A quantile `x` with `y = 1 - x`.
 +#[derive(Clone, Copy)]
 +pub(crate) struct Quantile {
 +    pub(crate) x: f64,
 +    pub(crate) y: f64,
-+    pub(crate) log_odds: f64,
 +}
 +
 +impl Quantile {
@@ -1221,7 +1270,6 @@ index 0000000..232caee
 +        Quantile {
 +            x: self.y,
 +            y: self.x,
-+            log_odds: -self.log_odds,
 +        }
 +    }
 +
@@ -1234,15 +1282,14 @@ index 0000000..232caee
 +        Quantile {
 +            x: x / (x + y),
 +            y: y / (x + y),
-+            log_odds: self.log_odds + step,
 +        }
 +    }
 +
++    /// The point with this logarithm of the odds `x / y`.
 +    fn at(log_odds: f64) -> Self {
 +        Quantile {
 +            x: 1.0 / (1.0 + (-log_odds).exp()),
 +            y: 1.0 / (1.0 + log_odds.exp()),
-+            log_odds,
 +        }
 +    }
 +}
@@ -1254,23 +1301,24 @@ index 0000000..232caee
 +    let c = a + b;
 +    let (x, y) = (a / c, b / c);
 +    let (_, ln_terms) = power_terms(a, b, x, y);
-+    x.ln() + (ln_p + a.ln() + b * (-x).ln_1p() - ln_terms) / a
++    // From the smaller one of the two, because the other can round to 1.
++    let ln_y = if x <= y { (-x).ln_1p() } else { y.ln() };
++    x.ln() + (ln_p + a.ln() + b * ln_y - ln_terms) / a
 +}
 +
-+/// The quantile where `x` or `y` is too small to be a normal number, if it is.
++/// The quantile where it is about to be no normal number any more, if it is.
 +fn tiny_quantile(a: f64, b: f64, ln_p: f64) -> Option<Quantile> {
 +    let ln_x = ln_small_quantile(a, b, ln_p);
-+    (ln_x < -700.0 && ln_x + (a + b).ln() < -40.0).then(|| Quantile {
++    (ln_x <= -700.0 && ln_x + a.max(b).ln() <= -40.0).then(|| Quantile {
 +        x: ln_x.exp(),
 +        y: 1.0,
-+        log_odds: ln_x,
 +    })
 +}
 +
 +/// The point with `I_x(a, b) = p`, for `a, b > 0`, `0 < p < 1` and `q = 1 - p`, of which the smaller one
 +/// must be exact.
 +pub(crate) fn quantile(a: f64, b: f64, p: f64, q: f64) -> Quantile {
-+    if (a + b + p + q).is_nan() {
++    if [a, b, p, q].iter().any(|v| v.is_nan()) {
 +        return Quantile::at(f64::NAN);
 +    }
 +    let (ln_p, ln_q) = if p <= q {
@@ -1321,7 +1369,7 @@ index 0000000..232caee
 +            let tail = 1.0 - terms * lower_ratio(b, a, y, x, -below);
 +            (tail / terms, tail)
 +        };
-+        let residual = if tail > 1e-290 && p > 1e-290 {
++        let residual = if tail >= 1e-290 && p >= 1e-290 {
 +            (tail / p).ln()
 +        } else {
 +            ln_terms + ratio.ln() - ln_p
@@ -1393,6 +1441,14 @@ index 0000000..232caee
 +                0.004817484889890793,
 +                0.9951825151101092,
 +            ),
++            (
++                1.0,
++                1e300,
++                7e-301,
++                4.965853037914095e299,
++                0.503414696208590473,
++                0.49658530379140953,
++            ),
 +        ] {
 +            assert_relative_eq!(density(a, b, x, 1.0 - x), pdf, max_relative = 1e-13);
 +            let got = tails(a, b, x, 1.0 - x);
@@ -1407,6 +1463,8 @@ index 0000000..232caee
 +            (0.5, 0.5, 1e-10, 1.0 - 1e-10, 2.4674011002723397e-20),
 +            (3.0, 20.0, 1e-5, 1.0 - 1e-5, 0.0018823875447176815),
 +            (3.0, 20.0, 1.0 - 1e-5, 1e-5, 0.5467581030277305),
++            (1.0, 1e17, 0.5, 0.5, 6.931471805599453e-18),
++            (30.0, 1e18, 0.5, 0.5, 2.966733313822123e-17),
 +        ] {
 +            assert_relative_eq!(quantile(a, b, p, q).x, x, max_relative = 1e-13);
 +        }
@@ -1432,7 +1490,7 @@ index 0000000..232caee
 +}
 diff --git a/src/incomplete_gamma.rs b/src/incomplete_gamma.rs
 new file mode 100644
-index 0000000..454ee36
+index 0000000..cb65acf
 --- /dev/null
 +++ b/src/incomplete_gamma.rs
 @@ -0,0 +1,113 @@
@@ -1443,10 +1501,10 @@ index 0000000..454ee36
 +    ln_gamma_prefix, regularized_gamma, standard_density, standard_quantile,
 +};
 +
-+/// Whether `z` is so small that `z^(a - 1)` is far below the smallest double. scirs2-core
++/// Whether `z >= 0` is so small that `z^(a - 1)` is far below the smallest double. scirs2-core
 +/// takes the logarithm of `z / a` for these shapes, whose conversion to an integer overflows at 0.
 +fn vanishes(a: f64, z: f64) -> bool {
-+    a >= 10.0 && z > 0.0 && z / a == 0.0
++    a >= 10.0 && z / a == 0.0
 +}
 +
 +/// The density of the gamma distribution with shape `a` and scale 1 at `z`.
@@ -1479,14 +1537,14 @@ index 0000000..454ee36
 +    let mut z = standard_quantile(a, p, q);
 +    let target = p.min(q);
 +    // Below the smallest normal number the quantile comes from a formula in logarithms.
-+    if !(target > 0.0 && target < SMALL && z.is_normal()) {
++    if !(target <= SMALL && z.is_normal()) {
 +        return z;
 +    }
 +    // Quadratic convergence from three or more digits: two steps are enough.
 +    for _ in 0..2 {
 +        // The tail over z^a e^-z / Gamma(a), which is the inverse of the derivative of its
 +        // logarithm by ln z.
-+        let ratio = if p < q {
++        let ratio = if p <= q {
 +            lower_ratio(a, z)
 +        } else {
 +            -upper_ratio(a, z)
@@ -1500,7 +1558,7 @@ index 0000000..454ee36
 +/// `P(a, z) / (z^a e^-z / Gamma(a))` by its power series, whose terms are positive (DLMF 8.7.1).
 +fn lower_ratio(a: f64, z: f64) -> f64 {
 +    let (mut term, mut sum, mut n) = (1.0 / a, 0.0, a);
-+    while term > 1e-17 * sum {
++    while term >= 1e-17 * sum {
 +        sum += term;
 +        n += 1.0;
 +        term *= z / n;
@@ -1563,7 +1621,7 @@ index 9cc43f3..f63a76a 100644
  mod memory_efficient;
  mod memory_optimized_advanced;
 diff --git a/src/traits.rs b/src/traits.rs
-index b6e6f65..52012d7 100644
+index b6e6f65..3c10e19 100644
 --- a/src/traits.rs
 +++ b/src/traits.rs
 @@ -105,6 +105,19 @@ pub trait ContinuousDistribution<F: Float>: Distribution<F> {
@@ -1646,7 +1704,7 @@ index b6e6f65..52012d7 100644
 -                high = mid;
 -            }
 +        let beyond = F::one() - q;
-+        if beyond < q {
++        if beyond <= q {
 +            Ok(first_where(|x| self.upper_tail(x) <= beyond, low, high))
 +        } else {
 +            Ok(first_where(|x| self.cdf(x) >= q, low, high))
@@ -1674,7 +1732,7 @@ index b6e6f65..52012d7 100644
 +        below = -two;
 +        while below.is_finite() && reached(below) {
 +            above = below;
-+            below = below + below;
++            below = two * below;
 +        }
 +        if below.is_infinite() {
 +            below = F::min_value();
@@ -1689,7 +1747,7 @@ index b6e6f65..52012d7 100644
 +        above = two;
 +        while above.is_finite() && !reached(above) {
 +            below = below.max(above);
-+            above = above + above;
++            above = two * above;
 +        }
 +        if above.is_infinite() {
 +            above = F::max_value();
@@ -1698,7 +1756,7 @@ index b6e6f65..52012d7 100644
 +            }
 +        }
 +    }
-+    if below < F::zero() && above > F::zero() {
++    if below <= F::zero() && above >= F::zero() {
 +        if reached(F::zero()) {
 +            above = F::zero();
 +        } else {
@@ -1723,7 +1781,7 @@ index b6e6f65..52012d7 100644
 +fn between<F: Float>(low: F, high: F) -> F {
 +    let two = F::one() + F::one();
 +    let (near, far) = (low.abs().min(high.abs()), low.abs().max(high.abs()));
-+    if far / two / two > near {
++    if far / two / two >= near {
 +        let smallest = F::min_positive_value() * F::epsilon();
 +        let mean = near.max(smallest).sqrt() * far.sqrt();
 +        if high > F::zero() {
@@ -1766,7 +1824,7 @@ index b6e6f65..52012d7 100644
          }
 -        self.ppf(F::one() - q)
 +        let rest = F::one() - q;
-+        if !(q > F::zero() && q < rest) {
++        if !(q > F::zero() && q <= rest) {
 +            return self.ppf(rest);
 +        }
 +        let (low, high) = self.support();

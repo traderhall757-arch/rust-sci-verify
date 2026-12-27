@@ -995,4 +995,16 @@ exclude_re = [
   # Leaves out values beyond the edge, where the kernel itself is 0.
   # reason: equivalent, more terms of 0.
   'crates/scirs2-stats-fix/src/kde\.rs:227:\d+: replace && with \|\| in KDE2D::evaluate$',
+  # Patch 0004 (part 130). Only the scale of the substitution in the integral: the sum runs outwards from
+  # there until its terms are negligible, and the trapezoidal rule converges for every scale that starts it.
+  # reason: equivalent up to the last digits, only a few more or fewer terms.
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:203:(31: replace \* with [+/]|45: replace \* with \+) in integral$',
+  # Only where Newton's method starts. Its function is concave, so it converges from every start, and the end of
+  # the iteration does not depend on it.
+  # reason: equivalent up to the last digits, only a few more or fewer steps.
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:395:(36: replace / with [%*]|48: replace \* with \+) in lower_quantile$',
+  # reason: equivalent, as for the entry above.
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:398:25: replace >= with < in lower_quantile$',
+  # reason: equivalent, as for the entry above.
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:(401|403):(25: replace - with \+|28: delete -) in lower_quantile$',
 ]
