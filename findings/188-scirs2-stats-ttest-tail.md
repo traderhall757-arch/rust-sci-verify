@@ -44,6 +44,14 @@ moved by 12: t = 15.908831166710804, two-sided 0e0, less 4.037990782818017e-23, 
 
 By symmetry `Less` for the samples exchanged must give the same as `Greater`; the crate's do not (4.04e-23 and 0).
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the third scirs2-stats patch](../fixes/scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch), held, not submitted (rule 8). The p-value is the upper tail of Student's t itself (`upper_tail`, added by the second
+patch for [finding 302](302-scirs2-stats-student-t-cdf.md)), on the side that the alternative asks for. Fixed in full, `ttest_1samp`, `ttest_rel` and `ttest_ind_from_stats` included: checked as `scirs2_stats_fix::tests::ttest::ttest_ind`, `ttest_1samp` and `ttest_rel`
+([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)): every point of `ttest_ind` (worst 1.5e-14) and of `ttest_1samp` (324 for each of the two functions, worst 6.9e-14, tolerance 5e-12) passes.
+
+Off-grid (scratch scan, seed 12905): 800 pairs of samples with means up to 1,000 spreads apart: the release is wrong at 253, the fix at none (worst 1.1e-13).
+
 ## Notes
 
 - Root cause: `src/tests/ttest.rs` computes `1 - t_dist.cdf(t)`, and the cdf rounds to 1. `StudentT::sf` in the same crate evaluates the tail directly. The loss
@@ -60,4 +68,5 @@ By symmetry `Less` for the samples exchanged must give the same as `Greater`; th
 - **`ttest_1samp`** (checked in part 102) does the same: on its dataset 60 of 324 points fail, 42 two-sided and 18 `Greater`; list `TTEST_1SAMP`. Ten values around 10 against mu = 10.5, 11.5 and 13 give p = 1.1683873213375051e-5, 8.94271545703873e-10 and
   1.8189894035458565e-12, where mpmath gives 1.1683873213483993e-5, 8.942715524651368e-10 and 1.8189527003569621e-12 (SciPy agrees). Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10231, 900 samples of 2 to 30 values: 213 fail. Gap-map row
   `scipy.stats.ttest_1samp`, where scirs2-stats is another full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- **`ttest_rel`** (checked in part 129) fails at the same 60 points, with mu as the second sample; `tests::ttest_ind` and `tests::ttest_rel` at 13 and 42 two-sided ones (lists `TTEST_IND_TAIL`, `TTEST_REL_TAIL`), next to [finding 305](305-scirs2-stats-tests-module-ttest.md).
+- Nothing was sent to the crate's authors.

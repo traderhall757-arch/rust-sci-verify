@@ -12,6 +12,13 @@
 //!    digits, and with `1 - r^2` from the residuals next to a line. The p-values come from
 //!    [`distributions::student_t`]'s new upper tail, on the side that the alternative asks for
 //!    and for every number of pairs above 2; `kendalltau` counts the ties in its variance.
+//! 3. The hypothesis tests (findings 187 to 195, 205, 221 and 305 to 309). [`tests::ttest`] and
+//!    [`tests::anova`] take the sums of `centered` and the upper tails of their distributions;
+//!    [`tests::chi2_test`] and [`contingency::chi2_contingency`] work with `O N - R C`, which is exact for
+//!    counts, and scirs2-core's chi-square tail, as [`distributions::chi_square`] does; the rank tests of
+//!    [`tests::nonparametric`] and [`nonparametric`] share one normal approximation, with ties, zeros
+//!    and the correction in the right direction; [`tests::anova::tukey_hsd`] integrates the
+//!    studentized range distribution.
 //!
 //! The module paths follow scirs2-stats's, and each file here has the path of the
 //! upstream file its items come from. The error and result types and `Window` are scirs2-stats's own.
@@ -25,7 +32,8 @@
 //! density; Ogita, Rump and Oishi, SIAM J. Sci. Comput. 26 (2005) 1955-1988 (algorithms Sum2 and
 //! Dot2); DLMF 8.17.20 and 5.11.14, and DiDonato and Morris, ACM Trans. Math. Softw. 18 (1992) 360-373,
 //! section 9 (the incomplete beta function for `b = 1/2`); Kendall, Rank Correlation Methods,
-//! chapter 4 (the variance with ties).
+//! chapter 4 (the variance with ties); Lehmann, Nonparametrics, 1975, and Cureton, J. Amer. Statist.
+//! Assoc. 62 (1967) 1068-1069 (the variances of the rank sums); the definition of the studentized range.
 //!
 //! **Verified accuracy** (`reports/scirs2-stats-fix-0.1.0.md`, every point of every dataset
 //! right). The errors relative to max(|value|, scale), with the scale of the dataset's header, are at most
@@ -34,12 +42,21 @@
 //! - 9.5e-15 for the correlations and their p-values on `pearsonr`, `pearsonr_offset`, `spearmanr`,
 //!   `kendalltau`, `kendalltau_long` and `pointbiserialr`, 1.6e-14 on `pearsonr_near` and 4.2e-14 on
 //!   `partial_corr`;
-//! - 8.0e-15 for `linregress` on `linregress` and `pearsonr_offset`.
+//! - 8.0e-15 for `linregress` on `linregress` and `pearsonr_offset`;
+//! - 2.6e-15 for `ChiSquare::cdf` and `sf` on `gamma_cdf` and `gamma_sf`;
+//! - 7.2e-15 for the tests of tables on `chi2_contingency` and `chi2_contingency_near`, 1.2e-14 for the
+//!   G-test on `chi2_contingency_g` and 1.3e-13 for `chi2_gof` on `chisquare`;
+//! - 1.5e-14 for `ttest_ind` on `ttest_ind`, `ttest_ind_offset` and `ttest_ind_constant`, 3.2e-14 for
+//!   `ttest_ind_from_stats` on `ttest_ind`, 6.9e-14 for `ttest_1samp` and `ttest_rel` on `ttest_1samp`;
+//! - 2.4e-15 for the rank tests on `wilcoxon` and `mannwhitneyu`;
+//! - 3.0e-14 for `tukey_hsd` on `studentized_range_sf` and 1.2e-13 for `one_way_anova` on `f_oneway`.
 //!
 //! Off the grid: the section "Fix" of each finding. Student's t is within 1.9e-13 for up to 1e9
 //! degrees of freedom and tails down to 1e-290. Speed: `linregress` and the p-value of
 //! `pearsonr` cost more than in the release (19 instead of 1.8 microseconds for 1,000 pairs, and 19
-//! instead of 12); `kendalltau` and `pearson_r` cost less from 100 pairs up, and Student's t always.
+//! instead of 12); `kendalltau` and `pearson_r` cost less from 100 pairs up, and Student's t always. The
+//! tests take 0.7 to 3 times as long as in the release, but for `tukey_hsd`: about 0.1 ms for each pair
+//! of groups.
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
@@ -53,16 +70,20 @@
 )]
 
 mod centered;
+pub mod contingency;
 pub mod correlation;
 /// The distributions of scirs2-stats.
 pub mod distributions {
+    pub mod chi_square;
     pub mod student_t;
 }
+pub mod nonparametric;
 /// The regressions of scirs2-stats.
 pub mod regression {
     pub mod linear;
 }
 pub mod spectral_density;
+pub mod tests;
 
 // The paths by which the copies name what the patches leave as it is.
 use scirs2_stats::{error, error_standardization};

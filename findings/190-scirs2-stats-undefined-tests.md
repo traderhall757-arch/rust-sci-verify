@@ -48,6 +48,12 @@ Output:
 The rule is the one for poles in `docs/conventions.md`: where a function is undefined, NaN, an infinity or an error is accepted, a finite value is crate
 wrong (high severity: question 6, decided 2026-12-24, in `docs/status.md`).
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the third scirs2-stats patch](../fixes/scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch), held, not submitted (rule 8). A table with an empty row or column is an error in `chi2_contingency` too, and two equal constant samples
+give NaN for the statistic and the p-value: the squared deviations of a constant sample are exactly 0. Fixed in full: checked as `scirs2_stats_fix::contingency::chi2_contingency` (also for the G-test) and `tests::ttest::ttest_ind`
+([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), every undefined point is refused or NaN. Constant samples with different values give an infinite statistic and p = 0 or 1, as in SciPy; Welch's test returned an error there. `ttest_1samp` against a constant sample's own value is NaN as well.
+
 ## Notes
 
 - Root causes: `src/contingency/mod.rs` skips the cells with E = 0 but counts the empty row or column in the degrees of freedom; `ttest_ind` uses the rounded mean, which can differ
@@ -59,4 +65,5 @@ wrong (high severity: question 6, decided 2026-12-24, in `docs/status.md`).
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(9805)`): 1,000 pairs of equal constant samples of 2 to 30 values: a finite t and p in 589, p below 0.05 in 296
   of them, the smallest 2.7e-9. 1,000 tables of up to 5 x 5 cells with one empty row or column: a finite result in all from `chi2_contingency`, an error in all from `chi2_independence`.
 - Gap-map rows `scipy.stats.chi2_contingency` and `scipy.stats.ttest_ind`, where scirs2-stats is the other full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- The G-test of `chi2_contingency` accepts the same 4 tables; list `G_TEST_EMPTY` (`chi2_contingency_g`, part 129).
+- Nothing was sent to the crate's authors.

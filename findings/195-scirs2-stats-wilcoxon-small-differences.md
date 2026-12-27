@@ -40,6 +40,14 @@ times 1e-20: W = 11.0, p = 0.05777957112359726
 
 Ranks do not change when all differences are multiplied by a constant.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the third scirs2-stats patch](../fixes/scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch), held, not submitted (rule 8). Only equal values are ties now. Fixed in full: checked as `scirs2_stats_fix::nonparametric::wilcoxon_signed_rank` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)),
+every point passes, worst 2.4e-15. The ranking is shared with `mann_whitney_u` ([finding 307](307-scirs2-stats-mann-whitney-u.md)) and `kruskal_wallis_h`, which had the same limit: for 1, 2, 3 against 4, 5, 6 times 1e-17 the latter gave p = 1 and gives 0.0495 now, as for
+the values themselves. On 20,000 random ordinary samples `kruskal_wallis_h` gives the same bits as before.
+
+Off-grid (scratch scan, seed 12905): 600 samples of whole numbers times 1e-17 and 600 of any size 10^U(-300, 300): the release is wrong at 593 and 396, the fix at none (worst 1.1e-15).
+
 ## Notes
 
 - Root cause: `src/nonparametric.rs`, `(indexed[j + 1].1 - indexed[i].1).abs() < 1e-15`, an absolute limit where equality is meant. The crate's `wilcoxon` compares with `==` and is
@@ -51,4 +59,4 @@ Ranks do not change when all differences are multiplied by a constant.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9808, 1,000 samples of 5 to 40 differences times 10^U(-300, 300): 462 p-values are off by more than 1e-9, 453 of the 454 below 1e-20 and none above
   1e-12.2; the worst is 48 times the true one.
 - Gap-map row `scipy.stats.wilcoxon`, where scirs2-stats is another full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

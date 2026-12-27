@@ -41,6 +41,14 @@ Output:
 
 The second route is the determinant formula N (ad - bc)^2 / (R1 R2 C1 C2) in whole numbers.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the third scirs2-stats patch](../fixes/scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch), held, not submitted (rule 8). The statistic is the sum of (O N - R C)^2 / (N R C), whose
+difference is exact for counts. Fixed in full: checked as `scirs2_stats_fix::tests::chi2_test::chi2_independence`, `chi2_yates` and `contingency::chi2_contingency` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), every point of `chi2_contingency_near` passes, worst 1.8e-16. `chi2_gof` without expected
+values has the same difference, n O - N, now.
+
+Off-grid (scratch scan, seed 12905): 1,200 tables next to independence with counts up to 1e8: the release is wrong at 455, the fix at none (worst 4.5e-16); 800 `chi2_gof` tests of nearly equal counts up to 1e9: 116 and none (2.2e-15).
+
 ## Notes
 
 - Root cause: as in [finding 186](186-anofox-statistics-chisq-near-independence.md): E is rounded before it is subtracted (`src/tests/chi2_test.rs`, `src/contingency/mod.rs`).
@@ -51,4 +59,4 @@ The second route is the determinant formula N (ad - bc)^2 / (R1 R2 C1 C2) in who
   `crates/check-scirs2-stats/src/expected.rs`. SciPy fails the same 10.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9806, 1,451 pairs of groups of 1e4 to 1e10: the same errors as finding 186.
 - Gap-map row `scipy.stats.chi2_contingency`, where scirs2-stats is the other full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

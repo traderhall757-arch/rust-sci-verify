@@ -2,17 +2,32 @@
 //! scirs2-stats, and against scirs2-stats itself where the fix must not change anything.
 
 use harness::{Check, Dataset, FunctionResult, Outcome, Point, finish, workspace_root};
-use scirs2_core::ndarray::ArrayView1;
+use scirs2_core::ndarray::{ArrayView1, ArrayView2};
 use scirs2_stats::error::StatsResult;
 use scirs2_stats::spectral_density::{self as release, SpectralDensityResult, Window};
+use scirs2_stats::tests::ttest::{Alternative, TTestResult};
+use scirs2_stats_fix::contingency::chi2_contingency;
 use scirs2_stats_fix::correlation::{
     kendall_tau, kendalltau, partial_corr, partial_corrr, pearson_r, pearsonr, point_biserial,
     point_biserialr, spearman_r, spearmanr,
 };
+use scirs2_stats_fix::distributions::chi_square::ChiSquare;
 use scirs2_stats_fix::distributions::student_t::StudentT;
+use scirs2_stats_fix::nonparametric::{mann_whitney_u, wilcoxon_signed_rank};
 use scirs2_stats_fix::regression::linear::linregress;
 use scirs2_stats_fix::spectral_density::{bartlett, cross_spectral_density, periodogram, welch};
+use scirs2_stats_fix::tests;
+use scirs2_stats_fix::tests::anova::{one_way_anova, tukey_hsd};
+use scirs2_stats_fix::tests::chi2_test::{chi2_gof, chi2_independence, chi2_yates};
+use scirs2_stats_fix::tests::nonparametric::{mann_whitney, wilcoxon};
+use scirs2_stats_fix::tests::ttest::{ttest_1samp, ttest_ind, ttest_ind_from_stats, ttest_rel};
 
+use crate::hypothesis::{
+    analysis_of_variance, float_table, goodness_of_fit, independence, mann_whitney_test,
+    normal_approximation, one_sample, paired, ranks_without_zeros, signed_rank_test, tables,
+    tukey_pair, tukey_points, tukey_verdicts, two_samples, two_sided_ranks, wilcoxon_test,
+    without_ddof, without_df,
+};
 use crate::verify::{
     WINDOWS, control, correlation, correlation_pvalue, kendall_repeated, regression,
     regression_test, samples as pairs, scalar, variant, without_intercept_stderr,
@@ -270,11 +285,299 @@ fn correlations() -> (f64, Vec<FunctionResult>) {
     (5e-14, results)
 }
 
+fn floats(table: &ArrayView2<f64>, correction: bool) -> StatsResult<(f64, f64)> {
+    let r = chi2_contingency(table, correction, None);
+    r.map(|(statistic, pvalue, _, _)| (statistic, pvalue))
+}
+
+fn g_test(table: &ArrayView2<f64>, correction: bool) -> StatsResult<(f64, f64)> {
+    let r = chi2_contingency(table, correction, Some("log-likelihood"));
+    r.map(|(statistic, pvalue, _, _)| (statistic, pvalue))
+}
+
+/// The chi-square distribution on the incomplete gamma datasets, at `2 a` degrees of freedom and
+/// `2 x`, with its worst error 2.6e-15 rounded up as the bound; the tolerance is 5e-13.
+fn chi_square_distribution() -> (f64, Vec<FunctionResult>) {
+    let at = |p: &Point, value: fn(&ChiSquare<f64>, f64) -> f64| {
+        let d = ChiSquare::new(2.0 * p.scalar("a"), 0.0, 1.0);
+        scalar(d.map(|d| value(&d, 2.0 * p.scalar("x"))))
+    };
+    let results = vec![
+        Check {
+            function: "scirs2_stats_fix::distributions::chi_square::ChiSquare::cdf",
+            dataset: "gamma_cdf",
+            expected: &[],
+        }
+        .run(|p| at(p, ChiSquare::cdf)),
+        Check {
+            function: "scirs2_stats_fix::distributions::chi_square::ChiSquare::sf",
+            dataset: "gamma_sf",
+            expected: &[],
+        }
+        .run(|p| at(p, ChiSquare::sf)),
+        Check {
+            function: "scirs2_stats_fix::distributions::chi_square::ChiSquare::new",
+            dataset: "gamma_cdf",
+            expected: &[],
+        }
+        .run(|p| {
+            let d = ChiSquare::new(2.0 * p.scalar("a"), 0.0, 4.0);
+            scalar(d.map(|d| d.cdf(8.0 * p.scalar("x"))))
+        }),
+    ];
+    (3e-15, results)
+}
+
+/// The chi-square tests, with their worst error 1.3e-13 (`chi2_gof`) rounded up as the bound; the
+/// tolerances are 1e-13 to 5e-12.
+fn chi_square_tests() -> (f64, Vec<FunctionResult>) {
+    let results = vec![
+        Check {
+            function: "scirs2_stats_fix::tests::chi2_test::chi2_independence",
+            dataset: "chi2_contingency",
+            expected: &[],
+        }
+        .run_on(tables("chi2_contingency", false), |p| {
+            independence(p, |table, _| {
+                let r = chi2_independence::<f64, i64>(table);
+                r.map(|r| (r.statistic, r.p_value))
+            })
+        }),
+        Check {
+            function: "scirs2_stats_fix::tests::chi2_test::chi2_yates",
+            dataset: "chi2_contingency",
+            expected: &[],
+        }
+        .run_on(tables("chi2_contingency", true), |p| {
+            independence(p, |table, _| {
+                let r = chi2_yates::<f64, i64>(table);
+                r.map(|r| (r.statistic, r.p_value))
+            })
+        }),
+        Check {
+            function: "scirs2_stats_fix::contingency::chi2_contingency",
+            dataset: "chi2_contingency",
+            expected: &[],
+        }
+        .run(|p| float_table(p, floats)),
+        Check {
+            function: "scirs2_stats_fix::tests::chi2_test::chi2_independence",
+            dataset: "chi2_contingency_near",
+            expected: &[],
+        }
+        .run_on(tables("chi2_contingency_near", false), |p| {
+            independence(p, |table, _| {
+                let r = chi2_independence::<f64, i64>(table);
+                r.map(|r| (r.statistic, r.p_value))
+            })
+        }),
+        Check {
+            function: "scirs2_stats_fix::tests::chi2_test::chi2_yates",
+            dataset: "chi2_contingency_near",
+            expected: &[],
+        }
+        .run_on(tables("chi2_contingency_near", true), |p| {
+            independence(p, |table, _| {
+                let r = chi2_yates::<f64, i64>(table);
+                r.map(|r| (r.statistic, r.p_value))
+            })
+        }),
+        Check {
+            function: "scirs2_stats_fix::contingency::chi2_contingency",
+            dataset: "chi2_contingency_near",
+            expected: &[],
+        }
+        .run(|p| float_table(p, floats)),
+        Check {
+            function: "scirs2_stats_fix::contingency::chi2_contingency (G-test)",
+            dataset: "chi2_contingency_g",
+            expected: &[],
+        }
+        .run(|p| float_table(p, g_test)),
+        Check {
+            function: "scirs2_stats_fix::tests::chi2_test::chi2_gof",
+            dataset: "chisquare",
+            expected: &[],
+        }
+        .run_on(without_ddof(), |p| goodness_of_fit(p, chi2_gof)),
+    ];
+    (2e-13, results)
+}
+
+/// The two-sample test from the sizes, means and standard deviations, which `ttest_ind` names in
+/// its description.
+fn from_stats(
+    x: &ArrayView1<f64>,
+    y: &ArrayView1<f64>,
+    equal_var: bool,
+    side: Alternative,
+    nan_policy: &str,
+) -> StatsResult<TTestResult<f64>> {
+    let info = ttest_ind(x, y, equal_var, side, nan_policy)?.info;
+    let info = info.expect("a description");
+    let number = |name: &str| -> f64 {
+        let (_, rest) = info.split_once(name).expect("the name");
+        let digits = rest.split(',').next().expect("a number");
+        digits.parse().expect("a number")
+    };
+    let [mean1, std1, mean2, std2] = ["mean_a=", "std_a=", "mean_b=", "std_b="].map(number);
+    let (n1, n2) = (x.len(), y.len());
+    ttest_ind_from_stats(mean1, std1, n1, mean2, std2, n2, equal_var, side)
+}
+
+/// The t-tests, with their worst error 6.9e-14 (the one-sample test) rounded up as the bound; the
+/// tolerances are 1e-12 and 5e-12.
+fn t_tests() -> (f64, Vec<FunctionResult>) {
+    let results = vec![
+        Check {
+            function: "scirs2_stats_fix::tests::ttest::ttest_ind",
+            dataset: "ttest_ind",
+            expected: &[],
+        }
+        .run(|p| two_samples(p, ttest_ind)),
+        Check {
+            function: "scirs2_stats_fix::tests::ttest::ttest_ind",
+            dataset: "ttest_ind_offset",
+            expected: &[],
+        }
+        .run(|p| two_samples(p, ttest_ind)),
+        Check {
+            function: "scirs2_stats_fix::tests::ttest::ttest_ind",
+            dataset: "ttest_ind_constant",
+            expected: &[],
+        }
+        .run(|p| without_df(two_samples(p, ttest_ind))),
+        Check {
+            function: "scirs2_stats_fix::tests::ttest_ind",
+            dataset: "ttest_ind",
+            expected: &[],
+        }
+        .run(|p| two_samples(p, tests::ttest_ind)),
+        Check {
+            function: "scirs2_stats_fix::tests::ttest_ind",
+            dataset: "ttest_ind_offset",
+            expected: &[],
+        }
+        .run(|p| two_samples(p, tests::ttest_ind)),
+        Check {
+            function: "scirs2_stats_fix::tests::ttest_ind",
+            dataset: "ttest_ind_constant",
+            expected: &[],
+        }
+        .run(|p| without_df(two_samples(p, tests::ttest_ind))),
+        Check {
+            function: "scirs2_stats_fix::tests::ttest::ttest_ind_from_stats",
+            dataset: "ttest_ind",
+            expected: &[],
+        }
+        .run(|p| two_samples(p, from_stats)),
+        Check {
+            function: "scirs2_stats_fix::tests::ttest::ttest_1samp",
+            dataset: "ttest_1samp",
+            expected: &[],
+        }
+        .run(|p| one_sample(p, ttest_1samp)),
+        Check {
+            function: "scirs2_stats_fix::tests::ttest::ttest_rel",
+            dataset: "ttest_1samp",
+            expected: &[],
+        }
+        .run(|p| paired(p, ttest_rel)),
+        Check {
+            function: "scirs2_stats_fix::tests::ttest_rel",
+            dataset: "ttest_1samp",
+            expected: &[],
+        }
+        .run(|p| paired(p, tests::ttest_rel)),
+    ];
+    (8e-14, results)
+}
+
+/// The rank tests, with their worst error 2.4e-15 rounded up as the bound; the tolerance is 1e-13.
+fn rank_tests() -> (f64, Vec<FunctionResult>) {
+    let results = vec![
+        Check {
+            function: "scirs2_stats_fix::tests::nonparametric::wilcoxon",
+            dataset: "wilcoxon",
+            expected: &[],
+        }
+        .run_on(two_sided_ranks(), |p| wilcoxon_test(p, wilcoxon)),
+        Check {
+            function: "scirs2_stats_fix::nonparametric::wilcoxon_signed_rank",
+            dataset: "wilcoxon",
+            expected: &[],
+        }
+        .run_on(ranks_without_zeros(), |p| {
+            signed_rank_test(p, wilcoxon_signed_rank)
+        }),
+        Check {
+            function: "scirs2_stats_fix::tests::nonparametric::mann_whitney",
+            dataset: "mannwhitneyu",
+            expected: &[],
+        }
+        .run_on(normal_approximation(), |p| {
+            mann_whitney_test(p, |x, y, side, correction| {
+                mann_whitney(x, y, side, correction).map(|(_, pvalue)| pvalue)
+            })
+        }),
+        Check {
+            function: "scirs2_stats_fix::nonparametric::mann_whitney_u",
+            dataset: "mannwhitneyu",
+            expected: &[],
+        }
+        .run_on(normal_approximation(), |p| {
+            mann_whitney_test(p, |x, y, side, correction| {
+                mann_whitney_u(x, y, side, correction).map(|r| r.pvalue)
+            })
+        }),
+    ];
+    (3e-15, results)
+}
+
+/// Tukey's test and the analysis of variance, with their worst error 1.2e-13 (the latter) rounded up
+/// as the bound; the tolerances are 4e-13 and 5e-12.
+fn group_tests() -> (f64, Vec<FunctionResult>) {
+    let results = vec![
+        Check {
+            function: "scirs2_stats_fix::tests::anova::tukey_hsd",
+            dataset: "studentized_range_sf",
+            expected: &[],
+        }
+        .run_on(tukey_points(20.0, 1e5), |p| {
+            tukey_pair(p, tukey_hsd, |pair| pair.3)
+        }),
+        Check {
+            function: "scirs2_stats_fix::tests::anova::tukey_hsd (significant at 5%)",
+            dataset: "studentized_range_sf",
+            expected: &[],
+        }
+        .run_on(tukey_verdicts(tukey_points(20.0, 1e5)), |p| {
+            tukey_pair(p, tukey_hsd, |pair| f64::from(u8::from(pair.4)))
+        }),
+        Check {
+            function: "scirs2_stats_fix::tests::anova::one_way_anova",
+            dataset: "f_oneway",
+            expected: &[],
+        }
+        .run(|p| analysis_of_variance(p, one_way_anova)),
+    ];
+    (2e-13, results)
+}
+
 /// Every point of every dataset passes, and no error is above the bound of its group: the
 /// verified accuracy documented in `scirs2_stats_fix`.
 #[test]
 fn scirs2_stats_fix_matches_reference() {
-    let groups = [spectral_densities(), student_t(), correlations()];
+    let groups = [
+        spectral_densities(),
+        student_t(),
+        correlations(),
+        chi_square_distribution(),
+        chi_square_tests(),
+        t_tests(),
+        rank_tests(),
+        group_tests(),
+    ];
     let bounds: Vec<f64> = groups
         .iter()
         .flat_map(|(bound, results)| vec![*bound; results.len()])

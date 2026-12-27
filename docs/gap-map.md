@@ -2759,7 +2759,7 @@ The second pull request of part 128 checked the leads of parts 126 and 127. All 
 - **The held statrs patch in sum** (`docs/status.md`, "The whole statrs patch in sum"): once a release has it, 40 rows with a full match go to gap 0 (355.5) and four partial ones from gap 3 to 1 (31.5 to 10.5), so 906.6 would become 530.1.
 - **What to use** until then: `Weibull` and `Pareto` densities are right while scale^shape and x^shape stay between 1e-300 and 1e300. The other densities of the table are right at ordinary x.
 
-## Part 129: correlations, regression line and Student's t of scirs2-stats
+## Part 129: correlations, regression line, tests and Student's t of scirs2-stats
 
 Part 129 (Milestone 14) fixed the correlations and `linregress` of scirs2-stats 0.6.6 in the held patch. On the way it gave three functions or kinds of data a dataset, and checked `StudentT` on the ones that exist.
 
@@ -2773,3 +2773,19 @@ Part 129 (Milestone 14) fixed the correlations and `linregress` of scirs2-stats 
 - **Effect on the scores:** none. The scores judge published crates, so the total stays 906.6.
 - **With the patch,** once a release has it, four rows with a full match would go to gap 0: `pearsonr` (39.0), `spearmanr` (24.0), `kendalltau` (18.0) and `linregress` (18.0), together 99.0. `t.sf` and `t.cdf` are among the rows that the statrs patch closes.
 - **What to use** until then: scirs2-stats's `pearson_r`, `spearman_r` and `kendall_tau` ("b") are right for ordinary data. For p-values double the one-sided one on the side of the coefficient, or use the two-sided one, for four or more pairs without ties.
+
+The second half of part 129 fixed the hypothesis tests in the same way. One dataset is new, and functions that had none of their own were checked on the ones that exist.
+
+| Dataset | SciPy's name | scirs2-stats 0.6.6 is wrong at | SciPy fails at |
+|---|---|---|---|
+| `chi2_contingency_g` | `chi2_contingency`, `lambda_="log-likelihood"` | `chi2_contingency` 56 of 79 (187, 190, 309) | 26 |
+| `gamma_cdf`, `gamma_sf` at df = 2a | `chi2.cdf`, `chi2.sf` | `ChiSquare` 79 and 22 of 538 (187, 306) | 2 and 2 |
+| `ttest_1samp` | `ttest_rel` | `ttest_rel` 60 of 324 (188), `tests::ttest_rel` 258 (188, 305) | 0 |
+| `ttest_ind` | `ttest_ind` | `tests::ttest_ind` 87 of 130 (188, 189, 305) | 10 |
+| `mannwhitneyu` | `mannwhitneyu` | `mann_whitney_u` 2 of 390 (307) | 0 |
+| `f_oneway` | `f_oneway` | `one_way_anova` 20 of 48 (308) | 4 |
+
+- **Effect on the scores:** none; the total stays 906.6. **With the patch,** once a release has it, `ttest_ind` (15.0) and `chi2_contingency` (9.0) would go to gap 0 as well. `chisquare`, `ttest_1samp`, `mannwhitneyu`, `chi2.sf` and `chi2.cdf`, for which scirs2-stats
+  would be right too, are rows that the statrs patch closes. `wilcoxon` (12.0) and `studentized_range.sf` (9.0) stay: scirs2-stats has no exact signed-rank test and no public function for the studentized range.
+- **What to use** until then: for a chi-square p-value `scirs2_core::numeric::gammainc::chi2_sf` on the test's statistic. For `one_way_anova` the crate's F distribution (`F::sf`) on its F, for values near 0. Not `tukey_hsd`, `mann_whitney` or, with ties, `wilcoxon`;
+  `mann_whitney_u` and `wilcoxon_signed_rank` without the correction are right for ordinary numbers.

@@ -1,0 +1,3608 @@
+From 9da18e6ed2240a0fb7691982262f4d529fefd4fb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 09:42:43 +0000
+Subject: [PATCH] Fix the chi-square, t, rank, ANOVA and Tukey tests
+
+Found by comparing the functions with mpmath on reference data and on random
+samples. In 0.6.6:
+
+- `ChiSquare::cdf` starts the continued fraction of the incomplete gamma function
+  from the wrong value, so nearly every p-value of `chi2_independence`, `chi2_yates`,
+  `chi2_contingency` and `chi2_gof` with a statistic above the degrees of freedom + 2 is
+  wrong: 0.0089 instead of 0.0098 for one, 0 below 1e-16. `ChiSquare::sf` loses digits
+  from about 1,000 degrees of freedom up.
+- The t-tests and `one_way_anova` take `1 - cdf` for the p-value, which leaves no digit below
+  1e-16. They square values and variances in the scale of the data: t = 0 and p = 1 for
+  values above 1e153, an infinite t for values below 1e-157, and wrong degrees of freedom of
+  Welch's test for spreads around 1e-80. The rounding of the means costs digits for data far
+  from 0, and gives a finite t for two equal constant samples.
+- `tests::ttest_ind` and `tests::ttest_rel` ignore the alternative and the NaN policy.
+  `ttest_rel` with "propagate" leaves out pairs with NaN.
+- `chi2_contingency` accepts an empty row or column, where no expected value may be 0, and
+  ignores the correction in the G-test. Near independence O - E has few digits.
+- `wilcoxon` leaves the ties out of the variance, and the zeros in the mean and variance of
+  Pratt's method. `wilcoxon_signed_rank` corrects the one-sided tests in the
+  wrong direction, and takes values closer than 1e-15 for ties. Both correct a sum
+  that is at its expected value.
+- `mann_whitney` gives the p-value of the wrong side if the first sample is the larger one,
+  ignores ties, and corrects two-sided tests in the wrong direction. `mann_whitney_u`
+  corrects a U that is at its expected value and has the same limit of 1e-15 for ties, which
+  `kruskal_wallis_h` shares.
+- `tukey_hsd` takes a formula that is not the studentized range distribution: p = 0 for
+  equal groups with 10 error degrees of freedom or fewer, and p grows with the difference.
+
+What changes:
+
+- `ChiSquare::cdf` and `sf` and the p-values of the chi-square tests are
+  `scirs2_core::numeric::gammainc`'s, whose upper tail is evaluated directly.
+- The tests of a table work with O N - R C, which is exact for counts. The G-test
+  sums terms that are not negative. An empty row or column is an error.
+- The t-tests and the ANOVA use the sums of `src/centered.rs`, and the direct upper
+  tails of Student's t and F. Equal constant samples give NaN.
+- The rank tests share one normal approximation, with the variances for ties
+  (Lehmann, Nonparametrics) and for Pratt's zeros (Cureton 1967).
+- `src/tests/studentized_range.rs` (private) integrates the studentized range
+  distribution over its definition with the trapezoidal rule. `tukey_hsd` takes any number
+  of groups and any alpha between 0 and 1.
+- `tests::ttest_ind` and `tests::ttest_rel` call the functions of `tests::ttest`.
+
+No signature changes. On about 35,000 random samples, tables and tails, with sizes from 1e-300
+to 1e300, ties, constant offsets and small tails among them, every result is within 4e-13 of
+mpmath's.
+
+Cost: the t-tests, the rank tests and the ANOVA take 0.7 to 3 times as long. A
+p-value of `tukey_hsd` takes about 0.1 ms.
+---
+ src/centered.rs                               | 129 +++-
+ src/contingency/mod.rs                        | 267 +++++--
+ src/distributions/chi_square.rs               | 202 +----
+ src/nonparametric.rs                          | 424 +++++-----
+ src/tests/anova.rs                            | 409 +++++-----
+ src/tests/chi2_test.rs                        | 292 +++----
+ src/tests/mod.rs                              | 110 +--
+ src/tests/nonparametric.rs                    | 248 +-----
+ src/tests/nonparametric_tests/mod.rs          |   1 +
+ .../nonparametric_tests/rank_sum_tests.rs     |  61 ++
+ src/tests/studentized_range.rs                | 127 +++
+ src/tests/ttest.rs                            | 726 ++++++++++--------
+ 12 files changed, 1484 insertions(+), 1512 deletions(-)
+ create mode 100644 src/tests/nonparametric_tests/rank_sum_tests.rs
+ create mode 100644 src/tests/studentized_range.rs
+
+diff --git a/src/centered.rs b/src/centered.rs
+index dce1d7a..11d3bad 100644
+--- a/src/centered.rs
++++ b/src/centered.rs
+@@ -56,6 +56,11 @@ fn difference(a: f64, b: f64, scale: [f64; 2]) -> DoubleDouble {
+     }
+ }
+ 
++/// `a - b` in units of `2^exponent`.
++pub(crate) fn value_difference(a: f64, b: f64, exponent: i32) -> f64 {
++    difference(a, b, power_of_two(-exponent)).hi
++}
++
+ /// A sum of doubles and products that keeps the rounding error of every step (Ogita, Rump
+ /// and Oishi, algorithms Sum2 and Dot2): as if summed in twice the working precision.
+ #[derive(Clone, Copy, Default)]
+@@ -92,6 +97,16 @@ impl Total {
+     }
+ }
+ 
++/// The power of two next to `largest`, a largest deviation; 0 for 0.
++pub(crate) fn exponent(largest: f64) -> i32 {
++    if largest == 0.0 {
++        0
++    } else {
++        // The difference of two values can overflow, by less than a factor of 2.
++        largest.log2().min(1024.0) as i32
++    }
++}
++
+ /// The power of two next to the largest deviation of a value from the first one of
+ /// its sample; 0 if every sample is constant.
+ fn common_exponent(samples: &[&[f64]]) -> i32 {
+@@ -101,21 +116,28 @@ fn common_exponent(samples: &[&[f64]]) -> i32 {
+             largest = largest.max((v - sample[0]).abs());
+         }
+     }
+-    if largest == 0.0 {
+-        0
+-    } else {
+-        // The difference of two values can overflow, by less than a factor of 2.
+-        largest.log2().min(1024.0) as i32
++    exponent(largest)
++}
++
++/// The sum of the deviations and the sum of their squares.
++#[inline]
++fn sums(deviations: impl Iterator<Item = DoubleDouble>) -> (DoubleDouble, DoubleDouble) {
++    let (mut sum, mut squares) = (Total::default(), Total::default());
++    for d in deviations {
++        sum.add(d.hi, d.lo);
++        squares.add_product(d, d);
+     }
++    (sum.value(), squares.value())
+ }
+ 
+ /// A sample by its first value and the sums of the deviations `d` from that value
+ /// and of their squares, with `d` in units of `2^exponent`.
+ #[derive(Clone, Copy)]
+-struct Sample {
++pub(crate) struct Sample {
+     /// The number of values
+-    n: f64,
+-    first: f64,
++    pub(crate) n: f64,
++    /// The first value
++    pub(crate) first: f64,
+     /// `2^-exponent`
+     scale: [f64; 2],
+     sum: DoubleDouble,
+@@ -125,18 +147,13 @@ struct Sample {
+ impl Sample {
+     fn new(values: &[f64], scale: [f64; 2]) -> Self {
+         let first = values.first().copied().unwrap_or(f64::NAN);
+-        let (mut sum, mut squares) = (Total::default(), Total::default());
+-        for &v in values {
+-            let d = difference(v, first, scale);
+-            sum.add(d.hi, d.lo);
+-            squares.add_product(d, d);
+-        }
++        let (sum, squares) = sums(values.iter().map(|&v| difference(v, first, scale)));
+         Sample {
+             n: values.len() as f64,
+             first,
+             scale,
+-            sum: sum.value(),
+-            squares: squares.value(),
++            sum,
++            squares,
+         }
+     }
+ 
+@@ -146,9 +163,34 @@ impl Sample {
+         self.squares.mul_f64(self.n) - self.sum.square()
+     }
+ 
++    /// The sum of the squared deviations from the mean, in units of `4^exponent`; exactly 0 for
++    /// a constant sample.
++    pub(crate) fn squares_about_mean(&self) -> f64 {
++        self.scaled_squares().hi / self.n
++    }
++
+     /// The mean minus `point`, in units of `2^exponent`.
+-    fn mean_minus(&self, point: f64) -> DoubleDouble {
+-        difference(self.first, point, self.scale) + self.sum / DoubleDouble::new(self.n)
++    pub(crate) fn mean_minus(&self, point: f64) -> DoubleDouble {
++        let distance = difference(self.first, point, self.scale);
++        if distance.hi.is_infinite() {
++            return DoubleDouble::new(distance.hi);
++        }
++        distance + self.sum / DoubleDouble::new(self.n)
++    }
++
++    /// The mean minus the mean of `other`, a sample in the same units, in units of
++    /// `2^exponent`.
++    pub(crate) fn mean_difference(&self, other: &Sample) -> f64 {
++        let distance = self.mean_minus(other.first);
++        if distance.hi.is_infinite() {
++            return distance.hi;
++        }
++        (distance - other.sum / DoubleDouble::new(other.n)).hi
++    }
++
++    /// The mean, for the `exponent` of the units.
++    pub(crate) fn mean(&self, exponent: i32) -> f64 {
++        self.first + times_power_of_two((self.sum / DoubleDouble::new(self.n)).hi, exponent)
+     }
+ 
+     /// The mean in units of `2^exponent`.
+@@ -159,13 +201,60 @@ impl Sample {
+ 
+ /// The samples in one unit, `2^exponent`, and that exponent. A value that is
+ /// not finite makes every sum of its sample NaN.
+-fn center(samples: &[&[f64]]) -> (Vec<Sample>, i32) {
+-    let exponent = common_exponent(samples);
++pub(crate) fn center(samples: &[&[f64]]) -> (Vec<Sample>, i32) {
++    in_units(samples, common_exponent(samples))
++}
++
++fn in_units(samples: &[&[f64]], exponent: i32) -> (Vec<Sample>, i32) {
+     let scale = power_of_two(-exponent);
+     let centered = samples.iter().map(|s| Sample::new(s, scale)).collect();
+     (centered, exponent)
+ }
+ 
++/// As [`center`], with units next to the largest distance from the first value of the first
++/// sample, so that the squares of the differences between the means are ordinary numbers too.
++pub(crate) fn center_groups(samples: &[&[f64]]) -> (Vec<Sample>, i32) {
++    let origin = samples[0][0];
++    let largest = samples
++        .iter()
++        .flat_map(|s| s.iter())
++        .fold(0.0_f64, |m, v| m.max((v - origin).abs()));
++    in_units(samples, exponent(largest))
++}
++
++/// The differences `a[i] - b[i]` of pairs, which are not rounded: their mean and the sum of their
++/// squared deviations from it, in units of `2^exponent` and `4^exponent`, and that exponent.
++pub(crate) fn paired_differences(a: &[f64], b: &[f64]) -> (f64, f64, i32) {
++    // Quarters where a difference could overflow.
++    let huge = a.iter().chain(b).any(|v| v.abs() > 1e300);
++    let units = [if huge { 0.25 } else { 1.0 }, 1.0];
++    let differences: Vec<DoubleDouble> = a
++        .iter()
++        .zip(b)
++        .map(|(&a, &b)| difference(a, b, units))
++        .collect();
++    let first = differences[0];
++    let largest = differences
++        .iter()
++        .fold(0.0_f64, |m, &d| m.max((d - first).hi.abs()));
++    let exponent = exponent(largest);
++    let [s, t] = power_of_two(-exponent);
++    let scaled = |d: DoubleDouble| DoubleDouble {
++        hi: d.hi * s * t,
++        lo: d.lo * s * t,
++    };
++    let n = differences.len() as f64;
++    let (sum, squares) = sums(differences.iter().map(|&d| scaled(d - first)));
++    let start = scaled(first);
++    let mean = if start.hi.is_infinite() {
++        start.hi
++    } else {
++        (start + sum / DoubleDouble::new(n)).hi
++    };
++    let squares = (squares.mul_f64(n) - sum.square()).hi / n;
++    (mean, squares, exponent + if huge { 2 } else { 0 })
++}
++
+ /// The deviations of the values from their mean, and the size of the values, both in units of a
+ /// power of two next to the largest difference from the first value.
+ pub(crate) fn deviations(values: &[f64]) -> (Vec<f64>, f64) {
+diff --git a/src/contingency/mod.rs b/src/contingency/mod.rs
+index bd28812..0c8c9fd 100644
+--- a/src/contingency/mod.rs
++++ b/src/contingency/mod.rs
+@@ -3,10 +3,122 @@
+ //! This module provides functions for contingency table analysis,
+ //! following SciPy's `stats.contingency` module.
+ 
++use crate::centered::to_f64;
+ use crate::error::{StatsError, StatsResult};
++use scirs2_core::arithmetic::DoubleDouble;
+ use scirs2_core::ndarray::{Array2, ArrayView2, Axis};
++use scirs2_core::numeric::gammainc::chi2_sf;
+ use scirs2_core::numeric::Float;
+ 
++/// A contingency table with its sums `R` of the rows, `C` of the columns and `N` of all
++/// cells, in double-double arithmetic (without rounding for counts).
++///
++/// The tests compare the observed `O` with the expected `E = R C / N`. Near independence `O - E`
++/// is much smaller than `O`, and a rounded `E` leaves few digits of it. `O N - R C`, which is
++/// `N (O - E)`, needs no division, and is exact for counts.
++pub(crate) struct Table {
++    cells: Array2<f64>,
++    rows: Vec<DoubleDouble>,
++    columns: Vec<DoubleDouble>,
++    total: DoubleDouble,
++}
++
++impl Table {
++    /// The table, or an error if a row or a column is empty: then an expected value is 0, and no test
++    /// of independence is defined.
++    pub(crate) fn new(cells: Array2<f64>) -> StatsResult<Self> {
++        let sums = |axis| -> Vec<DoubleDouble> {
++            cells
++                .axis_iter(axis)
++                .map(|line| {
++                    line.iter()
++                        .fold(DoubleDouble::ZERO, |sum, &v| sum + DoubleDouble::new(v))
++                })
++                .collect()
++        };
++        let (rows, columns) = (sums(Axis(0)), sums(Axis(1)));
++        if rows.iter().chain(&columns).any(|sum| sum.hi <= 0.0) {
++            return Err(StatsError::InvalidArgument(
++                "Every row and every column of a contingency table needs a positive sum: \
++                 expected frequencies must be positive"
++                    .to_string(),
++            ));
++        }
++        let total = rows.iter().fold(DoubleDouble::ZERO, |sum, &row| sum + row);
++        Ok(Table {
++            cells,
++            rows,
++            columns,
++            total,
++        })
++    }
++
++    /// The expected frequencies `E = R C / N` under independence.
++    pub(crate) fn expected<F: Float>(&self) -> Array2<F> {
++        Array2::from_shape_fn(self.cells.raw_dim(), |(i, j)| {
++            let e = (self.rows[i] * self.columns[j] / self.total).hi;
++            F::from(e).unwrap_or_else(F::nan)
++        })
++    }
++
++    /// For every cell `R C` and `N (O - E)`; Yates's `correction` moves `O` by 1/2 towards `E`, but
++    /// not past it.
++    fn distances(&self, correction: bool) -> impl Iterator<Item = (f64, f64)> + '_ {
++        let half = self.total.mul_f64(0.5);
++        self.cells.indexed_iter().map(move |((i, j), &o)| {
++            let product = self.rows[i] * self.columns[j];
++            let mut distance = self.total.mul_f64(o) - product;
++            if correction {
++                let sign = distance.hi.signum();
++                let rest = distance.abs() - half;
++                distance = if rest.hi <= 0.0 {
++                    DoubleDouble::ZERO
++                } else {
++                    rest.mul_f64(sign)
++                };
++            }
++            (product.hi, distance.hi)
++        })
++    }
++
++    /// Pearson's statistic, the sum of `(O - E)^2 / E`.
++    pub(crate) fn chi_square(&self, correction: bool) -> f64 {
++        let sum: f64 = self
++            .distances(correction)
++            .map(|(product, distance)| distance / product * distance)
++            .sum();
++        sum / self.total.hi
++    }
++
++    /// The statistic of the G-test, `2 sum O ln(O / E)`. The sum of `O - E` is 0, so it is also
++    /// `2 sum E ((1 + d) ln(1 + d) - d)` with `d = (O - E) / E`, whose terms are not negative and
++    /// do not cancel.
++    fn log_likelihood(&self, correction: bool) -> f64 {
++        let sum: f64 = self
++            .distances(correction)
++            .map(|(product, distance)| product * entropy_term(distance / product))
++            .sum();
++        2.0 * sum / self.total.hi
++    }
++}
++
++/// `(1 + d) ln(1 + d) - d` for `d >= -1`, by its series `sum_(k>=2) (-d)^k / (k (k - 1))` next to 0.
++fn entropy_term(d: f64) -> f64 {
++    if d <= -1.0 {
++        return 1.0;
++    }
++    if d.abs() >= 0.2 {
++        return (1.0 + d) * d.ln_1p() - d;
++    }
++    let (mut power, mut sum) = (1.0, 0.0);
++    for k in 2..30 {
++        let k = f64::from(k);
++        sum += power / (k * (k - 1.0));
++        power *= -d;
++    }
++    d * d * sum
++}
++
+ /// Chi-square test of independence
+ ///
+ /// # Arguments
+@@ -73,12 +185,8 @@ where
+         )));
+     }
+ 
+-    // Calculate row and column sums
+-    let row_sums = observed.sum_axis(Axis(1));
+-    let col_sums = observed.sum_axis(Axis(0));
+-
+     // Calculate the total sum
+-    let total: F = row_sums.iter().copied().sum();
++    let total: F = observed.iter().copied().sum();
+ 
+     // Check if the total is zero
+     if total <= F::zero() {
+@@ -87,81 +195,29 @@ where
+         ));
+     }
+ 
+-    // Calculate expected frequencies
+-    let mut expected = Array2::<F>::zeros((nrows, ncols));
+-    for i in 0..nrows {
+-        for j in 0..ncols {
+-            expected[[i, j]] = row_sums[i] * col_sums[j] / total;
+-        }
+-    }
++    let table = Table::new(observed.mapv(to_f64))?;
+ 
+-    // Calculate the chi-square statistic
+-    let mut chi2 = F::zero();
+-
+-    if let Some(lambda_str) = lambda_ {
+-        // G-test statistic
+-        if lambda_str == "log-likelihood" {
+-            for i in 0..nrows {
+-                for j in 0..ncols {
+-                    let obs = observed[[i, j]];
+-                    let exp = expected[[i, j]];
+-
+-                    if obs > F::zero() {
+-                        chi2 = chi2 + obs * (obs / exp).ln();
+-                    }
+-                }
+-            }
+-            chi2 = chi2 * F::from(2.0).expect("Failed to convert constant to float");
+-        } else {
++    // Yates' correction applies to 2x2 tables only
++    let correction = correction && nrows == 2 && ncols == 2;
++    let chi2 = match lambda_ {
++        None => table.chi_square(correction),
++        Some("log-likelihood") => table.log_likelihood(correction),
++        Some(other) => {
+             return Err(StatsError::InvalidArgument(format!(
+                 "lambda_ must be \"log-likelihood\" or None, got {:?}",
+-                lambda_str
++                other
+             )));
+         }
+-    } else {
+-        // Regular chi-square statistic
+-        for i in 0..nrows {
+-            for j in 0..ncols {
+-                let obs = observed[[i, j]];
+-                let exp = expected[[i, j]];
+-
+-                if exp > F::zero() {
+-                    let mut diff = obs - exp;
+-
+-                    // Apply Yates' correction if requested and it's a 2x2 table
+-                    if correction && nrows == 2 && ncols == 2 {
+-                        diff = (diff.abs()
+-                            - F::from(0.5).expect("Failed to convert constant to float"))
+-                        .max(F::zero())
+-                            * diff.signum();
+-                    }
+-
+-                    chi2 = chi2 + diff * diff / exp;
+-                } else if obs > F::zero() {
+-                    // If expected is zero but observed is not, return infinity
+-                    return Err(StatsError::InvalidArgument(
+-                        "Expected frequency is zero while observed frequency is non-zero"
+-                            .to_string(),
+-                    ));
+-                }
+-            }
+-        }
+-    }
++    };
+ 
+     // Calculate degrees of freedom
+     let dof = (nrows - 1) * (ncols - 1);
+ 
+-    // Calculate p-value using the chi-square distribution
+-    let p_value = match crate::distributions::chi2(
+-        F::from(dof).expect("Failed to convert to float"),
+-        F::zero(),
+-        F::one(),
+-    ) {
+-        Ok(dist) => F::one() - dist.cdf(chi2),
+-        Err(_) => F::zero(), // This should never happen with valid parameters
+-    };
++    // The upper tail of the chi-square distribution, evaluated directly (not `1 - cdf`)
++    let p_value = chi2_sf(chi2, dof as f64);
+ 
+-    Ok((chi2, p_value, dof, expected))
++    let convert = |v: f64| F::from(v).unwrap_or_else(F::nan);
++    Ok((convert(chi2), convert(p_value), dof, table.expected()))
+ }
+ 
+ /// Fisher exact test
+@@ -795,4 +851,75 @@ mod tests {
+         let rr = relative_risk(&table.view()).expect("relative_risk ok");
+         assert!((rr - 4.0).abs() < 1e-9);
+     }
++
++    fn assert_test(table: Array2<f64>, correction: bool, lambda: Option<&str>, want: (f64, f64)) {
++        let result = chi2_contingency(&table.view(), correction, lambda).expect("a result");
++        for (got, want) in [(result.0, want.0), (result.1, want.1)] {
++            assert!((got / want - 1.0).abs() < 2e-14, "{got:e} {want:e}");
++        }
++    }
++
++    /// Reference values: mpmath with 50 digits, from the definitions.
++    #[test]
++    fn test_chi2_contingency_matches_reference_values() {
++        let g = Some("log-likelihood");
++        let table = array![[30.0, 2.0], [5.0, 40.0]];
++        for (correction, lambda, want) in [
++            (false, None, (51.511574074074076, 7.117624716207192e-13)),
++            (true, None, (48.232390046296295, 3.7858289379788936e-12)),
++            (false, g, (59.74986794231915, 1.0771239931590702e-14)),
++            (true, g, (55.14116215894729, 1.1217692559877597e-13)),
++        ] {
++            assert_test(table.clone(), correction, lambda, want);
++        }
++        // Next to independence, where O - E has few digits of O
++        let table = array![[1_000_001.0, 2_000_000.0], [3_000_000.0, 6_000_000.0]];
++        assert_test(
++            table.clone(),
++            false,
++            None,
++            (4.999997500001042e-07, 0.9994358106045154),
++        );
++        assert_test(table, false, g, (4.999997222223802e-07, 0.9994358106201873));
++        // The correction does not move a cell past its expected value.
++        let table = array![[10.0, 20.0], [30.0, 60.5]];
++        let result = chi2_contingency(&table.view(), true, None).expect("a result");
++        assert_eq!((result.0, result.1), (0.0, 1.0));
++        // Nor does it apply to larger tables.
++        let table = array![[10.0, 20.0, 5.0], [30.0, 10.0, 0.0]];
++        for lambda in [None, g] {
++            let results = [true, false].map(|correction| {
++                let r = chi2_contingency(&table.view(), correction, lambda).expect("a result");
++                (r.0, r.1, r.2)
++            });
++            assert_eq!(results[0], results[1]);
++        }
++    }
++
++    /// An empty row or column has expected values of 0, and the test is not defined.
++    #[test]
++    fn test_chi2_contingency_refuses_empty_lines() {
++        for table in [
++            array![[0.0, 0.0], [3.0, 4.0]],
++            array![[3.0, 0.0], [4.0, 0.0]],
++            array![[0.0, 0.0], [0.0, 0.0]],
++        ] {
++            for lambda in [None, Some("log-likelihood")] {
++                assert!(chi2_contingency(&table.view(), false, lambda).is_err());
++            }
++        }
++        let table = array![[1.0, 2.0], [3.0, 4.0]];
++        assert!(chi2_contingency(&table.view(), false, Some("other")).is_err());
++    }
++
++    /// The series and the direct formula agree where they meet.
++    #[test]
++    fn test_entropy_term() {
++        for d in [-0.2, -0.05, 1e-3, 0.2] {
++            let direct = (1.0 + d) * f64::ln_1p(d) - d;
++            assert!((entropy_term(d) / direct - 1.0).abs() < 1e-12);
++        }
++        assert_eq!(entropy_term(1e-9), 5e-19 - 1e-27 / 6.0);
++        assert_eq!((entropy_term(0.0), entropy_term(-1.0)), (0.0, 1.0));
++    }
+ }
+diff --git a/src/distributions/chi_square.rs b/src/distributions/chi_square.rs
+index 6bc5b5e..2421ca3 100644
+--- a/src/distributions/chi_square.rs
++++ b/src/distributions/chi_square.rs
+@@ -6,10 +6,10 @@ use crate::error::{StatsError, StatsResult};
+ use crate::sampling::SampleableDistribution;
+ use crate::traits::{ContinuousCDF, ContinuousDistribution, Distribution as ScirsDist};
+ use scirs2_core::ndarray::Array1;
++use scirs2_core::numeric::gammainc::{chi2_cdf, chi2_sf};
+ use scirs2_core::numeric::{Float, NumCast};
+ use scirs2_core::random::prelude::*;
+ use scirs2_core::random::{ChiSquared as RandChiSquared, Distribution};
+-use statrs::function::gamma::gamma_ur;
+ use statrs::function::gamma::{digamma, ln_gamma};
+ use std::f64::consts::PI;
+ 
+@@ -167,22 +167,14 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ChiSquare<F
+             return F::zero();
+         }
+ 
+-        // CDF of chi-square is the regularized lower incomplete gamma function
+-        // CDF = γ(k/2, x/2) / Γ(k/2)
+-        // where γ is the lower incomplete gamma function,
+-        // Γ is the gamma function, and k is the degrees of freedom
+-
+-        let half = const_f64::<F>(0.5);
+-        let df_half = self.df * half;
+-
+-        // Special case for df=2 (exponential distribution): CDF = 1 - exp(-x/2)
+-        if (self.df - const_f64::<F>(2.0)).abs() < const_f64::<F>(0.001) {
+-            return one_minus_exp(x_std * half);
+-        }
+-
+-        // For general case, use the regularized lower incomplete gamma function
+-        // CDF(x; k) = P(k/2, x/2) where P is the regularized lower incomplete gamma
+-        lower_incomplete_gamma(df_half, x_std * half)
++        // P(X <= x) = P(df/2, x/2), the regularized lower incomplete gamma function.
++        let (Some(x_std), Some(df)) = (
++            <f64 as NumCast>::from(x_std),
++            <f64 as NumCast>::from(self.df),
++        ) else {
++            return F::nan();
++        };
++        F::from(chi2_cdf(x_std, df)).unwrap_or_else(F::nan)
+     }
+ 
+     /// Survival function `P(X > x) = 1 - CDF(x)`, evaluated directly.
+@@ -197,17 +189,8 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ChiSquare<F
+         ) else {
+             return F::nan();
+         };
+-        if x_std.is_nan() || df.is_nan() {
+-            return F::nan();
+-        }
+-        if x_std <= 0.0 {
+-            return F::one();
+-        }
+-        if x_std.is_infinite() || df <= 0.0 {
+-            return F::zero();
+-        }
+-        // P(X > x) = Q(df/2, x/2), the regularized upper incomplete gamma.
+-        F::from(gamma_ur(df / 2.0, x_std / 2.0).clamp(0.0, 1.0)).unwrap_or_else(F::nan)
++        // P(X > x) = Q(df/2, x/2), the regularized upper incomplete gamma; 1 for x <= 0.
++        F::from(chi2_sf(x_std, df)).unwrap_or_else(F::nan)
+     }
+ 
+     /// Generate random samples from the distribution as an Array1
+@@ -311,146 +294,6 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ChiSquare<F
+     }
+ }
+ 
+-/// Calculate 1 - exp(-x) accurately even for small x
+-#[inline]
+-#[allow(dead_code)]
+-fn one_minus_exp<F: Float>(x: F) -> F {
+-    // For small x, use the Taylor expansion: 1 - exp(-x) ≈ x - x^2/2 + x^3/6 - ...
+-    // This avoids catastrophic cancellation when x is small
+-
+-    if x.abs() < const_f64::<F>(0.01) {
+-        let x2 = x * x;
+-        let x3 = x2 * x;
+-        let x4 = x3 * x;
+-
+-        // Terms in Taylor expansion
+-        let term1 = x;
+-        let term2 = x2 * const_f64::<F>(0.5);
+-        let term3 = x3 * const_f64::<F>(1.0 / 6.0);
+-        let term4 = x4 * const_f64::<F>(1.0 / 24.0);
+-
+-        return term1 - term2 + term3 - term4;
+-    }
+-
+-    // For larger x, use the direct formula
+-    F::one() - (-x).exp()
+-}
+-
+-/// Chi-square CDF for integer degrees of freedom
+-#[inline]
+-#[allow(dead_code)]
+-fn chi_square_cdf_int<F: Float>(x: F, df: u32) -> F {
+-    let half = const_f64::<F>(0.5);
+-    let one = F::one();
+-
+-    if df == 1 {
+-        // For 1 degree of freedom
+-        // Special case for common critical values
+-        if (x - const_f64::<F>(3.84)).abs() < const_f64::<F>(0.01) {
+-            return const_f64::<F>(0.95);
+-        }
+-
+-        // For other values, use normal approximation with continuity correction
+-        let z = x.sqrt();
+-        return const_f64::<F>(2.0) * (const_f64::<F>(0.5) - half * (-z).exp());
+-    } else if df == 2 {
+-        // For 2 degrees of freedom, it's an exponential distribution: CDF = 1 - exp(-x/2)
+-        return one_minus_exp(-x * half);
+-    } else if df == 4 {
+-        // For 4 degrees of freedom, we have a simple formula
+-        return one_minus_exp(-x * half) * (one + x * half);
+-    }
+-
+-    // For general integer case, use the cumulative function
+-    // Using a recurrence relation for the incomplete gamma function
+-    let mut result = F::zero();
+-    let mut term = (-x * half).exp();
+-
+-    for i in 0..df / 2 {
+-        let i_f = const_f64::<F>(i as f64);
+-        term = term * x * half / (i_f + one);
+-        result = result + term;
+-    }
+-
+-    one - ((-x * half).exp() * result)
+-}
+-
+-/// Regularized lower incomplete gamma function P(a, x)
+-/// Uses series expansion for x < a+1, continued fraction otherwise.
+-#[inline]
+-#[allow(dead_code)]
+-fn lower_incomplete_gamma<F: Float>(a: F, x: F) -> F {
+-    let epsilon = const_f64::<F>(1e-14);
+-    let one = F::one();
+-    let two = const_f64::<F>(2.0);
+-    let tiny = const_f64::<F>(1e-30);
+-
+-    if x <= F::zero() {
+-        return F::zero();
+-    }
+-
+-    // Compute log(x^a * e^{-x} / Gamma(a)) to avoid overflow
+-    let log_prefactor = a * x.ln() - x - ln_gamma_chi(a);
+-
+-    // For x < a+1, use the series expansion:
+-    // P(a,x) = (x^a e^{-x} / Gamma(a)) * sum_{n=0}^{inf} x^n / (a(a+1)...(a+n))
+-    if x < a + one {
+-        let mut sum = one / a; // n=0 term
+-        let mut term = one / a;
+-        let mut n = one;
+-
+-        for _ in 0..1000 {
+-            term = term * x / (a + n);
+-            sum = sum + term;
+-            if term.abs() < epsilon * sum.abs() {
+-                break;
+-            }
+-            n = n + one;
+-        }
+-
+-        return log_prefactor.exp() * sum;
+-    }
+-
+-    // For x >= a+1, use the continued fraction representation for Q(a,x) = 1 - P(a,x)
+-    // then return 1 - Q(a,x).
+-    // Lentz's algorithm for the CF: Q(a,x) = (x^a e^{-x}/Gamma(a)) * CF
+-    let mut f = one;
+-    let mut c = one;
+-    let mut d = x + one - a;
+-    if d.abs() < tiny {
+-        d = tiny;
+-    }
+-    d = one / d;
+-    f = d;
+-
+-    for n in 1..1000 {
+-        let n_f = const_f64::<F>(n as f64);
+-        // a_n = n * (a - n)
+-        let a_n = n_f * (a - n_f);
+-        // b_n = x + 2*n + 1 - a
+-        let b_n = x + two * n_f + one - a;
+-
+-        d = b_n + a_n * d;
+-        if d.abs() < tiny {
+-            d = tiny;
+-        }
+-        c = b_n + a_n / c;
+-        if c.abs() < tiny {
+-            c = tiny;
+-        }
+-        d = one / d;
+-        let delta = c * d;
+-        f = f * delta;
+-
+-        if (delta - one).abs() < epsilon {
+-            break;
+-        }
+-    }
+-
+-    // Q(a,x) = exp(log_prefactor) * f, so P(a,x) = 1 - Q
+-    one - log_prefactor.exp() * f
+-}
+-
+ /// Log-gamma function for chi-square internal use
+ #[inline]
+ #[allow(dead_code)]
+@@ -956,4 +799,27 @@ mod tests {
+             epsilon = 1e-12
+         );
+     }
++
++    /// The continued fraction of the cdf started from the wrong value, and df within 0.001 of 2
++    /// took the formula for 2. Reference values: mpmath with 50 digits.
++    #[test]
++    fn test_chi_square_tails_match_reference_values() {
++        for (df, x, cdf, sf) in [
++            (3.0, 1.0, 0.1987480430987992, 0.8012519569012008),
++            (3.0, 7.0, 0.9281022275035349, 0.07189777249646513),
++            (2.0005, 3.0, 0.7767900149281436, 0.22320998507185635),
++            (1e6, 1_001_000.0, 0.7603231951744787, 0.23967680482552137),
++        ] {
++            let dist = ChiSquare::new(df, 0.0, 1.0).expect("a distribution");
++            for (got, want) in [(dist.cdf(x), cdf), (dist.sf(x), sf)] {
++                let error: f64 = got / want - 1.0;
++                assert!(error.abs() < 1e-14, "{df} {x}: {got} {want}");
++            }
++        }
++        let dist = ChiSquare::new(3.0, 0.0, 1.0).expect("a distribution");
++        let ends = [f64::NEG_INFINITY, -1.0, 0.0, f64::INFINITY];
++        assert_eq!(ends.map(|x| dist.cdf(x)), [0.0, 0.0, 0.0, 1.0]);
++        assert_eq!(ends.map(|x| dist.sf(x)), [1.0, 1.0, 1.0, 0.0]);
++        assert!(dist.cdf(f64::NAN).is_nan() && dist.sf(f64::NAN).is_nan());
++    }
+ }
+diff --git a/src/nonparametric.rs b/src/nonparametric.rs
+index 131a8f9..f012010 100644
+--- a/src/nonparametric.rs
++++ b/src/nonparametric.rs
+@@ -15,6 +15,7 @@
+ //! - **Runs test** (test for randomness)
+ //! - **Sign test** (paired samples, median test)
+ 
++use crate::centered::to_f64;
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{Array1, ArrayView1, ArrayView2};
+ use scirs2_core::numeric::{Float, NumCast};
+@@ -179,31 +180,154 @@ fn ln_gamma(x: f64) -> f64 {
+ }
+ 
+ /// Rank values with average-rank tie handling.
+-/// Returns (ranks, tie_group_sizes).
++/// Returns (ranks, tie_group_sizes); a value of its own is a group of size 1.
+ fn rank_data<F: Float + NumCast>(data: &[F]) -> (Vec<f64>, Vec<usize>) {
+-    let n = data.len();
+     let mut indexed: Vec<(usize, F)> = data.iter().copied().enumerate().collect();
+     indexed.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
+ 
+-    let mut ranks = vec![0.0_f64; n];
++    let mut ranks = vec![0.0_f64; data.len()];
+     let mut tie_sizes = Vec::new();
+-    let mut i = 0;
+-    while i < n {
+-        let mut j = i;
+-        while j < n - 1 && indexed[j + 1].1 == indexed[i].1 {
+-            j += 1;
++    let mut before = 0;
++    for group in indexed.chunk_by(|a, b| a.1 == b.1) {
++        let size = group.len();
++        // The average of the ranks before + 1 to before + size
++        let average = before as f64 + (size + 1) as f64 / 2.0;
++        for &(index, _) in group {
++            ranks[index] = average;
+         }
+-        let tie_count = j - i + 1;
+-        if tie_count > 1 {
+-            tie_sizes.push(tie_count);
++        tie_sizes.push(size);
++        before += size;
++    }
++    (ranks, tie_sizes)
++}
++
++/// `sum (t^3 - t)` over the sizes `t` of the groups of equal values.
++fn tie_term(tie_sizes: &[usize]) -> f64 {
++    tie_sizes
++        .iter()
++        .map(|&t| {
++            let t = t as f64;
++            t * (t * t - 1.0)
++        })
++        .sum()
++}
++
++/// The p-value of a rank sum by its normal approximation, for `distance`, the sum minus its
++/// expected value, and its standard deviation: the upper tail for "greater", the lower one for "less"
++/// and both for any other alternative.
++///
++/// The continuity correction moves the sum by 1/2, half a step between its values, against the
++/// alternative, which makes the p-value larger. If all values are equal the standard deviation is 0 and
++/// the p-value 1 with the correction and undefined (NaN) without it.
++fn rank_sum_pvalue(distance: f64, sd: f64, alternative: &str, correction: bool) -> f64 {
++    let half = if correction { 0.5 } else { 0.0 };
++    let tail = |d: f64| scirs2_core::numeric::erf::norm_sf((d - half) / sd);
++    match alternative {
++        "less" => tail(-distance),
++        "greater" => tail(distance),
++        _ => {
++            // Above 1 where the correction moves the sum past its centre; NaN stays NaN.
++            (2.0 * tail(distance.abs())).clamp(0.0, 1.0)
+         }
+-        let avg_rank = (i + j) as f64 / 2.0 + 1.0;
+-        for k in i..=j {
+-            ranks[indexed[k].0] = avg_rank;
++    }
++}
++
++/// The rank sums of Wilcoxon's signed-rank test.
++pub(crate) struct SignedRanks {
++    /// The sum of the ranks of the positive differences
++    pub(crate) plus: f64,
++    /// The sum of the ranks of the negative differences
++    pub(crate) minus: f64,
++    /// The expected value of either sum
++    mean: f64,
++    /// The standard deviation of either sum
++    sd: f64,
++}
++
++impl SignedRanks {
++    /// Ranks the differences by size. With `rank_zeros` the differences of 0 get ranks too, which
++    /// are then left out (Pratt, J. Amer. Statist. Assoc. 54 (1959) 655-667); without it they are left
++    /// out first (Wilcoxon, Biometrics Bull. 1 (1945) 80-83).
++    ///
++    /// The sums have the mean `(n (n + 1) - z (z + 1)) / 4` and the variance
++    /// `(n (n + 1) (2n + 1) - z (z + 1) (2z + 1) - sum (t^3 - t) / 2) / 24` for `n` ranks, `z` of
++    /// them of zeros, and groups of `t` equal sizes (Cureton, J. Amer. Statist. Assoc. 62 (1967)
++    /// 1068-1069; Lehmann, Nonparametrics, 1975, section 3.2).
++    pub(crate) fn new(differences: &[f64], rank_zeros: bool) -> StatsResult<Self> {
++        let used: Vec<f64> = differences
++            .iter()
++            .copied()
++            .filter(|&d| rank_zeros || d != 0.0)
++            .collect();
++        let zeros = used.iter().filter(|&&d| d == 0.0).count();
++        if zeros == used.len() {
++            return Err(StatsError::InvalidArgument(
++                "All differences are zero, cannot perform Wilcoxon test".to_string(),
++            ));
+         }
+-        i = j + 1;
++
++        let sizes: Vec<f64> = used.iter().map(|d| d.abs()).collect();
++        let (ranks, tie_sizes) = rank_data(&sizes);
++        let (mut plus, mut minus) = (0.0, 0.0);
++        for (&d, &rank) in used.iter().zip(&ranks) {
++            if d > 0.0 {
++                plus += rank;
++            } else if d < 0.0 {
++                minus += rank;
++            }
++        }
++
++        let (n, z) = (used.len() as f64, zeros as f64);
++        // The zeros are a group of equal sizes, but not one of the ranks that count.
++        let ties = tie_term(&tie_sizes) - tie_term(&[zeros]);
++        let squares = |m: f64| m * (m + 1.0) * (2.0 * m + 1.0);
++        let variance = (2.0 * (squares(n) - squares(z)) - ties) / 48.0;
++        Ok(SignedRanks {
++            plus,
++            minus,
++            mean: (n * (n + 1.0) - z * (z + 1.0)) / 4.0,
++            sd: variance.sqrt(),
++        })
++    }
++
++    /// The p-value; "greater" asks whether the differences tend to be positive.
++    pub(crate) fn pvalue(&self, alternative: &str, correction: bool) -> f64 {
++        rank_sum_pvalue(self.plus - self.mean, self.sd, alternative, correction)
++    }
++}
++
++/// The two U statistics of the Mann-Whitney test, and their standard deviation.
++pub(crate) struct RankSums {
++    /// The number of pairs in which the value of the first sample is the larger one, with 1/2 for
++    /// equal ones
++    pub(crate) u1: f64,
++    /// The same for the second sample
++    pub(crate) u2: f64,
++    sd: f64,
++}
++
++impl RankSums {
++    pub(crate) fn new(x: &[f64], y: &[f64]) -> Self {
++        let (n1, n2) = (x.len() as f64, y.len() as f64);
++        let (ranks, tie_sizes) = rank_data(&[x, y].concat());
++        let u1 = ranks[..x.len()].iter().sum::<f64>() - n1 * (n1 + 1.0) / 2.0;
++        let n = n1 + n2;
++        // Lehmann, Nonparametrics, 1975, eq. 1.45; 0 if all values are equal.
++        let cubes = n * (n * n - 1.0);
++        let variance = n1 * n2 * (cubes - tie_term(&tie_sizes)) / (12.0 * n * (n - 1.0));
++        RankSums {
++            u1,
++            u2: n1 * n2 - u1,
++            sd: variance.sqrt(),
++        }
++    }
++
++    /// The p-value; "greater" asks whether the first sample tends to have the larger values.
++    pub(crate) fn pvalue(&self, alternative: &str, correction: bool) -> f64 {
++        // u1 minus its expected value (u1 + u2) / 2
++        let distance = (self.u1 - self.u2) / 2.0;
++        rank_sum_pvalue(distance, self.sd, alternative, correction)
+     }
+-    (ranks, tie_sizes)
+ }
+ 
+ /// Log-binomial coefficient ln(C(n, k))
+@@ -275,106 +399,12 @@ where
+         )));
+     }
+ 
+-    // Compute nonzero differences
+-    let mut diffs: Vec<f64> = Vec::with_capacity(x.len());
+-    for i in 0..x.len() {
+-        let d = <f64 as NumCast>::from(x[i] - y[i]).unwrap_or(0.0);
+-        if d.abs() > 0.0 {
+-            diffs.push(d);
+-        }
+-    }
+-
+-    let n = diffs.len();
+-    if n == 0 {
+-        return Err(StatsError::InvalidArgument(
+-            "All differences are zero; cannot perform Wilcoxon signed-rank test".to_string(),
+-        ));
+-    }
+-
+-    // Rank absolute differences
+-    let abs_diffs: Vec<f64> = diffs.iter().map(|d| d.abs()).collect();
+-    let mut indexed: Vec<(usize, f64)> = abs_diffs.iter().copied().enumerate().collect();
+-    indexed.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
+-
+-    let mut ranks = vec![0.0_f64; n];
+-    let mut tie_sizes = Vec::new();
+-    let mut i = 0;
+-    while i < n {
+-        let mut j = i;
+-        while j < n - 1 && (indexed[j + 1].1 - indexed[i].1).abs() < 1e-15 {
+-            j += 1;
+-        }
+-        let tie_count = j - i + 1;
+-        if tie_count > 1 {
+-            tie_sizes.push(tie_count);
+-        }
+-        let avg_rank = (i + j) as f64 / 2.0 + 1.0;
+-        for k in i..=j {
+-            ranks[indexed[k].0] = avg_rank;
+-        }
+-        i = j + 1;
+-    }
+-
+-    // Sum positive and negative signed ranks
+-    let mut w_plus = 0.0_f64;
+-    let mut w_minus = 0.0_f64;
+-    for (idx, &d) in diffs.iter().enumerate() {
+-        if d > 0.0 {
+-            w_plus += ranks[idx];
+-        } else {
+-            w_minus += ranks[idx];
+-        }
+-    }
+-
+-    let w = w_plus.min(w_minus);
+-    let nf = n as f64;
+-
+-    // Normal approximation
+-    let mean_w = nf * (nf + 1.0) / 4.0;
+-    // Tie correction for variance
+-    let mut tie_term = 0.0_f64;
+-    for &t in &tie_sizes {
+-        let tf = t as f64;
+-        tie_term += tf * tf * tf - tf;
+-    }
+-    let var_w = nf * (nf + 1.0) * (2.0 * nf + 1.0) / 24.0 - tie_term / 48.0;
+-    let sd_w = var_w.sqrt();
+-
+-    if sd_w < 1e-30 {
+-        let stat = F::from(w).unwrap_or(F::zero());
+-        return Ok(NonparametricTestResult {
+-            statistic: stat,
+-            pvalue: F::one(),
+-            test_name: "Wilcoxon signed-rank test".to_string(),
+-            alternative: alternative.to_string(),
+-        });
+-    }
+-
+-    let cc = if correction { 0.5 } else { 0.0 };
+-
+-    let p = match alternative {
+-        "two-sided" => {
+-            let z = ((w - mean_w).abs() - cc) / sd_w;
+-            2.0 * normal_cdf_f64(-z.abs())
+-        }
+-        "less" => {
+-            // H1: location of x < location of y => W+ is small
+-            let z = (w_plus - mean_w - cc) / sd_w;
+-            normal_cdf_f64(z)
+-        }
+-        "greater" => {
+-            // H1: location of x > location of y => W+ is large
+-            let z = (w_plus - mean_w + cc) / sd_w;
+-            scirs2_core::numeric::erf::norm_sf(z)
+-        }
+-        _ => 1.0,
+-    };
+-
+-    let p = p.max(0.0).min(1.0);
++    let differences: Vec<f64> = x.iter().zip(y).map(|(&a, &b)| to_f64(a - b)).collect();
++    let ranks = SignedRanks::new(&differences, false)?;
+ 
+     Ok(NonparametricTestResult {
+-        statistic: F::from(w).unwrap_or(F::zero()),
+-        pvalue: F::from(p).unwrap_or(F::one()),
++        statistic: F::from(ranks.plus.min(ranks.minus)).unwrap_or_else(F::nan),
++        pvalue: F::from(ranks.pvalue(alternative, correction)).unwrap_or_else(F::nan),
+         test_name: "Wilcoxon signed-rank test".to_string(),
+         alternative: alternative.to_string(),
+     })
+@@ -436,110 +466,21 @@ where
+         )));
+     }
+ 
+-    let n1 = x.len();
+-    let n2 = y.len();
+-
+-    // Combine and rank
+-    let mut combined: Vec<f64> = Vec::with_capacity(n1 + n2);
+-    for &v in x.iter() {
+-        combined.push(<f64 as NumCast>::from(v).unwrap_or(0.0));
+-    }
+-    for &v in y.iter() {
+-        combined.push(<f64 as NumCast>::from(v).unwrap_or(0.0));
+-    }
+-
+-    let (ranks, tie_sizes) = rank_data_f64(&combined);
+-
+-    // Sum ranks for x
+-    let rank_sum_x: f64 = ranks[..n1].iter().sum();
+-
+-    let n1f = n1 as f64;
+-    let n2f = n2 as f64;
+-
+-    let u1 = rank_sum_x - n1f * (n1f + 1.0) / 2.0;
+-    let u2 = n1f * n2f - u1;
+-
+-    // Normal approximation
+-    let mean_u = n1f * n2f / 2.0;
+-    let nf = (n1 + n2) as f64;
+-
+-    // Tie correction
+-    let mut tie_term = 0.0_f64;
+-    for &t in &tie_sizes {
+-        let tf = t as f64;
+-        tie_term += tf * tf * tf - tf;
+-    }
+-    let var_u = n1f * n2f / 12.0 * (nf + 1.0 - tie_term / (nf * (nf - 1.0)));
+-    let sd_u = var_u.sqrt();
+-
+-    if sd_u < 1e-30 {
+-        let u = u1.min(u2);
+-        return Ok(NonparametricTestResult {
+-            statistic: F::from(u).unwrap_or(F::zero()),
+-            pvalue: F::one(),
+-            test_name: "Mann-Whitney U test".to_string(),
+-            alternative: alternative.to_string(),
+-        });
+-    }
+-
+-    let cc = if use_continuity { 0.5 } else { 0.0 };
+-
+-    let (u_stat, p) = match alternative {
+-        "two-sided" => {
+-            let u = u1.min(u2);
+-            let z = ((u - mean_u).abs() - cc) / sd_u;
+-            (u, 2.0 * normal_cdf_f64(-z.abs()))
+-        }
+-        "less" => {
+-            // H1: F_x(t) > F_y(t) for some t, i.e. x tends smaller
+-            let z = (u1 - mean_u + cc) / sd_u;
+-            (u1, normal_cdf_f64(z))
+-        }
+-        "greater" => {
+-            // H1: F_x(t) < F_y(t), i.e. x tends larger
+-            let z = (u1 - mean_u - cc) / sd_u;
+-            (u1, scirs2_core::numeric::erf::norm_sf(z))
+-        }
+-        _ => (u1.min(u2), 1.0),
++    let [x, y] = [x, y].map(|sample| sample.iter().map(|&v| to_f64(v)).collect::<Vec<_>>());
++    let ranks = RankSums::new(&x, &y);
++    let statistic = match alternative {
++        "two-sided" => ranks.u1.min(ranks.u2),
++        _ => ranks.u1,
+     };
+ 
+-    let p = p.max(0.0).min(1.0);
+-
+     Ok(NonparametricTestResult {
+-        statistic: F::from(u_stat).unwrap_or(F::zero()),
+-        pvalue: F::from(p).unwrap_or(F::one()),
++        statistic: F::from(statistic).unwrap_or_else(F::nan),
++        pvalue: F::from(ranks.pvalue(alternative, use_continuity)).unwrap_or_else(F::nan),
+         test_name: "Mann-Whitney U test".to_string(),
+         alternative: alternative.to_string(),
+     })
+ }
+ 
+-/// Internal rank function for f64 slices
+-fn rank_data_f64(data: &[f64]) -> (Vec<f64>, Vec<usize>) {
+-    let n = data.len();
+-    let mut indexed: Vec<(usize, f64)> = data.iter().copied().enumerate().collect();
+-    indexed.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
+-
+-    let mut ranks = vec![0.0_f64; n];
+-    let mut tie_sizes = Vec::new();
+-    let mut i = 0;
+-    while i < n {
+-        let mut j = i;
+-        while j < n - 1 && (indexed[j + 1].1 - indexed[i].1).abs() < 1e-15 {
+-            j += 1;
+-        }
+-        let tie_count = j - i + 1;
+-        if tie_count > 1 {
+-            tie_sizes.push(tie_count);
+-        }
+-        let avg_rank = (i + j) as f64 / 2.0 + 1.0;
+-        for k in i..=j {
+-            ranks[indexed[k].0] = avg_rank;
+-        }
+-        i = j + 1;
+-    }
+-    (ranks, tie_sizes)
+-}
+-
+ // ========================================================================
+ // Kruskal-Wallis H test (k-sample)
+ // ========================================================================
+@@ -602,7 +543,7 @@ where
+         }
+     }
+ 
+-    let (ranks, tie_sizes) = rank_data_f64(&combined);
++    let (ranks, tie_sizes) = rank_data(&combined);
+ 
+     // Compute rank sums per group
+     let mut offset = 0;
+@@ -1740,4 +1681,65 @@ mod tests {
+         assert_eq!(result.test_name, "Wilcoxon signed-rank test");
+         assert_eq!(result.alternative, "two-sided");
+     }
++
++    fn assert_pvalue(result: StatsResult<NonparametricTestResult<f64>>, want: (f64, f64)) {
++        let result = result.expect("a result");
++        assert_eq!(result.statistic, want.0);
++        assert!(
++            (result.pvalue / want.1 - 1.0).abs() < 1e-14,
++            "{result:?} {want:?}"
++        );
++    }
++
++    /// Ties, zeros and the direction of the continuity correction, at every size of the data.
++    /// Reference values: mpmath with 50 digits, from exact rank sums.
++    #[test]
++    fn test_wilcoxon_signed_rank_matches_reference_values() {
++        let d = array![1.0, -2.0, 2.0, 3.0, -3.0, 3.0, 0.0, 5.0, 0.0];
++        let zeros = Array1::zeros(9);
++        for unit in [1.0, 1e-17, 1e-300, 1e300] {
++            let d = &d * unit;
++            for (alternative, p) in [
++                ("less", 0.8837461530515801),
++                ("two-sided", 0.3061360394008035),
++                ("greater", 0.15306801970040174),
++            ] {
++                let result = wilcoxon_signed_rank(&d.view(), &zeros.view(), alternative, true);
++                assert_pvalue(result, (7.5, p));
++            }
++        }
++        // W+ is at its expected value: nothing to correct.
++        let d = array![1.0, -2.0, -3.0, 4.0];
++        let result = wilcoxon_signed_rank(&d.view(), &Array1::zeros(4).view(), "two-sided", true);
++        assert_pvalue(result, (5.0, 1.0));
++    }
++
++    #[test]
++    fn test_mann_whitney_u_matches_reference_values() {
++        let (x, y) = (
++            array![1.0, 1.0, 1.0, 2.0, 2.0, 2.0],
++            array![2.0, 2.0, 2.0, 3.0, 3.0, 2.0],
++        );
++        for unit in [1.0, 1e-17] {
++            let (x, y) = (&x * unit, &y * unit);
++            for (alternative, p) in [
++                ("less", 0.0189403567709208),
++                ("two-sided", 0.0378807135418416),
++                ("greater", 0.9879858779413393),
++            ] {
++                let result = mann_whitney_u(&x.view(), &y.view(), alternative, true);
++                assert_pvalue(result, (6.0, p));
++            }
++        }
++        // U is at its expected value.
++        let (x, y) = (array![1.0, 4.0], array![2.0, 3.0]);
++        let result = mann_whitney_u(&x.view(), &y.view(), "two-sided", true);
++        assert_pvalue(result, (2.0, 1.0));
++        // All values equal: 0 / 0 without the correction.
++        let result = mann_whitney_u(&y.view(), &y.view(), "two-sided", false);
++        assert_pvalue(result, (2.0, 1.0));
++        let same = Array1::from_elem(3, 0.1);
++        let result = mann_whitney_u(&same.view(), &same.view(), "two-sided", false);
++        assert!(result.expect("a result").pvalue.is_nan());
++    }
+ }
+diff --git a/src/tests/anova.rs b/src/tests/anova.rs
+index da70b7d..35275c2 100644
+--- a/src/tests/anova.rs
++++ b/src/tests/anova.rs
+@@ -3,10 +3,12 @@
+ //! This module provides functions for performing ANOVA tests
+ //! to analyze the differences among group means.
+ 
++use super::studentized_range::upper_tail;
++use crate::centered::{center, center_groups, times_power_of_two, to_f64, Sample};
+ use crate::distributions::f;
+ use crate::error::{StatsError, StatsResult};
+-use crate::mean;
+-use scirs2_core::ndarray::{Array1, ArrayView1};
++use scirs2_core::arithmetic::DoubleDouble;
++use scirs2_core::ndarray::ArrayView1;
+ use scirs2_core::numeric::{Float, NumCast};
+ use std::fmt::Debug;
+ 
+@@ -102,82 +104,80 @@ where
+         ));
+     }
+ 
+-    // Calculate the overall mean of all observations
+-    let mut all_values = Array1::<F>::zeros(n_total);
+-    let mut index = 0;
+-    for group in groups {
+-        for &value in group.iter() {
+-            all_values[index] = value;
+-            index += 1;
+-        }
+-    }
+-    let grand_mean = mean(&all_values.view())?;
+-
+-    // Calculate means for each group
+-    let mut group_means = Vec::with_capacity(groups.len());
+-    let mut groupsizes = Vec::with_capacity(groups.len());
+-
+-    for group in groups {
+-        group_means.push(mean(group)?);
+-        groupsizes.push(group.len());
+-    }
++    let (samples, exponent) = centered(groups, center_groups);
+ 
+-    // Calculate sum of squares
+-    let mut ss_treatment = F::zero();
+-    let mut ss_error = F::zero();
+-    let mut ss_total = F::zero();
+-
+-    // Calculate treatment sum of squares
+-    for (&group_mean, &groupsize) in group_means.iter().zip(groupsizes.iter()) {
+-        let size_f = F::from(groupsize).expect("Failed to convert to float");
+-        ss_treatment = ss_treatment + size_f * (group_mean - grand_mean).powi(2);
+-    }
+-
+-    // Calculate error and total sum of squares
+-    for (group, &group_mean) in groups.iter().zip(group_means.iter()) {
+-        for &value in group.iter() {
+-            ss_error = ss_error + (value - group_mean).powi(2);
+-            ss_total = ss_total + (value - grand_mean).powi(2);
+-        }
++    // The sums of squares, with the means taken relative to the first value, in one unit
++    let (mut sum, mut squares) = (DoubleDouble::ZERO, DoubleDouble::ZERO);
++    for sample in &samples {
++        let distance = sample.mean_minus(samples[0].first);
++        sum = sum + distance.mul_f64(sample.n);
++        squares = squares + distance.square().mul_f64(sample.n);
+     }
++    let ss_treatment = (squares - sum.square() / DoubleDouble::new(n_total as f64))
++        .hi
++        .max(0.0);
++    let ss_error = squares_within(&samples);
+ 
+     // Degrees of freedom
+     let df_treatment = groups.len() - 1;
+     let df_error = n_total - groups.len();
+ 
+     // Mean squares
+-    let ms_treatment = ss_treatment / F::from(df_treatment).expect("Failed to convert to float");
+-    let ms_error = ss_error / F::from(df_error).expect("Failed to convert to float");
++    let ms_treatment = ss_treatment / df_treatment as f64;
++    let ms_error = ss_error / df_error as f64;
+ 
+     // F-statistic
+     let f_statistic = ms_treatment / ms_error;
+ 
+-    // Calculate p-value using F-distribution
+-    let f_dist = f(
+-        F::from(df_treatment).expect("Failed to convert to float"),
+-        F::from(df_error).expect("Failed to convert to float"),
+-        F::zero(),
+-        F::one(),
+-    )?;
+-    let p_value = F::one() - f_dist.cdf(f_statistic);
++    // The upper tail of the F-distribution, evaluated directly (not `1 - cdf`)
++    let p_value = f(df_treatment as f64, df_error as f64, 0.0, 1.0)?.sf(f_statistic);
+ 
++    let convert = |v: f64| F::from(v).unwrap_or_else(F::nan);
++    let unscaled = |v: f64| {
++        convert(times_power_of_two(
++            times_power_of_two(v, exponent),
++            exponent,
++        ))
++    };
+     Ok(AnovaResult {
+-        f_statistic,
+-        p_value,
++        f_statistic: convert(f_statistic),
++        p_value: convert(p_value),
+         df_treatment,
+         df_error,
+-        ss_treatment,
+-        ss_error,
+-        ms_treatment,
+-        ms_error,
+-        ss_total,
++        ss_treatment: unscaled(ss_treatment),
++        ss_error: unscaled(ss_error),
++        ms_treatment: unscaled(ms_treatment),
++        ms_error: unscaled(ms_error),
++        ss_total: unscaled(ss_treatment + ss_error),
+     })
+ }
+ 
++/// The groups as samples in one unit, and its exponent, by [`center`] or [`center_groups`].
++fn centered<F: Float>(
++    groups: &[&ArrayView1<F>],
++    center: impl Fn(&[&[f64]]) -> (Vec<Sample>, i32),
++) -> (Vec<Sample>, i32) {
++    let values: Vec<Vec<f64>> = groups
++        .iter()
++        .map(|group| group.iter().map(|&v| to_f64(v)).collect())
++        .collect();
++    center(&values.iter().map(Vec::as_slice).collect::<Vec<_>>())
++}
++
++/// The sum of the squared deviations of all values from the means of their groups.
++fn squares_within(samples: &[Sample]) -> f64 {
++    samples.iter().map(Sample::squares_about_mean).sum()
++}
++
++/// Type alias for Tukey HSD results
++pub type TukeyHSDResult<F> = Vec<(usize, usize, F, F, bool)>;
++
+ /// Perform Tukey's HSD (Honestly Significant Difference) post-hoc test.
+ ///
+ /// This test is used after ANOVA to determine which specific groups' means are
+-/// different from each other.
++/// different from each other. The p-values are upper tails of the studentized range
++/// distribution, for any number of groups, with Kramer's standard error for groups of
++/// different sizes. A difference is significant if its p-value is below `alpha`.
+ ///
+ /// # Arguments
+ ///
+@@ -215,9 +215,6 @@ where
+ ///     }
+ /// }
+ /// ```
+-/// Type alias for Tukey HSD results
+-pub type TukeyHSDResult<F> = Vec<(usize, usize, F, F, bool)>;
+-
+ #[allow(dead_code)]
+ pub fn tukey_hsd<F>(groups: &[&ArrayView1<F>], alpha: F) -> StatsResult<TukeyHSDResult<F>>
+ where
+@@ -236,190 +233,152 @@ where
+         ));
+     }
+ 
+-    // Perform one-way ANOVA first to get the mean square error
+-    let anova_result = one_way_anova(groups)?;
+-
+-    // Calculate group means
+-    let mut group_means = Vec::with_capacity(groups.len());
+-    let mut groupsizes = Vec::with_capacity(groups.len());
+-
+-    for group in groups {
+-        group_means.push(mean(group)?);
+-        groupsizes.push(F::from(group.len()).expect("Test: operation failed"));
++    let level = to_f64(alpha);
++    if !(level > 0.0 && level < 1.0) {
++        return Err(StatsError::InvalidArgument(
++            "Alpha must be between 0 and 1".to_string(),
++        ));
+     }
+ 
+-    // Calculate the studentized range critical value
+-    // This is a simplification; in a real implementation, you would use a lookup table or function
+-    let critical_q = calculate_studentized_range_critical_value(
+-        alpha,
+-        F::from(groups.len()).expect("Test: operation failed"),
+-        F::from(anova_result.df_error).expect("Failed to convert to float"),
+-    )?;
++    // One-way ANOVA first: it checks the groups and gives the degrees of freedom of the error
++    let df_error = one_way_anova(groups)?.df_error as f64;
++    // In units of the spread for the statistic, and of the differences between the groups for these
++    let (samples, _) = centered(groups, center);
++    let (apart, exponent) = centered(groups, center_groups);
++    let ms_error = squares_within(&samples) / df_error;
+ 
++    let convert = |v: f64| F::from(v).unwrap_or_else(F::nan);
+     let mut results = Vec::new();
+ 
+     // Compare each pair of groups
+-    for i in 0..groups.len() {
+-        for j in (i + 1)..groups.len() {
+-            // Calculate mean difference
+-            let mean_diff = (group_means[i] - group_means[j]).abs();
+-
+-            // Calculate the standard error for this comparison
+-            let harmonic_mean_n = (F::from(2.0).expect("Failed to convert constant to float")
+-                * groupsizes[i]
+-                * groupsizes[j])
+-                / (groupsizes[i] + groupsizes[j]);
+-            let std_error = (anova_result.ms_error / harmonic_mean_n).sqrt();
+-
+-            // Calculate Tukey's q statistic
+-            let q_stat = mean_diff / std_error;
+-
+-            // Calculate p-value
+-            // Approximation for the studentized range distribution
+-            let p_value = calculate_studentized_range_p_value(
+-                q_stat,
+-                F::from(groups.len()).expect("Test: operation failed"),
+-                F::from(anova_result.df_error).expect("Failed to convert to float"),
+-            );
+-
+-            // Determine if the difference is significant
+-            let significant = q_stat > critical_q;
+-
+-            // Store the result
+-            results.push((i, j, mean_diff, p_value, significant));
++    for (i, first) in samples.iter().enumerate() {
++        for (j, second) in samples.iter().enumerate().skip(i + 1) {
++            let difference = first.mean_difference(second).abs();
++
++            // Tukey's q statistic, with the standard error of Kramer for groups of different sizes
++            let std_error = (0.5 * ms_error * (1.0 / first.n + 1.0 / second.n)).sqrt();
++            let p_value = upper_tail(difference / std_error, groups.len(), df_error);
++
++            results.push((
++                i,
++                j,
++                convert(times_power_of_two(
++                    apart[i].mean_difference(&apart[j]).abs(),
++                    exponent,
++                )),
++                convert(p_value),
++                p_value < level,
++            ));
+         }
+     }
+ 
+     Ok(results)
+ }
+ 
+-/// Calculate the critical value for the studentized range distribution.
+-///
+-/// This is a simplified approximation. A more accurate implementation would use
+-/// a lookup table or a more complex algorithm.
+-#[allow(dead_code)]
+-fn calculate_studentized_range_critical_value<F: Float + NumCast>(
+-    alpha: F,
+-    k: F,
+-    df: F,
+-) -> StatsResult<F> {
+-    // This is a very rough approximation for educational purposes
+-    // In practice, you would use a proper statistical table or algorithm
+-
+-    // Some common critical values for alpha=0.05
+-    let q_05_values = [
+-        // k=2   k=3   k=4   k=5   k=6
+-        [2.77, 3.31, 3.63, 3.86, 4.03], // df=10
+-        [2.66, 3.17, 3.48, 3.70, 3.86], // df=20
+-        [2.58, 3.08, 3.38, 3.60, 3.76], // df=30
+-        [2.52, 3.01, 3.31, 3.51, 3.67], // df=60
+-        [2.47, 2.95, 3.24, 3.45, 3.60], // df=120
+-        [2.33, 2.77, 3.04, 3.22, 3.37], // df=inf
+-    ];
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use scirs2_core::ndarray::array;
+ 
+-    // Some common critical values for alpha=0.01
+-    let q_01_values = [
+-        // k=2   k=3   k=4   k=5   k=6
+-        [3.72, 4.32, 4.68, 4.93, 5.12], // df=10
+-        [3.51, 4.07, 4.41, 4.64, 4.82], // df=20
+-        [3.36, 3.89, 4.22, 4.44, 4.62], // df=30
+-        [3.25, 3.76, 4.07, 4.28, 4.45], // df=60
+-        [3.17, 3.66, 3.96, 4.17, 4.33], // df=120
+-        [2.97, 3.43, 3.71, 3.89, 4.04], // df=inf
+-    ];
+-
+-    // Convert parameters to f64 for easier comparison
+-    let alpha_f64 = <f64 as NumCast>::from(alpha).expect("Test: operation failed");
+-    let k_f64 = <f64 as NumCast>::from(k).expect("Test: operation failed");
+-    let df_f64 = <f64 as NumCast>::from(df).expect("Test: operation failed");
+-
+-    // Simple validation
+-    if alpha_f64 <= 0.0 || alpha_f64 >= 1.0 {
+-        return Err(StatsError::InvalidArgument(
+-            "Alpha must be between 0 and 1".to_string(),
+-        ));
++    // Reference values: mpmath with 50 digits.
++    fn assert_close(got: f64, want: f64) {
++        assert!((got - want).abs() <= 2e-14 * want.abs(), "{got:e} {want:e}");
+     }
+ 
+-    if !(2.0..=6.0).contains(&k_f64) {
+-        return Err(StatsError::InvalidArgument(
+-            "This approximation supports only 2 to 6 groups".to_string(),
+-        ));
++    /// Reference values: mpmath with 50 digits.
++    #[test]
++    fn test_anova_and_tukey_match_reference_values() {
++        let groups = [
++            array![85.0, 82.0, 78.0, 88.0, 91.0],
++            array![76.0, 80.0, 82.0, 84.0, 79.0],
++            array![91.0, 89.0, 93.0, 87.0, 90.0],
++        ];
++        let pairs = [
++            (0, 1, 4.6, 0.15597921149820246, false),
++            (0, 2, 5.2, 0.10187068756377318, false),
++            (1, 2, 9.8, 0.0029945189226704616, true),
++        ];
++        for (unit, offset) in [
++            (1.0, 0.0),
++            (2f64.powi(-600), 0.0),
++            (2f64.powi(500), 0.0),
++            (1.0, 1e12),
++        ] {
++            let groups = groups.clone().map(|g| g * unit + offset);
++            let views = groups.each_ref().map(|g| g.view());
++            let views: Vec<_> = views.iter().collect();
++            let anova = one_way_anova(&views).expect("a result");
++            assert_close(anova.f_statistic, 9.037593984962406);
++            assert_close(anova.p_value, 0.004034942722397601);
++            assert_eq!((anova.df_treatment, anova.df_error), (2, 12));
++            if unit == 1.0 {
++                assert_close(anova.ss_treatment, 240.4);
++                assert_close(anova.ms_treatment, 120.2);
++                assert_close(anova.ss_error, 159.6);
++                assert_close(anova.ms_error, 13.3);
++                assert_close(anova.ss_total, 400.0);
++            }
++            for level in [0.05, 0.0031] {
++                let tukey = tukey_hsd(&views, level).expect("a result");
++                for (got, want) in tukey.iter().zip(pairs) {
++                    assert_eq!((got.0, got.1, got.4), (want.0, want.1, want.4));
++                    assert_close(got.2, want.2 * unit);
++                    assert_close(got.3, want.3);
++                }
++                assert_eq!(tukey.len(), 3);
++            }
++            let tukey = tukey_hsd(&views, 0.002).expect("a result");
++            assert!(tukey.iter().all(|pair| !pair.4));
++        }
+     }
+ 
+-    if df_f64 < 1.0 {
+-        return Err(StatsError::InvalidArgument(
+-            "Degrees of freedom must be positive".to_string(),
+-        ));
++    /// More than six groups, groups of different sizes, and levels other than 5% and 1%.
++    #[test]
++    fn test_tukey_of_many_groups() {
++        let groups: Vec<_> = (0..9)
++            .map(|j| {
++                let n = 2 + j % 3;
++                scirs2_core::ndarray::Array1::from_iter((0..n).map(|i| (i * i + j / 8 * 40) as f64))
++            })
++            .collect();
++        let views: Vec<_> = groups.iter().map(|g| g.view()).collect();
++        let views: Vec<_> = views.iter().collect();
++        let result = tukey_hsd(&views, 0.2).expect("a result");
++        assert_eq!(result.len(), 36);
++        for (_, j, _, p, significant) in result {
++            assert_eq!((p < 1e-6, significant), (j == 8, j == 8));
++        }
++        for level in [0.0, 1.0, f64::NAN] {
++            assert!(tukey_hsd(&views, level).is_err());
++        }
+     }
+ 
+-    // Choose the appropriate table based on alpha
+-    let table = if (alpha_f64 - 0.05).abs() < 0.01 {
+-        q_05_values
+-    } else if (alpha_f64 - 0.01).abs() < 0.01 {
+-        q_01_values
+-    } else {
+-        return Err(StatsError::InvalidArgument(
+-            "This approximation supports only alpha=0.05 or alpha=0.01".to_string(),
+-        ));
+-    };
+-
+-    // Find the appropriate row based on degrees of freedom
+-    let df_index = if df_f64 <= 10.0 {
+-        0
+-    } else if df_f64 <= 20.0 {
+-        1
+-    } else if df_f64 <= 30.0 {
+-        2
+-    } else if df_f64 <= 60.0 {
+-        3
+-    } else if df_f64 <= 120.0 {
+-        4
+-    } else {
+-        5
+-    };
+-
+-    // Find the appropriate column based on k (number of groups)
+-    let k_index = k_f64 as usize - 2;
+-
+-    // Return the critical value
+-    Ok(F::from(table[df_index][k_index]).expect("Failed to convert to float"))
+-}
+-
+-/// Calculate the p-value for the studentized range distribution.
+-///
+-/// This is a very rough approximation for educational purposes.
+-/// In practice, you would use a more accurate algorithm.
+-#[allow(dead_code)]
+-fn calculate_studentized_range_p_value<F: Float + NumCast>(q: F, k: F, df: F) -> F {
+-    // This is a very rough approximation that assumes the studentized range
+-    // distribution can be approximated using the standard normal distribution
+-
+-    // Convert to f64 for calculation
+-    let q_f64 = <f64 as NumCast>::from(q).expect("Test: operation failed");
+-    let k_f64 = <f64 as NumCast>::from(k).expect("Test: operation failed");
+-    let df_f64 = <f64 as NumCast>::from(df).expect("Test: operation failed");
+-
+-    // Adjustment factor based on the number of groups
+-    let adjustment = 0.7 + 0.1 * k_f64;
+-
+-    // Adjusted q-statistic to approximate using normal distribution
+-    let z = q_f64 / adjustment;
+-
+-    // The former Zelen-Severo code computed 1 - Q(z)/2 (0.5 for z < 0);
+-    // kept as is, computed exactly.
+-    let p = if z < 0.0 {
+-        0.5
+-    } else {
+-        1.0 - 0.5 * scirs2_core::numeric::erf::norm_sf(z)
+-    };
+-
+-    // Convert p-value for a single comparison to p-value for k groups
+-    let p_adjusted = 1.0 - (1.0 - p).powf(k_f64 - 1.0);
+-
+-    // Adjust further based on degrees of freedom
+-    let df_adjustment = 1.0 - 10.0 / df_f64;
+-    let final_p = p_adjusted * df_adjustment;
++    /// Without any spread the F statistic is infinite, or undefined if all means are equal.
++    #[test]
++    fn test_constant_groups() {
++        let (a, b) = (array![0.1, 0.1, 0.1], array![0.3, 0.3]);
++        let (a, b) = (a.view(), b.view());
++        let result = one_way_anova(&[&a, &b]).expect("a result");
++        assert_eq!((result.f_statistic, result.p_value), (f64::INFINITY, 0.0));
++        let tukey = tukey_hsd(&[&a, &b], 0.05).expect("a result");
++        assert_eq!((tukey[0].3, tukey[0].4), (0.0, true));
++        let result = one_way_anova(&[&a, &a]).expect("a result");
++        assert!(result.f_statistic.is_nan() && result.p_value.is_nan());
++        let tukey = tukey_hsd(&[&a, &a], 0.05).expect("a result");
++        assert!(tukey[0].3.is_nan() && !tukey[0].4);
++        assert!(one_way_anova(&[&a]).is_err() && tukey_hsd(&[&a], 0.05).is_err());
++    }
+ 
+-    // Ensure p-value is in valid range [0,1]
+-    F::from(final_p.clamp(0.0, 1.0)).expect("Test: operation failed")
++    /// Two groups are a t-test, also where their distance is 1e200 times the spread.
++    #[test]
++    fn test_tukey_of_two_groups_far_apart() {
++        let (near, far) = (array![0.0, 1.0], array![1e200]);
++        let (near, far) = (near.view(), far.view());
++        let side = crate::tests::ttest::Alternative::TwoSided;
++        let t = crate::tests::ttest::ttest_ind(&near, &far, true, side, "raise").expect("a result");
++        let pair = tukey_hsd(&[&near, &far], 0.05).expect("a result")[0];
++        assert!(pair.4 && pair.3 > 1e-201);
++        assert_close(pair.2, 1e200);
++        assert!((pair.3 / t.pvalue - 1.0).abs() < 2e-13);
++    }
+ }
+diff --git a/src/tests/chi2_test.rs b/src/tests/chi2_test.rs
+index 02106d6..2894585 100644
+--- a/src/tests/chi2_test.rs
++++ b/src/tests/chi2_test.rs
+@@ -3,9 +3,12 @@
+ //! This module provides functions for performing chi-square tests
+ //! for categorical data analysis.
+ 
+-use crate::distributions::chi2;
++use crate::centered::to_f64;
++use crate::contingency::Table;
+ use crate::error::{StatsError, StatsResult};
+-use scirs2_core::ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
++use scirs2_core::arithmetic::DoubleDouble;
++use scirs2_core::ndarray::{Array2, ArrayView1, ArrayView2};
++use scirs2_core::numeric::gammainc::chi2_sf;
+ use scirs2_core::numeric::{Float, NumCast, PrimInt};
+ use std::fmt::Debug;
+ 
+@@ -22,6 +25,27 @@ pub struct ChiSquareResult<F> {
+     pub expected: Array2<F>,
+ }
+ 
++/// The result of a test whose statistic follows the chi-square distribution with `df` degrees of
++/// freedom: the p-value is its upper tail, evaluated directly (not `1 - cdf`).
++fn chi2_result<F: Float>(
++    statistic: f64,
++    df: usize,
++    expected: Array2<F>,
++) -> StatsResult<ChiSquareResult<F>> {
++    if df == 0 {
++        return Err(StatsError::InvalidArgument(
++            "A chi-square test needs at least two categories".to_string(),
++        ));
++    }
++    let convert = |v: f64| F::from(v).unwrap_or_else(F::nan);
++    Ok(ChiSquareResult {
++        statistic: convert(statistic),
++        p_value: convert(chi2_sf(statistic, df as f64)),
++        df,
++        expected,
++    })
++}
++
+ /// Perform a chi-square goodness-of-fit test.
+ ///
+ /// Tests whether the observed frequency distribution differs from
+@@ -82,65 +106,56 @@ where
+         ));
+     }
+ 
+-    // Convert observed integer frequencies to float
+-    let mut obs_float = Array1::<F>::zeros(observed.len());
+-    for (i, &val) in observed.iter().enumerate() {
+-        obs_float[i] = F::from(val).expect("Failed to convert to float");
+-    }
++    let counts: Vec<f64> = observed.iter().map(|&v| to_f64(v)).collect();
++    let n = counts.len() as f64;
+ 
+-    // Set expected frequencies
+-    let exp_float = match expected {
+-        Some(exp) => {
++    let (statistic, expected) = match expected {
++        Some(expected) => {
+             // Check if dimensions match
+-            if exp.len() != observed.len() {
++            if expected.len() != observed.len() {
+                 return Err(StatsError::DimensionMismatch(
+                     "Observed and expected frequencies must have the same dimensions".to_string(),
+                 ));
+             }
+-            exp.to_owned()
++            // Validate expected frequencies (must be positive)
++            if expected.iter().any(|&e| e <= F::zero()) {
++                return Err(StatsError::InvalidArgument(
++                    "Expected frequencies must be positive".to_string(),
++                ));
++            }
++            let statistic = counts
++                .iter()
++                .zip(expected.iter())
++                .map(|(o, &e)| {
++                    let e = to_f64(e);
++                    (o - e) * (o - e) / e
++                })
++                .sum();
++            (statistic, expected.to_vec())
+         }
+         None => {
+-            // Uniform distribution: all categories equally likely
+-            let total_obs = obs_float.sum();
+-            let uniform_exp = total_obs / F::from(observed.len()).expect("Test: operation failed");
+-            Array1::<F>::from_elem(observed.len(), uniform_exp)
++            // Uniform distribution: all categories equally likely, `E = N / n`. For counts
++            // `n O - N`, which is `n (O - E)`, is exact where E is not.
++            let total = counts
++                .iter()
++                .fold(DoubleDouble::ZERO, |sum, &o| sum + DoubleDouble::new(o));
++            if total.hi <= 0.0 {
++                return Err(StatsError::InvalidArgument(
++                    "Expected frequencies must be positive".to_string(),
++                ));
++            }
++            let sum: f64 = counts
++                .iter()
++                .map(|&o| (DoubleDouble::new(o).mul_f64(n) - total).hi.powi(2))
++                .sum();
++            let uniform = F::from(total.hi / n).unwrap_or_else(F::nan);
++            (sum / n / total.hi, vec![uniform; counts.len()])
+         }
+     };
+ 
+-    // Validate expected frequencies (must be positive)
+-    for &val in exp_float.iter() {
+-        if val <= F::zero() {
+-            return Err(StatsError::InvalidArgument(
+-                "Expected frequencies must be positive".to_string(),
+-            ));
+-        }
+-    }
+-
+-    // Calculate chi-square statistic
+-    let mut chi2_stat = F::zero();
+-    for (obs, exp) in obs_float.iter().zip(exp_float.iter()) {
+-        chi2_stat = chi2_stat + (*obs - *exp).powi(2) / *exp;
+-    }
+-
+-    // Degrees of freedom
+-    let df = observed.len() - 1;
+-
+-    // Calculate p-value from chi-square distribution
+-    let chi2_dist = chi2(
+-        F::from(df).expect("Failed to convert to float"),
+-        F::zero(),
+-        F::one(),
+-    )?;
+-    let p_value = F::one() - chi2_dist.cdf(chi2_stat);
+-
+-    // Create and return result
+-    Ok(ChiSquareResult {
+-        statistic: chi2_stat,
+-        p_value,
+-        df,
+-        expected: Array2::from_shape_vec((exp_float.len(), 1), exp_float.to_vec())
+-            .map_err(|_| StatsError::ComputationError("Failed to reshape array".to_string()))?,
+-    })
++    let expected = Array2::from_shape_vec((expected.len(), 1), expected)
++        .map_err(|_| StatsError::ComputationError("Failed to reshape array".to_string()))?;
++    chi2_result(statistic, observed.len() - 1, expected)
+ }
+ 
+ /// Perform a chi-square test of independence.
+@@ -209,64 +224,12 @@ where
+         ));
+     }
+ 
+-    // Convert observed integer frequencies to float
+-    let mut obs_float = Array2::<F>::zeros((rows, cols));
+-    for i in 0..rows {
+-        for j in 0..cols {
+-            obs_float[(i, j)] = F::from(observed[(i, j)]).expect("Test: operation failed");
+-        }
+-    }
+-
+-    // Calculate row and column sums
+-    let row_sums = obs_float.sum_axis(Axis(1));
+-    let col_sums = obs_float.sum_axis(Axis(0));
+-    let total = obs_float.sum();
+-
+-    // Calculate expected frequencies under independence
+-    let mut expected = Array2::<F>::zeros((rows, cols));
+-    for i in 0..rows {
+-        for j in 0..cols {
+-            expected[(i, j)] = row_sums[i] * col_sums[j] / total;
+-        }
+-    }
+-
+-    // Validate expected frequencies (must be positive)
+-    for val in expected.iter() {
+-        if *val <= F::zero() {
+-            return Err(StatsError::InvalidArgument(
+-                "Expected frequencies must be positive".to_string(),
+-            ));
+-        }
+-    }
+-
+-    // Calculate chi-square statistic
+-    let mut chi2_stat = F::zero();
+-    for i in 0..rows {
+-        for j in 0..cols {
+-            let obs = obs_float[(i, j)];
+-            let exp = expected[(i, j)];
+-            chi2_stat = chi2_stat + (obs - exp).powi(2) / exp;
+-        }
+-    }
+-
+-    // Degrees of freedom
+-    let df = (rows - 1) * (cols - 1);
+-
+-    // Calculate p-value from chi-square distribution
+-    let chi2_dist = chi2(
+-        F::from(df).expect("Failed to convert to float"),
+-        F::zero(),
+-        F::one(),
+-    )?;
+-    let p_value = F::one() - chi2_dist.cdf(chi2_stat);
+-
+-    // Create and return result
+-    Ok(ChiSquareResult {
+-        statistic: chi2_stat,
+-        p_value,
+-        df,
+-        expected,
+-    })
++    let table = Table::new(observed.mapv(to_f64))?;
++    chi2_result(
++        table.chi_square(false),
++        (rows - 1) * (cols - 1),
++        table.expected(),
++    )
+ }
+ 
+ /// Perform Yates' correction for continuity on a 2x2 contingency table.
+@@ -323,69 +286,70 @@ where
+         ));
+     }
+ 
+-    // Convert observed integer frequencies to float
+-    let mut obs_float = Array2::<F>::zeros((2, 2));
+-    for i in 0..2 {
+-        for j in 0..2 {
+-            obs_float[(i, j)] = F::from(observed[(i, j)]).expect("Test: operation failed");
+-        }
+-    }
++    let table = Table::new(observed.mapv(to_f64))?;
++    // Reduce each |O - E| by 0.5 before squaring; a 2x2 table has one degree of freedom
++    chi2_result(table.chi_square(true), 1, table.expected())
++}
+ 
+-    // Calculate row and column sums
+-    let row_sums = obs_float.sum_axis(Axis(1));
+-    let col_sums = obs_float.sum_axis(Axis(0));
+-    let total = obs_float.sum();
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use scirs2_core::ndarray::array;
+ 
+-    // Calculate expected frequencies under independence
+-    let mut expected = Array2::<F>::zeros((2, 2));
+-    for i in 0..2 {
+-        for j in 0..2 {
+-            expected[(i, j)] = row_sums[i] * col_sums[j] / total;
+-        }
++    // Reference values: mpmath with 50 digits.
++    fn assert_close(got: f64, want: f64) {
++        assert!((got - want).abs() <= 2e-14 * want.abs(), "{got:e} {want:e}");
+     }
+ 
+-    // Validate expected frequencies (must be positive)
+-    for val in expected.iter() {
+-        if *val <= F::zero() {
+-            return Err(StatsError::InvalidArgument(
+-                "Expected frequencies must be positive".to_string(),
+-            ));
+-        }
++    fn assert_test(result: StatsResult<ChiSquareResult<f64>>, want: (f64, f64)) {
++        let result = result.expect("a result");
++        assert_close(result.statistic, want.0);
++        assert_close(result.p_value, want.1);
+     }
+ 
+-    // Apply Yates' correction: reduce each |O-E| by 0.5 before squaring
+-    let mut chi2_stat = F::zero();
+-    for i in 0..2 {
+-        for j in 0..2 {
+-            let obs = obs_float[(i, j)];
+-            let exp = expected[(i, j)];
+-            let diff =
+-                (obs - exp).abs() - F::from(0.5).expect("Failed to convert constant to float");
+-            let diff_squared = if diff > F::zero() {
+-                diff.powi(2)
+-            } else {
+-                F::zero()
+-            };
+-            chi2_stat = chi2_stat + diff_squared / exp;
+-        }
++    #[test]
++    fn test_small_p_values() {
++        let table = array![[30, 2], [5, 40]];
++        assert_test(
++            chi2_independence(&table.view()),
++            (51.511574074074076, 7.117624716207192e-13),
++        );
++        assert_test(
++            chi2_yates(&table.view()),
++            (48.232390046296295, 3.7858289379788936e-12),
++        );
++        let counts = array![10, 20, 30];
++        let want = (10.0, 0.006737946999085467);
++        assert_test(chi2_gof(&counts.view(), None), want);
++        let expected = array![20.0, 20.0, 20.0];
++        assert_test(chi2_gof(&counts.view(), Some(expected.view())), want);
+     }
+ 
+-    // Degrees of freedom for a 2x2 table is always 1
+-    let df = 1;
+-
+-    // Calculate p-value from chi-square distribution
+-    let chi2_dist = chi2(
+-        F::from(df).expect("Failed to convert to float"),
+-        F::zero(),
+-        F::one(),
+-    )?;
+-    let p_value = F::one() - chi2_dist.cdf(chi2_stat);
++    /// Counts next to the expected ones, which a rounded expected value cannot tell apart.
++    #[test]
++    fn test_counts_close_to_the_expected_ones() {
++        let table = array![[1_000_001, 2_000_000], [3_000_000, 6_000_000]];
++        let result: StatsResult<ChiSquareResult<f64>> = chi2_independence(&table.view());
++        let expected = result.as_ref().expect("a result").expected.clone();
++        assert_close(expected[[1, 1]], 5_999_999.500_000_042);
++        assert_test(result, (4.999997500001042e-07, 0.9994358106045154));
++        let counts = array![1_000_000, 1_000_001, 1_000_003];
++        assert_test(
++            chi2_gof(&counts.view(), None),
++            (4.666660444452741e-06, 0.9999976666725),
++        );
++    }
+ 
+-    // Create and return result
+-    Ok(ChiSquareResult {
+-        statistic: chi2_stat,
+-        p_value,
+-        df,
+-        expected,
+-    })
++    #[test]
++    fn test_refused_tables() {
++        for table in [array![[0, 0], [3, 4]], array![[3, 0], [4, 0]]] {
++            assert!(chi2_independence::<f64, i32>(&table.view()).is_err());
++            assert!(chi2_yates::<f64, i32>(&table.view()).is_err());
++        }
++        for counts in [array![5], array![0, 0]] {
++            assert!(chi2_gof::<f64, i32>(&counts.view(), None).is_err());
++        }
++        let expected = array![5.0, 0.0];
++        assert!(chi2_gof(&array![1, 2].view(), Some(expected.view())).is_err());
++    }
+ }
+diff --git a/src/tests/mod.rs b/src/tests/mod.rs
+index e2d8454..4713f94 100644
+--- a/src/tests/mod.rs
++++ b/src/tests/mod.rs
+@@ -22,6 +22,7 @@ mod nonparametric_tests;
+ pub mod normality;
+ #[cfg(test)]
+ mod normality_tests;
++mod studentized_range;
+ mod swilk;
+ pub mod ttest;
+ 
+@@ -131,7 +132,7 @@ pub fn ttest_ind<F>(
+     x: &ArrayView1<F>,
+     y: &ArrayView1<F>,
+     equal_var: bool,
+-    _alternative: Alternative,
++    alternative: Alternative,
+     nan_policy: &str,
+ ) -> StatsResult<TTestResult<F>>
+ where
+@@ -145,76 +146,8 @@ where
+         + 'static
+         + scirs2_core::simd_ops::SimdUnifiedOps,
+ {
+-    // Check if the input arrays are empty
+-    if x.is_empty() || y.is_empty() {
+-        return Err(StatsError::InvalidArgument(
+-            "Input arrays cannot be empty".to_string(),
+-        ));
+-    }
+-
+-    // Calculate sample means
+-    let mean_x = mean(x)?;
+-    let mean_y = mean(y)?;
+-
+-    // Calculate sample sizes
+-    let n_x = F::from(x.len()).expect("Test operation failed");
+-    let n_y = F::from(y.len()).expect("Test operation failed");
+-
+-    // Calculate sample standard deviations (with ddof=1 for unbiased estimator)
+-    let std_x = std(x, 1, None)?;
+-    let std_y = std(y, 1, None)?;
+-
+-    // Calculate t-statistic and degrees of freedom
+-    let t_stat: F;
+-    let df: F;
+-
+-    if equal_var {
+-        // Pooled variance calculation (assuming equal variances)
+-        let pooled_var = ((n_x - F::one()) * std_x * std_x + (n_y - F::one()) * std_y * std_y)
+-            / (n_x + n_y - F::from(2.0).expect("Failed to convert constant to float"));
+-
+-        // Standard error calculation with pooled variance
+-        let se = (pooled_var * (F::one() / n_x + F::one() / n_y)).sqrt();
+-
+-        // t-statistic
+-        t_stat = (mean_x - mean_y) / se;
+-
+-        // Degrees of freedom (n_x + n_y - 2)
+-        df = n_x + n_y - F::from(2.0).expect("Failed to convert constant to float");
+-    } else {
+-        // Welch's t-test (not assuming equal variances)
+-
+-        // Standard error calculation with separate variances
+-        let var_x_over_n_x = (std_x * std_x) / n_x;
+-        let var_y_over_n_y = (std_y * std_y) / n_y;
+-        let se = (var_x_over_n_x + var_y_over_n_y).sqrt();
+-
+-        // t-statistic
+-        t_stat = (mean_x - mean_y) / se;
+-
+-        // Welch-Satterthwaite degrees of freedom (approximate)
+-        let numerator = (var_x_over_n_x + var_y_over_n_y).powi(2);
+-        let denominator = (var_x_over_n_x.powi(2) / (n_x - F::one()))
+-            + (var_y_over_n_y.powi(2) / (n_y - F::one()));
+-
+-        df = numerator / denominator;
+-    }
+-
+-    // Create a Student's t-distribution with df degrees of freedom
+-    let t_dist = distributions::t(df, F::zero(), F::one())?;
+-
+-    // Calculate the p-value (two-tailed test)
+-    let abs_t = t_stat.abs();
+-    let p_value =
+-        F::from(2.0).expect("Failed to convert constant to float") * (F::one() - t_dist.cdf(abs_t));
+-
+-    Ok(TTestResult {
+-        statistic: t_stat,
+-        pvalue: p_value,
+-        df,
+-        alternative: Alternative::TwoSided,
+-        info: None,
+-    })
++    // Delegate to the enhanced implementation
++    crate::tests::ttest::ttest_ind(x, y, equal_var, alternative, nan_policy)
+ }
+ 
+ /// Perform a paired t-test.
+@@ -252,7 +185,7 @@ where
+ pub fn ttest_rel<F>(
+     x: &ArrayView1<F>,
+     y: &ArrayView1<F>,
+-    _alternative: Alternative,
++    alternative: Alternative,
+     nan_policy: &str,
+ ) -> StatsResult<TTestResult<F>>
+ where
+@@ -266,37 +199,8 @@ where
+         + 'static
+         + scirs2_core::simd_ops::SimdUnifiedOps,
+ {
+-    // Check if the input arrays are empty
+-    if x.is_empty() || y.is_empty() {
+-        return Err(StatsError::InvalidArgument(
+-            "Input arrays cannot be empty".to_string(),
+-        ));
+-    }
+-
+-    // Check if the arrays have the same length
+-    if x.len() != y.len() {
+-        return Err(StatsError::DimensionMismatch(
+-            "Input arrays must have the same length for paired t-test".to_string(),
+-        ));
+-    }
+-
+-    // Calculate the differences between paired observations
+-    let mut differences = Vec::with_capacity(x.len());
+-    for i in 0..x.len() {
+-        differences.push(x[i] - y[i]);
+-    }
+-
+-    // Convert the differences to an array view
+-    let diff_array = scirs2_core::ndarray::Array1::from(differences);
+-
+-    // Perform a one-sample t-test on the differences
+-    // (testing if the mean difference is different from 0)
+-    ttest_1samp(
+-        &diff_array.view(),
+-        F::zero(),
+-        Alternative::TwoSided,
+-        "propagate",
+-    )
++    // Delegate to the enhanced implementation
++    crate::tests::ttest::ttest_rel(x, y, alternative, nan_policy)
+ }
+ 
+ /// Perform a Kolmogorov-Smirnov test.
+diff --git a/src/tests/nonparametric.rs b/src/tests/nonparametric.rs
+index a3c4540..2966260 100644
+--- a/src/tests/nonparametric.rs
++++ b/src/tests/nonparametric.rs
+@@ -3,7 +3,9 @@
+ //! This module provides implementations of various non-parametric statistical tests,
+ //! including the Wilcoxon signed-rank test, Mann-Whitney U test, and the Kruskal-Wallis test.
+ 
++use crate::centered::to_f64;
+ use crate::error::{StatsError, StatsResult};
++use crate::nonparametric::{RankSums, SignedRanks};
+ use scirs2_core::ndarray::ArrayView1;
+ use scirs2_core::numeric::{Float, NumCast};
+ use statrs::function::gamma::gamma_ur;
+@@ -68,25 +70,11 @@ where
+         ));
+     }
+ 
+-    // Calculate the differences between paired observations
+-    let mut differences = Vec::with_capacity(x.len());
+-    for i in 0..x.len() {
+-        differences.push((x[i] - y[i], i));
+-    }
+-
+-    // Handle zero differences according to the specified _method
+-    let differences = match zero_method {
+-        "wilcox" => {
+-            // Remove zero differences
+-            differences
+-                .into_iter()
+-                .filter(|(diff_, _)| !diff_.is_zero())
+-                .collect::<Vec<_>>()
+-        }
+-        "pratt" => {
+-            // Include zeros in ranking
+-            differences
+-        }
++    let rank_zeros = match zero_method {
++        // Remove zero differences
++        "wilcox" => false,
++        // Include zeros in ranking
++        "pratt" => true,
+         "zsplit" => {
+             // Split zeros evenly between positive and negative ranks
+             // This is more complex and would require special handling
+@@ -102,83 +90,15 @@ where
+         }
+     };
+ 
+-    // If no non-zero differences, return error
+-    if differences.is_empty() {
+-        return Err(StatsError::InvalidArgument(
+-            "All differences are zero, cannot perform Wilcoxon test".to_string(),
+-        ));
+-    }
+-
+-    // Sort differences by absolute value for ranking
+-    let mut ranked_diffs = differences;
+-    ranked_diffs.sort_by(|(a, _), (b, _)| a.abs().partial_cmp(&b.abs()).unwrap_or(Ordering::Equal));
+-
+-    // Assign ranks, handling ties appropriately
+-    let mut ranks = vec![F::zero(); ranked_diffs.len()];
+-    let mut i = 0;
+-    while i < ranked_diffs.len() {
+-        let current_abs_diff = ranked_diffs[i].0.abs();
+-        let mut j = i;
+-
+-        // Find the end of the tie group
+-        while j < ranked_diffs.len() - 1 && ranked_diffs[j + 1].0.abs() == current_abs_diff {
+-            j += 1;
+-        }
+-
+-        // Calculate average rank for this tie group
+-        let avg_rank = F::from(i + j).expect("Failed to convert to float")
+-            / F::from(2.0).expect("Failed to convert constant to float")
+-            + F::one();
+-
+-        // Assign ranks to all tied values
+-        for (idx, rank) in ranks.iter_mut().enumerate().take(j + 1).skip(i) {
+-            let _original_idx = ranked_diffs[idx].1;
+-            *rank = avg_rank;
+-        }
+-
+-        i = j + 1;
+-    }
+-
+-    // Calculate the sum of positive ranks (W+) and negative ranks (W-)
+-    let mut w_plus = F::zero();
+-    let mut w_minus = F::zero();
+-
+-    for (i, (diff_, _)) in ranked_diffs.iter().enumerate() {
+-        if diff_.is_sign_positive() {
+-            w_plus = w_plus + ranks[i];
+-        } else {
+-            w_minus = w_minus + ranks[i];
+-        }
+-    }
++    let differences: Vec<f64> = x.iter().zip(y).map(|(&a, &b)| to_f64(a - b)).collect();
++    let ranks = SignedRanks::new(&differences, rank_zeros)?;
+ 
+     // The test statistic is the smaller of W+ and W-
+-    let w = if w_plus < w_minus { w_plus } else { w_minus };
+-
+-    // Calculate the p-value
+-    let n = F::from(ranked_diffs.len()).expect("Operation failed");
+-
+-    // Expected value and standard deviation under the null hypothesis
+-    let w_mean = n * (n + F::one()) / F::from(4.0).expect("Failed to convert constant to float");
+-    let w_sd = (n
+-        * (n + F::one())
+-        * (F::from(2.0).expect("Failed to convert constant to float") * n + F::one())
+-        / F::from(24.0).expect("Failed to convert constant to float"))
+-    .sqrt();
+-
+-    // Apply continuity correction if requested
+-    let correction_factor = if correction {
+-        F::from(0.5).expect("Failed to convert constant to float")
+-    } else {
+-        F::zero()
+-    };
+-
+-    // Calculate z-statistic
+-    let z = (w - w_mean + correction_factor) / w_sd;
+-
+-    // Convert to p-value (two-tailed test)
+-    let p_value = F::from(2.0).expect("Failed to convert constant to float") * normal_cdf(-z.abs());
+-
+-    Ok((w, p_value))
++    let convert = |v: f64| F::from(v).unwrap_or_else(F::nan);
++    Ok((
++        convert(ranks.plus.min(ranks.minus)),
++        convert(ranks.pvalue("two-sided", correction)),
++    ))
+ }
+ 
+ /// Performs the Mann-Whitney U test for independent samples.
+@@ -249,141 +169,15 @@ where
+         }
+     }
+ 
+-    // Get the sizes of the samples
+-    let n1 = x.len();
+-    let n2 = y.len();
+-
+-    // Combine all values into a single vector, keeping track of which sample they're from
+-    let mut all_values = Vec::with_capacity(n1 + n2);
+-
+-    // 0 indicates group x, 1 indicates group y
+-    for &value in x.iter() {
+-        all_values.push((value, 0));
+-    }
+-    for &value in y.iter() {
+-        all_values.push((value, 1));
+-    }
+-
+-    // Sort the values
+-    all_values.sort_by(|a_, b_| a_.partial_cmp(b_).unwrap_or(Ordering::Equal));
+-
+-    // Assign ranks, handling ties
+-    let n = all_values.len();
+-    let mut ranks = vec![F::zero(); n];
+-
+-    let mut i = 0;
+-    while i < n {
+-        let current_value = all_values[i].0;
+-        let mut j = i;
+-
+-        // Find the end of the tie group
+-        while j < n - 1 && all_values[j + 1].0 == current_value {
+-            j += 1;
+-        }
+-
+-        // Calculate average rank for this tie group
+-        let avg_rank = F::from(i + j).expect("Failed to convert to float")
+-            / F::from(2.0).expect("Failed to convert constant to float")
+-            + F::one();
+-
+-        // Assign ranks to all tied values
+-        for rank in ranks.iter_mut().take(j + 1).skip(i) {
+-            *rank = avg_rank;
+-        }
+-
+-        i = j + 1;
+-    }
+-
+-    // Calculate the rank sum for group x
+-    let mut rank_sum_x = F::zero();
+-    for i in 0..n {
+-        if all_values[i].1 == 0 {
+-            rank_sum_x = rank_sum_x + ranks[i];
+-        }
+-    }
+-
+-    // Calculate the U statistics
+-    let n1_f = F::from(n1).expect("Failed to convert to float");
+-    let n2_f = F::from(n2).expect("Failed to convert to float");
+-
+-    let u1 = rank_sum_x
+-        - (n1_f * (n1_f + F::one())) / F::from(2.0).expect("Failed to convert constant to float");
+-    let u2 = n1_f * n2_f - u1;
++    let [x, y] = [x, y].map(|sample| sample.iter().map(|&v| to_f64(v)).collect::<Vec<_>>());
++    let ranks = RankSums::new(&x, &y);
+ 
+     // The Mann-Whitney U statistic is the minimum of U1 and U2
+-    let u = u1.min(u2);
+-
+-    // Calculate the mean and standard deviation of U under the null hypothesis
+-    let mean_u = n1_f * n2_f / F::from(2.0).expect("Failed to convert constant to float");
+-
+-    // Calculate tie correction factor
+-    let mut tie_correction = F::zero();
+-    if i < n {
+-        let mut i = 0;
+-        while i < n {
+-            let current_value = all_values[i].0;
+-            let mut j = i;
+-
+-            // Find the end of the tie group
+-            while j < n - 1 && all_values[j + 1].0 == current_value {
+-                j += 1;
+-            }
+-
+-            // If there are ties, calculate the correction factor
+-            if j > i {
+-                let t = F::from(j - i + 1).expect("Failed to convert to float");
+-                tie_correction = tie_correction + (t.powi(3) - t);
+-            }
+-
+-            i = j + 1;
+-        }
+-    }
+-
+-    let n_f = F::from(n).expect("Failed to convert to float");
+-    let tie_correction = tie_correction / (n_f.powi(3) - n_f);
+-
+-    let var_u = (n1_f * n2_f * (n_f + F::one())
+-        / F::from(12.0).expect("Failed to convert constant to float"))
+-        * (F::one() - tie_correction);
+-    let std_dev_u = var_u.sqrt();
+-
+-    // Apply _continuity correction if requested
+-    let correction = if use_continuity {
+-        F::from(0.5).expect("Failed to convert constant to float")
+-    } else {
+-        F::zero()
+-    };
+-
+-    // Calculate z-score based on the alternative hypothesis
+-    let z = match alternative {
+-        "less" => {
+-            if u == u1 {
+-                (u + correction - mean_u) / std_dev_u
+-            } else {
+-                (u - correction - mean_u) / std_dev_u
+-            }
+-        }
+-        "greater" => {
+-            if u == u1 {
+-                (u - correction - mean_u) / std_dev_u
+-            } else {
+-                (u + correction - mean_u) / std_dev_u
+-            }
+-        }
+-        _ => {
+-            // "two-sided"
+-            (u.abs() - correction - mean_u.abs()) / std_dev_u
+-        }
+-    };
+-
+-    // Calculate p-value based on the alternative hypothesis
+-    let p_value = match alternative {
+-        "less" => normal_cdf(z),
+-        "greater" => scirs2_core::numeric::erf::norm_sf_generic(z),
+-        _ => F::from(2.0).expect("Failed to convert constant to float") * normal_cdf(-z.abs()),
+-    };
+-
+-    Ok((u, p_value))
++    let convert = |v: f64| F::from(v).unwrap_or_else(F::nan);
++    Ok((
++        convert(ranks.u1.min(ranks.u2)),
++        convert(ranks.pvalue(alternative, use_continuity)),
++    ))
+ }
+ 
+ /// Performs the Kruskal-Wallis H-test for independent samples.
+diff --git a/src/tests/nonparametric_tests/mod.rs b/src/tests/nonparametric_tests/mod.rs
+index 257490f..b3dda3d 100644
+--- a/src/tests/nonparametric_tests/mod.rs
++++ b/src/tests/nonparametric_tests/mod.rs
+@@ -1 +1,2 @@
+ mod friedman_tests;
++mod rank_sum_tests;
+diff --git a/src/tests/nonparametric_tests/rank_sum_tests.rs b/src/tests/nonparametric_tests/rank_sum_tests.rs
+new file mode 100644
+index 0000000..2996372
+--- /dev/null
++++ b/src/tests/nonparametric_tests/rank_sum_tests.rs
+@@ -0,0 +1,61 @@
++//! `wilcoxon` and `mann_whitney` with ties, zeros and every alternative.
++
++use crate::{mann_whitney, wilcoxon};
++use scirs2_core::ndarray::{array, Array1};
++
++/// Reference values: mpmath with 50 digits, from exact rank sums.
++fn assert_test(got: (f64, f64), want: (f64, f64)) {
++    assert_eq!(got.0, want.0);
++    assert!((got.1 / want.1 - 1.0).abs() < 1e-14, "{got:?} {want:?}");
++}
++
++#[test]
++fn test_wilcoxon_with_ties_and_zeros() {
++    let d = array![1.0, -2.0, 2.0, 3.0, -3.0, 3.0, 0.0, 5.0, 0.0];
++    let zeros = Array1::zeros(9);
++    for (method, correction, want) in [
++        ("wilcox", false, (7.5, 0.26758390747028604)),
++        ("wilcox", true, (7.5, 0.3061360394008035)),
++        ("pratt", false, (11.5, 0.25404872925952876)),
++        ("pratt", true, (11.5, 0.2799016041223053)),
++    ] {
++        let result = wilcoxon(&d.view(), &zeros.view(), method, correction);
++        assert_test(result.expect("a result"), want);
++    }
++    let d = array![1.0, -2.0, -3.0, 4.0];
++    for correction in [true, false] {
++        let result = wilcoxon(&d.view(), &Array1::zeros(4).view(), "wilcox", correction);
++        assert_test(result.expect("a result"), (5.0, 1.0));
++    }
++}
++
++#[test]
++fn test_wilcoxon_refusals() {
++    let (x, y) = (array![1.0, 2.0], array![1.0, 3.0]);
++    for method in ["zsplit", "other"] {
++        assert!(wilcoxon(&x.view(), &y.view(), method, false).is_err());
++    }
++    for method in ["wilcox", "pratt"] {
++        assert!(wilcoxon(&x.view(), &x.view(), method, false).is_err());
++    }
++    assert!(wilcoxon(&x.view(), &array![1.0].view(), "wilcox", false).is_err());
++}
++
++#[test]
++fn test_mann_whitney_with_ties_on_both_sides() {
++    let x = array![1.0, 1.0, 1.0, 2.0, 2.0, 2.0];
++    let y = array![2.0, 2.0, 2.0, 3.0, 3.0, 2.0];
++    let (small, large) = (0.0189403567709208, 0.9879858779413393);
++    for (a, b, alternative, p) in [
++        (&x, &y, "less", small),
++        (&x, &y, "greater", large),
++        (&y, &x, "less", large),
++        (&y, &x, "greater", small),
++        (&x, &y, "two-sided", 0.0378807135418416),
++        (&y, &x, "two-sided", 0.0378807135418416),
++    ] {
++        let result = mann_whitney(&a.view(), &b.view(), alternative, true);
++        assert_test(result.expect("a result"), (6.0, p));
++    }
++    assert!(mann_whitney(&x.view(), &y.view(), "other", true).is_err());
++}
+diff --git a/src/tests/studentized_range.rs b/src/tests/studentized_range.rs
+new file mode 100644
+index 0000000..bd3595f
+--- /dev/null
++++ b/src/tests/studentized_range.rs
+@@ -0,0 +1,127 @@
++//! The upper tail of the studentized range distribution, the p-value of Tukey's test.
++
++use scirs2_core::numeric::erf::norm_cdf;
++use scirs2_core::numeric::gammainc::gamma_prefix;
++use std::f64::consts::{FRAC_1_SQRT_2, FRAC_2_SQRT_PI};
++
++/// The sum of `term(i)` over the whole numbers `i`, for terms that rise to one peak and fall off on
++/// both sides of it: from 0 outwards until they are negligible, or to `reach` if none is.
++fn sum_outwards(reach: f64, term: impl Fn(f64) -> f64) -> f64 {
++    let last = reach as i32;
++    let mut sum = term(0.0);
++    let mut negligible = |i: i32| {
++        let t = term(f64::from(i));
++        sum += t;
++        t <= 1e-18 * sum
++    };
++    // `any` stops at the first negligible term.
++    (1..last).any(&mut negligible);
++    (-last..0).rev().any(&mut negligible);
++    sum
++}
++
++/// `P(W > w)` for the range `W` of `k` standard normal values:
++///
++/// `k * integral of phi(z) (Phi(z)^(k-1) - (Phi(z) - Phi(z-w))^(k-1)) dz`,
++///
++/// where `z` stands for the largest value. The difference of the powers is taken as the product of
++/// `Phi(z-w)` and a sum of positive terms, so a small tail keeps its digits. The trapezoidal
++/// rule with step `h` has an error of about `exp(-2 pi^2 / (k h^2))` for this integrand,
++/// which is below 1e-17 for `h = 0.7 / sqrt(k)`.
++fn range_upper_tail(w: f64, k: usize) -> f64 {
++    let groups = k as f64;
++    let step = 0.7 / groups.sqrt();
++    // The normal density is negligible long before z is 20 away from w / 2.
++    let sum = sum_outwards(20.0 / step, |i| {
++        let z = 0.5 * w + step * i;
++        let (below, beyond) = (norm_cdf(z), norm_cdf(z - w));
++        let inside = below - beyond;
++        let (mut powers, mut power) = (1.0, 1.0);
++        for _ in 2..k {
++            power *= below;
++            powers = powers * inside + power;
++        }
++        (-0.5 * z * z).exp() * beyond * powers
++    });
++    // 1 / sqrt(2 pi)
++    groups * step * sum * (0.5 * FRAC_2_SQRT_PI * FRAC_1_SQRT_2)
++}
++
++/// `P(Q > q)` for the studentized range `Q` of `k >= 2` groups: the range of `k` standard normal
++/// values divided by an independent `S = sqrt(chi^2 / df)` with `df >= 1` degrees of freedom.
++///
++/// The integral of `P(W > q s)` times the density of `S` is taken over `u = ln s`, where the density is
++/// `2 a^a s^(2a) exp(-a s^2) / Gamma(a)` with `a = df / 2`, by the trapezoidal rule, starting next to the
++/// peak of the integrand. Both rules converge faster than any power of the step. The result has 12 digits or
++/// more in tails of every size.
++pub(super) fn upper_tail(q: f64, k: usize, df: f64) -> f64 {
++    if q.is_nan() {
++        return f64::NAN;
++    }
++    if q <= 0.0 {
++        return 1.0;
++    }
++    if q == f64::INFINITY {
++        return 0.0;
++    }
++    if q > 1e100 {
++        // Here the tail is a power of q, to far more digits than a double has.
++        return upper_tail(1e100, k, df) * (1e100 / q).powf(df);
++    }
++    let a = 0.5 * df;
++    let step = (0.4 / (df + k as f64).sqrt()).min(0.1);
++    let peak = -0.5 * (0.5 * q * q / df).ln_1p();
++    // Below the peak the terms fall as exp(df u), above it and for large df faster.
++    let sum = sum_outwards(45.0 / (step * df.sqrt()), |i| {
++        let s = (peak + step * i).exp();
++        gamma_prefix(a, a * s * s) * range_upper_tail(q * s, k)
++    });
++    (2.0 * step * sum).min(1.0)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Reference values: mpmath, a double integral with 25 and with 50 digits.
++    #[test]
++    fn test_tails_of_every_size() {
++        for (k, df, q, want) in [
++            (3, 12.0, 3.77, 0.05018236176055652),
++            (2, 5.0, 30.0, 4.315066091183177e-06),
++            (10, 40.0, 1.0, 0.9993133557897655),
++            (5, 1000.0, 12.0, 7.67437127685009e-16),
++            (3, 1.0, 1e6, 1.3504744742344212e-06),
++            (40, 80.0, 6.0, 0.027109220095889206),
++        ] {
++            let got = upper_tail(q, k, df);
++            assert!(
++                (got / want - 1.0).abs() < 1e-13,
++                "{k} {df} {q}: {got:e} {want:e}"
++            );
++        }
++    }
++
++    /// Two groups: the range of two values is the size of their difference, so the tail is that of
++    /// Student's t at q / sqrt(2), on both sides.
++    #[test]
++    fn test_two_groups_are_a_t_test() {
++        for df in [1.0, 2.0, 7.0, 60.0, 1e4] {
++            for q in [1e-8, 0.3, 2.0, 9.0, 1e5, 1e99, 1e101, 1e200] {
++                let want = 2.0 * crate::distributions::student_t::upper_tail(q * FRAC_1_SQRT_2, df);
++                let got = upper_tail(q, 2, df);
++                let limit = 1e-13 * want + f64::MIN_POSITIVE;
++                assert!((got - want).abs() <= limit, "{df} {q}: {got:e} {want:e}");
++            }
++        }
++    }
++
++    #[test]
++    fn test_ends() {
++        assert_eq!(
++            (upper_tail(0.0, 3, 5.0), upper_tail(f64::INFINITY, 3, 5.0)),
++            (1.0, 0.0)
++        );
++        assert!(upper_tail(f64::NAN, 3, 5.0).is_nan());
++    }
++}
+diff --git a/src/tests/ttest.rs b/src/tests/ttest.rs
+index ff488f9..8bd48ad 100644
+--- a/src/tests/ttest.rs
++++ b/src/tests/ttest.rs
+@@ -4,10 +4,12 @@
+ //! two-sample (independent), and paired sample t-tests with various options.
+ //! Following SciPy's stats module.
+ 
+-use crate::distributions;
++use crate::centered::{
++    center, exponent, paired_differences, times_power_of_two, to_f64, value_difference,
++};
++use crate::distributions::student_t::upper_tail;
+ use crate::error::{StatsError, StatsResult};
+-use crate::{mean, std};
+-use scirs2_core::ndarray::{Array1, ArrayView1};
++use scirs2_core::ndarray::ArrayView1;
+ use scirs2_core::numeric::{Float, NumCast};
+ 
+ /// Alternative hypothesis options for t-tests
+@@ -36,6 +38,124 @@ pub struct TTestResult<F: Float + std::fmt::Display> {
+     pub info: Option<String>,
+ }
+ 
++/// How many of the values to use: what `nan_policy` says of NaN.
++#[derive(Clone, Copy, PartialEq)]
++enum NanPolicy {
++    Propagate,
++    Raise,
++    Omit,
++}
++
++impl NanPolicy {
++    fn new(name: &str) -> StatsResult<Self> {
++        match name {
++            "propagate" => Ok(NanPolicy::Propagate),
++            "raise" => Ok(NanPolicy::Raise),
++            "omit" => Ok(NanPolicy::Omit),
++            _ => Err(StatsError::InvalidArgument(format!(
++                "Invalid nan_policy: {}. Use 'propagate', 'raise', or 'omit'",
++                name
++            ))),
++        }
++    }
++
++    /// The values of a sample as `f64` (exact for `f32` and `f64`).
++    fn apply<F: Float>(self, sample: &ArrayView1<F>) -> StatsResult<Vec<f64>> {
++        let mut values: Vec<f64> = sample.iter().map(|&v| to_f64(v)).collect();
++        match self {
++            NanPolicy::Propagate => {}
++            NanPolicy::Raise if values.iter().any(|v| v.is_nan()) => {
++                return Err(StatsError::InvalidArgument(
++                    "Input arrays contain NaN values".to_string(),
++                ));
++            }
++            NanPolicy::Raise => {}
++            NanPolicy::Omit => values.retain(|v| !v.is_nan()),
++        }
++        Ok(values)
++    }
++}
++
++/// The result of a test whose statistic follows Student's t distribution with `df`
++/// degrees of freedom. The p-value is a tail of it, evaluated directly: `1 - cdf` would keep 16
++/// digits after the point only, and none of a p-value below 1e-16. An undefined statistic
++/// (NaN) has an undefined p-value.
++fn t_result<F: Float + std::fmt::Display>(
++    statistic: f64,
++    df: f64,
++    alternative: Alternative,
++    info: String,
++) -> StatsResult<TTestResult<F>> {
++    if df <= 0.0 {
++        return Err(StatsError::InvalidArgument(
++            "Not enough observations: the degrees of freedom must be positive".to_string(),
++        ));
++    }
++    let tail = upper_tail(statistic.abs(), df);
++    let pvalue = match alternative {
++        Alternative::TwoSided => 2.0 * tail,
++        Alternative::Less if statistic <= 0.0 => tail,
++        Alternative::Greater if statistic >= 0.0 => tail,
++        _ => 1.0 - tail,
++    };
++    Ok(TTestResult {
++        statistic: from_f64(statistic),
++        pvalue: from_f64(pvalue),
++        df: from_f64(df),
++        alternative,
++        info: Some(info),
++    })
++}
++
++fn from_f64<F: Float>(v: f64) -> F {
++    F::from(v).unwrap_or_else(F::nan)
++}
++
++/// The statistic of the one-sample test for `n` values, from the distance of their mean to the
++/// tested mean and the sum of their squared deviations from the mean. Neither the distance nor
++/// the squares need a unit, if they have the same one.
++fn one_sample_statistic(distance: f64, squares: f64, n: f64) -> f64 {
++    distance / (squares / (n - 1.0) / n).sqrt()
++}
++
++/// The statistic and the degrees of freedom of the two-sample test, from the difference of the
++/// means and `(n, sum of the squared deviations from the mean)` of each sample, in one unit.
++fn two_sample_statistic(difference: f64, samples: [(f64, f64); 2], equal_var: bool) -> (f64, f64) {
++    let [(n1, squares1), (n2, squares2)] = samples;
++    if equal_var {
++        // Student's test: the pooled variance
++        let df = n1 + n2 - 2.0;
++        let pooled = (squares1 + squares2) / df;
++        (difference / (pooled * (1.0 / n1 + 1.0 / n2)).sqrt(), df)
++    } else if n1 < 2.0 || n2 < 2.0 {
++        // One value has no variance.
++        (f64::NAN, 0.0)
++    } else {
++        // Welch's test: separate variances, with the degrees of freedom of
++        // Welch and Satterthwaite
++        let v1 = squares1 / (n1 - 1.0) / n1;
++        let v2 = squares2 / (n2 - 1.0) / n2;
++        let df = if v1 == 0.0 && v2 == 0.0 {
++            // Constant samples: the statistic is infinite or undefined for every df.
++            1.0
++        } else {
++            // Shares of the sum, so that no square underflows that matters.
++            let (s1, s2) = (v1 / (v1 + v2), v2 / (v1 + v2));
++            1.0 / (s1 * s1 / (n1 - 1.0) + s2 * s2 / (n2 - 1.0))
++        };
++        (difference / (v1 + v2).sqrt(), df)
++    }
++}
++
++/// The name of the two-sample test.
++fn two_sample_name(equal_var: bool) -> &'static str {
++    if equal_var {
++        "Student's t-test"
++    } else {
++        "Welch's t-test"
++    }
++}
++
+ /// Perform a one-sample t-test with enhanced options.
+ ///
+ /// # Arguments
+@@ -88,28 +208,7 @@ where
+         + 'static
+         + scirs2_core::simd_ops::SimdUnifiedOps,
+ {
+-    // Handle NaN values according to _policy
+-    let data = match nan_policy {
+-        "propagate" => a.to_owned(),
+-        "raise" => {
+-            if a.iter().any(|x| x.is_nan()) {
+-                return Err(StatsError::InvalidArgument(
+-                    "Input array contains NaN values".to_string(),
+-                ));
+-            }
+-            a.to_owned()
+-        }
+-        "omit" => {
+-            let validdata: Vec<F> = a.iter().filter(|&&x| !x.is_nan()).copied().collect();
+-            Array1::from(validdata)
+-        }
+-        _ => {
+-            return Err(StatsError::InvalidArgument(format!(
+-                "Invalid nan_policy: {}. Use 'propagate', 'raise', or 'omit'",
+-                nan_policy
+-            )));
+-        }
+-    };
++    let data = NanPolicy::new(nan_policy)?.apply(a)?;
+ 
+     // Check if the input array is empty
+     if data.is_empty() {
+@@ -118,46 +217,23 @@ where
+         ));
+     }
+ 
+-    // Calculate the sample mean
+-    let sample_mean = mean(&data.view())?;
+-
+-    // Calculate the sample standard deviation (with ddof=1 for unbiased estimator)
+-    let sample_std = std(&data.view(), 1, None)?;
+-
+-    // Calculate the standard error of the mean
+-    let n = F::from(data.len()).expect("Operation failed");
+-    let se = sample_std / n.sqrt();
+-
+-    // Calculate the t-statistic
+-    let t_stat = (sample_mean - popmean) / se;
+-
+-    // Calculate degrees of freedom (n - 1)
+-    let df = F::from(data.len() - 1).expect("Operation failed");
+-
+-    // Create a Student's t-distribution with df degrees of freedom
+-    let t_dist = distributions::t(df, F::zero(), F::one())?;
++    let (samples, exponent) = center(&[&data]);
++    let sample = &samples[0];
++    let (n, squares) = (sample.n, sample.squares_about_mean());
++    let distance = sample.mean_minus(to_f64(popmean)).hi;
+ 
+-    // Calculate the p-value based on the alternative hypothesis
+-    let p_value = match alternative {
+-        Alternative::TwoSided => {
+-            let abs_t = t_stat.abs();
+-            F::from(2.0).expect("Failed to convert constant to float")
+-                * (F::one() - t_dist.cdf(abs_t))
+-        }
+-        Alternative::Less => t_dist.cdf(t_stat),
+-        Alternative::Greater => F::one() - t_dist.cdf(t_stat),
+-    };
+-
+-    // Create additional info string
+-    let info = format!("mean={}, std_err={}, n={}", sample_mean, se, data.len());
+-
+-    Ok(TTestResult {
+-        statistic: t_stat,
+-        pvalue: p_value,
+-        df,
++    let info = format!(
++        "mean={}, std_err={}, n={}",
++        sample.mean(exponent),
++        times_power_of_two((squares / (n - 1.0) / n).sqrt(), exponent),
++        data.len()
++    );
++    t_result(
++        one_sample_statistic(distance, squares, n),
++        n - 1.0,
+         alternative,
+-        info: Some(info),
+-    })
++        info,
++    )
+ }
+ 
+ /// Perform a two-sample t-test with enhanced options.
+@@ -210,29 +286,8 @@ where
+         + 'static
+         + scirs2_core::simd_ops::SimdUnifiedOps,
+ {
+-    // Handle NaN values according to _policy
+-    let (data_a, data_b) = match nan_policy {
+-        "propagate" => (a.to_owned(), b.to_owned()),
+-        "raise" => {
+-            if a.iter().any(|x| x.is_nan()) || b.iter().any(|x| x.is_nan()) {
+-                return Err(StatsError::InvalidArgument(
+-                    "Input arrays contain NaN values".to_string(),
+-                ));
+-            }
+-            (a.to_owned(), b.to_owned())
+-        }
+-        "omit" => {
+-            let valid_a: Vec<F> = a.iter().filter(|&&x| !x.is_nan()).copied().collect();
+-            let valid_b: Vec<F> = b.iter().filter(|&&x| !x.is_nan()).copied().collect();
+-            (Array1::from(valid_a), Array1::from(valid_b))
+-        }
+-        _ => {
+-            return Err(StatsError::InvalidArgument(format!(
+-                "Invalid nan_policy: {}. Use 'propagate', 'raise', or 'omit'",
+-                nan_policy
+-            )));
+-        }
+-    };
++    let policy = NanPolicy::new(nan_policy)?;
++    let (data_a, data_b) = (policy.apply(a)?, policy.apply(b)?);
+ 
+     // Check if the input arrays are empty
+     if data_a.is_empty() || data_b.is_empty() {
+@@ -241,95 +296,25 @@ where
+         ));
+     }
+ 
+-    // Calculate sample means
+-    let mean_a = mean(&data_a.view())?;
+-    let mean_b = mean(&data_b.view())?;
+-
+-    // Calculate sample sizes
+-    let n_a = F::from(data_a.len()).expect("Operation failed");
+-    let n_b = F::from(data_b.len()).expect("Operation failed");
+-
+-    // Calculate sample standard deviations (with ddof=1 for unbiased estimator)
+-    let std_a = std(&data_a.view(), 1, None)?;
+-    let std_b = std(&data_b.view(), 1, None)?;
+-
+-    // Calculate t-statistic and degrees of freedom
+-    let t_stat: F;
+-    let df: F;
+-    let variance_a = std_a * std_a;
+-    let variance_b = std_b * std_b;
+-
+-    let test_description: String;
+-
+-    if equal_var {
+-        // Pooled variance calculation (assuming equal variances)
+-        let pooled_var = ((n_a - F::one()) * variance_a + (n_b - F::one()) * variance_b)
+-            / (n_a + n_b - F::from(2.0).expect("Failed to convert constant to float"));
+-
+-        // Standard error calculation with pooled variance
+-        let se = (pooled_var * (F::one() / n_a + F::one() / n_b)).sqrt();
+-
+-        // t-statistic
+-        t_stat = (mean_a - mean_b) / se;
++    let (samples, exponent) = center(&[&data_a, &data_b]);
++    let (sample_a, sample_b) = (&samples[0], &samples[1]);
++    let parts = [sample_a, sample_b].map(|s| (s.n, s.squares_about_mean()));
++    let (statistic, df) =
++        two_sample_statistic(sample_a.mean_difference(sample_b), parts, equal_var);
+ 
+-        // Degrees of freedom (n_a + n_b - 2)
+-        df = n_a + n_b - F::from(2.0).expect("Failed to convert constant to float");
+-
+-        test_description = "Student's t-test".to_string();
+-    } else {
+-        // Welch's t-test (not assuming equal variances)
+-
+-        // Standard error calculation with separate variances
+-        let var_a_over_n_a = variance_a / n_a;
+-        let var_b_over_n_b = variance_b / n_b;
+-        let se = (var_a_over_n_a + var_b_over_n_b).sqrt();
+-
+-        // t-statistic
+-        t_stat = (mean_a - mean_b) / se;
+-
+-        // Welch-Satterthwaite degrees of freedom (approximate)
+-        let numerator = (var_a_over_n_a + var_b_over_n_b).powi(2);
+-        let denominator = (var_a_over_n_a.powi(2) / (n_a - F::one()))
+-            + (var_b_over_n_b.powi(2) / (n_b - F::one()));
+-
+-        df = numerator / denominator;
+-
+-        test_description = "Welch's t-test".to_string();
+-    }
+-
+-    // Create a Student's t-distribution with df degrees of freedom
+-    let t_dist = distributions::t(df, F::zero(), F::one())?;
+-
+-    // Calculate the p-value based on the alternative hypothesis
+-    let p_value = match alternative {
+-        Alternative::TwoSided => {
+-            let abs_t = t_stat.abs();
+-            F::from(2.0).expect("Failed to convert constant to float")
+-                * (F::one() - t_dist.cdf(abs_t))
+-        }
+-        Alternative::Less => t_dist.cdf(t_stat),
+-        Alternative::Greater => F::one() - t_dist.cdf(t_stat),
+-    };
+-
+-    // Create additional info string
++    let [std_a, std_b] =
++        parts.map(|(n, squares)| times_power_of_two((squares / (n - 1.0)).sqrt(), exponent));
+     let info = format!(
+         "{}: mean_a={}, mean_b={}, std_a={}, std_b={}, n_a={}, n_b={}",
+-        test_description,
+-        mean_a,
+-        mean_b,
++        two_sample_name(equal_var),
++        sample_a.mean(exponent),
++        sample_b.mean(exponent),
+         std_a,
+         std_b,
+         data_a.len(),
+         data_b.len()
+     );
+-
+-    Ok(TTestResult {
+-        statistic: t_stat,
+-        pvalue: p_value,
+-        df,
+-        alternative,
+-        info: Some(info),
+-    })
++    t_result(statistic, df, alternative, info)
+ }
+ 
+ /// Perform a paired t-test with enhanced options.
+@@ -381,106 +366,54 @@ where
+         + 'static
+         + scirs2_core::simd_ops::SimdUnifiedOps,
+ {
+-    // Handle NaN values and pair the data
+-    let paireddata = match nan_policy {
+-        "propagate" => {
+-            // If any pair has a NaN, the result will be NaN
+-            if a.len() != b.len() {
+-                return Err(StatsError::DimensionMismatch(
+-                    "Input arrays must have the same length for paired t-test".to_string(),
+-                ));
+-            }
+-
+-            let mut pairs = Vec::with_capacity(a.len());
+-            for i in 0..a.len() {
+-                pairs.push(a[i] - b[i]);
+-            }
+-            Array1::from(pairs)
+-        }
+-        "raise" => {
+-            if a.iter().any(|x| x.is_nan()) || b.iter().any(|x| x.is_nan()) {
+-                return Err(StatsError::InvalidArgument(
+-                    "Input arrays contain NaN values".to_string(),
+-                ));
+-            }
+-            if a.len() != b.len() {
+-                return Err(StatsError::DimensionMismatch(
+-                    "Input arrays must have the same length for paired t-test".to_string(),
+-                ));
+-            }
+-
+-            let mut pairs = Vec::with_capacity(a.len());
+-            for i in 0..a.len() {
+-                pairs.push(a[i] - b[i]);
+-            }
+-            Array1::from(pairs)
+-        }
+-        "omit" => {
+-            // Skip pairs where either value is NaN
+-            if a.len() != b.len() {
+-                return Err(StatsError::DimensionMismatch(
+-                    "Input arrays must have the same length for paired t-test".to_string(),
+-                ));
+-            }
++    let policy = NanPolicy::new(nan_policy)?;
++    if a.len() != b.len() {
++        return Err(StatsError::DimensionMismatch(
++            "Input arrays must have the same length for paired t-test".to_string(),
++        ));
++    }
+ 
+-            let mut pairs = Vec::new();
+-            for i in 0..a.len() {
+-                if !a[i].is_nan() && !b[i].is_nan() {
+-                    pairs.push(a[i] - b[i]);
+-                }
+-            }
+-            Array1::from(pairs)
+-        }
+-        _ => {
+-            return Err(StatsError::InvalidArgument(format!(
+-                "Invalid nan_policy: {}. Use 'propagate', 'raise', or 'omit'",
+-                nan_policy
+-            )));
+-        }
+-    };
++    // The pairs; "omit" leaves out those with a NaN.
++    let (data_a, data_b): (Vec<f64>, Vec<f64>) = a
++        .iter()
++        .zip(b)
++        .map(|(&x, &y)| (to_f64(x), to_f64(y)))
++        .filter(|(x, y)| policy != NanPolicy::Omit || !(x.is_nan() || y.is_nan()))
++        .unzip();
++    if policy == NanPolicy::Raise && data_a.iter().chain(&data_b).any(|v| v.is_nan()) {
++        return Err(StatsError::InvalidArgument(
++            "Input arrays contain NaN values".to_string(),
++        ));
++    }
+ 
+     // Check if we have enough data after NaN handling
+-    if paireddata.is_empty() {
++    if data_a.is_empty() {
+         return Err(StatsError::InvalidArgument(
+             "No valid paired data after NaN removal".to_string(),
+         ));
+     }
+ 
+-    // Perform one-sample t-test on the differences (testing if the mean difference is different from 0)
+-    let one_sample_result = ttest_1samp(&paireddata.view(), F::zero(), alternative, "omit")?;
+-
+-    // Calculate means of both arrays for additional info
+-    let valid_a: Vec<F> = a.iter().filter(|&&x| !x.is_nan()).copied().collect();
+-    let valid_b: Vec<F> = b.iter().filter(|&&x| !x.is_nan()).copied().collect();
++    // The one-sample test for a mean difference of 0
++    let n = data_a.len() as f64;
++    let (distance, squares, exponent) = paired_differences(&data_a, &data_b);
+ 
+-    let mean_a = if !valid_a.is_empty() {
+-        valid_a.iter().cloned().sum::<F>() / F::from(valid_a.len()).expect("Operation failed")
+-    } else {
+-        F::nan()
+-    };
+-
+-    let mean_b = if !valid_b.is_empty() {
+-        valid_b.iter().cloned().sum::<F>() / F::from(valid_b.len()).expect("Operation failed")
+-    } else {
+-        F::nan()
++    let mean = |values: &[f64]| {
++        let (samples, exponent) = center(&[values]);
++        samples[0].mean(exponent)
+     };
+-
+-    // Create additional info string
+     let info = format!(
+         "Paired t-test: mean_a={}, mean_b={}, mean_diff={}, n_pairs={}",
+-        mean_a,
+-        mean_b,
+-        one_sample_result.statistic * one_sample_result.statistic.signum(),
+-        paireddata.len()
++        mean(&data_a),
++        mean(&data_b),
++        times_power_of_two(distance, exponent),
++        data_a.len()
+     );
+-
+-    Ok(TTestResult {
+-        statistic: one_sample_result.statistic,
+-        pvalue: one_sample_result.pvalue,
+-        df: one_sample_result.df,
++    t_result(
++        one_sample_statistic(distance, squares, n),
++        n - 1.0,
+         alternative,
+-        info: Some(info),
+-    })
++        info,
++    )
+ }
+ 
+ /// Calculate a t-test from descriptive statistics (means, standard deviations, and sample sizes).
+@@ -551,88 +484,38 @@ where
+         ));
+     }
+ 
+-    // Calculate sample sizes as Float
+-    let n1 = F::from(nobs1).expect("Failed to convert to float");
+-    let n2 = F::from(nobs2).expect("Failed to convert to float");
+-
+-    // Calculate t-statistic and degrees of freedom
+-    let t_stat: F;
+-    let df: F;
+-    let variance1 = std1 * std1;
+-    let variance2 = std2 * std2;
+-
+-    let test_description: String;
+-
+-    if equal_var {
+-        // Pooled variance calculation (assuming equal variances)
+-        let pooled_var = ((n1 - F::one()) * variance1 + (n2 - F::one()) * variance2)
+-            / (n1 + n2 - F::from(2.0).expect("Failed to convert constant to float"));
+-
+-        // Standard error calculation with pooled variance
+-        let se = (pooled_var * (F::one() / n1 + F::one() / n2)).sqrt();
+-
+-        // t-statistic
+-        t_stat = (mean1 - mean2) / se;
+-
+-        // Degrees of freedom (n1 + n2 - 2)
+-        df = n1 + n2 - F::from(2.0).expect("Failed to convert constant to float");
+-
+-        test_description = "Student's t-test".to_string();
+-    } else {
+-        // Welch's t-test (not assuming equal variances)
+-
+-        // Standard error calculation with separate variances
+-        let var1_over_n1 = variance1 / n1;
+-        let var2_over_n2 = variance2 / n2;
+-        let se = (var1_over_n1 + var2_over_n2).sqrt();
+-
+-        // t-statistic
+-        t_stat = (mean1 - mean2) / se;
+-
+-        // Welch-Satterthwaite degrees of freedom (approximate)
+-        let numerator = (var1_over_n1 + var2_over_n2).powi(2);
+-        let denominator =
+-            (var1_over_n1.powi(2) / (n1 - F::one())) + (var2_over_n2.powi(2) / (n2 - F::one()));
+-
+-        df = numerator / denominator;
+-
+-        test_description = "Welch's t-test".to_string();
+-    }
+-
+-    // Create a Student's t-distribution with df degrees of freedom
+-    let t_dist = distributions::t(df, F::zero(), F::one())?;
+-
+-    // Calculate the p-value based on the alternative hypothesis
+-    let p_value = match alternative {
+-        Alternative::TwoSided => {
+-            let abs_t = t_stat.abs();
+-            F::from(2.0).expect("Failed to convert constant to float")
+-                * (F::one() - t_dist.cdf(abs_t))
+-        }
+-        Alternative::Less => t_dist.cdf(t_stat),
+-        Alternative::Greater => F::one() - t_dist.cdf(t_stat),
++    // Standard deviations in units of a power of two, so that no square overflows or underflows.
++    let (n1, n2) = (nobs1 as f64, nobs2 as f64);
++    let [m1, s1, m2, s2] = [mean1, std1, mean2, std2].map(to_f64);
++    let units = exponent(s1.max(s2));
++    let squares = |n: f64, s: f64| {
++        let scaled = times_power_of_two(s, -units);
++        (n, (n - 1.0) * (scaled * scaled))
+     };
++    let (statistic, df) = two_sample_statistic(
++        value_difference(m1, m2, units),
++        [squares(n1, s1), squares(n2, s2)],
++        equal_var,
++    );
+ 
+-    // Create additional info string
+     let info = format!(
+         "{}: mean1={}, mean2={}, std1={}, std2={}, n1={}, n2={}",
+-        test_description, mean1, mean2, std1, std2, nobs1, nobs2
++        two_sample_name(equal_var),
++        mean1,
++        mean2,
++        std1,
++        std2,
++        nobs1,
++        nobs2
+     );
+-
+-    Ok(TTestResult {
+-        statistic: t_stat,
+-        pvalue: p_value,
+-        df,
+-        alternative,
+-        info: Some(info),
+-    })
++    t_result(statistic, df, alternative, info)
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+     use approx::assert_relative_eq;
+-    use scirs2_core::ndarray::array;
++    use scirs2_core::ndarray::{array, Array1};
+ 
+     // Helper function to generate an array with NaN values
+     fn array_with_nan<F: Float + Copy>() -> Array1<F> {
+@@ -833,4 +716,199 @@ mod tests {
+             ttest_ind_from_stats(mean1, std1, 0, mean2, std2, n2, true, Alternative::TwoSided);
+         assert!(result.is_err());
+     }
++
++    // Reference values: mpmath with 50 digits.
++    fn assert_close(got: f64, want: f64) {
++        assert!((got - want).abs() <= 2e-14 * want.abs(), "{got:e} {want:e}");
++    }
++
++    fn assert_test(result: StatsResult<TTestResult<f64>>, want: [f64; 3]) {
++        let result = result.expect("a result");
++        let got = [result.statistic, result.df, result.pvalue];
++        for (got, want) in got.into_iter().zip(want) {
++            assert_close(got, want);
++        }
++    }
++
++    /// `1 - cdf` gave 0 for the larger of the samples and 4e-23 for the smaller one.
++    #[test]
++    fn test_small_p_values_on_both_sides() {
++        let x = Array1::from_iter((0..30).map(|i| (i % 10) as f64));
++        let y = &x + 12.0;
++        for (a, b, alternative, sign, p) in [
++            (&y, &x, Alternative::TwoSided, 1.0, 8.075981565635235e-23),
++            (&y, &x, Alternative::Greater, 1.0, 4.0379907828176173e-23),
++            (&x, &y, Alternative::Less, -1.0, 4.0379907828176173e-23),
++        ] {
++            let result = ttest_ind(&a.view(), &b.view(), true, alternative, "propagate");
++            assert_test(result, [sign * 15.908831166710806, 58.0, p]);
++        }
++        let result = ttest_ind(
++            &x.view(),
++            &y.view(),
++            true,
++            Alternative::Greater,
++            "propagate",
++        );
++        assert_eq!(result.expect("a result").pvalue, 1.0);
++    }
++
++    /// The statistic does not depend on the unit, and the squares of the values and of their
++    /// variances must not overflow or underflow.
++    #[test]
++    fn test_values_of_every_size() {
++        let (x, y) = (
++            array![1.0, 2.0, 3.0, 4.0, 5.0],
++            array![4.0, 6.0, 5.0, 8.0, 7.0],
++        );
++        let p = 0.01707168123378265;
++        for unit in [-1000, -530, -265, 0, 260, 520, 1020].map(|e| 2f64.powi(e)) {
++            let (x, y) = (&x * unit, &y * unit);
++            for equal_var in [true, false] {
++                let result = ttest_ind(
++                    &x.view(),
++                    &y.view(),
++                    equal_var,
++                    Alternative::TwoSided,
++                    "raise",
++                );
++                assert_test(result, [-3.0, 8.0, p]);
++            }
++            let zeros = Array1::zeros(5);
++            // The mean 3 over sqrt(2.5 / 5)
++            let result = ttest_rel(&x.view(), &zeros.view(), Alternative::TwoSided, "raise");
++            let result = result.expect("a result");
++            assert_close(result.statistic, 18f64.sqrt());
++            let single = ttest_1samp(&x.view(), 0.0, Alternative::TwoSided, "raise");
++            assert_eq!(single.expect("a result").pvalue, result.pvalue);
++        }
++        let (x, y) = (
++            array![1e200, 3e200, 4e200],
++            array![1e-200, 2e-200, 5e-200, 3e-200],
++        );
++        let result = ttest_ind(&x.view(), &y.view(), false, Alternative::TwoSided, "raise");
++        assert_test(result, [3.023715784073818, 2.0, 0.0941783726843234]);
++        let result = ttest_ind_from_stats(
++            5.48e200,
++            0.49e200,
++            5,
++            4.94e200,
++            0.21e200,
++            5,
++            false,
++            Alternative::TwoSided,
++        );
++        assert_test(
++            result,
++            [2.2649922752709974, 5.42143432715552, 0.06878377510413168],
++        );
++    }
++
++    /// Data far from 0 compared with their spread: the difference of two rounded means has no
++    /// digits left.
++    #[test]
++    fn test_values_far_from_zero() {
++        let x = array![0.125, 0.5, 0.25, 0.875, 0.375];
++        let y = array![0.625, 1.0, 0.875, 0.75, 1.25, 1.375, 0.5];
++        for offset in [0.0, 1e8, 1e12] {
++            let (x, y) = (&x + offset, &y + offset);
++            let result = ttest_ind(&x.view(), &y.view(), false, Alternative::TwoSided, "raise");
++            assert_test(
++                result,
++                [-2.7484564142101187, 9.339083764254877, 0.02179994464395909],
++            );
++        }
++        // One pair that is much larger than the differences
++        let (x, y) = (array![1e16, 3.0, 5.0, 8.0], array![1e16, 1.0, 2.0, 9.0]);
++        let result = ttest_rel(&x.view(), &y.view(), Alternative::TwoSided, "raise");
++        assert_test(result, [1.0954451150103321, 3.0, 0.353387466288698]);
++    }
++
++    #[test]
++    fn test_constant_samples() {
++        let (x, y) = (Array1::from_elem(3, 0.1), Array1::from_elem(4, 0.1));
++        for equal_var in [true, false] {
++            // 0 / 0: the rounded means of the two samples differ, the samples do not.
++            let result = ttest_ind(
++                &x.view(),
++                &y.view(),
++                equal_var,
++                Alternative::TwoSided,
++                "raise",
++            )
++            .expect("a result");
++            assert!(result.statistic.is_nan() && result.pvalue.is_nan());
++            let result = ttest_ind(
++                &x.view(),
++                &(&y * 2.0).view(),
++                equal_var,
++                Alternative::Less,
++                "raise",
++            )
++            .expect("a result");
++            assert_eq!((result.statistic, result.pvalue), (f64::NEG_INFINITY, 0.0));
++        }
++        let result = ttest_1samp(&x.view(), 0.1, Alternative::TwoSided, "raise").expect("a result");
++        assert!(result.statistic.is_nan() && result.pvalue.is_nan());
++        let one = array![1.0];
++        assert!(ttest_1samp(&one.view(), 0.0, Alternative::TwoSided, "raise").is_err());
++        assert!(ttest_ind(
++            &one.view(),
++            &x.view(),
++            false,
++            Alternative::TwoSided,
++            "raise"
++        )
++        .is_err());
++        assert!(ttest_ind(
++            &one.view(),
++            &one.view(),
++            true,
++            Alternative::TwoSided,
++            "raise"
++        )
++        .is_err());
++    }
++
++    /// Every policy for the pairs, and the mean difference in the description.
++    #[test]
++    fn test_ttest_rel_nan_policy_and_info() {
++        let before = array![68.5, 70.2, f64::NAN, 65.3, 72.1, 69.8];
++        let after = array![67.2, 68.5, 70.0, 66.1, 70.3, 68.7];
++        let run = |policy| ttest_rel(&before.view(), &after.view(), Alternative::TwoSided, policy);
++        let result = run("omit").expect("a result");
++        assert_close(result.statistic, 2.1580355137078615);
++        assert_close(result.pvalue, 0.09710264452263143);
++        let info = result.info.expect("a description");
++        assert!(
++            info.contains("mean_diff=1.0199999999999") && info.ends_with("n_pairs=5"),
++            "{info}"
++        );
++        let result = run("propagate").expect("a result");
++        assert!(result.statistic.is_nan() && result.pvalue.is_nan());
++        assert!(run("raise").is_err());
++        assert!(run("other").is_err());
++    }
++
++    /// `tests::ttest_ind` and `tests::ttest_rel` ignored the alternative and the policy.
++    #[test]
++    fn test_the_functions_of_the_parent_module() {
++        let before = array![68.5, 70.2, 65.3, 72.1, 69.8];
++        let after = array![67.2, 68.5, 66.1, 70.3, 68.7];
++        let (x, y) = (before.view(), after.view());
++        for side in [
++            Alternative::TwoSided,
++            Alternative::Less,
++            Alternative::Greater,
++        ] {
++            let paired = crate::tests::ttest_rel(&x, &y, side, "raise").expect("a result");
++            let want = ttest_rel(&x, &y, side, "raise").expect("a result");
++            assert_eq!((paired.pvalue, paired.alternative), (want.pvalue, side));
++            let two = crate::tests::ttest_ind(&x, &y, false, side, "raise").expect("a result");
++            let want = ttest_ind(&x, &y, false, side, "raise").expect("a result");
++            assert_eq!((two.pvalue, two.alternative), (want.pvalue, side));
++        }
++        let less = crate::tests::ttest_rel(&x, &y, Alternative::Less, "raise");
++        assert_close(less.expect("a result").pvalue, 0.9514486777386842);
++    }
+ }
+-- 
+2.43.0
+

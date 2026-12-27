@@ -51,6 +51,13 @@ greater, correction true: 0.03327286067185807
 W+ takes whole values, so P(W+ >= w) is close to the normal tail from w - 1/2, P(W+ <= w) to the one up to w + 1/2. The correction must make p larger; without it the crate gives 0.0372, with
 it 0.0333.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the third scirs2-stats patch](../fixes/scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch), held, not submitted (rule 8). The correction moves W+ by 1/2 against the alternative, and a two-sided p-value above 1, which
+means W+ at its centre, is 1. `wilcoxon` and `wilcoxon_signed_rank` share the code. Fixed in full: checked as `scirs2_stats_fix::nonparametric::wilcoxon_signed_rank` and `tests::nonparametric::wilcoxon` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 182 and 76 points pass, worst 2.4e-15.
+
+Off-grid (scratch scan, seed 12905): 600 samples without ties, all alternatives, with and without the correction: the release is wrong at 185 (`wilcoxon_signed_rank`) and 6 (`wilcoxon`), the fix at none (worst 1.4e-15).
+
 ## Notes
 
 - Root cause: `src/nonparametric.rs` uses `(w_plus - mean_w - cc) / sd_w` for `less` and `+ cc` for `greater`; the signs belong the other way round. Two-sided, `((w - mean_w).abs() - cc)` turns
@@ -64,4 +71,4 @@ it 0.0333.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9807, samples of 5 to 100 differences: 1,470 of 1,487 one-sided p-values with the correction are wrong and none is too large; the other 17 are
   so close to 1 that the difference is below 1e-13. All 7 two-sided ones with W+ = W- are below 1. Without the correction, and two-sided off the centre, `wilcoxon_signed_rank` is right to 6e-15, with ties too.
 - Gap-map row `scipy.stats.wilcoxon`, where scirs2-stats is another full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

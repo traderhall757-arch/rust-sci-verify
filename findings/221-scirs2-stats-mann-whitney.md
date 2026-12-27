@@ -61,6 +61,13 @@ ties: (6.0, 0.05466393589167516)
 
 With ties the mistake crosses the usual 5% line. The crate's U is the smaller of U1 and U2 (3 here), which is a convention; its p-value does not use which one it was.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the third scirs2-stats patch](../fixes/scirs2-stats/0003-Fix-the-chi-square-t-rank-ANOVA-and-Tukey-tests.patch), held, not submitted (rule 8). The normal approximation is taken from U1, with the
+variance for ties (Lehmann 1975, eq. 1.45) and the correction against the alternative; the returned U is still the smaller of U1 and U2. Fixed in full: checked as `scirs2_stats_fix::tests::nonparametric::mann_whitney` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 390 points pass, worst 1.9e-15.
+
+Off-grid (scratch scan, seed 12905): 2,400 pairs of samples, with ties, of any size, all alternatives, with and without the correction: the release is wrong at 1,777, the fix at none (worst 1.5e-15). `mann_whitney_u`, the crate's other version, shares the code now ([finding 307](307-scirs2-stats-mann-whitney-u.md)).
+
 ## Notes
 
 - Root cause: `src/tests/nonparametric.rs`. (1) The one-sided z is taken from u = min(U1, U2), whichever sample it belongs to, so "less" always gets the small p-value and "greater" the large one. (2) The loop that collects the tie groups is guarded by `if i < n` (line 321), where i is left over from the ranking loop above it and already equals n, so the tie term stays 0. (3) The two-sided z is (u - 1/2 - mean) / sd with u below the mean, which moves it away from 0; the correction must move it towards 0.
@@ -68,4 +75,4 @@ With ties the mistake crosses the usual 5% line. The crate's U is the smaller of
 - On `mannwhitneyu` 268 of the 390 normal-approximation points fail: 90 with ties, 128 on the wrong side and 50 by the correction; lists `MANN_WHITNEY_TIES`, `MANN_WHITNEY_SIDE` and `MANN_WHITNEY_CONTINUITY` in `crates/check-scirs2-stats/src/expected.rs`. The crate has no exact p-value, so the dataset's exact points do not apply.
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 and 100 digits, judged with the dataset's tolerance): seed 10226, 1,500 tests of two samples, with and without ties, all three sides, with and without the correction: 1,050 p-values are wrong.
 - Gap-map row `scipy.stats.mannwhitneyu`, where scirs2-stats is one of the other full matches. anofox-statistics' `mann_whitney_u` has the right side, ties and correction, and about 10 digits (finding 119).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
