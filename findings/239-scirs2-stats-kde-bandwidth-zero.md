@@ -54,6 +54,14 @@ constant: 0.3989422804014327, bandwidth 1.0
 
 Repeating the sample changes no density, so the true value is that of three terms; the crate gives it, 0.23471021784286636, for the sample written once.
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fifth scirs2-stats patch](../fixes/scirs2-stats/0005-Fix-the-skewness-kurtosis-quartiles-standard-scores-.patch), held, not submitted (rule 8). A bandwidth of 0 stays 0 and gives a density of NaN (0 / 0), a negative one or NaN gives NaN, and the
+rules of thumb give 0 for data without spread. `KDE2D::new` is an error for such data, as `KDE2D::with_bandwidths` is. The terms are added with compensation. The standard deviation and the interquartile range in the rules no longer overflow, underflow or lose digits. Fixed in full: checked as `scirs2_stats_fix::kde` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 30 points of `gaussian_kde` (4 failed), all 18 of
+`gaussian_kde_offset`, all 13 of `gaussian_kde_2d` and all 21 of `bandwidth_rules` (11 failed) pass, worst 8.9e-15 (tolerance 1e-13). Two tests of the release, `test_kde_single_point` and `test_kde_constant_data`, expected a density for data without spread; the patch corrects them.
+
+Off-grid (scratch scan, seed 13041): 557 samples: the release has a wrong bandwidth at 142, the fix at none; no density with a given bandwidth is wrong in either.
+
 ## Notes
 
 - Root cause of (1): `src/kde.rs:270`, `if bandwidth > 0.0 { bandwidth } else { 1.0 }`, and the rules `silverman_bandwidth` and `scott_bandwidth`, which return 1 for a sample without spread (lines 571 and 586). The documentation names the
@@ -65,5 +73,7 @@ Repeating the sample changes no density, so the true value is that of three term
   points of `gaussian_kde_2d`.
 - Off-grid (scratch scans, not committed, rule 6; numpy `default_rng(seed)`): seed 10906, 80 normal samples of 2 to 39 values at 4 places each: none wrong, worst 1.1e-15. Seed 10907, the same moved by 1e4, 1e8 and 1e12: none wrong (SciPy: 182 to 240 of 240 wrong, up to 7e-4). Seed 10908, sizes from 1e-300 to
   1e300: none wrong. Seed 10909, three values repeated: 2 of 12 wrong at 10,000 values (1.5e-13), 11 of 12 at 100,000 (1.4e-12); 100,000 different normal values: 7.7e-15.
+- Part 130: the rules of thumb have faults of their own. `silverman_bandwidth` and `scott_bandwidth` give 1 for constant data and infinity or 1 at sizes above about 1e154 or below 1e-162, and `silverman_bandwidth` subtracts two rounded quartiles (up to 1e-2 off at 1e13 times the spread). New dataset `bandwidth_rules`, 21 points: they fail 11, list `BANDWIDTH_RULES`; the formula with numpy's quartiles fails 9.
+  Route `_mp_bandwidth_rules` in `reference/rsv_reference/functions.py`, tested in `reference/tests/test_functions.py`.
 - Gap-map row `scipy.stats.gaussian_kde`, where the crate is a partial match (one or two dimensions, the bandwidth in place of SciPy's factor).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

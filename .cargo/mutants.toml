@@ -906,21 +906,21 @@ exclude_re = [
   'crates/statrs-fix/src/distribution/weibull\.rs:92:34: replace < with <= in <impl Continuous<f64, f64> for Weibull>::pdf$',
   # Patch 0002 (part 129). Halves and quarters of such numbers are exact.
   # reason: equivalent, 1e300 itself does not overflow either way.
-  'crates/scirs2-stats-fix/src/centered\.rs:47:37: replace > with >= in difference$',
+  'crates/scirs2-stats-fix/src/centered\.rs:48:37: replace > with >= in difference$',
   # The deviations are at most about 2 here (they are in units of the largest one).
   # Rounding v to the last bit of 2^27 + 1 splits it into two short halves too.
   # reason: equivalent up to the last digits.
-  'crates/scirs2-stats-fix/src/centered\.rs:92:35: replace \* with \+ in Total::add_product$',
+  'crates/scirs2-stats-fix/src/centered\.rs:93:35: replace \* with \+ in Total::add_product$',
   # Only the power of two that the values are divided by, which changes no digit: with the
   # sum it is that of the values instead of the deviations, at most 53 powers more.
   # reason: equivalent, another exact unit.
-  'crates/scirs2-stats-fix/src/centered\.rs:125:38: replace - with \+ in common_exponent$',
+  'crates/scirs2-stats-fix/src/centered\.rs:126:38: replace - with \+ in common_exponent$',
   # Only chooses between two ways to the sum of squared residuals: the slower one is right
   # everywhere, the faster one unless 1 - r^2 is below about 1e-17.
   # reason: equivalent, both ways are right for such a limit.
-  'crates/scirs2-stats-fix/src/centered\.rs:336:25: replace \* with [+/] in line$',
+  'crates/scirs2-stats-fix/src/centered\.rs:337:25: replace \* with [+/] in line$',
   # reason: equivalent, as for the entry above.
-  'crates/scirs2-stats-fix/src/centered\.rs:336:33: replace \* with [+/] in line$',
+  'crates/scirs2-stats-fix/src/centered\.rs:337:33: replace \* with [+/] in line$',
   # The direct sums are only the fast way. What these changes make wrong either is corrected
   # by the sums of the deviations or fails the test `accurate`, and then `line` answers.
   # reason: equivalent, the slower way gives the same coefficient.
@@ -948,11 +948,11 @@ exclude_re = [
   'crates/scirs2-stats-fix/src/distributions/student_t\.rs:88:35: replace \|\| with && in upper_tail_at$',
   # Patch 0003 (part 129). As in `common_exponent` above.
   # reason: equivalent, another exact unit.
-  'crates/scirs2-stats-fix/src/centered\.rs:236:40: replace - with \+ in center_groups$',
+  'crates/scirs2-stats-fix/src/centered\.rs:237:40: replace - with \+ in center_groups$',
   # reason: equivalent, another exact unit.
-  'crates/scirs2-stats-fix/src/centered\.rs:255:41: replace - with \+ in paired_differences$',
+  'crates/scirs2-stats-fix/src/centered\.rs:256:41: replace - with \+ in paired_differences$',
   # reason: equivalent, 1e300 itself does not overflow either way.
-  'crates/scirs2-stats-fix/src/centered\.rs:245:50: replace > with >= in paired_differences$',
+  'crates/scirs2-stats-fix/src/centered\.rs:246:50: replace > with >= in paired_differences$',
   # The sums run over positive and negative i alike.
   # reason: equivalent, the same terms in another order.
   'crates/scirs2-stats-fix/src/tests/studentized_range\.rs:38:25: replace \+ with - in range_upper_tail$',
@@ -967,4 +967,32 @@ exclude_re = [
   # Only how far the sum may run: it stops at the first negligible term, long before.
   # reason: equivalent, a longer limit that is not reached.
   'crates/scirs2-stats-fix/src/tests/studentized_range\.rs:78:41: replace \* with / in upper_tail$',
+  # Patch 0005 (part 130). Only whether the sums are formed at once or in parts.
+  # reason: equivalent up to the last digits, only the speed.
+  'crates/scirs2-stats-fix/src/centered\.rs:390:21: replace <= with > in central_power_sums$',
+  # reason: equivalent, as for the entry above.
+  'crates/scirs2-stats-fix/src/centered\.rs:390:42: replace <= with > in central_power_sums$',
+  # The branch before has answered k = pivot_idx.
+  # reason: equivalent, both sides are never equal here.
+  'crates/scirs2-stats-fix/src/quantile_simd\.rs:29:21: replace < with <= in quickselect_simd$',
+  # With left = right = k one more partition returns k.
+  # reason: equivalent, one more step with the same end.
+  'crates/scirs2-stats-fix/src/quantile_simd\.rs:24:16: replace < with <= in quickselect_simd$',
+  # Which value becomes the pivot; the two parts are right for every pivot.
+  # reason: equivalent, only the speed.
+  'crates/scirs2-stats-fix/src/quantile_simd\.rs:(45|48|51):\d+: replace < with (<=|==|>) in partition$',
+  # The first or second value instead of the middle one.
+  # reason: equivalent, as for the entry above.
+  'crates/scirs2-stats-fix/src/quantile_simd\.rs:44:\d+: replace / with % in partition$',
+  # With the fraction 0 the two neighbours are one value, whatever its weight.
+  # reason: equivalent, the same value twice.
+  'crates/scirs2-stats-fix/src/quantile_simd\.rs:115:40: replace match guard fraction > F::zero\(\) with true in Interpolation::weight$',
+  # reason: equivalent, as for the entry above.
+  'crates/scirs2-stats-fix/src/quantile_simd\.rs:(115:49|117:47): replace > with >= in Interpolation::weight$',
+  # Fewer than 3 values are refused above.
+  # reason: equivalent, there are always more than 2.
+  'crates/scirs2-stats-fix/src/descriptive\.rs:53:25: replace > with >= in skew$',
+  # Leaves out values beyond the edge, where the kernel itself is 0.
+  # reason: equivalent, more terms of 0.
+  'crates/scirs2-stats-fix/src/kde\.rs:227:\d+: replace && with \|\| in KDE2D::evaluate$',
 ]

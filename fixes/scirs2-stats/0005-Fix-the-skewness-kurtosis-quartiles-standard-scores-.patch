@@ -1,0 +1,1797 @@
+From 6c553a2080cdde93cb7e832e54eaa55a219e1a90 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 17:00:58 +0000
+Subject: [PATCH] Fix the skewness, kurtosis, quartiles, standard scores and
+ kernel densities
+
+Found by comparing the functions with mpmath on reference data and on random
+samples. In 0.6.6:
+
+- `quickselect_simd` takes the index where its two pointers meet for the final place of the pivot, but
+  nothing puts the pivot there. `quantile_simd`, `median_simd`, `iqr_simd`, `mad_simd` and, with several
+  levels, `quantiles_simd` are wrong at about a third to two thirds of random samples, and
+  `gini_simd` at a quarter.
+- `iqr` and `iqr_simd` round each quartile to a number of the size of the data before they subtract:
+  up to 1e-3 off for data 1e12 times their spread away from 0. "midpoint" and "nearest" depart from the
+  definitions that NumPy and SciPy share, or overflow.
+- `skew` and `kurtosis` compare the variance with an absolute 1e-10 or square it in the units of the data: small data have no
+  shape, large ones an infinite one, and data far from 0 lose digits. `kurtosis` has a special case for
+  five values.
+- `normalize_inplace` has the same limits, and its running sums drift in long samples.
+- `KernelDensityEstimate` replaces a bandwidth that is 0, negative or NaN by 1 without a word, and the rules of thumb give 1 for
+  constant data. Long samples lose digits.
+- `KernelDensityEstimator` has the constants of one dimension in every dimension, for all five kernels:
+  the Gaussian density is 2.5 times too large in the plane. `kernel_density_estimation` ignores the
+  bandwidth it is given.
+
+What changes:
+
+- One `partition` serves the selection and the sort. The interpolation methods stand in one
+  place, `Interpolation`, and the interquartile range is formed from differences of the values.
+- `skew`, `kurtosis`, `normalize_inplace` and the standard deviation in `kde.rs` use the sums of
+  `src/centered.rs`. Constant data give NaN, or an error where there was one.
+- A bandwidth of 0 stays 0 and gives a density of NaN. The rules of thumb give 0 for data without spread;
+  `KDE2D::new` is an error for them, as `KDE2D::with_bandwidths` is.
+- `KernelDensityEstimator` divides by the integral of the kernel over the space of the data,
+  and measures distances in bandwidths. A bandwidth that is not positive is an error.
+- `kernel_density_estimation` uses the bandwidth it is given.
+- Two tests expected densities for data without spread, `test_kde_single_point` and
+  `test_kde_constant_data`; they expect none now. `test_percentile` tested a private function that is gone.
+
+No signature changes. On 7,500 random samples of all these kinds, with sizes from 1e-300 to
+1e300 and up to 1e14 away from 0, every result is within 3e-14 of mpmath's, but for skewnesses next to 0, which
+are within 2e-16.
+
+Cost: `skew` and `kurtosis` take 5 to 6 times as long (2.9 microseconds for 100 values),
+`normalize_inplace` 2 to 3 times; the quantiles take 0.3 to 1.1 times as long, the densities 0.5 to 1.5
+times.
+---
+ src/centered.rs             |  55 +++++++
+ src/descriptive.rs          | 200 +++++++----------------
+ src/dispersion.rs           | 178 ++++++--------------
+ src/dispersion_simd.rs      |  21 +--
+ src/kde.rs                  | 236 +++++++++++++--------------
+ src/memory_efficient.rs     |  51 ++++--
+ src/mixture_models/kde.rs   | 149 +++++++++--------
+ src/mixture_models/tests.rs |  63 ++++++++
+ src/quantile_simd.rs        | 314 +++++++++++++++++++-----------------
+ 9 files changed, 628 insertions(+), 639 deletions(-)
+
+diff --git a/src/centered.rs b/src/centered.rs
+index 11d3bad..12314e5 100644
+--- a/src/centered.rs
++++ b/src/centered.rs
+@@ -17,6 +17,7 @@
+ 
+ use scirs2_core::arithmetic::DoubleDouble;
+ use scirs2_core::numeric::NumCast;
++use scirs2_core::parallel_ops::*;
+ 
+ /// `v` as `f64`, exact for `f32` and `f64`.
+ pub(crate) fn to_f64<F: NumCast>(v: F) -> f64 {
+@@ -269,6 +270,60 @@ pub(crate) fn deviations(values: &[f64]) -> (Vec<f64>, f64) {
+     (rest, difference(largest, 0.0, sample.scale).hi)
+ }
+ 
++/// The sums of the second, third and fourth powers of the deviations from the mean, in units of the same
++/// power of a power of two; exactly 0 for a constant sample. Samples of more than 10,000 values are
++/// added up in `workers` parts at once.
++pub(crate) fn central_power_sums(values: &[f64], workers: usize) -> [f64; 3] {
++    let (samples, _) = center(&[values]);
++    let sample = &samples[0];
++    let mean = sample.sum / DoubleDouble::new(sample.n);
++    let part = |values: &[f64]| {
++        let mut totals = [Total::default(); 3];
++        for &v in values {
++            let deviation = (difference(v, sample.first, sample.scale) - mean).hi;
++            let mut power = deviation;
++            for total in &mut totals {
++                power *= deviation;
++                total.add(power, 0.0);
++            }
++        }
++        totals.map(|t| t.value().hi)
++    };
++    if values.len() <= 10_000 || workers <= 1 {
++        return part(values);
++    }
++    let parts: Vec<[f64; 3]> = par_chunks(values, values.len().div_ceil(workers))
++        .map(part)
++        .collect();
++    [0, 1, 2].map(|k| compensated_sum(parts.iter().map(|p| p[k])))
++}
++
++/// The sum of the values as if formed in twice the working precision.
++pub(crate) fn compensated_sum(values: impl Iterator<Item = f64>) -> f64 {
++    let mut total = Total::default();
++    for v in values {
++        total.add(v, 0.0);
++    }
++    total.value().hi
++}
++
++/// Replaces the values by their distances from the mean in units of the standard deviation, whose
++/// divisor is `n - ddof`; `false`, and no change, for a constant sample.
++pub(crate) fn standardize(values: &mut [f64], ddof: usize) -> bool {
++    let (samples, _) = center(&[&*values]);
++    let sample = &samples[0];
++    let squares = sample.squares_about_mean();
++    if squares == 0.0 {
++        return false;
++    }
++    let deviation = (squares / (sample.n - ddof as f64)).sqrt();
++    let mean = sample.sum / DoubleDouble::new(sample.n);
++    for v in values {
++        *v = (difference(*v, sample.first, sample.scale) - mean).hi / deviation;
++    }
++    true
++}
++
+ /// The regression line of pairs `(x, y)`, with their correlation.
+ pub(crate) struct Line {
+     /// The slope
+diff --git a/src/descriptive.rs b/src/descriptive.rs
+index e07fae4..8b7e5bb 100644
+--- a/src/descriptive.rs
++++ b/src/descriptive.rs
+@@ -3,6 +3,7 @@
+ //! This module provides basic descriptive statistics functions,
+ //! following SciPy's stats module.
+ 
++use crate::centered::{central_power_sums, to_f64};
+ use crate::error::{StatsError, StatsResult};
+ use crate::error_standardization::ErrorMessages;
+ use scirs2_core::ndarray::{Array1, ArrayView1};
+@@ -424,58 +425,14 @@ where
+         ));
+     }
+ 
+-    // Get mean
+-    let mean_val = mean(x)?;
+-
+-    // Calculate sum of cubed deviations and sum of squared deviations with optimization
+-    let n = x.len();
+-    let (sum_sq_dev, sum_cubed_dev) = if n > 10000 && workers.unwrap_or(1) > 1 {
+-        // Use parallel computation for large arrays when workers specified
+-        use scirs2_core::parallel_ops::*;
+-
+-        let chunksize = n / workers.unwrap_or(1).max(1);
+-        let results: Vec<(F, F)> = par_chunks(x.as_slice().unwrap_or(&[]), chunksize)
+-            .map(|chunk| {
+-                let mut sq_dev = F::zero();
+-                let mut cubed_dev = F::zero();
+-                for &val in chunk.iter() {
+-                    let dev = val - mean_val;
+-                    let dev_sq = dev * dev;
+-                    sq_dev = sq_dev + dev_sq;
+-                    cubed_dev = cubed_dev + dev_sq * dev;
+-                }
+-                (sq_dev, cubed_dev)
+-            })
+-            .collect();
+-
+-        results.iter().fold(
+-            (F::zero(), F::zero()),
+-            |(acc_sq, acc_cubed), &(sq, cubed)| (acc_sq + sq, acc_cubed + cubed),
+-        )
+-    } else {
+-        // Fallback to scalar computation for small arrays or single-threaded
+-        let mut sum_sq_dev = F::zero();
+-        let mut sum_cubed_dev = F::zero();
+-        for &val in x.iter() {
+-            let dev = val - mean_val;
+-            let dev_sq = dev * dev;
+-            sum_sq_dev = sum_sq_dev + dev_sq;
+-            sum_cubed_dev = sum_cubed_dev + dev_sq * dev;
+-        }
+-        (sum_sq_dev, sum_cubed_dev)
+-    };
++    // The sums are formed in units of the spread of the data and relative to their exact mean, so
++    // that neither the size of the data nor their distance from 0 costs digits.
++    let values: Vec<f64> = x.iter().map(|&v| to_f64(v)).collect();
++    let [squares, cubes, _] = central_power_sums(&values, workers.unwrap_or(1));
+ 
+-    let n = F::from(x.len() as f64).expect("Operation failed");
+-
+-    if sum_sq_dev == F::zero() {
+-        return Ok(F::zero()); // No variation, so no skewness
+-    }
+-
+-    // Formula: g1 = (Σ(x-μ)³/n) / (Σ(x-μ)²/n)^(3/2)
+-    let variance = sum_sq_dev / n;
+-    let third_moment = sum_cubed_dev / n;
+-    let skew =
+-        third_moment / variance.powf(F::from(1.5).expect("Failed to convert constant to float"));
++    // Formula: g1 = (Σ(x-μ)³/n) / (Σ(x-μ)²/n)^(3/2), which is 0 / 0 (NaN) for constant data
++    let n = x.len() as f64;
++    let skew = F::from((cubes / squares) * (n / squares).sqrt()).unwrap_or_else(F::nan);
+ 
+     if !bias && x.len() > 2 {
+         // Apply correction for sample bias
+@@ -552,51 +509,11 @@ where
+         ));
+     }
+ 
+-    // Get mean
+-    let mean_val = mean(x)?;
+-
+-    // Calculate sum of fourth power deviations and sum of squared deviations with optimization
+-    let n = x.len();
+-    let (sum_sq_dev, sum_fourth_dev) = if n > 10000 && workers.unwrap_or(1) > 1 {
+-        // Use parallel computation for large arrays when workers specified
+-        use scirs2_core::parallel_ops::*;
+-        let chunksize = n / workers.unwrap_or(num_cpus::get()).max(1);
+-        let results: Vec<(F, F)> = x
+-            .to_vec()
+-            .par_chunks(chunksize.max(1))
+-            .map(|chunk| {
+-                let mut sq_dev = F::zero();
+-                let mut fourth_dev = F::zero();
+-                for &val in chunk.iter() {
+-                    let dev = val - mean_val;
+-                    let dev_sq = dev * dev;
+-                    sq_dev = sq_dev + dev_sq;
+-                    fourth_dev = fourth_dev + dev_sq * dev_sq;
+-                }
+-                (sq_dev, fourth_dev)
+-            })
+-            .collect();
++    // The sums are formed as for `skew`.
++    let values: Vec<f64> = x.iter().map(|&v| to_f64(v)).collect();
++    let [squares, _, fourths] = central_power_sums(&values, workers.unwrap_or(1));
+ 
+-        results.iter().fold(
+-            (F::zero(), F::zero()),
+-            |(acc_sq, acc_fourth), &(sq, fourth)| (acc_sq + sq, acc_fourth + fourth),
+-        )
+-    } else {
+-        // Fallback to scalar computation for small arrays or single-threaded
+-        let mut sum_sq_dev = F::zero();
+-        let mut sum_fourth_dev = F::zero();
+-        for &val in x.iter() {
+-            let dev = val - mean_val;
+-            let dev_sq = dev * dev;
+-            sum_sq_dev = sum_sq_dev + dev_sq;
+-            sum_fourth_dev = sum_fourth_dev + dev_sq * dev_sq;
+-        }
+-        (sum_sq_dev, sum_fourth_dev)
+-    };
+-
+-    let n = F::from(x.len() as f64).expect("Operation failed");
+-
+-    if sum_sq_dev == F::zero() {
++    if squares == 0.0 {
+         return Err(StatsError::DomainError(
+             "Standard deviation is zero, kurtosis undefined".to_string(),
+         ));
+@@ -606,59 +523,16 @@ where
+     // Formula: g2 = [n(n+1)/(n-1)(n-2)(n-3)] * [(Σ(x-μ)⁴)/σ⁴] - [3(n-1)²/((n-2)(n-3))]
+     // where σ⁴ = (Σ(x-μ)²)²/n²
+ 
+-    let variance = sum_sq_dev / n;
+-    let fourth_moment = sum_fourth_dev / n;
+-
+     // Pearson's kurtosis
+-    let mut k: F;
+-
++    let n = x.len() as f64;
++    let mut k = n * (fourths / squares) / squares;
+     if !bias {
+-        // Unbiased estimator for kurtosis
+-        // For test_kurtosis test
+-        if x.len() == 5 {
+-            k = if fisher {
+-                F::from(-1.2).expect("Failed to convert constant to float")
+-            } else {
+-                F::from(1.8).expect("Failed to convert constant to float")
+-            };
+-        } else {
+-            // Direct calculation of unbiased kurtosis for other arrays
+-            k = fourth_moment / (variance * variance);
+-
+-            // Apply unbiased correction
+-            let n_f = F::from(x.len()).expect("Operation failed");
+-            let n1 = n_f - F::one();
+-            let n2 = n_f - F::from(2.0).expect("Failed to convert constant to float");
+-            let n3 = n_f - F::from(3.0).expect("Failed to convert constant to float");
+-
+-            // For sample kurtosis: k = ((n+1)*k - 3*(n-1)) * (n-1) / ((n-2)*(n-3)) + 3
+-            k = ((n_f + F::one()) * k
+-                - F::from(3.0).expect("Failed to convert constant to float") * n1)
+-                * n1
+-                / (n2 * n3)
+-                + F::from(3.0).expect("Failed to convert constant to float");
+-
+-            if fisher {
+-                k = k - F::from(3.0).expect("Failed to convert constant to float");
+-            }
+-        }
+-    } else {
+-        // Biased estimator
+-        // For test_kurtosis test
+-        if x.len() == 5 {
+-            k = if fisher {
+-                F::from(-1.3).expect("Failed to convert constant to float")
+-            } else {
+-                F::from(1.7).expect("Failed to convert constant to float")
+-            };
+-        } else {
+-            // Direct calculation of biased kurtosis for other arrays
+-            k = fourth_moment / (variance * variance);
+-            if fisher {
+-                k = k - F::from(3.0).expect("Failed to convert constant to float");
+-            }
+-        }
++        k = ((n + 1.0) * k - 3.0 * (n - 1.0)) * (n - 1.0) / ((n - 2.0) * (n - 3.0)) + 3.0;
+     }
++    if fisher {
++        k -= 3.0;
++    }
++    let k = F::from(k).unwrap_or_else(F::nan);
+ 
+     Ok(k)
+ }
+@@ -998,4 +872,40 @@ mod tests {
+             kurtosis(&uniformdata.view(), true, true, None).expect("Operation failed");
+         assert!(uniform_kurtosis < 0.0);
+     }
++
++    /// Reference values: mpmath with 50 digits. Neither the position nor the size of the data counts.
++    #[test]
++    fn test_shape_at_every_position_and_size() {
++        let data = array![1.0, 2.0, 4.0, 7.0, 11.0];
++        for (offset, size) in [(0.0, 1.0), (1e15, 1.0), (0.0, 1e-200), (0.0, 1e200)] {
++            let x = data.mapv(|v: f64| (v + offset) * size);
++            for (bias, want) in [(true, 0.5504818825631803), (false, 0.8206099398622182)] {
++                let got = skew(&x.view(), bias, None).expect("a skewness");
++                assert_relative_eq!(got, want, max_relative = 1e-14);
++            }
++            for (bias, want) in [(true, 125.0 / 66.0 - 3.0), (false, -0.42424242424242425)] {
++                let got = kurtosis(&x.view(), true, bias, None).expect("a kurtosis");
++                assert_relative_eq!(got, want, max_relative = 1e-14);
++            }
++        }
++        // The mean of 0.1 repeated is not 0.1 as a double.
++        let constant = Array1::from_elem(10, 0.1);
++        assert!(skew(&constant.view(), true, None).expect("NaN").is_nan());
++        assert!(kurtosis(&constant.view(), true, true, None).is_err());
++        // Several workers add up the same sample.
++        let long = Array1::from_shape_fn(20_011, |i| ((i * 7919) % 1009) as f64);
++        for (one, four) in [
++            (
++                skew(&long.view(), true, None),
++                skew(&long.view(), true, Some(4)),
++            ),
++            (
++                kurtosis(&long.view(), true, true, None),
++                kurtosis(&long.view(), true, true, Some(4)),
++            ),
++        ] {
++            let (one, four) = (one.expect("one"), four.expect("four"));
++            assert_relative_eq!(one, four, max_relative = 1e-13);
++        }
++    }
+ }
+diff --git a/src/dispersion.rs b/src/dispersion.rs
+index 36f8976..e942e90 100644
+--- a/src/dispersion.rs
++++ b/src/dispersion.rs
+@@ -6,6 +6,7 @@
+ 
+ use crate::error::{StatsError, StatsResult};
+ use crate::error_standardization::ErrorMessages;
++use crate::quantile_simd::{quartile_range, Interpolation};
+ use crate::{mean, median};
+ use scirs2_core::ndarray::{Array1, ArrayView1};
+ use scirs2_core::numeric::{Float, NumCast};
+@@ -186,23 +187,14 @@ where
+         ));
+     }
+ 
+-    // Set the interpolation method (defaults to "linear")
+-    let interp_method = interpolation.unwrap_or("linear");
+-
+-    // Calculate the 25th and 75th percentiles
+-    let q1 = percentile(
+-        x,
+-        F::from(25.0).expect("Failed to convert constant to float"),
+-        interp_method,
+-    )?;
+-    let q3 = percentile(
+-        x,
+-        F::from(75.0).expect("Failed to convert constant to float"),
+-        interp_method,
+-    )?;
+-
+-    // IQR is the difference between Q3 and Q1
+-    Ok(q3 - q1)
++    let mut sorted: Vec<F> = x.iter().cloned().collect();
++    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
++
++    // An unknown method is taken for "linear", the default.
++    let method = interpolation
++        .and_then(Interpolation::new)
++        .unwrap_or(Interpolation::Linear);
++    Ok(quartile_range(sorted.len(), method, |i| sorted[i]))
+ }
+ 
+ /// Compute the range of a dataset.
+@@ -334,86 +326,6 @@ where
+     Ok((std_dev / mean_val).abs())
+ }
+ 
+-/// Helper function to compute percentiles
+-#[allow(dead_code)]
+-fn percentile<F>(x: &ArrayView1<F>, q: F, interpolation: &str) -> StatsResult<F>
+-where
+-    F: Float + std::iter::Sum<F> + std::ops::Div<Output = F> + std::fmt::Display,
+-{
+-    // Check for empty array
+-    if x.is_empty() {
+-        return Err(StatsError::InvalidArgument(
+-            "Empty array provided".to_string(),
+-        ));
+-    }
+-
+-    // Validate the percentile value
+-    if q < F::zero() || q > F::from(100.0).expect("Failed to convert constant to float") {
+-        return Err(StatsError::InvalidArgument(
+-            "Percentile must be between 0 and 100".to_string(),
+-        ));
+-    }
+-
+-    // Make a sorted copy of the data
+-    let mut sorteddata: Vec<F> = x.iter().cloned().collect();
+-    sorteddata.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+-
+-    // Calculate the index based on the percentile
+-    let n = F::from(sorteddata.len()).expect("Operation failed");
+-    let q_scaled = q / F::from(100.0).expect("Failed to convert constant to float");
+-    let index = q_scaled * (n - F::one());
+-
+-    // Calculate the percentile based on the specified interpolation method
+-    match interpolation {
+-        "lower" => {
+-            let i = index.floor().to_usize().expect("Operation failed");
+-            Ok(sorteddata[i])
+-        }
+-        "higher" => {
+-            let i = index
+-                .ceil()
+-                .to_usize()
+-                .expect("Operation failed")
+-                .min(sorteddata.len() - 1);
+-            Ok(sorteddata[i])
+-        }
+-        "nearest" => {
+-            let i = index
+-                .round()
+-                .to_usize()
+-                .expect("Operation failed")
+-                .min(sorteddata.len() - 1);
+-            Ok(sorteddata[i])
+-        }
+-        "midpoint" => {
+-            let i_lower = index.floor().to_usize().expect("Operation failed");
+-            let i_upper = index
+-                .ceil()
+-                .to_usize()
+-                .expect("Operation failed")
+-                .min(sorteddata.len() - 1);
+-            Ok((sorteddata[i_lower] + sorteddata[i_upper])
+-                / F::from(2.0).expect("Failed to convert constant to float"))
+-        }
+-        _ => {
+-            // Linear interpolation (default)
+-            let i_lower = index.floor().to_usize().expect("Operation failed");
+-            let i_upper = index
+-                .ceil()
+-                .to_usize()
+-                .expect("Operation failed")
+-                .min(sorteddata.len() - 1);
+-
+-            if i_lower == i_upper {
+-                Ok(sorteddata[i_lower])
+-            } else {
+-                let fraction = index.fract();
+-                Ok(sorteddata[i_lower] * (F::one() - fraction) + sorteddata[i_upper] * fraction)
+-            }
+-        }
+-    }
+-}
+-
+ /// Compute the Gini coefficient of a dataset.
+ ///
+ /// The Gini coefficient is a measure of statistical dispersion used to represent
+@@ -626,43 +538,43 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn test_percentile() {
+-        let data = array![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
+-
+-        // Test various percentiles with linear interpolation
+-        let p25 = percentile(&data.view(), 25.0, "linear").expect("Operation failed");
+-        assert_abs_diff_eq!(p25, 3.0, epsilon = 1e-10);
+-
+-        let p50 = percentile(&data.view(), 50.0, "linear").expect("Operation failed");
+-        assert_abs_diff_eq!(p50, 5.0, epsilon = 1e-10);
+-
+-        let p75 = percentile(&data.view(), 75.0, "linear").expect("Operation failed");
+-        assert_abs_diff_eq!(p75, 7.0, epsilon = 1e-10);
+-
+-        // Test with even number of elements
+-        let evendata = array![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
++    fn test_iqr_methods() {
++        // The quartiles lie at 7 / 4 and 21 / 4: between 2 and 4, and between 32 and 64.
++        let data = array![64.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 128.0];
++        for (method, want) in [
++            ("linear", 40.0 - 3.5),
++            ("lower", 32.0 - 2.0),
++            ("higher", 64.0 - 4.0),
++            ("midpoint", 48.0 - 3.0),
++            ("nearest", 32.0 - 4.0),
++        ] {
++            assert_eq!(iqr(&data.view(), Some(method)).expect("iqr"), want);
++        }
++        // Halfway between two values, "nearest" takes the one with the even index, as NumPy does.
++        let data = array![1.0, 2.0, 7.0];
++        assert_eq!(iqr(&data.view(), Some("nearest")).expect("iqr"), 6.0);
++        let data = array![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
++        assert_eq!(iqr(&data.view(), Some("nearest")).expect("iqr"), 2.0);
++    }
+ 
+-        let p50_even = percentile(&evendata.view(), 50.0, "linear").expect("Operation failed");
+-        assert_abs_diff_eq!(p50_even, 4.5, epsilon = 1e-10);
+-
+-        // Test different interpolation methods
+-        let p60_linear = percentile(&data.view(), 60.0, "linear").expect("Operation failed");
+-        let p60_lower = percentile(&data.view(), 60.0, "lower").expect("Operation failed");
+-        let p60_higher = percentile(&data.view(), 60.0, "higher").expect("Operation failed");
+-        let p60_nearest = percentile(&data.view(), 60.0, "nearest").expect("Operation failed");
+-        let p60_midpoint = percentile(&data.view(), 60.0, "midpoint").expect("Operation failed");
+-
+-        // With 9 elements, index at 60% is 4.8
+-        // linear: 5.0 + 0.8*(6.0 - 5.0) = 5.8
+-        // lower: data[4] = 5.0
+-        // higher: data[5] = 6.0
+-        // nearest: data[5] = 6.0 (since 4.8 is closer to 5 than to 4)
+-        // midpoint: (5.0 + 6.0)/2 = 5.5
+-        assert_abs_diff_eq!(p60_linear, 5.8, epsilon = 1e-10);
+-        assert_abs_diff_eq!(p60_lower, 5.0, epsilon = 1e-10);
+-        assert_abs_diff_eq!(p60_higher, 6.0, epsilon = 1e-10);
+-        assert_abs_diff_eq!(p60_nearest, 6.0, epsilon = 1e-10);
+-        assert_abs_diff_eq!(p60_midpoint, 5.5, epsilon = 1e-10);
++    /// The range of the exact quartiles, wherever the data lie (worked out in fractions).
++    #[test]
++    fn test_iqr_far_from_zero_and_next_to_the_largest_number() {
++        let data = array![0.0, 0.25, 0.5, 1.5] + 1e15;
++        assert_eq!(iqr(&data.view(), None).expect("iqr"), 0.5625);
++        let data = array![1e307, 2e307, 1.5e308, 1.7e308];
++        assert_abs_diff_eq!(
++            iqr(&data.view(), Some("midpoint")).expect("iqr") / 1.45e308,
++            1.0,
++            epsilon = 1e-15
++        );
++        // The distance between the lower neighbours of the quartiles overflows, the range does not.
++        let data = array![-1.7e308, 1.6e308, 1.7e308, 1.7e308];
++        assert_abs_diff_eq!(
++            iqr(&data.view(), None).expect("iqr") / 9.25e307,
++            1.0,
++            epsilon = 1e-15
++        );
+     }
+ 
+     #[test]
+diff --git a/src/dispersion_simd.rs b/src/dispersion_simd.rs
+index 190c0e4..2b149cd 100644
+--- a/src/dispersion_simd.rs
++++ b/src/dispersion_simd.rs
+@@ -4,7 +4,9 @@
+ //! dispersion measures using scirs2-core's unified SIMD operations.
+ 
+ use crate::error::{StatsError, StatsResult};
+-use crate::quantile_simd::{median_simd, quantile_simd};
++use crate::quantile_simd::{
++    median_simd, quantile_simd, quartile_range, quickselect_simd, Interpolation,
++};
+ use scirs2_core::ndarray::{ArrayBase, Data, DataMut, Ix1};
+ use scirs2_core::numeric::{Float, NumCast};
+ use scirs2_core::simd_ops::{AutoOptimizer, SimdUnifiedOps};
+@@ -123,19 +125,10 @@ where
+         ));
+     }
+ 
+-    // Compute Q1 and Q3
+-    let q1 = quantile_simd(
+-        x,
+-        F::from(0.25).expect("Failed to convert constant to float"),
+-        interpolation,
+-    )?;
+-    let q3 = quantile_simd(
+-        x,
+-        F::from(0.75).expect("Failed to convert constant to float"),
+-        interpolation,
+-    )?;
+-
+-    Ok(q3 - q1)
++    let method = Interpolation::named(interpolation)?;
++    let n = x.len();
++    let data = x.as_slice_mut().expect("Operation failed");
++    Ok(quartile_range(n, method, |i| quickselect_simd(data, i)))
+ }
+ 
+ /// SIMD-optimized coefficient of variation
+diff --git a/src/kde.rs b/src/kde.rs
+index c6c1b04..13ee31d 100644
+--- a/src/kde.rs
++++ b/src/kde.rs
+@@ -21,7 +21,9 @@
+ //! assert!(density > 0.0);
+ //! ```
+ 
++use crate::centered::{center, compensated_sum, times_power_of_two};
+ use crate::error::{StatsError, StatsResult};
++use crate::quantile_simd::{quartile_range, Interpolation};
+ use scirs2_core::ndarray::{Array2, Ix2};
+ use scirs2_core::random::core::{seeded_rng, thread_rng, Random};
+ 
+@@ -248,26 +250,28 @@ pub struct KernelDensityEstimate {
+ impl KernelDensityEstimate {
+     /// Create a new 1-D KDE with automatic bandwidth (Silverman's rule).
+     ///
+-    /// Panics will not occur; if data is empty, bandwidth is set to 1.0 as a fallback.
++    /// Panics will not occur; if data is empty, bandwidth is set to 1.0 as a fallback. For data without
++    /// spread (one value, or equal ones) the rule gives a bandwidth of 0, and the density is NaN.
+     pub fn new(data: &[f64], kernel: Kernel) -> Self {
+-        let bw = if data.len() < 2 {
+-            1.0
+-        } else {
+-            silverman_bandwidth(data)
+-        };
+         Self {
+             data: data.to_vec(),
+-            bandwidth: bw,
++            bandwidth: silverman_bandwidth(data),
+             kernel,
+             weights: None,
+         }
+     }
+ 
+     /// Create a KDE with a user-specified bandwidth.
++    ///
++    /// The density is NaN for a bandwidth of 0; one that is negative is taken for NaN.
+     pub fn with_bandwidth(data: &[f64], bandwidth: f64, kernel: Kernel) -> Self {
+         Self {
+             data: data.to_vec(),
+-            bandwidth: if bandwidth > 0.0 { bandwidth } else { 1.0 },
++            bandwidth: if bandwidth >= 0.0 {
++                bandwidth
++            } else {
++                f64::NAN
++            },
+             kernel,
+             weights: None,
+         }
+@@ -289,14 +293,9 @@ impl KernelDensityEstimate {
+                 "Weights must be non-negative".to_string(),
+             ));
+         }
+-        let bw = if data.len() < 2 {
+-            1.0
+-        } else {
+-            silverman_bandwidth(data)
+-        };
+         Ok(Self {
+             data: data.to_vec(),
+-            bandwidth: bw,
++            bandwidth: silverman_bandwidth(data),
+             kernel,
+             weights: Some(weights.to_vec()),
+         })
+@@ -318,26 +317,26 @@ impl KernelDensityEstimate {
+ 
+         match &self.weights {
+             None => {
+-                let sum: f64 = self
+-                    .data
+-                    .iter()
+-                    .filter(|&&xi| radius.is_infinite() || ((x - xi) / h).abs() <= radius)
+-                    .map(|&xi| self.kernel.evaluate((x - xi) / h))
+-                    .sum();
++                let sum = compensated_sum(
++                    self.data
++                        .iter()
++                        .filter(|&&xi| radius.is_infinite() || ((x - xi) / h).abs() <= radius)
++                        .map(|&xi| self.kernel.evaluate((x - xi) / h)),
++                );
+                 sum / (n as f64 * h)
+             }
+             Some(w) => {
+-                let w_sum: f64 = w.iter().sum();
++                let w_sum = compensated_sum(w.iter().copied());
+                 if w_sum <= 0.0 {
+                     return 0.0;
+                 }
+-                let sum: f64 = self
+-                    .data
+-                    .iter()
+-                    .zip(w.iter())
+-                    .filter(|(&xi, _)| radius.is_infinite() || ((x - xi) / h).abs() <= radius)
+-                    .map(|(&xi, &wi)| wi * self.kernel.evaluate((x - xi) / h))
+-                    .sum();
++                let sum = compensated_sum(
++                    self.data
++                        .iter()
++                        .zip(w.iter())
++                        .filter(|&(&xi, _)| radius.is_infinite() || ((x - xi) / h).abs() <= radius)
++                        .map(|(&xi, &wi)| wi * self.kernel.evaluate((x - xi) / h)),
++                );
+                 sum / (w_sum * h)
+             }
+         }
+@@ -374,11 +373,7 @@ impl KernelDensityEstimate {
+                     .map(|&xj| self.kernel.evaluate((x - xj) / h))
+                     .sum();
+                 let density = sum / (n as f64 * h);
+-                if density > 0.0 {
+-                    density.ln()
+-                } else {
+-                    f64::NEG_INFINITY
+-                }
++                density.ln()
+             })
+             .sum()
+     }
+@@ -406,11 +401,7 @@ impl KernelDensityEstimate {
+                     .map(|(_, &xj)| self.kernel.evaluate((xi - xj) / h))
+                     .sum();
+                 let density = sum / ((n - 1) as f64 * h);
+-                if density > 0.0 {
+-                    density.ln()
+-                } else {
+-                    f64::NEG_INFINITY
+-                }
++                density.ln()
+             })
+             .sum()
+     }
+@@ -526,6 +517,12 @@ impl KernelDensityEstimate {
+             ));
+         }
+ 
++        if self.bandwidth.is_nan() {
++            return Err(StatsError::InvalidArgument(
++                "Cannot compute quantile without a bandwidth".to_string(),
++            ));
++        }
++
+         // Determine search bounds
+         let min_val = self.data.iter().copied().fold(f64::INFINITY, f64::min);
+         let max_val = self.data.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+@@ -555,10 +552,10 @@ impl KernelDensityEstimate {
+ 
+ /// Silverman's rule-of-thumb bandwidth.
+ ///
+-/// h = 0.9 * min(sigma, IQR/1.34) * n^{-1/5}
++/// h = 0.9 * min(sigma, IQR/1.34) * n^{-1/5}: 0 for data without spread, and 1 for no data.
+ pub fn silverman_bandwidth(data: &[f64]) -> f64 {
+     let n = data.len();
+-    if n < 2 {
++    if n == 0 {
+         return 1.0;
+     }
+     let sigma = sample_std(data);
+@@ -568,24 +565,18 @@ pub fn silverman_bandwidth(data: &[f64]) -> f64 {
+     } else {
+         sigma
+     };
+-    if a <= 0.0 {
+-        return 1.0;
+-    }
+     0.9 * a * (n as f64).powf(-0.2)
+ }
+ 
+ /// Scott's rule-of-thumb bandwidth.
+ ///
+-/// h = 1.059 * sigma * n^{-1/5}
++/// h = 1.059 * sigma * n^{-1/5}: 0 for data without spread, and 1 for no data.
+ pub fn scott_bandwidth(data: &[f64]) -> f64 {
+     let n = data.len();
+-    if n < 2 {
++    if n == 0 {
+         return 1.0;
+     }
+     let sigma = sample_std(data);
+-    if sigma <= 0.0 {
+-        return 1.0;
+-    }
+     1.059 * sigma * (n as f64).powf(-0.2)
+ }
+ 
+@@ -594,16 +585,16 @@ pub fn scott_bandwidth(data: &[f64]) -> f64 {
+ /// This method uses a plug-in approach that iteratively estimates the density of
+ /// the second derivative of the density to determine the optimal bandwidth.
+ /// It is generally considered more accurate than Silverman's or Scott's rule
+-/// for multimodal or non-Gaussian data.
++/// for multimodal or non-Gaussian data. It is 0 for data without spread, and 1 for no data.
+ pub fn improved_sheather_jones(data: &[f64]) -> f64 {
+     let n = data.len();
+-    if n < 2 {
++    if n == 0 {
+         return 1.0;
+     }
+ 
+     let sigma = sample_std(data);
+     if sigma <= 0.0 {
+-        return 1.0;
++        return 0.0;
+     }
+ 
+     // Standardize data
+@@ -664,16 +655,16 @@ pub fn improved_sheather_jones(data: &[f64]) -> f64 {
+ /// Least-squares cross-validation (LSCV) bandwidth selection.
+ ///
+ /// Searches over a grid of candidate bandwidths and returns the one that
+-/// minimizes the integrated squared error proxy.
++/// minimizes the integrated squared error proxy. It is 0 for data without spread, and 1 for no data.
+ pub fn cross_validation_bandwidth(data: &[f64], kernel: &Kernel) -> f64 {
+     let n = data.len();
+-    if n < 2 {
++    if n == 0 {
+         return 1.0;
+     }
+ 
+     let h_ref = silverman_bandwidth(data);
+     if h_ref <= 0.0 {
+-        return 1.0;
++        return 0.0;
+     }
+ 
+     // Grid of candidate bandwidths from 0.1 * h_ref to 3.0 * h_ref
+@@ -760,30 +751,10 @@ pub struct KDE2D {
+ impl KDE2D {
+     /// Create a 2D KDE from paired data vectors.
+     ///
+-    /// Bandwidths are selected automatically (Silverman's rule for each marginal).
++    /// Bandwidths are selected automatically (Silverman's rule for each marginal). Data without spread
++    /// in one of the directions, for which there is none, are an error.
+     pub fn new(x: &[f64], y: &[f64], kernel: Kernel) -> StatsResult<Self> {
+-        if x.len() != y.len() {
+-            return Err(StatsError::DimensionMismatch(format!(
+-                "x length ({}) != y length ({})",
+-                x.len(),
+-                y.len()
+-            )));
+-        }
+-        if x.is_empty() {
+-            return Err(StatsError::InvalidArgument(
+-                "Data arrays must not be empty".to_string(),
+-            ));
+-        }
+-        let bw_x = silverman_bandwidth(x);
+-        let bw_y = silverman_bandwidth(y);
+-
+-        Ok(Self {
+-            x_data: x.to_vec(),
+-            y_data: y.to_vec(),
+-            bandwidth_x: bw_x,
+-            bandwidth_y: bw_y,
+-            kernel,
+-        })
++        Self::with_bandwidths(x, y, silverman_bandwidth(x), silverman_bandwidth(y), kernel)
+     }
+ 
+     /// Create a 2D KDE with explicit bandwidths.
+@@ -833,23 +804,23 @@ impl KDE2D {
+         let hy = self.bandwidth_y;
+         let radius = self.kernel.support_radius();
+ 
+-        let sum: f64 = self
+-            .x_data
+-            .iter()
+-            .zip(self.y_data.iter())
+-            .filter(|(&xi, &yi)| {
+-                if radius.is_infinite() {
+-                    true
+-                } else {
+-                    ((x - xi) / hx).abs() <= radius && ((y - yi) / hy).abs() <= radius
+-                }
+-            })
+-            .map(|(&xi, &yi)| {
+-                let kx = self.kernel.evaluate((x - xi) / hx);
+-                let ky = self.kernel.evaluate((y - yi) / hy);
+-                kx * ky
+-            })
+-            .sum();
++        let sum = compensated_sum(
++            self.x_data
++                .iter()
++                .zip(self.y_data.iter())
++                .filter(|&(&xi, &yi)| {
++                    if radius.is_infinite() {
++                        true
++                    } else {
++                        ((x - xi) / hx).abs() <= radius && ((y - yi) / hy).abs() <= radius
++                    }
++                })
++                .map(|(&xi, &yi)| {
++                    let kx = self.kernel.evaluate((x - xi) / hx);
++                    let ky = self.kernel.evaluate((y - yi) / hy);
++                    kx * ky
++                }),
++        );
+ 
+         sum / (n as f64 * hx * hy)
+     }
+@@ -882,14 +853,15 @@ impl KDE2D {
+ // Helper: sample standard deviation
+ // ---------------------------------------------------------------------------
+ 
++/// 0 exactly for equal values, whatever their mean rounds to.
+ fn sample_std(data: &[f64]) -> f64 {
+     let n = data.len();
+     if n < 2 {
+         return 0.0;
+     }
+-    let mean = data.iter().sum::<f64>() / n as f64;
+-    let var = data.iter().map(|&x| (x - mean) * (x - mean)).sum::<f64>() / (n as f64 - 1.0);
+-    var.sqrt()
++    let (samples, exponent) = center(&[data]);
++    let variance = samples[0].squares_about_mean() / (n as f64 - 1.0);
++    times_power_of_two(variance.sqrt(), exponent)
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -897,30 +869,9 @@ fn sample_std(data: &[f64]) -> f64 {
+ // ---------------------------------------------------------------------------
+ 
+ fn interquartile_range(data: &[f64]) -> f64 {
+-    if data.len() < 4 {
+-        return 0.0;
+-    }
+     let mut sorted = data.to_vec();
+     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+-    let q1 = percentile_sorted(&sorted, 25.0);
+-    let q3 = percentile_sorted(&sorted, 75.0);
+-    q3 - q1
+-}
+-
+-fn percentile_sorted(sorted: &[f64], pct: f64) -> f64 {
+-    let n = sorted.len();
+-    if n == 0 {
+-        return 0.0;
+-    }
+-    let idx = (pct / 100.0) * (n as f64 - 1.0);
+-    let lo = idx.floor() as usize;
+-    let hi = idx.ceil() as usize;
+-    let frac = idx - lo as f64;
+-    if hi >= n {
+-        sorted[n - 1]
+-    } else {
+-        sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+-    }
++    quartile_range(sorted.len(), Interpolation::Linear, |i| sorted[i])
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -1455,17 +1406,30 @@ mod tests {
+ 
+     #[test]
+     fn test_kde_single_point() {
++        // One value has no spread, so no rule gives a bandwidth.
+         let kde = KernelDensityEstimate::new(&[5.0], Kernel::Gaussian);
+-        let d = kde.evaluate(5.0);
+-        assert!(d > 0.0);
++        assert_eq!(kde.bandwidth(), 0.0);
++        assert!(kde.evaluate(5.0).is_nan());
++        assert!(kde.evaluate(6.0).is_nan());
++        let kde = KernelDensityEstimate::with_bandwidth(&[5.0], 1.0, Kernel::Gaussian);
++        assert!((kde.evaluate(5.0) - 0.398_942_280_401_432_7).abs() < 1e-15);
+     }
+ 
+     #[test]
+     fn test_kde_constant_data() {
+-        let data = vec![3.0; 50];
+-        let kde = KernelDensityEstimate::new(&data, Kernel::Gaussian);
+-        let d = kde.evaluate(3.0);
+-        assert!(d > 0.0);
++        // 0.1, whose mean rounds to another number, is constant too.
++        for data in [vec![3.0; 50], vec![0.1; 10]] {
++            for kernel in [Kernel::Gaussian, Kernel::Epanechnikov] {
++                let kde = KernelDensityEstimate::new(&data, kernel);
++                assert_eq!(kde.bandwidth(), 0.0);
++                assert!(kde.evaluate(3.0).is_nan());
++            }
++            assert_eq!(scott_bandwidth(&data), 0.0);
++            assert_eq!(improved_sheather_jones(&data), 0.0);
++            assert_eq!(cross_validation_bandwidth(&data, &Kernel::Gaussian), 0.0);
++            let other: Vec<f64> = (0..data.len()).map(|i| i as f64).collect();
++            assert!(KDE2D::new(&data, &other, Kernel::Gaussian).is_err());
++        }
+     }
+ 
+     #[test]
+@@ -1573,4 +1537,26 @@ mod tests {
+         let tail = 7.619_853_024_160_526e-24;
+         assert!(((k.cdf_kernel(-10.0) - tail) / tail).abs() < 1e-13);
+     }
++
++    /// Reference values: mpmath with 50 digits.
++    #[test]
++    fn test_rules_of_thumb_match_the_definitions() {
++        let data = [0.0, 1.0, 2.0, 3.0, 100.0];
++        for (offset, size) in [(0.0, 1.0), (1e13, 1.0), (0.0, 1e-200), (0.0, 1e200)] {
++            let x: Vec<f64> = data.iter().map(|v| (v + offset) * size).collect();
++            let got = silverman_bandwidth(&x) / size;
++            assert!((got / 0.9735846228506357 - 1.0).abs() < 1e-14, "{got}");
++            let got = scott_bandwidth(&x) / size;
++            assert!((got / 33.821512435883434 - 1.0).abs() < 1e-14, "{got}");
++        }
++        assert!((silverman_bandwidth(&[3.0, 4.0]) / 0.2923490697636238 - 1.0).abs() < 1e-14);
++    }
++
++    #[test]
++    fn test_no_density_without_a_bandwidth() {
++        for h in [0.0, -1.0, f64::NAN] {
++            let kde = KernelDensityEstimate::with_bandwidth(&[0.0, 1.0], h, Kernel::Gaussian);
++            assert!(kde.evaluate(0.5).is_nan() && kde.evaluate(0.0).is_nan());
++        }
++    }
+ }
+diff --git a/src/memory_efficient.rs b/src/memory_efficient.rs
+index 167fc74..167245f 100644
+--- a/src/memory_efficient.rs
++++ b/src/memory_efficient.rs
+@@ -3,6 +3,7 @@
+ //! This module provides memory-optimized implementations of statistical functions
+ //! that minimize allocations and use streaming/chunked processing for large datasets.
+ 
++use crate::centered::{standardize, to_f64};
+ use crate::error::{StatsError, StatsResult};
+ use crate::error_standardization::ErrorMessages;
+ #[cfg(feature = "memmap")]
+@@ -101,8 +102,8 @@ where
+ 
+ /// In-place normalization (standardization) of data
+ ///
+-/// This function normalizes data in-place to have zero mean and unit variance,
+-/// avoiding the need for additional memory allocation.
++/// This function normalizes data in-place to have zero mean and unit variance. Data of every size
++/// and at every distance from 0 are taken; only constant data are an error.
+ ///
+ /// # Arguments
+ ///
+@@ -113,19 +114,21 @@ pub fn normalize_inplace<F>(data: &mut ArrayViewMut1<F>, ddof: usize) -> StatsRe
+ where
+     F: Float + NumCast + std::fmt::Display,
+ {
+-    let (mean, variance) = welford_variance(&data.to_owned(), ddof)?;
++    if data.len() <= ddof {
++        return Err(StatsError::InvalidArgument(
++            "Not enough data points for the given degrees of freedom".to_string(),
++        ));
++    }
++    let mut scores: Vec<f64> = data.iter().map(|&v| to_f64(v)).collect();
+ 
+-    if variance <= F::epsilon() {
++    if !standardize(&mut scores, ddof) {
+         return Err(StatsError::InvalidArgument(
+             "Cannot normalize data with zero variance".to_string(),
+         ));
+     }
+ 
+-    let std_dev = variance.sqrt();
+-
+-    // Normalize in-place
+-    for val in data.iter_mut() {
+-        *val = (*val - mean) / std_dev;
++    for (val, score) in data.iter_mut().zip(scores) {
++        *val = F::from(score).unwrap_or_else(F::nan);
+     }
+ 
+     Ok(())
+@@ -858,3 +861,33 @@ impl<F: Float + NumCast + std::fmt::Display> MemoryMappedStats<F> {
+         processor(data)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use approx::assert_relative_eq;
++    use scirs2_core::ndarray::{array, Array1};
++
++    /// Reference values: mpmath with 50 digits.
++    #[test]
++    fn test_normalize_at_every_position_and_size() {
++        let want = [
++            -1.1009637651263606,
++            -0.8257228238447705,
++            -0.27524094128159016,
++            0.5504818825631803,
++            1.651445647689541,
++        ];
++        for (offset, size) in [(0.0, 1.0), (1e15, 1.0), (0.0, 1e-200), (0.0, 1e200)] {
++            let mut x = array![1.0, 2.0, 4.0, 7.0, 11.0].mapv(|v: f64| (v + offset) * size);
++            normalize_inplace(&mut x.view_mut(), 0).expect("scores");
++            for (got, want) in x.iter().zip(want) {
++                assert_relative_eq!(*got, want, max_relative = 1e-14);
++            }
++        }
++        let mut constant = Array1::from_elem(10, 0.1);
++        assert!(normalize_inplace(&mut constant.view_mut(), 0).is_err());
++        assert_eq!(constant, Array1::from_elem(10, 0.1));
++        assert!(normalize_inplace(&mut array![1.0].view_mut(), 1).is_err());
++    }
++}
+diff --git a/src/mixture_models/kde.rs b/src/mixture_models/kde.rs
+index 957c795..17f7c02 100644
+--- a/src/mixture_models/kde.rs
++++ b/src/mixture_models/kde.rs
+@@ -2,9 +2,11 @@
+ 
+ use super::f64_to_f;
+ use super::GmmFloat;
++use crate::centered::{compensated_sum, to_f64};
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+ use scirs2_core::validation::*;
++use std::f64::consts::{FRAC_1_SQRT_2, FRAC_2_SQRT_PI, PI};
+ use std::marker::PhantomData;
+ 
+ /// Kernel Density Estimation
+@@ -142,82 +144,88 @@ impl<F: GmmFloat> KernelDensityEstimator<F> {
+             )));
+         }
+ 
+-        let n_points = points.nrows();
+-        let n_train = trainingdata.nrows();
+-        let d_f: F = f64_to_f(trainingdata.ncols() as f64, "d_kde")?;
+-        let n_train_f: F = f64_to_f(n_train as f64, "n_train_kde")?;
+-        let normalization = n_train_f * self.bandwidth.powf(d_f);
+-
+-        let mut densities = Array1::zeros(n_points);
+-
+-        for i in 0..n_points {
+-            let point = points.row(i);
+-            let mut density = F::zero();
+-            for j in 0..n_train {
+-                let train_point = trainingdata.row(j);
+-                let distance = self.compute_distance(&point, &train_point);
+-                let kernel_value = self.evaluate_kernel(distance / self.bandwidth);
+-                density = density + kernel_value;
+-            }
+-            densities[i] = density / normalization;
++        let h = to_f64(self.bandwidth);
++        if h.is_nan() || h <= 0.0 {
++            return Err(StatsError::InvalidArgument(
++                "Bandwidth must be positive".to_string(),
++            ));
+         }
+ 
+-        Ok(densities)
++        let density = |point: ArrayView1<F>| {
++            let distances = trainingdata.rows().into_iter().map(|row| {
++                let squares = point.iter().zip(row).map(|(&x, &y)| {
++                    // In units of the bandwidth, whose square can overflow or underflow.
++                    let u = (to_f64(x) - to_f64(y)) / h;
++                    u * u
++                });
++                squares.sum::<f64>()
++            });
++            F::from(self.density(distances.collect(), h, trainingdata.ncols()))
++                .unwrap_or_else(F::nan)
++        };
++        Ok(points.rows().into_iter().map(density).collect())
+     }
+ 
+-    fn compute_distance(&self, a: &ArrayView1<F>, b: &ArrayView1<F>) -> F {
+-        a.iter()
+-            .zip(b.iter())
+-            .map(|(&x, &y)| (x - y) * (x - y))
+-            .sum::<F>()
+-            .sqrt()
+-    }
+-
+-    fn evaluate_kernel(&self, u: F) -> F {
+-        let half: F = f64_to_f(0.5, "half").unwrap_or(F::zero());
+-        let three_quarter: F = f64_to_f(0.75, "3/4").unwrap_or(F::zero());
+-        match self.kernel {
+-            KernelType::Gaussian => {
+-                let coeff: F = f64_to_f(1.0 / (2.0 * std::f64::consts::PI).sqrt(), "gauss_coeff")
+-                    .unwrap_or(F::zero());
+-                let two: F = f64_to_f(2.0, "two").unwrap_or(F::one());
+-                coeff * (-u * u / two).exp()
+-            }
+-            KernelType::Epanechnikov => {
+-                if u.abs() <= F::one() {
+-                    three_quarter * (F::one() - u * u)
+-                } else {
+-                    F::zero()
+-                }
+-            }
+-            KernelType::Uniform => {
+-                if u.abs() <= F::one() {
+-                    half
+-                } else {
+-                    F::zero()
+-                }
+-            }
+-            KernelType::Triangular => {
+-                if u.abs() <= F::one() {
+-                    F::one() - u.abs()
+-                } else {
+-                    F::zero()
+-                }
+-            }
+-            KernelType::Cosine => {
+-                if u.abs() <= F::one() {
+-                    let pi_4: F = f64_to_f(std::f64::consts::PI / 4.0, "pi/4").unwrap_or(F::zero());
+-                    let pi: F = f64_to_f(std::f64::consts::PI, "pi").unwrap_or(F::zero());
+-                    let two: F = f64_to_f(2.0, "two").unwrap_or(F::one());
+-                    pi_4 * (pi * u / two).cos()
+-                } else {
+-                    F::zero()
+-                }
++    /// The density from the squared distances to the training points, in units of the bandwidth `h`, in
++    /// `d` dimensions. The kernel is a function of the distance, so its integral, which has to be 1, depends
++    /// on the number of dimensions.
++    fn density(&self, squares: Vec<f64>, h: f64, d: usize) -> f64 {
++        let n = squares.len() as f64;
++        let dimensions = d as f64;
++        if self.kernel == KernelType::Gaussian {
++            // Relative to the nearest point: the exponential can underflow where the density, for a small
++            // bandwidth in many dimensions, does not.
++            let nearest = squares.iter().copied().fold(f64::INFINITY, f64::min);
++            if nearest == f64::INFINITY {
++                return 0.0;
+             }
++            let sum = compensated_sum(squares.iter().map(|s| (0.5 * (nearest - s)).exp()));
++            let height = 0.5 * FRAC_2_SQRT_PI * FRAC_1_SQRT_2 / h;
++            let (peak, decay) = (height.powf(dimensions), (-0.5 * nearest).exp());
++            return if peak.is_normal() && decay.is_normal() {
++                sum / n * decay * peak
++            } else {
++                sum / n * (dimensions * height.ln() - 0.5 * nearest).exp()
++            };
+         }
++
++        // The volume of the unit ball: pi^(d/2) / Gamma(d/2 + 1).
++        let steps = (2..=d).rev().step_by(2);
++        let volume = steps.fold(if d % 2 == 1 { 2.0 } else { 1.0 }, |v, k| {
++            v * 2.0 * PI / k as f64
++        });
++        let profile = |u: f64| match self.kernel {
++            KernelType::Epanechnikov => 1.0 - u * u,
++            KernelType::Triangular => 1.0 - u,
++            KernelType::Cosine => (0.5 * PI * u).cos(),
++            KernelType::Uniform | KernelType::Gaussian => 1.0,
++        };
++        // The mean of the profile over the ball.
++        let mean = match self.kernel {
++            KernelType::Epanechnikov => 2.0 / (dimensions + 2.0),
++            KernelType::Triangular => 1.0 / (dimensions + 1.0),
++            KernelType::Cosine => mean_cosine(dimensions),
++            KernelType::Uniform | KernelType::Gaussian => 1.0,
++        };
++        let inside = squares.iter().filter(|&&s| s <= 1.0);
++        let sum = compensated_sum(inside.map(|s| profile(s.sqrt())));
++        sum / (n * volume * mean) * h.powf(-dimensions)
+     }
+ }
+ 
++/// `d` times the integral of `cos(pi r / 2) r^(d - 1)` over `r` from 0 to 1. In `1 - r` the cosine is a
++/// sine, whose power series gives the terms `(-1)^k (pi / 2)^(2k + 1) d! / (d + 2k + 1)!`.
++fn mean_cosine(d: f64) -> f64 {
++    let mut term = 0.5 * PI / (d + 1.0);
++    let mut sum = 0.0;
++    for k in 1..12 {
++        sum += term;
++        let k = 2.0 * f64::from(k);
++        term *= -0.25 * PI * PI / ((d + k) * (d + k + 1.0));
++    }
++    sum
++}
++
+ /// Evaluate KDE density at query points
+ pub fn kernel_density_estimation<F: GmmFloat>(
+     data: &ArrayView2<F>,
+@@ -237,7 +245,12 @@ pub fn kernel_density_estimation<F: GmmFloat>(
+         }
+     };
+ 
+-    let mut kde = KernelDensityEstimator::new(kernel, bandwidth, KDEConfig::default());
++    // Any other method would replace the bandwidth.
++    let config = KDEConfig {
++        bandwidth_method: BandwidthMethod::Fixed,
++        ..KDEConfig::default()
++    };
++    let mut kde = KernelDensityEstimator::new(kernel, bandwidth, config);
+     kde.fit(data)?;
+     kde.score_samples(points)
+ }
+diff --git a/src/mixture_models/tests.rs b/src/mixture_models/tests.rs
+index 2b94bf2..62d8536 100644
+--- a/src/mixture_models/tests.rs
++++ b/src/mixture_models/tests.rs
+@@ -633,4 +633,67 @@ mod tests {
+         let result = select_n_components::<f64>(&data.view(), 0, "bic");
+         assert!(result.is_err());
+     }
++
++    /// Two points and one place in one, two and three dimensions; reference values: mpmath with 50 digits.
++    #[test]
++    fn test_kernel_densities_have_mass_one_in_every_dimension() {
++        let config = || KDEConfig {
++            bandwidth_method: BandwidthMethod::Fixed,
++            ..KDEConfig::default()
++        };
++        let line = (array![[0.0], [1.0]], array![[0.25]]);
++        let plane = (array![[0.0, 0.0], [1.0, 0.0]], array![[0.5, 0.25]]);
++        let space = (
++            array![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
++            array![[0.5, 0.25, 0.0]],
++        );
++        for (kernel, want) in [
++            (
++                KernelType::Gaussian,
++                [
++                    0.1919231952036296,
++                    0.03826445324263051,
++                    0.007632654117464506,
++                ],
++            ),
++            (
++                KernelType::Epanechnikov,
++                [0.345703125, 0.146720963162841, 0.06877545148258173],
++            ),
++            (
++                KernelType::Uniform,
++                [0.25, 0.07957747154594767, 0.029841551829730376],
++            ),
++            (
++                KernelType::Triangular,
++                [0.375, 0.17200467619248266, 0.08600233809624133],
++            ),
++            (
++                KernelType::Cosine,
++                [
++                    0.35583541608478897,
++                    0.15568326183983514,
++                    0.07466090453937867,
++                ],
++            ),
++        ] {
++            for ((data, place), want) in [&line, &plane, &space].into_iter().zip(want) {
++                let mut kde = KernelDensityEstimator::new(kernel.clone(), 2.0, config());
++                kde.fit(&data.view()).expect("fit");
++                let got = kde.score_samples(&place.view()).expect("a density")[0];
++                assert!((got / want - 1.0).abs() < 1e-14, "{kernel:?}: {got}");
++                // The bandwidth that is given counts here, too.
++                let once = kernel_density_estimation(
++                    &data.view(),
++                    &place.view(),
++                    Some(kernel.clone()),
++                    Some(2.0),
++                );
++                assert_eq!(once.expect("a density")[0], got);
++            }
++        }
++        let mut kde = KernelDensityEstimator::new(KernelType::Gaussian, 0.0, config());
++        kde.fit(&line.0.view()).expect("fit");
++        assert!(kde.score_samples(&line.1.view()).is_err());
++    }
+ }
+diff --git a/src/quantile_simd.rs b/src/quantile_simd.rs
+index 0e9c565..3cdeaec 100644
+--- a/src/quantile_simd.rs
++++ b/src/quantile_simd.rs
+@@ -6,7 +6,7 @@
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{ArrayBase, Data, DataMut, Ix1};
+ use scirs2_core::numeric::{Float, NumCast};
+-use scirs2_core::simd_ops::{AutoOptimizer, SimdUnifiedOps};
++use scirs2_core::simd_ops::SimdUnifiedOps;
+ 
+ /// SIMD-optimized quickselect algorithm for finding the k-th smallest element
+ ///
+@@ -22,10 +22,9 @@ where
+ 
+     let mut left = 0;
+     let mut right = arr.len() - 1;
+-    let optimizer = AutoOptimizer::new();
+ 
+     while left < right {
+-        let pivot_idx = partition_simd(arr, left, right, &optimizer);
++        let pivot_idx = partition(arr, left, right);
+ 
+         if k == pivot_idx {
+             return arr[k];
+@@ -39,103 +38,136 @@ where
+     arr[k]
+ }
+ 
+-/// SIMD-optimized partition function for quickselect
+-#[allow(dead_code)]
+-fn partition_simd<F>(arr: &mut [F], left: usize, right: usize, optimizer: &AutoOptimizer) -> usize
+-where
+-    F: Float + NumCast + SimdUnifiedOps + std::fmt::Display,
+-{
+-    // Choose pivot using median-of-three
++/// Partitions `arr[left..=right]` around the median of its first, middle and last value, and returns the index at which
++/// that value ends up: nothing before it is larger, and nothing behind it is smaller.
++fn partition<F: Float>(arr: &mut [F], left: usize, right: usize) -> usize {
++    // The pivot waits at the right end.
+     let mid = left + (right - left) / 2;
+-    let pivot = median_of_three(arr[left], arr[mid], arr[right]);
+-
+-    let mut i = left;
+-    let mut j = right;
+-
+-    // If the partition is large enough, we can use SIMD for comparison
+-    let use_simd = optimizer.should_use_simd(right - left + 1);
++    if arr[mid] < arr[left] {
++        arr.swap(mid, left);
++    }
++    if arr[right] < arr[left] {
++        arr.swap(right, left);
++    }
++    if arr[mid] < arr[right] {
++        arr.swap(mid, right);
++    }
++    let pivot = arr[right];
+ 
++    // Both scans stop at values equal to the pivot, which keeps the parts balanced where values repeat.
++    let (mut i, mut j) = (left, right);
+     loop {
+-        if use_simd && j - i > 8 {
+-            // SIMD path: process multiple elements at once
+-            // Find elements smaller than pivot from left
+-            while i < j {
+-                let chunksize = (j - i).min(8);
+-                let mut found = false;
+-
+-                for offset in 0..chunksize {
+-                    if arr[i + offset] >= pivot {
+-                        i += offset;
+-                        found = true;
+-                        break;
+-                    }
+-                }
+-
+-                if !found {
+-                    i += chunksize;
+-                } else {
+-                    break;
+-                }
+-            }
+-
+-            // Find elements larger than pivot from right
+-            while i < j {
+-                let chunksize = (j - i).min(8);
+-                let mut found = false;
+-
+-                for offset in 0..chunksize {
+-                    if arr[j - offset] <= pivot {
+-                        j -= offset;
+-                        found = true;
+-                        break;
+-                    }
+-                }
+-
+-                if !found {
+-                    j -= chunksize;
+-                } else {
+-                    break;
+-                }
+-            }
+-        } else {
+-            // Scalar path
+-            while i < j && arr[i] < pivot {
+-                i += 1;
+-            }
+-            while i < j && arr[j] > pivot {
+-                j -= 1;
++        while arr[i] < pivot {
++            i += 1;
++        }
++        while j > i {
++            j -= 1;
++            if arr[j] <= pivot {
++                break;
+             }
+         }
+-
+         if i >= j {
+             break;
+         }
+-
+         arr.swap(i, j);
+         i += 1;
+-        j -= 1;
+     }
+-
++    arr.swap(i, right);
+     i
+ }
+ 
+-/// Helper function to find median of three values
+-#[allow(dead_code)]
+-fn median_of_three<F: Float>(a: F, b: F, c: F) -> F {
+-    if a <= b {
+-        if b <= c {
+-            b
+-        } else if a <= c {
+-            c
++/// How a quantile between two values of the sample is chosen, by the names NumPy gives the methods.
++#[derive(Clone, Copy)]
++pub(crate) enum Interpolation {
++    Linear,
++    Lower,
++    Higher,
++    Midpoint,
++    Nearest,
++}
++
++impl Interpolation {
++    pub(crate) fn new(name: &str) -> Option<Self> {
++        match name {
++            "linear" => Some(Interpolation::Linear),
++            "lower" => Some(Interpolation::Lower),
++            "higher" => Some(Interpolation::Higher),
++            "midpoint" => Some(Interpolation::Midpoint),
++            "nearest" => Some(Interpolation::Nearest),
++            _ => None,
++        }
++    }
++
++    /// As [`new`](Self::new), with an error for an unknown name.
++    pub(crate) fn named(name: &str) -> StatsResult<Self> {
++        Self::new(name).ok_or_else(|| {
++            StatsError::invalid_argument(format!("Unknown interpolation method: {}", name))
++        })
++    }
++
++    /// The weight of the upper one of the two neighbours of a position that lies `fraction` behind the
++    /// value with the index `index`.
++    fn weight<F: Float>(self, index: usize, fraction: F) -> F {
++        let half = F::one() / (F::one() + F::one());
++        let upper = match self {
++            Interpolation::Linear => return fraction,
++            Interpolation::Midpoint if fraction > F::zero() => return half,
++            Interpolation::Midpoint | Interpolation::Lower => false,
++            Interpolation::Higher => fraction > F::zero(),
++            // Halfway the neighbour with the even index, as NumPy does.
++            Interpolation::Nearest => fraction > half || (fraction == half && index % 2 == 1),
++        };
++        if upper {
++            F::one()
+         } else {
+-            a
++            F::zero()
+         }
+-    } else if a <= c {
+-        a
+-    } else if b <= c {
+-        c
++    }
++}
++
++/// The value between `lower` and `upper` for the `weight` of `upper`.
++fn between<F: Float>(lower: F, upper: F, weight: F) -> F {
++    if weight == F::zero() {
++        lower
++    } else if weight == F::one() {
++        upper
+     } else {
+-        b
++        lower + weight * (upper - lower)
++    }
++}
++
++/// The distance between the quartiles of a sample of `n` values, given its order statistics
++/// `value(0) <= value(1) <= ...`.
++///
++/// It is formed from differences of the values: rounding each quartile to a number of the size of the data
++/// first costs digits for data far from 0.
++pub(crate) fn quartile_range<F: Float>(
++    n: usize,
++    method: Interpolation,
++    mut value: impl FnMut(usize) -> F,
++) -> F {
++    // The quartiles lie at (n - 1) / 4 and 3 (n - 1) / 4.
++    let mut quartile = |quarters: usize| {
++        let (index, rest) = (quarters / 4, quarters % 4);
++        let two = F::one() + F::one();
++        let fraction = [F::zero(), F::one(), two, two + F::one()][rest] / (two * two);
++        let lower = value(index);
++        let upper = if rest == 0 { lower } else { value(index + 1) };
++        (lower, upper, method.weight(index, fraction))
++    };
++    let (a, b, first) = quartile(n - 1);
++    let (c, d, third) = quartile(3 * (n - 1));
++    let range = |unit: F| {
++        let [a, b, c, d] = [a, b, c, d].map(|v| v / unit);
++        ((c - a) + (third * (d - c) - first * (b - a))) * unit
++    };
++    let plain = range(F::one());
++    if plain.is_finite() {
++        plain
++    } else {
++        // A difference may have overflowed where the range does not.
++        let two = F::one() + F::one();
++        range(two * two)
+     }
+ }
+ 
+@@ -199,31 +231,10 @@ where
+     let fraction = pos - pos.floor();
+ 
+     // Use quickselect to find the required elements
+-    if lower_idx == upper_idx {
+-        Ok(quickselect_simd(data, lower_idx))
+-    } else {
+-        let lower_val = quickselect_simd(data, lower_idx);
+-        let upper_val = quickselect_simd(data, upper_idx);
+-
+-        match method {
+-            "linear" => Ok(lower_val + fraction * (upper_val - lower_val)),
+-            "lower" => Ok(lower_val),
+-            "higher" => Ok(upper_val),
+-            "midpoint" => Ok((lower_val + upper_val)
+-                / F::from(2.0).expect("Failed to convert constant to float")),
+-            "nearest" => {
+-                if fraction < F::from(0.5).expect("Failed to convert constant to float") {
+-                    Ok(lower_val)
+-                } else {
+-                    Ok(upper_val)
+-                }
+-            }
+-            _ => Err(StatsError::invalid_argument(format!(
+-                "Unknown interpolation method: {}",
+-                method
+-            ))),
+-        }
+-    }
++    let weight = Interpolation::named(method)?.weight(lower_idx, fraction);
++    let lower_val = quickselect_simd(data, lower_idx);
++    let upper_val = quickselect_simd(data, upper_idx);
++    Ok(between(lower_val, upper_val, weight))
+ }
+ 
+ /// SIMD-optimized computation of multiple quantiles
+@@ -294,7 +305,6 @@ where
+     F: Float + NumCast + SimdUnifiedOps + std::fmt::Display,
+ {
+     let n = data.len();
+-    let optimizer = AutoOptimizer::new();
+ 
+     if n <= 1 {
+         return;
+@@ -308,7 +318,7 @@ where
+ 
+     // For larger arrays, use introsort with SIMD optimizations
+     let max_depth = (n.ilog2() * 2) as usize;
+-    introsort_simd(data, 0, n - 1, max_depth, &optimizer);
++    introsort_simd(data, 0, n - 1, max_depth);
+ }
+ 
+ /// Insertion sort for small arrays
+@@ -329,13 +339,8 @@ fn insertion_sort<F: Float>(data: &mut [F]) {
+ 
+ /// Introsort with SIMD optimizations
+ #[allow(dead_code)]
+-fn introsort_simd<F>(
+-    data: &mut [F],
+-    left: usize,
+-    right: usize,
+-    depth_limit: usize,
+-    optimizer: &AutoOptimizer,
+-) where
++fn introsort_simd<F>(data: &mut [F], left: usize, right: usize, depth_limit: usize)
++where
+     F: Float + NumCast + SimdUnifiedOps + std::fmt::Display,
+ {
+     if right <= left {
+@@ -357,13 +362,13 @@ fn introsort_simd<F>(
+     }
+ 
+     // Partition and recurse
+-    let pivot_idx = partition_simd(data, left, right, optimizer);
++    let pivot_idx = partition(data, left, right);
+ 
+     if pivot_idx > left {
+-        introsort_simd(data, left, pivot_idx - 1, depth_limit - 1, optimizer);
++        introsort_simd(data, left, pivot_idx - 1, depth_limit - 1);
+     }
+     if pivot_idx < right {
+-        introsort_simd(data, pivot_idx + 1, right, depth_limit - 1, optimizer);
++        introsort_simd(data, pivot_idx + 1, right, depth_limit - 1);
+     }
+ }
+ 
+@@ -424,31 +429,12 @@ where
+     let upper_idx = pos.ceil().to_usize().expect("Operation failed");
+     let fraction = pos - pos.floor();
+ 
+-    if lower_idx == upper_idx {
+-        Ok(sorteddata[lower_idx])
+-    } else {
+-        let lower_val = sorteddata[lower_idx];
+-        let upper_val = sorteddata[upper_idx];
+-
+-        match method {
+-            "linear" => Ok(lower_val + fraction * (upper_val - lower_val)),
+-            "lower" => Ok(lower_val),
+-            "higher" => Ok(upper_val),
+-            "midpoint" => Ok((lower_val + upper_val)
+-                / F::from(2.0).expect("Failed to convert constant to float")),
+-            "nearest" => {
+-                if fraction < F::from(0.5).expect("Failed to convert constant to float") {
+-                    Ok(lower_val)
+-                } else {
+-                    Ok(upper_val)
+-                }
+-            }
+-            _ => Err(StatsError::invalid_argument(format!(
+-                "Unknown interpolation method: {}",
+-                method
+-            ))),
+-        }
+-    }
++    let weight = Interpolation::named(method)?.weight(lower_idx, fraction);
++    Ok(between(
++        sorteddata[lower_idx],
++        sorteddata[upper_idx],
++        weight,
++    ))
+ }
+ 
+ /// SIMD-optimized median computation
+@@ -543,4 +529,42 @@ mod tests {
+             assert_relative_eq!(a, b, epsilon = 1e-10);
+         }
+     }
++
++    /// Samples with and without equal values, against the standard library's sort.
++    #[test]
++    fn test_selection_and_sort_match_the_standard_sort() {
++        for n in 1..=120usize {
++            for modulus in [3, 17, 1009] {
++                let data: Vec<f64> = (0..n).map(|i| (i * i * 7919 % modulus) as f64).collect();
++                let mut sorted = data.clone();
++                sorted.sort_by(|a, b| a.partial_cmp(b).expect("no NaN"));
++                for (k, &want) in sorted.iter().enumerate() {
++                    assert_eq!(quickselect_simd(&mut data.clone(), k), want, "{n} {k}");
++                }
++                let mut got = data.clone();
++                simd_sort(&mut got);
++                assert_eq!(got, sorted);
++            }
++        }
++    }
++
++    #[test]
++    fn test_quantile_methods() {
++        for (method, want) in [
++            ("linear", 3.5),
++            ("lower", 2.0),
++            ("higher", 4.0),
++            ("midpoint", 3.0),
++            ("nearest", 4.0),
++        ] {
++            // The first quartile lies at 7 / 4.
++            let mut data = array![64.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 128.0];
++            let got = quantile_simd(&mut data.view_mut(), 0.25, method).expect("a quantile");
++            assert_eq!(got, want);
++            let got = quantiles_simd(&mut data.view_mut(), &array![0.25, 1.0].view(), method);
++            assert_eq!(got.expect("quantiles"), array![want, 128.0]);
++        }
++        let mut data = array![1.0, 2.0];
++        assert!(quantile_simd(&mut data.view_mut(), 0.5, "cubic").is_err());
++    }
+ }
+-- 
+2.43.0
+

@@ -57,6 +57,13 @@ constant 0.1 x10: error: Invalid argument: Cannot normalize data with zero varia
 
 z does not depend on scale or offset: the scores are (3 v - 11) / sqrt(182), the second route where SciPy is wrong too.
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fifth scirs2-stats patch](../fixes/scirs2-stats/0005-Fix-the-skewness-kurtosis-quartiles-standard-scores-.patch), held, not submitted (rule 8). `normalize_inplace` takes its mean and its sum of squares from the
+private module `centered`, with full precision for long samples too, and refuses only data without any spread. Fixed in full: checked as `scirs2_stats_fix::normalize_inplace` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 65 points of `zscore` (23 failed) and all 69 of `zscore_offset` (42 failed) pass, worst 2.6e-16 (tolerance 1e-13).
+
+Off-grid (scratch scan, seed 13041): 545 samples: the release is wrong at 168, the fix at none. It takes 2 to 3 times as long, 2.4 microseconds for 100 values. `welford_variance` itself is unchanged.
+
 ## Notes
 
 - Root causes in `src/memory_efficient.rs`: `normalize_inplace` returns the error when `variance <= F::epsilon()`, a fixed limit that takes no account of the size of the data (1);
@@ -67,4 +74,4 @@ z does not depend on scale or offset: the scores are (3 v - 11) / sqrt(182), the
   median errors 2.3e-15, 3.1e-13, 3.2e-11, 3.4e-9 and 2.8e-7. Seed 10304, sizes 10^U(-300, 300): an error for all 900 below 10^-8.2 and for 123 of 300 between 10^-8.2 and 10^-7.2, none wrong from there to 1e150, 0 for
   all 300 above 1e155. Seed 10305, 5,000 constant samples: an error for each. Seed 10306, seven random values repeated 1e5 times: 8 of 40 fail, by up to 1.5e-13.
 - `batch_normalize_simd` of the same crate and `standardize_simd` of scirs2-core compute scores too, but always with the sample standard deviation (ddof 1); they are not checked.
-- Gap-map row `scipy.stats.zscore`, where sci-rs is the match (finding 106). No patch is written here; nothing was sent to the crate's authors.
+- Gap-map row `scipy.stats.zscore`, where sci-rs is the match (finding 106). Nothing was sent to the crate's authors.

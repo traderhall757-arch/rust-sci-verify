@@ -2802,3 +2802,15 @@ Part 130 (Milestone 14) fixed the distributions of scirs2-stats 0.6.6 in the hel
 
 - **Effect on the scores:** none; the total stays 906.6.
 - **What to use** until then: `Gamma::ppf` and `isf` of scirs2-stats with half the degrees of freedom, times two, for chi-square quantiles; `1 - Beta::cdf` instead of `Beta::sf` for small x.
+
+## Part 130: summaries and density estimates of scirs2-stats
+
+The second pull request of part 130 fixed the summaries and density estimates in the held patch. Two datasets are new, for things that finding 240 and finding 239 had left open.
+
+| Dataset | What it holds | scirs2-stats 0.6.6 is wrong at | The plain formula in Python fails at |
+|---|---|---|---|
+| `kernel_density` | densities with a given bandwidth, five kernels, 1, 2, 3 and 5 dimensions | `KernelDensityEstimator` 78 of 155 (240) | 0 |
+| `bandwidth_rules` | Silverman's and Scott's rule of thumb | `silverman_bandwidth`, `scott_bandwidth` 11 of 21 (239) | 9 |
+
+- **Effect on the scores:** none; the total stays 906.6. With a release of scirs2-stats that has the patch, the row `scipy.stats.iqr` (9.0) would go to gap 0.
+- **What to use** until then: `iqr` instead of `iqr_simd`, with "linear", "lower" or "higher"; `kde::KernelDensityEstimate` and `kde::KDE2D` instead of `KernelDensityEstimator`, with a bandwidth above 0 of your own.
