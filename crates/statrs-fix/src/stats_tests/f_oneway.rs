@@ -2,14 +2,14 @@
 //! large sums, and the p-value from the survival function (finding 028).
 
 use crate::distribution::FisherSnedecor;
-use crate::distribution::internal::{sum_quotient, two_sum};
+use crate::distribution::internal::sum_quotient;
 use crate::statistics::online::{add, unit_scale};
 use statrs::distribution::ContinuousCDF as _;
 use statrs::stats_tests::NaNPolicy;
 use statrs::stats_tests::f_oneway::FOneWayTestError;
 
-/// The sums of squares between and within the groups, both times the same power of two. Values
-/// are taken relative to the first one; sums and means are kept in two doubles.
+/// The sums of squares between and within the groups, both times the same power of two. Sums
+/// and means are kept in two doubles.
 #[rustfmt::skip]
 fn sums_of_squares(samples: &[Vec<f64>]) -> (f64, f64) {
     let largest = samples
@@ -17,12 +17,11 @@ fn sums_of_squares(samples: &[Vec<f64>]) -> (f64, f64) {
         .flatten()
         .fold(0.0, |m: f64, x| m.max(x.abs()));
     let scale = unit_scale(largest);
-    let origin = samples[0][0] * scale;
-    let deviation = |x: &f64| two_sum(x * scale, -origin);
+    let scaled = |x: &f64| (x * scale, 0.0);
     let minus = |(hi, lo): (f64, f64)| (-hi, -lo);
 
     let sums = samples.iter().map(|v| {
-        let sum = v.iter().fold((0.0, 0.0), |sum, x| add(sum, deviation(x)));
+        let sum = v.iter().fold((0.0, 0.0), |sum, x| add(sum, scaled(x)));
         (sum, v.len() as f64)
     });
     let (total, n) = sums
@@ -38,7 +37,7 @@ fn sums_of_squares(samples: &[Vec<f64>]) -> (f64, f64) {
         let group_mean = sum_quotient(sum, (n_i, 0.0));
         between += n_i * add(group_mean, minus(mean)).0.powi(2);
         for x in v {
-            within += add(deviation(x), minus(group_mean)).0.powi(2);
+            within += add(scaled(x), minus(group_mean)).0.powi(2);
         }
     }
     (between, within)

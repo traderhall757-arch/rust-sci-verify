@@ -871,6 +871,22 @@ exclude_re = [
   # In the bisection the two differ where a probability equals the limit exactly.
   # reason: equivalent, the values that would tell them apart do not get there.
   'crates/statrs-fix/src/stats_tests/fisher\.rs:(25|33|36):\d+: replace (< with <=|> with >=) in two_sided_pvalue$',
+  # Without these branches the bisection looks for the end on the side of the observed
+  # count, which is the count itself; they save the search.
+  # reason: equivalent, the same end of the support, only slower.
+  'crates/statrs-fix/src/stats_tests/fisher\.rs:(25|33):\d+: replace (<|>) with == in two_sided_pvalue$',
+  # The term with n - j = n d is a probability of 0 to the power n - j.
+  # reason: equivalent, the term is 0.
+  'crates/statrs-fix/src/stats_tests/ks_test\.rs:50:17: replace > with >= in onesample_birnbaum_tingey_onesided_pvalue$',
+  # reason: equivalent, the sign is 1 or -1.
+  'crates/statrs-fix/src/stats_tests/ks_test\.rs:86:16: replace \*= with /= in onesample_kolmogorov_twosided_pvalue$',
+  # The rates of the steps to any point and of the rest after it add up to n, so
+  # e^rate for e^-rate changes every way by the factor e^(2 n), and the division by the
+  # probability of n values at the rate n takes it out again (n is below 170).
+  # reason: equivalent up to the last digits.
+  'crates/statrs-fix/src/stats_tests/ks_test\.rs:105:25: delete - in onesample_durbin_twosided_pvalue$',
+  # reason: equivalent, a list that is longer than the part of it that is read.
+  'crates/statrs-fix/src/stats_tests/ks_test\.rs:143:56: replace - with \+ in onesample_durbin_twosided_pvalue$',
   # A product divided by 0 is infinite too, so the test for empty cells changes nothing.
   # reason: equivalent, the odds ratio is infinite either way.
   'crates/statrs-fix/src/stats_tests/fisher\.rs:\d+:\d+: replace (> with >=|&& with \|\|) in fishers_exact_with_odds_ratio$',

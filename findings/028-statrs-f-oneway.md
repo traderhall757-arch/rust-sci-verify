@@ -109,7 +109,7 @@ part of cause 1.
 
 ## Fix
 
-Part 128 (2026-12-26), part 16 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The sums of squares are sums of squared deviations now: the values are scaled by a power of two, moved by the first one, and summed in two doubles, so that neither a large offset nor the unit costs digits. The p-value is the survival function of the F distribution. No signature changes, and the errors are the same.
+Part 128 (2026-12-26), part 16 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The sums of squares are sums of squared deviations now: the values are scaled by a power of two and summed in two doubles, so that neither a large offset nor the unit costs digits. The p-value is the survival function of the F distribution. No signature changes, and the errors are the same.
 
 - **On the data:** all 34 points pass, worst 6.3e-14.
 - **Off the grid** (scratch scan, not committed, rule 6; seed 12803): 1,000 analyses of 2 to 6 groups with offsets up to 1e8 and units from 1e-250 to 1e250. None fails; statrs 0.19.1 fails at 614.

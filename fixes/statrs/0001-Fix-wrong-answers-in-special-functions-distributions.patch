@@ -1,6 +1,6 @@
-From e630ebbcf3b4d203b88fc131fbdaf80a3b1ba59c Mon Sep 17 00:00:00 2001
+From f7678edab8e90593af159b3e19dfceb8e5d338fb Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Sat, 26 Dec 2026 22:28:28 +0000
+Date: Sun, 27 Dec 2026 02:01:27 +0000
 Subject: [PATCH] Fix wrong answers in special functions, distributions, test
  p-values and sample moments
 
@@ -1060,8 +1060,8 @@ no test changes. Nothing else in statrs calls `ranks`.
   NaN at the negative integers, and an infinity with the sign of x at 0.
 - `ln_gamma`: DLMF 5.11.1 and 5.7.3 in the same ranges; infinite at every
   pole, and NaN where the gamma function is negative, as before.
-- `f_oneway`: sums of squared deviations, from values scaled by a power of two
-  and moved by the first one, in two doubles; the p-value from `sf`.
+- `f_oneway`: sums of squared deviations, from values scaled by a power of two,
+  in two doubles; the p-value from `sf`.
 - `skewtest`: the skewness from `OnlineSkewness` (part 10), the statistic as
   delta asinh(y / alpha), which is 0 for a symmetric sample, the p-value from
   `sf`. SciPy still makes the replacement that this part removes.
@@ -1178,13 +1178,13 @@ test suite passes.
  src/statistics/slice_statistics.rs          |   27 +-
  src/stats_tests/anderson_darling.rs         |   58 +-
  src/stats_tests/chisquare.rs                |   14 +-
- src/stats_tests/f_oneway.rs                 |   94 +-
+ src/stats_tests/f_oneway.rs                 |   93 +-
  src/stats_tests/fisher.rs                   |  189 ++-
  src/stats_tests/ks_test.rs                  |  405 ++++--
  src/stats_tests/mannwhitneyu.rs             |   65 +-
  src/stats_tests/skewtest.rs                 |   63 +-
  src/stats_tests/ttest_onesample.rs          |   20 +-
- 51 files changed, 7290 insertions(+), 1540 deletions(-)
+ 51 files changed, 7289 insertions(+), 1540 deletions(-)
 
 diff --git a/src/density/mod.rs b/src/density/mod.rs
 index b5c7896..60ce7e0 100644
@@ -11849,20 +11849,20 @@ index 12b8995..bec4efe 100644
          // fairness of dice - p-value not provided
          let (statistic, _) = chisquare(&[5, 8, 9, 8, 10, 20], None, None).unwrap();
 diff --git a/src/stats_tests/f_oneway.rs b/src/stats_tests/f_oneway.rs
-index 65ee61f..7ca8a31 100644
+index 65ee61f..cea8267 100644
 --- a/src/stats_tests/f_oneway.rs
 +++ b/src/stats_tests/f_oneway.rs
 @@ -1,7 +1,9 @@
  //! Provides the [one-way ANOVA F-test](https://en.wikipedia.org/wiki/One-way_analysis_of_variance)
  //! and related functions
  
-+use crate::distribution::internal::{sum_quotient, two_sum};
++use crate::distribution::internal::sum_quotient;
  use crate::distribution::{ContinuousCDF, FisherSnedecor};
 +use crate::statistics::online::{add, unit_scale};
  use crate::stats_tests::NaNPolicy;
  
  /// Represents the errors that occur when computing the f_oneway function
-@@ -41,6 +43,46 @@ impl core::fmt::Display for FOneWayTestError {
+@@ -41,6 +43,45 @@ impl core::fmt::Display for FOneWayTestError {
  
  impl core::error::Error for FOneWayTestError {}
  
@@ -11871,20 +11871,19 @@ index 65ee61f..7ca8a31 100644
 +///
 +/// Both are sums of squared deviations from means. The differences of squared sums
 +/// of the textbook formulas cancel where the data are large compared with their
-+/// spread. Values are taken relative to the first one, and their sums and means are
-+/// kept in two doubles, so that the deviations lose nothing either.
++/// spread. Sums and means are kept in two doubles, so that the deviations lose nothing
++/// either.
 +fn sums_of_squares(samples: &[Vec<f64>]) -> (f64, f64) {
 +    let largest = samples
 +        .iter()
 +        .flatten()
 +        .fold(0.0, |m: f64, x| m.max(x.abs()));
 +    let scale = unit_scale(largest);
-+    let origin = samples[0][0] * scale;
-+    let deviation = |x: &f64| two_sum(x * scale, -origin);
++    let scaled = |x: &f64| (x * scale, 0.0);
 +    let minus = |(hi, lo): (f64, f64)| (-hi, -lo);
 +
 +    let sums = samples.iter().map(|v| {
-+        let sum = v.iter().fold((0.0, 0.0), |sum, x| add(sum, deviation(x)));
++        let sum = v.iter().fold((0.0, 0.0), |sum, x| add(sum, scaled(x)));
 +        (sum, v.len() as f64)
 +    });
 +    let (total, n) = sums
@@ -11900,7 +11899,7 @@ index 65ee61f..7ca8a31 100644
 +        let group_mean = sum_quotient(sum, (n_i, 0.0));
 +        between += n_i * add(group_mean, minus(mean)).0.powi(2);
 +        for x in v {
-+            within += add(deviation(x), minus(group_mean)).0.powi(2);
++            within += add(scaled(x), minus(group_mean)).0.powi(2);
 +        }
 +    }
 +    (between, within)
@@ -11909,7 +11908,7 @@ index 65ee61f..7ca8a31 100644
  /// Perform a one-way Analysis of Variance (ANOVA) F-test
  ///
  /// Takes in a set (outer vector) of samples (inner vector) and returns the F-statistic and p-value
-@@ -115,19 +157,8 @@ pub fn f_oneway(
+@@ -115,19 +156,8 @@ pub fn f_oneway(
      }
  
      let n = n_i.iter().sum::<usize>();
@@ -11930,7 +11929,7 @@ index 65ee61f..7ca8a31 100644
      let mse = sse / (n - k) as f64;
  
      let fstat = mst / mse;
-@@ -140,7 +171,7 @@ pub fn f_oneway(
+@@ -140,7 +170,7 @@ pub fn f_oneway(
      // meaning that the minimum value of n will always be at least one greater than k so dfe must
      // be > 0
      let f_dist = FisherSnedecor::new(dft, dfe).expect("degrees of freedom should always be >0 ");
@@ -11939,7 +11938,7 @@ index 65ee61f..7ca8a31 100644
  
      Ok((fstat, pvalue))
  }
-@@ -288,4 +319,41 @@ mod tests {
+@@ -288,4 +318,41 @@ mod tests {
          let result = f_oneway(sample_input, NaNPolicy::Error);
          assert_eq!(result, Err(FOneWayTestError::SampleContainsSameConstants));
      }

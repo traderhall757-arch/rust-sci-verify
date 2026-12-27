@@ -422,6 +422,16 @@ fn fisher_tables() {
         assert!(odds.is_nan() && p == 1.0);
         assert_eq!(fishers_exact(&empty, Alternative::TwoSided), Ok(1.0));
     }
+    // Not even where the counts add up to more than 2^64.
+    let max = u64::MAX;
+    for empty in [
+        [0, max, 0, max],
+        [max, 0, max, 0],
+        [0, 0, max, max],
+        [max, max, 0, 0],
+    ] {
+        assert_eq!(fishers_exact(&empty, Alternative::Less), Ok(1.0));
+    }
     // The four counts add up to 2^64.
     let error = Err(FishersExactTestError::from(
         HypergeometricError::TooManySuccesses,
@@ -450,6 +460,8 @@ fn analysis_of_variance() {
     // The place and the unit do not matter.
     for (unit, shift) in [
         (1.0, 1024.0),
+        // The last bit of these values is 1/2.
+        (1.0, 2f64.powi(51)),
         (2f64.powi(900), 0.0),
         (2f64.powi(-1000), 0.0),
     ] {
