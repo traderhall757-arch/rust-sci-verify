@@ -252,6 +252,9 @@ fn sample_std(data: &[f64]) -> f64 {
 
 #[rustfmt::skip]
 fn interquartile_range(data: &[f64]) -> f64 {
+    if data.iter().any(|v| v.is_nan()) {
+        return f64::NAN;
+    }
     let mut sorted = data.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     quartile_range(sorted.len(), Interpolation::Linear, |i| sorted[i])

@@ -89,7 +89,7 @@ pub(crate) fn tests() -> (f64, Vec<FunctionResult>) {
 pub(crate) fn log_rank_tests() -> (f64, Vec<FunctionResult>) {
     let results = vec![
         Check {
-            function: "scirs2_stats_fix::survival::legacy::LogRankTest",
+            function: "scirs2_stats_fix::survival::legacy::LogRankTest::compare_two_groups",
             dataset: "logrank",
             expected: &[],
         }

@@ -21,7 +21,7 @@ fn some_points(name: &str, which: &str, keep: impl Fn(&Point) -> bool) -> Datase
     data
 }
 
-fn pair(result: StatsResult<(f64, f64)>) -> Outcome {
+pub(crate) fn pair(result: StatsResult<(f64, f64)>) -> Outcome {
     match result {
         Ok((statistic, p)) => Outcome::Value(vec![vec![statistic], vec![p]]),
         Err(e) => Outcome::Error(e.to_string()),

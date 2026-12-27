@@ -69,6 +69,9 @@ Off-grid (scratch scan, seed 13101): 720 random pairs of a statistic and 1 to 30
 - Root cause: `chi2_upper_tail_pvalue` in `src/panel/random_effects.rs` is the approximation of Wilson and Hilferty, which the comment says and the documentation of the test does not. The other modules each have a series and a continued fraction of the incomplete gamma function and
   subtract from 1. scirs2-core has had the right function all along.
 - Right as they are: `survival::cox`, `survival::competing_risks` and `survival::kaplan_meier`. `src/time_series` has the same fault in the Ljung-Box test, but the module is not part of the crate (no `mod` line names it).
+- Two more p-values of the same kind belong to random draws, so no dataset can hold them: the Jarque-Bera p-value of a bootstrap distribution (`advanced_bootstrap`) and `posterior_p_value` (`bayesian_advanced`) were 1 - P. For twelve values with one outlier and 1,000 resamples, the release gives p = 0 for the
+  statistics 127.3, 150.3, 269.3 and 453.2 of four seeds, where exp(-JB / 2) is 2.3e-28 to 4.0e-99. The Anderson-Darling statistic beside it was infinite with a value 8.3 standard deviations above the mean. The [seventh patch](../fixes/scirs2-stats/0007-Give-every-correlation-the-same-values-and-NaN-besid.patch) uses the upper tails;
+  the crate's own tests compare the first and the third with mpmath to 1e-12.
 - Left as they are: `f_pvalue` of the panel models, whose documentation calls it an approximation, and the chi-square approximation to F in the test of parallel trends.
 - Checklist step 2: `gamma_sf` and its route were there and tested before.
 - List `HAUSMAN_TEST` in `crates/check-scirs2-stats/src/expected.rs`: 146 of 165 points.

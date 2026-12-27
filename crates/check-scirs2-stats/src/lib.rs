@@ -5,9 +5,13 @@
 //! `reports/scirs2-stats-fix-<version>.md`.
 
 #[cfg(test)]
+mod correlation_copies;
+#[cfg(test)]
 mod expected;
 #[cfg(test)]
 mod fix;
+#[cfg(test)]
+mod fix_copies;
 #[cfg(test)]
 mod fix_correlation;
 #[cfg(test)]
@@ -24,5 +28,7 @@ mod hypothesis;
 mod more_tests;
 #[cfg(test)]
 mod verify;
+#[cfg(test)]
+mod verify_copies;
 #[cfg(test)]
 mod verify_tests;

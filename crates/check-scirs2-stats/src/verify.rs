@@ -27,7 +27,7 @@ use crate::hypothesis::{
     tukey_points, tukey_verdicts, two_samples, two_sided_ranks, wilcoxon_test, without_ddof,
     without_df,
 };
-use crate::verify_tests;
+use crate::{verify_copies, verify_tests};
 
 /// The dataset's window codes, in the order of its header
 /// (`reference/rsv_reference/functions.py`, `_PSD_WINDOWS`): the crate's
@@ -1325,6 +1325,14 @@ fn scirs2_stats_matches_reference() {
             Outcome::Value(vec![vec![silverman_bandwidth(x)], vec![scott_bandwidth(x)]])
         }),
     ];
+    results.extend(verify_copies::correlations());
     results.extend(verify_tests::tests());
+    results.extend(verify_copies::undefined_tests());
+    // Last, because the endless loops go on in the background. The mutation jobs, which set this variable, leave them out: no
+    // mutant of our code can change the release, and each has only 20 s.
+    if std::env::var_os("RSV_TEST_TIME_LIMIT_SECS").is_none() {
+        results.extend(verify_tests::endless());
+        results.extend(verify_copies::endless());
+    }
     finish("scirs2-stats", &results);
 }

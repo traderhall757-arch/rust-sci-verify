@@ -22,6 +22,8 @@ use scirs2_stats_fix::tests::chi2_test::{chi2_gof, chi2_independence, chi2_yates
 use scirs2_stats_fix::tests::nonparametric::{mann_whitney, wilcoxon};
 use scirs2_stats_fix::tests::ttest::{ttest_1samp, ttest_ind, ttest_ind_from_stats, ttest_rel};
 
+use crate::correlation_copies::coefficients;
+use crate::fix_copies;
 use crate::fix_distributions;
 use crate::fix_summaries;
 use crate::fix_tests;
@@ -115,22 +117,6 @@ fn spectral_densities() -> (f64, Vec<FunctionResult>) {
         }),
     ];
     (3e-15, results)
-}
-
-/// The dataset without its p-values and without the points that differ from others only in the
-/// alternative.
-fn coefficients(name: &str) -> Dataset {
-    let mut data = Dataset::load(&workspace_root(), name).expect("a dataset");
-    data.points
-        .retain(|p| !p.inputs.contains_key("alternative") || p.scalar("alternative") == 0.0);
-    data.header.points = data.points.len();
-    data.header.outputs.retain(|o| o != "pvalue");
-    data.header.grid = format!(
-        "the {} points with alternative 0, without the p-value. The full grid: {}",
-        data.points.len(),
-        data.header.grid
-    );
-    data
 }
 
 /// Student's t, with its worst error 7.1e-14 rounded up as the bound; the tolerance is 2e-13.
@@ -591,6 +577,8 @@ fn scirs2_stats_fix_matches_reference() {
         fix_tests::tests(),
         fix_tests::log_rank_tests(),
         fix_tests::omnibus_test(),
+        fix_copies::correlations(),
+        fix_copies::undefined_tests(),
     ];
     let bounds: Vec<f64> = groups
         .iter()

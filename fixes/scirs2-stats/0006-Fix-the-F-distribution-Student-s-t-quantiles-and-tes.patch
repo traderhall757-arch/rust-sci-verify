@@ -1,8 +1,8 @@
-From f1b8add14e14b42a683e8e6eab650150211d5eec Mon Sep 17 00:00:00 2001
+From 1166f4b889e0c98c45c0b23e17f966fa385664f6 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sun, 27 Dec 2026 18:10:51 +0000
-Subject: [PATCH] Fix the F distribution, Student's t quantiles and tests with
- chi-square p-values
+Subject: [PATCH 6/7] Fix the F distribution, Student's t quantiles and tests
+ with chi-square p-values
 
 Found by comparing the functions with mpmath on reference data and on random
 inputs. In 0.6.6:
@@ -48,7 +48,7 @@ time, the quantiles of `StudentT` 2.3 times; `friedman` and `friedman_test` 2.6 
  src/causal/instrumental_variables.rs          |  71 +--
  src/compositional.rs                          |  76 +--
  src/contingency/mod.rs                        |   2 +-
- src/distributions/f.rs                        | 426 ++++++++---------
+ src/distributions/f.rs                        | 416 ++++++++--------
  src/distributions/student_t.rs                |  58 ++-
  src/econometrics/instrumental_variables.rs    |   6 +-
  src/econometrics/mod.rs                       |  59 ---
@@ -60,7 +60,7 @@ time, the quantiles of `StudentT` 2.3 times; `friedman` and `friedman_test` 2.6 
  src/tests/nonparametric.rs                    | 223 +--------
  .../nonparametric_tests/friedman_tests.rs     |   8 +-
  src/tests/normality.rs                        | 398 +++-------------
- 17 files changed, 729 insertions(+), 1576 deletions(-)
+ 17 files changed, 719 insertions(+), 1576 deletions(-)
 
 diff --git a/src/causal/conditional_independence.rs b/src/causal/conditional_independence.rs
 index 1b2145b..e04d58a 100644
@@ -594,7 +594,7 @@ index 0c8c9fd..f3ab0a6 100644
              .distances(correction)
              .map(|(product, distance)| product * entropy_term(distance / product))
 diff --git a/src/distributions/f.rs b/src/distributions/f.rs
-index b4194f9..4bd6229 100644
+index b4194f9..b432959 100644
 --- a/src/distributions/f.rs
 +++ b/src/distributions/f.rs
 @@ -3,11 +3,11 @@
@@ -700,8 +700,7 @@ index b4194f9..4bd6229 100644
 +        // F is only defined for x > 0
          if x_std <= T::zero() {
 -            return T::one();
-+            return (T::zero(), T::one());
-         }
+-        }
 -        let (Some(x_f64), Some(dfn), Some(dfd)) = (
 -            <f64 as NumCast>::from(x_std),
 -            <f64 as NumCast>::from(self.dfn),
@@ -711,12 +710,13 @@ index b4194f9..4bd6229 100644
 -        };
 -        if x_f64.is_nan() || dfn.is_nan() || dfd.is_nan() || dfn <= 0.0 || dfd <= 0.0 {
 -            return T::nan();
-+        if x_std == T::infinity() {
-+            return (T::one(), T::zero());
++            return (T::zero(), T::one());
          }
 -        if x_f64.is_infinite() {
 -            return T::zero();
--        }
++        if x_std == T::infinity() {
++            return (T::one(), T::zero());
+         }
 -        // P(F > x) = I_{dfd/(dfd + dfn*x)}(dfd/2, dfn/2)
 -        let z = (dfd / (dfd + dfn * x_f64)).clamp(0.0, 1.0);
 -        T::from(beta_reg(dfd / 2.0, dfn / 2.0, z).clamp(0.0, 1.0)).unwrap_or_else(T::nan)
@@ -772,8 +772,9 @@ index b4194f9..4bd6229 100644
 -                .ok_or_else(|| {
 -                    StatsError::ComputationError("Overflow in F ppf upper bound".to_string())
 -                });
--        }
--
++            return Ok(T::infinity());
+         }
+ 
 -        let two = const_f64::<T>(2.0);
 -        let dfn_half = self.dfn / two;
 -        let dfd_half = self.dfd / two;
@@ -801,9 +802,8 @@ index b4194f9..4bd6229 100644
 -            if (hi - lo) < eps {
 -                break;
 -            }
-+            return Ok(T::infinity());
-         }
- 
+-        }
+-
 -        let z = (lo + hi) * const_f64::<T>(0.5);
 -        let x_std = self.dfd * z / (self.dfn * (T::one() - z));
 -
@@ -929,7 +929,7 @@ index b4194f9..4bd6229 100644
  /// Lanczos approximation for the log-gamma function
  #[allow(dead_code)]
  fn ln_gamma<T: Float>(x: T) -> T {
-@@ -524,6 +370,87 @@ fn gamma_function<T: Float>(x: T) -> T {
+@@ -524,6 +370,77 @@ fn gamma_function<T: Float>(x: T) -> T {
      sqrt_2pi * sum * t.powf(x_adj + const_f64::<T>(0.5)) * (-t).exp()
  }
  
@@ -947,15 +947,6 @@ index b4194f9..4bd6229 100644
 +    fn new(x: f64, d1: f64, d2: f64) -> Self {
 +        let product = d1 * x;
 +        let sum = product + d2;
-+        if product < SMALL || sum > 1.0 / SMALL {
-+            // The product has left the range of the doubles, or nearly so.
-+            let odds = d1 / d2 * x;
-+            return BetaVariable {
-+                z: if odds < 1.0 { odds / (1.0 + odds) } else { 1.0 },
-+                rest: 1.0 / (1.0 + odds),
-+                error: 0.0,
-+            };
-+        }
 +        // The rounding errors of the product and the sum.
 +        let product_error = d1.mul_add(x, -product);
 +        let part = sum - product;
@@ -1009,15 +1000,14 @@ index b4194f9..4bd6229 100644
 +    let (a, b) = (d1 / 2.0, d2 / 2.0);
 +    let (lower, upper) = tails(a, b, z, rest);
 +    let change = density_by_odds(a, b, z, rest) * error;
-+    // Not `min`, which would turn NaN into 1.
-+    let bounded = |v: f64| if v > 1.0 { 1.0 } else { v };
-+    (bounded(lower + change), bounded(upper - change))
++    // The change is a small part of the smaller tail, so neither sum leaves [0, 1].
++    (lower + change, upper - change)
 +}
 +
  /// Implementation of SampleableDistribution for F
  impl<T: Float + NumCast> SampleableDistribution<T> for F<T> {
      fn rvs(&self, size: usize) -> StatsResult<Vec<T>> {
-@@ -568,7 +495,7 @@ mod tests {
+@@ -568,7 +485,7 @@ mod tests {
  
          // PDF at x = 0
          let pdf_at_zero = f_dist.pdf(0.0);
@@ -1026,7 +1016,7 @@ index b4194f9..4bd6229 100644
  
          // scipy: f.pdf(1, dfn=2, dfd=10) ≈ 0.334898
          let pdf_at_one = f_dist.pdf(1.0);
-@@ -705,11 +632,8 @@ mod tests {
+@@ -705,11 +622,8 @@ mod tests {
          let x0 = f_dist.ppf(0.0).expect("ppf(0) failed");
          assert_eq!(x0, 0.0);
  
@@ -1040,7 +1030,7 @@ index b4194f9..4bd6229 100644
  
          // Out-of-range probabilities are rejected.
          assert!(f_dist.ppf(-0.1).is_err());
-@@ -731,4 +655,74 @@ mod tests {
+@@ -731,4 +645,74 @@ mod tests {
              prev = x;
          }
      }
@@ -1315,7 +1305,7 @@ index dbf726f..492a633 100644
  pub(crate) fn t_critical(alpha: f64, df: usize) -> f64 {
      let df_f = df as f64;
 diff --git a/src/incomplete_beta.rs b/src/incomplete_beta.rs
-index 232caee..cf837bf 100644
+index 232caee..6a5636c 100644
 --- a/src/incomplete_beta.rs
 +++ b/src/incomplete_beta.rs
 @@ -107,6 +107,17 @@ pub(crate) fn density(a: f64, b: f64, x: f64, y: f64) -> f64 {
@@ -1325,8 +1315,8 @@ index 232caee..cf837bf 100644
 +/// The density of the logarithm of the odds, `x^a y^b / B(a, b)`, for `a, b > 0` and `0 < x < 1`, `y = 1 - x`.
 +pub(crate) fn density_by_odds(a: f64, b: f64, x: f64, y: f64) -> f64 {
 +    let (value, ln) = power_terms(a, b, x, y);
-+    // One of the three factors may have lost its digits where the product has not.
-+    if value.is_normal() && value > SMALL {
++    // The product underflows before the density does.
++    if value.is_normal() {
 +        value
 +    } else {
 +        ln.exp()

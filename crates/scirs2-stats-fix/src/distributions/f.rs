@@ -222,15 +222,6 @@ impl BetaVariable {
     fn new(x: f64, d1: f64, d2: f64) -> Self {
         let product = d1 * x;
         let sum = product + d2;
-        if product < SMALL || sum > 1.0 / SMALL {
-            // The product has left the range of the doubles, or nearly so.
-            let odds = d1 / d2 * x;
-            return BetaVariable {
-                z: if odds < 1.0 { odds / (1.0 + odds) } else { 1.0 },
-                rest: 1.0 / (1.0 + odds),
-                error: 0.0,
-            };
-        }
         // The rounding errors of the product and the sum.
         let product_error = d1.mul_add(x, -product);
         let part = sum - product;
@@ -288,7 +279,6 @@ fn standard_tails(x: f64, d1: f64, d2: f64) -> (f64, f64) {
     let (a, b) = (d1 / 2.0, d2 / 2.0);
     let (lower, upper) = tails(a, b, z, rest);
     let change = density_by_odds(a, b, z, rest) * error;
-    // Not `min`, which would turn NaN into 1.
-    let bounded = |v: f64| if v > 1.0 { 1.0 } else { v };
-    (bounded(lower + change), bounded(upper - change))
+    // The change is a small part of the smaller tail, so neither sum leaves [0, 1].
+    (lower + change, upper - change)
 }

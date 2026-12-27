@@ -443,6 +443,56 @@ mod elsewhere {
         }
     }
 
+    /// Where the degrees of freedom times x is no normal double, but the tails are ordinary numbers.
+    #[test]
+    fn f_at_the_ends_of_the_doubles() {
+        for (x, d1, d2, cdf, sf) in [
+            (
+                5e-324,
+                0.01,
+                3.0,
+                0.023_572_851_536_427_744,
+                0.976_427_148_463_572_3,
+            ),
+            (
+                1e-300,
+                0.01,
+                3.0,
+                0.030_827_847_199_403_875,
+                0.969_172_152_800_596_1,
+            ),
+            (
+                1e300,
+                1e10,
+                0.01,
+                0.969_115_587_115_926,
+                0.030_884_412_884_073_997,
+            ),
+            (
+                1.5e308,
+                2.0,
+                0.01,
+                0.971_970_561_765_426_7,
+                0.028_029_438_234_573_25,
+            ),
+        ] {
+            let d = F::new(d1, d2, 0.0, 1.0).expect("a distribution");
+            close(d.cdf(x), cdf);
+            close(d.sf(x), sf);
+        }
+        // The beta variable is 3e-315, with ten digits, and its odds times 1e12 are a normal number.
+        let near = |got: f64, want: f64| assert!((got / want - 1.0).abs() < 1e-11, "{got:e}");
+        let d = F::new(0.01, 1e10, 0.0, 1.0).expect("a distribution");
+        near(d.ppf(0.03).expect("a quantile"), 2.994_890_789_609_332e-303);
+        let d = F::new(1e10, 0.01, 0.0, 1.0).expect("a distribution");
+        near(d.ppf(0.97).expect("a quantile"), 3.339_019_918_419_996e302);
+        let d = F::new(0.01, 3.0, 0.0, 1.0).expect("a distribution");
+        close(d.pdf(1e-300) / 1e296, 1.541_392_359_970_193_7);
+        let d = F::new(1e10, 0.01, 0.0, 1.0).expect("a distribution");
+        let height = d.pdf(1e300) / 1e-304 / 1.544_220_644_203_699_8_f64;
+        assert!((height - 1.0).abs() < 3e-14, "{height:?}");
+    }
+
     /// The probabilities 0 and 1 give the ends of the support, others outside [0, 1] an error.
     #[test]
     fn quantiles_at_the_ends() {

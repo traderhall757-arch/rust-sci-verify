@@ -150,7 +150,13 @@ impl SignedRanks {
 
         let sizes: Vec<f64> = used.iter().map(|d| d.abs()).collect();
         let (ranks, tie_sizes) = rank_data(&sizes);
-        let (mut plus, mut minus) = (0.0, 0.0);
+        // No difference has a rank beside one that is no number, and neither sum a value.
+        let start = if used.iter().any(|d| d.is_nan()) {
+            f64::NAN
+        } else {
+            0.0
+        };
+        let (mut plus, mut minus) = (start, start);
         for (&d, &rank) in used.iter().zip(&ranks) {
             if d > 0.0 {
                 plus += rank;

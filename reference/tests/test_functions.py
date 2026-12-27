@@ -13686,6 +13686,16 @@ def test_logrank_matches_a_small_example_by_hand():
     assert got == Fraction(2, 3) ** 2 / Fraction(13, 18)
 
 
+def test_no_rank_test_exists_beside_nan():
+    points = functions.RANK_TESTS_NAN.grid()
+    assert len(points) == 18
+    for x, y in points:
+        assert functions.RANK_TESTS_NAN.input_tags(x, y) == ["pole"]
+        for name in ("spearmanr", "kendalltau", "wilcoxon", "mannwhitneyu", "ks_2samp"):
+            result = getattr(functions.st, name)(x, y)
+            assert math.isnan(result.statistic) and math.isnan(result.pvalue), name
+
+
 def test_part_130_scipy_columns_are_as_the_tolerance_reasons_say():
     for name, count, bound in (
         ("kernel_density", 0, 7e-16),

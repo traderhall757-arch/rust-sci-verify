@@ -109,8 +109,8 @@ pub(crate) fn density(a: f64, b: f64, x: f64, y: f64) -> f64 {
 #[rustfmt::skip]
 pub(crate) fn density_by_odds(a: f64, b: f64, x: f64, y: f64) -> f64 {
     let (value, ln) = power_terms(a, b, x, y);
-    // One of the three factors may have lost its digits where the product has not.
-    if value.is_normal() && value > SMALL {
+    // The product underflows before the density does.
+    if value.is_normal() {
         value
     } else {
         ln.exp()

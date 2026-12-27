@@ -24,7 +24,7 @@ use crate::more_tests::{
 use crate::verify::scalar;
 
 /// Every other call takes far less than a second.
-const TIME_LIMIT: Duration = Duration::from_secs(5);
+const TIME_LIMIT: Duration = Duration::from_secs(1);
 
 fn fisher(p: &Point, f: impl Fn(F<f64>) -> StatsResult<f64>) -> Outcome {
     scalar(F::new(p.scalar("d1"), p.scalar("d2"), 0.0, 1.0).and_then(f))
@@ -80,7 +80,7 @@ pub(crate) fn tests() -> Vec<FunctionResult> {
         }
         .run(|p| one_sample_test(p, |x| dagostino_k2(x))),
         Check {
-            function: "scirs2_stats::survival::LogRankTest",
+            function: "scirs2_stats::survival::LogRankTest::compare_two_groups",
             dataset: "logrank",
             expected: &[Expected {
                 finding: "313-scirs2-stats-log-rank",
@@ -188,6 +188,21 @@ pub(crate) fn tests() -> Vec<FunctionResult> {
             }],
         }
         .run_with_time_limit(TIME_LIMIT, |p| fisher(p, |d| d.ppf(p.scalar("p")))),
+    ]
+}
+
+/// Checks in which a call of the release never returns.
+pub(crate) fn endless() -> Vec<FunctionResult> {
+    vec![
+        Check {
+            function: "scirs2_stats::distributions::StudentT::isf",
+            dataset: "t_isf",
+            expected: &[Expected {
+                finding: "312-scirs2-stats-student-t-quantile",
+                points: expected::STUDENT_T_ISF,
+            }],
+        }
+        .run_with_time_limit(TIME_LIMIT, |p| student(p, |d| d.isf(p.scalar("q")))),
         Check {
             function: "scirs2_stats::distributions::StudentT, ContinuousDistribution::ppf",
             dataset: "t_ppf",
@@ -199,14 +214,5 @@ pub(crate) fn tests() -> Vec<FunctionResult> {
         .run_with_time_limit(TIME_LIMIT, |p| {
             student(p, |d| ContinuousDistribution::ppf(&d, p.scalar("p")))
         }),
-        Check {
-            function: "scirs2_stats::distributions::StudentT::isf",
-            dataset: "t_isf",
-            expected: &[Expected {
-                finding: "312-scirs2-stats-student-t-quantile",
-                points: expected::STUDENT_T_ISF,
-            }],
-        }
-        .run_with_time_limit(TIME_LIMIT, |p| student(p, |d| d.isf(p.scalar("q")))),
     ]
 }

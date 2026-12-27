@@ -22141,6 +22141,44 @@ LOGRANK = Spec(
 )
 
 
+def _rank_tests_nan_grid() -> list[tuple[tuple[float, ...], tuple[float, ...]]]:
+    points = []
+    for n in (6, 25):
+        values = [float(v) for v in _pattern(2 * n)]
+        x, y = values[:n], values[n:]
+        for place in (0, 1, n // 2, n - 1):
+            with_nan = [math.nan if i == place else v for i, v in enumerate(x)]
+            points += [(tuple(with_nan), tuple(y)), (tuple(y), tuple(with_nan))]
+        points.append((tuple(math.nan if i % 3 == 1 else v for i, v in enumerate(x)), tuple(y)))
+    return points
+
+
+def _any_nan(*samples: tuple) -> list[str]:
+    return [POLE] if any(math.isnan(v) for sample in samples for v in sample) else []
+
+
+RANK_TESTS_NAN = Spec(
+    name="rank_tests_nan",
+    description=(
+        "Two samples of the same length with a value that is not a number. It is neither above nor below nor equal to another value, so no rank, no order and no rank statistic exists: the rank correlations, "
+        "Wilcoxon's signed-rank test, the Mann-Whitney test and the Kolmogorov-Smirnov test are all undefined, whatever the place of the value"
+    ),
+    inputs=("x", "y"),
+    outputs=("statistic", "pvalue"),
+    tolerance=1e-12,
+    tolerance_reason="Not used: every point is a pole. The tolerance of the rank tests' other datasets",
+    grid_description=(
+        "two halves of (7919 i) mod 1000 with 6 and with 25 values each, one value of one half replaced by NaN, at the places 0, 1, n / 2 and n - 1, with that half as x and as y; "
+        "and x with NaN at every third place"
+    ),
+    grid=_rank_tests_nan_grid,
+    mpmath_fn=lambda *_: (mpmath.nan, mpmath.nan),
+    scipy_name="scipy.stats.spearmanr",
+    scipy_fn=lambda x, y: _two(st.spearmanr(x, y)),
+    input_tags=_any_nan,
+)
+
+
 # Integrals of a function of one or two variables (roadmap step 4, part 104). The
 # integrand is an input: a code for its formula and its two parameters p and q, so a
 # crate's check evaluates the same formula (crates/integrands). The exact value is the
@@ -27126,7 +27164,7 @@ ALL: tuple[Spec, ...] = (
     RESAMPLE, RESAMPLE_POLY, RESAMPLE_BANDLIMITED, RESAMPLE_LENGTH, CONVOLVE, CORRELATE, FFTCONVOLVE,
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
     LINEAR_SUM_ASSIGNMENT, LINEAR_SUM_ASSIGNMENT_COST, BOXCOX, GAUSSIAN_KDE, GAUSSIAN_KDE_OFFSET, KNN_DENSITY, GAUSSIAN_KDE_2D, KERNEL_DENSITY,
-    BANDWIDTH_RULES, KRUSKAL, FRIEDMANCHISQUARE, NORMALTEST, LOGRANK,
+    BANDWIDTH_RULES, KRUSKAL, FRIEDMANCHISQUARE, NORMALTEST, LOGRANK, RANK_TESTS_NAN,
     QUAD, QUAD_INF, DBLQUAD,
     TRAPEZOID, SIMPSON, TRAPEZOID_FUNCTION, SIMPSON_FUNCTION,
     CUBIC_SPLINE, CUBIC_SPLINE_EXTRAPOLATE, CUBIC_SPLINE_DERIVATIVE, CUBIC_SPLINE_INTEGRAL,
