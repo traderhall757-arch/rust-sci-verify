@@ -2,7 +2,6 @@
 
 import itertools
 import math
-from collections.abc import Callable
 from fractions import Fraction
 
 import mpmath
@@ -25622,82 +25621,29 @@ LINEAR_CONSTRAINT = Spec(
 LOGPDF_MIN = 0.1
 
 
-def _density_specs(
-    name: str,
-    title: str,
-    inputs: tuple[str, ...],
-    grid: Callable[[], list[tuple[float, ...]]],
-    grid_description: str,
-    log_density: Callable[..., mpmath.mpf],
-    scipy_name: str,
-    scipy_dist: Callable[..., object],
-    failing: tuple[int, int],
-    poles: Callable[..., bool] = lambda *_: False,
-) -> tuple[Spec, Spec]:
-    """The Specs `<name>_pdf` and `<name>_logpdf`. `log_density` gives log f, or -inf where the
-    density is 0; `scipy_dist(*parameters)` a frozen SciPy distribution."""
+def _mp_log_density(log_density, *args: mpmath.mpf) -> mpmath.mpf:
+    # The largest exponents, 1e300, need their own digits before the exponential.
+    with mpmath.extraprec(100):
+        return log_density(*args)
 
-    def fails(count: int) -> str:
-        return f" SciPy fails at {count} points" if count else ""
 
-    def log_mp(*args: mpmath.mpf) -> mpmath.mpf:
-        # The largest exponents, 1e300, need their own digits before the exponential.
-        with mpmath.extraprec(100):
-            return log_density(*args)
+def _mp_density(log_density, *args: mpmath.mpf) -> mpmath.mpf:
+    """The density from its logarithm, 0 where that is below -10^6."""
+    with mpmath.extraprec(1200):
+        v = log_density(*args)
+        return mpmath.exp(v) if v > -(10**6) else mpmath.mpf(0)
 
-    def density(*args: mpmath.mpf) -> mpmath.mpf:
-        with mpmath.extraprec(1200):
-            v = log_density(*args)
-            return mpmath.exp(v) if v > -(10**6) else mpmath.mpf(0)
 
-    def log_grid() -> list[tuple[float, ...]]:
-        with mpmath.workdps(30):
-            return [
-                p
-                for p in grid()
-                if not poles(*p)
-                and LOGPDF_MIN <= abs(log_mp(*(mpmath.mpf(v) for v in p))) < mpmath.mpf(2) ** 1024
-            ]
-
-    pdf = Spec(
-        name=f"{name}_pdf",
-        description=f"Density of the {title}",
-        inputs=inputs,
-        tolerance=2e-13,
-        tolerance_reason=(
-            "The density is a factor times e^-t or a power. Rounding the exponent t costs t 2^-53 at "
-            "most, 8.3e-14 at a normal result, and a few more units for the rest (tested with "
-            "log f). A rounded quotient x / scale costs more, but its remainder is exact in double "
-            "arithmetic and puts that back. 2e-13 as for gamma_pdf and expon_pdf. Results below 2.2e-308 are judged "
-            "relative to that number (conventions)." + fails(failing[0])
-        ),
-        grid_description=grid_description,
-        grid=grid,
-        mpmath_fn=density,
-        scipy_name=f"{scipy_name}.pdf",
-        scipy_fn=lambda *p: float(scipy_dist(*p[:-1]).pdf(p[-1])),
-        input_tags=lambda *p: [POLE] if poles(*p) else [],
-    )
-    logpdf = Spec(
-        name=f"{name}_logpdf",
-        description=f"Logarithm of the density of the {title}",
-        inputs=inputs,
-        tolerance=1e-13,
-        tolerance_reason=(
-            "A sum of a few terms that are right to an ulp or two each, and |log f| is at least "
-            f"{LOGPDF_MIN} here, so a careful sum is within about 1e-14. 1e-13 is the usual tolerance."
-            + fails(failing[1])
-        ),
-        grid_description=(
-            f"the grid of {name}_pdf where the density is neither 0 nor infinite and |log f| is "
-            f"from {LOGPDF_MIN} to the largest double"
-        ),
-        grid=log_grid,
-        mpmath_fn=log_mp,
-        scipy_name=f"{scipy_name}.logpdf",
-        scipy_fn=lambda *p: float(scipy_dist(*p[:-1]).logpdf(p[-1])),
-    )
-    return pdf, logpdf
+def _logpdf_grid(points: list[tuple[float, ...]], log_density) -> list[tuple[float, ...]]:
+    """The points where |log f| is from LOGPDF_MIN to the largest double."""
+    with mpmath.workdps(30):
+        return [
+            p
+            for p in points
+            if LOGPDF_MIN
+            <= abs(_mp_log_density(log_density, *(mpmath.mpf(v) for v in p)))
+            < mpmath.mpf(2) ** 1024
+        ]
 
 
 def _root_grid(scale: float, power: float, t: float) -> float:
@@ -25730,19 +25676,62 @@ def _mp_weibull_logpdf(k: mpmath.mpf, scale: mpmath.mpf, x: mpmath.mpf) -> mpmat
     return mpmath.log(k / scale) + (k - 1) * ratio - mpmath.exp(k * ratio)
 
 
-WEIBULL_PDF, WEIBULL_LOGPDF = _density_specs(
-    "weibull",
-    "Weibull distribution (shape k, scale lambda), k / lambda (x / lambda)^(k - 1) e^(-(x / lambda)^k) for x >= 0",
-    ("k", "lambda", "x"),
-    _weibull_pdf_grid,
-    "k in {0.1, 0.5, 1, 1.5, 2, 3.5, 10, 100, 300} x lambda in {2^-500, 1e-3, 1, 20, 2^500} x x = lambda t^(1/k) "
-    "(rounded to a double) for t in {1e-300, 1e-100, 1e-20, 1e-5, 0.1, 0.5, 1, 2, 10, 50, 300, 700, 740, 1000}, kept "
-    "where x is normal and finite, plus x = 0 (tagged pole for k < 1) and x = -lambda",
-    _mp_weibull_logpdf,
-    "scipy.stats.weibull_min",
-    lambda k, scale: st.weibull_min(k, scale=scale),
-    (42, 0),
-    poles=lambda k, _, x: x == 0 and k < 1,
+def _weibull_pdf_tags(k: float, _: float, x: float) -> list[str]:
+    # The density is infinite at 0 for a shape below 1.
+    return [POLE] if x == 0 and k < 1 else []
+
+
+WEIBULL_PDF = Spec(
+    name="weibull_pdf",
+    description=(
+        "Density of the Weibull distribution (shape k, scale lambda), k / lambda (x / "
+        "lambda)^(k - 1) e^(-(x / lambda)^k) for x >= 0"
+    ),
+    inputs=("k", "lambda", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "The density is a factor times e^-t or a power. Rounding the exponent t costs t 2^-53"
+        " at most, 8.3e-14 at a normal result, and a few more units for the rest (tested with"
+        " log f). A rounded quotient x / scale costs more, but its remainder is exact in "
+        "double arithmetic and puts that back. 2e-13 as for gamma_pdf and expon_pdf. Results "
+        "below 2.2e-308 are judged relative to that number (conventions). SciPy fails at 42 "
+        "points"
+    ),
+    grid_description=(
+        "k in {0.1, 0.5, 1, 1.5, 2, 3.5, 10, 100, 300} x lambda in {2^-500, 1e-3, 1, 20, "
+        "2^500} x x = lambda t^(1/k) (rounded to a double) for t in {1e-300, 1e-100, 1e-20, "
+        "1e-5, 0.1, 0.5, 1, 2, 10, 50, 300, 700, 740, 1000}, kept where x is normal and "
+        "finite, plus x = 0 (tagged pole for k < 1) and x = -lambda"
+    ),
+    grid=_weibull_pdf_grid,
+    mpmath_fn=lambda *p: _mp_density(_mp_weibull_logpdf, *p),
+    scipy_name="scipy.stats.weibull_min.pdf",
+    scipy_fn=lambda k, scale, x: float(st.weibull_min(k, scale=scale).pdf(x)),
+    input_tags=_weibull_pdf_tags,
+)
+
+WEIBULL_LOGPDF = Spec(
+    name="weibull_logpdf",
+    description=(
+        "Logarithm of the density of the Weibull distribution (shape k, scale lambda), k / "
+        "lambda (x / lambda)^(k - 1) e^(-(x / lambda)^k) for x >= 0"
+    ),
+    inputs=("k", "lambda", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A sum of a few terms that are right to an ulp or two each, and |log f| is at least "
+        "0.1 here, so a careful sum is within about 1e-14. 1e-13 is the usual tolerance."
+    ),
+    grid_description=(
+        "the grid of weibull_pdf where the density is neither 0 nor infinite and |log f| is "
+        "from 0.1 to the largest double"
+    ),
+    grid=lambda: _logpdf_grid(
+        [p for p in _weibull_pdf_grid() if not _weibull_pdf_tags(*p)], _mp_weibull_logpdf
+    ),
+    mpmath_fn=lambda *p: _mp_log_density(_mp_weibull_logpdf, *p),
+    scipy_name="scipy.stats.weibull_min.logpdf",
+    scipy_fn=lambda k, scale, x: float(st.weibull_min(k, scale=scale).logpdf(x)),
 )
 
 _PARETO_PDF_ALPHA = (0.1, 0.5, 1.0, 2.0, 3.5, 10.0, 100.0, 400.0)
@@ -25763,17 +25752,54 @@ def _mp_pareto_logpdf(alpha: mpmath.mpf, xm: mpmath.mpf, x: mpmath.mpf) -> mpmat
     return mpmath.log(alpha / x) - alpha * mpmath.log(x / xm)
 
 
-PARETO_PDF, PARETO_LOGPDF = _density_specs(
-    "pareto",
-    "Pareto distribution (shape alpha, scale xm), alpha xm^alpha / x^(alpha + 1) for x >= xm",
-    ("alpha", "xm", "x"),
-    _pareto_pdf_grid,
-    "alpha in {0.1, 0.5, 1, 2, 3.5, 10, 100, 400} x xm in {2^-500, 1e-3, 1, 10, 2^500} x x = u xm (rounded to a "
-    "double) for u in {0.5, 1, 1 + 2^-52, 1 + 1e-5, 1.5, 2, 5, 10, 1e3, 1e10, 1e50, 1e100, 1e300}, kept where finite",
-    _mp_pareto_logpdf,
-    "scipy.stats.pareto",
-    lambda alpha, xm: st.pareto(alpha, scale=xm),
-    (4, 87),
+PARETO_PDF = Spec(
+    name="pareto_pdf",
+    description=(
+        "Density of the Pareto distribution (shape alpha, scale xm), alpha xm^alpha / "
+        "x^(alpha + 1) for x >= xm"
+    ),
+    inputs=("alpha", "xm", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "The density is a factor times e^-t or a power. Rounding the exponent t costs t 2^-53"
+        " at most, 8.3e-14 at a normal result, and a few more units for the rest (tested with"
+        " log f). A rounded quotient x / scale costs more, but its remainder is exact in "
+        "double arithmetic and puts that back. 2e-13 as for gamma_pdf and expon_pdf. Results "
+        "below 2.2e-308 are judged relative to that number (conventions). SciPy fails at 4 "
+        "points"
+    ),
+    grid_description=(
+        "alpha in {0.1, 0.5, 1, 2, 3.5, 10, 100, 400} x xm in {2^-500, 1e-3, 1, 10, 2^500} x "
+        "x = u xm (rounded to a double) for u in {0.5, 1, 1 + 2^-52, 1 + 1e-5, 1.5, 2, 5, 10,"
+        " 1e3, 1e10, 1e50, 1e100, 1e300}, kept where finite"
+    ),
+    grid=_pareto_pdf_grid,
+    mpmath_fn=lambda *p: _mp_density(_mp_pareto_logpdf, *p),
+    scipy_name="scipy.stats.pareto.pdf",
+    scipy_fn=lambda alpha, xm, x: float(st.pareto(alpha, scale=xm).pdf(x)),
+)
+
+PARETO_LOGPDF = Spec(
+    name="pareto_logpdf",
+    description=(
+        "Logarithm of the density of the Pareto distribution (shape alpha, scale xm), alpha "
+        "xm^alpha / x^(alpha + 1) for x >= xm"
+    ),
+    inputs=("alpha", "xm", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A sum of a few terms that are right to an ulp or two each, and |log f| is at least "
+        "0.1 here, so a careful sum is within about 1e-14. 1e-13 is the usual tolerance. "
+        "SciPy fails at 87 points"
+    ),
+    grid_description=(
+        "the grid of pareto_pdf where the density is neither 0 nor infinite and |log f| is "
+        "from 0.1 to the largest double"
+    ),
+    grid=lambda: _logpdf_grid(_pareto_pdf_grid(), _mp_pareto_logpdf),
+    mpmath_fn=lambda *p: _mp_log_density(_mp_pareto_logpdf, *p),
+    scipy_name="scipy.stats.pareto.logpdf",
+    scipy_fn=lambda alpha, xm, x: float(st.pareto(alpha, scale=xm).logpdf(x)),
 )
 
 _LOC_SCALE = (
@@ -25802,17 +25828,53 @@ def _mp_gumbel_logpdf(mu: mpmath.mpf, beta: mpmath.mpf, x: mpmath.mpf) -> mpmath
     return -z - mpmath.exp(-z) - mpmath.log(beta)
 
 
-GUMBEL_PDF, GUMBEL_LOGPDF = _density_specs(
-    "gumbel",
-    "Gumbel distribution (location mu, scale beta), e^(-z - e^-z) / beta with z = (x - mu) / beta",
-    ("mu", "beta", "x"),
-    lambda: _loc_scale_grid(_GUMBEL_PDF_Z),
-    f"(mu, beta) in {_LOC_SCALE_DESCRIPTION} x x = mu + beta z (rounded to a double) for z in {{-1000, -20, -7, -6.5, "
-    "-6, -5, -3, -1, -0.25, 0, 0.25, 1, 3, 10, 40, 200, 700, 720, 740, 760, 1000, 1e10}",
-    _mp_gumbel_logpdf,
-    "scipy.stats.gumbel_r",
-    lambda mu, beta: st.gumbel_r(mu, beta),
-    (4, 0),
+GUMBEL_PDF = Spec(
+    name="gumbel_pdf",
+    description=(
+        "Density of the Gumbel distribution (location mu, scale beta), e^(-z - e^-z) / beta "
+        "with z = (x - mu) / beta"
+    ),
+    inputs=("mu", "beta", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "The density is a factor times e^-t or a power. Rounding the exponent t costs t 2^-53"
+        " at most, 8.3e-14 at a normal result, and a few more units for the rest (tested with"
+        " log f). A rounded quotient x / scale costs more, but its remainder is exact in "
+        "double arithmetic and puts that back. 2e-13 as for gamma_pdf and expon_pdf. Results "
+        "below 2.2e-308 are judged relative to that number (conventions). SciPy fails at 4 "
+        "points"
+    ),
+    grid_description=(
+        "(mu, beta) in {(0, 1), (0, 2^-500), (0, 2^500), (-10, 1/4), (100, 8), (1.5, 0.1)} x "
+        "x = mu + beta z (rounded to a double) for z in {-1000, -20, -7, -6.5, -6, -5, -3, "
+        "-1, -0.25, 0, 0.25, 1, 3, 10, 40, 200, 700, 720, 740, 760, 1000, 1e10}"
+    ),
+    grid=lambda: _loc_scale_grid(_GUMBEL_PDF_Z),
+    mpmath_fn=lambda *p: _mp_density(_mp_gumbel_logpdf, *p),
+    scipy_name="scipy.stats.gumbel_r.pdf",
+    scipy_fn=lambda mu, beta, x: float(st.gumbel_r(mu, beta).pdf(x)),
+)
+
+GUMBEL_LOGPDF = Spec(
+    name="gumbel_logpdf",
+    description=(
+        "Logarithm of the density of the Gumbel distribution (location mu, scale beta), e^(-z"
+        " - e^-z) / beta with z = (x - mu) / beta"
+    ),
+    inputs=("mu", "beta", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A sum of a few terms that are right to an ulp or two each, and |log f| is at least "
+        "0.1 here, so a careful sum is within about 1e-14. 1e-13 is the usual tolerance."
+    ),
+    grid_description=(
+        "the grid of gumbel_pdf where the density is neither 0 nor infinite and |log f| is "
+        "from 0.1 to the largest double"
+    ),
+    grid=lambda: _logpdf_grid(_loc_scale_grid(_GUMBEL_PDF_Z), _mp_gumbel_logpdf),
+    mpmath_fn=lambda *p: _mp_log_density(_mp_gumbel_logpdf, *p),
+    scipy_name="scipy.stats.gumbel_r.logpdf",
+    scipy_fn=lambda mu, beta, x: float(st.gumbel_r(mu, beta).logpdf(x)),
 )
 
 _LAPLACE_PDF_Z = (0.0, 2.0**-30, 0.25, 1.0, 3.0, 10.0, 40.0, 200.0, 700.0, 710.0, 740.0, 760.0, 1000.0,
@@ -25824,17 +25886,55 @@ def _mp_laplace_logpdf(mu: mpmath.mpf, b: mpmath.mpf, x: mpmath.mpf) -> mpmath.m
     return -abs(x - mu) / b - mpmath.log(2 * b)
 
 
-LAPLACE_PDF, LAPLACE_LOGPDF = _density_specs(
-    "laplace",
-    "Laplace distribution (location mu, scale b), e^(-|x - mu| / b) / (2 b)",
-    ("mu", "b", "x"),
-    lambda: _loc_scale_grid(tuple(s * z for z in _LAPLACE_PDF_Z for s in (1, -1))),
-    f"(mu, b) in {_LOC_SCALE_DESCRIPTION} x x = mu +- b z (rounded to a double) for z in {{0, 2^-30, 0.25, 1, 3, 10, "
-    "40, 200, 700, 710, 740, 760, 1000, 1e10}",
-    _mp_laplace_logpdf,
-    "scipy.stats.laplace",
-    lambda mu, b: st.laplace(mu, b),
-    (6, 48),
+LAPLACE_PDF = Spec(
+    name="laplace_pdf",
+    description=(
+        "Density of the Laplace distribution (location mu, scale b), e^(-|x - mu| / b) / (2 b)"
+    ),
+    inputs=("mu", "b", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "The density is a factor times e^-t or a power. Rounding the exponent t costs t 2^-53"
+        " at most, 8.3e-14 at a normal result, and a few more units for the rest (tested with"
+        " log f). A rounded quotient x / scale costs more, but its remainder is exact in "
+        "double arithmetic and puts that back. 2e-13 as for gamma_pdf and expon_pdf. Results "
+        "below 2.2e-308 are judged relative to that number (conventions). SciPy fails at 6 "
+        "points"
+    ),
+    grid_description=(
+        "(mu, b) in {(0, 1), (0, 2^-500), (0, 2^500), (-10, 1/4), (100, 8), (1.5, 0.1)} x x ="
+        " mu +- b z (rounded to a double) for z in {0, 2^-30, 0.25, 1, 3, 10, 40, 200, 700, "
+        "710, 740, 760, 1000, 1e10}"
+    ),
+    grid=lambda: _loc_scale_grid(tuple(s * z for z in _LAPLACE_PDF_Z for s in (1, -1))),
+    mpmath_fn=lambda *p: _mp_density(_mp_laplace_logpdf, *p),
+    scipy_name="scipy.stats.laplace.pdf",
+    scipy_fn=lambda mu, b, x: float(st.laplace(mu, b).pdf(x)),
+)
+
+LAPLACE_LOGPDF = Spec(
+    name="laplace_logpdf",
+    description=(
+        "Logarithm of the density of the Laplace distribution (location mu, scale b), e^(-|x "
+        "- mu| / b) / (2 b)"
+    ),
+    inputs=("mu", "b", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A sum of a few terms that are right to an ulp or two each, and |log f| is at least "
+        "0.1 here, so a careful sum is within about 1e-14. 1e-13 is the usual tolerance. "
+        "SciPy fails at 48 points"
+    ),
+    grid_description=(
+        "the grid of laplace_pdf where the density is neither 0 nor infinite and |log f| is "
+        "from 0.1 to the largest double"
+    ),
+    grid=lambda: _logpdf_grid(
+        _loc_scale_grid(tuple(s * z for z in _LAPLACE_PDF_Z for s in (1, -1))), _mp_laplace_logpdf
+    ),
+    mpmath_fn=lambda *p: _mp_log_density(_mp_laplace_logpdf, *p),
+    scipy_name="scipy.stats.laplace.logpdf",
+    scipy_fn=lambda mu, b, x: float(st.laplace(mu, b).logpdf(x)),
 )
 
 _CAUCHY_PDF_Z = (0.0, 2.0**-30, 0.25, 1.0, 3.0, 100.0, 1e5, 1e10, 1e50, 1e100, 1e150, 1e160, 1e300)
@@ -25845,17 +25945,54 @@ def _mp_cauchy_logpdf(mu: mpmath.mpf, b: mpmath.mpf, x: mpmath.mpf) -> mpmath.mp
     return mpmath.log(b / mpmath.pi) - mpmath.log(b**2 + (x - mu) ** 2)
 
 
-CAUCHY_PDF, CAUCHY_LOGPDF = _density_specs(
-    "cauchy",
-    "Cauchy distribution (location mu, scale b), b / (pi (b^2 + (x - mu)^2))",
-    ("mu", "b", "x"),
-    lambda: _loc_scale_grid(tuple(s * z for z in _CAUCHY_PDF_Z for s in (1, -1))),
-    f"(mu, b) in {_LOC_SCALE_DESCRIPTION} x x = mu +- b z (rounded to a double) for z in {{0, 2^-30, 0.25, 1, 3, 100, "
-    "1e5, 1e10, 1e50, 1e100, 1e150, 1e160, 1e300}, kept where finite",
-    _mp_cauchy_logpdf,
-    "scipy.stats.cauchy",
-    lambda mu, b: st.cauchy(mu, b),
-    (6, 0),
+CAUCHY_PDF = Spec(
+    name="cauchy_pdf",
+    description=(
+        "Density of the Cauchy distribution (location mu, scale b), b / (pi (b^2 + (x - mu)^2))"
+    ),
+    inputs=("mu", "b", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "The density is a factor times e^-t or a power. Rounding the exponent t costs t 2^-53"
+        " at most, 8.3e-14 at a normal result, and a few more units for the rest (tested with"
+        " log f). A rounded quotient x / scale costs more, but its remainder is exact in "
+        "double arithmetic and puts that back. 2e-13 as for gamma_pdf and expon_pdf. Results "
+        "below 2.2e-308 are judged relative to that number (conventions). SciPy fails at 6 "
+        "points"
+    ),
+    grid_description=(
+        "(mu, b) in {(0, 1), (0, 2^-500), (0, 2^500), (-10, 1/4), (100, 8), (1.5, 0.1)} x x ="
+        " mu +- b z (rounded to a double) for z in {0, 2^-30, 0.25, 1, 3, 100, 1e5, 1e10, "
+        "1e50, 1e100, 1e150, 1e160, 1e300}, kept where finite"
+    ),
+    grid=lambda: _loc_scale_grid(tuple(s * z for z in _CAUCHY_PDF_Z for s in (1, -1))),
+    mpmath_fn=lambda *p: _mp_density(_mp_cauchy_logpdf, *p),
+    scipy_name="scipy.stats.cauchy.pdf",
+    scipy_fn=lambda mu, b, x: float(st.cauchy(mu, b).pdf(x)),
+)
+
+CAUCHY_LOGPDF = Spec(
+    name="cauchy_logpdf",
+    description=(
+        "Logarithm of the density of the Cauchy distribution (location mu, scale b), b / (pi "
+        "(b^2 + (x - mu)^2))"
+    ),
+    inputs=("mu", "b", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A sum of a few terms that are right to an ulp or two each, and |log f| is at least "
+        "0.1 here, so a careful sum is within about 1e-14. 1e-13 is the usual tolerance."
+    ),
+    grid_description=(
+        "the grid of cauchy_pdf where the density is neither 0 nor infinite and |log f| is "
+        "from 0.1 to the largest double"
+    ),
+    grid=lambda: _logpdf_grid(
+        _loc_scale_grid(tuple(s * z for z in _CAUCHY_PDF_Z for s in (1, -1))), _mp_cauchy_logpdf
+    ),
+    mpmath_fn=lambda *p: _mp_log_density(_mp_cauchy_logpdf, *p),
+    scipy_name="scipy.stats.cauchy.logpdf",
+    scipy_fn=lambda mu, b, x: float(st.cauchy(mu, b).logpdf(x)),
 )
 
 _LEVY_PDF_T = (-1.0, 0.0, 1e-300, 1e-10, 1e-4, 6.7e-4, 7e-4, 7.2e-4, 1e-3, 0.01, 0.1, 1 / 3, 1.0, 5.0,
@@ -25870,17 +26007,55 @@ def _mp_levy_logpdf(mu: mpmath.mpf, c: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
     return mpmath.log(c / (2 * mpmath.pi)) / 2 - 3 * mpmath.log(d) / 2 - c / (2 * d)
 
 
-LEVY_PDF, LEVY_LOGPDF = _density_specs(
-    "levy",
-    "Levy distribution (location mu, scale c), sqrt(c / (2 pi)) e^(-c / (2 d)) / d^(3/2) with d = x - mu > 0",
-    ("mu", "c", "x"),
-    lambda: _loc_scale_grid(_LEVY_PDF_T),
-    f"(mu, c) in {_LOC_SCALE_DESCRIPTION} x x = mu + c t (rounded to a double) for t in {{-1, 0, 1e-300, 1e-10, 1e-4, "
-    "6.7e-4, 7e-4, 7.2e-4, 1e-3, 0.01, 0.1, 1/3, 1, 5, 100, 1e5, 1e10, 1e50, 1e100, 1e200, 1e300}, kept where finite",
-    _mp_levy_logpdf,
-    "scipy.stats.levy",
-    lambda mu, c: st.levy(mu, c),
-    (7, 25),
+LEVY_PDF = Spec(
+    name="levy_pdf",
+    description=(
+        "Density of the Levy distribution (location mu, scale c), sqrt(c / (2 pi)) e^(-c / (2"
+        " d)) / d^(3/2) with d = x - mu > 0"
+    ),
+    inputs=("mu", "c", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "The density is a factor times e^-t or a power. Rounding the exponent t costs t 2^-53"
+        " at most, 8.3e-14 at a normal result, and a few more units for the rest (tested with"
+        " log f). A rounded quotient x / scale costs more, but its remainder is exact in "
+        "double arithmetic and puts that back. 2e-13 as for gamma_pdf and expon_pdf. Results "
+        "below 2.2e-308 are judged relative to that number (conventions). SciPy fails at 7 "
+        "points"
+    ),
+    grid_description=(
+        "(mu, c) in {(0, 1), (0, 2^-500), (0, 2^500), (-10, 1/4), (100, 8), (1.5, 0.1)} x x ="
+        " mu + c t (rounded to a double) for t in {-1, 0, 1e-300, 1e-10, 1e-4, 6.7e-4, 7e-4, "
+        "7.2e-4, 1e-3, 0.01, 0.1, 1/3, 1, 5, 100, 1e5, 1e10, 1e50, 1e100, 1e200, 1e300}, kept"
+        " where finite"
+    ),
+    grid=lambda: _loc_scale_grid(_LEVY_PDF_T),
+    mpmath_fn=lambda *p: _mp_density(_mp_levy_logpdf, *p),
+    scipy_name="scipy.stats.levy.pdf",
+    scipy_fn=lambda mu, c, x: float(st.levy(mu, c).pdf(x)),
+)
+
+LEVY_LOGPDF = Spec(
+    name="levy_logpdf",
+    description=(
+        "Logarithm of the density of the Levy distribution (location mu, scale c), sqrt(c / "
+        "(2 pi)) e^(-c / (2 d)) / d^(3/2) with d = x - mu > 0"
+    ),
+    inputs=("mu", "c", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A sum of a few terms that are right to an ulp or two each, and |log f| is at least "
+        "0.1 here, so a careful sum is within about 1e-14. 1e-13 is the usual tolerance. "
+        "SciPy fails at 25 points"
+    ),
+    grid_description=(
+        "the grid of levy_pdf where the density is neither 0 nor infinite and |log f| is from"
+        " 0.1 to the largest double"
+    ),
+    grid=lambda: _logpdf_grid(_loc_scale_grid(_LEVY_PDF_T), _mp_levy_logpdf),
+    mpmath_fn=lambda *p: _mp_log_density(_mp_levy_logpdf, *p),
+    scipy_name="scipy.stats.levy.logpdf",
+    scipy_fn=lambda mu, c, x: float(st.levy(mu, c).logpdf(x)),
 )
 
 _TRIANG_PDF_T = (0.0, 2.0**-60, 1e-10, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 1 - 2.0**-30, 1.0, 1.5)
@@ -25908,18 +26083,53 @@ def _mp_triang_logpdf(a, b, c, x) -> mpmath.mpf:
     return height + mpmath.log((x - a) / (c - a) if x < c else (b - x) / (b - c))
 
 
-TRIANG_PDF, TRIANG_LOGPDF = _density_specs(
-    "triang",
-    "triangular distribution on [a, b] with the mode c: a height of 2 / (b - a) at c and straight lines to 0 at a and b",
-    ("a", "b", "c", "x"),
-    _triang_pdf_grid,
-    "(a, b, c) in {(0, 1, 1/2), (0, 1, 0), (0, 1, 1), (0, 3, 1), (100, 104, 100), (-10, -6, -6), (-1, 2, 0.1), (0, "
-    "1e6, 1e-6), (0, 2^-600, 2^-602), (0, 2^600, 2^599)} x x = c and a + (b - a) t (rounded to a double) for t in {0, "
-    "2^-60, 1e-10, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 1 - 2^-30, 1, 1.5}",
-    _mp_triang_logpdf,
-    "scipy.stats.triang",
-    lambda a, b, c: st.triang((c - a) / (b - a), a, b - a),
-    (0, 0),
+TRIANG_PDF = Spec(
+    name="triang_pdf",
+    description=(
+        "Density of the triangular distribution on [a, b] with the mode c: a height of 2 / (b"
+        " - a) at c and straight lines to 0 at a and b"
+    ),
+    inputs=("a", "b", "c", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "The density is a factor times e^-t or a power. Rounding the exponent t costs t 2^-53"
+        " at most, 8.3e-14 at a normal result, and a few more units for the rest (tested with"
+        " log f). A rounded quotient x / scale costs more, but its remainder is exact in "
+        "double arithmetic and puts that back. 2e-13 as for gamma_pdf and expon_pdf. Results "
+        "below 2.2e-308 are judged relative to that number (conventions)."
+    ),
+    grid_description=(
+        "(a, b, c) in {(0, 1, 1/2), (0, 1, 0), (0, 1, 1), (0, 3, 1), (100, 104, 100), (-10, "
+        "-6, -6), (-1, 2, 0.1), (0, 1e6, 1e-6), (0, 2^-600, 2^-602), (0, 2^600, 2^599)} x x ="
+        " c and a + (b - a) t (rounded to a double) for t in {0, 2^-60, 1e-10, 0.01, 0.1, "
+        "0.25, 0.5, 0.75, 0.9, 1 - 2^-30, 1, 1.5}"
+    ),
+    grid=_triang_pdf_grid,
+    mpmath_fn=lambda *p: _mp_density(_mp_triang_logpdf, *p),
+    scipy_name="scipy.stats.triang.pdf",
+    scipy_fn=lambda a, b, c, x: float(st.triang((c - a) / (b - a), a, b - a).pdf(x)),
+)
+
+TRIANG_LOGPDF = Spec(
+    name="triang_logpdf",
+    description=(
+        "Logarithm of the density of the triangular distribution on [a, b] with the mode c: a"
+        " height of 2 / (b - a) at c and straight lines to 0 at a and b"
+    ),
+    inputs=("a", "b", "c", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A sum of a few terms that are right to an ulp or two each, and |log f| is at least "
+        "0.1 here, so a careful sum is within about 1e-14. 1e-13 is the usual tolerance."
+    ),
+    grid_description=(
+        "the grid of triang_pdf where the density is neither 0 nor infinite and |log f| is "
+        "from 0.1 to the largest double"
+    ),
+    grid=lambda: _logpdf_grid(_triang_pdf_grid(), _mp_triang_logpdf),
+    mpmath_fn=lambda *p: _mp_log_density(_mp_triang_logpdf, *p),
+    scipy_name="scipy.stats.triang.logpdf",
+    scipy_fn=lambda a, b, c, x: float(st.triang((c - a) / (b - a), a, b - a).logpdf(x)),
 )
 
 _UNIFORM_PDF_PARAMETERS = (
@@ -25940,17 +26150,47 @@ def _mp_uniform_logpdf(a: mpmath.mpf, b: mpmath.mpf, x: mpmath.mpf) -> mpmath.mp
     return -mpmath.log(b - a) if a <= x <= b else -mpmath.inf
 
 
-UNIFORM_PDF, UNIFORM_LOGPDF = _density_specs(
-    "uniform",
-    "uniform distribution on [a, b], 1 / (b - a)",
-    ("a", "b", "x"),
-    _uniform_pdf_grid,
-    "(a, b) in {(0, 1), (-1, 2), (0, 1e-5), (100, 104), (-0.3, 0.7), (1, 1 + 2^-40), (0, 2^-1000), (0, 2^1000), "
-    "(-1e308, 1e308)} x x = a, b, the middle and one place above b",
-    _mp_uniform_logpdf,
-    "scipy.stats.uniform",
-    lambda a, b: st.uniform(a, b - a),
-    (4, 3),
+UNIFORM_PDF = Spec(
+    name="uniform_pdf",
+    description="Density of the uniform distribution on [a, b], 1 / (b - a)",
+    inputs=("a", "b", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "The density is a factor times e^-t or a power. Rounding the exponent t costs t 2^-53"
+        " at most, 8.3e-14 at a normal result, and a few more units for the rest (tested with"
+        " log f). A rounded quotient x / scale costs more, but its remainder is exact in "
+        "double arithmetic and puts that back. 2e-13 as for gamma_pdf and expon_pdf. Results "
+        "below 2.2e-308 are judged relative to that number (conventions). SciPy fails at 4 "
+        "points"
+    ),
+    grid_description=(
+        "(a, b) in {(0, 1), (-1, 2), (0, 1e-5), (100, 104), (-0.3, 0.7), (1, 1 + 2^-40), (0, "
+        "2^-1000), (0, 2^1000), (-1e308, 1e308)} x x = a, b, the middle and one place above b"
+    ),
+    grid=_uniform_pdf_grid,
+    mpmath_fn=lambda *p: _mp_density(_mp_uniform_logpdf, *p),
+    scipy_name="scipy.stats.uniform.pdf",
+    scipy_fn=lambda a, b, x: float(st.uniform(a, b - a).pdf(x)),
+)
+
+UNIFORM_LOGPDF = Spec(
+    name="uniform_logpdf",
+    description=("Logarithm of the density of the uniform distribution on [a, b], 1 / (b - a)"),
+    inputs=("a", "b", "x"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A sum of a few terms that are right to an ulp or two each, and |log f| is at least "
+        "0.1 here, so a careful sum is within about 1e-14. 1e-13 is the usual tolerance. "
+        "SciPy fails at 3 points"
+    ),
+    grid_description=(
+        "the grid of uniform_pdf where the density is neither 0 nor infinite and |log f| is "
+        "from 0.1 to the largest double"
+    ),
+    grid=lambda: _logpdf_grid(_uniform_pdf_grid(), _mp_uniform_logpdf),
+    mpmath_fn=lambda *p: _mp_log_density(_mp_uniform_logpdf, *p),
+    scipy_name="scipy.stats.uniform.logpdf",
+    scipy_fn=lambda a, b, x: float(st.uniform(a, b - a).logpdf(x)),
 )
 
 _DIRICHLET_COV_ALPHA = (
