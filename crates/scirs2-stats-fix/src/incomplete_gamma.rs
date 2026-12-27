@@ -4,11 +4,11 @@ use scirs2_core::numeric::gammainc::{
     ln_gamma_prefix, regularized_gamma, standard_density, standard_quantile,
 };
 
-/// Whether `z` is so small that `z^(a - 1)` is far below the smallest double. scirs2-core
+/// Whether `z >= 0` is so small that `z^(a - 1)` is far below the smallest double. scirs2-core
 /// takes the logarithm of `z / a` for these shapes, whose conversion to an integer overflows at 0.
 #[rustfmt::skip]
 fn vanishes(a: f64, z: f64) -> bool {
-    a >= 10.0 && z > 0.0 && z / a == 0.0
+    a >= 10.0 && z / a == 0.0
 }
 
 /// The density of the gamma distribution with shape `a` and scale 1 at `z`.
@@ -45,14 +45,14 @@ pub(crate) fn quantile(a: f64, p: f64, q: f64) -> f64 {
     let mut z = standard_quantile(a, p, q);
     let target = p.min(q);
     // Below the smallest normal number the quantile comes from a formula in logarithms.
-    if !(target > 0.0 && target < SMALL && z.is_normal()) {
+    if !(target <= SMALL && z.is_normal()) {
         return z;
     }
     // Quadratic convergence from three or more digits: two steps are enough.
     for _ in 0..2 {
         // The tail over z^a e^-z / Gamma(a), which is the inverse of the derivative of its
         // logarithm by ln z.
-        let ratio = if p < q {
+        let ratio = if p <= q {
             lower_ratio(a, z)
         } else {
             -upper_ratio(a, z)
@@ -67,7 +67,7 @@ pub(crate) fn quantile(a: f64, p: f64, q: f64) -> f64 {
 #[rustfmt::skip]
 fn lower_ratio(a: f64, z: f64) -> f64 {
     let (mut term, mut sum, mut n) = (1.0 / a, 0.0, a);
-    while term > 1e-17 * sum {
+    while term >= 1e-17 * sum {
         sum += term;
         n += 1.0;
         term *= z / n;

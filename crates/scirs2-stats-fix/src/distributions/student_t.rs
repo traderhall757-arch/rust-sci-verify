@@ -198,10 +198,6 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
             None => return F::nan(),
         };
 
-        if x_f64.is_nan() || df_f64.is_nan() {
-            return F::nan();
-        }
-
         // The density vanishes in the tails.
         if x_f64.is_infinite() {
             return F::zero();
@@ -278,7 +274,7 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
 /// The density of Student's t with `df > 0` degrees of freedom at `t`,
 /// `Gamma(a + 1/2) / (Gamma(a) sqrt(2 a pi)) (1 + t^2 / df)^-(a + 1/2)` with `a = df / 2`.
 ///
-/// The ratio of the gamma functions comes from [`gamma_ratio`], after raising `a` to 15 or more with
+/// The ratio of the gamma functions comes from [`gamma_ratio`], after raising `a` above 15 with
 /// `Gamma(a + 1) = a Gamma(a)`, and not from the difference of two logarithms, which loses more digits
 /// the larger `df` is. The exponent multiplies the rounding errors of `t^2`, `t^2 / df` and `df + 1`, so
 /// they are put back.
@@ -286,14 +282,14 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
 fn density(t: f64, df: f64) -> f64 {
     let df = df.min(NORMAL_DF);
     let (mut a, mut ratio) = (0.5 * df, 1.0);
-    while a < 15.0 {
+    while a <= 15.0 {
         ratio *= a / (a + 0.5);
         a += 1.0;
     }
     let factor = ratio * gamma_ratio(a) * ((a - 0.25) / df).sqrt() * FRAC_1_PI.sqrt();
 
     let square = t * t;
-    let (log, log_error) = if square < 1e300 {
+    let (log, log_error) = if square <= 1e300 {
         let u = square / df;
         let error = ((-u).mul_add(df, square) + t.mul_add(t, -square)) / df;
         (u.ln_1p(), error / (1.0 + u))

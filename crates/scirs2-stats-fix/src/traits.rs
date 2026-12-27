@@ -73,7 +73,7 @@ pub trait ContinuousDistribution<F: Float> {
             return Ok(high);
         }
         let beyond = F::one() - q;
-        if beyond < q {
+        if beyond <= q {
             Ok(first_where(|x| self.upper_tail(x) <= beyond, low, high))
         } else {
             Ok(first_where(|x| self.cdf(x) >= q, low, high))
@@ -123,7 +123,7 @@ pub trait ContinuousCDF<F: Float>: ContinuousDistribution<F> {
             ));
         }
         let rest = F::one() - q;
-        if !(q > F::zero() && q < rest) {
+        if !(q > F::zero() && q <= rest) {
             return self.ppf(rest);
         }
         let (low, high) = self.support();
@@ -150,7 +150,7 @@ fn first_where<F: Float>(reached: impl Fn(F) -> bool, low: F, high: F) -> F {
         below = -two;
         while below.is_finite() && reached(below) {
             above = below;
-            below = below + below;
+            below = two * below;
         }
         if below.is_infinite() {
             below = F::min_value();
@@ -165,7 +165,7 @@ fn first_where<F: Float>(reached: impl Fn(F) -> bool, low: F, high: F) -> F {
         above = two;
         while above.is_finite() && !reached(above) {
             below = below.max(above);
-            above = above + above;
+            above = two * above;
         }
         if above.is_infinite() {
             above = F::max_value();
@@ -174,7 +174,7 @@ fn first_where<F: Float>(reached: impl Fn(F) -> bool, low: F, high: F) -> F {
             }
         }
     }
-    if below < F::zero() && above > F::zero() {
+    if below <= F::zero() && above >= F::zero() {
         if reached(F::zero()) {
             above = F::zero();
         } else {
@@ -200,7 +200,7 @@ fn first_where<F: Float>(reached: impl Fn(F) -> bool, low: F, high: F) -> F {
 fn between<F: Float>(low: F, high: F) -> F {
     let two = F::one() + F::one();
     let (near, far) = (low.abs().min(high.abs()), low.abs().max(high.abs()));
-    if far / two / two > near {
+    if far / two / two >= near {
         let smallest = F::min_positive_value() * F::epsilon();
         let mean = near.max(smallest).sqrt() * far.sqrt();
         if high > F::zero() {
