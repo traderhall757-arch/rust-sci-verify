@@ -472,6 +472,14 @@ mod elsewhere {
         let weighted = |x: &[f64], w: &[f64], kernel| {
             KernelDensityEstimate::with_weights(x, w, kernel).expect("weights")
         };
+        let kde = |x, y| {
+            KDE2D::with_bandwidths(&[x], &[y], 2.0, 4.0, Kernel::Epanechnikov).expect("bandwidths")
+        };
+        // u = 3 / 4 in both directions, far from 0.
+        close(
+            kde(30.0, -50.0).evaluate(31.5, -47.0),
+            0.1640625 * 0.08203125,
+        );
         // Whole weights count the values.
         let (x, w) = ([0.0, 1.0, 2.0, 3.0, 100.0], [1.0, 3.0, 0.0, 2.0, 1.0]);
         for kernel in [Kernel::Gaussian, Kernel::Epanechnikov] {
@@ -484,6 +492,9 @@ mod elsewhere {
                 close(kde.evaluate(place), counted.evaluate(place));
             }
             assert_eq!(weighted(&x, &[0.0; 5], kernel).evaluate(1.0), 0.0);
+            // The same in another unit.
+            let kde_32 = weighted(&x.map(|v| 32.0 * v), &w, kernel);
+            close(32.0 * kde_32.evaluate(22.5), kde.evaluate(0.703125));
         }
         assert!(KernelDensityEstimate::with_weights(&x, &w[1..], Kernel::Gaussian).is_err());
         let negative = [1.0, -1.0, 1.0, 1.0, 1.0];
@@ -626,6 +637,10 @@ mod elsewhere {
         let want = 6.563739431102755e+18;
         assert!((got[0] / want - 1.0).abs() < 1e-12, "{:e}", got[0]);
         assert_eq!(got[1], 0.0);
+        // The mean over the points, not the sum.
+        let twice = Array2::zeros((2, 40));
+        let got = estimator(BandwidthMethod::Fixed, 1e-9, &twice, &at).expect("densities");
+        assert!((got[0] / want - 1.0).abs() < 1e-12, "{:e}", got[0]);
         let far = Array2::from_elem((1, 40), 1e200);
         let got = estimator(BandwidthMethod::Fixed, 1.0, &x, &far).expect("densities");
         assert_eq!(got.sum_axis(Axis(0))[()], 0.0);
