@@ -109,8 +109,8 @@
 //! scale of each dataset's header, is at most 1e-15, for `hilbert`,
 //! `minimum_phase` and `RootMUSIC` 2e-15 and for `bessel` 2e-14. CI
 //! keeps each below its bound in `crates/check-scirs2-signal/src/fix.rs`. Off the
-//! grid: findings 091, 092, 099, 114, 123, 124, 125, 127, 146, 248 to 256, 258 to 260 and 321 to 331, "Fix". The patch also
-//! changes `sysid::estimate_frequency_response` (finding 254), the frequencies of the five
+//! grid: findings 091, 092, 099, 114, 123, 124, 125, 127, 146, 248 to 256, 258 to 260 and 321 to 332, "Fix". The patch also
+//! changes `sysid::estimate_frequency_response` (finding 254), the frequencies of the three
 //! Wigner-Ville distributions in `time_frequency` (finding 257), `cqt::inverse_constant_q_transform`
 //! (finding 091), the Kaiser-Bessel derived window of `window::applications::filter_design` (finding 253),
 //! `get_window_simd_ultra` (finding 254), `TransferFunction::to_zpk` (finding 324), `root_locus` and the Pisarenko method (finding 325),

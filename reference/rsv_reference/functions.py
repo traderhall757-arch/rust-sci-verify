@@ -17912,6 +17912,202 @@ SQUEEZED_TRANSFORM = Spec(
 )
 
 
+# Cohen's class and the Choi-Williams distribution (part 150, finding 332): L. Cohen, Proc. IEEE 77 (1989), 941-981, and
+# H. I. Choi and W. J. Williams, IEEE Trans. ASSP 37 (1989), 862-871, with frequency shifts in radians per sample and
+# lags in samples (owner, 2026-12-28, question 29).
+
+
+def _lag_products(z: list, m: int) -> list:
+    """z_(u+m) conj(z_(u-m)) for the times u = m, .., n - 1 - m at which both samples exist."""
+    return [z[u + m] * z[u - m].conjugate() for u in range(m, len(z) - m)]
+
+
+def _distribution(z: list, nf: int, smoothed, turn) -> list:
+    """sum_m c_t(m) exp(-2 pi i m f / nf) for every time t and bin f, with c_t(m) = smoothed(m)[t] and
+    c_t(-m) = conj(c_t(m)), where smoothed(m) is a dict without the times at which c is 0."""
+    rows = [[0] * nf for _ in z]
+    for m in range(min((len(z) - 1) // 2, nf // 2 - 1) + 1):
+        turns = [turn(-m * f % nf, nf) for f in range(nf)]
+        for t, c in smoothed(m).items():
+            for f in range(nf):
+                rows[t][f] += (c * turns[f]).real * (2 if m else 1)
+    return [v for row in rows for v in row]
+
+
+def _choi_williams(z: list, sigma, nf: int, exp, turn) -> list:
+    n = len(z)
+
+    def smoothed(m: int) -> dict:
+        r = _lag_products(z, m)
+        # exp(-(t - u)^2 sigma / (4 lag^2)) with the lag 2 m; the lag 0 is not smoothed.
+        w = [exp(-j * j * sigma / (16 * m * m)) if m else int(j == 0) for j in range(len(r))]
+        out = {}
+        for t in range(m, n - m):
+            near = [w[abs(t - m - k)] for k in range(len(r))]
+            out[t] = sum(a * b for a, b in zip(near, r, strict=True)) / sum(near)
+        return out
+
+    return _distribution(z, nf, smoothed, turn)
+
+
+def _mp_choi_williams(x: list, sigma, nfreq):
+    turn = lambda k, n: mpmath.expjpi(mpmath.mpf(2 * k) / n)
+    return _choi_williams(_mp_hilbert(x), sigma, int(nfreq), mpmath.exp, turn)
+
+
+def _np_turn(k: int, n: int) -> complex:
+    return complex(np.exp(2j * math.pi * k / n))
+
+
+def _np_analytic(x) -> list[complex]:
+    return [complex(v) for v in _sc_hilbert(list(x))]
+
+
+def _sc_choi_williams(x: list[float], sigma: float, nfreq: float):
+    return _choi_williams(_np_analytic(x), sigma, int(nfreq), math.exp, _np_turn)
+
+
+def _distribution_scales(x, nfreq: float):
+    largest = max(abs(v) for v in _np_analytic(x)) ** 2
+    lags = 2 * min((len(x) - 1) // 2, int(nfreq) // 2 - 1) + 1
+    return {"y": [lags * largest] * (len(x) * int(nfreq))}
+
+
+def _distribution_signals() -> list[tuple[tuple[float, ...], float]]:
+    """(x, number of frequency bins)"""
+    tones = tuple(
+        math.cos(2 * math.pi * 0.16 * k + 0.3) + math.cos(2 * math.pi * 0.34 * k) for k in range(32)
+    )
+    whole = tuple(float((7919 * k) % 19 - 9) for k in range(15))
+    return [
+        ((1.0, 3.0), 2.0),
+        (_uneven(9), 8.0),
+        (_uneven(12), 16.0),
+        (whole, 32.0),
+        (_uneven(17), 32.0),
+        (tones, 32.0),
+    ]
+
+
+CHOI_WILLIAMS = Spec(
+    name="choi_williams",
+    description=(
+        "Choi-Williams distribution of a real signal x of n samples: C(t, f) = sum_m c_t(m) exp(-2 pi i m f / nfreq) for the "
+        "times t = 0, .., n - 1 and the bins f = 0, .., nfreq - 1 (f / (2 nfreq) cycles per sample), listed time by time. With z the "
+        "analytic signal of the dataset hilbert, c_t(m) is the mean of z_(u+m) conj(z_(u-m)) over the times u = m, .., n - 1 - m "
+        "with the weights exp(-(t - u)^2 sigma / (4 tau^2)) and tau = 2 m the lag in samples, for the m from 0 to min(t, n - 1 - "
+        "t, nfreq / 2 - 1), and c_t(-m) = conj(c_t(m)). The weights are the inverse Fourier transform of the kernel exp(-xi^2 tau^2 / "
+        "sigma), xi in radians per sample (Choi and Williams, IEEE Trans. ASSP 37 (1989), 862-871), up to the factor that makes them "
+        "add up to 1. SciPy has no such function, so its column is the definition on scipy.signal.hilbert(x)"
+    ),
+    inputs=("x", "sigma", "nfreq"),
+    outputs=("y",),
+    scale_formulas=(("y", "(2 M + 1) max |z|^2 with M the largest m"),),
+    scale_fn=lambda x, sigma, nfreq: _distribution_scales(x, nfreq),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): the double evaluation is within 2^-51 max(|r|, s) on the grid (tested), so "
+        "1e-13 leaves a margin of more than 200"
+    ),
+    grid_description=(
+        "x = (1, 3), decimals ((7919 k^2 + 41 k) mod 997 - 500) / 1000 of 9, 12 and 17 samples, whole numbers ((7919 k) mod 19) - 9 of "
+        "15, and the two tones cos(0.32 pi k + 0.3) + cos(0.68 pi k) of 32, with 2 to 32 bins; sigma = 0.1, 1, 20 and 1000"
+    ),
+    grid=lambda: [
+        (x, sigma, nfreq)
+        for x, nfreq in _distribution_signals()
+        for sigma in (0.1, 1.0, 20.0, 1000.0)
+    ],
+    mpmath_fn=_mp_choi_williams,
+    scipy_name="the definition on scipy.signal.hilbert(x)",
+    scipy_fn=_sc_choi_williams,
+)
+
+
+# The kernels of the dataset cohens_class by number: Wigner-Ville, Born-Jordan and Choi-Williams with sigma = 1.
+_COHEN_KERNELS = (
+    lambda xi, tau, sin, exp: 1,
+    lambda xi, tau, sin, exp: sin(xi * tau / 2) / (xi * tau / 2) if xi * tau else 1,
+    lambda xi, tau, sin, exp: exp(-((xi * tau) ** 2)),
+)
+
+
+def _cohen_grid_size(n: int) -> int:
+    return 8 << (n - 1).bit_length()
+
+
+def _mp_cohens_class(x: list, kernel, nfreq):
+    n, size = len(x), _cohen_grid_size(len(x))
+    z, phi = _mp_hilbert(x), _COHEN_KERNELS[int(kernel)]
+    cosines = [mpmath.cospi(mpmath.mpf(2 * k) / size) for k in range(size)]
+
+    def smoothed(m: int) -> dict:
+        # The kernel in time. It is even in xi, so only cosines are left.
+        values = [
+            phi(2 * mpmath.pi * k / size, 2 * m, mpmath.sin, mpmath.exp)
+            for k in range(size // 2 + 1)
+        ]
+        w = [
+            (
+                values[0]
+                + values[-1] * (-1) ** j
+                + 2 * mpmath.fsum(values[k] * cosines[k * j % size] for k in range(1, size // 2))
+            )
+            / size
+            for j in range(n)
+        ]
+        r = list(enumerate(_lag_products(z, m), start=m))
+        return {t: mpmath.fsum(w[abs(t - u)] * v for u, v in r) for t in range(n)}
+
+    turn = lambda k, n: mpmath.expjpi(mpmath.mpf(2 * k) / n)
+    return _distribution(z, int(nfreq), smoothed, turn)
+
+
+def _sc_cohens_class(x: list[float], kernel: float, nfreq: float):
+    n, size = len(x), _cohen_grid_size(len(x))
+    z, phi = _np_analytic(x), _COHEN_KERNELS[int(kernel)]
+    shifts = [2 * math.pi * min(k, size - k) / size for k in range(size)]
+
+    def smoothed(m: int) -> dict:
+        r = [0.0] * m + _lag_products(z, m)
+        values = np.array([phi(xi, 2 * m, math.sin, math.exp) for xi in shifts])
+        c = np.fft.ifft(np.fft.fft(r, size) * values)
+        return {t: complex(c[t]) for t in range(n)}
+
+    return _distribution(z, int(nfreq), smoothed, _np_turn)
+
+
+COHENS_CLASS = Spec(
+    name="cohens_class",
+    description=(
+        "Distribution of Cohen's class of a real signal x of n samples for a kernel phi(xi, tau): C(t, f) = sum_m c_t(m) "
+        "exp(-2 pi i m f / nfreq), listed as in the dataset choi_williams, with m from 0 to min((n - 1) // 2, nfreq / 2 - 1) and c_t(-m) = "
+        "conj(c_t(m)). With z the analytic signal of the dataset hilbert, 0 beyond its ends, A_m(xi) = sum_u z_(u+m) conj(z_(u-m)) "
+        "exp(-i xi u) is its ambiguity function, and c_t(m) = (1 / N) sum_xi phi(xi, 2 m) A_m(xi) exp(i xi t) over xi = 2 pi k / N, "
+        "-N / 2 < k <= N / 2, with N 8 times the smallest power of two from n up: L. Cohen, Proc. IEEE 77 (1989), 941-981, with xi in "
+        "radians per sample, the lag 2 m in samples and the integral over xi as a sum. kernel: 0 is 1 (Wigner-Ville), 1 is sin(xi tau / 2) / (xi tau "
+        "/ 2) (Born-Jordan), 2 is exp(-xi^2 tau^2) (Choi-Williams with sigma = 1). mpmath route: the kernel's transform and a "
+        "sum over u. SciPy has no such function, so its column is the definition on NumPy's transforms"
+    ),
+    inputs=("x", "kernel", "nfreq"),
+    outputs=("y",),
+    scale_formulas=(("y", "(2 M + 1) max |z|^2 with M the largest m"),),
+    scale_fn=lambda x, kernel, nfreq: _distribution_scales(x, nfreq),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): the double evaluation is within 2^-51 max(|r|, s) on the grid (tested), so "
+        "1e-13 leaves a margin of more than 200"
+    ),
+    grid_description="The signals and numbers of bins of the dataset choi_williams, with the three kernels",
+    grid=lambda: [
+        (x, kernel, nfreq) for x, nfreq in _distribution_signals() for kernel in (0.0, 1.0, 2.0)
+    ],
+    mpmath_fn=_mp_cohens_class,
+    scipy_name="numpy.fft.ifft of the ambiguity function times the kernel",
+    scipy_fn=_sc_cohens_class,
+)
+
+
 # Root-MUSIC (part 150, finding 329): A. J. Barabell, Proc. IEEE ICASSP 1983, 336-339. For a uniform
 # line of m sensors with the steering vector a_k = exp(-2 pi i d k sin(theta)), k = 0 .. m - 1.
 
@@ -28356,7 +28552,7 @@ ALL: tuple[Spec, ...] = (
     GAMMALN, LOGGAMMA_COMPLEX, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA, POLYGAMMA_NEGATIVE,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, KAISER_BESSEL_DERIVED, HANN, HILBERT, ENVELOPE, WIENER_SPECTRUM, WIENER_FILTER, SPECTRAL_SUBTRACTION, DETREND,
     PERIODOGRAM, WELCH, BISPECTRUM, BICOHERENCE, SKEWNESS_SPECTRUM, REASSIGNED_SPECTROGRAM,
-    SQUEEZED_TRANSFORM, ROOT_MUSIC, KAISER_PROTOTYPE, MINIMUM_PHASE, STABILIZED_FILTER,
+    SQUEEZED_TRANSFORM, CHOI_WILLIAMS, COHENS_CLASS, ROOT_MUSIC, KAISER_PROTOTYPE, MINIMUM_PHASE, STABILIZED_FILTER,
     BUTTER, IIRFILTER, CHEBY2, CHEBY2_BAND, CHEBY1, BESSEL, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, SAVGOL_FILTER_HIGH, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, RESAMPLE_BANDLIMITED, RESAMPLE_LENGTH, CONVOLVE, CORRELATE, FFTCONVOLVE,

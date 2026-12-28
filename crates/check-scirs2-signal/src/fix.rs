@@ -609,6 +609,7 @@ fn scirs2_signal_fix_matches_reference() {
     let results: Vec<_> = results
         .into_iter()
         .chain(crate::roots::of_the_fix())
+        .chain(crate::distributions::of_the_fix())
         .collect();
     finish("scirs2-signal-fix", &results);
     for result in &results {

@@ -310,9 +310,10 @@ what the crate documents, named here, in the dataset's header and in the finding
 | `bicoherence` | Kim and Powers, IEEE Trans. Plasma Sci. 7 (1979), 120-131, the root, not the square | the only usual one that lies between 0 and 1, as the crate documents |
 | `bispectrum`, `skewness_spectrum` | densities over the window's sum of cubes and of squares; \|B(f, f)\| / P(f)^1.5 (Hinich, J. Time Series Anal. 3 (1982), 169-176) | the crate's own formulas, with one window and one set of segments for both |
 | `squeezed_transform` | the same reassignment, for the short-time transform: Thakur and Wu, SIAM J. Math. Anal. 43 (2011), 2078-2095, with the phases at the frame's centre | the crate names synchrosqueezing; with these phases the bins add up to the signal |
+| `cohens_class`, `choi_williams` | Cohen, Proc. IEEE 77 (1989), 941-981, and Choi and Williams, IEEE Trans. ASSP 37 (1989), 862-871, with the frequency shift in radians per sample and the lag in samples; the weights of `choi_williams` over time add up to 1 | the owner's choice (2026-12-28, question 29: "Radians"): the papers' form, and the crate's Choi-Williams kernel fits it as it is |
 | `root_music` | Barabell, Proc. IEEE ICASSP 1983, 336-339, with the steering vector exp(-2 pi i d k sin(theta)) | the crate names the method, and its other estimators have this sign |
 
-What was rejected, and why, is in findings 258 to 260.
+What was rejected, and why, is in findings 258 to 260 and 332.
 
 ## Property checks
 

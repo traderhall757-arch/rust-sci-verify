@@ -1,6 +1,6 @@
-From 83b64f7ae4e353067d77cacfb5c4bdd2ac0b9577 Mon Sep 17 00:00:00 2001
+From 855eb178b8970f1b34fb1b5966a36c74a37d44f9 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Mon, 28 Dec 2026 13:39:22 +0000
+Date: Mon, 28 Dec 2026 22:43:37 +0000
 Subject: [PATCH] Fix hilbert, windows, detrend, savgol, resampling, filters
  and spectra
 
@@ -16,7 +16,7 @@ bins of `periodogram`, `welch` and `spectrogram`, in the position of the output 
 power of two, in how much noise the Wiener filters and `spectral_subtraction` take out, in the
 frequencies of the Wigner-Ville distributions, in where `time_frequency::reassigned_spectrogram` moves
 the energy and in `bispectrum`, `bicoherence` and `skewness_spectrum`, in the directions of `RootMUSIC` and `TlsESPRIT`, in
-the Kaiser windows of the filter banks and in the synchrosqueezed transforms, and lost digits in `detrend` for long signals. No function
+the Kaiser windows of the filter banks, in the synchrosqueezed transforms, and in `choi_williams` and `cohens_class`, and lost digits in `detrend` for long signals. No function
 signature changes; one function is added (`sinc_window`). The fixes are written from the
 definitions and papers named below; no code is copied from any library.
 
@@ -114,7 +114,18 @@ bins follows the size of the signal, and the energy below it is kept.
 `wigner_ville`, `pseudo_wigner_ville`, `smoothed_pseudo_wigner_ville`, `choi_williams` and
 `cohens_class` transform z(t + m) conj(z(t - m)) over m. Its factors are 2 m samples apart, so the bins cover the
 frequencies from 0 to fs / 2, not to fs: a tone of 8 Hz was reported at 16 Hz. `freq_axis` now
-has the right frequencies; the values stay where they are.
+has the right frequencies; the values of the first three stay where they are.
+
+## Choi-Williams distribution and Cohen's class
+
+Both used the frequency shift of the kernel as a shift in time, without the Fourier transform between the two, and `cohens_class`
+stopped after 20 shifts. With `kernel_wigner_ville` it gave 1077 instead of 60 in the middle of two tones, and `choi_williams`
+weakened the tones as much as their cross term. Now the kernel multiplies the ambiguity function (L. Cohen, Proc. IEEE 77 (1989),
+941-981), on a grid of 8 times the length of the signal. The kernel gets the frequency shift in radians per sample and the lag in
+samples, as in H. I. Choi and W. J. Williams, IEEE Trans. ASSP 37 (1989), 862-871. `kernel_choi_williams_factory` fits that
+as it is; `kernel_born_jordan` had the form for cycles, sin(pi xi tau) / (pi xi tau), and is sin(xi tau / 2) / (xi tau / 2) now.
+`choi_williams` has the same kernel as weights over time that add up to 1 over the times at which the signal has both samples.
+A small `sigma` smooths most, where the documentation said the opposite.
 
 ## Windows
 
@@ -391,7 +402,8 @@ the response left out). On 463 further reference points of the Wiener filters, `
 `reassigned_spectrogram` and the third-order spectra 0.6.6 is wrong at 438 (and at 50 of
 the 110 Wiener filters above for the noise's scale alone),
 and at 2,482 of 2,583 random signals compared with mpmath; the patch at none. Of the roots, windows and transforms of the last four sections it is wrong at 412 of 467 reference
-points and at 1,308 of 1,428 random inputs; the patch at none. Regression tests are added for each function.
+points and at 1,308 of 1,428 random inputs, and of Choi-Williams distributions and those of Cohen's class at 38 of 42 and
+787 of 800; the patch at none. Regression tests are added for each function.
 ---
  src/beamforming/esprit.rs                     | 166 +---
  src/beamforming/music.rs                      | 481 +++++-----
@@ -424,7 +436,7 @@ points and at 1,308 of 1,428 random inputs; the patch at none. Regression tests 
  src/sysid_enhanced/legacy/functions_2.rs      |  67 +-
  src/sysid_enhanced/statistics.rs              |  65 +-
  src/tf_analysis.rs                            | 109 +--
- src/time_frequency.rs                         | 226 ++++-
+ src/time_frequency.rs                         | 587 ++++++++----
  src/wiener.rs                                 | 445 +++++++--
  src/window/applications/filter_design.rs      |  49 +-
  src/window/families/cosine.rs                 |  55 +-
@@ -434,7 +446,7 @@ points and at 1,308 of 1,428 random inputs; the patch at none. Regression tests 
  src/window/kaiser.rs                          | 173 ++--
  src/window/mod.rs                             |  17 +-
  .../optimization/simd_implementation.rs       |  79 +-
- 41 files changed, 3794 insertions(+), 3943 deletions(-)
+ 41 files changed, 4008 insertions(+), 4090 deletions(-)
 
 diff --git a/src/beamforming/esprit.rs b/src/beamforming/esprit.rs
 index 9bfe985..da63d7e 100644
@@ -8385,7 +8397,7 @@ index 7f05c59..6cb4547 100644
 +    }
  }
 diff --git a/src/time_frequency.rs b/src/time_frequency.rs
-index 57f7e0e..7703ccf 100644
+index 57f7e0e..7c9aaec 100644
 --- a/src/time_frequency.rs
 +++ b/src/time_frequency.rs
 @@ -48,7 +48,9 @@ impl TfDistribution {
@@ -8471,25 +8483,312 @@ index 57f7e0e..7703ccf 100644
  
      Ok(TfDistribution {
          data,
-@@ -455,7 +465,7 @@ pub fn choi_williams(
+@@ -353,11 +363,17 @@ pub fn smoothed_pseudo_wigner_ville(
+ /// Compute the Choi-Williams Distribution.
+ ///
+ /// The CWD uses an exponential kernel `exp(-xi^2 * tau^2 / sigma)` to
+-/// suppress cross-term interference while preserving auto-terms.
++/// suppress cross-term interference while preserving auto-terms, with `xi` the
++/// frequency shift in radians per sample and `tau` the lag in samples (H. I. Choi and
++/// W. J. Williams, IEEE Trans. ASSP 37 (1989), 862-871). In time that is a weighted mean of the
++/// products `z(u + m) * conj(z(u - m))`, whose lag is `tau = 2 m`, with the weights
++/// `exp(-(t - u)^2 * sigma / (4 tau^2))`. They add up to 1 over the times `u` at which the
++/// signal has both samples, so a steady tone keeps its power up to the ends. The lags at the time
++/// `t` are those of `wigner_ville`, which is the limit for a large `sigma`.
+ ///
+ /// # Arguments
+ /// * `signal` - Real-valued input
+-/// * `sigma` - Kernel bandwidth (larger = more smoothing). Typical: 1.0
++/// * `sigma` - Kernel bandwidth (smaller = more smoothing). Typical: 1.0
+ /// * `n_freq` - Number of frequency bins
+ /// * `fs` - Sampling frequency
+ pub fn choi_williams(
+@@ -380,89 +396,60 @@ pub fn choi_williams(
+     let nf = if nf % 2 != 0 { nf + 1 } else { nf };
+ 
+     let z = analytic_signal(signal)?;
+-    let n_time = n;
+-
+-    let mut data = vec![0.0; n_time * nf];
+-    let mut row_buf = vec![Complex64::new(0.0, 0.0); nf];
+-
+-    for t in 0..n_time {
+-        for v in row_buf.iter_mut() {
+-            *v = Complex64::new(0.0, 0.0);
+-        }
+-
+-        let tau_max = t.min(n - 1 - t).min(nf / 2 - 1);
+-
+-        for tau in 0..=tau_max {
+-            if tau == 0 {
+-                // Kernel at tau=0 is 1 for all xi
+-                let val = z[t] * z[t].conj();
+-                row_buf[0] = val;
+-                continue;
+-            }
+-
+-            // Sum over time shifts xi with exponential kernel
+-            let tau_sq = (tau as f64) * (tau as f64);
+-            let mut accum = Complex64::new(0.0, 0.0);
+-            let xi_max = ((5.0 * (sigma / tau_sq).sqrt()).ceil() as usize).min(n - 1);
+-
+-            for xi_abs in 0..=xi_max {
+-                let xi_f = xi_abs as f64;
+-                let kernel_val = (-(xi_f * xi_f) * tau_sq / sigma).exp()
+-                    / (4.0 * PI * tau_sq / sigma).sqrt().max(f64::EPSILON);
+-
+-                // Positive xi
+-                let idx_p = t as i64 + xi_abs as i64;
+-                let idx_m_p = t as i64 + xi_abs as i64;
+-                if idx_p + tau as i64 >= 0
+-                    && (idx_p + tau as i64) < n as i64
+-                    && (idx_p - tau as i64) >= 0
+-                    && (idx_p - tau as i64) < n as i64
+-                {
+-                    let r_val =
+-                        z[(idx_p + tau as i64) as usize] * z[(idx_p - tau as i64) as usize].conj();
+-                    accum += r_val * kernel_val;
+-                }
+-
+-                // Negative xi (avoid double counting xi=0)
+-                if xi_abs > 0 {
+-                    let idx_n = t as i64 - xi_abs as i64;
+-                    if idx_n + tau as i64 >= 0
+-                        && (idx_n + tau as i64) < n as i64
+-                        && (idx_n - tau as i64) >= 0
+-                        && (idx_n - tau as i64) < n as i64
+-                    {
+-                        let r_val = z[(idx_n + tau as i64) as usize]
+-                            * z[(idx_n - tau as i64) as usize].conj();
+-                        accum += r_val * kernel_val;
+-                    }
+-                }
+-            }
+-
+-            if tau < nf {
+-                row_buf[tau] = accum;
++    let mut products = vec![Complex64::new(0.0, 0.0); n * nf];
++
++    for m in 0..n.div_ceil(2).min(nf / 2) {
++        // The times at which the signal has both samples are m, m + 1, .., n - 1 - m
++        let instantaneous: Vec<Complex64> =
++            (m..n - m).map(|u| z[u + m] * z[u - m].conj()).collect();
++        let lag = 2.0 * m as f64;
++        let weights: Vec<f64> = (0..instantaneous.len())
++            .map(|shift| match shift {
++                0 => 1.0,
++                _ => (-((shift * shift) as f64 * sigma) / (4.0 * lag * lag)).exp(),
++            })
++            .collect();
++        for k in 0..instantaneous.len() {
++            let mut sum = Complex64::new(0.0, 0.0);
++            let mut total = 0.0;
++            for (u, r) in instantaneous.iter().enumerate() {
++                let weight = weights[u.abs_diff(k)];
++                sum += r * weight;
++                total += weight;
+             }
+-            if tau > 0 && (nf - tau) < nf {
+-                row_buf[nf - tau] = accum.conj();
++            let row = &mut products[(m + k) * nf..][..nf];
++            row[m] = sum / total;
++            if m > 0 {
++                row[nf - m] = row[m].conj();
+             }
+         }
++    }
+ 
+-        let freq_row = scirs2_fft::fft(&row_buf.clone(), Some(nf))
+-            .map_err(|e| SignalError::ComputationError(format!("FFT error: {e}")))?;
++    distribution_from_products(&products, nf, fs_val)
++}
+ 
+-        for f in 0..nf {
+-            data[t * nf + f] = freq_row[f].re;
+-        }
++/// The distribution of the products `z(t + m) * conj(z(t - m))`, smoothed or not: their Fourier
++/// transform over `m`, for every time. `products[t * n_freq + m]` has the lag `2 m`, and those of
++/// negative lags are at the end of each row.
++fn distribution_from_products(
++    products: &[Complex64],
++    n_freq: usize,
++    fs: f64,
++) -> SignalResult<TfDistribution> {
++    let n_time = products.len() / n_freq;
++    let mut data = Vec::with_capacity(products.len());
++    for row in products.chunks(n_freq) {
++        let freq_row = scirs2_fft::fft(row, Some(n_freq))
++            .map_err(|e| SignalError::ComputationError(format!("FFT error: {e}")))?;
++        data.extend(freq_row.iter().map(|v| v.re));
      }
  
-     let time_axis: Vec<f64> = (0..n_time).map(|t| t as f64 / fs_val).collect();
+-    let time_axis: Vec<f64> = (0..n_time).map(|t| t as f64 / fs_val).collect();
 -    let freq_axis: Vec<f64> = (0..nf).map(|f| f as f64 * fs_val / nf as f64).collect();
-+    let freq_axis: Vec<f64> = (0..nf).map(|f| lag_frequency(f, nf, fs_val)).collect();
- 
+-
      Ok(TfDistribution {
          data,
-@@ -576,7 +586,7 @@ pub fn cohens_class(
+         n_time,
+-        n_freq: nf,
+-        time_axis,
+-        freq_axis,
++        n_freq,
++        time_axis: (0..n_time).map(|t| t as f64 / fs).collect(),
++        freq_axis: (0..n_freq).map(|f| lag_frequency(f, n_freq, fs)).collect(),
+     })
+ }
+ 
+@@ -472,7 +459,9 @@ pub fn choi_williams(
+ 
+ /// A kernel function for Cohen's class distribution.
+ ///
+-/// Takes `(xi, tau)` and returns the kernel value (real-valued).
++/// Takes `(xi, tau)` and returns the kernel value (real-valued). `xi` is the frequency shift in
++/// radians per sample, from `-pi` to `pi`, and `tau` the lag in samples: the distance between the
++/// two samples that are multiplied.
+ pub type CohenKernelFn = fn(f64, f64) -> f64;
+ 
+ /// Predefined kernel: Wigner-Ville (identity kernel).
+@@ -480,7 +469,7 @@ pub fn kernel_wigner_ville(_xi: f64, _tau: f64) -> f64 {
+     1.0
+ }
+ 
+-/// Predefined kernel: Choi-Williams with parameter sigma.
++/// Predefined kernel: Choi-Williams with parameter sigma, `exp(-xi^2 tau^2 / sigma)`.
+ pub fn kernel_choi_williams_factory(sigma: f64) -> impl Fn(f64, f64) -> f64 {
+     move |xi: f64, tau: f64| {
+         let tau_sq = tau * tau;
+@@ -491,14 +480,10 @@ pub fn kernel_choi_williams_factory(sigma: f64) -> impl Fn(f64, f64) -> f64 {
+     }
+ }
+ 
+-/// Predefined kernel: Born-Jordan.
++/// Predefined kernel: Born-Jordan, `sin(xi tau / 2) / (xi tau / 2)`.
+ pub fn kernel_born_jordan(xi: f64, tau: f64) -> f64 {
+-    let tau_abs = tau.abs();
+-    if tau_abs < f64::EPSILON {
+-        return 1.0;
+-    }
+-    let arg = PI * xi * tau;
+-    if arg.abs() < f64::EPSILON {
++    let arg = xi * tau / 2.0;
++    if arg == 0.0 {
+         1.0
+     } else {
+         arg.sin() / arg
+@@ -507,10 +492,20 @@ pub fn kernel_born_jordan(xi: f64, tau: f64) -> f64 {
+ 
+ /// Compute a Cohen's class TF distribution with an arbitrary kernel.
+ ///
+-/// `kernel_fn` receives `(xi, tau)` both in sample units.
++/// The kernel multiplies the ambiguity function of the analytic signal `z`, the Fourier transform
++/// over the time `u` of `z(u + m) * conj(z(u - m))`, and the result goes back to time and on to
++/// frequency (L. Cohen, Proc. IEEE 77 (1989), 941-981). `z` is 0 beyond the ends of the signal.
+ ///
+-/// This is the general form; specific distributions (WVD, CWD) are special
+-/// cases with particular kernels.
++/// `kernel_fn` receives `(xi, tau)`: the frequency shift `xi` in radians per sample, and the lag
++/// `tau = 2 m` in samples, which is 0 or more. For the lag `-tau` it stands for
++/// `kernel_fn(-xi, tau)`, as it must for a real distribution. `xi` takes the values
++/// `2 pi k / N` from `-pi` to `pi`, with `N` 8 times the smallest power of two that the signal
++/// fits in. At the two ends, which are one frequency, the mean of the two values counts. A kernel
++/// that is narrower than this grid is not resolved: `choi_williams` is the better
++/// choice for a `sigma` below 1.
++///
++/// This is the general form: `kernel_wigner_ville` gives `wigner_ville`. `choi_williams` weights
++/// the times next to the ends in another way.
+ pub fn cohens_class(
+     signal: &[f64],
+     kernel_fn: CohenKernelFn,
+@@ -528,63 +523,37 @@ pub fn cohens_class(
+     let nf = if nf % 2 != 0 { nf + 1 } else { nf };
+ 
+     let z = analytic_signal(signal)?;
+-    let n_time = n;
+-
+-    let mut data = vec![0.0; n_time * nf];
+-    let mut row_buf = vec![Complex64::new(0.0, 0.0); nf];
+-
+-    for t in 0..n_time {
+-        for v in row_buf.iter_mut() {
+-            *v = Complex64::new(0.0, 0.0);
++    let half = 4 * next_power_of_two(n);
++    let shift = |k: usize| PI * k as f64 / half as f64;
++    let mut products = vec![Complex64::new(0.0, 0.0); n * nf];
++
++    for m in 0..n.div_ceil(2).min(nf / 2) {
++        let mut instantaneous = vec![Complex64::new(0.0, 0.0); 2 * half];
++        for u in m..n - m {
++            instantaneous[u] = z[u + m] * z[u - m].conj();
+         }
+-
+-        let tau_max = t.min(n - 1 - t).min(nf / 2 - 1);
+-
+-        for tau in 0..=tau_max {
+-            // Sum over xi
+-            let mut accum = Complex64::new(0.0, 0.0);
+-            let xi_range = n.min(20); // limit computation range
+-
+-            for xi_idx in 0..xi_range {
+-                let xi = xi_idx as f64 - xi_range as f64 / 2.0;
+-                let u = t as i64 + xi as i64;
+-                if u + tau as i64 >= 0
+-                    && (u + tau as i64) < n as i64
+-                    && u - tau as i64 >= 0
+-                    && (u - tau as i64) < n as i64
+-                {
+-                    let kval = kernel_fn(xi, tau as f64);
+-                    let r = z[(u + tau as i64) as usize] * z[(u - tau as i64) as usize].conj();
+-                    accum += r * kval;
+-                }
+-            }
+-
+-            if tau < nf {
+-                row_buf[tau] = accum;
+-            }
+-            if tau > 0 && (nf - tau) < nf {
+-                row_buf[nf - tau] = accum.conj();
+-            }
+-        }
+-
+-        let freq_row = scirs2_fft::fft(&row_buf.clone(), Some(nf))
++        let mut ambiguity = scirs2_fft::fft(&instantaneous, Some(2 * half))
+             .map_err(|e| SignalError::ComputationError(format!("FFT error: {e}")))?;
+ 
+-        for f in 0..nf {
+-            data[t * nf + f] = freq_row[f].re;
++        let kernel = |xi: f64| kernel_fn(xi, 2.0 * m as f64);
++        ambiguity[0] *= kernel(0.0);
++        for k in 1..half {
++            ambiguity[k] *= kernel(shift(k));
++            ambiguity[2 * half - k] *= kernel(-shift(k));
++        }
++        ambiguity[half] *= (kernel(PI) + kernel(-PI)) / 2.0;
++
++        let smoothed = scirs2_fft::ifft(&ambiguity, Some(2 * half))
++            .map_err(|e| SignalError::ComputationError(format!("IFFT error: {e}")))?;
++        for (row, value) in products.chunks_mut(nf).zip(&smoothed) {
++            row[m] = *value;
++            if m > 0 {
++                row[nf - m] = value.conj();
++            }
+         }
      }
  
-     let time_axis: Vec<f64> = (0..n_time).map(|t| t as f64 / fs_val).collect();
+-    let time_axis: Vec<f64> = (0..n_time).map(|t| t as f64 / fs_val).collect();
 -    let freq_axis: Vec<f64> = (0..nf).map(|f| f as f64 * fs_val / nf as f64).collect();
-+    let freq_axis: Vec<f64> = (0..nf).map(|f| lag_frequency(f, nf, fs_val)).collect();
+-
+-    Ok(TfDistribution {
+-        data,
+-        n_time,
+-        n_freq: nf,
+-        time_axis,
+-        freq_axis,
+-    })
++    distribution_from_products(&products, nf, fs_val)
+ }
  
-     Ok(TfDistribution {
-         data,
-@@ -650,9 +660,7 @@ pub fn instantaneous_amplitude(signal: &[f64]) -> SignalResult<Vec<f64>> {
+ // ---------------------------------------------------------------------------
+@@ -650,9 +619,7 @@ pub fn instantaneous_amplitude(signal: &[f64]) -> SignalResult<Vec<f64>> {
          ));
      }
      let z = analytic_signal(signal)?;
@@ -8500,7 +8799,7 @@ index 57f7e0e..7703ccf 100644
  }
  
  // ---------------------------------------------------------------------------
-@@ -676,7 +684,14 @@ pub struct ReassignedTfDistribution {
+@@ -676,7 +643,14 @@ pub struct ReassignedTfDistribution {
  ///
  /// The reassignment method computes the local group delay and instantaneous
  /// frequency from the STFT and uses them to redistribute energy to the
@@ -8516,7 +8815,7 @@ index 57f7e0e..7703ccf 100644
  ///
  /// # Arguments
  /// * `signal` - Real-valued input
-@@ -698,6 +713,9 @@ pub fn reassigned_spectrogram(
+@@ -698,6 +672,9 @@ pub fn reassigned_spectrogram(
              "Signal must be at least as long as the window".into(),
          ));
      }
@@ -8526,7 +8825,7 @@ index 57f7e0e..7703ccf 100644
      if hop_size == 0 {
          return Err(SignalError::InvalidArgument("hop_size must be > 0".into()));
      }
-@@ -710,18 +728,21 @@ pub fn reassigned_spectrogram(
+@@ -710,18 +687,21 @@ pub fn reassigned_spectrogram(
      };
      let nf = if nf % 2 != 0 { nf + 1 } else { nf };
  
@@ -8555,7 +8854,7 @@ index 57f7e0e..7703ccf 100644
          .collect();
  
      let n_time = (n.saturating_sub(win_len)) / hop_size + 1;
-@@ -734,18 +755,24 @@ pub fn reassigned_spectrogram(
+@@ -734,18 +714,24 @@ pub fn reassigned_spectrogram(
  
      for frame in 0..n_time {
          let start = frame * hop_size;
@@ -8584,7 +8883,7 @@ index 57f7e0e..7703ccf 100644
  
          // FFTs
          let stft_frame = scirs2_fft::fft(&windowed, Some(nf))
-@@ -755,13 +782,13 @@ pub fn reassigned_spectrogram(
+@@ -755,13 +741,13 @@ pub fn reassigned_spectrogram(
          let t_stft = scirs2_fft::fft(&t_windowed, Some(nf))
              .map_err(|e| SignalError::ComputationError(format!("FFT error: {e}")))?;
  
@@ -8600,7 +8899,7 @@ index 57f7e0e..7703ccf 100644
                  // Reassigned time: t_hat = t + Re(T_STFT / STFT)
                  let t_ratio = t_stft[f] * stft_frame[f].conj() / mag_sq;
                  let time_reass = (center_time + t_ratio.re) / fs_val;
-@@ -782,31 +809,20 @@ pub fn reassigned_spectrogram(
+@@ -782,31 +768,20 @@ pub fn reassigned_spectrogram(
  
      // Accumulate reassigned energy
      let time_axis: Vec<f64> = (0..n_time)
@@ -8635,7 +8934,7 @@ index 57f7e0e..7703ccf 100644
              let rt = reass_times[idx];
              let rf = reass_freqs[idx];
  
-@@ -907,6 +923,69 @@ mod tests {
+@@ -907,6 +882,69 @@ mod tests {
              .collect()
      }
  
@@ -8705,7 +9004,154 @@ index 57f7e0e..7703ccf 100644
      #[test]
      fn test_wigner_ville_basic() {
          let signal = make_tone(64, 8.0, 64.0);
-@@ -1024,6 +1103,71 @@ mod tests {
+@@ -947,27 +985,135 @@ mod tests {
+         assert_eq!(tf.n_time, 64);
+     }
+ 
++    /// Two tones at 10 and 22 Hz of 64 Hz: the size of their cross term, at 16 Hz, over that of the first
++    fn cross_over_tone(tf: &TfDistribution) -> f64 {
++        let size = |bin| -> f64 {
++            let values = (tf.n_time * 3 / 8..tf.n_time * 5 / 8).map(|t| tf.at(t, bin));
++            values.map(|v| v.expect("a value").powi(2)).sum()
++        };
++        (size(tf.n_freq / 2) / size(tf.n_freq * 10 / 32)).sqrt()
++    }
++
++    fn two_tones() -> Vec<f64> {
++        let (a, b) = (make_tone(64, 10.0, 64.0), make_tone(64, 22.0, 64.0));
++        a.iter().zip(&b).map(|(a, b)| a + b).collect()
++    }
++
++    fn largest_difference(a: &[f64], b: &[f64]) -> f64 {
++        assert_eq!(a.len(), b.len());
++        a.iter().zip(b).fold(0.0, |d, (a, b)| (a - b).abs().max(d))
++    }
++
+     #[test]
+     fn test_choi_williams() {
+-        let signal = make_tone(64, 8.0, 64.0);
+-        let result = choi_williams(&signal, 1.0, Some(64), Some(64.0));
+-        assert!(result.is_ok());
+-        let tf = result.expect("cwd");
+-        assert_eq!(tf.n_time, 64);
++        let signal = two_tones();
++        let wvd = wigner_ville(&signal, None, Some(64.0)).expect("wvd");
++        let mut last = 0.0;
++        for sigma in [0.1, 1.0, 10.0, 100.0, 1000.0] {
++            let tf = choi_williams(&signal, sigma, None, Some(64.0)).expect("cwd");
++            assert_eq!((tf.n_time, tf.n_freq), (64, 64));
++            assert_eq!(tf.time_axis, wvd.time_axis);
++            assert_eq!(tf.freq_axis, wvd.freq_axis);
++            // A small sigma smooths most
++            let cross = cross_over_tone(&tf);
++            assert!(cross > last, "sigma {sigma}: {cross}, {last}");
++            last = cross;
++        }
++        assert!(last < cross_over_tone(&wvd));
++        let limit = choi_williams(&signal, f64::INFINITY, None, None).expect("cwd");
++        assert!(largest_difference(&limit.data, &wvd.data) < 1e-12);
++        assert!(choi_williams(&signal, 0.0, None, None).is_err());
++    }
++
++    #[test]
++    fn test_choi_williams_of_a_steady_tone() {
++        // Its products do not change in time, so smoothing changes nothing, also next to the ends
++        for n in [32, 33, 60] {
++            let tone: Vec<f64> = (0..n)
++                .map(|k| (2.0 * PI * 5.0 * k as f64 / n as f64).cos())
++                .collect();
++            let wvd = wigner_ville(&tone, Some(64), None).expect("wvd");
++            for sigma in [1e-300, 0.5, 20.0] {
++                let tf = choi_williams(&tone, sigma, Some(64), None).expect("cwd");
++                let error = largest_difference(&tf.data, &wvd.data);
++                assert!(error < 1e-12, "length {n}, sigma {sigma}: {error}");
++            }
++        }
+     }
+ 
+     #[test]
+     fn test_cohens_class_wvd_kernel() {
+-        let signal = make_tone(32, 4.0, 32.0);
+-        let result = cohens_class(&signal, kernel_wigner_ville, Some(32), Some(32.0));
+-        assert!(result.is_ok());
++        for n in [2, 3, 17, 32, 60] {
++            let signal = make_chirp(n, 4.0, 9.0, 32.0);
++            for n_freq in [None, Some(7), Some(16), Some(100)] {
++                let wvd = wigner_ville(&signal, n_freq, Some(32.0)).expect("wvd");
++                let tf = cohens_class(&signal, kernel_wigner_ville, n_freq, Some(32.0));
++                let tf = tf.expect("distribution");
++                assert_eq!((tf.n_time, tf.n_freq), (wvd.n_time, wvd.n_freq));
++                assert_eq!(tf.time_axis, wvd.time_axis);
++                assert_eq!(tf.freq_axis, wvd.freq_axis);
++                let error = largest_difference(&tf.data, &wvd.data);
++                assert!(error < 1e-12, "length {n}, {n_freq:?} bins: {error}");
++            }
++        }
++    }
++
++    #[test]
++    fn test_cohens_class_choi_williams_kernel() {
++        // Away from the ends, and for lags whose weights all fit in, both functions are the same
++        let signal = make_chirp(256, 4.0, 9.0, 32.0);
++        let by_kernel = cohens_class(
++            &signal,
++            |xi, tau| kernel_choi_williams_factory(1.0)(xi, tau),
++            Some(16),
++            None,
++        );
++        let by_kernel = by_kernel.expect("distribution").data;
++        let by_weights = choi_williams(&signal, 1.0, Some(16), None)
++            .expect("cwd")
++            .data;
++        let middle = 16 * 124..16 * 132;
++        let error = largest_difference(&by_kernel[middle.clone()], &by_weights[middle]);
++        assert!(error < 1e-8, "{error}");
+     }
+ 
+     #[test]
+     fn test_cohens_class_born_jordan() {
+-        let signal = make_tone(32, 4.0, 32.0);
+-        let result = cohens_class(&signal, kernel_born_jordan, Some(32), Some(32.0));
+-        assert!(result.is_ok());
++        // sin(xi tau / 2) / (xi tau / 2) is 2 / pi for a quarter of a period either way
++        assert!((kernel_born_jordan(PI / 4.0, 4.0) - 2.0 / PI).abs() < 1e-15);
++        assert_eq!(kernel_born_jordan(0.0, 4.0), 1.0);
++        assert_eq!(kernel_born_jordan(1.0, 0.0), 1.0);
++
++        let signal = two_tones();
++        let wvd = wigner_ville(&signal, None, None).expect("wvd");
++        let tf = cohens_class(&signal, kernel_born_jordan, None, None).expect("bjd");
++        assert!(cross_over_tone(&tf) < 0.5 * cross_over_tone(&wvd));
++        // The kernel is 1 for the lag 0, so the sum over the frequencies is the power
++        for (a, b) in tf.data.chunks(64).zip(wvd.data.chunks(64)) {
++            assert!((a.iter().sum::<f64>() - b.iter().sum::<f64>()).abs() < 1e-11);
++        }
++    }
++
++    #[test]
++    fn test_cohens_class_kernel_arguments() {
++        // A kernel that is odd in xi: 2 sin(xi) stands for -i times the next sample minus the last
++        let signal = two_tones();
++        let z = analytic_signal(&signal).expect("analytic signal");
++        let tf = cohens_class(&signal, |xi, tau| tau * 2.0 * xi.sin(), Some(8), None);
++        let tf = tf.expect("distribution");
++        let product = |u: usize, m: usize| z[u + m] * z[u - m].conj();
++        for t in 10..50 {
++            for f in 0..8 {
++                let mut want = 0.0;
++                for m in 1..=3 {
++                    let step = product(t + 1, m) - product(t - 1, m);
++                    let turn = Complex64::from_polar(1.0, -2.0 * PI * (m * f) as f64 / 8.0);
++                    want += 2.0 * (2 * m) as f64 * (Complex64::new(0.0, -1.0) * step * turn).re;
++                }
++                let got = tf.at(t, f).expect("a value");
++                assert!((got - want).abs() < 1e-11, "{t} {f}: {got} {want}");
++            }
++        }
+     }
+ 
+     #[test]
+@@ -1024,6 +1170,71 @@ mod tests {
          );
      }
  

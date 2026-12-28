@@ -2833,7 +2833,7 @@ The third pull request of part 130 followed the leads of part 129 in the held pa
 
 ## Part 150: noise filters, reassignment and spectra of the third order in scirs2-signal
 
-Part 150 fixed findings 258 to 260 and 321 to 331 in the held patch for scirs2-signal 0.6.6. Eleven datasets are new. None of the functions has a row: SciPy has no such function, or the row judges another function of the crate (`tf2zpk`, `kaiser`).
+Part 150 fixed findings 258 to 260 and 321 to 332 in the held patch for scirs2-signal 0.6.6. Thirteen datasets are new. None of the functions has a row: SciPy has no such function, or the row judges another function of the crate (`tf2zpk`, `kaiser`).
 
 | Dataset | scirs2-signal 0.6.6 is wrong at |
 |---|---|
@@ -2847,6 +2847,7 @@ Part 150 fixed findings 258 to 260 and 321 to 331 in the held patch for scirs2-s
 | `root_music` | 18 of 18 (329) |
 | `kaiser_prototype` | `CosineModulatedFilterBank` 63 of 70, `batch_generate_windows` 70 of 70 (330) |
 | `squeezed_transform` | three functions, 14 of 14 each (331) |
+| `choi_williams`, `cohens_class` | 20 of 24, 18 of 18 (332) |
 
 - **Effect on the scores:** none; the total stays 906.6.
 - **What to use** until then: `wiener_filter_freq` with `noise_power` set to the noise's variance times the number of samples, for lengths that are a power of two; `spectral_subtraction` with a noise spectrum of your own; the plain spectrogram instead of `reassigned_spectrogram`; `MUSICEstimator` or `ESPRIT` instead of `RootMUSIC` and `TlsESPRIT`; `window::kaiser`, but for its two ends (247), instead of the windows of the filter banks; NumPy's `roots` for poles.
