@@ -1013,6 +1013,7 @@ fn scirs2_signal_matches_reference() {
     let results: Vec<_> = results
         .into_iter()
         .chain(crate::roots::of_the_release())
+        .chain(crate::distributions::of_the_release())
         .collect();
     finish("scirs2-signal", &results);
 }

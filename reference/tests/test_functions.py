@@ -16839,6 +16839,10 @@ def test_part_150_scales_bound_a_double_evaluation():
         points = spec.grid()
         assert len(points) == len(set(points)) == count, spec.name
         assert _worst_double(spec, points) <= 32, spec.name
+    for spec, count in ((functions.CHOI_WILLIAMS, 24), (functions.COHENS_CLASS, 18)):
+        points = spec.grid()
+        assert len(points) == len(set(points)) == count, spec.name
+        assert _worst_double(spec, points) <= 4, spec.name
 
 
 def test_minimum_phase_has_the_magnitude_and_jensens_leading_coefficient():
@@ -16993,6 +16997,104 @@ def test_squeezed_transform_keeps_the_energy_and_the_signal():
                 assert abs(half - want) < 1e-30
                 assert 0 < sum(height[r::frames])
             assert abs(sum(moved) - total) < 1e-30 * total
+
+
+def _wigner_ville(z: list, nf: int, t: int, f: int):
+    """sum_m z_(t+m) conj(z_(t-m)) exp(-2 pi i m f / nf), over the m with both samples and |m| < nf / 2"""
+    m_max = min(t, len(z) - 1 - t, nf // 2 - 1)
+    return mpmath.fsum(
+        mpmath.re(z[t + m] * mpmath.conj(z[t - m]) * mpmath.expjpi(-2 * mpmath.mpf(m * f) / nf))
+        for m in range(-m_max, m_max + 1)
+    )
+
+
+def test_cohens_class_with_the_kernel_1_is_the_wigner_ville_distribution():
+    with mpmath.workdps(40):
+        for x, nf in functions._distribution_signals():
+            n, nf = len(x), int(nf)
+            z = functions._mp_hilbert([mpmath.mpf(v) for v in x])
+            y = functions._mp_cohens_class([mpmath.mpf(v) for v in x], 0, nf)
+            assert len(y) == n * nf
+            for t in range(0, n, 3):
+                for f in range(0, nf, 5):
+                    assert abs(y[t * nf + f] - _wigner_ville(z, nf, t, f)) < 1e-30 * (
+                        1 + sum(abs(v) ** 2 for v in z)
+                    )
+
+
+def test_distributions_with_a_kernel_have_its_weights_over_time():
+    with mpmath.workdps(30):
+        x, nf = [mpmath.mpf(v) for v in functions._uneven(12)], 8
+        z = functions._mp_hilbert(x)
+        part = lambda y, t, m: (
+            mpmath.fsum(
+                y[t * nf + f] * mpmath.expjpi(mpmath.mpf(2 * m * f) / nf) for f in range(nf)
+            )
+            / nf
+        )
+        choi = functions._mp_choi_williams(x, mpmath.mpf(3), nf)
+        born, gauss = (functions._mp_cohens_class(x, k, nf) for k in (1, 2))
+        # The kernels are 1 for the lag 0, so the sum over the frequencies is the power.
+        for y in (choi, born, gauss):
+            assert all(abs(part(y, t, 0) - abs(z[t]) ** 2) < 1e-25 for t in range(12))
+        for m in (1, 2):
+            tau, times = 2 * m, range(m, 12 - m)
+            products = {u: z[u + m] * mpmath.conj(z[u - m]) for u in times}
+            # The integral of exp(-xi^2 tau^2 / sigma + i xi j) / (2 pi) over all xi
+            normal = lambda j, sigma, tau=tau: (
+                mpmath.exp(-mpmath.mpf(j * j * sigma) / (4 * tau**2))
+                / mpmath.sqrt(4 * mpmath.pi * tau**2 / mpmath.mpf(sigma))
+            )
+            # The integral of sin(xi tau / 2) / (xi tau / 2) exp(i xi j) / (2 pi) from -pi to pi
+            sinc = [
+                (mpmath.si(mpmath.pi * (m + j)) + mpmath.si(mpmath.pi * (m - j)))
+                / (mpmath.pi * tau)
+                for j in range(12)
+            ]
+            for t in (2, 5, 9):
+                weights = {u: normal(t - u, 3) for u in times}
+                mean = mpmath.fsum(weights[u] * products[u] for u in times)
+                assert abs(part(choi, t, m) - mean / mpmath.fsum(weights.values())) < 1e-25
+                # The sum over the grid is close to the integral.
+                want = mpmath.fsum(normal(t - u, 1) * products[u] for u in times)
+                assert abs(part(gauss, t, m) - want) < 1e-12
+                want = mpmath.fsum(sinc[abs(t - u)] * products[u] for u in times)
+                assert 0 < abs(part(born, t, m) - want) < 1e-4
+
+
+def test_choi_williams_of_a_steady_tone_is_its_wigner_ville_distribution():
+    with mpmath.workdps(40):
+        x = [mpmath.cospi(2 * mpmath.mpf(3 * k) / 16) for k in range(16)]
+        z = functions._mp_hilbert(x)
+        for sigma in (mpmath.mpf(1) / 100, 1000):
+            y = functions._mp_choi_williams(x, sigma, 8)
+            for t in range(16):
+                for f in range(8):
+                    assert abs(y[8 * t + f] - _wigner_ville(z, 8, t, f)) < 1e-30
+
+
+def test_scirs2_signal_finding_332():
+    # Two tones at 10 and 22 Hz for one second at 64 Hz, and their cross term at 16 Hz.
+    with mpmath.workdps(30):
+        x = [
+            mpmath.cospi(mpmath.mpf(20 * k) / 64) + mpmath.cospi(mpmath.mpf(44 * k) / 64)
+            for k in range(64)
+        ]
+        z = functions._mp_hilbert(x)
+        rms = lambda value, hz: mpmath.sqrt(sum(value(t, 2 * hz) ** 2 for t in range(24, 40)) / 16)
+        wigner = lambda t, f: _wigner_ville(z, 64, t, f)
+        assert abs(wigner(32, 20) - 60) < 1e-25
+        assert [round(float(rms(wigner, hz)), 3) for hz in (16, 10)] == [79.465, 56.180]
+        for sigma, want in ((1, [3.147, 56.221]), (1000, [35.432, 55.893])):
+            y = functions._mp_choi_williams(x, mpmath.mpf(sigma), 64)
+            assert [
+                round(float(rms(lambda t, f, y=y: y[64 * t + f], hz)), 3) for hz in (16, 10)
+            ] == want
+        for sigma, want in ((0.1, [3.136, 56.235]), (10, [4.658, 56.199])):
+            y = functions._sc_choi_williams([float(v) for v in x], sigma, 64)
+            assert [
+                round(float(rms(lambda t, f, y=y: y[64 * t + f], hz)), 3) for hz in (16, 10)
+            ] == want
 
 
 def test_scirs2_signal_findings_324_to_331():

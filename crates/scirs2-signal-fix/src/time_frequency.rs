@@ -1,10 +1,10 @@
-//! `scirs2_signal::time_frequency`'s analytic signal with the fix, the function that returns
-//! its modulus, and the reassigned spectrogram. The five distributions of that module, which also have other frequencies after the
-//! patch (finding 257), have no copy here; unit tests in the patch check them.
+//! `scirs2_signal::time_frequency`'s analytic signal with the fix, the function that returns its modulus, the reassigned
+//! spectrogram, and the distributions of Choi and Williams and of Cohen's class. The three Wigner-Ville distributions of
+//! that module, with other frequencies after the patch (finding 257), have no copy here; unit tests in the patch check them.
 
 use scirs2_core::numeric::Complex64;
 use scirs2_signal::error::{SignalError, SignalResult};
-use scirs2_signal::time_frequency::{ReassignedTfDistribution, TfDistribution};
+use scirs2_signal::time_frequency::{CohenKernelFn, ReassignedTfDistribution, TfDistribution};
 use std::f64::consts::PI;
 
 /// The analytic signal, as `scipy.signal.hilbert(x)`.
@@ -239,4 +239,166 @@ fn next_power_of_two(n: usize) -> usize {
         p <<= 1;
     }
     p
+}
+
+/// The frequency of bin `f` of `n_freq` of a transform over m of z(t + m) conj(z(t - m)): f / (2 `n_freq`) of `fs`.
+#[rustfmt::skip]
+fn lag_frequency(f: usize, n_freq: usize, fs: f64) -> f64 {
+    f as f64 * fs / (2.0 * n_freq as f64)
+}
+
+/// The Choi-Williams distribution (Choi and Williams 1989) of the analytic signal of `signal`, with the kernel
+/// exp(-xi^2 tau^2 / `sigma`), xi in radians per sample and tau in samples, as weights over time that add up to 1.
+///
+/// Within 1e-15 of the reference on `choi_williams`, relative to max(|value|, scale).
+///
+/// # Errors
+///
+/// If `signal` has fewer than 2 samples or `sigma` is not positive.
+#[rustfmt::skip]
+pub fn choi_williams(
+    signal: &[f64],
+    sigma: f64,
+    n_freq: Option<usize>,
+    fs: Option<f64>,
+) -> SignalResult<TfDistribution> {
+    let n = signal.len();
+    if n < 2 {
+        return Err(SignalError::ValueError(
+            "Signal must have at least 2 samples".into(),
+        ));
+    }
+    if sigma <= 0.0 {
+        return Err(SignalError::ValueError("sigma must be positive".into()));
+    }
+    let fs_val = fs.unwrap_or(1.0);
+    let nf = n_freq.unwrap_or(next_power_of_two(n));
+    let nf = if nf % 2 != 0 { nf + 1 } else { nf };
+
+    let z = analytic_signal(signal)?;
+    let mut products = vec![Complex64::new(0.0, 0.0); n * nf];
+
+    for m in 0..n.div_ceil(2).min(nf / 2) {
+        // The times at which the signal has both samples are m, m + 1, .., n - 1 - m
+        let instantaneous: Vec<Complex64> =
+            (m..n - m).map(|u| z[u + m] * z[u - m].conj()).collect();
+        let lag = 2.0 * m as f64;
+        let weights: Vec<f64> = (0..instantaneous.len())
+            .map(|shift| match shift {
+                0 => 1.0,
+                _ => (-((shift * shift) as f64 * sigma) / (4.0 * lag * lag)).exp(),
+            })
+            .collect();
+        for k in 0..instantaneous.len() {
+            let mut sum = Complex64::new(0.0, 0.0);
+            let mut total = 0.0;
+            for (u, r) in instantaneous.iter().enumerate() {
+                let weight = weights[u.abs_diff(k)];
+                sum += r * weight;
+                total += weight;
+            }
+            let row = &mut products[(m + k) * nf..][..nf];
+            row[m] = sum / total;
+            if m > 0 {
+                row[nf - m] = row[m].conj();
+            }
+        }
+    }
+
+    distribution_from_products(&products, nf, fs_val)
+}
+
+/// The transform over m of the products of every time: `products[t * n_freq + m]`, with negative m at the end of the row.
+#[rustfmt::skip]
+fn distribution_from_products(
+    products: &[Complex64],
+    n_freq: usize,
+    fs: f64,
+) -> SignalResult<TfDistribution> {
+    let n_time = products.len() / n_freq;
+    let mut data = Vec::with_capacity(products.len());
+    for row in products.chunks(n_freq) {
+        let freq_row = scirs2_fft::fft(row, Some(n_freq))
+            .map_err(|e| SignalError::ComputationError(format!("FFT error: {e}")))?;
+        data.extend(freq_row.iter().map(|v| v.re));
+    }
+
+    Ok(TfDistribution {
+        data,
+        n_time,
+        n_freq,
+        time_axis: (0..n_time).map(|t| t as f64 / fs).collect(),
+        freq_axis: (0..n_freq).map(|f| lag_frequency(f, n_freq, fs)).collect(),
+    })
+}
+
+/// The kernel sin(`xi` `tau` / 2) / (`xi` `tau` / 2) of Born and Jordan, `xi` in radians per sample and `tau` in samples.
+#[rustfmt::skip]
+pub fn kernel_born_jordan(xi: f64, tau: f64) -> f64 {
+    let arg = xi * tau / 2.0;
+    if arg == 0.0 {
+        1.0
+    } else {
+        arg.sin() / arg
+    }
+}
+
+/// The distribution of Cohen's class (Cohen 1989) for the kernel `kernel_fn(xi, tau)`, with xi in radians per sample and
+/// the lag tau, 0 or more, in samples. The integral over xi is a sum over a grid of 8 times the signal's length, rounded
+/// up to a power of two.
+///
+/// Within 1e-15 of the reference on `cohens_class`, relative to max(|value|, scale).
+///
+/// # Errors
+///
+/// If `signal` has fewer than 2 samples.
+#[rustfmt::skip]
+pub fn cohens_class(
+    signal: &[f64],
+    kernel_fn: CohenKernelFn,
+    n_freq: Option<usize>,
+    fs: Option<f64>,
+) -> SignalResult<TfDistribution> {
+    let n = signal.len();
+    if n < 2 {
+        return Err(SignalError::ValueError(
+            "Signal must have at least 2 samples".into(),
+        ));
+    }
+    let fs_val = fs.unwrap_or(1.0);
+    let nf = n_freq.unwrap_or(next_power_of_two(n));
+    let nf = if nf % 2 != 0 { nf + 1 } else { nf };
+
+    let z = analytic_signal(signal)?;
+    let half = 4 * next_power_of_two(n);
+    let shift = |k: usize| PI * k as f64 / half as f64;
+    let mut products = vec![Complex64::new(0.0, 0.0); n * nf];
+
+    for m in 0..n.div_ceil(2).min(nf / 2) {
+        let mut instantaneous = vec![Complex64::new(0.0, 0.0); 2 * half];
+        for u in m..n - m {
+            instantaneous[u] = z[u + m] * z[u - m].conj();
+        }
+        let mut ambiguity = scirs2_fft::fft(&instantaneous, Some(2 * half))
+            .map_err(|e| SignalError::ComputationError(format!("FFT error: {e}")))?;
+
+        let kernel = |xi: f64| kernel_fn(xi, 2.0 * m as f64);
+        ambiguity[0] *= kernel(0.0);
+        for k in 1..half {
+            ambiguity[k] *= kernel(shift(k));
+            ambiguity[2 * half - k] *= kernel(-shift(k));
+        }
+        ambiguity[half] *= (kernel(PI) + kernel(-PI)) / 2.0;
+
+        let smoothed = scirs2_fft::ifft(&ambiguity, Some(2 * half))
+            .map_err(|e| SignalError::ComputationError(format!("IFFT error: {e}")))?;
+        for (row, value) in products.chunks_mut(nf).zip(&smoothed) {
+            row[m] = *value;
+            if m > 0 {
+                row[nf - m] = value.conj();
+            }
+        }
+    }
+
+    distribution_from_products(&products, nf, fs_val)
 }

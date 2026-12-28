@@ -6,6 +6,8 @@
 //! `reports/scirs2-signal-fix-<version>.md`.
 
 #[cfg(test)]
+mod distributions;
+#[cfg(test)]
 mod expected;
 #[cfg(test)]
 mod fix;

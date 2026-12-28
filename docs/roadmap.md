@@ -225,7 +225,7 @@ patches are held and unsent (rule 8).
 - **130:** scirs2-stats, the rest: the densities, tails and quantiles are done (165 to 168, 200, 201, 209, 210, 246, and the new 310), in a first pull request; the summaries and density estimates (121, 179, 206 to 208, 222, 223, 239, 240) in a second; the leads of part 129, ten new findings (311 to 320), in a third: done. The last scirs2-stats part; the whole series in sum is in `docs/status.md`
 - **150:** scirs2-signal, what is left: the Wiener filter and spectral subtraction (258), `reassigned_spectrogram` (259) and `bicoherence` (260), each
   by a published definition (Lim and Oppenheim 1979, Auger and Flandrin 1995, Kim and Powers 1979; owner, 2026-12-25: "Add this card"), and the new 321 to 323: done in a first pull request; the leads
-  that findings 249, 092 and 257 had left (324 to 332), in a second: done, but for `cohens_class` and `choi_williams` (332, question 29). The last scirs2-signal part; the whole patch in sum is in `docs/status.md`
+  that findings 249, 092 and 257 had left (324 to 332), in a second, and `cohens_class` and `choi_williams` (332, question 29) in a third: done. The last scirs2-signal part; the whole patch in sum is in `docs/status.md`
 - **153** (done): the mutation check of a pull request runs on up to twelve machines at once instead of one (owner, 2026-12-28: "Yes, add the
   card"), with the same mutants, tests and rule (`docs/guardrails.md`, "Pull requests: how the check is split")
 - **131:** the other scirs2 crates
@@ -253,7 +253,7 @@ part 116 suggested on 2026-12-25 (`docs/status.md`, "Decisions recorded", 18 to 
 
 The signal fixes came before step 5 (solvers and random draws), because step 5
 needed the judging rules that part 116 proposed. Step 6 (missing special functions) stays last. Open decisions are
-collected in `docs/status.md`, "Questions for the owner" (one is open, 29; the next number is 30).
+collected in `docs/status.md`, "Questions for the owner" (none is open; the next number is 30).
 
 ## Phase C: special functions
 

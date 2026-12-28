@@ -3939,8 +3939,7 @@ _Updated at the end of every session. Start here._
     `to_zpk` 31, `pole_zero_analysis` 20 and the ARMA poles 37 of 41, `minimum_phase` 44, `parallel_minimum_phase` 39 and `stabilize_filter` 48 of 48, `RootMUSIC` 18 of 18, `CosineModulatedFilterBank` 63 and `batch_generate_windows` 70 of 70, the three transforms 14 of 14. **With the patch all pass,** worst 1.9e-15. **Off the grid** (seed 15101): 1,428 random inputs, the release wrong at 1,308, the patch at none, worst 2.9e-15.
     `MUSICEstimator` and `ESPRIT` use the new eigenvectors and give the same directions as before (200 random matrices). **What stays wrong:** 332; the method `ZeroPlacement` of `stabilize_filter` does not always give a stable filter; the margin of a state-space model still comes from `scirs2_linalg::eig`. **Seen, not checked:** `cwt_synchrosqueeze`; two functions called `compute_stability_margin` disagree
     whether a model's polynomial has a leading 1; `estimate_arma_enhanced`; `dpss_approximation` for nw below 0.5. scirs2-signal's own unit tests pass (1,924, 20 new; one is stricter: `test_root_music_single_source` took either sign and 10 degrees). **Speed:** root-MUSIC 700 times faster, poles 4 to 20 times; `parallel_minimum_phase` and `stabilize_filter` take 7 to 870 microseconds, because they do the work now, and `batch_generate_windows` 4 times as long (`fixes/README.md`).
-    **Checks changed:** ten lists of expected failures for the findings; `root_music` gets the bound of 2e-15 that the fix's `minimum_phase` has; exclusions in `.cargo/mutants.toml`, each with its reason. (Seen in the first pull request: cargo-mutants 27.1.0 ignores exclusions for deleted fields of a struct, so an unused field has to go.) No signature changes. Held: nothing went to any other project. The gap total stays 906.6. **Part 150 is done.** Next finding number 333, next question 30.
-
+    **Checks changed:** ten lists of expected failures for the findings; `root_music` gets the bound of 2e-15 that the fix's `minimum_phase` has; exclusions in `.cargo/mutants.toml`, each with its reason. (Seen in the first pull request: cargo-mutants 27.1.0 ignores exclusions for deleted fields of a struct, so an unused field has to go.) No signature changes. Held: nothing went to any other project. The gap total stays 906.6. Next finding number 333, next question 30.
   - **Part 153** ([PR #177](https://github.com/traderhall757-arch/rust-sci-verify/pull/177)): the mutation check of a pull request runs on up to twelve machines at once (owner, 2026-12-28: "Yes, add the card"). One machine tried the mutants one
     after another, which took most of the time of the last parts (15 of the 18.5 hours of part 130). **Now** (`scripts/pr_mutants.py`; `docs/guardrails.md`, "Pull requests: how the check is split"): `mutants-plan` lists the mutants of the changed code, `mutants-shard` tries every n-th one, and
     `mutants`, the name that the rules of `main` require, gives the verdict. Mutants, tests, time limit and rule are the single job's. It fails also when a mutant has no result, and when planning or a shard fails, is cut off or cancelled. **Stricter in one point:** each shard first runs the tests on the unchanged
@@ -3952,6 +3951,11 @@ _Updated at the end of every session. Start here._
     850 took an hour. **Checks changed:** `ci.yml` (the split, and the tests on the unchanged code), the size of the weekly shards, and the sentence on infinite values in `findings/README.md`.
     **The weekly run of 2026-12-28 failed,** for another reason: the code has grown to 19,989 mutants since 2026-12-25, and five of the twelve shards of scirs2-stats-fix were cut off at 120 minutes. Its shards have 200 mutants now instead of 400. It shares code with the new check, so its three steps were run on two crates (harness, with
     `check-statrs` as its last pass, and windowfunctions-fix: 357 of 357 caught); the full run with the smaller shards comes on Monday. **Question 27 is recorded** ("Decisions recorded"): findings 079 and 089 stay high. No crate, dataset, tolerance or score changed; the gap total stays 906.6. Nothing went to any other project. Next finding number 333, next question 30.
+  - **Part 150, `cohens_class` and `choi_williams`** (third pull request, [PR #179](https://github.com/traderhall757-arch/rust-sci-verify/pull/179)): the owner answered question 29 ("Radians"), so finding 332 is fixed, in the same held patch. **Definition:** Cohen, Proc. IEEE 77 (1989), 941-981, and Choi and Williams, IEEE Trans. ASSP 37 (1989), 862-871, with the frequency shift in radians per sample and the lag in
+    samples. `cohens_class` multiplies the ambiguity function by the kernel; the integral over the shift is a sum over a grid 8 times as long as the signal, rounded up to a power of two. `choi_williams` has the same kernel as weights over time that add up to 1. `kernel_born_jordan` is sin(xi tau / 2) / (xi tau / 2) instead of sin(pi xi tau) / (pi xi tau). **Two new datasets:** `choi_williams` (24 points) and
+    `cohens_class` (18, three kernels). The release is wrong at 20 and 18 (the other four have two samples, and nothing to smooth), the patch at none, worst below 1e-15. **Off the grid** (seed 15102): 800 random signals against mpmath, the release wrong at 787, the patch at none, worst 4.5e-15. **A correction:** the example in finding 332 compared the wrong bins (the release's labels are twice the frequency, finding 257); its verdict
+    stands, its numbers are new. scirs2-signal's own unit tests pass (1,927, 3 new; three that only asked for a result compare values now). **Speed:** both add up all shifts now: `choi_williams` 3 times as long for 256 samples (3.3 ms) and 10 times for 1,000 (161 ms), `cohens_class` 4 and 8 times (7.1 and 235 ms). **Left:** `cohens_class` does not resolve a kernel narrower than its grid (Choi-Williams with a sigma of 0.1: off by up to 0.4% of
+    the largest value; `choi_williams` has no grid). **Checks changed:** two lists of expected failures for 332. No signature changes. Held: nothing went to any other project. The gap total stays 906.6. **Part 150 is done.** Next finding number 333, next question 30.
 
 ### The whole statrs patch in sum (parts 73 to 79, 121 to 123 and 126 to 128)
 
@@ -3981,10 +3985,10 @@ Seven patches against the published scirs2-stats 0.6.6, one on top of the other,
 
 One patch against the published scirs2-signal 0.6.6, copied in `crates/scirs2-signal-fix` and held: nothing went to scirs2.
 
-- **Findings:** 36 are about scirs2-signal. The patch fixes 35; 332 waits for question 29.
-- **Points:** all 2,533 reference results that the release has wrong pass: 1,633 up to part 117, and 900 from part 150.
-- **What stays wrong,** in the data: nothing. Outside the data: `cohens_class` and `choi_williams` (332), and what the second entry of part 150 lists.
-- **For users:** no signature changes. The changes in kind and the speed are in `fixes/README.md`. The largest: windows, filter designs and spectra get other (right) values, Wigner-Ville frequencies halve, the Wiener filters take noise out, `bicoherence` lies between 0 and 1, so thresholds need new numbers, and `RootMUSIC` finds the right directions.
+- **Findings:** 36 are about scirs2-signal. The patch fixes all of them.
+- **Points:** all 2,571 reference results that the release has wrong pass: 1,633 up to part 117, and 938 from part 150.
+- **What stays wrong,** in the data: nothing. Outside the data: what the second entry of part 150 lists, but for 332, which is fixed since.
+- **For users:** no signature changes. The changes in kind and the speed are in `fixes/README.md`. The largest: windows, filter designs and spectra get other (right) values, Wigner-Ville frequencies halve, the Wiener filters take noise out, `bicoherence` lies between 0 and 1, so thresholds need new numbers, `RootMUSIC` finds the right directions, and the kernels of `cohens_class` get radians per sample.
 - **Gap map:** the scores judge published crates, so the total stays 906.6. Once scirs2-signal has a release with the patch, eight rows worth 51.0 would go to gap 0: `get_window` (10.5), `hilbert` (10.5), `savgol_filter` (9.0), `freqz` (6.0), `cheby2`, `firwin` and `tf2zpk` (4.5 each) and `detrend` (1.5). With releases of statrs and scirs2-stats too, 370.1 would become 319.1.
 
 ## Next
@@ -4127,20 +4131,8 @@ One patch against the published scirs2-signal 0.6.6, copied in `crates/scirs2-si
 
 ## Questions for the owner
 
-One is open, 29. Questions 1 to 16 were answered on 2026-12-24, 17 to 26 on 2026-12-25, 28 on 2026-12-26 and 27 on 2026-12-28; the
+None is open. Questions 1 to 16 were answered on 2026-12-24, 17 to 26 on 2026-12-25, 28 on 2026-12-26, and 27 and 29 on 2026-12-28; the
 answers are in "Decisions recorded" below.
-
-29. **What do the kernels of scirs2-signal's `cohens_class` and `choi_williams` mean?** (part 150, finding 332) Both are wrong whatever
-    the answer: a kernel of 1 must give the Wigner-Ville distribution, and doesn't. But a fix must pass numbers (xi, tau) to the kernel, and the documentation only says "both in sample units", which doesn't fit the frequency xi.
-    The crate's own two kernels disagree: Choi-Williams fits its paper only with radians, Born-Jordan its definition only with cycles.
-    - (a) **Cycles per sample, and the lag in samples.** The usual form in textbooks, and Born-Jordan fits as it is. Cost: the crate's
-      Choi-Williams kernel needs a factor of 4 pi^2, so callers who pass it with their own sigma get another distribution.
-    - (b) **Radians per sample, and the lag in samples.** The paper's form for continuous signals, and Choi-Williams fits as it is. (Its form for samples counts half the lag, as if
-      sigma were four times as large.) Cost: the Born-Jordan kernel needs a factor of 1 / (2 pi).
-    - (c) **Leave both functions as they are,** with the finding. No work and no risk. Cost: the patch is not complete, and both stay wrong.
-
-    Suggestion: (b), with the weights of `choi_williams` made to add up to 1 over the shifts that the signal has room for, so that a steady tone
-    keeps its power at the ends. The functions stay as they are until the answer.
 
 A new question goes here with its options, their tradeoffs and a suggestion, and
 the work goes on without waiting (owner, 2026-12-23). The next number is 30.
@@ -4320,6 +4312,10 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 30.
      derivative of a window given as samples, the scale of the bicoherence), says which, and adds the three to the held patch. Users of the patch then get other values from these functions once more.
   26. **Mutants that don't compile** ("Add the mutation card"): part 149 (done), right after part 117 and before part 118. It tries the mutants that fail to compile only because of our lint settings (`--cap-lints`), and
      closes the gaps in the tests that show up. The score can drop at first.
+- **Question 29 answered** (owner, 2026-12-28: "Radians", to "Which unit should those two functions use?", after part 150): option (b). `cohens_class` of scirs2-signal hands its kernel the frequency shift in
+  radians per sample and the lag in samples, the form of Cohen (1989) and of Choi and Williams (1989). The crate's Choi-Williams kernel stays as it is, its Born-Jordan kernel gets the factor 1 / (2 pi), and the weights of `choi_williams` add up to 1 over the shifts that
+  the signal has room for. The cost: a caller's own kernel for cycles per sample has to divide by 2 pi. Rejected: (a) cycles per sample, with which callers of the Choi-Williams kernel with their own sigma would get another distribution, and (c) leaving both wrong.
+  Applied in part 150 (finding 332, `docs/conventions.md`).
 - **Question 28 answered** (owner, 2026-12-26: "Count them as wrong", to "Should those zeros count as wrong?", after part 126): at an end of
   its support a density has the value of its formula, the limit from inside. A 0 there is wrong where the formula gives another number or infinity: `Chi::pdf(0)`
   of statrs with one degree of freedom (0.798) and `FisherSnedecor::pdf(0)` with up to two in the numerator (infinity, or 1 for two). The reasons: SciPy and statrs's own `Gamma` do so, and a plot
