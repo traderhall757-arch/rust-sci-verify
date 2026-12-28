@@ -207,8 +207,13 @@ SHARDS = [
 ]
 
 
+def report(mutants, shards):
+    outcomes, problems = wm.merge(mutants, wm.plan(mutants), shards)
+    return wm.report(outcomes, problems, shards, min_score=95)
+
+
 def test_a_complete_run_gives_one_score():
-    text, status = wm.report(MUTANTS, SHARDS, 95)
+    text, status = report(MUTANTS, SHARDS)
     assert status == 0
     assert "**Mutation score: 100.0%** (2 caught of 2 testable mutants)" in text
     assert "| harness | 0/1 | 1 | 2 (1) |" in text
@@ -217,7 +222,7 @@ def test_a_complete_run_gives_one_score():
 
 def test_a_low_score_fails():
     low = [SHARDS[0], shard("harness", "0/1", {"h": wm.TIMEOUT})]
-    text, status = wm.report(MUTANTS, low, 95)
+    text, status = report(MUTANTS, low)
     assert status == 1
     assert "mutation score 50.0% is below 95%" in text
     assert "- `h`" in text
@@ -245,7 +250,7 @@ def test_a_low_score_fails():
     ],
 )
 def test_an_incomplete_run_has_no_score(mutants, shards, reason):
-    text, status = wm.report(mutants, shards, 95)
+    text, status = report(mutants, shards)
     assert status == 1
     assert "the run is incomplete, so it has no score" in text
     assert reason in text
