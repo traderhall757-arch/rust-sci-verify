@@ -1,0 +1,246 @@
+//! `scirs2_stats::distributions::student_t` with the fix: construction, `cdf` and `sf`.
+
+use crate::error::{StatsError, StatsResult};
+use scirs2_core::numeric::erf::erfc;
+use scirs2_core::numeric::{Float, NumCast};
+use scirs2_core::random::StudentT as RandStudentT;
+use std::f64::consts::{FRAC_1_PI, FRAC_2_SQRT_PI};
+
+/// Helper to convert f64 constants to generic Float type
+#[rustfmt::skip]
+#[inline(always)]
+fn const_f64<F: Float + NumCast>(value: f64) -> F {
+    F::from(value).expect("Failed to convert constant to target float type")
+}
+
+/// The coefficients `p_n`, `n = 1, 2, ...`, of the expansion in [`upper_tail`]:
+/// `p_n = -1 / (2 (2n + 1)!) + (1 / n) sum_(m=1)^(n-1) (m / 2 - n) p_(n-m) / (2m + 1)!`, `p_0 = 1`.
+#[rustfmt::skip]
+const TAIL_COEFFICIENTS: [f64; 9] = [
+    -8.333_333_333_333_333e-2,
+    6.25e-3,
+    -5.042_989_417_989_418e-4,
+    4.343_722_442_680_776e-5,
+    -3.896_385_732_323_232_3e-6,
+    3.583_335_463_450_790_8e-7,
+    -3.349_747_072_060_578e-8,
+    3.167_585_434_316_114_8e-9,
+    -3.021_036_851_737_096e-10,
+];
+
+/// `Gamma(a + 1/2) / (Gamma(a) sqrt(a - 1/4))` for `a >= 15`, by its expansion in
+/// `1 / (a - 1/4)^2` (DLMF 5.11.14).
+#[rustfmt::skip]
+fn gamma_ratio(a: f64) -> f64 {
+    let s = 1.0 / ((a - 0.25) * (a - 0.25));
+    1.0 + s
+        * (1.0 / 64.0
+            + s * (-19.0 / 8192.0
+                + s * (631.0 / 524_288.0
+                    + s * (-174_317.0 / 134_217_728.0 + s * (20_491_783.0 / 8_589_934_592.0)))))
+}
+
+/// `P(T > t)` for Student's t with `df > 0` degrees of freedom and `t >= 0`.
+#[rustfmt::skip]
+pub(crate) fn upper_tail(t: f64, df: f64) -> f64 {
+    let w = t / df.sqrt();
+    // Fewer roundings than the square of w.
+    let square = if t < 1e150 { t * t / df } else { w * w };
+    upper_tail_at(w, square, df)
+}
+
+/// `P(T > w sqrt(df))` for `w >= 0`, given `w` and its square: half of the regularized
+/// incomplete beta function `I_x(a, 1/2)`, `a = df / 2`, `x = 1 / (1 + w^2)`.
+///
+/// `I_x(a, 1/2) = I_x(a + n, 1/2) + sum_(k=0)^(n-1) T_k` with positive terms
+/// `T_0 = x^a sqrt(1 - x) / (a B(a, 1/2))`, `T_(k+1) = T_k x (a + k + 1/2) / (a + k + 1)`
+/// (DLMF 8.17.20) raises the first parameter to 15 or more. There the expansion for large `a` of
+/// DiDonato and Morris (ACM Trans. Math. Softw. 18 (1992) 360-373, section 9), with
+/// `b = 1/2`, `s = a - 1/4` and `u = -s ln x`, is
+///
+/// `I_x(a, 1/2) = Gamma(a + 1/2) / (Gamma(a) sqrt(s)) sum_(n>=0) p_n J_n`, `p_0 = 1`,
+///
+/// `J_0 = erfc(sqrt(u))` and
+/// `J_n = ((2n - 3/2) (2n - 1/2) J_(n-1) + (u + 2n - 1/2) sqrt(u / pi) exp(-u) (ln(x) / 2)^(2n - 2)) / (4 s^2)`.
+/// Nothing cancels in any of these, so small tails keep their digits, and the cost does not grow
+/// with `df`. For `x < 1/2` the sum runs on until its terms are negligible, and is all of the tail.
+#[rustfmt::skip]
+pub(crate) fn upper_tail_at(w: f64, square: f64, df: f64) -> f64 {
+    if w.is_nan() || df.is_nan() {
+        return f64::NAN;
+    }
+    if w == 0.0 {
+        return 0.5;
+    }
+    if w == f64::INFINITY {
+        return 0.0;
+    }
+    // -ln x, and sqrt(1 - x).
+    let (log, root) = if w < 1e150 {
+        (square.ln_1p(), w / (1.0 + square).sqrt())
+    } else {
+        (2.0 * w.ln(), 1.0)
+    };
+    let x = (-log).exp();
+    let mut a = df / 2.0;
+    // Terms relative to T_0, and Gamma(a + 1/2) / Gamma(a) relative to its value at the end.
+    let (mut term, mut sum, mut gamma) = (1.0, 0.0, 1.0);
+    let start = a;
+    while a < 15.0 || (x < 0.5 && term > 1e-17 * sum) {
+        sum += term;
+        term *= x * (a + 0.5) / (a + 1.0);
+        gamma *= a / (a + 0.5);
+        a += 1.0;
+    }
+    let s = a - 0.25;
+    let ratio = gamma_ratio(a);
+    // Half of the sum of the T_k.
+    let first = gamma * ratio * s.sqrt() * (0.5 * FRAC_2_SQRT_PI) * root / start;
+    let near = 0.5 * first * sum * (-start * log).exp();
+    if x < 0.5 {
+        return near;
+    }
+
+    let u = s * log;
+    let h = (u * FRAC_1_PI).sqrt() * (-u).exp();
+    let tail = erfc(u.sqrt());
+    let (mut j, mut power, mut series) = (tail, h, 0.0);
+    for (n, p) in TAIL_COEFFICIENTS.iter().enumerate() {
+        let m = 2.0 * n as f64 + 0.5;
+        j = (m * (m + 1.0) * j + (u + m + 1.0) * power) / (4.0 * s * s);
+        power *= 0.25 * log * log;
+        series += p * j;
+    }
+    near + 0.5 * ratio * (tail + series)
+}
+
+/// Student's t distribution structure
+#[rustfmt::skip]
+#[allow(dead_code)] // `rand_distr` is for the random draws, which are not copied
+pub struct StudentT<F: Float + Send + Sync> {
+    /// Degrees of freedom
+    pub df: F,
+    /// Location parameter
+    pub loc: F,
+    /// Scale parameter
+    pub scale: F,
+    /// Random number generator for this distribution
+    rand_distr: RandStudentT<f64>,
+}
+
+#[rustfmt::skip]
+impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F> {
+    /// Create a new Student's t distribution with given degrees of freedom, location, and scale
+    ///
+    /// # Arguments
+    ///
+    /// * `df` - Degrees of freedom (> 0)
+    /// * `loc` - Location parameter (default: 0)
+    /// * `scale` - Scale parameter (default: 1, must be > 0)
+    ///
+    /// # Returns
+    ///
+    /// * A new StudentT distribution instance
+    pub fn new(df: F, loc: F, scale: F) -> StatsResult<Self> {
+        if df <= F::zero() {
+            return Err(StatsError::DomainError(
+                "Degrees of freedom must be positive".to_string(),
+            ));
+        }
+
+        if scale <= F::zero() {
+            return Err(StatsError::DomainError(
+                "Scale parameter must be positive".to_string(),
+            ));
+        }
+
+        // Convert to f64 for rand_distr
+        let df_f64 = NumCast::from(df).expect("Failed to convert to f64");
+
+        match RandStudentT::new(df_f64) {
+            Ok(rand_distr) => Ok(StudentT {
+                df,
+                loc,
+                scale,
+                rand_distr,
+            }),
+            Err(_) => Err(StatsError::ComputationError(
+                "Failed to create Student's t distribution".to_string(),
+            )),
+        }
+    }
+
+    /// Calculate the cumulative distribution function (CDF) at a given point
+    ///
+    /// Uses the regularized incomplete beta function for accuracy matching scipy.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - The point at which to evaluate the CDF
+    ///
+    /// # Returns
+    ///
+    /// * The value of the CDF at the given point
+    ///
+    #[inline]
+    pub fn cdf(&self, x: F) -> F {
+        // Standardize the variable
+        let x_std = (x - self.loc) / self.scale;
+
+        // Handle NaN
+        if x_std.is_nan() {
+            return F::nan();
+        }
+
+        // Handle infinities
+        if x_std == F::infinity() {
+            return F::one();
+        }
+        if x_std == F::neg_infinity() {
+            return F::zero();
+        }
+
+        // For t-distribution, CDF at 0 is exactly 0.5 by symmetry
+        if x_std == F::zero() {
+            return const_f64::<F>(0.5);
+        }
+
+        let x_f64: f64 = NumCast::from(x_std).unwrap_or(0.0);
+        let df_f64: f64 = NumCast::from(self.df).unwrap_or(1.0);
+
+        // By symmetry both tails are upper tails.
+        let tail = upper_tail(x_f64.abs(), df_f64);
+
+        let result = if x_f64 <= 0.0 { tail } else { 1.0 - tail };
+
+        const_f64::<F>(result)
+    }
+
+    /// Survival function `P(X > x) = 1 - CDF(x)`, evaluated directly.
+    ///
+    /// Computing `1 - cdf(x)` loses every digit once the CDF rounds to 1
+    /// (e.g. beyond ~8 standard deviations for a normal), so the upper tail is
+    /// computed from its own closed or regularized form instead.
+    pub fn sf(&self, x: F) -> F {
+        let (Some(t), Some(df)) = (
+            <f64 as NumCast>::from((x - self.loc) / self.scale),
+            <f64 as NumCast>::from(self.df),
+        ) else {
+            return F::nan();
+        };
+        if t.is_nan() || df.is_nan() {
+            return F::nan();
+        }
+        if t == f64::INFINITY {
+            return F::zero();
+        }
+        if t == f64::NEG_INFINITY {
+            return F::one();
+        }
+        // Take the tail directly for t > 0 and its complement (no cancellation:
+        // it is >= 0.5) otherwise.
+        let tail = upper_tail(t.abs(), df);
+        let sf = if t > 0.0 { tail } else { 1.0 - tail };
+        F::from(sf.clamp(0.0, 1.0)).unwrap_or_else(F::nan)
+    }
+}

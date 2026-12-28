@@ -42,6 +42,15 @@ y = x + 1e-8 w: r 1.0, p 0.0, stderr 0.0
 SciPy loses the same digits. The second route is the plain double evaluation of the dataset's tests, which
 takes the standard error from the residuals and stays inside the tolerance.
 
+## Fix
+
+Milestone 14, part 129 (2026-12-27): [the second scirs2-stats patch](../fixes/scirs2-stats/0002-Fix-the-correlations-linregress-and-Student-s-t-tail.patch), held, not submitted (rule 8). The residual sum of squares is formed from the residuals, one by one, where the
+difference of the sums would cancel, and all sums in twice the working precision. Fixed in full: checked as
+`scirs2_stats_fix::regression::linear::linregress` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 66 points of `linregress` pass (13 failed, with finding 177), worst 8.0e-15.
+
+Off-grid (scratch scan, seed 12902): 600 samples 10^U(-17, -1) off a line: the release is wrong at 564, the fix at none (worst 7.0e-14); 600 samples on a line in whole numbers: wrong at 152,
+the fix gives p = 0 and a standard error of 0 at all.
+
 ## Notes
 
 - Root cause: `src/regression/linear.rs:455` computes the residual sum of squares as `ss_y - ss_xy * ss_xy / ss_x`
@@ -58,4 +67,4 @@ takes the standard error from the residuals and stays inside the tolerance.
   by more than 1e-6 in 290 (c up to 1.1e-4) and by more than 1% only for c up to 1.1e-6; NaN in 6. SciPy
   fails 494, linregress 0.5.4 only 9.
 - Gap-map row `scipy.stats.linregress`, where scirs2-stats is another full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

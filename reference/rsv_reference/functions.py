@@ -11357,6 +11357,7 @@ _CORR_CONSTANT = (
     ((0.1, 0.1, 0.1), (1.0, 2.0, 4.0)),
 )
 _PEARSON_NEAR_D = (1e-6, 1e-7, 1e-8)
+_PEARSON_OFFSETS = (1e8, 1e11, 1e14)
 
 
 def _corr_sample(n: int, loc: float, sign: float, c: float) -> tuple[tuple, tuple]:
@@ -11549,6 +11550,210 @@ PEARSONR_NEAR = Spec(
     mpmath_fn=lambda x, y: _mp_pearsonr(x, y, mpmath.mpf(0))[1],
     scipy_name="scipy.stats.pearsonr",
     scipy_fn=lambda x, y: _sc_pearsonr(x, y, 0.0)[1],
+)
+
+
+def _pearsonr_offset_grid() -> list[tuple[tuple[float, ...], tuple[float, ...]]]:
+    return [
+        _corr_sample(n, loc, sign, c)
+        for loc in _PEARSON_OFFSETS
+        for n in _CORR_N[2:]
+        for sign in (1.0, -1.0)
+        for c in (0.3, 3.0)
+    ]
+
+
+PEARSONR_OFFSET = Spec(
+    name="pearsonr_offset",
+    description=(
+        "Pearson's correlation coefficient and its two-sided p-value (as pearsonr) for samples far "
+        "from 0 compared with their spread"
+    ),
+    inputs=("x", "y"),
+    outputs=("statistic", "pvalue"),
+    tolerance=1e-12,
+    tolerance_reason=(
+        "As for pearsonr, with condition numbers in the deviations from the means "
+        "(linregress_rounding_bounds): the inputs are exact, their differences too, and the error of "
+        "a rounded mean is removed by subtracting the mean of the deviations as well, so the distance "
+        "from 0 costs nothing that double precision forces. The largest bounds are 4.1e-15 for r and "
+        "1.1e-13 for the p-value (tested, also with a plain double evaluation). A method that uses the "
+        "rounded means as they are loses about (2^-53 |mean| / sd)^2 in r, and more in the p-value. A dataset of its own, so that this loss is seen apart from "
+        "pearsonr's results, as skew_offset is (docs/status.md, question 7). SciPy is such a method and "
+        "fails the 24 points with loc 1e11 and 1e14, by up to 0.65"
+    ),
+    grid_description=(
+        f"{_CORR_DESCRIPTION}: loc in {{1e8, 1e11, 1e14}}, n in {{5, 10, 30}}, sign 1 and -1, c in "
+        "{0.3, 3}; two-sided"
+    ),
+    grid=_pearsonr_offset_grid,
+    mpmath_fn=lambda x, y: _mp_pearsonr(x, y, mpmath.mpf(0)),
+    scipy_name="scipy.stats.pearsonr",
+    scipy_fn=lambda x, y: _sc_pearsonr(x, y, 0.0),
+)
+
+
+# A 0/1 variable: the pattern of i, and which of the patterns' values are 1.
+_BISERIAL_GROUPS = ((2, 0), (3, 1), (5, 4))
+
+
+def _pointbiserialr_grid() -> list[tuple[tuple[float, ...], tuple[float, ...], float]]:
+    points = []
+    for n in _CORR_N:
+        for m, k in _BISERIAL_GROUPS:
+            x = tuple(float(i % m == k) for i in range(n))
+            if len(set(x)) == 1:
+                continue
+            for d in (0.0, 0.3, -3.0):
+                y = tuple(d * a + b for a, b in zip(x, _ttest_sample(n, 0.0), strict=True))
+                points += [(x, y, alt) for alt in _TTEST_ALTERNATIVES]
+    x = (0.0, 1.0, 0.0, 1.0, 1.0)
+    y = tuple(0.3 * a + b for a, b in zip(x, _ttest_sample(5, 0.0), strict=True))
+    points += [(x, tuple(s * v for v in y), 0.0) for s in _PEARSON_SCALES]
+    points.append((x, (5.0,) * 5, 0.0))
+    return points
+
+
+POINTBISERIALR = Spec(
+    name="pointbiserialr",
+    description=(
+        "Point-biserial correlation of a 0/1 variable x with y, which is Pearson's coefficient of "
+        "the two, and its p-value (as pearsonr); alternative -1 less, 0 two-sided, 1 greater"
+    ),
+    inputs=("x", "y", "alternative"),
+    outputs=("statistic", "pvalue"),
+    tolerance=1e-12,
+    tolerance_reason=(
+        "As for pearsonr. The largest bounds of pearsonr_rounding_bounds on this grid are 6.0e-15 "
+        "for r and 1.3e-13 for the p-value (tested, also with a plain double evaluation). SciPy is right everywhere, to 1.8e-13"
+    ),
+    grid_description=(
+        "x_i = 1 if i mod m = k, else 0, for (m, k) in {(2, 0), (3, 1), (5, 4)}, y_i = d x_i + u_i with "
+        "u_i = ((7919 i) mod 1000 - 500) / 1000 and d in {0, 0.3, -3}, i = 0..n-1, n in {3, 4, 5, 10, "
+        "30} (without the samples x of zeros only), each with alternative -1 (less), 0 (two-sided) and "
+        "1 (greater). Two-sided only: x = (0, 1, 0, 1, 1) with d = 0.3 and y times 1e-9, 1e-160, "
+        "1e-200, 1e100 and 1e200; and with a constant y, where r is 0 / 0 (tagged pole)"
+    ),
+    grid=_pointbiserialr_grid,
+    mpmath_fn=_mp_pearsonr,
+    scipy_name="scipy.stats.pearsonr (pointbiserialr has no alternative)",
+    scipy_fn=_sc_pearsonr,
+    input_tags=_corr_tags,
+)
+
+# One control z_i = loc + v_i with a third pattern, x_i = u_i + b z_i and y_i = u_i + c w_i - b z_i.
+_PARTIAL_SHAPES = ((0.0, 0.5), (0.0, 3.0), (10.0, 0.5), (1e6, 0.5))  # loc of z, b
+_PARTIAL_SCALES = (
+    (1.0, 1e-9),
+    (1.0, 1e-200),
+    (1.0, 1e200),
+    (1e-9, 1.0),
+    (1e-200, 1.0),
+    (1e200, 1.0),
+)
+
+
+def _partial_sample(n: int, loc: float, b: float, c: float) -> tuple[tuple, tuple, tuple]:
+    v = [((3571 * i + 29) % 991 - 495) / 1000 for i in range(n)]
+    w = [((5601 * i + 17) % 997 - 498) / 1000 for i in range(n)]
+    u = _ttest_sample(n, 0.0)
+    x = tuple(a + b * e for a, e in zip(u, v, strict=True))
+    y = tuple(a + c * d - b * e for a, d, e in zip(u, w, v, strict=True))
+    return x, y, tuple(loc + e for e in v)
+
+
+def _partial_corr_grid() -> list[tuple[tuple, tuple, tuple, float]]:
+    points = [
+        (*_partial_sample(n, loc, b, c), alt)
+        for n in _CORR_N[1:]
+        for loc, b in _PARTIAL_SHAPES
+        for c in (0.3, 1.0, 3.0)
+        for alt in _TTEST_ALTERNATIVES
+    ]
+    x, y, z = _partial_sample(10, 0.0, 0.5, 1.0)
+    for s, t in _PARTIAL_SCALES:
+        points.append(
+            (tuple(s * a for a in x), tuple(s * a for a in y), tuple(t * a for a in z), 0.0)
+        )
+    return points
+
+
+def _partial_sums(x: tuple, y: tuple, z: tuple) -> tuple[Fraction, Fraction, Fraction]:
+    """The sums of squares and products (times n) of what the control z and a constant
+    leave of x and of y, exactly: Sxy.z = Sxy - Sxz Syz / Szz."""
+    sxx, syy, sxy = _corr_sums(x, y)
+    szz, _, sxz = _corr_sums(z, x)
+    syz = _corr_sums(z, y)[2]
+    return sxx - sxz * sxz / szz, syy - syz * syz / szz, sxy - sxz * syz / szz
+
+
+def _mp_partial_corr(x: list, y: list, z: list, alternative: mpmath.mpf):
+    return _mp_corr_test(_partial_sums(x, y, z), len(x) - 1, float(alternative))
+
+
+def partial_corr_rounding_bounds(x: tuple, y: tuple, z: tuple, alternative: float):
+    """What a careful double-precision method may lose in r and in the p-value.
+
+    Each residual is known to about n 2^-53 times the largest deviation, in x, y and in the
+    projection on z; relative to the size of the residuals that is
+    e = n 2^-53 (sqrt(Sxx / Sxx.z) + sqrt(Syy / Syy.z)). It moves r by up to e sqrt(1 - r^2),
+    and with n 2^-53 for the last sums the bounds are pearsonr's."""
+    n = len(x)
+    sxx, syy, _ = _corr_sums(x, y)
+    pxx, pyy, pxy = _partial_sums(x, y, z)
+    r2 = Fraction(pxy * pxy) / (pxx * pyy)
+    r = mpmath.sqrt(_mp_fraction(r2)) * (1 if pxy > 0 else -1)
+    e = mpmath.sqrt(_mp_fraction(sxx / pxx)) + mpmath.sqrt(_mp_fraction(syy / pyy))
+    kappa_r = e * mpmath.sqrt(_mp_fraction(1 - r2)) / abs(r)
+    kappa_t = kappa_r / _mp_fraction(1 - r2)
+    kappa_p = max(_corr_t_condition(r, r2, n - 1, alternative), 1)
+    u = mpmath.mpf(2) ** -53
+    return float(n * (kappa_r + 1) * u), float(n * kappa_p * (kappa_t + 1) * u)
+
+
+def _sc_partial_corr(x: list, y: list, z: list, alternative: float) -> tuple[float, float]:
+    """The textbook way in doubles: residuals from NumPy's least squares, then the t-test."""
+    design = np.column_stack([np.ones(len(z)), np.asarray(z)])
+    left = [v - design @ np.linalg.lstsq(design, v, rcond=None)[0] for v in map(np.asarray, (x, y))]
+    r = float(st.pearsonr(*left).statistic)
+    df = len(x) - 3
+    t = r * math.sqrt(df / ((1 - r) * (1 + r)))
+    p = 2 * st.t.sf(abs(t), df) if alternative == 0 else st.t.sf(t if alternative > 0 else -t, df)
+    return r, float(p)
+
+
+PARTIAL_CORR = Spec(
+    name="partial_corr",
+    description=(
+        "Partial correlation of x and y given the control z: Pearson's coefficient of the residuals "
+        "of their regressions on z and a constant, (Sxy - Sxz Syz / Szz) / sqrt(...), and its p-value from "
+        "Student's t with n - 3 degrees of freedom (Fisher 1924); alternative -1 less, 0 two-sided, 1 "
+        "greater"
+    ),
+    inputs=("x", "y", "z", "alternative"),
+    outputs=("statistic", "pvalue"),
+    tolerance=2e-12,
+    tolerance_reason=(
+        "As for pearsonr. The inputs are exact and the residuals are found to n 2^-53 of the "
+        "deviations by a projection, whatever the size and the distance from 0 of the control. "
+        "The largest bounds of partial_corr_rounding_bounds are 6.8e-14 for r and 1.93e-12 for the "
+        "p-value; 2e-12 is the smallest round value above both (tested, also with a plain double "
+        "evaluation by projections). NumPy's least squares lose more: "
+        "with the control far from 0 or of another size they fail 39 points, by up to 0.75"
+    ),
+    grid_description=(
+        "x_i = u_i + b v_i, y_i = u_i + c w_i - b v_i, z_i = loc + v_i with u and w the patterns of "
+        "pearsonr, v_i = ((3571 i + 29) mod 991 - 495) / 1000, i = 0..n-1; n in {4, 5, 10, 30}, (loc, "
+        "b) in {(0, 0.5), (0, 3), (10, 0.5), (1e6, 0.5)}, c in {0.3, 1, 3}, each with alternative -1 "
+        "(less), 0 (two-sided) and 1 (greater). Two-sided only, for n = 10, loc = 0, b = 0.5, c = 1: z "
+        "times 1e-9, 1e-200 and 1e200, and x and y times these"
+    ),
+    grid=_partial_corr_grid,
+    mpmath_fn=_mp_partial_corr,
+    scipy_name=(
+        "numpy.linalg.lstsq, scipy.stats.pearsonr and scipy.stats.t (SciPy has no partial correlation)"
+    ),
+    scipy_fn=_sc_partial_corr,
 )
 
 # Rank tests: only the order of the values matters. Untied samples as above;
@@ -26379,7 +26584,7 @@ ALL: tuple[Spec, ...] = (
     MULTINOMIAL_PMF, MULTINOMIAL_LOGPMF,
     BETAINCINV, BETA_CDF, BETA_SF, BETA_ISF, BETA_PDF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
     SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
-    PEARSONR, PEARSONR_NEAR, SPEARMANR, KENDALLTAU, KENDALLTAU_LONG, KENDALLTAU_EXACT,
+    PEARSONR, PEARSONR_NEAR, PEARSONR_OFFSET, POINTBISERIALR, PARTIAL_CORR, SPEARMANR, KENDALLTAU, KENDALLTAU_LONG, KENDALLTAU_EXACT,
     LINREGRESS, SKEW, SKEW_OFFSET, KURTOSIS, KURTOSIS_OFFSET, GMEAN, GMEAN_WIDE,
     CHI2_CONTINGENCY, CHI2_CONTINGENCY_NEAR, TTEST_IND, TTEST_IND_OFFSET, TTEST_IND_CONSTANT, TTEST_IND_CI, WILCOXON,
     F_CDF, F_SF, F_PPF, F_ISF, STUDENTIZED_RANGE_SF, STUDENTIZED_RANGE_PPF,

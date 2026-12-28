@@ -1,0 +1,2134 @@
+From 71cf4881acb3d5bf6b26ab7ead491cc764a71d62 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 08:16:41 +0000
+Subject: [PATCH] Fix the correlations, linregress and Student's t tails
+
+Found by comparing the functions with mpmath on reference data and on random
+samples. In 0.6.6:
+
+- `pearsonr`, `spearmanr`, `kendalltau`, `point_biserialr` and `partial_corrr`
+  return p = 1 for a one-sided test against the sign of the coefficient, where the
+  p-value is 0.5 to 1, and `spearmanr` and `kendalltau` for every test with n <= 3.
+- `kendalltau` leaves the ties out of the variance of its score. The p-value of data
+  with ties is wrong, by factors that grow with the sample. Tau-c takes 2 for the
+  number of distinct values, so that a sample with itself gives less than 1. The
+  pair counters overflow above about 65,000 values.
+- The p-value of a strong correlation is computed from the rounded r: next to a line it
+  has few right digits or none.
+- `pearson_r`, `pearsonr` and `linregress` form squares in the scale of the data:
+  r = 0 and p = 1 for values around 1e77, "zero variance" errors for values below
+  1e-8. The rounding of the means costs digits for data far from 0.
+- `partial_corr` and `partial_corrr` solve the normal equations with an absolute test for
+  a singular matrix: an error for controls around 1e-9 or below, and lost digits for
+  controls far from 0 (an error of 1e-4 in r for a control of 1e6 + a value of size 1, no
+  right digit from about 1e9).
+- `linregress` takes the residuals as a difference, which cancels next to a line:
+  the standard error is NaN or has no right digit.
+- `StudentT::cdf` and `sf` lose digits as the degrees of freedom grow (9e-8 at 1e8), and
+  give 0.5 for x near 0 (`statrs::function::beta::beta_reg`).
+
+What changes:
+
+- `src/centered.rs` (private) forms sums of squares and products about the
+  means relative to the first value of a sample and to a power of two, with
+  compensated sums (Ogita, Rump and Oishi 2005). `line` gives slope,
+  intercept, r and r / sqrt(1 - r^2); next to a line, 1 - r^2 comes from the residuals.
+- `upper_tail` in `student_t.rs` evaluates Student's t tail by a recurrence with
+  positive terms (DLMF 8.17.20) and the expansion of DiDonato and Morris (1992) for
+  large parameters. Its cost does not grow with the degrees of freedom. The p-values take
+  t / sqrt(df) directly.
+- `kendalltau` uses the variance with ties (Kendall, Rank Correlation Methods),
+  the same number of distinct values as Stuart's definition, and wide integers.
+- `partial_corr` removes the constant and the controls by projections, taken twice, instead of
+  the normal equations. Its private solver is gone.
+- An error is returned for constant samples only. Before, small variances gave one too.
+
+No signature changes. `pearson_r`, `spearman_r` and `kendall_tau` (and `corrcoef` with
+them) give the same bits as before for ordinary data. The p-values of the other regressions
+change by about 1e-11 at most, towards the true value.
+
+On 600 random samples of each of six kinds (ordinary, next to a line, on a line, from
+1e-300 to 1e300, far from 0, with ties) every result is within 1e-13 of mpmath's; Student's
+t tail within 2e-13 for 7,773 random points down to 1e-290.
+---
+ src/centered.rs                |  258 ++++++++
+ src/correlation.rs             | 1119 +++++++++++++-------------------
+ src/correlation/pvalue.rs      |  123 ++--
+ src/distributions/student_t.rs |  142 +++-
+ src/lib.rs                     |    1 +
+ src/regression/linear.rs       |  129 ++--
+ 6 files changed, 945 insertions(+), 827 deletions(-)
+ create mode 100644 src/centered.rs
+
+diff --git a/src/centered.rs b/src/centered.rs
+new file mode 100644
+index 0000000..dce1d7a
+--- /dev/null
++++ b/src/centered.rs
+@@ -0,0 +1,258 @@
++//! Sums of samples about their means, for the correlations, the regression line and
++//! the tests that compare means.
++//!
++//! Formed directly, as `sum (x - mean)^2`, these sums lose digits in three ways. The
++//! squares overflow for values above 1e154 and underflow below 1e-154, although the
++//! ratios that the statistics need are ordinary numbers. The rounding error of the
++//! mean, which grows with the distance of the data from 0, enters every deviation. And
++//! differences of such sums (`1 - r^2`, or the difference of two means) keep only
++//! what their terms do not cancel.
++//!
++//! Here every sample is taken relative to its own first value and to a power of two
++//! near the largest deviation, both without rounding, and the sums are formed in
++//! double-double arithmetic (`scirs2_core::arithmetic::DoubleDouble`; Dekker, Numer.
++//! Math. 18 (1971) 224-242; Ogita, Rump and Oishi, SIAM J. Sci. Comput. 26 (2005)
++//! 1955-1988). What is computed from them is right to a few units in the last place, at every
++//! size of the data and at every distance from 0.
++
++use scirs2_core::arithmetic::DoubleDouble;
++use scirs2_core::numeric::NumCast;
++
++/// `v` as `f64`, exact for `f32` and `f64`.
++pub(crate) fn to_f64<F: NumCast>(v: F) -> f64 {
++    <f64 as NumCast>::from(v).unwrap_or(f64::NAN)
++}
++
++/// `2^exponent` as a product of two powers, which are doubles even where it is not.
++fn power_of_two(exponent: i32) -> [f64; 2] {
++    let half = exponent / 2;
++    [2f64.powi(half), 2f64.powi(exponent - half)]
++}
++
++/// `v * 2^exponent`.
++pub(crate) fn times_power_of_two(v: f64, exponent: i32) -> f64 {
++    let [a, b] = power_of_two(exponent);
++    v * a * b
++}
++
++/// `a - b` times the power of two `scale`, without rounding (Knuth's two-sum).
++/// Quarters of the values are subtracted where the difference of two huge ones could
++/// overflow.
++#[inline]
++fn difference(a: f64, b: f64, scale: [f64; 2]) -> DoubleDouble {
++    let huge = a.abs().max(b.abs()) > 1e300;
++    let (a, b, back) = if huge {
++        (a / 4.0, b / 4.0, 4.0)
++    } else {
++        (a, b, 1.0)
++    };
++    let hi = a - b;
++    let part = hi - a;
++    let lo = (a - (hi - part)) - (b + part);
++    let scaled = |v: f64| v * scale[0] * scale[1] * back;
++    DoubleDouble {
++        hi: scaled(hi),
++        lo: scaled(lo),
++    }
++}
++
++/// A sum of doubles and products that keeps the rounding error of every step (Ogita, Rump
++/// and Oishi, algorithms Sum2 and Dot2): as if summed in twice the working precision.
++#[derive(Clone, Copy, Default)]
++struct Total {
++    sum: f64,
++    errors: f64,
++}
++
++impl Total {
++    #[inline]
++    fn add(&mut self, v: f64, error: f64) {
++        let sum = self.sum + v;
++        let part = sum - self.sum;
++        self.errors += (self.sum - (sum - part)) + (v - part) + error;
++        self.sum = sum;
++    }
++
++    /// Adds `a * b`, with the error of the product by Dekker's splitting.
++    #[inline]
++    fn add_product(&mut self, a: DoubleDouble, b: DoubleDouble) {
++        let split = |v: f64| {
++            let c = 134_217_729.0 * v; // 2^27 + 1
++            let high = c - (c - v);
++            (high, v - high)
++        };
++        let product = a.hi * b.hi;
++        let ((a_high, a_low), (b_high, b_low)) = (split(a.hi), split(b.hi));
++        let error = ((a_high * b_high - product) + a_high * b_low + a_low * b_high) + a_low * b_low;
++        self.add(product, error + (a.hi * b.lo + a.lo * b.hi));
++    }
++
++    fn value(self) -> DoubleDouble {
++        DoubleDouble::new(self.sum) + DoubleDouble::new(self.errors)
++    }
++}
++
++/// The power of two next to the largest deviation of a value from the first one of
++/// its sample; 0 if every sample is constant.
++fn common_exponent(samples: &[&[f64]]) -> i32 {
++    let mut largest = 0.0_f64;
++    for sample in samples {
++        for v in *sample {
++            largest = largest.max((v - sample[0]).abs());
++        }
++    }
++    if largest == 0.0 {
++        0
++    } else {
++        // The difference of two values can overflow, by less than a factor of 2.
++        largest.log2().min(1024.0) as i32
++    }
++}
++
++/// A sample by its first value and the sums of the deviations `d` from that value
++/// and of their squares, with `d` in units of `2^exponent`.
++#[derive(Clone, Copy)]
++struct Sample {
++    /// The number of values
++    n: f64,
++    first: f64,
++    /// `2^-exponent`
++    scale: [f64; 2],
++    sum: DoubleDouble,
++    squares: DoubleDouble,
++}
++
++impl Sample {
++    fn new(values: &[f64], scale: [f64; 2]) -> Self {
++        let first = values.first().copied().unwrap_or(f64::NAN);
++        let (mut sum, mut squares) = (Total::default(), Total::default());
++        for &v in values {
++            let d = difference(v, first, scale);
++            sum.add(d.hi, d.lo);
++            squares.add_product(d, d);
++        }
++        Sample {
++            n: values.len() as f64,
++            first,
++            scale,
++            sum: sum.value(),
++            squares: squares.value(),
++        }
++    }
++
++    /// `n` times the sum of the squared deviations from the mean, in units of
++    /// `4^exponent`; exactly 0 for a constant sample.
++    fn scaled_squares(&self) -> DoubleDouble {
++        self.squares.mul_f64(self.n) - self.sum.square()
++    }
++
++    /// The mean minus `point`, in units of `2^exponent`.
++    fn mean_minus(&self, point: f64) -> DoubleDouble {
++        difference(self.first, point, self.scale) + self.sum / DoubleDouble::new(self.n)
++    }
++
++    /// The mean in units of `2^exponent`.
++    fn scaled_mean(&self) -> DoubleDouble {
++        self.mean_minus(0.0)
++    }
++}
++
++/// The samples in one unit, `2^exponent`, and that exponent. A value that is
++/// not finite makes every sum of its sample NaN.
++fn center(samples: &[&[f64]]) -> (Vec<Sample>, i32) {
++    let exponent = common_exponent(samples);
++    let scale = power_of_two(-exponent);
++    let centered = samples.iter().map(|s| Sample::new(s, scale)).collect();
++    (centered, exponent)
++}
++
++/// The deviations of the values from their mean, and the size of the values, both in units of a
++/// power of two next to the largest difference from the first value.
++pub(crate) fn deviations(values: &[f64]) -> (Vec<f64>, f64) {
++    let (samples, _) = center(&[values]);
++    let sample = &samples[0];
++    let mean = sample.sum / DoubleDouble::new(sample.n);
++    let rest = values
++        .iter()
++        .map(|&v| (difference(v, sample.first, sample.scale) - mean).hi)
++        .collect();
++    let largest = values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
++    (rest, difference(largest, 0.0, sample.scale).hi)
++}
++
++/// The regression line of pairs `(x, y)`, with their correlation.
++pub(crate) struct Line {
++    /// The slope
++    pub(crate) slope: f64,
++    /// The value at `x = 0`
++    pub(crate) intercept: f64,
++    /// Pearson's correlation coefficient; NaN if all `y` are equal
++    pub(crate) r: f64,
++    /// `sqrt(r^2 / (1 - r^2))` with the sign of `r`, which is `t / sqrt(df)` of the test for no
++    /// correlation; infinite if the points lie on a line
++    pub(crate) ratio: f64,
++    /// The standard error of the slope for one degree of freedom, in units of `2^units`
++    error: f64,
++    units: i32,
++}
++
++impl Line {
++    /// The standard error of the slope, for `df` degrees of freedom of the residuals.
++    pub(crate) fn slope_error(&self, df: f64) -> f64 {
++        times_power_of_two(self.error / df.sqrt(), self.units)
++    }
++}
++
++/// The regression line, or `None` if all `x` are equal.
++pub(crate) fn line(x: &[f64], y: &[f64]) -> Option<Line> {
++    let ((sx, x_exponent), (sy, y_exponent)) = (center(&[x]), center(&[y]));
++    let (sx, sy) = (sx[0], sy[0]);
++    let mut products = Total::default();
++    for (&a, &b) in x.iter().zip(y) {
++        let (dx, dy) = (
++            difference(a, sx.first, sx.scale),
++            difference(b, sy.first, sy.scale),
++        );
++        products.add_product(dx, dy);
++    }
++    // n times the sums of squares and products about the means.
++    let (xx, yy) = (sx.scaled_squares(), sy.scaled_squares());
++    let xy = products.value().mul_f64(sx.n) - sx.sum * sy.sum;
++    if xx.hi == 0.0 {
++        return None;
++    }
++    let slope = xy / xx;
++    // xx yy (1 - r^2), which is xx times (n times) the sum of the squared residuals.
++    let mut rest = xx * yy - xy.square();
++    if rest.hi <= 1e-14 * xx.hi * yy.hi {
++        // Next to a line even these sums cancel: the residuals one by one.
++        let (mut sum, mut squares) = (Total::default(), Total::default());
++        for (&a, &b) in x.iter().zip(y) {
++            let residual =
++                difference(b, sy.first, sy.scale) - slope * difference(a, sx.first, sx.scale);
++            sum.add(residual.hi, residual.lo);
++            squares.add_product(residual, residual);
++        }
++        rest = (squares.value().mul_f64(sx.n) - sum.value().square()) * xx;
++        if rest.hi <= 1e-58 * xx.hi * yy.hi {
++            // The rounding of the slope: the points lie on the line.
++            rest = DoubleDouble::ZERO;
++        }
++    }
++    let units = y_exponent - x_exponent;
++    let (height, rise) = (sy.scaled_mean(), slope * sx.scaled_mean());
++    let mut intercept = height - rise;
++    if intercept.hi.abs() <= 1e-29 * height.hi.abs() {
++        // The rounding of the slope: the line goes through the origin.
++        intercept = DoubleDouble::ZERO;
++    }
++    let r = xy.hi / (xx * yy).hi.sqrt();
++    Some(Line {
++        slope: times_power_of_two(slope.hi, units),
++        intercept: times_power_of_two(intercept.hi, y_exponent),
++        r: if r.is_nan() { r } else { r.clamp(-1.0, 1.0) },
++        ratio: xy.hi / rest.hi.sqrt(),
++        error: rest.hi.sqrt() / xx.hi,
++        units,
++    })
++}
+diff --git a/src/correlation.rs b/src/correlation.rs
+index 7923561..0b0657a 100644
+--- a/src/correlation.rs
++++ b/src/correlation.rs
+@@ -8,19 +8,13 @@ pub mod intraclass;
+ // Shared, numerically stable p-value evaluation for every coefficient below
+ mod pvalue;
+ 
++use crate::centered::{deviations, line, to_f64};
+ use crate::error::StatsResult;
+ use crate::error_standardization::ErrorMessages;
+-use crate::{mean, std};
+-use scirs2_core::ndarray::{s, Array1, Array2, ArrayBase, Data, Dimension, Ix1, Ix2};
++use scirs2_core::ndarray::{s, Array2, ArrayBase, Data, Dimension, Ix1, Ix2};
+ use scirs2_core::numeric::{Float, NumCast};
+ use scirs2_core::parallel_ops::*;
+ 
+-/// Helper to convert f64 constants to generic Float type
+-#[inline(always)]
+-fn const_f64<F: Float + NumCast>(value: f64) -> F {
+-    F::from(value).expect("Failed to convert constant to target float type")
+-}
+-
+ /// Compute the Pearson correlation coefficient between two arrays.
+ ///
+ /// The Pearson correlation coefficient measures the linear correlation between two
+@@ -76,116 +70,81 @@ where
+         return Err(ErrorMessages::length_mismatch("x", x.len(), "y", y.len()));
+     }
+ 
+-    // Calculate means
+-    let mean_x = mean(&x.view())?;
+-    let mean_y = mean(&y.view())?;
+-
+-    // Calculate intermediate sums
+-    // For f32/f64 with SIMD support, use optimized path for better performance
+-    let sum_xy: F;
+-    let sum_x2: F;
+-    let sum_y2: F;
++    let [x, y] = [x, y].map(|v| v.iter().map(|&v| to_f64(v)).collect::<Vec<f64>>());
++    let corr = pearson_coefficient(&x, &y)?;
++    Ok(F::from(corr).unwrap_or_else(F::nan))
++}
+ 
+-    // Check if we can use SIMD optimization (f32/f64 with sufficient size)
+-    use std::any::TypeId;
+-    let n = x.len();
++/// Pearson's coefficient of two samples of the same length, at least 1.
++fn pearson_coefficient(x: &[f64], y: &[f64]) -> StatsResult<f64> {
++    let n = x.len() as f64;
++    let mean = |v: &[f64]| v.iter().sum::<f64>() / n;
++    let (mean_x, mean_y) = (mean(x), mean(y));
++    let [mut rest_x, mut rest_y, mut sum_x2, mut sum_y2, mut sum_xy] = [0.0_f64; 5];
++    for (&a, &b) in x.iter().zip(y) {
++        let (dx, dy) = (a - mean_x, b - mean_y);
++        rest_x += dx;
++        rest_y += dy;
++        sum_x2 += dx * dx;
++        sum_y2 += dy * dy;
++        sum_xy += dx * dy;
++    }
++    // The rounded means are off by the means of the deviations from them.
++    sum_x2 -= rest_x * rest_x / n;
++    sum_y2 -= rest_y * rest_y / n;
++    sum_xy -= rest_x * rest_y / n;
++
++    // Neither overflow nor underflow, and means that are right to a small part of the spread:
++    // these sums are accurate. Anything else, constant samples included, is left to `line`,
++    // which is slower but right for all data.
++    let accurate = |squares: f64, rest: f64| {
++        (1e-140..1e140).contains(&squares) && rest * rest / n < 1e-3 * squares
++    };
++    if accurate(sum_x2, rest_x) && accurate(sum_y2, rest_y) {
++        return Ok((sum_xy / (sum_x2 * sum_y2).sqrt()).clamp(-1.0, 1.0));
++    }
++    match line(x, y) {
++        Some(line) if !(line.r.is_nan() && is_constant(y)) => Ok(line.r),
++        _ => Err(zero_variance()),
++    }
++}
+ 
+-    if TypeId::of::<F>() == TypeId::of::<f64>() && n >= 64 {
+-        // SIMD optimization for f64
+-        // Create deviation arrays
+-        let x_dev: Vec<f64> = x
+-            .iter()
+-            .map(|&val| {
+-                let val_f64: f64 = unsafe { std::mem::transmute_copy(&val) };
+-                let mean_f64: f64 = unsafe { std::mem::transmute_copy(&mean_x) };
+-                val_f64 - mean_f64
+-            })
+-            .collect();
+-        let y_dev: Vec<f64> = y
+-            .iter()
+-            .map(|&val| {
+-                let val_f64: f64 = unsafe { std::mem::transmute_copy(&val) };
+-                let mean_f64: f64 = unsafe { std::mem::transmute_copy(&mean_y) };
+-                val_f64 - mean_f64
+-            })
+-            .collect();
+-
+-        // Use SIMD dot products
+-        let sum_xy_f64 = scirs2_core::simd_ops::simd_dot_product_f64(&x_dev, &y_dev);
+-        let sum_x2_f64 = scirs2_core::simd_ops::simd_dot_product_f64(&x_dev, &x_dev);
+-        let sum_y2_f64 = scirs2_core::simd_ops::simd_dot_product_f64(&y_dev, &y_dev);
+-
+-        // Transmute back to F
+-        sum_xy = unsafe { std::mem::transmute_copy(&sum_xy_f64) };
+-        sum_x2 = unsafe { std::mem::transmute_copy(&sum_x2_f64) };
+-        sum_y2 = unsafe { std::mem::transmute_copy(&sum_y2_f64) };
+-    } else if TypeId::of::<F>() == TypeId::of::<f32>() && n >= 64 {
+-        // SIMD optimization for f32
+-        let x_dev: Vec<f32> = x
+-            .iter()
+-            .map(|&val| {
+-                let val_f32: f32 = unsafe { std::mem::transmute_copy(&val) };
+-                let mean_f32: f32 = unsafe { std::mem::transmute_copy(&mean_x) };
+-                val_f32 - mean_f32
+-            })
+-            .collect();
+-        let y_dev: Vec<f32> = y
+-            .iter()
+-            .map(|&val| {
+-                let val_f32: f32 = unsafe { std::mem::transmute_copy(&val) };
+-                let mean_f32: f32 = unsafe { std::mem::transmute_copy(&mean_y) };
+-                val_f32 - mean_f32
+-            })
+-            .collect();
++fn is_constant(v: &[f64]) -> bool {
++    v.iter().all(|a| *a == v[0])
++}
+ 
+-        let sum_xy_f32 = scirs2_core::simd_ops::simd_dot_product_f32(&x_dev, &y_dev);
+-        let sum_x2_f32 = scirs2_core::simd_ops::simd_dot_product_f32(&x_dev, &x_dev);
+-        let sum_y2_f32 = scirs2_core::simd_ops::simd_dot_product_f32(&y_dev, &y_dev);
++fn zero_variance() -> crate::error::StatsError {
++    ErrorMessages::numerical_instability(
++        "correlation calculation",
++        "Cannot compute correlation when one or both variables have zero variance. Check that your data has sufficient variation.",
++    )
++}
+ 
+-        sum_xy = unsafe { std::mem::transmute_copy(&sum_xy_f32) };
+-        sum_x2 = unsafe { std::mem::transmute_copy(&sum_x2_f32) };
+-        sum_y2 = unsafe { std::mem::transmute_copy(&sum_y2_f32) };
+-    } else {
+-        // Fallback to scalar implementation for other types or small arrays
+-        let mut sum_xy_tmp = F::zero();
+-        let mut sum_x2_tmp = F::zero();
+-        let mut sum_y2_tmp = F::zero();
+-
+-        for i in 0..n {
+-            let x_dev = x[i] - mean_x;
+-            let y_dev = y[i] - mean_y;
+-
+-            sum_xy_tmp = sum_xy_tmp + x_dev * y_dev;
+-            sum_x2_tmp = sum_x2_tmp + x_dev * x_dev;
+-            sum_y2_tmp = sum_y2_tmp + y_dev * y_dev;
++/// Pearson's coefficient of two samples of the same length and its p-value with `df`
++/// degrees of freedom.
++fn correlation_test(x: &[f64], y: &[f64], df: usize, alternative: &str) -> StatsResult<(f64, f64)> {
++    match line(x, y) {
++        Some(line) if !(line.r.is_nan() && is_constant(y)) => {
++            Ok((line.r, pvalue::p_value(line.ratio, df as f64, alternative)))
+         }
+-
+-        sum_xy = sum_xy_tmp;
+-        sum_x2 = sum_x2_tmp;
+-        sum_y2 = sum_y2_tmp;
++        _ => Err(zero_variance()),
+     }
++}
+ 
+-    // Check for zero variances
+-    if sum_x2 <= F::epsilon() || sum_y2 <= F::epsilon() {
+-        return Err(ErrorMessages::numerical_instability(
+-            "correlation calculation", 
+-            "Cannot compute correlation when one or both variables have zero variance. Check that your data has sufficient variation."
+-        ));
++fn check_alternative(alternative: &str) -> StatsResult<()> {
++    match alternative {
++        "two-sided" | "less" | "greater" => Ok(()),
++        _ => Err(crate::error::StatsError::InvalidArgument(format!(
++            "Invalid alternative parameter: '{}'. Use 'two-sided', 'less', or 'greater'.",
++            alternative
++        ))),
+     }
++}
+ 
+-    // Calculate correlation coefficient
+-    let corr = sum_xy / (sum_x2 * sum_y2).sqrt();
+-
+-    // Ensure correlation is in the range [-1, 1]
+-    let corr = if corr > F::one() {
+-        F::one()
+-    } else if corr < -F::one() {
+-        -F::one()
+-    } else {
+-        corr
+-    };
+-
+-    Ok(corr)
++/// A pair of `f64` results in the caller's type.
++fn results<F: Float + NumCast>((coefficient, p_value): (f64, f64)) -> (F, F) {
++    let convert = |v: f64| F::from(v).unwrap_or_else(F::nan);
++    (convert(coefficient), convert(p_value))
+ }
+ 
+ /// Compute the Spearman rank correlation coefficient between two arrays.
+@@ -230,6 +189,19 @@ where
+         + 'static,
+     D: Data<Elem = F>,
+     Ix1: Dimension,
++{
++    let [x_ranks, y_ranks] = ranks_of_both(x, y)?;
++
++    // Calculate Pearson correlation of the ranks
++    let corr = pearson_coefficient(&x_ranks, &y_ranks)?;
++    Ok(F::from(corr).unwrap_or_else(F::nan))
++}
++
++/// The ranks of the values in each sample, equal values sharing their average rank.
++fn ranks_of_both<F, D>(x: &ArrayBase<D, Ix1>, y: &ArrayBase<D, Ix1>) -> StatsResult<[Vec<f64>; 2]>
++where
++    F: Float,
++    D: Data<Elem = F>,
+ {
+     // Use standardized validation
+     if x.is_empty() {
+@@ -258,23 +230,18 @@ where
+     y_idx.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+ 
+     // Calculate ranks, handling ties
+-    let mut x_ranks = vec![F::zero(); x.len()];
+-    let mut y_ranks = vec![F::zero(); y.len()];
++    let mut x_ranks = vec![0.0; x.len()];
++    let mut y_ranks = vec![0.0; y.len()];
+ 
+     assign_ranks(&x_idx, &mut x_ranks)?;
+     assign_ranks(&y_idx, &mut y_ranks)?;
+ 
+-    // Convert ranks to arrays
+-    let x_ranks = scirs2_core::ndarray::Array1::from(x_ranks);
+-    let y_ranks = scirs2_core::ndarray::Array1::from(y_ranks);
+-
+-    // Calculate Pearson correlation of the ranks
+-    pearson_r::<F, _>(&x_ranks.view(), &y_ranks.view())
++    Ok([x_ranks, y_ranks])
+ }
+ 
+ /// Helper function to assign ranks to sorted data
+ #[allow(dead_code)]
+-fn assign_ranks<F: Float>(sorteddata: &[(F, usize)], ranks: &mut [F]) -> StatsResult<()> {
++fn assign_ranks<F: Float>(sorteddata: &[(F, usize)], ranks: &mut [f64]) -> StatsResult<()> {
+     let n = sorteddata.len();
+ 
+     let mut i = 0;
+@@ -288,7 +255,7 @@ fn assign_ranks<F: Float>(sorteddata: &[(F, usize)], ranks: &mut [F]) -> StatsRe
+         }
+ 
+         // Calculate average rank for this tie group
+-        let avg_rank = F::from((i + j) as f64 / 2.0 + 1.0).expect("Test/example failed");
++        let avg_rank = (i + j) as f64 / 2.0 + 1.0;
+ 
+         // Assign average rank to all tied values
+         for item in sorteddata.iter().take(j + 1).skip(i) {
+@@ -342,6 +309,28 @@ where
+     F: Float + std::fmt::Debug + NumCast + std::iter::Sum<F> + std::fmt::Display,
+     D: Data<Elem = F>,
+     Ix1: Dimension,
++{
++    let score = kendall_score(x, y, method)?;
++    Ok(F::from(score.tau).unwrap_or_else(F::nan))
++}
++
++/// Kendall's tau and what its test needs.
++struct KendallScore {
++    tau: f64,
++    /// Concordant less discordant pairs
++    difference: f64,
++    /// The sizes of the groups of equal values in x and in y
++    ties: [Vec<i128>; 2],
++}
++
++fn kendall_score<F, D>(
++    x: &ArrayBase<D, Ix1>,
++    y: &ArrayBase<D, Ix1>,
++    method: &str,
++) -> StatsResult<KendallScore>
++where
++    F: Float,
++    D: Data<Elem = F>,
+ {
+     // Validate method parameter
+     if method != "b" && method != "c" {
+@@ -364,64 +353,62 @@ where
+         return Err(ErrorMessages::length_mismatch("x", x.len(), "y", y.len()));
+     }
+ 
+-    // Compute concordant and discordant pairs
+-    let mut concordant = 0;
+-    let mut discordant = 0;
+-    let mut ties_x = 0;
+-    let mut ties_y = 0;
+-    let mut _ties_xy = 0;
++    // Concordant less discordant pairs, and the pairs that are tied in neither, in x and in y
++    let mut difference = 0_i64;
++    let mut untied_x = 0_i64;
++    let mut untied_y = 0_i64;
+ 
+     for i in 0..x.len() {
+         for j in (i + 1)..x.len() {
+             let x_diff = x[j] - x[i];
+             let y_diff = y[j] - y[i];
+ 
+-            if x_diff.is_zero() && y_diff.is_zero() {
+-                _ties_xy += 1;
+-            } else if x_diff.is_zero() {
+-                ties_x += 1;
+-            } else if y_diff.is_zero() {
+-                ties_y += 1;
+-            } else if (x_diff > F::zero() && y_diff > F::zero())
+-                || (x_diff < F::zero() && y_diff < F::zero())
+-            {
+-                concordant += 1;
+-            } else {
+-                discordant += 1;
++            let tied_x = x_diff.is_zero();
++            let tied_y = y_diff.is_zero();
++            untied_x += (!tied_x) as i64;
++            untied_y += (!tied_y) as i64;
++            if !tied_x && !tied_y {
++                let concordant = (x_diff > F::zero() && y_diff > F::zero())
++                    || (x_diff < F::zero() && y_diff < F::zero());
++                difference += if concordant { 1 } else { -1 };
+             }
+         }
+     }
+ 
+-    // Calculate denominator based on method
+-    let n = x.len();
+-    let _n0 = F::from(n * (n - 1) / 2).expect("Test/example failed");
+-
+-    let tau = match method {
+-        "b" => {
+-            // Kendall's tau-b (accounts for ties)
+-            let n1 = F::from(concordant + discordant + ties_x).expect("Failed to convert to float");
+-            let n2 = F::from(concordant + discordant + ties_y).expect("Failed to convert to float");
+-
+-            if n1 == F::zero() || n2 == F::zero() {
+-                return Err(crate::error::StatsError::InvalidArgument(
+-                    "Cannot compute Kendall's tau-b when all values are tied in one variable. Ensure both variables have some variation.".to_string(),
+-                ));
+-            }
++    if untied_x == 0 || untied_y == 0 {
++        return Err(crate::error::StatsError::InvalidArgument(format!(
++            "Cannot compute Kendall's tau-{method} when all values are tied in one variable. Ensure both variables have some variation.",
++        )));
++    }
+ 
+-            F::from(concordant - discordant).expect("Failed to convert to float") / (n1 * n2).sqrt()
+-        }
+-        "c" => {
+-            // Kendall's tau-c (more suitable for rectangular tables)
+-            let m = F::from(n.min(2)).expect("Test/example failed");
+-            (const_f64::<F>(2.0)
+-                * m
+-                * F::from(concordant - discordant).expect("Failed to convert to float"))
+-                / (F::from(n).expect("Failed to convert to float").powi(2) * (m - F::one()))
+-        }
+-        _ => unreachable!(), // We validated the method parameter earlier
++    let ties = [tie_groups(x), tie_groups(y)];
++    let difference = difference as f64;
++    let tau = if method == "b" {
++        // Kendall's tau-b (accounts for ties)
++        difference / (untied_x as f64 * untied_y as f64).sqrt()
++    } else {
++        // Stuart's tau-c (more suitable for rectangular tables), with m the smaller number of
++        // distinct values
++        let n = x.len() as f64;
++        let m = ties[0].len().min(ties[1].len()) as f64;
++        2.0 * m * difference / (n * n * (m - 1.0))
+     };
+ 
+-    Ok(tau)
++    Ok(KendallScore {
++        tau,
++        difference,
++        ties,
++    })
++}
++
++/// The sizes of the groups of equal values, single values included.
++fn tie_groups<F: Float, D: Data<Elem = F>>(v: &ArrayBase<D, Ix1>) -> Vec<i128> {
++    let mut sorted: Vec<F> = v.iter().copied().collect();
++    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
++    sorted
++        .chunk_by(|a, b| a == b)
++        .map(|group| group.len() as i128)
++        .collect()
+ }
+ 
+ /// Compute the partial correlation coefficient between two variables,
+@@ -475,6 +462,24 @@ where
+     D2: Data<Elem = F>,
+     Ix1: Dimension,
+     Ix2: Dimension,
++{
++    let (x_resid, y_resid) = partial_residuals(x, y, z)?;
++
++    // The correlation between the residuals
++    let corr = pearson_coefficient(&x_resid, &y_resid)?;
++    Ok(F::from(corr).unwrap_or_else(F::nan))
++}
++
++/// What the control variables, and a constant, leave of `x` and of `y`.
++fn partial_residuals<F, D1, D2>(
++    x: &ArrayBase<D1, Ix1>,
++    y: &ArrayBase<D1, Ix1>,
++    z: &ArrayBase<D2, Ix2>,
++) -> StatsResult<(Vec<f64>, Vec<f64>)>
++where
++    F: Float + std::fmt::Debug + NumCast + std::iter::Sum<F> + 'static,
++    D1: Data<Elem = F>,
++    D2: Data<Elem = F>,
+ {
+     // Use standardized validation
+     if x.is_empty() {
+@@ -498,12 +503,45 @@ where
+         ));
+     }
+ 
+-    // First, compute residuals by regressing out the control variables
+-    let x_resid = compute_residuals(x, z)?;
+-    let y_resid = compute_residuals(y, z)?;
++    // Orthonormal vectors for the constant and the controls, one after the other.
++    let mut basis = vec![vec![1.0 / (x.len() as f64).sqrt(); x.len()]];
++    for control in z.columns() {
++        let Some(rest) = left_by(&basis, control.iter()) else {
++            return Err(crate::error::StatsError::InvalidArgument(
++                "Coefficient matrix is singular and cannot be solved. Try regularization or check for linear dependencies.".to_string(),
++            ));
++        };
++        basis.push(rest);
++    }
++    let x_rest = left_by(&basis, x.iter()).ok_or_else(zero_variance)?;
++    let y_rest = left_by(&basis, y.iter()).ok_or_else(zero_variance)?;
++    Ok((x_rest, y_rest))
++}
+ 
+-    // Then calculate the correlation between residuals
+-    pearson_r::<F, _>(&x_resid.view(), &y_resid.view())
++/// What the projections on the orthonormal vectors `basis`, whose first one is constant, leave of
++/// `v`, as a unit vector; `None` if that is no more than the rounding of the values.
++fn left_by<'a, F>(basis: &[Vec<f64>], v: impl Iterator<Item = &'a F>) -> Option<Vec<f64>>
++where
++    F: Float + 'a,
++{
++    let v: Vec<f64> = v.map(|&v| to_f64(v)).collect();
++    let norm = |v: &[f64]| v.iter().map(|a| a * a).sum::<f64>().sqrt();
++    let (mut rest, size) = deviations(&v);
++    let all = norm(&rest);
++    // The second pass removes what the rounding of the first one leaves.
++    for _ in 0..2 {
++        for q in basis {
++            let projection: f64 = q.iter().zip(&rest).map(|(a, b)| a * b).sum();
++            for (r, a) in rest.iter_mut().zip(q) {
++                *r -= projection * a;
++            }
++        }
++    }
++    let left = norm(&rest);
++    if left <= 8.0 * to_f64(F::epsilon()) * (all + size * (v.len() as f64).sqrt()) {
++        return None;
++    }
++    Some(rest.iter().map(|r| r / left).collect())
+ }
+ 
+ /// Calculates the partial correlation coefficient and p-value.
+@@ -564,206 +602,13 @@ where
+     D1: Data<Elem = F>,
+     D2: Data<Elem = F>,
+ {
+-    // Calculate the partial correlation coefficient
+-    let pr = partial_corr::<F, D1, D2>(x, y, z)?;
+-
+-    // Get sample size and number of control variables
+-    let n = x.len();
+-    let p = z.shape()[1];
+-
+-    // Calculate degrees of freedom (adjusted for control variables)
+-    // df = n - 2 - p (where p is the number of control variables)
+-    let df = F::from(n - 2 - p).expect("Failed to convert to float");
+-
+-    // For very small sample sizes or limited degrees of freedom, p-value calculation becomes unreliable
+-    if df <= const_f64::<F>(2.0) {
+-        return Ok((pr, F::one()));
+-    }
+-
+-    // Validate alternative parameter
+-    match alternative {
+-        "two-sided" | "less" | "greater" => {}
+-        _ => {
+-            return Err(crate::error::StatsError::InvalidArgument(format!(
+-                "Invalid alternative parameter: '{}'. Use 'two-sided', 'less', or 'greater'.",
+-                alternative
+-            )));
+-        }
+-    }
+-
+-    // Calculate p-value from the t-distribution tail of
+-    // t = r * sqrt(df/(1-r^2)). `pvalue` evaluates that tail directly from
+-    // the coefficient, which stays finite for large samples and for perfect
+-    // correlations (no `1e6` stand-in for an infinite t-statistic needed).
+-    let p_value = match alternative {
+-        "less" => {
+-            // One-sided test: correlation is negative (less than zero)
+-            if pr >= F::zero() {
+-                F::one() // r is non-negative, so p-value = 1
+-            } else {
+-                pvalue::tail_probability(pr, df)
+-            }
+-        }
+-        "greater" => {
+-            // One-sided test: correlation is positive (greater than zero)
+-            if pr <= F::zero() {
+-                F::one() // r is non-positive, so p-value = 1
+-            } else {
+-                pvalue::tail_probability(pr, df)
+-            }
+-        }
+-        _ => {
+-            // Two-sided test: correlation is nonzero
+-            pvalue::two_sided(pr, df)
+-        }
+-    };
+-
+-    Ok((pr, p_value))
+-}
+-
+-/// Helper function to compute residuals by regressing one variable on control variables
+-#[allow(dead_code)]
+-fn compute_residuals<F, D1, D2>(
+-    y: &ArrayBase<D1, Ix1>,
+-    x: &ArrayBase<D2, Ix2>,
+-) -> StatsResult<scirs2_core::ndarray::Array1<F>>
+-where
+-    F: Float + std::fmt::Debug + NumCast + std::iter::Sum<F> + 'static,
+-    D1: Data<Elem = F>,
+-    D2: Data<Elem = F>,
+-{
+-    // Get dimensions
+-    let n = y.len();
+-    let p = x.shape()[1];
+-
+-    // Add constant term to the predictors
+-    let mut x_with_const = Array2::<F>::ones((n, p + 1));
+-    for i in 0..n {
+-        for j in 0..p {
+-            x_with_const[[i, j + 1]] = x[[i, j]];
+-        }
+-    }
+-
+-    // Compute beta using least squares (X'X)^(-1)X'y
+-    // Note: In a real implementation, QR decomposition or similar should be used
+-    // Here we use a simpler but less numerically stable approach for demonstration
+-
+-    // X'X
+-    let xtx = x_with_const.t().dot(&x_with_const);
++    check_alternative(alternative)?;
++    let (x_resid, y_resid) = partial_residuals(x, y, z)?;
+ 
+-    // X'y
+-    let mut xty = Array1::<F>::zeros(p + 1);
+-    for j in 0..p + 1 {
+-        for i in 0..n {
+-            xty[j] = xty[j] + x_with_const[[i, j]] * y[i];
+-        }
+-    }
+-
+-    // Solve for beta
+-    // For simplicity, we're using a basic algorithm here
+-    let beta = simple_linear_solve(&xtx, &xty)?;
+-
+-    // Compute fitted values
+-    let mut y_hat = Array1::<F>::zeros(n);
+-    for i in 0..n {
+-        let mut pred = F::zero();
+-        for j in 0..p + 1 {
+-            pred = pred + x_with_const[[i, j]] * beta[j];
+-        }
+-        y_hat[i] = pred;
+-    }
+-
+-    // Compute residuals
+-    let mut residuals = Array1::<F>::zeros(n);
+-    for i in 0..n {
+-        residuals[i] = y[i] - y_hat[i];
+-    }
++    // Degrees of freedom: n - 2 less the number of control variables
++    let df = x.len().saturating_sub(2 + z.shape()[1]);
+ 
+-    Ok(residuals)
+-}
+-
+-/// Simple linear equation solver using Gaussian elimination for demonstration purposes
+-/// This should be replaced with a better implementation in production code
+-#[allow(dead_code)]
+-fn simple_linear_solve<F>(
+-    a: &scirs2_core::ndarray::Array2<F>,
+-    b: &scirs2_core::ndarray::Array1<F>,
+-) -> StatsResult<scirs2_core::ndarray::Array1<F>>
+-where
+-    F: Float + std::fmt::Debug + NumCast + 'static,
+-{
+-    let n = a.shape()[0];
+-
+-    // Basic check for square matrix
+-    if a.shape()[0] != a.shape()[1] {
+-        return Err(crate::error::StatsError::InvalidArgument(
+-            "Coefficient matrix must be square for linear system solving.".to_string(),
+-        ));
+-    }
+-
+-    // Basic check for dimensions
+-    if a.shape()[0] != b.len() {
+-        return Err(ErrorMessages::dimension_mismatch(
+-            &format!("{}x{} matrix", a.shape()[0], a.shape()[1]),
+-            &format!("vector of length {}", b.len()),
+-        ));
+-    }
+-
+-    // Create augmented matrix [A|b]
+-    let mut aug = Array2::<F>::zeros((n, n + 1));
+-    for i in 0..n {
+-        for j in 0..n {
+-            aug[[i, j]] = a[[i, j]];
+-        }
+-        aug[[i, n]] = b[i];
+-    }
+-
+-    // Forward elimination
+-    for i in 0..n {
+-        // Find pivot
+-        let mut max_row = i;
+-        for j in (i + 1)..n {
+-            if aug[[j, i]].abs() > aug[[max_row, i]].abs() {
+-                max_row = j;
+-            }
+-        }
+-
+-        // Swap rows
+-        if max_row != i {
+-            for j in 0..=n {
+-                let temp = aug[[i, j]];
+-                aug[[i, j]] = aug[[max_row, j]];
+-                aug[[max_row, j]] = temp;
+-            }
+-        }
+-
+-        // Check for singularity
+-        if aug[[i, i]].abs() <= F::epsilon() {
+-            return Err(crate::error::StatsError::InvalidArgument(
+-                "Coefficient matrix is singular and cannot be solved. Try regularization or check for linear dependencies.".to_string(),
+-            ));
+-        }
+-
+-        // Eliminate below
+-        for j in (i + 1)..n {
+-            let factor = aug[[j, i]] / aug[[i, i]];
+-            for k in i..=n {
+-                aug[[j, k]] = aug[[j, k]] - factor * aug[[i, k]];
+-            }
+-        }
+-    }
+-
+-    // Back substitution
+-    let mut x = scirs2_core::ndarray::Array1::zeros(n);
+-    for i in (0..n).rev() {
+-        let mut sum = F::zero();
+-        for j in (i + 1)..n {
+-            sum = sum + aug[[i, j]] * x[j];
+-        }
+-        x[i] = (aug[[i, n]] - sum) / aug[[i, i]];
+-    }
+-
+-    Ok(x)
++    correlation_test(&x_resid, &y_resid, df, alternative).map(results)
+ }
+ 
+ /// Compute the point-biserial correlation coefficient between a binary variable and a continuous variable.
+@@ -807,6 +652,22 @@ where
+         + scirs2_core::simd_ops::SimdUnifiedOps,
+     D: Data<Elem = F>,
+     Ix1: Dimension,
++{
++    let [binary, continuous] = point_biserial_samples(binary, continuous)?;
++
++    // (mean1 - mean0) / std * sqrt(n1 n0 / n^2) is Pearson's coefficient of the two variables
++    let corr = pearson_coefficient(&binary, &continuous)?;
++    Ok(F::from(corr).unwrap_or_else(F::nan))
++}
++
++/// The two variables, once they are known to be a point-biserial problem.
++fn point_biserial_samples<F, D>(
++    binary: &ArrayBase<D, Ix1>,
++    continuous: &ArrayBase<D, Ix1>,
++) -> StatsResult<[Vec<f64>; 2]>
++where
++    F: Float + NumCast,
++    D: Data<Elem = F>,
+ {
+     // Check that arrays have the same length
+     if binary.len() != continuous.len() {
+@@ -833,52 +694,17 @@ where
+         }
+     }
+ 
+-    // Count number of 1s and 0s
+-    let mut n1 = 0;
+-    let mut n0 = 0;
+-
+-    for &val in binary.iter() {
+-        if val == F::one() {
+-            n1 += 1;
+-        } else {
+-            n0 += 1;
+-        }
+-    }
++    let samples = [binary, continuous].map(|v| v.iter().map(|&v| to_f64(v)).collect::<Vec<f64>>());
+ 
+     // Handle case where all values are the same
+-    if n1 == 0 || n0 == 0 {
++    if is_constant(&samples[0]) {
+         return Err(crate::error::StatsError::InvalidArgument(
+             "Binary variable must have at least one 0 and one 1 for meaningful correlation."
+                 .to_string(),
+         ));
+     }
+ 
+-    // Calculate means for each group
+-    let mut mean1 = F::zero();
+-    let mut mean0 = F::zero();
+-
+-    for i in 0..binary.len() {
+-        if binary[i] == F::one() {
+-            mean1 = mean1 + continuous[i];
+-        } else {
+-            mean0 = mean0 + continuous[i];
+-        }
+-    }
+-
+-    mean1 = mean1 / F::from(n1).expect("Failed to convert to float");
+-    mean0 = mean0 / F::from(n0).expect("Failed to convert to float");
+-
+-    // Calculate standard deviation of continuous variable
+-    let std_y = std(&continuous.view(), 0, None)?;
+-
+-    // Calculate point-biserial correlation
+-    let n = F::from(binary.len()).expect("Test/example failed");
+-    let n1_f = F::from(n1).expect("Failed to convert to float");
+-    let n0_f = F::from(n0).expect("Failed to convert to float");
+-
+-    let corr = ((mean1 - mean0) / std_y) * (n1_f * n0_f / (n * n)).sqrt();
+-
+-    Ok(corr)
++    Ok(samples)
+ }
+ 
+ /// Calculates the point-biserial correlation coefficient and p-value.
+@@ -935,59 +761,12 @@ where
+         + scirs2_core::simd_ops::SimdUnifiedOps,
+     D: Data<Elem = F>,
+ {
+-    // Calculate the point-biserial correlation coefficient
+-    let rpb = point_biserial::<F, D>(binary, continuous)?;
+-
+-    // Get sample size
+-    let n = binary.len();
+-
+-    // For very small sample sizes, p-value calculation becomes unreliable
+-    if n <= 3 {
+-        return Ok((rpb, F::one()));
+-    }
+-
+-    // Validate alternative parameter
+-    match alternative {
+-        "two-sided" | "less" | "greater" => {}
+-        _ => {
+-            return Err(crate::error::StatsError::InvalidArgument(format!(
+-                "Invalid alternative parameter: '{}'. Use 'two-sided', 'less', or 'greater'.",
+-                alternative
+-            )));
+-        }
+-    }
+-
+-    // The t-statistic for point-biserial correlation is calculated using the
+-    // formula t = r * sqrt((n-2)/(1-r^2)); `pvalue` evaluates its tail
+-    // directly from the coefficient, which stays finite for large samples
+-    // and for perfect correlations.
+-    let df = F::from(n - 2).expect("Failed to convert to float");
+-
+-    // Calculate p-value based on t-distribution
+-    let p_value = match alternative {
+-        "less" => {
+-            // One-sided test: correlation is negative (less than zero)
+-            if rpb >= F::zero() {
+-                F::one() // r is non-negative, so p-value = 1
+-            } else {
+-                pvalue::tail_probability(rpb, df)
+-            }
+-        }
+-        "greater" => {
+-            // One-sided test: correlation is positive (greater than zero)
+-            if rpb <= F::zero() {
+-                F::one() // r is non-positive, so p-value = 1
+-            } else {
+-                pvalue::tail_probability(rpb, df)
+-            }
+-        }
+-        _ => {
+-            // Two-sided test: correlation is nonzero
+-            pvalue::two_sided(rpb, df)
+-        }
+-    };
++    check_alternative(alternative)?;
++    let [binary, continuous] = point_biserial_samples(binary, continuous)?;
+ 
+-    Ok((rpb, p_value))
++    // t = r * sqrt((n-2)/(1-r^2)) follows a t-distribution with n-2 degrees of freedom
++    let df = binary.len().saturating_sub(2);
++    correlation_test(&binary, &continuous, df, alternative).map(results)
+ }
+ 
+ /// Compute a correlation matrix for a set of variables.
+@@ -1123,7 +902,7 @@ where
+ mod tests {
+     use super::*;
+     use approx::assert_abs_diff_eq;
+-    use scirs2_core::ndarray::array;
++    use scirs2_core::ndarray::{array, Array1};
+ 
+     #[test]
+     fn test_pearson_correlation() {
+@@ -1410,6 +1189,169 @@ mod tests {
+             );
+         }
+     }
++
++    // Reference values of the tests below: mpmath with 120 digits, from the definitions and the
++    // exact values of the doubles.
++
++    fn assert_close(got: f64, want: f64) {
++        assert!(
++            (got - want).abs() <= 1e-12 * want.abs(),
++            "got {got:e}, want {want:e}"
++        );
++    }
++
++    #[test]
++    fn test_one_sided_p_values_against_the_sign() {
++        let x = array![1.0, 2.0, 3.0, 4.0, 5.0];
++        let y = array![3.0, 1.0, 5.0, 2.0, 4.0];
++        let test = |f: fn(&_, &_, &str) -> StatsResult<(f64, f64)>, alternative| {
++            f(&x.view(), &y.view(), alternative)
++                .expect("Test/example failed")
++                .1
++        };
++        for f in [pearsonr, spearmanr] {
++            assert_close(test(f, "less"), 0.6880811676094636);
++            assert_close(test(f, "greater"), 0.3119188323905364);
++        }
++        for method in ["b", "c"] {
++            let tau = |alternative| {
++                kendalltau(&x.view(), &y.view(), method, alternative).expect("Test/example failed")
++            };
++            assert_close(tau("less").1, 0.687896942616797);
++            assert_close(tau("greater").1, 0.312103057383203);
++        }
++        // The other tests of a correlation take the same p-value.
++        let half = array![0.0, 1.0, 1.0, 0.0, 1.0];
++        let (r, p) = pearsonr(&half, &y, "less").expect("Test/example failed");
++        let (r_pb, p_pb) = point_biserialr(&half, &y, "less").expect("Test/example failed");
++        assert_close(r_pb, r);
++        assert_close(p_pb, p);
++        assert!(p > 0.5 && p < 1.0);
++        // The residuals of x and y, which the control variable does not explain.
++        let z = array![[1.0], [-1.0], [0.0], [-1.0], [1.0]];
++        let (r, p) = partial_corrr(&x, &y, &z, "less").expect("Test/example failed");
++        let (_, q) = partial_corrr(&x, &y, &z, "greater").expect("Test/example failed");
++        assert!(r > 0.0 && p > 0.5 && p < 1.0, "r = {r}, p = {p}");
++        assert_close(p + q, 1.0);
++    }
++
++    #[test]
++    fn test_p_values_of_three_pairs() {
++        let (x, y) = (array![1.0, 2.0, 3.0], array![1.0, 3.0, 2.0]);
++        let (rho, p) = spearmanr(&x, &y, "two-sided").expect("Test/example failed");
++        assert_close(rho, 0.5);
++        assert_close(p, 0.6666666666666666);
++        let (tau, p) = kendalltau(&x, &y, "b", "two-sided").expect("Test/example failed");
++        assert_close(tau, 0.3333333333333333);
++        assert_close(p, 0.6015081344405898);
++    }
++
++    #[test]
++    fn test_pearsonr_next_to_a_line() {
++        let x = array![1.0, 2.0, 3.0, 4.0, 5.0];
++        let y = array![1.0, 2.0, 3.0, 4.0, 5.000001];
++        let (r, p) = pearsonr(&x, &y, "two-sided").expect("Test/example failed");
++        assert_close(r, 0.99999999999998);
++        assert_close(p, 3.3953034168682465e-21);
++        let (r, p) = pearsonr(&x, &x, "two-sided").expect("Test/example failed");
++        assert_eq!((r, p), (1.0, 0.0));
++    }
++
++    #[test]
++    fn test_pearson_at_every_size_and_offset() {
++        let (x, y) = (
++            array![1.0, 2.0, 3.0, 4.0, 5.0],
++            array![2.0, 1.0, 4.0, 3.0, 7.0],
++        );
++        let scales = [
++            (1.0, 1.0),
++            (1e77, 1e77),
++            (1e-90, 1e150),
++            (1e-300, 1e300),
++            (1e307, 1e-150),
++            (2f64.powi(1021), f64::from_bits(1)),
++        ];
++        let scaled = scales.iter().map(|&(s, t)| (&x * s, &y * t));
++        let moved = [(&x + 1e15, &y - 1e15), (&x - 1e9, &y + 1e12)];
++        for (x, y) in scaled.chain(moved) {
++            let (r, p) = pearsonr(&x, &y, "two-sided").expect("Test/example failed");
++            assert_close(r, 0.8241633836921342);
++            assert_close(p, 0.08613863131395945);
++            let r = pearson_r(&x, &y).expect("Test/example failed");
++            assert_close(r, 0.8241633836921342);
++        }
++        // Constant samples have no correlation.
++        for constant in [0.0, 0.1, 1e300] {
++            let constant = Array1::from_elem(5, constant);
++            assert!(pearson_r(&x, &constant).is_err());
++            assert!(pearson_r(&constant, &x).is_err());
++            assert!(pearsonr(&x, &constant, "less").is_err());
++        }
++    }
++
++    #[test]
++    fn test_kendalltau_with_ties() {
++        let x = array![1.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0];
++        let y = array![1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 1.0, 4.0];
++        let (tau, p) = kendalltau(&x, &y, "b", "two-sided").expect("Test/example failed");
++        assert_close(tau, 0.4782608695652174);
++        assert_close(p, 0.13766954799673062);
++        let (tau, p) = kendalltau(&x, &y, "c", "greater").expect("Test/example failed");
++        assert_close(tau, 0.4583333333333333);
++        assert_close(p, 0.06883477399836531);
++        assert_close(
++            kendall_tau(&x, &y, "c").expect("Test/example failed"),
++            0.4583333333333333,
++        );
++        // Tau-c of a sample with itself is 1 whatever the number of distinct values, here 4.
++        let quarters = array![1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0];
++        assert_close(
++            kendall_tau(&quarters, &quarters, "c").expect("Test/example failed"),
++            1.0,
++        );
++        for method in ["b", "c"] {
++            assert!(kendalltau(&x, &Array1::from_elem(8, 2.0), method, "less").is_err());
++        }
++    }
++
++    #[test]
++    fn test_partial_correlation_at_every_size_and_offset() {
++        let x = array![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
++        let y = array![2.0, 1.0, 4.0, 3.0, 7.0, 5.0];
++        let z = array![[3.0], [1.0], [4.0], [1.0], [5.0], [9.0]];
++        // (factor of x and y, factor of z, added to z)
++        let cases = [
++            (1.0, 1.0, 0.0),
++            (1e-9, 1.0, 0.0),
++            (1e200, 1e-200, 0.0),
++            (1.0, 1e-9, 0.0),
++            (1.0, 1.0, 1e9),
++        ];
++        for (s, t, moved) in cases {
++            let (x, y, z) = (&x * s, &y * s, &z * t + moved);
++            let (r, p) = partial_corrr(&x, &y, &z, "two-sided").expect("Test/example failed");
++            assert_close(r, 0.6105825456765032);
++            assert_close(p, 0.2740316536764356);
++            let (_, p) = partial_corrr(&x, &y, &z, "less").expect("Test/example failed");
++            assert_close(p, 0.8629841731617822);
++            assert_close(
++                partial_corr(&x, &y, &z).expect("Test/example failed"),
++                0.6105825456765032,
++            );
++        }
++        // A variable that the controls explain has no partial correlation, and controls that
++        // explain each other no regression.
++        assert!(partial_corr(&(&z.column(0) * 3.0 + 1.0), &y, &z).is_err());
++        let twice = array![
++            [3.0, 6.0],
++            [1.0, 2.0],
++            [4.0, 8.0],
++            [1.0, 2.0],
++            [5.0, 10.0],
++            [9.0, 18.0]
++        ];
++        assert!(partial_corr(&x, &y, &twice).is_err());
++    }
+ }
+ 
+ /// Calculates the Pearson correlation coefficient and p-value for testing non-correlation.
+@@ -1492,59 +1434,13 @@ where
+         ));
+     }
+ 
+-    // Validate alternative parameter
+-    match alternative {
+-        "two-sided" | "less" | "greater" => {}
+-        _ => {
+-            return Err(crate::error::StatsError::InvalidArgument(format!(
+-                "Invalid alternative parameter: '{}'. Use 'two-sided', 'less', or 'greater'.",
+-                alternative
+-            )));
+-        }
+-    }
++    check_alternative(alternative)?;
+ 
+-    // Calculate correlation coefficient
+-    let r = pearson_r::<F, D>(x, y)?;
+-
+-    // Special case: n=2
+-    if n == 2 {
+-        // For n=2, the correlation coefficient is always -1 or 1, and the p-value is always 1
+-        return Ok((r, F::one()));
+-    }
+-
+-    // Calculate p-value
+     // Under the null hypothesis of no correlation, the test statistic
+     // t = r * sqrt(df/(1-r^2)) follows a t-distribution with n-2 degrees of
+-    // freedom. `pvalue` evaluates that tail directly from r through the
+-    // regularized incomplete beta function, so it stays finite for large n
+-    // and for |r| -> 1 (see cool-japan/scirs#131).
+-    let df = F::from(n - 2).expect("Failed to convert to float");
+-
+-    // Calculate p-value based on t-distribution
+-    let p_value = match alternative {
+-        "less" => {
+-            // One-sided test: correlation is negative (less than zero)
+-            if r >= F::zero() {
+-                F::one() // r is non-negative, so p-value = 1
+-            } else {
+-                pvalue::tail_probability(r, df)
+-            }
+-        }
+-        "greater" => {
+-            // One-sided test: correlation is positive (greater than zero)
+-            if r <= F::zero() {
+-                F::one() // r is non-positive, so p-value = 1
+-            } else {
+-                pvalue::tail_probability(r, df)
+-            }
+-        }
+-        _ => {
+-            // Two-sided test: correlation is nonzero
+-            pvalue::two_sided(r, df)
+-        }
+-    };
+-
+-    Ok((r, p_value))
++    // freedom. For n=2 the coefficient is always -1 or 1, and the p-value 1.
++    let [x, y] = [x, y].map(|v| v.iter().map(|&v| to_f64(v)).collect::<Vec<f64>>());
++    correlation_test(&x, &y, n - 2, alternative).map(results)
+ }
+ 
+ /// Calculates the Spearman rank correlation coefficient and p-value.
+@@ -1600,62 +1496,13 @@ where
+         + 'static,
+     D: Data<Elem = F>,
+ {
+-    // Calculate Spearman's rank correlation coefficient (rho)
+-    let rho = spearman_r::<F, D>(x, y)?;
+-
+-    // Get sample size
+-    let n = x.len();
+-
+-    // For very small sample sizes, p-value calculation becomes unreliable
+-    if n <= 3 {
+-        return Ok((rho, F::one()));
+-    }
+-
+-    // Validate alternative parameter
+-    match alternative {
+-        "two-sided" | "less" | "greater" => {}
+-        _ => {
+-            return Err(crate::error::StatsError::InvalidArgument(format!(
+-                "Invalid alternative parameter: '{}'. Use 'two-sided', 'less', or 'greater'.",
+-                alternative
+-            )));
+-        }
+-    }
+-
+-    // Calculate p-value based on the t-statistic
+-    // This is an approximation that works well for n > 10
+-    // For large n, the t-statistic is approximately:
+-    // t = rho * sqrt((n-2)/(1-rho²))
+-    // `pvalue` evaluates that t-distribution tail directly from rho, which
+-    // handles rho = ±1 exactly (p = 0) instead of standing in for an
+-    // infinite t-statistic with a large finite value.
+-    let df = F::from(n - 2).expect("Failed to convert to float");
+-
+-    // Calculate p-value based on t-distribution
+-    let p_value = match alternative {
+-        "less" => {
+-            // One-sided test: correlation is negative (less than zero)
+-            if rho >= F::zero() {
+-                F::one() // rho is non-negative, so p-value = 1
+-            } else {
+-                pvalue::tail_probability(rho, df)
+-            }
+-        }
+-        "greater" => {
+-            // One-sided test: correlation is positive (greater than zero)
+-            if rho <= F::zero() {
+-                F::one() // rho is non-positive, so p-value = 1
+-            } else {
+-                pvalue::tail_probability(rho, df)
+-            }
+-        }
+-        _ => {
+-            // Two-sided test: correlation is nonzero
+-            pvalue::two_sided(rho, df)
+-        }
+-    };
++    check_alternative(alternative)?;
++    let [x_ranks, y_ranks] = ranks_of_both(x, y)?;
+ 
+-    Ok((rho, p_value))
++    // t = rho * sqrt((n-2)/(1-rho^2)) has approximately a t-distribution with n-2 degrees
++    // of freedom under the null hypothesis; the approximation works well for n > 10.
++    let df = x.len().saturating_sub(2);
++    correlation_test(&x_ranks, &y_ranks, df, alternative).map(results)
+ }
+ 
+ /// Calculates the Kendall tau rank correlation coefficient and p-value.
+@@ -1707,124 +1554,40 @@ where
+     F: Float + std::fmt::Debug + NumCast + std::iter::Sum<F> + std::fmt::Display,
+     D: Data<Elem = F>,
+ {
+-    // Calculate Kendall's tau correlation coefficient
+-    let tau = kendall_tau::<F, D>(x, y, method)?;
+-
+-    // Get sample size
+-    let n = x.len();
+-
+-    // For very small sample sizes, p-value calculation becomes unreliable
+-    if n <= 3 {
+-        return Ok((tau, F::one()));
+-    }
+-
+-    // Validate alternative parameter
+-    match alternative {
+-        "two-sided" | "less" | "greater" => {}
+-        _ => {
+-            return Err(crate::error::StatsError::InvalidArgument(format!(
+-                "Invalid alternative parameter: '{}'. Use 'two-sided', 'less', or 'greater'.",
+-                alternative
+-            )));
+-        }
+-    }
+-
+-    // Calculate p-value
+-    // For Kendall's tau, we can use a normal approximation for n ≥ 10
+-    let n_f = F::from(n).expect("Failed to convert to float");
+-
+-    // Set up for ties handling
+-    let mut concordant = 0;
+-    let mut discordant = 0;
+-    let mut ties_x = 0;
+-    let mut ties_y = 0;
+-    let mut _ties_xy = 0;
+-
+-    // Count concordant and discordant pairs, and ties
+-    for i in 0..n {
+-        for j in (i + 1)..n {
+-            let x_diff = x[j] - x[i];
+-            let y_diff = y[j] - y[i];
+-
+-            if x_diff.is_zero() && y_diff.is_zero() {
+-                _ties_xy += 1;
+-            } else if x_diff.is_zero() {
+-                ties_x += 1;
+-            } else if y_diff.is_zero() {
+-                ties_y += 1;
+-            } else if (x_diff > F::zero() && y_diff > F::zero())
+-                || (x_diff < F::zero() && y_diff < F::zero())
+-            {
+-                concordant += 1;
+-            } else {
+-                discordant += 1;
+-            }
+-        }
+-    }
+-
+-    // Calculate variance under the null hypothesis (accounting for ties)
+-    let n0 = n * (n - 1) / 2;
+-    let n1 = concordant + discordant + ties_x;
+-    let n2 = concordant + discordant + ties_y;
+-
+-    // Standard variance formula for Kendall's tau
+-    let var_tau = if method == "b" {
+-        let n1_f = F::from(n1).expect("Failed to convert to float");
+-        let n2_f = F::from(n2).expect("Failed to convert to float");
+-        let n0_f = F::from(n0).expect("Failed to convert to float");
+-
+-        // Variance for tau-b (accounting for ties)
+-        if n1 == 0 || n2 == 0 {
+-            // No variance possible, can't calculate p-value
+-            return Ok((tau, F::one()));
+-        }
+-
+-        // Calculate variance under H0 for tau-b
+-        let v0 =
+-            F::from(n * (n - 1) * (2 * n + 5)).expect("Operation failed") / const_f64::<F>(18.0);
+-        let v1 = F::from(ties_x * (ties_x - 1) * (2 * ties_x + 5)).expect("Operation failed")
+-            / const_f64::<F>(18.0);
+-        let v2 = F::from(ties_y * (ties_y - 1) * (2 * ties_y + 5)).expect("Operation failed")
+-            / const_f64::<F>(18.0);
+-
+-        let v = (v0 - v1 - v2) / (n1_f * n2_f).sqrt();
+-        v / n0_f
+-    } else {
+-        // Variance for tau-c
+-        let m = n.min(2);
+-        let m_f = F::from(m).expect("Failed to convert to float");
+-
+-        (const_f64::<F>(2.0) * (const_f64::<F>(2.0) * m_f + const_f64::<F>(1.0)))
+-            / (const_f64::<F>(9.0) * m_f * n_f * (n_f - F::one()))
++    check_alternative(alternative)?;
++    let score = kendall_score(x, y, method)?;
++
++    // The variance of the score S (concordant less discordant pairs) under the null hypothesis,
++    // for t and u the sizes of the groups of equal values in x and y (Kendall, Rank
++    // Correlation Methods, chapter 4):
++    //
++    // (n (n-1) (2n+5) - sum t (t-1) (2t+5) - sum u (u-1) (2u+5)) / 18
++    //     + sum t (t-1) (t-2) sum u (u-1) (u-2) / (9 n (n-1) (n-2))
++    //     + sum t (t-1) sum u (u-1) / (2 n (n-1))
++    let n = x.len() as i128;
++    let [t, u] = &score.ties;
++    let sum = |groups: &[i128], term: fn(i128) -> i128| groups.iter().map(|&t| term(t)).sum();
++    let pairs = |t: i128| t * (t - 1);
++    let triples = |t: i128| t * (t - 1) * (t - 2);
++    let weighted = |t: i128| t * (t - 1) * (2 * t + 5);
++    let untied: i128 = weighted(n) - sum(t, weighted) - sum(u, weighted);
++    let product = |term: fn(i128) -> i128| {
++        let [a, b]: [i128; 2] = [sum(t, term), sum(u, term)];
++        a as f64 * b as f64
+     };
++    let mut variance = untied as f64 / 18.0 + product(pairs) / (2 * pairs(n)) as f64;
++    if n > 2 {
++        variance += product(triples) / (9 * triples(n)) as f64;
++    }
+ 
+-    // Calculate z-score
+-    let z = tau / var_tau.sqrt();
+-
+-    // Calculate p-value using normal distribution
++    // S / sqrt(variance) is approximately normal; the approximation works well for n >= 10.
++    // tau-b and tau-c are multiples of S, so they share this test.
++    let z = score.difference / variance.sqrt();
+     let p_value = match alternative {
+-        "less" => {
+-            // One-sided test: correlation is negative (less than zero)
+-            if tau >= F::zero() {
+-                F::one() // tau is non-negative, so p-value = 1
+-            } else {
+-                scirs2_core::numeric::erf::norm_cdf_generic(z)
+-            }
+-        }
+-        "greater" => {
+-            // One-sided test: correlation is positive (greater than zero)
+-            if tau <= F::zero() {
+-                F::one() // tau is non-positive, so p-value = 1
+-            } else {
+-                scirs2_core::numeric::erf::norm_sf_generic(z)
+-            }
+-        }
+-        _ => {
+-            // Two-sided test: correlation is nonzero
+-            // min(Phi(|z|), 1 - Phi(|z|)) is the upper tail Q(|z|)
+-            const_f64::<F>(2.0) * scirs2_core::numeric::erf::norm_sf_generic(z.abs())
+-        }
++        "less" => scirs2_core::numeric::erf::norm_cdf(z),
++        "greater" => scirs2_core::numeric::erf::norm_sf(z),
++        _ => 2.0 * scirs2_core::numeric::erf::norm_sf(z.abs()),
+     };
+ 
+-    Ok((tau, p_value))
++    Ok(results((score.tau, p_value)))
+ }
+diff --git a/src/correlation/pvalue.rs b/src/correlation/pvalue.rs
+index 61b96f0..9d558cd 100644
+--- a/src/correlation/pvalue.rs
++++ b/src/correlation/pvalue.rs
+@@ -9,99 +9,58 @@
+ //! p = P(|T| >= |t|) = I_x(df/2, 1/2),   x = df / (df + t^2) = 1 - r^2
+ //! ```
+ //!
+-//! where `I_x(a, b)` is the regularized incomplete beta function. Evaluating
+-//! the p-value through `x = (1 - |r|) * (1 + |r|)` rather than through `t`
+-//! keeps the whole computation in the well-behaved variable: `t` blows up as
+-//! `|r| -> 1` while `x` simply approaches 0, `1 - |r|` is exact for `|r|` near
+-//! 1 (Sterbenz), and `I_x` underflows gracefully to 0.0 in the far tail --
+-//! the same limit `scipy.stats.pearsonr` reports.
+-//!
+-//! The previous implementation instead built `B(df/2, 1/2)` from a Lanczos
+-//! *gamma* approximation and returned `2 * (1 - CDF(t))`. Both steps break
+-//! down on large samples: that approximation overflows to `inf` for arguments
+-//! above ~142, so `Gamma(a) * Gamma(b) / Gamma(a + b)` degenerated into
+-//! `inf / inf = NaN` and *every* p-value for `n >= 286` came back `NaN`
+-//! (cool-japan/scirs#131), while the `1 - CDF` cancellation flushed every
+-//! p-value below ~1e-16 to exactly 0.
+-//!
+-//! `I_x` itself is delegated to `statrs::function::beta::beta_reg`, the same
+-//! routine that backs `distributions::student_t::StudentT::cdf`; it uses a
+-//! log-gamma prefactor with a modified Lentz continued fraction and the
+-//! standard symmetry switch, so it stays finite for arbitrarily large `df`.
+-
+-use scirs2_core::numeric::{Float, NumCast};
+-use statrs::function::beta::beta_reg;
+-
+-/// One-sided tail probability `P(T >= |t|)` of the correlation t-statistic.
++//! where `I_x(a, b)` is the regularized incomplete beta function. It is evaluated
++//! by `distributions::student_t::upper_tail_at`, from the ratio `t / sqrt(df) = r / sqrt(1 - r^2)`
++//! rather than from `r`: a coefficient near 1 is rounded to a multiple of
++//! 1.1e-16, so `1 - r^2` formed from it has a relative error of up to `1.1e-16 / (1 - r^2)`, and is 0
++//! where `r` rounds to 1. `centered::line` gives the ratio from the data, with
++//! `1 - r^2` from the residuals.
++
++use crate::distributions::student_t::upper_tail_at;
++
++/// The p-value of a correlation with `df` degrees of freedom, from
++/// `ratio = r / sqrt(1 - r^2)` (infinite for a perfect correlation): `P(T <= t)` for the
++/// alternative "less", `P(T >= t)` for "greater" and `P(|T| >= |t|)` for any other, with
++/// `t = ratio * sqrt(df)`. A perfect correlation gives 0 or 1.
+ ///
+-/// This is `0.5 * I_x(df/2, 1/2)` with `x = 1 - r^2`, i.e. the probability of
+-/// observing a correlation at least as extreme as `r` in the direction of
+-/// `r`'s sign. The result is always in `[0, 0.5]`; it is 0 for a perfect
+-/// correlation (`|r| = 1`) and 0.5 for `r = 0`.
+-///
+-/// `NaN` inputs (which reach here when the input data itself contains `NaN`)
+-/// propagate as `NaN`; every other input yields a finite probability.
+-pub(super) fn tail_probability<F: Float + NumCast>(r: F, df: F) -> F {
+-    let r_f64 = match <f64 as NumCast>::from(r) {
+-        Some(value) => value,
+-        None => return F::nan(),
+-    };
+-    let df_f64 = match <f64 as NumCast>::from(df) {
+-        Some(value) => value,
+-        None => return F::nan(),
++/// Without degrees of freedom the correlation carries no information about H0, so the
++/// p-value is 1. `NaN` stays `NaN`.
++pub(super) fn p_value(ratio: f64, df: f64, alternative: &str) -> f64 {
++    if df <= 0.0 {
++        return 1.0;
++    }
++    let tail = upper_tail_at(ratio.abs(), ratio * ratio, df);
++    let along_r = match alternative {
++        "less" => ratio < 0.0,
++        "greater" => ratio > 0.0,
++        _ => return 2.0 * tail,
+     };
+-
+-    F::from(tail_probability_f64(r_f64, df_f64)).unwrap_or_else(F::nan)
+-}
+-
+-/// Two-sided p-value `P(|T| >= |t|) = I_x(df/2, 1/2)` for a correlation `r`.
+-///
+-/// Equal to twice [`tail_probability`], clamped to `[0, 1]`.
+-pub(super) fn two_sided<F: Float + NumCast>(r: F, df: F) -> F {
+-    let two = F::from(2.0).unwrap_or_else(|| F::one() + F::one());
+-    let p = two * tail_probability(r, df);
+-    if p > F::one() {
+-        F::one()
++    if along_r {
++        tail
+     } else {
+-        p
++        1.0 - tail
+     }
+ }
+ 
+-/// `f64` kernel of [`tail_probability`].
+-///
+-/// The guards are not decoration: `beta_reg` panics on arguments outside its
+-/// domain (`a > 0`, `b > 0`, `0 <= x <= 1`), so `NaN` and degenerate degrees
+-/// of freedom are filtered out before the call.
+-fn tail_probability_f64(r: f64, df: f64) -> f64 {
+-    if r.is_nan() || df.is_nan() {
+-        return f64::NAN;
+-    }
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use scirs2_core::numeric::{Float, NumCast};
+ 
+-    // No degrees of freedom left: the correlation carries no information
+-    // about H0, so the two-sided p-value is 1.
+-    if df <= 0.0 {
+-        return 0.5;
++    /// The p-value for "greater" of a correlation of `|r|`, with `1 - r^2` from `r`.
++    fn tail_probability<F: Float + NumCast>(r: F, df: F) -> F {
++        let [r, df] = [r, df].map(|v| <f64 as NumCast>::from(v).expect("a float"));
++        let ratio = r.abs() / ((1.0 - r.abs()) * (1.0 + r.abs())).sqrt();
++        F::from(p_value(ratio, df, "greater")).expect("a float")
+     }
+ 
+-    let r_abs = r.abs();
+-
+-    // A perfect correlation drives t to infinity; the tail probability is
+-    // exactly 0 in the limit (scipy reports 0.0 here as well).
+-    if r_abs >= 1.0 {
+-        return 0.0;
++    /// The two-sided p-value of a correlation of `r`, with `1 - r^2` from `r`.
++    fn two_sided<F: Float + NumCast>(r: F, df: F) -> F {
++        let [r, df] = [r, df].map(|v| <f64 as NumCast>::from(v).expect("a float"));
++        let ratio = r / ((1.0 - r.abs()) * (1.0 + r.abs())).sqrt();
++        F::from(p_value(ratio, df, "two-sided")).expect("a float")
+     }
+ 
+-    // x = 1 - r^2, factored to avoid cancellation when |r| is close to 1.
+-    let x = ((1.0 - r_abs) * (1.0 + r_abs)).clamp(0.0, 1.0);
+-
+-    let regularized = beta_reg(df / 2.0, 0.5, x).clamp(0.0, 1.0);
+-    0.5 * regularized
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+     /// Relative-error assertion: `approx`'s absolute epsilon would make the
+     /// deep-tail comparisons below vacuous (every value under 1e-16 is within
+     /// `f64::EPSILON` of every other), so compare relative error directly.
+diff --git a/src/distributions/student_t.rs b/src/distributions/student_t.rs
+index c8cd581..db042e8 100644
+--- a/src/distributions/student_t.rs
++++ b/src/distributions/student_t.rs
+@@ -6,12 +6,13 @@ use crate::error::{StatsError, StatsResult};
+ use crate::sampling::SampleableDistribution;
+ use crate::traits::{ContinuousCDF, ContinuousDistribution, Distribution as ScirsDist};
+ use scirs2_core::ndarray::Array1;
++use scirs2_core::numeric::erf::erfc;
+ use scirs2_core::numeric::{Float, NumCast};
+ use scirs2_core::random::prelude::*;
+ use scirs2_core::random::{Distribution, StudentT as RandStudentT};
+-use statrs::function::beta::{beta_reg, inv_beta_reg};
++use statrs::function::beta::inv_beta_reg;
+ use statrs::function::gamma::{digamma, ln_gamma};
+-use std::f64::consts::PI;
++use std::f64::consts::{FRAC_1_PI, FRAC_2_SQRT_PI, PI};
+ 
+ /// Helper to convert f64 constants to generic Float type
+ #[inline(always)]
+@@ -19,6 +20,103 @@ fn const_f64<F: Float + NumCast>(value: f64) -> F {
+     F::from(value).expect("Failed to convert constant to target float type")
+ }
+ 
++/// The coefficients `p_n`, `n = 1, 2, ...`, of the expansion in [`upper_tail`]:
++/// `p_n = -1 / (2 (2n + 1)!) + (1 / n) sum_(m=1)^(n-1) (m / 2 - n) p_(n-m) / (2m + 1)!`, `p_0 = 1`.
++const TAIL_COEFFICIENTS: [f64; 9] = [
++    -8.333_333_333_333_333e-2,
++    6.25e-3,
++    -5.042_989_417_989_418e-4,
++    4.343_722_442_680_776e-5,
++    -3.896_385_732_323_232_3e-6,
++    3.583_335_463_450_790_8e-7,
++    -3.349_747_072_060_578e-8,
++    3.167_585_434_316_114_8e-9,
++    -3.021_036_851_737_096e-10,
++];
++
++/// `Gamma(a + 1/2) / (Gamma(a) sqrt(a - 1/4))` for `a >= 15`, by its expansion in
++/// `1 / (a - 1/4)^2` (DLMF 5.11.14).
++fn gamma_ratio(a: f64) -> f64 {
++    let s = 1.0 / ((a - 0.25) * (a - 0.25));
++    1.0 + s
++        * (1.0 / 64.0
++            + s * (-19.0 / 8192.0
++                + s * (631.0 / 524_288.0
++                    + s * (-174_317.0 / 134_217_728.0 + s * (20_491_783.0 / 8_589_934_592.0)))))
++}
++
++/// `P(T > t)` for Student's t with `df > 0` degrees of freedom and `t >= 0`.
++pub(crate) fn upper_tail(t: f64, df: f64) -> f64 {
++    let w = t / df.sqrt();
++    // Fewer roundings than the square of w.
++    let square = if t < 1e150 { t * t / df } else { w * w };
++    upper_tail_at(w, square, df)
++}
++
++/// `P(T > w sqrt(df))` for `w >= 0`, given `w` and its square: half of the regularized
++/// incomplete beta function `I_x(a, 1/2)`, `a = df / 2`, `x = 1 / (1 + w^2)`.
++///
++/// `I_x(a, 1/2) = I_x(a + n, 1/2) + sum_(k=0)^(n-1) T_k` with positive terms
++/// `T_0 = x^a sqrt(1 - x) / (a B(a, 1/2))`, `T_(k+1) = T_k x (a + k + 1/2) / (a + k + 1)`
++/// (DLMF 8.17.20) raises the first parameter to 15 or more. There the expansion for large `a` of
++/// DiDonato and Morris (ACM Trans. Math. Softw. 18 (1992) 360-373, section 9), with
++/// `b = 1/2`, `s = a - 1/4` and `u = -s ln x`, is
++///
++/// `I_x(a, 1/2) = Gamma(a + 1/2) / (Gamma(a) sqrt(s)) sum_(n>=0) p_n J_n`, `p_0 = 1`,
++///
++/// `J_0 = erfc(sqrt(u))` and
++/// `J_n = ((2n - 3/2) (2n - 1/2) J_(n-1) + (u + 2n - 1/2) sqrt(u / pi) exp(-u) (ln(x) / 2)^(2n - 2)) / (4 s^2)`.
++/// Nothing cancels in any of these, so small tails keep their digits, and the cost does not grow
++/// with `df`. For `x < 1/2` the sum runs on until its terms are negligible, and is all of the tail.
++pub(crate) fn upper_tail_at(w: f64, square: f64, df: f64) -> f64 {
++    if w.is_nan() || df.is_nan() {
++        return f64::NAN;
++    }
++    if w == 0.0 {
++        return 0.5;
++    }
++    if w == f64::INFINITY {
++        return 0.0;
++    }
++    // -ln x, and sqrt(1 - x).
++    let (log, root) = if w < 1e150 {
++        (square.ln_1p(), w / (1.0 + square).sqrt())
++    } else {
++        (2.0 * w.ln(), 1.0)
++    };
++    let x = (-log).exp();
++    let mut a = df / 2.0;
++    // Terms relative to T_0, and Gamma(a + 1/2) / Gamma(a) relative to its value at the end.
++    let (mut term, mut sum, mut gamma) = (1.0, 0.0, 1.0);
++    let start = a;
++    while a < 15.0 || (x < 0.5 && term > 1e-17 * sum) {
++        sum += term;
++        term *= x * (a + 0.5) / (a + 1.0);
++        gamma *= a / (a + 0.5);
++        a += 1.0;
++    }
++    let s = a - 0.25;
++    let ratio = gamma_ratio(a);
++    // Half of the sum of the T_k.
++    let first = gamma * ratio * s.sqrt() * (0.5 * FRAC_2_SQRT_PI) * root / start;
++    let near = 0.5 * first * sum * (-start * log).exp();
++    if x < 0.5 {
++        return near;
++    }
++
++    let u = s * log;
++    let h = (u * FRAC_1_PI).sqrt() * (-u).exp();
++    let tail = erfc(u.sqrt());
++    let (mut j, mut power, mut series) = (tail, h, 0.0);
++    for (n, p) in TAIL_COEFFICIENTS.iter().enumerate() {
++        let m = 2.0 * n as f64 + 0.5;
++        j = (m * (m + 1.0) * j + (u + m + 1.0) * power) / (4.0 * s * s);
++        power *= 0.25 * log * log;
++        series += p * j;
++    }
++    near + 0.5 * ratio * (tail + series)
++}
++
+ /// Student's t distribution structure
+ pub struct StudentT<F: Float + Send + Sync> {
+     /// Degrees of freedom
+@@ -192,18 +290,13 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
+             return const_f64::<F>(0.5);
+         }
+ 
+-        // Convert to f64 for statrs beta_reg computation
+         let x_f64: f64 = NumCast::from(x_std).unwrap_or(0.0);
+         let df_f64: f64 = NumCast::from(self.df).unwrap_or(1.0);
+ 
+-        // Regularized incomplete beta function approach:
+-        // h = df / (df + x^2)
+-        // ib = 0.5 * I_h(df/2, 0.5)
+-        // CDF = ib if x <= 0, 1 - ib if x > 0
+-        let h = df_f64 / (df_f64 + x_f64 * x_f64);
+-        let ib = 0.5 * beta_reg(df_f64 / 2.0, 0.5, h);
++        // By symmetry both tails are upper tails.
++        let tail = upper_tail(x_f64.abs(), df_f64);
+ 
+-        let result = if x_f64 <= 0.0 { ib } else { 1.0 - ib };
++        let result = if x_f64 <= 0.0 { tail } else { 1.0 - tail };
+ 
+         const_f64::<F>(result)
+     }
+@@ -229,10 +322,9 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
+         if t == f64::NEG_INFINITY {
+             return F::one();
+         }
+-        // One tail is 0.5 * I_{df/(df+t^2)}(df/2, 1/2); take it directly for
+-        // t > 0 and its complement (no cancellation: it is >= 0.5) otherwise.
+-        let h = (df / (df + t * t)).clamp(0.0, 1.0);
+-        let tail = 0.5 * beta_reg(df / 2.0, 0.5, h);
++        // Take the tail directly for t > 0 and its complement (no cancellation:
++        // it is >= 0.5) otherwise.
++        let tail = upper_tail(t.abs(), df);
+         let sf = if t > 0.0 { tail } else { 1.0 - tail };
+         F::from(sf.clamp(0.0, 1.0)).unwrap_or_else(F::nan)
+     }
+@@ -778,4 +870,26 @@ mod tests {
+             epsilon = 1e-12
+         );
+     }
++
++    /// Upper tails from mpmath (120 digits) as `I_x(df / 2, 1 / 2) / 2`, `x = df / (df + t^2)`.
++    #[test]
++    fn test_student_t_tails_match_reference_values() {
++        let cases = [
++            (2.0, 30.0, 0.02731252248149155),
++            (0.5, 1.0, 0.35241638234956674),
++            (10.0, 3.0, 0.0010641995292070751),
++            (40.0, 200.0, 1.1243698267601253e-97),
++            (1e-9, 7.0, 0.4999999996150086),
++            (1e200, 0.5, 3.207009754142229e-101),
++            (3.0, 1e10, 0.0013498980349539809),
++            (1.5, 31.0, 0.07186554071226293),
++        ];
++        for (t, df, tail) in cases {
++            let d = StudentT::new(df, 0.0, 1.0).expect("test/example should not fail");
++            assert_relative_eq!(d.sf(t), tail, max_relative = 1e-12, epsilon = 0.0);
++            assert_relative_eq!(d.cdf(-t), tail, max_relative = 1e-12, epsilon = 0.0);
++            assert_relative_eq!(d.cdf(t), 1.0 - tail, max_relative = 1e-15);
++            assert_relative_eq!(d.sf(-t), 1.0 - tail, max_relative = 1e-15);
++        }
++    }
+ }
+diff --git a/src/lib.rs b/src/lib.rs
+index abee2b6..9cc43f3 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -696,6 +696,7 @@ pub use simd_sampling::{
+ mod adaptive_memory_advanced;
+ pub mod advanced_simd_stats;
+ mod bayesian_advanced;
++mod centered;
+ mod cross_platform_regression_detection;
+ mod descriptive;
+ mod descriptive_simd;
+diff --git a/src/regression/linear.rs b/src/regression/linear.rs
+index 8aab2dc..b435772 100644
+--- a/src/regression/linear.rs
++++ b/src/regression/linear.rs
+@@ -1,5 +1,7 @@
+ //! Linear regression implementations
+ 
++use crate::centered::{line, to_f64};
++use crate::distributions::student_t::upper_tail_at;
+ use crate::error::{StatsError, StatsResult};
+ use crate::regression::stat_tests::{f_test_p_value, t_test_p_value};
+ use crate::regression::utils::{calculate_t_values, two_sided_z, EquilibratedSvd};
+@@ -416,66 +418,32 @@ where
+         ));
+     }
+ 
+-    // Calculate means
+-    let x_mean = x.iter().cloned().sum::<F>() / F::from(n).expect("Failed to convert to float");
+-    let y_mean = y.iter().cloned().sum::<F>() / F::from(n).expect("Failed to convert to float");
+-
+-    // Calculate sums of squares
+-    let mut ss_x = F::zero();
+-    let mut ss_y = F::zero();
+-    let mut ss_xy = F::zero();
+-
+-    for i in 0..n {
+-        let x_diff = x[i] - x_mean;
+-        let y_diff = y[i] - y_mean;
+-
+-        ss_x = ss_x + scirs2_core::numeric::Float::powi(x_diff, 2);
+-        ss_y = ss_y + scirs2_core::numeric::Float::powi(y_diff, 2);
+-        ss_xy = ss_xy + x_diff * y_diff;
+-    }
++    let [x, y] = [x, y].map(|v| v.iter().map(|&v| to_f64(v)).collect::<Vec<f64>>());
+ 
+     // If there's no variation in x, we can't perform regression
+-    if ss_x <= F::epsilon() {
++    let Some(line) = line(&x, &y) else {
+         return Err(StatsError::ComputationError(
+             "No variation in input x (x values are all identical)".to_string(),
+         ));
+-    }
+-
+-    // Calculate slope and intercept
+-    let slope = ss_xy / ss_x;
+-    let intercept = y_mean - slope * x_mean;
+-
+-    // Calculate correlation coefficient
+-    let r = ss_xy / scirs2_core::numeric::Float::sqrt(ss_x * ss_y);
+-
+-    // Calculate df for p-value
+-    let df = F::from(n - 2).expect("Failed to convert to float");
+-
+-    // Calculate residual sum of squares
+-    let residual_ss = ss_y - ss_xy * ss_xy / ss_x;
+-
+-    // Standard error of the estimate
+-    let std_err = scirs2_core::numeric::Float::sqrt(residual_ss / df)
+-        / scirs2_core::numeric::Float::sqrt(ss_x);
++    };
+ 
+-    // Calculate p-value from t-distribution
+-    // t = r * sqrt(df) / sqrt(1 - r^2)
+-    let t_stat = r * scirs2_core::numeric::Float::sqrt(df)
+-        / scirs2_core::numeric::Float::sqrt(F::one() - r * r);
++    // Two-sided p-value of the slope, from the t-distribution with n - 2 degrees of freedom
++    // of t = r * sqrt(df) / sqrt(1 - r^2). Without degrees of freedom there is no test.
++    let df = (n - 2) as f64;
++    let p_value = if df > 0.0 {
++        2.0 * upper_tail_at(line.ratio.abs(), line.ratio * line.ratio, df)
++    } else {
++        1.0
++    };
+ 
+-    // Calculate the real two-sided p-value for the slope's t-statistic via
+-    // the Student's t-distribution (see `stat_tests::t_test_p_value`).
+-    //
+-    // The previous formula here, `1 - t^2 / (df + t^2)`, is NOT the
+-    // t-distribution survival function -- it happens to coincide with `h`,
+-    // an intermediate quantity used when computing the true p-value via the
+-    // regularized incomplete beta function (`p = I_h(df/2, 0.5)`), but was
+-    // used directly AS the p-value with no further transform applied. This
+-    // systematically overstates the p-value (understates significance) by
+-    // a wide margin: e.g. for a genuinely significant slope (t=2.0, df=30,
+-    // true p~=0.055) the old formula reported p~=0.882, making a real
+-    // linear relationship look completely non-significant.
+-    let p_value = t_test_p_value(t_stat, n - 2);
++    let [slope, intercept, r, p_value, std_err] = [
++        line.slope,
++        line.intercept,
++        line.r,
++        p_value,
++        line.slope_error(df),
++    ]
++    .map(|v| F::from(v).unwrap_or_else(F::nan));
+ 
+     Ok((slope, intercept, r, p_value, std_err))
+ }
+@@ -1177,4 +1145,59 @@ mod linregress_p_value_fix_tests {
+         let (_, _, _, p, _) = linregress(&x.view(), &y.view()).expect("linregress should succeed");
+         assert!((0.0..=1.0).contains(&p), "p-value out of range: {p}");
+     }
++
++    /// x = 1 to 5 and y = (2, 1, 4, 3, 7) at every size and distance from 0; mpmath with 120
++    /// digits gives slope 1.2, intercept -0.2, and the r, p-value and standard error below.
++    #[test]
++    fn test_linregress_at_every_size_and_offset() {
++        let (x, y) = ([1.0, 2.0, 3.0, 4.0, 5.0], [2.0, 1.0, 4.0, 3.0, 7.0]);
++        let close = |got: f64, want: f64| {
++            assert!(
++                (got - want).abs() <= 1e-12 * want.abs(),
++                "got {got:e}, want {want:e}"
++            )
++        };
++        // (factor of x, factor of y, added to x, added to y)
++        let cases = [
++            (0, 0, 0.0, 0.0),
++            (256, 256, 0.0, 0.0),
++            (-300, 500, 0.0, 0.0),
++            (-500, -500, 0.0, 0.0),
++            (1000, 300, 0.0, 0.0),
++            (0, 0, 1e15, -1e15),
++            (0, 0, -1e9, 1e12),
++        ];
++        for (p, q, a, b) in cases {
++            let (s, t) = (2f64.powi(p), 2f64.powi(q));
++            let x = Array1::from_iter(x.iter().map(|v| v * s + a));
++            let y = Array1::from_iter(y.iter().map(|v| v * t + b));
++            let (slope, intercept, r, p_value, error) =
++                linregress(&x.view(), &y.view()).expect("Test/example failed");
++            let unit = 2f64.powi(q - p);
++            close(slope, 1.2 * unit);
++            close(intercept, (b - 0.2 * t) - 1.2 * unit * a);
++            close(r, 0.8241633836921342);
++            close(p_value, 0.08613863131395945);
++            close(error, 0.47609522856952335 * unit);
++        }
++        let near = array![1.0, 2.0, 3.0, 4.0, 5.000001];
++        let (_, _, r, p_value, error) =
++            linregress(&array![1.0, 2.0, 3.0, 4.0, 5.0].view(), &near.view())
++                .expect("Test/example failed");
++        close(r, 0.99999999999998);
++        close(p_value, 3.3953034168682465e-21);
++        close(error, 1.1547005385406533e-07);
++    }
++
++    #[test]
++    fn test_linregress_on_a_line() {
++        let x = array![0.1, 0.2, 0.7, 1.9];
++        let (slope, intercept, r, p_value, error) =
++            linregress(&x.view(), &(&x * 4.0).view()).expect("Test/example failed");
++        assert_eq!(
++            (slope, intercept, r, p_value, error),
++            (4.0, 0.0, 1.0, 0.0, 0.0)
++        );
++        assert!(linregress(&array![0.1, 0.1, 0.1].view(), &array![1.0, 2.0, 3.0].view()).is_err());
++    }
+ }
+-- 
+2.43.0
+
