@@ -21689,6 +21689,171 @@ GAUSSIAN_KDE_2D = Spec(
 )
 
 
+# Radial kernels in d dimensions (Milestone 14, part 130): the kernel is a function of the
+# distance alone, so the factor in front depends on d.
+_KERNELS = ("gaussian", "epanechnikov", "uniform", "triangular", "cosine")
+
+
+def _kernel_density_grid() -> list[
+    tuple[tuple[float, ...], float, float, float, tuple[float, ...]]
+]:
+    codes = [float(k) for k in range(len(_KERNELS))]
+    q = (1 / 256, -0.5, 0.25, 0.75, -1.25)
+    points = [
+        (_knn_sample(n, dim), float(dim), h, k, q[:dim])
+        for k in codes
+        for dim in (1, 2, 3, 5)
+        for n in (10, 30)
+        for h in (1.0, 2.0, 4.0)
+    ]
+    # Places at the distance h itself, at the edge of the kernels.
+    points += [(_DENSITY_EVEN, 1.0, h, k, (2.0,)) for k in codes for h in (0.5, 1.0, 2.0)]
+    # Every squared distance is a double here too, but not every square of h.
+    x = _knn_sample(10, 3)
+    points += [
+        (tuple(s * v for v in x), 3.0, 2.0 * s, k, tuple(s * v for v in q[:3]))
+        for k in codes
+        for s in _KNN_SCALES
+    ]
+    return points
+
+
+def _mp_kernel_mean(kernel: str, d) -> mpmath.mpf:
+    """d times the integral of the kernel's profile times r^(d - 1) from 0 to 1: its mean over the unit
+    ball. For the cosine it is 1F2(d / 2; 1 / 2, d / 2 + 1; -pi^2 / 16), term by term."""
+    match kernel:
+        case "epanechnikov":
+            return 2 / (d + 2)
+        case "triangular":
+            return 1 / (d + 1)
+        case "cosine":
+            return mpmath.hyp1f2(d / 2, 0.5, d / 2 + 1, -(mpmath.pi**2) / 16)
+    return mpmath.mpf(1)
+
+
+def _mp_kernel_density(x, dim, h, kernel, q) -> mpmath.mpf:
+    """(1 / (n c h^d)) sum_i K(|q - x_i| / h), c the integral of K over the space."""
+    name, dim = _KERNELS[int(kernel)], mpmath.mpf(dim)
+    squares = [_mp_fraction(s / Fraction(float(h)) ** 2) for s in _knn_squares(x, dim, q)]
+    if name == "gaussian":
+        total = mpmath.fsum(mpmath.exp(-s / 2) for s in squares)
+        return total / (len(squares) * (h * mpmath.sqrt(2 * mpmath.pi)) ** dim)
+    profile = {
+        "epanechnikov": lambda s: 1 - s,
+        "uniform": lambda s: mpmath.mpf(1),
+        "triangular": lambda s: 1 - mpmath.sqrt(s),
+        "cosine": lambda s: mpmath.cos(mpmath.pi / 2 * mpmath.sqrt(s)),
+    }[name]
+    total = mpmath.fsum(profile(s) for s in squares if s < 1 or (s == 1 and name == "uniform"))
+    ball = mpmath.pi ** (dim / 2) / mpmath.gamma(dim / 2 + 1) * _mp_kernel_mean(name, dim)
+    return total / (len(squares) * ball * h**dim)
+
+
+def _sc_kernel_density(
+    x: list[float], dim: float, h: float, kernel: float, q: list[float]
+) -> float:
+    name, places = _KERNELS[int(kernel)], np.reshape(x, (-1, int(dim)))
+    u = np.linalg.norm((places - np.array(q)) / h, axis=1)
+    if name == "gaussian":
+        return float(np.mean(np.exp(-u * u / 2)) / (h * np.sqrt(2 * np.pi)) ** dim)
+    profile = {
+        "epanechnikov": lambda u: 1 - u * u,
+        "uniform": np.ones_like,
+        "triangular": lambda u: 1 - u,
+        "cosine": lambda u: np.cos(np.pi / 2 * u),
+    }[name]
+    mean = si.quad(lambda r: dim * profile(np.float64(r)) * r ** (dim - 1), 0, 1)[0]
+    ball = np.pi ** (dim / 2) / sc.gamma(dim / 2 + 1) * mean
+    return float(np.sum(profile(u[u <= 1])) / (len(u) * ball * h**dim))
+
+
+KERNEL_DENSITY = Spec(
+    name="kernel_density",
+    description=(
+        "Kernel density estimate with a radial kernel in d dimensions, (1 / (n c h^d)) sum_i K(|q - x_i| / h), with c the integral of K over the d-dimensional space, so that the estimate has "
+        "mass 1 (Silverman, Density Estimation, 1986, section 4.2; the definition of scikit-learn's KernelDensity). x lists the points one after the other, dim numbers each. Kernel 0: Gaussian, "
+        "exp(-u^2 / 2); and for u <= 1, else 0, 1: Epanechnikov, 1 - u^2; 2: uniform, 1; 3: triangular, 1 - u; 4: cosine, cos(pi u / 2)"
+    ),
+    inputs=("x", "dim", "h", "kernel", "q"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A square root, the profile 1 - u, which can lose digits next to the edge, where its terms are the smallest of the sum, and a few products: at most 2e-15 with a plain double evaluation "
+        "(tested). 1e-13 is the usual tolerance. SciPy has no such estimate; the formula in NumPy with scipy.special.gamma has a worst error of 6.7e-16"
+    ),
+    grid_description=(
+        "Each kernel with x_i = ((7919 i) mod 512 - 256) / 128 in 1, 2, 3 and 5 dimensions, n = 10 and 30, h = 1, 2 and 4, q = (1/256, -1/2, 1/4, 3/4, -5/4); 0, 0.5, .., 4 with h = 0.5, 1 and 2 "
+        "at q = 2, where values lie at the distance h itself; the n = 10 sample in three dimensions with h = 2, all times 2^-300, 2^-30, 2^30 and 2^300. Every squared distance is exact in doubles"
+    ),
+    grid=_kernel_density_grid,
+    mpmath_fn=_mp_kernel_density,
+    scipy_name="numpy and scipy.special.gamma, by the definition",
+    scipy_fn=_sc_kernel_density,
+)
+
+
+def _bandwidth_rules_grid() -> list[tuple[tuple[float, ...]]]:
+    samples = [_density_sample(n) for n in (2, 5, 10, 30, 100)]
+    ten = _density_sample(10)
+    samples += [tuple(s * v for v in ten) for s in _DENSITY_SCALES]
+    samples += [tuple(d + v for v in ten) for d in _DENSITY_OFFSETS]
+    # Long tails, so that the middle half counts.
+    tails = tuple(v**3 for v in ten)
+    samples += [tuple(d + v for v in tails) for d in (0.0, *_DENSITY_OFFSETS)]
+    # No spread: in the whole sample, in its middle half, and next to a large number.
+    samples += [(5.0,) * 6, (0.1,) * 7, (0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 3.0)]
+    return [(x,) for x in samples]
+
+
+def _mp_bandwidth_rules(x) -> tuple[mpmath.mpf, mpmath.mpf]:
+    """Silverman 1986, (3.31), and Scott 1992, (6.44), with the constants as the books round them."""
+    values = sorted(Fraction(v) for v in _floats(x))
+    n = len(values)
+    mean = sum(values) / n
+    sigma = mpmath.sqrt(_mp_fraction(sum((v - mean) ** 2 for v in values) / (n - 1)))
+
+    def quantile(p: Fraction) -> Fraction:
+        place = p * (n - 1)
+        low = math.floor(place)
+        return values[low] + (place - low) * (values[min(low + 1, n - 1)] - values[low])
+
+    middle = _mp_fraction(quantile(Fraction(3, 4)) - quantile(Fraction(1, 4)))
+    spread = min(sigma, middle / mpmath.mpf("1.34")) if middle > 0 else sigma
+    root = mpmath.mpf(n) ** (-mpmath.mpf(1) / 5)
+    return mpmath.mpf("0.9") * spread * root, mpmath.mpf("1.059") * sigma * root
+
+
+def _sc_bandwidth_rules(x: list[float]) -> tuple[float, float]:
+    sigma, middle = np.std(x, ddof=1), st.iqr(x)
+    spread = min(sigma, middle / 1.34) if middle > 0 else sigma
+    return float(0.9 * spread * len(x) ** -0.2), float(1.059 * sigma * len(x) ** -0.2)
+
+
+BANDWIDTH_RULES = Spec(
+    name="bandwidth_rules",
+    description=(
+        "The two rules of thumb for the bandwidth of a kernel density estimate: Silverman's, 0.9 min(s, IQR / 1.34) n^(-1/5) (Density Estimation, 1986, (3.31); R's bw.nrd0), with s in place of the "
+        "minimum where the IQR is 0, and the normal reference rule 1.059 s n^(-1/5). s is the standard deviation with n - 1, the IQR that of linear interpolation"
+    ),
+    inputs=("x",),
+    outputs=("silverman", "scott"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "A careful method forms the standard deviation from differences of the values, so neither their size nor their distance from 0 costs digits: a few units of 2^-53 (tested on the grid with "
+        "the values relative to the first one, at most 2e-15). 1e-13 is the usual tolerance. The formula in NumPy with scipy.stats.iqr fails 9 points: the four extreme sizes, 1e12 "
+        "away from 0, the cubes away from 0, and seven times 0.1, whose computed standard deviation is 1.5e-17; its worst error elsewhere is 2.8e-16"
+    ),
+    grid_description=(
+        _DENSITY_SAMPLE_TEXT
+        + ", n = 2, 5, 10, 30 and 100; the n = 10 sample times 2^-1000, 1e-160, 1e-9, 1e9, 1e160 and 2^1000, and moved by 1e4, 1e8 and 1e12; its cubes, whose IQR / 1.34 is below s, also moved by those; six times 5, seven times 0.1, and "
+        "(0, 1, 1, 1, 1, 1, 3), whose IQR is 0"
+    ),
+    grid=_bandwidth_rules_grid,
+    mpmath_fn=_mp_bandwidth_rules,
+    scipy_name="numpy.std and scipy.stats.iqr, by the definitions",
+    scipy_fn=_sc_bandwidth_rules,
+)
+
+
 # Integrals of a function of one or two variables (roadmap step 4, part 104). The
 # integrand is an input: a code for its formula and its two parameters p and q, so a
 # crate's check evaluates the same formula (crates/integrands). The exact value is the
@@ -26673,7 +26838,8 @@ ALL: tuple[Spec, ...] = (
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, SAVGOL_FILTER_HIGH, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, RESAMPLE_BANDLIMITED, RESAMPLE_LENGTH, CONVOLVE, CORRELATE, FFTCONVOLVE,
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
-    LINEAR_SUM_ASSIGNMENT, LINEAR_SUM_ASSIGNMENT_COST, BOXCOX, GAUSSIAN_KDE, GAUSSIAN_KDE_OFFSET, KNN_DENSITY, GAUSSIAN_KDE_2D,
+    LINEAR_SUM_ASSIGNMENT, LINEAR_SUM_ASSIGNMENT_COST, BOXCOX, GAUSSIAN_KDE, GAUSSIAN_KDE_OFFSET, KNN_DENSITY, GAUSSIAN_KDE_2D, KERNEL_DENSITY,
+    BANDWIDTH_RULES,
     QUAD, QUAD_INF, DBLQUAD,
     TRAPEZOID, SIMPSON, TRAPEZOID_FUNCTION, SIMPSON_FUNCTION,
     CUBIC_SPLINE, CUBIC_SPLINE_EXTRAPOLATE, CUBIC_SPLINE_DERIVATIVE, CUBIC_SPLINE_INTEGRAL,

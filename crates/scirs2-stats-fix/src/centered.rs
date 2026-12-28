@@ -17,6 +17,7 @@
 
 use scirs2_core::arithmetic::DoubleDouble;
 use scirs2_core::numeric::NumCast;
+use scirs2_core::parallel_ops::{ParallelIterator, par_chunks};
 
 /// `v` as `f64`, exact for `f32` and `f64`.
 #[rustfmt::skip]
@@ -364,4 +365,61 @@ pub(crate) fn line(x: &[f64], y: &[f64]) -> Option<Line> {
         error: rest.hi.sqrt() / xx.hi,
         units,
     })
+}
+
+/// The sums of the second, third and fourth powers of the deviations from the mean, in units of the same
+/// power of a power of two; exactly 0 for a constant sample. Samples of more than 10,000 values are
+/// added up in `workers` parts at once.
+#[rustfmt::skip]
+pub(crate) fn central_power_sums(values: &[f64], workers: usize) -> [f64; 3] {
+    let (samples, _) = center(&[values]);
+    let sample = &samples[0];
+    let mean = sample.sum / DoubleDouble::new(sample.n);
+    let part = |values: &[f64]| {
+        let mut totals = [Total::default(); 3];
+        for &v in values {
+            let deviation = (difference(v, sample.first, sample.scale) - mean).hi;
+            let mut power = deviation;
+            for total in &mut totals {
+                power *= deviation;
+                total.add(power, 0.0);
+            }
+        }
+        totals.map(|t| t.value().hi)
+    };
+    if values.len() <= 10_000 || workers <= 1 {
+        return part(values);
+    }
+    let parts: Vec<[f64; 3]> = par_chunks(values, values.len().div_ceil(workers))
+        .map(part)
+        .collect();
+    [0, 1, 2].map(|k| compensated_sum(parts.iter().map(|p| p[k])))
+}
+
+/// The sum of the values as if formed in twice the working precision.
+#[rustfmt::skip]
+pub(crate) fn compensated_sum(values: impl Iterator<Item = f64>) -> f64 {
+    let mut total = Total::default();
+    for v in values {
+        total.add(v, 0.0);
+    }
+    total.value().hi
+}
+
+/// Replaces the values by their distances from the mean in units of the standard deviation, whose
+/// divisor is `n - ddof`; `false`, and no change, for a constant sample.
+#[rustfmt::skip]
+pub(crate) fn standardize(values: &mut [f64], ddof: usize) -> bool {
+    let (samples, _) = center(&[&*values]);
+    let sample = &samples[0];
+    let squares = sample.squares_about_mean();
+    if squares == 0.0 {
+        return false;
+    }
+    let deviation = (squares / (sample.n - ddof as f64)).sqrt();
+    let mean = sample.sum / DoubleDouble::new(sample.n);
+    for v in values {
+        *v = (difference(*v, sample.first, sample.scale) - mean).hi / deviation;
+    }
+    true
 }

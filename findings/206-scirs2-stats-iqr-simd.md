@@ -1,6 +1,6 @@
 # 206: scirs2-stats iqr_simd, quantile_simd and median_simd pick the wrong values
 
-- **Crate / version:** scirs2-stats 0.6.6 (`iqr_simd`; also `quantile_simd`, `median_simd`, `percentile_simd` and `quickselect_simd`, which share the code; without default features)
+- **Crate / version:** scirs2-stats 0.6.6 (`iqr_simd`; also `quantile_simd`, `median_simd`, `percentile_simd` and `quickselect_simd`, which share the code, and `quantiles_simd`, `mad_simd`, `percentile_range_simd` and `gini_simd`; without default features)
 - **Severity:** high (silently wrong on ordinary data: the median of 1 to 9 is given as 7, and a range can be negative)
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** any unsorted sample of 3 values or more (`iqr_simd`: 92% of samples of 13 to 200 values, every method). `iqr`, which sorts, picks the right values.
@@ -47,6 +47,13 @@ iqr = 0.324, iqr_simd = -0.08100000000000002
 | 1 to 9, mixed | median | 7.0 | 5.0 | 5.0 |
 | the dataset's n = 9 sample | IQR | -0.08100000000000002 | 0.324 | 0.324 |
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fifth scirs2-stats patch](../fixes/scirs2-stats/0005-Fix-the-skewness-kurtosis-quartiles-standard-scores-.patch), held, not submitted (rule 8). One `partition` that puts the pivot in its place serves the selection
+and the sort. Fixed in full: checked as `scirs2_stats_fix::iqr_simd`, `quantile_simd` and `quickselect_simd` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 120 points of `iqr` (39 failed) and all 24 of `iqr_offset` (14 failed) pass, worst 6.9e-16 (tolerance 1e-13).
+
+Off-grid (scratch scan, seed 13041): about 600 samples each. The release is wrong at 303 for `iqr_simd`, 170 for `quantile_simd`, 171 for `quantiles_simd`, 314 of 494 for `mad_simd` and 60 of 238 for `gini_simd`; the fix at none. The patched functions take 0.5 to 1.1 times as long.
+
 ## Notes
 
 - Root cause: `partition_simd` (`src/quantile_simd.rs:44`) returns the index where its two pointers meet, and `quickselect_simd` (line 15) takes that index for the final place of the pivot. Nothing puts the pivot there, so the value at that index may belong elsewhere and
@@ -58,6 +65,6 @@ iqr = 0.324, iqr_simd = -0.08100000000000002
 - On `iqr` 32 of the 120 points fail through this (`IQR_SIMD`: samples of 9 to 100 values, every method) and on `iqr_offset` 4 of 24 (`IQR_SIMD_OFFSET`), lists in `crates/check-scirs2-stats/src/expected.rs`. `iqr_simd` has the faults of findings 121, 207 and 208 as well.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's exact route): seed 10101, 2,000 normal samples of 1 to 200 values with each of the five methods: `iqr_simd` is wrong at 8,877 of 10,000 and negative at 43; it is right for 1 and 2 values and wrong at 14 of 45 with 3 values (8 of them through finding 121), 8 of 60 with 4, 21 of 53 with 5, and 8,637 of 9,405 with 13 or more.
   `iqr` is wrong only through finding 121.
-- `quantiles_simd` with several levels sorts first and is not affected by this cause; it, `percentile_range_simd` (which calls `quantile_simd`) and `mad_simd` (which calls `median_simd`) were not run.
+- Corrected in part 130: `quantiles_simd` with several levels sorts first, but its sort (`introsort_simd`) trusts the same `partition_simd` and leaves samples unsorted: wrong at 171 of 600 random samples. `gini_simd`, which sorts with it, is wrong at 60 of 238, and `mad_simd` (which calls `median_simd`) at 314 of 494 (seed 13041). `percentile_range_simd` calls `quantile_simd`. This finding said until then that `quantiles_simd` was not affected; it had not been run.
 - Gap-map row `scipy.stats.iqr`, where `iqr` is the matched function.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

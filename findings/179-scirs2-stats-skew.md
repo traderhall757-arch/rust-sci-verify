@@ -56,6 +56,14 @@ three times 0.1: -1.0
 SciPy is wrong at the extremes and far from 0 too; the second route there is the plain double evaluation of
 the dataset's tests, which is right at every scale and offset.
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fifth scirs2-stats patch](../fixes/scirs2-stats/0005-Fix-the-skewness-kurtosis-quartiles-standard-scores-.patch), held, not submitted (rule 8). `skew` forms its sums in the private module `centered`: in units
+of the spread of the data, relative to their exact mean and with compensated additions. Constant data give NaN, as in SciPy. Fixed in full: checked as `scirs2_stats_fix::skew` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 41 points of `skew` (12 failed) and all 60 of `skew_offset` (34 failed) pass, worst 5.1e-15 (tolerance 1e-13).
+
+Off-grid (scratch scan, seed 13041): 557 samples of sizes from 1e-300 to 1e300 and up to 1e14 away from 0: the release is wrong at 167, the fix beyond 1e-13 at two whose skewness is next to 0 (2.2e-13, an absolute error of 2e-16). `skew` takes 5 to 6 times as long, 2.9 microseconds for 100 values, and gives
+the same within 1e-15 for every number of workers.
+
 ## Notes
 
 - Root causes: `src/descriptive.rs:461-463` sums plain squares and cubes of the deviations, which underflow and
@@ -75,4 +83,4 @@ the dataset's tests, which is right at every scale and offset.
   from 11 on; median error 8e-12 at 1e4 to 1e6, 6e-8 at 1e8 to 1e10. Seed 9708, 400 constant samples: 0 in 151, -1 in 126 and 1 in 123.
 - `bias=False` was not checked (it multiplies the result by a constant), nor more than one thread.
   Gap-map row `scipy.stats.skew`, where scirs2-stats is another full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
