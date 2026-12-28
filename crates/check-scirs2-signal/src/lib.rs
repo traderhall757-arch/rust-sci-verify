@@ -10,4 +10,6 @@ mod expected;
 #[cfg(test)]
 mod fix;
 #[cfg(test)]
+mod fix_spectra;
+#[cfg(test)]
 mod verify;

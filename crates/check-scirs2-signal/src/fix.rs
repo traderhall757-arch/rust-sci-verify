@@ -17,6 +17,7 @@ use scirs2_signal::savgol_filter as release_savgol_filter;
 use scirs2_signal::spectral::legacy as release_spectral;
 use scirs2_signal::wiener::{self as release_wiener, WienerConfig};
 use scirs2_signal::window as release;
+use scirs2_signal_fix::denoise_enhanced::algorithms::denoise_wiener_1d;
 use scirs2_signal_fix::detrend::{detrend, detrend_axis};
 use scirs2_signal_fix::filter::analysis::{
     check_filter_stability, find_poles_zeros, frequency_response,
@@ -31,13 +32,17 @@ use scirs2_signal_fix::filter::iir::chebyshev::{
     cheby1, cheby1_bandpass_bandstop, cheby2, cheby2_bandpass_bandstop,
 };
 use scirs2_signal_fix::filter::transform::tf_to_zpk;
+use scirs2_signal_fix::higher_order::{bicoherence, bispectrum, skewness_spectrum};
 use scirs2_signal_fix::hilbert::hilbert;
 use scirs2_signal_fix::parallel_filtering_v2::parallel_savgol_filter;
 use scirs2_signal_fix::resampling::resample_poly;
 use scirs2_signal_fix::savgol::{savgol_coeffs, savgol_filter};
 use scirs2_signal_fix::spectral::legacy::{periodogram, spectrogram, stft, welch};
-use scirs2_signal_fix::time_frequency::instantaneous_amplitude;
-use scirs2_signal_fix::wiener::{psd_wiener_filter, spectral_subtraction, wiener_filter_freq};
+use scirs2_signal_fix::time_frequency::{instantaneous_amplitude, reassigned_spectrogram};
+use scirs2_signal_fix::wiener::{
+    iterative_wiener_filter, psd_wiener_filter, spectral_subtraction, wiener_filter,
+    wiener_filter_freq,
+};
 use scirs2_signal_fix::window::families::cosine::{barthann, cosine, nuttall};
 use scirs2_signal_fix::window::families::exponential::{
     kaiser as family_kaiser, sinc_window, tukey,
@@ -49,10 +54,12 @@ use scirs2_signal_fix::window::{
 
 use crate::verify::{
     KAISER_BETA, WINDOWS, butter_bands, density, density_inputs, derived_window, design,
-    fir_window_design, little_noise, outcome, parallel_smoothing, parts, points_with_edges,
-    polyphase_resample, response, savitzky_golay, scipy_filter, scipy_filter_for_the_release,
-    smoothing_points, two_sided_welch, wiener_by_noise_power, wiener_by_spectra,
-    wiener_by_subtraction, window_inputs, window_points, with_gain, zeros_poles_gain,
+    fir_window_design, higher_order_inputs, little_noise, matrix, one_pass_with_variance, outcome,
+    parallel_smoothing, parts, points_with_edges, polyphase_resample, reassignment, response,
+    savitzky_golay, scipy_filter, scipy_filter_for_the_release, smoothing_points, spectrum,
+    subtraction_of_the_start, two_sided_welch, unpadded_points, wiener_by_config,
+    wiener_by_estimation, wiener_by_noise_power, wiener_by_spectra, wiener_by_subtraction,
+    wiener_by_variance, wiener_points, window_inputs, window_points, with_gain, zeros_poles_gain,
 };
 
 /// The dataset's type codes.
@@ -288,6 +295,75 @@ fn scirs2_signal_fix_matches_reference() {
             expected: &[],
         }
         .run(|p| wiener_by_noise_power(p, wiener_filter_freq)),
+        Check {
+            function: "scirs2_signal_fix::wiener::wiener_filter",
+            dataset: "wiener_filter",
+            expected: &[],
+        }
+        .run_on(wiener_points(39, one_pass_with_variance), |p| {
+            wiener_by_variance(p, wiener_filter)
+        }),
+        Check {
+            function: "scirs2_signal_fix::wiener::wiener_filter_freq",
+            dataset: "wiener_filter",
+            expected: &[],
+        }
+        .run_on(wiener_points(78, |p| p.scalar("iterations") < 1.5), |p| {
+            wiener_by_config(p, wiener_filter_freq)
+        }),
+        Check {
+            function: "scirs2_signal_fix::wiener::iterative_wiener_filter",
+            dataset: "wiener_filter",
+            expected: &[],
+        }
+        .run(|p| wiener_by_config(p, iterative_wiener_filter)),
+        Check {
+            function: "scirs2_signal_fix::denoise_enhanced::denoise_wiener_1d",
+            dataset: "wiener_filter",
+            expected: &[],
+        }
+        .run_on(unpadded_points(), |p| {
+            wiener_by_estimation(p, denoise_wiener_1d)
+        }),
+        Check {
+            function: "scirs2_signal_fix::wiener::spectral_subtraction",
+            dataset: "spectral_subtraction",
+            expected: &[],
+        }
+        .run(|p| subtraction_of_the_start(p, spectral_subtraction)),
+        Check {
+            function: "scirs2_signal_fix::higher_order::bispectrum",
+            dataset: "bispectrum",
+            expected: &[],
+        }
+        .run(|p| {
+            let (x, nfft, window, fs) = higher_order_inputs(p);
+            matrix(bispectrum(&x, nfft, window, None, fs))
+        }),
+        Check {
+            function: "scirs2_signal_fix::higher_order::bicoherence",
+            dataset: "bicoherence",
+            expected: &[],
+        }
+        .run(|p| {
+            let (x, nfft, window, fs) = higher_order_inputs(p);
+            matrix(bicoherence(&x, nfft, window, None, fs).map(|(b, (f1, f2))| (b, f1, f2)))
+        }),
+        Check {
+            function: "scirs2_signal_fix::higher_order::skewness_spectrum",
+            dataset: "skewness_spectrum",
+            expected: &[],
+        }
+        .run(|p| {
+            let (x, nfft, window, fs) = higher_order_inputs(p);
+            spectrum(skewness_spectrum(&x, nfft, window, fs))
+        }),
+        Check {
+            function: "scirs2_signal_fix::time_frequency::reassigned_spectrogram",
+            dataset: "reassigned_spectrogram",
+            expected: &[],
+        }
+        .run(|p| reassignment(p, reassigned_spectrogram)),
         Check {
             function: "scirs2_signal_fix::wiener::psd_wiener_filter",
             dataset: "wiener_spectrum",
@@ -558,7 +634,7 @@ fn scirs2_signal_fix_matches_reference() {
 }
 
 /// The value, or the error's message.
-fn text<T>(result: SignalResult<T>) -> Result<T, String> {
+pub(crate) fn text<T>(result: SignalResult<T>) -> Result<T, String> {
     result.map_err(|e| e.to_string())
 }
 
@@ -833,39 +909,36 @@ fn the_analytic_signal_of_nothing_and_of_single_precision() {
 }
 
 /// The signal of 19 whole numbers in turn that the filters below take.
-fn whole_numbers(n: usize) -> Array1<f64> {
+pub(crate) fn whole_numbers(n: usize) -> Array1<f64> {
     (0..n)
         .map(|k| f64::from(u32::try_from((7919 * k) % 19).expect("a number")) - 9.0)
         .collect()
 }
 
 /// At a power of two the release gives its transforms the right length, so the filters are the
-/// release's there, bit for bit, also where they estimate the noise and the spectra.
+/// release's there, bit for bit, once the noise is given on the scale that the release takes: the
+/// power in a bin.
 #[test]
 fn spectral_filters_at_powers_of_two_are_those_of_the_release() {
-    // The squares have no two equal values, so the median lies between two different ones.
     let squares = |n| (0..n).map(|k| f64::from(k) * f64::from(k)).collect();
     let signals = (0..=12).flat_map(|k| [whole_numbers(1 << k), squares(1 << k)]);
     for x in signals {
         let n = x.len();
-        for (noise_power, prior_snr) in [(None, None), (Some(20.0), Some(1.5))] {
-            let config = WienerConfig {
-                noise_power,
-                prior_snr,
-                regularization: 0.125,
-                ..WienerConfig::default()
-            };
-            assert_eq!(
-                text(wiener_filter_freq(&x, &config)),
-                text(release_wiener::wiener_filter_freq(&x, &config)),
-            );
-        }
-        // Spectra of the full length, one that ends early, and one at the smallest sum that counts.
+        let config = |noise_power| WienerConfig {
+            noise_power: Some(noise_power),
+            regularization: 0.125,
+            ..WienerConfig::default()
+        };
+        let bins = f64::from(u32::try_from(n).expect("a length"));
+        assert_eq!(
+            text(wiener_filter_freq(&x, &config(20.0))),
+            text(release_wiener::wiener_filter_freq(&x, &config(20.0 * bins))),
+        );
+        // Spectra of the full length, one that ends early, and none.
         let rising: Array1<f64> = whole_numbers(n / 2 + 1).mapv(|v| v + 9.0);
         let short = Array1::from(vec![30.0]);
-        let least = Array1::from_elem(n / 2 + 1, 1e-10);
         let none = Array1::zeros(n / 2 + 1);
-        for noise in [None, Some(&rising), Some(&short), Some(&none)] {
+        for noise in [Some(&rising), Some(&short), Some(&none)] {
             for (alpha, beta) in [(None, None), (Some(1.5), Some(0.25))] {
                 assert_eq!(
                     text(spectral_subtraction(&x, noise, alpha, beta)),
@@ -873,7 +946,7 @@ fn spectral_filters_at_powers_of_two_are_those_of_the_release() {
                     "{n}"
                 );
             }
-            for signal in [None, Some(&rising), Some(&short), Some(&least)] {
+            for signal in [None, Some(&rising), Some(&short), Some(&none)] {
                 assert_eq!(
                     text(psd_wiener_filter(&x, signal, noise)),
                     text(release_wiener::psd_wiener_filter(&x, signal, noise)),
@@ -937,7 +1010,7 @@ fn spectral_filters_refuse_what_they_cannot_take() {
 }
 
 /// Largest |v - e| of two lists of one length.
-fn distance(v: &[f64], e: &[f64]) -> f64 {
+pub(crate) fn distance(v: &[f64], e: &[f64]) -> f64 {
     assert_eq!(v.len(), e.len(), "{v:?} {e:?}");
     v.iter()
         .zip(e)

@@ -17095,6 +17095,695 @@ WIENER_SPECTRUM = Spec(
 )
 
 
+# The noise filters on the spectrum with the noise's variance in one sample (part 150, finding 258).
+# White noise of variance v has the power n v in each of the n bins on average (Parseval). The iterations
+# are those of J. S. Lim and A. V. Oppenheim, Proc. IEEE 67 (1979), 1586-1604, section III-B: the
+# noisy signal is filtered every time, with the gain S / (S + N) from the last estimate's powers S.
+# The tests compare with circular convolutions and autocorrelations.
+
+
+def _mp_dft(x: list, size: int) -> list:
+    """X_k = sum_j x_j exp(-2 pi i j k / size) for k from 0 to size - 1."""
+    turn = [mpmath.expjpi(-mpmath.mpf(2 * m) / size) for m in range(size)]
+    return [mpmath.fsum(v * turn[j * k % size] for j, v in enumerate(x)) for k in range(size)]
+
+
+def _chopped(value, size):
+    """0 for a sum of terms of the total size `size` that cancels to 40 digits: its exact value is 0."""
+    return value if abs(value) > mpmath.mpf(10) ** -40 * size else mpmath.mpf(0)
+
+
+def _mp_filtered(x: list, spectrum: list, gains: list) -> list:
+    """The real signal whose transform is the spectrum of x times the gains."""
+    n, size = len(x), mpmath.fsum(map(abs, x))
+    conj = _mp_dft([mpmath.conj(b) * g for b, g in zip(spectrum, gains, strict=True)], n)
+    return [_chopped(v.real / n, size) for v in conj]
+
+
+def _mp_wiener_filter(x: list, noise, is_snr, iterations) -> list:
+    n = len(x)
+    if n == 0 or noise <= 0:
+        raise ValueError("wiener_filter: an empty signal or no noise")
+    c = mpmath.fsum(v * v for v in x) / (1 + noise) if is_snr else n * noise
+    spectrum = _mp_dft(x, n)
+    gains = [mpmath.mpf(1)] * n
+    for _ in range(int(iterations)):
+        powers = [abs(b * g) ** 2 for b, g in zip(spectrum, gains, strict=True)]
+        gains = [p / (p + c) for p in powers]
+    return _mp_filtered(x, spectrum, gains)
+
+
+def _sc_wiener_filter(x: list[float], noise: float, is_snr: float, iterations: float):
+    x = np.array(x, dtype=float)
+    c = np.sum(x * x) / (1 + noise) if is_snr else len(x) * noise
+    spectrum = np.fft.fft(x)
+    y = spectrum
+    for _ in range(int(iterations)):
+        power = np.abs(y) ** 2
+        y = spectrum * (power / (power + c))
+    return list(np.fft.ifft(y).real)
+
+
+def _wiener_filter_scales(x: tuple[float, ...], _noise, _is_snr, iterations: float):
+    return {"y": [iterations * s for s in _hilbert_scales(x)["z"]]}
+
+
+def _wiener_filter_grid() -> list[tuple]:
+    seen, grid = set(), []
+    for n in (1, 2, 3, 4, 7, 8, 12, 16, 17, 33):
+        impulse, ramp, _, _, whole, decimals, _, _ = _hilbert_signals(n)
+        for x in (impulse, ramp, whole, decimals):
+            for args in ((0.25, 0.0, 1.0), (0.0625, 0.0, 3.0), (2.0, 1.0, 1.0), (8.0, 1.0, 3.0)):
+                # Without power there is no ratio of powers.
+                if any(x) and (x, *args) not in seen:
+                    seen.add((x, *args))
+                    grid.append((x, *args))
+    return grid
+
+
+WIENER_FILTER = Spec(
+    name="wiener_filter",
+    description=(
+        "Wiener filter on the spectrum of a real signal x of n samples with white noise: each bin X_k "
+        "of its DFT is multiplied by S_k / (S_k + N) and transformed back. N is the power of the noise "
+        "in a bin: n times `noise`, the variance of the noise in one sample, or, if is_snr is 1, "
+        "sum x^2 / (1 + noise), with `noise` the ratio of the signal's power to the noise's. S_k is "
+        "|X_k|^2 in the first iteration and the power of the last filtered bin after that (Lim and "
+        "Oppenheim 1979, eq. 28). SciPy has no such function, so its column is the definition on "
+        "NumPy's transforms"
+    ),
+    inputs=("x", "noise", "is_snr", "iterations"),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "iterations * sum_k |x_k| for every element: the bins and the output are sums of all "
+                "the inputs with weights of modulus at most 1, and every iteration passes the error "
+                "of the last on (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_wiener_filter_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): with the scale, the double evaluation with "
+        "NumPy's FFT is within 2^-48 max(|r|, s) on the grid and on random signals of every "
+        "length from 1 to 40 (tested), so 1e-13, the tolerance used where the conditioning is "
+        "about 1, leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "Lengths 1 to 4, 7, 8, 12, 16, 17 and 33; at each length an impulse at 0, the ramp 1..n, whole "
+        "numbers ((7919 k) mod 19) - 9 and decimals ((104729 k + 17) mod 997 - 500) / 1000, with the "
+        "variance 0.25 and the ratio 2 in one iteration, and the variance 0.0625 and the ratio 8 in three"
+    ),
+    grid=_wiener_filter_grid,
+    mpmath_fn=_mp_wiener_filter,
+    scipy_name="numpy.fft.fft and ifft with the gain",
+    scipy_fn=_sc_wiener_filter,
+)
+
+
+# Spectral subtraction with the noise measured in the signal's own start (part 150, finding 258):
+# the first m = min(floor(n / 20), 100) samples hold noise only. Their transform at the n bins has the
+# power m v on average for noise of variance v, the whole signal's noise n v, hence the factor n / m.
+
+
+def _subtraction_lead(n: int) -> int:
+    m = min(n // 20, 100)
+    if m < 4:
+        raise ValueError("spectral_subtraction: fewer than 80 samples")
+    return m
+
+
+def _mp_spectral_subtraction(x: list, alpha, beta) -> list:
+    n = len(x)
+    m = _subtraction_lead(n)
+    spectrum, start = _mp_dft(x, n), _mp_dft(x[:m], n)
+    gains = []
+    for b, s in zip(spectrum, start, strict=True):
+        p, noise = abs(b) ** 2, abs(s) ** 2 * n / m
+        gains.append(mpmath.sqrt(max(p - alpha * noise, beta * p) / p))
+    return _mp_filtered(x, spectrum, gains)
+
+
+def _sc_spectral_subtraction(x: list[float], alpha: float, beta: float):
+    n = len(x)
+    m = _subtraction_lead(n)
+    spectrum = np.fft.fft(x)
+    power = np.abs(spectrum) ** 2
+    noise = np.abs(np.fft.fft(x[:m], n)) ** 2 * n / m
+    size = np.sqrt(np.maximum(power - alpha * noise, beta * power))
+    return list(np.fft.ifft(size * np.exp(1j * np.angle(spectrum))).real)
+
+
+def _spectral_subtraction_scales(x: tuple[float, ...], alpha: float, beta: float):
+    # The size sqrt(P - alpha N) has the derivative |X| / size <= 1 / sqrt(beta) in |X|, and
+    # alpha sqrt(N) sqrt(n / m) / size in the noise's transform, whose |s| is at most sum |x|, where
+    # sqrt(alpha N) <= |X|.
+    n = len(x)
+    lead = math.fsum(map(abs, x[: _subtraction_lead(n)]))
+    noise = math.sqrt(alpha * n / _subtraction_lead(n)) * lead
+    return {"y": [(math.fsum(map(abs, x)) + noise) / math.sqrt(beta)] * n}
+
+
+def _spectral_subtraction_grid() -> list[tuple]:
+    grid = []
+    for n in (80, 81, 97, 128):
+        _, ramp, _, _, whole, decimals, _, _ = _hilbert_signals(n)
+        for x in (ramp, whole, decimals):
+            grid += [(x, 1.0, 0.01), (x, 2.0, 0.25)]
+    return grid
+
+
+SPECTRAL_SUBTRACTION = Spec(
+    name="spectral_subtraction",
+    description=(
+        "Spectral subtraction (Lim and Oppenheim 1979, eq. 6; alpha and the floor as in Berouti, "
+        "Schwartz and Makhoul 1979) on a real signal x of n samples whose first m = min(floor(n / 20), "
+        "100) are noise: the power P_k of each bin of the DFT becomes max(P_k - alpha N_k, beta P_k) and "
+        "the phase stays. N_k is n / m times the power of the first m samples, followed by zeros, in "
+        "the same bin, because the power of noise grows with the number of samples (Parseval). "
+        "SciPy has no such function, so its column is the definition on NumPy's transforms"
+    ),
+    inputs=("x", "alpha", "beta"),
+    outputs=("y",),
+    scale_formulas=(
+        (
+            "y",
+            (
+                "(sum_k |x_k| + sqrt(alpha n / m) sum_(k<m) |x_k|) / sqrt(beta) for every element: the "
+                "errors of the two transforms, and the largest derivative of the new size (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_spectral_subtraction_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): with the scale, the double evaluation with "
+        "NumPy's FFT is within 2^-48 max(|r|, s) on the grid and on random signals (tested), so "
+        "1e-13 leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "Lengths 80, 81, 97 and 128; the ramp 1..n, whole numbers ((7919 k) mod 19) - 9 and decimals "
+        "((104729 k + 17) mod 997 - 500) / 1000, with alpha 1 and beta 0.01, and alpha 2 and beta 0.25"
+    ),
+    grid=_spectral_subtraction_grid,
+    mpmath_fn=_mp_spectral_subtraction,
+    scipy_name="numpy.fft.fft and ifft with the new sizes",
+    scipy_fn=_sc_spectral_subtraction,
+)
+
+
+# Bispectrum, bicoherence and skewness spectrum (part 150, findings 260 and 321). The segments have
+# L = min(nfft, n) samples, overlap by round(L / 2) and are all that fit; each is multiplied once by the
+# window and followed by zeros up to nfft. Bins whose exact value is 0 are 0: at 50 digits they
+# come out below 1e-40 of the sum of the absolute values, and the tests check that no other bin of the
+# grid is near 0.
+
+
+def _bispectrum_segments(x, nfft: int, hann) -> tuple[list, list, list]:
+    """The windowed segments, the window, and the samples' scales."""
+    n = len(x)
+    size = min(nfft, n)
+    overlap = (size + 1) // 2
+    step = size - overlap
+    window = _window("hann" if hann else "boxcar", size, True)
+    starts = range(0, n - size + 1, step)
+    values = [[x[s + j] * window[j][0] for j in range(size)] for s in starts]
+    sizes = [math.fsum(abs(x[s + j]) * float(window[j][1]) for j in range(size)) for s in starts]
+    return values, [w for w, _ in window], sizes
+
+
+def _mp_segment_spectra(x: list, nfft, hann) -> tuple[list, list]:
+    nfft = int(nfft)
+    values, window, _ = _bispectrum_segments(x, nfft, hann)
+    spectra = []
+    for y in values:
+        size = mpmath.fsum(map(abs, y))
+        spectra.append([_chopped(b, size) for b in _mp_dft(y, nfft)])
+    return spectra, window
+
+
+def _sc_segment_spectra(x: list[float], nfft, hann) -> tuple[list, list]:
+    nfft, n = int(nfft), len(x)
+    size = min(nfft, n)
+    window = sg.get_window("hann" if hann else "boxcar", size)
+    step = size - (size + 1) // 2
+    spectra = []
+    for s in range(0, n - size + 1, step):
+        y = np.array(x[s : s + size]) * window
+        spectrum = np.fft.fft(y, nfft)
+        spectrum[np.abs(spectrum) <= 4 * 2.0**-52 * np.sum(np.abs(y))] = 0
+        spectra.append([complex(b) for b in spectrum])
+    return spectra, [float(w) for w in window]
+
+
+def _axis(nfft, fs) -> list:
+    return [k * fs / int(nfft) for k in range(int(nfft) // 2 + 1)]
+
+
+def _bin_pairs(nfft: int):
+    bins = range(nfft // 2 + 1)
+    return ((i, j) for i in bins for j in bins)
+
+
+def _triple_sum(spectra: list, i: int, j: int, k: int):
+    """|sum of X_i X_j conj(X_k)|, 0 where the exact sum cancels."""
+    terms = [x[i] * x[j] * x[k].conjugate() for x in spectra]
+    total = abs(sum(terms))
+    return total if total > 1e-40 * sum(map(abs, terms)) else 0 * total
+
+
+def _bispectrum_of(spectra: list, nfft: int) -> list:
+    pairs = _bin_pairs(nfft)
+    return [_triple_sum(spectra, i, j, (i + j) % nfft) / len(spectra) for i, j in pairs]
+
+
+def _bicoherence_of(spectra: list, nfft: int, sqrt) -> list:
+    out = []
+    for i, j in _bin_pairs(nfft):
+        if i + j > nfft // 2:
+            out.append(0 * abs(spectra[0][0]))
+            continue
+        total = _triple_sum(spectra, i, j, i + j)
+        pairs = sum(abs(x[i] * x[j]) ** 2 for x in spectra)
+        sums = sum(abs(x[i + j]) ** 2 for x in spectra)
+        out.append(total / (sqrt(pairs) * sqrt(sums)) if pairs > 0 and sums > 0 else 0 * total)
+    return out
+
+
+def _skewness_of(spectra: list, window: list, nfft: int, sqrt) -> list:
+    count = len(spectra)
+    squares, cubes = count * sum(w * w for w in window), count * sum(w * w * w for w in window)
+    out = []
+    for i in range(nfft // 2 + 1):
+        power = sum(abs(x[i]) ** 2 for x in spectra) / squares
+        total = _triple_sum(spectra, i, i, 2 * i % nfft) / cubes
+        out.append(total / (power * sqrt(power)) if power > 0 else 0 * total)
+    return out
+
+
+def _mp_bispectrum(x: list, nfft, hann, fs):
+    return _axis(nfft, fs), _bispectrum_of(_mp_segment_spectra(x, nfft, hann)[0], int(nfft))
+
+
+def _sc_bispectrum(x: list[float], nfft: float, hann: float, fs: float):
+    return _axis(nfft, fs), _bispectrum_of(_sc_segment_spectra(x, nfft, hann)[0], int(nfft))
+
+
+def _mp_bicoherence(x: list, nfft, hann, fs):
+    spectra, _ = _mp_segment_spectra(x, nfft, hann)
+    return _axis(nfft, fs), _bicoherence_of(spectra, int(nfft), mpmath.sqrt)
+
+
+def _sc_bicoherence(x: list[float], nfft: float, hann: float, fs: float):
+    spectra, _ = _sc_segment_spectra(x, nfft, hann)
+    return _axis(nfft, fs), _bicoherence_of(spectra, int(nfft), math.sqrt)
+
+
+def _mp_skewness_spectrum(x: list, nfft, hann, fs):
+    spectra, window = _mp_segment_spectra(x, nfft, hann)
+    return _axis(nfft, fs), _skewness_of(spectra, window, int(nfft), mpmath.sqrt)
+
+
+def _sc_skewness_spectrum(x: list[float], nfft: float, hann: float, fs: float):
+    spectra, window = _sc_segment_spectra(x, nfft, hann)
+    return _axis(nfft, fs), _skewness_of(spectra, window, int(nfft), math.sqrt)
+
+
+def _triple_errors(x, nfft: int, hann):
+    """The spectra in doubles, A = sum |w_j x_j| of each segment (at most the error of a bin over 2^-53
+    times a small number), and the first-order error of the sum of triples at the bins i, j, k."""
+    spectra, _ = _sc_segment_spectra(list(x), nfft, hann)
+    sizes = _bispectrum_segments(x, nfft, hann)[2]
+
+    def error(i: int, j: int, k: int) -> float:
+        total = 0.0
+        for s, a in zip(spectra, sizes, strict=True):
+            p, q, r = abs(s[i]), abs(s[j]), abs(s[k])
+            total += a * (p * q + p * r + q * r) + nfft * 2.0**-53 * a**3
+        return total
+
+    return spectra, sizes, error
+
+
+def _bispectrum_scales(x: tuple[float, ...], nfft: float, hann: float, fs: float):
+    nfft = int(nfft)
+    spectra, _, error = _triple_errors(x, nfft, hann)
+    scale = [error(i, j, (i + j) % nfft) / len(spectra) for i, j in _bin_pairs(nfft)]
+    return {"f": _axis(nfft, fs), "b": scale}
+
+
+def _bicoherence_scales(x: tuple[float, ...], nfft: float, hann: float, fs: float):
+    nfft = int(nfft)
+    spectra, sizes, error = _triple_errors(x, nfft, hann)
+    values = _bicoherence_of(spectra, nfft, math.sqrt)
+    out = []
+    for (i, j), value in zip(_bin_pairs(nfft), values, strict=True):
+        if value == 0 and (
+            i + j > nfft // 2 or not all(any(s[m] for s in spectra) for m in (i, j, i + j))
+        ):
+            out.append(0.0)
+            continue
+        pairs = math.sqrt(sum(abs(s[i] * s[j]) ** 2 for s in spectra))
+        sums = math.sqrt(sum(abs(s[i + j]) ** 2 for s in spectra))
+        rows = list(zip(spectra, sizes, strict=True))
+        off_pairs = math.sqrt(sum((a * (abs(s[i]) + abs(s[j]))) ** 2 for s, a in rows))
+        off_sums = math.sqrt(sum(a * a for a in sizes))
+        out.append(
+            error(i, j, i + j) / (pairs * sums) + value * (off_pairs / pairs + off_sums / sums)
+        )
+    return {"f": _axis(nfft, fs), "b": out}
+
+
+def _skewness_spectrum_scales(x: tuple[float, ...], nfft: float, hann: float, fs: float):
+    nfft = int(nfft)
+    spectra, sizes, error = _triple_errors(x, nfft, hann)
+    window = _sc_segment_spectra(list(x), nfft, hann)[1]
+    values = _skewness_of(spectra, window, nfft, math.sqrt)
+    count = len(spectra)
+    squares, cubes = count * sum(w * w for w in window), count * sum(w**3 for w in window)
+    out = []
+    for i, value in enumerate(values):
+        root = math.sqrt(sum(abs(s[i]) ** 2 for s in spectra))
+        if root == 0:
+            out.append(0.0)
+            continue
+        off = 3 * math.sqrt(sum(a * a for a in sizes)) / root
+        out.append(
+            error(i, i, 2 * i % nfft) / cubes / (root / math.sqrt(squares)) ** 3 + value * off
+        )
+    return {"f": _axis(nfft, fs), "s": out}
+
+
+def _uneven(n: int) -> tuple[float, ...]:
+    """Decimals between -0.5 and 0.496 without the straight pieces of `_decimals`."""
+    return tuple(((7919 * k * k + 41 * k) % 997 - 500) / 1000 for k in range(n))
+
+
+def _higher_order_grid() -> list[tuple]:
+    grid = []
+    # One segment; several; an odd size; a signal shorter than the transform; left-over samples.
+    for n, nfft in ((8, 8), (24, 8), (30, 8), (21, 7), (20, 9), (6, 16), (48, 16)):
+        impulse, ramp, _, _, whole, _, _, _ = _hilbert_signals(n)
+        small = tuple(v * 2.0**-20 for v in whole)
+        signals = (impulse, ramp, whole, _uneven(n), small) if nfft == 8 else (whole, _uneven(n))
+        for x in signals:
+            for hann in (0.0, 1.0):
+                # The Hann window is 0 at the impulse, and a segment of zeros has no values.
+                if not (hann and x is impulse):
+                    grid.append((x, float(nfft), hann, 100.0))
+    return grid
+
+
+_HIGHER_ORDER_INPUTS = (
+    "x is real; hann is 1 for the periodic Hann window and 0 for none. The segments have "
+    "L = min(nfft, n) samples, overlap by round(L / 2) and are all that fit into x; X is the DFT of a "
+    "segment times the window, with zeros up to nfft, and < > the average over the segments. The rows and "
+    "columns are the frequencies f = k fs / nfft for k from 0 to nfft / 2, and b is listed row by row. "
+)
+_HIGHER_ORDER_GRID = (
+    "(n, nfft) = (8, 8), one segment, (24, 8), (30, 8), (21, 7), (20, 9), (6, 16) and (48, 16); whole numbers "
+    "((7919 k) mod 19) - 9 and decimals ((7919 k^2 + 41 k) mod 997 - 500) / 1000, for nfft = 8 also an "
+    "impulse at 0, the ramp 1..n and the whole numbers times 2^-20; without a window and with the Hann "
+    "window (except for the impulse, where it is 0); fs = 100"
+)
+_HIGHER_ORDER_TOLERANCE = (
+    "Under rule C (|v - r| <= T max(|r|, s)): with the scale, the double evaluation with NumPy's FFT is "
+    "within 2^-48 max(|r|, s) on the grid and on random signals (tested), so 1e-13, the tolerance used "
+    "where the conditioning is about 1, leaves a margin of more than 25"
+)
+_AXIS_SCALE = ("f", "f itself: one product and one quotient")
+
+BISPECTRUM = Spec(
+    name="bispectrum",
+    description=(
+        "Magnitude of the bispectrum |<X(f1) X(f2) conj(X(f1 + f2))>|. "
+        + _HIGHER_ORDER_INPUTS
+        + "SciPy has no such function, so its column is the definition on NumPy's transforms"
+    ),
+    inputs=("x", "nfft", "hann", "fs"),
+    outputs=("f", "b"),
+    scale_formulas=(
+        _AXIS_SCALE,
+        (
+            "b",
+            (
+                "<A (|X1 X2| + |X1 X3| + |X2 X3|) + nfft 2^-53 A^3> with A the sum of the absolute "
+                "values of a segment times the window: the errors of the three bins, each a small "
+                "multiple of 2^-53 A (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_bispectrum_scales,
+    tolerance=1e-13,
+    tolerance_reason=_HIGHER_ORDER_TOLERANCE,
+    grid_description=_HIGHER_ORDER_GRID,
+    grid=_higher_order_grid,
+    mpmath_fn=_mp_bispectrum,
+    scipy_name="numpy.fft.fft of the segments",
+    scipy_fn=_sc_bispectrum,
+)
+
+BICOHERENCE = Spec(
+    name="bicoherence",
+    description=(
+        "Bicoherence of Kim and Powers (IEEE Trans. Plasma Science 7 (1979), 120-131), between 0 and 1: "
+        "|<X(f1) X(f2) conj(X(f1 + f2))>| / sqrt(<|X(f1) X(f2)|^2> <|X(f1 + f2)|^2>), and 0 where f1 + f2 is "
+        "above fs / 2 or a power is 0. "
+        + _HIGHER_ORDER_INPUTS
+        + "SciPy has no such function, so its column is the definition on NumPy's transforms"
+    ),
+    inputs=("x", "nfft", "hann", "fs"),
+    outputs=("f", "b"),
+    scale_formulas=(
+        _AXIS_SCALE,
+        (
+            "b",
+            (
+                "the scale of the dataset bispectrum over the denominator, plus b times the "
+                "relative errors of its two roots, with the same errors of the bins; 0 where b is 0 by "
+                "definition (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_bicoherence_scales,
+    tolerance=1e-13,
+    tolerance_reason=_HIGHER_ORDER_TOLERANCE,
+    grid_description=_HIGHER_ORDER_GRID,
+    grid=_higher_order_grid,
+    mpmath_fn=_mp_bicoherence,
+    scipy_name="numpy.fft.fft of the segments",
+    scipy_fn=_sc_bicoherence,
+)
+
+SKEWNESS_SPECTRUM = Spec(
+    name="skewness_spectrum",
+    description=(
+        "Skewness spectrum B(f) / P(f)^1.5, with B(f) = |<X(f)^2 conj(X(2 f))>| / sum w^3 and "
+        "P(f) = <|X(f)|^2> / sum w^2 for the window w, the densities of Hinich (J. Time Series Analysis 3 "
+        "(1982), 169-176), so that independent values have their own skewness at every frequency; 0 where P "
+        "is 0. "
+        + _HIGHER_ORDER_INPUTS.replace(", and b is listed row by row", "").replace(
+            "rows and columns", "values"
+        )
+        + "SciPy has no such function, so its column is the definition on NumPy's transforms"
+    ),
+    inputs=("x", "nfft", "hann", "fs"),
+    outputs=("f", "s"),
+    scale_formulas=(
+        _AXIS_SCALE,
+        (
+            "s",
+            (
+                "the scale of the dataset bispectrum over the denominator, plus s times the "
+                "relative error of P^1.5, with the same errors of the bins (tested)"
+            ),
+        ),
+    ),
+    scale_fn=_skewness_spectrum_scales,
+    tolerance=1e-13,
+    tolerance_reason=_HIGHER_ORDER_TOLERANCE,
+    grid_description=_HIGHER_ORDER_GRID,
+    grid=_higher_order_grid,
+    mpmath_fn=_mp_skewness_spectrum,
+    scipy_name="numpy.fft.fft of the segments",
+    scipy_fn=_sc_skewness_spectrum,
+)
+
+
+# Reassigned spectrogram (part 150, finding 259): F. Auger and P. Flandrin, IEEE Trans. Signal
+# Processing 43 (1995), 1068-1089. The derivative of a window that is given by its samples is the central
+# difference (w_(k+1) - w_(k-1)) / 2, with zeros beyond the ends, for k from -1 to L. For a steady tone
+# it is exact but for the factor sin(d) / d, d being the bin's distance in radians per sample.
+
+
+def _reassigned_frames(x, window, hop: int, nfft: int, transform) -> list[tuple]:
+    """(start, X, D, T, A, A_D, A_T) of every frame: the transforms with the window, its derivative and
+    the window times the distance to its middle, and the sums of the absolute values of their terms."""
+    n, size = len(x), len(window)
+    w = [0 * window[0]] * 2 + list(window) + [0 * window[0]] * 2
+    slope = [(w[k + 2] - w[k]) / 2 for k in range(size + 2)]
+    frames = []
+    for start in range(0, n - size + 1, hop):
+        plain, ramp, sloped = ([0 * x[0]] * nfft for _ in range(3))
+        for k in range(size):
+            plain[k] = x[start + k] * window[k]
+            ramp[k] = plain[k] * (2 * k - size + 1) / 2
+        for k, d in enumerate(slope):
+            # Beyond the signal's ends, the nearest sample.
+            at = min(max(start + k - 1, 0), n - 1)
+            sloped[(at - start) % nfft] += x[at] * d
+        terms = (plain, sloped, ramp)
+        frames.append((start, *map(transform, terms), *(sum(map(abs, t)) for t in terms)))
+    return frames
+
+
+def _reassigned(x, window, hop, nfft, fs, transform, two_pi, least):
+    hop, nfft, size, bins = int(hop), int(nfft), len(window), int(nfft) // 2 + 1
+    frames = _reassigned_frames(x, window, hop, nfft, transform)
+    power, times, freqs = [], [], []
+    moved = [0 * x[0]] * (len(frames) * bins)
+    time_axis = [(start + (size - 1) / 2) / fs for start, *_ in frames]
+    for start, plain, sloped, ramp, total, _, _ in frames:
+        for k in range(bins):
+            p = abs(plain[k]) ** 2
+            time, freq = start + (size - 1) / 2, k * fs / nfft
+            if abs(plain[k]) > least * total:
+                time = time + (ramp[k] / plain[k]).real
+                freq = freq - (sloped[k] / plain[k]).imag * fs / two_pi
+            row = min(max(round(float((time - (size - 1) / 2) / hop)), 0), len(frames) - 1)
+            column = min(max(round(float(freq * nfft / fs)), 0), bins - 1)
+            moved[row * bins + column] += p
+            power.append(p)
+            times.append(time / fs)
+            freqs.append(freq)
+    return time_axis, [k * fs / nfft for k in range(bins)], power, times, freqs, moved
+
+
+def _mp_reassigned_spectrogram(x: list, window: list, hop, nfft, fs):
+    size = int(nfft)
+    return _reassigned(
+        x, window, hop, nfft, fs, lambda y: _mp_dft(y, size), 2 * mpmath.pi, mpmath.mpf(10) ** -40
+    )
+
+
+def _sc_reassigned_spectrogram(x: list[float], window: list[float], hop, nfft, fs):
+    transform = lambda y: [complex(b) for b in np.fft.fft(y)]
+    return _reassigned(x, window, hop, nfft, fs, transform, 2 * math.pi, 4 * 2.0**-52)
+
+
+def _reassigned_spectrogram_scales(x, window, hop: float, nfft: float, fs: float):
+    transform = lambda y: [complex(b) for b in np.fft.fft(y)]
+    args = (list(x), list(window), hop, nfft, fs)
+    time_axis, freq_axis, _, times, freqs, _ = _reassigned(
+        *args, transform, 2 * math.pi, 4 * 2.0**-52
+    )
+    bins, frames = len(freq_axis), _reassigned_frames(*args[:2], int(hop), int(nfft), transform)
+    power, off_time, off_freq = [], [], []
+    for _, plain, sloped, ramp, a, a_slope, a_ramp in frames:
+        for k in range(bins):
+            size = abs(plain[k])
+            power.append((2 * size + nfft * 2.0**-53 * a) * a)
+            some = size > 4 * 2.0**-52 * a
+            off_time.append((a_ramp + abs(ramp[k]) * a / size) / size / fs if some else 0.0)
+            off_freq.append((a_slope + abs(sloped[k]) * a / size) / size * fs if some else 0.0)
+    moved = [0.0] * len(power)
+    for i, p in enumerate(power):
+        row = min(max(round((times[i] - time_axis[0]) * fs / hop), 0), len(frames) - 1)
+        column = min(max(round(freqs[i] * nfft / fs), 0), bins - 1)
+        moved[row * bins + column] += p
+    return {
+        "time_axis": time_axis,
+        "freq_axis": freq_axis,
+        "power": power,
+        "times": [t + off for t, off in zip((len(x) / fs for _ in times), off_time, strict=True)],
+        "freqs": [fs + off for off in off_freq],
+        "moved": moved,
+    }
+
+
+def _reassigned_grid() -> list[tuple]:
+    def hann(size: int) -> tuple[float, ...]:
+        return tuple(0.5 - 0.5 * math.cos(2 * math.pi * k / (size - 1)) for k in range(size))
+
+    def tone(n: int, f: float) -> tuple[float, ...]:
+        return tuple(math.cos(2 * math.pi * f * k + 0.3) for k in range(n))
+
+    bell = tuple(math.exp(-(((k - 4) / 3) ** 2) / 2) for k in range(9))
+    grid = []
+    for x, window, hop, nfft in (
+        (tone(40, 0.17), hann(16), 4.0, 16.0),
+        (tone(40, 0.17), hann(17), 5.0, 32.0),
+        (tone(33, 0.31), bell, 3.0, 16.0),
+        (tuple(3e-9 * v for v in tone(33, 0.31)), bell, 3.0, 16.0),
+        (tone(20, 0.23), (1.0,) * 8, 6.0, 16.0),
+        (_uneven(24), hann(9), 3.0, 10.0),
+        (_uneven(24), bell, 1.0, 16.0),
+        (tuple(float((7919 * k) % 19 - 9) for k in range(24)), (1.0, 3.0, 4.0, 2.0), 2.0, 8.0),
+        (tuple(float((7919 * k) % 19 - 9) for k in range(9)), hann(9), 1.0, 16.0),
+    ):
+        for fs in (1.0, 256.0):
+            grid.append((x, window, hop, nfft, fs))
+    return grid
+
+
+REASSIGNED_SPECTROGRAM = Spec(
+    name="reassigned_spectrogram",
+    description=(
+        "Reassigned spectrogram (Auger and Flandrin 1995) of a real signal x, sample k of which is at the time "
+        "k / fs, with a window w of L samples, hops of `hop` samples and transforms of the even length nfft. "
+        "With X, D and T the DFTs of a frame with the window, its derivative and w_k (k - (L - 1) / 2): power = "
+        "|X|^2, times = the frame's middle (time_axis) + Re(T / X) / fs, freqs = f - Im(D / X) fs / (2 pi), both "
+        "without the correction where X = 0. The derivative is (w_(k+1) - w_(k-1)) / 2 for k from -1 to L, with "
+        "w = 0 beyond the ends; where x has no such sample, the nearest takes its place. moved: each power at the "
+        "frame and bin nearest to its time and frequency. The values are listed frame by frame. SciPy has no such "
+        "function, so its column is the definition on NumPy's transforms"
+    ),
+    inputs=("x", "window", "hop", "nfft", "fs"),
+    outputs=("time_axis", "freq_axis", "power", "times", "freqs", "moved"),
+    scale_formulas=(
+        ("time_axis", "the time itself"),
+        ("freq_axis", "the frequency itself"),
+        (
+            "power",
+            (
+                "(2 |X| + nfft 2^-53 A) A with A the sum of the absolute values of the frame times the "
+                "window, as in the dataset periodogram"
+            ),
+        ),
+        (
+            "times",
+            (
+                "n / fs + (A_T + |T| A / |X|) / (|X| fs), the error of the ratio, with A_T the sum "
+                "of the absolute values of T's terms"
+            ),
+        ),
+        ("freqs", "fs + (A_D + |D| A / |X|) fs / |X|, the same for D"),
+        ("moved", "the sum of the scales of the powers that are moved there"),
+    ),
+    scale_fn=_reassigned_spectrogram_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): with the scales, the double evaluation with "
+        "NumPy's FFT is within 2^-48 max(|r|, s) on the grid and on random signals (tested), so "
+        "1e-13 leaves a margin of more than 25. No time or frequency of the grid is within 1e-9 of "
+        "halfway between two frames or bins (tested)"
+    ),
+    grid_description=(
+        "Tones cos(2 pi f k + 0.3) with f = 0.17, 0.31 (also 3e-9 times as large) and 0.23, decimals ((7919 k^2 + 41 k) "
+        "mod 997 - 500) / 1000 and whole numbers ((7919 k) mod 19) - 9, of 9 to 40 samples, with symmetric Hann windows "
+        "of 9, 16 and 17 samples, a Gaussian of 9 that ends at 0.41, a boxcar of 8 and the uneven window 1, 3, 4, 2; "
+        "fs = 1 and 256"
+    ),
+    grid=_reassigned_grid,
+    mpmath_fn=_mp_reassigned_spectrogram,
+    scipy_name="numpy.fft.fft of the frames",
+    scipy_fn=_sc_reassigned_spectrogram,
+)
+
+
 # Spectral estimates and detrending (roadmap step 3, part 83; rule C in
 # docs/conventions.md). The references are exact where the arithmetic is
 # rational: detrend is a rational function of its inputs and is computed in
@@ -27157,8 +27846,8 @@ ALL: tuple[Spec, ...] = (
     IQR, IQR_OFFSET, MODE, NORM_MOMENT, NORM_INTERVAL, T_MOMENT, T_INTERVAL,
     MULTIVARIATE_NORMAL_LOGPDF, MULTIVARIATE_NORMAL_LOGPDF_NEAR,
     GAMMALN, LOGGAMMA_COMPLEX, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA, POLYGAMMA_NEGATIVE,
-    FIND_PEAKS, ARGRELMAX, GET_WINDOW, KAISER_BESSEL_DERIVED, HANN, HILBERT, ENVELOPE, WIENER_SPECTRUM, DETREND,
-    PERIODOGRAM, WELCH,
+    FIND_PEAKS, ARGRELMAX, GET_WINDOW, KAISER_BESSEL_DERIVED, HANN, HILBERT, ENVELOPE, WIENER_SPECTRUM, WIENER_FILTER, SPECTRAL_SUBTRACTION, DETREND,
+    PERIODOGRAM, WELCH, BISPECTRUM, BICOHERENCE, SKEWNESS_SPECTRUM, REASSIGNED_SPECTROGRAM,
     BUTTER, IIRFILTER, CHEBY2, CHEBY2_BAND, CHEBY1, BESSEL, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, SAVGOL_FILTER_HIGH, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, RESAMPLE_BANDLIMITED, RESAMPLE_LENGTH, CONVOLVE, CORRELATE, FFTCONVOLVE,

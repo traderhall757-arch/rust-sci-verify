@@ -8811,6 +8811,337 @@ def test_wiener_spectrum_scale_bounds_a_double_evaluation():
     assert worst <= 2.0**-48, worst / 2.0**-53
 
 
+# The noise filters with the variance of the noise (part 150). The dataset's route is the direct DFT;
+# the independent one takes the powers of each estimate from its autocorrelation and convolves the noisy
+# signal with the impulse response of the gains.
+
+
+def _powers_by_autocorrelation(x, size):
+    n = len(x)
+    r = [mpmath.fsum(x[j] * x[j + m] for j in range(n - m)) for m in range(n)]
+    cos = [mpmath.cospi(mpmath.mpf(2 * m) / size) for m in range(size)]
+    return [
+        r[0] + 2 * mpmath.fsum(r[m] * cos[k * m % size] for m in range(1, n)) for k in range(size)
+    ]
+
+
+def _convolve_gains(x, gains):
+    n = len(x)
+    cos = [mpmath.cospi(mpmath.mpf(2 * m) / n) for m in range(n)]
+    h = [mpmath.fsum(g * cos[k * m % n] for k, g in enumerate(gains)) / n for m in range(n)]
+    return [mpmath.fsum(h[m] * x[(j - m) % n] for m in range(n)) for j in range(n)]
+
+
+def _wiener_filter_by_convolution(x, noise, is_snr, iterations):
+    n = len(x)
+    c = mpmath.fsum(v * v for v in x) / (1 + noise) if is_snr else n * noise
+    y = x
+    for _ in range(int(iterations)):
+        y = _convolve_gains(x, [p / (p + c) for p in _powers_by_autocorrelation(y, n)])
+    return y
+
+
+def _wiener_filter_random_inputs():
+    rng = random.Random(150)
+    for n in range(1, 41):
+        x = tuple(rng.gauss(0, 1) for _ in range(n))
+        yield x, 10 ** rng.uniform(-3, 1), float(n % 2), float(1 + n % 4)
+
+
+def test_wiener_filter_matches_the_convolution_route():
+    points = [*functions.WIENER_FILTER.grid(), *_wiener_filter_random_inputs()]
+    with mpmath.workdps(50):
+        for x, noise, is_snr, iterations in points:
+            xs, args = [mpmath.mpf(v) for v in x], (mpmath.mpf(noise), is_snr, iterations)
+            got = functions._mp_wiener_filter(xs, *args)
+            want = _wiener_filter_by_convolution(xs, *args)
+            size = sum(map(abs, xs))
+            assert max(abs(g - w) for g, w in zip(got, want, strict=True)) <= 1e-40 * size
+        # Finding 258: noise of variance 1 halves [1, 1, 1, -1], as wiener_spectrum has it; and of the
+        # mean square 1 the noise has 1 / (1 + 3) if its ratio to the signal is 3.
+        x = [mpmath.mpf(v) for v in (1, 1, 1, -1)]
+        for args, factor in [((1, 0, 1), 0.5), ((3, 1, 1), 0.8), ((1, 0, 2), 0.2)]:
+            got = functions._mp_wiener_filter(x, *args)
+            assert max(abs(g - factor * v) for g, v in zip(got, x, strict=True)) < 1e-15
+        with pytest.raises(ValueError, match="no noise"):
+            functions._mp_wiener_filter(x, 0, 0, 1)
+        with pytest.raises(ValueError, match="empty"):
+            functions._mp_wiener_filter([], 1, 0, 1)
+
+
+def _worst_double(spec, points, precision=50):
+    """The largest rule-C error, in units of 2^-53, of the double evaluation of every point."""
+    worst = 0.0
+    for point in points:
+        with mpmath.workdps(precision):
+            exact = [
+                [mpmath.mpf(v) for v in a] if isinstance(a, tuple) else mpmath.mpf(a) for a in point
+            ]
+            want = spec.mpmath_fn(*exact)
+            want = [_doubles(w) for w in (want if len(spec.outputs) > 1 else [want])]
+        got = spec.scipy_fn(*(list(a) if isinstance(a, tuple) else a for a in point))
+        got = got if len(spec.outputs) > 1 else [got]
+        scales = spec.scale_fn(*point)
+        for name, g, w in zip(spec.outputs, got, want, strict=True):
+            for a, b, s in zip(g, w, scales[name], strict=True):
+                worst = max(worst, _rule_c(float(a), b, float(s)) * 2.0**53)
+    return worst
+
+
+def test_wiener_filter_scale_bounds_a_double_evaluation():
+    points = functions.WIENER_FILTER.grid()
+    assert len(points) == len(set(points)) == 156
+    assert functions._wiener_filter_scales((3.0, -1.0), 1.0, 0.0, 2.0) == {"y": [8.0, 8.0]}
+    assert _worst_double(functions.WIENER_FILTER, points) <= 32
+    assert _worst_double(functions.WIENER_FILTER, _wiener_filter_random_inputs()) <= 32
+
+
+def _subtraction_random_inputs():
+    rng = random.Random(151)
+    for n in (80, 99, 100, 119, 120, 150):
+        x = tuple(rng.gauss(0, 1) + (k > n // 10) * rng.uniform(0, 9) for k in range(n))
+        yield x, rng.uniform(0.5, 3), 10 ** rng.uniform(-2, 0)
+
+
+def test_spectral_subtraction_matches_the_convolution_route():
+    points = [*functions.SPECTRAL_SUBTRACTION.grid()[::5], *_subtraction_random_inputs()][:8]
+    with mpmath.workdps(50):
+        for x, alpha, beta in points:
+            n, m = len(x), len(x) // 20
+            xs = [mpmath.mpf(v) for v in x]
+            got = functions._mp_spectral_subtraction(xs, mpmath.mpf(alpha), mpmath.mpf(beta))
+            powers = _powers_by_autocorrelation(xs, n)
+            noise = _powers_by_autocorrelation(xs[:m], n)
+            kept = [
+                mpmath.sqrt(max(1 - mpmath.mpf(alpha) * v * n / m / p, mpmath.mpf(beta)))
+                for p, v in zip(powers, noise, strict=True)
+            ]
+            want = _convolve_gains(xs, kept)
+            size = sum(map(abs, xs))
+            assert max(abs(g - w) for g, w in zip(got, want, strict=True)) <= 1e-30 * size
+    assert functions._subtraction_lead(80) == 4
+    assert functions._subtraction_lead(5000) == 100
+    with pytest.raises(ValueError, match="80 samples"):
+        functions._subtraction_lead(79)
+
+
+def test_spectral_subtraction_scale_bounds_a_double_evaluation():
+    points = functions.SPECTRAL_SUBTRACTION.grid()
+    assert len(points) == len(set(points)) == 24
+    # 81 ones: 4 of them are the lead.
+    scale = functions._spectral_subtraction_scales((1.0,) * 81, 1.0, 0.25)["y"]
+    assert scale == [2 * (81 + math.sqrt(81 / 4) * 4)] * 81
+    assert _worst_double(functions.SPECTRAL_SUBTRACTION, points) <= 32
+    assert _worst_double(functions.SPECTRAL_SUBTRACTION, _subtraction_random_inputs()) <= 32
+
+
+# Higher-order spectra: the independent route is the two-dimensional transform of the triple
+# correlation of each segment, sum_j y_j y_(j+a) y_(j+b), and the powers from the autocorrelation.
+
+
+def _higher_order_random_inputs():
+    rng = random.Random(152)
+    for n, nfft in ((4, 4), (9, 5), (17, 6), (25, 10), (33, 8), (40, 12), (7, 12)):
+        for hann in (0.0, 1.0):
+            size = 10 ** rng.uniform(-6, 6)
+            yield tuple(size * rng.uniform(-1, 2) for _ in range(n)), float(nfft), hann, 3.0
+
+
+def _segments(x, nfft, hann):
+    """The segments times the window, and the window, from their description."""
+    size = min(nfft, len(x))
+    step = size - math.floor(mpmath.mpf(size) / 2 + 0.5)
+    w = [mpmath.sinpi(mpmath.mpf(j) / size) ** 2 if hann else mpmath.mpf(1) for j in range(size)]
+    out, start = [], 0
+    while start + size <= len(x):
+        out.append([a * b for a, b in zip(x[start : start + size], w, strict=True)])
+        start += step
+    return out, w
+
+
+def _triple_transform(y, i, j, nfft):
+    """X(i) X(j) conj(X(i + j)) = sum over the lags of the triple correlation."""
+    n = len(y)
+    turn = [mpmath.expjpi(-mpmath.mpf(2 * m) / nfft) for m in range(nfft)]
+    return mpmath.fsum(
+        mpmath.fsum(y[t] * y[t + a] * y[t + b] for t in range(max(0, -a, -b), min(n, n - a, n - b)))
+        * turn[(a * i + b * j) % nfft]
+        for a in range(1 - n, n)
+        for b in range(1 - n, n)
+    )
+
+
+def test_higher_order_spectra_match_the_triple_correlation():
+    points = [p for p in functions._higher_order_grid() if p[1] <= 9 and p[3 - 1] in (0.0, 1.0)]
+    points = [*points[::3], *_higher_order_random_inputs()]
+    with mpmath.workdps(50):
+        for x, nfft, hann, fs in points:
+            nfft = int(nfft)
+            xs = [mpmath.mpf(v) for v in x]
+            args = (xs, mpmath.mpf(nfft), hann, mpmath.mpf(fs))
+            f, bis = functions._mp_bispectrum(*args)
+            _, bic = functions._mp_bicoherence(*args)
+            _, skew = functions._mp_skewness_spectrum(*args)
+            assert f == [mpmath.mpf(k) * fs / nfft for k in range(nfft // 2 + 1)]
+            segments, w = _segments(xs, nfft, hann)
+            powers = [
+                _powers_by_autocorrelation(y + [mpmath.mpf(0)] * (nfft - len(y)), nfft)
+                for y in segments
+            ]
+            size, bins = max(sum(map(abs, y)) for y in segments), nfft // 2 + 1
+            for i in range(bins):
+                for j in range(i + 1):
+                    triples = [_triple_transform(y, i, j, nfft) for y in segments]
+                    mean = abs(mpmath.fsum(triples)) / len(segments)
+                    for at in (i * bins + j, j * bins + i):
+                        assert abs(bis[at] - mean) <= 1e-35 * size**3
+                        if i + j > nfft // 2:
+                            assert bic[at] == 0
+                            continue
+                        pairs = mpmath.fsum(p[i] * p[j] for p in powers) / len(segments)
+                        sums = mpmath.fsum(p[i + j] for p in powers) / len(segments)
+                        if min(pairs / size**4, sums / size**2) < 1e-40:
+                            assert bic[at] == 0
+                        else:
+                            assert abs(bic[at] - mean / mpmath.sqrt(pairs * sums)) < 1e-15
+                            assert bic[at] <= 1 + mpmath.mpf(10) ** -40
+                power = mpmath.fsum(p[i] for p in powers) / len(segments) / sum(v**2 for v in w)
+                if power / size**2 < 1e-40:
+                    assert skew[i] == 0
+                else:
+                    want = bis[i * bins + i] / sum(v**3 for v in w) / power**1.5
+                    assert abs(skew[i] - want) <= 1e-15 * want + 1e-25
+
+
+def test_higher_order_scales_bound_a_double_evaluation():
+    points = functions._higher_order_grid()
+    assert len(points) == len(set(points)) == 43
+    for spec in (functions.BISPECTRUM, functions.BICOHERENCE, functions.SKEWNESS_SPECTRUM):
+        assert _worst_double(spec, points) <= 32, spec.name
+        assert _worst_double(spec, _higher_order_random_inputs()) <= 32, spec.name
+    # A bin of the grid is 0 or well above rounding.
+    with mpmath.workdps(50):
+        for x, nfft, hann, _ in points:
+            values, _, _ = functions._bispectrum_segments(
+                [mpmath.mpf(v) for v in x], int(nfft), hann
+            )
+            for y in values:
+                size = sum(map(abs, y))
+                for b in functions._mp_dft(y, int(nfft)):
+                    assert not 1e-40 * size < abs(b) < 1e-9 * size
+
+
+def test_skewness_spectrum_of_independent_values():
+    # Three values with the probabilities 1/2, 1/4, 1/4 and the mean 0: over every arrangement of 4 of them
+    # the average of X(f)^2 conj(X(2f)) is n E[x^3], and that of |X(f)|^2 is n E[x^2].
+    values = [Fraction(-1)] * 2 + [Fraction(0), Fraction(2)]
+    second, third = (Fraction(sum(v**k for v in values), 4) for k in (2, 3))
+    with mpmath.workdps(30):
+        for i in range(3):
+            power = triple = mpmath.mpf(0)
+            for x in itertools.product(values, repeat=4):
+                bins = functions._mp_dft([functions._mp(v) for v in x], 4)
+                power += abs(bins[i]) ** 2
+                triple += bins[i] ** 2 * mpmath.conj(bins[2 * i % 4])
+            assert abs(power / 256 - 4 * functions._mp(second)) < 1e-25
+            assert abs(triple / 256 - 4 * functions._mp(third)) < 1e-25
+
+
+# Reassignment: the independent route has no derivative of the window. Where the window is moved over
+# the signal by one sample to each side, the difference of the two transforms is the transform with the
+# central difference.
+
+
+def _reassigned_by_shifts(x, window, start, k, nfft):
+    """The time and the frequency (samples, cycles per sample) of bin k of the frame at `start`."""
+    size = len(window)
+
+    def bin_at(first, weight=lambda j: 1):
+        return mpmath.fsum(
+            x[first + j]
+            * window[j]
+            * weight(first + j)
+            * mpmath.expjpi(-mpmath.mpf(2 * k * (first + j)) / nfft)
+            for j in range(size)
+        )
+
+    plain = bin_at(start)
+    if abs(plain) < mpmath.mpf(10) ** -40 * sum(abs(v) for v in x):
+        return None
+    slope = (bin_at(start - 1) - bin_at(start + 1)) / 2
+    time = (bin_at(start, lambda at: at) / plain).real
+    return time, mpmath.mpf(k) / nfft - (slope / plain).imag / (2 * mpmath.pi)
+
+
+def test_reassigned_spectrogram_matches_the_shifted_windows():
+    compared = 0
+    with mpmath.workdps(50):
+        for x, window, hop, nfft, fs in functions.REASSIGNED_SPECTROGRAM.grid():
+            xs, ws = ([mpmath.mpf(v) for v in a] for a in (x, window))
+            time_axis, freq_axis, power, times, freqs, moved = functions._mp_reassigned_spectrogram(
+                xs, ws, mpmath.mpf(hop), mpmath.mpf(nfft), mpmath.mpf(fs)
+            )
+            nfft, hop, bins = int(nfft), int(hop), int(nfft) // 2 + 1
+            assert len(time_axis) == (len(x) - len(window)) // hop + 1
+            assert freq_axis == [mpmath.mpf(k) * fs / nfft for k in range(bins)]
+            assert abs(sum(moved) - sum(power)) <= 1e-40 * sum(power)
+            assert time_axis[0] == mpmath.mpf(len(window) - 1) / 2 / fs
+            for i, (time, freq) in enumerate(zip(times, freqs, strict=True)):
+                # No tie between two frames or two bins.
+                for v in ((time - time_axis[0]) * fs / hop, freq * nfft / fs):
+                    assert abs(v % 1 - 0.5) > 1e-9
+                row, k = divmod(i, bins)
+                start = row * hop
+                if start == 0 or start + len(window) == len(x):
+                    continue
+                want = _reassigned_by_shifts(xs, ws, start, k, nfft)
+                if want is None:
+                    assert time == time_axis[row] and freq == freq_axis[k]
+                else:
+                    assert abs(time * fs - want[0]) < 1e-25
+                    assert abs(freq / fs - want[1]) < 1e-25
+                    compared += 1
+    assert compared > 500
+
+
+def test_reassigned_spectrogram_moves_tones_and_impulses():
+    with mpmath.workdps(50):
+        # A complex tone at every distance d from a bin moves there up to d - sin d, for every window, also a
+        # boxcar (inside the signal).
+        for window in ([1.0] * 12, [1.0, 5.0, 2.0, 7.0], [0.1, 0.9, 1.0, 0.3]):
+            for f in (0.05, 0.21, 0.3):
+                x = [mpmath.expjpi(2 * mpmath.mpf(f) * j) for j in range(30)]
+                frames = functions._reassigned_frames(
+                    x, [mpmath.mpf(w) for w in window], 5, 16, lambda y: functions._mp_dft(y, 16)
+                )
+                _, plain, slope, *_ = frames[1]
+                for k in range(16):
+                    d = 2 * mpmath.pi * (mpmath.mpf(f) - mpmath.mpf(k) / 16)
+                    assert abs(-(slope[k] / plain[k]).imag - mpmath.sin(d)) < 1e-40
+        # An impulse moves to its own time.
+        x = [mpmath.mpf(j == 13) for j in range(24)]
+        window = [mpmath.mpf(v) for v in (1, 2, 4, 3, 1)]
+        out = functions._mp_reassigned_spectrogram(x, window, 2, 8, mpmath.mpf(2))
+        for i, (p, time) in enumerate(zip(out[2], out[3], strict=True)):
+            if p > 0:
+                assert abs(time - 6.5) < 1e-40, i
+            else:
+                assert time == out[0][i // 5]
+
+
+def test_reassigned_spectrogram_scale_bounds_a_double_evaluation():
+    rng = random.Random(153)
+    points = functions.REASSIGNED_SPECTROGRAM.grid()
+    assert len(points) == len(set(points)) == 18
+    more = []
+    for n, size, hop, nfft in ((16, 5, 2, 8), (30, 11, 4, 12), (25, 25, 3, 32), (40, 14, 1, 16)):
+        x = tuple(rng.gauss(0, 1) for _ in range(n))
+        window = tuple(rng.uniform(0.1, 1) for _ in range(size))
+        more.append((x, window, float(hop), float(nfft), 10.0))
+    assert _worst_double(functions.REASSIGNED_SPECTROGRAM, points) <= 32
+    assert _worst_double(functions.REASSIGNED_SPECTROGRAM, more) <= 32
+
+
 # Detrend: the dataset's route fits the line through the centroid; the
 # independent route solves the normal equations of the uncentered fit
 # a + b t, both in exact fractions.
@@ -10710,6 +11041,42 @@ def test_scirs2_signal_findings_257_to_260():
         power = [mpmath.mpf(1 if k in (0, 4) else 2) / 8 for k in range(5)]
         for i, j, crate in [(0, 0, 22.6274), (0, 1, 11.3137), (1, 1, 8.0)]:
             assert abs(1 / mpmath.sqrt(power[i] * power[j] * power[i + j]) - crate) < 1e-4
+
+
+def test_scirs2_signal_findings_321_to_323():
+    with mpmath.workdps(50):
+        # 321: the periodic Hann window for 4 samples is 0, 1/2, 1, 1/2; the crate has its square.
+        ones = [mpmath.mpf(1)] * 4
+        f, b = functions._mp_bispectrum(ones, 4, 1, mpmath.mpf(1))
+        assert _doubles(f) == [0.0, 0.25, 0.5] and abs(b[0] - 8) < 1e-45
+        window = [mpmath.sinpi(mpmath.mpf(j) / 4) ** 2 for j in range(4)]
+        assert abs(sum(w * w for w in window) ** 3 - 3.375) < 1e-45
+        assert _doubles(functions._mp_bispectrum(ones, 7, 0, mpmath.mpf(1))[0])[-1] == 3 / 7
+        # 322: the filter depends on ratios alone, so the size of the signal goes through it.
+        x = [mpmath.mpf(v) for v in (3, -1, 2, 0, -2, 1, -3, 1)]
+        for size in (1, mpmath.mpf(10) ** -6):
+            got = functions._mp_wiener_filter([v * size for v in x], size**2, 0, 1)
+            want = functions._mp_wiener_filter(x, mpmath.mpf(1), 0, 1)
+            assert max(abs(g / size - w) for g, w in zip(got, want, strict=True)) < 1e-40
+        # 323: two tones in the bins 4 and 7 of 256. The crate's noise is the mean power of the bins 192 to
+        # 255, which hold their images; the bins 96 to 160 are empty.
+        tones = [
+            mpmath.cospi(mpmath.mpf(8 * k) / 256) + mpmath.cospi(mpmath.mpf(14 * k) / 256) / 10
+            for k in range(256)
+        ]
+        powers = _powers_by_autocorrelation(tones[:128], 256)  # any signal: symmetric bins
+        assert abs(powers[3] - powers[253]) < 1e-40
+        x4, x7, x100 = (
+            mpmath.fsum(
+                v * mpmath.expjpi(-mpmath.mpf(2 * b * k) / 256) for k, v in enumerate(tones)
+            )
+            for b in (4, 7, 100)
+        )
+        assert abs(x4 - 128) < 1e-40 and abs(x7 - 12.8) < 1e-14 and abs(x100) < 1e-40
+        noise = (abs(x4) ** 2 + abs(x7) ** 2) / 64
+        for bin_, amplitude, crate in [(x4, 1, 0.9845), (x7, 0.1, 0.0388)]:
+            power = abs(bin_) ** 2
+            assert abs(amplitude * power / (power + noise) - crate) < 1e-4
 
 
 def test_sci_rs_finding_261():

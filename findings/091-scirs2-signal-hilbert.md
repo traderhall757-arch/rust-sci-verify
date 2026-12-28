@@ -79,7 +79,7 @@ it is infinite above about 1e154 and 0 below about 1e-162, at every length.
 | Function | Dataset | Release wrong | Fix wrong |
 |---|---|---|---|
 | `time_frequency::instantaneous_amplitude` | `envelope` | 80 of 104 (8 of them only by the squares) | 0 |
-| `wiener::wiener_filter_freq` | `wiener_spectrum` | 54 of 110 | 0 |
+| `wiener::wiener_filter_freq` | `wiener_spectrum` | 54 of 110 (since part 150 another 50 for finding 258) | 0 |
 | `wiener::psd_wiener_filter` | `wiener_spectrum` | 72 of 110 | 0 |
 | `wiener::spectral_subtraction` | `wiener_spectrum`, noise 0.25 | 36 of 55 | 0 |
 

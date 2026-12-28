@@ -297,6 +297,21 @@ Rules every array dataset shares:
    element must pair with a distinct crate element. Tested in
    `crates/harness/src/compare.rs` (`unordered_outputs_are_matched_as_sets`).
 
+## Functions with several usual definitions
+
+Some functions have no counterpart in SciPy and more than one usual definition. The dataset then follows one published definition that agrees with
+what the crate documents, named here, in the dataset's header and in the finding (owner, 2026-12-25: "Add this card", for part 150).
+
+| Datasets | Definition | Why this one |
+|---|---|---|
+| `wiener_filter` | Lim and Oppenheim, Proc. IEEE 67 (1979), 1586-1604, eq. 28: the gain P / (P + N) on the noisy signal, P the power of the last result, N = n v for noise of the variance v and n samples | the crate has this iteration already, only with N = v |
+| `spectral_subtraction` | the same paper, eq. 6: the power \|X\|^2 - N, not below the floor | the crate's own formula; a noise spectrum passed in is \|N_k\|^2 of a noise of the signal's length |
+| `reassigned_spectrogram` | Auger and Flandrin, IEEE Trans. Signal Process. 43 (1995), 1068-1089, with central differences of the window's samples, zeros beyond its ends | the crate cites the method; a window given as samples has no other derivative that is exact for a pure tone up to one known factor near 1 |
+| `bicoherence` | Kim and Powers, IEEE Trans. Plasma Sci. 7 (1979), 120-131, the root, not the square | the only usual one that lies between 0 and 1, as the crate documents |
+| `bispectrum`, `skewness_spectrum` | densities over the window's sum of cubes and of squares; \|B(f, f)\| / P(f)^1.5 (Hinich, J. Time Series Anal. 3 (1982), 169-176) | the crate's own formulas, with one window and one set of segments for both |
+
+What was rejected, and why, is in findings 258 to 260.
+
 ## Property checks
 
 Since Milestone 4, part 55 (2026-12-06), check-statrs also checks identities

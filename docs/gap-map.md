@@ -2830,3 +2830,17 @@ The third pull request of part 130 followed the leads of part 129 in the held pa
 
 - **Effect on the scores:** none; the total stays 906.6. `f.sf`, `f.cdf`, `f.ppf` and `t.ppf` are rows that the statrs patch closes too. Which rows the whole scirs2-stats series would close is in `docs/status.md`, "The whole scirs2-stats series in sum".
 - **What to use** until then: `kruskal_wallis` instead of `kruskal_wallis_h`; `pearson_r` instead of its copies; `nonparametric::ks_2samp` instead of `ks_2samp`, without NaN; `KaplanMeier::log_rank_test` instead of `LogRankTest`, for p-values above 1e-10. Look for NaN before any rank test.
+
+## Part 150: noise filters, reassignment and spectra of the third order in scirs2-signal
+
+Part 150 fixed findings 258 to 260 and 321 to 323 in the held patch for scirs2-signal 0.6.6. Six datasets are new. None of the functions has a row, because SciPy has no such function.
+
+| Dataset | scirs2-signal 0.6.6 is wrong at |
+|---|---|
+| `wiener_filter` | `wiener_filter` 39 of 39, `wiener_filter_freq` 75 of 78, `iterative_wiener_filter` 156 of 156 (258), `denoise_wiener_1d` 16 of 19 (258) |
+| `spectral_subtraction` | 24 of 24 (258) |
+| `reassigned_spectrogram` | 18 of 18 (259) |
+| `bispectrum`, `bicoherence`, `skewness_spectrum` | 24, 43 and 43 of 43 (321, 260) |
+
+- **Effect on the scores:** none; the total stays 906.6.
+- **What to use** until then: `wiener_filter_freq` with `noise_power` set to the noise's variance times the number of samples, for lengths that are a power of two; `spectral_subtraction` with a noise spectrum of your own; the plain spectrogram instead of `reassigned_spectrogram`.

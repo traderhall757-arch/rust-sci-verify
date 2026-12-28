@@ -1,6 +1,6 @@
-From a55bdc4a02870b4604879497c7b9b58cafcdea56 Mon Sep 17 00:00:00 2001
+From bdd96a128e628fe2f9dab26e4ce3fc2e525e71d2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Fri, 25 Dec 2026 08:55:55 +0000
+Date: Mon, 28 Dec 2026 10:49:33 +0000
 Subject: [PATCH] Fix hilbert, windows, detrend, savgol, resampling, filters
  and spectra
 
@@ -13,8 +13,9 @@ windows and orders, in `resample_poly` for every upsampling, in the filter desig
 degree 3 or more (`tf_to_zpk`, `check_filter_stability` and others), in the scale and the
 bins of `periodogram`, `welch` and `spectrogram`, in the position of the output of
 `parallel_savgol_filter`, in the Wiener filters and the envelope for every length that is not a
-power of two and in the frequencies of the Wigner-Ville distributions, and lost digits in
-`detrend` for long signals. No function
+power of two, in how much noise the Wiener filters and `spectral_subtraction` take out, in the
+frequencies of the Wigner-Ville distributions, in where `time_frequency::reassigned_spectrogram` moves
+the energy and in `bispectrum`, `bicoherence` and `skewness_spectrum`, and lost digits in `detrend` for long signals. No function
 signature changes; one function is added (`sinc_window`). The fixes are written from the
 definitions and papers named below; no code is copied from any library.
 
@@ -49,7 +50,63 @@ The same calls without a length:
 
 Nine other files call `rfft(x, None)`, which takes the length of x, and `deep_filter`,
 `denoise_enhanced`, `higher_order` and the rest of `cqt` call `fft` or `ifft` for powers of two or in
-code that no public function reaches. They are left as they are.
+code that no public function reaches. Those calls are left as they are.
+
+## The scale of the noise
+
+White noise of variance v has the power n v in every bin of the discrete Fourier transform of n samples,
+on average (Parseval). The filters compared |X_k|^2 with the variance itself, so they left more than
+99% of the noise in.
+
+- `wiener_filter`, `wiener_filter_freq`: the gain is |X|^2 / (|X|^2 + n v), with v the `noise_power`,
+  which is documented as a variance.
+- `prior_snr` multiplied the noise, so a cleaner signal was filtered more. It is the ratio of the
+  signal's power to the noise's, and the mean square of the noisy signal is their sum, so v is that mean
+  square over 1 + `prior_snr`. It counts where `noise_power` is not given; negative values of both are an error.
+- `iterative_wiener_filter` filtered its own result again and again, which ends in silence. It
+  follows J. S. Lim and A. V. Oppenheim, "Enhancement and bandwidth compression of noisy speech", Proc. IEEE
+  67 (1979), 1586-1604, section III-B, now: every iteration filters the noisy signal, with the gain
+  from the last estimate. One iteration is `wiener_filter_freq`. The time domain is left as it was.
+- Without a noise power, the noise was estimated from the median absolute deviation of the samples, which
+  takes a strong signal for noise. That did not show while the noise hardly counted, but
+  `psd_wiener_filter` had the right scale, and made 204 of 300 noisy tones worse than they were. Both
+  take the median power of the bins over ln 2 now: the power of noise in a bin has an exponential
+  distribution (as in B. Allen et al., "FINDCHIRP", Phys. Rev. D 85 (2012), 122006). The filters on local
+  windows (`wiener_filter_time`, `wiener_filter_2d`) keep their estimate.
+- `spectral_subtraction`: a noise spectrum that is given stays on the scale of |X_k|^2, which the
+  documentation says now. The estimate from the first m samples was divided by n; it is multiplied by
+  n / m, because the signal has n / m times as much noise.
+- `denoise_enhanced::denoise_wiener_1d`: a constant noise power is a variance too. The estimate from
+  "high-frequency components" took the last quarter of the bins, which are the low negative frequencies;
+  it takes the quarter around the Nyquist frequency. Silence stays silence instead of turning
+  into NaN.
+- `psd_wiener_filter` returned zeros for signals below about 1e-5, and `wiener_filter_2d` the local mean, because
+  their guards against 0 / 0 compared a power with 1e-10. They compare with 0. `wiener_filter`
+  has no regularization any more: added to the power of a bin, 1e-10 was most of the noise for small signals.
+
+## Reassigned spectrogram
+
+`time_frequency::reassigned_spectrogram` moved a tone of 20.5 Hz to -47 Hz and everything half a window late. It
+follows F. Auger and P. Flandrin, IEEE Trans. Signal Processing 43 (1995), 1068-1089: the frequency needs the
+transform with the derivative of the window, where the code had the window times the distance from its
+middle; and the time needs that distance, where the code had the index. The derivative of a window that is given
+by its samples is their central difference, with zeros beyond the ends. For a tone it is off by the
+factor sin(d) / d, with d the distance of the bin in radians per sample. The time axis has the middle of
+the window, start + (length - 1) / 2, half a sample earlier than before. The threshold for empty
+bins follows the size of the signal, and the energy below it is kept.
+
+## Third-order spectra
+
+- `bispectrum` multiplied every segment by the window twice; `bispectrum(.., Some("hann"), ..)` used its square. An
+  odd `nfft` had the wrong frequencies (also in `biamplitude`), and more segments than fit panicked.
+- `bicoherence` is documented to be between 0 and 1 and reached 1e10. It is the one of Y. C. Kim and E. J. Powers,
+  IEEE Trans. Plasma Science 7 (1979), 120-131, now, whose denominator sqrt(<|X1 X2|^2> <|X12|^2>) comes from the same
+  segments and bounds it by 1.
+- `skewness_spectrum` keeps its formula |B(f, f)| / P(f)^1.5, with both as densities from the same segments
+  (M. J. Hinich, J. Time Series Analysis 3 (1982), 169-176): independent values have their own skewness at every frequency.
+- `detect_phase_coupling` is an error for a signal with room for one segment only: its bicoherence is 1 everywhere.
+
+`BispecEstimator::Direct` and `Indirect`, which no public function can choose, are left as they are.
 
 ## Wigner-Ville distributions
 
@@ -285,9 +342,14 @@ points 0.6.6 is wrong at 80 of 104 envelopes and 162 of 275 Wiener filters and s
 signals compared with SciPy or NumPy's transforms at 4,966 of 6,000 filtered ones, 1,849 of 2,000 envelopes, 832 of 1,000
 instantaneous frequencies and 1,000 of 1,000 Wigner-Ville distributions; the patch at none. Of 68,641 group delays of
 1,000 filters, 0.6.6 is wrong at 894, the patch at none (mpmath; frequencies next to a zero of
-the response left out). Regression tests are added for each function.
+the response left out). On 463 further reference points of the Wiener filters, `spectral_subtraction`,
+`reassigned_spectrogram` and the third-order spectra 0.6.6 is wrong at 438 (and at 50 of
+the 110 Wiener filters above for the noise's scale alone),
+and at 2,482 of 2,583 random signals compared with mpmath; the patch at none. Regression tests are added for each function.
 ---
  src/cqt.rs                               |  32 +-
+ src/denoise_enhanced/algorithms.rs       |  75 +-
+ src/denoise_enhanced/types.rs            |   2 +-
  src/detrend.rs                           | 110 ++-
  src/filter/application.rs                | 523 ++++++++++----
  src/filter/fir.rs                        | 102 ++-
@@ -296,21 +358,22 @@ the response left out). Regression tests are added for each function.
  src/filter/iir/chebyshev.rs              | 463 +++++--------
  src/filter/iir/mod.rs                    | 108 ++-
  src/filter/transform.rs                  | 153 +---
+ src/higher_order.rs                      | 567 +++++++++------
  src/hilbert.rs                           |  47 +-
  src/parallel_filtering_v2.rs             | 163 ++---
  src/resampling/mod.rs                    | 151 ++--
  src/savgol.rs                            | 847 ++++++++---------------
  src/spectral/legacy.rs                   | 582 +++++++---------
  src/sysid/frequency_response.rs          |  98 +--
- src/time_frequency.rs                    |  97 ++-
- src/wiener.rs                            | 125 +++-
+ src/time_frequency.rs                    | 226 ++++--
+ src/wiener.rs                            | 445 ++++++++++--
  src/window/applications/filter_design.rs |  49 +-
  src/window/families/cosine.rs            |  55 +-
  src/window/families/exponential.rs       | 158 ++++-
  src/window/families/triangular.rs        |  54 +-
  src/window/kaiser.rs                     | 173 ++---
  src/window/mod.rs                        |  17 +-
- 23 files changed, 2312 insertions(+), 2227 deletions(-)
+ 26 files changed, 3113 insertions(+), 2519 deletions(-)
 
 diff --git a/src/cqt.rs b/src/cqt.rs
 index 9d7bd9f..228bdd0 100644
@@ -362,6 +425,135 @@ index 9d7bd9f..228bdd0 100644
      #[test]
      fn test_chromagram() {
          let a = vec![1.0, 2.0, 3.0, 4.0, 5.0];
+diff --git a/src/denoise_enhanced/algorithms.rs b/src/denoise_enhanced/algorithms.rs
+index b36960e..832731d 100644
+--- a/src/denoise_enhanced/algorithms.rs
++++ b/src/denoise_enhanced/algorithms.rs
+@@ -242,6 +242,9 @@ pub fn denoise_bilateral_1d(
+ }
+ 
+ /// Wiener filtering for signal denoising
++///
++/// Every bin X of the transform is multiplied by |X|^2 / (|X|^2 + N), with N the power of the noise
++/// in a bin: for a constant noise power, which is the variance of one sample, n times that.
+ pub fn denoise_wiener_1d(signal: &Array1<f64>, config: &WienerConfig) -> SignalResult<Array1<f64>> {
+     let n = signal.len();
+ 
+@@ -261,23 +264,26 @@ pub fn denoise_wiener_1d(signal: &Array1<f64>, config: &WienerConfig) -> SignalR
+ 
+     // Estimate noise power spectral density
+     let noise_psd = match config.noise_estimation {
+-        WienerNoiseEstimation::Constant(noise_power) => noise_power,
++        // The noise is in the n samples only, not in the zeros behind them (Parseval)
++        WienerNoiseEstimation::Constant(noise_power) => noise_power * n as f64,
+         WienerNoiseEstimation::HighFrequency => {
+-            // Estimate from high-frequency components
+-            let high_freq_start = padded_size * 3 / 4;
+-            let high_freq_power: f64 = signal_fft[high_freq_start..]
++            // Estimate from high-frequency components: the upper quarter of the frequencies, which
++            // is on both sides of the Nyquist frequency in the middle of the transform. (Its end
++            // holds the low negative frequencies.)
++            let high_freq = (3 * padded_size).div_ceil(8)..5 * padded_size / 8 + 1;
++            let count = high_freq.len().max(1);
++            signal_fft[high_freq]
+                 .iter()
+                 .map(|c| c.norm_sqr())
+                 .sum::<f64>()
+-                / (padded_size - high_freq_start) as f64;
+-            high_freq_power
++                / count as f64
+         }
+         WienerNoiseEstimation::MinimumStatistics => {
+             // Estimate using minimum statistics in frequency domain
+-            let window_size = padded_size / 8;
++            let window_size = (padded_size / 8).max(1);
+             let mut min_power = f64::INFINITY;
+ 
+-            for i in 0..padded_size - window_size {
++            for i in 0..=padded_size - window_size {
+                 let window_power: f64 = signal_fft[i..i + window_size]
+                     .iter()
+                     .map(|c| c.norm_sqr())
+@@ -293,7 +299,11 @@ pub fn denoise_wiener_1d(signal: &Array1<f64>, config: &WienerConfig) -> SignalR
+     let mut filtered_fft = Vec::with_capacity(padded_size);
+     for i in 0..padded_size {
+         let signal_power = signal_fft[i].norm_sqr();
+-        let wiener_gain = signal_power / (signal_power + noise_psd);
++        let wiener_gain = if signal_power > 0.0 {
++            signal_power / (signal_power + noise_psd)
++        } else {
++            0.0
++        };
+         filtered_fft.push(signal_fft[i] * wiener_gain);
+     }
+ 
+@@ -550,6 +560,53 @@ mod tests {
+         assert_eq!(denoised.len(), signal.len());
+     }
+ 
++    #[test]
++    fn test_wiener_filter_noise_estimates() {
++        // Every bin of the first has the power 4, as noise of variance 1 has on average
++        let constant = WienerConfig {
++            noise_estimation: WienerNoiseEstimation::Constant(1.0),
++        };
++        let x = Array1::from_vec(vec![1.0, 1.0, 1.0, -1.0]);
++        let y = denoise_wiener_1d(&x, &constant).expect("Operation failed");
++        assert!((&y - &x / 2.0).iter().all(|d| d.abs() < 1e-15), "{y}");
++        // Zeros behind an impulse are no noise: 9 / (9 + 3) for 3 samples, padded to 4
++        let x = Array1::from_vec(vec![3.0, 0.0, 0.0]);
++        let y = denoise_wiener_1d(&x, &constant).expect("Operation failed");
++        assert!((&y - &x * 0.75).iter().all(|d| d.abs() < 1e-15), "{y}");
++
++        // A strong slow tone is no high frequency: only the bins next to 1/2 count
++        let wave = |k: usize, n: f64| (2.0 * std::f64::consts::PI * k as f64 / n).cos();
++        let sign = |k: usize| if k % 2 == 0 { 1.0 } else { -1.0 };
++        let x: Array1<f64> = (0..64).map(|k| 100.0 * wave(k, 16.0) + sign(k)).collect();
++        let y = denoise_wiener_1d(&x, &WienerConfig::default()).expect("Operation failed");
++        // The bin 32 has the power 64^2, one of 17 bins; the tone's two have 3200^2
++        let (noise, tone) = (4096.0 / 17.0, 10_240_000.0);
++        for (k, v) in y.iter().enumerate() {
++            let want =
++                100.0 * wave(k, 16.0) * tone / (tone + noise) + sign(k) * 4096.0 / (4096.0 + noise);
++            assert!((v - want).abs() < 1e-12, "{k}: {v} {want}");
++        }
++
++        // The quietest eighth of the bins next to each other: in an impulse, all are alike
++        for n in [1, 2, 4, 8, 32] {
++            let x: Array1<f64> = (0..n).map(|k| if k == 0 { 2.0 } else { 0.0 }).collect();
++            for noise_estimation in [
++                WienerNoiseEstimation::MinimumStatistics,
++                WienerNoiseEstimation::HighFrequency,
++            ] {
++                let config = WienerConfig { noise_estimation };
++                let y = denoise_wiener_1d(&x, &config).expect("Operation failed");
++                let halved =
++                    n > 1 || config.noise_estimation != WienerNoiseEstimation::HighFrequency;
++                let want = &x * if halved { 0.5 } else { 1.0 };
++                assert!((&y - &want).iter().all(|d| d.abs() < 1e-15), "{n}: {y}");
++                // Silence stays silence
++                let y = denoise_wiener_1d(&(&x * 0.0), &config).expect("Operation failed");
++                assert_eq!(y, &x * 0.0);
++            }
++        }
++    }
++
+     #[test]
+     fn test_adaptive_lms() {
+         let signal = Array1::from_vec(vec![1.0, 2.0, 3.0, 2.0, 1.0, 2.0, 3.0, 2.0, 1.0]);
+diff --git a/src/denoise_enhanced/types.rs b/src/denoise_enhanced/types.rs
+index 5b5ebef..29c8ee9 100644
+--- a/src/denoise_enhanced/types.rs
++++ b/src/denoise_enhanced/types.rs
+@@ -255,7 +255,7 @@ impl Default for WienerConfig {
+ /// Noise estimation methods for Wiener filtering
+ #[derive(Debug, Clone, PartialEq)]
+ pub enum WienerNoiseEstimation {
+-    /// Constant noise power
++    /// Constant noise power, the variance of one sample
+     Constant(f64),
+     /// Estimate from high-frequency components
+     HighFrequency,
 diff --git a/src/detrend.rs b/src/detrend.rs
 index 742d50b..64c3ce7 100644
 --- a/src/detrend.rs
@@ -2621,6 +2813,673 @@ index ac364b4..60ee562 100644
 -
 -    (p_val, p_prime)
  }
+diff --git a/src/higher_order.rs b/src/higher_order.rs
+index 9e6de16..6ff4e30 100644
+--- a/src/higher_order.rs
++++ b/src/higher_order.rs
+@@ -157,10 +157,26 @@ pub fn bispectrum(
+     };
+ 
+     // Compute bispectrum
+-    let (bis_complex, f1_axis, f2_axis) = compute_bispectrum(signal, &config)?;
++    let (spectra, _) = segment_spectra(signal, nfft, &config)?;
++    let f1_axis = frequency_axis(nfft, fs);
++    let f2_axis = f1_axis.clone();
++
++    // Number of frequency bins
++    let n_bins = f1_axis.len();
++    let mut bis_mag = Array2::zeros((n_bins, n_bins));
+ 
+-    // Convert to magnitude
+-    let bis_mag = bis_complex.mapv(|c| c.norm());
++    // The average of B(f1, f2) = X(f1) * X(f2) * X*(f1+f2) over the segments
++    for i in 0..n_bins {
++        for j in 0..=i {
++            let k = (i + j) % nfft;
++            let sum: Complex64 = spectra.iter().map(|x| x[i] * x[j] * x[k].conj()).sum();
++
++            // Convert to magnitude, and mirror it
++            let magnitude = sum.norm() / spectra.len() as f64;
++            bis_mag[[i, j]] = magnitude;
++            bis_mag[[j, i]] = magnitude;
++        }
++    }
+ 
+     Ok((bis_mag, f1_axis, f2_axis))
+ }
+@@ -171,6 +187,17 @@ pub fn bispectrum(
+ /// It measures the amount of phase coupling between frequencies f1, f2, and f1+f2,
+ /// independent of their amplitudes.
+ ///
++/// This is the normalization of Y. C. Kim and E. J. Powers, "Digital bispectral analysis and its
++/// applications to nonlinear wave interactions", IEEE Trans. Plasma Science 7 (1979), 120-131: with X
++/// the transforms of the segments and < > the average over them,
++/// |<X(f1) X(f2) X*(f1+f2)>| / sqrt(<|X(f1) X(f2)|^2> <|X(f1+f2)|^2>), which is at most 1 by the
++/// inequality of Cauchy and Schwarz. (They call it the bicoherence; its square is in use too.)
++/// It is 0 where f1+f2 is above fs / 2, or where one of the three has no power.
++///
++/// It compares the phases of the segments, so one segment alone gives 1 everywhere: the signal
++/// needs to be several times as long as `nfft`. Without coupling, the square is 1 / (number of
++/// segments) on average.
++///
+ /// # Arguments
+ /// * `signal` - Input signal
+ /// * `nfft` - FFT size
+@@ -207,40 +234,30 @@ pub fn bicoherence(
+         ..HigherOrderConfig::default()
+     };
+ 
+-    // Compute bispectrum and power spectrum for normalization
+-    let (bis_complex, f1_axis, f2_axis) = compute_bispectrum(signal, &config)?;
+-    let (power_spectrum, _freq_axis) = compute_power_spectrum(signal, &config)?;
++    let (spectra, _) = segment_spectra(&normalized(signal), nfft, &config)?;
++    let f1_axis = frequency_axis(nfft, fs);
++    let f2_axis = f1_axis.clone();
+ 
+     // Create the bicoherence
+-    let mut bicoherence = Array2::zeros(bis_complex.raw_dim());
+-
+-    // Compute the bicoherence using the normalization formula
+-    for i in 0..f1_axis.len() {
+-        let f1 = f1_axis[i];
+-        let i_idx = (f1 * nfft as f64 / fs).round() as usize;
+-
+-        for j in 0..f2_axis.len() {
+-            let f2 = f2_axis[j];
+-            let j_idx = (f2 * nfft as f64 / fs).round() as usize;
+-
+-            // Calculate f1+f2 index
+-            let sum_freq = f1 + f2;
+-            let sum_idx = (sum_freq * nfft as f64 / fs).round() as usize % nfft;
+-
+-            // Check for valid indices
+-            if i_idx < power_spectrum.len()
+-                && j_idx < power_spectrum.len()
+-                && sum_idx < power_spectrum.len()
+-            {
+-                // Compute the normalization factor
+-                let norm_factor =
+-                    (power_spectrum[i_idx] * power_spectrum[j_idx] * power_spectrum[sum_idx])
+-                        .sqrt();
+-
+-                if norm_factor > 1e-10 {
+-                    // Compute bicoherence
+-                    bicoherence[[i, j]] = bis_complex[[i, j]].norm() / norm_factor;
+-                }
++    let n_bins = f1_axis.len();
++    let mut bicoherence = Array2::zeros((n_bins, n_bins));
++
++    for i in 0..n_bins {
++        for j in 0..=i.min(nfft / 2 - i) {
++            let mut sum = Complex64::new(0.0, 0.0);
++            let (mut pair_power, mut sum_power) = (0.0, 0.0);
++            for x in &spectra {
++                let pair = x[i] * x[j];
++                sum += pair * x[i + j].conj();
++                pair_power += pair.norm_sqr();
++                sum_power += x[i + j].norm_sqr();
++            }
++            let norm_factor = pair_power.sqrt() * sum_power.sqrt();
++            if norm_factor > 0.0 {
++                // Rounding can take it above 1
++                let value = (sum.norm() / norm_factor).min(1.0);
++                bicoherence[[i, j]] = value;
++                bicoherence[[j, i]] = value;
+             }
+         }
+     }
+@@ -248,44 +265,91 @@ pub fn bicoherence(
+     Ok((bicoherence, (f1_axis, f2_axis)))
+ }
+ 
+-/// Internal function to compute the bispectrum
+-#[allow(dead_code)]
+-fn compute_bispectrum(
+-    signal: &Array1<f64>,
++/// The signal over its largest absolute value, for results that do not depend on its size: the powers
++/// of bins multiplied together overflow or underflow early
++fn normalized(signal: &Array1<f64>) -> Array1<f64> {
++    let largest = signal.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
++    if largest > 0.0 {
++        signal / largest
++    } else {
++        signal.clone()
++    }
++}
++
++/// The frequencies k fs / nfft of the bins from 0 to nfft / 2
++fn frequency_axis(nfft: usize, fs: f64) -> Array1<f64> {
++    (0..=nfft / 2)
++        .map(|k| k as f64 * fs / nfft as f64)
++        .collect()
++}
++
++/// The length of the segments, their distance, and how many there are
++fn segment_layout(
++    n: usize,
++    nfft: usize,
+     config: &HigherOrderConfig,
+-) -> SignalResult<(Array2<Complex64>, Array1<f64>, Array1<f64>)> {
+-    // Validate parameters
+-    if signal.len() < 4 {
++) -> SignalResult<(usize, usize, usize)> {
++    if n < 4 {
+         return Err(SignalError::ValueError(
+             "Signal must have at least 4 data points".to_string(),
+         ));
+     }
+ 
+-    // Determine number of segments and FFT size
+-    let n = signal.len();
+-    let nfft = config.nfft.unwrap_or_else(|| {
+-        let mut size = 2usize.pow((n as f64).log2().ceil() as u32);
+-        if size < 256 {
+-            size = 256; // Minimum FFT size
+-        }
+-        size
+-    });
++    // Default segment size is nfft or signal length, whichever is smaller
++    let segment_size = nfft.min(n);
+ 
+-    // Create frequency axes
+-    let _freq_step = config.fs / nfft as f64;
+-    let max_freq = config.fs / 2.0;
+-    let freq_bins = (nfft / 2) + 1;
++    // Determine segment step based on overlap
++    let overlap_samples = (segment_size as f64 * config.overlap).round() as usize;
++    let step = segment_size - overlap_samples;
+ 
+-    let f1_axis = Array1::linspace(0.0, max_freq, freq_bins);
+-    let f2_axis = f1_axis.clone();
++    if step == 0 {
++        return Err(SignalError::ValueError(
++            "Overlap too large, resulting in zero step size".to_string(),
++        ));
++    }
++
++    // As many segments as fit, or fewer if so many are asked for
++    let fitting = (n - overlap_samples) / step;
++    let n_segments = config.n_segments.map_or(fitting, |segs| segs.min(fitting));
++    if n_segments == 0 {
++        return Err(SignalError::ValueError(
++            "The number of segments must be at least 1".to_string(),
++        ));
++    }
++
++    Ok((segment_size, step, n_segments))
++}
+ 
+-    // Select the estimator method
+-    match config.estimator {
+-        BispecEstimator::Direct => compute_direct_bispectrum(signal, nfft, config),
+-        BispecEstimator::Indirect => compute_indirect_bispectrum(signal, nfft, config),
+-        BispecEstimator::Welch => compute_welch_bispectrum(signal, nfft, config),
++/// The discrete Fourier transform of every segment times the window, and the window
++fn segment_spectra(
++    signal: &Array1<f64>,
++    nfft: usize,
++    config: &HigherOrderConfig,
++) -> SignalResult<(Vec<Vec<Complex64>>, Array1<f64>)> {
++    let (segment_size, step, n_segments) = segment_layout(signal.len(), nfft, config)?;
++    let ones = Array1::ones(segment_size);
++    let win = match &config.window {
++        Some(window_name) => apply_window(&ones, window_name)?,
++        None => ones,
++    };
++
++    let mut spectra = Vec::with_capacity(n_segments);
++    for i in 0..n_segments {
++        let start = i * step;
++        let segment = &signal.slice(s![start..start + segment_size]) * &win;
++        let mut spectrum = compute_fft(&segment, nfft)?;
++
++        // A bin below this is rounding error, whose phase means nothing
++        let least = 4.0 * f64::EPSILON * segment.iter().map(|x| x.abs()).sum::<f64>();
++        for bin in &mut spectrum {
++            if bin.norm() <= least {
++                *bin = Complex64::new(0.0, 0.0);
++            }
++        }
++        spectra.push(spectrum);
+     }
+-    .map(|bis| (bis, f1_axis, f2_axis))
++
++    Ok((spectra, win))
+ }
+ 
+ /// Computes the bispectrum using the direct FFT-based method
+@@ -360,81 +424,6 @@ fn compute_indirect_bispectrum(
+     Ok(bispectrum)
+ }
+ 
+-/// Computes the bispectrum using the Welch-like method (segment averaging)
+-#[allow(dead_code)]
+-fn compute_welch_bispectrum(
+-    signal: &Array1<f64>,
+-    nfft: usize,
+-    config: &HigherOrderConfig,
+-) -> SignalResult<Array2<Complex64>> {
+-    // Determine segment size and overlap
+-    let n = signal.len();
+-
+-    // Default segment size is nfft or signal length, whichever is smaller
+-    let segment_size = nfft.min(n);
+-
+-    // Determine segment step based on overlap
+-    let overlap_samples = (segment_size as f64 * config.overlap).round() as usize;
+-    let step = segment_size - overlap_samples;
+-
+-    if step == 0 {
+-        return Err(SignalError::ValueError(
+-            "Overlap too large, resulting in zero step size".to_string(),
+-        ));
+-    }
+-
+-    // Determine number of segments
+-    let n_segments = if let Some(segs) = config.n_segments {
+-        segs
+-    } else {
+-        // Auto-determine number of segments
+-        ((n - overlap_samples) as f64 / step as f64).floor() as usize
+-    };
+-
+-    if n_segments == 0 {
+-        return Err(SignalError::ValueError(
+-            "Signal too short for the specified segment size and overlap".to_string(),
+-        ));
+-    }
+-
+-    // Number of frequency bins (for non-redundant region)
+-    let n_bins = (nfft / 2) + 1;
+-
+-    // Initialize the averaged bispectrum
+-    let mut bispectrum_avg = Array2::zeros((n_bins, n_bins));
+-
+-    // Process each segment
+-    for i in 0..n_segments {
+-        // Extract segment
+-        let start = i * step;
+-        let end = (start + segment_size).min(n);
+-
+-        if end - start < 4 {
+-            continue; // Skip very short segments
+-        }
+-
+-        let segment = signal.slice(s![start..end]).to_owned();
+-
+-        // Apply window if specified
+-        let windowed_segment = if let Some(window_name) = &config.window {
+-            apply_window(&segment, window_name)?
+-        } else {
+-            segment
+-        };
+-
+-        // Compute segment bispectrum using direct method
+-        let seg_bispec = compute_direct_bispectrum(&windowed_segment, nfft, config)?;
+-
+-        // Accumulate
+-        bispectrum_avg += &seg_bispec;
+-    }
+-
+-    // Normalize by number of segments
+-    bispectrum_avg.mapv_inplace(|x| x / n_segments as f64);
+-
+-    Ok(bispectrum_avg)
+-}
+-
+ /// Apply a window function to a signal
+ #[allow(dead_code)]
+ fn apply_window(signal: &Array1<f64>, windowname: &str) -> SignalResult<Array1<f64>> {
+@@ -468,54 +457,6 @@ fn compute_fft(signal: &Array1<f64>, nfft: usize) -> SignalResult<Vec<Complex64>
+     Ok(fft_result)
+ }
+ 
+-/// Compute the power spectrum of a signal
+-#[allow(dead_code)]
+-fn compute_power_spectrum(
+-    signal: &Array1<f64>,
+-    config: &HigherOrderConfig,
+-) -> SignalResult<(Array1<f64>, Array1<f64>)> {
+-    // Apply window if specified
+-    let windowed_signal = if let Some(window_name) = &config.window {
+-        apply_window(signal, window_name)?
+-    } else {
+-        signal.clone()
+-    };
+-
+-    // Determine FFT size
+-    let nfft = config.nfft.unwrap_or_else(|| {
+-        let mut size = 2usize.pow((signal.len() as f64).log2().ceil() as u32);
+-        if size < 256 {
+-            size = 256; // Minimum FFT size
+-        }
+-        size
+-    });
+-
+-    // Calculate frequency axis
+-    let _freq_step = config.fs / nfft as f64;
+-    let max_freq = config.fs / 2.0;
+-    let freq_bins = (nfft / 2) + 1;
+-
+-    let frequency_axis = Array1::linspace(0.0, max_freq, freq_bins);
+-
+-    // Compute FFT
+-    let fft_result = compute_fft(&windowed_signal, nfft)?;
+-
+-    // Compute power spectrum (only positive frequencies)
+-    let mut power_spectrum = Array1::zeros(freq_bins);
+-    for i in 0..freq_bins {
+-        power_spectrum[i] = fft_result[i].norm_sqr() / nfft as f64;
+-    }
+-
+-    // Scale by 2 for all but DC and Nyquist
+-    if freq_bins > 2 {
+-        for i in 1..(freq_bins - 1) {
+-            power_spectrum[i] *= 2.0;
+-        }
+-    }
+-
+-    Ok((power_spectrum, frequency_axis))
+-}
+-
+ /// Compute the triple correlation (third-order cumulant) of a signal
+ #[allow(dead_code)]
+ fn compute_triple_correlation(signal: &Array1<f64>, size: usize) -> SignalResult<Array2<f64>> {
+@@ -736,10 +677,7 @@ pub fn biamplitude(
+     let n_bins = (nfft / 2) + 1;
+ 
+     // Create frequency axes
+-    let _freq_step = fs / nfft as f64;
+-    let max_freq = fs / 2.0;
+-
+-    let f1_axis = Array1::linspace(0.0, max_freq, n_bins);
++    let f1_axis = frequency_axis(nfft, fs);
+     let f2_axis = f1_axis.clone();
+ 
+     // Initialize the biamplitude matrix
+@@ -820,6 +758,11 @@ pub fn cumulative_bispectrum(
+ /// Compute the skewness spectrum of a signal, which is related to the bispectrum
+ /// and measures the asymmetry of the probability distribution at each frequency
+ ///
++/// It is |B(f, f)| / P(f)^1.5, with the bispectrum B and the power spectrum P from the same segments and
++/// each divided by the window's sum of cubes or squares, so that a noise of independent values
++/// has its skewness at every frequency, as in M. J. Hinich, "Testing for Gaussianity and linearity
++/// of a stationary time series", J. Time Series Analysis 3 (1982), 169-176.
++///
+ /// # Arguments
+ /// * `signal` - Input signal
+ /// * `nfft` - FFT size
+@@ -844,22 +787,22 @@ pub fn skewness_spectrum(
+         ..HigherOrderConfig::default()
+     };
+ 
+-    // Compute bispectrum for diagonal slice (f1 = f2)
+-    let (bis_complex, f1_axis, _f2_axis) = compute_bispectrum(signal, &config)?;
+-
+-    // Compute power spectrum for normalization
+-    let (power_spectrum, _frequency_axis) = compute_power_spectrum(signal, &config)?;
+-
+-    // Number of frequency bins
+-    let n_bins = (nfft / 2) + 1;
+-
+-    // Initialize skewness spectrum
+-    let mut skewness = Array1::zeros(n_bins);
++    let (spectra, win) = segment_spectra(&normalized(signal), nfft, &config)?;
++    let f1_axis = frequency_axis(nfft, fs);
++    let count = spectra.len() as f64;
++    let squares = count * win.iter().map(|w| w * w).sum::<f64>();
++    let cubes = count * win.iter().map(|w| w * w * w).sum::<f64>();
+ 
+     // Compute skewness spectrum: S(f) = B(f,f) / P(f)^1.5
+-    for i in 0..n_bins {
+-        if power_spectrum[i] > 1e-10 {
+-            skewness[i] = bis_complex[[i, i]].norm() / power_spectrum[i].powf(1.5);
++    let mut skewness = Array1::zeros(f1_axis.len());
++    for (i, value) in skewness.iter_mut().enumerate() {
++        let power = spectra.iter().map(|x| x[i].norm_sqr()).sum::<f64>() / squares;
++        if power > 0.0 {
++            let sum: Complex64 = spectra
++                .iter()
++                .map(|x| x[i] * x[i] * x[2 * i % nfft].conj())
++                .sum();
++            *value = sum.norm() / cubes / power.powf(1.5);
+         }
+     }
+ 
+@@ -878,6 +821,9 @@ pub fn skewness_spectrum(
+ /// * `fs` - Sampling frequency
+ /// * `threshold` - Detection threshold (default: 0.5)
+ ///
++/// The signal must have room for at least two segments of `nfft` samples that overlap by half: the
++/// bicoherence of a single one is 1 everywhere. Few segments still give high values by chance.
++///
+ /// # Returns
+ /// * Vector of (f1, f2, bicoherence_value) tuples for detected peaks
+ #[allow(dead_code)]
+@@ -891,6 +837,13 @@ pub fn detect_phase_coupling(
+     // Set threshold
+     let thresh = threshold.unwrap_or(0.5);
+ 
++    let config = HigherOrderConfig::default();
++    if segment_layout(signal.len(), nfft, &config)?.2 < 2 {
++        return Err(SignalError::ValueError(
++            "Signal too short: the bicoherence of one segment is 1 everywhere".to_string(),
++        ));
++    }
++
+     // Compute bicoherence
+     let (bicoh, (f1_axis, f2_axis)) = bicoherence(signal, nfft, window, None, fs)?;
+ 
+@@ -926,3 +879,209 @@ pub fn detect_phase_coupling(
+ 
+     Ok(peaks)
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::f64::consts::PI;
++
++    fn signal(n: usize) -> Array1<f64> {
++        (0..n).map(|k| ((7919 * k) % 19) as f64 - 9.0).collect()
++    }
++
++    /// Uniform random numbers between 0 and 1
++    fn random(n: usize, seed: u64) -> Array1<f64> {
++        let mut state = seed;
++        (0..n)
++            .map(|_| {
++                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
++                (state >> 11) as f64 / (1u64 << 53) as f64
++            })
++            .collect()
++    }
++
++    /// The transforms of segments that overlap by half, by the definition, and the Hann window
++    fn spectra(x: &Array1<f64>, nfft: usize, count: usize) -> (Vec<Vec<Complex64>>, Vec<f64>) {
++        let m = nfft.min(x.len());
++        let step = m - (m as f64 / 2.0).round() as usize;
++        let window: Vec<f64> = (0..m)
++            .map(|k| 0.5 - 0.5 * (2.0 * PI * k as f64 / m as f64).cos())
++            .collect();
++        let turn = |k: usize| Complex64::from_polar(1.0, -2.0 * PI * k as f64 / nfft as f64);
++        let transforms = (0..count)
++            .map(|s| {
++                let bin = |k: usize| {
++                    (0..m)
++                        .map(|j| turn(j * k % nfft) * x[s * step + j] * window[j])
++                        .sum()
++                };
++                (0..nfft).map(bin).collect()
++            })
++            .collect();
++        (transforms, window)
++    }
++
++    #[test]
++    fn test_higher_order_spectra_by_definition() {
++        // Even and odd lengths, one segment and several, and a signal shorter than the transform
++        for (n, nfft, count) in [(8, 8, 1), (40, 8, 9), (31, 7, 9), (30, 9, 6), (6, 16, 1)] {
++            let x = signal(n);
++            let (xs, window) = spectra(&x, nfft, count);
++            let fs = 100.0;
++            let size: f64 = x.iter().map(|v| v.abs()).sum();
++            let (bis, f1, f2) = bispectrum(&x, nfft, Some("hann"), None, fs).expect("bispectrum");
++            let (bic, axes) = bicoherence(&x, nfft, Some("hann"), None, fs).expect("bicoherence");
++            let (skew, f) = skewness_spectrum(&x, nfft, Some("hann"), fs).expect("skewness");
++            let (_, (g, _)) = biamplitude(&x, nfft, Some("hann"), fs).expect("biamplitude");
++            for axis in [&f1, &f2, &axes.0, &axes.1, &f, &g] {
++                assert_eq!(axis.len(), nfft / 2 + 1);
++                for (k, v) in axis.iter().enumerate() {
++                    assert!((v - k as f64 * fs / nfft as f64).abs() < 1e-12);
++                }
++            }
++            for i in 0..=nfft / 2 {
++                for j in 0..=nfft / 2 {
++                    let triple = |x: &Vec<Complex64>| x[i] * x[j] * x[(i + j) % nfft].conj();
++                    let sum: Complex64 = xs.iter().map(triple).sum();
++                    let want = sum.norm() / count as f64;
++                    assert!((bis[[i, j]] - want).abs() < 1e-14 * size.powi(3));
++                    let want = if i + j <= nfft / 2 {
++                        let pairs: f64 = xs.iter().map(|x| (x[i] * x[j]).norm_sqr()).sum();
++                        let sums: f64 = xs.iter().map(|x| x[i + j].norm_sqr()).sum();
++                        sum.norm() / (pairs * sums).sqrt()
++                    } else {
++                        0.0
++                    };
++                    assert!((bic[[i, j]] - want).abs() < 1e-11, "{n} {nfft} {i} {j}");
++                    assert!(bic[[i, j]] <= 1.0);
++                }
++                let power: f64 = xs.iter().map(|x| x[i].norm_sqr()).sum::<f64>()
++                    / count as f64
++                    / window.iter().map(|w| w * w).sum::<f64>();
++                let cubes: f64 = window.iter().map(|w| w * w * w).sum();
++                let want = bis[[i, i]] / cubes / power.powf(1.5);
++                assert!((skew[i] - want).abs() < 1e-10 * want, "{n} {nfft} {i}");
++            }
++        }
++    }
++
++    #[test]
++    fn test_number_of_segments() {
++        let x = signal(40);
++        // Three segments of 8 with a distance of 4 are the first 16 samples
++        let (three, ..) = bispectrum(&x, 8, None, Some(3), 1.0).expect("bispectrum");
++        let start = x.slice(s![..16]).to_owned();
++        assert_eq!(
++            three,
++            bispectrum(&start, 8, None, None, 1.0)
++                .expect("bispectrum")
++                .0
++        );
++        // More than fit are as many as fit
++        let all = bispectrum(&x, 8, None, None, 1.0).expect("bispectrum").0;
++        assert_eq!(
++            all,
++            bispectrum(&x, 8, None, Some(1000), 1.0)
++                .expect("bispectrum")
++                .0
++        );
++        assert!(bispectrum(&x, 8, None, Some(0), 1.0).is_err());
++        assert!(bispectrum(&x, 0, None, None, 1.0).is_err());
++        assert!(bispectrum(&signal(3), 8, None, None, 1.0).is_err());
++        assert!(bicoherence(&signal(3), 8, None, None, 1.0).is_err());
++        assert!(bispectrum(&x, 8, Some("no window"), None, 1.0).is_err());
++    }
++
++    #[test]
++    fn test_size_of_the_signal() {
++        // The bispectrum grows with its cube; the other two do not depend on it
++        let x = signal(40);
++        for size in [2f64.powi(-300), 2f64.powi(300)] {
++            let y = &x * size;
++            let of = |x| {
++                bispectrum(x, 8, Some("hann"), None, 1.0)
++                    .expect("bispectrum")
++                    .0
++            };
++            assert_eq!(of(&y), of(&x) * size.powi(3));
++            let of = |x| {
++                bicoherence(x, 8, Some("hann"), None, 1.0)
++                    .expect("bicoherence")
++                    .0
++            };
++            assert_eq!(of(&y), of(&x));
++            let of = |x| {
++                skewness_spectrum(x, 8, Some("hann"), 1.0)
++                    .expect("skewness")
++                    .0
++            };
++            assert_eq!(of(&y), of(&x));
++        }
++        let silence = &x * 0.0;
++        let (b, _) = bicoherence(&silence, 8, None, None, 1.0).expect("bicoherence");
++        assert_eq!(b, Array2::<f64>::zeros((5, 5)));
++    }
++
++    #[test]
++    fn test_bins_without_power() {
++        // Period 4: with segments of 8, only the bin 2 has power
++        let x: Array1<f64> = (0..64).map(|k| [1e-9, 0.0, -1e-9, 0.0][k % 4]).collect();
++        let (b, _) = bicoherence(&x, 8, None, None, 1.0).expect("bicoherence");
++        assert_eq!(b, Array2::<f64>::zeros((5, 5)));
++        let (s, _) = skewness_spectrum(&x, 8, None, 1.0).expect("skewness");
++        assert_eq!(s, Array1::<f64>::zeros(5));
++        // A constant has only the bin 0
++        let (b, _) = bicoherence(&(&x * 0.0 + 1e-9), 8, None, None, 1.0).expect("bicoherence");
++        assert!((b[[0, 0]] - 1.0).abs() < 1e-15);
++        assert_eq!(b.sum(), b[[0, 0]]);
++    }
++
++    #[test]
++    fn test_skewness_of_independent_values() {
++        // Squares of uniform numbers have the skewness 2 / 7 * sqrt(5); less their mean
++        let x = random(400_000, 1).mapv(|u| u * u - 1.0 / 3.0);
++        for window in [None, Some("hann")] {
++            let (s, _) = skewness_spectrum(&x, 8, window, 1.0).expect("skewness");
++            for v in s.iter() {
++                assert!((v - 2.0 / 7.0 * 5f64.sqrt()).abs() < 0.12, "{v}");
++            }
++        }
++    }
++
++    #[test]
++    fn test_phase_coupling() {
++        // Tones at 1/8 and 3/16, and one at their sum whose phase follows theirs or not
++        let nfft = 32;
++        let phases = random(3 * 200, 2) * (2.0 * PI);
++        let tones = |coupled: bool| -> Array1<f64> {
++            let noise = random(200 * nfft, 3);
++            (0..200 * nfft)
++                .map(|k| {
++                    let p = 3 * (k / nfft);
++                    let (a, b) = (phases[p], phases[p + 1]);
++                    let c = if coupled { a + b } else { phases[p + 2] };
++                    let turn = 2.0 * PI * k as f64 / nfft as f64;
++                    (4.0 * turn + a).cos()
++                        + (6.0 * turn + b).cos()
++                        + (10.0 * turn + c).cos()
++                        + 0.1 * noise[k]
++                })
++                .collect()
++        };
++        let peaks =
++            detect_phase_coupling(&tones(true), nfft, Some("hann"), 1.0, None).expect("peaks");
++        assert_eq!(peaks.len(), 2, "{peaks:?}");
++        for (f1, f2, value) in peaks {
++            assert_eq!(f1.min(f2), 0.125);
++            assert_eq!(f1.max(f2), 0.1875);
++            assert!(value > 0.8);
++        }
++        let peaks =
++            detect_phase_coupling(&tones(false), nfft, Some("hann"), 1.0, None).expect("peaks");
++        assert_eq!(peaks, []);
++        // One segment says nothing; two are enough to ask
++        assert!(detect_phase_coupling(&signal(47), nfft, None, 1.0, None).is_err());
++        assert!(detect_phase_coupling(&signal(48), nfft, None, 1.0, None).is_ok());
++        assert!(detect_phase_coupling(&signal(3), nfft, None, 1.0, None).is_err());
++    }
++}
 diff --git a/src/hilbert.rs b/src/hilbert.rs
 index 8256d2e..a6463d3 100644
 --- a/src/hilbert.rs
@@ -4900,7 +5759,7 @@ index 1a8ca00..ed6b9ef 100644
 +    }
  }
 diff --git a/src/time_frequency.rs b/src/time_frequency.rs
-index 57f7e0e..17f320e 100644
+index 57f7e0e..7703ccf 100644
 --- a/src/time_frequency.rs
 +++ b/src/time_frequency.rs
 @@ -48,7 +48,9 @@ impl TfDistribution {
@@ -5015,7 +5874,142 @@ index 57f7e0e..17f320e 100644
  }
  
  // ---------------------------------------------------------------------------
-@@ -907,6 +915,69 @@ mod tests {
+@@ -676,7 +684,14 @@ pub struct ReassignedTfDistribution {
+ ///
+ /// The reassignment method computes the local group delay and instantaneous
+ /// frequency from the STFT and uses them to redistribute energy to the
+-/// correct TF location.
++/// correct TF location (F. Auger and P. Flandrin, "Improving the readability of time-frequency and
++/// time-scale representations by the reassignment method", IEEE Trans. Signal Processing 43
++/// (1995), 1068-1089). Times are those of the samples, k / fs for `signal[k]`; the time axis has the
++/// middle of each window.
++///
++/// The derivative of the window is taken by central differences of its samples, with zeros beyond its
++/// ends. For a steady tone that is off by the factor sin(d) / d, with d the distance of the bin from the
++/// tone in radians per sample, whatever the window is.
+ ///
+ /// # Arguments
+ /// * `signal` - Real-valued input
+@@ -698,6 +713,9 @@ pub fn reassigned_spectrogram(
+             "Signal must be at least as long as the window".into(),
+         ));
+     }
++    if win_len == 0 {
++        return Err(SignalError::ValueError("The window is empty".into()));
++    }
+     if hop_size == 0 {
+         return Err(SignalError::InvalidArgument("hop_size must be > 0".into()));
+     }
+@@ -710,18 +728,21 @@ pub fn reassigned_spectrogram(
+     };
+     let nf = if nf % 2 != 0 { nf + 1 } else { nf };
+ 
+-    // Derivative window: d_window[k] = k * window[k]
+-    let d_window: Vec<f64> = window
+-        .iter()
+-        .enumerate()
+-        .map(|(k, &w)| (k as f64 - win_len as f64 / 2.0) * w)
++    // The middle of the window
++    let middle = (win_len as f64 - 1.0) / 2.0;
++
++    // Derivative window, from one sample before the window to one after it:
++    // d_window[k + 1] = (window[k + 1] - window[k - 1]) / 2
++    let sample = |k: usize| window.get(k).copied().unwrap_or(0.0);
++    let d_window: Vec<f64> = (0..win_len + 2)
++        .map(|k| (sample(k) - k.checked_sub(2).map_or(0.0, sample)) / 2.0)
+         .collect();
+ 
+-    // Time-weighted window: t_window[k] = k * window[k] (for group delay)
++    // Time-weighted window (for group delay): t_window[k] = (k - middle) * window[k]
+     let t_window: Vec<f64> = window
+         .iter()
+         .enumerate()
+-        .map(|(k, &w)| k as f64 * w)
++        .map(|(k, &w)| (k as f64 - middle) * w)
+         .collect();
+ 
+     let n_time = (n.saturating_sub(win_len)) / hop_size + 1;
+@@ -734,18 +755,24 @@ pub fn reassigned_spectrogram(
+ 
+     for frame in 0..n_time {
+         let start = frame * hop_size;
+-        let end = (start + win_len).min(n);
+-        let actual_len = end - start;
+ 
+         // Windowed frame
+         let mut windowed = vec![0.0; nf];
+         let mut d_windowed = vec![0.0; nf];
+         let mut t_windowed = vec![0.0; nf];
+-        for k in 0..actual_len {
++        let mut size = 0.0;
++        for k in 0..win_len {
+             windowed[k] = signal[start + k] * window[k];
+-            d_windowed[k] = signal[start + k] * d_window[k];
+             t_windowed[k] = signal[start + k] * t_window[k];
++            size += windowed[k].abs();
++        }
++        for (k, &d) in d_window.iter().enumerate() {
++            // The sample k - 1 of the frame. Where the signal has none, the next one takes its place
++            let at = (start + k).saturating_sub(1).min(n - 1);
++            d_windowed[(at + nf - start) % nf] += signal[at] * d;
+         }
++        // A bin below this is rounding error, and has no phase
++        let least = 4.0 * f64::EPSILON * size;
+ 
+         // FFTs
+         let stft_frame = scirs2_fft::fft(&windowed, Some(nf))
+@@ -755,13 +782,13 @@ pub fn reassigned_spectrogram(
+         let t_stft = scirs2_fft::fft(&t_windowed, Some(nf))
+             .map_err(|e| SignalError::ComputationError(format!("FFT error: {e}")))?;
+ 
+-        let center_time = start as f64 + win_len as f64 / 2.0;
++        let center_time = start as f64 + middle;
+ 
+         for f in 0..n_freq_out {
+             let mag_sq = stft_frame[f].re * stft_frame[f].re + stft_frame[f].im * stft_frame[f].im;
+             orig_data[frame * n_freq_out + f] = mag_sq;
+ 
+-            if mag_sq > f64::EPSILON {
++            if mag_sq > least * least {
+                 // Reassigned time: t_hat = t + Re(T_STFT / STFT)
+                 let t_ratio = t_stft[f] * stft_frame[f].conj() / mag_sq;
+                 let time_reass = (center_time + t_ratio.re) / fs_val;
+@@ -782,31 +809,20 @@ pub fn reassigned_spectrogram(
+ 
+     // Accumulate reassigned energy
+     let time_axis: Vec<f64> = (0..n_time)
+-        .map(|t| (t * hop_size) as f64 / fs_val + (win_len as f64 / 2.0) / fs_val)
++        .map(|t| ((t * hop_size) as f64 + middle) / fs_val)
+         .collect();
+     let freq_axis: Vec<f64> = (0..n_freq_out)
+         .map(|f| f as f64 * fs_val / nf as f64)
+         .collect();
+ 
+     // Map reassigned energy to nearest bin
+-    let dt = if n_time > 1 {
+-        time_axis[1] - time_axis[0]
+-    } else {
+-        1.0 / fs_val
+-    };
+-    let df = if n_freq_out > 1 {
+-        freq_axis[1] - freq_axis[0]
+-    } else {
+-        fs_val / nf as f64
+-    };
++    let dt = hop_size as f64 / fs_val;
++    let df = fs_val / nf as f64;
+ 
+     for frame in 0..n_time {
+         for f in 0..n_freq_out {
+             let idx = frame * n_freq_out + f;
+             let energy = orig_data[idx];
+-            if energy < f64::EPSILON {
+-                continue;
+-            }
+             let rt = reass_times[idx];
+             let rf = reass_freqs[idx];
+ 
+@@ -907,6 +923,69 @@ mod tests {
              .collect()
      }
  
@@ -5085,13 +6079,164 @@ index 57f7e0e..17f320e 100644
      #[test]
      fn test_wigner_ville_basic() {
          let signal = make_tone(64, 8.0, 64.0);
+@@ -1024,6 +1103,71 @@ mod tests {
+         );
+     }
+ 
++    /// A tone moves every bin next to it to its own frequency and leaves the time at the middle of
++    /// the frame, for every kind of window, also one that does not end at 0
++    #[test]
++    fn test_reassigned_spectrogram_of_a_tone() {
++        let (n, fs) = (512, 256.0);
++        for size in [1e-9, 1.0, 1e9] {
++            for (window, off, late) in [
++                (hann_window(65), 0.02, 1e-3),
++                (hann_window(64), 0.02, 1e-3),
++                (gaussian_window(65, 12.0), 0.1, 3e-3),
++            ] {
++                let f = 60.3;
++                let x: Vec<f64> = (0..n)
++                    .map(|k| size * (2.0 * PI * f * k as f64 / fs).cos())
++                    .collect();
++                let r = reassigned_spectrogram(&x, &window, 32, Some(128), Some(fs))
++                    .expect("reassigned");
++                let (n_time, n_freq) = (r.original.n_time, r.original.n_freq);
++                assert_eq!((n_time, n_freq), ((n - window.len()) / 32 + 1, 65));
++                let (mut near, mut all) = (0.0, 0.0);
++                for t in 0..n_time {
++                    let middle = (32.0 * t as f64 + (window.len() as f64 - 1.0) / 2.0) / fs;
++                    assert!((r.original.time_axis[t] - middle).abs() < 1e-12);
++                    // The bins at 58, 60 and 62 Hz
++                    for k in 29..=31 {
++                        let i = t * n_freq + k;
++                        assert!((r.reassigned_freqs[i] - f).abs() < off, "{t} {k}");
++                        assert!((r.reassigned_times[i] - middle).abs() < late, "{t} {k}");
++                    }
++                    near += r.reassigned.data[t * n_freq + 30];
++                    all += r.original.data[t * n_freq..][..n_freq].iter().sum::<f64>();
++                }
++                assert!(near > 0.99 * all, "{near} {all}");
++                let sum: f64 = r.reassigned.data.iter().sum();
++                assert!((sum - all).abs() < 1e-12 * all);
++            }
++        }
++    }
++
++    /// An impulse is moved to its own time in every bin and frame, and the frequency stays
++    #[test]
++    fn test_reassigned_spectrogram_of_an_impulse() {
++        let mut x = vec![0.0; 64];
++        x[20] = 3.0;
++        let window = gaussian_window(17, 4.0);
++        let r = reassigned_spectrogram(&x, &window, 4, Some(32), Some(2.0)).expect("reassigned");
++        for t in 0..r.original.n_time {
++            let inside = (4 * t..4 * t + 17).contains(&20);
++            let middle = (4.0 * t as f64 + 8.0) / 2.0;
++            for k in 0..r.original.n_freq {
++                let i = t * r.original.n_freq + k;
++                let want = if inside { 10.0 } else { middle };
++                assert!((r.reassigned_times[i] - want).abs() < 1e-13);
++                // The slope of the window is real, and so is its ratio to the window
++                assert!((r.reassigned_freqs[i] - k as f64 / 16.0).abs() < 1e-12);
++                // The frame whose middle is the sample 20 has everything
++                let all = r.reassigned.data[3 * r.original.n_freq + k];
++                assert_eq!(r.reassigned.data[i] > 0.0, t == 3 && all > 0.0);
++            }
++        }
++        assert!(reassigned_spectrogram(&x, &[], 4, None, None).is_err());
++        assert!(reassigned_spectrogram(&x, &window, 0, None, None).is_err());
++        assert!(reassigned_spectrogram(&x[..16], &window, 4, None, None).is_err());
++    }
++
+     #[test]
+     fn test_hann_window() {
+         let w = hann_window(7);
 diff --git a/src/wiener.rs b/src/wiener.rs
-index 265026e..c89989d 100644
+index 265026e..504da1b 100644
 --- a/src/wiener.rs
 +++ b/src/wiener.rs
-@@ -152,9 +152,10 @@ pub fn wiener_filter_freq(
-         None => estimate_noise_power(signal)?,
-     };
+@@ -55,7 +55,8 @@ pub struct WienerConfig {
+     /// Filter window size for local variance estimation
+     pub window_size: usize,
+ 
+-    /// Noise power estimate (None = auto-estimate from signal)
++    /// Variance of the noise in one sample (None = from `prior_snr`, or else estimated from the
++    /// signal)
+     pub noise_power: Option<f64>,
+ 
+     /// Whether to use frequency-domain filtering
+@@ -64,7 +65,9 @@ pub struct WienerConfig {
+     /// Maximum number of iterations for iterative filtering
+     pub max_iterations: usize,
+ 
+-    /// Prior ratio of signal power to noise power (SNR)
++    /// Prior ratio of signal power to noise power (SNR). In the frequency domain it takes the place
++    /// of the noise power where that is not given: the mean square of the noisy signal is the
++    /// power of both together, so the noise has 1 / (1 + SNR) of it
+     pub prior_snr: Option<f64>,
+ 
+     /// Regularization parameter to prevent division by zero
+@@ -96,7 +99,9 @@ impl Default for WienerConfig {
+ ///
+ /// # Arguments
+ /// * `signal` - Noisy input signal
+-/// * `noise_power` - Estimated noise power (variance); if None, it's estimated from the signal
++/// * `noise_power` - Estimated noise power (variance of one sample); if None, it's estimated from
++///   the median of the signal's power spectrum, which is right for white noise as long as the signal
++///   itself fills less than half of the frequencies
+ /// * `window_size` - Window size for local variance estimation; if None, default is used
+ ///
+ /// # Returns
+@@ -127,12 +132,19 @@ pub fn wiener_filter(
+         config.window_size = ws;
+     }
+ 
++    // Added to the power of a bin, the default would be the main part of the noise for small signals
++    config.regularization = 0.0;
++
+     // Use frequency-domain Wiener filter for efficiency
+     wiener_filter_freq(signal, &config)
+ }
+ 
+ /// Applies a frequency-domain Wiener filter to a noisy signal.
+ ///
++/// Every bin X of the signal's discrete Fourier transform is multiplied by
++/// |X|^2 / (|X|^2 + n v), with v the noise power: noise of the variance v has the power n v in each
++/// of the n bins on average (Parseval's theorem).
++///
+ /// # Arguments
+ /// * `signal` - Noisy input signal
+ /// * `config` - Wiener filter configuration
+@@ -144,17 +156,31 @@ pub fn wiener_filter_freq(
+     signal: &Array1<f64>,
+     config: &WienerConfig,
+ ) -> SignalResult<Array1<f64>> {
+-    let n = signal.len();
++    wiener_iterations(signal, config, 1)
++}
+ 
+-    // Estimate noise power if not provided
+-    let noise_power = match config.noise_power {
+-        Some(np) => np,
+-        None => estimate_noise_power(signal)?,
+-    };
++/// The iterative Wiener filter of J. S. Lim and A. V. Oppenheim, "Enhancement and bandwidth
++/// compression of noisy speech", Proc. IEEE 67 (1979), 1586-1604, section III-B: every iteration
++/// filters the noisy signal itself, with the gain S / (S + N) from the last estimate's spectrum S.
++/// The first estimate is the noisy signal
++#[allow(dead_code)]
++fn wiener_iterations(
++    signal: &Array1<f64>,
++    config: &WienerConfig,
++    iterations: usize,
++) -> SignalResult<Array1<f64>> {
++    let n = signal.len();
++    let given = [config.noise_power, config.prior_snr];
++    if given.iter().flatten().any(|v| v.is_nan() || *v < 0.0) {
++        return Err(SignalError::ValueError(
++            "The noise power and the prior SNR must not be negative".to_string(),
++        ));
++    }
  
 -    // Apply FFT to signal
 +    // Apply FFT to signal. The length is given because `fft` pads to a power of two without it,
@@ -5102,7 +6247,43 @@ index 265026e..c89989d 100644
          Ok(result) => result,
          Err(e) => {
              return Err(SignalError::ComputationError(format!(
-@@ -184,7 +185,7 @@ pub fn wiener_filter_freq(
+@@ -164,27 +190,28 @@ pub fn wiener_filter_freq(
+         }
+     };
+ 
++    // The noise power in a bin: the sum of the noise's squares, which is n times its variance
++    let noise_power = match (config.noise_power, config.prior_snr) {
++        (Some(np), _) => np * n as f64,
++        (None, Some(snr)) => signal.iter().map(|x| x * x).sum::<f64>() / (1.0 + snr),
++        (None, None) => estimate_noise_bin_power(&fft_result),
++    };
++
+     // Apply Wiener filter in frequency domain
+     // H(f) = |S(f)|² / (|S(f)|² + |N(f)|²)
+-    let mut filtered_fft = Vec::with_capacity(fft_result.len());
+-
+-    for &freq_bin in &fft_result {
+-        // Compute power
+-        let power = freq_bin.norm_sqr();
+-
+-        // Apply Wiener filter
+-        // If we have prior SNR, use it to guide the filtering
+-        let snr_factor = config.prior_snr.unwrap_or(1.0);
+-
+-        // Wiener filter transfer function
+-        let wiener_gain = power / (power + snr_factor * noise_power + config.regularization);
+-
+-        // Apply gain to frequency bin
+-        filtered_fft.push(freq_bin * wiener_gain);
++    let mut filtered_fft = fft_result.clone();
++    for (filtered, &freq_bin) in filtered_fft.iter_mut().zip(&fft_result) {
++        for _ in 0..iterations {
++            let power = filtered.norm_sqr();
++            // An empty bin stays empty, also without noise and regularization
++            if power > 0.0 {
++                *filtered = freq_bin * (power / (power + noise_power + config.regularization));
++            }
++        }
      }
  
      // Inverse FFT to get filtered signal
@@ -5111,7 +6292,83 @@ index 265026e..c89989d 100644
          Ok(result) => result,
          Err(e) => {
              return Err(SignalError::ComputationError(format!(
-@@ -458,9 +459,10 @@ pub fn spectral_subtraction(
+@@ -302,6 +329,10 @@ pub fn wiener_filter_time(
+ /// The iterative approach refines the signal estimate in each iteration,
+ /// potentially achieving better restoration than a single-pass filter.
+ ///
++/// In the frequency domain, every iteration filters the noisy signal with the gain that belongs to
++/// the spectrum of the last estimate (Lim and Oppenheim 1979); one iteration is
++/// [`wiener_filter_freq`]. In the time domain, the last estimate is filtered again.
++///
+ /// # Arguments
+ /// * `signal` - Noisy input signal
+ /// * `config` - Wiener filter configuration
+@@ -313,20 +344,15 @@ pub fn iterative_wiener_filter(
+     signal: &Array1<f64>,
+     config: &WienerConfig,
+ ) -> SignalResult<Array1<f64>> {
+-    // Use provided noise power or estimate it
+-    let noise_power = match config.noise_power {
+-        Some(np) => np,
+-        None => estimate_noise_power(signal)?,
+-    };
++    if config.frequency_domain {
++        return wiener_iterations(signal, config, config.max_iterations);
++    }
+ 
+     // Initialize with noisy signal
+     let mut current_estimate = signal.clone();
+ 
+     // Iterative refinement
+     for _ in 0..config.max_iterations {
+-        // Create config with current estimate of SNR
+-        let mut iter_config = config.clone();
+-
+         // Estimate signal power from current estimate
+         let signal_power = estimate_signal_power(&current_estimate)?;
+ 
+@@ -335,16 +361,7 @@ pub fn iterative_wiener_filter(
+             break;
+         }
+ 
+-        // Update SNR estimate for this iteration
+-        let snr = signal_power / noise_power;
+-        iter_config.prior_snr = Some(snr);
+-
+-        // Apply Wiener filter with updated parameters
+-        if config.frequency_domain {
+-            current_estimate = wiener_filter_freq(&current_estimate, &iter_config)?;
+-        } else {
+-            current_estimate = wiener_filter_time(&current_estimate, &iter_config)?;
+-        }
++        current_estimate = wiener_filter_time(&current_estimate, config)?;
+     }
+ 
+     Ok(current_estimate)
+@@ -418,8 +435,8 @@ pub fn wiener_filter_2d(
+ 
+             // Apply Wiener filter formula
+             let max_var = 0.0_f64.max(local_var - noise_var);
+-            let wiener_weight = if local_var > 1e-10 {
+-                max_var / (local_var + 1e-10)
++            let wiener_weight = if local_var > 0.0 {
++                max_var / local_var
+             } else {
+                 0.0
+             };
+@@ -439,7 +456,10 @@ pub fn wiener_filter_2d(
+ ///
+ /// # Arguments
+ /// * `signal` - Noisy input signal
+-/// * `noise_power` - Estimated noise power spectrum (None = auto-estimate)
++/// * `noise_power` - Estimated noise power spectrum: the power |N_k|^2 of the noise in bin k of the
++///   discrete Fourier transform of all n samples, for k from 0 to n / 2; n times the variance for
++///   white noise. None = estimated from the first 5% of the samples (at most 100), which must
++///   hold noise only
+ /// * `alpha` - Oversubtraction factor (typically 1.0 to 2.0)
+ /// * `beta` - Spectral floor parameter (0.0 to 1.0)
+ ///
+@@ -458,9 +478,10 @@ pub fn spectral_subtraction(
      let alpha_factor = alpha.unwrap_or(1.0);
      let beta_factor = beta.unwrap_or(0.01);
  
@@ -5124,7 +6381,24 @@ index 265026e..c89989d 100644
          Ok(result) => result,
          Err(e) => {
              return Err(SignalError::ComputationError(format!(
-@@ -532,14 +534,15 @@ pub fn spectral_subtraction(
+@@ -489,12 +510,14 @@ pub fn spectral_subtraction(
+             // Compute noise spectrum
+             match scirs2_fft::fft(&noise_segment.to_vec(), Some(n)) {
+                 Ok(noise_fft) => {
+-                    // Convert to _power spectrum
++                    // Convert to _power spectrum. The power of noise grows with the number of
++                    // samples, and the signal has more of them
++                    let longer = n as f64 / noise_samples as f64;
+                     Array1::from_iter(
+                         noise_fft
+                             .iter()
+                             .take(n / 2 + 1)
+-                            .map(|c| c.norm_sqr() / n as f64),
++                            .map(|c| c.norm_sqr() * longer),
+                     )
+                 }
+                 Err(e) => {
+@@ -532,14 +555,15 @@ pub fn spectral_subtraction(
          // Reconstruct complex value with new magnitude and original phase
          filtered_fft[i] = Complex64::from_polar(new_mag, phase);
  
@@ -5143,7 +6417,17 @@ index 265026e..c89989d 100644
          Ok(result) => result,
          Err(e) => {
              return Err(SignalError::ComputationError(format!(
-@@ -575,9 +578,10 @@ pub fn psd_wiener_filter(
+@@ -565,6 +589,9 @@ pub fn spectral_subtraction(
+ /// * `signal_psd` - Power spectral density of the clean signal (None = estimate)
+ /// * `noise_psd` - Power spectral density of the noise (None = estimate)
+ ///
++/// Only the ratio of the two counts if both are given. The estimates are |X_k|^2 / n, on which
++/// scale white noise has its variance everywhere, so a density that is given alone needs it too.
++///
+ /// # Returns
+ /// * The denoised signal
+ #[allow(dead_code)]
+@@ -575,9 +602,10 @@ pub fn psd_wiener_filter(
  ) -> SignalResult<Array1<f64>> {
      let n = signal.len();
  
@@ -5156,7 +6440,25 @@ index 265026e..c89989d 100644
          Ok(result) => result,
          Err(e) => {
              return Err(SignalError::ComputationError(format!(
-@@ -642,14 +646,15 @@ pub fn psd_wiener_filter(
+@@ -608,7 +636,7 @@ pub fn psd_wiener_filter(
+         Some(psd) => psd.clone(),
+         None => {
+             // Use noise estimation method
+-            let noise_var = estimate_noise_power(signal)?;
++            let noise_var = estimate_noise_bin_power(&fft_result) / n as f64;
+ 
+             // Create flat noise PSD
+             Array1::from_elem(n / 2 + 1, noise_var)
+@@ -630,7 +658,7 @@ pub fn psd_wiener_filter(
+ 
+         // Compute Wiener filter gain
+         // H(f) = S(f) / (S(f) + N(f))
+-        let wiener_gain = if s_power + n_power > 1e-10 {
++        let wiener_gain = if s_power + n_power > 0.0 {
+             s_power / (s_power + n_power)
+         } else {
+             0.0
+@@ -642,14 +670,15 @@ pub fn psd_wiener_filter(
          // Reconstruct complex value
          filtered_fft[i] = Complex64::from_polar(new_mag, phase);
  
@@ -5175,7 +6477,37 @@ index 265026e..c89989d 100644
          Ok(result) => result,
          Err(e) => {
              return Err(SignalError::ComputationError(format!(
-@@ -808,3 +813,97 @@ fn smooth_psd(psd: &Array1<f64>) -> Array1<f64> {
+@@ -717,7 +746,28 @@ pub fn kalman_wiener_filter(
+     Ok(filtered)
+ }
+ 
+-/// Helper function to estimate the noise power from a signal
++/// Helper function to estimate the power of white noise in a bin of a transform: the median power of
++/// the bins, over ln 2. The power of noise in a bin (other than 0 and the Nyquist frequency) has an
++/// exponential distribution, whose median is ln 2 times its mean; a signal in less than half of
++/// the bins moves the median little. (B. Allen et al., "FINDCHIRP", Phys. Rev. D 85 (2012), 122006,
++/// take the median over segments for the same reason.) 0 for less than 3 samples
++#[allow(dead_code)]
++fn estimate_noise_bin_power(spectrum: &[Complex64]) -> f64 {
++    let bins = spectrum.len().div_ceil(2);
++    let mut powers: Vec<f64> = spectrum[..bins]
++        .iter()
++        .skip(1)
++        .map(|c| c.norm_sqr())
++        .collect();
++    if powers.is_empty() {
++        return 0.0;
++    }
++    powers.sort_by(f64::total_cmp);
++    let m = powers.len();
++    (powers[(m - 1) / 2] + powers[m / 2]) / 2.0 / std::f64::consts::LN_2
++}
++
++/// Helper function to estimate the noise power from a signal, for the filters on local windows
+ #[allow(dead_code)]
+ fn estimate_noise_power(signal: &Array1<f64>) -> SignalResult<f64> {
+     // Compute _signal median
+@@ -808,3 +858,272 @@ fn smooth_psd(psd: &Array1<f64>) -> Array1<f64> {
  
      smoothed
  }
@@ -5220,15 +6552,170 @@ index 265026e..c89989d 100644
 +    fn test_wiener_filter_freq_every_length() {
 +        for n in 1..=40 {
 +            let x = signal(n);
++            // Noise of the variance 20, in one sample; it counts before the SNR
 +            let config = WienerConfig {
 +                noise_power: Some(20.0),
 +                prior_snr: Some(1.5),
 +                ..WienerConfig::default()
 +            };
++            let c = 20.0 * n as f64;
 +            let got = wiener_filter_freq(&x, &config).expect("Operation failed");
-+            let (_, want) = by_definition(&x, |_, power| power / (power + 30.0 + 1e-10));
++            let (_, want) = by_definition(&x, |_, power| power / (power + c + 1e-10));
++            assert_close(&got, &want, &x);
++            let got = wiener_filter(&x, Some(20.0), None).expect("Operation failed");
++            let (_, want) = by_definition(&x, |_, power| power / (power + c));
++            assert_close(&got, &want, &x);
++
++            // The noise has 1 / (1 + 1.5) of the power
++            let config = WienerConfig {
++                prior_snr: Some(1.5),
++                regularization: 3.0,
++                ..WienerConfig::default()
++            };
++            let c = x.mapv(|v| v * v).sum() / 2.5 + 3.0;
++            let got = wiener_filter_freq(&x, &config).expect("Operation failed");
++            let (powers, want) = by_definition(&x, |_, power| power / (power + c));
++            assert_close(&got, &want, &x);
++
++            // The median power of the bins between 0 and the Nyquist frequency
++            let mut powers = powers[1..n.div_ceil(2).max(1)].to_vec();
++            powers.sort_by(f64::total_cmp);
++            let c = match powers.len() {
++                0 => 0.0,
++                m => (powers[(m - 1) / 2] + powers[m / 2]) / 2.0 / 2f64.ln(),
++            };
++            let got = wiener_filter(&x, None, None).expect("Operation failed");
++            let (_, want) = by_definition(&x, |_, power| {
++                if power > 0.0 {
++                    power / (power + c)
++                } else {
++                    0.0
++                }
++            });
 +            assert_close(&got, &want, &x);
 +        }
++    }
++
++    #[test]
++    fn test_iterative_wiener_filter() {
++        for n in 1..=20 {
++            let x = signal(n);
++            for max_iterations in 0..=4 {
++                let config = WienerConfig {
++                    noise_power: Some(5.0),
++                    regularization: 0.0,
++                    max_iterations,
++                    ..WienerConfig::default()
++                };
++                let got = iterative_wiener_filter(&x, &config).expect("Operation failed");
++                // The noisy signal is filtered every time; only the gain follows the estimate
++                let (_, want) = by_definition(&x, |_, power| {
++                    let mut gain = 1.0;
++                    for _ in 0..max_iterations {
++                        let estimate = gain * gain * power;
++                        gain = estimate / (estimate + 5.0 * n as f64);
++                    }
++                    gain
++                });
++                assert_close(&got, &want, &x);
++            }
++        }
++        // In the time domain the estimate is filtered again
++        let x = signal(40);
++        let mut config = WienerConfig {
++            noise_power: Some(20.0),
++            frequency_domain: false,
++            max_iterations: 2,
++            ..WienerConfig::default()
++        };
++        let once = wiener_filter_time(&x, &config).expect("Operation failed");
++        let twice = wiener_filter_time(&once, &config).expect("Operation failed");
++        let got = iterative_wiener_filter(&x, &config).expect("Operation failed");
++        assert_eq!(got, twice);
++        // It stops at a signal whose power is below the regularization
++        config.regularization = 1e6;
++        let got = iterative_wiener_filter(&x, &config).expect("Operation failed");
++        assert_eq!(got, x);
++    }
++
++    /// Uniform random numbers between -1 and 1, whose variance is 1 / 3
++    fn noise(n: usize) -> Array1<f64> {
++        let mut state = 1u64;
++        (0..n)
++            .map(|_| {
++                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
++                (state >> 11) as f64 / (1u64 << 52) as f64 - 1.0
++            })
++            .collect()
++    }
++
++    #[test]
++    fn test_noise_is_removed_and_the_signal_kept() {
++        let n = 1000;
++        let power = |x: &Array1<f64>| x.mapv(|v| v * v).mean_or(0.0);
++        for size in [1e-9, 1.0, 1e9] {
++            let noise = noise(n) * size;
++            let v = size * size / 3.0;
++            // Noise alone
++            for (y, most) in [
++                (wiener_filter(&noise, Some(v), None), 0.45),
++                (wiener_filter(&noise, None, None), 0.45),
++                (psd_wiener_filter(&noise, None, None), 0.35),
++                (spectral_subtraction(&noise, None, None, None), 0.6),
++            ] {
++                let left = power(&y.expect("Operation failed")) / power(&noise);
++                assert!(left < most && left > 0.1, "{size}: {left}");
++            }
++            // A strong tone with weak noise: the error gets smaller, and the tone is not taken for noise
++            let tone: Array1<f64> = (0..n)
++                .map(|k| 10.0 * size * (2.0 * PI * 0.0203 * k as f64).sin())
++                .collect();
++            let x = &tone + &noise;
++            for y in [
++                wiener_filter(&x, Some(v), None),
++                wiener_filter(&x, None, None),
++                psd_wiener_filter(&x, None, None),
++            ] {
++                let off = power(&(y.expect("Operation failed") - &tone));
++                assert!(off < 0.6 * v, "{size}: {off}");
++            }
++        }
++    }
++
++    #[test]
++    fn test_wiener_filter_arguments() {
++        let x = signal(8);
++        for (noise_power, prior_snr) in [
++            (Some(-1.0), None),
++            (None, Some(-0.5)),
++            (Some(f64::NAN), None),
++            (None, Some(f64::NAN)),
++        ] {
++            let config = WienerConfig {
++                noise_power,
++                prior_snr,
++                ..WienerConfig::default()
++            };
++            assert!(wiener_filter_freq(&x, &config).is_err());
++            assert!(iterative_wiener_filter(&x, &config).is_err());
++        }
++        // No noise: nothing changes, also where bins are empty
++        let x = Array1::from(vec![1.0, 1.0, 1.0, 1.0]);
++        let y = wiener_filter(&x, Some(0.0), None).expect("Operation failed");
++        assert_close(&y, &[1.0; 4], &x);
++        let y = wiener_filter(&(&x * 0.0), None, None).expect("Operation failed");
++        assert_eq!(y, &x * 0.0);
++        assert!(wiener_filter(&Array1::zeros(0), None, None).is_err());
++    }
++
++    #[test]
++    fn test_small_signals_are_filtered_like_large_ones() {
++        let x = Array2::from_shape_fn((6, 7), |(i, j)| ((7919 * (7 * i + j)) % 19) as f64);
++        let large = wiener_filter_2d(&x, Some(4.0), None).expect("Operation failed");
++        let scale = 2f64.powi(-40);
++        let small = wiener_filter_2d(&(&x * scale), Some(4.0 * scale * scale), None)
++            .expect("Operation failed");
++        assert_eq!(small, large * scale);
 +    }
 +
 +    #[test]
@@ -5250,6 +6737,22 @@ index 265026e..c89989d 100644
 +    }
 +
 +    #[test]
++    fn test_spectral_subtraction_with_its_own_estimate() {
++        for n in [80, 97, 2100] {
++            let x = signal(n);
++            // The first 5% of the samples, at most 100, have the noise power of so many samples
++            let m = (n / 20).min(100);
++            let start = (0..n).map(|k| if k < m { x[k] } else { 0.0 }).collect();
++            let (powers, _) = by_definition(&start, |_, _| 1.0);
++            let noise: Array1<f64> = powers.iter().map(|p| p * n as f64 / m as f64).collect();
++            let got = spectral_subtraction(&x, None, None, None).expect("Operation failed");
++            let want =
++                spectral_subtraction(&x, Some(&noise), None, None).expect("Operation failed");
++            assert_close(&got, &want.to_vec(), &x);
++        }
++    }
++
++    #[test]
 +    fn test_psd_wiener_filter_every_length() {
 +        for n in 1..=40 {
 +            let x = signal(n);
@@ -5267,7 +6770,11 @@ index 265026e..c89989d 100644
 +            let got = psd_wiener_filter(&x, None, None).expect("Operation failed");
 +            let (powers, _) = by_definition(&x, |_, _| 1.0);
 +            let s = smooth_psd(&powers.iter().map(|p| p / n as f64).collect());
-+            let v = estimate_noise_power(&x).expect("Operation failed");
++            let turn = |m: usize| Complex64::from_polar(1.0, -2.0 * PI * m as f64 / n as f64);
++            let bins: Vec<Complex64> = (0..n)
++                .map(|k| (0..n).map(|j| turn(j * k) * x[j]).sum())
++                .collect();
++            let v = estimate_noise_bin_power(&bins) / n as f64;
 +            let (_, want) = by_definition(&x, |k, _| s[k] / (s[k] + v));
 +            assert_close(&got, &want, &x);
 +        }
