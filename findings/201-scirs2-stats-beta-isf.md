@@ -42,6 +42,14 @@ Output:
 | (0.5, 100, 0.999) | 7.87395138059911e-9 | 7.87364516182481e-9 | 7.873645161824808e-9 |
 | (0.1, 100, 0.9) | 4.557473508864632e-13 | 6.100475223426313e-13 | 6.100475223426337e-13 |
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fourth scirs2-stats patch](../fixes/scirs2-stats/0004-Fix-the-beta-chi-square-and-Student-s-t-densities-ta.patch), held, not submitted (rule 8). `ppf` and a new `isf` share `quantile` in `src/incomplete_beta.rs`: Newton's
+method in ln(x / (1 - x)) from the given tail, and the power law of the density for the smallest answers. Fixed in full: checked as `scirs2_stats_fix::distributions::beta::Beta` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 1,127 points of `beta_isf` (680 failed) and all
+1,620 of `betaincinv` (1,287 failed) pass, worst 1.3e-13 (tolerance 2e-13). The quantiles take 0.3 to 0.7 times as long as before.
+
+Off-grid (scratch scan, seed 13022): 500 probabilities from 1e-300 to 1 with shapes from 0.03 to 1e4, each for `ppf` and for `isf`: the release is wrong at 417 and 352, the fix at none (worst 2.7e-14). With one shape up to 1e150 (`hard_arguments` in `crates/check-scirs2-stats/src/fix_distributions.rs`) it is right too; with both above 1e17 it loses digits next to the mean, like the tails.
+
 ## Notes
 
 - Root cause: `isf` is the trait's default (`src/traits.rs`), `ppf(1 - q)`, which rounds q away; and `Beta::ppf` (`src/distributions/beta.rs:265`) bisects on [1e-15, 1 - 1e-15] until the cdf is within 1e-12 of p or the interval is shorter than 1e-12, both absolute. A tail probability below 1e-12 is therefore met by any x far enough out. The comment "then polish with Newton-Raphson" has no code behind it.
@@ -49,4 +57,4 @@ Output:
 - On `beta_isf` 680 of 1,127 points fail; list `BETA_ISF` in `crates/check-scirs2-stats/src/expected.rs`.
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance): seed 9904, 500 points, a, b = 10^U(-1, 5), q normal: 10^U(-307.6, -0.3), 10^U(-20, -0.3) and 1 - 10^U(-15, -0.3): 416 fail, 171 by more than 1% (114 with q < 1/2, the largest 1.6e-12; 57 with q >= 1/2, from 0.997 on). Seed 9903, 300 points with a subnormal q: 184 fail; the other answers round to 1.
 - Gap-map row `scipy.stats.beta.isf`; not listed there as a match, checked because the crate is already in the build.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

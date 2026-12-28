@@ -222,7 +222,7 @@ patches are held and unsent (rule 8).
 - **127:** statrs, discrete distributions: done in two pull requests: the listed findings and the rest of 070, and `try_inverse_cdf` for 069; then the leads `ln_binomial` and `multinomial` (287, 288) the densities at x = 0 (289, question 28), and `ranks` (089, moved here from 128 by the owner)
 - **128:** statrs, hypothesis tests, gamma functions and density estimates: the listed findings (003, 028 to 030, 051, 053 to 055, 241), and in a second pull request the leads of parts 126 and 127, twelve new findings (290 to 301): done. The last statrs part; the whole patch in sum is in `docs/status.md`
 - **129:** scirs2-stats, correlations and tests: done, in two pull requests: the correlations (171 to 174, 177, 178, and the new 302 to 304) and the tests (187 to 195, 205, 221, and the new 305 to 309)
-- **130:** scirs2-stats, the rest
+- **130:** scirs2-stats, the rest: the densities, tails and quantiles are done (165 to 168, 200, 201, 209, 210, 246, and the new 310), in a first pull request; the summaries and density estimates (121, 179, 206 to 208, 222, 223, 239, 240) and the leads of part 129 follow
 - **150:** scirs2-signal, what is left: the Wiener filter and spectral subtraction (258), `reassigned_spectrogram` (259) and `bicoherence` (260), each
   by a published definition that the part names (owner, 2026-12-25: "Add this card"); runs after part 130 and before part 131
 - **131:** the other scirs2 crates

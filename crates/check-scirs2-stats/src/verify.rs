@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
-use scirs2_core::ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use scirs2_core::ndarray::{Array1, Array2, ArrayView1, ArrayView2, ArrayViewMut1};
 use scirs2_stats::contingency::chi2_contingency;
 use scirs2_stats::distributions::multivariate::normal::MultivariateNormal;
 use scirs2_stats::distributions::{Beta, ChiSquare, Gamma, Normal, StudentT};
@@ -187,17 +187,18 @@ fn g_test(table: &ArrayView2<f64>, correction: bool) -> StatsResult<(f64, f64)> 
     r.map(|(statistic, pvalue, _, _)| (statistic, pvalue))
 }
 
-/// The biased skewness on one thread.
+/// The skewness or the kurtosis on one thread, or the sample for another function of it.
+pub(crate) fn of_sample(p: &Point, f: impl Fn(&ArrayView1<f64>) -> StatsResult<f64>) -> Outcome {
+    scalar(f(&ArrayView1::from(p.inputs["x"].as_slice())))
+}
+
+/// The biased skewness.
 fn skewness(p: &Point) -> Outcome {
-    scalar(skew(
-        &ArrayView1::from(p.inputs["x"].as_slice()),
-        true,
-        None,
-    ))
+    of_sample(p, |x| skew(x, true, None))
 }
 
 /// The name of the point's interpolation method, by the datasets' code for it.
-fn quartile_method(p: &Point) -> &'static str {
+pub(crate) fn quartile_method(p: &Point) -> &'static str {
     // A small whole number (the generator's grid).
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let code = p.scalar("method") as usize;
@@ -205,8 +206,7 @@ fn quartile_method(p: &Point) -> &'static str {
 }
 
 fn quartile_range(p: &Point) -> Outcome {
-    let x = ArrayView1::from(p.inputs["x"].as_slice());
-    scalar(iqr(&x, Some(quartile_method(p))))
+    of_sample(p, |x| iqr(x, Some(quartile_method(p))))
 }
 
 /// The variant that selects the quartiles without sorting. Its second and last arguments (outlier
@@ -229,18 +229,22 @@ fn most_frequent(p: &Point) -> Outcome {
 }
 
 /// The first or second raw moment from the distribution's mean and variance.
-fn raw_moment(p: &Point, d: StatsResult<impl Distribution<f64>>) -> Outcome {
-    scalar(d.map(|d| {
+pub(crate) fn raw_moment(p: &Point, moments: StatsResult<(f64, f64)>) -> Outcome {
+    scalar(moments.map(|(mean, variance)| {
         if p.scalar("order") < 1.5 {
-            d.mean()
+            mean
         } else {
-            d.mean() * d.mean() + d.var()
+            mean * mean + variance
         }
     }))
 }
 
+fn moments(d: impl Distribution<f64>) -> (f64, f64) {
+    (d.mean(), d.var())
+}
+
 /// The points of orders 1 and 2: the crate's distributions have no skewness.
-fn two_moments(dataset: &str) -> Dataset {
+pub(crate) fn two_moments(dataset: &str) -> Dataset {
     let mut data = Dataset::load(&workspace_root(), dataset).unwrap_or_else(|e| panic!("{e}"));
     data.points.retain(|p| p.scalar("order") < 2.5);
     data.header.points = data.points.len();
@@ -261,8 +265,8 @@ fn normal_interval(p: &Point) -> Outcome {
     statistic_and_pvalue(limits)
 }
 
-/// The log-density of `repeats` independent copies of the point's block.
-fn mvn_logpdf(p: &Point) -> Outcome {
+/// The point's `x`, mean and covariance matrix, `repeats` independent copies of the point's block.
+pub(crate) fn blocks(p: &Point) -> (Array1<f64>, Array1<f64>, Array2<f64>) {
     // At most 400 (the generator's grid).
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let repeats = p.scalar("repeats") as usize;
@@ -276,6 +280,11 @@ fn mvn_logpdf(p: &Point) -> Outcome {
         }
     });
     let [x, mean] = ["x", "mean"].map(|k| Array1::from(p.inputs[k].repeat(repeats)));
+    (x, mean, cov)
+}
+
+fn mvn_logpdf(p: &Point) -> Outcome {
+    let (x, mean, cov) = blocks(p);
     scalar(MultivariateNormal::new(mean, cov).map(|d| d.logpdf(&x)))
 }
 
@@ -291,6 +300,15 @@ fn column(x: Vec<f64>) -> Array2<f64> {
     Array2::from_shape_vec((x.len(), 1), x).expect("one column")
 }
 
+/// Densities at the points of `gaussian_kde`: `f(sample, bandwidth, places)`.
+pub(crate) fn density_1d(p: &Point, f: impl Fn(&[f64], f64, &[f64]) -> Vec<f64>) -> Outcome {
+    Outcome::Value(vec![f(&repeated(p), p.scalar("h"), &p.inputs["xq"])])
+}
+
+fn from_estimate(x: &[f64], h: f64, places: &[f64]) -> Vec<f64> {
+    KernelDensityEstimate::with_bandwidth(x, h, Kernel::Gaussian).evaluate_batch(places)
+}
+
 fn densities(r: StatsResult<Array1<f64>>) -> Outcome {
     match r {
         Ok(d) => Outcome::Value(vec![d.to_vec()]),
@@ -298,55 +316,57 @@ fn densities(r: StatsResult<Array1<f64>>) -> Outcome {
     }
 }
 
-fn density_1d(p: &Point) -> Outcome {
-    let kde = KernelDensityEstimate::with_bandwidth(&repeated(p), p.scalar("h"), Kernel::Gaussian);
-    Outcome::Value(vec![kde.evaluate_batch(&p.inputs["xq"])])
+/// The same for the estimators of any number of dimensions.
+pub(crate) fn estimator_1d(
+    p: &Point,
+    f: impl Fn(&Array2<f64>, f64, &Array2<f64>) -> StatsResult<Array1<f64>>,
+) -> Outcome {
+    let places = column(p.inputs["xq"].clone());
+    densities(f(&column(repeated(p)), p.scalar("h"), &places))
 }
 
-/// The estimator for any number of dimensions, told to use the bandwidth it is given.
-fn fixed_bandwidth(data: &Array2<f64>, h: f64, places: &Array2<f64>) -> Outcome {
-    let config = KDEConfig {
+/// The configuration that lets the estimator use the bandwidth it is given.
+pub(crate) fn as_given() -> KDEConfig {
+    KDEConfig {
         bandwidth_method: BandwidthMethod::Fixed,
         ..KDEConfig::default()
-    };
-    let mut kde = KernelDensityEstimator::new(KernelType::Gaussian, h, config);
-    densities(
-        kde.fit(&data.view())
-            .and_then(|()| kde.score_samples(&places.view())),
-    )
+    }
 }
 
-fn estimator_1d(p: &Point) -> Outcome {
-    let places = column(p.inputs["xq"].clone());
-    fixed_bandwidth(&column(repeated(p)), p.scalar("h"), &places)
+fn fixed_bandwidth(data: &Array2<f64>, h: f64, places: &Array2<f64>) -> StatsResult<Array1<f64>> {
+    let mut kde = KernelDensityEstimator::new(KernelType::Gaussian, h, as_given());
+    kde.fit(&data.view())?;
+    kde.score_samples(&places.view())
 }
 
-fn one_call_1d(p: &Point) -> Outcome {
-    let (data, places) = (column(repeated(p)), column(p.inputs["xq"].clone()));
-    densities(kernel_density_estimation(
-        &data.view(),
-        &places.view(),
-        Some(KernelType::Gaussian),
-        Some(p.scalar("h")),
-    ))
+fn one_call(data: &Array2<f64>, h: f64, places: &Array2<f64>) -> StatsResult<Array1<f64>> {
+    let kernel = Some(KernelType::Gaussian);
+    kernel_density_estimation(&data.view(), &places.view(), kernel, Some(h))
 }
 
-fn density_2d(p: &Point) -> Outcome {
-    let [x, y, xq, yq] = ["x", "y", "xq", "yq"].map(|k| &p.inputs[k]);
-    match KDE2D::with_bandwidths(x, y, p.scalar("hx"), p.scalar("hy"), Kernel::Gaussian) {
-        Ok(kde) => Outcome::Value(vec![
-            xq.iter()
-                .zip(yq)
-                .map(|(a, b)| kde.evaluate(*a, *b))
-                .collect(),
-        ]),
+/// Densities in the plane: `f([x, y], [hx, hy])` gives the density at a place.
+pub(crate) fn density_2d<D: Fn(f64, f64) -> f64>(
+    p: &Point,
+    f: impl Fn([&[f64]; 2], [f64; 2]) -> StatsResult<D>,
+) -> Outcome {
+    let [x, y, xq, yq] = ["x", "y", "xq", "yq"].map(|k| p.inputs[k].as_slice());
+    match f([x, y], ["hx", "hy"].map(|k| p.scalar(k))) {
+        Ok(d) => Outcome::Value(vec![xq.iter().zip(yq).map(|(a, b)| d(*a, *b)).collect()]),
         Err(e) => Outcome::Error(e.to_string()),
     }
 }
 
+fn in_the_plane(
+    [x, y]: [&[f64]; 2],
+    [hx, hy]: [f64; 2],
+) -> StatsResult<impl Fn(f64, f64) -> f64 + use<>> {
+    let kde = KDE2D::with_bandwidths(x, y, hx, hy, Kernel::Gaussian)?;
+    Ok(move |a, b| kde.evaluate(a, b))
+}
+
 /// The two-dimensional points with one bandwidth, all that the estimator for any number of
 /// dimensions takes.
-fn round_kernels() -> Dataset {
+pub(crate) fn round_kernels() -> Dataset {
     let mut data =
         Dataset::load(&workspace_root(), "gaussian_kde_2d").unwrap_or_else(|e| panic!("{e}"));
     data.points
@@ -361,28 +381,33 @@ fn round_kernels() -> Dataset {
     data
 }
 
-fn estimator_2d(p: &Point) -> Outcome {
+pub(crate) fn estimator_2d(
+    p: &Point,
+    f: impl Fn(&Array2<f64>, f64, &Array2<f64>) -> StatsResult<Array1<f64>>,
+) -> Outcome {
     let [data, places] = [["x", "y"], ["xq", "yq"]].map(|k| {
         let [a, b] = k.map(|k| &p.inputs[k]);
         Array2::from_shape_fn((a.len(), 2), |(i, j)| if j == 0 { a[i] } else { b[i] })
     });
-    fixed_bandwidth(&data, p.scalar("hx"), &places)
+    densities(f(&data, p.scalar("hx"), &places))
 }
 
-/// Pearson's kurtosis with the biased moments, on one thread.
+/// Pearson's kurtosis with the biased moments.
 fn pearson_kurtosis(p: &Point) -> Outcome {
-    let x = ArrayView1::from(p.inputs["x"].as_slice());
-    scalar(kurtosis(&x, false, true, None))
+    of_sample(p, |x| kurtosis(x, false, true, None))
 }
 
 /// The standard scores of `x` repeated `repeats` times with the population
 /// standard deviation (ddof 0): those of the first period, as in the dataset.
-fn standard_scores(p: &Point) -> Outcome {
+pub(crate) fn standard_scores(
+    p: &Point,
+    normalize: impl Fn(&mut ArrayViewMut1<f64>, usize) -> StatsResult<()>,
+) -> Outcome {
     let x = &p.inputs["x"];
     // A whole number of at most 1e5 (the generator's grid).
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let mut z = Array1::from(x.repeat(p.scalar("repeats") as usize));
-    match normalize_inplace(&mut z.view_mut(), 0) {
+    match normalize(&mut z.view_mut(), 0) {
         Ok(()) => Outcome::Value(vec![z.iter().take(x.len()).copied().collect()]),
         Err(e) => Outcome::Error(e.to_string()),
     }
@@ -392,11 +417,29 @@ fn standard_scores(p: &Point) -> Outcome {
 /// `scipy.stats.rv_continuous` with `_cdf`; `ppf` is the trait's default. Counts the
 /// calls of the cdf: the default doubles its bracket until the cdf passes p, with no
 /// limit, so an endless search ends in a panic, which counts as a wrong answer.
-struct User(integrands::UserDistribution, Cell<u32>);
+pub(crate) struct User(integrands::UserDistribution, Cell<u32>);
 
 /// Far above what the search can use: a bracket reaches infinity after 1,021
 /// doublings, and 100 halvings follow.
 const MOST_CALLS: u32 = 10_000;
+
+impl User {
+    /// The point's distribution.
+    pub(crate) fn new(p: &Point) -> User {
+        User::of(p.scalar("kind"), p.scalar("scale"))
+    }
+
+    pub(crate) fn of(kind: f64, scale: f64) -> User {
+        User(integrands::UserDistribution::new(kind, scale), Cell::new(0))
+    }
+
+    /// The distribution, for one more evaluation.
+    pub(crate) fn counted(&self) -> &integrands::UserDistribution {
+        self.1.set(self.1.get() + 1);
+        assert!(self.1.get() <= MOST_CALLS, "the search does not end");
+        &self.0
+    }
+}
 
 impl Distribution<f64> for User {
     fn mean(&self) -> f64 {
@@ -426,17 +469,13 @@ impl ContinuousDistribution<f64> for User {
     }
 
     fn cdf(&self, x: f64) -> f64 {
-        self.1.set(self.1.get() + 1);
-        assert!(self.1.get() <= MOST_CALLS, "the search does not end");
-        self.0.cdf(x)
+        self.counted().cdf(x)
     }
 }
 
 /// `scipy.stats.rv_continuous.ppf(p, scale=scale)`.
 fn user_quantile(p: &Point) -> Outcome {
-    let d = integrands::UserDistribution::new(p.scalar("kind"), p.scalar("scale"));
-    let d = User(d, Cell::new(0));
-    scalar(d.ppf(p.scalar("p")))
+    scalar(User::new(p).ppf(p.scalar("p")))
 }
 
 #[test]
@@ -918,7 +957,10 @@ fn scirs2_stats_matches_reference() {
             expected: &[],
         }
         .run_on(two_moments("norm_moment"), |p| {
-            raw_moment(p, Normal::new(p.scalar("loc"), p.scalar("scale")))
+            raw_moment(
+                p,
+                Normal::new(p.scalar("loc"), p.scalar("scale")).map(moments),
+            )
         }),
         Check {
             function: "scirs2_stats::distributions::StudentT, mean and var",
@@ -931,7 +973,7 @@ fn scirs2_stats_matches_reference() {
         .run_on(two_moments("t_moment"), |p| {
             raw_moment(
                 p,
-                StudentT::new(p.scalar("df"), p.scalar("loc"), p.scalar("scale")),
+                StudentT::new(p.scalar("df"), p.scalar("loc"), p.scalar("scale")).map(moments),
             )
         }),
         Check {
@@ -1138,61 +1180,61 @@ fn scirs2_stats_matches_reference() {
             dataset: "gaussian_kde",
             expected: &[Expected { finding: "239-scirs2-stats-kde-bandwidth-zero", points: expected::KDE_NO_BANDWIDTH, }, Expected { finding: "239-scirs2-stats-kde-bandwidth-zero", points: expected::KDE_LONG, }, ],
         }
-        .run(density_1d),
+        .run(|p| density_1d(p, from_estimate)),
         Check {
             function: "scirs2_stats::kde::KernelDensityEstimate::with_bandwidth",
             dataset: "gaussian_kde_offset",
             expected: &[],
         }
-        .run(density_1d),
+        .run(|p| density_1d(p, from_estimate)),
         Check {
             function: "scirs2_stats::KernelDensityEstimator (fixed bandwidth)",
             dataset: "gaussian_kde",
             expected: &[Expected { finding: "240-scirs2-stats-kernel-density-estimator", points: expected::KDE_ANY_SIZE, }, Expected { finding: "240-scirs2-stats-kernel-density-estimator", points: expected::KDE_ANY_LONG, }, ],
         }
-        .run(estimator_1d),
+        .run(|p| estimator_1d(p, fixed_bandwidth)),
         Check {
             function: "scirs2_stats::KernelDensityEstimator (fixed bandwidth)",
             dataset: "gaussian_kde_offset",
             expected: &[],
         }
-        .run(estimator_1d),
+        .run(|p| estimator_1d(p, fixed_bandwidth)),
         Check {
             function: "scirs2_stats::kernel_density_estimation",
             dataset: "gaussian_kde",
             expected: &[Expected { finding: "240-scirs2-stats-kernel-density-estimator", points: expected::KDE_CALL, }, ],
         }
-        .run(one_call_1d),
+        .run(|p| estimator_1d(p, one_call)),
         Check {
             function: "scirs2_stats::kernel_density_estimation",
             dataset: "gaussian_kde_offset",
             expected: &[Expected { finding: "240-scirs2-stats-kernel-density-estimator", points: expected::KDE_CALL_OFFSET, }, ],
         }
-        .run(one_call_1d),
+        .run(|p| estimator_1d(p, one_call)),
         Check {
             function: "scirs2_stats::kde::KDE2D::with_bandwidths",
             dataset: "gaussian_kde_2d",
             expected: &[],
         }
-        .run(density_2d),
+        .run(|p| density_2d(p, in_the_plane)),
         Check {
             function: "scirs2_stats::KernelDensityEstimator (fixed bandwidth)",
             dataset: "gaussian_kde_2d",
             expected: &[Expected { finding: "240-scirs2-stats-kernel-density-estimator", points: expected::KDE_ANY_2D, }, ],
         }
-        .run_on(round_kernels(), estimator_2d),
+        .run_on(round_kernels(), |p| estimator_2d(p, fixed_bandwidth)),
         Check {
             function: "scirs2_stats::normalize_inplace (ddof 0)",
             dataset: "zscore",
             expected: &[Expected { finding: "223-scirs2-stats-normalize-inplace", points: expected::ZSCORE_SMALL, }, Expected { finding: "223-scirs2-stats-normalize-inplace", points: expected::ZSCORE_LARGE, }, Expected { finding: "223-scirs2-stats-normalize-inplace", points: expected::ZSCORE_LONG, },],
         }
-        .run(standard_scores),
+        .run(|p| standard_scores(p, normalize_inplace)),
         Check {
             function: "scirs2_stats::normalize_inplace (ddof 0)",
             dataset: "zscore_offset",
             expected: &[Expected { finding: "223-scirs2-stats-normalize-inplace", points: expected::ZSCORE_OFFSET, },],
         }
-        .run(standard_scores),
+        .run(|p| standard_scores(p, normalize_inplace)),
         Check {
             function: "scirs2_stats::traits::ContinuousDistribution::ppf (the default)",
             dataset: "rv_continuous_ppf",
@@ -1205,6 +1247,33 @@ fn scirs2_stats_matches_reference() {
             expected: &[],
         }
         .run(|p| Outcome::Value(vec![vec![scirs2_stats::bayesian::smc_model_comparison::logsumexp(&p.inputs["x"])]])),
+        Check {
+            function: "scirs2_stats::distributions::Beta::cdf",
+            dataset: "beta_cdf",
+            expected: &[Expected { finding: "310-scirs2-stats-beta-cdf", points: expected::BETA_CDF }],
+        }
+        .run(|p| {
+            let d = Beta::new(p.scalar("a"), p.scalar("b"), 0.0, 1.0);
+            scalar(d.map(|d| d.cdf(p.scalar("x"))))
+        }),
+        Check {
+            function: "scirs2_stats::distributions::Beta::sf",
+            dataset: "beta_sf",
+            expected: &[Expected { finding: "310-scirs2-stats-beta-cdf", points: expected::BETA_SF }],
+        }
+        .run(|p| {
+            let d = Beta::new(p.scalar("a"), p.scalar("b"), 0.0, 1.0);
+            scalar(d.map(|d| d.sf(p.scalar("x"))))
+        }),
+        Check {
+            function: "scirs2_stats::distributions::Beta::ppf",
+            dataset: "betaincinv",
+            expected: &[Expected { finding: "201-scirs2-stats-beta-isf", points: expected::BETA_PPF }],
+        }
+        .run(|p| {
+            let d = Beta::new(p.scalar("a"), p.scalar("b"), 0.0, 1.0);
+            scalar(d.and_then(|d| d.ppf(p.scalar("p"))))
+        }),
     ];
     finish("scirs2-stats", &results);
 }

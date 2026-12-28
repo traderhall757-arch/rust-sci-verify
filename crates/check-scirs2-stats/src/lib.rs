@@ -5,11 +5,15 @@
 //! `reports/scirs2-stats-fix-<version>.md`.
 
 #[cfg(test)]
+mod clock;
+#[cfg(test)]
 mod expected;
 #[cfg(test)]
 mod fix;
 #[cfg(test)]
 mod fix_correlation;
+#[cfg(test)]
+mod fix_distributions;
 #[cfg(test)]
 mod fix_hypothesis;
 #[cfg(test)]

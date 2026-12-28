@@ -945,7 +945,7 @@ exclude_re = [
   'crates/scirs2-stats-fix/src/correlation\.rs:306:21: replace \+ with \* in kendall_score$',
   # Raises the first parameter further than needed, up to 100 steps: the formula holds there too.
   # reason: equivalent up to the last digits, only slower.
-  'crates/scirs2-stats-fix/src/distributions/student_t\.rs:86:35: replace \|\| with && in upper_tail_at$',
+  'crates/scirs2-stats-fix/src/distributions/student_t\.rs:88:35: replace \|\| with && in upper_tail_at$',
   # Patch 0003 (part 129). As in `common_exponent` above.
   # reason: equivalent, another exact unit.
   'crates/scirs2-stats-fix/src/centered\.rs:236:40: replace - with \+ in center_groups$',
@@ -967,4 +967,16 @@ exclude_re = [
   # Only how far the sum may run: it stops at the first negligible term, long before.
   # reason: equivalent, a longer limit that is not reached.
   'crates/scirs2-stats-fix/src/tests/studentized_range\.rs:78:41: replace \* with / in upper_tail$',
+  # Patch 0004 (part 130). Only the scale of the substitution in the integral: the sum runs outwards from
+  # there until its terms are negligible, and the trapezoidal rule converges for every scale that starts it.
+  # reason: equivalent up to the last digits, only a few more or fewer terms.
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:203:(31: replace \* with [+/]|45: replace \* with \+) in integral$',
+  # Only where Newton's method starts. Its function is concave, so it converges from every start, and the end of
+  # the iteration does not depend on it.
+  # reason: equivalent up to the last digits, only a few more or fewer steps.
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:395:(36: replace / with [%*]|48: replace \* with \+) in lower_quantile$',
+  # reason: equivalent, as for the entry above.
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:398:25: replace >= with < in lower_quantile$',
+  # reason: equivalent, as for the entry above.
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:(401|403):(25: replace - with \+|28: delete -) in lower_quantile$',
 ]

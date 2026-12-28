@@ -37,6 +37,14 @@ Beta(1e0, 1e5).pdf(0) = 9.999999999225316e4
 
 SciPy 1.18.1 and mpmath's second route (finding 164) agree with the first at every row.
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fourth scirs2-stats patch](../fixes/scirs2-stats/0004-Fix-the-beta-chi-square-and-Student-s-t-densities-ta.patch), held, not submitted (rule 8). `pdf` is c D(a, c x) D(b, c y) / D(c, c) with c = a + b, y = 1 - x and D the
+density of the gamma distribution from scirs2-core, in which the large logarithms cancel, corrected for the rounding of c x and c y. Fixed in full: checked as `scirs2_stats_fix::distributions::beta::Beta::pdf`
+([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 1,985 points of `beta_pdf` pass (350 failed), worst 3.6e-14 (tolerance 2e-13).
+
+Off-grid (scratch scan, seed 13022): 500 densities with shapes from 0.01 to 1e5: the release is wrong at 176, the fix at none (worst 1.2e-15).
+
 ## Notes
 
 - Root cause: `src/distributions/beta.rs:573-575` (`ln_beta_fn`) is `ln_gamma(a) + ln_gamma(b) -
@@ -48,4 +56,4 @@ SciPy 1.18.1 and mpmath's second route (finding 164) agree with the first at eve
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance and the repository's error metric): seed 9508, a, b = 10^U(-1, 5), x within 6 standard deviations: 1,032 of 1,500
   fail, none with both shapes below 100 and none by more than 1e-6. Seed 9515, a, b =
   10^U(5, 16), within 5: all 600 fail, 523 by more than 1e-6, worst a factor of 1e51.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

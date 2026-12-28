@@ -22,6 +22,7 @@ use scirs2_stats_fix::tests::chi2_test::{chi2_gof, chi2_independence, chi2_yates
 use scirs2_stats_fix::tests::nonparametric::{mann_whitney, wilcoxon};
 use scirs2_stats_fix::tests::ttest::{ttest_1samp, ttest_ind, ttest_ind_from_stats, ttest_rel};
 
+use crate::fix_distributions;
 use crate::hypothesis::{
     analysis_of_variance, float_table, goodness_of_fit, independence, mann_whitney_test,
     normal_approximation, one_sample, paired, ranks_without_zeros, signed_rank_test, tables,
@@ -577,6 +578,11 @@ fn scirs2_stats_fix_matches_reference() {
         t_tests(),
         rank_tests(),
         group_tests(),
+        fix_distributions::densities(),
+        fix_distributions::tails(),
+        fix_distributions::quantiles(),
+        fix_distributions::moments(),
+        fix_distributions::nearly_singular(),
     ];
     let bounds: Vec<f64> = groups
         .iter()

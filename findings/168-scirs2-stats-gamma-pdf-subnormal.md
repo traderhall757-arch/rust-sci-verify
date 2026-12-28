@@ -36,6 +36,14 @@ line is `Gamma(10).pdf(5e-324) = 0e0`, which is right.
 | (10, 5e-324) | panic | 0 (4.8e-2916 before rounding) | 0 |
 | (1e15, 1e-310) | panic | 0 | 0 |
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fourth scirs2-stats patch](../fixes/scirs2-stats/0004-Fix-the-beta-chi-square-and-Student-s-t-densities-ta.patch), held, not submitted (rule 8). `src/incomplete_gamma.rs` answers for x / shape = 0
+before scirs2-core divides 0 by 0: the density and the lower tail are 0 there, and the upper tail 1. `cdf` and `sf` had the same panic, and so had the chi-square distribution. Fixed in full: checked as `scirs2_stats_fix::distributions::gamma::Gamma::pdf` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 1,162
+points of `gamma_pdf` pass (19 failed), worst 7.3e-14 (tolerance 2e-13). The routine in scirs2-core is unchanged, so its other callers still panic.
+
+Off-grid (scratch scan, seed 13022): 1,000 densities with shapes from 0.001 to 1e4, half of them at x below 1e-280: none is wrong (worst 1.3e-13; release builds are right too).
+
 ## Notes
 
 - Root cause: `scirs2-core/src/numeric/gammainc.rs:988-989` (`ln_gamma_prefix_dd`, used for shapes
@@ -51,4 +59,4 @@ line is `Gamma(10).pdf(5e-324) = 0e0`, which is right.
   every one with shape from 19 and x up to 1.7e-318; 2 more points are off by 2.05e-13, just past
   the tolerance, at densities near 1e-172. Seed 9511, shape = 10^U(-1, 10), x within 8 standard
   deviations: all 1,500 pass.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
