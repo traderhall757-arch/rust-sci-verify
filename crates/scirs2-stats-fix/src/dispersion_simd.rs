@@ -39,6 +39,10 @@ where
     }
 
     let method = Interpolation::named(interpolation)?;
+    // A value that is no number has no place in the order.
+    if x.iter().any(|v| v.is_nan()) {
+        return Ok(F::nan());
+    }
     let n = x.len();
     let data = x.as_slice_mut().expect("Operation failed");
     Ok(quartile_range(n, method, |i| quickselect_simd(data, i)))

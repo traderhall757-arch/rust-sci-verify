@@ -1,0 +1,1824 @@
+From f452fdb728267211d48f7f5156c615f549a2e402 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 18:52:06 +0000
+Subject: [PATCH 7/7] Give every correlation the same values, and NaN beside
+ NaN
+
+The crate has the Pearson correlation in about 12 places. Each has its own formula, which patches 1 to 3 did not reach:
+
+- `pearson_r_simd`, `pearson_r_simd_enhanced`, `corrcoef_simd`, `corrcoef_parallel_enhanced`, `corrcoef_parallel_simd`,
+  `corrcoef_matrix_simd`, `simd_pearson_correlation_matrix`, `correlation_simd_enhanced`, `correlation_ultra_simd`,
+  `correlation_matrix_parallel` and `partial_correlation_simd` return 0 for samples of about 1e100 and an error, or 0
+  in a matrix, for samples of about 1e-9, where the correlation is 0.8.
+- `correlation_simd_enhanced` and `correlation_ultra_simd` also refuse, or get wrong, samples far from 0 (near 1e9).
+- `correlation_matrix_parallel` panics for a matrix of 1,000 rows or more in the usual row-major order.
+
+A sample with a NaN has no order. The rank tests sort it all the same: `spearmanr`, `kendalltau`, `mann_whitney`, `mann_whitney_u`,
+`wilcoxon`, `wilcoxon_signed_rank`, `kruskal_wallis`, `iqr` and `quantile_simd` return a value that depends on
+the place of the NaN (p = 0.87, 0.19 or 0.0006 for the same data), and with more than 20 values the sort can panic.
+
+The Jarque-Bera p-value in `advanced_bootstrap` and `posterior_p_value` in `bayesian_advanced` are 1 - P, which is 0 below
+1e-16. The Anderson-Darling statistic there is infinite with a value 8.3 standard deviations above the mean.
+
+What changes:
+
+- All of these correlations use `coefficient`, `rank_coefficient` or `partial_coefficient` of `src/correlation.rs`, the code of
+  `pearson_r`, `spearman_r` and `partial_corr`.
+- In a matrix, the correlation with a constant column is NaN, not 0. `corrcoef_parallel_enhanced` returns an error, as `corrcoef` does.
+  `corrcoef_parallel_simd` returns an error for a method it does not have, such as "kendall", not a matrix of zeros.
+- The rank tests, `iqr`, `iqr_simd`, `quantile_simd`, `quantiles_simd` and Silverman's bandwidth return NaN for a sample with a NaN.
+- The two p-values and the Anderson-Darling statistic use the upper tails, `sf`.
+- `test_jarque_bera_extremely_skewed_sample_p_value_near_zero` now expects the p-value itself (2.8e-43).
+
+No signature changes. On 320 random pairs of samples all the correlations are within 1e-12 of mpmath's.
+
+Cost, for 1,000 pairs: the Pearson correlations take 0.2 to 0.3 times as long, the matrices 0.3 to 0.9 times, the rank
+correlations and tests 0.7 times, `partial_correlation_simd` 1.2 times.
+---
+ src/advanced_bootstrap.rs            |  18 +-
+ src/advanced_bootstrap_tests.rs      |  25 +-
+ src/bayesian_advanced/diagnostics.rs |   2 +-
+ src/correlation.rs                   | 124 ++++---
+ src/correlation_parallel_enhanced.rs | 162 ++-------
+ src/correlation_simd.rs              |  65 +---
+ src/correlation_simd_enhanced.rs     | 489 +++++----------------------
+ src/dispersion.rs                    |   5 +
+ src/dispersion_simd.rs               |   4 +
+ src/kde.rs                           |   3 +
+ src/nonparametric.rs                 |  44 ++-
+ src/parallel_enhanced_v4.rs          |  66 +---
+ src/parallel_simd_stats.rs           |  29 +-
+ src/quantile_simd.rs                 |  13 +
+ src/simd_enhanced_advanced.rs        |  61 +---
+ src/simd_enhanced_core.rs            | 211 +-----------
+ 16 files changed, 304 insertions(+), 1017 deletions(-)
+
+diff --git a/src/advanced_bootstrap.rs b/src/advanced_bootstrap.rs
+index 7cc007d..e710e6c 100644
+--- a/src/advanced_bootstrap.rs
++++ b/src/advanced_bootstrap.rs
+@@ -1374,7 +1374,7 @@ where
+         // is the skewness and K the excess kurtosis computed above.
+         // Asymptotically chi-square(2)-distributed under the null
+         // hypothesis that the bootstrap distribution is normal, so the
+-        // p-value is the chi-square(2) survival function `1 - cdf(JB)`
++        // p-value is the chi-square(2) survival function
+         // (same "real CDF, not a closed-form-looking but invalid
+         // substitute" pattern as `regression::stat_tests::f_test_p_value`).
+         // A degenerate (zero-variance) bootstrap distribution has no
+@@ -1390,16 +1390,7 @@ where
+         let jarque_bera_p_value = if std > F::zero() {
+             let two = F::from(2.0).expect("Operation failed");
+             match crate::distributions::chi_square::ChiSquare::new(two, F::zero(), F::one()) {
+-                Ok(dist) => {
+-                    let p = F::one() - dist.cdf(jarque_bera);
+-                    if p < F::zero() {
+-                        F::zero()
+-                    } else if p > F::one() {
+-                        F::one()
+-                    } else {
+-                        p
+-                    }
+-                }
++                Ok(dist) => dist.sf(jarque_bera),
+                 Err(_) => F::one(),
+             }
+         } else {
+@@ -1436,9 +1427,10 @@ where
+                         let z_i = (sorted[i] - mean) / std;
+                         let z_rev = (sorted[n - 1 - i] - mean) / std;
+                         let phi_i = clamp(standard_normal.cdf(z_i));
+-                        let phi_rev = clamp(standard_normal.cdf(z_rev));
++                        // 1 - Phi, without the loss of digits of the difference
++                        let upper_rev = clamp(standard_normal.sf(z_rev));
+                         let weight = F::from(2 * (i + 1) - 1).expect("Operation failed");
+-                        sum = sum + weight * (phi_i.ln() + (F::one() - phi_rev).ln());
++                        sum = sum + weight * (phi_i.ln() + upper_rev.ln());
+                     }
+                     -n_f - sum / n_f
+                 }
+diff --git a/src/advanced_bootstrap_tests.rs b/src/advanced_bootstrap_tests.rs
+index 68fbeb9..fc13c76 100644
+--- a/src/advanced_bootstrap_tests.rs
++++ b/src/advanced_bootstrap_tests.rs
+@@ -405,12 +405,7 @@ mod distribution_stats_fix_tests {
+     }
+ 
+     /// Extremely skewed data (19 identical values + 1 huge outlier): the
+-    /// true Jarque-Bera p-value (~2.8e-43) underflows to exactly 0.0 in
+-    /// this crate's `f64` `1 - cdf` computation (the same documented
+-    /// underflow-to-zero behavior as
+-    /// `regression::stat_tests::f_test_p_value` for very small
+-    /// probabilities), so this is asserted as a bound rather than an
+-    /// exact match; the statistics themselves remain exact-matchable.
++    /// Jarque-Bera p-value is far below the spacing of the numbers near 1.
+     #[test]
+     fn test_jarque_bera_extremely_skewed_sample_p_value_near_zero() {
+         let mut data_vec = vec![2.0; 19];
+@@ -421,8 +416,11 @@ mod distribution_stats_fix_tests {
+             .expect("compute_distribution_stats should succeed");
+ 
+         assert_relative_eq!(stats.jarque_bera, 195.97713020833336, max_relative = 1e-6);
+-        assert!(stats.jarque_bera_p_value < 1e-9);
+-        assert!((0.0..=1.0).contains(&stats.jarque_bera_p_value));
++        assert_relative_eq!(
++            stats.jarque_bera_p_value,
++            2.7803974763241076e-43,
++            max_relative = 1e-12
++        );
+         // See the normal-like test above for why `max_relative` is
+         // 1e-4 (the shared `Normal::cdf` erf approximation's precision
+         // floor), not tighter.
+@@ -433,6 +431,17 @@ mod distribution_stats_fix_tests {
+         );
+     }
+ 
++    /// 99 equal values and an outlier 9.95 standard deviations above the mean
++    #[test]
++    fn test_anderson_darling_far_above_the_mean() {
++        let mut data = Array1::from_elem(100, 2.0);
++        data[17] = 100.0;
++        let stats = processor()
++            .compute_distribution_stats(&data)
++            .expect("compute_distribution_stats should succeed");
++        assert_relative_eq!(stats.anderson_darling, 38.2375118778996076, max_relative = 1e-12);
++    }
++
+     /// Degenerate (zero-variance) samples have no shape to test: the
+     /// statistics must be the honest "no evidence against normality"
+     /// values (0 / 1), not NaN/garbage from a division by a zero standard
+diff --git a/src/bayesian_advanced/diagnostics.rs b/src/bayesian_advanced/diagnostics.rs
+index f173700..7a409e2 100644
+--- a/src/bayesian_advanced/diagnostics.rs
++++ b/src/bayesian_advanced/diagnostics.rs
+@@ -368,7 +368,7 @@ pub(crate) fn assemble_advanced_result<F: AdvancedBayesianFloat>(
+     let df = F::from(df_val).expect("fits");
+     let posterior_p_value = ChiSquare::new(df, F::zero(), F::one())
+         .ok()
+-        .map(|chi2| F::one() - chi2.cdf(chi2_stat))
++        .map(|chi2| chi2.sf(chi2_stat))
+         .unwrap_or_else(|| F::from(0.5).expect("fits"));
+     let ppl = ppl_g + ppl_p;
+ 
+diff --git a/src/correlation.rs b/src/correlation.rs
+index 1beddff..52dafc2 100644
+--- a/src/correlation.rs
++++ b/src/correlation.rs
+@@ -70,9 +70,7 @@ where
+         return Err(ErrorMessages::length_mismatch("x", x.len(), "y", y.len()));
+     }
+ 
+-    let [x, y] = [x, y].map(|v| v.iter().map(|&v| to_f64(v)).collect::<Vec<f64>>());
+-    let corr = pearson_coefficient(&x, &y)?;
+-    Ok(F::from(corr).unwrap_or_else(F::nan))
++    coefficient(x, y)
+ }
+ 
+ /// Pearson's coefficient of two samples of the same length, at least 1.
+@@ -109,6 +107,50 @@ fn pearson_coefficient(x: &[f64], y: &[f64]) -> StatsResult<f64> {
+     }
+ }
+ 
++/// Pearson's correlation of two samples of the same length, for the functions that are named after the way they once
++/// computed it. An error if it is undefined because a sample is constant.
++pub(crate) fn coefficient<F, D1, D2>(
++    x: &ArrayBase<D1, Ix1>,
++    y: &ArrayBase<D2, Ix1>,
++) -> StatsResult<F>
++where
++    F: Float,
++    D1: Data<Elem = F>,
++    D2: Data<Elem = F>,
++{
++    let x: Vec<f64> = x.iter().map(|&v| to_f64(v)).collect();
++    let y: Vec<f64> = y.iter().map(|&v| to_f64(v)).collect();
++    let corr = pearson_coefficient(&x, &y)?;
++    Ok(F::from(corr).unwrap_or_else(F::nan))
++}
++
++/// Spearman's correlation, likewise.
++pub(crate) fn rank_coefficient<F, D>(x: &ArrayBase<D, Ix1>, y: &ArrayBase<D, Ix1>) -> StatsResult<F>
++where
++    F: Float,
++    D: Data<Elem = F>,
++{
++    let [x_ranks, y_ranks] = ranks_of_both(x, y)?;
++    let corr = pearson_coefficient(&x_ranks, &y_ranks)?;
++    Ok(F::from(corr).unwrap_or_else(F::nan))
++}
++
++/// The partial correlation of `x` and `y` given the columns of `z`, likewise.
++pub(crate) fn partial_coefficient<F, D1, D2>(
++    x: &ArrayBase<D1, Ix1>,
++    y: &ArrayBase<D1, Ix1>,
++    z: &ArrayBase<D2, Ix2>,
++) -> StatsResult<F>
++where
++    F: Float,
++    D1: Data<Elem = F>,
++    D2: Data<Elem = F>,
++{
++    let (x_resid, y_resid) = partial_residuals(x, y, z)?;
++    let corr = pearson_coefficient(&x_resid, &y_resid)?;
++    Ok(F::from(corr).unwrap_or_else(F::nan))
++}
++
+ fn is_constant(v: &[f64]) -> bool {
+     v.iter().all(|a| *a == v[0])
+ }
+@@ -190,14 +232,11 @@ where
+     D: Data<Elem = F>,
+     Ix1: Dimension,
+ {
+-    let [x_ranks, y_ranks] = ranks_of_both(x, y)?;
+-
+-    // Calculate Pearson correlation of the ranks
+-    let corr = pearson_coefficient(&x_ranks, &y_ranks)?;
+-    Ok(F::from(corr).unwrap_or_else(F::nan))
++    rank_coefficient(x, y)
+ }
+ 
+-/// The ranks of the values in each sample, equal values sharing their average rank.
++/// The ranks of the values in each sample, equal values sharing their average rank. A value that is no number has no
++/// rank, and the others none beside it: they are all NaN.
+ fn ranks_of_both<F, D>(x: &ArrayBase<D, Ix1>, y: &ArrayBase<D, Ix1>) -> StatsResult<[Vec<f64>; 2]>
+ where
+     F: Float,
+@@ -216,44 +255,30 @@ where
+         return Err(ErrorMessages::length_mismatch("x", x.len(), "y", y.len()));
+     }
+ 
+-    // Create vectors of (value, original index) pairs for ranking
+-    let mut x_idx = vec![];
+-    let mut y_idx = vec![];
+-
+-    for (i, (&x_val, &y_val)) in x.iter().zip(y.iter()).enumerate() {
+-        x_idx.push((x_val, i));
+-        y_idx.push((y_val, i));
+-    }
+-
+-    // Sort by value
+-    x_idx.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+-    y_idx.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+-
+-    // Calculate ranks, handling ties
+-    let mut x_ranks = vec![0.0; x.len()];
+-    let mut y_ranks = vec![0.0; y.len()];
+-
+-    assign_ranks(&x_idx, &mut x_ranks)?;
+-    assign_ranks(&y_idx, &mut y_ranks)?;
+-
+-    Ok([x_ranks, y_ranks])
++    Ok([doubled_ranks(x), doubled_ranks(y)])
+ }
+ 
+-/// Helper function to assign ranks to sorted data
+-#[allow(dead_code)]
+-fn assign_ranks<F: Float>(sorteddata: &[(F, usize)], ranks: &mut [f64]) -> StatsResult<()> {
++/// Twice the average rank of every value less 1: a correlation does not depend on the unit and the origin of the ranks.
++fn doubled_ranks<F, D>(v: &ArrayBase<D, Ix1>) -> Vec<f64>
++where
++    F: Float,
++    D: Data<Elem = F>,
++{
++    let mut ranks = vec![f64::NAN; v.len()];
++    // Not sorted: that panics for more than 20 values.
++    if v.iter().any(|a| a.is_nan()) {
++        return ranks;
++    }
++    let mut sorted: Vec<(F, usize)> = v.iter().enumerate().map(|(i, &a)| (a, i)).collect();
++    sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+     let mut before = 0;
+-    for group in sorteddata.chunk_by(|a, b| a.0 == b.0) {
+-        // Twice the average rank of the tied values, less 1: a correlation does not depend on
+-        // the unit and the origin of the ranks.
+-        let position = (2 * before + group.len()) as f64;
+-        for &(_, original_idx) in group {
+-            ranks[original_idx] = position;
++    for group in sorted.chunk_by(|a, b| a.0 == b.0) {
++        for &(_, index) in group {
++            ranks[index] = (2 * before + group.len()) as f64;
+         }
+         before += group.len();
+     }
+-
+-    Ok(())
++    ranks
+ }
+ 
+ /// Compute the Kendall tau correlation coefficient between two arrays.
+@@ -367,6 +392,15 @@ where
+         )));
+     }
+ 
++    // A value that is no number is in no order with the others, and cannot be sorted.
++    if x.iter().chain(y.iter()).any(|v| v.is_nan()) {
++        return Ok(KendallScore {
++            tau: f64::NAN,
++            difference: f64::NAN,
++            ties: [Vec::new(), Vec::new()],
++        });
++    }
++
+     let ties = [tie_groups(x), tie_groups(y)];
+     let difference = difference as f64;
+     let tau = if method == "b" {
+@@ -449,11 +483,7 @@ where
+     Ix1: Dimension,
+     Ix2: Dimension,
+ {
+-    let (x_resid, y_resid) = partial_residuals(x, y, z)?;
+-
+-    // The correlation between the residuals
+-    let corr = pearson_coefficient(&x_resid, &y_resid)?;
+-    Ok(F::from(corr).unwrap_or_else(F::nan))
++    partial_coefficient(x, y, z)
+ }
+ 
+ /// What the control variables, and a constant, leave of `x` and of `y`.
+@@ -463,7 +493,7 @@ fn partial_residuals<F, D1, D2>(
+     z: &ArrayBase<D2, Ix2>,
+ ) -> StatsResult<(Vec<f64>, Vec<f64>)>
+ where
+-    F: Float + std::fmt::Debug + NumCast + std::iter::Sum<F> + 'static,
++    F: Float,
+     D1: Data<Elem = F>,
+     D2: Data<Elem = F>,
+ {
+diff --git a/src/correlation_parallel_enhanced.rs b/src/correlation_parallel_enhanced.rs
+index 7021470..83c6226 100644
+--- a/src/correlation_parallel_enhanced.rs
++++ b/src/correlation_parallel_enhanced.rs
+@@ -3,14 +3,12 @@
+ //! This module provides SIMD and parallel-accelerated implementations of correlation
+ //! operations using scirs2-core's unified optimization framework.
+ 
++use crate::correlation::coefficient;
+ use crate::error::{StatsError, StatsResult};
+ use crate::{kendall_tau, pearson_r, spearman_r};
+ use scirs2_core::ndarray::{s, Array1, Array2, ArrayBase, ArrayView1, ArrayView2, Data, Ix1, Ix2};
+ use scirs2_core::numeric::{Float, NumCast, One, Zero};
+-use scirs2_core::{
+-    simd_ops::{AutoOptimizer, SimdUnifiedOps},
+-    validation::*,
+-};
++use scirs2_core::{simd_ops::SimdUnifiedOps, validation::*};
+ use std::sync::{Arc, Mutex};
+ 
+ /// Parallel configuration for correlation computations
+@@ -127,6 +125,17 @@ where
+         }
+     }
+ 
++    let correlation = |i: usize, j: usize| {
++        let var_i = data.column(i);
++        let var_j = data.column(j);
++        match method {
++            "pearson" if config.use_simd => pearson_r_simd_enhanced(&var_i, &var_j),
++            "pearson" => pearson_r(&var_i, &var_j),
++            "spearman" => spearman_r(&var_i, &var_j),
++            _ => kendall_tau(&var_i, &var_j, "b"),
++        }
++    };
++
+     // Decide whether to use parallel processing
+     let use_parallel = n_vars >= config.min_parallelsize;
+ 
+@@ -136,77 +145,21 @@ where
+             .chunksize
+             .unwrap_or(std::cmp::max(1, pairs.len() / 4));
+ 
+-        // Process pairs in parallel and collect results
+-        let results = Arc::new(Mutex::new(Vec::new()));
+-
+-        pairs.chunks(chunksize).for_each(|chunk| {
+-            let mut local_results = Vec::new();
+-
+-            for &(i, j) in chunk {
+-                let var_i = data.slice(s![.., i]);
+-                let var_j = data.slice(s![.., j]);
+-
+-                let corr = match method {
+-                    "pearson" => {
+-                        if config.use_simd {
+-                            match pearson_r_simd_enhanced(&var_i, &var_j) {
+-                                Ok(val) => val,
+-                                Err(_) => continue,
+-                            }
+-                        } else {
+-                            match pearson_r(&var_i, &var_j) {
+-                                Ok(val) => val,
+-                                Err(_) => continue,
+-                            }
+-                        }
+-                    }
+-                    "spearman" => match spearman_r(&var_i, &var_j) {
+-                        Ok(val) => val,
+-                        Err(_) => continue,
+-                    },
+-                    "kendall" => match kendall_tau(&var_i, &var_j, "b") {
+-                        Ok(val) => val,
+-                        Err(_) => continue,
+-                    },
+-                    _ => unreachable!(),
+-                };
+-
+-                local_results.push((i, j, corr));
+-            }
+-
+-            let mut global_results = results.lock().expect("Operation failed");
+-            global_results.extend(local_results);
+-        });
+-
+-        let all_results = Arc::try_unwrap(results)
+-            .expect("Operation failed")
+-            .into_inner()
+-            .expect("Operation failed");
++        // Process the pairs in parts, and stop at the first correlation that is undefined
++        let parts: Vec<Vec<F>> = pairs
++            .chunks(chunksize)
++            .map(|chunk| chunk.iter().map(|&(i, j)| correlation(i, j)).collect())
++            .collect::<StatsResult<_>>()?;
+ 
+         // Write results back to matrix
+-        for (i, j, corr) in all_results {
++        for (&(i, j), corr) in pairs.iter().zip(parts.into_iter().flatten()) {
+             corr_mat[[i, j]] = corr;
+             corr_mat[[j, i]] = corr; // Symmetric
+         }
+     } else {
+         // Sequential processing for smaller matrices
+         for (i, j) in pairs {
+-            let var_i = data.slice(s![.., i]);
+-            let var_j = data.slice(s![.., j]);
+-
+-            let corr = match method {
+-                "pearson" => {
+-                    if config.use_simd {
+-                        pearson_r_simd_enhanced(&var_i, &var_j)?
+-                    } else {
+-                        pearson_r(&var_i, &var_j)?
+-                    }
+-                }
+-                "spearman" => spearman_r(&var_i, &var_j)?,
+-                "kendall" => kendall_tau(&var_i, &var_j, "b")?,
+-                _ => unreachable!(),
+-            };
+-
++            let corr = correlation(i, j)?;
+             corr_mat[[i, j]] = corr;
+             corr_mat[[j, i]] = corr; // Symmetric
+         }
+@@ -238,80 +191,7 @@ where
+         ));
+     }
+ 
+-    let n = x.len();
+-    let n_f = F::from(n).expect("Failed to convert to float");
+-    let optimizer = AutoOptimizer::new();
+-
+-    // Use SIMD for mean calculations if beneficial
+-    let (mean_x, mean_y) = if optimizer.should_use_simd(n) {
+-        let sum_x = F::simd_sum(&x.view());
+-        let sum_y = F::simd_sum(&y.view());
+-        (sum_x / n_f, sum_y / n_f)
+-    } else {
+-        let mean_x = x.iter().fold(F::zero(), |acc, &val| acc + val) / n_f;
+-        let mean_y = y.iter().fold(F::zero(), |acc, &val| acc + val) / n_f;
+-        (mean_x, mean_y)
+-    };
+-
+-    // SIMD-optimized correlation calculation
+-    let (sum_xy, sum_x2, sum_y2) = if optimizer.should_use_simd(n) {
+-        // Create arrays with means for SIMD subtraction
+-        let mean_x_array = Array1::from_elem(n, mean_x);
+-        let mean_y_array = Array1::from_elem(n, mean_y);
+-
+-        // Compute deviations
+-        let x_dev = F::simd_sub(&x.view(), &mean_x_array.view());
+-        let y_dev = F::simd_sub(&y.view(), &mean_y_array.view());
+-
+-        // Compute products and squares
+-        let xy_prod = F::simd_mul(&x_dev.view(), &y_dev.view());
+-        let x_sq = F::simd_mul(&x_dev.view(), &x_dev.view());
+-        let y_sq = F::simd_mul(&y_dev.view(), &y_dev.view());
+-
+-        // Sum the results
+-        let sum_xy = F::simd_sum(&xy_prod.view());
+-        let sum_x2 = F::simd_sum(&x_sq.view());
+-        let sum_y2 = F::simd_sum(&y_sq.view());
+-
+-        (sum_xy, sum_x2, sum_y2)
+-    } else {
+-        // Scalar fallback
+-        let mut sum_xy = F::zero();
+-        let mut sum_x2 = F::zero();
+-        let mut sum_y2 = F::zero();
+-
+-        for i in 0..n {
+-            let x_dev = x[i] - mean_x;
+-            let y_dev = y[i] - mean_y;
+-
+-            sum_xy = sum_xy + x_dev * y_dev;
+-            sum_x2 = sum_x2 + x_dev * x_dev;
+-            sum_y2 = sum_y2 + y_dev * y_dev;
+-        }
+-
+-        (sum_xy, sum_x2, sum_y2)
+-    };
+-
+-    // Check for zero variances
+-    if sum_x2 <= F::epsilon() || sum_y2 <= F::epsilon() {
+-        return Err(StatsError::InvalidArgument(
+-            "Cannot compute correlation when one or both variables have zero variance".to_string(),
+-        ));
+-    }
+-
+-    // Calculate correlation coefficient
+-    let corr = sum_xy / (sum_x2 * sum_y2).sqrt();
+-
+-    // Clamp to valid range [-1, 1]
+-    let corr = if corr > F::one() {
+-        F::one()
+-    } else if corr < -F::one() {
+-        -F::one()
+-    } else {
+-        corr
+-    };
+-
+-    Ok(corr)
++    coefficient(x, y)
+ }
+ 
+ /// Parallel batch correlation computation
+diff --git a/src/correlation_simd.rs b/src/correlation_simd.rs
+index 709fedf..ee7f8d7 100644
+--- a/src/correlation_simd.rs
++++ b/src/correlation_simd.rs
+@@ -3,6 +3,7 @@
+ //! This module provides SIMD-accelerated implementations of correlation
+ //! functions using scirs2-core's unified SIMD operations.
+ 
++use crate::correlation::coefficient;
+ use crate::descriptive_simd::mean_simd;
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{ArrayBase, Data, Ix1};
+@@ -52,69 +53,7 @@ where
+         return Err(StatsError::invalid_argument("Arrays cannot be empty"));
+     }
+ 
+-    let n = x.len();
+-    let optimizer = AutoOptimizer::new();
+-
+-    // Calculate means using SIMD
+-    let mean_x = mean_simd(x)?;
+-    let mean_y = mean_simd(y)?;
+-
+-    if optimizer.should_use_simd(n) {
+-        // SIMD path
+-        // Create arrays filled with means for subtraction
+-        let mean_x_array = scirs2_core::ndarray::Array1::from_elem(n, mean_x);
+-        let mean_y_array = scirs2_core::ndarray::Array1::from_elem(n, mean_y);
+-
+-        // Compute deviations: x - mean_x and y - mean_y
+-        let x_dev = F::simd_sub(&x.view(), &mean_x_array.view());
+-        let y_dev = F::simd_sub(&y.view(), &mean_y_array.view());
+-
+-        // Compute products and squares
+-        let xy_dev = F::simd_mul(&x_dev.view(), &y_dev.view());
+-        let x_dev_sq = F::simd_mul(&x_dev.view(), &x_dev.view());
+-        let y_dev_sq = F::simd_mul(&y_dev.view(), &y_dev.view());
+-
+-        // Sum all components
+-        let sum_xy = F::simd_sum(&xy_dev.view());
+-        let sum_x2 = F::simd_sum(&x_dev_sq.view());
+-        let sum_y2 = F::simd_sum(&y_dev_sq.view());
+-
+-        // Check for zero variances
+-        if sum_x2 <= F::epsilon() || sum_y2 <= F::epsilon() {
+-            return Err(StatsError::invalid_argument(
+-                "Cannot compute correlation when one or both variables have zero variance",
+-            ));
+-        }
+-
+-        // Calculate correlation coefficient
+-        let corr = sum_xy / (sum_x2 * sum_y2).sqrt();
+-
+-        // Clamp to [-1, 1] range
+-        Ok(corr.max(-F::one()).min(F::one()))
+-    } else {
+-        // Scalar fallback for small arrays
+-        let mut sum_xy = F::zero();
+-        let mut sum_x2 = F::zero();
+-        let mut sum_y2 = F::zero();
+-
+-        for i in 0..n {
+-            let x_dev = x[i] - mean_x;
+-            let y_dev = y[i] - mean_y;
+-
+-            sum_xy = sum_xy + x_dev * y_dev;
+-            sum_x2 = sum_x2 + x_dev * x_dev;
+-            sum_y2 = sum_y2 + y_dev * y_dev;
+-        }
+-
+-        if sum_x2 <= F::epsilon() || sum_y2 <= F::epsilon() {
+-            return Err(StatsError::invalid_argument(
+-                "Cannot compute correlation when one or both variables have zero variance",
+-            ));
+-        }
+-
+-        let corr = sum_xy / (sum_x2 * sum_y2).sqrt();
+-        Ok(corr.max(-F::one()).min(F::one()))
+-    }
++    coefficient(x, y)
+ }
+ 
+ /// Compute correlation matrix using SIMD operations
+diff --git a/src/correlation_simd_enhanced.rs b/src/correlation_simd_enhanced.rs
+index affd77e..0b41174 100644
+--- a/src/correlation_simd_enhanced.rs
++++ b/src/correlation_simd_enhanced.rs
+@@ -3,6 +3,7 @@
+ //! This module provides comprehensive SIMD-accelerated implementations of
+ //! correlation and covariance computations with improved performance.
+ 
++use crate::correlation::{coefficient, partial_coefficient, rank_coefficient};
+ use crate::descriptive_simd::mean_simd;
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{s, Array1, Array2, ArrayBase, ArrayView1, ArrayView2, Data, Ix1, Ix2};
+@@ -145,102 +146,7 @@ where
+         return Err(StatsError::invalid_argument("Arrays cannot be empty"));
+     }
+ 
+-    let n = x.len();
+-
+-    // Convert to ranks
+-    let rank_x = compute_ranks(x);
+-    let rank_y = compute_ranks(y);
+-
+-    // Use Pearson correlation on ranks
+-    let mean_rx = mean_simd(&rank_x.view())?;
+-    let mean_ry = mean_simd(&rank_y.view())?;
+-
+-    let optimizer = AutoOptimizer::new();
+-
+-    if optimizer.should_use_simd(n) {
+-        // SIMD path
+-        let mean_rx_array = Array1::from_elem(n, mean_rx);
+-        let mean_ry_array = Array1::from_elem(n, mean_ry);
+-
+-        let rx_dev = F::simd_sub(&rank_x.view(), &mean_rx_array.view());
+-        let ry_dev = F::simd_sub(&rank_y.view(), &mean_ry_array.view());
+-
+-        let xy_dev = F::simd_mul(&rx_dev.view(), &ry_dev.view());
+-        let rx_dev_sq = F::simd_mul(&rx_dev.view(), &rx_dev.view());
+-        let ry_dev_sq = F::simd_mul(&ry_dev.view(), &ry_dev.view());
+-
+-        let sum_xy = F::simd_sum(&xy_dev.view());
+-        let sum_rx2 = F::simd_sum(&rx_dev_sq.view());
+-        let sum_ry2 = F::simd_sum(&ry_dev_sq.view());
+-
+-        if sum_rx2 <= F::epsilon() || sum_ry2 <= F::epsilon() {
+-            return Err(StatsError::invalid_argument(
+-                "Cannot compute correlation when one or both variables have zero variance",
+-            ));
+-        }
+-
+-        let corr = sum_xy / (sum_rx2 * sum_ry2).sqrt();
+-        Ok(corr.max(-F::one()).min(F::one()))
+-    } else {
+-        // Scalar fallback
+-        let mut sum_xy = F::zero();
+-        let mut sum_rx2 = F::zero();
+-        let mut sum_ry2 = F::zero();
+-
+-        for i in 0..n {
+-            let rx_dev = rank_x[i] - mean_rx;
+-            let ry_dev = rank_y[i] - mean_ry;
+-
+-            sum_xy = sum_xy + rx_dev * ry_dev;
+-            sum_rx2 = sum_rx2 + rx_dev * rx_dev;
+-            sum_ry2 = sum_ry2 + ry_dev * ry_dev;
+-        }
+-
+-        if sum_rx2 <= F::epsilon() || sum_ry2 <= F::epsilon() {
+-            return Err(StatsError::invalid_argument(
+-                "Cannot compute correlation when one or both variables have zero variance",
+-            ));
+-        }
+-
+-        let corr = sum_xy / (sum_rx2 * sum_ry2).sqrt();
+-        Ok(corr.max(-F::one()).min(F::one()))
+-    }
+-}
+-
+-/// Helper function to compute ranks
+-fn compute_ranks<F, D>(data: &ArrayBase<D, Ix1>) -> Array1<F>
+-where
+-    F: Float + NumCast,
+-    D: Data<Elem = F>,
+-{
+-    let n = data.len();
+-    let mut indexed: Vec<(usize, F)> = data.iter().copied().enumerate().collect();
+-
+-    // Sort by value
+-    indexed.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+-
+-    // Assign ranks (average rank for ties)
+-    let mut ranks = Array1::zeros(n);
+-    let mut i = 0;
+-    while i < n {
+-        let mut j = i;
+-        // Find the end of tied values
+-        while j < n && (indexed[j].1 - indexed[i].1).abs() < F::epsilon() {
+-            j += 1;
+-        }
+-
+-        // Compute average rank for tied values
+-        let avg_rank = F::from((i + j + 1) as f64 / 2.0).unwrap_or_else(|| F::zero());
+-
+-        // Assign average rank to all tied values
+-        for k in i..j {
+-            ranks[indexed[k].0] = avg_rank;
+-        }
+-
+-        i = j;
+-    }
+-
+-    ranks
++    rank_coefficient(x, y)
+ }
+ 
+ /// Compute partial correlation using SIMD operations
+@@ -270,147 +176,7 @@ where
+         ));
+     }
+ 
+-    // Use the formula: partial_corr(x,y|z) = (corr(x,y) - corr(x,z)*corr(y,z)) / sqrt((1-corr(x,z)^2)*(1-corr(y,z)^2))
+-    // For simplicity, we'll compute residuals after regressing x and y on z
+-
+-    // This is a simplified implementation - full implementation would use
+-    // regression to compute residuals
+-    use crate::correlation_simd::pearson_r_simd;
+-
+-    // For single controlling variable
+-    if z.ncols() == 1 {
+-        let z_col = z.column(0);
+-        let rxy = pearson_r_simd(x, y)?;
+-        let rxz = pearson_r_simd(x, &z_col)?;
+-        let ryz = pearson_r_simd(y, &z_col)?;
+-
+-        let numerator = rxy - rxz * ryz;
+-        let denominator = ((F::one() - rxz * rxz) * (F::one() - ryz * ryz)).sqrt();
+-
+-        if denominator <= F::epsilon() {
+-            return Err(StatsError::invalid_argument(
+-                "Cannot compute partial correlation - controlling variable perfectly predicts x or y",
+-            ));
+-        }
+-
+-        Ok(numerator / denominator)
+-    } else {
+-        // For multiple controlling variables, compute partial correlation by regressing
+-        // both x and y on the full Z matrix (Z has ncols > 1) and taking the Pearson
+-        // correlation of the residuals.
+-        //
+-        // OLS residuals: e = v - Z (Z'Z)^{-1} Z' v for v ∈ {x, y}
+-        // We solve (Z'Z) β = Z'v via Cholesky decomposition.
+-        let q = z.ncols();
+-        let n = x.len();
+-
+-        // Build Z'Z  (q × q)
+-        let mut ztg = vec![F::zero(); q * q];
+-        for j in 0..q {
+-            for k in j..q {
+-                let mut dot = F::zero();
+-                for i in 0..n {
+-                    dot = dot + z[[i, j]] * z[[i, k]];
+-                }
+-                ztg[j * q + k] = dot;
+-                ztg[k * q + j] = dot; // symmetric
+-            }
+-        }
+-
+-        // Build Z'x  and  Z'y  (length q)
+-        let mut ztx = vec![F::zero(); q];
+-        let mut zty = vec![F::zero(); q];
+-        for j in 0..q {
+-            let mut dx = F::zero();
+-            let mut dy = F::zero();
+-            for i in 0..n {
+-                dx = dx + z[[i, j]] * x[i];
+-                dy = dy + z[[i, j]] * y[i];
+-            }
+-            ztx[j] = dx;
+-            zty[j] = dy;
+-        }
+-
+-        // Cholesky decompose Z'Z  with a small jitter for numerical stability.
+-        let jitter = F::from(1e-12).unwrap_or(F::zero());
+-        let mut l = vec![F::zero(); q * q];
+-        for i in 0..q {
+-            ztg[i * q + i] = ztg[i * q + i] + jitter;
+-        }
+-        for i in 0..q {
+-            for j in 0..=i {
+-                let mut s = ztg[i * q + j];
+-                for k in 0..j {
+-                    s = s - l[i * q + k] * l[j * q + k];
+-                }
+-                if i == j {
+-                    if s <= F::zero() {
+-                        return Err(StatsError::invalid_argument(
+-                            "Z'Z is not positive definite — controlling variables are collinear",
+-                        ));
+-                    }
+-                    l[i * q + j] = s.sqrt();
+-                } else {
+-                    let diag = l[j * q + j];
+-                    l[i * q + j] = s / diag;
+-                }
+-            }
+-        }
+-
+-        // Solve L b = rhs (forward substitution) then L' x = b (backward substitution)
+-        let chol_solve = |rhs: &[F]| -> Vec<F> {
+-            // Forward: L y = rhs
+-            let mut y = vec![F::zero(); q];
+-            for i in 0..q {
+-                let mut s = rhs[i];
+-                for j in 0..i {
+-                    s = s - l[i * q + j] * y[j];
+-                }
+-                let diag = l[i * q + i];
+-                y[i] = if diag > F::zero() {
+-                    s / diag
+-                } else {
+-                    F::zero()
+-                };
+-            }
+-            // Backward: L' x = y
+-            let mut x_out = vec![F::zero(); q];
+-            for i in (0..q).rev() {
+-                let mut s = y[i];
+-                for k in (i + 1)..q {
+-                    s = s - l[k * q + i] * x_out[k];
+-                }
+-                let diag = l[i * q + i];
+-                x_out[i] = if diag > F::zero() {
+-                    s / diag
+-                } else {
+-                    F::zero()
+-                };
+-            }
+-            x_out
+-        };
+-
+-        let beta_x = chol_solve(&ztx);
+-        let beta_y = chol_solve(&zty);
+-
+-        // Compute residuals: e_x[i] = x[i] - Z[i,:] β_x
+-        let mut res_x = Array1::<F>::zeros(n);
+-        let mut res_y = Array1::<F>::zeros(n);
+-        for i in 0..n {
+-            let mut fitted_x = F::zero();
+-            let mut fitted_y = F::zero();
+-            for j in 0..q {
+-                fitted_x = fitted_x + z[[i, j]] * beta_x[j];
+-                fitted_y = fitted_y + z[[i, j]] * beta_y[j];
+-            }
+-            res_x[i] = x[i] - fitted_x;
+-            res_y[i] = y[i] - fitted_y;
+-        }
+-
+-        // Partial correlation = Pearson(res_x, res_y)
+-        use crate::correlation_simd::pearson_r_simd;
+-        pearson_r_simd(&res_x.view(), &res_y.view())
+-    }
++    partial_coefficient(x, y, z)
+ }
+ 
+ /// Compute rolling correlation using SIMD operations
+@@ -480,10 +246,8 @@ where
+ ///
+ /// # Algorithm
+ ///
+-/// 1. Compute per-column means in parallel.
+-/// 2. For every off-diagonal `(i, j)` pair compute the Pearson r using SIMD
+-///    dot-products on the mean-centred columns.
+-/// 3. Assemble the symmetric result matrix.
++/// 1. For every off-diagonal `(i, j)` pair compute the Pearson r.
++/// 2. Assemble the symmetric result matrix.
+ ///
+ /// # Arguments
+ ///
+@@ -528,90 +292,20 @@ pub fn simd_pearson_correlation_matrix(data: &ArrayView2<f64>) -> StatsResult<Ar
+ 
+     use scirs2_core::parallel_ops::*;
+ 
+-    // ── Step 1: per-column means ──────────────────────────────────────────────
+-    let optimizer = AutoOptimizer::new();
+-    let means: Vec<f64> = (0..n_vars)
+-        .map(|j| {
+-            let col = data.column(j);
+-            if optimizer.should_use_simd(n_obs) {
+-                let arr = col.to_owned();
+-                F64::simd_sum(&arr.view()) / n_obs as f64
+-            } else {
+-                col.iter().sum::<f64>() / n_obs as f64
+-            }
+-        })
+-        .collect();
+-
+-    // ── Step 2: per-column std-dev (population, no Bessel correction) ─────────
+-    let stds: Vec<f64> = (0..n_vars)
+-        .map(|j| {
+-            let col = data.column(j);
+-            let m = means[j];
+-            let var: f64 = if optimizer.should_use_simd(n_obs) {
+-                let arr = col.to_owned();
+-                let mean_arr = Array1::from_elem(n_obs, m);
+-                let dev = F64::simd_sub(&arr.view(), &mean_arr.view());
+-                let sq = F64::simd_mul(&dev.view(), &dev.view());
+-                F64::simd_sum(&sq.view()) / n_obs as f64
+-            } else {
+-                col.iter().map(|&x| (x - m).powi(2)).sum::<f64>() / n_obs as f64
+-            };
+-            var.sqrt()
+-        })
+-        .collect();
+-
+-    // Validate — no zero-variance columns.
+-    for (j, &sd) in stds.iter().enumerate() {
+-        if sd <= f64::EPSILON {
+-            return Err(StatsError::invalid_argument(&format!(
+-                "Variable {j} has zero variance; Pearson r is undefined"
+-            )));
+-        }
+-    }
+-
+-    // ── Step 3: build upper-triangle pair list ────────────────────────────────
++    // ── Step 1: build upper-triangle pair list ────────────────────────────────
+     let pairs: Vec<(usize, usize)> = (0..n_vars)
+         .flat_map(|i| ((i + 1)..n_vars).map(move |j| (i, j)))
+         .collect();
+ 
+-    // ── Step 4: parallel computation of each (i, j) correlation ──────────────
+-    type SIMDf64 = f64; // alias to satisfy the closure type inference below
++    // ── Step 2: parallel computation of each (i, j) correlation ──────────────
+     let corrs: Result<Vec<((usize, usize), f64)>, StatsError> = pairs
+         .par_iter()
+-        .map(|&(i, j)| {
+-            let col_i = data.column(i).to_owned();
+-            let col_j = data.column(j).to_owned();
+-            let mi = means[i];
+-            let mj = means[j];
+-            let si = stds[i];
+-            let sj = stds[j];
+-
+-            let r: SIMDf64 = if optimizer.should_use_simd(n_obs) {
+-                let mean_i_arr = Array1::from_elem(n_obs, mi);
+-                let mean_j_arr = Array1::from_elem(n_obs, mj);
+-                let dev_i = F64::simd_sub(&col_i.view(), &mean_i_arr.view());
+-                let dev_j = F64::simd_sub(&col_j.view(), &mean_j_arr.view());
+-                let products = F64::simd_mul(&dev_i.view(), &dev_j.view());
+-                let cov = F64::simd_sum(&products.view()) / n_obs as f64;
+-                cov / (si * sj)
+-            } else {
+-                let cov: f64 = col_i
+-                    .iter()
+-                    .zip(col_j.iter())
+-                    .map(|(&xi, &xj)| (xi - mi) * (xj - mj))
+-                    .sum::<f64>()
+-                    / n_obs as f64;
+-                cov / (si * sj)
+-            };
+-
+-            // Clamp to [-1, 1] to defend against floating-point overshoot.
+-            Ok(((i, j), r.clamp(-1.0, 1.0)))
+-        })
++        .map(|&(i, j)| Ok(((i, j), coefficient(&data.column(i), &data.column(j))?)))
+         .collect();
+ 
+     let corrs = corrs?;
+ 
+-    // ── Step 5: assemble the symmetric matrix ─────────────────────────────────
++    // ── Step 3: assemble the symmetric matrix ─────────────────────────────────
+     let mut out = Array2::<f64>::zeros((n_vars, n_vars));
+     for j in 0..n_vars {
+         out[(j, j)] = 1.0;
+@@ -624,29 +318,6 @@ pub fn simd_pearson_correlation_matrix(data: &ArrayView2<f64>) -> StatsResult<Ar
+     Ok(out)
+ }
+ 
+-// Private type alias so closures can call SIMD methods without generics.
+-struct F64;
+-impl F64 {
+-    #[inline]
+-    fn simd_sub(
+-        a: &scirs2_core::ndarray::ArrayView1<f64>,
+-        b: &scirs2_core::ndarray::ArrayView1<f64>,
+-    ) -> Array1<f64> {
+-        <f64 as SimdUnifiedOps>::simd_sub(a, b)
+-    }
+-    #[inline]
+-    fn simd_mul(
+-        a: &scirs2_core::ndarray::ArrayView1<f64>,
+-        b: &scirs2_core::ndarray::ArrayView1<f64>,
+-    ) -> Array1<f64> {
+-        <f64 as SimdUnifiedOps>::simd_mul(a, b)
+-    }
+-    #[inline]
+-    fn simd_sum(a: &scirs2_core::ndarray::ArrayView1<f64>) -> f64 {
+-        <f64 as SimdUnifiedOps>::simd_sum(a)
+-    }
+-}
+-
+ // ============================================================================
+ // SIMD Spearman one-vs-many batch correlation
+ // ============================================================================
+@@ -710,82 +381,15 @@ pub fn simd_spearman_correlation_batch(
+ 
+     use scirs2_core::parallel_ops::*;
+ 
+-    // Pre-compute ranks of the reference vector once.
+-    let x_owned = x.to_owned();
+-    let rank_x = compute_ranks(&x_owned.view());
+-
+-    // Parallel map over columns of ys.
+     let results: Result<Vec<f64>, StatsError> = (0..m)
+         .into_par_iter()
+-        .map(|j| {
+-            let col = ys.column(j).to_owned();
+-            let rank_y = compute_ranks(&col.view());
+-
+-            // Pearson correlation on rank arrays (= Spearman).
+-            spearman_r_simd_on_ranks(&rank_x.view(), &rank_y.view(), n)
+-        })
++        .map(|j| rank_coefficient(x, &ys.column(j)))
+         .collect();
+ 
+     let results = results?;
+     Ok(Array1::from_vec(results))
+ }
+ 
+-/// Compute Pearson correlation of pre-computed rank arrays using SIMD.
+-fn spearman_r_simd_on_ranks(
+-    rank_x: &ArrayView1<f64>,
+-    rank_y: &ArrayView1<f64>,
+-    n: usize,
+-) -> StatsResult<f64> {
+-    let optimizer = AutoOptimizer::new();
+-
+-    let mean_rx: f64 = if optimizer.should_use_simd(n) {
+-        F64::simd_sum(rank_x) / n as f64
+-    } else {
+-        rank_x.iter().sum::<f64>() / n as f64
+-    };
+-    let mean_ry: f64 = if optimizer.should_use_simd(n) {
+-        F64::simd_sum(rank_y) / n as f64
+-    } else {
+-        rank_y.iter().sum::<f64>() / n as f64
+-    };
+-
+-    let (sum_xy, sum_rx2, sum_ry2) = if optimizer.should_use_simd(n) {
+-        let mrx = Array1::from_elem(n, mean_rx);
+-        let mry = Array1::from_elem(n, mean_ry);
+-        let rx_dev = F64::simd_sub(rank_x, &mrx.view());
+-        let ry_dev = F64::simd_sub(rank_y, &mry.view());
+-        let xy = F64::simd_mul(&rx_dev.view(), &ry_dev.view());
+-        let rx2 = F64::simd_mul(&rx_dev.view(), &rx_dev.view());
+-        let ry2 = F64::simd_mul(&ry_dev.view(), &ry_dev.view());
+-        (
+-            F64::simd_sum(&xy.view()),
+-            F64::simd_sum(&rx2.view()),
+-            F64::simd_sum(&ry2.view()),
+-        )
+-    } else {
+-        let mut sxy = 0.0_f64;
+-        let mut srx2 = 0.0_f64;
+-        let mut sry2 = 0.0_f64;
+-        for i in 0..n {
+-            let dx = rank_x[i] - mean_rx;
+-            let dy = rank_y[i] - mean_ry;
+-            sxy += dx * dy;
+-            srx2 += dx * dx;
+-            sry2 += dy * dy;
+-        }
+-        (sxy, srx2, sry2)
+-    };
+-
+-    if sum_rx2 <= f64::EPSILON || sum_ry2 <= f64::EPSILON {
+-        return Err(StatsError::invalid_argument(
+-            "Cannot compute Spearman r: one or both rank vectors have zero variance",
+-        ));
+-    }
+-
+-    let corr = (sum_xy / (sum_rx2 * sum_ry2).sqrt()).clamp(-1.0, 1.0);
+-    Ok(corr)
+-}
+-
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -1083,4 +687,77 @@ mod tests {
+         let z = Array2::from_shape_fn((4, 2), |(i, j)| (i + j) as f64);
+         assert!(partial_correlation_simd::<f64>(&x.view(), &y.view(), &z.view()).is_err());
+     }
++
++    // Reference values: mpmath with 50 digits.
++    #[test]
++    fn test_every_name_gives_the_same_correlation() {
++        use crate::{
++            corrcoef_matrix_simd, corrcoef_parallel_enhanced, corrcoef_parallel_simd,
++            corrcoef_simd, correlation_matrix_parallel_advanced, pearson_r_simd,
++            pearson_r_simd_enhanced, ParallelCorrelationConfig,
++        };
++        let close = |got: f64, want: f64| assert!((got - want).abs() < 1e-15, "{got} {want}");
++        let parallel = ParallelCorrelationConfig {
++            min_parallelsize: 2,
++            ..Default::default()
++        };
++        // 2^30 away from 0, and small and large enough for the squares to leave the doubles
++        for (unit, origin) in [
++            (1.0, 0.0),
++            (1.0, 1_073_741_824.0),
++            (1e-9, 0.0),
++            (1e-200, 0.0),
++            (1e200, 0.0),
++        ] {
++            let x = array![1.0, 2.0, 4.0, 7.0, 11.0].mapv(|v: f64| v * unit + origin);
++            let y = array![2.0, 1.0, 5.0, 6.0, 9.0].mapv(|v: f64| v * unit + origin);
++            let z = array![3.0, 1.0, 4.0, 1.0, 5.0].mapv(|v: f64| v * unit + origin);
++            let (x, y) = (x.view(), y.view());
++            let r = 0.9588472533779222;
++            for got in [
++                pearson_r_simd(&x, &y),
++                pearson_r_simd_enhanced(&x, &y),
++                crate::simd_enhanced_core::correlation_simd_enhanced(&x, &y),
++                crate::simd_enhanced_core::correlation_ultra_simd(&x, &y),
++            ] {
++                close(got.expect("a correlation"), r);
++            }
++            close(spearman_r_simd(&x, &y).expect("a correlation"), 0.9);
++            let controls = z.view().insert_axis(scirs2_core::ndarray::Axis(1));
++            let partial = partial_correlation_simd(&x, &y, &controls).expect("a correlation");
++            close(partial, 0.9629252588552446);
++            let data = scirs2_core::ndarray::stack(scirs2_core::ndarray::Axis(1), &[x, y])
++                .expect("two columns");
++            let data = data.view();
++            for matrix in [
++                corrcoef_simd(&data, false),
++                simd_pearson_correlation_matrix(&data),
++                corrcoef_matrix_simd(&data),
++                correlation_matrix_parallel_advanced(&data),
++                corrcoef_parallel_simd(&data, "pearson"),
++                corrcoef_parallel_enhanced(&data, "pearson", &parallel),
++            ] {
++                let matrix = matrix.expect("a matrix");
++                close(matrix[[0, 1]], r);
++                assert_eq!(matrix[[0, 1]], matrix[[1, 0]]);
++                close(matrix[[0, 0]], 1.0);
++            }
++            let ranks = simd_spearman_correlation_batch(&x, &data).expect("correlations");
++            close(ranks[0], 1.0);
++            close(ranks[1], 0.9);
++        }
++
++        // A constant variable has no correlation: NaN or an error, and never 0.
++        let data = array![[1.0, 5.0], [2.0, 5.0], [4.0, 5.0]];
++        let data = data.view();
++        assert!(corrcoef_parallel_enhanced(&data, "pearson", &parallel).is_err());
++        for matrix in [
++            corrcoef_matrix_simd(&data),
++            correlation_matrix_parallel_advanced(&data),
++            corrcoef_parallel_simd(&data, "pearson"),
++        ] {
++            assert!(matrix.expect("a matrix")[[0, 1]].is_nan());
++        }
++        assert!(corrcoef_parallel_simd(&data, "kendall").is_err());
++    }
+ }
+diff --git a/src/dispersion.rs b/src/dispersion.rs
+index e942e90..77708b5 100644
+--- a/src/dispersion.rs
++++ b/src/dispersion.rs
+@@ -187,6 +187,11 @@ where
+         ));
+     }
+ 
++    // A value that is no number has no place in the order.
++    if x.iter().any(|v| v.is_nan()) {
++        return Ok(F::nan());
++    }
++
+     let mut sorted: Vec<F> = x.iter().cloned().collect();
+     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+ 
+diff --git a/src/dispersion_simd.rs b/src/dispersion_simd.rs
+index 2b149cd..04c042c 100644
+--- a/src/dispersion_simd.rs
++++ b/src/dispersion_simd.rs
+@@ -126,6 +126,10 @@ where
+     }
+ 
+     let method = Interpolation::named(interpolation)?;
++    // A value that is no number has no place in the order.
++    if x.iter().any(|v| v.is_nan()) {
++        return Ok(F::nan());
++    }
+     let n = x.len();
+     let data = x.as_slice_mut().expect("Operation failed");
+     Ok(quartile_range(n, method, |i| quickselect_simd(data, i)))
+diff --git a/src/kde.rs b/src/kde.rs
+index 13ee31d..4410197 100644
+--- a/src/kde.rs
++++ b/src/kde.rs
+@@ -869,6 +869,9 @@ fn sample_std(data: &[f64]) -> f64 {
+ // ---------------------------------------------------------------------------
+ 
+ fn interquartile_range(data: &[f64]) -> f64 {
++    if data.iter().any(|v| v.is_nan()) {
++        return f64::NAN;
++    }
+     let mut sorted = data.to_vec();
+     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+     quartile_range(sorted.len(), Interpolation::Linear, |i| sorted[i])
+diff --git a/src/nonparametric.rs b/src/nonparametric.rs
+index 055b44a..eb0e108 100644
+--- a/src/nonparametric.rs
++++ b/src/nonparametric.rs
+@@ -217,7 +217,13 @@ impl SignedRanks {
+ 
+         let sizes: Vec<f64> = used.iter().map(|d| d.abs()).collect();
+         let (ranks, tie_sizes) = rank_data(&sizes);
+-        let (mut plus, mut minus) = (0.0, 0.0);
++        // No difference has a rank beside one that is no number, and neither sum a value.
++        let start = if used.iter().any(|d| d.is_nan()) {
++            f64::NAN
++        } else {
++            0.0
++        };
++        let (mut plus, mut minus) = (start, start);
+         for (&d, &rank) in used.iter().zip(&ranks) {
+             if d > 0.0 {
+                 plus += rank;
+@@ -1661,4 +1667,40 @@ mod tests {
+         let undefined = ks_2samp(&x.view(), &array![1.0, f64::NAN].view(), "less").expect("a test");
+         assert!(undefined.statistic.is_nan() && undefined.pvalue.is_nan());
+     }
++
++    #[test]
++    fn test_no_order_beside_nan() {
++        use crate::{iqr, iqr_simd, kendalltau, mann_whitney, quantiles_simd, spearmanr, wilcoxon};
++        // More than 20 values: the standard sort panics beside NaN there.
++        for (n, place) in [(6, 0), (6, 1), (6, 5), (30, 0), (30, 13), (30, 29)] {
++            let y: Array1<f64> = (0..n).map(|i| (i * 11 % n) as f64 + 0.5).collect();
++            let mut x: Array1<f64> = (0..n).map(|i| (i * 7 % n) as f64).collect();
++            x[place] = f64::NAN;
++            let (a, b) = (x.view(), y.view());
++            let signed = wilcoxon_signed_rank(&a, &b, "two-sided", true).expect("a test");
++            let sums = mann_whitney_u(&a, &b, "greater", true).expect("a test");
++            for (statistic, p) in [
++                (signed.statistic, signed.pvalue),
++                (sums.statistic, sums.pvalue),
++                wilcoxon(&a, &b, "wilcox", false).expect("a test"),
++                mann_whitney(&b, &a, "less", false).expect("a test"),
++                spearmanr(&a, &b, "two-sided").expect("a test"),
++                kendalltau(&b, &a, "b", "less").expect("a test"),
++            ] {
++                assert!(statistic.is_nan() && p.is_nan(), "{statistic} {p}");
++            }
++            assert!(iqr(&a, None).expect("a range").is_nan());
++            let range = iqr_simd(&mut x.clone().view_mut(), 1.5, "linear", false);
++            assert!(range.expect("a range").is_nan());
++            let levels = array![0.0, 0.5];
++            let quantiles = quantiles_simd(&mut x.view_mut(), &levels.view(), "linear");
++            assert!(quantiles.expect("quantiles").iter().all(|q| q.is_nan()));
++            assert!(crate::kde::silverman_bandwidth(&x.to_vec()).is_nan());
++        }
++        // Only positive differences besides
++        let x = array![f64::NAN, 2.0, 3.0];
++        let (w, p) =
++            wilcoxon(&x.view(), &array![1.0, 1.0, 1.0].view(), "wilcox", true).expect("a test");
++        assert!(w.is_nan() && p.is_nan());
++    }
+ }
+diff --git a/src/parallel_enhanced_v4.rs b/src/parallel_enhanced_v4.rs
+index db510cf..3296530 100644
+--- a/src/parallel_enhanced_v4.rs
++++ b/src/parallel_enhanced_v4.rs
+@@ -3,6 +3,7 @@
+ //! This module provides comprehensive parallel processing capabilities that
+ //! fully leverage scirs2-core's unified parallel operations infrastructure.
+ 
++use crate::correlation::coefficient;
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+ use scirs2_core::numeric::{Float, NumCast, One, Zero};
+@@ -201,12 +202,6 @@ where
+             ));
+         }
+ 
+-        // Compute means in parallel
+-        let means = parallel_map_collect(0..n_features, |i| {
+-            let col = matrix.column(i);
+-            self.mean_parallel_enhanced(&col).expect("Operation failed")
+-        });
+-
+         // Compute correlation coefficients in parallel
+         let mut corr_matrix = Array2::zeros((n_features, n_features));
+         let pairs: Vec<(usize, usize)> = (0..n_features)
+@@ -217,11 +212,9 @@ where
+             if i == j {
+                 (i, j, F::one())
+             } else {
+-                let col_i = matrix.column(i);
+-                let col_j = matrix.column(j);
+-                let corr = self
+-                    .correlation_coefficient(&col_i, &col_j, means[i], means[j])
+-                    .expect("Operation failed");
++                // Undefined where a feature is constant
++                let corr = coefficient(&matrix.column(i), &matrix.column(j));
++                let corr = corr.unwrap_or_else(|_| F::nan());
+                 (i, j, corr)
+             }
+         });
+@@ -390,57 +383,6 @@ where
+         let chunksize = (datalen / ideal_chunks).max(self.config.min_chunksize);
+         chunksize.min(datalen)
+     }
+-
+-    /// Helper: Compute correlation coefficient
+-    fn correlation_coefficient(
+-        &self,
+-        x: &ArrayView1<F>,
+-        y: &ArrayView1<F>,
+-        mean_x: F,
+-        mean_y: F,
+-    ) -> StatsResult<F> {
+-        if x.len() != y.len() {
+-            return Err(StatsError::DimensionMismatch(
+-                "Arrays must have the same length".to_string(),
+-            ));
+-        }
+-
+-        let n = x.len();
+-        if n < 2 {
+-            return Ok(F::zero());
+-        }
+-
+-        let chunksize = self.calculate_optimal_chunksize(n);
+-        let result = parallel_map_reduce_indexed(
+-            0..n,
+-            chunksize,
+-            |indices| {
+-                let mut sum_xy = F::zero();
+-                let mut sum_x2 = F::zero();
+-                let mut sum_y2 = F::zero();
+-
+-                for &i in indices {
+-                    let dx = x[i] - mean_x;
+-                    let dy = y[i] - mean_y;
+-                    sum_xy = sum_xy + dx * dy;
+-                    sum_x2 = sum_x2 + dx * dx;
+-                    sum_y2 = sum_y2 + dy * dy;
+-                }
+-
+-                (sum_xy, sum_x2, sum_y2)
+-            },
+-            |(xy1, x2_1, y2_1), (xy2, x2_2, y2_2)| (xy1 + xy2, x2_1 + x2_2, y2_1 + y2_2),
+-        );
+-
+-        let (sum_xy, sum_x2, sum_y2) = result;
+-        let denom = (sum_x2 * sum_y2).sqrt();
+-
+-        if denom > F::zero() {
+-            Ok(sum_xy / denom)
+-        } else {
+-            Ok(F::zero())
+-        }
+-    }
+ }
+ 
+ /// Result structure for parallel matrix operations
+diff --git a/src/parallel_simd_stats.rs b/src/parallel_simd_stats.rs
+index 053f1d9..fbd92f2 100644
+--- a/src/parallel_simd_stats.rs
++++ b/src/parallel_simd_stats.rs
+@@ -3,6 +3,7 @@
+ //! This module combines Rayon parallel processing with SIMD acceleration
+ //! for maximum performance on large datasets.
+ 
++use crate::correlation::{coefficient, rank_coefficient};
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{s, Array1, Array2, ArrayView1, ArrayView2, Axis};
+ use scirs2_core::numeric::{Float, NumCast};
+@@ -39,6 +40,12 @@ pub fn corrcoef_parallel_simd<F>(data: &ArrayView2<F>, method: &str) -> StatsRes
+ where
+     F: Float + NumCast + SimdUnifiedOps + Send + Sync,
+ {
++    if method != "pearson" && method != "spearman" {
++        return Err(StatsError::invalid_argument(format!(
++            "Method must be 'pearson' or 'spearman', got '{method}'"
++        )));
++    }
++
+     let n_vars = data.ncols();
+     let n_obs = data.nrows();
+ 
+@@ -66,20 +73,16 @@ where
+             if i == j {
+                 ((i, j), F::one())
+             } else {
+-                let var_i = data.slice(s![.., i]);
+-                let var_j = data.slice(s![.., j]);
+-
+-                let corr = match method {
+-                    "pearson" => {
+-                        use crate::correlation_simd::pearson_r_simd;
+-                        pearson_r_simd(&var_i, &var_j).unwrap_or_else(|_| F::zero())
+-                    }
+-                    "spearman" => {
+-                        use crate::correlation_simd_enhanced::spearman_r_simd;
+-                        spearman_r_simd(&var_i, &var_j).unwrap_or_else(|_| F::zero())
+-                    }
+-                    _ => F::zero(),
++                let var_i = data.column(i);
++                let var_j = data.column(j);
++
++                // Undefined where a variable is constant
++                let corr = if method == "pearson" {
++                    coefficient(&var_i, &var_j)
++                } else {
++                    rank_coefficient(&var_i, &var_j)
+                 };
++                let corr = corr.unwrap_or_else(|_| F::nan());
+ 
+                 ((i, j), corr)
+             }
+diff --git a/src/quantile_simd.rs b/src/quantile_simd.rs
+index 3cdeaec..d0d5fe6 100644
+--- a/src/quantile_simd.rs
++++ b/src/quantile_simd.rs
+@@ -204,6 +204,11 @@ where
+         ));
+     }
+ 
++    // A value that is no number has no place in the order.
++    if x.iter().any(|v| v.is_nan()) {
++        return Ok(F::nan());
++    }
++
+     // Special cases
+     if n == 1 {
+         return Ok(x[0]);
+@@ -277,6 +282,14 @@ where
+         }
+     }
+ 
++    // A value that is no number has no place in the order.
++    if x.iter().any(|v| v.is_nan()) {
++        return Ok(scirs2_core::ndarray::Array1::from_elem(
++            quantiles.len(),
++            F::nan(),
++        ));
++    }
++
+     let mut results = scirs2_core::ndarray::Array1::zeros(quantiles.len());
+ 
+     // Sort the array once if we have multiple quantiles
+diff --git a/src/simd_enhanced_advanced.rs b/src/simd_enhanced_advanced.rs
+index 26aa89d..6fe65f7 100644
+--- a/src/simd_enhanced_advanced.rs
++++ b/src/simd_enhanced_advanced.rs
+@@ -3,6 +3,7 @@
+ //! This module provides additional SIMD-accelerated implementations for advanced
+ //! statistical functions that can benefit significantly from vectorization.
+ 
++use crate::correlation::coefficient;
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{Array1, Array2, ArrayBase, Axis, Data, Ix1, Ix2};
+ use scirs2_core::numeric::{Float, FromPrimitive, NumCast};
+@@ -125,62 +126,14 @@ where
+         return Err(StatsError::invalid_argument("Need at least 2 samples"));
+     }
+ 
+-    // Center the data
+-    let means = data.mean_axis(Axis(0)).expect("Operation failed");
+-    let mut centered = data.to_owned();
+-    for i in 0..n_samples_ {
+-        for j in 0..n_features {
+-            centered[[i, j]] = centered[[i, j]] - means[j];
+-        }
+-    }
+-
+-    let mut corr_matrix = Array2::zeros((n_features, n_features));
+-
+-    // Compute correlation matrix using SIMD
++    // NaN where a feature is constant, on the diagonal too
++    let mut corr_matrix = Array2::from_elem((n_features, n_features), F::nan());
+     for i in 0..n_features {
+         for j in i..n_features {
+-            let col_i = centered.column(i);
+-            let col_j = centered.column(j);
+-
+-            let corr = if n_samples_ > 16 {
+-                // SIMD path
+-                let dot_product = F::simd_mul(&col_i.view(), &col_j.view());
+-                let dot_sum = F::simd_sum(&dot_product.view());
+-
+-                let i_sq = F::simd_mul(&col_i.view(), &col_i.view());
+-                let i_sq_sum = F::simd_sum(&i_sq.view());
+-
+-                let j_sq = F::simd_mul(&col_j.view(), &col_j.view());
+-                let j_sq_sum = F::simd_sum(&j_sq.view());
+-
+-                let denominator = (i_sq_sum * j_sq_sum).sqrt();
+-                if denominator > F::epsilon() {
+-                    dot_sum / denominator
+-                } else {
+-                    F::zero()
+-                }
+-            } else {
+-                // Scalar fallback
+-                let mut dot_product = F::zero();
+-                let mut i_sq_sum = F::zero();
+-                let mut j_sq_sum = F::zero();
+-
+-                for (&xi, &xj) in col_i.iter().zip(col_j.iter()) {
+-                    dot_product = dot_product + xi * xj;
+-                    i_sq_sum = i_sq_sum + xi * xi;
+-                    j_sq_sum = j_sq_sum + xj * xj;
+-                }
+-
+-                let denominator = (i_sq_sum * j_sq_sum).sqrt();
+-                if denominator > F::epsilon() {
+-                    dot_product / denominator
+-                } else {
+-                    F::zero()
+-                }
+-            };
+-
+-            corr_matrix[[i, j]] = corr;
+-            corr_matrix[[j, i]] = corr;
++            if let Ok(corr) = coefficient(&data.column(i), &data.column(j)) {
++                corr_matrix[[i, j]] = corr;
++                corr_matrix[[j, i]] = corr;
++            }
+         }
+     }
+ 
+diff --git a/src/simd_enhanced_core.rs b/src/simd_enhanced_core.rs
+index e6b10f7..576c4f2 100644
+--- a/src/simd_enhanced_core.rs
++++ b/src/simd_enhanced_core.rs
+@@ -4,6 +4,7 @@
+ //! statistical operations, leveraging scirs2-core's unified SIMD framework
+ //! with additional performance optimizations and adaptive algorithms.
+ 
++use crate::correlation::coefficient;
+ use crate::error::StatsResult;
+ use crate::error_standardization::ErrorMessages;
+ use scirs2_core::ndarray::{s, Array1, ArrayBase, Data, Ix1};
+@@ -151,16 +152,7 @@ where
+         return Err(ErrorMessages::length_mismatch("x", x.len(), "y", y.len()));
+     }
+ 
+-    let n = x.len();
+-    let optimizer = AutoOptimizer::new();
+-
+-    if optimizer.should_use_simd(n) {
+-        // Full SIMD correlation calculation
+-        simd_correlation_full(x, y)
+-    } else {
+-        // Fallback to optimized scalar implementation
+-        scalar_correlation_optimized(x, y)
+-    }
++    coefficient(x, y)
+ }
+ 
+ /// Batch SIMD-optimized statistical calculations
+@@ -382,19 +374,7 @@ where
+         return Err(ErrorMessages::length_mismatch("x", x.len(), "y", y.len()));
+     }
+ 
+-    let n = x.len();
+-    let capabilities = PlatformCapabilities::detect();
+-
+-    if n >= 128 && capabilities.has_avx2() {
+-        // Ultra-optimized bandwidth-saturated correlation
+-        bandwidth_saturated_correlation_ultra(x, y)
+-    } else if n >= 64 {
+-        // Enhanced SIMD correlation
+-        simd_correlation_full(x, y)
+-    } else {
+-        // Optimized scalar for small arrays
+-        scalar_correlation_optimized(x, y)
+-    }
++    coefficient(x, y)
+ }
+ 
+ /// Ultra-optimized comprehensive statistics with bandwidth saturation
+@@ -593,103 +573,6 @@ where
+     total_sum_sq_dev
+ }
+ 
+-/// Ultra-optimized bandwidth-saturated correlation calculation
+-#[allow(dead_code)]
+-fn bandwidth_saturated_correlation_ultra<F, D1, D2>(
+-    x: &ArrayBase<D1, Ix1>,
+-    y: &ArrayBase<D2, Ix1>,
+-) -> StatsResult<F>
+-where
+-    F: Float + NumCast + SimdUnifiedOps + Copy,
+-    D1: Data<Elem = F>,
+-    D2: Data<Elem = F>,
+-{
+-    let n = x.len();
+-    let chunk_size = 16;
+-
+-    let mut sum_x = F::zero();
+-    let mut sum_y = F::zero();
+-    let mut sum_xy = F::zero();
+-    let mut sum_x2 = F::zero();
+-    let mut sum_y2 = F::zero();
+-
+-    // Single-pass correlation using bandwidth-saturated SIMD
+-    for chunk_start in (0..n).step_by(chunk_size) {
+-        let chunk_end = (chunk_start + chunk_size).min(n);
+-        let chunk_len = chunk_end - chunk_start;
+-
+-        if chunk_len == chunk_size {
+-            // Extract chunk data
+-            let x_chunk: Array1<f32> = x
+-                .slice(scirs2_core::ndarray::s![chunk_start..chunk_end])
+-                .iter()
+-                .map(|&val| val.to_f64().expect("Operation failed") as f32)
+-                .collect();
+-            let y_chunk: Array1<f32> = y
+-                .slice(scirs2_core::ndarray::s![chunk_start..chunk_end])
+-                .iter()
+-                .map(|&val| val.to_f64().expect("Operation failed") as f32)
+-                .collect();
+-
+-            // Use ultra-optimized SIMD operations
+-            let chunk_sum_x = f32::simd_sum_f32_ultra(&x_chunk.view());
+-            let chunk_sum_y = f32::simd_sum_f32_ultra(&y_chunk.view());
+-
+-            // Compute products using ultra-optimized SIMD
+-            let mut xy_products: Array1<f32> = Array1::zeros(chunk_size);
+-            let mut x_squared: Array1<f32> = Array1::zeros(chunk_size);
+-            let mut y_squared: Array1<f32> = Array1::zeros(chunk_size);
+-
+-            f32::simd_mul_f32_ultra(
+-                &x_chunk.view(),
+-                &y_chunk.view(),
+-                &mut xy_products.view_mut(),
+-            );
+-            f32::simd_mul_f32_ultra(&x_chunk.view(), &x_chunk.view(), &mut x_squared.view_mut());
+-            f32::simd_mul_f32_ultra(&y_chunk.view(), &y_chunk.view(), &mut y_squared.view_mut());
+-
+-            let chunk_sum_xy = f32::simd_sum_f32_ultra(&xy_products.view());
+-            let chunk_sum_x2 = f32::simd_sum_f32_ultra(&x_squared.view());
+-            let chunk_sum_y2 = f32::simd_sum_f32_ultra(&y_squared.view());
+-
+-            // Accumulate results
+-            sum_x = sum_x + F::from(chunk_sum_x as f64).expect("Failed to convert to float");
+-            sum_y = sum_y + F::from(chunk_sum_y as f64).expect("Failed to convert to float");
+-            sum_xy = sum_xy + F::from(chunk_sum_xy as f64).expect("Failed to convert to float");
+-            sum_x2 = sum_x2 + F::from(chunk_sum_x2 as f64).expect("Failed to convert to float");
+-            sum_y2 = sum_y2 + F::from(chunk_sum_y2 as f64).expect("Failed to convert to float");
+-        } else {
+-            // Handle remaining elements
+-            for i in chunk_start..chunk_end {
+-                let x_val = x[i];
+-                let y_val = y[i];
+-                sum_x = sum_x + x_val;
+-                sum_y = sum_y + y_val;
+-                sum_xy = sum_xy + x_val * y_val;
+-                sum_x2 = sum_x2 + x_val * x_val;
+-                sum_y2 = sum_y2 + y_val * y_val;
+-            }
+-        }
+-    }
+-
+-    let n_f = F::from(n).expect("Failed to convert to float");
+-    let mean_x = sum_x / n_f;
+-    let mean_y = sum_y / n_f;
+-
+-    let numerator = sum_xy - n_f * mean_x * mean_y;
+-    let denom_x = sum_x2 - n_f * mean_x * mean_x;
+-    let denom_y = sum_y2 - n_f * mean_y * mean_y;
+-
+-    if denom_x <= F::epsilon() || denom_y <= F::epsilon() {
+-        return Err(ErrorMessages::numerical_instability(
+-            "correlation calculation",
+-            "One or both variables have zero variance",
+-        ));
+-    }
+-
+-    Ok(numerator / (denom_x * denom_y).sqrt())
+-}
+-
+ /// Ultra-optimized comprehensive statistics with bandwidth saturation
+ #[allow(dead_code)]
+ fn bandwidth_saturated_comprehensive_ultra<F, D>(
+@@ -864,94 +747,6 @@ where
+     F::simd_mul(&deviations.view(), &deviations.view()).sum()
+ }
+ 
+-/// Full SIMD correlation calculation
+-#[allow(dead_code)]
+-fn simd_correlation_full<F, D1, D2>(
+-    x: &ArrayBase<D1, Ix1>,
+-    y: &ArrayBase<D2, Ix1>,
+-) -> StatsResult<F>
+-where
+-    F: Float + NumCast + SimdUnifiedOps + Copy,
+-    D1: Data<Elem = F>,
+-    D2: Data<Elem = F>,
+-{
+-    let n = x.len();
+-    let n_f = F::from(n).expect("Failed to convert to float");
+-
+-    // Compute means using SIMD
+-    let mean_x = F::simd_sum(&x.view()) / n_f;
+-    let mean_y = F::simd_sum(&y.view()) / n_f;
+-
+-    // Create mean arrays for vectorized operations
+-    let mean_x_array = Array1::from_elem(n, mean_x);
+-    let mean_y_array = Array1::from_elem(n, mean_y);
+-
+-    // Compute deviations
+-    let dev_x = F::simd_sub(&x.view(), &mean_x_array.view());
+-    let dev_y = F::simd_sub(&y.view(), &mean_y_array.view());
+-
+-    // Compute correlation components
+-    let sum_xy = F::simd_mul(&dev_x.view(), &dev_y.view()).sum();
+-    let sum_x2 = F::simd_mul(&dev_x.view(), &dev_x.view()).sum();
+-    let sum_y2 = F::simd_mul(&dev_y.view(), &dev_y.view()).sum();
+-
+-    // Check for zero variances
+-    if sum_x2 <= F::epsilon() || sum_y2 <= F::epsilon() {
+-        return Err(ErrorMessages::numerical_instability(
+-            "correlation calculation",
+-            "One or both variables have zero variance",
+-        ));
+-    }
+-
+-    Ok(sum_xy / (sum_x2 * sum_y2).sqrt())
+-}
+-
+-/// Optimized scalar correlation for smaller arrays
+-#[allow(dead_code)]
+-fn scalar_correlation_optimized<F, D1, D2>(
+-    x: &ArrayBase<D1, Ix1>,
+-    y: &ArrayBase<D2, Ix1>,
+-) -> StatsResult<F>
+-where
+-    F: Float + NumCast + Copy,
+-    D1: Data<Elem = F>,
+-    D2: Data<Elem = F>,
+-{
+-    let n = x.len();
+-    let n_f = F::from(n).expect("Failed to convert to float");
+-
+-    // Single-pass algorithm to minimize memory access
+-    let mut sum_x = F::zero();
+-    let mut sum_y = F::zero();
+-    let mut sum_xy = F::zero();
+-    let mut sum_x2 = F::zero();
+-    let mut sum_y2 = F::zero();
+-
+-    for (x_val, y_val) in x.iter().zip(y.iter()) {
+-        sum_x = sum_x + *x_val;
+-        sum_y = sum_y + *y_val;
+-        sum_xy = sum_xy + (*x_val) * (*y_val);
+-        sum_x2 = sum_x2 + (*x_val) * (*x_val);
+-        sum_y2 = sum_y2 + (*y_val) * (*y_val);
+-    }
+-
+-    let mean_x = sum_x / n_f;
+-    let mean_y = sum_y / n_f;
+-
+-    let numerator = sum_xy - n_f * mean_x * mean_y;
+-    let denom_x = sum_x2 - n_f * mean_x * mean_x;
+-    let denom_y = sum_y2 - n_f * mean_y * mean_y;
+-
+-    if denom_x <= F::epsilon() || denom_y <= F::epsilon() {
+-        return Err(ErrorMessages::numerical_instability(
+-            "correlation calculation",
+-            "One or both variables have zero variance",
+-        ));
+-    }
+-
+-    Ok(numerator / (denom_x * denom_y).sqrt())
+-}
+-
+ /// Single-pass comprehensive statistics with SIMD
+ #[allow(dead_code)]
+ fn simd_comprehensive_single_pass<F, D>(
+-- 
+2.43.0
+

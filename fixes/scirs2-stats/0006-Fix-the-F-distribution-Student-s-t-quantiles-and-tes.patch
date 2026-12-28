@@ -1,0 +1,3020 @@
+From 4dc7fa9cd5115e13cf99007f57be24a02ae5cda3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 27 Dec 2026 18:10:51 +0000
+Subject: [PATCH 6/7] Fix the F distribution, Student's t quantiles and tests
+ with chi-square p-values
+
+Found by comparing the functions with mpmath on reference data and on random
+inputs. In 0.6.6:
+
+- `F::pdf` is 0 at 0 for every number of degrees of freedom, where it is infinite below 2 and 1 at 2, and loses digits
+  for many. `F::cdf` and `F::sf` lose digits for many degrees of freedom and in the tails: off by up to 8% next
+  to 0 and far out. `F::ppf` stops at an absolute 1e-12: small quantiles are wrong altogether, and the one of 1 is 1e15 or 1e16.
+- `StudentT::ppf` and `isf` stop at about 1e8, panic for a probability of 1e-300 and never
+  return for some large numbers of degrees of freedom. The quantile of 1e-10 for one degree of freedom
+  is 8.9e7 instead of 3.2e9.
+- Nine modules have their own tail of the chi-square distribution. That of `LogRankTest` is exp(-x):
+  p = 0.020 instead of 0.048. That of `GSquaredTest` is 0 or 1 at most statistics: p = 0 instead of 0.045. That of
+  `HausmanTest` is an approximation that is up to 16% off. `KaplanMeier::log_rank_test`,
+  `kruskal_wallis_h`, `friedman_test`, the tests of over-identifying restrictions and the neutrality test return 1 - P, which is 0 below
+  1e-16 or loses digits.
+- `dagostino_k2` gives negative p-values and statistics that are 10 times too large.
+- `friedman` and `friedman_test` have no correction for ties; `kruskal_wallis_h` and `friedman_test` take values within
+  1e-15 for ties.
+- `ks_2samp` returns p = 0 for eight values against the same eight moved by 1.5 (it is 0.96), and its z is too
+  small by the square root of 2. `nonparametric::ks_2samp` compares the distribution functions in the middle of a group of equal
+  values.
+
+What changes:
+
+- `F` and the quantiles of `StudentT` use the incomplete beta function of `src/incomplete_beta.rs`.
+- All of the modules use `chi2_sf` of scirs2-core.
+- `kruskal_wallis_h` and `kruskal_wallis`, `friedman_test` and `friedman`, and the two `ks_2samp` share their statistics.
+  Samples with a NaN give NaN. When no row has two different values, Friedman's statistic is 0 / 0: NaN.
+- `dagostino_k2` has the transformations of D'Agostino (1970) and of Anscombe and Glynn (1983).
+- `ks_2samp` has Kolmogorov's limit distribution, and for the one-sided tests Hodges's approximation (1958).
+- Three tests expected wrong values: `test_f_pdf` (0 at 0 for 2 and 10 degrees of freedom; it is 1), `test_f_ppf_edge_cases`
+  (a finite quantile of 1) and `test_friedman_samedata` (a statistic for rows of equal values).
+
+No signature changes. On random inputs every result is within 1e-13 of mpmath's, but for statistics next to 0,
+which are within 3e-13.
+
+Cost: `F::pdf` takes 2.9 times as long (0.3 microseconds), `F::cdf` and `sf` 2.1 times, `F::ppf` a quarter of the
+time, the quantiles of `StudentT` 2.3 times; `friedman` and `friedman_test` 2.6 to 3 times; the other tests
+0.6 to 1.1 times.
+---
+ src/causal/conditional_independence.rs        | 198 +++-----
+ src/causal/difference_in_differences.rs       |  55 +--
+ src/causal/instrumental_variables.rs          |  71 +--
+ src/compositional.rs                          |  76 +--
+ src/contingency/mod.rs                        |   2 +-
+ src/distributions/f.rs                        | 416 ++++++++--------
+ src/distributions/student_t.rs                |  58 ++-
+ src/econometrics/instrumental_variables.rs    |   6 +-
+ src/econometrics/mod.rs                       |  59 ---
+ src/incomplete_beta.rs                        |  43 +-
+ src/nonparametric.rs                          | 451 +++++++-----------
+ src/panel/random_effects.rs                   |  75 ++-
+ src/survival/legacy.rs                        |  24 +-
+ src/survival/mod.rs                           | 143 ++----
+ src/tests/nonparametric.rs                    | 223 +--------
+ .../nonparametric_tests/friedman_tests.rs     |   8 +-
+ src/tests/normality.rs                        | 398 +++-------------
+ 17 files changed, 729 insertions(+), 1577 deletions(-)
+
+diff --git a/src/causal/conditional_independence.rs b/src/causal/conditional_independence.rs
+index 1b2145b..e04d58a 100644
+--- a/src/causal/conditional_independence.rs
++++ b/src/causal/conditional_independence.rs
+@@ -25,8 +25,10 @@
+ //!   Kernel-based conditional independence test and application in causal
+ //!   discovery. *UAI 2011*.
+ 
+-use scirs2_core::ndarray::{Array1, Array2, ArrayView2};
++use scirs2_core::ndarray::{Array1, Array2, ArrayView2, Axis};
++use scirs2_core::numeric::gammainc::chi2_sf;
+ 
++use crate::contingency::Table;
+ use crate::error::{StatsError, StatsResult};
+ 
+ // ---------------------------------------------------------------------------
+@@ -245,52 +247,38 @@ impl ConditionalIndependenceTest for GSquaredTest {
+         let mut df = 0_usize;
+ 
+         for z_config in &z_configs {
+-            // Count observations matching this z-config
+-            let z_mask: Vec<bool> = (0..n)
+-                .map(|i| {
+-                    if z_set.is_empty() {
+-                        true
+-                    } else {
+-                        z_set
+-                            .iter()
+-                            .enumerate()
+-                            .all(|(k, &zj)| discrete[[i, zj]] == z_config[k])
+-                    }
+-                })
+-                .collect();
+-
+-            let n_z: f64 = z_mask.iter().filter(|&&b| b).count() as f64;
+-            if n_z < 1.0 {
+-                continue;
++            // The counts of the observations with this z-config
++            let mut counts = Array2::<f64>::zeros((x_levels.len(), y_levels.len()));
++            for i in 0..n {
++                let matches = z_set
++                    .iter()
++                    .zip(z_config)
++                    .all(|(&zj, &level)| discrete[[i, zj]] == level);
++                let position =
++                    |levels: &[i64], j| levels.iter().position(|&v| v == discrete[[i, j]]);
++                if let (true, Some(a), Some(b)) =
++                    (matches, position(&x_levels, x), position(&y_levels, y))
++                {
++                    counts[[a, b]] += 1.0;
++                }
+             }
+ 
+-            for &xv in &x_levels {
+-                for &yv in &y_levels {
+-                    let n_xyz = z_mask
+-                        .iter()
+-                        .enumerate()
+-                        .filter(|&(i, &b)| b && discrete[[i, x]] == xv && discrete[[i, y]] == yv)
+-                        .count() as f64;
+-                    let n_xz = z_mask
+-                        .iter()
+-                        .enumerate()
+-                        .filter(|&(i, &b)| b && discrete[[i, x]] == xv)
+-                        .count() as f64;
+-                    let n_yz = z_mask
+-                        .iter()
+-                        .enumerate()
+-                        .filter(|&(i, &b)| b && discrete[[i, y]] == yv)
+-                        .count() as f64;
+-
+-                    if n_xyz > 0.0 && n_xz > 0.0 && n_yz > 0.0 && n_z > 0.0 {
+-                        g2 += n_xyz * (n_xyz * n_z / (n_xz * n_yz)).ln();
+-                    }
+-                }
++            // Levels that do not occur here add nothing to the statistic.
++            let used = |axis| -> Vec<usize> {
++                let lines = counts.axis_iter(axis).enumerate();
++                lines
++                    .filter(|(_, line)| line.sum() > 0.0)
++                    .map(|(k, _)| k)
++                    .collect()
++            };
++            let (rows, columns) = (used(Axis(0)), used(Axis(1)));
++            if rows.is_empty() {
++                continue;
+             }
++            let table = counts.select(Axis(0), &rows).select(Axis(1), &columns);
++            g2 += Table::new(table)?.log_likelihood(false);
+             df += (x_levels.len().saturating_sub(1)) * (y_levels.len().saturating_sub(1));
+         }
+-        g2 *= 2.0;
+-
+         if df == 0 {
+             return Ok(CITestResult {
+                 statistic: 0.0,
+@@ -300,7 +288,7 @@ impl ConditionalIndependenceTest for GSquaredTest {
+         }
+ 
+         // Chi-squared p-value approximation
+-        let p_value = chi2_survival(g2, df as f64);
++        let p_value = chi2_sf(g2, df as f64);
+ 
+         Ok(CITestResult {
+             statistic: g2,
+@@ -698,99 +686,6 @@ fn cartesian_z_configs(data: &Array2<i64>, z_set: &[usize]) -> Vec<Vec<i64>> {
+     configs.into_iter().collect()
+ }
+ 
+-/// Chi-squared survival function P(X > x) for df degrees of freedom.
+-/// Uses the regularised incomplete gamma function.
+-fn chi2_survival(x: f64, df: f64) -> f64 {
+-    if x <= 0.0 || df <= 0.0 {
+-        return 1.0;
+-    }
+-    // P(X > x) = 1 - gamma_inc(df/2, x/2) / Gamma(df/2)
+-    // = upper incomplete gamma ratio Q(df/2, x/2)
+-    upper_gamma_q(df / 2.0, x / 2.0)
+-}
+-
+-/// Upper regularised incomplete gamma function Q(a, x) = 1 - P(a, x).
+-fn upper_gamma_q(a: f64, x: f64) -> f64 {
+-    if x < 0.0 {
+-        return 1.0;
+-    }
+-    if x < a + 1.0 {
+-        // Use series for P(a,x) then Q = 1 - P
+-        1.0 - lower_gamma_series(a, x)
+-    } else {
+-        // Use continued fraction for Q directly
+-        upper_gamma_cf(a, x)
+-    }
+-}
+-
+-/// Lower regularised incomplete gamma P(a,x) via series expansion.
+-fn lower_gamma_series(a: f64, x: f64) -> f64 {
+-    if x <= 0.0 {
+-        return 0.0;
+-    }
+-    let mut sum = 1.0 / a;
+-    let mut term = 1.0 / a;
+-    for n in 1..200 {
+-        term *= x / (a + n as f64);
+-        sum += term;
+-        if term.abs() < 1e-12 * sum.abs() {
+-            break;
+-        }
+-    }
+-    let log_prefix = a * x.ln() - x - lgamma(a);
+-    (log_prefix.exp() * sum).clamp(0.0, 1.0)
+-}
+-
+-/// Upper regularised incomplete gamma Q(a,x) via continued fraction.
+-fn upper_gamma_cf(a: f64, x: f64) -> f64 {
+-    // Lentz's algorithm
+-    let mut f = 1e-30_f64;
+-    let mut c = 1e-30_f64;
+-    let mut d = 1.0 / (x + 1.0 - a);
+-    f = d;
+-
+-    for i in 1..200 {
+-        let an = (a - i as f64) * i as f64;
+-        let bn = x + 2.0 * i as f64 + 1.0 - a;
+-        d = 1.0 / (bn + an * d).max(1e-30);
+-        c = (bn + an / c).max(1e-30);
+-        let delta = c * d;
+-        f *= delta;
+-        if (delta - 1.0).abs() < 1e-10 {
+-            break;
+-        }
+-    }
+-
+-    let log_prefix = a * x.ln() - x - lgamma(a);
+-    (log_prefix.exp() * f).clamp(0.0, 1.0)
+-}
+-
+-/// Log-gamma function (Lanczos approximation).
+-fn lgamma(x: f64) -> f64 {
+-    if x < 0.5 {
+-        std::f64::consts::PI.ln() - (std::f64::consts::PI * x).sin().abs().ln() - lgamma(1.0 - x)
+-    } else {
+-        let z = x - 1.0;
+-        let t = z + 7.5;
+-        let coeffs = [
+-            0.999_999_999_999_809_9,
+-            676.520_368_121_885_1,
+-            -1_259.139_216_722_402_8,
+-            771.323_428_777_653_1,
+-            -176.615_029_162_140_6,
+-            12.507_343_278_686_905,
+-            -0.138_571_095_265_720_12,
+-            9.984_369_578_019_572e-6,
+-            1.505_632_735_149_312e-7,
+-        ];
+-        let mut x_part = coeffs[0];
+-        for (i, &c) in coeffs[1..].iter().enumerate() {
+-            x_part += c / (z + 1.0 + i as f64);
+-        }
+-        0.5 * (2.0 * std::f64::consts::PI).ln() + (z + 0.5) * t.ln() - t + x_part.ln()
+-    }
+-}
+-
+ /// Fisher-Yates shuffle using a simple LCG.
+ fn fisher_yates_shuffle(perm: &mut [usize], lcg: &mut u64) {
+     let n = perm.len();
+@@ -1017,4 +912,35 @@ mod tests {
+         // reject should match p_value vs alpha
+         assert_eq!(result.reject, result.p_value <= 0.05);
+     }
++
++    #[test]
++    fn test_g_squared_matches_reference_values() {
++        // Counts of (x, y) = (0, 0), (0, 1), (1, 0), (1, 1). Reference values: mpmath
++        for (counts, g, p) in [
++            ([25, 25, 25, 25], 0.0, 1.0),
++            ([30, 20, 20, 30], 4.027102710137775, 0.044774772329244206),
++            ([45, 5, 5, 45], 73.61284143369943, 9.504433610923678e-18),
++        ] {
++            let mut rows = Vec::new();
++            for (cell, count) in counts.into_iter().enumerate() {
++                for _ in 0..count {
++                    rows.extend([(cell / 2) as f64, (cell % 2) as f64]);
++                }
++            }
++            let data = Array2::from_shape_vec((100, 2), rows).expect("two columns");
++            let result = GSquaredTest::new(0.05, 0)
++                .test(0, 1, &[], data.view())
++                .expect("a test");
++            assert!(
++                (result.statistic - g).abs() <= 1e-13 * g,
++                "{}",
++                result.statistic
++            );
++            assert!(
++                (result.p_value - p).abs() <= 1e-12 * p,
++                "{}",
++                result.p_value
++            );
++        }
++    }
+ }
+diff --git a/src/causal/difference_in_differences.rs b/src/causal/difference_in_differences.rs
+index 1ed0c10..317636d 100644
+--- a/src/causal/difference_in_differences.rs
++++ b/src/causal/difference_in_differences.rs
+@@ -17,6 +17,7 @@
+ 
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{Array1, Array2, ArrayView1, ArrayView2};
++use scirs2_core::numeric::gammainc::chi2_sf;
+ use std::collections::HashMap;
+ 
+ // ---------------------------------------------------------------------------
+@@ -737,7 +738,7 @@ impl EventStudy {
+             let f = ((rss_r - rss_ur) / n_pre_coefs as f64) / (rss_ur / df).max(1e-15);
+             // F-distribution p-value via chi2 approx
+             let chi2 = f * n_pre_coefs as f64;
+-            let p_f = 1.0 - regularized_gamma_lower_did(n_pre_coefs as f64 / 2.0, chi2 / 2.0);
++            let p_f = chi2_sf(chi2, n_pre_coefs as f64);
+             (f, p_f)
+         } else {
+             (0.0, 1.0)
+@@ -752,58 +753,6 @@ impl EventStudy {
+     }
+ }
+ 
+-fn regularized_gamma_lower_did(a: f64, x: f64) -> f64 {
+-    if x < 0.0 {
+-        return 0.0;
+-    }
+-    if x == 0.0 {
+-        return 0.0;
+-    }
+-    if x < a + 1.0 {
+-        let mut ap = a;
+-        let mut del = 1.0 / a;
+-        let mut sum = del;
+-        for _ in 0..200 {
+-            ap += 1.0;
+-            del *= x / ap;
+-            sum += del;
+-            if del.abs() < sum.abs() * 3e-15 {
+-                break;
+-            }
+-        }
+-        sum * (-x + a * x.ln() - ln_gamma(a)).exp()
+-    } else {
+-        1.0 - regularized_gamma_upper_did(a, x)
+-    }
+-}
+-
+-fn regularized_gamma_upper_did(a: f64, x: f64) -> f64 {
+-    let fpmin = 1e-300_f64;
+-    let mut b = x + 1.0 - a;
+-    let mut c = 1.0 / fpmin;
+-    let mut d = 1.0 / b;
+-    let mut h = d;
+-    for i in 1..=200_i64 {
+-        let an = -(i as f64) * ((i as f64) - a);
+-        b += 2.0;
+-        d = an * d + b;
+-        if d.abs() < fpmin {
+-            d = fpmin;
+-        }
+-        c = b + an / c;
+-        if c.abs() < fpmin {
+-            c = fpmin;
+-        }
+-        d = 1.0 / d;
+-        let del = d * c;
+-        h *= del;
+-        if (del - 1.0).abs() < 3e-15 {
+-            break;
+-        }
+-    }
+-    (-x + a * x.ln() - ln_gamma(a)).exp() * h
+-}
+-
+ // ---------------------------------------------------------------------------
+ // Staggered DiD (Callaway-Sant'Anna)
+ // ---------------------------------------------------------------------------
+diff --git a/src/causal/instrumental_variables.rs b/src/causal/instrumental_variables.rs
+index 31cf836..ef8e09c 100644
+--- a/src/causal/instrumental_variables.rs
++++ b/src/causal/instrumental_variables.rs
+@@ -17,6 +17,7 @@
+ 
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{Array1, Array2, ArrayView1, ArrayView2};
++use scirs2_core::numeric::gammainc::chi2_sf;
+ 
+ // ---------------------------------------------------------------------------
+ // Result types
+@@ -188,72 +189,6 @@ fn t_dist_p_value(t: f64, df: f64) -> f64 {
+     ibeta.min(1.0).max(0.0)
+ }
+ 
+-/// Two-sided p-value from chi-squared distribution (degrees of freedom `df`)
+-fn chi2_p_value(x: f64, df: usize) -> f64 {
+-    if x <= 0.0 {
+-        return 1.0;
+-    }
+-    let df_f = df as f64;
+-    // Upper tail: P(chi2 >= x) = 1 - gamma_reg(df/2, x/2)
+-    1.0 - regularized_gamma_lower(df_f / 2.0, x / 2.0)
+-}
+-
+-/// Regularized lower incomplete gamma: P(a, x) = gamma(a, x) / Gamma(a)
+-/// Uses the series expansion for x < a+1, continued fraction otherwise.
+-fn regularized_gamma_lower(a: f64, x: f64) -> f64 {
+-    if x < 0.0 {
+-        return 0.0;
+-    }
+-    if x == 0.0 {
+-        return 0.0;
+-    }
+-    if x < a + 1.0 {
+-        // Series expansion
+-        let mut ap = a;
+-        let mut del = 1.0 / a;
+-        let mut sum = del;
+-        for _ in 0..200 {
+-            ap += 1.0;
+-            del *= x / ap;
+-            sum += del;
+-            if del.abs() < sum.abs() * 3e-15 {
+-                break;
+-            }
+-        }
+-        sum * (-x + a * x.ln() - ln_gamma(a)).exp()
+-    } else {
+-        1.0 - regularized_gamma_upper_cf(a, x)
+-    }
+-}
+-
+-/// Continued-fraction representation for upper regularized gamma P(a,x) (Lentz method)
+-fn regularized_gamma_upper_cf(a: f64, x: f64) -> f64 {
+-    let fpmin = 1e-300_f64;
+-    let mut b = x + 1.0 - a;
+-    let mut c = 1.0 / fpmin;
+-    let mut d = 1.0 / b;
+-    let mut h = d;
+-    for i in 1..=200_i64 {
+-        let an = -(i as f64) * ((i as f64) - a);
+-        b += 2.0;
+-        d = an * d + b;
+-        if d.abs() < fpmin {
+-            d = fpmin;
+-        }
+-        c = b + an / c;
+-        if c.abs() < fpmin {
+-            c = fpmin;
+-        }
+-        d = 1.0 / d;
+-        let del = d * c;
+-        h *= del;
+-        if (del - 1.0).abs() < 3e-15 {
+-            break;
+-        }
+-    }
+-    (-x + a * x.ln() - ln_gamma(a)).exp() * h
+-}
+-
+ /// Natural log of the Gamma function (Stirling / Lanczos approximation)
+ fn ln_gamma(x: f64) -> f64 {
+     // Lanczos coefficients for g=7
+@@ -549,7 +484,7 @@ impl IVEstimator {
+             let r2_z = 1.0 - ss_res / ss_tot.max(1e-15);
+             let j_stat = n as f64 * r2_z;
+             let j_df = l_excl - k_endog;
+-            let j_p = chi2_p_value(j_stat, j_df);
++            let j_p = chi2_sf(j_stat, j_df as f64);
+             (Some(j_stat), Some(j_p))
+         } else {
+             (None, None)
+@@ -942,7 +877,7 @@ impl HausmanTest {
+                     .sum::<f64>()
+             })
+             .sum();
+-        let p_val = chi2_p_value(h_stat.max(0.0), k);
++        let p_val = chi2_sf(h_stat.max(0.0), k as f64);
+ 
+         Ok(HausmanResult {
+             statistic: h_stat,
+diff --git a/src/compositional.rs b/src/compositional.rs
+index dc9bf16..a9008c7 100644
+--- a/src/compositional.rs
++++ b/src/compositional.rs
+@@ -23,6 +23,7 @@
+ use std::fmt;
+ 
+ use crate::error::{StatsError, StatsResult};
++use scirs2_core::numeric::gammainc::chi2_sf;
+ 
+ // ---------------------------------------------------------------------------
+ // Internal helpers
+@@ -1512,81 +1513,6 @@ pub fn neutrality_test(data: &[Vec<f64>]) -> StatsResult<CompositionalTestResult
+     })
+ }
+ 
+-/// Approximate chi-squared survival function P(X > x) for X ~ χ²(df).
+-///
+-/// Uses the regularised incomplete gamma function Q(df/2, x/2).
+-fn chi2_sf(x: f64, df: f64) -> f64 {
+-    if x <= 0.0 {
+-        return 1.0;
+-    }
+-    let a = df / 2.0;
+-    let b = x / 2.0;
+-    regularised_gamma_q(a, b)
+-}
+-
+-/// Regularised incomplete gamma function Q(a, x) = 1 − P(a, x).
+-///
+-/// Uses the series expansion for x < a+1 and continued fraction for x >= a+1.
+-fn regularised_gamma_q(a: f64, x: f64) -> f64 {
+-    if x < 0.0 {
+-        return 1.0;
+-    }
+-    if x == 0.0 {
+-        return 1.0;
+-    }
+-    if x < a + 1.0 {
+-        1.0 - gamma_series(a, x)
+-    } else {
+-        gamma_cf(a, x)
+-    }
+-}
+-
+-fn gamma_series(a: f64, x: f64) -> f64 {
+-    let max_iter = 200;
+-    let eps = 1e-14;
+-    let mut ap = a;
+-    let mut sum = 1.0 / a;
+-    let mut del = sum;
+-    for _ in 0..max_iter {
+-        ap += 1.0;
+-        del *= x / ap;
+-        sum += del;
+-        if del.abs() < sum.abs() * eps {
+-            break;
+-        }
+-    }
+-    sum * (-x + a * x.ln() - lgamma(a)).exp()
+-}
+-
+-fn gamma_cf(a: f64, x: f64) -> f64 {
+-    let max_iter = 200;
+-    let eps = 1e-14;
+-    let fpmin = 1e-300;
+-    let mut b = x + 1.0 - a;
+-    let mut c = 1.0 / fpmin;
+-    let mut d = 1.0 / b;
+-    let mut h = d;
+-    for i in 1..=max_iter {
+-        let an = -(i as f64) * ((i as f64) - a);
+-        b += 2.0;
+-        d = an * d + b;
+-        if d.abs() < fpmin {
+-            d = fpmin;
+-        }
+-        c = b + an / c;
+-        if c.abs() < fpmin {
+-            c = fpmin;
+-        }
+-        d = 1.0 / d;
+-        let del = d * c;
+-        h *= del;
+-        if (del - 1.0).abs() < eps {
+-            break;
+-        }
+-    }
+-    (-x + a * x.ln() - lgamma(a)).exp() * h
+-}
+-
+ // ---------------------------------------------------------------------------
+ // Tests
+ // ---------------------------------------------------------------------------
+diff --git a/src/contingency/mod.rs b/src/contingency/mod.rs
+index 0c8c9fd..f3ab0a6 100644
+--- a/src/contingency/mod.rs
++++ b/src/contingency/mod.rs
+@@ -93,7 +93,7 @@ impl Table {
+     /// The statistic of the G-test, `2 sum O ln(O / E)`. The sum of `O - E` is 0, so it is also
+     /// `2 sum E ((1 + d) ln(1 + d) - d)` with `d = (O - E) / E`, whose terms are not negative and
+     /// do not cancel.
+-    fn log_likelihood(&self, correction: bool) -> f64 {
++    pub(crate) fn log_likelihood(&self, correction: bool) -> f64 {
+         let sum: f64 = self
+             .distances(correction)
+             .map(|(product, distance)| product * entropy_term(distance / product))
+diff --git a/src/distributions/f.rs b/src/distributions/f.rs
+index b4194f9..7c9931a 100644
+--- a/src/distributions/f.rs
++++ b/src/distributions/f.rs
+@@ -3,11 +3,11 @@
+ //! This module provides functionality for the F distribution.
+ 
+ use crate::error::{StatsError, StatsResult};
++use crate::incomplete_beta::{density_by_odds, quantile, tails};
+ use crate::sampling::SampleableDistribution;
+ use scirs2_core::numeric::{Float, NumCast};
+ use scirs2_core::random::prelude::*;
+ use scirs2_core::random::{Distribution, FisherF as RandFisherF};
+-use statrs::function::beta::beta_reg;
+ use std::f64::consts::PI;
+ 
+ /// Helper to convert f64 constants to generic Float type
+@@ -109,30 +109,28 @@ impl<T: Float + NumCast> F<T> {
+     /// assert!((pdf_at_one - 0.335).abs() < 1e-3);
+     /// ```
+     pub fn pdf(&self, x: T) -> T {
+-        // Standardize the variable
+         let x_std = (x - self.loc) / self.scale;
+ 
+-        // If x is not positive, PDF is zero (F is only defined for x > 0)
+-        if x_std <= T::zero() {
++        // F is only defined for x >= 0
++        if x_std < T::zero() {
+             return T::zero();
+         }
+-
+-        // Calculate PDF using log-space computation for numerical stability
+-        // PDF(x) = sqrt( (d1*x)^d1 * d2^d2 / (d1*x + d2)^(d1+d2) ) / (x * B(d1/2, d2/2))
+-        // Equivalently in log-space:
+-        // ln(pdf) = (d1/2)*ln(d1) + (d2/2)*ln(d2) + (d1/2-1)*ln(x)
+-        //         - ((d1+d2)/2)*ln(d1*x + d2) - ln(B(d1/2, d2/2))
++        // The limit at 0: infinite, 1 or 0
+         let two = const_f64::<T>(2.0);
+-        let d1 = self.dfn;
+-        let d2 = self.dfd;
+-        let d1h = d1 / two;
+-        let d2h = d2 / two;
+-
+-        let ln_pdf = d1h * d1.ln() + d2h * d2.ln() + (d1h - T::one()) * x_std.ln()
+-            - (d1h + d2h) * (d1 * x_std + d2).ln()
+-            - ln_beta(d1h, d2h);
++        if x_std == T::zero() && self.dfn <= two {
++            let height = if self.dfn == two {
++                T::one()
++            } else {
++                T::infinity()
++            };
++            return height / self.scale;
++        }
++        if x_std == T::zero() || x_std == T::infinity() {
++            return T::zero();
++        }
+ 
+-        ln_pdf.exp() / self.scale
++        let standard = self.in_f64(x_std).map(|(x, d1, d2)| density(x, d1, d2));
++        standard.and_then(T::from).unwrap_or_else(T::nan) / self.scale
+     }
+ 
+     /// Calculate the cumulative distribution function (CDF) at a given point
+@@ -155,28 +153,7 @@ impl<T: Float + NumCast> F<T> {
+     /// assert!((cdf_at_one - 0.5984).abs() < 0.01);
+     /// ```
+     pub fn cdf(&self, x: T) -> T {
+-        // Standardize the variable
+-        let x_std = (x - self.loc) / self.scale;
+-
+-        // If x is not positive, CDF is zero (F is only defined for x > 0)
+-        if x_std <= T::zero() {
+-            return T::zero();
+-        }
+-
+-        // The CDF of the F distribution is related to the incomplete beta function
+-        // CDF(x) = I_(dfn*x/(dfn*x + dfd))(dfn/2, dfd/2)
+-        // where I_x(a,b) is the regularized incomplete beta function
+-
+-        let two = const_f64::<T>(2.0);
+-
+-        let dfn_half = self.dfn / two;
+-        let dfd_half = self.dfd / two;
+-
+-        // Calculate the argument for the incomplete beta function
+-        let z = self.dfn * x_std / (self.dfn * x_std + self.dfd);
+-
+-        // Calculate the incomplete beta function
+-        regularized_beta(z, dfn_half, dfd_half)
++        self.tails(x).0
+     }
+ 
+     /// Survival function `P(X > x) = 1 - CDF(x)`, evaluated directly.
+@@ -185,26 +162,34 @@ impl<T: Float + NumCast> F<T> {
+     /// (e.g. beyond ~8 standard deviations for a normal), so the upper tail is
+     /// computed from its own closed or regularized form instead.
+     pub fn sf(&self, x: T) -> T {
++        self.tails(x).1
++    }
++
++    /// The probabilities up to `x` and beyond it.
++    fn tails(&self, x: T) -> (T, T) {
+         let x_std = (x - self.loc) / self.scale;
++        // F is only defined for x > 0
+         if x_std <= T::zero() {
+-            return T::one();
+-        }
+-        let (Some(x_f64), Some(dfn), Some(dfd)) = (
+-            <f64 as NumCast>::from(x_std),
+-            <f64 as NumCast>::from(self.dfn),
+-            <f64 as NumCast>::from(self.dfd),
+-        ) else {
+-            return T::nan();
+-        };
+-        if x_f64.is_nan() || dfn.is_nan() || dfd.is_nan() || dfn <= 0.0 || dfd <= 0.0 {
+-            return T::nan();
++            return (T::zero(), T::one());
+         }
+-        if x_f64.is_infinite() {
+-            return T::zero();
++        if x_std == T::infinity() {
++            return (T::one(), T::zero());
+         }
+-        // P(F > x) = I_{dfd/(dfd + dfn*x)}(dfd/2, dfn/2)
+-        let z = (dfd / (dfd + dfn * x_f64)).clamp(0.0, 1.0);
+-        T::from(beta_reg(dfd / 2.0, dfn / 2.0, z).clamp(0.0, 1.0)).unwrap_or_else(T::nan)
++        let Some((x, d1, d2)) = self.in_f64(x_std) else {
++            return (T::nan(), T::nan());
++        };
++        let (lower, upper) = standard_tails(x, d1, d2);
++        let convert = |v: f64| T::from(v).unwrap_or_else(T::nan);
++        (convert(lower), convert(upper))
++    }
++
++    /// `x` and the two degrees of freedom.
++    fn in_f64(&self, x: T) -> Option<(f64, f64, f64)> {
++        Some((
++            <f64 as NumCast>::from(x)?,
++            <f64 as NumCast>::from(self.dfn)?.min(MOST),
++            <f64 as NumCast>::from(self.dfd)?.min(MOST),
++        ))
+     }
+ 
+     /// Generate random samples from the distribution
+@@ -246,9 +231,8 @@ impl<T: Float + NumCast> F<T> {
+     /// Percent-point function (inverse CDF / quantile function) at a given probability
+     ///
+     /// Returns the value `x` such that `CDF(x) = p`, by inverting the
+-    /// regularized-incomplete-beta relation used by [`F::cdf`] via bisection
+-    /// on the incomplete-beta argument `z`, following the same pattern as
+-    /// `Beta::ppf`.
++    /// regularized-incomplete-beta relation used by [`F::cdf`]. It is infinite
++    /// for `p = 1`.
+     ///
+     /// # Arguments
+     ///
+@@ -280,57 +264,17 @@ impl<T: Float + NumCast> F<T> {
+             return Ok(self.loc);
+         }
+ 
+-        // p = 1 is a genuine singularity: CDF(x) -> 1 only in the limit
+-        // x -> infinity (equivalently z -> 1 in the incomplete-beta argument
+-        // below), since the F distribution's support is unbounded above.
+-        // Unlike Beta (bounded support, where p=1 maps exactly to
+-        // `loc + scale`), there is no finite exact answer here. Mirror
+-        // `Poisson::ppf_impl`'s convention for unbounded-support
+-        // distributions and return a large-but-finite sentinel rather than
+-        // literal infinity.
++        // The support has no upper end.
+         if p == T::one() {
+-            let dfn_f64 = self.dfn.to_f64().unwrap_or(1.0).max(1e-3);
+-            let dfd_f64 = self.dfd.to_f64().unwrap_or(1.0).max(1e-3);
+-            let huge_x = 1.0e15_f64 * (dfd_f64 / dfn_f64).max(1.0);
+-            return T::from(huge_x)
+-                .map(|v| self.loc + v * self.scale)
+-                .ok_or_else(|| {
+-                    StatsError::ComputationError("Overflow in F ppf upper bound".to_string())
+-                });
+-        }
+-
+-        let two = const_f64::<T>(2.0);
+-        let dfn_half = self.dfn / two;
+-        let dfd_half = self.dfd / two;
+-
+-        // Bisect on z in (0,1) against the regularized incomplete beta
+-        // function I_z(dfn/2, dfd/2) = p (same pattern as `Beta::ppf`), then
+-        // invert z = dfn*x_std/(dfn*x_std+dfd) to recover x_std.
+-        let eps = const_f64::<T>(1e-12);
+-        let mut lo = const_f64::<T>(1e-15);
+-        let mut hi = T::one() - const_f64::<T>(1e-15);
+-
+-        for _ in 0..100 {
+-            let mid = (lo + hi) * const_f64::<T>(0.5);
+-            let cdf_mid = regularized_beta(mid, dfn_half, dfd_half);
+-            if (cdf_mid - p).abs() < eps {
+-                lo = mid;
+-                hi = mid;
+-                break;
+-            }
+-            if cdf_mid < p {
+-                lo = mid;
+-            } else {
+-                hi = mid;
+-            }
+-            if (hi - lo) < eps {
+-                break;
+-            }
++            return Ok(T::infinity());
+         }
+ 
+-        let z = (lo + hi) * const_f64::<T>(0.5);
+-        let x_std = self.dfd * z / (self.dfn * (T::one() - z));
+-
++        // z = d1*x / (d1*x + d2) has the beta distribution with d1/2 and d2/2, and x = d2/d1 * z/(1-z).
++        let Some((p, d1, d2)) = self.in_f64(p) else {
++            return Ok(T::nan());
++        };
++        let odds = quantile(d1 / 2.0, d2 / 2.0, p, 1.0 - p).odds_times(d2 / d1);
++        let x_std = T::from(odds).unwrap_or_else(T::nan);
+         Ok(self.loc + x_std * self.scale)
+     }
+ }
+@@ -341,108 +285,6 @@ fn beta_function<T: Float>(a: T, b: T) -> T {
+     gamma_function(a) * gamma_function(b) / gamma_function(a + b)
+ }
+ 
+-/// Regularized incomplete beta function I_x(a,b) using Lentz's continued fraction
+-/// from Numerical Recipes / DLMF 8.17.22.
+-#[allow(dead_code)]
+-fn regularized_beta<T: Float>(x: T, a: T, b: T) -> T {
+-    if x == T::zero() {
+-        return T::zero();
+-    }
+-    if x == T::one() {
+-        return T::one();
+-    }
+-
+-    let one = T::one();
+-    let two = const_f64::<T>(2.0);
+-    let epsilon = const_f64::<T>(1e-14);
+-    let tiny = const_f64::<T>(1e-30);
+-    let max_iterations = 300;
+-
+-    // Use the symmetry relation I_x(a,b) = 1 - I_{1-x}(b,a)
+-    // when x > (a+1)/(a+b+2) for better convergence.
+-    let threshold = (a + one) / (a + b + two);
+-    let use_symmetry = x > threshold;
+-
+-    let (x_cf, a_cf, b_cf) = if use_symmetry {
+-        (one - x, b, a)
+-    } else {
+-        (x, a, b)
+-    };
+-
+-    // Compute the prefactor: x^a * (1-x)^b / (a * B(a,b))
+-    // Use log to avoid overflow
+-    let ln_prefactor =
+-        a_cf * x_cf.ln() + b_cf * (one - x_cf).ln() - a_cf.ln() - ln_beta(a_cf, b_cf);
+-    let prefactor = ln_prefactor.exp();
+-
+-    // Lentz's algorithm for the continued fraction
+-    // CF = 1/(1 + d1/(1 + d2/(1 + ...)))
+-    // where d_{2m+1} = -(a+m)(a+b+m) x / ((a+2m)(a+2m+1))
+-    //       d_{2m}   =  m(b-m) x       / ((a+2m-1)(a+2m))
+-    let mut f = one;
+-    let mut c = one;
+-    let mut d = one - (a_cf + b_cf) * x_cf / (a_cf + one);
+-    if d.abs() < tiny {
+-        d = tiny;
+-    }
+-    d = one / d;
+-    f = d;
+-
+-    for m in 1..=max_iterations {
+-        let m_f = T::from(m as f64).expect("Failed to convert to float");
+-
+-        // Even step: d_{2m} = m(b-m)x / ((a+2m-1)(a+2m))
+-        let two_m = two * m_f;
+-        let num_even = m_f * (b_cf - m_f) * x_cf / ((a_cf + two_m - one) * (a_cf + two_m));
+-
+-        d = one + num_even * d;
+-        if d.abs() < tiny {
+-            d = tiny;
+-        }
+-        c = one + num_even / c;
+-        if c.abs() < tiny {
+-            c = tiny;
+-        }
+-        d = one / d;
+-        let delta = c * d;
+-        f = f * delta;
+-
+-        // Odd step: d_{2m+1} = -(a+m)(a+b+m)x / ((a+2m)(a+2m+1))
+-        let num_odd =
+-            -(a_cf + m_f) * (a_cf + b_cf + m_f) * x_cf / ((a_cf + two_m) * (a_cf + two_m + one));
+-
+-        d = one + num_odd * d;
+-        if d.abs() < tiny {
+-            d = tiny;
+-        }
+-        c = one + num_odd / c;
+-        if c.abs() < tiny {
+-            c = tiny;
+-        }
+-        d = one / d;
+-        let delta = c * d;
+-        f = f * delta;
+-
+-        if (delta - one).abs() < epsilon {
+-            break;
+-        }
+-    }
+-
+-    let result = prefactor * f;
+-
+-    if use_symmetry {
+-        one - result
+-    } else {
+-        result
+-    }
+-}
+-
+-/// Natural logarithm of the Beta function: ln B(a,b) = ln Γ(a) + ln Γ(b) - ln Γ(a+b)
+-#[allow(dead_code)]
+-fn ln_beta<T: Float>(a: T, b: T) -> T {
+-    ln_gamma(a) + ln_gamma(b) - ln_gamma(a + b)
+-}
+-
+ /// Lanczos approximation for the log-gamma function
+ #[allow(dead_code)]
+ fn ln_gamma<T: Float>(x: T) -> T {
+@@ -524,6 +366,81 @@ fn gamma_function<T: Float>(x: T) -> T {
+     sqrt_2pi * sum * t.powf(x_adj + const_f64::<T>(0.5)) * (-t).exp()
+ }
+ 
++/// `z = d1*x / (d1*x + d2)`, which has the beta distribution with `d1/2` and `d2/2`.
++struct BetaVariable {
++    z: f64,
++    /// `1 - z`
++    rest: f64,
++    /// How much larger the true `ln(z / (1 - z))` is, through the rounding errors of the smaller one of the
++    /// two. The probabilities depend on it as strongly as the degrees of freedom are large.
++    error: f64,
++}
++
++impl BetaVariable {
++    fn new(x: f64, d1: f64, d2: f64) -> Self {
++        let product = d1 * x;
++        let sum = product + d2;
++        // The rounding errors of the product and the sum.
++        let product_error = d1.mul_add(x, -product);
++        let part = sum - product;
++        let sum_error = (product - (sum - part)) + (d2 - part) + product_error;
++        let (z, rest) = (product / sum, d2 / sum);
++        // d1*x*(1 - z) - d2*z, which is 0 for the true z.
++        let excess = if z <= rest {
++            z.mul_add(-sum, product) + (product_error - sum_error * z)
++        } else {
++            rest.mul_add(sum, -d2) + sum_error * rest
++        };
++        BetaVariable {
++            z,
++            rest,
++            error: excess / (d2 * z),
++        }
++    }
++}
++
++/// For `z` below `SMALL` the lower tail is a pure power of `x`, and is taken at `x * LIFT`, where all products
++/// are normal numbers; the upper tail likewise for such a `1 - z`.
++const SMALL: f64 = 1e-290;
++
++/// More degrees of freedom than this change no digit, and are taken for it: the powers above need `d2 z` and
++/// `d1 (1 - z)` to be small.
++const MOST: f64 = 1e150;
++
++/// 2^200
++const LIFT: f64 = 1.6069380442589903e60;
++
++/// The density for `0 < x < inf`: with `z` as in [`BetaVariable`], `dz/dx = z (1 - z) / x`.
++fn density(x: f64, d1: f64, d2: f64) -> f64 {
++    let BetaVariable { z, rest, error } = BetaVariable::new(x, d1, d2);
++    if z <= SMALL {
++        return density(x * LIFT, d1, d2) * LIFT.powf(1.0 - d1 / 2.0);
++    }
++    if rest <= SMALL {
++        return density(x / LIFT, d1, d2) * LIFT.powf(-1.0 - d2 / 2.0);
++    }
++    let slope = d1 / 2.0 * rest - d2 / 2.0 * z;
++    density_by_odds(d1 / 2.0, d2 / 2.0, z, rest) * (1.0 + slope * error) / x
++}
++
++/// `I_z(d1/2, d2/2)`, the regularized incomplete beta function, and `I_(1-z)(d2/2, d1/2)` for `x > 0`.
++fn standard_tails(x: f64, d1: f64, d2: f64) -> (f64, f64) {
++    let BetaVariable { z, rest, error } = BetaVariable::new(x, d1, d2);
++    if z <= SMALL {
++        let lower = standard_tails(x * LIFT, d1, d2).0 * LIFT.powf(-d1 / 2.0);
++        return (lower, 1.0 - lower);
++    }
++    if rest <= SMALL {
++        let upper = standard_tails(x / LIFT, d1, d2).1 * LIFT.powf(-d2 / 2.0);
++        return (1.0 - upper, upper);
++    }
++    let (a, b) = (d1 / 2.0, d2 / 2.0);
++    let (lower, upper) = tails(a, b, z, rest);
++    let change = density_by_odds(a, b, z, rest) * error;
++    // The change is a small part of the smaller tail, so neither sum leaves [0, 1].
++    (lower + change, upper - change)
++}
++
+ /// Implementation of SampleableDistribution for F
+ impl<T: Float + NumCast> SampleableDistribution<T> for F<T> {
+     fn rvs(&self, size: usize) -> StatsResult<Vec<T>> {
+@@ -568,7 +485,7 @@ mod tests {
+ 
+         // PDF at x = 0
+         let pdf_at_zero = f_dist.pdf(0.0);
+-        assert_eq!(pdf_at_zero, 0.0);
++        assert_eq!(pdf_at_zero, 1.0);
+ 
+         // scipy: f.pdf(1, dfn=2, dfd=10) ≈ 0.334898
+         let pdf_at_one = f_dist.pdf(1.0);
+@@ -705,11 +622,8 @@ mod tests {
+         let x0 = f_dist.ppf(0.0).expect("ppf(0) failed");
+         assert_eq!(x0, 0.0);
+ 
+-        // p = 1 -> large-but-finite sentinel value (unbounded support, no
+-        // finite exact answer; mirrors Poisson::ppf_impl's convention).
+-        let x1 = f_dist.ppf(1.0).expect("ppf(1) failed");
+-        assert!(x1.is_finite());
+-        assert!(x1 > 1.0e6);
++        // p = 1 -> the support has no upper end.
++        assert_eq!(f_dist.ppf(1.0).expect("ppf(1) failed"), f64::INFINITY);
+ 
+         // Out-of-range probabilities are rejected.
+         assert!(f_dist.ppf(-0.1).is_err());
+@@ -731,4 +645,74 @@ mod tests {
+             prev = x;
+         }
+     }
++
++    /// Reference values: mpmath with 50 digits.
++    #[test]
++    fn test_f_matches_reference_values() {
++        for (dfn, dfd, x, pdf, cdf, sf) in [
++            (
++                3.0,
++                8.0,
++                2.5,
++                0.09404767636648387,
++                0.8665154649784221,
++                0.13348453502157787,
++            ),
++            (
++                100000.0,
++                100000.0,
++                1.01,
++                18.116366248898405,
++                0.9421728006728459,
++                0.05782719932715407,
++            ),
++            (
++                4.0,
++                0.5,
++                1e+250,
++                5.875942333e-314,
++                1.0,
++                2.350376933178996e-63,
++            ),
++            (
++                0.5,
++                10000000000.0,
++                1e-300,
++                1.9503112554104657e+224,
++                7.801245021641862e-76,
++                1.0,
++            ),
++            (
++                10000000000.0,
++                10000000000.0,
++                0.99998,
++                12098.657211912252,
++                0.1586528342118712,
++                0.8413471657881287,
++            ),
++        ] {
++            let dist = F::new(dfn, dfd, 0.0, 1.0).expect("valid parameters");
++            assert_relative_eq!(dist.pdf(x), pdf, max_relative = 1e-13);
++            assert_relative_eq!(dist.cdf(x), cdf, max_relative = 1e-13);
++            assert_relative_eq!(dist.sf(x), sf, max_relative = 1e-13);
++        }
++        for (dfn, dfd, p, x) in [
++            (3.0, 8.0, 0.95, 4.06618055135116),
++            (4.0, 3.0, 1e-300, 5.477225575051661e-151),
++            (1000.0, 30.0, 1e-10, 0.2670814396691316),
++            (0.5, 2.0, 1e-60, 3.9999999999999993e-240),
++        ] {
++            let dist = F::new(dfn, dfd, 0.0, 1.0).expect("valid parameters");
++            let quantile = dist.ppf(p).expect("a probability");
++            assert_relative_eq!(quantile, x, max_relative = 1e-13);
++        }
++        // The ends of the support.
++        for (dfn, at_zero) in [(1.0, f64::INFINITY), (2.0, 0.5), (3.0, 0.0)] {
++            let dist = F::new(dfn, 4.0, 1.0, 2.0).expect("valid parameters");
++            assert_eq!([dist.pdf(1.0), dist.pdf(0.0)], [at_zero, 0.0]);
++            assert_eq!([dist.pdf(f64::INFINITY), dist.sf(f64::INFINITY)], [0.0; 2]);
++            assert_eq!([dist.cdf(f64::INFINITY), dist.sf(1.0)], [1.0; 2]);
++            assert!(dist.pdf(f64::NAN).is_nan() && dist.sf(f64::NAN).is_nan());
++        }
++    }
+ }
+diff --git a/src/distributions/student_t.rs b/src/distributions/student_t.rs
+index 7d5e8a4..fd4a6e0 100644
+--- a/src/distributions/student_t.rs
++++ b/src/distributions/student_t.rs
+@@ -3,14 +3,14 @@
+ //! This module provides functionality for the Student's t distribution.
+ 
+ use crate::error::{StatsError, StatsResult};
++use crate::incomplete_beta::quantile;
+ use crate::sampling::SampleableDistribution;
+ use crate::traits::{ContinuousCDF, ContinuousDistribution, Distribution as ScirsDist};
+ use scirs2_core::ndarray::Array1;
+-use scirs2_core::numeric::erf::erfc;
++use scirs2_core::numeric::erf::{erfc, norm_isf};
+ use scirs2_core::numeric::{Float, NumCast};
+ use scirs2_core::random::prelude::*;
+ use scirs2_core::random::{Distribution, StudentT as RandStudentT};
+-use statrs::function::beta::inv_beta_reg;
+ use statrs::function::gamma::{digamma, ln_gamma};
+ use std::f64::consts::{FRAC_1_PI, FRAC_2_SQRT_PI};
+ 
+@@ -345,6 +345,18 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> StudentT<F>
+         Ok(self.loc + self.loc - lower)
+     }
+ 
++    /// The number with the probability `tail`, at most 1/2, beyond it, for location 0 and scale 1.
++    fn standard_quantile(&self, tail: f64) -> f64 {
++        let df: f64 = NumCast::from(self.df).unwrap_or(f64::NAN);
++        if df == f64::INFINITY {
++            return norm_isf(tail);
++        }
++        // |t| is beyond its quantile where z = df / (df + t^2), which has the beta distribution with df/2 and
++        // 1/2, is below its own; and t^2 = df * (1 - z) / z.
++        let beta = quantile(df / 2.0, 0.5, 2.0 * tail, 1.0 - 2.0 * tail);
++        beta.mirrored().root_of_odds() * df.sqrt()
++    }
++
+     /// Generate random samples from the distribution as an Array1
+     ///
+     /// # Arguments
+@@ -542,27 +554,12 @@ impl<F: Float + NumCast + Send + Sync + 'static + std::fmt::Display> ContinuousD
+             return Ok(self.loc); // t-distribution is symmetric around loc
+         }
+ 
+-        let p_f64: f64 = NumCast::from(p).unwrap_or(0.5);
+-        let df_f64: f64 = NumCast::from(self.df).unwrap_or(1.0);
+-
+-        // Use inverse beta regularized function:
+-        // p1 = min(p, 1-p)
+-        // y = inv_beta_reg(df/2, 0.5, 2*p1)
+-        // t = sqrt(df * (1-y) / y)
+-        // sign from p >= 0.5
+-        let p1 = p_f64.min(1.0 - p_f64);
+-        let y = inv_beta_reg(df_f64 / 2.0, 0.5, 2.0 * p1);
+-
+-        let t_value = if y == 0.0 {
+-            // Edge case: y=0 means infinite quantile
+-            f64::INFINITY
+-        } else {
+-            (df_f64 * (1.0 - y) / y).sqrt()
+-        };
+-
++        // Only the smaller tail is needed; the distribution is symmetric.
++        let p_f64: f64 = NumCast::from(p).unwrap_or(f64::NAN);
++        let t_value = self.standard_quantile(p_f64.min(1.0 - p_f64));
+         let signed_t = if p_f64 >= 0.5 { t_value } else { -t_value };
+ 
+-        Ok(const_f64::<F>(signed_t) * self.scale + self.loc)
++        Ok(F::from(signed_t).unwrap_or_else(F::nan) * self.scale + self.loc)
+     }
+ }
+ 
+@@ -929,4 +926,23 @@ mod tests {
+         assert_relative_eq!(dist.sf(4.0), 0.06680720126885807, max_relative = 1e-14);
+         assert_eq!(dist.var(), 4.0);
+     }
++
++    /// Reference values: mpmath with 50 digits. The library function behind the former version does not
++    /// return for some of them.
++    #[test]
++    fn test_student_t_quantiles_match_reference_values() {
++        for (df, p, expected) in [
++            (0.1, 1e-20, -1.6044257056665295e+196),
++            (1.0, 1e-300, -3.1830988618379066e+299),
++            (2.0, 5e-324, -3.1812124520951964e+161),
++            (3.0, 0.01, -4.5407028585681335),
++            (10.0, 0.999, 4.143700494046589),
++        ] {
++            let dist = StudentT::new(df, 0.0, 1.0).expect("valid parameters");
++            let quantile = ContinuousDistribution::ppf(&dist, p).expect("a probability");
++            assert_relative_eq!(quantile, expected, max_relative = 1e-13);
++            let upper = dist.isf(p).expect("a probability");
++            assert_relative_eq!(upper, -expected, max_relative = 1e-13);
++        }
++    }
+ }
+diff --git a/src/econometrics/instrumental_variables.rs b/src/econometrics/instrumental_variables.rs
+index e33ac67..8130849 100644
+--- a/src/econometrics/instrumental_variables.rs
++++ b/src/econometrics/instrumental_variables.rs
+@@ -16,10 +16,10 @@
+ 
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{Array1, Array2, ArrayView1, ArrayView2};
++use scirs2_core::numeric::gammainc::chi2_sf;
+ 
+ use super::{
+-    chi2_p_value, cholesky_invert, f_dist_p_value, ols_fit, robust_vcov_hc1, t_critical,
+-    t_dist_p_value,
++    cholesky_invert, f_dist_p_value, ols_fit, robust_vcov_hc1, t_critical, t_dist_p_value,
+ };
+ 
+ // ---------------------------------------------------------------------------
+@@ -306,7 +306,7 @@ impl TwoStageLeastSquares {
+             let r2_z = 1.0 - ss_res / ss_tot.max(1e-15);
+             let j_stat = n as f64 * r2_z;
+             let j_df = l_excl - k_endog;
+-            (Some(j_stat), Some(chi2_p_value(j_stat.max(0.0), j_df)))
++            (Some(j_stat), Some(chi2_sf(j_stat, j_df as f64)))
+         } else {
+             (None, None)
+         };
+diff --git a/src/econometrics/mod.rs b/src/econometrics/mod.rs
+index dbf726f..492a633 100644
+--- a/src/econometrics/mod.rs
++++ b/src/econometrics/mod.rs
+@@ -271,15 +271,6 @@ pub(crate) fn ln_gamma(x: f64) -> f64 {
+     }
+ }
+ 
+-/// Chi-squared upper-tail p-value: P(X^2 >= x).
+-pub(crate) fn chi2_p_value(x: f64, df: usize) -> f64 {
+-    if x <= 0.0 {
+-        return 1.0;
+-    }
+-    let a = df as f64 / 2.0;
+-    1.0 - regularized_gamma_lower(a, x / 2.0)
+-}
+-
+ /// F-distribution upper-tail p-value: P(F >= x).
+ pub(crate) fn f_dist_p_value(x: f64, df1: usize, df2: usize) -> f64 {
+     if x <= 0.0 {
+@@ -291,56 +282,6 @@ pub(crate) fn f_dist_p_value(x: f64, df1: usize, df2: usize) -> f64 {
+     regularized_incomplete_beta(z, d2 / 2.0, d1 / 2.0).clamp(0.0, 1.0)
+ }
+ 
+-/// Regularized lower incomplete gamma P(a, x).
+-fn regularized_gamma_lower(a: f64, x: f64) -> f64 {
+-    if x <= 0.0 {
+-        return 0.0;
+-    }
+-    if x < a + 1.0 {
+-        let mut ap = a;
+-        let mut del = 1.0 / a;
+-        let mut sum = del;
+-        for _ in 0..200 {
+-            ap += 1.0;
+-            del *= x / ap;
+-            sum += del;
+-            if del.abs() < sum.abs() * 3e-15 {
+-                break;
+-            }
+-        }
+-        sum * (-x + a * x.ln() - ln_gamma(a)).exp()
+-    } else {
+-        1.0 - regularized_gamma_upper_cf(a, x)
+-    }
+-}
+-
+-fn regularized_gamma_upper_cf(a: f64, x: f64) -> f64 {
+-    let fpmin = 1e-300_f64;
+-    let mut b = x + 1.0 - a;
+-    let mut c = 1.0 / fpmin;
+-    let mut d = 1.0 / b;
+-    let mut h = d;
+-    for i in 1..=200_i64 {
+-        let an = -(i as f64) * ((i as f64) - a);
+-        b += 2.0;
+-        d = an * d + b;
+-        if d.abs() < fpmin {
+-            d = fpmin;
+-        }
+-        c = b + an / c;
+-        if c.abs() < fpmin {
+-            c = fpmin;
+-        }
+-        d = 1.0 / d;
+-        let del = d * c;
+-        h *= del;
+-        if (del - 1.0).abs() < 3e-15 {
+-            break;
+-        }
+-    }
+-    (-x + a * x.ln() - ln_gamma(a)).exp() * h
+-}
+-
+ /// Approximate t-distribution critical value for one-tailed alpha via Newton-Raphson.
+ pub(crate) fn t_critical(alpha: f64, df: usize) -> f64 {
+     let df_f = df as f64;
+diff --git a/src/incomplete_beta.rs b/src/incomplete_beta.rs
+index 00f703e..050133c 100644
+--- a/src/incomplete_beta.rs
++++ b/src/incomplete_beta.rs
+@@ -115,6 +115,17 @@ pub(crate) fn density(a: f64, b: f64, x: f64, y: f64) -> f64 {
+     near * (far / standard_density(c, c)) * c * (1.0 + z.correction)
+ }
+ 
++/// The density of the logarithm of the odds, `x^a y^b / B(a, b)`, for `a, b > 0` and `0 < x < 1`, `y = 1 - x`.
++pub(crate) fn density_by_odds(a: f64, b: f64, x: f64, y: f64) -> f64 {
++    let (value, ln) = power_terms(a, b, x, y);
++    // The product underflows before the density does.
++    if value.is_normal() {
++        value
++    } else {
++        ln.exp()
++    }
++}
++
+ /// `t - ln(1 + t)` for `t >= 0`.
+ fn log_deficit(t: f64) -> f64 {
+     if t >= 1.0 {
+@@ -276,6 +287,10 @@ pub(crate) fn tails(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
+             tails(a, b / LIFT, x * LIFT, y)
+         };
+     }
++    if y <= SMALL {
++        let (upper, lower) = tails(b, a, y, x);
++        return (lower, upper);
++    }
+     let (terms, _) = power_terms(a, b, x, y);
+     let below = below_mean(a, b, x, y);
+     if below >= 0.0 {
+@@ -287,19 +302,21 @@ pub(crate) fn tails(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
+     }
+ }
+ 
+-/// A quantile `x` with `y = 1 - x`.
++/// A quantile `x` with `y = 1 - x` and `ln(x / y)`, which has digits where `x` or `y` underflows.
+ #[derive(Clone, Copy)]
+ pub(crate) struct Quantile {
+     pub(crate) x: f64,
+     pub(crate) y: f64,
++    pub(crate) log_odds: f64,
+ }
+ 
+ impl Quantile {
+     /// The same point seen from the other end.
+-    fn mirrored(self) -> Self {
++    pub(crate) fn mirrored(self) -> Self {
+         Quantile {
+             x: self.y,
+             y: self.x,
++            log_odds: -self.log_odds,
+         }
+     }
+ 
+@@ -312,6 +329,26 @@ impl Quantile {
+         Quantile {
+             x: x / (x + y),
+             y: y / (x + y),
++            log_odds: self.log_odds + step,
++        }
++    }
++
++    /// `factor * x / y`, also where `x` or `y` has no digits.
++    pub(crate) fn odds_times(self, factor: f64) -> f64 {
++        let odds = factor * (self.x / self.y);
++        if self.x >= SMALL && self.y >= SMALL && odds.is_normal() {
++            odds
++        } else {
++            (self.log_odds + factor.ln()).exp()
++        }
++    }
++
++    /// The square root of `x / y`, likewise; the quotient itself can overflow.
++    pub(crate) fn root_of_odds(self) -> f64 {
++        if self.x >= SMALL && self.y >= SMALL {
++            (self.x / self.y).sqrt()
++        } else {
++            (self.log_odds / 2.0).exp()
+         }
+     }
+ 
+@@ -320,6 +357,7 @@ impl Quantile {
+         Quantile {
+             x: 1.0 / (1.0 + (-log_odds).exp()),
+             y: 1.0 / (1.0 + log_odds.exp()),
++            log_odds,
+         }
+     }
+ }
+@@ -342,6 +380,7 @@ fn tiny_quantile(a: f64, b: f64, ln_p: f64) -> Option<Quantile> {
+     (ln_x <= -700.0 && ln_x + a.max(b).ln() <= -40.0).then(|| Quantile {
+         x: ln_x.exp(),
+         y: 1.0,
++        log_odds: ln_x,
+     })
+ }
+ 
+diff --git a/src/nonparametric.rs b/src/nonparametric.rs
+index f012010..055b44a 100644
+--- a/src/nonparametric.rs
++++ b/src/nonparametric.rs
+@@ -18,6 +18,7 @@
+ use crate::centered::to_f64;
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{Array1, ArrayView1, ArrayView2};
++use scirs2_core::numeric::gammainc::chi2_sf;
+ use scirs2_core::numeric::{Float, NumCast};
+ use std::cmp::Ordering;
+ 
+@@ -43,103 +44,6 @@ fn normal_cdf_f64(x: f64) -> f64 {
+     scirs2_core::numeric::erf::norm_cdf(x)
+ }
+ 
+-/// Chi-square survival function using regularized incomplete gamma
+-fn chi_square_sf_f64(x: f64, df: f64) -> f64 {
+-    if x <= 0.0 {
+-        return 1.0;
+-    }
+-    if df <= 0.0 {
+-        return 0.0;
+-    }
+-    // Use the regularized lower incomplete gamma function
+-    // P(a, x) = gamma_inc(a, x) / Gamma(a)
+-    // chi2 sf = 1 - P(df/2, x/2) = Q(df/2, x/2)
+-    let a = df / 2.0;
+-    let z = x / 2.0;
+-    1.0 - regularized_gamma_p(a, z)
+-}
+-
+-/// Regularized lower incomplete gamma function P(a, x)
+-/// Uses series expansion for small x, continued fraction for large x
+-fn regularized_gamma_p(a: f64, x: f64) -> f64 {
+-    if x < 0.0 {
+-        return 0.0;
+-    }
+-    if x == 0.0 {
+-        return 0.0;
+-    }
+-    if x < a + 1.0 {
+-        // Series expansion
+-        gamma_series(a, x)
+-    } else {
+-        // Continued fraction for Q(a,x), then P = 1 - Q
+-        1.0 - gamma_cf(a, x)
+-    }
+-}
+-
+-/// Series expansion for regularized lower incomplete gamma P(a,x)
+-fn gamma_series(a: f64, x: f64) -> f64 {
+-    let ln_gamma_a = ln_gamma(a);
+-    let mut ap = a;
+-    let mut sum = 1.0 / a;
+-    let mut del = sum;
+-    for _ in 1..300 {
+-        ap += 1.0;
+-        del *= x / ap;
+-        sum += del;
+-        if del.abs() < sum.abs() * 1e-15 {
+-            break;
+-        }
+-    }
+-    let log_val = -x + a * x.ln() - ln_gamma_a;
+-    sum * log_val.exp()
+-}
+-
+-/// Continued fraction for regularized upper incomplete gamma Q(a,x)
+-/// Uses Lentz's modified method
+-fn gamma_cf(a: f64, x: f64) -> f64 {
+-    let ln_gamma_a = ln_gamma(a);
+-    let tiny = 1e-30_f64;
+-
+-    // b0 = x + 1 - a
+-    let b0 = x + 1.0 - a;
+-    let mut c = 1.0 / tiny; // C_0
+-    let mut d = if b0.abs() < tiny {
+-        1.0 / tiny
+-    } else {
+-        1.0 / b0
+-    };
+-    let mut f = d;
+-
+-    for n in 1..300 {
+-        let nf = n as f64;
+-        // a_n = n*(a - n)
+-        let an = nf * (a - nf);
+-        // b_n = x + 2*n + 1 - a
+-        let bn = x + 2.0 * nf + 1.0 - a;
+-
+-        d = bn + an * d;
+-        if d.abs() < tiny {
+-            d = tiny;
+-        }
+-        d = 1.0 / d;
+-
+-        c = bn + an / c;
+-        if c.abs() < tiny {
+-            c = tiny;
+-        }
+-
+-        let delta = c * d;
+-        f *= delta;
+-        if (delta - 1.0).abs() < 1e-15 {
+-            break;
+-        }
+-    }
+-
+-    let log_val = -x + a * x.ln() - ln_gamma_a;
+-    f * log_val.exp()
+-}
+-
+ /// Log-gamma function (Lanczos approximation, g=7)
+ ///
+ /// Uses the Lanczos approximation with g=7 and Spouge's coefficients.
+@@ -182,6 +86,10 @@ fn ln_gamma(x: f64) -> f64 {
+ /// Rank values with average-rank tie handling.
+ /// Returns (ranks, tie_group_sizes); a value of its own is a group of size 1.
+ fn rank_data<F: Float + NumCast>(data: &[F]) -> (Vec<f64>, Vec<usize>) {
++    // A value that is no number has no rank, and the others none beside it.
++    if data.iter().any(|v| v.is_nan()) {
++        return (vec![f64::NAN; data.len()], Vec::new());
++    }
+     let mut indexed: Vec<(usize, F)> = data.iter().copied().enumerate().collect();
+     indexed.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
+ 
+@@ -201,6 +109,47 @@ fn rank_data<F: Float + NumCast>(data: &[F]) -> (Vec<f64>, Vec<usize>) {
+     (ranks, tie_sizes)
+ }
+ 
++/// The statistic H of Kruskal and Wallis, corrected for ties; undefined (NaN) if all values are equal.
++pub(crate) fn kruskal_wallis_statistic(samples: &[Vec<f64>]) -> f64 {
++    let (ranks, tie_sizes) = rank_data(&samples.concat());
++    let n = ranks.len() as f64;
++    let mut rest = ranks.as_slice();
++    let mut between = 0.0;
++    for sample in samples {
++        let (group, others) = rest.split_at(sample.len());
++        rest = others;
++        // Relative to the mean of all ranks, so that nothing cancels.
++        let size = sample.len() as f64;
++        let distance = group.iter().sum::<f64>() - size * (n + 1.0) / 2.0;
++        between += distance * distance / size;
++    }
++    // Without ties the ranks have the sum of squares n (n^2 - 1) / 12.
++    let total = (n * (n * n - 1.0) - tie_term(&tie_sizes)) / 12.0;
++    between * (n - 1.0) / total
++}
++
++/// Friedman's statistic, corrected for ties within the rows; undefined (NaN) if every row consists of equal
++/// values.
++pub(crate) fn friedman_statistic<F: Float + NumCast>(data: &ArrayView2<F>) -> f64 {
++    let (n, k) = (data.nrows() as f64, data.ncols() as f64);
++    let mut rank_sums = vec![0.0; data.ncols()];
++    let mut ties = 0.0;
++    for row in data.rows() {
++        let (ranks, tie_sizes) = rank_data(&row.to_vec());
++        for (sum, rank) in rank_sums.iter_mut().zip(ranks) {
++            *sum += rank;
++        }
++        ties += tie_term(&tie_sizes);
++    }
++    let between: f64 = rank_sums
++        .iter()
++        .map(|sum| (sum - n * (k + 1.0) / 2.0).powi(2))
++        .sum();
++    // Without ties the ranks of a row have the sum of squares k (k^2 - 1) / 12.
++    let total = (n * k * (k * k - 1.0) - ties) / 12.0;
++    between * (k - 1.0) / total
++}
++
+ /// `sum (t^3 - t)` over the sizes `t` of the groups of equal values.
+ fn tie_term(tie_sizes: &[usize]) -> f64 {
+     tie_sizes
+@@ -531,53 +480,16 @@ where
+         }
+     }
+ 
+-    let group_sizes: Vec<usize> = samples.iter().map(|s| s.len()).collect();
+-    let n_total: usize = group_sizes.iter().sum();
+-    let n_total_f = n_total as f64;
+-
+-    // Combine all data
+-    let mut combined: Vec<f64> = Vec::with_capacity(n_total);
+-    for s in samples {
+-        for &v in s.iter() {
+-            combined.push(<f64 as NumCast>::from(v).unwrap_or(0.0));
+-        }
+-    }
+-
+-    let (ranks, tie_sizes) = rank_data(&combined);
+-
+-    // Compute rank sums per group
+-    let mut offset = 0;
+-    let mut rank_sums: Vec<f64> = Vec::with_capacity(samples.len());
+-    for &gs in &group_sizes {
+-        let rs: f64 = ranks[offset..offset + gs].iter().sum();
+-        rank_sums.push(rs);
+-        offset += gs;
+-    }
+-
+-    // H statistic
+-    let mut h = 0.0_f64;
+-    for (i, &rs) in rank_sums.iter().enumerate() {
+-        h += rs * rs / group_sizes[i] as f64;
+-    }
+-    h = 12.0 / (n_total_f * (n_total_f + 1.0)) * h - 3.0 * (n_total_f + 1.0);
+-
+-    // Tie correction
+-    let mut tie_term = 0.0_f64;
+-    for &t in &tie_sizes {
+-        let tf = t as f64;
+-        tie_term += tf * tf * tf - tf;
+-    }
+-    let correction = 1.0 - tie_term / (n_total_f * n_total_f * n_total_f - n_total_f);
+-    if correction > 1e-15 {
+-        h /= correction;
+-    }
+-
+-    let df = (samples.len() - 1) as f64;
+-    let p = chi_square_sf_f64(h, df);
++    let samples: Vec<Vec<f64>> = samples
++        .iter()
++        .map(|sample| sample.iter().map(|&v| to_f64(v)).collect())
++        .collect();
++    let h = kruskal_wallis_statistic(&samples);
++    let p = chi2_sf(h, (samples.len() - 1) as f64);
+ 
+     Ok(NonparametricTestResult {
+-        statistic: F::from(h).unwrap_or(F::zero()),
+-        pvalue: F::from(p).unwrap_or(F::one()),
++        statistic: F::from(h).unwrap_or_else(F::nan),
++        pvalue: F::from(p).unwrap_or_else(F::nan),
+         test_name: "Kruskal-Wallis H test".to_string(),
+         alternative: "not all medians are equal".to_string(),
+     })
+@@ -629,45 +541,12 @@ where
+         ));
+     }
+ 
+-    let nf = n as f64;
+-    let kf = k as f64;
+-
+-    // Rank within each row
+-    let mut rank_sums = vec![0.0_f64; k];
+-    for i in 0..n {
+-        let mut row_vals: Vec<(usize, f64)> = (0..k)
+-            .map(|j| (j, <f64 as NumCast>::from(data[[i, j]]).unwrap_or(0.0)))
+-            .collect();
+-        row_vals.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal));
+-
+-        // Assign ranks with tie handling
+-        let mut idx = 0;
+-        while idx < k {
+-            let mut end = idx;
+-            while end < k - 1 && (row_vals[end + 1].1 - row_vals[idx].1).abs() < 1e-15 {
+-                end += 1;
+-            }
+-            let avg_rank = (idx + end) as f64 / 2.0 + 1.0;
+-            for r in idx..=end {
+-                rank_sums[row_vals[r].0] += avg_rank;
+-            }
+-            idx = end + 1;
+-        }
+-    }
+-
+-    // Friedman statistic
+-    let mut ss = 0.0_f64;
+-    for &rs in &rank_sums {
+-        ss += rs * rs;
+-    }
+-    let chi2 = 12.0 / (nf * kf * (kf + 1.0)) * ss - 3.0 * nf * (kf + 1.0);
+-
+-    let df = kf - 1.0;
+-    let p = chi_square_sf_f64(chi2, df);
++    let chi2 = friedman_statistic(data);
++    let p = chi2_sf(chi2, (k - 1) as f64);
+ 
+     Ok(NonparametricTestResult {
+-        statistic: F::from(chi2).unwrap_or(F::zero()),
+-        pvalue: F::from(p).unwrap_or(F::one()),
++        statistic: F::from(chi2).unwrap_or_else(F::nan),
++        pvalue: F::from(p).unwrap_or_else(F::nan),
+         test_name: "Friedman test".to_string(),
+         alternative: "not all treatment effects are equal".to_string(),
+     })
+@@ -867,90 +746,80 @@ where
+         )));
+     }
+ 
+-    let n1 = x.len();
+-    let n2 = y.len();
+-
+-    let mut xs: Vec<f64> = x
+-        .iter()
+-        .map(|&v| <f64 as NumCast>::from(v).unwrap_or(0.0))
+-        .collect();
+-    let mut ys: Vec<f64> = y
+-        .iter()
+-        .map(|&v| <f64 as NumCast>::from(v).unwrap_or(0.0))
+-        .collect();
+-    xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+-    ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+-
+-    let n1f = n1 as f64;
+-    let n2f = n2 as f64;
+-
+-    // Merge sorted arrays and track ECDFs
+-    let mut d_plus = 0.0_f64;
+-    let mut d_minus = 0.0_f64;
+-    let mut i = 0_usize;
+-    let mut j = 0_usize;
+-    let mut ecdf1 = 0.0_f64;
+-    let mut ecdf2 = 0.0_f64;
+-
+-    while i < n1 || j < n2 {
+-        let v1 = if i < n1 { xs[i] } else { f64::INFINITY };
+-        let v2 = if j < n2 { ys[j] } else { f64::INFINITY };
+-
+-        if v1 <= v2 {
+-            i += 1;
+-            ecdf1 = i as f64 / n1f;
+-        }
+-        if v2 <= v1 {
+-            j += 1;
+-            ecdf2 = j as f64 / n2f;
+-        }
+-
+-        let diff = ecdf1 - ecdf2;
+-        if diff > d_plus {
+-            d_plus = diff;
+-        }
+-        if -diff > d_minus {
+-            d_minus = -diff;
+-        }
+-    }
+-
+-    let en = (n1f * n2f / (n1f + n2f)).sqrt();
+-
+-    let (d, p) = match alternative {
+-        "less" => (
+-            d_plus,
+-            (-2.0 * (en * d_plus).powi(2)).exp().max(0.0).min(1.0),
+-        ),
+-        "greater" => (
+-            d_minus,
+-            (-2.0 * (en * d_minus).powi(2)).exp().max(0.0).min(1.0),
+-        ),
+-        _ => {
+-            let d = d_plus.max(d_minus);
+-            let z = en * d;
+-            // Kolmogorov distribution
+-            let mut p = 0.0_f64;
+-            for k in 1..100 {
+-                let kf = k as f64;
+-                let sign = if k % 2 == 0 { -1.0 } else { 1.0 };
+-                let term = sign * (-2.0 * kf * kf * z * z).exp();
+-                p += term;
+-                if term.abs() < 1e-15 {
+-                    break;
+-                }
+-            }
+-            (d, (2.0 * p).max(0.0).min(1.0))
+-        }
++    let [xs, ys] = [x, y].map(|v| v.iter().map(|&v| to_f64(v)).collect::<Vec<f64>>());
++    let (above, below) = ks_distances(&xs, &ys);
++    let d = match alternative {
++        "less" => above,
++        "greater" => below,
++        _ => above.max(below),
+     };
++    let p = ks_two_sample_p_value(d, xs.len(), ys.len(), alternative);
+ 
+     Ok(NonparametricTestResult {
+-        statistic: F::from(d).unwrap_or(F::zero()),
+-        pvalue: F::from(p).unwrap_or(F::one()),
++        statistic: F::from(d).unwrap_or_else(F::nan),
++        pvalue: F::from(p).unwrap_or_else(F::nan),
+         test_name: "Kolmogorov-Smirnov two-sample test".to_string(),
+         alternative: alternative.to_string(),
+     })
+ }
+ 
++/// The largest values of `F1 - F2` and of `F2 - F1` for the empirical distribution functions of two
++/// samples; NaN if a value is NaN. They are compared only after all equal values have been passed.
++pub(crate) fn ks_distances(x: &[f64], y: &[f64]) -> (f64, f64) {
++    if x.iter().chain(y).any(|v| v.is_nan()) {
++        return (f64::NAN, f64::NAN);
++    }
++    let sorted = |sample: &[f64]| {
++        let mut sample = sample.to_vec();
++        sample.sort_by(f64::total_cmp);
++        sample
++    };
++    let (x, y) = (sorted(x), sorted(y));
++    let (mut i, mut j) = (0, 0);
++    let (mut above, mut below) = (0.0_f64, 0.0_f64);
++    while i < x.len() && j < y.len() {
++        let value = x[i].min(y[j]);
++        i += x[i..].iter().take_while(|&&v| v == value).count();
++        j += y[j..].iter().take_while(|&&v| v == value).count();
++        let difference = i as f64 / x.len() as f64 - j as f64 / y.len() as f64;
++        above = above.max(difference);
++        below = below.max(-difference);
++    }
++    (above, below)
++}
++
++/// The p-value of the two-sample Kolmogorov-Smirnov test with the distance `d`, for large samples.
++///
++/// With `z = d sqrt(n1 n2 / (n1 + n2))` the two-sided test has Kolmogorov's limit distribution
++/// (N. Smirnov, "Table for estimating the goodness of fit of empirical distributions", Annals of
++/// Mathematical Statistics 19 (1948)), and a one-sided test `exp(-2 z^2)` with the correction of
++/// J. L. Hodges, "The significance probability of the Smirnov two-sample test", Arkiv foer Matematik 3
++/// (1958), equation 5.3.
++pub(crate) fn ks_two_sample_p_value(d: f64, n1: usize, n2: usize, alternative: &str) -> f64 {
++    let (n, m) = (n1.min(n2) as f64, n1.max(n2) as f64);
++    let z = d * (m * n / (m + n)).sqrt();
++    if alternative == "two-sided" {
++        kolmogorov_upper_tail(z)
++    } else {
++        (-2.0 * z * z - 2.0 * z * (m + 2.0 * n) / (3.0 * (m * n * (m + n)).sqrt())).exp()
++    }
++}
++
++/// `P(K > z)` for Kolmogorov's distribution: `2 sum (-1)^(k-1) exp(-2 k^2 z^2)` for large `z`, and for
++/// small `z` one minus the same function after Jacobi's transformation of the theta series (DLMF 20.7.32).
++fn kolmogorov_upper_tail(z: f64) -> f64 {
++    use std::f64::consts::PI;
++    if z <= 0.0 {
++        1.0
++    } else if z < 1.0 {
++        let term = |k: f64| (-(k * PI / z).powi(2) / 8.0).exp();
++        1.0 - (2.0 * PI).sqrt() / z * (term(1.0) + term(3.0) + term(5.0))
++    } else {
++        let term = |k: f64| (-2.0 * (k * z).powi(2)).exp();
++        2.0 * (term(1.0) - term(2.0) + term(3.0) - term(4.0))
++    }
++}
++
+ // ========================================================================
+ // Anderson-Darling test
+ // ========================================================================
+@@ -1635,7 +1504,7 @@ mod tests {
+     #[test]
+     fn test_chi_square_sf() {
+         // chi2(df=1) sf at 3.841 should be ~0.05
+-        let p = chi_square_sf_f64(3.841, 1.0);
++        let p = chi2_sf(3.841, 1.0);
+         // The regularized gamma gives a precise result here
+         assert!(
+             (p - 0.05).abs() < 0.02,
+@@ -1644,11 +1513,11 @@ mod tests {
+         );
+ 
+         // chi2 sf at 0 should be 1
+-        let p = chi_square_sf_f64(0.0, 5.0);
++        let p = chi2_sf(0.0, 5.0);
+         assert!((p - 1.0).abs() < 1e-10);
+ 
+         // chi2(df=2) sf at 5.991 should be ~0.05
+-        let p = chi_square_sf_f64(5.991, 2.0);
++        let p = chi2_sf(5.991, 2.0);
+         assert!(
+             (p - 0.05).abs() < 0.02,
+             "chi2 sf(5.991, 2) = {}, expected ~0.05",
+@@ -1656,7 +1525,7 @@ mod tests {
+         );
+ 
+         // chi2(df=5) sf at 11.07 should be ~0.05
+-        let p = chi_square_sf_f64(11.07, 5.0);
++        let p = chi2_sf(11.07, 5.0);
+         assert!(
+             (p - 0.05).abs() < 0.02,
+             "chi2 sf(11.07, 5) = {}, expected ~0.05",
+@@ -1664,13 +1533,6 @@ mod tests {
+         );
+     }
+ 
+-    #[test]
+-    fn test_regularized_gamma() {
+-        // P(1, 1) = 1 - exp(-1) ~ 0.6321
+-        let p = regularized_gamma_p(1.0, 1.0);
+-        assert!((p - 0.6321205588).abs() < 1e-5);
+-    }
+-
+     #[test]
+     fn test_result_struct_fields() {
+         let x = array![10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0];
+@@ -1742,4 +1604,61 @@ mod tests {
+         let result = mann_whitney_u(&same.view(), &same.view(), "two-sided", false);
+         assert!(result.expect("a result").pvalue.is_nan());
+     }
++
++    fn assert_close(got: f64, want: f64) {
++        assert!((got - want).abs() <= 1e-13 * want.abs(), "{got} {want}");
++    }
++
++    // The p-values are upper tails of the chi-square distribution, computed with mpmath.
++    #[test]
++    fn test_ranks_of_several_groups_match_reference_values() {
++        for scale in [1.0, 1e-16] {
++            let groups: Vec<Array1<f64>> = (0..3)
++                .map(|g| Array1::from_shape_fn(4, |i| (4 * g + i + 1) as f64 * scale))
++                .collect();
++            let views: Vec<_> = groups.iter().map(|g| g.view()).collect();
++            let result = kruskal_wallis_h(&views).expect("a test");
++            assert_close(result.statistic, 128.0 / 13.0);
++            assert_close(result.pvalue, 0.007276706499332492);
++        }
++        // Far out: 1 - P has no digits there
++        let groups: Vec<Array1<f64>> = (0..3)
++            .map(|g| Array1::from_shape_fn(60, |i| (60 * g + i) as f64))
++            .collect();
++        let views: Vec<_> = groups.iter().map(|g| g.view()).collect();
++        let result = kruskal_wallis_h(&views).expect("a test");
++        assert_close(result.pvalue, 2.8079851707224e-35);
++        // Ties within the rows
++        let data = array![
++            [1.0, 2.0, 2.0],
++            [1.0, 1.0, 2.0],
++            [1.0, 2.0, 3.0],
++            [2.0, 2.0, 3.0]
++        ];
++        let result = friedman_test(&data.view()).expect("a test");
++        assert_close(result.statistic, 86.0 / 13.0);
++        assert_close(result.pvalue, 0.03660053915427093);
++    }
++
++    // Reference values: mpmath with 60 digits.
++    #[test]
++    fn test_ks_2samp_matches_reference_values() {
++        let x = Array1::from_shape_fn(8, |i| i as f64 + 1.0);
++        let y = x.mapv(|v| v + 1.5);
++        for (alternative, d, p) in [
++            ("two-sided", 0.25, 0.9639452436648751),
++            ("less", 0.25, 0.4723665527410147),
++            ("greater", 0.0, 1.0),
++        ] {
++            let result = ks_2samp(&x.view(), &y.view(), alternative).expect("a test");
++            assert_eq!(result.statistic, d);
++            assert_close(result.pvalue, p);
++        }
++        // Equal values count together: the distribution functions agree at 1 and at 2
++        let x = array![1.0, 1.0, 1.0, 2.0, 2.0, 2.0];
++        let result = ks_2samp(&x.view(), &array![1.0, 2.0].view(), "two-sided").expect("a test");
++        assert_eq!((result.statistic, result.pvalue), (0.0, 1.0));
++        let undefined = ks_2samp(&x.view(), &array![1.0, f64::NAN].view(), "less").expect("a test");
++        assert!(undefined.statistic.is_nan() && undefined.pvalue.is_nan());
++    }
+ }
+diff --git a/src/panel/random_effects.rs b/src/panel/random_effects.rs
+index e7a3739..497cc54 100644
+--- a/src/panel/random_effects.rs
++++ b/src/panel/random_effects.rs
+@@ -10,6 +10,7 @@
+ use crate::error::{StatsError, StatsResult};
+ use crate::panel::fixed_effects::{FEResult, FixedEffectsModel};
+ use scirs2_core::ndarray::{Array1, Array2, ArrayView1, ArrayView2};
++use scirs2_core::numeric::gammainc::chi2_sf;
+ use scirs2_core::numeric::{Float, FromPrimitive};
+ use scirs2_linalg::{lstsq, solve};
+ 
+@@ -434,7 +435,8 @@ impl HausmanTest {
+             })
+             .sum();
+ 
+-        let p_value = chi2_upper_tail_pvalue(h_stat, k);
++        let p_value = h_stat.to_f64().map(|h| chi2_sf(h, k as f64));
++        let p_value = p_value.and_then(F::from_f64).unwrap_or_else(F::nan);
+ 
+         Ok(HausmanTestResult {
+             h_stat,
+@@ -853,29 +855,6 @@ where
+     Ok(se)
+ }
+ 
+-/// Upper-tail chi² p-value using Wilson-Hilferty approximation.
+-fn chi2_upper_tail_pvalue<F: Float + FromPrimitive>(chi2: F, df: usize) -> F {
+-    if chi2 <= F::zero() {
+-        return F::one();
+-    }
+-    let k = F::from_usize(df).unwrap_or(F::one());
+-    let two = F::from_f64(2.0).unwrap_or(F::one());
+-    let nine = F::from_f64(9.0).unwrap_or(F::one());
+-    // Wilson-Hilferty: z ≈ (χ²/k)^{1/3} - (1 - 2/(9k)) / sqrt(2/(9k))
+-    let factor = two / (nine * k);
+-    let x = (chi2 / k).cbrt();
+-    let mu = F::one() - factor;
+-    let sigma = factor.sqrt();
+-    let z = (x - mu) / sigma;
+-    // P(Z > z)
+-    p_value_normal_upper(z)
+-}
+-
+-/// Upper-tail probability for N(0,1): P(Z > z), tail-accurate via `erfc`.
+-fn p_value_normal_upper<F: Float + FromPrimitive>(z: F) -> F {
+-    scirs2_core::numeric::erf::norm_sf_generic(z)
+-}
+-
+ // ──────────────────────────────────────────────────────────────────────────────
+ // Tests
+ // ──────────────────────────────────────────────────────────────────────────────
+@@ -1032,4 +1011,52 @@ mod tests {
+             "random_slopes should be None when config.random_slopes=false"
+         );
+     }
++
++    #[test]
++    fn test_hausman_p_value_matches_reference_values() {
++        // One coefficient, `difference` standard errors apart. Reference values: mpmath, erfc(difference / 2^(1/2))
++        let result = |difference: f64| {
++            let one = |v: f64| Array1::from(vec![v]);
++            let fixed = FEResult {
++                coefficients: one(difference),
++                std_errors: one(1.0),
++                t_stats: one(0.0),
++                f_stat: 0.0,
++                f_pvalue: 1.0,
++                r2_within: 0.0,
++                r2_between: 0.0,
++                r2_overall: 0.0,
++                n_obs: 0,
++                n_entities: 0,
++                residuals: one(0.0),
++                fitted: one(0.0),
++                entity_effects: None,
++                time_effects: None,
++            };
++            let random = REResult {
++                coefficients: one(0.0),
++                std_errors: one(0.0),
++                t_stats: one(0.0),
++                sigma2_epsilon: 0.0,
++                sigma2_u: 0.0,
++                theta: 0.0,
++                r2_overall: 0.0,
++                fitted: one(0.0),
++                residuals: one(0.0),
++                blups: one(0.0),
++                n_obs: 0,
++                n_entities: 0,
++            };
++            HausmanTest::test(&fixed, &random).expect("a test").p_value
++        };
++        for (difference, want) in [
++            (0.0, 1.0),
++            (1.0, 0.3173105078629141),
++            (5.0, 5.733031437583878e-7),
++            (10.0, 1.523970604832105e-23),
++        ] {
++            let p = result(difference);
++            assert!((p - want).abs() <= 1e-13 * want, "{p} {want}");
++        }
++    }
+ }
+diff --git a/src/survival/legacy.rs b/src/survival/legacy.rs
+index d9acc52..a1a075f 100644
+--- a/src/survival/legacy.rs
++++ b/src/survival/legacy.rs
+@@ -5,6 +5,7 @@
+ 
+ use crate::error::{StatsError, StatsResult as Result};
+ use scirs2_core::ndarray::{Array1, Array2, ArrayView1, ArrayView2};
++use scirs2_core::numeric::gammainc::chi2_sf;
+ use scirs2_core::validation::*;
+ 
+ /// Kaplan-Meier survival estimator
+@@ -350,31 +351,10 @@ impl LogRankTest {
+         let test_statistic = (observed_group1 - expected_group1).powi(2) / variance;
+ 
+         // Calculate p-value using chi-square distribution with 1 df
+-        let p_value = Self::chi_square_survival(test_statistic, 1.0);
++        let p_value = chi2_sf(test_statistic, 1.0);
+ 
+         Ok((test_statistic, p_value))
+     }
+-
+-    /// Approximate survival function for chi-square distribution
+-    fn chi_square_survival(x: f64, df: f64) -> f64 {
+-        if x <= 0.0 {
+-            return 1.0;
+-        }
+-
+-        // Simple approximation - in practice would use proper chi-square CDF
+-        let mean = df;
+-        let var = 2.0 * df;
+-        let std = var.sqrt();
+-
+-        // Normal approximation for large df
+-        if df > 30.0 {
+-            let z = (x - mean) / std;
+-            return scirs2_core::numeric::erf::norm_sf(z);
+-        }
+-
+-        // Simple exponential approximation for small df
+-        (-x / mean).exp()
+-    }
+ }
+ 
+ /// Cox Proportional Hazards Model
+diff --git a/src/survival/mod.rs b/src/survival/mod.rs
+index f287bc0..438ade9 100644
+--- a/src/survival/mod.rs
++++ b/src/survival/mod.rs
+@@ -24,113 +24,12 @@ pub mod nelson_aalen;
+ 
+ use crate::error::{StatsError, StatsResult};
+ use scirs2_core::ndarray::{Array1, Array2, ArrayView1, ArrayView2};
++use scirs2_core::numeric::gammainc::chi2_sf;
+ 
+ // ---------------------------------------------------------------------------
+ // Chi-square / normal CDF helpers (no external dependency)
+ // ---------------------------------------------------------------------------
+ 
+-/// Chi-square survival function P(X > x) for integer or half-integer df.
+-///
+-/// Uses the regularised incomplete gamma function via series expansion for
+-/// small x and continued-fraction for large x (both with df/2 parameter).
+-fn chi2_sf(x: f64, df: f64) -> f64 {
+-    if x <= 0.0 {
+-        return 1.0;
+-    }
+-    // Normal approximation for large df (Wilson-Hilferty cube-root transform)
+-    if df > 30.0 {
+-        let k = df / 2.0;
+-        let z =
+-            ((x / (2.0 * k)).powf(1.0 / 3.0) - (1.0 - 1.0 / (9.0 * k))) / (1.0 / (9.0 * k)).sqrt();
+-        return scirs2_core::numeric::erf::norm_sf(z);
+-    }
+-    // Regularised upper incomplete gamma via series / continued fraction
+-    // gamma_sf(a, x) = 1 - gamma_cdf(a, x)
+-    let a = df / 2.0;
+-    let half_x = x / 2.0;
+-    1.0 - regularised_gamma_lower(a, half_x)
+-}
+-
+-/// Regularised lower incomplete gamma P(a, x) using series expansion.
+-fn regularised_gamma_lower(a: f64, x: f64) -> f64 {
+-    if x < 0.0 {
+-        return 0.0;
+-    }
+-    if x == 0.0 {
+-        return 0.0;
+-    }
+-    // For large x relative to a, use continued-fraction (upper tail)
+-    if x > a + 1.0 {
+-        return 1.0 - regularised_gamma_upper_cf(a, x);
+-    }
+-    // Series expansion
+-    let mut term = 1.0 / a;
+-    let mut sum = term;
+-    let max_iter = 300;
+-    for n in 1..=max_iter {
+-        term *= x / (a + n as f64);
+-        sum += term;
+-        if term.abs() < sum.abs() * 1e-12 {
+-            break;
+-        }
+-    }
+-    sum * (-x + a * x.ln() - ln_gamma(a)).exp()
+-}
+-
+-/// Regularised upper incomplete gamma Q(a, x) via Legendre continued fraction.
+-fn regularised_gamma_upper_cf(a: f64, x: f64) -> f64 {
+-    // Modified Lentz algorithm
+-    let fpmin = 1e-300_f64;
+-    let mut b = x + 1.0 - a;
+-    let mut c = 1.0 / fpmin;
+-    let mut d = 1.0 / b;
+-    let mut h = d;
+-    for i in 1..=300_usize {
+-        let an = -(i as f64) * (i as f64 - a);
+-        b += 2.0;
+-        d = an * d + b;
+-        if d.abs() < fpmin {
+-            d = fpmin;
+-        }
+-        c = b + an / c;
+-        if c.abs() < fpmin {
+-            c = fpmin;
+-        }
+-        d = 1.0 / d;
+-        let del = d * c;
+-        h *= del;
+-        if (del - 1.0).abs() < 1e-12 {
+-            break;
+-        }
+-    }
+-    h * (-x + a * x.ln() - ln_gamma(a)).exp()
+-}
+-
+-/// Stirling/Lanczos approximation of ln Γ(z) for z > 0.
+-fn ln_gamma(z: f64) -> f64 {
+-    // Lanczos g=5 approximation
+-    const G: f64 = 5.0;
+-    const C: [f64; 6] = [
+-        76.180_091_729_471_46,
+-        -86.505_320_329_416_77,
+-        24.014_098_240_830_91,
+-        -1.231_739_572_450_155,
+-        1.208_650_973_866_179e-3,
+-        -5.395_239_384_953_e-6,
+-    ];
+-    let z = z - 1.0;
+-    let x = 1.000_000_000_190_015
+-        + C[0] / (z + 1.0)
+-        + C[1] / (z + 2.0)
+-        + C[2] / (z + 3.0)
+-        + C[3] / (z + 4.0)
+-        + C[4] / (z + 5.0)
+-        + C[5] / (z + 6.0);
+-    (z + 0.5) * (z + G + 0.5).ln() - (z + G + 0.5)
+-        + (2.0 * std::f64::consts::PI).sqrt().ln()
+-        + x.ln()
+-}
+-
+ // ---------------------------------------------------------------------------
+ // Kaplan-Meier estimator
+ // ---------------------------------------------------------------------------
+@@ -1370,4 +1269,44 @@ mod tests {
+             );
+         }
+     }
++
++    #[test]
++    fn test_log_rank_p_values_match_reference_values() {
++        // Reference values: mpmath, the upper tail of chi-square with 1 degree of freedom at the statistic
++        let x = [6.0, 7.0, 10.0, 15.0, 19.0, 25.0];
++        for (y, statistic, p) in [
++            (
++                [1.0, 2.0, 3.0, 4.0, 11.0, 12.0],
++                3.897784740538862,
++                0.04834982101480384,
++            ),
++            (
++                [1.0, 2.0, 3.0, 4.0, 5.0, 5.5],
++                12.093984200670242,
++                0.0005058476622104954,
++            ),
++        ] {
++            let died = [true; 6];
++            let results = [
++                KaplanMeier::log_rank_test(&x, &died, &y, &died).expect("a test"),
++                legacy::LogRankTest::compare_two_groups(
++                    scirs2_core::ndarray::aview1(&x),
++                    scirs2_core::ndarray::aview1(&died),
++                    scirs2_core::ndarray::aview1(&y),
++                    scirs2_core::ndarray::aview1(&died),
++                )
++                .expect("a test"),
++            ];
++            for (got, tail) in results {
++                assert!((got - statistic).abs() <= 1e-13 * statistic, "{got}");
++                assert!((tail - p).abs() <= 1e-13 * p, "{tail}");
++            }
++        }
++        // 60 deaths before 60 others: 1 - P has no digits there
++        let early: Vec<f64> = (1..=60).map(f64::from).collect();
++        let late: Vec<f64> = (101..=160).map(f64::from).collect();
++        let (_, p) =
++            KaplanMeier::log_rank_test(&early, &[true; 60], &late, &[true; 60]).expect("a test");
++        assert!((p / 1.3570442918544761e-33 - 1.0).abs() <= 1e-12, "{p}");
++    }
+ }
+diff --git a/src/tests/nonparametric.rs b/src/tests/nonparametric.rs
+index 2966260..2a6ab54 100644
+--- a/src/tests/nonparametric.rs
++++ b/src/tests/nonparametric.rs
+@@ -5,10 +5,10 @@
+ 
+ use crate::centered::to_f64;
+ use crate::error::{StatsError, StatsResult};
+-use crate::nonparametric::{RankSums, SignedRanks};
++use crate::nonparametric::{friedman_statistic, kruskal_wallis_statistic, RankSums, SignedRanks};
+ use scirs2_core::ndarray::ArrayView1;
++use scirs2_core::numeric::gammainc::chi2_sf;
+ use scirs2_core::numeric::{Float, NumCast};
+-use statrs::function::gamma::gamma_ur;
+ use std::cmp::Ordering;
+ 
+ /// Performs the Wilcoxon signed-rank test for paired samples.
+@@ -235,97 +235,17 @@ where
+         }
+     }
+ 
+-    // Combine all _samples into a single vector, keeping track of the group
+-    let mut all_values = Vec::new();
+-    let mut groupsizes = Vec::with_capacity(samples.len());
+-
+-    for (group_idx, sample) in samples.iter().enumerate() {
+-        groupsizes.push(sample.len());
+-        for &value in sample.iter() {
+-            all_values.push((value, group_idx));
+-        }
+-    }
+-
+-    // Sort all values
+-    all_values.sort_by(|a_, b_| a_.partial_cmp(b_).unwrap_or(Ordering::Equal));
+-
+-    // Assign ranks, handling ties
+-    let n = all_values.len();
+-    let mut ranks = vec![F::zero(); n];
+-    let mut i = 0;
+-    while i < n {
+-        let current_value = all_values[i].0;
+-        let mut j = i;
+-
+-        // Find the end of the tie group
+-        while j < n - 1 && all_values[j + 1].0 == current_value {
+-            j += 1;
+-        }
+-
+-        // Calculate average rank for this tie group
+-        let avg_rank = F::from(i + j).expect("Failed to convert to float")
+-            / F::from(2.0).expect("Failed to convert constant to float")
+-            + F::one();
+-
+-        // Assign ranks to all tied values
+-        for rank in ranks.iter_mut().take(j + 1).skip(i) {
+-            *rank = avg_rank;
+-        }
+-
+-        i = j + 1;
+-    }
+-
+-    // Calculate rank sums for each group
+-    let mut rank_sums = vec![F::zero(); samples.len()];
+-    for i in 0..n {
+-        let group = all_values[i].1;
+-        rank_sums[group] = rank_sums[group] + ranks[i];
+-    }
+-
+-    // Calculate the H statistic
+-    let n_f = F::from(n).expect("Failed to convert to float");
+-    let mut h = F::zero();
+-
+-    for (i, &rank_sum) in rank_sums.iter().enumerate() {
+-        let n_i = F::from(groupsizes[i]).expect("Failed to convert to float");
+-        h = h + (rank_sum * rank_sum) / n_i;
+-    }
+-
+-    h = (F::from(12.0).expect("Failed to convert constant to float") / (n_f * (n_f + F::one())))
+-        * h
+-        - F::from(3.0).expect("Failed to convert constant to float") * (n_f + F::one());
+-
+-    // Check for ties
+-    let mut tie_correction = F::one();
+-    let mut i = 0;
+-    while i < n {
+-        let current_value = all_values[i].0;
+-        let mut j = i;
+-
+-        // Find the end of the tie group
+-        while j < n - 1 && all_values[j + 1].0 == current_value {
+-            j += 1;
+-        }
+-
+-        // If there are ties, calculate the correction factor
+-        if j > i {
+-            let t = F::from(j - i + 1).expect("Failed to convert to float");
+-            tie_correction = tie_correction - (t.powi(3) - t) / (n_f.powi(3) - n_f);
+-        }
+-
+-        i = j + 1;
+-    }
+-
+-    // Apply tie correction if necessary
+-    if tie_correction < F::one() {
+-        h = h / tie_correction;
+-    }
++    let samples: Vec<Vec<f64>> = samples
++        .iter()
++        .map(|sample| sample.iter().map(|&v| to_f64(v)).collect())
++        .collect();
++    let h = kruskal_wallis_statistic(&samples);
+ 
+     // Calculate p-value (chi-square distribution with k-1 degrees of freedom)
+-    let df = F::from(samples.len() - 1).expect("Operation failed");
+-    let p_value = chi_square_sf(h, df);
++    let p_value = chi2_sf(h, (samples.len() - 1) as f64);
+ 
+-    Ok((h, p_value))
++    let convert = |v: f64| F::from(v).unwrap_or_else(F::nan);
++    Ok((convert(h), convert(p_value)))
+ }
+ 
+ /// Performs the Friedman test for repeated measures.
+@@ -384,79 +304,13 @@ where
+         ));
+     }
+ 
+-    // Rank data within each subject (row)
+-    let mut ranks = scirs2_core::ndarray::Array2::<F>::zeros((n, k));
+-
+-    for i in 0..n {
+-        // Extract the row
+-        let row = data.row(i);
+-
+-        // Create a vector of (value, column_index) pairs
+-        let mut rowdata = Vec::with_capacity(k);
+-        for j in 0..k {
+-            rowdata.push((row[j], j));
+-        }
+-
+-        // Sort by value
+-        rowdata.sort_by(|a_, b_| a_.partial_cmp(b_).unwrap_or(Ordering::Equal));
+-
+-        // Assign ranks, handling ties
+-        let mut rank_idx = 0;
+-        while rank_idx < k {
+-            let current_value = rowdata[rank_idx].0;
+-            let mut tied_idx = rank_idx;
+-
+-            // Find the end of the tie group
+-            while tied_idx < k - 1 && rowdata[tied_idx + 1].0 == current_value {
+-                tied_idx += 1;
+-            }
+-
+-            // Calculate average rank for this tie group
+-            let _tie_count = tied_idx - rank_idx + 1;
+-            let avg_rank = F::from(rank_idx + tied_idx).expect("Failed to convert to float")
+-                / F::from(2.0).expect("Failed to convert constant to float")
+-                + F::one();
+-
+-            // Assign average rank to all tied values
+-            for data_item in rowdata.iter().take(tied_idx + 1).skip(rank_idx) {
+-                let col_idx = data_item.1;
+-                ranks[[i, col_idx]] = avg_rank;
+-            }
+-
+-            // Move to the next group
+-            rank_idx = tied_idx + 1;
+-        }
+-    }
+-
+-    // Calculate rank sums for each treatment (column)
+-    let mut rank_sums = vec![F::zero(); k];
+-    for j in 0..k {
+-        let mut col_sum = F::zero();
+-        for i in 0..n {
+-            col_sum += ranks[[i, j]];
+-        }
+-        rank_sums[j] = col_sum;
+-    }
+-
+-    // Calculate the test statistic
+-    let n_f = F::from(n).expect("Failed to convert to float");
+-    let k_f = F::from(k).expect("Failed to convert to float");
+-
+-    let mut sum_ranks_squared = F::zero();
+-    for &rank_sum in &rank_sums {
+-        sum_ranks_squared += rank_sum.powi(2);
+-    }
+-
+-    let chi2 = (F::from(12.0).expect("Failed to convert constant to float")
+-        / (n_f * k_f * (k_f + F::one())))
+-        * sum_ranks_squared
+-        - F::from(3.0).expect("Failed to convert constant to float") * n_f * (k_f + F::one());
++    let chi2 = friedman_statistic(data);
+ 
+     // Calculate p-value (chi-square distribution with k-1 degrees of freedom)
+-    let df = k_f - F::one();
+-    let p_value = chi_square_sf(chi2, df);
++    let p_value = chi2_sf(chi2, (k - 1) as f64);
+ 
+-    Ok((chi2, p_value))
++    let convert = |v: f64| F::from(v).unwrap_or_else(F::nan);
++    Ok((convert(chi2), convert(p_value)))
+ }
+ 
+ // Helper function: standard normal CDF (`scirs2_core::numeric::erf`)
+@@ -464,47 +318,9 @@ fn normal_cdf<F: Float + NumCast>(x: F) -> F {
+     scirs2_core::numeric::erf::norm_cdf_generic(x)
+ }
+ 
+-// Helper function: Chi-square survival function (1 - CDF)
+-//
+-// `P(X^2 >= x) = Q(df/2, x/2)`, the regularized upper incomplete gamma
+-// function from `statrs::function::gamma::gamma_ur`, evaluated directly (no
+-// `1 - CDF` cancellation). Used by `kruskal_wallis` and `friedman`.
+-//
+-// The previous version was a normal approximation: for 1 < df <= 100 it used
+-// `z = (x/df - 1) * sqrt(df/2)`, which is not the Wilson-Hilferty transform at
+-// all (chi2 = 5.99 on 2 df, the textbook 5% critical value, gave p = 0.023),
+-// and the df > 100 branch divided by `1/sqrt(3*df)` instead of multiplying by
+-// `sqrt(9*df/2)`. Its `1 - normal_cdf` step also floored every p-value at the
+-// ~1e-7 accuracy of the Abramowitz-Stegun normal CDF approximation.
+-#[allow(dead_code)]
+-fn chi_square_sf<F: Float + NumCast>(x: F, df: F) -> F {
+-    let x_f64 = <f64 as NumCast>::from(x).expect("Operation failed");
+-    let df_f64 = <f64 as NumCast>::from(df).expect("Operation failed");
+-
+-    if x_f64.is_nan() || df_f64.is_nan() {
+-        return F::nan();
+-    }
+-
+-    if x_f64 <= 0.0 {
+-        return F::one();
+-    }
+-
+-    // Degree of freedom must be positive (`gamma_ur` panics otherwise)
+-    if df_f64 <= 0.0 {
+-        return F::zero();
+-    }
+-    if x_f64.is_infinite() {
+-        return F::zero();
+-    }
+-
+-    let p = gamma_ur(df_f64 / 2.0, x_f64 / 2.0).clamp(0.0, 1.0);
+-
+-    F::from(p).expect("Failed to convert to float")
+-}
+-
+ #[cfg(test)]
+ mod chi_square_sf_tests {
+-    use super::{chi_square_sf, friedman, kruskal_wallis};
++    use super::{chi2_sf, friedman, kruskal_wallis};
+     use scirs2_core::ndarray::{array, Array1};
+ 
+     fn assert_close(got: f64, want: f64, max_relative: f64) {
+@@ -530,12 +346,11 @@ mod chi_square_sf_tests {
+             (1000.0, 600.0, 1.6933836864708698e-22),
+         ];
+         for &(x, df, expected) in cases {
+-            assert_close(chi_square_sf(x, df), expected, 1e-9);
++            assert_close(chi2_sf(x, df), expected, 1e-9);
+         }
+-        assert_eq!(chi_square_sf(0.0, 3.0), 1.0);
+-        assert_eq!(chi_square_sf(f64::INFINITY, 3.0), 0.0);
+-        assert_eq!(chi_square_sf(4.0, 0.0), 0.0);
+-        assert!(chi_square_sf(f64::NAN, 3.0).is_nan());
++        assert_eq!(chi2_sf(0.0, 3.0), 1.0);
++        assert_eq!(chi2_sf(f64::INFINITY, 3.0), 0.0);
++        assert!(chi2_sf(f64::NAN, 3.0).is_nan());
+     }
+ 
+     /// Both callers must now report the exact chi-square tail of their own
+diff --git a/src/tests/nonparametric_tests/friedman_tests.rs b/src/tests/nonparametric_tests/friedman_tests.rs
+index 8630a4e..22a7939 100644
+--- a/src/tests/nonparametric_tests/friedman_tests.rs
++++ b/src/tests/nonparametric_tests/friedman_tests.rs
+@@ -6,8 +6,7 @@ mod tests {
+ 
+     #[test]
+     fn test_friedman_samedata() {
+-        // When all observations are the same, the chi-square statistic should be 0
+-        // and the p-value should be 1.0
++        // When every row consists of equal values there is nothing to rank: 0 / 0
+         let data = array![
+             [5.0, 5.0, 5.0],
+             [6.0, 6.0, 6.0],
+@@ -15,9 +14,8 @@ mod tests {
+             [8.0, 8.0, 8.0]
+         ];
+ 
+-        let (chi2, p_value) = friedman(&data.view()).expect("Test: operation failed");
+-        assert_abs_diff_eq!(chi2, 0.0, epsilon = 1e-10);
+-        assert_abs_diff_eq!(p_value, 1.0, epsilon = 1e-10);
++        let (chi2, p_value): (f64, f64) = friedman(&data.view()).expect("Test: operation failed");
++        assert!(chi2.is_nan() && p_value.is_nan());
+     }
+ 
+     #[test]
+diff --git a/src/tests/normality.rs b/src/tests/normality.rs
+index aab7d5c..a17f112 100644
+--- a/src/tests/normality.rs
++++ b/src/tests/normality.rs
+@@ -3,8 +3,11 @@
+ //! This module provides tests for assessing whether a sample of data comes from
+ //! a normal distribution.
+ 
++use crate::centered::{central_power_sums, to_f64};
+ use crate::error::{StatsError, StatsResult};
++use crate::nonparametric::{ks_distances, ks_two_sample_p_value};
+ use scirs2_core::ndarray::{Array1, ArrayView1};
++use scirs2_core::numeric::gammainc::chi2_sf;
+ use scirs2_core::numeric::{Float, NumCast};
+ 
+ /// Performs the Shapiro-Wilk test for normality.
+@@ -276,189 +279,51 @@ where
+         ));
+     }
+ 
+-    // Calculate the sample size
+-    let n = x.len();
+-    let n_f = F::from(n).expect("Failed to convert to float");
+-
+-    // Calculate the mean
+-    let mean = x.iter().cloned().sum::<F>() / n_f;
+-
+-    // Calculate the standard deviation
+-    let variance = x.iter().map(|&val| (val - mean).powi(2)).sum::<F>() / n_f;
+-
+-    if variance <= F::epsilon() {
++    // Skewness g1 and kurtosis b2 from the sums of the powers of the deviations from the mean
++    let values: Vec<f64> = x.iter().map(|&v| to_f64(v)).collect();
++    let [squares, cubes, fourths] = central_power_sums(&values, 1);
++    if squares == 0.0 {
+         return Err(StatsError::InvalidArgument(
+             "Sample has zero variance".to_string(),
+         ));
+     }
++    let n = values.len() as f64;
++    let g1 = (cubes / squares) * (n / squares).sqrt();
++    let b2 = n * (fourths / squares) / squares;
+ 
+-    let std_dev = variance.sqrt();
+-
+-    // Calculate the third and fourth central moments (for skewness and kurtosis)
+-    let m3 = x.iter().map(|&val| (val - mean).powi(3)).sum::<F>() / n_f;
+-    let m4 = x.iter().map(|&val| (val - mean).powi(4)).sum::<F>() / n_f;
+-
+-    // Calculate skewness (g1) and kurtosis (g2)
+-    let g1 = m3 / std_dev.powi(3);
+-    let g2 = m4 / std_dev.powi(4) - F::from(3.0).expect("Failed to convert constant to float"); // Excess kurtosis
+-
+-    // Calculate the test statistics for skewness and kurtosis
+-    let (z1, z2) = calculate_dagostino_test_statistics(g1, g2, n)?;
+-
+-    // Combine the test statistics into the omnibus test
++    // Combine the test statistics into the omnibus test, chi-square with 2 degrees of freedom
++    let (z1, z2) = (skewness_score(g1, n), kurtosis_score(b2, n));
+     let k2 = z1 * z1 + z2 * z2;
++    let p_value = chi2_sf(k2, 2.0);
+ 
+-    // Calculate the p-value (chi-square with 2 df)
+-    let p_value = F::from(
+-        1.0 - chi2_cdf(
+-            <f64 as NumCast>::from(k2).expect("Failed to convert to float"),
+-            2.0,
+-        ),
+-    )
+-    .expect("Operation failed");
+-
+-    Ok((k2, p_value))
++    let convert = |v: f64| F::from(v).unwrap_or_else(F::nan);
++    Ok((convert(k2), convert(p_value)))
+ }
+ 
+-// Calculate the standardized test statistics for D'Agostino's K² test
+-#[allow(dead_code)]
+-fn calculate_dagostino_test_statistics<F>(g1: F, g2: F, n: usize) -> StatsResult<(F, F)>
+-where
+-    F: Float + NumCast + std::fmt::Display,
+-{
+-    let _n_f = F::from(n).expect("Failed to convert to float");
+-
+-    // Calculations for skewness (g1)
+-    let g1_f64 = <f64 as NumCast>::from(g1).expect("Operation failed");
+-    let n_f64 = n as f64;
+-
+-    // D'Agostino's calculations for skewness
+-    // Reference: D'Agostino, R.B. (1970) and D'Agostino & Pearson (1973)
+-    let beta2 = 3.0 * (n_f64 * n_f64 + 27.0 * n_f64 - 70.0) * (n_f64 + 1.0) * (n_f64 + 3.0)
+-        / ((n_f64 - 2.0) * (n_f64 + 5.0) * (n_f64 + 7.0) * (n_f64 + 9.0));
++/// The skewness `g1` of `n` values as a standard normal variable (D'Agostino, Biometrika 57 (1970) 679-681).
++fn skewness_score(g1: f64, n: f64) -> f64 {
++    let y = g1 * ((n + 1.0) * (n + 3.0) / (6.0 * (n - 2.0))).sqrt();
++    let beta2 = 3.0 * (n * n + 27.0 * n - 70.0) * (n + 1.0) * (n + 3.0)
++        / ((n - 2.0) * (n + 5.0) * (n + 7.0) * (n + 9.0));
+     let omega2 = (2.0 * (beta2 - 1.0)).sqrt() - 1.0;
+     let delta = 1.0 / (0.5 * omega2.ln()).sqrt();
+     let alpha = (2.0 / (omega2 - 1.0)).sqrt();
+-
+-    let y = g1_f64 * ((n_f64 + 1.0) * (n_f64 + 3.0) / (6.0 * (n_f64 - 2.0))).sqrt();
+-    let z1 = delta * (y / alpha).asinh();
+-
+-    // Calculations for kurtosis (g2)
+-    let g2_f64 = <f64 as NumCast>::from(g2).expect("Operation failed");
+-
+-    // Anscombe & Glynn calculations for kurtosis
+-    let mean_g2 = 6.0 / (n_f64 + 1.0);
+-    let var_g2 = 24.0 * n_f64 * (n_f64 - 2.0) * (n_f64 - 3.0)
+-        / ((n_f64 + 1.0).powi(2) * (n_f64 + 3.0) * (n_f64 + 5.0));
+-    let std_g2 = var_g2.sqrt();
+-
+-    let a = 6.0 + 8.0 / std_g2 * (2.0 / std_g2 + (1.0 + 4.0 / std_g2.powi(2)).sqrt());
+-    let cbrt_base =
+-        (1.0 - 2.0 / a) * (1.0 + (g2_f64 - mean_g2) / std_g2 * (2.0 / (a - 4.0)).sqrt());
+-    let z2 = cbrt_base.cbrt();
+-    let z2 = (a - 2.0) / 2.0 * (z2 - 1.0 / z2);
+-
+-    Ok((
+-        F::from(z1).expect("Failed to convert to float"),
+-        F::from(z2).expect("Failed to convert to float"),
+-    ))
+-}
+-
+-// Chi-square cumulative distribution function
+-#[allow(dead_code)]
+-fn chi2_cdf(x: f64, df: f64) -> f64 {
+-    if x <= 0.0 {
+-        return 0.0;
+-    }
+-
+-    // The Chi-square CDF is related to the incomplete gamma function
+-    // P(x/2, df/2) where P is the regularized lower incomplete gamma function
+-    let gamma_incomplete = lower_gamma_incomplete(df / 2.0, x / 2.0);
+-    let gamma_complete = gamma_function(df / 2.0);
+-
+-    gamma_incomplete / gamma_complete
+-}
+-
+-// Lower incomplete gamma function
+-#[allow(dead_code)]
+-fn lower_gamma_incomplete(s: f64, x: f64) -> f64 {
+-    if x <= 0.0 {
+-        return 0.0;
+-    }
+-
+-    // For small values of s, we can use the series expansion
+-    if s < 1.0 {
+-        let mut sum = 0.0;
+-        let mut term = 1.0 / s;
+-        let mut n = 1.0;
+-
+-        while n < 100.0 {
+-            // Arbitrary limit
+-            term *= x / (s + n);
+-            let old_sum = sum;
+-            sum += term;
+-            if (sum - old_sum).abs() < 1e-10 {
+-                break;
+-            }
+-            n += 1.0;
+-        }
+-
+-        return x.powf(s) * (-x).exp() * sum;
+-    }
+-
+-    // For larger s, we can use numerical integration
+-    // Simple trapezoidal rule implementation
+-    const N_STEPS: usize = 100;
+-    let step = x / N_STEPS as f64;
+-
+-    let mut sum = 0.0;
+-    for i in 0..N_STEPS {
+-        let t1 = i as f64 * step;
+-        let t2 = (i + 1) as f64 * step;
+-
+-        let y1 = t1.powf(s - 1.0) * (-t1).exp();
+-        let y2 = t2.powf(s - 1.0) * (-t2).exp();
+-
+-        sum += (y1 + y2) * step / 2.0;
+-    }
+-
+-    sum
++    delta * (y / alpha).asinh()
+ }
+ 
+-// Gamma function approximation
+-#[allow(dead_code)]
+-fn gamma_function(x: f64) -> f64 {
+-    if x <= 0.0 {
+-        panic!("Gamma function not defined for non-positive values");
+-    }
+-
+-    // For small values, use the reflection formula
+-    if x < 0.5 {
+-        return std::f64::consts::PI / ((std::f64::consts::PI * x).sin() * gamma_function(1.0 - x));
+-    }
+-
+-    // Lanczos approximation for gamma function
+-    let p = [
+-        676.5203681218851,
+-        -1259.1392167224028,
+-        771.323_428_777_653_1,
+-        -176.615_029_162_140_6,
+-        12.507343278686905,
+-        -0.13857109526572012,
+-        9.984_369_578_019_572e-6,
+-        1.5056327351493116e-7,
+-    ];
+-
+-    let z = x - 1.0;
+-    let mut result = 0.999_999_999_999_809_9;
+-
+-    for (i, &p_val) in p.iter().enumerate() {
+-        result += p_val / (z + (i + 1) as f64);
+-    }
+-
+-    let t = z + p.len() as f64 - 0.5;
+-
+-    (2.0 * std::f64::consts::PI).sqrt() * t.powf(z + 0.5) * (-t).exp() * result
++/// The kurtosis `b2` of `n` values as a standard normal variable (Anscombe and Glynn, Biometrika 70 (1983)
++/// 227-234).
++fn kurtosis_score(b2: f64, n: f64) -> f64 {
++    let mean = 3.0 * (n - 1.0) / (n + 1.0);
++    let variance =
++        24.0 * n * (n - 2.0) * (n - 3.0) / ((n + 1.0) * (n + 1.0) * (n + 3.0) * (n + 5.0));
++    let x = (b2 - mean) / variance.sqrt();
++    // The skewness of b2, and the degrees of freedom of the chi-square distribution that shares it
++    let skewness = 6.0 * (n * n - 5.0 * n + 2.0) / ((n + 7.0) * (n + 9.0))
++        * (6.0 * (n + 3.0) * (n + 5.0) / (n * (n - 2.0) * (n - 3.0))).sqrt();
++    let a = 6.0 + 8.0 / skewness * (2.0 / skewness + (1.0 + 4.0 / (skewness * skewness)).sqrt());
++    let ratio = (1.0 - 2.0 / a) / (1.0 + x * (2.0 / (a - 4.0)).sqrt());
++    (1.0 - 2.0 / (9.0 * a) - ratio.cbrt()) / (2.0 / (9.0 * a)).sqrt()
+ }
+ 
+ /// Performs the Kolmogorov-Smirnov two-sample test.
+@@ -524,164 +389,57 @@ where
+         }
+     }
+ 
+-    let n1 = x.len();
+-    let n2 = y.len();
+-    let n1_f = F::from(n1).expect("Failed to convert to float");
+-    let n2_f = F::from(n2).expect("Failed to convert to float");
+-
+-    // Sort the data
+-    let mut x_sorted = Vec::with_capacity(n1);
+-    let mut y_sorted = Vec::with_capacity(n2);
+-
+-    for &val in x.iter() {
+-        x_sorted.push(val);
+-    }
+-    for &val in y.iter() {
+-        y_sorted.push(val);
+-    }
++    let [xs, ys] = [x, y].map(|v| v.iter().map(|&v| to_f64(v)).collect::<Vec<f64>>());
++    let (x_above, y_above) = ks_distances(&xs, &ys);
++    let d = match alternative {
++        // The distribution function of x lies below that of y: x tends to have the larger values
++        "less" => y_above,
++        // The distribution function of x lies above that of y: x tends to have the smaller values
++        "greater" => x_above,
++        _ => x_above.max(y_above),
++    };
++    let p = ks_two_sample_p_value(d, xs.len(), ys.len(), alternative);
+ 
+-    x_sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+-    y_sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
++    let convert = |v| F::from(v).unwrap_or_else(F::nan);
++    Ok((convert(d), convert(p)))
++}
+ 
+-    // Calculate empirical distribution functions
+-    let mut ecdf_x = Vec::with_capacity(n1);
+-    let mut ecdf_y = Vec::with_capacity(n2);
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use scirs2_core::ndarray::Array1;
+ 
+-    for (i, &val) in x_sorted.iter().enumerate() {
+-        ecdf_x.push((
+-            val,
+-            F::from(i + 1).expect("Failed to convert to float") / n1_f,
+-        ));
+-    }
+-    for (i, &val) in y_sorted.iter().enumerate() {
+-        ecdf_y.push((
+-            val,
+-            F::from(i + 1).expect("Failed to convert to float") / n2_f,
+-        ));
++    fn assert_close(got: f64, want: f64) {
++        assert!((got - want).abs() <= 1e-13 * want.abs(), "{got} {want}");
+     }
+ 
+-    // Combine samples to get all points where the ECDFs are evaluated
+-    let mut all_points: Vec<F> = Vec::with_capacity(n1 + n2);
+-    for &val in &x_sorted {
+-        all_points.push(val);
+-    }
+-    for &val in &y_sorted {
+-        all_points.push(val);
++    // Reference values: mpmath with 60 digits. SciPy 1.18.1 gives 12.878 for the first sample, because it replaces a
++    // skewness of exactly 0 by another number.
++    #[test]
++    fn test_dagostino_k2_matches_reference_values() {
++        let mut x = Array1::from_shape_fn(50, |i| (i * 37 % 50) as f64 - 25.0);
++        let (statistic, p) = dagostino_k2(&x.view()).expect("a test");
++        assert_close(statistic, 11.81140723057891);
++        assert_close(p, 0.002723864553571891);
++        x[0] = 200.0;
++        let (statistic, p) = dagostino_k2(&x.view()).expect("a test");
++        assert_close(statistic, 88.54658076114374);
++        assert_close(p, 5.920444196709636e-20);
+     }
+-    all_points.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+-    all_points.dedup();
+-
+-    // Calculate ECDFs at all points
+-    let mut fx = F::zero();
+-    let mut fy = F::zero();
+-
+-    let mut d_plus = F::zero(); // max(Fy - Fx), when Fy > Fx
+-    let mut d_minus = F::zero(); // max(Fx - Fy), when Fx > Fy
+ 
+-    let mut ix = 0;
+-    let mut iy = 0;
+-
+-    for &point in &all_points {
+-        // Update Fx (ECDF of x)
+-        while ix < n1 && x_sorted[ix] <= point {
+-            fx = F::from(ix + 1).expect("Failed to convert to float") / n1_f;
+-            ix += 1;
+-        }
+-
+-        // Update Fy (ECDF of y)
+-        while iy < n2 && y_sorted[iy] <= point {
+-            fy = F::from(iy + 1).expect("Failed to convert to float") / n2_f;
+-            iy += 1;
+-        }
+-
+-        // Update D+ and D-
+-        // D+ measures if y values tend to be larger (Fy > Fx)
+-        // D- measures if x values tend to be larger (Fx > Fy)
+-        if fy > fx {
+-            let diff = fy - fx;
+-            if diff > d_plus {
+-                d_plus = diff;
+-            }
+-        }
+-
+-        if fx > fy {
+-            let diff = fx - fy;
+-            if diff > d_minus {
+-                d_minus = diff;
+-            }
++    // Reference values: mpmath with 60 digits.
++    #[test]
++    fn test_ks_2samp_matches_reference_values() {
++        let x = Array1::from_shape_fn(8, |i| i as f64 + 1.0);
++        let y = x.mapv(|v| v + 1.5);
++        for (alternative, d, p) in [
++            ("two-sided", 0.25, 0.9639452436648751),
++            ("less", 0.0, 1.0),
++            ("greater", 0.25, 0.4723665527410147),
++        ] {
++            let (statistic, pvalue) = ks_2samp(&x.view(), &y.view(), alternative).expect("a test");
++            assert_eq!(statistic, d);
++            assert_close(pvalue, p);
+         }
+     }
+-
+-    // Calculate the test statistic based on the alternative hypothesis
+-    let d = match alternative {
+-        // "less" - testing if x tends to have smaller values than y (x ≤ y)
+-        // Reject when y has too many larger values (large D+)
+-        "less" => d_plus,
+-
+-        // "greater" - testing if x tends to have larger values than y (x ≥ y)
+-        // Reject when x has too many larger values (large D-)
+-        "greater" => d_minus,
+-
+-        // "two-sided" - testing if distributions are different
+-        // Reject when the largest difference in either direction is large
+-        _ => d_plus.max(d_minus),
+-    };
+-
+-    // Calculate p-value
+-    let p_value = calculate_ks_2samp_p_value(d, n1, n2, alternative);
+-
+-    Ok((d, p_value))
+-}
+-
+-// Calculate the p-value for the two-sample KS test
+-#[allow(dead_code)]
+-fn calculate_ks_2samp_p_value<F: Float + NumCast>(
+-    d: F,
+-    n1: usize,
+-    n2: usize,
+-    alternative: &str,
+-) -> F {
+-    let d_f64 = <f64 as NumCast>::from(d).expect("Operation failed");
+-    let n1_f64 = n1 as f64;
+-    let n2_f64 = n2 as f64;
+-
+-    // Effective sample size
+-    let n = (n1_f64 * n2_f64) / (n1_f64 + n2_f64);
+-    let z = d_f64 * (n * 0.5).sqrt();
+-
+-    let p = if alternative == "two-sided" {
+-        // Asymptotic p-value for two-sided test
+-        // Using the Kolmogorov distribution
+-        if z < 0.27 {
+-            1.0
+-        } else if z < 1.0 {
+-            let z_sq = z * z;
+-            let z_cb = z_sq * z;
+-            let z_4 = z_cb * z;
+-            let z_5 = z_4 * z;
+-            let z_6 = z_5 * z;
+-
+-            1.0 - 2.506628275 * (z - (z_cb / 3.0) + (7.0 * z_5 / 90.0) - (z_6 / 42.0)).exp()
+-        } else if z < 3.1 {
+-            2.0 * (-2.0 * z * z).exp()
+-        } else {
+-            0.0
+-        }
+-    } else {
+-        // One-sided test ("less" uses d_plus, "greater" uses d_minus --
+-        // the caller already selected the appropriate one-sided statistic,
+-        // so both directions share the same asymptotic tail-probability
+-        // formula here).
+-        //
+-        // NOTE: this used to special-case "greater" as `1.0 - (-2*z*z).exp()`.
+-        // That was wrong: at d=0 (z=0, i.e. no evidence at all in the tested
+-        // direction) it returned p=0 (maximal evidence against the null)
+-        // instead of p=1 (no evidence against the null). Confirmed against
+-        // the independent sibling implementation `nonparametric::ks_2samp`,
+-        // which uses this same unified formula for both one-sided cases.
+-        (-2.0 * z * z).exp()
+-    };
+-
+-    // Ensure p-value is in [0, 1]
+-    F::from(p.clamp(0.0, 1.0)).expect("Operation failed")
+ }
+-- 
+2.43.0
+

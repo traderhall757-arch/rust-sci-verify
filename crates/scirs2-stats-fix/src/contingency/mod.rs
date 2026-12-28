@@ -92,7 +92,7 @@ impl Table {
     /// The statistic of the G-test, `2 sum O ln(O / E)`. The sum of `O - E` is 0, so it is also
     /// `2 sum E ((1 + d) ln(1 + d) - d)` with `d = (O - E) / E`, whose terms are not negative and
     /// do not cancel.
-    fn log_likelihood(&self, correction: bool) -> f64 {
+    pub(crate) fn log_likelihood(&self, correction: bool) -> f64 {
         let sum: f64 = self
             .distances(correction)
             .map(|(product, distance)| product * entropy_term(distance / product))

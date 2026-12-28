@@ -924,28 +924,28 @@ exclude_re = [
   # The direct sums are only the fast way. What these changes make wrong either is corrected
   # by the sums of the deviations or fails the test `accurate`, and then `line` answers.
   # reason: equivalent, the slower way gives the same coefficient.
-  'crates/scirs2-stats-fix/src/correlation\.rs:60:50: replace / with [%*] in pearson_coefficient$',
+  'crates/scirs2-stats-fix/src/correlation\.rs:58:50: replace / with [%*] in pearson_coefficient$',
   # reason: equivalent, as for the entry above.
-  'crates/scirs2-stats-fix/src/correlation\.rs:64:27: replace - with \+ in pearson_coefficient$',
+  'crates/scirs2-stats-fix/src/correlation\.rs:62:27: replace - with \+ in pearson_coefficient$',
   # reason: equivalent, as for the entry above.
-  'crates/scirs2-stats-fix/src/correlation\.rs:64:39: replace - with \+ in pearson_coefficient$',
+  'crates/scirs2-stats-fix/src/correlation\.rs:62:39: replace - with \+ in pearson_coefficient$',
   # reason: equivalent, as for the entry above.
-  'crates/scirs2-stats-fix/src/correlation\.rs:67:16: replace \+= with [-*]= in pearson_coefficient$',
+  'crates/scirs2-stats-fix/src/correlation\.rs:65:16: replace \+= with [-*]= in pearson_coefficient$',
   # reason: equivalent, as for the entry above.
-  'crates/scirs2-stats-fix/src/correlation\.rs:68:16: replace \+= with [-*]= in pearson_coefficient$',
+  'crates/scirs2-stats-fix/src/correlation\.rs:66:16: replace \+= with [-*]= in pearson_coefficient$',
   # A limit that is a little higher or lower, or never met, takes the slower way more or less often.
   # reason: equivalent, as for the entry above.
-  'crates/scirs2-stats-fix/src/correlation\.rs:80:63: replace < with [<=]= in pearson_coefficient$',
+  'crates/scirs2-stats-fix/src/correlation\.rs:78:63: replace < with [<=]= in pearson_coefficient$',
   # reason: equivalent, as for the entry above.
-  'crates/scirs2-stats-fix/src/correlation\.rs:80:59: replace / with [%*] in pearson_coefficient$',
+  'crates/scirs2-stats-fix/src/correlation\.rs:78:59: replace / with [%*] in pearson_coefficient$',
   # reason: equivalent, as for the entry above.
-  'crates/scirs2-stats-fix/src/correlation\.rs:80:70: replace \* with [+/] in pearson_coefficient$',
+  'crates/scirs2-stats-fix/src/correlation\.rs:78:70: replace \* with [+/] in pearson_coefficient$',
   # Compares every value with itself too, which is a tie and counts nowhere.
   # reason: equivalent, ties are left out.
-  'crates/scirs2-stats-fix/src/correlation\.rs:306:21: replace \+ with \* in kendall_score$',
+  'crates/scirs2-stats-fix/src/correlation\.rs:335:21: replace \+ with \* in kendall_score$',
   # Raises the first parameter further than needed, up to 100 steps: the formula holds there too.
   # reason: equivalent up to the last digits, only slower.
-  'crates/scirs2-stats-fix/src/distributions/student_t\.rs:88:35: replace \|\| with && in upper_tail_at$',
+  'crates/scirs2-stats-fix/src/distributions/student_t\.rs:89:35: replace \|\| with && in upper_tail_at$',
   # Patch 0003 (part 129). As in `common_exponent` above.
   # reason: equivalent, another exact unit.
   'crates/scirs2-stats-fix/src/centered\.rs:237:40: replace - with \+ in center_groups$',
@@ -998,15 +998,15 @@ exclude_re = [
   # Patch 0004 (part 130). Only the scale of the substitution in the integral: the sum runs outwards from
   # there until its terms are negligible, and the trapezoidal rule converges for every scale that starts it.
   # reason: equivalent up to the last digits, only a few more or fewer terms.
-  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:203:(31: replace \* with [+/]|45: replace \* with \+) in integral$',
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:215:(31: replace \* with [+/]|45: replace \* with \+) in integral$',
   # Only where Newton's method starts. Its function is concave, so it converges from every start, and the end of
   # the iteration does not depend on it.
   # reason: equivalent up to the last digits, only a few more or fewer steps.
-  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:395:(36: replace / with [%*]|48: replace \* with \+) in lower_quantile$',
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:435:(36: replace / with [%*]|48: replace \* with \+) in lower_quantile$',
   # reason: equivalent, as for the entry above.
-  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:398:25: replace >= with < in lower_quantile$',
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:438:25: replace >= with < in lower_quantile$',
   # reason: equivalent, as for the entry above.
-  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:(401|403):(25: replace - with \+|28: delete -) in lower_quantile$',
+  'crates/scirs2-stats-fix/src/incomplete_beta\.rs:(441|443):(25: replace - with \+|28: delete -) in lower_quantile$',
   # Patch 0005 (part 130). The kernel itself is 0 beyond its edge; the filter only leaves out values that add nothing.
   # reason: equivalent, a value that passes adds 0.
   'crates/scirs2-stats-fix/src/kde\.rs:(92:74|106:79|227:(35|70)): replace / with % in (KernelDensityEstimate|KDE2D)::evaluate$',
@@ -1018,4 +1018,25 @@ exclude_re = [
   'crates/scirs2-stats-fix/src/quantile_simd\.rs:72:11: replace \+= with \*= in partition$',
   # reason: equivalent, 2 + 2 = 2 * 2.
   'crates/scirs2-stats-fix/src/quantile_simd\.rs:(156:80|173:19): replace \* with \+ in quartile_range$',
+  # Patch 0006 (part 130). A time without a death adds 0 to all three sums, and there is always somebody at risk.
+  # reason: equivalent, the terms of such a time are 0.
+  'crates/scirs2-stats-fix/src/survival/(legacy\.rs:92|mod\.rs:97):\d+: replace (&& with \|\||> with >=) in (LogRankTest::compare_two_groups|KaplanMeier::log_rank_test)$',
+  # The sum changes its sign, and only its square is used.
+  # reason: equivalent, the square does not depend on the sign.
+  'crates/scirs2-stats-fix/src/survival/mod\.rs:99:41: replace \+= with -= in KaplanMeier::log_rank_test$',
+  # Every variance is set to a positive number above.
+  # reason: equivalent, vj is never 0.
+  'crates/scirs2-stats-fix/src/panel/random_effects\.rs:70:\d+: replace > with >= in HausmanTest::test$',
+  # Both series hold at z = 1.
+  # reason: equivalent up to the last digit, two series of one function.
+  'crates/scirs2-stats-fix/src/nonparametric\.rs:513:\d+: replace < with <= in kolmogorov_upper_tail$',
+  # Patch 0007 (part 130). `pearson_r_simd_enhanced` and `pearson_r` are one function by two names now.
+  # reason: equivalent, the same value either way.
+  'crates/scirs2-stats-fix/src/correlation_parallel_enhanced\.rs:86:\d+: (replace match guard config\.use_simd with (true|false)|delete match arm .*) in corrcoef_parallel_enhanced$',
+  # Whether the pairs are taken in parts, and in how large ones.
+  # reason: equivalent, only the speed.
+  'crates/scirs2-stats-fix/src/correlation_parallel_enhanced\.rs:(94:\d+: replace >= with <|100:\d+: replace / with [%*]) in corrcoef_parallel_enhanced$',
+  # The diagonal as well, which is 1 already; a constant column is refused either way, because there are two or more.
+  # reason: equivalent, the correlation of a column with itself is 1.
+  'crates/scirs2-stats-fix/src/correlation_simd_enhanced\.rs:112:\d+: replace \+ with \* in simd_pearson_correlation_matrix$',
 ]

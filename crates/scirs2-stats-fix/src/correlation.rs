@@ -48,9 +48,7 @@ where
         return Err(ErrorMessages::length_mismatch("x", x.len(), "y", y.len()));
     }
 
-    let [x, y] = [x, y].map(|v| v.iter().map(|&v| to_f64(v)).collect::<Vec<f64>>());
-    let corr = pearson_coefficient(&x, &y)?;
-    Ok(F::from(corr).unwrap_or_else(F::nan))
+    coefficient(x, y)
 }
 
 /// Pearson's coefficient of two samples of the same length, at least 1.
@@ -86,6 +84,53 @@ fn pearson_coefficient(x: &[f64], y: &[f64]) -> StatsResult<f64> {
         Some(line) if !(line.r.is_nan() && is_constant(y)) => Ok(line.r),
         _ => Err(zero_variance()),
     }
+}
+
+/// Pearson's correlation of two samples of the same length, for the functions that are named after the way they once
+/// computed it. An error if it is undefined because a sample is constant.
+#[rustfmt::skip]
+pub(crate) fn coefficient<F, D1, D2>(
+    x: &ArrayBase<D1, Ix1>,
+    y: &ArrayBase<D2, Ix1>,
+) -> StatsResult<F>
+where
+    F: Float,
+    D1: Data<Elem = F>,
+    D2: Data<Elem = F>,
+{
+    let x: Vec<f64> = x.iter().map(|&v| to_f64(v)).collect();
+    let y: Vec<f64> = y.iter().map(|&v| to_f64(v)).collect();
+    let corr = pearson_coefficient(&x, &y)?;
+    Ok(F::from(corr).unwrap_or_else(F::nan))
+}
+
+/// Spearman's correlation, likewise.
+#[rustfmt::skip]
+pub(crate) fn rank_coefficient<F, D>(x: &ArrayBase<D, Ix1>, y: &ArrayBase<D, Ix1>) -> StatsResult<F>
+where
+    F: Float,
+    D: Data<Elem = F>,
+{
+    let [x_ranks, y_ranks] = ranks_of_both(x, y)?;
+    let corr = pearson_coefficient(&x_ranks, &y_ranks)?;
+    Ok(F::from(corr).unwrap_or_else(F::nan))
+}
+
+/// The partial correlation of `x` and `y` given the columns of `z`, likewise.
+#[rustfmt::skip]
+pub(crate) fn partial_coefficient<F, D1, D2>(
+    x: &ArrayBase<D1, Ix1>,
+    y: &ArrayBase<D1, Ix1>,
+    z: &ArrayBase<D2, Ix2>,
+) -> StatsResult<F>
+where
+    F: Float,
+    D1: Data<Elem = F>,
+    D2: Data<Elem = F>,
+{
+    let (x_resid, y_resid) = partial_residuals(x, y, z)?;
+    let corr = pearson_coefficient(&x_resid, &y_resid)?;
+    Ok(F::from(corr).unwrap_or_else(F::nan))
 }
 
 #[rustfmt::skip]
@@ -159,14 +204,11 @@ where
     D: Data<Elem = F>,
     Ix1: Dimension,
 {
-    let [x_ranks, y_ranks] = ranks_of_both(x, y)?;
-
-    // Calculate Pearson correlation of the ranks
-    let corr = pearson_coefficient(&x_ranks, &y_ranks)?;
-    Ok(F::from(corr).unwrap_or_else(F::nan))
+    rank_coefficient(x, y)
 }
 
-/// The ranks of the values in each sample, equal values sharing their average rank.
+/// The ranks of the values in each sample, equal values sharing their average rank. A value that is no number has no
+/// rank, and the others none beside it: they are all NaN.
 #[rustfmt::skip]
 fn ranks_of_both<F, D>(x: &ArrayBase<D, Ix1>, y: &ArrayBase<D, Ix1>) -> StatsResult<[Vec<f64>; 2]>
 where
@@ -186,44 +228,31 @@ where
         return Err(ErrorMessages::length_mismatch("x", x.len(), "y", y.len()));
     }
 
-    // Create vectors of (value, original index) pairs for ranking
-    let mut x_idx = vec![];
-    let mut y_idx = vec![];
-
-    for (i, (&x_val, &y_val)) in x.iter().zip(y.iter()).enumerate() {
-        x_idx.push((x_val, i));
-        y_idx.push((y_val, i));
-    }
-
-    // Sort by value
-    x_idx.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    y_idx.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-    // Calculate ranks, handling ties
-    let mut x_ranks = vec![0.0; x.len()];
-    let mut y_ranks = vec![0.0; y.len()];
-
-    assign_ranks(&x_idx, &mut x_ranks)?;
-    assign_ranks(&y_idx, &mut y_ranks)?;
-
-    Ok([x_ranks, y_ranks])
+    Ok([doubled_ranks(x), doubled_ranks(y)])
 }
 
-/// Helper function to assign ranks to sorted data
+/// Twice the average rank of every value less 1: a correlation does not depend on the unit and the origin of the ranks.
 #[rustfmt::skip]
-fn assign_ranks<F: Float>(sorteddata: &[(F, usize)], ranks: &mut [f64]) -> StatsResult<()> {
+fn doubled_ranks<F, D>(v: &ArrayBase<D, Ix1>) -> Vec<f64>
+where
+    F: Float,
+    D: Data<Elem = F>,
+{
+    let mut ranks = vec![f64::NAN; v.len()];
+    // Not sorted: that panics for more than 20 values.
+    if v.iter().any(|a| a.is_nan()) {
+        return ranks;
+    }
+    let mut sorted: Vec<(F, usize)> = v.iter().enumerate().map(|(i, &a)| (a, i)).collect();
+    sorted.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let mut before = 0;
-    for group in sorteddata.chunk_by(|a, b| a.0 == b.0) {
-        // Twice the average rank of the tied values, less 1: a correlation does not depend on
-        // the unit and the origin of the ranks.
-        let position = (2 * before + group.len()) as f64;
-        for &(_, original_idx) in group {
-            ranks[original_idx] = position;
+    for group in sorted.chunk_by(|a, b| a.0 == b.0) {
+        for &(_, index) in group {
+            ranks[index] = (2 * before + group.len()) as f64;
         }
         before += group.len();
     }
-
-    Ok(())
+    ranks
 }
 
 /// Compute the Kendall tau correlation coefficient between two arrays.
@@ -324,6 +353,15 @@ where
         )));
     }
 
+    // A value that is no number is in no order with the others, and cannot be sorted.
+    if x.iter().chain(y.iter()).any(|v| v.is_nan()) {
+        return Ok(KendallScore {
+            tau: f64::NAN,
+            difference: f64::NAN,
+            ties: [Vec::new(), Vec::new()],
+        });
+    }
+
     let ties = [tie_groups(x), tie_groups(y)];
     let difference = difference as f64;
     let tau = if method == "b" {
@@ -389,11 +427,7 @@ where
     Ix1: Dimension,
     Ix2: Dimension,
 {
-    let (x_resid, y_resid) = partial_residuals(x, y, z)?;
-
-    // The correlation between the residuals
-    let corr = pearson_coefficient(&x_resid, &y_resid)?;
-    Ok(F::from(corr).unwrap_or_else(F::nan))
+    partial_coefficient(x, y, z)
 }
 
 /// What the control variables, and a constant, leave of `x` and of `y`.
@@ -404,7 +438,7 @@ fn partial_residuals<F, D1, D2>(
     z: &ArrayBase<D2, Ix2>,
 ) -> StatsResult<(Vec<f64>, Vec<f64>)>
 where
-    F: Float + std::fmt::Debug + NumCast + std::iter::Sum<F> + 'static,
+    F: Float,
     D1: Data<Elem = F>,
     D2: Data<Elem = F>,
 {

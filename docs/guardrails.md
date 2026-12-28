@@ -89,7 +89,11 @@ are mutants with a real type error, such as a default value for a type that has 
   test can catch the mutant. The pull-request job leaves out `check-statrs`,
   whose single test (about 7 minutes) cannot finish within the 20 s each
   mutant gets there; the statrs fix is checked in its own crate,
-  `check-statrs-fix`, for this reason. The weekly run includes it. Both build
+  `check-statrs-fix`, for this reason. The weekly run includes it. Both leave
+  out three checks of the released scirs2-stats that wait for calls that never
+  return (`verify.rs` in `check-scirs2-stats`): no mutant of our code changes
+  the release, and the endless calls slow every other test down. All other
+  jobs run them. Both build
   everything at opt-level 1, so the fix checks take about 3 s instead of 15 s,
   and the checks of a mutant in `integrands` 4 s instead of 30 s. The results
   are the same.

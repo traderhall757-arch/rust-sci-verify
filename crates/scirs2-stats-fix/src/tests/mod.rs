@@ -8,6 +8,7 @@ use scirs2_stats::tests::ttest::{Alternative, TTestResult};
 pub mod anova;
 pub mod chi2_test;
 pub mod nonparametric;
+pub mod normality;
 mod studentized_range;
 pub mod ttest;
 

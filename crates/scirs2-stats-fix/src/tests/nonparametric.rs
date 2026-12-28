@@ -1,9 +1,10 @@
-//! `scirs2_stats::wilcoxon` and `mann_whitney` with the fix.
+//! `scirs2_stats::wilcoxon`, `mann_whitney`, `kruskal_wallis` and `friedman` with the fix.
 
 use crate::centered::to_f64;
 use crate::error::{StatsError, StatsResult};
-use crate::nonparametric::{RankSums, SignedRanks};
+use crate::nonparametric::{RankSums, SignedRanks, friedman_statistic, kruskal_wallis_statistic};
 use scirs2_core::ndarray::ArrayView1;
+use scirs2_core::numeric::gammainc::chi2_sf;
 use scirs2_core::numeric::{Float, NumCast};
 
 /// Performs the Wilcoxon signed-rank test for paired samples.
@@ -137,4 +138,95 @@ where
         convert(ranks.u1.min(ranks.u2)),
         convert(ranks.pvalue(alternative, use_continuity)),
     ))
+}
+
+/// Performs the Kruskal-Wallis H-test for independent samples.
+///
+/// The Kruskal-Wallis H-test is a non-parametric method for testing whether
+/// samples originate from the same distribution. It is used for comparing
+/// two or more independent samples of equal or different sizes.
+///
+/// # Arguments
+///
+/// * `samples` - A vector of arrays, where each array contains the observations for one group
+///
+/// # Returns
+///
+/// A tuple containing (H statistic, p-value)
+#[rustfmt::skip]
+pub fn kruskal_wallis<F>(samples: &[ArrayView1<F>]) -> StatsResult<(F, F)>
+where
+    F: Float + std::iter::Sum<F> + std::ops::Div<Output = F> + NumCast + std::fmt::Display,
+{
+    // Check if there are at least two groups
+    if samples.len() < 2 {
+        return Err(StatsError::InvalidArgument(
+            "At least two samples are required for Kruskal-Wallis test".to_string(),
+        ));
+    }
+
+    // Check if any group is empty
+    for (i, sample) in samples.iter().enumerate() {
+        if sample.is_empty() {
+            return Err(StatsError::InvalidArgument(format!(
+                "Sample {} is empty",
+                i
+            )));
+        }
+    }
+
+    let samples: Vec<Vec<f64>> = samples
+        .iter()
+        .map(|sample| sample.iter().map(|&v| to_f64(v)).collect())
+        .collect();
+    let h = kruskal_wallis_statistic(&samples);
+
+    // Calculate p-value (chi-square distribution with k-1 degrees of freedom)
+    let p_value = chi2_sf(h, (samples.len() - 1) as f64);
+
+    let convert = |v: f64| F::from(v).unwrap_or_else(F::nan);
+    Ok((convert(h), convert(p_value)))
+}
+
+/// Performs the Friedman test for repeated measures.
+///
+/// The Friedman test is a non-parametric statistical test used to detect differences
+/// in treatments across multiple test attempts. It is similar to the Kruskal-Wallis test,
+/// but used for dependent samples (repeated measures design).
+///
+/// # Arguments
+///
+/// * `data` - A matrix where rows represent subjects and columns represent treatments/conditions
+///
+/// # Returns
+///
+/// A tuple containing (chi-square statistic, p-value)
+#[rustfmt::skip]
+pub fn friedman<F>(data: &scirs2_core::ndarray::ArrayView2<F>) -> StatsResult<(F, F)>
+where
+    F: Float
+        + std::iter::Sum<F>
+        + std::ops::Div<Output = F>
+        + NumCast
+        + std::ops::AddAssign
+        + std::fmt::Display,
+{
+    // Get the number of subjects (n) and treatments (k)
+    let n = data.nrows();
+    let k = data.ncols();
+
+    // Check if there are at least 2 subjects and 2 treatments
+    if n < 2 || k < 2 {
+        return Err(StatsError::InvalidArgument(
+            "At least 2 subjects and 2 treatments are required for Friedman test".to_string(),
+        ));
+    }
+
+    let chi2 = friedman_statistic(data);
+
+    // Calculate p-value (chi-square distribution with k-1 degrees of freedom)
+    let p_value = chi2_sf(chi2, (k - 1) as f64);
+
+    let convert = |v: f64| F::from(v).unwrap_or_else(F::nan);
+    Ok((convert(chi2), convert(p_value)))
 }
