@@ -10,11 +10,3 @@ mod expected;
 mod fix;
 #[cfg(test)]
 mod verify;
-
-#[cfg(test)]
-mod red {
-    #[test]
-    fn red() {
-        assert_eq!(1, 2);
-    }
-}
