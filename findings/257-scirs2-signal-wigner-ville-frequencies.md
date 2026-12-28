@@ -67,6 +67,7 @@ definition: the release is wrong at all, the fix at none (worst 1.9e-14 of sum |
   ("8 Hz at 64 Hz sampling with 64 bins = bin 8"), but only asks for a value that is not 0 there.
 - Arbiter route (checklist step 2): `test_scirs2_signal_findings_257_to_260` computes the distribution from its definition with the lag 2 m written out. Second opinion (step 3): SciPy's
   periodogram, whose peak is at 8 Hz.
-- Leads, not findings: `cohens_class` with `kernel_wigner_ville` adds up 20 shifts in time and so is not `wigner_ville`, though its documentation says that
+- `cohens_class` with `kernel_wigner_ville` adds up 20 shifts in time and so is not `wigner_ville`, though its documentation says that
   it is a special case; the kernel of `choi_williams` narrows in time as the lag grows, where the paper's widens (H. I. Choi and W. J. Williams 1989).
+  Both are finding 332 since part 150.
 - No row in the gap map.

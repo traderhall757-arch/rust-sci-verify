@@ -34,13 +34,11 @@ pub fn kaiser(m: usize, beta: f64, sym: bool) -> SignalResult<Vec<f64>> {
 
     let mut w = Vec::with_capacity(n);
     let alpha = (n - 1) as f64 / 2.0;
-    let i0e_beta = bessel_i0e(beta);
 
     for i in 0..n {
         let x = (i as f64 - alpha) / alpha;
         let arg = beta * (1.0 - x * x).sqrt();
-        // I0(arg) / I0(beta), which stays finite where I0(beta) overflows
-        let w_val = bessel_i0e(arg) / i0e_beta * (arg - beta).exp();
+        let w_val = bessel_i0_ratio(arg, beta);
         w.push(w_val);
     }
 
@@ -144,4 +142,10 @@ pub(crate) fn bessel_i0e(x: f64) -> f64 {
         }
         sum / (2.0 * PI * x).sqrt()
     }
+}
+
+/// I0(x) / I0(beta), also where I0 overflows.
+#[rustfmt::skip]
+pub(crate) fn bessel_i0_ratio(x: f64, beta: f64) -> f64 {
+    bessel_i0e(x) / bessel_i0e(beta) * (x.abs() - beta.abs()).exp()
 }

@@ -4,4 +4,5 @@ pub mod analysis;
 pub mod application;
 pub mod fir;
 pub mod iir;
+pub mod parallel;
 pub mod transform;

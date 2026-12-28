@@ -1010,5 +1010,9 @@ fn scirs2_signal_matches_reference() {
             parallel_smoothing(p, parallel_savgol_filter)
         }),
     ];
+    let results: Vec<_> = results
+        .into_iter()
+        .chain(crate::roots::of_the_release())
+        .collect();
     finish("scirs2-signal", &results);
 }

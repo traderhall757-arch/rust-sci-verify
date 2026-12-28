@@ -754,6 +754,60 @@ exclude_re = [
   # It is the release's code.
   # reason: equivalent, a longer list than n / 2 + 1 has values that nothing reads.
   'crates/scirs2-signal-fix/src/wiener\.rs:\d+:(37: replace / with \* in spectral_subtraction|33: replace / with \* in psd_wiener_filter)$',
+  # Part 150, second pull request (findings 324 to 331). Each of the changes below was tried by hand on all tests.
+  # Leja's order: the sum of a point that is placed already, which nothing reads any more.
+  # reason: equivalent, the changed value is never read.
+  'crates/scirs2-signal-fix/src/filter/application\.rs:\d+:23: replace \+ with \* in leja_order$',
+  # Whether the conjugate of the last root comes next or last (`==`, column 58 of its line). Everything else keeps Leja's
+  # order, which is what keeps the digits; with either all filters of the tests are within their bounds.
+  # reason: equivalent but for rounding errors, the product does not depend on the order.
+  'crates/scirs2-signal-fix/src/filter/application\.rs:\d+:58: replace == with != in leja_order$',
+  # A coefficient of exactly 0.95 is multiplied by 0.95 / 0.95. It is the release's code.
+  # reason: equivalent, same result at the boundary.
+  'crates/scirs2-signal-fix/src/filter_banks\.rs:\d+:38: replace > with >= in IirStabilizer::zero_placement_stabilization$',
+  # Two roots of the same size, one from each side of the unit circle, are both on it; and a polynomial that is one or two
+  # coefficients longer ends with zeros, which `find_polynomial_roots` drops.
+  # reason: equivalent, same direction from either root, and the same polynomial.
+  'crates/scirs2-signal-fix/src/beamforming/music\.rs:\d+:(45: replace < with <=|30: replace - with (\+|/)) in RootMUSIC::estimate_from_covariance$',
+  # Either sum with the other sign makes the polynomial -p(z).
+  # reason: equivalent, p and -p have the same roots.
+  'crates/scirs2-signal-fix/src/beamforming/music\.rs:\d+:(38|34): replace \+= with -= in RootMUSIC::estimate_from_covariance$',
+  # The polynomial is never 0: its middle coefficient is the number of the noise's eigenvectors. So no coefficient is exactly
+  # as large as the limit.
+  # reason: equivalent, no input reaches the boundary.
+  'crates/scirs2-signal-fix/src/beamforming/music\.rs:\d+:43: replace > with >= in find_polynomial_roots$',
+  # The angles at which Aberth's method starts (columns 50, 55 and 66), and the size of a step
+  # that counts as none (column 51): every start without symmetry leads to the same roots, and a root next to
+  # the unit circle has the size 1, so that eps / 1 = eps * 1.
+  # reason: equivalent, only the number of steps changes, and not the roots.
+  'crates/scirs2-signal-fix/src/beamforming/music\.rs:\d+:(50: replace \* with (\+|/)|55: replace \* with \+|66: replace \+ with (-|\*)|51: replace \* with /) in find_polynomial_roots$',
+  # As in `filter/application.rs`: a value of exactly 4 rounding errors, and -q(x) with -q'(x), whose ratio is the same.
+  # (The lines are fixed here and below, because p' is summed in the same columns.)
+  # reason: equivalent, both answers are right at the boundary, and both signs change together.
+  'crates/scirs2-signal-fix/src/beamforming/music\.rs:(301:23: replace > with >=|298:31: replace \+ with -) in logarithmic_derivative::horner$',
+  # Next to the unit circle, where the roots of interest are, the size of x is 1, and the bound for the
+  # rounding errors differs by a factor between 1 and 3.
+  # reason: equivalent, a root is found one step earlier or later.
+  'crates/scirs2-signal-fix/src/beamforming/music\.rs:299:27: replace \* with (\+|/) in logarithmic_derivative::horner$',
+  # The two formulas for p'(z) / p(z) are equal, and powers of z overflow for no polynomial of the tests. The
+  # degree taken too large by 1 or 2 only changes the steps, as in `filter/application.rs`.
+  # reason: equivalent, the iteration ends at the same roots.
+  'crates/scirs2-signal-fix/src/beamforming/music\.rs:\d+:(17: replace <= with >|36: replace - with (\+|/)) in logarithmic_derivative$',
+  # The release's transform. Swapping an element with itself changes nothing, swapping each pair the other way
+  # round is the same exchange, and the bit that is set in the bit reversal is always 0 before.
+  # reason: equivalent, the same order of the elements.
+  'crates/scirs2-signal-fix/src/spectral/reassignment\.rs:\d+:(14: replace < with (<=|>)|11: replace \^= with \|=) in fft_inplace$',
+  # Loops of the release's transform and of its two searches for a power of two.
+  # reason: the mutant makes the test run hang, so no test can fail it.
+  'crates/scirs2-signal-fix/src/spectral/reassignment\.rs:\d+:((17: replace & with (\||\^)|23: replace != with ==|13: replace <<= with >>=|15: replace \+= with \*=) in fft_inplace|15: replace <<= with >>= in next_pow2)$',
+  # reason: the mutant makes the test run hang, so no test can fail it.
+  'crates/scirs2-signal-fix/src/synchrosqueezing\.rs:\d+:11: replace <<= with >>= in next_power_of_two$',
+  # A phase of whole turns more: k * half + nfft against k * half modulo nfft.
+  # reason: equivalent up to the last ulp, the phase has the period 2 pi.
+  'crates/scirs2-signal-fix/src/spectral/reassignment\.rs:\d+:53: replace % with \+ in synchrosqueezed_stft$',
+  # The frequency was checked two lines above, so its bin is always one of the half spectrum. It is the release's code.
+  # reason: equivalent, both comparisons always hold.
+  'crates/scirs2-signal-fix/src/synchrosqueezing\.rs:\d+:(27: replace && with \|\||36: replace < with <=) in stft_synchrosqueeze$',
   # Only the size of the sum is used, not its sign.
   # reason: equivalent, |-s| = |s|.
   'crates/scirs2-signal-fix/src/higher_order\.rs:\d+:21: replace \+= with -= in bicoherence$',

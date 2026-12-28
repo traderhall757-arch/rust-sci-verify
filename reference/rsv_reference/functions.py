@@ -17784,6 +17784,352 @@ REASSIGNED_SPECTROGRAM = Spec(
 )
 
 
+# Synchrosqueezing (part 150, finding 331): I. Daubechies, J. Lu and H.-T. Wu, Appl. Comput. Harmon. Anal. 30 (2011),
+# 243-261, and G. Thakur and H.-T. Wu, SIAM J. Math. Anal. 43 (2011), 2078-2095, for the short-time transform. Every
+# bin goes to the frequency of Auger and Flandrin's reassignment, and stays in its frame.
+
+
+def _squeezed(x, size, hop, fs, transform, turn, two_pi, cos, least=1e-6):
+    size, hop = int(size), int(hop)
+    nfft = 1 << (size - 1).bit_length()
+    window = [(1 - cos(two_pi * k / (size - 1))) / 2 for k in range(size)]
+    bins = nfft // 2 + 1
+    frames = _reassigned_frames(x, window, hop, nfft, transform)
+    moved = [[0 * x[0]] * bins for _ in frames]
+    height = [[0 * x[0]] * bins for _ in frames]
+    sst = [[0 * turn(1, 1)] * bins for _ in frames]
+    places = []
+    for row, (_, plain, sloped, ramp, *_) in enumerate(frames):
+        for k in range(bins):
+            if abs(plain[k]) < least:
+                raise ValueError("squeezed_transform: a bin near the threshold")
+            bin_ = k - (sloped[k] / plain[k]).imag * nfft / two_pi
+            # The frame's time is that of its sample L / 2, half a sample after its middle.
+            time = row + ((ramp[k] / plain[k]).real - 0.5) / hop
+            places.append((plain[k], bin_, time))
+            column = min(max(round(float(bin_)), 0), bins - 1)
+            sst[row][column] += plain[k] * turn(k * (size // 2) % nfft, nfft) / fs
+            moved[min(max(round(float(time)), 0), len(frames) - 1)][column] += abs(plain[k]) ** 2
+            if 0 <= bin_ <= nfft / 2:
+                height[row][column] += abs(plain[k])
+    return moved, height, sst, places
+
+
+def _by_bin(rows: list[list]) -> list:
+    """All frames of the first bin, then of the second, and so on."""
+    return [row[k] for k in range(len(rows[0])) for row in rows]
+
+
+def _mp_squeezed(x: list, size, hop, fs, least=1e-6):
+    nfft = 1 << (int(size) - 1).bit_length()
+    turn = lambda k, n: mpmath.expjpi(mpmath.mpf(2 * k) / n)
+    transform = lambda y: _mp_dft(y, nfft)
+    parts = _squeezed(x, size, hop, fs, transform, turn, 2 * mpmath.pi, mpmath.cos, least)
+    return tuple(_by_bin(rows) for rows in parts[:3])
+
+
+def _np_squeezed(x, size, hop, fs):
+    turn = lambda k, n: complex(np.exp(2j * math.pi * k / n))
+    transform = lambda y: [complex(b) for b in np.fft.fft(y)]
+    return _squeezed(list(x), size, hop, fs, transform, turn, 2 * math.pi, math.cos)
+
+
+def _sc_squeezed(x: list[float], size, hop, fs):
+    return tuple(_by_bin(rows) for rows in _np_squeezed(x, size, hop, fs)[:3])
+
+
+def _squeezed_scales(x, size: float, hop: float, fs: float):
+    frames = len(range(0, len(x) - int(size) + 1, int(hop)))
+    bins = (1 << (int(size) - 1).bit_length()) // 2 + 1
+    # Every bin's error is at most that of its frame's sum of absolute values.
+    top = [sum(abs(v) for v in x[r * int(hop) :][: int(size)]) for r in range(frames)]
+    total = max(top)
+    return {
+        "moved": [2 * bins * total**2] * (frames * bins),
+        "height": [bins * total] * (frames * bins),
+        "sst": [bins * total / fs] * (frames * bins),
+    }
+
+
+def _squeezed_grid() -> list[tuple]:
+    tone = lambda n, f: tuple(math.cos(2 * math.pi * f * k + 0.3) for k in range(n))
+    chirp = lambda n: tuple(math.cos(0.4 * k + 0.004 * k * k) for k in range(n))
+    return [
+        (x, size, hop, fs)
+        for x, size, hop in (
+            (tone(48, 0.17), 16.0, 8.0),
+            (tone(48, 0.31), 8.0, 4.0),
+            (chirp(80), 16.0, 8.0),
+            (_uneven(40), 16.0, 4.0),
+            (_uneven(40), 8.0, 8.0),
+            (
+                tuple(2 * a + b for a, b in zip(tone(64, 0.09), tone(64, 0.33), strict=True)),
+                32.0,
+                8.0,
+            ),
+            (tone(40, 0.2), 12.0, 7.0),
+        )
+        for fs in (1.0, 1000.0)
+    ]
+
+
+SQUEEZED_TRANSFORM = Spec(
+    name="squeezed_transform",
+    description=(
+        "Reassigned spectrogram and synchrosqueezed short-time Fourier transform of a real signal x with a symmetric "
+        "Hann window of L = `size` samples (even), hops of `hop` and transforms of the smallest power of two from L up. "
+        "X, D and T are the transforms of a frame with the window w, its derivative (w_(k+1) - w_(k-1)) / 2 (0 beyond the "
+        "ends) and w_k (k - L / 2), the distance to the frame's sample L / 2, whose time is the frame's. Every bin k goes to the bin nearest to k - Im(D / X) nfft / (2 pi). moved: "
+        "|X|^2 there, in the frame nearest to its own + Re(T / X) / hop; height: |X| there, in its own frame, without "
+        "bins that would go below 0 or beyond nfft / 2 (the others go to the nearest one there is); sst: X exp(2 pi i k (L / 2) / "
+        "nfft) / fs, whose phase is that at sample L / 2 of the frame. Listed bin by bin. SciPy has no such function, so its "
+        "column is the definition on NumPy's transforms"
+    ),
+    inputs=("x", "size", "hop", "fs"),
+    outputs=("moved", "height", "sst"),
+    scale_formulas=(
+        ("moved", "2 bins A^2 with A the largest sum of |x| over a frame"),
+        ("height", "bins A"),
+        ("sst", "bins A / fs"),
+    ),
+    scale_fn=_squeezed_scales,
+    complex_outputs=("sst",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): the double evaluation with NumPy's FFT is within 2^-48 max(|r|, s) on "
+        "the grid (tested), so 1e-13 leaves a margin of more than 25. No bin of the grid is within 1e-6 of halfway "
+        "between two bins or frames, and none has |X| below 1e-6 (tested)"
+    ),
+    grid_description=(
+        "Tones cos(2 pi f k + 0.3) with f = 0.17, 0.31 and 0.2, two tones together, the chirp cos(0.4 k + 0.004 k^2) and "
+        "decimals ((7919 k^2 + 41 k) mod 997 - 500) / 1000, of 40 to 80 samples, with windows of 8, 12, 16 and 32 samples "
+        "and hops of 4, 7 and 8; fs = 1 and 1000"
+    ),
+    grid=_squeezed_grid,
+    mpmath_fn=_mp_squeezed,
+    scipy_name="numpy.fft.fft of the frames",
+    scipy_fn=_sc_squeezed,
+)
+
+
+# Root-MUSIC (part 150, finding 329): A. J. Barabell, Proc. IEEE ICASSP 1983, 336-339. For a uniform
+# line of m sensors with the steering vector a_k = exp(-2 pi i d k sin(theta)), k = 0 .. m - 1.
+
+
+def _music_matrix(re, im, m: int, number) -> list:
+    return [[number(re[i * m + j], im[i * m + j]) for j in range(m)] for i in range(m)]
+
+
+def _music_parts(re, im, sources: int, number, eigh, roots_of):
+    """(eigenvalues, falling; coefficients of the polynomial, highest power first; its roots inside
+    the unit circle, nearest to it first)"""
+    m = math.isqrt(len(re))
+    values, vectors = eigh(_music_matrix(re, im, m, number))
+    noise = [vectors[k] for k in range(m - sources)]
+    zero = 0 * values[0]
+    poly = [zero] * (2 * m - 1)
+    for i in range(m):
+        for j in range(m):
+            for v in noise:
+                # C_ij z^(i - j), with z^(m - 1) taken out.
+                poly[(m - 1) - (i - j)] += v[i] * v[j].conjugate()
+    inside = sorted((z for z in roots_of(poly) if abs(z) < 1), key=lambda z: -abs(z))
+    if len(inside) != m - 1:
+        raise ValueError("root_music: roots on the unit circle")
+    return values[::-1], poly, inside
+
+
+def _mp_music_parts(re, im, sources):
+    def eigh(a):
+        values, q = mpmath.eighe(mpmath.matrix(a))
+        m = len(a)
+        return [mpmath.mpf(values[k]) for k in range(m)], [
+            [q[i, k] for i in range(m)] for k in range(m)
+        ]
+
+    roots_of = lambda c: mpmath.polyroots(c, maxsteps=1000, extraprec=4 * mpmath.mp.prec)
+    return _music_parts(re, im, int(sources), mpmath.mpc, eigh, roots_of)
+
+
+def _mp_root_music(re: list, im: list, sources, spacing):
+    values, _, inside = _mp_music_parts(re, im, sources)
+    near = inside[: int(sources)]
+    return (
+        sorted(mpmath.asin(mpmath.arg(z) / (2 * mpmath.pi * spacing)) for z in near),
+        values,
+    )
+
+
+def _sc_root_music(re: list[float], im: list[float], sources, spacing):
+    def eigh(a):
+        values, q = np.linalg.eigh(np.array(a))
+        return [float(v) for v in values], [[complex(v) for v in q[:, k]] for k in range(len(a))]
+
+    values, _, inside = _music_parts(
+        re, im, int(sources), complex, eigh, lambda c: [complex(z) for z in np.roots(c)]
+    )
+    near = inside[: int(sources)]
+    return sorted(
+        math.asin(math.atan2(z.imag, z.real) / (2 * math.pi * spacing)) for z in near
+    ), values
+
+
+def _root_music_scales(re, im, sources: float, spacing: float):
+    with mpmath.workdps(PRECISIONS[0]):
+        values, poly, inside = _mp_music_parts(list(re), list(im), sources)
+        k, m = int(sources), len(values)
+        gap = 1 + values[0] / (values[k - 1] - values[k])
+        rows = []
+        for z in inside[:k]:
+            size = mpmath.fsum(abs(z) ** j for j in range(2 * m - 1))
+            degree = 2 * m - 2
+            slope = abs(mpmath.polyval([(degree - j) * c for j, c in enumerate(poly[:-1])], z))
+            turn = mpmath.arg(z) / (2 * mpmath.pi * spacing)
+            angle = 1 / (2 * mpmath.pi * spacing * mpmath.sqrt(1 - turn**2) * abs(z))
+            rows.append((mpmath.asin(turn), 1 + m * gap * size / slope * angle))
+        return {"doa": [float(s) for _, s in sorted(rows)], "values": [float(values[0])] * m}
+
+
+def _root_music_grid() -> list[tuple]:
+    grid = []
+    for m, spacing, noise, sources in (
+        (3, 0.5, 0.1, ((10.0, 1.0),)),
+        (4, 0.5, 0.01, ((-35.0, 1.0),)),
+        (8, 0.5, 0.01, ((15.0, 1.0),)),
+        (8, 0.25, 0.5, ((60.0, 2.0),)),
+        (5, 0.5, 0.05, ((-20.0, 1.0), (25.0, 2.0))),
+        (8, 0.5, 0.1, ((-20.0, 1.0), (25.0, 2.0))),
+        (8, 0.4, 0.001, ((3.0, 1.0), (21.0, 1.0))),
+        (6, 0.5, 0.1, ((-20.0, 1.0), (25.0, 2.0), (50.0, 1.0))),
+        (10, 0.5, 0.2, ((-50.0, 1.0), (0.5, 1.0), (30.0, 3.0))),
+    ):
+        for size in (1.0, 1e-9):
+            re, im = [0.0] * (m * m), [0.0] * (m * m)
+            for i in range(m):
+                for j in range(i + 1):
+                    # The sources, the noise, and what a finite number of samples adds.
+                    small = 0.02 * noise * (((7919 * (i * m + j) ** 2 + 41 * i) % 997) / 500 - 1)
+                    other = 0.02 * noise * (((104729 * (i * m + j) + 17) % 997) / 500 - 1)
+                    turns = [
+                        2 * math.pi * spacing * (i - j) * math.sin(math.radians(t))
+                        for t, _ in sources
+                    ]
+                    powers = [p for _, p in sources]
+                    a = sum(p * math.cos(t) for p, t in zip(powers, turns, strict=True)) + small
+                    b = other - sum(p * math.sin(t) for p, t in zip(powers, turns, strict=True))
+                    if i == j:
+                        a, b = a + noise, 0.0
+                    re[i * m + j], im[i * m + j] = size * a, size * b
+                    re[j * m + i], im[j * m + i] = size * a, -size * b
+            grid.append((tuple(re), tuple(im), float(len(sources)), spacing))
+    return grid
+
+
+ROOT_MUSIC = Spec(
+    name="root_music",
+    description=(
+        "Directions of arrival by root-MUSIC (A. J. Barabell, ICASSP 1983) for a uniform line of m sensors `spacing` "
+        "wavelengths apart, with the steering vector exp(-2 pi i spacing k sin(theta)), from their Hermitian covariance "
+        "matrix re + i im (row by row) and the number of sources. With E the eigenvectors of all but the `sources` largest "
+        "eigenvalues and C = E E^H, doa = asin(arg(z) / (2 pi spacing)) for the `sources` roots z of sum C_ij z^(i - j) "
+        "inside the unit circle and nearest to it, rising, in radians; values: the eigenvalues, falling. mpmath route: "
+        "mpmath.eighe and mpmath.polyroots. SciPy has no such function, so its column is the definition on numpy.linalg.eigh "
+        "and numpy.roots"
+    ),
+    inputs=("re", "im", "sources", "spacing"),
+    outputs=("doa", "values"),
+    scale_formulas=(
+        (
+            "doa",
+            (
+                "1 + m (1 + l_1 / (l_s - l_(s+1))) sum_k |z|^k / |P'(z)| times the slope of the angle in z: the "
+                "eigenvectors move by the matrix's error over the gap, and the root by the coefficients' error over "
+                "the slope (tested)"
+            ),
+        ),
+        ("values", "the largest eigenvalue"),
+    ),
+    scale_fn=_root_music_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): NumPy is within 2^-48 max(|r|, s) on the grid (tested), so 1e-13 "
+        "leaves a margin of more than 25"
+    ),
+    grid_description=(
+        "One source (3, 4 and 8 sensors), two (5 and 8) and three (6 and 10) at -50 to 60 degrees with powers of 1 to 3, "
+        "spacings of 0.25, 0.4 and 0.5 wavelengths, noise with 0.001 to 0.5 of the power and Hermitian deviations of up "
+        "to 2% of it, and all of them 1e-9 times as large"
+    ),
+    grid=_root_music_grid,
+    mpmath_fn=_mp_root_music,
+    scipy_name="numpy.linalg.eigh and numpy.roots, the definition",
+    scipy_fn=_sc_root_music,
+)
+
+
+# Kaiser windows of any shape (part 150, finding 330); the dataset get_window has one shape only.
+
+
+def _kaiser_parts(m: float, beta, i0_ratio, root):
+    m = int(m)
+    return [i0_ratio(beta * root(1 - _kaiser_x(k, m) ** 2)) for k in range(m)]
+
+
+def _kaiser_x(k: int, m: int) -> Fraction:
+    return Fraction(2 * k - m + 1, m - 1)
+
+
+def _mp_kaiser_prototype(m, beta):
+    root = lambda t: mpmath.sqrt(mpmath.mpf(t.numerator) / t.denominator)
+    w = _kaiser_parts(m, beta, lambda t: mpmath.besseli(0, t) / mpmath.besseli(0, beta), root)
+    total = mpmath.fsum(w)
+    return w, [v / total for v in w]
+
+
+def _sc_kaiser_prototype(m, beta):
+    w = sg.get_window(("kaiser", beta), int(m), fftbins=False)
+    return [float(v) for v in w], [float(v) for v in w / np.sum(w)]
+
+
+def _kaiser_prototype_scales(m: float, beta: float):
+    w, unit = _sc_kaiser_prototype(m, beta)
+    return {"w": [v * (1 + beta) for v in w], "unit": [v * (1 + beta) for v in unit]}
+
+
+KAISER_PROTOTYPE = Spec(
+    name="kaiser_prototype",
+    description=(
+        "Symmetric Kaiser window of m samples: w_k = I0(beta sqrt(1 - x^2)) / I0(beta) with x = 2 k / (m - 1) - 1 "
+        "(scipy.signal.windows.kaiser(m, beta)), and unit = w over its sum, the prototype of a filter bank. mpmath "
+        "route: mpmath.besseli"
+    ),
+    inputs=("m", "beta"),
+    outputs=("w", "unit"),
+    scale_formulas=(
+        (
+            "w",
+            "(1 + beta) w_k, the error of I0's argument, as for the kaiser window of the dataset get_window",
+        ),
+        ("unit", "the same for unit"),
+    ),
+    scale_fn=_kaiser_prototype_scales,
+    tolerance=1e-13,
+    tolerance_reason=(
+        "Under rule C (|v - r| <= T max(|r|, s)): SciPy is within 2^-48 max(|r|, s) on the grid (tested), so 1e-13 "
+        "leaves a margin of more than 25"
+    ),
+    grid_description="m = 2, 3, 4, 5, 8, 9, 16, 17, 33 and 64 with beta = 0.5, 3, 5, 8.6, 14, 40 and 300",
+    grid=lambda: [
+        (m, beta)
+        for m in (2.0, 3.0, 4.0, 5.0, 8.0, 9.0, 16.0, 17.0, 33.0, 64.0)
+        for beta in (0.5, 3.0, 5.0, 8.6, 14.0, 40.0, 300.0)
+    ],
+    mpmath_fn=_mp_kaiser_prototype,
+    scipy_name="scipy.signal.get_window",
+    scipy_fn=_sc_kaiser_prototype,
+)
+
+
 # Spectral estimates and detrending (roadmap step 3, part 83; rule C in
 # docs/conventions.md). The references are exact where the arithmetic is
 # rational: detrend is a rational function of its inputs and is computed in
@@ -19381,6 +19727,168 @@ TF2ZPK = Spec(
     mpmath_fn=_mp_tf2zpk,
     scipy_name="scipy.signal.tf2zpk",
     scipy_fn=_sc_tf2zpk,
+)
+
+
+# Roots moved to where they may be (part 150, findings 326 and 327): the filter of minimum phase, whose zeros outside
+# the unit circle are reflected at it, and the stable filter, whose poles there are pulled to the radius 0.99.
+
+
+def _without_root(c: list, r) -> list:
+    """The polynomial c, highest power first, over (z - r) for its root r. From the side on which
+    the division is stable."""
+    if abs(r) <= 1:
+        out = [c[0]]
+        for v in c[1:-1]:
+            out.append(v + r * out[-1])
+        return out
+    out = [-c[-1] / r]
+    for v in reversed(c[1:-1]):
+        out.append((out[-1] - v) / r)
+    return out[::-1]
+
+
+def _poly_of(roots: list) -> list:
+    c = [mpmath.mpf(1)]
+    for r in roots:
+        c = [a - r * b for a, b in zip([*c, 0], [0, *c], strict=True)]
+    return c
+
+
+def _moved_roots(b: list, reflect: bool) -> list[tuple]:
+    """(moved root, its condition, factor of the gain, the factor's condition) of every root."""
+    roots = _tf_roots(b)
+    out = []
+    for r, size in zip(roots, _tf_root_sizes(b, roots), strict=True):
+        radius = abs(r)
+        if abs(radius - 1) < mpmath.mpf(10) ** -6:
+            raise ValueError("a root on the unit circle")
+        if radius < 1:
+            out.append((r, size, 1, 0))
+        elif reflect:
+            moved = 1 / mpmath.conj(r)
+            out.append((moved, size / radius**2 + abs(moved), radius, size))
+        else:
+            moved = r * mpmath.mpf(0.99) / radius
+            out.append((moved, size / radius + abs(moved), 1, 0))
+    return out
+
+
+def _mp_moved(b: list, reflect: bool) -> list:
+    moved = _moved_roots(b, reflect)
+    gain = mpmath.mpf(b[0]) * mpmath.fprod(factor for _, _, factor, _ in moved)
+    c = [gain * v.real for v in map(mpmath.mpc, _poly_of([r for r, *_ in moved]))]
+    size = max(map(abs, c))
+    return [_chopped(v, size) for v in c]
+
+
+def _moved_scales(b, reflect: bool) -> list[float]:
+    with mpmath.workdps(PRECISIONS[0]):
+        moved = _moved_roots(list(b), reflect)
+        gain = abs(mpmath.mpf(b[0])) * mpmath.fprod(factor for _, _, factor, _ in moved)
+        c = _poly_of([r for r, *_ in moved])
+        off_gain = mpmath.fsum(off / factor for _, _, factor, off in moved)
+        scale = [abs(v) * (1 + off_gain) for v in c]
+        for r, size, *_ in moved:
+            for k, v in enumerate(_without_root(c, r)):
+                scale[k + 1] += size * abs(v)
+        return [float(gain * s) for s in scale]
+
+
+def _sc_moved(b: list[float], reflect: bool) -> list[float]:
+    roots = np.roots(b)
+    radius = np.abs(roots)
+    outside = radius >= 1
+    gain = b[0]
+    if reflect:
+        gain *= np.prod(radius[outside])
+        roots[outside] = 1 / np.conj(roots[outside])
+    else:
+        roots[outside] *= 0.99 / radius[outside]
+    # Each root as far as possible from those before it, which keeps the product's coefficients small.
+    order, left = [], list(range(len(roots)))
+    while left:
+        with np.errstate(divide="ignore"):
+            far = [
+                np.sum(np.log(np.abs(roots[i] - roots[order]))) if order else abs(roots[i])
+                for i in left
+            ]
+        order.append(left.pop(int(np.argmax(far))))
+    return [float(v) for v in gain * np.real(np.poly(roots[order]))]
+
+
+def _moved_grid() -> list[tuple]:
+    grid = []
+    for d in range(1, 9):
+        for c in (_tf_reals(d), _tf_mixed(d)):
+            # Every root inside the unit circle, every one outside, and both.
+            grid += [(c,), (c[::-1],)]
+        grid.append((tuple(float(v) for v in np.convolve(_tf_reals(d), _tf_mixed(d)[::-1])),))
+    grid += [((1.0, -2.5, 1.0),), ((1.0, 1.0, 1.0, 5.0),), ((-3.0, 0.0, 12.0),)]
+    grid += [(_uneven(n),) for n in (12, 17, 40, 65, 90)]
+    return grid
+
+
+_MOVED_GRID = (
+    "The polynomials of the dataset tf2zpk of degrees 1 to 8, whose roots are all inside the unit circle, those with "
+    "their coefficients in reverse (all outside), and products of the two; [1, -2.5, 1], [1, 1, 1, 5] and [-3, 0, 12]; "
+    "decimals ((7919 k^2 + 41 k) mod 997 - 500) / 1000 of 12, 17, 40, 65 and 90 coefficients. No root is within 1e-6 "
+    "of the unit circle (checked)"
+)
+_MOVED_TOLERANCE = (
+    "Under rule C with the roots' condition in the scale: NumPy's roots and product are within 2^-46 max(|r|, s) on the "
+    "grid (tested), so 1e-13 leaves a margin of more than 7"
+)
+
+
+def _moved_scale_text(gain: str) -> str:
+    return (
+        f"the first-order error of the product{gain}: sum_i S_i |c_i| + |r|, with c_i the product of all other "
+        "factors and S_i the condition of the moved root i, from that of the dataset tf2zpk"
+    )
+
+
+MINIMUM_PHASE = Spec(
+    name="minimum_phase",
+    description=(
+        "The minimum-phase filter with the magnitude response of the filter b (coefficients highest power first): b_0 "
+        "prod |z_i| prod (z - w_i), with w_i = z_i for the zeros z_i inside the unit circle, and w_i = 1 / conj(z_i) and "
+        "the factor |z_i| for those outside (A. V. Oppenheim and R. W. Schafer, Discrete-Time Signal Processing, sec. "
+        "5.6). mpmath route: mpmath.polyroots. SciPy's minimum_phase is another function (it takes the root of the "
+        "magnitude), so its column is the definition on NumPy's roots"
+    ),
+    inputs=("b",),
+    outputs=("y",),
+    scale_formulas=(("y", _moved_scale_text(" and of the gain")),),
+    scale_fn=lambda b: {"y": _moved_scales(b, True)},
+    tolerance=1e-13,
+    tolerance_reason=_MOVED_TOLERANCE,
+    grid_description=_MOVED_GRID,
+    grid=_moved_grid,
+    mpmath_fn=lambda b: _mp_moved(b, True),
+    scipy_name="numpy.roots, the definition",
+    scipy_fn=lambda b: _sc_moved(b, True),
+)
+
+STABILIZED_FILTER = Spec(
+    name="stabilized_filter",
+    description=(
+        "The denominator a (coefficients highest power first) with its poles on or outside the unit circle moved along "
+        "their radius to 0.99: a_0 prod (z - q_i), with q_i = p_i for |p_i| < 1 and 0.99 p_i / |p_i| otherwise (0.99 is "
+        "the double). mpmath route: mpmath.polyroots. SciPy has no such function, so its column is the definition on "
+        "NumPy's roots"
+    ),
+    inputs=("a",),
+    outputs=("y",),
+    scale_formulas=(("y", _moved_scale_text("")),),
+    scale_fn=lambda a: {"y": _moved_scales(a, False)},
+    tolerance=1e-13,
+    tolerance_reason=_MOVED_TOLERANCE,
+    grid_description=_MOVED_GRID,
+    grid=_moved_grid,
+    mpmath_fn=lambda a: _mp_moved(a, False),
+    scipy_name="numpy.roots, the definition",
+    scipy_fn=lambda a: _sc_moved(a, False),
 )
 
 
@@ -27848,6 +28356,7 @@ ALL: tuple[Spec, ...] = (
     GAMMALN, LOGGAMMA_COMPLEX, GAMMASGN, GAMMAINC_LARGE, DIGAMMA, TRIGAMMA, POLYGAMMA, POLYGAMMA_NEGATIVE,
     FIND_PEAKS, ARGRELMAX, GET_WINDOW, KAISER_BESSEL_DERIVED, HANN, HILBERT, ENVELOPE, WIENER_SPECTRUM, WIENER_FILTER, SPECTRAL_SUBTRACTION, DETREND,
     PERIODOGRAM, WELCH, BISPECTRUM, BICOHERENCE, SKEWNESS_SPECTRUM, REASSIGNED_SPECTROGRAM,
+    SQUEEZED_TRANSFORM, ROOT_MUSIC, KAISER_PROTOTYPE, MINIMUM_PHASE, STABILIZED_FILTER,
     BUTTER, IIRFILTER, CHEBY2, CHEBY2_BAND, CHEBY1, BESSEL, FIRWIN, TF2ZPK, FREQZ, IIRNOTCH,
     LFILTER, LFILTER_ZI, SOSFILT, SOSFILTFILT, LFILTER_BUTTER, FILTFILT, SAVGOL_FILTER, SAVGOL_FILTER_HIGH, MEDFILT,
     RESAMPLE, RESAMPLE_POLY, RESAMPLE_BANDLIMITED, RESAMPLE_LENGTH, CONVOLVE, CORRELATE, FFTCONVOLVE,

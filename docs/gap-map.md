@@ -2833,7 +2833,7 @@ The third pull request of part 130 followed the leads of part 129 in the held pa
 
 ## Part 150: noise filters, reassignment and spectra of the third order in scirs2-signal
 
-Part 150 fixed findings 258 to 260 and 321 to 323 in the held patch for scirs2-signal 0.6.6. Six datasets are new. None of the functions has a row, because SciPy has no such function.
+Part 150 fixed findings 258 to 260 and 321 to 331 in the held patch for scirs2-signal 0.6.6. Eleven datasets are new. None of the functions has a row: SciPy has no such function, or the row judges another function of the crate (`tf2zpk`, `kaiser`).
 
 | Dataset | scirs2-signal 0.6.6 is wrong at |
 |---|---|
@@ -2841,6 +2841,12 @@ Part 150 fixed findings 258 to 260 and 321 to 323 in the held patch for scirs2-s
 | `spectral_subtraction` | 24 of 24 (258) |
 | `reassigned_spectrogram` | 18 of 18 (259) |
 | `bispectrum`, `bicoherence`, `skewness_spectrum` | 24, 43 and 43 of 43 (321, 260) |
+| `tf2zpk` | `TransferFunction::to_zpk` 31 of 41 (324), `pole_zero_analysis` 20 (325), the poles of `arma_spectrum_enhanced` 37 (328) |
+| `minimum_phase` | `minimum_phase` 44 of 48 (249), `parallel_minimum_phase` 39 (327) |
+| `stabilized_filter` | 48 of 48 (326) |
+| `root_music` | 18 of 18 (329) |
+| `kaiser_prototype` | `CosineModulatedFilterBank` 63 of 70, `batch_generate_windows` 70 of 70 (330) |
+| `squeezed_transform` | three functions, 14 of 14 each (331) |
 
 - **Effect on the scores:** none; the total stays 906.6.
-- **What to use** until then: `wiener_filter_freq` with `noise_power` set to the noise's variance times the number of samples, for lengths that are a power of two; `spectral_subtraction` with a noise spectrum of your own; the plain spectrogram instead of `reassigned_spectrogram`.
+- **What to use** until then: `wiener_filter_freq` with `noise_power` set to the noise's variance times the number of samples, for lengths that are a power of two; `spectral_subtraction` with a noise spectrum of your own; the plain spectrogram instead of `reassigned_spectrogram`; `MUSICEstimator` or `ESPRIT` instead of `RootMUSIC` and `TlsESPRIT`; `window::kaiser`, but for its two ends (247), instead of the windows of the filter banks; NumPy's `roots` for poles.

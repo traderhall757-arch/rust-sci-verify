@@ -102,6 +102,8 @@ polynomial back. For very long filters the time grows with the cube of the lengt
 - Arbiter route (checklist step 2): the dataset's, tested against the eigenvalues of the companion
   matrix; `test_roots_finding_values` checks the table above from the factors and compares the magnitudes. Second
   opinion (step 3): NumPy, in the table.
-- Leads, not findings: the crate has more root finders of its own, in `tf_analysis`, `filter_banks`,
-  `filter::parallel`, `beamforming::music`, `parametric::arma_estimation`, `sysid_enhanced` and
-  `parametric_advanced_enhanced`. None was checked, and the patch doesn't touch them.
+- The crate has more root finders of its own, in `lti`, `tf_analysis`, `filter_banks`, `filter::parallel`, `beamforming::music`,
+  `parametric::arma_estimation`, `sysid_enhanced` and `parametric_advanced_enhanced`. Part 150 checked them: all are wrong
+  (findings 324 to 329), and the patch replaces them.
+- **`minimum_phase` on filters of up to 90 coefficients** (dataset `minimum_phase`, part 150): the release is wrong at 44 of 48 points. The first
+  version of the fix lost digits there too, from 33 coefficients on (finding 327, "Fix"); it takes the zeros in Leja's order now and is wrong at none.
