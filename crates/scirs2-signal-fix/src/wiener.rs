@@ -1,12 +1,10 @@
 //! The functions of `scirs2_signal::wiener` that filter the spectrum of a signal, with the fix.
-//! `wiener_filter` and `iterative_wiener_filter` call [`wiener_filter_freq`] and change with it.
-//!
-//! What the noise power is compared with is left as it is, see finding 258.
+//! The filters on local windows, `wiener_filter_time` and `wiener_filter_2d`, have no copy here.
 
-use scirs2_core::ndarray::{Array1, Ix1, SliceInfo, SliceInfoElem};
+use scirs2_core::ndarray::{Array1, ArrayStatCompat, Ix1, SliceInfo, SliceInfoElem};
 use scirs2_core::numeric::Complex64;
 use scirs2_signal::error::{SignalError, SignalResult};
-use scirs2_signal::wiener::WienerConfig;
+use scirs2_signal::wiener::{WienerConfig, wiener_filter_time};
 
 /// ndarray's `s!` for one range. The original contains unsafe code, which this workspace forbids.
 macro_rules! s {
@@ -16,32 +14,70 @@ macro_rules! s {
     };
 }
 
-/// The Wiener filter on the spectrum: every bin X of the signal's discrete Fourier transform is
-/// multiplied by |X|^2 / (|X|^2 + c), with c = `prior_snr` (or 1) times `noise_power` plus
-/// `regularization`.
+/// The Wiener filter on the spectrum for noise of the variance `noise_power` in each sample
+/// ([`wiener_filter_freq`] without regularization), or of the power that the spectrum's median shows.
 ///
-/// Within 1e-15 of the reference on `wiener_spectrum`, relative to max(|value|, scale), with the
+/// Within 1e-15 of the reference on `wiener_filter`, relative to max(|value|, scale), with the
 /// scale the sum of the |x_k|.
 ///
 /// # Errors
 ///
-/// If `signal` is empty but the noise power is given.
+/// If `signal` is empty or `noise_power` is negative or NaN.
+#[rustfmt::skip]
+pub fn wiener_filter(
+    signal: &Array1<f64>,
+    noise_power: Option<f64>,
+    window_size: Option<usize>,
+) -> SignalResult<Array1<f64>> {
+    let mut config = WienerConfig::default();
+
+    if let Some(np) = noise_power {
+        config.noise_power = Some(np);
+    }
+
+    if let Some(ws) = window_size {
+        config.window_size = ws;
+    }
+
+    // Added to the power of a bin, the default would be the main part of the noise for small signals
+    config.regularization = 0.0;
+
+    // Use frequency-domain Wiener filter for efficiency
+    wiener_filter_freq(signal, &config)
+}
+
+/// The Wiener filter on the spectrum: every bin X of the signal's discrete Fourier transform is
+/// multiplied by |X|^2 / (|X|^2 + N + `regularization`). N is the signal's length times `noise_power`, or, if only
+/// `prior_snr` is given, the signal's sum of squares over 1 + `prior_snr`.
 ///
-/// # Panics
+/// Within 1e-15 of the reference on `wiener_filter` and `wiener_spectrum`, relative to max(|value|,
+/// scale), with the scale the sum of the |x_k|.
 ///
-/// If `signal` is empty and the noise power is to be estimated.
+/// # Errors
+///
+/// If `signal` is empty, or `noise_power` or `prior_snr` is negative or NaN.
 #[rustfmt::skip]
 pub fn wiener_filter_freq(
     signal: &Array1<f64>,
     config: &WienerConfig,
 ) -> SignalResult<Array1<f64>> {
-    let n = signal.len();
+    wiener_iterations(signal, config, 1)
+}
 
-    // Estimate noise power if not provided
-    let noise_power = match config.noise_power {
-        Some(np) => np,
-        None => estimate_noise_power(signal)?,
-    };
+/// The iterations of Lim and Oppenheim (1979, eq. 28).
+#[rustfmt::skip]
+fn wiener_iterations(
+    signal: &Array1<f64>,
+    config: &WienerConfig,
+    iterations: usize,
+) -> SignalResult<Array1<f64>> {
+    let n = signal.len();
+    let given = [config.noise_power, config.prior_snr];
+    if given.iter().flatten().any(|v| v.is_nan() || *v < 0.0) {
+        return Err(SignalError::ValueError(
+            "The noise power and the prior SNR must not be negative".to_string(),
+        ));
+    }
 
     // Apply FFT to signal. The length is given because `fft` pads to a power of two without it,
     // which moves the bins
@@ -56,23 +92,24 @@ pub fn wiener_filter_freq(
         }
     };
 
+    // The noise power in a bin: the sum of the noise's squares, which is n times its variance
+    let noise_power = match (config.noise_power, config.prior_snr) {
+        (Some(np), _) => np * n as f64,
+        (None, Some(snr)) => signal.iter().map(|x| x * x).sum::<f64>() / (1.0 + snr),
+        (None, None) => estimate_noise_bin_power(&fft_result),
+    };
+
     // Apply Wiener filter in frequency domain
     // H(f) = |S(f)|² / (|S(f)|² + |N(f)|²)
-    let mut filtered_fft = Vec::with_capacity(fft_result.len());
-
-    for &freq_bin in &fft_result {
-        // Compute power
-        let power = freq_bin.norm_sqr();
-
-        // Apply Wiener filter
-        // If we have prior SNR, use it to guide the filtering
-        let snr_factor = config.prior_snr.unwrap_or(1.0);
-
-        // Wiener filter transfer function
-        let wiener_gain = power / (power + snr_factor * noise_power + config.regularization);
-
-        // Apply gain to frequency bin
-        filtered_fft.push(freq_bin * wiener_gain);
+    let mut filtered_fft = fft_result.clone();
+    for (filtered, &freq_bin) in filtered_fft.iter_mut().zip(&fft_result) {
+        for _ in 0..iterations {
+            let power = filtered.norm_sqr();
+            // An empty bin stays empty, also without noise and regularization
+            if power > 0.0 {
+                *filtered = freq_bin * (power / (power + noise_power + config.regularization));
+            }
+        }
     }
 
     // Inverse FFT to get filtered signal
@@ -92,11 +129,50 @@ pub fn wiener_filter_freq(
     Ok(denoised)
 }
 
-/// Spectral subtraction: the power P of every bin becomes max(P - `alpha` N, `beta` P), with N the
-/// noise spectrum at this bin, and the phase stays.
+/// The iterative Wiener filter: [`wiener_filter_freq`] with the gain from the last estimate's spectrum
+/// in place of the signal's, `max_iterations` times. (In the time domain: the release's
+/// `wiener_filter_time`, repeated.)
 ///
-/// Within 1e-15 of the reference on `wiener_spectrum`, relative to max(|value|, scale), with the
-/// noise spectrum that makes it the Wiener filter.
+/// Within 1e-15 of the reference on `wiener_filter`, relative to max(|value|, scale), with the
+/// scale the number of iterations times the sum of the |x_k|.
+///
+/// # Errors
+///
+/// As [`wiener_filter_freq`]; in the time domain as `wiener_filter_time`.
+#[rustfmt::skip]
+pub fn iterative_wiener_filter(
+    signal: &Array1<f64>,
+    config: &WienerConfig,
+) -> SignalResult<Array1<f64>> {
+    if config.frequency_domain {
+        return wiener_iterations(signal, config, config.max_iterations);
+    }
+
+    // Initialize with noisy signal
+    let mut current_estimate = signal.clone();
+
+    // Iterative refinement
+    for _ in 0..config.max_iterations {
+        // Estimate signal power from current estimate
+        let signal_power = estimate_signal_power(&current_estimate)?;
+
+        // Skip iteration if signal power is too small
+        if signal_power < config.regularization {
+            break;
+        }
+
+        current_estimate = wiener_filter_time(&current_estimate, config)?;
+    }
+
+    Ok(current_estimate)
+}
+
+/// Spectral subtraction: the power P of every bin becomes max(P - `alpha` N, `beta` P), with N the
+/// noise spectrum at this bin, and the phase stays. Without a noise spectrum, N is the power of the
+/// first 5% of the samples (at most 100), times the signal's length over theirs.
+///
+/// Within 1e-15 of the reference on `spectral_subtraction` and `wiener_spectrum`, relative to
+/// max(|value|, scale).
 ///
 /// # Errors
 ///
@@ -146,12 +222,14 @@ pub fn spectral_subtraction(
             // Compute noise spectrum
             match scirs2_fft::fft(&noise_segment.to_vec(), Some(n)) {
                 Ok(noise_fft) => {
-                    // Convert to _power spectrum
+                    // Convert to _power spectrum. The power of noise grows with the number of
+                    // samples, and the signal has more of them
+                    let longer = n as f64 / noise_samples as f64;
                     Array1::from_iter(
                         noise_fft
                             .iter()
                             .take(n / 2 + 1)
-                            .map(|c| c.norm_sqr() / n as f64),
+                            .map(|c| c.norm_sqr() * longer),
                     )
                 }
                 Err(e) => {
@@ -264,7 +342,7 @@ pub fn psd_wiener_filter(
         Some(psd) => psd.clone(),
         None => {
             // Use noise estimation method
-            let noise_var = estimate_noise_power(signal)?;
+            let noise_var = estimate_noise_bin_power(&fft_result) / n as f64;
 
             // Create flat noise PSD
             Array1::from_elem(n / 2 + 1, noise_var)
@@ -286,7 +364,7 @@ pub fn psd_wiener_filter(
 
         // Compute Wiener filter gain
         // H(f) = S(f) / (S(f) + N(f))
-        let wiener_gain = if s_power + n_power > 1e-10 {
+        let wiener_gain = if s_power + n_power > 0.0 {
             s_power / (s_power + n_power)
         } else {
             0.0
@@ -322,38 +400,34 @@ pub fn psd_wiener_filter(
     Ok(denoised)
 }
 
-/// The noise power from the median absolute deviation.
+/// The power of white noise in a bin of a transform, from the median of the bins between 0 and the
+/// Nyquist frequency.
 #[rustfmt::skip]
-fn estimate_noise_power(signal: &Array1<f64>) -> SignalResult<f64> {
-    // Compute _signal median
-    let mut values = signal.to_vec();
-    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-
-    let median = if values.len() % 2 == 0 {
-        (values[values.len() / 2 - 1] + values[values.len() / 2]) / 2.0
-    } else {
-        values[values.len() / 2]
-    };
-
-    // Compute median absolute deviation (MAD)
-    let mut deviations = values
+fn estimate_noise_bin_power(spectrum: &[Complex64]) -> f64 {
+    let bins = spectrum.len().div_ceil(2);
+    let mut powers: Vec<f64> = spectrum[..bins]
         .iter()
-        .map(|&x| (x - median).abs())
-        .collect::<Vec<f64>>();
-    deviations.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        .skip(1)
+        .map(|c| c.norm_sqr())
+        .collect();
+    if powers.is_empty() {
+        return 0.0;
+    }
+    powers.sort_by(f64::total_cmp);
+    let m = powers.len();
+    (powers[(m - 1) / 2] + powers[m / 2]) / 2.0 / std::f64::consts::LN_2
+}
 
-    let mad = if deviations.len() % 2 == 0 {
-        (deviations[deviations.len() / 2 - 1] + deviations[deviations.len() / 2]) / 2.0
-    } else {
-        deviations[deviations.len() / 2]
-    };
+/// The mean square of a signal about its mean.
+#[rustfmt::skip]
+fn estimate_signal_power(signal: &Array1<f64>) -> SignalResult<f64> {
+    // Compute mean
+    let mean = signal.mean_or(0.0);
 
-    // Estimate noise variance (for Gaussian noise)
-    // Scale factor 1.4826 makes MAD consistent with standard deviation for normal distribution
-    let noise_std = 1.4826 * mad;
-    let noise_var = noise_std.powi(2);
+    // Compute variance (_signal power)
+    let power = signal.iter().map(|&x| (x - mean).powi(2)).sum::<f64>() / signal.len() as f64;
 
-    Ok(noise_var)
+    Ok(power)
 }
 
 /// A moving average of a power spectral density.

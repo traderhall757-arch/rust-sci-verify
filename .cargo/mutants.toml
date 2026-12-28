@@ -754,6 +754,19 @@ exclude_re = [
   # It is the release's code.
   # reason: equivalent, a longer list than n / 2 + 1 has values that nothing reads.
   'crates/scirs2-signal-fix/src/wiener\.rs:\d+:(37: replace / with \* in spectral_subtraction|33: replace / with \* in psd_wiener_filter)$',
+  # Only the size of the sum is used, not its sign.
+  # reason: equivalent, |-s| = |s|.
+  'crates/scirs2-signal-fix/src/higher_order\.rs:\d+:21: replace \+= with -= in bicoherence$',
+  # A signal of zeros divided by 0 is NaN, and a bin with a norm of NaN gets the bicoherence 0, as silence does.
+  # reason: equivalent, the same zeros at the boundary.
+  'crates/scirs2-signal-fix/src/higher_order\.rs:\d+:16: replace > with >= in normalized$',
+  # The bound for the rounding errors is only used squared, and the frequency axis starts at 0.
+  # (The line of the second is fixed, because the time axis has its difference in the same column.)
+  # reason: equivalent, (-s)^2 = s^2, and f + 0 = f - 0.
+  'crates/scirs2-signal-fix/src/time_frequency\.rs:(\d+:18: replace \+= with -=|201:31: replace - with \+) in reassigned_spectrogram$',
+  # The search for a power of two.
+  # reason: the mutant makes the test run hang, so no test can fail it.
+  'crates/scirs2-signal-fix/src/time_frequency\.rs:\d+:11: replace <<= with >>= in next_power_of_two$',
   # reason: the mutant makes the test run hang, so no test can fail it.
   'crates/windowfunctions-fix/src/lib\.rs:\d+:20: replace \+= with \*= in .*::next$',
   # Part 126 (the cdf, sf and quantiles of the simple continuous distributions).

@@ -1,6 +1,9 @@
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
-use scirs2_core::ndarray::Array1;
+use scirs2_core::ndarray::{Array1, Array2};
 use scirs2_core::numeric::Complex64;
+use scirs2_signal::denoise_enhanced::{
+    WienerConfig as DenoiseConfig, WienerNoiseEstimation, denoise_wiener_1d,
+};
 use scirs2_signal::detrend::detrend;
 use scirs2_signal::error::SignalResult;
 use scirs2_signal::filter::iir::{
@@ -10,14 +13,18 @@ use scirs2_signal::filter::{
     FilterCoefficients, FilterType, butter_bandpass_bandstop, cheby1, cheby2, find_poles_zeros,
     firwin, frequency_response, lfilter, tf_to_zpk,
 };
+use scirs2_signal::higher_order::{bicoherence, bispectrum, skewness_spectrum};
 use scirs2_signal::hilbert::hilbert;
 use scirs2_signal::parallel_filtering_v2::parallel_savgol_filter;
 use scirs2_signal::resampling::{ResamplingConfig, WindowType, resample_poly};
 use scirs2_signal::savgol_filter;
 use scirs2_signal::spectral::legacy::{PeriodogramResult, periodogram, welch};
-use scirs2_signal::time_frequency::instantaneous_amplitude;
+use scirs2_signal::time_frequency::{
+    ReassignedTfDistribution, instantaneous_amplitude, reassigned_spectrogram,
+};
 use scirs2_signal::wiener::{
-    WienerConfig, psd_wiener_filter, spectral_subtraction, wiener_filter_freq,
+    WienerConfig, iterative_wiener_filter, psd_wiener_filter, spectral_subtraction, wiener_filter,
+    wiener_filter_freq,
 };
 use scirs2_signal::window::{get_window, kaiser, kaiser_bessel_derived};
 
@@ -113,19 +120,158 @@ pub(crate) fn powers(x: &Array1<f64>) -> Array1<f64> {
         .collect()
 }
 
-/// `wiener_spectrum` on `wiener_filter_freq`, whose gain is |X|^2 / (|X|^2 + `noise_power`)
-/// without the regularization.
+/// `wiener_spectrum` on `wiener_filter_freq`, which is documented to take the variance of the noise: the
+/// noise's power in a bin is that times the length of the signal. Without the regularization.
 pub(crate) fn wiener_by_noise_power(
     p: &Point,
     filter: impl Fn(&Array1<f64>, &WienerConfig) -> SignalResult<Array1<f64>>,
 ) -> Outcome {
     let (x, noise) = noisy_signal(p);
+    let n = f64::from(u32::try_from(x.len()).expect("a length"));
     let config = WienerConfig {
-        noise_power: Some(noise),
+        noise_power: Some(noise / n),
         regularization: 0.0,
         ..WienerConfig::default()
     };
     outcome(filter(&x, &config).map(|y| y.to_vec()))
+}
+
+/// Whether a point of `wiener_filter` has the noise as its variance and one iteration.
+pub(crate) fn one_pass_with_variance(p: &Point) -> bool {
+    p.scalar("is_snr") < 0.5 && p.scalar("iterations") < 1.5
+}
+
+/// The points of `wiener_filter` that `keep` keeps, `count` of them.
+pub(crate) fn wiener_points(count: usize, keep: impl Fn(&Point) -> bool) -> Dataset {
+    let mut data = Dataset::load(&workspace_root(), "wiener_filter").expect("wiener_filter");
+    data.points.retain(keep);
+    assert_eq!(data.points.len(), count);
+    data
+}
+
+/// The points of `wiener_filter` for `denoise_wiener_1d`, which adds zeros up to a power of two.
+pub(crate) fn unpadded_points() -> Dataset {
+    wiener_points(19, |p| {
+        one_pass_with_variance(p) && p.inputs["x"].len().is_power_of_two()
+    })
+}
+
+/// `wiener_filter` on a filter that takes a configuration. Without the regularization.
+pub(crate) fn wiener_by_config(
+    p: &Point,
+    filter: impl Fn(&Array1<f64>, &WienerConfig) -> SignalResult<Array1<f64>>,
+) -> Outcome {
+    let (x, noise) = noisy_signal(p);
+    let (noise_power, prior_snr) = if p.scalar("is_snr") > 0.5 {
+        (None, Some(noise))
+    } else {
+        (Some(noise), None)
+    };
+    // The iterations are small whole numbers (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let max_iterations = p.scalar("iterations") as usize;
+    let config = WienerConfig {
+        noise_power,
+        prior_snr,
+        max_iterations,
+        regularization: 0.0,
+        ..WienerConfig::default()
+    };
+    outcome(filter(&x, &config).map(|y| y.to_vec()))
+}
+
+/// `wiener_filter` on a filter that takes the variance of the noise.
+pub(crate) fn wiener_by_variance(
+    p: &Point,
+    filter: impl Fn(&Array1<f64>, Option<f64>, Option<usize>) -> SignalResult<Array1<f64>>,
+) -> Outcome {
+    let (x, noise) = noisy_signal(p);
+    outcome(filter(&x, Some(noise), None).map(|y| y.to_vec()))
+}
+
+/// `wiener_filter` on `denoise_wiener_1d` with a constant noise power, at lengths that it does not pad.
+pub(crate) fn wiener_by_estimation(
+    p: &Point,
+    filter: impl Fn(&Array1<f64>, &DenoiseConfig) -> SignalResult<Array1<f64>>,
+) -> Outcome {
+    let (x, noise) = noisy_signal(p);
+    let config = DenoiseConfig {
+        noise_estimation: WienerNoiseEstimation::Constant(noise),
+    };
+    outcome(filter(&x, &config).map(|y| y.to_vec()))
+}
+
+/// `spectral_subtraction` on the crate's function of that name with its own noise estimate.
+pub(crate) fn subtraction_of_the_start(
+    p: &Point,
+    filter: impl Fn(
+        &Array1<f64>,
+        Option<&Array1<f64>>,
+        Option<f64>,
+        Option<f64>,
+    ) -> SignalResult<Array1<f64>>,
+) -> Outcome {
+    let x = Array1::from(p.inputs["x"].clone());
+    let (alpha, beta) = (p.scalar("alpha"), p.scalar("beta"));
+    outcome(filter(&x, None, Some(alpha), Some(beta)).map(|y| y.to_vec()))
+}
+
+/// The signal, the transform's length, the window's name and the sampling frequency at a point of
+/// `bispectrum`, `bicoherence` and `skewness_spectrum`.
+pub(crate) fn higher_order_inputs(p: &Point) -> (Array1<f64>, usize, Option<&'static str>, f64) {
+    // The length is a small whole number (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let nfft = p.scalar("nfft") as usize;
+    let window = (p.scalar("hann") > 0.5).then_some("hann");
+    let x = Array1::from(p.inputs["x"].clone());
+    (x, nfft, window, p.scalar("fs"))
+}
+
+/// Frequencies and a matrix that has them on both axes, or an error.
+pub(crate) fn matrix(result: SignalResult<(Array2<f64>, Array1<f64>, Array1<f64>)>) -> Outcome {
+    match result {
+        Ok((b, f1, f2)) => {
+            assert_eq!(f1, f2);
+            Outcome::Value(vec![f1.to_vec(), b.iter().copied().collect()])
+        }
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// Frequencies and one value for each, or an error.
+pub(crate) fn spectrum(result: SignalResult<(Array1<f64>, Array1<f64>)>) -> Outcome {
+    match result {
+        Ok((s, f)) => Outcome::Value(vec![f.to_vec(), s.to_vec()]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
+}
+
+/// `reassigned_spectrogram` on the crate's function of that name in `time_frequency`.
+pub(crate) fn reassignment(
+    p: &Point,
+    function: impl Fn(
+        &[f64],
+        &[f64],
+        usize,
+        Option<usize>,
+        Option<f64>,
+    ) -> SignalResult<ReassignedTfDistribution>,
+) -> Outcome {
+    // Small whole numbers (checked by the generator).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (hop, nfft) = (p.scalar("hop") as usize, p.scalar("nfft") as usize);
+    let (x, window) = (&p.inputs["x"], &p.inputs["window"]);
+    match function(x, window, hop, Some(nfft), Some(p.scalar("fs"))) {
+        Ok(r) => Outcome::Value(vec![
+            r.original.time_axis,
+            r.original.freq_axis,
+            r.original.data,
+            r.reassigned_times,
+            r.reassigned_freqs,
+            r.reassigned.data,
+        ]),
+        Err(e) => Outcome::Error(e.to_string()),
+    }
 }
 
 /// `wiener_spectrum` on `psd_wiener_filter`, whose gain is S / (S + N): S is the signal's own
@@ -533,12 +679,114 @@ fn scirs2_signal_matches_reference() {
         Check {
             function: "scirs2_signal::wiener::wiener_filter_freq",
             dataset: "wiener_spectrum",
-            expected: &[Expected {
-                finding: "091-scirs2-signal-hilbert",
-                points: expected::WIENER_FREQ,
-            }],
+            expected: &[
+                Expected {
+                    finding: "091-scirs2-signal-hilbert",
+                    points: expected::WIENER_FREQ,
+                },
+                Expected {
+                    finding: "258-scirs2-signal-wiener-noise-power",
+                    points: expected::WIENER_FREQ_SCALE,
+                },
+            ],
         }
         .run(|p| wiener_by_noise_power(p, wiener_filter_freq)),
+        Check {
+            function: "scirs2_signal::wiener::wiener_filter",
+            dataset: "wiener_filter",
+            expected: &[Expected {
+                finding: "258-scirs2-signal-wiener-noise-power",
+                points: expected::WIENER_VARIANCE,
+            }],
+        }
+        .run_on(wiener_points(39, one_pass_with_variance), |p| {
+            wiener_by_variance(p, wiener_filter)
+        }),
+        Check {
+            function: "scirs2_signal::wiener::wiener_filter_freq",
+            dataset: "wiener_filter",
+            expected: &[Expected {
+                finding: "258-scirs2-signal-wiener-noise-power",
+                points: expected::WIENER_CONFIG,
+            }],
+        }
+        .run_on(wiener_points(78, |p| p.scalar("iterations") < 1.5), |p| {
+            wiener_by_config(p, wiener_filter_freq)
+        }),
+        Check {
+            function: "scirs2_signal::wiener::iterative_wiener_filter",
+            dataset: "wiener_filter",
+            expected: &[Expected {
+                finding: "258-scirs2-signal-wiener-noise-power",
+                points: expected::WIENER_ITERATIVE,
+            }],
+        }
+        .run(|p| wiener_by_config(p, iterative_wiener_filter)),
+        Check {
+            function: "scirs2_signal::denoise_enhanced::denoise_wiener_1d",
+            dataset: "wiener_filter",
+            expected: &[Expected {
+                finding: "258-scirs2-signal-wiener-noise-power",
+                points: expected::WIENER_DENOISE,
+            }],
+        }
+        .run_on(unpadded_points(), |p| {
+            wiener_by_estimation(p, denoise_wiener_1d)
+        }),
+        Check {
+            function: "scirs2_signal::wiener::spectral_subtraction",
+            dataset: "spectral_subtraction",
+            expected: &[Expected {
+                finding: "258-scirs2-signal-wiener-noise-power",
+                points: expected::SUBTRACTION_OF_THE_START,
+            }],
+        }
+        .run(|p| subtraction_of_the_start(p, spectral_subtraction)),
+        Check {
+            function: "scirs2_signal::higher_order::bispectrum",
+            dataset: "bispectrum",
+            expected: &[Expected {
+                finding: "321-scirs2-signal-bispectrum-window",
+                points: expected::BISPECTRUM,
+            }],
+        }
+        .run(|p| {
+            let (x, nfft, window, fs) = higher_order_inputs(p);
+            matrix(bispectrum(&x, nfft, window, None, fs))
+        }),
+        Check {
+            function: "scirs2_signal::higher_order::bicoherence",
+            dataset: "bicoherence",
+            expected: &[Expected {
+                finding: "260-scirs2-signal-bicoherence",
+                points: expected::BICOHERENCE,
+            }],
+        }
+        .run(|p| {
+            let (x, nfft, window, fs) = higher_order_inputs(p);
+            matrix(bicoherence(&x, nfft, window, None, fs).map(|(b, (f1, f2))| (b, f1, f2)))
+        }),
+        Check {
+            function: "scirs2_signal::higher_order::skewness_spectrum",
+            dataset: "skewness_spectrum",
+            expected: &[Expected {
+                finding: "260-scirs2-signal-bicoherence",
+                points: expected::SKEWNESS_SPECTRUM,
+            }],
+        }
+        .run(|p| {
+            let (x, nfft, window, fs) = higher_order_inputs(p);
+            spectrum(skewness_spectrum(&x, nfft, window, fs))
+        }),
+        Check {
+            function: "scirs2_signal::time_frequency::reassigned_spectrogram",
+            dataset: "reassigned_spectrogram",
+            expected: &[Expected {
+                finding: "259-scirs2-signal-reassigned-spectrogram",
+                points: expected::REASSIGNED_SPECTROGRAM,
+            }],
+        }
+        .run(|p| reassignment(p, reassigned_spectrogram)),
         Check {
             function: "scirs2_signal::wiener::psd_wiener_filter",
             dataset: "wiener_spectrum",

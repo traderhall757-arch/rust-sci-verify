@@ -18,8 +18,14 @@
 //! `findings/253-scirs2-signal-kaiser-bessel-derived.md`,
 //! `findings/254-scirs2-signal-spectral-estimates.md`,
 //! `findings/255-scirs2-signal-parallel-savgol.md`,
-//! `findings/256-scirs2-signal-resample-poly-length.md` and
-//! `findings/257-scirs2-signal-wigner-ville-frequencies.md`.
+//! `findings/256-scirs2-signal-resample-poly-length.md`,
+//! `findings/257-scirs2-signal-wigner-ville-frequencies.md`,
+//! `findings/258-scirs2-signal-wiener-noise-power.md`,
+//! `findings/259-scirs2-signal-reassigned-spectrogram.md`,
+//! `findings/260-scirs2-signal-bicoherence.md`,
+//! `findings/321-scirs2-signal-bispectrum-window.md`,
+//! `findings/322-scirs2-signal-wiener-small-signals.md` and
+//! `findings/323-scirs2-signal-denoise-wiener-frequencies.md`.
 //!
 //! The patch changes:
 //! - [`hilbert::hilbert`]: gives `scirs2_fft`'s `fft` and `ifft` the signal's
@@ -27,6 +33,13 @@
 //!   [`wiener::wiener_filter_freq`], [`wiener::spectral_subtraction`], [`wiener::psd_wiener_filter`]
 //!   and the analytic signal behind [`time_frequency::instantaneous_amplitude`], which also no longer
 //!   squares its parts.
+//! - [`wiener::wiener_filter_freq`], and with it [`wiener::wiener_filter`] and [`wiener::iterative_wiener_filter`],
+//!   [`wiener::spectral_subtraction`] and [`denoise_enhanced::algorithms::denoise_wiener_1d`]: noise of the
+//!   variance v has the power n v in a bin; where the noise is not given, it is estimated from the
+//!   median of the spectrum (also in [`wiener::psd_wiener_filter`]) or from the right bins.
+//! - [`time_frequency::reassigned_spectrogram`]: the window's derivative, and the times.
+//! - [`higher_order::bispectrum`]: the window once; [`higher_order::bicoherence`] and
+//!   [`higher_order::skewness_spectrum`]: powers from the same segments.
 //! - [`window::get_window`] and [`window::get_window_with_params`], through the
 //!   window functions for bartlett, triang, parzen, nuttall, cosine, barthann,
 //!   tukey, kaiser and lanczos in [`window::families`].
@@ -72,14 +85,16 @@
 //! 1993); orthonormal polynomials on a grid (Forsythe 1957) and their derivatives elsewhere
 //! (Brubeck, Nakatsukasa and Trefethen 2021); the analog prototypes and the bilinear map as
 //! stated by SciPy's documentation; the reverse Bessel polynomials (Thomson 1949); balancing (Parlett and Reinsch 1969), the double-shift QR
-//! algorithm (Francis 1961 and 1962) and the rounding error of Horner's rule (Adams 1967).
+//! algorithm (Francis 1961 and 1962) and the rounding error of Horner's rule (Adams 1967); the
+//! iterative Wiener filter (Lim and Oppenheim 1979), the median of a power spectrum (Allen et al. 2012), reassignment (Auger and
+//! Flandrin 1995), the bicoherence (Kim and Powers 1979) and densities of the third order (Hinich 1982).
 //!
 //! **Verified accuracy** (`reports/scirs2-signal-fix-0.1.0.md`, every point of
 //! the datasets right): the error relative to max(|value|, scale), with the
 //! scale of each dataset's header, is at most 1e-15, for `hilbert` and
 //! `minimum_phase` 2e-15 and for `bessel` 2e-14. CI
 //! keeps each below its bound in `crates/check-scirs2-signal/src/fix.rs`. Off the
-//! grid: findings 091, 092, 099, 114, 123, 124, 125, 127, 146 and 248 to 256, "Fix". The patch also
+//! grid: findings 091, 092, 099, 114, 123, 124, 125, 127, 146, 248 to 256, 258 to 260 and 321 to 323, "Fix". The patch also
 //! changes `sysid::estimate_frequency_response` (finding 254), the frequencies of the five
 //! Wigner-Ville distributions in `time_frequency` (finding 257), `cqt::inverse_constant_q_transform`
 //! (finding 091), the Kaiser-Bessel derived window of `window::applications::filter_design` (finding 253)
@@ -95,8 +110,10 @@
     clippy::unnecessary_lazy_evaluations
 )]
 
+pub mod denoise_enhanced;
 pub mod detrend;
 pub mod filter;
+pub mod higher_order;
 pub mod hilbert;
 pub mod parallel_filtering_v2;
 pub mod resampling;

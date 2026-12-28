@@ -224,7 +224,8 @@ patches are held and unsent (rule 8).
 - **129:** scirs2-stats, correlations and tests: done, in two pull requests: the correlations (171 to 174, 177, 178, and the new 302 to 304) and the tests (187 to 195, 205, 221, and the new 305 to 309)
 - **130:** scirs2-stats, the rest: the densities, tails and quantiles are done (165 to 168, 200, 201, 209, 210, 246, and the new 310), in a first pull request; the summaries and density estimates (121, 179, 206 to 208, 222, 223, 239, 240) in a second; the leads of part 129, ten new findings (311 to 320), in a third: done. The last scirs2-stats part; the whole series in sum is in `docs/status.md`
 - **150:** scirs2-signal, what is left: the Wiener filter and spectral subtraction (258), `reassigned_spectrogram` (259) and `bicoherence` (260), each
-  by a published definition that the part names (owner, 2026-12-25: "Add this card"); runs after part 130 and before part 131
+  by a published definition (Lim and Oppenheim 1979, Auger and Flandrin 1995, Kim and Powers 1979; owner, 2026-12-25: "Add this card"), and the new 321 to 323: done in a first pull request. The leads
+  that `docs/status.md` lists as not checked go in a second. The whole patch in sum is in `docs/status.md`
 - **131:** the other scirs2 crates
 - **132:** anofox-statistics and cdflib
 - **133:** puruspe and special, what is left
