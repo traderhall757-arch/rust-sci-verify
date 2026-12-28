@@ -6,8 +6,8 @@
 - **Severity:** high (an endless loop: the call never returns, for every
   p strictly between 0 and 1, at a parameter that `Dirac::new` accepts)
   **Kept high in part 124** (2026-12-26): the rule on extreme numbers
-  ([README.md](README.md), "Severity") speaks of sizes. Whether it covers
-  infinite values is question 27 in `docs/status.md`.
+  ([README.md](README.md), "Severity") speaks of sizes, and infinity is
+  not one (owner, 2026-12-28, question 27 in `docs/status.md`: "Keep both high").
 - **Status:** approved (Claude, checklist complete, 2026-12-05). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 126, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** 25 of 513 points of `reference/data/dirac_ppf.jsonl`
   (tolerance 0): v = -inf with every grid p strictly between 0 and 1. The
@@ -136,4 +136,4 @@ by `loc = v`) returns -inf at all 27 grid levels for v = -inf.
 Part 126 (2026-12-26), part 11 of [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch). The new default quantile of finding 117 stops when its bracket reaches the end of the range, and -inf at both ends is the answer there. `Dirac` itself is unchanged. No signature changes.
 
 - **On the data:** all 25 points of `dirac_ppf` pass, exactly.
-- **Speed:** see finding 117. The fix is a by-product: whether infinite values count as extreme (question 27) is open and does not depend on it.
+- **Speed:** see finding 117. The fix is a by-product: whether infinite values count as extreme (question 27; they don't) does not depend on it.

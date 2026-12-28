@@ -166,16 +166,20 @@ jobs:
       - name: No orphan .rs files (compared with compiler dep-info)
         run: python3 scripts/check_orphans.py crates/check-splinify
 
-  mutants:
-    # Rule (docs/guardrails.md): no surviving mutant in changed code, except
-    # exclusions with a reason in .cargo/mutants.toml.
+  # The mutation check of a pull request, split over jobs (scripts/pr_mutants.py;
+  # docs/guardrails.md, "Pull requests: how the check is split"). Rule: no surviving
+  # mutant in changed code, except exclusions with a reason in .cargo/mutants.toml.
+  # mutants-plan lists the mutants, mutants-shard tries one part each, and mutants
+  # gives the verdict. The rules of `main` require the last one by its name.
+  mutants-plan:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-mutants@27.1.0
@@ -184,40 +188,89 @@ jobs:
           cargo mutants --workspace --list --no-config --colors=never > all-mutants.txt
           python3 scripts/mutation_score.py --check-config .cargo/mutants.toml --all-mutants all-mutants.txt
           rm all-mutants.txt
-      - name: Mutation testing on changed code
+      - name: List the mutants of the changed code and split them
+        id: plan
         run: |
           git diff "origin/${{ github.base_ref }}...HEAD" -- '*.rs' > pr.diff
-          if [ ! -s pr.diff ]; then
-            echo '## Mutation testing' >> "$GITHUB_STEP_SUMMARY"
-            echo 'No Rust code changed in this pull request.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # Each mutant runs the tests of the changed packages and of every
-          # package that depends on them, never check-statrs (7 minutes, past
-          # the 20 s each mutant gets); see scripts/mutant_test_packages.py.
-          packages=$(python3 scripts/mutant_test_packages.py pr.diff)
-          echo "Test packages: $packages"
-          # Everything at opt-level 1: the statrs fix checks take about 15 s
-          # unoptimized and 3 s so, the nine packages that test a mutant of
-          # `integrands` 30 s and 4 s. Same results (Rust does not change
-          # floating-point semantics with the optimization level).
-          # RSV_TEST_TIME_LIMIT_SECS: a test with a watchdog (check-statrs-fix,
-          # src/watchdog.rs) that runs longer than this fails, so a mutant
-          # that makes it slow or endless is caught instead of timing out.
+          shards=$(python3 scripts/pr_mutants.py plan pr.diff plan.json)
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "$shards"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutants-planned
+          path: |
+            pr.diff
+            plan.json
+          if-no-files-found: error
+          overwrite: true # when the job is run again
+          retention-days: 7
+
+  mutants-shard:
+    needs: mutants-plan
+    if: needs.mutants-plan.outputs.shards != '[]'
+    name: mutants ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      RUSTFLAGS: "" # cargo-mutants sets its own (cap_lints), and the weekly run's cache is for those
+    strategy:
+      fail-fast: false
+      max-parallel: 12 # GitHub runs 20 jobs at a time; the rest is for the other checks
+      matrix:
+        include: ${{ fromJSON(needs.mutants-plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mutants-weekly
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: mutants-planned
+          path: ${{ runner.temp }}/planned
+      - name: Try the mutants of this shard
+        run: |
+          mkdir "$RUNNER_TEMP/mutants"
+          python3 scripts/pr_mutants.py run "$RUNNER_TEMP/planned/pr.diff" "${{ matrix.shard }}" \
+            "$RUNNER_TEMP/mutants/shard-${{ strategy.job-index }}.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutants-shard-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/mutants/*.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  mutants:
+    # always(): GitHub counts a skipped required check as passed, so this job must
+    # run, and fail, also when planning failed or a shard failed or was cancelled.
+    needs: [mutants-plan, mutants-shard]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Without a plan there is no verdict
+        if: needs.mutants-plan.result != 'success'
+        run: |
+          { echo '## Mutation testing'; echo; echo '**FAIL: the job mutants-plan did not succeed.**'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mutants-planned
+          path: planned
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mutants-shard-*
+          path: shards
+      - name: No surviving mutant, and a result for every one
+        run: |
+          mkdir -p shards
           status=0
-          RSV_TEST_TIME_LIMIT_SECS=12 cargo mutants --in-diff pr.diff --no-shuffle --test-package "$packages" \
-            --cargo-arg=--config=profile.dev.opt-level=1 || status=$?
-          # 0 = all caught, 2 = some missed, 3 = some timed out; anything else is an error.
-          case "$status" in 0|2|3) ;; *) exit "$status" ;; esac
-          if [ "$status" = 0 ] && [ ! -f mutants.out/outcomes.json ]; then
-            # The changed Rust lines contain nothing to mutate (e.g. only test
-            # data); cargo-mutants then succeeds without writing results.
-            echo '## Mutation testing' >> "$GITHUB_STEP_SUMMARY"
-            echo 'The changed Rust code contains no mutable functions.' | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          rule=0
-          python3 scripts/mutation_score.py mutants.out --max-survivors 0 > score.md || rule=$?
+          python3 scripts/pr_mutants.py merge planned/plan.json shards \
+            --shards-result "${{ needs.mutants-shard.result }}" > score.md || status=$?
           cat score.md >> "$GITHUB_STEP_SUMMARY"
           cat score.md
-          exit "$rule"
+          exit "$status"

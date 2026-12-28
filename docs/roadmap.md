@@ -226,6 +226,8 @@ patches are held and unsent (rule 8).
 - **150:** scirs2-signal, what is left: the Wiener filter and spectral subtraction (258), `reassigned_spectrogram` (259) and `bicoherence` (260), each
   by a published definition (Lim and Oppenheim 1979, Auger and Flandrin 1995, Kim and Powers 1979; owner, 2026-12-25: "Add this card"), and the new 321 to 323: done in a first pull request; the leads
   that findings 249, 092 and 257 had left (324 to 332), in a second, and `cohens_class` and `choi_williams` (332, question 29) in a third: done. The last scirs2-signal part; the whole patch in sum is in `docs/status.md`
+- **153** (done): the mutation check of a pull request runs on up to twelve machines at once instead of one (owner, 2026-12-28: "Yes, add the
+  card"), with the same mutants, tests and rule (`docs/guardrails.md`, "Pull requests: how the check is split")
 - **131:** the other scirs2 crates
 - **132:** anofox-statistics and cdflib
 - **133:** puruspe and special, what is left
@@ -251,7 +253,7 @@ part 116 suggested on 2026-12-25 (`docs/status.md`, "Decisions recorded", 18 to 
 
 The signal fixes came before step 5 (solvers and random draws), because step 5
 needed the judging rules that part 116 proposed. Step 6 (missing special functions) stays last. Open decisions are
-collected in `docs/status.md`, "Questions for the owner" (none is open; the next number is 27).
+collected in `docs/status.md`, "Questions for the owner" (none is open; the next number is 30).
 
 ## Phase C: special functions
 

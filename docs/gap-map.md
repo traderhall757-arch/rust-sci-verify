@@ -2650,7 +2650,7 @@ Part 124 (Milestone 13) carried out the owner's answer to question 10: a fault t
 | 212 (statrs, variance of Student's t) | infinite from a scale of 1e144 on, with 1e20 degrees of freedom |
 | 041 (statrs `Pareto` quantile) | its one failing grid point has a scale of 3e-151, but a scale of 1e-10 fails too, with shape 0.032 and p = 1 - 1e-10 |
 | 198 (cdflib binomial quantile) | named for q below 1e-162, but q = 1 gives 5 instead of 0 |
-| 079, 089 (statrs `Dirac` at -inf; ranks of repeated infinities) | they need infinite values, and the rule speaks of sizes: question 27 |
+| 079, 089 (statrs `Dirac` at -inf; ranks of repeated infinities) | they need infinite values, and the rule speaks of sizes, which infinity is not one of (owner, 2026-12-28, question 27: "Keep both high") |
 
 Findings that have an extreme fault beside an ordinary one of that weight keep their grade, for example 010, 037, 038, 043, 046, 047, 073, 074, 076 to 078, 102, 174, 175, 181, 223 and 237.
 

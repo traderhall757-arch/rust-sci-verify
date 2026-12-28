@@ -10,6 +10,8 @@ workflow does it in three steps (docs/guardrails.md, "Weekly full run"):
   merge LIST_JSON DIR       put the shards' results together: one score, or an
                             error if any mutant of the list has no result
 
+The pull-request run (scripts/pr_mutants.py) uses the same pieces.
+
 Run from the repository root. `run` changes the sources while it works (cargo
 mutants --in-place), so it is for a throwaway checkout.
 
@@ -54,13 +56,12 @@ WATCHDOG_SECS = 12
 # (.cargo/mutants.toml), so that the baseline shares the build of the dependencies.
 RUSTFLAGS = "--cap-lints=warn"
 
-# Mutants per shard. One takes 3 to 8 s on GitHub's runners, so a full shard
-# needs 20 to 50 of the 120 minutes that the workflow allows it. The slowest are
-# those of sci-rs-fix, 13 to 17 s: its 219 take 48 to 63 minutes, but 400 of them
-# would take up to 115, so make this smaller if that crate grows past 300. More
-# shards of fewer mutants would only wait for a free runner: GitHub runs 20 jobs
-# at a time.
-SHARD_SIZE = 400
+# Mutants per shard. The slowest (scirs2-stats-fix, statrs-fix, sci-rs-fix) take 13
+# to 20 s each on GitHub's runners, and a shard has 120 minutes. It was 400 until
+# 2026-12-28, when five shards of scirs2-stats-fix were cut off and the run had no
+# score. Make it smaller again when the longest shard needs more than about 90
+# minutes. GitHub runs 20 jobs at a time and allows 256 in one matrix.
+SHARD_SIZE = 200
 
 CAUGHT, MISSED, TIMEOUT, UNVIABLE = "CaughtMutant", "MissedMutant", "Timeout", "Unviable"
 SUMMARIES = {CAUGHT, MISSED, TIMEOUT, UNVIABLE}
@@ -132,12 +133,16 @@ def reasons(outcomes: dict, out: Path) -> dict[str, str]:
 
 
 def cargo_mutants(
-    selection: list[str], tests: list[str], limit: int, out: Path
+    selection: list[str], tests: list[str], limit: int | None, out: Path
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """What became of each mutant, and why the ones that did not compile didn't."""
+    """What became of each mutant, and why the ones that did not compile didn't.
+
+    Without a limit, cargo-mutants runs its own baseline and sets the limit from it.
+    """
     env = os.environ | {"RSV_TEST_TIME_LIMIT_SECS": str(WATCHDOG_SECS)}
-    cmd = ["cargo", "mutants", "--in-place", "--baseline=skip", "--no-shuffle"]
-    cmd += [f"--timeout={limit}", f"--test-package={','.join(tests)}"]
+    cmd = ["cargo", "mutants", "--in-place", "--no-shuffle", f"--test-package={','.join(tests)}"]
+    if limit is not None:
+        cmd += ["--baseline=skip", f"--timeout={limit}"]
     cmd += [f"--cargo-arg={CARGO_CONFIG}", f"--output={out}", *selection]
     status = subprocess.run(cmd, env=env, check=False).returncode
     # 0 = all caught, 2 = some missed, 3 = some timed out; anything else is an error.
@@ -191,8 +196,13 @@ def run(package: str, shard: str, out: Path) -> dict:
     }
 
 
-def merge(mutants: list[dict], shards: list[dict]) -> tuple[dict, list[str]]:
-    """The outcomes of all shards in cargo-mutants' form, and why they are incomplete."""
+def merge(
+    mutants: list[dict], planned_shards: list[dict], shards: list[dict]
+) -> tuple[dict, list[str]]:
+    """The outcomes of all shards in cargo-mutants' form, and why they are incomplete.
+
+    planned_shards: the job matrix, as `plan` gives it.
+    """
     planned = Counter(m["name"] for m in mutants)
     tried: Counter[str] = Counter()
     outcomes = []
@@ -204,7 +214,7 @@ def merge(mutants: list[dict], shards: list[dict]) -> tuple[dict, list[str]]:
                 problems.append(f"`{name}` ended as {summary}")
             outcomes.append({"scenario": {"Mutant": {"name": name}}, "summary": summary})
     done = {(s["package"], s["shard"]) for s in shards}
-    for p in plan(mutants):
+    for p in planned_shards:
         if (p["package"], p["shard"]) not in done:
             problems.append(f"no result from shard {p['shard']} of `{p['package']}`")
     if not planned:
@@ -241,9 +251,14 @@ def unviable_table(shards: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def report(mutants: list[dict], shards: list[dict], min_score: float) -> tuple[str, int]:
-    """The markdown for the job summary and the exit status."""
-    outcomes, problems = merge(mutants, shards)
+def report(
+    outcomes: dict,
+    problems: list[str],
+    shards: list[dict],
+    max_survivors: int | None = None,
+    min_score: float | None = None,
+) -> tuple[str, int]:
+    """The markdown for the job summary and the exit status, from what `merge` gives."""
     if problems:
         lines = [
             "## Mutation testing",
@@ -253,7 +268,7 @@ def report(mutants: list[dict], shards: list[dict], min_score: float) -> tuple[s
         ]
         return "\n".join([*lines, *[f"- {p}" for p in problems]]) + "\n", 1
     text = mutation_score.summary(outcomes)
-    low = mutation_score.violations(outcomes, None, min_score)
+    low = mutation_score.violations(outcomes, max_survivors, min_score)
     text += "".join(f"\n**FAIL:** {p}\n" for p in low)
     return text + timing_table(shards) + unviable_table(shards), 1 if low else 0
 
@@ -279,7 +294,9 @@ def main(argv: list[str]) -> int:
         args.out.write_text(json.dumps(run(args.package, args.shard, args.out.resolve())))
         return 0
     shards = [json.loads(f.read_text()) for f in sorted(args.dir.rglob("*.json"))]
-    text, status = report(json.loads(args.list.read_text()), shards, args.min_score)
+    mutants = json.loads(args.list.read_text())
+    outcomes, problems = merge(mutants, plan(mutants), shards)
+    text, status = report(outcomes, problems, shards, min_score=args.min_score)
     print(text, end="")
     return status
 

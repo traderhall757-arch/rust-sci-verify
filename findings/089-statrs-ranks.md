@@ -2,7 +2,7 @@
 
 - **Crate / version:** statrs 0.19.1 (`Data::ranks(RankTieBreaker)`, SciPy's `rankdata`)
 - **Severity:** high (silently wrong ranks for any sample with a repeated +inf or -inf; a panic for NaN)
-  **Kept high in part 124** (2026-12-26): the rule on extreme numbers ([README.md](README.md), "Severity") speaks of sizes. Whether it covers infinite values is question 27 in `docs/status.md`.
+  **Kept high in part 124** (2026-12-26): the rule on extreme numbers ([README.md](README.md), "Severity") speaks of sizes, and infinity is not one (owner, 2026-12-28, question 27 in `docs/status.md`: "Keep both high").
 - **Status:** approved (Claude, checklist complete, 2026-12-24). Fixed in `crates/statrs-fix` by [the combined statrs patch](../fixes/statrs/0001-Fix-wrong-answers-in-special-functions-distributions.patch) (part 127, 2026-12-26; section "Fix"). Held: nothing goes upstream without the owner's approval.
 - **Affected inputs:** repeated +inf or -inf with the Average, Min or Max tie breakers (First is right); any sample with a NaN: a panic, or rank 1
   where the NaN is the only value. Finite samples are ranked correctly with every tie breaker.
