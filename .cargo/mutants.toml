@@ -754,10 +754,6 @@ exclude_re = [
   # It is the release's code.
   # reason: equivalent, a longer list than n / 2 + 1 has values that nothing reads.
   'crates/scirs2-signal-fix/src/wiener\.rs:\d+:(37: replace / with \* in spectral_subtraction|33: replace / with \* in psd_wiener_filter)$',
-  # The three spectra describe their call in the release's `HigherOrderConfig`. Its sampling frequency and length are
-  # arguments of their own everywhere, and nothing reads these two fields.
-  # reason: equivalent, the values are never read.
-  'crates/scirs2-signal-fix/src/higher_order\.rs:\d+:\d+: delete field (fs|nfft) from struct HigherOrderConfig expression in (bispectrum|bicoherence|skewness_spectrum)$',
   # Only the size of the sum is used, not its sign.
   # reason: equivalent, |-s| = |s|.
   'crates/scirs2-signal-fix/src/higher_order\.rs:\d+:21: replace \+= with -= in bicoherence$',

@@ -35,8 +35,6 @@ pub fn bispectrum(
 ) -> SignalResult<(Array2<f64>, Array1<f64>, Array1<f64>)> {
     // Create configuration
     let config = HigherOrderConfig {
-        fs,
-        nfft: Some(nfft),
         window: window.map(|w| w.to_string()),
         n_segments,
         ..HigherOrderConfig::default()
@@ -85,8 +83,6 @@ pub fn bicoherence(
 ) -> SignalResult<BicoherenceResult> {
     // Create configuration
     let config = HigherOrderConfig {
-        fs,
-        nfft: Some(nfft),
         window: window.map(|w| w.to_string()),
         n_segments,
         ..HigherOrderConfig::default()
@@ -263,8 +259,6 @@ pub fn skewness_spectrum(
 ) -> SignalResult<(Array1<f64>, Array1<f64>)> {
     // Create configuration
     let config = HigherOrderConfig {
-        fs,
-        nfft: Some(nfft),
         window: window.map(|w| w.to_string()),
         ..HigherOrderConfig::default()
     };

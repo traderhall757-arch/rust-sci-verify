@@ -1,6 +1,6 @@
-From bdd96a128e628fe2f9dab26e4ce3fc2e525e71d2 Mon Sep 17 00:00:00 2001
+From 6b3da58d101c6c05284be0daa5c1c9f27e26b5d2 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Mon, 28 Dec 2026 10:49:33 +0000
+Date: Mon, 28 Dec 2026 13:39:22 +0000
 Subject: [PATCH] Fix hilbert, windows, detrend, savgol, resampling, filters
  and spectra
 
@@ -358,7 +358,7 @@ and at 2,482 of 2,583 random signals compared with mpmath; the patch at none. Re
  src/filter/iir/chebyshev.rs              | 463 +++++--------
  src/filter/iir/mod.rs                    | 108 ++-
  src/filter/transform.rs                  | 153 +---
- src/higher_order.rs                      | 567 +++++++++------
+ src/higher_order.rs                      | 573 +++++++++------
  src/hilbert.rs                           |  47 +-
  src/parallel_filtering_v2.rs             | 163 ++---
  src/resampling/mod.rs                    | 151 ++--
@@ -373,7 +373,7 @@ and at 2,482 of 2,583 random signals compared with mpmath; the patch at none. Re
  src/window/families/triangular.rs        |  54 +-
  src/window/kaiser.rs                     | 173 ++---
  src/window/mod.rs                        |  17 +-
- 26 files changed, 3113 insertions(+), 2519 deletions(-)
+ 26 files changed, 3113 insertions(+), 2525 deletions(-)
 
 diff --git a/src/cqt.rs b/src/cqt.rs
 index 9d7bd9f..228bdd0 100644
@@ -2814,10 +2814,18 @@ index ac364b4..60ee562 100644
 -    (p_val, p_prime)
  }
 diff --git a/src/higher_order.rs b/src/higher_order.rs
-index 9e6de16..6ff4e30 100644
+index 9e6de16..756d36e 100644
 --- a/src/higher_order.rs
 +++ b/src/higher_order.rs
-@@ -157,10 +157,26 @@ pub fn bispectrum(
+@@ -149,18 +149,32 @@ pub fn bispectrum(
+ ) -> SignalResult<(Array2<f64>, Array1<f64>, Array1<f64>)> {
+     // Create configuration
+     let config = HigherOrderConfig {
+-        fs,
+-        nfft: Some(nfft),
+         window: window.map(|w| w.to_string()),
+         n_segments,
+         ..HigherOrderConfig::default()
      };
  
      // Compute bispectrum
@@ -2829,15 +2837,15 @@ index 9e6de16..6ff4e30 100644
 +    // Number of frequency bins
 +    let n_bins = f1_axis.len();
 +    let mut bis_mag = Array2::zeros((n_bins, n_bins));
- 
--    // Convert to magnitude
--    let bis_mag = bis_complex.mapv(|c| c.norm());
++
 +    // The average of B(f1, f2) = X(f1) * X(f2) * X*(f1+f2) over the segments
 +    for i in 0..n_bins {
 +        for j in 0..=i {
 +            let k = (i + j) % nfft;
 +            let sum: Complex64 = spectra.iter().map(|x| x[i] * x[j] * x[k].conj()).sum();
-+
+ 
+-    // Convert to magnitude
+-    let bis_mag = bis_complex.mapv(|c| c.norm());
 +            // Convert to magnitude, and mirror it
 +            let magnitude = sum.norm() / spectra.len() as f64;
 +            bis_mag[[i, j]] = magnitude;
@@ -2847,7 +2855,7 @@ index 9e6de16..6ff4e30 100644
  
      Ok((bis_mag, f1_axis, f2_axis))
  }
-@@ -171,6 +187,17 @@ pub fn bispectrum(
+@@ -171,6 +185,17 @@ pub fn bispectrum(
  /// It measures the amount of phase coupling between frequencies f1, f2, and f1+f2,
  /// independent of their amplitudes.
  ///
@@ -2865,7 +2873,14 @@ index 9e6de16..6ff4e30 100644
  /// # Arguments
  /// * `signal` - Input signal
  /// * `nfft` - FFT size
-@@ -207,40 +234,30 @@ pub fn bicoherence(
+@@ -200,47 +225,35 @@ pub fn bicoherence(
+ ) -> SignalResult<BicoherenceResult> {
+     // Create configuration
+     let config = HigherOrderConfig {
+-        fs,
+-        nfft: Some(nfft),
+         window: window.map(|w| w.to_string()),
+         n_segments,
          ..HigherOrderConfig::default()
      };
  
@@ -2928,7 +2943,7 @@ index 9e6de16..6ff4e30 100644
              }
          }
      }
-@@ -248,44 +265,91 @@ pub fn bicoherence(
+@@ -248,44 +261,91 @@ pub fn bicoherence(
      Ok((bicoherence, (f1_axis, f2_axis)))
  }
  
@@ -2996,7 +3011,12 @@ index 9e6de16..6ff4e30 100644
 +            "Overlap too large, resulting in zero step size".to_string(),
 +        ));
 +    }
-+
+ 
+-    // Select the estimator method
+-    match config.estimator {
+-        BispecEstimator::Direct => compute_direct_bispectrum(signal, nfft, config),
+-        BispecEstimator::Indirect => compute_indirect_bispectrum(signal, nfft, config),
+-        BispecEstimator::Welch => compute_welch_bispectrum(signal, nfft, config),
 +    // As many segments as fit, or fewer if so many are asked for
 +    let fitting = (n - overlap_samples) / step;
 +    let n_segments = config.n_segments.map_or(fitting, |segs| segs.min(fitting));
@@ -3008,12 +3028,7 @@ index 9e6de16..6ff4e30 100644
 +
 +    Ok((segment_size, step, n_segments))
 +}
- 
--    // Select the estimator method
--    match config.estimator {
--        BispecEstimator::Direct => compute_direct_bispectrum(signal, nfft, config),
--        BispecEstimator::Indirect => compute_indirect_bispectrum(signal, nfft, config),
--        BispecEstimator::Welch => compute_welch_bispectrum(signal, nfft, config),
++
 +/// The discrete Fourier transform of every segment times the window, and the window
 +fn segment_spectra(
 +    signal: &Array1<f64>,
@@ -3048,7 +3063,7 @@ index 9e6de16..6ff4e30 100644
  }
  
  /// Computes the bispectrum using the direct FFT-based method
-@@ -360,81 +424,6 @@ fn compute_indirect_bispectrum(
+@@ -360,81 +420,6 @@ fn compute_indirect_bispectrum(
      Ok(bispectrum)
  }
  
@@ -3130,7 +3145,7 @@ index 9e6de16..6ff4e30 100644
  /// Apply a window function to a signal
  #[allow(dead_code)]
  fn apply_window(signal: &Array1<f64>, windowname: &str) -> SignalResult<Array1<f64>> {
-@@ -468,54 +457,6 @@ fn compute_fft(signal: &Array1<f64>, nfft: usize) -> SignalResult<Vec<Complex64>
+@@ -468,54 +453,6 @@ fn compute_fft(signal: &Array1<f64>, nfft: usize) -> SignalResult<Vec<Complex64>
      Ok(fft_result)
  }
  
@@ -3185,7 +3200,7 @@ index 9e6de16..6ff4e30 100644
  /// Compute the triple correlation (third-order cumulant) of a signal
  #[allow(dead_code)]
  fn compute_triple_correlation(signal: &Array1<f64>, size: usize) -> SignalResult<Array2<f64>> {
-@@ -736,10 +677,7 @@ pub fn biamplitude(
+@@ -736,10 +673,7 @@ pub fn biamplitude(
      let n_bins = (nfft / 2) + 1;
  
      // Create frequency axes
@@ -3197,7 +3212,7 @@ index 9e6de16..6ff4e30 100644
      let f2_axis = f1_axis.clone();
  
      // Initialize the biamplitude matrix
-@@ -820,6 +758,11 @@ pub fn cumulative_bispectrum(
+@@ -820,6 +754,11 @@ pub fn cumulative_bispectrum(
  /// Compute the skewness spectrum of a signal, which is related to the bispectrum
  /// and measures the asymmetry of the probability distribution at each frequency
  ///
@@ -3209,7 +3224,13 @@ index 9e6de16..6ff4e30 100644
  /// # Arguments
  /// * `signal` - Input signal
  /// * `nfft` - FFT size
-@@ -844,22 +787,22 @@ pub fn skewness_spectrum(
+@@ -838,28 +777,26 @@ pub fn skewness_spectrum(
+ ) -> SignalResult<(Array1<f64>, Array1<f64>)> {
+     // Create configuration
+     let config = HigherOrderConfig {
+-        fs,
+-        nfft: Some(nfft),
+         window: window.map(|w| w.to_string()),
          ..HigherOrderConfig::default()
      };
  
@@ -3246,7 +3267,7 @@ index 9e6de16..6ff4e30 100644
          }
      }
  
-@@ -878,6 +821,9 @@ pub fn skewness_spectrum(
+@@ -878,6 +815,9 @@ pub fn skewness_spectrum(
  /// * `fs` - Sampling frequency
  /// * `threshold` - Detection threshold (default: 0.5)
  ///
@@ -3256,7 +3277,7 @@ index 9e6de16..6ff4e30 100644
  /// # Returns
  /// * Vector of (f1, f2, bicoherence_value) tuples for detected peaks
  #[allow(dead_code)]
-@@ -891,6 +837,13 @@ pub fn detect_phase_coupling(
+@@ -891,6 +831,13 @@ pub fn detect_phase_coupling(
      // Set threshold
      let thresh = threshold.unwrap_or(0.5);
  
@@ -3270,7 +3291,7 @@ index 9e6de16..6ff4e30 100644
      // Compute bicoherence
      let (bicoh, (f1_axis, f2_axis)) = bicoherence(signal, nfft, window, None, fs)?;
  
-@@ -926,3 +879,209 @@ pub fn detect_phase_coupling(
+@@ -926,3 +873,209 @@ pub fn detect_phase_coupling(
  
      Ok(peaks)
  }
