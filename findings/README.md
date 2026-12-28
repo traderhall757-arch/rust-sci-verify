@@ -56,7 +56,9 @@ unchanged.
   combination of sizes, not one size for all inputs: two inputs of 1e77 can
   overflow together where either alone does not (findings 177 and 230).
 - Say in the finding which numbers it takes.
-- Whether infinite values count as extreme is open (question 27).
+- An infinite value is not an extreme number: the rule is about sizes. A fault that
+  shows only with infinite values keeps the grade it has without this rule (owner,
+  2026-12-28, question 27; findings 079 and 089).
 
 ## Approval
 
