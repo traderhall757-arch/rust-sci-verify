@@ -505,6 +505,41 @@ fn an_impulse_is_moved_to_its_time() {
     }
 }
 
+/// A window of one sample has the derivative 1/2 before and -1/2 after it, so the bin at angle a of a frame around
+/// x moves by -(x_before + x_after) sin(a) / (2 x), in radians per sample.
+#[test]
+fn a_window_of_one_sample_is_reassigned() {
+    let x = [3.0, 1.0, 4.0, 1.0, 5.0, 9.0, 2.0, 6.0];
+    let r = reassigned(&x, &[1.0], 2, Some(8), 1.0);
+    assert_eq!((r.original.n_time, r.original.n_freq), (4, 5));
+    for t in 1..4 {
+        let around = (x[2 * t - 1] + x[2 * t + 1]) / (2.0 * x[2 * t]);
+        for k in 0..5 {
+            let angle = std::f64::consts::PI * float(k) / 4.0;
+            let want = float(k) / 8.0 - around * angle.sin() / std::f64::consts::TAU;
+            let got = r.reassigned_freqs[5 * t + k];
+            assert!((got - want).abs() < 1e-15, "{t} {k}: {got} {want}");
+        }
+    }
+}
+
+/// A signal 2^70 times smaller has 2^140 times less power, at the same places.
+#[test]
+fn tiny_signals_are_reassigned_like_others() {
+    let x: Vec<f64> = whole_numbers(60).to_vec();
+    let tiny: Vec<f64> = x.iter().map(|v| v * 2f64.powi(-70)).collect();
+    let [r, small] = [x, tiny].map(|x| reassigned(&x, &hann_window(16), 5, None, 8.0));
+    assert_eq!(r.reassigned_times, small.reassigned_times);
+    assert_eq!(r.reassigned_freqs, small.reassigned_freqs);
+    let scaled: Vec<f64> = r
+        .reassigned
+        .data
+        .iter()
+        .map(|v| v * 2f64.powi(-140))
+        .collect();
+    assert_eq!(scaled, small.reassigned.data);
+}
+
 #[test]
 fn the_reassigned_spectrogram_takes_and_refuses_its_arguments() {
     let x = whole_numbers(30).to_vec();
