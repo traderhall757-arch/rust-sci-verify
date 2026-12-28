@@ -1,0 +1,62 @@
+name: Temporary, the six slow mutants (part 153)
+on:
+  push:
+    branches: [claude/tmp-153-flip]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  old:
+    runs-on: ubuntu-24.04
+    env:
+      RUSTFLAGS: -D warnings
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - run: |
+          grep -m1 "model name" /proc/cpuinfo
+          git diff "origin/claude/tmp-153-p130-base...HEAD" -- '*.rs' > pr.diff
+          packages=$(python3 scripts/mutant_test_packages.py pr.diff)
+          RSV_TEST_TIME_LIMIT_SECS=12 cargo mutants --in-diff pr.diff --no-shuffle --test-package "$packages" \
+            --cargo-arg=--config=profile.dev.opt-level=1 --caught --colors=never --re "$(cat flip.txt)" || true
+  new:
+    runs-on: ubuntu-24.04
+    env:
+      RUSTFLAGS: ""
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mutants-weekly
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - run: |
+          grep -m1 "model name" /proc/cpuinfo
+          git diff "origin/claude/tmp-153-p130-base...HEAD" -- '*.rs' > pr.diff
+          cat > one.py <<'P'
+          import sys
+          sys.path.insert(0, "scripts")
+          from pathlib import Path
+          import weekly_mutants as wm, pr_mutants as pm
+          tests = pm.select(pm.workspace_packages(), Path.cwd(), pm.changed_files(Path("pr.diff").read_text()))
+          wm.baseline(tests)
+          wm.cargo_mutants(["--in-diff=pr.diff", "--caught", "--colors=never", "--re=" + Path("flip.txt").read_text().strip()], tests, None, Path(sys.argv[1]))
+          P
+          python3 one.py "$RUNNER_TEMP/out"
