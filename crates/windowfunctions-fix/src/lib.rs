@@ -19,7 +19,7 @@
 //! within 5e-16 of mpmath on the dataset `hann`, relative to the scale of its header.
 //! Off the grid: finding 129, "Fix".
 //!
-//! The copies keep the upstream formatting and idioms, hence the `rustfmt::skip`.
+//! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`.
 
 use num_traits::{Float, FloatConst};
 
@@ -234,26 +234,26 @@ where
             family: WindowFamily::Kaiser,
         }
     }
-    fn calc_at_index(&self) -> T {
+    fn calc_at_index(&self) -> T { // x
         let x_float = T::from(self.index).unwrap();
         match self.family {
             WindowFamily::Cosine => {
                 self.const_a
-                    - self.const_b
-                        * (T::from(2.0).unwrap() * T::PI() * x_float / self.len_float).cos()
-                    + self.const_c
-                        * (T::from(4.0).unwrap() * T::PI() * x_float / self.len_float).cos()
-                    - self.const_d
-                        * (T::from(6.0).unwrap() * T::PI() * x_float / self.len_float).cos()
-                    + self.const_e
-                        * (T::from(8.0).unwrap() * T::PI() * x_float / self.len_float).cos()
+                    - self.const_b // x
+                        * (T::from(2.0).unwrap() * T::PI() * x_float / self.len_float).cos() // x
+                    + self.const_c // x
+                        * (T::from(4.0).unwrap() * T::PI() * x_float / self.len_float).cos() // x
+                    - self.const_d // x
+                        * (T::from(6.0).unwrap() * T::PI() * x_float / self.len_float).cos() // x
+                    + self.const_e // x
+                        * (T::from(8.0).unwrap() * T::PI() * x_float / self.len_float).cos() // x
             }
-            WindowFamily::Triangular => T::one() - ((x_float - self.const_a) / self.const_b).abs(),
+            WindowFamily::Triangular => T::one() - ((x_float - self.const_a) / self.const_b).abs(), // x
             WindowFamily::Rectangular => T::one(),
             WindowFamily::Kaiser => {
                 bessel_i0(
-                    self.const_a * T::sqrt(T::one() - (x_float / self.const_b - T::one()).powi(2)),
-                ) / bessel_i0(self.const_a)
+                    self.const_a * T::sqrt(T::one() - (x_float / self.const_b - T::one()).powi(2)), // x
+                ) / bessel_i0(self.const_a) // x
             }
         }
     }
