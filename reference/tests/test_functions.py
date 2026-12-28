@@ -13558,8 +13558,153 @@ def test_bandwidth_rules_tolerance_covers_a_careful_double_evaluation():
     assert worst < 2e-15
 
 
+def test_kruskal_and_friedman_match_their_textbook_forms():
+    # Without ties: 12 / (N (N + 1)) sum R_j^2 / n_j - 3 (N + 1).
+    x, sizes = (1.0, 4.0, 2.0, 3.0, 6.0, 7.0, 5.0), (3.0, 4.0)
+    assert (
+        functions._kruskal_statistic(x, sizes)
+        == Fraction(12, 56) * (Fraction(49, 3) + Fraction(441, 4)) - 24
+    )
+    # With ties, that divided by 1 - sum (t^3 - t) / (N^3 - N): ranks 1.5, 1.5, 4 | 4, 4, 6.
+    x, sizes = (1.0, 1.0, 2.0, 2.0, 2.0, 3.0), (3.0, 3.0)
+    plain = Fraction(12, 42) * (Fraction(49, 3) + Fraction(196, 3)) - 21
+    assert functions._kruskal_statistic(x, sizes) == plain / (1 - Fraction(30, 210))
+    # Friedman: 12 / (n k (k + 1)) sum R_j^2 - 3 n (k + 1) for the ranks 1 2 3 | 2 1 3 | 1 3 2 | 1 2 3.
+    rows = ((1, 2, 3), (20, 10, 30), (0.1, 0.3, 0.2), (-3, -2, -1))
+    x = tuple(float(v) for column in zip(*rows, strict=True) for v in column)
+    want = Fraction(12, 48) * (25 + 64 + 121) - 48
+    assert functions._friedman_statistic(x, 3.0) == want
+    # Ties in one row: ranks 1.5 1.5 3 in place of 1 2 3, and the correction 1 - 6 / (n k (k^2 - 1)).
+    x = tuple(-2.0 if v == -3 else v for v in x)
+    want = (Fraction(12, 48) * (Fraction(121, 4) + Fraction(225, 4) + 121) - 48) / (
+        1 - Fraction(6, 96)
+    )
+    assert functions._friedman_statistic(x, 3.0) == want
+
+
+def test_kruskal_of_two_groups_is_the_square_of_mann_whitney():
+    # H = z^2 for the normal approximation of U without the continuity correction (Kruskal and Wallis 1952).
+    checked = 0
+    for x, sizes in functions._kruskal_grid():
+        if len(sizes) == 2:
+            a, b = functions._anova_groups(x, sizes)
+            with mpmath.workdps(40):
+                _, p = functions._mp_mannwhitneyu(a, b, 3.0, 0.0)
+                got = functions._mp_kruskal(x, sizes)[1]
+                assert close(got, p, 35), sizes
+            checked += 1
+    assert checked == 12
+
+
+def test_rank_test_bounds_are_as_the_tolerance_reasons_say():
+    for spec, df, groups, bound in (
+        (functions.KRUSKAL, lambda a: len(a) - 1, len, 6.7e-14),
+        (functions.FRIEDMANCHISQUARE, lambda a: a - 1, lambda a: a, 4.7e-14),
+    ):
+        worst = 0.0
+        for x, sizes in _untagged(spec):
+            h = float(spec.mpmath_fn(x, sizes)[0])
+            worst = max(
+                worst, functions.chi2_test_rounding_bound(h, float(df(sizes)), groups(sizes))
+            )
+        assert 0.97 * bound < worst < bound, spec.name
+
+
+def test_kurtosistest_matches_scipy_and_its_definition():
+    for (x,) in functions._normaltest_grid()[:20]:
+        z = functions._mp_kurtosistest_z(mp(*x))
+        assert _relative_error(float(functions.st.kurtosistest(x).statistic), float(z)) < 2e-12
+    # A by its definition: the inverse chi-squared variable with A degrees of freedom has the skewness g of b2,
+    # 4 sqrt(2 (A - 4)) / (A - 6).
+    with mpmath.workdps(40):
+        for n in (20, 100):
+            n = mpmath.mpf(n)
+            g = 6 * (n**2 - 5 * n + 2) / ((n + 7) * (n + 9))
+            g *= mpmath.sqrt(6 * (n + 3) * (n + 5) / (n * (n - 2) * (n - 3)))
+            a = 6 + 8 / g * (2 / g + mpmath.sqrt(1 + 4 / g**2))
+            assert close(4 * mpmath.sqrt(2 * (a - 4)) / (a - 6), g)
+
+
+def _double_normaltest(x):
+    n = len(x)
+    e = math.frexp(max(x) - min(x))[1]
+    y = [math.ldexp(v - x[0], -e) for v in x]
+    mean = math.fsum(y) / n
+    d = [v - mean for v in y]
+    m2, m3, m4 = (math.fsum(v**k for v in d) / n for k in (2, 3, 4))
+    g1, b2 = m3 / m2**1.5, m4 / m2**2
+    y = g1 * math.sqrt((n + 1) * (n + 3) / (6 * (n - 2)))
+    beta2 = 3 * (n * n + 27 * n - 70) * (n + 1) * (n + 3)
+    beta2 /= (n - 2) * (n + 5) * (n + 7) * (n + 9)
+    w2 = math.sqrt(2 * (beta2 - 1)) - 1
+    z1 = math.asinh(y / math.sqrt(2 / (w2 - 1))) / math.sqrt(0.5 * math.log(w2))
+    variance = 24 * n * (n - 2) * (n - 3) / ((n + 1) ** 2 * (n + 3) * (n + 5))
+    u = (b2 - 3 * (n - 1) / (n + 1)) / math.sqrt(variance)
+    g = 6 * (n * n - 5 * n + 2) / ((n + 7) * (n + 9))
+    g *= math.sqrt(6 * (n + 3) * (n + 5) / (n * (n - 2) * (n - 3)))
+    a = 6 + 8 / g * (2 / g + math.sqrt(1 + 4 / g**2))
+    ratio = (1 - 2 / a) / (1 + u * math.sqrt(2 / (a - 4)))
+    z2 = (1 - 2 / (9 * a) - np.cbrt(ratio)) / math.sqrt(2 / (9 * a))
+    k2 = z1 * z1 + z2 * z2
+    return k2, math.exp(-k2 / 2)
+
+
+def _double_logrank(t1, e1, t2, e2):
+    """In units of the smallest whole steps: the terms added with math.fsum."""
+    difference, variance = [], []
+    for t in sorted({v for v, e in zip(t1 + t2, e1 + e2, strict=True) if e}):
+        r1, r2 = sum(v >= t for v in t1), sum(v >= t for v in t2)
+        d1 = sum(v == t and e == 1 for v, e in zip(t1, e1, strict=True))
+        d = d1 + sum(v == t and e == 1 for v, e in zip(t2, e2, strict=True))
+        r = r1 + r2
+        difference.append((d1 * r - d * r1) / r)
+        if r > 1:
+            variance.append(d * r1 * r2 * (r - d) / (r * r * (r - 1)))
+    z2 = math.fsum(difference) ** 2 / math.fsum(variance)
+    return z2, math.erfc(math.sqrt(z2 / 2))
+
+
+def test_part_130_tolerances_cover_a_double_evaluation():
+    for name, f, bound in (
+        ("normaltest", _double_normaltest, 1e-12),
+        ("logrank", _double_logrank, 1e-13),
+    ):
+        worst = 0.0
+        for p in _dataset(name)[1]:
+            if not p.get("tags"):
+                got = f(*p["in"].values())
+                want = [p["mpmath"][k][0] for k in ("statistic", "pvalue")]
+                errors = (_relative_error(g, w) for g, w in zip(got, want, strict=True))
+                worst = max(worst, *errors)
+        assert bound / 20 < worst < bound, (name, worst)
+
+
+def test_logrank_matches_a_small_example_by_hand():
+    # Times 1, 3 (events) against 2 (event), 3 (censored): at 1, 1 of 4 at risk, 2 in group 1; at 2, 1 of 3, 1 in
+    # group 1; at 3, 1 of 2, 1 in group 1. O - E = 2 - (1/2 + 1/3 + 1/2), V = 1/4 + 2/9 + 1/4.
+    got = functions._logrank_statistic([1.0, 3.0], [1.0, 1.0], [2.0, 3.0], [1.0, 0.0])
+    assert got == Fraction(2, 3) ** 2 / Fraction(13, 18)
+
+
+def test_no_rank_test_exists_beside_nan():
+    points = functions.RANK_TESTS_NAN.grid()
+    assert len(points) == 18
+    for x, y in points:
+        assert functions.RANK_TESTS_NAN.input_tags(x, y) == ["pole"]
+        for name in ("spearmanr", "kendalltau", "wilcoxon", "mannwhitneyu", "ks_2samp"):
+            result = getattr(functions.st, name)(x, y)
+            assert math.isnan(result.statistic) and math.isnan(result.pvalue), name
+
+
 def test_part_130_scipy_columns_are_as_the_tolerance_reasons_say():
-    for name, count, bound in (("kernel_density", 0, 7e-16), ("bandwidth_rules", 9, 3e-16)):
+    for name, count, bound in (
+        ("kernel_density", 0, 7e-16),
+        ("bandwidth_rules", 9, 3e-16),
+        ("kruskal", 0, 9.1e-14),
+        ("friedmanchisquare", 0, 2.3e-14),
+        ("normaltest", 2, 2.4e-13),
+        ("logrank", 0, 4.7e-14),
+    ):
         failing, worst = _scipy_failures(name)
         assert (len(failing), worst < bound) == (count, True), name
 

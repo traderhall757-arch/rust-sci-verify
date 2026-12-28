@@ -207,6 +207,11 @@ where
         ));
     }
 
+    // A value that is no number has no place in the order.
+    if x.iter().any(|v| v.is_nan()) {
+        return Ok(F::nan());
+    }
+
     // Special cases
     if n == 1 {
         return Ok(x[0]);

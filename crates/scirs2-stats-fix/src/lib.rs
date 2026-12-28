@@ -30,6 +30,14 @@
 //!    [`quantile_simd`] share one selection and one table of interpolation methods, and a range is formed
 //!    from differences; [`kde`] has no density without a bandwidth, and [`mixture_models::kde`] divides by the
 //!    integral of its kernel in every dimension.
+//! 6. The F distribution, more quantiles and tests (findings 311 to 318). [`distributions::f`] and the quantiles of
+//!    [`distributions::student_t`] use `incomplete_beta`; [`survival`], [`causal::conditional_independence`],
+//!    [`panel::random_effects`] and the rank tests take scirs2-core's chi-square tail in place of their own;
+//!    [`tests::normality`] has a new omnibus test and Kolmogorov's distribution, and the two versions of
+//!    each test share a statistic.
+//! 7. The correlations with other names (320) call the code of [`correlation::pearson_r`],
+//!    [`correlation::spearman_r`] and [`correlation::partial_corr`]; a sample with a NaN has no ranks and no
+//!    quartiles (319).
 //!
 //! The module paths follow scirs2-stats's, and each file here has the path of the
 //! upstream file its items come from. The error and result types and `Window` are scirs2-stats's own.
@@ -47,7 +55,10 @@
 //! Assoc. 62 (1967) 1068-1069 (the variances of the rank sums); the definition of the studentized range; DLMF
 //! 8.17.22 (the continued fraction of the incomplete beta function), 8.7.1 and 8.9.2 (the incomplete
 //! gamma function); Takahasi and Mori, Publ. RIMS 9 (1974) 721-741 (the double-exponential change of variables);
-//! DLMF 5.19.4 (the volume of a ball).
+//! DLMF 5.19.4 (the volume of a ball); D'Agostino, Biometrika 57 (1970) 679-681, and Anscombe and Glynn, Biometrika
+//! 70 (1983) 227-234 (the omnibus test); Smirnov, Ann. Math. Statist. 19 (1948) 279-281, DLMF 20.7.32 and Hodges, Ark.
+//! Mat. 3 (1958) 469-486 (the Kolmogorov-Smirnov test); Mantel, Cancer Chemother. Rep. 50 (1966) 163-170 (the
+//! log-rank test).
 //!
 //! **Verified accuracy** (`reports/scirs2-stats-fix-0.1.0.md`, every point of every dataset
 //! right). The errors relative to max(|value|, scale), with the scale of the dataset's header, are at most
@@ -73,7 +84,13 @@
 //! - 6.9e-16 for the quartiles on `iqr` and `iqr_offset`, 5.1e-15 for `skew` on `skew` and `skew_offset`, 3.5e-16 for
 //!   `kurtosis` on `kurtosis` and `kurtosis_offset`, 2.6e-16 for `normalize_inplace` on `zscore` and `zscore_offset`;
 //! - 8.9e-15 for the density estimates on `gaussian_kde`, `gaussian_kde_offset`, `gaussian_kde_2d`,
-//!   `kernel_density` and `bandwidth_rules`.
+//!   `kernel_density` and `bandwidth_rules`;
+//! - 1.4e-13 for `F` on `f_pdf`, `f_cdf`, `f_sf` and `f_ppf`, and 5.1e-14 for the quantiles of Student's t on `t_ppf`
+//!   and `t_isf`;
+//! - 5.2e-14 for the log-rank tests on `logrank`, 6.0e-13 for `dagostino_k2` on `normaltest`, 1.4e-14 for the
+//!   two-sample Kolmogorov-Smirnov tests on `ks_2samp`, 7.5e-15 for the other tests on `kruskal`,
+//!   `friedmanchisquare`, `chi2_contingency_g` and `gamma_sf`;
+//! - 1.0e-15 for the correlations with other names on `pearsonr`, `pearsonr_offset`, `spearmanr` and `partial_corr`.
 //!
 //! Off the grid: the section "Fix" of each finding. Student's t is within 1.9e-13 for up to 1e9
 //! degrees of freedom and tails down to 1e-290. Speed: `linregress` and the p-value of
@@ -83,22 +100,34 @@
 //! of groups. The densities take up to 5 times as long (at most 0.3 microseconds), the tails of the beta distribution 2 to
 //! 6 times and its quantiles 0.3 to 0.7 times; a quantile of the chi-square distribution takes 1 to 4 microseconds
 //! instead of 0.07. `skew` and `kurtosis` take 5 to 6 times as long (2.9 microseconds for 100 values),
-//! `normalize_inplace` 2 to 3 times, the quantiles 0.3 to 1.1 times and the densities 0.5 to 1.5 times.
+//! `normalize_inplace` 2 to 3 times, the quantiles 0.3 to 1.1 times and the densities 0.5 to 1.5 times. The F
+//! distribution takes 2 to 3 times as long (at most 0.8 microseconds) and its quantiles a quarter of the time, those of
+//! Student's t 2.3 times, the Friedman tests 3 times and the other tests of the sixth patch 0.6 to 1.1 times; the
+//! correlations of the seventh 0.2 to 1.2 times.
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
 
 #![allow(
+    clippy::doc_overindented_list_items,
     clippy::excessive_precision,
     clippy::float_cmp,
     clippy::manual_clamp,
     clippy::manual_range_contains,
-    clippy::needless_range_loop
+    clippy::needless_range_loop,
+    clippy::type_complexity
 )]
 
 mod centered;
+/// The tests of conditional independence.
+pub mod causal {
+    pub mod conditional_independence;
+}
 pub mod contingency;
 pub mod correlation;
+mod correlation_parallel_enhanced;
+mod correlation_simd;
+mod correlation_simd_enhanced;
 mod descriptive;
 mod dispersion;
 mod dispersion_simd;
@@ -106,6 +135,7 @@ mod dispersion_simd;
 pub mod distributions {
     pub mod beta;
     pub mod chi_square;
+    pub mod f;
     pub mod gamma;
     /// The multivariate distributions.
     pub mod multivariate {
@@ -119,20 +149,36 @@ pub mod kde;
 mod memory_efficient;
 pub mod mixture_models;
 pub mod nonparametric;
+/// Panel data.
+pub mod panel {
+    pub mod random_effects;
+}
+mod parallel_simd_stats;
 mod quantile_simd;
 /// The regressions of scirs2-stats.
 pub mod regression {
     pub mod linear;
 }
+mod simd_enhanced_advanced;
+pub mod simd_enhanced_core;
 pub mod spectral_density;
+pub mod survival;
 pub mod tests;
 pub mod traits;
 
+pub use correlation_parallel_enhanced::{corrcoef_parallel_enhanced, pearson_r_simd_enhanced};
+pub use correlation_simd::pearson_r_simd;
+pub use correlation_simd_enhanced::{
+    partial_correlation_simd, simd_pearson_correlation_matrix, simd_spearman_correlation_batch,
+    spearman_r_simd,
+};
 pub use descriptive::{kurtosis, skew};
 pub use dispersion::iqr;
 pub use dispersion_simd::iqr_simd;
 pub use memory_efficient::normalize_inplace;
+pub use parallel_simd_stats::corrcoef_parallel_simd;
 pub use quantile_simd::{quantile_simd, quickselect_simd};
+pub use simd_enhanced_advanced::corrcoef_matrix_simd;
 
 // The paths by which the copies name what the patches leave as it is.
 use scirs2_stats::{error, error_standardization};

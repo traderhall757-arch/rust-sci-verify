@@ -7,9 +7,13 @@
 #[cfg(test)]
 mod clock;
 #[cfg(test)]
+mod correlation_copies;
+#[cfg(test)]
 mod expected;
 #[cfg(test)]
 mod fix;
+#[cfg(test)]
+mod fix_copies;
 #[cfg(test)]
 mod fix_correlation;
 #[cfg(test)]
@@ -19,6 +23,14 @@ mod fix_hypothesis;
 #[cfg(test)]
 mod fix_summaries;
 #[cfg(test)]
+mod fix_tests;
+#[cfg(test)]
 mod hypothesis;
 #[cfg(test)]
+mod more_tests;
+#[cfg(test)]
 mod verify;
+#[cfg(test)]
+mod verify_copies;
+#[cfg(test)]
+mod verify_tests;
