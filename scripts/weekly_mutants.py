@@ -56,13 +56,12 @@ WATCHDOG_SECS = 12
 # (.cargo/mutants.toml), so that the baseline shares the build of the dependencies.
 RUSTFLAGS = "--cap-lints=warn"
 
-# Mutants per shard. One takes 3 to 8 s on GitHub's runners, so a full shard
-# needs 20 to 50 of the 120 minutes that the workflow allows it. The slowest are
-# those of sci-rs-fix, 13 to 17 s: its 219 take 48 to 63 minutes, but 400 of them
-# would take up to 115, so make this smaller if that crate grows past 300. More
-# shards of fewer mutants would only wait for a free runner: GitHub runs 20 jobs
-# at a time.
-SHARD_SIZE = 400
+# Mutants per shard. The slowest (scirs2-stats-fix, statrs-fix, sci-rs-fix) take 13
+# to 20 s each on GitHub's runners, and a shard has 120 minutes. It was 400 until
+# 2026-12-28, when five shards of scirs2-stats-fix were cut off and the run had no
+# score. Make it smaller again when the longest shard needs more than about 90
+# minutes. GitHub runs 20 jobs at a time and allows 256 in one matrix.
+SHARD_SIZE = 200
 
 CAUGHT, MISSED, TIMEOUT, UNVIABLE = "CaughtMutant", "MissedMutant", "Timeout", "Unviable"
 SUMMARIES = {CAUGHT, MISSED, TIMEOUT, UNVIABLE}

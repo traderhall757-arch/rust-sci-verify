@@ -9,7 +9,7 @@ pull request. Each one is listed with how it works and why.
 | 2 | Warnings are errors | `clippy`, all jobs | `cargo clippy --all-targets -- -D warnings`, `RUSTFLAGS=-D warnings`, and workspace lints deny `dead_code`, `unused`, `unreachable_pub`, `missing_docs`, `unsafe_code`. |
 | 3 | No stubs | `clippy` | Workspace lints deny `clippy::todo`, `clippy::unimplemented`, `clippy::dbg_macro`. One exception: the verbatim copy of sci-rs's `iirfilter_dyn` in `sci-rs-fix` keeps the release's own `todo!()` for the filter types it does not have. |
 | 4 | Coverage at least 90% of lines | `coverage` | `cargo llvm-cov --workspace --fail-under-lines 90`; the table goes to the job summary. |
-| 5 | Mutation testing | `mutants` (PRs), weekly `mutants-full` | `cargo-mutants` on the PR's changed Rust code; all code weekly. Score in the job summary (`scripts/mutation_score.py`; the weekly run is split by `scripts/weekly_mutants.py`). Rule below. |
+| 5 | Mutation testing | `mutants` (PRs), weekly `mutants-full` | `cargo-mutants` on the PR's changed Rust code; all code weekly. Score in the job summary (`scripts/mutation_score.py`). Both runs are split over several jobs (`scripts/pr_mutants.py`, `scripts/weekly_mutants.py`). Rule below. |
 | 6 | Every public function has a reference test | `guardrails` | `scripts/check_api_tests.py`; see below. |
 | 7 | No unused dependencies | `guardrails` | `cargo machete`. |
 | 8 | Pinned versions | `guardrails` | `scripts/check_pins.py`: exact toolchain in `rust-toolchain.toml`; `Cargo.lock` and `reference/uv.lock` committed; Python deps `==`; target crates `=x.y.z`; CI tools `@version`. It also fails if a crate outside the workspace has other lints than the workspace, or lacks its jobs (below). |
@@ -70,7 +70,7 @@ compile; a lint in that list would mean that the setting is gone. What is left
 are mutants with a real type error, such as a default value for a type that has none.
 
 - **Pull requests:** the `mutants` job fails if any mutant in the changed code
-  survives (missed or timed out). The only way around it is to exclude that
+  survives (missed or timed out), or has no result. How it is split: below. The only way around it is to exclude that
   mutant in `.cargo/mutants.toml` with a `# reason:` comment, typically because
   the mutant does not change behaviour so no test could catch it. The
   `guardrails` job checks that every exclusion has a reason, and every change
@@ -105,6 +105,30 @@ are mutants with a real type error, such as a default value for a type that has 
   set to 12 (ordinary runs set no total limit). `check-scirs2-stats` has only
   the total limit (`src/clock.rs`). An endless or very slow mutant
   then fails instead of timing out.
+
+### Pull requests: how the check is split
+
+One machine tried the mutants one after another, up to 5 hours for a large pull
+request (part 130). Three steps do it now (`scripts/pr_mutants.py`, which explains
+them; jobs in `ci.yml`):
+
+1. `mutants-plan` checks the exclusions, lists the mutants of the changed code
+   and splits the list into one shard for every 20 mutants, 12 at most.
+2. `mutants-shard` tries every n-th mutant of the list, with the cargo-mutants
+   command that the single job ran: the same tests and the same time limit for
+   every mutant. First it runs all of those tests on the unchanged code, which the
+   single job did not do, and stops if they fail: a broken or too slow test would
+   make every mutant look caught.
+3. `mutants` gives the verdict, and is the check that the rules of `main` require.
+   It fails if a mutant survived, and also if planning failed, if a shard failed,
+   was cut off or cancelled, or if any mutant of the list has no result or two.
+   It always runs, because GitHub counts a skipped required check as passed.
+
+@@MEASURED@@
+
+At most 12 shards run at a time, because GitHub runs 20 jobs at a time and a pull
+request has seven other checks. The weekly run takes up to 15 of the 20 while it
+lasts, so a pull request on a Monday waits longer.
 
 ### Weekly full run
 

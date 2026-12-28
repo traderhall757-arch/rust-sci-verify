@@ -4115,18 +4115,8 @@ One patch against the published scirs2-signal 0.6.6, copied in `crates/scirs2-si
 
 ## Questions for the owner
 
-Two are open, 27 and 29. Questions 1 to 16 were answered on 2026-12-24, 17 to 26 on 2026-12-25 and 28 on 2026-12-26; the answers are
-in "Decisions recorded" below.
-
-27. **Do infinite values count as extreme numbers?** (part 124) By the answer to question 10, a fault that shows only with
-    numbers beyond 1e150 is medium at most. Two findings graded high need an infinite value: 089 (statrs `ranks` gives repeated
-    infinities different ranks) and 079 (statrs `Dirac` at -inf never returns a quantile).
-    - (a) **No, the rule is about sizes: both stay high.** Infinities turn up in ordinary work, such as the logarithm of 0 or a missing
-      limit, and a rank is well defined for them. Cost: `rankdata` keeps 13.5 points for a fault that finite data never show.
-    - (b) **Yes, infinity is beyond 1e150: both become medium.** One plain limit, no exception. `rankdata` goes from 13.5 to 9.0 and the
-      total from 906.6 to 902.1. Cost: wrong ranks without a warning count as much as an error message.
-
-    Suggestion: (a). Both findings keep their grade until the answer.
+One is open, 29. Questions 1 to 16 were answered on 2026-12-24, 17 to 26 on 2026-12-25, 28 on 2026-12-26 and 27 on 2026-12-28; the
+answers are in "Decisions recorded" below.
 
 29. **What do the kernels of scirs2-signal's `cohens_class` and `choi_williams` mean?** (part 150, finding 332) Both are wrong whatever
     the answer: a kernel of 1 must give the Wigner-Ville distribution, and doesn't. But a fix must pass numbers (xi, tau) to the kernel, and the documentation only says "both in sample units", which doesn't fit the frequency xi.
@@ -4322,6 +4312,11 @@ the work goes on without waiting (owner, 2026-12-23). The next number is 30.
   its support a density has the value of its formula, the limit from inside. A 0 there is wrong where the formula gives another number or infinity: `Chi::pdf(0)`
   of statrs with one degree of freedom (0.798) and `FisherSnedecor::pdf(0)` with up to two in the numerator (infinity, or 1 for two). The reasons: SciPy and statrs's own `Gamma` do so, and a plot
   or a likelihood needs the limit. The cost: the held patch corrects a value that statrs's own `Chi` tests expect. Applied in part 127 (finding 289, `docs/conventions.md`).
+- **Question 27 answered** (owner, 2026-12-28: "Keep both high"): option (a), infinite values don't count as extreme numbers. The rule of question 10
+  (a fault that shows only with numbers beyond 1e150 is medium at most) is about sizes, and infinity isn't one: it turns up in ordinary work, such as the
+  logarithm of 0 or a missing limit, and a rank is well defined for it. So findings 079 (statrs `Dirac` at -inf never returns a quantile) and 089 (statrs `ranks`
+  gives repeated infinities different ranks) stay high. The cost: `rankdata` keeps its 13.5 points for a fault that finite data never show. Rejected: (b), infinity
+  counts as beyond 1e150, both become medium and `rankdata` goes to 9.0. No score changes; the gap total stays 906.6. Written into the rule in part 153 (`findings/README.md`, "Severity").
 
 ## Known problems / notes
 
