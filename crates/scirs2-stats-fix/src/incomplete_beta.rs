@@ -114,6 +114,18 @@ pub(crate) fn density(a: f64, b: f64, x: f64, y: f64) -> f64 {
     near * (far / standard_density(c, c)) * c * (1.0 + z.correction)
 }
 
+/// The density of the logarithm of the odds, `x^a y^b / B(a, b)`, for `a, b > 0` and `0 < x < 1`, `y = 1 - x`.
+#[rustfmt::skip]
+pub(crate) fn density_by_odds(a: f64, b: f64, x: f64, y: f64) -> f64 {
+    let (value, ln) = power_terms(a, b, x, y);
+    // The product underflows before the density does.
+    if value.is_normal() {
+        value
+    } else {
+        ln.exp()
+    }
+}
+
 /// `t - ln(1 + t)` for `t >= 0`.
 #[rustfmt::skip]
 fn log_deficit(t: f64) -> f64 {
@@ -287,6 +299,10 @@ pub(crate) fn tails(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
             tails(a, b / LIFT, x * LIFT, y)
         };
     }
+    if y <= SMALL {
+        let (upper, lower) = tails(b, a, y, x);
+        return (lower, upper);
+    }
     let (terms, _) = power_terms(a, b, x, y);
     let below = below_mean(a, b, x, y);
     if below >= 0.0 {
@@ -298,21 +314,23 @@ pub(crate) fn tails(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
     }
 }
 
-/// A quantile `x` with `y = 1 - x`.
+/// A quantile `x` with `y = 1 - x` and `ln(x / y)`, which has digits where `x` or `y` underflows.
 #[derive(Clone, Copy)]
 #[rustfmt::skip]
 pub(crate) struct Quantile {
     pub(crate) x: f64,
     pub(crate) y: f64,
+    pub(crate) log_odds: f64,
 }
 
 #[rustfmt::skip]
 impl Quantile {
     /// The same point seen from the other end.
-    fn mirrored(self) -> Self {
+    pub(crate) fn mirrored(self) -> Self {
         Quantile {
             x: self.y,
             y: self.x,
+            log_odds: -self.log_odds,
         }
     }
 
@@ -325,6 +343,26 @@ impl Quantile {
         Quantile {
             x: x / (x + y),
             y: y / (x + y),
+            log_odds: self.log_odds + step,
+        }
+    }
+
+    /// `factor * x / y`, also where `x` or `y` has no digits.
+    pub(crate) fn odds_times(self, factor: f64) -> f64 {
+        let odds = factor * (self.x / self.y);
+        if self.x >= SMALL && self.y >= SMALL && odds.is_normal() {
+            odds
+        } else {
+            (self.log_odds + factor.ln()).exp()
+        }
+    }
+
+    /// The square root of `x / y`, likewise; the quotient itself can overflow.
+    pub(crate) fn root_of_odds(self) -> f64 {
+        if self.x >= SMALL && self.y >= SMALL {
+            (self.x / self.y).sqrt()
+        } else {
+            (self.log_odds / 2.0).exp()
         }
     }
 
@@ -333,6 +371,7 @@ impl Quantile {
         Quantile {
             x: 1.0 / (1.0 + (-log_odds).exp()),
             y: 1.0 / (1.0 + log_odds.exp()),
+            log_odds,
         }
     }
 }
@@ -357,6 +396,7 @@ fn tiny_quantile(a: f64, b: f64, ln_p: f64) -> Option<Quantile> {
     (ln_x <= -700.0 && ln_x + a.max(b).ln() <= -40.0).then(|| Quantile {
         x: ln_x.exp(),
         y: 1.0,
+        log_odds: ln_x,
     })
 }
 

@@ -31,6 +31,11 @@ where
         ));
     }
 
+    // A value that is no number has no place in the order.
+    if x.iter().any(|v| v.is_nan()) {
+        return Ok(F::nan());
+    }
+
     let mut sorted: Vec<F> = x.iter().cloned().collect();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
 

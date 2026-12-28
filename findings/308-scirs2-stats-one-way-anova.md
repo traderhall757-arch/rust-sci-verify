@@ -74,4 +74,5 @@ Off-grid (scratch scan, seed 12905): 500 tests each of ordinary groups, of sizes
   [188](188-scirs2-stats-ttest-tail.md), [189](189-scirs2-stats-ttest-size.md) and [191](191-scirs2-stats-ttest-offset.md).
 - Checklist step 2: `_mp_f_oneway` in `reference/rsv_reference/functions.py` and the dataset `f_oneway`, with its tests.
 - List `ANOVA` in `crates/check-scirs2-stats/src/expected.rs`: 20 points with p below 5e-6. The dataset's offset of 100 is too small for the loss of digits of (2).
+- What stays (part 130): F itself is infinite where it exceeds 1.8e308, for groups 1e154 spreads apart, and p is then 0. The sums of squares are infinite only where their true values are above 1.8e308; F is right there.
 - Nothing was sent to the crate's authors.

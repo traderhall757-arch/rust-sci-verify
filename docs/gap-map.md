@@ -2814,3 +2814,19 @@ The second pull request of part 130 fixed the summaries and density estimates in
 
 - **Effect on the scores:** none; the total stays 906.6. With a release of scirs2-stats that has the patch, the row `scipy.stats.iqr` (9.0) would go to gap 0.
 - **What to use** until then: `iqr` instead of `iqr_simd`, with "linear", "lower" or "higher"; `kde::KernelDensityEstimate` and `kde::KDE2D` instead of `KernelDensityEstimator`, with a bandwidth above 0 of your own.
+
+## Part 130: the F distribution, more tests and the correlations with other names in scirs2-stats
+
+The third pull request of part 130 followed the leads of part 129 in the held patch. Five datasets are new.
+
+| Dataset | SciPy's name | scirs2-stats 0.6.6 is wrong at | SciPy fails at |
+|---|---|---|---|
+| `f_pdf`, `f_cdf`, `f_sf`, `f_ppf` | `f.pdf`, `f.cdf`, `f.sf`, `f.ppf` | `F` 514 of 2,155, 211 and 222 of 1,999, 1,509 of 1,620 (311) | 508, 6, 11 and 101 |
+| `t_ppf`, `t_isf` | `t.ppf`, `t.isf` | `StudentT` 219 of 513 and 246 of 475 (312) | 36 and 65 |
+| `kruskal`, `friedmanchisquare`, `normaltest`, `logrank` (new) | `kruskal`, `friedmanchisquare`, `normaltest`, `logrank` | `kruskal_wallis_h` 10 of 37 (316), `friedman` 6 and `friedman_test` 15 of 31 (316), `dagostino_k2` 26 of 28 (315), the two log-rank tests 32 and 26 of 32 (313) | 0, 0, 2 and 0 |
+| `ks_2samp`, two-sided | `ks_2samp`, `mode="asymp"` | `ks_2samp` 90 and `nonparametric::ks_2samp` 4 of 97 (318) | 3 |
+| `rank_tests_nan` (new) | `spearmanr`, `kendalltau`, `wilcoxon`, `mannwhitneyu`, `ks_2samp` | ten rank tests, all 18 points each (319) | 0 |
+| `pearsonr`, `pearsonr_offset`, coefficients only | `pearsonr` | ten functions, 306 points with `partial_corr` (320) | 0 and 24 |
+
+- **Effect on the scores:** none; the total stays 906.6. `f.sf`, `f.cdf`, `f.ppf` and `t.ppf` are rows that the statrs patch closes too. Which rows the whole scirs2-stats series would close is in `docs/status.md`, "The whole scirs2-stats series in sum".
+- **What to use** until then: `kruskal_wallis` instead of `kruskal_wallis_h`; `pearson_r` instead of its copies; `nonparametric::ks_2samp` instead of `ks_2samp`, without NaN; `KaplanMeier::log_rank_test` instead of `LogRankTest`, for p-values above 1e-10. Look for NaN before any rank test.
