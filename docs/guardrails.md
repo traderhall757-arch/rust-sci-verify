@@ -124,7 +124,15 @@ them; jobs in `ci.yml`):
    was cut off or cancelled, or if any mutant of the list has no result or two.
    It always runs, because GitHub counts a skipped required check as passed.
 
-@@MEASURED@@
+Measured on 2026-12-28 (part 153), from the first job to the verdict: 39 minutes
+instead of 5 hours 15 minutes for 1,234 mutants (part 130), and 13 instead of 70
+for 850 (part 129), with the same verdicts. A shard needs 3 to 5 minutes for the
+builds before its first mutant, so a small change gains little. The runner time in
+all is about a quarter more, which costs nothing, because the repository is public.
+
+A mutant whose tests take nearly the 20 s of the time limit can be caught on a fast
+machine and time out on a slow one, as in the single job. The remedy is a time limit
+in the test itself ("Hangs", above), not another run.
 
 At most 12 shards run at a time, because GitHub runs 20 jobs at a time and a pull
 request has seven other checks. The weekly run takes up to 15 of the 20 while it
@@ -150,11 +158,12 @@ splits the run (`scripts/weekly_mutants.py`, which explains each step):
    or was cut off, or any mutant of the list has no result or two, it fails
    and says that the run is incomplete and has no score.
 
-Measured on 2026-12-25 (part 149): 7,960 mutants in 25 shards, of which 7,079
-compile, 72 minutes from start to end, 676 minutes of runner time in all, and
-the longest shard 63 of the 120 minutes that it may take (sci-rs-fix; the same
-shard took 49 in the run before). The repository is public, so GitHub bills none
-of it.
+Measured on 2026-12-28: 19,989 mutants in 54 shards of up to 400, 4 hours 20
+minutes from start to end. Five shards of scirs2-stats-fix, whose mutants take up
+to 20 s each, were cut off at the 120 minutes that a shard may take, so that run
+has no score. Since part 153 a shard has at most 200 mutants. (On 2026-12-25 it
+was 7,960 mutants in 25 shards and 72 minutes.) The repository is public, so
+GitHub bills none of it.
 
 To run it by hand, on any branch: Actions tab, "Weekly verification", "Run
 workflow", with "Only the mutation run on all code" ticked.
