@@ -2789,3 +2789,16 @@ The second half of part 129 fixed the hypothesis tests in the same way. One data
   would be right too, are rows that the statrs patch closes. `wilcoxon` (12.0) and `studentized_range.sf` (9.0) stay: scirs2-stats has no exact signed-rank test and no public function for the studentized range.
 - **What to use** until then: for a chi-square p-value `scirs2_core::numeric::gammainc::chi2_sf` on the test's statistic. For `one_way_anova` the crate's F distribution (`F::sf`) on its F, for values near 0. Not `tukey_hsd`, `mann_whitney` or, with ties, `wilcoxon`;
   `mann_whitney_u` and `wilcoxon_signed_rank` without the correction are right for ordinary numbers.
+
+## Part 130: distributions of scirs2-stats
+
+Part 130 (Milestone 14) fixed the distributions of scirs2-stats 0.6.6 in the held patch. No dataset is new; three functions were checked for the first time on datasets that exist.
+
+| Dataset | SciPy's name | scirs2-stats 0.6.6 is wrong at | SciPy fails at |
+|---|---|---|---|
+| `beta_cdf` | `beta.cdf` | `Beta::cdf` 153 of 1,895 (310) | 1 |
+| `beta_sf` | `beta.sf` | `Beta::sf` 224 of 1,895 (310) | 1 |
+| `betaincinv` | `beta.ppf`, `betaincinv` | `Beta::ppf` 1,287 of 1,620 (201) | 105 |
+
+- **Effect on the scores:** none; the total stays 906.6.
+- **What to use** until then: `Gamma::ppf` and `isf` of scirs2-stats with half the degrees of freedom, times two, for chi-square quantiles; `1 - Beta::cdf` instead of `Beta::sf` for small x.

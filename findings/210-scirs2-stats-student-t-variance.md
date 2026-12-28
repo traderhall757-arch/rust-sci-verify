@@ -35,6 +35,11 @@ df = inf: var = NaN, std = NaN
 
 With infinitely many degrees of freedom Student's t is the normal distribution, with variance scale^2.
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fourth scirs2-stats patch](../fixes/scirs2-stats/0004-Fix-the-beta-chi-square-and-Student-s-t-densities-ta.patch), held, not submitted (rule 8). `var` is the square of the scale for infinitely many
+degrees of freedom. `cdf` and `sf`, which gave 0.5 there, and `pdf` take them as the normal distribution too. Fixed in full: checked as `scirs2_stats_fix::distributions::student_t::StudentT, mean and var` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 104 points of `t_moment` pass (3 failed).
+
 ## Notes
 
 - Root cause: `src/distributions/student_t.rs:352` computes df / (df - 2), which is inf / inf. statrs treats infinity apart and is right there.
@@ -42,4 +47,4 @@ With infinitely many degrees of freedom Student's t is the normal distribution, 
 - On `t_moment` 3 of the 104 points of order 1 and 2 fail (`T_VARIANCE` in `crates/check-scirs2-stats/src/expected.rs`), the second moments at df = inf. The mean is right there.
 - Off-grid: the formula gives inf / inf for every scale; a scan has nothing to add. Finite df up to the largest double cannot give NaN, since df - 2 is then finite and positive.
 - Gap-map row `scipy.stats.t.moment`, where statrs is the matched crate.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

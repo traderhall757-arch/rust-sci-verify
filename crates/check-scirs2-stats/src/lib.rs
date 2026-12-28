@@ -11,6 +11,8 @@ mod fix;
 #[cfg(test)]
 mod fix_correlation;
 #[cfg(test)]
+mod fix_distributions;
+#[cfg(test)]
 mod fix_hypothesis;
 #[cfg(test)]
 mod hypothesis;
