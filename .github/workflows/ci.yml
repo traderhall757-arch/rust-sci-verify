@@ -57,7 +57,7 @@ jobs:
     if: needs.mutants-plan.outputs.shards != '[]'
     name: mutants ${{ matrix.shard }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 1
     env:
       RUSTFLAGS: "" # cargo-mutants sets its own (cap_lints), and the weekly run's cache is for those
     strategy:
