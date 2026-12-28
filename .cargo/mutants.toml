@@ -20,6 +20,8 @@ test_workspace = true
 cap_lints = true
 
 exclude_re = [
+  # reason: test, fits nothing.
+  'no such mutant anywhere',
   # puruspe-fix is a verbatim copy of upstream code. FPMIN only feeds the
   # Lentz guards below, so a smaller FPMIN matters only if a guard fires.
   # reason: equivalent, no input makes a guard fire (next entry).
