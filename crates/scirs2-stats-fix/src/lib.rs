@@ -25,6 +25,11 @@
 //!    `incomplete_gamma`; [`distributions::student_t`] has a new density and the normal distribution as its
 //!    limit; [`distributions::multivariate::normal`] keeps the logarithm of the determinant; the default
 //!    quantiles in [`traits`] search down to neighbouring numbers.
+//! 5. The summaries and the density estimates (findings 121, 179, 206 to 208, 222, 223, 239 and 240). [`skew`],
+//!    [`kurtosis`] and [`normalize_inplace`] take the sums of `centered`; [`iqr`], [`iqr_simd`] and
+//!    [`quantile_simd`] share one selection and one table of interpolation methods, and a range is formed
+//!    from differences; [`kde`] has no density without a bandwidth, and [`mixture_models::kde`] divides by the
+//!    integral of its kernel in every dimension.
 //!
 //! The module paths follow scirs2-stats's, and each file here has the path of the
 //! upstream file its items come from. The error and result types and `Window` are scirs2-stats's own.
@@ -41,7 +46,8 @@
 //! chapter 4 (the variance with ties); Lehmann, Nonparametrics, 1975, and Cureton, J. Amer. Statist.
 //! Assoc. 62 (1967) 1068-1069 (the variances of the rank sums); the definition of the studentized range; DLMF
 //! 8.17.22 (the continued fraction of the incomplete beta function), 8.7.1 and 8.9.2 (the incomplete
-//! gamma function); Takahasi and Mori, Publ. RIMS 9 (1974) 721-741 (the double-exponential change of variables).
+//! gamma function); Takahasi and Mori, Publ. RIMS 9 (1974) 721-741 (the double-exponential change of variables);
+//! DLMF 5.19.4 (the volume of a ball).
 //!
 //! **Verified accuracy** (`reports/scirs2-stats-fix-0.1.0.md`, every point of every dataset
 //! right). The errors relative to max(|value|, scale), with the scale of the dataset's header, are at most
@@ -63,7 +69,11 @@
 //! - 4.0e-14 for the quantiles on `gamma_ppf`, `gamma_isf` and `chi2_isf`, 1.3e-13 on `betaincinv` and 8.1e-15 on
 //!   `beta_isf`; 7.4e-16 for the default quantiles on `rv_continuous_ppf`;
 //! - 1.9e-15 for `MultivariateNormal` on `multivariate_normal_logpdf` and 9.7e-12 on
-//!   `multivariate_normal_logpdf_near`.
+//!   `multivariate_normal_logpdf_near`;
+//! - 6.9e-16 for the quartiles on `iqr` and `iqr_offset`, 5.1e-15 for `skew` on `skew` and `skew_offset`, 3.5e-16 for
+//!   `kurtosis` on `kurtosis` and `kurtosis_offset`, 2.6e-16 for `normalize_inplace` on `zscore` and `zscore_offset`;
+//! - 8.9e-15 for the density estimates on `gaussian_kde`, `gaussian_kde_offset`, `gaussian_kde_2d`,
+//!   `kernel_density` and `bandwidth_rules`.
 //!
 //! Off the grid: the section "Fix" of each finding. Student's t is within 1.9e-13 for up to 1e9
 //! degrees of freedom and tails down to 1e-290. Speed: `linregress` and the p-value of
@@ -72,7 +82,8 @@
 //! tests take 0.7 to 3 times as long as in the release, but for `tukey_hsd`: about 0.1 ms for each pair
 //! of groups. The densities take up to 5 times as long (at most 0.3 microseconds), the tails of the beta distribution 2 to
 //! 6 times and its quantiles 0.3 to 0.7 times; a quantile of the chi-square distribution takes 1 to 4 microseconds
-//! instead of 0.07.
+//! instead of 0.07. `skew` and `kurtosis` take 5 to 6 times as long (2.9 microseconds for 100 values),
+//! `normalize_inplace` 2 to 3 times, the quantiles 0.3 to 1.1 times and the densities 0.5 to 1.5 times.
 //!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
@@ -88,6 +99,9 @@
 mod centered;
 pub mod contingency;
 pub mod correlation;
+mod descriptive;
+mod dispersion;
+mod dispersion_simd;
 /// The distributions of scirs2-stats.
 pub mod distributions {
     pub mod beta;
@@ -101,7 +115,11 @@ pub mod distributions {
 }
 mod incomplete_beta;
 mod incomplete_gamma;
+pub mod kde;
+mod memory_efficient;
+pub mod mixture_models;
 pub mod nonparametric;
+mod quantile_simd;
 /// The regressions of scirs2-stats.
 pub mod regression {
     pub mod linear;
@@ -109,6 +127,12 @@ pub mod regression {
 pub mod spectral_density;
 pub mod tests;
 pub mod traits;
+
+pub use descriptive::{kurtosis, skew};
+pub use dispersion::iqr;
+pub use dispersion_simd::iqr_simd;
+pub use memory_efficient::normalize_inplace;
+pub use quantile_simd::{quantile_simd, quickselect_simd};
 
 // The paths by which the copies name what the patches leave as it is.
 use scirs2_stats::{error, error_standardization};

@@ -17,6 +17,8 @@ mod fix_distributions;
 #[cfg(test)]
 mod fix_hypothesis;
 #[cfg(test)]
+mod fix_summaries;
+#[cfg(test)]
 mod hypothesis;
 #[cfg(test)]
 mod verify;

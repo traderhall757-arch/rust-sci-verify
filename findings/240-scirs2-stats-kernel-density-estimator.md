@@ -65,6 +65,16 @@ s 1e160: 0.0
 
 The first two rows are (2 pi)^(-d / 2), the height of the normal density in d dimensions. On `gaussian_kde_2d` SciPy agrees with mpmath at all 13 points, within 1.7e-15.
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fifth scirs2-stats patch](../fixes/scirs2-stats/0005-Fix-the-skewness-kurtosis-quartiles-standard-scores-.patch), held, not submitted (rule 8). `kernel_density_estimation` uses the bandwidth it is given. The estimator divides by
+the integral of the kernel over the space of the data (DLMF 5.19.4 for the ball; by parts for the cosine), works with the logarithm of that constant, and measures distances in bandwidths. A bandwidth that is not positive is an error. Fixed in full: checked as `scirs2_stats_fix::mixture_models::kde` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 30 points of `gaussian_kde` (6 failed, and 30 for the one call), all 18
+of `gaussian_kde_offset` (18 for the one call), the 11 of `gaussian_kde_2d` (11 failed) and all 155 of `kernel_density` (78 failed) pass, worst 8.9e-15 (tolerance 1e-13).
+
+Off-grid (scratch scan, seed 13041): 478 densities in two to five dimensions with all five kernels: the release is wrong at 322, the fix at none.
+
+Left as it is: Scott's and Silverman's factors are not multiplied by the spread of the data, and `KernelDensityEstimator::new(kernel, h, KDEConfig::default())` replaces h by Scott's factor, because the default configuration asks for that rule.
+
 ## Notes
 
 - Root causes: (1) `src/mixture_models/kde.rs:240` builds the estimator with `KDEConfig::default()`, whose method is Scott's rule, and `fit` (line 94) then overwrites the bandwidth given. `KernelDensityEstimator::new(kernel, h, KDEConfig::default())` does the same. (2) The Gaussian kernel (line 181) has the factor (2 pi)^(-1/2) for
@@ -74,6 +84,7 @@ The first two rows are (2 pi)^(-d / 2), the height of the normal density in d di
   `gaussian_kde` (4 extreme sizes, 2 long samples as in finding 239), none of `gaussian_kde_offset` and all 11 of `gaussian_kde_2d` that have one bandwidth for both directions; `kernel_density_estimation` fails all 30 and all 18. Lists `KDE_ANY_*` and `KDE_CALL*` in `crates/check-scirs2-stats/src/expected.rs`.
 - Off-grid (scratch scans, not committed, rule 6; numpy `default_rng(10906)`, 80 normal samples of 2 to 39 values at 4 places in each number of dimensions): the estimator is right at all 320 places in 1-D; in 2-D and 3-D wrong at all, the ratio 2.50663 and 6.28319 every time; `kernel_density_estimation`
   wrong at all 960. Seed 10908: with values of about 1e-156 69 of 80 wrong, from 1e-160 down and 1e155 up all; none from 1e-153 to 1e153.
+- Part 130: the other four kernels (Epanechnikov, uniform, triangular, cosine) have the constant of one dimension too. New dataset `kernel_density`, 155 points in 1, 2, 3 and 5 dimensions with all five kernels: the estimator is right at all in one dimension and wrong at all 78 with a density above 0 in more; list `KERNEL_DENSITY`. The route is `_mp_kernel_density` in `reference/rsv_reference/functions.py`, tested in `reference/tests/test_functions.py`.
 - **Use instead:** `kde::KernelDensityEstimate` in one dimension and `kde::KDE2D` in two, in the same crate (finding 239 for what to watch).
 - Gap-map row `scipy.stats.gaussian_kde`, where the crate is a partial match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

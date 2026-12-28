@@ -37,6 +37,11 @@ midpoint: NaN inf
 
 By hand: (1.5 + 1.7) / 2 - (1 + 1.2) / 2 = 0.5 and (1.5 + 1.7) / 2 - (0.1 + 0.2) / 2 = 1.45. The second route is the plain double evaluation of the dataset's tests.
 
+## Fix
+
+Milestone 14, part 130 (2026-12-27): [the fifth scirs2-stats patch](../fixes/scirs2-stats/0005-Fix-the-skewness-kurtosis-quartiles-standard-scores-.patch), held, not submitted (rule 8). The midpoint is the interpolation with the weight 1/2, which does not
+overflow. Fixed in full: checked as `scirs2_stats_fix::iqr` and `iqr_simd` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), the point of `iqr` that failed in each passes.
+
 ## Notes
 
 - Root cause: `src/dispersion.rs:395` and `src/quantile_simd.rs:212` compute (a + b) / 2, whose sum overflows; a + (b - a) / 2 does not here. Two infinite quartiles give inf - inf = NaN.
@@ -46,4 +51,4 @@ By hand: (1.5 + 1.7) / 2 - (1 + 1.2) / 2 = 0.5 and (1.5 + 1.7) / 2 - (0.1 + 0.2)
 - On `iqr` 1 point fails in each function (`IQR_MIDPOINT` in `crates/check-scirs2-stats/src/expected.rs`), and in SciPy. At the points whose true range is above the largest double (tagged overflow) NaN and infinity are accepted.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's exact route): seed 10104, 300 samples of 2 to 30 values uniform in (0.3, 1.79) 1e308: `iqr` with "midpoint" gives infinity at 238 and NaN at 55; "linear" is right at all 300.
 - Gap-map row `scipy.stats.iqr`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

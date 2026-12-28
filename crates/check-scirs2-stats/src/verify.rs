@@ -6,7 +6,9 @@ use scirs2_stats::contingency::chi2_contingency;
 use scirs2_stats::distributions::multivariate::normal::MultivariateNormal;
 use scirs2_stats::distributions::{Beta, ChiSquare, Gamma, Normal, StudentT};
 use scirs2_stats::error::StatsResult;
-use scirs2_stats::kde::{KDE2D, Kernel, KernelDensityEstimate};
+use scirs2_stats::kde::{
+    KDE2D, Kernel, KernelDensityEstimate, scott_bandwidth, silverman_bandwidth,
+};
 use scirs2_stats::spectral_density::{Window, periodogram};
 use scirs2_stats::tests::anova::{one_way_anova, tukey_hsd};
 use scirs2_stats::tests::ttest::{ttest_1samp, ttest_ind, ttest_rel};
@@ -333,8 +335,40 @@ pub(crate) fn as_given() -> KDEConfig {
     }
 }
 
+/// The density at the point's place in any number of dimensions, for the point's kernel.
+pub(crate) fn places_in_space(
+    p: &Point,
+    f: impl Fn(KernelType, &Array2<f64>, f64, &Array2<f64>) -> StatsResult<Array1<f64>>,
+) -> Outcome {
+    // Small whole numbers (the generator's grid).
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let [dim, code] = ["dim", "kernel"].map(|k| p.scalar(k) as usize);
+    let kernel = [
+        KernelType::Gaussian,
+        KernelType::Epanechnikov,
+        KernelType::Uniform,
+        KernelType::Triangular,
+        KernelType::Cosine,
+    ][code]
+        .clone();
+    let [data, place] = ["x", "q"].map(|k| {
+        let v = p.inputs[k].clone();
+        Array2::from_shape_vec((v.len() / dim, dim), v).expect("points")
+    });
+    densities(f(kernel, &data, p.scalar("h"), &place))
+}
+
 fn fixed_bandwidth(data: &Array2<f64>, h: f64, places: &Array2<f64>) -> StatsResult<Array1<f64>> {
-    let mut kde = KernelDensityEstimator::new(KernelType::Gaussian, h, as_given());
+    any_kernel(KernelType::Gaussian, data, h, places)
+}
+
+fn any_kernel(
+    kernel: KernelType,
+    data: &Array2<f64>,
+    h: f64,
+    places: &Array2<f64>,
+) -> StatsResult<Array1<f64>> {
+    let mut kde = KernelDensityEstimator::new(kernel, h, as_given());
     kde.fit(&data.view())?;
     kde.score_samples(&places.view())
 }
@@ -1273,6 +1307,21 @@ fn scirs2_stats_matches_reference() {
         .run(|p| {
             let d = Beta::new(p.scalar("a"), p.scalar("b"), 0.0, 1.0);
             scalar(d.and_then(|d| d.ppf(p.scalar("p"))))
+        }),
+        Check {
+            function: "scirs2_stats::KernelDensityEstimator (fixed bandwidth)",
+            dataset: "kernel_density",
+            expected: &[Expected { finding: "240-scirs2-stats-kernel-density-estimator", points: expected::KERNEL_DENSITY }],
+        }
+        .run(|p| places_in_space(p, any_kernel)),
+        Check {
+            function: "scirs2_stats::kde::silverman_bandwidth, scott_bandwidth",
+            dataset: "bandwidth_rules",
+            expected: &[Expected { finding: "239-scirs2-stats-kde-bandwidth-zero", points: expected::BANDWIDTH_RULES }],
+        }
+        .run(|p| {
+            let x = &p.inputs["x"];
+            Outcome::Value(vec![vec![silverman_bandwidth(x)], vec![scott_bandwidth(x)]])
         }),
     ];
     finish("scirs2-stats", &results);

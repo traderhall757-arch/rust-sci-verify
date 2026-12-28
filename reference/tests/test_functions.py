@@ -13455,6 +13455,115 @@ def test_part_109_scipy_columns_are_as_the_tolerance_reasons_say():
         assert name.startswith("linear") or worst > 0
 
 
+# --- radial kernels and rules for the bandwidth (part 130) --------------------------
+
+
+def test_kernel_density_has_mass_one_and_the_closed_forms():
+    pi = mpmath.pi
+    # One value at 0: over the shells around it the density adds up to 1.
+    with mpmath.workdps(20):
+        shells = ((1, 2), (2, 2 * pi), (3, 4 * pi), (5, 8 * pi**2 / 3))
+        for kernel, (d, shell) in itertools.product(range(5), shells):
+            origin, rest = (0.0,) * d, (0,) * (d - 1)
+
+            # The function takes the places as doubles, which costs 1e-16.
+            def mass(r, kernel=kernel, d=d, shell=shell, origin=origin, rest=rest):
+                density = functions._mp_kernel_density(origin, d, 2.0, kernel, (r, *rest))
+                return shell * r ** (d - 1) * density
+
+            nodes = [0, 1, 2] if kernel else [0, 2, 6, 12, 24]
+            assert close(mpmath.quad(mass, nodes, maxdegree=4), 1, 13), (kernel, d)
+    with mpmath.workdps(40):
+        # The mean of the cosine over a line, a disc and a ball, by parts.
+        for d, mean in ((1, 2 / pi), (2, 4 / pi - 8 / pi**2), (3, 6 / pi - 48 / pi**3)):
+            assert close(functions._mp_kernel_mean("cosine", mpmath.mpf(d)), mean)
+        # Products of normal densities.
+        for x, dim, h, kernel, q in functions._kernel_density_grid():
+            if kernel == 0:
+                d = int(dim)
+                places = [mp(*x[i : i + d]) for i in range(0, len(x), d)]
+                terms = [
+                    mpmath.fprod(mpmath.npdf(a, b, h) for a, b in zip(mp(*q), place, strict=True))
+                    for place in places
+                ]
+                got = functions._mp_kernel_density(x, dim, h, kernel, q)
+                assert close(got, mpmath.fsum(terms) / len(places))
+
+
+def test_kernel_density_tolerance_covers_a_double_evaluation():
+    means = {
+        1.0: 2 / math.pi,
+        2.0: 4 / math.pi - 8 / math.pi**2,
+        3.0: 6 / math.pi - 48 / math.pi**3,
+    }
+    worst, edges = 0.0, 0
+    for p in _dataset("kernel_density")[1]:
+        x, q = p["in"]["x"], p["in"]["q"]
+        dim, h, kernel = (p["in"][k][0] for k in ("dim", "h", "kernel"))
+        d = int(dim)
+        u = [math.dist(x[i : i + d], q) / h for i in range(0, len(x), d)]
+        edges += 1.0 in u
+        if kernel == 0:
+            norm = (h * math.sqrt(2 * math.pi)) ** d
+            got = math.fsum(math.exp(-v * v / 2) for v in u) / (len(u) * norm)
+        else:
+            profile, mean = {
+                1: (lambda v: 1 - v * v, 2 / (d + 2)),
+                2: (lambda v: 1.0, 1.0),
+                3: (lambda v: 1 - v, 1 / (d + 1)),
+                4: (lambda v: math.cos(math.pi / 2 * v), means.get(dim, 0.0)),
+            }[int(kernel)]
+            if mean == 0:
+                continue
+            ball = math.pi ** (d / 2) / math.gamma(d / 2 + 1) * mean
+            got = math.fsum(profile(v) for v in u if v <= 1) / (len(u) * ball * h**d)
+        worst = max(worst, _relative_error(got, p["mpmath"]["y"][0]))
+    assert worst < 2e-15
+    assert edges == 15
+
+
+def test_bandwidth_rules_match_the_definitions():
+    rules = functions._mp_bandwidth_rules
+    with mpmath.workdps(40):
+        # 0, 1, .., 4: s^2 = 5/2 and an IQR of 2; s is the larger one.
+        root = mpmath.mpf(5) ** mpmath.mpf("-0.2")
+        got = rules(tuple(float(i) for i in range(5)))
+        assert close(got[0], mpmath.mpf("0.9") * 2 / mpmath.mpf("1.34") * root)
+        assert close(got[1], mpmath.mpf("1.059") * mpmath.sqrt(mpmath.mpf("2.5")) * root)
+        # Two values: s = 1 / sqrt(2) and an IQR of 1/2, which is the smaller one.
+        got = rules((3.0, 4.0))
+        assert close(
+            got[0], mpmath.mpf("0.9") / mpmath.mpf("2.68") * mpmath.mpf(2) ** mpmath.mpf("-0.2")
+        )
+        assert rules((5.0,) * 6) == (0, 0)
+        # Between 1 and 1 the IQR is 0.
+        got = rules((0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 3.0))
+        assert close(got[0] / got[1], mpmath.mpf("0.9") / mpmath.mpf("1.059"))
+
+
+def test_bandwidth_rules_tolerance_covers_a_careful_double_evaluation():
+    worst = 0.0
+    for p in _dataset("bandwidth_rules")[1]:
+        x, want = sorted(p["in"]["x"]), p["mpmath"]
+        n = len(x)
+        size = math.frexp(x[-1] - x[0])[1]
+        y = [math.ldexp(v - x[0], -size) for v in x]
+        mean = math.fsum(y) / n
+        sigma = math.sqrt(math.fsum((v - mean) ** 2 for v in y) / (n - 1))
+        middle = np.quantile(y, 0.75) - np.quantile(y, 0.25)
+        spread = min(sigma, middle / 1.34) if middle > 0 else sigma
+        for got, r in ((0.9 * spread, want["silverman"]), (1.059 * sigma, want["scott"])):
+            got = math.ldexp(got * n**-0.2, size)
+            worst = max(worst, _relative_error(got, r[0]) if r[0] else abs(got))
+    assert worst < 2e-15
+
+
+def test_part_130_scipy_columns_are_as_the_tolerance_reasons_say():
+    for name, count, bound in (("kernel_density", 0, 7e-16), ("bandwidth_rules", 9, 3e-16)):
+        failing, worst = _scipy_failures(name)
+        assert (len(failing), worst < bound) == (count, True), name
+
+
 # --- integrals of a function of one or two variables (part 104) --------------------
 
 
