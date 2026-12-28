@@ -19,7 +19,7 @@
 //! within 5e-16 of mpmath on the dataset `hann`, relative to the scale of its header.
 //! Off the grid: finding 129, "Fix".
 //!
-//! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`.
+//! The copies keep the upstream formatting and idioms, hence the `rustfmt::skip`.
 
 use num_traits::{Float, FloatConst};
 
