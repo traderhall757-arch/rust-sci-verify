@@ -138,6 +138,35 @@ fn root_music_drops_phases_that_no_direction_has() {
     assert!(distance(&at(1.01 * limit).1, &[(1.0f64 / 1.01).asin()]) < 1e-14);
 }
 
+/// Of every pair z, 1 / conj(z), which have the same angle, the root inside the unit circle is returned.
+#[test]
+fn root_music_returns_the_roots_inside_the_circle() {
+    let m = 5;
+    for seed in 1..=30 {
+        // The sum of x x^H over 8 snapshots of a wave and noise.
+        let numbers = uneven(seed, 2 * 8 * m);
+        let mut r = vec![vec![ZERO; m]; m];
+        for snapshot in numbers.chunks(2 * m) {
+            let x: Vec<Complex64> = (0..m)
+                .map(|p| {
+                    let noise = Complex64::new(snapshot[2 * p], snapshot[2 * p + 1]);
+                    Complex64::from_polar(1.0, -0.8 * small(p)) + noise * 0.5
+                })
+                .collect();
+            for (row, a) in r.iter_mut().zip(&x) {
+                for (value, b) in row.iter_mut().zip(&x) {
+                    *value += a * b.conj();
+                }
+            }
+        }
+        let found = RootMUSIC::new(m, 2, 0.5)
+            .and_then(|e| e.estimate_from_covariance(&r))
+            .expect("a result");
+        assert_eq!(found.roots.len(), 2);
+        assert!(found.roots.iter().all(|z| z.norm() < 1.0), "{found:?}");
+    }
+}
+
 #[test]
 fn filters_that_are_stable_are_not_changed() {
     let b = array![1.0, 2.0];
