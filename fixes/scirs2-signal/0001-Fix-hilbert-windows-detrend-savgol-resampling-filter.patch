@@ -1,4 +1,4 @@
-From 6b3da58d101c6c05284be0daa5c1c9f27e26b5d2 Mon Sep 17 00:00:00 2001
+From 83b64f7ae4e353067d77cacfb5c4bdd2ac0b9577 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 28 Dec 2026 13:39:22 +0000
 Subject: [PATCH] Fix hilbert, windows, detrend, savgol, resampling, filters
@@ -15,7 +15,8 @@ bins of `periodogram`, `welch` and `spectrogram`, in the position of the output 
 `parallel_savgol_filter`, in the Wiener filters and the envelope for every length that is not a
 power of two, in how much noise the Wiener filters and `spectral_subtraction` take out, in the
 frequencies of the Wigner-Ville distributions, in where `time_frequency::reassigned_spectrogram` moves
-the energy and in `bispectrum`, `bicoherence` and `skewness_spectrum`, and lost digits in `detrend` for long signals. No function
+the energy and in `bispectrum`, `bicoherence` and `skewness_spectrum`, in the directions of `RootMUSIC` and `TlsESPRIT`, in
+the Kaiser windows of the filter banks and in the synchrosqueezed transforms, and lost digits in `detrend` for long signals. No function
 signature changes; one function is added (`sinc_window`). The fixes are written from the
 definitions and papers named below; no code is copied from any library.
 
@@ -311,6 +312,50 @@ CoherenceWeighted panicked for every even segment length, the default among them
 estimates all spectra from the same segments with the same window. H2 divided by the
 conjugate of the right cross spectrum, which gave the phase the wrong sign.
 
+## Other root finders
+
+Six more functions had a root finder of their own; they call `filter::application::find_polynomial_roots` now.
+
+- `lti::TransferFunction::to_zpk` put the coefficients into the companion matrix in reverse, so every pole and zero
+  above degree 2 was wrong, and `is_stable` (also of `StateSpace`) called stable systems unstable.
+- `tf_analysis::pole_zero_analysis` and `root_locus`, the Pisarenko method and the stability margins of
+  `sysid_enhanced` used `scirs2_linalg::eig`, whose eigenvalues are right to 5 digits for some matrices and all 0 for
+  others (z^6 + z^3 + 0.5). `pole_zero_analysis` called 1/s stable; a pole must be to the left of the axis (inside
+  the unit circle) now, as for `is_stable`.
+- `IirStabilizer::stabilize_filter` returned [1] above degree 2, dropped imaginary parts and the leading coefficient,
+  and gave the coefficients lowest power first.
+- `parallel_minimum_phase` reversed filters of up to 63 coefficients, and returned the same made-up filter for all
+  longer ones of one length. It calls `minimum_phase`.
+- `arma_spectrum_enhanced` looked for the roots of 1 + a_1 z^-1 + ... without the 1 and with one coefficient too many. The
+  stability margin of an ARX model from `enhanced_system_identification` took a_1 for the leading coefficient.
+- `polynomial_from_roots` multiplies the roots in Leja's order (D. Calvetti and L. Reichel, Numer. Algorithms 33 (2003),
+  153-161), conjugate roots one after the other. In the order in which they are found, `minimum_phase` lost all digits
+  from about 64 coefficients on.
+
+## Root-MUSIC and TLS-ESPRIT
+
+`hermitian_eig_flat` dropped eigenvalues within 1e-8 of another, as those of the noise are, and put unit vectors in the
+place of their eigenvectors. It is Jacobi's method with complex rotations now, and `esprit` uses the same function.
+The unshifted QR iteration for the roots did not converge for roots of one modulus; Aberth's method (Math. Comp. 27
+(1973), 339-344) does. Of each pair z, 1 / conj(z) one root is taken, and the angle had the wrong sign: the unit test
+allowed for either. A root of 0 has no angle and gives no direction.
+
+## Kaiser windows of filter banks, and I0
+
+`CosineModulatedFilterBank` and `PerfectReconstructionFilterBank` had I0(sqrt(beta (1 - x^2))) in place of I0(beta sqrt(1 -
+x^2)). Their copies of I0, that of `dpss_approximation` and the two behind `batch_generate_windows` are polynomials with 7
+digits that overflow for beta above 709. All use `bessel_i0e` now.
+
+## Reassignment and synchrosqueezing
+
+`spectral::reassignment::reassigned_spectrogram`, `synchrosqueezed_stft` and `synchrosqueezing::stft_synchrosqueeze`
+divided the correction of the frequency by the transform's length, so nothing moved. The definition is that of
+`time_frequency::reassigned_spectrogram` above. The first also put the energy half a window late, which left the first
+frames empty. `stft_synchrosqueeze` keeps the two ends of the spectrum in place, where a rounding error dropped the
+bin. `synchrosqueezed_stft` added bins whose phases refer to the frame's start and alternate in sign, so that they
+cancelled; they refer to its centre now, and add up to the signal (G. Thakur and H.-T. Wu, SIAM J. Math. Anal. 43
+(2011), 2078-2095).
+
 ## Checks
 
 On reference points computed with mpmath (50 and 100 digits), 0.6.6 is wrong at 104
@@ -345,36 +390,795 @@ instantaneous frequencies and 1,000 of 1,000 Wigner-Ville distributions; the pat
 the response left out). On 463 further reference points of the Wiener filters, `spectral_subtraction`,
 `reassigned_spectrogram` and the third-order spectra 0.6.6 is wrong at 438 (and at 50 of
 the 110 Wiener filters above for the noise's scale alone),
-and at 2,482 of 2,583 random signals compared with mpmath; the patch at none. Regression tests are added for each function.
+and at 2,482 of 2,583 random signals compared with mpmath; the patch at none. Of the roots, windows and transforms of the last four sections it is wrong at 412 of 467 reference
+points and at 1,308 of 1,428 random inputs; the patch at none. Regression tests are added for each function.
 ---
- src/cqt.rs                               |  32 +-
- src/denoise_enhanced/algorithms.rs       |  75 +-
- src/denoise_enhanced/types.rs            |   2 +-
- src/detrend.rs                           | 110 ++-
- src/filter/application.rs                | 523 ++++++++++----
- src/filter/fir.rs                        | 102 ++-
- src/filter/iir/bessel.rs                 | 339 +++------
- src/filter/iir/butterworth.rs            |  93 +--
- src/filter/iir/chebyshev.rs              | 463 +++++--------
- src/filter/iir/mod.rs                    | 108 ++-
- src/filter/transform.rs                  | 153 +---
- src/higher_order.rs                      | 573 +++++++++------
- src/hilbert.rs                           |  47 +-
- src/parallel_filtering_v2.rs             | 163 ++---
- src/resampling/mod.rs                    | 151 ++--
- src/savgol.rs                            | 847 ++++++++---------------
- src/spectral/legacy.rs                   | 582 +++++++---------
- src/sysid/frequency_response.rs          |  98 +--
- src/time_frequency.rs                    | 226 ++++--
- src/wiener.rs                            | 445 ++++++++++--
- src/window/applications/filter_design.rs |  49 +-
- src/window/families/cosine.rs            |  55 +-
- src/window/families/exponential.rs       | 158 ++++-
- src/window/families/triangular.rs        |  54 +-
- src/window/kaiser.rs                     | 173 ++---
- src/window/mod.rs                        |  17 +-
- 26 files changed, 3113 insertions(+), 2525 deletions(-)
+ src/beamforming/esprit.rs                     | 166 +---
+ src/beamforming/music.rs                      | 481 +++++-----
+ src/cqt.rs                                    |  32 +-
+ src/denoise_enhanced/algorithms.rs            |  75 +-
+ src/denoise_enhanced/types.rs                 |   2 +-
+ src/detrend.rs                                | 110 ++-
+ src/filter/application.rs                     | 569 +++++++++---
+ src/filter/fir.rs                             | 102 ++-
+ src/filter/iir/bessel.rs                      | 339 +++----
+ src/filter/iir/butterworth.rs                 |  93 +-
+ src/filter/iir/chebyshev.rs                   | 463 ++++------
+ src/filter/iir/mod.rs                         | 108 ++-
+ src/filter/parallel/specialized.rs            | 127 +--
+ src/filter/transform.rs                       | 153 +---
+ src/filter_banks.rs                           | 142 ++-
+ src/higher_order.rs                           | 573 +++++++-----
+ src/hilbert.rs                                |  47 +-
+ src/lti/systems.rs                            | 333 +------
+ src/parallel_filtering_v2.rs                  | 163 ++--
+ src/parametric/arma_estimation.rs             | 173 +---
+ .../high_resolution.rs                        |  24 +-
+ src/resampling/mod.rs                         | 151 ++--
+ src/resampling/multirate.rs                   |  50 +-
+ src/savgol.rs                                 | 847 ++++++------------
+ src/spectral/legacy.rs                        | 582 ++++++------
+ src/spectral/reassignment.rs                  | 127 ++-
+ src/synchrosqueezing.rs                       |  70 +-
+ src/sysid/frequency_response.rs               |  98 +-
+ src/sysid_enhanced/legacy/functions_2.rs      |  67 +-
+ src/sysid_enhanced/statistics.rs              |  65 +-
+ src/tf_analysis.rs                            | 109 +--
+ src/time_frequency.rs                         | 226 ++++-
+ src/wiener.rs                                 | 445 +++++++--
+ src/window/applications/filter_design.rs      |  49 +-
+ src/window/families/cosine.rs                 |  55 +-
+ src/window/families/exponential.rs            | 161 +++-
+ src/window/families/specialized.rs            |  37 +-
+ src/window/families/triangular.rs             |  54 +-
+ src/window/kaiser.rs                          | 173 ++--
+ src/window/mod.rs                             |  17 +-
+ .../optimization/simd_implementation.rs       |  79 +-
+ 41 files changed, 3794 insertions(+), 3943 deletions(-)
 
+diff --git a/src/beamforming/esprit.rs b/src/beamforming/esprit.rs
+index 9bfe985..da63d7e 100644
+--- a/src/beamforming/esprit.rs
++++ b/src/beamforming/esprit.rs
+@@ -16,6 +16,7 @@
+ //! Pure Rust, no unwrap(), snake_case naming.
+ 
+ use crate::beamforming::array::estimate_covariance;
++use crate::beamforming::music::hermitian_eig_flat;
+ use crate::error::{SignalError, SignalResult};
+ use scirs2_core::numeric::Complex64;
+ use std::f64::consts::PI;
+@@ -540,171 +541,6 @@ fn complex_qr_thin(a: &[Complex64], d: usize) -> SignalResult<(Vec<Complex64>, V
+     Ok((q, r))
+ }
+ 
+-/// Hermitian eigendecomposition (same as in music.rs)
+-fn hermitian_eig_flat(
+-    matrix: &[Complex64],
+-    n: usize,
+-) -> SignalResult<(Vec<f64>, Vec<Vec<Complex64>>)> {
+-    if matrix.len() != n * n {
+-        return Err(SignalError::DimensionMismatch(format!(
+-            "Matrix length {} does not match n={} (expected {})",
+-            matrix.len(),
+-            n,
+-            n * n
+-        )));
+-    }
+-    if n == 0 {
+-        return Ok((Vec::new(), Vec::new()));
+-    }
+-
+-    let n2 = 2 * n;
+-    let mut real_mat = vec![0.0_f64; n2 * n2];
+-    for i in 0..n {
+-        for j in 0..n {
+-            let c = matrix[i * n + j];
+-            real_mat[i * n2 + j] = c.re;
+-            real_mat[i * n2 + (n + j)] = -c.im;
+-            real_mat[(n + i) * n2 + j] = c.im;
+-            real_mat[(n + i) * n2 + (n + j)] = c.re;
+-        }
+-    }
+-
+-    let (eigs_real, evecs_real) = jacobi_eig(&real_mat, n2)?;
+-
+-    let mut indexed: Vec<(f64, usize)> = eigs_real
+-        .iter()
+-        .cloned()
+-        .enumerate()
+-        .map(|(i, v)| (v, i))
+-        .collect();
+-    indexed.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+-
+-    let mut eigenvalues: Vec<f64> = Vec::with_capacity(n);
+-    let mut eigenvectors: Vec<Vec<Complex64>> = Vec::with_capacity(n);
+-    let mut used = 0;
+-    let mut i = 0;
+-    while used < n && i < indexed.len() {
+-        let (val, col_idx) = indexed[i];
+-        if used > 0 {
+-            let prev_val = eigenvalues[used - 1];
+-            if (val - prev_val).abs() < 1e-8 * (prev_val.abs() + 1.0) {
+-                i += 1;
+-                continue;
+-            }
+-        }
+-        eigenvalues.push(val);
+-        let real_ev = &evecs_real[col_idx];
+-        let cv: Vec<Complex64> = (0..n)
+-            .map(|k| Complex64::new(real_ev[k], real_ev[n + k]))
+-            .collect();
+-        let norm = cv.iter().map(|x| x.norm_sqr()).sum::<f64>().sqrt();
+-        let cv_norm = if norm > 1e-14 {
+-            cv.iter().map(|x| *x / norm).collect()
+-        } else {
+-            cv
+-        };
+-        eigenvectors.push(cv_norm);
+-        used += 1;
+-        i += 1;
+-    }
+-
+-    while eigenvalues.len() < n {
+-        eigenvalues.push(0.0);
+-        let mut zero_ev = vec![Complex64::new(0.0, 0.0); n];
+-        let idx = eigenvalues.len() - 1;
+-        if idx < n {
+-            zero_ev[idx] = Complex64::new(1.0, 0.0);
+-        }
+-        eigenvectors.push(zero_ev);
+-    }
+-
+-    Ok((eigenvalues, eigenvectors))
+-}
+-
+-/// Jacobi eigenvalue algorithm
+-fn jacobi_eig(matrix: &[f64], n: usize) -> SignalResult<(Vec<f64>, Vec<Vec<f64>>)> {
+-    if matrix.len() != n * n {
+-        return Err(SignalError::DimensionMismatch(
+-            "Matrix size mismatch in Jacobi".to_string(),
+-        ));
+-    }
+-    if n == 0 {
+-        return Ok((Vec::new(), Vec::new()));
+-    }
+-
+-    let mut a = matrix.to_vec();
+-    let mut v = vec![0.0_f64; n * n];
+-    for i in 0..n {
+-        v[i * n + i] = 1.0;
+-    }
+-
+-    let max_iter = 100 * n * n;
+-    let eps = 1e-12;
+-
+-    for _ in 0..max_iter {
+-        let mut max_val = 0.0_f64;
+-        let mut p = 0_usize;
+-        let mut q = 1_usize;
+-        for ii in 0..n {
+-            for jj in (ii + 1)..n {
+-                let val = a[ii * n + jj].abs();
+-                if val > max_val {
+-                    max_val = val;
+-                    p = ii;
+-                    q = jj;
+-                }
+-            }
+-        }
+-        if max_val < eps {
+-            break;
+-        }
+-
+-        let app = a[p * n + p];
+-        let aqq = a[q * n + q];
+-        let apq = a[p * n + q];
+-
+-        let theta = if (aqq - app).abs() < 1e-30 {
+-            PI / 4.0
+-        } else {
+-            0.5 * (2.0 * apq / (aqq - app)).atan()
+-        };
+-
+-        let cos_t = theta.cos();
+-        let sin_t = theta.sin();
+-
+-        let mut new_a = a.clone();
+-        for r in 0..n {
+-            if r != p && r != q {
+-                let arp = a[r * n + p];
+-                let arq = a[r * n + q];
+-                new_a[r * n + p] = cos_t * arp - sin_t * arq;
+-                new_a[p * n + r] = new_a[r * n + p];
+-                new_a[r * n + q] = sin_t * arp + cos_t * arq;
+-                new_a[q * n + r] = new_a[r * n + q];
+-            }
+-        }
+-        new_a[p * n + p] = cos_t * cos_t * app - 2.0 * cos_t * sin_t * apq + sin_t * sin_t * aqq;
+-        new_a[q * n + q] = sin_t * sin_t * app + 2.0 * cos_t * sin_t * apq + cos_t * cos_t * aqq;
+-        new_a[p * n + q] = 0.0;
+-        new_a[q * n + p] = 0.0;
+-        a = new_a;
+-
+-        for r in 0..n {
+-            let vrp = v[r * n + p];
+-            let vrq = v[r * n + q];
+-            v[r * n + p] = cos_t * vrp - sin_t * vrq;
+-            v[r * n + q] = sin_t * vrp + cos_t * vrq;
+-        }
+-    }
+-
+-    let eigenvalues: Vec<f64> = (0..n).map(|i| a[i * n + i]).collect();
+-    let eigenvectors: Vec<Vec<f64>> = (0..n)
+-        .map(|col| (0..n).map(|row| v[row * n + col]).collect())
+-        .collect();
+-
+-    Ok((eigenvalues, eigenvectors))
+-}
+-
+ // ---------------------------------------------------------------------------
+ // Tests
+ // ---------------------------------------------------------------------------
+diff --git a/src/beamforming/music.rs b/src/beamforming/music.rs
+index 5689d20..a5a266e 100644
+--- a/src/beamforming/music.rs
++++ b/src/beamforming/music.rs
+@@ -312,28 +312,32 @@ impl RootMUSIC {
+         // Find roots via companion matrix
+         let roots = find_polynomial_roots(&poly)?;
+ 
+-        // Select n_sources roots closest to the unit circle from inside
+-        // Root-MUSIC roots come in reciprocal pairs; we want the ones
+-        // inside (or on) the unit circle, sorted by closeness to |z|=1.
+-        let mut root_with_dist: Vec<(Complex64, f64)> = roots
+-            .iter()
+-            .filter(|r| r.norm() <= 1.0 + 0.5) // allow slightly outside
+-            .map(|&r| (r, (r.norm() - 1.0).abs()))
+-            .collect();
+-        root_with_dist.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+-
+-        let selected: Vec<Complex64> = root_with_dist
+-            .iter()
+-            .take(self.n_sources)
+-            .map(|(r, _)| *r)
+-            .collect();
++        // With z also 1 / conj(z) is a root, since C is Hermitian. Take the pairs closest to the
++        // unit circle, and of each the root inside (or on) it.
++        let distance = |z: &Complex64| z.norm().ln().abs();
++        let mut left = roots;
++        let mut selected = Vec::with_capacity(self.n_sources);
++        while selected.len() < self.n_sources {
++            let Some(root) = take_smallest(&mut left, distance) else {
++                break;
++            };
++            let mirrored = root.conj().inv();
++            let partner = take_smallest(&mut left, |z| (z - mirrored).norm()).unwrap_or(root);
++            selected.push(if partner.norm() < root.norm() {
++                partner
++            } else {
++                root
++            });
++        }
+ 
+-        // Convert roots to DOA angles
++        // Convert roots to DOA angles. C(z) is 0 at the conjugate of the steering vector's
++        // exp(-2 pi i d sin(theta)), since C[i][j] is multiplied by z^(i - j).
+         let doa_estimates: Vec<f64> = selected
+             .iter()
++            .filter(|z| z.norm() > 0.0) // 0 has no angle
+             .filter_map(|&z| {
+                 let phase = z.arg();
+-                let sin_theta = -phase / (2.0 * PI * self.element_spacing);
++                let sin_theta = phase / (2.0 * PI * self.element_spacing);
+                 if sin_theta.abs() <= 1.0 {
+                     Some(sin_theta.asin())
+                 } else {
+@@ -498,10 +502,17 @@ fn find_min_idx(values: &[f64]) -> usize {
+         .unwrap_or(0)
+ }
+ 
+-/// Hermitian eigendecomposition (flat format) using 2n x 2n real representation + Jacobi
++/// Sweeps of `hermitian_eig_flat` before it gives up; six to ten are usual.
++const MAX_JACOBI_SWEEPS: usize = 60;
++
++/// Hermitian eigendecomposition (flat format)
+ ///
+ /// Returns (eigenvalues_descending, eigenvectors) where eigenvectors[k] is the k-th eigenvector.
+-fn hermitian_eig_flat(
++/// The eigenvectors are orthonormal, also where eigenvalues are equal, as those of white noise are.
++///
++/// Jacobi's method with complex rotations (G. E. Forsythe and P. Henrici, Trans. Amer. Math. Soc.
++/// 94 (1960), 1-23).
++pub(super) fn hermitian_eig_flat(
+     matrix: &[Complex64],
+     n: usize,
+ ) -> SignalResult<(Vec<f64>, Vec<Vec<Complex64>>)> {
+@@ -513,264 +524,154 @@ fn hermitian_eig_flat(
+             n * n
+         )));
+     }
+-    if n == 0 {
+-        return Ok((Vec::new(), Vec::new()));
+-    }
+-
+-    let n2 = 2 * n;
+-    let mut real_mat = vec![0.0_f64; n2 * n2];
+-    for i in 0..n {
+-        for j in 0..n {
+-            let c = matrix[i * n + j];
+-            real_mat[i * n2 + j] = c.re;
+-            real_mat[i * n2 + (n + j)] = -c.im;
+-            real_mat[(n + i) * n2 + j] = c.im;
+-            real_mat[(n + i) * n2 + (n + j)] = c.re;
+-        }
+-    }
+-
+-    let (eigs_real, evecs_real) = jacobi_eig(&real_mat, n2)?;
+-
+-    let mut indexed: Vec<(f64, usize)> = eigs_real
+-        .iter()
+-        .cloned()
+-        .enumerate()
+-        .map(|(i, v)| (v, i))
+-        .collect();
+-    indexed.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+-
+-    let mut eigenvalues: Vec<f64> = Vec::with_capacity(n);
+-    let mut eigenvectors: Vec<Vec<Complex64>> = Vec::with_capacity(n);
+-    let mut used = 0;
+-    let mut i = 0;
+-    while used < n && i < indexed.len() {
+-        let (val, col_idx) = indexed[i];
+-        if used > 0 {
+-            let prev_val = eigenvalues[used - 1];
+-            if (val - prev_val).abs() < 1e-8 * (prev_val.abs() + 1.0) {
+-                i += 1;
+-                continue;
+-            }
+-        }
+-        eigenvalues.push(val);
+-        let real_ev = &evecs_real[col_idx];
+-        let cv: Vec<Complex64> = (0..n)
+-            .map(|k| Complex64::new(real_ev[k], real_ev[n + k]))
+-            .collect();
+-        let norm = cv.iter().map(|x| x.norm_sqr()).sum::<f64>().sqrt();
+-        let cv_norm = if norm > 1e-14 {
+-            cv.iter().map(|x| *x / norm).collect()
+-        } else {
+-            cv
+-        };
+-        eigenvectors.push(cv_norm);
+-        used += 1;
+-        i += 1;
+-    }
+-
+-    while eigenvalues.len() < n {
+-        eigenvalues.push(0.0);
+-        let mut zero_ev = vec![Complex64::new(0.0, 0.0); n];
+-        let idx = eigenvalues.len() - 1;
+-        if idx < n {
+-            zero_ev[idx] = Complex64::new(1.0, 0.0);
+-        }
+-        eigenvectors.push(zero_ev);
+-    }
+-
+-    Ok((eigenvalues, eigenvectors))
+-}
+-
+-/// Jacobi eigenvalue algorithm for real symmetric matrix
+-fn jacobi_eig(matrix: &[f64], n: usize) -> SignalResult<(Vec<f64>, Vec<Vec<f64>>)> {
+-    if matrix.len() != n * n {
+-        return Err(SignalError::DimensionMismatch(
+-            "Matrix size mismatch in Jacobi".to_string(),
+-        ));
+-    }
+-    if n == 0 {
+-        return Ok((Vec::new(), Vec::new()));
+-    }
+ 
+     let mut a = matrix.to_vec();
+-    let mut v = vec![0.0_f64; n * n];
++    let mut v = vec![Complex64::new(0.0, 0.0); n * n];
+     for i in 0..n {
+-        v[i * n + i] = 1.0;
+-    }
+-
+-    let max_iter = 100 * n * n;
+-    let eps = 1e-12;
+-
+-    for _ in 0..max_iter {
+-        let mut max_val = 0.0_f64;
+-        let mut p = 0_usize;
+-        let mut q = 1_usize;
+-        for i in 0..n {
+-            for j in (i + 1)..n {
+-                let val = a[i * n + j].abs();
+-                if val > max_val {
+-                    max_val = val;
+-                    p = i;
+-                    q = j;
++        v[i * n + i] = Complex64::new(1.0, 0.0);
++    }
++    let largest = a.iter().map(|x| x.norm()).fold(0.0, f64::max);
++
++    let mut converged = false;
++    for _ in 0..MAX_JACOBI_SWEEPS {
++        converged = true;
++        for p in 0..n {
++            for q in (p + 1)..n {
++                let apq = a[p * n + q];
++                let size = apq.norm();
++                if size <= f64::EPSILON * largest {
++                    continue;
++                }
++                converged = false;
++
++                // The rotation of the columns p and q that makes this element 0
++                let phase = apq / size;
++                let tau = (a[q * n + q].re - a[p * n + p].re) / (2.0 * size);
++                let tangent = tau.signum() / (tau.abs() + tau.hypot(1.0));
++                let cosine = 1.0 / tangent.hypot(1.0);
++                let sine = phase * (tangent * cosine);
++                for m in [&mut a, &mut v] {
++                    for r in 0..n {
++                        let (x, y) = (m[r * n + p], m[r * n + q]);
++                        m[r * n + p] = x * cosine - y * sine.conj();
++                        m[r * n + q] = x * sine + y * cosine;
++                    }
++                }
++                for r in 0..n {
++                    let (x, y) = (a[p * n + r], a[q * n + r]);
++                    a[p * n + r] = x * cosine - y * sine;
++                    a[q * n + r] = x * sine.conj() + y * cosine;
+                 }
+             }
+         }
+-        if max_val < eps {
++        if converged {
+             break;
+         }
+-
+-        let app = a[p * n + p];
+-        let aqq = a[q * n + q];
+-        let apq = a[p * n + q];
+-
+-        let theta = if (aqq - app).abs() < 1e-30 {
+-            PI / 4.0
+-        } else {
+-            0.5 * (2.0 * apq / (aqq - app)).atan()
+-        };
+-
+-        let cos_t = theta.cos();
+-        let sin_t = theta.sin();
+-
+-        let mut new_a = a.clone();
+-        for r in 0..n {
+-            if r != p && r != q {
+-                let arp = a[r * n + p];
+-                let arq = a[r * n + q];
+-                new_a[r * n + p] = cos_t * arp - sin_t * arq;
+-                new_a[p * n + r] = new_a[r * n + p];
+-                new_a[r * n + q] = sin_t * arp + cos_t * arq;
+-                new_a[q * n + r] = new_a[r * n + q];
+-            }
+-        }
+-        new_a[p * n + p] = cos_t * cos_t * app - 2.0 * cos_t * sin_t * apq + sin_t * sin_t * aqq;
+-        new_a[q * n + q] = sin_t * sin_t * app + 2.0 * cos_t * sin_t * apq + cos_t * cos_t * aqq;
+-        new_a[p * n + q] = 0.0;
+-        new_a[q * n + p] = 0.0;
+-        a = new_a;
+-
+-        for r in 0..n {
+-            let vrp = v[r * n + p];
+-            let vrq = v[r * n + q];
+-            v[r * n + p] = cos_t * vrp - sin_t * vrq;
+-            v[r * n + q] = sin_t * vrp + cos_t * vrq;
+-        }
++    }
++    if !converged {
++        return Err(SignalError::ComputationError(
++            "The eigenvalues of the covariance matrix were not found".to_string(),
++        ));
+     }
+ 
+-    let eigenvalues: Vec<f64> = (0..n).map(|i| a[i * n + i]).collect();
+-    let eigenvectors: Vec<Vec<f64>> = (0..n)
+-        .map(|col| (0..n).map(|row| v[row * n + col]).collect())
++    let mut order: Vec<usize> = (0..n).collect();
++    order.sort_by(|&i, &j| a[j * n + j].re.total_cmp(&a[i * n + i].re));
++    let eigenvalues = order.iter().map(|&k| a[k * n + k].re).collect();
++    let eigenvectors = order
++        .iter()
++        .map(|&k| (0..n).map(|row| v[row * n + k]).collect())
+         .collect();
+ 
+     Ok((eigenvalues, eigenvectors))
+ }
+ 
+-/// Find roots of a polynomial via companion matrix eigenvalues
+-fn find_polynomial_roots(coeffs: &[Complex64]) -> SignalResult<Vec<Complex64>> {
+-    let n = coeffs.len();
+-    if n <= 1 {
+-        return Ok(Vec::new());
+-    }
+-    let mut deg = n - 1;
+-    while deg > 0 && coeffs[deg].norm_sqr() < 1e-30 {
+-        deg -= 1;
+-    }
+-    if deg == 0 {
+-        return Ok(Vec::new());
+-    }
+-
+-    let lead = coeffs[deg];
+-    let d = deg;
+-    let mut companion = vec![Complex64::new(0.0, 0.0); d * d];
+-    for i in 1..d {
+-        companion[i * d + (i - 1)] = Complex64::new(1.0, 0.0);
+-    }
+-    for i in 0..d {
+-        companion[i * d + (d - 1)] = -(coeffs[i] / lead);
+-    }
+-
+-    qr_companion_roots(&companion, d)
++/// Take the element with the smallest key out of a list
++fn take_smallest(list: &mut Vec<Complex64>, key: impl Fn(&Complex64) -> f64) -> Option<Complex64> {
++    let smallest = (0..list.len()).min_by(|&a, &b| key(&list[a]).total_cmp(&key(&list[b])))?;
++    Some(list.remove(smallest))
+ }
+ 
+-/// QR iteration on companion matrix
+-fn qr_companion_roots(companion: &[Complex64], n: usize) -> SignalResult<Vec<Complex64>> {
+-    if n == 0 {
++/// Steps of `find_polynomial_roots` before it gives up; a simple root takes about ten, a double one
++/// about thirty.
++const MAX_ROOT_STEPS: usize = 500;
++
++/// Find all roots of a polynomial with complex coefficients, lowest power first
++///
++/// The simultaneous iteration of O. Aberth (Math. Comp. 27 (1973), 339-344): Newton's method for
++/// every root, with the other estimates divided out. An estimate is final when the polynomial's
++/// value there is within the rounding error of its computation (its bound is that of D. A. Adams,
++/// Comm. ACM 10 (1967), 655-658), or when it no longer moves.
++fn find_polynomial_roots(coeffs: &[Complex64]) -> SignalResult<Vec<Complex64>> {
++    let size = coeffs.iter().map(|c| c.norm()).fold(0.0, f64::max);
++    let counts = |c: &Complex64| c.norm() > 1e-15 * size;
++    let (Some(at_zero), Some(last)) = (
++        coeffs.iter().position(counts),
++        coeffs.iter().rposition(counts),
++    ) else {
+         return Ok(Vec::new());
+-    }
++    };
++    let coeffs = &coeffs[at_zero..=last];
++    let degree = coeffs.len() - 1;
+ 
+-    let mut h = companion.to_vec();
+-    let max_iter = 300 * n;
++    // Start on the unit circle, where the roots of interest are, at angles without symmetry
++    let mut roots: Vec<Complex64> = (0..degree)
++        .map(|k| Complex64::from_polar(1.0, (2.0 * PI * k as f64 + 0.7) / degree as f64))
++        .collect();
++    let mut done = vec![false; degree];
+ 
+-    for _ in 0..max_iter {
+-        let mut max_off = 0.0_f64;
+-        for i in 0..n {
+-            for j in 0..n {
+-                if j + 1 != i {
+-                    max_off = max_off.max(h[i * n + j].norm());
+-                }
++    for _ in 0..MAX_ROOT_STEPS {
++        for i in 0..degree {
++            if done[i] {
++                continue;
+             }
++            let z = roots[i];
++            let Some(derivative) = logarithmic_derivative(coeffs, z) else {
++                done[i] = true;
++                continue;
++            };
++            let others: Complex64 = (0..degree)
++                .filter(|&j| j != i)
++                .map(|j| (z - roots[j]).inv())
++                .sum();
++            let step = (derivative - others).inv();
++            roots[i] = z - step;
++            done[i] = step.norm() <= f64::EPSILON * z.norm();
+         }
+-        if max_off < 1e-10 {
+-            break;
++        if done.iter().all(|&d| d) {
++            roots.resize(degree + at_zero, Complex64::new(0.0, 0.0));
++            return Ok(roots);
+         }
+-
+-        let (q, r) = complex_qr_decompose(&h, n)?;
+-        h = complex_matmul(&r, &q, n);
+     }
+ 
+-    Ok((0..n).map(|i| h[i * n + i]).collect())
++    Err(SignalError::ComputationError(
++        "The roots of the polynomial were not found".to_string(),
++    ))
+ }
+ 
+-/// Complex QR decomposition via Gram-Schmidt
+-fn complex_qr_decompose(
+-    a: &[Complex64],
+-    n: usize,
+-) -> SignalResult<(Vec<Complex64>, Vec<Complex64>)> {
+-    let mut q = vec![Complex64::new(0.0, 0.0); n * n];
+-    let mut r = vec![Complex64::new(0.0, 0.0); n * n];
+-
+-    for j in 0..n {
+-        let mut v: Vec<Complex64> = (0..n).map(|i| a[i * n + j]).collect();
+-        for k in 0..j {
+-            let q_col_k: Vec<Complex64> = (0..n).map(|i| q[i * n + k]).collect();
+-            let dot: Complex64 = q_col_k
+-                .iter()
+-                .zip(v.iter())
+-                .fold(Complex64::new(0.0, 0.0), |acc, (qi, vi)| {
+-                    acc + qi.conj() * vi
+-                });
+-            r[k * n + j] = dot;
+-            for i in 0..n {
+-                v[i] -= dot * q_col_k[i];
+-            }
+-        }
+-        let norm = v.iter().map(|x| x.norm_sqr()).sum::<f64>().sqrt();
+-        r[j * n + j] = Complex64::new(norm, 0.0);
+-        if norm > 1e-14 {
+-            for i in 0..n {
+-                q[i * n + j] = v[i] / norm;
+-            }
+-        } else {
+-            q[j * n + j] = Complex64::new(1.0, 0.0);
++/// p'(z) / p(z) for a polynomial with the lowest power first, or None if p(z) is within the rounding
++/// error of its computation
++fn logarithmic_derivative(coeffs: &[Complex64], z: Complex64) -> Option<Complex64> {
++    fn horner<'a>(coeffs: impl Iterator<Item = &'a Complex64>, x: Complex64) -> Option<Complex64> {
++        let size = x.norm();
++        let zero = Complex64::new(0.0, 0.0);
++        let (mut value, mut slope, mut bound) = (zero, zero, 0.0);
++        for &c in coeffs {
++            slope = slope * x + value;
++            value = value * x + c;
++            bound = bound * size + value.norm();
+         }
++        (value.norm() > 4.0 * f64::EPSILON * bound).then(|| slope / value)
+     }
+ 
+-    Ok((q, r))
+-}
+-
+-/// Complex matrix multiplication
+-fn complex_matmul(a: &[Complex64], b: &[Complex64], n: usize) -> Vec<Complex64> {
+-    let mut c = vec![Complex64::new(0.0, 0.0); n * n];
+-    for i in 0..n {
+-        for j in 0..n {
+-            let mut sum = Complex64::new(0.0, 0.0);
+-            for k in 0..n {
+-                sum += a[i * n + k] * b[k * n + j];
+-            }
+-            c[i * n + j] = sum;
+-        }
++    if z.norm() <= 1.0 {
++        horner(coeffs.iter().rev(), z)
++    } else {
++        // Outside the unit circle powers of z can overflow: with q(x) = x^n p(1/x), whose
++        // coefficients are those of p in reverse, p'(z) / p(z) = x (n - x q'(x) / q(x)).
++        let x = z.inv();
++        let degree = (coeffs.len() - 1) as f64;
++        horner(coeffs.iter(), x).map(|ratio| x * (degree - x * ratio))
+     }
+-    c
+ }
+ 
+ // ---------------------------------------------------------------------------
+@@ -1007,13 +908,11 @@ mod tests {
+             !result.doa_estimates.is_empty(),
+             "Root-MUSIC should produce at least one DOA estimate"
+         );
+-        // Root-MUSIC polynomial roots come in conjugate pairs, so the estimated
+-        // DOA may have a sign ambiguity. Check that the absolute angle is correct.
+         let est_deg = result.doa_estimates[0].to_degrees();
+         let true_deg = theta.to_degrees();
+         assert!(
+-            (est_deg.abs() - true_deg.abs()).abs() < 10.0,
+-            "Root-MUSIC DOA magnitude error: est={:.2} deg, true={:.2} deg",
++            (est_deg - true_deg).abs() < 0.5,
++            "Root-MUSIC DOA error: est={:.2} deg, true={:.2} deg",
+             est_deg,
+             true_deg
+         );
+@@ -1026,4 +925,86 @@ mod tests {
+         assert!(RootMUSIC::new(4, 4, 0.5).is_err());
+         assert!(RootMUSIC::new(4, 1, 0.0).is_err());
+     }
++
++    /// The covariance of uncorrelated sources (angle in degrees, power) and white noise
++    fn exact_covariance(m: usize, sources: &[(f64, f64)], noise: f64) -> Vec<Vec<Complex64>> {
++        let mut r = vec![vec![Complex64::new(0.0, 0.0); m]; m];
++        for (i, row) in r.iter_mut().enumerate() {
++            for (j, x) in row.iter_mut().enumerate() {
++                for &(theta, power) in sources {
++                    let sv = ula_steering_vector_fast(m, theta.to_radians(), 0.5);
++                    *x += sv[i] * sv[j].conj() * power;
++                }
++                if i == j {
++                    *x += noise;
++                }
++            }
++        }
++        r
++    }
++
++    #[test]
++    fn test_directions_from_an_exact_covariance() {
++        for (m, sources) in [
++            (8, vec![(15.0, 1.0)]),
++            (8, vec![(-20.0, 1.0), (25.0, 2.0)]),
++            (6, vec![(-20.0, 1.0), (25.0, 2.0), (50.0, 1.0)]),
++        ] {
++            let d = sources.len();
++            let covariance = exact_covariance(m, &sources, 0.1);
++            let root = RootMUSIC::new(m, d, 0.5)
++                .and_then(|e| e.estimate_from_covariance(&covariance))
++                .expect("directions");
++            // The noise's eigenvalues are all equal
++            assert!(root.eigenvalues[d..]
++                .iter()
++                .all(|v| (v - 0.1).abs() < 1e-13));
++            let tls = crate::beamforming::TlsESPRIT::new(m, d, 0.5)
++                .and_then(|e| e.estimate_from_covariance(&covariance))
++                .expect("directions");
++            // The roots are double here, so that half of the digits are right
++            for (mut found, digits) in [(root.doa_estimates, 1e-5), (tls.doa_estimates, 1e-8)] {
++                found.sort_by(f64::total_cmp);
++                assert_eq!(found.len(), d);
++                for (f, (theta, _)) in found.iter().zip(&sources) {
++                    assert!((f.to_degrees() - theta).abs() < digits, "{found:?}");
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn test_eigenvectors_are_orthonormal_and_fit() {
++        let m = 5;
++        let covariance = exact_covariance(m, &[(10.0, 1.0), (40.0, 3.0)], 0.5);
++        let flat: Vec<Complex64> = covariance.concat();
++        let (values, vectors) = hermitian_eig_flat(&flat, m).expect("eigenvalues");
++        for i in 0..m {
++            for j in 0..m {
++                let dot: Complex64 = (0..m).map(|k| vectors[i][k].conj() * vectors[j][k]).sum();
++                let want = if i == j { 1.0 } else { 0.0 };
++                assert!((dot - want).norm() < 1e-14);
++            }
++            for r in 0..m {
++                let image: Complex64 = (0..m).map(|c| flat[r * m + c] * vectors[i][c]).sum();
++                assert!((image - vectors[i][r] * values[i]).norm() < 1e-13);
++            }
++        }
++        assert!(hermitian_eig_flat(&flat[1..], m).is_err());
++        assert!(hermitian_eig_flat(&[Complex64::new(f64::NAN, 0.0); 4], 2).is_err());
++    }
++
++    #[test]
++    fn test_root_music_without_a_direction() {
++        // Sensors that share nothing: every root is 0, which has no angle
++        let mut covariance = vec![vec![Complex64::new(0.0, 0.0); 4]; 4];
++        for (k, row) in covariance.iter_mut().enumerate() {
++            row[k] = Complex64::new(1.0 + k as f64, 0.0);
++        }
++        let result = RootMUSIC::new(4, 1, 0.5)
++            .and_then(|e| e.estimate_from_covariance(&covariance))
++            .expect("a result");
++        assert!(result.doa_estimates.is_empty());
++        assert_eq!(result.roots, [Complex64::new(0.0, 0.0)]);
++    }
+ }
 diff --git a/src/cqt.rs b/src/cqt.rs
 index 9d7bd9f..228bdd0 100644
 --- a/src/cqt.rs
@@ -723,7 +1527,7 @@ index 742d50b..64c3ce7 100644
      fn test_detrend_none() {
          let a = vec![1.0, 2.0, 3.0, 4.0, 5.0];
 diff --git a/src/filter/application.rs b/src/filter/application.rs
-index 16e9afe..56da839 100644
+index 16e9afe..7ac4f29 100644
 --- a/src/filter/application.rs
 +++ b/src/filter/application.rs
 @@ -246,17 +246,12 @@ pub fn minimum_phase(b: &[f64], discretetime: bool) -> SignalResult<Vec<f64>> {
@@ -807,7 +1611,7 @@ index 16e9afe..56da839 100644
  }
  
  /// Design a matched filter for detecting a known signal in noise
-@@ -554,148 +541,274 @@ pub fn sosfilt_zi(sos: &[[f64; 6]]) -> SignalResult<Array2<f64>> {
+@@ -554,153 +541,308 @@ pub fn sosfilt_zi(sos: &[[f64; 6]]) -> SignalResult<Array2<f64>> {
  
  // Helper functions for internal use
  
@@ -871,11 +1675,11 @@ index 16e9afe..56da839 100644
 +/// they are multiple (the zeros of a Butterworth filter) and each one by itself is
 +/// uncertain. Where the coefficients differ by many orders of magnitude, small roots can lose
 +/// digits; those are refined by Newton's method.
-+///
-+/// # Errors
  ///
 -/// This is a basic implementation for demonstration purposes.
 -/// Production code would use more robust algorithms like Jenkins-Traub or eigenvalue methods.
++/// # Errors
++///
 +/// If a coefficient is infinite or not a number, or if the roots are not found.
  #[allow(dead_code)]
  pub fn find_polynomial_roots(coeffs: &[f64]) -> SignalResult<Vec<Complex64>> {
@@ -1186,12 +1990,55 @@ index 16e9afe..56da839 100644
 +        let degree = (coeffs.len() - 1) as f64;
 +        horner(coeffs.iter().rev(), x).map(|ratio| x * (degree - x * ratio))
      }
--
++}
+ 
 -    (p_val, p_prime)
++/// Order points so that each is as far as possible from those before it: the product of its
++/// distances to them is the largest (F. Leja's sequence)
++fn leja_order(mut points: Vec<Complex64>) -> Vec<Complex64> {
++    // The logarithm of the product, and for the first point its size
++    let mut products: Vec<f64> = points.iter().map(|z| z.norm().ln()).collect();
++    for done in 0..points.len() {
++        // Two conjugate roots follow each other, so that the product stays real
++        let conjugate = |i: usize| done > 0 && points[i] == points[done - 1].conj();
++        let next = (done..points.len())
++            .max_by(|&i, &j| {
++                (conjugate(i).cmp(&conjugate(j))).then(products[i].total_cmp(&products[j]))
++            })
++            .unwrap_or(done);
++        points.swap(done, next);
++        products.swap(done, next);
++        if done == 0 {
++            products.fill(0.0);
++        }
++        for i in done + 1..points.len() {
++            products[i] += (points[i] - points[done]).norm().ln();
++        }
++    }
++    points
  }
  
  /// Reconstruct polynomial coefficients from roots
-@@ -1007,4 +1120,126 @@ mod tests {
++///
++/// The roots are multiplied in Leja's order, which keeps the coefficients on the way there small
++/// (D. Calvetti and L. Reichel, Numer. Algorithms 33 (2003), 153-161). In the order in which they
++/// are found, 64 roots near the unit circle lose all but two digits.
+ #[allow(dead_code)]
+-fn polynomial_from_roots(roots: &[Complex64]) -> Vec<f64> {
++pub(crate) fn polynomial_from_roots(roots: &[Complex64]) -> Vec<f64> {
+     if roots.is_empty() {
+         return vec![1.0];
+     }
+@@ -709,7 +851,7 @@ fn polynomial_from_roots(roots: &[Complex64]) -> Vec<f64> {
+     let mut poly = vec![Complex64::new(1.0, 0.0)];
+ 
+     // Multiply by (z - root) for each root
+-    for &root in roots {
++    for root in leja_order(roots.to_vec()) {
+         let mut new_poly = vec![Complex64::zero(); poly.len() + 1];
+ 
+         // Multiply existing polynomial by z
+@@ -1007,4 +1149,141 @@ mod tests {
          // Section 0 has non-trivial state (zi[0,*] should not all be zero).
          assert!(zi[[0, 0]].abs() > 1e-6 || zi[[0, 1]].abs() > 1e-6);
      }
@@ -1316,6 +2163,21 @@ index 16e9afe..56da839 100644
 +        // For a continuous-time filter the leading coefficient is the gain.
 +        let minimum = minimum_phase(&[3.0, -6.0], false).expect("a filter");
 +        assert_eq!(minimum, [3.0, 6.0]);
++    }
++
++    #[test]
++    fn test_minimum_phase_of_long_filters_keeps_its_digits() {
++        for n in [33, 65, 101] {
++            // All zeros inside the unit circle, since the first coefficient outweighs the others
++            let mut b: Vec<f64> = (0..n).map(|k| (k as f64 * k as f64 * 0.7).sin()).collect();
++            b[0] = n as f64;
++            let got = minimum_phase(&b, true).expect("a filter");
++            let error = got.iter().zip(&b).map(|(g, w)| (g - w).abs());
++            assert!(error.fold(0.0, f64::max) < 1e-11);
++        }
++        // A root that occurs twice, also at 0
++        let double = [2.0, 0.0, 2.0, 0.0].map(|x| Complex64::new(x, 0.0));
++        assert_eq!(polynomial_from_roots(&double), [1.0, -4.0, 4.0, 0.0, 0.0]);
 +    }
  }
 diff --git a/src/filter/fir.rs b/src/filter/fir.rs
@@ -2625,6 +3487,176 @@ index de6eb0d..fabe790 100644
  /// Convert zeros, poles, and gain to transfer function coefficients
  ///
  /// Converts a filter representation in zeros-poles-gain form to
+diff --git a/src/filter/parallel/specialized.rs b/src/filter/parallel/specialized.rs
+index 2b75648..5208a7f 100644
+--- a/src/filter/parallel/specialized.rs
++++ b/src/filter/parallel/specialized.rs
+@@ -5,6 +5,7 @@
+ //! and matched filtering.
+ 
+ use crate::error::{SignalError, SignalResult};
++use crate::filter::application::minimum_phase;
+ use scirs2_core::numeric::Complex64;
+ use scirs2_core::parallel_ops::*;
+ use std::f64::consts::PI;
+@@ -153,58 +154,16 @@ pub fn parallel_cic_filter(
+     Ok(comb_output)
+ }
+ 
+-/// Parallel implementation of minimum phase conversion
++/// Minimum phase conversion
+ ///
+-/// Converts a filter to minimum phase using parallel processing for the
+-/// spectral factorization and root finding operations.
++/// The same as [`minimum_phase`](crate::filter::application::minimum_phase), which it calls:
++/// finding the roots of one polynomial is not split up into chunks.
+ pub fn parallel_minimum_phase(
+     b: &[f64],
+     discrete_time: bool,
+     _chunk_size: Option<usize>,
+ ) -> SignalResult<Vec<f64>> {
+-    if b.is_empty() {
+-        return Err(SignalError::ValueError(
+-            "Filter coefficients cannot be empty".to_string(),
+-        ));
+-    }
+-
+-    // For small filters, use sequential processing
+-    if b.len() < 64 {
+-        return sequential_minimum_phase(b, discrete_time);
+-    }
+-
+-    // Parallel implementation for large filters
+-    let n = b.len();
+-    let effective_chunk_size = (n / num_cpus::get()).max(8);
+-
+-    // Parallel root finding for minimum phase conversion
+-    let roots = parallel_find_polynomial_roots(b, effective_chunk_size)?;
+-
+-    // Separate roots inside and outside unit circle
+-    let mut min_phase_roots = Vec::new();
+-
+-    for root in roots {
+-        let magnitude = (root.re * root.re + root.im * root.im).sqrt();
+-        if discrete_time {
+-            if magnitude > 1.0 {
+-                // Reflect root inside unit circle
+-                min_phase_roots.push(Complex64::new(
+-                    root.re / (magnitude * magnitude),
+-                    -root.im / (magnitude * magnitude),
+-                ));
+-            } else {
+-                min_phase_roots.push(root);
+-            }
+-        } else if root.re > 0.0 {
+-            // Reflect root to left half plane
+-            min_phase_roots.push(Complex64::new(-root.re, root.im));
+-        } else {
+-            min_phase_roots.push(root);
+-        }
+-    }
+-
+-    // Reconstruct polynomial from minimum phase roots
+-    parallel_reconstruct_polynomial(&min_phase_roots, effective_chunk_size)
++    minimum_phase(b, discrete_time)
+ }
+ 
+ /// Parallel implementation of group delay calculation
+@@ -388,18 +347,6 @@ pub fn parallel_wiener_filter(
+ 
+ // Helper functions for parallel implementations
+ 
+-fn sequential_minimum_phase(b: &[f64], discrete_time: bool) -> SignalResult<Vec<f64>> {
+-    // Simplified minimum phase conversion
+-    let mut result = b.to_vec();
+-
+-    // Simple minimum phase approximation
+-    if discrete_time {
+-        result.reverse();
+-    }
+-
+-    Ok(result)
+-}
+-
+ fn sequential_group_delay(b: &[f64], a: &[f64], w: &[f64]) -> SignalResult<Vec<f64>> {
+     let mut delays = Vec::with_capacity(w.len());
+ 
+@@ -472,53 +419,6 @@ fn sequential_matched_filter(
+     Ok(result)
+ }
+ 
+-fn parallel_find_polynomial_roots(
+-    coeffs: &[f64],
+-    _chunk_size: usize,
+-) -> SignalResult<Vec<Complex64>> {
+-    // Simplified root finding - in practice, would use more sophisticated methods
+-    let mut roots = Vec::new();
+-
+-    // For demonstration, create synthetic roots
+-    for i in 1..coeffs.len() {
+-        let angle = 2.0 * PI * (i as f64) / (coeffs.len() as f64);
+-        let magnitude = 0.9; // Inside unit circle
+-        roots.push(Complex64::new(
+-            magnitude * angle.cos(),
+-            magnitude * angle.sin(),
+-        ));
+-    }
+-
+-    Ok(roots)
+-}
+-
+-fn parallel_reconstruct_polynomial(
+-    roots: &[Complex64],
+-    _chunk_size: usize,
+-) -> SignalResult<Vec<f64>> {
+-    // Reconstruct polynomial from roots
+-    let mut coeffs = vec![1.0]; // Start with polynomial = 1
+-
+-    for &root in roots {
+-        // Multiply by (z - root)
+-        let mut new_coeffs = vec![0.0; coeffs.len() + 1];
+-
+-        // Multiply by z
+-        for i in 0..coeffs.len() {
+-            new_coeffs[i + 1] += coeffs[i];
+-        }
+-
+-        // Subtract root * coeffs
+-        for i in 0..coeffs.len() {
+-            new_coeffs[i] -= root.re * coeffs[i];
+-        }
+-
+-        coeffs = new_coeffs;
+-    }
+-
+-    Ok(coeffs)
+-}
+-
+ fn compute_matched_filter_chunk(
+     template: &[f64],
+     chunk: &[f64],
+@@ -610,4 +510,21 @@ mod tests {
+         let result = parallel_wiener_filter(&signal, -1.0, 1.0, 3, None);
+         assert!(result.is_err());
+     }
++
++    #[test]
++    fn test_parallel_minimum_phase_reflects_the_zeros() {
++        // (z - 2)(z - 0.5) becomes 2 (z - 0.5)^2
++        let got = parallel_minimum_phase(&[1.0, -2.5, 1.0], true, None).expect("a filter");
++        for (g, w) in got.iter().zip([2.0, -2.0, 0.5]) {
++            assert!((g - w).abs() < 1e-14, "{got:?}");
++        }
++        // Of minimum phase already, since the first coefficient outweighs the others together
++        let mut b: Vec<f64> = (0..100).map(|k| (k as f64 * 1.7).sin()).collect();
++        b[0] = 80.0;
++        let got = parallel_minimum_phase(&b, true, None).expect("a filter");
++        assert_eq!(got.len(), b.len());
++        for (g, w) in got.iter().zip(&b) {
++            assert!((g - w).abs() < 1e-11, "{g} {w}");
++        }
++    }
+ }
 diff --git a/src/filter/transform.rs b/src/filter/transform.rs
 index ac364b4..60ee562 100644
 --- a/src/filter/transform.rs
@@ -2812,6 +3844,203 @@ index ac364b4..60ee562 100644
 -    }
 -
 -    (p_val, p_prime)
+ }
+diff --git a/src/filter_banks.rs b/src/filter_banks.rs
+index 4a2acdc..85c61b7 100644
+--- a/src/filter_banks.rs
++++ b/src/filter_banks.rs
+@@ -47,7 +47,9 @@
+ 
+ use crate::dwt::Wavelet;
+ use crate::error::{SignalError, SignalResult};
++use crate::filter::application::{find_polynomial_roots, polynomial_from_roots};
+ use crate::filter::{butter, FilterType};
++use crate::window::families::exponential::bessel_i0_ratio;
+ use scirs2_core::ndarray::{Array1, Array2};
+ use scirs2_core::numeric::Complex64;
+ use std::f64::consts::PI;
+@@ -822,9 +824,7 @@ impl CosineModulatedFilterBank {
+                 // Kaiser window design
+                 for n in 0..filter_length {
+                     let arg = 2.0 * (n as f64) / (filter_length - 1) as f64 - 1.0;
+-                    let i0_beta = Self::modified_bessel_i0(beta);
+-                    let i0_arg = Self::modified_bessel_i0((beta * (1.0 - arg * arg) as f64).sqrt());
+-                    prototype[n] = i0_arg / i0_beta;
++                    prototype[n] = bessel_i0_ratio(beta * (1.0 - arg * arg).sqrt(), beta);
+                 }
+             }
+             FilterBankWindow::Hamming => {
+@@ -863,31 +863,6 @@ impl CosineModulatedFilterBank {
+         Ok(prototype)
+     }
+ 
+-    /// Modified Bessel function I0 (approximation)
+-    fn modified_bessel_i0(x: f64) -> f64 {
+-        if x.abs() < 3.75 {
+-            let t = x / 3.75;
+-            let t2 = t * t;
+-            1.0 + 3.5156229 * t2
+-                + 3.0899424 * t2.powi(2)
+-                + 1.2067492 * t2.powi(3)
+-                + 0.2659732 * t2.powi(4)
+-                + 0.0360768 * t2.powi(5)
+-                + 0.0045813 * t2.powi(6)
+-        } else {
+-            let t = 3.75 / x.abs();
+-            let exp_term = x.abs().exp();
+-            exp_term
+-                * (0.39894228 + 0.01328592 * t + 0.00225319 * t.powi(2) - 0.00157565 * t.powi(3)
+-                    + 0.00916281 * t.powi(4)
+-                    - 0.02057706 * t.powi(5)
+-                    + 0.02635537 * t.powi(6)
+-                    - 0.01647633 * t.powi(7)
+-                    + 0.00392377 * t.powi(8))
+-                / x.abs().sqrt()
+-        }
+-    }
+-
+     /// Perform analysis using cosine modulation
+     pub fn analysis(&self, input: &Array1<f64>) -> SignalResult<Vec<Array1<f64>>> {
+         self.qmf_bank.analysis(input)
+@@ -945,12 +920,12 @@ impl IirStabilizer {
+         a: &Array1<f64>,
+     ) -> SignalResult<(Array1<f64>, Array1<f64>)> {
+         // Find poles by solving characteristic polynomial
+-        let poles = Self::find_polynomial_roots(a)?;
++        let poles = find_polynomial_roots(&a.to_vec())?;
+ 
+         // Project unstable poles inside unit circle
+         let stabilized_poles: Vec<Complex64> = poles
+-            .into_iter()
+-            .map(|pole| {
++            .iter()
++            .map(|&pole| {
+                 if pole.norm() >= 1.0 {
+                     // Project to just inside unit circle
+                     pole * (0.99 / pole.norm())
+@@ -960,8 +935,16 @@ impl IirStabilizer {
+             })
+             .collect();
+ 
+-        // Reconstruct polynomial from stabilized poles
+-        let stabilized_a = Self::polynomial_from_roots(&stabilized_poles)?;
++        // Nothing to move
++        if stabilized_poles == poles {
++            return Ok((b.clone(), a.clone()));
++        }
++
++        // Reconstruct polynomial from stabilized poles, with the leading coefficient of `a`,
++        // which the poles don't hold
++        let leading = a.iter().copied().find(|&coeff| coeff != 0.0);
++        let stabilized_a =
++            Array1::from(polynomial_from_roots(&stabilized_poles)) * leading.unwrap_or(0.0);
+ 
+         Ok((b.clone(), stabilized_a))
+     }
+@@ -1002,60 +985,6 @@ impl IirStabilizer {
+         // state-space conversion and balanced realization
+         Self::radial_projection_stabilization(b, a)
+     }
+-
+-    /// Find roots of polynomial (simplified implementation)
+-    fn find_polynomial_roots(coeffs: &Array1<f64>) -> SignalResult<Vec<Complex64>> {
+-        // This is a simplified implementation for demonstration
+-        // A full implementation would use a robust root-finding algorithm
+-        let mut roots = Vec::new();
+-
+-        if coeffs.len() == 2 {
+-            // Linear case: ax + b = 0
+-            if coeffs[0] != 0.0 {
+-                roots.push(Complex64::new(-coeffs[1] / coeffs[0], 0.0));
+-            }
+-        } else if coeffs.len() == 3 {
+-            // Quadratic case: ax^2 + bx + c = 0
+-            let a = coeffs[0];
+-            let b = coeffs[1];
+-            let c = coeffs[2];
+-
+-            if a != 0.0 {
+-                let discriminant = b * b - 4.0 * a * c;
+-                if discriminant >= 0.0 {
+-                    let sqrt_disc = discriminant.sqrt();
+-                    roots.push(Complex64::new((-b + sqrt_disc) / (2.0 * a), 0.0));
+-                    roots.push(Complex64::new((-b - sqrt_disc) / (2.0 * a), 0.0));
+-                } else {
+-                    let sqrt_disc = (-discriminant).sqrt();
+-                    roots.push(Complex64::new(-b / (2.0 * a), sqrt_disc / (2.0 * a)));
+-                    roots.push(Complex64::new(-b / (2.0 * a), -sqrt_disc / (2.0 * a)));
+-                }
+-            }
+-        }
+-        // For higher-order polynomials, would need numerical methods
+-
+-        Ok(roots)
+-    }
+-
+-    /// Reconstruct polynomial from roots
+-    fn polynomial_from_roots(roots: &[Complex64]) -> SignalResult<Array1<f64>> {
+-        let mut coeffs = vec![1.0];
+-
+-        for &root in roots {
+-            let mut new_coeffs = vec![0.0; coeffs.len() + 1];
+-
+-            // Multiply by (z - root)
+-            for i in 0..coeffs.len() {
+-                new_coeffs[i] += coeffs[i] * (-root.re);
+-                new_coeffs[i + 1] += coeffs[i];
+-            }
+-
+-            coeffs = new_coeffs;
+-        }
+-
+-        Ok(Array1::from(coeffs))
+-    }
+ }
+ 
+ /// Stabilization methods for IIR filters
+@@ -1149,4 +1078,43 @@ mod tests {
+         assert_eq!(b_stab.len(), b.len());
+         assert_eq!(a_stab.len(), a.len());
+     }
++
++    #[test]
++    fn test_radial_projection_moves_unstable_poles_only() {
++        let b = Array1::from_vec(vec![1.0]);
++        let stabilize = |a: Vec<f64>| {
++            IirStabilizer::stabilize_filter(
++                &b,
++                &Array1::from_vec(a),
++                StabilizationMethod::RadialProjection,
++            )
++            .expect("a filter")
++            .1
++            .to_vec()
++        };
++        // Poles at 0.3 +- 0.6i and 0.25
++        let stable = vec![2.0, -1.7, 1.2, -0.225];
++        assert_eq!(stabilize(stable.clone()), stable);
++        // 2 (z - 2)(z - 0.5)(z^2 + 4) becomes 2 (z - 0.99)(z - 0.5)(z^2 + 0.99^2)
++        let got = stabilize(vec![2.0, -5.0, 10.0, -20.0, 8.0]);
++        let r2 = 0.99 * 0.99;
++        let want = [2.0, -2.98, 0.99 + 2.0 * r2, -2.98 * r2, 0.99 * r2];
++        for (g, w) in got.iter().zip(want) {
++            assert!((g - w).abs() < 1e-14, "{got:?}");
++        }
++    }
++
++    #[test]
++    fn test_kaiser_prototype_is_the_kaiser_window() {
++        for beta in [0.5, 8.6, 800.0] {
++            let bank = CosineModulatedFilterBank::new(4, 4, FilterBankWindow::Kaiser(beta))
++                .expect("a filter bank");
++            let window =
++                crate::window::families::exponential::kaiser(16, beta, true).expect("a window");
++            let sum: f64 = window.iter().sum();
++            for (p, w) in bank.prototype.iter().zip(&window) {
++                assert!((p - w / sum).abs() < 1e-15, "{p} {}", w / sum);
++            }
++        }
++    }
  }
 diff --git a/src/higher_order.rs b/src/higher_order.rs
 index 9e6de16..756d36e 100644
@@ -3573,6 +4802,391 @@ index 8256d2e..a6463d3 100644
      #[test]
      fn test_hilbert_transform() {
          // Test on a cosine wave
+diff --git a/src/lti/systems.rs b/src/lti/systems.rs
+index 7c7e19d..b6310db 100644
+--- a/src/lti/systems.rs
++++ b/src/lti/systems.rs
+@@ -8,6 +8,7 @@
+ // All system representations implement the `LtiSystem` trait for common operations.
+ 
+ use crate::error::{SignalError, SignalResult};
++use crate::filter::application::find_polynomial_roots;
+ use scirs2_core::numeric::Complex64;
+ use scirs2_core::numeric::Zero;
+ 
+@@ -211,7 +212,6 @@ impl LtiSystem for TransferFunction {
+ 
+     fn to_zpk(&self) -> SignalResult<ZerosPoleGain> {
+         // Convert transfer function to ZPK form by finding roots of numerator and denominator
+-        // using companion matrix eigenvalue method
+ 
+         let gain = if self.num.is_empty() {
+             0.0
+@@ -221,14 +221,14 @@ impl LtiSystem for TransferFunction {
+ 
+         // Find zeros (roots of numerator)
+         let zeros = if self.num.len() > 1 {
+-            poly_roots_real(&self.num)?
++            find_polynomial_roots(&self.num)?
+         } else {
+             Vec::new()
+         };
+ 
+         // Find poles (roots of denominator)
+         let poles = if self.den.len() > 1 {
+-            poly_roots_real(&self.den)?
++            find_polynomial_roots(&self.den)?
+         } else {
+             Vec::new()
+         };
+@@ -964,7 +964,7 @@ impl LtiSystem for StateSpace {
+ 
+         // Compute eigenvalues via characteristic polynomial roots
+         let char_poly = characteristic_polynomial(&self.a, self.n_states);
+-        let eigenvalues = poly_roots_real(&char_poly)?;
++        let eigenvalues = find_polynomial_roots(&char_poly)?;
+ 
+         for ev in &eigenvalues {
+             if self.dt {
+@@ -986,301 +986,6 @@ impl LtiSystem for StateSpace {
+ // Helper functions for polynomial root finding and system conversions
+ // ============================================================================
+ 
+-/// Find roots of a polynomial using the companion matrix eigenvalue method.
+-/// Polynomial coefficients are in descending power order: p[0]*x^n + p[1]*x^(n-1) + ... + p[n]
+-fn poly_roots_real(coeffs: &[f64]) -> SignalResult<Vec<Complex64>> {
+-    if coeffs.is_empty() || coeffs.len() == 1 {
+-        return Ok(Vec::new());
+-    }
+-
+-    // Normalize by leading coefficient
+-    let lead = coeffs[0];
+-    if lead.abs() < 1e-15 {
+-        return Err(SignalError::ValueError(
+-            "Leading coefficient is zero".to_string(),
+-        ));
+-    }
+-
+-    let n = coeffs.len() - 1; // degree of polynomial
+-    if n == 0 {
+-        return Ok(Vec::new());
+-    }
+-
+-    if n == 1 {
+-        // Linear: lead*x + coeffs[1] = 0 => x = -coeffs[1]/lead
+-        return Ok(vec![Complex64::new(-coeffs[1] / lead, 0.0)]);
+-    }
+-
+-    if n == 2 {
+-        // Quadratic formula
+-        let a = lead;
+-        let b = coeffs[1];
+-        let c = coeffs[2];
+-        let disc = b * b - 4.0 * a * c;
+-        if disc >= 0.0 {
+-            let sq = disc.sqrt();
+-            return Ok(vec![
+-                Complex64::new((-b + sq) / (2.0 * a), 0.0),
+-                Complex64::new((-b - sq) / (2.0 * a), 0.0),
+-            ]);
+-        } else {
+-            let sq = (-disc).sqrt();
+-            return Ok(vec![
+-                Complex64::new(-b / (2.0 * a), sq / (2.0 * a)),
+-                Complex64::new(-b / (2.0 * a), -sq / (2.0 * a)),
+-            ]);
+-        }
+-    }
+-
+-    // Build companion matrix for the monic polynomial
+-    // x^n + (c1)*x^(n-1) + ... + c_n = 0
+-    let mut companion = vec![0.0; n * n];
+-    for i in 0..n {
+-        // Last column contains negated coefficients
+-        companion[i * n + (n - 1)] = -coeffs[i + 1] / lead;
+-    }
+-    // Sub-diagonal of ones
+-    for i in 1..n {
+-        companion[i * n + (i - 1)] = 1.0;
+-    }
+-
+-    // Compute eigenvalues using QR iteration
+-    qr_eigenvalues(&companion, n)
+-}
+-
+-/// QR iteration for eigenvalues of a general matrix.
+-/// Uses Hessenberg reduction followed by implicit QR shifts.
+-fn qr_eigenvalues(matrix: &[f64], n: usize) -> SignalResult<Vec<Complex64>> {
+-    if n == 0 {
+-        return Ok(Vec::new());
+-    }
+-    if n == 1 {
+-        return Ok(vec![Complex64::new(matrix[0], 0.0)]);
+-    }
+-
+-    // First reduce to upper Hessenberg form
+-    let mut h = matrix.to_vec();
+-    hessenberg_reduce(&mut h, n);
+-
+-    let max_iter = 200 * n;
+-    let mut eigenvalues = Vec::with_capacity(n);
+-
+-    let mut p = n;
+-    let mut iter_count = 0;
+-
+-    while p > 0 && iter_count < max_iter {
+-        if p == 1 {
+-            eigenvalues.push(Complex64::new(h[0], 0.0));
+-            break;
+-        }
+-
+-        if p == 2 {
+-            let evs = eigenvalues_2x2(h[0], h[1], h[n], h[n + 1]);
+-            eigenvalues.push(evs.0);
+-            eigenvalues.push(evs.1);
+-            break;
+-        }
+-
+-        // Check for convergence on subdiagonal
+-        let sub_idx = (p - 1) * n + (p - 2);
+-        let diag_sum = h[(p - 2) * n + (p - 2)].abs() + h[(p - 1) * n + (p - 1)].abs();
+-        let threshold = 1e-14 * diag_sum.max(1e-15);
+-
+-        if h[sub_idx].abs() < threshold {
+-            // Deflation: eigenvalue found
+-            eigenvalues.push(Complex64::new(h[(p - 1) * n + (p - 1)], 0.0));
+-            p -= 1;
+-            iter_count = 0;
+-            continue;
+-        }
+-
+-        // Check 2x2 block at bottom
+-        let sub_idx2 = if p >= 3 { (p - 2) * n + (p - 3) } else { 0 };
+-        if p >= 3
+-            && h[sub_idx2].abs()
+-                < 1e-14
+-                    * (h[(p - 3) * n + (p - 3)].abs() + h[(p - 2) * n + (p - 2)].abs()).max(1e-15)
+-        {
+-            // 2x2 block converged
+-            let r1 = (p - 2) * n + (p - 2);
+-            let r2 = (p - 2) * n + (p - 1);
+-            let r3 = (p - 1) * n + (p - 2);
+-            let r4 = (p - 1) * n + (p - 1);
+-            let evs = eigenvalues_2x2(h[r1], h[r2], h[r3], h[r4]);
+-            eigenvalues.push(evs.0);
+-            eigenvalues.push(evs.1);
+-            p -= 2;
+-            iter_count = 0;
+-            continue;
+-        }
+-
+-        // Perform one implicit QR step with Wilkinson shift
+-        implicit_qr_step(&mut h, n, p);
+-        iter_count += 1;
+-    }
+-
+-    // If we ran out of iterations, extract remaining diagonal elements
+-    if eigenvalues.len() < n {
+-        for i in 0..p {
+-            eigenvalues.push(Complex64::new(h[i * n + i], 0.0));
+-        }
+-    }
+-
+-    Ok(eigenvalues)
+-}
+-
+-/// Reduce a matrix to upper Hessenberg form using Householder reflections.
+-fn hessenberg_reduce(h: &mut [f64], n: usize) {
+-    for k in 0..n.saturating_sub(2) {
+-        // Compute Householder vector for column k, rows k+1..n
+-        let m = n - k - 1;
+-        if m == 0 {
+-            continue;
+-        }
+-
+-        let mut v = vec![0.0; m];
+-        for i in 0..m {
+-            v[i] = h[(k + 1 + i) * n + k];
+-        }
+-
+-        let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+-        if norm < 1e-15 {
+-            continue;
+-        }
+-
+-        let sign = if v[0] >= 0.0 { 1.0 } else { -1.0 };
+-        v[0] += sign * norm;
+-        let v_norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+-        if v_norm < 1e-15 {
+-            continue;
+-        }
+-        for vi in &mut v {
+-            *vi /= v_norm;
+-        }
+-
+-        // Apply H = I - 2*v*v^T from the left: H * (submatrix)
+-        for j in k..n {
+-            let mut dot = 0.0;
+-            for i in 0..m {
+-                dot += v[i] * h[(k + 1 + i) * n + j];
+-            }
+-            for i in 0..m {
+-                h[(k + 1 + i) * n + j] -= 2.0 * v[i] * dot;
+-            }
+-        }
+-
+-        // Apply from the right: (submatrix) * H
+-        for i in 0..n {
+-            let mut dot = 0.0;
+-            for j in 0..m {
+-                dot += h[i * n + (k + 1 + j)] * v[j];
+-            }
+-            for j in 0..m {
+-                h[i * n + (k + 1 + j)] -= 2.0 * dot * v[j];
+-            }
+-        }
+-    }
+-}
+-
+-/// Compute eigenvalues of a 2x2 matrix [[a, b], [c, d]]
+-fn eigenvalues_2x2(a: f64, b: f64, c: f64, d: f64) -> (Complex64, Complex64) {
+-    let trace = a + d;
+-    let det = a * d - b * c;
+-    let disc = trace * trace - 4.0 * det;
+-
+-    if disc >= 0.0 {
+-        let sq = disc.sqrt();
+-        (
+-            Complex64::new((trace + sq) / 2.0, 0.0),
+-            Complex64::new((trace - sq) / 2.0, 0.0),
+-        )
+-    } else {
+-        let sq = (-disc).sqrt();
+-        (
+-            Complex64::new(trace / 2.0, sq / 2.0),
+-            Complex64::new(trace / 2.0, -sq / 2.0),
+-        )
+-    }
+-}
+-
+-/// Perform one implicit QR step with Wilkinson shift on upper Hessenberg matrix.
+-fn implicit_qr_step(h: &mut [f64], n: usize, p: usize) {
+-    // Wilkinson shift: eigenvalue of bottom-right 2x2 block closest to h[p-1,p-1]
+-    let a11 = h[(p - 2) * n + (p - 2)];
+-    let a12 = h[(p - 2) * n + (p - 1)];
+-    let a21 = h[(p - 1) * n + (p - 2)];
+-    let a22 = h[(p - 1) * n + (p - 1)];
+-
+-    let trace = a11 + a22;
+-    let det = a11 * a22 - a12 * a21;
+-    let disc = trace * trace - 4.0 * det;
+-
+-    let shift = if disc >= 0.0 {
+-        let sq = disc.sqrt();
+-        let ev1 = (trace + sq) / 2.0;
+-        let ev2 = (trace - sq) / 2.0;
+-        if (ev1 - a22).abs() < (ev2 - a22).abs() {
+-            ev1
+-        } else {
+-            ev2
+-        }
+-    } else {
+-        // Complex eigenvalue pair - use real part of closest eigenvalue
+-        trace / 2.0
+-    };
+-
+-    // Apply shifted QR step: QR factorize (H - shift*I), then H = R*Q + shift*I
+-    // Using Givens rotations for Hessenberg matrix
+-    let mut cos_vals = vec![0.0; p - 1];
+-    let mut sin_vals = vec![0.0; p - 1];
+-
+-    // Shift diagonal
+-    for i in 0..p {
+-        h[i * n + i] -= shift;
+-    }
+-
+-    // QR via Givens rotations
+-    for i in 0..p - 1 {
+-        let a_val = h[i * n + i];
+-        let b_val = h[(i + 1) * n + i];
+-        let r = (a_val * a_val + b_val * b_val).sqrt();
+-        if r < 1e-15 {
+-            cos_vals[i] = 1.0;
+-            sin_vals[i] = 0.0;
+-            continue;
+-        }
+-        let c = a_val / r;
+-        let s = b_val / r;
+-        cos_vals[i] = c;
+-        sin_vals[i] = s;
+-
+-        // Apply rotation to rows i, i+1
+-        for j in i..p.min(n) {
+-            let t1 = h[i * n + j];
+-            let t2 = h[(i + 1) * n + j];
+-            h[i * n + j] = c * t1 + s * t2;
+-            h[(i + 1) * n + j] = -s * t1 + c * t2;
+-        }
+-    }
+-
+-    // Multiply R * Q (apply rotations from the right)
+-    for i in 0..p - 1 {
+-        let c = cos_vals[i];
+-        let s = sin_vals[i];
+-        for j in 0..(i + 2).min(p) {
+-            let t1 = h[j * n + i];
+-            let t2 = h[j * n + (i + 1)];
+-            h[j * n + i] = c * t1 + s * t2;
+-            h[j * n + (i + 1)] = -s * t1 + c * t2;
+-        }
+-    }
+-
+-    // Restore shift
+-    for i in 0..p {
+-        h[i * n + i] += shift;
+-    }
+-}
+-
+ /// Expand polynomial from roots: (x - r1)(x - r2)...(x - rn) -> coefficient vector
+ /// Returns coefficients in descending order [1, -(r1+r2+...), ..., (-1)^n * r1*r2*...]
+ fn poly_from_roots(roots: &[Complex64]) -> Vec<Complex64> {
+@@ -1627,6 +1332,36 @@ mod tests {
+         );
+         assert!(result.is_err());
+     }
++
++    #[test]
++    fn test_to_zpk_and_stability_above_degree_two() {
++        // (s + 1)(s + 2)(s + 3) over (s + 1)(s + 2)(s + 3)(s + 4)
++        let num = vec![1.0, 6.0, 11.0, 6.0];
++        let den = vec![1.0, 10.0, 35.0, 50.0, 24.0];
++        let system = TransferFunction::new(num, den, None).expect("a system");
++        let zpk = system.to_zpk().expect("its zeros and poles");
++        for (roots, count) in [(zpk.zeros, 3), (zpk.poles, 4)] {
++            assert_eq!(roots.len(), count);
++            for k in 1..=count {
++                let root = Complex64::new(-(k as f64), 0.0);
++                assert!(roots.iter().any(|z| (z - root).norm() < 1e-12), "{roots:?}");
++            }
++        }
++        assert!(system.is_stable().expect("its poles"));
++        assert!(system
++            .to_ss()
++            .and_then(|s| s.is_stable())
++            .expect("its poles"));
++
++        // Discrete: poles at 0.3 +- 0.6i and 0.25, and with 1.25 in place of 0.25
++        for (den, stable) in [
++            (vec![1.0, -0.85, 0.6, -0.1125], true),
++            (vec![1.0, -1.85, 1.2, -0.5625], false),
++        ] {
++            let system = TransferFunction::new(vec![1.0], den, Some(true)).expect("a system");
++            assert_eq!(system.is_stable().expect("its poles"), stable);
++        }
++    }
+ }
+ 
+ #[allow(dead_code)]
 diff --git a/src/parallel_filtering_v2.rs b/src/parallel_filtering_v2.rs
 index 5f40342..519631f 100644
 --- a/src/parallel_filtering_v2.rs
@@ -3776,6 +5390,270 @@ index 5f40342..519631f 100644
 +        }
 +    }
  }
+diff --git a/src/parametric/arma_estimation.rs b/src/parametric/arma_estimation.rs
+index 0c3158b..2f01574 100644
+--- a/src/parametric/arma_estimation.rs
++++ b/src/parametric/arma_estimation.rs
+@@ -9,6 +9,7 @@
+ //! - Pole-zero analysis and root finding
+ 
+ use crate::error::{SignalError, SignalResult};
++use crate::filter::application::find_polynomial_roots;
+ use scirs2_core::ndarray::{s, Array1, Array2};
+ use scirs2_core::numeric::Complex64;
+ use scirs2_core::validation::{check_finite, check_positive};
+@@ -436,14 +437,14 @@ fn analyze_poles_zeros(
+ ) -> SignalResult<PoleZeroAnalysis> {
+     // Find poles from AR coefficients (roots of AR polynomial)
+     let poles = if ar_coeffs.len() > 1 {
+-        find_polynomial_roots(&ar_coeffs.slice(s![1..]).to_owned())?
++        find_polynomial_roots(&ar_coeffs.to_vec())?
+     } else {
+         Vec::new()
+     };
+ 
+     // Find zeros from MA coefficients (roots of MA polynomial)
+     let zeros = if ma_coeffs.len() > 1 {
+-        find_polynomial_roots(&ma_coeffs.slice(s![1..]).to_owned())?
++        find_polynomial_roots(&ma_coeffs.to_vec())?
+     } else {
+         Vec::new()
+     };
+@@ -484,156 +485,6 @@ fn analyze_poles_zeros(
+     })
+ }
+ 
+-/// Find roots of a polynomial using companion matrix eigenvalues
+-fn find_polynomial_roots(coeffs: &Array1<f64>) -> SignalResult<Vec<Complex64>> {
+-    let n = coeffs.len();
+-    if n == 0 {
+-        return Ok(Vec::new());
+-    }
+-
+-    if n == 1 {
+-        // Linear case: ax + b = 0 => x = -b/a
+-        if coeffs[0].abs() > 1e-15 {
+-            return Ok(vec![Complex64::new(-coeffs[0], 0.0)]);
+-        } else {
+-            return Ok(Vec::new());
+-        }
+-    }
+-
+-    // Create companion matrix
+-    let mut companion = Array2::zeros((n, n));
+-
+-    // Fill the companion matrix
+-    // Last row contains negative coefficients divided by leading coefficient
+-    let leading_coeff = coeffs[n - 1];
+-    if leading_coeff.abs() < 1e-15 {
+-        return Err(SignalError::ComputationError(
+-            "Leading coefficient is zero in polynomial".to_string(),
+-        ));
+-    }
+-
+-    for i in 0..n {
+-        companion[[n - 1, i]] = -coeffs[i] / leading_coeff;
+-    }
+-
+-    // Fill the upper subdiagonal with ones
+-    for i in 0..n - 1 {
+-        companion[[i, i + 1]] = 1.0;
+-    }
+-
+-    // Find eigenvalues using QR algorithm (simplified implementation)
+-    eigenvalues_qr(&companion)
+-}
+-
+-/// Simplified QR algorithm for eigenvalue computation
+-fn eigenvalues_qr(matrix: &Array2<f64>) -> SignalResult<Vec<Complex64>> {
+-    let n = matrix.nrows();
+-    let mut a = matrix.to_owned();
+-    let max_iter = 100;
+-    let tolerance = 1e-10;
+-
+-    for _ in 0..max_iter {
+-        // QR decomposition (simplified Givens rotations)
+-        let (q, r) = qr_decomposition(&a)?;
+-
+-        // Update A = RQ
+-        a = r.dot(&q);
+-
+-        // Check for convergence (off-diagonal elements should be small)
+-        let mut converged = true;
+-        for i in 0..n {
+-            for j in 0..n {
+-                if i != j && a[[i, j]].abs() > tolerance {
+-                    converged = false;
+-                    break;
+-                }
+-            }
+-            if !converged {
+-                break;
+-            }
+-        }
+-
+-        if converged {
+-            break;
+-        }
+-    }
+-
+-    // Extract eigenvalues from diagonal (assuming convergence to quasi-triangular form)
+-    let mut eigenvals = Vec::new();
+-    let mut i = 0;
+-    while i < n {
+-        if i == n - 1 || a[[i + 1, i]].abs() < tolerance {
+-            // Real eigenvalue
+-            eigenvals.push(Complex64::new(a[[i, i]], 0.0));
+-            i += 1;
+-        } else {
+-            // Complex conjugate pair (2x2 block)
+-            let a11 = a[[i, i]];
+-            let a12 = a[[i, i + 1]];
+-            let a21 = a[[i + 1, i]];
+-            let a22 = a[[i + 1, i + 1]];
+-
+-            let trace = a11 + a22;
+-            let det = a11 * a22 - a12 * a21;
+-            let discriminant = trace * trace - 4.0 * det;
+-
+-            if discriminant >= 0.0 {
+-                // Two real eigenvalues
+-                let sqrt_disc = discriminant.sqrt();
+-                eigenvals.push(Complex64::new((trace + sqrt_disc) / 2.0, 0.0));
+-                eigenvals.push(Complex64::new((trace - sqrt_disc) / 2.0, 0.0));
+-            } else {
+-                // Complex conjugate pair
+-                let real_part = trace / 2.0;
+-                let imag_part = (-discriminant).sqrt() / 2.0;
+-                eigenvals.push(Complex64::new(real_part, imag_part));
+-                eigenvals.push(Complex64::new(real_part, -imag_part));
+-            }
+-            i += 2;
+-        }
+-    }
+-
+-    Ok(eigenvals)
+-}
+-
+-/// Simplified QR decomposition using Givens rotations
+-fn qr_decomposition(matrix: &Array2<f64>) -> SignalResult<(Array2<f64>, Array2<f64>)> {
+-    let (m, n) = matrix.dim();
+-    let mut q = Array2::eye(m);
+-    let mut r = matrix.to_owned();
+-
+-    for j in 0..n.min(m - 1) {
+-        for i in (j + 1)..m {
+-            let x = r[[j, j]];
+-            let y = r[[i, j]];
+-
+-            if y.abs() > 1e-15 {
+-                let norm = (x * x + y * y).sqrt();
+-                let c = x / norm;
+-                let s = y / norm;
+-
+-                // Apply Givens rotation to R
+-                for k in j..n {
+-                    let temp1 = c * r[[j, k]] + s * r[[i, k]];
+-                    let temp2 = -s * r[[j, k]] + c * r[[i, k]];
+-                    r[[j, k]] = temp1;
+-                    r[[i, k]] = temp2;
+-                }
+-
+-                // Apply Givens rotation to Q
+-                for k in 0..m {
+-                    let temp1 = c * q[[k, j]] + s * q[[k, i]];
+-                    let temp2 = -s * q[[k, j]] + c * q[[k, i]];
+-                    q[[k, j]] = temp1;
+-                    q[[k, i]] = temp2;
+-                }
+-            }
+-        }
+-    }
+-
+-    Ok((q, r))
+-}
+-
+ /// Compute confidence bands for spectrum
+ fn compute_spectrum_confidence_bands(
+     ar_coeffs: &Array1<f64>,
+@@ -1843,4 +1694,22 @@ mod tests {
+             "Placeholder recommendation"
+         );
+     }
++
++    #[test]
++    fn test_poles_and_zeros_are_the_roots_of_the_polynomials() {
++        // Poles 0.9 exp(+-0.5i), zeros 0.5 and -0.25
++        let ar = Array1::from_vec(vec![1.0, -1.8 * 0.5f64.cos(), 0.81]);
++        let ma = Array1::from_vec(vec![1.0, -0.25, -0.125]);
++        let result = analyze_poles_zeros(&ar, &ma).expect("poles and zeros");
++        let has = |roots: &[Complex64], z: Complex64| {
++            roots.len() == 2 && roots.iter().any(|r| (r - z).norm() < 1e-14)
++        };
++        assert!(has(&result.poles, Complex64::from_polar(0.9, 0.5)));
++        assert!(has(&result.poles, Complex64::from_polar(0.9, -0.5)));
++        assert!(has(&result.zeros, Complex64::new(0.5, 0.0)));
++        assert!(has(&result.zeros, Complex64::new(-0.25, 0.0)));
++        assert!((result.stability_margin - 0.1).abs() < 1e-14);
++        assert_eq!(result.frequency_peaks.len(), 2);
++        assert!((result.frequency_peaks[0] - 0.25 / PI).abs() < 1e-14);
++    }
+ }
+diff --git a/src/parametric_advanced_enhanced/high_resolution.rs b/src/parametric_advanced_enhanced/high_resolution.rs
+index 2c817e7..4682f1f 100644
+--- a/src/parametric_advanced_enhanced/high_resolution.rs
++++ b/src/parametric_advanced_enhanced/high_resolution.rs
+@@ -5,6 +5,7 @@
+ 
+ use super::types::*;
+ use crate::error::{SignalError, SignalResult};
++use crate::filter::application::find_polynomial_roots as polynomial_roots;
+ use crate::parametric_advanced::compute_eigendecomposition;
+ use scirs2_core::ndarray::{Array1, Array2};
+ use scirs2_core::numeric::Complex64;
+@@ -427,15 +428,14 @@ fn estimate_frequencies_from_subspace(
+     Ok(frequencies)
+ }
+ 
+-/// Find polynomial roots via the companion-matrix eigenvalue method
++/// Find the frequencies of a polynomial's roots
+ /// (Pisarenko harmonic decomposition).
+ ///
+ /// `coefficients` are interpreted as the coefficients (from lowest to
+ /// highest degree) of the characteristic polynomial formed from the
+ /// noise-subspace eigenvector; in the noiseless case its roots lie exactly
+ /// on the unit circle at `exp(j*2*pi*f_k)` for each embedded sinusoid.
+-/// Roots are found as the eigenvalues of the real companion matrix (a
+-/// numerically robust, standard technique), then ranked by closeness to
++/// Roots are found by [`polynomial_roots`], then ranked by closeness to
+ /// the unit circle since genuine spectral-line roots stay close to it even
+ /// under noise. This replaces a previous stand-in that ignored
+ /// `coefficients` entirely and returned a hardcoded `[0.1, 0.3, 0.5]`.
+@@ -456,21 +456,9 @@ fn find_polynomial_roots(coefficients: &Array1<f64>) -> SignalResult<Vec<f64>> {
+         return Ok(Vec::new());
+     }
+ 
+-    // Build the companion matrix of the monic polynomial
+-    // z^degree + a_{degree-1} z^{degree-1} + ... + a_0 = 0, with
+-    // a_i = coefficients[i] / coefficients[degree].
+-    let leading = coefficients[degree];
+-    let mut companion = Array2::<f64>::zeros((degree, degree));
+-    for i in 1..degree {
+-        companion[(i, i - 1)] = 1.0;
+-    }
+-    for i in 0..degree {
+-        companion[(i, degree - 1)] = -coefficients[i] / leading;
+-    }
+-
+-    let (roots, _) = linalg_eig(&companion.view(), None).map_err(|e| {
+-        SignalError::ComputationError(format!("Pisarenko polynomial rooting failed: {e}"))
+-    })?;
++    // The coefficients with the highest degree first
++    let descending: Vec<f64> = (0..=degree).rev().map(|i| coefficients[i]).collect();
++    let roots = polynomial_roots(&descending)?;
+ 
+     // Keep one representative per complex-conjugate pair (non-negative
+     // angle), ranked by closeness to the unit circle (genuine spectral-line
 diff --git a/src/resampling/mod.rs b/src/resampling/mod.rs
 index fb9ebf7..71dd03d 100644
 --- a/src/resampling/mod.rs
@@ -3982,6 +5860,86 @@ index fb9ebf7..71dd03d 100644
          assert!(upsample(&[], 2).is_err());
          assert!(downsample(&[], 2).is_err());
      }
+diff --git a/src/resampling/multirate.rs b/src/resampling/multirate.rs
+index 7aaec1a..8dcdb1f 100644
+--- a/src/resampling/multirate.rs
++++ b/src/resampling/multirate.rs
+@@ -21,6 +21,7 @@
+ //! systems by operating at the lowest possible sampling rate.
+ 
+ use crate::error::{SignalError, SignalResult};
++use crate::window::families::exponential::bessel_i0_ratio;
+ use scirs2_core::ndarray::s;
+ use scirs2_core::ndarray::{Array1, Array2, Array3, ArrayView1};
+ use scirs2_core::numeric::Complex64;
+@@ -394,9 +395,7 @@ impl PerfectReconstructionFilterBank {
+     /// Kaiser window function
+     fn kaiser_window(n: usize, length: usize, beta: f64) -> f64 {
+         let arg = 2.0 * n as f64 / (length - 1) as f64 - 1.0;
+-        let i0_beta = Self::modified_bessel_i0(beta);
+-        let i0_arg = Self::modified_bessel_i0((beta * (1.0 - arg * arg)).sqrt());
+-        i0_arg / i0_beta
++        bessel_i0_ratio(beta * (1.0 - arg * arg).sqrt(), beta)
+     }
+ 
+     /// Modified Kaiser-Bessel function
+@@ -404,34 +403,7 @@ impl PerfectReconstructionFilterBank {
+         if t.abs() > 1.0 {
+             0.0
+         } else {
+-            let i0_alpha = Self::modified_bessel_i0(alpha);
+-            let i0_arg = Self::modified_bessel_i0((alpha * (1.0 - t * t)).sqrt());
+-            i0_arg / i0_alpha
+-        }
+-    }
+-
+-    /// Modified Bessel function I0 (approximation)
+-    fn modified_bessel_i0(x: f64) -> f64 {
+-        if x.abs() < 3.75 {
+-            let t = x / 3.75;
+-            let t2 = t * t;
+-            1.0 + 3.5156229 * t2
+-                + 3.0899424 * t2.powi(2)
+-                + 1.2067492 * t2.powi(3)
+-                + 0.2659732 * t2.powi(4)
+-                + 0.0360768 * t2.powi(5)
+-                + 0.0045813 * t2.powi(6)
+-        } else {
+-            let t = 3.75 / x.abs();
+-            let exp_term = x.abs().exp();
+-            exp_term
+-                * (0.39894228 + 0.01328592 * t + 0.00225319 * t.powi(2) - 0.00157565 * t.powi(3)
+-                    + 0.00916281 * t.powi(4)
+-                    - 0.02057706 * t.powi(5)
+-                    + 0.02635537 * t.powi(6)
+-                    - 0.01647633 * t.powi(7)
+-                    + 0.00392377 * t.powi(8))
+-                / x.abs().sqrt()
++            bessel_i0_ratio(alpha * (1.0 - t * t).sqrt(), alpha)
+         }
+     }
+ 
+@@ -1243,4 +1215,20 @@ mod tests {
+             assert_eq!(subband.len(), 4); // 16 / 4 = 4
+         }
+     }
++
++    #[test]
++    fn test_prototypes_use_kaiser_windows() {
++        let window = crate::window::families::exponential::kaiser(17, 8.0, true).expect("a window");
++        for (n, w) in window.iter().enumerate() {
++            let got = PerfectReconstructionFilterBank::kaiser_window(n, 17, 8.0);
++            assert!((got - w).abs() < 1e-15, "{got} {w}");
++            let t = n as f64 / 8.0 - 1.0;
++            let got = PerfectReconstructionFilterBank::modified_kaiser_bessel(t, 8.0);
++            assert!((got - w).abs() < 1e-15, "{got} {w}");
++        }
++        assert_eq!(
++            PerfectReconstructionFilterBank::modified_kaiser_bessel(1.1, 8.0),
++            0.0
++        );
++    }
+ }
 diff --git a/src/savgol.rs b/src/savgol.rs
 index 7a1e4bf..25ce521 100644
 --- a/src/savgol.rs
@@ -5629,6 +7587,323 @@ index 2664c44..9f2ebc8 100644
 +        }
 +    }
  }
+diff --git a/src/spectral/reassignment.rs b/src/spectral/reassignment.rs
+index 5debd90..82aae94 100644
+--- a/src/spectral/reassignment.rs
++++ b/src/spectral/reassignment.rs
+@@ -109,6 +109,27 @@ fn stft_frame(signal: &[f64], center: usize, window: &[f64], nfft: usize) -> Vec
+     buf
+ }
+ 
++/// What the rounding errors of a bin of `stft_frame` can come to. A bin below it has no phase.
++fn rounding_error(signal: &[f64], center: usize, window: &[f64]) -> f64 {
++    let half = window.len() / 2;
++    let size: f64 = window
++        .iter()
++        .enumerate()
++        .filter_map(|(k, w)| Some(signal.get((center + k).checked_sub(half)?)? * w))
++        .map(f64::abs)
++        .sum();
++    4.0 * f64::EPSILON * size
++}
++
++/// The derivative of a window that starts and ends with 0, per sample: central differences, with
++/// zeros beyond its ends.
++fn derivative_window(h: &[f64]) -> Vec<f64> {
++    let sample = |k: usize| h.get(k).copied().unwrap_or(0.0);
++    (0..h.len())
++        .map(|k| (sample(k + 1) - k.checked_sub(1).map_or(0.0, sample)) / 2.0)
++        .collect()
++}
++
+ // ---------------------------------------------------------------------------
+ // Reassigned Spectrogram
+ // ---------------------------------------------------------------------------
+@@ -175,25 +196,14 @@ pub fn reassigned_spectrogram(
+ 
+     // Build three windows
+     let h = hann_window(window_size);
+-    // Time-ramp window: Th(n) = n * h(n), centred at 0
+-    let half = window_size as f64 / 2.0;
++    // Time-ramp window: Th(n) = n * h(n), with n = 0 at the frame's centre
++    let half = window_size / 2;
+     let th: Vec<f64> = h
+         .iter()
+         .enumerate()
+-        .map(|(k, &hk)| (k as f64 - half) * hk)
++        .map(|(k, &hk)| (k as f64 - half as f64) * hk)
+         .collect();
+-    // Derivative window: Dh(n) = h'(n) via finite difference
+-    let dh: Vec<f64> = {
+-        let mut d = vec![0.0f64; window_size];
+-        if window_size > 1 {
+-            d[0] = h[1] - h[0];
+-            for k in 1..(window_size - 1) {
+-                d[k] = (h[k + 1] - h[k - 1]) / 2.0;
+-            }
+-            d[window_size - 1] = h[window_size - 1] - h[window_size - 2];
+-        }
+-        d
+-    };
++    let dh = derivative_window(&h);
+ 
+     // Compute frame centres
+     let n = x.len();
+@@ -217,18 +227,21 @@ pub fn reassigned_spectrogram(
+     let dt = 1.0 / fs;
+     let df = fs / nfft as f64;
+ 
+-    for (t_frame, &center) in frame_centres.iter().enumerate() {
++    let first_centre_s = frame_centres[0] as f64 * dt;
++
++    for &center in &frame_centres {
+         let t_center_s = center as f64 * dt;
+ 
+         // Compute the three STFT frames
+         let sh = stft_frame(x, center, &h, nfft);
++        let least = rounding_error(x, center, &h);
+         let sth = stft_frame(x, center, &th, nfft);
+         let sdh = stft_frame(x, center, &dh, nfft);
+ 
+         for k in 0..n_freq {
+             let sh_k = sh[k];
+             let mag2 = sh_k.re * sh_k.re + sh_k.im * sh_k.im;
+-            if mag2 < 1e-30 {
++            if mag2 <= least * least {
+                 continue;
+             }
+ 
+@@ -236,13 +249,13 @@ pub fn reassigned_spectrogram(
+             let ratio_th = sth[k] / sh_k;
+             let t_hat_s = t_center_s + ratio_th.re * dt;
+ 
+-            // Reassigned frequency: f̂ = k*df - Im{ S_Dh / S_h } / (2π)
++            // Reassigned frequency: f̂ = k*df - Im{ S_Dh / S_h } / (2π), S_Dh per sample
+             let ratio_dh = sdh[k] / sh_k;
+-            let f_hat = k as f64 * df - ratio_dh.im * fs / (2.0 * PI * nfft as f64);
++            let f_hat = k as f64 * df - ratio_dh.im * fs / (2.0 * PI);
+ 
+             // Map back to grid indices
+             let f_bin = (f_hat / df).round() as isize;
+-            let t_bin = (t_hat_s / (hop_size as f64 * dt)).round() as isize;
++            let t_bin = ((t_hat_s - first_centre_s) / (hop_size as f64 * dt)).round() as isize;
+ 
+             let f_bin = f_bin.clamp(0, (n_freq - 1) as isize) as usize;
+             let t_bin = t_bin.clamp(0, (n_frames - 1) as isize) as usize;
+@@ -316,18 +329,7 @@ pub fn synchrosqueezed_stft(
+     let n_freq = nfft / 2 + 1;
+ 
+     let h = hann_window(window_size);
+-    // Derivative window for IF estimation
+-    let dh: Vec<f64> = {
+-        let mut d = vec![0.0f64; window_size];
+-        if window_size > 1 {
+-            d[0] = h[1] - h[0];
+-            for k in 1..(window_size - 1) {
+-                d[k] = (h[k + 1] - h[k - 1]) / 2.0;
+-            }
+-            d[window_size - 1] = h[window_size - 1] - h[window_size - 2];
+-        }
+-        d
+-    };
++    let dh = derivative_window(&h);
+ 
+     let n = x.len();
+     let frame_centres: Vec<usize> = {
+@@ -350,12 +352,13 @@ pub fn synchrosqueezed_stft(
+ 
+     for (t_frame, &center) in frame_centres.iter().enumerate() {
+         let sh = stft_frame(x, center, &h, nfft);
++        let least = rounding_error(x, center, &h);
+         let sdh = stft_frame(x, center, &dh, nfft);
+ 
+         for k in 0..n_freq {
+             let sh_k = sh[k];
+             let mag2 = sh_k.re * sh_k.re + sh_k.im * sh_k.im;
+-            if mag2 < 1e-30 {
++            if mag2 <= least * least {
+                 continue;
+             }
+ 
+@@ -364,14 +367,17 @@ pub fn synchrosqueezed_stft(
+             // ω̂ = Re{ -j * S_Dh / S_h } / (Δt)  (in rad/s)
+             // f̂ = Re{ S_Dh * conj(S_h) } / (|S_h|^2 * 2π * Δt)
+             // Using the phase derivative form:
+-            let if_est = k as f64 * df - ratio_dh.im * fs / (2.0 * PI * nfft as f64);
++            let if_est = k as f64 * df - ratio_dh.im * fs / (2.0 * PI);
+ 
+             // Bin the contribution to the nearest frequency bin
+             let l = (if_est / df).round() as isize;
+             let l = l.clamp(0, (n_freq - 1) as isize) as usize;
+ 
+-            // SST coefficient: transfer STFT value to the squeezed bin
+-            sst[[l, t_frame]] += sh_k * dt;
++            // SST coefficient: transfer STFT value to the squeezed bin. Its phase is that at the
++            // frame's centre, where all bins of one component agree, so that they add up
++            let to_centre = (k * (window_size / 2)) % nfft;
++            let phase = Complex64::from_polar(1.0, 2.0 * PI * to_centre as f64 / nfft as f64);
++            sst[[l, t_frame]] += sh_k * phase * dt;
+         }
+     }
+ 
+@@ -495,4 +501,53 @@ mod tests {
+             freqs[peak_bin]
+         );
+     }
++
++    #[test]
++    fn test_a_tone_is_moved_to_its_frequency_and_adds_up() {
++        let fs = 1000.0;
++        for f0 in [103.0, 217.3] {
++            for size in [1.0, 1e-20] {
++                let tone = |i: usize| size * (2.0 * PI * f0 * i as f64 / fs).cos();
++                let x: Vec<f64> = (0..512).map(tone).collect();
++                let (power, _, freqs) = reassigned_spectrogram(&x, 64, 16, fs).expect("a tone");
++                let nearest = (f0 / freqs[1]).round() as usize;
++                for frame in power.columns() {
++                    assert!(frame[nearest] > 0.999 * frame.sum());
++                    // Every frame keeps its energy
++                    assert!((frame.sum() / power.column(5).sum() - 1.0).abs() < 1e-3);
++                }
++
++                // The bins of a frame add up to the signal at its centre, times half of the
++                // transform's length for the positive frequencies
++                let (sst, times, _) = synchrosqueezed_stft(&x, 64, 16, fs).expect("a tone");
++                for (frame, t) in sst.columns().into_iter().zip(times) {
++                    let sum: f64 = frame.iter().map(|z| z.re).sum();
++                    let centre = tone((t * fs).round() as usize);
++                    assert!(
++                        (sum * fs / 32.0 - centre).abs() < 2e-3 * size,
++                        "{sum} {centre}"
++                    );
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn test_silence_stays_silent() {
++        let (power, _, _) = reassigned_spectrogram(&[0.0; 64], 16, 8, 1.0).expect("silence");
++        assert!(power.iter().all(|&p| p == 0.0));
++        let (sst, _, _) = synchrosqueezed_stft(&[0.0; 64], 16, 8, 1.0).expect("silence");
++        assert!(sst.iter().all(|z| z.norm() == 0.0));
++    }
++
++    #[test]
++    fn test_an_impulse_is_moved_to_its_time() {
++        // An odd window, whose middle is a sample
++        let mut x = vec![0.0; 100];
++        x[53] = 1.0;
++        let (power, times, _) = reassigned_spectrogram(&x, 17, 1, 1.0).expect("an impulse");
++        for (frame, t) in power.columns().into_iter().zip(times) {
++            assert_eq!(frame.sum() > 0.0, t == 53.0, "{t}");
++        }
++    }
+ }
+diff --git a/src/synchrosqueezing.rs b/src/synchrosqueezing.rs
+index 7719ca6..c814558 100644
+--- a/src/synchrosqueezing.rs
++++ b/src/synchrosqueezing.rs
+@@ -256,17 +256,12 @@ pub fn stft_synchrosqueeze(
+     // window `k * h(k)` (that window computes the *group delay* / time
+     // reassignment correction instead, see [`crate::spectral::reassignment`]
+     // for the validated three-window reassignment formulation this mirrors).
+-    let dh: Vec<f64> = {
+-        let mut d = vec![0.0f64; win_len];
+-        if win_len > 1 {
+-            d[0] = window[1] - window[0];
+-            for k in 1..(win_len - 1) {
+-                d[k] = (window[k + 1] - window[k - 1]) / 2.0;
+-            }
+-            d[win_len - 1] = window[win_len - 1] - window[win_len - 2];
+-        }
+-        d
+-    };
++    // Central differences, from one sample before the window to one after it, with zeros beyond its
++    // ends: dh[k + 1] = (window[k + 1] - window[k - 1]) / 2.
++    let sample = |k: usize| window.get(k).copied().unwrap_or(0.0);
++    let dh: Vec<f64> = (0..win_len + 2)
++        .map(|k| (sample(k) - k.checked_sub(2).map_or(0.0, sample)) / 2.0)
++        .collect();
+ 
+     let mut sst = Array2::<f64>::zeros((n_bins, n_frames));
+ 
+@@ -281,7 +276,11 @@ pub fn stft_synchrosqueeze(
+         let mut buf_dh = vec![0.0f64; nfft];
+         for k in 0..actual {
+             buf_h[k] = signal[start + k] * window[k];
+-            buf_dh[k] = signal[start + k] * dh[k];
++        }
++        for (k, &d) in dh.iter().enumerate() {
++            // The sample k - 1 of the frame. Where the signal has none, the next one takes its place
++            let at = (start + k).saturating_sub(1).min(signal.len() - 1);
++            buf_dh[(at + nfft - start) % nfft] += signal[at] * d;
+         }
+ 
+         let stft_h = raw_fft(&buf_h, nfft)?;
+@@ -294,13 +293,20 @@ pub fn stft_synchrosqueeze(
+                 continue;
+             }
+             // Instantaneous frequency estimate (reassignment formula):
+-            //   f̂ = f_nominal - Im{ S_Dh / S_h } · fs / (2π · nfft)
++            //   f̂ = f_nominal - Im{ S_Dh / S_h } · fs / 2π
+             // where `S_Dh` is the STFT computed with the window's derivative
+-            // `Dh[k] = h'(k)`.
++            // `Dh[k] = h'(k)`, per sample.
+             let sdh = stft_dh[f];
+             let ratio_dh = sdh / sh;
+             let f_nominal = f as f64 * fs / nfft as f64;
+-            let if_hz = f_nominal - ratio_dh.im * fs / (2.0 * PI * nfft as f64);
++            // Both transforms of a real signal are real at the two ends of the half spectrum, where a
++            // rounding error could move the bin out of the range below
++            let correction = if f == 0 || 2 * f == nfft {
++                0.0
++            } else {
++                ratio_dh.im * fs / (2.0 * PI)
++            };
++            let if_hz = f_nominal - correction;
+ 
+             if if_hz < 0.0 || if_hz > fs / 2.0 {
+                 continue;
+@@ -1048,4 +1054,38 @@ mod tests {
+             assert_eq!(ridge.len(), 50);
+         }
+     }
++
++    #[test]
++    fn test_stft_synchrosqueeze_moves_a_tone_to_its_frequency() {
++        let fs = 1000.0;
++        // A window that does not end at 0
++        let window: Vec<f64> = (0..64)
++            .map(|k| (-((k as f64 - 31.5) / 14.0).powi(2) / 2.0).exp())
++            .collect();
++        for f0 in [103.0, 217.3] {
++            let x: Vec<f64> = (0..512)
++                .map(|i| (2.0 * PI * f0 * i as f64 / fs).cos())
++                .collect();
++            let sst = stft_synchrosqueeze(&x, &window, 16, None, fs, None).expect("a tone");
++            let nearest = (f0 * 64.0 / fs).round() as usize;
++            for frame in sst.columns() {
++                assert!(frame[nearest] > 0.8 * frame.sum(), "{frame:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn test_stft_synchrosqueeze_keeps_the_ends_of_the_spectrum() {
++        // 10 bins: the transform is not exact, and its Nyquist bin has a tiny imaginary part
++        let x: Vec<f64> = (0..40)
++            .map(|i| if i % 2 == 0 { 0.7 } else { -0.7 })
++            .collect();
++        let window: Vec<f64> = (0..8).map(|k| 1.0 + 0.1 * k as f64).collect();
++        let sst = stft_synchrosqueeze(&x, &window, 3, Some(10), 1.0, None).expect("a result");
++        let sum: f64 = window.iter().sum::<f64>() * 0.7;
++        for value in sst.row(5) {
++            assert!((value - sum).abs() < sum, "{value}");
++            assert!(*value >= sum * (1.0 - 1e-14), "{value} {sum}");
++        }
++    }
+ }
 diff --git a/src/sysid/frequency_response.rs b/src/sysid/frequency_response.rs
 index 1a8ca00..ed6b9ef 100644
 --- a/src/sysid/frequency_response.rs
@@ -5776,6 +8051,336 @@ index 1a8ca00..ed6b9ef 100644
 +                    assert!(result.coherence[k] > 0.99, "{nfft} {k}");
 +                }
 +            }
++        }
++    }
+ }
+diff --git a/src/sysid_enhanced/legacy/functions_2.rs b/src/sysid_enhanced/legacy/functions_2.rs
+index 592d09c..348447b 100644
+--- a/src/sysid_enhanced/legacy/functions_2.rs
++++ b/src/sysid_enhanced/legacy/functions_2.rs
+@@ -3,6 +3,7 @@
+ //! 🤖 Generated with [SplitRS](https://github.com/cool-japan/splitrs)
+ 
+ use crate::error::{SignalError, SignalResult};
++use crate::filter::application::find_polynomial_roots;
+ use crate::lti::{StateSpace, TransferFunction};
+ use scirs2_core::ndarray::{Array1, Array2, Axis};
+ use scirs2_core::numeric::erf::norm_sf;
+@@ -198,11 +199,11 @@ fn chi_square_pvalue(x: f64, df: usize) -> f64 {
+ pub(super) fn compute_stability_margin(model: &SystemModel) -> SignalResult<f64> {
+     match model {
+         SystemModel::ARX { a, .. } => {
+-            let roots = compute_polynomial_roots(a)?;
+-            let min_margin = roots
+-                .iter()
+-                .map(|r| r.norm())
+-                .fold(f64::NEG_INFINITY, f64::max);
++            // The model is y[t] + a[0] y[t-1] + a[1] y[t-2] + ..., without the leading 1
++            let mut coeffs = vec![1.0];
++            coeffs.extend(a);
++            let roots = find_polynomial_roots(&coeffs)?;
++            let min_margin = roots.iter().map(|r| r.norm()).fold(0.0, f64::max);
+             // Stability margin is 1 - max_eigenvalue_magnitude
+             Ok((1.0 - min_margin).max(0.0))
+         }
+@@ -226,37 +227,6 @@ pub(super) fn compute_stability_margin(model: &SystemModel) -> SignalResult<f64>
+         _ => Ok(0.5),
+     }
+ }
+-/// Compute polynomial roots (simplified for stability analysis)
+-#[allow(dead_code)]
+-fn compute_polynomial_roots(coeffs: &Array1<f64>) -> SignalResult<Vec<Complex64>> {
+-    let n = coeffs.len() - 1;
+-    if n == 0 {
+-        return Ok(vec![]);
+-    }
+-    let mut companion = Array2::zeros((n, n));
+-    let leading_coeff = coeffs[0];
+-    for i in 0..n {
+-        companion[[0, i]] = -coeffs[i + 1] / leading_coeff;
+-    }
+-    for i in 1..n {
+-        companion[[i, i - 1]] = 1.0;
+-    }
+-    match eig(&companion.view(), None) {
+-        Ok((eigenvals, _)) => Ok(eigenvals
+-            .iter()
+-            .map(|&c| Complex64::new(c.re, c.im))
+-            .collect()),
+-        Err(_) => {
+-            let sum_abs_coeffs: f64 = coeffs.iter().skip(1).map(|&c: &f64| c.abs()).sum();
+-            let leading_abs = coeffs[0].abs();
+-            if sum_abs_coeffs < leading_abs {
+-                Ok(vec![Complex64::new(0.5, 0.0)])
+-            } else {
+-                Ok(vec![Complex64::new(1.1, 0.0)])
+-            }
+-        }
+-    }
+-}
+ /// Simulate model response
+ #[allow(dead_code)]
+ pub(super) fn simulate_model(
+@@ -540,3 +510,28 @@ mod chi_square_tests {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn test_stability_margin_of_the_models_that_are_identified() {
++        // y[t] = 0.9 y[t-1], y[t] = 1.62 y[t-1] - 0.81 y[t-2] (two conjugate poles
++        // of size 0.9), a pole at 1.5 and no poles: `a` holds no leading 1
++        for (a, margin) in [
++            (vec![-0.9], 0.1),
++            (vec![-1.62, 0.81], 0.1),
++            (vec![-1.5], 0.0),
++            (vec![], 1.0),
++        ] {
++            let model = SystemModel::ARX {
++                a: Array1::from_vec(a),
++                b: Array1::from_vec(vec![1.0]),
++                delay: 1,
++            };
++            let got = compute_stability_margin(&model).expect("a margin");
++            assert!((got - margin).abs() < 1e-7, "{got} {margin}");
++        }
++    }
++}
+diff --git a/src/sysid_enhanced/statistics.rs b/src/sysid_enhanced/statistics.rs
+index 639753a..629e8e9 100644
+--- a/src/sysid_enhanced/statistics.rs
++++ b/src/sysid_enhanced/statistics.rs
+@@ -6,6 +6,7 @@
+ 
+ use super::types::*;
+ use crate::error::{SignalError, SignalResult};
++use crate::filter::application::find_polynomial_roots;
+ use scirs2_core::ndarray::ArrayStatCompat;
+ use scirs2_core::ndarray::{Array1, Array2};
+ use scirs2_core::numeric::erf::norm_sf;
+@@ -341,73 +342,15 @@ fn chi_square_pvalue(x: f64, df: usize) -> f64 {
+     chi2_sf(x, df as f64)
+ }
+ 
+-/// Compute polynomial roots using companion matrix method
++/// Compute polynomial roots, highest power first
+ fn compute_polynomial_roots(coeffs: &Array1<f64>) -> SignalResult<Vec<Complex64>> {
+-    let n = coeffs.len().saturating_sub(1);
+-
+-    if n == 0 {
+-        return Ok(vec![]);
+-    }
+-
+-    if coeffs[0].abs() < 1e-15 {
++    if coeffs.len() > 1 && coeffs[0].abs() < 1e-15 {
+         return Err(SignalError::ComputationError(
+             "Leading coefficient is too small".to_string(),
+         ));
+     }
+ 
+-    // For simple cases, provide analytical solutions
+-    match n {
+-        1 => {
+-            // Linear: ax + b = 0 => x = -b/a
+-            let root = Complex64::new(-coeffs[1] / coeffs[0], 0.0);
+-            Ok(vec![root])
+-        }
+-        2 => {
+-            // Quadratic: ax² + bx + c = 0
+-            let a = coeffs[0];
+-            let b = coeffs[1];
+-            let c = coeffs[2];
+-
+-            let discriminant = b * b - 4.0 * a * c;
+-
+-            if discriminant >= 0.0 {
+-                let sqrt_d = discriminant.sqrt();
+-                let root1 = Complex64::new((-b + sqrt_d) / (2.0 * a), 0.0);
+-                let root2 = Complex64::new((-b - sqrt_d) / (2.0 * a), 0.0);
+-                Ok(vec![root1, root2])
+-            } else {
+-                let sqrt_d = (-discriminant).sqrt();
+-                let real_part = -b / (2.0 * a);
+-                let imag_part = sqrt_d / (2.0 * a);
+-                let root1 = Complex64::new(real_part, imag_part);
+-                let root2 = Complex64::new(real_part, -imag_part);
+-                Ok(vec![root1, root2])
+-            }
+-        }
+-        _ => {
+-            // For higher-order polynomials, find the genuine roots as the
+-            // eigenvalues of the monic polynomial's companion matrix
+-            // (Frobenius form), rather than fabricating a hardcoded
+-            // "likely stable"/"potentially unstable" placeholder root from
+-            // a coarse coefficient-sum heuristic.
+-            let mut companion = Array2::<f64>::zeros((n, n));
+-            for i in 0..n {
+-                companion[[0, i]] = -coeffs[i + 1] / coeffs[0];
+-            }
+-            for i in 1..n {
+-                companion[[i, i - 1]] = 1.0;
+-            }
+-
+-            let (eigenvalues, _) = linalg_eig(&companion.view(), None).map_err(|e| {
+-                SignalError::ComputationError(format!("Polynomial root computation failed: {e}"))
+-            })?;
+-
+-            Ok(eigenvalues
+-                .iter()
+-                .map(|z| Complex64::new(z.re, z.im))
+-                .collect())
+-        }
+-    }
++    find_polynomial_roots(&coeffs.to_vec())
+ }
+ 
+ /// Information criteria for model selection
+diff --git a/src/tf_analysis.rs b/src/tf_analysis.rs
+index 7f05c59..6cb4547 100644
+--- a/src/tf_analysis.rs
++++ b/src/tf_analysis.rs
+@@ -13,6 +13,7 @@
+ //! performing the plotting themselves.
+ 
+ use crate::error::{SignalError, SignalResult};
++use crate::filter::application::find_polynomial_roots;
+ use crate::lti::systems::{LtiSystem, TransferFunction};
+ use scirs2_core::numeric::Complex64;
+ use std::f64::consts::PI;
+@@ -69,16 +70,16 @@ pub fn pole_zero_analysis(tf: &TransferFunction) -> SignalResult<PoleZeroResult>
+ 
+     // Stability check
+     let is_stable = if tf.dt {
+-        poles.iter().all(|p| p.norm() < 1.0 - 1e-10)
++        poles.iter().all(|p| p.norm() < 1.0)
+     } else {
+-        poles.iter().all(|p| p.re < 1e-10)
++        poles.iter().all(|p| p.re < 0.0)
+     };
+ 
+     // Minimum phase check
+     let is_minimum_phase = if tf.dt {
+-        zeros.iter().all(|z| z.norm() < 1.0 - 1e-10)
++        zeros.iter().all(|z| z.norm() < 1.0)
+     } else {
+-        zeros.iter().all(|z| z.re < 1e-10)
++        zeros.iter().all(|z| z.re < 0.0)
+     };
+ 
+     // DC gain
+@@ -639,83 +640,6 @@ pub fn sensitivity_functions(
+ // Helper Functions
+ // ============================================================================
+ 
+-/// Find roots of a polynomial using the companion matrix method
+-///
+-/// The polynomial is a_0 * x^n + a_1 * x^{n-1} + ... + a_n
+-/// (highest power first).
+-fn find_polynomial_roots(coeffs: &[f64]) -> SignalResult<Vec<Complex64>> {
+-    // Remove leading zeros
+-    let mut start_idx = 0;
+-    while start_idx < coeffs.len() && coeffs[start_idx].abs() < 1e-15 {
+-        start_idx += 1;
+-    }
+-    let c = &coeffs[start_idx..];
+-
+-    if c.is_empty() || c.len() == 1 {
+-        return Ok(Vec::new());
+-    }
+-
+-    let n = c.len() - 1; // degree
+-
+-    if n == 0 {
+-        return Ok(Vec::new());
+-    }
+-
+-    // Normalize by leading coefficient
+-    let lead = c[0];
+-    if lead.abs() < 1e-30 {
+-        return Err(SignalError::ComputationError(
+-            "Leading coefficient is zero".into(),
+-        ));
+-    }
+-
+-    // Build companion matrix
+-    let mut companion = scirs2_core::ndarray::Array2::<f64>::zeros((n, n));
+-
+-    // Sub-diagonal of 1s
+-    for i in 1..n {
+-        companion[[i, i - 1]] = 1.0;
+-    }
+-
+-    // Last column = -coefficients (reversed)
+-    for i in 0..n {
+-        companion[[i, n - 1]] = -c[n - i] / lead;
+-    }
+-
+-    // Compute eigenvalues of companion matrix
+-    match scirs2_linalg::eig(&companion.view(), None) {
+-        Ok((eigenvalues, _)) => Ok(eigenvalues.to_vec()),
+-        Err(_) => {
+-            // Fallback: for simple cases
+-            if n == 1 {
+-                Ok(vec![Complex64::new(-c[1] / c[0], 0.0)])
+-            } else if n == 2 {
+-                let a = c[0];
+-                let b = c[1];
+-                let cc = c[2];
+-                let disc = b * b - 4.0 * a * cc;
+-                if disc >= 0.0 {
+-                    let sq = disc.sqrt();
+-                    Ok(vec![
+-                        Complex64::new((-b + sq) / (2.0 * a), 0.0),
+-                        Complex64::new((-b - sq) / (2.0 * a), 0.0),
+-                    ])
+-                } else {
+-                    let sq = (-disc).sqrt();
+-                    Ok(vec![
+-                        Complex64::new(-b / (2.0 * a), sq / (2.0 * a)),
+-                        Complex64::new(-b / (2.0 * a), -sq / (2.0 * a)),
+-                    ])
+-                }
+-            } else {
+-                Err(SignalError::ComputationError(
+-                    "Eigenvalue computation failed for polynomial root finding".into(),
+-                ))
+-            }
+-        }
+-    }
+-}
+-
+ /// Generate logarithmically spaced frequencies
+ fn generate_log_frequencies(f_min: f64, f_max: f64, n: usize) -> Vec<f64> {
+     if n == 0 || f_min <= 0.0 || f_max <= f_min {
+@@ -977,4 +901,27 @@ mod tests {
+             assert_relative_eq!(r.im.abs(), 2.0, epsilon = 0.01);
+         }
+     }
++
++    #[test]
++    fn test_poles_of_degree_four_have_all_their_digits() {
++        // (z^2 - 0.6 z + 0.45)(z^2 + 1.2 z + 0.5625)
++        let den = vec![1.0, 0.6, 0.2925, 0.2025, 0.253125];
++        let tf = TransferFunction::new(vec![1.0], den, Some(true)).expect("a system");
++        let poles = pole_zero_analysis(&tf).expect("its poles").poles;
++        for (re, im) in [(0.3, 0.6), (0.3, -0.6), (-0.6, 0.45), (-0.6, -0.45)] {
++            let pole = Complex64::new(re, im);
++            assert!(poles.iter().any(|p| (p - pole).norm() < 1e-14), "{poles:?}");
++        }
++        let locus = root_locus(&tf, &[0.0]).expect("its root locus");
++        assert_eq!(locus.points[0].poles, poles);
++    }
++
++    #[test]
++    fn test_an_integrator_is_not_stable() {
++        for (den, dt) in [(vec![1.0, 0.0], false), (vec![1.0, -1.0], true)] {
++            let tf = TransferFunction::new(vec![1.0], den, Some(dt)).expect("a system");
++            assert!(!pole_zero_analysis(&tf).expect("its poles").is_stable);
++            assert!(!tf.is_stable().expect("its poles"));
 +        }
 +    }
  }
@@ -6981,7 +9586,7 @@ index 4274f1e..9341b04 100644
 +    }
 +}
 diff --git a/src/window/families/exponential.rs b/src/window/families/exponential.rs
-index 466b77b..c947565 100644
+index 466b77b..c85e4fe 100644
 --- a/src/window/families/exponential.rs
 +++ b/src/window/families/exponential.rs
 @@ -5,6 +5,7 @@
@@ -6992,23 +9597,21 @@ index 466b77b..c947565 100644
  
  use super::super::{_extend, _len_guards, _truncate};
  use crate::error::{SignalError, SignalResult};
-@@ -123,12 +124,13 @@ pub fn kaiser(m: usize, beta: f64, sym: bool) -> SignalResult<Vec<f64>> {
+@@ -123,12 +124,11 @@ pub fn kaiser(m: usize, beta: f64, sym: bool) -> SignalResult<Vec<f64>> {
  
      let mut w = Vec::with_capacity(n);
      let alpha = (n - 1) as f64 / 2.0;
 -    let i0_beta = modified_bessel_i0(beta);
-+    let i0e_beta = bessel_i0e(beta);
  
      for i in 0..n {
          let x = (i as f64 - alpha) / alpha;
          let arg = beta * (1.0 - x * x).sqrt();
 -        let w_val = modified_bessel_i0(arg) / i0_beta;
-+        // I0(arg) / I0(beta), which stays finite where I0(beta) overflows
-+        let w_val = bessel_i0e(arg) / i0e_beta * (arg - beta).exp();
++        let w_val = bessel_i0_ratio(arg, beta);
          w.push(w_val);
      }
  
-@@ -161,16 +163,15 @@ pub fn tukey(m: usize, alpha: f64, sym: bool) -> SignalResult<Vec<f64>> {
+@@ -161,16 +161,15 @@ pub fn tukey(m: usize, alpha: f64, sym: bool) -> SignalResult<Vec<f64>> {
      let (n, needs_trunc) = _extend(m, sym);
  
      let mut w = Vec::with_capacity(n);
@@ -7032,7 +9635,7 @@ index 466b77b..c947565 100644
          } else {
              // Rectangular middle section
              1.0
-@@ -181,10 +182,54 @@ pub fn tukey(m: usize, alpha: f64, sym: bool) -> SignalResult<Vec<f64>> {
+@@ -181,10 +180,54 @@ pub fn tukey(m: usize, alpha: f64, sym: bool) -> SignalResult<Vec<f64>> {
      Ok(_truncate(w, needs_trunc))
  }
  
@@ -7090,7 +9693,7 @@ index 466b77b..c947565 100644
  ///
  /// # Arguments
  /// * `m` - Number of points in the output window
-@@ -362,24 +407,31 @@ pub enum ExponentialWindowType {
+@@ -362,27 +405,39 @@ pub enum ExponentialWindowType {
  
  // Helper functions
  
@@ -7139,7 +9742,15 @@ index 466b77b..c947565 100644
      }
  }
  
-@@ -575,6 +627,52 @@ mod tests {
++/// I0(x) / I0(beta) for the modified Bessel function I0, which stays finite where I0 overflows
++pub(crate) fn bessel_i0_ratio(x: f64, beta: f64) -> f64 {
++    bessel_i0e(x) / bessel_i0e(beta) * (x.abs() - beta.abs()).exp()
++}
++
+ /// Estimate decay constant from window samples
+ fn estimate_decay_constant(window: &[f64]) -> f64 {
+     let n = window.len();
+@@ -575,6 +630,52 @@ mod tests {
          assert!(max_val > 0.9);
      }
  
@@ -7192,6 +9803,78 @@ index 466b77b..c947565 100644
      #[test]
      fn test_tukey_window() {
          let window = tukey(20, 0.5, true).expect("Operation failed");
+diff --git a/src/window/families/specialized.rs b/src/window/families/specialized.rs
+index 533c71d..17370eb 100644
+--- a/src/window/families/specialized.rs
++++ b/src/window/families/specialized.rs
+@@ -8,6 +8,7 @@
+ //! - Custom optimized windows
+ 
+ use super::super::{_extend, _len_guards, _truncate};
++use super::exponential::bessel_i0_ratio;
+ use crate::error::{SignalError, SignalResult};
+ use std::f64::consts::PI;
+ 
+@@ -221,13 +222,12 @@ pub fn dpss_approximation(m: usize, nw: f64, sym: bool) -> SignalResult<Vec<f64>
+     // Simplified DPSS approximation using Kaiser window
+     let beta = PI * (2.0 * nw - 1.0).sqrt();
+     let mut w = Vec::with_capacity(n);
+-    let i0_beta = modified_bessel_i0(beta);
+     let alpha = (n - 1) as f64 / 2.0;
+ 
+     for i in 0..n {
+         let x = (i as f64 - alpha) / alpha;
+         let arg = beta * (1.0 - x * x).sqrt();
+-        let w_val = modified_bessel_i0(arg) / i0_beta;
++        let w_val = bessel_i0_ratio(arg, beta);
+         w.push(w_val);
+     }
+ 
+@@ -447,27 +447,6 @@ pub enum SpecializedWindowType {
+ 
+ // Helper functions
+ 
+-/// Modified Bessel function of the first kind, order 0
+-fn modified_bessel_i0(x: f64) -> f64 {
+-    let t = x / 3.75;
+-    if x.abs() < 3.75 {
+-        let y = t * t;
+-        1.0 + y
+-            * (3.515623
+-                + y * (3.089943 + y * (1.20675 + y * (0.265973 + y * (0.0360768 + y * 0.0045813)))))
+-    } else {
+-        let y = 1.0 / t;
+-        (x.abs().exp() / x.abs().sqrt())
+-            * (0.39894228
+-                + y * (0.01328592
+-                    + y * (0.00225319
+-                        + y * (-0.00157565
+-                            + y * (0.00916281
+-                                + y * (-0.02057706
+-                                    + y * (0.02635537 + y * (-0.01647633 + y * 0.00392377))))))))
+-    }
+-}
+-
+ /// Estimate effective bandwidth of window
+ fn estimate_effective_bandwidth(window: &[f64]) -> f64 {
+     let n = window.len();
+@@ -665,4 +644,16 @@ mod tests {
+             assert!(diff < 0.01, "Window not symmetric at index {}", i);
+         }
+     }
++
++    #[test]
++    fn test_dpss_approximation_is_a_kaiser_window() {
++        for nw in [2.5, 4.0] {
++            let beta = PI * (2.0f64 * nw - 1.0).sqrt();
++            let want = super::super::exponential::kaiser(33, beta, true).expect("a window");
++            let got = dpss_approximation(33, nw, true).expect("a window");
++            for (g, w) in got.iter().zip(&want) {
++                assert!((g - w).abs() < 1e-15, "{g} {w}");
++            }
++        }
++    }
+ }
 diff --git a/src/window/families/triangular.rs b/src/window/families/triangular.rs
 index 12e730e..4821903 100644
 --- a/src/window/families/triangular.rs
@@ -7563,6 +10246,141 @@ index db7fc1b..8dad575 100644
          "triangular_general" => {
              let slope_factor = parameters.first().copied().unwrap_or(1.0);
              let zero_endpoints = parameters.get(1).copied().unwrap_or(0.0) > 0.5;
+diff --git a/src/window/optimization/simd_implementation.rs b/src/window/optimization/simd_implementation.rs
+index c6393ed..36fc098 100644
+--- a/src/window/optimization/simd_implementation.rs
++++ b/src/window/optimization/simd_implementation.rs
+@@ -4,6 +4,7 @@
+ //! using scirs2-core SIMD operations for improved performance on large datasets.
+ 
+ use crate::error::{SignalError, SignalResult};
++use crate::window::families::exponential::bessel_i0_ratio;
+ use scirs2_core::simd_ops::SimdUnifiedOps;
+ use std::f64::consts::PI;
+ 
+@@ -24,30 +25,6 @@ impl Default for SimdWindowGenerator {
+ }
+ 
+ impl SimdWindowGenerator {
+-    /// Approximation of modified Bessel function I0
+-    fn bessel_i0_approx(x: f64) -> f64 {
+-        let ax = x.abs();
+-        if ax < 3.75 {
+-            let y = (x / 3.75).powi(2);
+-            1.0 + y
+-                * (3.5156229
+-                    + y * (3.0899424
+-                        + y * (1.2067492 + y * (0.2659732 + y * (0.360768e-1 + y * 0.45813e-2)))))
+-        } else {
+-            let y = 3.75 / ax;
+-
+-            (ax.exp() / ax.sqrt())
+-                * (0.39894228
+-                    + y * (0.1328592e-1
+-                        + y * (0.225319e-2
+-                            + y * (-0.157565e-2
+-                                + y * (0.916281e-2
+-                                    + y * (-0.2057706e-1
+-                                        + y * (0.2635537e-1
+-                                            + y * (-0.1647633e-1 + y * 0.392377e-2))))))))
+-        }
+-    }
+-
+     /// Create new SIMD window generator with capability detection
+     pub fn new() -> Self {
+         let caps = scirs2_core::simd_ops::PlatformCapabilities::detect();
+@@ -255,7 +232,6 @@ impl SimdWindowGenerator {
+     fn kaiser_simd_kernel(&self, window: &mut [f64], beta: f64) -> SignalResult<()> {
+         let n = window.len();
+         let alpha = (n - 1) as f64 / 2.0;
+-        let i0_beta = modified_bessel_i0_simd(beta);
+         let chunk_size = self.simd_chunk_size;
+ 
+         for chunk_start in (0..n).step_by(chunk_size) {
+@@ -273,17 +249,9 @@ impl SimdWindowGenerator {
+                 .map(|&x| beta * (1.0 - x * x).max(0.0).sqrt())
+                 .collect();
+ 
+-            // SIMD Bessel function approximation
+-            let bessel_values: Vec<f64> = bessel_args
+-                .iter()
+-                .map(|&x| Self::bessel_i0_approx(x))
+-                .collect();
+-
+             // Apply Kaiser formula
+-            for (i, &bessel_val) in bessel_values.iter().enumerate() {
+-                if i < chunk.len() {
+-                    chunk[i] = bessel_val / i0_beta;
+-                }
++            for (value, &arg) in chunk.iter_mut().zip(&bessel_args) {
++                *value = bessel_i0_ratio(arg, beta);
+             }
+         }
+ 
+@@ -357,12 +325,11 @@ impl SimdWindowGenerator {
+     fn kaiser_scalar_kernel(&self, window: &mut [f64], beta: f64) -> SignalResult<()> {
+         let n = window.len();
+         let alpha = (n - 1) as f64 / 2.0;
+-        let i0_beta = modified_bessel_i0_simd(beta);
+ 
+         for i in 0..n {
+             let x = (i as f64 - alpha) / alpha;
+             let arg = beta * (1.0 - x * x).max(0.0).sqrt();
+-            let w_val = modified_bessel_i0_simd(arg) / i0_beta;
++            let w_val = bessel_i0_ratio(arg, beta);
+             window[i] = w_val;
+         }
+         Ok(())
+@@ -381,27 +348,6 @@ impl SimdWindowGenerator {
+     }
+ }
+ 
+-/// SIMD-optimized Modified Bessel function I₀ approximation
+-fn modified_bessel_i0_simd(x: f64) -> f64 {
+-    let t = x / 3.75;
+-    if x.abs() < 3.75 {
+-        let y = t * t;
+-        1.0 + y
+-            * (3.515623
+-                + y * (3.089943 + y * (1.20675 + y * (0.265973 + y * (0.0360768 + y * 0.0045813)))))
+-    } else {
+-        let y = 1.0 / t;
+-        (x.abs().exp() / x.abs().sqrt())
+-            * (0.39894228
+-                + y * (0.01328592
+-                    + y * (0.00225319
+-                        + y * (-0.00157565
+-                            + y * (0.00916281
+-                                + y * (-0.02057706
+-                                    + y * (0.02635537 + y * (-0.01647633 + y * 0.00392377))))))))
+-    }
+-}
+-
+ /// Batch window generation for multiple lengths
+ ///
+ /// Efficiently generates multiple windows of different lengths using SIMD
+@@ -632,4 +578,21 @@ mod tests {
+         let small2 = generator.hann_simd(2, true).expect("Operation failed");
+         assert_eq!(small2.len(), 2);
+     }
++
++    #[test]
++    fn test_kaiser_has_all_its_digits() {
++        // Longer and shorter than two chunks, and with I0(beta) above the largest double
++        for (m, beta) in [(64, 8.6), (9, 5.0), (64, 800.0)] {
++            for sym in [true, false] {
++                let window = BatchWindowType::Kaiser(beta);
++                let got = &batch_generate_windows(window, &[m], sym).expect("windows")[0];
++                let want =
++                    crate::window::families::exponential::kaiser(m, beta, sym).expect("a window");
++                assert_eq!(got.len(), m);
++                for (g, w) in got.iter().zip(&want) {
++                    assert!((g - w).abs() < 1e-15, "{g} {w}");
++                }
++            }
++        }
++    }
+ }
 -- 
 2.43.0
 

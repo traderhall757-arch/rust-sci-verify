@@ -309,6 +309,8 @@ what the crate documents, named here, in the dataset's header and in the finding
 | `reassigned_spectrogram` | Auger and Flandrin, IEEE Trans. Signal Process. 43 (1995), 1068-1089, with central differences of the window's samples, zeros beyond its ends | the crate cites the method; a window given as samples has no other derivative that is exact for a pure tone up to one known factor near 1 |
 | `bicoherence` | Kim and Powers, IEEE Trans. Plasma Sci. 7 (1979), 120-131, the root, not the square | the only usual one that lies between 0 and 1, as the crate documents |
 | `bispectrum`, `skewness_spectrum` | densities over the window's sum of cubes and of squares; \|B(f, f)\| / P(f)^1.5 (Hinich, J. Time Series Anal. 3 (1982), 169-176) | the crate's own formulas, with one window and one set of segments for both |
+| `squeezed_transform` | the same reassignment, for the short-time transform: Thakur and Wu, SIAM J. Math. Anal. 43 (2011), 2078-2095, with the phases at the frame's centre | the crate names synchrosqueezing; with these phases the bins add up to the signal |
+| `root_music` | Barabell, Proc. IEEE ICASSP 1983, 336-339, with the steering vector exp(-2 pi i d k sin(theta)) | the crate names the method, and its other estimators have this sign |
 
 What was rejected, and why, is in findings 258 to 260.
 

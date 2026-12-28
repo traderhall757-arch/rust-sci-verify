@@ -3695,7 +3695,7 @@ _Updated at the end of every session. Start here._
   | 258 (Wiener filter, spectral subtraction), 259 (`reassigned_spectrogram`) and 260 (`bicoherence`) of scirs2-signal need a choice of definition | done in part 150 |
   | 1,986 mutants that don't compile and so are never tried, some only because of our lint settings | done in part 149: 881 are left, all with a real type error |
   | 50 functions of the scirs2 fix crates that no mutant empties, because cargo-mutants does not know their own names for `Result` (part 149) | leave it: the tests call all 50, and their operators are mutated |
-  | scirs2-signal, not checked: at least seven more root finders (249), five coarse copies of I0 (092), `cohens_class` with `kernel_wigner_ville` and the kernel of `choi_williams` (257) | part 150 too, since a fix would extend the same patch; not decided |
+  | scirs2-signal, not checked: at least seven more root finders (249), five coarse copies of I0 (092), `cohens_class` with `kernel_wigner_ville` and the kernel of `choi_williams` (257) | done in part 150: findings 324 to 331, fixed; 332 (the last two) needs a choice, question 29 |
   | exact p-value functions of xsf 0.8.0 for `mannwhitneyu` and `kendalltau`, where no crate is right at every point | done in part 120: right at every exact point |
   | quad-rs loses digits at jumps and kinks (242) | part 134, with the other small crates |
   | what part 116 saw in numeris, roots, argmin, scirs2-integrate and scirs2-interpolate | parts 136 to 140 (questions 18 to 24 are answered) |
@@ -3913,7 +3913,7 @@ _Updated at the end of every session. Start here._
     as if it had an order; `mean_parallel_enhanced` and `variance_parallel_enhanced`, which panic for a view of 1,000 values that is not contiguous; six more copies of the correlation (listed in 320); private copies of the incomplete beta function in `copulas`, `outlier_detection`, `econometrics`, `causal`, `truncated`, `bayesian::regression` and `correlation::intraclass`; `ttest_ind_simd`'s p-value; `sign_test`, `anderson_darling_test` and `brown_forsythe`;
     the covariance functions; `mean` of `Beta`, `Gamma` and `ChiSquare`, which ignores the location; `f_pvalue` of the panel models and the test of parallel trends, which call themselves approximations; "less" and "greater" of `nonparametric::ks_2samp`, which are the other way round than in `ks_2samp`. Held: nothing went to any other project. The gap total stays 906.6. **Part 130 is done.** Next finding number 321, next question 29.
 
-  - **Part 150** (first of its pull requests): findings 258, 259 and 260 in the held scirs2-signal patch, which stays one patch. **Each fix follows a published definition** (question 25; the table is in `docs/conventions.md`, "Functions with several usual definitions"):
+  - **Part 150** (first of its pull requests, [PR #171](https://github.com/traderhall757-arch/rust-sci-verify/pull/171)): findings 258, 259 and 260 in the held scirs2-signal patch, which stays one patch. **Each fix follows a published definition** (question 25; the table is in `docs/conventions.md`, "Functions with several usual definitions"):
     - **258, the noise's scale: Lim and Oppenheim 1979.** Noise of the variance v has the power n v in a bin of a transform of n samples (Parseval). The gain is P / (P + n v), and each further iteration filters the noisy signal again with the power of the last result. `prior_snr` is the signal's power over the noise's and counts only without a `noise_power`. With neither, the noise is
       the median power of the bins over ln 2 (Allen et al., Phys. Rev. D 85 (2012), 122006), because the old estimate, from the spread of the samples, takes a strong signal for noise. **Rejected:** the gain max(P - n v, 0) / P, which adds isolated tones ("musical noise") and is not the crate's formula; one gain for every frequency, from `prior_snr` alone (Scalart and Filho 1996 estimate
       it for each bin), which filters nothing; reading a given noise spectrum as a density, which would change calls that work today.
@@ -3927,6 +3927,19 @@ _Updated at the end of every session. Start here._
     99.1 to 99.95%; on 300 tones in noise the error falls to 0.47 times the noise (0.22 with five iterations). **Tones** (seed 14606): within 1.2e-4 cycles per sample. The largest bicoherence was 9.7e9 and is 1. **What stays wrong:** nothing that was compared. By design: `spectral_subtraction` without a noise spectrum needs a start without signal; the median takes a signal that fills more than half of the bins for noise.
     No signature changes, so question 16's rule was not needed. **Seen, not changed:** `biamplitude` and `trispectrum` use only the first `nfft` samples; `wiener_filter_time` and `wiener_filter_2d` keep the estimate from the samples' spread, which is right for a local filter. scirs2-signal's own unit tests pass (1,904, 14 new, no expected value changed). **Speed:** the same or faster (`fixes/README.md`).
     **Checks changed:** ten lists of expected failures for 258, 259, 260 and 321; the check of the Wiener filters on `wiener_spectrum` hands the release the variance, not n times it; one test of the release did the same. Held: nothing went to any other project. The gap total stays 906.6. Next finding number 324, next question 29.
+
+  - **Part 150, the leads** (second pull request, [PR #172](https://github.com/traderhall757-arch/rust-sci-verify/pull/172)): what findings 249, 092 and 257 had left unchecked in scirs2-signal, in the same held patch. **All but one are faults,** nine new findings, all high and approved; eight are fixed:
+    - **The root finders (249): in eight modules, all wrong.** 324 (`TransferFunction::to_zpk`: wrong poles from degree 3, and stable systems called unstable), 325 (`pole_zero_analysis`, `root_locus`, the Pisarenko method: 5 digits, or all roots 0, from `scirs2_linalg::eig`), 326 (`IirStabilizer`: another filter), 327 (`parallel_minimum_phase`: the same made-up filter for all
+      inputs of one length from 64 coefficients), 328 (poles of ARMA models, and an infinite stability margin of ARX models), 329 (`RootMUSIC` and `TlsESPRIT`: 48.6 degrees for a source at 15).
+    - **The copies of I0 (092): four of five are coarse,** 330. Two of them are also in a wrong formula, so the Kaiser windows of the filter banks have ends of 0.110 instead of 0.017. The fifth, for `f32`, is right.
+    - **Found on the way:** 331, two modules with the fault of 259 in another form (`spectral::reassignment` and `synchrosqueezing`): the frequency correction is divided by the transform's length, so nothing moves.
+    - **`cohens_class` and `choi_williams` (257): wrong,** 332, **not fixed**: the documented units of the kernel's arguments don't fit a frequency (question 29).
+    **Methods:** the root finder of finding 249 for real coefficients; Aberth (1973) for complex ones; Jacobi rotations for Hermitian matrices (Forsythe and Henrici 1960), because the old method lost equal eigenvalues; `bessel_i0e` for the windows; the definition of finding 259 for the synchrosqueezed transforms (Thakur and Wu 2011). **A fault of our own patch,** in no dataset until now: its `minimum_phase` lost
+    all digits for filters of about 64 coefficients (1% off) and more. The zeros are multiplied in Leja's order now (Calvetti and Reichel 2003), right to 3e-14 for 100. **Five new datasets** (198 points): `minimum_phase` and `stabilized_filter` (48 each), `root_music` (18), `kaiser_prototype` (70), `squeezed_transform` (14). The release is wrong at 412 of the 467 results they and `tf2zpk` are compared with:
+    `to_zpk` 31, `pole_zero_analysis` 20 and the ARMA poles 37 of 41, `minimum_phase` 44, `parallel_minimum_phase` 39 and `stabilize_filter` 48 of 48, `RootMUSIC` 18 of 18, `CosineModulatedFilterBank` 63 and `batch_generate_windows` 70 of 70, the three transforms 14 of 14. **With the patch all pass,** worst 1.9e-15. **Off the grid** (seed 15101): 1,428 random inputs, the release wrong at 1,308, the patch at none, worst 2.9e-15.
+    `MUSICEstimator` and `ESPRIT` use the new eigenvectors and give the same directions as before (200 random matrices). **What stays wrong:** 332; the method `ZeroPlacement` of `stabilize_filter` does not always give a stable filter; the margin of a state-space model still comes from `scirs2_linalg::eig`. **Seen, not checked:** `cwt_synchrosqueeze`; two functions called `compute_stability_margin` disagree
+    whether a model's polynomial has a leading 1; `estimate_arma_enhanced`; `dpss_approximation` for nw below 0.5. scirs2-signal's own unit tests pass (1,924, 20 new; one is stricter: `test_root_music_single_source` took either sign and 10 degrees). **Speed:** root-MUSIC 700 times faster, poles 4 to 20 times; `parallel_minimum_phase` and `stabilize_filter` take 7 to 870 microseconds, because they do the work now, and `batch_generate_windows` 4 times as long (`fixes/README.md`).
+    **Checks changed:** ten lists of expected failures for the findings; `root_music` gets the bound of 2e-15 that the fix's `minimum_phase` has; exclusions in `.cargo/mutants.toml`, each with its reason. (Seen in the first pull request: cargo-mutants 27.1.0 ignores exclusions for deleted fields of a struct, so an unused field has to go.) No signature changes. Held: nothing went to any other project. The gap total stays 906.6. **Part 150 is done.** Next finding number 333, next question 30.
 
 ### The whole statrs patch in sum (parts 73 to 79, 121 to 123 and 126 to 128)
 
@@ -3956,10 +3969,10 @@ Seven patches against the published scirs2-stats 0.6.6, one on top of the other,
 
 One patch against the published scirs2-signal 0.6.6, copied in `crates/scirs2-signal-fix` and held: nothing went to scirs2.
 
-- **Findings:** 27 are about scirs2-signal. The patch fixes all of them.
-- **Points:** all 2,121 reference results that the release has wrong pass: 1,633 up to part 117, and 488 from part 150.
-- **What stays wrong,** in the data: nothing. Outside the data: the leads below, not checked yet.
-- **For users:** no signature changes. The changes in kind and the speed are in `fixes/README.md`. The largest: windows, filter designs and spectra get other (right) values, Wigner-Ville frequencies halve, the Wiener filters take noise out, and `bicoherence` lies between 0 and 1, so thresholds need new numbers.
+- **Findings:** 36 are about scirs2-signal. The patch fixes 35; 332 waits for question 29.
+- **Points:** all 2,533 reference results that the release has wrong pass: 1,633 up to part 117, and 900 from part 150.
+- **What stays wrong,** in the data: nothing. Outside the data: `cohens_class` and `choi_williams` (332), and what the second entry of part 150 lists.
+- **For users:** no signature changes. The changes in kind and the speed are in `fixes/README.md`. The largest: windows, filter designs and spectra get other (right) values, Wigner-Ville frequencies halve, the Wiener filters take noise out, `bicoherence` lies between 0 and 1, so thresholds need new numbers, and `RootMUSIC` finds the right directions.
 - **Gap map:** the scores judge published crates, so the total stays 906.6. Once scirs2-signal has a release with the patch, eight rows worth 51.0 would go to gap 0: `get_window` (10.5), `hilbert` (10.5), `savgol_filter` (9.0), `freqz` (6.0), `cheby2`, `firwin` and `tf2zpk` (4.5 each) and `detrend` (1.5). With releases of statrs and scirs2-stats too, 370.1 would become 319.1.
 
 ## Next
@@ -4102,7 +4115,7 @@ One patch against the published scirs2-signal 0.6.6, copied in `crates/scirs2-si
 
 ## Questions for the owner
 
-Two are open, 27 and 28. Questions 1 to 16 were answered on 2026-12-24 and 17 to 26 on 2026-12-25; the answers are
+Two are open, 27 and 29. Questions 1 to 16 were answered on 2026-12-24, 17 to 26 on 2026-12-25 and 28 on 2026-12-26; the answers are
 in "Decisions recorded" below.
 
 27. **Do infinite values count as extreme numbers?** (part 124) By the answer to question 10, a fault that shows only with
@@ -4115,8 +4128,20 @@ in "Decisions recorded" below.
 
     Suggestion: (a). Both findings keep their grade until the answer.
 
+29. **What do the kernels of scirs2-signal's `cohens_class` and `choi_williams` mean?** (part 150, finding 332) Both are wrong whatever
+    the answer: a kernel of 1 must give the Wigner-Ville distribution, and doesn't. But a fix must pass numbers (xi, tau) to the kernel, and the documentation only says "both in sample units", which doesn't fit the frequency xi.
+    The crate's own two kernels disagree: Choi-Williams fits its paper only with radians, Born-Jordan its definition only with cycles.
+    - (a) **Cycles per sample, and the lag in samples.** The usual form in textbooks, and Born-Jordan fits as it is. Cost: the crate's
+      Choi-Williams kernel needs a factor of 4 pi^2, so callers who pass it with their own sigma get another distribution.
+    - (b) **Radians per sample, and the lag in samples.** The paper's form for continuous signals, and Choi-Williams fits as it is. (Its form for samples counts half the lag, as if
+      sigma were four times as large.) Cost: the Born-Jordan kernel needs a factor of 1 / (2 pi).
+    - (c) **Leave both functions as they are,** with the finding. No work and no risk. Cost: the patch is not complete, and both stay wrong.
+
+    Suggestion: (b), with the weights of `choi_williams` made to add up to 1 over the shifts that the signal has room for, so that a steady tone
+    keeps its power at the ends. The functions stay as they are until the answer.
+
 A new question goes here with its options, their tradeoffs and a suggestion, and
-the work goes on without waiting (owner, 2026-12-23). The next number is 29.
+the work goes on without waiting (owner, 2026-12-23). The next number is 30.
 
 ## Decisions recorded (owner, 2026-10-14)
 

@@ -12,4 +12,8 @@ mod fix;
 #[cfg(test)]
 mod fix_spectra;
 #[cfg(test)]
+mod leads;
+#[cfg(test)]
+mod roots;
+#[cfg(test)]
 mod verify;

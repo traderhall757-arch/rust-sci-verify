@@ -259,7 +259,7 @@ fn logarithmic_derivative(coeffs: &[f64], z: Complex64) -> Option<Complex64> {
 
 /// The monic polynomial with the given roots (the release's code).
 #[rustfmt::skip]
-fn polynomial_from_roots(roots: &[Complex64]) -> Vec<f64> {
+pub(crate) fn polynomial_from_roots(roots: &[Complex64]) -> Vec<f64> {
     if roots.is_empty() {
         return vec![1.0];
     }
@@ -268,7 +268,7 @@ fn polynomial_from_roots(roots: &[Complex64]) -> Vec<f64> {
     let mut poly = vec![Complex64::new(1.0, 0.0)];
 
     // Multiply by (z - root) for each root
-    for &root in roots {
+    for root in leja_order(roots.to_vec()) {
         let mut new_poly = vec![Complex64::zero(); poly.len() + 1];
 
         // Multiply existing polynomial by z
@@ -355,4 +355,29 @@ pub fn minimum_phase(b: &[f64], discretetime: bool) -> SignalResult<Vec<f64>> {
     }
 
     Ok(min_phase_b)
+}
+
+/// Orders points so that each is as far as possible from those before it (Leja's sequence).
+#[rustfmt::skip]
+fn leja_order(mut points: Vec<Complex64>) -> Vec<Complex64> {
+    // The logarithm of the product, and for the first point its size
+    let mut products: Vec<f64> = points.iter().map(|z| z.norm().ln()).collect();
+    for done in 0..points.len() {
+        // Two conjugate roots follow each other, so that the product stays real
+        let conjugate = |i: usize| done > 0 && points[i] == points[done - 1].conj();
+        let next = (done..points.len())
+            .max_by(|&i, &j| {
+                (conjugate(i).cmp(&conjugate(j))).then(products[i].total_cmp(&products[j]))
+            })
+            .unwrap_or(done);
+        points.swap(done, next);
+        products.swap(done, next);
+        if done == 0 {
+            products.fill(0.0);
+        }
+        for i in done + 1..points.len() {
+            products[i] += (points[i] - points[done]).norm().ln();
+        }
+    }
+    points
 }

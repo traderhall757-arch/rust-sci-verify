@@ -8869,6 +8869,12 @@ def test_wiener_filter_matches_the_convolution_route():
             functions._mp_wiener_filter([], 1, 0, 1)
 
 
+def _parts(values) -> list:
+    """The values, with the real and the imaginary part of each complex one."""
+    split = lambda v: [v.real, v.imag] if isinstance(v, (complex, mpmath.mpc)) else [v]
+    return [part for v in values for part in split(v)]
+
+
 def _worst_double(spec, points, precision=50):
     """The largest rule-C error, in units of 2^-53, of the double evaluation of every point."""
     worst = 0.0
@@ -8878,12 +8884,13 @@ def _worst_double(spec, points, precision=50):
                 [mpmath.mpf(v) for v in a] if isinstance(a, tuple) else mpmath.mpf(a) for a in point
             ]
             want = spec.mpmath_fn(*exact)
-            want = [_doubles(w) for w in (want if len(spec.outputs) > 1 else [want])]
+            want = [_doubles(_parts(w)) for w in (want if len(spec.outputs) > 1 else [want])]
         got = spec.scipy_fn(*(list(a) if isinstance(a, tuple) else a for a in point))
         got = got if len(spec.outputs) > 1 else [got]
         scales = spec.scale_fn(*point)
         for name, g, w in zip(spec.outputs, got, want, strict=True):
-            for a, b, s in zip(g, w, scales[name], strict=True):
+            sizes = [s for s, v in zip(scales[name], g, strict=True) for _ in _parts([v])]
+            for a, b, s in zip(_parts(g), w, sizes, strict=True):
                 worst = max(worst, _rule_c(float(a), b, float(s)) * 2.0**53)
     return worst
 
@@ -16819,3 +16826,209 @@ def test_part_128_scipy_columns_are_as_the_tolerance_reasons_say():
         reason = specs[name].tolerance_reason
         if count and name != "nbinom_zero":
             assert f"fails at {count} points" in reason, name
+
+
+def test_part_150_scales_bound_a_double_evaluation():
+    for spec, count in (
+        (functions.MINIMUM_PHASE, 48),
+        (functions.STABILIZED_FILTER, 48),
+        (functions.ROOT_MUSIC, 18),
+        (functions.KAISER_PROTOTYPE, 70),
+        (functions.SQUEEZED_TRANSFORM, 14),
+    ):
+        points = spec.grid()
+        assert len(points) == len(set(points)) == count, spec.name
+        assert _worst_double(spec, points) <= 32, spec.name
+
+
+def test_minimum_phase_has_the_magnitude_and_jensens_leading_coefficient():
+    # The filter with a given magnitude whose zeros are all inside the unit circle is unique up to its sign, and
+    # by Jensen's formula it is the one whose leading coefficient is the geometric mean of the magnitude.
+    short = [b for (b,) in functions._moved_grid() if len(b) <= 9]
+    assert len(short) == 39
+    with mpmath.workdps(30):
+        # The zeros nearest to the unit circle have the radius 0.9055 or its inverse: 0.9055^800 = 3e-35.
+        turns = [mpmath.expjpi(mpmath.mpf(2 * k) / 800) for k in range(401)]
+        for b in short:
+            y = functions._mp_moved(list(b), True)
+            assert len(y) == len(b)
+            total = mpmath.mpf(0)
+            for k, z in enumerate(turns):
+                size = abs(mpmath.polyval(b, z))
+                total += mpmath.log(size) * (1 if k in (0, 400) else 2) / 800
+                if k % 40 == 0:
+                    assert abs(abs(mpmath.polyval(y, z)) - size) < 1e-25
+            assert abs(abs(y[0]) - mpmath.exp(total)) < 1e-25 and y[0] * b[0] > 0
+
+
+def test_stabilized_filter_matches_the_factors():
+    # The grid's polynomials in reverse have the inverse roots of the tables, which all move to 0.99.
+    radius = Fraction(0.99)
+    with mpmath.workdps(30):
+        for d in range(1, 9):
+            for c, lead, real, pairs in (
+                (functions._tf_reals(d), 0.5, functions._TF_REAL[:d], ()),
+                (
+                    functions._tf_mixed(d),
+                    1.0,
+                    functions._TF_REAL[d - 1 : d] if d % 2 else (),
+                    functions._TF_PAIRS[: d // 2],
+                ),
+            ):
+                assert functions._mp_moved(list(c), False)[0] == lead
+                want = [mpmath.mpf(c[-1])]
+                factors = [[1, -radius if r > 0 else radius] for r in real]
+                for u, v in pairs:
+                    size = mpmath.sqrt(
+                        mpmath.mpf(u.numerator**2) / u.denominator**2 + functions._mp(v * v)
+                    )
+                    factors.append([1, -2 * functions._mp(radius * u) / size, radius * radius])
+                for f in factors:
+                    f = [functions._mp(x) if isinstance(x, Fraction) else x for x in f]
+                    out = [mpmath.mpf(0)] * (len(want) + len(f) - 1)
+                    for i, p in enumerate(want):
+                        for j, q in enumerate(f):
+                            out[i + j] += p * q
+                    want = out
+                got = functions._mp_moved(list(c[::-1]), False)
+                assert max(abs(g - w) for g, w in zip(got, want, strict=True)) < 1e-14
+
+
+def _noise_projector(a, sources: int):
+    """The projector on the eigenvectors of the smaller eigenvalues, as a polynomial of the matrix; the
+    eigenvalues are the roots of its characteristic polynomial (Faddeev and LeVerrier)."""
+    m = a.rows
+    one = mpmath.eye(m)
+    c, power = [mpmath.mpf(1)], one
+    for k in range(1, m + 1):
+        image = a * power
+        c.append(-sum(image[i, i] for i in range(m)).real / k)
+        power = image + c[-1] * one
+    roots = mpmath.polyroots(c, maxsteps=1000, extraprec=400)
+    values = sorted((mpmath.re(v) for v in roots), reverse=True)
+    out = mpmath.zeros(m)
+    for v in values[sources:]:
+        term = one
+        for w in values:
+            if w != v:
+                term = term * (a - w * one) / (v - w)
+        out += term
+    return values, out
+
+
+def test_root_music_matches_the_projector_route():
+    with mpmath.workdps(60):
+        for re, im, sources, spacing in functions._root_music_grid()[::2]:
+            m, k = math.isqrt(len(re)), int(sources)
+            a = mpmath.matrix(functions._music_matrix(re, im, m, mpmath.mpc))
+            values, c = _noise_projector(a, k)
+            doa, eigen = functions._mp_root_music(list(re), list(im), sources, spacing)
+            assert max(abs(v - w) for v, w in zip(values, eigen, strict=True)) < 1e-30
+            _, _, inside = functions._mp_music_parts(list(re), list(im), sources)
+            for z in inside:
+                terms = [c[i, j] * z ** (i - j) for i in range(m) for j in range(m)]
+                assert abs(mpmath.fsum(terms)) < 1e-25 * max(map(abs, terms))
+            angles = [mpmath.sin(t) * 2 * mpmath.pi * spacing for t in doa]
+            nearest = sorted(mpmath.arg(z) for z in inside[:k])
+            assert max(abs(p - q) for p, q in zip(angles, nearest, strict=True)) < 1e-40
+
+
+def test_root_music_finds_the_sources_of_an_exact_covariance():
+    with mpmath.workdps(60):
+        for degrees in ((15,), (-20, 25), (-20, 25, 50)):
+            phases = [mpmath.sinpi(mpmath.mpf(t) / 180) for t in degrees]
+            m = 6
+            r = [
+                sum((j + 1) * mpmath.expjpi(-(p - q) * s) for j, s in enumerate(phases))
+                + (mpmath.mpf(1) / 10 if p == q else 0)
+                for p in range(m)
+                for q in range(m)
+            ]
+            # A little more noise on one sensor, since the roots of the exact one are double.
+            r[0] += mpmath.mpf(10) ** -20
+            re, im = [mpmath.re(v) for v in r], [mpmath.im(v) for v in r]
+            doa, values = functions._mp_root_music(re, im, len(degrees), mpmath.mpf(1) / 2)
+            for got, want in zip(doa, degrees, strict=True):
+                assert abs(got * 180 / mpmath.pi - want) < 1e-8
+            assert all(abs(v - mpmath.mpf(1) / 10) < 1e-19 for v in values[len(degrees) :])
+
+
+def test_kaiser_prototype_matches_the_integral():
+    with mpmath.workdps(40):
+        for m, beta in ((2.0, 0.5), (5.0, 5.0), (8.0, 14.0), (9.0, 40.0)):
+            # I0(x) is the mean of exp(x cos t); 120 points are exact beyond 40 digits for x up to 40.
+            i0 = lambda x: sum(mpmath.exp(x * mpmath.cospi(mpmath.mpf(k) / 60)) for k in range(120))
+            w = [
+                i0(beta * mpmath.sqrt(1 - (mpmath.mpf(2 * k) / (int(m) - 1) - 1) ** 2)) / i0(beta)
+                for k in range(int(m))
+            ]
+            got, unit = functions._mp_kaiser_prototype(mpmath.mpf(m), mpmath.mpf(beta))
+            assert max(abs(g - v) for g, v in zip(got, w, strict=True)) < 1e-30
+            assert max(abs(g - v / sum(w)) for g, v in zip(unit, w, strict=True)) < 1e-30
+
+
+def test_squeezed_transform_keeps_the_energy_and_the_signal():
+    with mpmath.workdps(40):
+        for x, size, hop, fs in functions._squeezed_grid():
+            xs, (size, hop) = [mpmath.mpf(v) for v in x], (int(size), int(hop))
+            moved, height, sst = functions._mp_squeezed(xs, size, hop, mpmath.mpf(fs))
+            nfft = 1 << (size - 1).bit_length()
+            bins, frames = nfft // 2 + 1, (len(x) - size) // hop + 1
+            window = [mpmath.sinpi(mpmath.mpf(k) / (size - 1)) ** 2 for k in range(size)]
+            assert len(moved) == len(height) == len(sst) == bins * frames
+            # No tie between two bins or frames.
+            for _, column, row in functions._np_squeezed(x, size, hop, fs)[3]:
+                assert min(abs(column % 1 - 0.5), abs(row % 1 - 0.5)) > 1e-6
+            total = mpmath.mpf(0)
+            for r in range(frames):
+                y = [a * b for a, b in zip(xs[r * hop :], window, strict=False)] + [0] * (
+                    nfft - size
+                )
+                # The two ends of the half spectrum count half: Parseval, and the inverse transform at
+                # the frame's sample size / 2.
+                ends = [sum(y), sum(v * (-1) ** k for k, v in enumerate(y))]
+                total += (nfft * sum(v * v for v in y) + ends[0] ** 2 + ends[1] ** 2) / 2
+                half = sum(mpmath.re(v) for v in sst[r::frames]) * fs
+                want = (nfft * y[size // 2] + ends[0] + ends[1] * (-1) ** (size // 2)) / 2
+                assert abs(half - want) < 1e-30
+                assert 0 < sum(height[r::frames])
+            assert abs(sum(moved) - total) < 1e-30 * total
+
+
+def test_scirs2_signal_findings_324_to_331():
+    with mpmath.workdps(50):
+        # 324 and 325: the poles from their factors.
+        for real, pairs, c in (
+            (["0.25"], [("0.3", "0.6")], "1 -0.85 0.6 -0.1125"),
+            (["1.25"], [("0.3", "0.6")], "1 -1.85 1.2 -0.5625"),
+            ([], [("0.3", "0.6"), ("-0.6", "0.45")], "1 0.6 0.2925 0.2025 0.253125"),
+        ):
+            pairs = [(Fraction(u), Fraction(v)) for u, v in pairs]
+            exact = functions._tf_poly(Fraction(1), [Fraction(r) for r in real], pairs)
+            assert exact == tuple(float(v) for v in c.split())
+        six = functions._tf_roots([1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5])
+        assert all(abs(abs(z) - mpmath.mpf(0.5) ** (mpmath.mpf(1) / 6)) < 1e-40 for z in six)
+        # 326 and 327: roots 2 and 0.5.
+        assert _doubles(functions._mp_moved([1.0, -2.5, 1.0], False)) == [1.0, -1.49, 0.495]
+        assert _doubles(functions._mp_moved([1.0, -2.5, 1.0], True)) == [2.0, -2.0, 0.5]
+        # 328: the discriminant of z^2 - 1.62 z + 0.81.
+        z = functions._tf_roots([1.0, -1.62, 0.81])
+        assert abs(z[1] - mpmath.mpc(0.81, mpmath.sqrt(0.81 - 0.81**2))) < 1e-15
+        # 330
+        _, unit = functions._mp_kaiser_prototype(mpmath.mpf(5), mpmath.mpf(5))
+        assert [round(float(v), 6) for v in unit] == [
+            0.016847,
+            0.253704,
+            0.4589,
+            0.253704,
+            0.016847,
+        ]
+        # 331: the shares of the nearest bin, and the sum of the bins (0 as the least size: no bin is left out).
+        x = [mpmath.cospi(2 * mpmath.mpf(103 * k) / 1000) for k in range(512)]
+        moved, height, sst = functions._mp_squeezed(x, 64, 16, mpmath.mpf(1000), 0)
+        frames = (512 - 64) // 16 + 1
+        share = lambda values: float(values[7 * frames + 5] / sum(values[5::frames]))
+        assert [round(share(moved), 4), round(share(height), 4)] == [0.9996, 0.9808]
+        assert [round(float(sum(moved[r::frames])), 1) for r in (0, 1, 2)] == [378.0] * 3
+        total = sum(mpmath.re(v) for v in sst[5::frames]) * 1000 / 32
+        assert [round(float(v), 4) for v in (total, x[5 * 16 + 32])] == [-0.9733, -0.9745]

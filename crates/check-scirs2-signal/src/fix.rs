@@ -606,6 +606,10 @@ fn scirs2_signal_fix_matches_reference() {
             parallel_smoothing(p, parallel_savgol_filter)
         }),
     ];
+    let results: Vec<_> = results
+        .into_iter()
+        .chain(crate::roots::of_the_fix())
+        .collect();
     finish("scirs2-signal-fix", &results);
     for result in &results {
         // The transforms of `hilbert` and the filters take other paths on other processors; `minimum_phase` is
@@ -613,7 +617,8 @@ fn scirs2_signal_fix_matches_reference() {
         // Bessel filters of high order are sensitive roots.
         let bound = if result.check.function.ends_with("bessel::bessel") {
             2e-14
-        } else if ["hilbert", "envelope", "wiener_spectrum"].contains(&result.check.dataset)
+        } else if ["hilbert", "envelope", "wiener_spectrum", "root_music"]
+            .contains(&result.check.dataset)
             || result.check.function.ends_with("minimum_phase")
         {
             2e-15
@@ -1355,7 +1360,7 @@ fn savgol_keeps_polynomials_of_high_order() {
 }
 
 /// A small whole number as a double.
-fn small(i: usize) -> f64 {
+pub(crate) fn small(i: usize) -> f64 {
     f64::from(u32::try_from(i).expect("a small number"))
 }
 
@@ -1772,7 +1777,7 @@ fn the_parallel_smoother_is_the_sequential_one() {
 }
 
 /// The bins 0 to `nfft / 2` of the transform of `x` with `nfft - x.len()` zeros, by its sum.
-fn transform(x: &[f64], nfft: usize) -> Vec<Complex64> {
+pub(crate) fn transform(x: &[f64], nfft: usize) -> Vec<Complex64> {
     (0..=nfft / 2)
         .map(|k| {
             x.iter()
