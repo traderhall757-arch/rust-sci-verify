@@ -17,7 +17,8 @@ const NAN: f64 = f64::NAN;
 fn close(value: f64, expected: f64, tolerance: f64) {
     let error = (value - expected).abs();
     assert!(
-        value.to_bits() == expected.to_bits() || error <= tolerance * expected.abs(),
+        value.to_bits() == expected.to_bits()
+            || (expected.is_finite() && error <= tolerance * expected.abs()),
         "{value:e}, not {expected:e}"
     );
 }
@@ -110,6 +111,11 @@ fn hyp2f1_in_every_way() {
         (-6.0, 4.5, 3.5, 0.4, -0.006665142857142861),
         // The largest parameters
         (1e6, 0.5, 1e6, 0.5, std::f64::consts::SQRT_2),
+        // A gamma function reached over more factors than a product in the range of numbers has
+        (-150.25, -60.375, -200.5, 1.0, -7.517588411454437e-66),
+        // Close to the largest number, and beyond it
+        (20.5, 30.25, 1.5, 0.99999999, INF),
+        (15.0, 60.25, 1.5, 0.999875, 2.867347272238687e301),
     ];
     for (a, b, c, z, expected) in cases {
         for (a, b) in [(a, b), (b, a)] {
@@ -127,6 +133,7 @@ fn hyp2f1_has_errors() {
         let text = message(0.5, 1.5, c, z);
         assert!(text.contains("Domain"), "{c} {z}: {text}");
     }
+    assert!(message(0.5, 1.5, 5.0, 1.5).contains("complex for z > 1"));
     for (a, b, c, z) in [
         (
             -41.850006043467246,
@@ -176,7 +183,7 @@ fn faddeeva_at_its_limits() {
     ] {
         close_complex(faddeeva_complex(Complex64::new(x, y)), w, 1e-14);
     }
-    for (x, y) in [(NAN, 1.0), (1.0, NAN)] {
+    for (x, y) in [(NAN, 1.0), (1.0, NAN), (NAN, INF), (INF, NAN)] {
         let w = faddeeva_complex(Complex64::new(x, y));
         assert!(w.re.is_nan() && w.im.is_nan());
     }
@@ -218,6 +225,8 @@ fn lambert_w_at_its_limits() {
         (1, (-0.4, 0.05), (-2.9786061710813874, 7.344331811651129)),
         (-1, (-0.3, 0.0), (-1.7813370234216277, 0.0)),
         (-1, (-0.05, 0.0), (-4.499755288523487, 0.0)),
+        (1, (-0.05, 0.0), (-5.181427265851955, 7.232315605151521)),
+        (-1, (-0.05, 0.3), (-2.3473796174043438, -2.1463370256363623)),
         (-1, (-0.5, 0.0), (-0.7940236323446894, -0.7701117505103791)),
         (1, (1e-3, 0.0), (-9.194206240963478, 3.505888180961929)),
         (0, (-1.0, 0.0), (-0.31813150520476413, 1.3372357014306895)),
@@ -232,6 +241,9 @@ fn lambert_w_at_its_limits() {
         for tol in [1.0, 1e-8, 1e-15, 0.0] {
             close_complex(w(k, z, tol), expected, 1e-15);
         }
+    }
+    for x in [-0.3, -0.05, -1e-3, -1e-100] {
+        assert_eq!(w(-1, (x, 0.0), 1e-8).im, 0.0, "{x}");
     }
     assert_eq!(w(0, (0.0, 0.0), 1e-8), Complex64::new(0.0, 0.0));
     for k in [-1, 1, 4] {
@@ -310,6 +322,7 @@ fn beta_at_its_limits() {
         (max, 1e300, -2.0007184997951635e301),
         (max, max, -INF),
         (2.0, INF, -INF),
+        (INF, 2.0, -INF),
     ] {
         close(betaln(a, b), logarithm, 1e-15);
         assert_eq!(beta(a, b), 0.0);

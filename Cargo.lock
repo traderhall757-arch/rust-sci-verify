@@ -2268,7 +2268,6 @@ dependencies = [
 name = "scirs2-core-fix"
 version = "0.1.0"
 dependencies = [
- "libm",
  "scirs2-core",
 ]
 

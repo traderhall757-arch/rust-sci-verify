@@ -10,9 +10,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The normal distribution's functions that these use, and libm for the gamma function. No exact pins, so
-# that the weekly job can still try a new release; Cargo.lock holds the versions.
-libm = "0.2"
+# The release's functions that these use. No exact pin, so that the weekly job can still try a new
+# release; Cargo.lock holds the version.
 scirs2-core = { version = "0.6.6", default-features = false }
 
 [package.metadata.rsv]
@@ -25,11 +24,13 @@ role = "implementation"
 # left out (each is linked by itself).
 upstream = "scirs2-core"
 patch = "fixes/scirs2-core/0001-Fix-the-gamma-quantiles-of-subnormal-probabilities-a.patch"
-# The release's unit tests, with the ones the patch adds.
-test_targets = ["--lib"]
+# The unit tests of `numeric`, with the ones the patch adds: no other module uses the changed file.
+# All of the crate's tests together are no steady check: those of its lock-free containers now and
+# then hang, crash or fail, in the release as well (docs/status.md, part 131).
+test_targets = ["--lib", "numeric::"]
 
 [package.metadata.rsv.fix.items]
-"src/numeric/gammainc.rs" = ["gamma", "ln_gamma", "two_sum", "two_prod", "LN_2_HI", "LN_2_LO", "LN_SQRT_2PI", "STIRLING_SHAPE_MIN", "stirling_error", "FRAC_1_SQRT_2PI", "EULER_GAMMA", "SMALL_SHAPE_MAX", "TEMME_SHAPE_MIN", "TEMME_SIGMA_MAX", "LN_PREFIX_UNDERFLOW", "MAX_TERMS", "LGAM1P_COEFFS", "TEMME_D", "ln_gamma_1p", "scaled_exponent_dd", "alternating_log_series", "ln_gamma_prefix_dd", "ln_gamma_prefix", "gamma_prefix", "max_iterations", "upper_small_shape", "temme", "regularized_gamma", "standard_density", "initial_quantile", "SMALL_TAIL", "lower_ratio", "upper_ratio", "standard_quantile", "LN_MIN_NORMAL", "quantile_by_tails", "gammainc", "gammaincc", "gammaincinv", "gammainccinv", "chi2_sf", "chi2_cdf", "chi2_ppf", "chi2_isf"]
+"src/numeric/gammainc.rs" = ["SMALL_TAIL", "lower_ratio", "upper_ratio", "standard_quantile", "gammaincinv", "gammainccinv", "chi2_ppf", "chi2_isf"]
 
 [lints]
 workspace = true

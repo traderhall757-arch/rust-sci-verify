@@ -1,7 +1,7 @@
 //! The fixes in `fixes/scirs2-special/` (`scirs2_special_fix`) and `fixes/scirs2-core/`
 //! (`scirs2_core_fix`) on the same data as scirs2-special.
 
-use harness::{Check, FunctionResult, Outcome, Point, finish};
+use harness::{Check, FunctionResult, Outcome, finish};
 use scirs2_core_fix::numeric::gammainc;
 
 use crate::calls::{outcome, patched};
@@ -173,52 +173,10 @@ fn scirs2_special_fix_matches_reference() {
     check("scirs2-special-fix", &results, &bounds);
 }
 
-/// The gamma density from z^a e^-z / Gamma(a), of which it is the z-th part, but at z = 0 and where
-/// that product is no normal number.
-fn density(p: &Point, prefix: impl Fn(f64, f64) -> f64) -> f64 {
-    let (a, x) = (p.scalar("a"), p.scalar("x"));
-    let product = prefix(a, x);
-    if x > 0.0 && product.is_normal() {
-        product / x
-    } else {
-        gammainc::standard_density(a, x)
-    }
-}
-
 /// scirs2-special's incomplete gamma functions are scirs2-core's.
 #[test]
 fn scirs2_core_fix_matches_reference() {
     let results = [
-        Check {
-            function: "scirs2_core_fix::numeric::gammainc::gammainc",
-            dataset: "gammainc",
-            expected: &[],
-        }
-        .run(|p| Outcome::scalar(gammainc::gammainc(p.scalar("a"), p.scalar("x")))),
-        Check {
-            function: "scirs2_core_fix::numeric::gammainc::gammainc",
-            dataset: "gammainc_large",
-            expected: &[],
-        }
-        .run(|p| Outcome::scalar(gammainc::gammainc(p.scalar("a"), p.scalar("x")))),
-        Check {
-            function: "scirs2_core_fix::numeric::gammainc::gammainc",
-            dataset: "gamma_cdf",
-            expected: &[],
-        }
-        .run(|p| Outcome::scalar(gammainc::gammainc(p.scalar("a"), p.scalar("x")))),
-        Check {
-            function: "scirs2_core_fix::numeric::gammainc::gammaincc",
-            dataset: "gamma_sf",
-            expected: &[],
-        }
-        .run(|p| Outcome::scalar(gammainc::gammaincc(p.scalar("a"), p.scalar("x")))),
-        Check {
-            function: "scirs2_core_fix::numeric::gammainc::standard_density",
-            dataset: "gamma_pdf",
-            expected: &[],
-        }
-        .run(|p| Outcome::scalar(gammainc::standard_density(p.scalar("a"), p.scalar("x")))),
         Check {
             function: "scirs2_core_fix::numeric::gammainc::gammaincinv",
             dataset: "gamma_ppf",
@@ -232,12 +190,6 @@ fn scirs2_core_fix_matches_reference() {
         }
         .run(|p| Outcome::scalar(gammainc::gammainccinv(p.scalar("a"), p.scalar("q")))),
         Check {
-            function: "scirs2_core_fix::numeric::gammainc::regularized_gamma",
-            dataset: "gamma_cdf",
-            expected: &[],
-        }
-        .run(|p| Outcome::scalar(gammainc::regularized_gamma(p.scalar("a"), p.scalar("x")).0)),
-        Check {
             function: "scirs2_core_fix::numeric::gammainc::standard_quantile",
             dataset: "gamma_ppf",
             expected: &[],
@@ -249,30 +201,6 @@ fn scirs2_core_fix_matches_reference() {
                 1.0 - p.scalar("p"),
             ))
         }),
-        Check {
-            function: "scirs2_core_fix::numeric::gammainc::gamma_prefix",
-            dataset: "gamma_pdf",
-            expected: &[],
-        }
-        .run(|p| Outcome::scalar(density(p, gammainc::gamma_prefix))),
-        Check {
-            function: "scirs2_core_fix::numeric::gammainc::ln_gamma_prefix",
-            dataset: "gamma_pdf",
-            expected: &[],
-        }
-        .run(|p| Outcome::scalar(density(p, |a, x| gammainc::ln_gamma_prefix(a, x).exp()))),
-        Check {
-            function: "scirs2_core_fix::numeric::gammainc::chi2_cdf",
-            dataset: "gamma_cdf",
-            expected: &[],
-        }
-        .run(|p| Outcome::scalar(gammainc::chi2_cdf(2.0 * p.scalar("x"), 2.0 * p.scalar("a")))),
-        Check {
-            function: "scirs2_core_fix::numeric::gammainc::chi2_sf",
-            dataset: "gamma_sf",
-            expected: &[],
-        }
-        .run(|p| Outcome::scalar(gammainc::chi2_sf(2.0 * p.scalar("x"), 2.0 * p.scalar("a")))),
         Check {
             function: "scirs2_core_fix::numeric::gammainc::chi2_ppf",
             dataset: "gamma_ppf",
@@ -286,9 +214,5 @@ fn scirs2_core_fix_matches_reference() {
         }
         .run(|p| Outcome::scalar(gammainc::chi2_isf(p.scalar("q"), 2.0 * p.scalar("a")) / 2.0)),
     ];
-    let bounds = [
-        2e-15, 1e-15, 2e-15, 4e-15, 1e-13, 5e-14, 5e-14, 2e-15, 5e-14, 1e-13, 2e-13, 2e-15, 4e-15,
-        5e-14, 5e-14,
-    ];
-    check("scirs2-core-fix", &results, &bounds);
+    check("scirs2-core-fix", &results, &[5e-14; 5]);
 }

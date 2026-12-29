@@ -79,19 +79,24 @@ pub fn faddeeva_complex(z: Complex64) -> Complex64 {
     faddeeva::faddeeva(z)
 }
 
-/// The beta function. The patch changes it for positive arguments only.
+/// Whether a + b overflows, for finite a and b.
+fn is_beyond_range(a: f64, b: f64) -> bool {
+    a.is_finite() && b.is_finite() && a + b == f64::INFINITY
+}
+
+/// The beta function. The patch changes it only where a + b overflows, and there it is 0.
 pub fn beta(a: f64, b: f64) -> f64 {
-    if a > 0.0 && b > 0.0 {
-        gamma::real_kernels::beta_positive(a, b)
+    if is_beyond_range(a, b) {
+        0.0
     } else {
         scirs2_special::beta(a, b)
     }
 }
 
-/// The logarithm of |B(a, b)|. The patch changes it for positive arguments only.
+/// The logarithm of |B(a, b)|. The patch changes it only where a + b overflows.
 pub fn betaln(a: f64, b: f64) -> f64 {
-    if a > 0.0 && b > 0.0 {
-        gamma::real_kernels::betaln_positive(a, b)
+    if is_beyond_range(a, b) {
+        gamma::real_kernels::betaln_beyond_range(a, b)
     } else {
         scirs2_special::betaln(a, b)
     }
