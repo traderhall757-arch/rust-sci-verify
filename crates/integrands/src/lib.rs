@@ -1,5 +1,5 @@
 //! Functions that are inputs of a dataset: the integrands of `quad`, `quad_inf`,
-//! `dblquad`, `trapezoid_function` and `simpson_function`, the samples of
+//! `quad_line`, `quad_log`, `dblquad`, `trapezoid_function` and `simpson_function`, the samples of
 //! `trapezoid` and `simpson` as a function, and the distributions of
 //! `rv_continuous_ppf`.
 //!
@@ -29,6 +29,29 @@ pub fn one_variable(kind: f64, p: f64, q: f64, x: f64) -> f64 {
         8 => (1.0 - x * x).sqrt(),
         _ => panic!("no integrand of one variable has the code {kind}"),
     }
+}
+
+/// The logarithm of the integrand of [`one_variable`], of a `quad_log` point: `_ln_integrand_1d` in
+/// `functions.py`.
+///
+/// # Panics
+///
+/// If `kind` is not one of the dataset's codes 0, 2, 4 and 5.
+#[must_use]
+pub fn ln_one_variable(kind: f64, p: f64, q: f64, x: f64) -> f64 {
+    match code(kind) {
+        0 => p * x.ln(),
+        2 => p * x,
+        4 => p.ln() - (p * p + (x - q) * (x - q)).ln(),
+        5 => -((x - q) / p).powi(2) - p.ln(),
+        _ => panic!("no logarithm of an integrand has the code {kind}"),
+    }
+}
+
+/// The integrand e^(-x^2) (1 + p sin^2(q x)) of a `quad_line` point.
+#[must_use]
+pub fn bell_curve_with_ripple(p: f64, q: f64, x: f64) -> f64 {
+    (-x * x).exp() * (1.0 + p * (q * x).sin().powi(2))
 }
 
 /// The integrand f(x, y) of a `dblquad` point with the inputs `kind`, `p` and
@@ -175,7 +198,10 @@ fn code(kind: f64) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{Samples, UserDistribution, one_variable, two_variables};
+    use super::{
+        Samples, UserDistribution, bell_curve_with_ripple, ln_one_variable, one_variable,
+        two_variables,
+    };
 
     #[track_caller]
     fn close(got: f64, want: f64) {
@@ -205,6 +231,31 @@ mod tests {
         close(one_variable(7.0, 9.0, 0.3, 0.3), 1.0);
         close(one_variable(7.0, 9.0, 0.3, 0.299), 0.0);
         close(one_variable(8.0, 9.0, 9.0, 0.6), 0.8);
+    }
+
+    #[test]
+    fn logarithms_and_ripples() {
+        for (kind, p, q, x) in [
+            (0.0, 1.5, 9.0, 4.0),
+            (2.0, 0.5, 9.0, 2.5),
+            (4.0, 3.0, 1.0, 4.5),
+            (5.0, 2.0, 1.0, 4.0),
+        ] {
+            let want = one_variable(kind, p, q, x).ln();
+            assert!((ln_one_variable(kind, p, q, x) - want).abs() <= 4e-15 * want.abs());
+        }
+        // sin^2(0.5 x 3) next to the bell curve at 0.5.
+        let ripple = 1.0 + 2.0 * 1.5f64.sin().powi(2);
+        close(
+            bell_curve_with_ripple(2.0, 3.0, 0.5),
+            (-0.25f64).exp() * ripple,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "no logarithm of an integrand has the code 3")]
+    fn an_unknown_code_of_a_logarithm_panics() {
+        let _ = ln_one_variable(3.0, 1.0, 1.0, 1.0);
     }
 
     #[test]

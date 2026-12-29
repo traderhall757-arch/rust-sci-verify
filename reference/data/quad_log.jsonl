@@ -1,0 +1,26 @@
+{"schema":1,"function":"quad_log","description":"Logarithm of the integral of f(x) from a to b, where f is given by its logarithm (scipy.integrate.tanhsinh with log=True), at a requested relative accuracy of the integral of 1e-10. Input kind is a code for f, with parameters p and q: 0 x^p; 2 e^(p x); 4 p / (p^2 + (x - q)^2); 5 exp(-((x - q) / p)^2) / p. Reference: the logarithm of the closed form at the double inputs","inputs":["kind","p","q","a","b"],"outputs":["y"],"points":25,"tolerance":{"rel":1e-09,"reason":"Every call asks for a relative accuracy of the integral of 1e-10, which is an absolute one of its logarithm. Every logarithm here is at least 0.1 in size (tested), so an answer that meets the request is within 1e-9 of it relatively, and 1e-9 accepts nothing worse. SciPy passes every point (worst 6.2e-11)"},"grid":"x^p on [0, 1] for p = 2, -1/2, 300 and on [2, inf) for p = -2, -4; e^(p x) on [0, 1] for p = 3, 1000, -1000, on [1, 2] and [1, inf) for p = -1000, on [0, inf) for p = -2 and on (-inf, 400] for p = 2; peaks and bell curves of width 0.1, 1, 10 at 0 and of width 1 at 3 on the whole line, and of width 1 at 0 on [0, 1], on [0, inf) (peak) and on [40, 41] and [40, inf) (bell curve). Many of the integrals are far outside the range of double precision, for which the logarithm is there","mpmath":{"version":"1.4.1","dps":[50,100]},"scipy":{"version":"1.18.1","function":"scipy.integrate.tanhsinh"},"numpy":"2.5.4","python":"3.13"}
+{"in":{"kind":[0.0],"p":[2.0],"q":[0.0],"a":[0.0],"b":[1.0]},"mpmath":{"y":[-1.0986122886681098]},"scipy":{"y":[-1.098612288668111]}}
+{"in":{"kind":[0.0],"p":[-0.5],"q":[0.0],"a":[0.0],"b":[1.0]},"mpmath":{"y":[0.6931471805599453]},"scipy":{"y":[0.6931471805599452]}}
+{"in":{"kind":[0.0],"p":[300.0],"q":[0.0],"a":[0.0],"b":[1.0]},"mpmath":{"y":[-5.707110264748875]},"scipy":{"y":[-5.707110264748891]}}
+{"in":{"kind":[0.0],"p":[-2.0],"q":[0.0],"a":[2.0],"b":["inf"]},"mpmath":{"y":[-0.6931471805599453]},"scipy":{"y":[-0.6931471805599656]}}
+{"in":{"kind":[0.0],"p":[-4.0],"q":[0.0],"a":[2.0],"b":["inf"]},"mpmath":{"y":[-3.1780538303479458]},"scipy":{"y":[-3.178053830348796]}}
+{"in":{"kind":[2.0],"p":[1000.0],"q":[0.0],"a":[0.0],"b":[1.0]},"mpmath":{"y":[993.0922447210179]},"scipy":{"y":[993.0922447210179]}}
+{"in":{"kind":[2.0],"p":[-1000.0],"q":[0.0],"a":[0.0],"b":[1.0]},"mpmath":{"y":[-6.907755278982137]},"scipy":{"y":[-6.907755278982137]}}
+{"in":{"kind":[2.0],"p":[3.0],"q":[0.0],"a":[0.0],"b":[1.0]},"mpmath":{"y":[1.8503185303891887]},"scipy":{"y":[1.8503185303891887]}}
+{"in":{"kind":[2.0],"p":[-1000.0],"q":[0.0],"a":[1.0],"b":[2.0]},"mpmath":{"y":[-1006.9077552789821]},"scipy":{"y":[-1006.9077552789821]}}
+{"in":{"kind":[2.0],"p":[-1000.0],"q":[0.0],"a":[1.0],"b":["inf"]},"mpmath":{"y":[-1006.9077552789821]},"scipy":{"y":[-1006.9077552789821]}}
+{"in":{"kind":[2.0],"p":[-2.0],"q":[0.0],"a":[0.0],"b":["inf"]},"mpmath":{"y":[-0.6931471805599453]},"scipy":{"y":[-0.6931471805926156]}}
+{"in":{"kind":[2.0],"p":[2.0],"q":[0.0],"a":["-inf"],"b":[400.0]},"mpmath":{"y":[799.3068528194401]},"scipy":{"y":[799.3068528194401]}}
+{"in":{"kind":[4.0],"p":[1.0],"q":[0.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[1.1447298858494002]},"scipy":{"y":[1.144729885849408]}}
+{"in":{"kind":[4.0],"p":[0.1],"q":[0.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[1.1447298858494002]},"scipy":{"y":[1.1447298858494044]}}
+{"in":{"kind":[4.0],"p":[10.0],"q":[0.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[1.1447298858494002]},"scipy":{"y":[1.1447298858493995]}}
+{"in":{"kind":[4.0],"p":[1.0],"q":[3.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[1.1447298858494002]},"scipy":{"y":[1.1447298858494002]}}
+{"in":{"kind":[4.0],"p":[1.0],"q":[0.0],"a":[0.0],"b":["inf"]},"mpmath":{"y":[0.4515827052894549]},"scipy":{"y":[0.4515827052894593]}}
+{"in":{"kind":[4.0],"p":[1.0],"q":[0.0],"a":[0.0],"b":[1.0]},"mpmath":{"y":[-0.24156447527049044]},"scipy":{"y":[-0.24156447527049052]}}
+{"in":{"kind":[5.0],"p":[1.0],"q":[0.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[0.5723649429247001]},"scipy":{"y":[0.5723649428889538]}}
+{"in":{"kind":[5.0],"p":[0.1],"q":[0.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[0.5723649429247001]},"scipy":{"y":[0.5723649429246995]}}
+{"in":{"kind":[5.0],"p":[10.0],"q":[0.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[0.5723649429247001]},"scipy":{"y":[0.5723649429246949]}}
+{"in":{"kind":[5.0],"p":[1.0],"q":[3.0],"a":["-inf"],"b":["inf"]},"mpmath":{"y":[0.5723649429247001]},"scipy":{"y":[0.5723649429212025]}}
+{"in":{"kind":[5.0],"p":[1.0],"q":[0.0],"a":[40.0],"b":[41.0]},"mpmath":{"y":[-1604.3823388909088]},"scipy":{"y":[-1604.3823388909088]}}
+{"in":{"kind":[5.0],"p":[1.0],"q":[0.0],"a":[40.0],"b":["inf"]},"mpmath":{"y":[-1604.3823388909088]},"scipy":{"y":[-1604.3823388909086]}}
+{"in":{"kind":[5.0],"p":[1.0],"q":[0.0],"a":[0.0],"b":[1.0]},"mpmath":{"y":[-0.2919255528762862]},"scipy":{"y":[-0.29192555287656385]}}

@@ -42,6 +42,16 @@ Output:
 | 1/x on [1, 100] | 4.605200596432662 | 4.605170185988092 | 4.605170185988092 |
 | abs(x - 0.3) on [0, 1] | 0.290079220711307 | 0.29 | 0.2899999999999998 |
 
+## Fix
+
+Part 131 (2026-12-28), in [the scirs2-integrate patch](../fixes/scirs2-integrate/0001-Fix-quad-quad_vec-tanhsinh-cubature-nquad-trapezoid-.patch), held, not submitted (rule 8). `quad_vec` uses the code of `quad` (finding 225) with its own rule, norm and limit: the subinterval with the largest error is split next. The breakpoints may lie in any order, and work for a range from a larger to a smaller limit.
+The error that `QuadRule::Trapezoid` reports is now the difference between its 14 steps and every other point.
+All 97 points of `quad` pass (worst error 3.2e-11 for a requested 1e-10) with at most 40 subintervals, so that the default limit of 50 is enough.
+
+Off the grid (scratch scan, `random.Random` seeds 13101 to 13103, true values from the closed forms with mpmath, accuracy 1e-10): 2,550 integrals, 200 subintervals. The release is wrong at 1,785, the fix at none.
+
+What changes for users: right values with `success = true`, and less time: sqrt(x) 4.5 instead of 41 microseconds, e^x 0.37 instead of 0.50.
+
 ## Notes
 
 - Root cause in `src/quad_vec.rs`: the subintervals wait in a `BinaryHeap`, which hands out its largest element first, but `Ord for Subinterval` (lines 130 to 138, "we want a max heap, so reverse the ordering") puts the
@@ -51,4 +61,4 @@ Output:
 - On `quad` 46 of 97 points fail with 200 intervals (as in the check) and with 1,000, each with `success = false`; list `QUAD_VEC` in `crates/check-scirs2-integrate/src/expected.rs`.
 - Off-grid (scratch scans, not committed, rule 6; `numpy.random.default_rng`, requested accuracy 1e-10, wrong means off by more than 1e-9 relatively): 1,000 intervals. Seed 10401, x^p on [0, 1], p in (-0.95, 3): 179 of 300 wrong. Seed 10402, peaks of width 1 to 1e-4: 215 of 300, by up to a factor of 47. Seed 10403, |x - c|: all 300, by up to 7.6e-4. Seed 10405, 1 + cos(p x), p in (0.5, 300): 227 of 300, by up to 25%.
   Seed 10407, bell curves of width 0.02 to 1: 87 of 300. Seed 10408, 1 / (1 + x^2) on long ranges: 257 of 300. In all but 4 of these runs `success` is false (the 4 are kinks and steps that no sample of the first rule tells from a smooth function).
-- Gap-map row `scipy.integrate.quad`, where quadrature is the match (finding 090). No patch is written here; nothing was sent to the crate's authors.
+- Gap-map row `scipy.integrate.quad`, where quadrature is the match (finding 090). Nothing was sent to the crate's authors.

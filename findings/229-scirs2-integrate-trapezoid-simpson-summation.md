@@ -47,6 +47,13 @@ Output:
 
 Both rules are exact for a constant, so the true value is the constant itself.
 
+## Fix
+
+Part 131 (2026-12-28), in [the scirs2-integrate patch](../fixes/scirs2-integrate/0001-Fix-quad-quad_vec-tanhsinh-cubature-nquad-trapezoid-.patch), held, not submitted (rule 8). Both rules carry the rounding error of every addition along (Ogita, Rump and Oishi, SIAM J. Sci. Comput. 26 (2005) 1955-1988) and add in units of 2^64 once a value or the sum is within a factor of 16 of the largest number.
+All 40 points of `trapezoid` and 35 of `simpson` pass, and the 95 each of the function datasets (worst error 3.1e-16).
+
+What changes for users: 1,000 steps for e^x take 6.8 instead of 3.7 (`trapezoid`) and 4.1 (`simpson`) microseconds. `romberg`, which calls `trapezoid`, gives the same results to rounding (2,000 random integrals).
+
 ## Notes
 
 - Root cause: `src/quad.rs:86-89` and `:136-143` add the values one after the other: the sum grows while the values stay the same size, so every addition rounds the same way once they are equal or nearly so, and the errors add up instead of cancelling. NumPy, and so SciPy, adds in pairs of halves. The sum is multiplied by the step only at the end, so it can overflow first.
@@ -57,4 +64,4 @@ Both rules are exact for a constant, so the true value is the constant itself.
 - **Work-around:** split the range into pieces of about 1,000 steps and add their results. In the scans 10501 to 10505 no result was wrong that way (worst 3.8e-14, computed with numeris). For huge values, divide them by a constant first.
 - `simpson` returns an error for an odd number of steps, as documented; SciPy has a correction for that case. Not counted (no crate here has it).
 - Gap-map rows `scipy.integrate.trapezoid` and `scipy.integrate.simpson`, where gauss-quad is the match (finding [107](107-gauss-quad-simpson-summation.md), the same fault).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

@@ -1,0 +1,39 @@
+[package]
+name = "scirs2-integrate-fix"
+version = "0.1.0"
+description = "scirs2-integrate 0.6.6 quad, quad_vec, tanhsinh, cubature, nquad, trapezoid and simpson with the fix in fixes/scirs2-integrate/, so the harness can verify them"
+edition.workspace = true
+rust-version.workspace = true
+# The copied code is under Apache-2.0 only.
+license = "Apache-2.0"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The types that the patch does not change, and scirs2-core for the arrays. No exact pins, so
+# that the weekly job can still try a new release; Cargo.lock holds the versions.
+scirs2-core = { version = "0.6.6", default-features = false }
+scirs2-integrate = { version = "0.6.6", default-features = false }
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+# Each file here has the path of the upstream file its items come from. Its documentation tests are
+# left out (each is linked by itself).
+upstream = "scirs2-integrate"
+patch = "fixes/scirs2-integrate/0001-Fix-quad-quad_vec-tanhsinh-cubature-nquad-trapezoid-.patch"
+# The release's unit tests, with the ones the patch adds.
+test_targets = ["--lib"]
+
+[package.metadata.rsv.fix.items]
+"src/cubature.rs" = ["Axis", "impl<F: IntegrateFloat> Axis<F> fn new", "impl<F: IntegrateFloat> Axis<F> fn panels", "impl<F: IntegrateFloat> Axis<F> fn length", "impl<F: IntegrateFloat> Axis<F> fn at", "cubature", "once", "Nested", "impl<F, Func> Nested<'_, F, Func> fn integrate", "nquad"]
+"src/panels.rs" = ["real", "Node", "NEXT_TO_END", "G7", "GK15", "GK21", "has_ends", "samples", "HALVINGS", "Panel", "impl<F: IntegrateFloat> Panel<F> fn new", "impl<F: IntegrateFloat> Panel<F> fn at", "impl<F: IntegrateFloat> Panel<F> fn split", "Part", "impl<F: IntegrateFloat> Part<F> fn urgency", "impl<F: IntegrateFloat> PartialEq for Part<F> fn eq", "impl<F: IntegrateFloat> PartialOrd for Part<F> fn partial_cmp", "impl<F: IntegrateFloat> Ord for Part<F> fn cmp", "Total", "integrate", "apply"]
+"src/quad.rs" = ["CompensatedSum", "impl<F: IntegrateFloat> CompensatedSum<F> fn new", "impl<F: IntegrateFloat> CompensatedSum<F> fn add", "impl<F: IntegrateFloat> CompensatedSum<F> fn times", "trapezoid", "simpson", "quad"]
+"src/quad_vec.rs" = ["compute_norm", "quad_vec", "STEPS", "evaluate_interval"]
+"src/tanhsinh.rs" = ["T_MAX", "FIRST_LEVEL", "SPLIT_LEVEL", "Span", "impl Span fn at", "impl Span fn contains", "impl Span fn split", "Scaled", "impl Scaled fn zero", "impl Scaled fn relative_to", "impl Scaled fn add", "impl Scaled fn abs", "impl Scaled fn times", "Piece", "impl Piece fn new", "impl Piece fn error", "impl Piece fn digits", "impl Piece fn converges", "impl Piece fn refine", "tanhsinh"]
+
+[lints]
+workspace = true

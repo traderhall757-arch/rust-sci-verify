@@ -18,7 +18,7 @@ for character, and runs the patched crate's own test suite. The versions of its
 dependencies come from the release's `Cargo.lock`; sci-rs and butterworth ship none, so
 `fixes/sci-rs/Cargo.lock` and `fixes/butterworth/Cargo.lock` hold them (for this check only, not part of
 the patch). `fixes/welch-sde/Cargo.lock` is the release's without the chart crate complot, which does not build in CI
-and which no unit test uses. Of the suites of scirs2-signal, scirs2-stats, find_peaks, windowfunctions, butterworth and
+and which no unit test uses. Of the suites of scirs2-signal, scirs2-stats, scirs2-integrate, find_peaks, windowfunctions, butterworth and
 welch-sde the check runs the unit tests (`test_targets`); see the notes for the rest. All suites run with fixed seeds for
 their random numbers ([docs/guardrails.md](../docs/guardrails.md), "Random numbers in the upstream tests").
 
@@ -42,6 +42,7 @@ still the newest one on crates.io, so no patch belongs to an old release.
 | [scirs2-stats/0005-Fix-the-skewness-kurtosis-quartiles-standard-scores-.patch](scirs2-stats/0005-Fix-the-skewness-kurtosis-quartiles-standard-scores-.patch) | [121](../findings/121-scirs2-stats-iqr-nearest.md), [207](../findings/207-scirs2-stats-iqr-offset.md) and [208](../findings/208-scirs2-stats-iqr-midpoint.md) (`iqr`, `iqr_simd`), [206](../findings/206-scirs2-stats-iqr-simd.md) (`iqr_simd`, `quantile_simd`, `quantiles_simd`, `median_simd`, `mad_simd`, `gini_simd`), [179](../findings/179-scirs2-stats-skew.md) (`skew`), [222](../findings/222-scirs2-stats-kurtosis.md) (`kurtosis`), [223](../findings/223-scirs2-stats-normalize-inplace.md) (`normalize_inplace`), [239](../findings/239-scirs2-stats-kde-bandwidth-zero.md) (`KernelDensityEstimate`, `KDE2D`, the bandwidth rules), [240](../findings/240-scirs2-stats-kernel-density-estimator.md) (`KernelDensityEstimator`, `kernel_density_estimation`) | scirs2-stats 0.6.6 (crates.io source), after the four patches above | Milestone 14, part 130. Clears all 398 points of these findings. Held: nothing is submitted until the project is finished and tested |
 | [scirs2-stats/0006-Fix-the-F-distribution-Student-s-t-quantiles-and-tes.patch](scirs2-stats/0006-Fix-the-F-distribution-Student-s-t-quantiles-and-tes.patch) | [311](../findings/311-scirs2-stats-f-distribution.md) (`F`), [312](../findings/312-scirs2-stats-student-t-quantile.md) (`StudentT::ppf`, `isf`), [313](../findings/313-scirs2-stats-log-rank.md) (`LogRankTest`, `KaplanMeier::log_rank_test`), [314](../findings/314-scirs2-stats-conditional-g-test.md) (`GSquaredTest`), [315](../findings/315-scirs2-stats-dagostino-k2.md) (`dagostino_k2`), [316](../findings/316-scirs2-stats-kruskal-friedman.md) (`kruskal_wallis_h`, `friedman`, `friedman_test`), [317](../findings/317-scirs2-stats-chi-square-p-values.md) (`HausmanTest`, the tests of over-identifying restrictions, `neutrality_test`), [318](../findings/318-scirs2-stats-ks-2samp.md) (both `ks_2samp`) | scirs2-stats 0.6.6 (crates.io source), after the five patches above | Milestone 14, part 130. Clears all 3,288 points of these findings. Held: nothing is submitted until the project is finished and tested |
 | [scirs2-stats/0007-Give-every-correlation-the-same-values-and-NaN-besid.patch](scirs2-stats/0007-Give-every-correlation-the-same-values-and-NaN-besid.patch) | [319](../findings/319-scirs2-stats-nan-order.md) (`spearmanr`, `kendalltau`, `mann_whitney`, `mann_whitney_u`, `wilcoxon`, `wilcoxon_signed_rank`, `iqr`, `iqr_simd`, `quantile_simd`, `quantiles_simd`), [320](../findings/320-scirs2-stats-correlation-copies.md) (`pearson_r_simd`, `pearson_r_simd_enhanced`, `corrcoef_simd`, `corrcoef_matrix_simd`, `corrcoef_parallel_simd`, `corrcoef_parallel_enhanced`, `simd_pearson_correlation_matrix`, `correlation_matrix_parallel_advanced`, `partial_correlation_simd`, `correlation_simd_enhanced`, `correlation_ultra_simd`), [317](../findings/317-scirs2-stats-chi-square-p-values.md) (the p-values in `advanced_bootstrap` and `bayesian_advanced`) | scirs2-stats 0.6.6 (crates.io source), after the six patches above | Milestone 14, part 130. Clears all 306 points of 320 and, with the patch above, the 180 of 319. Held: nothing is submitted until the project is finished and tested |
+| [scirs2-integrate/0001-Fix-quad-quad_vec-tanhsinh-cubature-nquad-trapezoid-.patch](scirs2-integrate/0001-Fix-quad-quad_vec-tanhsinh-cubature-nquad-trapezoid-.patch) | [225](../findings/225-scirs2-integrate-quad.md) (`quad`), [226](../findings/226-scirs2-integrate-quad-vec.md) (`quad_vec`), [227](../findings/227-scirs2-integrate-tanhsinh.md) and [333](../findings/333-scirs2-integrate-tanhsinh-line.md) (`tanhsinh`, and `nsum` through it), [109](../findings/109-scirs2-integrate-nquad.md) (`cubature`, `nquad`), [229](../findings/229-scirs2-integrate-trapezoid-simpson-summation.md) (`trapezoid`, `simpson`) | scirs2-integrate 0.6.6 (crates.io source) | Milestone 14, part 131. Clears all 172 points of these findings (7, 46, 29, 29, 46 and 15). 108 and 110, the ODE solvers, are for part 136. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -304,6 +305,22 @@ still the newest one on crates.io, so no patch belongs to an old release.
   `corrcoef_parallel_simd` refuses a method it does not have ("kendall"), where it gave a matrix of zeros. A sample with a NaN gives NaN from the rank tests, `iqr`, `quantile_simd` and Silverman's bandwidth, where it gave a number, a panic or an endless loop. **Speed** for 1,000 pairs: the Pearson correlations 0.2 to 0.3 times as long (3.7 microseconds), the matrices 0.3 to 0.9 times,
   the rank correlations and tests 0.7 times, `partial_correlation_simd` 1.2 times. No signature changes in either patch.
 
+## Notes for submission (scirs2-integrate)
+
+- The patch is against the crates.io source, not a git clone: `git am` needs `--directory=scirs2-integrate`, because the upstream
+  repository holds many crates. The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as for puruspe.
+- The release's unit tests pass (1,720 with 7 new ones, and 4 that it ignores). One changed: `test_infinite_integral` tested a private function that is gone,
+  and calls `tanhsinh` now, with the same expected value.
+- What users notice: `nquad` and `cubature` give other values wherever one 7-point rule was not enough, take 529 evaluations or more in two dimensions
+  instead of 49, keep to `max_evals`, and report `converged = false` where the accuracy is not met; in four and more dimensions that is so for most functions
+  with the default options. `quad` integrates functions that are infinite at an end, with an accuracy of about 1e-8 with the default 500 evaluations, and refuses infinite limits, for which
+  it gave NaN with `converged = true`. `quad_vec` converges. `tanhsinh` gives ranges from infinity down the right sign and value, refuses NaN limits, and takes `log` for
+  every range. `trapezoid` and `simpson` move by a few units in the last digit. No signature changes.
+  **Speed,** release and patch, in microseconds, for e^x and sqrt(x) on [0, 1] and cos(20 x): `quad` 0.65 and 0.31, 1.4 and 3.9, 16 and 1.3; `quad_vec` 0.50 and 0.37, 41 and 4.5, 1.4 and 1.4; `tanhsinh`
+  6.1 and 8.4, 5.9 and 7.0, 24 and 17. `nquad` for e^(xy) 0.7 and 13, for sqrt(xy) 0.6 (and wrong) and 1,140. The rules with 1,000 steps 3.7 and 6.8.
+- **Not changed, and wrong:** `nsum` leaves out the last term where the steps add up to a little more than the end (0 to 0.3 by 0.1), and gives 0 with `success = true` for a sum from minus to plus infinity; `quad` with
+  `use_simpson` reports an error of 1e-8 and `converged = true` whatever comes out.
+
 ## Draft pull request text (puruspe)
 
 For the owner to post if approved; the commit message in the patch carries
@@ -557,6 +574,22 @@ For the owner to post if approved; the commit message in the patch carries the t
 > `kaiser_bessel_derived` for an odd length or in its periodic form, as in SciPy. `get_window("lanczos")` now gives the Lanczos
 > window (`sinc_window`); the interpolation kernel stays available as `lanczos`.
 >
+> AI disclosure: the analysis and the patch were written by Claude (an AI
+> model by Anthropic) for the rust-sci-verify project, which checks Rust
+> numerical crates against mpmath; submitted by me on the project's behalf.
+
+## Draft pull request text (scirs2-integrate)
+
+> **scirs2-integrate: fix quad, quad_vec, tanhsinh, cubature, nquad, trapezoid and simpson**
+>
+> Compared with mpmath, 0.6.6 gives 6e-30 with `converged = true` as `quad`'s integral of sin^2(20 pi x) over [0, 1], which is 1/2: its two sums sample a function with 20 periods at equal values.
+> `quad_vec` splits the subinterval with the smallest error next and so does not converge. `cubature` and `nquad` apply one 7-point rule in each dimension and always report convergence (e^(-(x^2 + y^2)) over [-5, 5]^2 is 47% too large).
+> `tanhsinh` leaves out a strip at each end (x^-0.5 on [0, 1] is 1.99999), gives the integral of the whole line for every range from infinity down, and sqrt(pi) for every function that equals e^(-x^2) at five points.
+>
+> `quad`, `quad_vec` and `cubature` now share a globally adaptive Gauss-Kronrod integration (the scheme of QUADPACK, with extra samples at the ends and finer steps towards a pole), and `tanhsinh` has nodes up to 1e-304 from the ends, its own change of variable for infinite ranges,
+> and splits the range where finer steps do not help. `trapezoid` and `simpson` use compensated sums. On 3,630 random integrals asked for 1e-10, 0.6.6 is wrong at 3,917 of 9,330 results, the patch at 3.
+> No signature changes. `nquad` takes at least 529 evaluations in two dimensions instead of 49; `max_evals` is a limit now, and `converged` can be false.
+
 > AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust
 > numerical crates against mpmath; submitted by me on the project's behalf.

@@ -14289,10 +14289,66 @@ def test_quad_known_integrals():
         assert close(third, mpmath.mpf(1) / 3)
 
 
+def test_quad_line_matches_numerical_integration():
+    cuts = [mpmath.mpf(k) / 2 for k in range(-20, 21)]
+    with mpmath.workdps(40):
+        for p, q, a, b in _untagged(functions.QUAD_LINE):
+            low, high = min(a, b), max(a, b)
+            value = mpmath.quad(
+                lambda x, p=p, q=q: mpmath.exp(-x * x) * (1 + p * mpmath.sin(q * x) ** 2),
+                [low, *(c for c in cuts if low < c < high), high],
+            )
+            exact = functions._mp_quad_line(*mp(p, q, a, b))
+            assert abs(exact) >= 0.1
+            assert abs(math.copysign(1, b - a) * value - exact) < 1e-30, (p, q, a, b)
+
+
+def test_the_ripple_of_quad_line_is_invisible_at_whole_numbers():
+    for p, q in ((1.0, math.pi), (-0.5, math.pi)):
+        for x in range(-3, 4):
+            assert abs(p * math.sin(q * x) ** 2) < 1e-30
+
+
+def test_quad_log_matches_numerical_integration():
+    import numpy as np
+
+    with mpmath.workdps(40):
+        for point in _untagged(functions.QUAD_LOG):
+            p, q, a, b = mp(*point[1:])
+            f = {
+                "power": lambda x, p=p: x**p,
+                "exp": lambda x, p=p: mpmath.exp(p * x),
+                "lorentz": lambda x, p=p, q=q: p / (p**2 + (x - q) ** 2),
+                "gauss": lambda x, p=p, q=q: mpmath.exp(-(((x - q) / p) ** 2)) / p,
+            }[functions._INTEGRANDS_1D[int(point[0])]]
+            # Panels that double from the place where f is largest, in units of its width there.
+            top, unit = {
+                "power": (b if p > 0 else a, 1 / max(abs(p), 1) if p > 0 or a else 1),
+                "exp": (b if p > 0 else a, 1 / abs(p)),
+            }.get(
+                functions._INTEGRANDS_1D[int(point[0])],
+                (max(q, a), min(p, 1 / (1 + 2 * abs(a))) if a > q else p),
+            )
+            cuts = {a, b, top} | {
+                top + s * unit * mpmath.mpf(2) ** k for s in (-1, 1) for k in range(12)
+            }
+            cuts = sorted(c for c in cuts if a <= c <= b)
+            value = mpmath.quad(f, cuts)
+            exact = functions._mp_quad_log(*mp(*point))
+            assert abs(exact) >= 0.1
+            assert abs(mpmath.log(value) - exact) < 1e-14 * abs(exact), point
+            # The integrand by its logarithm is the same function.
+            for x in _inside(float(a), float(b)):
+                got = float(functions._ln_integrand_1d(*point[:3], np.float64(x)))
+                assert abs(got - float(mpmath.log(f(mpmath.mpf(x))))) <= 1e-13 * max(1, abs(got))
+
+
 def test_quad_scipy_columns_are_as_the_tolerance_reasons_say():
     for name, failing, worst in (
         ("quad", 1, 2.2e-14),
         ("quad_inf", 0, 1e-12),
+        ("quad_line", 0, 1e-12),
+        ("quad_log", 0, 6.3e-11),
         ("dblquad", 2, 1e-12),
     ):
         lines = (DATA_DIR / f"{name}.jsonl").read_text().splitlines()
