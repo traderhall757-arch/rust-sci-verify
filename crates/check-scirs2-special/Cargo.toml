@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dev-dependencies]
 harness.workspace = true
+scirs2-core-fix.workspace = true
+scirs2-special-fix.workspace = true
 # Exact pin: a new scirs2-special release is checked by the weekly job first,
 # then adopted here in its own pull request. Without default features (the
 # default only adds Python interop); the release matches scirs2-stats and

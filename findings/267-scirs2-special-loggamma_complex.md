@@ -45,9 +45,18 @@ loggamma(-1 + 5e-324i) = 7.444861895185625e2 -4.71238898038469e0i
 | 1 + 1e-15i | 1.7763568394002505e-15 - 5.772156649015331e-16i | -8.224670334241133e-31 - 5.772156649015329e-16i | the same |
 | 2 + 1e-20i | 1.7763568394002505e-15 + 4.227843350984673e-21i | -3.224670334241132e-41 + 4.227843350984671e-21i | the same |
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-special patch](../fixes/scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch), held, not submitted (rule 8). Within 1/2 of z = 2 it is the Taylor series there (DLMF 5.7.3), and within 1/2 of 1 the same at z + 1 minus ln z. Next to a pole the logarithm of the sine is split, because the product in it has few digits below the smallest normal number.
+All 2,120 points pass (66 failed), worst error 3.8e-14 ([reports/scirs2-special-fix-0.1.0.md](../reports/scirs2-special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13107)`, mpmath at 50 digits or more, tolerance 1e-13): 2,500 points, half of them next to 1, 2 and the poles. The release is wrong at 934, the fix at none (worst 7.2e-15).
+
+What changes for users: 0.12 instead of 0.15 microseconds. `gamma_complex` and `beta_complex` call it and stay right (1,500 random points, worst 1.8e-14 before and after).
+
 ## Notes
 
 - **Root cause** (`src/gamma/complex.rs`, `loggamma_right`), read from the source: for |z| < 10 the function goes up to |z + n| >= 10, takes Stirling's series there (about 13) and subtracts the logarithm of the product, so the result carries the rounding of numbers near 13. A series in z - 1 and z - 2 next to the zeros, as SciPy and xsf have, keeps every digit.
 - Arbiter: mpmath at 50 and at 100 digits rounds to the same double at every point (the generator checks it), and the route is tested against independent ones in `reference/tests/test_functions.py`: the recurrence with Stirling's series, mpmath's own reflection far to the left, and the series at 1, 2 and 0 (DLMF 5.7.3).
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(11801)`, the dataset's route at 50 digits): 4,000 points, 1,500 spread over |x|, |y| < 30, 1,000 over all sizes and 1,500 next to 1 and 2. 1,375 fail, all within 0.5 of 1 or 2 and all but 6 within 0.05; none of the other 2,495. SciPy and xsf 0.8.0 fail none.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

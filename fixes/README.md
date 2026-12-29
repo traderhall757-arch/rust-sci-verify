@@ -18,7 +18,7 @@ for character, and runs the patched crate's own test suite. The versions of its
 dependencies come from the release's `Cargo.lock`; sci-rs and butterworth ship none, so
 `fixes/sci-rs/Cargo.lock` and `fixes/butterworth/Cargo.lock` hold them (for this check only, not part of
 the patch). `fixes/welch-sde/Cargo.lock` is the release's without the chart crate complot, which does not build in CI
-and which no unit test uses. Of the suites of scirs2-signal, scirs2-stats, scirs2-integrate, find_peaks, windowfunctions, butterworth and
+and which no unit test uses. Of the suites of scirs2-signal, scirs2-stats, scirs2-integrate, scirs2-special, scirs2-core, find_peaks, windowfunctions, butterworth and
 welch-sde the check runs the unit tests (`test_targets`); see the notes for the rest. All suites run with fixed seeds for
 their random numbers ([docs/guardrails.md](../docs/guardrails.md), "Random numbers in the upstream tests").
 
@@ -43,6 +43,8 @@ still the newest one on crates.io, so no patch belongs to an old release.
 | [scirs2-stats/0006-Fix-the-F-distribution-Student-s-t-quantiles-and-tes.patch](scirs2-stats/0006-Fix-the-F-distribution-Student-s-t-quantiles-and-tes.patch) | [311](../findings/311-scirs2-stats-f-distribution.md) (`F`), [312](../findings/312-scirs2-stats-student-t-quantile.md) (`StudentT::ppf`, `isf`), [313](../findings/313-scirs2-stats-log-rank.md) (`LogRankTest`, `KaplanMeier::log_rank_test`), [314](../findings/314-scirs2-stats-conditional-g-test.md) (`GSquaredTest`), [315](../findings/315-scirs2-stats-dagostino-k2.md) (`dagostino_k2`), [316](../findings/316-scirs2-stats-kruskal-friedman.md) (`kruskal_wallis_h`, `friedman`, `friedman_test`), [317](../findings/317-scirs2-stats-chi-square-p-values.md) (`HausmanTest`, the tests of over-identifying restrictions, `neutrality_test`), [318](../findings/318-scirs2-stats-ks-2samp.md) (both `ks_2samp`) | scirs2-stats 0.6.6 (crates.io source), after the five patches above | Milestone 14, part 130. Clears all 3,288 points of these findings. Held: nothing is submitted until the project is finished and tested |
 | [scirs2-stats/0007-Give-every-correlation-the-same-values-and-NaN-besid.patch](scirs2-stats/0007-Give-every-correlation-the-same-values-and-NaN-besid.patch) | [319](../findings/319-scirs2-stats-nan-order.md) (`spearmanr`, `kendalltau`, `mann_whitney`, `mann_whitney_u`, `wilcoxon`, `wilcoxon_signed_rank`, `iqr`, `iqr_simd`, `quantile_simd`, `quantiles_simd`), [320](../findings/320-scirs2-stats-correlation-copies.md) (`pearson_r_simd`, `pearson_r_simd_enhanced`, `corrcoef_simd`, `corrcoef_matrix_simd`, `corrcoef_parallel_simd`, `corrcoef_parallel_enhanced`, `simd_pearson_correlation_matrix`, `correlation_matrix_parallel_advanced`, `partial_correlation_simd`, `correlation_simd_enhanced`, `correlation_ultra_simd`), [317](../findings/317-scirs2-stats-chi-square-p-values.md) (the p-values in `advanced_bootstrap` and `bayesian_advanced`) | scirs2-stats 0.6.6 (crates.io source), after the six patches above | Milestone 14, part 130. Clears all 306 points of 320 and, with the patch above, the 180 of 319. Held: nothing is submitted until the project is finished and tested |
 | [scirs2-integrate/0001-Fix-quad-quad_vec-tanhsinh-cubature-nquad-trapezoid-.patch](scirs2-integrate/0001-Fix-quad-quad_vec-tanhsinh-cubature-nquad-trapezoid-.patch) | [225](../findings/225-scirs2-integrate-quad.md) (`quad`), [226](../findings/226-scirs2-integrate-quad-vec.md) (`quad_vec`), [227](../findings/227-scirs2-integrate-tanhsinh.md) and [333](../findings/333-scirs2-integrate-tanhsinh-line.md) (`tanhsinh`, and `nsum` through it), [109](../findings/109-scirs2-integrate-nquad.md) (`cubature`, `nquad`), [229](../findings/229-scirs2-integrate-trapezoid-simpson-summation.md) (`trapezoid`, `simpson`) | scirs2-integrate 0.6.6 (crates.io source) | Milestone 14, part 131. Clears all 172 points of these findings (7, 46, 29, 29, 46 and 15). 108 and 110, the ODE solvers, are for part 136. Held: nothing is submitted until the project is finished and tested |
+| [scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch](scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch) | [154](../findings/154-scirs2-special-hyp2f1.md) (`hyp2f1`), [266](../findings/266-scirs2-special-faddeeva_complex.md) (`faddeeva_complex`, and `voigt_profile` through it), [148](../findings/148-scirs2-special-fresnel.md) (`fresnel`, `fresnels`, `fresnelc`), [265](../findings/265-scirs2-special-lambert_w.md) (`lambert_w`, `lambert_w_real`), [158](../findings/158-scirs2-special-k0.md) (`k0`), [267](../findings/267-scirs2-special-loggamma_complex.md) (`loggamma_complex`), [161](../findings/161-scirs2-special-beta-overflow.md) (`beta`, `betaln`), [155](../findings/155-scirs2-special-expit.md) (`expit`), [156](../findings/156-scirs2-special-logit.md) (`logit`), [157](../findings/157-scirs2-special-inv-boxcox.md) (`inv_boxcox`), [238](../findings/238-scirs2-special-boxcox.md) (`boxcox`), [159](../findings/159-scirs2-special-logsumexp.md) (`logsumexp`), [160](../findings/160-scirs2-special-ellipk.md) (`ellipk`) | scirs2-special 0.6.6 (crates.io source) | Milestone 14, part 131. Clears all 6,362 points of these findings. Held: nothing is submitted until the project is finished and tested |
+| [scirs2-core/0001-Fix-the-gamma-quantiles-of-subnormal-probabilities-a.patch](scirs2-core/0001-Fix-the-gamma-quantiles-of-subnormal-probabilities-a.patch) | [202](../findings/202-scirs2-special-gammainccinv-subnormal.md) (`gammainccinv`, `gammaincinv`, `chi2_isf`, `chi2_ppf`, and scirs2-special's functions of these names), [168](../findings/168-scirs2-stats-gamma-pdf-subnormal.md) (a panic in `gammainc`, `gammaincc`, `chi2_cdf`, `chi2_sf` and `standard_density`) | scirs2-core 0.6.6 (crates.io source) | Milestone 14, part 131. Clears the 27 points of 202 in scirs2-special, and the rest of 168. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -321,6 +323,20 @@ still the newest one on crates.io, so no patch belongs to an old release.
 - **Not changed, and wrong:** `nsum` leaves out the last term where the steps add up to a little more than the end (0 to 0.3 by 0.1), and gives 0 with `success = true` for a sum from minus to plus infinity; `quad` with
   `use_simpson` reports an error of 1e-8 and `converged = true` whatever comes out.
 
+## Notes for submission (scirs2-special and scirs2-core)
+
+- The patches are against the crates.io source, not a git clone: `git am` needs `--directory=scirs2-special` or `--directory=scirs2-core`, because the upstream
+  repository holds many crates. The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as for puruspe.
+- The releases' unit tests pass: 1,185 of scirs2-special with 11 new ones, and 2,094 of scirs2-core with 2 new ones. No expected value changed.
+- scirs2-stats works around the same two faults of scirs2-core in its fourth patch. With scirs2-core's patch that part is not needed, but it does no harm.
+- What users notice: right values. `hyp2f1` returns an error for z > 1 unless a or b is 0, -1, -2, ..., because it is complex there, and where the terms cancel too far
+  (at 64 of 5,417 random cases, each with a parameter of about 30 or more); the release gave a wrong number at both. At z = 1 it no longer refuses polynomials. `lambert_w` takes `tol` for
+  a limit on the last step but gives every digit at any `tol` up to 1, and at infinity it has the imaginary part arg z + 2 pi k. No signature changes.
+  **Speed,** release and patch, in nanoseconds: `hyp2f1` 270 and 15,000, `faddeeva_complex` 290 and 110, `fresnel` 62 and 80, `lambert_w` 1,200 and 310, `k0` 38 and 39, `loggamma_complex` 147 and 119,
+  `expit` 20 and 22, `logit` 15 and 19, `boxcox` 28 and 30, `inv_boxcox` 25 and 28, `logsumexp` 35 and 34, `ellipk` 41 and 44, `beta` and `betaln` the same. A gamma quantile for a probability below 1e-290 takes 1.9 instead of 1.4 microseconds.
+- **Not changed, and wrong:** `ellipe` (0.7% off at m = 0.3), `boxcox1p` and `inv_boxcox1p` (the loss of `boxcox` and `inv_boxcox`), `ellipkm1` (infinite below 1.1e-16), `k1`, `k1_prime` and `kv` of whole order from 1 on (up to 1.7e-7 off below 8), `wright_omega`, `wright_omega_real`,
+  `mod_fresnel_plus` and `mod_fresnelminus` (few or no right digits), `erfc_complex` and `erfcx_complex` (5 digits at |z| = 4), and `logsumexp` of nothing but NaN (minus infinity).
+
 ## Draft pull request text (puruspe)
 
 For the owner to post if approved; the commit message in the patch carries
@@ -591,6 +607,26 @@ For the owner to post if approved; the commit message in the patch carries the t
 > No signature changes. `nquad` takes at least 529 evaluations in two dimensions instead of 49; `max_evals` is a limit now, and `converged` can be false.
 
 > AI disclosure: the analysis and the patch were written by Claude (an AI
+> model by Anthropic) for the rust-sci-verify project, which checks Rust
+> numerical crates against mpmath; submitted by me on the project's behalf.
+
+## Draft pull request texts (scirs2-special and scirs2-core)
+
+> **scirs2-special: fix hyp2f1, faddeeva_complex, the Fresnel integrals, lambert_w, k0 and eight others**
+>
+> Compared with mpmath at 20,600 points, 0.6.6 is wrong at 6,362. The large errors: `hyp2f1(0.25, 0.5, 6.7, -10.0)` is 1.098 instead of 0.899, and so are most values for z < -1 and near 1; `faddeeva_complex(0.25 + 6.5i)` has no correct digit and it is NaN from |z| = 27 on, with
+> `voigt_profile`; `fresnels(6.0)` is -2.4e15 instead of 0.447; `lambert_w(-0.5 - 0.25i, -1, 1e-8)` is a value of the branch 1. `beta(1e300, f64::MAX)` panics in debug builds. `k0`, `loggamma_complex`, `expit`, `logit`, `boxcox`, `inv_boxcox`, `logsumexp` and `ellipk` lose digits in places.
+>
+> `hyp2f1` is computed in double-double arithmetic now, with Pfaff's transformation and the series in 1 - z (DLMF 15.8.1 and 15.8.4). `faddeeva_complex` is the trapezoidal rule with the residue of the pole (Chiarella and Reichel 1968, Hunter and Regan 1972), and the Fresnel integrals use it.
+> `lambert_w` starts closer and stays on its branch; `k0` has a power series and an integral; the others use `ln_1p`, `exp_m1` or a series where they lost digits. Every point is right to 4e-14, and so are 29,000 random arguments.
+> No signature changes. `hyp2f1` takes 15 microseconds instead of 0.3, the others about as long as before or less; it returns an error for z > 1, where it is complex, and where its terms cancel beyond double-double arithmetic.
+
+> **scirs2-core: fix the gamma quantiles of subnormal probabilities and a panic for tiny arguments**
+>
+> `gammainc(10.0, 5e-324)` and its relatives panic in debug builds ("attempt to negate with overflow"), because z / a rounds to 0 and its power of two becomes `i32::MIN`. `gammainccinv(100.0, 5e-324)` is 1076.44 instead of 1076.57 (mpmath): the iteration compares tails that are
+> subnormal and have few digits. The logarithm is formed from ln z and ln a where the quotient is 0, and for probabilities below 1e-290 two steps of Newton's method with the logarithm of the tail follow. 1,351,005 other results are the same to the last bit. No signature changes.
+
+> AI disclosure: the analysis and the patches were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust
 > numerical crates against mpmath; submitted by me on the project's behalf.
 

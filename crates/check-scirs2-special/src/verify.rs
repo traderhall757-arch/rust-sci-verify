@@ -1,24 +1,7 @@
 use harness::{Check, Dataset, Expected, Outcome, Point, finish, workspace_root};
-use num_complex::Complex64;
 
+use crate::calls::{outcome, release};
 use crate::expected;
-
-/// A `SpecialResult` as an outcome: the value, or the error's message.
-fn outcome(r: scirs2_special::SpecialResult<f64>) -> Outcome {
-    match r {
-        Ok(y) => Outcome::scalar(y),
-        Err(e) => Outcome::Error(e.to_string()),
-    }
-}
-
-/// The transformation of every value, or the first error.
-fn boxcox(p: &Point) -> Outcome {
-    let t = |y: &f64| scirs2_special::boxcox(*y, p.scalar("lmbda"));
-    match p.inputs["y"].iter().map(t).collect() {
-        Ok(t) => Outcome::Value(vec![t]),
-        Err(e) => Outcome::Error(e.to_string()),
-    }
-}
 
 /// A whole-number input as the crate's `u32` argument.
 fn whole(p: &Point, name: &str) -> u32 {
@@ -56,37 +39,6 @@ fn u32_points(dataset: &str, names: &[&str]) -> Dataset {
     data
 }
 
-/// The argument z = x + iy of a complex function.
-fn argument(p: &Point) -> Complex64 {
-    Complex64::new(p.scalar("x"), p.scalar("y"))
-}
-
-/// One complex result, judged by its modulus.
-fn complex(w: Complex64) -> Outcome {
-    Outcome::Value(vec![vec![w.re, w.im]])
-}
-
-/// The stopping tolerance that `lambert_w`'s documentation calls its default,
-/// SciPy's too.
-const LAMBERT_W_TOL: f64 = 1e-8;
-
-/// W_k(x + iy) on the dataset's branch k = -1, 0 or 1.
-fn lambert_w(p: &Point) -> scirs2_special::SpecialResult<Complex64> {
-    let k = p.scalar("k");
-    let k = [-1, 0, 1]
-        .into_iter()
-        .find(|b| f64::from(*b).to_bits() == k.to_bits());
-    scirs2_special::lambert_w(argument(p), k.expect("a branch -1, 0 or 1"), LAMBERT_W_TOL)
-}
-
-fn fresnel_s(p: &Point) -> Outcome {
-    outcome(scirs2_special::fresnels(p.scalar("x")))
-}
-
-fn fresnel_c(p: &Point) -> Outcome {
-    outcome(scirs2_special::fresnelc(p.scalar("x")))
-}
-
 #[test]
 fn scirs2_special_matches_reference() {
     let results = [
@@ -98,7 +50,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::FRESNELS,
             }],
         }
-        .run(fresnel_s),
+        .run(release::fresnel_s),
         Check {
             function: "scirs2_special::fresnels",
             dataset: "fresnel_s_large",
@@ -107,7 +59,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::FRESNELS_LARGE,
             }],
         }
-        .run(fresnel_s),
+        .run(release::fresnel_s),
         Check {
             function: "scirs2_special::fresnelc",
             dataset: "fresnel_c",
@@ -116,7 +68,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::FRESNELC,
             }],
         }
-        .run(fresnel_c),
+        .run(release::fresnel_c),
         Check {
             function: "scirs2_special::fresnelc",
             dataset: "fresnel_c_large",
@@ -125,7 +77,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::FRESNELC_LARGE,
             }],
         }
-        .run(fresnel_c),
+        .run(release::fresnel_c),
         Check {
             function: "scirs2_special::erf",
             dataset: "erf",
@@ -300,7 +252,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::BETA,
             }],
         }
-        .run(|p| Outcome::scalar(scirs2_special::beta(p.scalar("a"), p.scalar("b")))),
+        .run(release::beta),
         Check {
             function: "scirs2_special::betaln",
             dataset: "betaln",
@@ -309,7 +261,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::BETA,
             }],
         }
-        .run(|p| Outcome::scalar(scirs2_special::betaln(p.scalar("a"), p.scalar("b")))),
+        .run(release::betaln),
         Check {
             function: "scirs2_special::hyp2f1",
             dataset: "hyp2f1",
@@ -318,14 +270,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::HYP2F1,
             }],
         }
-        .run(|p| {
-            outcome(scirs2_special::hyp2f1(
-                p.scalar("a"),
-                p.scalar("b"),
-                p.scalar("c"),
-                p.scalar("z"),
-            ))
-        }),
+        .run(release::hyp2f1),
         Check {
             function: "scirs2_special::expit",
             dataset: "expit",
@@ -334,7 +279,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::EXPIT,
             }],
         }
-        .run(|p| Outcome::scalar(scirs2_special::expit(p.scalar("x")))),
+        .run(release::expit),
         Check {
             function: "scirs2_special::logit",
             dataset: "logit",
@@ -343,7 +288,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::LOGIT,
             }],
         }
-        .run(|p| outcome(scirs2_special::logit(p.scalar("p")))),
+        .run(release::logit),
         Check {
             function: "scirs2_special::boxcox, value by value",
             dataset: "boxcox",
@@ -352,7 +297,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::BOXCOX,
             }],
         }
-        .run(boxcox),
+        .run(release::boxcox),
         Check {
             function: "scirs2_special::inv_boxcox",
             dataset: "inv_boxcox",
@@ -361,7 +306,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::INV_BOXCOX,
             }],
         }
-        .run(|p| outcome(scirs2_special::inv_boxcox(p.scalar("y"), p.scalar("lmbda")))),
+        .run(release::inv_boxcox),
         Check {
             function: "scirs2_special::k0",
             dataset: "k0",
@@ -370,7 +315,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::K0,
             }],
         }
-        .run(|p| Outcome::scalar(scirs2_special::k0(p.scalar("x")))),
+        .run(release::k0),
         Check {
             function: "scirs2_special::logsumexp",
             dataset: "logsumexp",
@@ -379,7 +324,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::LOGSUMEXP,
             }],
         }
-        .run(|p| outcome(scirs2_special::logsumexp(p.inputs["x"].as_slice().into()))),
+        .run(release::logsumexp),
         Check {
             function: "scirs2_special::ellipk",
             dataset: "ellipk",
@@ -388,7 +333,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::ELLIPK,
             }],
         }
-        .run(|p| Outcome::scalar(scirs2_special::ellipk(p.scalar("m")))),
+        .run(release::ellipk),
         Check {
             function: "scirs2_special::gammainccinv",
             dataset: "gamma_isf",
@@ -406,10 +351,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::FADDEEVA_COMPLEX,
             }],
         }
-        .run(|p| {
-            let w = scirs2_special::faddeeva_complex(argument(p));
-            Outcome::Value(vec![vec![w.re], vec![w.im]])
-        }),
+        .run(release::faddeeva),
         Check {
             function: "scirs2_special::faddeeva_complex",
             dataset: "faddeeva_lower",
@@ -418,7 +360,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::FADDEEVA_COMPLEX_LOWER,
             }],
         }
-        .run(|p| complex(scirs2_special::faddeeva_complex(argument(p)))),
+        .run(release::faddeeva_lower),
         Check {
             function: "scirs2_special::loggamma_complex",
             dataset: "loggamma_complex",
@@ -427,7 +369,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::LOGGAMMA_COMPLEX,
             }],
         }
-        .run(|p| complex(scirs2_special::loggamma_complex(argument(p)))),
+        .run(release::loggamma),
         Check {
             function: "scirs2_special::lambert_w",
             dataset: "lambertw",
@@ -436,10 +378,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::LAMBERT_W,
             }],
         }
-        .run(|p| match lambert_w(p) {
-            Ok(w) => Outcome::Value(vec![vec![w.re], vec![w.im]]),
-            Err(e) => Outcome::Error(e.to_string()),
-        }),
+        .run(release::lambert_w),
         Check {
             function: "scirs2_special::lambert_w",
             dataset: "lambertw_near",
@@ -448,10 +387,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::LAMBERT_W_NEAR,
             }],
         }
-        .run(|p| match lambert_w(p) {
-            Ok(w) => complex(w),
-            Err(e) => Outcome::Error(e.to_string()),
-        }),
+        .run(release::lambert_w_near),
         Check {
             function: "scirs2_special::lambert_w_real",
             dataset: "lambertw0",
@@ -460,7 +396,7 @@ fn scirs2_special_matches_reference() {
                 points: expected::LAMBERT_W_REAL,
             }],
         }
-        .run(|p| outcome(scirs2_special::lambert_w_real(p.scalar("x"), LAMBERT_W_TOL))),
+        .run(release::lambert_w_real),
         Check {
             function: "scirs2_special::polygamma",
             dataset: "polygamma_negative",
@@ -472,12 +408,7 @@ fn scirs2_special_matches_reference() {
             dataset: "logsumexp_near_zero",
             expected: &[],
         }
-        .run(
-            |p| match scirs2_special::logsumexp(p.inputs["x"].as_slice().into()) {
-                Ok(y) => Outcome::Value(vec![vec![y]]),
-                Err(e) => Outcome::Error(e.to_string()),
-            },
-        ),
+        .run(release::logsumexp),
     ];
     finish("scirs2-special", &results);
 }

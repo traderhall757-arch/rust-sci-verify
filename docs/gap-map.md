@@ -2864,3 +2864,8 @@ Part 131 fixed findings 109, 225, 226, 227 and 229 in a held patch for scirs2-in
 - **Effect on the scores:** none; the total stays 906.6. **With the patch,** once a release has it, the row `dblquad` would go from gap 3 to 1, because `nquad` takes rectangles only (6.0 to 2.0): 906.6 would become 902.6. The rows `quad`, `trapezoid` and `simpson` are scored by other crates
   (quadrature, gauss-quad); the patched `tanhsinh` would be the first function checked here that is right on finite and infinite ranges, which would let the row `quad` (18.0) name it and close.
 - **What to use** until then: quad-rs `integrate_interval` for finite ranges, and `tanhsinh` for infinite ones with the smaller limit first and a function that is not within 1e-10 of e^(-x^2) at -2, -1, 0, 1 and 2.
+
+Its second pull request fixed the 14 findings of scirs2-special 0.6.6 in held patches for scirs2-special and scirs2-core. No row is scored by these crates, so nothing changes in the scores, now or with a release.
+
+- **What to use** until then: xsf for `hyp2f1`, `wofz`, `fresnel`, `lambertw`, `k0`, `loggamma`, `expit`, `logit` and the Box-Cox transformations.
+- **Where scirs2-special with the patch is the better one:** `hyp2f1` (every point of the dataset is the nearest double; xsf is off by up to 1.3e-13 at 3 points, finding 151) and `inv_boxcox` for tiny lambda (finding 134).

@@ -45,7 +45,11 @@ SciPy is wrong at the first four rows, so the second opinion is `mpmath.gammainc
 
 Milestone 14, part 130 (2026-12-27): [the fourth scirs2-stats patch](../fixes/scirs2-stats/0004-Fix-the-beta-chi-square-and-Student-s-t-densities-ta.patch), held, not submitted (rule 8). For scirs2-stats only: below a tail of 1e-290
 `src/incomplete_gamma.rs` adds two steps of Newton's method with the logarithm of the tail, which keeps its digits. Fixed there in full: checked as `scirs2_stats_fix::distributions::gamma::Gamma::isf` and `ppf` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 368 points of `gamma_isf` (27 failed) and
-all 432 of `gamma_ppf` (6 failed) pass, worst 4.0e-14 (tolerance 2e-13). scirs2-special's `gammainccinv` calls the shared routine directly and is unchanged (Milestone 14, part 131).
+all 432 of `gamma_ppf` (6 failed) pass, worst 4.0e-14 (tolerance 2e-13). scirs2-special's `gammainccinv` calls the shared routine directly.
+
+For it, part 131 (2026-12-29) does the same in scirs2-core, in [the scirs2-core patch](../fixes/scirs2-core/0001-Fix-the-gamma-quantiles-of-subnormal-probabilities-a.patch), held too: `standard_quantile` goes on with the two steps where the probability is below 1e-290. Checked as `scirs2_core_fix::numeric::gammainc::gammainccinv` and `gammaincinv`
+([reports/scirs2-core-fix-0.1.0.md](../reports/scirs2-core-fix-0.1.0.md)): all 368 points of `gamma_isf` (27 failed) and 432 of `gamma_ppf` (6 failed) pass, worst 4.1e-14.
+Off the grid (seed 13109): 719 probabilities from 5e-324 to 1e-280 with shapes from 0.1 to 5,000: the release is wrong at 118, the fix at none (worst 1.2e-13). 1,351,005 other results of the five functions are the same to the last bit. Such a quantile takes 1.9 instead of 1.4 microseconds, others the same.
 
 Off-grid (scratch scan, seed 13022): 500 subnormal probabilities with shapes from 0.1 to 1e4: the release is wrong at 226 (`isf`) and 125 (`ppf`), the fix at none (worst 9.7e-14).
 

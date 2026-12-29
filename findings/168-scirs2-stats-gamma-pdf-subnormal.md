@@ -40,7 +40,10 @@ line is `Gamma(10).pdf(5e-324) = 0e0`, which is right.
 
 Milestone 14, part 130 (2026-12-27): [the fourth scirs2-stats patch](../fixes/scirs2-stats/0004-Fix-the-beta-chi-square-and-Student-s-t-densities-ta.patch), held, not submitted (rule 8). `src/incomplete_gamma.rs` answers for x / shape = 0
 before scirs2-core divides 0 by 0: the density and the lower tail are 0 there, and the upper tail 1. `cdf` and `sf` had the same panic, and so had the chi-square distribution. Fixed in full: checked as `scirs2_stats_fix::distributions::gamma::Gamma::pdf` ([reports/scirs2-stats-fix-0.1.0.md](../reports/scirs2-stats-fix-0.1.0.md)), all 1,162
-points of `gamma_pdf` pass (19 failed), worst 7.3e-14 (tolerance 2e-13). The routine in scirs2-core is unchanged, so its other callers still panic.
+points of `gamma_pdf` pass (19 failed), worst 7.3e-14 (tolerance 2e-13). The scirs2-stats patch leaves the routine in scirs2-core as it is, so that its other callers still panic.
+
+For them, part 131 (2026-12-29) fixes `ln_gamma_prefix_dd` itself, in [the scirs2-core patch](../fixes/scirs2-core/0001-Fix-the-gamma-quantiles-of-subnormal-probabilities-a.patch), held too: where z / a rounds to 0 it forms ln z and ln a. `gammainc`, `gammaincc`, `chi2_cdf`, `chi2_sf` and `standard_density` of scirs2-core, and scirs2-special's `gammainc` and `gammaincc`, which are the same functions, had the panic
+(`gammainc(10.0, 5e-324)`). Checked as `scirs2_core_fix::numeric::gammainc` on `gamma_pdf`, `gamma_cdf`, `gamma_sf`, `gammainc` and `gammainc_large` ([reports/scirs2-core-fix-0.1.0.md](../reports/scirs2-core-fix-0.1.0.md)): every point passes, in debug builds too.
 
 Off-grid (scratch scan, seed 13022): 1,000 densities with shapes from 0.001 to 1e4, half of them at x below 1e-280: none is wrong (worst 1.3e-13; release builds are right too).
 

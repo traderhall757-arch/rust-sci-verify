@@ -36,9 +36,17 @@ logit(0.75) = 1.0986122886681098e0
 
 SciPy 1.18.1 agrees with mpmath within an ulp at every row.
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-special patch](../fixes/scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch), held, not submitted (rule 8). For p between 1/4 and 3/4 it is ln_1p((2p - 1) / (1 - p)), whose numerator has no rounding error. All 351 points pass (40 failed), worst error 2.7e-16 ([reports/scirs2-special-fix-0.1.0.md](../reports/scirs2-special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13107)`, mpmath at 50 digits or more, tolerance 1e-13): 1,500 probabilities, 1,000 of them within 0.49 of 1/2 down to 1e-16. The release is wrong at 641, the fix at none.
+
+What changes for users: 19 instead of 15 nanoseconds. `logit_array` calls `logit`.
+
 ## Notes
 
 - Root cause: `src/utility.rs`, `(p / (one - p)).ln()`: the ratio is rounded before the log, as in statrs. The owner decided in part 72 that this avoidable loss counts (finding 142). xsf `logit` passes every point.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(9404)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance and the repository's error metric): 3,000 points p = 1/2 +- d, d log-uniform in [5e-17, 0.4999]. 1,896 fail, the widest at |p - 1/2| = 3.8e-4; 279 by more than 1e-6, the widest at 2.7e-11; worst 0.5.
 - On the `logit` dataset (351 points, tolerance 1e-13) 40 points fail, the same 40 as statrs `logit`; p = 0 and 1 give an error (a convention at a pole). List `LOGIT` in `crates/check-scirs2-special/src/expected.rs`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

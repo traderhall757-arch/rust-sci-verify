@@ -39,10 +39,18 @@ logsumexp([0, -100]) = 0e0
 
 SciPy 1.18.1 agrees with mpmath at every row, and so does log1p(e^-d) at 80 digits.
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-special patch](../fixes/scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch), held, not submitted (rule 8). The term of the largest element, which is 1, is left out of the sum, and the result is the maximum plus ln_1p of the others. All 296 points of `logsumexp` pass (8 failed), worst error 3.5e-15, and the 286 of `logsumexp_near_zero` ([reports/scirs2-special-fix-0.1.0.md](../reports/scirs2-special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13107)`, mpmath at 50 digits or more, tolerance 1e-13): 1,000 pairs [0, -d] with d up to 80. The release is wrong at 897, the fix at none.
+
+What changes for users: the same time.
+
 ## Notes
 
 - Root cause: `src/statistical.rs`, `logsumexp`: the largest element's own term, 1, is added to the others before the log, so 1 + s is rounded and small s is lost. Leaving it out and returning max + ln_1p(s) keeps it, as xsf and SciPy do.
 - These points are not the ones the open question in `docs/status.md` is about (results that cancel to 0 between a nonzero maximum and the log); here the maximum is exactly 0 and a sound evaluation loses only a few ulps.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(9407)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance and the repository's error metric): 3,000 pairs [0, -d] with d uniform in [0, 80]. 2,721 fail, all with d above 7.17; 2,080 by more than 1e-6, all with d above 23.1.
 - On the `logsumexp` dataset (296 points, tolerance 1e-13) 8 points fail: [0, -30], [0, -36.5], [0, -40] and [0, -100] in both orders (list `LOGSUMEXP` in `crates/check-scirs2-special/src/expected.rs`).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

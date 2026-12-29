@@ -47,6 +47,16 @@ w(30 + -1i) = NaN NaNi
 | 6.5 - 0.25i | -0.0034589811154212193 + 0.08772620511779208i | -0.003458990300212574 + 0.08772622487633382i | the same to 1e-15 |
 | 30 - i | NaN | -0.0006272253836101256 + 0.01879584239989071i | the same to 1e-15 |
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-special patch](../fixes/scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch), held, not submitted (rule 8). The new private module `faddeeva` computes w itself: the trapezoidal rule with step sqrt(pi / 12) and 12 nodes on each side for the integral DLMF 7.7.2, with the residue of the pole at z (Chiarella and Reichel 1968, Hunter and Regan 1972, Al Azah and Chandler-Wilde 2021).
+The nodes are the multiples of the step or the points between them, whichever lie further from the pole, and each part of w is formed by itself. Below the axis it is 2 e^(-z^2) - w(-z) (DLMF 7.4.3), with the rounding errors of z^2 carried along.
+All 1,755 points of `faddeeva`, each part by itself, and 1,223 of `faddeeva_lower` pass (1,477 and 710 failed), worst error 7.7e-15 ([reports/scirs2-special-fix-0.1.0.md](../reports/scirs2-special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13107)`, mpmath at 50 digits or more, tolerance 1e-13): 4,500 points, 3,000 of them in the upper half plane. The release is wrong at 2,798, the fix at none (worst 5.9e-15).
+
+What changes for users: 0.11 instead of 0.29 microseconds. `voigt_profile` calls it and is right now (307 of 500 random points wrong or NaN before, none after, worst 2.1e-15; seed 13108). `erfc_complex`, `erfcx_complex` and `erf_complex` have code of their own and are unchanged (leads in `docs/status.md`).
+
 ## Notes
 
 - **Root cause** (`src/erf.rs`, module `complex`), read from the source: the function multiplies exp(-z^2) by erfc(-iz) as they are.
@@ -56,4 +66,4 @@ w(30 + -1i) = NaN NaNi
   A sound method computes the scaled function directly, as the Faddeeva package (SciPy, xsf) does.
 - Arbiter: mpmath at 50 and at 100 digits rounds to the same double at every point (the generator checks it), and the route is tested against independent ones in `reference/tests/test_functions.py`: Kummer's function, the Voigt integrals, the power series, `mpmath.erfc` with 900 digits.
 - Off-grid (scratch scans, not committed, rule 6; the datasets' routes): Python `random.Random(11809)`, 3,000 points with x and y from -6 to 6, as one complex number: 0 of 269 fail for |z| < 2, 304 of 749 for |z| from 2 to 4 (57 by more than 1e-8) and 1,682 of 1,982 from 4 on (1,500 by more than 1e-8, the worst 5 times the value). `random.Random(11800)`, 2,200 points of the lower half plane out to |x| = 1e300: 1,647 fail. SciPy and xsf 0.8.0 fail none of either.
-- xsf 0.8.0 `wofz` is right at every point of the three `faddeeva` datasets. No patch is written here; nothing was sent to the crate's authors.
+- xsf 0.8.0 `wofz` is right at every point of the three `faddeeva` datasets. Nothing was sent to the crate's authors.

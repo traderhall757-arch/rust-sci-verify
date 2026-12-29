@@ -42,6 +42,14 @@ Output:
 | 1.00000001, 0.5 | 9.99999993922529e-9 | 9.9999999142252907e-9 | 9.99999991422529e-9 |
 | 1 + 2^-52, 0.5 | 0 | 2.2204460492503130e-16 | 2.2204460492503128e-16 |
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-special patch](../fixes/scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch), held, not submitted (rule 8). It is expm1(lambda ln x) / lambda where |lambda ln x| is below 1, ln x (1 + lambda ln x / 2) where it is below 1e-9, which holds for lambda = 0 too, and as before else. All 116 points pass (49 failed), worst error 3.9e-16 ([reports/scirs2-special-fix-0.1.0.md](../reports/scirs2-special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13107)`, mpmath at 50 digits or more, tolerance 1e-13): 1,500 pairs with x from 0.01 to 1e4 or next to 1 and |lambda| from 1e-16 to 10. The release is wrong at 822, the fix at none.
+
+What changes for users: 30 instead of 28 nanoseconds. `boxcox_array` calls `boxcox`. `boxcox1p` has the same loss in code of its own and is unchanged (a lead in `docs/status.md`).
+
 ## Notes
 
 - Root cause: `src/boxcox.rs:83`, `(x.powf(lmbda) - one) / lmbda`: the power is rounded near 1 and the subtraction keeps only the digits beyond. `(lmbda * x.ln()).exp_m1() / lmbda` loses nothing (SciPy, xsf and u-numflow use it). Below
@@ -50,4 +58,4 @@ Output:
 - Off-grid (scratch scan, not committed, rule 6; numpy `default_rng(10905)`, 1,500 points each): y from 0.01 to 1e4 with |lambda| from 0.01 to 3: 2 wrong, worst 4.7e-13; |lambda| from 1e-10 to 0.01: 1,160 wrong, worst 3.0e-6; |lambda| from 1e-13 to
   1e-10: 1,439 wrong, worst 4.4e-10; y within 1e-6 of 1 with |lambda| from 0.1 to 3: 1,499 wrong, worst 1.6e-7.
 - Gap-map row `scipy.stats.boxcox`, where the crate is a partial match (a given lambda only).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
