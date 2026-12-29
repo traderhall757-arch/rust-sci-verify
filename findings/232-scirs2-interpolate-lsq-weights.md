@@ -49,6 +49,15 @@ weights 1 and 1e6: [0.1746974514038228, -0.8792418810207194, 0.30412794841332796
 Second opinion for the row where SciPy is wrong too: the same fit as a sum of truncated powers, solved in exact fractions with row exchanges (checklist
 step 2 below), gives mpmath's value to 45 digits.
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-interpolate patch](../fixes/scirs2-interpolate/0001-Fix-splines-Clough-Tocher-RectBivariateSpline-and-ne.patch), held, not submitted (rule 8). The rotations are done with twice the working precision (pairs of numbers, T. J. Dekker, Numer. Math. 18, 1971) when the largest weight is more than ten times the smallest one that is not zero. The loss is a property of rotations of rows of different size, not of the problem (A. J. Cox and N. J. Higham, Stability of Householder QR factorization for weighted least squares problems, 1998).
+With weights of one size the fit is the same number as before. All 5 points of this finding pass, on `lsq_spline` (2), `lsq_spline_extrapolate` (1) and `splprep_knots` (2), worst error 9.5e-16 ([reports/scirs2-interpolate-fix-0.1.0.md](../reports/scirs2-interpolate-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; `numpy.random.default_rng(13111 + the sum of the letters' codes of the dataset's name)`, true values by the routes of the datasets, tolerance 1e-13): 210 fits with weights that differ by up to 1e10, evaluated inside the data. The release is wrong at 12, the fix at none (worst 3.3e-15).
+
+What changes for users: a fit with uneven weights takes 6 times as long (100 points, 13 coefficients: 82 instead of 13 microseconds), one with even weights 1.5 times (20), because of finding [231](231-scirs2-interpolate-interp1d-extrapolation.md).
+
 ## Notes
 
 - Root cause: `solve_banded_least_squares_givens` (`src/bspline_modules/factory.rs`) turns the rows of the weighted system into a triangle one after the other, in the order of
@@ -66,4 +75,4 @@ step 2 below), gives mpmath's value to 45 digits.
 - Off-grid (scratch scan, not committed, rule 6): `numpy.random.default_rng(10701)`, 150 fits per ratio of 12 to 29 points, degree 1 to 5, 1 to 3 inner knots, a quarter of the points heavy.
   Crate / SciPy wrong: 0 / 0 at 1, 10 and 100, 6 / 9 at 1,000, 16 / 13 at 10,000, 22 / 22 at a million.
 - rusty-fitpack 0.1.2 `splrep` with given knots, a port of FITPACK, fails where SciPy does (9, 13 and 22 of the same fits).
-- Gap-map row `scipy.interpolate.LSQUnivariateSpline`. No patch is written here; nothing was sent to the crate's authors.
+- Gap-map row `scipy.interpolate.LSQUnivariateSpline`. Nothing was sent to the crate's authors.

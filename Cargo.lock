@@ -432,6 +432,7 @@ dependencies = [
  "harness",
  "scirs2-core",
  "scirs2-interpolate",
+ "scirs2-interpolate-fix",
 ]
 
 [[package]]
@@ -2322,6 +2323,14 @@ dependencies = [
  "scirs2-spatial",
  "statrs 0.19.1",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "scirs2-interpolate-fix"
+version = "0.1.0"
+dependencies = [
+ "scirs2-core",
+ "scirs2-interpolate",
 ]
 
 [[package]]

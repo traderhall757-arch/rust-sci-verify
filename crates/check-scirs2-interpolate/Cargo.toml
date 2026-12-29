@@ -1,7 +1,7 @@
 [package]
 name = "check-scirs2-interpolate"
 version = "0.1.0"
-description = "Verification of the scirs2-interpolate crate against mpmath and SciPy reference data"
+description = "Verification of the scirs2-interpolate crate, and of its fix, against mpmath and SciPy reference data"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,6 +15,7 @@ harness.workspace = true
 # provides the arrays that the interpolators take.
 scirs2-core = { version = "=0.6.6", default-features = false }
 scirs2-interpolate = "=0.6.6"
+scirs2-interpolate-fix.workspace = true
 
 [package.metadata.rsv]
 # See scripts/check_api_tests.py.

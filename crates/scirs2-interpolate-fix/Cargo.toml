@@ -1,0 +1,43 @@
+[package]
+name = "scirs2-interpolate-fix"
+version = "0.1.0"
+description = "scirs2-interpolate 0.6.6 splines, PCHIP, Clough-Tocher, RectBivariateSpline and nearest points with the fix in fixes/scirs2-interpolate/, so the harness can verify them"
+edition.workspace = true
+rust-version.workspace = true
+# The copied code is under Apache-2.0, and the Clough-Tocher element also under the BSD license of SciPy.
+license = "Apache-2.0 AND BSD-3-Clause"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# What the patch does not change, and scirs2-core for the arrays. No exact pins, so
+# that the weekly job can still try a new release; Cargo.lock holds the versions.
+scirs2-core = { version = "0.6.6", default-features = false }
+scirs2-interpolate = "0.6.6"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+# Each file here has the path of the upstream file its items come from. Its documentation tests are
+# left out (each is linked by itself).
+upstream = "scirs2-interpolate"
+patch = "fixes/scirs2-interpolate/0001-Fix-splines-Clough-Tocher-RectBivariateSpline-and-ne.patch"
+# The release's unit tests, with the ones the patch adds.
+test_targets = ["--lib"]
+
+[package.metadata.rsv.fix.items]
+"src/bivariate/mod.rs" = ["impl<F: Float + FromPrimitive + Debug + std::fmt::Display + crate::traits::InterpolationFloat> fn derivative_parts", "unit_of", "fit_in_units"]
+"src/bspline_modules/core.rs" = ["impl<T> BSpline<T> fn continued_value"]
+"src/bspline_modules/factory.rs" = ["interpolation_residuals", "are_uneven", "fit_residuals"]
+"src/bspline_modules/solvers.rs" = ["rotate_banded_twofold"]
+"src/bspline_modules/twofold.rs" = ["Twofold", "impl<T: Float> Twofold<T> fn new", "impl<T: Float> Twofold<T> fn ordered", "impl<T: Float> Twofold<T> fn round", "impl<T: Float> Twofold<T> fn is_zero", "impl<T: Float> Twofold<T> fn add", "impl<T: Float> Twofold<T> fn sub", "impl<T: Float> Twofold<T> fn mul", "impl<T: Float> Twofold<T> fn div", "impl<T: Float> Twofold<T> fn sqrt", "impl<T: Float> Twofold<T> fn hypot"]
+"src/interp1d/pchip.rs" = ["impl<F: Float + FromPrimitive + Debug> PchipInterpolator<F> fn evaluate"]
+"src/interpnd/tensor_spline.rs" = ["TensorSpline", "impl<F: InterpolationFloat> TensorSpline<F> fn new", "impl<F: InterpolationFloat> TensorSpline<F> fn evaluate", "for_each_term", "window_reference", "window_all", "fold_axis"]
+"src/scattered_nd/exact_kdtree.rs" = ["l2", "HUGE", "SHRINK", "scaled_l2", "impl ExactKdTree fn k_nearest"]
+"src/triangulation_interp/clough_tocher.rs" = ["GradientEstimate", "vertex_neighbors", "edge_units", "estimate_gradients", "dot", "sub", "evaluate_in_triangle"]
+
+[lints]
+workspace = true

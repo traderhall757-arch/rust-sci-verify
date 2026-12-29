@@ -1,0 +1,1714 @@
+From 0fc9511cdd01e0850f99744aede593ea1b7bab52 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 01:39:18 +0000
+Subject: [PATCH] Fix splines, Clough-Tocher, RectBivariateSpline and nearest
+ points for data far from zero and of any size
+
+Before: a spline or PCHIP curve through values far from zero lost digits far outside the data, because its
+coefficients or ordinates were combined with large weights of both signs; the derivatives of a RectBivariateSpline
+through such values lost them everywhere, and make_lsq_bspline lost some with weights of very different size.
+Clough-Tocher interpolation lost digits for clouds far from the origin and was wrong, or an error, for
+distances below 1e-103 or above 1e102. RectBivariateSpline refused values above 1e168, and nearest-point
+interpolation returned the first point for distances above 1e154 or below 1e-162.
+
+After: all of these are right to the last digits.
+
+- Outside the data, PCHIP uses the power form of the end piece, and B-splines run de Boor's algorithm on the
+  differences of the coefficients, to which the part is added that rounding left out of them. It comes from
+  solving for the residuals. The splines and PCHIP on grids do the same.
+- Least-squares fits with uneven weights do the rotations with twice the working precision.
+- Clough-Tocher takes the triangle's points from one corner, and the distances in units of their size.
+- RectBivariateSpline fits the differences from one value where that is exact, in units of their size if they
+  are huge, and keeps those coefficients for the derivatives.
+- Distances whose squares leave the range are formed in units of their size.
+
+Values inside the data keep their bits, except those of RectBivariateSpline. One test compared the
+extrapolated value of BSpline::evaluate bit by bit with de Boor's algorithm on the coefficients themselves; it does so inside
+the data now.
+---
+ src/bivariate/mod.rs                      |  95 ++++++++++--
+ src/bivariate/tests.rs                    |  62 ++++++++
+ src/bspline_modules/core.rs               |  45 ++++++
+ src/bspline_modules/evaluation.rs         |   4 +
+ src/bspline_modules/factory.rs            | 128 +++++++++++++++-
+ src/bspline_modules/mod.rs                |   1 +
+ src/bspline_modules/plain_path_tests.rs   |   8 +-
+ src/bspline_modules/solvers.rs            | 113 ++++++++++++--
+ src/bspline_modules/twofold.rs            | 123 +++++++++++++++
+ src/interp1d/pchip.rs                     |  34 +++-
+ src/interpnd.rs                           |  54 ++++++-
+ src/interpnd/tensor_spline.rs             | 179 +++++++++++++++++++---
+ src/scattered_nd/exact_kdtree.rs          | 104 +++++++++++--
+ src/triangulation_interp.rs               |  65 ++++++++
+ src/triangulation_interp/clough_tocher.rs |  54 +++++--
+ 15 files changed, 987 insertions(+), 82 deletions(-)
+ create mode 100644 src/bspline_modules/twofold.rs
+
+diff --git a/src/bivariate/mod.rs b/src/bivariate/mod.rs
+index 893be24..b46eb44 100644
+--- a/src/bivariate/mod.rs
++++ b/src/bivariate/mod.rs
+@@ -32,6 +32,7 @@ use scirs2_core::numeric::{Float, FromPrimitive};
+ use std::fmt::Debug;
+ 
+ use crate::error::{InterpolateError, InterpolateResult};
++use crate::numerical_stability_modules::norm_estimate::power_of_two_at_most;
+ 
+ pub mod bspline_eval;
+ mod fitpack;
+@@ -155,6 +156,10 @@ pub struct BivariateSpline<
+     tx: Array1<F>,
+     ty: Array1<F>,
+     c: Array1<F>,
++    /// The coefficients less a constant, where the fit gave them: from these the derivatives are
++    /// formed, because a constant far larger than their differences leaves only its
++    /// rounding errors in a derivative.
++    varying: Option<Array1<F>>,
+     kx: usize,
+     ky: usize,
+     fp: Option<F>,
+@@ -191,6 +196,7 @@ impl<F: Float + FromPrimitive + Debug + std::fmt::Display + crate::traits::Inter
+             tx,
+             ty,
+             c,
++            varying: None,
+             kx,
+             ky,
+             fp,
+@@ -227,6 +233,7 @@ impl<F: Float + FromPrimitive + Debug + std::fmt::Display + crate::traits::Inter
+             tx: conv(tx)?,
+             ty: conv(ty)?,
+             c: conv(c)?,
++            varying: None,
+             kx,
+             ky,
+             fp,
+@@ -269,6 +276,22 @@ impl<F: Float + FromPrimitive + Debug + std::fmt::Display + crate::traits::Inter
+         ]
+     }
+ 
++    /// Knots and coefficients of the derivative of order `(dx, dy)`, not `(0, 0)`, the
++    /// coefficients in units of the last number: a multiple of a huge one is out of range although
++    /// the derivative may not be.
++    #[allow(clippy::type_complexity)]
++    fn derivative_parts(&self, dx: usize, dy: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>, f64) {
++        let (tx, ty, _) = self.parts();
++        let c = self.varying.as_ref().unwrap_or(&self.c);
++        let mut c = to_f64_vec(c.iter().copied());
++        let unit = unit_of(&c);
++        for v in &mut c {
++            *v /= unit;
++        }
++        let (tx, ty, c) = derivative_tck(&tx, &ty, &c, self.kx, self.ky, dx, dy);
++        (tx, ty, c, unit)
++    }
++
+     fn parts(&self) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+         (
+             to_f64_vec(self.tx.iter().copied()),
+@@ -295,8 +318,10 @@ impl<F: Float + FromPrimitive + Debug + std::fmt::Display + crate::traits::Inter
+         if dx == 0 && dy == 0 {
+             return Ok(self.clone());
+         }
+-        let (tx, ty, c) = self.parts();
+-        let (dtx, dty, dc) = derivative_tck(&tx, &ty, &c, self.kx, self.ky, dx, dy);
++        let (dtx, dty, mut dc, unit) = self.derivative_parts(dx, dy);
++        for v in &mut dc {
++            *v *= unit;
++        }
+         Self::from_f64_parts(&dtx, &dty, &dc, self.kx - dx, self.ky - dy, None)
+     }
+ 
+@@ -330,13 +355,13 @@ impl<F: Float + FromPrimitive + Debug + std::fmt::Display + crate::traits::Inter
+         if dx > self.kx || dy > self.ky {
+             return Ok(vec![F::zero(); count]);
+         }
+-        let (tx, ty, c) = self.parts();
+-        let (tx, ty, c, kx, ky) = if dx == 0 && dy == 0 {
+-            (tx, ty, c, self.kx, self.ky)
++        let (tx, ty, c, unit) = if dx == 0 && dy == 0 {
++            let (tx, ty, c) = self.parts();
++            (tx, ty, c, 1.0)
+         } else {
+-            let (a, b, d) = derivative_tck(&tx, &ty, &c, self.kx, self.ky, dx, dy);
+-            (a, b, d, self.kx - dx, self.ky - dy)
++            self.derivative_parts(dx, dy)
+         };
++        let (kx, ky) = (self.kx - dx, self.ky - dy);
+         let raw = if grid {
+             bispev_grid(&tx, &ty, &c, kx, ky, xs, ys)
+         } else {
+@@ -344,7 +369,7 @@ impl<F: Float + FromPrimitive + Debug + std::fmt::Display + crate::traits::Inter
+         };
+         Ok(raw
+             .into_iter()
+-            .map(|v| F::from_f64(v).unwrap_or_else(F::nan))
++            .map(|v| F::from_f64(v * unit).unwrap_or_else(F::nan))
+             .collect())
+     }
+ 
+@@ -384,6 +409,47 @@ impl<F: Float + FromPrimitive + Debug + std::fmt::Display + crate::traits::Inter
+     }
+ }
+ 
++/// The size, a power of two, of the largest of the finite `values` if that is above 1e150, whose
++/// square is near the end of the range, and 1 otherwise.
++fn unit_of(values: &[f64]) -> f64 {
++    let largest = values.iter().fold(0.0, |m, v| f64::max(m, v.abs()));
++    if largest > 1e150 {
++        power_of_two_at_most(largest)
++    } else {
++        1.0
++    }
++}
++
++/// [`regrid::regrid`] for values of any size, and the coefficients less a constant.
++///
++/// The fit is linear in z and reproduces constants.  Values that are close to the first one compared
++/// with their distance from zero are fitted as the (exact) differences from it.  The squares of huge
++/// values would overflow in the sum of the residuals, so these are fitted in units of their size.
++#[allow(clippy::too_many_arguments)]
++fn fit_in_units(
++    xs: &[f64],
++    ys: &[f64],
++    mut z: Vec<f64>,
++    bbox: [f64; 4],
++    kx: usize,
++    ky: usize,
++    s: f64,
++    maxit: usize,
++) -> (regrid::RegridFit, Vec<f64>) {
++    let first = z[0];
++    let near = |v: &f64| (0.5..=2.0).contains(&(v / first));
++    let constant = if z.iter().all(near) { first } else { 0.0 };
++    let unit = unit_of(&z);
++    for v in &mut z {
++        *v = (*v - constant) / unit;
++    }
++    let mut fit = regrid::regrid(xs, ys, &z, bbox, kx, ky, s / unit / unit, maxit);
++    let varying: Vec<f64> = fit.c.iter().map(|v| v * unit).collect();
++    fit.c = varying.iter().map(|v| v + constant).collect();
++    fit.fp = fit.fp * unit * unit;
++    (fit, varying)
++}
++
+ /// Points `(x[i], y[i])` as f64 vectors, broadcasting a length-1 argument.
+ fn broadcast<F: Float>(
+     x: &ArrayView1<F>,
+@@ -706,7 +772,7 @@ impl<F: Float + FromPrimitive + Debug + std::fmt::Display + crate::traits::Inter
+                 zrow.push(f64_of(z[[i, j]]));
+             }
+         }
+-        let fit = regrid::regrid(&xs, &ys, &zrow, b, kx, ky, s, maxit);
++        let (fit, varying) = fit_in_units(&xs, &ys, zrow, b, kx, ky, s, maxit);
+         match fit.ier {
+             -2..=0 => {}
+             1 => {
+@@ -756,8 +822,15 @@ impl<F: Float + FromPrimitive + Debug + std::fmt::Display + crate::traits::Inter
+                 e
+             }
+         })?;
+-        let spline =
+-            BivariateSpline::from_f64_parts(&fit.tx, &fit.ty, &fit.c, kx, ky, Some(fit.fp))?;
++        if fit.c.iter().any(|v| !v.is_finite()) {
++            return Err(InterpolateError::overflow(
++                "RectBivariateSpline: a coefficient is not representable",
++            ));
++        }
++        let parts =
++            |c: &[f64]| BivariateSpline::from_f64_parts(&fit.tx, &fit.ty, c, kx, ky, Some(fit.fp));
++        let mut spline = parts(&fit.c)?;
++        spline.varying = Some(parts(&varying)?.c);
+         Ok(Self { spline })
+     }
+ }
+diff --git a/src/bivariate/tests.rs b/src/bivariate/tests.rs
+index f4e8065..5453a4d 100644
+--- a/src/bivariate/tests.rs
++++ b/src/bivariate/tests.rs
+@@ -537,3 +537,65 @@ fn regrid_port_reproduces_scipy_defect() {
+         );
+     }
+ }
++
++/// Values far from zero cost a derivative no digits.
++#[test]
++fn derivatives_of_values_far_from_zero() {
++    let x = array![0.0, 0.5, 1.25, 2.0, 2.5, 3.25, 4.0, 4.5];
++    let y = array![-1.0, -0.25, 0.5, 1.0, 2.0, 2.5, 3.5];
++    for offset in [0.0, 1e4, 1e8] {
++        let z = grid_data(&x, &y, |x, y| offset + 2.0 * x - 3.0 * y);
++        for s in [None, Some(1e-3)] {
++            let f = RectBivariateSpline::new(&x.view(), &y.view(), &z.view(), None, 3, 3, s)
++                .expect("a spline");
++            let at = (array![1.0], array![0.75]);
++            for (dx, dy, expected) in [(0, 0, offset - 0.25), (1, 0, 2.0), (0, 1, -3.0)] {
++                let direct = f.ev(&at.0.view(), &at.1.view(), dx, dy).expect("a value")[0];
++                let part = f.partial_derivative(dx, dy).expect("a spline");
++                let part = part.ev(&at.0.view(), &at.1.view(), 0, 0).expect("a value")[0];
++                for value in [direct, part] {
++                    assert!(
++                        (value - expected).abs() <= 1e-14 * expected.abs(),
++                        "+{offset:e}, ({dx}, {dy}): {value}"
++                    );
++                }
++            }
++        }
++    }
++}
++
++/// The squares of the residuals of huge values do not matter to an interpolating spline
++/// (mpmath values).
++#[test]
++fn huge_values() {
++    let x = array![0.0, 0.5, 1.25, 2.0, 2.5, 3.25, 4.0, 4.5];
++    let y = array![-1.0, -0.25, 0.5, 1.0, 2.0, 2.5, 3.5];
++    let z = Array2::from_shape_fn((8, 7), |(i, j)| {
++        ((6101 * (7 * i + j) + 217) % 1000) as f64 / 500.0 - 1.0
++    });
++    let at = (array![1.0], array![0.75]);
++    let spline = |z: &Array2<f64>| {
++        RectBivariateSpline::new(&x.view(), &y.view(), &z.view(), None, 3, 3, None)
++            .expect("a spline")
++    };
++    let unit = spline(&z);
++    for size in [1e150, 1e170, 1e300, 1e307] {
++        let huge = spline(&(&z * size));
++        assert_eq!(huge.get_residual(), Some(0.0));
++        for (dx, dy) in [(0, 0), (1, 0), (0, 2)] {
++            let value = huge
++                .ev(&at.0.view(), &at.1.view(), dx, dy)
++                .expect("a value")[0];
++            let expected = unit
++                .ev(&at.0.view(), &at.1.view(), dx, dy)
++                .expect("a value")[0];
++            assert!(
++                (value / size - expected).abs() < 1e-14,
++                "{size:e}, ({dx}, {dy}): {value}"
++            );
++        }
++    }
++    let above = z.mapv(|v| f64::MAX.copysign(v));
++    let result = RectBivariateSpline::new(&x.view(), &y.view(), &above.view(), None, 3, 3, None);
++    assert!(matches!(result, Err(InterpolateError::Overflow { .. })));
++}
+diff --git a/src/bspline_modules/core.rs b/src/bspline_modules/core.rs
+index c77a518..64629fe 100644
+--- a/src/bspline_modules/core.rs
++++ b/src/bspline_modules/core.rs
+@@ -12,6 +12,7 @@ use std::sync::Arc;
+ use crate::error::{InterpolateError, InterpolateResult};
+ 
+ use super::extended::{Ext, PlainGuard};
++use super::range_safe::de_boor_window_plain;
+ use super::types::{BSplineWorkspace, ExtrapolateMode};
+ 
+ /// Index `i` of the knot interval `[t[i], t[i+1])` that is used to evaluate a degree-`k`
+@@ -185,6 +186,9 @@ where
+     pub(crate) k: usize,
+     /// Extrapolation mode
+     pub(crate) extrapolate: ExtrapolateMode,
++    /// What the rounding of the coefficients left out: the spline that was computed has the
++    /// coefficients `c + low`.  Empty when nothing is known about it.
++    low: Array1<T>,
+ }
+ 
+ /// `v` if finite, else an error: a value that overflows must not be returned as a number.
+@@ -287,9 +291,16 @@ where
+             c: c.to_owned(),
+             k,
+             extrapolate,
++            low: Array1::zeros(0),
+         })
+     }
+ 
++    /// The same spline with the coefficients `c + low` (one number for each, or none).
++    pub(crate) fn with_low(mut self, low: Array1<T>) -> Self {
++        self.low = low;
++        self
++    }
++
+     /// Get the knot vector of the B-spline
+     pub fn knot_vector(&self) -> &Array1<T> {
+         &self.t
+@@ -469,6 +480,9 @@ where
+             None => return Ok(T::nan()),
+         };
+         let interval = self.interval_of(x_eval);
++        if let Some(value) = self.continued_value(interval, x_eval) {
++            return Ok(value);
++        }
+ 
+         // Evaluate the B-spline using the de Boor algorithm
+         self.de_boor_eval(interval, x_eval)
+@@ -497,6 +511,10 @@ where
+             None => return Ok(T::nan()),
+         };
+         let interval = self.interval_of(x_eval);
++        if let Some(value) = self.continued_value(interval, x_eval) {
++            workspace.record_evaluation();
++            return Ok(value);
++        }
+ 
+         // Evaluate the B-spline using the optimized de Boor algorithm
+         self.de_boor_eval_with_workspace(interval, x_eval, workspace)
+@@ -943,6 +961,33 @@ where
+         }
+     }
+ 
++    /// The value of the end piece at `x` outside the base interval, `None` inside it (or when a
++    /// number leaves the normal range, which [`BSpline::de_boor_eval`] deals with).
++    ///
++    /// Outside, the weights of de Boor's algorithm grow with the distance and have both signs, so
++    /// that coefficients far from zero would cancel.  The weights of all coefficients add up to
++    /// one, therefore the algorithm can run on the differences from the smallest, to which
++    /// the part of the coefficients that rounding left out is added.
++    pub(crate) fn continued_value(&self, interval: usize, x: T) -> Option<T> {
++        let (first, last) = self.domain();
++        if self.k == 0 || (first..=last).contains(&x) {
++            return None;
++        }
++        let idx = interval - self.k;
++        // the differences from the smallest coefficient round no more than the coefficients themselves
++        let window = (idx..=interval).map(|i| self.c[i]);
++        let base = window.fold(T::infinity(), |a, b| if b.abs() < a.abs() { b } else { a });
++        let mut parts: Vec<T> = (idx..=interval).map(|i| self.c[i] - base).collect();
++        for (part, &low) in parts.iter_mut().zip(self.low.iter().skip(idx)) {
++            *part += low;
++        }
++        let mut guard = PlainGuard::new();
++        let t = self.t.view();
++        let rest = de_boor_window_plain(&mut guard, &t, self.k, idx, &mut parts, x);
++        let value = base + rest;
++        (guard.ok && value.is_finite()).then_some(value)
++    }
++
+     /// Evaluate the B-spline using the de Boor algorithm
+     fn de_boor_eval(&self, interval: usize, x: T) -> InterpolateResult<T> {
+         // Handle special case of degree 0
+diff --git a/src/bspline_modules/evaluation.rs b/src/bspline_modules/evaluation.rs
+index 16ac6bc..178d51e 100644
+--- a/src/bspline_modules/evaluation.rs
++++ b/src/bspline_modules/evaluation.rs
+@@ -52,6 +52,10 @@ where
+         // Find the index of the knot interval containing x_eval
+         let interval = self.find_span_fast(x_eval);
+ 
++        if let Some(value) = self.continued_value(interval, x_eval) {
++            return Ok(value);
++        }
++
+         // Use fast recursive algorithm
+         self.fast_recursive_eval(interval, x_eval)
+     }
+diff --git a/src/bspline_modules/factory.rs b/src/bspline_modules/factory.rs
+index 65ca3d1..2914a0c 100644
+--- a/src/bspline_modules/factory.rs
++++ b/src/bspline_modules/factory.rs
+@@ -146,10 +146,34 @@ where
+             bands[[i, column + k - i]] = value;
+         }
+     }
+-    let c = solve_banded_partial_pivoting(k, k, bands, y.to_owned())?;
++    let c = solve_banded_partial_pivoting(k, k, bands.clone(), y.to_owned())?;
+ 
+     // Create the B-spline with the computed coefficients
+-    BSpline::new(&t.view(), &c.view(), k, extrapolate)
++    let spline = BSpline::new(&t.view(), &c.view(), k, extrapolate)?;
++    if extrapolate != ExtrapolateMode::Extrapolate {
++        return Ok(spline);
++    }
++    // What rounding left out of the coefficients: the same system for the residuals.
++    let rest = interpolation_residuals(k, &bands, y, &c);
++    let low = solve_banded_partial_pivoting(k, k, bands, rest);
++    Ok(spline.with_low(low.unwrap_or_else(|_| Array1::zeros(0))))
++}
++
++/// What the coefficients `c` leave of the ordinates `y`, for the banded matrix of
++/// [`make_interp_bspline`].  Its rows add up to one, so each residual is formed from the differences
++/// between the ordinate and the coefficients, which are small where the spline is.
++fn interpolation_residuals<T: Float>(
++    k: usize,
++    bands: &Array2<T>,
++    y: &ArrayView1<T>,
++    c: &Array1<T>,
++) -> Array1<T> {
++    let residual = |i: usize| {
++        let columns = i.saturating_sub(k)..(i + k + 1).min(y.len());
++        let terms = columns.map(|j| bands[[i, j + k - i]] * (y[i] - c[j]));
++        terms.fold(T::zero(), |sum, v| sum + v)
++    };
++    (0..y.len()).map(residual).collect()
+ }
+ 
+ /// SciPy's not-a-knot knot vector for `k >= 1` (see [`make_interp_bspline`]).
+@@ -501,6 +525,7 @@ where
+     // The coefficients are linear in y.  The fit runs on the ordinates as they are, so that
+     // each keeps its digits whatever the size of the others; where a product w_i y_i or a sum
+     // of the rotations leaves the range it is repeated in two parts (`solve_any_scale`).
++    let uneven = are_uneven(&weights);
+     let c = solve_any_scale(y, T::one(), "least-squares B-spline", |ordinates| {
+         let rhs: Vec<T> = ordinates
+             .iter()
+@@ -511,9 +536,40 @@ where
+             // w_i y_i is beyond the range: not a solution, the caller scales and repeats
+             return Ok(Array1::from_elem(n, T::nan()));
+         }
+-        solve_banded_least_squares_givens(n, &offsets, &values, &rhs)
++        solve_banded_least_squares_givens(n, &offsets, &values, &rhs, uneven)
+     })?;
+-    BSpline::new(t, &c.view(), k, extrapolate)
++    let spline = BSpline::new(t, &c.view(), k, extrapolate)?;
++    if extrapolate != ExtrapolateMode::Extrapolate {
++        return Ok(spline);
++    }
++    // What rounding left out of the coefficients: the same fit to the residuals.
++    let rest = fit_residuals(&offsets, &values, y, &c);
++    let low = solve_banded_least_squares_givens(n, &offsets, &values, &rest, uneven);
++    Ok(spline.with_low(low.unwrap_or_else(|_| Array1::zeros(0))))
++}
++
++/// Whether the largest weight is more than ten times the smallest one that is not zero.
++fn are_uneven<T: Float>(weights: &[T]) -> bool {
++    let used = || weights.iter().map(|v| v.abs()).filter(|v| *v > T::zero());
++    let smallest = used().fold(T::infinity(), T::min);
++    weights
++        .iter()
++        .any(|v| v.abs() / T::from(10.0).unwrap_or_else(T::one) > smallest)
++}
++
++/// What the coefficients `c` leave of the ordinates `y`, for the rows (offset and values) of the
++/// weighted matrix of [`make_lsq_bspline`]; see [`interpolation_residuals`].
++fn fit_residuals<T: Float>(
++    offsets: &[usize],
++    values: &Array2<T>,
++    y: &ArrayView1<T>,
++    c: &Array1<T>,
++) -> Vec<T> {
++    let residual = |(i, offset): (usize, &usize)| {
++        let terms = values.row(i).into_iter().zip(c.iter().skip(*offset));
++        terms.fold(T::zero(), |sum, (&v, &cj)| sum + v * (y[i] - cj))
++    };
++    offsets.iter().enumerate().map(residual).collect()
+ }
+ 
+ /// The binary exponent `e` (`frexp`) of the largest finite non-zero `|v|`, or 0.
+@@ -1856,4 +1912,68 @@ mod tests {
+         assert!(make_periodic_bspline(&x.view(), &y.view(), 3, 3.0).is_err());
+         assert!(make_periodic_bspline(&x.view(), &y.view(), 3, 4.0).is_ok());
+     }
++
++    /// Far outside the data the ordinates' distance from zero costs no digits, whichever way the
++    /// spline is evaluated (mpmath values).
++    #[test]
++    fn extrapolation_of_ordinates_far_from_zero() {
++        let x = Array1::from_vec(vec![0.0, 1.0, 2.5, 4.0, 6.0, 6.01]);
++        let y = Array1::from_vec(vec![5.0, 6.5, 6.1, 7.2, 5.02, 5.0]) + 1e8;
++        let mode = ExtrapolateMode::Extrapolate;
++        let curve = make_interp_bspline(&x.view(), &y.view(), 3, mode).expect("Operation failed");
++        let workspace = crate::bspline_modules::BSplineWorkspace::new();
++        for value in [
++            curve.evaluate(9.015),
++            curve.evaluate_fast_recursive(9.015),
++            curve.evaluate_with_workspace(9.015, &workspace),
++        ] {
++            let value = value.expect("Operation failed");
++            assert!((value - 100_000_000.235_767_79).abs() < 2e-8, "{value}");
++        }
++
++        // A line, by interpolation and by least squares with and without uneven weights.
++        let x = Array1::from_iter((0..12).map(f64::from));
++        let y = &x + 1000.0;
++        let t = Array1::from_vec(vec![0.0, 0.0, 0.0, 0.0, 5.5, 11.0, 11.0, 11.0, 11.0]);
++        let w = Array1::from_iter((0..12).map(|i| if i % 4 == 1 { 1e6 } else { 1.0 }));
++        for line in [
++            make_interp_bspline(&x.view(), &y.view(), 3, mode),
++            make_lsq_bspline(&x.view(), &y.view(), &t.view(), 3, None, mode),
++            make_lsq_bspline(&x.view(), &y.view(), &t.view(), 3, Some(&w.view()), mode),
++        ] {
++            let line = line.expect("Operation failed");
++            for x in [100.0, -100.0] {
++                let value = line.evaluate(x).expect("Operation failed");
++                assert!((value - (1000.0 + x)).abs() < 1e-9, "{x}: {value}");
++            }
++        }
++    }
++
++    /// Weights of very different size cost no digits (mpmath values).
++    #[test]
++    fn least_squares_with_uneven_weights() {
++        let x = Array1::from_vec(vec![
++            0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 2.25, 3.0, 3.0, 4.0, 4.5, 5.5, 6.0, 6.0,
++        ]);
++        let y = Array1::from_vec(vec![
++            -0.0756, -0.0761, 0.6084, 0.8227, 1.1868, 1.1499, 0.6916, -0.4769, -0.903, -0.927,
++            0.3107, 0.8719, 0.3335, -0.4947, -0.5555,
++        ]);
++        let mut t = vec![0.0; 6];
++        t.extend([1.5, 4.0]);
++        t.extend([6.0; 6]);
++        let t = Array1::from_vec(t);
++        for (heavy, expected) in [
++            (1.0, 0.152_833_186_345_445_14),
++            (1e3, 0.174_697_428_612_229_51),
++            (1e6, 0.174_697_451_409_849_24),
++        ] {
++            let w = Array1::from_iter((0..15).map(|i| if i % 5 == 2 { heavy } else { 1.0 }));
++            let mode = ExtrapolateMode::Extrapolate;
++            let fit = make_lsq_bspline(&x.view(), &y.view(), &t.view(), 5, Some(&w.view()), mode)
++                .expect("Operation failed");
++            let value = fit.evaluate(0.25).expect("Operation failed");
++            assert!((value - expected).abs() < 1e-14, "{heavy}: {value}");
++        }
++    }
+ }
+diff --git a/src/bspline_modules/mod.rs b/src/bspline_modules/mod.rs
+index c248b56..9c4a5c9 100644
+--- a/src/bspline_modules/mod.rs
++++ b/src/bspline_modules/mod.rs
+@@ -20,6 +20,7 @@ pub mod solvers;
+ 
+ /// Floating-point numbers with an extended exponent (range-safe intermediate quantities)
+ pub(crate) mod extended;
++pub(crate) mod twofold;
+ 
+ /// Local evaluation, derivatives and integrals without intermediate overflow
+ mod range_safe;
+diff --git a/src/bspline_modules/plain_path_tests.rs b/src/bspline_modules/plain_path_tests.rs
+index 9e72e8c..079caec 100644
+--- a/src/bspline_modules/plain_path_tests.rs
++++ b/src/bspline_modules/plain_path_tests.rs
+@@ -150,8 +150,9 @@ where
+                     continue;
+                 };
+                 if mode == ExtrapolateMode::Extrapolate && k > 0 {
+-                    // values: evaluate's plain de Boor, the guarded plain recurrence and the
+-                    // extended one agree bit for bit wherever the guard holds
++                    // values: evaluate's plain de Boor (inside the base interval; outside it runs
++                    // on differences), the guarded plain recurrence and the extended one agree
++                    // bit for bit wherever the guard holds
+                     for &x in &q {
+                         let interval = spline.interval_of(x);
+                         let nc = spline.c.len();
+@@ -168,7 +169,8 @@ where
+                         let ext = spline.de_boor_extended(interval, x).to_float();
+                         let eval = spline.evaluate(x);
+                         let ok = plain.integer_decode() == ext.integer_decode()
+-                            && matches!(eval, Ok(v) if PlainGuard::out(v).integer_decode() == plain.integer_decode());
++                            && (!spline.is_in_domain(x)
++                                || matches!(eval, Ok(v) if PlainGuard::out(v).integer_decode() == plain.integer_decode()));
+                         if !ok {
+                             bad.push(format!(
+                                 "value k={k} set={set} x={x:?}: plain {plain:?}, extended {ext:?}, evaluate {eval:?}"
+diff --git a/src/bspline_modules/solvers.rs b/src/bspline_modules/solvers.rs
+index 9ffa2ac..302a507 100644
+--- a/src/bspline_modules/solvers.rs
++++ b/src/bspline_modules/solvers.rs
+@@ -11,6 +11,8 @@ use std::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, RemAssign, Sub, S
+ use crate::error::{InterpolateError, InterpolateResult};
+ use crate::numerical_stability_modules::dense::solve_any_scale;
+ 
++use super::twofold::Twofold;
++
+ /// Solve a linear system Ax = b using optimized structured matrix methods
+ ///
+ /// This function automatically detects matrix structure and uses the most
+@@ -685,6 +687,11 @@ fn frobenius_norm<T: Float + Zero + Copy + AddAssign>(matrix: &ArrayView2<T>) ->
+ /// are applied to `b`, and `R c = Q^T b` is solved by back substitution.  The condition number of
+ /// the problem enters once (not squared as in the normal equations).
+ ///
++/// Rows of very different size (`uneven`: the weights differ by an order of magnitude or more)
++/// make the rotations lose digits however well conditioned the problem is (A. J. Cox and N. J.
++/// Higham, "Stability of Householder QR factorization for weighted least squares problems",
++/// 1998); they are then done with twice the working precision.
++///
+ /// An error is returned when `R` is numerically singular: some diagonal entry satisfies
+ /// `|R_jj| <= max(m, n) u max_i |R_ii|` (`u` the unit roundoff), i.e. the columns of `A` are
+ /// linearly dependent to working precision (for B-splines: the Schoenberg-Whitney conditions are
+@@ -695,6 +702,7 @@ pub(crate) fn solve_banded_least_squares_givens<T>(
+     offsets: &[usize],
+     values: &Array2<T>,
+     rhs: &[T],
++    uneven: bool,
+ ) -> InterpolateResult<Array1<T>>
+ where
+     T: Float + Debug,
+@@ -712,7 +720,14 @@ where
+         &ArrayView1::from(rhs),
+         T::one(),
+         "banded least squares",
+-        |b| rotate_banded(n, offsets, values, b.as_slice().unwrap_or(&[])),
++        |b| {
++            let b = b.as_slice().unwrap_or(&[]);
++            if uneven {
++                rotate_banded_twofold(n, offsets, values, b)
++            } else {
++                rotate_banded(n, offsets, values, b)
++            }
++        },
+     )
+ }
+ 
+@@ -771,9 +786,86 @@ where
+         }
+     }
+ 
++    check_rank(m, (0..n).map(|j| r[[j, 0]]).collect())?;
++
++    let mut c = Array1::<T>::zeros(n);
++    for j in (0..n).rev() {
++        let mut sum = z[j];
++        for q in 1..width.min(n - j) {
++            sum = sum - r[[j, q]] * c[j + q];
++        }
++        c[j] = sum / r[[j, 0]];
++    }
++    Ok(c)
++}
++
++/// [`rotate_banded`] with twice the working precision.
++fn rotate_banded_twofold<T>(
++    n: usize,
++    offsets: &[usize],
++    values: &Array2<T>,
++    rhs: &[T],
++) -> InterpolateResult<Array1<T>>
++where
++    T: Float + Debug,
++{
++    let width = values.ncols();
++    if rhs.len() != offsets.len() {
++        return Err(InterpolateError::invalid_input(
++            "banded least squares: the right-hand side does not match the rows".to_string(),
++        ));
++    }
++    let zero = Twofold::new(T::zero());
++    let mut r = Array2::from_elem((n, width), zero);
++    let mut z = vec![zero; n];
++
++    for (i, &off) in offsets.iter().enumerate() {
++        if off + width > n || (i > 0 && off < offsets[i - 1]) {
++            return Err(InterpolateError::invalid_input(
++                "banded least squares: row offsets out of range or not sorted".to_string(),
++            ));
++        }
++        let mut row: Vec<_> = values.row(i).iter().map(|&v| Twofold::new(v)).collect();
++        let mut b = Twofold::new(rhs[i]);
++        for p in 0..width {
++            if row[p].is_zero() {
++                continue;
++            }
++            let col = off + p;
++            let d = r[[col, 0]].hypot(row[p]);
++            let c = r[[col, 0]].div(d);
++            let s = row[p].div(d);
++            r[[col, 0]] = d;
++            for q in 1..(width - p) {
++                let (rv, xv) = (r[[col, q]], row[p + q]);
++                r[[col, q]] = c.mul(rv).add(s.mul(xv));
++                row[p + q] = c.mul(xv).sub(s.mul(rv));
++            }
++            let zv = z[col];
++            z[col] = c.mul(zv).add(s.mul(b));
++            b = c.mul(b).sub(s.mul(zv));
++        }
++    }
++    check_rank(offsets.len(), (0..n).map(|j| r[[j, 0]].round()).collect())?;
++
++    let mut c = vec![zero; n];
++    for j in (0..n).rev() {
++        let mut sum = z[j];
++        for q in 1..width.min(n - j) {
++            sum = sum.sub(r[[j, q]].mul(c[j + q]));
++        }
++        c[j] = sum.div(r[[j, 0]]);
++    }
++    Ok(c.into_iter().map(Twofold::round).collect())
++}
++
++/// An error when the triangular factor with the given diagonal, of a system with `m` rows, is
++/// numerically singular (see [`solve_banded_least_squares_givens`]).
++fn check_rank<T: Float + Debug>(m: usize, diagonal: Vec<T>) -> InterpolateResult<()> {
++    let n = diagonal.len();
+     let mut max_diag = T::zero();
+     for j in 0..n {
+-        let d = r[[j, 0]].abs();
++        let d = diagonal[j].abs();
+         if d > max_diag {
+             max_diag = d;
+         }
+@@ -785,7 +877,7 @@ where
+     })?;
+     let threshold = size * T::epsilon() * max_diag;
+     for j in 0..n {
+-        let d = r[[j, 0]].abs();
++        let d = diagonal[j].abs();
+         // written so that a NaN diagonal is rejected as well
+         if d.is_nan() || d <= threshold {
+             return Err(InterpolateError::NumericalInstability {
+@@ -798,16 +890,7 @@ where
+             });
+         }
+     }
+-
+-    let mut c = Array1::<T>::zeros(n);
+-    for j in (0..n).rev() {
+-        let mut sum = z[j];
+-        for q in 1..width.min(n - j) {
+-            sum = sum - r[[j, q]] * c[j + q];
+-        }
+-        c[j] = sum / r[[j, 0]];
+-    }
+-    Ok(c)
++    Ok(())
+ }
+ 
+ #[cfg(test)]
+@@ -927,12 +1010,12 @@ mod tests {
+         let values = Array2::<f64>::from_elem((2, 2), 1.0);
+         let rhs = [1.0, 2.0];
+         assert!(matches!(
+-            solve_banded_least_squares_givens(2, &offsets, &values, &rhs),
++            solve_banded_least_squares_givens(2, &offsets, &values, &rhs, false),
+             Err(InterpolateError::NumericalInstability { .. })
+         ));
+         // inconsistent row storage stays an argument error
+         assert!(matches!(
+-            solve_banded_least_squares_givens(2, &offsets, &values, &[1.0]),
++            solve_banded_least_squares_givens(2, &offsets, &values, &[1.0], false),
+             Err(InterpolateError::InvalidInput { .. })
+         ));
+     }
+diff --git a/src/bspline_modules/twofold.rs b/src/bspline_modules/twofold.rs
+new file mode 100644
+index 0000000..72a4abc
+--- /dev/null
++++ b/src/bspline_modules/twofold.rs
+@@ -0,0 +1,123 @@
++//! Numbers of twice the working precision, for the few sums whose rounding errors matter.
++//!
++//! A [`Twofold`] is the unevaluated sum of two floating-point numbers.  The operations are those
++//! of T. J. Dekker, "A floating-point technique for extending the available precision",
++//! Numerische Mathematik 18 (1971), with the exact product formed by a fused multiply-add; their
++//! relative errors are a few units of `u^2` (`u` the unit roundoff).
++
++use scirs2_core::numeric::Float;
++
++/// `hi + lo` with `|lo| <= u |hi|`.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub(crate) struct Twofold<T> {
++    hi: T,
++    lo: T,
++}
++
++impl<T: Float> Twofold<T> {
++    pub(crate) fn new(v: T) -> Self {
++        Self {
++            hi: v,
++            lo: T::zero(),
++        }
++    }
++
++    /// `a + b` for `|a| >= |b|`, without error.
++    fn ordered(a: T, b: T) -> Self {
++        let hi = a + b;
++        Self {
++            hi,
++            lo: b - (hi - a),
++        }
++    }
++
++    pub(crate) fn round(self) -> T {
++        self.hi
++    }
++
++    pub(crate) fn is_zero(self) -> bool {
++        self.hi == T::zero()
++    }
++
++    pub(crate) fn add(self, other: Self) -> Self {
++        let sum = self.hi + other.hi;
++        let part = sum - self.hi;
++        let error = (self.hi - (sum - part)) + (other.hi - part);
++        Self::ordered(sum, error + (self.lo + other.lo))
++    }
++
++    pub(crate) fn sub(self, other: Self) -> Self {
++        self.add(Self {
++            hi: -other.hi,
++            lo: -other.lo,
++        })
++    }
++
++    pub(crate) fn mul(self, other: Self) -> Self {
++        let product = self.hi * other.hi;
++        let error = self.hi.mul_add(other.hi, -product);
++        Self::ordered(product, error + (self.hi * other.lo + self.lo * other.hi))
++    }
++
++    pub(crate) fn div(self, other: Self) -> Self {
++        let first = self.hi / other.hi;
++        let rest = self.sub(other.mul(Self::new(first)));
++        Self::ordered(first, rest.hi / other.hi)
++    }
++
++    fn sqrt(self) -> Self {
++        let first = self.hi.sqrt();
++        let rest = self.sub(Self::new(first).mul(Self::new(first)));
++        Self::ordered(first, rest.hi / (first + first))
++    }
++
++    /// `sqrt(self^2 + other^2)` or its negative, for numbers not both zero, without the squares of
++    /// the numbers themselves, which may leave the range.
++    pub(crate) fn hypot(self, other: Self) -> Self {
++        let (large, small) = if self.hi.abs() >= other.hi.abs() {
++            (self, other)
++        } else {
++            (other, self)
++        };
++        let ratio = small.div(large);
++        let factor = Self::new(T::one()).add(ratio.mul(ratio)).sqrt();
++        large.mul(factor)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// `10 v` of a number, against rounding that would hide in a comparison of `hi` alone.
++    fn parts(v: Twofold<f64>) -> (f64, f64) {
++        (v.hi, v.lo)
++    }
++
++    #[test]
++    fn operations_keep_what_rounding_leaves_out() {
++        let third = Twofold::new(1.0_f64).div(Twofold::new(3.0));
++        // 1/3 = fl(1/3) + 2^-54 / 3
++        assert_eq!(parts(third), (1.0 / 3.0, 2f64.powi(-54) / 3.0));
++        let one = third.mul(Twofold::new(3.0));
++        assert_eq!(parts(one.sub(Twofold::new(1.0))), (0.0, 0.0));
++        let tiny = Twofold::new(1e-20);
++        assert_eq!(parts(Twofold::new(1.0).add(tiny)), (1.0, 1e-20));
++        assert_eq!(parts(tiny.add(Twofold::new(1.0))), (1.0, 1e-20));
++    }
++
++    #[test]
++    fn hypot_of_any_size() {
++        for size in [1.0, -1.0, 1e300, 1e-300] {
++            for (a, b) in [(3.0, 4.0), (4.0, 3.0), (4.0, -3.0)] {
++                let d = Twofold::new(a * size).hypot(Twofold::new(b * size));
++                assert!((d.round().abs() / (5.0 * f64::abs(size)) - 1.0).abs() < 3e-16);
++            }
++        }
++        // 1^2 + 1^2 = 2: the square of the result, to about 32 digits
++        let root = Twofold::new(1.0_f64).hypot(Twofold::new(1.0));
++        let rest = root.mul(root).sub(Twofold::new(2.0));
++        assert!(rest.round().abs() < 1e-31);
++        assert_eq!(Twofold::new(0.0).hypot(Twofold::new(-2.0)).round(), -2.0);
++    }
++}
+diff --git a/src/interp1d/pchip.rs b/src/interp1d/pchip.rs
+index 60534a2..a39bfdf 100644
+--- a/src/interp1d/pchip.rs
++++ b/src/interp1d/pchip.rs
+@@ -214,10 +214,16 @@ impl<F: Float + FromPrimitive + Debug> PchipInterpolator<F> {
+         // Find the segment index (binary search; the end segments serve extrapolation)
+         let idx = find_segment(&self.x, xnew);
+ 
+-        // For polynomial extrapolation the Hermite parameter lies outside [0, 1]
++        // For polynomial extrapolation the Hermite parameter `u` lies outside [0, 1].  There the
++        // basis functions h00 and h01 are about 2 u^3 and -2 u^3, and ordinates far from zero
++        // would cancel in their sum; the power form starts from the difference of the ordinates.
++        let form = if is_extrapolating {
++            Form::Power
++        } else {
++            Form::Basis
++        };
+         in_range(
+-            self.pieces
+-                .value(Form::Basis, &self.segment(idx), Point::At(xnew)),
++            self.pieces.value(form, &self.segment(idx), Point::At(xnew)),
+             "PCHIP value",
+         )
+     }
+@@ -634,4 +640,26 @@ mod tests {
+         let y_short = array![0.0];
+         assert!(PchipInterpolator::new(&x_short.view(), &y_short.view(), false).is_err());
+     }
++
++    /// Far outside the data the ordinates' distance from zero costs no digits (mpmath values).
++    #[test]
++    fn polynomial_extrapolation_of_ordinates_far_from_zero() {
++        let x = array![0.0, 1.0, 2.5, 4.0, 6.0, 6.01];
++        let y = array![5.0, 6.5, 6.1, 7.2, 5.02, 5.0];
++        for (offset, expected) in [(0.0, 117_764.919_075_242_1), (1e8, 100_117_764.851_514_14)] {
++            let curve = PchipInterpolator::new(&x.view(), &(&y + offset).view(), true)
++                .expect("Operation failed")
++                .with_extrapolate_mode(PchipExtrapolateMode::Polynomial);
++            let value = curve.evaluate(9.015).expect("Operation failed");
++            assert!((value / expected - 1.0).abs() < 1e-14, "{value}");
++        }
++        let x = array![0.0, 1.0, 2.0, 3.0];
++        let line = PchipInterpolator::new(&x.view(), &(&x + 1000.0).view(), true)
++            .expect("Operation failed")
++            .with_extrapolate_mode(PchipExtrapolateMode::Polynomial);
++        assert_eq!(
++            line.evaluate(100_003.0).expect("Operation failed"),
++            101_003.0
++        );
++    }
+ }
+diff --git a/src/interpnd.rs b/src/interpnd.rs
+index 3d627ff..c8d925e 100644
+--- a/src/interpnd.rs
++++ b/src/interpnd.rs
+@@ -281,7 +281,10 @@ impl<F: crate::traits::InterpolationFloat> RegularGridInterpolator<F> {
+             )));
+         }
+         let spline = match method.spline_degree() {
+-            Some(k) => Some(TensorSpline::new(&points, &values, k)?),
++            Some(k) => {
++                let continued = extrapolate == ExtrapolateMode::Extrapolate;
++                Some(TensorSpline::new(&points, &values, k, continued)?)
++            }
+             None => None,
+         };
+ 
+@@ -1249,4 +1252,53 @@ mod tests {
+             .expect("Operation failed");
+         assert_abs_diff_eq!(result[0], 0.5, epsilon = 1e-10); // Should pick the center point
+     }
++
++    /// Far outside the grid the values' distance from zero costs no digits (mpmath values).
++    #[test]
++    fn extrapolation_of_values_far_from_zero() {
++        let x = Array1::from_vec(vec![0.0, 1.0, 2.5, 4.0, 6.0, 6.01]);
++        let y = [5.0, 6.5, 6.1, 7.2, 5.02, 5.0].map(|v| v + 1e8);
++        for (method, expected) in [
++            (InterpolationMethod::Cubic, 100_000_000.235_767_79),
++            (InterpolationMethod::Quintic, 100_000_050.357_459_07),
++            (InterpolationMethod::Pchip, 100_117_764.851_514_14),
++        ] {
++            let values = Array::from_shape_vec(IxDyn(&[6]), y.to_vec()).expect("Operation failed");
++            let f = make_interp_nd(
++                vec![x.clone()],
++                values,
++                method,
++                ExtrapolateMode::Extrapolate,
++            )
++            .expect("Operation failed");
++            let point = Array2::from_elem((1, 1), 9.015);
++            let value = f.__call__(&point.view()).expect("Operation failed")[0];
++            assert!(
++                (value / expected - 1.0_f64).abs() < 1e-15,
++                "{method:?}: {value}"
++            );
++        }
++
++        // 1e8 + 2 x - 3 y in two dimensions, without rounding in the data
++        let x = Array1::from_vec(vec![0.0, 1.0, 2.5, 4.0, 6.0, 6.25]);
++        let axes = vec![x.clone(), x.clone()];
++        let plane = Array::from_shape_fn(IxDyn(&[6, 6]), |i| 1e8 + 2.0 * x[i[0]] - 3.0 * x[i[1]]);
++        for method in [
++            InterpolationMethod::Slinear,
++            InterpolationMethod::Cubic,
++            InterpolationMethod::Quintic,
++            InterpolationMethod::Pchip,
++        ] {
++            let f = make_interp_nd(
++                axes.clone(),
++                plane.clone(),
++                method,
++                ExtrapolateMode::Extrapolate,
++            )
++            .expect("Operation failed");
++            let point = Array2::from_shape_vec((1, 2), vec![6.5, -3.0]).expect("Operation failed");
++            let value = f.__call__(&point.view()).expect("Operation failed")[0];
++            assert!((value - 100_000_022.0).abs() < 1e-7, "{method:?}: {value}");
++        }
++    }
+ }
+diff --git a/src/interpnd/tensor_spline.rs b/src/interpnd/tensor_spline.rs
+index 80b0a7a..1968c13 100644
+--- a/src/interpnd/tensor_spline.rs
++++ b/src/interpnd/tensor_spline.rs
+@@ -39,22 +39,27 @@ pub(super) struct TensorSpline<F> {
+     knots: Vec<Array1<F>>,
+     /// B-spline coefficients, row-major, same shape as the grid.
+     coeffs: Vec<F>,
++    /// What rounding left out of each coefficient (empty without `continued`).
++    low: Vec<F>,
+     strides: Vec<usize>,
+ }
+ 
+ impl<F: InterpolationFloat> TensorSpline<F> {
+     /// Build the interpolant of `values` (shape = lengths of `points`, strictly increasing
+     /// finite axes).  Fails with the error of the 1-D construction if an axis has fewer than
+-    /// `degree + 1` points or the data are not finite.
++    /// `degree + 1` points or the data are not finite.  Points outside the grid are evaluated only
++    /// when `continued` is set.
+     pub(super) fn new(
+         points: &[Array1<F>],
+         values: &ArrayD<F>,
+         degree: usize,
++        continued: bool,
+     ) -> InterpolateResult<Self> {
+         let shape: Vec<usize> = points.iter().map(Array1::len).collect();
+         let strides = row_major_strides(&shape);
+         let mut coeffs: Vec<F> = values.iter().copied().collect();
+         let total = coeffs.len();
++        let mut low = vec![F::zero(); if continued { total } else { 0 }];
+         let mut knots: Vec<Array1<F>> = vec![Array1::zeros(0); points.len()];
+ 
+         for (axis, x) in points.iter().enumerate() {
+@@ -74,7 +79,8 @@ impl<F: InterpolationFloat> TensorSpline<F> {
+                     &x.view(),
+                     &unit.view(),
+                     degree,
+-                    BSplineExtrapolate::Extrapolate,
++                    // only the knots and the coefficients are used
++                    BSplineExtrapolate::Nan,
+                 )?;
+                 unit[j] = F::zero();
+                 let c = spline.coefficients();
+@@ -93,6 +99,17 @@ impl<F: InterpolationFloat> TensorSpline<F> {
+                 }
+             }
+ 
++            // the values of the basis functions at the grid points of the axis
++            let t = knots[axis].view();
++            let rows: Vec<(usize, Vec<F>)> = x
++                .iter()
++                .map(|&xi| {
++                    let span = find_interval(&t, degree, xi);
++                    (span - degree, basis_values(&t, degree, span, xi))
++                })
++                .collect();
++            let mut rest = vec![F::zero(); n];
++
+             let mut fibre = vec![F::zero(); n];
+             for o in 0..outer {
+                 for s in 0..stride {
+@@ -108,6 +125,26 @@ impl<F: InterpolationFloat> TensorSpline<F> {
+                         }
+                         coeffs[base + i * stride] = acc;
+                     }
++                    if !continued {
++                        continue;
++                    }
++                    // The rounded coefficients miss the data by a little: the same operator on
++                    // the residuals, formed from the differences, gives what they lack.
++                    for (i, (first, row)) in rows.iter().enumerate() {
++                        let mut acc = low[base + i * stride];
++                        for (p, &b) in row.iter().enumerate() {
++                            acc += b * (fibre[i] - coeffs[base + (first + p) * stride]);
++                        }
++                        rest[i] = acc;
++                    }
++                    for i in 0..n {
++                        let row = &operator[i * n..(i + 1) * n];
++                        let mut acc = F::zero();
++                        for (kij, &rj) in row.iter().zip(&rest) {
++                            acc += *kij * rj;
++                        }
++                        low[base + i * stride] = acc;
++                    }
+                 }
+             }
+         }
+@@ -115,11 +152,16 @@ impl<F: InterpolationFloat> TensorSpline<F> {
+             degree,
+             knots,
+             coeffs,
++            low,
+             strides,
+         })
+     }
+ 
+     /// Value of the tensor spline at `x` (one coordinate per axis, finite).
++    ///
++    /// Outside the grid the products of basis values grow with the distance and have both signs,
++    /// so that coefficients far from zero would cancel.  They add up to one, so the sum
++    /// runs on the differences from the smallest coefficient instead.
+     pub(super) fn evaluate(&self, x: &[F]) -> F {
+         let k = self.degree;
+         let d = self.knots.len();
+@@ -131,29 +173,60 @@ impl<F: InterpolationFloat> TensorSpline<F> {
+             weights.push(basis_values(&t, k, span, xa));
+             offsets.push((span - k) * self.strides[axis]);
+         }
+-        let mut digits = vec![0usize; d];
++        let outside = x.iter().zip(&self.knots).any(|(&xa, t)| {
++            let (first, last) = (t[k], t[t.len() - k - 1]);
++            !(first..=last).contains(&xa)
++        });
+         let mut total = F::zero();
++        if !outside || self.low.is_empty() {
++            for_each_term(&weights, &offsets, &self.strides, |offset, weight| {
++                total += weight * self.coeffs[offset];
++            });
++            return total;
++        }
++        // the differences from the smallest coefficient round no more than the coefficients themselves
++        let mut smallest = F::infinity();
++        for_each_term(&weights, &offsets, &self.strides, |offset, _| {
++            if self.coeffs[offset].abs() < smallest.abs() {
++                smallest = self.coeffs[offset];
++            }
++        });
++        for_each_term(&weights, &offsets, &self.strides, |offset, weight| {
++            total += weight * ((self.coeffs[offset] - smallest) + self.low[offset]);
++        });
++        smallest + total
++    }
++}
++
++/// Calls `term` with the offset of each coefficient of the window and the product of its weights.
++fn for_each_term<F: InterpolationFloat>(
++    weights: &[Vec<F>],
++    offsets: &[usize],
++    strides: &[usize],
++    mut term: impl FnMut(usize, F),
++) {
++    let d = weights.len();
++    let mut digits = vec![0usize; d];
++    loop {
++        let mut offset = 0usize;
++        let mut weight = F::one();
++        for axis in 0..d {
++            offset += offsets[axis] + digits[axis] * strides[axis];
++            weight *= weights[axis][digits[axis]];
++        }
++        term(offset, weight);
++        // advance the odometer over (k + 1)^d terms
++        let mut axis = d;
+         loop {
+-            let mut offset = 0usize;
+-            let mut weight = F::one();
+-            for axis in 0..d {
+-                offset += offsets[axis] + digits[axis] * self.strides[axis];
+-                weight *= weights[axis][digits[axis]];
++            if axis == 0 {
++                return;
+             }
+-            total += weight * self.coeffs[offset];
+-            // advance the odometer over (k + 1)^d terms
+-            let mut axis = d;
+-            loop {
+-                if axis == 0 {
+-                    return total;
+-                }
+-                axis -= 1;
+-                digits[axis] += 1;
+-                if digits[axis] <= k {
+-                    break;
+-                }
+-                digits[axis] = 0;
++            axis -= 1;
++            digits[axis] += 1;
++            if digits[axis] < weights[axis].len() {
++                break;
+             }
++            digits[axis] = 0;
+         }
+     }
+ }
+@@ -177,6 +250,10 @@ pub(super) fn find_cell<F: InterpolationFloat>(g: &Array1<F>, x: F) -> usize {
+ /// Fold `PchipInterpolator` over the axes (last axis innermost), see the module documentation.
+ ///
+ /// `values` is the row-major data array (`strides` its strides), `q` the query (finite).
++///
++/// Outside the grid the values of one axis are rounded before the next axis continues them, which
++/// multiplies the rounding errors.  Where all nodes of the window are close to the first one
++/// compared with their distance from zero, the fold therefore runs on the (exact) differences.
+ pub(super) fn pchip_fold<F: InterpolationFloat>(
+     points: &[Array1<F>],
+     values: &[F],
+@@ -194,20 +271,75 @@ pub(super) fn pchip_fold<F: InterpolationFloat>(
+         windows.push((lo, hi));
+         window_x.push(g.slice(scirs2_core::ndarray::s![lo..=hi]).to_owned());
+     }
+-    fold_axis(0, 0, &windows, &window_x, values, strides, q)
++    let outside = (points.iter().zip(q)).any(|(g, &x)| x < g[0] || x > g[g.len() - 1]);
++    let reference = if outside {
++        window_reference(&windows, values, strides)
++    } else {
++        F::zero()
++    };
++    let value = fold_axis(0, 0, &windows, &window_x, values, reference, strides, q)?;
++    Ok(reference + value)
++}
++
++/// The first value of the window if all of them are between half and twice as large, so that the
++/// differences from it are exact, and zero otherwise.
++fn window_reference<F: InterpolationFloat>(
++    windows: &[(usize, usize)],
++    values: &[F],
++    strides: &[usize],
++) -> F {
++    let first: usize = windows.iter().zip(strides).map(|(w, s)| w.0 * s).sum();
++    let first = values[first];
++    let two = F::one() + F::one();
++    let near = |v: F| {
++        let ratio = v / first;
++        ratio * two >= F::one() && ratio <= two
++    };
++    if window_all(0, 0, windows, values, strides, &near) {
++        first
++    } else {
++        F::zero()
++    }
++}
++
++/// Whether `test` holds for all nodes of the window.
++fn window_all<F: InterpolationFloat>(
++    axis: usize,
++    base: usize,
++    windows: &[(usize, usize)],
++    values: &[F],
++    strides: &[usize],
++    test: &impl Fn(F) -> bool,
++) -> bool {
++    if axis == windows.len() {
++        return test(values[base]);
++    }
++    let (lo, hi) = windows[axis];
++    (lo..=hi).all(|i| {
++        window_all(
++            axis + 1,
++            base + i * strides[axis],
++            windows,
++            values,
++            strides,
++            test,
++        )
++    })
+ }
+ 
++#[allow(clippy::too_many_arguments)]
+ fn fold_axis<F: InterpolationFloat>(
+     axis: usize,
+     base: usize,
+     windows: &[(usize, usize)],
+     window_x: &[Array1<F>],
+     values: &[F],
++    reference: F,
+     strides: &[usize],
+     q: &[F],
+ ) -> InterpolateResult<F> {
+     if axis == windows.len() {
+-        return Ok(values[base]);
++        return Ok(values[base] - reference);
+     }
+     let (lo, hi) = windows[axis];
+     let mut ys = Array1::<F>::zeros(hi - lo + 1);
+@@ -218,6 +350,7 @@ fn fold_axis<F: InterpolationFloat>(
+             windows,
+             window_x,
+             values,
++            reference,
+             strides,
+             q,
+         )?;
+diff --git a/src/scattered_nd/exact_kdtree.rs b/src/scattered_nd/exact_kdtree.rs
+index 1cd11ca..14f1ed4 100644
+--- a/src/scattered_nd/exact_kdtree.rs
++++ b/src/scattered_nd/exact_kdtree.rs
+@@ -31,12 +31,7 @@ pub(crate) enum Norm {
+ impl Norm {
+     pub(crate) fn distance(self, a: &[f64], b: &[f64]) -> f64 {
+         match self {
+-            Norm::L2 => a
+-                .iter()
+-                .zip(b.iter())
+-                .map(|(x, y)| (x - y) * (x - y))
+-                .sum::<f64>()
+-                .sqrt(),
++            Norm::L2 => l2(a, b),
+             Norm::L1 => a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).sum(),
+             Norm::LInf => a
+                 .iter()
+@@ -53,6 +48,38 @@ impl Norm {
+     }
+ }
+ 
++/// The Euclidean distance.
++fn l2(a: &[f64], b: &[f64]) -> f64 {
++    let square = a
++        .iter()
++        .zip(b.iter())
++        .map(|(x, y)| (x - y) * (x - y))
++        .sum::<f64>();
++    if square.is_normal() {
++        square.sqrt()
++    } else {
++        scaled_l2(a, b)
++    }
++}
++
++/// 2^1000: from here on the distance of two points may exceed the largest number.
++const HUGE: f64 = 1.071_508_607_186_267_3e301;
++/// 2^-20
++const SHRINK: f64 = 1.0 / 1_048_576.0;
++
++/// The Euclidean distance where the squares leave the range of numbers (distances above about
++/// 1e154 or below 1e-154, and 0): the differences are first divided by the size of the largest.
++#[cold]
++fn scaled_l2(a: &[f64], b: &[f64]) -> f64 {
++    let differences = || a.iter().zip(b.iter()).map(|(x, y)| x - y);
++    let largest = differences().fold(0.0, |m, d| f64::max(m, d.abs()));
++    // the power of two at or below `largest`, a normal number: its exponent bits alone
++    let size = largest.clamp(f64::MIN_POSITIVE, f64::MAX);
++    let unit = f64::from_bits(size.to_bits() & f64::INFINITY.to_bits());
++    let square: f64 = differences().map(|d| (d / unit) * (d / unit)).sum();
++    square.sqrt() * unit
++}
++
+ #[derive(Debug, Clone)]
+ enum Node {
+     Leaf {
+@@ -72,6 +99,8 @@ enum Node {
+ pub(crate) struct ExactKdTree {
+     dim: usize,
+     points: Vec<f64>,
++    /// The largest coordinate, in absolute value.
++    largest: f64,
+     perm: Vec<usize>,
+     nodes: Vec<Node>,
+ }
+@@ -106,6 +135,7 @@ impl ExactKdTree {
+         let mut tree = Self {
+             dim,
+             points: points.to_vec(),
++            largest: points.iter().fold(0.0, |m, v| f64::max(m, v.abs())),
+             perm: (0..n).collect(),
+             nodes: Vec::new(),
+         };
+@@ -178,13 +208,20 @@ impl ExactKdTree {
+         node: usize,
+         q: &[f64],
+         norm: Norm,
++        shrink: f64,
+         k: usize,
+         heap: &mut BinaryHeap<Candidate>,
+     ) {
+         match &self.nodes[node] {
+             Node::Leaf { start, end } => {
+                 for &i in &self.perm[*start..*end] {
+-                    let d = norm.distance(&self.points[i * self.dim..(i + 1) * self.dim], q);
++                    let p = &self.points[i * self.dim..(i + 1) * self.dim];
++                    let d = if shrink == 1.0 {
++                        norm.distance(p, q)
++                    } else {
++                        let p: Vec<f64> = p.iter().map(|v| v * shrink).collect();
++                        norm.distance(&p, q)
++                    };
+                     let cand = Candidate { dist: d, index: i };
+                     if heap.len() < k {
+                         heap.push(cand);
+@@ -202,13 +239,13 @@ impl ExactKdTree {
+                 left,
+                 right,
+             } => {
+-                let delta = q[*axis] - *value;
++                let delta = q[*axis] - *value * shrink;
+                 let (near, far) = if delta < 0.0 {
+                     (*left, *right)
+                 } else {
+                     (*right, *left)
+                 };
+-                self.search(near, q, norm, k, heap);
++                self.search(near, q, norm, shrink, k, heap);
+                 let plane = delta.abs();
+                 let visit_far = if heap.len() < k {
+                     true
+@@ -216,7 +253,7 @@ impl ExactKdTree {
+                     heap.peek().is_none_or(|w| plane <= w.dist * (1.0 + 1e-12))
+                 };
+                 if visit_far {
+-                    self.search(far, q, norm, k, heap);
++                    self.search(far, q, norm, shrink, k, heap);
+                 }
+             }
+         }
+@@ -229,10 +266,19 @@ impl ExactKdTree {
+             return Vec::new();
+         }
+         let mut heap = BinaryHeap::with_capacity(k + 1);
+-        self.search(0, q, norm, k, &mut heap);
++        // near the largest number a distance may not be representable although its order is
++        // well defined: points and query are then compared 2^-20 times their size
++        let largest = q.iter().fold(self.largest, |m, v| m.max(v.abs()));
++        if largest < HUGE {
++            self.search(0, q, norm, 1.0, k, &mut heap);
++        } else {
++            let q: Vec<f64> = q.iter().map(|v| v * SHRINK).collect();
++            self.search(0, &q, norm, SHRINK, k, &mut heap);
++        }
+         let mut out: Vec<Candidate> = heap.into_vec();
+         out.sort();
+-        out.into_iter().map(|c| (c.index, c.dist)).collect()
++        let unit = if largest < HUGE { 1.0 } else { SHRINK };
++        out.into_iter().map(|c| (c.index, c.dist / unit)).collect()
+     }
+ 
+     /// The nearest point to `q` (ties: smallest index) as `(index, distance)`.
+@@ -276,4 +322,38 @@ mod tests {
+             }
+         }
+     }
++
++    /// Which point is nearest does not depend on the unit, whatever its size.
++    #[test]
++    fn nearest_at_every_size() {
++        let points = [0.0, 0.25, 1.5, 0.0, -1.0, 0.5, 0.75, 1.625, 1.0, 1.0];
++        let queries = [[1.75, 0.25], [0.875, 1.25], [0.5, 1.5], [-1.0, 0.75]];
++        for k in [0, -1070, -600, -540, -490, 510, 512, 600, 1000, 1023] {
++            // in two steps, because 2^-1070 has no exact inverse in between
++            let scaled = |v: &f64| v * 2f64.powi(k / 2) * 2f64.powi(k - k / 2);
++            let points: Vec<f64> = points.iter().map(scaled).collect();
++            let tree = ExactKdTree::new(&points, 5, 2);
++            let nearest = queries.map(|q| {
++                let q: Vec<f64> = q.iter().map(scaled).collect();
++                tree.nearest(&q, Norm::L2).map(|(i, _)| i)
++            });
++            assert_eq!(nearest, [Some(1), Some(4), Some(3), Some(2)], "2^{k}");
++        }
++        // The distance of a query from a point, itself out of range, is infinite.
++        let tree = ExactKdTree::new(&[-1.7e308, 1.7e308, 1e308, 1e308], 2, 2);
++        assert_eq!(
++            tree.nearest(&[1.7e308, 1.7e308], Norm::L2).map(|(i, _)| i),
++            Some(1)
++        );
++        assert_eq!(
++            tree.k_nearest(&[1.7e308, 1.7e308], 2, Norm::L2)[1].1,
++            f64::INFINITY
++        );
++        let tree = ExactKdTree::new(&[3e307, 0.0, 0.0, 6e307], 2, 2);
++        let (index, distance) = tree.nearest(&[3e307, 4e307], Norm::L2).expect("a point");
++        assert!(index == 1 && (distance / 13f64.sqrt() / 1e307 - 1.0).abs() < 1e-15);
++        let distance = Norm::L2.distance(&[3e-170, 0.0], &[0.0, 4e-170]);
++        assert!((distance / 5e-170 - 1.0).abs() < 1e-15);
++        assert_eq!(Norm::L2.distance(&[1.0, 2.0], &[1.0, 2.0]), 0.0);
++    }
+ }
+diff --git a/src/triangulation_interp.rs b/src/triangulation_interp.rs
+index 069c4e3..c3097c5 100644
+--- a/src/triangulation_interp.rs
++++ b/src/triangulation_interp.rs
+@@ -1219,4 +1219,69 @@ mod tests {
+             assert!(last < 0.01, "Should converge: final error = {}", last);
+         }
+     }
++
++    /// Moving the cloud, or measuring it in another unit, changes nothing (mpmath values).
++    #[test]
++    fn clough_tocher_far_from_the_origin_and_in_other_units() {
++        let value = |cloud: &[(f64, f64)], z: &[f64], at: (f64, f64), offset: f64, unit: f64| {
++            let points = Array2::from_shape_fn((cloud.len(), 2), |(i, k)| {
++                if k == 0 {
++                    offset + unit * cloud[i].0
++                } else {
++                    unit * cloud[i].1 - offset
++                }
++            });
++            let z = z.iter().map(|v| unit * v).collect();
++            let outside = ExteriorHandling::Nan;
++            let f = TriangulationInterpolator::clough_tocher_with_options(
++                points, z, outside, 1e-14, 100_000,
++            )
++            .expect("valid data");
++            let (x, y) = (offset + unit * at.0, unit * at.1 - offset);
++            f.evaluate_point(x, y).expect("a point inside") / unit
++        };
++        let five = [
++            (0.0, 0.0),
++            (1.0, 0.125),
++            (0.25, 1.0),
++            (1.25, 1.125),
++            (0.625, 0.5),
++        ];
++        for offset in [0.0, 1e4, 1e8] {
++            let plane = value(
++                &five,
++                &[5.0, 6.625, 2.5, 4.125, 4.75],
++                (0.5, 0.375),
++                offset,
++                1.0,
++            );
++            assert!((plane - 4.875).abs() < 1e-14, "{offset}: {plane}");
++            let uneven = value(
++                &five,
++                &[0.3, -1.2, 0.8, 2.5, 0.4],
++                (0.5, 0.375),
++                offset,
++                1.0,
++            );
++            assert!(
++                (uneven - 0.223_610_551_656_420_44).abs() < 1e-14,
++                "{offset}: {uneven}"
++            );
++        }
++        let eight = [
++            (0.0, 0.25),
++            (1.5, 0.0),
++            (3.25, 0.5),
++            (0.75, 1.625),
++            (2.125, 1.875),
++            (3.5, 2.25),
++            (1.0, 3.0),
++            (2.75, 3.375),
++        ];
++        let z = [-0.566, -0.364, -0.162, 0.04, 0.242, 0.444, 0.646, 0.848];
++        for k in [0, -500, -358, -350, 340, 341, 500] {
++            let v = value(&eight, &z, (1.5, 1.0), 0.0, 2f64.powi(k));
++            assert!((v + 0.091_801_467_986_164_74).abs() < 1e-15, "2^{k}: {v}");
++        }
++    }
+ }
+diff --git a/src/triangulation_interp/clough_tocher.rs b/src/triangulation_interp/clough_tocher.rs
+index 0c2dbf1..04c75be 100644
+--- a/src/triangulation_interp/clough_tocher.rs
++++ b/src/triangulation_interp/clough_tocher.rs
+@@ -71,6 +71,7 @@
+ 
+ use super::delaunay_nd::DelaunayNd;
+ use crate::error::{InterpolateError, InterpolateResult};
++use crate::numerical_stability_modules::norm_estimate::power_of_two_at_most;
+ 
+ /// Default tolerance of the gradient iteration (SciPy: `tol=1e-6`).
+ pub(crate) const DEFAULT_TOL: f64 = 1e-6;
+@@ -103,7 +104,28 @@ pub(crate) fn vertex_neighbors(tri: &DelaunayNd) -> Vec<Vec<usize>> {
+     nb
+ }
+ 
++/// For every vertex the power of two at most as large as the largest coordinate difference to a
++/// neighbour, at least the smallest normal number.
++fn edge_units(tri: &DelaunayNd, neighbors: &[Vec<usize>]) -> Vec<f64> {
++    neighbors
++        .iter()
++        .enumerate()
++        .map(|(ip, list)| {
++            let pi = tri.point(ip);
++            let largest = list.iter().fold(0.0_f64, |m, &jp| {
++                let [ex, ey] = sub(tri.point(jp), pi);
++                m.max(ex.abs()).max(ey.abs())
++            });
++            power_of_two_at_most(largest.max(f64::MIN_POSITIVE))
++        })
++        .collect()
++}
++
+ /// SciPy's `estimate_gradients_2d_global` for one set of values.
++///
++/// The system of a vertex holds the cubes of the distances to its neighbours, which leave the
++/// range of numbers below about 1e-103 and above 1e102.  It is therefore formed with the
++/// distances in units of their own size (a power of two, so ordinary data give the same bits).
+ pub(crate) fn estimate_gradients(
+     tri: &DelaunayNd,
+     values: &[f64],
+@@ -120,6 +142,7 @@ pub(crate) fn estimate_gradients(
+         });
+     }
+     let neighbors = vertex_neighbors(tri);
++    let units = edge_units(tri, &neighbors);
+     let mut grad = vec![[0.0_f64; 2]; n];
+     for sweep in 1..=maxiter {
+         let mut err = 0.0_f64;
+@@ -128,17 +151,19 @@ pub(crate) fn estimate_gradients(
+                 continue; // not a vertex of the triangulation (a duplicated point)
+             }
+             let pi = tri.point(ip);
++            let unit = units[ip];
+             let mut q = [0.0_f64; 4];
+             let mut s = [0.0_f64; 2];
+             for &jp in &neighbors[ip] {
+                 let pj = tri.point(jp);
+                 let ex = pj[0] - pi[0];
+                 let ey = pj[1] - pi[1];
+-                let l = (ex * ex + ey * ey).sqrt();
+-                let l3 = l * l * l;
+                 let f1 = values[ip];
+                 let f2 = values[jp];
+                 let df2 = -ex * grad[jp][0] - ey * grad[jp][1];
++                let (ex, ey) = (ex / unit, ey / unit);
++                let l = (ex * ex + ey * ey).sqrt();
++                let l3 = l * l * l;
+                 q[0] += 4.0 * ex * ex / l3;
+                 q[1] += 4.0 * ex * ey / l3;
+                 q[3] += 4.0 * ey * ey / l3;
+@@ -147,8 +172,9 @@ pub(crate) fn estimate_gradients(
+             }
+             q[2] = q[1];
+             let det = q[0] * q[3] - q[1] * q[2];
+-            let r0 = (q[3] * s[0] - q[1] * s[1]) / det;
+-            let r1 = (-q[2] * s[0] + q[0] * s[1]) / det;
++            // the solution is the gradient per unit
++            let r0 = (q[3] * s[0] - q[1] * s[1]) / det / unit;
++            let r1 = (-q[2] * s[0] + q[0] * s[1]) / det / unit;
+             // change of the gradient, relative to its size where that exceeds 1 (SciPy:
+             // `change /= max(1, max(|r0|, |r1|))`)
+             let change = (grad[ip][0] + r0).abs().max((grad[ip][1] + r1).abs())
+@@ -200,7 +226,15 @@ pub(crate) fn evaluate_in_triangle(
+     grads: &[[f64; 2]],
+ ) -> f64 {
+     let vs = tri.simplex(s);
+-    let pts: [&[f64]; 3] = [tri.point(vs[0]), tri.point(vs[1]), tri.point(vs[2])];
++    // the vertices relative to the first one: the centroid and the middles of the edges are
++    // rounded, and far from the origin a rounding error of the coordinates as they are would
++    // not be small compared with the triangle
++    let origin = tri.point(vs[0]);
++    let pts: [[f64; 2]; 3] = [
++        [0.0, 0.0],
++        sub(tri.point(vs[1]), origin),
++        sub(tri.point(vs[2]), origin),
++    ];
+     let f = [values[vs[0]], values[vs[1]], values[vs[2]]];
+     let g = [grads[vs[0]], grads[vs[1]], grads[vs[2]]];
+     let q = [
+@@ -209,7 +243,7 @@ pub(crate) fn evaluate_in_triangle(
+     ];
+ 
+     // value / gradient coefficients next to the vertices on the spokes
+-    let near = |i: usize| f[i] + dot(g[i], sub(&q, pts[i])) / 3.0;
++    let near = |i: usize| f[i] + dot(g[i], sub(&q, &pts[i])) / 3.0;
+     let near_c = [near(0), near(1), near(2)];
+ 
+     // inner coefficient of the sub-triangle opposite each vertex
+@@ -217,12 +251,12 @@ pub(crate) fn evaluate_in_triangle(
+     for k in 0..3 {
+         let i = (k + 1) % 3;
+         let j = (k + 2) % 3;
+-        let e = sub(pts[j], pts[i]);
++        let e = sub(&pts[j], &pts[i]);
+         let mid = [0.5 * (pts[i][0] + pts[j][0]), 0.5 * (pts[i][1] + pts[j][1])];
+         let qm = [q[0] - mid[0], q[1] - mid[1]];
+         // transversal direction of the linear cross-boundary derivative
+         let d = match tri.neighbor(s, k) {
+-            None => sub(pts[k], &mid),
++            None => sub(&pts[k], &mid),
+             Some(nb) => {
+                 let other = tri
+                     .simplex(nb)
+@@ -230,7 +264,7 @@ pub(crate) fn evaluate_in_triangle(
+                     .copied()
+                     .find(|v| !vs.contains(v))
+                     .unwrap_or(vs[k]);
+-                sub(tri.point(other), pts[k])
++                sub(tri.point(other), tri.point(vs[k]))
+             }
+         };
+         // d = alpha * (Q - M) + tau * e
+@@ -262,7 +296,7 @@ pub(crate) fn evaluate_in_triangle(
+     }
+     let i = (kk + 1) % 3;
+     let j = (kk + 2) % 3;
+-    let e = sub(pts[j], pts[i]);
++    let e = sub(&pts[j], &pts[i]);
+     // Bernstein-Bezier coefficients c[a][b][c] of the cubic, a + b + c = 3, indexed by the
+     // exponents of the sub-triangle coordinates (P_i, P_j, Q)
+     let coef_300 = f[i];
+-- 
+2.43.0
+

@@ -60,6 +60,14 @@ unit 2^341 = 4.5e102: Computation error: Clough-Tocher gradient estimation produ
 
 Another unit does not change the interpolant, so the first row, where SciPy agrees, gives the second opinion for all others.
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-interpolate patch](../fixes/scirs2-interpolate/0001-Fix-splines-Clough-Tocher-RectBivariateSpline-and-ne.patch), held, not submitted (rule 8). The system for the gradient at a point holds the cubes of the distances to its neighbours. It is formed with the distances in units of their own size now, a power of two, so that ordinary data give the same bits. All 31 points of `clough_tocher` pass (4 failed), worst error 7.4e-16 ([reports/scirs2-interpolate-fix-0.1.0.md](../reports/scirs2-interpolate-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; `numpy.random.default_rng(13111 + the sum of the letters' codes of the dataset's name)`, true values by the routes of the datasets, tolerance 1e-13): 120 clouds of sizes from 2^-505 to 2^505. The release is wrong or refuses at 75, the fix is off at 3, by up to 3.4e-11: small clouds whose values are about 1e-6. The iteration for the gradients stops when they change by less than `tol`, an absolute number, as in SciPy; the 1e-14 asked for is no more than that of them.
+
+What changes for users: right values at every size of the coordinates. Values far from 1 in size still need a `tol` that fits their gradients.
+
 ## Notes
 
 - Root cause: `estimate_gradients` (`src/triangulation_interp/clough_tocher.rs`, line 138) divides by the cube of each distance. Below about 1e-103 the cube has lost digits (it is under the smallest normal double, 2.2e-308) and then is 0; above about
@@ -71,4 +79,4 @@ Another unit does not change the interpolant, so the first row, where SciPy agre
   errors at 2.7e-107; 17 wrong (up to 13%) and 6 errors at 9e102, 24 errors at 1.8e103. A scan with seed 10803 found none wrong at 4.5e-103 and at 4.5e102 and only errors from 2^-355 = 1.4e-107 down.
 - **Work-around:** divide all coordinates and values by the cloud's width (a power of 2 keeps every digit): of 80 clouds at sizes 2^-380, 2^-352, 2^342 and 2^380 none gives a wrong value then; one is refused because the last digits do not settle to the
   1e-14 asked for (finding 130, notes).
-- Gap-map row `scipy.interpolate.CloughTocher2DInterpolator`. No patch is written here; nothing was sent to the crate's authors.
+- Gap-map row `scipy.interpolate.CloughTocher2DInterpolator`. Nothing was sent to the crate's authors.

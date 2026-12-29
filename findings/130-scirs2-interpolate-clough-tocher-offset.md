@@ -62,6 +62,15 @@ uneven values, moved by 1e8: 0.22361055031973537
 Every coordinate is exact, so moving the cloud changes nothing: the cloud at 0, where SciPy gives 0.22361055165642035, is the second opinion for the last two rows. A plane is reproduced by any
 interpolant of this kind.
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-interpolate patch](../fixes/scirs2-interpolate/0001-Fix-splines-Clough-Tocher-RectBivariateSpline-and-ne.patch), held, not submitted (rule 8). Inside a triangle all coordinates are taken from its first corner. The differences of the corners are exact or rounded once, while the centroid and the middles of the edges, which the release forms from the coordinates as they are, are rounded to the last digit of numbers that are large compared with the triangle.
+All 26 points of `clough_tocher_offset` pass (19 failed), worst error 5.9e-16 ([reports/scirs2-interpolate-fix-0.1.0.md](../reports/scirs2-interpolate-fix-0.1.0.md)). The formulas are those that the crate had, SciPy's element.
+
+Off the grid (scratch scan, not committed; `numpy.random.default_rng(13111 + the sum of the letters' codes of the dataset's name)`, true values by the routes of the datasets, tolerance 1e-13): 120 clouds of 4 to 16 points, up to 1e12 widths from the origin. The release is wrong at 84, the fix at none (worst 1.4e-15).
+
+What changes for users: the last digits of every value (up to 7e-16 of the largest); building the surface takes 5% longer, a point the same 0.28 microseconds. `griddata` with `Cubic` uses it.
+
 ## Notes
 
 - Root cause (`src/triangulation_interp/clough_tocher.rs`, `evaluate_in_triangle`): the centroid of the triangle (lines 206 to 209) and the middles of its edges (line 221) are computed from the coordinates as they
@@ -78,4 +87,4 @@ interpolant of this kind.
   59 / 60 at 1e8, 58 / 60 at 1e10; clouds of 100 m at 5e5 28 / 2. Planes (seed 10802) 0 / 0 up to 1e3, 29 / 0 at 1e4, 60 / 0 from 1e5 on, by up to 3.7e-7 at 1e10. Uneven values (seed 10810, 30 clouds each): 30 / 30 at 1e11 (up to 9.3e-6) and at 1e12 (2.7e-4).
 - One cloud at 1e5 gave an error instead: "failed to converge". The changes of the last digits stay above the 1e-14 asked for there. With 1e-12 or more it happens only for clouds 10,000 times as wide as high (1 of 150), and with the default 1e-6 never in 900 clouds; it is not counted as a fault.
 - **Work-around:** subtract the first point from all points and queries: none of 180 clouds at 1e4, 1e6 and 1e8 is wrong then (worst 2.0e-14). The same helps SciPy (none of the 180 wrong, worst 4.7e-15).
-- Gap-map row `scipy.interpolate.CloughTocher2DInterpolator`. No patch is written here; nothing was sent to the crate's authors.
+- Gap-map row `scipy.interpolate.CloughTocher2DInterpolator`. Nothing was sent to the crate's authors.

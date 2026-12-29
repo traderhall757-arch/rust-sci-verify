@@ -46,6 +46,14 @@ z x 1e300: Computation error: RectBivariateSpline: the knot placement broke down
 | z times 1e170 | an error | 4.3473402037906844e169 | right |
 | z times 1e300 | an error | 4.3473402037906849e299 | right |
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-interpolate patch](../fixes/scirs2-interpolate/0001-Fix-splines-Clough-Tocher-RectBivariateSpline-and-ne.patch), held, not submitted (rule 8). Above 1e150 the values are fitted in units of their size, a power of two, and the smoothing factor with them. If a coefficient itself is not representable (values at the very end of the range) that is an `Overflow` error. All 64 points of `rect_bivariate_spline` pass (5 failed for this reason), worst error 3.1e-16 ([reports/scirs2-interpolate-fix-0.1.0.md](../reports/scirs2-interpolate-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; `numpy.random.default_rng(13111 + the sum of the letters' codes of the dataset's name)`, true values by the routes of the datasets, tolerance 1e-13): 190 grids of 6 to 8 points an axis, of sizes up to 1e307. The release is wrong or refuses at 72, for this reason or that of finding [244](244-scirs2-interpolate-rect-spline-derivatives.md), the fix at none (worst 4.8e-16).
+
+What changes for users: an answer instead of an error.
+
 ## Notes
 
 - Root cause: after the fit the sum of the squared differences between data and spline is formed. For an interpolating spline they are rounding errors of about 1e-16 z; their squares overflow from z of about 1e169 on. `src/bivariate/regrid.rs`, line 281,
@@ -54,4 +62,4 @@ z x 1e300: Computation error: RectBivariateSpline: the knot placement broke down
 - On `rect_bivariate_spline` 5 of 64 points fail, all with z times 1e300 (`RECT_BIVARIATE_SPLINE_HUGE` in `crates/check-scirs2-interpolate/src/expected.rs`). SciPy passes them.
 - Off-grid (scratch scan, not committed, rule 6; Rust `StdRng`, seed 11014, 200 random grids per size): none refused up to 9.2e164, 2 at 9.4e167, 103 at 7.5e168, 169 from 9.7e170 to 1.3e300. No result that is given is wrong.
 - **Work-around:** divide z by its largest value and multiply the result by it.
-- Gap-map row `scipy.interpolate.RectBivariateSpline`. No patch is written here; nothing was sent to the crate's authors.
+- Gap-map row `scipy.interpolate.RectBivariateSpline`. Nothing was sent to the crate's authors.
