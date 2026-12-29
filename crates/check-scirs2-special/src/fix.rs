@@ -5,6 +5,7 @@ use harness::{Check, FunctionResult, Outcome, finish};
 use scirs2_core_fix::numeric::gammainc;
 
 use crate::calls::{outcome, patched};
+use crate::fix_limits::hyp2f1_in_every_way;
 
 /// The largest error of a result.
 fn worst(result: &FunctionResult) -> f64 {
@@ -25,6 +26,9 @@ fn check(name: &str, results: &[FunctionResult], bounds: &[f64]) {
 
 #[test]
 fn scirs2_special_fix_matches_reference() {
+    // First a few points: with an error in their arithmetic the series below run to their 100,000 terms at
+    // every point, which takes minutes.
+    hyp2f1_in_every_way();
     let results = [
         Check {
             function: "scirs2_special_fix::fresnels",

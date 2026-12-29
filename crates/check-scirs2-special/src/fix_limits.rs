@@ -37,7 +37,7 @@ fn close_complex(value: Complex64, (re, im): (f64, f64), tolerance: f64) {
 /// The series, the two series in 1 - z with c - a - b far from a whole number, close to one and at one,
 /// each as the way out when the terms of the other cancel, and Pfaff's transformation.
 #[test]
-fn hyp2f1_in_every_way() {
+pub(crate) fn hyp2f1_in_every_way() {
     let whole = 2.7_f64;
     let cases = [
         // The way that is taken first cancels.

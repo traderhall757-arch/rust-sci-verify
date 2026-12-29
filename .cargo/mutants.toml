@@ -1140,6 +1140,19 @@ exclude_re = [
   # reason: equivalent, no whole number is equal to it.
   'crates/scirs2-integrate-fix/src/tanhsinh\.rs:376:60: replace < with <= in tanhsinh$',
   # The patches of scirs2-core and scirs2-special (part 131).
+  # Each tried by hand (stopped after 25 or 100 seconds): the terms never get small, or there are more of them than
+  # can be added, because the point is far too large.
+  # reason: the loop over the terms never ends, which shows as a timeout, not a failure.
+  'crates/scirs2-core-fix/src/numeric/gammainc\.rs:(14:43: replace / with %|16:13: replace \+= with [-*]=|18:14: replace \*= with [+/]=|18:19: replace / with [%*]) in lower_ratio$',
+  # reason: the same, called by this function.
+  'crates/scirs2-core-fix/src/numeric/gammainc\.rs:(65:65: replace - with \+|66:25: replace \* with /) in standard_quantile$',
+  # Tried by hand in the same way: the argument that is raised by 1 until it is large enough does not grow, or is large already.
+  # reason: the loop never ends, which shows as a timeout, not a failure.
+  'crates/scirs2-special-fix/src/gamma/complex\.rs:(156:20: replace < with >|159:11: replace \+= with \*=) in loggamma_right$',
+  # reason: the same, in the loop of 2F1's logarithm of the gamma function.
+  'crates/scirs2-special-fix/src/hyp2f1_kernel\.rs:152:16: replace < with > in ln_gamma$',
+  # reason: the same loop, whose argument these sums do not raise.
+  'crates/scirs2-special-fix/src/gamma/real_kernels\.rs:(30:21: replace - with \+ in two_sum|40:20: replace - with / in quick_two_sum)$',
   # reason: equivalent, a parameter that is no number gives NaN by the other way too.
   'crates/scirs2-core-fix/src/numeric/gammainc\.rs:(78:19|78:33|91:19|91:33|109:20|129:20): replace \|\| with && in (gammaincinv|gammainccinv|chi2_ppf|chi2_isf)$',
   # reason: equivalent, the function under the integral is the same on both sides of 0.
