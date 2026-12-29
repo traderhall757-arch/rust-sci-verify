@@ -2869,3 +2869,9 @@ Its second pull request fixed the 14 findings of scirs2-special 0.6.6 in held pa
 
 - **What to use** until then: xsf for `hyp2f1`, `wofz`, `fresnel`, `lambertw`, `k0`, `loggamma`, `expit`, `logit` and the Box-Cox transformations.
 - **Where scirs2-special with the patch is the better one:** `hyp2f1` (every point of the dataset is the nearest double; xsf is off by up to 1.3e-13 at 3 points, finding 151) and `inv_boxcox` for tiny lambda (finding 134).
+
+Its third pull request fixed the 8 findings of scirs2-interpolate 0.6.6 in a held patch. The scores judge published crates, so the total stays 906.6.
+
+- **With the patch,** once a release has it, nine rows worth 40.0 would go to gap 0: `interp1d` (12.0), `RectBivariateSpline` (6.0), `NearestNDInterpolator` and `griddata` (5.0 each), `CloughTocher2DInterpolator` (4.5), `PchipInterpolator`, `interpn` and `make_interp_spline` (2.0 each) and `LSQUnivariateSpline` (1.5). 906.6 would become 866.6.
+- **With releases of all patched crates** (statrs, scirs2-stats, scirs2-signal, scirs2-integrate and scirs2-interpolate) 906.6 would become 275.1.
+- **What to use** until then: subtract the first value from all values before making a curve or a surface and add it to the result, subtract the first point from all points of a scattered set, and divide lengths by the width of the data where they are above 1e100 or below 1e-100.

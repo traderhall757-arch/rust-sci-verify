@@ -24,7 +24,7 @@ use scirs2_interpolate::triangulation_interp::{
 
 use crate::expected;
 
-fn outcome(y: InterpolateResult<Array1<f64>>) -> Outcome {
+pub(crate) fn outcome(y: InterpolateResult<Array1<f64>>) -> Outcome {
     match y {
         Ok(y) => Outcome::Value(vec![y.to_vec()]),
         Err(e) => Outcome::Error(e.to_string()),
@@ -115,7 +115,7 @@ const KINDS: [&str; 9] = [
     "next",
 ];
 
-fn kind(p: &Point) -> &'static str {
+pub(crate) fn kind(p: &Point) -> &'static str {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     KINDS[p.scalar("kind") as usize]
 }
@@ -135,17 +135,17 @@ fn extrapolated_interp1d(p: &Point) -> Outcome {
     outcome(f.and_then(|f| f(&arr1(&p.inputs["xq"]).view())))
 }
 
-/// One spline in the parameter `at` for each coordinate of the data (one after the other
-/// in `values`), made by `fit` and evaluated at the points `query`, joined to one output.
-fn curves(
+/// One curve in the parameter `at` for each coordinate of the data (one after the other
+/// in `values`), whose values at the points `query` `curve` gives, joined to one output.
+pub(crate) fn curves(
     p: &Point,
     [at, values, query]: [&str; 3],
-    fit: impl Fn(&Array1<f64>, &Array1<f64>) -> InterpolateResult<BSpline<f64>>,
+    curve: impl Fn(&Array1<f64>, &Array1<f64>, &Array1<f64>) -> InterpolateResult<Array1<f64>>,
 ) -> Outcome {
     let (x, query) = (arr1(&p.inputs[at]), arr1(&p.inputs[query]));
     let mut out = Vec::new();
     for y in p.inputs[values].chunks(x.len()) {
-        match fit(&x, &arr1(y)).and_then(|s| s.evaluate_array(&query.view())) {
+        match curve(&x, &arr1(y), &query) {
             Ok(y) => out.extend(y),
             Err(e) => return Outcome::Error(e.to_string()),
         }
@@ -153,23 +153,24 @@ fn curves(
     Outcome::Value(vec![out])
 }
 
-/// The least-squares spline with the inner knots `t`: the crate takes all knots, with
+/// The knots of a least-squares spline with the inner knots `t`: the crate takes all of them, with
 /// k + 1 copies of the first and of the last data point.
+pub(crate) fn knots(p: &Point, x: &Array1<f64>) -> Array1<f64> {
+    let copies = whole(p, "k") + 1;
+    let mut t = vec![x[0]; copies];
+    t.extend(&p.inputs["t"]);
+    t.extend(vec![x[x.len() - 1]; copies]);
+    arr1(&t)
+}
+
+/// The least-squares spline.
 fn least_squares(p: &Point, names: [&str; 3]) -> Outcome {
     let (k, w) = (whole(p, "k"), arr1(&p.inputs["w"]));
-    curves(p, names, |x, y| {
-        let mut t = vec![x[0]; k + 1];
-        t.extend(&p.inputs["t"]);
-        t.extend(vec![x[x.len() - 1]; k + 1]);
-        let mode = SplineMode::Extrapolate;
-        make_lsq_bspline(
-            &x.view(),
-            &y.view(),
-            &arr1(&t).view(),
-            k,
-            Some(&w.view()),
-            mode,
-        )
+    curves(p, names, |x, y, query| {
+        let t = knots(p, x);
+        let (x, y, w) = (x.view(), y.view(), w.view());
+        make_lsq_bspline(&x, &y, &t.view(), k, Some(&w), SplineMode::Extrapolate)?
+            .evaluate_array(&query.view())
     })
 }
 
@@ -185,8 +186,9 @@ fn lsq_curve(p: &Point) -> Outcome {
 
 /// The interpolating spline: the crate's knots are FITPACK's.
 fn interpolating(p: &Point, names: [&str; 3]) -> Outcome {
-    curves(p, names, |x, y| {
-        make_interp_bspline(&x.view(), &y.view(), whole(p, "k"), SplineMode::Extrapolate)
+    curves(p, names, |x, y, query| {
+        make_interp_bspline(&x.view(), &y.view(), whole(p, "k"), SplineMode::Extrapolate)?
+            .evaluate_array(&query.view())
     })
 }
 
@@ -201,7 +203,7 @@ fn curve(p: &Point) -> Outcome {
 }
 
 /// The points of a dataset with s = 0: the crate has no FITPACK smoothing.
-fn interpolation_points(name: &str) -> Dataset {
+pub(crate) fn interpolation_points(name: &str) -> Dataset {
     let mut data = Dataset::load(&workspace_root(), name).expect("dataset");
     data.points.retain(|p| p.scalar("s") == 0.0);
     data
@@ -267,11 +269,11 @@ fn clough_tocher(p: &Point) -> Outcome {
 }
 
 /// A small whole number among the inputs (a degree, an order, a code, a length).
-fn whole(p: &Point, name: &str) -> usize {
+pub(crate) fn whole(p: &Point, name: &str) -> usize {
     index(p.scalar(name))
 }
 
-fn index(v: f64) -> usize {
+pub(crate) fn index(v: f64) -> usize {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let v = v as usize;
     v
@@ -312,13 +314,19 @@ fn rect_spline(p: &Point) -> Outcome {
 }
 
 /// Values listed row by row as a table.
-fn table(values: &[f64], columns: usize) -> Array2<f64> {
+pub(crate) fn table(values: &[f64], columns: usize) -> Array2<f64> {
     Array2::from_shape_vec((values.len() / columns, columns), values.to_vec()).expect("whole rows")
 }
 
-/// `scipy.interpolate.interpn(axes, values, points, method, bounds_error=False,
-/// fill_value=None)`.
-fn interpn(p: &Point) -> Outcome {
+/// The axes, the values at the nodes, the method and the points of an `interpn` point.
+pub(crate) type Grid = (
+    Vec<Array1<f64>>,
+    ArrayD<f64>,
+    InterpolationMethod,
+    Array2<f64>,
+);
+
+pub(crate) fn grid(p: &Point) -> Grid {
     let method = [
         InterpolationMethod::Linear,
         InterpolationMethod::Nearest,
@@ -337,17 +345,19 @@ fn interpn(p: &Point) -> Outcome {
     }
     let points = table(&p.inputs["points"], shape.len());
     let values = ArrayD::from_shape_vec(IxDyn(&shape), p.inputs["values"].clone());
-    let f = make_interp_nd(
-        axes,
-        values.expect("one value a node"),
-        method,
-        GridMode::Extrapolate,
-    );
+    (axes, values.expect("one value a node"), method, points)
+}
+
+/// `scipy.interpolate.interpn(axes, values, points, method, bounds_error=False,
+/// fill_value=None)`.
+fn interpn(p: &Point) -> Outcome {
+    let (axes, values, method, points) = grid(p);
+    let f = make_interp_nd(axes, values, method, GridMode::Extrapolate);
     outcome(f.and_then(|f| f.__call__(&points.view())))
 }
 
 /// The points and the queries of a scattered dataset, one in each row, and the values.
-fn scattered(p: &Point) -> (Array2<f64>, Array1<f64>, Array2<f64>) {
+pub(crate) fn scattered(p: &Point) -> (Array2<f64>, Array1<f64>, Array2<f64>) {
     let [points, queries] = ["points", "queries"].map(|v| table(&p.inputs[v], whole(p, "dim")));
     (points, arr1(&p.inputs["z"]), queries)
 }

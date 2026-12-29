@@ -48,6 +48,15 @@ line: 2003.0 101024.0
 | line, x = 1003 | 2003.0 | 2003 | 2003.0 |
 | line, x = 100003 | 101024.0 | 101003 | 101003.0 |
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-interpolate patch](../fixes/scirs2-interpolate/0001-Fix-splines-Clough-Tocher-RectBivariateSpline-and-ne.patch), held, not submitted (rule 8). Outside the data the end piece is evaluated in the power form y0 + u (a + u (q2 + u q3)), which starts from the difference of the two ordinates; the crate has it already, for its cubic spline. Inside the data nothing changes, not even the last bit.
+On grids the values of one axis are rounded before the next axis continues them, so there the whole calculation runs on the differences from one node when all nodes of the window are between half and twice that node (the differences are exact then). All 26 points of `pchip_extrapolate` (3 failed) and all 47 of `interpn_extrapolate` (1 failed for this reason) pass, worst errors 1.7e-16 and 3.0e-16 ([reports/scirs2-interpolate-fix-0.1.0.md](../reports/scirs2-interpolate-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; `numpy.random.default_rng(13111 + the sum of the letters' codes of the dataset's name)`, true values by the routes of the datasets, tolerance 1e-13): 420 curves, 1 to 1,000 widths outside, up to 1e11 from zero. The release is wrong at 298, the fix at none (worst 1.9e-16). On grids: see finding [231](231-scirs2-interpolate-interp1d-extrapolation.md).
+
+What changes for users: only values outside the data with `PchipExtrapolateMode::Polynomial`; the same time (12 nanoseconds).
+
 ## Notes
 
 - Root cause: `src/interp1d/pchip.rs:220` evaluates the end piece in the Hermite basis form
@@ -72,4 +81,4 @@ line: 2003.0 101024.0
 - On grids (part 110): `make_interp_nd` with `Pchip` gives the same numbers as the first example above, digit for digit. On `interpn_extrapolate` 1 of 47 points fails (`INTERPN_EXTRAPOLATE_PCHIP` in the same file). Scan (Rust `StdRng`, seed 11016, 100 random grids in two
   dimensions, values + 1e4): 23 wrong at 3 widths outside, 98 at 10.
 - Gap-map rows `scipy.interpolate.PchipInterpolator` and `scipy.interpolate.interpn`. The cubic and quadratic kinds of `interp1d` lose digits in the same
-  place for another reason, finding [231](231-scirs2-interpolate-interp1d-extrapolation.md). No patch is written here; nothing was sent to the crate's authors.
+  place for another reason, finding [231](231-scirs2-interpolate-interp1d-extrapolation.md). Nothing was sent to the crate's authors.

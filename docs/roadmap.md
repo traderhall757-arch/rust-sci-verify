@@ -228,7 +228,7 @@ patches are held and unsent (rule 8).
   that findings 249, 092 and 257 had left (324 to 332), in a second, and `cohens_class` and `choi_williams` (332, question 29) in a third: done. The last scirs2-signal part; the whole patch in sum is in `docs/status.md`
 - **153** (done): the mutation check of a pull request runs on up to twelve machines at once instead of one (owner, 2026-12-28: "Yes, add the
   card"), with the same mutants, tests and rule (`docs/guardrails.md`, "Pull requests: how the check is split")
-- **131:** the other scirs2 crates, one pull request each: scirs2-integrate (109, 225, 226, 227, 229, and the new 333) and scirs2-special (148, 154 to 161, 202, 238, 265 to 267, with the rest of 168 in scirs2-core) done; scirs2-interpolate next
+- **131:** the other scirs2 crates, one pull request each: scirs2-integrate (109, 225, 226, 227, 229, and the new 333) and scirs2-special (148, 154 to 161, 202, 238, 265 to 267, with the rest of 168 in scirs2-core) and scirs2-interpolate (111, 130, 231, 232, 235, 243 to 245). Done
 - **132:** anofox-statistics and cdflib
 - **133:** puruspe and special, what is left
 - **134:** the remaining smaller crates (with quad-rs at jumps and kinks, 242)

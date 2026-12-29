@@ -55,6 +55,17 @@ line: [2003.0000259411754, 101019.55444478989]
 Second opinion where SciPy is wrong too: the same curve without the offset, where crate and SciPy agree with mpmath to 11 digits,
 and the exact values of the line.
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-interpolate patch](../fixes/scirs2-interpolate/0001-Fix-splines-Clough-Tocher-RectBivariateSpline-and-ne.patch), held, not submitted (rule 8). Outside the data de Boor's algorithm runs on the differences of the coefficients from the smallest one of its window. The weights add up to one, so nothing else changes, and the common part no longer cancels.
+That alone leaves the rounding error of the coefficients, which are as large as the ordinates. So `make_interp_bspline` and `make_lsq_bspline` also solve for the residuals, y minus the curve formed from differences, and keep what comes out as a second part of each coefficient, used only outside the data (a step of iterative refinement; Higham, Accuracy and Stability of Numerical Algorithms, chapter 12, whose result is not added but kept).
+The splines on grids do the same in each axis. All 8 points of this finding pass, on `interp1d_extrapolate` (3), `lsq_spline_extrapolate` (2), `univariate_spline_extrapolate` (1) and `interpn_extrapolate` (2), worst error 6.1e-16 ([reports/scirs2-interpolate-fix-0.1.0.md](../reports/scirs2-interpolate-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; `numpy.random.default_rng(13111 + the sum of the letters' codes of the dataset's name)`, true values by the routes of the datasets, tolerance 1e-13): 420 cubic and quadratic curves of `interp1d`, the release wrong at 268, the fix at none (worst 4.1e-14); 210 interpolating splines of degree 1 to 5, 92 and none (1.1e-15); 210 least-squares ones, 43 and none (3.6e-15); 160 grids in one to three dimensions, 52 and none (8.6e-16).
+
+What changes for users: only values outside the data, `BSpline::evaluate` in all its forms and what is built on it (`interp1d_scipy_with`, `make_interp_nd`, the multiscale and smoothing splines). An interpolating spline of 100 points takes 13 instead of 9.5 microseconds to make, a point outside 59 instead of 42 nanoseconds.
+Derivatives and integrals use the rounded coefficients as before: values far from zero still cost them digits outside the data (an antiderivative was off by up to 1.5e-10 in 77 of 240 cases, with the release by 5.4e-10 in 99). That is for part 140.
+
 ## Notes
 
 - Root cause: the spline is a sum of B-splines whose coefficients are of the size of y. `de_boor_eval` (`src/bspline_modules/core.rs:947`)
@@ -76,4 +87,4 @@ and the exact values of the line.
 - On grids (part 110): `make_interp_nd` loses digits in the same way. The curve above at 9.015 with y + 1e8 gives 100000000.23577332 with `Cubic` (true 100000000.23576778739) and 100000050.35746908 with `Quintic` (true 100000050.35745906946); mpmath by `_mp_interpn`, tested against
   cardinal splines from truncated powers. On `interpn_extrapolate` 2 of 47 points fail (`INTERPN_EXTRAPOLATE` in the same file); SciPy's `interpn`, whose iterative solver stops at 1e-6, is far worse there. Scan (Rust `StdRng`, seed 11016, 100 random grids in two dimensions): with
   values + 1e4 the cubic is wrong for 67 at 3 widths outside and for all at 10; the quintic for 39 at 1 width and 95 at 3; both linear methods never. Inside the grid all 53 points of `interpn` pass.
-- Gap-map rows `scipy.interpolate.interp1d`, `scipy.interpolate.interpn`, `scipy.interpolate.LSQUnivariateSpline` and `scipy.interpolate.make_interp_spline`. No patch is written here; nothing was sent to the crate's authors.
+- Gap-map rows `scipy.interpolate.interp1d`, `scipy.interpolate.interpn`, `scipy.interpolate.LSQUnivariateSpline` and `scipy.interpolate.make_interp_spline`. Nothing was sent to the crate's authors.

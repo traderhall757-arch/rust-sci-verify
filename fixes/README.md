@@ -18,7 +18,7 @@ for character, and runs the patched crate's own test suite. The versions of its
 dependencies come from the release's `Cargo.lock`; sci-rs and butterworth ship none, so
 `fixes/sci-rs/Cargo.lock` and `fixes/butterworth/Cargo.lock` hold them (for this check only, not part of
 the patch). `fixes/welch-sde/Cargo.lock` is the release's without the chart crate complot, which does not build in CI
-and which no unit test uses. Of the suites of scirs2-signal, scirs2-stats, scirs2-integrate, scirs2-special, scirs2-core, find_peaks, windowfunctions, butterworth and
+and which no unit test uses. Of the suites of scirs2-signal, scirs2-stats, scirs2-integrate, scirs2-special, scirs2-core, scirs2-interpolate, find_peaks, windowfunctions, butterworth and
 welch-sde the check runs the unit tests (`test_targets`); see the notes for the rest. All suites run with fixed seeds for
 their random numbers ([docs/guardrails.md](../docs/guardrails.md), "Random numbers in the upstream tests").
 
@@ -45,6 +45,7 @@ still the newest one on crates.io, so no patch belongs to an old release.
 | [scirs2-integrate/0001-Fix-quad-quad_vec-tanhsinh-cubature-nquad-trapezoid-.patch](scirs2-integrate/0001-Fix-quad-quad_vec-tanhsinh-cubature-nquad-trapezoid-.patch) | [225](../findings/225-scirs2-integrate-quad.md) (`quad`), [226](../findings/226-scirs2-integrate-quad-vec.md) (`quad_vec`), [227](../findings/227-scirs2-integrate-tanhsinh.md) and [333](../findings/333-scirs2-integrate-tanhsinh-line.md) (`tanhsinh`, and `nsum` through it), [109](../findings/109-scirs2-integrate-nquad.md) (`cubature`, `nquad`), [229](../findings/229-scirs2-integrate-trapezoid-simpson-summation.md) (`trapezoid`, `simpson`) | scirs2-integrate 0.6.6 (crates.io source) | Milestone 14, part 131. Clears all 172 points of these findings (7, 46, 29, 29, 46 and 15). 108 and 110, the ODE solvers, are for part 136. Held: nothing is submitted until the project is finished and tested |
 | [scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch](scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch) | [154](../findings/154-scirs2-special-hyp2f1.md) (`hyp2f1`), [266](../findings/266-scirs2-special-faddeeva_complex.md) (`faddeeva_complex`, and `voigt_profile` through it), [148](../findings/148-scirs2-special-fresnel.md) (`fresnel`, `fresnels`, `fresnelc`), [265](../findings/265-scirs2-special-lambert_w.md) (`lambert_w`, `lambert_w_real`), [158](../findings/158-scirs2-special-k0.md) (`k0`), [267](../findings/267-scirs2-special-loggamma_complex.md) (`loggamma_complex`), [161](../findings/161-scirs2-special-beta-overflow.md) (`beta`, `betaln`), [155](../findings/155-scirs2-special-expit.md) (`expit`), [156](../findings/156-scirs2-special-logit.md) (`logit`), [157](../findings/157-scirs2-special-inv-boxcox.md) (`inv_boxcox`), [238](../findings/238-scirs2-special-boxcox.md) (`boxcox`), [159](../findings/159-scirs2-special-logsumexp.md) (`logsumexp`), [160](../findings/160-scirs2-special-ellipk.md) (`ellipk`) | scirs2-special 0.6.6 (crates.io source) | Milestone 14, part 131. Clears all 6,362 points of these findings. Held: nothing is submitted until the project is finished and tested |
 | [scirs2-core/0001-Fix-the-gamma-quantiles-of-subnormal-probabilities-a.patch](scirs2-core/0001-Fix-the-gamma-quantiles-of-subnormal-probabilities-a.patch) | [202](../findings/202-scirs2-special-gammainccinv-subnormal.md) (`gammainccinv`, `gammaincinv`, `chi2_isf`, `chi2_ppf`, and scirs2-special's functions of these names), [168](../findings/168-scirs2-stats-gamma-pdf-subnormal.md) (a panic in `gammainc`, `gammaincc`, `chi2_cdf`, `chi2_sf` and `standard_density`) | scirs2-core 0.6.6 (crates.io source) | Milestone 14, part 131. Clears the 27 points of 202 in scirs2-special, and the rest of 168. Held: nothing is submitted until the project is finished and tested |
+| [scirs2-interpolate/0001-Fix-splines-Clough-Tocher-RectBivariateSpline-and-ne.patch](scirs2-interpolate/0001-Fix-splines-Clough-Tocher-RectBivariateSpline-and-ne.patch) | [231](../findings/231-scirs2-interpolate-interp1d-extrapolation.md) (B-splines, `interp1d_scipy_with` and `make_interp_nd` outside the data), [111](../findings/111-scirs2-interpolate-pchip-extrapolation.md) (`PchipInterpolator` and `make_interp_nd` outside the data), [232](../findings/232-scirs2-interpolate-lsq-weights.md) (`make_lsq_bspline`), [130](../findings/130-scirs2-interpolate-clough-tocher-offset.md) and [235](../findings/235-scirs2-interpolate-clough-tocher-size.md) (Clough-Tocher), [243](../findings/243-scirs2-interpolate-rect-spline-huge-values.md) and [244](../findings/244-scirs2-interpolate-rect-spline-derivatives.md) (`RectBivariateSpline`), [245](../findings/245-scirs2-interpolate-nearest-huge-distances.md) (`make_nearest_neighbor_interpolator`, `griddata`) | scirs2-interpolate 0.6.6 (crates.io source) | Milestone 14, part 131. Clears all 57 points of these findings. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -337,6 +338,18 @@ still the newest one on crates.io, so no patch belongs to an old release.
 - **Not changed, and wrong:** `ellipe` (0.7% off at m = 0.3), `boxcox1p` and `inv_boxcox1p` (the loss of `boxcox` and `inv_boxcox`), `ellipkm1` (infinite below 1.1e-16), `k1`, `k1_prime` and `kv` of whole order from 1 on (up to 1.7e-7 off below 8), `wright_omega`, `wright_omega_real`,
   `mod_fresnel_plus` and `mod_fresnelminus` (few or no right digits), `erfc_complex` and `erfcx_complex` (5 digits at |z| = 4), and `logsumexp` of nothing but NaN (minus infinity).
 
+## Notes for submission (scirs2-interpolate)
+
+- The patch is against the crates.io source, not a git clone: `git am` needs `--directory=scirs2-interpolate`, because the upstream
+  repository holds many crates. The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as for puruspe.
+- The release's unit tests pass (1,271 with 10 new ones, and one that it ignores), and so do its 69 files of integration tests. One unit test changed: it compared `BSpline::evaluate` bit by bit with
+  de Boor's algorithm on the coefficients themselves, outside the data too, where the fix computes in another way; it does so inside the data now.
+- What users notice: outside the data, curves and grids with values far from zero keep their digits. Inside the data every number of the splines and of PCHIP is the same as before, but for least-squares fits with uneven weights.
+  Clough-Tocher surfaces move in the last digit, and so do the values of a `RectBivariateSpline` whose data are far from zero. No signature changes; a `BSpline` holds one more array when it was fitted with `ExtrapolateMode::Extrapolate`.
+  **Speed,** release and patch: an interpolating spline of 100 points 9.5 and 13 microseconds, a least-squares one 13 and 20, with uneven weights 13 and 82; a point outside a spline 42 and 59 nanoseconds, outside a cubic grid 210 and 270; a Clough-Tocher surface of 200 points
+  0.84 and 0.88 milliseconds; a `RectBivariateSpline` of 30 by 30 values 41 and 47 microseconds, its derivative at one point 1.5 and 3.0; the nearest of 200 points 113 and 121 nanoseconds. The rest is the same.
+- **Not changed:** derivatives and integrals of splines through values far from zero lose digits outside the data as before; `tol` of Clough-Tocher is an absolute number, as in SciPy, so that values much smaller than 1 need a smaller one.
+
 ## Draft pull request text (puruspe)
 
 For the owner to post if approved; the commit message in the patch carries
@@ -627,6 +640,20 @@ For the owner to post if approved; the commit message in the patch carries the t
 > subnormal and have few digits. The logarithm is formed from ln z and ln a where the quotient is 0, and for probabilities below 1e-290 two steps of Newton's method with the logarithm of the tail follow. 1,351,005 other results are the same to the last bit. No signature changes.
 
 > AI disclosure: the analysis and the patches were written by Claude (an AI
+> model by Anthropic) for the rust-sci-verify project, which checks Rust
+> numerical crates against mpmath; submitted by me on the project's behalf.
+
+## Draft pull request text (scirs2-interpolate)
+
+> **scirs2-interpolate: keep the digits of splines, PCHIP, Clough-Tocher and RectBivariateSpline far from zero, and of nearest points at any size**
+>
+> Compared with mpmath, 0.6.6 loses digits in places where the data allow every one. Outside the data, curves and grids with values far from zero cancel (`PchipInterpolator` through 1000, 1001, 1002, 1003 at 0, 1, 2, 3 gives 101024 at 100003, not 101003). The derivatives of a `RectBivariateSpline` through values near 1e8
+> have 7 digits left, a Clough-Tocher surface over points 1e8 widths from the origin 9, and `make_lsq_bspline` loses some with weights that differ by a factor of 1,000. Clough-Tocher is wrong by up to 13% where distances are near 1e103 or 1e-106, `RectBivariateSpline` refuses values above 1e168, and nearest points are wrong for distances beyond 1e154 or below 1e-162.
+>
+> The fixes compute on differences: from the smallest coefficient, one corner of the triangle or one of the values. What rounding left out of the coefficients of a spline is found from the residuals and used outside the data; uneven weights are fitted with twice the working precision; sums of squares and cubes are formed in units of their size.
+> On 3,190 random cases 0.6.6 is wrong at 1,288, the patch at 3 (values of 1e-6 with Clough-Tocher's absolute `tol`). Inside the data the numbers of the splines and of PCHIP stay the same to the last bit. No signature changes. Making a spline takes 1.4 times as long, a fit with uneven weights 6 times.
+
+> AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust
 > numerical crates against mpmath; submitted by me on the project's behalf.
 

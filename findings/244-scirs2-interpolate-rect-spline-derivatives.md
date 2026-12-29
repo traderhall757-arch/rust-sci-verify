@@ -44,6 +44,14 @@ Output:
 
 Second opinion where SciPy is wrong too: the slope of a plane is known, and the first row.
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-interpolate patch](../fixes/scirs2-interpolate/0001-Fix-splines-Clough-Tocher-RectBivariateSpline-and-ne.patch), held, not submitted (rule 8). The fit is linear in z and reproduces constants. When all values are between half and twice the first one, the spline is fitted to the differences from it, which are exact, and the derivatives come from those coefficients; the constant is added to the coefficients that the spline shows. All 64 points of `rect_bivariate_spline` pass (4 failed for this reason) ([reports/scirs2-interpolate-fix-0.1.0.md](../reports/scirs2-interpolate-fix-0.1.0.md)).
+
+Off the grid: with the scan of finding [243](243-scirs2-interpolate-rect-spline-huge-values.md), a third of whose grids had values up to 1e12 from zero.
+
+What changes for users: with values far from zero the derivatives get their digits and the values change in the last one (up to 5.6e-15 with smoothing or without, against the release's); otherwise every number is the same. A grid of 30 by 30 takes 47 instead of 41 microseconds, a derivative at one point 3.0 instead of 1.5, because the coefficients are copied. `SmoothBivariateSpline` and `LSQBivariateSpline` are not changed.
+
 ## Notes
 
 - Root cause: the coefficients of the spline are of the size of z, each with a rounding error of about 1e-16 z from solving the equations. A derivative is made of differences of neighbouring coefficients, in which the offset cancels and the
@@ -53,4 +61,4 @@ Second opinion where SciPy is wrong too: the slope of a plane is known, and the 
 - Off-grid (scratch scans, not committed, rule 6; Rust `StdRng`, seeds 11010 to 11013, 200 random grids for each offset): the value is never wrong; first and second derivatives are wrong for 0 to 2 grids at + 1e2 and for all 200 from + 1e4 on, by up to 1.2e-11 of the
   scale there and 1.7e-7 at + 1e8.
 - **Work-around:** subtract one of the values, such as z[(0, 0)], from all z first. Derivatives need no correction afterwards.
-- Gap-map row `scipy.interpolate.RectBivariateSpline`. No patch is written here; nothing was sent to the crate's authors.
+- Gap-map row `scipy.interpolate.RectBivariateSpline`. Nothing was sent to the crate's authors.
