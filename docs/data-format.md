@@ -96,8 +96,8 @@ Every **following line** is one point:
   floats, and a `Spec` with several `outputs` returns a tuple from its mpmath
   and SciPy functions. One tolerance covers all outputs.
   A vector input may be empty (`ddy` of `bpoly_hermite` where no second derivatives are given).
-- **A function as an input** (`quad`, `quad_inf`, `dblquad`, `trapezoid_function`,
-  `simpson_function`): a code `kind` for
+- **A function as an input** (`quad`, `quad_inf`, `quad_log`, `dblquad`, `trapezoid_function`,
+  `simpson_function`; `quad_line` has one formula of its own, with p and q): a code `kind` for
   its formula and two parameters `p` and `q`, listed in the header's
   description. The formulas are in `crates/integrands` for the check crates and
   in `_integrand_1d` and `_integrand_2d` of `functions.py` for SciPy; the

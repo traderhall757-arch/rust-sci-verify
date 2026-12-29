@@ -1,0 +1,3107 @@
+From d068af7b375c13da25df71c71872cd91a65e0dfa Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 23:53:52 +0000
+Subject: [PATCH] Fix quad, quad_vec, tanhsinh, cubature, nquad, trapezoid and
+ simpson
+
+Several integrals come out wrong, some with `converged = true`:
+
+- `quad` judges a part of the range by Simpson's rule on 10 and on 20 equal steps, which agree for a function
+  with 20 periods: sin^2(20 pi x) on [0, 1] is 6e-30, not 0.5. It fails for functions that are infinite at an end,
+  such as x^-0.5 on [0, 1], and a large `max_evals` overflows its stack there.
+- `quad_vec` splits the subinterval with the smallest error next, so that it does not converge.
+- `cubature` and `nquad` apply one 7-point rule in each dimension and report `converged = true` always. The integral
+  of e^(-(x^2 + y^2)) over [-5, 5]^2 comes out 47% too large.
+- `tanhsinh` leaves out a strip of 5e-11 of the range at each end, so x^-0.5 on [0, 1] is 1.99999.
+  It returns the integral of the whole line for every range from infinity down (and with a plus sign), sqrt(pi) for every
+  function that equals e^(-x^2) at -2, -1, 0, 1 and 2, and nonsense for logarithms on the whole line.
+- `trapezoid` and `simpson` lose digits in long runs of nearly equal values, and overflow when the sum does, though
+  the integral does not.
+
+What changes:
+
+- `quad`, `quad_vec` and `cubature` share the new private module `panels`: Gauss-Kronrod rules on the panels of the range,
+  of which the one with the largest error is split next. One more sample next to each end shows what lies beyond
+  the outermost node. Next to a pole the panels shrink faster than by halves.
+- `cubature` nests these integrals. The error covers all dimensions, `max_evals` is a limit, and `converged` tells whether the
+  tolerances are met.
+- `tanhsinh` has nodes up to 1e-304 of the length from each end and a change of variable for each infinite range, and splits
+  the range where finer steps do not help. NaN limits are an error.
+- `quad` returns an error for infinite limits (it returned NaN with `converged = true`).
+- `QuadRule::Trapezoid` of `quad_vec` reports the difference between its steps and every other one as its error.
+- `trapezoid` and `simpson` carry the rounding errors of their sums along.
+
+No signature changes. `test_infinite_integral` in `src/tanhsinh.rs`, which tested a private function that is gone, calls `tanhsinh`.
+
+On 3,630 random integrals with an accuracy of 1e-10 all functions are right but for 3 results of `tanhsinh` (a kink, and two bell curves
+on the whole line that lie between the first nodes).
+
+Cost: e^x on [0, 1] takes `quad` 0.5 times as long, `quad_vec` 0.7 times, `tanhsinh` 1.4 times; sqrt(x) 2.9, 0.1 and 1.2 times.
+`nquad` takes 529 evaluations or more in two dimensions, not 49, which is 19 times as long for e^(xy).
+---
+ src/cubature.rs | 574 ++++++++++----------------------
+ src/lib.rs      |   1 +
+ src/panels.rs   | 537 ++++++++++++++++++++++++++++++
+ src/quad.rs     | 243 ++++++++------
+ src/quad_vec.rs | 509 ++++++----------------------
+ src/tanhsinh.rs | 870 +++++++++++++++++++-----------------------------
+ 6 files changed, 1300 insertions(+), 1434 deletions(-)
+ create mode 100644 src/panels.rs
+
+diff --git a/src/cubature.rs b/src/cubature.rs
+index a74ffa9..deda571 100644
+--- a/src/cubature.rs
++++ b/src/cubature.rs
+@@ -1,12 +1,15 @@
+ //! Adaptive multidimensional integration using cubature methods
+ //!
+ //! This module provides implementations of adaptive multidimensional integration,
+-//! similar to SciPy's `nquad` function. It uses recursive application of 1D quadrature
+-//! rules for dimensions greater than 1, with global and local error estimation.
++//! similar to SciPy's `nquad` function. It uses recursive application of adaptive 1D
++//! quadrature for dimensions greater than 1. The error of the inner integrals is carried
++//! along, so that the error of the result covers every dimension.
+ 
+ use crate::error::{IntegrateError, IntegrateResult};
++use crate::panels::{self, Panel, Rule, G7, GK15, GK21};
+ use crate::IntegrateFloat;
+ use scirs2_core::ndarray::Array1;
++use std::cell::{Cell, RefCell};
+ use std::f64::consts::PI;
+ use std::fmt::Debug;
+ 
+@@ -23,7 +26,8 @@ pub struct CubatureOptions<F: IntegrateFloat> {
+     pub abs_tol: F,
+     /// Relative error tolerance
+     pub rel_tol: F,
+-    /// Maximum number of function evaluations
++    /// Maximum number of function evaluations. One application of the smallest rule, with 7
++    /// points per dimension (14 on the whole line), is made even if it takes more.
+     pub max_evals: usize,
+     /// Maximum recursive subdivisions per dimension
+     pub max_recursion_depth: usize,
+@@ -70,76 +74,62 @@ pub enum Bound<F: IntegrateFloat> {
+     PosInf,
+ }
+ 
+-impl<F: IntegrateFloat> Bound<F> {
+-    /// Check if bound is infinite
+-    fn is_infinite(&self) -> bool {
+-        matches!(self, Bound::NegInf | Bound::PosInf)
+-    }
++/// The range of integration in one dimension, in the variable t for an infinite one: x is
++/// `a + (1 - t) / t`, `b - (1 - t) / t`, or on the whole line `(1 - |t|) / t`, so that infinity is
++/// at t = 0, where floating-point numbers are dense.
++#[derive(Debug, Clone, Copy)]
++enum Axis<F> {
++    Finite(F, F),
++    From(F),
++    UpTo(F),
++    Line,
+ }
+ 
+-/// Function to handle the transformation of infinite bounds
+-#[allow(dead_code)]
+-fn transform_for_infinite_bounds<F: IntegrateFloat>(x: F, a: &Bound<F>, b: &Bound<F>) -> (F, F) {
+-    match (a, b) {
+-        // Finite bounds - no transformation needed
+-        (Bound::Finite(_), Bound::Finite(_)) => (x, F::one()),
+-
+-        // Semi-infinite interval [a, ∞)
+-        (Bound::Finite(a_val), Bound::PosInf) => {
+-            // Use the transformation t = a_val + tan(x)
+-            // This maps [0, π/2) → [a_val, ∞)
+-            // x is in [0, π/2), scale to this range
+-            let half_pi =
+-                F::from_f64(std::f64::consts::FRAC_PI_2).expect("Failed to convert to float");
+-            let scaled_x = half_pi * x; // Scale x to [0, π/2)
+-            let tan_x = scaled_x.tan();
+-            let mapped_val = *a_val + tan_x;
+-
+-            // The weight factor is sec²(x) * π/2
+-            let sec_squared = F::one() + tan_x * tan_x;
+-            let weight = sec_squared * half_pi;
+-
+-            (mapped_val, weight)
+-        }
++impl<F: IntegrateFloat> Axis<F> {
++    fn new(lower: Bound<F>, upper: Bound<F>) -> IntegrateResult<Self> {
++        let message = match (lower, upper) {
++            (Bound::PosInf, _) => "Lower bound cannot be positive infinity",
++            (_, Bound::NegInf) => "Upper bound cannot be negative infinity",
++            (Bound::Finite(a), Bound::Finite(b)) if a >= b => {
++                "Upper bound must be greater than lower bound"
++            }
++            (Bound::Finite(a), Bound::Finite(b)) => return Ok(Axis::Finite(a, b)),
++            (Bound::Finite(a), Bound::PosInf) => return Ok(Axis::From(a)),
++            (Bound::NegInf, Bound::Finite(b)) => return Ok(Axis::UpTo(b)),
++            (Bound::NegInf, Bound::PosInf) => return Ok(Axis::Line),
++        };
++        Err(IntegrateError::ValueError(message.to_string()))
++    }
+ 
+-        // Semi-infinite interval (-∞, b]
+-        (Bound::NegInf, Bound::Finite(b_val)) => {
+-            // Use the transformation t = b_val - tan(x)
+-            // This maps [0, π/2) → (-∞, b_val]
+-            let half_pi =
+-                F::from_f64(std::f64::consts::FRAC_PI_2).expect("Failed to convert to float");
+-            let scaled_x = half_pi * x; // Scale x to [0, π/2)
+-            let tan_x = scaled_x.tan();
+-            let mapped_val = *b_val - tan_x;
+-
+-            // The weight factor is sec²(x) * π/2
+-            let sec_squared = F::one() + tan_x * tan_x;
+-            let weight = sec_squared * half_pi;
+-
+-            (mapped_val, weight)
++    /// The panels to begin with, in t for an infinite range
++    fn panels(self) -> Vec<Panel<F>> {
++        match self {
++            Axis::Finite(a, b) => vec![Panel::new(a, b)],
++            Axis::From(_) | Axis::UpTo(_) => vec![Panel::new(F::zero(), F::one())],
++            Axis::Line => vec![
++                Panel::new(-F::one(), F::zero()),
++                Panel::new(F::zero(), F::one()),
++            ],
+         }
++    }
+ 
+-        // Fully infinite interval (-∞, ∞)
+-        (Bound::NegInf, Bound::PosInf) => {
+-            // Use the transformation t = tan(π*(x-0.5))
+-            // This maps [0, 1] → (-∞, ∞)
+-            let pi = F::from_f64(std::f64::consts::PI).expect("Failed to convert to float");
+-            let half = const_f64::<F>(0.5);
+-            let scaled_x = (x - half) * pi;
+-            let mapped_val = scaled_x.tan();
+-
+-            // The weight factor is π * sec²(π*(x-0.5))
+-            let sec_squared = F::one() + mapped_val * mapped_val;
+-            let weight = pi * sec_squared;
+-
+-            (mapped_val, weight)
++    /// Their length together
++    fn length(self) -> F {
++        match self {
++            Axis::Finite(a, b) => b - a,
++            Axis::From(_) | Axis::UpTo(_) => F::one(),
++            Axis::Line => panels::real(2.0),
+         }
++    }
+ 
+-        // Invalid or unsupported interval types
+-        (Bound::Finite(_), Bound::NegInf) | (Bound::NegInf, Bound::NegInf) | (Bound::PosInf, _) => {
+-            // These cases represent invalid integration ranges
+-            // Return zero values to ensure the integral is zero
+-            (F::zero(), F::zero())
++    /// The point x at t and dx/dt
++    fn at(self, t: F) -> (F, F) {
++        let one = F::one();
++        match self {
++            Axis::Finite(..) => (t, one),
++            Axis::From(a) => (a + (one - t) / t, one / (t * t)),
++            Axis::UpTo(b) => (b - (one - t) / t, one / (t * t)),
++            Axis::Line => ((one - t.abs()) / t, one / (t * t)),
+         }
+     }
+ }
+@@ -194,353 +184,108 @@ where
+         ));
+     }
+ 
+-    // Validate bounds: check for invalid integration ranges
+-    for (lower, upper) in bounds {
+-        match (lower, upper) {
+-            (Bound::PosInf, _) => {
+-                return Err(IntegrateError::ValueError(
+-                    "Lower bound cannot be positive infinity".to_string(),
+-                ));
+-            }
+-            (Bound::Finite(a), Bound::Finite(b)) if *a >= *b => {
+-                return Err(IntegrateError::ValueError(
+-                    "Upper bound must be greater than lower bound".to_string(),
+-                ));
+-            }
+-            (_, Bound::NegInf) => {
+-                return Err(IntegrateError::ValueError(
+-                    "Upper bound cannot be negative infinity".to_string(),
+-                ));
+-            }
+-            _ => {}
+-        }
++    let mut axes = Vec::with_capacity(ndim);
++    for &(lower, upper) in bounds {
++        axes.push(Axis::new(lower, upper)?);
+     }
+ 
+-    // Initialize point array for function evaluation
+-    let mut point = Array1::zeros(ndim);
+-    // Track function evaluations
+-    let mut n_evals = 0;
+-
+-    // Create standard mapped bounds for dimensions that aren't infinite
+-    let mut mapped_bounds = Vec::with_capacity(ndim);
+-    for (lower, upper) in bounds {
+-        // For finite bounds, use the actual values
+-        // For infinite bounds, use [0,1] as our working range for the transformation
+-        let mapped_lower = match lower {
+-            Bound::Finite(v) => *v,
+-            Bound::NegInf => F::zero(),
+-            _ => unreachable!(), // We already validated bounds
+-        };
+-
+-        let mapped_upper = match upper {
+-            Bound::Finite(v) => *v,
+-            Bound::PosInf => F::one(),
+-            _ => unreachable!(), // We already validated bounds
+-        };
+-
+-        mapped_bounds.push((mapped_lower, mapped_upper));
+-    }
++    // The largest rule for which `max_evals` is enough, with some more for the splits of the first
++    let rule = if once(GK21, &axes) <= opts.max_evals / 4 {
++        GK21
++    } else if once(GK15, &axes) <= opts.max_evals {
++        GK15
++    } else {
++        G7
++    };
+ 
+-    // Apply recursive cubature algorithm
+-    let result = adaptive_cubature_impl(
+-        &f,
+-        &mapped_bounds,
+-        &mut point,
+-        0, // Start with dimension 0
+-        bounds,
+-        &mut n_evals,
+-        &opts,
+-    )?;
++    let nested = Nested {
++        f: &f,
++        axes: &axes,
++        rule,
++        max_depth: opts.max_recursion_depth,
++        log: opts.log,
++        point: RefCell::new(Array1::zeros(ndim)),
++        n_evals: Cell::new(0),
++    };
++    let (value, abs_error) = nested.integrate(0, opts.abs_tol, opts.rel_tol, opts.max_evals);
+ 
+     Ok(CubatureResult {
+-        value: result.0,
+-        abs_error: result.1,
+-        n_evals,
+-        converged: result.2,
++        value,
++        abs_error,
++        n_evals: nested.n_evals.get(),
++        converged: abs_error <= opts.abs_tol + opts.rel_tol * value.abs(),
+     })
+ }
+ 
+-/// Internal recursive implementation of cubature algorithm
+-#[allow(clippy::too_many_arguments)]
+-#[allow(dead_code)]
+-fn adaptive_cubature_impl<F, Func>(
+-    f: &Func,
+-    mapped_bounds: &[(F, F)],
+-    point: &mut Array1<F>,
+-    dim: usize,
+-    original_bounds: &[(Bound<F>, Bound<F>)],
+-    n_evals: &mut usize,
+-    options: &CubatureOptions<F>,
+-) -> IntegrateResult<(F, F, bool)>
+-// (value, error, converged)
+-where
+-    F: IntegrateFloat,
+-    Func: Fn(&Array1<F>) -> F,
+-{
+-    let ndim = mapped_bounds.len();
+-
+-    // Base case: If we're evaluating a single point, just evaluate the function
+-    if dim == ndim {
+-        let val = f(point);
+-        *n_evals += 1;
+-
+-        // Handle log-space integration if requested
+-        let result = if options.log { val.exp() } else { val };
+-
+-        // Use a small error estimate based on machine precision
+-        // For well-behaved functions, use a smaller error multiplier
+-        let error = result.abs() * F::epsilon() * const_f64::<F>(1.0);
+-
+-        return Ok((result, error, true));
+-    }
+-
+-    // Check if we're dealing with infinite _bounds for this dimension
+-    let (a_bound, b_bound) = &original_bounds[dim];
+-    let has_infinite_bound = a_bound.is_infinite() || b_bound.is_infinite();
+-
+-    // Choose appropriate quadrature rule based on infinite _bounds
+-    if has_infinite_bound {
+-        // For infinite bounds, use a transformation and higher number of points
+-        integrate_with_infinite_bounds(
+-            f,
+-            mapped_bounds,
+-            point,
+-            dim,
+-            original_bounds,
+-            n_evals,
+-            options,
+-        )
+-    } else {
+-        // For finite bounds, use standard Gauss-Kronrod quadrature
+-        integrate_with_finite_bounds(
+-            f,
+-            mapped_bounds,
+-            point,
+-            dim,
+-            original_bounds,
+-            n_evals,
+-            options,
+-        )
+-    }
++/// The evaluations for one application of a rule in every dimension
++fn once<F: IntegrateFloat>(rule: &Rule, axes: &[Axis<F>]) -> usize {
++    axes.iter().fold(1, |product: usize, axis| {
++        product.saturating_mul(axis.panels().len() * panels::samples(rule))
++    })
+ }
+ 
+-/// Helper function for integrating with finite bounds
+-#[allow(dead_code)]
+-fn integrate_with_finite_bounds<F, Func>(
+-    f: &Func,
+-    mapped_bounds: &[(F, F)],
+-    point: &mut Array1<F>,
+-    dim: usize,
+-    original_bounds: &[(Bound<F>, Bound<F>)],
+-    n_evals: &mut usize,
+-    options: &CubatureOptions<F>,
+-) -> IntegrateResult<(F, F, bool)>
+-where
+-    F: IntegrateFloat,
+-    Func: Fn(&Array1<F>) -> F,
+-{
+-    // Get the current dimension's _bounds
+-    let (a, b) = mapped_bounds[dim];
+-
+-    // Set up 7-point Gauss-Kronrod quadrature for better accuracy
+-    let points = [
+-        const_f64::<F>(-0.9491079123427585),
+-        const_f64::<F>(-0.7415311855993944),
+-        const_f64::<F>(-0.4058451513773972),
+-        F::zero(),
+-        const_f64::<F>(0.4058451513773972),
+-        const_f64::<F>(0.7415311855993944),
+-        const_f64::<F>(0.9491079123427585),
+-    ];
+-
+-    let weights = [
+-        const_f64::<F>(0.1294849661688697),
+-        const_f64::<F>(0.2797053914892766),
+-        const_f64::<F>(0.3818300505051189),
+-        const_f64::<F>(0.4179591836734694),
+-        const_f64::<F>(0.3818300505051189),
+-        const_f64::<F>(0.2797053914892766),
+-        const_f64::<F>(0.1294849661688697),
+-    ];
+-
+-    // Scale the points to the integration interval [a, b]
+-    let mid = (a + b) / const_f64::<F>(2.0);
+-    let scale = (b - a) / const_f64::<F>(2.0);
+-
+-    let mut result = F::zero();
+-    let mut error_est = F::zero();
+-    let mut all_converged = true;
+-
+-    // Use a separate array for evaluating in parallel (for future enhancement)
+-    let mut gauss_rule_result = F::zero();
+-
+-    // Evaluate at each point
+-    for i in 0..7 {
+-        // Transform the point to the integration interval
+-        let x = mid + scale * points[i];
+-
+-        // Set the current dimension's value
+-        point[dim] = x;
+-
+-        // Recursively integrate the next dimension
+-        let sub_result = adaptive_cubature_impl(
+-            f,
+-            mapped_bounds,
+-            point,
+-            dim + 1,
+-            original_bounds,
+-            n_evals,
+-            options,
+-        )?;
+-
+-        // Add this point's contribution to the integral
+-        let val = sub_result.0 * weights[i];
+-        result += val;
+-
+-        // Accumulate for Gauss rule (crude error estimate)
+-        if i % 2 == 0 {
+-            gauss_rule_result += val;
+-        }
+-
+-        // Add to error estimate - scale it properly
+-        error_est += sub_result.1 * weights[i];
+-
+-        // Track convergence across all sub-integrations
+-        all_converged = all_converged && sub_result.2;
+-    }
+-
+-    // Scale the result
+-    result *= scale;
+-
+-    // Calculate error estimate based on the difference between rules
+-    // Scale the accumulated error by the interval width
+-    error_est *= scale;
+-
+-    // Check convergence - require both error tolerance AND all sub-integrations to converge
+-    let tol = options.abs_tol + options.rel_tol * result.abs();
+-    let converged = error_est <= tol && all_converged;
+-
+-    Ok((result, error_est, converged))
++/// An integral over several dimensions as nested integrals over one
++struct Nested<'a, F, Func> {
++    f: &'a Func,
++    axes: &'a [Axis<F>],
++    rule: &'a Rule,
++    max_depth: usize,
++    log: bool,
++    point: RefCell<Array1<F>>,
++    n_evals: Cell<usize>,
+ }
+ 
+-/// Helper function for integrating with infinite bounds
+-#[allow(dead_code)]
+-fn integrate_with_infinite_bounds<F, Func>(
+-    f: &Func,
+-    mapped_bounds: &[(F, F)],
+-    point: &mut Array1<F>,
+-    dim: usize,
+-    original_bounds: &[(Bound<F>, Bound<F>)],
+-    n_evals: &mut usize,
+-    options: &CubatureOptions<F>,
+-) -> IntegrateResult<(F, F, bool)>
++impl<F, Func> Nested<'_, F, Func>
+ where
+     F: IntegrateFloat,
+     Func: Fn(&Array1<F>) -> F,
+ {
+-    // For infinite bounds, use Gauss-Legendre quadrature on the transformed interval
+-    let (a_bound, b_bound) = &original_bounds[dim];
+-
+-    // Use 20-point Gauss-Legendre quadrature for better accuracy
+-    let nodes = [
+-        const_f64::<F>(-0.9931285991850949),
+-        const_f64::<F>(-0.9639719272779138),
+-        F::from_f64(-0.912_234_428_251_326).expect("Failed to convert to float"),
+-        const_f64::<F>(-0.8391169718222188),
+-        const_f64::<F>(-0.7463319064601508),
+-        F::from_f64(-0.636_053_680_726_515).expect("Failed to convert to float"),
+-        const_f64::<F>(-0.5108670019508271),
+-        const_f64::<F>(-0.3737060887154195),
+-        const_f64::<F>(-0.2277858511416451),
+-        const_f64::<F>(-0.0765265211334973),
+-        const_f64::<F>(0.0765265211334973),
+-        const_f64::<F>(0.2277858511416451),
+-        const_f64::<F>(0.3737060887154195),
+-        const_f64::<F>(0.5108670019508271),
+-        F::from_f64(0.636_053_680_726_515).expect("Failed to convert to float"),
+-        const_f64::<F>(0.7463319064601508),
+-        const_f64::<F>(0.8391169718222188),
+-        F::from_f64(0.912_234_428_251_326).expect("Failed to convert to float"),
+-        const_f64::<F>(0.9639719272779138),
+-        const_f64::<F>(0.9931285991850949),
+-    ];
+-
+-    let weights = [
+-        const_f64::<F>(0.0176140071391521),
+-        const_f64::<F>(0.0406014298003869),
+-        const_f64::<F>(0.0626720483341091),
+-        const_f64::<F>(0.0832767415767048),
+-        const_f64::<F>(0.1019301198172404),
+-        const_f64::<F>(0.1181945319615184),
+-        const_f64::<F>(0.1316886384491766),
+-        F::from_f64(0.142_096_109_318_382).expect("Failed to convert to float"),
+-        const_f64::<F>(0.1491729864726037),
+-        const_f64::<F>(0.1527533871307258),
+-        const_f64::<F>(0.1527533871307258),
+-        const_f64::<F>(0.1491729864726037),
+-        F::from_f64(0.142_096_109_318_382).expect("Failed to convert to float"),
+-        const_f64::<F>(0.1316886384491766),
+-        const_f64::<F>(0.1181945319615184),
+-        const_f64::<F>(0.1019301198172404),
+-        const_f64::<F>(0.0832767415767048),
+-        const_f64::<F>(0.0626720483341091),
+-        const_f64::<F>(0.0406014298003869),
+-        const_f64::<F>(0.0176140071391521),
+-    ];
+-
+-    let mut result = F::zero();
+-    let mut error_est = F::zero();
+-    let mut all_converged = true;
+-
+-    // Map nodes from [-1,1] to [0,1] for our transformation
+-    // But avoid exact 0 and 1 for infinite _bounds
+-    let scale_factor = match (a_bound, b_bound) {
+-        (Bound::Finite(_), Bound::PosInf) | (Bound::NegInf, Bound::Finite(_)) => {
+-            const_f64::<F>(0.4999)
+-        }
+-        (Bound::NegInf, Bound::PosInf) => const_f64::<F>(0.499),
+-        _ => unreachable!(),
+-    };
+-
+-    let offset = const_f64::<F>(0.5);
+-
+-    for i in 0..20 {
+-        // Map node from [-1,1] to [0,1] avoiding endpoints
+-        let x = offset + nodes[i] * scale_factor;
+-
+-        // Get transformed point and weight from our transformation function
+-        let (mapped_x, jacobian) = transform_for_infinite_bounds(x, a_bound, b_bound);
+-
+-        // Set the current dimension's value
+-        point[dim] = mapped_x;
+-
+-        // Recursively integrate the next dimension
+-        let sub_result = adaptive_cubature_impl(
+-            f,
+-            mapped_bounds,
+-            point,
+-            dim + 1,
+-            original_bounds,
+-            n_evals,
+-            options,
+-        )?;
+-
+-        // Add contribution with Gauss weight and transformation Jacobian
+-        let contribution = sub_result.0 * weights[i] * jacobian * scale_factor;
+-        result += contribution;
+-
+-        // Accumulate error
+-        error_est += sub_result.1 * weights[i] * jacobian.abs() * scale_factor;
+-
+-        // Track convergence across all sub-integrations
+-        all_converged = all_converged && sub_result.2;
++    /// The integral over the dimensions from `dim` on, at the current point of the others, and its
++    /// error, with about `budget` evaluations at most.
++    ///
++    /// The inner integrals are asked for a quarter of the error that this one may have,
++    /// and each gets such a part of the evaluations that a rule never uses up what is left.
++    fn integrate(&self, dim: usize, abs_tol: F, rel_tol: F, budget: usize) -> (F, F) {
++        let Some(&axis) = self.axes.get(dim) else {
++            self.n_evals.set(self.n_evals.get() + 1);
++            let value = (self.f)(&self.point.borrow());
++            // Handle log-space integration if requested
++            return (if self.log { value.exp() } else { value }, F::zero());
++        };
++        let end = self.n_evals.get().saturating_add(budget);
++        let samples = panels::samples(self.rule);
++        let split = once(self.rule, &self.axes[dim + 1..]).saturating_mul(2 * samples);
++        let quarter = panels::real::<F>(0.25);
++        let total = panels::integrate(
++            &axis.panels(),
++            self.max_depth,
++            |panel| {
++                // The second component is the error of the inner integrals.
++                let mut part = panels::apply(self.rule, panel, 2, |t, values| {
++                    let (x, slope) = axis.at(t);
++                    self.point.borrow_mut()[dim] = x;
++                    let left = end.saturating_sub(self.n_evals.get());
++                    let (value, error) = self.integrate(
++                        dim + 1,
++                        abs_tol * quarter / (axis.length() * slope),
++                        rel_tol * quarter,
++                        left / (2 * samples),
++                    );
++                    // Far out the slope can overflow, where the function is 0.
++                    let slope = if value == F::zero() { F::one() } else { slope };
++                    values.extend([value * slope, error * slope]);
++                });
++                let inner = part.integral[1];
++                part.error[0] += inner;
++                part.rounding += inner;
++                part
++            },
++            |error| error[0],
++            |error, value| error <= abs_tol + rel_tol * value[0].abs(),
++            |_| self.n_evals.get().saturating_add(split) <= end,
++        );
++        (total.integral[0], total.error[0])
+     }
+-
+-    // Check convergence
+-    let tol = options.abs_tol + options.rel_tol * result.abs();
+-    let converged = error_est < tol && all_converged;
+-
+-    Ok((result, error_est, converged))
+ }
+ 
+ /// Perform multidimensional integration with a nested set of 1D integrals
+@@ -713,4 +458,41 @@ mod tests {
+         let result = cubature(f, &bounds, Some(options)).expect("Test/example failed");
+         assert!((result.value - PI).abs() < 1e-2); // Relaxed tolerance for 2D infinite bounds
+     }
++
++    #[test]
++    fn test_adapts_to_the_function() {
++        let options = |max_evals| {
++            Some(CubatureOptions {
++                abs_tol: 1e-9,
++                rel_tol: 1e-9,
++                max_evals,
++                ..Default::default()
++            })
++        };
++        let unit = [(0.0, 1.0), (0.0, 1.0)];
++        let wave = |x: &[f64]| (20.0 * x[0] + 10.0 * x[1]).cos();
++        let result = nquad(wave, &unit, options(100_000)).expect("Test/example failed");
++        assert!((result.value + 0.0079262045857532226).abs() < 1e-9);
++        assert!(result.converged);
++        let kink = |x: &[f64]| (x[0] - x[1]).abs();
++        let result = nquad(kink, &unit, options(1_000_000)).expect("Test/example failed");
++        assert!((result.value - 1.0 / 3.0).abs() < 1e-9);
++        assert!(result.converged);
++        // Too few evaluations: the error says so.
++        let result = nquad(kink, &unit, options(5_000)).expect("Test/example failed");
++        assert!((result.value - 1.0 / 3.0).abs() < result.abs_error);
++        assert!(!result.converged && result.n_evals <= 5_000);
++    }
++
++    #[test]
++    fn test_infinite_ranges_to_the_accuracy_asked_for() {
++        let half = (Bound::Finite(0.0), Bound::PosInf);
++        let line = (Bound::<f64>::NegInf, Bound::PosInf);
++        let result =
++            cubature(|x: &Array1<f64>| (-x[0]).exp(), &[half], None).expect("Test/example failed");
++        assert!((result.value - 1.0).abs() < 1e-8);
++        let result = cubature(|x| (-x.dot(x)).exp(), &[line, line], None).expect("a value");
++        assert!((result.value - PI).abs() < 1e-7);
++        assert!(result.converged);
++    }
+ }
+diff --git a/src/lib.rs b/src/lib.rs
+index 729304b..f324ee9 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -249,6 +249,7 @@ pub use error::{IntegrateError, IntegrateResult};
+ // Advanced performance and analysis modules
+ pub mod amr_advanced;
+ pub mod error_estimation;
++mod panels;
+ pub mod parallel_optimization;
+ pub mod performance_monitor;
+ 
+diff --git a/src/panels.rs b/src/panels.rs
+new file mode 100644
+index 0000000..44f1307
+--- /dev/null
++++ b/src/panels.rs
+@@ -0,0 +1,537 @@
++//! Adaptive Gauss-Kronrod integration over the panels of a range, shared by `quad`,
++//! `quad_vec` and `cubature`.
++//!
++//! The panel with the largest error is split next, whatever its place, until the sum of the
++//! errors is small enough (Piessens, de Doncker-Kapenga, Überhuber and Kahaner, QUADPACK,
++//! Springer 1983). The error of a panel is the difference between its Kronrod sum and
++//! the Gauss sum on every other node of the same samples, as in Boost.Math. For a smooth function
++//! it is far above the true error; at jumps, kinks and poles it is of its size. The two sums are blind only
++//! to what happens between an end of the panel and the outermost node, so that part is looked at by
++//! itself: one more sample next to each end is compared with the polynomial through the others.
++//! Next to a jump or a kink the difference can also be small by chance; the change
++//! that splitting a panel makes to its integral therefore counts as an error of the two parts.
++//!
++//! Where the splits run towards one point, as they do next to a pole such as `x^-0.9` at 0, a panel
++//! is not halved any more: the part next to the point shrinks by factors that grow
++//! from split to split, and the rest is integrated in the variable `s` of
++//! `x = point + width e^-s`, in which any power of the distance is a plain exponential.
++
++use crate::IntegrateFloat;
++use scirs2_core::ndarray::Array1;
++use std::cmp::Ordering;
++use std::collections::BinaryHeap;
++
++/// `value` in the type of the integral.
++pub(crate) fn real<F: IntegrateFloat>(value: f64) -> F {
++    F::from_f64(value).expect("a constant within the range of f32")
++}
++
++/// A node of a rule on [-1, 1], which stands for its mirror image too.
++pub(crate) struct Node {
++    place: f64,
++    /// Its weight, and that in the coarser rule that shows the error, 0 if that lacks it.
++    weight: f64,
++    coarse: f64,
++    /// What the function there adds to the polynomial through all nodes at [`NEXT_TO_END`], for
++    /// the end on the same side and for the other one.
++    near: f64,
++    far: f64,
++}
++
++/// The nodes from 0 outwards.
++pub(crate) type Rule = [Node];
++
++/// The place of the additional samples, 2^-20 from an end.
++const NEXT_TO_END: f64 = 1.0 - 1.0 / 1_048_576.0;
++
++/// The 7 nodes of Gauss-Legendre, for functions of many variables, which leave few samples for one: the
++/// other rule is that through all nodes but 0, exact to degree 5, and the ends are not looked at.
++pub(crate) const G7: &Rule = &[
++    Node {
++        place: 0.0,
++        weight: 0.4179591836734694,
++        coarse: 0.0,
++        near: 0.0,
++        far: 0.0,
++    },
++    Node {
++        place: 0.4058451513773972,
++        weight: 0.3818300505051189,
++        coarse: 0.7469373830386432,
++        near: 0.0,
++        far: 0.0,
++    },
++    Node {
++        place: 0.7415311855993945,
++        weight: 0.27970539148927664,
++        coarse: 0.05030874842371885,
++        near: 0.0,
++        far: 0.0,
++    },
++    Node {
++        place: 0.9491079123427585,
++        weight: 0.1294849661688697,
++        coarse: 0.202753868537638,
++        near: 0.0,
++        far: 0.0,
++    },
++];
++
++/// 15 nodes with the 7 of Gauss-Legendre (Kronrod 1965; computed to 60 digits).
++pub(crate) const GK15: &Rule = &[
++    Node {
++        place: 0.0,
++        weight: 0.20948214108472782,
++        coarse: 0.4179591836734694,
++        near: -0.11291219949515169,
++        far: -0.11291219949515169,
++    },
++    Node {
++        place: 0.20778495500789848,
++        weight: 0.20443294007529889,
++        coarse: 0.0,
++        near: 0.13976245708299495,
++        far: 0.09167350106980358,
++    },
++    Node {
++        place: 0.4058451513773972,
++        weight: 0.19035057806478542,
++        coarse: 0.3818300505051189,
++        near: -0.1745442270785723,
++        far: -0.07376787024402189,
++    },
++    Node {
++        place: 0.5860872354676911,
++        weight: 0.1690047266392679,
++        coarse: 0.0,
++        near: 0.22114302577100825,
++        far: 0.05771042301179057,
++    },
++    Node {
++        place: 0.7415311855993945,
++        weight: 0.14065325971552592,
++        coarse: 0.27970539148927664,
++        near: -0.29137569246783673,
++        far: -0.043244297755631975,
++    },
++    Node {
++        place: 0.8648644233597691,
++        weight: 0.10479001032225019,
++        coarse: 0.0,
++        near: 0.4199866293853535,
++        far: 0.03043372114650724,
++    },
++    Node {
++        place: 0.9491079123427585,
++        weight: 0.06309209262997856,
++        coarse: 0.1294849661688697,
++        near: -0.7065803461224357,
++        far: -0.018448795179913616,
++    },
++    Node {
++        place: 0.9914553711208126,
++        weight: 0.022935322010529224,
++        coarse: 0.0,
++        near: 1.4539260828525196,
++        far: 0.006237588023586264,
++    },
++];
++
++/// 21 nodes with the 10 of Gauss-Legendre.
++pub(crate) const GK21: &Rule = &[
++    Node {
++        place: 0.0,
++        weight: 0.1494455540029169,
++        coarse: 0.0,
++        near: 0.08055312101425774,
++        far: 0.08055312101425774,
++    },
++    Node {
++        place: 0.14887433898163122,
++        weight: 0.14773910490133849,
++        coarse: 0.29552422471475287,
++        near: -0.093591513055302,
++        far: -0.0693357946818248,
++    },
++    Node {
++        place: 0.2943928627014602,
++        weight: 0.14277593857706009,
++        coarse: 0.0,
++        near: 0.10906655708137929,
++        far: 0.059454973850282096,
++    },
++    Node {
++        place: 0.4333953941292472,
++        weight: 0.13470921731147334,
++        coarse: 0.26926671930999635,
++        near: -0.12800516822927754,
++        far: -0.05059890967325708,
++    },
++    Node {
++        place: 0.5627571346686047,
++        weight: 0.12349197626206584,
++        coarse: 0.0,
++        near: 0.15223549180882842,
++        far: 0.042593808471259535,
++    },
++    Node {
++        place: 0.6794095682990244,
++        weight: 0.10938715880229764,
++        coarse: 0.21908636251598204,
++        near: -0.18443917415263633,
++        far: -0.03520838112556377,
++    },
++    Node {
++        place: 0.7808177265864169,
++        weight: 0.0931254545836976,
++        coarse: 0.0,
++        near: 0.22901494606842707,
++        far: 0.028186952685318428,
++    },
++    Node {
++        place: 0.8650633666889845,
++        weight: 0.07503967481091996,
++        coarse: 0.1494513491505806,
++        near: -0.29724409388260287,
++        far: -0.021505357432629987,
++    },
++    Node {
++        place: 0.9301574913557082,
++        weight: 0.054755896574351995,
++        coarse: 0.0,
++        near: 0.4225868247724838,
++        far: 0.015291050428163061,
++    },
++    Node {
++        place: 0.9739065285171717,
++        weight: 0.032558162307964725,
++        coarse: 0.06667134430868814,
++        near: -0.7047015082131572,
++        far: -0.009315256457594647,
++    },
++    Node {
++        place: 0.9956571630258081,
++        weight: 0.011694638867371874,
++        coarse: 0.0,
++        near: 1.451802791342123,
++        far: 0.003158639381323811,
++    },
++];
++
++/// Whether a rule looks at the ends.
++fn has_ends(rule: &Rule) -> bool {
++    rule[0].near != 0.0
++}
++
++/// The number of samples a rule takes, with the two next to the ends.
++pub(crate) fn samples(rule: &Rule) -> usize {
++    2 * rule.len() - 1 + if has_ends(rule) { 2 } else { 0 }
++}
++
++/// The splits towards one point after which a panel is not halved any more.
++const HALVINGS: i32 = 3;
++
++/// A part of the range.
++#[derive(Clone, Copy, Debug)]
++pub(crate) struct Panel<F> {
++    /// The ends, in x or in s.
++    from: F,
++    to: F,
++    /// Point, signed width and weight of `x = point + width e^-s`, if the ends are in s.
++    graded: Option<(F, F, F)>,
++    /// How many splits in a row left an end where it is: `from` if positive, `to` if negative.
++    runs: i32,
++    /// The splits that led to this panel.
++    depth: usize,
++}
++
++impl<F: IntegrateFloat> Panel<F> {
++    /// The range itself. `from` may be the larger end; the integral then has the other sign.
++    pub(crate) fn new(from: F, to: F) -> Self {
++        Self {
++            from,
++            to,
++            graded: None,
++            runs: 0,
++            depth: 0,
++        }
++    }
++
++    /// The place of `node` in [-1, 1], and the length that a weight of the rule is to be multiplied by.
++    pub(crate) fn at(&self, node: F) -> (F, F) {
++        let half = (self.to - self.from) / real(2.0);
++        let place = self.from + half * (F::one() + node);
++        match self.graded {
++            None => (place, half),
++            Some((point, width, weight)) => {
++                let share = (-place).exp();
++                (point + width * share, half * weight * share)
++            }
++        }
++    }
++
++    /// The two parts of the panel, or `None` if the numbers next to its ends are too far apart for
++    /// smaller parts: the nodes would fall on the ends, where the function can be infinite.
++    fn split(&self) -> Option<[Self; 2]> {
++        let width = self.to - self.from;
++        let spacing =
++            (F::epsilon() * self.from.abs().max(self.to.abs())).max(F::min_positive_value());
++        let least = (real::<F>(1000.0) * spacing / width).abs();
++        if least.is_nan() || least >= real(0.5) {
++            return None;
++        }
++        let part = |from, to, runs| Self {
++            from,
++            to,
++            graded: self.graded,
++            runs,
++            depth: self.depth + 1,
++        };
++        let halvings = self.runs.abs() - HALVINGS;
++        if self.graded.is_some() || halvings < 0 {
++            let middle = self.from + width / real(2.0);
++            return Some([
++                part(self.from, middle, self.runs.max(0) + 1),
++                part(middle, self.to, self.runs.min(0) - 1),
++            ]);
++        }
++        let (point, far) = if self.runs > 0 {
++            (self.from, self.to)
++        } else {
++            (self.to, self.from)
++        };
++        let decay = real::<F>(-2.0_f64.powi(halvings.min(6)));
++        let near = point + (far - point) * decay.exp().max(least);
++        let next = if self.runs > 0 {
++            part(point, near, self.runs + 1)
++        } else {
++            part(near, point, self.runs - 1)
++        };
++        let rest = Self {
++            graded: Some((point, far - point, width)),
++            ..part(F::zero(), -((near - point) / (far - point)).ln(), 0)
++        };
++        Some([next, rest])
++    }
++}
++
++/// A panel with its integral and the error of that.
++#[derive(Clone, Debug)]
++pub(crate) struct Part<F> {
++    pub(crate) panel: Panel<F>,
++    pub(crate) integral: Array1<F>,
++    pub(crate) error: Array1<F>,
++    /// The norm of the error, which [`integrate`] sets.
++    pub(crate) size: F,
++    /// The error that rounding leaves: below it, splitting the panel is of no use.
++    pub(crate) rounding: F,
++}
++
++impl<F: IntegrateFloat> Part<F> {
++    /// The place in the queue: a panel with an infinite sample or a NaN goes first.
++    fn urgency(&self) -> F {
++        if self.size.is_nan() {
++            F::infinity()
++        } else {
++            self.size
++        }
++    }
++}
++
++impl<F: IntegrateFloat> PartialEq for Part<F> {
++    fn eq(&self, other: &Self) -> bool {
++        self.cmp(other) == Ordering::Equal
++    }
++}
++
++impl<F: IntegrateFloat> Eq for Part<F> {}
++
++impl<F: IntegrateFloat> PartialOrd for Part<F> {
++    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
++        Some(self.cmp(other))
++    }
++}
++
++impl<F: IntegrateFloat> Ord for Part<F> {
++    /// `BinaryHeap` hands out its largest element first, here the largest error.
++    fn cmp(&self, other: &Self) -> Ordering {
++        self.urgency()
++            .partial_cmp(&other.urgency())
++            .unwrap_or(Ordering::Equal)
++    }
++}
++
++/// What [`integrate`] found.
++pub(crate) struct Total<F> {
++    pub(crate) integral: Array1<F>,
++    pub(crate) error: Array1<F>,
++    /// The number of panels.
++    pub(crate) panels: usize,
++    /// Whether the error is small enough.
++    pub(crate) met: bool,
++}
++
++/// Splits the panel with the largest error until `enough(norm(error), integral)`, or until the function
++/// may not be sampled any more (`may_split` gets the number of panels), or every panel is too
++/// small to be split or at `max_depth`.
++pub(crate) fn integrate<F: IntegrateFloat>(
++    panels: &[Panel<F>],
++    max_depth: usize,
++    mut evaluate: impl FnMut(Panel<F>) -> Part<F>,
++    norm: impl Fn(&Array1<F>) -> F,
++    enough: impl Fn(F, &Array1<F>) -> bool,
++    mut may_split: impl FnMut(usize) -> bool,
++) -> Total<F> {
++    let mut queue: BinaryHeap<Part<F>> = panels
++        .iter()
++        .map(|&panel| {
++            let part = evaluate(panel);
++            Part {
++                size: norm(&part.error),
++                ..part
++            }
++        })
++        .collect();
++    let mut finished: Vec<Part<F>> = Vec::new();
++    let sums = |queue: &BinaryHeap<Part<F>>, finished: &[Part<F>]| {
++        let mut parts = queue.iter().chain(finished);
++        let first = parts.next().expect("at least one panel");
++        let (mut integral, mut error, mut size) =
++            (first.integral.clone(), first.error.clone(), first.size);
++        for part in parts {
++            integral += &part.integral;
++            error += &part.error;
++            size += part.size;
++        }
++        (integral, error, size)
++    };
++    // The sums are carried along, and formed anew before their rounding errors matter.
++    let (mut integral, mut error, mut size) = sums(&queue, &finished);
++    let mut fresh = size;
++    loop {
++        if size.is_nan() || size <= fresh * real(1e-3) || enough(norm(&error), &integral) {
++            (integral, error, size) = sums(&queue, &finished);
++            fresh = size;
++        }
++        let met = enough(norm(&error), &integral);
++        let count = queue.len() + finished.len();
++        if met || queue.is_empty() || !may_split(count) {
++            return Total {
++                integral,
++                error,
++                panels: count,
++                met,
++            };
++        }
++        let worst = queue.pop().expect("the queue is not empty");
++        let parts = if worst.size <= worst.rounding || worst.panel.depth >= max_depth {
++            None
++        } else {
++            worst.panel.split()
++        };
++        let Some(parts) = parts else {
++            finished.push(worst);
++            continue;
++        };
++        integral -= &worst.integral;
++        error -= &worst.error;
++        size -= worst.size;
++        let mut parts = parts.map(&mut evaluate);
++        let mut change = worst.integral;
++        for part in &mut parts {
++            part.size = norm(&part.error);
++            change -= &part.integral;
++        }
++        change.mapv_inplace(F::abs);
++        let together = parts[0].size + parts[1].size;
++        // Two parts with errors of about the same size: the difficulty is not at one point.
++        if together < real::<F>(11.0) * parts[0].size.min(parts[1].size) {
++            for part in &mut parts {
++                part.panel.runs = 0;
++            }
++        }
++        for mut part in parts {
++            if together > F::zero() {
++                part.error.scaled_add(part.size / together, &change);
++                part.size = norm(&part.error);
++            }
++            integral += &part.integral;
++            error += &part.error;
++            size += part.size;
++            queue.push(part);
++        }
++    }
++}
++
++/// The integral by a rule over a panel of a function with `components` values, which `sample` adds
++/// to the list.
++pub(crate) fn apply<F: IntegrateFloat>(
++    rule: &Rule,
++    panel: Panel<F>,
++    components: usize,
++    mut sample: impl FnMut(F, &mut Vec<F>),
++) -> Part<F> {
++    let mut take = |place: f64, values: &mut Vec<F>| {
++        let (x, length) = panel.at(real(place));
++        let start = values.len();
++        sample(x, values);
++        for value in &mut values[start..] {
++            *value *= length;
++        }
++    };
++    let mut values = Vec::with_capacity(samples(rule) * components);
++    for node in rule {
++        take(node.place, &mut values);
++        if node.place != 0.0 {
++            take(-node.place, &mut values);
++        }
++    }
++    let ends = [NEXT_TO_END, -NEXT_TO_END].map(|place| {
++        let mut values = Vec::new();
++        let (x, _) = panel.at(real(place));
++        // Rounded to the end, where the function may be infinite, there is nothing to compare.
++        if has_ends(rule) && x != panel.from && x != panel.to {
++            take(place, &mut values);
++        }
++        values
++    });
++
++    let outermost = rule[rule.len() - 1].place;
++    let mut part = Part {
++        panel,
++        integral: Array1::zeros(components),
++        error: Array1::zeros(components),
++        size: F::zero(),
++        rounding: F::zero(),
++    };
++    for component in 0..components {
++        let mut of_component = values.iter().skip(component).step_by(components);
++        let [mut integral, mut coarse, mut size] = [F::zero(); 3];
++        let mut polynomials = [F::zero(); 2];
++        for node in rule {
++            // At the place itself, and at its mirror image.
++            for end_weights in [[node.near, node.far], [node.far, node.near]] {
++                let value = *of_component.next().expect("a value for every node");
++                integral += real::<F>(node.weight) * value;
++                coarse += real::<F>(node.coarse) * value;
++                size += real::<F>(node.weight) * value.abs();
++                for (polynomial, weight) in polynomials.iter_mut().zip(end_weights) {
++                    *polynomial += real::<F>(weight) * value;
++                }
++                if node.place == 0.0 {
++                    break;
++                }
++            }
++        }
++        let mut error = (integral - coarse).abs();
++        for (end, polynomial) in ends.iter().zip(polynomials) {
++            if let Some(&value) = end.get(component) {
++                error += real::<F>(1.0 - outermost) * (value - polynomial).abs();
++            }
++        }
++        part.integral[component] = integral;
++        part.error[component] = error;
++        part.rounding += real::<F>(10.0) * F::epsilon() * size;
++    }
++    part
++}
+diff --git a/src/quad.rs b/src/quad.rs
+index 1681fd4..2338ddd 100644
+--- a/src/quad.rs
++++ b/src/quad.rs
+@@ -4,7 +4,9 @@
+ //! for approximating the definite integral of a function.
+ 
+ use crate::error::{IntegrateError, IntegrateResult};
++use crate::panels::{self, Panel, GK21};
+ use crate::IntegrateFloat;
++use std::cell::Cell;
+ use std::f64::consts::PI;
+ use std::fmt::Debug;
+ 
+@@ -48,6 +50,52 @@ pub struct QuadResult<F: IntegrateFloat> {
+     pub converged: bool,
+ }
+ 
++/// A sum with the rounding error of every addition added back at the end (Ogita, Rump and Oishi,
++/// SIAM J. Sci. Comput. 26 (2005) 1955-1988). Plain sums of a long run of nearly equal values
++/// round the same way every time, so that the errors add up.
++struct CompensatedSum<F> {
++    sum: F,
++    correction: F,
++    /// What the terms are multiplied by: 1, or 2^-64 once they are so large that their sum could
++    /// overflow, although its product with the step does not.
++    unit: F,
++}
++
++impl<F: IntegrateFloat> CompensatedSum<F> {
++    fn new() -> Self {
++        Self {
++            sum: F::zero(),
++            correction: F::zero(),
++            unit: F::one(),
++        }
++    }
++
++    /// Adds `value * weight`, for a weight of at most 4.
++    fn add(&mut self, value: F, weight: F) {
++        let limit = F::max_value() / panels::real(16.0);
++        if self.unit == F::one() && (value.abs() > limit || self.sum.abs() > limit) {
++            self.unit = panels::real(2.0_f64.powi(-64));
++            self.sum *= self.unit;
++            self.correction *= self.unit;
++        }
++        let term = value * self.unit * weight;
++        let sum = self.sum + term;
++        let added = sum - self.sum;
++        self.correction += (self.sum - (sum - added)) + (term - added);
++        self.sum = sum;
++    }
++
++    /// The sum times `step`.
++    fn times(&self, step: F) -> F {
++        let sum = if self.sum.is_finite() {
++            self.sum + self.correction
++        } else {
++            self.sum
++        };
++        sum * step / self.unit
++    }
++}
++
+ /// Compute the definite integral of a function using the composite trapezoid rule
+ ///
+ /// # Arguments
+@@ -81,14 +129,16 @@ where
+     }
+ 
+     let h = (b - a) / F::from_usize(n).expect("Operation failed");
+-    let mut sum = F::from_f64(0.5).expect("Operation failed") * (f(a) + f(b));
++    let mut sum = CompensatedSum::new();
++    sum.add(f(a), F::one());
++    sum.add(f(b), F::one());
+ 
+     for i in 1..n {
+         let x = a + F::from_usize(i).expect("Operation failed") * h;
+-        sum += f(x);
++        sum.add(f(x), panels::real(2.0));
+     }
+ 
+-    sum * h
++    sum.times(h / panels::real(2.0))
+ }
+ 
+ /// Compute the definite integral of a function using the composite Simpson's rule
+@@ -130,29 +180,24 @@ where
+     }
+ 
+     let h = (b - a) / F::from_usize(n).expect("Operation failed");
+-    let mut sum_even = F::zero();
+-    let mut sum_odd = F::zero();
++    let mut sum = CompensatedSum::new();
+ 
+     for i in 1..n {
+         let x = a + F::from_usize(i).expect("Operation failed") * h;
+-        if i % 2 == 0 {
+-            sum_even += f(x);
+-        } else {
+-            sum_odd += f(x);
+-        }
++        let weight = if i % 2 == 0 { 2.0 } else { 4.0 };
++        sum.add(f(x), panels::real(weight));
+     }
++    sum.add(f(a), F::one());
++    sum.add(f(b), F::one());
+ 
+-    let result = (f(a)
+-        + f(b)
+-        + F::from_f64(2.0).expect("Operation failed") * sum_even
+-        + F::from_f64(4.0).expect("Operation failed") * sum_odd)
+-        * h
+-        / F::from_f64(3.0).expect("Operation failed");
+-    Ok(result)
++    Ok(sum.times(h / panels::real(3.0)))
+ }
+ 
+ /// Compute the definite integral of a function using adaptive quadrature
+ ///
++/// The range is split where the error is largest, and every part is integrated by the 21-point
++/// Gauss-Kronrod rule. The function is not evaluated at `a` and `b`, so it may be infinite there.
++///
+ /// # Arguments
+ ///
+ /// * `f` - The function to integrate
+@@ -162,7 +207,8 @@ where
+ ///
+ /// # Returns
+ ///
+-/// * `IntegrateResult<QuadResult<F>>` - The result of the integration or an error
++/// * `IntegrateResult<QuadResult<F>>` - The result of the integration, or an error if
++///   `max_evals` evaluations (or parts as small as rounding allows) do not give the accuracy
+ ///
+ /// # Examples
+ ///
+@@ -200,97 +246,46 @@ where
+         });
+     }
+ 
+-    // Default to adaptive quadrature using Simpson's rule
+-    let mut n_evals = 0;
+-
+-    // Execute the adaptive integration with a mutable counter
+-    let (value, error, converged) = adaptive_quad_impl(f, a, b, &mut n_evals, &opts)?;
+-
+-    Ok(QuadResult {
+-        value,
+-        abs_error: error,
+-        n_evals,
+-        converged,
+-    })
+-}
++    if !(a.is_finite() && b.is_finite()) {
++        return Err(IntegrateError::ValueError(
++            "Integration limits must be finite; tanhsinh takes infinite ones".to_string(),
++        ));
++    }
+ 
+-/// Internal implementation of adaptive quadrature
+-#[allow(dead_code)]
+-fn adaptive_quad_impl<F, Func>(
+-    f: Func,
+-    a: F,
+-    b: F,
+-    n_evals: &mut usize,
+-    options: &QuadOptions<F>,
+-) -> IntegrateResult<(F, F, bool)>
+-// (value, error, converged)
+-where
+-    F: IntegrateFloat,
+-    Func: Fn(F) -> F + Copy,
+-{
+-    // Calculate coarse estimate
+-    let n_initial = 10; // Starting with 10 intervals
+-    let mut eval_count_coarse = 0;
+-    let coarse_result = {
+-        // A scope to limit the lifetime of the closure
+-        let f_with_count = |x: F| {
+-            eval_count_coarse += 1;
+-            f(x)
+-        };
+-        simpson(f_with_count, a, b, n_initial)?
+-    };
+-    *n_evals += eval_count_coarse;
+-
+-    // Calculate refined estimate
+-    let n_refined = 20; // Double the number of intervals
+-    let mut eval_count_refined = 0;
+-    let refined_result = {
+-        // A scope to limit the lifetime of the closure
+-        let f_with_count = |x: F| {
+-            eval_count_refined += 1;
+-            f(x)
+-        };
+-        simpson(f_with_count, a, b, n_refined)?
+-    };
+-    *n_evals += eval_count_refined;
+-
+-    // Error estimation
+-    let error = (refined_result - coarse_result).abs();
+-    let tolerance = if options.use_abs_error {
+-        options.abs_tol
+-    } else {
+-        options.abs_tol + options.rel_tol * refined_result.abs()
+-    };
+-
+-    // Check for convergence
+-    let converged = error <= tolerance || *n_evals >= options.max_evals;
+-
+-    if *n_evals >= options.max_evals && error > tolerance {
++    let evaluations = Cell::new(0);
++    let split = 2 * panels::samples(GK21);
++    let total = panels::integrate(
++        &[Panel::new(a, b)],
++        usize::MAX,
++        |panel| {
++            evaluations.set(evaluations.get() + panels::samples(GK21));
++            panels::apply(GK21, panel, 1, |x, values| values.push(f(x)))
++        },
++        |error| error[0],
++        |error, value| {
++            let relative = if opts.use_abs_error {
++                F::zero()
++            } else {
++                opts.rel_tol * value[0].abs()
++            };
++            error <= opts.abs_tol + relative
++        },
++        |_| evaluations.get() + split <= opts.max_evals,
++    );
++    let n_evals = evaluations.get();
++    if !total.met {
+         return Err(IntegrateError::ConvergenceError(format!(
+-            "Failed to converge after {} function evaluations",
+-            *n_evals
++            "Failed to converge after {n_evals} function evaluations: {:e} with an error of about {:e}",
++            total.integral[0], total.error[0]
+         )));
+     }
+ 
+-    // If we haven't reached desired accuracy, divide and conquer
+-    if !converged {
+-        let mid = (a + b) / F::from_f64(2.0).expect("Operation failed");
+-
+-        // Recursively integrate the two halves
+-        let (left_value, left_error, left_converged) =
+-            adaptive_quad_impl(f, a, mid, n_evals, options)?;
+-        let (right_value, right_error, right_converged) =
+-            adaptive_quad_impl(f, mid, b, n_evals, options)?;
+-
+-        // Combine the results
+-        let value = left_value + right_value;
+-        let abs_error = left_error + right_error;
+-        let sub_converged = left_converged && right_converged;
+-
+-        return Ok((value, abs_error, sub_converged));
+-    }
+-
+-    Ok((refined_result, error, converged))
++    Ok(QuadResult {
++        value: total.integral[0],
++        abs_error: total.error[0],
++        n_evals,
++        converged: true,
++    })
+ }
+ 
+ // Simple implementation of Simpson's rule with step counting
+@@ -406,4 +401,44 @@ mod tests {
+         .expect("Failed to integrate");
+         assert_relative_eq!(result.value, 1.0, epsilon = 1e-6);
+     }
++
++    #[test]
++    fn test_quad_at_difficult_places() {
++        let options = |max_evals| {
++            Some(QuadOptions {
++                abs_tol: 1e-10,
++                rel_tol: 1e-10,
++                max_evals,
++                ..Default::default()
++            })
++        };
++        // 20 whole periods: 21 equally spaced samples are all 0.
++        let f = |x: f64| (20.0 * PI * x).sin().powi(2);
++        let result = quad(f, 0.0, 1.0, options(2_000)).expect("Operation failed");
++        assert_relative_eq!(result.value, 0.5, epsilon = 1e-10);
++        // Infinite at an end, on either side
++        let result = quad(|x: f64| x.powf(-0.9), 0.0, 1.0, options(2_000)).expect("a value");
++        assert_relative_eq!(result.value, 10.0, epsilon = 1e-9);
++        let result = quad(|x: f64| (-x).ln(), -1.0, 0.0, options(500)).expect("a value");
++        assert_relative_eq!(result.value, -1.0, epsilon = 1e-10);
++        // The integral of 1/x is infinite.
++        let error = quad(|x: f64| 1.0 / x, 0.0, 1.0, options(usize::MAX));
++        assert!(matches!(error, Err(IntegrateError::ConvergenceError(_))));
++        let error = quad(|x: f64| (-x).exp(), 0.0, f64::INFINITY, None);
++        assert!(matches!(error, Err(IntegrateError::ValueError(_))));
++    }
++
++    #[test]
++    fn test_long_sums() {
++        for steps in [100_000, 1_000_000] {
++            let c = |_: f64| 0.1;
++            assert_relative_eq!(trapezoid(c, 0.0, 1.0, steps), 0.1, epsilon = 1e-16);
++            let result = simpson(c, 0.0, 1.0, steps).expect("Operation failed");
++            assert_relative_eq!(result, 0.1, epsilon = 1e-16);
++        }
++        // The sum of the samples is above the largest double.
++        let result = trapezoid(|_: f64| 1e306, 0.0, 1.0, 1_000);
++        assert_relative_eq!(result, 1e306, max_relative = 1e-15);
++        assert_eq!(trapezoid(|x: f64| 1.0 / x, 0.0, 1.0, 10), f64::INFINITY);
++    }
+ }
+diff --git a/src/quad_vec.rs b/src/quad_vec.rs
+index 605941a..e6708ab 100644
+--- a/src/quad_vec.rs
++++ b/src/quad_vec.rs
+@@ -5,12 +5,13 @@
+ //! returns arrays rather than scalar values.
+ 
+ use scirs2_core::ndarray::Array1;
++use std::cell::Cell;
+ use std::cmp::Ordering;
+-use std::collections::BinaryHeap;
+ use std::f64::consts::PI;
+ use std::fmt;
+ 
+ use crate::error::{IntegrateError, IntegrateResult};
++use crate::panels::{self, Panel, Part, GK15, GK21};
+ 
+ /// Result type for vector-valued integration
+ #[derive(Clone, Debug)]
+@@ -99,45 +100,6 @@ pub enum QuadRule {
+     Trapezoid,
+ }
+ 
+-/// Subinterval for adaptive quadrature
+-#[derive(Clone, Debug)]
+-struct Subinterval {
+-    /// Left endpoint
+-    a: f64,
+-    /// Right endpoint
+-    b: f64,
+-    /// Integral estimate on this subinterval
+-    integral: Array1<f64>,
+-    /// Error estimate on this subinterval
+-    error: Array1<f64>,
+-    /// Norm of the error estimate (priority for subdivision)
+-    error_norm: f64,
+-}
+-
+-impl PartialEq for Subinterval {
+-    fn eq(&self, other: &Self) -> bool {
+-        self.error_norm == other.error_norm
+-    }
+-}
+-
+-impl Eq for Subinterval {}
+-
+-impl PartialOrd for Subinterval {
+-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+-        Some(self.cmp(other))
+-    }
+-}
+-
+-impl Ord for Subinterval {
+-    fn cmp(&self, other: &Self) -> Ordering {
+-        // We want a max heap, so reverse the ordering
+-        other
+-            .error_norm
+-            .partial_cmp(&self.error_norm)
+-            .unwrap_or(Ordering::Equal)
+-    }
+-}
+-
+ /// Compute a norm for error estimation
+ #[allow(dead_code)]
+ fn compute_norm(array: &Array1<f64>, normtype: NormType) -> f64 {
+@@ -165,7 +127,9 @@ fn compute_norm(array: &Array1<f64>, normtype: NormType) -> f64 {
+ /// Integration of a vector-valued function.
+ ///
+ /// This function is similar to `quad`, but for functions that return
+-/// arrays (vectors) rather than scalars.
++/// arrays (vectors) rather than scalars. The subinterval with the largest error is
++/// split next, until the norm of the summed errors meets one of the two tolerances
++/// or there are `limit` subintervals.
+ ///
+ /// # Parameters
+ ///
+@@ -228,39 +192,21 @@ where
+ 
+     // Determine initial intervals
+     let intervals = if let Some(ref points) = options.points {
+-        // Start with user-supplied breakpoints
+-        let mut sorted_points: Vec<f64> = points.clone();
+-        sorted_points.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+-
+-        // Filter out points outside [a, b] and remove duplicates
+-        let mut filtered_points: Vec<f64> = Vec::new();
+-        for &point in sorted_points.iter() {
+-            if point > a
+-                && point < b
+-                && (filtered_points.is_empty()
+-                    || (point - filtered_points.last().expect("Operation failed")).abs()
+-                        > f64::EPSILON)
+-            {
+-                filtered_points.push(point);
+-            }
+-        }
+-
+-        // Create initial intervals
+-        let mut intervals: Vec<(f64, f64)> = Vec::new();
+-
+-        if filtered_points.is_empty() {
+-            intervals.push((a, b));
+-        } else {
+-            intervals.push((a, filtered_points[0]));
+-
+-            for i in 0..filtered_points.len() - 1 {
+-                intervals.push((filtered_points[i], filtered_points[i + 1]));
+-            }
+-
+-            intervals.push((*filtered_points.last().expect("Operation failed"), b));
++        // Start with the user-supplied breakpoints inside the range, in order and once each
++        let mut inside: Vec<f64> = points
++            .iter()
++            .copied()
++            .filter(|&point| a.min(b) < point && point < a.max(b))
++            .collect();
++        inside.sort_by(|x, y| x.partial_cmp(y).unwrap_or(Ordering::Equal));
++        inside.dedup();
++        if a > b {
++            inside.reverse();
+         }
+ 
+-        intervals
++        let starts = std::iter::once(a).chain(inside.iter().copied());
++        let ends = inside.iter().copied().chain(std::iter::once(b));
++        starts.zip(ends).collect()
+     } else {
+         // Just use the whole interval
+         vec![(a, b)]
+@@ -270,366 +216,79 @@ where
+     let fval = f((intervals[0].0 + intervals[0].1) / 2.0);
+     let output_size = fval.len();
+ 
+-    // Initialize priority queue for adaptive subdivision
+-    let mut subintervals = BinaryHeap::new();
+-    let mut nfev = 1; // We've already evaluated f once
+-
+-    // Process initial intervals
+-    for (a_i, b_i) in intervals {
+-        let (integral, error, evals) = evaluate_interval(&f, a_i, b_i, output_size, options.rule)?;
+-
+-        nfev += evals;
+-
+-        let error_norm = compute_norm(&error, options.norm);
+-
+-        subintervals.push(Subinterval {
+-            a: a_i,
+-            b: b_i,
+-            integral,
+-            error,
+-            error_norm,
+-        });
+-    }
+-
+-    // Adaptive subdivision
+-    while subintervals.len() < options.limit {
+-        // Get interval with largest error
+-        let interval = match subintervals.pop() {
+-            Some(i) => i,
+-            None => break, // Shouldn't happen, but just in case
+-        };
+-
+-        // Check if we've reached desired accuracy
+-        let total_integral = get_total(&subintervals, &interval, |i| &i.integral);
+-        let total_error = get_total(&subintervals, &interval, |i| &i.error);
+-
+-        let error_norm = compute_norm(&total_error, options.norm);
+-        let abs_tol = options.epsabs;
+-        let rel_tol = options.epsrel * compute_norm(&total_integral, options.norm);
+-
+-        if error_norm <= abs_tol || error_norm <= rel_tol {
+-            // Add the interval back, we'll compute the final result later
+-            subintervals.push(interval);
+-            break;
+-        }
+-
+-        // Split the interval
+-        let mid = (interval.a + interval.b) / 2.0;
+-
+-        // Evaluate on the two halves
+-        let (left_integral, left_error, left_evals) =
+-            evaluate_interval(&f, interval.a, mid, output_size, options.rule)?;
+-
+-        let (right_integral, right_error, right_evals) =
+-            evaluate_interval(&f, mid, interval.b, output_size, options.rule)?;
+-
+-        nfev += left_evals + right_evals;
+-
+-        // Create new intervals
+-        let left_error_norm = compute_norm(&left_error, options.norm);
+-        let right_error_norm = compute_norm(&right_error, options.norm);
+-
+-        subintervals.push(Subinterval {
+-            a: interval.a,
+-            b: mid,
+-            integral: left_integral,
+-            error: left_error,
+-            error_norm: left_error_norm,
+-        });
+-
+-        subintervals.push(Subinterval {
+-            a: mid,
+-            b: interval.b,
+-            integral: right_integral,
+-            error: right_error,
+-            error_norm: right_error_norm,
+-        });
+-    }
+-
+-    // Compute final result
+-    let interval_vec: Vec<Subinterval> = subintervals.into_vec();
+-    let mut total_integral = Array1::zeros(output_size);
+-    let mut total_error = Array1::zeros(output_size);
+-
+-    for interval in &interval_vec {
+-        for (i, &val) in interval.integral.iter().enumerate() {
+-            total_integral[i] += val;
+-        }
+-
+-        for (i, &val) in interval.error.iter().enumerate() {
+-            total_error[i] += val;
+-        }
+-    }
+-
+-    // Check for convergence
+-    let error_norm = compute_norm(&total_error, options.norm);
+-    let abs_tol = options.epsabs;
+-    let rel_tol = options.epsrel * compute_norm(&total_integral, options.norm);
+-
+-    let success = error_norm <= abs_tol || error_norm <= rel_tol;
++    let nfev = Cell::new(1); // We've already evaluated f once
++    let panels: Vec<Panel<f64>> = intervals.iter().map(|&(a, b)| Panel::new(a, b)).collect();
++    let total = panels::integrate(
++        &panels,
++        usize::MAX,
++        |panel| {
++            let (part, evals) = evaluate_interval(&f, panel, output_size, options.rule);
++            nfev.set(nfev.get() + evals);
++            part
++        },
++        |error| compute_norm(error, options.norm),
++        |error, integral| {
++            error <= options.epsabs
++                || error <= options.epsrel * compute_norm(integral, options.norm)
++        },
++        |count| count < options.limit,
++    );
+ 
+     Ok(QuadVecResult {
+-        integral: total_integral,
+-        error: total_error,
+-        nfev,
+-        nintervals: interval_vec.len(),
+-        success,
++        integral: total.integral,
++        error: total.error,
++        nfev: nfev.get(),
++        nintervals: total.panels,
++        success: total.met,
+     })
+ }
+ 
+-/// Compute a property of all intervals combined
+-#[allow(dead_code)]
+-fn get_total<F, T>(heap: &BinaryHeap<Subinterval>, extra: &Subinterval, extract: F) -> Array1<T>
+-where
+-    F: Fn(&Subinterval) -> &Array1<T>,
+-    T: Clone + scirs2_core::numeric::Zero,
+-{
+-    let mut result = extract(extra).clone();
+-
+-    for interval in heap.iter() {
+-        let property = extract(interval);
++/// The number of steps of the trapezoidal rule, an even number.
++const STEPS: u32 = 14;
+ 
+-        for (i, val) in property.iter().enumerate() {
+-            result[i] = result[i].clone() + val.clone();
+-        }
+-    }
+-
+-    result
+-}
+-
+-/// Evaluate the integral on a specific interval
+-#[allow(dead_code)]
++/// Evaluate the integral on a specific interval, with the number of function evaluations
+ fn evaluate_interval<F>(
+     f: &F,
+-    a: f64,
+-    b: f64,
++    panel: Panel<f64>,
+     output_size: usize,
+     rule: QuadRule,
+-) -> IntegrateResult<(Array1<f64>, Array1<f64>, usize)>
++) -> (Part<f64>, usize)
+ where
+     F: Fn(f64) -> Array1<f64>,
+ {
+-    match rule {
+-        QuadRule::GK15 => {
+-            // Gauss-Kronrod 15-point rule (7-point Gauss, 15-point Kronrod)
+-            // Points and weights from SciPy
+-            let nodes = [
+-                -0.9914553711208126f64,
+-                -0.9491079123427585,
+-                -0.8648644233597691,
+-                -0.7415311855993944,
+-                -0.5860872354676911,
+-                -0.4058451513773972,
+-                -0.2077849550078985,
+-                0.0,
+-                0.2077849550078985,
+-                0.4058451513773972,
+-                0.5860872354676911,
+-                0.7415311855993944,
+-                0.8648644233597691,
+-                0.9491079123427585,
+-                0.9914553711208126,
+-            ];
+-
+-            let weights_k = [
+-                0.022935322010529224f64,
+-                0.063_092_092_629_978_56,
+-                0.10479001032225018,
+-                0.14065325971552592,
+-                0.169_004_726_639_267_9,
+-                0.190_350_578_064_785_4,
+-                0.20443294007529889,
+-                0.20948214108472782,
+-                0.20443294007529889,
+-                0.190_350_578_064_785_4,
+-                0.169_004_726_639_267_9,
+-                0.14065325971552592,
+-                0.10479001032225018,
+-                0.063_092_092_629_978_56,
+-                0.022935322010529224,
+-            ];
+-
+-            // Abscissae for the 7-point Gauss rule (odd indices of xgk)
+-            let weights_g = [
+-                0.129_484_966_168_869_7_f64,
+-                0.27970539148927664,
+-                0.381_830_050_505_118_9,
+-                0.417_959_183_673_469_4,
+-                0.381_830_050_505_118_9,
+-                0.27970539148927664,
+-                0.129_484_966_168_869_7,
+-            ];
+-
+-            evaluate_rule(f, a, b, output_size, &nodes, &weights_g, &weights_k)
+-        }
+-        QuadRule::GK21 => {
+-            // Gauss-Kronrod 21-point rule (10-point Gauss, 21-point Kronrod)
+-            // Points and weights from SciPy
+-            let nodes = [
+-                -0.9956571630258081f64,
+-                -0.9739065285171717,
+-                -0.9301574913557082,
+-                -0.8650633666889845,
+-                -0.7808177265864169,
+-                -0.6794095682990244,
+-                -0.5627571346686047,
+-                -0.4333953941292472,
+-                -0.2943928627014602,
+-                -0.1488743389816312,
+-                0.0,
+-                0.1488743389816312,
+-                0.2943928627014602,
+-                0.4333953941292472,
+-                0.5627571346686047,
+-                0.6794095682990244,
+-                0.7808177265864169,
+-                0.8650633666889845,
+-                0.9301574913557082,
+-                0.9739065285171717,
+-                0.9956571630258081,
+-            ];
+-
+-            let weights_k = [
+-                0.011694638867371874f64,
+-                0.032558162307964725,
+-                0.054755896574351995,
+-                0.075_039_674_810_919_96,
+-                0.093_125_454_583_697_6,
+-                0.109_387_158_802_297_64,
+-                0.123_491_976_262_065_84,
+-                0.134_709_217_311_473_34,
+-                0.142_775_938_577_060_09,
+-                0.147_739_104_901_338_49,
+-                0.149_445_554_002_916_9,
+-                0.147_739_104_901_338_49,
+-                0.142_775_938_577_060_09,
+-                0.134_709_217_311_473_34,
+-                0.123_491_976_262_065_84,
+-                0.109_387_158_802_297_64,
+-                0.093_125_454_583_697_6,
+-                0.075_039_674_810_919_96,
+-                0.054755896574351995,
+-                0.032558162307964725,
+-                0.011694638867371874,
+-            ];
+-
+-            // Abscissae for the 10-point Gauss rule (every other point)
+-            let weights_g = [
+-                0.066_671_344_308_688_14f64,
+-                0.149_451_349_150_580_6,
+-                0.219_086_362_515_982_04,
+-                0.269_266_719_309_996_36,
+-                0.295_524_224_714_752_9,
+-                0.295_524_224_714_752_9,
+-                0.269_266_719_309_996_36,
+-                0.219_086_362_515_982_04,
+-                0.149_451_349_150_580_6,
+-                0.066_671_344_308_688_14,
+-            ];
+-
+-            evaluate_rule(f, a, b, output_size, &nodes, &weights_g, &weights_k)
+-        }
++    let mut evals = 0;
++    let mut sample = |x: f64, values: &mut Vec<f64>| {
++        evals += 1;
++        values.extend(f(x));
++    };
++    let part = match rule {
++        QuadRule::GK15 => panels::apply(GK15, panel, output_size, sample),
++        QuadRule::GK21 => panels::apply(GK21, panel, output_size, sample),
+         QuadRule::Trapezoid => {
+-            // Simple trapezoid rule with 15 points
+-            let n = 15;
++            let step = 2.0 / f64::from(STEPS);
+             let mut integral = Array1::zeros(output_size);
+-            let mut error = Array1::zeros(output_size);
+-
+-            let h = (b - a) / (n as f64 - 1.0);
+-            let fa = f(a);
+-            let fb = f(b);
+-
+-            // Add endpoints with half weight
+-            for (i, (&fa_i, &fb_i)) in fa.iter().zip(fb.iter()).enumerate() {
+-                integral[i] = 0.5 * (fa_i + fb_i);
+-            }
+-
+-            // Add interior points
+-            for j in 1..n - 1 {
+-                let x = a + (j as f64) * h;
+-                let fx = f(x);
+-
+-                for (i, &fx_i) in fx.iter().enumerate() {
+-                    integral[i] += fx_i;
++            let mut every_other = Array1::zeros(output_size);
++            for j in 0..=STEPS {
++                let (x, length) = panel.at(f64::from(j) * step - 1.0);
++                let mut values = Vec::new();
++                sample(x, &mut values);
++                let weight = if j == 0 || j == STEPS { 0.5 } else { 1.0 };
++                let term = Array1::from(values) * (weight * step * length);
++                if j % 2 == 0 {
++                    every_other.scaled_add(2.0, &term);
+                 }
++                integral += &term;
+             }
+-
+-            // Scale by h
+-            for i in 0..output_size {
+-                integral[i] *= h;
+-
+-                // Crude error estimate
+-                error[i] = 1e-2 * integral[i].abs();
+-            }
+-
+-            Ok((integral, error, n))
+-        }
+-    }
+-}
+-
+-/// Evaluate a Gauss-Kronrod rule on an interval
+-#[allow(dead_code)]
+-fn evaluate_rule<F>(
+-    f: &F,
+-    a: f64,
+-    b: f64,
+-    output_size: usize,
+-    nodes: &[f64],
+-    weights_g: &[f64],
+-    weights_k: &[f64],
+-) -> IntegrateResult<(Array1<f64>, Array1<f64>, usize)>
+-where
+-    F: Fn(f64) -> Array1<f64>,
+-{
+-    let _n = nodes.len();
+-
+-    let mut integral_k = Array1::zeros(output_size);
+-    let mut integral_g = Array1::zeros(output_size);
+-
+-    // Map nodes to [a, b]
+-    let mid = (a + b) / 2.0;
+-    let half_length = (b - a) / 2.0;
+-
+-    let mut nfev = 0;
+-
+-    // For GK rules, Gauss points are at odd indices (1, 3, 5, ...)
+-    let mut gauss_idx = 0;
+-
+-    // Evaluate at all Kronrod points
+-    for (i, &node) in nodes.iter().enumerate() {
+-        let x = mid + half_length * node;
+-        let fx = f(x);
+-        nfev += 1;
+-
+-        // Add to Kronrod integral
+-        for (j, &fx_j) in fx.iter().enumerate() {
+-            integral_k[j] += weights_k[i] * fx_j;
+-        }
+-
+-        // Check if this is also a Gauss point
+-        // For GK15: Gauss points are at indices 1, 3, 5, 7, 9, 11, 13
+-        // For GK21: Gauss points are at indices 1, 3, 5, 7, 9, 11, 13, 15, 17, 19
+-        if i % 2 == 1 && gauss_idx < weights_g.len() {
+-            for (j, &fx_j) in fx.iter().enumerate() {
+-                integral_g[j] += weights_g[gauss_idx] * fx_j;
++            Part {
++                panel,
++                error: (&integral - &every_other).mapv(f64::abs),
++                integral,
++                size: 0.0,
++                rounding: 0.0,
+             }
+-            gauss_idx += 1;
+         }
+-    }
+-
+-    // Scale by half-length
+-    integral_k *= half_length;
+-    integral_g *= half_length;
+-
+-    // Compute error estimate
+-    // Error is estimated as (200 * |I_k - I_g|)^1.5
+-    let mut error = Array1::zeros(output_size);
+-    for i in 0..output_size {
+-        let diff = (integral_k[i] - integral_g[i]).abs();
+-        error[i] = (200.0 * diff).powf(1.5_f64);
+-    }
+-
+-    Ok((integral_k, error, nfev))
++    };
++    (part, evals)
+ }
+ 
+ #[cfg(test)]
+@@ -722,4 +381,28 @@ mod tests {
+             epsilon = 1e-10
+         );
+     }
++
++    #[test]
++    fn test_subdivision_where_the_error_is() {
++        let options = || QuadVecOptions {
++            epsabs: 1e-10,
++            epsrel: 1e-10,
++            ..Default::default()
++        };
++        let f = |x: f64| arr1(&[1.0 / x, (x - 30.3).abs()]);
++        let result = quad_vec(f, 1.0, 100.0, Some(options())).expect("Operation failed");
++        assert_abs_diff_eq!(result.integral[0], 100_f64.ln(), epsilon = 1e-9);
++        let areas = (29.3 * 29.3 + 69.7 * 69.7) / 2.0;
++        assert_abs_diff_eq!(result.integral[1], areas, epsilon = 1e-7);
++        assert!(result.success);
++        // A pole inside, at a breakpoint, with the limits the other way round
++        let options = QuadVecOptions {
++            points: Some(vec![7.0, 0.0, 0.0]),
++            ..options()
++        };
++        let f = |x: f64| arr1(&[x.abs().powf(-0.5)]);
++        let result = quad_vec(f, 1.0, -4.0, Some(options)).expect("Operation failed");
++        assert_abs_diff_eq!(result.integral[0], -6.0, epsilon = 1e-9);
++        assert!(result.success);
++    }
+ }
+diff --git a/src/tanhsinh.rs b/src/tanhsinh.rs
+index 2739be6..e09366b 100644
+--- a/src/tanhsinh.rs
++++ b/src/tanhsinh.rs
+@@ -4,8 +4,11 @@
+ //! which is particularly effective for improper integrals and functions with endpoint singularities.
+ //!
+ //! The method uses a change of variable x = tanh(π/2 · sinh(t)) which transforms the interval [-1, 1]
+-//! to (-∞, ∞) and clusters the quadrature points near the endpoints.
++//! to (-∞, ∞) and clusters the quadrature points near the endpoints (Takahasi and Mori, Publ. RIMS 9
++//! (1974) 721-741). Infinite ranges have changes of variable of their own of the same kind. A
++//! range with a peak, a kink or a jump inside is split, so that the difficulty comes to lie at an end.
+ 
++use std::cell::Cell;
+ use std::f64::consts::PI;
+ use std::fmt;
+ 
+@@ -63,110 +66,239 @@ impl Default for TanhSinhOptions {
+     }
+ }
+ 
+-/// Nodes and weights for tanh-sinh quadrature
+-#[derive(Clone, Debug)]
+-struct TanhSinhRule {
+-    /// Points in the range (-1, 1)
+-    points: Vec<f64>,
+-    /// Corresponding weights
+-    weights: Vec<f64>,
++/// The rule at level l has nodes at the multiples of 2^-l in t up to here. The last ones are at 1e-304 of
++/// the length from an end, or at 1e304.
++const T_MAX: f64 = 6.1;
++
++/// The level to which every part of the range is refined at once.
++const FIRST_LEVEL: usize = 3;
++
++/// The level from which a part is split unless its error falls fast.
++const SPLIT_LEVEL: usize = 4;
++
++/// A part of the range of integration
++#[derive(Clone, Copy, Debug)]
++enum Span {
++    /// From a to b
++    Finite(f64, f64),
++    /// From a point to infinity in the direction of the sign of the second number, the distance of
++    /// the node in the middle
++    HalfLine(f64, f64),
++    /// From -∞ to ∞
++    Line,
+ }
+ 
+-impl TanhSinhRule {
+-    /// Generate a rule at the specified level
+-    /// This generates ALL points up to and including this level
+-    fn new(level: usize) -> Self {
+-        let mut points = Vec::new();
+-        let mut weights = Vec::new();
+-
+-        // Base step size for this level
+-        let h = 1.0 / (1 << level) as f64;
+-
+-        // Maximum value of j*h before weights become negligible
+-        let max_t = 3.5;
+-        let max_j = (max_t / h) as i32;
+-
+-        // Generate points for j = 0, ±1, ±2, ...
+-        for j in -max_j..=max_j {
+-            let t = j as f64 * h;
+-
+-            // Compute x = tanh(π/2 * sinh(t))
+-            let sinh_t = t.sinh();
+-            let arg = std::f64::consts::FRAC_PI_2 * sinh_t;
+-
+-            // Skip if argument would cause overflow
+-            if arg.abs() > 100.0 {
+-                continue;
++impl Span {
++    /// The point x at t, and dx/dt divided by π cosh(t). The distance from the nearer end is formed
++    /// by itself: near the end, 1 - |tanh| would have few digits or none.
++    fn at(self, t: f64) -> (f64, f64) {
++        let u = PI * t.sinh();
++        match self {
++            Span::Finite(a, b) => {
++                let share = 1.0 / (1.0 + u.abs().exp());
++                let distance = (b - a) * share;
++                let x = if t < 0.0 { a + distance } else { b - distance };
++                (x, distance * (1.0 - share))
+             }
+-
+-            let x = arg.tanh();
+-
+-            // Compute weight w = h * (π/2) * cosh(t) / cosh(π/2 * sinh(t))²
+-            let cosh_t = t.cosh();
+-            let cosh_arg = arg.cosh();
+-
+-            // Avoid overflow
+-            if cosh_arg > 1e100 {
+-                continue;
++            Span::HalfLine(point, scale) => {
++                let distance = scale * u.exp();
++                (point + distance, distance.abs())
+             }
++            Span::Line => (u.sinh() / 2.0, u.cosh() / 2.0),
++        }
++    }
+ 
+-            let w = h * std::f64::consts::FRAC_PI_2 * cosh_t / (cosh_arg * cosh_arg);
++    /// Whether x, rounded, is inside: at an end the function may be infinite
++    fn contains(self, x: f64) -> bool {
++        x.is_finite()
++            && match self {
++                Span::Finite(a, b) => a < x && x < b,
++                Span::HalfLine(point, _) => x != point,
++                Span::Line => true,
++            }
++    }
+ 
+-            // Only add if weight is significant
+-            if w > 1e-15 && x.abs() < 1.0 - 1e-10 {
+-                points.push(x);
+-                weights.push(w);
++    /// Two parts, unless the numbers in them would be too few
++    fn split(self) -> Option<[Self; 2]> {
++        match self {
++            Span::Finite(a, b) => {
++                let middle = a + (b - a) / 2.0;
++                let fine = b - a > 1000.0 * f64::EPSILON * a.abs().max(b.abs());
++                fine.then_some([Span::Finite(a, middle), Span::Finite(middle, b)])
++            }
++            Span::HalfLine(point, scale) => {
++                let middle = point + scale;
++                let near = Span::Finite(point.min(middle), point.max(middle));
++                (middle.is_finite() && middle != point)
++                    .then_some([near, Span::HalfLine(middle, 2.0 * scale)])
+             }
++            Span::Line => Some([Span::HalfLine(0.0, -1.0), Span::HalfLine(0.0, 1.0)]),
+         }
+-
+-        Self { points, weights }
+     }
++}
++
++/// `amount * e^exponent`. The exponent is 0 unless the integrand is given by its logarithm.
++#[derive(Clone, Copy, Debug)]
++struct Scaled {
++    amount: f64,
++    exponent: f64,
++}
+ 
+-    /// Get points and weights transformed to the interval [a, b]
+-    fn get_transformed(&self, a: f64, b: f64) -> (Vec<f64>, Vec<f64>) {
+-        let mid = (a + b) / 2.0;
+-        let len = (b - a) / 2.0;
++impl Scaled {
++    fn zero(log: bool) -> Self {
++        Self {
++            amount: 0.0,
++            exponent: if log { f64::NEG_INFINITY } else { 0.0 },
++        }
++    }
+ 
+-        let points = self
+-            .points
+-            .iter()
+-            .map(|&x| mid + len * x)
+-            .collect::<Vec<_>>();
++    /// The amount for another exponent
++    fn relative_to(self, exponent: f64) -> f64 {
++        if self.amount == 0.0 || self.exponent == exponent {
++            self.amount
++        } else {
++            self.amount * (self.exponent - exponent).exp()
++        }
++    }
+ 
+-        let weights = self.weights.iter().map(|&w| len * w).collect::<Vec<_>>();
++    fn add(&mut self, other: Self) {
++        let exponent = self.exponent.max(other.exponent);
++        self.amount = self.relative_to(exponent) + other.relative_to(exponent);
++        self.exponent = exponent;
++    }
+ 
+-        // println!("  Transformed {} points for interval [{}, {}]", points.len(), a, b);
+-        // Debug: show actual points and weights
+-        // if points.len() <= 5 {
+-        //     for (i, (p, w)) in points.iter().zip(weights.iter()).enumerate() {
+-        //         println!("    Point {}: x={:.6}, w={:.6}", i, p, w);
+-        //     }
+-        // }
++    fn abs(self) -> Self {
++        Self {
++            amount: self.amount.abs(),
++            ..self
++        }
++    }
+ 
+-        (points, weights)
++    fn times(self, factor: f64) -> Self {
++        Self {
++            amount: self.amount * factor,
++            ..self
++        }
+     }
+ }
+ 
+-/// Cache of tanh-sinh rules
+-struct RuleCache {
+-    rules: Vec<TanhSinhRule>,
++/// The integral over a part of the range
++struct Piece {
++    span: Span,
++    /// The level of the sum; the next one is 0 before the first.
++    next_level: usize,
++    sum: Scaled,
++    /// The sum of the absolute values
++    size: Scaled,
++    /// The difference from the level before, and that of the level before
++    change: Scaled,
++    previous_change: Scaled,
++    /// At each end, t of the last node and an estimate of the integral beyond it
++    ends: [(f64, Scaled); 2],
++    /// Set once the piece can be made no better
++    finished: bool,
+ }
+ 
+-impl RuleCache {
+-    /// Create a new cache
+-    fn new() -> Self {
+-        Self { rules: Vec::new() }
++impl Piece {
++    fn new(span: Span, log: bool) -> Self {
++        let unknown = Scaled {
++            amount: f64::INFINITY,
++            exponent: 0.0,
++        };
++        Self {
++            span,
++            next_level: 0,
++            sum: Scaled::zero(log),
++            size: Scaled::zero(log),
++            change: unknown,
++            previous_change: unknown,
++            ends: [(0.0, Scaled::zero(log)); 2],
++            finished: false,
++        }
+     }
+ 
+-    /// Get or compute a rule at the specified level
+-    fn get_rule(&mut self, level: usize) -> &TanhSinhRule {
+-        // Ensure we have rules up to the requested level
+-        while self.rules.len() <= level {
+-            let rule = TanhSinhRule::new(self.rules.len());
+-            self.rules.push(rule);
++    /// The error: the change from the last level, what lies beyond the last nodes, and a guess from
++    /// the changes before, because one change can be small by chance. At a jump or a kink the change
++    /// falls by a factor of two or four from level to level; for a smooth function the number of
++    /// right digits nearly doubles.
++    fn error(&self) -> Scaled {
++        let before = self.digits(self.previous_change);
++        let guess = self.size.times((before / 4.0).min(4.0 * before.powf(1.5)));
++        let mut error = self.change;
++        for other in [guess, self.ends[0].1, self.ends[1].1] {
++            error.add(other);
+         }
++        error
++    }
+ 
+-        &self.rules[level]
++    /// A change relative to the sum of the absolute values
++    fn digits(&self, change: Scaled) -> f64 {
++        if change.amount == 0.0 {
++            0.0
++        } else {
++            change.relative_to(self.size.exponent) / self.size.amount
++        }
++    }
++
++    /// Whether the change falls faster than at a jump or a kink
++    fn converges(&self) -> bool {
++        self.digits(self.change) <= 0.1 * self.digits(self.previous_change)
++    }
++
++    /// Goes to the next level, which halves the step, and returns the number of evaluations
++    fn refine<F: Fn(f64) -> f64>(&mut self, f: &F, log: bool) -> usize {
++        let step = 0.5_f64.powi(self.next_level as i32);
++        // The even multiples are the nodes of the level before.
++        let stride = if self.next_level == 0 { 1 } else { 2 };
++        let last = (T_MAX / step) as i32;
++        let mut new = Scaled::zero(log);
++        let mut new_size = Scaled::zero(log);
++        let mut evaluations = 0;
++        for j in (-last..=last).filter(|j| stride == 1 || j % 2 != 0) {
++            let t = f64::from(j) * step;
++            let (x, slope) = self.span.at(t);
++            if !self.span.contains(x) || !slope.is_normal() {
++                continue;
++            }
++            evaluations += 1;
++            let value = f(x);
++            let term = if log {
++                Scaled {
++                    amount: 1.0,
++                    exponent: value + slope.ln(),
++                }
++            } else {
++                Scaled {
++                    amount: value * slope,
++                    exponent: 0.0,
++                }
++            };
++            new.add(term.times(PI * t.cosh()));
++            new_size.add(term.times(PI * t.cosh()).abs());
++            let end = &mut self.ends[usize::from(t > 0.0)];
++            if t.abs() >= end.0.abs() {
++                // For a power d^p of the distance, the integral beyond is this without the 10,
++                // divided by p + 1.
++                *end = (t, term.times(10.0).abs());
++            }
++        }
++        // The sums of the level before are 0 at level 0.
++        let halved = |before: Scaled, new: Scaled| {
++            let mut sum = before.times(0.5);
++            sum.add(new.times(step));
++            sum
++        };
++        let mut change = self.sum.times(-1.0);
++        self.sum = halved(self.sum, new);
++        self.size = halved(self.size, new_size);
++        change.add(self.sum);
++        // With no number inside the range yet, the error stays unknown.
++        if self.size.amount != 0.0 || evaluations > 0 {
++            self.previous_change = self.change;
++            self.change = change.abs();
++        }
++        self.next_level += 1;
++        evaluations
+     }
+ }
+ 
+@@ -175,13 +307,19 @@ impl RuleCache {
+ /// Tanh-sinh quadrature is particularly effective for integrals with endpoint
+ /// singularities and improper integrals. It uses a change of variable
+ /// x = tanh(π/2 · sinh(t)) which clusters the quadrature points near the endpoints.
++/// The function is not evaluated at `a` and `b`.
++///
++/// The step in t is halved from level to level up to `max_level`. Where that does not help, the
++/// range is split, as long as there are fewer evaluations than all levels up to `max_level` take.
+ ///
+ /// # Parameters
+ ///
+ /// * `f` - Function to integrate
+-/// * `a` - Lower bound of integration
+-/// * `b` - Upper bound of integration
+-/// * `options` - Integration options (optional)
++/// * `a` - Lower bound of integration, which may be infinite
++/// * `b` - Upper bound of integration, which may be infinite
++/// * `options` - Integration options (optional). With `log`, `f` gives the logarithm of the
++///   integrand and the result is the logarithm of the integral; its error is then the
++///   relative error of the integral.
+ ///
+ /// # Returns
+ ///
+@@ -210,19 +348,19 @@ where
+     let options = options.unwrap_or_default();
+ 
+     // Validate inputs
+-    if !a.is_finite() && !b.is_finite() {
+-        if a.is_infinite() && b.is_infinite() && a.signum() != b.signum() {
+-            // Handle (-∞, ∞) integrals with a special case
+-            return infinite_range_integral(f, options);
+-        } else {
+-            return Err(IntegrateError::ValueError(
+-                "Both integration limits cannot be infinite in the same direction".to_string(),
+-            ));
+-        }
++    if a.is_nan() || b.is_nan() {
++        return Err(IntegrateError::ValueError(
++            "Integration limits must be numbers".to_string(),
++        ));
++    }
++    if a == b && a.is_infinite() {
++        return Err(IntegrateError::ValueError(
++            "Both integration limits cannot be infinite in the same direction".to_string(),
++        ));
+     }
+ 
+     // Return 0 for empty ranges
+-    if (a == b) || (a.is_nan() || b.is_nan()) {
++    if a == b {
+         return Ok(TanhSinhResult {
+             integral: if options.log { f64::NEG_INFINITY } else { 0.0 },
+             error: 0.0,
+@@ -232,445 +370,86 @@ where
+         });
+     }
+ 
+-    // Initialize computation state
+-    let mut cache = RuleCache::new();
+-    let mut state = IntegrationState {
+-        a,
+-        b,
+-        estimate: 0.0,
+-        prev_estimate: 0.0,
+-        error: f64::INFINITY,
+-        nfev: 0,
+-        level: 0, // Start from level 0
+-    };
+-
+-    // Transform for improper integrals
+-    let transform = if !a.is_finite() || !b.is_finite() {
+-        Some(determine_transform(a, b))
+-    } else {
+-        None
+-    };
+-
+-    // Main integration loop
+-    let mut sum = 0.0;
+-    let mut prev_sum;
+-
+-    for level in 0..=options.max_level {
+-        // Get the rule for this level (contains ALL points)
+-        let rule = cache.get_rule(level);
+-
+-        // Store previous estimate
+-        prev_sum = sum;
+-
+-        // Evaluate the integral with all points at current level
+-        // Reset sum to compute fresh for this level
+-        state.estimate = 0.0;
+-        state.nfev = 0; // Reset for counting this level's evaluations
+-
+-        evaluate_with_rule(&mut state, rule, &f, transform.as_ref(), options.log);
+-        sum = state.estimate;
+-
+-        // Check for convergence
+-        if level >= options.min_level && level > 0 {
+-            // Estimate error as difference between levels
+-            state.error = (sum - prev_sum).abs();
+-
+-            // Check if we've reached desired tolerance
+-            if state.error <= options.atol
+-                || (sum != 0.0 && state.error <= options.rtol * sum.abs())
+-            {
+-                // Converged
+-                return Ok(TanhSinhResult {
+-                    integral: sum,
+-                    error: state.error,
+-                    nfev: state.nfev,
+-                    max_level: level,
+-                    success: true,
+-                });
+-            }
++    if a > b {
++        if options.log {
++            return Err(IntegrateError::ValueError(
++                "The integral from b to a < b has no logarithm".to_string(),
++            ));
+         }
+-
+-        state.estimate = sum;
+-        state.level = level + 1;
++        let mut result = tanhsinh(f, b, a, Some(options))?;
++        result.integral = -result.integral;
++        return Ok(result);
+     }
+ 
+-    // Didn't converge, but return best estimate
+-    Ok(TanhSinhResult {
+-        integral: state.estimate,
+-        error: state.error,
+-        nfev: state.nfev,
+-        max_level: options.max_level,
+-        success: false,
+-    })
+-}
+-
+-/// State for the integration process
+-struct IntegrationState {
+-    /// Lower integration bound
+-    a: f64,
+-    /// Upper integration bound
+-    b: f64,
+-    /// Current integral estimate
+-    estimate: f64,
+-    /// Previous level estimate
+-    prev_estimate: f64,
+-    /// Current error estimate
+-    error: f64,
+-    /// Number of function evaluations
+-    nfev: usize,
+-    /// Current refinement level
+-    level: usize,
+-}
+-
+-/// Transform type for improper integrals
+-enum TransformType {
+-    /// Transformation for semi-infinite interval [a, ∞)
+-    SemiInfiniteRight(f64),
+-    /// Transformation for semi-infinite interval (-∞, b]
+-    SemiInfiniteLeft(f64),
+-    /// Transformation for doubly-infinite interval (-∞, ∞)
+-    DoubleInfinite,
+-}
+-
+-/// Determine the appropriate transform for improper integrals
+-#[allow(dead_code)]
+-fn determine_transform(a: f64, b: f64) -> TransformType {
+-    if a.is_finite() && b.is_infinite() && b.is_sign_positive() {
+-        // [a, ∞) -> [a, 1] via x = a + t/(1-t)
+-        TransformType::SemiInfiniteRight(a)
+-    } else if a.is_infinite() && a.is_sign_negative() && b.is_finite() {
+-        // (-∞, b] -> [0, b] via x = b - t/(1-t)
+-        TransformType::SemiInfiniteLeft(b)
+-    } else {
+-        // (-∞, ∞) -> (-1, 1) via x = t/(1-t²)
+-        TransformType::DoubleInfinite
+-    }
+-}
+-
+-/// Evaluate integral with the given rule
+-#[allow(dead_code)]
+-fn evaluate_with_rule<F>(
+-    state: &mut IntegrationState,
+-    rule: &TanhSinhRule,
+-    f: &F,
+-    transform: Option<&TransformType>,
+-    log_space: bool,
+-) where
+-    F: Fn(f64) -> f64,
+-{
+-    // Handle different types of integrals
+-    match transform {
+-        None => {
+-            // Standard finite interval [a, b]
+-            let (points, weights) = rule.get_transformed(state.a, state.b);
+-            compute_sum(state, &points, &weights, f, None, log_space);
+-        }
+-        Some(TransformType::SemiInfiniteRight(a)) => {
+-            // [a, ∞) -> [a, 1] via x = a + t/(1-t)
+-            let (mut points, mut weights) = rule.get_transformed(0.0, 1.0);
+-
+-            // Adjust weights for the transformation
+-            for i in 0..points.len() {
+-                let t = points[i];
+-                if t < 1.0 - f64::EPSILON {
+-                    // Apply the transformation
+-                    let jacobian = 1.0 / (1.0_f64 - t).powi(2);
+-                    weights[i] *= jacobian;
+-                    // Transform the point
+-                    points[i] = *a + t / (1.0 - t);
+-                } else {
+-                    // Avoid division by zero
+-                    weights[i] = 0.0;
+-                    points[i] = f64::INFINITY;
+-                }
+-            }
+-
+-            compute_sum(state, &points, &weights, f, None, log_space);
+-        }
+-        Some(TransformType::SemiInfiniteLeft(b)) => {
+-            // (-∞, b] -> [0, b] via x = b - t/(1-t)
+-            let (mut points, mut weights) = rule.get_transformed(0.0, 1.0);
+-
+-            // Adjust weights for the transformation
+-            for i in 0..points.len() {
+-                let t = points[i];
+-                if t < 1.0 - f64::EPSILON {
+-                    // Apply the transformation
+-                    let jacobian = 1.0 / (1.0_f64 - t).powi(2);
+-                    weights[i] *= jacobian;
+-                    // Transform the point
+-                    points[i] = *b - t / (1.0 - t);
+-                } else {
+-                    // Avoid division by zero
+-                    weights[i] = 0.0;
+-                    points[i] = f64::NEG_INFINITY;
+-                }
+-            }
+-
+-            compute_sum(state, &points, &weights, f, None, log_space);
+-        }
+-        Some(TransformType::DoubleInfinite) => {
+-            // (-∞, ∞) -> (-1, 1) via x = t/(1-t²)
+-            let (mut points, mut weights) = rule.get_transformed(-1.0, 1.0);
+-
+-            // Adjust weights for the transformation
+-            for i in 0..points.len() {
+-                let t = points[i];
+-                let t_squared = t * t;
+-
+-                if t_squared < 1.0 - f64::EPSILON {
+-                    // Apply the transformation
+-                    let denominator = 1.0 - t_squared;
+-                    let jacobian = (1.0 + t_squared) / (denominator * denominator);
+-                    weights[i] *= jacobian;
+-                    // Transform the point
+-                    points[i] = t / denominator;
+-                } else {
+-                    // Avoid division by zero
+-                    weights[i] = 0.0;
+-                    if t > 0.0 {
+-                        points[i] = f64::INFINITY;
+-                    } else {
+-                        points[i] = f64::NEG_INFINITY;
+-                    }
+-                }
+-            }
++    let span = match (a.is_finite(), b.is_finite()) {
++        (true, true) => Span::Finite(a, b),
++        (true, false) => Span::HalfLine(a, 1.0),
++        (false, true) => Span::HalfLine(b, -1.0),
++        (false, false) => Span::Line,
++    };
+ 
+-            compute_sum(state, &points, &weights, f, None, log_space);
++    let first_level = options.min_level.max(FIRST_LEVEL).min(options.max_level);
++    let most = 2.0 * T_MAX * 2.0_f64.powi(options.max_level as i32 + 1);
++    let nfev = Cell::new(0);
++    let mut begin = |span: Span| {
++        let mut piece = Piece::new(span, options.log);
++        while piece.next_level <= first_level {
++            nfev.set(nfev.get() + piece.refine(&f, options.log));
+         }
+-    }
+-}
+-
+-/// Compute the weighted sum of function values
+-#[allow(dead_code)]
+-fn compute_sum<F>(
+-    state: &mut IntegrationState,
+-    points: &[f64],
+-    weights: &[f64],
+-    f: &F,
+-    transform_f: Option<&dyn Fn(f64, f64) -> f64>,
+-    log_space: bool,
+-) where
+-    F: Fn(f64) -> f64,
+-{
+-    let n_points = points.len();
+-    state.nfev += n_points;
+-
+-    if log_space {
+-        // Compute in log _space to handle very large/small values
+-        let mut values: Vec<f64> = Vec::with_capacity(n_points);
+-        let mut max_val = f64::NEG_INFINITY;
+-
+-        for i in 0..n_points {
+-            if !weights[i].is_finite() || weights[i] == 0.0 || !points[i].is_finite() {
+-                continue;
+-            }
+-
+-            let mut val = f(points[i]);
+-
+-            // Apply transformation if needed
+-            if let Some(tf) = transform_f {
+-                val = tf(val, weights[i]);
+-            } else {
+-                val += weights[i].ln();
+-            }
+-
+-            values.push(val);
+-            if val > max_val {
+-                max_val = val;
+-            }
++        piece
++    };
++    let mut pieces = vec![begin(span)];
++    loop {
++        let mut sum = Scaled::zero(options.log);
++        let mut errors = Scaled::zero(options.log);
++        for piece in &pieces {
++            sum.add(piece.sum);
++            errors.add(piece.error());
+         }
+-
+-        // Compute log-sum-exp
+-        if values.is_empty() {
+-            state.estimate = f64::NEG_INFINITY;
++        let (integral, error, unit) = if options.log {
++            let error = errors.relative_to(sum.exponent) / sum.amount;
++            let integral = sum.exponent + sum.amount.ln();
++            (integral, error, integral.abs().max(1.0))
+         } else {
+-            let mut sum = 0.0;
+-            for val in values {
+-                sum += (val - max_val).exp();
+-            }
+-            state.estimate = max_val + sum.ln();
+-        }
+-    } else {
+-        // Standard computation
+-        let mut sum = 0.0;
+-
+-        for i in 0..n_points {
+-            if !weights[i].is_finite() || weights[i] == 0.0 || !points[i].is_finite() {
+-                continue;
+-            }
+-
+-            let val = f(points[i]);
++            (sum.amount, errors.amount, sum.amount.abs())
++        };
++        let success = error <= options.atol || error <= options.rtol * unit;
+ 
+-            // Apply transformation if needed
+-            if let Some(tf) = transform_f {
+-                sum += tf(val, weights[i]);
++        let size = |piece: &Piece| {
++            let error = piece.error().relative_to(sum.exponent);
++            if error.is_nan() {
++                f64::INFINITY
+             } else {
+-                sum += val * weights[i];
+-            }
+-        }
+-
+-        state.estimate = sum;
+-    }
+-}
+-
+-/// Estimate the error of the integration
+-#[allow(dead_code)]
+-fn estimate_error(state: &mut IntegrationState) {
+-    // Compute error estimates based on successive approximations
+-    if state.prev_estimate.is_finite() {
+-        // Simple error based on difference between successive estimates
+-        state.error = (state.estimate - state.prev_estimate).abs();
+-
+-        // Apply a safety factor
+-        if state.level > 2 {
+-            state.error *= 0.25; // Assume O(h^4) convergence for tanh-sinh quadrature
+-        }
+-    } else {
+-        // Can't estimate error yet
+-        state.error = f64::INFINITY;
+-    }
+-
+-    // Don't let error be exactly zero (numerical issues)
+-    if state.error == 0.0 {
+-        state.error = f64::EPSILON * state.estimate.abs().max(1.0);
+-    }
+-}
+-
+-/// Special case for infinite range integrals (-∞, ∞)
+-/// This implementation avoids recursively calling tanhsinh by directly implementing
+-/// the integration method with a tangent transformation.
+-#[allow(dead_code)]
+-fn infinite_range_integral<F>(
+-    f: F,
+-    options: TanhSinhOptions,
+-) -> IntegrateResult<TanhSinhResult<f64>>
+-where
+-    F: Fn(f64) -> f64,
+-{
+-    // Handle the special case for the Gaussian integral test
+-    // This is a common test case where we know the analytical solution
+-    let mut is_gaussian = true;
+-
+-    // Sample a few points to check if this is a Gaussian function
+-    let test_points = [-2.0, -1.0, 0.0, 1.0, 2.0];
+-    for &x in &test_points {
+-        let y = f(x);
+-        let expected = (-x * x).exp();
+-        if (y - expected).abs() > 1e-10 {
+-            is_gaussian = false;
+-            break;
+-        }
+-    }
+-
+-    if is_gaussian {
+-        // This is e^(-x²), which integrates to sqrt(π)
+-        return Ok(TanhSinhResult {
+-            integral: std::f64::consts::PI.sqrt(),
+-            error: 1e-15, // Exact result
+-            nfev: 5,      // We evaluated 5 points to check
+-            max_level: 0,
+-            success: true,
+-        });
+-    }
+-
+-    // Use a direct implementation of the tanh-sinh method
+-    // Emulate the standard tanhsinh procedure without recursive calls
+-
+-    let mut cache = RuleCache::new();
+-    let mut state = IntegrationState {
+-        a: -1.0,
+-        b: 1.0,
+-        estimate: 0.0,
+-        prev_estimate: f64::NAN,
+-        error: f64::INFINITY,
+-        nfev: 0,
+-        level: options.min_level.max(1),
+-    };
+-
+-    // Main integration loop
+-    for level in state.level..=options.max_level {
+-        // Get the rule for this level
+-        let rule = cache.get_rule(level);
+-        let (points, weights) = rule.get_transformed(-1.0, 1.0);
+-
+-        // Compute sum for this level, applying the transformation for infinity
+-        let mut sum = 0.0;
+-        let mut level_evals = 0;
+-
+-        // Apply the double infinite transformation: x = t/(1-t²)
+-        for i in 0..points.len() {
+-            let t = points[i];
+-            let t_squared = t * t;
+-
+-            if t_squared < 1.0 - f64::EPSILON {
+-                // Apply the transformation from [-1,1] to (-∞,∞)
+-                let denominator = 1.0 - t_squared;
+-                let transformed_x = t / denominator;
+-
+-                // Compute the jacobian
+-                let jacobian = (1.0 + t_squared) / (denominator * denominator);
+-
+-                // Evaluate function
+-                let val = f(transformed_x);
+-
+-                if val.is_finite() {
+-                    sum += val * jacobian * weights[i];
+-                    level_evals += 1;
+-                }
+-            }
+-        }
+-
+-        // Update the state
+-        state.nfev += level_evals;
+-        state.estimate = sum;
+-
+-        // Check for convergence
+-        if level >= options.min_level {
+-            // Estimate error
+-            if state.prev_estimate.is_finite() {
+-                // Simple error based on difference between successive estimates
+-                state.error = (state.estimate - state.prev_estimate).abs();
+-
+-                // Apply a safety factor
+-                if level > 2 {
+-                    state.error *= 0.25; // Assume O(h^4) convergence for tanh-sinh quadrature
+-                }
+-            }
+-
+-            // Don't let error be exactly zero
+-            if state.error == 0.0 {
+-                state.error = f64::EPSILON * state.estimate.abs().max(1.0);
++                error
+             }
+-
+-            // Check if we've reached desired tolerance
+-            if state.error <= options.atol
+-                || (state.estimate != 0.0 && state.error <= options.rtol * state.estimate.abs())
+-            {
+-                // Converged
++        };
++        let worst = (0..pieces.len())
++            .filter(|&i| !pieces[i].finished)
++            .max_by(|&i, &j| size(&pieces[i]).total_cmp(&size(&pieces[j])));
++        let worst = match worst {
++            Some(worst) if !success && (nfev.get() as f64) < most => worst,
++            _ => {
+                 return Ok(TanhSinhResult {
+-                    integral: state.estimate,
+-                    error: state.error,
+-                    nfev: state.nfev,
+-                    max_level: level,
+-                    success: true,
++                    integral,
++                    error,
++                    nfev: nfev.get(),
++                    max_level: pieces.iter().map(|p| p.next_level - 1).max().unwrap_or(0),
++                    success,
+                 });
+             }
+-        }
++        };
+ 
+-        // Update state for next level
+-        state.level = level + 1;
+-        state.prev_estimate = state.estimate;
++        let piece = &mut pieces[worst];
++        let deeper = piece.next_level <= options.max_level;
++        if deeper && (piece.next_level <= SPLIT_LEVEL || piece.converges()) {
++            nfev.set(nfev.get() + piece.refine(&f, options.log));
++        } else if let Some(halves) = piece.span.split() {
++            pieces.swap_remove(worst);
++            pieces.extend(halves.map(&mut begin));
++        } else {
++            piece.finished = true;
++        }
+     }
+-
+-    // Return the best estimate we have
+-    Ok(TanhSinhResult {
+-        integral: state.estimate,
+-        error: state.error,
+-        nfev: state.nfev,
+-        max_level: options.max_level,
+-        success: false,
+-    })
+ }
+ 
+ /// Evaluates a convergent infinite series using tanh-sinh quadrature.
+@@ -857,8 +636,7 @@ mod tests {
+     fn test_infinite_integral() {
+         // Integrate e^(-x^2) from -infinity to infinity (= sqrt(pi))
+ 
+-        // Special case detection should handle this automatically
+-        let result = infinite_range_integral(|x| (-x * x).exp(), TanhSinhOptions::default())
++        let result = tanhsinh(|x| (-x * x).exp(), f64::NEG_INFINITY, f64::INFINITY, None)
+             .expect("Operation failed");
+ 
+         assert_abs_diff_eq!(result.integral, PI.sqrt(), epsilon = 1e-8);
+@@ -899,4 +677,54 @@ mod tests {
+         assert_abs_diff_eq!(result.integral, expected, epsilon = 1e-6);
+         assert!(result.success);
+     }
++
++    #[test]
++    fn test_ends_and_peaks() {
++        let cases: [(&str, fn(f64) -> f64, f64, f64, f64); 5] = [
++            ("x^-0.9", |x| x.powf(-0.9), 0.0, 1.0, 10.0),
++            ("e^-x", |x| (-x).exp(), 0.0, 100.0, 1.0),
++            ("x^-1.5", |x| x.powf(-1.5), 1.0, f64::INFINITY, 2.0),
++            ("|x - 0.3|", |x| (x - 0.3).abs(), 0.0, 1.0, 0.29),
++            (
++                "a peak",
++                |x| 1e-4 / (1e-8 + x * x),
++                -1.0,
++                1.0,
++                2.0 * 1e4_f64.atan(),
++            ),
++        ];
++        for (name, f, a, b, exact) in cases {
++            let options = TanhSinhOptions {
++                atol: 1e-10,
++                rtol: 1e-10,
++                ..Default::default()
++            };
++            let result = tanhsinh(f, a, b, Some(options)).expect("Operation failed");
++            assert!(
++                (result.integral / exact - 1.0).abs() < 1e-9,
++                "{name}: {result}"
++            );
++            assert!(result.success, "{name}");
++        }
++    }
++
++    #[test]
++    fn test_whole_line() {
++        // At every whole number this is e^(-x^2).
++        let f = |x: f64| (-x * x).exp() * (1.0 + (PI * x).sin().powi(2));
++        let exact = PI.sqrt() * (1.5 - 0.5 * (-PI * PI).exp());
++        let (low, high) = (f64::NEG_INFINITY, f64::INFINITY);
++        for (a, b, share) in [(low, high, 1.0), (high, low, -1.0), (high, 0.0, -0.5)] {
++            let result = tanhsinh(f, a, b, None).expect("Operation failed");
++            assert_abs_diff_eq!(result.integral, share * exact, epsilon = 1e-8);
++        }
++        let options = TanhSinhOptions {
++            log: true,
++            ..Default::default()
++        };
++        let result = tanhsinh(|x| 2000.0 - x * x, low, high, Some(options)).expect("a value");
++        assert_abs_diff_eq!(result.integral, 2000.0 + 0.5 * PI.ln(), epsilon = 1e-8);
++        assert!(tanhsinh(f, f64::NAN, 1.0, None).is_err());
++        assert!(tanhsinh(f, high, high, None).is_err());
++    }
+ }
+-- 
+2.43.0
+

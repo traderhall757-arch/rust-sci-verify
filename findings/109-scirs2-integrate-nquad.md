@@ -59,6 +59,19 @@ e^(-x^2) on the line: value=1.7724025155529726 abs_error=3.9e-16 converged=true 
 True values from closed forms (Re[((e^20i - 1)/20i) ((e^10i - 1)/10i)], 4,
 (pi/100) erf(5)^2, 1/3, 1, sqrt(pi), pi) at 50 and 100 digits.
 
+## Fix
+
+Part 131 (2026-12-28), in [the scirs2-integrate patch](../fixes/scirs2-integrate/0001-Fix-quad-quad_vec-tanhsinh-cubature-nquad-trapezoid-.patch), held, not submitted (rule 8). `cubature` integrates each dimension adaptively over the ones after it, by the code that `quad` uses (finding 225): the panel with the largest error is split next.
+An inner integral is asked for a quarter of the error that the outer one may have, and its error is carried along, so that `abs_error` covers every dimension. Infinite ranges take `x = a + (1 - t) / t`, with infinity at t = 0, where the doubles are dense.
+The rule has 21 nodes, or 15 or 7 where `max_evals` is too small for them in every dimension. `max_evals` and `max_recursion_depth` are kept to, and `converged` is true only if the error meets the tolerances. The public signatures stay.
+All 24 points of `quad_inf` and all 40 of `dblquad` pass (worst error 1.6e-15 and 3.8e-12 for a requested 1e-10).
+
+Off the grid (scratch scan, `random.Random` seeds 13101 to 13103, true values from the closed forms with mpmath, accuracy 1e-10): 600 integrals over infinite ranges and 480 over rectangles. The release is wrong at 577 and 301, always with `converged = true`, the fix at none.
+In 3 to 7 dimensions it is nowhere less accurate than the release on finite ranges.
+
+What changes for users: `nquad` takes 529 evaluations or more for two dimensions instead of 49, so 13 instead of 0.7 microseconds for e^(xy), and 1.1 ms for sqrt(xy), which the release gets wrong by 7e-4. With the default 50,000 evaluations 4 of the 40 points of `dblquad` do not reach 1e-10.
+In four and more dimensions the default accuracy of 1.5e-8 is mostly out of reach with 50,000 evaluations, and `converged` is then false; over R^4 a bell curve comes out with an error of 0.5% after 38,000 evaluations, where the release took 160,000 (it did not look at `max_evals`) and was off by 0.01%.
+
 ## Notes
 
 - Root cause (`src/cubature.rs`): the rule commented as "7-point Gauss-Kronrod" (line 345)
@@ -75,4 +88,4 @@ True values from closed forms (Re[((e^20i - 1)/20i) ((e^10i - 1)/10i)], 4,
   Seed 10412, x^m y^n with m, n up to 13: none. Seed 10413, p / (p^2 + x^2 + y^2)^(3/2) on [-1, 1]^2, p from 0.05 to 10: 46 of 60, by up to a factor of 11. Seed 10409, 400 one-dimensional integrals over infinite ranges: all wrong, median error 0.5%, worst a factor of 10.
 - The spot check of part 63c (seeds 63 and 64) had 24 cases, none with an `abs_error` that covered the true error; its count of failing waves starts at w about 5.3.
 - `nquad` integrates over rectangles only (SciPy's `dblquad` takes curved limits).
-- Gap-map row `scipy.integrate.dblquad`. No patch is written here; nothing was sent to the crate's authors.
+- Gap-map row `scipy.integrate.dblquad`. Nothing was sent to the crate's authors.

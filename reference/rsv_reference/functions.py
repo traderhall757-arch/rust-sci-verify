@@ -23900,6 +23900,138 @@ DBLQUAD = Spec(
 )
 
 
+# Integrals that only a function for infinite ranges takes (part 131, finding 333): a bell curve
+# with a ripple that is 0 at every whole number, limits the other way round, and integrands given
+# by their logarithm.
+def _mp_quad_line(p, q, a, b) -> mpmath.mpf:
+    """The integral of e^(-x^2) (1 + p sin^2(q x)) between limits that are 0 or infinite. On
+    the whole line it is sqrt(pi) (1 + p (1 - e^(-q^2)) / 2), from sin^2 = (1 - cos(2 q x)) / 2 and
+    DLMF 7.7.3 (the integral of e^(-x^2) cos(2 q x) is sqrt(pi) e^(-q^2)); the function is even."""
+    half = mpmath.sqrt(mpmath.pi) * (1 + p * (1 - mpmath.exp(-q * q)) / 2) / 2
+    return half * (mpmath.sign(b) - mpmath.sign(a))
+
+
+def _sc_quad_line(p: float, q: float, a: float, b: float) -> float:
+    return si.quad(
+        lambda x: math.exp(-x * x) * (1.0 + p * math.sin(q * x) ** 2),
+        a,
+        b,
+        epsabs=_QUAD_REQUEST,
+        epsrel=_QUAD_REQUEST,
+        limit=_QUAD_LIMIT,
+    )[0]
+
+
+QUAD_LINE = Spec(
+    name="quad_line",
+    description=(
+        "Integral of e^(-x^2) (1 + p sin^2(q x)) from a to b, each 0 or infinite "
+        "(scipy.integrate.quad), at a requested accuracy of 1e-10. Limits the other way round change the "
+        "integral's sign. Reference: the closed form at the double inputs (DLMF 7.7.3)"
+    ),
+    inputs=("p", "q", "a", "b"),
+    tolerance=1e-9,
+    tolerance_reason=(
+        _QUAD_TOLERANCE_TEXT + "A dataset of its own because most functions checked on quad_inf "
+        "refuse limits the other way round. SciPy passes every point"
+    ),
+    grid_description=(
+        "p = 0 (the bell curve itself), and p = 1, -0.5 with q = pi, where the function is that of the "
+        "bell curve at every whole number, and p = 1 with q = 1, pi / 2, 2 pi; each on the whole line, "
+        "[0, inf) and (-inf, 0], with the limits in both orders"
+    ),
+    grid=lambda: [
+        (p, q, a, b)
+        for p, q in (
+            (0.0, 1.0),
+            (1.0, math.pi),
+            (-0.5, math.pi),
+            (1.0, 1.0),
+            (1.0, math.pi / 2),
+            (1.0, 2 * math.pi),
+        )
+        for low, high in (_REAL_LINE, (0.0, math.inf), (-math.inf, 0.0))
+        for a, b in ((low, high), (high, low))
+    ],
+    mpmath_fn=_mp_quad_line,
+    scipy_name="scipy.integrate.quad",
+    scipy_fn=_sc_quad_line,
+)
+
+_QUAD_LOG_ROWS = (
+    ("power", ((2.0, 0.0), (-0.5, 0.0), (300.0, 0.0)), (_UNIT,)),
+    ("power", ((-2.0, 0.0), (-4.0, 0.0)), ((2.0, math.inf),)),
+    ("exp", ((1000.0, 0.0), (-1000.0, 0.0), (3.0, 0.0)), (_UNIT,)),
+    ("exp", ((-1000.0, 0.0),), ((1.0, 2.0), (1.0, math.inf))),
+    ("exp", ((-2.0, 0.0),), ((0.0, math.inf),)),
+    ("exp", ((2.0, 0.0),), ((-math.inf, 400.0),)),
+    ("lorentz", ((1.0, 0.0), (0.1, 0.0), (10.0, 0.0), (1.0, 3.0)), (_REAL_LINE,)),
+    ("lorentz", ((1.0, 0.0),), ((0.0, math.inf), (0.0, 1.0))),
+    ("gauss", ((1.0, 0.0), (0.1, 0.0), (10.0, 0.0), (1.0, 3.0)), (_REAL_LINE,)),
+    ("gauss", ((1.0, 0.0),), ((40.0, 41.0), (40.0, math.inf), (0.0, 1.0))),
+)  # fmt: skip
+
+
+def _mp_quad_log(kind, p, q, a, b) -> mpmath.mpf:
+    """The logarithm of the integral of `_mp_quad`, whose two antiderivatives can agree in more
+    digits than are carried: next to a large x a bell curve is taken from its upper tail."""
+    if _INTEGRANDS_1D[int(kind)] == "gauss" and a > q:
+        tail = mpmath.erfc((a - q) / p) - mpmath.erfc((b - q) / p)
+        return mpmath.log(mpmath.sqrt(mpmath.pi) / 2 * tail)
+    return mpmath.log(_mp_quad(kind, p, q, a, b))
+
+
+def _ln_integrand_1d(kind: float, p: float, q: float, x):
+    """The logarithm of `_integrand_1d`, for arrays, without forming its value."""
+    match _INTEGRANDS_1D[int(kind)]:
+        case "power":
+            return p * np.log(x)
+        case "exp":
+            return p * x
+        case "lorentz":
+            return math.log(p) - np.log(p * p + (x - q) * (x - q))
+        case _:
+            return -(((x - q) / p) ** 2) - math.log(p)
+
+
+def _sc_quad_log(kind: float, p: float, q: float, a: float, b: float) -> float:
+    result = si.tanhsinh(
+        lambda x: _ln_integrand_1d(kind, p, q, x), a, b, log=True, rtol=math.log(_QUAD_REQUEST)
+    )
+    return float(result.integral.real)
+
+
+QUAD_LOG = Spec(
+    name="quad_log",
+    description=(
+        "Logarithm of the integral of f(x) from a to b, where f is given by its logarithm "
+        "(scipy.integrate.tanhsinh with log=True), at a requested relative accuracy of the integral of 1e-10. "
+        "Input kind is a code for f, with parameters p and q: 0 x^p; 2 e^(p x); 4 p / (p^2 + "
+        "(x - q)^2); 5 exp(-((x - q) / p)^2) / p. Reference: the logarithm of the closed form at the "
+        "double inputs"
+    ),
+    inputs=("kind", "p", "q", "a", "b"),
+    tolerance=1e-9,
+    tolerance_reason=(
+        "Every call asks for a relative accuracy of the integral of 1e-10, which is an absolute one of "
+        "its logarithm. Every logarithm here is at least 0.1 in size (tested), so an answer that meets the "
+        "request is within 1e-9 of it relatively, and 1e-9 accepts nothing worse. SciPy passes every point "
+        "(worst 6.2e-11)"
+    ),
+    grid_description=(
+        "x^p on [0, 1] for p = 2, -1/2, 300 and on [2, inf) for p = -2, -4; e^(p x) on [0, 1] for p = 3, 1000, "
+        "-1000, on [1, 2] and [1, inf) for p = -1000, on [0, inf) for p = -2 and on (-inf, 400] for p = 2; "
+        "peaks and bell curves of width 0.1, 1, 10 at 0 and of width 1 at 3 on the whole line, and of width 1 "
+        "at 0 on [0, 1], on [0, inf) (peak) and on [40, 41] and [40, inf) (bell curve). Many of the integrals "
+        "are far outside the range of double precision, for which the logarithm is there"
+    ),
+    grid=lambda: _codes(_INTEGRANDS_1D, _QUAD_LOG_ROWS),
+    mpmath_fn=_mp_quad_log,
+    scipy_name="scipy.integrate.tanhsinh",
+    scipy_fn=_sc_quad_log,
+)
+
+
 # The composite trapezoid and Simpson rules (roadmap step 4, part 105): of sampled values,
 # as SciPy takes them, and of a function on equal steps, as the crates take it. The exact
 # value is that of the rule, not of the integral it approximates.
@@ -28559,7 +28691,7 @@ ALL: tuple[Spec, ...] = (
     RANKDATA, ZSCORE, ZSCORE_OFFSET,
     LINEAR_SUM_ASSIGNMENT, LINEAR_SUM_ASSIGNMENT_COST, BOXCOX, GAUSSIAN_KDE, GAUSSIAN_KDE_OFFSET, KNN_DENSITY, GAUSSIAN_KDE_2D, KERNEL_DENSITY,
     BANDWIDTH_RULES, KRUSKAL, FRIEDMANCHISQUARE, NORMALTEST, LOGRANK, RANK_TESTS_NAN,
-    QUAD, QUAD_INF, DBLQUAD,
+    QUAD, QUAD_INF, QUAD_LINE, QUAD_LOG, DBLQUAD,
     TRAPEZOID, SIMPSON, TRAPEZOID_FUNCTION, SIMPSON_FUNCTION,
     CUBIC_SPLINE, CUBIC_SPLINE_EXTRAPOLATE, CUBIC_SPLINE_DERIVATIVE, CUBIC_SPLINE_INTEGRAL,
     PCHIP, PCHIP_EXTRAPOLATE, INTERP1D, INTERP1D_EXTRAPOLATE,

@@ -2851,3 +2851,16 @@ Part 150 fixed findings 258 to 260 and 321 to 332 in the held patch for scirs2-s
 
 - **Effect on the scores:** none; the total stays 906.6.
 - **What to use** until then: `wiener_filter_freq` with `noise_power` set to the noise's variance times the number of samples, for lengths that are a power of two; `spectral_subtraction` with a noise spectrum of your own; the plain spectrogram instead of `reassigned_spectrogram`; `MUSICEstimator` or `ESPRIT` instead of `RootMUSIC` and `TlsESPRIT`; `window::kaiser`, but for its two ends (247), instead of the windows of the filter banks; NumPy's `roots` for poles.
+
+## Part 131: the integrals of scirs2-integrate
+
+Part 131 fixed findings 109, 225, 226, 227 and 229 in a held patch for scirs2-integrate 0.6.6. Two datasets are new, for what `tanhsinh` does with infinite ranges and logarithms (finding 333).
+
+| Dataset | scirs2-integrate 0.6.6 `tanhsinh` is wrong at |
+|---|---|
+| `quad_line` | 21 of 36: limits from infinity down, and a ripple that it takes for a bell curve (333) |
+| `quad_log` | 11 of 25: every logarithm over the whole line (333), and three ranges whose ends matter (227) |
+
+- **Effect on the scores:** none; the total stays 906.6. **With the patch,** once a release has it, the row `dblquad` would go from gap 3 to 1, because `nquad` takes rectangles only (6.0 to 2.0): 906.6 would become 902.6. The rows `quad`, `trapezoid` and `simpson` are scored by other crates
+  (quadrature, gauss-quad); the patched `tanhsinh` would be the first function checked here that is right on finite and infinite ranges, which would let the row `quad` (18.0) name it and close.
+- **What to use** until then: quad-rs `integrate_interval` for finite ranges, and `tanhsinh` for infinite ones with the smaller limit first and a function that is not within 1e-10 of e^(-x^2) at -2, -1, 0, 1 and 2.

@@ -31,8 +31,9 @@ more than one right answer: every number within the requested accuracy of the
 true value. Its tolerance follows from that: the dataset asks every function
 for one fixed accuracy, the same as SciPy, and the tolerance is the largest
 relative error an answer within it can have, provided that rounding costs less
-(tested). For `quad`, `quad_inf` and `dblquad` that is 1e-10 asked for, true
-values of at least 0.1, and so 1e-9. Limits on the work (a number of
+(tested). For `quad`, `quad_inf`, `quad_line` and `dblquad` that is 1e-10 asked for, true
+values of at least 0.1, and so 1e-9. (`quad_log`, part 131, gives logarithms of integrals: a relative accuracy of
+the integral is an absolute one of its logarithm, and the logarithms are at least 0.1 in size too.) Limits on the work (a number of
 evaluations or of pieces) are set high enough not to decide the result, and the
 check says how. Judged is the value alone: an answer that misses the
 tolerance is wrong also when the function reports that it did not converge (the

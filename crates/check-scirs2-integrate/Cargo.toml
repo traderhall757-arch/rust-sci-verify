@@ -16,6 +16,7 @@ integrands.workspace = true
 # provides the arrays that `quad_vec` and `cubature` take.
 scirs2-core = { version = "=0.6.6", default-features = false }
 scirs2-integrate = { version = "=0.6.6", default-features = false }
+scirs2-integrate-fix.workspace = true
 
 [package.metadata.rsv]
 # See scripts/check_api_tests.py.

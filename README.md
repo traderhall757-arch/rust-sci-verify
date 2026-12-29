@@ -47,7 +47,7 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 | rubato 5.1.1 | [report](reports/rubato-5.1.1.md) |  |
 | savgol-rs 0.1.0 | [report](reports/savgol-rs-0.1.0.md) |  |
 | sci-rs 0.4.1 | [report](reports/sci-rs-0.4.1.md) | [report with the patch](reports/sci-rs-fix-0.1.0.md) |
-| scirs2-integrate 0.6.6 | [report](reports/scirs2-integrate-0.6.6.md) |  |
+| scirs2-integrate 0.6.6 | [report](reports/scirs2-integrate-0.6.6.md) | [report with the patch](reports/scirs2-integrate-fix-0.1.0.md) |
 | scirs2-interpolate 0.6.6 | [report](reports/scirs2-interpolate-0.6.6.md) |  |
 | scirs2-signal 0.6.6 | [report](reports/scirs2-signal-0.6.6.md) | [report with the patch](reports/scirs2-signal-fix-0.1.0.md) |
 | scirs2-special 0.6.6 | [report](reports/scirs2-special-0.6.6.md) |  |

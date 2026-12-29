@@ -5,6 +5,8 @@
 //! its inputs in the header's order: the integrand's code and its parameters p
 //! and q, then the limits.
 
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
+
 /// `quad` on `quad`: an error where f is infinite at 0, and 2 instead of 1 for the
 /// wave with 20 whole periods.
 pub(crate) const QUAD: &[&[f64]] = &[
@@ -210,4 +212,49 @@ pub(crate) const SIMPSON: &[&[f64]] = &[
     &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 10001.0, 1.0],
     &[0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 100001.0, 1.0],
     &[20.1, 20.4, 19.8, 100001.0, 1.0],
+];
+
+/// `tanhsinh` on `quad_line`: limits from infinity down, and ripples that it takes for the bell
+/// curve because they vanish at the five places where it looks.
+pub(crate) const TANHSINH_LINE: &[&[f64]] = &[
+    &[0.0, 1.0, f64::INFINITY, f64::NEG_INFINITY],
+    &[0.0, 1.0, f64::INFINITY, 0.0],
+    &[0.0, 1.0, 0.0, f64::NEG_INFINITY],
+    &[1.0, PI, f64::NEG_INFINITY, f64::INFINITY],
+    &[1.0, PI, f64::INFINITY, f64::NEG_INFINITY],
+    &[1.0, PI, f64::INFINITY, 0.0],
+    &[1.0, PI, 0.0, f64::NEG_INFINITY],
+    &[-0.5, PI, f64::NEG_INFINITY, f64::INFINITY],
+    &[-0.5, PI, f64::INFINITY, f64::NEG_INFINITY],
+    &[-0.5, PI, f64::INFINITY, 0.0],
+    &[-0.5, PI, 0.0, f64::NEG_INFINITY],
+    &[1.0, 1.0, f64::INFINITY, f64::NEG_INFINITY],
+    &[1.0, 1.0, f64::INFINITY, 0.0],
+    &[1.0, 1.0, 0.0, f64::NEG_INFINITY],
+    &[1.0, FRAC_PI_2, f64::INFINITY, f64::NEG_INFINITY],
+    &[1.0, FRAC_PI_2, f64::INFINITY, 0.0],
+    &[1.0, FRAC_PI_2, 0.0, f64::NEG_INFINITY],
+    &[1.0, TAU, f64::NEG_INFINITY, f64::INFINITY],
+    &[1.0, TAU, f64::INFINITY, f64::NEG_INFINITY],
+    &[1.0, TAU, f64::INFINITY, 0.0],
+    &[1.0, TAU, 0.0, f64::NEG_INFINITY],
+];
+
+/// `tanhsinh` with `log` on `quad_log`: every integral over the whole line.
+pub(crate) const TANHSINH_LOG_LINE: &[&[f64]] = &[
+    &[4.0, 1.0, 0.0, f64::NEG_INFINITY, f64::INFINITY],
+    &[4.0, 0.1, 0.0, f64::NEG_INFINITY, f64::INFINITY],
+    &[4.0, 10.0, 0.0, f64::NEG_INFINITY, f64::INFINITY],
+    &[4.0, 1.0, 3.0, f64::NEG_INFINITY, f64::INFINITY],
+    &[5.0, 1.0, 0.0, f64::NEG_INFINITY, f64::INFINITY],
+    &[5.0, 0.1, 0.0, f64::NEG_INFINITY, f64::INFINITY],
+    &[5.0, 10.0, 0.0, f64::NEG_INFINITY, f64::INFINITY],
+    &[5.0, 1.0, 3.0, f64::NEG_INFINITY, f64::INFINITY],
+];
+
+/// `tanhsinh` with `log` on `quad_log`: the strips at the ends of the range that finding 227 is about.
+pub(crate) const TANHSINH_LOG_ENDS: &[&[f64]] = &[
+    &[0.0, -0.5, 0.0, 0.0, 1.0],
+    &[0.0, 300.0, 0.0, 0.0, 1.0],
+    &[2.0, -1000.0, 0.0, 0.0, 1.0],
 ];
