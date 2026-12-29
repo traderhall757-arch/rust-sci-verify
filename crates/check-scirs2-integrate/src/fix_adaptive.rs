@@ -537,3 +537,143 @@ fn cubature_of_a_logarithm() {
     let exact = (-1.0_f64).exp_m1() * (-2.0_f64).exp_m1() / 2.0;
     close(result.value, exact, 1e-15);
 }
+
+/// Only numbers inside the range are sampled, for the number of components too.
+#[test]
+fn quad_vec_stays_inside_the_range() {
+    use std::cell::RefCell;
+    for (a, b, points) in [
+        (3.0, 3.0, None),
+        (3.0, 5.0, None),
+        (3.0, 5.0, Some(vec![4.5])),
+        (-0.25, -0.5, None),
+    ] {
+        let seen = RefCell::new(Vec::new());
+        let options = QuadVecOptions {
+            points,
+            ..QuadVecOptions::default()
+        };
+        let f = |x: f64| {
+            seen.borrow_mut().push(x);
+            arr1(&[x])
+        };
+        quad_vec(f, a, b, Some(options)).unwrap();
+        let (least, most) = (a.min(b), a.max(b));
+        for x in seen.into_inner() {
+            assert!((least..=most).contains(&x), "{x} from {a} to {b}");
+        }
+    }
+}
+
+/// The sums are formed anew where a large part has gone: what the first panel takes for the integral of a
+/// function with one large value leaves a rounding error of 16.
+#[test]
+fn quad_vec_forgets_the_first_estimates() {
+    let f = |x: f64| arr1(&[if x == 0.5 { 1e18 } else { x }]);
+    let options = QuadVecOptions {
+        epsabs: 1e-10,
+        epsrel: 0.0,
+        ..QuadVecOptions::default()
+    };
+    let result = quad_vec(f, 0.0, 1.0, Some(options)).unwrap();
+    assert_eq!((result.success, result.nintervals), (true, 4));
+    close(result.integral[0], 0.5, 1e-15);
+    // Here some of the error is left when the large value has gone.
+    let f = |x: f64| arr1(&[if x == 0.5 { 1e18 } else { 1e5 * x.sqrt() }]);
+    let options = QuadVecOptions {
+        epsabs: 1e-5,
+        epsrel: 0.0,
+        ..QuadVecOptions::default()
+    };
+    let result = quad_vec(f, 0.0, 1.0, Some(options)).unwrap();
+    assert!(result.success, "{result:?}");
+    close(result.integral[0], 2e5 / 3.0, 1e-5);
+    // Two halves without any error.
+    let f = |x: f64| arr1(&[f64::from(x == 0.5)]);
+    let result = quad_vec(f, 0.0, 1.0, None).unwrap();
+    assert_eq!((result.success, result.nintervals), (true, 2));
+    assert_eq!((result.integral[0], result.error[0]), (0.0, 0.0));
+    // An infinite value goes the same way.
+    let pole = |x: f64| arr1(&[(x - 0.5).abs().powf(-0.25)]);
+    let options = QuadVecOptions {
+        epsabs: 1e-8,
+        epsrel: 0.0,
+        ..QuadVecOptions::default()
+    };
+    let result = quad_vec(pole, 0.0, 1.0, Some(options)).unwrap();
+    assert!(result.success);
+    close(result.integral[0], 2.0 * 0.5_f64.powf(0.75) / 0.75, 1e-8);
+}
+
+/// Large errors take as many evaluations as small ones, relative to the accuracy.
+#[test]
+fn quad_does_not_depend_on_the_unit() {
+    let unit = 2.0_f64.powi(60);
+    let evaluations = |unit: f64| {
+        let options = within(1e-9 * unit, 50_000);
+        let f = |x: f64| unit * ((x - 0.3).abs() + x.sqrt() + (1.0 - x).sqrt());
+        let result = quad(f, 0.0, 1.0, Some(options)).unwrap();
+        close(result.value / unit, 0.29 + 4.0 / 3.0, 1e-9);
+        result.n_evals
+    };
+    assert_eq!(evaluations(unit), evaluations(1.0));
+    assert_eq!(evaluations(1.0 / unit), evaluations(1.0));
+}
+
+/// Where no accuracy is enough, the splits end when nothing but rounding is left, or when the
+/// panels have too few numbers.
+#[test]
+fn quad_vec_splits_no_further_than_it_helps() {
+    let intervals = |f: fn(f64) -> f64, a: f64, b: f64| {
+        let options = QuadVecOptions {
+            epsabs: 0.0,
+            epsrel: 0.0,
+            limit: 1000,
+            ..QuadVecOptions::default()
+        };
+        let result = quad_vec(|x| arr1(&[f(x)]), a, b, Some(options)).unwrap();
+        (result.nintervals, result.success)
+    };
+    assert_eq!(intervals(|x| x.sqrt() + 0.1, 0.0, 1.0), (21, false));
+    let step = |x| f64::from(x > 1.0 + 0.7e-13);
+    assert_eq!(intervals(step, 1.0, 1.0 + 1e-13), (1, false));
+    assert_eq!(intervals(step, 1.0, 1.0 + 1e-12), (3, false));
+}
+
+/// The error covers those of the inner integrals, times dx/dt where the outer range is infinite.
+#[test]
+fn cubature_adds_up_the_inner_errors() {
+    use Bound::{Finite, PosInf};
+    let kink = |x: f64| (x - 0.3).abs();
+    let (range, decay) = ((Finite(0.0), Finite(1.0)), (Finite(0.0), PosInf));
+    let inner = cubature(|x: &Array1<f64>| kink(x[0]), &[range], Some(cubed(0.0, 1))).unwrap();
+    let f = |x: &Array1<f64>| (-x[0]).exp() * kink(x[1]);
+    let outer = cubature(f, &[decay, range], Some(cubed(0.0, 1))).unwrap();
+    close(outer.value, 0.29, outer.abs_error);
+    assert!(outer.abs_error >= 0.99 * inner.abs_error);
+    // A relative accuracy costs what the absolute one of the same size does.
+    let f = |x: &[f64]| 1e6 * (x[0] - x[1]).abs();
+    let square = [(0.0, 1.0); 2];
+    let options = CubatureOptions {
+        rel_tol: 1e-6,
+        ..cubed(0.0, 1_000_000)
+    };
+    let relative = nquad(f, &square, Some(options)).unwrap();
+    let absolute = nquad(f, &square, Some(cubed(0.25, 1_000_000))).unwrap();
+    assert!(relative.converged && relative.n_evals < 2 * absolute.n_evals);
+}
+
+/// An outer range is not split for what the inner integrals leave: the evaluations are those of
+/// one inner integral at each of the 23 places.
+#[test]
+fn cubature_splits_only_where_it_helps() {
+    let options = || CubatureOptions {
+        max_recursion_depth: 2,
+        ..cubed(0.0, 1_000_000)
+    };
+    let inner = nquad(|x| (x[0] - 0.3).abs(), &[(0.0, 1.0)], Some(options())).unwrap();
+    let outer = nquad(|x| (x[1] - 0.3).abs(), &[(0.0, 1.0); 2], Some(options())).unwrap();
+    assert!(!inner.converged && !outer.converged);
+    assert_eq!(outer.n_evals, 23 * inner.n_evals);
+    close(outer.abs_error, inner.abs_error, 1e-15);
+}

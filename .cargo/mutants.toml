@@ -1106,4 +1106,37 @@ exclude_re = [
   # The diagonal as well, which is 1 already; a constant column is refused either way, because there are two or more.
   # reason: equivalent, the correlation of a column with itself is 1.
   'crates/scirs2-stats-fix/src/correlation_simd_enhanced\.rs:112:\d+: replace \+ with \* in simd_pearson_correlation_matrix$',
+  # The patch of scirs2-integrate (part 131). With `runs` 0 the function has returned before.
+  # reason: equivalent, 0 does not get there.
+  'crates/scirs2-integrate-fix/src/panels\.rs:\d+:\d+: replace > with >= in Panel<F>::split$',
+  # `Ord` requires `PartialEq`, and `BinaryHeap` orders its elements by `partial_cmp`.
+  # reason: never called.
+  'crates/scirs2-integrate-fix/src/panels\.rs:358:\d+: replace (== with != in )?<impl PartialEq for Part<F>>::eq( -> bool with (true|false))?$',
+  # `size` and `fresh` only decide when the sums are formed anew, which is always right.
+  # reason: equivalent, the sums are formed anew more often.
+  'crates/scirs2-integrate-fix/src/panels\.rs:(424:18: replace \+= with [-*]=|432:43: replace \* with [+/]|458:14: replace -= with /=|480:18: replace \+= with [-*]=) in integrate$',
+  # reason: equivalent, the two are equal only where both errors are 0, and such panels are not split again.
+  'crates/scirs2-integrate-fix/src/panels\.rs:468:21: replace < with <= in integrate$',
+  # reason: equivalent, a scale of 2^-64 changes nothing at exactly the limit.
+  'crates/scirs2-integrate-fix/src/quad\.rs:37:\d+: replace > with >= in CompensatedSum<F>::add$',
+  # reason: equivalent, the larger of two equal numbers.
+  'crates/scirs2-integrate-fix/src/quad_vec\.rs:22:28: replace > with >= in compute_norm$',
+  # a = b has been answered before.
+  # reason: equivalent, a and b are never equal there.
+  'crates/scirs2-integrate-fix/src/quad_vec\.rs:99:14: replace > with >= in quad_vec$',
+  # reason: equivalent, as before.
+  'crates/scirs2-integrate-fix/src/tanhsinh\.rs:319:10: replace > with >= in tanhsinh$',
+  # The rule over all points is the mean of those over the even ones and over the odd ones, so that it is as
+  # far from one as from the other.
+  # reason: equivalent, the same error either way.
+  'crates/scirs2-integrate-fix/src/quad_vec\.rs:175:26: replace == with != in evaluate_interval$',
+  # For every t there is -t: the same nodes are taken in the other order, and the two ends change places.
+  # reason: equivalent, the nodes are symmetric.
+  'crates/scirs2-integrate-fix/src/tanhsinh\.rs:(52:30: replace < with (<=|>)|56:38: replace \* with /) in Span::at$',
+  # At t = 0 the end has its values from a node further out already.
+  # reason: equivalent, the ends are treated alike.
+  'crates/scirs2-integrate-fix/src/tanhsinh\.rs:234:52: replace > with (<|>=) in Piece::refine$',
+  # `most` is 12.2 times a power of 2.
+  # reason: equivalent, no whole number is equal to it.
+  'crates/scirs2-integrate-fix/src/tanhsinh\.rs:376:60: replace < with <= in tanhsinh$',
 ]

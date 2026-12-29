@@ -277,3 +277,35 @@ fn tanhsinh_of_logarithms() {
         (0.0, 0.0, true)
     );
 }
+
+/// A range is not split unless it holds more than about 1,000 numbers.
+#[test]
+fn tanhsinh_splits_no_range_of_a_few_numbers() {
+    let evaluations = |a: f64, b: f64| {
+        let step = |x: f64| f64::from(x > a + 0.7 * (b - a));
+        let result = tanhsinh(step, a, b, Some(within(0.0))).unwrap();
+        assert!(!result.success);
+        result.nfev
+    };
+    let unit = f64::EPSILON;
+    let [few, more] = [1000.0, 1001.0].map(|n| evaluations(1.0 - n * unit, 1.0));
+    assert!(2 * few < more, "{few} {more}");
+    // 1e300 + 1 is the same number as 1e300.
+    let far = tanhsinh(|x| (1e200 / x).powi(2), 1e300, INF, Some(within(1e-10))).unwrap();
+    assert_eq!(far.nfev, 3);
+}
+
+/// The error of an integrand with a kink comes from the changes before, relative to the integral of
+/// the absolute value.
+#[test]
+fn tanhsinh_guesses_the_error_from_the_changes() {
+    let error = |f: fn(f64) -> f64, exact| {
+        let options = TanhSinhOptions {
+            max_level: 3,
+            ..within(1e-300)
+        };
+        run(f, (0.0, 1.0), options, exact).error
+    };
+    let guessed = error(|x| (x - 0.3).abs(), 0.29);
+    assert!((guessed - 0.001_192_323_528_706).abs() < 1e-12, "{guessed}");
+}
