@@ -1,0 +1,36 @@
+[package]
+name = "scirs2-core-fix"
+version = "0.1.0"
+description = "scirs2-core 0.6.6 incomplete gamma functions, their inverses and the gamma density with the fix in fixes/scirs2-core/, so the harness can verify them"
+edition.workspace = true
+rust-version.workspace = true
+# The copied code is under Apache-2.0 only.
+license = "Apache-2.0"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The release's functions that these use. No exact pin, so that the weekly job can still try a new
+# release; Cargo.lock holds the version.
+scirs2-core = { version = "0.6.6", default-features = false }
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+# Each file here has the path of the upstream file its items come from. Its documentation tests are
+# left out (each is linked by itself).
+upstream = "scirs2-core"
+patch = "fixes/scirs2-core/0001-Fix-the-gamma-quantiles-of-subnormal-probabilities-a.patch"
+# The unit tests of `numeric`, with the ones the patch adds: no other module uses the changed file.
+# All of the crate's tests together are no steady check: those of its lock-free containers now and
+# then hang, crash or fail, in the release as well (docs/status.md, part 131).
+test_targets = ["--lib", "numeric::"]
+
+[package.metadata.rsv.fix.items]
+"src/numeric/gammainc.rs" = ["SMALL_TAIL", "lower_ratio", "upper_ratio", "standard_quantile", "gammaincinv", "gammainccinv", "chi2_ppf", "chi2_isf"]
+
+[lints]
+workspace = true

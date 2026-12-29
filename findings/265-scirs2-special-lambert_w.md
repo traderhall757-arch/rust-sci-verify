@@ -67,6 +67,17 @@ lambert_w_real(1e300) is an error: true
 | W_0(0.1), `lambert_w_real` | 0.09127652740611324 | 0.09127652716086226 | the same |
 | W_0(1e300), `lambert_w_real` | an error ("gives a complex result") | 684.2472086297608 | the same |
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-special patch](../fixes/scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch), held, not submitted (rule 8). First guesses closer to W: the branch-point series (DLMF 4.13.6) within 0.3 of -1/e, for W_1 below the real axis and W_-1 on and above it, Winitzki's approximation for |z| < 10, and ln z + 2 pi i k - ln(ln z + 2 pi i k) else.
+Then Newton's method for w + ln w = ln z + 2 pi i k (Corless and others 1996), which stays on the branch and cannot overflow, Halley's for W_0, and next to -1/e Newton's method for u = W + 1 with e z + 1 formed from e as the sum of two numbers.
+`tol` ends the iteration only where the next step would not matter, so that its default gives every digit. At infinity W has the imaginary part arg z + 2 pi k.
+All 1,821 points of `lambertw`, 1,910 of `lambertw_near` and 300 of `lambertw0` pass (733, 929 and 155 failed), worst error 1.4e-15 ([reports/scirs2-special-fix-0.1.0.md](../reports/scirs2-special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13107)`, mpmath at 50 digits or more, tolerance 1e-13): 4,560 points on nine branches. The release is wrong at 1,748, the fix at none (worst 6.6e-16).
+
+What changes for users: 0.31 instead of 1.2 microseconds. `wright_omega` calls it and is wrong for another reason (a lead in `docs/status.md`).
+
 ## Notes
 
 - **Root cause** (`src/lambert.rs`), read from the source:
@@ -75,4 +86,4 @@ lambert_w_real(1e300) is an error: true
   - Group 4: `z.ln()`, then `w -= w.ln().ln()`, two logarithms where the asymptotic formula has one, and complex divisions that square the modulus of the divisor (num-complex, as in finding 064).
 - Arbiter: mpmath at 50 and at 100 digits rounds to the same double at every point (the generator checks it), and the route is tested against independent ones in `reference/tests/test_functions.py`: the defining equation, the range of each branch, the series at -1/e and at 0, and `mpmath.findroot`.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(11802)`, the dataset's route at 50 digits, the 5,320 points of finding 263): 3,563 fail, 593 of them with an error above 10%, among them 186 values of W_1 returned for k = -1. With tol = 1e-15 2,067 fail. SciPy fails 551, all but two next to -1/e, and xsf 0.8.0 fails 2.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

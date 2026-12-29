@@ -1139,4 +1139,83 @@ exclude_re = [
   # `most` is 12.2 times a power of 2.
   # reason: equivalent, no whole number is equal to it.
   'crates/scirs2-integrate-fix/src/tanhsinh\.rs:376:60: replace < with <= in tanhsinh$',
+  # The patches of scirs2-core and scirs2-special (part 131).
+  # Each tried by hand (stopped after 25 or 100 seconds): the terms never get small, or there are more of them than
+  # can be added, because the point is far too large.
+  # reason: the loop over the terms never ends, which shows as a timeout, not a failure.
+  'crates/scirs2-core-fix/src/numeric/gammainc\.rs:(14:43: replace / with %|16:13: replace \+= with [-*]=|18:14: replace \*= with [+/]=|18:19: replace / with [%*]) in lower_ratio$',
+  # reason: the same, called by this function.
+  'crates/scirs2-core-fix/src/numeric/gammainc\.rs:(65:65: replace - with \+|66:25: replace \* with /) in standard_quantile$',
+  # Tried by hand in the same way: the argument that is raised by 1 until it is large enough does not grow, or is large already.
+  # reason: the loop never ends, which shows as a timeout, not a failure.
+  'crates/scirs2-special-fix/src/gamma/complex\.rs:(156:20: replace < with >|159:11: replace \+= with \*=) in loggamma_right$',
+  # reason: the same, in the loop of 2F1's logarithm of the gamma function.
+  'crates/scirs2-special-fix/src/hyp2f1_kernel\.rs:152:16: replace < with > in ln_gamma$',
+  # reason: the same loop, whose argument these sums do not raise.
+  'crates/scirs2-special-fix/src/gamma/real_kernels\.rs:(30:21: replace - with \+ in two_sum|40:20: replace - with / in quick_two_sum)$',
+  # reason: equivalent, a parameter that is no number gives NaN by the other way too.
+  'crates/scirs2-core-fix/src/numeric/gammainc\.rs:(78:19|78:33|91:19|91:33|109:20|129:20): replace \|\| with && in (gammaincinv|gammainccinv|chi2_ppf|chi2_isf)$',
+  # reason: equivalent, the function under the integral is the same on both sides of 0.
+  'crates/scirs2-special-fix/src/bessel/modified/mod\.rs:91:11: replace \+= with -= in k0_integral$',
+  # reason: equivalent, at exactly the limit both formulas give the same digits.
+  'crates/scirs2-special-fix/src/boxcox\.rs:(33:23|37:30|71:22): replace < with <= in (inv_)?boxcox$',
+  # reason: equivalent, m = 1 has been answered before, and above 1 the square root is NaN as well.
+  'crates/scirs2-special-fix/src/elliptic\.rs:31:10: replace > with (==|>=) in elliptic_k$',
+  # reason: equivalent, the loop only ends later, with the same numbers.
+  'crates/scirs2-special-fix/src/elliptic\.rs:58:(15: replace - with \+|26: replace < with (<=|==)) in complete_elliptic_k_approx$',
+  # For finite squares whose sum overflows both forms of the difference are right.
+  # reason: equivalent, the product and the difference are not finite either where it matters.
+  'crates/scirs2-special-fix/src/faddeeva\.rs:76:13: replace \+ with [-*] in gauss$',
+  # reason: equivalent, both ways are right at exactly the limit.
+  'crates/scirs2-special-fix/src/(faddeeva\.rs:95:34: replace > with >= in first_quadrant|fresnel\.rs:37:16: replace > with >= in fresnel)$',
+  # The last coefficient of Stirling's series and three of the last of the series at 2: below 1e-16 of the function.
+  # reason: equivalent, changes the result by less than its rounding.
+  'crates/scirs2-special-fix/src/gamma/complex\.rs:(17|51|53|55):5: delete -$',
+  # reason: equivalent, one part that is no number makes both parts NaN.
+  'crates/scirs2-special-fix/src/gamma/complex\.rs:89:22: replace \|\| with && in loggamma_complex$',
+  # reason: equivalent, both ways are right at exactly the limit, or it has been answered before.
+  'crates/scirs2-special-fix/src/gamma/complex\.rs:(97:26: replace > with >= in loggamma_complex|104:13: replace < with <= in loggamma_complex|113:13: replace < with <= in loggamma_upper|156:20: replace < with <= in loggamma_right|195:23: replace < with <= in log_sin_pi_upper)$',
+  # reason: equivalent, it cancels: two logarithms of the gamma function are added and two subtracted.
+  'crates/scirs2-special-fix/src/gamma/real_kernels\.rs:15:40: delete -$',
+  # reason: equivalent, changes the 32nd digit, or nothing, of a number that is rounded to 16.
+  'crates/scirs2-special-fix/src/gamma/real_kernels\.rs:(66:34: replace \+ with - in Dd::add|107:17: replace \+ with - in Dd::value)$',
+  # reason: equivalent, 1000 is as good a last step as 999.
+  'crates/scirs2-special-fix/src/gamma/real_kernels\.rs:(114:13: replace > with >=|118:13: replace < with <=) in scale_pow2$',
+  # Coefficients of Stirling's series, which is used from 20 on.
+  # reason: equivalent, changes the result by less than 1e-24.
+  'crates/scirs2-special-fix/src/hyp2f1_kernel\.rs:(47|49|51):6: delete -$',
+  # reason: equivalent, interpolation is right at every distance, only slower.
+  'crates/scirs2-special-fix/src/hyp2f1_kernel\.rs:65:24: replace / with [%*]$',
+  # reason: equivalent, one factor more, or 0, which has been answered before.
+  'crates/scirs2-special-fix/src/hyp2f1_kernel\.rs:(152:16|157:23): replace < with <= in ln_gamma$',
+  # reason: equivalent, more logarithms are taken, which add up to the same.
+  'crates/scirs2-special-fix/src/hyp2f1_kernel\.rs:161:23: replace > with (<|>=) in ln_gamma$',
+  # reason: equivalent, 0 has no sign.
+  'crates/scirs2-special-fix/src/hyp2f1_kernel\.rs:196:44: replace < with <= in Sum::times$',
+  # The sum stops where the rest is below 1e-31 of it, and 1e-17 is enough; a later factor can be 1e15 at most.
+  # reason: equivalent, the sum ends some terms sooner or later, far below the last digit.
+  'crates/scirs2-special-fix/src/hyp2f1_kernel\.rs:(236:19: delete -|246:34: replace \* with /|246:42: replace / with \*|246:49: replace - with [+/]|247:33: replace > with >=|247:52: replace < with <=|247:75: replace \* with /) in series$',
+  # reason: equivalent, the signs are 1 or -1.
+  'crates/scirs2-special-fix/src/hyp2f1_kernel\.rs:(281:(56|65|74): replace \* with / in connection|352:(44|54|63|72): replace \* with / in hyp2f1)$',
+  # Which way is tried first. Each gives up where it would lose digits.
+  # reason: equivalent, the other ways are tried next and give the same value.
+  'crates/scirs2-special-fix/src/hyp2f1_kernel\.rs:361:(22: replace >= with <|25: delete -) in hyp2f1$',
+  # reason: equivalent, 0 has been answered before.
+  'crates/scirs2-special-fix/src/hypergeometric\.rs:32:15: replace < with <= in hyp2f1$',
+  # reason: equivalent, both ways are right at exactly the limit.
+  'crates/scirs2-special-fix/src/lambert\.rs:(67:31: replace < with <= in lambert_w|79:27: replace < with <= in lambert_w|116:28: replace > with >= in ln|118:23: replace < with <= in ln|133:25: replace < with <= in principal|183:17: replace > with >= in one_plus)$',
+  # reason: equivalent, the sign of k is 1 or -1.
+  'crates/scirs2-special-fix/src/lambert\.rs:(88:25|89:36): replace \* with / in lambert_w$',
+  # reason: changes only the starting value; the iteration converges to the same root.
+  'crates/scirs2-special-fix/src/lambert\.rs:(93:27: replace - with [+/] in lambert_w|(135:19|138:\d+|140:17|141:\d+): replace \S+ with \S+ in principal|163:23: replace \* with / in at_branch_point|166:\d+: replace \S+ with \S+ in at_branch_point)$',
+  # reason: changes only the number of steps; the iteration converges to the same root.
+  'crates/scirs2-special-fix/src/lambert\.rs:(108:5: replace is_small -> bool with false|109:19: replace \|\| with && in is_small|146:(45|71): replace \S+ with \S+ in principal)$',
+  # reason: never reached, no double is -1/e, and the distance to it is not rounded to 0.
+  'crates/scirs2-special-fix/src/lambert\.rs:168:31: delete - in at_branch_point$',
+  # reason: equivalent, the imaginary part is exactly 0 above -1/e and at least 1e-8 below.
+  'crates/scirs2-special-fix/src/lambert\.rs:211:(10: replace > with >=|23: replace && with \|\||42: replace < with <=) in lambert_w_real$',
+  # reason: equivalent, both ways are right at exactly the limit.
+  'crates/scirs2-special-fix/src/utility\.rs:(20:10: replace < with <= in expit|55:10: replace > with >= in logit|55:25: replace < with <= in logit)$',
+  # reason: equivalent, above 3/4 both forms of the logit are right to the last digit.
+  'crates/scirs2-special-fix/src/utility\.rs:55:31: replace - with [+/] in logit$',
 ]

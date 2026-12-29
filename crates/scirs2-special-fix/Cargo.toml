@@ -1,0 +1,46 @@
+[package]
+name = "scirs2-special-fix"
+version = "0.1.0"
+description = "scirs2-special 0.6.6 hyp2f1, faddeeva_complex, Fresnel integrals, Lambert W, k0, loggamma_complex, beta, betaln, expit, logit, boxcox, inv_boxcox, logsumexp and ellipk with the fixes in fixes/scirs2-special/, so the harness can verify them"
+edition.workspace = true
+rust-version.workspace = true
+# The copied code is under Apache-2.0 only.
+license = "Apache-2.0"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The error type and the functions that the patch does not change, and scirs2-core for the arrays and complex
+# numbers. No exact pins, so that the weekly job can still try a new release; Cargo.lock holds the versions.
+scirs2-core = { version = "0.6.6", default-features = false }
+scirs2-special = { version = "0.6.6", default-features = false }
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+# Each file here has the path of the upstream file its items come from. Its documentation tests are
+# left out (each is linked by itself).
+upstream = "scirs2-special"
+patch = "fixes/scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch"
+# The release's unit tests, with the ones the patch adds.
+test_targets = ["--lib"]
+
+[package.metadata.rsv.fix.items]
+"src/bessel/modified/mod.rs" = ["k0", "k0_small", "k0_integral"]
+"src/boxcox.rs" = ["boxcox", "inv_boxcox"]
+"src/elliptic.rs" = ["elliptic_k", "complete_elliptic_k_approx", "ellipk"]
+"src/faddeeva.rs" = ["STEP", "NODES", "WEIGHTS", "FRAC_1_SQRT_PI", "FAR", "square", "gauss", "first_quadrant", "faddeeva"]
+"src/fresnel.rs" = ["fresnel", "fresnel_power_series", "fresnel_auxiliary", "fresnels", "fresnelc"]
+"src/gamma/complex.rs" = ["STIRLING_SERIES", "STIRLING_RADIUS", "SERIES_AT_TWO", "is_pole", "loggamma_complex", "loggamma_upper", "loggamma_at_two", "ln_1p_complex", "loggamma_right", "loggamma_stirling", "expm1_2pi_i", "log_sin_pi_upper"]
+"src/gamma/real_kernels.rs" = ["LN2_HI", "LN2_LO", "HALF_LN_2PI_HI", "HALF_LN_2PI_LO", "Dd", "two_sum", "quick_two_sum", "two_prod", "impl Dd fn from_f64", "impl Dd fn add", "impl Dd fn neg", "impl Dd fn sub", "impl Dd fn mul", "impl Dd fn mul_f64", "impl Dd fn div", "impl Dd fn value", "scale_pow2", "betaln_beyond_range"]
+"src/hyp2f1_kernel.rs" = ["ln_2", "half_ln_2pi", "BERNOULLI", "MAX_TERMS", "MAX_PARAMETER", "CLOSE", "STEP", "exact", "Scaled", "impl Scaled fn times", "impl Scaled fn at", "impl Scaled fn plus", "impl Scaled fn value", "exp", "ln", "ln_gamma", "Sum", "impl Sum fn times", "impl Sum fn plus", "impl Sum fn holds", "series", "connection", "interpolated", "from_distance", "terminates", "hyp2f1"]
+"src/hypergeometric.rs" = ["hyp2f1"]
+"src/lambert.rs" = ["E_REST", "is_small", "ln", "principal", "at_branch_point", "one_plus", "lambert_w_real"]
+"src/statistical.rs" = ["logsumexp"]
+"src/utility.rs" = ["expit", "logit"]
+
+[lints]
+workspace = true

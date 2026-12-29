@@ -51,6 +51,17 @@ hyp2f1(0.5, 1, 1.5, 0.25) = Ok(1.098612288668109)
 
 SciPy 1.18.1 agrees with mpmath within 1e-13 at every row, and so does the power series written out (DLMF 15.2.1; after the transformation DLMF 15.8.1 for z < 0) at 80 digits.
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-special patch](../fixes/scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch), held, not submitted (rule 8). The new private module `hyp2f1_kernel` works in double-double arithmetic (about 31 digits). Below -1/2, and below 0 where the series cancels, it goes to z / (z - 1) (Pfaff, DLMF 15.8.1), up to 3/4 it adds the power series, and above it uses the two series in 1 - z (DLMF 15.8.4).
+Their coefficients have poles that cancel where c - a - b is a whole number. Within 1.5e-8 of one the function is computed at four values of b next to the one asked for and interpolated; the digits that the poles cost are there in double-double.
+At z = 1 it is Gauss's formula (DLMF 15.4.20), and a polynomial for a or b = 0, -1, -2, ... at every z. The sum of the absolute terms is carried along: where the terms cancel so far that less than a double's digits would be left, the function returns an error.
+All 5,648 points pass (1,637 failed), every one correctly rounded ([reports/scirs2-special-fix-0.1.0.md](../reports/scirs2-special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13106)`, mpmath at 60 digits and more): 5,500 cases, with a, b and c up to 60 in size and both signs, or positive and up to 800, z from -1e6 to 1, and c - a - b next to whole numbers. None of the values is wrong. At 64 of the 5,417 with a finite value the terms cancel too far and there is an error; at each the largest of a, b and c is about 30 or more in size.
+
+What changes for users: a call takes 15 microseconds on average instead of 0.27, 1 to 40 by the argument. For z > 1 the function is complex and the release gave some real number; that is an error now, but for polynomials. Nothing else in the crate calls `hyp2f1`.
+
 ## Notes
 
 - Root causes, read from `src/hypergeometric.rs` (`hyp2f1`, `hyp2f1_analytic_continuation`):
@@ -61,4 +72,4 @@ SciPy 1.18.1 agrees with mpmath within 1e-13 at every row, and so does the power
 - xsf `hyp2f1` is right at all but 3 dataset points, where it is off by up to 1.3e-13 (finding 151).
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(9402)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance and the repository's error metric): 700 points for each of five ranges of z ((0.5, 1), (0, 0.5), 1 - 10^-U(1, 8), (-1, 0), -10^U(0, 6)), a, b uniform in [-1, 10] and c in [0.2, 16], keeping the 3,015 that satisfy the dataset's 400 2^-53 rule. 1,152 fail, 909 by more than 1e-6: 661 with z < -1 (all of them), 77 with z in (-1, 0) (67 below -0.5), none in (0, 0.5), 65 in (0.5, 0.9), 349 above 0.9.
 - On the `hyp2f1` dataset (5,648 points, tolerance 1e-13) 1,637 points fail, 1,247 of them by more than 1e-6: 766 of 994 with z < -1, 165 of 259 at z = -1, 57 of 1,135 in (-1, 0), 642 of 2,701 in (0, 1) and 7 of 271 at z = 1 (list `HYP2F1` in `crates/check-scirs2-special/src/expected.rs`).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

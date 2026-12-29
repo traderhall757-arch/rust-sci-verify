@@ -44,6 +44,15 @@ k0(5e-324) = inf
 
 SciPy 1.18.1 agrees with mpmath at every row but the last; the integral of e^(-x cosh t) (DLMF 10.32.9) at 80 digits, and -ln(x / 2) - gamma for the last row, round to the same doubles as mpmath's `besselk`.
 
+## Fix
+
+Part 131 (2026-12-29), in [the scirs2-special patch](../fixes/scirs2-special/0001-Fix-2F1-the-Faddeeva-function-Fresnel-Lambert-W-K0-l.patch), held, not submitted (rule 8). Up to x = 2 it is the power series (DLMF 10.31.2) with positive terms, which does not cancel there. Above it is the trapezoidal rule for the integral DLMF 10.32.9 after s = sqrt(2x) sinh(t / 2), whose integrand is e^(-s^2) over a square root: 21 terms with step 0.3 give every digit.
+All 172 points pass (39 failed), worst error 5.3e-16 ([reports/scirs2-special-fix-0.1.0.md](../reports/scirs2-special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13107)`, mpmath at 50 digits or more, tolerance 1e-13): 2,000 values of x from 1e-320 to 630. The release is wrong at 341, the fix at none (worst 7.7e-16).
+
+What changes for users: the same time (39 nanoseconds). `k0e` and `k0_complex` on the real axis call it and are right now too (138 of 500 random points wrong before, each; seed 13108). `kv` of whole order from 2 on and `k1_prime` need `k1` as well, which is off by up to 1.7e-7 and unchanged (a lead in `docs/status.md`).
+
 ## Notes
 
 - Root causes (`src/bessel/modified/mod.rs`, `k0`):
@@ -52,4 +61,4 @@ SciPy 1.18.1 agrees with mpmath at every row but the last; the integral of e^(-x
   3. **Smallest subnormals:** x / 2 is rounded before the log.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(9406)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance and the repository's error metric): 3,000 points with x in [0, 30] and 1,000 with log10 x in [-320, 2.8]. 971 fail: 6 at subnormal x (up to 4.2e-7), 21 in (3.59, 4), 367 in [4, 8], 397 in (8, 12], 180 in (12, 13.71] and none above. Worst among normal x: 9.2e-8 at x = 8.008.
 - On the `k0` dataset (172 points, tolerance 1e-13) 39 points fail: x = 4.5 to 13.5 and the two subnormals of finding 147 (list `K0` in `crates/check-scirs2-special/src/expected.rs`).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

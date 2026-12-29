@@ -1,0 +1,170 @@
+From fe8106850f6e341a4c65c99d2d7d10c54d35c363 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 29 Dec 2026 00:38:05 +0000
+Subject: [PATCH] Fix the gamma quantiles of subnormal probabilities and the
+ panic where z / a rounds to 0
+
+- `ln_gamma_prefix_dd` takes the power of two in z / a for shapes from 10 up. Where the quotient rounds to 0 that power is
+  -inf, which becomes `i32::MIN`, and negating it panics in debug builds: `gammainc(10.0, 5e-324)`, `gammaincc`, `chi2_cdf`, `chi2_sf`,
+  `standard_density` and what calls them. The logarithm is formed from ln z and ln a there.
+- `standard_quantile` compares the tail with its target. A tail below the smallest normal number has few digits, so that
+  `gammainccinv(100.0, 5e-324)` is 1076.44, not 1076.57 (up to 2.2e-4 off). Below 1e-290 two steps of Newton's method with
+  the logarithm of the tail follow.
+
+No signature changes, and every other result stays the same. A quantile for a probability below 1e-290 takes 1.4 times as long.
+---
+ src/numeric/gammainc.rs | 107 ++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 98 insertions(+), 9 deletions(-)
+
+diff --git a/src/numeric/gammainc.rs b/src/numeric/gammainc.rs
+index 34d3e16..dd3df7b 100644
+--- a/src/numeric/gammainc.rs
++++ b/src/numeric/gammainc.rs
+@@ -985,13 +985,12 @@ fn ln_gamma_prefix_dd(a: f64, z: f64) -> (f64, f64) {
+     // a and cancel down to the exponent, so forming a (ln(z / a) - t) in
+     // plain double precision would lose a * eps absolutely (7e-13 relative
+     // in a tail of 1e-286 at a = 6000).
++    if ratio == 0.0 {
++        // z / a rounded to 0, below the smallest double: far below the mode there is no cancellation.
++        return (a * (z.ln() - a.ln() - t) + rest, 0.0);
++    }
+     let j = ratio.log2().round();
+     let reduced = libm::scalbn(z, -(j as i32));
+-    let reducible = j.abs() < 4096.0 && reduced >= 0.5 * a && reduced <= 2.0 * a;
+-    if !reducible {
+-        // Not reachable for finite positive arguments; keep the direct form.
+-        return (a * ((z / a).ln() - t) + rest, 0.0);
+-    }
+     let (log_hi, log_err) = two_prod(a, j * LN_2_HI);
+     let (shift_hi, shift_err) = two_sum(reduced, -z);
+     let (e_hi, e_lo) = scaled_exponent_dd(a, reduced);
+@@ -1304,17 +1303,72 @@ fn initial_quantile(a: f64, p: f64, q: f64) -> f64 {
+     }
+ }
+ 
+-/// `ln(f64::MIN_POSITIVE)` = ln 2^-1022, rounded down.
+-const LN_MIN_NORMAL: f64 = -708.4;
++/// Tail probabilities below this may have lost digits, next to the smallest double.
++const SMALL_TAIL: f64 = 1e-290;
++
++/// `P(a, z) / (z^a e^{-z} / Γ(a))` by its power series, whose terms are
++/// positive (DLMF 8.7.1).
++fn lower_ratio(a: f64, z: f64) -> f64 {
++    let (mut term, mut sum, mut n) = (1.0 / a, 0.0, a);
++    while term >= 1e-17 * sum {
++        sum += term;
++        n += 1.0;
++        term *= z / n;
++    }
++    sum
++}
++
++/// `Q(a, z) / (z^a e^{-z} / Γ(a))` for `z` far above `a`, by its continued
++/// fraction (DLMF 8.9.2, in the even form) from the inside: 60 levels are far
++/// more than a tail below [`SMALL_TAIL`] needs.
++fn upper_ratio(a: f64, z: f64) -> f64 {
++    let mut rest = 0.0;
++    for k in (1..=60).rev() {
++        let k = f64::from(k);
++        rest = k * (k - a) / (z + 2.0 * k + 1.0 - a - rest);
++    }
++    1.0 / (z + 1.0 - a - rest)
++}
+ 
+ /// Standardized Gamma(a, 1) quantile.
+ ///
+ /// `p` and `q` are the lower and upper tail probabilities of the target point
+ /// (`p + q = 1`, both in `(0, 1)`); the smaller of the two must be the exactly
+-/// known one — it is the one the iteration matches, so an upper-tail quantile
++/// known one: it is the one the iteration matches, so an upper-tail quantile
+ /// for `q = 1e-12` is solved from `q` itself and not from the rounded
+ /// `1 - q`.
+ ///
++/// The iteration compares the tail with its target. A
++/// tail that is no normal number has few digits, so below [`SMALL_TAIL`] two
++/// steps of Newton's method with the logarithm of the tail follow, which
++/// has them all.
++pub fn standard_quantile(a: f64, p: f64, q: f64) -> f64 {
++    let mut z = quantile_by_tails(a, p, q);
++    let target = p.min(q);
++    // Below the smallest normal number the quantile comes from a formula in logarithms.
++    if !(target <= SMALL_TAIL && z.is_normal()) {
++        return z;
++    }
++    // Quadratic convergence from three or more digits: two steps are enough.
++    for _ in 0..2 {
++        // The tail over z^a e^{-z} / Γ(a), which is the inverse of the
++        // derivative of its logarithm by ln z.
++        let ratio = if p <= q {
++            lower_ratio(a, z)
++        } else {
++            -upper_ratio(a, z)
++        };
++        let residual = ln_gamma_prefix(a, z) + ratio.abs().ln() - target.ln();
++        z *= (-residual * ratio).exp();
++    }
++    z
++}
++
++/// `ln(f64::MIN_POSITIVE)` = ln 2^-1022, rounded down.
++const LN_MIN_NORMAL: f64 = -708.4;
++
++/// The quantile of [`standard_quantile`] from the tail itself.
++///
+ /// Iteration: with `T(z)` the selected tail (`P` when `p <= q`, else `Q`), the
+ /// residual `g = ±(ln T(z) - ln target)` is monotone increasing in `u = ln z`
+ /// and close to linear in both tails, with derivative
+@@ -1327,7 +1381,7 @@ const LN_MIN_NORMAL: f64 = -708.4;
+ /// steps (or the forward kernel returns NaN) the result is NaN.
+ /// A lower-tail quantile below the smallest normal double is returned from
+ /// its leading term `(p Γ(a + 1))^(1/a)` (0 when it underflows).
+-pub fn standard_quantile(a: f64, p: f64, q: f64) -> f64 {
++fn quantile_by_tails(a: f64, p: f64, q: f64) -> f64 {
+     if p.is_nan() || q.is_nan() || a.is_nan() || a <= 0.0 || a.is_infinite() {
+         return f64::NAN;
+     }
+@@ -1651,6 +1705,41 @@ mod tests {
+         assert!(standard_quantile(f64::INFINITY, 0.5, 0.5).is_nan());
+     }
+ 
++    /// `z / a` rounds to 0 for shapes from 10 up: its power of two was taken as the integer
++    /// `i32::MIN` and negated, which panics in debug builds.
++    #[test]
++    fn arguments_that_vanish_next_to_the_shape() {
++        assert_eq!(regularized_gamma(10.0, 5e-324), (0.0, 1.0));
++        assert_eq!(standard_density(1e15, 1e-310), 0.0);
++        assert_eq!(gammainc(1e15, 1e-310), 0.0);
++        assert_eq!(gammaincc(20.0, 1e-323), 1.0);
++        assert_eq!(chi2_sf(5e-324, 40.0), 1.0);
++        // 10 ln z - z - ln 9!, mpmath
++        let ln_prefix = ln_gamma_prefix(10.0, 5e-324);
++        assert!(
++            (ln_prefix / -7_457.202_546_693_89 - 1.0).abs() < 1e-12,
++            "{ln_prefix}"
++        );
++    }
++
++    /// Probabilities that are no normal numbers have few digits, their logarithms have all. The
++    /// values are mpmath's: `gammainc(a, z, inf, regularized=True)` returns q.
++    #[test]
++    fn quantiles_of_subnormal_probabilities() {
++        let close = |value: f64, expected: f64| (value / expected - 1.0).abs() < 1e-13;
++        for (a, q, expected) in [
++            (0.5, 5e-324, 740.563_327_377_678_1),
++            (100.0, 5e-324, 1_076.574_654_942_342_2),
++            (1e4, 5e-324, 14_354.600_345_250_454),
++            (100.0, 1e-315, 1_055.493_045_273_998_9),
++        ] {
++            let value = gammainccinv(a, q);
++            assert!(close(value, expected), "{a} {q:e}: {value} for {expected}");
++        }
++        let value = gammaincinv(1000.0, 5e-324);
++        assert!(close(value, 218.264_247_141_357_66), "{value}");
++    }
++
+     #[test]
+     fn quantile_below_the_double_range_underflows_to_zero() {
+         // (p Γ(a + 1))^(1/a): 0.2^1000 = 1e-699 and (1e-250 Γ(1.5))^2 = 8e-501.
+-- 
+2.43.0
+
