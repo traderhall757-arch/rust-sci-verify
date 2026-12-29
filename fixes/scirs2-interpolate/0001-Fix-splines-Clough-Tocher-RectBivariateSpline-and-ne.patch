@@ -1,4 +1,4 @@
-From e67d225b34b22296c66327828fe06cbc3393feb9 Mon Sep 17 00:00:00 2001
+From 0fc9511cdd01e0850f99744aede593ea1b7bab52 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 29 Dec 2026 01:39:18 +0000
 Subject: [PATCH] Fix splines, Clough-Tocher, RectBivariateSpline and nearest
@@ -38,10 +38,10 @@ the data now.
  src/interp1d/pchip.rs                     |  34 +++-
  src/interpnd.rs                           |  54 ++++++-
  src/interpnd/tensor_spline.rs             | 179 +++++++++++++++++++---
- src/scattered_nd/exact_kdtree.rs          | 101 ++++++++++--
+ src/scattered_nd/exact_kdtree.rs          | 104 +++++++++++--
  src/triangulation_interp.rs               |  65 ++++++++
  src/triangulation_interp/clough_tocher.rs |  54 +++++--
- 15 files changed, 984 insertions(+), 82 deletions(-)
+ 15 files changed, 987 insertions(+), 82 deletions(-)
  create mode 100644 src/bspline_modules/twofold.rs
 
 diff --git a/src/bivariate/mod.rs b/src/bivariate/mod.rs
@@ -1312,7 +1312,7 @@ index 80b0a7a..1968c13 100644
              q,
          )?;
 diff --git a/src/scattered_nd/exact_kdtree.rs b/src/scattered_nd/exact_kdtree.rs
-index 1cd11ca..d4fe329 100644
+index 1cd11ca..14f1ed4 100644
 --- a/src/scattered_nd/exact_kdtree.rs
 +++ b/src/scattered_nd/exact_kdtree.rs
 @@ -31,12 +31,7 @@ pub(crate) enum Norm {
@@ -1454,7 +1454,7 @@ index 1cd11ca..d4fe329 100644
      }
  
      /// The nearest point to `q` (ties: smallest index) as `(index, distance)`.
-@@ -276,4 +322,35 @@ mod tests {
+@@ -276,4 +322,38 @@ mod tests {
              }
          }
      }
@@ -1485,6 +1485,9 @@ index 1cd11ca..d4fe329 100644
 +            tree.k_nearest(&[1.7e308, 1.7e308], 2, Norm::L2)[1].1,
 +            f64::INFINITY
 +        );
++        let tree = ExactKdTree::new(&[3e307, 0.0, 0.0, 6e307], 2, 2);
++        let (index, distance) = tree.nearest(&[3e307, 4e307], Norm::L2).expect("a point");
++        assert!(index == 1 && (distance / 13f64.sqrt() / 1e307 - 1.0).abs() < 1e-15);
 +        let distance = Norm::L2.distance(&[3e-170, 0.0], &[0.0, 4e-170]);
 +        assert!((distance / 5e-170 - 1.0).abs() < 1e-15);
 +        assert_eq!(Norm::L2.distance(&[1.0, 2.0], &[1.0, 2.0]), 0.0);

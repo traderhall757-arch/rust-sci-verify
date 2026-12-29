@@ -1218,4 +1218,36 @@ exclude_re = [
   'crates/scirs2-special-fix/src/utility\.rs:(20:10: replace < with <= in expit|55:10: replace > with >= in logit|55:25: replace < with <= in logit)$',
   # reason: equivalent, above 3/4 both forms of the logit are right to the last digit.
   'crates/scirs2-special-fix/src/utility\.rs:55:31: replace - with [+/] in logit$',
+  # reason: equivalent, both ways are right at exactly the limit.
+  'crates/scirs2-interpolate-fix/src/bivariate/mod\.rs:38:16: replace > with >= in unit_of$',
+  # reason: equivalent, both ways are right at exactly the limit.
+  'crates/scirs2-interpolate-fix/src/interp1d/pchip/parts\.rs:128:62: replace > with >= in slopes$',
+  # reason: equivalent, both ways are right at exactly the limit.
+  'crates/scirs2-interpolate-fix/src/scattered_nd/exact_kdtree\.rs:59:20: replace < with <= in ExactKdTree::k_nearest$',
+  # reason: equivalent, two coefficients of the same size serve equally well as the one the differences are taken from.
+  'crates/scirs2-interpolate-fix/src/bspline_modules/core\.rs:41:65: replace < with <= in BSpline<T>::continued_value$',
+  # reason: equivalent, two coefficients of the same size serve equally well as the one the differences are taken from.
+  'crates/scirs2-interpolate-fix/src/interpnd/tensor_spline\.rs:173:42: replace < with <= in TensorSpline<F>::evaluate$',
+  # reason: equivalent, a value too large for a double has been answered with the error of the release before.
+  'crates/scirs2-interpolate-fix/src/bspline_modules/core\.rs:50:19: replace && with \|\| in BSpline<T>::continued_value$',
+  # reason: equivalent, the last of these columns is 0, because its knots begin above x[i].
+  'crates/scirs2-interpolate-fix/src/bspline_modules/factory\.rs:21:51: replace \+ with \* in interpolation_residuals$',
+  # reason: never reached, the rows of a spline basis are sorted and inside the matrix; the check guards other callers.
+  'crates/scirs2-interpolate-fix/src/bspline_modules/solvers\.rs:36:(28: replace \|\| with &&|34: replace > with <|57: replace - with /) in rotate_banded_twofold$',
+  # reason: equivalent, a point at the end knot is not outside.
+  'crates/scirs2-interpolate-fix/src/interp1d/pchip\.rs:47:30: replace > with >= in PchipInterpolator<F>::evaluate$',
+  # reason: equivalent, the last piece gives exactly the last value at its end.
+  'crates/scirs2-interpolate-fix/src/interp1d/pchip\.rs:56:12: delete ! in PchipInterpolator<F>::evaluate$',
+  # reason: equivalent, the slope beside a flat piece comes out as 0 either way.
+  'crates/scirs2-interpolate-fix/src/interp1d/pchip/parts\.rs:149:(14: replace > with >=|38: replace < with <=) in same_sign$',
+  # reason: equivalent, the last k + 1 knots are equal.
+  'crates/scirs2-interpolate-fix/src/interpnd/tensor_spline\.rs:160:54: replace - with / in TensorSpline<F>::evaluate$',
+  # reason: an endless loop, 0 * 1 stays 0.
+  'crates/scirs2-interpolate-fix/src/interpnd/tensor_spline\.rs:209:26: replace \+= with \*= in for_each_term$',
+  # reason: equivalent, without points both conditions hold, and with points neither.
+  'crates/scirs2-interpolate-fix/src/scattered_nd/exact_kdtree\.rs:52:19: replace \|\| with && in ExactKdTree::k_nearest$',
+  # reason: changes only the distance, which the fix crate does not use; the patch's own unit tests check it.
+  'crates/scirs2-interpolate-fix/src/scattered_nd/exact_kdtree\.rs:(67:31: replace < with (<=|==|>)|68:50: replace / with [%*]) in ExactKdTree::k_nearest$',
+  # reason: equivalent, on the edge between two of the three parts both give the same value.
+  'crates/scirs2-interpolate-fix/src/triangulation_interp/clough_tocher\.rs:26[69]:15: replace < with <= in evaluate_in_triangle$',
 ]

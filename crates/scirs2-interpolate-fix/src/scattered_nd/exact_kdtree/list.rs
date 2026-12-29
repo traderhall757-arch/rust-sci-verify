@@ -26,14 +26,15 @@ impl ExactKdTree {
         }
     }
 
-    /// Leaves the `k` points nearest to `q` in `heap`, for coordinates multiplied by `shrink`.
+    /// Puts the points in `heap`, by their distances from `q` for coordinates multiplied by `shrink`. All of
+    /// them: the first `k` in order are what upstream leaves.
     pub(super) fn search(
         &self,
         node: usize,
         q: &[f64],
         norm: Norm,
         shrink: f64,
-        k: usize,
+        _k: usize,
         heap: &mut BinaryHeap<Candidate>,
     ) {
         let () = self.nodes[node];
@@ -43,9 +44,6 @@ impl ExactKdTree {
                 Norm::L2 => l2(&p, q),
             };
             heap.push(Candidate { dist, index });
-            if heap.len() > k {
-                heap.pop();
-            }
         }
     }
 }

@@ -18,6 +18,7 @@ use scirs2_interpolate_fix::interpnd::{
     ExtrapolateMode as GridMode, InterpolationMethod, make_interp_nd,
 };
 use scirs2_interpolate_fix::scattered_nd::make_nearest_neighbor_interpolator;
+use scirs2_interpolate_fix::spline::interp1d_scipy_with;
 use scirs2_interpolate_fix::triangulation_interp::TriangulationInterpolator;
 
 const INF: f64 = f64::INFINITY;
@@ -61,6 +62,22 @@ fn curves_far_from_zero_and_far_outside() {
         for (x, expected) in queries {
             close(curve.evaluate(x).unwrap(), expected, 2.3e-16);
         }
+    }
+}
+
+/// The kinds of `interp1d` that are splines, and points in any order.
+#[test]
+fn interp1d_is_the_spline_of_its_degree() {
+    let turn = |v: [f64; 12]| Array1::from_shape_fn(12, |i| v[(5 * i + 3) % 12]);
+    let (x, y) = (arr1(&X) * 0.7, arr1(&Y) * 0.7 + FAR);
+    let xq = arr1(&[-1000.0, -0.5, 4.5, 13.0, 1000.0]);
+    for (k, kind) in [(1, "slinear"), (2, "quadratic"), (3, "cubic")] {
+        let mode = ExtrapolateMode::Extrapolate;
+        let curve = make_interp_bspline(&x.view(), &y.view(), k, mode).unwrap();
+        let expected = xq.mapv(|x| curve.evaluate(x).unwrap());
+        let (x, y) = (turn(X) * 0.7, turn(Y) * 0.7 + FAR);
+        let values = interp1d_scipy_with(&x.view(), &y.view(), kind, &xq.view()).unwrap();
+        assert_eq!(values, expected, "{kind}");
     }
 }
 
@@ -165,13 +182,17 @@ fn curves_inside_are_the_same_number() {
         assert!(new.evaluate(13.0).is_err());
     }
     // A piece of no length at the end of the base interval: the one before it is continued.
-    let t = arr1(&[0.0, 1.0, 1.0, 2.0, 3.0, 3.0, 4.0]);
-    let c = arr1(&[1.0, 2.0, 4.0, 3.0]);
+    let t = arr1(&[0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0]);
+    let c = arr1(&[1.0, 2.0, 4.0, 3.0, 3.5]);
     let mode = ExtrapolateMode::Extrapolate;
     let old = release::BSpline::new(&t.view(), &c.view(), 2, mode).unwrap();
     let new = BSpline::new(&t.view(), &c.view(), 2, mode).unwrap();
-    for x in [0.25, 5.0] {
-        close(new.evaluate(x).unwrap(), old.evaluate(x).unwrap(), 1e-15);
+    let far = BSpline::new(&t.view(), &(&c + FAR).view(), 2, mode).unwrap();
+    for x in [-50.3, -0.25, 5.0, 333.3] {
+        // The release's own rounding far outside is up to 5e-15.
+        let value = new.evaluate(x).unwrap();
+        close(value, old.evaluate(x).unwrap(), 1e-14);
+        close(far.evaluate(x).unwrap(), value + FAR, 2.3e-16);
     }
 }
 
@@ -292,6 +313,43 @@ fn grids_far_from_zero_and_far_outside() {
         let outside = outside.__call__(&queries.view()).unwrap();
         assert!(outside.iter().all(|v| v.is_nan()));
     }
+    // Far outside a line needs the differences too.
+    let distant = arr2(&[[-300.0, 77.0], [2.5, 1e4]]);
+    let [near, far] = [0.0, FAR].map(|shift| {
+        let values = (lattice(5) + shift).into_dyn();
+        let method = InterpolationMethod::Slinear;
+        let f = make_interp_nd(axes(5), values, method, GridMode::Extrapolate).unwrap();
+        f.__call__(&distant.view()).unwrap()
+    });
+    for (near, far) in near.into_iter().zip(far) {
+        close(far, near + FAR, 2.3e-16);
+    }
+}
+
+/// PCHIP depends on the nodes next to the cell only; the others may be of any size.
+#[test]
+fn grids_are_local() {
+    let pchip = |values: &Array2<f64>, q: [f64; 2]| {
+        let values = values.clone().into_dyn();
+        let method = InterpolationMethod::Pchip;
+        let f = make_interp_nd(axes(6), values, method, GridMode::Extrapolate).unwrap();
+        f.__call__(&arr2(&[q]).view()).unwrap()[0]
+    };
+    let far = lattice(6) + FAR;
+    for (q, rows, columns) in [
+        ([9.0, 11.0], 3..6, 3..6),
+        ([9.0, -6.0], 3..6, 0..3),
+        ([-3.0, 11.0], 0..3, 3..6),
+        ([2.0, 11.0], 1..5, 3..6),
+    ] {
+        let mut near = far.clone();
+        for ((i, j), v) in near.indexed_iter_mut() {
+            if !(rows.contains(&i) && columns.contains(&j)) {
+                *v = 0.0;
+            }
+        }
+        assert_eq!(pchip(&near, q), pchip(&far, q), "{q:?}");
+    }
 }
 
 /// Values of very different size: the differences from the large one would lose the small ones.
@@ -410,6 +468,22 @@ fn surfaces_of_every_size() {
         assert!((smoothing == 0.0) == (s.residual < 1e-20));
         assert_eq!(s.residual * huge * huge, scaled.residual);
     }
+    // The same numbers as the release's, up to the derivatives that are constant in each cell
+    let old = scirs2_interpolate::bivariate::RectBivariateSpline::new(
+        &x.view(),
+        &y.view(),
+        &z.view(),
+        None,
+        3,
+        3,
+        Some(0.0),
+    )
+    .unwrap();
+    for (dx, dy) in [(0, 0), (1, 0), (3, 0), (0, 3), (3, 3)] {
+        let expected = old.ev(&xq.view(), &yq.view(), dx, dy).unwrap();
+        assert!(expected.iter().any(|v| *v != 0.0));
+        assert_eq!(ev(&new(&z, 0.0).unwrap(), dx, dy), expected);
+    }
     // A constant that the values have in common costs the derivatives nothing.
     let (s, offset) = (new(&z, 0.0).unwrap(), new(&(&z + 1e12), 0.0).unwrap());
     for (dx, dy) in [(1, 0), (0, 2), (2, 1)] {
@@ -441,6 +515,9 @@ fn nearest_points_of_every_size() {
     for size in [1.0, 1e-158, 1e-160, 1e-200, 1e-300, 1e160, 1e300, 5e307] {
         assert_eq!(nearest(&(&points * size), [0.0, 0.0]), 1.0, "{size:e}");
     }
+    // Multiples of the smallest number
+    let points = arr2(&[[2.0, 0.0], [0.0, 1.0], [-3.0, 0.0]]) * 5e-324;
+    assert_eq!(nearest(&points, [0.0, 0.0]), 1.0);
     // The first of several, and a point at the query
     let points = arr2(&[[1.0, 0.0], [0.0, 1.0], [2.0, 2.0], [2.0, 2.0]]);
     for size in [1.0, 1e-310, 1e300] {
@@ -451,6 +528,8 @@ fn nearest_points_of_every_size() {
     let points = arr2(&[[-1.7e308, 1.7e308], [1e308, 1e308], [-1.7e308, -1.7e308]]);
     assert_eq!(nearest(&points, [1.7e308, 1.7e308]), 1.0);
     assert_eq!(nearest(&points, [-1.0, -1.7e308]), 2.0);
+    let points = arr2(&[[-1.7e308, -1.7e308], [-1e308, -1.7e308]]);
+    assert_eq!(nearest(&points, [1.7e308, 1.7e308]), 1.0);
     // Only the query is large
     assert_eq!(
         nearest(&arr2(&[[0.0, 1.0], [0.0, -1.0]]), [1.7e308, 1.7e308]),

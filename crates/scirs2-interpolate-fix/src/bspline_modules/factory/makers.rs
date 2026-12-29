@@ -22,7 +22,7 @@ pub fn make_interp_bspline(
         return Ok(spline);
     }
     // the values of the basis functions of the columns i - k to i + k at x[i]
-    let mut bands = Array2::zeros((x.len(), 3 * k + 1));
+    let mut bands = Array2::zeros((x.len(), 2 * k + 1));
     for (i, (offset, values)) in rows(&spline.t.view(), k, x).into_iter().enumerate() {
         for (j, value) in values.into_iter().enumerate() {
             bands[[i, offset + j + k - i]] = value;
