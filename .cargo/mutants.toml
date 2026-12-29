@@ -1141,7 +1141,7 @@ exclude_re = [
   'crates/scirs2-integrate-fix/src/tanhsinh\.rs:376:60: replace < with <= in tanhsinh$',
   # The patches of scirs2-core and scirs2-special (part 131).
   # reason: equivalent, a parameter that is no number gives NaN by the other way too.
-  'crates/scirs2-core-fix/src/numeric/gammainc\.rs:(78:19|78:33|91:19|91:33|109:19|129:19): replace \|\| with && in (gammaincinv|gammainccinv|chi2_ppf|chi2_isf)$',
+  'crates/scirs2-core-fix/src/numeric/gammainc\.rs:(78:19|78:33|91:19|91:33|109:20|129:20): replace \|\| with && in (gammaincinv|gammainccinv|chi2_ppf|chi2_isf)$',
   # reason: equivalent, the function under the integral is the same on both sides of 0.
   'crates/scirs2-special-fix/src/bessel/modified/mod\.rs:91:11: replace \+= with -= in k0_integral$',
   # reason: equivalent, at exactly the limit both formulas give the same digits.

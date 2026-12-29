@@ -116,6 +116,8 @@ fn hyp2f1_in_every_way() {
         // Close to the largest number, and beyond it
         (20.5, 30.25, 1.5, 0.99999999, INF),
         (15.0, 60.25, 1.5, 0.999875, 2.867347272238687e301),
+        // Close to the smallest number
+        (30.25, 30.75, 31.0, -1e10, 1.0737637235562227e-302),
     ];
     for (a, b, c, z, expected) in cases {
         for (a, b) in [(a, b), (b, a)] {
