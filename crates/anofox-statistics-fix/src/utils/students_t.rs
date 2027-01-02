@@ -268,6 +268,9 @@ mod tests {
         // P(|T| < w) = 2 w / pi for one degree of freedom and a small w.
         assert_close(quantile_above(0.5, 1e-20, 1.0), 0.5e-20 * PI, 1e-14);
         assert_eq!(quantile(0.5, 4.0), 0.0);
+        // The same distance below and above the median; the digits come from the area in the middle.
+        let d = f64::EPSILON * 1024.0;
+        assert_eq!(quantile(0.5 - d, 4.0), -quantile(0.5 + d, 4.0));
         assert_eq!(quantile(0.0, 4.0), f64::NEG_INFINITY);
         assert_eq!(quantile(1.0, 4.0), f64::INFINITY);
         assert!(quantile(1.1, 4.0).is_nan());

@@ -1273,6 +1273,8 @@ exclude_re = [
   'crates/anofox-statistics-fix/src/utils/dist\.rs:48:10: replace > with >= in normal_tail$',
   # reason: the limit moves from 8.9 to 6.4 or 7.7, and the residue left out there is 1e-15 of the tail or less.
   'crates/anofox-statistics-fix/src/utils/dist\.rs:(63:24: replace < with <=|63:30: replace \* with \+|63:35: replace \* with \+) in normal_tail$',
+  # reason: equivalent, statrs gives NaN for NaN too (the guard is the release's).
+  'crates/anofox-statistics-fix/src/utils/dist\.rs:176:18: replace match guard !x\.is_nan\(\) with true in chisq_sf$',
   # reason: equivalent, at exactly 1e9 both forms give the same double.
   'crates/anofox-statistics-fix/src/utils/students_t\.rs:42:10: replace > with >= in log_square$',
   # reason: equivalent, both forms have all digits at the limit itself.

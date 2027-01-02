@@ -1,4 +1,4 @@
-From ecbb5159237fe23ecd34a79693e6cf2bfc55f77c Mon Sep 17 00:00:00 2001
+From 4bb0bd039a233e404f3c9c61c5f9e3aae7044002 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 2 Jan 2027 03:25:49 +0000
 Subject: [PATCH] Fix t-tests, correlations, chi-squared, rank tests and the
@@ -58,9 +58,9 @@ Two tests expected p = 1 from a two-sided Mann-Whitney test with every value tie
  src/utils/centered.rs               | 303 +++++++++++++
  src/utils/dist.rs                   | 207 ++++++++-
  src/utils/mod.rs                    |   2 +
- src/utils/students_t.rs             | 276 ++++++++++++
+ src/utils/students_t.rs             | 279 ++++++++++++
  tests/issue_regressions.rs          |   7 +-
- 34 files changed, 1611 insertions(+), 701 deletions(-)
+ 34 files changed, 1614 insertions(+), 701 deletions(-)
  create mode 100644 src/utils/centered.rs
  create mode 100644 src/utils/students_t.rs
 
@@ -2740,10 +2740,10 @@ index 50f2a29..f510c34 100644
 +pub(crate) mod students_t;
 diff --git a/src/utils/students_t.rs b/src/utils/students_t.rs
 new file mode 100644
-index 0000000..c0490bf
+index 0000000..eb7cf0d
 --- /dev/null
 +++ b/src/utils/students_t.rs
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,279 @@
 +//! The tails and the quantiles of Student's t distribution.
 +
 +use crate::utils::dist::normal_tail;
@@ -3014,6 +3014,9 @@ index 0000000..c0490bf
 +        // P(|T| < w) = 2 w / pi for one degree of freedom and a small w.
 +        assert_close(quantile_above(0.5, 1e-20, 1.0), 0.5e-20 * PI, 1e-14);
 +        assert_eq!(quantile(0.5, 4.0), 0.0);
++        // The same distance below and above the median; the digits come from the area in the middle.
++        let d = f64::EPSILON * 1024.0;
++        assert_eq!(quantile(0.5 - d, 4.0), -quantile(0.5 + d, 4.0));
 +        assert_eq!(quantile(0.0, 4.0), f64::NEG_INFINITY);
 +        assert_eq!(quantile(1.0, 4.0), f64::INFINITY);
 +        assert!(quantile(1.1, 4.0).is_nan());
