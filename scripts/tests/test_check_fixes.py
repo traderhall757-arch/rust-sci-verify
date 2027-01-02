@@ -350,6 +350,49 @@ def test_patched_tests_draw_the_same_numbers_in_every_run(tmp_path):
     assert check_fixes.problems(tmp_path / "ws", ups, run_tests=True) == []
 
 
+def test_patched_tests_run_despite_warnings_only_if_the_fix_crate_gives_a_reason(
+    tmp_path, monkeypatch
+):
+    ups = setup(tmp_path, GOOD_COPY)
+    package = 'name = "up"\nversion = "0.1.0"\n'
+    write(tmp_path, "upstream/Cargo.toml", f'[package]\n{package}edition = "2021"\n')
+    write(tmp_path, "upstream/Cargo.lock", f"version = 4\n\n[[package]]\n{package}")
+    # The warning is for the unused `g`, and the test fails.
+    test = "\n#[test]\nfn t() {\n    assert_eq!(f(T[0]), 4.0);\n}\n"
+    write(tmp_path, "upstream/src/lib.rs", UPSTREAM + test)
+    monkeypatch.setenv("RUSTFLAGS", "-D warnings")
+    found = check_fixes.problems(tmp_path / "ws", ups, run_tests=True)
+    assert len(found) == 1
+    assert "function `g` is never used" in found[0]
+
+    fix_toml = tmp_path / "ws/crates/up-fix/Cargo.toml"
+    fix_toml.write_text(fix_toml.read_text() + '\nupstream_warnings = "g is unused"\n')
+    found = check_fixes.problems(tmp_path / "ws", ups, run_tests=True)
+    assert len(found) == 1
+    assert "test result: FAILED. 0 passed; 1 failed" in found[0]
+
+    write(tmp_path, "upstream/src/lib.rs", UPSTREAM + test.replace("4.0", "3.0"))
+    assert check_fixes.problems(tmp_path / "ws", ups, run_tests=True) == []
+
+
+def test_rustflags():
+    assert check_fixes.rustflags({}, "") == {}
+    assert check_fixes.rustflags({}, "-D warnings") == {"RUSTFLAGS": "-D warnings"}
+    blank = {"upstream_warnings": " "}  # no reason
+    assert check_fixes.rustflags(blank, "-D warnings") == {"RUSTFLAGS": "-D warnings"}
+    reason = {"upstream_warnings": "g is unused"}
+    assert check_fixes.rustflags(reason, "-D warnings") == {
+        "RUSTFLAGS": "-D warnings --cap-lints=warn"
+    }
+    assert check_fixes.rustflags(reason, "") == {"RUSTFLAGS": "--cap-lints=warn"}
+
+
+def test_patched_tests_run_with_the_rust_version_of_the_repository(tmp_path):
+    assert check_fixes.toolchain(tmp_path) == {}
+    write(tmp_path, "rust-toolchain.toml", '[toolchain]\nchannel = "1.97.0"\n')
+    assert check_fixes.toolchain(tmp_path) == {"RUSTUP_TOOLCHAIN": "1.97.0"}
+
+
 def test_seeds_are_for_linux_only(tmp_path, monkeypatch):
     monkeypatch.setattr(check_fixes.sys, "platform", "darwin")
     assert check_fixes.fixed_seeds(tmp_path) == {}

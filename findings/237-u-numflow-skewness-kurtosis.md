@@ -1,6 +1,6 @@
 # 237: u-numflow skewness_moment and kurtosis_moment lose digits far from 0, give NaN at extreme sizes and a number for constant data
 
-- **Crate / version:** u-numflow 0.17.0 (`stats::skewness_moment`, `stats::kurtosis_moment`)
+- **Crate / version:** u-numflow 0.17.0 (`stats::skewness_moment`, `stats::kurtosis_moment`, and the adjusted `stats::skewness` and `stats::kurtosis`)
 - **Severity:** high (silently wrong: 1 or -1 for some constant data, which have no skewness, and digits lost far from 0); medium at extreme sizes (NaN or None)
 - **Status:** approved (Claude, checklist complete, 2026-12-24)
 - **Affected inputs:** (1) Data far from 0 compared with their spread: about 1e-12 off at 1e4 times, 1e-8 at 1e8 times and 1e-4 at 1e12 times, as SciPy. (2) Constant data whose rounded mean differs from the
@@ -66,6 +66,17 @@ deviations by their own mean and is right at every offset and size.
   by hand and a plain double evaluation. The crate fails 11 points of `skew` (10 extreme sizes, 1 constant), 30 of 60 of `skew_offset`, 11 of `kurtosis` and 29 of 60 of `kurtosis_offset`; lists in `crates/check-u-numflow/src/expected.rs`. The check adds the 3 that `kurtosis_moment` takes off.
 - Off-grid (scratch scans, not committed, rule 6; numpy `default_rng(seed)`, reference the datasets' mpmath routes, judged with the dataset's tolerance or, where larger, the point's own rounding bound): seed 10912, 900 exponential samples of 5 to 40 values moved by
   10^U(0, 15): 691 wrong for the skewness and 672 for the kurtosis; the worst error of the skewness is 4e-12 up to 1e4, 8e-8 up to 1e8 and 6e-3 up to 1e12. Seed 10913, 1,000 constants with two decimals between 0 and 10: 109 give 1 or -1 when repeated 6 times, 142 when repeated 10 times.
-- Not checked: the adjusted `skewness` and `kurtosis` (SciPy's `bias=False`).
+- The adjusted `skewness` and `kurtosis` (SciPy's `bias=False`), not checked at first, have the same fault at the same points (part 134, "Fix").
 - Gap-map rows `scipy.stats.skew` and `scipy.stats.kurtosis`, where u-numflow is another full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the u-numflow patch](../fixes/u-numflow/0001-Fix-skewness-kurtosis-and-the-Box-Cox-transform-for-.patch), held, not submitted (rule 8).
+All four functions, the moment coefficients and the adjusted `skewness` and `kurtosis`, share one calculation of the central moments: the data in units of a power of two near their size, deviations from the mean, those deviations less their own mean, and again a unit of their size. Constant data are recognized by comparing the values and give `None`.
+Fixed in full: checked as `u_numflow_fix::stats::skewness_moment`, `kurtosis_moment`, `skewness` and `kurtosis` ([reports/u-numflow-fix-0.1.0.md](../reports/u-numflow-fix-0.1.0.md)), every point passes (81 failed for the first two and the same 81 for the adjusted ones), worst 4.0e-15.
+
+The adjusted functions, not checked before part 134, have the fault of the other two at the same points: the lists of this finding in `crates/check-u-numflow/src/verify.rs` cover them too. Their checks take back the adjustment for the size of the sample, G1 = g1 sqrt(n (n - 1)) / (n - 2) and
+G2 = (n - 1) ((n + 1) g2 + 6) / ((n - 2) (n - 3)) (D. N. Joanes and C. A. Gill, The Statistician 47 (1998) 183-189), to compare with the same data.
+
+Off-grid (scratch scan, numpy `default_rng(13403)`): the 1,200 samples of finding 180; the patched crate is never wrong, worst 2e-15. **Speed:** 4.2 times as long as the release's single pass.

@@ -1,0 +1,335 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 10:42:43 +0000
+Subject: [PATCH] Fix the skewness, kurtosis and geometric mean of
+ ndarray-stats
+
+- The correction for the rounded mean used the binomial coefficients of one
+  order too high, so the moments lost digits for data far from zero.
+- The powers of the deviations overflowed or underflowed for data far from 1 in
+  size, which gave NaN. They are now in units of a power of two near the largest
+  deviation.
+- Constant data whose mean is rounded had a skewness of 1 or -1 and a kurtosis
+  of 1. Both are undefined: NaN.
+- The sums keep their rounding errors (Neumaier 1974), so the geometric mean of
+  many values is right to its last digits.
+---
+ src/summary_statistics/means.rs | 164 ++++++++++++++++++++++----------
+ tests/summary_statistics.rs     |  70 +++++++++++++-
+ 2 files changed, 182 insertions(+), 52 deletions(-)
+
+diff --git a/src/summary_statistics/means.rs b/src/summary_statistics/means.rs
+index 92cd101..661c376 100644
+--- a/src/summary_statistics/means.rs
++++ b/src/summary_statistics/means.rs
+@@ -98,10 +98,14 @@ where
+     where
+         A: Float + FromPrimitive,
+     {
+-        self.map(|x| x.ln())
+-            .mean()
+-            .map(|x| x.exp())
+-            .ok_or(EmptyInput)
++        if self.is_empty() {
++            return Err(EmptyInput);
++        }
++        // The exponential turns an absolute error of the mean of the logarithms into a relative
++        // error, so the rounding errors of a long plain sum would show.
++        let n_elements =
++            A::from_usize(self.len()).expect("Converting number of elements to `A` must not fail.");
++        Ok((compensated_sum(self.iter().map(|x| x.ln())) / n_elements).exp())
+     }
+ 
+     fn weighted_var(&self, weights: &Self, ddof: A) -> Result<A, MultiInputError>
+@@ -176,7 +180,8 @@ where
+     where
+         A: Float + FromPrimitive,
+     {
+-        let central_moments = self.central_moments(4)?;
++        // The ratio does not depend on the unit.
++        let (central_moments, _) = scaled_central_moments(self, 4)?;
+         Ok(central_moments[4] / central_moments[2].powi(2))
+     }
+ 
+@@ -184,7 +189,8 @@ where
+     where
+         A: Float + FromPrimitive,
+     {
+-        let central_moments = self.central_moments(3)?;
++        // The ratio does not depend on the unit.
++        let (central_moments, _) = scaled_central_moments(self, 3)?;
+         Ok(central_moments[3] / central_moments[2].sqrt().powi(3))
+     }
+ 
+@@ -192,52 +198,26 @@ where
+     where
+         A: Float + FromPrimitive,
+     {
+-        if self.is_empty() {
+-            return Err(EmptyInput);
+-        }
+-        match order {
+-            0 => Ok(A::one()),
+-            1 => Ok(A::zero()),
+-            n => {
+-                let mean = self.mean().unwrap();
+-                let shifted_array = self.mapv(|x| x - mean);
+-                let shifted_moments = moments(shifted_array, n);
+-                let correction_term = -shifted_moments[1];
+-
+-                let coefficients = central_moment_coefficients(&shifted_moments);
+-                Ok(horner_method(coefficients, correction_term))
+-            }
+-        }
++        let (central_moments, unit) = scaled_central_moments(self, order)?;
++        Ok(times_power(
++            central_moments[usize::from(order)],
++            unit,
++            order,
++        ))
+     }
+ 
+     fn central_moments(&self, order: u16) -> Result<Vec<A>, EmptyInput>
+     where
+         A: Float + FromPrimitive,
+     {
+-        if self.is_empty() {
+-            return Err(EmptyInput);
+-        }
+-        match order {
+-            0 => Ok(vec![A::one()]),
+-            1 => Ok(vec![A::one(), A::zero()]),
+-            n => {
+-                // We only perform these operations once, and then reuse their
+-                // result to compute all the required moments
+-                let mean = self.mean().unwrap();
+-                let shifted_array = self.mapv(|x| x - mean);
+-                let shifted_moments = moments(shifted_array, n);
+-                let correction_term = -shifted_moments[1];
+-
+-                let mut central_moments = vec![A::one(), A::zero()];
+-                for k in 2..=n {
+-                    let coefficients =
+-                        central_moment_coefficients(&shifted_moments[..=(k as usize)]);
+-                    let central_moment = horner_method(coefficients, correction_term);
+-                    central_moments.push(central_moment)
+-                }
+-                Ok(central_moments)
+-            }
+-        }
++        // We only go through the array once per order, and then reuse the results to compute all
++        // the required moments.
++        let (central_moments, unit) = scaled_central_moments(self, order)?;
++        Ok(central_moments
++            .into_iter()
++            .zip(0..)
++            .map(|(moment, k)| times_power(moment, unit, k))
++            .collect())
+     }
+ 
+     private_impl! {}
+@@ -266,6 +246,88 @@ where
+     Ok(s / (weight_sum - ddof))
+ }
+ 
++/// Returns the central moments up to *order*, with the data in a unit that it returns too: the
++/// *k*-th one is in units of the *k*-th power of it.
++///
++/// The unit is a power of two near the largest deviation, so that no power of a deviation
++/// overflows or underflows, whatever the scale of the data. For constant data all of them but the
++/// 0th are exactly 0.
++///
++/// **Panics** if `A::from_usize()` fails to convert the number of elements in the array.
++fn scaled_central_moments<A, D>(a: &ArrayRef<A, D>, order: u16) -> Result<(Vec<A>, A), EmptyInput>
++where
++    A: Float + FromPrimitive,
++    D: Dimension,
++{
++    let first = *a.first().ok_or(EmptyInput)?;
++    let mut central_moments = vec![A::zero(); usize::from(order) + 1];
++    central_moments[0] = A::one();
++    if order < 2 || a.iter().all(|&x| x == first) {
++        return Ok((central_moments, A::one()));
++    }
++
++    // In units of their own size the sum of the data does not overflow. Dividing by a power of
++    // two is exact.
++    let data_unit = power_of_two_near(a.iter());
++    let scaled = a.mapv(|x| x / data_unit);
++    let n_elements =
++        A::from_usize(a.len()).expect("Converting number of elements to `A` must not fail");
++    let mean = compensated_sum(scaled.iter().copied()) / n_elements;
++    let deviations = scaled.mapv_into(|x| x - mean);
++    let unit = power_of_two_near(deviations.iter());
++    let shifted_moments = moments(deviations.mapv_into(|x| x / unit), order);
++
++    // The mean is rounded; the first moment is what it lacks.
++    let correction_term = -shifted_moments[1];
++    for k in 2..=usize::from(order) {
++        let coefficients = central_moment_coefficients(&shifted_moments[..=k]);
++        central_moments[k] = horner_method(coefficients, correction_term);
++    }
++    Ok((central_moments, data_unit * unit))
++}
++
++/// A power of two near the largest absolute value.
++fn power_of_two_near<'a, A>(values: impl Iterator<Item = &'a A>) -> A
++where
++    A: Float + 'a,
++{
++    let largest = values.fold(A::zero(), |largest, x| largest.max(x.abs()));
++    largest.log2().floor().exp2()
++}
++
++/// `value * unit^k`, one factor at a time: the power alone can overflow where the product does
++/// not.
++fn times_power<A>(value: A, unit: A, k: u16) -> A
++where
++    A: Float,
++{
++    (0..k).fold(value, |product, _| product * unit)
++}
++
++/// The sum with the rounding error of every step put back at the end (Neumaier, Z. Angew. Math.
++/// Mech. 54 (1974) 39-51), so that its error does not grow with the number of values.
++fn compensated_sum<A>(values: impl Iterator<Item = A>) -> A
++where
++    A: Float,
++{
++    let mut sum = A::zero();
++    let mut rest = A::zero();
++    for x in values {
++        let total = sum + x;
++        // An infinite sum has no rounding error.
++        if total.is_finite() {
++            let error = if sum.abs() >= x.abs() {
++                (sum - total) + x
++            } else {
++                (x - total) + sum
++            };
++            rest = rest + error;
++        }
++        sum = total;
++    }
++    sum + rest
++}
++
+ /// Returns a vector containing all moments of the array elements up to
+ /// *order*, where the *p*-th moment is defined as:
+ ///
+@@ -294,11 +356,11 @@ where
+ 
+     if order >= 1 {
+         // When k=1, we don't need to raise elements to the 1th power (identity)
+-        moments.push(a.sum() / n_elements)
++        moments.push(compensated_sum(a.iter().copied()) / n_elements)
+     }
+ 
+     for k in 2..=order {
+-        moments.push(a.map(|x| x.powi(k)).sum() / n_elements)
++        moments.push(compensated_sum(a.iter().map(|x| x.powi(k))) / n_elements)
+     }
+     moments
+ }
+@@ -306,13 +368,13 @@ where
+ /// Returns the coefficients in the polynomial expression to compute the *p*th
+ /// central moment as a function of the sample mean.
+ ///
+-/// It takes as input all moments up to order *p*, ordered by power magnitude - *p* is
+-/// inferred to be the length of the *moments* array.
++/// It takes as input all moments up to order *p*, ordered by power magnitude, so the *moments*
++/// array has *p* + 1 elements.
+ fn central_moment_coefficients<A>(moments: &[A]) -> Vec<A>
+ where
+     A: Float + FromPrimitive,
+ {
+-    let order = moments.len();
++    let order = moments.len() - 1;
+     IterBinomial::new(order)
+         .zip(moments.iter().rev())
+         .map(|(binom, &moment)| A::from_usize(binom).unwrap() * moment)
+diff --git a/tests/summary_statistics.rs b/tests/summary_statistics.rs
+index 1062a09..6f47189 100644
+--- a/tests/summary_statistics.rs
++++ b/tests/summary_statistics.rs
+@@ -1,4 +1,4 @@
+-use approx::{abs_diff_eq, assert_abs_diff_eq};
++use approx::{abs_diff_eq, assert_abs_diff_eq, assert_relative_eq};
+ use ndarray::{arr0, array, Array, Array1, Array2, Axis};
+ use ndarray_rand::rand_distr::Uniform;
+ use ndarray_rand::RandomExt;
+@@ -412,3 +412,71 @@ fn test_kurtosis_and_skewness() {
+     assert_abs_diff_eq!(kurtosis, expected_kurtosis, epsilon = 1e-12);
+     assert_abs_diff_eq!(skewness, expected_skewness, epsilon = 1e-8);
+ }
++
++#[test]
++fn test_kurtosis_and_skewness_far_from_zero() {
++    // Exact in doubles at every offset, so both numbers are the same everywhere (mpmath).
++    let a: Array1<f64> = array![0., 0.25, 0.5, 1., 4., 8.];
++    for offset in [0., 1e4, -1e8, 1e12] {
++        let a = &a + offset;
++        assert_relative_eq!(
++            a.skewness().unwrap(),
++            1.1328291847012275,
++            max_relative = 1e-14
++        );
++        assert_relative_eq!(
++            a.kurtosis().unwrap(),
++            2.7296023910444154,
++            max_relative = 1e-14
++        );
++        let moments = a.central_moments(4).unwrap();
++        let expected = [
++            1.0,
++            0.0,
++            8.300347222222221,
++            27.089988425925927,
++            188.05804217303242,
++        ];
++        for (order, &moment) in expected.iter().enumerate() {
++            assert_relative_eq!(moments[order], moment, max_relative = 1e-14);
++            assert_eq!(a.central_moment(order as u16).unwrap(), moments[order]);
++        }
++    }
++}
++
++#[test]
++fn test_kurtosis_and_skewness_of_any_scale() {
++    let a: Array1<f64> = array![0., 0.25, 0.5, 1., 4., 8.];
++    let (skewness, kurtosis) = (a.skewness().unwrap(), a.kurtosis().unwrap());
++    for exponent in [-1070, -1000, -400, 400, 1000, 1020] {
++        let a = a.mapv(|x| x * 2f64.powi(exponent / 2) * 2f64.powi(exponent - exponent / 2));
++        assert_eq!(a.skewness().unwrap(), skewness);
++        assert_eq!(a.kurtosis().unwrap(), kurtosis);
++    }
++    let a = a.mapv(|x| x as f32 * 1e-30);
++    assert_relative_eq!(a.kurtosis().unwrap(), 2.7296024, max_relative = 1e-5);
++}
++
++#[test]
++fn test_moments_of_constant_data() {
++    // The mean of the first one is not 0.1, because the sum is rounded.
++    for value in [0.1, 5., 0.] {
++        let a = Array1::<f64>::from_elem(3, value);
++        assert!(a.skewness().unwrap().is_nan());
++        assert!(a.kurtosis().unwrap().is_nan());
++        assert_eq!(a.central_moments(4).unwrap(), vec![1., 0., 0., 0., 0.]);
++    }
++}
++
++#[test]
++fn test_geometric_mean_of_many_values() {
++    for (value, limit) in [(3., 1e-15), (1e300, 2e-13)] {
++        let a = Array1::from_elem(100_000, value);
++        assert_relative_eq!(a.geometric_mean().unwrap(), value, max_relative = limit);
++    }
++    let geometric_mean = |a: Array1<f64>| a.geometric_mean().unwrap();
++    assert_eq!(geometric_mean(array![2., 0., 8.]), 0.);
++    let infinity = f64::INFINITY;
++    assert_eq!(geometric_mean(array![2., infinity]), infinity);
++    assert!(geometric_mean(array![2., -1.]).is_nan());
++}
+-- 
+2.43.0
+

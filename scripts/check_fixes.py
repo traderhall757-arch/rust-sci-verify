@@ -36,6 +36,12 @@ Optional keys say how the patched crate's own tests run:
     test_targets = ["--lib"]            # cargo's target options, to run a part
     drop_dev_dependencies = ["plot"]    # ones that the tests run here do not use, in case
                                         # they do not build in CI; needs a `lock` without them
+    upstream_warnings = "reason"        # the published source has compiler warnings of its own,
+                                        # which CI's `-D warnings` would make errors: report
+                                        # them, and still run every test
+
+The tests run with the Rust version of `rust-toolchain.toml`, not with the machine's
+default one, whose new warnings would fail a published crate from one day to the next.
 
 This script applies the patches in order to a copy of the pinned upstream
 source (from `cargo metadata`), and checks that every listed item is identical,
@@ -240,6 +246,23 @@ def test_command(fix: dict) -> list[str]:
     return ["cargo", "test", "-q", "--locked", *fix.get("test_targets", []), *extra]
 
 
+def toolchain(root: Path) -> dict[str, str]:
+    """The environment variable with which rustup uses this repository's Rust version
+    outside of it, or nothing without a `rust-toolchain.toml`."""
+    file = root / "rust-toolchain.toml"
+    if not file.exists():
+        return {}
+    return {"RUSTUP_TOOLCHAIN": tomllib.loads(file.read_text())["toolchain"]["channel"]}
+
+
+def rustflags(fix: dict, flags: str) -> dict[str, str]:
+    """`RUSTFLAGS` for the tests: `flags` as they are, unless the fix crate says that the
+    published source has warnings of its own (`upstream_warnings`, a reason)."""
+    if fix.get("upstream_warnings", "").strip():
+        return {"RUSTFLAGS": f"{flags} --cap-lints=warn".strip()}
+    return {"RUSTFLAGS": flags} if flags else {}
+
+
 def fixed_seeds(build_dir: Path) -> dict[str, str]:
     """Builds `SEEDS` in `build_dir`; the environment variable with which cargo
     puts it in front of the C library in the test programs, and only there.
@@ -301,7 +324,10 @@ def problems(root: Path, upstreams: dict[str, Path], run_tests: bool) -> list[st
                 tests = subprocess.run(
                     test_command(fix),
                     cwd=patched,
-                    env=os.environ | fixed_seeds(Path(tmp)),
+                    env=os.environ
+                    | fixed_seeds(Path(tmp))
+                    | toolchain(root)
+                    | rustflags(fix, os.environ.get("RUSTFLAGS", "")),
                     capture_output=True,
                     text=True,
                     check=False,

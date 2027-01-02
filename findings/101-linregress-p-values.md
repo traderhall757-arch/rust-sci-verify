@@ -84,4 +84,19 @@ changes neither the slope nor its p-value.
   fail (SciPy: 494).
 - The correlation r is not returned, so the check leaves that output out.
 - Gap-map row `scipy.stats.linregress`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the linregress patch](../fixes/linregress/0001-Fit-in-twice-the-working-precision-at-every-size-and.patch), held, not submitted (rule 8).
+The fit is new (`src/least_squares.rs`): each column relative to its first value, where there is an intercept to make up for that, and in units of a power of two near its size, both exact; then the columns are made orthogonal in turn with numbers of twice the digits of a double
+(T. J. Dekker, Numer. Math. 18 (1971) 224-242). Residuals that are only rounding errors are 0, so points on a line have standard errors of 0. The p-value has a new tail of Student's t distribution (`src/stats.rs`; DLMF 8.17.20 and A. R. DiDonato and A. H. Morris, ACM Trans. Math.
+Softw. 18 (1992) 360-373), which keeps the digits of small p-values. Fixed in full: checked as `linregress_fix::fit_low_level_regression_model` ([reports/linregress-fix-0.1.0.md](../reports/linregress-fix-0.1.0.md)), all 66 points pass (12 failed through this fault), worst 6.6e-15, and 2.9e-16 without the p-value.
+
+Off-grid (scratch scan, numpy `default_rng(13402)`, reference mpmath with 60 digits from the normal equations): 600 fits with one to four regressors, 100 each of ordinary data, regressors and regressand far from 0, columns of sizes from 1e-140 to 1e140, points near a plane, and 200 points.
+Judged with 1e-12, the release is wrong for 327 p-values with regressors far from 0, 242 with a regressand far from 0, 347 for the columns of different sizes and 165 near a plane. The patched crate is never wrong: worst 6.1e-14 for the p-values and about 3e-16 for everything else.
+
+**What changes for users:** a fit takes 1.1 to 1.2 times as long for 10 points and 2.2 to 2.6 times for 1,000. Where regressors depend on each other the fit still has the smallest parameters that give the best prediction, as before. Three values in upstream's tests and
+documentation were rounding errors and are corrected: p-values of 1.7e-28 and 2.5e-31 for points on a line are 0, and parameters like -0.03703703703703709 end in the right digit. Regressors that differ by a part in 1e13 or sit at 1e15 give exact parameters for points on a plane.
+**What stays:** a residual below about 1e-30 of the largest value times the number of points counts as 0, more where regressors are nearly the same,
+so a point 1 away from a line through values of 1e31 counts as on it.

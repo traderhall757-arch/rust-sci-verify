@@ -1,0 +1,33 @@
+[package]
+name = "ndarray-interp-fix"
+version = "0.1.0"
+description = "ndarray-interp 0.6.0 CubicSpline with the fix in fixes/ndarray-interp/, so the harness can verify it"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# What builds and evaluates an interpolator, which the patch does not change. No exact pins, so that the
+# weekly job can still try a new release; Cargo.lock holds the versions.
+ndarray = "0.17"
+ndarray-interp = "0.6.0"
+num-traits = "0.2"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+# Without `interp_into`, which reads private fields: see src/lib.rs.
+upstream = "ndarray-interp"
+patch = "fixes/ndarray-interp/0001-Fix-the-not-a-knot-end-and-steps-of-any-size-in-Cubi.patch"
+upstream_warnings = "two released methods named `index_point` leave out a lifetime, mismatched_lifetime_syntaxes"
+
+[package.metadata.rsv.fix.items]
+"src/interp1d/strategies/cubic_spline.rs" = ["AX0", "CubicSpline", "CubicSplineStrategy", "BoundaryCondition", "RowBoundary", "InternalBoundary", "SingleBoundary", "Extrapolate", "impl<T, D: Dimension> Default for BoundaryCondition<T, D> fn default", "impl<T: SplineNum> Default for RowBoundary<T> fn default", "impl<T: SplineNum> InternalBoundary<T> fn specialize", "impl<T> From<RowBoundary<T>> for InternalBoundary<T> fn from", "impl<T: SplineNum> SingleBoundary<T> fn specialize", "impl<T: SplineNum> Default for SingleBoundary<T> fn default", "impl<T, D> CubicSpline<T, D> fn calc_coefficients", "impl<T, D> CubicSpline<T, D> fn unit_of", "impl<T, D> CubicSpline<T, D> fn solve_for_k_individual", "impl<T, D> CubicSpline<T, D> fn solve_for_k", "impl<T, D> CubicSpline<T, D> fn thomas", "impl<T, D> CubicSpline<T, D> fn new", "impl<T, D> CubicSpline<T, D> fn extrapolate", "impl<T, D> CubicSpline<T, D> fn boundary", "impl<Sd, Sx, D> Interp1DStrategyBuilder<Sd, Sx, D> for CubicSpline<Sd::Elem, D> fn build", "impl<T, D> Default for CubicSpline<T, D> fn default"]
+
+[lints]
+workspace = true

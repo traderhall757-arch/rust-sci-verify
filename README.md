@@ -17,7 +17,7 @@ per-crate results are in [`reports/`](reports/).
 See [docs/status.md](docs/status.md) for what is done and what is next, and
 [docs/roadmap.md](docs/roadmap.md) for the plan.
 
-39 crates are checked. For 9 of them there is a patch, described in
+39 crates are checked. For 20 of them there is a patch, described in
 [fixes/README.md](fixes/README.md); none has been sent to its crate's authors.
 
 | Crate | Report | Patch |
@@ -34,11 +34,11 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 | idsp 0.23.1 | [report](reports/idsp-0.23.1.md) |  |
 | kendalls 1.0.0 | [report](reports/kendalls-1.0.0.md) |  |
 | libm 0.2.16 | [report](reports/libm-0.2.16.md) |  |
-| linregress 0.5.4 | [report](reports/linregress-0.5.4.md) |  |
-| lsap 1.0.2 | [report](reports/lsap-1.0.2.md) |  |
+| linregress 0.5.4 | [report](reports/linregress-0.5.4.md) | [report with the patch](reports/linregress-fix-0.1.0.md) |
+| lsap 1.0.2 | [report](reports/lsap-1.0.2.md) | [report with the patch](reports/lsap-fix-0.1.0.md) |
 | ndarray-conv 0.6.1 | [report](reports/ndarray-conv-0.6.1.md) |  |
-| ndarray-interp 0.6.0 | [report](reports/ndarray-interp-0.6.0.md) |  |
-| ndarray-stats 0.7.0 | [report](reports/ndarray-stats-0.7.0.md) |  |
+| ndarray-interp 0.6.0 | [report](reports/ndarray-interp-0.6.0.md) | [report with the patch](reports/ndarray-interp-fix-0.1.0.md) |
+| ndarray-stats 0.7.0 | [report](reports/ndarray-stats-0.7.0.md) | [report with the patch](reports/ndarray-stats-fix-0.1.0.md) |
 | num-integer 0.1.47 | [report](reports/num-integer-0.1.47.md) |  |
 | numeris 0.7.1 | [report](reports/numeris-0.7.1.md) |  |
 | puruspe 0.4.4 | [report](reports/puruspe-0.4.4.md) | [report with the patch](reports/puruspe-fix-0.1.0.md) |
@@ -57,7 +57,7 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 | splinify 0.2.2 | [report](reports/splinify-0.2.2.md) |  |
 | statrs 0.19.1 | [report](reports/statrs-0.19.1.md) | [report with the patch](reports/statrs-fix-0.1.0.md) |
 | statskit 0.4.0 | [report](reports/statskit-0.4.0.md) |  |
-| u-numflow 0.17.0 | [report](reports/u-numflow-0.17.0.md) |  |
+| u-numflow 0.17.0 | [report](reports/u-numflow-0.17.0.md) | [report with the patch](reports/u-numflow-fix-0.1.0.md) |
 | welch-sde 0.1.0 | [report](reports/welch-sde-0.1.0.md) | [report with the patch](reports/welch-sde-fix-0.1.0.md) |
 | windowfunctions 0.1.1 | [report](reports/windowfunctions-0.1.1.md) | [report with the patch](reports/windowfunctions-fix-0.1.0.md) |
 | xsf 0.8.0 | [report](reports/xsf-0.8.0.md) |  |

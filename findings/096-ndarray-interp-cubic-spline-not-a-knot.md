@@ -64,5 +64,16 @@ interpolation in rationals gives the true values.
 - The crate offers no derivative or integral, so only values are checked.
 - **What to use instead:** scirs2-interpolate 0.6.6 `CubicSpline` is right at every point of all four
   spline datasets. With ndarray-interp, a natural or clamped end.
-- Gap-map row `scipy.interpolate.CubicSpline`. No patch is written here; nothing was sent to the
+- Gap-map row `scipy.interpolate.CubicSpline`. Nothing was sent to the
   crate's authors.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the ndarray-interp patch](../fixes/ndarray-interp/0001-Fix-the-not-a-knot-end-and-steps-of-any-size-in-Cubi.patch), held, not submitted (rule 8).
+`a_mid[len - 1]` is the second-to-last step, `dx_2`, the mirror image of the entry on the left. Fixed in full: checked as `ndarray_interp_fix::cubic_spline::CubicSpline` ([reports/ndarray-interp-fix-0.1.0.md](../reports/ndarray-interp-fix-0.1.0.md)), every point of both datasets
+passes (44 failed through this fault), worst 4.2e-15.
+
+Off-grid (scratch scan, numpy `default_rng(13405)`, reference mpmath with 60 digits solving the spline's equations): 1,500 splines with every kind of end, steps that differ by up to 1e12 times, and steps and values from 1e-150 to 1e150. The release is wrong for nearly every
+uneven spline with a not-a-knot end on the right. The patched crate is wrong for 9, all with a not-a-knot end and steps that differ by factors near 1e12, worst 1.6e-8; SciPy is wrong for 8 of the same kind, worst 3.5e-8. **That stays:** the slopes come from a system of equations
+that is solved in one pass from left to right, and steps like these make it lose digits. Splines that the release has right, with the ends natural, clamped, periodic or given, are the same to 1e-14, for one and for several columns (`crates/check-ndarray-interp/src/fix.rs`).
+Building a spline takes 1.03 times as long, and evaluating it is unchanged.

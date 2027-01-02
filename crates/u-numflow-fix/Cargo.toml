@@ -1,0 +1,32 @@
+[package]
+name = "u-numflow-fix"
+version = "0.1.0"
+description = "u-numflow 0.17.0 skewness, kurtosis and Box-Cox transforms with the fix in fixes/u-numflow/, so the harness can verify them"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The sum and the error type, which the patch does not change. No exact pin, so that the weekly job
+# can still try a new release; Cargo.lock holds the version.
+u-numflow = "0.17.0"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+upstream = "u-numflow"
+patch = "fixes/u-numflow/0001-Fix-skewness-kurtosis-and-the-Box-Cox-transform-for-.patch"
+# One test of the gamma function in `tests/` fails for the release too (docs/status.md, part 134).
+test_targets = ["--lib"]
+
+[package.metadata.rsv.fix.items]
+"src/stats.rs" = ["skewness", "kurtosis", "skewness_moment", "kurtosis_moment", "central_moments", "in_own_unit"]
+"src/transforms.rs" = ["LOG_LAMBDA", "box_cox_of_log", "validate_positive_slice", "box_cox", "inverse_box_cox"]
+
+[lints]
+workspace = true

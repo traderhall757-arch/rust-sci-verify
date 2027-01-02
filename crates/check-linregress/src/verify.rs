@@ -3,10 +3,14 @@ use linregress::{Error, FormulaRegressionBuilder, RegressionDataBuilder};
 
 use crate::expected;
 
+pub(crate) fn all_points() -> Dataset {
+    Dataset::load(&workspace_root(), "linregress").unwrap_or_else(|e| panic!("{e}"))
+}
+
 /// The dataset without `rvalue`: the crate returns R squared only, which
 /// has lost the digits (and the sign) of a small r.
-fn without_rvalue() -> Dataset {
-    let mut data = Dataset::load(&workspace_root(), "linregress").unwrap_or_else(|e| panic!("{e}"));
+pub(crate) fn without_rvalue() -> Dataset {
+    let mut data = all_points();
     data.header.outputs.retain(|o| o != "rvalue");
     data.header.grid = format!(
         "all points, without the output rvalue, which the crate does not return. {}",

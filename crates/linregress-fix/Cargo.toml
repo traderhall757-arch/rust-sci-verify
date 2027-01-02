@@ -1,0 +1,34 @@
+[package]
+name = "linregress-fix"
+version = "0.1.0"
+description = "linregress 0.5.4 fit_low_level_regression_model with the fix in fixes/linregress/, so the harness can verify it"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The error type, which the patch does not change. No exact pin, so that the weekly job can still try a
+# new release; Cargo.lock holds the version.
+linregress = "0.5.4"
+nalgebra = { version = "0.33.0", default-features = false, features = ["std"] }
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+upstream = "linregress"
+patch = "fixes/linregress/0001-Fit-in-twice-the-working-precision-at-every-size-and.patch"
+# The release ships none.
+lock = "fixes/linregress/Cargo.lock"
+
+[package.metadata.rsv.fix.items]
+"src/lib.rs" = ["LowLevelRegressionModel", "impl LowLevelRegressionModel fn from_low_level_regression", "impl LowLevelRegressionModel fn p_values", "impl LowLevelRegressionModel fn residuals", "impl LowLevelRegressionModel fn parameters", "impl LowLevelRegressionModel fn se", "impl LowLevelRegressionModel fn ssr", "impl LowLevelRegressionModel fn rsquared", "impl LowLevelRegressionModel fn rsquared_adj", "impl LowLevelRegressionModel fn scale", "fit_low_level_regression_model", "get_low_level_regression", "fit_ols"]
+"src/least_squares.rs" = ["Twofold", "impl Twofold fn sum", "impl Twofold fn product", "impl Twofold fn scaled", "impl Add for Twofold fn add", "impl Sub for Twofold fn sub", "impl Mul for Twofold fn mul", "impl Div for Twofold fn div", "times_power_of_two", "size", "dot", "subtract", "Column", "impl Column fn new", "LeastSquares", "SAME", "ROUNDING", "solve", "remove_undetermined"]
+"src/stats.rs" = ["TAIL_COEFFICIENTS", "GAUSSIAN", "erfc_of_root", "gamma_ratio", "students_t_two_tails"]
+
+[lints]
+workspace = true

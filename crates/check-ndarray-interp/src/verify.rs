@@ -19,7 +19,7 @@ fn end(p: &Point, side: &str) -> SingleBoundary<f64> {
     }
 }
 
-fn code(p: &Point, side: &str) -> u8 {
+pub(crate) fn code(p: &Point, side: &str) -> u8 {
     // 0, 1, 2 or 3.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let code = p.scalar(side) as u8;
@@ -65,7 +65,7 @@ fn linear(p: &Point) -> Outcome {
 
 /// The points of a `CubicSpline` dataset with three or more data points, the
 /// fewest the crate takes.
-fn spline_points(name: &str) -> Dataset {
+pub(crate) fn spline_points(name: &str) -> Dataset {
     let mut data = Dataset::load(&workspace_root(), name).expect("dataset");
     data.points.retain(|p| p.inputs["x"].len() > 2);
     data

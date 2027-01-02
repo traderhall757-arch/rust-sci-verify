@@ -1,0 +1,1484 @@
+From 509c13050d6ed19e9c2ed0f4d01f49e6b492be0f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 10:42:43 +0000
+Subject: [PATCH] Fit in twice the working precision, at every size and offset
+ of the data
+
+- The least squares problem is solved with each column relative to its first
+  value, in units of its own size and with twice the digits of a double. The
+  pseudo inverse of the columns as they are lost digits for regressors far from
+  zero, and a whole parameter for regressors below 1e-15 or above 1e15 in size.
+- A standard error below 2.2e-16 was replaced by 2.2e-16 in the t statistic,
+  which gave p-values near 1 for small data.
+- Points exactly on a line have standard errors of 0.
+- A regressor that is the same for every observation is an error. It had a slope,
+  often a significant one.
+- The tail of Student's t distribution keeps its digits for many degrees of
+  freedom.
+
+Regressors that depend on each other still give the solution with the smallest
+parameters.
+---
+ src/least_squares.rs | 353 +++++++++++++++++++++++++++++++++++++++++++
+ src/lib.rs           | 214 ++++++--------------------
+ src/stats.rs         | 300 +++++++++++++-----------------------
+ src/stats/tests.rs   | 245 +++---------------------------
+ src/tests.rs         | 141 ++++++++++++++++-
+ 5 files changed, 667 insertions(+), 586 deletions(-)
+ create mode 100644 src/least_squares.rs
+
+diff --git a/src/least_squares.rs b/src/least_squares.rs
+new file mode 100644
+index 0000000..b8431a8
+--- /dev/null
++++ b/src/least_squares.rs
+@@ -0,0 +1,353 @@
++//! The least squares solution in twice the working precision.
++//!
++//! Solving with the matrix of the regressors as it is loses digits in two ways. Columns of very
++//! different sizes, or far from zero compared with their spread, make the matrix nearly singular,
++//! although the solution does not depend on either. And the sum of the squared residuals overflows or
++//! underflows where the statistics made from it are ordinary numbers.
++//!
++//! So each column is taken relative to its first value, if there is an intercept to make up for that,
++//! and in units of a power of two near its size. Both are exact. The columns are then made orthogonal
++//! in turn (modified Gram-Schmidt, each step done twice) with numbers that have twice the digits of a
++//! double (T. J. Dekker, Numer. Math. 18 (1971) 224-242).
++
++use crate::error::Error;
++use std::ops::{Add, Div, Mul, Sub};
++
++/// A number with twice the digits of a double: the unevaluated sum of a double and the rest that
++/// rounding to it left out.
++#[derive(Debug, Clone, Copy)]
++struct Twofold {
++    hi: f64,
++    lo: f64,
++}
++
++impl Twofold {
++    const ZERO: Self = Twofold { hi: 0., lo: 0. };
++    const ONE: Self = Twofold { hi: 1., lo: 0. };
++
++    /// `a + b` without rounding (Knuth's two-sum).
++    fn sum(a: f64, b: f64) -> Self {
++        let hi = a + b;
++        let part = hi - a;
++        let lo = (a - (hi - part)) + (b - part);
++        Twofold { hi, lo }
++    }
++
++    /// `a * b` without rounding, by Dekker's splitting of the factors.
++    fn product(a: f64, b: f64) -> Self {
++        let split = |v: f64| {
++            let c = 134_217_729. * v; // 2^27 + 1
++            let high = c - (c - v);
++            (high, v - high)
++        };
++        let hi = a * b;
++        let ((a_high, a_low), (b_high, b_low)) = (split(a), split(b));
++        let lo = ((a_high * b_high - hi) + a_high * b_low + a_low * b_high) + a_low * b_low;
++        Twofold { hi, lo }
++    }
++
++    /// The number times 2^exponent, which is exact.
++    fn scaled(self, exponent: i32) -> Self {
++        Twofold {
++            hi: times_power_of_two(self.hi, exponent),
++            lo: times_power_of_two(self.lo, exponent),
++        }
++    }
++}
++
++impl Add for Twofold {
++    type Output = Self;
++    fn add(self, other: Self) -> Self {
++        let high = Twofold::sum(self.hi, other.hi);
++        Twofold::sum(high.hi, high.lo + (self.lo + other.lo))
++    }
++}
++
++impl Sub for Twofold {
++    type Output = Self;
++    fn sub(self, other: Self) -> Self {
++        let negative = Twofold {
++            hi: -other.hi,
++            lo: -other.lo,
++        };
++        self + negative
++    }
++}
++
++impl Mul for Twofold {
++    type Output = Self;
++    fn mul(self, other: Self) -> Self {
++        let p = Twofold::product(self.hi, other.hi);
++        Twofold::sum(p.hi, p.lo + (self.hi * other.lo + self.lo * other.hi))
++    }
++}
++
++impl Div for Twofold {
++    type Output = Self;
++    fn div(self, other: Self) -> Self {
++        let quotient = Twofold::sum(self.hi / other.hi, 0.);
++        let rest = self - other * quotient;
++        Twofold::sum(quotient.hi, rest.hi / other.hi)
++    }
++}
++
++/// `v * 2^exponent`, in steps, because the power alone can overflow or underflow where the
++/// product does not.
++fn times_power_of_two(v: f64, exponent: i32) -> f64 {
++    let third = exponent / 3;
++    v * 2f64.powi(third) * 2f64.powi(third) * 2f64.powi(exponent - 2 * third)
++}
++
++/// The exponent of a power of two near the largest value in size, or 0 if all are 0.
++fn size(values: impl Iterator<Item = f64>) -> i32 {
++    let largest = values.fold(0., |m: f64, v| m.max(v.abs()));
++    if largest == 0. {
++        0
++    } else {
++        largest.log2() as i32
++    }
++}
++
++fn dot(a: &[Twofold], b: &[Twofold]) -> Twofold {
++    a.iter()
++        .zip(b)
++        .fold(Twofold::ZERO, |sum, (&a, &b)| sum + a * b)
++}
++
++/// `a - factor * b`
++fn subtract(a: &mut [Twofold], factor: Twofold, b: &[Twofold]) {
++    for (a, &b) in a.iter_mut().zip(b) {
++        *a = *a - factor * b;
++    }
++}
++
++/// A column of data as `first + values * 2^exponent`, with the first value in the same unit.
++struct Column {
++    values: Vec<Twofold>,
++    first: f64,
++    exponent: i32,
++}
++
++impl Column {
++    /// Takes the values relative to the first one if `shift` is true, and as they are otherwise.
++    fn new(column: &[f64], shift: bool) -> Self {
++        // In units of its own size no difference of two values overflows.
++        let exponent = size(column.iter().copied());
++        let values: Vec<f64> = column
++            .iter()
++            .map(|&v| times_power_of_two(v, -exponent))
++            .collect();
++        let first = if shift { values[0] } else { 0. };
++        let values: Vec<_> = values.iter().map(|&v| Twofold::sum(v, -first)).collect();
++        let spread = size(values.iter().map(|v| v.hi));
++        Column {
++            values: values.iter().map(|v| v.scaled(-spread)).collect(),
++            first: times_power_of_two(first, -spread),
++            exponent: exponent + spread,
++        }
++    }
++}
++
++/// A least squares solution with the sums that the statistics need.
++#[derive(Debug, Clone)]
++pub(crate) struct LeastSquares {
++    /// One for each regressor. If the regressors depend on each other, the solution with the smallest
++    /// sum of squares of them.
++    pub(crate) parameters: Vec<f64>,
++    /// The number of observations minus the number of independent regressors.
++    pub(crate) degrees_of_freedom: usize,
++    /// The regressand minus the prediction; 0 for points that lie on the fit, whatever is left by
++    /// rounding.
++    pub(crate) residuals: Vec<f64>,
++    /// The sum of the squared residuals.
++    pub(crate) ssr: f64,
++    /// `ssr` divided by the sum of the squares of the regressand about its mean.
++    pub(crate) unexplained: f64,
++    /// The standard error of each parameter times the square root of the degrees of freedom.
++    pub(crate) spreads: Vec<f64>,
++    /// Each parameter divided by the spread, which is a double even where the two are not; 0 for 0 / 0.
++    pub(crate) ratios: Vec<f64>,
++}
++
++/// Two columns are taken for the same direction if they differ by less than this fraction of their
++/// size. Columns of doubles that are not the same differ by more.
++const SAME: f64 = 1e-25;
++
++/// What rounding leaves of a sum of terms of size 1 that is 0, divided by the number of terms.
++const ROUNDING: f64 = 1e-30;
++
++/// Solves `regressand = sum_j parameters[j] * regressors[j]` in the sense of least squares.
++///
++/// The first regressor is the intercept if it has the same value, not 0, for every observation.
++pub(crate) fn solve(regressand: &[f64], regressors: &[&[f64]]) -> Result<LeastSquares, Error> {
++    let constant = |column: &[f64]| column.iter().all(|&v| v == column[0]);
++    let intercept = constant(regressors[0]) && regressors[0][0] != 0.;
++    // Any slope of a constant regressor fits as well as any other.
++    ensure!(
++        !(intercept && regressors[1..].iter().any(|c| constant(c))),
++        Error::ModelFittingError(
++            "A regressor is the same for every observation, so its slope is undefined".into()
++        )
++    );
++    let n = regressand.len();
++    let limit = ROUNDING * n as f64;
++    let y = Column::new(regressand, intercept);
++    let columns: Vec<Column> = regressors
++        .iter()
++        .enumerate()
++        .map(|(j, c)| Column::new(c, intercept && j > 0))
++        .collect();
++
++    // x_k = v_k + sum_(j < k) r_jk v_j with orthogonal v, so b = sum_k (y v_k / v_k^2) inverse_k with the
++    // columns of the inverse of the triangular matrix r. A column that depends on those before it
++    // gives a vector of parameters that predicts 0 everywhere.
++    let mut orthogonal: Vec<Vec<Twofold>> = vec![];
++    let mut squares = vec![];
++    let mut inverse: Vec<Vec<Twofold>> = vec![];
++    let mut undetermined: Vec<Vec<Twofold>> = vec![];
++    for (k, column) in columns.iter().enumerate() {
++        let mut v = column.values.clone();
++        let mut row = vec![Twofold::ZERO; columns.len()];
++        row[k] = Twofold::ONE;
++        for _ in 0..2 {
++            for ((q, &square), inverse) in orthogonal.iter().zip(&squares).zip(&inverse) {
++                let r = dot(q, &v) / square;
++                subtract(&mut v, r, q);
++                subtract(&mut row, r, inverse);
++            }
++        }
++        let square = dot(&v, &v);
++        if square.hi <= SAME * SAME {
++            undetermined.push(row);
++        } else {
++            orthogonal.push(v);
++            squares.push(square);
++            inverse.push(row);
++        }
++    }
++
++    let mut residuals = y.values.clone();
++    let mut coefficients = vec![Twofold::ZERO; squares.len()];
++    for _ in 0..2 {
++        for ((q, &square), c) in orthogonal.iter().zip(&squares).zip(&mut coefficients) {
++            let part = dot(q, &residuals) / square;
++            subtract(&mut residuals, part, q);
++            *c = *c + part;
++        }
++    }
++    // Columns of size 1, from which all but a small part was subtracted, times the coefficients.
++    let size = coefficients.iter().fold(1., |sum, c| sum + c.hi.abs());
++    for r in &mut residuals {
++        if r.hi.abs() <= limit * size {
++            *r = Twofold::ZERO;
++        }
++    }
++
++    let mut parameters = vec![Twofold::ZERO; columns.len()];
++    for (inverse, &c) in inverse.iter().zip(&coefficients) {
++        for (p, &v) in parameters.iter_mut().zip(inverse) {
++            *p = *p + c * v;
++        }
++    }
++
++    // The intercept at 0 instead of at the first observation. Where the terms cancel, what rounding
++    // leaves of them is taken for 0.
++    let to_origin = |parameters: &mut Vec<Twofold>| {
++        let (mut sum, mut size) = (parameters[0], parameters[0].hi.abs());
++        for (column, &p) in columns.iter().zip(parameters.iter()).skip(1) {
++            let term = Twofold::sum(column.first, 0.) / columns[0].values[0] * p;
++            sum = sum - term;
++            size += term.hi.abs();
++        }
++        parameters[0] = if sum.hi.abs() <= limit * size {
++            Twofold::ZERO
++        } else {
++            sum
++        };
++    };
++    if intercept {
++        parameters[0] = parameters[0] + Twofold::sum(y.first, 0.) / columns[0].values[0];
++        to_origin(&mut parameters);
++        inverse.iter_mut().for_each(to_origin);
++        undetermined.iter_mut().for_each(to_origin);
++    }
++
++    remove_undetermined(
++        undetermined,
++        inverse.iter_mut().chain([&mut parameters]).collect(),
++        &columns,
++    );
++    let mut variances = vec![Twofold::ZERO; columns.len()];
++    for (inverse, &square) in inverse.iter().zip(&squares) {
++        for (variance, &v) in variances.iter_mut().zip(inverse) {
++            *variance = *variance + v * v / square;
++        }
++    }
++    let ssr = dot(&residuals, &residuals);
++    let total = {
++        let mean =
++            y.values.iter().fold(Twofold::ZERO, |sum, &v| sum + v) / Twofold::sum(n as f64, 0.);
++        let deviations: Vec<_> = y.values.iter().map(|&v| v - mean).collect();
++        dot(&deviations, &deviations)
++    };
++    let spreads: Vec<f64> = variances.iter().map(|&v| (ssr * v).hi.sqrt()).collect();
++    // The terms of a parameter are not larger than about the root of its variance, so rounding leaves
++    // a small part of that where a parameter is 0.
++    for (p, v) in parameters.iter_mut().zip(&variances) {
++        if p.hi.abs() <= limit * v.hi.sqrt() {
++            *p = Twofold::ZERO;
++        }
++    }
++    let unit = |j: usize| y.exponent - columns[j].exponent;
++    Ok(LeastSquares {
++        degrees_of_freedom: n - orthogonal.len(),
++        residuals: residuals.iter().map(|r| r.scaled(y.exponent).hi).collect(),
++        ssr: times_power_of_two(ssr.hi, 2 * y.exponent),
++        unexplained: (ssr / total).hi,
++        ratios: parameters
++            .iter()
++            .zip(&spreads)
++            .map(|(p, s)| if p.hi == 0. { 0. } else { p.hi / s })
++            .collect(),
++        parameters: parameters
++            .iter()
++            .enumerate()
++            .map(|(j, p)| p.scaled(unit(j)).hi)
++            .collect(),
++        spreads: spreads
++            .iter()
++            .enumerate()
++            .map(|(j, &s)| times_power_of_two(s, unit(j)))
++            .collect(),
++    })
++}
++
++/// Takes the directions in `undetermined` out of the vectors of parameters. Of all solutions that
++/// gives the one with the smallest sum of squares of the parameters, as the pseudo inverse does.
++fn remove_undetermined(
++    mut undetermined: Vec<Vec<Twofold>>,
++    mut vectors: Vec<&mut Vec<Twofold>>,
++    columns: &[Column],
++) {
++    // The sum of squares is that of the parameters in the units of the caller.
++    let smallest = columns.iter().map(|c| c.exponent).min().unwrap_or(0);
++    let weights: Vec<i32> = columns
++        .iter()
++        .map(|c| 2 * (smallest - c.exponent).max(-250))
++        .collect();
++    while let Some(direction) = undetermined.pop() {
++        let weighted: Vec<Twofold> = direction
++            .iter()
++            .zip(&weights)
++            .map(|(v, &w)| v.scaled(w))
++            .collect();
++        let square = dot(&weighted, &direction);
++        for v in undetermined
++            .iter_mut()
++            .chain(vectors.iter_mut().map(|v| &mut **v))
++        {
++            let r = dot(&weighted, v) / square;
++            subtract(v, r, &direction);
++        }
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 14b8f37..0b207cc 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -29,30 +29,10 @@
+   let parameters: Vec<_> = model.iter_parameter_pairs().collect();
+   let pvalues: Vec<_> = model.iter_p_value_pairs().collect();
+   let standard_errors: Vec<_> = model.iter_se_pairs().collect();
+-  assert_eq!(
+-      parameters,
+-      vec![
+-          ("X1", -1.0000000000000004),
+-          ("X2", 1.5508427875232655e-15),
+-          ("X3", -1.4502288259166107e-15),
+-      ]
+-  );
+-  assert_eq!(
+-      standard_errors,
+-      vec![
+-          ("X1", 9.22799842631787e-13),
+-          ("X2", 4.184801029355531e-15),
+-          ("X3", 2.5552590991720465e-15),
+-      ]
+-  );
+-  assert_eq!(
+-      pvalues,
+-      vec![
+-          ("X1", 5.874726257570879e-13),
+-          ("X2", 0.7740647742008093),
+-          ("X3", 0.6713674042015161),
+-      ]
+-  );
++  // Y is 6 - X1, without a residual.
++  assert_eq!(parameters, vec![("X1", -1.), ("X2", 0.), ("X3", 0.)]);
++  assert_eq!(standard_errors, vec![("X1", 0.), ("X2", 0.), ("X3", 0.)]);
++  assert_eq!(pvalues, vec![("X1", 0.), ("X2", 1.), ("X3", 1.)]);
+   # Ok(())
+   # }
+   ```
+@@ -65,17 +45,12 @@
+ use std::borrow::Cow;
+ use std::collections::{BTreeSet, HashMap, HashSet};
+ use std::iter;
+-use std::ops::Neg;
+ 
+-use nalgebra::{DMatrix, DVector};
++use nalgebra::DMatrix;
+ 
+ pub use crate::error::{Error, InconsistentSlopes};
+-use crate::stats::students_t_cdf;
+-
+-mod error;
+-mod stats;
+-#[cfg(test)]
+-mod tests;
++use crate::least_squares::{solve, LeastSquares};
++use crate::stats::students_t_two_tails;
+ 
+ macro_rules! ensure {
+     ($predicate:expr, $error:expr) => {
+@@ -85,6 +60,12 @@ macro_rules! ensure {
+     };
+ }
+ 
++mod error;
++mod least_squares;
++mod stats;
++#[cfg(test)]
++mod tests;
++
+ /// Only exposed for use in doc comments. This macro is not considered part of this crate's stable API.
+ #[macro_export]
+ macro_rules! assert_almost_eq {
+@@ -135,24 +116,6 @@ pub fn slices_almost_equal(a: &[f64], b: &[f64], precision: f64) -> bool {
+     true
+ }
+ 
+-/// Compares `a` and `b` approximately.
+-///
+-/// They are considered equal if
+-/// `(a-b).abs() <= epsilon` or they differ by at most `max_ulps`
+-/// `units of least precision` i.e. there are at most `max_ulps`
+-/// other representable floating point numbers between `a` and `b`
+-fn ulps_eq(a: f64, b: f64, epsilon: f64, max_ulps: u32) -> bool {
+-    if (a - b).abs() <= epsilon {
+-        return true;
+-    }
+-    if a.signum() != b.signum() {
+-        return false;
+-    }
+-    let a: u64 = a.to_bits();
+-    let b: u64 = b.to_bits();
+-    a.abs_diff(b) <= max_ulps as u64
+-}
+-
+ /// A builder to create and fit a linear regression model.
+ ///
+ /// Given a dataset and a set of columns to use this builder
+@@ -160,7 +123,9 @@ fn ulps_eq(a: f64, b: f64, epsilon: f64, max_ulps: u32) -> bool {
+ ///
+ /// See [`formula`] and [`data`] for details on how to configure this builder.
+ ///
+-/// The pseudo inverse method is used to fit the model.
++/// If the regressors depend on each other, of all models that fit equally well the one with the
++/// smallest sum of squares of the parameters is the result, as with the pseudo inverse. A regressor
++/// with the same value for every observation is an error, because it has no slope beside an intercept.
+ ///
+ /// # Usage
+ ///
+@@ -282,9 +247,7 @@ impl<'a> FormulaRegressionBuilder<'a> {
+     pub fn fit_without_statistics(self) -> Result<Vec<f64>, Error> {
+         let FittingData(input_vector, output_matrix, _output_names) =
+             Self::get_matrices_and_regressor_names(self)?;
+-        let low_level_result = fit_ols_pinv(input_vector, output_matrix)?;
+-        let parameters = low_level_result.params;
+-        Ok(parameters.iter().copied().collect())
++        Ok(fit_ols(&input_vector, &output_matrix)?.parameters)
+     }
+ 
+     fn get_matrices_and_regressor_names(self) -> Result<FittingData, Error> {
+@@ -629,8 +592,9 @@ impl RegressionModel {
+     /// let data = RegressionDataBuilder::new().build_from(data)?;
+     /// let model = FormulaRegressionBuilder::new().data(&data).formula("Y ~ X1 + X2").fit()?;
+     /// let pairs: Vec<(&str, f64)> = model.iter_p_value_pairs().collect();
+-    /// assert_eq!(pairs[0], ("X1", 1.7052707580549508e-28));
+-    /// assert_eq!(pairs[1], ("X2", 2.522589878779506e-31));
++    /// // The points lie on the plane, so the standard errors are 0.
++    /// assert_eq!(pairs[0], ("X1", 0.0));
++    /// assert_eq!(pairs[1], ("X2", 0.0));
+     /// # Ok(())
+     /// # }
+     /// ```
+@@ -674,8 +638,8 @@ impl RegressionModel {
+     /// let data = RegressionDataBuilder::new().build_from(data)?;
+     /// let model = FormulaRegressionBuilder::new().data(&data).formula("Y ~ X1 + X2").fit()?;
+     /// let pairs: Vec<(&str, f64)> = model.iter_parameter_pairs().collect();
+-    /// assert_eq!(pairs[0], ("X1", -0.03703703703703709));
+-    /// assert_eq!(pairs[1], ("X2", 0.9629629629629626));
++    /// assert_eq!(pairs[0], ("X1", -0.037037037037037035));
++    /// assert_eq!(pairs[1], ("X2", 0.9629629629629629));
+     /// # Ok(())
+     /// # }
+     /// ```
+@@ -713,8 +677,8 @@ impl RegressionModel {
+     /// let data = RegressionDataBuilder::new().build_from(data)?;
+     /// let model = FormulaRegressionBuilder::new().data(&data).formula("Y ~ X1 + X2").fit()?;
+     /// let pairs: Vec<(&str, f64)> = model.iter_parameter_pairs().collect();
+-    /// assert_eq!(pairs[0], ("X1", -0.03703703703703709));
+-    /// assert_eq!(pairs[1], ("X2", 0.9629629629629626));
++    /// assert_eq!(pairs[0], ("X1", -0.037037037037037035));
++    /// assert_eq!(pairs[1], ("X2", 0.9629629629629629));
+     /// # Ok(())
+     /// # }
+     /// ```
+@@ -849,7 +813,7 @@ impl RegressionModel {
+         outputs: DMatrix<f64>,
+         output_names: I,
+     ) -> Result<Self, Error> {
+-        let low_level_result = fit_ols_pinv(inputs, outputs)?;
++        let low_level_result = fit_ols(&inputs, &outputs)?;
+         let model = LowLevelRegressionModel::from_low_level_regression(low_level_result)?;
+         let regressor_names: Vec<String> = output_names.into_iter().collect();
+         let num_slopes = model.parameters.len() - 1;
+@@ -892,49 +856,26 @@ pub struct LowLevelRegressionModel {
+ }
+ 
+ impl LowLevelRegressionModel {
+-    fn from_low_level_regression(
+-        low_level_result: InternalLowLevelRegressionResult,
+-    ) -> Result<Self, Error> {
+-        let parameters = low_level_result.params;
+-        let singular_values = low_level_result.singular_values;
+-        let normalized_cov_params = low_level_result.normalized_cov_params;
+-        let diag = DMatrix::from_diagonal(&singular_values);
+-        let rank = &diag.rank(0.0);
+-        let input_vec = low_level_result.inputs.to_vec();
+-        let input_matrix = DMatrix::from_vec(low_level_result.inputs.len(), 1, input_vec);
+-        let residuals = &input_matrix - (low_level_result.outputs * parameters.to_owned());
+-        let ssr = residuals.dot(&residuals);
+-        let n = low_level_result.inputs.len();
+-        let df_resid = n - rank;
++    fn from_low_level_regression(low_level_result: LeastSquares) -> Result<Self, Error> {
++        let n = low_level_result.residuals.len();
++        let df_resid = low_level_result.degrees_of_freedom;
+         ensure!(
+             df_resid >= 1,
+             Error::ModelFittingError(
+                 "There are not enough residual degrees of freedom to perform statistics on this model".into()));
+-        let scale = residuals.dot(&residuals) / df_resid as f64;
+-        let cov_params = normalized_cov_params * scale;
+-        let se = get_se_from_cov_params(&cov_params);
+-        let mean = input_matrix.mean();
+-        let mut centered_input_matrix = input_matrix;
+-        subtract_value_from_matrix(&mut centered_input_matrix, mean);
+-        let centered_tss = centered_input_matrix.dot(&centered_input_matrix);
+-        let rsquared = 1. - (ssr / centered_tss);
+-        let rsquared_adj = 1. - ((n - 1) as f64 / df_resid as f64 * (1. - rsquared));
+-        let tvalues = parameters
++        let ssr = low_level_result.ssr;
++        let scale = ssr / df_resid as f64;
++        let root = (df_resid as f64).sqrt();
++        let se = low_level_result.spreads.iter().map(|s| s / root).collect();
++        let rsquared = 1. - low_level_result.unexplained;
++        let rsquared_adj = 1. - (n - 1) as f64 / df_resid as f64 * low_level_result.unexplained;
++        let pvalues = low_level_result
++            .ratios
+             .iter()
+-            .zip(se.iter())
+-            .map(|(&x, &y)| x / y.max(std::f64::EPSILON));
+-        let pvalues: Vec<f64> = tvalues
+-            .map(|x| students_t_cdf(x.abs().neg(), df_resid as i64).map(|i| i * 2.))
+-            .collect::<Option<_>>()
+-            .ok_or_else(|| {
+-                Error::ModelFittingError(
+-                    "Failed to calculate p-values: students_t_cdf failed due to invalid parameters"
+-                        .into(),
+-                )
+-            })?;
+-        // Convert these from internal Matrix types to user facing types
+-        let parameters: Vec<f64> = parameters.iter().copied().collect();
+-        let residuals: Vec<f64> = residuals.iter().copied().collect();
++            .map(|ratio| students_t_two_tails(ratio.abs(), df_resid as f64))
++            .collect();
++        let parameters = low_level_result.parameters;
++        let residuals = low_level_result.residuals;
+         Ok(Self {
+             parameters,
+             se,
+@@ -1058,14 +999,14 @@ pub fn fit_low_level_regression_model_without_statistics(
+     num_columns: usize,
+ ) -> Result<Vec<f64>, Error> {
+     let regression = get_low_level_regression(data_row_major, num_rows, num_columns)?;
+-    Ok(regression.params.iter().copied().collect())
++    Ok(regression.parameters)
+ }
+ 
+ fn get_low_level_regression(
+     data_row_major: &[f64],
+     num_rows: usize,
+     num_columns: usize,
+-) -> Result<InternalLowLevelRegressionResult, Error> {
++) -> Result<LeastSquares, Error> {
+     ensure!(
+         !data_row_major.is_empty() && num_rows * num_columns == data_row_major.len(),
+         Error::InconsistentVectors
+@@ -1074,24 +1015,11 @@ fn get_low_level_regression(
+     let inputs = data.view((0, 0), (num_rows, 1));
+     let inputs: Vec<f64> = inputs.iter().copied().collect();
+     let outputs: DMatrix<f64> = data.view((0, 1), (num_rows, num_columns - 1)).into_owned();
+-    fit_ols_pinv(inputs, outputs)
++    fit_ols(&inputs, &outputs)
+ }
+ 
+-/// Result of fitting a low level matrix based model
+-#[derive(Debug, Clone)]
+-struct InternalLowLevelRegressionResult {
+-    inputs: Vec<f64>,
+-    outputs: DMatrix<f64>,
+-    params: DMatrix<f64>,
+-    singular_values: DVector<f64>,
+-    normalized_cov_params: DMatrix<f64>,
+-}
+-
+-/// Performs ordinary least squared linear regression using the pseudo inverse method
+-fn fit_ols_pinv(
+-    inputs: Vec<f64>,
+-    outputs: DMatrix<f64>,
+-) -> Result<InternalLowLevelRegressionResult, Error> {
++/// Performs ordinary least squared linear regression
++fn fit_ols(inputs: &[f64], outputs: &DMatrix<f64>) -> Result<LeastSquares, Error> {
+     ensure!(
+         !inputs.is_empty(),
+         Error::ModelFittingError(
+@@ -1104,55 +1032,11 @@ fn fit_ols_pinv(
+             "Fitting the model failed because the output matrix is empty".into()
+         )
+     );
+-    let singular_values = outputs
+-        .to_owned()
+-        .try_svd(false, false, std::f64::EPSILON, 0)
+-        .ok_or_else(|| {
+-            Error::ModelFittingError(
+-                "Computing the singular-value decomposition of the output matrix failed".into(),
+-            )
+-        })?
+-        .singular_values;
+-    let pinv = outputs.clone().pseudo_inverse(0.).map_err(|_| {
+-        Error::ModelFittingError("Taking the pinv of the output matrix failed".into())
+-    });
+-    let pinv = pinv?;
+-    let normalized_cov_params = &pinv * &pinv.transpose();
+-    let params = get_sum_of_products(&pinv, &inputs);
+     ensure!(
+-        params.len() >= 2,
++        outputs.ncols() >= 2,
+         Error::ModelFittingError("Invalid parameter matrix".into())
+     );
+-    Ok(InternalLowLevelRegressionResult {
+-        inputs,
+-        outputs,
+-        params,
+-        singular_values,
+-        normalized_cov_params,
+-    })
+-}
+-
+-fn subtract_value_from_matrix(matrix: &mut DMatrix<f64>, sub: f64) {
+-    for i in matrix.iter_mut() {
+-        *i -= sub;
+-    }
+-}
+-
+-/// Calculates the standard errors given a model's covariate parameters
+-fn get_se_from_cov_params(matrix: &DMatrix<f64>) -> Vec<f64> {
+-    matrix
+-        .row_iter()
+-        .enumerate()
+-        .map(|(n, row)| row.get(n).expect("BUG: Matrix is not square").sqrt())
+-        .collect()
+-}
+-
+-fn get_sum_of_products(matrix: &DMatrix<f64>, vector: &[f64]) -> DMatrix<f64> {
+-    DMatrix::from_iterator(
+-        matrix.nrows(),
+-        1,
+-        matrix
+-            .row_iter()
+-            .map(|row| row.iter().zip(vector.iter()).map(|(x, y)| x * y).sum()),
+-    )
++    // nalgebra stores the matrix by columns.
++    let columns: Vec<&[f64]> = outputs.as_slice().chunks(outputs.nrows()).collect();
++    solve(inputs, &columns)
+ }
+diff --git a/src/stats.rs b/src/stats.rs
+index c9c00e8..84232c7 100644
+--- a/src/stats.rs
++++ b/src/stats.rs
+@@ -1,212 +1,128 @@
+-// This file contains code adapted from the statrs library (https://github.com/statrs-dev/statrs/)
+-// licensed under the MIT License:
+-//
+-// MIT License
+-//
+-// Copyright (c) 2016 Michael Ma
+-//
+-// Permission is hereby granted, free of charge, to any person obtaining a copy
+-// of this software and associated documentation files (the "Software"), to deal
+-// in the Software without restriction, including without limitation the rights
+-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+-// copies of the Software, and to permit persons to whom the Software is
+-// furnished to do so, subject to the following conditions:
+-//
+-// The above copyright notice and this permission notice shall be included in all
+-// copies or substantial portions of the Software.
+-//
+-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+-// SOFTWARE.
++//! The tails of Student's t distribution.
+ 
+-use std::f64;
+-
+-use crate::ulps_eq;
++use std::f64::consts::{FRAC_1_PI, FRAC_2_SQRT_PI, PI};
+ 
+ #[cfg(test)]
+ mod tests;
+ 
+-// ln(pi)
+-const LN_PI: f64 = 1.144_729_885_849_400_2;
+-// ln(2 * sqrt(e / pi))
+-const LN_2_SQRT_E_OVER_PI: f64 = 0.620_782_237_635_245_2;
+-// Auxiliary variable when evaluating the `gamma_ln` function
+-const GAMMA_R: f64 = 10.900511;
+-
+-// Polynomial coefficients for approximating the `gamma_ln` function
+-const GAMMA_DK: [f64; 11] = [
+-    2.485_740_891_387_535_5e-5,
+-    1.051_423_785_817_219_7,
+-    -3.456_870_972_220_162_5,
+-    4.512_277_094_668_948,
+-    -2.982_852_253_235_766_4,
+-    1.056_397_115_771_267,
+-    -1.954_287_731_916_458_7e-1,
+-    1.709_705_434_044_412e-2,
+-    -5.719_261_174_043_057e-4,
+-    4.633_994_733_599_057e-6,
+-    -2.719_949_084_886_077_2e-9,
++/// The coefficients `p_n`, `n = 1, 2, ...`, of the expansion in [`students_t_two_tails`]:
++/// `p_n = -1 / (2 (2n + 1)!) + (1 / n) sum_(m=1)^(n-1) (m / 2 - n) p_(n-m) / (2m + 1)!`, `p_0 = 1`.
++const TAIL_COEFFICIENTS: [f64; 8] = [
++    -8.333_333_333_333_333e-2,
++    6.25e-3,
++    -5.042_989_417_989_418e-4,
++    4.343_722_442_680_776e-5,
++    -3.896_385_732_323_232e-6,
++    3.583_335_463_450_790_8e-7,
++    -3.349_747_072_060_578e-8,
++    3.167_585_434_316_114_8e-9,
+ ];
+ 
+-// Standard epsilon, maximum relative precision of IEEE 754 double-precision
+-// floating point numbers (64 bit) e.g. `2^-53`
+-const F64_PREC: f64 = 1.1102230246251565e-16;
++/// `exp(-t^2)` at `t = 1/4, 3/4, 5/4, ...`
++const GAUSSIAN: [f64; 13] = [
++    0.9394130628134758,
++    0.569782824730923,
++    0.2096113871510978,
++    0.04677062238395898,
++    0.006329715427485747,
++    0.0005195746821548384,
++    2.586810022265412e-05,
++    7.811489408304491e-07,
++    1.4307241918567688e-08,
++    1.5893910094516368e-10,
++    1.0709232382508077e-12,
++    4.37661850287085e-15,
++    1.0848552640429378e-17,
++];
+ 
+-/// Calculates the cumulative distribution function for the student's T at `x`
+-/// with location `0` and scale `1`.
+-///
+-/// # Formula
+-///
+-/// ```ignore
+-/// if x < μ {
+-///     (1 / 2) * I(t, v / 2, 1 / 2)
+-/// } else {
+-///     1 - (1 / 2) * I(t, v / 2, 1 / 2)
+-/// }
+-/// ```
+-///
+-/// where `t = v / (v + k^2)`, `k = (x - μ) / σ`, `μ` is the location,
+-/// `σ` is the scale, `v` is the freedom, and `I` is the regularized
+-/// incomplete
+-/// beta function
+-pub fn students_t_cdf(x: f64, freedom: i64) -> Option<f64> {
+-    if freedom <= 0 {
+-        return None;
+-    }
+-    let location: f64 = 0.;
+-    let scale: f64 = 1.0;
+-    let freedom = freedom as f64;
+-    let k = (x - location) / scale;
+-    let h = freedom / (freedom + k * k);
+-    let ib = 0.5 * checked_beta_reg(freedom / 2.0, 0.5, h)?;
+-    if x <= location {
+-        Some(ib)
++/// `erfc(sqrt(u))` for `u >= 0`, as
++/// `erfc(x) = (x / pi) exp(-x^2) * integral over the line of exp(-t^2) / (t^2 + x^2) dt`
++/// by the midpoint rule with step `h = 1/2`, whose only error of a size that matters is the residue
++/// at `t = i x`, `2 / (1 + exp(2 pi x / h))`, as long as `x < pi / h` (Chiarella and Reichel, Math.
++/// Comp. 22 (1968) 137-143; Hunter and Regan, Math. Comp. 26 (1972) 539-541).
++fn erfc_of_root(u: f64) -> f64 {
++    let x = u.sqrt();
++    let sum: f64 = GAUSSIAN
++        .iter()
++        .zip(0..)
++        .map(|(g, i)| {
++            let t = 0.5 * f64::from(i) + 0.25;
++            g / (t * t + u)
++        })
++        .sum();
++    let residue = if x < 2.0 * PI {
++        2.0 / (1.0 + (4.0 * PI * x).exp())
+     } else {
+-        Some(1.0 - ib)
+-    }
+-}
+-
+-/// Computes the regularized lower incomplete beta function
+-/// `I_x(a,b) = 1/Beta(a,b) * int(t^(a-1)*(1-t)^(b-1), t=0..x)`
+-/// `a > 0`, `b > 0`, `1 >= x >= 0` where `a` is the first beta parameter,
+-/// `b` is the second beta parameter, and `x` is the upper limit of the
+-/// integral.
+-///
+-/// Returns `None` if `a <= 0.0`, `b <= 0.0`, `x < 0.0`, or `x > 1.0`
+-fn checked_beta_reg(a: f64, b: f64, x: f64) -> Option<f64> {
+-    if a <= 0. || b <= 0. || !(0.0..=1.).contains(&x) {
+-        return None;
+-    }
+-    let bt = if x == 0. || ulps_eq(x, 1.0, f64::EPSILON, 4) {
+         0.0
+-    } else {
+-        (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp()
+     };
+-    let symm_transform = x >= (a + 1.0) / (a + b + 2.0);
+-    let eps = F64_PREC;
+-    let fpmin = f64::MIN_POSITIVE / eps;
+-
+-    let mut a = a;
+-    let mut b = b;
+-    let mut x = x;
+-    if symm_transform {
+-        let swap = a;
+-        x = 1.0 - x;
+-        a = b;
+-        b = swap;
+-    }
++    x * FRAC_1_PI * (-u).exp() * sum + residue
++}
+ 
+-    let qab = a + b;
+-    let qap = a + 1.0;
+-    let qam = a - 1.0;
+-    let mut c = 1.0;
+-    let mut d = 1.0 - qab * x / qap;
++/// `Gamma(a + 1/2) / (Gamma(a) sqrt(a - 1/4))` for `a >= 15`, by its expansion in
++/// `1 / (a - 1/4)^2` (DLMF 5.11.14).
++fn gamma_ratio(a: f64) -> f64 {
++    let s = 1.0 / ((a - 0.25) * (a - 0.25));
++    1.0 + s
++        * (1.0 / 64.0
++            + s * (-19.0 / 8192.0
++                + s * (631.0 / 524_288.0
++                    + s * (-174_317.0 / 134_217_728.0 + s * (20_491_783.0 / 8_589_934_592.0)))))
++}
+ 
+-    if d.abs() < fpmin {
+-        d = fpmin;
++/// `P(|T| > w sqrt(df))` for a `T` with Student's t distribution with `df` degrees of freedom and
++/// `w >= 0`, the regularized incomplete beta function `I_x(a, 1/2)`, `a = df / 2`, `x = 1 / (1 + w^2)`.
++///
++/// `I_x(a, 1/2) = I_x(a + n, 1/2) + sum_(k=0)^(n-1) T_k` with positive terms
++/// `T_0 = x^a sqrt(1 - x) / (a B(a, 1/2))`, `T_(k+1) = T_k x (a + k + 1/2) / (a + k + 1)`
++/// (DLMF 8.17.20) raises the first parameter to 15 or more. There the expansion for large `a` of
++/// DiDonato and Morris (ACM Trans. Math. Softw. 18 (1992) 360-373, section 9), with
++/// `b = 1/2`, `s = a - 1/4` and `u = -s ln x`, is
++///
++/// `I_x(a, 1/2) = Gamma(a + 1/2) / (Gamma(a) sqrt(s)) sum_(n>=0) p_n J_n`, `p_0 = 1`,
++///
++/// `J_0 = erfc(sqrt(u))` and
++/// `J_n = ((2n - 3/2) (2n - 1/2) J_(n-1) + (u + 2n - 1/2) sqrt(u / pi) exp(-u) (ln(x) / 2)^(2n - 2)) / (4 s^2)`.
++/// Nothing cancels in any of these, so small tails keep their digits, and the cost does not grow
++/// with `df`. For `x < 1/2` the sum runs on until its terms are negligible, and is all of the tail.
++pub(crate) fn students_t_two_tails(w: f64, df: f64) -> f64 {
++    if w == 0.0 {
++        return 1.0;
+     }
+-    d = 1.0 / d;
+-    let mut h = d;
+-
+-    for m in 1..141 {
+-        let m = f64::from(m);
+-        let m2 = m * 2.0;
+-        let mut aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+-        d = 1.0 + aa * d;
+-
+-        if d.abs() < fpmin {
+-            d = fpmin;
+-        }
+-
+-        c = 1.0 + aa / c;
+-        if c.abs() < fpmin {
+-            c = fpmin;
+-        }
+-
+-        d = 1.0 / d;
+-        h = h * d * c;
+-        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+-        d = 1.0 + aa * d;
+-
+-        if d.abs() < fpmin {
+-            d = fpmin;
+-        }
+-
+-        c = 1.0 + aa / c;
+-
+-        if c.abs() < fpmin {
+-            c = fpmin;
+-        }
+-
+-        d = 1.0 / d;
+-        let del = d * c;
+-        h *= del;
+-
+-        if (del - 1.0).abs() <= eps {
+-            return if symm_transform {
+-                Some(1.0 - bt * h / a)
+-            } else {
+-                Some(bt * h / a)
+-            };
++    // -ln x, and sqrt(1 - x).
++    let log = (w * w).ln_1p();
++    let root = w.min(1e9) / (1.0 + w.min(1e9).powi(2)).sqrt();
++    let x = (-log).exp();
++    let start = df / 2.0;
++    let mut a = start;
++    // Terms relative to T_0, and Gamma(a + 1/2) / Gamma(a) relative to its value at the end.
++    let (mut term, mut sum, mut gamma) = (1.0, 0.0, 1.0);
++    // At most 15 terms bring a to 15, and 57 halvings a term below 1e-17.
++    for _ in 0..100 {
++        if a >= 15.0 && (x >= 0.5 || term <= 1e-17 * sum) {
++            break;
+         }
++        sum += term;
++        term *= x * (a + 0.5) / (a + 1.0);
++        gamma *= a / (a + 0.5);
++        a += 1.0;
+     }
+-
+-    if symm_transform {
+-        Some(1.0 - bt * h / a)
+-    } else {
+-        Some(bt * h / a)
+-    }
+-}
+-
+-/// Computes the logarithm of the gamma function
+-/// with an accuracy of 16 floating point digits.
+-/// The implementation is derived from
+-/// "An Analysis of the Lanczos Gamma Approximation",
+-/// Glendon Ralph Pugh, 2004 p. 116
+-fn ln_gamma(x: f64) -> f64 {
++    let s = a - 0.25;
++    let ratio = gamma_ratio(a);
++    let first = gamma * ratio * s.sqrt() * (0.5 * FRAC_2_SQRT_PI) * root / start;
++    let near = first * sum * (-start * log).exp();
+     if x < 0.5 {
+-        let s = GAMMA_DK
+-            .iter()
+-            .enumerate()
+-            .skip(1)
+-            .fold(GAMMA_DK[0], |s, t| s + t.1 / (t.0 as f64 - x));
+-
+-        LN_PI
+-            - (f64::consts::PI * x).sin().ln()
+-            - s.ln()
+-            - LN_2_SQRT_E_OVER_PI
+-            - (0.5 - x) * ((0.5 - x + GAMMA_R) / f64::consts::E).ln()
+-    } else {
+-        let s = GAMMA_DK
+-            .iter()
+-            .enumerate()
+-            .skip(1)
+-            .fold(GAMMA_DK[0], |s, t| s + t.1 / (x + t.0 as f64 - 1.0));
++        return near;
++    }
+ 
+-        s.ln() + LN_2_SQRT_E_OVER_PI + (x - 0.5) * ((x - 0.5 + GAMMA_R) / f64::consts::E).ln()
++    let u = s * log;
++    let h = (u * FRAC_1_PI).sqrt() * (-u).exp();
++    let erfc = erfc_of_root(u);
++    let (mut j, mut power, mut series) = (erfc, h, 0.0);
++    for (n, p) in TAIL_COEFFICIENTS.iter().enumerate() {
++        let m = 2.0 * n as f64 + 0.5;
++        j = (m * (m + 1.0) * j + (u + m + 1.0) * power) / (4.0 * s * s);
++        power *= 0.25 * log * log;
++        series += p * j;
+     }
++    near + ratio * (erfc + series)
+ }
+diff --git a/src/stats/tests.rs b/src/stats/tests.rs
+index a81cfe7..37caad9 100644
+--- a/src/stats/tests.rs
++++ b/src/stats/tests.rs
+@@ -1,225 +1,26 @@
+-// This file contains code adapted from the statrs library (https://github.com/statrs-dev/statrs/)
+-// licensed under the MIT License:
+-//
+-// MIT License
+-//
+-// Copyright (c) 2016 Michael Ma
+-//
+-// Permission is hereby granted, free of charge, to any person obtaining a copy
+-// of this software and associated documentation files (the "Software"), to deal
+-// in the Software without restriction, including without limitation the rights
+-// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+-// copies of the Software, and to permit persons to whom the Software is
+-// furnished to do so, subject to the following conditions:
+-//
+-// The above copyright notice and this permission notice shall be included in all
+-// copies or substantial portions of the Software.
+-//
+-// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+-// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+-// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+-// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+-// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+-// SOFTWARE.
+-
+ use super::*;
+-use crate::assert_almost_eq;
+-
+-fn beta_reg(a: f64, b: f64, x: f64) -> f64 {
+-    checked_beta_reg(a, b, x).unwrap()
+-}
+-
+-#[test]
+-fn test_students_t_cdf() {
+-    assert_eq!(students_t_cdf(0., 1).unwrap(), 0.5);
+-    assert_eq!(students_t_cdf(0., 2).unwrap(), 0.5);
+-    assert_almost_eq!(students_t_cdf(1., 1).unwrap(), 0.75, 1e-15);
+-    assert_almost_eq!(students_t_cdf(-1., 1).unwrap(), 0.25, 1e-15);
+-    assert_almost_eq!(students_t_cdf(2., 1).unwrap(), 0.852416382349567, 1e-15);
+-    assert_almost_eq!(students_t_cdf(-2., 1).unwrap(), 0.147583617650433, 1e-15);
+-    assert_almost_eq!(students_t_cdf(1., 2).unwrap(), 0.788675134594813, 1e-15);
+-    assert_almost_eq!(students_t_cdf(-1., 2).unwrap(), 0.211324865405187, 1e-15);
+-    assert_almost_eq!(students_t_cdf(2., 2).unwrap(), 0.908248290463863, 1e-15);
+-    assert_almost_eq!(students_t_cdf(-2., 2).unwrap(), 0.091751709536137, 1e-15);
+-}
+-
+-#[test]
+-fn test_beta_reg() {
+-    assert_almost_eq!(beta_reg(0.5, 0.5, 0.5), 0.5, 1e-15);
+-    assert_eq!(beta_reg(0.5, 0.5, 1.0), 1.0);
+-    assert_almost_eq!(beta_reg(1.0, 0.5, 0.5), 0.292893218813452475599, 1e-15);
+-    assert_eq!(beta_reg(1.0, 0.5, 1.0), 1.0);
+-    assert_almost_eq!(beta_reg(2.5, 0.5, 0.5), 0.07558681842161243795, 1e-16);
+-    assert_eq!(beta_reg(2.5, 0.5, 1.0), 1.0);
+-    assert_almost_eq!(beta_reg(0.5, 1.0, 0.5), 0.7071067811865475244, 1e-15);
+-    assert_eq!(beta_reg(0.5, 1.0, 1.0), 1.0);
+-    assert_almost_eq!(beta_reg(1.0, 1.0, 0.5), 0.5, 1e-15);
+-    assert_eq!(beta_reg(1.0, 1.0, 1.0), 1.0);
+-    assert_almost_eq!(beta_reg(2.5, 1.0, 0.5), 0.1767766952966368811, 1e-15);
+-    assert_eq!(beta_reg(2.5, 1.0, 1.0), 1.0);
+-    assert_eq!(beta_reg(0.5, 2.5, 0.5), 0.92441318157838756205);
+-    assert_eq!(beta_reg(0.5, 2.5, 1.0), 1.0);
+-    assert_almost_eq!(beta_reg(1.0, 2.5, 0.5), 0.8232233047033631189, 1e-15);
+-    assert_eq!(beta_reg(1.0, 2.5, 1.0), 1.0);
+-    assert_almost_eq!(beta_reg(2.5, 2.5, 0.5), 0.5, 1e-15);
+-    assert_eq!(beta_reg(2.5, 2.5, 1.0), 1.0);
+-}
+ 
+-#[test]
+-#[should_panic]
+-fn test_beta_reg_a_lte_0() {
+-    beta_reg(0.0, 1.0, 1.0);
+-}
+-
+-#[test]
+-#[should_panic]
+-fn test_beta_reg_b_lte_0() {
+-    beta_reg(1.0, 0.0, 1.0);
+-}
+-
+-#[test]
+-#[should_panic]
+-fn test_beta_reg_x_lt_0() {
+-    beta_reg(1.0, 1.0, -1.0);
+-}
+-
+-#[test]
+-#[should_panic]
+-fn test_beta_reg_x_gt_1() {
+-    beta_reg(1.0, 1.0, 2.0);
+-}
+-
+-#[test]
+-fn test_checked_beta_reg_a_lte_0() {
+-    assert!(checked_beta_reg(0.0, 1.0, 1.0).is_none());
+-}
+-
+-#[test]
+-fn test_checked_beta_reg_b_lte_0() {
+-    assert!(checked_beta_reg(1.0, 0.0, 1.0).is_none());
+-}
+-
+-#[test]
+-fn test_checked_beta_reg_x_lt_0() {
+-    assert!(checked_beta_reg(1.0, 1.0, -1.0).is_none());
+-}
+-
+-#[test]
+-fn test_checked_beta_reg_x_gt_1() {
+-    assert!(checked_beta_reg(1.0, 1.0, 2.0).is_none());
+-}
+-#[test]
+-fn test_ln_gamma() {
+-    assert!(ln_gamma(f64::NAN).is_nan());
+-    assert_eq!(
+-        ln_gamma(1.000001e-35),
+-        80.59047725479209894029636783061921392709972287131139201585211
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(1.000001e-10),
+-        23.02584992988323521564308637407936081168344192865285883337793,
+-        1e-14
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(1.000001e-5),
+-        11.51291869289055371493077240324332039045238086972508869965363,
+-        1e-14
+-    );
+-    assert_eq!(
+-        ln_gamma(1.000001e-2),
+-        4.599478872433667224554543378460164306444416156144779542513592
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(0.1),
+-        2.252712651734205959869701646368495118615627222294953765041739,
+-        1e-14
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(1.0 - 1.0e-14),
+-        5.772156649015410852768463312546533565566459794933360600e-15,
+-        1e-15
+-    );
+-    assert_almost_eq!(ln_gamma(1.0), 0.0, 1e-15);
+-    assert_almost_eq!(
+-        ln_gamma(1.0 + 1.0e-14),
+-        -5.77215664901524635936177848990288632404978978079827014e-15,
+-        1e-15
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(1.5),
+-        -0.12078223763524522234551844578164721225185272790259946836386,
+-        1e-14
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(f64::consts::PI / 2.0),
+-        -0.11590380084550241329912089415904874214542604767006895,
+-        1e-14
+-    );
+-    assert_eq!(ln_gamma(2.0), 0.0);
+-    assert_almost_eq!(
+-        ln_gamma(2.5),
+-        0.284682870472919159632494669682701924320137695559894729250145,
+-        1e-13
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(3.0),
+-        0.693147180559945309417232121458176568075500134360255254120680,
+-        1e-14
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(f64::consts::PI),
+-        0.82769459232343710152957855845235995115350173412073715,
+-        1e-13
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(3.5),
+-        1.200973602347074224816021881450712995770238915468157197042113,
+-        1e-14
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(4.0),
+-        1.791759469228055000812477358380702272722990692183004705855374,
+-        1e-14
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(4.5),
+-        2.453736570842442220504142503435716157331823510689763131380823,
+-        1e-13
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(5.0 - 1.0e-14),
+-        3.178053830347930558470257283303394288448414225994179545985931,
+-        1e-14
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(5.0),
+-        3.178053830347945619646941601297055408873990960903515214096734,
+-        1e-14
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(5.0 + 1.0e-14),
+-        3.178053830347960680823625919312848824873279228348981287761046,
+-        1e-13
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(5.5),
+-        3.957813967618716293877400855822590998551304491975006780729532,
+-        1e-14
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(10.1),
+-        13.02752673863323795851370097886835481188051062306253294740504,
+-        1e-14
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(150.0 + 1.0e-12),
+-        600.0094705553324354062157737572509902987070089159051628001813,
+-        1e-12
+-    );
+-    assert_almost_eq!(
+-        ln_gamma(1.001e+7),
+-        1.51342135323817913130119829455205139905331697084416059779e+8,
+-        1e-13
+-    );
++/// References from mpmath with 40 digits.
++#[test]
++fn test_two_tails() {
++    for (t, df, expected) in [
++        (1.0, 1.0, 0.5),
++        (2.0, 1.0, 0.295_167_235_300_866_5),
++        (1.0, 2.0, 0.422_649_730_810_374_2),
++        (2.0, 2.0, 0.183_503_419_072_273_97),
++        (1e10, 3.0, 2.205_315_581_687_168_2e-30),
++        (1.5, 31.0, 0.143_731_081_424_525_86),
++        (40.0, 31.0, 3.018_141_924_442_054_4e-28),
++        (2.0, 1e4, 0.045_527_260_661_435_44),
++        (12.0, 1e4, 5.979_779_607_811_325e-33),
++        (1e100, 1.0, 6.366_197_723_675_813e-101),
++        (1e-5, 7.0, 0.999_992_300_170_983_5),
++    ] {
++        let p = students_t_two_tails(t / f64::sqrt(df), df);
++        assert!((p / expected - 1.0).abs() < 4e-14, "{t} {df}: {p}");
++    }
++    assert_eq!(students_t_two_tails(0.0, 5.0), 1.0);
++    assert_eq!(students_t_two_tails(0.0, 50.0), 1.0);
++    assert_eq!(students_t_two_tails(f64::INFINITY, 5.0), 0.0);
++    assert!(students_t_two_tails(f64::NAN, 5.0).is_nan());
+ }
+diff --git a/src/tests.rs b/src/tests.rs
+index b4818fe..cc3c3ad 100644
+--- a/src/tests.rs
++++ b/src/tests.rs
+@@ -278,9 +278,9 @@ fn test_invalid_input_wrong_shape_y() {
+ #[test]
+ fn test_invalid_input_nan() {
+     let y1 = vec![1., 2., 3., 4.];
+-    let x1 = vec![1., 2., 3., std::f64::NAN];
++    let x1 = vec![1., 2., 3., f64::NAN];
+     let data1 = vec![("Y", y1), ("X", x1)];
+-    let y2 = vec![1., 2., 3., std::f64::NAN];
++    let y2 = vec![1., 2., 3., f64::NAN];
+     let x2 = vec![1., 2., 3., 4.];
+     let data2 = vec![("Y", y2), ("X", x2)];
+     let r_data1 = RegressionDataBuilder::new().build_from(data1.to_owned());
+@@ -298,9 +298,9 @@ fn test_invalid_input_nan() {
+ #[test]
+ fn test_invalid_input_infinity() {
+     let y1 = vec![1., 2., 3., 4.];
+-    let x1 = vec![1., 2., 3., std::f64::INFINITY];
++    let x1 = vec![1., 2., 3., f64::INFINITY];
+     let data1 = vec![("Y", y1), ("X", x1)];
+-    let y2 = vec![1., 2., 3., std::f64::NEG_INFINITY];
++    let y2 = vec![1., 2., 3., f64::NEG_INFINITY];
+     let x2 = vec![1., 2., 3., 4.];
+     let data2 = vec![("Y", y2), ("X", x2)];
+     let r_data1 = RegressionDataBuilder::new().build_from(data1.to_owned());
+@@ -334,11 +334,11 @@ fn test_drop_invalid_values() {
+     assert_eq!(RegressionData::drop_invalid_values(data.to_owned()), data);
+     data.insert(
+         "invalid".into(),
+-        vec![std::f64::NAN, 42., std::f64::NEG_INFINITY, 23.11],
++        vec![f64::NAN, 42., f64::NEG_INFINITY, 23.11],
+     );
+     data.insert(
+         "invalid2".into(),
+-        vec![1.337, -3.14, std::f64::INFINITY, 11.111111],
++        vec![1.337, -3.14, f64::INFINITY, 11.111111],
+     );
+     let mut ref_data: HashMap<Cow<'_, str>, Vec<f64>> = HashMap::new();
+     ref_data.insert("Y".into(), vec![-2., -4.]);
+@@ -357,7 +357,7 @@ fn test_drop_invalid_values() {
+ fn test_all_invalid_input() {
+     let data = vec![
+         ("Y", vec![1., 2., 3.]),
+-        ("X", vec![std::f64::NAN, std::f64::NAN, std::f64::NAN]),
++        ("X", vec![f64::NAN, f64::NAN, f64::NAN]),
+     ];
+     let builder = RegressionDataBuilder::new();
+     let builder = builder.invalid_value_handling(InvalidValueHandling::DropInvalid);
+@@ -499,3 +499,130 @@ fn test_multiple_predictions_out_of_order() {
+     assert_almost_eq!(prediction[0], 3.500000000000111, 1.0E-7);
+     assert_almost_eq!(prediction[1], 2.5000000000001337, 1.0E-7);
+ }
++
++/// Parameters, standard errors and p-values of `y` by the columns of `x` and an intercept.
++fn fit(y: &[f64], x: &[&[f64]]) -> Result<LowLevelRegressionModel, Error> {
++    let rows = (0..y.len()).flat_map(|i| {
++        let row = x.iter().map(move |column| column[i]);
++        [y[i], 1.].into_iter().chain(row)
++    });
++    fit_low_level_regression_model(&rows.collect::<Vec<_>>(), y.len(), x.len() + 2)
++}
++
++fn assert_relative(got: &[f64], expected: &[f64]) {
++    assert_eq!(got.len(), expected.len());
++    for (a, b) in got.iter().zip(expected) {
++        assert!((a - b).abs() <= 1e-14 * b.abs(), "{got:?} vs {expected:?}");
++    }
++}
++
++const Y: [f64; 10] = [1., 0., 3., 2., 5., 4., 7., 6., 9., 8.];
++
++/// The fit of `Y` to 0, 1, ..., 9: intercept and slope, their standard errors and p-values (mpmath).
++const FIT: [[f64; 2]; 3] = [
++    [0.272_727_272_727_272_7, 0.939_393_939_393_939_4],
++    [0.647_095_651_638_260_8, 0.121_212_121_212_121_22],
++    [0.684_512_733_276_474_7, 5.484_052_998_513_655e-5],
++];
++
++#[test]
++fn test_line_far_from_zero() {
++    for offset in [0., 1e4, 1e8, -1e12, 1e15] {
++        let x: Vec<f64> = (0..10).map(|i| offset + f64::from(i)).collect();
++        let model = fit(&Y, &[&x]).unwrap();
++        assert_relative(&model.parameters()[1..], &FIT[0][1..]);
++        assert_relative(&model.se()[1..], &FIT[1][1..]);
++        assert_relative(&model.p_values()[1..], &FIT[2][1..]);
++        assert_relative(&model.parameters()[..1], &[FIT[0][0] - offset * FIT[0][1]]);
++        assert_relative(&[model.ssr()], &[9.696_969_696_969_697]);
++        assert_relative(&[model.rsquared()], &[0.882_460_973_370_064_3]);
++        // The same with the offset on y.
++        let y = Y.map(|v| v + offset);
++        let x: Vec<f64> = (0..10).map(f64::from).collect();
++        let model = fit(&y, &[&x]).unwrap();
++        assert_relative(model.parameters(), &[FIT[0][0] + offset, FIT[0][1]]);
++        assert_relative(model.se(), &FIT[1]);
++    }
++}
++
++#[test]
++fn test_line_of_any_size() {
++    let x: Vec<f64> = (0..10).map(f64::from).collect();
++    // The smallest and largest values are about 1e-320 and 1e308.
++    for (ex, ey) in [
++        (0, -1063),
++        (-1063, 0),
++        (-1063, -1063),
++        (0, 1020),
++        (1020, 0),
++        (600, -400),
++    ] {
++        let power = |e: i32| 2f64.powi(e / 2) * 2f64.powi(e - e / 2);
++        let x: Vec<f64> = x.iter().map(|v| v * power(ex)).collect();
++        let y = Y.map(|v| v * power(ey));
++        let model = fit(&y, &[&x]).unwrap();
++        if (ey - ex).abs() < 1000 {
++            let slope = [model.parameters()[1], model.se()[1]].map(|v| v * power(ex - ey));
++            assert_relative(&slope, &[FIT[0][1], FIT[1][1]]);
++        }
++        assert_relative(model.p_values(), &FIT[2]);
++        assert_relative(&[model.rsquared()], &[0.882_460_973_370_064_3]);
++    }
++}
++
++#[test]
++fn test_points_on_a_line() {
++    let model = fit(&[2., 4., 6.], &[&[1., 2., 3.]]).unwrap();
++    assert_eq!(model.parameters(), [0., 2.]);
++    assert_eq!(model.se(), [0., 0.]);
++    // 0 / 0 for the intercept, which says nothing against 0.
++    assert_eq!(model.p_values(), [1., 0.]);
++    assert_eq!(model.residuals(), [0., 0., 0.]);
++    assert_eq!((model.ssr(), model.rsquared()), (0., 1.));
++    // A slope of 1/3 and an intercept of 1/7 are no doubles, and these points are not exactly on the line.
++    let model = fit(&[1e15, 1e15 + 1., 1e15 + 2.], &[&[-3., 0., 3.]]).unwrap();
++    assert_eq!(model.parameters(), [1e15 + 1., 1. / 3.]);
++    assert_eq!(model.se(), [0., 0.]);
++}
++
++#[test]
++fn test_regressor_without_variation() {
++    for x in [[2.; 5], [0.1; 5], [0.; 5]] {
++        let error = fit(&[1., 3., 2., 5., 4.], &[&[1., 2., 3., 4., 6.], &x]).unwrap_err();
++        assert!(matches!(error, Error::ModelFittingError(_)));
++    }
++}
++
++/// Regressors that depend on each other: the smallest parameters that fit, in exact fractions.
++#[test]
++fn test_dependent_regressors() {
++    let x1 = [1., 2., 3., 4., 5., 7.];
++    let y = [1., 3., 2., 5., 4., 7.];
++    let model = fit(&y, &[&x1, &x1.map(|x| 8. - x)]).unwrap();
++    // y = (1/5 + 69/70 x1): a one-dimensional set of solutions around it.
++    let single = fit(&y, &[&x1]).unwrap();
++    assert_relative(model.residuals(), single.residuals());
++    let [b0, b1] = [single.parameters()[0], single.parameters()[1]];
++    // (b0 - 8 t, b1 + t, t) has the smallest sum of squares at t = (8 b0 - b1) / 66.
++    let t = (8. * b0 - b1) / 66.;
++    for (got, expected) in model.parameters().iter().zip([b0 - 8. * t, b1 + t, t]) {
++        assert_almost_eq!(*got, expected, 1e-14);
++    }
++    // The same with the regressors in another unit, where the smallest parameters are others.
++    let unit = 2f64.powi(40);
++    let (x1, x2) = (x1.map(|x| x * unit), x1.map(|x| (8. - x) * unit));
++    let model = fit(&y, &[&x1, &x2]).unwrap();
++    assert_relative(model.residuals(), single.residuals());
++    let t = (8. * unit * b0 - b1 / unit) / (64. * unit * unit + 2.);
++    for (got, expected) in model
++        .parameters()
++        .iter()
++        .zip([b0 - 8. * unit * t, b1 / unit + t, t])
++    {
++        assert_almost_eq!(*got, expected, 1e-14);
++    }
++    // Two columns that are the same.
++    let model = fit(&y, &[&x1, &x1]).unwrap();
++    let half = single.parameters()[1] / 2. / unit;
++    assert_relative(model.parameters(), &[b0, half, half]);
++}
+-- 
+2.43.0
+
