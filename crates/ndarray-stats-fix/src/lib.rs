@@ -166,16 +166,13 @@ where
     Ok((central_moments, data_unit * unit))
 }
 
-/// A power of two near the largest absolute value, or 1 if that is 0 or not finite.
+/// A power of two near the largest absolute value.
 #[rustfmt::skip]
 fn power_of_two_near<'a, A>(values: impl Iterator<Item = &'a A>) -> A
 where
     A: Float + 'a,
 {
     let largest = values.fold(A::zero(), |largest, x| largest.max(x.abs()));
-    if largest == A::zero() || !largest.is_finite() {
-        return A::one();
-    }
     largest.log2().floor().exp2()
 }
 

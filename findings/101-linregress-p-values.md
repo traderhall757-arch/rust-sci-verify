@@ -97,5 +97,6 @@ Off-grid (scratch scan, numpy `default_rng(13402)`, reference mpmath with 60 dig
 Judged with 1e-12, the release is wrong for 327 p-values with regressors far from 0, 242 with a regressand far from 0, 347 for the columns of different sizes and 165 near a plane. The patched crate is never wrong: worst 6.1e-14 for the p-values and about 3e-16 for everything else.
 
 **What changes for users:** a fit takes 1.1 to 1.2 times as long for 10 points and 2.2 to 2.6 times for 1,000. Where regressors depend on each other the fit still has the smallest parameters that give the best prediction, as before. Three values in upstream's tests and
-documentation were rounding errors and are corrected: p-values of 1.7e-28 and 2.5e-31 for points on a line are 0, and parameters like -0.03703703703703709 end in the right digit. **What stays:** a residual below about 1e-29 of the largest value counts as 0, so a point
-1 away from a line through values of 1e30 counts as on it.
+documentation were rounding errors and are corrected: p-values of 1.7e-28 and 2.5e-31 for points on a line are 0, and parameters like -0.03703703703703709 end in the right digit. Regressors that differ by a part in 1e13 or sit at 1e15 give exact parameters for points on a plane.
+**What stays:** a residual below about 1e-30 of the largest value times the number of points counts as 0, more where regressors are nearly the same,
+so a point 1 away from a line through values of 1e31 counts as on it.

@@ -1,4 +1,4 @@
-From 3c4a26b28182f6797d597a6266a9079cf34e0624 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 2 Jan 2027 10:42:43 +0000
 Subject: [PATCH] Fix the skewness, kurtosis and geometric mean of
@@ -14,12 +14,12 @@ Subject: [PATCH] Fix the skewness, kurtosis and geometric mean of
 - The sums keep their rounding errors (Neumaier 1974), so the geometric mean of
   many values is right to its last digits.
 ---
- src/summary_statistics/means.rs | 167 ++++++++++++++++++++++----------
- tests/summary_statistics.rs     |  70 ++++++++++++-
- 2 files changed, 185 insertions(+), 52 deletions(-)
+ src/summary_statistics/means.rs | 164 ++++++++++++++++++++++----------
+ tests/summary_statistics.rs     |  70 +++++++++++++-
+ 2 files changed, 182 insertions(+), 52 deletions(-)
 
 diff --git a/src/summary_statistics/means.rs b/src/summary_statistics/means.rs
-index 92cd101..421a7dd 100644
+index 92cd101..661c376 100644
 --- a/src/summary_statistics/means.rs
 +++ b/src/summary_statistics/means.rs
 @@ -98,10 +98,14 @@ where
@@ -128,7 +128,7 @@ index 92cd101..421a7dd 100644
      }
  
      private_impl! {}
-@@ -266,6 +246,91 @@ where
+@@ -266,6 +246,88 @@ where
      Ok(s / (weight_sum - ddof))
  }
  
@@ -172,15 +172,12 @@ index 92cd101..421a7dd 100644
 +    Ok((central_moments, data_unit * unit))
 +}
 +
-+/// A power of two near the largest absolute value, or 1 if that is 0 or not finite.
++/// A power of two near the largest absolute value.
 +fn power_of_two_near<'a, A>(values: impl Iterator<Item = &'a A>) -> A
 +where
 +    A: Float + 'a,
 +{
 +    let largest = values.fold(A::zero(), |largest, x| largest.max(x.abs()));
-+    if largest == A::zero() || !largest.is_finite() {
-+        return A::one();
-+    }
 +    largest.log2().floor().exp2()
 +}
 +
@@ -220,7 +217,7 @@ index 92cd101..421a7dd 100644
  /// Returns a vector containing all moments of the array elements up to
  /// *order*, where the *p*-th moment is defined as:
  ///
-@@ -294,11 +359,11 @@ where
+@@ -294,11 +356,11 @@ where
  
      if order >= 1 {
          // When k=1, we don't need to raise elements to the 1th power (identity)
@@ -234,7 +231,7 @@ index 92cd101..421a7dd 100644
      }
      moments
  }
-@@ -306,13 +371,13 @@ where
+@@ -306,13 +368,13 @@ where
  /// Returns the coefficients in the polynomial expression to compute the *p*th
  /// central moment as a function of the sample mean.
  ///

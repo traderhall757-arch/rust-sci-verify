@@ -375,3 +375,55 @@ fn ranges_at_the_limits() {
         assert!((got.expect("valid")[0] - 3.375).abs() < 1e-14, "{h:e}");
     }
 }
+
+/// The range of x that is the unit: not half of it where x ends at 0, and infinite values do not keep the search busy.
+#[test]
+fn ranges_from_and_to_zero() {
+    let f = |x: f64| (x - 2.0) * x * x + 1.0;
+    for x in [
+        array![-4.0, -2.0, -1.0, 0.0],
+        array![0.0, 1.0, 2.0, 4.0],
+        array![4.0, 5.0, 7.0, 8.0],
+        array![-1024.0, -1000.0, -700.0, -512.0],
+    ] {
+        let q = Array1::linspace(x[0], x[3], 9);
+        let got =
+            interpolate!(fix, x, x.mapv(f), &q, false, BoundaryCondition::NotAKnot).expect("valid");
+        for (got, expected) in got.iter().zip(q.mapv(f)) {
+            assert!(
+                (got - expected).abs() <= 1e-12 * f(x[0]).abs().max(f(x[3]).abs()),
+                "{x}"
+            );
+        }
+    }
+    let x = array![0.0, 1.0, 2.0, f64::INFINITY];
+    let y = array![0.0, 1.0, 0.0, 1.0];
+    let got =
+        interpolate!(fix, x, y, &array![0.5], false, BoundaryCondition::Natural).expect("valid");
+    assert!(got[0].is_nan());
+}
+
+/// Three points with the same value at the ends: the two cubics that have the same slopes and bends where they meet,
+/// at the middle point and across the ends.
+#[test]
+fn periodic_through_three_points() {
+    for (first, second) in [(1.0_f64, 1.0_f64), (1.0, 3.0), (5.0, 0.25), (1e-3, 2.0)] {
+        let (x, y) = (array![0.0, first, first + second], array![2.0, 5.0, 2.0]);
+        let (rise, fall) = (3.0 / first, -3.0 / second);
+        // Hermite cubics with the slope k at all three points, the only one for which the bends agree.
+        let k = (rise / first + fall / second) / (1.0 / first + 1.0 / second);
+        let bend_right_of_0 = (6.0 * rise - 6.0 * k) / first;
+        let bend_left_of_end = (6.0 * k - 6.0 * fall) / second;
+        assert!((bend_right_of_0 - bend_left_of_end).abs() <= 1e-9 * bend_right_of_0.abs());
+        let q = array![first / 2.0, first + second / 2.0, first / 4.0];
+        let got = interpolate!(fix, x, y, &q, false, BoundaryCondition::Periodic).expect("valid");
+        // At the middle of a step the slopes cancel; at a quarter of it they add 3/32 k first.
+        let quarter = 2.0 + 3.0 * 5.0 / 32.0 + first * k * (9.0 - 3.0) / 64.0;
+        for (got, expected) in got.iter().zip([3.5, 3.5, quarter]) {
+            assert!(
+                (got - expected).abs() <= 1e-13 * expected.abs(),
+                "{first} {second}: {got} {expected}"
+            );
+        }
+    }
+}

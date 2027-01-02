@@ -374,22 +374,21 @@ where
         Ok((c_a, c_b))
     }
 
-    /// The largest power of two that is at most half the range of `x`.
+    /// A power of two near half the range of `x`.
     fn unit_of<Sx>(x: &ArrayBase<Sx, Ix1>) -> T
     where
         Sx: Data<Elem = T>,
     {
-        let zero: T = cast(0.0).unwrap_or_else(|| unimplemented!());
         let one: T = cast(1.0).unwrap_or_else(|| unimplemented!());
         let two: T = cast(2.0).unwrap_or_else(|| unimplemented!());
 
         // Half the range, because the range itself can overflow.
         let half = x[x.len() - 1] / two - x[0] / two;
         let mut unit = one;
-        while unit * two <= half {
+        while unit * two < half {
             unit = unit * two;
         }
-        while unit > half && unit / two > zero {
+        while unit > half {
             unit = unit / two;
         }
         unit

@@ -377,6 +377,19 @@ fn tails_of_the_t_distribution() {
             }
         }
     }
+    // At w = 1 exactly (mpmath), where the sum and the expansion meet.
+    for (df, expected) in [
+        (2_usize, 0.292_893_218_813_452_4),
+        (30, 6.055_176_384_095_911e-6),
+        (40, 1.653_098_093_639_879e-7),
+    ] {
+        let mut x = vec![0.0; df + 2];
+        (x[0], x[1]) = (-1.0, 1.0);
+        let mut y = x.clone();
+        (y[2], y[3]) = (1.0, -1.0);
+        let got = fit(&y, &[x]).expect("a fit").p_values()[1];
+        assert!((got / expected - 1.0).abs() < 1e-14, "{df}: {got:e}");
+    }
     // One degree of freedom: residuals 1, -2, 1 at -1, 0, 1, and a standard error of sqrt(3).
     for slope in [0.25, 1.0, 1.75, 2.0, 65.0, 2f64.powi(40)] {
         let m = fit(&[1.0 - slope, -2.0, 1.0 + slope], &[vec![-1.0, 0.0, 1.0]]).expect("a fit");
@@ -494,23 +507,23 @@ fn fits_without_an_answer() {
 #[test]
 fn other_intercepts() {
     let (y, x) = sample(9, 1, 5);
+    let y: Vec<f64> = y.iter().map(|v| v + 2.0).collect();
     let with = |first: f64, x: &[f64]| {
         let rows: Vec<f64> = y.iter().zip(x).flat_map(|(y, x)| [*y, first, *x]).collect();
         fit_low_level_regression_model(&rows, 9, 3).expect("a fit")
     };
     let moved: Vec<f64> = x[0].iter().map(|v| v + 4096.0).collect();
-    let (one, two) = (with(1.0, &moved), with(-4.0, &moved));
-    assert_close(
+    let (one, two) = (with(1.0, &moved), with(-3.0, &moved));
+    let near = |got: &[f64], expected: [f64; 2]| {
+        let close = |(a, b): (&f64, f64)| (a - b).abs() <= 2e-15 * b.abs();
+        assert!(got.iter().zip(expected).all(close), "{got:?} {expected:?}");
+    };
+    near(
         two.parameters(),
-        [one.parameters()[0] / -4.0, one.parameters()[1]],
-        "intercept -4",
+        [one.parameters()[0] / -3.0, one.parameters()[1]],
     );
-    assert_close(two.se(), [one.se()[0] / 4.0, one.se()[1]], "intercept -4");
-    assert_close(
-        two.p_values(),
-        one.p_values().iter().copied(),
-        "intercept -4",
-    );
+    near(two.se(), [one.se()[0] / 3.0, one.se()[1]]);
+    near(two.p_values(), [one.p_values()[0], one.p_values()[1]]);
     // y = b x in two columns: x and as often 0 as not.
     let half = |odd: usize| -> Vec<f64> {
         (0..9)
@@ -527,5 +540,102 @@ fn other_intercepts() {
     assert!((m.ssr() / ssr - 1.0).abs() < 1e-13);
     for (se, x) in m.se().iter().zip([&even, &odd]) {
         assert!((se / (ssr / 7.0 / dot(x, x)).sqrt() - 1.0).abs() < 1e-13);
+    }
+}
+
+/// Whole numbers below `limit` that look random (a linear congruential generator, Lehmer 1951).
+fn random(seed: u64, limit: u64) -> impl Iterator<Item = f64> {
+    let next = |v: &u64| Some(v * 48_271 % 2_147_483_647);
+    let long = std::iter::successors(Some(seed), next);
+    #[expect(clippy::cast_precision_loss)]
+    long.skip(1)
+        .step_by(2)
+        .zip(std::iter::successors(Some(seed + 1), next).skip(1))
+        .map(move |(a, b)| ((a << 31 | b) % limit) as f64)
+}
+
+fn column(rows: usize, seed: u64, bits: u32) -> Vec<f64> {
+    random(seed, 1 << bits).take(rows).collect()
+}
+
+/// `parameters` by the intercept and the columns, all of them and the result whole numbers below 2^53.
+fn plane(x: &[Vec<f64>], parameters: &[f64]) -> Vec<f64> {
+    let term = |i: usize| {
+        x.iter()
+            .zip(&parameters[1..])
+            .map(move |(x, p)| p * x[i])
+            .sum::<f64>()
+    };
+    (0..x[0].len()).map(|i| parameters[0] + term(i)).collect()
+}
+
+/// Regressors that differ from each other only in their last digits, or that are far from zero, or both. The regressand
+/// is an exact combination of them, so that the parameters are known and nothing is left over.
+#[test]
+fn nearly_dependent_regressors() {
+    for seed in 1..40 {
+        let small = |k: u64| column(9, 100 * k + seed, 6);
+        let sum = |a: &[f64], factor: f64, b: &[f64]| -> Vec<f64> {
+            a.iter().zip(b).map(|(a, b)| a * factor + b).collect()
+        };
+        // The second is 2^14 times the first, and a little.
+        let wide = column(9, seed, 30);
+        let steep = vec![wide.clone(), sum(&wide, 16_384.0, &small(1))];
+        // The two differ by a part in 10^13 or less.
+        let wide = column(9, seed, 50);
+        let close = vec![wide.clone(), sum(&wide, 1.0, &small(2))];
+        // Three columns with digits at the end of 1e15.
+        let far: Vec<Vec<f64>> = (3..6)
+            .map(|k| small(k).iter().map(|v| v + 1e15).collect())
+            .collect();
+        for (x, parameters) in [
+            (&steep, vec![7.0, 3.0, -2.0]),
+            (&steep, vec![7.0, 0.0, -2.0]),
+            (&steep, vec![7.0, 2.0, 0.0]),
+            (&close, vec![3.0, 2.0, -1.0]),
+            (&close, vec![3.0, 0.0, -1.0]),
+            (&close, vec![3.0, 1.0, 0.0]),
+            (&close, vec![0.0, -1.0, 1.0]),
+            (&far, vec![5.0, 3.0, -2.0, -1.0]),
+            (&far, vec![0.0, 3.0, -2.0, -1.0]),
+            (&far, vec![1.0, 0.0, 1.0, -1.0]),
+        ] {
+            let m = fit(&plane(x, &parameters), x).expect("a fit");
+            assert_eq!(m.parameters(), parameters, "{seed}");
+            assert!(m.residuals().iter().all(|r| *r == 0.0) && m.ssr() == 0.0);
+            let p: Vec<f64> = parameters
+                .iter()
+                .map(|p| if *p == 0.0 { 1.0 } else { 0.0 })
+                .collect();
+            assert_eq!(m.p_values(), p, "{seed}");
+        }
+    }
+}
+
+/// What rounding leaves of the residuals grows with the number of points.
+#[test]
+fn many_points_on_a_plane() {
+    for seed in 1..5 {
+        let x: Vec<Vec<f64>> = (0..3).map(|k| column(3_000, 10 * seed + k, 20)).collect();
+        let m = fit(&plane(&x, &[4.0, 3.0, -7.0, 11.0]), &x).expect("a fit");
+        assert_eq!(m.parameters(), [4.0, 3.0, -7.0, 11.0]);
+        assert!(m.ssr() == 0.0, "{}", m.ssr());
+    }
+}
+
+/// The same regressor twice, in units so large that the intercept weighs far more than the slopes in the sum of the
+/// squares of the parameters: the intercept is that of the fit to one of them.
+#[test]
+fn the_same_regressor_twice_far_from_zero() {
+    for (offset, unit) in [(1e3, 40), (1e10, 40), (1e12, 30), (-1e10, 60)] {
+        let (y, x) = sample(12, 1, 3);
+        let x: Vec<f64> = x[0]
+            .iter()
+            .map(|v| (v + offset) * 2f64.powi(unit))
+            .collect();
+        let one = fit(&y, std::slice::from_ref(&x)).expect("a fit");
+        let two = fit(&y, &[x.clone(), x]).expect("a fit");
+        let half = one.parameters()[1] / 2.0;
+        assert_close(two.parameters(), [one.parameters()[0], half, half], "twice");
     }
 }

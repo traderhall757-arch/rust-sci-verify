@@ -174,7 +174,7 @@ pub(crate) struct LeastSquares {
 const SAME: f64 = 1e-25;
 
 /// What rounding leaves of a sum of terms of size 1 that is 0, divided by the number of terms.
-const ROUNDING: f64 = 1e-29;
+const ROUNDING: f64 = 1e-30;
 
 /// Solves `regressand = sum_j parameters[j] * regressors[j]` in the sense of least squares.
 ///
@@ -217,7 +217,7 @@ pub(crate) fn solve(regressand: &[f64], regressors: &[&[f64]]) -> Result<LeastSq
             }
         }
         let square = dot(&v, &v);
-        if square.hi <= SAME * SAME * dot(&column.values, &column.values).hi {
+        if square.hi <= SAME * SAME {
             undetermined.push(row);
         } else {
             orthogonal.push(v);
@@ -235,16 +235,25 @@ pub(crate) fn solve(regressand: &[f64], regressors: &[&[f64]]) -> Result<LeastSq
             *c = *c + part;
         }
     }
+    // Columns of size 1, from which all but a small part was subtracted, times the coefficients.
+    let size = coefficients.iter().fold(1., |sum, c| sum + c.hi.abs());
     for r in &mut residuals {
-        if r.hi.abs() <= limit {
+        if r.hi.abs() <= limit * size {
             *r = Twofold::ZERO;
+        }
+    }
+
+    let mut parameters = vec![Twofold::ZERO; columns.len()];
+    for (inverse, &c) in inverse.iter().zip(&coefficients) {
+        for (p, &v) in parameters.iter_mut().zip(inverse) {
+            *p = *p + c * v;
         }
     }
 
     // The intercept at 0 instead of at the first observation. Where the terms cancel, what rounding
     // leaves of them is taken for 0.
     let to_origin = |parameters: &mut Vec<Twofold>| {
-        let (mut sum, mut size) = (parameters[0], 1.);
+        let (mut sum, mut size) = (parameters[0], parameters[0].hi.abs());
         for (column, &p) in columns.iter().zip(parameters.iter()).skip(1) {
             let term = Twofold::sum(column.first, 0.) / columns[0].values[0] * p;
             sum = sum - term;
@@ -257,24 +266,12 @@ pub(crate) fn solve(regressand: &[f64], regressors: &[&[f64]]) -> Result<LeastSq
         };
     };
     if intercept {
+        parameters[0] = parameters[0] + Twofold::sum(y.first, 0.) / columns[0].values[0];
+        to_origin(&mut parameters);
         inverse.iter_mut().for_each(to_origin);
         undetermined.iter_mut().for_each(to_origin);
     }
 
-    let mut parameters = vec![Twofold::ZERO; columns.len()];
-    // What the parameters are sums of: rounding can leave a small part of it where a parameter is 0.
-    let mut sizes = vec![0.; columns.len()];
-    for (inverse, &c) in inverse.iter().zip(&coefficients) {
-        for ((p, size), &v) in parameters.iter_mut().zip(&mut sizes).zip(inverse) {
-            *p = *p + c * v;
-            *size += (c.hi * v.hi).abs();
-        }
-    }
-    if intercept {
-        let first = Twofold::sum(y.first, 0.) / columns[0].values[0];
-        parameters[0] = parameters[0] + first;
-        sizes[0] += first.hi.abs();
-    }
     remove_undetermined(
         undetermined,
         inverse.iter_mut().chain([&mut parameters]).collect(),
@@ -294,8 +291,10 @@ pub(crate) fn solve(regressand: &[f64], regressors: &[&[f64]]) -> Result<LeastSq
         dot(&deviations, &deviations)
     };
     let spreads: Vec<f64> = variances.iter().map(|&v| (ssr * v).hi.sqrt()).collect();
-    for ((p, size), v) in parameters.iter_mut().zip(&sizes).zip(&variances) {
-        if p.hi.abs() <= limit * (size + v.hi.sqrt()) {
+    // The terms of a parameter are not larger than about the root of its variance, so rounding leaves
+    // a small part of that where a parameter is 0.
+    for (p, v) in parameters.iter_mut().zip(&variances) {
+        if p.hi.abs() <= limit * v.hi.sqrt() {
             *p = Twofold::ZERO;
         }
     }

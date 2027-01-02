@@ -232,7 +232,14 @@ fn other_arrays() {
 /// Without spread the ratios are 0 / 0. The release has the rounding error of the mean there.
 #[test]
 fn samples_without_an_answer() {
-    for values in [vec![0.1_f64; 10], vec![1e300; 3], vec![-7.0], vec![0.0; 4]] {
+    for values in [
+        vec![0.1_f64; 10],
+        vec![0.1; 41],
+        vec![0.835_765_103_919_869_7; 3],
+        vec![1e300; 3],
+        vec![-7.0],
+        vec![0.0; 4],
+    ] {
         let values = Array1::from(values);
         assert!(values.skewness().expect("not empty").is_nan());
         assert!(values.kurtosis().expect("not empty").is_nan());

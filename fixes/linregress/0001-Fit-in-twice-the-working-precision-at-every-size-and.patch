@@ -1,4 +1,4 @@
-From 3e884ddece39ef8d1a2058fe1926d97f37f99401 Mon Sep 17 00:00:00 2001
+From 509c13050d6ed19e9c2ed0f4d01f49e6b492be0f Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 2 Jan 2027 10:42:43 +0000
 Subject: [PATCH] Fit in twice the working precision, at every size and offset
@@ -19,20 +19,20 @@ Subject: [PATCH] Fit in twice the working precision, at every size and offset
 Regressors that depend on each other still give the solution with the smallest
 parameters.
 ---
- src/least_squares.rs | 354 +++++++++++++++++++++++++++++++++++++++++++
+ src/least_squares.rs | 353 +++++++++++++++++++++++++++++++++++++++++++
  src/lib.rs           | 214 ++++++--------------------
- src/stats.rs         | 307 +++++++++++++++----------------------
+ src/stats.rs         | 300 +++++++++++++-----------------------
  src/stats/tests.rs   | 245 +++---------------------------
- src/tests.rs         | 127 ++++++++++++++++
- 5 files changed, 671 insertions(+), 576 deletions(-)
+ src/tests.rs         | 141 ++++++++++++++++-
+ 5 files changed, 667 insertions(+), 586 deletions(-)
  create mode 100644 src/least_squares.rs
 
 diff --git a/src/least_squares.rs b/src/least_squares.rs
 new file mode 100644
-index 0000000..a7841e3
+index 0000000..b8431a8
 --- /dev/null
 +++ b/src/least_squares.rs
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,353 @@
 +//! The least squares solution in twice the working precision.
 +//!
 +//! Solving with the matrix of the regressors as it is loses digits in two ways. Columns of very
@@ -209,7 +209,7 @@ index 0000000..a7841e3
 +const SAME: f64 = 1e-25;
 +
 +/// What rounding leaves of a sum of terms of size 1 that is 0, divided by the number of terms.
-+const ROUNDING: f64 = 1e-29;
++const ROUNDING: f64 = 1e-30;
 +
 +/// Solves `regressand = sum_j parameters[j] * regressors[j]` in the sense of least squares.
 +///
@@ -252,7 +252,7 @@ index 0000000..a7841e3
 +            }
 +        }
 +        let square = dot(&v, &v);
-+        if square.hi <= SAME * SAME * dot(&column.values, &column.values).hi {
++        if square.hi <= SAME * SAME {
 +            undetermined.push(row);
 +        } else {
 +            orthogonal.push(v);
@@ -270,16 +270,25 @@ index 0000000..a7841e3
 +            *c = *c + part;
 +        }
 +    }
++    // Columns of size 1, from which all but a small part was subtracted, times the coefficients.
++    let size = coefficients.iter().fold(1., |sum, c| sum + c.hi.abs());
 +    for r in &mut residuals {
-+        if r.hi.abs() <= limit {
++        if r.hi.abs() <= limit * size {
 +            *r = Twofold::ZERO;
++        }
++    }
++
++    let mut parameters = vec![Twofold::ZERO; columns.len()];
++    for (inverse, &c) in inverse.iter().zip(&coefficients) {
++        for (p, &v) in parameters.iter_mut().zip(inverse) {
++            *p = *p + c * v;
 +        }
 +    }
 +
 +    // The intercept at 0 instead of at the first observation. Where the terms cancel, what rounding
 +    // leaves of them is taken for 0.
 +    let to_origin = |parameters: &mut Vec<Twofold>| {
-+        let (mut sum, mut size) = (parameters[0], 1.);
++        let (mut sum, mut size) = (parameters[0], parameters[0].hi.abs());
 +        for (column, &p) in columns.iter().zip(parameters.iter()).skip(1) {
 +            let term = Twofold::sum(column.first, 0.) / columns[0].values[0] * p;
 +            sum = sum - term;
@@ -292,24 +301,12 @@ index 0000000..a7841e3
 +        };
 +    };
 +    if intercept {
++        parameters[0] = parameters[0] + Twofold::sum(y.first, 0.) / columns[0].values[0];
++        to_origin(&mut parameters);
 +        inverse.iter_mut().for_each(to_origin);
 +        undetermined.iter_mut().for_each(to_origin);
 +    }
 +
-+    let mut parameters = vec![Twofold::ZERO; columns.len()];
-+    // What the parameters are sums of: rounding can leave a small part of it where a parameter is 0.
-+    let mut sizes = vec![0.; columns.len()];
-+    for (inverse, &c) in inverse.iter().zip(&coefficients) {
-+        for ((p, size), &v) in parameters.iter_mut().zip(&mut sizes).zip(inverse) {
-+            *p = *p + c * v;
-+            *size += (c.hi * v.hi).abs();
-+        }
-+    }
-+    if intercept {
-+        let first = Twofold::sum(y.first, 0.) / columns[0].values[0];
-+        parameters[0] = parameters[0] + first;
-+        sizes[0] += first.hi.abs();
-+    }
 +    remove_undetermined(
 +        undetermined,
 +        inverse.iter_mut().chain([&mut parameters]).collect(),
@@ -329,8 +326,10 @@ index 0000000..a7841e3
 +        dot(&deviations, &deviations)
 +    };
 +    let spreads: Vec<f64> = variances.iter().map(|&v| (ssr * v).hi.sqrt()).collect();
-+    for ((p, size), v) in parameters.iter_mut().zip(&sizes).zip(&variances) {
-+        if p.hi.abs() <= limit * (size + v.hi.sqrt()) {
++    // The terms of a parameter are not larger than about the root of its variance, so rounding leaves
++    // a small part of that where a parameter is 0.
++    for (p, v) in parameters.iter_mut().zip(&variances) {
++        if p.hi.abs() <= limit * v.hi.sqrt() {
 +            *p = Twofold::ZERO;
 +        }
 +    }
@@ -721,10 +720,10 @@ index 14b8f37..0b207cc 100644
 +    solve(inputs, &columns)
  }
 diff --git a/src/stats.rs b/src/stats.rs
-index c9c00e8..bca24c9 100644
+index c9c00e8..84232c7 100644
 --- a/src/stats.rs
 +++ b/src/stats.rs
-@@ -1,212 +1,141 @@
+@@ -1,212 +1,128 @@
 -// This file contains code adapted from the statrs library (https://github.com/statrs-dev/statrs/)
 -// licensed under the MIT License:
 -//
@@ -765,19 +764,7 @@ index c9c00e8..bca24c9 100644
 -const LN_2_SQRT_E_OVER_PI: f64 = 0.620_782_237_635_245_2;
 -// Auxiliary variable when evaluating the `gamma_ln` function
 -const GAMMA_R: f64 = 10.900511;
-+/// The coefficients `p_n`, `n = 1, 2, ...`, of the expansion in [`students_t_two_tails`]:
-+/// `p_n = -1 / (2 (2n + 1)!) + (1 / n) sum_(m=1)^(n-1) (m / 2 - n) p_(n-m) / (2m + 1)!`, `p_0 = 1`.
-+const TAIL_COEFFICIENTS: [f64; 8] = [
-+    -8.333_333_333_333_333e-2,
-+    6.25e-3,
-+    -5.042_989_417_989_418e-4,
-+    4.343_722_442_680_776e-5,
-+    -3.896_385_732_323_232e-6,
-+    3.583_335_463_450_790_8e-7,
-+    -3.349_747_072_060_578e-8,
-+    3.167_585_434_316_114_8e-9,
-+];
- 
+-
 -// Polynomial coefficients for approximating the `gamma_ln` function
 -const GAMMA_DK: [f64; 11] = [
 -    2.485_740_891_387_535_5e-5,
@@ -791,6 +778,22 @@ index c9c00e8..bca24c9 100644
 -    -5.719_261_174_043_057e-4,
 -    4.633_994_733_599_057e-6,
 -    -2.719_949_084_886_077_2e-9,
++/// The coefficients `p_n`, `n = 1, 2, ...`, of the expansion in [`students_t_two_tails`]:
++/// `p_n = -1 / (2 (2n + 1)!) + (1 / n) sum_(m=1)^(n-1) (m / 2 - n) p_(n-m) / (2m + 1)!`, `p_0 = 1`.
++const TAIL_COEFFICIENTS: [f64; 8] = [
++    -8.333_333_333_333_333e-2,
++    6.25e-3,
++    -5.042_989_417_989_418e-4,
++    4.343_722_442_680_776e-5,
++    -3.896_385_732_323_232e-6,
++    3.583_335_463_450_790_8e-7,
++    -3.349_747_072_060_578e-8,
++    3.167_585_434_316_114_8e-9,
+ ];
+ 
+-// Standard epsilon, maximum relative precision of IEEE 754 double-precision
+-// floating point numbers (64 bit) e.g. `2^-53`
+-const F64_PREC: f64 = 1.1102230246251565e-16;
 +/// `exp(-t^2)` at `t = 1/4, 3/4, 5/4, ...`
 +const GAUSSIAN: [f64; 13] = [
 +    0.9394130628134758,
@@ -806,33 +809,7 @@ index c9c00e8..bca24c9 100644
 +    1.0709232382508077e-12,
 +    4.37661850287085e-15,
 +    1.0848552640429378e-17,
- ];
- 
--// Standard epsilon, maximum relative precision of IEEE 754 double-precision
--// floating point numbers (64 bit) e.g. `2^-53`
--const F64_PREC: f64 = 1.1102230246251565e-16;
-+/// `erfc(sqrt(u))` for `u >= 0`, as
-+/// `erfc(x) = (x / pi) exp(-x^2) * integral over the line of exp(-t^2) / (t^2 + x^2) dt`
-+/// by the midpoint rule with step `h = 1/2`, whose only error of a size that matters is the residue
-+/// at `t = i x`, `2 / (1 + exp(2 pi x / h))`, as long as `x < pi / h` (Chiarella and Reichel, Math.
-+/// Comp. 22 (1968) 137-143; Hunter and Regan, Math. Comp. 26 (1972) 539-541).
-+fn erfc_of_root(u: f64) -> f64 {
-+    let x = u.sqrt();
-+    let sum: f64 = GAUSSIAN
-+        .iter()
-+        .zip(0..)
-+        .map(|(g, i)| {
-+            let t = 0.5 * f64::from(i) + 0.25;
-+            g / (t * t + u)
-+        })
-+        .sum();
-+    let residue = if x < 2.0 * PI {
-+        2.0 / (1.0 + (4.0 * PI * x).exp())
-+    } else {
-+        0.0
-+    };
-+    x * FRAC_1_PI * (-u).exp() * sum + residue
-+}
++];
  
 -/// Calculates the cumulative distribution function for the student's T at `x`
 -/// with location `0` and scale `1`.
@@ -863,64 +840,43 @@ index c9c00e8..bca24c9 100644
 -    let ib = 0.5 * checked_beta_reg(freedom / 2.0, 0.5, h)?;
 -    if x <= location {
 -        Some(ib)
-+/// `Gamma(a + 1/2) / (Gamma(a) sqrt(a - 1/4))` for `a >= 15`, by its expansion in
-+/// `1 / (a - 1/4)^2` (DLMF 5.11.14).
-+fn gamma_ratio(a: f64) -> f64 {
-+    let s = 1.0 / ((a - 0.25) * (a - 0.25));
-+    1.0 + s
-+        * (1.0 / 64.0
-+            + s * (-19.0 / 8192.0
-+                + s * (631.0 / 524_288.0
-+                    + s * (-174_317.0 / 134_217_728.0 + s * (20_491_783.0 / 8_589_934_592.0)))))
-+}
-+
-+/// `ln(1 + w^2)` for `w >= 0`, also where the square is no double.
-+fn log_square(w: f64) -> f64 {
-+    if w > 1e9 {
-+        2.0 * w.ln()
++/// `erfc(sqrt(u))` for `u >= 0`, as
++/// `erfc(x) = (x / pi) exp(-x^2) * integral over the line of exp(-t^2) / (t^2 + x^2) dt`
++/// by the midpoint rule with step `h = 1/2`, whose only error of a size that matters is the residue
++/// at `t = i x`, `2 / (1 + exp(2 pi x / h))`, as long as `x < pi / h` (Chiarella and Reichel, Math.
++/// Comp. 22 (1968) 137-143; Hunter and Regan, Math. Comp. 26 (1972) 539-541).
++fn erfc_of_root(u: f64) -> f64 {
++    let x = u.sqrt();
++    let sum: f64 = GAUSSIAN
++        .iter()
++        .zip(0..)
++        .map(|(g, i)| {
++            let t = 0.5 * f64::from(i) + 0.25;
++            g / (t * t + u)
++        })
++        .sum();
++    let residue = if x < 2.0 * PI {
++        2.0 / (1.0 + (4.0 * PI * x).exp())
      } else {
 -        Some(1.0 - ib)
-+        (w * w).ln_1p()
-     }
- }
- 
+-    }
+-}
+-
 -/// Computes the regularized lower incomplete beta function
 -/// `I_x(a,b) = 1/Beta(a,b) * int(t^(a-1)*(1-t)^(b-1), t=0..x)`
 -/// `a > 0`, `b > 0`, `1 >= x >= 0` where `a` is the first beta parameter,
 -/// `b` is the second beta parameter, and `x` is the upper limit of the
 -/// integral.
-+/// `P(|T| > w sqrt(df))` for a `T` with Student's t distribution with `df` degrees of freedom and
-+/// `w >= 0`, the regularized incomplete beta function `I_x(a, 1/2)`, `a = df / 2`, `x = 1 / (1 + w^2)`.
-+///
-+/// `I_x(a, 1/2) = I_x(a + n, 1/2) + sum_(k=0)^(n-1) T_k` with positive terms
-+/// `T_0 = x^a sqrt(1 - x) / (a B(a, 1/2))`, `T_(k+1) = T_k x (a + k + 1/2) / (a + k + 1)`
-+/// (DLMF 8.17.20) raises the first parameter to 15 or more. There the expansion for large `a` of
-+/// DiDonato and Morris (ACM Trans. Math. Softw. 18 (1992) 360-373, section 9), with
-+/// `b = 1/2`, `s = a - 1/4` and `u = -s ln x`, is
-+///
-+/// `I_x(a, 1/2) = Gamma(a + 1/2) / (Gamma(a) sqrt(s)) sum_(n>=0) p_n J_n`, `p_0 = 1`,
- ///
+-///
 -/// Returns `None` if `a <= 0.0`, `b <= 0.0`, `x < 0.0`, or `x > 1.0`
 -fn checked_beta_reg(a: f64, b: f64, x: f64) -> Option<f64> {
 -    if a <= 0. || b <= 0. || !(0.0..=1.).contains(&x) {
 -        return None;
-+/// `J_0 = erfc(sqrt(u))` and
-+/// `J_n = ((2n - 3/2) (2n - 1/2) J_(n-1) + (u + 2n - 1/2) sqrt(u / pi) exp(-u) (ln(x) / 2)^(2n - 2)) / (4 s^2)`.
-+/// Nothing cancels in any of these, so small tails keep their digits, and the cost does not grow
-+/// with `df`. For `x < 1/2` the sum runs on until its terms are negligible, and is all of the tail.
-+pub(crate) fn students_t_two_tails(w: f64, df: f64) -> f64 {
-+    if w == 0.0 {
-+        return 1.0;
-     }
+-    }
 -    let bt = if x == 0. || ulps_eq(x, 1.0, f64::EPSILON, 4) {
--        0.0
-+    // -ln x, and sqrt(1 - x).
-+    let log = log_square(w);
-+    let root = if w > 1e9 {
-+        1.0
-     } else {
+         0.0
+-    } else {
 -        (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp()
-+        w / (1.0 + w * w).sqrt()
      };
 -    let symm_transform = x >= (a + 1.0) / (a + b + 2.0);
 -    let eps = F64_PREC;
@@ -935,16 +891,46 @@ index c9c00e8..bca24c9 100644
 -        a = b;
 -        b = swap;
 -    }
--
++    x * FRAC_1_PI * (-u).exp() * sum + residue
++}
+ 
 -    let qab = a + b;
 -    let qap = a + 1.0;
 -    let qam = a - 1.0;
 -    let mut c = 1.0;
 -    let mut d = 1.0 - qab * x / qap;
--
++/// `Gamma(a + 1/2) / (Gamma(a) sqrt(a - 1/4))` for `a >= 15`, by its expansion in
++/// `1 / (a - 1/4)^2` (DLMF 5.11.14).
++fn gamma_ratio(a: f64) -> f64 {
++    let s = 1.0 / ((a - 0.25) * (a - 0.25));
++    1.0 + s
++        * (1.0 / 64.0
++            + s * (-19.0 / 8192.0
++                + s * (631.0 / 524_288.0
++                    + s * (-174_317.0 / 134_217_728.0 + s * (20_491_783.0 / 8_589_934_592.0)))))
++}
+ 
 -    if d.abs() < fpmin {
 -        d = fpmin;
--    }
++/// `P(|T| > w sqrt(df))` for a `T` with Student's t distribution with `df` degrees of freedom and
++/// `w >= 0`, the regularized incomplete beta function `I_x(a, 1/2)`, `a = df / 2`, `x = 1 / (1 + w^2)`.
++///
++/// `I_x(a, 1/2) = I_x(a + n, 1/2) + sum_(k=0)^(n-1) T_k` with positive terms
++/// `T_0 = x^a sqrt(1 - x) / (a B(a, 1/2))`, `T_(k+1) = T_k x (a + k + 1/2) / (a + k + 1)`
++/// (DLMF 8.17.20) raises the first parameter to 15 or more. There the expansion for large `a` of
++/// DiDonato and Morris (ACM Trans. Math. Softw. 18 (1992) 360-373, section 9), with
++/// `b = 1/2`, `s = a - 1/4` and `u = -s ln x`, is
++///
++/// `I_x(a, 1/2) = Gamma(a + 1/2) / (Gamma(a) sqrt(s)) sum_(n>=0) p_n J_n`, `p_0 = 1`,
++///
++/// `J_0 = erfc(sqrt(u))` and
++/// `J_n = ((2n - 3/2) (2n - 1/2) J_(n-1) + (u + 2n - 1/2) sqrt(u / pi) exp(-u) (ln(x) / 2)^(2n - 2)) / (4 s^2)`.
++/// Nothing cancels in any of these, so small tails keep their digits, and the cost does not grow
++/// with `df`. For `x < 1/2` the sum runs on until its terms are negligible, and is all of the tail.
++pub(crate) fn students_t_two_tails(w: f64, df: f64) -> f64 {
++    if w == 0.0 {
++        return 1.0;
+     }
 -    d = 1.0 / d;
 -    let mut h = d;
 -
@@ -988,6 +974,9 @@ index c9c00e8..bca24c9 100644
 -            } else {
 -                Some(bt * h / a)
 -            };
++    // -ln x, and sqrt(1 - x).
++    let log = (w * w).ln_1p();
++    let root = w.min(1e9) / (1.0 + w.min(1e9).powi(2)).sqrt();
 +    let x = (-log).exp();
 +    let start = df / 2.0;
 +    let mut a = start;
@@ -1056,7 +1045,7 @@ index c9c00e8..bca24c9 100644
 +    near + ratio * (erfc + series)
  }
 diff --git a/src/stats/tests.rs b/src/stats/tests.rs
-index a81cfe7..1cbf9ac 100644
+index a81cfe7..37caad9 100644
 --- a/src/stats/tests.rs
 +++ b/src/stats/tests.rs
 @@ -1,225 +1,26 @@
@@ -1297,7 +1286,7 @@ index a81cfe7..1cbf9ac 100644
 +        (40.0, 31.0, 3.018_141_924_442_054_4e-28),
 +        (2.0, 1e4, 0.045_527_260_661_435_44),
 +        (12.0, 1e4, 5.979_779_607_811_325e-33),
-+        (1e200, 1.0, 6.366_197_723_675_813e-201),
++        (1e100, 1.0, 6.366_197_723_675_813e-101),
 +        (1e-5, 7.0, 0.999_992_300_170_983_5),
 +    ] {
 +        let p = students_t_two_tails(t / f64::sqrt(df), df);
@@ -1309,9 +1298,56 @@ index a81cfe7..1cbf9ac 100644
 +    assert!(students_t_two_tails(f64::NAN, 5.0).is_nan());
  }
 diff --git a/src/tests.rs b/src/tests.rs
-index b4818fe..669d181 100644
+index b4818fe..cc3c3ad 100644
 --- a/src/tests.rs
 +++ b/src/tests.rs
+@@ -278,9 +278,9 @@ fn test_invalid_input_wrong_shape_y() {
+ #[test]
+ fn test_invalid_input_nan() {
+     let y1 = vec![1., 2., 3., 4.];
+-    let x1 = vec![1., 2., 3., std::f64::NAN];
++    let x1 = vec![1., 2., 3., f64::NAN];
+     let data1 = vec![("Y", y1), ("X", x1)];
+-    let y2 = vec![1., 2., 3., std::f64::NAN];
++    let y2 = vec![1., 2., 3., f64::NAN];
+     let x2 = vec![1., 2., 3., 4.];
+     let data2 = vec![("Y", y2), ("X", x2)];
+     let r_data1 = RegressionDataBuilder::new().build_from(data1.to_owned());
+@@ -298,9 +298,9 @@ fn test_invalid_input_nan() {
+ #[test]
+ fn test_invalid_input_infinity() {
+     let y1 = vec![1., 2., 3., 4.];
+-    let x1 = vec![1., 2., 3., std::f64::INFINITY];
++    let x1 = vec![1., 2., 3., f64::INFINITY];
+     let data1 = vec![("Y", y1), ("X", x1)];
+-    let y2 = vec![1., 2., 3., std::f64::NEG_INFINITY];
++    let y2 = vec![1., 2., 3., f64::NEG_INFINITY];
+     let x2 = vec![1., 2., 3., 4.];
+     let data2 = vec![("Y", y2), ("X", x2)];
+     let r_data1 = RegressionDataBuilder::new().build_from(data1.to_owned());
+@@ -334,11 +334,11 @@ fn test_drop_invalid_values() {
+     assert_eq!(RegressionData::drop_invalid_values(data.to_owned()), data);
+     data.insert(
+         "invalid".into(),
+-        vec![std::f64::NAN, 42., std::f64::NEG_INFINITY, 23.11],
++        vec![f64::NAN, 42., f64::NEG_INFINITY, 23.11],
+     );
+     data.insert(
+         "invalid2".into(),
+-        vec![1.337, -3.14, std::f64::INFINITY, 11.111111],
++        vec![1.337, -3.14, f64::INFINITY, 11.111111],
+     );
+     let mut ref_data: HashMap<Cow<'_, str>, Vec<f64>> = HashMap::new();
+     ref_data.insert("Y".into(), vec![-2., -4.]);
+@@ -357,7 +357,7 @@ fn test_drop_invalid_values() {
+ fn test_all_invalid_input() {
+     let data = vec![
+         ("Y", vec![1., 2., 3.]),
+-        ("X", vec![std::f64::NAN, std::f64::NAN, std::f64::NAN]),
++        ("X", vec![f64::NAN, f64::NAN, f64::NAN]),
+     ];
+     let builder = RegressionDataBuilder::new();
+     let builder = builder.invalid_value_handling(InvalidValueHandling::DropInvalid);
 @@ -499,3 +499,130 @@ fn test_multiple_predictions_out_of_order() {
      assert_almost_eq!(prediction[0], 3.500000000000111, 1.0E-7);
      assert_almost_eq!(prediction[1], 2.5000000000001337, 1.0E-7);

@@ -1392,4 +1392,25 @@ exclude_re = [
   'crates/cdflib-fix/src/tails/terms\.rs:(114:37: replace \+ with \*|114:43: replace - with \+|116:42: delete -) in beta_terms$',
   # reason: equivalent, both forms have all digits at the limit itself.
   'crates/cdflib-fix/src/tails/terms\.rs:(136:15: replace > with >=|136:31: replace > with >=) in excess$',
+  # reason: equivalent, without rows or columns the general code gives the same empty assignment.
+  'crates/lsap-fix/src/lib\.rs:80:16: replace \|\| with && in solve$',
+  # The next three only decide whether sums of whole numbers are taken in doubles or with twice their digits.
+  # reason: the larger of two safe bounds; no whole numbers are known whose path lengths it lets through and a double rounds.
+  'crates/lsap-fix/src/lib\.rs:129:56: replace \* with \+ in solve$',
+  # reason: equivalent but for the time: with twice the digits the assignment of whole numbers is the same.
+  'crates/lsap-fix/src/lib\.rs:\d+:\d+: replace has_exact_sums -> bool with false$',
+  # reason: as above, whole numbers are taken with twice the digits, which gives the same assignment.
+  'crates/lsap-fix/src/lib\.rs:\d+:\d+: replace (/ with %|\|\| with &&) in has_exact_sums$',
+  # reason: equivalent, at the limit itself no sum overflows with or without the factor.
+  'crates/lsap-fix/src/lib\.rs:\d+:\d+: replace < with <= in scale_down$',
+  # reason: equivalent, a number that is no row and no column, which rows + columns is too.
+  'crates/lsap-fix/src/lib\.rs:245:29: replace \* with \+ in assign$',
+  # reason: between the two bounds the residue is less than 5e-16 of the result, far below the tolerance.
+  'crates/linregress-fix/src/stats\.rs:(50:24: replace < with <=|50:30: replace \* with \+) in erfc_of_root$',
+  # reason: equivalent, half the unit changes no digit, because both are powers of two.
+  'crates/ndarray-interp-fix/src/cubic_spline\.rs:\d+:\d+: replace > with >= in CubicSpline<T, D>::unit_of$',
+  # reason: equivalent but for an infinite range, where the loop never ends and the test notices by its time.
+  'crates/ndarray-interp-fix/src/cubic_spline\.rs:\d+:\d+: replace < with <= in CubicSpline<T, D>::unit_of$',
+  # reason: equivalent, at 1e-25 itself both forms are the same double.
+  'crates/u-numflow-fix/src/transforms\.rs:\d+:\d+: replace < with <= in (box_cox_of_log|inverse_box_cox)$',
 ]

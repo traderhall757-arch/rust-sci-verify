@@ -66,15 +66,6 @@ fn gamma_ratio(a: f64) -> f64 {
                     + s * (-174_317.0 / 134_217_728.0 + s * (20_491_783.0 / 8_589_934_592.0)))))
 }
 
-/// `ln(1 + w^2)` for `w >= 0`, also where the square is no double.
-fn log_square(w: f64) -> f64 {
-    if w > 1e9 {
-        2.0 * w.ln()
-    } else {
-        (w * w).ln_1p()
-    }
-}
-
 /// `P(|T| > w sqrt(df))` for a `T` with Student's t distribution with `df` degrees of freedom and
 /// `w >= 0`, the regularized incomplete beta function `I_x(a, 1/2)`, `a = df / 2`, `x = 1 / (1 + w^2)`.
 ///
@@ -95,12 +86,8 @@ pub(crate) fn students_t_two_tails(w: f64, df: f64) -> f64 {
         return 1.0;
     }
     // -ln x, and sqrt(1 - x).
-    let log = log_square(w);
-    let root = if w > 1e9 {
-        1.0
-    } else {
-        w / (1.0 + w * w).sqrt()
-    };
+    let log = (w * w).ln_1p();
+    let root = w.min(1e9) / (1.0 + w.min(1e9).powi(2)).sqrt();
     let x = (-log).exp();
     let start = df / 2.0;
     let mut a = start;

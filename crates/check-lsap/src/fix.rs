@@ -155,6 +155,26 @@ fn the_best_of_all_assignments() {
     }
 }
 
+/// Fractions only, in rows of different sizes: the differences in the rows of small costs are less than a unit in the
+/// last place of the large ones.
+#[test]
+fn the_best_of_all_assignments_of_fractions() {
+    let mut random = Random(13403);
+    for _ in 0..1_000 {
+        let (rows, columns) = (2 + random.below(3) as usize, 2 + random.below(3) as usize);
+        let exponents: Vec<u32> = (0..rows).map(|_| 9 * random.below(4)).collect();
+        let cost: Vec<f64> = (0..rows * columns)
+            .map(|k| {
+                // 53 digits, the last of which are random and odd.
+                let e = exponents[k / columns];
+                let last = 2f64.powi(-52) * f64::from(1 + 2 * random.below(30));
+                (1.0 + last) * 2f64.powi(i32::try_from(e).expect("small"))
+            })
+            .collect();
+        assert_best(rows, columns, &cost);
+    }
+}
+
 /// Ties keep the order of the release, which is SciPy's: the identity for equal costs.
 #[test]
 fn whole_numbers_as_in_the_release() {
@@ -201,6 +221,42 @@ fn costs_near_the_largest_double() {
     }
     let (_, columns) = solve(n, n + 1, &cost, false).expect("finite");
     assert_eq!(columns, (1..=n).collect::<Vec<_>>());
+    // The last row takes the column of the first, which takes that of the second, and so on: a path along which the
+    // difference of two costs adds up. Only some of the costs, or only one, are near the largest double.
+    for (low, high) in [
+        (-m, m),
+        (-0.3 * m, 0.3 * m),
+        (0.0, 0.1 * m),
+        (-1e307, 1e290),
+    ] {
+        for transposed in [false, true] {
+            let mut cost = vec![f64::INFINITY; n * n];
+            let mut set = |i: usize, j: usize, c: f64| {
+                cost[if transposed { j * n + i } else { i * n + j }] = c;
+            };
+            for i in 0..n - 1 {
+                set(i, i, low);
+                set(i, i + 1, high);
+            }
+            set(n - 1, 0, high);
+            let (_, columns) = solve(n, n, &cost, false).expect("finite");
+            let expected = (0..n).map(|i| {
+                if transposed {
+                    (i + n - 1) % n
+                } else {
+                    (i + 1) % n
+                }
+            });
+            assert_eq!(columns, expected.collect::<Vec<_>>());
+        }
+    }
+    // Costs far below 1 are not scaled, and keep their digits.
+    let (_, columns) = solve(2, 2, &vec![2e-308, 3e-308, 3e-308, 4.1e-308], false).expect("finite");
+    assert_eq!(columns, [1, 0]);
+    let tiny = 5e-324;
+    let (_, columns) =
+        solve(2, 2, &vec![2.0 * tiny, tiny, 2.0 * tiny, 2.0 * tiny], false).expect("finite");
+    assert_eq!(columns, [1, 0]);
 }
 
 /// NaN and the infinity that is better than every cost are errors, and so is a row with no pair allowed.

@@ -28,7 +28,7 @@ lock = "fixes/linregress/Cargo.lock"
 [package.metadata.rsv.fix.items]
 "src/lib.rs" = ["LowLevelRegressionModel", "impl LowLevelRegressionModel fn from_low_level_regression", "impl LowLevelRegressionModel fn p_values", "impl LowLevelRegressionModel fn residuals", "impl LowLevelRegressionModel fn parameters", "impl LowLevelRegressionModel fn se", "impl LowLevelRegressionModel fn ssr", "impl LowLevelRegressionModel fn rsquared", "impl LowLevelRegressionModel fn rsquared_adj", "impl LowLevelRegressionModel fn scale", "fit_low_level_regression_model", "get_low_level_regression", "fit_ols"]
 "src/least_squares.rs" = ["Twofold", "impl Twofold fn sum", "impl Twofold fn product", "impl Twofold fn scaled", "impl Add for Twofold fn add", "impl Sub for Twofold fn sub", "impl Mul for Twofold fn mul", "impl Div for Twofold fn div", "times_power_of_two", "size", "dot", "subtract", "Column", "impl Column fn new", "LeastSquares", "SAME", "ROUNDING", "solve", "remove_undetermined"]
-"src/stats.rs" = ["TAIL_COEFFICIENTS", "GAUSSIAN", "erfc_of_root", "gamma_ratio", "log_square", "students_t_two_tails"]
+"src/stats.rs" = ["TAIL_COEFFICIENTS", "GAUSSIAN", "erfc_of_root", "gamma_ratio", "students_t_two_tails"]
 
 [lints]
 workspace = true

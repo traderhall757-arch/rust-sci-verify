@@ -1,4 +1,4 @@
-From 82d691cd6feb55b4ecaf61b6ba54cfce893ef024 Mon Sep 17 00:00:00 2001
+From d551a585ba5bd7e3adb1c50a21d66034abb15929 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 2 Jan 2027 10:42:43 +0000
 Subject: [PATCH] Fix the not-a-knot end and steps of any size in CubicSpline
@@ -12,12 +12,12 @@ can overflow or underflow where the result does not: steps and values of 1e-110
 gave another curve, steps of 1e155 NaN. Now x is in units of a power of two near
 its range, which is exact, and a step is divided by its neighbour first.
 ---
- src/interp1d/strategies/cubic_spline.rs | 82 +++++++++++++++++++------
+ src/interp1d/strategies/cubic_spline.rs | 81 +++++++++++++++++++------
  tests/cubic_spline_strat.rs             | 77 +++++++++++++++++++++++
- 2 files changed, 141 insertions(+), 18 deletions(-)
+ 2 files changed, 140 insertions(+), 18 deletions(-)
 
 diff --git a/src/interp1d/strategies/cubic_spline.rs b/src/interp1d/strategies/cubic_spline.rs
-index c7c6dfb..6926292 100644
+index c7c6dfb..87d354d 100644
 --- a/src/interp1d/strategies/cubic_spline.rs
 +++ b/src/interp1d/strategies/cubic_spline.rs
 @@ -318,16 +318,24 @@ where
@@ -57,26 +57,25 @@ index c7c6dfb..6926292 100644
                      data.view().into_dyn(),
                      bounds.view().into_dyn(),
                  )
-@@ -367,9 +376,31 @@ where
+@@ -367,9 +376,30 @@ where
          Ok((c_a, c_b))
      }
  
-+    /// The largest power of two that is at most half the range of `x`.
++    /// A power of two near half the range of `x`.
 +    fn unit_of<Sx>(x: &ArrayBase<Sx, Ix1>) -> T
 +    where
 +        Sx: Data<Elem = T>,
 +    {
-+        let zero: T = cast(0.0).unwrap_or_else(|| unimplemented!());
 +        let one: T = cast(1.0).unwrap_or_else(|| unimplemented!());
 +        let two: T = cast(2.0).unwrap_or_else(|| unimplemented!());
 +
 +        // Half the range, because the range itself can overflow.
 +        let half = x[x.len() - 1] / two - x[0] / two;
 +        let mut unit = one;
-+        while unit * two <= half {
++        while unit * two < half {
 +            unit = unit * two;
 +        }
-+        while unit > half && unit / two > zero {
++        while unit > half {
 +            unit = unit / two;
 +        }
 +        unit
@@ -89,7 +88,7 @@ index c7c6dfb..6926292 100644
          data: ArrayView<T, IxDyn>,
          boundary: ArrayView<RowBoundary<T>, IxDyn>,
      ) -> Result<(), BuilderError>
-@@ -382,7 +413,7 @@ where
+@@ -382,7 +412,7 @@ where
                  .and(data.axis_iter(ax))
                  .and(boundary.axis_iter(ax))
                  .fold_while(Ok(()), |_, k, data, boundary| {
@@ -98,7 +97,7 @@ index c7c6dfb..6926292 100644
                          |err| FoldWhile::Done(Err(err)),
                          |_| FoldWhile::Continue(Ok(())),
                      )
-@@ -392,6 +423,7 @@ where
+@@ -392,6 +422,7 @@ where
              Self::solve_for_k(
                  k,
                  x,
@@ -106,7 +105,7 @@ index c7c6dfb..6926292 100644
                  &data,
                  boundary
                      .first()
-@@ -404,11 +436,15 @@ where
+@@ -404,11 +435,15 @@ where
  
      /// solves the linear equation `A * k = rhs` with the [`RowBoundary`] used for
      /// each row in the data
@@ -123,7 +122,7 @@ index c7c6dfb..6926292 100644
          data: &ArrayBase<Sd, _D>,
          boundary: InternalBoundary<T>,
      ) -> Result<(), BuilderError>
-@@ -462,10 +498,14 @@ where
+@@ -462,10 +497,14 @@ where
              let dxn = x[n + 1] - x[n]; // dx(n)
              let dxn_1 = x[n] - x[n - 1]; // dx(n-1)
  
@@ -139,7 +138,7 @@ index c7c6dfb..6926292 100644
                  },
              );
          }
-@@ -600,13 +640,15 @@ where
+@@ -600,13 +639,15 @@ where
                          a_mid[0] = dx1;
                          let d = x[2] - x[0];
                          a_up[0] = d;
@@ -157,7 +156,7 @@ index c7c6dfb..6926292 100644
                              });
                      }
                      SingleBoundary::Natural => unreachable!(),
-@@ -614,11 +656,14 @@ where
+@@ -614,11 +655,14 @@ where
                      SingleBoundary::FirstDeriv(deriv) => {
                          a_mid[0] = one;
                          a_up[0] = zero;
@@ -173,7 +172,7 @@ index c7c6dfb..6926292 100644
                          let rhs_0 = rhs.index_axis_mut(AX0, 0);
                          let data_0 = data.index_axis(AX0, 0);
                          let data_1 = data.index_axis(AX0, 1);
-@@ -626,24 +671,24 @@ where
+@@ -626,24 +670,24 @@ where
                              .and(data_0)
                              .and(data_1)
                              .for_each(|rhs_0, &y_0, &y_1| {
@@ -204,7 +203,7 @@ index c7c6dfb..6926292 100644
                              });
                      }
                      SingleBoundary::Natural => unreachable!(),
-@@ -651,11 +696,12 @@ where
+@@ -651,11 +695,12 @@ where
                      SingleBoundary::FirstDeriv(deriv) => {
                          a_mid[len - 1] = one;
                          a_low[len - 1] = zero;
@@ -218,7 +217,7 @@ index c7c6dfb..6926292 100644
                          let rhs_n = rhs.index_axis_mut(AX0, len - 1);
                          let data_n = data.index_axis(AX0, len - 1);
                          let data_n1 = data.index_axis(AX0, len - 2);
-@@ -663,7 +709,7 @@ where
+@@ -663,7 +708,7 @@ where
                              .and(data_n)
                              .and(data_n1)
                              .for_each(|rhs_n, &y_n, &y_n1| {

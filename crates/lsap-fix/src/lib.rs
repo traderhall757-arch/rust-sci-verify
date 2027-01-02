@@ -86,8 +86,7 @@ pub fn solve(
 
     // make a copy of the cost matrix if we need to modify it
     let mut temp: Vec<f64>;
-    // the length of a path adds up to 2 * nr costs, which must not overflow
-    let scale = scale_down(cost, 4 * nr.max(nc));
+    let scale = scale_down(cost);
     let surrogated_cost = if transpose || maximize || scale != 1.0 {
         if transpose {
             temp = vec![0.0; nc * nr];
@@ -151,15 +150,16 @@ pub fn solve(
     return Ok((a, b));
 }
 
-/// The power of two by which to multiply the costs so that no sum of `count` of them overflows:
-/// 1 unless a cost is close to the largest double.
-fn scale_down(cost: &[f64], count: usize) -> f64 {
+/// The factor for the costs with which no path length, a sum of many of them, overflows: 1, or 2^-60
+/// if a cost is close to the largest double.
+fn scale_down(cost: &[f64]) -> f64 {
+    const SMALL: f64 = 1.0 / (1_u64 << 60) as f64;
     let finite = cost.iter().filter(|c| c.is_finite());
     let largest = finite.fold(0.0_f64, |m, c| m.max(c.abs()));
-    if largest < f64::MAX / count as f64 {
+    if largest < f64::MAX * SMALL {
         1.0
     } else {
-        1.0 / count.next_power_of_two() as f64
+        SMALL
     }
 }
 

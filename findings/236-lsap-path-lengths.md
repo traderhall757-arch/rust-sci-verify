@@ -73,5 +73,5 @@ The path lengths and the dual variables have twice the digits of a double (T. J.
 ([reports/lsap-fix-0.1.0.md](../reports/lsap-fix-0.1.0.md)), all 5 points pass.
 
 Off-grid (scratch scan, seed 13401, reference the best of all assignments in exact arithmetic): 3,200 matrices, 400 each of eight kinds. Wrong in the release: 3 with an offset on rows, 2 with offsets on both, 360 and 368 with forbidden pairs (smallest and largest total), 42 with huge costs, 3 with small costs beside
-large ones. The patched crate finds the best assignment every time. `crates/check-lsap/src/fix.rs` tries every assignment of 1,200 more small matrices, and compares ties with the release. **Speed:** 1.7 to 2.1 times as long for costs that are fractions, 1.2 to 1.7 times for whole numbers.
+large ones. The patched crate finds the best assignment every time. `crates/check-lsap/src/fix.rs` tries every assignment of 2,200 more small matrices, and compares ties with the release. **Speed:** 1.7 to 2.1 times as long for costs that are fractions, 1.2 to 1.7 times for whole numbers.
 **What stays:** costs whose sizes differ by more than about 1e31 times.
