@@ -217,10 +217,10 @@ fn cdflib_fix_matches_reference() {
     finish("cdflib-fix", &results);
     // The largest error of each check, with a little room.
     let bounds = [
-        5.5e-14, 1.6e-13, 4.1e-14, 6.3e-14, 0.0, 4.1e-14, 5.4e-16, 1.1e-13, 1.2e-13, 1.2e-13,
-        5.6e-14, 1.4e-13, 5.7e-14, 5.4e-16, 1.1e-13, 5.5e-14, 5.5e-14, 1.2e-13, 4.2e-13, 6.4e-14,
-        1.0e-13, 1.3e-13, 1.1e-13, 9.2e-14, 1.1e-15, 8.1e-16, 8.6e-14, 1.6e-13, 5.7e-14, 3.9e-14,
-        3.9e-14, 8.6e-14, 8.1e-16,
+        5.5e-14, 1.6e-13, 2.3e-14, 7.9e-14, 0.0, 3.0e-14, 5.4e-16, 1.1e-13, 1.2e-13, 1.2e-13,
+        5.6e-14, 1.4e-13, 5.7e-14, 5.4e-16, 1.1e-13, 5.5e-14, 5.5e-14, 1.2e-13, 4.2e-13, 6.3e-14,
+        1.0e-13, 1.3e-13, 1.1e-13, 9.2e-14, 1.1e-15, 8.1e-16, 8.6e-14, 1.6e-13, 8.6e-14, 3.7e-14,
+        3.7e-14, 8.6e-14, 8.1e-16,
     ];
     assert_eq!(results.len(), bounds.len());
     for (result, bound) in results.iter().zip(bounds) {

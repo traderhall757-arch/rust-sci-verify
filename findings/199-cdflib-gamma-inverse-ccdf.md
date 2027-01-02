@@ -45,7 +45,7 @@ At (0.5, 5e-324) SciPy is wrong too; `mpmath.gammainc(1/2, x, inf, regularized=T
 
 ## Fix
 
-Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. Newton's method on the logarithm of the smaller tail as a function of ln z, which is concave, from a bound of the root, so that every step stays on one side, in place of CDFLIB's `gaminv` and its limit at 2.2e-298 (`src/tails/gamma.rs`; starting bounds of Laurent and Massart 2000). An answer that underflows is 0. All points of `gamma_isf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 3.6e-14).
+Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. Newton's method on the logarithm of the smaller tail as a function of ln z, which is concave, so that from the first step on every one stays on the same side of the root, in place of CDFLIB's `gaminv` and its limit at 2.2e-298 (`src/tails/gamma.rs`; starting bounds of Laurent and Massart 2000). An answer that underflows is 0. All points of `gamma_isf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 3.6e-14).
 
 Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route, judged with the dataset's tolerance): seeds 13401, 13413, 13414 and, for shapes from 1e3 to 3e8, 13421 to 13424: the fix is wrong at no point. Speed in finding [086](086-cdflib-fisher-snedecor-inverse-ccdf.md).
 

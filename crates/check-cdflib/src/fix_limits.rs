@@ -222,11 +222,21 @@ fn quantiles_at_huge_and_tiny_parameters() {
 #[test]
 fn the_real_quantile_of_a_count() {
     use cdflib_fix::{Beta, Binomial};
-    for (n, pr) in [(1_u32, 0.3), (12, 0.5), (1000, 0.02), (1_000_000, 0.9)] {
+    for (n, pr) in [
+        (1_u32, 0.3),
+        (1, 0.743_101_369_411_148_7),
+        (12, 0.5),
+        (1000, 0.02),
+        (1_000_000, 0.9),
+    ] {
         let d = Binomial::new(n.into(), pr);
         let count = f64::from(n);
-        for q in [1e-250, 1e-20, 0.01, 0.2] {
+        for q in [1e-250, 1e-20, 0.01, 0.2, 0.549_340_950_421_205_9] {
             // P(S > s) = I_pr(s + 1, n - s), also between the whole numbers.
+            if q > d.ccdf(0) {
+                assert!(d.inverse_ccdf(q).is_err());
+                continue;
+            }
             let s = number(d.inverse_ccdf(q));
             if s < count - 1e-3 {
                 close(Beta::new(s + 1.0, count - s).cdf(pr), q, 1e-9);
@@ -263,6 +273,110 @@ fn tiny_shapes_and_probabilities_outside_the_range() {
             );
         }
     }
+    // Half of a subnormal number of degrees of freedom is not exact.
+    let (fix, release) = (
+        cdflib_fix::ChiSquared::new(1.5e-323),
+        cdflib::ChiSquared::new(1.5e-323),
+    );
+    assert_eq!(fix.ln_pdf(1.0).to_bits(), release.ln_pdf(1.0).to_bits());
     let d = cdflib_fix::Beta::new(1e-20, 3.0);
     close(d.pdf(0.25), 1e-20 * 0.75 * 0.75 / 0.25, 1e-13);
+}
+
+#[test]
+fn standard_scores_that_overflow() {
+    for (mean, sd) in [
+        (-1.445_206_629_495_809e308, 1.439_693_445_829_429_4e307),
+        (1.5e308, 2e307),
+        (-7.855, 0.25),
+    ] {
+        let x = [-1.75e308, -2e307, 4.843e307, 1.5e308, 1.75e308];
+        let release = release::normal(mean, sd, &x);
+        same(&x, [fix::normal(mean, sd, &x), release], 1e-13);
+    }
+    let (fix, release) = (
+        cdflib_fix::Normal::new(-1.445_206_629_495_809e308, 1.439_693_445_829_429_4e307),
+        cdflib::Normal::new(-1.445_206_629_495_809e308, 1.439_693_445_829_429_4e307),
+    );
+    close(fix.ccdf(4.843e307), release.ccdf(4.843e307), 1e-12);
+}
+
+#[test]
+fn a_parameter_below_1_beside_a_large_one() {
+    // The expected values are from mpmath with 400 digits.
+    use cdflib_fix::{Beta, FisherSnedecor, Gamma, StudentsT};
+    close(Beta::new(2e-3, 5e3).ccdf(1e-9), 0.02299275383136982, 5e-13);
+    close(
+        Beta::new(5e3, 2e-3).cdf(0.999_999_9),
+        0.013953591008075132,
+        5e-13,
+    );
+    close(
+        number(StudentsT::new(0.05).inverse_ccdf(0.3)),
+        3119.2191460329313,
+        1e-12,
+    );
+    let f = FisherSnedecor::new(3.841_653_899_310_074e20, 1.176_154_489_072_867_4e-11);
+    close(
+        number(f.inverse_cdf(1.176_034_205_911_216_3e-9)),
+        7.415_312_955_992_662e75,
+        1e-12,
+    );
+    let gamma = Gamma::new(1.435_647_194_588_546_2e-254, 1.0);
+    close(
+        number(gamma.inverse_ccdf(2.593_136_090_802_036_6e-254)),
+        0.101_861_713_218_335_06,
+        1e-12,
+    );
+    // A quantile next to the shape.
+    let gamma = Gamma::new(4_782_643.513_280_578, 1.0);
+    let q = 0.499_937_538_375_651_36;
+    close(gamma.ccdf(number(gamma.inverse_ccdf(q))), q, 1e-12);
+}
+
+#[test]
+fn parameters_so_large_that_the_distributions_are_normal() {
+    use cdflib_fix::{Beta, FisherSnedecor, Gamma, StudentsT};
+    // The normal deviates of 1e-100 and 5e-52.
+    let (z, t) = (-21.273_453_560_965_326, 15.131_750_228_659_284);
+    let score = |x: f64, mean: f64, sd: f64| (x - mean) / sd;
+    let x = number(Gamma::new(1.1e20, 1.0).inverse_cdf(1e-100));
+    close(score(x, 1.1e20, 1.1e20_f64.sqrt()), z, 1e-5);
+    let f = number(FisherSnedecor::new(4e20, 9e20).inverse_cdf(1e-100));
+    close(f.ln(), z * (2.0 / 4e20 + 2.0 / 9e20_f64).sqrt(), 1e-5);
+    close(number(StudentsT::new(1e190).inverse_ccdf(5e-52)), t, 1e-12);
+    for huge in [1e101, 1e305] {
+        let chi2 = number(cdflib_fix::ChiSquared::new(0.3).inverse_ccdf(1e-50));
+        close(
+            number(FisherSnedecor::new(0.3, huge).inverse_ccdf(1e-50)),
+            chi2 / 0.3,
+            1e-12,
+        );
+    }
+    let d = Beta::new(2.391_589_877_884_159_3e20, 3.272_131_004_384_462_5e21);
+    close(
+        d.cdf(0.068_111_431_499_378_66),
+        0.209_225_555_757_754_12,
+        1e-9,
+    );
+    let d = Beta::new(3.311_668_613_853_586_4e21, 3.794_984_976_558_056e20);
+    close(
+        d.cdf(0.897_187_397_274_407_7),
+        2.549_197_757_122_598e-21,
+        5e-8,
+    );
+    assert_eq!(Beta::new(1e160, 2.9e160).cdf(0.25), 0.0);
+    // The sum of the parameters is no double: CDFLIB's value.
+    let (fix, release) = (
+        Beta::new(1.2e308, 1.2e308),
+        cdflib::Beta::new(1.2e308, 1.2e308),
+    );
+    assert_eq!(fix.cdf(0.5).to_bits(), release.cdf(0.5).to_bits());
+}
+
+#[test]
+fn binomial_masses_at_the_ends_are_exact() {
+    let n = 1883;
+    assert_eq!(cdflib_fix::Binomial::new(n, 0.0).ln_pmf(0), 0.0);
+    assert_eq!(cdflib_fix::Binomial::new(n, 1.0).ln_pmf(n), 0.0);
 }

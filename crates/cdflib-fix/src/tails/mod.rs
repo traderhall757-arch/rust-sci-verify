@@ -17,7 +17,9 @@ pub(crate) use terms::{exp_times, product};
 
 #[cfg(test)]
 mod tests {
+    use super::count::count_quantile;
     use super::normal_deviate;
+    use super::terms::{beta_terms, deviance, excess, exp_times, gamma_terms, product};
     use crate::traits::{Continuous, ContinuousCdf, Discrete, DiscreteCdf};
     use crate::{Beta, Binomial, ChiSquared, FisherSnedecor, Gamma, Normal, StudentsT};
 
@@ -187,5 +189,151 @@ mod tests {
         // The density of Β(m, m) at 1/2 is 2 m times that mass.
         assert_digits(Beta::new(m, m).pdf(0.5), 2.0 * m * mass);
         assert_digits(Beta::new(m, m).ln_pdf(0.5), (2.0 * m * mass).ln());
+    }
+
+    #[test]
+    fn small_shapes() {
+        // The answers are powers of the probability, and can leave the range of a double.
+        let t = StudentsT::new(0.002).inverse_cdf(0.2).unwrap();
+        assert!((t / -2.0885554491409302e197 - 1.0).abs() < 1e-12, "{t:e}");
+        assert_eq!(Gamma::new(1e-5, 1.0).inverse_cdf(0.99).unwrap(), 0.0);
+        assert_eq!(Gamma::new(2e-28, 1.0).inverse_ccdf(1e-9).unwrap(), 0.0);
+        assert_eq!(Beta::new(1e-3, 5.0).inverse_cdf(0.4).unwrap(), 0.0);
+        let d = FisherSnedecor::new(5.0, 1e-3);
+        assert_eq!(d.inverse_cdf(0.9).unwrap(), f64::INFINITY);
+        let d = FisherSnedecor::new(1e-310, 5.0);
+        assert_eq!(d.inverse_cdf(0.9).unwrap(), 0.0);
+        // From an end of the range to the other one.
+        let d = FisherSnedecor::new(0.007629534600803789, 1.0599163055382338e-05);
+        let f = d.inverse_cdf(0.004027086638661963).unwrap();
+        assert!((f / 1.1486915226272938e214 - 1.0).abs() < 1e-9, "{f:e}");
+        // Both tails of a tiny shape have digits.
+        assert_digits(Gamma::new(1e-35, 1.0).ccdf(1e-290), 6.671724613033717e-33);
+        let d = Beta::new(1.3911842917743524e-227, 0.10269238876815148);
+        assert_digits(d.ccdf(1.0288097388347423e-238), 7.756789481475528e-225);
+        // A shape whose inverse is infinite: z^a e^-z / Gamma(a) = a e^-z.
+        let (terms, _) = gamma_terms(1e-310, (1.0, 0.0));
+        assert_digits(terms, 1e-310_f64.ln() - 1.0);
+        // Densities next to the ends of the doubles.
+        assert_digits(Gamma::new(0.5, 1e30).pdf(1e-310), 5.641895835477571e169);
+        assert_digits(ChiSquared::new(1e290).pdf(1e290), 2.8209479177387815e-146);
+        assert_digits(Gamma::new(1e-310, 1.0).pdf(1e-100), 1e-310 / 1e-100);
+        assert_digits(ChiSquared::new(1e-318).pdf(1e-150), 0.5 * 1e-318 / 1e-150);
+        assert_eq!(Beta::new(1e293, 37.0).pdf(1e-100), 0.0);
+        let ln = ChiSquared::new(1e-318).ln_pdf(1e-300);
+        assert_digits(ln, f64::ln(0.5 * 1e-318) - f64::ln(1e-300));
+        assert_digits(Beta::new(1e-100, 1e-275).pdf(1e-239), 1e-275 / 1e-239);
+    }
+
+    #[test]
+    fn shapes_at_the_end_of_the_range() {
+        // Twice the sum of the shapes overflows, and x is above the mean.
+        let d = Beta::new(9.56896637362622e306, 1.2504964340182442e308);
+        assert_eq!(d.cdf(0.07108204719681903), 1.0);
+        assert_eq!(d.ccdf(0.07108204719681903), 0.0);
+        let d = Gamma::new(1.4267687408626836e308, 1.0);
+        assert_eq!(d.cdf(1.4267696757232924e308), 1.0);
+        assert_eq!(d.ccdf(1.4267696757232924e308), 0.0);
+        assert_eq!(d.cdf(1.426767e308), 0.0);
+    }
+
+    #[test]
+    fn f_tails_where_a_share_underflows() {
+        let d = FisherSnedecor::new(1e300, 1.0);
+        assert_digits(d.ccdf(1e9), 2.523132521599638e-5);
+        let d = FisherSnedecor::new(0.5, 1e-10);
+        assert_digits(d.cdf(f64::MAX), 3.678828204885366e-8);
+        assert_digits(
+            FisherSnedecor::new(1e-120, 3.0).ccdf(1e-200),
+            3.686560682039413e-118,
+        );
+    }
+
+    /// Asserts a relative error of at most 1e-12 for a sum of two doubles.
+    #[track_caller]
+    fn assert_sum(got: (f64, f64), expected: f64) {
+        let sum = got.0 + got.1;
+        assert!(
+            (sum / expected - 1.0).abs() < 1e-12,
+            "{sum:e}, not {expected:e}"
+        );
+    }
+
+    #[test]
+    fn deviances_use_both_parts_of_their_arguments() {
+        for (x, m, expected) in [
+            (1000.0, (1001.0, 1.25e-09), 0.0004996669177155845),
+            (1000.0, (998.5, -8e-10), 0.0011261262683474535),
+            (3.0, (120.0, 1.2000000000000002e-07), 105.9333617546582),
+            (700.0, (7.0, 7.000000000000001e-09), 2530.619129498664),
+        ] {
+            assert_sum(deviance(x, m, (m.0 - x, m.1)), expected);
+        }
+        // Together the two doubles have more than 30 digits for a small distance.
+        for (x, m, expected) in [
+            (
+                1000000000001.25,
+                (1000010000000.625, 6e-05),
+                (49.99966041976683, 2.8682831635882576e-15),
+            ),
+            (
+                1000000000001.25,
+                (999990000000.125, -5.5e-05),
+                (50.00034458643399, 2.5071243912870936e-15),
+            ),
+        ] {
+            let got = deviance(x, m, (m.0 - x, m.1));
+            let error = (got.0 - expected.0) + (got.1 - expected.1);
+            assert!(error.abs() < 1e-18, "{got:?}, not {expected:?}");
+        }
+        assert_eq!(product((3.0, 1e-20), 7.0), (21.0, 7e-20));
+        for (a, b, x, expected) in [
+            (
+                6123.0432114166215,
+                4007.153204200312,
+                0.4468486166476047,
+                (-502.97160622138364, -4.7510599188770466e-15),
+            ),
+            (
+                8032.169950916234,
+                3154.199596349091,
+                0.5708348949452479,
+                (-514.8339403738959, 5.200214999712758e-15),
+            ),
+        ] {
+            let got = beta_terms(a, b, x, 1.0 - x);
+            let error = (got.0 - expected.0) + (got.1 - expected.1);
+            assert!(error.abs() < 3e-14, "{error:e}");
+        }
+        // A rate that is no double times x.
+        let d = Gamma::new(1.2379400392853803e27, 0.1);
+        assert_digits(d.pdf(1.2379400392854506e28), 1.528530137442884e-16);
+    }
+
+    #[test]
+    fn exponentials_and_logarithms_at_the_ends() {
+        assert_eq!(exp_times((f64::NEG_INFINITY, f64::NAN), 1.0), 0.0);
+        assert_digits(exp_times((-1000.0, 0.0), 1e290), 5.075958897549457e-145);
+        let ln = excess((-700.0, 1e-3), 2.0, 1e-310);
+        assert!((ln - (-700.0 + 1e-3 + 2f64.ln() - 1e-310f64.ln())).abs() < 1e-12);
+    }
+
+    #[test]
+    fn counts_between_two_whole_numbers() {
+        assert_eq!(count_quantile(5.0, |s| s), Some(0.0));
+        assert_eq!(count_quantile(5.0, |s| s + 1.0), None);
+        for root in [0.25, 1.0, 1.5, 3.0, 2.999, 4.5, 5.0] {
+            for power in [1, 3, 9] {
+                let s = count_quantile(5.0, |s| (s / root).powi(power) - 1.0).unwrap();
+                assert!((s - root).abs() < 1e-13, "{root} {power}: {s}");
+                assert_eq!(s.ceil(), root.ceil(), "{root} {power}: {s}");
+            }
+        }
+        // An end without a finite excess.
+        let s = count_quantile(5.0, |s| if s >= 5.0 { f64::INFINITY } else { s - 4.25 });
+        assert!((s.unwrap() - 4.25).abs() < 1e-14);
+        // The excess is below 0 at 3, but by less than a digit of 3: the count is 4.
+        let s = count_quantile(5.0, |s| if s <= 3.0 { -1e-30 } else { s - 3.0 + 1e-9 });
+        assert!(s.unwrap() > 3.0 && s.unwrap() < 4.0);
     }
 }

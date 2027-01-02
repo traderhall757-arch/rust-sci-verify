@@ -27,8 +27,8 @@ patch = "fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.
 
 [package.metadata.rsv.fix.items]
 "src/tails/terms.rs" = ["LARGE", "SMALL", "two_sum", "product", "deviance", "ln_scale", "gamma_terms", "beta_terms", "exp_times", "excess", "exp_deficit", "log_deficit", "laplace"]
-"src/tails/gamma.rs" = ["lower_ratio", "upper_ratio", "cdflib_tail", "tail", "gamma_tail", "gamma_density", "NORMAL", "normal_deviate", "gamma_quantile"]
-"src/tails/beta.rs" = ["below_mean", "lower_ratio", "cdflib_has_digits", "cdflib_tail", "lower_tail", "beta_tails", "beta_excess", "beta_density", "ln_a_beta", "beta_tail_near_zero", "Quantile", "impl Quantile fn at", "impl Quantile fn mirrored", "impl Quantile fn moved", "impl Quantile fn odds", "HUGE", "beta_quantile", "lower_quantile"]
+"src/tails/gamma.rs" = ["lower_ratio", "upper_ratio", "cdflib_tail", "tail", "gamma_tail", "gamma_density", "NORMAL", "normal_deviate", "gamma_quantile", "gamma_quantile_and_ln"]
+"src/tails/beta.rs" = ["below_mean", "lower_ratio", "cdflib_has_digits", "cdflib_tail", "lower_tail", "beta_tails", "beta_excess", "beta_density", "ln_a_beta", "beta_tail_near_zero", "Quantile", "impl Quantile fn of_gamma", "impl Quantile fn at", "impl Quantile fn mirrored", "impl Quantile fn moved", "impl Quantile fn odds", "HUGE", "beta_quantile", "near_zero", "lower_quantile"]
 "src/tails/count.rs" = ["count_quantile"]
 "src/dist/normal.rs" = ["Normal", "standard_quantile", "standard_tails", "check_p", "check_q", "impl Normal fn standardize", "impl Normal fn inverse_ccdf", "impl ContinuousCdf for Normal fn cdf", "impl ContinuousCdf for Normal fn ccdf", "impl ContinuousCdf for Normal fn inverse_cdf"]
 "src/dist/students_t.rs" = ["StudentsT", "cumt", "check_p", "check_q", "impl StudentsT fn quantile", "impl StudentsT fn inverse_ccdf", "impl ContinuousCdf for StudentsT fn cdf", "impl ContinuousCdf for StudentsT fn ccdf", "impl ContinuousCdf for StudentsT fn inverse_cdf"]

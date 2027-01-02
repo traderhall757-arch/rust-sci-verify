@@ -46,11 +46,10 @@ pub struct StudentsT {
 pub(crate) fn cumt(t: f64, df: f64) -> (f64, f64) {
     let xx = df / (df + pow2(t));
     let yy = pow2(t) / (df + pow2(t));
-    let (a, oma) = if pow2(t).is_infinite() {
-        // Rust only: xx is then 0 or, for a small df, not worth its digits; the
-        // tail is a power of it, which can be far from 0.
-        let a = beta_tail_near_zero(0.5 * df, 0.5, df.ln() - 2.0 * t.abs().ln());
-        (a, 1.0 - a)
+    let (a, oma) = if xx < f64::MIN_POSITIVE {
+        // Rust only: t^2 overflows, or df is tiny, and xx is 0 or has lost its
+        // digits; the tail is a power of it, which can be far from 0.
+        beta_tail_near_zero(0.5 * df, 0.5, df.ln() - 2.0 * t.abs().ln())
     } else {
         cumbet(xx, yy, 0.5 * df, 0.5)
     };

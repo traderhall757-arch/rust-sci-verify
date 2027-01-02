@@ -1,10 +1,10 @@
 //! Tails and quantiles of the Β distribution.
 
-use super::gamma::{normal_deviate, NORMAL};
+use super::gamma::{gamma_quantile_and_ln, gamma_tail, normal_deviate, NORMAL};
 use super::terms::{
     beta_terms, excess, exp_deficit, exp_times, laplace, log_deficit, two_sum, Pair, LARGE, SMALL,
 };
-use crate::special::beta_inc;
+use crate::special::{beta_inc, psi};
 
 /// *a* − (*a* + *b*) *x*, from the smaller one of *x* and *y*: how far *x* lies
 /// below the mean.
@@ -41,10 +41,11 @@ fn lower_ratio(a: f64, b: f64, x: f64, y: f64, below: f64) -> f64 {
 }
 
 /// Whether CDFLIB's `beta_inc` keeps its digits: it loses them for large parameters
-/// and tiny results. So does the integral where its integrand has two scales, as
-/// it can for a parameter below 1.
+/// and tiny results, but for those of a tiny parameter. So does the integral where its
+/// integrand has two scales, as it can for a parameter below 1.
 fn cdflib_has_digits(a: f64, b: f64, tail: f64) -> bool {
-    (a.max(b) < LARGE || a.min(b) < 1.0) && tail > SMALL
+    let least = a.min(b);
+    (a.max(b) < LARGE || least < 1.0) && tail > SMALL.min(1e-3 * least)
 }
 
 /// The lower tail as CDFLIB has it, where that keeps its digits.
@@ -76,7 +77,8 @@ fn lower_tail(a: f64, b: f64, x: f64, y: f64) -> (Pair, f64) {
 /// CDFLIB has them: the same, but where it loses digits.
 pub(crate) fn beta_tails(a: f64, b: f64, x: f64, y: f64, known: Pair) -> Pair {
     let (cum, ccum) = known;
-    let inside = x > 0.0 && y > 0.0 && (a + b).is_finite();
+    // Above 1e300 the sums below overflow, and CDFLIB's 0 and 1 are right.
+    let inside = x > 0.0 && y > 0.0 && a.max(b) < 1e300;
     if !inside || cdflib_has_digits(a, b, cum.min(ccum)) {
         return known;
     }
@@ -107,11 +109,18 @@ pub(crate) fn beta_excess(a: f64, b: f64, x: f64, y: f64, target: f64) -> f64 {
 /// `None` at the ends and next to 0. There the logarithms in the densities
 /// do not cancel.
 pub(crate) fn beta_density(a: f64, b: f64, x: f64, y: f64) -> Option<(Pair, f64)> {
-    (x >= 1e-290 && y > 0.0).then(|| (beta_terms(a, b, x, y), 1.0 / x / y))
+    let (least, most) = (a.min(b), a.max(b));
+    let inside = least.min(x).min(most * x) >= 1e-290 && most < 1e290 && y > 0.0;
+    inside.then(|| (beta_terms(a, b, x, y), 1.0 / x / y))
 }
 
 /// ln(*a* Β(*a*, *b*)).
 fn ln_a_beta(a: f64, b: f64) -> f64 {
+    if a < 1e-8 {
+        // ln(1 + a / b) + ln(Gamma(1 + a) Gamma(1 + b) / Gamma(1 + a + b)), to the first
+        // order in a; psi(1) is Euler's constant with a minus sign.
+        return (a / b).ln_1p() + a * (psi(1.0) - psi(1.0 + b));
+    }
     // From the terms at the mean, which are of its size.
     let c = a + b;
     let (x, y) = (a / c, b / c);
@@ -120,9 +129,15 @@ fn ln_a_beta(a: f64, b: f64) -> f64 {
 }
 
 /// *I*ₓ(*a*, *b*) = *xᵃ* / (*a* Β(*a*, *b*)) for an *x* so small that *b* *x* is
-/// negligible, given ln *x*.
-pub(crate) fn beta_tail_near_zero(a: f64, b: f64, ln_x: f64) -> f64 {
-    (a * ln_x - ln_a_beta(a, b)).exp()
+/// negligible, given ln *x*, and its complement.
+pub(crate) fn beta_tail_near_zero(a: f64, b: f64, ln_x: f64) -> Pair {
+    if b > HUGE {
+        // b x can be of any size, and b times the variable is a Γ variable.
+        let z = (b.ln() + ln_x).exp();
+        return (gamma_tail(a, z, false), gamma_tail(a, z, true));
+    }
+    let ln = a * ln_x - ln_a_beta(a, b);
+    (ln.exp(), -ln.exp_m1())
 }
 
 /// A quantile *x* with *y* = 1 − *x* and ln(*x* / *y*), which has digits where *x*
@@ -135,8 +150,20 @@ pub(crate) struct Quantile {
 }
 
 impl Quantile {
-    /// The point with this ln(*x* / *y*).
+    /// The point whose odds are a Γ quantile of this shape over *large*, which makes
+    /// them so small that *y* is 1.
+    fn of_gamma(shape: f64, large: f64, p: f64, q: f64) -> Self {
+        let (z, ln_z) = gamma_quantile_and_ln(shape, p, q);
+        Quantile {
+            x: z / large,
+            y: 1.0,
+            log_odds: ln_z - large.ln(),
+        }
+    }
+
+    /// The point with this ln(*x* / *y*), or the last one where both are numbers.
     fn at(log_odds: f64) -> Self {
+        let log_odds = log_odds.clamp(-700.0, 700.0);
         Quantile {
             x: 1.0 / (1.0 + (-log_odds).exp()),
             y: 1.0 / (1.0 + log_odds.exp()),
@@ -156,6 +183,10 @@ impl Quantile {
     /// The point whose ln(*x* / *y*) is larger by *step*. *x* and *y* keep their
     /// relative accuracy, however small they are.
     fn moved(self, step: f64) -> Self {
+        if step.abs() > 600.0 {
+            // From one end to the other: the factor below can be 0.
+            return Self::at(self.log_odds + step);
+        }
         let x = self.x * step.min(0.0).exp();
         let y = self.y * (-step.max(0.0)).exp();
         Quantile {
@@ -169,6 +200,8 @@ impl Quantile {
     pub(crate) fn odds(self, factor: f64, power: f64) -> f64 {
         if self.x.min(self.y) >= 1e-290 {
             (factor * (self.x / self.y)).powf(power)
+        } else if self.log_odds.is_infinite() {
+            self.log_odds.exp()
         } else {
             (power * (self.log_odds + factor.ln())).exp()
         }
@@ -176,7 +209,7 @@ impl Quantile {
 }
 
 /// A parameter next to which every one below [`NORMAL`] is negligible.
-const HUGE: f64 = 1e100;
+const HUGE: f64 = 1e40;
 
 /// The point with *I*ₓ(*a*, *b*) = *p*, for 0 < *p* < 1 and *q* = 1 − *p*, of which
 /// the smaller one is taken as exact.
@@ -191,11 +224,25 @@ pub(crate) fn beta_quantile(a: f64, b: f64, p: f64, q: f64) -> Quantile {
         return mean.moved(normal_deviate(p, q) * (1.0 / a + 1.0 / b).sqrt());
     }
     if a.max(b) > HUGE {
-        // The odds are those of a Γ variable of the smaller shape, divided by the
-        // larger parameter.
-        let scale = (a.max(b) / HUGE).ln();
-        let point = beta_quantile(a.min(HUGE), b.min(HUGE), p, q);
-        return point.moved(if a > b { scale } else { -scale });
+        // The odds of the side with the smaller parameter are a Γ variable of that
+        // shape, divided by the larger one.
+        return if a < b {
+            Quantile::of_gamma(a, b, p, q)
+        } else {
+            Quantile::of_gamma(b, a, q, p).mirrored()
+        };
+    }
+    // Both p and q in logarithms, from the smaller one.
+    let (ln_p, ln_q) = if p <= q {
+        (p.ln(), (-p).ln_1p())
+    } else {
+        ((-q).ln_1p(), q.ln())
+    };
+    if let Some(point) = near_zero(a, b, ln_p) {
+        return point;
+    }
+    if let Some(point) = near_zero(b, a, ln_q) {
+        return point.mirrored();
     }
     if p <= q {
         lower_quantile(a, b, p)
@@ -204,42 +251,32 @@ pub(crate) fn beta_quantile(a: f64, b: f64, p: f64, q: f64) -> Quantile {
     }
 }
 
+/// [`beta_quantile`] where it is so small that only the first power of its series
+/// counts: for *b* up to [`HUGE`], *b* *x* is negligible.
+fn near_zero(a: f64, b: f64, ln_p: f64) -> Option<Quantile> {
+    // The quantile of x^a / (a B(a, b)).
+    let ln_x = (ln_p + ln_a_beta(a, b)) / a;
+    (ln_x < -700.0).then(|| Quantile {
+        x: ln_x.exp(),
+        y: 1.0,
+        log_odds: ln_x,
+    })
+}
+
 /// [`beta_quantile`] for *p* ≤ 1/2: Newton's method for ln *I*ₓ(*a*, *b*) as a
 /// function of *s* = ln(*x* / *y*). It is concave, because the density of *s* is
 /// log-concave, so that after one step the iterates approach the root from
 /// below, from every start, and no bracket is needed.
 fn lower_quantile(a: f64, b: f64, p: f64) -> Quantile {
-    // The quantile of x^a / (a B(a, b)), below the root for b > 1 and above it for
-    // b < 1.
-    let power = (p.ln() + ln_a_beta(a, b)) / a;
-    if power < -700.0 && power + b.max(1.0).ln() < -40.0 {
-        return Quantile {
-            x: power.exp(),
-            y: 1.0,
-            log_odds: power,
-        };
-    }
-    // The normal approximation, with the bound exp(-z^2 / 2) / 2 for its tail.
-    let deviation = (1.0 / a + 1.0 / b).sqrt() * (-2.0 * (2.0 * p).ln()).max(0.0).sqrt();
-    let normal = (a / b).ln() - deviation;
-    let start = if power >= 0.0 {
-        normal
-    } else {
-        let power = power - (-power.exp_m1()).ln();
-        if b >= 1.0 {
-            normal.max(power)
-        } else {
-            normal.min(power)
-        }
-    };
-    let mut point = Quantile::at(start);
+    // From the mean.
+    let mut point = Quantile::at((a / b).ln());
     for _ in 0..200 {
         let (terms, ratio) = lower_tail(a, b, point.x, point.y);
         let step = -excess(terms, ratio, p) * ratio;
         point = point.moved(step);
         // The next step would be of the order of the square of this one, in
-        // units of the width of the distribution.
-        if step.abs() <= 1e-9 * ratio.min(1.0) {
+        // units of the width of the distribution; and no step can be finer than a double.
+        if step.abs() <= (1e-9 * ratio.min(1.0)).max(1e-15) {
             break;
         }
     }

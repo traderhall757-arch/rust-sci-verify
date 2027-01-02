@@ -1,6 +1,6 @@
 //! The FisherSnedecor distribution, with the items that the patch changes.
 
-use crate::tails::beta_quantile;
+use crate::tails::{beta_quantile, beta_tail_near_zero};
 use crate::traits::ContinuousCdf;
 
 use super::beta::tails;
@@ -52,6 +52,16 @@ fn f_tails(f: f64, dfn: f64, dfd: f64) -> (f64, f64) {
         return (0.0, 1.0);
     }
     let (xx, yy) = arguments(f, dfn, dfd);
+    // Rust only: where one of the two underflows, as it does where dfn f
+    // overflows, its tail is a power of it, which can be far from 0.
+    let ln_odds = || dfn.ln() - dfd.ln() + f.ln();
+    if xx < f64::MIN_POSITIVE && f.is_finite() {
+        let (ccum, cum) = beta_tail_near_zero(0.5 * dfd, 0.5 * dfn, -ln_odds());
+        return (cum, ccum);
+    }
+    if yy < f64::MIN_POSITIVE {
+        return beta_tail_near_zero(0.5 * dfn, 0.5 * dfd, ln_odds());
+    }
     let (ccum, cum) = tails(xx, yy, 0.5 * dfd, 0.5 * dfn);
     (cum, ccum)
 }
@@ -142,19 +152,11 @@ impl ContinuousCdf for FisherSnedecor {
     /// Where CDFLIB's [`beta_inc`] loses digits, for degrees of freedom ≥ 2000
     /// and results below 10⁻²⁰⁰, the result comes from an integral that does not.
     ///
-    /// The result is exactly 1, and [`ccdf`] exactly 0, where
-    /// *dfd* + *dfn*·*f* overflows, even if the upper tail is not
-    /// negligible, and the searches are then meaningless too:
-    /// with *dfn* = 10³⁰⁰ and *dfd* = 1, ccdf(10⁹) is 0 instead of
-    /// 2.52·10⁻⁵.
-    /// Where *dfd*/(*dfn*·*f*) is subnormal, the result can be wrong, as for
-    /// [`beta_inc`] at a subnormal argument: with *dfn* = 0.5 and
-    /// *dfd* = 10⁻¹⁰, cdf([`f64::MAX`]) is 3.6·10⁻¹⁰, below
-    /// cdf(10³⁰⁰) = 3.6·10⁻⁸.
+    /// Where *dfd* + *dfn*·*f* overflows, or *dfd*/(*dfn*·*f*) or its inverse
+    /// underflows, the tails come from the first term of their series. The
+    /// searches do not have that, and are then meaningless.
     ///
     /// [`SearchError`]: crate::SearchError
-    /// [`ccdf`]: ContinuousCdf::ccdf
-    /// [`f64::MAX`]: f64::MAX
     /// [`beta_inc`]: crate::special::beta_inc
     #[inline]
     fn cdf(&self, f: f64) -> f64 {
@@ -173,8 +175,7 @@ impl ContinuousCdf for FisherSnedecor {
 
     /// CDFLIB's `cdff` with `which = 1`.
     ///
-    /// The result can be NaN for huge parameters, and it is 0 where
-    /// *dfd* + *dfn*·*f* overflows, as described for [`cdf`].
+    /// The result can be NaN for huge parameters, as described for [`cdf`].
     ///
     /// [`cdf`]: ContinuousCdf::cdf
     #[inline]

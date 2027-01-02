@@ -27,8 +27,8 @@
 //! errors: 1.4e-13 for the quantiles, 3.7e-13 for the tails of F and 1.1e-13 for the other tails, 1.2e-13 for the
 //! densities.
 //!
-//! Limits: the lower tail of [`Gamma`] is 0 where rate times x underflows, and the upper one of [`FisherSnedecor`]
-//! where dfd + dfn x overflows. The inverse of `Binomial`'s lower tail is the release's.
+//! Limits: the lower tail of [`Gamma`] is 0 where rate times x underflows, and a quantile can be NaN for a shape that
+//! is a subnormal number (below 2.2e-308). The inverse of `Binomial`'s lower tail is the release's.
 
 // The copied code stays as it is upstream: it compares with exact values.
 #![allow(clippy::float_cmp, clippy::manual_range_contains)]

@@ -1,4 +1,4 @@
-From 15c56f181910e296aed0b38e0995674a359e94ca Mon Sep 17 00:00:00 2001
+From 7fea93122f9d83e9b0c537b860669149faff303c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 2 Jan 2027 04:55:11 +0000
 Subject: [PATCH] Compute the quantiles to full precision, and keep the digits
@@ -15,41 +15,41 @@ After: these quantiles have about 13 digits, and so have the tails and densities
 - New module `tails`: the terms of the densities in the saddle-point form of Loader (2000), in two doubles; the
   tails by an integral without cancellation (double exponential rule, Takahasi and Mori 1974) where gamma_inc and
   beta_inc lose digits: parameters from 1000 on and results below 1e-200.
-- The gamma and beta quantiles are Newton's method on the logarithm of the smaller tail, which is concave, from a
-  bound of the root. F, t, chi-squared and the normal distribution next to its median follow from these. The binomial
+- The gamma and beta quantiles are Newton's method on the logarithm of the smaller tail, which is concave, so
+  that no bracket is needed. F, t, chi-squared and the normal distribution next to its median follow from these. The binomial
   quantile bisects for the whole count and finds the real one between two counts by false position.
 - dzror compares the signs of two values instead of the sign of their product.
-- Student's t tails are right where t^2 overflows, and the normal tails below the smallest normal double.
+- Student's t tails are right where t^2 overflows, the F ones where dfd + dfn f does, and the normal tails below the smallest normal double.
 
 The tests that compare quantiles with the F90 program allow its search's tolerances now. Rows where its search loses the
 bracket are only checked for an answer.
 ---
- CHANGELOG.md                   |  22 +++
- README.md                      |  26 +++-
- src/dist/beta.rs               |  97 +++++--------
- src/dist/binomial.rs           | 100 ++++++++-----
- src/dist/chi_squared.rs        |  87 ++++--------
- src/dist/fisher_snedecor.rs    |  83 +++++------
- src/dist/gamma.rs              |  92 +++++-------
- src/dist/normal.rs             |  44 ++++--
- src/dist/students_t.rs         |  66 +++++----
- src/error.rs                   |  18 +--
+ CHANGELOG.md                   |  23 +++
+ README.md                      |  26 ++-
+ src/dist/beta.rs               |  97 ++++------
+ src/dist/binomial.rs           | 100 ++++++----
+ src/dist/chi_squared.rs        |  87 +++------
+ src/dist/fisher_snedecor.rs    | 108 ++++++-----
+ src/dist/gamma.rs              |  92 ++++-----
+ src/dist/normal.rs             |  44 ++++-
+ src/dist/students_t.rs         |  65 +++----
+ src/error.rs                   |  18 +-
  src/lib.rs                     |   1 +
  src/search/dzror.rs            |  12 +-
- src/search/mod.rs              |   8 ++
- src/tails/beta.rs              | 247 +++++++++++++++++++++++++++++++++
- src/tails/count.rs             |  49 +++++++
- src/tails/gamma.rs             | 133 ++++++++++++++++++
- src/tails/mod.rs               | 191 +++++++++++++++++++++++++
- src/tails/terms.rs             | 191 +++++++++++++++++++++++++
- src/traits.rs                  |  18 +--
+ src/search/mod.rs              |   8 +
+ src/tails/beta.rs              | 284 +++++++++++++++++++++++++++
+ src/tails/count.rs             |  49 +++++
+ src/tails/gamma.rs             | 165 ++++++++++++++++
+ src/tails/mod.rs               | 339 +++++++++++++++++++++++++++++++++
+ src/tails/terms.rs             | 197 +++++++++++++++++++
+ src/traits.rs                  |  18 +-
  tests/blocker_boundaries.rs    |   6 +-
- tests/common/mod.rs            |   9 ++
- tests/dispatcher_calls.rs      |  55 +++++---
- tests/dispatchers.rs           |  16 +--
+ tests/common/mod.rs            |   9 +
+ tests/dispatcher_calls.rs      |  55 ++++--
+ tests/dispatchers.rs           |  16 +-
  tests/normal_distribution.rs   |   6 +-
- tests/search_failure_bounds.rs |  61 ++++----
- 25 files changed, 1246 insertions(+), 392 deletions(-)
+ tests/search_failure_bounds.rs |  61 +++---
+ 25 files changed, 1482 insertions(+), 404 deletions(-)
  create mode 100644 src/tails/beta.rs
  create mode 100644 src/tails/count.rs
  create mode 100644 src/tails/gamma.rs
@@ -57,10 +57,10 @@ bracket are only checked for an answer.
  create mode 100644 src/tails/terms.rs
 
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 8b6b478..0616941 100644
+index 8b6b478..2c45867 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -1,5 +1,27 @@
+@@ -1,5 +1,28 @@
  # Change Log
  
 +## [Unreleased]
@@ -77,7 +77,8 @@ index 8b6b478..0616941 100644
 +
 +- The tails of these distributions keep their digits for parameters from 1000
 +  on and below 10⁻²⁰⁰, and no longer panic for huge Γ shapes. Student's *t*
-+  tails are right where *t*² overflows.
++  tails are right where *t*² overflows, and the *F* ones where *dfd* + *dfn*·*f*
++  does.
 +
 +- The densities of the Γ, χ² and Β distributions and the binomial mass keep
 +  their digits for large parameters.
@@ -668,14 +669,14 @@ index f39e760..797f97c 100644
          // subnormal or 0, so that df/2 loses digits or underflows, ln Γ(k)
          // is computed as -ln k = ln 2 - ln df, with an absolute error below
 diff --git a/src/dist/fisher_snedecor.rs b/src/dist/fisher_snedecor.rs
-index 295eec6..ad1ac81 100644
+index 295eec6..decc39c 100644
 --- a/src/dist/fisher_snedecor.rs
 +++ b/src/dist/fisher_snedecor.rs
 @@ -2,9 +2,12 @@ use crate::error::SearchError;
  use crate::search::dstinv;
  use crate::special::beta_inc;
  use crate::special::{beta_log, psi};
-+use crate::tails::beta_quantile;
++use crate::tails::{beta_quantile, beta_tail_near_zero};
  use crate::traits::{Continuous, ContinuousCdf, Entropy, Mean, Variance};
  use thiserror::Error;
  
@@ -684,7 +685,7 @@ index 295eec6..ad1ac81 100644
  // Parameters of cdff (cdflib.f90:4132-4148).
  const ATOL: f64 = 1.0e-10;
  const INF: f64 = 1.0e300;
-@@ -113,6 +116,26 @@ pub(crate) fn cumf(f: f64, dfn: f64, dfd: f64) -> (f64, f64) {
+@@ -113,6 +116,36 @@ pub(crate) fn cumf(f: f64, dfn: f64, dfd: f64) -> (f64, f64) {
      if f <= 0.0 {
          return (0.0, 1.0);
      }
@@ -702,6 +703,16 @@ index 295eec6..ad1ac81 100644
 +        return (0.0, 1.0);
 +    }
 +    let (xx, yy) = arguments(f, dfn, dfd);
++    // Rust only: where one of the two underflows, as it does where dfn f
++    // overflows, its tail is a power of it, which can be far from 0.
++    let ln_odds = || dfn.ln() - dfd.ln() + f.ln();
++    if xx < f64::MIN_POSITIVE && f.is_finite() {
++        let (ccum, cum) = beta_tail_near_zero(0.5 * dfd, 0.5 * dfn, -ln_odds());
++        return (cum, ccum);
++    }
++    if yy < f64::MIN_POSITIVE {
++        return beta_tail_near_zero(0.5 * dfn, 0.5 * dfd, ln_odds());
++    }
 +    let (ccum, cum) = tails(xx, yy, 0.5 * dfd, 0.5 * dfn);
 +    (cum, ccum)
 +}
@@ -711,7 +722,7 @@ index 295eec6..ad1ac81 100644
      let prod = dfn * f;
      // XX is such that the incomplete beta with parameters DFD/2 and DFN/2
      // evaluated at XX is 1 - CUM or CCUM. YY is 1 - XX. Calculate the
-@@ -126,11 +149,7 @@ pub(crate) fn cumf(f: f64, dfn: f64, dfd: f64) -> (f64, f64) {
+@@ -126,11 +159,7 @@ pub(crate) fn cumf(f: f64, dfn: f64, dfd: f64) -> (f64, f64) {
      } else {
          yy = 1.0 - xx;
      }
@@ -724,7 +735,7 @@ index 295eec6..ad1ac81 100644
  }
  
  // Check the arguments. The F90 test of which (cdflib.f90:4154-4174,
-@@ -337,35 +356,18 @@ impl FisherSnedecor {
+@@ -337,35 +366,18 @@ impl FisherSnedecor {
          Ok(d.x())
      }
  
@@ -768,7 +779,7 @@ index 295eec6..ad1ac81 100644
      ///
      /// [ccdf]: crate::traits::ContinuousCdf::ccdf
      #[inline]
-@@ -378,8 +380,7 @@ impl FisherSnedecor {
+@@ -378,8 +390,7 @@ impl FisherSnedecor {
          if q == 0.0 {
              return Ok(f64::INFINITY);
          }
@@ -778,7 +789,7 @@ index 295eec6..ad1ac81 100644
      }
  }
  
-@@ -389,12 +390,15 @@ impl ContinuousCdf for FisherSnedecor {
+@@ -389,22 +400,17 @@ impl ContinuousCdf for FisherSnedecor {
      /// CDFLIB's `cdff` with `which = 1`.
      ///
      /// The result can be NaN when *dfn* or *dfd* is above about
@@ -790,14 +801,26 @@ index 295eec6..ad1ac81 100644
 +    /// Where CDFLIB's [`beta_inc`] loses digits, for degrees of freedom ≥ 2000
 +    /// and results below 10⁻²⁰⁰, the result comes from an integral that does not.
      ///
-     /// The result is exactly 1, and [`ccdf`] exactly 0, where
-     /// *dfd* + *dfn*·*f* overflows, even if the upper tail is not
+-    /// The result is exactly 1, and [`ccdf`] exactly 0, where
+-    /// *dfd* + *dfn*·*f* overflows, even if the upper tail is not
 -    /// negligible, and the inverses and searches are then meaningless too:
-+    /// negligible, and the searches are then meaningless too:
-     /// with *dfn* = 10³⁰⁰ and *dfd* = 1, ccdf(10⁹) is 0 instead of
-     /// 2.52·10⁻⁵.
-     /// Where *dfd*/(*dfn*·*f*) is subnormal, the result can be wrong, as for
-@@ -418,7 +422,7 @@ impl ContinuousCdf for FisherSnedecor {
+-    /// with *dfn* = 10³⁰⁰ and *dfd* = 1, ccdf(10⁹) is 0 instead of
+-    /// 2.52·10⁻⁵.
+-    /// Where *dfd*/(*dfn*·*f*) is subnormal, the result can be wrong, as for
+-    /// [`beta_inc`] at a subnormal argument: with *dfn* = 0.5 and
+-    /// *dfd* = 10⁻¹⁰, cdf([`f64::MAX`]) is 3.6·10⁻¹⁰, below
+-    /// cdf(10³⁰⁰) = 3.6·10⁻⁸.
++    /// Where *dfd* + *dfn*·*f* overflows, or *dfd*/(*dfn*·*f*) or its inverse
++    /// underflows, the tails come from the first term of their series. The
++    /// searches do not have that, and are then meaningless.
+     ///
+     /// [`SearchError`]: crate::SearchError
+-    /// [`ccdf`]: ContinuousCdf::ccdf
+-    /// [`f64::MAX`]: f64::MAX
+     /// [`beta_inc`]: crate::special::beta_inc
+     #[inline]
+     fn cdf(&self, f: f64) -> f64 {
+@@ -418,13 +424,12 @@ impl ContinuousCdf for FisherSnedecor {
          // returns (0, 1) there.
          // Calculate P and Q.
          // cdflib.f90:4271
@@ -806,7 +829,14 @@ index 295eec6..ad1ac81 100644
      }
  
      /// CDFLIB's `cdff` with `which = 1`.
-@@ -437,10 +441,12 @@ impl ContinuousCdf for FisherSnedecor {
+     ///
+-    /// The result can be NaN for huge parameters, and it is 0 where
+-    /// *dfd* + *dfn*·*f* overflows, as described for [`cdf`].
++    /// The result can be NaN for huge parameters, as described for [`cdf`].
+     ///
+     /// [`cdf`]: ContinuousCdf::cdf
+     #[inline]
+@@ -437,10 +442,12 @@ impl ContinuousCdf for FisherSnedecor {
          // returns (0, 1) there.
          // Calculate P and Q.
          // cdflib.f90:4271
@@ -820,7 +850,7 @@ index 295eec6..ad1ac81 100644
      #[inline]
      fn inverse_cdf(&self, p: f64) -> Result<f64, FisherSnedecorError> {
          check_p(p)?;
-@@ -451,8 +457,7 @@ impl ContinuousCdf for FisherSnedecor {
+@@ -451,8 +458,7 @@ impl ContinuousCdf for FisherSnedecor {
          if p == 1.0 {
              return Ok(f64::INFINITY);
          }
@@ -1107,7 +1137,7 @@ index 3d856cd..10a07c1 100644
          Ok(x)
      }
 diff --git a/src/dist/students_t.rs b/src/dist/students_t.rs
-index 192de27..9dfaae4 100644
+index 192de27..308fbc2 100644
 --- a/src/dist/students_t.rs
 +++ b/src/dist/students_t.rs
 @@ -1,6 +1,7 @@
@@ -1142,23 +1172,22 @@ index 192de27..9dfaae4 100644
      #[error(transparent)]
      Search(#[from] SearchError),
  }
-@@ -92,7 +88,14 @@ pub enum StudentsTError {
+@@ -92,7 +88,13 @@ pub enum StudentsTError {
  pub(crate) fn cumt(t: f64, df: f64) -> (f64, f64) {
      let xx = df / (df + pow2(t));
      let yy = pow2(t) / (df + pow2(t));
 -    let (a, oma) = cumbet(xx, yy, 0.5 * df, 0.5);
-+    let (a, oma) = if pow2(t).is_infinite() {
-+        // Rust only: xx is then 0 or, for a small df, not worth its digits; the
-+        // tail is a power of it, which can be far from 0.
-+        let a = beta_tail_near_zero(0.5 * df, 0.5, df.ln() - 2.0 * t.abs().ln());
-+        (a, 1.0 - a)
++    let (a, oma) = if xx < f64::MIN_POSITIVE {
++        // Rust only: t^2 overflows, or df is tiny, and xx is 0 or has lost its
++        // digits; the tail is a power of it, which can be far from 0.
++        beta_tail_near_zero(0.5 * df, 0.5, df.ln() - 2.0 * t.abs().ln())
 +    } else {
 +        cumbet(xx, yy, 0.5 * df, 0.5)
 +    };
      if t <= 0.0 {
          let cum = 0.5 * a;
          let ccum = oma + cum;
-@@ -221,37 +224,30 @@ impl StudentsT {
+@@ -221,37 +223,30 @@ impl StudentsT {
          Ok(d.x())
      }
  
@@ -1212,7 +1241,7 @@ index 192de27..9dfaae4 100644
      #[inline]
      pub fn inverse_ccdf(&self, q: f64) -> Result<f64, StudentsTError> {
          check_q(q)?;
-@@ -262,8 +258,7 @@ impl StudentsT {
+@@ -262,8 +257,7 @@ impl StudentsT {
          if q == 1.0 {
              return Ok(f64::NEG_INFINITY);
          }
@@ -1222,7 +1251,7 @@ index 192de27..9dfaae4 100644
      }
  }
  
-@@ -297,6 +292,8 @@ impl ContinuousCdf for StudentsT {
+@@ -297,6 +291,8 @@ impl ContinuousCdf for StudentsT {
      }
  
      /// CDFLIB's `cdft` with `which = 2`, with *q* = 1 − *p*.
@@ -1231,7 +1260,7 @@ index 192de27..9dfaae4 100644
      #[inline]
      fn inverse_cdf(&self, p: f64) -> Result<f64, StudentsTError> {
          check_p(p)?;
-@@ -307,8 +304,7 @@ impl ContinuousCdf for StudentsT {
+@@ -307,8 +303,7 @@ impl ContinuousCdf for StudentsT {
          if p == 1.0 {
              return Ok(f64::INFINITY);
          }
@@ -1344,17 +1373,17 @@ index 9188461..393ff64 100644
                          assert_eq!(status, 1, "{head}: {line}");
 diff --git a/src/tails/beta.rs b/src/tails/beta.rs
 new file mode 100644
-index 0000000..3b29c13
+index 0000000..a1a2ba7
 --- /dev/null
 +++ b/src/tails/beta.rs
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,284 @@
 +//! Tails and quantiles of the Β distribution.
 +
-+use super::gamma::{normal_deviate, NORMAL};
++use super::gamma::{gamma_quantile_and_ln, gamma_tail, normal_deviate, NORMAL};
 +use super::terms::{
 +    beta_terms, excess, exp_deficit, exp_times, laplace, log_deficit, two_sum, Pair, LARGE, SMALL,
 +};
-+use crate::special::beta_inc;
++use crate::special::{beta_inc, psi};
 +
 +/// *a* − (*a* + *b*) *x*, from the smaller one of *x* and *y*: how far *x* lies
 +/// below the mean.
@@ -1391,10 +1420,11 @@ index 0000000..3b29c13
 +}
 +
 +/// Whether CDFLIB's `beta_inc` keeps its digits: it loses them for large parameters
-+/// and tiny results. So does the integral where its integrand has two scales, as
-+/// it can for a parameter below 1.
++/// and tiny results, but for those of a tiny parameter. So does the integral where its
++/// integrand has two scales, as it can for a parameter below 1.
 +fn cdflib_has_digits(a: f64, b: f64, tail: f64) -> bool {
-+    (a.max(b) < LARGE || a.min(b) < 1.0) && tail > SMALL
++    let least = a.min(b);
++    (a.max(b) < LARGE || least < 1.0) && tail > SMALL.min(1e-3 * least)
 +}
 +
 +/// The lower tail as CDFLIB has it, where that keeps its digits.
@@ -1426,7 +1456,8 @@ index 0000000..3b29c13
 +/// CDFLIB has them: the same, but where it loses digits.
 +pub(crate) fn beta_tails(a: f64, b: f64, x: f64, y: f64, known: Pair) -> Pair {
 +    let (cum, ccum) = known;
-+    let inside = x > 0.0 && y > 0.0 && (a + b).is_finite();
++    // Above 1e300 the sums below overflow, and CDFLIB's 0 and 1 are right.
++    let inside = x > 0.0 && y > 0.0 && a.max(b) < 1e300;
 +    if !inside || cdflib_has_digits(a, b, cum.min(ccum)) {
 +        return known;
 +    }
@@ -1457,11 +1488,18 @@ index 0000000..3b29c13
 +/// `None` at the ends and next to 0. There the logarithms in the densities
 +/// do not cancel.
 +pub(crate) fn beta_density(a: f64, b: f64, x: f64, y: f64) -> Option<(Pair, f64)> {
-+    (x >= 1e-290 && y > 0.0).then(|| (beta_terms(a, b, x, y), 1.0 / x / y))
++    let (least, most) = (a.min(b), a.max(b));
++    let inside = least.min(x).min(most * x) >= 1e-290 && most < 1e290 && y > 0.0;
++    inside.then(|| (beta_terms(a, b, x, y), 1.0 / x / y))
 +}
 +
 +/// ln(*a* Β(*a*, *b*)).
 +fn ln_a_beta(a: f64, b: f64) -> f64 {
++    if a < 1e-8 {
++        // ln(1 + a / b) + ln(Gamma(1 + a) Gamma(1 + b) / Gamma(1 + a + b)), to the first
++        // order in a; psi(1) is Euler's constant with a minus sign.
++        return (a / b).ln_1p() + a * (psi(1.0) - psi(1.0 + b));
++    }
 +    // From the terms at the mean, which are of its size.
 +    let c = a + b;
 +    let (x, y) = (a / c, b / c);
@@ -1470,9 +1508,15 @@ index 0000000..3b29c13
 +}
 +
 +/// *I*ₓ(*a*, *b*) = *xᵃ* / (*a* Β(*a*, *b*)) for an *x* so small that *b* *x* is
-+/// negligible, given ln *x*.
-+pub(crate) fn beta_tail_near_zero(a: f64, b: f64, ln_x: f64) -> f64 {
-+    (a * ln_x - ln_a_beta(a, b)).exp()
++/// negligible, given ln *x*, and its complement.
++pub(crate) fn beta_tail_near_zero(a: f64, b: f64, ln_x: f64) -> Pair {
++    if b > HUGE {
++        // b x can be of any size, and b times the variable is a Γ variable.
++        let z = (b.ln() + ln_x).exp();
++        return (gamma_tail(a, z, false), gamma_tail(a, z, true));
++    }
++    let ln = a * ln_x - ln_a_beta(a, b);
++    (ln.exp(), -ln.exp_m1())
 +}
 +
 +/// A quantile *x* with *y* = 1 − *x* and ln(*x* / *y*), which has digits where *x*
@@ -1485,8 +1529,20 @@ index 0000000..3b29c13
 +}
 +
 +impl Quantile {
-+    /// The point with this ln(*x* / *y*).
++    /// The point whose odds are a Γ quantile of this shape over *large*, which makes
++    /// them so small that *y* is 1.
++    fn of_gamma(shape: f64, large: f64, p: f64, q: f64) -> Self {
++        let (z, ln_z) = gamma_quantile_and_ln(shape, p, q);
++        Quantile {
++            x: z / large,
++            y: 1.0,
++            log_odds: ln_z - large.ln(),
++        }
++    }
++
++    /// The point with this ln(*x* / *y*), or the last one where both are numbers.
 +    fn at(log_odds: f64) -> Self {
++        let log_odds = log_odds.clamp(-700.0, 700.0);
 +        Quantile {
 +            x: 1.0 / (1.0 + (-log_odds).exp()),
 +            y: 1.0 / (1.0 + log_odds.exp()),
@@ -1506,6 +1562,10 @@ index 0000000..3b29c13
 +    /// The point whose ln(*x* / *y*) is larger by *step*. *x* and *y* keep their
 +    /// relative accuracy, however small they are.
 +    fn moved(self, step: f64) -> Self {
++        if step.abs() > 600.0 {
++            // From one end to the other: the factor below can be 0.
++            return Self::at(self.log_odds + step);
++        }
 +        let x = self.x * step.min(0.0).exp();
 +        let y = self.y * (-step.max(0.0)).exp();
 +        Quantile {
@@ -1519,6 +1579,8 @@ index 0000000..3b29c13
 +    pub(crate) fn odds(self, factor: f64, power: f64) -> f64 {
 +        if self.x.min(self.y) >= 1e-290 {
 +            (factor * (self.x / self.y)).powf(power)
++        } else if self.log_odds.is_infinite() {
++            self.log_odds.exp()
 +        } else {
 +            (power * (self.log_odds + factor.ln())).exp()
 +        }
@@ -1526,7 +1588,7 @@ index 0000000..3b29c13
 +}
 +
 +/// A parameter next to which every one below [`NORMAL`] is negligible.
-+const HUGE: f64 = 1e100;
++const HUGE: f64 = 1e40;
 +
 +/// The point with *I*ₓ(*a*, *b*) = *p*, for 0 < *p* < 1 and *q* = 1 − *p*, of which
 +/// the smaller one is taken as exact.
@@ -1541,11 +1603,25 @@ index 0000000..3b29c13
 +        return mean.moved(normal_deviate(p, q) * (1.0 / a + 1.0 / b).sqrt());
 +    }
 +    if a.max(b) > HUGE {
-+        // The odds are those of a Γ variable of the smaller shape, divided by the
-+        // larger parameter.
-+        let scale = (a.max(b) / HUGE).ln();
-+        let point = beta_quantile(a.min(HUGE), b.min(HUGE), p, q);
-+        return point.moved(if a > b { scale } else { -scale });
++        // The odds of the side with the smaller parameter are a Γ variable of that
++        // shape, divided by the larger one.
++        return if a < b {
++            Quantile::of_gamma(a, b, p, q)
++        } else {
++            Quantile::of_gamma(b, a, q, p).mirrored()
++        };
++    }
++    // Both p and q in logarithms, from the smaller one.
++    let (ln_p, ln_q) = if p <= q {
++        (p.ln(), (-p).ln_1p())
++    } else {
++        ((-q).ln_1p(), q.ln())
++    };
++    if let Some(point) = near_zero(a, b, ln_p) {
++        return point;
++    }
++    if let Some(point) = near_zero(b, a, ln_q) {
++        return point.mirrored();
 +    }
 +    if p <= q {
 +        lower_quantile(a, b, p)
@@ -1554,42 +1630,32 @@ index 0000000..3b29c13
 +    }
 +}
 +
++/// [`beta_quantile`] where it is so small that only the first power of its series
++/// counts: for *b* up to [`HUGE`], *b* *x* is negligible.
++fn near_zero(a: f64, b: f64, ln_p: f64) -> Option<Quantile> {
++    // The quantile of x^a / (a B(a, b)).
++    let ln_x = (ln_p + ln_a_beta(a, b)) / a;
++    (ln_x < -700.0).then(|| Quantile {
++        x: ln_x.exp(),
++        y: 1.0,
++        log_odds: ln_x,
++    })
++}
++
 +/// [`beta_quantile`] for *p* ≤ 1/2: Newton's method for ln *I*ₓ(*a*, *b*) as a
 +/// function of *s* = ln(*x* / *y*). It is concave, because the density of *s* is
 +/// log-concave, so that after one step the iterates approach the root from
 +/// below, from every start, and no bracket is needed.
 +fn lower_quantile(a: f64, b: f64, p: f64) -> Quantile {
-+    // The quantile of x^a / (a B(a, b)), below the root for b > 1 and above it for
-+    // b < 1.
-+    let power = (p.ln() + ln_a_beta(a, b)) / a;
-+    if power < -700.0 && power + b.max(1.0).ln() < -40.0 {
-+        return Quantile {
-+            x: power.exp(),
-+            y: 1.0,
-+            log_odds: power,
-+        };
-+    }
-+    // The normal approximation, with the bound exp(-z^2 / 2) / 2 for its tail.
-+    let deviation = (1.0 / a + 1.0 / b).sqrt() * (-2.0 * (2.0 * p).ln()).max(0.0).sqrt();
-+    let normal = (a / b).ln() - deviation;
-+    let start = if power >= 0.0 {
-+        normal
-+    } else {
-+        let power = power - (-power.exp_m1()).ln();
-+        if b >= 1.0 {
-+            normal.max(power)
-+        } else {
-+            normal.min(power)
-+        }
-+    };
-+    let mut point = Quantile::at(start);
++    // From the mean.
++    let mut point = Quantile::at((a / b).ln());
 +    for _ in 0..200 {
 +        let (terms, ratio) = lower_tail(a, b, point.x, point.y);
 +        let step = -excess(terms, ratio, p) * ratio;
 +        point = point.moved(step);
 +        // The next step would be of the order of the square of this one, in
-+        // units of the width of the distribution.
-+        if step.abs() <= 1e-9 * ratio.min(1.0) {
++        // units of the width of the distribution; and no step can be finer than a double.
++        if step.abs() <= (1e-9 * ratio.min(1.0)).max(1e-15) {
 +            break;
 +        }
 +    }
@@ -1652,13 +1718,14 @@ index 0000000..d5766d7
 +}
 diff --git a/src/tails/gamma.rs b/src/tails/gamma.rs
 new file mode 100644
-index 0000000..ef0ad42
+index 0000000..802b786
 --- /dev/null
 +++ b/src/tails/gamma.rs
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,165 @@
 +//! Tails and quantiles of the Γ distribution with rate 1.
 +
 +use super::terms::{excess, exp_deficit, exp_times, gamma_terms, laplace, Pair, LARGE, SMALL};
++use crate::special::internal::gamma_ln1;
 +use crate::special::try_gamma_inc;
 +
 +/// *P*(*a*, *z*) over the terms *zᵃ* e⁻*ᶻ* / Γ(*a*) for *z* ≤ *a*.
@@ -1681,14 +1748,18 @@ index 0000000..ef0ad42
 +}
 +
 +/// The tail as CDFLIB has it, where that keeps its digits: it loses them for
-+/// large shapes and tiny results.
++/// large shapes and tiny results, but for those of a tiny shape.
 +fn cdflib_tail(a: f64, z: f64, upper: bool) -> Option<f64> {
-+    // It gives 0 and 1 where the product of a and z is 0.
-+    if a >= LARGE || a * z == 0.0 {
++    if a >= LARGE {
 +        return None;
 +    }
++    if a * z == 0.0 {
++        // CDFLIB gives 0 and 1 there. P(a, z) = z^a / Gamma(a + 1) for a small z.
++        let ln_p = a * z.ln() - gamma_ln1(a);
++        return Some(if upper { -ln_p.exp_m1() } else { ln_p.exp() });
++    }
 +    let (p, q) = try_gamma_inc(a, z).ok()?;
-+    Some(if upper { q } else { p }).filter(|&value| value > SMALL)
++    Some(if upper { q } else { p }).filter(|&value| value > SMALL.min(1e-3 * a))
 +}
 +
 +/// The lower or the upper tail at *z* > 0: ln of the terms, and the tail over
@@ -1703,7 +1774,7 @@ index 0000000..ef0ad42
 +    let ratio = match (upper, z <= a) {
 +        (true, false) => upper_ratio(a, z),
 +        (false, true) => lower_ratio(a, z),
-+        // The other tail is the smaller one or not much larger.
++        // The other tail is not much larger next to a quantile.
 +        (true, true) => all() - lower_ratio(a, z),
 +        (false, false) => all() - upper_ratio(a, z),
 +    };
@@ -1715,9 +1786,24 @@ index 0000000..ef0ad42
 +    if z <= 0.0 || z == f64::INFINITY {
 +        return if (z <= 0.0) == upper { 1.0 } else { 0.0 };
 +    }
++    if a > 1e300 {
++        // a + z can overflow. The distribution is narrower than the spacing of doubles, so
++        // that the tail is the same for a smaller shape.
++        return gamma_tail(a * f64::EPSILON, z * f64::EPSILON, upper);
++    }
 +    cdflib_tail(a, z, upper).unwrap_or_else(|| {
-+        let (terms, ratio) = tail(a, z, upper);
-+        exp_times(terms, ratio).min(1.0)
++        // The smaller tail, or nearly.
++        let terms = gamma_terms(a, (z, 0.0));
++        let (tail, of_upper) = if z <= a {
++            (exp_times(terms, lower_ratio(a, z)), false)
++        } else {
++            (exp_times(terms, upper_ratio(a, z)), true)
++        };
++        if upper == of_upper {
++            tail
++        } else {
++            1.0 - tail
++        }
 +    })
 +}
 +
@@ -1726,7 +1812,7 @@ index 0000000..ef0ad42
 +/// of the range of a double. There the logarithms in the densities do not
 +/// cancel.
 +pub(crate) fn gamma_density(a: f64, z: Pair, x: f64) -> Option<(Pair, f64)> {
-+    let inside = |v: f64| (1e-290..1e290).contains(&v);
++    let inside = |v: f64| (1e-290..1e300).contains(&v);
 +    (inside(a) && inside(z.0) && inside(x)).then(|| (gamma_terms(a, z), 1.0 / x))
 +}
 +
@@ -1756,8 +1842,15 @@ index 0000000..ef0ad42
 +/// the starts are bounds of the root, so that the iterates approach it from
 +/// one side and no bracket is needed.
 +pub(crate) fn gamma_quantile(a: f64, p: f64, q: f64) -> f64 {
++    gamma_quantile_and_ln(a, p, q).0
++}
++
++/// [`gamma_quantile`] and its logarithm, which has digits where the quantile
++/// underflows.
++pub(crate) fn gamma_quantile_and_ln(a: f64, p: f64, q: f64) -> (f64, f64) {
 +    if a >= NORMAL {
-+        return a + normal_deviate(p, q) * a.sqrt();
++        let z = a + normal_deviate(p, q) * a.sqrt();
++        return (z, z.ln());
 +    }
 +    let upper = q < p;
 +    let target = p.min(q);
@@ -1765,15 +1858,20 @@ index 0000000..ef0ad42
 +    // P(Z > a + sqrt(2 a l) + l) and P(Z < a - sqrt(2 a l)) are at most e^-l
 +    // (B. Laurent and P. Massart, Ann. Statist. 28 (2000), 1302-1338).
 +    let deviation = (-2.0 * a * ln_target).sqrt();
++    // P(a, z) <= z^a / Gamma(a + 1), nearly equal for a small z.
++    let ln_p = if upper { (-q).ln_1p() } else { ln_target };
++    let power = if a < 1.0 {
++        (ln_p + gamma_ln1(a)) / a
++    } else {
++        let (terms, _) = gamma_terms(a, (a, 0.0));
++        a.ln() - 1.0 + (ln_p + a.ln() - terms) / a
++    };
++    if power < -700.0 {
++        return (power.exp(), power);
++    }
 +    let ln_z = if upper {
 +        (a + deviation - ln_target).ln()
 +    } else {
-+        // P(a, z) <= z^a / Gamma(a + 1), nearly equal for a small z.
-+        let (terms, _) = gamma_terms(a, (a, 0.0));
-+        let power = a.ln() - 1.0 + (ln_target + a.ln() - terms) / a;
-+        if power < -700.0 && power + 40.0 < a.ln() {
-+            return power.exp();
-+        }
 +        power.max((a - deviation).max(0.0).ln())
 +    };
 +    let mut z = ln_z.exp();
@@ -1782,19 +1880,19 @@ index 0000000..ef0ad42
 +        let step = excess(terms, ratio, target) * if upper { ratio } else { -ratio };
 +        z *= step.exp();
 +        // The next step would be of the order of the square of this one, in
-+        // units of the width of the distribution.
-+        if step.abs() <= 1e-9 * ratio.min(1.0) {
++        // units of the width of the distribution; and no step can be finer than a double.
++        if step.abs() <= (1e-9 * ratio.min(1.0)).max(1e-15) {
 +            break;
 +        }
 +    }
-+    z
++    (z, z.ln())
 +}
 diff --git a/src/tails/mod.rs b/src/tails/mod.rs
 new file mode 100644
-index 0000000..11c9deb
+index 0000000..659cd0b
 --- /dev/null
 +++ b/src/tails/mod.rs
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,339 @@
 +//! Tails and quantiles that keep their digits where CDFLIB's lose them.
 +//!
 +//! CDFLIB inverts the distributions by a root search that stops within
@@ -1814,7 +1912,9 @@ index 0000000..11c9deb
 +
 +#[cfg(test)]
 +mod tests {
++    use super::count::count_quantile;
 +    use super::normal_deviate;
++    use super::terms::{beta_terms, deviance, excess, exp_times, gamma_terms, product};
 +    use crate::traits::{Continuous, ContinuousCdf, Discrete, DiscreteCdf};
 +    use crate::{Beta, Binomial, ChiSquared, FisherSnedecor, Gamma, Normal, StudentsT};
 +
@@ -1985,13 +2085,159 @@ index 0000000..11c9deb
 +        assert_digits(Beta::new(m, m).pdf(0.5), 2.0 * m * mass);
 +        assert_digits(Beta::new(m, m).ln_pdf(0.5), (2.0 * m * mass).ln());
 +    }
++
++    #[test]
++    fn small_shapes() {
++        // The answers are powers of the probability, and can leave the range of a double.
++        let t = StudentsT::new(0.002).inverse_cdf(0.2).unwrap();
++        assert!((t / -2.0885554491409302e197 - 1.0).abs() < 1e-12, "{t:e}");
++        assert_eq!(Gamma::new(1e-5, 1.0).inverse_cdf(0.99).unwrap(), 0.0);
++        assert_eq!(Gamma::new(2e-28, 1.0).inverse_ccdf(1e-9).unwrap(), 0.0);
++        assert_eq!(Beta::new(1e-3, 5.0).inverse_cdf(0.4).unwrap(), 0.0);
++        let d = FisherSnedecor::new(5.0, 1e-3);
++        assert_eq!(d.inverse_cdf(0.9).unwrap(), f64::INFINITY);
++        let d = FisherSnedecor::new(1e-310, 5.0);
++        assert_eq!(d.inverse_cdf(0.9).unwrap(), 0.0);
++        // From an end of the range to the other one.
++        let d = FisherSnedecor::new(0.007629534600803789, 1.0599163055382338e-05);
++        let f = d.inverse_cdf(0.004027086638661963).unwrap();
++        assert!((f / 1.1486915226272938e214 - 1.0).abs() < 1e-9, "{f:e}");
++        // Both tails of a tiny shape have digits.
++        assert_digits(Gamma::new(1e-35, 1.0).ccdf(1e-290), 6.671724613033717e-33);
++        let d = Beta::new(1.3911842917743524e-227, 0.10269238876815148);
++        assert_digits(d.ccdf(1.0288097388347423e-238), 7.756789481475528e-225);
++        // A shape whose inverse is infinite: z^a e^-z / Gamma(a) = a e^-z.
++        let (terms, _) = gamma_terms(1e-310, (1.0, 0.0));
++        assert_digits(terms, 1e-310_f64.ln() - 1.0);
++        // Densities next to the ends of the doubles.
++        assert_digits(Gamma::new(0.5, 1e30).pdf(1e-310), 5.641895835477571e169);
++        assert_digits(ChiSquared::new(1e290).pdf(1e290), 2.8209479177387815e-146);
++        assert_digits(Gamma::new(1e-310, 1.0).pdf(1e-100), 1e-310 / 1e-100);
++        assert_digits(ChiSquared::new(1e-318).pdf(1e-150), 0.5 * 1e-318 / 1e-150);
++        assert_eq!(Beta::new(1e293, 37.0).pdf(1e-100), 0.0);
++        let ln = ChiSquared::new(1e-318).ln_pdf(1e-300);
++        assert_digits(ln, f64::ln(0.5 * 1e-318) - f64::ln(1e-300));
++        assert_digits(Beta::new(1e-100, 1e-275).pdf(1e-239), 1e-275 / 1e-239);
++    }
++
++    #[test]
++    fn shapes_at_the_end_of_the_range() {
++        // Twice the sum of the shapes overflows, and x is above the mean.
++        let d = Beta::new(9.56896637362622e306, 1.2504964340182442e308);
++        assert_eq!(d.cdf(0.07108204719681903), 1.0);
++        assert_eq!(d.ccdf(0.07108204719681903), 0.0);
++        let d = Gamma::new(1.4267687408626836e308, 1.0);
++        assert_eq!(d.cdf(1.4267696757232924e308), 1.0);
++        assert_eq!(d.ccdf(1.4267696757232924e308), 0.0);
++        assert_eq!(d.cdf(1.426767e308), 0.0);
++    }
++
++    #[test]
++    fn f_tails_where_a_share_underflows() {
++        let d = FisherSnedecor::new(1e300, 1.0);
++        assert_digits(d.ccdf(1e9), 2.523132521599638e-5);
++        let d = FisherSnedecor::new(0.5, 1e-10);
++        assert_digits(d.cdf(f64::MAX), 3.678828204885366e-8);
++        assert_digits(
++            FisherSnedecor::new(1e-120, 3.0).ccdf(1e-200),
++            3.686560682039413e-118,
++        );
++    }
++
++    /// Asserts a relative error of at most 1e-12 for a sum of two doubles.
++    #[track_caller]
++    fn assert_sum(got: (f64, f64), expected: f64) {
++        let sum = got.0 + got.1;
++        assert!(
++            (sum / expected - 1.0).abs() < 1e-12,
++            "{sum:e}, not {expected:e}"
++        );
++    }
++
++    #[test]
++    fn deviances_use_both_parts_of_their_arguments() {
++        for (x, m, expected) in [
++            (1000.0, (1001.0, 1.25e-09), 0.0004996669177155845),
++            (1000.0, (998.5, -8e-10), 0.0011261262683474535),
++            (3.0, (120.0, 1.2000000000000002e-07), 105.9333617546582),
++            (700.0, (7.0, 7.000000000000001e-09), 2530.619129498664),
++        ] {
++            assert_sum(deviance(x, m, (m.0 - x, m.1)), expected);
++        }
++        // Together the two doubles have more than 30 digits for a small distance.
++        for (x, m, expected) in [
++            (
++                1000000000001.25,
++                (1000010000000.625, 6e-05),
++                (49.99966041976683, 2.8682831635882576e-15),
++            ),
++            (
++                1000000000001.25,
++                (999990000000.125, -5.5e-05),
++                (50.00034458643399, 2.5071243912870936e-15),
++            ),
++        ] {
++            let got = deviance(x, m, (m.0 - x, m.1));
++            let error = (got.0 - expected.0) + (got.1 - expected.1);
++            assert!(error.abs() < 1e-18, "{got:?}, not {expected:?}");
++        }
++        assert_eq!(product((3.0, 1e-20), 7.0), (21.0, 7e-20));
++        for (a, b, x, expected) in [
++            (
++                6123.0432114166215,
++                4007.153204200312,
++                0.4468486166476047,
++                (-502.97160622138364, -4.7510599188770466e-15),
++            ),
++            (
++                8032.169950916234,
++                3154.199596349091,
++                0.5708348949452479,
++                (-514.8339403738959, 5.200214999712758e-15),
++            ),
++        ] {
++            let got = beta_terms(a, b, x, 1.0 - x);
++            let error = (got.0 - expected.0) + (got.1 - expected.1);
++            assert!(error.abs() < 3e-14, "{error:e}");
++        }
++        // A rate that is no double times x.
++        let d = Gamma::new(1.2379400392853803e27, 0.1);
++        assert_digits(d.pdf(1.2379400392854506e28), 1.528530137442884e-16);
++    }
++
++    #[test]
++    fn exponentials_and_logarithms_at_the_ends() {
++        assert_eq!(exp_times((f64::NEG_INFINITY, f64::NAN), 1.0), 0.0);
++        assert_digits(exp_times((-1000.0, 0.0), 1e290), 5.075958897549457e-145);
++        let ln = excess((-700.0, 1e-3), 2.0, 1e-310);
++        assert!((ln - (-700.0 + 1e-3 + 2f64.ln() - 1e-310f64.ln())).abs() < 1e-12);
++    }
++
++    #[test]
++    fn counts_between_two_whole_numbers() {
++        assert_eq!(count_quantile(5.0, |s| s), Some(0.0));
++        assert_eq!(count_quantile(5.0, |s| s + 1.0), None);
++        for root in [0.25, 1.0, 1.5, 3.0, 2.999, 4.5, 5.0] {
++            for power in [1, 3, 9] {
++                let s = count_quantile(5.0, |s| (s / root).powi(power) - 1.0).unwrap();
++                assert!((s - root).abs() < 1e-13, "{root} {power}: {s}");
++                assert_eq!(s.ceil(), root.ceil(), "{root} {power}: {s}");
++            }
++        }
++        // An end without a finite excess.
++        let s = count_quantile(5.0, |s| if s >= 5.0 { f64::INFINITY } else { s - 4.25 });
++        assert!((s.unwrap() - 4.25).abs() < 1e-14);
++        // The excess is below 0 at 3, but by less than a digit of 3: the count is 4.
++        let s = count_quantile(5.0, |s| if s <= 3.0 { -1e-30 } else { s - 3.0 + 1e-9 });
++        assert!(s.unwrap() > 3.0 && s.unwrap() < 4.0);
++    }
 +}
 diff --git a/src/tails/terms.rs b/src/tails/terms.rs
 new file mode 100644
-index 0000000..0059d6a
+index 0000000..cd2f70c
 --- /dev/null
 +++ b/src/tails/terms.rs
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,197 @@
 +//! Logarithms of the terms *zᵃ* e⁻*ᶻ* / Γ(*a*) and *xᵃ* *yᵇ* / Β(*a*, *b*),
 +//! carried in two doubles.
 +//!
@@ -2031,7 +2277,7 @@ index 0000000..0059d6a
 +/// The deviance *D*(*x*, *m*) = *x* ln(*x* / *m*) + *m* − *x*, given *m* and
 +/// *d* = *m* − *x* as pairs: the series in *v* = *d* / (*m* + *x*) (DLMF
 +/// 4.6.4) where *v* is small, the formula itself where nothing cancels.
-+fn deviance(x: f64, m: Pair, d: Pair) -> Pair {
++pub(crate) fn deviance(x: f64, m: Pair, d: Pair) -> Pair {
 +    let (s, s_rest) = two_sum(m.0, x);
 +    let s_rest = s_rest + m.1;
 +    let v = d.0 / s;
@@ -2046,11 +2292,14 @@ index 0000000..0059d6a
 +            term *= v * v;
 +            sum += term / f64::from(2 * k + 1);
 +        }
++        // The first term of the derivative of the sum by v, which is enough: for large
++        // x the terms matter only where v is small.
++        let sum_rest = 2.0 * x * v * v * v_rest;
 +        let (hi, lo) = two_sum(dv, -sum);
-+        return (hi, lo + dv_rest);
++        return (hi, lo + dv_rest - sum_rest);
 +    }
 +    let ratio = x / m.0;
-+    let (ln, rest) = if ratio.is_finite() {
++    let (ln, rest) = if (1e-290..1e290).contains(&ratio) {
 +        let rest = ((-ratio).mul_add(m.0, x) - ratio * m.1) / x;
 +        (ratio.ln(), rest)
 +    } else {
@@ -2085,9 +2334,9 @@ index 0000000..0059d6a
 +/// ln(*zᵃ* e⁻*ᶻ* / Γ(*a*)) for *a*, *z* > 0.
 +pub(crate) fn gamma_terms(a: f64, z: Pair) -> Pair {
 +    let (d, rest) = two_sum(z.0, -a);
-+    let (hi, lo) = deviance(a, z, (d, rest + z.1));
++    let (hi, lo) = deviance(a, z, two_sum(d, rest + z.1));
 +    let (sum, rest) = two_sum(ln_scale(a), -hi);
-+    (sum, rest - lo)
++    two_sum(sum, rest - lo)
 +}
 +
 +/// ln(*xᵃ* *yᵇ* / Β(*a*, *b*)) for *a*, *b* > 0 and 0 < *x* < 1,
@@ -2108,12 +2357,15 @@ index 0000000..0059d6a
 +    let scale = ln_scale(a) + ln_scale(b) - ln_scale(c.0);
 +    let (sum, rest) = two_sum(scale, -first.0);
 +    let (sum, more) = two_sum(sum, -second.0);
-+    (sum, rest + more - first.1 - second.1)
++    two_sum(sum, rest + more - first.1 - second.1)
 +}
 +
 +/// *factor* exp(*ln*), also where the exponential alone would underflow.
 +pub(crate) fn exp_times(ln: Pair, factor: f64) -> f64 {
 +    let root = (0.5 * ln.0).exp();
++    if root == 0.0 {
++        return 0.0;
++    }
 +    root * (factor * (1.0 + ln.1)) * root
 +}
 +

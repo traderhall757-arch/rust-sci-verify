@@ -41,7 +41,7 @@ Output:
 
 ## Fix
 
-Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. The chi-squared quantile is twice that of a gamma variable of half the degrees of freedom: Newton's method on the logarithm of the smaller tail as a function of ln z, which is concave, from a bound of the root, so that every step stays on one side (starting bounds of B. Laurent and P. Massart, Ann. Statist. 28 (2000) 1302-1338), and the normal quantile above 1e20 degrees of freedom (`src/tails/gamma.rs`). All points of `chi2_isf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 3.6e-14).
+Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. The chi-squared quantile is twice that of a gamma variable of half the degrees of freedom: Newton's method on the logarithm of the smaller tail as a function of ln z, which is concave, so that from the first step on every one stays on the same side of the root (starting bounds of B. Laurent and P. Massart, Ann. Statist. 28 (2000) 1302-1338), and the normal quantile above 1e20 degrees of freedom (`src/tails/gamma.rs`). All points of `chi2_isf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 3.6e-14).
 
 Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route, judged with the dataset's tolerance): seeds 13401, 13413 and 13414: the fix is wrong at no point. Speed in finding [086](086-cdflib-fisher-snedecor-inverse-ccdf.md).
 

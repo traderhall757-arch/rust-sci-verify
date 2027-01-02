@@ -1,6 +1,7 @@
 //! Tails and quantiles of the Γ distribution with rate 1.
 
 use super::terms::{excess, exp_deficit, exp_times, gamma_terms, laplace, Pair, LARGE, SMALL};
+use crate::special::internal::gamma_ln1;
 use crate::special::try_gamma_inc;
 
 /// *P*(*a*, *z*) over the terms *zᵃ* e⁻*ᶻ* / Γ(*a*) for *z* ≤ *a*.
@@ -23,14 +24,18 @@ fn upper_ratio(a: f64, z: f64) -> f64 {
 }
 
 /// The tail as CDFLIB has it, where that keeps its digits: it loses them for
-/// large shapes and tiny results.
+/// large shapes and tiny results, but for those of a tiny shape.
 fn cdflib_tail(a: f64, z: f64, upper: bool) -> Option<f64> {
-    // It gives 0 and 1 where the product of a and z is 0.
-    if a >= LARGE || a * z == 0.0 {
+    if a >= LARGE {
         return None;
     }
+    if a * z == 0.0 {
+        // CDFLIB gives 0 and 1 there. P(a, z) = z^a / Gamma(a + 1) for a small z.
+        let ln_p = a * z.ln() - gamma_ln1(a);
+        return Some(if upper { -ln_p.exp_m1() } else { ln_p.exp() });
+    }
     let (p, q) = try_gamma_inc(a, z).ok()?;
-    Some(if upper { q } else { p }).filter(|&value| value > SMALL)
+    Some(if upper { q } else { p }).filter(|&value| value > SMALL.min(1e-3 * a))
 }
 
 /// The lower or the upper tail at *z* > 0: ln of the terms, and the tail over
@@ -45,7 +50,7 @@ fn tail(a: f64, z: f64, upper: bool) -> (Pair, f64) {
     let ratio = match (upper, z <= a) {
         (true, false) => upper_ratio(a, z),
         (false, true) => lower_ratio(a, z),
-        // The other tail is the smaller one or not much larger.
+        // The other tail is not much larger next to a quantile.
         (true, true) => all() - lower_ratio(a, z),
         (false, false) => all() - upper_ratio(a, z),
     };
@@ -57,9 +62,24 @@ pub(crate) fn gamma_tail(a: f64, z: f64, upper: bool) -> f64 {
     if z <= 0.0 || z == f64::INFINITY {
         return if (z <= 0.0) == upper { 1.0 } else { 0.0 };
     }
+    if a > 1e300 {
+        // a + z can overflow. The distribution is narrower than the spacing of doubles, so
+        // that the tail is the same for a smaller shape.
+        return gamma_tail(a * f64::EPSILON, z * f64::EPSILON, upper);
+    }
     cdflib_tail(a, z, upper).unwrap_or_else(|| {
-        let (terms, ratio) = tail(a, z, upper);
-        exp_times(terms, ratio).min(1.0)
+        // The smaller tail, or nearly.
+        let terms = gamma_terms(a, (z, 0.0));
+        let (tail, of_upper) = if z <= a {
+            (exp_times(terms, lower_ratio(a, z)), false)
+        } else {
+            (exp_times(terms, upper_ratio(a, z)), true)
+        };
+        if upper == of_upper {
+            tail
+        } else {
+            1.0 - tail
+        }
     })
 }
 
@@ -68,7 +88,7 @@ pub(crate) fn gamma_tail(a: f64, z: f64, upper: bool) -> f64 {
 /// of the range of a double. There the logarithms in the densities do not
 /// cancel.
 pub(crate) fn gamma_density(a: f64, z: Pair, x: f64) -> Option<(Pair, f64)> {
-    let inside = |v: f64| (1e-290..1e290).contains(&v);
+    let inside = |v: f64| (1e-290..1e300).contains(&v);
     (inside(a) && inside(z.0) && inside(x)).then(|| (gamma_terms(a, z), 1.0 / x))
 }
 
@@ -98,8 +118,15 @@ pub(crate) fn normal_deviate(p: f64, q: f64) -> f64 {
 /// the starts are bounds of the root, so that the iterates approach it from
 /// one side and no bracket is needed.
 pub(crate) fn gamma_quantile(a: f64, p: f64, q: f64) -> f64 {
+    gamma_quantile_and_ln(a, p, q).0
+}
+
+/// [`gamma_quantile`] and its logarithm, which has digits where the quantile
+/// underflows.
+pub(crate) fn gamma_quantile_and_ln(a: f64, p: f64, q: f64) -> (f64, f64) {
     if a >= NORMAL {
-        return a + normal_deviate(p, q) * a.sqrt();
+        let z = a + normal_deviate(p, q) * a.sqrt();
+        return (z, z.ln());
     }
     let upper = q < p;
     let target = p.min(q);
@@ -107,15 +134,20 @@ pub(crate) fn gamma_quantile(a: f64, p: f64, q: f64) -> f64 {
     // P(Z > a + sqrt(2 a l) + l) and P(Z < a - sqrt(2 a l)) are at most e^-l
     // (B. Laurent and P. Massart, Ann. Statist. 28 (2000), 1302-1338).
     let deviation = (-2.0 * a * ln_target).sqrt();
+    // P(a, z) <= z^a / Gamma(a + 1), nearly equal for a small z.
+    let ln_p = if upper { (-q).ln_1p() } else { ln_target };
+    let power = if a < 1.0 {
+        (ln_p + gamma_ln1(a)) / a
+    } else {
+        let (terms, _) = gamma_terms(a, (a, 0.0));
+        a.ln() - 1.0 + (ln_p + a.ln() - terms) / a
+    };
+    if power < -700.0 {
+        return (power.exp(), power);
+    }
     let ln_z = if upper {
         (a + deviation - ln_target).ln()
     } else {
-        // P(a, z) <= z^a / Gamma(a + 1), nearly equal for a small z.
-        let (terms, _) = gamma_terms(a, (a, 0.0));
-        let power = a.ln() - 1.0 + (ln_target + a.ln() - terms) / a;
-        if power < -700.0 && power + 40.0 < a.ln() {
-            return power.exp();
-        }
         power.max((a - deviation).max(0.0).ln())
     };
     let mut z = ln_z.exp();
@@ -124,10 +156,10 @@ pub(crate) fn gamma_quantile(a: f64, p: f64, q: f64) -> f64 {
         let step = excess(terms, ratio, target) * if upper { ratio } else { -ratio };
         z *= step.exp();
         // The next step would be of the order of the square of this one, in
-        // units of the width of the distribution.
-        if step.abs() <= 1e-9 * ratio.min(1.0) {
+        // units of the width of the distribution; and no step can be finer than a double.
+        if step.abs() <= (1e-9 * ratio.min(1.0)).max(1e-15) {
             break;
         }
     }
-    z
+    (z, z.ln())
 }

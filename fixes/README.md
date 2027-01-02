@@ -374,7 +374,7 @@ still the newest one on crates.io, so no patch belongs to an old release.
   but for answers near 0, noncentral lower tails, and a few beta searches below 1e-200 where `beta_inc` is wrong. This part is in the patch only, not in the fix crate; the tests in the patch cover it.
 - What users notice: quantiles with 13 digits instead of 6 to 10, and answers in place of 0, 1 or an error for small ones and for tiny probabilities; tails and densities with their digits for large parameters. No signature changes, and no error is removed.
   **Speed,** release and patch, in microseconds: quantiles of F 1.7 and 2.6, beta 1.4 and 2.5, chi-squared 0.64 and 1.06, gamma 0.24 and 1.07, t 1.3 and 2.9, binomial 2.5 and 5.6, normal 0.1 and 0.2; densities 2.6 to 5 times as long (at most 0.5); tails the same to 1.15 times. For parameters 10,000 times larger: a gamma tail 0.08 and 3.1, beta 0.23 and 6.7, F 0.25 and 6.6,
-  binomial 0.18 and 5.5; quantiles of gamma 0.15 and 14.6, beta 4.4 and 29, the binomial 4.2 and 131.
+  binomial 0.18 and 5.5; quantiles of gamma 0.15 and 14.6, beta 4.4 and 29, the binomial 5.1 and 160.
 - **Not changed:** `FisherSnedecor::pdf`, `Poisson::pmf` and `NegativeBinomial::pmf`, which lose digits like the densities of finding 214; `Binomial::inverse_cdf`; the tolerances of the searches that stay (`docs/status.md`, part 132).
 
 ## Draft pull request text (puruspe)
@@ -707,8 +707,8 @@ For the owner to post if approved; the commit message in the patch carries the t
 > Compared with mpmath, 0.4.4 is faithful to CDFLIB and has its limits. The quantiles of the beta, chi-squared, F, t and binomial distributions come from a root search that stops within 1e-10 or a relative 1e-8: F(5, 10) at 0.95 has 11 digits, chi-squared(1) at 1e-6 is 0 instead of 1.57e-12. Below about 1e-158 the search loses its bracket, because it compares signs by a
 > product that underflows, and returns a wrong value (1957.5 instead of 1427.8 for a chi-squared quantile at 1e-300) or an error. The gamma quantile fails below 2.2e-298. The logarithms of the densities cancel for large shapes (0.4% off at 1e12), and beta and F tails as large as 1e-262 come out as 0.
 >
-> The fixes, in a new module `tails`: the densities in Loader's saddle-point form; tails for parameters from 1000 on, and below 1e-200, by an integral without cancellation; quantiles by Newton's method on the logarithm of the smaller tail, which is concave, from a bound of the root; the binomial's count by bisection. `dzror` compares signs without a product.
-> On 31,515 reference points 0.4.4 is wrong at 6,246, the patch at none (worst error 3.7e-13). No signature changes. A quantile takes 1.5 to 4.5 times as long (0.2 to 6 microseconds), and tails for parameters from 1000 on up to 7 microseconds instead of 0.25.
+> The fixes, in a new module `tails`: the densities in Loader's saddle-point form; tails for parameters from 1000 on, and below 1e-200, by an integral without cancellation; quantiles by Newton's method on the logarithm of the smaller tail, which is concave; the binomial's count by bisection. `dzror` compares signs without a product.
+> On 31,515 reference points 0.4.4 is wrong at 6,246, the patch at none (worst error 3.7e-13). No signature changes. A quantile takes 1.5 to 5 times as long (0.2 to 6 microseconds), and tails for parameters from 1000 on up to 7 microseconds instead of 0.25.
 >
 > I know that the crate aims to reproduce the Fortran results. The kernels in `special` still do. The quantile tests now allow the tolerance of the search that made the tables. If you would rather keep the Fortran values as the default, I can put the new ones behind separate functions.
 

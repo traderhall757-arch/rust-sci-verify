@@ -44,7 +44,7 @@ Output:
 
 ## Fix
 
-Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. Newton's method on the logarithm of the smaller tail as a function of ln z, which is concave, from a bound of the root, so that every step stays on one side, where z is the odds x / (1 - x); x and 1 - x both come from the odds, so neither loses digits (`src/tails/beta.rs`). Errors at tiny q are gone with the search. All points of `beta_isf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 5.4e-14).
+Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. Newton's method on the logarithm of the smaller tail as a function of ln z, which is concave, so that from the first step on every one stays on the same side of the root, where z is the odds x / (1 - x); x and 1 - x both come from the odds, so neither loses digits (`src/tails/beta.rs`). Errors at tiny q are gone with the search. All points of `beta_isf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 5.4e-14).
 
 Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route, judged with the dataset's tolerance): seeds 13401 and 13415, the release is wrong at 566 of 576 points of one seed; the fix at none. Speed in finding [086](086-cdflib-fisher-snedecor-inverse-ccdf.md).
 

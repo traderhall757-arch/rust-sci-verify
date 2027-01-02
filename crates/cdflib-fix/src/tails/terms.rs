@@ -37,7 +37,7 @@ pub(crate) fn product(a: Pair, b: f64) -> Pair {
 /// The deviance *D*(*x*, *m*) = *x* ln(*x* / *m*) + *m* − *x*, given *m* and
 /// *d* = *m* − *x* as pairs: the series in *v* = *d* / (*m* + *x*) (DLMF
 /// 4.6.4) where *v* is small, the formula itself where nothing cancels.
-fn deviance(x: f64, m: Pair, d: Pair) -> Pair {
+pub(crate) fn deviance(x: f64, m: Pair, d: Pair) -> Pair {
     let (s, s_rest) = two_sum(m.0, x);
     let s_rest = s_rest + m.1;
     let v = d.0 / s;
@@ -52,11 +52,14 @@ fn deviance(x: f64, m: Pair, d: Pair) -> Pair {
             term *= v * v;
             sum += term / f64::from(2 * k + 1);
         }
+        // The first term of the derivative of the sum by v, which is enough: for large
+        // x the terms matter only where v is small.
+        let sum_rest = 2.0 * x * v * v * v_rest;
         let (hi, lo) = two_sum(dv, -sum);
-        return (hi, lo + dv_rest);
+        return (hi, lo + dv_rest - sum_rest);
     }
     let ratio = x / m.0;
-    let (ln, rest) = if ratio.is_finite() {
+    let (ln, rest) = if (1e-290..1e290).contains(&ratio) {
         let rest = ((-ratio).mul_add(m.0, x) - ratio * m.1) / x;
         (ratio.ln(), rest)
     } else {
@@ -91,9 +94,9 @@ fn ln_scale(a: f64) -> f64 {
 /// ln(*zᵃ* e⁻*ᶻ* / Γ(*a*)) for *a*, *z* > 0.
 pub(crate) fn gamma_terms(a: f64, z: Pair) -> Pair {
     let (d, rest) = two_sum(z.0, -a);
-    let (hi, lo) = deviance(a, z, (d, rest + z.1));
+    let (hi, lo) = deviance(a, z, two_sum(d, rest + z.1));
     let (sum, rest) = two_sum(ln_scale(a), -hi);
-    (sum, rest - lo)
+    two_sum(sum, rest - lo)
 }
 
 /// ln(*xᵃ* *yᵇ* / Β(*a*, *b*)) for *a*, *b* > 0 and 0 < *x* < 1,
@@ -114,12 +117,15 @@ pub(crate) fn beta_terms(a: f64, b: f64, x: f64, y: f64) -> Pair {
     let scale = ln_scale(a) + ln_scale(b) - ln_scale(c.0);
     let (sum, rest) = two_sum(scale, -first.0);
     let (sum, more) = two_sum(sum, -second.0);
-    (sum, rest + more - first.1 - second.1)
+    two_sum(sum, rest + more - first.1 - second.1)
 }
 
 /// *factor* exp(*ln*), also where the exponential alone would underflow.
 pub(crate) fn exp_times(ln: Pair, factor: f64) -> f64 {
     let root = (0.5 * ln.0).exp();
+    if root == 0.0 {
+        return 0.0;
+    }
     root * (factor * (1.0 + ln.1)) * root
 }
 
