@@ -1,4 +1,4 @@
-From d94d95581d01894c307e070caa9703ac091b1321 Mon Sep 17 00:00:00 2001
+From 66f14cebf2921ef6a7eaa514edaad3b4a0e179f7 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 2 Jan 2027 08:37:53 +0000
 Subject: [PATCH] Fix the incomplete beta and gamma functions, polygamma and
@@ -61,20 +61,20 @@ number, 2.08e-41 for `f32` and 3.5e-312 for `f64`.
 
 Cost: `inc_beta` takes 0.4 microseconds for ordinary parameters, 3 times as
 long as before, and a tenth of the time for parameters of 1e5. `inv_inc_beta`
-takes two to four times as long below 1000 and half as long at 1e4.
+takes about twice as long below 1000 and half as long at 1e4.
 `inc_gamma` takes 1.1 to 2 times as long, and a seventh at 1e5, `ln_beta`
 takes 0.18 microseconds, 3.5 times as long. The others take a few nanoseconds
 more, `trigamma` less.
 ---
  src/beta.rs               | 382 +++++----------------
  src/gamma.rs              | 264 +++++----------
- src/internal/beta.rs      | 682 +++++++++++++++++++++++++++++++++++++
+ src/internal/beta.rs      | 680 +++++++++++++++++++++++++++++++++++++
  src/internal/gamma.rs     | 686 ++++++++++++++++++++++++++++++++++++++
  src/internal/lambert_w.rs |  75 +++++
  src/internal/mod.rs       |   6 +
  src/lambert_w.rs          |  69 ++--
  src/lib.rs                |   2 +
- 8 files changed, 1679 insertions(+), 487 deletions(-)
+ 8 files changed, 1677 insertions(+), 487 deletions(-)
  create mode 100644 src/internal/beta.rs
  create mode 100644 src/internal/gamma.rs
  create mode 100644 src/internal/lambert_w.rs
@@ -838,10 +838,10 @@ index 16cef63..d7c7713 100644
  }
 diff --git a/src/internal/beta.rs b/src/internal/beta.rs
 new file mode 100644
-index 0000000..e53e83c
+index 0000000..052ccdd
 --- /dev/null
 +++ b/src/internal/beta.rs
-@@ -0,0 +1,682 @@
+@@ -0,0 +1,680 @@
 +use core::f64::consts::PI;
 +
 +use libm::{ceil, copysign, fma};
@@ -902,14 +902,15 @@ index 0000000..e53e83c
 +}
 +
 +/// The two tails for finite `a, b > 0`, `0 <= x <= 1` and `y = 1 - x`, given [`power_scale`] and
-+/// [`power_exponent`]. The larger one is formed as one minus the smaller, so both have full
-+/// relative accuracy.
++/// [`power_exponent`]. The larger one is formed as one minus the smaller, so the smaller one
++/// has full relative accuracy.
 +///
 +/// - For both shapes at least 3000 and `x` close to the mean `a / (a + b)`, by the uniform
 +///   asymptotic expansion in [`large_shapes`]. The continued fraction needs of the order of
 +///   `sqrt(min(a, b))` terms there.
-+/// - For a shape up to 1/2, with `x` near the end where most of its distribution lies, by
-+///   [`tiny_shape`]. The other methods lose digits of the smaller tail there.
++/// - For `b` up to 1/2, with `x` near 1, where most of the distribution lies, by [`tiny_shape`]. The
++///   other methods lose digits of the lower tail there. For a small `a` it is the upper tail that
++///   loses them, which no caller uses.
 +/// - For one shape at least 15 and the other at most 3000, with `x` on the larger one's side of
 +///   1/2, by [`small_shape`]. The continued fraction converges slowly near the mean there and
 +///   rounds badly when the small shape is near 0.
@@ -924,8 +925,6 @@ index 0000000..e53e83c
 +    let power = scale * (-e).exp();
 +    let special = if a >= LARGE && b >= LARGE {
 +        large_shapes(a, b, d, e, power)
-+    } else if a <= 0.5 && x <= 0.5 && b * x <= 1.0 {
-+        Some(tiny_shape(a, b, x))
 +    } else if b <= 0.5 && y <= 0.5 && a * y <= 1.0 {
 +        Some(tiny_shape(b, a, y).mirrored())
 +    } else if b <= LARGE && a >= 15.0 && x >= 0.5 {
@@ -1280,11 +1279,11 @@ index 0000000..e53e83c
 +    c
 +}
 +
-+/// `a + b` and its rounding error (Knuth's two-sum, TAOCP vol. 2, 4.2.2).
++/// `a + b` and its rounding error (Dekker's two-sum, Numer. Math. 18 (1971) 224-242).
 +fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
-+    let s = a + b;
-+    let bv = s - a;
-+    (s, (a - (s - bv)) + (b - bv))
++    let (large, small) = if a >= b { (a, b) } else { (b, a) };
++    let sum = large + small;
++    (sum, small - (sum - large))
 +}
 +
 +/// The point x with I_x(a, b) = p for `a, b > 0` and `0 <= p <= 1`, and NaN elsewhere and for an
@@ -1419,13 +1418,12 @@ index 0000000..e53e83c
 +
 +/// The lower tail over the power `x^a (1 - x)^b / B(a, b)` where the tail is below 1e-290.
 +fn deep_tail(a: f64, b: f64, x: f64, (d, e): (f64, f64), scale: f64) -> f64 {
-+    if a >= LARGE && b >= LARGE {
-+        if let Some(correction) = normal_correction(a, b, d, e) {
-+            // erfc(z) e^(z^2) for `z^2 = e`, which is above 600 (DLMF 7.12.1).
-+            let t = 0.5 / e;
-+            let series = 1.0 - t * (1.0 - 3.0 * t * (1.0 - 5.0 * t));
-+            return 0.5 * series / (PI * e).sqrt() / scale + correction;
-+        }
++    // `None` unless both shapes are above 2400, as `e` is above 600.
++    if let Some(correction) = normal_correction(a, b, d, e) {
++        // erfc(z) e^(z^2) for `z^2 = e` (DLMF 7.12.1)
++        let t = 0.5 / e;
++        let series = 1.0 - t * (1.0 - 3.0 * t * (1.0 - 5.0 * t));
++        return 0.5 * series / (PI * e).sqrt() / scale + correction;
 +    }
 +    1.0 / (a * continued_fraction(a, b, x))
 +}
@@ -1526,7 +1524,7 @@ index 0000000..e53e83c
 +}
 diff --git a/src/internal/gamma.rs b/src/internal/gamma.rs
 new file mode 100644
-index 0000000..14b58fe
+index 0000000..1397ea6
 --- /dev/null
 +++ b/src/internal/gamma.rs
 @@ -0,0 +1,686 @@
@@ -1573,9 +1571,9 @@ index 0000000..14b58fe
 +    }
 +}
 +
-+/// The regularized upper incomplete gamma function Q(a, x) for `0 < a <= 1` and `x > 0`.
++/// The regularized upper incomplete gamma function Q(a, x) for `0 < a <= 1` and `x > a`.
 +pub(super) fn upper_inc_gamma(a: f64, x: f64) -> f64 {
-+    if x >= a + 1.0 {
++    if x >= 1.5 {
 +        gamma_fraction(a, x)
 +    } else if a <= 0.5 {
 +        gamma_upper_small_a(a, x)
@@ -1620,7 +1618,7 @@ index 0000000..14b58fe
 +    value * gamma_power_terms(a, x)
 +}
 +
-+/// Q(a, x) for `0 < a <= 1/2` and `0 < x < a + 1`, where P(a, x) can be close to 1. From the series
++/// Q(a, x) for `0 < a <= 1/2` and `0 < x < 1.5`, where P(a, x) can be close to 1. From the series
 +/// of P (DLMF 8.7.1 with 8.2.1),
 +///
 +/// `Q = 1 - x^a / Gamma(1 + a) - x^a / Gamma(1 + a) a sum_(n >= 1) (-x)^n / (n! (a + n))`,

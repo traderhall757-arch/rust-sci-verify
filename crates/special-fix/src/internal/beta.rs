@@ -58,14 +58,15 @@ impl Tails {
 }
 
 /// The two tails for finite `a, b > 0`, `0 <= x <= 1` and `y = 1 - x`, given [`power_scale`] and
-/// [`power_exponent`]. The larger one is formed as one minus the smaller, so both have full
-/// relative accuracy.
+/// [`power_exponent`]. The larger one is formed as one minus the smaller, so the smaller one
+/// has full relative accuracy.
 ///
 /// - For both shapes at least 3000 and `x` close to the mean `a / (a + b)`, by the uniform
 ///   asymptotic expansion in [`large_shapes`]. The continued fraction needs of the order of
 ///   `sqrt(min(a, b))` terms there.
-/// - For a shape up to 1/2, with `x` near the end where most of its distribution lies, by
-///   [`tiny_shape`]. The other methods lose digits of the smaller tail there.
+/// - For `b` up to 1/2, with `x` near 1, where most of the distribution lies, by [`tiny_shape`]. The
+///   other methods lose digits of the lower tail there. For a small `a` it is the upper tail that
+///   loses them, which no caller uses.
 /// - For one shape at least 15 and the other at most 3000, with `x` on the larger one's side of
 ///   1/2, by [`small_shape`]. The continued fraction converges slowly near the mean there and
 ///   rounds badly when the small shape is near 0.
@@ -80,8 +81,6 @@ fn inc_beta_tails(a: f64, b: f64, x: f64, y: f64, scale: f64, (d, e): (f64, f64)
     let power = scale * (-e).exp();
     let special = if a >= LARGE && b >= LARGE {
         large_shapes(a, b, d, e, power)
-    } else if a <= 0.5 && x <= 0.5 && b * x <= 1.0 {
-        Some(tiny_shape(a, b, x))
     } else if b <= 0.5 && y <= 0.5 && a * y <= 1.0 {
         Some(tiny_shape(b, a, y).mirrored())
     } else if b <= LARGE && a >= 15.0 && x >= 0.5 {
@@ -436,11 +435,11 @@ fn coefficients(r: f64, terms: usize) -> [f64; MAX_COEFFICIENTS] {
     c
 }
 
-/// `a + b` and its rounding error (Knuth's two-sum, TAOCP vol. 2, 4.2.2).
+/// `a + b` and its rounding error (Dekker's two-sum, Numer. Math. 18 (1971) 224-242).
 fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
-    let s = a + b;
-    let bv = s - a;
-    (s, (a - (s - bv)) + (b - bv))
+    let (large, small) = if a >= b { (a, b) } else { (b, a) };
+    let sum = large + small;
+    (sum, small - (sum - large))
 }
 
 /// The point x with I_x(a, b) = p for `a, b > 0` and `0 <= p <= 1`, and NaN elsewhere and for an
@@ -575,13 +574,12 @@ fn lower_quantile(a: f64, b: f64, p: f64) -> (f64, f64) {
 
 /// The lower tail over the power `x^a (1 - x)^b / B(a, b)` where the tail is below 1e-290.
 fn deep_tail(a: f64, b: f64, x: f64, (d, e): (f64, f64), scale: f64) -> f64 {
-    if a >= LARGE && b >= LARGE {
-        if let Some(correction) = normal_correction(a, b, d, e) {
-            // erfc(z) e^(z^2) for `z^2 = e`, which is above 600 (DLMF 7.12.1).
-            let t = 0.5 / e;
-            let series = 1.0 - t * (1.0 - 3.0 * t * (1.0 - 5.0 * t));
-            return 0.5 * series / (PI * e).sqrt() / scale + correction;
-        }
+    // `None` unless both shapes are above 2400, as `e` is above 600.
+    if let Some(correction) = normal_correction(a, b, d, e) {
+        // erfc(z) e^(z^2) for `z^2 = e` (DLMF 7.12.1)
+        let t = 0.5 / e;
+        let series = 1.0 - t * (1.0 - 3.0 * t * (1.0 - 5.0 * t));
+        return 0.5 * series / (PI * e).sqrt() / scale + correction;
     }
     1.0 / (a * continued_fraction(a, b, x))
 }

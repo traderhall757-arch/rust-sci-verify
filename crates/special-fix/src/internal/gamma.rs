@@ -41,9 +41,9 @@ pub(crate) fn inc_gamma(a: f64, x: f64) -> f64 {
     }
 }
 
-/// The regularized upper incomplete gamma function Q(a, x) for `0 < a <= 1` and `x > 0`.
+/// The regularized upper incomplete gamma function Q(a, x) for `0 < a <= 1` and `x > a`.
 pub(super) fn upper_inc_gamma(a: f64, x: f64) -> f64 {
-    if x >= a + 1.0 {
+    if x >= 1.5 {
         gamma_fraction(a, x)
     } else if a <= 0.5 {
         gamma_upper_small_a(a, x)
@@ -88,7 +88,7 @@ fn gamma_fraction(a: f64, x: f64) -> f64 {
     value * gamma_power_terms(a, x)
 }
 
-/// Q(a, x) for `0 < a <= 1/2` and `0 < x < a + 1`, where P(a, x) can be close to 1. From the series
+/// Q(a, x) for `0 < a <= 1/2` and `0 < x < 1.5`, where P(a, x) can be close to 1. From the series
 /// of P (DLMF 8.7.1 with 8.2.1),
 ///
 /// `Q = 1 - x^a / Gamma(1 + a) - x^a / Gamma(1 + a) a sum_(n >= 1) (-x)^n / (n! (a + n))`,

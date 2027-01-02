@@ -271,7 +271,7 @@ exclude_re = [
   # Carter's approximation, from which the iteration for a quantile of the beta distribution starts (matched by line, as
   # the other starts in the function are exact for some arguments).
   # reason: the function is concave, so a start sets the number of steps and not the root, which the tests check.
-  'crates/special-fix/src/internal/beta\.rs:(609|610|611|612|613|614|615|617):\d+: .* in quantile_start$',
+  'crates/special-fix/src/internal/beta\.rs:(607|608|609|610|611|612|613|615):\d+: .* in quantile_start$',
   # statrs-fix (crates/statrs-fix, the statrs patch in fixes/statrs/). Lines
   # are matched where a column alone would also match caught mutants; the
   # lines move only if the patch changes, which check_fixes.py tracks.
