@@ -62,6 +62,14 @@ route is the reflection formula itself: this double is
 pi^2 / sin^2(pi / 8) = 67.3938744 (the other term, psi'(1 - x), is about
 1e-15).
 
+## Fix
+
+Part 133 (2027-01-02), in [the special patch](../fixes/special/0001-Fix-the-incomplete-beta-and-gamma-functions-polygamm.patch), held, not submitted (rule 8), copied in `crates/special-fix`. The reflection formula DLMF 5.15.6 takes the sine of pi times the exact distance to the nearest integer, and its square is infinity at the poles. Above 0 the function is the recurrence up to 8 and the asymptotic series DLMF 5.15.8 as before, with more terms. All 943 points of `trigamma` pass, worst 1.3e-15 ([reports/special-fix-0.1.0.md](../reports/special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13345)`, 3,593 points, mpmath): the release is wrong at 182, the fix at none.
+
+What changes for users: 12 instead of 40 nanoseconds. The release's `f32` version was up to 2,610 ulps off in a scan of ordinary arguments; the fix computes in double precision and is within half an ulp.
+
 ## Confirmation checklist
 
 1. **Reproduced** in a fresh `cargo new` project with `special = "=0.14.2"`

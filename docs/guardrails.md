@@ -103,7 +103,7 @@ are mutants with a real type error, such as a default value for a type that has 
   over 5 s ends the test process with an error, and so does a whole test
   that runs over `RSV_TEST_TIME_LIMIT_SECS`, which the mutation jobs
   set to 12 (ordinary runs set no total limit). `check-scirs2-stats`,
-  `check-anofox-statistics`, `check-cdflib` and `check-puruspe`, the last three with their fix crates, have only the
+  `check-anofox-statistics`, `check-cdflib`, `check-puruspe` and `check-special`, the last four with their fix crates, have only the
   total limit (`src/clock.rs`). An endless or very slow mutant
   then fails instead of timing out.
 

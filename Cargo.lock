@@ -498,6 +498,7 @@ version = "0.1.0"
 dependencies = [
  "harness",
  "special",
+ "special-fix",
 ]
 
 [[package]]
@@ -2593,6 +2594,15 @@ dependencies = [
  "ellip",
  "lambert_w 2.0.5",
  "libm",
+]
+
+[[package]]
+name = "special-fix"
+version = "0.1.0"
+dependencies = [
+ "lambert_w 2.0.5",
+ "libm",
+ "special",
 ]
 
 [[package]]

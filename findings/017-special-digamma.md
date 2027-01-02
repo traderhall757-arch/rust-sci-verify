@@ -79,6 +79,14 @@ Second opinion: SciPy (`scipy.special.digamma`) agrees with mpmath within
 rounds to 1.4616321449683623 (the same double as 1.4616321449683622), tested
 in `reference/tests/test_functions.py`.
 
+## Fix
+
+Part 133 (2027-01-02), in [the special patch](../fixes/special/0001-Fix-the-incomplete-beta-and-gamma-functions-polygamm.patch), held, not submitted (rule 8), copied in `crates/special-fix`. For x <= 0 the reflection formula DLMF 5.5.4 takes one step, with the cotangent of the exact distance to the nearest integer, so nothing recurses and large |x| keeps its digits; the value at a pole is negative infinity. Within 1/4 of the zero a Taylor series around it is used (DLMF 5.15.1), with the zero as the sum of two doubles. The recurrence and the asymptotic series are as before, with more terms. All 949 points of `digamma` pass ([reports/special-fix-0.1.0.md](../reports/special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13345)`, 3,593 points, mpmath): the release is wrong at 413, 84 of them without a result, the fix at none.
+
+What changes for users: 28 instead of 21 nanoseconds. The release's `f32` version has the same faults and was up to 6,260 ulps off in a scan of ordinary arguments; the fix computes in double precision and is within half an ulp.
+
 ## Confirmation checklist
 
 1. **Reproduced** in a fresh `cargo new` project with `special = "=0.14.2"`

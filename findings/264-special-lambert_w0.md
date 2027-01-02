@@ -45,9 +45,17 @@ W-1(-3.6787944117144233e-1) = -1e0
 
 Where SciPy is wrong too, the second opinion is the series at the branch point (`test_real_lambertw_near_branch_point_matches_its_series`).
 
+## Fix
+
+Part 133 (2027-01-02), in [the special patch](../fixes/special/0001-Fix-the-incomplete-beta-and-gamma-functions-polygamm.patch), held, not submitted (rule 8), copied in `crates/special-fix`. The method is that of the puruspe patch for finding [063](063-puruspe-lambert_w0.md): a module in front of the `lambert_w` crate takes the series at the branch point (DLMF 4.13.6) within 1e-3 of -1/e, with -1/e as the sum of two doubles, and the Maclaurin series (DLMF 4.13.5) for |x| up to 0.02, and calls the crate elsewhere. So special's users need no release of the other crate. Both functions are NaN at -0.36787944117144233, which is below -1/e. All 300 points of `lambertw0` and 106 of `lambertwm1` pass, worst 6.6e-16 ([reports/special-fix-0.1.0.md](../reports/special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13345)`, 4,000 points for each function, mpmath): the release is wrong at 2,232 and 1,058, half of the points being next to -1/e, the fix at none.
+
+What changes for users: 10 instead of 8 nanoseconds for `lambert_w0`. The `f32` version, which has the same fault near 0, calls the one for `f64` and takes 11 instead of 4 nanoseconds.
+
 ## Notes
 
 - **Root cause:** finding 063. The `lambert_w` crate works with x + 1/e formed with a rounded 1/e: near 0 that drops the digits of x, and next to -1/e it shifts x by 1.24e-17. Version 2.0.5 gives the same values as 1.2.34, which puruspe uses.
 - Arbiter: mpmath at 50 and at 100 digits rounds to the same double at every point (the generator checks it), and the route is tested against independent ones in `reference/tests/test_functions.py` (the real Lambert W datasets of part 41).
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(11807)`): at 15,300 values of x (the grid, 5,000 each spread evenly from -0.3678 to 5, over 10^-320 to 10^300, and next to -1/e) `special` and `puruspe` return the same bits for both functions, so the scans and ranges of finding 063 hold here.
-- `special::LambertW` has no complex version. No patch is written here; nothing was sent to the crates' authors.
+- `special::LambertW` has no complex version. Nothing was sent to the crates' authors.

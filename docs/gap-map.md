@@ -2899,3 +2899,9 @@ Its third pull request fixed the 8 findings of scirs2-interpolate 0.6.6 in a hel
 - **Effect on the scores:** none, now or with a release. No row is scored by puruspe: it is a further match for `erf`, `erfinv`, `erfc`, `gammainc`, `gammaincc`, `beta`, `iv`, `jv`, `j0`, `j1`, `k0` and `wofz`, which libm, statrs or xsf score. Of these `beta`, `gammainc` and `gammaincc` (9.0, 6.0 and 3.0) are open because of statrs, and puruspe with both patches is right on their datasets.
 - **With releases of all patched crates** the total stays 240.1: the statrs patch closes those three rows.
 - **What to use** until then: xsf for the Bessel functions, `wofz` and Lambert W, and libm for `erf`.
+
+## Part 133: the special crate
+
+- **Fixed in the held patch:** every wrong point of special on the 12 datasets of its incomplete beta and gamma functions, `ln_beta`, `digamma`, `trigamma` and Lambert W (`docs/status.md`, part 133), with a new finding for `ln_beta` (340).
+- **Effect on the scores:** none, now or with a release. special is scored for one row, `ellipk`, which passes. For `betainc`, `betaincinv`, `betaln`, `gammainc`, `digamma` and `lambertw` it is a further match beside statrs, libm, xsf or scirs2-special. `digamma` and `betaln` (18.0 and 12.0) are open because of statrs; special with the patch is right on both datasets.
+- **With releases of all patched crates** the total stays 240.1.
