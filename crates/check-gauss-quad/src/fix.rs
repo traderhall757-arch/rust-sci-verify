@@ -97,3 +97,16 @@ fn a_sum_keeps_what_is_small_beside_large_values() {
     let n = NonZeroU32::new(4).unwrap();
     assert!((Trapezoid::new(n).integrate(0.0, 4.0, f) - 2.0).abs() < 1e-15);
 }
+
+/// A value above the limit that changes the unit, after a sum below it.
+#[test]
+fn a_large_value_after_a_smaller_sum() {
+    let f = |x: f64| match x {
+        0.0 => 0.48 * f64::MAX,
+        1.0 => 0.0,
+        _ => 0.9 * f64::MAX,
+    };
+    let n = NonZeroU32::new(2).unwrap();
+    let t = Trapezoid::new(n).integrate(0.0, 1.0, f);
+    assert!((t / (0.57 * f64::MAX) - 1.0).abs() < 1e-15, "{t:e}");
+}

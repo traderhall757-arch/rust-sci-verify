@@ -208,3 +208,18 @@ fn ranges_and_values_of_any_size() {
     let narrow = integrate(|x| if x > 1.0 { 1e30 } else { 0.0 }, 1.0, next, 1e-10);
     assert!(narrow.num_function_evaluations < 2_000, "{narrow:?}");
 }
+
+/// The last level is the last one also where its change is small. Its step cannot be halved, so the next level would not
+/// end, which the test notices by its time.
+#[test]
+fn the_last_level_ends_the_rule() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(integrate(|x| (62.0 * x).cos(), 0.0, 1.0, 0.0)));
+    let wave = receiver
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("an end");
+    assert!(
+        (wave.integral - f64::sin(62.0) / 62.0).abs() < 1e-15,
+        "{wave:?}"
+    );
+}

@@ -1413,4 +1413,38 @@ exclude_re = [
   'crates/ndarray-interp-fix/src/cubic_spline\.rs:\d+:\d+: replace < with <= in CubicSpline<T, D>::unit_of$',
   # reason: equivalent, at 1e-25 itself both forms are the same double.
   'crates/u-numflow-fix/src/transforms\.rs:\d+:\d+: replace < with <= in (box_cox_of_log|inverse_box_cox)$',
+  # reason: equivalent, which of two pieces with the same error is split first.
+  'crates/quad-rs-fix/src/lib\.rs:145:34: replace > with >= in integrate_interval$',
+  # reason: equivalent, the lists are cleared both before and after they are used, and room for values is only a matter of speed.
+  "crates/quad-rs-fix/src/lib\\.rs:(268:9: replace PanelScratch<O>::prepare with \\(\\)|276:9: replace <impl Drop for ScratchUse<'_, O>>::drop with \\(\\)|479:32: replace - with (\\+|/) in GaussKronrod<F>::integrate_piece)$",
+  # reason: equivalent, every value has the same number of these factors, and only their ratio is used.
+  'crates/quad-rs-fix/src/lib\.rs:309:21: replace \* with / in polynomials_next_to_end$',
+  # reason: the samples of a piece are never asked for here: upstream keeps them for its own users.
+  'crates/quad-rs-fix/src/lib\.rs:577:17: delete match arm .* in GaussKronrod<F>::integrate_piece$',
+  # reason: equivalent, the two halves of a line have the same length.
+  'crates/quad-rs-fix/src/lib\.rs:611:13: replace \|\| with && in GaussKronrod<F>::refine_segment$',
+  # reason: the 21-point rule, the only one here, has no Gauss node in the middle, so this weight is never taken.
+  "crates/quad-rs-fix/src/rule\\.rs:100:\\d+: replace .* in GaussKronrodView<'a, F>::center$",
+  # reason: the number of a node, which only upstream's own users read.
+  "crates/quad-rs-fix/src/rule\\.rs:(149|159):\\d+: replace .* in GaussKronrodView<'a, F>::pair$",
+  # reason: equivalent, at the limit itself no sum overflows with or without the smaller unit.
+  'crates/numeris-fix/src/lib\.rs:51:(50|76): replace > with >= in CompensatedSum<T>::add$',
+  # reason: equivalent, without a number between two samples the next split notices it, and the result is the same error.
+  'crates/numeris-fix/src/lib\.rs:218:\d+: replace \|\| with && in Piece<T>::split$',
+  # reason: equivalent, an error equal to the tolerance that rounding keeps above it is none at all.
+  'crates/numeris-fix/src/lib\.rs:390:28: replace > with >= in adaptive_simpson$',
+  # reason: one place more or less in a list that no integral is known to fill.
+  'crates/numeris-fix/src/lib\.rs:396:26: replace > with (>=|==) in adaptive_simpson$',
+  # reason: equivalent, at the limit itself no sum overflows with or without the smaller unit.
+  'crates/gauss-quad-fix/src/summation\.rs:30:(45|71): replace > with >= in CompensatedSum::plus$',
+  # reason: equivalent, the unit is 1 whenever this is called.
+  'crates/gauss-quad-fix/src/summation\.rs:47:33: replace / with (%|\*) in CompensatedSum::in_small_unit$',
+  # reason: equivalent, which of the two sides has the node in the middle.
+  'crates/quadrature-fix/src/double_exponential/mod\.rs:136:51: replace == with != in Part::refine$',
+  # reason: equivalent, no node is visited twice.
+  'crates/quadrature-fix/src/double_exponential/mod\.rs:159:37: replace > with >= in Part::refine$',
+  # reason: equivalent, no range is exactly this long but one that is chosen for it, and its two halves are still long enough.
+  'crates/quadrature-fix/src/double_exponential/mod\.rs:204:\d+: replace > with >= in Part::split$',
+  # reason: equivalent, which of two parts with the same error is split first.
+  'crates/quadrature-fix/src/double_exponential/mod\.rs:284:40: replace > with >= in integrate_parts$',
 ]

@@ -284,3 +284,22 @@ fn simpson_needs_a_step() {
 fn simpson_needs_pairs_of_steps() {
     numeris_fix::simpson(|x: f64| x, 0.0, 1.0, 3);
 }
+
+/// What a sum keeps beside itself: the smaller of two numbers that differ by more than all digits, also where the sum
+/// changes its unit.
+#[test]
+fn rules_keep_what_a_sum_rounds_off() {
+    let f = |x: f64| match x {
+        0.0 => 0.2,
+        1.0 => 2e20,
+        _ => -1e20,
+    };
+    let small = numeris_fix::trapezoid(f, 0.0, 1.0, 2);
+    assert!((small - 0.05).abs() < 1e-16, "{small:e}");
+    let t = numeris_fix::trapezoid(|x: f64| 1e306 * (1.0 + x / 3.0), 0.0, 1.0, 1000);
+    assert!((t / (1e306 * 7.0 / 6.0) - 1.0).abs() < 1e-15, "{t:e}");
+    // The first value above 0 is above the largest double with its weight of 4.
+    let inside = |x: f64| if x > 0.0 && x < 1.0 { 1e308 } else { 0.0 };
+    let s = numeris_fix::simpson(inside, 0.0, 1.0, 4);
+    assert!((s / (1e308 / 1.2) - 1.0).abs() < 1e-15, "{s:e}");
+}

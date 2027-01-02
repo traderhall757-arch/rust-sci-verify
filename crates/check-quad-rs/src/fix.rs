@@ -286,3 +286,17 @@ fn a_value_that_disappears_in_the_halves_is_an_error() {
     let error = integrate_interval(F(once), 0.0..1.0, options()).unwrap_err();
     assert!(error.to_string().starts_with("refinement lost"), "{error}");
 }
+
+/// An error of 0 is below every tolerance but 0, and is neither lost nor shared between the halves.
+#[test]
+fn zero_has_no_error() {
+    let result = integrate_interval(F(|_| 0.0), 0.0..1.0, options()).unwrap();
+    assert_eq!((result.integral.to_bits(), result.error.to_bits()), (0, 0));
+    let exact = Options {
+        absolute_tolerance: 0.0,
+        relative_tolerance: 0.0,
+        ..options()
+    };
+    let error = integrate_interval(F(|_| 0.0), 0.0..1.0, exact).unwrap_err();
+    assert!(error.to_string().contains("maximum number"), "{error}");
+}
