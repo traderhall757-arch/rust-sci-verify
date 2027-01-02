@@ -10,6 +10,7 @@ import itertools
 import json
 import math
 import random
+import statistics
 from fractions import Fraction
 from pathlib import Path
 
@@ -5206,6 +5207,51 @@ def test_ttest_rounding_bound_matches_the_tolerance_reason():
         assert (len(point[0]), point[1]) == (100, 9.99)
         assert 3.9e4 < kappa_t < 4.1e4
         assert max(functions.ttest_condition(*p)[1] for p in functions._ttest_grid()) < 99.1
+
+
+def test_ttest_1samp_wide_matches_the_plain_formula_and_is_attainable():
+    import scipy.special as sc
+
+    spec = functions.TTEST_1SAMP_WIDE
+    for x, mu in spec.grid():
+        # The textbook formula in mpmath, at a precision that no cancellation reaches.
+        with mpmath.workdps(80):
+            exact = spec.mpmath_fn(mp(*x), mpmath.mpf(mu))
+            plain = functions._mp_ttest_1samp(mp(*x), mpmath.mpf(mu), mpmath.mpf(0))
+            assert all(close(a, b, digits=40) for a, b in zip(exact, plain, strict=True))
+        # In plain doubles: a power of two away from the ends of the range, deviations from the
+        # first value, correctly rounded sums.
+        shift = -math.frexp(max(abs(v) for v in (*x, mu)))[1] - 1
+        v, m = [math.ldexp(a, shift) for a in x], math.ldexp(mu, shift)
+        d, n = [a - v[0] for a in v], len(v)
+        size = 2.0 ** math.frexp(max(map(abs, d)))[1]
+        d = [a / size for a in d]
+        mean = math.fsum(d) / n
+        var = math.fsum((a - mean) ** 2 for a in d) / (n - 1)
+        t = math.fsum([(v[0] - m) / size, mean]) / math.sqrt(var / n)
+        p = float(sc.betainc((n - 1) / 2, 0.5, (n - 1) / (n - 1 + t * t)))
+        errors = [_relative_error(a, to_f64(b)) for a, b in zip((t, p), exact, strict=True)]
+        assert max(errors) < 0.2 * spec.tolerance
+    with mpmath.workdps(30):
+        bounds = [functions.ttest_1samp_wide_rounding_bounds(*p) for p in spec.grid()]
+    assert 4.7e-15 < max(b[0] for b in bounds) < 4.8e-15
+    assert 6.5e-14 < max(b[1] for b in bounds) < 6.6e-14 < spec.tolerance
+    assert max(max(map(abs, x)) for x, _ in spec.grid()) == 1.5e308
+    assert 0 < min(min(map(abs, x)) for x, _ in spec.grid()) < 1e-310
+
+
+def test_constant_samples_of_the_one_sample_ttest():
+    spec = functions.TTEST_1SAMP_CONSTANT
+    assert [bool(spec.input_tags(*p)) for p in spec.grid()] == [True] * 3 + [False] * 3
+    for x, mu in spec.grid()[3:]:
+        assert functions._ttest_1samp_exact(x, mu)[1] == 0 and spec.mpmath_fn(x, mu) == 0
+        # The limit of samples with less and less spread.
+        with mpmath.workdps(200):
+            xs = [mpmath.mpf(x[0]) + k * mpmath.mpf(10) ** -100 for k in range(len(x))]
+            assert functions._mp_ttest_1samp(xs, mpmath.mpf(mu), mpmath.mpf(0))[1] < 1e-190
+    for bad in (((1.0, 2.0), 1.0), ((1.0, 1.0), 1.0)):
+        with pytest.raises(ValueError, match="constant"):
+            spec.mpmath_fn(*bad)
 
 
 def _exact_chisquare(obs, exp):
@@ -11845,6 +11891,54 @@ def test_a_careful_double_evaluation_meets_the_pearsonr_tolerances():
             assert max(errors) < 0.1 * functions.POINTBISERIALR.tolerance
 
 
+def test_pearsonr_ci_inverts_to_the_transformed_coefficient_and_is_attainable():
+    spec = functions.PEARSONR_CI
+    points = spec.grid()
+    assert len(points) == 67 and all(functions._corr_tags(*p) == [] for p in points)
+    with mpmath.workdps(30):
+        bounds = [functions.pearsonr_ci_rounding_bound(*p) for p in points]
+    assert 2.4e-13 < max(bounds) < 2.5e-13 < spec.tolerance
+    exact_points = [p for p, b in zip(points, bounds, strict=True) if b == 0]
+    assert [spec.mpmath_fn(*p) for p in exact_points] == [(1, 1), (-1, -1), (-1, 1)]
+    for (x, y, level), bound in zip(points, bounds, strict=True):
+        if bound == 0:
+            continue
+        n = len(x)
+        with mpmath.workdps(80):
+            low, high = spec.mpmath_fn(x, y, mpmath.mpf(level))
+            # Fisher's artanh of the limits lies q / sqrt(n - 3) on each side of artanh r, and the
+            # normal distribution between -q and q has the area `level`.
+            z = mpmath.atanh(functions._mp_pearsonr(mp(*x), mp(*y), mpmath.mpf(0))[0])
+            a, b = mpmath.atanh(low), mpmath.atanh(high)
+            assert abs((a + b) / 2 - z) < mpmath.mpf(10) ** -30 * abs(z)
+            q = (b - a) / 2 * mpmath.sqrt(n - 3)
+            assert abs(mpmath.erf(q / mpmath.sqrt(2)) - mpmath.mpf(level)) < 1e-30
+        # In plain doubles, from the residuals, with Python's own normal quantile.
+        r, _ = _careful_pearsonr(x, y, 0.0)
+        ratio = _careful_ratio(x, y)
+        margin = statistics.NormalDist().inv_cdf((1 - level) / 2) / math.sqrt(n - 3)
+        z = math.copysign(math.asinh(ratio), r)
+        got = (math.tanh(z + margin), math.tanh(z - margin))
+        errors = [_relative_error(v, to_f64(t)) for v, t in zip(got, (low, high), strict=True)]
+        assert max(errors) < 0.5 * spec.tolerance
+
+
+def _careful_ratio(x, y):
+    """|r| / sqrt(1 - r^2) in plain doubles, for samples of ordinary size near 0."""
+
+    def deviations(v):
+        mean = math.fsum(v) / len(v)
+        d = [a - mean for a in v]
+        rest = math.fsum(d) / len(d)
+        return [a - rest for a in d]
+
+    dx, dy = deviations(x), deviations(y)
+    sxx = math.fsum(a * a for a in dx)
+    slope = math.fsum(a * b for a, b in zip(dx, dy, strict=True)) / sxx
+    residual = math.fsum((b - slope * a) ** 2 for a, b in zip(dx, dy, strict=True))
+    return abs(slope) * math.sqrt(sxx / residual)
+
+
 def test_pointbiserialr_bounds_and_group_means():
     points = _correlation_points(functions.POINTBISERIALR)
     assert len(points) == 122 and len(functions.POINTBISERIALR.grid()) == 123
@@ -12421,8 +12515,31 @@ def test_undefined_contingency_ttest_and_wilcoxon_points_are_tagged():
     assert functions._wilcoxon_tags((0.0,) * 3, 0.0, 1.0, 0.0) == []
 
 
+def test_mann_whitney_points_with_every_value_tied():
+    spec = functions.MANNWHITNEYU_TIED
+    points = spec.grid()
+    tagged = [p for p in points if spec.input_tags(*p)]
+    assert (len(points), len(tagged)) == (18, 12)
+    assert all(method == 3 or alt == 0 for _, _, method, alt in tagged)
+    for x, y, method, alt in points:
+        # U is its mean, and the variance of the formula with ties is 0.
+        n = len(x) + len(y)
+        assert functions._mwu_twice_u1(x, y) == len(x) * len(y)
+        assert (n + 1) * n * (n - 1) == functions._mwu_tie_term(x, y)
+        if (x, y, method, alt) not in tagged:
+            assert spec.mpmath_fn(x, y, method, alt) == 1
+    # A tagged point or values that differ have no place there.
+    for bad in (tagged[0], ((1.0,), (2.0,), 2.0, 1.0)):
+        with pytest.raises(ValueError, match="one-sided"):
+            spec.mpmath_fn(*bad)
+
+
 def _contingency_points():
-    specs = (functions.CHI2_CONTINGENCY, functions.CHI2_CONTINGENCY_NEAR)
+    specs = (
+        functions.CHI2_CONTINGENCY,
+        functions.CHI2_CONTINGENCY_NEAR,
+        functions.CHI2_CONTINGENCY_TINY,
+    )
     return [p for s in specs for p in _untagged(s)]
 
 
@@ -12566,6 +12683,7 @@ def test_contingency_tolerances_match_their_reasons_and_are_met_by_a_careful_met
     for spec, low, high in (
         (functions.CHI2_CONTINGENCY, 2.0e-13, 2.1e-13),
         (functions.CHI2_CONTINGENCY_NEAR, 8.8e-16, 8.9e-16),
+        (functions.CHI2_CONTINGENCY_TINY, 8.8e-16, 8.9e-16),
     ):
         with mpmath.workdps(30):
             worst = max(functions.contingency_rounding_bound(*p) for p in _untagged(spec))

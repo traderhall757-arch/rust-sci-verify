@@ -47,6 +47,14 @@ k 100, shift 0.01: t = -1.2060429672055963, df = 499998.0, p = 0.227801494059636
 | k 100, shift 0.01, lower limit | -0.02625002486634292 | -0.02625123469074377 | -0.026251234690741948 |
 | k 100, shift 0.01, upper limit | 0.006250024849963561 | 0.00625123469074411 | 0.006251234690745927 |
 
+## Fix
+
+Part 132 (2027-01-02), in [the anofox-statistics patch](../fixes/anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch), held, not submitted (rule 8), copied in `crates/anofox-statistics-fix`. The sums of the samples are formed in twice the working precision (T. J. Dekker, Numer. Math. 18 (1971), 224-242), relative to the first value and in units of a power of two next to the largest distance from it (`src/utils/centered.rs`). The t tail is the one of the fix of [finding 088](088-anofox-statistics-correlation-p-value.md). The quantile behind the limits is Newton's method for the logarithm of the tail as a function of ln t, which is concave, from a start on one side of the root; near the middle it takes the area between -t and t instead (DLMF 8.17.8) (`src/utils/students_t.rs`). All points of `ttest_ind` and `ttest_ind_ci` pass ([reports/anofox-statistics-fix-0.1.0.md](../reports/anofox-statistics-fix-0.1.0.md); worst 1.5e-14, limits 2.0e-13).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route at 40 digits or more, limit 1e-12): seeds 13201 to 13203, 13212, 13222, 13225 and 13233, Student's, Welch's, paired and one-sample tests with every alternative, a shift, five levels and up to 12,000 values: of 667 two-sample and paired tests the release is wrong at 315; the fix at none of any seed (worst p 3.4e-13).
+
+What changes for users: a t-test with an interval takes 2.1 instead of 1.6 microseconds for 10 values a sample, and 29 instead of 6.7 for 1,000. Every other test of the crate that used statrs's t distribution has the new one: `partial_cor`, `semi_partial_cor`, `pairwise_t_test`, `tost_*`, `yuen_test`, `brunner_munzel` and the forecast tests. On 1,500 random samples (seed 1 to 1,500 of a scratch program) their results move by at most 1e-9, the release's error.
+
 ## Notes
 
 - Corrected from the draft (part 63b), which had looked at 7,000 degrees of freedom at most and rated the loss low (1.8e-11 in the limits).
@@ -66,4 +74,4 @@ k 100, shift 0.01: t = -1.2060429672055963, df = 499998.0, p = 0.227801494059636
   3,000 times, both tests: worst error of p by df 1.3e-12 (below 300), 2.5e-12 (to 1,000), 2.8e-11 (to 1e4), 6.2e-10 (to
   1e5), 7.0e-10 (to 1.8e5); of t 1.0e-10. Limits against SciPy's quantile (itself right on `t_ppf` there), seed 9809, 112 pairs of up to 6 million values: the ranges above.
 - Gap-map row `scipy.stats.ttest_ind`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

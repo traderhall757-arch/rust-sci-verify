@@ -45,6 +45,14 @@ n = 100, two swapped: rho = 0.99998799879988, p = 3.4480658730759055e-228
 SciPy 1.18.1 forms 1 - r^2 from the rounded r too, so the second opinion is a second mpmath
 route: the integral of the null density of r, (1 - u^2)^((n - 4) / 2) / B(1/2, (n - 2) / 2).
 
+## Fix
+
+Part 132 (2027-01-02), in [the anofox-statistics patch](../fixes/anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch), held, not submitted (rule 8), copied in `crates/anofox-statistics-fix`. The sums of the samples are formed in twice the working precision (T. J. Dekker, Numer. Math. 18 (1971), 224-242), relative to the first value and in units of a power of two next to the largest distance from it (`src/utils/centered.rs`). 1 - r^2 is the share of the squares of y that the regression line leaves over, from the residuals in the same arithmetic, and t is r / sqrt(1 - r^2) times sqrt(n - 2); only residuals of the size of the rounding errors, below 1e-29 of the values, count as none. Student's t tail is a finite sum (DLMF 8.17.20) with the expansion for many degrees of freedom of A. R. DiDonato and A. H. Morris (ACM Trans. Math. Softw. 18 (1992), 360-373), instead of statrs's. All points of `pearsonr`, `pearsonr_near` and `spearmanr` pass ([reports/anofox-statistics-fix-0.1.0.md](../reports/anofox-statistics-fix-0.1.0.md); worst 1.6e-14).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route at 40 digits or more, limit 1e-12): seeds 13201 to 13203, 13211, 13221 and 13224, `pearson` and `spearman` on samples of 3 to 60 pairs, from 1e-8 off a line to none near one, of sizes from 1e-290 to 1e290 and far from 0: of 276 cases of `pearson` the release is wrong at 216; the fix at none of any seed (worst 4.3e-14), `spearman` included.
+
+What changes for users: `pearson` takes 1.0 instead of 0.27 microseconds for 10 pairs and 56 instead of 4.7 for 1,000; `spearman` 106 instead of 42 for 1,000.
+
 ## Notes
 
 - Root cause: `src/correlation/pearson.rs:89` and `spearman.rs:81` compute `1.0 - r * r` from the
@@ -75,4 +83,4 @@ route: the integral of the null density of r, (1 - u^2)^((n - 4) / 2) / B(1/2, (
   nearly sorted rank samples (n to 300): 138 fail (worst 4.0e-10), all with 1 - |rho| below 0.0025.
   Seed 9608, 500 samples with n = 32 to 1000 and moderate correlation: none fails.
 - Gap-map rows `scipy.stats.pearsonr` and `scipy.stats.spearmanr`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

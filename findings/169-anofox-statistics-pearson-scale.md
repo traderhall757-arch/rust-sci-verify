@@ -44,6 +44,12 @@ times 1e155: r = NaN, p = NaN
 
 r does not change when a sample is multiplied by a constant.
 
+## Fix
+
+Part 132 (2027-01-02), in [the anofox-statistics patch](../fixes/anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch), held, not submitted (rule 8), copied in `crates/anofox-statistics-fix`. The sums of the samples are formed in twice the working precision (T. J. Dekker, Numer. Math. 18 (1971), 224-242), relative to the first value and in units of a power of two next to the largest distance from it (`src/utils/centered.rs`). So no square leaves the range of a double. All points of `pearsonr` pass ([reports/anofox-statistics-fix-0.1.0.md](../reports/anofox-statistics-fix-0.1.0.md)).
+
+Off the grid: see [finding 088](088-anofox-statistics-correlation-p-value.md), whose scans hold sizes from 1e-290 to 1e290.
+
 ## Notes
 
 - Root cause: `src/correlation/mod.rs` (`variance`) and `pearson.rs:71` square and multiply the
@@ -62,4 +68,4 @@ r does not change when a sample is multiplied by a constant.
   about 1e-155; worst r = 0.6136 for 0.4675, p = 1.9e-4 for 7.0e-3). All samples with
   largest value 1e-154.7 to 1e153.6 pass.
 - Gap-map row `scipy.stats.pearsonr`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

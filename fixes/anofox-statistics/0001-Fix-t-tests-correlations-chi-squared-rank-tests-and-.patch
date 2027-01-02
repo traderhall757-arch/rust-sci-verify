@@ -1,0 +1,2984 @@
+From db28258802735b0b4034bd577c0ab2687d7e6e8f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 03:25:49 +0000
+Subject: [PATCH] Fix t-tests, correlations, chi-squared, rank tests and the
+ studentized range
+
+Before: t-tests and correlations lost digits for data far from 0, were wrong for values whose squares leave the
+range of a double, and could give a finite p-value for constant samples. The p-value of a correlation next to
+a line lost its digits and dropped to 0. The normal and Student's t tails were off by up to 1e-10 of their
+value, the t quantile by more for many degrees of freedom. ptukey and qtukey were off by up to 1e-3
+for few degrees of freedom and lost small upper tails. Yates' correction went past the expected count, and
+several undefined tests returned p = 1.
+
+After: all of these are right to about 12 digits or more, and undefined tests give NaN, as in R.
+
+- Means and sums of squares are formed in twice the working precision (Dekker 1971), relative to the first value and in
+  units of a power of two; 1 - r^2 comes from the residuals of the regression line.
+- The normal tail is the midpoint rule with the residue of the pole (Hunter and Regan 1972). Student's t
+  tail is the series DLMF 8.17.20 with the expansion of DiDonato and Morris (1992), its quantile Newton's
+  method on the logarithm of the tail. Every test of the crate uses them.
+- ptukey takes its double integral by the trapezoidal rule, each tail by an integral of its own; qtukey is the
+  secant method on the logarithm of the tail.
+- chisq_test forms O - E from whole numbers, and limits the correction to |O - E|, as R does.
+- spearman and kendall of constant data, mann_whitney_u with every value tied (but for a one-sided test
+  with continuity correction) and the normal approximation of wilcoxon_signed_rank without a difference give NaN.
+
+Two tests expected p = 1 from a two-sided Mann-Whitney test with every value tied; R gives NaN, as noted in one of them.
+---
+ CHANGELOG.md                        |  18 +
+ src/categorical/association.rs      |   3 +-
+ src/categorical/chisq.rs            | 100 +++--
+ src/categorical/fisher.rs           |   3 +-
+ src/categorical/proportions.rs      |   3 +-
+ src/classification/auc_null.rs      |   3 +-
+ src/classification/curves.rs        |   2 +-
+ src/correlation/kendall.rs          |  63 +--
+ src/correlation/mod.rs              |  68 +++-
+ src/correlation/pearson.rs          | 151 ++------
+ src/correlation/spearman.rs         | 112 +-----
+ src/distributional/normality.rs     |   3 +-
+ src/drift/z.rs                      |   3 +-
+ src/equivalence/correlation_tost.rs |   3 +-
+ src/equivalence/proportion_tost.rs  |   3 +-
+ src/equivalence/ttest_tost.rs       |   2 +-
+ src/equivalence/wilcoxon_tost.rs    |   3 +-
+ src/equivalence/yuen_tost.rs        |   2 +-
+ src/forecast/clark_west.rs          |   3 +-
+ src/forecast/diebold_mariano.rs     |   3 +-
+ src/nonparametric/hodges_lehmann.rs |   3 +-
+ src/nonparametric/wilcoxon.rs       |  53 ++-
+ src/parametric/ttest.rs             | 264 +++++++------
+ src/parametric/yuen.rs              |   3 +-
+ src/posthoc/dunn.rs                 |   3 +-
+ src/posthoc/tukey_dist.rs           | 579 ++++++++++++++++------------
+ src/posthoc/tukey_hsd.rs            |   4 +-
+ src/survival/kaplan_meier.rs        |   2 +-
+ src/timeseries/dwtest.rs            |   3 +-
+ src/utils/centered.rs               | 303 +++++++++++++++
+ src/utils/dist.rs                   | 202 +++++++++-
+ src/utils/mod.rs                    |   2 +
+ src/utils/students_t.rs             | 273 +++++++++++++
+ tests/issue_regressions.rs          |   7 +-
+ 34 files changed, 1551 insertions(+), 701 deletions(-)
+ create mode 100644 src/utils/centered.rs
+ create mode 100644 src/utils/students_t.rs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 608b736..6ee2c6f 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
+ 
+ ## [Unreleased]
+ 
++### Fixed
++
++- **t-tests and correlations lost digits for data far from 0, for very large or small values and
++  next to a perfect line.** The means and sums of squares of `t_test`, `t_test_one_sample`,
++  `pearson` and `spearman` are formed in twice the working precision, relative to the first value.
++  A constant sample now has variance 0 at any value, so tests on constant data give NaN or an
++  infinite statistic, never one from rounding errors. The confidence limits of a correlation above
++  `1 - 1e-10` are no longer both 1.
++- **`chisq_test`**: `O - E` is formed from whole numbers, the continuity correction is at most
++  `|O - E|`, as in R, and an empty row or column gives NaN, as in R.
++- **Undefined tests gave p = 1.** `spearman` and `kendall` on constant data, `mann_whitney_u` with
++  every observation tied (but for a one-sided test with continuity correction) and
++  `wilcoxon_signed_rank` with `exact = false` and no nonzero difference now give NaN, as R does.
++- **Normal and Student's t tails** were off by up to 1e-10 of their value and more for many degrees of
++  freedom (from `statrs`); every p-value and limit that uses them has about 14 digits now.
++- **`ptukey` / `qtukey`**: the integrals are taken to about 13 digits, for fewer than 2 degrees of
++  freedom too, and a small upper tail keeps its digits.
++
+ ## [0.10.1] - 2026-11-21
+ 
+ ### Fixed
+diff --git a/src/categorical/association.rs b/src/categorical/association.rs
+index c10502c..c93e02f 100644
+--- a/src/categorical/association.rs
++++ b/src/categorical/association.rs
+@@ -2,7 +2,8 @@
+ 
+ use crate::categorical::{expected_frequencies, validate_2x2_table, validate_contingency_table};
+ use crate::error::{Result, StatError};
+-use statrs::distribution::{ContinuousCDF, Normal};
++use crate::utils::dist::Normal;
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Result of an association measure calculation
+ #[derive(Debug, Clone)]
+diff --git a/src/categorical/chisq.rs b/src/categorical/chisq.rs
+index 3d9cfdd..1fcfc2f 100644
+--- a/src/categorical/chisq.rs
++++ b/src/categorical/chisq.rs
+@@ -1,7 +1,8 @@
+ //! Chi-square tests for categorical data.
+ 
+-use crate::categorical::{expected_frequencies, validate_contingency_table};
++use crate::categorical::{expected_frequencies, marginals, validate_contingency_table};
+ use crate::error::{Result, StatError};
++use crate::utils::dist::chisq_sf;
+ use statrs::distribution::{ChiSquared, ContinuousCDF};
+ 
+ /// Result of a chi-square test
+@@ -32,6 +33,9 @@ pub struct ChiSquareResult {
+ /// # Returns
+ /// * `ChiSquareResult` containing the test statistic, df, p-value, and expected frequencies
+ ///
++/// With an empty row or column the test is undefined, and the statistic, the p-value and the
++/// residuals there are NaN, as in R.
++///
+ /// # Examples
+ /// ```
+ /// use anofox_statistics::categorical::chisq_test;
+@@ -68,52 +72,37 @@ pub fn chisq_test(observed: &[Vec<usize>], correction: bool) -> Result<ChiSquare
+     let df = ((n_rows - 1) * (n_cols - 1)) as f64;
+ 
+     // Compute chi-square statistic
+-    let mut chi_sq = 0.0;
+     let apply_yates = correction && n_rows == 2 && n_cols == 2;
+-
++    let (rows, columns, total) = marginals(observed);
++    let total = total as u128;
++    let mut chi_sq = 0.0;
++    let mut residuals = vec![vec![0.0; n_cols]; n_rows];
+     for i in 0..n_rows {
+         for j in 0..n_cols {
+-            let o = observed[i][j] as f64;
+-            let e = expected[i][j];
+-            if e > 0.0 {
+-                let diff = if apply_yates {
+-                    // Yates' continuity correction: |O - E| - 0.5
+-                    (o - e).abs() - 0.5
+-                } else {
+-                    o - e
+-                };
+-                chi_sq += diff * diff / e;
+-            }
++            // O - E = (O N - R C) / N, where the numerator is a whole number: nothing is rounded
++            // before the subtraction.
++            let (o, e) = (
++                observed[i][j] as u128 * total,
++                rows[i] as u128 * columns[j] as u128,
++            );
++            let distance = o.abs_diff(e);
++            let sign = if o < e { -1.0 } else { 1.0 };
++            // 0 / 0, NaN, in an empty row or column, where the test is undefined
++            let root = expected[i][j].sqrt();
++            residuals[i][j] = sign * (distance as f64 / total as f64) / root;
++            let corrected = if apply_yates {
++                // Yates' continuity correction: |O - E| - min(0.5, |O - E|)
++                (2 * distance).saturating_sub(total) as f64 / 2.0
++            } else {
++                distance as f64
++            };
++            let term = corrected / total as f64 / root;
++            chi_sq += term * term;
+         }
+     }
+ 
+-    // Ensure non-negative after correction
+-    chi_sq = chi_sq.max(0.0);
+-
+     // Compute p-value
+-    let p_value = if df > 0.0 && chi_sq.is_finite() {
+-        let chi_dist = ChiSquared::new(df).unwrap();
+-        chi_dist.sf(chi_sq)
+-    } else {
+-        1.0
+-    };
+-
+-    // Compute standardized residuals
+-    let residuals: Vec<Vec<f64>> = (0..n_rows)
+-        .map(|i| {
+-            (0..n_cols)
+-                .map(|j| {
+-                    let o = observed[i][j] as f64;
+-                    let e = expected[i][j];
+-                    if e > 0.0 {
+-                        (o - e) / e.sqrt()
+-                    } else {
+-                        0.0
+-                    }
+-                })
+-                .collect()
+-        })
+-        .collect();
++    let p_value = chisq_sf(chi_sq, df);
+ 
+     let method = if apply_yates {
+         "Pearson's Chi-squared test with Yates' continuity correction".to_string()
+@@ -409,4 +398,35 @@ mod tests {
+         let observed = vec![vec![10, 20]];
+         assert!(chisq_test(&observed, false).is_err());
+     }
++
++    /// References from mpmath with 60 digits.
++    #[test]
++    fn test_chisq_near_independence() {
++        let table = [
++            vec![1_000_000_007, 1_000_000_009],
++            vec![1_000_000_021, 1_000_000_033],
++        ];
++        for (correction, statistic, p) in [
++            (false, 2.499_999_889_750_004e-8, 0.999_873_843_377_206_4),
++            (true, 1.599_999_918_800_003e-8, 0.999_899_074_701_949_3),
++        ] {
++            let r = chisq_test(&table, correction).unwrap();
++            assert!((r.statistic / statistic - 1.0).abs() < 1e-14);
++            assert!((r.p_value - p).abs() < 1e-14);
++        }
++        // |O - E| = 1/13 is below 1/2, so the correction leaves nothing.
++        let table = [vec![1, 2], vec![3, 7]];
++        let r = chisq_test(&table, true).unwrap();
++        assert_eq!((r.statistic, r.p_value), (0.0, 1.0));
++        let residuals = r.residuals.unwrap();
++        assert!(residuals[0][0] > 0.0 && residuals[0][1] < 0.0);
++    }
++
++    #[test]
++    fn test_chisq_empty_column_is_nan() {
++        let r = chisq_test(&[vec![3, 0], vec![5, 0]], false).unwrap();
++        assert!(r.statistic.is_nan() && r.p_value.is_nan());
++        let residuals = r.residuals.unwrap();
++        assert!(residuals[0][0] == 0.0 && residuals[0][1].is_nan());
++    }
+ }
+diff --git a/src/categorical/fisher.rs b/src/categorical/fisher.rs
+index 1cc6df2..f3f5560 100644
+--- a/src/categorical/fisher.rs
++++ b/src/categorical/fisher.rs
+@@ -2,7 +2,8 @@
+ 
+ use crate::categorical::{validate_2x2_table, Alternative};
+ use crate::error::Result;
+-use statrs::distribution::{ContinuousCDF, Normal};
++use crate::utils::dist::Normal;
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Result of Fisher's exact test
+ #[derive(Debug, Clone)]
+diff --git a/src/categorical/proportions.rs b/src/categorical/proportions.rs
+index f1b0d74..3dcc8f4 100644
+--- a/src/categorical/proportions.rs
++++ b/src/categorical/proportions.rs
+@@ -2,7 +2,8 @@
+ 
+ use crate::error::{Result, StatError};
+ use crate::parametric::Alternative;
+-use statrs::distribution::{Beta, Binomial, ContinuousCDF, Discrete, DiscreteCDF, Normal};
++use crate::utils::dist::Normal;
++use statrs::distribution::{Beta, Binomial, ContinuousCDF, Discrete, DiscreteCDF};
+ 
+ /// Result of a proportion test
+ #[derive(Debug, Clone)]
+diff --git a/src/classification/auc_null.rs b/src/classification/auc_null.rs
+index 10875c3..06d7b26 100644
+--- a/src/classification/auc_null.rs
++++ b/src/classification/auc_null.rs
+@@ -4,7 +4,8 @@ use crate::error::{Result, StatError};
+ use crate::nonparametric::wilcoxon_dist::{
+     cdf_ge, mann_whitney_exact_feasible, mann_whitney_pmf, quantile,
+ };
+-use statrs::distribution::{ContinuousCDF, Normal};
++use crate::utils::dist::Normal;
++use statrs::distribution::ContinuousCDF;
+ 
+ fn check_sizes(n_pos: usize, n_neg: usize) -> Result<()> {
+     if n_pos == 0 || n_neg == 0 {
+diff --git a/src/classification/curves.rs b/src/classification/curves.rs
+index 3731d84..6550337 100644
+--- a/src/classification/curves.rs
++++ b/src/classification/curves.rs
+@@ -1,7 +1,7 @@
+ use crate::error::{Result, StatError};
+ use crate::utils::dist::inv_or_nan;
++use crate::utils::dist::Normal;
+ use crate::utils::finite::{ensure_finite, ensure_no_nan};
+-use statrs::distribution::Normal;
+ 
+ /// ROC curve, as scikit-learn's `roc_curve`.
+ ///
+diff --git a/src/correlation/kendall.rs b/src/correlation/kendall.rs
+index 5be79f2..3ae8566 100644
+--- a/src/correlation/kendall.rs
++++ b/src/correlation/kendall.rs
+@@ -2,7 +2,7 @@
+ 
+ use crate::correlation::{validate_correlation_input, CorrelationMethod, CorrelationResult};
+ use crate::error::Result;
+-use statrs::distribution::{ContinuousCDF, Normal};
++use crate::utils::dist::normal_tail;
+ 
+ /// Variant of Kendall's tau to compute
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+@@ -48,6 +48,9 @@ pub enum KendallVariant {
+ /// println!("p-value = {:.4}", result.p_value);
+ /// ```
+ ///
++/// If all values of `x` or of `y` are equal, the test is undefined: `statistic` and `p_value` are
++/// NaN, and so is `estimate` but for tau-a, which is 0.
++///
+ /// # R equivalent
+ /// `cor.test(x, y, method = "kendall")` (uses tau-b)
+ ///
+@@ -75,11 +78,8 @@ pub fn kendall(x: &[f64], y: &[f64], variant: KendallVariant) -> Result<Correlat
+             let denom1 = n_pairs as f64 - ties_x as f64;
+             let denom2 = n_pairs as f64 - ties_y as f64;
+ 
+-            if denom1 == 0.0 || denom2 == 0.0 {
+-                0.0
+-            } else {
+-                c_minus_d / (denom1 * denom2).sqrt()
+-            }
++            // 0 / 0 for a constant sample
++            c_minus_d / (denom1 * denom2).sqrt()
+         }
+         KendallVariant::TauC => {
+             // Tau-c: Stuart's tau-c
+@@ -88,12 +88,9 @@ pub fn kendall(x: &[f64], y: &[f64], variant: KendallVariant) -> Result<Correlat
+             let unique_y = count_unique(y);
+             let m = unique_x.min(unique_y);
+ 
+-            if m <= 1 {
+-                0.0
+-            } else {
+-                let c_minus_d = concordant as f64 - discordant as f64;
+-                2.0 * c_minus_d * m as f64 / ((n * n * (m - 1)) as f64)
+-            }
++            // 0 / 0 for a constant sample
++            let c_minus_d = concordant as f64 - discordant as f64;
++            2.0 * c_minus_d * m as f64 / ((n * n * (m - 1)) as f64)
+         }
+     };
+ 
+@@ -105,7 +102,13 @@ pub fn kendall(x: &[f64], y: &[f64], variant: KendallVariant) -> Result<Correlat
+     // var(tau) = (4n + 10) / (9n(n-1)) for no ties
+     // With ties, use more complex formula
+ 
+-    let (z_stat, p_value) = compute_kendall_significance(x, y, n, concordant, discordant, variant);
++    let constant = ties_x == n_pairs || ties_y == n_pairs;
++    let (z_stat, p_value) = if constant {
++        // S and its variance are 0
++        (f64::NAN, f64::NAN)
++    } else {
++        compute_kendall_significance(x, y, n, concordant, discordant)
++    };
+ 
+     Ok(CorrelationResult {
+         estimate: tau,
+@@ -263,14 +266,12 @@ fn tie_sums(data: &[f64]) -> (f64, f64, f64) {
+ }
+ 
+ /// Compute z-statistic and p-value for Kendall's tau using normal approximation.
+-#[allow(clippy::too_many_arguments)]
+ fn compute_kendall_significance(
+     x: &[f64],
+     y: &[f64],
+     n: usize,
+     concordant: usize,
+     discordant: usize,
+-    _variant: KendallVariant,
+ ) -> (f64, f64) {
+     let n_f = n as f64;
+ 
+@@ -297,22 +298,9 @@ fn compute_kendall_significance(
+         variance += sx2 * sy2 / (9.0 * n_f * (n_f - 1.0) * (n_f - 2.0));
+     }
+ 
+-    // Z-statistic
+-    let z_stat = if variance <= 0.0 {
+-        0.0
+-    } else {
+-        s / variance.sqrt()
+-    };
+-
+-    // Two-sided p-value using normal approximation
+-    let p_value = if z_stat == 0.0 {
+-        1.0
+-    } else {
+-        let normal = Normal::new(0.0, 1.0).unwrap();
+-        2.0 * normal.sf(z_stat.abs())
+-    };
+-
+-    (z_stat, p_value)
++    // Z-statistic and two-sided p-value using normal approximation
++    let z_stat = s / variance.sqrt();
++    (z_stat, 2.0 * normal_tail(z_stat.abs()))
+ }
+ 
+ #[cfg(test)]
+@@ -488,4 +476,17 @@ mod tests {
+             r.p_value
+         );
+     }
++
++    #[test]
++    fn test_kendall_constant_is_nan() {
++        let (x, y) = ([1.0, 2.0, 3.0, 4.0], [7.0; 4]);
++        for (a, b) in [(&x, &y), (&y, &x)] {
++            for variant in [KendallVariant::TauB, KendallVariant::TauC] {
++                let r = kendall(a, b, variant).unwrap();
++                assert!(r.estimate.is_nan() && r.statistic.is_nan() && r.p_value.is_nan());
++            }
++            let r = kendall(a, b, KendallVariant::TauA).unwrap();
++            assert!(r.estimate == 0.0 && r.statistic.is_nan() && r.p_value.is_nan());
++        }
++    }
+ }
+diff --git a/src/correlation/mod.rs b/src/correlation/mod.rs
+index 2f67c79..a0a1013 100644
+--- a/src/correlation/mod.rs
++++ b/src/correlation/mod.rs
+@@ -23,6 +23,8 @@ pub use pearson::pearson;
+ pub use spearman::spearman;
+ 
+ use crate::error::{Result, StatError};
++use crate::utils::dist::{inv_or_nan, Normal};
++use crate::utils::students_t::tail_at;
+ 
+ /// Correlation method used
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -104,18 +106,64 @@ pub(crate) fn validate_correlation_input(x: &[f64], y: &[f64]) -> Result<usize>
+     Ok(n)
+ }
+ 
+-/// Compute mean of a slice
+-pub(crate) fn mean(data: &[f64]) -> f64 {
+-    data.iter().sum::<f64>() / data.len() as f64
++/// The result of the test for no correlation from the coefficient `r` and
++/// `ratio = r / sqrt(1 - r^2)` (from `centered::correlation`): `t = ratio sqrt(n - 2)` with `n - 2`
++/// degrees of freedom. With `None`, where the coefficient is undefined because a
++/// sample is constant, every number is NaN.
++pub(crate) fn coefficient_result(
++    coefficient: Option<(f64, f64)>,
++    n: usize,
++    conf_level: Option<f64>,
++    method: CorrelationMethod,
++) -> CorrelationResult {
++    let df = (n - 2) as f64;
++    let (r, ratio) = coefficient.unwrap_or((f64::NAN, f64::NAN));
++    CorrelationResult {
++        estimate: r,
++        statistic: ratio * df.sqrt(),
++        df: Some(df),
++        p_value: 2.0 * tail_at(ratio.abs(), df),
++        conf_int: conf_level
++            .filter(|_| coefficient.is_some())
++            .map(|level| fisher_z_confidence_interval(ratio, n, level)),
++        method,
++        n,
++    }
+ }
+ 
+-/// Compute variance (sample variance with n-1 denominator)
+-pub(crate) fn variance(data: &[f64], mean: f64) -> f64 {
+-    let n = data.len() as f64;
+-    data.iter().map(|&x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0)
++/// Compute confidence interval for correlation using Fisher's z-transformation.
++///
++/// Fisher's z = arctanh(r) = arsinh(ratio) with ratio = r / sqrt(1 - r^2), which keeps its digits
++/// next to |r| = 1
++/// SE(z) = 1 / sqrt(n-3)
++/// CI for z: z ± z_alpha/2 * SE(z)
++/// Transform back: r = tanh(z)
++fn fisher_z_confidence_interval(ratio: f64, n: usize, conf_level: f64) -> CorrelationConfInt {
++    let z = ratio.asinh();
++
++    // Standard error of z
++    let se_z = 1.0 / ((n - 3) as f64).sqrt();
++
++    // Get z critical value
++    let alpha = 1.0 - conf_level;
++    let z_crit = inv_or_nan(&Normal::standard(), 1.0 - alpha / 2.0);
++
++    // A perfect correlation has an interval of one point, also for n = 3 with its infinite margin.
++    let limit = |margin: f64| {
++        if z.is_infinite() {
++            z.signum()
++        } else {
++            (z + margin).tanh()
++        }
++    };
++    CorrelationConfInt {
++        lower: limit(-z_crit * se_z),
++        upper: limit(z_crit * se_z),
++        conf_level,
++    }
+ }
+ 
+-/// Compute standard deviation
+-pub(crate) fn std_dev(data: &[f64], mean: f64) -> f64 {
+-    variance(data, mean).sqrt()
++/// Compute mean of a slice
++pub(crate) fn mean(data: &[f64]) -> f64 {
++    data.iter().sum::<f64>() / data.len() as f64
+ }
+diff --git a/src/correlation/pearson.rs b/src/correlation/pearson.rs
+index cb42dab..f092629 100644
+--- a/src/correlation/pearson.rs
++++ b/src/correlation/pearson.rs
+@@ -1,12 +1,10 @@
+ //! Pearson product-moment correlation coefficient.
+ 
+ use crate::correlation::{
+-    mean, std_dev, validate_correlation_input, CorrelationConfInt, CorrelationMethod,
+-    CorrelationResult,
++    coefficient_result, validate_correlation_input, CorrelationMethod, CorrelationResult,
+ };
+ use crate::error::Result;
+-use crate::utils::dist::t_sf;
+-use statrs::distribution::{ContinuousCDF, Normal};
++use crate::utils::centered;
+ 
+ /// Compute Pearson's product-moment correlation coefficient with significance test.
+ ///
+@@ -43,115 +41,13 @@ use statrs::distribution::{ContinuousCDF, Normal};
+ pub fn pearson(x: &[f64], y: &[f64], conf_level: Option<f64>) -> Result<CorrelationResult> {
+     let n = validate_correlation_input(x, y)?;
+ 
+-    // Compute means
+-    let mean_x = mean(x);
+-    let mean_y = mean(y);
+-
+-    // Compute standard deviations
+-    let sd_x = std_dev(x, mean_x);
+-    let sd_y = std_dev(y, mean_y);
+-
+-    // A constant variable has an undefined correlation (R: NA with a
+-    // warning, scipy: NaN). Return NaN instead of feeding NaN into the
+-    // t distribution (which panics inside statrs).
+-    if !(sd_x > 0.0 && sd_y > 0.0 && sd_x.is_finite() && sd_y.is_finite()) {
+-        return Ok(CorrelationResult {
+-            estimate: f64::NAN,
+-            statistic: f64::NAN,
+-            df: Some((n - 2) as f64),
+-            p_value: f64::NAN,
+-            conf_int: None,
+-            method: CorrelationMethod::Pearson,
+-            n,
+-        });
+-    }
+-
+-    // Compute Pearson correlation coefficient
+-    let mut sum_xy = 0.0;
+-    for i in 0..n {
+-        sum_xy += (x[i] - mean_x) * (y[i] - mean_y);
+-    }
+-    let r = sum_xy / ((n - 1) as f64 * sd_x * sd_y);
+-
+-    // Clamp r to [-1, 1] to handle numerical precision issues
+-    let r = r.clamp(-1.0, 1.0);
+-
+-    // Compute t-statistic: t = r * sqrt((n-2) / (1-r²))
+-    let df = (n - 2) as f64;
+-    let t_stat = if (1.0 - r * r).abs() < 1e-15 {
+-        // Perfect correlation: t approaches infinity
+-        if r > 0.0 {
+-            f64::INFINITY
+-        } else {
+-            f64::NEG_INFINITY
+-        }
+-    } else {
+-        r * (df / (1.0 - r * r)).sqrt()
+-    };
+-
+-    // Compute two-sided p-value using t-distribution
+-    let p_value = if t_stat.is_infinite() {
+-        0.0
+-    } else if t_stat.is_nan() {
+-        f64::NAN
+-    } else {
+-        2.0 * t_sf(t_stat.abs(), df)
+-    };
+-
+-    // Compute confidence interval using Fisher z-transformation
+-    let conf_int = conf_level.map(|level| fisher_z_confidence_interval(r, n, level));
+-
+-    Ok(CorrelationResult {
+-        estimate: r,
+-        statistic: t_stat,
+-        df: Some(df),
+-        p_value,
+-        conf_int,
+-        method: CorrelationMethod::Pearson,
++    let coefficient = centered::correlation(x, y);
++    Ok(coefficient_result(
++        coefficient,
+         n,
+-    })
+-}
+-
+-/// Compute confidence interval for correlation using Fisher's z-transformation.
+-///
+-/// Fisher's z = 0.5 * ln((1+r)/(1-r)) = arctanh(r)
+-/// SE(z) = 1 / sqrt(n-3)
+-/// CI for z: z ± z_alpha/2 * SE(z)
+-/// Transform back: r = tanh(z)
+-fn fisher_z_confidence_interval(r: f64, n: usize, conf_level: f64) -> CorrelationConfInt {
+-    // Handle perfect correlations
+-    if r.abs() >= 1.0 - 1e-10 {
+-        return CorrelationConfInt {
+-            lower: r.signum(),
+-            upper: r.signum(),
+-            conf_level,
+-        };
+-    }
+-
+-    // Fisher z-transformation: z = arctanh(r)
+-    let z = 0.5 * ((1.0 + r) / (1.0 - r)).ln();
+-
+-    // Standard error of z
+-    let se_z = 1.0 / ((n - 3) as f64).sqrt();
+-
+-    // Get z critical value
+-    let alpha = 1.0 - conf_level;
+-    let normal = Normal::new(0.0, 1.0).unwrap();
+-    let z_crit = normal.inverse_cdf(1.0 - alpha / 2.0);
+-
+-    // Confidence interval in z-space
+-    let z_lower = z - z_crit * se_z;
+-    let z_upper = z + z_crit * se_z;
+-
+-    // Transform back to r-space: r = tanh(z)
+-    let r_lower = z_lower.tanh().clamp(-1.0, 1.0);
+-    let r_upper = z_upper.tanh().clamp(-1.0, 1.0);
+-
+-    CorrelationConfInt {
+-        lower: r_lower,
+-        upper: r_upper,
+         conf_level,
+-    }
++        CorrelationMethod::Pearson,
++    ))
+ }
+ 
+ #[cfg(test)]
+@@ -229,4 +125,37 @@ mod tests {
+         let result = pearson(&x, &y, None);
+         assert!(result.is_err());
+     }
++
++    /// References from mpmath with 60 digits.
++    #[test]
++    fn test_pearson_next_to_a_line() {
++        let x = [1.0, 2.0, 3.0, 4.0, 5.0];
++        let y = [1.0, 2.0, 3.0, 4.0, 5.0 + 2f64.powi(-30)];
++        let r = pearson(&x, &y, Some(0.95)).unwrap();
++        assert_eq!(r.estimate, 1.0);
++        assert!((r.statistic / 9_298_876_968.630_447 - 1.0).abs() < 1e-14);
++        assert!((r.p_value / 2.742_705_900_917_315_5e-30 - 1.0).abs() < 1e-13);
++        // Ordinary data of any size
++        for scale in [1.0, 2f64.powi(-600), 2f64.powi(600)] {
++            let y = [2.0, 1.0, 4.0, 3.0, 6.0].map(|v| v * scale);
++            let r = pearson(&x, &y, None).unwrap();
++            assert!((r.estimate - 0.821_994_936_526_786_5).abs() < 1e-15);
++            assert!((r.statistic - 2.5).abs() < 1e-14);
++        }
++    }
++
++    #[test]
++    fn test_pearson_interval_of_few_or_perfect_pairs() {
++        let x = [1.0, 2.0, 4.0];
++        // With 3 pairs the standard error of z is infinite.
++        let ci = pearson(&x, &[1.0, 3.0, 2.0], Some(0.95)).unwrap().conf_int;
++        let ci = ci.unwrap();
++        assert_eq!((ci.lower, ci.upper), (-1.0, 1.0));
++        let ci = pearson(&x, &x.map(|v| -v), Some(0.95)).unwrap().conf_int;
++        let ci = ci.unwrap();
++        assert_eq!((ci.lower, ci.upper), (-1.0, -1.0));
++        // No such level
++        let ci = pearson(&x, &[1.0, 3.0, 2.0], Some(2.5)).unwrap().conf_int;
++        assert!(ci.unwrap().lower.is_nan());
++    }
+ }
+diff --git a/src/correlation/spearman.rs b/src/correlation/spearman.rs
+index d71b312..87ddb68 100644
+--- a/src/correlation/spearman.rs
++++ b/src/correlation/spearman.rs
+@@ -1,12 +1,11 @@
+ //! Spearman's rank correlation coefficient.
+ 
+ use crate::correlation::{
+-    validate_correlation_input, CorrelationConfInt, CorrelationMethod, CorrelationResult,
++    coefficient_result, validate_correlation_input, CorrelationMethod, CorrelationResult,
+ };
+ use crate::error::Result;
+ use crate::nonparametric::rank;
+-use crate::utils::dist::t_sf;
+-use statrs::distribution::{ContinuousCDF, Normal};
++use crate::utils::centered;
+ 
+ /// Compute Spearman's rank correlation coefficient with significance test.
+ ///
+@@ -34,6 +33,9 @@ use statrs::distribution::{ContinuousCDF, Normal};
+ /// println!("p-value = {:.4}", result.p_value);
+ /// ```
+ ///
++/// If all values of `x` or of `y` are equal, the correlation is undefined and `estimate`,
++/// `statistic` and `p_value` are NaN with `conf_int = None`.
++///
+ /// # R equivalent
+ /// `cor.test(x, y, method = "spearman")`
+ pub fn spearman(x: &[f64], y: &[f64], conf_level: Option<f64>) -> Result<CorrelationResult> {
+@@ -44,100 +46,13 @@ pub fn spearman(x: &[f64], y: &[f64], conf_level: Option<f64>) -> Result<Correla
+     let ranks_y = rank(y)?;
+ 
+     // Compute Pearson correlation of ranks
+-    let mean_rx: f64 = ranks_x.iter().sum::<f64>() / n as f64;
+-    let mean_ry: f64 = ranks_y.iter().sum::<f64>() / n as f64;
+-
+-    let mut sum_xy = 0.0;
+-    let mut sum_xx = 0.0;
+-    let mut sum_yy = 0.0;
+-
+-    for i in 0..n {
+-        let dx = ranks_x[i] - mean_rx;
+-        let dy = ranks_y[i] - mean_ry;
+-        sum_xy += dx * dy;
+-        sum_xx += dx * dx;
+-        sum_yy += dy * dy;
+-    }
+-
+-    let rho = if sum_xx == 0.0 || sum_yy == 0.0 {
+-        // All values in one variable are the same (all tied)
+-        0.0
+-    } else {
+-        sum_xy / (sum_xx * sum_yy).sqrt()
+-    };
+-
+-    // Clamp rho to [-1, 1] to handle numerical precision issues
+-    let rho = rho.clamp(-1.0, 1.0);
+-
+-    // Compute t-statistic (same as Pearson)
+-    let df = (n - 2) as f64;
+-    let t_stat = if (1.0 - rho * rho).abs() < 1e-15 {
+-        if rho > 0.0 {
+-            f64::INFINITY
+-        } else {
+-            f64::NEG_INFINITY
+-        }
+-    } else {
+-        rho * (df / (1.0 - rho * rho)).sqrt()
+-    };
+-
+-    // Compute two-sided p-value using t-distribution
+-    // R uses t-distribution approximation for Spearman as well
+-    let p_value = if t_stat.is_infinite() {
+-        0.0
+-    } else {
+-        2.0 * t_sf(t_stat.abs(), df)
+-    };
+-
+-    // Compute confidence interval using Fisher z-transformation
+-    let conf_int = conf_level.map(|level| fisher_z_confidence_interval(rho, n, level));
+-
+-    Ok(CorrelationResult {
+-        estimate: rho,
+-        statistic: t_stat,
+-        df: Some(df),
+-        p_value,
+-        conf_int,
+-        method: CorrelationMethod::Spearman,
++    let coefficient = centered::correlation(&ranks_x, &ranks_y);
++    Ok(coefficient_result(
++        coefficient,
+         n,
+-    })
+-}
+-
+-/// Compute confidence interval for correlation using Fisher's z-transformation.
+-fn fisher_z_confidence_interval(r: f64, n: usize, conf_level: f64) -> CorrelationConfInt {
+-    // Handle perfect correlations
+-    if r.abs() >= 1.0 - 1e-10 {
+-        return CorrelationConfInt {
+-            lower: r.signum(),
+-            upper: r.signum(),
+-            conf_level,
+-        };
+-    }
+-
+-    // Fisher z-transformation
+-    let z = 0.5 * ((1.0 + r) / (1.0 - r)).ln();
+-
+-    // Standard error of z (same formula as Pearson)
+-    let se_z = 1.0 / ((n - 3) as f64).sqrt();
+-
+-    // Get z critical value
+-    let alpha = 1.0 - conf_level;
+-    let normal = Normal::new(0.0, 1.0).unwrap();
+-    let z_crit = normal.inverse_cdf(1.0 - alpha / 2.0);
+-
+-    // Confidence interval in z-space
+-    let z_lower = z - z_crit * se_z;
+-    let z_upper = z + z_crit * se_z;
+-
+-    // Transform back to r-space
+-    let r_lower = z_lower.tanh().clamp(-1.0, 1.0);
+-    let r_upper = z_upper.tanh().clamp(-1.0, 1.0);
+-
+-    CorrelationConfInt {
+-        lower: r_lower,
+-        upper: r_upper,
+         conf_level,
+-    }
++        CorrelationMethod::Spearman,
++    ))
+ }
+ 
+ #[cfg(test)]
+@@ -188,4 +103,11 @@ mod tests {
+ 
+         assert!((result.estimate - (-1.0)).abs() < 1e-10);
+     }
++
++    #[test]
++    fn test_spearman_constant_is_nan() {
++        let r = spearman(&[1.0, 2.0, 3.0, 4.0], &[7.0; 4], Some(0.95)).unwrap();
++        assert!(r.estimate.is_nan() && r.statistic.is_nan() && r.p_value.is_nan());
++        assert!(r.conf_int.is_none());
++    }
+ }
+diff --git a/src/distributional/normality.rs b/src/distributional/normality.rs
+index 1edf921..f626324 100644
+--- a/src/distributional/normality.rs
++++ b/src/distributional/normality.rs
+@@ -1,5 +1,6 @@
+ use crate::error::{Result, StatError};
+-use statrs::distribution::{ContinuousCDF, Normal};
++use crate::utils::dist::Normal;
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Result of Shapiro-Wilk test
+ #[derive(Debug, Clone)]
+diff --git a/src/drift/z.rs b/src/drift/z.rs
+index e0dc0cc..ade5ef7 100644
+--- a/src/drift/z.rs
++++ b/src/drift/z.rs
+@@ -4,8 +4,9 @@ use super::{category_counts, OrdF64};
+ use crate::error::{Result, StatError};
+ use crate::parametric::Alternative;
+ use crate::utils::dist::chisq_sf;
++use crate::utils::dist::Normal;
+ use crate::utils::finite::ensure_finite;
+-use statrs::distribution::{ContinuousCDF, Normal};
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Result of [`z_test`].
+ #[derive(Debug, Clone, PartialEq)]
+diff --git a/src/equivalence/correlation_tost.rs b/src/equivalence/correlation_tost.rs
+index 0505a9b..865ba0b 100644
+--- a/src/equivalence/correlation_tost.rs
++++ b/src/equivalence/correlation_tost.rs
+@@ -5,7 +5,8 @@
+ 
+ use crate::equivalence::{EquivalenceBounds, OneSidedTestResult, TostResult};
+ use crate::error::{Result, StatError};
+-use statrs::distribution::{ContinuousCDF, Normal};
++use crate::utils::dist::Normal;
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Method for computing the correlation coefficient.
+ #[derive(Debug, Clone, Copy, PartialEq)]
+diff --git a/src/equivalence/proportion_tost.rs b/src/equivalence/proportion_tost.rs
+index 8629579..39703db 100644
+--- a/src/equivalence/proportion_tost.rs
++++ b/src/equivalence/proportion_tost.rs
+@@ -5,7 +5,8 @@
+ 
+ use crate::equivalence::{EquivalenceBounds, OneSidedTestResult, TostResult};
+ use crate::error::{Result, StatError};
+-use statrs::distribution::{ContinuousCDF, Normal};
++use crate::utils::dist::Normal;
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Perform TOST for a single proportion.
+ ///
+diff --git a/src/equivalence/ttest_tost.rs b/src/equivalence/ttest_tost.rs
+index 34aa224..488061f 100644
+--- a/src/equivalence/ttest_tost.rs
++++ b/src/equivalence/ttest_tost.rs
+@@ -4,9 +4,9 @@
+ 
+ use crate::equivalence::{EquivalenceBounds, OneSidedTestResult, TostResult};
+ use crate::error::{Result, StatError};
++use crate::utils::dist::StudentsT;
+ use crate::utils::dist::{cdf_or_nan, inv_or_nan, sf_or_nan};
+ use crate::utils::math::{mean, variance};
+-use statrs::distribution::StudentsT;
+ 
+ /// Perform one-sample TOST to test if a mean is equivalent to a specified value.
+ ///
+diff --git a/src/equivalence/wilcoxon_tost.rs b/src/equivalence/wilcoxon_tost.rs
+index edf7a12..e2fe55e 100644
+--- a/src/equivalence/wilcoxon_tost.rs
++++ b/src/equivalence/wilcoxon_tost.rs
+@@ -6,9 +6,10 @@
+ use crate::equivalence::{EquivalenceBounds, OneSidedTestResult, TostResult};
+ use crate::error::{Result, StatError};
+ use crate::nonparametric::ranks::rank_with_ties;
++use crate::utils::dist::Normal;
+ use crate::utils::finite::ensure_finite;
+ use crate::utils::select::{kth_pairwise_difference, kth_walsh_average, median_by};
+-use statrs::distribution::{ContinuousCDF, Normal};
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Perform TOST for paired samples using Wilcoxon signed-rank test.
+ ///
+diff --git a/src/equivalence/yuen_tost.rs b/src/equivalence/yuen_tost.rs
+index f1737c6..e1d5d2d 100644
+--- a/src/equivalence/yuen_tost.rs
++++ b/src/equivalence/yuen_tost.rs
+@@ -5,9 +5,9 @@
+ 
+ use crate::equivalence::{EquivalenceBounds, OneSidedTestResult, TostResult};
+ use crate::error::{Result, StatError};
++use crate::utils::dist::StudentsT;
+ use crate::utils::dist::{cdf_or_nan, inv_or_nan, sf_or_nan};
+ use crate::utils::finite::ensure_no_nan;
+-use statrs::distribution::StudentsT;
+ 
+ /// Perform robust TOST using Yuen's trimmed means test.
+ ///
+diff --git a/src/forecast/clark_west.rs b/src/forecast/clark_west.rs
+index 1f9ebed..1188133 100644
+--- a/src/forecast/clark_west.rs
++++ b/src/forecast/clark_west.rs
+@@ -1,6 +1,7 @@
+ use crate::error::{Result, StatError};
++use crate::utils::dist::Normal;
+ use crate::utils::finite::ensure_finite;
+-use statrs::distribution::{ContinuousCDF, Normal};
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Result of Clark-West test for nested model comparison
+ #[derive(Debug, Clone)]
+diff --git a/src/forecast/diebold_mariano.rs b/src/forecast/diebold_mariano.rs
+index b8b04cb..52aca3b 100644
+--- a/src/forecast/diebold_mariano.rs
++++ b/src/forecast/diebold_mariano.rs
+@@ -1,7 +1,8 @@
+ use crate::error::{Result, StatError};
+ use crate::parametric::Alternative;
++use crate::utils::dist::Normal;
+ use crate::utils::finite::ensure_finite;
+-use statrs::distribution::{ContinuousCDF, Normal};
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Loss function for Diebold-Mariano test
+ #[derive(Debug, Clone, Copy)]
+diff --git a/src/nonparametric/hodges_lehmann.rs b/src/nonparametric/hodges_lehmann.rs
+index 378fe19..766e9d1 100644
+--- a/src/nonparametric/hodges_lehmann.rs
++++ b/src/nonparametric/hodges_lehmann.rs
+@@ -18,7 +18,8 @@
+ use super::wilcoxon::ConfidenceInterval;
+ use super::wilcoxon_dist::{cdf_le, mann_whitney_pmf, quantile, wilcoxon_pmf};
+ use crate::parametric::Alternative;
+-use statrs::distribution::{ContinuousCDF, Normal};
++use crate::utils::dist::Normal;
++use statrs::distribution::ContinuousCDF;
+ 
+ /// R's default `tol.root` for `wilcox.test`.
+ const TOL_ROOT: f64 = 1e-4;
+diff --git a/src/nonparametric/wilcoxon.rs b/src/nonparametric/wilcoxon.rs
+index 60ceda2..498452d 100644
+--- a/src/nonparametric/wilcoxon.rs
++++ b/src/nonparametric/wilcoxon.rs
+@@ -6,8 +6,9 @@ use crate::nonparametric::wilcoxon_dist::{
+     wilcoxon_pmf,
+ };
+ use crate::parametric::Alternative;
++use crate::utils::dist::Normal;
+ use crate::utils::finite::{ensure_finite_param, ensure_no_nan};
+-use statrs::distribution::{ContinuousCDF, Normal};
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Compute tie correction factor: sum(t^3 - t) for all tie groups.
+ fn tie_correction(tie_sizes: &[usize]) -> f64 {
+@@ -167,12 +168,15 @@ pub fn mann_whitney_u(
+     let use_exact = exact && !has_ties && mann_whitney_exact_feasible(nx, ny);
+     let p_value = if use_exact {
+         mann_whitney_exact_p(nx, ny, u1, &alternative)
+-    } else if sigma_sq <= 0.0 {
+-        // Every observation is tied: Var(U) = 0 and U equals its null
+-        // expectation, so there is no evidence of a shift. R returns NaN here
+-        // (0/0) for the two-sided test and 1 for one-sided tests;
+-        // scipy.stats.mannwhitneyu returns 1. We return 1.
+-        1.0
++    } else if tie_sizes == [n] {
++        // Every observation is tied: U equals its null expectation and
++        // Var(U) = 0, so z is 0/0, as in R and SciPy, unless the continuity
++        // correction of a one-sided test makes it infinite, with p = 1.
++        if continuity_correction && alternative != Alternative::TwoSided {
++            1.0
++        } else {
++            f64::NAN
++        }
+     } else {
+         // Normal approximation with optional continuity correction
+         let correction = if continuity_correction { 0.5 } else { 0.0 };
+@@ -297,10 +301,16 @@ pub fn wilcoxon_signed_rank(
+     let n_nonzero = diffs.len();
+ 
+     if n_nonzero == 0 {
+-        // All differences are zero - return 0 statistic with p-value 1
++        // All differences are zero. 0 is the only value the statistic can have, so the exact
++        // p-value is 1; the normal approximation of the statistic is 0/0.
++        let (statistic, p_value) = if exact {
++            (0.0, 1.0)
++        } else {
++            (f64::NAN, f64::NAN)
++        };
+         return Ok(WilcoxonResult {
+-            statistic: 0.0,
+-            p_value: 1.0,
++            statistic,
++            p_value,
+             estimate: None,
+             conf_int: None,
+             null_value: mu_shift,
+@@ -620,8 +630,8 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn test_mann_whitney_all_tied_p_is_one() {
+-        // Var(U) = 0: scipy.stats.mannwhitneyu -> p = 1 (R: NaN two-sided, 1 one-sided)
++    fn test_mann_whitney_all_tied() {
++        // Var(U) = 0: R -> NaN two-sided, 1 one-sided; SciPy -> NaN without a correction
+         let x = [5.0; 6];
+         let y = [5.0; 7];
+         for alt in [
+@@ -630,8 +640,14 @@ mod tests {
+             Alternative::Greater,
+         ] {
+             let r = mann_whitney_u(&x, &y, alt, true, false, None, None).unwrap();
+-            assert_eq!(r.p_value, 1.0);
++            if alt == Alternative::TwoSided {
++                assert!(r.p_value.is_nan());
++            } else {
++                assert_eq!(r.p_value, 1.0);
++            }
+             assert_eq!(r.statistic, 21.0);
++            let r = mann_whitney_u(&x, &y, alt, false, false, None, None).unwrap();
++            assert!(r.p_value.is_nan());
+         }
+     }
+ 
+@@ -666,4 +682,15 @@ mod tests {
+         .unwrap();
+         assert_eq!(r.p_value, 1.0);
+     }
++
++    #[test]
++    fn test_wilcoxon_no_difference() {
++        let x = [1.0, 2.0, 3.0];
++        let test =
++            |exact| wilcoxon_signed_rank(&x, &x, Alternative::TwoSided, true, exact, None, None);
++        let r = test(true).unwrap();
++        assert_eq!((r.statistic, r.p_value), (0.0, 1.0));
++        let r = test(false).unwrap();
++        assert!(r.statistic.is_nan() && r.p_value.is_nan());
++    }
+ }
+diff --git a/src/parametric/ttest.rs b/src/parametric/ttest.rs
+index 4c768c2..a276f69 100644
+--- a/src/parametric/ttest.rs
++++ b/src/parametric/ttest.rs
+@@ -1,6 +1,7 @@
+ use crate::error::{Result, StatError};
+-use crate::utils::math::{mean, variance};
+-use statrs::distribution::{ContinuousCDF, StudentsT};
++use crate::utils::centered::{center, exact, exact_differences, headroom, Sample};
++use crate::utils::dist::StudentsT;
++use statrs::distribution::ContinuousCDF;
+ 
+ /// The kind of t-test to perform
+ #[derive(Debug, Clone, Copy, PartialEq)]
+@@ -76,8 +77,8 @@ pub fn t_test(
+     conf_level: Option<f64>,
+ ) -> Result<TTestResult> {
+     match kind {
+-        TTestKind::Welch => welch_t_test(x, y, alternative, mu, conf_level),
+-        TTestKind::Student => student_t_test(x, y, alternative, mu, conf_level),
++        TTestKind::Welch => two_sample_t_test(x, y, false, alternative, mu, conf_level),
++        TTestKind::Student => two_sample_t_test(x, y, true, alternative, mu, conf_level),
+         TTestKind::Paired => paired_t_test(x, y, alternative, mu, conf_level),
+     }
+ }
+@@ -113,82 +114,42 @@ pub fn t_test_one_sample(
+     if n < 2 {
+         return Err(StatError::InsufficientData { needed: 2, got: n });
+     }
+-    let mean_x = mean(x)?;
+-    let se = (variance(x)? / n as f64).sqrt();
+-    let t_stat = (mean_x - mu) / se;
+-    let df = n as f64 - 1.0;
+-    let p_value = compute_p_value(t_stat, df, alternative);
+-    let conf_int = compute_conf_int(mean_x, se, df, conf_level, alternative)?;
+-    Ok(TTestResult {
+-        statistic: t_stat,
+-        df,
+-        p_value,
+-        mean_x,
+-        mean_y: None,
+-        conf_int,
+-        null_value: mu,
+-    })
++    let factor = headroom(&[x, &[mu]]);
++    let sample = center(&[exact(x, factor)]).remove(0);
++    one_sample_result(&sample, factor, alternative, mu, conf_level)
+ }
+ 
+-/// Welch's t-test for independent samples with unequal variances
+-fn welch_t_test(
+-    x: &[f64],
+-    y: &[f64],
++/// The test of `H0: mean = mu` for one sample, of values or of differences, which are taken times
++/// `factor`.
++fn one_sample_result(
++    sample: &Sample,
++    factor: f64,
+     alternative: Alternative,
+     mu: f64,
+     conf_level: Option<f64>,
+ ) -> Result<TTestResult> {
+-    let nx = x.len();
+-    let ny = y.len();
+-
+-    if nx < 2 {
+-        return Err(StatError::InsufficientData { needed: 2, got: nx });
+-    }
+-    if ny < 2 {
+-        return Err(StatError::InsufficientData { needed: 2, got: ny });
+-    }
+-
+-    let mean_x = mean(x)?;
+-    let mean_y = mean(y)?;
+-    let var_x = variance(x)?;
+-    let var_y = variance(y)?;
+-
+-    let nx_f = nx as f64;
+-    let ny_f = ny as f64;
+-
+-    // Standard error of the difference
+-    let se_x = var_x / nx_f;
+-    let se_y = var_y / ny_f;
+-    let se = (se_x + se_y).sqrt();
+-
+-    // t-statistic (testing H0: mean_x - mean_y = mu)
+-    let t_stat = (mean_x - mean_y - mu) / se;
+-
+-    // Welch-Satterthwaite degrees of freedom
+-    let num = (se_x + se_y).powi(2);
+-    let denom = (se_x.powi(2) / (nx_f - 1.0)) + (se_y.powi(2) / (ny_f - 1.0));
+-    let df = num / denom;
+-
+-    let p_value = compute_p_value(t_stat, df, alternative);
+-
+-    // Confidence interval for the difference in means
+-    let conf_int = compute_conf_int(mean_x - mean_y, se, df, conf_level, alternative)?;
+-
++    // Distances and standard errors in the sample's units; `unit` turns them into the caller's.
++    let unit = |v: f64| v * sample.unit / factor;
++    let se = (sample.variance() / sample.n).sqrt();
++    let t_stat = sample.mean_minus(mu * factor).hi / se;
++    let df = sample.n - 1.0;
++    let mean_x = sample.mean() / factor;
+     Ok(TTestResult {
+         statistic: t_stat,
+         df,
+-        p_value,
++        p_value: compute_p_value(t_stat, df, alternative),
+         mean_x,
+-        mean_y: Some(mean_y),
+-        conf_int,
++        mean_y: None,
++        conf_int: compute_conf_int(mean_x, unit(se), df, conf_level, alternative)?,
+         null_value: mu,
+     })
+ }
+ 
+-/// Student's t-test for independent samples with equal variances assumed
+-fn student_t_test(
++/// Student's t-test, for samples with equal variances, or Welch's, for any
++fn two_sample_t_test(
+     x: &[f64],
+     y: &[f64],
++    equal_variances: bool,
+     alternative: Alternative,
+     mu: f64,
+     conf_level: Option<f64>,
+@@ -203,37 +164,40 @@ fn student_t_test(
+         return Err(StatError::InsufficientData { needed: 2, got: ny });
+     }
+ 
+-    let mean_x = mean(x)?;
+-    let mean_y = mean(y)?;
+-    let var_x = variance(x)?;
+-    let var_y = variance(y)?;
+-
+-    let nx_f = nx as f64;
+-    let ny_f = ny as f64;
+-
+-    // Pooled variance
+-    let pooled_var = ((nx_f - 1.0) * var_x + (ny_f - 1.0) * var_y) / (nx_f + ny_f - 2.0);
+-
+-    // Standard error of the difference
+-    let se = (pooled_var * (1.0 / nx_f + 1.0 / ny_f)).sqrt();
++    let factor = headroom(&[x, y, &[mu]]);
++    let samples = center(&[exact(x, factor), exact(y, factor)]);
++    let (sample_x, sample_y) = (&samples[0], &samples[1]);
++    let (nx_f, ny_f) = (sample_x.n, sample_y.n);
++    let (var_x, var_y) = (sample_x.variance(), sample_y.variance());
++
++    // Distances and standard errors are in the samples' units, a power of two next to the
++    // spread, so that no square leaves the range of a double.
++    let (se, df) = if equal_variances {
++        let df = nx_f + ny_f - 2.0;
++        let pooled_var = ((nx_f - 1.0) * var_x + (ny_f - 1.0) * var_y) / df;
++        ((pooled_var * (1.0 / nx_f + 1.0 / ny_f)).sqrt(), df)
++    } else {
++        // Welch-Satterthwaite degrees of freedom, from the shares of the squared error
++        let (se_x, se_y) = (var_x / nx_f, var_y / ny_f);
++        let sum = se_x + se_y;
++        let shares = (se_x / sum).powi(2) / (nx_f - 1.0) + (se_y / sum).powi(2) / (ny_f - 1.0);
++        (sum.sqrt(), 1.0 / shares)
++    };
+ 
+     // t-statistic (testing H0: mean_x - mean_y = mu)
+-    let t_stat = (mean_x - mean_y - mu) / se;
+-
+-    // Degrees of freedom
+-    let df = nx_f + ny_f - 2.0;
+-
+-    let p_value = compute_p_value(t_stat, df, alternative);
++    let t_stat = sample_x.mean_difference(sample_y, mu * factor).hi / se;
+ 
+     // Confidence interval for the difference in means
+-    let conf_int = compute_conf_int(mean_x - mean_y, se, df, conf_level, alternative)?;
++    let unit = |v: f64| v * sample_x.unit / factor;
++    let difference = unit(sample_x.mean_difference(sample_y, 0.0).hi);
++    let conf_int = compute_conf_int(difference, unit(se), df, conf_level, alternative)?;
+ 
+     Ok(TTestResult {
+         statistic: t_stat,
+         df,
+-        p_value,
+-        mean_x,
+-        mean_y: Some(mean_y),
++        p_value: compute_p_value(t_stat, df, alternative),
++        mean_x: sample_x.mean() / factor,
++        mean_y: Some(sample_y.mean() / factor),
+         conf_int,
+         null_value: mu,
+     })
+@@ -261,43 +225,16 @@ fn paired_t_test(
+         return Err(StatError::InsufficientData { needed: 2, got: n });
+     }
+ 
+-    // Compute differences
+-    let diffs: Vec<f64> = x.iter().zip(y.iter()).map(|(xi, yi)| xi - yi).collect();
+-
+-    let mean_diff = mean(&diffs)?;
+-    let var_diff = variance(&diffs)?;
+-
+-    let n_f = n as f64;
+-
+-    // Standard error of the mean difference
+-    let se = (var_diff / n_f).sqrt();
+-
+-    // t-statistic (testing H0: mean_diff = mu)
+-    let t_stat = (mean_diff - mu) / se;
+-
+-    // Degrees of freedom
+-    let df = n_f - 1.0;
+-
+-    let p_value = compute_p_value(t_stat, df, alternative);
+-
+-    // Confidence interval for the mean difference
+-    let conf_int = compute_conf_int(mean_diff, se, df, conf_level, alternative)?;
+-
+-    Ok(TTestResult {
+-        statistic: t_stat,
+-        df,
+-        p_value,
+-        mean_x: mean_diff,
+-        mean_y: None,
+-        conf_int,
+-        null_value: mu,
+-    })
++    // The differences, which are not rounded
++    let factor = headroom(&[x, y, &[mu]]);
++    let sample = center(&[exact_differences(x, y, factor)]).remove(0);
++    one_sample_result(&sample, factor, alternative, mu, conf_level)
+ }
+ 
+ /// Compute p-value from t-statistic and degrees of freedom
+ ///
+ /// Returns NaN when the statistic or the degrees of freedom are undefined
+-/// (e.g. constant samples give `0/0`), instead of panicking inside statrs.
++/// (e.g. constant samples give `0/0`).
+ fn compute_p_value(t_stat: f64, df: f64, alternative: Alternative) -> f64 {
+     if t_stat.is_nan() {
+         return f64::NAN;
+@@ -363,3 +300,92 @@ fn compute_conf_int(
+         None => Ok(None),
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn assert_close(got: f64, want: f64) {
++        assert!((got / want - 1.0).abs() < 1e-14, "{got} vs {want}");
++    }
++
++    const X: [f64; 4] = [1.0, 2.0, 4.0, 3.0];
++    const Y: [f64; 5] = [3.0, 5.0, 4.0, 7.0, 6.0];
++
++    /// References from mpmath with 60 digits: the tests do not change with the size of the data, nor
++    /// with their distance from 0.
++    #[test]
++    fn two_sample_tests_at_every_size() {
++        for (scale, offset) in [
++            (1.0, 0.0),
++            (1.0, 1e15),
++            (2f64.powi(-1000), 0.0),
++            (2f64.powi(1020), 0.0),
++        ] {
++            let x = X.map(|v| v * scale + offset);
++            let y = Y.map(|v| v * scale + offset);
++            for (kind, t, df, p) in [
++                (
++                    TTestKind::Student,
++                    -2.545_875_386_086_578,
++                    7.0,
++                    0.038_333_728_836_030_9,
++                ),
++                (
++                    TTestKind::Welch,
++                    -2.611_164_839_335_467_4,
++                    6.980_769_230_769_231,
++                    0.034_938_782_359_964,
++                ),
++            ] {
++                let r = t_test(&x, &y, kind, Alternative::TwoSided, 0.0, Some(0.95)).unwrap();
++                assert_close(r.statistic, t);
++                assert_close(r.df, df);
++                assert!((r.p_value / p - 1.0).abs() < 1e-12);
++                let ci = r.conf_int.unwrap();
++                assert_close((ci.lower + ci.upper) / scale, -5.0);
++            }
++        }
++    }
++
++    #[test]
++    fn one_sample_and_paired_tests_at_every_size() {
++        for (scale, offset) in [
++            (1.0, 0.0),
++            (1.0, 1e15),
++            (2f64.powi(-1000), 0.0),
++            (2f64.powi(1020), 0.0),
++        ] {
++            let x = X.map(|v| v * scale + offset);
++            let mu = scale + offset;
++            let one = t_test_one_sample(&x, Alternative::TwoSided, mu, None).unwrap();
++            let paired = t_test(
++                &x,
++                &[mu; 4],
++                TTestKind::Paired,
++                Alternative::TwoSided,
++                0.0,
++                None,
++            )
++            .unwrap();
++            for r in [one, paired] {
++                assert_close(r.statistic, 2.323_790_007_724_45);
++                assert!((r.p_value / 0.102_728_078_858_399 - 1.0).abs() < 1e-12);
++            }
++        }
++    }
++
++    #[test]
++    fn constant_samples() {
++        let test = |x: f64, y: f64, kind| {
++            let r = t_test(&[x; 3], &[y; 3], kind, Alternative::TwoSided, 0.0, None).unwrap();
++            (r.statistic, r.p_value)
++        };
++        for kind in [TTestKind::Student, TTestKind::Welch, TTestKind::Paired] {
++            let (t, p) = test(0.1, 0.1, kind);
++            assert!(t.is_nan() && p.is_nan());
++        }
++        assert_eq!(test(0.3, 0.1, TTestKind::Student), (f64::INFINITY, 0.0));
++        assert_eq!(test(0.1, 0.3, TTestKind::Paired), (f64::NEG_INFINITY, 0.0));
++    }
++}
+diff --git a/src/parametric/yuen.rs b/src/parametric/yuen.rs
+index b998f93..789b6b5 100644
+--- a/src/parametric/yuen.rs
++++ b/src/parametric/yuen.rs
+@@ -1,7 +1,8 @@
+ use crate::error::{Result, StatError};
++use crate::utils::dist::StudentsT;
+ use crate::utils::finite::ensure_no_nan;
+ use crate::Alternative;
+-use statrs::distribution::{ContinuousCDF, StudentsT};
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Confidence interval for Yuen's test
+ #[derive(Debug, Clone)]
+diff --git a/src/posthoc/dunn.rs b/src/posthoc/dunn.rs
+index c392174..596f2dc 100644
+--- a/src/posthoc/dunn.rs
++++ b/src/posthoc/dunn.rs
+@@ -4,8 +4,9 @@ use super::{group_index, p_adjust, pairs, PAdjustMethod, PairwiseComparison, Pai
+ use crate::error::Result;
+ use crate::nonparametric::ranks::rank_with_ties;
+ use crate::parametric::Alternative;
++use crate::utils::dist::Normal;
+ use crate::utils::finite::ensure_no_nan;
+-use statrs::distribution::{ContinuousCDF, Normal};
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Dunn's test for all pairwise differences in mean ranks, with tie
+ /// correction and p-value adjustment, matching `FSA::dunnTest(values ~
+diff --git a/src/posthoc/tukey_dist.rs b/src/posthoc/tukey_dist.rs
+index 813a50d..d04c045 100644
+--- a/src/posthoc/tukey_dist.rs
++++ b/src/posthoc/tukey_dist.rs
+@@ -1,318 +1,383 @@
+-//! Studentized range distribution: ports of R's `ptukey.c` and `qtukey.c`
+-//! (Copenhaver & Holland 1988, AS 190), which R's `TukeyHSD` uses.
++//! Studentized range distribution: the distribution function and the quantiles that R calls
++//! `ptukey` and `qtukey`, which Tukey's test uses.
++//!
++//! The double integral of the distribution is taken by the trapezoidal rule, which converges
++//! faster than any power of the step for integrands that are analytic and fall off on both sides
++//! (Trefethen and Weideman, SIAM Review 56 (2014) 385-458). Each tail has an integral of its own, so
++//! that a small one keeps its digits. R's algorithm (AS 190, Copenhaver and Holland 1988) is off by
++//! up to 1e-3 for few degrees of freedom and forms the upper tail as 1 minus the lower one.
+ 
+-// Quadrature constants are copied verbatim from R's sources.
+-#![allow(clippy::excessive_precision)]
++use crate::utils::dist::normal_tail;
++use crate::utils::students_t;
++use std::f64::consts::{FRAC_1_PI, FRAC_1_SQRT_2, FRAC_2_SQRT_PI, PI};
+ 
+-use statrs::function::gamma::ln_gamma;
+-use std::f64::consts::{LN_2, SQRT_2};
++/// The positive nodes and the weights of the Gauss-Legendre rule with 12 points on [-1, 1].
++const LEGENDRE: [(f64, f64); 6] = [
++    (0.125_233_408_511_468_9, 0.249_147_045_813_402_8),
++    (0.367_831_498_998_180_2, 0.233_492_536_538_354_8),
++    (0.587_317_954_286_617_4, 0.203_167_426_723_065_9),
++    (0.769_902_674_194_304_7, 0.160_078_328_543_346_2),
++    (0.904_117_256_370_474_9, 0.106_939_325_995_318_43),
++    (0.981_560_634_246_719_3, 0.047_175_336_386_511_83),
++];
+ 
+-const M_1_SQRT_2PI: f64 = 0.398_942_280_401_432_677_939_946_059_934;
++/// The standard normal density.
++fn normal_density(z: f64) -> f64 {
++    0.5 * FRAC_1_SQRT_2 * FRAC_2_SQRT_PI * (-0.5 * z * z).exp()
++}
+ 
+-/// Standard normal CDF, Φ(x) = erfc(-x/√2)/2.
+-fn pnorm(x: f64) -> f64 {
+-    0.5 * statrs::function::erf::erfc(-x / SQRT_2)
++/// `P(z - w < Z < z)` for a standard normal `Z`.
++fn normal_between(z: f64, w: f64) -> f64 {
++    if w >= 1.0 {
++        // The tails on the side where both are small differ by a factor of 2 or more.
++        return if z < 0.5 * w {
++            normal_tail(-z) - normal_tail(w - z)
++        } else {
++            normal_tail(z - w) - normal_tail(z)
++        };
++    }
++    let half = 0.5 * w;
++    let m = z - half;
++    let pairs = LEGENDRE.iter().map(|(node, weight)| {
++        weight * (normal_density(m - half * node) + normal_density(m + half * node))
++    });
++    half * pairs.sum::<f64>()
+ }
+ 
+-/// Probability integral of Hartley's form of the range (R's `wprob`).
+-fn wprob(w: f64, rr: f64, cc: f64) -> f64 {
+-    const NLEG: usize = 12;
+-    const IHALF: usize = 6;
+-    const C1: f64 = -30.0;
+-    const C2: f64 = -50.0;
+-    const C3: f64 = 60.0;
+-    const BB: f64 = 8.0;
+-    const WLAR: f64 = 3.0;
+-    const WINCR1: f64 = 2.0;
+-    const WINCR2: f64 = 3.0;
+-    const XLEG: [f64; IHALF] = [
+-        0.981_560_634_246_719_250_690_549_090_149,
+-        0.904_117_256_370_474_856_678_465_866_119,
+-        0.769_902_674_194_304_687_036_893_833_213,
+-        0.587_317_954_286_617_447_296_702_418_941,
+-        0.367_831_498_998_180_193_752_691_536_644,
+-        0.125_233_408_511_468_915_472_441_369_464,
+-    ];
+-    const ALEG: [f64; IHALF] = [
+-        0.047_175_336_386_511_827_194_615_961_485,
+-        0.106_939_325_995_318_430_960_254_718_194,
+-        0.160_078_328_543_346_226_334_652_529_543,
+-        0.203_167_426_723_065_921_749_064_455_810,
+-        0.233_492_536_538_354_808_760_849_898_925,
+-        0.249_147_045_813_402_785_000_562_436_043,
+-    ];
++/// The step of the trapezoidal rule over the largest of `k` standard normal values, and the number of
++/// steps on each side of the middle, beyond which nothing matters. The rule has an error of about
++/// `exp(-2 pi^2 / (k h^2))` for the two integrals below, which is less than 1e-17 for this step `h`.
++fn range_steps(k: f64) -> (f64, i32) {
++    let step = 0.7 / k.sqrt();
++    (step, (9.0 / step) as i32)
++}
++
++/// `P(W <= w)` for the range `W` of `k` standard normal values: their largest is `z`, with the density
++/// `k phi(z)`, and the others lie between `z - w` and `z`.
++fn range_below(w: f64, k: f64) -> f64 {
++    let (step, last) = range_steps(k);
++    let terms = (-last..=last).map(|i| {
++        let z = step * f64::from(i);
++        normal_density(z) * normal_between(z, w).powf(k - 1.0)
++    });
++    k * step * terms.sum::<f64>()
++}
+ 
+-    let qsqz = w * 0.5;
+-    if qsqz >= BB {
+-        return 1.0;
++/// `P(W > w)`: the largest value is `z`, and not all of the others lie above `z - w`, for which
++/// `Phi(z)^(k - 1)` turns into the difference to `(Phi(z) - Phi(z - w))^(k - 1)`, formed without
++/// cancellation. Where it matters, `z` is not far from `w / 2`.
++fn range_above(w: f64, k: f64) -> f64 {
++    let (step, last) = range_steps(k);
++    let terms = (-last..=last).map(|i| {
++        let d = step * f64::from(i);
++        let z = 0.5 * w + d;
++        let (below, beyond) = (normal_tail(-z), normal_tail(0.5 * w - d));
++        let others = -((k - 1.0) * (-beyond / below).ln_1p()).exp_m1();
++        normal_density(z) * below.powf(k - 1.0) * others
++    });
++    k * step * terms.sum::<f64>()
++}
++
++/// `exp(v) - 1 - v`.
++fn exp_deficit(v: f64) -> f64 {
++    if v.abs() > 0.5 {
++        return v.exp_m1() - v;
+     }
+-    let mut pr_w = 2.0 * pnorm(qsqz) - 1.0;
+-    if pr_w >= (C2 / cc).exp() {
+-        pr_w = pr_w.powf(cc);
+-    } else {
+-        pr_w = 0.0;
++    let (mut term, mut sum) = (v, 0.0);
++    for n in 2..18 {
++        term *= v / f64::from(n);
++        sum += term;
+     }
+-    let wincr = if w > WLAR { WINCR1 } else { WINCR2 };
++    sum
++}
+ 
+-    let mut blb = qsqz;
+-    let binc = (BB - qsqz) / wincr;
+-    let mut bub = blb + binc;
+-    let mut einsum = 0.0;
+-    let cc1 = cc - 1.0;
+-    let mut wi = 1.0;
+-    while wi <= wincr {
+-        let mut elsum = 0.0;
+-        let a = 0.5 * (bub + blb);
+-        let b = 0.5 * (bub - blb);
+-        for jj in 1..=NLEG {
+-            let (j, xx) = if IHALF < jj {
+-                let j = NLEG - jj + 1;
+-                (j, XLEG[j - 1])
+-            } else {
+-                (jj, -XLEG[jj - 1])
+-            };
+-            let c = b * xx;
+-            let ac = a + c;
+-            let qexpo = ac * ac;
+-            if qexpo > C3 {
+-                break;
+-            }
+-            let pplus = 2.0 * pnorm(ac);
+-            let pminus = 2.0 * pnorm(ac - w);
+-            let mut rinsum = pplus * 0.5 - pminus * 0.5;
+-            if rinsum >= (C1 / cc1).exp() {
+-                rinsum = (ALEG[j - 1] * (-(0.5 * qexpo)).exp()) * rinsum.powf(cc1);
+-                elsum += rinsum;
+-            }
++/// Studentized ranges: the largest of `ranges` independent ranges of `k` standard normal values, over
++/// a common `S = sqrt(chi^2 / df)`.
++struct StudentizedRange {
++    k: f64,
++    df: f64,
++    ranges: f64,
++    /// The density of `ln S` at 0, where it is largest, times `step`.
++    peak: f64,
++    /// The step of the trapezoidal rule over `ln S`.
++    step: f64,
++}
++
++impl StudentizedRange {
++    /// For `k >= 2`, `df > 0` and `ranges >= 1`.
++    fn new(k: f64, df: f64, ranges: f64) -> Self {
++        // So many degrees of freedom are infinitely many, to far more digits than a double has.
++        let df = df.min(1e30);
++        let step = (0.4 / (df + k * ranges).sqrt()).min(0.1);
++        // The density is 2 a^a exp(-a) / Gamma(a) with a = df / 2, and the quotient is
++        // sqrt(a / (2 pi)) exp(-d(a)), with Stirling's series for d(a) from a = 15 on (DLMF 5.11.1).
++        let start = 0.5 * df;
++        let steps = (16.0 - start).max(0.0).floor();
++        let ln = (0..steps as i32).map(|i| {
++            let a = start + f64::from(i);
++            1.0 - (a + 0.5) * (1.0 / a).ln_1p()
++        });
++        let (a, ln) = (start + steps, ln.sum::<f64>());
++        let s = 1.0 / (a * a);
++        let series = 1.0 / 12.0
++            - s * (1.0 / 360.0 - s * (1.0 / 1260.0 - s * (1.0 / 1680.0 - s * (1.0 / 1188.0))));
++        let peak = (df * FRAC_1_PI).sqrt() * (ln - series / a).exp() * step;
++        StudentizedRange {
++            k,
++            df,
++            ranges,
++            peak,
++            step,
+         }
+-        elsum *= ((2.0 * b) * cc) * M_1_SQRT_2PI;
+-        einsum += elsum;
+-        blb = bub;
+-        bub += binc;
+-        wi += 1.0;
+     }
+-    pr_w += einsum;
+-    if pr_w <= (C1 / rr).exp() {
+-        return 0.0;
++
++    /// The density of `ln S` at `u`, times the step.
++    fn weight(&self, u: f64) -> f64 {
++        self.peak * (-0.5 * self.df * exp_deficit(2.0 * u)).exp()
+     }
+-    pr_w = pr_w.powf(rr);
+-    if pr_w >= 1.0 {
+-        return 1.0;
++
++    /// The sum of `term(u)` over steps from `start` outwards until the terms are negligible, for
++    /// terms with one peak. Below `simple` they fall as `exp(df u)`, and their sum is that of a
++    /// geometric series, which would take long for few degrees of freedom.
++    fn sum_outwards(&self, start: f64, simple: f64, term: impl Fn(f64) -> f64) -> f64 {
++        let mut sum = term(start);
++        for direction in [1.0, -1.0] {
++            for i in 1..10_000 {
++                let u = start + direction * self.step * f64::from(i);
++                let t = term(u);
++                if u < simple {
++                    sum -= t / (-self.df * self.step).exp_m1();
++                    break;
++                }
++                sum += t;
++                // On the way up from the start the first terms can be too small for a double.
++                let over = sum > 0.0 || direction < 0.0 || self.weight(u) == 0.0;
++                if over && t <= 1e-18 * sum {
++                    break;
++                }
++            }
++        }
++        sum
+     }
+-    pr_w
+-}
+ 
+-/// Lower-tail CDF of the studentized range, P(Q <= q), for `nmeans` means,
+-/// `df` error degrees of freedom and `nranges` ranges (1 for Tukey HSD).
+-fn ptukey_lower(q: f64, nranges: f64, nmeans: f64, df: f64) -> f64 {
+-    const NLEGQ: usize = 16;
+-    const IHALFQ: usize = 8;
+-    const EPS1: f64 = -30.0;
+-    const EPS2: f64 = 1.0e-14;
+-    const DHAF: f64 = 100.0;
+-    const DQUAR: f64 = 800.0;
+-    const DEIGH: f64 = 5000.0;
+-    const DLARG: f64 = 25000.0;
+-    const XLEGQ: [f64; IHALFQ] = [
+-        0.989_400_934_991_649_932_596_154_173_450,
+-        0.944_575_023_073_232_576_077_988_415_535,
+-        0.865_631_202_387_831_743_880_467_897_712,
+-        0.755_404_408_355_003_033_895_101_194_847,
+-        0.617_876_244_402_643_748_446_671_764_049,
+-        0.458_016_777_657_227_386_342_419_442_984,
+-        0.281_603_550_779_258_913_230_460_501_460,
+-        0.950_125_098_376_374_401_853_193_354_250e-1,
+-    ];
+-    const ALEGQ: [f64; IHALFQ] = [
+-        0.271_524_594_117_540_948_517_805_724_560e-1,
+-        0.622_535_239_386_478_928_628_438_369_944e-1,
+-        0.951_585_116_824_927_848_099_251_076_022e-1,
+-        0.124_628_971_255_533_872_052_476_282_192,
+-        0.149_595_988_816_576_732_081_501_730_547,
+-        0.169_156_519_395_002_538_189_312_079_030,
+-        0.182_603_415_044_923_588_866_763_667_969,
+-        0.189_450_610_455_068_496_285_396_723_208,
+-    ];
+-    let (rr, cc) = (nranges, nmeans);
++    /// `P(Q <= q)` for `q > 0`.
++    fn lower(&self, q: f64) -> f64 {
++        let sum = self.sum_outwards(0.0, f64::NEG_INFINITY, |u| {
++            self.weight(u) * range_below(q * u.exp(), self.k).powf(self.ranges)
++        });
++        sum.min(1.0)
++    }
+ 
+-    if df > DLARG {
+-        return wprob(q, rr, cc);
++    /// `P(Q > q)` for `q > 0`.
++    fn upper(&self, q: f64) -> f64 {
++        if q > 1e100 {
++            // Here the tail is a power of q, to far more digits than a double has.
++            return self.upper(1e100) * (1e100 / q).powf(self.df);
++        }
++        // The peak of the density times exp(-(q s)^2 / 4).
++        let start = -0.5 * (0.5 * q * q / self.df).ln_1p();
++        // All ranges are longer than q s, and df s^2 is negligible.
++        let simple = (1e-17 / (1.0 + q + self.df.sqrt())).ln();
++        let sum = self.sum_outwards(start, simple, |u| {
++            // For a short range the sum can be 1 and a rounding error.
++            let above = range_above(q * u.exp(), self.k).min(1.0);
++            -self.weight(u) * (self.ranges * (-above).ln_1p()).exp_m1()
++        });
++        sum.min(1.0)
+     }
+-    let f2 = df * 0.5;
+-    let mut f2lf = ((f2 * df.ln()) - (df * LN_2)) - ln_gamma(f2);
+-    let f21 = f2 - 1.0;
+-    let ff4 = df * 0.25;
+-    let ulen: f64 = if df <= DHAF {
+-        1.0
+-    } else if df <= DQUAR {
+-        0.5
+-    } else if df <= DEIGH {
+-        0.25
+-    } else {
+-        0.125
+-    };
+-    f2lf += ulen.ln();
+ 
+-    let mut ans = 0.0;
+-    for i in 1..=50 {
+-        let mut otsum = 0.0;
+-        let twa1 = (2 * i - 1) as f64 * ulen;
+-        for jj in 1..=NLEGQ {
+-            let (j, upper) = if IHALFQ < jj {
+-                (jj - IHALFQ - 1, true)
+-            } else {
+-                (jj - 1, false)
+-            };
+-            let t1 = if upper {
+-                (f2lf + (f21 * (twa1 + (XLEGQ[j] * ulen)).ln()))
+-                    - (((XLEGQ[j] * ulen) + twa1) * ff4)
+-            } else {
+-                (f2lf + (f21 * (twa1 - (XLEGQ[j] * ulen)).ln()))
+-                    + (((XLEGQ[j] * ulen) - twa1) * ff4)
+-            };
+-            if t1 >= EPS1 {
+-                let qsqz = if upper {
+-                    q * (((XLEGQ[j] * ulen) + twa1) * 0.5).sqrt()
+-                } else {
+-                    q * (((-(XLEGQ[j] * ulen)) + twa1) * 0.5).sqrt()
+-                };
+-                let wprb = wprob(qsqz, rr, cc);
+-                otsum += (wprb * ALEGQ[j]) * t1.exp();
++    /// The root `q = exp(x)` of `ln(tail(q) / p)` by the secant method, from a start `x` with a tail
++    /// below `p` and a `slope` at least as steep as the function's from there to the root. The
++    /// function is concave, so the iterates approach the root from one side.
++    fn root(&self, tail: impl Fn(&Self, f64) -> f64, p: f64, start: f64, slope: f64) -> f64 {
++        // A tail below the smallest double is taken for that.
++        let value = |x: f64| (tail(self, x.exp()).max(f64::from_bits(1)) / p).ln();
++        let mut x = start;
++        while tail(self, x.exp()) == 0.0 {
++            x += 0.1 * slope.signum();
++        }
++        let mut f = value(x);
++        let mut step = -f / slope;
++        for _ in 0..100 {
++            x += step;
++            // The next step would be of the order of the product of the last two.
++            if step.abs() <= 1e-9 {
++                break;
+             }
++            let last = f;
++            f = value(x);
++            if f == last {
++                // The tail is so small that it has no more digits.
++                break;
++            }
++            step *= -f / (f - last);
+         }
+-        if i as f64 * ulen >= 1.0 && otsum <= EPS2 {
+-            break;
++        x.exp()
++    }
++
++    /// The `q` with `P(Q <= q) = lower` and `P(Q > q) = upper`, both above 0.
++    fn quantile(&self, lower: f64, upper: f64) -> f64 {
++        let (k, df, ranges) = (self.k, self.df, self.ranges);
++        // A tail of less has few digits, or none at the start.
++        let least = |p: f64| p.max(1e-300);
++        if lower < 0.5 {
++            // The density of each value is at most 1 / sqrt(2 pi), so with m = (k - 1) ranges
++            // P(Q <= q) <= k^ranges (q / sqrt(2 pi))^m E(S^m), E(S^m) <= (1 + m / df)^(m / 2).
++            let m = (k - 1.0) * ranges;
++            let start = (least(lower).ln() - ranges * k.ln()) / m + 0.5 * (2.0 * PI).ln()
++                - 0.5 * (m / df).ln_1p();
++            self.root(Self::lower, lower, start, m)
++        } else {
++            // One of the ranges k (k - 1) / 2 differences is beyond q: P(Q > q) is at most
++            // ranges k (k - 1) P(T > q / sqrt(2)).
++            let bound = least(upper) / (ranges * k * (k - 1.0));
++            let w = students_t::quantile_above(bound, 1.0 - 2.0 * bound, df);
++            if w > 1e200 && self.upper(f64::MAX) >= upper {
++                // The quantile is above every double.
++                return f64::INFINITY;
++            }
++            let w = w.min(f64::MAX);
++            let slope = -students_t::log_slope(w, df);
++            let start = (w.ln() + 0.5 * (2.0 * df).ln()).min(f64::MAX.ln());
++            self.root(Self::upper, upper, start, slope)
+         }
+-        ans += otsum;
+     }
+-    ans.min(1.0)
+ }
+ 
+-/// Distribution function of the studentized range statistic, a port of R's
++/// Whether the parameters are those of a distribution; false for a NaN.
++fn valid(nmeans: f64, df: f64, nranges: f64) -> bool {
++    df > 0.0 && nranges >= 1.0 && nmeans >= 2.0
++}
++
++/// Distribution function of the studentized range statistic for `nmeans` means, `df` error degrees
++/// of freedom and `nranges` ranges (1 for Tukey's test), as R's
+ /// `ptukey(q, nmeans, df, nranges = 1, lower.tail)`.
+ ///
+-/// Returns NaN for NaN arguments or invalid parameters (`df < 2`,
+-/// `nranges < 1`, `nmeans < 2`). Accuracy is that of R's algorithm (about
+-/// 1e-14 absolute in the lower tail); the upper tail is computed as
+-/// `1 - lower`, again as in R.
++/// Returns NaN for NaN arguments or invalid parameters (`df <= 0`, `nranges < 1`, `nmeans < 2`; R
++/// gives NaN for `df < 2`). Each tail has 12 digits or more, however small it is. R's values differ: by
++/// up to 1e-10 for most arguments, and by up to 1e-3 for few degrees of freedom or more than 25,000.
+ pub fn ptukey(q: f64, nmeans: f64, df: f64, nranges: f64, lower_tail: bool) -> f64 {
+-    if q.is_nan() || nranges.is_nan() || nmeans.is_nan() || df.is_nan() {
++    if q.is_nan() || !valid(nmeans, df, nranges) {
+         return f64::NAN;
+     }
+-    let tail = |p: f64| if lower_tail { p } else { 0.5 - p + 0.5 };
+     if q <= 0.0 {
+-        return tail(0.0);
+-    }
+-    if df < 2.0 || nranges < 1.0 || nmeans < 2.0 {
+-        return f64::NAN;
++        return if lower_tail { 0.0 } else { 1.0 };
+     }
+-    if !q.is_finite() {
+-        return tail(1.0);
++    if q == f64::INFINITY {
++        return if lower_tail { 1.0 } else { 0.0 };
+     }
+-    tail(ptukey_lower(q, nranges, nmeans, df))
+-}
+-
+-/// Initial approximation for `qtukey` (R's `qinv`).
+-fn qinv(p: f64, c: f64, v: f64) -> f64 {
+-    const P0: f64 = 0.322232421088;
+-    const Q0: f64 = 0.993484626060e-01;
+-    const P1: f64 = -1.0;
+-    const Q1: f64 = 0.588581570495;
+-    const P2: f64 = -0.342242088547;
+-    const Q2: f64 = 0.531103462366;
+-    const P3: f64 = -0.204231210125;
+-    const Q3: f64 = 0.103537752850;
+-    const P4: f64 = -0.453642210148e-04;
+-    const Q4: f64 = 0.38560700634e-02;
+-    const C1: f64 = 0.8832;
+-    const C2: f64 = 0.2368;
+-    const C3: f64 = 1.214;
+-    const C4: f64 = 1.208;
+-    #[allow(clippy::approx_constant)] // R's truncated constant, kept for parity
+-    const C5: f64 = 1.4142;
+-    const VMAX: f64 = 120.0;
+-
+-    let ps = 0.5 - 0.5 * p;
+-    let yi = (1.0 / (ps * ps)).ln().sqrt();
+-    let mut t = yi
+-        + ((((yi * P4 + P3) * yi + P2) * yi + P1) * yi + P0)
+-            / ((((yi * Q4 + Q3) * yi + Q2) * yi + Q1) * yi + Q0);
+-    if v < VMAX {
+-        t += (t * t * t + t) / v / 4.0;
+-    }
+-    let mut q = C1 - C2 * t;
+-    if v < VMAX {
+-        q += -C3 / v + C4 * t / v;
++    let distribution = StudentizedRange::new(nmeans, df, nranges);
++    if lower_tail {
++        distribution.lower(q)
++    } else {
++        distribution.upper(q)
+     }
+-    t * (q * (c - 1.0).ln() + C5)
+ }
+ 
+-/// Quantile function of the studentized range statistic, a port of R's
++/// Quantile function of the studentized range statistic, as R's
+ /// `qtukey(p, nmeans, df, nranges = 1, lower.tail)`.
+ ///
+-/// Like R, this uses a secant iteration that stops once successive iterates
+-/// differ by less than 1e-4, so the result matches R's `qtukey` (not the
+-/// exact quantile) to floating-point accuracy.
++/// Returns NaN for `p` outside [0, 1] and where [`ptukey`] does. The quantile has 12 digits or more.
++/// R's search stops once two iterates differ by less than 1e-4, so its values differ by up to about
++/// that, and by more in the tails.
+ pub fn qtukey(p: f64, nmeans: f64, df: f64, nranges: f64, lower_tail: bool) -> f64 {
+-    const EPS: f64 = 0.0001;
+-    const MAXITER: usize = 50;
+-    if p.is_nan() || nranges.is_nan() || nmeans.is_nan() || df.is_nan() {
+-        return f64::NAN;
+-    }
+-    if df < 2.0 || nranges < 1.0 || nmeans < 2.0 {
+-        return f64::NAN;
+-    }
+-    // R_Q_P01_boundaries(p, 0, ML_POSINF)
+-    if !(0.0..=1.0).contains(&p) {
++    if !(0.0..=1.0).contains(&p) || !valid(nmeans, df, nranges) {
+         return f64::NAN;
+     }
+-    let (at_zero, at_one) = if lower_tail { (0.0, 1.0) } else { (1.0, 0.0) };
+-    if p == at_zero {
++    let (lower, upper) = if lower_tail {
++        (p, 1.0 - p)
++    } else {
++        (1.0 - p, p)
++    };
++    if lower == 0.0 {
+         return 0.0;
+     }
+-    if p == at_one {
++    if upper == 0.0 {
+         return f64::INFINITY;
+     }
+-    let p = if lower_tail { p } else { 0.5 - p + 0.5 };
+-
+-    let mut x0 = qinv(p, nmeans, df);
+-    let mut valx0 = ptukey(x0, nmeans, df, nranges, true) - p;
+-    let mut x1 = if valx0 > 0.0 {
+-        (x0 - 1.0).max(0.0)
+-    } else {
+-        x0 + 1.0
+-    };
+-    let mut valx1 = ptukey(x1, nmeans, df, nranges, true) - p;
+-    let mut ans = 0.0;
+-    for _ in 1..MAXITER {
+-        ans = x1 - ((valx1 * (x1 - x0)) / (valx1 - valx0));
+-        valx0 = valx1;
+-        x0 = x1;
+-        if ans < 0.0 {
+-            ans = 0.0;
+-        }
+-        valx1 = ptukey(ans, nmeans, df, nranges, true) - p;
+-        x1 = ans;
+-        if (x1 - x0).abs() < EPS {
+-            return ans;
+-        }
+-    }
+-    ans
++    StudentizedRange::new(nmeans, df, nranges).quantile(lower, upper)
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use std::f64::consts::SQRT_2;
++
++    fn assert_close(got: f64, want: f64, limit: f64) {
++        assert!((got / want - 1.0).abs() < limit, "{got} vs {want}");
++    }
+ 
+     #[test]
+     fn boundaries() {
+         assert_eq!(ptukey(0.0, 3.0, 10.0, 1.0, true), 0.0);
+         assert_eq!(ptukey(-1.0, 3.0, 10.0, 1.0, false), 1.0);
+         assert_eq!(ptukey(f64::INFINITY, 3.0, 10.0, 1.0, true), 1.0);
++        assert_eq!(ptukey(f64::INFINITY, 3.0, 10.0, 1.0, false), 0.0);
+         assert!(ptukey(1.0, 1.0, 10.0, 1.0, true).is_nan());
+-        assert!(ptukey(1.0, 3.0, 1.0, 1.0, true).is_nan());
++        assert!(ptukey(1.0, 3.0, 0.0, 1.0, true).is_nan());
++        assert!(ptukey(1.0, 3.0, 10.0, 0.5, true).is_nan());
++        assert!(ptukey(f64::NAN, 3.0, 10.0, 1.0, true).is_nan());
+         assert_eq!(qtukey(0.0, 3.0, 10.0, 1.0, true), 0.0);
+         assert_eq!(qtukey(1.0, 3.0, 10.0, 1.0, true), f64::INFINITY);
++        assert_eq!(qtukey(0.0, 3.0, 10.0, 1.0, false), f64::INFINITY);
+         assert!(qtukey(1.5, 3.0, 10.0, 1.0, true).is_nan());
++        assert!(qtukey(0.5, 3.0, -1.0, 1.0, true).is_nan());
++    }
++
++    /// The upper tail, by mpmath's double integral.
++    #[test]
++    fn upper_tail_matches_mpmath() {
++        for (q, k, df, want) in [
++            (0.5, 3.0, 1.0, 0.937_516_856_735_190_3),
++            (1e4, 3.0, 1.0, 1.350_474_461_856_31e-4),
++            (3.5, 3.0, 2.0, 0.229_471_520_693_982_9),
++            (3.5, 3.0, 10.0, 0.077_103_310_838_411_82),
++            (1e4, 3.0, 10.0, 2.169_093_713_201_257_4e-34),
++            (4.0, 10.0, 10.0, 0.242_639_305_735_425_44),
++        ] {
++            assert_close(ptukey(q, k, df, 1.0, false), want, 1e-12);
++            assert!((ptukey(q, k, df, 1.0, true) + want - 1.0).abs() < 1e-13);
++        }
++    }
++
++    /// The range of two values is the absolute difference, so Q / sqrt(2) is |T|.
++    #[test]
++    fn two_means_are_a_t_test() {
++        for (q, df) in [(3.0, 0.5), (30.0, 25.0), (3.0, 1e6), (0.1, 7.0)] {
++            let want = 2.0 * students_t::tail(q / SQRT_2, df);
++            assert_close(ptukey(q, 2.0, df, 1.0, false), want, 1e-12);
++        }
++    }
++
++    #[test]
++    fn ranges_of_known_scale_are_independent() {
++        let one = ptukey(3.0, 4.0, f64::INFINITY, 1.0, true);
++        let three = ptukey(3.0, 4.0, f64::INFINITY, 3.0, true);
++        assert_close(three, one.powi(3), 1e-12);
++    }
++
++    /// The quantiles of mpmath's double integral.
++    #[test]
++    fn quantiles_match_mpmath() {
++        for (p, k, df, want) in [
++            (1e-10, 3.0, 1.0, 1.904_625_613_871_856_6e-5),
++            (0.1, 3.0, 2.0, 0.635_117_253_947_623_4),
++            (0.95, 3.0, 2.0, 8.330_782_645_637_049),
++            (0.95, 3.0, 10.0, 3.876_776_750_013_181),
++            (0.999, 10.0, 10.0, 9.769_132_929_828_716),
++        ] {
++            assert_close(qtukey(p, k, df, 1.0, true), want, 1e-12);
++        }
++        // Where the integrand is too small for a double at s = 1.
++        let p = ptukey(0.9, 1000.0, 5.0, 1.0, true);
++        assert_close(p, 4.779_792_445_451e-34, 1e-12);
++        let q = qtukey(1e-200, 5.0, 20.0, 2.0, false);
++        assert_close(ptukey(q, 5.0, 20.0, 2.0, false), 1e-200, 1e-11);
++        // Next to the largest double, and beyond it: q = 2 sqrt(2) / (pi p).
++        for p in [1e-200, 1e-300, 1e-308, 5.1e-309] {
++            let want = 2.0 * SQRT_2 * FRAC_1_PI / p;
++            assert_close(qtukey(p, 2.0, 1.0, 1.0, false), want, 1e-12);
++        }
++        assert_eq!(qtukey(5e-309, 2.0, 1.0, 1.0, false), f64::INFINITY);
+     }
+ }
+diff --git a/src/posthoc/tukey_hsd.rs b/src/posthoc/tukey_hsd.rs
+index b669d81..be38fd4 100644
+--- a/src/posthoc/tukey_hsd.rs
++++ b/src/posthoc/tukey_hsd.rs
+@@ -19,8 +19,8 @@ use crate::utils::finite::ensure_finite;
+ /// `p_value = p_adj = ptukey(|statistic|, k, N - k, upper tail)` (R's
+ /// `p adj`; the Tukey p-value is already simultaneous). `df` is `N - k`.
+ ///
+-/// Values must be finite. With fewer than 2 residual degrees of freedom the
+-/// p-values and limits are NaN (as `ptukey` / `qtukey` in R). Memory is
++/// Values must be finite. With 1 residual degree of freedom the p-values and
++/// limits have values too, where `ptukey` / `qtukey` in R give NaN. Memory is
+ /// O(n + k²) for n values in k groups.
+ ///
+ /// # Example
+diff --git a/src/survival/kaplan_meier.rs b/src/survival/kaplan_meier.rs
+index 132236e..955325c 100644
+--- a/src/survival/kaplan_meier.rs
++++ b/src/survival/kaplan_meier.rs
+@@ -1,7 +1,7 @@
+ use crate::error::{Result, StatError};
+ use crate::utils::dist::inv_or_nan;
++use crate::utils::dist::Normal;
+ use crate::utils::finite::ensure_finite;
+-use statrs::distribution::Normal;
+ use std::str::FromStr;
+ 
+ /// Transformation used for the pointwise Kaplan-Meier confidence interval
+diff --git a/src/timeseries/dwtest.rs b/src/timeseries/dwtest.rs
+index 73b135c..8c76098 100644
+--- a/src/timeseries/dwtest.rs
++++ b/src/timeseries/dwtest.rs
+@@ -5,8 +5,9 @@ use super::autocorrelation::durbin_watson;
+ use crate::error::{Result, StatError};
+ use crate::parametric::Alternative;
+ use crate::test_result::TestResult;
++use crate::utils::dist::Normal;
+ use crate::utils::finite::ensure_finite;
+-use statrs::distribution::{ContinuousCDF, Normal};
++use statrs::distribution::ContinuousCDF;
+ 
+ /// Eigenvalues at or below this are dropped (`dwtest`'s `tol`).
+ const EV_TOL: f64 = 1e-10;
+diff --git a/src/utils/centered.rs b/src/utils/centered.rs
+new file mode 100644
+index 0000000..5b50a8b
+--- /dev/null
++++ b/src/utils/centered.rs
+@@ -0,0 +1,303 @@
++//! Sums of samples about their means, for the t-tests and the correlations.
++//!
++//! Formed directly, as `sum (x - mean)^2`, these sums lose digits in three ways. The squares
++//! overflow for values above 1e154 and underflow below 1e-154, although the ratios that the
++//! statistics need are ordinary numbers. The rounding error of the mean, which grows with the
++//! distance of the data from 0, enters every deviation. And differences of such sums
++//! (`1 - r^2`, or the difference of two means) keep only what their terms do not cancel.
++//!
++//! Here every value is taken relative to the first value of its sample and in units of a power
++//! of two next to the largest such difference, both without rounding, and the sums are formed in
++//! twice the working precision (Dekker, Numer. Math. 18 (1971) 224-242). What is computed from
++//! them is right to a few units in the last place, at every size of the data and at every
++//! distance from 0.
++
++use std::ops::{Add, Div, Mul, Sub};
++
++/// A number in twice the working precision: the unevaluated sum of a double and the rest that
++/// rounding to it left out.
++#[derive(Debug, Clone, Copy)]
++pub(crate) struct Twofold {
++    /// The number, rounded.
++    pub(crate) hi: f64,
++    lo: f64,
++}
++
++impl Twofold {
++    const ZERO: Self = Twofold { hi: 0.0, lo: 0.0 };
++
++    /// `a + b` without rounding (Knuth's two-sum). An infinite sum has no rest.
++    fn sum(a: f64, b: f64) -> Self {
++        let hi = a + b;
++        if hi.is_infinite() {
++            return hi.into();
++        }
++        let part = hi - a;
++        let lo = (a - (hi - part)) + (b - part);
++        Twofold { hi, lo }
++    }
++
++    /// `a * b` without rounding, by Dekker's splitting of the factors.
++    fn product(a: f64, b: f64) -> Self {
++        let split = |v: f64| {
++            let c = 134_217_729.0 * v; // 2^27 + 1
++            let high = c - (c - v);
++            (high, v - high)
++        };
++        let hi = a * b;
++        let ((a_high, a_low), (b_high, b_low)) = (split(a), split(b));
++        let lo = ((a_high * b_high - hi) + a_high * b_low + a_low * b_high) + a_low * b_low;
++        Twofold { hi, lo }
++    }
++
++    /// The number times a power of two, which is exact.
++    fn scaled(self, power: f64) -> Self {
++        Twofold {
++            hi: self.hi * power,
++            lo: self.lo * power,
++        }
++    }
++}
++
++impl From<f64> for Twofold {
++    fn from(v: f64) -> Self {
++        Twofold { hi: v, lo: 0.0 }
++    }
++}
++
++impl Add for Twofold {
++    type Output = Self;
++    fn add(self, other: Self) -> Self {
++        let high = Twofold::sum(self.hi, other.hi);
++        Twofold::sum(high.hi, high.lo + (self.lo + other.lo))
++    }
++}
++
++impl Sub for Twofold {
++    type Output = Self;
++    fn sub(self, other: Self) -> Self {
++        self + Twofold {
++            hi: -other.hi,
++            lo: -other.lo,
++        }
++    }
++}
++
++impl Mul for Twofold {
++    type Output = Self;
++    fn mul(self, other: Self) -> Self {
++        let p = Twofold::product(self.hi, other.hi);
++        Twofold::sum(p.hi, p.lo + (self.hi * other.lo + self.lo * other.hi))
++    }
++}
++
++impl Div for Twofold {
++    type Output = Self;
++    fn div(self, other: Self) -> Self {
++        let quotient = self.hi / other.hi;
++        let rest = self - other * quotient.into();
++        Twofold::sum(quotient, rest.hi / other.hi)
++    }
++}
++
++/// 1/4 where the difference of two of the values could overflow, or else 1: a factor to take the
++/// values times.
++pub(crate) fn headroom(samples: &[&[f64]]) -> f64 {
++    let huge = samples.iter().any(|s| s.iter().any(|v| v.abs() > 1e300));
++    if huge {
++        0.25
++    } else {
++        1.0
++    }
++}
++
++/// The values of a sample, times `factor`.
++pub(crate) fn exact(values: &[f64], factor: f64) -> Vec<Twofold> {
++    values.iter().map(|v| (v * factor).into()).collect()
++}
++
++/// The differences `a[i] - b[i]` of a sample of pairs without rounding, times `factor`.
++pub(crate) fn exact_differences(a: &[f64], b: &[f64], factor: f64) -> Vec<Twofold> {
++    let pairs = a.iter().zip(b);
++    pairs
++        .map(|(a, b)| Twofold::sum(a * factor, -b * factor))
++        .collect()
++}
++
++/// A sample by the sums of its deviations from its first value and of their squares, in units of
++/// `unit` and its square.
++pub(crate) struct Sample {
++    /// The number of values.
++    pub(crate) n: f64,
++    /// A power of two.
++    pub(crate) unit: f64,
++    first: Twofold,
++    sum: Twofold,
++    squares: Twofold,
++}
++
++impl Sample {
++    fn new(values: &[Twofold], unit: f64) -> Self {
++        let mut sample = Sample {
++            n: values.len() as f64,
++            unit,
++            first: values[0],
++            sum: Twofold::ZERO,
++            squares: Twofold::ZERO,
++        };
++        for &v in values {
++            let d = sample.deviation(v);
++            sample.sum = sample.sum + d;
++            sample.squares = sample.squares + d * d;
++        }
++        sample
++    }
++
++    /// `v` minus the first value.
++    fn deviation(&self, v: Twofold) -> Twofold {
++        (v - self.first).scaled(1.0 / self.unit)
++    }
++
++    /// The sum of the squared deviations from the mean; exactly 0 for a constant sample.
++    fn squares_about_mean(&self) -> Twofold {
++        self.squares - self.sum * self.sum / self.n.into()
++    }
++
++    /// The variance, with the divisor `n - 1`, in units of `unit^2`.
++    pub(crate) fn variance(&self) -> f64 {
++        self.squares_about_mean().hi / (self.n - 1.0)
++    }
++
++    /// The mean.
++    pub(crate) fn mean(&self) -> f64 {
++        (self.first + (self.sum / self.n.into()).scaled(self.unit)).hi
++    }
++
++    /// The mean minus `point`, in units of `unit`.
++    pub(crate) fn mean_minus(&self, point: f64) -> Twofold {
++        (self.first - point.into()).scaled(1.0 / self.unit) + self.sum / self.n.into()
++    }
++
++    /// The mean minus that of `other`, a sample in the same units, minus `point`.
++    pub(crate) fn mean_difference(&self, other: &Sample, point: f64) -> Twofold {
++        self.mean_minus(point) - other.mean_minus(0.0)
++    }
++}
++
++/// The samples, each of at least one value, in units that all of them share: a power of
++/// two next to the largest distance of a value from the first one of its sample, and between
++/// 2^-1000 and 2^1000, so that its inverse is a double too.
++pub(crate) fn center(samples: &[Vec<Twofold>]) -> Vec<Sample> {
++    let distances = samples
++        .iter()
++        .flat_map(|sample| sample.iter().map(|&v| (v - sample[0]).hi.abs()));
++    let largest = distances.fold(0.0, f64::max);
++    let unit = if largest == 0.0 || largest.is_infinite() {
++        1.0
++    } else {
++        2f64.powi(largest.log2().clamp(-1000.0, 1000.0) as i32)
++    };
++    samples.iter().map(|s| Sample::new(s, unit)).collect()
++}
++
++/// Pearson's correlation coefficient `r` of pairs `(x, y)` of finite values, and
++/// `r / sqrt(1 - r^2)`, which is `t / sqrt(n - 2)` of the test for no correlation: infinite if the
++/// points lie on a line. `None` if the `x` or the `y` are all equal.
++///
++/// `1 - r^2` is the share of the squares of `y` that the regression line leaves over. It is taken
++/// from the residuals, because next to a line the rounded `r` does not determine it.
++pub(crate) fn correlation(x: &[f64], y: &[f64]) -> Option<(f64, f64)> {
++    let [xs, ys] = [x, y].map(|v| exact(v, headroom(&[v])));
++    let [sx, sy] = [&xs, &ys].map(|v| center(std::slice::from_ref(v)).remove(0));
++    let n = sx.n.into();
++    let deviations = || {
++        let pairs = xs.iter().zip(&ys);
++        pairs.map(|(&a, &b)| (sx.deviation(a), sy.deviation(b)))
++    };
++    let products = deviations().fold(Twofold::ZERO, |sum, (a, b)| sum + a * b);
++    let (xx, yy) = (sx.squares_about_mean(), sy.squares_about_mean());
++    let xy = products - sx.sum * sy.sum / n;
++    if xx.hi == 0.0 || yy.hi == 0.0 {
++        return None;
++    }
++    let slope = xy / xx;
++    let residuals: Vec<Twofold> = deviations().map(|(a, b)| b - slope * a).collect();
++    let (sum, squares) = residuals
++        .iter()
++        .fold((Twofold::ZERO, Twofold::ZERO), |(sum, squares), &r| {
++            (sum + r, squares + r * r)
++        });
++    let rest = (squares - sum * sum / n).hi;
++    // The residuals of points on a line are the rounding errors of the slope, about 1e-32.
++    let rest = if rest <= 1e-58 * yy.hi { 0.0 } else { rest };
++    let r = xy.hi / (xx.hi * yy.hi).sqrt();
++    Some((r.clamp(-1.0, 1.0), xy.hi / (xx.hi * rest).sqrt()))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn twofold_arithmetic_keeps_the_rest() {
++        let a = Twofold::sum(1e16, 1.5);
++        assert_eq!((a.hi, a.lo), (1e16 + 2.0, -0.5));
++        // (2^27 + 1)^2 = 2^54 + 2^28 + 1
++        let v = 134_217_729.0;
++        let square = Twofold::product(v, v);
++        assert_eq!((square.hi, square.lo), (18_014_398_777_917_440.0, 1.0));
++        let root = square / v.into();
++        assert_eq!((root.hi, root.lo), (v, 0.0));
++        let third = Twofold::from(1.0) / 3.0.into();
++        let rest = third * 3.0.into() - 1.0.into();
++        assert!(rest.hi.abs() < 1e-31);
++        assert_eq!(Twofold::sum(f64::MAX, f64::MAX).hi, f64::INFINITY);
++    }
++
++    #[test]
++    fn samples_keep_their_digits_at_every_size_and_offset() {
++        // Mean 2.5 and variance 5/3.
++        let values = [1.0, 2.0, 4.0, 3.0];
++        for (size, offset) in [
++            (1.0, 0.0),
++            (1.0, 1e15),
++            (f64::MIN_POSITIVE * 2f64.powi(-38), 0.0),
++            (2f64.powi(1020), 0.0),
++        ] {
++            let data = values.map(|v| v * size + offset);
++            let factor = headroom(&[&data]);
++            let sample = center(&[exact(&data, factor)]).remove(0);
++            let unit = sample.unit / factor / size;
++            assert_eq!(sample.variance() * unit * unit, 5.0 / 3.0);
++            assert_eq!(sample.mean() / factor, 2.5 * size + offset);
++            let distance = sample.mean_minus((size + offset) * factor).hi;
++            assert_eq!(distance * unit, 1.5);
++        }
++    }
++
++    #[test]
++    fn a_constant_sample_has_no_variance() {
++        let sample = center(&[exact(&[0.1; 7], 1.0)]).remove(0);
++        assert_eq!((sample.variance(), sample.mean()), (0.0, 0.1));
++        assert!(correlation(&[0.1; 3], &[1.0, 2.0, 4.0]).is_none());
++        assert!(correlation(&[1.0, 2.0, 4.0], &[0.1; 3]).is_none());
++    }
++
++    #[test]
++    fn correlation_next_to_a_line() {
++        let x = [1.0, 2.0, 3.0, 4.0, 5.0];
++        let line = x.map(|v| 7.0 - 0.1 * v);
++        assert_eq!(correlation(&x, &x), Some((1.0, f64::INFINITY)));
++        assert_eq!(
++            correlation(&x, &x.map(|v| -v)),
++            Some((-1.0, f64::NEG_INFINITY))
++        );
++        // 0.1 v is rounded, so these points are not quite on a line.
++        let ratio = correlation(&x, &line).unwrap().1;
++        assert!(ratio < -1e14 && ratio.is_finite());
++        // mpmath: t = 9298876968.630447 with y[4] = 5 + 2^-30
++        let near = [1.0, 2.0, 3.0, 4.0, 5.0 + 2f64.powi(-30)];
++        let t = correlation(&x, &near).unwrap().1 * 3f64.sqrt();
++        assert!((t / 9_298_876_968.630_447 - 1.0).abs() < 1e-14, "{t}");
++    }
++}
+diff --git a/src/utils/dist.rs b/src/utils/dist.rs
+index c3ca6d1..5808f05 100644
+--- a/src/utils/dist.rs
++++ b/src/utils/dist.rs
+@@ -1,11 +1,161 @@
+-//! NaN-safe wrappers around `statrs` distribution functions.
++//! The distributions of the test statistics.
+ //!
+-//! `statrs` panics when, for example, `StudentsT::cdf` gets a NaN argument,
++//! [`Normal`] and [`StudentsT`] take the place of `statrs`'s types of the same names, whose tails
++//! are off in statrs 0.18: the normal one by up to 1e-10 of its value from half a standard
++//! deviation on, Student's t by more the more degrees of freedom there are, and the quantile of
++//! the latter by up to 1e-3 from a few thousand on.
++//!
++//! The functions are NaN-safe wrappers. `statrs` panics when, for example,
+ //! `FisherSnedecor::sf` gets a NaN statistic, or `inverse_cdf` gets a
+ //! probability outside `[0, 1]`. A NaN statistic can come from degenerate data
+ //! (zero variance), so these wrappers return NaN instead of panicking.
+ 
+-use statrs::distribution::{ChiSquared, ContinuousCDF, FisherSnedecor, StudentsT};
++use crate::utils::students_t;
++use statrs::distribution::{self, ChiSquared, ContinuousCDF, FisherSnedecor};
++use statrs::distribution::{NormalError, StudentsTError};
++use statrs::statistics::{Distribution, Max, Min};
++use std::f64::consts::{FRAC_1_PI, FRAC_1_SQRT_2, PI, SQRT_2};
++
++/// `exp(-t^2)` at `t = 1/4, 3/4, 5/4, ...`
++const GAUSSIAN: [f64; 13] = [
++    0.9394130628134758,
++    0.569782824730923,
++    0.2096113871510978,
++    0.04677062238395898,
++    0.006329715427485747,
++    0.0005195746821548384,
++    2.586810022265412e-05,
++    7.811489408304491e-07,
++    1.4307241918567688e-08,
++    1.5893910094516368e-10,
++    1.0709232382508077e-12,
++    4.37661850287085e-15,
++    1.0848552640429378e-17,
++];
++
++/// `P(Z > z)` for a standard normal `Z`; NaN for NaN.
++///
++/// For `z >= 0` and `x = z / sqrt(2)` this is half of
++/// `erfc(x) = (x / pi) exp(-x^2) * integral over the line of exp(-t^2) / (t^2 + x^2) dt`,
++/// by the midpoint rule with step `h = 1/2`, whose only error of a size that matters is the residue
++/// at `t = i x`, `2 / (1 + exp(2 pi x / h))`, as long as `x < pi / h` (Chiarella and Reichel, Math.
++/// Comp. 22 (1968) 137-143; Hunter and Regan, Math. Comp. 26 (1972) 539-541). The rest is about
++/// `exp(-pi^2 / h^2) = 7e-18` of the value, so the tail has 15 digits at every size.
++pub(crate) fn normal_tail(z: f64) -> f64 {
++    if z < 0.0 {
++        return 1.0 - normal_tail(-z);
++    }
++    if z > 40.0 {
++        // Below the smallest double; the sum would be 0 times infinity for an infinite z.
++        return 0.0;
++    }
++    let half_square = 0.5 * z * z;
++    let sum: f64 = (0..13)
++        .map(|i| {
++            let t = 0.5 * i as f64 + 0.25;
++            GAUSSIAN[i] / (t * t + half_square)
++        })
++        .sum();
++    // exp(-z^2 / 2) without the rounding error of the square: the square of `near` is exact.
++    let near = (16.0 * z).trunc() / 16.0;
++    let rest = -0.5 * (z - near) * (z + near);
++    let gaussian = (-0.5 * near * near).exp() * rest.exp();
++    let residue = if z < 2.0 * PI * SQRT_2 {
++        1.0 / (1.0 + (4.0 * PI * FRAC_1_SQRT_2 * z).exp())
++    } else {
++        0.0
++    };
++    0.5 * FRAC_1_SQRT_2 * FRAC_1_PI * z * gaussian * sum + residue
++}
++
++/// The normal distribution, with the tails of [`normal_tail`].
++pub(crate) struct Normal(distribution::Normal);
++
++impl Normal {
++    /// The distribution with this mean and standard deviation; an error if one is NaN or the
++    /// latter not positive.
++    pub(crate) fn new(mean: f64, std_dev: f64) -> Result<Self, NormalError> {
++        distribution::Normal::new(mean, std_dev).map(Normal)
++    }
++
++    /// The distribution with mean 0 and standard deviation 1.
++    pub(crate) fn standard() -> Self {
++        Normal(distribution::Normal::standard())
++    }
++
++    fn standardized(&self, x: f64) -> f64 {
++        let mean = self.0.mean().unwrap_or(f64::NAN);
++        (x - mean) / self.0.std_dev().unwrap_or(f64::NAN)
++    }
++}
++
++impl Min<f64> for Normal {
++    fn min(&self) -> f64 {
++        f64::NEG_INFINITY
++    }
++}
++
++impl Max<f64> for Normal {
++    fn max(&self) -> f64 {
++        f64::INFINITY
++    }
++}
++
++impl ContinuousCDF<f64, f64> for Normal {
++    fn cdf(&self, x: f64) -> f64 {
++        normal_tail(-self.standardized(x))
++    }
++
++    fn sf(&self, x: f64) -> f64 {
++        normal_tail(self.standardized(x))
++    }
++
++    fn inverse_cdf(&self, p: f64) -> f64 {
++        self.0.inverse_cdf(p)
++    }
++}
++
++/// Student's t distribution, with the tails and the quantiles of [`students_t`].
++pub(crate) struct StudentsT(distribution::StudentsT);
++
++impl StudentsT {
++    /// The distribution with this location, scale and degrees of freedom; an error if one is NaN or
++    /// one of the last two not positive.
++    pub(crate) fn new(location: f64, scale: f64, freedom: f64) -> Result<Self, StudentsTError> {
++        distribution::StudentsT::new(location, scale, freedom).map(StudentsT)
++    }
++
++    fn standardized(&self, x: f64) -> f64 {
++        (x - self.0.location()) / self.0.scale()
++    }
++}
++
++impl Min<f64> for StudentsT {
++    fn min(&self) -> f64 {
++        f64::NEG_INFINITY
++    }
++}
++
++impl Max<f64> for StudentsT {
++    fn max(&self) -> f64 {
++        f64::INFINITY
++    }
++}
++
++impl ContinuousCDF<f64, f64> for StudentsT {
++    fn cdf(&self, x: f64) -> f64 {
++        students_t::tail(-self.standardized(x), self.0.freedom())
++    }
++
++    fn sf(&self, x: f64) -> f64 {
++        students_t::tail(self.standardized(x), self.0.freedom())
++    }
++
++    /// The quantile; NaN for `p` outside [0, 1].
++    fn inverse_cdf(&self, p: f64) -> f64 {
++        self.0.location() + self.0.scale() * students_t::quantile(p, self.0.freedom())
++    }
++}
+ 
+ /// `dist.sf(x)`, or NaN for a NaN statistic.
+ pub(crate) fn sf_or_nan<D: ContinuousCDF<f64, f64>>(dist: &D, x: f64) -> f64 {
+@@ -72,6 +222,10 @@ pub(crate) fn f_sf(x: f64, df1: f64, df2: f64) -> f64 {
+ 
+ /// Chi-squared survival function; NaN for a NaN statistic or invalid df.
+ pub(crate) fn chisq_sf(x: f64, df: f64) -> f64 {
++    if df == 1.0 {
++        // The square of a standard normal variable; statrs gives 1 for x below 1e-15.
++        return 2.0 * normal_tail(x.sqrt());
++    }
+     match ChiSquared::new(df) {
+         Ok(d) if !x.is_nan() => d.sf(x),
+         _ => f64::NAN,
+@@ -94,4 +248,46 @@ mod tests {
+         assert_eq!(t_sf(f64::INFINITY, 5.0), 0.0);
+         assert!((t_sf(0.0, 5.0) - 0.5).abs() < 1e-12);
+     }
++
++    /// References from mpmath with 40 digits.
++    #[test]
++    fn normal_tails_match_mpmath() {
++        for (z, want) in [
++            (0.0, 0.5),
++            (0.25, 0.401_293_674_317_076_3),
++            (1.0, 0.158_655_253_931_457_05),
++            (-1.0, 0.841_344_746_068_542_9),
++            (3.0, 1.349_898_031_630_094_6e-3),
++            (8.5, 9.479_534_822_203_318e-18),
++            (9.0, 1.128_588_405_953_840_5e-19),
++            (20.0, 2.753_624_118_606_233_7e-89),
++            (37.5, 4.605_353_009_581_955e-308),
++        ] {
++            let got = normal_tail(z);
++            assert!((got / want - 1.0).abs() < 1e-14, "{z}: {got} vs {want}");
++        }
++        assert_eq!(normal_tail(f64::INFINITY), 0.0);
++        assert_eq!(normal_tail(f64::NEG_INFINITY), 1.0);
++        assert!(normal_tail(f64::NAN).is_nan());
++        let normal = Normal::new(2.0, 3.0).unwrap();
++        assert_eq!(normal.sf(5.0), normal_tail(1.0));
++        assert_eq!(normal.cdf(-1.0), normal_tail(1.0));
++    }
++
++    #[test]
++    fn students_t_with_location_and_scale() {
++        let t = StudentsT::new(2.0, 3.0, 4.0).unwrap();
++        assert_eq!(t.sf(5.0), t_sf(1.0, 4.0));
++        assert_eq!(t.cdf(-1.0), t_sf(1.0, 4.0));
++        assert_eq!(t.inverse_cdf(0.9), 2.0 + 3.0 * t_inv(0.9, 4.0));
++    }
++
++    #[test]
++    fn chisq_tail_for_a_tiny_statistic() {
++        // erfc(sqrt(x / 2)) = 1 - sqrt(2 x / pi) + ...
++        let x = 1e-20;
++        let got = 1.0 - chisq_sf(x, 1.0);
++        assert!((got / 7.978_845_608e-11 - 1.0).abs() < 1e-5, "{got}");
++        assert!(chisq_sf(-1.0, 1.0).is_nan());
++    }
+ }
+diff --git a/src/utils/mod.rs b/src/utils/mod.rs
+index 50f2a29..f510c34 100644
+--- a/src/utils/mod.rs
++++ b/src/utils/mod.rs
+@@ -1,6 +1,8 @@
++pub(crate) mod centered;
+ pub(crate) mod dist;
+ pub(crate) mod finite;
+ pub mod math;
+ pub(crate) mod rng;
+ pub(crate) mod select;
+ pub(crate) mod smooth_spline;
++pub(crate) mod students_t;
+diff --git a/src/utils/students_t.rs b/src/utils/students_t.rs
+new file mode 100644
+index 0000000..890bbd4
+--- /dev/null
++++ b/src/utils/students_t.rs
+@@ -0,0 +1,273 @@
++//! The tails and the quantiles of Student's t distribution.
++
++use crate::utils::dist::normal_tail;
++use std::f64::consts::{FRAC_1_PI, FRAC_2_SQRT_PI, LN_2};
++
++/// From here on the distribution is the normal one, to far more digits than a double has.
++/// Infinitely many degrees of freedom are taken for this number.
++const NORMAL_DF: f64 = 1e100;
++
++/// The coefficients `p_n`, `n = 1, 2, ...`, of the expansion in [`tail_at`]:
++/// `p_n = -1 / (2 (2n + 1)!) + (1 / n) sum_(m=1)^(n-1) (m / 2 - n) p_(n-m) / (2m + 1)!`, `p_0 = 1`.
++const TAIL_COEFFICIENTS: [f64; 8] = [
++    -8.333_333_333_333_333e-2,
++    6.25e-3,
++    -5.042_989_417_989_418e-4,
++    4.343_722_442_680_776e-5,
++    -3.896_385_732_323_232e-6,
++    3.583_335_463_450_790_8e-7,
++    -3.349_747_072_060_578e-8,
++    3.167_585_434_316_114_8e-9,
++];
++
++/// `Gamma(a + 1/2) / (Gamma(a) sqrt(a - 1/4))` for `a >= 15`, by its expansion in
++/// `1 / (a - 1/4)^2` (DLMF 5.11.14).
++fn gamma_ratio(a: f64) -> f64 {
++    let s = 1.0 / ((a - 0.25) * (a - 0.25));
++    1.0 + s
++        * (1.0 / 64.0
++            + s * (-19.0 / 8192.0
++                + s * (631.0 / 524_288.0
++                    + s * (-174_317.0 / 134_217_728.0 + s * (20_491_783.0 / 8_589_934_592.0)))))
++}
++
++/// `P(T > t)` for `df > 0` degrees of freedom; NaN for a NaN.
++pub(crate) fn tail(t: f64, df: f64) -> f64 {
++    let df = df.min(NORMAL_DF);
++    tail_at(t / df.sqrt(), df)
++}
++
++/// `ln(1 + w^2)` for `w >= 0`, also where the square is no double.
++fn log_square(w: f64) -> f64 {
++    if w > 1e9 {
++        2.0 * w.ln()
++    } else {
++        (w * w).ln_1p()
++    }
++}
++
++/// `P(T > w sqrt(df))`. For `w >= 0` it is half of the regularized incomplete beta function
++/// `I_x(a, 1/2)`, `a = df / 2`, `x = 1 / (1 + w^2)`.
++///
++/// `I_x(a, 1/2) = I_x(a + n, 1/2) + sum_(k=0)^(n-1) T_k` with positive terms
++/// `T_0 = x^a sqrt(1 - x) / (a B(a, 1/2))`, `T_(k+1) = T_k x (a + k + 1/2) / (a + k + 1)`
++/// (DLMF 8.17.20) raises the first parameter to 15 or more. There the expansion for large `a` of
++/// DiDonato and Morris (ACM Trans. Math. Softw. 18 (1992) 360-373, section 9), with
++/// `b = 1/2`, `s = a - 1/4` and `u = -s ln x`, is
++///
++/// `I_x(a, 1/2) = Gamma(a + 1/2) / (Gamma(a) sqrt(s)) sum_(n>=0) p_n J_n`, `p_0 = 1`,
++///
++/// `J_0 = erfc(sqrt(u))` and
++/// `J_n = ((2n - 3/2) (2n - 1/2) J_(n-1) + (u + 2n - 1/2) sqrt(u / pi) exp(-u) (ln(x) / 2)^(2n - 2)) / (4 s^2)`.
++/// Nothing cancels in any of these, so small tails keep their digits, and the cost does not grow
++/// with `df`. For `x < 1/2` the sum runs on until its terms are negligible, and is all of the tail.
++pub(crate) fn tail_at(w: f64, df: f64) -> f64 {
++    if w < 0.0 {
++        return 1.0 - tail_at(-w, df);
++    }
++    if w == f64::INFINITY {
++        return 0.0;
++    }
++    // -ln x, and sqrt(1 - x).
++    let log = log_square(w);
++    let root = if w > 1e9 {
++        1.0
++    } else {
++        w / (1.0 + w * w).sqrt()
++    };
++    let x = (-log).exp();
++    let start = df / 2.0;
++    let mut a = start;
++    // Terms relative to T_0, and Gamma(a + 1/2) / Gamma(a) relative to its value at the end.
++    let (mut term, mut sum, mut gamma) = (1.0, 0.0, 1.0);
++    // At most 15 terms bring a to 15, and 57 halvings a term below 1e-17.
++    for _ in 0..100 {
++        if a >= 15.0 && (x >= 0.5 || term <= 1e-17 * sum) {
++            break;
++        }
++        sum += term;
++        term *= x * (a + 0.5) / (a + 1.0);
++        gamma *= a / (a + 0.5);
++        a += 1.0;
++    }
++    let s = a - 0.25;
++    let ratio = gamma_ratio(a);
++    // Half of the sum of the T_k.
++    let first = gamma * ratio * s.sqrt() * (0.5 * FRAC_2_SQRT_PI) * root / start;
++    let near = 0.5 * first * sum * (-start * log).exp();
++    if x < 0.5 {
++        return near;
++    }
++
++    let u = s * log;
++    let h = (u * FRAC_1_PI).sqrt() * (-u).exp();
++    let erfc = 2.0 * normal_tail((2.0 * u).sqrt());
++    let (mut j, mut power, mut series) = (erfc, h, 0.0);
++    for (n, p) in TAIL_COEFFICIENTS.iter().enumerate() {
++        let m = 2.0 * n as f64 + 0.5;
++        j = (m * (m + 1.0) * j + (u + m + 1.0) * power) / (4.0 * s * s);
++        power *= 0.25 * log * log;
++        series += p * j;
++    }
++    near + 0.5 * ratio * (erfc + series)
++}
++
++/// The density at 0.
++fn density_at_zero(df: f64) -> f64 {
++    // Gamma(a + 1/2) / Gamma(a) from its value at an argument above 15.
++    let start = 0.5 * df;
++    let steps = (16.0 - start).max(0.0).floor();
++    let ratio = (0..steps as i32).map(|i| {
++        let a = start + f64::from(i);
++        a / (a + 0.5)
++    });
++    let a = start + steps;
++    ratio.product::<f64>() * gamma_ratio(a) * ((a - 0.25) / df).sqrt() * FRAC_1_PI.sqrt()
++}
++
++/// `t f(t)` at `t = w sqrt(df)` with the density `f`, for `w > 0`: the density of `ln |T|`, halved.
++fn log_density(w: f64, df: f64) -> f64 {
++    let scale = density_at_zero(df) * df.sqrt();
++    scale * (w.ln() - 0.5 * (df + 1.0) * log_square(w)).exp()
++}
++
++/// How fast the logarithm of `P(T > w sqrt(df))` falls with `ln w`, for `w > 0`.
++pub(crate) fn log_slope(w: f64, df: f64) -> f64 {
++    log_density(w, df) / tail_at(w, df)
++}
++
++/// `P(|T| < w sqrt(df))` for `w > 0`: 1 less the tails where `w > 1`, and below that the incomplete beta function
++/// of `y = w^2 / (1 + w^2)` with the parameters 1/2 and `df / 2`, as a sum of positive terms (DLMF 8.17.8).
++fn center(w: f64, df: f64) -> f64 {
++    if w > 1.0 {
++        return 1.0 - 2.0 * tail_at(w, df);
++    }
++    let y = w * w / (1.0 + w * w);
++    let (mut term, mut sum) = (1.0, 1.0);
++    for i in 0..1000 {
++        let k = f64::from(i) + 0.5;
++        term *= y * (0.5 * df + k) / (1.0 + k);
++        sum += term;
++        if term <= 1e-17 * sum {
++            break;
++        }
++    }
++    2.0 * log_density(w, df) * sum
++}
++
++/// The `t` with `P(T <= t) = p` for `df > 0` degrees of freedom; NaN for `p` outside [0, 1].
++///
++/// Newton's method on the logarithm of the tail, or of the area in the middle where that is the
++/// smaller one, as a function of `ln w`, `w = t / sqrt(df)`. Both are concave, because the density of `ln |T|` is
++/// log-concave. So from a start on the right side of the root, where a bound of the tail or of the
++/// area has the value, the iterates approach it from that side, and no bracket is needed.
++pub(crate) fn quantile(p: f64, df: f64) -> f64 {
++    if !(0.0..=1.0).contains(&p) {
++        return f64::NAN;
++    }
++    let df = df.min(NORMAL_DF);
++    let scale = df.sqrt();
++    if p < 0.5 {
++        return -scale * quantile_above(p, 1.0 - 2.0 * p, df);
++    }
++    scale * quantile_above(1.0 - p, 2.0 * p - 1.0, df)
++}
++
++/// The `w >= 0` with `P(T > w sqrt(df)) = upper` and `P(|T| < w sqrt(df)) = middle`.
++pub(crate) fn quantile_above(upper: f64, middle: f64, df: f64) -> f64 {
++    if middle == 0.0 {
++        return 0.0;
++    }
++    if upper == 0.0 {
++        return f64::INFINITY;
++    }
++    let mut w = if middle < 0.5 {
++        // P(|T| < t) <= 2 t f(0)
++        0.5 * middle / (density_at_zero(df) * df.sqrt())
++    } else {
++        // P(T > w sqrt(df)) <= (1 + w^2)^(-df / 2) / 2, and no start is above the largest double.
++        let half = -(LN_2 + upper.ln()) / df;
++        (half.exp() * (-(-2.0 * half).exp_m1()).sqrt()).min(f64::MAX)
++    };
++    for _ in 0..100 {
++        let step = if middle < 0.5 {
++            let area = center(w, df);
++            (middle / area).ln() * area / (2.0 * log_density(w, df))
++        } else {
++            (tail_at(w, df) / upper).ln() / log_slope(w, df)
++        };
++        w *= step.exp();
++        // The next step would be of the order of the square of this one. No double is above infinity.
++        if step.abs() <= 1e-9 || w == f64::INFINITY {
++            break;
++        }
++    }
++    w
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn assert_close(got: f64, want: f64, limit: f64) {
++        assert!((got / want - 1.0).abs() < limit, "{got} vs {want}");
++    }
++
++    /// References from mpmath with 40 digits.
++    #[test]
++    fn tails_match_mpmath() {
++        for (t, df, want) in [
++            (0.5, 1.0, 0.352_416_382_349_566_74),
++            (2.0, 0.5, 0.222_757_445_091_565_61),
++            (-2.0, 3.0, 0.930_337_015_720_578_4),
++            (3.0, 2.5, 0.036_288_047_774_515_92),
++            (1e10, 3.0, 1.102_657_790_843_584e-30),
++            (1.5, 31.0, 0.071_865_540_712_262_93),
++            (40.0, 31.0, 1.509_070_962_221_027_2e-28),
++            (2.0, 1e4, 0.022_763_630_330_717_72),
++            (12.0, 1e4, 2.989_889_803_905_662_5e-33),
++            (1e200, 1.0, 3.183_098_861_837_906_7e-201),
++            (1e-5, 7.0, 0.499_996_150_085_491_75),
++            (2.0, f64::INFINITY, 0.022_750_131_948_179_21),
++        ] {
++            assert_close(tail(t, df), want, 3e-14);
++        }
++        assert_eq!(tail(f64::INFINITY, 3.0), 0.0);
++        assert_eq!(tail(f64::NEG_INFINITY, 3.0), 1.0);
++        assert!(tail(f64::NAN, 3.0).is_nan());
++    }
++
++    /// References from mpmath with 40 digits.
++    #[test]
++    fn quantiles_match_mpmath() {
++        for (p, df, want) in [
++            (0.975, 10.0, 2.228_138_851_986_274_4),
++            (0.6, 10.0, 0.260_184_829_492_080_16),
++            (1e-20, 10.0, -256.434_699_318_526_2),
++            (0.3, 1.0, -0.726_542_528_005_360_9),
++            (0.001, 0.5, -102_849.115_630_175_55),
++            (0.975, 1e6, 1.959_966_356_814_106_6),
++            (0.75, 2.5, 0.785_013_682_992_301_1),
++            (0.51, 4.0, 0.026_670_618_302_639_03),
++            (0.7, 0.1, 27.170_126_296_735_713),
++            (0.6, 0.01, 246_458_794.805_542_23),
++        ] {
++            assert_close(quantile(p, df), want, 2e-14);
++        }
++        // Squares that no double holds.
++        for (p, df, want) in [
++            (1e-300, 1.0, -3.183_098_861_837_906_6e299),
++            (1e-200, 1.0, -3.183_098_861_837_907e199),
++            (1e-300, 2.5, -8.765_437_882_279_992e119),
++            (1e-15, 0.05, -1.087_604_467_600_152_9e293),
++        ] {
++            assert_close(quantile(p, df), want, 1e-12);
++        }
++        assert_eq!(quantile(1e-30, 0.05), f64::NEG_INFINITY);
++        assert_eq!(quantile(0.5, 4.0), 0.0);
++        assert_eq!(quantile(0.0, 4.0), f64::NEG_INFINITY);
++        assert_eq!(quantile(1.0, 4.0), f64::INFINITY);
++        assert!(quantile(1.1, 4.0).is_nan());
++        assert!(quantile(f64::NAN, 4.0).is_nan());
++    }
++}
+diff --git a/tests/issue_regressions.rs b/tests/issue_regressions.rs
+index 6e65cd9..31f6992 100644
+--- a/tests/issue_regressions.rs
++++ b/tests/issue_regressions.rs
+@@ -172,8 +172,13 @@ fn issue_13_rank_tests_centre_and_all_tied() {
+         Alternative::Less,
+         Alternative::Greater,
+     ] {
++        // 0/0 in R and SciPy, but for R's one-sided test, whose continuity correction gives 1
+         let r = mann_whitney_u(&[5.0; 6], &[5.0; 7], alt, true, false, None, None).unwrap();
+-        assert_eq!(r.p_value, 1.0);
++        if alt == Alternative::TwoSided {
++            assert!(r.p_value.is_nan());
++        } else {
++            assert_eq!(r.p_value, 1.0);
++        }
+     }
+ }
+ 
+-- 
+2.43.0
+

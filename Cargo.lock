@@ -39,6 +39,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "anofox-statistics-fix"
+version = "0.1.0"
+dependencies = [
+ "anofox-statistics",
+ "statrs 0.18.0",
+]
+
+[[package]]
 name = "apodize"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -207,6 +215,7 @@ name = "check-anofox-statistics"
 version = "0.1.0"
 dependencies = [
  "anofox-statistics",
+ "anofox-statistics-fix",
  "harness",
 ]
 

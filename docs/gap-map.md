@@ -2875,3 +2875,11 @@ Its third pull request fixed the 8 findings of scirs2-interpolate 0.6.6 in a hel
 - **With the patch,** once a release has it, nine rows worth 40.0 would go to gap 0: `interp1d` (12.0), `RectBivariateSpline` (6.0), `NearestNDInterpolator` and `griddata` (5.0 each), `CloughTocher2DInterpolator` (4.5), `PchipInterpolator`, `interpn` and `make_interp_spline` (2.0 each) and `LSQUnivariateSpline` (1.5). 906.6 would become 866.6.
 - **With releases of all patched crates** (statrs, scirs2-stats, scirs2-signal, scirs2-integrate and scirs2-interpolate) 906.6 would become 275.1.
 - **What to use** until then: subtract the first value from all values before making a curve or a surface and add it to the result, subtract the first point from all points of a scattered set, and divide lengths by the width of the data where they are above 1e100 or below 1e-100.
+
+## Part 132: tests and correlations of anofox-statistics
+
+- **Fixed in the held patch:** every wrong point of anofox-statistics on the 20 datasets of its functions (`docs/status.md`, part 132), with five small new ones: `ttest_1samp_wide` and `ttest_1samp_constant` (finding 334), `pearsonr_ci` (335), `mannwhitneyu_tied` (184) and `chi2_contingency_tiny` (186).
+- **Effect on the scores:** none; the total stays 906.6. `ttest_1samp` and `mannwhitneyu`, for which anofox-statistics is another full match, are scored by other crates.
+- **With the patch,** once a release has it, eight rows worth 129.0 would go to gap 0: `pearsonr` (39.0), `spearmanr` (24.0), `kendalltau` (18.0), `ttest_ind` (15.0), `wilcoxon` (12.0), `chi2_contingency` (9.0), `studentized_range.sf` (9.0) and `studentized_range.ppf` (3.0). 906.6 would become 777.6.
+- **With releases of all patched crates** 275.1 would become 251.1: the scirs2-stats patch closes the other rows already, but not `wilcoxon` and the studentized range (24.0).
+- **What to use** until then: subtract the first value from the samples before a t-test, and check that no sample is constant and no row or column of a table is empty. For critical values of Tukey's test, 0.95 and 0.99 with 5 or more degrees of freedom are right to 4 digits.

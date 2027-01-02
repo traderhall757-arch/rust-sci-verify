@@ -95,6 +95,14 @@ qtukey(0.9999999999, 20, inf, lower) = 37337.88918624022
 
 For k = 2 the value is also P(|T_df| > q / sqrt 2) in closed form, which gives the first and the eighth row. SciPy's upper tail is 1 - cdf, so it loses the small tails too.
 
+## Fix
+
+Part 132 (2027-01-02), in [the anofox-statistics patch](../fixes/anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch), held, not submitted (rule 8), copied in `crates/anofox-statistics-fix`. `ptukey` takes its double integral by the trapezoidal rule, over the largest value for the range and over ln s for the common scale, which converges faster than any power of the step for such integrands (L. N. Trefethen and J. A. C. Weideman, SIAM Rev. 56 (2014), 385-458). Each tail has an integral of its own. `qtukey` is the secant method for the logarithm of the tail as a function of ln q, which is concave, from a bound of the tail (`src/posthoc/tukey_dist.rs`, new but for the interface). All points of `studentized_range_sf` and `studentized_range_ppf` pass ([reports/anofox-statistics-fix-0.1.0.md](../reports/anofox-statistics-fix-0.1.0.md); worst 3.7e-14 and 5.3e-15).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, limit 1e-11): seeds 13204 to 13207, 13226, 13231 and 13232, 2 to 40 means, 0.5 to 1e7 and infinitely many degrees of freedom, 1, 2, 3 and 7 ranges: none wrong in the fix (worst 9e-15 where the reference has the digits; its own working precision had to be raised at tails below 1e-30), nearly all in the release. 3,000 levels down to 1e-320 in both tails with 0.03 to 3,000 degrees of freedom (a fixed sequence of random numbers in a scratch program): `ptukey` of `qtukey` gives the level back within 4e-13 for all above 1e-300.
+
+What changes for users: the values differ from R's, on purpose, by what R's are off, so the crate's tests against files of R's values (`ptukey_matches_r`, `qtukey_matches_r`; the files are not in the published crate) need wider limits or new references. A call of `ptukey` takes 0.26 milliseconds, as before, for 10 degrees of freedom and 0.16 instead of 0.05 for 100; `qtukey` 1.2 milliseconds, as before, for 3 means and 1.4 instead of 0.5 for 10; `tukey_hsd` of 3 groups of 10 values 1.4 instead of 1.1.
+
 ## Notes
 
 - Root cause: `src/posthoc/tukey_dist.rs` is a port of R's `ptukey.c` (AS 190, Copenhaver and Holland 1988), whose limits it keeps:
@@ -116,4 +124,4 @@ For k = 2 the value is also P(|T_df| > q / sqrt 2) in closed form, which gives t
   - seed 10002, `qtukey`, 60 points, df = 2 10^U(0, 2.7), p from the middle and both tails: all fail; 2e-9 in the median and at worst 5e-7 for p from 0.01 to 0.99, up to 44% outside, one NaN.
   - part 63d's scans (seed 66): 400 points with k = 2 against the closed form, worst 2.1e-5 absolute.
 - Gap-map rows `scipy.stats.studentized_range.ppf` and `scipy.stats.studentized_range.sf`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

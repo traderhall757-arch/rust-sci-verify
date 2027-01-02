@@ -38,6 +38,12 @@ p rel error = 4.492e-11
 |---|---|---|---|
 | x = 1..5, y = [1, 2, 3, 5, 4] (z = 1.9596) | 0.050043521246457175 | 0.0500435212487051 | 0.050043521248705106 |
 
+## Fix
+
+Part 132 (2027-01-02), in [the anofox-statistics patch](../fixes/anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch), held, not submitted (rule 8), copied in `crates/anofox-statistics-fix`. The tail of the normal distribution is the patch's own now, for every test of the crate: the midpoint rule for an integral of erfc with the residue of its pole (C. Chiarella and A. Reichel, Math. Comp. 22 (1968), 137-143; D. B. Hunter and T. Regan, Math. Comp. 26 (1972), 539-541), right to 15 digits. statrs 0.18.0, from which the release takes it, has no release with a fix, so nothing else would have helped. All points of `kendalltau` and `kendalltau_long` pass ([reports/anofox-statistics-fix-0.1.0.md](../reports/anofox-statistics-fix-0.1.0.md); worst 9.7e-15).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route at 40 digits or more, limit 1e-12): seeds 13201 to 13203 and 13211, the release is wrong at 260 of 303 samples; the fix at none of any seed, 13221 and 13224 included (worst 1.3e-14). The speed is the same.
+
 ## Notes
 
 - Root cause: `src/correlation/kendall.rs:312` returns `2.0 * normal.sf(z_stat.abs())`;
@@ -59,4 +65,4 @@ p rel error = 4.492e-11
   so the dataset does not cover it. Distance from SciPy's default p: 0.40 relative at n = 5, 0.17 at n = 8
   and 10, 0.065 at n = 20, 0.034 at n = 33 (part 63b).
 - Gap-map row `scipy.stats.kendalltau`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

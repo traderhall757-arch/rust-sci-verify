@@ -35,6 +35,12 @@ tukey_hsd: p = NaN, limits Some(NaN) Some(NaN)
 
 For k = 2 and df = 1 the first is 2 P(T_1 > 3.5 / sqrt 2) = 1 - (2 / pi) atan(3.5 / sqrt 2), and the second sqrt(2) tan(0.95 pi / 2).
 
+## Fix
+
+Part 132 (2027-01-02), in [the anofox-statistics patch](../fixes/anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch), held, not submitted (rule 8), copied in `crates/anofox-statistics-fix`. The new integrals of [finding 122](122-anofox-statistics-tukey-distribution.md) take every number of degrees of freedom above 0, and below 1 they sum the long tail of ln s as the geometric series that it is. All points with one degree of freedom pass ([reports/anofox-statistics-fix-0.1.0.md](../reports/anofox-statistics-fix-0.1.0.md)).
+
+What changes for users: a number where R gives NaN. `tukey_hsd` with one residual degree of freedom has p-values and limits now.
+
 ## Notes
 
 - Root cause: `src/posthoc/tukey_dist.rs`, `ptukey` and `qtukey`: `if df < 2.0 || ... { return f64::NAN; }`, taken over from R's `ptukey.c`. The distribution is defined for every df > 0;
@@ -44,4 +50,4 @@ For k = 2 and df = 1 the first is 2 P(T_1 > 3.5 / sqrt 2) = 1 - (2 / pi) atan(3.
 - On `studentized_range_sf` all 70 points with df = 1 and q > 0 fail (`PTUKEY_ONE_DF` in `crates/check-anofox-statistics/src/expected.rs`), and on `studentized_range_ppf` 65 (`QTUKEY_ONE_DF`: every p below 1, also p = 0, where the quantile is 0; at the pole p = 1 NaN is accepted).
 - Off-grid: the check comes before any arithmetic, so it holds for every such input; a scan of 40 random points (seed 10005, df uniform in (0, 2), q = 10^U(-1, 2), p uniform) gave NaN at all 40.
 - Gap-map rows `scipy.stats.studentized_range.sf` and `scipy.stats.studentized_range.ppf`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

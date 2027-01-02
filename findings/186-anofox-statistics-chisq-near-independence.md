@@ -37,6 +37,12 @@ Output:
 
 The second route is the determinant formula N (ad - bc)^2 / (R1 R2 C1 C2) in whole numbers.
 
+## Fix
+
+Part 132 (2027-01-02), in [the anofox-statistics patch](../fixes/anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch), held, not submitted (rule 8), copied in `crates/anofox-statistics-fix`. O N - R C is formed in whole numbers of 128 bits. The p-value for one degree of freedom is twice the normal tail at the square root of the statistic, which keeps its digits for any statistic (and with them those of every other test with one degree of freedom). All points of `chi2_contingency_near` and `chi2_contingency_tiny` pass ([reports/anofox-statistics-fix-0.1.0.md](../reports/anofox-statistics-fix-0.1.0.md); worst 4.1e-16).
+
+Off the grid: see [finding 120](120-anofox-statistics-chisq-yates.md). `chisq_test` takes 0.33 instead of 0.25 microseconds for a 2 x 2 table.
+
 ## Notes
 
 - Root cause: `src/categorical/chisq.rs` rounds E before subtracting it, which costs 2^-53 E / |O - E|. The counts are whole numbers, so
@@ -48,5 +54,7 @@ The second route is the determinant formula N (ad - bc)^2 / (R1 R2 C1 C2) in who
   `crates/check-anofox-statistics/src/expected.rs`. SciPy fails the same 10.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9806, 1,451 pairs of groups of 1e4 to 1e10 whose rates differ by up to 1,000 cases: the statistic is off by up to 3.8e-10 (groups up to 1e6),
   3.2e-8 (to 1e8) and 1.2e-5 (to 1e10), the p-value by at most 8.1e-12.
+- **Statistics below 1e-15** (added in part 132): statrs 0.18.0 `ChiSquared::sf` returns 1 there, although the p-value for one degree of freedom is 1 - sqrt(2 x / pi). The table [[m, m + 1], [m + 1, m + 2]] with m = 100,000 gives p = 1, where mpmath gives 0.9999999873845267 and SciPy 0.9999999873845247 (reproduced in a fresh project). On `chi2_contingency_tiny`, such tables for
+  m from 1e3 to 3e9, all 6 points fail, by 1.1e-10 to a factor of 18 in the statistic and up to 1.3e-8 in the p-value; list `CHISQ_TINY`. SciPy fails the same 6, in the statistic.
 - Gap-map row `scipy.stats.chi2_contingency`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

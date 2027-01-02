@@ -41,6 +41,12 @@ plus 1e12: t = -2.748476103494748, p = 0.021799230347366104
 The samples' doubles are exact at every offset, so t is the same. The second route is the plain double evaluation of the dataset's tests, which
 subtracts a common value first and is right at every offset.
 
+## Fix
+
+Part 132 (2027-01-02), in [the anofox-statistics patch](../fixes/anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch), held, not submitted (rule 8), copied in `crates/anofox-statistics-fix`. The sums of the samples are formed in twice the working precision (T. J. Dekker, Numer. Math. 18 (1971), 224-242), relative to the first value and in units of a power of two next to the largest distance from it (`src/utils/centered.rs`). The first values are exact, so the distance from 0 costs nothing. All points of `ttest_ind_offset` pass ([reports/anofox-statistics-fix-0.1.0.md](../reports/anofox-statistics-fix-0.1.0.md); worst 9.9e-15).
+
+Off the grid: see [finding 105](105-anofox-statistics-t-test.md), half of whose cases are moved by up to 1e15 times their spread. For the one-sample and the paired test see [finding 334](334-anofox-statistics-t-test-one-sample.md).
+
 ## Notes
 
 - Root cause: `ttest.rs` subtracts the two rounded means, and `src/utils/math.rs:10` takes each deviation from its rounded mean; at offset a each mean is off by up to
@@ -54,4 +60,4 @@ subtracts a common value first and is right at every offset.
 - Off-grid (scratch scan, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits): seed 9804, 1,500 pairs of 5 to 40 values moved by 10^U(0, 15): 1,184 fail; worst error of t or p 9.8e-11 (offsets up to
   1e4), 7.1e-9 (to 1e6), 2.7e-6 (to 1e8), 5.9e-5 (to 1e10), 2.9% (to 1e12), and no digit right above. SciPy's are the same size.
 - Gap-map row `scipy.stats.ttest_ind`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

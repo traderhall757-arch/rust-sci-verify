@@ -9967,6 +9967,124 @@ TTEST_1SAMP = Spec(
     scipy_fn=_sc_ttest_1samp,
 )
 
+# The same test where a method that squares the values or rounds the mean fails: the samples of n
+# values at loc 0 against mu = 0.3, times a factor or moved by an offset, and values next to the
+# largest double, whose differences overflow.
+_TTEST_WIDE_SCALES = (1e-310, 1e-305, 1e-200, 1e-160, 1e160, 1e200, 1.5e308)
+_TTEST_WIDE_OFFSETS = (1e8, 1e11, 1e14)
+_TTEST_WIDE_HUGE = ((-1.5e308, 1.5e308, 1.2e308, 9e307), -3e307)
+_TTEST_1SAMP_CONSTANT = (
+    ((2.0,) * 5, 2.0),
+    ((0.1,) * 3, 0.1),
+    ((0.1,) * 7, 0.1),
+    ((2.0,) * 5, 3.0),
+    ((0.1,) * 3, 0.3),
+    ((0.1,) * 7, 0.05),
+)
+
+
+def _ttest_1samp_wide_grid() -> list[tuple[tuple[float, ...], float]]:
+    points = []
+    for n in _TTEST_N[1:5]:
+        x = _ttest_sample(n, 0.0)
+        points += [(tuple(c * v for v in x), c * 0.3) for c in _TTEST_WIDE_SCALES]
+        points += [(_ttest_sample(n, loc), loc + 0.3) for loc in _TTEST_WIDE_OFFSETS]
+    return [*points, _TTEST_WIDE_HUGE]
+
+
+def _ttest_1samp_exact(x: list, mu: float) -> tuple[Fraction, Fraction]:
+    """(mean - mu, squared standard error), exactly."""
+    v = [Fraction(float(a)) for a in x]
+    n = len(v)
+    mean = sum(v) / n
+    return mean - Fraction(float(mu)), sum((a - mean) ** 2 for a in v) / (n * (n - 1))
+
+
+def _mp_ttest_1samp_wide(x: list, mu: mpmath.mpf):
+    diff, var = _ttest_1samp_exact(x, mu)
+    t = mpmath.sqrt(_mp_fraction(diff * diff / var)) * (1 if diff >= 0 else -1)
+    return t, 2 * _mp_t_sf(mpmath.mpf(len(x) - 1), abs(t))
+
+
+def _mp_ttest_1samp_constant(x: list, mu: mpmath.mpf):
+    """0: t is infinite, because the sample has no spread and its value is not mu."""
+    diff, var = _ttest_1samp_exact(x, mu)
+    if var != 0 or diff == 0:
+        raise ValueError(f"a constant sample away from mu expected: {x}, {mu}")
+    return mpmath.mpf(0)
+
+
+def ttest_1samp_wide_rounding_bounds(x: tuple, mu: float) -> tuple[float, float]:
+    """What a careful double-precision method may lose in t and in the p-value, by the rule of
+    ttest_ind_rounding_bounds: the deviations from the first value are good to 2^-53 each, so t is off by up to
+    (kappa + n + 8) 2^-53 with kappa = (mean |x_i - x_0| + |x_0 - mu|) / |mean - mu|, and the
+    p-value by |t f(t) / P| times that."""
+    diff, _ = _ttest_1samp_exact(x, mu)
+    v = [Fraction(a) for a in x]
+    size = sum(abs(a - v[0]) for a in v) / len(v) + abs(v[0] - Fraction(mu))
+    t, p = _mp_ttest_1samp_wide(x, mu)
+    kappa = _mp_fraction(size / abs(diff)) + len(x) + 8
+    in_t = 2 * abs(t) * _mp_t_pdf(mpmath.mpf(len(x) - 1), t) / p
+    return float(kappa) * 2.0**-53, float(max(in_t, 1) * kappa) * 2.0**-53
+
+
+TTEST_1SAMP_WIDE = Spec(
+    name="ttest_1samp_wide",
+    description=(
+        "Two-sided one-sample t-test (as ttest_1samp) for very small and very large values and for "
+        "samples far from 0 compared with their spread"
+    ),
+    inputs=("x", "mu"),
+    outputs=("statistic", "pvalue"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "For both outputs, by the rule of ttest_ind: the deviations from a value of the sample are "
+        "good to 2^-53 each at every size and every distance from 0, so a careful method loses up to "
+        "(kappa + n + 8) 2^-53 in t, kappa being the condition number of mean - mu in them, and "
+        "max(|t f(t) / P|, 1) times that in the p-value (ttest_1samp_wide_rounding_bounds). The "
+        "largest bounds on this grid are 4.8e-15 for t and 6.6e-14 for the p-value; 1e-13 is the usual "
+        "tolerance (tested, also with a plain double evaluation). A dataset of its own, so that the losses of methods "
+        "that square the values or round the mean are seen apart from ttest_1samp's results"
+    ),
+    grid_description=(
+        "samples x_i = ((7919 i) mod 1000 - 500) / 1000, i = 0..n-1, for n in {3, 5, 10, 30} against "
+        "mu = 0.3, x and mu times 1e-310, 1e-305, 1e-200, 1e-160, 1e160, 1e200 and 1.5e308, and plus "
+        "1e8, 1e11 and 1e14; and x = (-1.5, 1.5, 1.2, 0.9) 1e308 against mu = -3e307, whose "
+        "differences overflow"
+    ),
+    grid=_ttest_1samp_wide_grid,
+    mpmath_fn=_mp_ttest_1samp_wide,
+    scipy_name="scipy.stats.ttest_1samp",
+    scipy_fn=lambda x, mu: _sc_ttest_1samp(x, mu, 0.0),
+)
+
+TTEST_1SAMP_CONSTANT = Spec(
+    name="ttest_1samp_constant",
+    description=(
+        "Two-sided p-value of the one-sample t-test (as ttest_1samp) for constant samples: 0 where "
+        "the value is not mu (t is infinite), undefined where it is"
+    ),
+    inputs=("x", "mu"),
+    outputs=("pvalue",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for ttest_1samp_wide, though the only value is 0, which must be exact: the deviations of "
+        "equal numbers from one of them are exactly 0. Without the statistic, because an infinite "
+        "value would be tagged as an overflow. SciPy is right for the samples of 2; those of 0.1 have a "
+        "rounded mean that differs from 0.1, which gives p = 0.29 and 0.050 where the test is undefined, and "
+        "2.4e-33 and 1.4e-94 instead of 0 elsewhere"
+    ),
+    grid_description=(
+        "2 five times against mu = 2, 0.1 three and seven times against 0.1 (0 / 0, tagged pole), 2 five "
+        "times against 3, 0.1 three times against 0.3 and seven times against 0.05"
+    ),
+    grid=lambda: list(_TTEST_1SAMP_CONSTANT),
+    mpmath_fn=_mp_ttest_1samp_constant,
+    scipy_name="scipy.stats.ttest_1samp",
+    scipy_fn=lambda x, mu: _sc_ttest_1samp(x, mu, 0.0)[1],
+    input_tags=lambda x, mu: [POLE] if set(x) == {mu} else [],
+)
+
 # --- hypothesis tests: chi-squared goodness of fit -------------------------------
 
 # Expected frequencies e_i either equal (total / k, statrs's default) or
@@ -10521,6 +10639,58 @@ MANNWHITNEYU = Spec(
     mpmath_fn=_mp_mannwhitneyu,
     scipy_name="scipy.stats.mannwhitneyu",
     scipy_fn=_sc_mannwhitneyu,
+)
+
+# Every value tied: U is its mean under the null hypothesis and its variance is 0, so z is 0 / 0. Only the
+# one-sided tests with the continuity correction have a value: z = -0.5 / 0, minus infinity.
+_MWU_TIED = ((2, 3, 1.0), (6, 7, 5.0), (10, 12, 0.1))
+
+
+def _mwu_tied_grid() -> list[tuple[tuple[float, ...], tuple[float, ...], float, float]]:
+    return [
+        ((v,) * n1, (v,) * n2, method, alt)
+        for n1, n2, v in _MWU_TIED
+        for method in (2.0, 3.0)
+        for alt in _TTEST_ALTERNATIVES
+    ]
+
+
+def _mwu_tied_tags(x: tuple, y: tuple, method: float, alternative: float) -> list[str]:
+    tied = len(set(x) | set(y)) == 1
+    return [POLE] if tied and (method == 3 or alternative == 0) else []
+
+
+def _mp_mannwhitneyu_tied(x: list, y: list, method: mpmath.mpf, alternative: mpmath.mpf):
+    """P(Z > -infinity) = 1."""
+    if len(set(x) | set(y)) != 1 or _mwu_tied_tags(x, y, method, alternative):
+        raise ValueError("one-sided tests of tied values with the continuity correction only")
+    return mpmath.mpf(1)
+
+
+MANNWHITNEYU_TIED = Spec(
+    name="mannwhitneyu_tied",
+    description=(
+        "P-value of the Mann-Whitney U test in the normal approximation (as mannwhitneyu) where all "
+        "values of both samples are equal: U is its mean and has no variance, so z is 0 / 0, but for the "
+        "one-sided tests with the continuity correction, whose z is minus infinity and p-value 1"
+    ),
+    inputs=("x", "y", "method", "alternative"),
+    outputs=("pvalue",),
+    tolerance=1e-13,
+    tolerance_reason=(
+        "As for mannwhitneyu, though the only value is 1, which is exact. Without U, which is "
+        "defined, while a tag covers the whole point. SciPy agrees at every point"
+    ),
+    grid_description=(
+        "1 two and three times, 5 six and seven times, 0.1 ten and twelve times, with methods 2 and 3 "
+        "and alternative -1 (less), 0 (two-sided) and 1 (greater); all of method 3 and the "
+        "two-sided ones are tagged pole"
+    ),
+    grid=_mwu_tied_grid,
+    mpmath_fn=_mp_mannwhitneyu_tied,
+    scipy_name="scipy.stats.mannwhitneyu",
+    scipy_fn=lambda *args: _sc_mannwhitneyu(*args)[1],
+    input_tags=_mwu_tied_tags,
 )
 
 # --- hypothesis tests: Fisher's exact test -------------------------------------
@@ -11590,6 +11760,104 @@ PEARSONR_OFFSET = Spec(
     mpmath_fn=lambda x, y: _mp_pearsonr(x, y, mpmath.mpf(0)),
     scipy_name="scipy.stats.pearsonr",
     scipy_fn=lambda x, y: _sc_pearsonr(x, y, 0.0),
+)
+
+# Fisher's confidence interval: samples of all shapes, next to a line (1 - |r| from about 1e-15 to
+# 5e-7), on one, and of 3 pairs.
+_PEARSON_CI_C = (0.3, 1.0, 3.0, 30.0)
+_PEARSON_CI_NEAR_C = (1e-3, 1e-5, 1e-6, 1e-7)
+
+
+def _pearsonr_ci_grid() -> list[tuple[tuple[float, ...], tuple[float, ...], float]]:
+    points = [
+        (*_corr_sample(n, 0.0, sign, c), level)
+        for n in _CORR_N[1:]
+        for sign, cs in ((1.0, _PEARSON_CI_C), (-1.0, _PEARSON_CI_NEAR_C))
+        for c in cs
+        for level in (0.95, 0.999)
+    ]
+    points += [(x, y, 0.95) for x, y in _PEARSON_PERFECT if len(x) > 3]
+    return [*points, (*_corr_sample(3, 0.0, 1.0, 1.0), 0.95)]
+
+
+def _mp_pearsonr_ci(x: list, y: list, level: mpmath.mpf):
+    """tanh(artanh r -+ q / sqrt(n - 3)) with q the normal quantile at (1 + level) / 2 (Fisher
+    1921): [-1, 1] for n = 3, and [r, r] for r = +-1 and larger n, as in SciPy. artanh r = log((1 + |r|)^2 /
+    (1 - r^2)) / 2 with the exact 1 - r^2."""
+    sxx, syy, sxy = _corr_sums(x, y)
+    sign = 1 if sxy > 0 else -1
+    r2 = Fraction(sxy * sxy) / (sxx * syy)
+    if r2 == 1:
+        return mpmath.mpf(sign), mpmath.mpf(sign)
+    if len(x) == 3:
+        return mpmath.mpf(-1), mpmath.mpf(1)
+    with mpmath.extraprec(100):
+        r = mpmath.sqrt(_mp_fraction(r2))
+        z = sign * mpmath.log((1 + r) ** 2 / _mp_fraction(1 - r2)) / 2
+        margin = -_mp_norm_ppf((1 - level) / 2) / mpmath.sqrt(len(x) - 3)
+        return mpmath.tanh(z - margin), mpmath.tanh(z + margin)
+
+
+def pearsonr_ci_rounding_bound(x: tuple, y: tuple, level: float) -> float:
+    """What a careful method may lose in the worse of the two limits: with kappa_t of
+    pearsonr_rounding_bounds (in the deviations: linregress_rounding_bounds has the same), artanh r
+    moves by |r| (kappa_t + n) 2^-53 and rounds to 4 2^-53 of its size, the margin to 8 2^-53 plus
+    what the rounded tail p costs, |d log q / d log p| / p 2^-53; a limit L moves by 1 - L^2 times
+    the sum and rounds to 4 2^-53. 0 for the exact limits +-1."""
+    low, high = _mp_pearsonr_ci(x, y, mpmath.mpf(level))
+    if abs(low) == 1 and abs(high) == 1:
+        return 0.0
+    sxx, syy, sxy = _corr_sums(x, y)
+    n, r2 = len(x), Fraction(sxy * sxy) / (sxx * syy)
+    r = mpmath.sqrt(_mp_fraction(r2))
+    xs, ys = [Fraction(v) for v in x], [Fraction(v) for v in y]
+    mx, my = sum(xs) / n, sum(ys) / n
+    moved = sum(
+        abs((a - mx) * (b - my - sxy / sxx * (a - mx)))
+        + abs((b - my) * (a - mx - sxy / syy * (b - my)))
+        for a, b in zip(xs, ys, strict=True)
+    )
+    kappa = _mp_fraction(moved) * n / mpmath.sqrt(_mp_fraction(sxx * syy)) / r
+    p = (1 - mpmath.mpf(level)) / 2
+    q = -_mp_norm_ppf(p)
+    z = mpmath.log((1 + r) ** 2 / _mp_fraction(1 - r2)) / 2
+    step = r * (kappa / _mp_fraction(1 - r2) + n) + 4 * z
+    step += (8 * q + 1 / mpmath.npdf(q)) / mpmath.sqrt(n - 3)
+    return float(max((1 - v * v) * step / abs(v) + 4 for v in (low, high))) * 2.0**-53
+
+
+def _sc_pearsonr_ci(x: list[float], y: list[float], level: float) -> tuple[float, float]:
+    ci = st.pearsonr(x, y).confidence_interval(level)
+    return float(ci.low), float(ci.high)
+
+
+PEARSONR_CI = Spec(
+    name="pearsonr_ci",
+    description=(
+        "Confidence interval of Pearson's correlation coefficient at the given level by Fisher's "
+        "transformation: tanh(artanh r -+ q / sqrt(n - 3)) with q the normal quantile at (1 + level) / 2"
+    ),
+    inputs=("x", "y", "level"),
+    outputs=("low", "high"),
+    tolerance=5e-13,
+    tolerance_reason=(
+        "For both limits. The data determine artanh r through 1 - r^2, which a careful method takes "
+        "from the residuals, as in pearsonr_near; a limit L moves by 1 - L^2 times what artanh r and the "
+        "margin lose, so nothing is lost next to |L| = 1, and the limits closest to 0 cost most "
+        "(pearsonr_ci_rounding_bound). The largest bound is 2.5e-13 (n = 5, c = 0.3, level "
+        "0.999: limits 0.19 and 0.9998); 5e-13 is the smallest round value above it (tested, also with a plain double "
+        "evaluation). SciPy's worst error is 1.5e-13"
+    ),
+    grid_description=(
+        f"{_CORR_DESCRIPTION}: n in {{4, 5, 10, 30}}, loc 0, sign 1 with c in {{0.3, 1, 3, 30}} and "
+        "sign -1 with c in {1e-3, 1e-5, 1e-6, 1e-7} (1 - |r| from about 2e-15 to 5e-7), each at the levels "
+        "0.95 and 0.999; whole-number samples of 5 pairs with r = 1 and -1 (the interval is that point) and "
+        "n = 3, c = 1 (the interval is [-1, 1]), at 0.95"
+    ),
+    grid=_pearsonr_ci_grid,
+    mpmath_fn=_mp_pearsonr_ci,
+    scipy_name="scipy.stats.pearsonr(...).confidence_interval",
+    scipy_fn=_sc_pearsonr_ci,
 )
 
 
@@ -13223,6 +13491,35 @@ CHI2_CONTINGENCY_NEAR = Spec(
         "10), (1e8, 5e7, 1), (1e9, 1e8, 100), each without and with the correction"
     ),
     grid=_contingency_near_grid,
+    mpmath_fn=_mp_chi2_contingency,
+    scipy_name="scipy.stats.chi2_contingency",
+    scipy_fn=_sc_chi2_contingency,
+)
+
+# (m, m + 1; m + 1, m + 2): a d - b c = -1, so that |O - E| = 1 / N and the statistic is about 16 / N^3.
+_CONTINGENCY_TINY_M = (10**3, 10**4, 10**5, 10**6, 10**8, 3 * 10**9)
+
+
+def _contingency_tiny_grid() -> list[tuple[tuple[float, ...], float, float]]:
+    return [((m, m + 1.0, m + 1.0, m + 2.0), 2.0, 0.0) for m in map(float, _CONTINGENCY_TINY_M)]
+
+
+CHI2_CONTINGENCY_TINY = Spec(
+    name="chi2_contingency_tiny",
+    description=_CONTINGENCY_DESCRIPTION
+    + "; 2 x 2 tables as close to independence as counts can be",
+    inputs=("table", "columns", "correction"),
+    outputs=("statistic", "pvalue"),
+    tolerance=1e-13,
+    tolerance_reason=(
+        _CONTINGENCY_TOLERANCE + "The bound is 8.9e-16 at every point; 1e-13 is the usual "
+        "tolerance (tested, also with a whole-number evaluation). A dataset of its own, as "
+        "chi2_contingency_near, for statistics from 2.5e-10 down to 9.3e-30, where the p-value is "
+        "1 - sqrt(2 x / pi) and differs from 1 by 1.3e-5 down to 2.4e-15. SciPy rounds E and fails "
+        "every point: its statistic is off by 1.1e-10 to a factor of 18"
+    ),
+    grid_description="tables (m, m + 1; m + 1, m + 2) for m = 1e3, 1e4, 1e5, 1e6, 1e8 and 3e9",
+    grid=_contingency_tiny_grid,
     mpmath_fn=_mp_chi2_contingency,
     scipy_name="scipy.stats.chi2_contingency",
     scipy_fn=_sc_chi2_contingency,
@@ -28673,11 +28970,11 @@ ALL: tuple[Spec, ...] = (
     DIRAC_CDF, DIRAC_SF, DIRAC_PPF,
     EMPIRICAL_CDF, EMPIRICAL_SF, EMPIRICAL_PPF,
     MULTINOMIAL_PMF, MULTINOMIAL_LOGPMF,
-    BETAINCINV, BETA_CDF, BETA_SF, BETA_ISF, BETA_PDF, TTEST_1SAMP, CHISQUARE, F_ONEWAY,
-    SKEWTEST, MANNWHITNEYU, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
-    PEARSONR, PEARSONR_NEAR, PEARSONR_OFFSET, POINTBISERIALR, PARTIAL_CORR, SPEARMANR, KENDALLTAU, KENDALLTAU_LONG, KENDALLTAU_EXACT,
+    BETAINCINV, BETA_CDF, BETA_SF, BETA_ISF, BETA_PDF, TTEST_1SAMP, TTEST_1SAMP_WIDE, TTEST_1SAMP_CONSTANT, CHISQUARE, F_ONEWAY,
+    SKEWTEST, MANNWHITNEYU, MANNWHITNEYU_TIED, FISHER_EXACT, KS_1SAMP, KS_2SAMP, ANDERSON,
+    PEARSONR, PEARSONR_NEAR, PEARSONR_OFFSET, PEARSONR_CI, POINTBISERIALR, PARTIAL_CORR, SPEARMANR, KENDALLTAU, KENDALLTAU_LONG, KENDALLTAU_EXACT,
     LINREGRESS, SKEW, SKEW_OFFSET, KURTOSIS, KURTOSIS_OFFSET, GMEAN, GMEAN_WIDE,
-    CHI2_CONTINGENCY, CHI2_CONTINGENCY_NEAR, CHI2_CONTINGENCY_G, TTEST_IND, TTEST_IND_OFFSET, TTEST_IND_CONSTANT, TTEST_IND_CI, WILCOXON,
+    CHI2_CONTINGENCY, CHI2_CONTINGENCY_NEAR, CHI2_CONTINGENCY_TINY, CHI2_CONTINGENCY_G, TTEST_IND, TTEST_IND_OFFSET, TTEST_IND_CONSTANT, TTEST_IND_CI, WILCOXON,
     F_CDF, F_SF, F_PPF, F_ISF, STUDENTIZED_RANGE_SF, STUDENTIZED_RANGE_PPF,
     IQR, IQR_OFFSET, MODE, NORM_MOMENT, NORM_INTERVAL, T_MOMENT, T_INTERVAL,
     MULTIVARIATE_NORMAL_LOGPDF, MULTIVARIATE_NORMAL_LOGPDF_NEAR,
