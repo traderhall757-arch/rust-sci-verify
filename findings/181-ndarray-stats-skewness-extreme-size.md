@@ -65,4 +65,10 @@ the plain double evaluation of the dataset's tests, which scales the sample firs
 - **`kurtosis`** (checked in part 102) does the same: on its dataset 11 of 41 points fail, the 10 extreme scales (NaN) and one constant sample; lists `KURTOSIS_SIZE` and `KURTOSIS_CONSTANT`. 0.1 three or six times gives 1.0 instead of an undefined
   value, 5 ten times gives NaN, which is right; 0, 1/4, 1/2, 1, 4, 8 times 1e-90 or 1e90 gives NaN instead of 2.7296023910444154. Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10229, 900 samples of size 10^U(-220, 220): 581 fail, with a standard deviation below about 1e-78 or
   above 1e76; seed 10230, 300 constant samples: 124 finite values. Gap-map row `scipy.stats.kurtosis`, where ndarray-stats is the matched crate.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the ndarray-stats patch](../fixes/ndarray-stats/0001-Fix-the-skewness-kurtosis-and-geometric-mean-of-ndar.patch), held, not submitted (rule 8).
+The deviations are in units of a power of two near the largest one, so their powers are doubles; the moments get their unit back one factor at a time. Constant data have moments of exactly 0, so skewness and kurtosis are 0 / 0, NaN. Fixed in full ([reports/ndarray-stats-fix-0.1.0.md](../reports/ndarray-stats-fix-0.1.0.md)): all 22 points pass.
+Off the grid: the scan of finding 180.

@@ -76,3 +76,9 @@ within two ulps.
   worst 4.4e-10; 6,000 values with |lambda| from 1e-10 to 3, y from 1e-300 to 1e300: none wrong, worst 3.7e-14 (SciPy the same).
 - The estimate of lambda is not judged by a dataset: question 15 in `docs/status.md`.
 - xsf 0.7.0 `boxcox` (one value at a time, in `check-xsf`) is right at every point of the dataset.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the u-numflow patch](../fixes/u-numflow/0001-Fix-skewness-kurtosis-and-the-Box-Cox-transform-for-.patch), held, not submitted (rule 8).
+`box_cox` and `estimate_lambda` take the logarithm only below 1e-25, where the next term of the series is lost in rounding for every y. Fixed in full: checked as `u_numflow_fix::transforms::box_cox` ([reports/u-numflow-fix-0.1.0.md](../reports/u-numflow-fix-0.1.0.md)), all 116 points pass (20 failed), worst 3.1e-14. Off-grid (scratch scan, numpy `default_rng(13404)`, reference mpmath with 60 digits):
+of 1,924 points with |lambda| below 1e-9 the release fails 432, the patched crate none; of the others none fails in either. The time is the same. `inverse_box_cox` had a fault of its own, finding 341.

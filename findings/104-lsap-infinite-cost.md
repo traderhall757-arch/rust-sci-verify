@@ -62,3 +62,9 @@ the same matrix with inf replaced by 1e300 gives the same assignment from the cr
   (scratch runs, no dataset check): it takes differences below 1e-10 for 0, so with costs of about 1e-11 only half of 200 matrices of 8 x 8 come right and with
   1e-12 none; and without an assignment it returns the column number 18446744073709551615 instead of an error. It was not added to the
   build: lsap is right on ordinary data (question 8, answered 2026-12-24).
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the lsap patch](../fixes/lsap/0001-Accept-infinite-costs-and-keep-small-costs-beside-la.patch), held, not submitted (rule 8).
+Only NaN and minus infinity are invalid, as the comment above the test says; an infinite cost forbids its pair (minus infinity when maximizing), and a matrix without an assignment gives `LSAPError::Infeasible`. Fixed in full: checked as `lsap_fix::solve` and `get_assigned_cost`
+([reports/lsap-fix-0.1.0.md](../reports/lsap-fix-0.1.0.md)), all 13 points pass. Off the grid: finding 236, "Fix".

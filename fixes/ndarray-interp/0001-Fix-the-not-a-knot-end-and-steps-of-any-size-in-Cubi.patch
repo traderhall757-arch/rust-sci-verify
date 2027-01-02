@@ -1,0 +1,317 @@
+From 82d691cd6feb55b4ecaf61b6ba54cfce893ef024 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 10:42:43 +0000
+Subject: [PATCH] Fix the not-a-knot end and steps of any size in CubicSpline
+
+The matrix entry of the not-a-knot condition at the right end was the last step
+instead of the second-to-last one, so every spline with such an end and uneven
+steps was wrong, most of all near that end.
+
+The equations multiplied steps with each other and with values. Such a product
+can overflow or underflow where the result does not: steps and values of 1e-110
+gave another curve, steps of 1e155 NaN. Now x is in units of a power of two near
+its range, which is exact, and a step is divided by its neighbour first.
+---
+ src/interp1d/strategies/cubic_spline.rs | 82 +++++++++++++++++++------
+ tests/cubic_spline_strat.rs             | 77 +++++++++++++++++++++++
+ 2 files changed, 141 insertions(+), 18 deletions(-)
+
+diff --git a/src/interp1d/strategies/cubic_spline.rs b/src/interp1d/strategies/cubic_spline.rs
+index c7c6dfb..6926292 100644
+--- a/src/interp1d/strategies/cubic_spline.rs
++++ b/src/interp1d/strategies/cubic_spline.rs
+@@ -318,16 +318,24 @@ where
+     {
+         let dim = data.raw_dim();
+         let len = dim[0];
++        // x in units of a power of two near its range. This is exact, and keeps the slopes `k` and the
++        // products of steps within the range of the element type, whatever the size of x.
++        let unit = Self::unit_of(x);
++        let x = &x.mapv(|x| x / unit);
+         let mut k = Array::zeros(dim.clone());
+         let kv = k.view_mut();
+         match self.boundary {
+             BoundaryCondition::Periodic => {
+-                Self::solve_for_k(kv, x, data, InternalBoundary::Periodic)
++                Self::solve_for_k(kv, x, unit, data, InternalBoundary::Periodic)
++            }
++            BoundaryCondition::Natural => {
++                Self::solve_for_k(kv, x, unit, data, InternalBoundary::Natural)
++            }
++            BoundaryCondition::Clamped => {
++                Self::solve_for_k(kv, x, unit, data, InternalBoundary::Clamped)
+             }
+-            BoundaryCondition::Natural => Self::solve_for_k(kv, x, data, InternalBoundary::Natural),
+-            BoundaryCondition::Clamped => Self::solve_for_k(kv, x, data, InternalBoundary::Clamped),
+             BoundaryCondition::NotAKnot => {
+-                Self::solve_for_k(kv, x, data, InternalBoundary::NotAKnot)
++                Self::solve_for_k(kv, x, unit, data, InternalBoundary::NotAKnot)
+             }
+             BoundaryCondition::Individual(ref bounds) => {
+                 let mut bounds_shape = kv.raw_dim();
+@@ -341,6 +349,7 @@ where
+                 Self::solve_for_k_individual(
+                     kv.into_dyn(),
+                     x,
++                    unit,
+                     data.view().into_dyn(),
+                     bounds.view().into_dyn(),
+                 )
+@@ -367,9 +376,31 @@ where
+         Ok((c_a, c_b))
+     }
+ 
++    /// The largest power of two that is at most half the range of `x`.
++    fn unit_of<Sx>(x: &ArrayBase<Sx, Ix1>) -> T
++    where
++        Sx: Data<Elem = T>,
++    {
++        let zero: T = cast(0.0).unwrap_or_else(|| unimplemented!());
++        let one: T = cast(1.0).unwrap_or_else(|| unimplemented!());
++        let two: T = cast(2.0).unwrap_or_else(|| unimplemented!());
++
++        // Half the range, because the range itself can overflow.
++        let half = x[x.len() - 1] / two - x[0] / two;
++        let mut unit = one;
++        while unit * two <= half {
++            unit = unit * two;
++        }
++        while unit > half && unit / two > zero {
++            unit = unit / two;
++        }
++        unit
++    }
++
+     fn solve_for_k_individual<Sx>(
+         mut k: ArrayViewMut<T, IxDyn>,
+         x: &ArrayBase<Sx, Ix1>,
++        unit: T,
+         data: ArrayView<T, IxDyn>,
+         boundary: ArrayView<RowBoundary<T>, IxDyn>,
+     ) -> Result<(), BuilderError>
+@@ -382,7 +413,7 @@ where
+                 .and(data.axis_iter(ax))
+                 .and(boundary.axis_iter(ax))
+                 .fold_while(Ok(()), |_, k, data, boundary| {
+-                    Self::solve_for_k_individual(k, x, data, boundary).map_or_else(
++                    Self::solve_for_k_individual(k, x, unit, data, boundary).map_or_else(
+                         |err| FoldWhile::Done(Err(err)),
+                         |_| FoldWhile::Continue(Ok(())),
+                     )
+@@ -392,6 +423,7 @@ where
+             Self::solve_for_k(
+                 k,
+                 x,
++                unit,
+                 &data,
+                 boundary
+                     .first()
+@@ -404,11 +436,15 @@ where
+ 
+     /// solves the linear equation `A * k = rhs` with the [`RowBoundary`] used for
+     /// each row in the data
+-    ///  
++    ///
++    /// `x` is in units of `unit`, and so is the slope `k`: the difference of two values over a step
++    /// in these units. The derivatives in `boundary` are in the units of the caller.
++    ///
+     /// **returns** k
+     fn solve_for_k<Sd, Sx, _D>(
+         mut k: ArrayViewMut<T, _D>,
+         x: &ArrayBase<Sx, Ix1>,
++        unit: T,
+         data: &ArrayBase<Sd, _D>,
+         boundary: InternalBoundary<T>,
+     ) -> Result<(), BuilderError>
+@@ -462,10 +498,14 @@ where
+             let dxn = x[n + 1] - x[n]; // dx(n)
+             let dxn_1 = x[n] - x[n - 1]; // dx(n-1)
+ 
++            // A step is divided by its neighbour first: its product with a value can leave
++            // the range of the element type where the quotient does not.
++            let (right_by_left, left_by_right) = (dxn / dxn_1, dxn_1 / dxn);
++
+             Zip::from(y_left).and(y_mid).and(y_right).map_assign_into(
+                 rhs,
+                 |&y_left, &y_mid, &y_right| {
+-                    three * (dxn * (y_mid - y_left) / dxn_1 + dxn_1 * (y_right - y_mid) / dxn)
++                    three * (right_by_left * (y_mid - y_left) + left_by_right * (y_right - y_mid))
+                 },
+             );
+         }
+@@ -600,13 +640,15 @@ where
+                         a_mid[0] = dx1;
+                         let d = x[2] - x[0];
+                         a_up[0] = d;
+-                        let tmp1 = (dx0 + two * d) * dx1;
++                        // Ratios of steps only, see above.
++                        let weight0 = (dx0 / d + two) * (dx1 / dx0);
++                        let weight1 = (dx0 / d) * (dx0 / dx1);
+                         Zip::from(rhs.index_axis_mut(AX0, 0))
+                             .and(data.index_axis(AX0, 0))
+                             .and(data.index_axis(AX0, 1))
+                             .and(data.index_axis(AX0, 2))
+                             .for_each(|b, &y0, &y1, &y2| {
+-                                *b = (tmp1 * (y1 - y0) / dx0 + dx0.pow(two) * (y2 - y1) / dx1) / d;
++                                *b = weight0 * (y1 - y0) + weight1 * (y2 - y1);
+                             });
+                     }
+                     SingleBoundary::Natural => unreachable!(),
+@@ -614,11 +656,14 @@ where
+                     SingleBoundary::FirstDeriv(deriv) => {
+                         a_mid[0] = one;
+                         a_up[0] = zero;
+-                        rhs.index_axis_mut(AX0, 0).fill(deriv);
++                        rhs.index_axis_mut(AX0, 0).fill(deriv * unit);
+                     }
+                     SingleBoundary::SecondDeriv(deriv) => {
+                         a_up[0] = dx0;
+                         a_mid[0] = two * dx0;
++                        // One factor at a time: the square of a step can leave the range of the
++                        // element type where the product with the derivative does not.
++                        let bend = deriv * (dx0 * unit) * (dx0 * unit) / two;
+                         let rhs_0 = rhs.index_axis_mut(AX0, 0);
+                         let data_0 = data.index_axis(AX0, 0);
+                         let data_1 = data.index_axis(AX0, 1);
+@@ -626,24 +671,24 @@ where
+                             .and(data_0)
+                             .and(data_1)
+                             .for_each(|rhs_0, &y_0, &y_1| {
+-                                *rhs_0 = three * (y_1 - y_0) - deriv * dx0.pow(two) / two;
++                                *rhs_0 = three * (y_1 - y_0) - bend;
+                             });
+                     }
+                 };
+                 match right.specialize() {
+                     SingleBoundary::NotAKnot => {
+-                        a_mid[len - 1] = dx_1;
++                        // The matrix entry is the second-to-last step, as the second one on the left.
++                        a_mid[len - 1] = dx_2;
+                         let d = x[len - 1] - x[len - 3];
+                         a_low[len - 1] = d;
+-                        let tmp1 = (two * d + dx_1) * dx_2;
++                        let weight_1 = (dx_1 / d + two) * (dx_2 / dx_1);
++                        let weight_2 = (dx_1 / d) * (dx_1 / dx_2);
+                         Zip::from(rhs.index_axis_mut(AX0, len - 1))
+                             .and(data.index_axis(AX0, len - 1))
+                             .and(data.index_axis(AX0, len - 2))
+                             .and(data.index_axis(AX0, len - 3))
+                             .for_each(|b, &y_1, &y_2, &y_3| {
+-                                *b = (dx_1.pow(two) * (y_2 - y_3) / dx_2
+-                                    + tmp1 * (y_1 - y_2) / dx_1)
+-                                    / d;
++                                *b = weight_2 * (y_2 - y_3) + weight_1 * (y_1 - y_2);
+                             });
+                     }
+                     SingleBoundary::Natural => unreachable!(),
+@@ -651,11 +696,12 @@ where
+                     SingleBoundary::FirstDeriv(deriv) => {
+                         a_mid[len - 1] = one;
+                         a_low[len - 1] = zero;
+-                        rhs.index_axis_mut(AX0, len - 1).fill(deriv);
++                        rhs.index_axis_mut(AX0, len - 1).fill(deriv * unit);
+                     }
+                     SingleBoundary::SecondDeriv(deriv) => {
+                         a_mid[len - 1] = two * dx_1;
+                         a_low[len - 1] = dx_1;
++                        let bend = deriv * (dx_1 * unit) * (dx_1 * unit) / two;
+                         let rhs_n = rhs.index_axis_mut(AX0, len - 1);
+                         let data_n = data.index_axis(AX0, len - 1);
+                         let data_n1 = data.index_axis(AX0, len - 2);
+@@ -663,7 +709,7 @@ where
+                             .and(data_n)
+                             .and(data_n1)
+                             .for_each(|rhs_n, &y_n, &y_n1| {
+-                                *rhs_n = three * (y_n - y_n1) + deriv * dx_1.pow(two) / two;
++                                *rhs_n = three * (y_n - y_n1) + bend;
+                             });
+                     }
+                 };
+diff --git a/tests/cubic_spline_strat.rs b/tests/cubic_spline_strat.rs
+index 3a22ff2..cfeb9f5 100644
+--- a/tests/cubic_spline_strat.rs
++++ b/tests/cubic_spline_strat.rs
+@@ -607,3 +607,80 @@ fn extrapolate_periodic_len3_multidim() {
+     ];
+     assert_relative_eq!(res, expect, epsilon = f64::EPSILON, max_relative = 0.001);
+ }
++
++#[test]
++fn not_a_knot_with_uneven_steps() {
++    // Through four points the not-a-knot spline is the cubic polynomial through them. These lie on
++    // x^3 - 2 x^2 + 1, with steps 1, 1, 2 from the left and 2, 1, 1 from the left.
++    let f = |x: f64| x * x * x - 2.0 * x * x + 1.0;
++    for x in [array![0.0, 1.0, 2.0, 4.0], array![-4.0, -2.0, -1.0, 0.0]] {
++        let interp = Interp1DBuilder::new(x.mapv(f))
++            .x(x.clone())
++            .strategy(CubicSpline::new().extrapolate(true))
++            .build()
++            .unwrap();
++        let q = Array1::linspace(x[0] - 1.0, x[3] + 1.0, 25);
++        let res = interp.interp_array(&q).unwrap();
++        assert_relative_eq!(res, q.mapv(f), epsilon = 1e-12, max_relative = 1e-12);
++    }
++}
++
++#[test]
++fn steps_and_values_of_any_size() {
++    let x = array![0.0, 1.0, 2.5, 3.0, 5.0, 5.5];
++    let y = array![0.3, -1.2, 0.8, 2.5, -0.7, 0.3];
++    let q = array![0.5, 2.0, 2.75, 4.0, 5.25];
++    let mixed =
++        |left, right| BoundaryCondition::Individual(array![RowBoundary::Mixed { left, right }]);
++    // Powers of two change no digit: 2^-1000 is about 1e-301 and 2^1000 about 1e301.
++    let sizes = [-1000, -700, -530, -360, 0, 340, 510, 700, 1000].map(|e| 2f64.powi(e));
++    for h in sizes {
++        for s in sizes {
++            // The slopes s / h and bends s / h^2 of these splines; only where they are doubles.
++            let (slope, bend) = (s / h, s / h / h);
++            let plain = || {
++                [
++                    (BoundaryCondition::NotAKnot, BoundaryCondition::NotAKnot),
++                    (BoundaryCondition::Natural, BoundaryCondition::Natural),
++                    (BoundaryCondition::Clamped, BoundaryCondition::Clamped),
++                    (BoundaryCondition::Periodic, BoundaryCondition::Periodic),
++                ]
++            };
++            let mut pairs = Vec::from(plain());
++            if slope.is_normal() && bend.is_normal() {
++                use SingleBoundary::{FirstDeriv, SecondDeriv};
++                pairs.push((
++                    mixed(FirstDeriv(2.0), SecondDeriv(-3.0)),
++                    mixed(FirstDeriv(2.0 * slope), SecondDeriv(-3.0 * bend)),
++                ));
++                pairs.push((
++                    mixed(SecondDeriv(5.0), FirstDeriv(-1.0)),
++                    mixed(SecondDeriv(5.0 * bend), FirstDeriv(-slope)),
++                ));
++            }
++            for (one, scaled) in pairs {
++                let build = |x: &Array1<f64>, y: &Array1<f64>, boundary| {
++                    Interp1DBuilder::new(y.clone())
++                        .x(x.clone())
++                        .strategy(CubicSpline::new().boundary(boundary))
++                        .build()
++                        .unwrap()
++                };
++                let expect = build(&x, &y, one).interp_array(&q).unwrap() * s;
++                let res = build(&(&x * h), &(&y * s), scaled);
++                assert_eq!(res.interp_array(&(&q * h)).unwrap(), expect, "{h:e} {s:e}");
++            }
++        }
++    }
++}
++
++#[test]
++fn range_of_x_beyond_the_largest_double() {
++    let x = array![-1.5e308, -0.5e308, 0.5e308, 1.5e308];
++    let interp = Interp1DBuilder::new(array![0.0, 1.0, 8.0, 27.0])
++        .x(x)
++        .strategy(CubicSpline::new())
++        .build()
++        .unwrap();
++    assert_relative_eq!(interp.interp(0.0).unwrap()[()], 3.375, max_relative = 1e-14);
++}
+-- 
+2.43.0
+

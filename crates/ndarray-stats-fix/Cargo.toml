@@ -1,0 +1,32 @@
+[package]
+name = "ndarray-stats-fix"
+version = "0.1.0"
+description = "ndarray-stats 0.7.0 skewness, kurtosis, central moments and geometric mean with the fix in fixes/ndarray-stats/, so the harness can verify them"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The error type and the array types. No exact pins, so that the weekly job can still try a new
+# release; Cargo.lock holds the versions.
+ndarray = "0.17.1"
+ndarray-stats = "0.7.0"
+num-integer = "0.1"
+num-traits = "0.2"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+upstream = "ndarray-stats"
+patch = "fixes/ndarray-stats/0001-Fix-the-skewness-kurtosis-and-geometric-mean-of-ndar.patch"
+
+[package.metadata.rsv.fix.items]
+"src/summary_statistics/means.rs" = ["impl<A, D> SummaryStatisticsExt<A, D> for ArrayRef<A, D> fn geometric_mean", "impl<A, D> SummaryStatisticsExt<A, D> for ArrayRef<A, D> fn kurtosis", "impl<A, D> SummaryStatisticsExt<A, D> for ArrayRef<A, D> fn skewness", "impl<A, D> SummaryStatisticsExt<A, D> for ArrayRef<A, D> fn central_moment", "impl<A, D> SummaryStatisticsExt<A, D> for ArrayRef<A, D> fn central_moments", "scaled_central_moments", "power_of_two_near", "times_power", "compensated_sum", "moments", "central_moment_coefficients", "horner_method"]
+
+[lints]
+workspace = true

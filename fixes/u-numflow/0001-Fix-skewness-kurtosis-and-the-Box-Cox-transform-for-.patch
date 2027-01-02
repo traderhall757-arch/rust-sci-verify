@@ -1,0 +1,403 @@
+From 05026fc426623fd7e1e532e292e8e2a45f5fb552 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 10:42:43 +0000
+Subject: [PATCH] Fix skewness, kurtosis and the Box-Cox transform for a small
+ lambda
+
+- Skewness and kurtosis lost digits for data far from zero, because the mean is
+  rounded, gave NaN for data far from 1 in size, because the powers of the
+  deviations overflow or underflow, and gave a number for constant data whose
+  rounded mean differs from the constant. All four functions now share one
+  calculation in units of the deviations' own size.
+- box_cox took the logarithm for every |lambda| below 1e-10, which is up to
+  3.6e-8 off. The general formula is right there too.
+- inverse_box_cox did the same, and lost digits for every small lambda by
+  rounding 1 + lambda * y.
+---
+ src/stats.rs      | 162 ++++++++++++++++++++++++----------------------
+ src/transforms.rs |  77 +++++++++++++++-------
+ 2 files changed, 137 insertions(+), 102 deletions(-)
+
+diff --git a/src/stats.rs b/src/stats.rs
+index 179dca1..c676602 100644
+--- a/src/stats.rs
++++ b/src/stats.rs
+@@ -294,8 +294,9 @@ pub fn quantile_sorted(sorted_data: &[f64], p: f64) -> Option<f64> {
+ /// This matches Excel `SKEW()` and `scipy.stats.skew(bias=False)`.
+ ///
+ /// # Algorithm
+-/// Two-pass: first computes the mean (Kahan sum), then accumulates
+-/// central moments in a single sweep.
++/// Adjusts `g₁` of [`skewness_moment`], which takes the data in units of their own size
++/// and the deviations from their mean without its rounding error, so neither
++/// the scale of the data nor their distance from zero costs digits.
+ ///
+ /// Reference: Joanes & Gill (1998), "Comparing measures of sample skewness
+ /// and kurtosis", *The Statistician* 47(1), pp. 183–189 (their `G₁`).
+@@ -304,10 +305,10 @@ pub fn quantile_sorted(sorted_data: &[f64], p: f64) -> Option<f64> {
+ /// formulas and SciPy/R/statsmodels use.
+ ///
+ /// # Complexity
+-/// Time: O(n), Space: O(1)
++/// Time: O(n), Space: O(n)
+ ///
+ /// # Returns
+-/// - `None` if `data.len() < 3`, data contains NaN/Inf, or variance is zero.
++/// - `None` if `data.len() < 3`, data contains NaN/Inf, or all values are equal.
+ ///
+ /// # Examples
+ /// ```
+@@ -321,31 +322,9 @@ pub fn quantile_sorted(sorted_data: &[f64], p: f64) -> Option<f64> {
+ /// assert!(skewness(&right).unwrap() > 0.0);
+ /// ```
+ pub fn skewness(data: &[f64]) -> Option<f64> {
+-    let n = data.len();
+-    if n < 3 {
+-        return None;
+-    }
+-    if !data.iter().all(|x| x.is_finite()) {
+-        return None;
+-    }
+-    let nf = n as f64;
+-    let m = kahan_sum(data) / nf;
+-    let mut sum2 = 0.0;
+-    let mut sum3 = 0.0;
+-    for &x in data {
+-        let d = x - m;
+-        let d2 = d * d;
+-        sum2 += d2;
+-        sum3 += d2 * d;
+-    }
+-    let m2 = sum2 / nf;
+-    if m2 == 0.0 {
+-        return None;
+-    }
+-    let m3 = sum3 / nf;
+-    let g1 = m3 / m2.powf(1.5);
+-    let correction = (nf * (nf - 1.0)).sqrt() / (nf - 2.0);
+-    Some(correction * g1)
++    let g1 = skewness_moment(data)?;
++    let nf = data.len() as f64;
++    Some((nf * (nf - 1.0)).sqrt() / (nf - 2.0) * g1)
+ }
+ 
+ /// Computes Fisher's excess kurtosis (G₂) with bias correction.
+@@ -361,17 +340,18 @@ pub fn skewness(data: &[f64]) -> Option<f64> {
+ /// (leptokurtic), negative for light tails (platykurtic).
+ ///
+ /// # Algorithm
+-/// Two-pass: first computes the mean (Kahan sum), then accumulates
+-/// central moments in a single sweep.
++/// Adjusts `g₂` of [`kurtosis_moment`], which takes the data in units of their own size
++/// and the deviations from their mean without its rounding error, so neither
++/// the scale of the data nor their distance from zero costs digits.
+ ///
+ /// Reference: Joanes & Gill (1998), "Comparing measures of sample skewness
+ /// and kurtosis", *The Statistician* 47(1), pp. 183–189.
+ ///
+ /// # Complexity
+-/// Time: O(n), Space: O(1)
++/// Time: O(n), Space: O(n)
+ ///
+ /// # Returns
+-/// - `None` if `data.len() < 4`, data contains NaN/Inf, or variance is zero.
++/// - `None` if `data.len() < 4`, data contains NaN/Inf, or all values are equal.
+ ///
+ /// # Examples
+ /// ```
+@@ -382,34 +362,9 @@ pub fn skewness(data: &[f64]) -> Option<f64> {
+ /// assert!(k < 0.0); // platykurtic
+ /// ```
+ pub fn kurtosis(data: &[f64]) -> Option<f64> {
+-    let n = data.len();
+-    if n < 4 {
+-        return None;
+-    }
+-    if !data.iter().all(|x| x.is_finite()) {
+-        return None;
+-    }
+-    let nf = n as f64;
+-    let m = kahan_sum(data) / nf;
+-    let mut sum2 = 0.0;
+-    let mut sum4 = 0.0;
+-    for &x in data {
+-        let d = x - m;
+-        let d2 = d * d;
+-        sum2 += d2;
+-        sum4 += d2 * d2;
+-    }
+-    // Sample variance s² = sum2 / (n-1)
+-    let s2 = sum2 / (nf - 1.0);
+-    if s2 == 0.0 {
+-        return None;
+-    }
+-    let s4 = s2 * s2;
+-    // Σ[(xᵢ − x̄)/s]⁴
+-    let sum_z4 = sum4 / s4;
+-    let a = nf * (nf + 1.0) / ((nf - 1.0) * (nf - 2.0) * (nf - 3.0));
+-    let b = 3.0 * (nf - 1.0) * (nf - 1.0) / ((nf - 2.0) * (nf - 3.0));
+-    Some(a * sum_z4 - b)
++    let g2 = kurtosis_moment(data)?;
++    let nf = data.len() as f64;
++    Some((nf - 1.0) * ((nf + 1.0) * g2 + 6.0) / ((nf - 2.0) * (nf - 3.0)))
+ }
+ 
+ /// Computes the moment coefficient of skewness, `g₁`.
+@@ -433,10 +388,10 @@ pub fn kurtosis(data: &[f64]) -> Option<f64> {
+ /// and kurtosis", *The Statistician* 47(1), pp. 183-189 (their `g₁`).
+ ///
+ /// # Complexity
+-/// Time: O(n), Space: O(1)
++/// Time: O(n), Space: O(n)
+ ///
+ /// # Returns
+-/// - `None` if `data.len() < 3`, data contains NaN/Inf, or variance is zero.
++/// - `None` if `data.len() < 3`, data contains NaN/Inf, or all values are equal.
+ ///
+ /// # Examples
+ /// ```
+@@ -473,10 +428,10 @@ pub fn skewness_moment(data: &[f64]) -> Option<f64> {
+ /// Reference: Joanes & Gill (1998), *The Statistician* 47(1) (their `g₂`).
+ ///
+ /// # Complexity
+-/// Time: O(n), Space: O(1)
++/// Time: O(n), Space: O(n)
+ ///
+ /// # Returns
+-/// - `None` if `data.len() < 4`, data contains NaN/Inf, or variance is zero.
++/// - `None` if `data.len() < 4`, data contains NaN/Inf, or all values are equal.
+ ///
+ /// # Examples
+ /// ```
+@@ -491,7 +446,14 @@ pub fn kurtosis_moment(data: &[f64]) -> Option<f64> {
+     Some(m4 / (m2 * m2) - 3.0)
+ }
+ 
+-/// Central moments `(m₁ = 0, m₂, m₃, m₄)` in one pass, to the order asked for.
++/// Central moments `(m₁ = 0, m₂, m₃, m₄)`, to the order asked for, in units of
++/// powers of the largest deviation, rounded to a power of two: what is built
++/// on them are ratios, which do not depend on the unit.
++///
++/// The deviations are divided by that unit, because their powers overflow or
++/// underflow for data far from 1 in size. And they are taken from the mean in
++/// two steps, because the mean is rounded: the first step leaves deviations
++/// whose own mean is what the rounded one lacks.
+ ///
+ /// Returns `None` on the same conditions every estimator built on it refuses:
+ /// too few points for `order`, a non-finite value, or no spread at all.
+@@ -503,21 +465,27 @@ fn central_moments(data: &[f64], order: usize) -> Option<(f64, f64, f64, f64)> {
+     if !data.iter().all(|x| x.is_finite()) {
+         return None;
+     }
+-    let nf = n as f64;
+-    let mean = kahan_sum(data) / nf;
+-    let (mut s2, mut s3, mut s4) = (0.0, 0.0, 0.0);
+-    for &x in data {
+-        let d = x - mean;
+-        let d2 = d * d;
+-        s2 += d2;
+-        s3 += d2 * d;
+-        s4 += d2 * d2;
+-    }
+-    let m2 = s2 / nf;
+-    if m2 == 0.0 {
++    // Compared as they are: the rounded mean of equal values can differ from them.
++    if data.iter().all(|x| *x == data[0]) {
+         return None;
+     }
+-    Some((0.0, m2, s3 / nf, s4 / nf))
++    let nf = n as f64;
++    // In their own unit the values have a sum that does not overflow.
++    let data = in_own_unit(data);
++    let mean = kahan_sum(&data) / nf;
++    let near: Vec<f64> = data.iter().map(|x| x - mean).collect();
++    let rest = kahan_sum(&near) / nf;
++    let deviations = in_own_unit(&near.iter().map(|d| d - rest).collect::<Vec<_>>());
++    let moment = |k| kahan_sum(&deviations.iter().map(|d| d.powi(k)).collect::<Vec<_>>()) / nf;
++    Some((0.0, moment(2), moment(3), moment(4)))
++}
++
++/// The values divided by a power of two near the largest one in size, which is
++/// exact. One of them is not zero.
++fn in_own_unit(data: &[f64]) -> Vec<f64> {
++    let largest = data.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
++    let unit = largest.log2().floor().exp2();
++    data.iter().map(|x| x / unit).collect()
+ }
+ 
+ /// Computes the sample covariance between two datasets.
+@@ -1164,6 +1132,42 @@ mod tests {
+         );
+     }
+ 
++    /// 0, 1/4, 1/2, 1, 4, 8: exact at every offset and scale below, where the four
++    /// statistics stay the same (from mpmath).
++    #[test]
++    fn skewness_and_kurtosis_far_from_zero_and_at_any_scale() {
++        let data = [0.0, 0.25, 0.5, 1.0, 4.0, 8.0];
++        let check = |x: &[f64]| {
++            for (got, want) in [
++                (skewness_moment(x), 1.132_829_184_701_227_5),
++                (kurtosis_moment(x), -0.270_397_608_955_584_6),
++                (skewness(x), 1.551_190_245_652_621),
++                (kurtosis(x), 1.711_340_307_212_878_7),
++            ] {
++                let got = got.expect("six points with spread");
++                assert!((got / want - 1.0).abs() < 2e-14, "{got} vs {want}");
++            }
++        };
++        for offset in [0.0, 1e4, -1e8, 1e12] {
++            check(&data.map(|v| v + offset));
++        }
++        for exponent in [-1070, -1000, -400, 400, 1000, 1020] {
++            let half = exponent / 2;
++            check(&data.map(|v| v * 2f64.powi(half) * 2f64.powi(exponent - half)));
++        }
++    }
++
++    /// The sum of six times 0.1 is rounded, and so the mean is not 0.1.
++    #[test]
++    fn constant_data_have_no_skewness_and_no_kurtosis() {
++        for x in [[0.1; 6], [0.0; 6]] {
++            assert_eq!(skewness_moment(&x), None);
++            assert_eq!(kurtosis_moment(&x), None);
++            assert_eq!(skewness(&x), None);
++            assert_eq!(kurtosis(&x), None);
++        }
++    }
++
+     // --- kurtosis ---
+ 
+     #[test]
+diff --git a/src/transforms.rs b/src/transforms.rs
+index f68f7f8..fda023a 100644
+--- a/src/transforms.rs
++++ b/src/transforms.rs
+@@ -90,12 +90,26 @@ fn validate_positive_slice(y: &[f64]) -> Result<(), TransformError> {
+ 
+ // ── Public API ────────────────────────────────────────────────────────────────
+ 
++/// Below this |λ| the transform is the logarithm to all digits, and its inverse
++/// the exponential: the next term of the series is `λ·(ln y)²/2`, and no
++/// `|ln y|` is above 745. Above it `λ·ln y` is no subnormal number.
++const LOG_LAMBDA: f64 = 1e-25;
++
++/// `expm1(λx)/λ`, the transform of `y` with `x = ln y`; `x` for λ = 0.
++fn box_cox_of_log(x: f64, lambda: f64) -> f64 {
++    if lambda.abs() < LOG_LAMBDA {
++        x
++    } else {
++        (lambda * x).exp_m1() / lambda
++    }
++}
++
+ /// Apply the Box-Cox power transformation to positive data.
+ ///
+ /// For each element `yᵢ > 0`:
+ ///
+ /// ```text
+-/// y(λ) = ln(y)           when |λ| < 1e-10
++/// y(λ) = ln(y)           when λ = 0
+ ///         (y^λ - 1) / λ   otherwise
+ /// ```
+ ///
+@@ -121,13 +135,7 @@ pub fn box_cox(y: &[f64], lambda: f64) -> Result<Vec<f64>, TransformError> {
+     // `expm1(λ·ln y)` rather than `y^λ - 1`: the two agree mathematically, and
+     // the second loses the whole result to cancellation whenever `y^λ` is near
+     // 1 (a λ near zero, or a `y` near one).
+-    let result = if lambda.abs() < 1e-10 {
+-        y.iter().map(|&v| v.ln()).collect()
+-    } else {
+-        y.iter()
+-            .map(|&v| (lambda * v.ln()).exp_m1() / lambda)
+-            .collect::<Vec<_>>()
+-    };
++    let result: Vec<f64> = y.iter().map(|&v| box_cox_of_log(v.ln(), lambda)).collect();
+     if result.iter().any(|v| !v.is_finite()) {
+         return Err(TransformError::InvalidTransform);
+     }
+@@ -139,7 +147,7 @@ pub fn box_cox(y: &[f64], lambda: f64) -> Result<Vec<f64>, TransformError> {
+ /// For each transformed element `y_tᵢ`:
+ ///
+ /// ```text
+-/// y = exp(y_t)                  when |λ| < 1e-10
++/// y = exp(y_t)                  when λ = 0
+ ///     (y_t · λ + 1)^(1/λ)      otherwise
+ /// ```
+ ///
+@@ -161,13 +169,16 @@ pub fn box_cox(y: &[f64], lambda: f64) -> Result<Vec<f64>, TransformError> {
+ /// }
+ /// ```
+ pub fn inverse_box_cox(y_t: &[f64], lambda: f64) -> Result<Vec<f64>, TransformError> {
+-    let result: Vec<f64> = if lambda.abs() < 1e-10 {
+-        y_t.iter().map(|&v| v.exp()).collect()
+-    } else {
+-        y_t.iter()
+-            .map(|&v| (v * lambda + 1.0).powf(1.0 / lambda))
+-            .collect()
++    // `exp(ln1p(λ·y_t)/λ)` rather than `(λ·y_t + 1)^(1/λ)`: rounding the sum costs
++    // digits for a small λ·y_t, and the power multiplies that loss by 1/λ.
++    let inverse = |v: f64| {
++        if lambda.abs() < LOG_LAMBDA {
++            v.exp()
++        } else {
++            ((lambda * v).ln_1p() / lambda).exp()
++        }
+     };
++    let result: Vec<f64> = y_t.iter().map(|&v| inverse(v)).collect();
+     if result.iter().any(|v| !v.is_finite()) {
+         return Err(TransformError::InvalidInverse);
+     }
+@@ -255,14 +266,10 @@ pub fn estimate_lambda(
+ 
+     // Profile log-likelihood of the normalised transform (higher is better).
+     let profile_ll = |lambda: f64| -> f64 {
+-        let z: Vec<f64> = if lambda.abs() < 1e-10 {
+-            log_ratio.iter().map(|&r| g * r).collect()
+-        } else {
+-            log_ratio
+-                .iter()
+-                .map(|&r| g * (lambda * r).exp_m1() / lambda)
+-                .collect()
+-        };
++        let z: Vec<f64> = log_ratio
++            .iter()
++            .map(|&r| g * box_cox_of_log(r, lambda))
++            .collect();
+         // A λ whose transform overflows (for large |λ| and a wide sample) has
+         // no finite variance: it is not a candidate, not a panic.
+         let var = match population_variance(&z) {
+@@ -374,6 +381,30 @@ mod tests {
+         }
+     }
+ 
++    /// Values from mpmath. The logarithm alone is 1.2e-8 off here.
++    #[test]
++    fn a_small_lambda_is_not_taken_for_zero() {
++        for (lambda, want) in [
++            (-9.99e-11, 230.258_506_651_106_47),
++            (1e-11, 230.258_509_564_499_46),
++            (1e-18, 230.258_509_299_404_57),
++            (1e-320, 230.258_509_299_404_57),
++        ] {
++            let got = box_cox(&[1e100, 1e100], lambda).unwrap();
++            assert!((got[0] / want - 1.0).abs() < 1e-15, "{lambda}: {got:?}");
++            let back = inverse_box_cox(&got, lambda).unwrap();
++            assert!((back[0] / 1e100 - 1.0).abs() < 1e-13, "{lambda}: {back:?}");
++        }
++        // (1 + 1e-5)^(1e7) and e^100 (1 - 5e-8)
++        for (v, lambda, want) in [
++            (100.0, 1e-7, 2.686773428159719e+43),
++            (100.0, 1e-11, 2.688117007410282e+43),
++        ] {
++            let got = inverse_box_cox(&[v], lambda).unwrap()[0];
++            assert!((got / want - 1.0).abs() < 2e-14, "{lambda}: {got}");
++        }
++    }
++
+     #[test]
+     fn estimate_lambda_near_zero_for_exponential() {
+         // Exponential-like data → log transform (lambda ≈ 0) is optimal
+-- 
+2.43.0
+

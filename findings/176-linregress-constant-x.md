@@ -53,4 +53,10 @@ error is accepted, a finite value is crate wrong.
   constant, c uniform in (-10, 10): all 400 give finite results, 284 of them with a slope p-value below 0.05. scirs2-stats
   0.6.6 returns an error in all 400.
 - Gap-map row `scipy.stats.linregress`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the linregress patch](../fixes/linregress/0001-Fit-in-twice-the-working-precision-at-every-size-and.patch), held, not submitted (rule 8).
+A regressor that is the same for every observation, beside an intercept, is an error now, `Error::ModelFittingError`: any slope fits as well as any other. Fixed in full ([reports/linregress-fix-0.1.0.md](../reports/linregress-fix-0.1.0.md)): both points give the error. Regressors that depend on each other in another way
+still get the solution with the smallest parameters, because upstream's documentation and tests use it.

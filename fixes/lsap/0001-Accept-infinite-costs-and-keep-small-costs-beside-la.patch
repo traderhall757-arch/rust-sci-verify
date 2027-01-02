@@ -1,0 +1,356 @@
+From 9e2d0acb2a4b1dd0dabc11265b59388e89263041 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 10:42:43 +0000
+Subject: [PATCH] Accept infinite costs and keep small costs beside large ones
+
+- An infinite cost marks a pair that must not be chosen, as in SciPy. It was an
+  error; the comment above the test says that only NaN and -inf are.
+- The path lengths and dual variables are differences of costs. Rounded to a
+  double beside a cost of 1e15 they lost the small costs, so that the
+  second-best assignment won. They have twice the digits now, unless all costs
+  are whole numbers, whose sums are exact anyway.
+- Costs near the largest double are scaled down, because their sums overflowed.
+---
+ src/lib.rs    | 182 ++++++++++++++++++++++++++++++++++++++++----------
+ tests/main.rs |  44 ++++++++++++
+ 2 files changed, 191 insertions(+), 35 deletions(-)
+
+diff --git a/src/lib.rs b/src/lib.rs
+index ebe9559..7e991af 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -41,6 +41,10 @@ pub fn get_assigned_cost(
+ /// * `nc` - number of columns in the cost matrix
+ /// * `cost` - cost matrix flattened into a vector such that item at row i, column j can be accessed via cost[i * nc + j]
+ /// * `maximize` - if true, solve the maximization problem instead of the minimization problem
++///
++/// An infinite cost (`-inf` if `maximize` is true) marks a pair that must not be chosen; the result
++/// is [`LSAPError::Infeasible`] if there is no assignment without such a pair. NaN and the other
++/// infinity are [`LSAPError::Invalid`].
+ pub fn solve(
+     mut nr: usize,
+     mut nc: usize,
+@@ -57,7 +61,9 @@ pub fn solve(
+ 
+     // make a copy of the cost matrix if we need to modify it
+     let mut temp: Vec<f64>;
+-    let surrogated_cost = if transpose || maximize {
++    // the length of a path adds up to 2 * nr costs, which must not overflow
++    let scale = scale_down(cost, 4 * nr.max(nc));
++    let surrogated_cost = if transpose || maximize || scale != 1.0 {
+         if transpose {
+             temp = vec![0.0; nc * nr];
+             for i in 0..nr {
+@@ -78,6 +84,12 @@ pub fn solve(
+             }
+         }
+ 
++        if scale != 1.0 {
++            for i in 0..(nr * nc) {
++                temp[i] *= scale;
++            }
++        }
++
+         &temp
+     } else {
+         cost
+@@ -85,17 +97,130 @@ pub fn solve(
+ 
+     // test for NaN and -inf entries
+     for i in 0..(nr * nc) {
+-        if surrogated_cost[i].is_nan() || surrogated_cost[i].is_infinite() {
++        if surrogated_cost[i].is_nan() || surrogated_cost[i] == f64::NEG_INFINITY {
+             return Err(LSAPError::Invalid);
+         }
+     }
+ 
++    let col4row = if has_exact_sums(surrogated_cost, 4 * nc) {
++        assign::<f64>(nr, nc, surrogated_cost)?
++    } else {
++        assign::<Twofold>(nr, nc, surrogated_cost)?
++    };
++
++    let mut a = Vec::with_capacity(nr);
++    let mut b = Vec::with_capacity(nr);
++
++    if transpose {
++        for v in argsort_iter(&col4row) {
++            a.push(col4row[v]);
++            b.push(v);
++        }
++    } else {
++        for i in 0..nr {
++            a.push(i);
++            b.push(col4row[i]);
++        }
++    }
++
++    return Ok((a, b));
++}
++
++/// The power of two by which to multiply the costs so that no sum of `count` of them overflows:
++/// 1 unless a cost is close to the largest double.
++fn scale_down(cost: &[f64], count: usize) -> f64 {
++    let finite = cost.iter().filter(|c| c.is_finite());
++    let largest = finite.fold(0.0_f64, |m, c| m.max(c.abs()));
++    if largest < f64::MAX / count as f64 {
++        1.0
++    } else {
++        1.0 / count.next_power_of_two() as f64
++    }
++}
++
++/// Whether doubles hold every sum of up to `count` of the costs: whole numbers below 2^53 in sum.
++fn has_exact_sums(cost: &[f64], count: usize) -> bool {
++    let limit = 9007199254740992.0 / count as f64;
++    cost.iter()
++        .all(|c| c.is_infinite() || (c.fract() == 0.0 && c.abs() <= limit))
++}
++
++/// The lengths of paths and the dual variables. They are differences of costs, which can be far
++/// smaller than the costs themselves, so that rounding them to a double can change the choice.
++trait Length: Copy + PartialOrd {
++    const ZERO: Self;
++    const INFINITY: Self;
++    fn plus(self, other: Self) -> Self;
++    fn minus(self, other: Self) -> Self;
++    fn plus_cost(self, cost: f64) -> Self;
++}
++
++impl Length for f64 {
++    const ZERO: Self = 0.0;
++    const INFINITY: Self = f64::INFINITY;
++
++    #[inline]
++    fn plus(self, other: Self) -> Self {
++        self + other
++    }
++
++    #[inline]
++    fn minus(self, other: Self) -> Self {
++        self - other
++    }
++
++    #[inline]
++    fn plus_cost(self, cost: f64) -> Self {
++        self + cost
++    }
++}
++
++/// A number with twice the digits of a double: a double and the rest that rounding to it left out
++/// (Dekker, Numer. Math. 18 (1971) 224-242). Compared first by the double, then by the rest.
++#[derive(Clone, Copy, PartialEq, PartialOrd)]
++struct Twofold(f64, f64);
++
++impl Twofold {
++    /// `a + b + rest`, for a `rest` that is small beside the sum of the first two.
++    #[inline]
++    fn sum(a: f64, b: f64, rest: f64) -> Self {
++        let sum = a + b;
++        let part = sum - a;
++        let error = (a - (sum - part)) + (b - part) + rest;
++        let rounded = sum + error;
++        Twofold(rounded, error - (rounded - sum))
++    }
++}
++
++impl Length for Twofold {
++    const ZERO: Self = Twofold(0.0, 0.0);
++    const INFINITY: Self = Twofold(f64::INFINITY, 0.0);
++
++    #[inline]
++    fn plus(self, other: Self) -> Self {
++        Twofold::sum(self.0, other.0, self.1 + other.1)
++    }
++
++    #[inline]
++    fn minus(self, other: Self) -> Self {
++        Twofold::sum(self.0, -other.0, self.1 - other.1)
++    }
++
++    /// The rest of an infinite sum is NaN, so that it compares as not below any other.
++    #[inline]
++    fn plus_cost(self, cost: f64) -> Self {
++        Twofold::sum(self.0, cost, self.1)
++    }
++}
++
++/// The column of each row in the best assignment, for `nr <= nc`.
++fn assign<T: Length>(nr: usize, nc: usize, cost: &Vec<f64>) -> Result<Vec<usize>, LSAPError> {
+     // initialize variables
+     let MINUS_1: usize = nr * nc; // use this to represent -1 in the C++ code, it has the same effect
+ 
+-    let mut u = vec![0.0; nr];
+-    let mut v = vec![0.0; nc];
+-    let mut shortest_path_costs: Vec<f64> = vec![f64::INFINITY; nc];
++    let mut u = vec![T::ZERO; nr];
++    let mut v = vec![T::ZERO; nc];
++    let mut shortest_path_costs: Vec<T> = vec![T::INFINITY; nc];
+     let mut path: Vec<usize> = vec![MINUS_1; nc];
+     let mut col4row: Vec<usize> = vec![MINUS_1; nr];
+     let mut row4col: Vec<usize> = vec![MINUS_1; nc];
+@@ -107,7 +232,7 @@ pub fn solve(
+     for cur_row in 0..nr {
+         let (sink, min_val) = augmenting_path(
+             nc,
+-            &surrogated_cost,
++            cost,
+             &mut u,
+             &mut v,
+             &mut path,
+@@ -125,16 +250,16 @@ pub fn solve(
+         }
+ 
+         // update dual variables
+-        u[cur_row] += min_val;
++        u[cur_row] = u[cur_row].plus(min_val);
+         for i in 0..nr {
+             if SR[i] && i != cur_row {
+-                u[i] += min_val - shortest_path_costs[col4row[i]];
++                u[i] = u[i].plus(min_val.minus(shortest_path_costs[col4row[i]]));
+             }
+         }
+ 
+         for j in 0..nc {
+             if SC[j] {
+-                v[j] -= min_val - shortest_path_costs[j];
++                v[j] = v[j].minus(min_val.minus(shortest_path_costs[j]));
+             }
+         }
+ 
+@@ -150,39 +275,24 @@ pub fn solve(
+         }
+     }
+ 
+-    let mut a = Vec::with_capacity(nr);
+-    let mut b = Vec::with_capacity(nr);
+-
+-    if transpose {
+-        for v in argsort_iter(&col4row) {
+-            a.push(col4row[v]);
+-            b.push(v);
+-        }
+-    } else {
+-        for i in 0..nr {
+-            a.push(i);
+-            b.push(col4row[i]);
+-        }
+-    }
+-
+-    return Ok((a, b));
++    return Ok(col4row);
+ }
+ 
+-fn augmenting_path(
++fn augmenting_path<T: Length>(
+     nc: usize,
+     cost: &Vec<f64>,
+-    u: &mut Vec<f64>,
+-    v: &mut Vec<f64>,
++    u: &mut Vec<T>,
++    v: &mut Vec<T>,
+     path: &mut Vec<usize>,
+     row4col: &Vec<usize>,
+-    shortest_path_costs: &mut Vec<f64>,
++    shortest_path_costs: &mut Vec<T>,
+     mut i: usize,
+     SR: &mut Vec<bool>,
+     SC: &mut Vec<bool>,
+     remaining: &mut Vec<usize>,
+     MINUS_1: usize,
+-) -> (usize, f64) {
+-    let mut min_val = 0.0;
++) -> (usize, T) {
++    let mut min_val = T::ZERO;
+ 
+     // Crouse's pseudocode uses set complements to keep track of remaining
+     // nodes.  Here we use a vector, as it is more efficient in C++ (Rust?).
+@@ -195,19 +305,21 @@ fn augmenting_path(
+ 
+     SR.fill(false);
+     SC.fill(false);
+-    shortest_path_costs.fill(f64::INFINITY);
++    shortest_path_costs.fill(T::INFINITY);
+ 
+     // find shortest augmenting path
+     let mut sink = MINUS_1;
+     while sink == MINUS_1 {
+         let mut index = MINUS_1;
+-        let mut lowest = f64::INFINITY;
++        let mut lowest = T::INFINITY;
++        // the same for every column: a column's reduced cost is its cost - u[i] - v[j]
++        let start = min_val.minus(u[i]);
+         SR[i] = true;
+ 
+         for it in 0..num_remaining {
+             let j = remaining[it];
+ 
+-            let r: f64 = min_val + cost[i * nc + j] - u[i] - v[j];
++            let r = start.plus_cost(cost[i * nc + j]).minus(v[j]);
+             if r < shortest_path_costs[j] {
+                 path[j] = i;
+                 shortest_path_costs[j] = r;
+@@ -225,7 +337,7 @@ fn augmenting_path(
+         }
+ 
+         min_val = lowest;
+-        if min_val.is_infinite() {
++        if min_val == T::INFINITY {
+             // infeasible cost matrix
+             return (MINUS_1, min_val); // returns min_val but it won't be used
+         }
+diff --git a/tests/main.rs b/tests/main.rs
+index e15829d..dfac463 100644
+--- a/tests/main.rs
++++ b/tests/main.rs
+@@ -52,3 +52,47 @@ fn test_solver() -> Result<(), LSAPError> {
+ 
+     Ok(())
+ }
++
++fn columns(rows: usize, cost: &[f64], maximize: bool) -> Result<Vec<usize>, LSAPError> {
++    let (chosen, columns) = solve(rows, cost.len() / rows, &cost.to_vec(), maximize)?;
++    assert!(chosen.iter().enumerate().all(|(i, &row)| i == row));
++    Ok(columns)
++}
++
++#[test]
++fn test_infinite_costs_forbid_a_pair() {
++    let inf = f64::INFINITY;
++    assert_eq!(columns(2, &[inf, 2.0, 3.0, 4.0], false).unwrap(), [1, 0]);
++    assert_eq!(columns(2, &[-inf, 2.0, 3.0, 9.5], true).unwrap(), [1, 0]);
++    assert_eq!(columns(2, &[inf, 2.5, 3.0, inf], false).unwrap(), [1, 0]);
++    // no assignment without a forbidden pair
++    for cost in [[inf, inf, 3.0, 4.0], [inf, 2.0, inf, 4.5]] {
++        let result = columns(2, &cost, false);
++        assert!(matches!(result, Err(LSAPError::Infeasible)));
++    }
++    // the other infinity and NaN
++    for (bad, maximize) in [(-inf, false), (inf, true), (f64::NAN, false)] {
++        let result = columns(2, &[bad, 2.0, 3.0, 4.0], maximize);
++        assert!(matches!(result, Err(LSAPError::Invalid)));
++    }
++}
++
++#[test]
++fn test_small_costs_beside_large_ones() {
++    // 1e15 on a row changes no choice
++    assert_eq!(columns(2, &[0.0, 0.1, 0.0, 0.125], false).unwrap(), [1, 0]);
++    let cost = [0.0, 0.1, 1e15, 1e15 + 0.125];
++    assert_eq!(columns(2, &cost, false).unwrap(), [1, 0]);
++    let cost = [0.0, 1e15, 0.1, 1e15 + 0.125];
++    assert_eq!(columns(2, &cost, false).unwrap(), [1, 0]);
++}
++
++#[test]
++fn test_costs_near_the_largest_double() {
++    for scale in [1.0, 1e300, 1.7e308] {
++        let cost = [0.7, 0.6, 0.8, 0.4].map(|c| c * scale);
++        assert_eq!(columns(2, &cost, false).unwrap(), [0, 1]);
++        let cost = [-0.7, -0.5, -0.8, 0.6].map(|c| c * scale);
++        assert_eq!(columns(2, &cost, false).unwrap(), [1, 0]);
++    }
++}
+-- 
+2.43.0
+

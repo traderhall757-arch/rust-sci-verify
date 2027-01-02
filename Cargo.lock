@@ -325,6 +325,7 @@ version = "0.1.0"
 dependencies = [
  "harness",
  "linregress",
+ "linregress-fix",
 ]
 
 [[package]]
@@ -333,6 +334,7 @@ version = "0.1.0"
 dependencies = [
  "harness",
  "lsap",
+ "lsap-fix",
 ]
 
 [[package]]
@@ -351,6 +353,7 @@ dependencies = [
  "harness",
  "ndarray 0.17.2",
  "ndarray-interp",
+ "ndarray-interp-fix",
 ]
 
 [[package]]
@@ -360,6 +363,7 @@ dependencies = [
  "harness",
  "ndarray 0.17.2",
  "ndarray-stats",
+ "ndarray-stats-fix",
 ]
 
 [[package]]
@@ -535,6 +539,7 @@ version = "0.1.0"
 dependencies = [
  "harness",
  "u-numflow",
+ "u-numflow-fix",
 ]
 
 [[package]]
@@ -1232,6 +1237,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "linregress-fix"
+version = "0.1.0"
+dependencies = [
+ "linregress",
+ "nalgebra 0.33.3",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1257,6 +1270,13 @@ name = "lsap"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68f4e260c26278f22a66a40b147d6e37ba24c6528210f11226c5ad6de567a774"
+dependencies = [
+ "derive_more",
+]
+
+[[package]]
+name = "lsap-fix"
+version = "0.1.0"
 dependencies = [
  "derive_more",
 ]
@@ -1484,6 +1504,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ndarray-interp-fix"
+version = "0.1.0"
+dependencies = [
+ "ndarray 0.17.2",
+ "ndarray-interp",
+ "num-traits",
+]
+
+[[package]]
 name = "ndarray-rand"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1507,6 +1536,16 @@ dependencies = [
  "num-integer",
  "num-traits",
  "rand 0.8.8",
+]
+
+[[package]]
+name = "ndarray-stats-fix"
+version = "0.1.0"
+dependencies = [
+ "ndarray 0.17.2",
+ "ndarray-stats",
+ "num-integer",
+ "num-traits",
 ]
 
 [[package]]
@@ -2859,6 +2898,13 @@ checksum = "de3c2bd617c8ffebd69fc69bd75c955989e3aca367d4623a9e2d0369765c8fa4"
 dependencies = [
  "getrandom 0.4.3",
  "rand 0.10.5",
+]
+
+[[package]]
+name = "u-numflow-fix"
+version = "0.1.0"
+dependencies = [
+ "u-numflow",
 ]
 
 [[package]]

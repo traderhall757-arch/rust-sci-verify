@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
+u-numflow-fix.workspace = true
 harness.workspace = true
 # Exact pin: a new u-numflow release is checked by the weekly job first, then
 # adopted here in its own pull request.

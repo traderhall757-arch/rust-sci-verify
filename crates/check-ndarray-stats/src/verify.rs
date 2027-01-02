@@ -5,7 +5,7 @@ use ndarray_stats::errors::EmptyInput;
 
 use crate::expected;
 
-fn scalar(r: Result<f64, EmptyInput>) -> Outcome {
+pub(crate) fn scalar(r: Result<f64, EmptyInput>) -> Outcome {
     match r {
         Ok(v) => Outcome::scalar(v),
         Err(e) => Outcome::Error(e.to_string()),
@@ -21,12 +21,16 @@ fn kurtosis(p: &Point) -> Outcome {
     scalar(ArrayView1::from(&p.inputs["x"]).kurtosis())
 }
 
-/// The geometric mean of `x` repeated `repeats` times.
-fn geometric_mean(p: &Point) -> Outcome {
+/// `x` repeated `repeats` times.
+pub(crate) fn repeated(p: &Point) -> Vec<f64> {
     // A whole number of at most 1e6 (checked by the generator's tests).
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let sample = p.inputs["x"].repeat(p.scalar("repeats") as usize);
-    scalar(ArrayView1::from(&sample).geometric_mean())
+    let times = p.scalar("repeats") as usize;
+    p.inputs["x"].repeat(times)
+}
+
+fn geometric_mean(p: &Point) -> Outcome {
+    scalar(ArrayView1::from(&repeated(p)).geometric_mean())
 }
 
 #[test]

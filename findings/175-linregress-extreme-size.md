@@ -83,4 +83,10 @@ samples first, agree.
   those with a factor below 3.2e-16 (p-value, finding 101; the standard errors from about 1e-157 down) or
   above 4.1e154. SciPy fails for x or y below about 1e-156 or above 1e154.
 - Gap-map row `scipy.stats.linregress`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the linregress patch](../fixes/linregress/0001-Fit-in-twice-the-working-precision-at-every-size-and.patch), held, not submitted (rule 8).
+The columns have units of their own in the new fit (finding 101, "Fix"), and the ratios that the p-values need are formed in those units, so the squares neither overflow nor underflow and no column looks singular beside another. Fixed in full: checked as
+`linregress_fix::fit_low_level_regression_model` ([reports/linregress-fix-0.1.0.md](../reports/linregress-fix-0.1.0.md)), all 8 points pass. Off the grid: the scan of finding 101, and the same data in units from 1e-319 to 1e306, in `crates/check-linregress/src/fix.rs`.

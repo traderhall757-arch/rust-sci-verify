@@ -51,4 +51,10 @@ The geometric mean of equal values is that value.
   fail, none of 230 up to n = 1e3, 56 of 80 at 1e4, 91 of 99 at 1e5 and all 91 at 1e6; worst errors 1.1e-11, 6.4e-11 and 8.9e-10. Random samples
   without repetition: 0 of 12 fail at n = 1e4 (seed 9710). SciPy passes all 512.
 - Gap-map row `scipy.stats.gmean`, where ndarray-stats is the other full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the ndarray-stats patch](../fixes/ndarray-stats/0001-Fix-the-skewness-kurtosis-and-geometric-mean-of-ndar.patch), held, not submitted (rule 8).
+The sum of the logarithms keeps its rounding errors (Neumaier's sum). Fixed in full: checked as `ndarray_stats_fix::SummaryStatisticsExt::geometric_mean` ([reports/ndarray-stats-fix-0.1.0.md](../reports/ndarray-stats-fix-0.1.0.md)), all points of `gmean` and `gmean_wide` pass (21 failed), worst 1.5e-14 and 1.4e-13. Off-grid (seed 13403): for 1e6 values
+the release is off by 4.9e-13 to 1.1e-9, the patched crate by at most 5.4e-14. It takes 1.1 to 1.25 times as long. Not changed: `harmonic_mean` and `mean`, which add in the same plain way (`docs/status.md`, part 134, "Seen, not fixed").

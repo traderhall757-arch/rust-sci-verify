@@ -15,11 +15,11 @@ Each fix has two parts that CI keeps identical:
 `scripts/check_fixes.py --run-tests` (CI `guardrails` job) applies the patches
 of each fix crate, in order, to the pinned upstream source, checks that the copied items match it character
 for character, and runs the patched crate's own test suite. The versions of its
-dependencies come from the release's `Cargo.lock`; sci-rs and butterworth ship none, so
-`fixes/sci-rs/Cargo.lock` and `fixes/butterworth/Cargo.lock` hold them (for this check only, not part of
+dependencies come from the release's `Cargo.lock`; sci-rs, butterworth, lsap and linregress ship none, so
+a `Cargo.lock` in their folders here holds them (for this check only, not part of
 the patch). `fixes/welch-sde/Cargo.lock` is the release's without the chart crate complot, which does not build in CI
-and which no unit test uses. Of the suites of scirs2-signal, scirs2-stats, scirs2-integrate, scirs2-special, scirs2-core, scirs2-interpolate, anofox-statistics, find_peaks, windowfunctions, butterworth and
-welch-sde the check runs the unit tests (`test_targets`); see the notes for the rest. All suites run with fixed seeds for
+and which no unit test uses. Of the suites of scirs2-signal, scirs2-stats, scirs2-integrate, scirs2-special, scirs2-core, scirs2-interpolate, anofox-statistics, find_peaks, windowfunctions, butterworth,
+welch-sde and u-numflow the check runs the unit tests (`test_targets`); see the notes for the rest. All suites run with fixed seeds for
 their random numbers ([docs/guardrails.md](../docs/guardrails.md), "Random numbers in the upstream tests").
 
 Checked on 2026-12-25 (part 117; statrs again on 2026-12-26, parts 123 and 126 to 128): every patch applies to the release that its row names, and each of these nine releases is
@@ -50,6 +50,11 @@ still the newest one on crates.io, so no patch belongs to an old release.
 | [anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch](anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch) | [088](../findings/088-anofox-statistics-correlation-p-value.md), [169](../findings/169-anofox-statistics-pearson-scale.md), [170](../findings/170-anofox-statistics-correlation-constant.md) and [335](../findings/335-anofox-statistics-correlation-interval.md) (`pearson`, `spearman`), [100](../findings/100-anofox-statistics-kendall-p-value.md) (`kendall`), [120](../findings/120-anofox-statistics-chisq-yates.md) and [186](../findings/186-anofox-statistics-chisq-near-independence.md) (`chisq_test`), [105](../findings/105-anofox-statistics-t-test.md), [183](../findings/183-anofox-statistics-t-test-size.md), [185](../findings/185-anofox-statistics-t-test-offset.md) and [334](../findings/334-anofox-statistics-t-test-one-sample.md) (the t-tests), [119](../findings/119-anofox-statistics-wilcoxon.md) (`wilcoxon_signed_rank`, `mann_whitney_u`), [184](../findings/184-anofox-statistics-undefined-tests.md) (undefined tests), [122](../findings/122-anofox-statistics-tukey-distribution.md) and [204](../findings/204-anofox-statistics-tukey-one-df.md) (`ptukey`, `qtukey`) | anofox-statistics 0.10.1 (crates.io source) | Milestone 14, part 132. Clears all 1,839 points of these findings. Held: nothing is submitted until the project is finished and tested |
 | [cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch](cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch) | [086](../findings/086-cdflib-fisher-snedecor-inverse-ccdf.md) (`FisherSnedecor::inverse_ccdf`), [196](../findings/196-cdflib-chi-squared-inverse-ccdf.md) (`ChiSquared::inverse_ccdf`), [197](../findings/197-cdflib-beta-inverse-ccdf.md) (`Beta::inverse_ccdf`), [198](../findings/198-cdflib-binomial-inverse-ccdf.md) (`Binomial::inverse_ccdf`), [199](../findings/199-cdflib-gamma-inverse-ccdf.md) (`Gamma::inverse_ccdf`), [213](../findings/213-cdflib-students-t-inverse-ccdf.md) (`StudentsT::inverse_ccdf`), [218](../findings/218-cdflib-normal-inverse-ccdf.md) (`Normal::inverse_ccdf`), [336](../findings/336-cdflib-inverse-cdf.md) (`inverse_cdf` of six of these), [214](../findings/214-cdflib-log-densities.md) (the densities), [215](../findings/215-cdflib-students-t-cdf-overflow.md), [216](../findings/216-cdflib-cdf-large-parameters.md) and [217](../findings/217-cdflib-cdf-zero.md) (`cdf` and `ccdf`) | cdflib 0.4.4 (crates.io source) | Milestone 14, part 132. Clears all 6,246 points of these findings. Held: nothing is submitted until the project is finished and tested |
 | [special/0001-Fix-the-incomplete-beta-and-gamma-functions-polygamm.patch](special/0001-Fix-the-incomplete-beta-and-gamma-functions-polygamm.patch) | [014](../findings/014-special-inc-beta.md) (`inc_beta`), [015](../findings/015-special-inv-inc-beta.md) (`inv_inc_beta`), [016](../findings/016-special-inc-gamma.md) (`inc_gamma`), [017](../findings/017-special-digamma.md) (`digamma`), [018](../findings/018-special-trigamma.md) (`trigamma`), [264](../findings/264-special-lambert_w0.md) (`lambert_w0`, `lambert_wm1`), [340](../findings/340-special-ln_beta.md) (`ln_beta`) | special 0.14.2 (crates.io source) | Milestone 14, part 133. Clears all 1,226 points of these findings. Held: nothing is submitted until the project is finished and tested |
+| [linregress/0001-Fit-in-twice-the-working-precision-at-every-size-and.patch](linregress/0001-Fit-in-twice-the-working-precision-at-every-size-and.patch) | [101](../findings/101-linregress-p-values.md), [175](../findings/175-linregress-extreme-size.md) and [176](../findings/176-linregress-constant-x.md) (`FormulaRegressionBuilder::fit`, `fit_low_level_regression_model` and the other fits) | linregress 0.5.4 (crates.io source) | Milestone 14, part 134. Clears all 22 points of these findings. Held: nothing is submitted until the project is finished and tested |
+| [ndarray-stats/0001-Fix-the-skewness-kurtosis-and-geometric-mean-of-ndar.patch](ndarray-stats/0001-Fix-the-skewness-kurtosis-and-geometric-mean-of-ndar.patch) | [180](../findings/180-ndarray-stats-skewness-correction.md) and [181](../findings/181-ndarray-stats-skewness-extreme-size.md) (`skewness`, `kurtosis`, `central_moment`, `central_moments`), [182](../findings/182-ndarray-stats-geometric-mean.md) (`geometric_mean`) | ndarray-stats 0.7.0 (crates.io source) | Milestone 14, part 134. Clears all 101 points of these findings. Held: nothing is submitted until the project is finished and tested |
+| [ndarray-interp/0001-Fix-the-not-a-knot-end-and-steps-of-any-size-in-Cubi.patch](ndarray-interp/0001-Fix-the-not-a-knot-end-and-steps-of-any-size-in-Cubi.patch) | [096](../findings/096-ndarray-interp-cubic-spline-not-a-knot.md) and [230](../findings/230-ndarray-interp-cubic-spline-size.md) (`CubicSpline`) | ndarray-interp 0.6.0 (crates.io source) | Milestone 14, part 134. Clears all 54 points of these findings. Held: nothing is submitted until the project is finished and tested |
+| [lsap/0001-Accept-infinite-costs-and-keep-small-costs-beside-la.patch](lsap/0001-Accept-infinite-costs-and-keep-small-costs-beside-la.patch) | [104](../findings/104-lsap-infinite-cost.md) and [236](../findings/236-lsap-path-lengths.md) (`solve`, `get_assigned_cost`) | lsap 1.0.2 (crates.io source) | Milestone 14, part 134. Clears all 18 points of these findings. Held: nothing is submitted until the project is finished and tested |
+| [u-numflow/0001-Fix-skewness-kurtosis-and-the-Box-Cox-transform-for-.patch](u-numflow/0001-Fix-skewness-kurtosis-and-the-Box-Cox-transform-for-.patch) | [237](../findings/237-u-numflow-skewness-kurtosis.md) (`skewness_moment`, `kurtosis_moment`, `skewness`, `kurtosis`), [143](../findings/143-u-numflow-box-cox-small-lambda.md) (`box_cox`), [341](../findings/341-u-numflow-inverse-box-cox.md) (`inverse_box_cox`) | u-numflow 0.17.0 (crates.io source) | Milestone 14, part 134. Clears all 300 points of these findings. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -400,6 +405,17 @@ still the newest one on crates.io, so no patch belongs to an old release.
 - The unit tests and the 27 documentation tests of the release pass with the default features and with all of them, and the crate builds with each pair of features its `Cargo.toml` allows. Two cases of the `inc_gamma` test expected 0 where the result is a subnormal number (2.08e-41 for `f32`, 3.5e-312 for `f64`), and expect that number now. Six tests are new.
 - What users notice: an answer where `inv_inc_beta` never returned and `digamma` ended the process; `trigamma` infinite at its poles; NaN from Lambert W at -0.36787944117144233, the double just below -1/e, where it was -1. In optimized builds arguments outside the domains give NaN; debug builds assert as before.
   **Speed,** release and patch, in nanoseconds: `inc_beta` 122 and 400 at (2.5, 3.5), 51 and 630 at (30, 2), 273 and 480 at (0.3, 0.7), 387 and 380 at (100, 100), 12,700 and 1,170 at (1e5, 1e5); `inv_inc_beta` 742 and 1,800 at (2.5, 3.5), 794 and 1,940 at (0.5, 0.5), 1,048 and 1,865 at (100, 100), 8,171 and 4,285 at (1e4, 1e4); `inc_gamma` 90 and 141 at (2.5, 2), 188 and 207 at (100, 100), 1,499 and 206 at (1e5, 1e5); `ln_beta` 51 and 181; `digamma` 21 and 28; `trigamma` 40 and 12; `lambert_w0` 8 and 10.
+
+## Notes for submission (linregress, ndarray-stats, ndarray-interp, lsap, u-numflow)
+
+- The patches are against the crates.io sources, not git clones. The commit author is a placeholder (`Claude <noreply@anthropic.com>`), as for puruspe. No public signature changes in any of the five, and no dependency.
+- **linregress:** the unit tests and the 9 documentation tests pass. Three expected values are corrected, because they were rounding errors: two p-values of points on a line, 1.7e-28 and 2.5e-31, are 0; two parameters have the right last digit; and the example of the module documentation is an exact line, with
+  parameters -1, 0, 0, standard errors 0 and p-values 0, 1, 1. The private functions `checked_beta_reg` and `ln_gamma` go, and their tests with them. What users notice: an error where a regressor is the same for every observation and there is an intercept, where the release made up a slope; a fit takes
+  1.1 to 1.2 times as long for 10 points and 2.2 to 2.6 times for 1,000. Six tests are new.
+- **ndarray-stats:** all upstream tests pass unchanged. What users notice: NaN for the skewness and kurtosis of constant data, where the rounding of the mean made 1 or -1. `skewness` takes 1.1 times as long for 10 values and 2.6 times for 1,000, `geometric_mean` up to 1.25 times.
+- **ndarray-interp:** all upstream tests pass unchanged; their uneven splines have natural or clamped ends. What users notice: another curve for uneven steps with a not-a-knot end on the right, which is the default. Three tests are new.
+- **lsap:** all upstream tests pass unchanged. What users notice: `Infeasible` or an assignment where a matrix with infinity gave `Invalid`. Fractions take 1.7 to 2.1 times as long, whole numbers 1.2 to 1.7 times. The crate is a translation of SciPy's C++ code (BSD-3-Clause); the patch takes nothing more from it.
+- **u-numflow:** the 408 unit tests pass unchanged. One test in `tests/`, `the_gamma_holds_its_digits_to_a_shape_of_1e10` in `large_shape_limits.rs`, fails here for the release as well, so the check runs the unit tests only. What users notice: `None` for all constant data; the skewness takes 4.2 times as long, `box_cox` the same time.
 
 ## Draft pull request text (puruspe)
 
@@ -848,6 +864,61 @@ technical detail.
 >
 > The crate has the Pearson correlation in about 12 places. Eleven of them give 0 for samples around 1e100 and an error, or 0 in a matrix, for samples around 1e-9, where the correlation is 0.8, and `correlation_matrix_parallel` panics for 1,000 rows. The rank tests sort samples with a NaN and return a p-value that depends on its place (0.87, 0.19 or 0.0006 for the same data), panic with more
 > than 20 values, or never return (`nonparametric::ks_2samp`). After the patch all of them share the code of `pearson_r`, and a sample with a NaN gives NaN. No signature changes; most of the functions become 1.5 to 5 times as fast.
+
+> AI disclosure: the analysis and the patch were written by Claude (an AI
+> model by Anthropic) for the rust-sci-verify project, which checks Rust
+> numerical crates against mpmath; submitted by me on the project's behalf.
+
+## Draft pull request texts (linregress, ndarray-stats, ndarray-interp, lsap, u-numflow)
+
+For the owner to post if approved, each with the disclosure at the end.
+
+**linregress**
+
+> **Fit in twice the working precision, at every size and offset of the data**
+>
+> The fit lost digits when a regressor is far from zero compared with its spread, or much larger or smaller than another one: for x = 1e8, 1e8 + 1, ... the p-value of a clear trend is 0.99997 instead of 5.5e-5, and for data of about 1e-160 the intercept is wrong. Points on a line got p-values from rounding errors, and a regressor that is the
+> same everywhere got a slope, often a significant one.
+>
+> The columns are now taken relative to their first value and in units of their size, both exact, and made orthogonal with numbers of twice the digits of a double. The p-values come from a tail of Student's t distribution that keeps the digits of small values. On 600 random fits with one to four regressors, compared with mpmath, parameters, standard errors and sums of
+> squares are right to 3e-16 and p-values to 6e-14.
+>
+> No signature changes. A regressor without variation beside an intercept is a `ModelFittingError` now. Regressors that depend on each other still give the smallest parameters. A few expected values in the tests and documentation were rounding errors and are corrected. A fit takes 1.1 times as long for 10 points and up to 2.6 times for 1,000.
+
+**ndarray-stats**
+
+> **Fix the skewness, kurtosis and geometric mean of ndarray arrays far from 1**
+>
+> `central_moment_coefficients` used the binomial coefficients of one order too high, so the correction for the rounded mean was wrong: with data at 1e8 times their spread the skewness is off by 1e-8, at 1e12 times by 1e-4. Powers of deviations below about 1e-100 or above 1e100 underflowed or overflowed to NaN, and constant data like `[0.1; 3]` had a skewness of 1 or -1.
+> `geometric_mean` of a million values was off by up to 1e-9.
+>
+> The deviations are now in units of a power of two near the largest one, and the sums keep their rounding errors. On 1,200 random samples the moments agree with exact fractions to 2e-15. Skewness and kurtosis of constant data are NaN. They take 1.1 times as long for 10 values and 2.6 times for 1,000.
+
+**ndarray-interp**
+
+> **Fix the not-a-knot end and steps of any size in CubicSpline**
+>
+> The matrix entry for the not-a-knot condition at the right end was the last step instead of the second-to-last one, so every spline with that end, which is the default, is wrong for uneven x. Through four points the spline should be the cubic polynomial through them; for x = 0, 1, 2, 4 it was not. And products of steps and values overflowed or underflowed: steps and values of
+> 1e-110 gave another curve, steps of 1e155 NaN.
+>
+> x is now in units of a power of two near its range, which is exact, and a step is divided by its neighbour first. The results match `scipy.interpolate.CubicSpline` and mpmath. All other splines are unchanged to 1e-14, and so is the speed.
+
+**lsap**
+
+> **Accept infinite costs, and keep small costs beside large ones**
+>
+> The comment above the validity test says that NaN and -inf are invalid, but +inf was rejected too. As in SciPy, it now marks a pair that must not be chosen, and a matrix that has no assignment without such a pair gives `Infeasible`. Also, a cost of 1e15 in a row rounded away the small differences between the others, so that the second-best assignment could
+> win, and costs near the largest double overflowed.
+>
+> The path lengths now have twice the digits of a double, unless all costs are whole numbers, whose sums are exact anyway. On 3,200 random matrices the result is the best of all assignments every time. Costs with fractions take about twice as long, whole numbers 1.2 to 1.7 times.
+
+**u-numflow**
+
+> **Fix skewness, kurtosis and the Box-Cox transform for data of any size and a small lambda**
+>
+> The central moments took the deviations from the rounded mean: with data at 1e12 times their spread the skewness is off by 1e-4, and six times 0.1 had a skewness of -1. Very large or small data gave NaN. `box_cox` took the logarithm for every |lambda| below 1e-10, which is off by up to 3.6e-8, and `inverse_box_cox` lost digits in `1 + lambda * y`: 1e-8 at lambda = 1e-8.
+>
+> The moments are now taken in units of the data's size, from deviations corrected by their own mean, and the adjusted and unadjusted functions share them. The transforms use `exp_m1` and `ln_1p` down to |lambda| = 1e-25. Compared with mpmath, every result is right to 1e-13. The four moment functions take about 4 times as long, the transforms the same time.
 
 > AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust

@@ -69,4 +69,13 @@ Scaling x does not change an interpolant's values, so h = 1, where SciPy agrees,
 - **Work-around:** divide x and the points by the size of a step first. scirs2-interpolate 0.6.6 `CubicSpline` is right at every size.
 - Added in part 124: the not-a-knot rows also multiply the square of a step into the slopes of y. The scan above kept y near 1, so it missed this. Scratch scan (not committed, rule 6; xorshift64, seed 12403): 10,000 splines each with not-a-knot, natural and clamped ends, steps from 1e-8 to 1e8, x and y each times a power of 2 from about 1e-140 to 1e144,
   which changes no digit of a right answer: 338 with not-a-knot ends are more than 1e-6 off and 377 NaN, none of the others. A direct solution in mpmath (50 and 100 digits) gives -1.128125 at every size.
-- Gap-map row `scipy.interpolate.CubicSpline`. No patch is written here; nothing was sent to the crate's authors.
+- Gap-map row `scipy.interpolate.CubicSpline`. Nothing was sent to the crate's authors.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the ndarray-interp patch](../fixes/ndarray-interp/0001-Fix-the-not-a-knot-end-and-steps-of-any-size-in-Cubi.patch), held, not submitted (rule 8).
+x is taken in units of a power of two near half its range, which is exact, and a step is divided by its neighbour before it multiplies a value. So no product leaves the range of the doubles where the result does not, for x and y of any two sizes. Given derivatives are converted to the
+same unit, one factor at a time. Fixed in full: checked as `ndarray_interp_fix::cubic_spline::CubicSpline` ([reports/ndarray-interp-fix-0.1.0.md](../reports/ndarray-interp-fix-0.1.0.md)), every point of both datasets passes (10 failed through this fault).
+
+Off-grid: multiplying x and y by any two of the powers of two 2^-1000, 2^-700, 2^-530, 2^-360, 1, 2^340, 2^510, 2^700 and 2^1000 changes no digit of any kind of spline (a test of the patch and of `crates/check-ndarray-interp/src/fix.rs`). In the random scan of finding 096 no
+spline is wrong because of its size. Not changed: an x whose whole range is below about 1e-308 panics in the crate's search for the interval, which this patch does not touch.

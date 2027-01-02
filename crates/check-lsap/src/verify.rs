@@ -4,7 +4,7 @@ use crate::expected;
 
 /// The point's cost matrix: rows, columns, the entries row by row, and whether to
 /// maximize.
-fn problem(p: &Point) -> (usize, usize, &Vec<f64>, bool) {
+pub(crate) fn problem(p: &Point) -> (usize, usize, &Vec<f64>, bool) {
     let cost = &p.inputs["cost"];
     // A small whole number (the generator's grid).
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -26,7 +26,7 @@ fn assignment(p: &Point) -> Outcome {
 }
 
 /// A row or column number: at most 30 on the grid, exact as a double.
-fn small(i: usize) -> f64 {
+pub(crate) fn small(i: usize) -> f64 {
     f64::from(u32::try_from(i).expect("a small number"))
 }
 
@@ -43,7 +43,7 @@ fn total_cost(p: &Point) -> Outcome {
 }
 
 /// `count` pairs that name no row and no column twice.
-fn once_each(rows: &[usize], columns: &[usize], count: usize) -> bool {
+pub(crate) fn once_each(rows: &[usize], columns: &[usize], count: usize) -> bool {
     [rows, columns].iter().all(|v| {
         let mut v = v.to_vec();
         v.sort_unstable();

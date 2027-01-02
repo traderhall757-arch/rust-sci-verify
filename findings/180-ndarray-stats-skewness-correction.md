@@ -60,4 +60,13 @@ the dataset's tests, which corrects the deviations by their own mean and is righ
   the crate gives 2.729602392997473 with 1e8 added (7e-10 off) and 2.729586390703203 with 1e12 (6e-6 off), SciPy 2.729602383232182 and 2.7296663889591977. The route `_mp_kurtosis` is tested against raw power sums, a hand calculation and a plain double evaluation.
   Off-grid (scratch scan, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route): seed 10228, 900 exponential samples moved by 10^U(0, 15): 654 fail. `central_moment` was not checked.
 - Gap-map row `scipy.stats.skew`, where ndarray-stats is another full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the ndarray-stats patch](../fixes/ndarray-stats/0001-Fix-the-skewness-kurtosis-and-geometric-mean-of-ndar.patch), held, not submitted (rule 8).
+`central_moment_coefficients` takes the binomial coefficients of the order asked for; it took those of one order higher, so the correction for the rounded mean was wrong. And the sums keep their rounding errors (A. Neumaier, Z. Angew. Math. Mech. 54 (1974) 39-51). Fixed in full: checked as
+`ndarray_stats_fix::SummaryStatisticsExt::skewness`, `kurtosis` and `central_moments` ([reports/ndarray-stats-fix-0.1.0.md](../reports/ndarray-stats-fix-0.1.0.md)), all points of `skew_offset` and `kurtosis_offset` pass (58 failed), worst 9.8e-16. `central_moment` and `central_moments`, not checked before, had the same fault.
+
+Off-grid (scratch scan, numpy `default_rng(13403)`, reference exact rational moments in mpmath): 1,200 samples, of ordinary size, far from 0, very large or small, both, constant and nearly constant, and some of 1e6 values. The patched crate is never wrong, worst 2e-15, and 1.3e-13 for the fifth and sixth
+moment of nearly constant data. `skewness` takes 1.1 times as long for 10 values and 2.6 times for 1,000.
