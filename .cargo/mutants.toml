@@ -1295,6 +1295,8 @@ exclude_re = [
   'crates/anofox-statistics-fix/src/posthoc/tukey_dist\.rs:78:16: replace > with >= in exp_deficit$',
   # reason: equivalent, the step to stop at, and more terms that are too small to count.
   'crates/anofox-statistics-fix/src/posthoc/tukey_dist\.rs:(143:22: replace < with <=|149:45: replace > with <|149:51: replace \|\| with &&) in StudentizedRange::sum_outwards$',
+  # reason: equivalent, the two directions in the other order.
+  'crates/anofox-statistics-fix/src/posthoc/tukey_dist\.rs:141:31: replace \+ with - in StudentizedRange::sum_outwards$',
   # reason: equivalent, each tail gives the same quantile at 1/2.
   'crates/anofox-statistics-fix/src/posthoc/tukey_dist\.rs:236:18: replace < with <= in StudentizedRange::quantile$',
 ]
