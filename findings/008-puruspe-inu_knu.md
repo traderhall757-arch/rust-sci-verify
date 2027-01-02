@@ -64,6 +64,14 @@ fn main() {
 The last row is off the grid (random check). All true values are
 `mpmath.besseli` at 50 digits.
 
+## Fix
+
+Part 133 (2027-01-02), in [the second puruspe patch](../fixes/puruspe/0002-Fix-the-Bessel-functions-erf-dawson-beta-and-Lambert.patch), held, not submitted (rule 8), copied in `crates/puruspe-fix`. Below x = 2, I and I' come from the power series (DLMF 10.25.2). Above, the recurrences for I and for K divide by 2^512 when a value passes that, e^x is left out until the end, and e^x and the power of two are applied together. For x > 2 nu + 1000 the results are infinity and 0. All points of `iv`, `iv_large` and `iv_nonint` pass (25, 9 and 15 failed), worst 1.0e-14 ([reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)). The K_nu result is checked now too: finding [337](337-puruspe-kn.md).
+
+Off the grid (scratch scans, not committed; Python `random.Random(13301)` and `random.Random(13302)`, mpmath at 40 digits, K by its upward recurrence): 1,200 points and more per scan, all four results: none is wrong by more than the rounding of the input costs.
+
+What changes for users: about 30% slower for small orders (0.39 instead of 0.30 microseconds) and 60% for orders of 100. Still wrong: a derivative that is a subnormal number can be off in the tenth digit.
+
 ## Notes
 
 The true values come from `mpmath.besseli`, tested as described in

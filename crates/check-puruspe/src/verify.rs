@@ -64,6 +64,16 @@ fn inu(p: &Point) -> Outcome {
     Outcome::scalar(puruspe::Inu_Knu(p.scalar("nu"), p.scalar("x")).0)
 }
 
+/// `K_n` through the integer-order function.
+fn kn(p: &Point) -> Outcome {
+    Outcome::scalar(puruspe::Kn(p.scalar("nu") as u32, p.scalar("x")))
+}
+
+/// `K_nu` through the real-order function, which also returns `I_nu`.
+fn knu(p: &Point) -> Outcome {
+    Outcome::scalar(puruspe::Inu_Knu(p.scalar("nu"), p.scalar("x")).1)
+}
+
 #[test]
 fn puruspe_matches_reference() {
     let results = [
@@ -504,11 +514,71 @@ fn puruspe_matches_reference() {
             }],
         }
         .run(inu),
+        Check {
+            function: "puruspe::In",
+            dataset: "iv_negative",
+            expected: &[
+                Expected {
+                    finding: "007-puruspe-in",
+                    points: expected::IN_NEGATIVE,
+                },
+                Expected {
+                    finding: "338-puruspe-i1-negative",
+                    points: expected::I1_NEGATIVE,
+                },
+            ],
+        }
+        .run(in_),
+        Check {
+            function: "puruspe::Kn",
+            dataset: "kv_large",
+            expected: &[Expected {
+                finding: "337-puruspe-kn",
+                points: expected::KN_LARGE,
+            }],
+        }
+        .run(kn),
+        Check {
+            function: "puruspe::Inu_Knu",
+            dataset: "kv",
+            expected: &[],
+        }
+        .run(knu),
+        Check {
+            function: "puruspe::Inu_Knu",
+            dataset: "kv_large",
+            expected: &[Expected {
+                finding: "337-puruspe-kn",
+                points: expected::KNU_LARGE,
+            }],
+        }
+        .run(knu),
+        Check {
+            function: "puruspe::utils::ldexp",
+            dataset: "ldexp",
+            expected: &[Expected {
+                finding: "339-puruspe-ldexp",
+                points: expected::LDEXP,
+            }],
+        }
+        .run(|p| Outcome::scalar(puruspe::utils::ldexp(p.scalar("x"), p.scalar("e") as i32))),
+        Check {
+            function: "puruspe::utils::frexp",
+            dataset: "frexp",
+            expected: &[Expected {
+                finding: "339-puruspe-ldexp",
+                points: expected::FREXP,
+            }],
+        }
+        .run(|p| {
+            let (mantissa, exponent) = puruspe::utils::frexp(p.scalar("x"));
+            Outcome::Value(vec![vec![mantissa], vec![f64::from(exponent)]])
+        }),
     ];
     finish("puruspe", &results);
 }
 
-/// The fix in `fixes/puruspe/` (one patch): `betai`, `gammp`, `gammq`,
+/// The fixes in `fixes/puruspe/`. Here the first patch: `betai`, `gammp`, `gammq`,
 /// `erfc`, `invgammp` and `invbetai` on the same data as their puruspe
 /// originals, and `ln_gamma` on the gammaln points where it is defined.
 /// Every point passes, so no expected failures are listed. The bounds below
@@ -523,7 +593,8 @@ fn puruspe_matches_reference() {
 /// (2.3e-13), for
 /// `erfc` the rounding of y^2 that `gamma_temme` corrects.
 /// `docs/tolerance-proposal.md` compares them with the dataset tolerances
-/// and proposes tighter tolerances for the owner to decide.
+/// and proposes tighter tolerances for the owner to decide. The second patch's functions and bounds are in
+/// `fix.rs`.
 #[test]
 fn puruspe_fix_matches_reference() {
     let betai = |p: &Point| {
@@ -610,12 +681,21 @@ fn puruspe_fix_matches_reference() {
             ))
         }),
     ];
-    finish("puruspe-fix", &results);
     let bounds = [
         2e-13, 4e-13, 2e-14, 1e-15, 8e-14, 1e-13, 2e-13, 2e-13, 8e-14, 7e-14, 2e-13,
     ];
+    let (results, bounds): (Vec<_>, Vec<_>) = results
+        .into_iter()
+        .zip(bounds)
+        .chain(crate::fix::second_patch())
+        .unzip();
+    finish("puruspe-fix", &results);
     for (result, bound) in results.iter().zip(bounds) {
         let worst = result.points.iter().map(|p| p.error).fold(0.0, f64::max);
+        println!(
+            "WORST {} {} {worst:e}",
+            result.check.function, result.check.dataset
+        );
         assert!(
             worst <= bound,
             "{} on {}: worst relative error {worst:e} > {bound:e}",

@@ -2892,3 +2892,10 @@ Its third pull request fixed the 8 findings of scirs2-interpolate 0.6.6 in a hel
 - **With releases of all patched crates** 251.1 would become 240.1, since no other crate with a patch has these two functions.
 - **Where cdflib with the patch is the better one:** `f.isf`, `beta.isf`, `gamma.isf` and `chi2.isf` at subnormal q, where xsf fails (findings 219, 135, 116 and 085).
 - **What to use** until then: xsf for quantiles at normal probabilities, and for beta and F tails below 1e-250.
+
+## Part 133: the special functions of puruspe
+
+- **Fixed in the held patch:** every wrong point of puruspe on the 24 datasets of its Bessel functions, `erf` and its inverses, `beta`, `dawson`, `faddeeva` and Lambert W (`docs/status.md`, part 133), with new findings for K at large x (337), I_1 at negative x (338) and `ldexp` (339).
+- **Effect on the scores:** none, now or with a release. No row is scored by puruspe: it is a further match for `erf`, `erfinv`, `erfc`, `gammainc`, `gammaincc`, `beta`, `iv`, `jv`, `j0`, `j1`, `k0` and `wofz`, which libm, statrs or xsf score. Of these `beta`, `gammainc` and `gammaincc` (9.0, 6.0 and 3.0) are open because of statrs, and puruspe with both patches is right on their datasets.
+- **With releases of all patched crates** the total stays 240.1: the statrs patch closes those three rows.
+- **What to use** until then: xsf for the Bessel functions, `wofz` and Lambert W, and libm for `erf`.

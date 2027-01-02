@@ -10,6 +10,27 @@
 //! `erfc` is unchanged upstream code, copied because the new `gammp` and
 //! `gammq` call it.
 //!
+//! **The second patch** (part 133), in
+//! `fixes/puruspe/0002-Fix-the-Bessel-functions-erf-dawson-beta-and-Lambert.patch`:
+//! - [`Jn`], [`In`], [`Kn`], [`besseljy`] and [`besselik`] (with [`Jnu_Ynu`]
+//!   and [`Inu_Knu`] through them): the power series below x = 2 (DLMF 10.2.2,
+//!   10.25.2), Hankel's expansions from x = 25 on (DLMF 10.17.3, 10.17.4), and
+//!   recurrences that divide by 2^512 where a value passes that (findings 005
+//!   to 008, 337 and 338), with a right [`ldexp`] and [`frexp`] (339).
+//! - [`erf`] and its inverses [`inverf`] and [`inverfc`]: Maclaurin series
+//!   (DLMF 7.6.1, 7.17.3), and the logarithm of erfc for tiny p (058, 059).
+//! - [`beta`]: the first patch's prefactor in place of a difference of
+//!   `ln_gamma` values (060).
+//! - [`dawson`]: Rybicki's method with its weights in the right place and the
+//!   step 1/4, and the series DLMF 7.6.3 and 7.12.1; [`faddeeva`] with the
+//!   latter next to the axes (061, 062).
+//! - [`lambert_w0`], [`lambert_wm1`] and [`lambert_w`]: series next to -1/e
+//!   and 0 (DLMF 4.13.5, 4.13.6) in front of the lambert_w crate, and a
+//!   complex function of its own (Corless and others 1996) (063, 064, 263).
+//!
+//! What the patch leaves as it is comes from the release: J_0, J_1, K_0, K_1,
+//! `gamma`, `erfcx`, and the Faddeeva function away from the axes.
+//!
 //! **Source and license.** The items below are copied verbatim from puruspe
 //! 0.4.4 (<https://github.com/Axect/puruspe>, commit `f3eb94b`) after
 //! applying the patch: `betai`, `betai_pair`, `betai_small_b`, `bgrat`,
@@ -81,12 +102,40 @@
 //! random inputs (finding 057) the worst is 2.7e-14. `erfc`: at most
 //! 7.7e-14 on the `erfc` grid, as upstream; CI asserts 8e-14.
 //!
+//! The second patch: every point of 24 datasets passes. The largest errors are
+//! 2.1e-15 for `beta`, 4.9e-16 for `dawson`, 2.1e-16 for `erf`, 4.6e-16 for its
+//! inverses, 8.7e-16 for Lambert W, 4.9e-14 for each part of `faddeeva`, and
+//! for the Bessel functions 1.2e-14 up to the order 500 and 2.8e-14 up to
+//! 2,000, but 5.3e-14 for Y next to a zero and 6.7e-11 for J_0 and J_1 at
+//! x = 1e6, which are the release's. The bounds are in
+//! `crates/check-puruspe/src/fix.rs`.
+//!
 //! The copies keep upstream formatting and idioms, hence the `rustfmt::skip`
 //! and the allowed lints.
 
-#![allow(clippy::float_cmp, clippy::needless_range_loop)]
+#![allow(
+    clippy::excessive_precision,
+    clippy::float_cmp,
+    clippy::needless_range_loop,
+    clippy::unnecessary_min_or_max
+)]
 
+mod bessel;
+mod dawson;
+mod faddeeva;
+mod lambert;
+mod utils;
+
+use core::f64::consts::FRAC_2_SQRT_PI;
 use core::f64::consts::PI;
+use puruspe::erfcx;
+use utils::polynomial;
+
+pub use bessel::{In, Inu_Knu, Jn, Jnu_Ynu, Kn, besselik, besseljy};
+pub use dawson::dawson;
+pub use faddeeva::faddeeva;
+pub use lambert::{lambert_w, lambert_w0, lambert_wm1, sp_lambert_w0, sp_lambert_wm1};
+pub use utils::{frexp, ldexp};
 
 #[rustfmt::skip]
 const SWITCH: usize = 3000;
@@ -1577,3 +1626,194 @@ const TEMME: [[f64; 19]; 12] = [
         -3.5609886164949055e-08,
     ],
 ];
+
+/// Calculates the beta function.
+///
+/// The beta function is defined as:
+///
+/// $$ B(z,w) = \int_0^1 t^{z-1} (1-t)^{w-1} dt $$
+///
+/// It can also be expressed in terms of gamma functions:
+///
+/// $$ B(z,w) = \frac{\Gamma(z)\Gamma(w)}{\Gamma(z+w)} $$
+///
+/// # Arguments
+///
+/// * `z` - First parameter
+/// * `w` - Second parameter
+///
+/// # Returns
+///
+/// The value of the beta function $B(z,w)$
+///
+/// # Panics
+///
+/// Panics if `z` ≤ 0 or `w` ≤ 0.
+#[rustfmt::skip]
+pub fn beta(z: f64, w: f64) -> f64 {
+    assert!(
+        z > 0f64 && w > 0f64,
+        "Bad args in beta: z and w must be positive"
+    );
+    let (p, q) = beta_factors(z.min(w), z.max(w));
+    p * q
+}
+
+/// B(a, b) for 0 < a <= b as a product of two factors, neither of which underflows where
+/// 1 / B(a, b) is finite. With c = a + b,
+///
+/// B(a, b) = (a / c)^a (b / c)^b / (R(a) R(b) / R(c)), R(z) = z^z e^-z / Gamma(z)
+///
+/// (`beta_power_terms` at x = a / c), where no large terms cancel. The power magnifies the
+/// rounding error of w = a / c by a, so it is put back: (a / c)^a = w^a exp(a - w c) up to
+/// the square of that error, with a - w c from a fused multiply-add and the rounding error
+/// of c.
+#[rustfmt::skip]
+fn beta_factors(a: f64, b: f64) -> (f64, f64) {
+    let (c, c_err) = sum_and_error(a, b);
+    if c == f64::INFINITY {
+        // Both arguments are above 1e291, or b is infinite.
+        return (0f64, 0f64);
+    }
+    let power = |z: f64| {
+        // z / c can underflow to 0, but (z / c)^z is then 1 to rounding.
+        let w = (z / c).max(f64::from_bits(1));
+        let rest = w.mul_add(-c, z) - w * c_err;
+        // The limit only matters where w^z is 0 (0 times infinity is NaN).
+        w.powf(z) * rest.min(700f64).exp()
+    };
+    // R(b) / R(c) first: for tiny a and b, R(a) R(b) alone could underflow.
+    let scale = rgamma_scaled(a) * (rgamma_scaled(b) / rgamma_scaled(c));
+    (power(a) / scale, power(b))
+}
+
+/// Calculates the error function.
+///
+/// The error function is defined as:
+///
+/// $$ \text{erf}(x) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt $$
+///
+/// # Arguments
+///
+/// * `x` - The input value
+///
+/// # Returns
+///
+/// The value of the error function at `x`
+#[rustfmt::skip]
+pub fn erf(x: f64) -> f64 {
+    if x.abs() < 0.5 {
+        // The Maclaurin series (DLMF 7.6.1): 1 - erfc(x) has lost the digits of a small x
+        return x * polynomial(x * x, ERF_MACLAURIN);
+    }
+    if x >= 0f64 {
+        1.0 - erfccheb(x)
+    } else {
+        erfccheb(-x) - 1f64
+    }
+}
+
+/// Calculates the inverse of the complementary error function.
+///
+/// This function finds x such that:
+///
+/// $$ p = \text{erfc}(x) = 1 - \text{erf}(x) = \frac{2}{\sqrt{\pi}} \int_x^\infty e^{-t^2} dt $$
+///
+/// # Arguments
+///
+/// * `p` - The probability value (between 0 and 2)
+///
+/// # Returns
+///
+/// The value of $x$ for which $\text{erfc}(x) = p$: $\infty$ for $p \le 0$ and $-\infty$ for $p \ge 2$
+#[rustfmt::skip]
+pub fn inverfc(p: f64) -> f64 {
+    if p >= 2f64 {
+        return f64::NEG_INFINITY;
+    } else if p <= 0f64 {
+        return f64::INFINITY;
+    } else if p > 1f64 {
+        return -inverfc(2f64 - p);
+    } else if p > 0.5 {
+        // 1 - p is exact
+        return inverf(1f64 - p);
+    } else if p < FPMIN {
+        return inverfc_tail(p);
+    }
+
+    let t = (-2f64 * (p / 2f64).ln()).sqrt();
+    let mut x = -std::f64::consts::FRAC_1_SQRT_2
+        * ((2.30753 + t * 0.27061) / (1f64 + t * (0.99229 + t * 0.04481)) - t);
+    for _j in 0..2 {
+        let err = erfc(x) - p;
+        x += err / (std::f64::consts::FRAC_2_SQRT_PI * (-x.powi(2)).exp() - x * err);
+    }
+    x
+}
+
+/// `inverfc` for the smallest p, where erfc(x) has few digits or none: Newton's method on
+/// the logarithm of erfc(x) = exp(-x^2) erfcx(x). It is concave, and sqrt(-ln p) is close
+/// enough that the error is below 1e-20 after three steps.
+#[rustfmt::skip]
+fn inverfc_tail(p: f64) -> f64 {
+    let ln_p = p.ln();
+    let mut x = (-ln_p).sqrt();
+    for _ in 0..3 {
+        let scaled = erfcx(x);
+        x += (scaled.ln() - x * x - ln_p) * scaled / FRAC_2_SQRT_PI;
+    }
+    x
+}
+
+/// Calculates the inverse of the error function.
+///
+/// This function finds x such that:
+///
+/// $$ p = \text{erf}(x) = \frac{2}{\sqrt{\pi}} \int_0^x e^{-t^2} dt $$
+///
+/// # Arguments
+///
+/// * `p` - The probability value (between -1 and 1)
+///
+/// # Returns
+///
+/// The value of $x$ for which $\text{erf}(x) = p$: infinite for $p = \pm 1$ and beyond
+#[rustfmt::skip]
+pub fn inverf(p: f64) -> f64 {
+    if p <= -0.5 {
+        return -inverfc(1f64 + p);
+    } else if p >= 0.5 {
+        return inverfc(1f64 - p);
+    }
+    // The first terms of the Maclaurin series (DLMF 7.17.3) are within 1e-3, and two steps
+    // of Halley's method on erf(x) = p give the rest.
+    let t = p / FRAC_2_SQRT_PI;
+    let t2 = t * t;
+    let mut x = t * (1f64 + t2 * (1f64 / 3f64 + t2 * (7f64 / 30f64 + t2 * (127f64 / 630f64))));
+    for _ in 0..2 {
+        let err = p - erf(x);
+        x += err / (FRAC_2_SQRT_PI * (-x * x).exp() - x * err);
+    }
+    x
+}
+
+/// 2 (-1)^k / (sqrt(pi) k! (2k + 1)) for k = 12 to 0
+#[rustfmt::skip]
+const ERF_MACLAURIN: [f64; 13] = [
+    9.422759064650411e-11,
+    -1.2290555301717928e-9,
+    1.4807192815879218e-8,
+    -1.6365844691234924e-7,
+    1.6462114365889248e-6,
+    -1.492565035840625e-5,
+    0.00012055332981789664,
+    -0.0008548327023450853,
+    0.005223977625442188,
+    -0.026866170645131252,
+    0.11283791670955126,
+    -0.37612638903183754,
+    FRAC_2_SQRT_PI,
+];
+
+#[rustfmt::skip]
+const INV_SQRT_PI: f64 = 0.564_189_583_547_756_3;

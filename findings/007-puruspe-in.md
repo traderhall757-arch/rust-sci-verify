@@ -61,6 +61,12 @@ fn main() {
 Rows 3 and 8 are off the grid (random check). "0 (v)" means the true value v
 rounds to 0 as a double. All true values are `mpmath.besseli` at 50 digits.
 
+## Fix
+
+Part 133 (2027-01-02), in [the second puruspe patch](../fixes/puruspe/0002-Fix-the-Bessel-functions-erf-dawson-beta-and-Lambert.patch), held, not submitted (rule 8), copied in `crates/puruspe-fix`. For |x| < 2, `In` sums the power series (DLMF 10.25.2), and above it takes I from `besselik` (finding [008](008-puruspe-inu_knu.md)), whose continued fraction needs no starting order. I_0 and I_1 form e^x in two halves, so that they overflow where they should, at 713.98. Every point of `iv`, `iv_large` and the new `iv_negative` passes (25, 23 and 19 failed for the causes of this finding; 9 more of `iv_negative` are finding [338](338-puruspe-i1-negative.md)), worst 1.0e-14 ([reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)).
+
+What changes for users: 54 instead of 230 nanoseconds for |x| < 2, and 0.44 instead of 0.23 microseconds above it for small n.
+
 ## Notes
 
 The true values come from `mpmath.besseli`, tested in

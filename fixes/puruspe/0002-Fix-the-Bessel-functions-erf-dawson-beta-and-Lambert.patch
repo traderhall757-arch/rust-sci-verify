@@ -1,0 +1,2695 @@
+From f8923cd1a6753581d8fc81761a2e5d4c6b868b84 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 07:53:52 +0000
+Subject: [PATCH] Fix the Bessel functions, erf, dawson, beta and Lambert W
+
+This patch fixes wrong answers in the Bessel functions of both kinds, and
+accuracy losses in erf, its inverses, Dawson's integral, the Faddeeva
+function, the beta function and the Lambert W function. It goes on top of
+the patch for the incomplete beta and gamma functions. Each part uses only
+published formulas, cited below; no code is copied from any library. No
+signature changes.
+
+## utils::ldexp and utils::frexp
+
+ldexp returned infinity where the result is too small for a double, a
+wrong number where the result or x is subnormal, and NaN for
+`ldexp(1.5, 1024)`; frexp took subnormal numbers, infinities and NaN for
+normal numbers. ldexp now multiplies by two powers of two that are in
+range, so that it rounds once.
+
+## Bessel functions
+
+- `Jn` and `In` rescale Miller's backward recurrence with ldexp, and so
+  returned infinity, NaN or values as large as 1e90 for orders well above
+  x (`Jn(500, 20.0)`). For |x| < 2 both now sum the power series (DLMF
+  10.2.2, 10.25.2), whose first term is the largest. `In` takes the value
+  of `besselik` from 2 on: its backward recurrence started too low for
+  large x and was off by up to 1.2e-3.
+- `In(1, x)` used e^x instead of e^|x| for x <= -15 (`In(1, -20.0)` was
+  -1.8e-10, not -4.2e7).
+- `I_0` and `I_1` overflowed from x = 709.78 on, where e^x does, and not
+  at 713.98, where they do.
+- `besseljy` and `besselik` ran the recurrences for large orders without
+  rescaling (values beyond 1e308 gave 0, NaN or infinity), and started J
+  and I from a continued fraction that cancels for small x. They now divide by
+  2^512 when a value passes that, and take J and I below x = 2 from the
+  power series.
+- `besseljy` gave up (a panic) from about x = nu + 9830 on, because its
+  continued fraction takes about x steps, and lost digits before that.
+  From x = 25 on it uses Hankel's expansions (DLMF 10.17.3, 10.17.4) at the
+  order itself if nu^2 <= x, and otherwise at two small orders with the
+  recurrence DLMF 10.6.1 up to nu <= x. It still panics for orders above
+  1e7 if x is above nu + 9800.
+- `besselik` panicked too for a huge x (1e8). For x > 2 nu + 1000 the answers
+  are infinity and 0.
+- `Kn`, and K in `besselik`, started from e^-x and returned 0 for x above
+  about 708 whatever the order (K_1000(1000) is 1.3e-233). K is now formed
+  without that factor, which comes in at the end together with the power
+  of two.
+
+## erf, inverf and inverfc
+
+- erf(x) was 1 - erfc(x), which has an error of 1e-16 in absolute terms,
+  so that erf(1e-17) was 0. For |x| < 1/2 it is now its Maclaurin series
+  (DLMF 7.6.1).
+- inverf(p) solved for 1 - p with the same loss. For |p| < 1/2 it starts
+  from the first terms of DLMF 7.17.3 and takes two of Halley's steps on
+  erf.
+- inverfc(p) uses inverf(1 - p) next to p = 1, and below 1e-292, where
+  erfc(x) has few digits or none, Newton's method on the logarithm of
+  exp(-x^2) erfcx(x). `inverfc(0.0)` and `inverfc(2.0)` are infinite; they
+  were 100 and -100.
+
+## dawson and faddeeva
+
+- The sum of Rybicki's method paired each coefficient with the next term
+  (`dawson(0.5)` was -1.0, not 0.424), and its step 0.4 leaves an error of
+  4e-7 in any case. The sum is now right, and with the step 1/4 its error is
+  7e-18. Below 1/2 the Maclaurin series (DLMF 7.6.3) and from 7
+  on the asymptotic series (DLMF 7.12.1) replace it.
+- faddeeva takes its real part next to the imaginary axis and its
+  imaginary part next to the real one from a difference that cancels for
+  large |z|; from 7 on that difference now has the same asymptotic series.
+  Next to the real axis the function also gets dawson's digits. For parts
+  above a quarter of the largest double it is computed at z / 4.
+
+## beta
+
+exp(ln_gamma(z) + ln_gamma(w) - ln_gamma(z + w)) subtracts large numbers:
+beta(4.5, 1e15) was 144 times too large, and a better ln_gamma alone does
+not help there. beta is now the same product of R(z) = z^z e^-z / Gamma(z)
+that `betai` uses for its prefactor.
+
+## Lambert W
+
+The functions were those of the lambert_w crate (1.2.34), which next to the
+branch point -1/e and next to 0 lose digits (half of them at the branch point)
+and whose complex function gives NaN for |z| above 2e151, and next to a
+cut the value of a neighbouring branch. The
+new module `lambert` puts series in front of that crate's real functions:
+DLMF 4.13.6 in sqrt(2 (e x + 1)) next to -1/e, with -1/e in two parts, and
+DLMF 4.13.5 next to 0. The complex function is new: Newton's method for
+w + ln w = ln z + 2 pi i k (Corless, Gonnet, Hare, Jeffrey and Knuth, Adv.
+Comput. Math. 5 (1996) 329-359), Halley's method from Winitzki's
+approximation (Lect. Notes Comput. Sci. 2667 (2003) 780-789) for small z
+on the principal branch, and Newton's method for W + 1 next to -1/e.
+
+`sp_lambert_w0` and `sp_lambert_wm1` had 24 bits by design. They now give
+the same values as `lambert_w0` and `lambert_wm1`, a few nanoseconds later
+than before.
+
+Two assertions of the existing tests expected -1 at the double
+-0.36787944117144233. It is 1.2e-17 below -1/e, where no real W exists, so
+the answer is NaN, as for every other x below -1/e; they now say so.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ README.md               |   8 +-
+ src/bessel.rs           | 447 +++++++++++++++---------
+ src/beta.rs             |  30 +-
+ src/dawson.rs           | 145 +++++---
+ src/error.rs            |  79 ++++-
+ src/faddeeva.rs         |  49 ++-
+ src/lambert.rs          | 251 ++++++++++++++
+ src/lib.rs              |   9 +-
+ src/utils.rs            |  82 +++--
+ tests/bessel_test.rs    | 731 ++++++++++++++++++++++++++++++++++++++++
+ tests/beta_test.rs      |  27 ++
+ tests/dawson_test.rs    |  35 ++
+ tests/erf_test.rs       |  78 +++++
+ tests/faddeeva_test.rs  |  59 ++++
+ tests/lambert_w_test.rs | 123 ++++++-
+ 15 files changed, 1879 insertions(+), 274 deletions(-)
+ create mode 100644 src/lambert.rs
+
+diff --git a/README.md b/README.md
+index 6a90aac..3fc1a1d 100644
+--- a/README.md
++++ b/README.md
+@@ -72,10 +72,10 @@ fn main() {
+ ### Lambert W Functions
+ - `lambert_w(k, z_re, z_im)`: Branch `k` of the complex valued Lambert W function computed at point `z`
+  in the complex plane.
+-- `lambert_w0(x)`: The principal branch of the Lambert W function computed to 50 bits of accuracy.
+-- `lambert_wm1(x)`: The secondary branch of the Lambert W function computed to 50 bits of accuracy.
+-- `sp_lambert_w0(x)`: The principal branch of the Lambert W function computed to 24 bits of accuracy on `f64`s.
+-- `sp_lambert_wm1(x)`: The secondary branch of the Lambert W function computed to 24 bits of accuracy on `f64`s.
++- `lambert_w0(x)`: The principal branch of the Lambert W function.
++- `lambert_wm1(x)`: The secondary branch of the Lambert W function.
++- `sp_lambert_w0(x)`: The same as `lambert_w0(x)`.
++- `sp_lambert_wm1(x)`: The same as `lambert_wm1(x)`.
+ 
+ ### Dawson Function
+ - `dawson(x)`: Dawson's integral
+diff --git a/src/bessel.rs b/src/bessel.rs
+index 4d91682..ac748e0 100644
+--- a/src/bessel.rs
++++ b/src/bessel.rs
+@@ -8,6 +8,7 @@
+ //! - `Jnu_Ynu`: Calculates Bessel functions of the first and second kind for non-integer order.
+ //! - `Inu_Knu`: Calculates modified Bessel functions of the first and second kind for non-integer order.
+ 
++use crate::gamma::gamma;
+ use crate::utils::{frexp, ldexp};
+ use std::collections::HashMap;
+ 
+@@ -35,8 +36,8 @@ pub fn Jn(n: u32, x: f64) -> f64 {
+         j0(x)
+     } else if n == 1 {
+         j1(x)
+-    } else if x.powi(2) <= 8.0 * f64::MIN_POSITIVE {
+-        0f64
++    } else if x.abs() < 2.0 {
++        with_parity(n, x, power_series(n_f64, 0.5 * x.abs(), -1f64))
+     } else {
+         let mut ans = 0f64;
+         let ax = x.abs();
+@@ -79,11 +80,7 @@ pub fn Jn(n: u32, x: f64) -> f64 {
+             sum = 2f64 * sum - bj;
+             ans /= sum;
+         }
+-        if x < 0f64 && n % 2 == 1 {
+-            -ans
+-        } else {
+-            ans
+-        }
++        with_parity(n, x, ans)
+     }
+ }
+ 
+@@ -140,40 +137,16 @@ pub fn Yn(n: u32, x: f64) -> f64 {
+ /// The value of I_n(x)
+ #[allow(non_snake_case)]
+ pub fn In(n: u32, x: f64) -> f64 {
+-    let acc = 200f64;
+-    let iexp = f64::MAX_EXP / 2;
+     let n_f64 = n as f64;
++    let ax = x.abs();
+     if n == 0 {
+         i0(x)
+     } else if n == 1 {
+         i1(x)
+-    } else if x.powi(2) <= 8.0 * f64::MIN_POSITIVE {
+-        0f64
++    } else if ax >= 2.0 {
++        with_parity(n, x, besselik(n_f64, ax).0)
+     } else {
+-        let tox = 2f64 / x.abs();
+-        let mut bip = 0f64;
+-        let mut ans = 0f64;
+-        let mut bi = 1f64;
+-        for j in (1..2 * (n + (acc * n_f64).sqrt() as u32)).rev() {
+-            let bim = j as f64 * tox * bi + bip;
+-            bip = bi;
+-            bi = bim;
+-            let (_, k) = frexp(bi);
+-            if k > iexp {
+-                bi = ldexp(bi, -iexp);
+-                bip = ldexp(bip, -iexp);
+-                ans = ldexp(ans, -iexp);
+-            }
+-            if j == n {
+-                ans = bip;
+-            }
+-        }
+-        ans *= i0(x) / bi;
+-        if x < 0f64 && n % 2 == 1 {
+-            -ans
+-        } else {
+-            ans
+-        }
++        with_parity(n, x, power_series(n_f64, 0.5 * ax, 1f64))
+     }
+ }
+ 
+@@ -199,6 +172,9 @@ pub fn Kn(n: u32, x: f64) -> f64 {
+         k0(x)
+     } else if n == 1 {
+         k1(x)
++    } else if x > 700.0 {
++        // e^(-x) underflows long before K_n(x) does for large n
++        besselik(n as f64, x).1
+     } else {
+         let tox = 2.0 / x;
+         let mut bkm = k0(x);
+@@ -212,6 +188,177 @@ pub fn Kn(n: u32, x: f64) -> f64 {
+     }
+ }
+ 
++/// J_n(x) or I_n(x) from its value at |x|: (-1)^n times that for x < 0 (DLMF 10.11.1, 10.34.1)
++fn with_parity(n: u32, x: f64, value: f64) -> f64 {
++    if x < 0f64 && n % 2 == 1 {
++        -value
++    } else {
++        value
++    }
++}
++
++/// Keeps a recurrence in the range of a double: once the newest of its two values reaches
++/// 2^512, divides both by 2^512. Returns the power of two taken out.
++fn rescale(newest: &mut f64, other: &mut f64) -> f64 {
++    const BIG: f64 = 1.3407807929942597e154; // 2^512
++    if newest.abs() < BIG {
++        return 0f64;
++    }
++    *newest /= BIG;
++    *other /= BIG;
++    512f64
++}
++
++/// value e^x 2^exponent where e^x alone may overflow or underflow
++fn times_exp(value: f64, x: f64, exponent: f64) -> f64 {
++    // ln 2 in two parts, the first with few enough digits that its multiples are exact
++    const LN_2_HI: f64 = 0.693_147_180_369_123_8;
++    const LN_2_LO: f64 = 1.908_214_929_270_587_7e-10;
++    let n = (x / std::f64::consts::LN_2).round();
++    let rest = (x - n * LN_2_HI) - n * LN_2_LO;
++    ldexp(value * rest.exp(), (n + exponent) as i32)
++}
++
++/// J_nu(2h) for `sign` = -1 and I_nu(2h) for `sign` = 1, for 0 <= h < 1, from the power
++/// series (DLMF 10.2.2 and 10.25.2)
++///
++/// $$ \frac{h^\nu}{\Gamma(\nu + 1)} \sum_k \frac{(\pm h^2)^k}{k! (\nu + 1)_k} $$
++///
++/// No term exceeds the first, and the 14 used leave less than 1e-20.
++fn power_series(nu: f64, h: f64, sign: f64) -> f64 {
++    // Gamma(nu + 1) from Gamma(z + 1) = z Gamma(z), so that nu + 1 is not rounded and the
++    // gamma function does not overflow
++    let mut front = h.powf(nu);
++    let mut z = nu;
++    while z > 100f64 && front > 0f64 {
++        front /= z;
++        z -= 1f64;
++    }
++    front /= if z < 1f64 {
++        gamma(1f64 + z)
++    } else {
++        z * gamma(z)
++    };
++    let mut term = 1f64;
++    let mut sum = 1f64;
++    for k in 1..15 {
++        let k = k as f64;
++        term *= sign * h * h / (k * (nu + k));
++        sum += term;
++    }
++    front * sum
++}
++
++/// J_mu(x) and Y_mu(x) for x >= 25 with mu < 2 or mu^2 about x or less, from Hankel's
++/// expansions (DLMF 10.17.3 and 10.17.4). Each term is at most about half the one before
++/// there, and the 20 used leave less than 1e-17.
++fn hankel(mu: f64, x: f64) -> (f64, f64) {
++    let mut term = 1f64;
++    let mut p = 1f64;
++    let mut q = 0f64;
++    for k in 1..=20 {
++        let odd = (2 * k - 1) as f64;
++        term *= (2f64 * mu - odd) * (2f64 * mu + odd) / (8 * k) as f64 / x;
++        match k % 4 {
++            1 => q += term,
++            2 => p -= term,
++            3 => q -= term,
++            _ => p += term,
++        }
++    }
++    // The sine and the cosine of x - (mu / 2 + 1 / 4) pi, without rounding that difference
++    let (sin_x, cos_x) = x.sin_cos();
++    let (sin_mu, cos_mu) = (std::f64::consts::PI * ((0.5 * mu + 0.25) % 2f64)).sin_cos();
++    let cos = cos_x * cos_mu + sin_x * sin_mu;
++    let sin = sin_x * cos_mu - cos_x * sin_mu;
++    let size = (TWOOPI / x).sqrt();
++    (size * (p * cos - q * sin), size * (p * sin + q * cos))
++}
++
++/// `besseljy` for x >= 25 and orders up to x. Hankel's expansions give the functions at the
++/// order itself if nu^2 <= x, and otherwise at the two smallest orders that differ from nu
++/// by a whole number. From there the recurrence DLMF 10.6.1 leads up; it loses no digits
++/// below the order x, for either function.
++fn besseljy_large(nu: f64, x: f64) -> (f64, f64, f64, f64) {
++    let steps = if nu * nu <= x { 0f64 } else { nu.floor() };
++    let mu = nu - steps;
++    let (mut j, mut y) = hankel(mu, x);
++    let (mut j1, mut y1) = hankel(mu + 1f64, x);
++    for k in 1..=steps as usize {
++        let factor = 2f64 * (mu + k as f64) / x;
++        let (j2, y2) = (factor * j1 - j, factor * y1 - y);
++        j = j1;
++        y = y1;
++        j1 = j2;
++        y1 = y2;
++    }
++    // DLMF 10.6.2
++    (j, y, nu / x * j - j1, nu / x * y - y1)
++}
++
++/// J_nu'(x) / J_nu(x) and the sign of J_nu(x), by the continued fraction DLMF 10.10.1 with
++/// Lentz's method. None if it does not converge: it takes about x - nu steps.
++fn j_log_derivative(nu: f64, x: f64) -> Option<(f64, f64)> {
++    const MAXIT: usize = 10000;
++    const EPS: f64 = f64::EPSILON;
++    const FPMIN: f64 = f64::MIN_POSITIVE / EPS;
++
++    let xi = 1.0 / x;
++    let xi2 = 2.0 * xi;
++    let mut sign = 1f64;
++    let mut h = (nu * xi).max(FPMIN);
++    let mut b = xi2 * nu;
++    let mut d = 0f64;
++    let mut c = h;
++    for _ in 0..MAXIT {
++        b += xi2;
++        d = b - d;
++        if d.abs() < FPMIN {
++            d = FPMIN;
++        }
++        c = b - 1.0 / c;
++        if c.abs() < FPMIN {
++            c = FPMIN;
++        }
++        d = 1.0 / d;
++        let del = c * d;
++        h *= del;
++        if d < 0f64 {
++            sign = -sign;
++        }
++        if (del - 1f64).abs() <= EPS {
++            return Some((h, sign));
++        }
++    }
++    None
++}
++
++/// I_nu'(x) / I_nu(x) by the continued fraction DLMF 10.33.1 with Lentz's method. None if it
++/// does not converge.
++fn i_log_derivative(nu: f64, x: f64) -> Option<f64> {
++    const MAXIT: usize = 10000;
++    const EPS: f64 = f64::EPSILON;
++    const FPMIN: f64 = f64::MIN_POSITIVE / EPS;
++
++    let xi = 1.0 / x;
++    let xi2 = 2.0 * xi;
++    let mut h = (nu * xi).max(FPMIN);
++    let mut b = xi2 * nu;
++    let mut d = 0f64;
++    let mut c = h;
++    for _ in 0..MAXIT {
++        b += xi2;
++        d = 1.0 / (b + d);
++        c = b + 1.0 / c;
++        let del = c * d;
++        h *= del;
++        if (del - 1f64).abs() <= EPS {
++            return Some(h);
++        }
++    }
++    None
++}
++
+ /// Calculates the Bessel functions of the first and second kind for non-integer order
+ ///
+ /// # Arguments
+@@ -229,7 +376,7 @@ pub fn Kn(n: u32, x: f64) -> f64 {
+ /// # Panics
+ ///
+ /// Panics if `x` ≤ 0 or if `nu` < 0.
+-/// Also panics if `x` is too large or if the function fails to converge.
++/// Also panics if `x` is above `nu` + 9800 for an order above 10^7, or if the function fails to converge.
+ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
+     const MAXIT: usize = 10000;
+     const EPS: f64 = f64::EPSILON;
+@@ -240,6 +387,9 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
+     if x <= 0f64 || nu < 0f64 {
+         panic!("bad arguments in besseljy");
+     }
++    if x >= 25.0 && (nu * nu <= x || (nu <= x && nu <= 1e7)) {
++        return besseljy_large(nu, x);
++    }
+     let nl = if x < XMIN {
+         (nu + 0.5) as usize
+     } else {
+@@ -250,69 +400,22 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
+     let xi = 1.0 / x;
+     let xi2 = 2.0 * xi;
+     let w = xi2 / PI;
+-    let mut isign = 1i32;
+-    let mut h = nu * xi;
+-    if h < FPMIN {
+-        h = FPMIN;
+-    }
+-    let mut b = xi2 * nu;
+-    let mut d = 0f64;
+-    let mut c = h;
+-    let mut i = 0usize;
+-    while i < MAXIT {
+-        b += xi2;
+-        d = b - d;
+-        if d.abs() < FPMIN {
+-            d = FPMIN;
+-        }
+-        c = b - 1.0 / c;
+-        if c.abs() < FPMIN {
+-            c = FPMIN;
+-        }
+-        d = 1.0 / d;
+-        let del = c * d;
+-        h *= del;
+-        if d < 0f64 {
+-            isign = -isign;
+-        }
+-        if (del - 1f64).abs() <= EPS {
+-            break;
+-        }
+-        i += 1;
+-    }
+-    if i >= MAXIT {
+-        panic!("x too large in besseljy; try asymptotic expansion");
+-    }
+-    let mut rjl = isign as f64 * FPMIN;
+-    let mut rjpl = h * rjl;
+-    let rjl1 = rjl;
+-    let rjp1 = rjpl;
+ 
+-    let rjmu: f64;
++    let jo: f64;
++    let jpo: f64;
+     let mut rymu: f64;
+-    let rymup: f64;
+     let mut ry1: f64;
+-
+-    let mut fact = nu * xi;
+-    for _ in (0..nl).rev() {
+-        let rjtemp = fact * rjl + rjpl;
+-        fact -= xi;
+-        rjpl = fact * rjtemp - rjl;
+-        rjl = rjtemp;
+-    }
+-    if rjl == 0f64 {
+-        rjl = EPS;
+-    }
+-    let f = rjpl / rjl;
+     if x < XMIN {
+         let x2 = 0.5 * x;
++        jo = power_series(nu, x2, -1f64);
++        jpo = nu * (jo / x) - power_series(nu + 1f64, x2, -1f64);
+         let pimu = PI * xmu;
+-        fact = if pimu.abs() < EPS {
++        let fact = if pimu.abs() < EPS {
+             1f64
+         } else {
+             pimu / pimu.sin()
+         };
+-        d = -x2.ln();
++        let d = -x2.ln();
+         let e = xmu * d;
+         let fact2 = if e.abs() < EPS { 1f64 } else { e.sinh() / e };
+         let xx = 8.0 * xmu.powi(2) - 1f64;
+@@ -355,10 +458,32 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
+             panic!("besseljy: failure to converge in cf1");
+         }
+         rymu = -sum;
+-        ry1 = -sum1 * xi2;
+-        rymup = xmu * xi * rymu - ry1;
+-        rjmu = w / (rymup - f * rymu);
++        ry1 = -sum1 / x2;
+     } else {
++        let (h, isign) = match j_log_derivative(nu, x) {
++            Some(res) => res,
++            None => panic!("x too large in besseljy; try asymptotic expansion"),
++        };
++        // J and J' at the order nu, up to a common factor, and from there down to xmu
++        // (DLMF 10.6.2)
++        let mut rjl = isign;
++        let mut rjpl = h * rjl;
++        let mut exponent = 0f64;
++        for k in 0..nl {
++            let order = nu - k as f64;
++            let rjtemp = order * xi * rjl + rjpl;
++            rjpl = (order - 1f64) * xi * rjtemp - rjl;
++            rjl = rjtemp;
++            exponent += rescale(&mut rjl, &mut rjpl);
++            if exponent > 1024f64 {
++                // |J| <= 1 at the lower order, so J_nu(x) < 2^-1536
++                return (0f64, f64::NEG_INFINITY, 0f64, f64::INFINITY);
++            }
++        }
++        if rjl == 0f64 {
++            rjl = EPS;
++        }
++        let f = rjpl / rjl;
+         let mut a = 0.25 - xmu2;
+         let mut p = -0.5 * xi;
+         let mut q = 1f64;
+@@ -409,23 +534,27 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
+         }
+         let gam = (p - f) / q;
+         let rjmu_temp = (w / ((p - f) * gam + q)).sqrt();
+-        rjmu = if rjl < 0f64 { -rjmu_temp } else { rjmu_temp };
++        let rjmu = if rjl < 0f64 { -rjmu_temp } else { rjmu_temp };
+         rymu = gam * rjmu;
+-        rymup = rymu * (p + q / gam);
++        let rymup = rymu * (p + q / gam);
+         ry1 = xmu * xi * rymu - rymup;
++        jo = ldexp(isign * (rjmu / rjl), -exponent as i32);
++        jpo = h * jo;
+     }
+-    let fact = rjmu / rjl;
+-    let jo = rjl1 * fact;
+-    let jpo = rjp1 * fact;
++    let mut exponent = 0f64;
+     for i in 1..=nl {
++        if ry1.is_infinite() || exponent > 512f64 {
++            return (jo, f64::NEG_INFINITY, jpo, f64::INFINITY);
++        }
+         let rytemp = (xmu + i as f64) * xi2 * ry1 - rymu;
+         rymu = ry1;
+         ry1 = rytemp;
++        exponent += rescale(&mut ry1, &mut rymu);
+     }
+-    let yo = rymu;
+-    let ypo = nu * xi * rymu - ry1;
++    let yo = ldexp(rymu, exponent as i32);
++    let ypo = ldexp(nu * xi * rymu - ry1, exponent as i32);
+ 
+-    (jo, yo, jpo, ypo)
++    (jo, yo, jpo, if ypo.is_nan() { f64::INFINITY } else { ypo })
+ }
+ 
+ /// This macro implements the convenience functions that are all the same among the cached Bessel functions.
+@@ -578,64 +707,42 @@ impl_cached_bessel_convenience_functions!(CachedBesselJY, (f64, f64, f64, f64));
+ pub fn besselik(nu: f64, x: f64) -> (f64, f64, f64, f64) {
+     const MAXIT: usize = 10000;
+     const EPS: f64 = f64::EPSILON;
+-    const FPMIN: f64 = f64::MIN_POSITIVE / EPS;
+     const XMIN: f64 = 2.0;
+     const PI: f64 = std::f64::consts::PI;
+ 
+     if x <= 0f64 || nu < 0f64 {
+         panic!("bad arguments in besselik");
+     }
++    if x > 2.0 * nu + 1000.0 {
++        // I_nu(x) > e^1000 and K_nu(x) < e^-1000
++        return (f64::INFINITY, 0f64, f64::INFINITY, 0f64);
++    }
+     let nl = (nu + 0.5) as usize;
+     let xmu = nu - nl as f64;
+     let xmu2 = xmu.powi(2);
+     let xi = 1.0 / x;
+     let xi2 = 2.0 * xi;
+-    let mut h = nu * xi;
+-    if h < FPMIN {
+-        h = FPMIN;
+-    }
+-    let mut b = xi2 * nu;
+-    let mut d = 0f64;
+-    let mut c = h;
+-    let mut i = 0usize;
+-    while i < MAXIT {
+-        b += xi2;
+-        d = 1.0 / (b + d);
+-        c = b + 1.0 / c;
+-        let del = c * d;
+-        h *= del;
+-        if (del - 1f64).abs() <= EPS {
+-            break;
+-        }
+-        i += 1;
+-    }
+-    if i >= MAXIT {
+-        panic!("x too large in besselik; try asymptotic expansion");
+-    }
+-    let mut ril = FPMIN;
+-    let mut ripl = h * ril;
+-    let ril1 = ril;
+-    let rip1 = ripl;
+-    let mut fact = nu * xi;
+-    for _ in (0..nl).rev() {
+-        let ritemp = fact * ril + ripl;
+-        fact -= xi;
+-        ripl = fact * ritemp + ril;
+-        ril = ritemp;
+-    }
+-    let f = ripl / ril;
++    // More than the power of two that keeps e^x I_nu(x) from underflowing
++    let limit = 1.5 * x + 1600.0;
+ 
++    let io: f64;
++    let ipo: f64;
++    // K is formed without the factor e^(-decay)
++    let decay: f64;
+     let mut rkmu: f64;
+     let mut rk1: f64;
+     if x < XMIN {
+         let x2 = 0.5 * x;
++        io = power_series(nu, x2, 1f64);
++        ipo = nu * (io / x) + power_series(nu + 1f64, x2, 1f64);
++        decay = 0f64;
+         let pimu = PI * xmu;
+-        fact = if pimu.abs() < EPS {
++        let fact = if pimu.abs() < EPS {
+             1f64
+         } else {
+             pimu / pimu.sin()
+         };
+-        d = -x2.ln();
++        let d = -x2.ln();
+         let e = xmu * d;
+         let fact2 = if e.abs() < EPS { 1f64 } else { e.sinh() / e };
+         let xx = 8.0 * xmu.powi(2) - 1f64;
+@@ -671,8 +778,28 @@ pub fn besselik(nu: f64, x: f64) -> (f64, f64, f64, f64) {
+             panic!("besselik: failure to converge in cf1");
+         }
+         rkmu = sum;
+-        rk1 = sum1 * xi2;
++        rk1 = sum1 / x2;
+     } else {
++        let log_derivative = match i_log_derivative(nu, x) {
++            Some(res) => res,
++            None => panic!("x too large in besselik; try asymptotic expansion"),
++        };
++        // I and I' at the order nu, up to a common factor, and from there down to xmu
++        // (DLMF 10.29.2)
++        let mut ril = 1f64;
++        let mut ripl = log_derivative;
++        let mut exponent = 0f64;
++        for k in 0..nl {
++            let order = nu - k as f64;
++            let ritemp = order * xi * ril + ripl;
++            ripl = (order - 1f64) * xi * ritemp + ril;
++            ril = ritemp;
++            exponent += rescale(&mut ril, &mut ripl);
++            if exponent > limit {
++                return (0f64, f64::INFINITY, 0f64, f64::NEG_INFINITY);
++            }
++        }
++        let f = ripl / ril;
+         let mut b = 2.0 * (1.0 + x);
+         let mut d = 1f64 / b;
+         let mut h = d;
+@@ -708,23 +835,35 @@ pub fn besselik(nu: f64, x: f64) -> (f64, f64, f64, f64) {
+             panic!("besselik: failure to converge in cf2");
+         }
+         h *= a1;
+-        rkmu = (PI / (2.0 * x)).sqrt() * (-x).exp() / s;
++        rkmu = (PI / (2.0 * x)).sqrt() / s;
+         rk1 = rkmu * (xmu + x + 0.5 - h) * xi;
++        decay = x;
++        // The Wronskian (DLMF 10.28.2) for I at the order xmu
++        let rkmup = xmu * xi * rkmu - rk1;
++        let rimu = xi / (f * rkmu - rkmup);
++        io = times_exp(rimu / ril, x, -exponent);
++        ipo = log_derivative * io;
+     }
+-    let rkmup = xmu * xi * rkmu - rk1;
+-    let rimu = xi / (f * rkmu - rkmup);
+-    let io = (rimu * ril1) / ril;
+-    let ipo = (rimu * rip1) / ril;
++    let mut exponent = 0f64;
+     for i in 1..=nl {
++        if rk1.is_infinite() || exponent > limit {
++            return (io, f64::INFINITY, ipo, f64::NEG_INFINITY);
++        }
+         let i_f64 = i as f64;
+         let rktemp = (xmu + i_f64) * xi2 * rk1 + rkmu;
+         rkmu = rk1;
+         rk1 = rktemp;
++        exponent += rescale(&mut rk1, &mut rkmu);
+     }
+-    let ko = rkmu;
+-    let kpo = nu * xi * rkmu - rk1;
++    let ko = times_exp(rkmu, -decay, exponent);
++    let kpo = times_exp(nu * xi * rkmu - rk1, -decay, exponent);
+ 
+-    (io, ko, ipo, kpo)
++    (
++        io,
++        ko,
++        ipo,
++        if kpo.is_nan() { f64::NEG_INFINITY } else { kpo },
++    )
+ }
+ 
+ /// A cache of the values and derivaties of the modified Bessel functions
+@@ -995,7 +1134,9 @@ fn i0(x: f64) -> f64 {
+         poly(y, &I0P, 13) / poly(225f64 - y, &I0Q, 4)
+     } else {
+         let z = 1f64 - 15f64 / ax;
+-        ax.exp() * poly(z, &I0PP, 4) / (ax.sqrt() * poly(z, &I0QQ, 5))
++        // In two steps, because e^x overflows before I_0(x) does
++        let root = (0.5 * ax).exp();
++        root * poly(z, &I0PP, 4) / (ax.sqrt() * poly(z, &I0QQ, 5)) * root
+     }
+ }
+ 
+@@ -1007,12 +1148,12 @@ fn i1(x: f64) -> f64 {
+         x * poly(y, &I1P, 13) / poly(225f64 - y, &I1Q, 4)
+     } else {
+         let z = 1f64 - 15f64 / ax;
+-        let ans = x.exp() * poly(z, &I1PP, 4) / (ax.sqrt() * poly(z, &I1QQ, 5));
+-        if x < 0f64 {
+-            -ans
+-        } else {
+-            ans
+-        }
++        let root = (0.5 * ax).exp();
++        with_parity(
++            1,
++            x,
++            root * poly(z, &I1PP, 4) / (ax.sqrt() * poly(z, &I1QQ, 5)) * root,
++        )
+     }
+ }
+ 
+diff --git a/src/beta.rs b/src/beta.rs
+index 8e96cc9..6df4f32 100644
+--- a/src/beta.rs
++++ b/src/beta.rs
+@@ -36,7 +36,35 @@ pub fn beta(z: f64, w: f64) -> f64 {
+         z > 0f64 && w > 0f64,
+         "Bad args in beta: z and w must be positive"
+     );
+-    (ln_gamma(z) + ln_gamma(w) - ln_gamma(z + w)).exp()
++    let (p, q) = beta_factors(z.min(w), z.max(w));
++    p * q
++}
++
++/// B(a, b) for 0 < a <= b as a product of two factors, neither of which underflows where
++/// 1 / B(a, b) is finite. With c = a + b,
++///
++/// B(a, b) = (a / c)^a (b / c)^b / (R(a) R(b) / R(c)), R(z) = z^z e^-z / Gamma(z)
++///
++/// (`beta_power_terms` at x = a / c), where no large terms cancel. The power magnifies the
++/// rounding error of w = a / c by a, so it is put back: (a / c)^a = w^a exp(a - w c) up to
++/// the square of that error, with a - w c from a fused multiply-add and the rounding error
++/// of c.
++fn beta_factors(a: f64, b: f64) -> (f64, f64) {
++    let (c, c_err) = sum_and_error(a, b);
++    if c == f64::INFINITY {
++        // Both arguments are above 1e291, or b is infinite.
++        return (0f64, 0f64);
++    }
++    let power = |z: f64| {
++        // z / c can underflow to 0, but (z / c)^z is then 1 to rounding.
++        let w = (z / c).max(f64::from_bits(1));
++        let rest = w.mul_add(-c, z) - w * c_err;
++        // The limit only matters where w^z is 0 (0 times infinity is NaN).
++        w.powf(z) * rest.min(700f64).exp()
++    };
++    // R(b) / R(c) first: for tiny a and b, R(a) R(b) alone could underflow.
++    let scale = rgamma_scaled(a) * (rgamma_scaled(b) / rgamma_scaled(c));
++    (power(a) / scale, power(b))
+ }
+ 
+ // =============================================================================
+diff --git a/src/dawson.rs b/src/dawson.rs
+index 0aa913c..31216d0 100644
+--- a/src/dawson.rs
++++ b/src/dawson.rs
+@@ -3,51 +3,112 @@
+ //! It includes the following main function:
+ //! - `dawson`: Calculates Dawson's integral for real values.
+ 
+-use crate::utils::sign;
+-use core::f64::consts::PI;
++use crate::{utils::polynomial, INV_SQRT_PI};
+ 
+-/// Dawson's integral for real values.
+-/// Accurate to about 2e-7 for small inputs.
++/// Dawson's integral for real values:
++///
++/// $$ F(x) = e^{-x^2} \int_0^x e^{t^2} dt $$
++///
++/// Accurate to a few units in the last place for every `x`.
+ pub fn dawson(x: f64) -> f64 {
+-    const NMAX: usize = 6;
+-    let h = 0.4;
+-    let a1 = 2. / 3.;
+-    let a2 = 0.4;
+-    let a3 = 2. / 7.;
+-    let n0: u64; // i is declared in the loops.
+-    let mut d1: f64;
+-    let mut d2: f64;
+-    let mut e1: f64;
+-    let e2: f64;
+-    let mut sum: f64;
+-    let x2: f64;
+-    let xp: f64;
+-    let xx: f64;
+-    let ans: f64;
+-
+-    if x.abs() < 0.2 {
+-        x2 = x * x;
+-        ans = x * (1.0 - a1 * x2 * (1.0 - a2 * x2 * (1.0 - a3 * x2)));
++    let ax = x.abs();
++    if ax < 0.5 {
++        // DLMF 7.6.3
++        x * polynomial(x * x, MACLAURIN)
++    } else if ax < 7. {
++        rybicki(ax).copysign(x)
+     } else {
+-        xx = x.abs();
+-        n0 = 2 * (0.5 * xx / h + 0.5) as u64; // Simply truncates the decimal places, as in NR.
+-        xp = xx - n0 as f64 * h;
+-        e1 = f64::exp(2.0 * xp * h);
+-        e2 = e1 * e1;
+-        d1 = n0 as f64 + 1.;
+-        d2 = d1 - 2.0;
+-        sum = 0.0;
+-
+-        for i in 0..NMAX {
+-            let cval = f64::exp(-((2. * i as f64 + 1.) * h).powi(2));
+-            d1 += 2.;
+-            d2 -= 2.;
+-            e1 *= e2;
+-
+-            sum += cval * (e1 / d1 + 1.0 / (d2 * e1));
+-        }
++        let t = 0.5 / x / x;
++        0.5 / x * (1. + t * asymptotic(t))
++    }
++}
+ 
+-        ans = (1. / PI.sqrt()) * sign(f64::exp(-xp * xp), x) * sum;
++/// F(x) for 1/2 <= x < 7 by Rybicki's method (Computers in Physics 3 (1989) 85-87), the sum
++///
++/// $$ \frac{1}{\sqrt{\pi}} \sum_{n \text{ odd}} \frac{e^{-(x - n h)^2}}{n} $$
++///
++/// over the odd n next to x / h. Its error is about exp(-(pi / 2h)^2), 7e-18 for the step
++/// h = 1/4, which also keeps x - n h exact.
++fn rybicki(x: f64) -> f64 {
++    const H: f64 = 0.25;
++    let n0 = 2. * (x / (2. * H)).round();
++    let rest = x - n0 * H;
++    let mut factor = (2. * rest * H).exp();
++    let step = factor * factor;
++    let mut sum = 0.;
++    for (i, weight) in WEIGHTS.iter().enumerate() {
++        let n = 2. * i as f64 + 1.;
++        sum += weight * (factor / (n0 + n) + 1. / (factor * (n0 - n)));
++        factor *= step;
+     }
+-    ans
++    INV_SQRT_PI * (-rest * rest).exp() * sum
+ }
++
++/// The sum of 1 * 3 * ... * (2k + 1) t^k. With t = 1 / (2 x^2) and x >= 7, the asymptotic
++/// series DLMF 7.12.1 are
++///
++/// $$ 2 x F(x) = 1 + t \text{asymptotic}(t), \quad \sqrt{\pi} x \text{erfcx}(x) = 1 - t \text{asymptotic}(-t) $$
++///
++/// and the 20 terms leave less than 1e-16.
++pub(crate) fn asymptotic(t: f64) -> f64 {
++    polynomial(t, DOUBLE_FACTORIALS)
++}
++
++/// (-2)^k / (1 * 3 * ... * (2k + 1)) for k = 13 to 0
++const MACLAURIN: [f64; 14] = [
++    -3.8377564713691727e-11,
++    5.180971236348383e-10,
++    -6.476214045435479e-9,
++    7.447646152250801e-8,
++    -7.820028459863341e-7,
++    7.4290270368701745e-6,
++    -6.314672981339648e-5,
++    0.0004736004736004736,
++    -0.0030784030784030783,
++    0.016931216931216932,
++    -0.0761904761904762,
++    0.26666666666666666,
++    -0.6666666666666666,
++    1.,
++];
++
++/// exp(-((2i + 1) / 4)^2) for i = 0 to 12
++const WEIGHTS: [f64; 13] = [
++    0.9394130628134758,
++    0.569782824730923,
++    0.2096113871510978,
++    0.04677062238395898,
++    0.006329715427485747,
++    0.0005195746821548384,
++    2.586810022265412e-5,
++    7.811489408304491e-7,
++    1.4307241918567688e-8,
++    1.5893910094516368e-10,
++    1.0709232382508077e-12,
++    4.37661850287085e-15,
++    1.0848552640429378e-17,
++];
++
++/// 1 * 3 * ... * (2k + 1) for k = 19 to 0
++const DOUBLE_FACTORIALS: [f64; 20] = [
++    3.1983098677287775e23,
++    8.200794532637892e21,
++    2.2164309547669976e20,
++    6.33265987076285e18,
++    1.9189878396251062e17,
++    6190283353629375.,
++    213458046676875.,
++    7905853580625.,
++    316234143225.,
++    13749310575.,
++    654729075.,
++    34459425.,
++    2027025.,
++    135135.,
++    10395.,
++    945.,
++    105.,
++    15.,
++    3.,
++    1.,
++];
+diff --git a/src/error.rs b/src/error.rs
+index b3470d9..5e39336 100644
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -9,7 +9,10 @@
+ 
+ use core::f64::consts::FRAC_2_SQRT_PI;
+ 
+-use crate::{utils::frexp, INV_SQRT_PI};
++use crate::{
++    utils::{frexp, polynomial},
++    FPMIN, INV_SQRT_PI,
++};
+ 
+ /// Calculates the error function.
+ ///
+@@ -25,6 +28,10 @@ use crate::{utils::frexp, INV_SQRT_PI};
+ ///
+ /// The value of the error function at `x`
+ pub fn erf(x: f64) -> f64 {
++    if x.abs() < 0.5 {
++        // The Maclaurin series (DLMF 7.6.1): 1 - erfc(x) has lost the digits of a small x
++        return x * polynomial(x * x, ERF_MACLAURIN);
++    }
+     if x >= 0f64 {
+         1.0 - erfccheb(x)
+     } else {
+@@ -65,28 +72,42 @@ pub fn erfc(x: f64) -> f64 {
+ ///
+ /// # Returns
+ ///
+-/// The value of $x$ for which $\text{erfc}(x) = p$
++/// The value of $x$ for which $\text{erfc}(x) = p$: $\infty$ for $p \le 0$ and $-\infty$ for $p \ge 2$
+ pub fn inverfc(p: f64) -> f64 {
+-    // Return arbitrary large pos or neg value
+     if p >= 2f64 {
+-        return -100f64;
++        return f64::NEG_INFINITY;
+     } else if p <= 0f64 {
+-        return 100f64;
++        return f64::INFINITY;
++    } else if p > 1f64 {
++        return -inverfc(2f64 - p);
++    } else if p > 0.5 {
++        // 1 - p is exact
++        return inverf(1f64 - p);
++    } else if p < FPMIN {
++        return inverfc_tail(p);
+     }
+ 
+-    let pp = if p < 1f64 { p } else { 2f64 - p };
+-    let t = (-2f64 * (pp / 2f64).ln()).sqrt();
++    let t = (-2f64 * (p / 2f64).ln()).sqrt();
+     let mut x = -std::f64::consts::FRAC_1_SQRT_2
+         * ((2.30753 + t * 0.27061) / (1f64 + t * (0.99229 + t * 0.04481)) - t);
+     for _j in 0..2 {
+-        let err = erfc(x) - pp;
++        let err = erfc(x) - p;
+         x += err / (std::f64::consts::FRAC_2_SQRT_PI * (-x.powi(2)).exp() - x * err);
+     }
+-    if p < 1f64 {
+-        x
+-    } else {
+-        -x
++    x
++}
++
++/// `inverfc` for the smallest p, where erfc(x) has few digits or none: Newton's method on
++/// the logarithm of erfc(x) = exp(-x^2) erfcx(x). It is concave, and sqrt(-ln p) is close
++/// enough that the error is below 1e-20 after three steps.
++fn inverfc_tail(p: f64) -> f64 {
++    let ln_p = p.ln();
++    let mut x = (-ln_p).sqrt();
++    for _ in 0..3 {
++        let scaled = erfcx(x);
++        x += (scaled.ln() - x * x - ln_p) * scaled / FRAC_2_SQRT_PI;
+     }
++    x
+ }
+ 
+ /// Calculates the inverse of the error function.
+@@ -101,9 +122,23 @@ pub fn inverfc(p: f64) -> f64 {
+ ///
+ /// # Returns
+ ///
+-/// The value of $x$ for which $\text{erf}(x) = p$
++/// The value of $x$ for which $\text{erf}(x) = p$: infinite for $p = \pm 1$ and beyond
+ pub fn inverf(p: f64) -> f64 {
+-    inverfc(1f64 - p)
++    if p <= -0.5 {
++        return -inverfc(1f64 + p);
++    } else if p >= 0.5 {
++        return inverfc(1f64 - p);
++    }
++    // The first terms of the Maclaurin series (DLMF 7.17.3) are within 1e-3, and two steps
++    // of Halley's method on erf(x) = p give the rest.
++    let t = p / FRAC_2_SQRT_PI;
++    let t2 = t * t;
++    let mut x = t * (1f64 + t2 * (1f64 / 3f64 + t2 * (7f64 / 30f64 + t2 * (127f64 / 630f64))));
++    for _ in 0..2 {
++        let err = p - erf(x);
++        x += err / (FRAC_2_SQRT_PI * (-x * x).exp() - x * err);
++    }
++    x
+ }
+ 
+ /// Helper function for erfcx(x).
+@@ -279,6 +314,22 @@ pub fn erfcx(x: f64) -> f64 {
+ // =============================================================================
+ // Chebyshev coefficients
+ // =============================================================================
++/// 2 (-1)^k / (sqrt(pi) k! (2k + 1)) for k = 12 to 0
++const ERF_MACLAURIN: [f64; 13] = [
++    9.422759064650411e-11,
++    -1.2290555301717928e-9,
++    1.4807192815879218e-8,
++    -1.6365844691234924e-7,
++    1.6462114365889248e-6,
++    -1.492565035840625e-5,
++    0.00012055332981789664,
++    -0.0008548327023450853,
++    0.005223977625442188,
++    -0.026866170645131252,
++    0.11283791670955126,
++    -0.37612638903183754,
++    FRAC_2_SQRT_PI,
++];
+ const NCOEF: usize = 28;
+ const COF: [f64; 28] = [
+     -1.3026537197817094,
+diff --git a/src/faddeeva.rs b/src/faddeeva.rs
+index d304b97..081c6c3 100644
+--- a/src/faddeeva.rs
++++ b/src/faddeeva.rs
+@@ -2,7 +2,11 @@
+ 
+ use core::f64::consts::FRAC_2_SQRT_PI;
+ 
+-use crate::{dawson, error::erfcx, INV_SQRT_PI};
++use crate::{
++    dawson::{asymptotic, dawson},
++    error::erfcx,
++    INV_SQRT_PI,
++};
+ 
+ /// The complex Faddeeva function, or w(z). This is Abramowitz
+ /// & Stegun function (7.1.3), also known as the plasma dispersion
+@@ -32,15 +36,10 @@ use crate::{dawson, error::erfcx, INV_SQRT_PI};
+ /// For ℑ(z) near the real axis or small |z|, it uses an independent reimplementation
+ /// of M. Zaghloul's [Algorithm 916](http://dx.doi.org/10.1145/2049673.2049679).
+ pub fn faddeeva(re: f64, im: f64) -> (f64, f64) {
+-    use num_complex::Complex64 as c64;
+-    let mut res: c64;
+-
+-    let z = c64::new(re, im);
+     let x = re;
+     let xabs = re.abs();
+     let y = im;
+     let yabs = im.abs();
+-    let z_sqared = xabs * xabs + y * y;
+ 
+     /* **************************************************************** */
+     /*     Case when |ℜ(z)| >> |ℑ(z)|: In this scenario we may have    */
+@@ -58,7 +57,13 @@ pub fn faddeeva(re: f64, im: f64) -> (f64, f64) {
+         if yabs == 0. {
+             return (e2, wi);
+         }
+-        return (e2 + y * 2. * (x * wi - INV_SQRT_PI), wi - 2. * x * y * e2);
++        // 2y (x wi - 1 / sqrt(pi)), whose bracket cancels for large x
++        let small = if xabs < 7. {
++            y * 2. * (x * wi - INV_SQRT_PI)
++        } else {
++            INV_SQRT_PI * (y / x) / x * asymptotic(0.5 / x / x)
++        };
++        return (e2 + small, wi - x * (2. * y * e2));
+     }
+ 
+     /* **************************************************************** */
+@@ -72,8 +77,36 @@ pub fn faddeeva(re: f64, im: f64) -> (f64, f64) {
+         if xabs == 0. {
+             return (wr, 0.);
+         }
+-        return (wr, x * (2. * (INV_SQRT_PI - y * wr)));
++        // The bracket cancels for large y
++        let wi = if y < 7. {
++            x * (2. * (INV_SQRT_PI - y * wr))
++        } else {
++            INV_SQRT_PI * (x / y) / y * asymptotic(-0.5 / y / y)
++        };
++        return (wr, wi);
++    }
++
++    let largest = xabs.max(yabs);
++    if largest > f64::MAX / 4. && largest < f64::INFINITY {
++        // w(z) is i / (sqrt(pi) z) above the real axis, and the sum of x^2 / y and y could
++        // overflow. Below the axis w(z) and w(z / 4) overflow together.
++        let (wr, wi) = away_from_axes(x / 4., y / 4.);
++        return (wr / 4., wi / 4.);
+     }
++    away_from_axes(x, y)
++}
++
++/// The Faddeeva function where neither part of z is below 1e-8 times the other
++fn away_from_axes(re: f64, im: f64) -> (f64, f64) {
++    use num_complex::Complex64 as c64;
++    let mut res: c64;
++
++    let z = c64::new(re, im);
++    let x = re;
++    let xabs = re.abs();
++    let y = im;
++    let yabs = im.abs();
++    let z_sqared = xabs * xabs + y * y;
+ 
+     /* **************************************************************** */
+     /*     Case when |z| -> 0: Use the MacLaurin series.                */
+diff --git a/src/lambert.rs b/src/lambert.rs
+new file mode 100644
+index 0000000..4729667
+--- /dev/null
++++ b/src/lambert.rs
+@@ -0,0 +1,251 @@
++//! This module provides implementations of the Lambert W function, the inverse of $w e^w$.
++//!
++//! It includes the following main functions:
++//! - `lambert_w0`: Calculates the principal branch for real numbers.
++//! - `lambert_wm1`: Calculates the secondary branch for real numbers.
++//! - `lambert_w`: Calculates any branch for complex numbers.
++
++use crate::utils::polynomial;
++use core::f64::consts::{E, LN_2, PI};
++use num_complex::Complex64;
++
++/// -1/e is `NEG_INV_E` + `NEG_INV_E_REST`, and e is `E` + `E_REST`
++const NEG_INV_E: f64 = -0.36787944117144233;
++const NEG_INV_E_REST: f64 = 1.2428753672788363e-17;
++const E_REST: f64 = 1.4456468917292502e-16;
++
++/// The principal branch of the Lambert W function, W_0, for real numbers.
++///
++/// # Arguments
++///
++/// * `x` - The input value (at least $-1/e$)
++///
++/// # Returns
++///
++/// The $w \ge -1$ with $w e^w = x$, and NaN for $x < -1/e$. The double next to $-1/e$,
++/// -0.36787944117144233, is below it.
++pub fn lambert_w0(x: f64) -> f64 {
++    let distance = (x - NEG_INV_E) - NEG_INV_E_REST;
++    if distance < 1e-3 {
++        at_branch_point((2.0 * E * distance).sqrt())
++    } else if x.abs() < 0.02 {
++        x * polynomial(x, MACLAURIN)
++    } else {
++        lambert_w::lambert_w0(x)
++    }
++}
++
++/// The secondary branch of the Lambert W function, W_-1, for real numbers.
++///
++/// # Arguments
++///
++/// * `x` - The input value (at least $-1/e$ and below 0)
++///
++/// # Returns
++///
++/// The $w \le -1$ with $w e^w = x$, and NaN for $x < -1/e$ and $x > 0$. The double next to
++/// $-1/e$, -0.36787944117144233, is below it.
++pub fn lambert_wm1(x: f64) -> f64 {
++    let distance = (x - NEG_INV_E) - NEG_INV_E_REST;
++    if distance < 1e-3 {
++        at_branch_point(-(2.0 * E * distance).sqrt())
++    } else {
++        lambert_w::lambert_wm1(x)
++    }
++}
++
++/// The same as [`lambert_w0`]. It used to have 24 bits of accuracy.
++pub fn sp_lambert_w0(x: f64) -> f64 {
++    lambert_w0(x)
++}
++
++/// The same as [`lambert_wm1`]. It used to have 24 bits of accuracy.
++pub fn sp_lambert_wm1(x: f64) -> f64 {
++    lambert_wm1(x)
++}
++
++/// W_0 for p = sqrt(2 (e x + 1)) and W_-1 for p = -sqrt(2 (e x + 1)), within 0.08 of 0, from
++/// the series in p (DLMF 4.13.6)
++fn at_branch_point(p: f64) -> f64 {
++    polynomial(p, BRANCH_POINT)
++}
++
++/// The coefficients of `at_branch_point` for p^13 to p^0
++const BRANCH_POINT: [f64; 14] = [
++    0.0010262633205076071,
++    -0.0015769303446867841,
++    0.0024408779911439826,
++    -0.0038112980348919993,
++    0.006014543252956118,
++    -0.009616892024299432,
++    0.01563563253233392,
++    -0.02598471487360376,
++    0.044502314814814814,
++    -0.07962962962962963,
++    0.1527777777777778,
++    -0.3333333333333333,
++    1.0,
++    -1.0,
++];
++
++/// (-n)^(n - 1) / n! for n = 14 to 1, the series of W_0(x) / x (DLMF 4.13.5)
++const MACLAURIN: [f64; 14] = [
++    -9104.500241158019,
++    3741.4497029592385,
++    -1551.1605194805195,
++    649.7871723434745,
++    -275.5731922398589,
++    118.62522321428571,
++    -52.01269841269841,
++    23.343055555555555,
++    -10.8,
++    5.208333333333333,
++    -2.6666666666666665,
++    1.5,
++    -1.0,
++    1.0,
++];
++
++/// Branch k of the Lambert W function for complex numbers.
++///
++/// # Arguments
++///
++/// * `k` - The branch
++/// * `z_re`, `z_im` - The real and the imaginary part of the input value z
++///
++/// # Returns
++///
++/// The real and the imaginary part of the w on branch k with $w e^w = z$, and NaN for both if z
++/// is not finite
++pub fn lambert_w(k: i32, z_re: f64, z_im: f64) -> (f64, f64) {
++    let z = Complex64::new(z_re, z_im);
++    if !(z_re.is_finite() && z_im.is_finite()) {
++        return (f64::NAN, f64::NAN);
++    }
++    if z_re == 0.0 && z_im == 0.0 {
++        let w = if k == 0 { 0.0 } else { f64::NEG_INFINITY };
++        return (w, 0.0);
++    }
++    // The branch point -1/e belongs to W_0, to W_-1 on and above the real axis and to W_1 below
++    let other = if z_im >= 0.0 { -1 } else { 1 };
++    let w = if (z - NEG_INV_E).norm() < 0.3 && (k == 0 || k == other) {
++        near_branch_point(z, k == 0)
++    } else if k == 0 && z.norm() < 10.0 {
++        principal(z)
++    } else {
++        from_logarithm(k, z)
++    };
++    (w.re, w.im)
++}
++
++/// Whether a step of an iteration that at least doubles the number of right digits is its last
++fn is_last(step: Complex64, w: Complex64) -> bool {
++    step.norm() <= 1e-9 * w.norm()
++}
++
++/// The logarithm of z, also where |z| overflows or has few digits
++fn ln(z: Complex64) -> Complex64 {
++    let largest = z.re.abs().max(z.im.abs());
++    let power = if largest > 1e300 {
++        -8.0
++    } else if largest < 1e-290 {
++        100.0
++    } else {
++        0.0
++    };
++    let scaled = z * f64::exp2(power);
++    Complex64::new(scaled.norm().ln() - power * LN_2, z.im.atan2(z.re))
++}
++
++/// W_k(z) by Newton's method for w + ln w = ln z + 2 pi i k (Corless and others, Adv. Comput.
++/// Math. 5 (1996) 329-359)
++fn from_logarithm(k: i32, z: Complex64) -> Complex64 {
++    let turn = 2.0 * PI;
++    let branch = f64::from(k);
++    // W_-1 is real between -1/e and 0, where w + ln(-w) = ln(-z)
++    let is_real = k == -1 && z.im == 0.0 && (NEG_INV_E..0.0).contains(&z.re);
++    let logarithm = if is_real {
++        Complex64::new((-z.re).ln(), 0.0)
++    } else {
++        ln(z) + Complex64::new(0.0, turn * branch)
++    };
++    // The imaginary part of W_k has the sign of k, and so has the argument of w, even where
++    // rounding takes w across the negative real axis.
++    let ln_w = |w: Complex64| {
++        let mut res = ln(if is_real { -w } else { w });
++        if branch * res.im < 0.0 {
++            res.im += turn * branch.signum();
++        }
++        res
++    };
++    let mut w = logarithm - ln_w(logarithm);
++    for _ in 0..20 {
++        let step = w * (w + ln_w(w) - logarithm) / (w + 1.0);
++        w -= step;
++        if is_last(step, w) {
++            break;
++        }
++    }
++    w
++}
++
++/// W_0(z) for |z| < 10 away from the branch point, by Halley's method for w = z e^-w
++fn principal(z: Complex64) -> Complex64 {
++    // Winitzki's approximation (Lect. Notes Comput. Sci. 2667 (2003) 780-789) is within 20% off
++    // the branch cut. Next to z = -1, where it fails, two terms of the asymptotic series are as
++    // good.
++    let mut w = if z.re < -0.5 {
++        let logarithm = ln(z);
++        logarithm - ln(logarithm)
++    } else if z.norm() < 1e-3 {
++        z - z * z
++    } else {
++        let logarithm = ln(z + 1.0);
++        logarithm * (Complex64::new(1.0, 0.0) - ln(logarithm + 1.0) / (logarithm + 2.0))
++    };
++    for _ in 0..20 {
++        let residual = w - z * (-w).exp();
++        let next = w + 1.0;
++        let step = residual / (next - (next + 1.0) * residual / (next * 2.0));
++        w -= step;
++        if is_last(step, w) {
++            break;
++        }
++    }
++    w
++}
++
++/// The two branches that meet at -1/e, for |z + 1/e| < 0.3: Newton's method for u = W + 1, which
++/// is small there, in 1 + (u - 1) e^u = e z + 1. W_0 is the solution with Re u > 0 next to it.
++fn near_branch_point(z: Complex64, is_principal: bool) -> Complex64 {
++    // e z + 1 keeps its digits: e is the sum of two numbers, and the first sum is exact.
++    let product = E * z.re;
++    let rest = E.mul_add(z.re, -product) + E_REST * z.re;
++    let distance = Complex64::new(product + 1.0 + rest, E.mul_add(z.im, E_REST * z.im));
++    let root = (distance * 2.0).sqrt();
++    let p = if is_principal { root } else { -root };
++    let mut u = p - p * p / 3.0 + p * p * p * (11.0 / 72.0);
++    for _ in 0..20 {
++        let step = (one_plus(u) - distance) / (u * u.exp());
++        u -= step;
++        if is_last(step, u) {
++            break;
++        }
++    }
++    u - 1.0
++}
++
++/// 1 + (u - 1) e^u, the sum of (n - 1) u^n / n!, without cancellation for small u
++fn one_plus(u: Complex64) -> Complex64 {
++    if u.norm() > 1.0 {
++        return (u - 1.0) * u.exp() + 1.0;
++    }
++    let mut term = u;
++    let mut sum = Complex64::new(0.0, 0.0);
++    for n in 2..20 {
++        let n = f64::from(n);
++        term = term * u / n;
++        sum += term * (n - 1.0);
++    }
++    sum
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 2639545..b7fa7f7 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,9 +1,3 @@
+-// =============================================================================
+-// Import from other crates
+-// =============================================================================
+-// Lambert W functions
+-pub use lambert_w::{lambert_w, lambert_w0, lambert_wm1, sp_lambert_w0, sp_lambert_wm1};
+-
+ // =============================================================================
+ // Export funcionts
+ // =============================================================================
+@@ -30,6 +24,9 @@ pub use bessel::{
+     Jn, Jnu_Ynu, Kn, Yn,
+ };
+ 
++pub mod lambert;
++pub use lambert::{lambert_w, lambert_w0, lambert_wm1, sp_lambert_w0, sp_lambert_wm1};
++
+ // =============================================================================
+ // Constants
+ // =============================================================================
+diff --git a/src/utils.rs b/src/utils.rs
+index b8b90c7..696a935 100644
+--- a/src/utils.rs
++++ b/src/utils.rs
+@@ -35,9 +35,15 @@ fn rising_factorial(z: f64, n: usize) -> f64 {
+ 
+ /// Pure Rust implementation of frexp
+ pub fn frexp(x: f64) -> (f64, i32) {
+-    // If the input is zero, return (0.0, 0)
+-    if x == 0.0 {
+-        return (0.0, 0);
++    // Zeros, infinities and NaN are their own mantissa
++    if x == 0.0 || !x.is_finite() {
++        return (x, 0);
++    }
++
++    // A subnormal number has no implicit leading bit: make it a normal one first
++    if x.abs() < f64::MIN_POSITIVE {
++        let (mantissa, exponent) = frexp(x * 18014398509481984.0); // 2^54
++        return (mantissa, exponent - 54);
+     }
+ 
+     // Convert the input to its IEEE 754 binary representation
+@@ -62,36 +68,15 @@ pub fn frexp(x: f64) -> (f64, i32) {
+     (mantissa, exponent + 1)
+ }
+ 
+-/// Pure Rust implementation of ldexp
++/// Pure Rust implementation of ldexp: x 2^exp, rounded once. An infinity if that is too
++/// large for a double, and a subnormal number or a zero, with the sign of x, if it is too small.
+ pub fn ldexp(x: f64, exp: i32) -> f64 {
+-    // If the input is zero or the exponent is zero, return the input unchanged
+-    if x == 0.0 || exp == 0 {
+-        return x;
+-    }
+-
+-    // Convert the input to its IEEE 754 binary representation
+-    let bits = x.to_bits();
+-
+-    // Extract the exponent from the binary representation
+-    // Bits 52 to 62 represent the exponent in IEEE 754 format
+-    let exponent = ((bits >> 52) & 0x7ff) as i32;
+-
+-    // Calculate the new exponent by adding the input exponent to the existing exponent
+-    let new_exponent = exponent + exp;
+-
+-    // Check if the new exponent is within the valid range for IEEE 754 format
+-    if !(0..=0x7ff).contains(&new_exponent) {
+-        // If the exponent is out of range, return infinity or zero depending on the input sign
+-        return if (bits >> 63) != 0 {
+-            f64::NEG_INFINITY
+-        } else {
+-            f64::INFINITY
+-        };
+-    }
+-
+-    // Combine the new exponent with the mantissa and sign bits to create the result
+-    let result_bits = (bits & 0x800fffffffffffff) | ((new_exponent as u64) << 52);
+-    f64::from_bits(result_bits)
++    let (mantissa, exponent) = frexp(x);
++    // Two powers of two that are both in range; with these limits the result is already
++    // an infinity or a zero. The first product is exact.
++    let exponent = exponent.saturating_add(exp).clamp(-1100, 1100);
++    let half = exponent / 2;
++    mantissa * 2f64.powi(half) * 2f64.powi(exponent - half)
+ }
+ 
+ /// The sign function is a helper that returns
+@@ -131,3 +116,36 @@ fn mul_add(x: f64, mul: f64, add: f64) -> f64 {
+         x.mul_add(mul, add)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::{frexp, ldexp};
++
++    #[test]
++    fn frexp_splits_every_double() {
++        assert_eq!(frexp(6.0), (0.75, 3));
++        assert_eq!(frexp(-0.5), (-0.5, 0));
++        assert_eq!(frexp(5e-324), (0.5, -1073));
++        assert_eq!(frexp(f64::MAX), (1.0 - f64::EPSILON / 2.0, 1024));
++        assert_eq!(frexp(0.0), (0.0, 0));
++        assert_eq!(frexp(f64::NEG_INFINITY), (f64::NEG_INFINITY, 0));
++        assert!(frexp(f64::NAN).0.is_nan());
++    }
++
++    #[test]
++    fn ldexp_rounds_once_and_keeps_to_the_range() {
++        assert_eq!(ldexp(0.75, 3), 6.0);
++        assert_eq!(ldexp(-3.0, -1), -1.5);
++        assert_eq!(ldexp(5e-324, 1074), 1.0);
++        assert_eq!(ldexp(1.0, -1074), 5e-324);
++        assert_eq!(ldexp(1.0, -1075), 0.0);
++        assert_eq!(ldexp(1.5, -1075), 5e-324);
++        assert_eq!(ldexp(f64::MAX, -2098), 5e-324);
++        assert_eq!(ldexp(f64::from_bits(1), 2097), 2f64.powi(1023));
++        assert_eq!(ldexp(-1.0, 1024), f64::NEG_INFINITY);
++        assert_eq!(ldexp(1e300, i32::MAX), f64::INFINITY);
++        assert_eq!(ldexp(1e-300, i32::MIN), 0.0);
++        assert_eq!(ldexp(f64::INFINITY, -5), f64::INFINITY);
++        assert_eq!(ldexp(0.0, 2000), 0.0);
++    }
++}
+diff --git a/tests/bessel_test.rs b/tests/bessel_test.rs
+index e1243ea..376513c 100644
+--- a/tests/bessel_test.rs
++++ b/tests/bessel_test.rs
+@@ -1052,3 +1052,734 @@ const BESSELIK_TABLE: [(f64, f64, f64, f64, f64, f64); 40] = [
+         -1.04391615737081e-22,
+     ),
+ ];
++
++/// Relative error at most 1e-13, and as much of the smallest normal double below that
++fn assert_close(result: f64, expected: f64) {
++    assert_relative_eq!(
++        result,
++        expected,
++        epsilon = 1e-13 * f64::MIN_POSITIVE,
++        max_relative = 1e-13
++    );
++}
++
++#[test]
++fn test_besseljy_accuracy() {
++    for [nu, x, j, y, jp, yp] in BESSELJY_ACCURACY_TABLE {
++        let res = besseljy(nu, x);
++        assert_close(res.0, j);
++        assert_close(res.1, y);
++        assert_close(res.2, jp);
++        assert_close(res.3, yp);
++        if nu.fract() == 0.0 && x < 1e4 {
++            let n = nu as u32;
++            let sign = if n % 2 == 1 { -1.0 } else { 1.0 };
++            // j0 and j1 have an error of 2e-10 next to their first zeros
++            if n > 1 {
++                assert_close(Jn(n, x), j);
++                assert_close(Jn(n, -x), sign * j);
++            }
++        }
++    }
++}
++
++#[test]
++fn test_besselik_accuracy() {
++    for [nu, x, i, k, ip, kp] in BESSELIK_ACCURACY_TABLE {
++        let res = besselik(nu, x);
++        assert_close(res.0, i);
++        assert_close(res.1, k);
++        assert_close(res.2, ip);
++        assert_close(res.3, kp);
++        if nu.fract() == 0.0 {
++            let n = nu as u32;
++            let sign = if n % 2 == 1 { -1.0 } else { 1.0 };
++            assert_close(In(n, x), i);
++            assert_close(In(n, -x), sign * i);
++            assert_close(Kn(n, x), k);
++        }
++    }
++}
++
++#[test]
++fn test_bessel_beyond_the_doubles() {
++    // I overflows and K underflows, and the other way around for a small x
++    assert_eq!(besselik(0.5, 2e4), (f64::INFINITY, 0.0, f64::INFINITY, 0.0));
++    assert_eq!(Inu_Knu(0.5, 2e4), (f64::INFINITY, 0.0));
++    assert_eq!(In(2, 1e300), f64::INFINITY);
++    assert_eq!(In(3, -1e300), f64::NEG_INFINITY);
++    assert_eq!(In(1, -1e300), f64::NEG_INFINITY);
++    assert_eq!(Kn(2, 1e300), 0.0);
++    for x in [0.01, 5.0] {
++        let (i, k, ip, kp) = besselik(500.0, x);
++        assert_eq!((i, k), (0.0, f64::INFINITY));
++        assert_eq!((ip, kp), (0.0, f64::NEG_INFINITY));
++        let (j, y, jp, yp) = besseljy(500.0, x);
++        assert_eq!((j, y), (0.0, f64::NEG_INFINITY));
++        assert_eq!((jp, yp), (0.0, f64::INFINITY));
++    }
++    // I_0 and I_1 stay finite up to 713.98, and e^x only up to 709.78
++    assert_close(In(0, 713.9), 1.6481551866951379e308);
++    assert_close(In(1, -713.9), -1.6470004499232343e308);
++    // The answers at 0 and for subnormal results
++    assert_eq!((Jn(2, 0.0), In(2, 0.0)), (0.0, 0.0));
++    assert_close(Jn(2, 1e-155), 1.25e-311);
++    assert_close(In(2, -1e-155), 1.25e-311);
++}
++
++/// (nu, x, J, Y, J', Y') on each side of every limit in besseljy, from mpmath at 60 digits
++const BESSELJY_ACCURACY_TABLE: [[f64; 6]; 49] = [
++    [
++        0.0,
++        0.5,
++        0.9384698072408129,
++        -0.44451873350670656,
++        -0.2422684576748739,
++        1.471472392670243,
++    ],
++    [
++        0.0,
++        1e-05,
++        0.999999999975,
++        -7.40316028370197,
++        -4.9999999999375e-06,
++        63661.97727536548,
++    ],
++    [
++        0.25,
++        1.9,
++        0.44666726760962877,
++        0.35902110387756486,
++        -0.47996111125610547,
++        0.3643581742125012,
++    ],
++    [
++        0.4,
++        0.001,
++        0.05389334660936396,
++        -14.748212253809262,
++        21.557319396120363,
++        5913.306007889794,
++    ],
++    [
++        0.5,
++        1.0,
++        0.6713967071418031,
++        -0.4310988680183761,
++        0.09540051444747454,
++        0.8869461411509911,
++    ],
++    [
++        0.6,
++        0.0001,
++        0.002939544130264448,
++        -180.4767191522312,
++        17.637264689725935,
++        1082848.8760834571,
++    ],
++    [
++        1.0,
++        1.5,
++        0.5579365079100996,
++        -0.4123086269739113,
++        0.1398699997958517,
++        0.6573213417803664,
++    ],
++    [
++        1.3,
++        0.1,
++        0.01742710465172223,
++        -14.138989700890429,
++        0.22617338552220753,
++        181.80498817677613,
++    ],
++    [
++        2.5,
++        1e-08,
++        5.319230405352436e-22,
++        -2.393653682408596e20,
++        1.329807601338109e-13,
++        5.98413420602149e28,
++    ],
++    [
++        2.7,
++        1.2,
++        0.054714336882780774,
++        -2.472878323846379,
++        0.11404446871209548,
++        4.541741643924999,
++    ],
++    [
++        7.5,
++        1.999,
++        6.306871494969758e-05,
++        -698.7771023971527,
++        0.0002291159971992535,
++        2511.0406678611685,
++    ],
++    [
++        39.549389116250055,
++        8.17756317156625e-07,
++        1.4257577351449877e-300,
++        -5.645008642163602e297,
++        6.895434039423325e-293,
++        2.7301121210508756e305,
++    ],
++    [
++        100.25,
++        1.9,
++        1.9599256462359363e-161,
++        -1.6203326068611356e158,
++        1.033934753051107e-159,
++        8.54783542612365e159,
++    ],
++    [
++        140.5,
++        1.3,
++        3.23366716455723e-269,
++        -7.006434695427419e265,
++        3.4946994278749933e-267,
++        7.57201256437353e267,
++    ],
++    [
++        160.3,
++        1.7,
++        2.2319672029169884e-297,
++        -8.897197288352731e293,
++        2.1044961593015325e-295,
++        8.38905892417158e295,
++    ],
++    [
++        170.0,
++        1.9,
++        2.238405474671e-311,
++        -8.365455124642641e307,
++        2.002659486082284e-309,
++        f64::INFINITY,
++    ],
++    [
++        0.0,
++        2.0,
++        0.22389077914123567,
++        0.5103756726497451,
++        -0.5767248077568734,
++        0.10703243154093754,
++    ],
++    [
++        0.5,
++        2.5,
++        0.3020049060623657,
++        0.40427830223905686,
++        -0.46467928345153003,
++        0.22114924561455432,
++    ],
++    [
++        0.75,
++        7.3,
++        0.17787435314696107,
++        -0.2362604290867978,
++        0.22333344223985913,
++        0.19363855717907277,
++    ],
++    [
++        1.5,
++        3.0,
++        0.4777182150870918,
++        0.08700809072083528,
++        -0.1738509246661701,
++        0.4125447754342155,
++    ],
++    [
++        3.3,
++        4.1,
++        0.40449922569106644,
++        -0.25272732311503426,
++        0.08012307159306377,
++        0.33380490550372405,
++    ],
++    [
++        3.0,
++        12.5,
++        0.11000813631434926,
++        0.2007503159930753,
++        -0.1997634161542265,
++        0.09842010996033103,
++    ],
++    [
++        4.9,
++        24.5,
++        -0.11392993281801862,
++        -0.11633169212995052,
++        0.11643269049428726,
++        -0.10918700900338456,
++    ],
++    [
++        10.2,
++        24.9,
++        -0.1189406325765616,
++        -0.1177428632733755,
++        0.11033722173474564,
++        -0.10573038368914853,
++    ],
++    [
++        12.5,
++        9.0,
++        0.017441976313156804,
++        -2.147408941776583,
++        0.01765729648275622,
++        1.8815582201908154,
++    ],
++    [
++        24.0,
++        23.7,
++        0.1405811793050681,
++        -0.2952456658096149,
++        0.048141665527543495,
++        0.08996919602924887,
++    ],
++    [
++        25.3,
++        24.0,
++        0.09405621878456713,
++        -0.38676610013963253,
++        0.040906827820621515,
++        0.11380905719697522,
++    ],
++    [
++        30.5,
++        2.5,
++        5.842607734857314e-31,
++        -1.792293035838205e28,
++        7.104760993957557e-30,
++        2.1789888730651045e29,
++    ],
++    [
++        60.0,
++        17.0,
++        2.1160694640780065e-27,
++        -2.614249115399128e24,
++        7.167763210849784e-27,
++        8.841819036773925e24,
++    ],
++    [
++        100.5,
++        20.0,
++        1.2543359933365978e-59,
++        -2.5765925688411097e56,
++        6.178247463015567e-59,
++        1.2685725516322427e57,
++    ],
++    [
++        150.0,
++        10.0,
++        1.0391182286617034e-158,
++        -2.0467330298185389e155,
++        1.555232798213563e-157,
++        3.063223508853757e156,
++    ],
++    [
++        200.0,
++        5.0,
++        4.76001008800229e-296,
++        -3.3446295415444586e292,
++        1.9034119029824288e-294,
++        1.3374315703564065e294,
++    ],
++    [
++        300.3,
++        300.9,
++        0.0722444243700917,
++        -0.10611139014636209,
++        0.009014904612576945,
++        0.01604462491418927,
++    ],
++    [
++        400.0,
++        390.0,
++        0.009034604702387887,
++        -0.4089048262206006,
++        0.002241416773765146,
++        0.07923227168229417,
++    ],
++    [
++        1000.25,
++        999.0,
++        0.03962763072745068,
++        -0.08644156710335724,
++        0.004039347998840542,
++        0.0072699137700863795,
++    ],
++    [
++        1500.0,
++        1000.0,
++        4.6736559023690825e-144,
++        -6.091702203334484e139,
++        5.227172279155116e-144,
++        6.808289059211778e139,
++    ],
++    [
++        0.0,
++        25.0,
++        0.09626678327595811,
++        -0.12724943226800614,
++        0.1253502495802899,
++        0.09882996478323741,
++    ],
++    [
++        0.3,
++        26.0,
++        0.14457305815760105,
++        -0.05984242583526755,
++        0.057069895656504784,
++        0.14574067347369704,
++    ],
++    [
++        4.9,
++        25.0,
++        -0.045261119806975766,
++        -0.154638934416241,
++        0.1526195325058525,
++        -0.04118035578532251,
++    ],
++    [
++        5.1,
++        25.5,
++        -0.010978912038024981,
++        -0.15922737436609855,
++        0.15627359591867104,
++        -0.007509569996801299,
++    ],
++    [
++        6.4,
++        40.0,
++        -0.021960070057076855,
++        -0.12505785063663646,
++        0.12373986098128918,
++        -0.02007522087349817,
++    ],
++    [
++        24.5,
++        25.0,
++        0.17719023818655139,
++        -0.2235592865262,
++        0.04481514890799858,
++        0.08717155266196835,
++    ],
++    [
++        26.0,
++        25.5,
++        0.12814280239599282,
++        -0.30397929037742066,
++        0.04520817538709469,
++        0.08758300884670567,
++    ],
++    [
++        99.5,
++        100.0,
++        0.10593179970824661,
++        -0.15043789755475206,
++        0.018588494493733867,
++        0.03369888648321061,
++    ],
++    [
++        3.0,
++        100000.0,
++        -0.0018466887933605122,
++        -0.0017192842193592425,
++        0.0017192934520510307,
++        -0.0018466801961314816,
++    ],
++    [
++        250.75,
++        5000.0,
++        0.010989065028836124,
++        -0.0025932253216750458,
++        0.0025888605946431404,
++        0.010975497488522468,
++    ],
++    [
++        300.0,
++        100000.0,
++        -0.0023513348914988874,
++        0.0009151232702206179,
++        -0.0009151073953878077,
++        -0.0023513288861549933,
++    ],
++    [
++        1000.0,
++        1000.5,
++        0.046778033080712406,
++        -0.07390792572006485,
++        0.004085990709965089,
++        0.007146827295944454,
++    ],
++    [
++        20.0,
++        1000000000000.0,
++        1.0167125065868287e-07,
++        -7.913802683647607e-07,
++        7.913802683647098e-07,
++        1.0167125065907856e-07,
++    ],
++];
++/// (nu, x, I, K, I', K') on each side of every limit in besselik, from mpmath at 60 digits
++const BESSELIK_ACCURACY_TABLE: [[f64; 6]; 34] = [
++    [
++        0.0,
++        0.5,
++        1.0634833707413236,
++        0.9244190712276659,
++        0.2578943053908963,
++        -1.656441120003301,
++    ],
++    [
++        0.0,
++        1e-05,
++        1.000000000025,
++        11.628856980944363,
++        5.0000000000625004e-06,
++        -99999.99993935571,
++    ],
++    [
++        0.25,
++        1.9,
++        2.048731376836325,
++        0.13060056344708004,
++        1.4789142498415344,
++        -0.16262198105685638,
++    ],
++    [
++        0.4,
++        0.001,
++        0.05389336585699118,
++        23.104951131747814,
++        21.557365590425704,
++        -9313.17080539853,
++    ],
++    [
++        0.5,
++        1e-05,
++        0.0025231325220622124,
++        396.32876645312007,
++        126.15662611152105,
++        -19816834.651422452,
++    ],
++    [
++        1.5,
++        1e-05,
++        8.410441740151306e-09,
++        39633272.974078454,
++        0.0012615662610395166,
++        -5944990946508.097,
++    ],
++    [
++        1.0,
++        1.5,
++        0.9816664285779075,
++        0.2773878004568438,
++        0.9922789040542858,
++        -0.39873076295208826,
++    ],
++    [
++        1.3,
++        0.1,
++        0.017465030873157303,
++        21.895838863587255,
++        0.22742495094092918,
++        -287.4509617016559,
++    ],
++    [
++        2.7,
++        1.2,
++        0.06647103262696098,
++        2.5275811045936893,
++        0.16012310645930208,
++        -6.448059825448111,
++    ],
++    [
++        5.504755644692505,
++        2.173580493901863e-09,
++        1.5604482105762322e-52,
++        5.82079895409326e50,
++        3.95195214509855e-43,
++        -1.4741609979046768e60,
++    ],
++    [
++        10.5,
++        1e-05,
++        1.8350974823518723e-63,
++        2.5949056154770026e61,
++        1.9268523564702637e-57,
++        -2.724650896252218e67,
++    ],
++    [
++        100.25,
++        1.9,
++        1.9951788541216823e-161,
++        2.4993426273759664e158,
++        1.0529065547327859e-159,
++        -1.3189713064637006e160,
++    ],
++    [
++        160.3,
++        1.7,
++        2.2520520276490377e-297,
++        1.3849485524035416e294,
++        2.123671261170557e-295,
++        -1.3059989139361307e296,
++    ],
++    [
++        0.0,
++        2.0,
++        2.2795853023360673,
++        0.11389387274953344,
++        1.590636854637329,
++        -0.13986588181652243,
++    ],
++    [
++        0.5,
++        2.5,
++        3.0530935381967184,
++        0.06506594315400999,
++        2.4838970964769627,
++        -0.07807913178481199,
++    ],
++    [
++        0.75,
++        7.3,
++        213.5798499312273,
++        0.00031972574105540707,
++        199.68693610026804,
++        -0.0003424538774124646,
++    ],
++    [
++        1.5,
++        3.0,
++        3.0994834567256357,
++        0.04803464684235279,
++        3.065081175044783,
++        -0.06004330855294099,
++    ],
++    [
++        3.3,
++        40.1,
++        1.432935668450344e16,
++        8.672923502498329e-19,
++        1.4199236315489802e16,
++        -8.809025486947476e-19,
++    ],
++    [
++        12.5,
++        9.0,
++        0.3576750596353512,
++        0.09071931629225823,
++        0.6056081515749848,
++        -0.15704408833111302,
++    ],
++    [
++        30.5,
++        2.5,
++        6.451958484908131e-31,
++        2.5323458200527046e28,
++        7.896953400119834e-30,
++        -3.1001723140102248e29,
++    ],
++    [
++        100.5,
++        20.0,
++        8.999508190626756e-59,
++        5.421889444345342e55,
++        4.610081581015905e-58,
++        -2.7784459782326807e56,
++    ],
++    [
++        200.0,
++        5.0,
++        5.065429051896385e-296,
++        4.933874447611956e292,
++        2.026801552294928e-294,
++        -1.9741695142305902e294,
++    ],
++    [
++        233.0,
++        8.492357210415177,
++        2.348621565598479e-306,
++        9.130882543666327e302,
++        6.448040536780957e-305,
++        -2.5068592004243386e304,
++    ],
++    [
++        300.3,
++        300.9,
++        1.403679070146929e68,
++        8.379107546507472e-72,
++        1.981956269081003e68,
++        -1.184502074479208e-71,
++    ],
++    [
++        500.0,
++        100.0,
++        3.5900514314696126e-283,
++        2.7313831719901783e279,
++        1.830505319603183e-282,
++        -1.3927902341361444e280,
++    ],
++    [
++        500.0,
++        720.0,
++        1.230559498009891e238,
++        4.635255517368422e-242,
++        1.497602900476098e238,
++        -5.645494421736822e-242,
++    ],
++    [
++        0.5,
++        713.0,
++        6.703952027932279e307,
++        1.046043093936e-311,
++        6.69925079930119e307,
++        -1.046776644493e-311,
++    ],
++    [3.0, 800.0, f64::INFINITY, 0.0, f64::INFINITY, -0.0],
++    [
++        200.25,
++        760.0,
++        f64::INFINITY,
++        9.526e-321,
++        f64::INFINITY,
++        -9.857e-321,
++    ],
++    [
++        1000.0,
++        1000.0,
++        2.723453646910843e229,
++        1.298180251466701e-233,
++        3.850864401191583e229,
++        -1.836228749099271e-233,
++    ],
++    [1000.0, 1300.0, f64::INFINITY, 0.0, f64::INFINITY, -0.0],
++    [
++        1500.0,
++        1100.0,
++        2.2900081598459526e78,
++        1.1738021826842771e-82,
++        3.8720555530090405e78,
++        -1.9850941629911496e-82,
++    ],
++    [
++        2000.5,
++        1500.0,
++        1.43554510290633e129,
++        1.3929760904671837e-133,
++        2.392785828357413e129,
++        -2.3221654348631027e-133,
++    ],
++    [
++        3000.0,
++        2300.0,
++        9.794059235732128e230,
++        1.3504893403030705e-235,
++        1.609643656576537e231,
++        -2.219732834708488e-235,
++    ],
++];
+diff --git a/tests/beta_test.rs b/tests/beta_test.rs
+index a7d4e40..4d8d0f3 100644
+--- a/tests/beta_test.rs
++++ b/tests/beta_test.rs
+@@ -709,3 +709,30 @@ fn test_invbetai_regressions() {
+         max_relative = 1e-13
+     );
+ }
++
++#[test]
++fn test_beta_accuracy() {
++    // exp(ln_gamma(z) + ln_gamma(w) - ln_gamma(z + w)) loses digits as the three grow
++    for (z, w, expected) in BETA_ACCURACY_TABLE {
++        for result in [beta(z, w), beta(w, z)] {
++            assert_relative_eq!(result, expected, epsilon = 0f64, max_relative = 1e-14);
++        }
++    }
++    assert_eq!(beta(1e308, 1.7e308), 0.0);
++}
++
++/// (z, w, B(z, w))
++const BETA_ACCURACY_TABLE: [(f64, f64, f64); 12] = [
++    (1e-300, 1.0, 9.999999999999999e299),
++    (1e-10, 1e-10, 20000000000.0),
++    (0.1, 0.2, 14.59937149276483),
++    (0.5, 0.5, 3.141592653589793),
++    (1.0, 7.5, 0.13333333333333333),
++    (1.5, 200000.0, 9.9082996659667e-09),
++    (30.0, 40.0, 1.0539424603796545e-21),
++    (100.0, 200.0, 3.607285449794666e-84),
++    (250.5, 300.0, 3.8239290435151816e-166),
++    (500.0, 520.0, 1.700495575637825e-308),
++    (1000.0, 20.0, 1.0071864110341451e-43),
++    (3.5, 10000000000.0, 3.3233509689938763e-35),
++];
+diff --git a/tests/dawson_test.rs b/tests/dawson_test.rs
+index 395804a..ee1f945 100644
+--- a/tests/dawson_test.rs
++++ b/tests/dawson_test.rs
+@@ -7,3 +7,38 @@ fn dawson_test() {
+     dbg!(expected, res);
+     assert!((expected - res).abs() < 1e-7); // Verify accuracy.
+ }
++
++#[test]
++fn dawson_accuracy_test() {
++    for (x, expected) in DAWSON_ACCURACY_TABLE {
++        let res = dawson(x);
++        assert!(
++            (res - expected).abs() <= 1e-15 * expected.abs(),
++            "{}: {} {}",
++            x,
++            res,
++            expected
++        );
++    }
++    assert_eq!(dawson(f64::INFINITY), 0.0);
++    assert!(dawson(f64::NAN).is_nan());
++}
++
++/// (x, F(x))
++const DAWSON_ACCURACY_TABLE: [(f64, f64); 15] = [
++    (1e-300, 1e-300),
++    (1e-05, 9.999999999333333e-06),
++    (0.3, 0.28263166502131193),
++    (0.49, 0.41860967574960345),
++    (0.51, 0.4301206554695328),
++    (1.0, 0.5380795069127684),
++    (2.25, 0.25655426284484917),
++    (4.9, 0.10431487362207047),
++    (6.99, 0.07228646679702402),
++    (7.01, 0.07207579342851982),
++    (20.0, 0.02503136792640367),
++    (1000000000.0, 5e-10),
++    (1e300, 5e-301),
++    (-0.3, -0.28263166502131193),
++    (-3.0, -0.1782710306105583),
++];
+diff --git a/tests/erf_test.rs b/tests/erf_test.rs
+index f7e861b..4bd2f18 100644
+--- a/tests/erf_test.rs
++++ b/tests/erf_test.rs
+@@ -83,3 +83,81 @@ const INVERFC_TABLE: [(f64, f64); 5] = [
+     (1.00000000000000e+00, -0.00000000000000e+00),
+     (1.99000000000000e+00, -1.82138636771845e+00),
+ ];
++
++/// Relative error at most 2e-15, and as much of the smallest normal double below that
++fn assert_close(result: f64, expected: f64) {
++    let size = expected.abs().max(f64::MIN_POSITIVE);
++    assert_abs_diff_eq!(result, expected, epsilon = 2e-15 * size);
++}
++
++#[test]
++fn test_small_erf() {
++    // 1 - erfc(x) has lost the digits of a small x
++    for (x, expected) in ERF_SMALL_TABLE {
++        assert_close(erf(x), expected);
++    }
++}
++
++#[test]
++fn test_inverf_accuracy() {
++    for (p, expected) in INVERF_SMALL_TABLE {
++        assert_close(inverf(p), expected);
++    }
++    for (p, expected) in INVERFC_EDGE_TABLE {
++        assert_close(inverfc(p), expected);
++    }
++}
++
++#[test]
++fn test_inverf_at_the_ends() {
++    assert_eq!(inverf(1.0), f64::INFINITY);
++    assert_eq!(inverf(-1.0), f64::NEG_INFINITY);
++    assert_eq!(inverfc(0.0), f64::INFINITY);
++    assert_eq!(inverfc(2.0), f64::NEG_INFINITY);
++}
++
++/// (x, erf(x)) for small x
++const ERF_SMALL_TABLE: [(f64, f64); 8] = [
++    (1e-300, 1.1283791670955126e-300),
++    (1e-20, 1.1283791670955125e-20),
++    (1e-08, 1.1283791670955126e-08),
++    (0.001, 0.0011283787909692365),
++    (0.1, 0.1124629160182849),
++    (0.25, 0.27632639016823696),
++    (0.499, 0.5196206559894685),
++    (-0.3, -0.3286267594591274),
++];
++
++/// (p, inverf(p))
++const INVERF_SMALL_TABLE: [(f64, f64); 12] = [
++    (1e-300, 8.86226925452758e-301),
++    (1e-20, 8.86226925452758e-21),
++    (1e-08, 8.86226925452758e-09),
++    (0.001, 0.0008862271574665521),
++    (0.1, 0.08885599049425769),
++    (0.25, 0.2253120550121781),
++    (0.499, 0.47582428088309237),
++    (0.5, 0.4769362762044699),
++    (0.75, 0.8134198475976185),
++    (0.999, 2.3267537655135246),
++    (0.9999999999999999, 5.8635847487551676),
++    (-0.3, -0.2724627147267543),
++];
++
++/// (p, inverfc(p))
++const INVERFC_EDGE_TABLE: [(f64, f64); 14] = [
++    (5e-324, 27.21329321081295),
++    (1e-310, 26.644806559364763),
++    (1e-300, 26.209469960516124),
++    (1e-290, 25.766790135462426),
++    (1e-100, 15.065574702592645),
++    (0.4, 0.5951160814499948),
++    (0.5, 0.4769362762044699),
++    (0.50001, 0.47692515041531663),
++    (0.96875, 0.02770167571958433),
++    (0.9999999, 8.862269249862897e-08),
++    (1.0000001, -8.862269259701992e-08),
++    (1.3, -0.2724627147267544),
++    (1.999, -2.3267537655135464),
++    (1.9999999999999998, -5.805018683193453),
++];
+diff --git a/tests/faddeeva_test.rs b/tests/faddeeva_test.rs
+index 87194a3..f66dd48 100644
+--- a/tests/faddeeva_test.rs
++++ b/tests/faddeeva_test.rs
+@@ -1043,3 +1043,62 @@ const W_OF_Z_TABLE: [(f64, f64); 1000] = [
+     (0.02830791446808592, 0.02816645639318190),
+     (0.02827946745423294, 0.02813843327633737),
+ ];
++
++#[test]
++fn test_faddeeva_next_to_the_axes() {
++    for (re, im, expected_re, expected_im) in FADDEEVA_AXES_TABLE {
++        let w = faddeeva(re, im);
++        for (res, expected) in [(w.0, expected_re), (w.1, expected_im)] {
++            assert!(
++                (res - expected).abs() <= 1e-13 * expected.abs().max(f64::MIN_POSITIVE),
++                "{} {}: {} {}",
++                re,
++                im,
++                res,
++                expected
++            );
++        }
++    }
++}
++
++/// (Re z, Im z, Re w(z), Im w(z))
++const FADDEEVA_AXES_TABLE: [(f64, f64, f64, f64); 18] = [
++    (0.5, 1e-10, 0.7788007830064595, 0.4789251728231634),
++    (3.0, 1e-20, 0.00012340980408667956, 0.2011573170376004),
++    (6.5, 1e-07, 1.3858354412558759e-09, 0.08786442473104564),
++    (7.5, 1e-07, 1.0310197543130634e-09, 0.07591262430924287),
++    (20.0, 0.001, 1.4157965831846981e-06, 0.02824487402099906),
++    (
++        100000.0,
++        1e-05,
++        5.641895836323848e-16,
++        5.641895835759658e-06,
++    ),
++    (-9.0, 1e-12, 7.098453971136581e-15, -0.06308209005925829),
++    (1e-10, 0.5, 0.6156903441929259, 5.1268882290258674e-11),
++    (1e-20, 3.0, 0.17900115118138996, 5.437226000717287e-22),
++    (1e-07, 7.5, 0.07457369306287667, 9.773771152362327e-10),
++    (0.001, 20.0, 0.028174348671051647, 1.4052174499771236e-06),
++    (
++        1e-05,
++        100000.0,
++        5.6418958351954685e-06,
++        5.641895834631279e-16,
++    ),
++    (-1e-12, 9.0, 0.06230772403777468, -6.840134415568259e-15),
++    (1e-09, -2.0, 108.94090438997797, 4.368919967270074e-07),
++    (7.5, -1e-07, -1.0310197543130626e-09, 0.07591262430924287),
++    (
++        1e308,
++        1.3e308,
++        2.726566760639715e-309,
++        2.097359046645935e-309,
++    ),
++    (
++        1.7e308,
++        1.7e308,
++        1.659381128081635e-309,
++        1.659381128081635e-309,
++    ),
++    (-1.7e308, 1e300, 1.952213e-317, -3.31876225616327e-309),
++];
+diff --git a/tests/lambert_w_test.rs b/tests/lambert_w_test.rs
+index 9700fda..79221ae 100644
+--- a/tests/lambert_w_test.rs
++++ b/tests/lambert_w_test.rs
+@@ -1,4 +1,4 @@
+-use approx::{assert_abs_diff_eq, assert_relative_eq};
++use approx::assert_relative_eq;
+ use puruspe::{lambert_w, lambert_w0, lambert_wm1, sp_lambert_w0, sp_lambert_wm1};
+ 
+ /// Formatted as (z, W_0(z))
+@@ -42,7 +42,7 @@ const LAMBERT_WM1_TABLE: [(f64, f64); 13] = [
+ ];
+ /// The branch point of the Lambert W function and the value of the principal and secondary branches
+ /// of it at said point.
+-const BRANCH_POINT: (f64, f64) = (-0.36787944117144232, -1.0);
++const BELOW_BRANCH_POINT: f64 = -0.36787944117144233;
+ /// Formatted as (branch, (re(z), im(z)), (re(w), im(w)))
+ #[rustfmt::skip]
+ const COMPLEX_LAMBERT_W_TABLE: [(i32, (f64, f64), (f64, f64)); 153] = [
+@@ -205,12 +205,9 @@ const COMPLEX_LAMBERT_W_TABLE: [(i32, (f64, f64), (f64, f64)); 153] = [
+ fn test_lambert_w0() {
+     assert!(lambert_w0(-1.0).is_nan());
+     assert!(sp_lambert_w0(-1.0).is_nan());
+-    assert_abs_diff_eq!(lambert_w0(BRANCH_POINT.0), BRANCH_POINT.1);
+-    assert_abs_diff_eq!(
+-        sp_lambert_w0(BRANCH_POINT.0),
+-        BRANCH_POINT.1,
+-        epsilon = 1e-7
+-    );
++    // No real w has w e^w below -1/e, and this double is: -1/e is 1.24e-17 above it
++    assert!(lambert_w0(BELOW_BRANCH_POINT).is_nan());
++    assert!(sp_lambert_w0(BELOW_BRANCH_POINT).is_nan());
+     for (x, y) in LAMBERT_W0_TABLE {
+         assert_relative_eq!(lambert_w0(x), y, max_relative = 1e-14);
+         assert_relative_eq!(sp_lambert_w0(x), y, max_relative = 1e-7);
+@@ -225,12 +222,9 @@ fn test_lambert_w0() {
+ fn test_lambert_wm1() {
+     assert!(lambert_wm1(-1.0).is_nan());
+     assert!(sp_lambert_wm1(-1.0).is_nan());
+-    assert_abs_diff_eq!(lambert_wm1(BRANCH_POINT.0), BRANCH_POINT.1);
+-    assert_abs_diff_eq!(
+-        sp_lambert_wm1(BRANCH_POINT.0),
+-        BRANCH_POINT.1,
+-        epsilon = 1e-7
+-    );
++    // No real w has w e^w below -1/e, and this double is: -1/e is 1.24e-17 above it
++    assert!(lambert_wm1(BELOW_BRANCH_POINT).is_nan());
++    assert!(sp_lambert_wm1(BELOW_BRANCH_POINT).is_nan());
+     for (x, y) in LAMBERT_WM1_TABLE {
+         assert_relative_eq!(lambert_wm1(x), y, max_relative = 1e-14);
+         assert_relative_eq!(sp_lambert_wm1(x), y, max_relative = 1e-7);
+@@ -263,3 +257,104 @@ fn test_lambert_w() {
+         assert_relative_eq!(w.1, ans_im, max_relative = 1e-14);
+     }
+ }
++
++#[test]
++fn test_lambert_w_accuracy() {
++    for (x, w) in LAMBERT_W0_ACCURACY_TABLE {
++        assert_relative_eq!(lambert_w0(x), w, epsilon = 0f64, max_relative = 5e-15);
++        assert_eq!(sp_lambert_w0(x), lambert_w0(x));
++    }
++    for (x, w) in LAMBERT_WM1_ACCURACY_TABLE {
++        assert_relative_eq!(lambert_wm1(x), w, epsilon = 0f64, max_relative = 2e-15);
++        assert_eq!(sp_lambert_wm1(x), lambert_wm1(x));
++    }
++    for (k, (re, im), w) in LAMBERT_W_ACCURACY_TABLE {
++        let res = lambert_w(k, re, im);
++        assert_relative_eq!(res.0, w.0, epsilon = 0f64, max_relative = 2e-15);
++        assert_relative_eq!(res.1, w.1, epsilon = 0f64, max_relative = 2e-15);
++    }
++    assert_eq!(lambert_w(0, 0.0, 0.0), (0.0, 0.0));
++    assert_eq!(lambert_w(3, 0.0, 0.0), (f64::NEG_INFINITY, 0.0));
++}
++
++/// (x, W_0(x)) next to -1/e and 0
++const LAMBERT_W0_ACCURACY_TABLE: [(f64, f64); 15] = [
++    (-0.3678794411714423, -0.9999999846957459),
++    (-0.367879441, -0.9999694706982086),
++    (-0.3678, -0.9793607149578305),
++    (-0.367, -0.9323991847479283),
++    (-0.3668, -0.925284284411979),
++    (-0.36, -0.8060843159708176),
++    (-0.02001, -0.02042286306267762),
++    (-0.0199, -0.02030826605067659),
++    (-1e-05, -1.0000100001500027e-05),
++    (-1e-300, -1e-300),
++    (1e-300, 1e-300),
++    (1e-10, 9.999999999e-11),
++    (0.01, 0.009901473843595012),
++    (0.0199, 0.019515408312429348),
++    (0.021, 0.02057239326925075),
++];
++
++/// (x, W_-1(x)) next to -1/e and 0
++const LAMBERT_WM1_ACCURACY_TABLE: [(f64, f64); 11] = [
++    (-0.3678794411714423, -1.0000000153042543),
++    (-0.367879441, -1.0000305299231629),
++    (-0.3678, -1.0209272394094255),
++    (-0.367, -1.0707918867680521),
++    (-0.3668, -1.078633511226215),
++    (-0.36, -1.2227701339785062),
++    (-0.02001, -5.641710414990067),
++    (-0.0199, -5.648409558758034),
++    (-1e-05, -14.163600815810183),
++    (-1e-300, -697.3227762954601),
++    (-2.5e-308, -714.8519934293613),
++];
++
++/// (k, (Re z, Im z), (Re W_k(z), Im W_k(z)))
++const LAMBERT_W_ACCURACY_TABLE: [(i32, (f64, f64), (f64, f64)); 20] = [
++    (
++        0,
++        (-0.36787944117144233, 1e-09),
++        (-0.9999478628559455, 5.2135332601213e-05),
++    ),
++    (
++        -1,
++        (-0.36787944117144233, 1e-09),
++        (-1.0000521371440545, -5.213895697698428e-05),
++    ),
++    (
++        1,
++        (-0.36787944117144233, -1e-09),
++        (-1.0000521371440545, 5.213895697698428e-05),
++    ),
++    (0, (-0.36, 0.01), (-0.7769259316258934, 0.09910653953880101)),
++    (-1, (-0.4, 0.1), (-1.3089754043353827, -0.78541472375994)),
++    (0, (0.3, 1e-20), (0.2367553107885593, 6.381087369594646e-21)),
++    (
++        0,
++        (1e-10, 1e-05),
++        (1.9999999991833334e-10, 9.999999996500001e-06),
++    ),
++    (0, (-1.0, 0.0), (-0.31813150520476413, 1.3372357014306895)),
++    (0, (-1.0, -0.001), (-0.3175376750528053, -1.336538830793864)),
++    (0, (0.5, 0.5), (0.40431612353121277, 0.24343775688425395)),
++    (0, (9.0, 3.0), (1.7077142933164298, 0.2032747704281588)),
++    (
++        0,
++        (100000.0, -100000.0),
++        (9.595467463866832, -0.711394912032392),
++    ),
++    (1, (0.5, 0.5), (-2.053656797775697, 5.116062806138278)),
++    (1, (-2.0, 0.0), (-1.3607494244085734, 7.678589079816594)),
++    (-1, (-0.1, 0.0), (-3.577152063957297, 0.0)),
++    (-1, (-0.1, -1e-20), (-4.44909817870089, -7.3070607892176085)),
++    (-1, (-1e-300, 0.0), (-697.3227762954601, 0.0)),
++    (
++        5,
++        (1e-300, 1e-300),
++        (-696.9765770461454, 29.101461665624367),
++    ),
++    (-3, (1e308, 1e308), (702.9871145658666, -18.038503594950786)),
++    (40, (-7.0, 2.0), (-3.546783049640232, 252.60586909907113)),
++];
+-- 
+2.43.0
+

@@ -141,6 +141,14 @@ whole grid is 2.2e-16), and returns the infinities at the poles.
    the rounded q = fl(1 - p) (mpmath at 60 digits): above the tolerance
    means groups 1 or 2, within it group 3.
 
+## Fix
+
+Part 133 (2027-01-02), in [the second puruspe patch](../fixes/puruspe/0002-Fix-the-Bessel-functions-erf-dawson-beta-and-Lambert.patch), held, not submitted (rule 8), copied in `crates/puruspe-fix`. For |p| < 1/2, `inverf` starts from the first terms of its Maclaurin series (DLMF 7.17.3) and takes two of Halley's steps on `erf`; otherwise it is `inverfc(1 - |p|)`, which is exact there, with the sign of p. All points of `erfinv` pass (109 failed), worst 3.5e-16 ([reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13301)`, 1,500 points, mpmath, tolerance 1e-13): the release is wrong at 594, the fix at none.
+
+What changes for users: 156 instead of 252 nanoseconds.
+
 ## Notes
 
 - `inverf(p)` is a one-line wrapper, `inverfc(1.0 - p)`; finding 058's

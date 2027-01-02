@@ -2934,6 +2934,165 @@ IV_NONINT = Spec(
     scipy_fn=sc.iv,
 )
 
+# I_n at negative x, for integer orders only: the function is even or odd there.
+_IV_NEGATIVE_N = (0.0, 1.0, 2.0, 3.0, 5.0, 10.0, 51.0)
+_IV_NEGATIVE_X = (
+    -710.0, -700.0, -500.0, -200.0, -100.0, -50.0, -20.0, -16.0, -15.0, -14.0, -10.0, -5.0, -2.0, -1.0, -0.1, -1e-5,
+)  # fmt: skip
+
+
+def _iv_negative_grid() -> list[tuple[float, float]]:
+    return sorted(itertools.product(_IV_NEGATIVE_N, _IV_NEGATIVE_X))
+
+
+def _mp_iv_negative(nu: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """I_n(x) for x < 0 and a whole number n: (-1)^n I_n(-x) (DLMF 10.34.1)."""
+    return (-1) ** int(nu) * mpmath.besseli(nu, -x)
+
+
+IV_NEGATIVE = Spec(
+    name="iv_negative",
+    description="Modified Bessel function of the first kind I_n(x), integer order, negative x",
+    inputs=("nu", "x"),
+    tolerance=2e-13,
+    tolerance_reason=(
+        "As for iv_large: I_n(-x) = (-1)^n I_n(x) (DLMF 10.34.1), and the condition number "
+        "|x I'/I| is at most 712 on this grid (n = 51, x = -710), so up to 7.9e-14 is "
+        "unavoidable for a method that rounds the exponent; 2e-13 allows 2x that"
+    ),
+    grid_description=(
+        "nu in {0, 1, 2, 3, 5, 10, 51} x -x in {1e-5, 0.1, 1, 2, 5, 10, 14, 15, 16, 20, 50, "
+        "100, 200, 500, 700, 710}; no point overflows"
+    ),
+    grid=_iv_negative_grid,
+    mpmath_fn=_mp_iv_negative,
+    scipy_name="scipy.special.iv",
+    scipy_fn=sc.iv,
+)
+
+# --- kv_large ---------------------------------------------------------------
+
+# Where e^-x underflows (from about x = 708) and K_nu(x) of a large order does not.
+_KV_LARGE_NU = (0.0, 1.0, 2.0, 5.0, 10.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0)
+_KV_LARGE_X = (50.0, 200.0, 500.0, 700.0, 710.0, 720.0, 745.0, 750.0, 800.0, 1000.0, 2000.0)
+
+
+def _kv_large_grid() -> list[tuple[float, float]]:
+    return sorted(itertools.product(_KV_LARGE_NU, _KV_LARGE_X))
+
+
+def _mp_kv_upward(nu: mpmath.mpf, x: mpmath.mpf) -> mpmath.mpf:
+    """K_nu(x) for a whole number nu, by the recurrence DLMF 10.29.1 from K_0 and K_1.
+
+    All its terms are positive for K, so it loses no digits upwards. mpmath.besselk forms K
+    as a difference of two values of I, which for orders and arguments of this size cancels
+    more digits than it allows for: at 30 digits it gives a negative K_546.18(521.41).
+    """
+    previous, value = mpmath.besselk(1, x), mpmath.besselk(0, x)  # K_-1 = K_1
+    for n in range(int(nu)):
+        previous, value = value, previous + 2 * n / x * value
+    return value
+
+
+KV_LARGE = Spec(
+    name="kv_large",
+    description="Modified Bessel function of the second kind K_nu(x), integer order, x from 50 to 2000",
+    inputs=("nu", "x"),
+    tolerance=5e-13,
+    tolerance_reason=(
+        "As for iv_large: K changes like e^(-nu eta) (uniform expansion, DLMF 10.41.4), and "
+        "rounding that exponent to a double costs the condition number |x K'/K| times 2^-53. "
+        "On this grid it is at most 2237 at a normal, finite point (nu = 2000, x = 1000), so "
+        "up to 2.5e-13 is unavoidable for a method that rounds the exponent; 5e-13 allows 2x "
+        "that. Results below 2.2e-308 are judged relative to that number (conventions). SciPy's "
+        "kv is within 2.3e-13 where it gives a number; it returns 0 for values below about "
+        "1e-305, e.g. K_0(700) = 4.7e-306"
+    ),
+    grid_description=(
+        "nu in {0, 1, 2, 5, 10, 50, 100, 200, 500, 1000, 2000} x x in {50, 200, 500, 700, 710, "
+        "720, 745, 750, 800, 1000, 2000}. K is below 2.2e-308 from about x = 706 for small "
+        "orders, while e.g. K_1000(1000) is 1.3e-233; it overflows for the largest orders at "
+        "small x"
+    ),
+    grid=_kv_large_grid,
+    mpmath_fn=_mp_kv_upward,
+    scipy_name="scipy.special.kv",
+    scipy_fn=sc.kv,
+)
+
+# --- ldexp, frexp (a double split into its mantissa and its power of two) ----------
+
+_LDEXP_X = (
+    1.0,
+    1.5,
+    -3.0,
+    0.1,
+    1e300,
+    1.7976931348623157e308,
+    1e-300,
+    2.2250738585072014e-308,
+    1e-310,
+    5e-324,
+    0.0,
+)
+_LDEXP_E = (-2200, -2098, -1100, -1075, -1074, -1073, -1022, -1000, -512, -52, -1, 0, 1, 52, 512, 1000, 1023, 1024, 1074, 2097, 2200)  # fmt: skip
+
+
+def _ldexp_grid() -> list[tuple[float, float]]:
+    return [(x, float(e)) for x in _LDEXP_X for e in _LDEXP_E]
+
+
+LDEXP = Spec(
+    name="ldexp",
+    description="A double times a power of two, x 2^e, rounded to the nearest double",
+    inputs=("x", "e"),
+    tolerance=0.0,
+    tolerance_reason=(
+        "The result is exact unless it is subnormal, and then one rounding gives the nearest "
+        "double. C's ldexp does the same"
+    ),
+    grid_description=(
+        "x in {1, 1.5, -3, 0.1, 1e300, the largest double, 1e-300, the smallest normal double, "
+        "1e-310, 5e-324, 0} x e in {-2200, -2098, -1100, -1075, -1074, -1073, -1022, -1000, -512, "
+        "-52, -1, 0, 1, 52, 512, 1000, 1023, 1024, 1074, 2097, 2200}"
+    ),
+    grid=_ldexp_grid,
+    mpmath_fn=lambda x, e: mpmath.ldexp(x, int(e)),
+    scipy_name="numpy.ldexp",
+    scipy_fn=lambda x, e: np.ldexp(x, int(e)),
+)
+
+
+def _mp_frexp(x: mpmath.mpf) -> tuple[mpmath.mpf, mpmath.mpf]:
+    mantissa, exponent = mpmath.frexp(x)
+    return mantissa, mpmath.mpf(exponent)
+
+
+FREXP = Spec(
+    name="frexp",
+    description="A double split into a mantissa of size 1/2 to 1 and a power of two",
+    inputs=("x",),
+    outputs=("mantissa", "exponent"),
+    tolerance=0.0,
+    tolerance_reason="Both parts are exact for every double",
+    grid_description=(
+        "+- each of 0.1, 1/2, 1, 3, 1e300, the largest double, 1e-300, the smallest normal "
+        "double, the largest subnormal number, 1e-310 and 5e-324, and 0"
+    ),
+    grid=lambda: (
+        [
+            (sign * x,)
+            for x in (0.1, 0.5, 1.0, 3.0, 1e300, 1.7976931348623157e308, 1e-300)
+            + (2.2250738585072014e-308, 2.225073858507201e-308, 1e-310, 5e-324)
+            for sign in (1.0, -1.0)
+        ]
+        + [(0.0,)]
+    ),
+    mpmath_fn=_mp_frexp,
+    scipy_name="numpy.frexp",
+    scipy_fn=lambda x: tuple(float(v) for v in np.frexp(x)),
+)
+
 # --- j0, j1 (Bessel J of order 0 and 1) -----------------------------------------
 
 # The single-order functions SciPy has besides jv (libm's j0 and j1 match them).
@@ -28941,8 +29100,8 @@ NBINOM_ZERO = Spec(
 
 
 ALL: tuple[Spec, ...] = (
-    ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, FADDEEVA_LOWER, LAMBERTW0, LAMBERTWM1, LAMBERTW, LAMBERTW_NEAR, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV,
-    YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT,
+    ERFCX, ERFC, ERF, ERFINV, DAWSON, FADDEEVA, FADDEEVA_HUGE, FADDEEVA_LOWER, LAMBERTW0, LAMBERTWM1, LAMBERTW, LAMBERTW_NEAR, GAMMA, BETA, GAMMAINC, BETAINC, BETAINC_LARGE, BETAINC_SWITCH, KV, KV_LARGE,
+    YV, YV_LARGE, JV, JV_LARGE, IV, IV_LARGE, IV_NONINT, IV_NEGATIVE, LDEXP, FREXP,
     J0, J1, J0_LARGE, J1_LARGE, K0, FRESNEL_S, FRESNEL_C, FRESNEL_S_LARGE, FRESNEL_C_LARGE,
     BETALN, BINOM, LOG_BINOM, MULTINOMIAL_COEFFICIENT, EXPIT, LOGIT, INV_BOXCOX,
     LOGSUMEXP, LOGSUMEXP_NEAR_ZERO, COMB, FACTORIAL, XLOGY, ENTR, ELLIPK, HYP2F1, SPH_HARM_Y, JNYN_ZEROS,

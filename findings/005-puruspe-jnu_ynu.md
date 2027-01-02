@@ -148,6 +148,14 @@ fn main() {
 The last two rows are off the grid (random check); their mpmath values were
 computed at 50 digits with the same function as the dataset.
 
+## Fix
+
+Part 133 (2027-01-02), in [the second puruspe patch](../fixes/puruspe/0002-Fix-the-Bessel-functions-erf-dawson-beta-and-Lambert.patch), held, not submitted (rule 8), copied in `crates/puruspe-fix`. From x = 25 on, `besseljy` takes Hankel's expansions (DLMF 10.17.3 and 10.17.4), at the order itself if nu^2 <= x, and otherwise at two orders below 2 with the recurrence DLMF 10.6.1 up to nu <= x, which loses no digits there. Below x = 2, J comes from its power series (DLMF 10.2.2). The recurrences for larger orders divide by 2^512 when a value passes that, and where J is below every double the results are 0 and -infinity. `jv`, `jv_large`, `yv` and `yv_large` pass at every point for both results (J: 25 and 30 failed; Y: 29 of `yv_large`), worst 5.3e-14 ([reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)).
+
+Off the grid (scratch scans, not committed; Python `random.Random(13301)` and `random.Random(13302)`, mpmath at 40 digits): 1,500 points with orders to 300 and as many with orders to 1e4 and x to 1e12, all four results: none is wrong by more than the rounding of the input costs.
+
+What changes for users: no panic for orders up to 1e7. From x = 25 on the function is faster, 0.14 instead of 5.2 microseconds for x up to 1,000, and below it about 20% slower. Still wrong: an order above 1e7 with x more than 9,800 above it panics as before, and a derivative that is a subnormal number can be off in the tenth digit.
+
 ## Notes
 
 The true values come from `mpmath.bessely`, tested in

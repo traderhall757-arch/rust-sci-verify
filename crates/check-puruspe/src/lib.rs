@@ -10,6 +10,12 @@ mod coefficients;
 #[cfg(test)]
 mod expected;
 #[cfg(test)]
+mod fix;
+#[cfg(test)]
+mod fix_coefficients;
+#[cfg(test)]
+mod fix_limits;
+#[cfg(test)]
 mod inverses;
 #[cfg(test)]
 mod verify;
