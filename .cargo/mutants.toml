@@ -230,13 +230,13 @@ exclude_re = [
   # (finding 002): every result unchanged.
   # reason: equivalent, the loop stops later with the same result.
   'crates/puruspe-fix/src/lib\.rs:\d+:20: replace < with (==|<=) in gammq_small_a$',
-  # gammq's `if a < 0.5` (line 879, column 14) picks gammq_small_a for small
+  # gammq's `if a < 0.5` (line 928, column 14) picks gammq_small_a for small
   # a; with `<=` it also takes a = 0.5 exactly, where it is as accurate as
   # the series path (tried by hand: no change in any verdict or bound).
-  # Matched by line because the `x < a` at column 14 of line 873 is caught;
+  # Matched by line because the `x < a` at column 14 of line 922 is caught;
   # the line moves only if the patch changes, which check_fixes.py tracks.
   # reason: chooses between two methods that give the same verdicts.
-  'crates/puruspe-fix/src/lib\.rs:879:14: replace < with <= in gammq$',
+  'crates/puruspe-fix/src/lib\.rs:928:14: replace < with <= in gammq$',
   # erfccheb sums COF[1..NCOEF - 1] and so skips the last coefficient,
   # COF[27] (upstream's choice); `NCOEF / 1` (column 24) adds it, which
   # changes no result on the erfc grid beyond its bound.
