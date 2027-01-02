@@ -233,3 +233,71 @@ pub(crate) fn correlation(x: &[f64], y: &[f64]) -> Option<(f64, f64)> {
     let r = xy.hi / (xx.hi * yy.hi).sqrt();
     Some((r.clamp(-1.0, 1.0), xy.hi / (xx.hi * rest).sqrt()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn twofold_arithmetic_keeps_the_rest() {
+        let a = Twofold::sum(1e16, 1.5);
+        assert_eq!((a.hi, a.lo), (1e16 + 2.0, -0.5));
+        // (2^27 + 1)^2 = 2^54 + 2^28 + 1
+        let v = 134_217_729.0;
+        let square = Twofold::product(v, v);
+        assert_eq!((square.hi, square.lo), (18_014_398_777_917_440.0, 1.0));
+        let root = square / v.into();
+        assert_eq!((root.hi, root.lo), (v, 0.0));
+        let third = Twofold::from(1.0) / 3.0.into();
+        let rest = third * 3.0.into() - 1.0.into();
+        assert!(rest.hi.abs() < 1e-31);
+        assert_eq!(Twofold::sum(f64::MAX, f64::MAX).hi, f64::INFINITY);
+    }
+
+    #[test]
+    fn samples_keep_their_digits_at_every_size_and_offset() {
+        // Mean 2.5 and variance 5/3.
+        let values = [1.0, 2.0, 4.0, 3.0];
+        for (size, offset) in [
+            (1.0, 0.0),
+            (1.0, 1e15),
+            (f64::MIN_POSITIVE * 2f64.powi(-38), 0.0),
+            (2f64.powi(1020), 0.0),
+        ] {
+            let data = values.map(|v| v * size + offset);
+            let factor = headroom(&[&data]);
+            let sample = center(&[exact(&data, factor)]).remove(0);
+            let unit = sample.unit / factor / size;
+            assert_eq!(sample.variance() * unit * unit, 5.0 / 3.0);
+            assert_eq!(sample.mean() / factor, 2.5 * size + offset);
+            let distance = sample.mean_minus((size + offset) * factor).hi;
+            assert_eq!(distance * unit, 1.5);
+        }
+    }
+
+    #[test]
+    fn a_constant_sample_has_no_variance() {
+        let sample = center(&[exact(&[0.1; 7], 1.0)]).remove(0);
+        assert_eq!((sample.variance(), sample.mean()), (0.0, 0.1));
+        assert!(correlation(&[0.1; 3], &[1.0, 2.0, 4.0]).is_none());
+        assert!(correlation(&[1.0, 2.0, 4.0], &[0.1; 3]).is_none());
+    }
+
+    #[test]
+    fn correlation_next_to_a_line() {
+        let x = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let line = x.map(|v| 7.0 - 0.1 * v);
+        assert_eq!(correlation(&x, &x), Some((1.0, f64::INFINITY)));
+        assert_eq!(
+            correlation(&x, &x.map(|v| -v)),
+            Some((-1.0, f64::NEG_INFINITY))
+        );
+        // 0.1 v is rounded, so these points are not quite on a line.
+        let ratio = correlation(&x, &line).unwrap().1;
+        assert!(ratio < -1e14 && ratio.is_finite());
+        // mpmath: t = 9298876968.630447 with y[4] = 5 + 2^-30
+        let near = [1.0, 2.0, 3.0, 4.0, 5.0 + 2f64.powi(-30)];
+        let t = correlation(&x, &near).unwrap().1 * 3f64.sqrt();
+        assert!((t / 9_298_876_968.630_447 - 1.0).abs() < 1e-14, "{t}");
+    }
+}

@@ -1,4 +1,4 @@
-From db28258802735b0b4034bd577c0ab2687d7e6e8f Mon Sep 17 00:00:00 2001
+From ecbb5159237fe23ecd34a79693e6cf2bfc55f77c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 2 Jan 2027 03:25:49 +0000
 Subject: [PATCH] Fix t-tests, correlations, chi-squared, rank tests and the
@@ -34,9 +34,9 @@ Two tests expected p = 1 from a two-sided Mann-Whitney test with every value tie
  src/classification/auc_null.rs      |   3 +-
  src/classification/curves.rs        |   2 +-
  src/correlation/kendall.rs          |  63 +--
- src/correlation/mod.rs              |  68 +++-
- src/correlation/pearson.rs          | 151 ++------
- src/correlation/spearman.rs         | 112 +-----
+ src/correlation/mod.rs              |  68 ++-
+ src/correlation/pearson.rs          | 151 ++-----
+ src/correlation/spearman.rs         | 112 +----
  src/distributional/normality.rs     |   3 +-
  src/drift/z.rs                      |   3 +-
  src/equivalence/correlation_tost.rs |   3 +-
@@ -48,19 +48,19 @@ Two tests expected p = 1 from a two-sided Mann-Whitney test with every value tie
  src/forecast/diebold_mariano.rs     |   3 +-
  src/nonparametric/hodges_lehmann.rs |   3 +-
  src/nonparametric/wilcoxon.rs       |  53 ++-
- src/parametric/ttest.rs             | 264 +++++++------
+ src/parametric/ttest.rs             | 264 ++++++------
  src/parametric/yuen.rs              |   3 +-
  src/posthoc/dunn.rs                 |   3 +-
- src/posthoc/tukey_dist.rs           | 579 ++++++++++++++++------------
+ src/posthoc/tukey_dist.rs           | 631 +++++++++++++++++-----------
  src/posthoc/tukey_hsd.rs            |   4 +-
  src/survival/kaplan_meier.rs        |   2 +-
  src/timeseries/dwtest.rs            |   3 +-
- src/utils/centered.rs               | 303 +++++++++++++++
- src/utils/dist.rs                   | 202 +++++++++-
+ src/utils/centered.rs               | 303 +++++++++++++
+ src/utils/dist.rs                   | 207 ++++++++-
  src/utils/mod.rs                    |   2 +
- src/utils/students_t.rs             | 273 +++++++++++++
+ src/utils/students_t.rs             | 276 ++++++++++++
  tests/issue_regressions.rs          |   7 +-
- 34 files changed, 1551 insertions(+), 701 deletions(-)
+ 34 files changed, 1611 insertions(+), 701 deletions(-)
  create mode 100644 src/utils/centered.rs
  create mode 100644 src/utils/students_t.rs
 
@@ -1445,10 +1445,10 @@ index c392174..596f2dc 100644
  /// Dunn's test for all pairwise differences in mean ranks, with tie
  /// correction and p-value adjustment, matching `FSA::dunnTest(values ~
 diff --git a/src/posthoc/tukey_dist.rs b/src/posthoc/tukey_dist.rs
-index 813a50d..d04c045 100644
+index 813a50d..c3de0b3 100644
 --- a/src/posthoc/tukey_dist.rs
 +++ b/src/posthoc/tukey_dist.rs
-@@ -1,318 +1,383 @@
+@@ -1,318 +1,435 @@
 -//! Studentized range distribution: ports of R's `ptukey.c` and `qtukey.c`
 -//! (Copenhaver & Holland 1988, AS 190), which R's `TukeyHSD` uses.
 +//! Studentized range distribution: the distribution function and the quantiles that R calls
@@ -1483,19 +1483,11 @@ index 813a50d..d04c045 100644
 +fn normal_density(z: f64) -> f64 {
 +    0.5 * FRAC_1_SQRT_2 * FRAC_2_SQRT_PI * (-0.5 * z * z).exp()
 +}
- 
--/// Standard normal CDF, Φ(x) = erfc(-x/√2)/2.
--fn pnorm(x: f64) -> f64 {
--    0.5 * statrs::function::erf::erfc(-x / SQRT_2)
++
 +/// `P(z - w < Z < z)` for a standard normal `Z`.
 +fn normal_between(z: f64, w: f64) -> f64 {
 +    if w >= 1.0 {
-+        // The tails on the side where both are small differ by a factor of 2 or more.
-+        return if z < 0.5 * w {
-+            normal_tail(-z) - normal_tail(w - z)
-+        } else {
-+            normal_tail(z - w) - normal_tail(z)
-+        };
++        return normal_tail(z - w) - normal_tail(z);
 +    }
 +    let half = 0.5 * w;
 +    let m = z - half;
@@ -1503,6 +1495,17 @@ index 813a50d..d04c045 100644
 +        weight * (normal_density(m - half * node) + normal_density(m + half * node))
 +    });
 +    half * pairs.sum::<f64>()
++}
+ 
+-/// Standard normal CDF, Φ(x) = erfc(-x/√2)/2.
+-fn pnorm(x: f64) -> f64 {
+-    0.5 * statrs::function::erf::erfc(-x / SQRT_2)
++/// The step of the trapezoidal rule over the largest of `k` standard normal values, and the number of
++/// steps on each side of the middle, beyond which nothing matters. The rule has an error of about
++/// `exp(-2 pi^2 / (k h^2))` for the two integrals below, which is less than 1e-17 for this step `h`.
++fn range_steps(k: f64) -> (f64, i32) {
++    let step = 0.7 / k.sqrt();
++    (step, (9.0 / step) as i32)
  }
  
 -/// Probability integral of Hartley's form of the range (R's `wprob`).
@@ -1532,14 +1535,6 @@ index 813a50d..d04c045 100644
 -        0.233_492_536_538_354_808_760_849_898_925,
 -        0.249_147_045_813_402_785_000_562_436_043,
 -    ];
-+/// The step of the trapezoidal rule over the largest of `k` standard normal values, and the number of
-+/// steps on each side of the middle, beyond which nothing matters. The rule has an error of about
-+/// `exp(-2 pi^2 / (k h^2))` for the two integrals below, which is less than 1e-17 for this step `h`.
-+fn range_steps(k: f64) -> (f64, i32) {
-+    let step = 0.7 / k.sqrt();
-+    (step, (9.0 / step) as i32)
-+}
-+
 +/// `P(W <= w)` for the range `W` of `k` standard normal values: their largest is `z`, with the density
 +/// `k phi(z)`, and the others lie between `z - w` and `z`.
 +fn range_below(w: f64, k: f64) -> f64 {
@@ -1689,8 +1684,7 @@ index 813a50d..d04c045 100644
 +                }
 +                sum += t;
 +                // On the way up from the start the first terms can be too small for a double.
-+                let over = sum > 0.0 || direction < 0.0 || self.weight(u) == 0.0;
-+                if over && t <= 1e-18 * sum {
++                if t <= 1e-18 * sum && (sum > 0.0 || self.weight(u) == 0.0) {
 +                    break;
 +                }
 +            }
@@ -1751,7 +1745,7 @@ index 813a50d..d04c045 100644
 +        // The peak of the density times exp(-(q s)^2 / 4).
 +        let start = -0.5 * (0.5 * q * q / self.df).ln_1p();
 +        // All ranges are longer than q s, and df s^2 is negligible.
-+        let simple = (1e-17 / (1.0 + q + self.df.sqrt())).ln();
++        let simple = (1e-17 / q.max(self.df.sqrt()).max(1.0)).ln();
 +        let sum = self.sum_outwards(start, simple, |u| {
 +            // For a short range the sum can be 1 and a rounding error.
 +            let above = range_above(q * u.exp(), self.k).min(1.0);
@@ -1807,7 +1801,7 @@ index 813a50d..d04c045 100644
 +        let value = |x: f64| (tail(self, x.exp()).max(f64::from_bits(1)) / p).ln();
 +        let mut x = start;
 +        while tail(self, x.exp()) == 0.0 {
-+            x += 0.1 * slope.signum();
++            x += 0.1_f64.copysign(slope);
 +        }
 +        let mut f = value(x);
 +        let mut step = -f / slope;
@@ -1830,33 +1824,41 @@ index 813a50d..d04c045 100644
 +        x.exp()
 +    }
 +
++    /// For [`Self::root`]: a start, `ln q`, where `P(Q <= q)` is at most `p`, and a slope.
++    fn lower_start(&self, p: f64) -> (f64, f64) {
++        // The density of each value is at most 1 / sqrt(2 pi), so with m = (k - 1) ranges
++        // P(Q <= q) <= k^ranges (q / sqrt(2 pi))^m E(S^m), E(S^m) <= (1 + m / df)^(m / 2).
++        let m = (self.k - 1.0) * self.ranges;
++        let start = (p.ln() - self.ranges * self.k.ln()) / m + 0.5 * (2.0 * PI).ln()
++            - 0.5 * (m / self.df).ln_1p();
++        (start, m)
++    }
++
++    /// For [`Self::root`]: a start, `ln q`, where `P(Q > q)` is at most `p`, and a slope.
++    fn upper_start(&self, p: f64) -> (f64, f64) {
++        // One of the ranges k (k - 1) / 2 differences is beyond q: P(Q > q) is at most
++        // ranges k (k - 1) P(T > q / sqrt(2)). The middle is only needed if it is below 1/2.
++        let bound = p / (self.ranges * self.k * (self.k - 1.0));
++        let w = students_t::quantile_above(bound, 1.0, self.df).min(f64::MAX);
++        let start = (w.ln() + 0.5 * (2.0 * self.df).ln()).min(f64::MAX.ln());
++        (start, -students_t::log_slope(w, self.df))
++    }
++
 +    /// The `q` with `P(Q <= q) = lower` and `P(Q > q) = upper`, both above 0.
 +    fn quantile(&self, lower: f64, upper: f64) -> f64 {
-+        let (k, df, ranges) = (self.k, self.df, self.ranges);
 +        // A tail of less has few digits, or none at the start.
-+        let least = |p: f64| p.max(1e-300);
++        let least = 1e-300;
 +        if lower < 0.5 {
-+            // The density of each value is at most 1 / sqrt(2 pi), so with m = (k - 1) ranges
-+            // P(Q <= q) <= k^ranges (q / sqrt(2 pi))^m E(S^m), E(S^m) <= (1 + m / df)^(m / 2).
-+            let m = (k - 1.0) * ranges;
-+            let start = (least(lower).ln() - ranges * k.ln()) / m + 0.5 * (2.0 * PI).ln()
-+                - 0.5 * (m / df).ln_1p();
-+            self.root(Self::lower, lower, start, m)
-+        } else {
-+            // One of the ranges k (k - 1) / 2 differences is beyond q: P(Q > q) is at most
-+            // ranges k (k - 1) P(T > q / sqrt(2)).
-+            let bound = least(upper) / (ranges * k * (k - 1.0));
-+            let w = students_t::quantile_above(bound, 1.0 - 2.0 * bound, df);
-+            if w > 1e200 && self.upper(f64::MAX) >= upper {
-+                // The quantile is above every double.
-+                return f64::INFINITY;
-+            }
-+            let w = w.min(f64::MAX);
-+            let slope = -students_t::log_slope(w, df);
-+            let start = (w.ln() + 0.5 * (2.0 * df).ln()).min(f64::MAX.ln());
-+            self.root(Self::upper, upper, start, slope)
++            let (start, slope) = self.lower_start(lower.max(least));
++            return self.root(Self::lower, lower, start, slope);
++        }
++        if self.upper(f64::MAX) >= upper {
++            // The quantile is above every double.
++            return f64::INFINITY;
          }
 -        ans += otsum;
++        let (start, slope) = self.upper_start(upper.max(least));
++        self.root(Self::upper, upper, start, slope)
      }
 -    ans.min(1.0)
  }
@@ -1886,11 +1888,11 @@ index 813a50d..d04c045 100644
 -    let tail = |p: f64| if lower_tail { p } else { 0.5 - p + 0.5 };
      if q <= 0.0 {
 -        return tail(0.0);
--    }
--    if df < 2.0 || nranges < 1.0 || nmeans < 2.0 {
--        return f64::NAN;
 +        return if lower_tail { 0.0 } else { 1.0 };
      }
+-    if df < 2.0 || nranges < 1.0 || nmeans < 2.0 {
+-        return f64::NAN;
+-    }
 -    if !q.is_finite() {
 -        return tail(1.0);
 +    if q == f64::INFINITY {
@@ -2008,6 +2010,7 @@ index 813a50d..d04c045 100644
  #[cfg(test)]
  mod tests {
      use super::*;
++    use statrs::function::gamma::ln_gamma;
 +    use std::f64::consts::SQRT_2;
 +
 +    fn assert_close(got: f64, want: f64, limit: f64) {
@@ -2051,7 +2054,13 @@ index 813a50d..d04c045 100644
 +    /// The range of two values is the absolute difference, so Q / sqrt(2) is |T|.
 +    #[test]
 +    fn two_means_are_a_t_test() {
-+        for (q, df) in [(3.0, 0.5), (30.0, 25.0), (3.0, 1e6), (0.1, 7.0)] {
++        for (q, df) in [
++            (3.0, 1e-3),
++            (3.0, 0.5),
++            (30.0, 25.0),
++            (3.0, 1e6),
++            (0.1, 7.0),
++        ] {
 +            let want = 2.0 * students_t::tail(q / SQRT_2, df);
 +            assert_close(ptukey(q, 2.0, df, 1.0, false), want, 1e-12);
 +        }
@@ -2087,6 +2096,49 @@ index 813a50d..d04c045 100644
 +            assert_close(qtukey(p, 2.0, 1.0, 1.0, false), want, 1e-12);
 +        }
 +        assert_eq!(qtukey(5e-309, 2.0, 1.0, 1.0, false), f64::INFINITY);
++    }
++    /// For a small q, P(Q <= q) is (sqrt(k) (q / sqrt(2 pi))^(k - 1))^ranges E(S^m), m = (k - 1) ranges, so the
++    /// start is a known factor below the quantile.
++    #[test]
++    fn start_of_a_low_quantile() {
++        for (k, ranges) in [(2.0, 1.0), (5.0, 1.0), (4.0, 3.0)] {
++            for df in [2.0, 20.0, 1e6] {
++                let d = StudentizedRange::new(k, df, ranges);
++                let m = (k - 1.0) * ranges;
++                // E(S^m) = (2 / df)^(m / 2) Gamma((df + m) / 2) / Gamma(df / 2)
++                let moment =
++                    0.5 * m * (2.0 / df).ln() + ln_gamma(0.5 * (df + m)) - ln_gamma(0.5 * df);
++                let want = (0.5 * ranges * k.ln() - moment) / m + 0.5 * (m / df).ln_1p();
++                let (start, slope) = d.lower_start(1e-120);
++                let got = d.quantile(1e-120, 1.0).ln() - start;
++                assert!(
++                    (got - want).abs() < 1e-9,
++                    "{k} {ranges} {df}: {got} vs {want}"
++                );
++                assert_eq!(slope, m);
++            }
++        }
++    }
++
++    /// For one range of two values the start of a high quantile is the quantile, and for more it is above.
++    #[test]
++    fn start_of_a_high_quantile() {
++        for df in [0.5, 20.0, 1e6] {
++            for p in [1e-100, 1e-10, 1e-3, 0.4] {
++                let d = StudentizedRange::new(2.0, df, 1.0);
++                let start = d.upper_start(p).0;
++                assert!((start - d.quantile(1.0 - p, p).ln()).abs() < 1e-11);
++                if p < 1e-3 {
++                    continue;
++                }
++                let d = StudentizedRange::new(5.0, df, 3.0);
++                let (start, slope) = d.upper_start(p);
++                let (root, tail) = (d.quantile(1.0 - p, p).ln(), d.upper(start.exp()));
++                assert!(start > root && tail < p);
++                // As steep as from there to the root.
++                assert!((p / tail).ln() / (root - start) >= slope * (1.0 + 1e-9));
++            }
++        }
      }
  }
 diff --git a/src/posthoc/tukey_hsd.rs b/src/posthoc/tukey_hsd.rs
@@ -2442,7 +2494,7 @@ index 0000000..5b50a8b
 +    }
 +}
 diff --git a/src/utils/dist.rs b/src/utils/dist.rs
-index c3ca6d1..5808f05 100644
+index c3ca6d1..8d33ace 100644
 --- a/src/utils/dist.rs
 +++ b/src/utils/dist.rs
 @@ -1,11 +1,161 @@
@@ -2621,7 +2673,7 @@ index c3ca6d1..5808f05 100644
      match ChiSquared::new(df) {
          Ok(d) if !x.is_nan() => d.sf(x),
          _ => f64::NAN,
-@@ -94,4 +248,46 @@ mod tests {
+@@ -94,4 +248,51 @@ mod tests {
          assert_eq!(t_sf(f64::INFINITY, 5.0), 0.0);
          assert!((t_sf(0.0, 5.0) - 0.5).abs() < 1e-12);
      }
@@ -2649,6 +2701,10 @@ index c3ca6d1..5808f05 100644
 +        let normal = Normal::new(2.0, 3.0).unwrap();
 +        assert_eq!(normal.sf(5.0), normal_tail(1.0));
 +        assert_eq!(normal.cdf(-1.0), normal_tail(1.0));
++        assert_eq!(
++            (normal.min(), normal.max()),
++            (f64::NEG_INFINITY, f64::INFINITY)
++        );
 +    }
 +
 +    #[test]
@@ -2657,6 +2713,7 @@ index c3ca6d1..5808f05 100644
 +        assert_eq!(t.sf(5.0), t_sf(1.0, 4.0));
 +        assert_eq!(t.cdf(-1.0), t_sf(1.0, 4.0));
 +        assert_eq!(t.inverse_cdf(0.9), 2.0 + 3.0 * t_inv(0.9, 4.0));
++        assert_eq!((t.min(), t.max()), (f64::NEG_INFINITY, f64::INFINITY));
 +    }
 +
 +    #[test]
@@ -2683,10 +2740,10 @@ index 50f2a29..f510c34 100644
 +pub(crate) mod students_t;
 diff --git a/src/utils/students_t.rs b/src/utils/students_t.rs
 new file mode 100644
-index 0000000..890bbd4
+index 0000000..c0490bf
 --- /dev/null
 +++ b/src/utils/students_t.rs
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,276 @@
 +//! The tails and the quantiles of Student's t distribution.
 +
 +use crate::utils::dist::normal_tail;
@@ -2897,6 +2954,7 @@ index 0000000..890bbd4
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
++    use std::f64::consts::PI;
 +
 +    fn assert_close(got: f64, want: f64, limit: f64) {
 +        assert!((got / want - 1.0).abs() < limit, "{got} vs {want}");
@@ -2953,6 +3011,8 @@ index 0000000..890bbd4
 +            assert_close(quantile(p, df), want, 1e-12);
 +        }
 +        assert_eq!(quantile(1e-30, 0.05), f64::NEG_INFINITY);
++        // P(|T| < w) = 2 w / pi for one degree of freedom and a small w.
++        assert_close(quantile_above(0.5, 1e-20, 1.0), 0.5e-20 * PI, 1e-14);
 +        assert_eq!(quantile(0.5, 4.0), 0.0);
 +        assert_eq!(quantile(0.0, 4.0), f64::NEG_INFINITY);
 +        assert_eq!(quantile(1.0, 4.0), f64::INFINITY);

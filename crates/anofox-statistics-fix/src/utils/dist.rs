@@ -177,3 +177,60 @@ pub(crate) fn chisq_sf(x: f64, df: f64) -> f64 {
         _ => f64::NAN,
     }
 }
+
+/// The patch's own tests of what is copied here.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// References from mpmath with 40 digits.
+    #[test]
+    fn normal_tails_match_mpmath() {
+        for (z, want) in [
+            (0.0, 0.5),
+            (0.25, 0.401_293_674_317_076_3),
+            (1.0, 0.158_655_253_931_457_05),
+            (-1.0, 0.841_344_746_068_542_9),
+            (3.0, 1.349_898_031_630_094_6e-3),
+            (8.5, 9.479_534_822_203_318e-18),
+            (9.0, 1.128_588_405_953_840_5e-19),
+            (20.0, 2.753_624_118_606_233_7e-89),
+            (37.5, 4.605_353_009_581_955e-308),
+        ] {
+            let got = normal_tail(z);
+            assert!((got / want - 1.0).abs() < 1e-14, "{z}: {got} vs {want}");
+        }
+        assert_eq!(normal_tail(f64::INFINITY), 0.0);
+        assert_eq!(normal_tail(f64::NEG_INFINITY), 1.0);
+        assert!(normal_tail(f64::NAN).is_nan());
+        let normal = Normal::new(2.0, 3.0).unwrap();
+        assert_eq!(normal.sf(5.0), normal_tail(1.0));
+        assert_eq!(normal.cdf(-1.0), normal_tail(1.0));
+        assert_eq!(
+            (normal.min(), normal.max()),
+            (f64::NEG_INFINITY, f64::INFINITY)
+        );
+    }
+
+    #[test]
+    fn students_t_with_location_and_scale() {
+        let t = StudentsT::new(2.0, 3.0, 4.0).unwrap();
+        assert_eq!(t.sf(5.0), students_t::tail(1.0, 4.0));
+        assert_eq!(t.cdf(-1.0), students_t::tail(1.0, 4.0));
+        assert_eq!(
+            t.inverse_cdf(0.9),
+            2.0 + 3.0 * students_t::quantile(0.9, 4.0)
+        );
+        assert_eq!((t.min(), t.max()), (f64::NEG_INFINITY, f64::INFINITY));
+    }
+
+    #[test]
+    fn chisq_tail_for_a_tiny_statistic() {
+        // erfc(sqrt(x / 2)) = 1 - sqrt(2 x / pi) + ...
+        let x = 1e-20;
+        let got = 1.0 - chisq_sf(x, 1.0);
+        assert!((got / 7.978_845_608e-11 - 1.0).abs() < 1e-5, "{got}");
+        assert!(chisq_sf(-1.0, 1.0).is_nan());
+        assert!(chisq_sf(f64::NAN, 2.0).is_nan());
+    }
+}

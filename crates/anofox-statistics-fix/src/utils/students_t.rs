@@ -204,3 +204,73 @@ pub(crate) fn quantile_above(upper: f64, middle: f64, df: f64) -> f64 {
     }
     w
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::PI;
+
+    fn assert_close(got: f64, want: f64, limit: f64) {
+        assert!((got / want - 1.0).abs() < limit, "{got} vs {want}");
+    }
+
+    /// References from mpmath with 40 digits.
+    #[test]
+    fn tails_match_mpmath() {
+        for (t, df, want) in [
+            (0.5, 1.0, 0.352_416_382_349_566_74),
+            (2.0, 0.5, 0.222_757_445_091_565_61),
+            (-2.0, 3.0, 0.930_337_015_720_578_4),
+            (3.0, 2.5, 0.036_288_047_774_515_92),
+            (1e10, 3.0, 1.102_657_790_843_584e-30),
+            (1.5, 31.0, 0.071_865_540_712_262_93),
+            (40.0, 31.0, 1.509_070_962_221_027_2e-28),
+            (2.0, 1e4, 0.022_763_630_330_717_72),
+            (12.0, 1e4, 2.989_889_803_905_662_5e-33),
+            (1e200, 1.0, 3.183_098_861_837_906_7e-201),
+            (1e-5, 7.0, 0.499_996_150_085_491_75),
+            (2.0, f64::INFINITY, 0.022_750_131_948_179_21),
+        ] {
+            assert_close(tail(t, df), want, 3e-14);
+        }
+        assert_eq!(tail(f64::INFINITY, 3.0), 0.0);
+        assert_eq!(tail(f64::NEG_INFINITY, 3.0), 1.0);
+        assert!(tail(f64::NAN, 3.0).is_nan());
+    }
+
+    /// References from mpmath with 40 digits.
+    #[test]
+    fn quantiles_match_mpmath() {
+        for (p, df, want) in [
+            (0.975, 10.0, 2.228_138_851_986_274_4),
+            (0.6, 10.0, 0.260_184_829_492_080_16),
+            (1e-20, 10.0, -256.434_699_318_526_2),
+            (0.3, 1.0, -0.726_542_528_005_360_9),
+            (0.001, 0.5, -102_849.115_630_175_55),
+            (0.975, 1e6, 1.959_966_356_814_106_6),
+            (0.75, 2.5, 0.785_013_682_992_301_1),
+            (0.51, 4.0, 0.026_670_618_302_639_03),
+            (0.7, 0.1, 27.170_126_296_735_713),
+            (0.6, 0.01, 246_458_794.805_542_23),
+        ] {
+            assert_close(quantile(p, df), want, 2e-14);
+        }
+        // Squares that no double holds.
+        for (p, df, want) in [
+            (1e-300, 1.0, -3.183_098_861_837_906_6e299),
+            (1e-200, 1.0, -3.183_098_861_837_907e199),
+            (1e-300, 2.5, -8.765_437_882_279_992e119),
+            (1e-15, 0.05, -1.087_604_467_600_152_9e293),
+        ] {
+            assert_close(quantile(p, df), want, 1e-12);
+        }
+        assert_eq!(quantile(1e-30, 0.05), f64::NEG_INFINITY);
+        // P(|T| < w) = 2 w / pi for one degree of freedom and a small w.
+        assert_close(quantile_above(0.5, 1e-20, 1.0), 0.5e-20 * PI, 1e-14);
+        assert_eq!(quantile(0.5, 4.0), 0.0);
+        assert_eq!(quantile(0.0, 4.0), f64::NEG_INFINITY);
+        assert_eq!(quantile(1.0, 4.0), f64::INFINITY);
+        assert!(quantile(1.1, 4.0).is_nan());
+        assert!(quantile(f64::NAN, 4.0).is_nan());
+    }
+}

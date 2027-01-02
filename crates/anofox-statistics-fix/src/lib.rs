@@ -17,7 +17,7 @@
 //! The module paths follow anofox-statistics's, and each file here with copied items has the path of the
 //! upstream file they come from. What the patch leaves as it is comes from the release: the `mod.rs` files hold
 //! short stand-ins that say so. The patch also gives the crate's other tests the new distributions, by their `use`
-//! lines only; the crate's own tests cover those.
+//! lines only; the crate's own tests cover those. The unit tests in `utils` and `posthoc` are the patch's.
 //!
 //! **Source and license.** The items listed in `Cargo.toml` under
 //! `[package.metadata.rsv.fix.items]` are copied verbatim from anofox-statistics 0.10.1 (the crates.io
@@ -40,6 +40,10 @@
 #![allow(clippy::float_cmp)]
 
 mod categorical;
+// The time limit of the checks, for the patch's unit tests.
+#[cfg(test)]
+#[path = "../../check-anofox-statistics/src/clock.rs"]
+mod clock;
 mod correlation;
 mod nonparametric;
 mod parametric {

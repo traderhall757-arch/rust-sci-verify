@@ -121,3 +121,14 @@ pub(crate) fn wilcoxon_estimate_ci(
     .expect("differences that were tested");
     given(r.estimate, r.conf_int)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ensure_no_nan;
+
+    #[test]
+    fn a_nan_is_an_error() {
+        assert!(ensure_no_nan("x", &[1.0, f64::INFINITY]).is_ok());
+        assert!(ensure_no_nan("x", &[1.0, f64::NAN]).is_err());
+    }
+}

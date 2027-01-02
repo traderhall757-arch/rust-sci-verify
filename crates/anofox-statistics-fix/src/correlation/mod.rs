@@ -30,7 +30,7 @@ pub(crate) fn count_pairs(x: &[f64], y: &[f64]) -> (usize, usize, usize, usize, 
             counts.3 += usize::from(same_y);
             counts.4 += usize::from(same_x && same_y);
             if !same_x && !same_y {
-                if (xi < xj) == (yi < yj) {
+                if xi.total_cmp(xj) == yi.total_cmp(yj) {
                     counts.0 += 1;
                 } else {
                     counts.1 += 1;
@@ -117,5 +117,17 @@ fn fisher_z_confidence_interval(ratio: f64, n: usize, conf_level: f64) -> Correl
         lower: limit(-z_crit * se_z),
         upper: limit(z_crit * se_z),
         conf_level,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::count_pairs;
+
+    #[test]
+    fn every_kind_of_pair_is_counted() {
+        // In turn: up, tied in x, tied in y, up and down; the last two points are equal.
+        let (x, y) = ([1.0, 2.0, 2.0, 0.0, 0.0], [1.0, 2.0, 3.0, 3.0, 3.0]);
+        assert_eq!(count_pairs(&x, &y), (2, 4, 2, 3, 1));
     }
 }

@@ -29,12 +29,7 @@ fn normal_density(z: f64) -> f64 {
 /// `P(z - w < Z < z)` for a standard normal `Z`.
 fn normal_between(z: f64, w: f64) -> f64 {
     if w >= 1.0 {
-        // The tails on the side where both are small differ by a factor of 2 or more.
-        return if z < 0.5 * w {
-            normal_tail(-z) - normal_tail(w - z)
-        } else {
-            normal_tail(z - w) - normal_tail(z)
-        };
+        return normal_tail(z - w) - normal_tail(z);
     }
     let half = 0.5 * w;
     let m = z - half;
@@ -151,8 +146,7 @@ impl StudentizedRange {
                 }
                 sum += t;
                 // On the way up from the start the first terms can be too small for a double.
-                let over = sum > 0.0 || direction < 0.0 || self.weight(u) == 0.0;
-                if over && t <= 1e-18 * sum {
+                if t <= 1e-18 * sum && (sum > 0.0 || self.weight(u) == 0.0) {
                     break;
                 }
             }
@@ -177,7 +171,7 @@ impl StudentizedRange {
         // The peak of the density times exp(-(q s)^2 / 4).
         let start = -0.5 * (0.5 * q * q / self.df).ln_1p();
         // All ranges are longer than q s, and df s^2 is negligible.
-        let simple = (1e-17 / (1.0 + q + self.df.sqrt())).ln();
+        let simple = (1e-17 / q.max(self.df.sqrt()).max(1.0)).ln();
         let sum = self.sum_outwards(start, simple, |u| {
             // For a short range the sum can be 1 and a rounding error.
             let above = range_above(q * u.exp(), self.k).min(1.0);
@@ -194,7 +188,7 @@ impl StudentizedRange {
         let value = |x: f64| (tail(self, x.exp()).max(f64::from_bits(1)) / p).ln();
         let mut x = start;
         while tail(self, x.exp()) == 0.0 {
-            x += 0.1 * slope.signum();
+            x += 0.1_f64.copysign(slope);
         }
         let mut f = value(x);
         let mut step = -f / slope;
@@ -215,32 +209,40 @@ impl StudentizedRange {
         x.exp()
     }
 
+    /// For [`Self::root`]: a start, `ln q`, where `P(Q <= q)` is at most `p`, and a slope.
+    fn lower_start(&self, p: f64) -> (f64, f64) {
+        // The density of each value is at most 1 / sqrt(2 pi), so with m = (k - 1) ranges
+        // P(Q <= q) <= k^ranges (q / sqrt(2 pi))^m E(S^m), E(S^m) <= (1 + m / df)^(m / 2).
+        let m = (self.k - 1.0) * self.ranges;
+        let start = (p.ln() - self.ranges * self.k.ln()) / m + 0.5 * (2.0 * PI).ln()
+            - 0.5 * (m / self.df).ln_1p();
+        (start, m)
+    }
+
+    /// For [`Self::root`]: a start, `ln q`, where `P(Q > q)` is at most `p`, and a slope.
+    fn upper_start(&self, p: f64) -> (f64, f64) {
+        // One of the ranges k (k - 1) / 2 differences is beyond q: P(Q > q) is at most
+        // ranges k (k - 1) P(T > q / sqrt(2)). The middle is only needed if it is below 1/2.
+        let bound = p / (self.ranges * self.k * (self.k - 1.0));
+        let w = students_t::quantile_above(bound, 1.0, self.df).min(f64::MAX);
+        let start = (w.ln() + 0.5 * (2.0 * self.df).ln()).min(f64::MAX.ln());
+        (start, -students_t::log_slope(w, self.df))
+    }
+
     /// The `q` with `P(Q <= q) = lower` and `P(Q > q) = upper`, both above 0.
     fn quantile(&self, lower: f64, upper: f64) -> f64 {
-        let (k, df, ranges) = (self.k, self.df, self.ranges);
         // A tail of less has few digits, or none at the start.
-        let least = |p: f64| p.max(1e-300);
+        let least = 1e-300;
         if lower < 0.5 {
-            // The density of each value is at most 1 / sqrt(2 pi), so with m = (k - 1) ranges
-            // P(Q <= q) <= k^ranges (q / sqrt(2 pi))^m E(S^m), E(S^m) <= (1 + m / df)^(m / 2).
-            let m = (k - 1.0) * ranges;
-            let start = (least(lower).ln() - ranges * k.ln()) / m + 0.5 * (2.0 * PI).ln()
-                - 0.5 * (m / df).ln_1p();
-            self.root(Self::lower, lower, start, m)
-        } else {
-            // One of the ranges k (k - 1) / 2 differences is beyond q: P(Q > q) is at most
-            // ranges k (k - 1) P(T > q / sqrt(2)).
-            let bound = least(upper) / (ranges * k * (k - 1.0));
-            let w = students_t::quantile_above(bound, 1.0 - 2.0 * bound, df);
-            if w > 1e200 && self.upper(f64::MAX) >= upper {
-                // The quantile is above every double.
-                return f64::INFINITY;
-            }
-            let w = w.min(f64::MAX);
-            let slope = -students_t::log_slope(w, df);
-            let start = (w.ln() + 0.5 * (2.0 * df).ln()).min(f64::MAX.ln());
-            self.root(Self::upper, upper, start, slope)
+            let (start, slope) = self.lower_start(lower.max(least));
+            return self.root(Self::lower, lower, start, slope);
         }
+        if self.upper(f64::MAX) >= upper {
+            // The quantile is above every double.
+            return f64::INFINITY;
+        }
+        let (start, slope) = self.upper_start(upper.max(least));
+        self.root(Self::upper, upper, start, slope)
     }
 }
 
@@ -296,4 +298,138 @@ pub fn qtukey(p: f64, nmeans: f64, df: f64, nranges: f64, lower_tail: bool) -> f
         return f64::INFINITY;
     }
     StudentizedRange::new(nmeans, df, nranges).quantile(lower, upper)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use statrs::function::gamma::ln_gamma;
+    use std::f64::consts::SQRT_2;
+
+    fn assert_close(got: f64, want: f64, limit: f64) {
+        assert!((got / want - 1.0).abs() < limit, "{got} vs {want}");
+    }
+
+    #[test]
+    fn boundaries() {
+        assert_eq!(ptukey(0.0, 3.0, 10.0, 1.0, true), 0.0);
+        assert_eq!(ptukey(-1.0, 3.0, 10.0, 1.0, false), 1.0);
+        assert_eq!(ptukey(f64::INFINITY, 3.0, 10.0, 1.0, true), 1.0);
+        assert_eq!(ptukey(f64::INFINITY, 3.0, 10.0, 1.0, false), 0.0);
+        assert!(ptukey(1.0, 1.0, 10.0, 1.0, true).is_nan());
+        assert!(ptukey(1.0, 3.0, 0.0, 1.0, true).is_nan());
+        assert!(ptukey(1.0, 3.0, 10.0, 0.5, true).is_nan());
+        assert!(ptukey(f64::NAN, 3.0, 10.0, 1.0, true).is_nan());
+        assert_eq!(qtukey(0.0, 3.0, 10.0, 1.0, true), 0.0);
+        assert_eq!(qtukey(1.0, 3.0, 10.0, 1.0, true), f64::INFINITY);
+        assert_eq!(qtukey(0.0, 3.0, 10.0, 1.0, false), f64::INFINITY);
+        assert!(qtukey(1.5, 3.0, 10.0, 1.0, true).is_nan());
+        assert!(qtukey(0.5, 3.0, -1.0, 1.0, true).is_nan());
+    }
+
+    /// The upper tail, by mpmath's double integral.
+    #[test]
+    fn upper_tail_matches_mpmath() {
+        for (q, k, df, want) in [
+            (0.5, 3.0, 1.0, 0.937_516_856_735_190_3),
+            (1e4, 3.0, 1.0, 1.350_474_461_856_31e-4),
+            (3.5, 3.0, 2.0, 0.229_471_520_693_982_9),
+            (3.5, 3.0, 10.0, 0.077_103_310_838_411_82),
+            (1e4, 3.0, 10.0, 2.169_093_713_201_257_4e-34),
+            (4.0, 10.0, 10.0, 0.242_639_305_735_425_44),
+        ] {
+            assert_close(ptukey(q, k, df, 1.0, false), want, 1e-12);
+            assert!((ptukey(q, k, df, 1.0, true) + want - 1.0).abs() < 1e-13);
+        }
+    }
+
+    /// The range of two values is the absolute difference, so Q / sqrt(2) is |T|.
+    #[test]
+    fn two_means_are_a_t_test() {
+        for (q, df) in [
+            (3.0, 1e-3),
+            (3.0, 0.5),
+            (30.0, 25.0),
+            (3.0, 1e6),
+            (0.1, 7.0),
+        ] {
+            let want = 2.0 * students_t::tail(q / SQRT_2, df);
+            assert_close(ptukey(q, 2.0, df, 1.0, false), want, 1e-12);
+        }
+    }
+
+    #[test]
+    fn ranges_of_known_scale_are_independent() {
+        let one = ptukey(3.0, 4.0, f64::INFINITY, 1.0, true);
+        let three = ptukey(3.0, 4.0, f64::INFINITY, 3.0, true);
+        assert_close(three, one.powi(3), 1e-12);
+    }
+
+    /// The quantiles of mpmath's double integral.
+    #[test]
+    fn quantiles_match_mpmath() {
+        for (p, k, df, want) in [
+            (1e-10, 3.0, 1.0, 1.904_625_613_871_856_6e-5),
+            (0.1, 3.0, 2.0, 0.635_117_253_947_623_4),
+            (0.95, 3.0, 2.0, 8.330_782_645_637_049),
+            (0.95, 3.0, 10.0, 3.876_776_750_013_181),
+            (0.999, 10.0, 10.0, 9.769_132_929_828_716),
+        ] {
+            assert_close(qtukey(p, k, df, 1.0, true), want, 1e-12);
+        }
+        // Where the integrand is too small for a double at s = 1.
+        let p = ptukey(0.9, 1000.0, 5.0, 1.0, true);
+        assert_close(p, 4.779_792_445_451e-34, 1e-12);
+        let q = qtukey(1e-200, 5.0, 20.0, 2.0, false);
+        assert_close(ptukey(q, 5.0, 20.0, 2.0, false), 1e-200, 1e-11);
+        // Next to the largest double, and beyond it: q = 2 sqrt(2) / (pi p).
+        for p in [1e-200, 1e-300, 1e-308, 5.1e-309] {
+            let want = 2.0 * SQRT_2 * FRAC_1_PI / p;
+            assert_close(qtukey(p, 2.0, 1.0, 1.0, false), want, 1e-12);
+        }
+        assert_eq!(qtukey(5e-309, 2.0, 1.0, 1.0, false), f64::INFINITY);
+    }
+    /// For a small q, P(Q <= q) is (sqrt(k) (q / sqrt(2 pi))^(k - 1))^ranges E(S^m), m = (k - 1) ranges, so the
+    /// start is a known factor below the quantile.
+    #[test]
+    fn start_of_a_low_quantile() {
+        for (k, ranges) in [(2.0, 1.0), (5.0, 1.0), (4.0, 3.0)] {
+            for df in [2.0, 20.0, 1e6] {
+                let d = StudentizedRange::new(k, df, ranges);
+                let m = (k - 1.0) * ranges;
+                // E(S^m) = (2 / df)^(m / 2) Gamma((df + m) / 2) / Gamma(df / 2)
+                let moment =
+                    0.5 * m * (2.0 / df).ln() + ln_gamma(0.5 * (df + m)) - ln_gamma(0.5 * df);
+                let want = (0.5 * ranges * k.ln() - moment) / m + 0.5 * (m / df).ln_1p();
+                let (start, slope) = d.lower_start(1e-120);
+                let got = d.quantile(1e-120, 1.0).ln() - start;
+                assert!(
+                    (got - want).abs() < 1e-9,
+                    "{k} {ranges} {df}: {got} vs {want}"
+                );
+                assert_eq!(slope, m);
+            }
+        }
+    }
+
+    /// For one range of two values the start of a high quantile is the quantile, and for more it is above.
+    #[test]
+    fn start_of_a_high_quantile() {
+        for df in [0.5, 20.0, 1e6] {
+            for p in [1e-100, 1e-10, 1e-3, 0.4] {
+                let d = StudentizedRange::new(2.0, df, 1.0);
+                let start = d.upper_start(p).0;
+                assert!((start - d.quantile(1.0 - p, p).ln()).abs() < 1e-11);
+                if p < 1e-3 {
+                    continue;
+                }
+                let d = StudentizedRange::new(5.0, df, 3.0);
+                let (start, slope) = d.upper_start(p);
+                let (root, tail) = (d.quantile(1.0 - p, p).ln(), d.upper(start.exp()));
+                assert!(start > root && tail < p);
+                // As steep as from there to the root.
+                assert!((p / tail).ln() / (root - start) >= slope * (1.0 + 1e-9));
+            }
+        }
+    }
 }

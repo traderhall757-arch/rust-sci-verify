@@ -340,6 +340,12 @@ fn kendall_in_every_variant() {
             close(r.estimate, if variant == TauA { 0.0 } else { NAN }, 0.0);
         }
     }
+    // Constant, where the rounded variance is above 0.
+    let (x, y) = ([0.1; 4], [5.0, 5.0, 5.0, 7.0]);
+    for (x, y) in [(&x, &y), (&y, &x)] {
+        let r = (FIX.kendall)(x, y, TauB).expect("a result");
+        assert!(r.statistic.is_nan() && r.p_value.is_nan());
+    }
     // Three pairs, the fewest.
     let r = (FIX.kendall)(&[1.0, 2.0, 3.0], &[1.0, 3.0, 2.0], TauA).expect("a result");
     close(r.estimate, 1.0 / 3.0, 1e-16);
