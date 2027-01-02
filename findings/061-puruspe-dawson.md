@@ -137,6 +137,14 @@ with mpmath within the tolerance at every row and at every grid point
    - Group 4: `n0 = 2 * (0.5 * xx / h + 0.5) as u64`: the cast saturates
      at u64::MAX and doubling overflows from 2^63, about x = 7.38e18.
 
+## Fix
+
+Part 133 (2027-01-02), in [the second puruspe patch](../fixes/puruspe/0002-Fix-the-Bessel-functions-erf-dawson-beta-and-Lambert.patch), held, not submitted (rule 8), copied in `crates/puruspe-fix`. Rybicki's sum now pairs each weight with its own term, with the step 1/4 in place of 0.4, which leaves 7e-18 (Computers in Physics 3 (1989) 85-87). Below 1/2 the Maclaurin series (DLMF 7.6.3) and from 7 on the asymptotic series (DLMF 7.12.1) take its place, so there is no overflow for a huge x. All points of `dawson` pass (256 failed), worst 4.9e-16, and with it the 254 points of `faddeeva` that failed for this reason ([reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13301)`, 1,500 points, mpmath, tolerance 1e-13): the release is wrong at 1,255, the fix at none.
+
+What changes for users: 10 instead of 25 nanoseconds below 1/2, 46 instead of 41 up to 7, 19 instead of 41 above.
+
 ## Notes
 
 - puruspe's doc comment says "Accurate to about 2e-7 for small inputs";

@@ -47,6 +47,12 @@ J_n(x) in the same branch, which `Jn` gets right (relative error 5e-15).
 "0 (v)" means the true value v rounds to 0 as a double; all such values
 were computed with `mpmath.besselj` at 30 digits.
 
+## Fix
+
+Part 133 (2027-01-02), in [the second puruspe patch](../fixes/puruspe/0002-Fix-the-Bessel-functions-erf-dawson-beta-and-Lambert.patch), held, not submitted (rule 8), copied in `crates/puruspe-fix`. For |x| < 2, `Jn` sums the power series (DLMF 10.2.2). Above it the recurrence is unchanged, with an `ldexp` that rounds a small result to 0 (finding [339](339-puruspe-ldexp.md)). Every point of `jv` and `jv_large` passes (26 and 1 failed; [reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)). This also gives the subnormal J_2(x) for |x| below 1.5e-154, for which the release returned 0.
+
+What changes for users: 58 instead of 116 nanoseconds for |x| < 2, 61 instead of 55 above.
+
 ## Notes
 
 The true values come from `mpmath.besselj`, tested in

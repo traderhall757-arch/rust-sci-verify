@@ -157,6 +157,14 @@ gives 27.21329321081295, and 27.200563366536258 at q = 1e-323.
      5.9e-16). `puruspe::erfcx` used there passes its own dataset with a
      worst error of 2.2e-16.
 
+## Fix
+
+Part 133 (2027-01-02), in [the second puruspe patch](../fixes/puruspe/0002-Fix-the-Bessel-functions-erf-dawson-beta-and-Lambert.patch), held, not submitted (rule 8), copied in `crates/puruspe-fix`. For |x| < 1/2, `erf` is its Maclaurin series (DLMF 7.6.1). `inverfc(p)` is `inverf(1 - p)` between 1/2 and 1, where 1 - p is exact, minus `inverfc(2 - p)` above 1, and Newton's method on ln erfc(x) = ln erfcx(x) - x^2 below 1e-292; at 0 and 2 it is infinite. All points of `erf` and `norm_ppf` pass (94 and 10 failed), worst 4.6e-16 ([reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13301)`, mpmath, tolerance 1e-13): 1,500 points for each function. The release is wrong at 722 for `erf` and 268 for `inverfc`, the fix at none.
+
+What changes for users: `erf` takes 8 instead of 64 nanoseconds below 1/2 and as long as before above, `inverfc` 158 instead of 250.
+
 ## Notes
 
 - `inverfc` is checked on the normal quantile data through

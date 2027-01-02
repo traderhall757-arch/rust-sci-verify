@@ -6,9 +6,17 @@
 #[cfg(test)]
 mod betai_paths;
 #[cfg(test)]
+mod clock;
+#[cfg(test)]
 mod coefficients;
 #[cfg(test)]
 mod expected;
+#[cfg(test)]
+mod fix;
+#[cfg(test)]
+mod fix_coefficients;
+#[cfg(test)]
+mod fix_limits;
 #[cfg(test)]
 mod inverses;
 #[cfg(test)]

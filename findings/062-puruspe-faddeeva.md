@@ -175,6 +175,14 @@ group 3 points.
      `xya = xs / yabs`: x^2/y + y overflows when both are near the
      largest double. Scaling both by 1/2 (or dividing first) avoids it.
 
+## Fix
+
+Part 133 (2027-01-02), in [the second puruspe patch](../fixes/puruspe/0002-Fix-the-Bessel-functions-erf-dawson-beta-and-Lambert.patch), held, not submitted (rule 8), copied in `crates/puruspe-fix`. Next to each axis the small part is a difference that cancels for large |z|. From 7 on, that difference is now its asymptotic series (DLMF 7.12.1). Where a part of z is above a quarter of the largest double, w is computed at z / 4. The rest of the function is unchanged. All points of `faddeeva` and `faddeeva_lower` pass (688 and 360 failed, with those of finding 061), worst 4.9e-14, and so do the 324 of `faddeeva_huge` ([reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)), where the release, which is not checked on that dataset, is wrong at 162, all with a part above 5e307.
+
+Off the grid (scratch scan, not committed; Python `random.Random(13301)`, 1,500 points, mpmath, tolerance 1e-13): the release is wrong at 853, the fix at none. At one further point below the real axis, next to a zero of Re w, that part alone is off by 1.2e-12, while w as a complex number has all digits.
+
+What changes for users: no measurable time off the axes, 51 instead of 46 nanoseconds on the real one.
+
 ## Notes
 
 - puruspe's doc comment calls `faddeeva` a port of libcerf and the

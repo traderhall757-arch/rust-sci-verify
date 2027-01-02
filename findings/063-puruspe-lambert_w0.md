@@ -123,6 +123,16 @@ w e^w = x found by `mpmath.findroot` at 60 digits, which agrees to 40
 digits (`reference/tests/test_functions.py`); `mpmath.mpf(-0.36787944117144233)
 < -1/mpmath.e` at 60 digits for group 3.
 
+## Fix
+
+Part 133 (2027-01-02), in [the second puruspe patch](../fixes/puruspe/0002-Fix-the-Bessel-functions-erf-dawson-beta-and-Lambert.patch), held, not submitted (rule 8), copied in `crates/puruspe-fix`. puruspe re-exports the functions of the lambert_w crate, which has its own authors, so the fix is a new module `lambert` of puruspe in front of them: the series in sqrt(2 (e x + 1)) (DLMF 4.13.6) within 1e-3 of -1/e, with -1/e held as the sum of two doubles, the Maclaurin series of W_0 (DLMF 4.13.5) for |x| < 0.02, and the crate's function everywhere else, where it is right to 4e-15. Below -1/e, and so at the double -0.36787944117144233, the answer is NaN. A newer lambert_w would not help: 2.0.5 has the same fault (finding [264](264-special-lambert_w.md)).
+
+`sp_lambert_w0` and `sp_lambert_wm1` are now the same functions, so that no one gets 7 digits from a function that takes and returns doubles; their signatures stay. All points of `lambertw0` and `lambertwm1` pass for the four functions (113, 294, 18 and 99 failed), worst 6.6e-16 ([reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13301)`, mpmath, tolerance 1e-13): 995 points of `lambert_w0`, where the release is wrong at 317, and 994 of `lambert_wm1`, 107. The fix is wrong at none.
+
+What changes for users: 11 instead of 9 nanoseconds for `lambert_w0`, 14 instead of 12 for `lambert_wm1`, and 11 and 14 instead of 6 and 8 for the `sp_` versions. Two assertions of puruspe's own tests asked for -1 at -0.36787944117144233 and now ask for NaN.
+
 ## Notes
 
 **Root cause** (lambert_w 1.2.34, `src/dw0c.rs` and `src/dwm1c.rs`,

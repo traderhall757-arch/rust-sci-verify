@@ -74,6 +74,10 @@ opinion is the first-order expansion Im W0(x + iy) = y W0(x) / (x (1 +
 W0(x))) + O(y^2), which agrees with mpmath to 40 digits
 (`reference/tests/test_functions.py`).
 
+## Fix
+
+Part 133 (2027-01-02), in [the second puruspe patch](../fixes/puruspe/0002-Fix-the-Bessel-functions-erf-dawson-beta-and-Lambert.patch), held, not submitted (rule 8), copied in `crates/puruspe-fix`. The complex function is a new one in puruspe's module `lambert`, the method of our scirs2-special patch (finding [265](265-scirs2-special-lambert_w.md)): Newton's method for w + ln w = ln z + 2 pi i k (Corless and others, Adv. Comput. Math. 5 (1996) 329-359), which cannot overflow. All points of `lambertw` pass (642 failed), worst 3.6e-16 ([reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)). Finding [263](263-puruspe-lambert_w-branches.md) has the rest.
+
 ## Notes
 
 **Root cause** (lambert_w 1.2.34, `src/all_complex_branches.rs`, and

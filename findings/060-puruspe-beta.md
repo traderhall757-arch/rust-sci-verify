@@ -163,6 +163,14 @@ where a + b is exact at the working precision, plus the closed forms B(1, b)
    finite. The returned value would still need `ln_gamma`'s own fixes
    (finding 033) wherever it is used.
 
+## Fix
+
+Part 133 (2027-01-02), in [the second puruspe patch](../fixes/puruspe/0002-Fix-the-Bessel-functions-erf-dawson-beta-and-Lambert.patch), held, not submitted (rule 8), copied in `crates/puruspe-fix`. With c = a + b, B(a, b) = (a / c)^a (b / c)^b R(c) / (R(a) R(b)), where R(z) = z^z e^-z / Gamma(z) is the first patch's `rgamma_scaled`, so that no large numbers are subtracted. The rounding error of a / c, which the power magnifies, is put back. The same method is in the statrs patch (finding [139](139-statrs-beta.md)). All points of `beta` pass (582 failed), worst 2.1e-15 ([reports/puruspe-fix-0.1.0.md](../reports/puruspe-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13301)`, 573 points with a normal B, mpmath, tolerance 1e-13): the release is wrong at 523, the fix at none.
+
+What changes for users: 169 instead of 62 nanoseconds.
+
 ## Notes
 
 - puruspe documents a panic for z <= 0 or w <= 0, so the grid has only

@@ -1767,6 +1767,37 @@ def test_kv_matches_upward_recurrence():
         assert math.isfinite(float(value)) and float(value) > 5e305
 
 
+@pytest.mark.parametrize("nu, x", [(0, 745.0), (200, 720.0), (1000, 1000.0), (2000, 1000.0)])
+def test_kv_large_satisfies_the_wronskian(nu, x):
+    # I_nu(x) K_{nu+1}(x) + I_{nu+1}(x) K_nu(x) = 1/x (DLMF 10.28.2) with mpmath.besseli, whose
+    # terms are all positive, and K from the upward recurrence of the dataset.
+    with mpmath.workdps(50):
+        x = mpmath.mpf(x)
+        w = mpmath.besseli(nu, x) * functions._mp_kv_upward(nu + 1, x)
+        w += mpmath.besseli(nu + 1, x) * functions._mp_kv_upward(nu, x)
+        assert close(w, 1 / x, digits=40)
+
+
+def test_kv_large_matches_its_integral():
+    # K_nu(x) = integral over t > 0 of exp(-x cosh t) cosh(nu t) (DLMF 10.32.9) by the trapezoidal
+    # rule, whose error falls faster than any power of the step for this integrand, where the
+    # integrand is not negligible; puruspe 0.4.4 returns 0 for this value.
+    with mpmath.workdps(50):
+        nu, x = 1000, mpmath.mpf(1000)
+        peak, step = mpmath.asinh(nu / x), mpmath.mpf(1) / 200
+        nodes = [peak + k * step for k in range(-170, 170)]
+        value = step * mpmath.fsum(
+            mpmath.exp(-x * mpmath.cosh(t)) * mpmath.cosh(nu * t) for t in nodes
+        )
+        assert close(value, functions._mp_kv_upward(nu, x), digits=30)
+
+
+def test_mpmath_besselk_cancels_for_large_orders():
+    # Why kv_large does not use mpmath.besselk: K is positive.
+    with mpmath.workdps(30):
+        assert mpmath.besselk(mpmath.mpf(546.1846272388423), mpmath.mpf(521.410683773317)) < 0
+
+
 @pytest.mark.parametrize("x", [1e-3, 1.0, 20.0, 1e3, 1e6])
 def test_yv_satisfies_the_wronskian(x):
     # J_{n+1}(x) Y_n(x) - J_n(x) Y_{n+1}(x) = 2 / (pi x) (DLMF 10.5.2 with 10.6.2), for
@@ -1972,6 +2003,38 @@ def test_iv_condition_numbers_match_the_tolerance_reasons(spec, grid, bound):
         )
     assert bound * 0.97 < worst <= bound
     assert spec.tolerance >= 2 * worst * 2.0**-53
+
+
+def test_iv_negative_matches_the_power_series_and_its_condition_numbers():
+    # DLMF 10.25.2 at x < 0 itself: (x/2)^n sum_k (x^2/4)^k / (k! (n + k)!).
+    with mpmath.workdps(60):
+        for n, x in [(1, -16.0), (2, -0.1), (51, -50.0), (3, -710.0)]:
+            x = mpmath.mpf(x)
+            term, total = (x / 2) ** n / mpmath.factorial(n), mpmath.mpf(0)
+            for k in range(1, 1500):
+                total += term
+                term *= x * x / 4 / (k * (n + k))
+            assert close(functions._mp_iv_negative(n, x), total, digits=40), (n, x)
+        # |x I'/I| = n + x I_(n+1) / I_n (DLMF 10.29.2), largest at the largest n and |x|
+        x = mpmath.mpf(710)
+        worst = 51 + x * mpmath.besseli(52, x) / mpmath.besseli(51, x)
+    assert 710 < worst <= 712
+    assert functions.IV_NEGATIVE.tolerance >= 2 * worst * 2.0**-53
+
+
+def test_kv_large_condition_numbers_match_the_tolerance_reason():
+    # |x K'/K| = nu + x K_(nu-1) / K_nu (DLMF 10.29.2)
+    with mpmath.workdps(30):
+        worst = 0
+        for nu, x in functions._kv_large_grid():
+            value = functions._mp_kv_upward(nu, mpmath.mpf(x))
+            if mpmath.mpf(2) ** -1022 <= value < mpmath.mpf(2) ** 1024:
+                below = (
+                    functions._mp_kv_upward(nu - 1, mpmath.mpf(x)) if nu else mpmath.besselk(1, x)
+                )
+                worst = max(worst, nu + x * below / value)
+    assert 2230 < worst <= 2237
+    assert functions.KV_LARGE.tolerance >= 2 * worst * 2.0**-53
 
 
 def test_iv_large_overflows_where_the_grid_description_says():
@@ -17308,3 +17371,23 @@ def test_scirs2_signal_findings_324_to_331():
         assert [round(float(sum(moved[r::frames])), 1) for r in (0, 1, 2)] == [378.0] * 3
         total = sum(mpmath.re(v) for v in sst[5::frames]) * 1000 / 32
         assert [round(float(v), 4) for v in (total, x[5 * 16 + 32])] == [-0.9733, -0.9745]
+
+
+def test_ldexp_rounds_once_to_the_nearest_double():
+    # Python's own exact integers as a second route: x 2^e as a fraction
+    for x, e in functions.LDEXP.grid():
+        exact = Fraction(x) * Fraction(2) ** int(e)
+        value = to_f64(functions.LDEXP.mpmath_fn(mpmath.mpf(x), mpmath.mpf(e)))
+        if math.isinf(value):
+            assert abs(exact) >= Fraction(2) ** 1024 - Fraction(2) ** 970
+            continue
+        error = abs(Fraction(value) - exact)
+        for neighbour in (math.nextafter(value, math.inf), math.nextafter(value, -math.inf)):
+            assert math.isinf(neighbour) or error <= abs(Fraction(neighbour) - exact)
+
+
+def test_frexp_puts_every_double_back_together():
+    for (x,) in functions.FREXP.grid():
+        mantissa, exponent = functions.FREXP.mpmath_fn(mpmath.mpf(x))
+        assert Fraction(float(mantissa)) * Fraction(2) ** int(exponent) == Fraction(x)
+        assert 0.5 <= abs(mantissa) < 1 or x == 0
