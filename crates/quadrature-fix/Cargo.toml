@@ -1,0 +1,31 @@
+[package]
+name = "quadrature-fix"
+version = "0.1.0"
+description = "quadrature 0.1.2 integrate with the fix in fixes/quadrature/, so the harness can verify it"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The type of the result.
+quadrature = "0.1.2"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+upstream = "quadrature"
+patch = "fixes/quadrature/0001-Integrate-peaks-jumps-kinks-waves-and-strong-singula.patch"
+# The release ships none.
+lock = "fixes/quadrature/Cargo.lock"
+
+[package.metadata.rsv.fix.items]
+"src/double_exponential/mod.rs" = ["LAST_LEVEL", "FIRST_LEVEL", "SPLIT_LEVEL", "PARTS", "Sample", "Part", "impl Part fn new", "impl Part fn error", "impl Part fn beyond", "impl Part fn refine", "impl Part fn begin", "impl Part fn can_refine", "impl Part fn split", "NEGLIGIBLE", "integrate", "is_enough", "integrate_parts"]
+"src/double_exponential/constants.rs" = ["STEPS", "NODES"]
+
+[lints]
+workspace = true

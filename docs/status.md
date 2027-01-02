@@ -4030,6 +4030,16 @@ _Updated at the end of every session. Start here._
     ran with the newest one of the machine), and a fix crate whose published source has compiler warnings of its own says so with `upstream_warnings`, with a reason; then the warnings are reported
     and not errors, and every test still runs (lsap: names like `SR`; ndarray-interp: two left out lifetimes).
 
+  - **Part 134, quadrature, numeris, gauss-quad and quad-rs** (second pull request): findings 090; 224, 228; 107; 242, in one held patch for each crate, copied in `crates/<crate>-fix`.
+    **The methods:** quadrature's tanh-sinh rule is applied to parts, the one with the largest error is split, and its nodes reach to the smallest distance from an end. numeris' `adaptive_simpson` splits at the golden ratio first, checks each piece at an uneven place and shares the tolerance by the errors. quad-rs takes the difference of its two sums as the error, without QUADPACK's power of 1.5, compares one more
+    sample next to each end with the polynomial through the nodes, and counts the change of a split. The rules on equal steps in numeris and gauss-quad keep the rounding errors of their sums (Ogita, Rump and Oishi 2005).
+    **Points wrong before, none after:** numeris 30, quadrature 20, gauss-quad 15, quad-rs 1: 66 in all. No new finding. gauss-quad's `Midpoint` has the fault of 107 too and is in the patch; SciPy has no match for it, so no dataset.
+    **Off the grid** (seeds 13421 to 13423, closed forms in mpmath or exact fractions): 3,600 integrals of 12 kinds at each of the targets 1e-10, 1e-6 and 1e-3, for quadrature, numeris and quad-rs; 20,000 kinks and 3,000 jumps for quad-rs; 1,500 sums of up to a million steps. None is wrong with the patches (wrong in the release at 1e-10: quadrature 1,456, numeris 72 and 1,029 errors, quad-rs 22, and 344 of the 23,000).
+    **Results that should not change:** the evaluations and results of 45 integrals for each of the three are tested (`crates/check-<crate>/src/fix.rs`), and smooth functions stay right to the last digits. **The crates' own tests** pass; three of quad-rs expected an error for a peak that is now integrated, and have a narrower one.
+    **Speed:** quadrature 2 to 4 times as long for smooth functions and up to 19 times at a kink; numeris 2 to 4 times, and more at steep ends; quad-rs up to 1.15 times; the rules on equal steps 2.2 to 3 times where the function costs nothing.
+    **What stays:** a steep pole at an end other than 0, such as (1 - x)^-0.5 on [0, 1], where the doubles are too far apart: quadrature says so in its estimate, numeris and quad-rs give an error. numeris gives an error for a pole inside the range. No rule sees a peak between all its samples.
+    **Checks changed:** none but lints allowed in the copied code. No signature changes. Held: nothing went to any other project. The gap total stays 906.6. Next finding number 342, next question 30.
+
 ### The whole statrs patch in sum (parts 73 to 79, 121 to 123 and 126 to 128)
 
 One patch against the published statrs 0.19.1, in seventeen parts, copied in `crates/statrs-fix` and held: nothing went to statrs.

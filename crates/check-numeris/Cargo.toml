@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
+numeris-fix.workspace = true
 harness.workspace = true
 integrands.workspace = true
 # Exact pin: a new numeris release is checked by the weekly job first, then

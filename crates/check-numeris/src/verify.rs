@@ -59,17 +59,17 @@ fn simpson(steps: u32, a: f64, b: f64, f: &dyn Fn(f64) -> f64) -> Outcome {
 }
 
 /// One of the crate's rules on a number of equal steps from a to b.
-type Rule = fn(u32, f64, f64, &dyn Fn(f64) -> f64) -> Outcome;
+pub(crate) type Rule = fn(u32, f64, f64, &dyn Fn(f64) -> f64) -> Outcome;
 
 /// `scipy.integrate.trapezoid(y, dx=dx)` or `simpson(y, dx=dx)`. The crate takes a
 /// function and no samples, so it gets the samples as a function ([`Samples`]).
-fn sampled(p: &Point, rule: Rule) -> Outcome {
+pub(crate) fn sampled(p: &Point, rule: Rule) -> Outcome {
     let s = Samples::new(&p.inputs["y"], p.scalar("repeats"), p.scalar("dx"));
     rule(s.steps(), 0.0, s.end(), &|x| s.at(x))
 }
 
 /// The same rules for one of the datasets' functions, the crate's own interface.
-fn function(p: &Point, rule: Rule) -> Outcome {
+pub(crate) fn function(p: &Point, rule: Rule) -> Outcome {
     let (kind, s, t) = (p.scalar("kind"), p.scalar("p"), p.scalar("q"));
     // A whole number up to a million.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]

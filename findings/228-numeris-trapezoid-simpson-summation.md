@@ -57,4 +57,11 @@ Both rules are exact for a constant, so the true value is the constant itself.
 - **Work-around:** split the range into pieces of about 1,000 steps and add their results. In the scans 10501 to 10505 no result was wrong that way (worst 3.8e-14, computed with numeris). For huge values, divide them by a constant first.
 - `simpson` panics for an odd number of steps, as documented; SciPy has a correction for that case. Not counted (no crate here has it).
 - Gap-map rows `scipy.integrate.trapezoid` and `scipy.integrate.simpson`, where gauss-quad is the match (finding [107](107-gauss-quad-simpson-summation.md), the same fault).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the numeris patch](../fixes/numeris/0001-Fix-adaptive_simpson-for-waves-jumps-and-infinite-en.patch), held, not submitted (rule 8).
+The sums keep their rounding errors (T. Ogita, S. M. Rump and S. Oishi, SIAM J. Sci. Comput. 26 (2005) 1955-1988), and go on in units of 2^64 once a value or the sum is near the largest double. Fixed in full: checked as `numeris_fix::trapezoid` and `simpson` ([reports/numeris-fix-0.1.0.md](../reports/numeris-fix-0.1.0.md)), all points pass (14 failed), worst 3.3e-16.
+
+Off-grid (scratch scan, `random.Random(13423)`, reference exact fractions, 300 integrals by each rule with 200 to a million steps over constant and repeating values): the release is off by more than 1e-13 at 145 (trapezoid) and 128 (Simpson), worst 1.7e-11; the patched crate at none, worst 1.6e-16. Both take 2.2 to 2.6 times as long where the function itself costs nothing.

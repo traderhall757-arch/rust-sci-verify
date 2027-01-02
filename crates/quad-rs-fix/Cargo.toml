@@ -1,0 +1,33 @@
+[package]
+name = "quad-rs-fix"
+version = "0.1.0"
+description = "quad-rs 0.7.0 integrate_interval with the fix in fixes/quad-rs/, so the harness can verify it"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The traits of the integrand and its values, the straight piece and the error type. No exact pins, so that the
+# weekly job can still try a new release; Cargo.lock holds the versions.
+nalgebra = "0.33"
+num-traits = "0.2"
+quad-rs = "0.7.0"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+upstream = "quad-rs"
+patch = "fixes/quad-rs/0001-See-jumps-and-kinks-wherever-they-are.patch"
+
+[package.metadata.rsv.fix.items]
+"src/core/mod.rs" = ["ScratchUse", "checked_integrand", "NEXT_TO_END", "polynomials_next_to_end", "impl<F> GaussKronrod<F> fn evaluations_per_segment", "impl<F> GaussKronrod<F> fn integrate_piece", "impl<F> GaussKronrod<F> fn refine_segment", "impl<O> PanelScratch<O> fn clear", "impl<O> PanelScratch<O> fn prepare", "impl<O> Drop for ScratchUse<'_, O> fn drop"]
+"src/core/pre.rs" = ["XGK_10_F64", "WGK_10_F64", "WG_10_F64"]
+"src/rules.rs" = ["impl<'a, F: Float + FromPrimitive> GaussKronrodView<'a, F> fn new", "impl<'a, F: Float + FromPrimitive> GaussKronrodView<'a, F> fn center", "impl<'a, F: Float + FromPrimitive> GaussKronrodView<'a, F> fn pair"]
+
+[lints]
+workspace = true

@@ -62,4 +62,12 @@ Both rules are exact for a constant, so the true value is the constant itself.
 - The parallel versions (`par_integrate`, feature `rayon`, not in the dataset because the split depends on the machine) add up each thread's share on its own and lose less: in scan 10501 17 / 31 wrong, worst 1.4e-12, on 4 cores.
 - The crate takes a function, not samples as SciPy does. The check passes the samples as a function with a step of dx from 0, which works for any equally spaced data.
 - Gap-map rows `scipy.integrate.trapezoid` and `scipy.integrate.simpson`. Findings [228](228-numeris-trapezoid-simpson-summation.md) and [229](229-scirs2-integrate-trapezoid-simpson-summation.md) are the same fault in two other crates.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the gauss-quad patch](../fixes/gauss-quad/0001-Keep-the-rounding-errors-of-long-sums-in-Trapezoid-S.patch), held, not submitted (rule 8).
+The same sum as in finding 228 (Ogita, Rump and Oishi), in `src/summation.rs`, used by `Trapezoid`, `Simpson` and `Midpoint` and by their `par_integrate`. Fixed in full: checked as `gauss_quad_fix::Trapezoid::integrate` and `Simpson::integrate` ([reports/gauss-quad-fix-0.1.0.md](../reports/gauss-quad-fix-0.1.0.md)), all points pass (15 failed), worst 3.1e-16.
+
+Off-grid (scratch scan, `random.Random(13423)`, reference exact fractions, 300 integrals by each rule with 200 to a million steps): the release is off by more than 1e-13 at 131 (trapezoid), 108 (Simpson) and 152 (midpoint), worst 1.8e-11; the patched crate at none, worst 2.1e-16. `Midpoint`, which SciPy has no match for and no dataset covers, has the same fault and is in the patch.
+The three rules take 2.3 to 3 times as long where the function itself costs nothing.

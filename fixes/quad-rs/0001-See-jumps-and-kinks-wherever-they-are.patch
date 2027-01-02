@@ -1,0 +1,591 @@
+From 4f7d0d9acecb2ac224c794bdb707a58b1b3b0169 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 11:34:30 +0000
+Subject: [PATCH] See jumps and kinks wherever they are
+
+The error of a segment was QUADPACK's (200 d / s)^1.5 s, with the difference d of
+the Kronrod and the Gauss estimate. For some places of a jump or a kink the two
+agree by chance, and the power then made almost nothing of the small difference,
+so the segment was never split: one jump in 25 and one kink in 60 were missed,
+with errors of up to 1e-3 and 1e-6 at a requested 1e-10.
+
+The error is d itself now. One more sample next to each end is compared with the
+polynomial through the nodes, for a jump or a kink beyond the outermost node, and
+the change that a split makes to the integral counts as an error of its parts.
+
+Three tests expected an error for a peak that only the midpoint had met. The
+samples next to the ends see it now and it is integrated, so they use a narrower
+peak. Returned samples are those of the nodes, as before.
+---
+ CHANGELOG.md                 |   5 +
+ docs/error-control.md        |   6 +-
+ src/core/mod.rs              | 301 +++++++++++++++++++++++------------
+ tests/jumps_and_kinks.rs     |  52 ++++++
+ tests/refinement_evidence.rs |  30 +++-
+ 5 files changed, 287 insertions(+), 107 deletions(-)
+ create mode 100644 tests/jumps_and_kinks.rs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index f56fae3..339b49c 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,10 @@
+ # Changelog
+ 
++## Unreleased
++
++- Fix the error estimate next to jumps and kinks. It is the difference between the Kronrod and the Gauss estimate as it is, without QUADPACK's power of 1.5, which made small differences vanish. Two more samples per segment, next to its ends, show what happens beyond the outermost node, and the change that a split makes counts as an error of its parts. About one jump in 25 and one kink in 60 had been missed, with errors of up to 1e-3 and 1e-6.
++- A segment takes 23 evaluations instead of 21, and smooth integrands about a tenth more in all.
++
+ ## 0.7.0
+ 
+ - Complete periodic integration through `integrate_complex` and its fallible counterpart using an explicit `PeriodicContour`.
+diff --git a/docs/error-control.md b/docs/error-control.md
+index f8bcd28..842355d 100644
+--- a/docs/error-control.md
++++ b/docs/error-control.md
+@@ -2,11 +2,13 @@
+ 
+ `quad-rs` estimates integration error with embedded Gauss–Kronrod rules. These estimates guide refinement; they are not rigorous bounds for arbitrary functions.
+ 
++The local error is the difference between the Kronrod and the Gauss estimate, as it is. For a smooth integrand that is far above the true error; next to a jump, a kink or a pole it is of its size. Two more parts cover what the difference cannot show: one more sample next to each end of a piece, compared with the polynomial through the nodes, and the change that a bisection makes to the integral, which counts as an error of the two halves. Returned samples are those of the nodes only.
++
+ ## Absolute and relative tolerance
+ 
+ Let K be the current integral estimate and E the sum of local error estimates. The absolute and relative policies accept their respective diagnostics after the configured number of consecutive checks. The relative diagnostic is E / N(K), where N is the selected output reduction. There is no implicit unit-sized denominator.
+ 
+-For scalar outputs, N is absolute value or complex magnitude. For arrays, `ErrorNorm::Mean` uses the mean component magnitude and `ErrorNorm::Max` uses the largest. The same reduction is used for local errors, variation, roundoff scaling and the global integral scale. These are normwise tolerances, not separate relative guarantees for each component. Scale components appropriately when their physical units differ.
++For scalar outputs, N is absolute value or complex magnitude. For arrays, `ErrorNorm::Mean` uses the mean component magnitude and `ErrorNorm::Max` uses the largest. The same reduction is used for local errors, roundoff scaling and the global integral scale. These are normwise tolerances, not separate relative guarantees for each component. Scale components appropriately when their physical units differ.
+ 
+ ```rust
+ use quad_rs::{ErrorNorm, IntegratorConfig};
+@@ -20,7 +22,7 @@ For cancellation or a zero integral, supply an absolute tolerance. A zero estima
+ 
+ ## Parameterised contours
+ 
+-For z(t), with t in [0,1], quadrature acts on g(t) = f(z(t)) z′(t). Local variation is measured about the mean of g on this parameter interval. On a real straight interval this agrees with subtracting the physical interval-average value from f.
++For z(t), with t in [0,1], quadrature acts on g(t) = f(z(t)) z′(t). The samples next to the ends of a piece are compared with the polynomial through the values of g at the nodes.
+ 
+ Returned samples remain physical: their values are f(z), and their weights include the contour derivative. Sum `sample.value * sample.weight` to reconstruct the retained quadrature estimate. Do not apply another Jacobian.
+ 
+diff --git a/src/core/mod.rs b/src/core/mod.rs
+index 2e0c437..decddb5 100644
+--- a/src/core/mod.rs
++++ b/src/core/mod.rs
+@@ -33,8 +33,15 @@
+ //! The local error estimate is computed from the difference between the Kronrod
+ //! estimate and the embedded Gauss estimate. For vector or matrix outputs, the
+ //! componentwise error is reduced to a scalar using the configured error norm.
+-//! The scalar error is then rescaled using the QUADPACK-style rescaling
+-//! procedure.
++//!
++//! For a smooth integrand this difference is far above the error of the Kronrod
++//! estimate. Next to a jump or a kink it is of its size, so it is taken as it is.
++//! Two things can hide a jump or a kink from it:
++//!
++//! - The place lies between an end of the segment and the outermost node. One more
++//!   sample next to each end is compared with the polynomial through the nodes.
++//! - The two estimates agree by chance. The change that a split makes to the
++//!   integral therefore counts as an error of the parts.
+ 
+ use nalgebra::ComplexField;
+ use num_traits::{Float, FromPrimitive};
+@@ -137,6 +144,9 @@ pub struct GaussKronrod<F> {
+     pub wg: Vec<F>,
+     /// The Gauss-Kronrod weights, a vec of length m + 1
+     pub wgk: Vec<F>,
++    /// What a value of 1 at a node adds to the polynomial through all nodes next to
++    /// an end: for the node on the same side as the end, and for its mirror image
++    end_weights: Vec<[F; 2]>,
+     /// The minimum width of a segment (normalised to range -1->1) before it is
+     /// assumed to host a singularity
+     minimum_segment_width: F,
+@@ -146,6 +156,31 @@ pub struct GaussKronrod<F> {
+     singularity_handling: SingularityHandling,
+ }
+ 
++/// The place of the additional samples on [-1, 1], 2^-20 from an end.
++const NEXT_TO_END: f64 = 1.0 - 1.0 / 1_048_576.0;
++
++/// The values at [`NEXT_TO_END`] of the polynomials that are 1 at one node and 0 at
++/// all others, by the barycentric formula (Berrut and Trefethen, SIAM Rev. 46 (2004)
++/// 501-517), for the positive nodes and their mirror images. 0 is the last node.
++fn polynomials_next_to_end(nodes: &[f64]) -> Vec<[f64; 2]> {
++    let all = || {
++        nodes
++            .iter()
++            .flat_map(|&x| [x, -x])
++            .take(2 * nodes.len() - 1)
++    };
++    // Each factor is doubled: the product of the differences is about 2^-n.
++    let term = |x: f64| {
++        let others = all().filter(|&other| other != x);
++        1.0 / others.fold(NEXT_TO_END - x, |product, other| {
++            product * 2.0 * (x - other)
++        })
++    };
++    let sum: f64 = all().map(term).sum();
++    let value = |x: f64| term(x) / sum;
++    nodes.iter().map(|&x| [value(x), value(-x)]).collect()
++}
++
+ impl<F: FromPrimitive> Default for GaussKronrod<F> {
+     /// Initialise a default integrator, this uses Gauss-Legendre order
+     /// 10 and Gauss-Kronrod order 21. It uses precomputed values for the
+@@ -170,6 +205,10 @@ impl<F: FromPrimitive> Default for GaussKronrod<F> {
+                 .into_iter()
+                 .map(|val| F::from_f64(val).unwrap())
+                 .collect::<Vec<_>>(),
++            end_weights: polynomials_next_to_end(&pre::XGK_10_F64)
++                .into_iter()
++                .map(|weights| weights.map(|val| F::from_f64(val).unwrap()))
++                .collect::<Vec<_>>(),
+             minimum_segment_width: config.minimum_segment_width,
+             error_norm: config.error_norm,
+             singularity_handling: config.singularity_handling,
+@@ -222,6 +261,10 @@ where
+                     .into_iter()
+                     .map(|val| F::from_f64(val).unwrap())
+                     .collect::<Vec<_>>(),
++                end_weights: polynomials_next_to_end(&pre::XGK_10_F64)
++                    .into_iter()
++                    .map(|weights| weights.map(|val| F::from_f64(val).unwrap()))
++                    .collect::<Vec<_>>(),
+                 minimum_segment_width: config.minimum_segment_width,
+                 error_norm: config.error_norm,
+                 singularity_handling: config.singularity_handling,
+@@ -231,6 +274,7 @@ where
+             let coeffs = Self::compute_chebyshev_coefficients(m);
+             let abscissae = Self::compute_gauss_kronrod_abscissae(m, &coeffs, &zeros);
+             let weights = Self::compute_gauss_kronrod_weights(&abscissae, &coeffs);
++            let nodes: Vec<f64> = abscissae.iter().map(|x| x.to_f64().unwrap()).collect();
+ 
+             Self {
+                 m,
+@@ -238,6 +282,10 @@ where
+                 xgk: abscissae,
+                 wg: weights.gauss,
+                 wgk: weights.gauss_kronrod,
++                end_weights: polynomials_next_to_end(&nodes)
++                    .into_iter()
++                    .map(|weights| weights.map(|val| F::from_f64(val).unwrap()))
++                    .collect(),
+                 minimum_segment_width: config.minimum_segment_width,
+                 error_norm: config.error_norm,
+                 singularity_handling: config.singularity_handling,
+@@ -246,7 +294,8 @@ where
+     }
+ 
+     pub(crate) fn evaluations_per_segment(&self) -> usize {
+-        2 * self.n - 1
++        // The nodes, and a sample next to each end.
++        2 * self.n + 1
+     }
+ }
+ 
+@@ -548,28 +597,37 @@ impl<F> GaussKronrod<F> {
+             fv2.push(f_right.mul_scalar(&jac_right));
+         }
+ 
+-        // On t in [0, 1], K is the mean of g(t) = f(z(t)) z'(t).
+-        let mean = result_kronrod.clone();
+-
+-        let mut result_asc = f_center
+-            .mul_scalar(&jac_center)
+-            .difference_error(&mean, self.error_norm)
+-            * self.wgk[self.n - 1]
+-            * half_f;
+-
+-        for j in 0..self.n - 1 {
+-            result_asc = result_asc
+-                + fv1[j].difference_error(&mean, self.error_norm) * self.wgk[j] * half_f
+-                + fv2[j].difference_error(&mean, self.error_norm) * self.wgk[j] * half_f;
+-        }
+-
+         let raw_error_output = result_gauss.map_or_else(
+             || result_kronrod.clone(),
+             |result_gauss| result_kronrod.sub(&result_gauss),
+         );
+ 
+         let raw_error = raw_error_output.reduce_error(self.error_norm);
+-        let error = Self::rescale_error(raw_error, result_abs, result_asc);
++        let rounding = F::from_f64(50.0).unwrap() * F::epsilon() * result_abs;
++        let mut error = raw_error.max(rounding);
++
++        let gap = (F::one() - self.xgk[0]) * half_f;
++        for (parameter, same_side, other_side) in
++            [(F::zero(), &*fv1, &*fv2), (F::one(), &*fv2, &*fv1)]
++        {
++            let inwards = half_f - parameter;
++            let parameter = parameter + inwards * F::from_f64(1.0 - NEXT_TO_END).unwrap();
++            let point = piece.point(parameter);
++            // Rounded to the end, where the integrand may be infinite, there is nothing to compare.
++            if point == piece.point(F::zero()) || point == piece.point(F::one()) {
++                continue;
++            }
++            let value =
++                checked_integrand(integrand, &point)?.mul_scalar(&piece.derivative(parameter));
++            let real = |weight: F| <Y::Input as ComplexField>::from_real(weight);
++            let centre_weight = real(self.end_weights[self.n - 1][0]);
++            let mut polynomial = f_center.mul_scalar(&(jac_center * centre_weight));
++            for (j, &[near, far]) in self.end_weights[..self.n - 1].iter().enumerate() {
++                polynomial.accumulate_scaled(&same_side[j], &real(near));
++                polynomial.accumulate_scaled(&other_side[j], &real(far));
++            }
++            error = error + gap * value.difference_error(&polynomial, self.error_norm);
++        }
+ 
+         Ok(Segment {
+             piece: piece.clone(),
+@@ -647,90 +705,21 @@ impl<F> GaussKronrod<F> {
+             });
+         }
+ 
+-        Ok(first.into_iter().chain(second).collect())
+-    }
+-
+-    /// Rescales the raw Gauss–Kronrod error estimate using the QUADPACK strategy.
+-    ///
+-    /// The embedded Gauss–Kronrod rule provides a local error estimate from the
+-    /// difference between the Kronrod and Gauss approximations. This raw estimate
+-    /// is often either overly optimistic (due to cancellation) or unrealistically
+-    /// small compared to the local variation of the integrand.
+-    ///
+-    /// This routine adjusts the raw error estimate using two auxiliary quantities:
+-    ///
+-    /// - `result_abs`: an approximation to
+-    ///   \f[ \int_a^b |f(x)|\,dx, \f]
+-    ///   the absolute value integral.
+-    /// - `result_asc`: an approximation to
+-    ///   \f[ \int_a^b |f(x) - \bar f|\,dx, \f]
+-    ///   where \f$\bar f\f$ is the mean value of the Kronrod approximation over
+-    ///   the interval.
+-    ///
+-    /// The rescaling follows the algorithm used by QUADPACK:
+-    ///
+-    /// 1. If the estimated variation `result_asc` is non-zero, the error estimate
+-    ///    is limited to be no larger than `result_asc`.
+-    /// 2. For very small errors, the estimate is damped according to
+-    ///    \f[
+-    ///    \mathrm{error}
+-    ///    \leftarrow
+-    ///    \mathrm{result\_asc}
+-    ///    \left(\frac{200\,\mathrm{error}}
+-    ///    \mathrm{result\_asc}}\right)^{3/2},
+-    ///    \f]
+-    ///    preventing spurious over-accuracy caused by cancellation.
+-    /// 3. A minimum error proportional to machine precision and `result_abs` is
+-    ///    enforced, ensuring the reported error is not smaller than the expected
+-    ///    floating-point rounding error.
+-    ///
+-    /// # Parameters
+-    ///
+-    /// - `raw_error`: The absolute difference between the Gauss and Kronrod
+-    ///   approximations.
+-    /// - `result_abs`: Approximation to the integral of the reduced magnitude of g.
+-    /// - `result_asc`: Approximation to the reduced variation of g about its mean.
+-    ///
+-    /// # Returns
+-    ///
+-    /// A conservative local error estimate suitable for adaptive subdivision.
+-    ///
+-    /// # References
+-    ///
+-    /// - R. Piessens, E. de Doncker-Kapenga, C. Überhuber, D. Kahaner,
+-    ///   *QUADPACK: A Subroutine Package for Automatic Integration*,
+-    ///   Springer, 1983.
+-    fn rescale_error(raw_error: F, result_abs: F, result_asc: F) -> F
+-    where
+-        F: Float + FromPrimitive,
+-    {
+-        let zero = F::zero();
+-        let one = F::one();
+-        let fifty = F::from_f64(50.0).unwrap();
+-        let two_hundred = F::from_f64(200.0).unwrap();
+-        let exponent = F::from_f64(1.5).unwrap();
+-
+-        let mut error = raw_error.abs();
+-
+-        if result_asc != zero && error != zero {
+-            let scale = (two_hundred * error / result_asc).powf(exponent);
+-
+-            error = if scale < one {
+-                result_asc * scale
+-            } else {
+-                result_asc
+-            };
++        // The change that the split makes counts as an error of the parts, in proportion to theirs:
++        // the estimates of the two sums can agree by chance where the integrand jumps or has a kink.
++        let mut parts: Vec<_> = first.into_iter().chain(second).collect();
++        let mut change = segment.result;
++        for part in &parts {
++            change = change.sub(&part.result);
+         }
+-
+-        if result_abs > F::min_positive_value() / (fifty * F::epsilon()) {
+-            let min_error = fifty * F::epsilon() * result_abs;
+-
+-            if min_error > error {
+-                error = min_error;
++        let change = change.reduce_error(self.error_norm);
++        let together = parts.iter().fold(F::zero(), |sum, part| sum + part.error);
++        if together > F::zero() {
++            for part in &mut parts {
++                part.error = part.error + change * (part.error / together);
+             }
+         }
+-
+-        error
++        Ok(parts)
+     }
+ }
+ 
+@@ -1307,7 +1296,7 @@ mod scratch_cleanup_tests {
+         let rule = GaussKronrod::<f64>::default();
+         let piece = crate::LineSegment::new(0., 1.);
+         for record in [false, true] {
+-            for fail_at in [1, 2, 10, 21] {
++            for fail_at in [1, 2, 10, 21, 22, 23] {
+                 for panic in [false, true] {
+                     let mut work = PanelScratch::default();
+                     let p = Probe {
+@@ -1336,7 +1325,8 @@ mod scratch_cleanup_tests {
+                         .integrate_piece(&p, &piece, PathKey::new(0), record, &mut work)
+                         .unwrap();
+                     assert!((good.result - 1. / 3.).abs() < 1e-14);
+-                    assert_eq!(p.calls.get(), 21);
++                    // 21 nodes and a sample next to each end.
++                    assert_eq!(p.calls.get(), 23);
+                     empty(&work);
+                     assert_eq!(good.samples.is_some(), record);
+                 }
+@@ -1416,3 +1406,110 @@ mod scratch_cleanup_tests {
+         assert!((r.integral - 0.25).abs() < 1e-13);
+     }
+ }
++
++#[cfg(test)]
++mod end_tests {
++    use super::*;
++    use std::convert::Infallible;
++
++    struct Call<G>(G);
++    impl<G: Fn(f64) -> f64> FallibleIntegrable for Call<G> {
++        type Float = f64;
++        type Input = f64;
++        type Output = f64;
++        type Error = Infallible;
++        fn fallible_integrand(&self, x: &f64) -> Result<f64, Infallible> {
++            Ok((self.0)(*x))
++        }
++    }
++
++    fn segment(
++        rule: &GaussKronrod<f64>,
++        g: impl Fn(f64) -> f64,
++        range: [f64; 2],
++    ) -> Segment<crate::LineSegment<f64>, f64, f64> {
++        let piece = crate::LineSegment::new(range[0], range[1]);
++        let mut work = PanelScratch::default();
++        rule.integrate_piece(&Call(g), &piece, PathKey::new(0), false, &mut work)
++            .unwrap()
++    }
++
++    /// The polynomials through the nodes are exact up to the number of nodes, for every order.
++    #[test]
++    fn end_weights_reproduce_polynomials() {
++        for order in [5, 10, 15, 20, 30, 50] {
++            let rule = GaussKronrod::<f64>::new(GaussKronrodConfig {
++                order,
++                ..GaussKronrodConfig::default()
++            });
++            for power in [0, 1, 2, 3, 10, 2 * order - 1, 2 * order] {
++                let power = i32::try_from(power).unwrap();
++                let mut value = 0.0;
++                for (j, (&x, &[near, far])) in rule.xgk.iter().zip(&rule.end_weights).enumerate() {
++                    value += near * x.powi(power);
++                    if j < order {
++                        value += far * (-x).powi(power);
++                    }
++                }
++                assert!(
++                    (value - NEXT_TO_END.powi(power)).abs() < 1e-12,
++                    "order {order}, x^{power}: {value}"
++                );
++            }
++        }
++    }
++
++    /// A polynomial has an error of a few rounding errors only, and a jump or a kink between the
++    /// outermost node and the end on either side has one that is larger than the true one.
++    #[test]
++    fn ends_are_seen() {
++        let rule = GaussKronrod::<f64>::default();
++        let smooth = segment(&rule, |x| (x - 1.5).powi(7), [1.0, 3.0]);
++        assert!(smooth.error < 1e-11, "{}", smooth.error);
++        // The outermost nodes of [0, 1] are at 0.0022 and 0.9978.
++        for place in [0.0001, 0.001, 0.002, 0.998, 0.999, 0.9999] {
++            let step = segment(&rule, |x| if x < place { 0.0 } else { 1.0 }, [0.0, 1.0]);
++            assert!(step.error > (step.result - (1.0 - place)).abs(), "{place}");
++            let kink = segment(&rule, |x| (x - place).abs(), [0.0, 1.0]);
++            let exact = (place * place + (1.0 - place).powi(2)) / 2.0;
++            assert!(kink.error > (kink.result - exact).abs(), "{place}");
++        }
++    }
++
++    /// The integrand is not evaluated at the ends, where it may be infinite, however short the
++    /// segment is.
++    #[test]
++    fn ends_are_not_sampled() {
++        let rule = GaussKronrod::<f64>::default();
++        for length in [1e-10, 1e-14, 1e-15] {
++            let ends = [1.0, 1.0 + length];
++            let g = |x: f64| {
++                assert!(x != ends[0] || length < 1e-12);
++                assert!(x != ends[1] || length < 1e-12);
++                1.0
++            };
++            let one = segment(&rule, g, ends);
++            assert!((one.result / (ends[1] - ends[0]) - 1.0).abs() < 1e-12);
++        }
++    }
++
++    /// What a split changes is part of the errors of the two halves.
++    #[test]
++    fn the_change_of_a_split_is_an_error() {
++        let rule = GaussKronrod::<f64>::default();
++        let mut work = PanelScratch::default();
++        for i in 1..200 {
++            let place = f64::from(i) / 200.0 + 0.0013;
++            let step = |x: f64| if x < place { 0.0 } else { 1.0 };
++            let whole = segment(&rule, step, [0.0, 1.0]);
++            let before = whole.result;
++            let parts = rule
++                .refine_segment(&Call(step), whole, false, &mut work)
++                .unwrap();
++            let (after, error) = parts
++                .iter()
++                .fold((0.0, 0.0), |(r, e), part| (r + part.result, e + part.error));
++            assert!(error >= (after - before).abs(), "{place}");
++        }
++    }
++}
+diff --git a/tests/jumps_and_kinks.rs b/tests/jumps_and_kinks.rs
+new file mode 100644
+index 0000000..94d5d67
+--- /dev/null
++++ b/tests/jumps_and_kinks.rs
+@@ -0,0 +1,52 @@
++//! Integrands with a jump or a kink at a place that no node meets.
++
++use quad_rs::{Integrable, IntegratorConfig, integrate_interval};
++
++struct Call<G>(G);
++
++impl<G: Fn(f64) -> f64> Integrable for Call<G> {
++    type Float = f64;
++    type Input = f64;
++    type Output = f64;
++
++    fn integrand(&self, x: &f64) -> f64 {
++        (self.0)(*x)
++    }
++}
++
++fn integral(g: impl Fn(f64) -> f64, tolerance: f64) -> f64 {
++    let config = IntegratorConfig::default()
++        .with_absolute_tolerance(tolerance)
++        .with_relative_tolerance(tolerance)
++        .with_max_function_evalutions(100_000)
++        .with_minimum_segment_width(1e-300);
++    integrate_interval(Call(g), 0.0..2.0, config).unwrap().integral
++}
++
++/// 5,000 places. Before the error estimate saw them, one in 60 was off by up to 1e-6.
++#[test]
++fn kinks_everywhere() {
++    for i in 0..5_000 {
++        let place = f64::from(i) / 2_500.0 + 1.2345e-4;
++        let exact = (place * place + (2.0 - place).powi(2)) / 2.0;
++        let result = integral(|x| (x - place).abs(), 1e-10);
++        assert!((result - exact).abs() <= 1e-10 * exact, "{place}: {result} {exact}");
++    }
++    // A place found at random.
++    let place = 0.0010772962536500508;
++    let exact = (place * place + (2.0 - place).powi(2)) / 2.0;
++    assert!((integral(|x| (x - place).abs(), 1e-10) - exact).abs() < 1e-10);
++}
++
++/// Before, one in 25 was off by up to 1e-3.
++#[test]
++fn jumps_everywhere() {
++    for i in 0..5_000 {
++        let place = f64::from(i) / 2_500.0 + 1.2345e-4;
++        for tolerance in [1e-3, 1e-10] {
++            let result = integral(|x| if x < place { 0.0 } else { 1.0 }, tolerance);
++            let exact = 2.0 - place;
++            assert!((result - exact).abs() <= tolerance, "{place}: {result} {exact}");
++        }
++    }
++}
+diff --git a/tests/refinement_evidence.rs b/tests/refinement_evidence.rs
+index 8a3bd2c..f4963e0 100644
+--- a/tests/refinement_evidence.rs
++++ b/tests/refinement_evidence.rs
+@@ -1,4 +1,7 @@
+ use quad_rs::{Integrable, IntegratorConfig, IntegratorError, integrate_real};
++/// Half the width of a peak in the middle, so narrow that the halves of the range do not see it. They
++/// have a sample next to their ends, at 2^-21 of their length.
++const WIDTH: f64 = 1e-7;
+ struct Profile {
+     amplitude: f64,
+     length: f64,
+@@ -8,9 +11,9 @@ impl Integrable for Profile {
+     type Input = f64;
+     type Output = f64;
+     fn integrand(&self, x: &f64) -> f64 {
+-        let u = (x / self.length - 0.5) / 0.001;
++        let u = (x / self.length - 0.5) / WIDTH;
+         if u.abs() < 1. {
+-            self.amplitude / self.length * (1. - u * u) / 0.001
++            self.amplitude / self.length * (1. - u * u) / WIDTH
+         } else {
+             0.
+         }
+@@ -56,7 +59,7 @@ fn physical_support_breakpoints_resolve_both_halves() {
+                 amplitude: 1.,
+                 length: 1.,
+             },
+-            vec![0., 0.499, 0.5, 0.501, 1.],
++            vec![0., 0.5 - WIDTH, 0.5, 0.5 + WIDTH, 1.],
+             config(window),
+         )
+         .unwrap();
+@@ -169,3 +172,24 @@ impl quad_rs::FallibleIntegrable for Profile {
+         Ok(self.integrand(x))
+     }
+ }
++
++/// A wider peak was lost in the same way before the halves had samples next to their ends.
++#[test]
++fn a_peak_that_one_sample_met_is_resolved() {
++    struct Peak;
++    impl Integrable for Peak {
++        type Float = f64;
++        type Input = f64;
++        type Output = f64;
++        fn integrand(&self, x: &f64) -> f64 {
++            let u = (x - 0.5) / 0.001;
++            if u.abs() < 1. {
++                (1. - u * u) / 0.001
++            } else {
++                0.
++            }
++        }
++    }
++    let result = integrate_real(Peak, vec![0., 1.], config(1)).unwrap();
++    assert!((result.integral - 4. / 3.).abs() < 1e-8);
++}
+-- 
+2.43.0
+

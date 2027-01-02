@@ -1,0 +1,387 @@
+From c5bae67f134e1bfe9e3d04dc53fd4a71ec365aa3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 11:08:06 +0000
+Subject: [PATCH] Keep the rounding errors of long sums in Trapezoid, Simpson
+ and Midpoint
+
+The values were added one after the other. In a long sum of nearly equal values
+every addition rounds the same way, so the errors add up: a constant 0.1
+integrated with a million steps was off by 1.3e-11. And the sum could overflow
+although its product with the step is an ordinary number.
+
+The sums carry their rounding errors along (Ogita, Rump and Oishi, SIAM J. Sci.
+Comput. 26 (2005) 1955-1988), and are taken in a smaller unit once they are
+close to the largest double.
+---
+ src/lib.rs           |  1 +
+ src/midpoint/mod.rs  | 27 ++++++++++----
+ src/simpson/mod.rs   | 85 ++++++++++++++++++++++----------------------
+ src/summation.rs     | 83 ++++++++++++++++++++++++++++++++++++++++++
+ src/trapezoid/mod.rs | 37 ++++++++++++++-----
+ 5 files changed, 176 insertions(+), 57 deletions(-)
+ create mode 100644 src/summation.rs
+
+diff --git a/src/lib.rs b/src/lib.rs
+index 5494775..377d1ef 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -223,6 +223,7 @@ pub mod legendre;
+ mod math;
+ pub mod midpoint;
+ pub mod simpson;
++mod summation;
+ pub mod trapezoid;
+ 
+ #[doc(inline)]
+diff --git a/src/midpoint/mod.rs b/src/midpoint/mod.rs
+index eb9b6f7..c4cf202 100644
+--- a/src/midpoint/mod.rs
++++ b/src/midpoint/mod.rs
+@@ -45,7 +45,7 @@
+ #[cfg(feature = "rayon")]
+ use rayon::prelude::{IntoParallelIterator, ParallelIterator};
+ 
+-use crate::__impl_node_rule;
++use crate::{__impl_node_rule, summation::CompensatedSum};
+ 
+ use core::num::NonZeroU32;
+ 
+@@ -79,12 +79,12 @@ impl Midpoint {
+     {
+         let rect_width = (b - a) / f64::from(self.degree().get());
+ 
+-        let sum: f64 = self
++        let sum: CompensatedSum = self
+             .iter()
+             .map(|node| integrand(a + rect_width * (0.5 + node)))
+             .sum();
+ 
+-        sum * rect_width
++        sum.times(rect_width)
+     }
+ 
+     #[cfg(feature = "rayon")]
+@@ -95,12 +95,13 @@ impl Midpoint {
+     {
+         let rect_width = (b - a) / f64::from(self.degree().get());
+ 
+-        let sum: f64 = (0..self.degree().get())
++        let sum = (0..self.degree().get())
+             .into_par_iter()
+             .map(|node| integrand(a + rect_width * (0.5 + f64::from(node))))
+-            .sum();
++            .fold(|| CompensatedSum::ZERO, CompensatedSum::plus)
++            .reduce(|| CompensatedSum::ZERO, CompensatedSum::merge);
+ 
+-        sum * rect_width
++        sum.times(rect_width)
+     }
+ 
+     /// Sets the degree of the midpoint rule to a new value.
+@@ -124,6 +125,20 @@ mod tests {
+ 
+     use super::*;
+ 
++    // A constant, whose integral is the constant itself, also where the sum of its values overflows.
++    #[test]
++    fn test_long_and_large_sums() {
++        for value in [0.1, 1e306, -f64::MAX] {
++            for degree in [1_000, 1_000_000] {
++                let quad = Midpoint::new(degree.try_into().unwrap());
++                let close = |integral: f64| ((integral / 2.0 - value / 2.0) / value).abs() < 1e-15;
++                assert!(close(quad.integrate(0.0, 1.0, |_| value)));
++                #[cfg(feature = "rayon")]
++                assert!(close(quad.par_integrate(0.0, 1.0, |_| value)));
++            }
++        }
++    }
++
+     #[test]
+     fn check_midpoint_integration() {
+         let quad = Midpoint::new(100.try_into().unwrap());
+diff --git a/src/simpson/mod.rs b/src/simpson/mod.rs
+index 67d1f0d..8e4509e 100644
+--- a/src/simpson/mod.rs
++++ b/src/simpson/mod.rs
+@@ -38,7 +38,7 @@
+ #[cfg(feature = "rayon")]
+ use rayon::prelude::{IntoParallelIterator, ParallelIterator};
+ 
+-use crate::__impl_node_rule;
++use crate::{__impl_node_rule, summation::CompensatedSum};
+ 
+ use core::num::NonZeroU32;
+ 
+@@ -69,31 +69,23 @@ impl Simpson {
+     where
+         F: FnMut(f64) -> f64,
+     {
+-        let n = self.iter().count() as f64;
++        let degree = self.degree.get();
++        let n = f64::from(degree);
+ 
+         let h = (b - a) / n;
+ 
+-        // first sum over the interval edges. Skips first index to sum 1..n-1
+-        let sum_over_interval_edges: f64 = self
+-            .iter()
+-            .skip(1)
+-            .map(|node| integrand(a + node * h))
++        // The interval edges but the first and last, and the midpoints f( (x_{k-1} + x_k)/2 ). The
++        // weights 1, 2 and 4 are divided by 4, so that no value overflows.
++        let edges = (1..degree).map(|node| (0.5, a + f64::from(node) * h));
++        let midpoints = (1..=degree).map(|node| (1.0, a + (2.0 * f64::from(node) - 1.0) * h / 2.0));
++        let sum: CompensatedSum = [(0.25, a), (0.25, b)]
++            .into_iter()
++            .chain(edges)
++            .chain(midpoints)
++            .map(|(weight, x)| weight * integrand(x))
+             .sum();
+ 
+-        // sum over the midpoints f( (x_{k-1} + x_k)/2 ), as node N is not included,
+-        // add it in the final result
+-        let sum_over_midpoints: f64 = self
+-            .iter()
+-            .skip(1)
+-            .map(|node| integrand(a + (2.0 * node - 1.0) * h / 2.0))
+-            .sum();
+-
+-        h / 6.0
+-            * (2.0 * sum_over_interval_edges
+-                + 4.0 * sum_over_midpoints
+-                + 4.0 * integrand(a + (2.0 * n - 1.0) * h / 2.0)
+-                + integrand(a)
+-                + integrand(b))
++        sum.times(2.0 * h / 3.0)
+     }
+ 
+     #[cfg(feature = "rayon")]
+@@ -106,27 +98,22 @@ impl Simpson {
+ 
+         let h = (b - a) / n;
+ 
+-        let (sum_over_interval_edges, sum_over_midpoints): (f64, f64) = rayon::join(
+-            || {
+-                (1..self.degree().get())
+-                    .into_par_iter()
+-                    .map(|node| integrand(a + f64::from(node) * h))
+-                    .sum::<f64>()
+-            },
+-            || {
+-                (1..self.degree().get())
+-                    .into_par_iter()
+-                    .map(|node| integrand(a + (2.0 * f64::from(node) - 1.0) * h / 2.0))
+-                    .sum::<f64>()
+-            },
+-        );
+-
+-        h / 6.0
+-            * (2.0 * sum_over_interval_edges
+-                + 4.0 * sum_over_midpoints
+-                + 4.0 * integrand(a + (2.0 * n - 1.0) * h / 2.0)
+-                + integrand(a)
+-                + integrand(b))
++        // Every interval with its midpoint and its right edge.
++        let sum = (1..=self.degree().get())
++            .into_par_iter()
++            .map(f64::from)
++            .fold(
++                || CompensatedSum::ZERO,
++                |sum, node| {
++                    let edge = if node < n { a + node * h } else { b };
++                    sum.plus(integrand(a + (2.0 * node - 1.0) * h / 2.0))
++                        .plus(if node < n { 0.5 } else { 0.25 } * integrand(edge))
++                },
++            )
++            .reduce(|| CompensatedSum::ZERO, CompensatedSum::merge)
++            .plus(0.25 * integrand(a));
++
++        sum.times(2.0 * h / 3.0)
+     }
+ 
+     /// Sets the degree of the Simpson rule to a new value.
+@@ -163,6 +150,20 @@ mod tests {
+         approx::assert_abs_diff_eq!(integral, 1.0 / 3.0, epsilon = 0.0001);
+     }
+ 
++    // A constant, whose integral is the constant itself, also where the sum of its values overflows.
++    #[test]
++    fn test_long_and_large_sums() {
++        for value in [0.1, 1e306, -f64::MAX] {
++            for degree in [1_000, 1_000_000] {
++                let quad = Simpson::new(degree.try_into().unwrap());
++                let close = |integral: f64| ((integral / 2.0 - value / 2.0) / value).abs() < 1e-15;
++                assert!(close(quad.integrate(0.0, 1.0, |_| value)));
++                #[cfg(feature = "rayon")]
++                assert!(close(quad.par_integrate(0.0, 1.0, |_| value)));
++            }
++        }
++    }
++
+     #[test]
+     fn check_derives() {
+         let quad = Simpson::new(10.try_into().unwrap());
+diff --git a/src/summation.rs b/src/summation.rs
+new file mode 100644
+index 0000000..d55f591
+--- /dev/null
++++ b/src/summation.rs
+@@ -0,0 +1,83 @@
++//! Sums that do not lose digits when they are long, and do not overflow before their product with
++//! the step does.
++
++/// A sum with the rounding error of every addition added back at the end (Ogita, Rump and Oishi,
++/// SIAM J. Sci. Comput. 26 (2005) 1955-1988). Plain sums of a long run of nearly equal values
++/// round the same way every time, so that the errors add up.
++#[derive(Debug, Clone, Copy)]
++pub(crate) struct CompensatedSum {
++    sum: f64,
++    correction: f64,
++    /// What the values are multiplied by: 1, or 2^-64 once they are so large that their sum could
++    /// overflow.
++    unit: f64,
++}
++
++/// 2^-64
++const SMALL_UNIT: f64 = 1.0 / 18_446_744_073_709_551_616.0;
++
++impl CompensatedSum {
++    pub(crate) const ZERO: Self = Self {
++        sum: 0.0,
++        correction: 0.0,
++        unit: 1.0,
++    };
++
++    /// The sum with `value` added.
++    #[inline]
++    pub(crate) fn plus(mut self, value: f64) -> Self {
++        const LIMIT: f64 = f64::MAX / 4.0;
++        if self.unit == 1.0 && (value.abs() > LIMIT || self.sum.abs() > LIMIT) {
++            self = self.in_small_unit();
++        }
++        self.add(value * self.unit);
++        self
++    }
++
++    /// Adds a term that is in the unit of the sum.
++    #[inline]
++    fn add(&mut self, term: f64) {
++        let sum = self.sum + term;
++        let added = sum - self.sum;
++        self.correction += (self.sum - (sum - added)) + (term - added);
++        self.sum = sum;
++    }
++
++    fn in_small_unit(self) -> Self {
++        let factor = SMALL_UNIT / self.unit;
++        Self {
++            sum: self.sum * factor,
++            correction: self.correction * factor,
++            unit: SMALL_UNIT,
++        }
++    }
++
++    /// The sum of two sums.
++    #[cfg(feature = "rayon")]
++    pub(crate) fn merge(mut self, mut other: Self) -> Self {
++        if self.unit != other.unit || self.sum.abs().max(other.sum.abs()) > f64::MAX / 4.0 {
++            self = self.in_small_unit();
++            other = other.in_small_unit();
++        }
++        self.add(other.sum);
++        self.correction += other.correction;
++        self
++    }
++
++    /// The sum multiplied by `factor`.
++    pub(crate) fn times(self, factor: f64) -> f64 {
++        // An infinite or undefined sum has no correction.
++        let sum = if self.sum.is_finite() {
++            self.sum + self.correction
++        } else {
++            self.sum
++        };
++        sum * factor / self.unit
++    }
++}
++
++impl core::iter::Sum<f64> for CompensatedSum {
++    fn sum<I: Iterator<Item = f64>>(values: I) -> Self {
++        values.fold(Self::ZERO, Self::plus)
++    }
++}
+diff --git a/src/trapezoid/mod.rs b/src/trapezoid/mod.rs
+index 8ab9bc6..e23d694 100644
+--- a/src/trapezoid/mod.rs
++++ b/src/trapezoid/mod.rs
+@@ -27,7 +27,7 @@ use rayon::iter::{IntoParallelIterator, ParallelIterator};
+ 
+ use core::num::NonZeroU32;
+ 
+-use crate::__impl_node_rule;
++use crate::{__impl_node_rule, summation::CompensatedSum};
+ 
+ /// A trapezoid rule.
+ ///
+@@ -77,11 +77,12 @@ impl Trapezoid {
+     {
+         let degree = self.degree.get();
+         let delta_x = (b - a) / f64::from(degree);
+-        let edge_points = (integrand(a) + integrand(b)) / 2.0;
+-        let sum: f64 = (1..degree)
+-            .map(|x| integrand(a + f64::from(x) * delta_x))
++        let edge_points = [integrand(a) / 2.0, integrand(b) / 2.0];
++        let sum: CompensatedSum = edge_points
++            .into_iter()
++            .chain((1..degree).map(|x| integrand(a + f64::from(x) * delta_x)))
+             .sum();
+-        (edge_points + sum) * delta_x
++        sum.times(delta_x)
+     }
+ 
+     #[cfg(feature = "rayon")]
+@@ -92,12 +93,14 @@ impl Trapezoid {
+     {
+         let degree = self.degree.get();
+         let delta_x = (b - a) / f64::from(degree);
+-        let edge_points = (integrand(a) + integrand(b)) / 2.0;
+-        let sum: f64 = (1..degree)
++        let sum = (1..degree)
+             .into_par_iter()
+             .map(|x| integrand(a + f64::from(x) * delta_x))
+-            .sum();
+-        (edge_points + sum) * delta_x
++            .fold(|| CompensatedSum::ZERO, CompensatedSum::plus)
++            .reduce(|| CompensatedSum::ZERO, CompensatedSum::merge)
++            .plus(integrand(a) / 2.0)
++            .plus(integrand(b) / 2.0);
++        sum.times(delta_x)
+     }
+ 
+     /// Sets the degree of the trapezoid rule to a new value.
+@@ -135,6 +138,22 @@ mod test {
+         assert_abs_diff_eq!(integral, 1.0 / 3.0, epsilon = 0.000001);
+     }
+ 
++    // A constant, whose integral is the constant itself, also where the sum of its values overflows.
++    #[test]
++    fn test_long_and_large_sums() {
++        for value in [0.1, 1e306, -f64::MAX] {
++            for degree in [1_000, 1_000_000] {
++                let quad = Trapezoid::new(degree.try_into().unwrap());
++                let close = |integral: f64| ((integral / 2.0 - value / 2.0) / value).abs() < 1e-15;
++                assert!(close(quad.integrate(0.0, 1.0, |_| value)));
++                #[cfg(feature = "rayon")]
++                assert!(close(quad.par_integrate(0.0, 1.0, |_| value)));
++            }
++        }
++        let quad = Trapezoid::new(10.try_into().unwrap());
++        assert_eq!(quad.integrate(0.0, 1.0, |x| 1.0 / x), f64::INFINITY);
++    }
++
+     #[test]
+     fn verify_from_equivalence() {
+         let new = Trapezoid::new(100.try_into().unwrap());
+-- 
+2.43.0
+

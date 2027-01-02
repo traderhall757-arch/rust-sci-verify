@@ -15,7 +15,7 @@ Each fix has two parts that CI keeps identical:
 `scripts/check_fixes.py --run-tests` (CI `guardrails` job) applies the patches
 of each fix crate, in order, to the pinned upstream source, checks that the copied items match it character
 for character, and runs the patched crate's own test suite. The versions of its
-dependencies come from the release's `Cargo.lock`; sci-rs, butterworth, lsap and linregress ship none, so
+dependencies come from the release's `Cargo.lock`; sci-rs, butterworth, lsap, linregress and quadrature ship none, so
 a `Cargo.lock` in their folders here holds them (for this check only, not part of
 the patch). `fixes/welch-sde/Cargo.lock` is the release's without the chart crate complot, which does not build in CI
 and which no unit test uses. Of the suites of scirs2-signal, scirs2-stats, scirs2-integrate, scirs2-special, scirs2-core, scirs2-interpolate, anofox-statistics, find_peaks, windowfunctions, butterworth,
@@ -55,6 +55,10 @@ still the newest one on crates.io, so no patch belongs to an old release.
 | [ndarray-interp/0001-Fix-the-not-a-knot-end-and-steps-of-any-size-in-Cubi.patch](ndarray-interp/0001-Fix-the-not-a-knot-end-and-steps-of-any-size-in-Cubi.patch) | [096](../findings/096-ndarray-interp-cubic-spline-not-a-knot.md) and [230](../findings/230-ndarray-interp-cubic-spline-size.md) (`CubicSpline`) | ndarray-interp 0.6.0 (crates.io source) | Milestone 14, part 134. Clears all 54 points of these findings. Held: nothing is submitted until the project is finished and tested |
 | [lsap/0001-Accept-infinite-costs-and-keep-small-costs-beside-la.patch](lsap/0001-Accept-infinite-costs-and-keep-small-costs-beside-la.patch) | [104](../findings/104-lsap-infinite-cost.md) and [236](../findings/236-lsap-path-lengths.md) (`solve`, `get_assigned_cost`) | lsap 1.0.2 (crates.io source) | Milestone 14, part 134. Clears all 18 points of these findings. Held: nothing is submitted until the project is finished and tested |
 | [u-numflow/0001-Fix-skewness-kurtosis-and-the-Box-Cox-transform-for-.patch](u-numflow/0001-Fix-skewness-kurtosis-and-the-Box-Cox-transform-for-.patch) | [237](../findings/237-u-numflow-skewness-kurtosis.md) (`skewness_moment`, `kurtosis_moment`, `skewness`, `kurtosis`), [143](../findings/143-u-numflow-box-cox-small-lambda.md) (`box_cox`), [341](../findings/341-u-numflow-inverse-box-cox.md) (`inverse_box_cox`) | u-numflow 0.17.0 (crates.io source) | Milestone 14, part 134. Clears all 300 points of these findings. Held: nothing is submitted until the project is finished and tested |
+| [quadrature/0001-Integrate-peaks-jumps-kinks-waves-and-strong-singula.patch](quadrature/0001-Integrate-peaks-jumps-kinks-waves-and-strong-singula.patch) | [090](../findings/090-quadrature-integrate.md) (`integrate`) | quadrature 0.1.2 (crates.io source) | Milestone 14, part 134. Clears all 20 points of this finding. Held: nothing is submitted until the project is finished and tested |
+| [numeris/0001-Fix-adaptive_simpson-for-waves-jumps-and-infinite-en.patch](numeris/0001-Fix-adaptive_simpson-for-waves-jumps-and-infinite-en.patch) | [224](../findings/224-numeris-adaptive-simpson.md) (`quad::adaptive_simpson`), [228](../findings/228-numeris-trapezoid-simpson-summation.md) (`quad::trapezoid`, `simpson`) | numeris 0.7.1 (crates.io source) | Milestone 14, part 134. Clears all 30 points of these findings. Held: nothing is submitted until the project is finished and tested |
+| [gauss-quad/0001-Keep-the-rounding-errors-of-long-sums-in-Trapezoid-S.patch](gauss-quad/0001-Keep-the-rounding-errors-of-long-sums-in-Trapezoid-S.patch) | [107](../findings/107-gauss-quad-simpson-summation.md) (`Trapezoid`, `Simpson`, `Midpoint`) | gauss-quad 0.3.2 (crates.io source) | Milestone 14, part 134. Clears all 15 points of this finding. Held: nothing is submitted until the project is finished and tested |
+| [quad-rs/0001-See-jumps-and-kinks-wherever-they-are.patch](quad-rs/0001-See-jumps-and-kinks-wherever-they-are.patch) | [242](../findings/242-quad-rs-kinks.md) (`integrate_interval` and the other adaptive integrals) | quad-rs 0.7.0 (crates.io source) | Milestone 14, part 134. Clears the 1 point of this finding. Held: nothing is submitted until the project is finished and tested |
 
 ## Notes for submission (puruspe)
 
@@ -416,6 +420,16 @@ still the newest one on crates.io, so no patch belongs to an old release.
 - **ndarray-interp:** all upstream tests pass unchanged; their uneven splines have natural or clamped ends. What users notice: another curve for uneven steps with a not-a-knot end on the right, which is the default. Three tests are new.
 - **lsap:** all upstream tests pass unchanged. What users notice: `Infeasible` or an assignment where a matrix with infinity gave `Invalid`. Fractions take 1.7 to 2.1 times as long, whole numbers 1.2 to 1.7 times. The crate is a translation of SciPy's C++ code (BSD-3-Clause); the patch takes nothing more from it.
 - **u-numflow:** the 408 unit tests pass unchanged. One test in `tests/`, `the_gamma_holds_its_digits_to_a_shape_of_1e10` in `large_shape_limits.rs`, fails here for the release as well, so the check runs the unit tests only. What users notice: `None` for all constant data; the skewness takes 4.2 times as long, `box_cox` the same time.
+
+## Notes for submission (quadrature, numeris, gauss-quad, quad-rs)
+
+- The patches are against the crates.io sources, not git clones. The commit author is a placeholder, as for puruspe. No public signature changes in any of the four, and no dependency.
+- **quadrature:** BSD-2-Clause by its `Cargo.toml`; the release has no licence file. It is a port of John D. Cook's C++ code (BSD). All upstream tests pass unchanged, and six are new. `double_exponential_constants.py` in the release writes the table of nodes; the patch replaces it, because the nodes are now distances from the nearer end and reach further.
+  What users notice: more than 385 evaluations where they are needed, and an error estimate that is above the target when the target is not met. The crate has had no release since 2017, so there may be nobody to merge it.
+- **numeris:** all upstream tests pass unchanged, and nine are new. What users notice: results where there was `MaxDepthExceeded`, and 2 to 4 times the time for cheap smooth functions.
+- **gauss-quad:** all upstream tests pass unchanged. `Midpoint` is in the patch and in no check here, because SciPy has no match for it. Its source files have Windows line endings, which the patch keeps.
+- **quad-rs:** three tests in `tests/refinement_evidence.rs` change. They expect `UnresolvedRefinement` for a peak of width 1e-3 that only the midpoint meets; the samples next to the ends see it now and the integral comes out right, so the tests use a width of 1e-7. Its `evaluations_per_segment` is 2 larger, which the evaluation counts in the result show.
+  The release ships a `rust-toolchain.toml` that asks for the newest Rust; the check here uses this repository's version instead (`scripts/check_fixes.py`).
 
 ## Draft pull request text (puruspe)
 
@@ -919,6 +933,46 @@ For the owner to post if approved, each with the disclosure at the end.
 > The central moments took the deviations from the rounded mean: with data at 1e12 times their spread the skewness is off by 1e-4, and six times 0.1 had a skewness of -1. Very large or small data gave NaN. `box_cox` took the logarithm for every |lambda| below 1e-10, which is off by up to 3.6e-8, and `inverse_box_cox` lost digits in `1 + lambda * y`: 1e-8 at lambda = 1e-8.
 >
 > The moments are now taken in units of the data's size, from deviations corrected by their own mean, and the adjusted and unadjusted functions share them. The transforms use `exp_m1` and `ln_1p` down to |lambda| = 1e-25. Compared with mpmath, every result is right to 1e-13. The four moment functions take about 4 times as long, the transforms the same time.
+
+> AI disclosure: the analysis and the patch were written by Claude (an AI
+> model by Anthropic) for the rust-sci-verify project, which checks Rust
+> numerical crates against mpmath; submitted by me on the project's behalf.
+
+## Draft pull request texts (quadrature, numeris, gauss-quad, quad-rs)
+
+For the owner to post if approved, each with the disclosure at the end.
+
+**quadrature**
+
+> **Integrate peaks, jumps, kinks, waves and strong singularities**
+>
+> `integrate` applied the rule once to the whole range, with at most 385 evaluations. At a jump, a kink, a narrow peak or a wave with more than 65 periods it returned what it had then: 365 instead of 312 for 1/(1e-4 + x^2) on [-1, 1], and 0.28999 instead of 0.29 for |x - 0.3| on [0, 1] with a target of 1e-10. For a kink the error estimate was below the target in one case out of eleven.
+>
+> The part with the largest error is now split, up to 200 parts and without an allocation. The nodes are stored by their distance from the nearer end and reach as far as a double does, so x^-0.9 is integrated as well. On 3,600 random integrals of 12 kinds with a target of 1e-10 the release misses 1,456 and this version none. Smooth functions take 2 to 4 times as long.
+
+**numeris**
+
+> **Fix adaptive_simpson for waves, jumps and infinite ends, and the rounding of long sums**
+>
+> `adaptive_simpson` returns 8e-32 instead of 0.5 for sin^2(4 pi x) on [0, 1], because its first five samples are equal. And it returns `MaxDepthExceeded` for a step, for 1/sqrt(x) and for x^0.25 on [0, 1], because the tolerance falls faster than the error there.
+>
+> The first split is at an uneven place now, every piece is checked at one more place, and the halves share the tolerance by their errors. An infinite value at an end is left out, and the number of pieces is limited, so that a function that oscillates without end returns too. `trapezoid` and `simpson` keep the rounding errors of their sums: a constant 0.1 with a million steps was
+> off by 1.3e-11. No signature changes. Cheap smooth functions take 2 to 4 times as long.
+
+**gauss-quad**
+
+> **Keep the rounding errors of long sums in Trapezoid, Simpson and Midpoint**
+>
+> In a long sum of nearly equal values every addition rounds the same way, so the errors add up: a constant 0.1 integrated with a million steps was off by 1.3e-11, and values of 1e306 gave infinity although the integral is finite. The sums now carry their rounding errors along (Ogita, Rump and Oishi, 2005), and the results are right to 3e-16. `par_integrate` does the same. The rules
+> take 2.3 to 3 times as long where the function itself costs nothing.
+
+**quad-rs**
+
+> **See jumps and kinks wherever they are**
+>
+> The error estimate is QUADPACK's (200 d / s)^1.5 s. For some places of a jump or a kink the Gauss and the Kronrod sum agree by chance, and the power makes almost nothing of the small difference, so the piece is never split. Of 20,000 kinks |x - q| on [0, 2], 301 came out with more than the requested error of 1e-10, up to 1.1e-6; of 3,000 jumps 128, up to 1.8e-3.
+>
+> The estimate is d itself now, one more sample next to each end is compared with the polynomial through the nodes, and the change that a split makes counts as an error of its parts. All 23,000 are right. A piece takes 23 evaluations instead of 21, and smooth functions about 10% more in all. Three tests expected an error for a peak that is now found; they use a narrower one.
 
 > AI disclosure: the analysis and the patch were written by Claude (an AI
 > model by Anthropic) for the rust-sci-verify project, which checks Rust

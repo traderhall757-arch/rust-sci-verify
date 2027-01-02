@@ -1,0 +1,26 @@
+[package]
+name = "gauss-quad-fix"
+version = "0.1.0"
+description = "gauss-quad 0.3.2 Trapezoid and Simpson with the fix in fixes/gauss-quad/, so the harness can verify them"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+upstream = "gauss-quad"
+patch = "fixes/gauss-quad/0001-Keep-the-rounding-errors-of-long-sums-in-Trapezoid-S.patch"
+
+[package.metadata.rsv.fix.items]
+"src/summation.rs" = ["SMALL_UNIT", "impl CompensatedSum fn plus", "impl CompensatedSum fn add", "impl CompensatedSum fn in_small_unit", "impl CompensatedSum fn times", "impl core::iter::Sum<f64> for CompensatedSum fn sum"]
+"src/trapezoid/mod.rs" = ["impl Trapezoid fn integrate"]
+"src/simpson/mod.rs" = ["impl Simpson fn integrate"]
+
+[lints]
+workspace = true
