@@ -245,6 +245,7 @@ fn a_tolerance_below_the_rounding_errors_is_met_as_well_as_possible() {
 }
 
 #[test]
+#[allow(clippy::float_cmp)] // Infinities are compared exactly.
 fn rules_add_large_and_infinite_values() {
     // The sums are above the largest double, and the integrals are not.
     for big in [1e307, 1e308, 1.7e308] {

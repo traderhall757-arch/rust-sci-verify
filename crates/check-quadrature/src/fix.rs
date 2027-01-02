@@ -43,6 +43,7 @@ type Case = (
 );
 
 #[rustfmt::skip]
+#[allow(clippy::approx_constant)] // Results, not constants.
 fn cases() -> Vec<Case> {
     vec![
         ("constant", |_| 3.0, 0.0, 2.0, 6.0, [
@@ -152,6 +153,7 @@ fn errors_and_costs_are_as_documented() {
 }
 
 #[test]
+#[allow(clippy::float_cmp)] // Exact results, and one exact place.
 fn values_that_are_no_numbers_do_not_count() {
     // None at all: no result to rely on.
     let none = integrate(|_| f64::NAN, 0.0, 1.0, 1e-6);
@@ -203,11 +205,6 @@ fn ranges_and_values_of_any_size() {
     assert!((wide.integral - 3.4).abs() < 1e-10, "{wide:?}");
     // Two doubles apart there is nothing to split.
     let next = 1.0 + 2.0 * f64::EPSILON;
-    let narrow = integrate(
-        |x| if x == 1.0 + f64::EPSILON { 1e30 } else { 0.0 },
-        1.0,
-        next,
-        1e-10,
-    );
+    let narrow = integrate(|x| if x > 1.0 { 1e30 } else { 0.0 }, 1.0, next, 1e-10);
     assert!(narrow.num_function_evaluations < 2_000, "{narrow:?}");
 }

@@ -1,5 +1,5 @@
 //! quadrature 0.1.2 `integrate` with the fix in `fixes/quadrature/` applied, so the harness can verify it before it is
-//! offered upstream. Root causes and evidence: `findings/090-quadrature-singular-peak.md`.
+//! offered upstream. Root causes and evidence: `findings/090-quadrature-integrate.md`.
 //!
 //! The patch changes:
 //! - the part of the range with the largest error is split, up to 200 parts, where one rule for the whole range was all
