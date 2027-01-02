@@ -1788,11 +1788,11 @@ pub fn inverf(p: f64) -> f64 {
     inverf_center(p)
 }
 
-/// `inverf` for p from -1/2 to 1/2: Halley's method on erf(x) = p from the first term of the
-/// Maclaurin series (DLMF 7.17.3), which is within 6%. Each step cubes the error.
+/// `inverf` for p from -1/2 to 1/2: Halley's method on erf(x) = p from p itself, which is within
+/// 13%. Each step cubes the error.
 #[rustfmt::skip]
 fn inverf_center(p: f64) -> f64 {
-    let mut x = p / FRAC_2_SQRT_PI;
+    let mut x = p;
     for _ in 0..3 {
         let err = p - erf(x);
         x += err / (FRAC_2_SQRT_PI * (-x * x).exp() - x * err);

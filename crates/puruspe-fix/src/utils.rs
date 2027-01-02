@@ -9,7 +9,7 @@ pub fn frexp(x: f64) -> (f64, i32) {
     }
 
     // A subnormal number has no implicit leading bit: make it a normal one first
-    if x.abs() < f64::MIN_POSITIVE {
+    if x.abs() <= f64::MIN_POSITIVE {
         let (mantissa, exponent) = frexp(x * 18014398509481984.0); // 2^54
         return (mantissa, exponent - 54);
     }

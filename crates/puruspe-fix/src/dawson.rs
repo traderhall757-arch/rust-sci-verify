@@ -14,14 +14,14 @@ pub fn dawson(x: f64) -> f64 {
         // DLMF 7.6.3
         x * polynomial(x * x, MACLAURIN)
     } else if ax <= 7. {
-        rybicki(ax).copysign(x)
+        rybicki(x)
     } else {
         let t = 0.5 / x / x;
         0.5 / x * (1. + t * asymptotic(t))
     }
 }
 
-/// F(x) for 1/2 < x <= 7 by Rybicki's method (Computers in Physics 3 (1989) 85-87), the sum
+/// F(x) for 1/2 < |x| <= 7 by Rybicki's method (Computers in Physics 3 (1989) 85-87), the sum
 ///
 /// $$ \frac{1}{\sqrt{\pi}} \sum_{n \text{ odd}} \frac{e^{-(x - n h)^2}}{n} $$
 ///
