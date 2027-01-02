@@ -22,6 +22,7 @@ upstream = "lsap"
 patch = "fixes/lsap/0001-Accept-infinite-costs-and-keep-small-costs-beside-la.patch"
 # The release ships none.
 lock = "fixes/lsap/Cargo.lock"
+upstream_warnings = "parameters of the released `augmenting_path` have names like SR and MINUS_1"
 
 [package.metadata.rsv.fix.items]
 "src/lib.rs" = ["LSAPError", "get_assigned_cost", "solve", "scale_down", "has_exact_sums", "impl Length for f64 fn plus", "impl Length for f64 fn minus", "impl Length for f64 fn plus_cost", "Twofold", "impl Twofold fn sum", "impl Length for Twofold fn plus", "impl Length for Twofold fn minus", "impl Length for Twofold fn plus_cost", "assign", "augmenting_path", "argsort_iter"]

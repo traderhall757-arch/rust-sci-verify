@@ -4026,6 +4026,9 @@ _Updated at the end of every session. Start here._
     **Speed:** lsap 1.7 to 2.1 times as long for fractions, 1.2 to 1.7 for whole numbers; linregress 1.1 (10 points) to 2.6 times (1,000); ndarray-stats `skewness` 1.1 (10 values) to 2.6 times (1,000), `geometric_mean` up to 1.25; u-numflow `skewness` 4.2 times, its transforms and the splines the same.
     **Seen, not fixed:** ndarray-stats `harmonic_mean` and `mean` add without keeping rounding errors, so they lose digits for a million values; u-numflow's `WelfordAccumulator` squares and cubes deviations as they are, so it cannot hold for extreme sizes; lsap with costs whose sizes differ by more than 1e31 times; ndarray-interp panics for an x whose whole range is below 1e-308; linregress takes a residual below about 1e-30 of the largest value for 0.
     **Checks changed:** the list of expected failures for 341, and the lists of 237 now also for the two adjusted functions; lints allowed in the copied code of ndarray-interp and lsap (listed in the crates, with the reason); changes that the mutation check tries and no test can notice are excluded in `.cargo/mutants.toml`, each with its reason. No signature changes. Held: nothing went to any other project. The gap total stays 906.6. Next finding number 342, next question 30.
+    Ten mutants in the copied code are excluded with reasons in `.cargo/mutants.toml`, and `scripts/check_fixes.py` changed: upstream tests run with the Rust version of `rust-toolchain.toml` (they
+    ran with the newest one of the machine), and a fix crate whose published source has compiler warnings of its own says so with `upstream_warnings`, with a reason; then the warnings are reported
+    and not errors, and every test still runs (lsap: names like `SR`; ndarray-interp: two left out lifetimes).
 
 ### The whole statrs patch in sum (parts 73 to 79, 121 to 123 and 126 to 128)
 
