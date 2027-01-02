@@ -1250,4 +1250,53 @@ exclude_re = [
   'crates/scirs2-interpolate-fix/src/scattered_nd/exact_kdtree\.rs:(67:31: replace < with (<=|==|>)|68:50: replace / with [%*]) in ExactKdTree::k_nearest$',
   # reason: equivalent, on the edge between two of the three parts both give the same value.
   'crates/scirs2-interpolate-fix/src/triangulation_interp/clough_tocher\.rs:26[69]:15: replace < with <= in evaluate_in_triangle$',
+  # anofox-statistics-fix (part 132).
+  # reason: never reached, the check before it refuses the same tables.
+  'crates/anofox-statistics-fix/src/categorical/chisq\.rs:44:19: replace \|\| with && in chisq_test$',
+  # reason: equivalent, the sign of a distance of 0.
+  'crates/anofox-statistics-fix/src/categorical/chisq\.rs:73:29: replace < with <= in chisq_test$',
+  # reason: equivalent, there are at least 3 pairs.
+  'crates/anofox-statistics-fix/src/correlation/kendall\.rs:(141:10: replace > with >=|144:10: replace > with >=) in compute_kendall_significance$',
+  # reason: equivalent, any different distances below 1/2 from the whole number leave the order of the values as it is.
+  'crates/anofox-statistics-fix/src/nonparametric/mod\.rs:(55:19: replace - with \+|55:26: replace \* with /|55:31: replace \+ with \*) in mann_whitney_exact_p$',
+  # reason: equivalent, the differences of 0 are left out before.
+  'crates/anofox-statistics-fix/src/nonparametric/wilcoxon\.rs:285:29: replace > with >= in wilcoxon_signed_rank$',
+  # reason: equivalent, at exactly 1e300 both factors keep every digit.
+  'crates/anofox-statistics-fix/src/utils/centered\.rs:106:64: replace > with >= in headroom$',
+  # reason: equivalent, the unit is a power of two that cancels; any near the size of the sample keeps every digit.
+  'crates/anofox-statistics-fix/src/utils/centered\.rs:(193:54: replace - with \+|195:34: replace \|\| with &&) in center$',
+  # reason: equivalent, only the square of this sum is used.
+  'crates/anofox-statistics-fix/src/utils/centered\.rs:228:18: replace \+ with - in correlation$',
+  # reason: equivalent, the squares are of the order of 1 in their unit, and the bound is far from both the rounding errors (1e-64) and what the nearest data leave.
+  'crates/anofox-statistics-fix/src/utils/centered\.rs:232:33: replace \* with / in correlation$',
+  # reason: equivalent, the tail at 40 is below the smallest double.
+  'crates/anofox-statistics-fix/src/utils/dist\.rs:48:10: replace > with >= in normal_tail$',
+  # reason: the limit moves from 8.9 to 6.4 or 7.7, and the residue left out there is 1e-15 of the tail or less.
+  'crates/anofox-statistics-fix/src/utils/dist\.rs:(63:24: replace < with <=|63:30: replace \* with \+|63:35: replace \* with \+) in normal_tail$',
+  # reason: equivalent, statrs gives NaN for NaN too (the guard is the release's).
+  'crates/anofox-statistics-fix/src/utils/dist\.rs:176:18: replace match guard !x\.is_nan\(\) with true in chisq_sf$',
+  # reason: equivalent, at exactly 1e9 both forms give the same double.
+  'crates/anofox-statistics-fix/src/utils/students_t\.rs:42:10: replace > with >= in log_square$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/anofox-statistics-fix/src/utils/students_t\.rs:(73:21: replace > with >=|98:10: replace < with <=) in tail_at$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/anofox-statistics-fix/src/utils/students_t\.rs:142:10: replace > with >= in center$',
+  # reason: equivalent, the sum goes on a little longer.
+  'crates/anofox-statistics-fix/src/utils/students_t\.rs:151:26: replace \* with / in center$',
+  # reason: equivalent, both are 0 at 1/2.
+  'crates/anofox-statistics-fix/src/utils/students_t\.rs:170:10: replace < with <= in quantile$',
+  # reason: equivalent, at exactly 1/2 both starts and both steps lead to the root.
+  'crates/anofox-statistics-fix/src/utils/students_t\.rs:(184:27: replace < with <=|193:30: replace < with <=) in quantile_above$',
+  # reason: a start further below the root, from where Newton's method reaches the same one.
+  'crates/anofox-statistics-fix/src/utils/students_t\.rs:186:45: replace \* with \+ in quantile_above$',
+  # reason: equivalent for the range, by symmetry: its smallest value takes the place of the largest.
+  'crates/anofox-statistics-fix/src/posthoc/tukey_dist\.rs:35:15: replace - with \+ in normal_between$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/anofox-statistics-fix/src/posthoc/tukey_dist\.rs:78:16: replace > with >= in exp_deficit$',
+  # reason: equivalent, the step to stop at, and more terms that are too small to count.
+  'crates/anofox-statistics-fix/src/posthoc/tukey_dist\.rs:(143:22: replace < with <=|149:45: replace > with <|149:51: replace \|\| with &&) in StudentizedRange::sum_outwards$',
+  # reason: equivalent, the two directions in the other order.
+  'crates/anofox-statistics-fix/src/posthoc/tukey_dist\.rs:141:31: replace \+ with - in StudentizedRange::sum_outwards$',
+  # reason: equivalent, each tail gives the same quantile at 1/2.
+  'crates/anofox-statistics-fix/src/posthoc/tukey_dist\.rs:236:18: replace < with <= in StudentizedRange::quantile$',
 ]

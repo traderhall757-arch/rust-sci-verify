@@ -54,6 +54,12 @@ times 1e160, Welch: t = -0.0, df = NaN, p = NaN
 t does not change when both samples are multiplied by a constant. The second route is the plain double evaluation of the
 dataset's tests, which divides the samples by a power of two first and is right at every scale.
 
+## Fix
+
+Part 132 (2027-01-02), in [the anofox-statistics patch](../fixes/anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch), held, not submitted (rule 8), copied in `crates/anofox-statistics-fix`. The sums of the samples are formed in twice the working precision (T. J. Dekker, Numer. Math. 18 (1971), 224-242), relative to the first value and in units of a power of two next to the largest distance from it (`src/utils/centered.rs`). So no square leaves the range of a double, and Welch's degrees of freedom come from the shares of the two samples in the squared error, which are at most 1. Values above 1e300 are taken a quarter as large first, because their differences could overflow. All points of `ttest_ind` pass ([reports/anofox-statistics-fix-0.1.0.md](../reports/anofox-statistics-fix-0.1.0.md)).
+
+Off the grid: see [finding 105](105-anofox-statistics-t-test.md), whose scans hold sizes from 1e-290 to 1e290. For the one-sample and the paired test see [finding 334](334-anofox-statistics-t-test-one-sample.md).
+
 ## Notes
 
 - Root cause: `src/utils/math.rs` squares the deviations as they are, so the variance is infinite above about 1e154 and 0 below about
@@ -70,4 +76,4 @@ dataset's tests, which divides the samples by a power of two first and is right 
 - Added in part 124: between the sizes where Welch's test is right and where it gives NaN lies a window, spreads from about 2e-81 to 6e-79, in which the squared variances are subnormal and keep a few bits only. Scratch scan (not committed, rule 6; xorshift64, seed 12402): 20,000 pairs
   of 3 to 32 values, size 10^U(-82, -76), of which 4,635 of the 14,070 with a value have a p more than 1e-6 off, by up to 122% of it. mpmath computes the new row of the table with 50 and with 100 digits.
 - Gap-map row `scipy.stats.ttest_ind`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

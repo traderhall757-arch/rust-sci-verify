@@ -102,8 +102,9 @@ are mutants with a real type error, such as a default value for a type that has 
   watchdog (`crates/check-statrs-fix/src/watchdog.rs`): a call that runs
   over 5 s ends the test process with an error, and so does a whole test
   that runs over `RSV_TEST_TIME_LIMIT_SECS`, which the mutation jobs
-  set to 12 (ordinary runs set no total limit). `check-scirs2-stats` has only
-  the total limit (`src/clock.rs`). An endless or very slow mutant
+  set to 12 (ordinary runs set no total limit). `check-scirs2-stats` and
+  `check-anofox-statistics` with its fix crate have only the total limit
+  (`src/clock.rs`). An endless or very slow mutant
   then fails instead of timing out.
 
 ### Pull requests: how the check is split

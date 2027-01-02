@@ -40,6 +40,12 @@ Output:
 All three tables have |O - E| < 0.5 in every cell, so the corrected statistic is 0 and the p-value 1, by exact
 fractions. SciPy and R's `chisq.test`, which the crate names as its model, subtract min(0.5, |O - E|).
 
+## Fix
+
+Part 132 (2027-01-02), in [the anofox-statistics patch](../fixes/anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch), held, not submitted (rule 8), copied in `crates/anofox-statistics-fix`. The correction is the smaller of 1/2 and |O - E|, as in R and SciPy. Both are whole numbers over the total, so the comparison is exact ([finding 186](186-anofox-statistics-chisq-near-independence.md)). All points of `chi2_contingency` and `chi2_contingency_near` pass ([reports/anofox-statistics-fix-0.1.0.md](../reports/anofox-statistics-fix-0.1.0.md); worst 3.2e-14).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route at 40 digits or more, limit 1e-12): seeds 13201 to 13203, 13213, 13214 and 13223, 899 tables of 2 x 2 to 5 x 5 counts up to 1e14, half with the correction: none wrong in the fix (worst 3.4e-14); the release is wrong at 142 of 796.
+
 ## Notes
 
 - Root cause: `src/categorical/chisq.rs:79-81` uses `(o - e).abs() - 0.5`, which goes negative
@@ -53,4 +59,4 @@ fractions. SciPy and R's `chisq.test`, which the crate names as its model, subtr
   the correction and |O - E| < 0.5 are wrong, the p-value by up to 0.94; the other 3,890 are right to 1.5e-14. Another 1,996 tables of up
   to 6 x 6 cells are right too. The part 63d scan (seed 64) found the same for 267 of 4,995 tables.
 - Gap-map row `scipy.stats.chi2_contingency`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

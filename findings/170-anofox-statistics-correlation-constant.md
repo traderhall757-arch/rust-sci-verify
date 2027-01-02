@@ -43,6 +43,12 @@ The rule is the one for poles in `docs/conventions.md`: where a function is unde
 infinity or an error is accepted, a finite value is crate wrong. R returns NA there, as the
 documentation of the crate's own `pearson` says.
 
+## Fix
+
+Part 132 (2027-01-02), in [the anofox-statistics patch](../fixes/anofox-statistics/0001-Fix-t-tests-correlations-chi-squared-rank-tests-and-.patch), held, not submitted (rule 8), copied in `crates/anofox-statistics-fix`. The sums of a constant sample about its first value are exactly 0, and then every result is NaN and there is no interval: for `pearson`, `spearman` and `kendall`'s tau-b and tau-c. tau-a has no division by 0 and stays 0, with NaN for its test. All points of `pearsonr`, `spearmanr` and `kendalltau` pass ([reports/anofox-statistics-fix-0.1.0.md](../reports/anofox-statistics-fix-0.1.0.md)).
+
+What changes for users: NaN in place of 0 and p = 1, as in R and SciPy.
+
 ## Notes
 
 - Root cause: `src/correlation/spearman.rs:62` and `kendall.rs:78` return 0.0 for a zero
@@ -60,4 +66,4 @@ documentation of the crate's own `pearson` says.
   `pearson` a finite coefficient (at most 2.1e-16 in size) and p = 1 in 255 of 468. scirs2-stats
   0.6.6 returns an error in all 1,500.
 - Gap-map rows `scipy.stats.spearmanr`, `scipy.stats.kendalltau` and `scipy.stats.pearsonr`.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

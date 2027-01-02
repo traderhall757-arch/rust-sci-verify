@@ -22,7 +22,7 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 
 | Crate | Report | Patch |
 |---|---|---|
-| anofox-statistics 0.10.1 | [report](reports/anofox-statistics-0.10.1.md) |  |
+| anofox-statistics 0.10.1 | [report](reports/anofox-statistics-0.10.1.md) | [report with the patch](reports/anofox-statistics-fix-0.1.0.md) |
 | apodize 1.0.0 | [report](reports/apodize-1.0.0.md) |  |
 | biquad 0.6.0 | [report](reports/biquad-0.6.0.md) |  |
 | butterworth 0.1.0 | [report](reports/butterworth-0.1.0.md) | [report with the patch](reports/butterworth-fix-0.1.0.md) |
