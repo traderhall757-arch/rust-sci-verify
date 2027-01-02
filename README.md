@@ -17,7 +17,7 @@ per-crate results are in [`reports/`](reports/).
 See [docs/status.md](docs/status.md) for what is done and what is next, and
 [docs/roadmap.md](docs/roadmap.md) for the plan.
 
-39 crates are checked. For 20 of them there is a patch, described in
+39 crates are checked. For 24 of them there is a patch, described in
 [fixes/README.md](fixes/README.md); none has been sent to its crate's authors.
 
 | Crate | Report | Patch |
@@ -28,7 +28,7 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 | butterworth 0.1.0 | [report](reports/butterworth-0.1.0.md) | [report with the patch](reports/butterworth-fix-0.1.0.md) |
 | cdflib 0.4.4 | [report](reports/cdflib-0.4.4.md) | [report with the patch](reports/cdflib-fix-0.1.0.md) |
 | find_peaks 0.1.5 | [report](reports/find_peaks-0.1.5.md) | [report with the patch](reports/find-peaks-fix-0.1.0.md) |
-| gauss-quad 0.3.2 | [report](reports/gauss-quad-0.3.2.md) |  |
+| gauss-quad 0.3.2 | [report](reports/gauss-quad-0.3.2.md) | [report with the patch](reports/gauss-quad-fix-0.1.0.md) |
 | good_lp 1.16.0 | [report](reports/good_lp-1.16.0.md) |  |
 | hilbert_transform 0.1.2 | [report](reports/hilbert_transform-0.1.2.md) |  |
 | idsp 0.23.1 | [report](reports/idsp-0.23.1.md) |  |
@@ -40,10 +40,10 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 | ndarray-interp 0.6.0 | [report](reports/ndarray-interp-0.6.0.md) | [report with the patch](reports/ndarray-interp-fix-0.1.0.md) |
 | ndarray-stats 0.7.0 | [report](reports/ndarray-stats-0.7.0.md) | [report with the patch](reports/ndarray-stats-fix-0.1.0.md) |
 | num-integer 0.1.47 | [report](reports/num-integer-0.1.47.md) |  |
-| numeris 0.7.1 | [report](reports/numeris-0.7.1.md) |  |
+| numeris 0.7.1 | [report](reports/numeris-0.7.1.md) | [report with the patch](reports/numeris-fix-0.1.0.md) |
 | puruspe 0.4.4 | [report](reports/puruspe-0.4.4.md) | [report with the patch](reports/puruspe-fix-0.1.0.md) |
-| quad-rs 0.7.0 | [report](reports/quad-rs-0.7.0.md) |  |
-| quadrature 0.1.2 | [report](reports/quadrature-0.1.2.md) |  |
+| quad-rs 0.7.0 | [report](reports/quad-rs-0.7.0.md) | [report with the patch](reports/quad-rs-fix-0.1.0.md) |
+| quadrature 0.1.2 | [report](reports/quadrature-0.1.2.md) | [report with the patch](reports/quadrature-fix-0.1.0.md) |
 | rubato 5.1.1 | [report](reports/rubato-5.1.1.md) |  |
 | savgol-rs 0.1.0 | [report](reports/savgol-rs-0.1.0.md) |  |
 | sci-rs 0.4.1 | [report](reports/sci-rs-0.4.1.md) | [report with the patch](reports/sci-rs-fix-0.1.0.md) |

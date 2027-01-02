@@ -70,6 +70,18 @@ Second opinion for the third row: the formula (q^2 + (2 - q)^2) / 2 in exact fra
 - Off-grid (scratch scans, not committed, rule 6): 20,000 kinks q drawn evenly from [0, 2] (Rust `StdRng`, seed 11001): 322 results off by more than 1e-10, 226 by more than 1e-9, the worst by 1.2e-6 (third row). SciPy (Python
   `random.Random(11002)`, 4,000 kinks): 104 and 66, the worst by 1.9e-5 (fourth row).
 - **Work-around:** split the range at the kink and add the two integrals. In two variables, split the inner range at the line where the slope jumps.
-- Gap-map rows `scipy.integrate.quad` and `scipy.integrate.dblquad`. No patch is written here; nothing was sent to the crate's authors.
+- Gap-map rows `scipy.integrate.quad` and `scipy.integrate.dblquad`. Nothing was sent to the crate's authors.
 - **quad-rs 0.7.0** (part 147, 2026-12-25): not fixed. Its changelog announces a corrected error estimate, but that changes nothing for an ordinary range: on 20,000 kinks q in U(0, 2) (scratch scan, Rust `StdRng`, seed 14720) both versions miss 1e-10 at 301 and a relative 1e-9 at the same 234, worst 1.1e-6. No point of `quad` or `dblquad` changed its verdict. The line number above is that of 0.5.0.
 - **Jumps are met more often than kinks and lose more** (the same scan): of 3,000 step functions on [0, 2] that jump from 0 to 1 at q in U(0, 2), both versions miss a relative 1e-9 at the same 127 (4%), the worst by 1.2e-3 at q = 0.99882. SciPy (Python `random.Random(14721)`, 3,000 jumps) misses it at 373, the worst by 4.2e-3 with an estimate of 1.5e-15. The work-around is the same: split the range at the jump. The three jumps on the `quad` grid (0.5, 0.3 and 1/3) are at lucky places.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the quad-rs patch](../fixes/quad-rs/0001-See-jumps-and-kinks-wherever-they-are.patch), held, not submitted (rule 8).
+QUADPACK's power of 1.5 is gone: the error of a piece is the difference of the two sums as it is. That alone still misses places where both sums agree by chance. So every piece takes one more sample next to each end, 2^-20 of its width away, and compares it with the polynomial through the nodes (the barycentric formula,
+J.-P. Berrut and L. N. Trefethen, SIAM Rev. 46 (2004) 501-517); and the change that a split makes counts as an error of the two halves. Fixed in full: checked as `quad_rs_fix::integrate_interval` ([reports/quad-rs-fix-0.1.0.md](../reports/quad-rs-fix-0.1.0.md)), all 137 points of `quad` and `dblquad` pass (1 failed), worst 2.2e-13.
+
+Off-grid (scratch scan, `random.Random(13422)`, reference exact fractions, target 1e-10): of 20,000 kinks in [0, 2] the release misses a relative 1e-9 at 234 and 1e-10 at 301, worst 1.1e-6, the patched crate at none, worst 1.1e-13. Of 3,000 jumps the release misses 1e-9 at 110, worst 1.8e-3, the patched crate at none, worst 3.6e-11. In 12 families of 300 other
+integrals (seed 13421) neither is wrong for smooth functions, peaks, powers and waves.
+
+**What changes for users:** a piece takes 23 evaluations instead of 21, and about 10% more are needed in all for smooth functions; the 20,000 kinks take 2% fewer, because pieces are no longer split at the wrong places. The time rises by up to 15%. The returned error estimate is larger and can be relied on more. `fixes/README.md` lists three upstream tests whose integrand is now found, and how they
+were changed. No signature changes. **What stays:** no rule of this kind sees a peak between all its samples.

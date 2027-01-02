@@ -63,4 +63,16 @@ step at 0.3: Err(MaxDepthExceeded)
   the 106 with p up to 0.472, none wrong. Seed 10402, peaks of width 1 to 1e-4: none. Seed 10403, |x - c|: none. Seed 10404, steps: an error for all 300. Seed 10407, bell curves of width 0.02 to 1: 1 of 300 wrong (width 0.023, which no sample met). Seed 10408, 1 / (1 + x^2) on long ranges: none.
 - There is no limit on the number of pieces, only on their depth, so a function that oscillates without end at a place in the range can keep the call busy: 1 + cos(10 / x) from 1 to 0 had not returned after a million evaluations. The check ends such calls there (no point of `quad` comes near it).
 - **Work-around:** split the range once at an uneven place, for example at a + 0.37 (b - a), and add the two parts.
-- Gap-map row `scipy.integrate.quad`, where quadrature is the match (finding 090). No patch is written here; nothing was sent to the crate's authors.
+- Gap-map row `scipy.integrate.quad`, where quadrature is the match (finding 090). Nothing was sent to the crate's authors.
+
+## Fix
+
+Milestone 14, part 134 (2027-01-02): [the numeris patch](../fixes/numeris/0001-Fix-adaptive_simpson-for-waves-jumps-and-infinite-en.patch), held, not submitted (rule 8).
+(1) The range is first split at the golden ratio, and every piece is checked at one place that is none of its even steps, so a wave whose period fits into the steps is no constant. (2) The two halves of a piece share its tolerance by their errors, and what a piece leaves over goes to the next one, so that the tolerance
+at a jump or a steep end falls no faster than the error there; an infinite value at an end is left out. Rounding sets a floor, and half a million pieces (about 1.3 million evaluations) are the limit. Fixed in full: checked as `numeris_fix::adaptive_simpson` ([reports/numeris-fix-0.1.0.md](../reports/numeris-fix-0.1.0.md)), all 97 points pass (16 failed), worst 4.6e-11 at a requested 1e-10.
+
+Off-grid (scratch scan, `random.Random(13421)`, 12 families of 300 integrals, tolerance 1e-10): the release is wrong for 6 waves and 66 waves with whole periods, and gives an error for 117 powers, all jumps, 12 exponentials, all logarithms and all half circles. The patched crate is never wrong and gives no error; the same at 1e-6 and 1e-3, where the release
+is wrong for up to 198 of a family.
+
+**What changes for users:** two to four times the time for cheap smooth functions, and up to tens of thousands of evaluations for a steep end at a tolerance of 1e-10. No signature changes; `MaxDepthExceeded` now also stands for too many pieces. **What stays:** an error for a pole inside the range, even if the integral is finite, and for a steep pole at an end other than 0,
+such as (1 - x)^-0.5 at 1e-11, where the doubles are too far apart. Split the range at such a place, and count from it.

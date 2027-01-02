@@ -274,6 +274,7 @@ name = "check-gauss-quad"
 version = "0.1.0"
 dependencies = [
  "gauss-quad",
+ "gauss-quad-fix",
  "harness",
  "integrands",
 ]
@@ -381,6 +382,7 @@ dependencies = [
  "harness",
  "integrands",
  "numeris",
+ "numeris-fix",
 ]
 
 [[package]]
@@ -399,6 +401,7 @@ dependencies = [
  "harness",
  "integrands",
  "quad-rs",
+ "quad-rs-fix",
 ]
 
 [[package]]
@@ -408,6 +411,7 @@ dependencies = [
  "harness",
  "integrands",
  "quadrature",
+ "quadrature-fix",
 ]
 
 [[package]]
@@ -829,6 +833,10 @@ dependencies = [
  "libm",
  "nalgebra 0.35.0",
 ]
+
+[[package]]
+name = "gauss-quad-fix"
+version = "0.1.0"
 
 [[package]]
 name = "gaussfilt"
@@ -1678,6 +1686,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "numeris-fix"
+version = "0.1.0"
+dependencies = [
+ "numeris",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1951,10 +1966,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "quad-rs-fix"
+version = "0.1.0"
+dependencies = [
+ "nalgebra 0.33.3",
+ "num-traits",
+ "quad-rs",
+]
+
+[[package]]
 name = "quadrature"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2054ccb02f454fcb2bc81e343aa0a171636a6331003fd5ec24c47a10966634b7"
+
+[[package]]
+name = "quadrature-fix"
+version = "0.1.0"
+dependencies = [
+ "quadrature",
+]
 
 [[package]]
 name = "quickcheck"

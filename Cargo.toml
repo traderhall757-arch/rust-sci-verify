@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/harness", "crates/check-anofox-statistics", "crates/check-apodize", "crates/check-biquad", "crates/check-butterworth", "crates/check-cdflib", "crates/check-find-peaks", "crates/check-gauss-quad", "crates/check-good-lp", "crates/check-hilbert-transform", "crates/check-idsp", "crates/check-kendalls", "crates/check-libm", "crates/check-linregress", "crates/check-lsap", "crates/check-ndarray-conv", "crates/check-ndarray-interp", "crates/check-ndarray-stats", "crates/check-num-integer", "crates/check-numeris", "crates/check-puruspe", "crates/check-quad-rs", "crates/check-quadrature", "crates/check-rubato", "crates/check-savgol-rs", "crates/check-sci-rs", "crates/check-scirs2-signal", "crates/check-scirs2-special",
     "crates/check-scirs2-integrate", "crates/check-scirs2-interpolate", "crates/check-scirs2-stats", "crates/check-statrs",
     "crates/check-statrs-fix", "crates/check-statskit", "crates/check-special", "crates/check-spec-math", "crates/check-u-numflow", "crates/check-welch-sde", "crates/check-windowfunctions", "crates/check-xsf", "crates/integrands",
-    "crates/anofox-statistics-fix", "crates/butterworth-fix", "crates/cdflib-fix", "crates/find-peaks-fix", "crates/linregress-fix", "crates/lsap-fix", "crates/ndarray-interp-fix", "crates/ndarray-stats-fix", "crates/puruspe-fix", "crates/sci-rs-fix", "crates/scirs2-core-fix", "crates/scirs2-integrate-fix", "crates/scirs2-interpolate-fix", "crates/scirs2-signal-fix", "crates/scirs2-special-fix", "crates/scirs2-stats-fix", "crates/special-fix", "crates/statrs-fix", "crates/u-numflow-fix", "crates/welch-sde-fix", "crates/windowfunctions-fix"]
+    "crates/anofox-statistics-fix", "crates/butterworth-fix", "crates/cdflib-fix", "crates/find-peaks-fix", "crates/gauss-quad-fix", "crates/linregress-fix", "crates/lsap-fix", "crates/ndarray-interp-fix", "crates/ndarray-stats-fix", "crates/numeris-fix", "crates/puruspe-fix", "crates/quad-rs-fix", "crates/quadrature-fix", "crates/sci-rs-fix", "crates/scirs2-core-fix", "crates/scirs2-integrate-fix", "crates/scirs2-interpolate-fix", "crates/scirs2-signal-fix", "crates/scirs2-special-fix", "crates/scirs2-stats-fix", "crates/special-fix", "crates/statrs-fix", "crates/u-numflow-fix", "crates/welch-sde-fix", "crates/windowfunctions-fix"]
 # Crates with a workspace and a Cargo.lock of their own, each built and tested by its own
 # CI job and weekly job (scripts/outside.py): splinify compiles Fortran, and nobody who
 # builds this workspace should need gfortran (question 13 in docs/status.md).
@@ -23,11 +23,15 @@ butterworth-fix = { path = "crates/butterworth-fix" }
 cdflib-fix = { path = "crates/cdflib-fix" }
 find-peaks-fix = { path = "crates/find-peaks-fix" }
 integrands = { path = "crates/integrands" }
+gauss-quad-fix = { path = "crates/gauss-quad-fix" }
 linregress-fix = { path = "crates/linregress-fix" }
 lsap-fix = { path = "crates/lsap-fix" }
 ndarray-interp-fix = { path = "crates/ndarray-interp-fix" }
 ndarray-stats-fix = { path = "crates/ndarray-stats-fix" }
+numeris-fix = { path = "crates/numeris-fix" }
 puruspe-fix = { path = "crates/puruspe-fix" }
+quad-rs-fix = { path = "crates/quad-rs-fix" }
+quadrature-fix = { path = "crates/quadrature-fix" }
 sci-rs-fix = { path = "crates/sci-rs-fix" }
 scirs2-core-fix = { path = "crates/scirs2-core-fix" }
 scirs2-integrate-fix = { path = "crates/scirs2-integrate-fix" }

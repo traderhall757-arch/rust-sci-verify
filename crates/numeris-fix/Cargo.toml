@@ -1,0 +1,29 @@
+[package]
+name = "numeris-fix"
+version = "0.1.0"
+description = "numeris 0.7.1 adaptive_simpson, trapezoid and simpson with the fix in fixes/numeris/, so the harness can verify them"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The trait of the numbers and the error type.
+numeris = { version = "0.7.1", features = ["quad"] }
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+upstream = "numeris"
+patch = "fixes/numeris/0001-Fix-adaptive_simpson-for-waves-jumps-and-infinite-en.patch"
+test_features = ["quad"]
+
+[package.metadata.rsv.fix.items]
+"src/quad/mod.rs" = ["trapezoid", "simpson", "MAX_WAITING", "MAX_PIECES", "CHECK_PLACE", "CHECK_WEIGHTS", "midpoint", "adaptive_simpson", "CompensatedSum", "Piece", "impl<T: FloatScalar> CompensatedSum<T> fn new", "impl<T: FloatScalar> CompensatedSum<T> fn add", "impl<T: FloatScalar> CompensatedSum<T> fn times", "impl<T: FloatScalar> Piece<T> fn new", "impl<T: FloatScalar> Piece<T> fn split", "impl<T: FloatScalar> Piece<T> fn rounding", "impl<T: FloatScalar> Piece<T> fn is_as_expected", "impl<T: FloatScalar> Piece<T> fn integral"]
+
+[lints]
+workspace = true

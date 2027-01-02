@@ -2,10 +2,10 @@ use harness::{Check, Expected, Outcome, Point, finish};
 use quad_rs::{Integrable, IntegratorConfig, integrate_interval};
 
 /// A dataset's integrand (its code and two parameters) as quad-rs takes it.
-struct Integrand {
-    kind: f64,
-    p: f64,
-    q: f64,
+pub(crate) struct Integrand {
+    pub(crate) kind: f64,
+    pub(crate) p: f64,
+    pub(crate) q: f64,
 }
 
 impl Integrable for Integrand {
@@ -49,7 +49,7 @@ fn quad(p: &Point) -> Outcome {
 struct Inner<'a>(&'a Point);
 
 /// The integrand of a `dblquad` point at one x.
-struct Slice<'a>(&'a Point, f64);
+pub(crate) struct Slice<'a>(pub(crate) &'a Point, pub(crate) f64);
 
 impl Integrable for Slice<'_> {
     type Float = f64;
