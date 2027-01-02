@@ -1,0 +1,2390 @@
+From f53678f49264cf28526a8ef6076d2d91ac2b1f30 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 08:37:53 +0000
+Subject: [PATCH] Fix the incomplete beta and gamma functions, polygamma and
+ Lambert W
+
+Some of these are far off, others lose digits for large arguments, next to
+zeros or next to poles:
+
+- `inc_gamma` is 1 for every x above 1e8, also where the function is 0 or
+  1/2, loses digits in proportion to p above about 800, and is 0 where the
+  result is subnormal.
+- `inv_inc_beta` never returns for probabilities below 1.5e-162 and for some
+  below 1e-27 (in debug builds it panics), and gives about 5e-17 for
+  quantiles that are smaller than that.
+- `inc_beta` loses up to 8 digits for parameters from about 100 on, and can
+  take millions of steps for a small q.
+- `ln_beta` subtracts logarithms that are much larger than the result: 11
+  digits are gone at (0.1, 3.6e8).
+- `digamma` recurses once for each unit below 8, which overflows the stack
+  below about -1e4, and loses all digits next to its zero at 1.46.
+- `trigamma` loses digits for negative arguments and is finite at the poles.
+- `lambert_w0` is -1e-17 for every x closer to 0 than that, and both branches
+  have half of their digits next to -1/e.
+
+What changes:
+
+- The new private module `internal` has the methods, in double precision. The
+  implementations for `f32` convert and call them. (Most of libm's
+  functions for `f32` do that too.)
+- The incomplete functions take their common factor in the form of DiDonato
+  and Morris, in which nothing cancels (ACM TOMS 12 (1986) 377-393 and 18
+  (1992) 360-373). `inc_gamma` uses the series DLMF 8.7.1, the continued
+  fraction 8.9.2 and Temme's uniform expansion (8.12). `inc_beta` uses the
+  continued fraction 8.17.22 and the expansions of Algorithm 708, BGRAT and
+  BASYM, for one and two large parameters.
+- `inv_inc_beta` is Newton's method on the logarithm of the smaller tail as
+  a function of ln(x / (1 - x)), which is concave, so that no bracket is
+  needed. It starts from Carter's approximation as before. The smallest
+  quantiles come from two terms of the series.
+- `ln_beta` comes from the same factor, and next to its zero at (1, 1) from
+  a Taylor series.
+- `digamma` has a Taylor series next to its zero, and both it and
+  `trigamma` take the distance to the nearest pole exactly. They are -inf and
+  +inf at the poles.
+- `lambert_w0` and `lambert_wm1` use the series DLMF 4.13.6 and 4.13.5 where
+  the `lambert_w` crate loses digits. At -0.36787944117144233, the double next
+  to -1/e and below it, both are NaN now.
+
+No signature changes. The argument `ln_beta` of `inc_beta` and `inv_inc_beta`
+stays and is not used any more, because its rounding error is one of the
+causes.
+
+All functions are right at the 6,398 reference points they were compared
+with, to 4e-13 or better, and on 33,000 random arguments (mpmath). Before,
+1,226 of the reference points were wrong.
+
+Two existing tests of `inc_gamma` expected 0 where the result is a subnormal
+number, 2.08e-41 for `f32` and 3.5e-312 for `f64`.
+
+Cost: `inc_beta` takes 0.4 microseconds for ordinary parameters, 3 times as
+long as before, and a tenth of the time for parameters of 1e5. `inv_inc_beta`
+takes twice as long below 1000 and half as long at 1e4. `inc_gamma` takes 1.1
+to 2 times as long, and a seventh at 1e5. The others take a few nanoseconds more,
+`trigamma` less.
+---
+ src/beta.rs               | 381 +++++----------------
+ src/gamma.rs              | 264 +++++----------
+ src/internal/beta.rs      | 660 +++++++++++++++++++++++++++++++++++++
+ src/internal/gamma.rs     | 673 ++++++++++++++++++++++++++++++++++++++
+ src/internal/lambert_w.rs |  75 +++++
+ src/internal/mod.rs       |   6 +
+ src/lambert_w.rs          |  69 ++--
+ src/lib.rs                |   2 +
+ 8 files changed, 1643 insertions(+), 487 deletions(-)
+ create mode 100644 src/internal/beta.rs
+ create mode 100644 src/internal/gamma.rs
+ create mode 100644 src/internal/lambert_w.rs
+ create mode 100644 src/internal/mod.rs
+
+diff --git a/src/beta.rs b/src/beta.rs
+index 7410a48..d118661 100644
+--- a/src/beta.rs
++++ b/src/beta.rs
+@@ -1,322 +1,67 @@
+ #![allow(clippy::manual_range_contains)]
+-#![allow(unstable_name_collisions)]
+ 
+-#[allow(unused_imports)]
+-use crate::primitive::Primitive;
+-use crate::Gamma;
++use crate::internal::beta as internal;
+ 
+ /// Beta functions.
+ pub trait Beta {
+     /// Compute the regularized incomplete beta function.
+     ///
+-    /// `ln_beta` should be precomputed as `p.ln_beta(q)`.
++    /// The last argument, `p.ln_beta(q)`, is not used. Its rounding error alone would cost up to
++    /// seven digits for large parameters.
+     ///
+-    /// The implementation is based on a [C implementation][1] by John Burkardt. The original
+-    /// algorithm was published in Applied Statistics and is known as [Algorithm AS 63][2] and
+-    /// [Algorithm AS 109][3].
++    /// The implementation follows [Algorithm 708][1] by Armido R. DiDonato and Alfred H. Morris: a
++    /// continued fraction, and asymptotic expansions where one or both parameters are large.
+     ///
+-    /// [1]: http://people.sc.fsu.edu/~jburkardt/c_src/asa109/asa109.html
+-    /// [2]: http://www.jstor.org/stable/2346797
+-    /// [3]: http://www.jstor.org/stable/2346887
++    /// The relative error is below 5e-13 for parameters up to 1e5, and NaN is returned for an
++    /// argument outside the domain.
++    ///
++    /// [1]: https://doi.org/10.1145/131766.131776
+     fn inc_beta(self, p: Self, q: Self, ln_beta: Self) -> Self;
+ 
+     /// Compute the inverse of the regularized incomplete beta function.
+     ///
+-    /// `ln_beta` should be precomputed as `p.ln_beta(q)`.
++    /// The last argument, `p.ln_beta(q)`, is not used.
++    ///
++    /// The implementation is Newton’s method on the logarithm of the smaller tail, as a function of
++    /// ln(x / (1 - x)). For large parameters it starts from the approximation in [Algorithm AS
++    /// 109][1].
+     ///
+-    /// The implementation is based on a [C implementation][1] by John Burkardt. The original
+-    /// algorithm was published in Applied Statistics and is known as [Algorithm AS 64][2] and
+-    /// [Algorithm AS 109][3].
++    /// The relative error is below 2e-13, also for the smallest results. NaN is returned for an
++    /// argument outside the domain.
+     ///
+-    /// [1]: http://people.sc.fsu.edu/~jburkardt/c_src/asa109/asa109.html
+-    /// [2]: http://www.jstor.org/stable/2346798
+-    /// [3]: http://www.jstor.org/stable/2346887
++    /// [1]: http://www.jstor.org/stable/2346887
+     fn inv_inc_beta(self, p: Self, q: Self, ln_beta: Self) -> Self;
+ 
+     /// Compute the natural logarithm of the beta function.
++    ///
++    /// The logarithms of the gamma functions are not subtracted from one another, because most of
++    /// their digits would cancel for large arguments.
+     fn ln_beta(self, other: Self) -> Self;
+ }
+ 
+-#[rustfmt::skip]
+-macro_rules! implement { ($kind:ident) => { impl Beta for $kind {
+-    fn inc_beta(self, mut p: Self, mut q: Self, ln_beta: Self) -> Self {
+-        // Algorithm AS 63
+-        // http://www.jstor.org/stable/2346797
+-        //
+-        // The function uses the method discussed by Soper (1921). If p is not less than (p + q)x
+-        // and the integral part of q + (1 - x)(p + q) is a positive integer, say s, reductions are
+-        // made up to s times “by parts” using the recurrence relation
+-        //
+-        //                 Γ(p + q)
+-        // I(x, p, q) = ------------- x^p (1 - x)^(q - 1) + I(x, p + 1, q - 1)
+-        //              Γ(p + 1) Γ(q)
+-        //
+-        // and then reductions are continued by “raising p” with the recurrence relation
+-        //
+-        //                             Γ(p + q)
+-        // I(x, p + s, q - s) = --------------------- x^(p + s) (1 - x)^(q - s)
+-        //                      Γ(p + s + 1) Γ(q - s)
+-        //
+-        //                    + I(x, p + s + 1, q - s)
+-        //
+-        // If s is not a positive integer, reductions are made only by “raising p.” The process of
+-        // reduction is terminated when the relative contribution to the integral is not greater
+-        // than the value of ACU. If p is less than (p + q)x, I(1 - x, q, p) is first calculated by
+-        // the above procedure and then I(x, p, q) is obtained from the relation
+-        //
+-        // I(x, p, q) = 1 - I(1 - x, p, q).
+-        //
+-        // Soper (1921) demonstrated that the expansion of I(x, p, q) by “parts” and “raising p”
+-        // method as described above converges more rapidly than any other series expansions.
+-
+-        const ACU: $kind = 0.1e-14;
+-
+-        let x = self;
+-        debug_assert!(x >= 0.0 && x <= 1.0 && p > 0.0 && q > 0.0);
+-
+-        if x == 0.0 {
+-            return 0.0;
+-        }
+-        if x == 1.0 {
+-            return 1.0;
+-        }
+-
+-        let mut psq = p + q;
+-
+-        let pbase;
+-        let qbase;
+-
+-        let mut temp;
+-
+-        let flip = p < psq * x;
+-        if flip {
+-            pbase = 1.0 - x;
+-            qbase = x;
+-            temp = q;
+-            q = p;
+-            p = temp;
+-        } else {
+-            pbase = x;
+-            qbase = 1.0 - x;
+-        }
+-
+-        let mut term = 1.0;
+-        let mut ai = 1.0;
+-
+-        let mut rx;
+-        let mut ns = (q + qbase * psq) as isize;
+-        if ns == 0 {
+-            rx = pbase;
+-        } else {
+-            rx = pbase / qbase;
+-        }
+-
+-        let mut a = 1.0;
+-        temp = q - ai;
+-
+-        loop {
+-            term = term * temp * rx / (p + ai);
+-
+-            a += term;
+-
+-            temp = if term < 0.0 { -term } else { term };
+-            if temp <= ACU && temp <= ACU * a {
+-                break;
++macro_rules! implement {
++    ($kind:ident) => {
++        impl Beta for $kind {
++            #[inline]
++            fn inc_beta(self, p: Self, q: Self, _: Self) -> Self {
++                debug_assert!(self >= 0.0 && self <= 1.0 && p > 0.0 && q > 0.0);
++                internal::inc_beta(p as f64, q as f64, self as f64) as $kind
+             }
+ 
+-            ai += 1.0;
+-            ns -= 1;
+-
+-            if 0 < ns {
+-                temp = q - ai;
+-            } else if ns == 0 {
+-                temp = q - ai;
+-                rx = pbase;
+-            } else {
+-                temp = psq;
+-                psq += 1.0;
++            #[inline]
++            fn inv_inc_beta(self, p: Self, q: Self, _: Self) -> Self {
++                debug_assert!(self >= 0.0 && self <= 1.0 && p > 0.0 && q > 0.0);
++                internal::inv_inc_beta(p as f64, q as f64, self as f64) as $kind
+             }
+-        }
+-
+-        // Remark AS R19 and Algorithm AS 109
+-        // http://www.jstor.org/stable/2346887
+-        a = a * (p * pbase.ln() + (q - 1.0) * qbase.ln() - ln_beta).exp() / p;
+-
+-        if flip {
+-            1.0 - a
+-        } else {
+-            a
+-        }
+-    }
+-
+-    fn inv_inc_beta(self, mut p: Self, mut q: Self, ln_beta: Self) -> Self {
+-        // Algorithm AS 64
+-        // http://www.jstor.org/stable/2346798
+-        //
+-        // An approximation x₀ to x if found from (cf. Scheffé and Tukey, 1944)
+-        //
+-        // 1 + x₀   4p + 2q - 2
+-        // ------ = -----------
+-        // 1 - x₀      χ²(α)
+-        //
+-        // where χ²(α) is the upper α point of the χ² distribution with 2q degrees of freedom and
+-        // is obtained from Wilson and Hilferty’s approximation (cf. Wilson and Hilferty, 1931)
+-        //
+-        // χ²(α) = 2q (1 - 1 / (9q) + y(α) sqrt(1 / (9q)))^3,
+-        //
+-        // y(α) being Hastings’ approximation (cf. Hastings, 1955) for the upper α point of the
+-        // standard normal distribution. If χ²(α) < 0, then
+-        //
+-        // x₀ = 1 - ((1 - α)q B(p, q))^(1 / q).
+-        //
+-        // Again if (4p + 2q - 2) / χ²(α) does not exceed 1, x₀ is obtained from
+-        //
+-        // x₀ = (αp B(p, q))^(1 / p).
+-        //
+-        // The final solution is obtained by the Newton–Raphson method from the relation
+-        //
+-        //                    f(x[i - 1])
+-        // x[i] = x[i - 1] - ------------
+-        //                   f'(x[i - 1])
+-        //
+-        // where
+-        //
+-        // f(x) = I(x, p, q) - α.
+-
+-        // Remark AS R83
+-        // http://www.jstor.org/stable/2347779
+-        const SAE: i32 = -30;
+-        const FPU: $kind = 1e-30; // 10^SAE
+-
+-        let mut a = self;
+-        debug_assert!(a >= 0.0 && a <= 1.0 && p > 0.0 && q > 0.0);
+ 
+-        if a == 0.0 {
+-            return 0.0;
+-        }
+-        if a == 1.0 {
+-            return 1.0;
+-        }
+-
+-        let mut x;
+-        let mut y;
+-
+-        let flip = 0.5 < a;
+-        if flip {
+-            x = p;
+-            p = q;
+-            q = x;
+-            a = 1.0 - a;
+-        }
+-
+-        x = (-(a * a).ln()).sqrt();
+-        y = x - (2.30753 + 0.27061 * x) / (1.0 + (0.99229 + 0.04481 * x) * x);
+-
+-        if 1.0 < p && 1.0 < q {
+-            // Remark AS R19 and Algorithm AS 109
+-            // http://www.jstor.org/stable/2346887
+-            //
+-            // For p and q > 1, the approximation given by Carter (1947), which improves the
+-            // Fisher–Cochran formula, is generally better. For other values of p and q en
+-            // empirical investigation has shown that the approximation given in AS 64 is adequate.
+-            let r = (y * y - 3.0) / 6.0;
+-            let s = 1.0 / (2.0 * p - 1.0);
+-            let t = 1.0 / (2.0 * q - 1.0);
+-            let h = 2.0 / (s + t);
+-            let w = y * (h + r).sqrt() / h - (t - s) * (r + 5.0 / 6.0 - 2.0 / (3.0 * h));
+-            x = p / (p + q * (2.0 * w).exp());
+-        } else {
+-            let mut t = 1.0 / (9.0 * q);
+-            t = 2.0 * q * (1.0 - t + y * t.sqrt()).powf(3.0);
+-            if t <= 0.0 {
+-                x = 1.0 - ((((1.0 - a) * q).ln() + ln_beta) / q).exp();
+-            } else {
+-                t = 2.0 * (2.0 * p + q - 1.0) / t;
+-                if t <= 1.0 {
+-                    x = (((a * p).ln() + ln_beta) / p).exp();
+-                } else {
+-                    x = 1.0 - 2.0 / (t + 1.0);
+-                }
++            #[inline]
++            fn ln_beta(self, other: Self) -> Self {
++                debug_assert!(self > 0.0 && other > 0.0);
++                internal::ln_beta(self as f64, other as f64) as $kind
+             }
+         }
+-
+-        if x < 0.0001 {
+-            x = 0.0001;
+-        } else if 0.9999 < x {
+-            x = 0.9999;
+-        }
+-
+-        // Remark AS R83
+-        // http://www.jstor.org/stable/2347779
+-        let e = (-5.0 / p / p - 1.0 / a.powf(0.2) - 13.0) as i32;
+-        let acu = if e > SAE { $kind::powi(10.0, e) } else { FPU };
+-
+-        let mut tx;
+-        let mut yprev = 0.0;
+-        let mut sq = 1.0;
+-        let mut prev = 1.0;
+-
+-        'outer: loop {
+-            // Remark AS R19 and Algorithm AS 109
+-            // http://www.jstor.org/stable/2346887
+-            y = x.inc_beta(p, q, ln_beta);
+-            y = (y - a) * (ln_beta + (1.0 - p) * x.ln() + (1.0 - q) * (1.0 - x).ln()).exp();
+-
+-            // Remark AS R83
+-            // http://www.jstor.org/stable/2347779
+-            if y * yprev <= 0.0 {
+-                prev = if sq > FPU { sq } else { FPU };
+-            }
+-
+-            // Remark AS R19 and Algorithm AS 109
+-            // http://www.jstor.org/stable/2346887
+-            let mut g = 1.0;
+-            loop {
+-                loop {
+-                    let adj = g * y;
+-                    sq = adj * adj;
+-
+-                    if sq < prev {
+-                        tx = x - adj;
+-                        if 0.0 <= tx && tx <= 1.0 {
+-                            break;
+-                        }
+-                    }
+-                    g /= 3.0;
+-                }
+-
+-                if prev <= acu || y * y <= acu {
+-                    x = tx;
+-                    break 'outer;
+-                }
+-
+-                if tx != 0.0 && tx != 1.0 {
+-                    break;
+-                }
+-
+-                g /= 3.0;
+-            }
+-
+-            if tx == x {
+-                break;
+-            }
+-
+-            x = tx;
+-            yprev = y;
+-        }
+-
+-        if flip {
+-            1.0 - x
+-        } else {
+-            x
+-        }
+-    }
+-
+-    fn ln_beta(self, other: Self) -> Self {
+-        debug_assert!(self > 0.0 && other > 0.0);
+-        self.ln_gamma().0 + other.ln_gamma().0 - (self + other).ln_gamma().0
+-    }
+-}}}
++    };
++}
+ 
+ implement!(f32);
+ implement!(f64);
+@@ -497,4 +242,56 @@ mod tests {
+         let z = x.iter().map(|&(p, q)| p.ln_beta(q)).collect::<Vec<_>>();
+         assert::close(&z, &y, 1e-14);
+     }
++
++    // The expected values from here on were computed with mpmath at 50 digits.
++
++    #[test]
++    fn inc_beta_accuracy() {
++        const CASES: [(f64, f64, f64, f64); 6] = [
++            (1e5, 1e5, 0.5, 0.5),
++            (1e5, 0.01, 0.99999999, 0.061429393793220114),
++            (1e4, 5.0, 0.99, 9.7618985548745608e-38),
++            (3000.0, 20000.0, 0.13, 0.42420513861087035),
++            (20.0, 2.0, 0.9, 0.36472996377170799),
++            (5.0, 1e4, 3e-4, 0.18491324196280572),
++        ];
++        for (p, q, x, expected) in CASES {
++            let actual = x.inc_beta(p, q, p.ln_beta(q));
++            assert::close(actual / expected, 1.0, 2e-13);
++        }
++        assert::close((0.9f32).inc_beta(20.0, 2.0, 0.0), 0.36472996, 1e-6);
++    }
++
++    #[test]
++    fn inv_inc_beta_accuracy() {
++        const CASES: [(f64, f64, f64, f64); 7] = [
++            (2.0, 1.0, 1e-300, 1e-150),
++            (1000.0, 2.0, 1e-100, 0.79008879070814664),
++            (0.5, 0.1, 1e-10, 3.2053074662075161e-19),
++            (0.5, 1e4, 1e-5, 7.8541779863808546e-15),
++            (1e4, 0.1, 0.5, 0.99999994065822096),
++            (1e4, 1e4, 5e-324, 0.36647284857603001),
++            (1e5, 2e5, 0.999, 0.33599612967512139),
++        ];
++        for (p, q, a, expected) in CASES {
++            let actual = a.inv_inc_beta(p, q, p.ln_beta(q));
++            assert::close(actual / expected, 1.0, 2e-13);
++        }
++        assert_eq!(1e-100.inv_inc_beta(0.1, 0.1, 0.1.ln_beta(0.1)), 0.0);
++    }
++
++    #[test]
++    fn ln_beta_accuracy() {
++        const CASES: [(f64, f64, f64); 5] = [
++            (0.107813, 358113000.0, 0.050693827122682255),
++            (1.0, 1.0000001, -9.9999995058387045e-8),
++            (0.3, 1e10, -5.8119572841535612),
++            (1e5, 1e5, -138633.92706134806),
++            (2.5, 1e300, -1726.6541368750613),
++        ];
++        for (p, q, expected) in CASES {
++            assert::close(p.ln_beta(q) / expected, 1.0, 1e-14);
++            assert::close(q.ln_beta(p) / expected, 1.0, 1e-14);
++        }
++    }
+ }
+diff --git a/src/gamma.rs b/src/gamma.rs
+index 16cef63..d7c7713 100644
+--- a/src/gamma.rs
++++ b/src/gamma.rs
+@@ -1,5 +1,6 @@
+ #![allow(unstable_name_collisions)]
+ 
++use crate::internal::gamma as internal;
+ use crate::primitive::Primitive;
+ 
+ /// Gamma functions.
+@@ -21,7 +22,8 @@ where
+     /// ```
+     ///
+     /// where Γ is the gamma function. The computation is based on an approximation as described in
+-    /// the reference below.
++    /// the reference below, a Taylor series next to the positive root, and the reflection formula
++    /// for negative arguments. The value at the poles is negative infinity.
+     ///
+     /// ## Examples
+     ///
+@@ -40,7 +42,8 @@ where
+ 
+     /// Compute the trigamma function.
+     ///
+-    /// The implementation is based on a [Julia implementation][1].
++    /// The implementation is based on a [Julia implementation][1]. The value at the poles is
++    /// infinity.
+     ///
+     /// [1]: https://github.com/JuliaMath/SpecialFunctions.jl
+     fn trigamma(&self) -> Self;
+@@ -57,193 +60,54 @@ where
+     ///
+     /// where γ is the incomplete lower gamma function, and Γ is the complete gamma function.
+     ///
+-    /// The implementation is based on a [C implementation][1] by John Burkardt. The original
+-    /// algorithm was published in Applied Statistics and is known as [Algorithm AS 239][2].
++    /// The implementation uses a series and a continued fraction, with their common factor in the
++    /// form given by [DiDonato and Morris][1], and [Temme’s uniform asymptotic expansion][2] for a
++    /// large p and an x close to it.
+     ///
+-    /// [1]: http://people.sc.fsu.edu/~jburkardt/c_src/asa239/asa239.html
+-    /// [2]: http://www.jstor.org/stable/2347328
++    /// The relative error is below 5e-13, and NaN is returned for an argument outside the domain.
++    ///
++    /// [1]: https://doi.org/10.1145/22721.23109
++    /// [2]: https://doi.org/10.1137/0510071
+     fn inc_gamma(self, p: Self) -> Self;
+ 
+     /// Compute the natural logarithm of the gamma function.
+     fn ln_gamma(self) -> (Self, i32);
+ }
+ 
+-macro_rules! evaluate_polynomial(
+-    ($x:expr, $coefficients:expr) => (
+-        $coefficients.iter().rev().fold(0.0, |sum, &c| $x * sum + c)
+-    );
+-);
+-
+-#[rustfmt::skip]
+-macro_rules! implement { ($kind:ty, $elimit:expr) => { impl Gamma for $kind {
+-    #[inline]
+-    fn gamma(self) -> Self {
+-        self.tgamma()
+-    }
+-
+-    fn digamma(self) -> Self {
+-        let p = self;
+-        if p <= 8.0 {
+-            return (p + 1.0).digamma() - p.recip();
+-        }
+-        let q = p.recip();
+-        let q2 = q * q;
+-        p.ln()
+-            - 0.5 * q
+-            - q2 * evaluate_polynomial!(
+-                q2,
+-                [
+-                    1.0 / 12.0,
+-                    -1.0 / 120.0,
+-                    1.0 / 252.0,
+-                    -1.0 / 240.0,
+-                    5.0 / 660.0,
+-                    -691.0 / 32760.0,
+-                    1.0 / 12.0,
+-                    -3617.0 / 8160.0,
+-                ]
+-            )
+-    }
+-
+-    fn trigamma(&self) -> Self {
+-        let mut x: $kind = *self;
+-        if x <= 0.0 {
+-            return (<$kind>::PI * (<$kind>::PI * x).sin().recip()).powi(2)
+-                - (1.0 - x).trigamma();
+-        }
+-
+-        let mut psi: $kind = 0.0;
+-        if x < 8.0 {
+-            let n = (8.0 - x.floor()) as usize;
+-            psi += x.recip().powi(2);
+-            for v in 1..n {
+-                psi += (x + (v as $kind)).recip().powi(2);
++macro_rules! implement {
++    ($kind:ty) => {
++        impl Gamma for $kind {
++            #[inline]
++            fn gamma(self) -> Self {
++                self.tgamma()
+             }
+-            x += n as $kind;
+-        }
+-        let t = x.recip();
+-        let w = t * t;
+-        psi += t + 0.5 * w;
+-        psi + t
+-            * w
+-            * evaluate_polynomial!(
+-                w,
+-                [
+-                    0.16666666666666666,
+-                    -0.03333333333333333,
+-                    0.023809523809523808,
+-                    -0.03333333333333333,
+-                    0.07575757575757576,
+-                    -0.2531135531135531,
+-                    1.1666666666666667,
+-                    -7.092156862745098,
+-                ]
+-            )
+-    }
+ 
+-    fn inc_gamma(self, p: Self) -> Self {
+-        const OFLO: $kind = 1e+37;
+-        const TOL: $kind = 1e-14;
+-        const XBIG: $kind = 1e+08;
+-
+-        let elimit: $kind = $elimit;
+-
+-        let x = self;
+-        debug_assert!(x >= 0.0 && p > 0.0);
+-
+-        if x == 0.0 {
+-            return 0.0;
+-        }
+-
+-        // For `p ≥ 1000`, the original algorithm uses an approximation shown below. However, it
+-        // introduces a substantial accuracy loss.
+-        //
+-        // ```
+-        // use std::f64::consts::FRAC_1_SQRT_2;
+-        //
+-        // const PLIMIT: f64 = 1000.0;
+-        //
+-        // if PLIMIT < p {
+-        //     let pn1 = 3.0 * p.sqrt() * ((x / p).powf(1.0 / 3.0) + 1.0 / (9.0 * p) - 1.0);
+-        //     return 0.5 * (1.0 + (FRAC_1_SQRT_2 * pn1).error());
+-        // }
+-        // ```
+-
+-        if XBIG < x {
+-            return 1.0;
+-        }
+-
+-        if x <= 1.0 || x < p {
+-            let mut arg = p * x.ln() - x - (p + 1.0).ln_gamma().0;
+-            let mut value = 1.0;
+-            let mut a = p;
+-            let mut c = 1.0;
+-
+-            loop {
+-                a += 1.0;
+-                c *= x / a;
+-                value += c;
+-                if c <= TOL {
+-                    break;
+-                }
++            #[inline]
++            fn digamma(self) -> Self {
++                internal::digamma(self as f64) as $kind
+             }
+-            arg += value.ln();
+-
+-            return if elimit <= arg { arg.exp() } else { 0.0 };
+-        }
+ 
+-        let mut arg = p * x.ln() - x - p.ln_gamma().0;
+-        let mut a = 1.0 - p;
+-        let mut b = a + x + 1.0;
+-        let mut c = 0.0;
+-        let mut pn1 = 1.0;
+-        let mut pn2 = x;
+-        let mut pn3 = x + 1.0;
+-        let mut pn4 = x * b;
+-        let mut value = pn3 / pn4;
+-
+-        loop {
+-            a += 1.0;
+-            b += 2.0;
+-            c += 1.0;
+-            let an = a * c;
+-            let pn5 = b * pn3 - an * pn1;
+-            let pn6 = b * pn4 - an * pn2;
+-            if pn6 != 0.0 {
+-                let rn = pn5 / pn6;
+-                if (value - rn).abs() <= TOL.min(TOL * rn) {
+-                    break;
+-                }
+-                value = rn;
++            #[inline]
++            fn trigamma(&self) -> Self {
++                internal::trigamma(*self as f64) as $kind
+             }
+-            pn1 = pn3;
+-            pn2 = pn4;
+-            pn3 = pn5;
+-            pn4 = pn6;
+-            if OFLO <= pn5.abs() {
+-                pn1 /= OFLO;
+-                pn2 /= OFLO;
+-                pn3 /= OFLO;
+-                pn4 /= OFLO;
++
++            #[inline]
++            fn inc_gamma(self, p: Self) -> Self {
++                debug_assert!(self >= 0.0 && p > 0.0);
++                internal::inc_gamma(p as f64, self as f64) as $kind
+             }
+-        }
+-        arg += value.ln();
+ 
+-        if elimit <= arg {
+-            1.0 - arg.exp()
+-        } else {
+-            1.0
++            #[inline]
++            fn ln_gamma(self) -> (Self, i32) {
++                self.lgamma()
++            }
+         }
+-    }
+-
+-    #[inline]
+-    fn ln_gamma(self) -> (Self, i32) {
+-        self.lgamma()
+-    }
+-}}}
++    };
++}
+ 
+-implement!(f32, -88.0);
+-implement!(f64, f64::MIN_POSITIVE.ln());
++implement!(f32);
++implement!(f64);
+ 
+ #[cfg(test)]
+ mod tests {
+@@ -377,11 +241,13 @@ mod tests {
+ 
+     #[test]
+     fn inc_gamma_tail_32() {
+-        const CASES: [(f32, f32, f32, f32); 2] = [
++        const CASES: [(f32, f32, f32, f32); 3] = [
+             // In the normal range
+             (2.0, 4.2, 0.11863451, 1e-6),
++            // Below the smallest normal number
++            (3.0, 49.0, 2.0834870e-41, 1e-44),
+             // Below the underflow limit
+-            (3.0, 49.0, 0.0, 0.0),
++            (3.0, 60.0, 0.0, 0.0),
+         ];
+         for (x, p, expected, epsilon) in CASES {
+             let actual = f32::inc_gamma(x, p);
+@@ -412,8 +278,9 @@ mod tests {
+             (2.0, 4.2, 0.11863450161354464, 1e-14),
+             // Just above the underflow limit for 32 bits
+             (3.0, 45.0, 1.315242471735669e-36, 1e-42),
++            // Below the smallest normal number for 64 bits
++            (5.0, 245.0, 3.5296582847871832e-312, 1e-322),
+             // Below the underflow limit for 64 bits
+-            (5.0, 245.0, 0.0, 0.0),
+             (0.001, 300.0, 0.0, 0.0),
+             (0.01, 400.0, 0.0, 0.0),
+         ];
+@@ -422,4 +289,49 @@ mod tests {
+             assert::close(actual, expected, epsilon);
+         }
+     }
++
++    #[test]
++    fn inc_gamma_accuracy() {
++        // References:
++        // mpmath with dps = 50
++        const CASES: [(f64, f64, f64); 4] = [
++            (1e9, 1e9, 0.50000420522087006),
++            (1e9, 5e8, 0.0),
++            (1e6, 997000.0, 0.0013381041673135997),
++            (0.3, 1e-5, 0.035235360615562577),
++        ];
++        for (p, x, expected) in CASES {
++            assert::close(x.inc_gamma(p), expected, 1e-13 * expected);
++        }
++    }
++
++    #[test]
++    fn polygamma_accuracy() {
++        // References:
++        // mpmath with dps = 50
++        const CASES: [(f64, f64, f64); 6] = [
++            (
++                1.4616321449683622,
++                -9.2412655217294275e-17,
++                0.96767224544762125,
++            ),
++            (
++                1.4616421449683623,
++                9.6766781783887933e-6,
++                0.9676633902617908,
++            ),
++            (-1000000.5, 13.815511557963816, 9.8696034010903586),
++            (-0.75, -2.8941202000429321, 18.975106932284889),
++            (-999999999999999.5, 34.538776394910685, 9.8696044010893576),
++            (-20.3, 5.3175499242397496, 15.031346032626231),
++        ];
++        for (x, digamma, trigamma) in CASES {
++            assert::close(Gamma::digamma(x) / digamma, 1.0, 1e-14);
++            assert::close(x.trigamma() / trigamma, 1.0, 1e-14);
++        }
++        for pole in [0.0, -1.0, -30.0] {
++            assert_eq!(Gamma::digamma(pole), f64::NEG_INFINITY);
++            assert_eq!(pole.trigamma(), f64::INFINITY);
++        }
++    }
+ }
+diff --git a/src/internal/beta.rs b/src/internal/beta.rs
+new file mode 100644
+index 0000000..b52daea
+--- /dev/null
++++ b/src/internal/beta.rs
+@@ -0,0 +1,660 @@
++use core::f64::consts::PI;
++
++use libm::{ceil, copysign, fma};
++
++use super::gamma;
++use crate::primitive::Primitive;
++
++/// The most terms that `continued_fraction`, `power_series` and the sum in `small_shape` take. Each
++/// stops at the rounding level long before (`continued_fraction` needs of the order of
++/// `sqrt(min(a, b))` terms near the mean), so this only bounds the work if they never get there.
++const MAX_TERMS: u32 = 1_000_000;
++
++/// The regularized incomplete beta function I_x(a, b) for `a, b > 0` and `0 <= x <= 1`, and NaN
++/// elsewhere and for an infinite `a` or `b`.
++pub(crate) fn inc_beta(a: f64, b: f64, x: f64) -> f64 {
++    if !(in_domain(a, b) && (0.0..=1.0).contains(&x)) {
++        return f64::NAN;
++    }
++    if a + b == f64::INFINITY {
++        // The distribution is a step at its mean, which depends on the ratio alone.
++        return inc_beta(a / 4.0, b / 4.0, x);
++    }
++    let y = 1.0 - x;
++    let scale = power_scale(a, b);
++    inc_beta_tails(a, b, x, y, scale, power_exponent(a, b, x, y)).lower
++}
++
++/// Whether both parameters are positive and finite.
++fn in_domain(a: f64, b: f64) -> bool {
++    a > 0.0 && b > 0.0 && a.max(b) < f64::INFINITY
++}
++
++/// The shape from which [`large_shapes`] is accurate.
++const LARGE: f64 = 3000.0;
++
++/// The two tails at a point.
++struct Tails {
++    /// I_x(a, b)
++    lower: f64,
++    /// `1 - I_x(a, b)`
++    upper: f64,
++}
++
++impl Tails {
++    fn from_lower(lower: f64) -> Self {
++        Self {
++            lower,
++            upper: 1.0 - lower,
++        }
++    }
++
++    fn mirrored(self) -> Self {
++        Self {
++            lower: self.upper,
++            upper: self.lower,
++        }
++    }
++}
++
++/// The two tails for finite `a, b > 0`, `0 <= x <= 1` and `y = 1 - x`, given [`power_scale`] and
++/// [`power_exponent`]. The larger one is formed as one minus the smaller, so both have full
++/// relative accuracy.
++///
++/// - For both shapes at least 3000 and `x` close to the mean `a / (a + b)`, by the uniform
++///   asymptotic expansion in [`large_shapes`]. The continued fraction needs of the order of
++///   `sqrt(min(a, b))` terms there.
++/// - For one shape at least 15 and the other at most 3000, with `x` on the larger one's side of
++///   1/2, by [`small_shape`]. The continued fraction converges slowly near the mean there and
++///   rounds badly when the small shape is near 0.
++/// - Elsewhere, by [`continued_fraction`] for the tail on the side of the mean where `x` lies.
++fn inc_beta_tails(a: f64, b: f64, x: f64, y: f64, scale: f64, (d, e): (f64, f64)) -> Tails {
++    if x == 0.0 {
++        return Tails::from_lower(0.0);
++    }
++    if y == 0.0 {
++        return Tails::from_lower(1.0);
++    }
++    let power = scale * (-e).exp();
++    let special = if a >= LARGE && b >= LARGE {
++        large_shapes(a, b, d, e, power)
++    } else if b <= LARGE && a >= 15.0 && x >= 0.5 {
++        small_shape(a, b, x, y, (-y).ln_1p(), power)
++    } else if a <= LARGE && b >= 15.0 && x <= 0.5 {
++        small_shape(b, a, y, x, (-x).ln_1p(), power).map(Tails::mirrored)
++    } else {
++        None
++    };
++    if let Some(tails) = special {
++        tails
++    } else if d <= 0.0 {
++        Tails::from_lower(power / (a * continued_fraction(a, b, x)))
++    } else {
++        Tails::from_lower(power / (b * continued_fraction(b, a, y))).mirrored()
++    }
++}
++
++/// The continued fraction `f` of DLMF 8.17.22, with `I_x(a, b) = x^a (1 - x)^b / (a B(a, b)) / f`,
++/// for `x` below the mean `a / (a + b)`, by the recurrences for the ratios of successive numerators
++/// and denominators (DLMF 1.12), which are positive there.
++fn continued_fraction(a: f64, b: f64, x: f64) -> f64 {
++    let mut value = 1.0;
++    let mut c = 1.0;
++    let mut d = 0.0;
++    for n in 1..=MAX_TERMS {
++        let m = f64::from(n / 2);
++        // The products of two shapes could overflow.
++        let partial = if n % 2 == 0 {
++            (m / (a + 2.0 * m - 1.0)) * ((b - m) / (a + 2.0 * m)) * x
++        } else {
++            -((a + m) / (a + 2.0 * m)) * ((a + b + m) / (a + 2.0 * m + 1.0)) * x
++        };
++        c = 1.0 + partial / c;
++        d = 1.0 / (1.0 + partial * d);
++        let change = c * d;
++        value *= change;
++        if (change - 1.0).abs() <= f64::EPSILON {
++            break;
++        }
++    }
++    value
++}
++
++/// `I_x(a, b)` and `1 - I_x(a, b)` for `a >= 15`, `b <= 3000` and `1/2 <= x < 1`, given `x`,
++/// `y = 1 - x`, `ln x` and `power = x^a y^b / B(a, b)`.
++///
++/// Where `y (a + b) <= b`, `1 - I_x(a, b) = I_y(b, a)` is the series of `power_series`. Otherwise,
++/// with `b0 = b - n` in `(0, 1]`, the recurrence DLMF 8.17.20 gives
++///
++/// `I_x(a, b) = I_x(a, b0) + sum_(k=0)^(n-1) T_k`, `T_k = x^a y^(b0+k) / ((b0 + k) B(a, b0 + k))`,
++/// `T_(k+1) = T_k y (a + b0 + k) / (b0 + k + 1)`,
++///
++/// (DiDonato and Morris, ACM TOMS 18 (1992) 360-373, BUP), with `I_x(a, b0)` from `bgrat`. Here
++/// each ratio is at least about 1, so the sum starts from its largest term, `T_(n-1)`, formed by
++/// `power_terms`, and works down; terms too small for a double then underflow harmlessly, and where
++/// `I_x(a, b0)` underflows too, the sum alone is `I`. `None` where both underflow.
++fn small_shape(a: f64, b: f64, x: f64, y: f64, ln_x: f64, power: f64) -> Option<Tails> {
++    if y * (a + b) <= b {
++        return Some(Tails::from_lower(power_series(b, a, y, power)).mirrored());
++    }
++    let mut k = ceil(b) - 1.0;
++    let b0 = b - k;
++    let mut sum = 0.0;
++    if k >= 1.0 {
++        let mut term = power_terms(b - 1.0, a, y, x) / (b - 1.0);
++        sum = term;
++        while k >= 2.0 {
++            k -= 1.0;
++            term *= (b0 + k) / (y * (a + b0 + k - 1.0));
++            sum += term;
++        }
++    }
++    let lower = match bgrat(a, b0, ln_x) {
++        Some(i0) => i0 + sum,
++        None if sum >= 1e-290 => sum,
++        None => return None,
++    };
++    Some(Tails::from_lower(lower))
++}
++
++/// `I_x(a, b)` for `a >= 15` and `0 < b <= 1`, given `ln x` for `1/2 <= x < 1`, by the asymptotic
++/// expansion for large `a` of DiDonato and Morris, ACM TOMS 18 (1992) 360-373, section 9 (their
++/// BGRAT, after Temme's expansion in the incomplete gamma function). With `T = a + (b - 1) / 2` and
++/// `u = -T ln x`,
++///
++/// `I_x(a, b) = Gamma(a + b) / (Gamma(a) T^b) (Q(b, u) + H sum_n p_n J_n)`,
++///
++/// where `H = u^b e^-u / Gamma(b)`, `p_0 = 1`,
++/// `p_n = (b - 1) / (2n + 1)! + (1 / n) sum_(m=1)^(n-1) (m b - n) p_(n-m) / (2m + 1)!`,
++/// `J_0 = Q(b, u) / H` and `J_n = ((b + 2n - 2) (b + 2n - 1) J_(n-1) + (u + b + 2n - 1) (ln(x) /
++/// 2)^(2n - 2)) / (4 T^2)`. Each term is at most the previous one's size times `(ln x)^2 / (4 T^2)`
++/// or `1 / T^2`, so for `x >= 1/2` and `a >= 15` fewer than 30 terms reach the rounding level.
++/// `Gamma(a + b) / (Gamma(a) T^b)` is `R(a) / R(a + b) exp(b ln(1 + (b + 1) / (2 T)) - a g(b / a))`
++/// with `R` from `gamma::rgamma_scaled` and `g(t) = t - ln(1 + t)`, every term small. `None` where
++/// `H` underflows.
++fn bgrat(a: f64, b: f64, ln_x: f64) -> Option<f64> {
++    let t = a + (b - 1.0) / 2.0;
++    let u = -t * ln_x;
++    let h = gamma::gamma_power_terms(b, u);
++    if h <= f64::MIN_POSITIVE {
++        return None;
++    }
++    let q = gamma::upper_inc_gamma(b, u);
++    let (c, _) = sum_and_error(a, b);
++    let ratio = gamma::rgamma_scaled(a) / gamma::rgamma_scaled(c)
++        * (b * ((b + 1.0) / (2.0 * t)).ln_1p() - gamma::rlog1_near_zero(a, b)).exp();
++    let l2 = (ln_x / 2.0) * (ln_x / 2.0);
++    let t4 = 4.0 * t * t;
++    // p[n] and (2n + 1)!
++    let mut p = [0.0; 30];
++    let mut odd_fact = [0.0; 30];
++    p[0] = 1.0;
++    odd_fact[0] = 1.0;
++    let mut j = q / h;
++    let mut l2_pow = 1.0;
++    let mut sum = 0.0;
++    for n in 1..30 {
++        let nf = n as f64;
++        odd_fact[n] = odd_fact[n - 1] * (2.0 * nf) * (2.0 * nf + 1.0);
++        let mut s = 0.0;
++        for m in 1..n {
++            s += (m as f64 * b - nf) * p[n - m] / odd_fact[m];
++        }
++        p[n] = s / nf + (b - 1.0) / odd_fact[n];
++        let b2 = b + 2.0 * nf - 2.0;
++        j = (b2 * (b2 + 1.0) * j + (u + b2 + 1.0) * l2_pow) / t4;
++        l2_pow *= l2;
++        let term = p[n] * j;
++        sum += term;
++        if term.abs() <= f64::EPSILON * (q / h + sum).abs() {
++            break;
++        }
++    }
++    Some(ratio * (q + h * sum))
++}
++
++/// `I_x(a, b) = power / a sum_n (a + b)_n / (a + 1)_n x^n` (DLMF 8.17.8 with the Pochhammer symbols
++/// of DLMF 5.2.4), given `power = x^a (1 - x)^b / B(a, b)`. All terms are positive, so nothing
++/// cancels; it is used where `(a + b) x <= a`, so the terms shrink from the start.
++fn power_series(a: f64, b: f64, x: f64, power: f64) -> f64 {
++    let mut term = 1.0;
++    let mut sum = 1.0;
++    for n in 0..MAX_TERMS {
++        let n = f64::from(n);
++        term *= (a + b + n) / (a + 1.0 + n) * x;
++        sum += term;
++        if term <= sum * f64::EPSILON {
++            break;
++        }
++    }
++    power / a * sum
++}
++
++/// `x^a y^b / B(a, b)` for finite `a, b > 0`, `0 < x < 1` and `y = 1 - x`.
++///
++/// Forming the logarithms of the factors separately, as in
++/// `ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a ln x + b ln(1 - x)`, rounds terms far larger
++/// than their sum (1e6 at `a = 1e5`), and the exponential turns that absolute error into a relative
++/// one. With `c = a + b` and `d = c x - a`, the value equals
++///
++/// `R(a) R(b) / R(c) exp(-(a g(d / a) + b g(-d / b)))`,
++///
++/// where `R(z) = z^z e^-z / Gamma(z)` (`gamma::rgamma_scaled`) and `g(t) = t - ln(1 + t) >= 0`,
++/// because `a (d / a) + b (-d / b) = 0`. Every term is now of the size of the result's logarithm.
++/// This is the form of DiDonato and Morris, ACM TOMS 18 (1992) 360-373 (BRCOMP, with their RLOG1 =
++/// g), with Stirling's series for `R` as in Temme, Special Functions (1996), section 11.3. `d` is
++/// formed with a fused multiply-add and the rounding error of `a + b`, so it is accurate next to
++/// the mean `x = a / (a + b)`, where its terms cancel, and `ln(1 - x)` (from `y`) is used only
++/// where `g` is large (`gamma::rlog1_scaled`).
++fn power_terms(a: f64, b: f64, x: f64, y: f64) -> f64 {
++    power_scale(a, b) * (-power_exponent(a, b, x, y).1).exp()
++}
++
++/// `R(a) R(b) / R(a + b)` of `power_terms`.
++fn power_scale(a: f64, b: f64) -> f64 {
++    let (c, _) = sum_and_error(a, b);
++    // R(b) / R(c) first: for tiny a and b, R(a) R(b) alone could underflow.
++    gamma::rgamma_scaled(a) * (gamma::rgamma_scaled(b) / gamma::rgamma_scaled(c))
++}
++
++/// `d = (a + b) x - a` and `e = a g(d / a) + b g(-d / b) >= 0` of `power_terms`. `d` is formed from
++/// the smaller of `x` and `y` (as `b - (a + b) y` from `y`), so it keeps its relative accuracy when
++/// the caller knows `y` better than `1 - x`.
++fn power_exponent(a: f64, b: f64, x: f64, y: f64) -> (f64, f64) {
++    let (c, c_err) = sum_and_error(a, b);
++    let d = if x <= y {
++        fma(x, c, -a) + x * c_err
++    } else {
++        -(fma(y, c, -b) + y * c_err)
++    };
++    // ln(1 + d / a) = ln(x c / a) and ln(1 - d / b) = ln(y c / b), used
++    // only where those are far from 0. The products overflow only for
++    // subnormal a or b, where n g(t) is then d.
++    let e = gamma::rlog1_scaled(a, d, (x * c / a).min(f64::MAX).ln())
++        + gamma::rlog1_scaled(b, -d, (y * c / b).min(f64::MAX).ln());
++    (d, e)
++}
++
++/// The two tails for `a, b >= 3000` and `x` close to the mean, given [`power_exponent`] and the
++/// power `x^a (1 - x)^b / B(a, b)`; `None` where `x` is too far from the mean.
++fn large_shapes(a: f64, b: f64, d: f64, e: f64, power: f64) -> Option<Tails> {
++    let correction = power * normal_correction(a, b, d, e)?;
++    let half_erfc = 0.5 * e.sqrt().erfc();
++    Some(if d <= 0.0 {
++        Tails::from_lower(half_erfc + correction)
++    } else {
++        Tails::from_lower(half_erfc - correction).mirrored()
++    })
++}
++
++/// What [`large_shapes`] adds to the normal distribution, divided by the power; `None` where `x` is
++/// too far from the mean.
++///
++/// This is the uniform asymptotic expansion of Temme (Special Functions, 1996, section 11.3.3; SIAM
++/// J. Math. Anal. 18 (1987) 1638-1663; DLMF 8.18(ii)), the method that DiDonato and Morris, ACM
++/// TOMS 18 (1992) 360-373, use for both shapes large (their BASYM), in the following form. Let
++/// `p <= q` be the shapes, `N = p + q`, `r = p / q`, and write `I_x(p, q)` as an integral over `t`.
++/// With `t = (p / N) (1 + w)` and `u` defined by
++///
++/// `psi_2 u^2 = psi(w) = -ln(1 + w) - ln(1 - r w) / r`, `psi_2 = (1 + r) / 2`, `u` of the sign of
++/// `w`,
++///
++/// the exponent `p ln t + q ln(1 - t)` becomes `-A u^2` up to a constant, with `A = p psi_2`, and
++///
++/// `I_x(p, q) = K sqrt(A / pi) int_(-inf)^(u_x) exp(-A u^2) g(u) du`,
++///
++/// where `g(u) = u / w(u)` (so `g(0) = 1`), `K = Gamma*(N) / (Gamma*(p) Gamma*(q))` with `Gamma*`
++/// the gamma function divided by its Stirling approximation, and `A u_x^2 = e`. Integrating the
++/// power series `g(u) = sum_k c_k u^k` term by term, with `M_k = int_(-inf)^(u_x) exp(-A u^2) u^k
++/// du = (k - 1) / (2 A) M_(k-2) - u_x^(k-1) e^-e / (2 A)`, and using that the integral over the
++/// whole line is 1 (which fixes the sum of the `M_0` parts to `1 / K`), gives
++///
++/// `I_x(p, q) = erfc(-u_x sqrt(A)) / 2 + power / p sum_(k>=1) c_k B_k`,
++/// `B_k = (k - 1) / (2 A) B_(k-2) - u_x^(k-1)`, `B_(-1) = B_0 = 0`,
++///
++/// where `K e^-e / (2 sqrt(pi A)) = power / p`. The series is asymptotic in `1 / A`, with an error
++/// of the order of `exp(-2 pi A)` from where the power series of `g` stops converging; for
++/// `|u_x| <= 1/2` and `p > 3000` it is far below the rounding level after 30 terms.
++/// `I_x(a, b) = 1 - I_(1-x)(b, a)` gives the case `a > b`.
++fn normal_correction(a: f64, b: f64, d: f64, e: f64) -> Option<f64> {
++    let (p, r, sign) = if a <= b {
++        (a, a / b, 1.0)
++    } else {
++        (b, b / a, -1.0)
++    };
++    let big_a = p * (1.0 + r) / 2.0;
++    let distance = (e / big_a).sqrt();
++    // Further out, which is more than 25 standard deviations from the mean, the continued fraction
++    // converges fast.
++    if distance >= 0.5 {
++        return None;
++    }
++    let u = copysign(distance, sign * d);
++    // The k-th term is of the order of (|u| / 2.5)^k or ((k / (2 A))^(1/2) / 2.5)^k.
++    let terms = if distance <= 0.05 {
++        14
++    } else {
++        MAX_COEFFICIENTS
++    };
++    let c = coefficients(r, terms);
++    // B_k from B_(k-2) and B_(k-1), starting from B_(-1) = B_0 = 0.
++    let mut b_2 = 0.0;
++    let mut b_1 = 0.0;
++    let mut u_pow = 1.0;
++    let mut sum = 0.0;
++    for (k, ck) in c.iter().enumerate().take(terms).skip(1) {
++        let bk = (k as f64 - 1.0) / (2.0 * big_a) * b_2 - u_pow;
++        sum += ck * bk;
++        u_pow *= u;
++        b_2 = b_1;
++        b_1 = bk;
++    }
++    Some(sign * sum / p)
++}
++
++/// The most coefficients that [`normal_correction`] needs.
++const MAX_COEFFICIENTS: usize = 30;
++
++/// The first `terms` coefficients of `g(u) = u / w(u) = sum_k c_k u^k` in [`normal_correction`],
++/// for the ratio `r = p / q` of the shapes (`0 < r <= 1`).
++///
++/// With `psi(w) = sum_(n>=2) psi_n w^n`, `psi_n = ((-1)^n + r^(n-1)) / n` (the Taylor series of the
++/// logarithms), `u = w h(w)` with `h(w) = sqrt(psi(w) / (psi_2 w^2)) = exp(l(w))`,
++/// `l = ln(1 + sum_(m>=1) (psi_(m+2) / psi_2) w^m) / 2`, and `g = h(w(u))`. The Lagrange-Buermann
++/// inversion formula (DLMF 1.10.13 in the form `[u^n] H(w(u)) = [w^(n-1)] H'(w) h(w)^-n / n` for
++/// `u = w h(w)`) gives `c_0 = 1`, `c_1 = l_1` and `c_n = -[w^n] exp((1 - n) l(w)) / (n - 1)` for
++/// `n >= 2`. The logarithm and exponential of the power series use the recurrences of their
++/// derivatives (Knuth, TAOCP vol. 2, 4.7). Every coefficient here is at most about 1 in size, so
++/// nothing cancels.
++fn coefficients(r: f64, terms: usize) -> [f64; MAX_COEFFICIENTS] {
++    let psi_2 = (1.0 + r) / 2.0;
++    // s[m] = psi_(m+2) / psi_2 for m >= 1.
++    let mut s = [0.0; MAX_COEFFICIENTS];
++    let mut r_pow = r; // r^(n-1) for n = 2
++    let mut sign = 1.0; // (-1)^n for n = 2
++    for (m, sm) in s.iter_mut().enumerate().take(terms).skip(1) {
++        r_pow *= r;
++        sign = -sign;
++        let n = (m + 2) as f64;
++        *sm = (sign + r_pow) / n / psi_2;
++    }
++    // l = ln(1 + S) / 2, from n L_n = n S_n - sum_(k=1)^(n-1) k L_k S_(n-k).
++    let mut l = [0.0; MAX_COEFFICIENTS];
++    for n in 1..terms {
++        let mut acc = n as f64 * s[n];
++        for k in 1..n {
++            acc -= k as f64 * l[k] * s[n - k];
++        }
++        l[n] = acc / n as f64;
++    }
++    for ln in l.iter_mut() {
++        *ln *= 0.5;
++    }
++    let mut c = [0.0; MAX_COEFFICIENTS];
++    c[0] = 1.0;
++    c[1] = l[1];
++    // F = exp(G), G = (1 - n) l: F_0 = 1, F_m = sum_(k=1)^m k G_k F_(m-k) / m.
++    let mut f = [0.0; MAX_COEFFICIENTS];
++    for n in 2..terms {
++        let scale = 1.0 - n as f64;
++        f[0] = 1.0;
++        for m in 1..=n {
++            let mut acc = 0.0;
++            for k in 1..=m {
++                acc += k as f64 * scale * l[k] * f[m - k];
++            }
++            f[m] = acc / m as f64;
++        }
++        c[n] = -f[n] / (n as f64 - 1.0);
++    }
++    c
++}
++
++/// `a + b` and its rounding error (Knuth's two-sum, TAOCP vol. 2, 4.2.2).
++fn sum_and_error(a: f64, b: f64) -> (f64, f64) {
++    let s = a + b;
++    let bv = s - a;
++    (s, (a - (s - bv)) + (b - bv))
++}
++
++/// The point x with I_x(a, b) = p for `a, b > 0` and `0 <= p <= 1`, and NaN elsewhere and for an
++/// infinite `a` or `b`.
++///
++/// Below the median the root of I_x(a, b) = p is sought, and above it that of I_y(b, a) = 1 - p in
++/// `y = 1 - x`, so that it is the smaller tail that is matched, to full relative accuracy.
++pub(crate) fn inv_inc_beta(a: f64, b: f64, p: f64) -> f64 {
++    if !(in_domain(a, b) && (0.0..=1.0).contains(&p)) {
++        return f64::NAN;
++    }
++    if p == 0.0 || p >= 1.0 {
++        return p;
++    }
++    if a + b == f64::INFINITY {
++        // The distribution is a step at its mean, which depends on the ratio alone.
++        return inv_inc_beta(a / 4.0, b / 4.0, p);
++    }
++    if let Some(x) = small_quantile(a, b, p) {
++        return x;
++    }
++    if let Some(y) = small_quantile(b, a, 1.0 - p) {
++        return 1.0 - y;
++    }
++    if (2.0 * b + 1500.0) / a <= 0.25 * f64::EPSILON {
++        // No quantile is that far from 1, but for those that `small_quantile` gives.
++        return 1.0;
++    }
++    if b >= HUGE && a <= 1.0 / f64::EPSILON {
++        // The root is inversely proportional to `b` here. It could be subnormal.
++        return inv_inc_beta(a, HUGE / 2.0, p) * (HUGE / 2.0 / b);
++    }
++    if p <= 0.5 {
++        lower_quantile(a, b, p).0
++    } else {
++        lower_quantile(b, a, 1.0 - p).1
++    }
++}
++
++/// The shape from which [`inv_inc_beta`] scales the root for a smaller one.
++const HUGE: f64 = 1e250;
++
++/// The root of `I_x(a, b) = p` where it is so small that two terms of the series in x do,
++/// `x^a / (a B(a, b)) (1 + a (1 - b) x / (a + 1))` (DLMF 8.17.7).
++fn small_quantile(a: f64, b: f64, p: f64) -> Option<f64> {
++    let x = first_term_quantile(a, b, p);
++    if (a + b) * x <= 3e-9 {
++        Some(x - x * ((1.0 - b) * x / (a + 1.0)))
++    } else {
++        None
++    }
++}
++
++/// The x with `x^a / (a B(a, b)) = p`.
++fn first_term_quantile(a: f64, b: f64, p: f64) -> f64 {
++    ((p.ln() + ln_a_beta(a, b)) / a).exp()
++}
++
++/// `ln(a B(a, b))`, with an error of a few ulps of its size.
++fn ln_a_beta(a: f64, b: f64) -> f64 {
++    if a <= 0.5 {
++        ln_a_beta_small_a(a, b)
++    } else {
++        a.ln() + ln_beta_from_powers(a, b)
++    }
++}
++
++/// `ln(a B(a, b))` for `0 < a <= 1/2` and finite `b > 0`, as
++/// `ln Gamma(1 + a) + (ln Gamma(b) - ln Gamma(b + a))`, with an absolute error of a few ulps of `a`
++/// (of the size of the result) rather than of 1: the small-x root divides it by `a`.
++/// `ln Gamma(1 + a)` comes from its Taylor series (DLMF 5.7.3). The difference is shifted up to
++/// `z >= 10` with `Gamma(z + 1) = z Gamma(z)` (DLMF 5.5.1), each step adding `ln(1 + a / z)`, and
++/// there Stirling's formula (DLMF 5.11.1) gives `ln Gamma(z) - ln Gamma(z + a) = a - a ln z - (z +
++/// a - 1/2) ln(1 + a / z) + mu(z) - mu(z + a)`, whose terms are all of the size of `a` (`mu` is the
++/// remainder of Stirling's series, at most 1/120 there).
++fn ln_a_beta_small_a(a: f64, b: f64) -> f64 {
++    let mut z = b;
++    let mut diff = 0.0;
++    while z <= 10.0 {
++        diff += (a / z).ln_1p();
++        z += 1.0;
++    }
++    diff += a - a * z.ln() - (z + a - 0.5) * (a / z).ln_1p()
++        + (gamma::stirling_rest(z) - gamma::stirling_rest(z + a));
++    (gamma::ln_gamma_near_two(a) - a.ln_1p()) + diff
++}
++
++/// The root `x` of `I_x(a, b) = p`, and `1 - x`, for `0 < p <= 1/2` where [`small_quantile`] does
++/// not give it.
++///
++/// Newton's method on the logarithm of the tail in `s = ln(x / (1 - x))`:
++/// `G(s) = ln I_x(a, b) - ln p` is increasing, with `dG/ds = x^a (1 - x)^b / B(a, b) / I_x(a, b)`,
++/// and concave, because the density of `s`, which is proportional to `e^(a s) / (1 + e^s)^(a + b)`,
++/// is log-concave. So after the first step the iterates approach the root from below, and no
++/// bracket is needed. `x` and `y = 1 - x` are both carried along, so that neither is one minus the
++/// other.
++fn lower_quantile(a: f64, b: f64, p: f64) -> (f64, f64) {
++    // Below this a probability is handled through its logarithm, away from the subnormal range.
++    const TINY: f64 = 1e-290;
++    let scale = power_scale(a, b);
++    let start = quantile_start(a, b, p);
++    let mut x = 1.0 / (1.0 + (-start).exp());
++    let mut y = 1.0 / (1.0 + start.exp());
++    if a.min(b) >= 1e25 {
++        // The start is right to rounding.
++        return (x, y);
++    }
++    for _ in 0..200 {
++        let (d, e) = power_exponent(a, b, x, y);
++        let tail = inc_beta_tails(a, b, x, y, scale, (d, e)).lower;
++        // The tail over the power is the width of the distribution there, or of its tail.
++        let width = if tail <= TINY {
++            deep_tail(a, b, x, (d, e), scale)
++        } else {
++            tail / scale * e.exp()
++        };
++        let excess = if tail.min(p) <= TINY {
++            scale.ln() - e + width.ln() - p.ln()
++        } else {
++            (tail / p).ln()
++        };
++        // The first step could be far too long to the left.
++        let step = (-excess * width).max(-2.0);
++        // To s + step, without an overflow of e^step.
++        let (up, down) = (step.min(0.0).exp(), (-step).min(0.0).exp());
++        let sum = x * up + y * down;
++        x = x * up / sum;
++        y = y * down / sum;
++        // The next step would be of the order of the square of this one, in units of the width.
++        if step.abs() <= (1e-9 * width.min(1.0)).max(1e-15) || y == 0.0 {
++            break;
++        }
++    }
++    (x, y)
++}
++
++/// The lower tail over the power `x^a (1 - x)^b / B(a, b)` where the tail is below 1e-290.
++fn deep_tail(a: f64, b: f64, x: f64, (d, e): (f64, f64), scale: f64) -> f64 {
++    if a >= LARGE && b >= LARGE {
++        if let Some(correction) = normal_correction(a, b, d, e) {
++            // erfc(z) e^(z^2) for `z^2 = e`, which is above 600 (DLMF 7.12.1).
++            let t = 0.5 / e;
++            let series = 1.0 - t * (1.0 - 3.0 * t * (1.0 - 5.0 * t));
++            return 0.5 * series / (PI * e).sqrt() / scale + correction;
++        }
++    }
++    1.0 / (a * continued_fraction(a, b, x))
++}
++
++/// A starting value in `s = ln(x / (1 - x))` for [`lower_quantile`]; it sets the number of steps
++/// and not the root found.
++fn quantile_start(a: f64, b: f64, p: f64) -> f64 {
++    let mean = a.ln() - b.ln();
++    // The root of the first term of the series in x, which is a lower bound for `b >= 1` and an
++    // upper bound for `b <= 1`.
++    let ln_x = ((p.ln() + ln_a_beta(a, b)) / a).min(0.0);
++    let bound = ln_x - (-ln_x.exp_m1()).ln();
++    if b <= 1.0 {
++        return bound.min(mean);
++    }
++    if a <= 1.0 {
++        return bound;
++    }
++    // Remark AS R19 and Algorithm AS 109
++    // http://www.jstor.org/stable/2346887
++    //
++    // The approximation given by Carter (1947), which improves the Fisher–Cochran formula, with
++    // Hastings’ approximation (cf. Hastings, 1955) for the upper p point of the standard normal
++    // distribution.
++    let x = (-2.0 * p.ln()).sqrt();
++    let y = x - (2.30753 + 0.27061 * x) / (1.0 + (0.99229 + 0.04481 * x) * x);
++    let r = (y * y - 3.0) / 6.0;
++    let s = 1.0 / (2.0 * a - 1.0);
++    let t = 1.0 / (2.0 * b - 1.0);
++    let h = 2.0 / (s + t);
++    let w = y * (h + r).sqrt() / h - (t - s) * (r + 5.0 / 6.0 - 2.0 / (3.0 * h));
++    // x₀ = a / (a + b exp(2w))
++    bound.max(mean - 2.0 * w)
++}
++
++/// `ln B(a, b)` for `a, b > 0`, and NaN elsewhere, never as a difference of large logarithms.
++pub(crate) fn ln_beta(a: f64, b: f64) -> f64 {
++    if !(a > 0.0 && b > 0.0) {
++        return f64::NAN;
++    }
++    if a == f64::INFINITY || b == f64::INFINITY {
++        return f64::NEG_INFINITY;
++    }
++    if a + b == f64::INFINITY {
++        // The logarithms of the arguments are negligible next to the arguments themselves.
++        return 4.0 * ln_beta(a / 4.0, b / 4.0);
++    }
++    let (a, b) = if a <= b { (a, b) } else { (b, a) };
++    if a >= 0.75 && b <= 1.25 {
++        return ln_beta_near_one(a - 1.0, b - 1.0);
++    }
++    if a <= 0.5 {
++        ln_a_beta_small_a(a, b) - a.ln()
++    } else {
++        ln_beta_from_powers(a, b)
++    }
++}
++
++/// `ln B(a, b)` from the form of [`power_terms`], as
++/// `-ln(R(a) R(b) / R(a + b)) - a ln(1 + b / a) - b ln(1 + a / b)`.
++fn ln_beta_from_powers(a: f64, b: f64) -> f64 {
++    let ln_scale =
++        gamma::ln_rgamma_scaled(a) + (gamma::ln_rgamma_scaled(b) - gamma::ln_rgamma_scaled(a + b));
++    -ln_scale - a * ln_one_plus_ratio(b, a) - b * ln_one_plus_ratio(a, b)
++}
++
++/// `ln(1 + x / y)`, also where the ratio overflows.
++fn ln_one_plus_ratio(x: f64, y: f64) -> f64 {
++    let ratio = x / y;
++    if ratio < f64::INFINITY {
++        ratio.ln_1p()
++    } else {
++        x.ln() - y.ln()
++    }
++}
++
++/// `ln B(1 + s, 1 + t)` for `|s|, |t| <= 1/4`, where `1 + s` and `1 + t` are `f64`s, to full
++/// relative accuracy next to the zero at `s = t = 0`. With `ln Gamma(2 + z) = sum_k c_k z^k` (DLMF
++/// 5.7.3) and `Gamma(z + 1) = z Gamma(z)` (DLMF 5.5.1) it is
++///
++/// `-ln((1 + s) (1 + t)) - sum_(k>=2) c_k q_k`, `q_k = (s + t)^k - s^k - t^k`,
++///
++/// where the terms in `c_1` have cancelled exactly. Each `q_k` is `s t` times `p_k`, with `p_2 = 2`
++/// and `p_(k+1) = (s + t) p_k + s^(k-1) + t^(k-1)`.
++fn ln_beta_near_one(s: f64, t: f64) -> f64 {
++    // Exact: a multiple of 2^-53 of size at most 1/2, as s and t are.
++    let h = s + t;
++    let (mut s_pow, mut t_pow) = (s, t);
++    let mut p = 2.0;
++    let mut sum = 0.0;
++    for &c in &gamma::LN_GAMMA_NEAR_TWO[1..] {
++        sum += c * p;
++        p = h * p + (s_pow + t_pow);
++        s_pow *= s;
++        t_pow *= t;
++    }
++    -(h + s * t).ln_1p() - s * t * sum
++}
+diff --git a/src/internal/gamma.rs b/src/internal/gamma.rs
+new file mode 100644
+index 0000000..381f1bb
+--- /dev/null
++++ b/src/internal/gamma.rs
+@@ -0,0 +1,673 @@
++//! The regularized incomplete gamma function, with the parts of it that the incomplete beta
++//! function shares, and the digamma and trigamma functions.
++//!
++//! Equation numbers are those of the NIST Digital Library of Mathematical Functions,
++//! <https://dlmf.nist.gov/> (DLMF).
++
++use core::f64::consts::PI;
++
++use libm::copysign;
++
++use crate::primitive::Primitive;
++
++/// The regularized lower incomplete gamma function P(a, x) for `a > 0` and `x >= 0`, and NaN
++/// elsewhere.
++///
++/// For `a >= 20` and `|x - a| <= 0.4 a` from Temme's uniform asymptotic expansion, otherwise from
++/// the series DLMF 8.7.1 (`x <= a + 1`) or as one minus Legendre's continued fraction DLMF 8.9.2.
++/// Both take the factor `x^a e^-x / Gamma(a)` in the form of DiDonato and Morris, which avoids the
++/// cancellation of `a ln x - x - ln Gamma(a)` for a large `a`.
++pub(crate) fn inc_gamma(a: f64, x: f64) -> f64 {
++    if !(a > 0.0 && x >= 0.0) {
++        return f64::NAN;
++    }
++    if x == 0.0 {
++        return 0.0;
++    }
++    if x == f64::INFINITY {
++        return 1.0;
++    }
++    if a == f64::INFINITY {
++        return 0.0;
++    }
++    if use_temme(a, x) {
++        let tail = gamma_temme(a, x);
++        return if x < a { tail } else { 1.0 - tail };
++    }
++    if x <= a + 1.0 {
++        gamma_series(a, x)
++    } else {
++        1.0 - gamma_fraction(a, x)
++    }
++}
++
++/// The regularized upper incomplete gamma function Q(a, x) for `0 < a <= 1` and `x > 0`.
++pub(super) fn upper_inc_gamma(a: f64, x: f64) -> f64 {
++    if x >= a + 1.0 {
++        gamma_fraction(a, x)
++    } else if a <= 0.5 {
++        gamma_upper_small_a(a, x)
++    } else {
++        1.0 - gamma_series(a, x)
++    }
++}
++
++/// P(a, x) from the series DLMF 8.7.1 for `0 < x <= a + 1`, where its terms decrease from the
++/// start.
++fn gamma_series(a: f64, x: f64) -> f64 {
++    let mut term = 1.0 / a;
++    let mut sum = term;
++    let mut n = a;
++    while term >= sum * f64::EPSILON {
++        n += 1.0;
++        term *= x / n;
++        sum += term;
++    }
++    sum * gamma_power_terms(a, x)
++}
++
++/// Q(a, x) from the even part of Legendre's continued fraction DLMF 8.9.2 for `x >= a + 1`, where
++/// the partial denominators and the ratios of the recurrences are positive.
++fn gamma_fraction(a: f64, x: f64) -> f64 {
++    let mut b = x + 1.0 - a;
++    let mut c = f64::INFINITY;
++    let mut d = 1.0 / b;
++    let mut value = d;
++    for n in 1..1000 {
++        let n = f64::from(n);
++        b += 2.0;
++        let numerator = n * (a - n);
++        c = b + numerator / c;
++        d = 1.0 / (b + numerator * d);
++        let change = c * d;
++        value *= change;
++        if (change - 1.0).abs() <= f64::EPSILON {
++            break;
++        }
++    }
++    value * gamma_power_terms(a, x)
++}
++
++/// Q(a, x) for `0 < a <= 1/2` and `0 < x < a + 1`, where P(a, x) can be close to 1. From the series
++/// of P (DLMF 8.7.1 with 8.2.1),
++///
++/// `Q = 1 - x^a / Gamma(1 + a) - x^a / Gamma(1 + a) a sum_(n >= 1) (-x)^n / (n! (a + n))`,
++///
++/// where `1 - x^a / Gamma(1 + a) = -expm1(a ln x - ln Gamma(1 + a))`. Both parts are of the size of
++/// Q (DiDonato and Morris, 1986).
++fn gamma_upper_small_a(a: f64, x: f64) -> f64 {
++    let ln_power = a * x.ln() - (ln_gamma_near_two(a) - a.ln_1p());
++    let mut power = 1.0;
++    let mut sum = 0.0;
++    for n in 1..25 {
++        let n = f64::from(n);
++        power *= -x / n;
++        sum += power / (a + n);
++    }
++    -ln_power.exp_m1() - ln_power.exp() * a * sum
++}
++
++/// `x^a e^-x / Gamma(a)` for `a > 0` and `0 < x < inf`.
++///
++/// With `d = x - a` it is `R(a) exp(-a g(d / a))`, where `R(a) = a^a e^-a / Gamma(a)` and
++/// `g(t) = t - ln(1 + t) >= 0`, so every term is of the size of the logarithm of the result
++/// (DiDonato and Morris, Computation of the incomplete gamma function ratios and their inverse, ACM
++/// TOMS 12 (1986) 377-393).
++pub(super) fn gamma_power_terms(a: f64, x: f64) -> f64 {
++    (ln_rgamma_scaled(a) - rlog1_scaled(a, x - a, (x / a).ln())).exp()
++}
++
++/// `n g(t)` with `t = d / n > -1` and `g(t) = t - ln(1 + t)`, given `l = ln(1 + t)`. For
++/// `-1/2 <= t <= 1` from the series in `rlog1_near_zero`. Elsewhere `g(t)` is at least `0.19 |t|`,
++/// so `d - n l` loses at most a few ulps.
++pub(super) fn rlog1_scaled(n: f64, d: f64, l: f64) -> f64 {
++    if d >= -0.5 * n && d <= n {
++        rlog1_near_zero(n, d)
++    } else {
++        d - n * l
++    }
++}
++
++/// `n g(d / n)` for `-1/2 <= d / n <= 1`, with `g(t) = t - ln(1 + t)`. With `s = t / (2 + t)`, so
++/// `|s| <= 1/3`, `ln(1 + t) = 2 atanh(s)` (DLMF 4.37.24 with 4.6.1) and `t = 2 s / (1 - s)` give
++/// `g(t) = 2 s^2 sum_k s^(2k) (1 + s (2k + 2) / (2k + 3))`, summed to 18 terms (the rest is below
++/// 1e-17 relative). The terms do not cancel, so the relative error is a few ulps.
++pub(super) fn rlog1_near_zero(n: f64, d: f64) -> f64 {
++    let s = d / (2.0 * n + d);
++    let s2 = s * s;
++    let mut sum = 0.0;
++    for k in (0..18).rev() {
++        let k2 = 2.0 * f64::from(k);
++        sum = sum * s2 + (1.0 + s * (k2 + 2.0) / (k2 + 3.0));
++    }
++    // In this order because for `n` near the largest double `2 n + d` overflows, which makes `s` 0.
++    2.0 * (n * s2) * sum
++}
++
++/// `R(z) = z^z e^-z / Gamma(z)` for `z > 0`, without forming `z^z` or `Gamma(z)`. By Stirling's
++/// formula (DLMF 5.11.1) it is `sqrt(z / (2 pi)) exp(-mu(z))`, which keeps its relative accuracy
++/// for a large z.
++pub(super) fn rgamma_scaled(z: f64) -> f64 {
++    if z >= 10.0 {
++        (z / (2.0 * PI)).sqrt() * (-stirling_rest(z)).exp()
++    } else {
++        ln_rgamma_scaled(z).exp()
++    }
++}
++
++/// `ln R(z)`, see [`rgamma_scaled`].
++pub(super) fn ln_rgamma_scaled(z: f64) -> f64 {
++    if z >= 10.0 {
++        0.5 * (z / (2.0 * PI)).ln() - stirling_rest(z)
++    } else if z >= 0.5 {
++        z * z.ln() - z - ln_gamma_below_ten(z)
++    } else {
++        // Gamma(z) = Gamma(2 + z) / (z (1 + z))
++        z.ln() + (z * z.ln() - z - (ln_gamma_near_two(z) - z.ln_1p()))
++    }
++}
++
++/// `ln Gamma(z)` for `1/2 <= z < 10`: the series DLMF 5.7.3 for `ln Gamma(2 + t)`, after the
++/// recurrence `Gamma(z + 1) = z Gamma(z)` (DLMF 5.5.1) with exact shifts. Within 2 ulps of the true
++/// value.
++fn ln_gamma_below_ten(z: f64) -> f64 {
++    if z <= 1.5 {
++        // z - 1 is exact (Sterbenz's lemma).
++        let t = z - 1.0;
++        return ln_gamma_near_two(t) - t.ln_1p();
++    }
++    let (t, p) = shift_to_two(z);
++    ln_gamma_near_two(t) + p.ln()
++}
++
++/// `ln Gamma(2 + t)` for `-1/2 <= t <= 1/2` from its Taylor series (DLMF 5.7.3 with
++/// `ln Gamma(2 + t) = ln(1 + t) + ln Gamma(1 + t)`).
++///
++/// It is 0 at `t = 0` and keeps its relative accuracy there. The last of the 28 terms is below
++/// 1e-17 of the first at the ends of the range, where the series converges most slowly.
++pub(super) fn ln_gamma_near_two(t: f64) -> f64 {
++    let mut s = 0.0;
++    for &c in LN_GAMMA_NEAR_TWO.iter().rev() {
++        s = s * t + c;
++    }
++    s * t
++}
++
++/// The remainder of Stirling's series for `z >= 10` (DLMF 5.11.1),
++/// `ln Gamma(z) - (z - 1/2) ln z + z - ln(2 pi) / 2 = sum_k B_2k / (2k (2k - 1) z^(2k - 1))`, with
++/// 8 terms: for `z >= 10` the first omitted term is below 2e-18.
++pub(super) fn stirling_rest(z: f64) -> f64 {
++    let w = 1.0 / (z * z);
++    let mut s = 0.0;
++    for &c in STIRLING.iter().rev() {
++        s = s * w + c;
++    }
++    s / z
++}
++
++/// Whether [`gamma_temme`] is used: `a >= 20` and `|x - a| <= 0.4 a`. Near the mean the series and
++/// the continued fraction need of the order of `sqrt(a)` terms; outside this region they converge
++/// in fewer than 100.
++fn use_temme(a: f64, x: f64) -> bool {
++    a >= 20.0 && (x - a).abs() <= 0.4 * a
++}
++
++/// The smaller of `P(a, x)` and `Q(a, x)` (`P` for `x < a`, `Q` otherwise) for `a >= 20` and
++/// `|x - a| <= 0.4 a`, from Temme's uniform asymptotic expansion (Temme, "The asymptotic expansion
++/// of the incomplete gamma functions", SIAM J. Math. Anal. 10 (1979) 757-766; DLMF 8.12.3, 8.12.4
++/// and 8.12.8 to 8.12.10): `Q = erfc(eta sqrt(a / 2)) / 2 + R`,
++/// `P = erfc(-eta sqrt(a / 2)) / 2 - R`,
++/// `R = exp(-a eta^2 / 2) / sqrt(2 pi a) sum_k c_k(eta) a^-k`, where `eta^2 / 2 = g((x - a) / a)`
++/// with `g(t) = t - ln(1 + t)` and `eta` has the sign of `x - a`. `a eta^2 / 2` is formed from the
++/// exact `x - a` (Sterbenz's lemma). `TEMME` holds the Taylor coefficients in `eta` of `c_0` to
++/// `c_11`, exact rationals from the recurrence DLMF 8.12.9-8.12.10 rounded to double; 12 rows of 19
++/// terms leave a truncation below 1e-17 of `R` here (`|eta| <= 0.471`, `a >= 20`).
++fn gamma_temme(a: f64, x: f64) -> f64 {
++    let d = x - a;
++    let half_eta2_a = rlog1_near_zero(a, d);
++    let eta = copysign((2.0 * half_eta2_a / a).sqrt(), d);
++    let r = (-half_eta2_a).exp() / (2.0 * PI * a).sqrt() * temme_sum(a, eta);
++    // erfc(y) is exp(-y * y) times a smooth factor, with y * y formed from
++    // the rounded y = sqrt(a eta^2 / 2): exp(y * y - a eta^2 / 2) (an exact
++    // difference of close numbers) puts back the exponent itself.
++    let y = half_eta2_a.sqrt();
++    let half_erfc = 0.5 * y.erfc() * (y * y - half_eta2_a).exp();
++    if d < 0.0 {
++        half_erfc - r
++    } else {
++        half_erfc + r
++    }
++}
++
++/// The sum `sum_k c_k(eta) a^-k` of [`gamma_temme`], from the rows of `TEMME`.
++fn temme_sum(a: f64, eta: f64) -> f64 {
++    let mut sum = 0.0;
++    for row in TEMME.iter().rev() {
++        let mut ck = 0.0;
++        for &coef in row.iter().rev() {
++            ck = ck * eta + coef;
++        }
++        sum = sum / a + ck;
++    }
++    sum
++}
++
++/// `(t, p)` with `Gamma(z) = p Gamma(2 + t)` and `|t| <= 1/2`, for `1.5 <= z < 10`.
++fn shift_to_two(z: f64) -> (f64, f64) {
++    let mut t = z;
++    let mut p = 1.0;
++    while t >= 2.5 {
++        t -= 1.0;
++        p *= t;
++    }
++    (t - 2.0, p)
++}
++
++/// The digamma function: a Taylor series around its positive root, the recurrence DLMF 5.5.2 up to
++/// 8 with the asymptotic series DLMF 5.11.2, and the reflection formula DLMF 5.5.4 for an argument
++/// below 0. Negative infinity at the poles.
++pub(crate) fn digamma(x: f64) -> f64 {
++    if x <= 0.0 {
++        // The cotangent has period 1, so it is evaluated at the exact distance from the nearest
++        // integer: pi * x would lose that distance for a large |x|.
++        let distance = x - x.round();
++        if distance == 0.0 {
++            return f64::NEG_INFINITY;
++        }
++        return digamma(1.0 - x) - PI / (PI * distance).tan();
++    }
++    let t = (x - DIGAMMA_ROOT_HI) - DIGAMMA_ROOT_LO;
++    if t.abs() <= 0.25 {
++        // The recurrence would subtract terms of about 1 to get a result near 0.
++        return t * polynomial(t, &DIGAMMA_ROOT_TAYLOR);
++    }
++    if x <= 8.0 {
++        return digamma(x + 1.0) - x.recip();
++    }
++    let t = x.recip();
++    let w = t * t;
++    x.ln() - 0.5 * t - w * polynomial(w, &DIGAMMA_ASYMPTOTIC)
++}
++
++/// B_2k / (2k) for k = 1 to 8 (DLMF 5.11.2).
++const DIGAMMA_ASYMPTOTIC: [f64; 8] = [
++    1.0 / 12.0,
++    -1.0 / 120.0,
++    1.0 / 252.0,
++    -1.0 / 240.0,
++    5.0 / 660.0,
++    -691.0 / 32760.0,
++    1.0 / 12.0,
++    -3617.0 / 8160.0,
++];
++
++/// The trigamma function: the recurrence DLMF 5.15.5 up to 8 with the asymptotic series DLMF
++/// 5.15.8, and the reflection formula DLMF 5.15.6 for a negative argument. Infinity at the poles.
++pub(crate) fn trigamma(mut x: f64) -> f64 {
++    if x <= 0.0 {
++        let cosecant = PI / (PI * (x - x.round())).sin();
++        return cosecant * cosecant - trigamma(1.0 - x);
++    }
++    let mut psi = 0.0;
++    while x <= 8.0 {
++        psi += x.recip() * x.recip();
++        x += 1.0;
++    }
++    let t = x.recip();
++    let w = t * t;
++    psi + t + 0.5 * w + t * w * polynomial(w, &TRIGAMMA_ASYMPTOTIC)
++}
++
++/// B_2k for k = 1 to 8 (DLMF 5.15.8).
++const TRIGAMMA_ASYMPTOTIC: [f64; 8] = [
++    0.16666666666666666,
++    -0.03333333333333333,
++    0.023809523809523808,
++    -0.03333333333333333,
++    0.07575757575757576,
++    -0.2531135531135531,
++    1.1666666666666667,
++    -7.092156862745098,
++];
++
++/// The polynomial with these coefficients, the constant one first.
++fn polynomial(x: f64, coefficients: &[f64]) -> f64 {
++    coefficients.iter().rev().fold(0.0, |sum, &c| sum * x + c)
++}
++
++/// The positive root of digamma, x0 = 1.46163214496836234126..., split into the nearest double and
++/// the remainder.
++const DIGAMMA_ROOT_HI: f64 = 1.4616321449683622;
++
++const DIGAMMA_ROOT_LO: f64 = 9.549995429965697e-17;
++
++/// Taylor coefficients of digamma(x0 + t) / t (DLMF 5.15.1, mpmath).
++const DIGAMMA_ROOT_TAYLOR: [f64; 25] = [
++    0.9676722454476212,
++    -0.4427631689835921,
++    0.258499760955651,
++    -0.16394270544240652,
++    0.10782405069126237,
++    -0.07219956125645471,
++    0.04880428816414311,
++    -0.03316112647484736,
++    0.022597648232218104,
++    -0.01542476590494896,
++    0.010538791616612175,
++    -0.007204534386356869,
++    0.004926781395729853,
++    -0.003369801655439328,
++    0.002305126326734928,
++    -0.0015769367714301972,
++    0.0010788252019162967,
++    -0.0007380709389960052,
++    0.000504953265834602,
++    -0.0003454680251063077,
++    0.00023635601564027053,
++    -0.00016170622091974803,
++    0.0001106337276874741,
++    -7.569179582195066e-05,
++    5.178575795222081e-05,
++];
++
++/// Taylor coefficients of `ln Gamma(2 + t)` (DLMF 5.7.3): `1 - gamma` and
++/// `(-1)^k (zeta(k) - 1) / k` for `k = 2..28`, computed with mpmath.
++pub(super) const LN_GAMMA_NEAR_TWO: [f64; 28] = [
++    0.42278433509846713,
++    0.3224670334241132,
++    -0.0673523010531981,
++    0.020580808427784546,
++    -0.007385551028673986,
++    0.0028905103307415234,
++    -0.001192753911703261,
++    0.0005096695247430425,
++    -0.00022315475845357939,
++    9.945751278180853e-05,
++    -4.492623673813314e-05,
++    2.050721277567069e-05,
++    -9.439488275268397e-06,
++    4.374866789907488e-06,
++    -2.039215753801366e-06,
++    9.55141213040742e-07,
++    -4.492469198764566e-07,
++    2.1207184805554665e-07,
++    -1.0043224823968099e-07,
++    4.7698101693639804e-08,
++    -2.2711094608943164e-08,
++    1.0838659214896955e-08,
++    -5.183475041970047e-09,
++    2.4836745438024785e-09,
++    -1.1921401405860912e-09,
++    5.731367241678862e-10,
++    -2.7595228851242334e-10,
++    1.330476437424449e-10,
++];
++
++/// `B_2k / (2k (2k - 1))` for `k = 1..8` (DLMF 5.11.1, Bernoulli numbers from DLMF 24.2).
++const STIRLING: [f64; 8] = [
++    0.08333333333333333,
++    -0.002777777777777778,
++    0.0007936507936507937,
++    -0.0005952380952380953,
++    0.0008417508417508417,
++    -0.0019175269175269176,
++    0.00641025641025641,
++    -0.029550653594771242,
++];
++
++/// Taylor coefficients in `eta` of Temme's `c_0(eta)` to `c_11(eta)` (DLMF 8.12.8-8.12.10), one row
++/// per `k`: exact rationals rounded to double.
++const TEMME: [[f64; 19]; 12] = [
++    [
++        -0.3333333333333333,
++        0.08333333333333333,
++        -0.014814814814814815,
++        0.0011574074074074073,
++        0.0003527336860670194,
++        -0.0001787551440329218,
++        3.919263178522438e-05,
++        -2.185448510679992e-06,
++        -1.85406221071516e-06,
++        8.296711340953087e-07,
++        -1.7665952736826078e-07,
++        6.707853543401498e-09,
++        1.0261809784240309e-08,
++        -4.382036018453353e-09,
++        9.14769958223679e-10,
++        -2.5514193994946248e-11,
++        -5.830772132550426e-11,
++        2.4361948020667415e-11,
++        -5.0276692801141755e-12,
++    ],
++    [
++        -0.001851851851851852,
++        -0.003472222222222222,
++        0.0026455026455026454,
++        -0.0009902263374485596,
++        0.00020576131687242798,
++        -4.018775720164609e-07,
++        -1.8098550334489977e-05,
++        7.64916091608111e-06,
++        -1.6120900894563446e-06,
++        4.647127802807434e-09,
++        1.378633446915721e-07,
++        -5.752545603517705e-08,
++        1.1951628599778148e-08,
++        -1.7543241719747647e-11,
++        -1.0091543710600413e-09,
++        4.162792991842583e-10,
++        -8.56390702649298e-11,
++        6.067215101604758e-14,
++        7.1624989648114856e-12,
++    ],
++    [
++        0.004133597883597883,
++        -0.0026813271604938273,
++        0.0007716049382716049,
++        2.0093878600823047e-06,
++        -0.0001073665322636516,
++        5.2923448829120125e-05,
++        -1.2760635188618728e-05,
++        3.423578734096138e-08,
++        1.3721957309062934e-06,
++        -6.298992138380055e-07,
++        1.4280614206064242e-07,
++        -2.0477098421990866e-10,
++        -1.409252991086752e-08,
++        6.228974084922022e-09,
++        -1.3670488396617114e-09,
++        9.428356159014678e-13,
++        1.2872252400089318e-10,
++        -5.5645956134363323e-11,
++        1.197593554636698e-11,
++    ],
++    [
++        0.0006494341563786008,
++        0.00022947209362139917,
++        -0.0004691894943952557,
++        0.00026772063206283885,
++        -7.561801671883977e-05,
++        -2.396505113867297e-07,
++        1.1082654115347302e-05,
++        -5.6749528269915965e-06,
++        1.4230900732435883e-06,
++        -2.7861080291528143e-11,
++        -1.6958404091930278e-07,
++        8.099464905388083e-08,
++        -1.9111168485973655e-08,
++        2.3928620439808118e-12,
++        2.0620131815488797e-09,
++        -9.460496661855133e-10,
++        2.1541049775774907e-10,
++        -1.388823336813903e-14,
++        -2.1894761681963938e-11,
++    ],
++    [
++        -0.0008618882909167117,
++        0.0007840392217200666,
++        -0.0002990724803031902,
++        -1.4638452578843418e-06,
++        6.641498215465122e-05,
++        -3.968365047179435e-05,
++        1.1375726970678419e-05,
++        2.507497226237533e-10,
++        -1.6954149536558305e-06,
++        8.907507532205309e-07,
++        -2.292934834000805e-07,
++        2.956794137544049e-11,
++        2.8865829742708783e-08,
++        -1.4189739437803219e-08,
++        3.4463580499464896e-09,
++        -2.3024517174528067e-13,
++        -3.9409233028046403e-10,
++        1.86023389685045e-10,
++        -4.356323005056618e-11,
++    ],
++    [
++        -0.00033679855336635813,
++        -6.972813758365857e-05,
++        0.0002772753244959392,
++        -0.00019932570516188847,
++        6.797780477937208e-05,
++        1.419062920643967e-07,
++        -1.3594048189768693e-05,
++        8.018470256334202e-06,
++        -2.291481176508095e-06,
++        -3.252473551298454e-10,
++        3.4652846491085265e-07,
++        -1.8447187191171344e-07,
++        4.8240967037894184e-08,
++        -1.7989466721743514e-14,
++        -6.306194500013523e-09,
++        3.162417628774568e-09,
++        -7.840924253697429e-10,
++        5.192679165254041e-15,
++        9.358944242306784e-11,
++    ],
++    [
++        0.0005313079364639922,
++        -0.0005921664373536939,
++        0.0002708782096718045,
++        7.902353232660328e-07,
++        -8.153969367561969e-05,
++        5.61168275310625e-05,
++        -1.8329116582843375e-05,
++        -3.0796134506033047e-09,
++        3.465155368803609e-06,
++        -2.0291327396058603e-06,
++        5.788792863149004e-07,
++        2.338630673826657e-13,
++        -8.828600746330484e-08,
++        4.7435958880408125e-08,
++        -1.2545415020710383e-08,
++        8.649648858010293e-14,
++        1.6846058979264062e-09,
++        -8.575492823577594e-10,
++        2.1598224929232125e-10,
++    ],
++    [
++        0.00034436760689237765,
++        5.171790908260592e-05,
++        -0.00033493161081142234,
++        0.0002812695154763237,
++        -0.00010976582244684731,
++        -1.2741009095484485e-07,
++        2.7744451511563645e-05,
++        -1.8263488805711332e-05,
++        5.7876949497350525e-06,
++        4.93875893393627e-10,
++        -1.0595367014026043e-06,
++        6.166714376110408e-07,
++        -1.7562973359060463e-07,
++        -1.297447328701544e-12,
++        2.695423606288966e-08,
++        -1.4578352908731272e-08,
++        3.887645959386175e-09,
++        -3.881002251019412e-17,
++        -5.327994173877286e-10,
++    ],
++    [
++        -0.0006526239185953094,
++        0.0008394987206720873,
++        -0.000438297098541721,
++        -6.969091458420552e-07,
++        0.00016644846642067547,
++        -0.00012783517679769218,
++        4.629953263691304e-05,
++        4.557909867922708e-09,
++        -1.0595271125805195e-05,
++        6.783342904865167e-06,
++        -2.1075476666258803e-06,
++        -1.7213731432817144e-11,
++        3.773587741611098e-07,
++        -2.1867506700122867e-07,
++        6.220228804018927e-08,
++        6.597703826733e-16,
++        -9.590386497425686e-09,
++        5.213214492280807e-09,
++        -1.3991589583935709e-09,
++    ],
++    [
++        -0.0005967612901927463,
++        -7.204895416020011e-05,
++        0.0006782308837667328,
++        -0.0006401475260262758,
++        0.00027750107634328704,
++        1.819700838046515e-07,
++        -8.479507117068503e-05,
++        6.105192082501531e-05,
++        -2.1073920183404862e-05,
++        -8.858589014125599e-10,
++        4.5284535953805374e-06,
++        -2.8427815022504407e-06,
++        8.708234177864641e-07,
++        3.6886101871706966e-12,
++        -1.534469519070206e-07,
++        8.862466778790695e-08,
++        -2.5184812301826817e-08,
++        -1.0225912098215092e-14,
++        3.896947075815478e-09,
++    ],
++    [
++        0.0013324454494800656,
++        -0.0019144384985654776,
++        0.0011089369134596636,
++        9.9324041226423e-07,
++        -0.0005087450129309319,
++        0.00042735056665392886,
++        -0.00016858853767910798,
++        -8.1301893922785e-09,
++        4.5284402370562144e-05,
++        -3.127053674781734e-05,
++        1.044986828530338e-05,
++        4.8435226265680926e-11,
++        -2.148256587345626e-06,
++        1.329369701097492e-06,
++        -4.029569309210103e-07,
++        -1.756787766632329e-13,
++        7.014504316366825e-08,
++        -4.040787734999483e-08,
++        1.1474026743371964e-08,
++    ],
++    [
++        0.001579727660730835,
++        0.00016251626278391583,
++        -0.0020633421035543276,
++        0.00213896861856891,
++        -0.0010108559391263003,
++        -3.99127055299192e-07,
++        0.0003623502508476469,
++        -0.00028143901463712157,
++        0.00010449513336495887,
++        2.12114184918303e-09,
++        -2.5779417251947842e-05,
++        1.7281818956040464e-05,
++        -5.641377387290428e-06,
++        -1.1024320105776174e-11,
++        1.1223224418895174e-06,
++        -6.869339637952674e-07,
++        2.0653236975414888e-07,
++        4.6714772409838506e-14,
++        -3.5609886164949055e-08,
++    ],
++];
+diff --git a/src/internal/lambert_w.rs b/src/internal/lambert_w.rs
+new file mode 100644
+index 0000000..e2485c8
+--- /dev/null
++++ b/src/internal/lambert_w.rs
+@@ -0,0 +1,75 @@
++//! The Lambert W function where the approximations of `lambert_w` lose digits.
++
++use core::f64::consts::E;
++
++#[allow(unused_imports)]
++use crate::primitive::Primitive;
++
++/// -1/e is the sum of these two.
++const NEG_INV_E: f64 = -0.36787944117144233;
++const NEG_INV_E_REST: f64 = 1.2428753672788363e-17;
++
++/// W_0 from its series next to the branch point -1/e and next to its zero, and from `lambert_w`
++/// elsewhere.
++pub(crate) fn lambert_w0(x: f64) -> f64 {
++    let distance = (x - NEG_INV_E) - NEG_INV_E_REST;
++    if distance <= 1e-3 {
++        polynomial((2.0 * E * distance).sqrt(), &BRANCH_POINT)
++    } else if x.abs() <= 0.02 {
++        x * polynomial(x, &MACLAURIN)
++    } else {
++        lambert_w::lambert_w0(x)
++    }
++}
++
++/// W_-1 from its series next to the branch point -1/e, and from `lambert_w` elsewhere.
++pub(crate) fn lambert_wm1(x: f64) -> f64 {
++    let distance = (x - NEG_INV_E) - NEG_INV_E_REST;
++    if distance <= 1e-3 {
++        polynomial(-(2.0 * E * distance).sqrt(), &BRANCH_POINT)
++    } else {
++        lambert_w::lambert_wm1(x)
++    }
++}
++
++/// The polynomial with these coefficients, the one of the highest power first.
++fn polynomial(x: f64, coefficients: &[f64]) -> f64 {
++    coefficients.iter().fold(0.0, |sum, &c| sum * x + c)
++}
++
++/// The coefficients of p^13 to p^0 in the series of W_0 at p = sqrt(2 (e x + 1)) and of W_-1 at
++/// -p (DLMF 4.13.6).
++const BRANCH_POINT: [f64; 14] = [
++    0.0010262633205076071,
++    -0.0015769303446867841,
++    0.0024408779911439826,
++    -0.0038112980348919993,
++    0.006014543252956118,
++    -0.009616892024299432,
++    0.01563563253233392,
++    -0.02598471487360376,
++    0.044502314814814814,
++    -0.07962962962962963,
++    0.1527777777777778,
++    -0.3333333333333333,
++    1.0,
++    -1.0,
++];
++
++/// (-n)^(n - 1) / n! for n = 14 to 1, the series of W_0(x) / x (DLMF 4.13.5)
++const MACLAURIN: [f64; 14] = [
++    -9104.500241158019,
++    3741.4497029592385,
++    -1551.1605194805195,
++    649.7871723434745,
++    -275.5731922398589,
++    118.62522321428571,
++    -52.01269841269841,
++    23.343055555555555,
++    -10.8,
++    5.208333333333333,
++    -2.6666666666666665,
++    1.5,
++    -1.0,
++    1.0,
++];
+diff --git a/src/internal/mod.rs b/src/internal/mod.rs
+new file mode 100644
+index 0000000..8af6a2e
+--- /dev/null
++++ b/src/internal/mod.rs
+@@ -0,0 +1,6 @@
++//! The methods behind the traits, in double precision.
++
++pub(crate) mod beta;
++pub(crate) mod gamma;
++#[cfg(feature = "lambert_w")]
++pub(crate) mod lambert_w;
+diff --git a/src/lambert_w.rs b/src/lambert_w.rs
+index b523390..754cc24 100644
+--- a/src/lambert_w.rs
++++ b/src/lambert_w.rs
+@@ -1,3 +1,5 @@
++use crate::internal::lambert_w as internal;
++
+ /// Lambert W functions.
+ pub trait LambertW
+ where
+@@ -13,7 +15,8 @@ where
+     ///
+     /// when w >= -1.
+     ///
+-    /// The implementation is based on [lambert_w][1] by Johanna Sörngård.
++    /// The implementation is based on [lambert_w][1] by Johanna Sörngård, with a series next to -1/e
++    /// and next to 0, where it loses digits.
+     ///
+     /// ## Examples
+     ///
+@@ -42,7 +45,8 @@ where
+     ///
+     /// when w < -1.
+     ///
+-    /// The implementation is based on [lambert_w][1] by Johanna Sörngård.
++    /// The implementation is based on [lambert_w][1] by Johanna Sörngård, with a series next to
++    /// -1/e, where it loses digits.
+     ///
+     /// ## Examples
+     ///
+@@ -61,26 +65,53 @@ where
+     fn lambert_wm1(self) -> Self;
+ }
+ 
+-impl LambertW for f32 {
+-    #[inline]
+-    fn lambert_w0(self) -> Self {
+-        lambert_w::lambert_w0f(self)
+-    }
++macro_rules! implement {
++    ($kind:ty) => {
++        impl LambertW for $kind {
++            #[inline]
++            fn lambert_w0(self) -> Self {
++                internal::lambert_w0(self as f64) as $kind
++            }
+ 
+-    #[inline]
+-    fn lambert_wm1(self) -> Self {
+-        lambert_w::lambert_wm1f(self)
+-    }
++            #[inline]
++            fn lambert_wm1(self) -> Self {
++                internal::lambert_wm1(self as f64) as $kind
++            }
++        }
++    };
+ }
+ 
+-impl LambertW for f64 {
+-    #[inline]
+-    fn lambert_w0(self) -> Self {
+-        lambert_w::lambert_w0(self)
+-    }
++implement!(f32);
++implement!(f64);
++
++#[cfg(test)]
++mod tests {
++    use assert;
++
++    use super::LambertW;
+ 
+-    #[inline]
+-    fn lambert_wm1(self) -> Self {
+-        lambert_w::lambert_wm1(self)
++    #[test]
++    fn lambert_w_accuracy() {
++        // References:
++        // mpmath with dps = 50
++        const CASES: [(f64, f64, f64); 4] = [
++            (
++                -0.3678794411714423,
++                -0.99999998469574587,
++                -1.0000000153042543,
++            ),
++            (-0.367, -0.93239918474792822, -1.0707918867680522),
++            (-0.35, -0.71663881645607369, -1.3497172521922491),
++            (-1e-17, -1.0000000000000001e-17, -42.902885669596108),
++        ];
++        for (x, w0, wm1) in CASES {
++            assert::close(x.lambert_w0() / w0, 1.0, 1e-15);
++            assert::close(x.lambert_wm1() / wm1, 1.0, 1e-15);
++        }
++        assert_eq!(1e-300.lambert_w0(), 1e-300);
++        assert_eq!((1e-30f32).lambert_w0(), 1e-30);
++        // The double next to -1/e is below it.
++        assert!((-0.36787944117144233f64).lambert_w0().is_nan());
++        assert!((-0.36787944117144233f64).lambert_wm1().is_nan());
+     }
+ }
+diff --git a/src/lib.rs b/src/lib.rs
+index ffd54ba..b476a40 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -16,6 +16,8 @@ mod beta;
+ mod elliptic;
+ mod error;
+ mod gamma;
++#[allow(unstable_name_collisions)]
++mod internal;
+ #[cfg(feature = "lambert_w")]
+ mod lambert_w;
+ mod primitive;
+-- 
+2.43.0
+

@@ -66,6 +66,14 @@ Second opinion: SciPy (`scipy.special.betainc`) agrees with mpmath within
 2.2e-15 at every row; at a = b, x = 1/2 the true value is exactly 1/2 by the
 symmetry I_x(a, b) = 1 - I_(1-x)(b, a).
 
+## Fix
+
+Part 133 (2027-01-02), in [the special patch](../fixes/special/0001-Fix-the-incomplete-beta-and-gamma-functions-polygamm.patch), held, not submitted (rule 8), copied in `crates/special-fix`. The common factor x^a (1 - x)^b / B(a, b) is formed as in DiDonato and Morris (ACM TOMS 18 (1992) 360-373, Algorithm 708): every term of its exponent is of the size of the result's logarithm, so nothing cancels, and the argument `ln_beta`, whose rounding error is the main cause here, is no longer used. It stays in the signature. The tail comes from the continued fraction DLMF 8.17.22, from their BGRAT for one shape at least 15 and the other small, and from the uniform expansion of Temme (their BASYM) for both at least 3,000. All 1,033 points of `betainc`, `betainc_large` and `betainc_switch` pass, worst 3.0e-13 ([reports/special-fix-0.1.0.md](../reports/special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13345)`, 5,000 points, mpmath's continued fraction at 50 digits): the release is wrong at 605 (worst 7.1e-9), the fix at none.
+
+What changes for users: no long series (up to 47 million terms before). About 0.4 microseconds for ordinary parameters, 1.7 to 3.3 times as long as before, up to 12 times at (30, 2), and a tenth of the time at a = b = 1e5. `f32` is computed in double precision and rounded.
+
 ## Confirmation checklist
 
 1. **Reproduced** in a fresh `cargo new` project with `special = "=0.14.2"`

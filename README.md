@@ -53,7 +53,7 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 | scirs2-special 0.6.6 | [report](reports/scirs2-special-0.6.6.md) | [report with the patch](reports/scirs2-special-fix-0.1.0.md), [scirs2-core's gamma functions with theirs](reports/scirs2-core-fix-0.1.0.md) |
 | scirs2-stats 0.6.6 | [report](reports/scirs2-stats-0.6.6.md) | [report with the patch](reports/scirs2-stats-fix-0.1.0.md) |
 | spec_math 0.1.6 | [report](reports/spec_math-0.1.6.md) |  |
-| special 0.14.2 | [report](reports/special-0.14.2.md) |  |
+| special 0.14.2 | [report](reports/special-0.14.2.md) | [report with the patch](reports/special-fix-0.1.0.md) |
 | splinify 0.2.2 | [report](reports/splinify-0.2.2.md) |  |
 | statrs 0.19.1 | [report](reports/statrs-0.19.1.md) | [report with the patch](reports/statrs-fix-0.1.0.md) |
 | statskit 0.4.0 | [report](reports/statskit-0.4.0.md) |  |

@@ -95,6 +95,14 @@ double; SciPy's 2.2e-308 is also wrong (its tolerance reason lists such
 points). At (2, 1, 1e-300) the closed form x = p^(1/a) (tested in
 `reference/tests/test_functions.py`) gives 1e-150.
 
+## Fix
+
+Part 133 (2027-01-02), in [the special patch](../fixes/special/0001-Fix-the-incomplete-beta-and-gamma-functions-polygamm.patch), held, not submitted (rule 8), copied in `crates/special-fix`. The smaller tail is matched with Newton's method on its logarithm, as a function of s = ln(x / (1 - x)). That function is concave, because the density of s is log-concave, so the steps approach the root from one side and need no bracket: the search of Algorithm AS 109 for a step that lowers the error, which never ends here, is gone. The start is Carter's approximation as before, or the bound from the first term of the series. Quantiles for which two terms of the series DLMF 8.17.7 do come from these directly, also where x is a subnormal number. All 1,620 points of `betaincinv` pass, worst 7.9e-14 ([reports/special-fix-0.1.0.md](../reports/special-fix-0.1.0.md)).
+
+Off the grid (scratch scans, not committed): 3,000 random points (Python `random.Random(13345)`, mpmath) and a million quantiles with shapes from 1e-4 to 1e300 and probabilities down to the smallest doubles, tested by evaluating the function on both sides of the result: none is wrong, and each returns.
+
+What changes for users: no hang and no panic. 1.8 microseconds instead of 0.7 at (2.5, 3.5) and instead of 1.0 at (100, 100), and half the time at (1e4, 1e4).
+
 ## Confirmation checklist
 
 1. **Reproduced** in a fresh `cargo new` project with `special = "=0.14.2"`

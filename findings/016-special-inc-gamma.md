@@ -75,6 +75,14 @@ to 0; for those the finite sum Q(200, 2) = e^-2 sum_{k<200} 2^k / k! (DLMF
 P(50, 1e-5). Errors below 2.2e-308 are measured relative to that number
 (`docs/conventions.md`).
 
+## Fix
+
+Part 133 (2027-01-02), in [the special patch](../fixes/special/0001-Fix-the-incomplete-beta-and-gamma-functions-polygamm.patch), held, not submitted (rule 8), copied in `crates/special-fix`. The factor x^a e^-x / Gamma(a) takes the form of DiDonato and Morris (ACM TOMS 12 (1986) 377-393), in which nothing cancels for a large shape. Below a + 1 it multiplies the series DLMF 8.7.1, above the continued fraction DLMF 8.9.2, and for a >= 20 with x within 40% of a the function is Temme's uniform expansion (DLMF 8.12). The shortcut that returned 1 above 1e8 is gone. All 781 points of `gammainc`, `gamma_cdf` and `gammainc_large` pass, worst 1.2e-13 ([reports/special-fix-0.1.0.md](../reports/special-fix-0.1.0.md)).
+
+Off the grid (scratch scan, not committed; Python `random.Random(13345)`, 6,000 points, mpmath): the release is wrong at 660, the fix at none.
+
+What changes for users: 1.1 to 1.6 times as long for ordinary arguments (0.14 instead of 0.09 microseconds at (2.5, 2)), and a seventh of the time at a = 1e5. Two of special's own tests expected 0 where the result is a subnormal number (2.08e-41 for `f32`, 3.5e-312 for `f64`); the patch corrects them.
+
 ## Confirmation checklist
 
 1. **Reproduced** in a fresh `cargo new` project with `special = "=0.14.2"`

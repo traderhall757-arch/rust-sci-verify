@@ -1,0 +1,40 @@
+[package]
+name = "special-fix"
+version = "0.1.0"
+description = "special 0.14.2 Beta, Gamma and LambertW with the fixes in fixes/special/, so the harness can verify them"
+# The release's.
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# What the patched files use too. No exact pins, so that the weekly job can still try new releases; Cargo.lock holds
+# the versions.
+lambert_w = { version = "2", default-features = false, features = ["libm"] }
+libm = "0.2"
+# The elementary functions of the trait `Primitive`, which the patch does not change.
+special = "0.14.2"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+# Each file here is the upstream file of the same path without its unit tests.
+upstream = "special"
+patch = "fixes/special/0001-Fix-the-incomplete-beta-and-gamma-functions-polygamm.patch"
+test_features = ["std"]
+
+[package.metadata.rsv.fix.items]
+"src/beta.rs" = ["trait Beta fn inc_beta", "trait Beta fn inv_inc_beta", "trait Beta fn ln_beta"]
+"src/gamma.rs" = ["trait Gamma fn gamma", "trait Gamma fn digamma", "trait Gamma fn trigamma", "trait Gamma fn inc_gamma", "trait Gamma fn ln_gamma"]
+"src/lambert_w.rs" = ["trait LambertW fn lambert_w0", "trait LambertW fn lambert_wm1"]
+"src/internal/beta.rs" = ["MAX_TERMS", "inc_beta", "in_domain", "LARGE", "Tails", "impl Tails fn from_lower", "impl Tails fn mirrored", "inc_beta_tails", "continued_fraction", "small_shape", "bgrat", "power_series", "power_terms", "power_scale", "power_exponent", "large_shapes", "normal_correction", "MAX_COEFFICIENTS", "coefficients", "sum_and_error", "inv_inc_beta", "HUGE", "small_quantile", "first_term_quantile", "ln_a_beta", "ln_a_beta_small_a", "lower_quantile", "deep_tail", "quantile_start", "ln_beta", "ln_beta_from_powers", "ln_one_plus_ratio", "ln_beta_near_one"]
+"src/internal/gamma.rs" = ["inc_gamma", "upper_inc_gamma", "gamma_series", "gamma_fraction", "gamma_upper_small_a", "gamma_power_terms", "rlog1_scaled", "rlog1_near_zero", "rgamma_scaled", "ln_rgamma_scaled", "ln_gamma_below_ten", "ln_gamma_near_two", "stirling_rest", "use_temme", "gamma_temme", "temme_sum", "shift_to_two", "digamma", "DIGAMMA_ASYMPTOTIC", "trigamma", "TRIGAMMA_ASYMPTOTIC", "polynomial", "DIGAMMA_ROOT_HI", "DIGAMMA_ROOT_LO", "DIGAMMA_ROOT_TAYLOR", "LN_GAMMA_NEAR_TWO", "STIRLING", "TEMME"]
+"src/internal/lambert_w.rs" = ["NEG_INV_E", "NEG_INV_E_REST", "lambert_w0", "lambert_wm1", "polynomial", "BRANCH_POINT", "MACLAURIN"]
+
+[lints]
+workspace = true

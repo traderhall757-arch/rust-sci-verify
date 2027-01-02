@@ -156,6 +156,15 @@ fn special_matches_reference() {
             Outcome::scalar(inv_inc_beta(p.scalar("a"), p.scalar("b"), p.scalar("p")))
         }),
         Check {
+            function: "special::Beta::ln_beta",
+            dataset: "betaln",
+            expected: &[Expected {
+                finding: "340-special-ln_beta",
+                points: expected::LN_BETA,
+            }],
+        }
+        .run(|p| Outcome::scalar(p.scalar("a").ln_beta(p.scalar("b")))),
+        Check {
             function: "special::Elliptic::elliptic_k",
             dataset: "ellipk",
             expected: &[],
