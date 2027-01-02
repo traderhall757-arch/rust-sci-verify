@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/harness", "crates/check-anofox-statistics", "crates/check-apodize", "crates/check-biquad", "crates/check-butterworth", "crates/check-cdflib", "crates/check-find-peaks", "crates/check-gauss-quad", "crates/check-good-lp", "crates/check-hilbert-transform", "crates/check-idsp", "crates/check-kendalls", "crates/check-libm", "crates/check-linregress", "crates/check-lsap", "crates/check-ndarray-conv", "crates/check-ndarray-interp", "crates/check-ndarray-stats", "crates/check-num-integer", "crates/check-numeris", "crates/check-puruspe", "crates/check-quad-rs", "crates/check-quadrature", "crates/check-rubato", "crates/check-savgol-rs", "crates/check-sci-rs", "crates/check-scirs2-signal", "crates/check-scirs2-special",
     "crates/check-scirs2-integrate", "crates/check-scirs2-interpolate", "crates/check-scirs2-stats", "crates/check-statrs",
     "crates/check-statrs-fix", "crates/check-statskit", "crates/check-special", "crates/check-spec-math", "crates/check-u-numflow", "crates/check-welch-sde", "crates/check-windowfunctions", "crates/check-xsf", "crates/integrands",
-    "crates/anofox-statistics-fix", "crates/butterworth-fix", "crates/find-peaks-fix", "crates/puruspe-fix", "crates/sci-rs-fix", "crates/scirs2-core-fix", "crates/scirs2-integrate-fix", "crates/scirs2-interpolate-fix", "crates/scirs2-signal-fix", "crates/scirs2-special-fix", "crates/scirs2-stats-fix", "crates/statrs-fix", "crates/welch-sde-fix", "crates/windowfunctions-fix"]
+    "crates/anofox-statistics-fix", "crates/butterworth-fix", "crates/cdflib-fix", "crates/find-peaks-fix", "crates/puruspe-fix", "crates/sci-rs-fix", "crates/scirs2-core-fix", "crates/scirs2-integrate-fix", "crates/scirs2-interpolate-fix", "crates/scirs2-signal-fix", "crates/scirs2-special-fix", "crates/scirs2-stats-fix", "crates/statrs-fix", "crates/welch-sde-fix", "crates/windowfunctions-fix"]
 # Crates with a workspace and a Cargo.lock of their own, each built and tested by its own
 # CI job and weekly job (scripts/outside.py): splinify compiles Fortran, and nobody who
 # builds this workspace should need gfortran (question 13 in docs/status.md).
@@ -20,6 +20,7 @@ publish = false
 harness = { path = "crates/harness" }
 anofox-statistics-fix = { path = "crates/anofox-statistics-fix" }
 butterworth-fix = { path = "crates/butterworth-fix" }
+cdflib-fix = { path = "crates/cdflib-fix" }
 find-peaks-fix = { path = "crates/find-peaks-fix" }
 integrands = { path = "crates/integrands" }
 puruspe-fix = { path = "crates/puruspe-fix" }

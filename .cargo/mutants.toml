@@ -1299,4 +1299,67 @@ exclude_re = [
   'crates/anofox-statistics-fix/src/posthoc/tukey_dist\.rs:141:31: replace \+ with - in StudentizedRange::sum_outwards$',
   # reason: equivalent, each tail gives the same quantile at 1/2.
   'crates/anofox-statistics-fix/src/posthoc/tukey_dist\.rs:236:18: replace < with <= in StudentizedRange::quantile$',
+  # cdflib-fix (part 132).
+  # reason: equivalent, for an x outside [0, 1] the logarithm gives the same 0.
+  'crates/cdflib-fix/src/dist/beta\.rs:194:20: replace \|\| with && in <impl Continuous for Beta>::pdf$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/dist/chi_squared\.rs:196:31: replace < with <= in <impl Continuous for ChiSquared>::ln_pdf$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/dist/fisher_snedecor\.rs:(58:11: replace < with <=|62:11: replace < with <=) in f_tails$',
+  # reason: equivalent, both shares are exact at 1/2.
+  'crates/cdflib-fix/src/dist/fisher_snedecor\.rs:78:12: replace < with <= in arguments$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/dist/students_t\.rs:49:26: replace < with <= in cumt$',
+  # reason: equivalent, 0 is handled before.
+  'crates/cdflib-fix/src/dist/normal\.rs:65:10: replace < with <= in standard_tails$',
+  # reason: equivalent, z is infinite there.
+  'crates/cdflib-fix/src/dist/normal\.rs:157:25: replace < with <= in <impl ContinuousCdf for Normal>::cdf$',
+  # reason: equivalent, z is infinite there.
+  'crates/cdflib-fix/src/dist/normal\.rs:175:25: replace < with <= in <impl ContinuousCdf for Normal>::ccdf$',
+  # reason: equivalent, p = q is handled before.
+  'crates/cdflib-fix/src/dist/students_t\.rs:105:14: replace < with <= in StudentsT::quantile$',
+  # reason: the scale of an integration rule that has digits to spare, not the integral.
+  'crates/cdflib-fix/src/tails/beta\.rs:33:53: replace \* with \+ in lower_ratio$',
+  # reason: equivalent, both forms have all digits at the limits themselves.
+  'crates/cdflib-fix/src/tails/beta\.rs:(48:32: replace < with <=|48:47: replace > with >=) in cdflib_has_digits$',
+  # reason: equivalent, both forms give the same 0 and 1 at the limit itself.
+  'crates/cdflib-fix/src/tails/beta\.rs:81:49: replace < with <= in beta_tails$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/tails/beta\.rs:113:63: replace < with <= in beta_density$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/tails/beta\.rs:119:10: replace < with <= in ln_a_beta$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/tails/beta\.rs:134:10: replace > with >= in beta_tail_near_zero$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/tails/beta\.rs:186:23: replace > with >= in Quantile::moved$',
+  # reason: equivalent, this number is read only where x / y is beyond 1e290, which two parameters from 1e20 on can't give.
+  'crates/cdflib-fix/src/tails/beta\.rs:(222:30: replace - with \+|222:30: replace - with /) in beta_quantile$',
+  # reason: equivalent, both forms have all digits at the limit itself, and equal parameters are handled before.
+  'crates/cdflib-fix/src/tails/beta\.rs:(226:17: replace > with >=|229:21: replace < with <=) in beta_quantile$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/tails/beta\.rs:259:11: replace < with <= in near_zero$',
+  # reason: only the start of an iteration that reaches the same root from every start.
+  'crates/cdflib-fix/src/tails/beta\.rs:(272:37: replace / with \*|272:37: replace / with %) in lower_quantile$',
+  # reason: the scale of an integration rule that has digits to spare, not the integral.
+  'crates/cdflib-fix/src/tails/gamma\.rs:14:49: replace \* with \+ in lower_ratio$',
+  # reason: the scale of an integration rule that has digits to spare, not the integral.
+  'crates/cdflib-fix/src/tails/gamma\.rs:22:49: replace \* with \+ in upper_ratio$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/tails/gamma\.rs:38:59: replace > with >= in cdflib_tail$',
+  # reason: equivalent, both forms give the same 0 and 1 at the limit itself.
+  'crates/cdflib-fix/src/tails/gamma\.rs:65:10: replace > with >= in gamma_tail$',
+  # reason: equivalent, both tails give the same root at 1/2, and both forms have all digits at the limits themselves.
+  'crates/cdflib-fix/src/tails/gamma\.rs:(131:19: replace < with <=|139:22: replace < with <=|145:14: replace < with <=) in gamma_quantile_and_ln$',
+  # reason: only the start of an iteration that reaches the same root.
+  'crates/cdflib-fix/src/tails/gamma\.rs:149:12: replace \+ with \* in gamma_quantile_and_ln$',
+  # reason: only how fast the interval shrinks: the same root, or bisection in place of false position.
+  'crates/cdflib-fix/src/tails/count\.rs:(28:27: replace / with %|30:30: replace > with <|33:29: replace \|\| with &&|33:41: replace \|\| with &&|38:14: replace < with <=|39:31: replace < with <=|42:30: replace > with <|42:30: replace > with ==|42:30: replace > with >=) in count_quantile$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/tails/terms\.rs:44:16: replace < with <= in deviance$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/tails/terms\.rs:76:10: replace < with <= in ln_scale$',
+  # reason: less than a rounding error of the deviance: its difference from the mean is given apart.
+  'crates/cdflib-fix/src/tails/terms\.rs:(114:37: replace \+ with \*|114:43: replace - with \+|116:42: delete -) in beta_terms$',
+  # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/tails/terms\.rs:(136:15: replace > with >=|136:31: replace > with >=) in excess$',
 ]

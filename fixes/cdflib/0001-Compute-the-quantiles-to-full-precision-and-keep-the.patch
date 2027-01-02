@@ -1,0 +1,2841 @@
+From 05aaf6c59050546709d36b0b479753b9a9b00bfd Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 04:55:11 +0000
+Subject: [PATCH] Compute the quantiles to full precision, and keep the digits
+ of tails and densities
+
+Before: the quantiles of the Beta, chi-squared, F, t and binomial distributions came from CDFLIB's root search,
+which stops within 1e-10 or a relative 1e-8 of the answer: an F quantile had 6 to 10 digits, one below 1e-10 was 0, and
+one for a probability below about 1e-158 was wrong or an error, because the search compares signs by a product that
+underflows. The gamma quantile failed below 2.2e-298, and the normal one lost digits next to the median. The
+tails lost digits for parameters from about 1000 on and were 0 too early, and the log-densities cancelled.
+
+After: these quantiles have about 13 digits, and so have the tails and densities at every size of the parameters.
+
+- New module `tails`: the terms of the densities in the saddle-point form of Loader (2000), in two doubles; the
+  tails by an integral without cancellation (double exponential rule, Takahasi and Mori 1974) where gamma_inc and
+  beta_inc lose digits: parameters from 1000 on and results below 1e-200.
+- The gamma and beta quantiles are Newton's method on the logarithm of the smaller tail, which is concave, so
+  that no bracket is needed. F, t, chi-squared and the normal distribution next to its median follow from these. The binomial
+  quantile bisects for the whole count and finds the real one between two counts by false position.
+- dzror compares the signs of two values instead of the sign of their product.
+- Student's t tails are right where t^2 overflows, the F ones where dfd + dfn f does, and the normal tails below the smallest normal double.
+
+The tests that compare quantiles with the F90 program allow its search's tolerances now. Rows where its search loses the
+bracket are only checked for an answer.
+---
+ CHANGELOG.md                   |  23 +++
+ README.md                      |  26 ++-
+ src/dist/beta.rs               |  97 ++++------
+ src/dist/binomial.rs           |  98 ++++++----
+ src/dist/chi_squared.rs        |  87 +++------
+ src/dist/fisher_snedecor.rs    | 108 ++++++-----
+ src/dist/gamma.rs              |  92 ++++-----
+ src/dist/normal.rs             |  44 ++++-
+ src/dist/students_t.rs         |  65 +++----
+ src/error.rs                   |  18 +-
+ src/lib.rs                     |   1 +
+ src/search/dzror.rs            |  12 +-
+ src/search/mod.rs              |   8 +
+ src/tails/beta.rs              | 284 +++++++++++++++++++++++++++
+ src/tails/count.rs             |  49 +++++
+ src/tails/gamma.rs             | 165 ++++++++++++++++
+ src/tails/mod.rs               | 342 +++++++++++++++++++++++++++++++++
+ src/tails/terms.rs             | 197 +++++++++++++++++++
+ src/traits.rs                  |  18 +-
+ tests/blocker_boundaries.rs    |   6 +-
+ tests/common/mod.rs            |   9 +
+ tests/dispatcher_calls.rs      |  55 ++++--
+ tests/dispatchers.rs           |  16 +-
+ tests/normal_distribution.rs   |   6 +-
+ tests/search_failure_bounds.rs |  61 +++---
+ 25 files changed, 1483 insertions(+), 404 deletions(-)
+ create mode 100644 src/tails/beta.rs
+ create mode 100644 src/tails/count.rs
+ create mode 100644 src/tails/gamma.rs
+ create mode 100644 src/tails/mod.rs
+ create mode 100644 src/tails/terms.rs
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 8b6b478..2c45867 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,28 @@
+ # Change Log
+ 
++## [Unreleased]
++
++### Fixed
++
++- The quantiles of the normal, Γ, χ², Β, *F*, Student's *t* and binomial
++  distributions have about 13 digits. CDFLIB's search stops within 10⁻¹⁰ or a
++  relative 10⁻⁸ of the answer, returns 0 or 1 for answers closer to these, and
++  loses the answer for probabilities below about 10⁻¹⁵⁸.
++
++- The binomial `inverse_ccdf` works for fewer than five trials, and is 0 at
++  *q* = 0 for *pr* = 0.
++
++- The tails of these distributions keep their digits for parameters from 1000
++  on and below 10⁻²⁰⁰, and no longer panic for huge Γ shapes. Student's *t*
++  tails are right where *t*² overflows, and the *F* ones where *dfd* + *dfn*·*f*
++  does.
++
++- The densities of the Γ, χ² and Β distributions and the binomial mass keep
++  their digits for large parameters.
++
++- The parameter searches and the other inverses find the answer for
++  probabilities below about 10⁻¹⁵⁸.
++
+ ## [0.4.4] - 2026-10-14
+ 
+ ### Changed
+diff --git a/README.md b/README.md
+index 4ffbf09..0174813 100644
+--- a/README.md
++++ b/README.md
+@@ -84,9 +84,10 @@ routines]. It delivers near-machine precision (13–15 digits) deep into the tai
+ and at large parameter values, where continued-fraction implementations lose
+ digits to subtractive cancellation or stall on convergence. The exceptions are
+ the noncentral distributions, whose truncated series can be badly wrong (see
+-their documentation), and the inverses and parameter searches computed by
+-CDFLIB's root finder, which stop at a relative tolerance of 10⁻⁸ or an absolute
+-tolerance of 10⁻¹⁰, whichever is larger (see [`SearchError`]).
++their documentation), and the parameter searches and the Poisson, negative
++binomial and noncentral inverses, computed by CDFLIB's root finder, which stop
++at a relative tolerance of 10⁻⁸ or an absolute tolerance of 10⁻¹⁰, whichever is
++larger (see [`SearchError`]).
+ 
+ The Rust statistical ecosystem already has [`statrs`], which covers most of
+ CDFLIB's distributions. However, at the time of this writing [`statrs`] does
+@@ -249,7 +250,16 @@ let γ = -ψ(1.0);           // ψ(1) = −γ (Euler–Mascheroni)
+ 
+ The port is semantically faithful: every algorithmic decision, polynomial
+ coefficient, branch threshold, and truncation depth matches `cdflib.f90` to the
+-digit. The intentional structural divergences are:
++digit, except that:
++
++- The inverses of the normal, Γ, χ², Β, _F_, Student's _t_ and binomial
++  distributions are computed to about 13 digits instead of by CDFLIB's search,
++  and their tails and densities by integrals and saddle-point forms where
++  CDFLIB's lose digits: for parameters from 1000 on and results below 10⁻²⁰⁰.
++- The root finder compares the signs of two values, not the sign of their
++  product, which underflows for probabilities below about 10⁻¹⁵⁸.
++
++The intentional structural divergences are:
+ 
+ - Errors that CDFLIB reports through a status code, an error index, a printed
+   message, or a special return value are returned as a `Result` with a
+@@ -287,9 +297,9 @@ digit. The intentional structural divergences are:
+   `dstzr` arguments, and reverse-communication loop as the Fortran.
+ - Where the Fortran never returns, the Rust returns NaN or an error (the
+   noncentral _F_ distribution panics when its series sums to NaN); where a
+-  Fortran default integer would overflow, the Rust panics. The Γ, χ², and
+-  noncentral χ² [`cdf`] and [`ccdf`] panic where `gamma_inc` fails, a case
+-  that CDFLIB passes on as a probability of 2. The distribution methods also
++  Fortran default integer would overflow, the Rust panics. The noncentral
++  χ² [`cdf`] and [`ccdf`] panic where `gamma_inc` fails, a case that CDFLIB
++  passes on as a probability of 2. The distribution methods also
+   handle the ends of the support, infinite and NaN arguments, and parameters
+   that a search computes but the constructor would reject; the constructors
+   also reject non-finite parameters. Each such place is marked “Rust only” or
+@@ -315,6 +325,8 @@ Rust port reproduces every value bit for bit, in debug and release builds,
+ including the iteration traces of the root finders and the status of every
+ `cdf*` call; elsewhere the tests allow last-bit differences of the system math
+ library.
++The quantiles that are not computed by CDFLIB's search are compared with its
++values within its tolerances, and with exact values in `src/tails/mod.rs`.
+ `tests/regenerate/coverage.sh` checks that the generators execute every line of
+ `cdflib.f90` except those listed, with a reason, in
+ `tests/regenerate/unreachable.txt`, and `tests/regenerate/rust_branch_coverage.sh`
+diff --git a/src/dist/beta.rs b/src/dist/beta.rs
+index 27047e1..13a0d74 100644
+--- a/src/dist/beta.rs
++++ b/src/dist/beta.rs
+@@ -1,7 +1,8 @@
+ use crate::error::SearchError;
+-use crate::search::{dstinv, dstzr};
++use crate::search::dstinv;
+ use crate::special::beta_inc;
+ use crate::special::{beta_log, psi};
++use crate::tails::{beta_density, beta_quantile, beta_tails, exp_times};
+ use crate::traits::{Continuous, ContinuousCdf, Entropy, Mean, Variance};
+ use thiserror::Error;
+ 
+@@ -118,6 +119,12 @@ pub(crate) fn cumbet(x: f64, y: f64, a: f64, b: f64) -> (f64, f64) {
+     }
+ }
+ 
++/// [`cumbet`], but where CDFLIB's `beta_inc` loses digits: for large parameters
++/// and results below 10⁻²⁰⁰.
++pub(crate) fn tails(x: f64, y: f64, a: f64, b: f64) -> (f64, f64) {
++    beta_tails(a, b, x, y, cumbet(x, y, a, b))
++}
++
+ // The F90 test of which (cdflib.f90:2581-2599, status -1) has no
+ // counterpart, since each which is a separate method.
+ 
+@@ -330,54 +337,13 @@ impl Beta {
+         Ok(b)
+     }
+ 
+-    /// CDFLIB's `cdfbet` with `which = 2`: returns (*x*, *y*) given (*p*,
+-    /// *q*), already checked.
+-    fn search_x_y(&self, p: f64, q: f64) -> Result<(f64, f64), BetaError> {
+-        let a = self.a;
+-        let b = self.b;
+-        // Compute X and Y.
+-        // cdflib.f90:2742-2794
+-        let search = dstzr(0.0, 1.0, ATOL, TOL);
+-        let (x, y, z) = if p <= q {
+-            let mut z = search.dzror();
+-            let mut y = 1.0 - z.x();
+-            while z.status() == 1 {
+-                let (cum, _ccum) = cumbet(z.x(), y, a, b);
+-                let fx = cum - p;
+-                z.dzror(fx);
+-                y = 1.0 - z.x();
+-            }
+-            (z.x(), y, z)
+-        } else {
+-            let mut z = search.dzror();
+-            let mut x = 1.0 - z.x();
+-            while z.status() == 1 {
+-                let (_cum, ccum) = cumbet(x, z.x(), a, b);
+-                let fx = ccum - q;
+-                z.dzror(fx);
+-                x = 1.0 - z.x();
+-            }
+-            (x, z.x(), z)
+-        };
+-        if z.status() == -1 {
+-            return Err(if z.qleft() {
+-                SearchError::AnswerBelowLowerBound { bound: 0.0 }
+-            } else {
+-                SearchError::AnswerAboveUpperBound { bound: 1.0 }
+-            }
+-            .into());
+-        }
+-        Ok((x, y))
+-    }
+-
+     /// Returns the quantile *x* such that [ccdf]\(*x*\) = *q*.
+     ///
+-    /// CDFLIB's `cdfbet` with `which = 2`, with *p* = 1 − *q*. For *q* < 1/2
+-    /// the search is for *y* = 1 − *x*, so *x* has an absolute accuracy of
+-    /// only about 10⁻⁸ (see [`inverse_cdf`]).
++    /// CDFLIB's `cdfbet` with `which = 2`, with *p* = 1 − *q*.
++    /// The quantile does not come from CDFLIB's search, which stops within 10⁻¹⁰ or a
++    /// relative 10⁻⁸ of it: its relative error is at most about 2·10⁻¹³.
+     ///
+     /// [ccdf]: crate::traits::ContinuousCdf::ccdf
+-    /// [`inverse_cdf`]: ContinuousCdf::inverse_cdf
+     #[inline]
+     pub fn inverse_ccdf(&self, q: f64) -> Result<f64, BetaError> {
+         check_q(q)?;
+@@ -388,8 +354,9 @@ impl Beta {
+         if q == 0.0 {
+             return Ok(1.0);
+         }
+-        let p = 1.0 - q;
+-        Ok(self.search_x_y(p, q)?.0)
++        // CDFLIB searches for x or y (cdflib.f90:2742-2794), within 1e-10 or a
++        // relative 1e-8.
++        Ok(beta_quantile(self.a, self.b, 1.0 - q, q).x)
+     }
+ }
+ 
+@@ -400,10 +367,13 @@ impl ContinuousCdf for Beta {
+     ///
+     /// The result can be NaN when *a* or *b* is above about 2·10³⁰⁷, and
+     /// is NaN when *a* + *b* overflows, where the F90 never returns; the
+-    /// inverses and searches then return meaningless values (see
+-    /// [`SearchError`]).
++    /// searches then return meaningless values (see [`SearchError`]).
++    ///
++    /// Where CDFLIB's [`beta_inc`] loses digits, for parameters ≥ 1000 and
++    /// results below 10⁻²⁰⁰, the result comes from an integral that does not.
+     ///
+     /// [`SearchError`]: crate::SearchError
++    /// [`beta_inc`]: crate::special::beta_inc
+     #[inline]
+     fn cdf(&self, x: f64) -> f64 {
+         // Rust only: NaN for a NaN x, which cumbet passes to beta_inc; as in
+@@ -416,12 +386,14 @@ impl ContinuousCdf for Beta {
+         // cumbet returns (0, 1) for x <= 0 and (1, 0) for 1 < x.
+         // Compute P and Q.
+         // cdflib.f90:2735
+-        cumbet(x, 1.0 - x, self.a, self.b).0
++        // Rust only: beta_inc, but where it loses digits.
++        tails(x, 1.0 - x, self.a, self.b).0
+     }
+ 
+     /// CDFLIB's `cdfbet` with `which = 1`, with *y* = 1 − *x*.
+     ///
+-    /// The result can be NaN for huge parameters, as for [`cdf`].
++    /// The tail is computed like that of [`cdf`], and can be NaN for huge
++    /// parameters.
+     ///
+     /// [`cdf`]: ContinuousCdf::cdf
+     #[inline]
+@@ -434,13 +406,13 @@ impl ContinuousCdf for Beta {
+         // cumbet returns (0, 1) for x <= 0 and (1, 0) for 1 < x.
+         // Compute P and Q.
+         // cdflib.f90:2735
+-        cumbet(x, 1.0 - x, self.a, self.b).1
++        // Rust only: beta_inc, but where it loses digits.
++        tails(x, 1.0 - x, self.a, self.b).1
+     }
+ 
+-    /// CDFLIB's `cdfbet` with `which = 2`, with *q* = 1 − *p*. For *p* > 1/2
+-    /// the search is for *y* = 1 − *x*, so *x* has an absolute accuracy of
+-    /// only about 10⁻⁸: `Beta::new(1.0, 1e5).inverse_cdf(0.9)` returns
+-    /// 2.30206·10⁻⁵ instead of 2.30256·10⁻⁵.
++    /// CDFLIB's `cdfbet` with `which = 2`, with *q* = 1 − *p*.
++    /// The quantile does not come from CDFLIB's search, which stops within 10⁻¹⁰ or a
++    /// relative 10⁻⁸ of it: its relative error is at most about 2·10⁻¹³.
+     #[inline]
+     fn inverse_cdf(&self, p: f64) -> Result<f64, BetaError> {
+         check_p(p)?;
+@@ -451,8 +423,9 @@ impl ContinuousCdf for Beta {
+         if p == 1.0 {
+             return Ok(1.0);
+         }
+-        let q = 1.0 - p;
+-        Ok(self.search_x_y(p, q)?.0)
++        // CDFLIB searches for x or y (cdflib.f90:2742-2794), within 1e-10 or a
++        // relative 1e-8.
++        Ok(beta_quantile(self.a, self.b, p, 1.0 - p).x)
+     }
+ }
+ 
+@@ -462,13 +435,19 @@ impl Continuous for Beta {
+         if x < 0.0 || 1.0 < x {
+             return 0.0;
+         }
+-        self.ln_pdf(x).exp()
++        match beta_density(self.a, self.b, x, 1.0 - x) {
++            Some((ln, factor)) => exp_times(ln, factor),
++            None => self.ln_pdf(x).exp(),
++        }
+     }
+     #[inline]
+     fn ln_pdf(&self, x: f64) -> f64 {
+         if x < 0.0 || 1.0 < x {
+             return f64::NEG_INFINITY;
+         }
++        if let Some((ln, factor)) = beta_density(self.a, self.b, x, 1.0 - x) {
++            return factor.ln() + ln.0;
++        }
+         // For a = 1 the term (a - 1) ln x is 0 at x = 0, and for b = 1 the
+         // term (b - 1) ln(1 - x) is 0 at x = 1, where they would be
+         // 0 · (-inf).
+diff --git a/src/dist/binomial.rs b/src/dist/binomial.rs
+index 9d0fd7f..dc2bcfc 100644
+--- a/src/dist/binomial.rs
++++ b/src/dist/binomial.rs
+@@ -1,10 +1,11 @@
+ use crate::error::SearchError;
+ use crate::search::{dstinv, dstzr};
+ use crate::special::beta_log;
++use crate::tails::{beta_density, beta_excess, count_quantile, exp_times};
+ use crate::traits::{Discrete, DiscreteCdf, Mean, Variance};
+ use thiserror::Error;
+ 
+-use super::beta::cumbet;
++use super::beta::{cumbet, tails};
+ use super::integer_quantile;
+ 
+ // Parameters of cdfbin (cdflib.f90:3000-3014).
+@@ -114,6 +115,16 @@ pub(crate) fn cumbin(s: f64, xn: f64, pr: f64, ompr: f64) -> (f64, f64) {
+     }
+ }
+ 
++/// [`cumbin`], but where CDFLIB's `beta_inc` loses digits.
++fn binomial_tails(s: f64, xn: f64, pr: f64) -> (f64, f64) {
++    if s < xn {
++        let (ccum, cum) = tails(pr, 1.0 - pr, s + 1.0, xn - s);
++        (cum, ccum)
++    } else {
++        (1.0, 0.0)
++    }
++}
++
+ // Check the arguments. The F90 test of which (cdflib.f90:3023-3043,
+ // status -1) has no counterpart, since each which is a separate method.
+ 
+@@ -331,49 +342,46 @@ impl Binomial {
+     }
+ 
+     /// Returns the real-valued *s* such that [cdf]\(*s*\) = 1 − *q* on the
+-    /// continuous extension of the CDF, searched for in [0 . . *n*].
++    /// continuous extension of the CDF, in [0 . . *n*].
+     ///
+-    /// CDFLIB's `cdfbin` with `which = 2`, with *p* = 1 − *q*. The search
+-    /// starts at *s* = 5, so it fails with [`SearchError::StartOutOfRange`]
+-    /// when *n* < 5, except at *q* = 0, where the result is *n* (also for
+-    /// *pr* = 0), as for [`inverse_cdf`] at *p* = 1.
++    /// CDFLIB's `cdfbin` with `which = 2`, with *p* = 1 − *q*. Rounded up, the
++    /// result is the smallest whole *s* with [ccdf]\(*s*\) ≤ *q*. Where
++    /// [ccdf]\(0\) is below *q*, as for *pr* = 0, it is
++    /// [`SearchError::AnswerBelowLowerBound`]. At *q* = 0 the result is *n*, or 0
++    /// for *pr* = 0.
+     ///
+     /// [cdf]: crate::traits::DiscreteCdf::cdf
+-    /// [`inverse_cdf`]: crate::traits::DiscreteCdf::inverse_cdf
+-    /// [`SearchError::StartOutOfRange`]: crate::error::SearchError::StartOutOfRange
++    /// [ccdf]: crate::traits::DiscreteCdf::ccdf
++    /// [`SearchError::AnswerBelowLowerBound`]: crate::error::SearchError::AnswerBelowLowerBound
+     #[inline]
+     pub fn inverse_ccdf(&self, q: f64) -> Result<f64, BinomialError> {
+         check_q(q)?;
+-        // Rust only: exact endpoint. The F90 search stops at a finite s
+-        // where ccdf is below its absolute tolerance, which can be well
+-        // below xn (or, where ccdf is constant, as for pr = 0, at its
+-        // start), and fails for xn < 5, where the start is out of range.
+-        if q == 0.0 {
+-            return Ok(self.n as f64);
+-        }
+-        let p = 1.0 - q;
+         let xn = self.n as f64;
+         let pr = self.pr;
+-        let ompr = 1.0 - pr;
+-
+-        // Calculate S.
+-        // cdflib.f90:3194-3232
+-        let mut d = dstinv(0.0, xn, 0.5, 0.5, 5.0, ATOL, TOL).dinvr(5.0)?;
+-        while d.status() == 1 {
+-            let s = d.x();
+-            let (cum, ccum) = cumbin(s, xn, pr, ompr);
+-            let fx = if p <= q { cum - p } else { ccum - q };
+-            d.dinvr(fx);
++        // Rust only: exact endpoints. ccdf(s) is 1 below n for pr = 1, and below
++        // s = 0 for every other pr; it is 0 from n on, and everywhere for
++        // pr = 0.
++        if q == 0.0 || q == 1.0 {
++            return match (q == 0.0, pr) {
++                (true, 0.0) | (false, 1.0) => Ok(0.0),
++                (true, _) => Ok(xn),
++                (false, _) => Err(SearchError::AnswerBelowLowerBound { bound: 0.0 }.into()),
++            };
+         }
+-        if d.status() == -1 {
+-            return Err(if d.qleft() {
+-                SearchError::AnswerBelowLowerBound { bound: 0.0 }
++        let p = 1.0 - q;
++
++        // Calculate S. CDFLIB searches for it from s = 5 on
++        // (cdflib.f90:3194-3232), within 1e-10 or 1e-8 s.
++        count_quantile(xn, |s| {
++            if s >= xn {
++                f64::INFINITY
++            } else if p <= q {
++                beta_excess(xn - s, s + 1.0, 1.0 - pr, pr, p)
+             } else {
+-                SearchError::AnswerAboveUpperBound { bound: xn }
++                -beta_excess(s + 1.0, xn - s, pr, 1.0 - pr, q)
+             }
+-            .into());
+-        }
+-        Ok(d.x())
++        })
++        .ok_or_else(|| SearchError::AnswerBelowLowerBound { bound: 0.0 }.into())
+     }
+ }
+ 
+@@ -387,7 +395,7 @@ impl DiscreteCdf for Binomial {
+         // returns (1, 0) there. The test s < 0 is vacuous for a u64.
+         // Calculate P and Q.
+         // cdflib.f90:3187
+-        cumbin(s as f64, self.n as f64, self.pr, 1.0 - self.pr).0
++        binomial_tails(s as f64, self.n as f64, self.pr).0
+     }
+ 
+     /// CDFLIB's `cdfbin` with `which = 1`, with *ompr* = 1 − *pr*.
+@@ -397,7 +405,7 @@ impl DiscreteCdf for Binomial {
+         // returns (1, 0) there. The test s < 0 is vacuous for a u64.
+         // Calculate P and Q.
+         // cdflib.f90:3187
+-        cumbin(s as f64, self.n as f64, self.pr, 1.0 - self.pr).1
++        binomial_tails(s as f64, self.n as f64, self.pr).1
+     }
+ 
+     /// Rust only: the smallest integer *s* ≤ *n* with
+@@ -419,13 +427,27 @@ impl DiscreteCdf for Binomial {
+     }
+ }
+ 
++impl Binomial {
++    /// The mass at 0 < *s* < *n* as ln of the terms of Β(*s*, *n* − *s*) and a factor:
++    /// 1 / Β(*s*, *n* − *s*) is *s* (*n* − *s*) / *n* times the binomial coefficient.
++    fn density(&self, s: u64) -> Option<((f64, f64), f64)> {
++        let (n, k) = (self.n as f64, s as f64);
++        // None at the ends, where a parameter is 0.
++        let (ln, _) = beta_density(k, n - k, self.pr, 1.0 - self.pr)?;
++        Some((ln, n / k / (n - k)))
++    }
++}
++
+ impl Discrete for Binomial {
+     #[inline]
+     fn pmf(&self, s: u64) -> f64 {
+         if s > self.n {
+             return 0.0;
+         }
+-        self.ln_pmf(s).exp()
++        match self.density(s) {
++            Some((ln, factor)) => exp_times(ln, factor),
++            None => self.ln_pmf(s).exp(),
++        }
+     }
+     #[inline]
+     fn ln_pmf(&self, s: u64) -> f64 {
+@@ -435,6 +457,10 @@ impl Discrete for Binomial {
+         let n = self.n as f64;
+         let sf = s as f64;
+         let pr = self.pr;
++        if let Some((ln, factor)) = self.density(s) {
++            return factor.ln() + ln.0;
++        }
++        // At the ends and for pr = 0 or 1, where nothing cancels:
+         // ln C(n,s) + s ln pr + (n-s) ln(1-pr). ln C(n,s) is computed as
+         // -ln(n+1) - ln B(s+1, n-s+1), which does not cancel for large n,
+         // and is exactly 0 where C(n,s) = 1; ln(1-pr) is computed as
+diff --git a/src/dist/chi_squared.rs b/src/dist/chi_squared.rs
+index f39e760..797f97c 100644
+--- a/src/dist/chi_squared.rs
++++ b/src/dist/chi_squared.rs
+@@ -2,6 +2,7 @@ use crate::error::SearchError;
+ use crate::search::dstinv;
+ use crate::special::GammaIncError;
+ use crate::special::{gamma_log, psi};
++use crate::tails::{exp_times, gamma_density, gamma_quantile, gamma_tail};
+ use crate::traits::{Continuous, ContinuousCdf, Entropy, Mean, Variance};
+ use thiserror::Error;
+ 
+@@ -257,41 +258,11 @@ impl ChiSquared {
+         Ok(df)
+     }
+ 
+-    /// CDFLIB's `cdfchi` with `which = 2`: returns *x* given (*p*, *q*),
+-    /// already checked.
+-    fn search_x(&self, p: f64, q: f64) -> Result<f64, ChiSquaredError> {
+-        let df = self.df;
+-        // Select the minimum of P and Q. The F90 porq = min(p, q)
+-        // (cdflib.f90:3562-3566) is read only by the status 10 tests.
+-
+-        // Calculate X.
+-        // cdflib.f90:3584-3628
+-        let mut d = dstinv(0.0, INF, 0.5, 0.5, 5.0, ATOL, TOL).dinvr(5.0)?;
+-        while d.status() == 1 {
+-            let x = d.x();
+-            // F90 tests 1.5 < fx + porq, that is, 1.5 < cum or 1.5 < ccum,
+-            // for the error value of gamma_inc (status 10,
+-            // cdflib.f90:3602-3605), but gamma_inc leaves qans unset on
+-            // error, so the test on ccum cannot see it. cumchi returns the
+-            // error itself, whichever of p and q is smaller.
+-            let (cum, ccum) = cumchi(x, df)?;
+-            let fx = if p <= q { cum - p } else { ccum - q };
+-            d.dinvr(fx);
+-        }
+-        if d.status() == -1 {
+-            return Err(if d.qleft() {
+-                SearchError::AnswerBelowLowerBound { bound: 0.0 }
+-            } else {
+-                SearchError::AnswerAboveUpperBound { bound: INF }
+-            }
+-            .into());
+-        }
+-        Ok(d.x())
+-    }
+-
+     /// Returns the quantile *x* such that [ccdf]\(*x*\) = *q*.
+     ///
+     /// CDFLIB's `cdfchi` with `which = 2`, with *p* = 1 − *q*.
++    /// The quantile does not come from CDFLIB's search, which stops within 10⁻¹⁰ or a
++    /// relative 10⁻⁸ of it: its relative error is at most about 2·10⁻¹³.
+     ///
+     /// [ccdf]: crate::traits::ContinuousCdf::ccdf
+     #[inline]
+@@ -304,8 +275,8 @@ impl ChiSquared {
+         if q == 0.0 {
+             return Ok(f64::INFINITY);
+         }
+-        let p = 1.0 - q;
+-        self.search_x(p, q)
++        // CDFLIB searches for x (cdflib.f90:3584-3628), within 1e-10 or 1e-8 x.
++        Ok(2.0 * gamma_quantile(0.5 * self.df, 1.0 - q, q))
+     }
+ }
+ 
+@@ -314,14 +285,8 @@ impl ContinuousCdf for ChiSquared {
+ 
+     /// CDFLIB's `cdfchi` with `which = 1`.
+     ///
+-    /// The result is 0 where the product of *df*/2 and *x*/2 underflows to
+-    /// 0, even if the true value is far from 0: with *df* = 10⁻⁵,
+-    /// cdf(10⁻³²⁰) is 0 instead of 0.996.
+-    ///
+-    /// # Panics
+-    ///
+-    /// Panics where [`gamma_inc`] cannot compute its result, which needs
+-    /// *df* > 1.3·10²⁹ and *x* within a few ulps of *df*.
++    /// Where CDFLIB's [`gamma_inc`] loses digits, for *df* ≥ 2000 and results
++    /// below 10⁻²⁰⁰, the result comes from an integral that does not.
+     ///
+     /// [`gamma_inc`]: crate::special::gamma_inc
+     #[inline]
+@@ -339,25 +304,15 @@ impl ContinuousCdf for ChiSquared {
+         // Calculate P and Q.
+         // cdflib.f90:3570-3578. F90 sets status 10 for the error value of
+         // gamma_inc by testing porq, which is not set when which = 1.
+-        // Rust only: panic on the GammaIncError of cumchi.
+-        match cumchi(x, self.df) {
+-            Ok((cum, _ccum)) => cum,
+-            Err(e) => panic!("cumchi({x:?}, {:?}): {e}", self.df),
+-        }
++        // Rust only: cumchi, but where gamma_inc loses digits or fails.
++        gamma_tail(0.5 * self.df, 0.5 * x, false)
+     }
+ 
+     /// CDFLIB's `cdfchi` with `which = 1`.
+     ///
+-    /// The result is 1 where the product of *df*/2 and *x*/2 underflows to
+-    /// 0, as described for [`cdf`].
+-    ///
+-    /// # Panics
+-    ///
+-    /// Panics where [`gamma_inc`] cannot compute its result, which needs
+-    /// *df* > 1.3·10²⁹ and *x* within a few ulps of *df*.
++    /// The tail is computed like that of [`cdf`].
+     ///
+     /// [`cdf`]: ContinuousCdf::cdf
+-    /// [`gamma_inc`]: crate::special::gamma_inc
+     #[inline]
+     fn ccdf(&self, x: f64) -> f64 {
+         // Rust only: NaN for a NaN x.
+@@ -373,14 +328,13 @@ impl ContinuousCdf for ChiSquared {
+         // Calculate P and Q.
+         // cdflib.f90:3570-3578. F90 sets status 10 for the error value of
+         // gamma_inc by testing porq, which is not set when which = 1.
+-        // Rust only: panic on the GammaIncError of cumchi.
+-        match cumchi(x, self.df) {
+-            Ok((_cum, ccum)) => ccum,
+-            Err(e) => panic!("cumchi({x:?}, {:?}): {e}", self.df),
+-        }
++        // Rust only: cumchi, but where gamma_inc loses digits or fails.
++        gamma_tail(0.5 * self.df, 0.5 * x, true)
+     }
+ 
+     /// CDFLIB's `cdfchi` with `which = 2`, with *q* = 1 − *p*.
++    /// The quantile does not come from CDFLIB's search, which stops within 10⁻¹⁰ or a
++    /// relative 10⁻⁸ of it: its relative error is at most about 2·10⁻¹³.
+     #[inline]
+     fn inverse_cdf(&self, p: f64) -> Result<f64, ChiSquaredError> {
+         check_p(p)?;
+@@ -391,8 +345,8 @@ impl ContinuousCdf for ChiSquared {
+         if p == 1.0 {
+             return Ok(f64::INFINITY);
+         }
+-        let q = 1.0 - p;
+-        self.search_x(p, q)
++        // CDFLIB searches for x (cdflib.f90:3584-3628), within 1e-10 or 1e-8 x.
++        Ok(2.0 * gamma_quantile(0.5 * self.df, p, 1.0 - p))
+     }
+ }
+ 
+@@ -402,7 +356,11 @@ impl Continuous for ChiSquared {
+         if x < 0.0 {
+             return 0.0;
+         }
+-        self.ln_pdf(x).exp()
++        let a = 0.5 * self.df;
++        match gamma_density(a, (0.5 * x, 0.0), x) {
++            Some((ln, factor)) => exp_times(ln, factor),
++            None => self.ln_pdf(x).exp(),
++        }
+     }
+ 
+     #[inline]
+@@ -416,6 +374,9 @@ impl Continuous for ChiSquared {
+             return f64::NEG_INFINITY;
+         }
+         let k = self.df / 2.0;
++        if let Some((ln, factor)) = gamma_density(k, (0.5 * x, 0.0), x) {
++            return factor.ln() + ln.0;
++        }
+         // ln f(x) = -(k ln 2 + ln Γ(k)) + (k - 1) ln x - x/2. Where k is
+         // subnormal or 0, so that df/2 loses digits or underflows, ln Γ(k)
+         // is computed as -ln k = ln 2 - ln df, with an absolute error below
+diff --git a/src/dist/fisher_snedecor.rs b/src/dist/fisher_snedecor.rs
+index 295eec6..decc39c 100644
+--- a/src/dist/fisher_snedecor.rs
++++ b/src/dist/fisher_snedecor.rs
+@@ -2,9 +2,12 @@ use crate::error::SearchError;
+ use crate::search::dstinv;
+ use crate::special::beta_inc;
+ use crate::special::{beta_log, psi};
++use crate::tails::{beta_quantile, beta_tail_near_zero};
+ use crate::traits::{Continuous, ContinuousCdf, Entropy, Mean, Variance};
+ use thiserror::Error;
+ 
++use super::beta::tails;
++
+ // Parameters of cdff (cdflib.f90:4132-4148).
+ const ATOL: f64 = 1.0e-10;
+ const INF: f64 = 1.0e300;
+@@ -113,6 +116,36 @@ pub(crate) fn cumf(f: f64, dfn: f64, dfd: f64) -> (f64, f64) {
+     if f <= 0.0 {
+         return (0.0, 1.0);
+     }
++    let (xx, yy) = arguments(f, dfn, dfd);
++    // F90 ignores the ierr of beta_inc. With dfn and dfd positive and
++    // halving to nonzero values, which the Rust checks ensure, beta_inc
++    // has no error exit.
++    let (ccum, cum) = beta_inc(0.5 * dfd, 0.5 * dfn, xx, yy);
++    (cum, ccum)
++}
++
++/// [`cumf`], but where CDFLIB's `beta_inc` loses digits.
++fn f_tails(f: f64, dfn: f64, dfd: f64) -> (f64, f64) {
++    if f <= 0.0 {
++        return (0.0, 1.0);
++    }
++    let (xx, yy) = arguments(f, dfn, dfd);
++    // Rust only: where one of the two underflows, as it does where dfn f
++    // overflows, its tail is a power of it, which can be far from 0.
++    let ln_odds = || dfn.ln() - dfd.ln() + f.ln();
++    if xx < f64::MIN_POSITIVE && f.is_finite() {
++        let (ccum, cum) = beta_tail_near_zero(0.5 * dfd, 0.5 * dfn, -ln_odds());
++        return (cum, ccum);
++    }
++    if yy < f64::MIN_POSITIVE {
++        return beta_tail_near_zero(0.5 * dfn, 0.5 * dfd, ln_odds());
++    }
++    let (ccum, cum) = tails(xx, yy, 0.5 * dfd, 0.5 * dfn);
++    (cum, ccum)
++}
++
++/// *xx* = *dfd* / (*dfd* + *dfn*·*f*) and its complement.
++fn arguments(f: f64, dfn: f64, dfd: f64) -> (f64, f64) {
+     let prod = dfn * f;
+     // XX is such that the incomplete beta with parameters DFD/2 and DFN/2
+     // evaluated at XX is 1 - CUM or CCUM. YY is 1 - XX. Calculate the
+@@ -126,11 +159,7 @@ pub(crate) fn cumf(f: f64, dfn: f64, dfd: f64) -> (f64, f64) {
+     } else {
+         yy = 1.0 - xx;
+     }
+-    // F90 ignores the ierr of beta_inc. With dfn and dfd positive and
+-    // halving to nonzero values, which the Rust checks ensure, beta_inc
+-    // has no error exit.
+-    let (ccum, cum) = beta_inc(0.5 * dfd, 0.5 * dfn, xx, yy);
+-    (cum, ccum)
++    (xx, yy)
+ }
+ 
+ // Check the arguments. The F90 test of which (cdflib.f90:4154-4174,
+@@ -337,35 +366,18 @@ impl FisherSnedecor {
+         Ok(d.x())
+     }
+ 
+-    /// CDFLIB's `cdff` with `which = 2`: returns *f* given (*p*, *q*),
+-    /// already checked.
+-    fn search_f(&self, p: f64, q: f64) -> Result<f64, FisherSnedecorError> {
+-        let dfn = self.dfn;
+-        let dfd = self.dfd;
+-        // Calculate F.
+-        // cdflib.f90:4278-4318
+-        let mut d = dstinv(0.0, INF, 0.5, 0.5, 5.0, ATOL, TOL).dinvr(5.0)?;
+-        while d.status() == 1 {
+-            let f = d.x();
+-            let (cum, ccum) = cumf(f, dfn, dfd);
+-            let fx = if p <= q { cum - p } else { ccum - q };
+-            d.dinvr(fx);
+-        }
+-        if d.status() == -1 {
+-            return Err(if d.qleft() {
+-                SearchError::AnswerBelowLowerBound { bound: 0.0 }
+-            } else {
+-                SearchError::AnswerAboveUpperBound { bound: INF }
+-            }
+-            .into());
+-        }
+-        Ok(d.x())
++    /// The quantile for (*p*, *q*), already checked. CDFLIB's `cdff` with
++    /// `which = 2` searches for it (cdflib.f90:4278-4318), within 10⁻¹⁰ or
++    /// 10⁻⁸ *f*; here it is *dfd*/*dfn* times the odds of a Β quantile.
++    fn quantile(&self, p: f64, q: f64) -> f64 {
++        beta_quantile(0.5 * self.dfn, 0.5 * self.dfd, p, q).odds(self.dfd / self.dfn, 1.0)
+     }
+ 
+-    /// Returns the quantile *f* such that [ccdf]\(*f*\) = *q*, searched for
+-    /// in [0 . . 10³⁰⁰].
++    /// Returns the quantile *f* such that [ccdf]\(*f*\) = *q*.
+     ///
+     /// CDFLIB's `cdff` with `which = 2`, with *p* = 1 − *q*.
++    /// The quantile does not come from CDFLIB's search, which stops within 10⁻¹⁰ or a
++    /// relative 10⁻⁸ of it: its relative error is at most about 2·10⁻¹³.
+     ///
+     /// [ccdf]: crate::traits::ContinuousCdf::ccdf
+     #[inline]
+@@ -378,8 +390,7 @@ impl FisherSnedecor {
+         if q == 0.0 {
+             return Ok(f64::INFINITY);
+         }
+-        let p = 1.0 - q;
+-        self.search_f(p, q)
++        Ok(self.quantile(1.0 - q, q))
+     }
+ }
+ 
+@@ -389,22 +400,17 @@ impl ContinuousCdf for FisherSnedecor {
+     /// CDFLIB's `cdff` with `which = 1`.
+     ///
+     /// The result can be NaN when *dfn* or *dfd* is above about
+-    /// 2·10³⁰⁷, where the F90 never returns; the inverses and searches
+-    /// then return meaningless values (see [`SearchError`]).
++    /// 2·10³⁰⁷, where the F90 never returns; the searches then return
++    /// meaningless values (see [`SearchError`]).
++    ///
++    /// Where CDFLIB's [`beta_inc`] loses digits, for degrees of freedom ≥ 2000
++    /// and results below 10⁻²⁰⁰, the result comes from an integral that does not.
+     ///
+-    /// The result is exactly 1, and [`ccdf`] exactly 0, where
+-    /// *dfd* + *dfn*·*f* overflows, even if the upper tail is not
+-    /// negligible, and the inverses and searches are then meaningless too:
+-    /// with *dfn* = 10³⁰⁰ and *dfd* = 1, ccdf(10⁹) is 0 instead of
+-    /// 2.52·10⁻⁵.
+-    /// Where *dfd*/(*dfn*·*f*) is subnormal, the result can be wrong, as for
+-    /// [`beta_inc`] at a subnormal argument: with *dfn* = 0.5 and
+-    /// *dfd* = 10⁻¹⁰, cdf([`f64::MAX`]) is 3.6·10⁻¹⁰, below
+-    /// cdf(10³⁰⁰) = 3.6·10⁻⁸.
++    /// Where *dfd* + *dfn*·*f* overflows, or *dfd*/(*dfn*·*f*) or its inverse
++    /// underflows, the tails come from the first term of their series. The
++    /// searches do not have that, and are then meaningless.
+     ///
+     /// [`SearchError`]: crate::SearchError
+-    /// [`ccdf`]: ContinuousCdf::ccdf
+-    /// [`f64::MAX`]: f64::MAX
+     /// [`beta_inc`]: crate::special::beta_inc
+     #[inline]
+     fn cdf(&self, f: f64) -> f64 {
+@@ -418,13 +424,12 @@ impl ContinuousCdf for FisherSnedecor {
+         // returns (0, 1) there.
+         // Calculate P and Q.
+         // cdflib.f90:4271
+-        cumf(f, self.dfn, self.dfd).0
++        f_tails(f, self.dfn, self.dfd).0
+     }
+ 
+     /// CDFLIB's `cdff` with `which = 1`.
+     ///
+-    /// The result can be NaN for huge parameters, and it is 0 where
+-    /// *dfd* + *dfn*·*f* overflows, as described for [`cdf`].
++    /// The result can be NaN for huge parameters, as described for [`cdf`].
+     ///
+     /// [`cdf`]: ContinuousCdf::cdf
+     #[inline]
+@@ -437,10 +442,12 @@ impl ContinuousCdf for FisherSnedecor {
+         // returns (0, 1) there.
+         // Calculate P and Q.
+         // cdflib.f90:4271
+-        cumf(f, self.dfn, self.dfd).1
++        f_tails(f, self.dfn, self.dfd).1
+     }
+ 
+     /// CDFLIB's `cdff` with `which = 2`, with *q* = 1 − *p*.
++    /// The quantile does not come from CDFLIB's search, which stops within 10⁻¹⁰ or a
++    /// relative 10⁻⁸ of it: its relative error is at most about 2·10⁻¹³.
+     #[inline]
+     fn inverse_cdf(&self, p: f64) -> Result<f64, FisherSnedecorError> {
+         check_p(p)?;
+@@ -451,8 +458,7 @@ impl ContinuousCdf for FisherSnedecor {
+         if p == 1.0 {
+             return Ok(f64::INFINITY);
+         }
+-        let q = 1.0 - p;
+-        self.search_f(p, q)
++        Ok(self.quantile(p, 1.0 - p))
+     }
+ }
+ 
+diff --git a/src/dist/gamma.rs b/src/dist/gamma.rs
+index 13e4a2c..2886c20 100644
+--- a/src/dist/gamma.rs
++++ b/src/dist/gamma.rs
+@@ -3,6 +3,7 @@ use crate::search::dstinv;
+ use crate::special::{
+     gamma_log, psi, try_gamma_inc, try_gamma_inc_inv, GammaIncError, GammaIncInvError,
+ };
++use crate::tails::{exp_times, gamma_density, gamma_quantile, gamma_tail, product};
+ use crate::traits::{Continuous, ContinuousCdf, Entropy, Mean, Variance};
+ use thiserror::Error;
+ 
+@@ -392,33 +393,15 @@ impl Gamma {
+         Ok(scale)
+     }
+ 
+-    /// CDFLIB's `cdfgam` with `which = 2`: returns *x* given (*p*, *q*),
+-    /// already checked, with *q* > 0.
+-    fn search_x(&self, p: f64, q: f64) -> Result<f64, GammaError> {
+-        // F90 SCALE.
+-        let scale = self.rate;
+-        // Select the minimum of P or Q. The F90 porq = min(p, q)
+-        // (cdflib.f90:5094-5098) is read only by the status 10 test of
+-        // which = 1, which does not set it.
+-
+-        // Calculate X.
+-        // cdflib.f90:5114-5124. A negative ierr (status 10) is the
+-        // GammaIncInvError of try_gamma_inc_inv.
+-        let (xx, _ierr) = try_gamma_inc_inv(self.shape, -1.0, p, q)?;
+-        let x = xx / scale;
+-        Ok(x)
+-    }
+-
+     /// Returns the quantile *x* such that [ccdf]\(*x*\) = *q*.
+     ///
+     /// CDFLIB's `cdfgam` with `which = 2`, with *p* = 1 − *q*, so that a
+-    /// tiny *q* keeps its precision. A *p* so small that the quantile
+-    /// underflows gives [`NoSolution`] (in [`GammaIncInv`]), as for shape
+-    /// 10⁻³, rate 1 and *q* = 1 − 2⁻⁵³.
++    /// tiny *q* keeps its precision. The quantile does not come from CDFLIB's
++    /// `gamma_inc_inv`, which fails for a tiny probability: its relative error
++    /// is at most about 2·10⁻¹³, and it is 0 where the answer underflows, as for
++    /// shape 10⁻³, rate 1 and *q* = 1 − 2⁻⁵³.
+     ///
+     /// [ccdf]: crate::traits::ContinuousCdf::ccdf
+-    /// [`GammaIncInv`]: GammaError::GammaIncInv
+-    /// [`NoSolution`]: crate::special::GammaIncInvError::NoSolution
+     #[inline]
+     pub fn inverse_ccdf(&self, q: f64) -> Result<f64, GammaError> {
+         check_q(q)?;
+@@ -429,8 +412,9 @@ impl Gamma {
+         if q == 0.0 {
+             return Ok(f64::INFINITY);
+         }
+-        let p = 1.0 - q;
+-        self.search_x(p, q)
++        // CDFLIB calls gamma_inc_inv (cdflib.f90:5114-5124), which gives up below
++        // 2.2e-298.
++        Ok(gamma_quantile(self.shape, 1.0 - q, q) / self.rate)
+     }
+ }
+ 
+@@ -439,14 +423,12 @@ impl ContinuousCdf for Gamma {
+ 
+     /// CDFLIB's `cdfgam` with `which = 1`.
+     ///
+-    /// The result is 0 where *β*·*x*, or its product with the shape,
+-    /// underflows to 0, even if the true value is far from 0: with shape
+-    /// 10⁻³ and rate 10⁻²⁰⁰, cdf(10⁻²⁰⁰) is 0 instead of 0.398.
+-    ///
+-    /// # Panics
++    /// Where CDFLIB's [`gamma_inc`] loses digits, for shapes ≥ 1000 and results
++    /// below 10⁻²⁰⁰, the result comes from an integral that does not.
+     ///
+-    /// Panics where [`gamma_inc`] cannot compute its result, which needs
+-    /// shape > 6.6·10²⁸ and *β*·*x* within a few ulps of the shape.
++    /// The result is 0 where *β*·*x* underflows to 0, even if the true value is
++    /// far from 0: with shape 10⁻³ and rate 10⁻²⁰⁰, cdf(10⁻²⁰⁰) is 0 instead
++    /// of 0.398.
+     ///
+     /// [`gamma_inc`]: crate::special::gamma_inc
+     #[inline]
+@@ -466,25 +448,16 @@ impl ContinuousCdf for Gamma {
+         if xscale == f64::INFINITY {
+             return 1.0;
+         }
+-        // Rust only: panic on the GammaIncError of cumgam.
+-        match cumgam(xscale, self.shape) {
+-            Ok((cum, _ccum)) => cum,
+-            Err(e) => panic!("cumgam({xscale:?}, {:?}): {e}", self.shape),
+-        }
++        // Rust only: cumgam, but where gamma_inc loses digits or fails.
++        gamma_tail(self.shape, xscale, false)
+     }
+ 
+     /// CDFLIB's `cdfgam` with `which = 1`.
+     ///
+-    /// The result is 1 where *β*·*x*, or its product with the shape,
+-    /// underflows to 0, as described for [`cdf`].
+-    ///
+-    /// # Panics
+-    ///
+-    /// Panics where [`gamma_inc`] cannot compute its result, which needs
+-    /// shape > 6.6·10²⁸ and *β*·*x* within a few ulps of the shape.
++    /// The tail is computed like that of [`cdf`], and it is 1 where *β*·*x*
++    /// underflows to 0.
+     ///
+     /// [`cdf`]: ContinuousCdf::cdf
+-    /// [`gamma_inc`]: crate::special::gamma_inc
+     #[inline]
+     fn ccdf(&self, x: f64) -> f64 {
+         // Rust only: NaN for a NaN x.
+@@ -502,19 +475,15 @@ impl ContinuousCdf for Gamma {
+         if xscale == f64::INFINITY {
+             return 0.0;
+         }
+-        // Rust only: panic on the GammaIncError of cumgam.
+-        match cumgam(xscale, self.shape) {
+-            Ok((_cum, ccum)) => ccum,
+-            Err(e) => panic!("cumgam({xscale:?}, {:?}): {e}", self.shape),
+-        }
++        // Rust only: cumgam, but where gamma_inc loses digits or fails.
++        gamma_tail(self.shape, xscale, true)
+     }
+ 
+-    /// CDFLIB's `cdfgam` with `which = 2`, with *q* = 1 − *p*. A *p* so
+-    /// small that the quantile underflows gives [`NoSolution`] (in
+-    /// [`GammaIncInv`]), as for shape 0.159, rate 1 and *p* = 2.47·10⁻²¹⁷.
++    /// CDFLIB's `cdfgam` with `which = 2`, with *q* = 1 − *p*. The
++    /// quantile is computed like that of [`inverse_ccdf`], and it is 0 where the
++    /// answer underflows.
+     ///
+-    /// [`GammaIncInv`]: GammaError::GammaIncInv
+-    /// [`NoSolution`]: crate::special::GammaIncInvError::NoSolution
++    /// [`inverse_ccdf`]: Gamma::inverse_ccdf
+     #[inline]
+     fn inverse_cdf(&self, p: f64) -> Result<f64, GammaError> {
+         check_p(p)?;
+@@ -525,8 +494,9 @@ impl ContinuousCdf for Gamma {
+         if p == 1.0 {
+             return Ok(f64::INFINITY);
+         }
+-        let q = 1.0 - p;
+-        self.search_x(p, q)
++        // CDFLIB calls gamma_inc_inv (cdflib.f90:5114-5124), which gives up below
++        // 2.2e-298.
++        Ok(gamma_quantile(self.shape, p, 1.0 - p) / self.rate)
+     }
+ }
+ 
+@@ -536,7 +506,11 @@ impl Continuous for Gamma {
+         if x < 0.0 {
+             return 0.0;
+         }
+-        self.ln_pdf(x).exp()
++        let z = product((self.rate, 0.0), x);
++        match gamma_density(self.shape, z, x) {
++            Some((ln, factor)) => exp_times(ln, factor),
++            None => self.ln_pdf(x).exp(),
++        }
+     }
+ 
+     #[inline]
+@@ -549,6 +523,10 @@ impl Continuous for Gamma {
+         if x == f64::INFINITY {
+             return f64::NEG_INFINITY;
+         }
++        let z = product((self.rate, 0.0), x);
++        if let Some((ln, factor)) = gamma_density(self.shape, z, x) {
++            return factor.ln() + ln.0;
++        }
+         // ln f = shape·ln(rate) - ln Γ(shape) + (shape-1) ln x - rate·x; for
+         // shape = 1 the term (shape-1) ln x is 0 at x = 0, where it would be
+         // 0 · (-inf).
+diff --git a/src/dist/normal.rs b/src/dist/normal.rs
+index 3d856cd..10a07c1 100644
+--- a/src/dist/normal.rs
++++ b/src/dist/normal.rs
+@@ -1,4 +1,5 @@
+ use crate::special::{cumnor, dinvnr};
++use crate::tails::{gamma_tail, normal_deviate};
+ use crate::traits::{Continuous, ContinuousCdf, Entropy, Mean, Variance};
+ use std::f64::consts::{E, PI};
+ use thiserror::Error;
+@@ -292,8 +293,10 @@ impl Normal {
+     /// Returns the quantile *x* such that [ccdf]\(*x*\) = *q*.
+     ///
+     /// CDFLIB's `cdfnor` with `which = 2`, with *p* = 1 − *q*, so that a
+-    /// small right-tail probability *q* keeps its precision. For a subnormal
+-    /// *q*, the answer has a relative error of about 10⁻⁵ (see [`dinvnr`]).
++    /// small right-tail probability *q* keeps its precision.
++    ///
++    /// For *q* above 0.4 and subnormal *q*, where [`dinvnr`] loses digits,
++    /// it is computed from a quantile of the Γ distribution with shape 1/2.
+     ///
+     /// [ccdf]: crate::traits::ContinuousCdf::ccdf
+     /// [`dinvnr`]: crate::special::dinvnr
+@@ -310,12 +313,37 @@ impl Normal {
+         let p = 1.0 - q;
+         // Calculate X.
+         // cdflib.f90:5857-5860
+-        let z = dinvnr(p, q);
++        let z = standard_quantile(p, q);
+         let x = self.sd * z + self.mean;
+         Ok(x)
+     }
+ }
+ 
++/// The *z* with Φ(*z*) = *p* = 1 − *q*: [`dinvnr`], but where its absolute error of
++/// 10⁻¹⁶ is large next to *z*, and for a subnormal probability, where [`cumnor`]
++/// is 0. There *z*²/2 is a quantile of the Γ distribution with shape 1/2.
++fn standard_quantile(p: f64, q: f64) -> f64 {
++    if (f64::MIN_POSITIVE..=0.4).contains(&p.min(q)) {
++        return dinvnr(p, q);
++    }
++    normal_deviate(p, q)
++}
++
++/// (Φ(*z*), 1 − Φ(*z*)): [`cumnor`], which gives 0 for a tail that is no normal
++/// number, and there half the upper tail of *z*²/2, a Γ variable with shape 1/2.
++fn standard_tails(z: f64) -> (f64, f64) {
++    let (cum, ccum) = cumnor(z);
++    if cum != 0.0 && ccum != 0.0 {
++        return (cum, ccum);
++    }
++    let tail = 0.5 * gamma_tail(0.5, 0.5 * z * z, true);
++    if z < 0.0 {
++        (tail, 1.0)
++    } else {
++        (1.0, tail)
++    }
++}
++
+ impl ContinuousCdf for Normal {
+     type Error = NormalError;
+ 
+@@ -333,7 +361,7 @@ impl ContinuousCdf for Normal {
+         if (z * 16.0).is_infinite() {
+             return if z < 0.0 { 0.0 } else { 1.0 };
+         }
+-        let (cum, _ccum) = cumnor(z);
++        let (cum, _ccum) = standard_tails(z);
+         cum
+     }
+ 
+@@ -351,7 +379,7 @@ impl ContinuousCdf for Normal {
+         if (z * 16.0).is_infinite() {
+             return if z < 0.0 { 1.0 } else { 0.0 };
+         }
+-        let (_cum, ccum) = cumnor(z);
++        let (_cum, ccum) = standard_tails(z);
+         ccum
+     }
+ 
+@@ -359,11 +387,9 @@ impl ContinuousCdf for Normal {
+     ///
+     /// For *p* > 1/2, *q* = 1 − *p* is no finer than the spacing of the
+     /// doubles near 1: for a small right-tail probability, call
+-    /// [`inverse_ccdf`] with *q*. For a subnormal *p*, the answer has a
+-    /// relative error of about 10⁻⁵ (see [`dinvnr`]).
++    /// [`inverse_ccdf`] with *q*, which says how both are computed.
+     ///
+     /// [`inverse_ccdf`]: Normal::inverse_ccdf
+-    /// [`dinvnr`]: crate::special::dinvnr
+     #[inline]
+     fn inverse_cdf(&self, p: f64) -> Result<f64, NormalError> {
+         check_p(p)?;
+@@ -377,7 +403,7 @@ impl ContinuousCdf for Normal {
+         let q = 1.0 - p;
+         // Calculate X.
+         // cdflib.f90:5857-5860
+-        let z = dinvnr(p, q);
++        let z = standard_quantile(p, q);
+         let x = self.sd * z + self.mean;
+         Ok(x)
+     }
+diff --git a/src/dist/students_t.rs b/src/dist/students_t.rs
+index 192de27..308fbc2 100644
+--- a/src/dist/students_t.rs
++++ b/src/dist/students_t.rs
+@@ -1,6 +1,7 @@
+ use crate::error::SearchError;
+ use crate::search::dstinv;
+-use crate::special::{beta_log, dt1, pow2, psi};
++use crate::special::{beta_log, pow2, psi};
++use crate::tails::{beta_quantile, beta_tail_near_zero};
+ use crate::traits::{Continuous, ContinuousCdf, Entropy, Mean, Variance};
+ use thiserror::Error;
+ 
+@@ -8,7 +9,6 @@ use super::beta::cumbet;
+ 
+ // Parameters of cdft (cdflib.f90:6286-6301).
+ const ATOL: f64 = 1.0e-10;
+-const INF: f64 = 1.0e30;
+ const MAXDF: f64 = 1.0e10;
+ const TOL: f64 = 1.0e-8;
+ 
+@@ -75,13 +75,9 @@ pub enum StudentsTError {
+     #[error("p ({p:?}) and q ({q:?}) are not complementary: |p + q - 1| > 3ε")]
+     PQSumNotOne { p: f64, q: f64 },
+     /// The search for the answer failed (`cdft` status 1 or 2); see
+-    /// [`SearchError`]. The quantile methods also return
+-    /// [`StartOutOfRange`] when the start value from `dt1` is NaN or outside
+-    /// the search interval, as for a tiny *df*, where CDFLIB stops with a
+-    /// fatal error.
++    /// [`SearchError`].
+     ///
+     /// [`SearchError`]: crate::error::SearchError
+-    /// [`StartOutOfRange`]: crate::error::SearchError::StartOutOfRange
+     #[error(transparent)]
+     Search(#[from] SearchError),
+ }
+@@ -92,7 +88,13 @@ pub enum StudentsTError {
+ pub(crate) fn cumt(t: f64, df: f64) -> (f64, f64) {
+     let xx = df / (df + pow2(t));
+     let yy = pow2(t) / (df + pow2(t));
+-    let (a, oma) = cumbet(xx, yy, 0.5 * df, 0.5);
++    let (a, oma) = if xx < f64::MIN_POSITIVE {
++        // Rust only: t^2 overflows, or df is tiny, and xx is 0 or has lost its
++        // digits; the tail is a power of it, which can be far from 0.
++        beta_tail_near_zero(0.5 * df, 0.5, df.ln() - 2.0 * t.abs().ln())
++    } else {
++        cumbet(xx, yy, 0.5 * df, 0.5)
++    };
+     if t <= 0.0 {
+         let cum = 0.5 * a;
+         let ccum = oma + cum;
+@@ -221,37 +223,30 @@ impl StudentsT {
+         Ok(d.x())
+     }
+ 
+-    /// CDFLIB's `cdft` with `which = 2`: returns *t* given (*p*, *q*),
+-    /// already checked.
+-    fn search_t(&self, p: f64, q: f64) -> Result<f64, StudentsTError> {
+-        let df = self.df;
+-        // Calculate T.
+-        // cdflib.f90:6406-6444
+-        let mut d = dstinv(-INF, INF, 0.5, 0.5, 5.0, ATOL, TOL).dinvr(dt1(p, q, df))?;
+-        while d.status() == 1 {
+-            let t = d.x();
+-            let (cum, ccum) = cumt(t, df);
+-            let fx = if p <= q { cum - p } else { ccum - q };
+-            d.dinvr(fx);
++    /// The *t* for (*p*, *q*), already checked. CDFLIB's `cdft` with `which = 2`
++    /// searches for it (cdflib.f90:6406-6444), within 10⁻¹⁰ or 10⁻⁸ *t*; here
++    /// *t*²/(*df* + *t*²) is a quantile of the Β distribution.
++    fn quantile(&self, p: f64, q: f64) -> f64 {
++        let tail = p.min(q);
++        if tail == 0.5 {
++            return 0.0;
+         }
+-        if d.status() == -1 {
+-            return Err(if d.qleft() {
+-                SearchError::AnswerBelowLowerBound { bound: -INF }
+-            } else {
+-                SearchError::AnswerAboveUpperBound { bound: INF }
+-            }
+-            .into());
++        let point = beta_quantile(0.5, 0.5 * self.df, 1.0 - 2.0 * tail, 2.0 * tail);
++        let t = point.odds(self.df, 0.5);
++        if p < q {
++            -t
++        } else {
++            t
+         }
+-        Ok(d.x())
+     }
+ 
+-    /// Returns the quantile *t* such that [ccdf]\(*t*\) = *q*, searched for
+-    /// in [−10³⁰ . . 10³⁰] starting from [`dt1`].
++    /// Returns the quantile *t* such that [ccdf]\(*t*\) = *q*.
+     ///
+     /// CDFLIB's `cdft` with `which = 2`, with *p* = 1 − *q*.
++    /// The quantile does not come from CDFLIB's search, which stops within 10⁻¹⁰ or a
++    /// relative 10⁻⁸ of it: its relative error is at most about 2·10⁻¹³.
+     ///
+     /// [ccdf]: crate::traits::ContinuousCdf::ccdf
+-    /// [`dt1`]: crate::special::dt1
+     #[inline]
+     pub fn inverse_ccdf(&self, q: f64) -> Result<f64, StudentsTError> {
+         check_q(q)?;
+@@ -262,8 +257,7 @@ impl StudentsT {
+         if q == 1.0 {
+             return Ok(f64::NEG_INFINITY);
+         }
+-        let p = 1.0 - q;
+-        self.search_t(p, q)
++        Ok(self.quantile(1.0 - q, q))
+     }
+ }
+ 
+@@ -297,6 +291,8 @@ impl ContinuousCdf for StudentsT {
+     }
+ 
+     /// CDFLIB's `cdft` with `which = 2`, with *q* = 1 − *p*.
++    /// The quantile does not come from CDFLIB's search, which stops within 10⁻¹⁰ or a
++    /// relative 10⁻⁸ of it: its relative error is at most about 2·10⁻¹³.
+     #[inline]
+     fn inverse_cdf(&self, p: f64) -> Result<f64, StudentsTError> {
+         check_p(p)?;
+@@ -307,8 +303,7 @@ impl ContinuousCdf for StudentsT {
+         if p == 1.0 {
+             return Ok(f64::INFINITY);
+         }
+-        let q = 1.0 - p;
+-        self.search_t(p, q)
++        Ok(self.quantile(p, 1.0 - p))
+     }
+ }
+ 
+diff --git a/src/error.rs b/src/error.rs
+index 9d10366..19c0cd2 100644
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -11,7 +11,7 @@
+ use thiserror::Error;
+ 
+ /// Errors of the root finder used by the parameter searches and by the
+-/// inverses that are not in closed form.
++/// inverses of the Poisson, negative binomial and noncentral distributions.
+ ///
+ /// The out-of-bounds variants are CDFLIB's `status = 1` and `status = 2`
+ /// (as in `cdfbet`, cdflib.f90:2545-2546); `bound` is the violated end of
+@@ -20,9 +20,8 @@ use thiserror::Error;
+ /// As in CDFLIB, a search stops once it has located the answer within the
+ /// larger of an absolute tolerance of 10⁻¹⁰ (10⁻⁵⁰ for the noncentral χ²)
+ /// and a relative tolerance of 10⁻⁸, so answers below about 10⁻¹⁰ are not
+-/// resolved: [`ChiSquared`]`::new(1.0).inverse_cdf(1e-6)` returns 0
+-/// instead of 1.6·10⁻¹². The inverses of the normal and Γ distributions
+-/// do not use these searches.
++/// resolved. The inverses of the normal, Γ, χ², Β, *F*, Student's *t* and
++/// binomial distributions do not use these searches and have about 13 digits.
+ ///
+ /// Also as in CDFLIB, a search ends without an error at a meaningless
+ /// point where the function it searches is NaN (cdflib.f90:8469-8474), as
+@@ -32,14 +31,11 @@ use thiserror::Error;
+ /// [`ChiSquaredNoncentral`]`::search_ncp(1e-10, 0.1, 0.5)` returns about
+ /// 22 instead of about 46.3.
+ ///
+-/// Finally, a search whose target probability (the smaller of *p* and *q*)
+-/// is below about 10⁻¹⁵⁸ can end without an error away from the answer, or
+-/// fail naming the wrong bound, because `dzror` compares signs through a
+-/// product that underflows (cdflib.f90:9100):
+-/// [`ChiSquared`]`::new(10.0).inverse_ccdf(1e-200)` returns about 1176.25,
+-/// where the upper tail is about 2·10⁻²⁴⁶.
++/// Not as in CDFLIB, a search finds the answer for a target probability (the
++/// smaller of *p* and *q*) below about 10⁻¹⁵⁸ too: CDFLIB's `dzror` compares signs
++/// through a product that underflows there (cdflib.f90:9100), and ends away from
++/// the answer.
+ ///
+-/// [`ChiSquared`]: crate::ChiSquared
+ /// [`ChiSquaredNoncentral`]: crate::ChiSquaredNoncentral
+ #[derive(Debug, Clone, Copy, PartialEq, Error)]
+ pub enum SearchError {
+diff --git a/src/lib.rs b/src/lib.rs
+index 6eae0dd..44d1e96 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,6 +7,7 @@ mod dist;
+ pub mod error;
+ pub(crate) mod search;
+ pub mod special;
++mod tails;
+ pub mod traits;
+ 
+ pub use dist::{
+diff --git a/src/search/dzror.rs b/src/search/dzror.rs
+index b6379f5..28f7e81 100644
+--- a/src/search/dzror.rs
++++ b/src/search/dzror.rs
+@@ -225,7 +225,17 @@ impl ZrorState {
+                 // Label 200.
+                 self.fb = fx;
+ 
+-                if 0.0 <= self.fc * self.fb {
++                // The F90 tests 0 <= fc * fb. The product of two small values, as
++                // for a target probability below about 1e-158, underflows to
++                // 0, and the bracket is then lost: their signs decide.
++                let product = self.fc * self.fb;
++                let underflow = product == 0.0 && self.fc != 0.0 && self.fb != 0.0;
++                let same_sign = if underflow {
++                    (self.fc < 0.0) == (self.fb < 0.0)
++                } else {
++                    0.0 <= product
++                };
++                if same_sign {
+                     self.label_70()
+                 } else {
+                     if self.w == self.mb {
+diff --git a/src/search/mod.rs b/src/search/mod.rs
+index 9188461..393ff64 100644
+--- a/src/search/mod.rs
++++ b/src/search/mod.rs
+@@ -451,9 +451,17 @@ mod tests {
+             // Whether the case has ended with conv, fail or cap, so that a
+             // truncated trace file fails.
+             let mut ended = false;
++            // The values are tiny: the F90 loses its bracket, as their
++            // product underflows, and the Rust does not.
++            let mut lost = false;
+             while let Some(line) = lines.next_if(|l| !l.starts_with('d')) {
+                 assert!(!ended, "{head}: {line} after the end of the case");
+                 let t: Vec<&str> = line.split_whitespace().collect();
++                lost |= t[0] == "need" && 0.0 < hex(t[2]).abs() && hex(t[2]).abs() < 1e-158;
++                if lost {
++                    ended = t[0] != "need";
++                    continue;
++                }
+                 match t[0] {
+                     "need" => {
+                         assert_eq!(status, 1, "{head}: {line}");
+diff --git a/src/tails/beta.rs b/src/tails/beta.rs
+new file mode 100644
+index 0000000..a1a2ba7
+--- /dev/null
++++ b/src/tails/beta.rs
+@@ -0,0 +1,284 @@
++//! Tails and quantiles of the Β distribution.
++
++use super::gamma::{gamma_quantile_and_ln, gamma_tail, normal_deviate, NORMAL};
++use super::terms::{
++    beta_terms, excess, exp_deficit, exp_times, laplace, log_deficit, two_sum, Pair, LARGE, SMALL,
++};
++use crate::special::{beta_inc, psi};
++
++/// *a* − (*a* + *b*) *x*, from the smaller one of *x* and *y*: how far *x* lies
++/// below the mean.
++fn below_mean(a: f64, b: f64, x: f64, y: f64) -> f64 {
++    let (c, rest) = two_sum(a, b);
++    if x <= y {
++        -(x.mul_add(c, -a) + x * rest)
++    } else {
++        y.mul_add(c, -b) + y * rest
++    }
++}
++
++/// *I*ₓ(*a*, *b*) over the terms *xᵃ* *yᵇ* / Β(*a*, *b*), for *x* up to the mean,
++/// given *below* = *a* − (*a* + *b*) *x*.
++///
++/// With *t* = *x* e⁻*ᵘ* in the integral of *tᵃ*⁻¹ (1 − *t*)*ᵇ*⁻¹ it is 1 / *y* times the
++/// integral over *u* > 0 of exp(−*a* *u*) (1 + *r*)*ᵇ*⁻¹, *r* = (*x* / *y*) (1 − e⁻*ᵘ*). For
++/// *b* ≥ 1 the exponent is written as −((*below* + *x*) / *y*) *u* − (*b* − 1) ((*x* / *y*)
++/// (e⁻*ᵘ* − 1 + *u*) + *r* − ln(1 + *r*)), where no term is positive, so that nothing
++/// cancels for large parameters.
++fn lower_ratio(a: f64, b: f64, x: f64, y: f64, below: f64) -> f64 {
++    let (odds, excess) = (x / y, b - 1.0);
++    let rise = |u: f64| -odds * (-u).exp_m1();
++    let integral = if excess >= 0.0 {
++        let slope = (below + x) / y;
++        let width = 2.0 / (slope + slope.hypot((2.0 * excess * odds / y).sqrt()));
++        laplace(width, |u| {
++            slope * u + excess * (odds * exp_deficit(-u) + log_deficit(rise(u)))
++        })
++    } else {
++        laplace(1.0 / a, |u| a * u - excess * rise(u).ln_1p())
++    };
++    integral / y
++}
++
++/// Whether CDFLIB's `beta_inc` keeps its digits: it loses them for large parameters
++/// and tiny results, but for those of a tiny parameter. So does the integral where its
++/// integrand has two scales, as it can for a parameter below 1.
++fn cdflib_has_digits(a: f64, b: f64, tail: f64) -> bool {
++    let least = a.min(b);
++    (a.max(b) < LARGE || least < 1.0) && tail > SMALL.min(1e-3 * least)
++}
++
++/// The lower tail as CDFLIB has it, where that keeps its digits.
++fn cdflib_tail(a: f64, b: f64, x: f64, y: f64) -> Option<f64> {
++    if !cdflib_has_digits(a, b, 1.0) {
++        return None;
++    }
++    Some(beta_inc(a, b, x, y).0).filter(|&tail| cdflib_has_digits(a, b, tail))
++}
++
++/// The lower tail at (*x*, *y*): ln of the terms, and the tail over them, whose
++/// inverse is the derivative of the logarithm of the tail by ln(*x* / *y*).
++fn lower_tail(a: f64, b: f64, x: f64, y: f64) -> (Pair, f64) {
++    let terms = beta_terms(a, b, x, y);
++    let all = || exp_times((-terms.0, -terms.1), 1.0);
++    if let Some(value) = cdflib_tail(a, b, x, y) {
++        return (terms, all() * value);
++    }
++    let below = below_mean(a, b, x, y);
++    let ratio = if below >= 0.0 {
++        lower_ratio(a, b, x, y, below)
++    } else {
++        all() - lower_ratio(b, a, y, x, -below)
++    };
++    (terms, ratio)
++}
++
++/// *I*ₓ(*a*, *b*) and its complement for *a*, *b* > 0 and *y* = 1 − *x*, given as
++/// CDFLIB has them: the same, but where it loses digits.
++pub(crate) fn beta_tails(a: f64, b: f64, x: f64, y: f64, known: Pair) -> Pair {
++    let (cum, ccum) = known;
++    // Above 1e300 the sums below overflow, and CDFLIB's 0 and 1 are right.
++    let inside = x > 0.0 && y > 0.0 && a.max(b) < 1e300;
++    if !inside || cdflib_has_digits(a, b, cum.min(ccum)) {
++        return known;
++    }
++    let small = |(terms, ratio)| exp_times(terms, ratio).min(1.0);
++    if cum <= ccum {
++        let tail = small(lower_tail(a, b, x, y));
++        (tail, 1.0 - tail)
++    } else {
++        let tail = small(lower_tail(b, a, y, x));
++        (1.0 - tail, tail)
++    }
++}
++
++/// ln(*I*ₓ(*a*, *b*) / *target*), also where the two are next to the smallest double.
++pub(crate) fn beta_excess(a: f64, b: f64, x: f64, y: f64, target: f64) -> f64 {
++    if x <= 0.0 || y <= 0.0 {
++        return if x <= 0.0 {
++            f64::NEG_INFINITY
++        } else {
++            -target.ln()
++        };
++    }
++    let (terms, ratio) = lower_tail(a, b, x, y);
++    excess(terms, ratio, target)
++}
++
++/// The density at *x*, as ln of the terms and the factor 1 / (*x* *y*);
++/// `None` at the ends and next to 0. There the logarithms in the densities
++/// do not cancel.
++pub(crate) fn beta_density(a: f64, b: f64, x: f64, y: f64) -> Option<(Pair, f64)> {
++    let (least, most) = (a.min(b), a.max(b));
++    let inside = least.min(x).min(most * x) >= 1e-290 && most < 1e290 && y > 0.0;
++    inside.then(|| (beta_terms(a, b, x, y), 1.0 / x / y))
++}
++
++/// ln(*a* Β(*a*, *b*)).
++fn ln_a_beta(a: f64, b: f64) -> f64 {
++    if a < 1e-8 {
++        // ln(1 + a / b) + ln(Gamma(1 + a) Gamma(1 + b) / Gamma(1 + a + b)), to the first
++        // order in a; psi(1) is Euler's constant with a minus sign.
++        return (a / b).ln_1p() + a * (psi(1.0) - psi(1.0 + b));
++    }
++    // From the terms at the mean, which are of its size.
++    let c = a + b;
++    let (x, y) = (a / c, b / c);
++    let ln_y = if x <= y { (-x).ln_1p() } else { y.ln() };
++    a.ln() + a * x.ln() + b * ln_y - beta_terms(a, b, x, y).0
++}
++
++/// *I*ₓ(*a*, *b*) = *xᵃ* / (*a* Β(*a*, *b*)) for an *x* so small that *b* *x* is
++/// negligible, given ln *x*, and its complement.
++pub(crate) fn beta_tail_near_zero(a: f64, b: f64, ln_x: f64) -> Pair {
++    if b > HUGE {
++        // b x can be of any size, and b times the variable is a Γ variable.
++        let z = (b.ln() + ln_x).exp();
++        return (gamma_tail(a, z, false), gamma_tail(a, z, true));
++    }
++    let ln = a * ln_x - ln_a_beta(a, b);
++    (ln.exp(), -ln.exp_m1())
++}
++
++/// A quantile *x* with *y* = 1 − *x* and ln(*x* / *y*), which has digits where *x*
++/// or *y* underflows.
++#[derive(Debug, Clone, Copy)]
++pub(crate) struct Quantile {
++    pub(crate) x: f64,
++    pub(crate) y: f64,
++    log_odds: f64,
++}
++
++impl Quantile {
++    /// The point whose odds are a Γ quantile of this shape over *large*, which makes
++    /// them so small that *y* is 1.
++    fn of_gamma(shape: f64, large: f64, p: f64, q: f64) -> Self {
++        let (z, ln_z) = gamma_quantile_and_ln(shape, p, q);
++        Quantile {
++            x: z / large,
++            y: 1.0,
++            log_odds: ln_z - large.ln(),
++        }
++    }
++
++    /// The point with this ln(*x* / *y*), or the last one where both are numbers.
++    fn at(log_odds: f64) -> Self {
++        let log_odds = log_odds.clamp(-700.0, 700.0);
++        Quantile {
++            x: 1.0 / (1.0 + (-log_odds).exp()),
++            y: 1.0 / (1.0 + log_odds.exp()),
++            log_odds,
++        }
++    }
++
++    /// The same point seen from the other end.
++    fn mirrored(self) -> Self {
++        Quantile {
++            x: self.y,
++            y: self.x,
++            log_odds: -self.log_odds,
++        }
++    }
++
++    /// The point whose ln(*x* / *y*) is larger by *step*. *x* and *y* keep their
++    /// relative accuracy, however small they are.
++    fn moved(self, step: f64) -> Self {
++        if step.abs() > 600.0 {
++            // From one end to the other: the factor below can be 0.
++            return Self::at(self.log_odds + step);
++        }
++        let x = self.x * step.min(0.0).exp();
++        let y = self.y * (-step.max(0.0)).exp();
++        Quantile {
++            x: x / (x + y),
++            y: y / (x + y),
++            log_odds: self.log_odds + step,
++        }
++    }
++
++    /// (*factor* *x* / *y*)*ᵖᵒʷᵉʳ*, also where *x* / *y* leaves the range of a double.
++    pub(crate) fn odds(self, factor: f64, power: f64) -> f64 {
++        if self.x.min(self.y) >= 1e-290 {
++            (factor * (self.x / self.y)).powf(power)
++        } else if self.log_odds.is_infinite() {
++            self.log_odds.exp()
++        } else {
++            (power * (self.log_odds + factor.ln())).exp()
++        }
++    }
++}
++
++/// A parameter next to which every one below [`NORMAL`] is negligible.
++const HUGE: f64 = 1e40;
++
++/// The point with *I*ₓ(*a*, *b*) = *p*, for 0 < *p* < 1 and *q* = 1 − *p*, of which
++/// the smaller one is taken as exact.
++pub(crate) fn beta_quantile(a: f64, b: f64, p: f64, q: f64) -> Quantile {
++    if a.min(b) >= NORMAL {
++        // ln(x / y) is normal then, like ln Z for a large Γ shape.
++        let mean = Quantile {
++            x: 1.0 / (1.0 + b / a),
++            y: 1.0 / (1.0 + a / b),
++            log_odds: a.ln() - b.ln(),
++        };
++        return mean.moved(normal_deviate(p, q) * (1.0 / a + 1.0 / b).sqrt());
++    }
++    if a.max(b) > HUGE {
++        // The odds of the side with the smaller parameter are a Γ variable of that
++        // shape, divided by the larger one.
++        return if a < b {
++            Quantile::of_gamma(a, b, p, q)
++        } else {
++            Quantile::of_gamma(b, a, q, p).mirrored()
++        };
++    }
++    // Both p and q in logarithms, from the smaller one.
++    let (ln_p, ln_q) = if p <= q {
++        (p.ln(), (-p).ln_1p())
++    } else {
++        ((-q).ln_1p(), q.ln())
++    };
++    if let Some(point) = near_zero(a, b, ln_p) {
++        return point;
++    }
++    if let Some(point) = near_zero(b, a, ln_q) {
++        return point.mirrored();
++    }
++    if p <= q {
++        lower_quantile(a, b, p)
++    } else {
++        lower_quantile(b, a, q).mirrored()
++    }
++}
++
++/// [`beta_quantile`] where it is so small that only the first power of its series
++/// counts: for *b* up to [`HUGE`], *b* *x* is negligible.
++fn near_zero(a: f64, b: f64, ln_p: f64) -> Option<Quantile> {
++    // The quantile of x^a / (a B(a, b)).
++    let ln_x = (ln_p + ln_a_beta(a, b)) / a;
++    (ln_x < -700.0).then(|| Quantile {
++        x: ln_x.exp(),
++        y: 1.0,
++        log_odds: ln_x,
++    })
++}
++
++/// [`beta_quantile`] for *p* ≤ 1/2: Newton's method for ln *I*ₓ(*a*, *b*) as a
++/// function of *s* = ln(*x* / *y*). It is concave, because the density of *s* is
++/// log-concave, so that after one step the iterates approach the root from
++/// below, from every start, and no bracket is needed.
++fn lower_quantile(a: f64, b: f64, p: f64) -> Quantile {
++    // From the mean.
++    let mut point = Quantile::at((a / b).ln());
++    for _ in 0..200 {
++        let (terms, ratio) = lower_tail(a, b, point.x, point.y);
++        let step = -excess(terms, ratio, p) * ratio;
++        point = point.moved(step);
++        // The next step would be of the order of the square of this one, in
++        // units of the width of the distribution; and no step can be finer than a double.
++        if step.abs() <= (1e-9 * ratio.min(1.0)).max(1e-15) {
++            break;
++        }
++    }
++    point
++}
+diff --git a/src/tails/count.rs b/src/tails/count.rs
+new file mode 100644
+index 0000000..d5766d7
+--- /dev/null
++++ b/src/tails/count.rs
+@@ -0,0 +1,49 @@
++//! The quantiles of a count on the continuous extension of its distribution.
++
++/// The *s* in [0 . . *n*] with *excess*(*s*) = 0, for an *excess* that does not fall with
++/// *s* and is not negative at the whole number *n*; `None` if it is positive at 0.
++///
++/// Bisection finds the whole number *k* with *excess*(*k* − 1) < 0 ≤ *excess*(*k*), so that
++/// *s* rounded up is right to the last count, and the method of false position
++/// in its Illinois form (M. Dowell and P. Jarratt, BIT 11 (1971), 168-174) finds *s* between
++/// them.
++pub(crate) fn count_quantile(n: f64, excess: impl Fn(f64) -> f64) -> Option<f64> {
++    let at_zero = excess(0.0);
++    if at_zero >= 0.0 {
++        return (at_zero == 0.0).then_some(0.0);
++    }
++    let (mut low, mut high) = (0.0, n);
++    while high - low > 1.0 {
++        let middle = (0.5 * (low + high)).floor();
++        if excess(middle) < 0.0 {
++            low = middle;
++        } else {
++            high = middle;
++        }
++    }
++    let (below, k) = (low, high);
++    let (mut f_low, mut f_high) = (excess(low), excess(high));
++    let mut last = 0.0;
++    for _ in 0..100 {
++        let share = f_low / (f_low - f_high);
++        // An end where the tail is 0 has no finite excess.
++        let share = if share > 0.0 { share } else { 0.5 };
++        let s = low + share * (high - low);
++        let f = excess(s);
++        if f.abs() <= 1e-15 || s <= low || high <= s {
++            high = s;
++            break;
++        }
++        // The value at an end that stays twice is halved.
++        if f < 0.0 {
++            f_high *= if last < 0.0 { 0.5 } else { 1.0 };
++            (low, f_low) = (s, f);
++        } else {
++            f_low *= if last > 0.0 { 0.5 } else { 1.0 };
++            (high, f_high) = (s, f);
++        }
++        last = f;
++    }
++    // Not at the count below, which would be rounded up to itself.
++    Some(high.clamp(below + f64::EPSILON * k, k))
++}
+diff --git a/src/tails/gamma.rs b/src/tails/gamma.rs
+new file mode 100644
+index 0000000..3d92e09
+--- /dev/null
++++ b/src/tails/gamma.rs
+@@ -0,0 +1,165 @@
++//! Tails and quantiles of the Γ distribution with rate 1.
++
++use super::terms::{excess, exp_deficit, exp_times, gamma_terms, laplace, Pair, LARGE, SMALL};
++use crate::special::internal::gamma_ln1;
++use crate::special::try_gamma_inc;
++
++/// *P*(*a*, *z*) over the terms *zᵃ* e⁻*ᶻ* / Γ(*a*) for *z* ≤ *a*.
++///
++/// With *t* = *z* e⁻*ᵘ* in the integral of *tᵃ*⁻¹ e⁻*ᵗ* from 0 to *z*, it is the
++/// integral over *u* > 0 of exp(−(*a* − *z*) *u* − *z* (e⁻*ᵘ* − 1 + *u*)),
++/// where no term of the exponent is positive.
++fn lower_ratio(a: f64, z: f64) -> f64 {
++    let slope = a - z;
++    let width = 2.0 / (slope + slope.hypot((2.0 * z).sqrt()));
++    laplace(width, |u| slope * u + z * exp_deficit(-u))
++}
++
++/// *Q*(*a*, *z*) over the terms, for *z* ≥ *a*: the same with *t* = *z* e*ᵘ*,
++/// exp(−(*z* − *a*) *u* − *z* (e*ᵘ* − 1 − *u*)).
++fn upper_ratio(a: f64, z: f64) -> f64 {
++    let slope = z - a;
++    let width = 2.0 / (slope + slope.hypot((2.0 * z).sqrt()));
++    laplace(width, |u| slope * u + z * exp_deficit(u))
++}
++
++/// The tail as CDFLIB has it, where that keeps its digits: it loses them for
++/// large shapes and tiny results, but for those of a tiny shape.
++fn cdflib_tail(a: f64, z: f64, upper: bool) -> Option<f64> {
++    if a >= LARGE {
++        return None;
++    }
++    if a * z == 0.0 {
++        // CDFLIB gives 0 and 1 there. P(a, z) = z^a / Gamma(a + 1) for a small z.
++        let ln_p = a * z.ln() - gamma_ln1(a);
++        return Some(if upper { -ln_p.exp_m1() } else { ln_p.exp() });
++    }
++    let (p, q) = try_gamma_inc(a, z).ok()?;
++    Some(if upper { q } else { p }).filter(|&value| value > SMALL.min(1e-3 * a))
++}
++
++/// The lower or the upper tail at *z* > 0: ln of the terms, and the tail over
++/// them, whose inverse is, but for the sign, the derivative of the logarithm of
++/// the tail by ln *z*.
++fn tail(a: f64, z: f64, upper: bool) -> (Pair, f64) {
++    let terms = gamma_terms(a, (z, 0.0));
++    let all = || exp_times((-terms.0, -terms.1), 1.0);
++    if let Some(value) = cdflib_tail(a, z, upper) {
++        return (terms, all() * value);
++    }
++    let ratio = match (upper, z <= a) {
++        // A lower tail of at most 1/2 is solved from below, where z < a.
++        (false, _) => lower_ratio(a, z),
++        (true, false) => upper_ratio(a, z),
++        // The other tail is not much larger next to a quantile.
++        (true, true) => all() - lower_ratio(a, z),
++    };
++    (terms, ratio)
++}
++
++/// The lower (*P*) or the upper (*Q*) regularized incomplete Γ function of *z*.
++pub(crate) fn gamma_tail(a: f64, z: f64, upper: bool) -> f64 {
++    if z <= 0.0 || z == f64::INFINITY {
++        return if (z <= 0.0) == upper { 1.0 } else { 0.0 };
++    }
++    if a > 1e300 {
++        // a + z can overflow. The distribution is narrower than the spacing of doubles, so
++        // that the tail is the same for a smaller shape.
++        return gamma_tail(a * f64::EPSILON, z * f64::EPSILON, upper);
++    }
++    cdflib_tail(a, z, upper).unwrap_or_else(|| {
++        // The smaller tail, or nearly.
++        let terms = gamma_terms(a, (z, 0.0));
++        let (tail, of_upper) = if z <= a {
++            (exp_times(terms, lower_ratio(a, z)), false)
++        } else {
++            (exp_times(terms, upper_ratio(a, z)), true)
++        };
++        if upper == of_upper {
++            tail
++        } else {
++            1.0 - tail
++        }
++    })
++}
++
++/// The density of *X* = *z* / *β* at *x*, as ln of the terms at *z* and the factor
++/// 1 / *x*; `None` at the ends, and where one of the numbers is next to the end
++/// of the range of a double. There the logarithms in the densities do not
++/// cancel.
++pub(crate) fn gamma_density(a: f64, z: Pair, x: f64) -> Option<(Pair, f64)> {
++    let inside = |v: f64| (1e-290..1e300).contains(&v);
++    (inside(a) && inside(z.0) && inside(x)).then(|| (gamma_terms(a, z), 1.0 / x))
++}
++
++/// From this parameter on a quantile is that of the normal distribution with the same
++/// mean and variance. What that leaves out (M. Abramowitz and I. A. Stegun, Handbook of
++/// Mathematical Functions, 26.2.49) is below *w*² / *a* < 2e-17 of it for a
++/// deviate *w* < 39, while the distribution gets too narrow for doubles.
++pub(crate) const NORMAL: f64 = 1e20;
++
++/// The quantile of the standard normal distribution, whose square is twice a Γ
++/// variable of shape 1/2.
++pub(crate) fn normal_deviate(p: f64, q: f64) -> f64 {
++    let both = 2.0 * p.min(q);
++    if both >= 1.0 {
++        return 0.0;
++    }
++    let size = (2.0 * gamma_quantile(0.5, 1.0 - both, both)).sqrt();
++    size.copysign(p - q)
++}
++
++/// The *z* with *P*(*a*, *z*) = *p* and *Q*(*a*, *z*) = *q*, for 0 < *p* < 1
++/// and *q* = 1 − *p*, of which the smaller one is taken as exact; 0 where it
++/// is below the smallest double.
++///
++/// Newton's method for the logarithm of the smaller tail as a function of
++/// ln *z*. It is concave, because the density of ln *Z* is log-concave, and
++/// the starts are bounds of the root, so that the iterates approach it from
++/// one side and no bracket is needed.
++pub(crate) fn gamma_quantile(a: f64, p: f64, q: f64) -> f64 {
++    gamma_quantile_and_ln(a, p, q).0
++}
++
++/// [`gamma_quantile`] and its logarithm, which has digits where the quantile
++/// underflows.
++pub(crate) fn gamma_quantile_and_ln(a: f64, p: f64, q: f64) -> (f64, f64) {
++    if a >= NORMAL {
++        let z = a + normal_deviate(p, q) * a.sqrt();
++        return (z, z.ln());
++    }
++    let upper = q < p;
++    let target = p.min(q);
++    let ln_target = target.ln();
++    // P(Z > a + sqrt(2 a l) + l) and P(Z < a - sqrt(2 a l)) are at most e^-l
++    // (B. Laurent and P. Massart, Ann. Statist. 28 (2000), 1302-1338).
++    let deviation = (-2.0 * a * ln_target).sqrt();
++    // P(a, z) <= z^a / Gamma(a + 1), nearly equal for a small z.
++    let ln_p = if upper { (-q).ln_1p() } else { ln_target };
++    let power = if a < 1.0 {
++        (ln_p + gamma_ln1(a)) / a
++    } else {
++        let (terms, _) = gamma_terms(a, (a, 0.0));
++        a.ln() - 1.0 + (ln_p + a.ln() - terms) / a
++    };
++    if power < -700.0 {
++        return (power.exp(), power);
++    }
++    let ln_z = if upper {
++        (a + deviation - ln_target).ln()
++    } else {
++        power.max((a - deviation).max(0.0).ln())
++    };
++    let mut z = ln_z.exp();
++    for _ in 0..100 {
++        let (terms, ratio) = tail(a, z, upper);
++        let step = excess(terms, ratio, target) * if upper { ratio } else { -ratio };
++        z *= step.exp();
++        // The next step would be of the order of the square of this one, in
++        // units of the width of the distribution; and no step can be finer than a double.
++        if step.abs() <= (1e-9 * ratio.min(1.0)).max(1e-15) {
++            break;
++        }
++    }
++    (z, z.ln())
++}
+diff --git a/src/tails/mod.rs b/src/tails/mod.rs
+new file mode 100644
+index 0000000..10b92b0
+--- /dev/null
++++ b/src/tails/mod.rs
+@@ -0,0 +1,342 @@
++//! Tails and quantiles that keep their digits where CDFLIB's lose them.
++//!
++//! CDFLIB inverts the distributions by a root search that stops within
++//! 10⁻¹⁰ or a relative 10⁻⁸ of the answer, and its incomplete Γ and Β
++//! functions lose digits for large parameters and next to the smallest double.
++//! The functions here have no counterpart in `cdflib.f90`.
++
++mod beta;
++mod count;
++mod gamma;
++mod terms;
++
++pub(crate) use beta::{beta_density, beta_excess, beta_quantile, beta_tail_near_zero, beta_tails};
++pub(crate) use count::count_quantile;
++pub(crate) use gamma::{gamma_density, gamma_quantile, gamma_tail, normal_deviate};
++pub(crate) use terms::{exp_times, product};
++
++#[cfg(test)]
++mod tests {
++    use super::count::count_quantile;
++    use super::normal_deviate;
++    use super::terms::{beta_terms, deviance, excess, exp_times, gamma_terms, product};
++    use crate::traits::{Continuous, ContinuousCdf, Discrete, DiscreteCdf};
++    use crate::{Beta, Binomial, ChiSquared, FisherSnedecor, Gamma, Normal, StudentsT};
++
++    /// Asserts a relative error of at most 2e-13; for a subnormal number, of one unit.
++    #[track_caller]
++    fn assert_digits(got: f64, expected: f64) {
++        let allowed = (2e-13 * expected.abs()).max(5e-324);
++        assert!(
++            (got - expected).abs() <= allowed,
++            "{got:e}, not {expected:e}"
++        );
++    }
++
++    // The expected values are from mpmath with 60 digits.
++
++    #[test]
++    fn gamma_tails_at_large_shapes_and_deep_tails() {
++        for (a, x, cdf, ccdf) in [
++            (5e3, 4.8e3, 0.0021027954807304734, 0.9978972045192696),
++            (5e3, 5.3e3, 0.9999844548842145, 1.5545115785517565e-5),
++            (5e3, 5e3, 0.5018806340338173, 0.4981193659661826),
++            (2e5, 2.02e5, 0.9999958647609134, 4.135239086622869e-6),
++            (3.0, 600.0, 1.0, 4.786642678691315e-256),
++            (40.0, 1e-4, 1.225497872531386e-208, 1.0),
++        ] {
++            let d = Gamma::new(a, 1.0);
++            assert_digits(d.cdf(x), cdf);
++            assert_digits(d.ccdf(x), ccdf);
++            assert_digits(ChiSquared::new(2.0 * a).ccdf(2.0 * x), ccdf);
++        }
++        let d = Gamma::new(5e3, 1.0);
++        assert_eq!((d.cdf(0.0), d.ccdf(0.0)), (0.0, 1.0));
++        assert_eq!((d.cdf(1e300), d.ccdf(1e300)), (1.0, 0.0));
++        // gamma_inc fails next to this mean.
++        assert!((Gamma::new(1e29, 1.0).cdf(1e29) - 0.5).abs() < 1e-12);
++    }
++
++    #[test]
++    fn gamma_quantiles() {
++        for (a, q, x) in [
++            (5e3, 0.3, 5036.8376658534025),
++            (5e3, 1e-250, 7784.601694352486),
++            (5e3, 1.0 - 2f64.powi(-20), 4670.403923161427),
++            (0.5, 1e-250, 571.8985551151578),
++            (0.5, 1e-20, 43.58086671345491),
++            (0.01, 0.5, 4.465535018910355e-31),
++            (2.0, 5e-324, 751.0628918746461),
++            (0.01, 1.0 - 1e-10, 0.0),
++            (1e300, 0.3, 1e300),
++        ] {
++            assert_digits(Gamma::new(a, 1.0).inverse_ccdf(q).unwrap(), x);
++            let df = 2.0 * a;
++            assert_digits(ChiSquared::new(df).inverse_ccdf(q).unwrap(), 2.0 * x);
++        }
++    }
++
++    #[test]
++    fn beta_tails_at_large_parameters_and_deep_tails() {
++        for (a, b, x, cdf, ccdf) in [
++            (2e3, 3e3, 0.38, 0.0018533264846074399, 0.9981466735153925),
++            (2e3, 3e3, 0.43, 0.9999914680846649, 8.53191533514226e-6),
++            (2e3, 1.5, 0.999, 0.26119414081046, 0.73880585918954),
++            (3.0, 4.0, 1e-90, 2e-269, 1.0),
++            (0.5, 2e3, 1e-4, 0.47289525070820837, 0.5271047492917916),
++            (1.5, 2e3, 1e-3, 0.7388058591895397, 0.2611941408104604),
++        ] {
++            let d = Beta::new(a, b);
++            assert_digits(d.cdf(x), cdf);
++            assert_digits(d.ccdf(x), ccdf);
++        }
++    }
++
++    #[test]
++    fn beta_quantiles() {
++        for (a, b, q, x) in [
++            (2e3, 3e3, 0.3, 0.40362359552494054),
++            (2e3, 3e3, 1e-250, 0.635870359255218),
++            (1.0, 1e5, 0.1, 2.3025585837069598e-5),
++            (0.5, 0.5, 1e-9, 1.0),
++            (0.5, 0.5, 1.0 - 2f64.powi(-30), 2.1401293066467156e-18),
++            (0.01, 3.0, 0.9, 2.2452073024965983e-101),
++            (2e3, 1.5, 0.5, 0.9994087552990798),
++            (3e3, 0.5, 0.25, 0.999983076892276),
++            // Normal odds, and odds of a Γ variable.
++            (1e30, 1e30, 0.01, 0.5),
++            (1e306, 1e306, 0.01, 0.5),
++            (1.0, 1e306, 0.5, std::f64::consts::LN_2 / 1e306),
++        ] {
++            assert_digits(Beta::new(a, b).inverse_ccdf(q).unwrap(), x);
++        }
++    }
++
++    #[test]
++    fn quantiles_of_f_and_t_in_closed_form() {
++        // F with dfn = 2: ccdf(f) = (1 + 2 f / dfd)^(-dfd / 2).
++        for dfd in [0.3, 2.0, 7.0, 4e3] {
++            for q in [0.9, 0.5, 0.01, 1e-30] {
++                let f = 0.5 * dfd * (-2.0 * f64::ln(q) / dfd).exp_m1();
++                assert_digits(FisherSnedecor::new(2.0, dfd).inverse_ccdf(q).unwrap(), f);
++            }
++        }
++        // t with df = 2: t = (1 - 2 q) / sqrt(2 q (1 - q)).
++        for q in [0.3f64, 1e-3, 1e-100, 1e-300] {
++            let t = (1.0 - 2.0 * q) / (2.0 * q * (1.0 - q)).sqrt();
++            let d = StudentsT::new(2.0);
++            assert_digits(d.inverse_ccdf(q).unwrap(), t);
++            assert_digits(d.inverse_cdf(q).unwrap(), -t);
++        }
++        assert_eq!(StudentsT::new(7.0).inverse_cdf(0.5).unwrap(), 0.0);
++        // t^2 overflows: the tail of df = 1 is atan(1 / t) / pi.
++        let tail = std::f64::consts::FRAC_1_PI / 1e200;
++        assert_digits(StudentsT::new(1.0).ccdf(1e200), tail);
++        assert_digits(StudentsT::new(1.0).cdf(-1e200), tail);
++    }
++
++    #[test]
++    fn normal_quantiles_and_tails() {
++        let d = Normal::new(0.0, 1.0);
++        for (q, z) in [
++            (0.45, 0.12566134685507402),
++            (0.5 - 2f64.powi(-40), 2.2797651350911116e-12),
++            (1e-310, 37.663060331949524),
++        ] {
++            assert_digits(d.inverse_ccdf(q).unwrap(), z);
++            assert_digits(d.inverse_cdf(q).unwrap(), -z);
++        }
++        assert_eq!(d.inverse_cdf(0.5).unwrap(), 0.0);
++        assert_eq!(normal_deviate(0.5, 0.5), 0.0);
++        assert!((d.ccdf(38.0) / 2.88542835e-316 - 1.0).abs() < 1e-7);
++        assert!((d.cdf(-38.0) / 2.88542835e-316 - 1.0).abs() < 1e-7);
++    }
++
++    #[test]
++    fn binomial_quantiles_are_right_to_the_count() {
++        for (n, pr) in [(1, 0.5), (4, 0.3), (40, 0.01), (1000, 0.7), (100_000, 0.2)] {
++            let d = Binomial::new(n, pr);
++            for q in [0.999, 0.7, 0.3, 1e-3, 1e-30, 1e-300] {
++                let Ok(s) = d.inverse_ccdf(q) else {
++                    assert!(d.ccdf(0) < q);
++                    continue;
++                };
++                let s = s.ceil() as u64;
++                assert!(d.ccdf(s) <= q, "{n} {pr} {q}: {s}");
++                assert!(s == 0 || d.ccdf(s - 1) > q, "{n} {pr} {q}: {s}");
++            }
++        }
++        assert_eq!(Binomial::new(7, 0.0).inverse_ccdf(0.0).unwrap(), 0.0);
++        assert_eq!(Binomial::new(7, 1.0).inverse_ccdf(1.0).unwrap(), 0.0);
++        assert!(Binomial::new(7, 0.5).inverse_ccdf(1.0).is_err());
++    }
++
++    #[test]
++    fn densities_and_masses_at_large_parameters() {
++        // The mode of Γ: the density is exp(ln R(a)) / a, by Stirling's series.
++        let a = 1e12f64;
++        let peak = (a / std::f64::consts::TAU).sqrt() * (-1.0 / (12.0 * a)).exp() / a;
++        assert_digits(Gamma::new(a, 1.0).pdf(a), peak);
++        assert_digits(Gamma::new(a, 2.0).pdf(0.5 * a), 2.0 * peak);
++        assert_digits(Gamma::new(a, 1.0).ln_pdf(a), peak.ln());
++        assert_digits(ChiSquared::new(2.0 * a).pdf(2.0 * a), 0.5 * peak);
++        // C(2m, m) / 4^m = exp(-1 / (8 m) + 1 / (192 m^3)) / sqrt(pi m).
++        let m = 5e8f64;
++        let mass = (-1.0 / (8.0 * m)).exp() / (std::f64::consts::PI * m).sqrt();
++        let d = Binomial::new(1_000_000_000, 0.5);
++        assert_digits(d.pmf(500_000_000), mass);
++        assert_digits(d.ln_pmf(500_000_000), mass.ln());
++        // The density of Β(m, m) at 1/2 is 2 m times that mass.
++        assert_digits(Beta::new(m, m).pdf(0.5), 2.0 * m * mass);
++        assert_digits(Beta::new(m, m).ln_pdf(0.5), (2.0 * m * mass).ln());
++    }
++
++    #[test]
++    fn small_shapes() {
++        // The answers are powers of the probability, and can leave the range of a double.
++        let t = StudentsT::new(0.002).inverse_cdf(0.2).unwrap();
++        assert!((t / -2.0885554491409302e197 - 1.0).abs() < 1e-12, "{t:e}");
++        // Here x / (1 - x) leaves the range too, but its square root does not.
++        let t = StudentsT::new(0.001).inverse_cdf(0.3).unwrap();
++        assert!((t / -1.1166011909601347e220 - 1.0).abs() < 1e-11, "{t:e}");
++        assert_eq!(Gamma::new(1e-5, 1.0).inverse_cdf(0.99).unwrap(), 0.0);
++        assert_eq!(Gamma::new(2e-28, 1.0).inverse_ccdf(1e-9).unwrap(), 0.0);
++        assert_eq!(Beta::new(1e-3, 5.0).inverse_cdf(0.4).unwrap(), 0.0);
++        let d = FisherSnedecor::new(5.0, 1e-3);
++        assert_eq!(d.inverse_cdf(0.9).unwrap(), f64::INFINITY);
++        let d = FisherSnedecor::new(1e-310, 5.0);
++        assert_eq!(d.inverse_cdf(0.9).unwrap(), 0.0);
++        // From an end of the range to the other one.
++        let d = FisherSnedecor::new(0.007629534600803789, 1.0599163055382338e-05);
++        let f = d.inverse_cdf(0.004027086638661963).unwrap();
++        assert!((f / 1.1486915226272938e214 - 1.0).abs() < 1e-9, "{f:e}");
++        // Both tails of a tiny shape have digits.
++        assert_digits(Gamma::new(1e-35, 1.0).ccdf(1e-290), 6.671724613033717e-33);
++        let d = Beta::new(1.3911842917743524e-227, 0.10269238876815148);
++        assert_digits(d.ccdf(1.0288097388347423e-238), 7.756789481475528e-225);
++        // A shape whose inverse is infinite: z^a e^-z / Gamma(a) = a e^-z.
++        let (terms, _) = gamma_terms(1e-310, (1.0, 0.0));
++        assert_digits(terms, 1e-310_f64.ln() - 1.0);
++        // Densities next to the ends of the doubles.
++        assert_digits(Gamma::new(0.5, 1e30).pdf(1e-310), 5.641895835477571e169);
++        assert_digits(ChiSquared::new(1e290).pdf(1e290), 2.8209479177387815e-146);
++        assert_digits(Gamma::new(1e-310, 1.0).pdf(1e-100), 1e-310 / 1e-100);
++        assert_digits(ChiSquared::new(1e-318).pdf(1e-150), 0.5 * 1e-318 / 1e-150);
++        assert_eq!(Beta::new(1e293, 37.0).pdf(1e-100), 0.0);
++        let ln = ChiSquared::new(1e-318).ln_pdf(1e-300);
++        assert_digits(ln, f64::ln(0.5 * 1e-318) - f64::ln(1e-300));
++        assert_digits(Beta::new(1e-100, 1e-275).pdf(1e-239), 1e-275 / 1e-239);
++    }
++
++    #[test]
++    fn shapes_at_the_end_of_the_range() {
++        // Twice the sum of the shapes overflows, and x is above the mean.
++        let d = Beta::new(9.56896637362622e306, 1.2504964340182442e308);
++        assert_eq!(d.cdf(0.07108204719681903), 1.0);
++        assert_eq!(d.ccdf(0.07108204719681903), 0.0);
++        let d = Gamma::new(1.4267687408626836e308, 1.0);
++        assert_eq!(d.cdf(1.4267696757232924e308), 1.0);
++        assert_eq!(d.ccdf(1.4267696757232924e308), 0.0);
++        assert_eq!(d.cdf(1.426767e308), 0.0);
++    }
++
++    #[test]
++    fn f_tails_where_a_share_underflows() {
++        let d = FisherSnedecor::new(1e300, 1.0);
++        assert_digits(d.ccdf(1e9), 2.523132521599638e-5);
++        let d = FisherSnedecor::new(0.5, 1e-10);
++        assert_digits(d.cdf(f64::MAX), 3.678828204885366e-8);
++        assert_digits(
++            FisherSnedecor::new(1e-120, 3.0).ccdf(1e-200),
++            3.686560682039413e-118,
++        );
++    }
++
++    /// Asserts a relative error of at most 1e-12 for a sum of two doubles.
++    #[track_caller]
++    fn assert_sum(got: (f64, f64), expected: f64) {
++        let sum = got.0 + got.1;
++        assert!(
++            (sum / expected - 1.0).abs() < 1e-12,
++            "{sum:e}, not {expected:e}"
++        );
++    }
++
++    #[test]
++    fn deviances_use_both_parts_of_their_arguments() {
++        for (x, m, expected) in [
++            (1000.0, (1001.0, 1.25e-09), 0.0004996669177155845),
++            (1000.0, (998.5, -8e-10), 0.0011261262683474535),
++            (3.0, (120.0, 1.2000000000000002e-07), 105.9333617546582),
++            (700.0, (7.0, 7.000000000000001e-09), 2530.619129498664),
++        ] {
++            assert_sum(deviance(x, m, (m.0 - x, m.1)), expected);
++        }
++        // Together the two doubles have more than 30 digits for a small distance.
++        for (x, m, expected) in [
++            (
++                1000000000001.25,
++                (1000010000000.625, 6e-05),
++                (49.99966041976683, 2.8682831635882576e-15),
++            ),
++            (
++                1000000000001.25,
++                (999990000000.125, -5.5e-05),
++                (50.00034458643399, 2.5071243912870936e-15),
++            ),
++        ] {
++            let got = deviance(x, m, (m.0 - x, m.1));
++            let error = (got.0 - expected.0) + (got.1 - expected.1);
++            assert!(error.abs() < 1e-18, "{got:?}, not {expected:?}");
++        }
++        assert_eq!(product((3.0, 1e-20), 7.0), (21.0, 7e-20));
++        for (a, b, x, expected) in [
++            (
++                6123.0432114166215,
++                4007.153204200312,
++                0.4468486166476047,
++                (-502.97160622138364, -4.7510599188770466e-15),
++            ),
++            (
++                8032.169950916234,
++                3154.199596349091,
++                0.5708348949452479,
++                (-514.8339403738959, 5.200214999712758e-15),
++            ),
++        ] {
++            let got = beta_terms(a, b, x, 1.0 - x);
++            let error = (got.0 - expected.0) + (got.1 - expected.1);
++            assert!(error.abs() < 3e-14, "{error:e}");
++        }
++        // A rate that is no double times x.
++        let d = Gamma::new(1.2379400392853803e27, 0.1);
++        assert_digits(d.pdf(1.2379400392854506e28), 1.528530137442884e-16);
++    }
++
++    #[test]
++    fn exponentials_and_logarithms_at_the_ends() {
++        assert_eq!(exp_times((f64::NEG_INFINITY, f64::NAN), 1.0), 0.0);
++        assert_digits(exp_times((-1000.0, 0.0), 1e290), 5.075958897549457e-145);
++        let ln = excess((-700.0, 1e-3), 2.0, 1e-310);
++        assert!((ln - (-700.0 + 1e-3 + 2f64.ln() - 1e-310f64.ln())).abs() < 1e-12);
++    }
++
++    #[test]
++    fn counts_between_two_whole_numbers() {
++        assert_eq!(count_quantile(5.0, |s| s), Some(0.0));
++        assert_eq!(count_quantile(5.0, |s| s + 1.0), None);
++        for root in [0.25, 1.0, 1.5, 3.0, 2.999, 4.5, 5.0] {
++            for power in [1, 3, 9] {
++                let s = count_quantile(5.0, |s| (s / root).powi(power) - 1.0).unwrap();
++                assert!((s - root).abs() < 1e-13, "{root} {power}: {s}");
++                assert_eq!(s.ceil(), root.ceil(), "{root} {power}: {s}");
++            }
++        }
++        // An end without a finite excess.
++        let s = count_quantile(5.0, |s| if s >= 5.0 { f64::INFINITY } else { s - 4.25 });
++        assert!((s.unwrap() - 4.25).abs() < 1e-14);
++        // The excess is below 0 at 3, but by less than a digit of 3: the count is 4.
++        let s = count_quantile(5.0, |s| if s <= 3.0 { -1e-30 } else { s - 3.0 + 1e-9 });
++        assert!(s.unwrap() > 3.0 && s.unwrap() < 4.0);
++    }
++}
+diff --git a/src/tails/terms.rs b/src/tails/terms.rs
+new file mode 100644
+index 0000000..cd2f70c
+--- /dev/null
++++ b/src/tails/terms.rs
+@@ -0,0 +1,197 @@
++//! Logarithms of the terms *zᵃ* e⁻*ᶻ* / Γ(*a*) and *xᵃ* *yᵇ* / Β(*a*, *b*),
++//! carried in two doubles.
++//!
++//! The sums *a* ln *z* − *z* − ln Γ(*a*) and *a* ln *x* + *b* ln *y* −
++//! ln Β(*a*, *b*) cancel for large parameters. In the saddle-point form
++//! (C. Loader, Fast and Accurate Computation of Binomial Probabilities,
++//! 2000) nothing large is left: with *R*(*a*) = *aᵃ* e⁻*ᵃ* / Γ(*a*) and the
++//! deviance *D*(*a*, *m*) = *a* ln(*a* / *m*) + *m* − *a*, they are
++//! *R*(*a*) exp(−*D*(*a*, *z*)) and, with *c* = *a* + *b*,
++//! *R*(*a*) *R*(*b*) / *R*(*c*) · exp(−*D*(*a*, *c* *x*) − *D*(*b*, *c* *y*)).
++
++use std::f64::consts::PI;
++
++/// From this parameter on, and below this result, the tails are not CDFLIB's.
++pub(crate) const LARGE: f64 = 1e3;
++
++/// See [`LARGE`].
++pub(crate) const SMALL: f64 = 1e-200;
++
++/// A number as an unevaluated sum of two doubles.
++pub(crate) type Pair = (f64, f64);
++
++/// *a* + *b* as the rounded sum and its error (Knuth, The Art of Computer
++/// Programming, volume 2, 4.2.2, theorem B).
++pub(crate) fn two_sum(a: f64, b: f64) -> Pair {
++    let s = a + b;
++    let part = s - a;
++    (s, (a - (s - part)) + (b - part))
++}
++
++/// *a* *b* as the rounded product and its error, for a pair *a*.
++pub(crate) fn product(a: Pair, b: f64) -> Pair {
++    let p = a.0 * b;
++    (p, a.0.mul_add(b, -p) + a.1 * b)
++}
++
++/// The deviance *D*(*x*, *m*) = *x* ln(*x* / *m*) + *m* − *x*, given *m* and
++/// *d* = *m* − *x* as pairs: the series in *v* = *d* / (*m* + *x*) (DLMF
++/// 4.6.4) where *v* is small, the formula itself where nothing cancels.
++pub(crate) fn deviance(x: f64, m: Pair, d: Pair) -> Pair {
++    let (s, s_rest) = two_sum(m.0, x);
++    let s_rest = s_rest + m.1;
++    let v = d.0 / s;
++    if v.abs() < 0.5 {
++        let v_rest = ((-v).mul_add(s, d.0) + d.1 - v * s_rest) / s;
++        let dv = d.0 * v;
++        let dv_rest = d.0.mul_add(v, -dv) + d.0 * v_rest + d.1 * v;
++        // ln(x / m) = -2 artanh(v), whose first term gives d v.
++        let mut term = 2.0 * x * v;
++        let mut sum = 0.0;
++        for k in 1..30 {
++            term *= v * v;
++            sum += term / f64::from(2 * k + 1);
++        }
++        // The first term of the derivative of the sum by v, which is enough: for large
++        // x the terms matter only where v is small.
++        let sum_rest = 2.0 * x * v * v * v_rest;
++        let (hi, lo) = two_sum(dv, -sum);
++        return (hi, lo + dv_rest - sum_rest);
++    }
++    let ratio = x / m.0;
++    let (ln, rest) = if (1e-290..1e290).contains(&ratio) {
++        let rest = ((-ratio).mul_add(m.0, x) - ratio * m.1) / x;
++        (ratio.ln(), rest)
++    } else {
++        (x.ln() - m.0.ln(), 0.0)
++    };
++    let p = x * ln;
++    let (hi, lo) = two_sum(p, d.0);
++    (hi, lo + x.mul_add(ln, -p) + x * rest + d.1)
++}
++
++/// ln *R*(*a*), *R*(*a*) = *aᵃ* e⁻*ᵃ* / Γ(*a*), for *a* > 0: Stirling's
++/// series (DLMF 5.11.1) from *a* = 15 on, and the recurrence of Γ below.
++fn ln_scale(a: f64) -> f64 {
++    if a < 1e-17 {
++        // R(a) = a (1 + O(a ln a))
++        return a.ln();
++    }
++    let steps = (16.0 - a).max(0.0).floor();
++    let rest: f64 = (0..steps as i32)
++        .map(|i| {
++            let a = a + f64::from(i);
++            (a + 0.5) * (1.0 / a).ln_1p() - 1.0
++        })
++        .sum();
++    let end = a + steps;
++    let s = 1.0 / (end * end);
++    let series = 1.0 / 12.0
++        - s * (1.0 / 360.0 - s * (1.0 / 1260.0 - s * (1.0 / 1680.0 - s * (1.0 / 1188.0))));
++    0.5 * (a / (2.0 * PI)).ln() - rest - series / end
++}
++
++/// ln(*zᵃ* e⁻*ᶻ* / Γ(*a*)) for *a*, *z* > 0.
++pub(crate) fn gamma_terms(a: f64, z: Pair) -> Pair {
++    let (d, rest) = two_sum(z.0, -a);
++    let (hi, lo) = deviance(a, z, two_sum(d, rest + z.1));
++    let (sum, rest) = two_sum(ln_scale(a), -hi);
++    two_sum(sum, rest - lo)
++}
++
++/// ln(*xᵃ* *yᵇ* / Β(*a*, *b*)) for *a*, *b* > 0 and 0 < *x* < 1,
++/// *y* = 1 − *x*, of which the smaller one is taken as exact.
++pub(crate) fn beta_terms(a: f64, b: f64, x: f64, y: f64) -> Pair {
++    if y < x {
++        return beta_terms(b, a, y, x);
++    }
++    let c = two_sum(a, b);
++    // The means c x and c y = c - c x, and their distances from a and b.
++    let near = product(c, x);
++    let (d, d_rest) = two_sum(near.0, -a);
++    let d = two_sum(d, d_rest + near.1);
++    let (far, far_rest) = two_sum(c.0, -near.0);
++    let far = two_sum(far, far_rest + c.1 - near.1);
++    let first = deviance(a, near, d);
++    let second = deviance(b, far, (-d.0, -d.1));
++    let scale = ln_scale(a) + ln_scale(b) - ln_scale(c.0);
++    let (sum, rest) = two_sum(scale, -first.0);
++    let (sum, more) = two_sum(sum, -second.0);
++    two_sum(sum, rest + more - first.1 - second.1)
++}
++
++/// *factor* exp(*ln*), also where the exponential alone would underflow.
++pub(crate) fn exp_times(ln: Pair, factor: f64) -> f64 {
++    let root = (0.5 * ln.0).exp();
++    if root == 0.0 {
++        return 0.0;
++    }
++    root * (factor * (1.0 + ln.1)) * root
++}
++
++/// ln(*tail* / *target*) for the tail *ratio* exp(*terms*): by logarithms where one of
++/// the two is next to the smallest double.
++pub(crate) fn excess(terms: Pair, ratio: f64, target: f64) -> f64 {
++    let tail = exp_times(terms, ratio);
++    if target > SMALL && tail > SMALL {
++        (tail / target).ln()
++    } else {
++        terms.0 + ratio.ln() - target.ln() + terms.1
++    }
++}
++
++/// e*ᵛ* − 1 − *v*.
++pub(crate) fn exp_deficit(v: f64) -> f64 {
++    if v.abs() >= 1.0 {
++        return v.exp_m1() - v;
++    }
++    let (mut term, mut sum) = (v, 0.0);
++    for k in 2..20 {
++        term *= v / f64::from(k);
++        sum += term;
++    }
++    sum
++}
++
++/// *v* − ln(1 + *v*) for *v* ≥ 0.
++pub(crate) fn log_deficit(v: f64) -> f64 {
++    if v >= 1.0 {
++        return v - v.ln_1p();
++    }
++    // ln(1 + v) = 2 artanh(w) with w = v / (2 + v) (DLMF 4.6.4).
++    let w = v / (2.0 + v);
++    let mut power = 2.0 * w;
++    let mut rest = 0.0;
++    for k in 1..18 {
++        power *= w * w;
++        rest += power / f64::from(2 * k + 1);
++    }
++    v * w - rest
++}
++
++/// The integral of exp(−*exponent*(*u*)) over *u* > 0 for an exponent that is
++/// 0 at 0 and convex, with *width* of the size of the *u* where it reaches 1.
++///
++/// With *u* = *width* exp(*t* − e⁻*ᵗ*) the trapezoidal rule converges
++/// exponentially (H. Takahasi and M. Mori, Double Exponential Formulas for
++/// Numerical Integration, Publ. RIMS 9 (1974), 721-741).
++pub(crate) fn laplace(width: f64, exponent: impl Fn(f64) -> f64) -> f64 {
++    const STEP: f64 = 0.1;
++    let term = |i: i32| {
++        let t = STEP * f64::from(i);
++        let decay = (-t).exp();
++        let u = width * (t - decay).exp();
++        (-exponent(u)).exp() * u * (1.0 + decay)
++    };
++    let mut sum = term(0);
++    for direction in [1, -1] {
++        for i in 1..200 {
++            let t = term(direction * i);
++            sum += t;
++            if t <= 1e-18 * sum {
++                break;
++            }
++        }
++    }
++    STEP * sum
++}
+diff --git a/src/traits.rs b/src/traits.rs
+index f932dd3..511066f 100644
+--- a/src/traits.rs
++++ b/src/traits.rs
+@@ -109,9 +109,9 @@ pub trait DiscreteCdf {
+ ///
+ /// Implemented only when the density admits a closed-form expression. The
+ /// terms of such an expression can cancel when the parameters are very
+-/// large: the χ² density, for example, has a relative error of about
+-/// 10⁻⁵ at *df* = 10¹⁰. Where a term overflows, for parameters beyond
+-/// about 10³⁰⁵, the result can be NaN.
++/// large: the *F* and *t* densities then lose digits. The Γ, χ² and Β densities
++/// are computed in a form in which nothing cancels. Where a term overflows,
++/// for parameters beyond about 10³⁰⁵, the result can be NaN.
+ pub trait Continuous {
+     /// Returns the density *f*(*x*) of the distribution at *x*.
+     fn pdf(&self, x: f64) -> f64;
+@@ -123,12 +123,12 @@ pub trait Continuous {
+ /// Probability mass function (and its log) for a discrete distribution.
+ ///
+ /// The mass is computed from a closed-form expression whose terms cancel
+-/// for very large parameters. At the mode, the logarithm of the mass has
+-/// an absolute error of up to about 2·10⁻⁷ for a binomial with
+-/// *n* = 10⁹ and 0.05 with *n* = 10¹⁵, about 3·10⁻⁷ and 0.3 for a
+-/// negative binomial with *r* and the mode of these sizes, and about 0.04
+-/// for a Poisson with *λ* = 10¹⁴. Beyond about 2⁵³ the masses are
+-/// meaningless: they can exceed 1, overflow, or underflow to 0.
++/// for very large parameters, except for the binomial distribution. At the
++/// mode, the logarithm of the mass has an absolute error of up to about
++/// 3·10⁻⁷ for a negative binomial with *r* and the mode of about 10⁹ and 0.3
++/// with 10¹⁵, and about 0.04 for a Poisson with *λ* = 10¹⁴. Beyond about
++/// 2⁵³ these masses are meaningless: they can exceed 1, overflow, or
++/// underflow to 0.
+ pub trait Discrete {
+     /// Returns the mass Pr\[*X* = *x*\] at the support point *x*.
+     fn pmf(&self, x: u64) -> f64;
+diff --git a/tests/blocker_boundaries.rs b/tests/blocker_boundaries.rs
+index 7f9bf2e..cfc5c48 100644
+--- a/tests/blocker_boundaries.rs
++++ b/tests/blocker_boundaries.rs
+@@ -93,9 +93,9 @@ fn binomial_endpoints() {
+     // (a row of tests/data/cdfbin_calls.csv); at q=1 (p=0) the search
+     // walks to the lower bound and fails per F90's status=1.
+     assert_eq!(b.inverse_ccdf(0.0).unwrap(), 10.0);
+-    // Rust only: n also where the F90 search stops at its start (pr = 0)
+-    // or cannot start (n < 5).
+-    assert_eq!(Binomial::new(10, 0.0).inverse_ccdf(0.0).unwrap(), 10.0);
++    // Rust only: n also where the F90 search cannot start (n < 5), and 0
++    // where it stops at its start (pr = 0), because ccdf is 0 everywhere.
++    assert_eq!(Binomial::new(10, 0.0).inverse_ccdf(0.0).unwrap(), 0.0);
+     assert_eq!(Binomial::new(3, 0.5).inverse_ccdf(0.0).unwrap(), 3.0);
+     assert!(matches!(
+         b.inverse_ccdf(1.0),
+diff --git a/tests/common/mod.rs b/tests/common/mod.rs
+index 875ea91..a6834a2 100644
+--- a/tests/common/mod.rs
++++ b/tests/common/mod.rs
+@@ -89,6 +89,15 @@ pub fn assert_exact(got: f64, expected: f64, ctx: &[f64]) {
+     );
+ }
+ 
++/// Assert that a quantile `got` is the answer that CDFLIB's search ended
++/// next to: within its tolerances, an absolute 10⁻⁸ (of 1 − *x* for Β) or a
++/// relative 10⁻⁸. The quantiles of the normal, χ², Γ, Β, *F*, *t* and binomial
++/// distributions are not CDFLIB's, which have no more digits than that.
++#[track_caller]
++pub fn assert_near_search(got: f64, expected: f64) {
++    assert_close_eps(got, expected, INVERSE_REL_TOL, 1e-8);
++}
++
+ /// Assert that `got` is close to `expected` using the default tolerances.
+ #[track_caller]
+ pub fn assert_close(got: f64, expected: f64) {
+diff --git a/tests/dispatcher_calls.rs b/tests/dispatcher_calls.rs
+index 5c2a967..499faaa 100644
+--- a/tests/dispatcher_calls.rs
++++ b/tests/dispatcher_calls.rs
+@@ -29,7 +29,7 @@ use cdflib::{
+     FisherSnedecorNoncentralError, Gamma, GammaError, NegativeBinomial, NegativeBinomialError,
+     Normal, NormalError, Poisson, PoissonError, SearchError, StudentsT, StudentsTError,
+ };
+-use common::{assert_exact, read_csv};
++use common::{assert_close, assert_exact, assert_near_search, read_csv};
+ use std::fmt::Debug;
+ 
+ /// The F90 `status` (and `bound`, for statuses 1 and 2) an error stands for.
+@@ -227,10 +227,34 @@ fn calls(name: &str, nargs: usize) -> Vec<Call> {
+         .collect()
+ }
+ 
++/// Whether the F90 search loses its bracket in `dzror`, which multiplies two
++/// function values of at most this target to compare their signs: the product
++/// underflows. The Rust compares the signs themselves.
++fn bracket_lost(c: &Call) -> bool {
++    let tiny = |v: f64| 0.0 < v && v < 1e-158;
++    tiny(c.before[0]) || tiny(c.before[1])
++}
++
++/// Checks a quantile that is not CDFLIB's: where the F90 search finds one, it ends
++/// within its tolerances of the answer. It can fail where the Rust does not:
++/// outside its interval, and where `gamma_inc_inv` gives up.
++#[track_caller]
++fn check_quantile<E: F90Status + Debug>(got: Result<f64, E>, c: &Call, expected: f64) {
++    match got {
++        Ok(v) if bracket_lost(c) || c.status != 0 => {
++            let accepted = !v.is_nan() && matches!(c.status, 0 | 1 | 2 | 10);
++            assert!(accepted, "{:?}: got {v:e}", c.row);
++        }
++        Ok(v) => assert_near_search(v, expected),
++        got => check(got, c, expected),
++    }
++}
++
+ /// Checks a Rust result against the F90 status and the expected value.
+ #[track_caller]
+ fn check<E: F90Status + Debug>(got: Result<f64, E>, c: &Call, expected: f64) {
+     match got {
++        Ok(v) if bracket_lost(c) => assert!(!v.is_nan(), "{:?}", c.row),
+         Ok(v) => {
+             assert_eq!(0, c.status, "{:?}: got Ok({v:e})", c.row);
+             assert_exact(v, expected, &c.row);
+@@ -333,7 +357,7 @@ fn cdfbet_calls() {
+                     let Some(r) = by_p_or_q(&c, |p| d.inverse_cdf(p), |q| d.inverse_ccdf(q)) else {
+                         continue;
+                     };
+-                    check(r, &c, c.after[2]);
++                    check_quantile(r, &c, c.after[2]);
+                 }
+                 Err(e) => check_new(Err::<Beta, _>(e), &c),
+             },
+@@ -378,11 +402,14 @@ fn cdfbin_calls() {
+             2 => {
+                 let Some(xn) = count(xn) else { continue };
+                 match Binomial::try_new(xn, pr) {
++                    // ccdf is 0 everywhere, below q at s = 0 already; the F90
++                    // reports that the answer is above n.
++                    Ok(_) if pr == 0.0 && c.status == 2 => {}
+                     Ok(d) => {
+                         if c.status == -2 {
+                             assert_eq!(d.inverse_cdf(p).unwrap_err().f90_status().0, -2);
+                         } else if c.status == -3 || p_derived(p, q) {
+-                            check(d.inverse_ccdf(q), &c, c.after[2]);
++                            check_quantile(d.inverse_ccdf(q), &c, c.after[2]);
+                         } else {
+                             continue;
+                         }
+@@ -431,7 +458,7 @@ fn cdfchi_calls() {
+                     let Some(r) = by_p_or_q(&c, |p| d.inverse_cdf(p), |q| d.inverse_ccdf(q)) else {
+                         continue;
+                     };
+-                    check(r, &c, c.after[2]);
++                    check_quantile(r, &c, c.after[2]);
+                 }
+                 Err(e) => check_new(Err::<ChiSquared, _>(e), &c),
+             },
+@@ -502,7 +529,7 @@ fn cdff_calls() {
+                     let Some(r) = by_p_or_q(&c, |p| d.inverse_cdf(p), |q| d.inverse_ccdf(q)) else {
+                         continue;
+                     };
+-                    check(r, &c, c.after[2]);
++                    check_quantile(r, &c, c.after[2]);
+                 }
+                 Err(e) => check_new(Err::<FisherSnedecor, _>(e), &c),
+             },
+@@ -580,7 +607,7 @@ fn cdfgam_calls() {
+                     let Some(r) = by_p_or_q(&c, |p| d.inverse_cdf(p), |q| d.inverse_ccdf(q)) else {
+                         continue;
+                     };
+-                    check(r, &c, c.after[2]);
++                    check_quantile(r, &c, c.after[2]);
+                 }
+                 Err(e) => check_new(Err::<Gamma, _>(e), &c),
+             },
+@@ -702,7 +729,7 @@ fn cdfnor_calls() {
+                     let Some(r) = by_p_or_q(&c, |p| d.inverse_cdf(p), |q| d.inverse_ccdf(q)) else {
+                         continue;
+                     };
+-                    check(r, &c, c.after[2]);
++                    check_quantile(r, &c, c.after[2]);
+                 } else {
+                     check_new(d, &c);
+                 }
+@@ -790,7 +817,7 @@ fn cdft_calls() {
+                     let Some(r) = by_p_or_q(&c, |p| d.inverse_cdf(p), |q| d.inverse_ccdf(q)) else {
+                         continue;
+                     };
+-                    check(r, &c, c.after[2]);
++                    check_quantile(r, &c, c.after[2]);
+                 } else {
+                     check_new(d, &c);
+                 }
+@@ -803,13 +830,9 @@ fn cdft_calls() {
+     assert_eq!(n, 23);
+ }
+ 
+-/// cdfbin with which = 2 starts its search at *s* = 5 in [0 . . *xn*]; for
+-/// xn < 5 F90 dinvr stops the program. Rust reports it as an error.
++/// cdfbin with which = 2 starts its search at *s* = 5 in [0 . . *xn*]; for
++/// xn < 5 F90 dinvr stops the program. Rust finds the answer.
+ #[test]
+-fn cdfbin_start_outside_search_range_is_an_error() {
+-    let err = Binomial::new(3, 0.5).inverse_ccdf(0.5).unwrap_err();
+-    assert!(matches!(
+-        err,
+-        BinomialError::Search(SearchError::StartOutOfRange { .. })
+-    ));
++fn cdfbin_finds_fewer_than_five_successes() {
++    assert_close(Binomial::new(3, 0.5).inverse_ccdf(0.5).unwrap(), 1.0);
+ }
+diff --git a/tests/dispatchers.rs b/tests/dispatchers.rs
+index 1aa1d34..0824d3c 100644
+--- a/tests/dispatchers.rs
++++ b/tests/dispatchers.rs
+@@ -17,7 +17,7 @@ use cdflib::{
+     Beta, Binomial, ChiSquared, ChiSquaredNoncentral, FisherSnedecor, FisherSnedecorNoncentral,
+     Gamma, NegativeBinomial, Normal, NormalError, Poisson, StudentsT,
+ };
+-use common::{assert_exact, read_csv};
++use common::{assert_exact, assert_near_search, read_csv};
+ 
+ // ============================================================== Beta
+ 
+@@ -34,7 +34,7 @@ fn cdfbet_x_matches_beta_inverse_cdf() {
+         } else {
+             d.inverse_ccdf(q).unwrap()
+         };
+-        assert_exact(got, x_ref, &row);
++        assert_near_search(got, x_ref);
+     }
+ }
+ 
+@@ -72,7 +72,7 @@ fn cdfbin_s_matches_binomial_inverse_ccdf() {
+         // The generator passes p = 1 - q, as the Rust API derives it.
+         assert_eq!(p.to_bits(), (1.0 - q).to_bits(), "{row:?}");
+         let got = Binomial::new(xn as u64, pr).inverse_ccdf(q).unwrap();
+-        assert_exact(got, s_ref, &row);
++        assert_near_search(got, s_ref);
+         n += 1;
+     }
+     assert_eq!(n, 8);
+@@ -115,7 +115,7 @@ fn cdfchi_x_matches_chi_squared_inverse_cdf() {
+         } else {
+             d.inverse_ccdf(q).unwrap()
+         };
+-        assert_exact(got, x_ref, &row);
++        assert_near_search(got, x_ref);
+     }
+ }
+ 
+@@ -180,7 +180,7 @@ fn cdff_f_matches_fisher_snedecor_inverse_cdf() {
+         } else {
+             d.inverse_ccdf(q).unwrap()
+         };
+-        assert_exact(got, f_ref, &row);
++        assert_near_search(got, f_ref);
+     }
+ }
+ 
+@@ -274,7 +274,7 @@ fn cdfgam_x_matches_gamma_inverse_cdf() {
+         } else {
+             d.inverse_ccdf(q).unwrap()
+         };
+-        assert_exact(got, x_ref, &row);
++        assert_near_search(got, x_ref);
+     }
+ }
+ 
+@@ -355,7 +355,7 @@ fn cdfnor_x_matches_normal_inverse_cdf() {
+         } else {
+             d.inverse_ccdf(q).unwrap()
+         };
+-        assert_exact(got, x_ref, &row);
++        assert_near_search(got, x_ref);
+     }
+ }
+ 
+@@ -433,7 +433,7 @@ fn cdft_t_matches_students_t_inverse_cdf() {
+         } else {
+             d.inverse_ccdf(q).unwrap()
+         };
+-        assert_exact(got, t_ref, &row);
++        assert_near_search(got, t_ref);
+     }
+ }
+ 
+diff --git a/tests/normal_distribution.rs b/tests/normal_distribution.rs
+index 659e568..cbb36f4 100644
+--- a/tests/normal_distribution.rs
++++ b/tests/normal_distribution.rs
+@@ -5,7 +5,7 @@
+ mod common;
+ 
+ use cdflib::{ContinuousCdf, Normal};
+-use common::{assert_exact, read_csv};
++use common::{assert_exact, assert_near_search, read_csv};
+ 
+ #[test]
+ fn cdf_and_ccdf_match_cdfnor_reference() {
+@@ -33,10 +33,10 @@ fn inverse_cdf_matches_cdfnor_reference() {
+         };
+         let n = Normal::new(mean, sd);
+         if p <= 0.5 {
+-            assert_exact(n.inverse_cdf(p).unwrap(), expected_x, &row);
++            assert_near_search(n.inverse_cdf(p).unwrap(), expected_x);
+         }
+         if q <= 0.5 {
+-            assert_exact(n.inverse_ccdf(q).unwrap(), expected_x, &row);
++            assert_near_search(n.inverse_ccdf(q).unwrap(), expected_x);
+         }
+     }
+ }
+diff --git a/tests/search_failure_bounds.rs b/tests/search_failure_bounds.rs
+index 24cd82f..285f359 100644
+--- a/tests/search_failure_bounds.rs
++++ b/tests/search_failure_bounds.rs
+@@ -12,14 +12,15 @@
+ //! which=4) write `bound = 0.0D+00` even though the lower end of their
+ //! search interval is 1.0.
+ //!
+-//! The last three tests pin the Rust status where the F90 status is
+-//! undefined: a `dzror` failure at label 240 leaves `qleft` unassigned,
+-//! so no call log can record it (see tests/regenerate/unreachable.txt).
++//! The last three tests pin the answers to tiny probabilities, where the F90
++//! status is undefined: a `dzror` failure at label 240 leaves `qleft`
++//! unassigned, so no call log can record it (see
++//! tests/regenerate/unreachable.txt).
+ 
++use cdflib::traits::DiscreteCdf;
+ use cdflib::{
+-    Beta, BetaError, Binomial, BinomialError, FisherSnedecorNoncentral,
+-    FisherSnedecorNoncentralError, NegativeBinomial, NegativeBinomialError, SearchError, StudentsT,
+-    StudentsTError,
++    Beta, Binomial, FisherSnedecorNoncentral, FisherSnedecorNoncentralError, NegativeBinomial,
++    SearchError, StudentsT, StudentsTError,
+ };
+ 
+ // ---------------------------------------------------------------------------
+@@ -105,44 +106,32 @@ fn fisher_snedecor_noncentral_search_dfd_qleft_bound_is_f90_zero_not_small() {
+ }
+ 
+ // ---------------------------------------------------------------------------
+-// dzror failures at label 240, where the F90 reads an uninitialized qleft.
++// Tiny targets, for which the F90 dzror loses its bracket.
+ // ---------------------------------------------------------------------------
+ 
+-// dzror assigns qleft and qhi only when it fails at label 20
+-// (cdflib.f90:8959). When it fails at label 240 (cdflib.f90:9125) the
+-// cdf* routine tests a qleft that nothing has assigned, so the F90 status
+-// is undefined; the Rust reports both flags as false, which selects the
+-// status 2 branch and its bound of 1.
++// dzror compares the signs of two function values by their product
++// (cdflib.f90:9100), which underflows to 0 for values below about 1e-158. The
++// search then ends at label 240 (cdflib.f90:9125) with an undefined status.
++// The Rust compares the signs.
+ 
+ #[test]
+-fn beta_inverse_ccdf_dzror_label_240_failure_is_status_2() {
+-    // cdfbet which=2, cdflib.f90:2778-2794: the search for y with
+-    // q = 1e-300 ends at label 240.
+-    let err = Beta::new(0.5, 1e5).inverse_ccdf(1e-300).unwrap_err();
+-    assert_eq!(
+-        err,
+-        BetaError::Search(SearchError::AnswerAboveUpperBound { bound: 1.0 })
+-    );
++fn beta_quantile_at_a_tiny_probability() {
++    // ccdf(x) = 1e-300 for a = 1 is (1 - x)^b.
++    let x = Beta::new(1.0, 1e5).inverse_ccdf(1e-300).unwrap();
++    assert!((x / 0.006883951579066228 - 1.0).abs() < 1e-13, "{x}");
+ }
+ 
+ #[test]
+-fn binomial_search_pr_dzror_label_240_failure_is_status_2() {
+-    // cdfbin which=4, cdflib.f90:3318-3334: cdf(0) = (1 - pr)^100 = 1e-300
+-    // holds for pr near 0.999, but the search on [0..1] ends at label 240.
+-    let err = Binomial::search_pr(1e-300, 1.0, 100, 0).unwrap_err();
+-    assert_eq!(
+-        err,
+-        BinomialError::Search(SearchError::AnswerAboveUpperBound { bound: 1.0 })
+-    );
++fn binomial_search_pr_at_a_tiny_probability() {
++    // cdfbin which=4: cdf(0) = (1 - pr)^100 = 1e-300 holds for pr = 0.999.
++    let pr = Binomial::search_pr(1e-300, 1.0, 100, 0).unwrap();
++    assert!((pr - 0.999).abs() < 1e-8, "{pr}");
+ }
+ 
+ #[test]
+-fn negative_binomial_search_pr_dzror_label_240_failure_is_status_2() {
+-    // cdfnbn which=4, cdflib.f90:5616-5634: the search for ompr with
+-    // q = 1e-300 ends at label 240.
+-    let err = NegativeBinomial::search_pr(1.0, 1e-300, 5, 100).unwrap_err();
+-    assert_eq!(
+-        err,
+-        NegativeBinomialError::Search(SearchError::AnswerAboveUpperBound { bound: 1.0 })
+-    );
++fn negative_binomial_search_pr_at_a_tiny_probability() {
++    // cdfnbn which=4: ccdf(100) = 1e-300.
++    let pr = NegativeBinomial::search_pr(1.0, 1e-300, 5, 100).unwrap();
++    let q = NegativeBinomial::new(5, pr).ccdf(100);
++    assert!((q.ln() / 1e-300_f64.ln() - 1.0).abs() < 1e-6, "{pr}: {q:e}");
+ }
+-- 
+2.43.0
+

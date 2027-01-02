@@ -1,0 +1,43 @@
+[package]
+name = "cdflib-fix"
+version = "0.1.0"
+description = "cdflib 0.4.4 Beta, Binomial, ChiSquared, FisherSnedecor, Gamma, Normal and StudentsT with the fixes in fixes/cdflib/, so the harness can verify them"
+# The release's.
+edition = "2021"
+rust-version.workspace = true
+# The copied code is under MIT only.
+license = "MIT"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The special functions, traits and errors that the patch does not change. No exact pin, so that the weekly job can
+# still try a new release; Cargo.lock holds the version.
+cdflib = "0.4.4"
+
+[package.metadata.rsv]
+# See scripts/check_api_tests.py.
+role = "implementation"
+
+[package.metadata.rsv.fix]
+# See scripts/check_fixes.py: these items must equal the patched upstream source.
+# Each file here has the path of the upstream file its items come from; the constructors are stand-ins (src/dist/).
+upstream = "cdflib"
+patch = "fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch"
+
+[package.metadata.rsv.fix.items]
+"src/tails/terms.rs" = ["LARGE", "SMALL", "two_sum", "product", "deviance", "ln_scale", "gamma_terms", "beta_terms", "exp_times", "excess", "exp_deficit", "log_deficit", "laplace"]
+"src/tails/gamma.rs" = ["lower_ratio", "upper_ratio", "cdflib_tail", "tail", "gamma_tail", "gamma_density", "NORMAL", "normal_deviate", "gamma_quantile", "gamma_quantile_and_ln"]
+"src/tails/beta.rs" = ["below_mean", "lower_ratio", "cdflib_has_digits", "cdflib_tail", "lower_tail", "beta_tails", "beta_excess", "beta_density", "ln_a_beta", "beta_tail_near_zero", "Quantile", "impl Quantile fn of_gamma", "impl Quantile fn at", "impl Quantile fn mirrored", "impl Quantile fn moved", "impl Quantile fn odds", "HUGE", "beta_quantile", "near_zero", "lower_quantile"]
+"src/tails/count.rs" = ["count_quantile"]
+"src/dist/normal.rs" = ["Normal", "standard_quantile", "standard_tails", "check_p", "check_q", "impl Normal fn standardize", "impl Normal fn inverse_ccdf", "impl ContinuousCdf for Normal fn cdf", "impl ContinuousCdf for Normal fn ccdf", "impl ContinuousCdf for Normal fn inverse_cdf"]
+"src/dist/students_t.rs" = ["StudentsT", "cumt", "check_p", "check_q", "impl StudentsT fn quantile", "impl StudentsT fn inverse_ccdf", "impl ContinuousCdf for StudentsT fn cdf", "impl ContinuousCdf for StudentsT fn ccdf", "impl ContinuousCdf for StudentsT fn inverse_cdf"]
+"src/dist/chi_squared.rs" = ["ChiSquared", "check_p", "check_q", "impl ChiSquared fn inverse_ccdf", "impl ContinuousCdf for ChiSquared fn cdf", "impl ContinuousCdf for ChiSquared fn ccdf", "impl ContinuousCdf for ChiSquared fn inverse_cdf", "impl Continuous for ChiSquared fn pdf", "impl Continuous for ChiSquared fn ln_pdf"]
+"src/dist/gamma.rs" = ["Gamma", "check_p", "check_q", "impl Gamma fn inverse_ccdf", "impl ContinuousCdf for Gamma fn cdf", "impl ContinuousCdf for Gamma fn ccdf", "impl ContinuousCdf for Gamma fn inverse_cdf", "impl Continuous for Gamma fn pdf", "impl Continuous for Gamma fn ln_pdf"]
+"src/dist/beta.rs" = ["Beta", "cumbet", "tails", "check_p", "check_q", "impl Beta fn inverse_ccdf", "impl ContinuousCdf for Beta fn cdf", "impl ContinuousCdf for Beta fn ccdf", "impl ContinuousCdf for Beta fn inverse_cdf", "impl Continuous for Beta fn pdf", "impl Continuous for Beta fn ln_pdf"]
+"src/dist/fisher_snedecor.rs" = ["FisherSnedecor", "f_tails", "arguments", "check_p", "check_q", "impl FisherSnedecor fn quantile", "impl FisherSnedecor fn inverse_ccdf", "impl ContinuousCdf for FisherSnedecor fn cdf", "impl ContinuousCdf for FisherSnedecor fn ccdf", "impl ContinuousCdf for FisherSnedecor fn inverse_cdf"]
+"src/dist/binomial.rs" = ["Binomial", "binomial_tails", "check_q", "impl Binomial fn inverse_ccdf", "impl Binomial fn density", "impl DiscreteCdf for Binomial fn cdf", "impl DiscreteCdf for Binomial fn ccdf", "impl Discrete for Binomial fn pmf", "impl Discrete for Binomial fn ln_pmf"]
+"src/special/mod.rs" = ["pow2"]
+
+[lints]
+workspace = true

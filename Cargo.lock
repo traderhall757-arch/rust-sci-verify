@@ -194,6 +194,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cdflib-fix"
+version = "0.1.0"
+dependencies = [
+ "cdflib",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -249,6 +256,7 @@ name = "check-cdflib"
 version = "0.1.0"
 dependencies = [
  "cdflib",
+ "cdflib-fix",
  "harness",
 ]
 

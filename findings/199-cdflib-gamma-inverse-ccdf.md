@@ -43,6 +43,12 @@ Output:
 
 At (0.5, 5e-324) SciPy is wrong too; `mpmath.gammainc(1/2, x, inf, regularized=True)` at the true value equals q to 80 digits.
 
+## Fix
+
+Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. Newton's method on the logarithm of the smaller tail as a function of ln z, which is concave, so that from the first step on every one stays on the same side of the root, in place of CDFLIB's `gaminv` and its limit at 2.2e-298 (`src/tails/gamma.rs`; starting bounds of Laurent and Massart 2000). An answer that underflows is 0. All points of `gamma_isf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 3.6e-14).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route, judged with the dataset's tolerance): seeds 13401, 13413, 13414 and, for shapes from 1e3 to 3e8, 13421 to 13424: the fix is wrong at no point. Speed in finding [086](086-cdflib-fisher-snedecor-inverse-ccdf.md).
+
 ## Notes
 
 - Root cause: `src/special/gamma.rs`, `schroder_q` (CDFLIB's `gaminv`), returns its starting value as "accuracy cannot be certified" (ierr = -8) without a single step when q <= 1e10 times the smallest normal double, 2.2e-298. The starting value is 0.002% off at (100, 1e-300). The digits lost elsewhere: a lead only, the iteration's stopping rule. CDFLIB's design, faithfully translated.
@@ -50,4 +56,4 @@ At (0.5, 5e-324) SciPy is wrong too; `mpmath.gammainc(1/2, x, inf, regularized=T
 - On `gamma_isf` 73 of 352 points with q > 0 fail; lists `GAMMA_ERROR` (63) and `GAMMA_DIGITS` (10) in `crates/check-cdflib/src/expected.rs`.
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance): seed 9902, 500 points, a = 10^U(-2, 5), q normal: 10^U(-307.6, -0.3), 10^U(-20, -0.3) and 1 - 10^U(-15, -0.3): 13 fail: 8 errors (q of 2.9e-308 and 6.1e-302, and 6 underflowing answers for small shapes) and 5 errors of 8.4e-13 to 5.8e-12. Seed 9901, 300 points with a subnormal q: 264 fail, 223 with an error.
 - Gap-map row `scipy.stats.gamma.isf`, where cdflib is the other full match. xsf's `gammainccinv` is right there for every normal q (finding 116).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

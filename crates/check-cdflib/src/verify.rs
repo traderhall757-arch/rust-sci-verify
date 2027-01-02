@@ -1,54 +1,9 @@
-use cdflib::error::SearchError;
-use cdflib::traits::{Continuous, ContinuousCdf, Discrete, DiscreteCdf};
-use cdflib::{Beta, Binomial, BinomialError, ChiSquared, FisherSnedecor, Gamma, Normal, StudentsT};
-use harness::{Check, Expected, Outcome, Point, finish};
+use cdflib::traits::Continuous;
+use cdflib::{Normal, StudentsT};
+use harness::{Check, Expected, Outcome, finish};
 
-use crate::expected;
-
-/// The crate's value, or its error.
-fn outcome<E: std::fmt::Display>(r: Result<f64, E>) -> Outcome {
-    match r {
-        Ok(v) => Outcome::scalar(v),
-        Err(e) => Outcome::Error(e.to_string()),
-    }
-}
-
-/// A whole-number input as the crate's integer argument.
-fn whole(p: &Point, name: &str) -> u64 {
-    let v = p.scalar(name);
-    assert!(
-        v.fract() == 0.0 && (0.0..=1e15).contains(&v),
-        "{name} = {v}"
-    );
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a whole number from 0 to 1e15 (asserted above)"
-    )]
-    let v = v as u64;
-    v
-}
-
-fn binomial(p: &Point) -> Binomial {
-    Binomial::new(whole(p, "n"), p.scalar("p"))
-}
-
-fn successes(p: &Point) -> u64 {
-    whole(p, "k")
-}
-
-/// SciPy's `binom.isf`, the smallest whole k with S(k) <= q, from the crate's
-/// inverse, the real s in [0, n] with S(s) = q on the continuous extension of
-/// the survival function, as documented: S decreases, so k is s rounded up.
-/// "Answer below 0" means S(0) < q already, so k = 0.
-fn binomial_isf(p: &Point) -> Outcome {
-    match binomial(p).inverse_ccdf(p.scalar("q")) {
-        Err(BinomialError::Search(SearchError::AnswerBelowLowerBound { .. })) => {
-            Outcome::scalar(0.0)
-        }
-        s => outcome(s.map(f64::ceil)),
-    }
-}
+use crate::calls::release;
+use crate::{expected, expected_lower};
 
 #[test]
 fn cdflib_matches_reference() {
@@ -71,10 +26,7 @@ fn cdflib_matches_reference() {
                 },
             ],
         }
-        .run(|p| {
-            let d = FisherSnedecor::new(p.scalar("d1"), p.scalar("d2"));
-            outcome(d.inverse_ccdf(p.scalar("q")))
-        }),
+        .run(release::f_upper_quantile),
         Check {
             function: "cdflib::ChiSquared::inverse_ccdf",
             dataset: "chi2_isf",
@@ -89,7 +41,7 @@ fn cdflib_matches_reference() {
                 },
             ],
         }
-        .run(|p| outcome(ChiSquared::new(p.scalar("df")).inverse_ccdf(p.scalar("q")))),
+        .run(release::chi2_upper_quantile),
         Check {
             function: "cdflib::Beta::inverse_ccdf",
             dataset: "beta_isf",
@@ -104,7 +56,7 @@ fn cdflib_matches_reference() {
                 },
             ],
         }
-        .run(|p| outcome(Beta::new(p.scalar("a"), p.scalar("b")).inverse_ccdf(p.scalar("q")))),
+        .run(release::beta_upper_quantile),
         Check {
             function: "cdflib::Binomial::inverse_ccdf, rounded up",
             dataset: "binom_isf",
@@ -127,7 +79,7 @@ fn cdflib_matches_reference() {
                 },
             ],
         }
-        .run(binomial_isf),
+        .run(release::binomial_upper_quantile),
         Check {
             function: "cdflib::Gamma::inverse_ccdf",
             dataset: "gamma_isf",
@@ -142,7 +94,7 @@ fn cdflib_matches_reference() {
                 },
             ],
         }
-        .run(|p| outcome(Gamma::new(p.scalar("a"), 1.0).inverse_ccdf(p.scalar("q")))),
+        .run(release::gamma_upper_quantile),
         // The distribution functions and densities (part 102).
         Check {
             function: "cdflib::Normal::cdf",
@@ -152,7 +104,7 @@ fn cdflib_matches_reference() {
                 points: expected::NORMAL_CDF,
             }],
         }
-        .run(|p| Outcome::scalar(Normal::new(0.0, 1.0).cdf(p.scalar("x")))),
+        .run(release::normal_cdf),
         Check {
             function: "cdflib::StudentsT::cdf",
             dataset: "t_cdf",
@@ -161,7 +113,7 @@ fn cdflib_matches_reference() {
                 points: expected::T_CDF,
             }],
         }
-        .run(|p| Outcome::scalar(StudentsT::new(p.scalar("df")).cdf(p.scalar("x")))),
+        .run(release::t_cdf),
         Check {
             function: "cdflib::Gamma::cdf",
             dataset: "gamma_cdf",
@@ -176,7 +128,7 @@ fn cdflib_matches_reference() {
                 },
             ],
         }
-        .run(|p| Outcome::scalar(Gamma::new(p.scalar("a"), 1.0).cdf(p.scalar("x")))),
+        .run(release::gamma_cdf),
         Check {
             function: "cdflib::ChiSquared::cdf (at 2a and 2x)",
             dataset: "gamma_cdf",
@@ -191,21 +143,19 @@ fn cdflib_matches_reference() {
                 },
             ],
         }
-        .run(|p| Outcome::scalar(ChiSquared::new(2.0 * p.scalar("a")).cdf(2.0 * p.scalar("x")))),
+        .run(release::chi2_cdf),
         Check {
             function: "cdflib::Beta::cdf",
             dataset: "beta_cdf",
             expected: &[],
         }
-        .run(|p| Outcome::scalar(Beta::new(p.scalar("a"), p.scalar("b")).cdf(p.scalar("x")))),
+        .run(release::beta_cdf),
         Check {
             function: "cdflib::FisherSnedecor::cdf",
             dataset: "f_cdf",
             expected: &[],
         }
-        .run(|p| {
-            Outcome::scalar(FisherSnedecor::new(p.scalar("d1"), p.scalar("d2")).cdf(p.scalar("x")))
-        }),
+        .run(release::f_cdf),
         Check {
             function: "cdflib::Binomial::cdf",
             dataset: "binom_cdf",
@@ -214,7 +164,7 @@ fn cdflib_matches_reference() {
                 points: expected::BINOM_CDF,
             }],
         }
-        .run(|p| Outcome::scalar(binomial(p).cdf(successes(p)))),
+        .run(release::binomial_cdf),
         Check {
             function: "cdflib::Normal::ccdf",
             dataset: "norm_sf",
@@ -223,7 +173,7 @@ fn cdflib_matches_reference() {
                 points: expected::NORMAL_CCDF,
             }],
         }
-        .run(|p| Outcome::scalar(Normal::new(0.0, 1.0).ccdf(p.scalar("x")))),
+        .run(release::normal_ccdf),
         Check {
             function: "cdflib::StudentsT::ccdf",
             dataset: "t_sf",
@@ -232,7 +182,7 @@ fn cdflib_matches_reference() {
                 points: expected::T_CCDF,
             }],
         }
-        .run(|p| Outcome::scalar(StudentsT::new(p.scalar("df")).ccdf(p.scalar("x")))),
+        .run(release::t_ccdf),
         Check {
             function: "cdflib::Gamma::ccdf",
             dataset: "gamma_sf",
@@ -241,7 +191,7 @@ fn cdflib_matches_reference() {
                 points: expected::GAMMA_CCDF_DIGITS,
             }],
         }
-        .run(|p| Outcome::scalar(Gamma::new(p.scalar("a"), 1.0).ccdf(p.scalar("x")))),
+        .run(release::gamma_ccdf),
         Check {
             function: "cdflib::ChiSquared::ccdf (at 2a and 2x)",
             dataset: "gamma_sf",
@@ -250,21 +200,19 @@ fn cdflib_matches_reference() {
                 points: expected::GAMMA_CCDF_DIGITS,
             }],
         }
-        .run(|p| Outcome::scalar(ChiSquared::new(2.0 * p.scalar("a")).ccdf(2.0 * p.scalar("x")))),
+        .run(release::chi2_ccdf),
         Check {
             function: "cdflib::Beta::ccdf",
             dataset: "beta_sf",
             expected: &[],
         }
-        .run(|p| Outcome::scalar(Beta::new(p.scalar("a"), p.scalar("b")).ccdf(p.scalar("x")))),
+        .run(release::beta_ccdf),
         Check {
             function: "cdflib::FisherSnedecor::ccdf",
             dataset: "f_sf",
             expected: &[],
         }
-        .run(|p| {
-            Outcome::scalar(FisherSnedecor::new(p.scalar("d1"), p.scalar("d2")).ccdf(p.scalar("x")))
-        }),
+        .run(release::f_ccdf),
         Check {
             function: "cdflib::Binomial::ccdf",
             dataset: "binom_sf",
@@ -273,7 +221,7 @@ fn cdflib_matches_reference() {
                 points: expected::BINOM_CCDF,
             }],
         }
-        .run(|p| Outcome::scalar(binomial(p).ccdf(successes(p)))),
+        .run(release::binomial_ccdf),
         Check {
             function: "cdflib::Normal::pdf",
             dataset: "norm_pdf",
@@ -306,7 +254,7 @@ fn cdflib_matches_reference() {
                 points: expected::GAMMA_PDF,
             }],
         }
-        .run(|p| Outcome::scalar(Gamma::new(p.scalar("a"), 1.0).pdf(p.scalar("x")))),
+        .run(release::gamma_pdf),
         Check {
             function: "cdflib::ChiSquared::pdf",
             dataset: "chi2_pdf",
@@ -315,7 +263,7 @@ fn cdflib_matches_reference() {
                 points: expected::CHI2_PDF,
             }],
         }
-        .run(|p| Outcome::scalar(ChiSquared::new(p.scalar("df")).pdf(p.scalar("x")))),
+        .run(release::chi2_pdf),
         Check {
             function: "cdflib::Beta::pdf",
             dataset: "beta_pdf",
@@ -324,7 +272,7 @@ fn cdflib_matches_reference() {
                 points: expected::BETA_PDF,
             }],
         }
-        .run(|p| Outcome::scalar(Beta::new(p.scalar("a"), p.scalar("b")).pdf(p.scalar("x")))),
+        .run(release::beta_pdf),
         Check {
             function: "cdflib::Binomial::pmf",
             dataset: "binom_pmf",
@@ -333,7 +281,7 @@ fn cdflib_matches_reference() {
                 points: expected::BINOM_PMF,
             }],
         }
-        .run(|p| Outcome::scalar(binomial(p).pmf(successes(p)))),
+        .run(release::binomial_pmf),
         Check {
             function: "cdflib::Binomial::ln_pmf",
             dataset: "binom_logpmf",
@@ -342,7 +290,7 @@ fn cdflib_matches_reference() {
                 points: expected::BINOM_LN_PMF,
             }],
         }
-        .run(|p| Outcome::scalar(binomial(p).ln_pmf(successes(p)))),
+        .run(release::binomial_ln_pmf),
         Check {
             function: "cdflib::Normal::inverse_ccdf",
             dataset: "norm_isf",
@@ -351,7 +299,7 @@ fn cdflib_matches_reference() {
                 points: expected::NORMAL_ISF,
             }],
         }
-        .run(|p| outcome(Normal::new(0.0, 1.0).inverse_ccdf(p.scalar("q")))),
+        .run(release::normal_upper_quantile),
         Check {
             function: "cdflib::StudentsT::inverse_ccdf",
             dataset: "t_isf",
@@ -370,7 +318,108 @@ fn cdflib_matches_reference() {
                 },
             ],
         }
-        .run(|p| outcome(StudentsT::new(p.scalar("df")).inverse_ccdf(p.scalar("q")))),
+        .run(release::t_upper_quantile),
+        // The quantiles from the lower tail (part 132): the searches of 086, 196, 197, 199, 213 and 218.
+        Check {
+            function: "cdflib::FisherSnedecor::inverse_cdf",
+            dataset: "f_ppf",
+            expected: &[
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::F_ZERO,
+                },
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::F_SEARCH,
+                },
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::F_TINY,
+                },
+            ],
+        }
+        .run(release::f_quantile),
+        Check {
+            function: "cdflib::Beta::inverse_cdf",
+            dataset: "betaincinv",
+            expected: &[
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::BETA_TINY,
+                },
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::BETA_SEARCH,
+                },
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::BETA_ERROR,
+                },
+            ],
+        }
+        .run(release::beta_quantile),
+        Check {
+            function: "cdflib::ChiSquared::inverse_cdf (at 2a, halved)",
+            dataset: "gamma_ppf",
+            expected: &[
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::CHI2_ZERO,
+                },
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::CHI2_SEARCH,
+                },
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::CHI2_TINY,
+                },
+            ],
+        }
+        .run(release::chi2_quantile),
+        Check {
+            function: "cdflib::Gamma::inverse_cdf",
+            dataset: "gamma_ppf",
+            expected: &[
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::GAMMA_ERROR,
+                },
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::GAMMA_DIGITS,
+                },
+            ],
+        }
+        .run(release::gamma_quantile),
+        Check {
+            function: "cdflib::StudentsT::inverse_cdf",
+            dataset: "t_ppf",
+            expected: &[
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::T_ERROR,
+                },
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::T_SEARCH,
+                },
+                Expected {
+                    finding: "336-cdflib-inverse-cdf",
+                    points: expected_lower::T_TINY,
+                },
+            ],
+        }
+        .run(release::t_quantile),
+        Check {
+            function: "cdflib::Normal::inverse_cdf",
+            dataset: "norm_ppf",
+            expected: &[Expected {
+                finding: "336-cdflib-inverse-cdf",
+                points: expected_lower::NORMAL_DIGITS,
+            }],
+        }
+        .run(release::normal_quantile),
     ];
     finish("cdflib", &results);
 }

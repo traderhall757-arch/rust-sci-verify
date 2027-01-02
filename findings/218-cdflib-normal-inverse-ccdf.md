@@ -42,6 +42,12 @@ inverse_ccdf(5e-324) = 38.46697905909965
 | 1e-310 | 37.662656306941685 | 37.663060331949524 | 37.663060331949524 |
 | 5e-324 | 38.46697905909965 | 38.467405617144344 | 38.467405617144344 |
 
+## Fix
+
+Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. Next to 1/2 and for a subnormal q, x^2 / 2 is the quantile of a gamma variable with shape 1/2 (`src/tails/gamma.rs`); elsewhere CDFLIB's value stays, which is right. All points of `norm_isf` and `norm_ppf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 7.1e-16).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route, judged with the dataset's tolerance): seeds 13401 and 13412, the release is wrong at 19,896 of 36,774 points of one seed, most of them next to 1/2; the fix at none. Speed in finding [086](086-cdflib-fisher-snedecor-inverse-ccdf.md).
+
 ## Notes
 
 - Root cause: `src/special/normal.rs:227`, `dinvnr`: Newton steps on `cumnor(x) - p`. Near the median the difference of two numbers near 1/2 has an absolute error of 1e-16, so the answer has too. At subnormal q `cumnor` returns 0 (finding 217), so the starting value is returned unrefined; the comment there says so.
@@ -50,4 +56,4 @@ inverse_ccdf(5e-324) = 38.46697905909965
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 and 100 digits, judged with the dataset's tolerance): seed 10213, 600 points with a normal q away from 1/2: none. Seed 10214, 300 points near 1/2: 234 fail, worst 14%. Seed 10215, 200 points with a subnormal q: all fail, by about 1.1e-5.
 - xsf (`-ndtri(q)`) and scirs2-stats (`Normal::isf`) are right at every one of these points.
 - Gap-map row `scipy.stats.norm.isf`, where cdflib is the other full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

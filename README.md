@@ -26,7 +26,7 @@ See [docs/status.md](docs/status.md) for what is done and what is next, and
 | apodize 1.0.0 | [report](reports/apodize-1.0.0.md) |  |
 | biquad 0.6.0 | [report](reports/biquad-0.6.0.md) |  |
 | butterworth 0.1.0 | [report](reports/butterworth-0.1.0.md) | [report with the patch](reports/butterworth-fix-0.1.0.md) |
-| cdflib 0.4.4 | [report](reports/cdflib-0.4.4.md) |  |
+| cdflib 0.4.4 | [report](reports/cdflib-0.4.4.md) | [report with the patch](reports/cdflib-fix-0.1.0.md) |
 | find_peaks 0.1.5 | [report](reports/find_peaks-0.1.5.md) | [report with the patch](reports/find-peaks-fix-0.1.0.md) |
 | gauss-quad 0.3.2 | [report](reports/gauss-quad-0.3.2.md) |  |
 | good_lp 1.16.0 | [report](reports/good_lp-1.16.0.md) |  |

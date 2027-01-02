@@ -58,6 +58,12 @@ F(33, 66000).ccdf(47.5) = 0e0
 
 Where SciPy is wrong too, the second route is `mpmath.betainc(a, b, 0, x, regularized=True)`, `mpmath.ncdf` and `mpmath.gammainc(a, 0, x, regularized=True)`: all give the same doubles as the dataset's route.
 
+## Fix
+
+Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. Beta and F tails below 1e-200 come from the integral of finding [216](216-cdflib-cdf-large-parameters.md), which has no factors that underflow on the way. The normal tail below the smallest normal double is that of a gamma variable with shape 1/2, and gamma tails keep the digits that a subnormal number holds. All points of `norm_cdf`, `norm_sf`, `gamma_cdf`, `beta_cdf` and `f_sf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 3.7e-13, for F).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route, judged with the dataset's tolerance): seeds 13401, 13412 (the normal distribution), 13415 and 13416, the release is wrong at 476 of 36,828 normal tails; the fix at none. Where dfd + dfn x overflows, or a share of it underflows, an F tail is the first term of its series (finding [215](215-cdflib-students-t-cdf-overflow.md)); a gamma tail is too, where shape times z underflows. One limit stays and is documented in the patch: the gamma tail is 0 where rate times x underflows.
+
 ## Notes
 
 - Root cause for beta and F: `src/special/beta.rs`, `beta_up` (lines 763-832) and `beta_grat` (1017-1094), the pair that `beta_inc` uses for a small b and a large a. Their scale factors (`r`, `u`, and exp(-mu) with mu near the exponent limit) underflow or become subnormal although the finished sum is a normal double. `beta_grat` reports the case u = 0 as an error, which `beta_inc` ignores (lines 1623-1668), so what is left is 0 or the few digits a subnormal number holds.
@@ -67,4 +73,4 @@ Where SciPy is wrong too, the second route is `mpmath.betainc(a, b, 0, x, regula
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 and 100 digits, judged with the dataset's tolerance): seed 10236, 120 beta tails below 1e-298: 14 fail, 7 of them 0. Seed 10240, 600 beta tails between 1e-300 and 1e-50: 6 fail, two of them 0 instead of 1.1e-274 and 4.6e-295. Seed 10235, 120 F tails from 1e-311 to 1e-298: 18 fail, 8 of them 0. Seed 10239, 600 F tails from 1e-300 to 1e-50: 2 fail, by up to 0.18% (at 7.4e-269). Seeds 10216 and 10223, 400 ordinary points each: F 2 (both tails of 1.5e-306 and below), beta none. Seed 10212, 300 normal points with x from -37.4 to -38.6: 198 fail, all from -37.5276 on. Seed 10211, 300 gamma tails near 1e-308: 137 fail, the largest lost answer 7.4e-309. A search over a from 300 to 9,000 and b from 16.5 to 38.5 found the largest answer returned as 0: 3.9e-262 at (8850, 38.5, 0.91901).
 - xsf (`betainc`, `fdtrc`, `ndtr`) is right in all of these scans but for one beta tail of seed 10240, 6.1e-13 off (tolerance 5e-13).
 - Gap-map rows `scipy.stats.beta.cdf`, `f.sf`, `norm.cdf`, `norm.sf` and `chi2.cdf`; cdflib is not listed there as a match, checked because the crate is already in the build.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

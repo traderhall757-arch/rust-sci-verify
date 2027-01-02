@@ -39,6 +39,12 @@ Output:
 | (1, 1e-165) | 785.6249661500005 | 752.775083423669 | 752.775083423669 |
 | (10, 1e-300) | 1957.4999902125 | 1427.7719561298886 | 1427.7719561298886 |
 
+## Fix
+
+Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. The chi-squared quantile is twice that of a gamma variable of half the degrees of freedom: Newton's method on the logarithm of the smaller tail as a function of ln z, which is concave, so that from the first step on every one stays on the same side of the root (starting bounds of B. Laurent and P. Massart, Ann. Statist. 28 (2000) 1302-1338), and the normal quantile above 1e20 degrees of freedom (`src/tails/gamma.rs`). All points of `chi2_isf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 3.6e-14).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route, judged with the dataset's tolerance): seeds 13401, 13413 and 13414: the fix is wrong at no point. Speed in finding [086](086-cdflib-fisher-snedecor-inverse-ccdf.md).
+
 ## Notes
 
 - Root cause, tiny q: the stepping search hands over to a bracketing root search (`src/search/dzror.rs:228`, CDFLIB's `dzror`), which tests whether two function values have the same sign by `0 <= fc * fb`. The values are of size q at most there, so for q below about 2.2e-162, the square root of the smallest double, the product underflows to 0, the test is true for opposite signs, the bracket is lost and the search ends at a point it had only stepped to (always the same few numbers, such as 1957.4999902125). Confirmed with a scratch copy that compares the signs themselves: at q from 1e-310 to 1e-300 the errors, 3% to 170%, fall to at most 1%, half of them below 2e-9.
@@ -47,4 +53,4 @@ Output:
 - On `chi2_isf` 265 of 330 points with q > 0 fail; lists `CHI2_TINY` (75) and `CHI2_SEARCH` (190) in `crates/check-cdflib/src/expected.rs`.
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance): seed 9902, 500 points, df = 2 10^U(-2, 5), q normal: 10^U(-307.6, -0.3), 10^U(-20, -0.3) and 1 - 10^U(-15, -0.3): 432 fail; 62 of the 63 with q < 1e-161 are off by more than 0.1%, the largest such q being 5.3e-164; 36 answers are 0 where the true value is not. Seed 9901, 300 points with a subnormal q: all fail, all by more than 1e-6.
 - Gap-map row `scipy.stats.chi2.isf`, where cdflib is the other full match. xsf's `chdtri` is right there for every normal q (finding 085).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.
