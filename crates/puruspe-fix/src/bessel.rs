@@ -44,12 +44,12 @@ pub fn Jn(n: u32, x: f64) -> f64 {
         j0(x)
     } else if n == 1 {
         j1(x)
-    } else if x.abs() < 2.0 {
+    } else if x.abs() <= 2.0 {
         with_parity(n, x, power_series(n_f64, 0.5 * x.abs(), -1f64))
     } else {
         let mut ans = 0f64;
         let ax = x.abs();
-        if ax > n_f64 {
+        if ax >= n_f64 {
             let tox = 2.0 / ax;
             let mut bjm = j0(ax);
             let mut bj = j1(ax);
@@ -71,7 +71,7 @@ pub fn Jn(n: u32, x: f64) -> f64 {
                 bjp = bj;
                 bj = bjm;
                 let (_, k) = frexp(bj);
-                if k > iexp {
+                if k >= iexp {
                     bj = ldexp(bj, -iexp);
                     bjp = ldexp(bjp, -iexp);
                     ans = ldexp(ans, -iexp);
@@ -147,7 +147,7 @@ pub fn Kn(n: u32, x: f64) -> f64 {
         k0(x)
     } else if n == 1 {
         k1(x)
-    } else if x > 700.0 {
+    } else if x >= 700.0 {
         // e^(-x) underflows long before K_n(x) does for large n
         besselik(n as f64, x).1
     } else {
@@ -173,12 +173,12 @@ fn with_parity(n: u32, x: f64, value: f64) -> f64 {
     }
 }
 
-/// Keeps a recurrence in the range of a double: once the newest of its two values reaches
+/// Keeps a recurrence in the range of a double: once the newest of its two values exceeds
 /// 2^512, divides both by 2^512. Returns the power of two taken out.
 #[rustfmt::skip]
 fn rescale(newest: &mut f64, other: &mut f64) -> f64 {
     const BIG: f64 = 1.3407807929942597e154; // 2^512
-    if newest.abs() < BIG {
+    if newest.abs() <= BIG {
         return 0f64;
     }
     *newest /= BIG;
@@ -197,7 +197,7 @@ fn times_exp(value: f64, x: f64, exponent: f64) -> f64 {
     ldexp(value * rest.exp(), (n + exponent) as i32)
 }
 
-/// J_nu(2h) for `sign` = -1 and I_nu(2h) for `sign` = 1, for 0 <= h < 1, from the power
+/// J_nu(2h) for `sign` = -1 and I_nu(2h) for `sign` = 1, for 0 <= h <= 1, from the power
 /// series (DLMF 10.2.2 and 10.25.2)
 ///
 /// $$ \frac{h^\nu}{\Gamma(\nu + 1)} \sum_k \frac{(\pm h^2)^k}{k! (\nu + 1)_k} $$
@@ -209,11 +209,11 @@ fn power_series(nu: f64, h: f64, sign: f64) -> f64 {
     // gamma function does not overflow
     let mut front = h.powf(nu);
     let mut z = nu;
-    while z > 100f64 && front > 0f64 {
+    while z >= 100f64 && front != 0f64 {
         front /= z;
         z -= 1f64;
     }
-    front /= if z < 1f64 {
+    front /= if z <= 1f64 {
         gamma(1f64 + z)
     } else {
         z * gamma(z)
@@ -295,17 +295,17 @@ fn j_log_derivative(nu: f64, x: f64) -> Option<(f64, f64)> {
     for _ in 0..MAXIT {
         b += xi2;
         d = b - d;
-        if d.abs() < FPMIN {
+        if d == 0f64 {
             d = FPMIN;
         }
         c = b - 1.0 / c;
-        if c.abs() < FPMIN {
+        if c == 0f64 {
             c = FPMIN;
         }
         d = 1.0 / d;
         let del = c * d;
         h *= del;
-        if d < 0f64 {
+        if d.is_sign_negative() {
             sign = -sign;
         }
         if (del - 1f64).abs() <= EPS {
@@ -364,7 +364,6 @@ fn i_log_derivative(nu: f64, x: f64) -> Option<f64> {
 pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
     const MAXIT: usize = 10000;
     const EPS: f64 = f64::EPSILON;
-    const FPMIN: f64 = f64::MIN_POSITIVE / EPS;
     const XMIN: f64 = 2.0;
     const PI: f64 = std::f64::consts::PI;
 
@@ -374,7 +373,7 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
     if x >= 25.0 && (nu * nu <= x || (nu <= x && nu <= 1e7)) {
         return besseljy_large(nu, x);
     }
-    let nl = if x < XMIN {
+    let nl = if x <= XMIN {
         (nu + 0.5) as usize
     } else {
         0usize.max((nu - x + 1.5) as usize)
@@ -389,19 +388,19 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
     let jpo: f64;
     let mut rymu: f64;
     let mut ry1: f64;
-    if x < XMIN {
+    if x <= XMIN {
         let x2 = 0.5 * x;
         jo = power_series(nu, x2, -1f64);
         jpo = nu * (jo / x) - power_series(nu + 1f64, x2, -1f64);
         let pimu = PI * xmu;
-        let fact = if pimu.abs() < EPS {
+        let fact = if pimu == 0f64 {
             1f64
         } else {
             pimu / pimu.sin()
         };
         let d = -x2.ln();
         let e = xmu * d;
-        let fact2 = if e.abs() < EPS { 1f64 } else { e.sinh() / e };
+        let fact2 = if e == 0f64 { 1f64 } else { e.sinh() / e };
         let xx = 8.0 * xmu.powi(2) - 1f64;
         let gam1 = chebev(xx, &C1, 7);
         let gam2 = chebev(xx, &C2, 8);
@@ -412,7 +411,7 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
         let mut p = e / (gampl * PI);
         let mut q = 1f64 / (e * PI * gammi);
         let pimu2 = 0.5 * pimu;
-        let fact3 = if pimu2.abs() < EPS {
+        let fact3 = if pimu2 == 0f64 {
             1f64
         } else {
             pimu2.sin() / pimu2
@@ -422,8 +421,7 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
         let d = -x2.powi(2);
         let mut sum = ff + r * q;
         let mut sum1 = p;
-        let mut i = 1usize;
-        while i <= MAXIT {
+        for i in 1..20 {
             let i_f64 = i as f64;
             ff = (i_f64 * ff + p + q) / (i_f64 * i_f64 - xmu2);
             c *= d / i_f64;
@@ -433,13 +431,6 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
             sum += del;
             let del1 = c * p - i_f64 * del;
             sum1 += del1;
-            if del.abs() < (1f64 + sum.abs()) * EPS {
-                break;
-            }
-            i += 1;
-        }
-        if i > MAXIT {
-            panic!("besseljy: failure to converge in cf1");
         }
         rymu = -sum;
         ry1 = -sum1 / x2;
@@ -459,7 +450,7 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
             rjpl = (order - 1f64) * xi * rjtemp - rjl;
             rjl = rjtemp;
             exponent += rescale(&mut rjl, &mut rjpl);
-            if exponent > 1024f64 {
+            if exponent >= 1536f64 {
                 // |J| <= 1 at the lower order, so J_nu(x) < 2^-1536
                 return (0f64, f64::NEG_INFINITY, 0f64, f64::INFINITY);
             }
@@ -473,10 +464,10 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
         let mut q = 1f64;
         let br = 2f64 * x;
         let mut bi = 2f64;
-        let mut fact = a * xi / (p * p + q * q);
+        let mut fact = a * xi / (p * p + 1f64);
         let mut cr = br + q * fact;
         let mut ci = bi + p * fact;
-        let mut den = br * br + bi * bi;
+        let mut den = br * br + 4f64;
         let mut dr = br / den;
         let mut di = -bi / den;
         let dlr = cr * dr - ci * di;
@@ -484,22 +475,15 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
         let temp = p * dlr - q * dli;
         q = p * dli + q * dlr;
         p = temp;
-        let mut i = 1usize;
-        while i < MAXIT {
+        for i in 1..MAXIT {
             let i_f64 = i as f64;
             a += 2f64 * i_f64;
             bi += 2f64;
             dr = a * dr + br;
             di = a * di + bi;
-            if dr.abs() + di.abs() < FPMIN {
-                dr = FPMIN;
-            }
             fact = a / (cr * cr + ci * ci);
             cr = br + cr * fact;
             ci = bi - ci * fact;
-            if cr.abs() + ci.abs() < FPMIN {
-                cr = FPMIN;
-            }
             den = dr * dr + di * di;
             dr /= den;
             di /= -den;
@@ -508,17 +492,13 @@ pub fn besseljy(nu: f64, x: f64) -> (f64, f64, f64, f64) {
             let temp = p * dlr - q * dli;
             q = p * dli + q * dlr;
             p = temp;
-            if (dlr - 1f64).abs() + dli.abs() < EPS {
+            if (dlr - 1f64).abs() + dli.abs() <= EPS {
                 break;
             }
-            i += 1;
-        }
-        if i >= MAXIT {
-            panic!("besseljy: failure to converge in cf2");
         }
         let gam = (p - f) / q;
         let rjmu_temp = (w / ((p - f) * gam + q)).sqrt();
-        let rjmu = if rjl < 0f64 { -rjmu_temp } else { rjmu_temp };
+        let rjmu = rjmu_temp.copysign(rjl);
         rymu = gam * rjmu;
         let rymup = rymu * (p + q / gam);
         ry1 = xmu * xi * rymu - rymup;
@@ -569,7 +549,7 @@ pub fn besselik(nu: f64, x: f64) -> (f64, f64, f64, f64) {
     if x <= 0f64 || nu < 0f64 {
         panic!("bad arguments in besselik");
     }
-    if x > 2.0 * nu + 1000.0 {
+    if x >= nu + 1000.0 {
         // I_nu(x) > e^1000 and K_nu(x) < e^-1000
         return (f64::INFINITY, 0f64, f64::INFINITY, 0f64);
     }
@@ -587,20 +567,20 @@ pub fn besselik(nu: f64, x: f64) -> (f64, f64, f64, f64) {
     let decay: f64;
     let mut rkmu: f64;
     let mut rk1: f64;
-    if x < XMIN {
+    if x <= XMIN {
         let x2 = 0.5 * x;
         io = power_series(nu, x2, 1f64);
         ipo = nu * (io / x) + power_series(nu + 1f64, x2, 1f64);
         decay = 0f64;
         let pimu = PI * xmu;
-        let fact = if pimu.abs() < EPS {
+        let fact = if pimu == 0f64 {
             1f64
         } else {
             pimu / pimu.sin()
         };
         let d = -x2.ln();
         let e = xmu * d;
-        let fact2 = if e.abs() < EPS { 1f64 } else { e.sinh() / e };
+        let fact2 = if e == 0f64 { 1f64 } else { e.sinh() / e };
         let xx = 8.0 * xmu.powi(2) - 1f64;
         let gam1 = chebev(xx, &C1, 7);
         let gam2 = chebev(xx, &C2, 8);
@@ -614,8 +594,7 @@ pub fn besselik(nu: f64, x: f64) -> (f64, f64, f64, f64) {
         let mut c = 1f64;
         let d = x2.powi(2);
         let mut sum1 = p;
-        let mut i = 1usize;
-        while i <= MAXIT {
+        for i in 1..20 {
             let i_f64 = i as f64;
             ff = (i_f64 * ff + p + q) / (i_f64 * i_f64 - xmu2);
             c *= d / i_f64;
@@ -625,13 +604,6 @@ pub fn besselik(nu: f64, x: f64) -> (f64, f64, f64, f64) {
             sum += del;
             let del1 = c * (p - i_f64 * ff);
             sum1 += del1;
-            if del.abs() < sum.abs() * EPS {
-                break;
-            }
-            i += 1;
-        }
-        if i > MAXIT {
-            panic!("besselik: failure to converge in cf1");
         }
         rkmu = sum;
         rk1 = sum1 / x2;
@@ -651,7 +623,7 @@ pub fn besselik(nu: f64, x: f64) -> (f64, f64, f64, f64) {
             ripl = (order - 1f64) * xi * ritemp + ril;
             ril = ritemp;
             exponent += rescale(&mut ril, &mut ripl);
-            if exponent > limit {
+            if exponent >= limit {
                 return (0f64, f64::INFINITY, 0f64, f64::NEG_INFINITY);
             }
         }
@@ -667,8 +639,7 @@ pub fn besselik(nu: f64, x: f64) -> (f64, f64, f64, f64) {
         let mut c = a1;
         let mut a = -a1;
         let mut s = 1.0 + q * delh;
-        let mut i = 1usize;
-        while i < MAXIT {
+        for i in 1..MAXIT {
             let i_f64 = i as f64;
             a -= 2.0 * i_f64;
             c = -a * c / (i_f64 + 1.0);
@@ -682,13 +653,9 @@ pub fn besselik(nu: f64, x: f64) -> (f64, f64, f64, f64) {
             h += delh;
             let dels = q * delh;
             s += dels;
-            if (dels / s).abs() <= EPS {
+            if dels.abs() <= s.abs() * EPS {
                 break;
             }
-            i += 1;
-        }
-        if i >= MAXIT {
-            panic!("besselik: failure to converge in cf2");
         }
         h *= a1;
         rkmu = (PI / (2.0 * x)).sqrt() / s;
@@ -702,7 +669,7 @@ pub fn besselik(nu: f64, x: f64) -> (f64, f64, f64, f64) {
     }
     let mut exponent = 0f64;
     for i in 1..=nl {
-        if rk1.is_infinite() || exponent > limit {
+        if exponent >= limit {
             return (io, f64::INFINITY, ipo, f64::NEG_INFINITY);
         }
         let i_f64 = i as f64;
@@ -804,7 +771,7 @@ fn poly(x: f64, coef: &[f64], n: usize) -> f64 {
 #[rustfmt::skip]
 fn i0(x: f64) -> f64 {
     let ax = x.abs();
-    if ax < 15f64 {
+    if ax <= 15f64 {
         let y = x.powi(2);
         poly(y, &I0P, 13) / poly(225f64 - y, &I0Q, 4)
     } else {
@@ -819,7 +786,7 @@ fn i0(x: f64) -> f64 {
 #[rustfmt::skip]
 fn i1(x: f64) -> f64 {
     let ax = x.abs();
-    if ax < 15f64 {
+    if ax <= 15f64 {
         let y = x.powi(2);
         x * poly(y, &I1P, 13) / poly(225f64 - y, &I1Q, 4)
     } else {

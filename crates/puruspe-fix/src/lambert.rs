@@ -27,9 +27,9 @@ const E_REST: f64 = 1.4456468917292502e-16;
 #[rustfmt::skip]
 pub fn lambert_w0(x: f64) -> f64 {
     let distance = (x - NEG_INV_E) - NEG_INV_E_REST;
-    if distance < 1e-3 {
+    if distance <= 1e-3 {
         at_branch_point((2.0 * E * distance).sqrt())
-    } else if x.abs() < 0.02 {
+    } else if x.abs() <= 0.02 {
         x * polynomial(x, MACLAURIN)
     } else {
         lambert_w::lambert_w0(x)
@@ -49,7 +49,7 @@ pub fn lambert_w0(x: f64) -> f64 {
 #[rustfmt::skip]
 pub fn lambert_wm1(x: f64) -> f64 {
     let distance = (x - NEG_INV_E) - NEG_INV_E_REST;
-    if distance < 1e-3 {
+    if distance <= 1e-3 {
         at_branch_point(-(2.0 * E * distance).sqrt())
     } else {
         lambert_w::lambert_wm1(x)
@@ -127,18 +127,15 @@ const MACLAURIN: [f64; 14] = [
 #[rustfmt::skip]
 pub fn lambert_w(k: i32, z_re: f64, z_im: f64) -> (f64, f64) {
     let z = Complex64::new(z_re, z_im);
-    if !(z_re.is_finite() && z_im.is_finite()) {
-        return (f64::NAN, f64::NAN);
-    }
     if z_re == 0.0 && z_im == 0.0 {
         let w = if k == 0 { 0.0 } else { f64::NEG_INFINITY };
         return (w, 0.0);
     }
     // The branch point -1/e belongs to W_0, to W_-1 on and above the real axis and to W_1 below
     let other = if z_im >= 0.0 { -1 } else { 1 };
-    let w = if (z - NEG_INV_E).norm() < 0.3 && (k == 0 || k == other) {
+    let w = if (z - NEG_INV_E).norm() <= 0.3 && (k == 0 || k == other) {
         near_branch_point(z, k == 0)
-    } else if k == 0 && z.norm() < 10.0 {
+    } else if k == 0 && z.norm() <= 10.0 {
         principal(z)
     } else {
         from_logarithm(k, z)
@@ -156,9 +153,9 @@ fn is_last(step: Complex64, w: Complex64) -> bool {
 #[rustfmt::skip]
 fn ln(z: Complex64) -> Complex64 {
     let largest = z.re.abs().max(z.im.abs());
-    let power = if largest > 1e300 {
+    let power = if largest >= 1e300 {
         -8.0
-    } else if largest < 1e-290 {
+    } else if largest <= 1e-290 {
         100.0
     } else {
         0.0
@@ -185,7 +182,7 @@ fn from_logarithm(k: i32, z: Complex64) -> Complex64 {
     let ln_w = |w: Complex64| {
         let mut res = ln(if is_real { -w } else { w });
         if branch * res.im < 0.0 {
-            res.im += turn * branch.signum();
+            res.im += turn.copysign(branch);
         }
         res
     };
@@ -206,10 +203,10 @@ fn principal(z: Complex64) -> Complex64 {
     // Winitzki's approximation (Lect. Notes Comput. Sci. 2667 (2003) 780-789) is within 20% off
     // the branch cut. Next to z = -1, where it fails, two terms of the asymptotic series are as
     // good.
-    let mut w = if z.re < -0.5 {
+    let mut w = if z.re <= -0.5 {
         let logarithm = ln(z);
         logarithm - ln(logarithm)
-    } else if z.norm() < 1e-3 {
+    } else if z.norm() <= 1e-3 {
         z - z * z
     } else {
         let logarithm = ln(z + 1.0);
@@ -251,7 +248,7 @@ fn near_branch_point(z: Complex64, is_principal: bool) -> Complex64 {
 /// 1 + (u - 1) e^u, the sum of (n - 1) u^n / n!, without cancellation for small u
 #[rustfmt::skip]
 fn one_plus(u: Complex64) -> Complex64 {
-    if u.norm() > 1.0 {
+    if u.norm() >= 1.0 {
         return (u - 1.0) * u.exp() + 1.0;
     }
     let mut term = u;

@@ -1702,7 +1702,7 @@ fn beta_factors(a: f64, b: f64) -> (f64, f64) {
 /// The value of the error function at `x`
 #[rustfmt::skip]
 pub fn erf(x: f64) -> f64 {
-    if x.abs() < 0.5 {
+    if x.abs() <= 0.5 {
         // The Maclaurin series (DLMF 7.6.1): 1 - erfc(x) has lost the digits of a small x
         return x * polynomial(x * x, ERF_MACLAURIN);
     }
@@ -1734,10 +1734,10 @@ pub fn inverfc(p: f64) -> f64 {
         return f64::INFINITY;
     } else if p > 1f64 {
         return -inverfc(2f64 - p);
-    } else if p > 0.5 {
+    } else if p >= 0.5 {
         // 1 - p is exact
-        return inverf(1f64 - p);
-    } else if p < FPMIN {
+        return inverf_center(1f64 - p);
+    } else if p <= FPMIN {
         return inverfc_tail(p);
     }
 
@@ -1785,12 +1785,15 @@ pub fn inverf(p: f64) -> f64 {
     } else if p >= 0.5 {
         return inverfc(1f64 - p);
     }
-    // The first terms of the Maclaurin series (DLMF 7.17.3) are within 1e-3, and two steps
-    // of Halley's method on erf(x) = p give the rest.
-    let t = p / FRAC_2_SQRT_PI;
-    let t2 = t * t;
-    let mut x = t * (1f64 + t2 * (1f64 / 3f64 + t2 * (7f64 / 30f64 + t2 * (127f64 / 630f64))));
-    for _ in 0..2 {
+    inverf_center(p)
+}
+
+/// `inverf` for p from -1/2 to 1/2: Halley's method on erf(x) = p from the first term of the
+/// Maclaurin series (DLMF 7.17.3), which is within 6%. Each step cubes the error.
+#[rustfmt::skip]
+fn inverf_center(p: f64) -> f64 {
+    let mut x = p / FRAC_2_SQRT_PI;
+    for _ in 0..3 {
         let err = p - erf(x);
         x += err / (FRAC_2_SQRT_PI * (-x * x).exp() - x * err);
     }

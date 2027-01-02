@@ -50,7 +50,7 @@ pub fn faddeeva(re: f64, im: f64) -> (f64, f64) {
     /* but either of the components may be off by orders of magnitude.  */
     /* **************************************************************** */
 
-    if yabs < 1e-8 * xabs {
+    if yabs <= 1e-8 * xabs {
         let wi = im_w_of_x(x);
         let e2 = if xabs > 27. {
             0.
@@ -61,7 +61,7 @@ pub fn faddeeva(re: f64, im: f64) -> (f64, f64) {
             return (e2, wi);
         }
         // 2y (x wi - 1 / sqrt(pi)), whose bracket cancels for large x
-        let small = if xabs < 7. {
+        let small = if xabs <= 7. {
             y * 2. * (x * wi - INV_SQRT_PI)
         } else {
             INV_SQRT_PI * (y / x) / x * asymptotic(0.5 / x / x)
@@ -75,13 +75,13 @@ pub fn faddeeva(re: f64, im: f64) -> (f64, f64) {
     /* but either of the components may be off by orders of magnitude.  */
     /* **************************************************************** */
 
-    if xabs < 1e-8 * yabs {
+    if xabs <= 1e-8 * yabs {
         let wr = erfcx(y);
         if xabs == 0. {
             return (wr, 0.);
         }
         // The bracket cancels for large y
-        let wi = if y < 7. {
+        let wi = if y <= 7. {
             x * (2. * (INV_SQRT_PI - y * wr))
         } else {
             INV_SQRT_PI * (x / y) / y * asymptotic(-0.5 / y / y)
@@ -90,7 +90,7 @@ pub fn faddeeva(re: f64, im: f64) -> (f64, f64) {
     }
 
     let largest = xabs.max(yabs);
-    if largest > f64::MAX / 4. && largest < f64::INFINITY {
+    if largest >= f64::MAX / 4. {
         // w(z) is i / (sqrt(pi) z) above the real axis, and the sum of x^2 / y and y could
         // overflow. Below the axis w(z) and w(z / 4) overflow together.
         let (wr, wi) = away_from_axes(x / 4., y / 4.);

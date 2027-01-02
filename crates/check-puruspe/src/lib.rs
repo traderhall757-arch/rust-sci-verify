@@ -6,6 +6,8 @@
 #[cfg(test)]
 mod betai_paths;
 #[cfg(test)]
+mod clock;
+#[cfg(test)]
 mod coefficients;
 #[cfg(test)]
 mod expected;

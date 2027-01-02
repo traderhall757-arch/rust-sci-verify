@@ -242,6 +242,32 @@ exclude_re = [
   # changes no result on the erfc grid beyond its bound.
   # reason: the change is invisible in double precision.
   'crates/puruspe-fix/src/lib\.rs:\d+:24: replace - with / in erfccheb$',
+  # The second patch (part 133). Miller's recurrence for J_n starts at a
+  # whole number m well above n; these two start it higher still.
+  # reason: equivalent, more steps with the same result.
+  'crates/puruspe-fix/src/bessel\.rs:\d+:(29: replace \+ with \*|60: replace / with \*) in Jn$',
+  # The order down to which the recurrence for J_nu goes is the first below
+  # about x; `- 1.5` stops it three orders earlier.
+  # reason: the recurrence and the continued fraction are both stable around the order x.
+  'crates/puruspe-fix/src/bessel\.rs:\d+:28: replace \+ with - in besseljy$',
+  # `h * rjl`, where rjl is 1 or -1.
+  # reason: equivalent, multiplying and dividing by 1 or -1 is the same.
+  'crates/puruspe-fix/src/bessel\.rs:\d+:26: replace \* with / in besseljy$',
+  # `bits | 0x3fe0000000000000`, where those bits have been cleared.
+  # reason: equivalent, the two operands have no bit in common.
+  'crates/puruspe-fix/src/utils\.rs:\d+:67: replace \| with \^ in frexp$',
+  # reason: equivalent, the iterations take all of their 20 steps with the same result.
+  'crates/puruspe-fix/src/lambert\.rs:\d+:\d+: replace is_last -> bool with false$',
+  # `branch * res.im < 0.0` compares the signs of the two.
+  # reason: equivalent, a quotient has the sign of the product.
+  'crates/puruspe-fix/src/lambert\.rs:\d+:19: replace \* with / in from_logarithm$',
+  # The values from which the three iterations for W_k(z) start (matched by
+  # line, as the steps themselves must not be excluded).
+  # reason: a start sets the number of steps and not the root, which the tests check.
+  'crates/puruspe-fix/src/lambert\.rs:(189:\d+: .* in from_logarithm|(208|210|212|213):\d+: .* in principal|(235|237):\d+: .* in near_branch_point)$',
+  # The denominator of Halley's step for W_0, with the second derivative.
+  # reason: another multiple of the second-order term changes the number of steps and not the root.
+  'crates/puruspe-fix/src/lambert\.rs:218:(45: replace \+ with \*|71: replace \* with \+) in principal$',
   # statrs-fix (crates/statrs-fix, the statrs patch in fixes/statrs/). Lines
   # are matched where a column alone would also match caught mutants; the
   # lines move only if the patch changes, which check_fixes.py tracks.

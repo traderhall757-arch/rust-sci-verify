@@ -149,6 +149,15 @@ fn bessel_functions_beyond_the_doubles() {
     close(fix::Jn(2, 1e-155), 1.25e-311, 1e-15);
     close(fix::In(2, -1e-155), 1.25e-311, 1e-15);
     close(fix::In(3, -1e-100), -2.083_333_333_333_333_3e-302, 1e-15);
+    // Of an odd order, and at 0 itself not -0
+    assert!(fix::Jn(3, 0.0).is_sign_positive() && fix::In(3, 0.0).is_sign_positive());
+    // Y_1 is infinite already
+    assert_eq!(fix::besseljy(4.0, 1e-309), (0.0, -INF, 0.0, INF));
+    assert_eq!(fix::besselik(4.0, 1e-309), (0.0, INF, 0.0, -INF));
+    // e^3000 2^-5290
+    let (i, k) = fix::Inu_Knu(5057.25, 3000.0);
+    close(i, 1.987_910_897_391_914e-290, 1e-12);
+    close(k, 4.277_471_365_971_941e285, 1e-12);
 }
 
 #[test]
@@ -182,6 +191,13 @@ fn besseljy_gives_up_far_above_a_huge_order() {
     let _ = fix::besseljy(1.1e7, 1.11e7);
 }
 
+/// Between the square root of x and x only orders up to 10^7 have the expansion for large x.
+#[test]
+#[should_panic(expected = "x too large in besseljy")]
+fn besseljy_gives_up_above_twice_a_huge_order() {
+    let _ = fix::besseljy(2e7, 5e7);
+}
+
 #[test]
 fn erf_and_its_inverses() {
     for (x, y) in ERF {
@@ -200,6 +216,7 @@ fn erf_and_its_inverses() {
     for (p, x) in INVERFC {
         close(fix::inverfc(p), x, 1e-15);
     }
+    close(fix::inverfc(1.0 - 1e-10), 8.862_269_987_795_026e-11, 1e-15);
     for i in 1..200 {
         let p = f64::from(i) / 200.0;
         close(fix::erf(fix::inverf(p)), p, 2e-15);
@@ -356,8 +373,10 @@ fn complex_lambert_w() {
     assert_eq!(fix::lambert_w(0, 0.0, 0.0), (0.0, 0.0));
     assert_eq!(fix::lambert_w(3, 0.0, 0.0), (-INF, 0.0));
     for (x, y) in [(INF, 0.0), (1.0, NAN), (NAN, 1.0), (1.0, -INF)] {
-        let w = fix::lambert_w(0, x, y);
-        assert!(w.0.is_nan() && w.1.is_nan());
+        for k in [-2, -1, 0, 1] {
+            let w = fix::lambert_w(k, x, y);
+            assert!(w.0.is_nan() && w.1.is_nan(), "{w:?}");
+        }
     }
 }
 
