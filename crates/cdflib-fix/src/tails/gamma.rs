@@ -48,11 +48,11 @@ fn tail(a: f64, z: f64, upper: bool) -> (Pair, f64) {
         return (terms, all() * value);
     }
     let ratio = match (upper, z <= a) {
+        // A lower tail of at most 1/2 is solved from below, where z < a.
+        (false, _) => lower_ratio(a, z),
         (true, false) => upper_ratio(a, z),
-        (false, true) => lower_ratio(a, z),
         // The other tail is not much larger next to a quantile.
         (true, true) => all() - lower_ratio(a, z),
-        (false, false) => all() - upper_ratio(a, z),
     };
     (terms, ratio)
 }

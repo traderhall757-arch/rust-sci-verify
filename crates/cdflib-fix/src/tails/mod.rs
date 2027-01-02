@@ -196,6 +196,9 @@ mod tests {
         // The answers are powers of the probability, and can leave the range of a double.
         let t = StudentsT::new(0.002).inverse_cdf(0.2).unwrap();
         assert!((t / -2.0885554491409302e197 - 1.0).abs() < 1e-12, "{t:e}");
+        // Here x / (1 - x) leaves the range too, but its square root does not.
+        let t = StudentsT::new(0.001).inverse_cdf(0.3).unwrap();
+        assert!((t / -1.1166011909601347e220 - 1.0).abs() < 1e-11, "{t:e}");
         assert_eq!(Gamma::new(1e-5, 1.0).inverse_cdf(0.99).unwrap(), 0.0);
         assert_eq!(Gamma::new(2e-28, 1.0).inverse_ccdf(1e-9).unwrap(), 0.0);
         assert_eq!(Beta::new(1e-3, 5.0).inverse_cdf(0.4).unwrap(), 0.0);

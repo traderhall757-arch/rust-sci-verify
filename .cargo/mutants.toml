@@ -1325,6 +1325,8 @@ exclude_re = [
   # reason: equivalent, both forms give the same 0 and 1 at the limit itself.
   'crates/cdflib-fix/src/tails/beta\.rs:81:49: replace < with <= in beta_tails$',
   # reason: equivalent, both forms have all digits at the limit itself.
+  'crates/cdflib-fix/src/tails/beta\.rs:113:63: replace < with <= in beta_density$',
+  # reason: equivalent, both forms have all digits at the limit itself.
   'crates/cdflib-fix/src/tails/beta\.rs:119:10: replace < with <= in ln_a_beta$',
   # reason: equivalent, both forms have all digits at the limit itself.
   'crates/cdflib-fix/src/tails/beta\.rs:134:10: replace > with >= in beta_tail_near_zero$',
@@ -1357,7 +1359,7 @@ exclude_re = [
   # reason: equivalent, both forms have all digits at the limit itself.
   'crates/cdflib-fix/src/tails/terms\.rs:76:10: replace < with <= in ln_scale$',
   # reason: less than a rounding error of the deviance: its difference from the mean is given apart.
-  'crates/cdflib-fix/src/tails/terms\.rs:(114:37: replace \+ with \*|114:43: replace - with \+) in beta_terms$',
+  'crates/cdflib-fix/src/tails/terms\.rs:(114:37: replace \+ with \*|114:43: replace - with \+|116:42: delete -) in beta_terms$',
   # reason: equivalent, both forms have all digits at the limit itself.
   'crates/cdflib-fix/src/tails/terms\.rs:(136:15: replace > with >=|136:31: replace > with >=) in excess$',
 ]

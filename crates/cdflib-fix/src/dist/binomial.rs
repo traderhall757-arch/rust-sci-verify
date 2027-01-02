@@ -128,9 +128,7 @@ impl Binomial {
     /// 1 / Β(*s*, *n* − *s*) is *s* (*n* − *s*) / *n* times the binomial coefficient.
     fn density(&self, s: u64) -> Option<((f64, f64), f64)> {
         let (n, k) = (self.n as f64, s as f64);
-        if s == 0 || s == self.n {
-            return None;
-        }
+        // None at the ends, where a parameter is 0.
         let (ln, _) = beta_density(k, n - k, self.pr, 1.0 - self.pr)?;
         Some((ln, n / k / (n - k)))
     }
