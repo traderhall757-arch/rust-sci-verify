@@ -1,4 +1,4 @@
-From f53678f49264cf28526a8ef6076d2d91ac2b1f30 Mon Sep 17 00:00:00 2001
+From d94d95581d01894c307e070caa9703ac091b1321 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 2 Jan 2027 08:37:53 +0000
 Subject: [PATCH] Fix the incomplete beta and gamma functions, polygamma and
@@ -33,7 +33,8 @@ What changes:
   (1992) 360-373). `inc_gamma` uses the series DLMF 8.7.1, the continued
   fraction 8.9.2 and Temme's uniform expansion (8.12). `inc_beta` uses the
   continued fraction 8.17.22 and the expansions of Algorithm 708, BGRAT and
-  BASYM, for one and two large parameters.
+  BASYM, for one and two large parameters, and the series 8.17.7 through its
+  logarithm for a small one.
 - `inv_inc_beta` is Newton's method on the logarithm of the smaller tail as
   a function of ln(x / (1 - x)), which is concave, so that no bracket is
   needed. It starts from Carter's approximation as before. The smallest
@@ -60,29 +61,30 @@ number, 2.08e-41 for `f32` and 3.5e-312 for `f64`.
 
 Cost: `inc_beta` takes 0.4 microseconds for ordinary parameters, 3 times as
 long as before, and a tenth of the time for parameters of 1e5. `inv_inc_beta`
-takes twice as long below 1000 and half as long at 1e4. `inc_gamma` takes 1.1
-to 2 times as long, and a seventh at 1e5. The others take a few nanoseconds more,
-`trigamma` less.
+takes two to four times as long below 1000 and half as long at 1e4.
+`inc_gamma` takes 1.1 to 2 times as long, and a seventh at 1e5, `ln_beta`
+takes 0.18 microseconds, 3.5 times as long. The others take a few nanoseconds
+more, `trigamma` less.
 ---
- src/beta.rs               | 381 +++++----------------
+ src/beta.rs               | 382 +++++----------------
  src/gamma.rs              | 264 +++++----------
- src/internal/beta.rs      | 660 +++++++++++++++++++++++++++++++++++++
- src/internal/gamma.rs     | 673 ++++++++++++++++++++++++++++++++++++++
+ src/internal/beta.rs      | 682 +++++++++++++++++++++++++++++++++++++
+ src/internal/gamma.rs     | 686 ++++++++++++++++++++++++++++++++++++++
  src/internal/lambert_w.rs |  75 +++++
  src/internal/mod.rs       |   6 +
  src/lambert_w.rs          |  69 ++--
  src/lib.rs                |   2 +
- 8 files changed, 1643 insertions(+), 487 deletions(-)
+ 8 files changed, 1679 insertions(+), 487 deletions(-)
  create mode 100644 src/internal/beta.rs
  create mode 100644 src/internal/gamma.rs
  create mode 100644 src/internal/lambert_w.rs
  create mode 100644 src/internal/mod.rs
 
 diff --git a/src/beta.rs b/src/beta.rs
-index 7410a48..d118661 100644
+index 7410a48..77adef5 100644
 --- a/src/beta.rs
 +++ b/src/beta.rs
-@@ -1,322 +1,67 @@
+@@ -1,322 +1,68 @@
  #![allow(clippy::manual_range_contains)]
 -#![allow(unstable_name_collisions)]
  
@@ -126,8 +128,9 @@ index 7410a48..d118661 100644
 -    /// The implementation is based on a [C implementation][1] by John Burkardt. The original
 -    /// algorithm was published in Applied Statistics and is known as [Algorithm AS 64][2] and
 -    /// [Algorithm AS 109][3].
-+    /// The relative error is below 2e-13, also for the smallest results. NaN is returned for an
-+    /// argument outside the domain.
++    /// The relative error is below 2e-13, also for the smallest results, but for a parameter below
++    /// 0.01, which magnifies the rounding error of the probability by its reciprocal. NaN is
++    /// returned for an argument outside the domain.
      ///
 -    /// [1]: http://people.sc.fsu.edu/~jburkardt/c_src/asa109/asa109.html
 -    /// [2]: http://www.jstor.org/stable/2346798
@@ -442,7 +445,7 @@ index 7410a48..d118661 100644
  
  implement!(f32);
  implement!(f64);
-@@ -497,4 +242,56 @@ mod tests {
+@@ -497,4 +243,56 @@ mod tests {
          let z = x.iter().map(|&(p, q)| p.ln_beta(q)).collect::<Vec<_>>();
          assert::close(&z, &y, 1e-14);
      }
@@ -835,10 +838,10 @@ index 16cef63..d7c7713 100644
  }
 diff --git a/src/internal/beta.rs b/src/internal/beta.rs
 new file mode 100644
-index 0000000..b52daea
+index 0000000..e53e83c
 --- /dev/null
 +++ b/src/internal/beta.rs
-@@ -0,0 +1,660 @@
+@@ -0,0 +1,682 @@
 +use core::f64::consts::PI;
 +
 +use libm::{ceil, copysign, fma};
@@ -868,7 +871,7 @@ index 0000000..b52daea
 +
 +/// Whether both parameters are positive and finite.
 +fn in_domain(a: f64, b: f64) -> bool {
-+    a > 0.0 && b > 0.0 && a.max(b) < f64::INFINITY
++    a > 0.0 && b > 0.0 && a.max(b) <= f64::MAX
 +}
 +
 +/// The shape from which [`large_shapes`] is accurate.
@@ -905,6 +908,8 @@ index 0000000..b52daea
 +/// - For both shapes at least 3000 and `x` close to the mean `a / (a + b)`, by the uniform
 +///   asymptotic expansion in [`large_shapes`]. The continued fraction needs of the order of
 +///   `sqrt(min(a, b))` terms there.
++/// - For a shape up to 1/2, with `x` near the end where most of its distribution lies, by
++///   [`tiny_shape`]. The other methods lose digits of the smaller tail there.
 +/// - For one shape at least 15 and the other at most 3000, with `x` on the larger one's side of
 +///   1/2, by [`small_shape`]. The continued fraction converges slowly near the mean there and
 +///   rounds badly when the small shape is near 0.
@@ -919,6 +924,10 @@ index 0000000..b52daea
 +    let power = scale * (-e).exp();
 +    let special = if a >= LARGE && b >= LARGE {
 +        large_shapes(a, b, d, e, power)
++    } else if a <= 0.5 && x <= 0.5 && b * x <= 1.0 {
++        Some(tiny_shape(a, b, x))
++    } else if b <= 0.5 && y <= 0.5 && a * y <= 1.0 {
++        Some(tiny_shape(b, a, y).mirrored())
 +    } else if b <= LARGE && a >= 15.0 && x >= 0.5 {
 +        small_shape(a, b, x, y, (-y).ln_1p(), power)
 +    } else if a <= LARGE && b >= 15.0 && x <= 0.5 {
@@ -932,6 +941,25 @@ index 0000000..b52daea
 +        Tails::from_lower(power / (a * continued_fraction(a, b, x)))
 +    } else {
 +        Tails::from_lower(power / (b * continued_fraction(b, a, y))).mirrored()
++    }
++}
++
++/// The two tails for `a <= 1/2`, `x <= 1/2` and `b x <= 1`. `I_x(a, b)` can be close to 1 here, and
++/// its logarithm, which is then of the size of `a`, keeps the digits of both tails. It comes from
++/// the series `I_x(a, b) = x^a / (a B(a, b)) (1 + a sum_(n>=1) (1 - b)_n x^n / (n! (a + n)))` (DLMF
++/// 8.17.7), in which little cancels for these arguments.
++fn tiny_shape(a: f64, b: f64, x: f64) -> Tails {
++    let mut term = 1.0;
++    let mut sum = 0.0;
++    for n in 1..60 {
++        let n = f64::from(n);
++        term *= (n - b) / n * x;
++        sum += term / (a + n);
++    }
++    let ln_lower = a * x.ln() - ln_a_beta_small_a(a, b) + (a * sum).ln_1p();
++    Tails {
++        lower: ln_lower.exp(),
++        upper: -ln_lower.exp_m1(),
 +    }
 +}
 +
@@ -1031,7 +1059,8 @@ index 0000000..b52daea
 +    let mut odd_fact = [0.0; 30];
 +    p[0] = 1.0;
 +    odd_fact[0] = 1.0;
-+    let mut j = q / h;
++    let start = q / h;
++    let mut j = start;
 +    let mut l2_pow = 1.0;
 +    let mut sum = 0.0;
 +    for n in 1..30 {
@@ -1047,7 +1076,7 @@ index 0000000..b52daea
 +        l2_pow *= l2;
 +        let term = p[n] * j;
 +        sum += term;
-+        if term.abs() <= f64::EPSILON * (q / h + sum).abs() {
++        if term.abs() <= f64::EPSILON * start {
 +            break;
 +        }
 +    }
@@ -1158,10 +1187,10 @@ index 0000000..b52daea
 +/// `|u_x| <= 1/2` and `p > 3000` it is far below the rounding level after 30 terms.
 +/// `I_x(a, b) = 1 - I_(1-x)(b, a)` gives the case `a > b`.
 +fn normal_correction(a: f64, b: f64, d: f64, e: f64) -> Option<f64> {
-+    let (p, r, sign) = if a <= b {
-+        (a, a / b, 1.0)
++    let (p, r, sign, d) = if a <= b {
++        (a, a / b, 1.0, d)
 +    } else {
-+        (b, b / a, -1.0)
++        (b, b / a, -1.0, -d)
 +    };
 +    let big_a = p * (1.0 + r) / 2.0;
 +    let distance = (e / big_a).sqrt();
@@ -1170,7 +1199,7 @@ index 0000000..b52daea
 +    if distance >= 0.5 {
 +        return None;
 +    }
-+    let u = copysign(distance, sign * d);
++    let u = copysign(distance, d);
 +    // The k-th term is of the order of (|u| / 2.5)^k or ((k / (2 A))^(1/2) / 2.5)^k.
 +    let terms = if distance <= 0.05 {
 +        14
@@ -1267,9 +1296,6 @@ index 0000000..b52daea
 +    if !(in_domain(a, b) && (0.0..=1.0).contains(&p)) {
 +        return f64::NAN;
 +    }
-+    if p == 0.0 || p >= 1.0 {
-+        return p;
-+    }
 +    if a + b == f64::INFINITY {
 +        // The distribution is a step at its mean, which depends on the ratio alone.
 +        return inv_inc_beta(a / 4.0, b / 4.0, p);
@@ -1280,13 +1306,14 @@ index 0000000..b52daea
 +    if let Some(y) = small_quantile(b, a, 1.0 - p) {
 +        return 1.0 - y;
 +    }
-+    if (2.0 * b + 1500.0) / a <= 0.25 * f64::EPSILON {
-+        // No quantile is that far from 1, but for those that `small_quantile` gives.
-+        return 1.0;
-+    }
-+    if b >= HUGE && a <= 1.0 / f64::EPSILON {
++    if b / a >= 1e230 {
 +        // The root is inversely proportional to `b` here. It could be subnormal.
-+        return inv_inc_beta(a, HUGE / 2.0, p) * (HUGE / 2.0 / b);
++        return inv_inc_beta(a, b * TWO_POW_MINUS_512, p) * TWO_POW_MINUS_512;
++    }
++    if b.max(LARGE) / a <= 1e-17 {
++        // No quantile is that far from 1, but for those that `small_quantile` gives. This saves
++        // `continued_fraction` a slow case.
++        return 1.0;
 +    }
 +    if p <= 0.5 {
 +        lower_quantile(a, b, p).0
@@ -1295,14 +1322,13 @@ index 0000000..b52daea
 +    }
 +}
 +
-+/// The shape from which [`inv_inc_beta`] scales the root for a smaller one.
-+const HUGE: f64 = 1e250;
++const TWO_POW_MINUS_512: f64 = 7.458340731200207e-155;
 +
 +/// The root of `I_x(a, b) = p` where it is so small that two terms of the series in x do,
 +/// `x^a / (a B(a, b)) (1 + a (1 - b) x / (a + 1))` (DLMF 8.17.7).
 +fn small_quantile(a: f64, b: f64, p: f64) -> Option<f64> {
 +    let x = first_term_quantile(a, b, p);
-+    if (a + b) * x <= 3e-9 {
++    if b.max(1.0) * x <= 1e-7 {
 +        Some(x - x * ((1.0 - b) * x / (a + 1.0)))
 +    } else {
 +        None
@@ -1338,8 +1364,7 @@ index 0000000..b52daea
 +        diff += (a / z).ln_1p();
 +        z += 1.0;
 +    }
-+    diff += a - a * z.ln() - (z + a - 0.5) * (a / z).ln_1p()
-+        + (gamma::stirling_rest(z) - gamma::stirling_rest(z + a));
++    diff += a - a * z.ln() - (z + a - 0.5) * (a / z).ln_1p() + gamma::stirling_rest_decrease(z, a);
 +    (gamma::ln_gamma_near_two(a) - a.ln_1p()) + diff
 +}
 +
@@ -1385,7 +1410,7 @@ index 0000000..b52daea
 +        x = x * up / sum;
 +        y = y * down / sum;
 +        // The next step would be of the order of the square of this one, in units of the width.
-+        if step.abs() <= (1e-9 * width.min(1.0)).max(1e-15) || y == 0.0 {
++        if step.abs() <= (1e-9 * width.min(1.0)).max(1e-15) {
 +            break;
 +        }
 +    }
@@ -1501,10 +1526,10 @@ index 0000000..b52daea
 +}
 diff --git a/src/internal/gamma.rs b/src/internal/gamma.rs
 new file mode 100644
-index 0000000..381f1bb
+index 0000000..14b58fe
 --- /dev/null
 +++ b/src/internal/gamma.rs
-@@ -0,0 +1,673 @@
+@@ -0,0 +1,686 @@
 +//! The regularized incomplete gamma function, with the parts of it that the incomplete beta
 +//! function shares, and the digamma and trigamma functions.
 +//!
@@ -1708,6 +1733,19 @@ index 0000000..381f1bb
 +    let mut s = 0.0;
 +    for &c in STIRLING.iter().rev() {
 +        s = s * w + c;
++    }
++    s / z
++}
++
++/// `stirling_rest(z) - stirling_rest(z + a)` for `z >= 10` and `a > 0`, to full relative accuracy
++/// also where `z + a` rounds to `z`.
++pub(super) fn stirling_rest_decrease(z: f64, a: f64) -> f64 {
++    let ln_ratio = (a / z).ln_1p();
++    let w = 1.0 / (z * z);
++    let mut s = 0.0;
++    for (k, &c) in STIRLING.iter().enumerate().rev() {
++        // z^-m - (z + a)^-m = -z^-m expm1(-m ln(1 + a / z)) for m = 2 k + 1
++        s = s * w - c * (-(2.0 * k as f64 + 1.0) * ln_ratio).exp_m1();
 +    }
 +    s / z
 +}

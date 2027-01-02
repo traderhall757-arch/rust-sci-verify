@@ -26,8 +26,9 @@ pub trait Beta {
     /// ln(x / (1 - x)). For large parameters it starts from the approximation in [Algorithm AS
     /// 109][1].
     ///
-    /// The relative error is below 2e-13, also for the smallest results. NaN is returned for an
-    /// argument outside the domain.
+    /// The relative error is below 2e-13, also for the smallest results, but for a parameter below
+    /// 0.01, which magnifies the rounding error of the probability by its reciprocal. NaN is
+    /// returned for an argument outside the domain.
     ///
     /// [1]: http://www.jstor.org/stable/2346887
     fn inv_inc_beta(self, p: Self, q: Self, ln_beta: Self) -> Self;

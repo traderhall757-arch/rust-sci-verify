@@ -27,7 +27,7 @@ pub(crate) fn inc_beta(a: f64, b: f64, x: f64) -> f64 {
 
 /// Whether both parameters are positive and finite.
 fn in_domain(a: f64, b: f64) -> bool {
-    a > 0.0 && b > 0.0 && a.max(b) < f64::INFINITY
+    a > 0.0 && b > 0.0 && a.max(b) <= f64::MAX
 }
 
 /// The shape from which [`large_shapes`] is accurate.
@@ -64,6 +64,8 @@ impl Tails {
 /// - For both shapes at least 3000 and `x` close to the mean `a / (a + b)`, by the uniform
 ///   asymptotic expansion in [`large_shapes`]. The continued fraction needs of the order of
 ///   `sqrt(min(a, b))` terms there.
+/// - For a shape up to 1/2, with `x` near the end where most of its distribution lies, by
+///   [`tiny_shape`]. The other methods lose digits of the smaller tail there.
 /// - For one shape at least 15 and the other at most 3000, with `x` on the larger one's side of
 ///   1/2, by [`small_shape`]. The continued fraction converges slowly near the mean there and
 ///   rounds badly when the small shape is near 0.
@@ -78,6 +80,10 @@ fn inc_beta_tails(a: f64, b: f64, x: f64, y: f64, scale: f64, (d, e): (f64, f64)
     let power = scale * (-e).exp();
     let special = if a >= LARGE && b >= LARGE {
         large_shapes(a, b, d, e, power)
+    } else if a <= 0.5 && x <= 0.5 && b * x <= 1.0 {
+        Some(tiny_shape(a, b, x))
+    } else if b <= 0.5 && y <= 0.5 && a * y <= 1.0 {
+        Some(tiny_shape(b, a, y).mirrored())
     } else if b <= LARGE && a >= 15.0 && x >= 0.5 {
         small_shape(a, b, x, y, (-y).ln_1p(), power)
     } else if a <= LARGE && b >= 15.0 && x <= 0.5 {
@@ -91,6 +97,25 @@ fn inc_beta_tails(a: f64, b: f64, x: f64, y: f64, scale: f64, (d, e): (f64, f64)
         Tails::from_lower(power / (a * continued_fraction(a, b, x)))
     } else {
         Tails::from_lower(power / (b * continued_fraction(b, a, y))).mirrored()
+    }
+}
+
+/// The two tails for `a <= 1/2`, `x <= 1/2` and `b x <= 1`. `I_x(a, b)` can be close to 1 here, and
+/// its logarithm, which is then of the size of `a`, keeps the digits of both tails. It comes from
+/// the series `I_x(a, b) = x^a / (a B(a, b)) (1 + a sum_(n>=1) (1 - b)_n x^n / (n! (a + n)))` (DLMF
+/// 8.17.7), in which little cancels for these arguments.
+fn tiny_shape(a: f64, b: f64, x: f64) -> Tails {
+    let mut term = 1.0;
+    let mut sum = 0.0;
+    for n in 1..60 {
+        let n = f64::from(n);
+        term *= (n - b) / n * x;
+        sum += term / (a + n);
+    }
+    let ln_lower = a * x.ln() - ln_a_beta_small_a(a, b) + (a * sum).ln_1p();
+    Tails {
+        lower: ln_lower.exp(),
+        upper: -ln_lower.exp_m1(),
     }
 }
 
@@ -190,7 +215,8 @@ fn bgrat(a: f64, b: f64, ln_x: f64) -> Option<f64> {
     let mut odd_fact = [0.0; 30];
     p[0] = 1.0;
     odd_fact[0] = 1.0;
-    let mut j = q / h;
+    let start = q / h;
+    let mut j = start;
     let mut l2_pow = 1.0;
     let mut sum = 0.0;
     for n in 1..30 {
@@ -206,7 +232,7 @@ fn bgrat(a: f64, b: f64, ln_x: f64) -> Option<f64> {
         l2_pow *= l2;
         let term = p[n] * j;
         sum += term;
-        if term.abs() <= f64::EPSILON * (q / h + sum).abs() {
+        if term.abs() <= f64::EPSILON * start {
             break;
         }
     }
@@ -317,10 +343,10 @@ fn large_shapes(a: f64, b: f64, d: f64, e: f64, power: f64) -> Option<Tails> {
 /// `|u_x| <= 1/2` and `p > 3000` it is far below the rounding level after 30 terms.
 /// `I_x(a, b) = 1 - I_(1-x)(b, a)` gives the case `a > b`.
 fn normal_correction(a: f64, b: f64, d: f64, e: f64) -> Option<f64> {
-    let (p, r, sign) = if a <= b {
-        (a, a / b, 1.0)
+    let (p, r, sign, d) = if a <= b {
+        (a, a / b, 1.0, d)
     } else {
-        (b, b / a, -1.0)
+        (b, b / a, -1.0, -d)
     };
     let big_a = p * (1.0 + r) / 2.0;
     let distance = (e / big_a).sqrt();
@@ -329,7 +355,7 @@ fn normal_correction(a: f64, b: f64, d: f64, e: f64) -> Option<f64> {
     if distance >= 0.5 {
         return None;
     }
-    let u = copysign(distance, sign * d);
+    let u = copysign(distance, d);
     // The k-th term is of the order of (|u| / 2.5)^k or ((k / (2 A))^(1/2) / 2.5)^k.
     let terms = if distance <= 0.05 {
         14
@@ -426,9 +452,6 @@ pub(crate) fn inv_inc_beta(a: f64, b: f64, p: f64) -> f64 {
     if !(in_domain(a, b) && (0.0..=1.0).contains(&p)) {
         return f64::NAN;
     }
-    if p == 0.0 || p >= 1.0 {
-        return p;
-    }
     if a + b == f64::INFINITY {
         // The distribution is a step at its mean, which depends on the ratio alone.
         return inv_inc_beta(a / 4.0, b / 4.0, p);
@@ -439,13 +462,14 @@ pub(crate) fn inv_inc_beta(a: f64, b: f64, p: f64) -> f64 {
     if let Some(y) = small_quantile(b, a, 1.0 - p) {
         return 1.0 - y;
     }
-    if (2.0 * b + 1500.0) / a <= 0.25 * f64::EPSILON {
-        // No quantile is that far from 1, but for those that `small_quantile` gives.
-        return 1.0;
-    }
-    if b >= HUGE && a <= 1.0 / f64::EPSILON {
+    if b / a >= 1e230 {
         // The root is inversely proportional to `b` here. It could be subnormal.
-        return inv_inc_beta(a, HUGE / 2.0, p) * (HUGE / 2.0 / b);
+        return inv_inc_beta(a, b * TWO_POW_MINUS_512, p) * TWO_POW_MINUS_512;
+    }
+    if b.max(LARGE) / a <= 1e-17 {
+        // No quantile is that far from 1, but for those that `small_quantile` gives. This saves
+        // `continued_fraction` a slow case.
+        return 1.0;
     }
     if p <= 0.5 {
         lower_quantile(a, b, p).0
@@ -454,14 +478,13 @@ pub(crate) fn inv_inc_beta(a: f64, b: f64, p: f64) -> f64 {
     }
 }
 
-/// The shape from which [`inv_inc_beta`] scales the root for a smaller one.
-const HUGE: f64 = 1e250;
+const TWO_POW_MINUS_512: f64 = 7.458340731200207e-155;
 
 /// The root of `I_x(a, b) = p` where it is so small that two terms of the series in x do,
 /// `x^a / (a B(a, b)) (1 + a (1 - b) x / (a + 1))` (DLMF 8.17.7).
 fn small_quantile(a: f64, b: f64, p: f64) -> Option<f64> {
     let x = first_term_quantile(a, b, p);
-    if (a + b) * x <= 3e-9 {
+    if b.max(1.0) * x <= 1e-7 {
         Some(x - x * ((1.0 - b) * x / (a + 1.0)))
     } else {
         None
@@ -497,8 +520,7 @@ fn ln_a_beta_small_a(a: f64, b: f64) -> f64 {
         diff += (a / z).ln_1p();
         z += 1.0;
     }
-    diff += a - a * z.ln() - (z + a - 0.5) * (a / z).ln_1p()
-        + (gamma::stirling_rest(z) - gamma::stirling_rest(z + a));
+    diff += a - a * z.ln() - (z + a - 0.5) * (a / z).ln_1p() + gamma::stirling_rest_decrease(z, a);
     (gamma::ln_gamma_near_two(a) - a.ln_1p()) + diff
 }
 
@@ -544,7 +566,7 @@ fn lower_quantile(a: f64, b: f64, p: f64) -> (f64, f64) {
         x = x * up / sum;
         y = y * down / sum;
         // The next step would be of the order of the square of this one, in units of the width.
-        if step.abs() <= (1e-9 * width.min(1.0)).max(1e-15) || y == 0.0 {
+        if step.abs() <= (1e-9 * width.min(1.0)).max(1e-15) {
             break;
         }
     }

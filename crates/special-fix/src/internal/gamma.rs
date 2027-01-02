@@ -205,6 +205,19 @@ pub(super) fn stirling_rest(z: f64) -> f64 {
     s / z
 }
 
+/// `stirling_rest(z) - stirling_rest(z + a)` for `z >= 10` and `a > 0`, to full relative accuracy
+/// also where `z + a` rounds to `z`.
+pub(super) fn stirling_rest_decrease(z: f64, a: f64) -> f64 {
+    let ln_ratio = (a / z).ln_1p();
+    let w = 1.0 / (z * z);
+    let mut s = 0.0;
+    for (k, &c) in STIRLING.iter().enumerate().rev() {
+        // z^-m - (z + a)^-m = -z^-m expm1(-m ln(1 + a / z)) for m = 2 k + 1
+        s = s * w - c * (-(2.0 * k as f64 + 1.0) * ln_ratio).exp_m1();
+    }
+    s / z
+}
+
 /// Whether [`gamma_temme`] is used: `a >= 20` and `|x - a| <= 0.4 a`. Near the mean the series and
 /// the continued fraction need of the order of `sqrt(a)` terms; outside this region they converge
 /// in fewer than 100.
