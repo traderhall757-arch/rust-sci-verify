@@ -54,9 +54,8 @@ pub trait SplineNum:
 /// ```
 /// # use ndarray_interp::*;
 /// # use ndarray_interp::interp1d::*;
-///  # use ndarray_interp::interp1d::cubic_spline::*;
+///  # use ndarray_interp_fix::cubic_spline::*;
 /// # use ndarray::*;
-/// # use approx::*;
 ///
 /// let y = array![ 0.5, 0.0, 3.0];
 /// let x = array![-1.0, 0.0, 3.0];
@@ -78,7 +77,7 @@ pub trait SplineNum:
 ///     1.407407407407407,
 ///     2.1296296296296293, 3.0
 /// ];
-/// # assert_abs_diff_eq!(result, expect, epsilon=f64::EPSILON);
+/// # assert!((result - expect).iter().all(|d: &f64| d.abs() <= f64::EPSILON));
 /// ```
 #[derive(Debug)]
 pub struct CubicSpline<T, D: Dimension> {
@@ -122,9 +121,8 @@ where
 /// ``` rust
 /// # use ndarray_interp::*;
 /// # use ndarray_interp::interp1d::*;
-/// # use ndarray_interp::interp1d::cubic_spline::*;
+/// # use ndarray_interp_fix::cubic_spline::*;
 /// # use ndarray::*;
-/// # use approx::*;
 ///
 /// let y = array![
 ///     [0.5, 1.0],

@@ -179,7 +179,8 @@ impl LowLevelRegressionModel {
 /// # Example
 /// ```
 /// # fn main() -> Result<(), linregress::Error> {
-/// use linregress::{fit_low_level_regression_model, assert_slices_almost_eq};
+/// use linregress::assert_slices_almost_eq;
+/// use linregress_fix::fit_low_level_regression_model;
 ///
 /// let data_row_major: Vec<f64> = vec![
 ///     1., 1.0, 1., 7.,
