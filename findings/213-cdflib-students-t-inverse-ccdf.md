@@ -45,6 +45,12 @@ Output:
 At (50, 1e-315) SciPy is wrong too. The second route there is `mpmath.betainc(25, 1/2, 0, 50 / (50 + t^2), regularized=True) / 2`: at the true value it equals q to
 20 digits, at the crate's value it is 1.4e-33 of q.
 
+## Fix
+
+Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. t^2 is the odds of a beta quantile with a = 1/2, which the routine of finding [197](197-cdflib-beta-inverse-ccdf.md) gives to full precision, next to the median too, and the limit of 1e30 is gone. All points of `t_isf` and `t_ppf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 7.5e-14).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route, judged with the dataset's tolerance): seeds 13401, 13411 and 13426, the release is wrong at 485 of 733 points of one seed; the fix at none. Speed in finding [086](086-cdflib-fisher-snedecor-inverse-ccdf.md).
+
 ## Notes
 
 - Root cause: `src/dist/students_t.rs`, `search_t`: the root search of CDFLIB (`dinvr`/`dzror`) on [-1e30, 1e30] with an absolute tolerance of 1e-10 and a relative one of 1e-8 (the same constants as in findings 086, 196, 197 and 198), so it stops as soon as the bracket is that small, and an answer outside the interval is an error. At q near 1e-300 and below the residuals are so small that their product underflows in `src/search/dzror.rs:228`, which then takes the wrong end of the bracket (finding 086).
@@ -54,4 +60,4 @@ At (50, 1e-315) SciPy is wrong too. The second route there is `mpmath.betainc(25
 - xsf's `stdtri` is right at every one of these points (-stdtri(df, q)).
 - `StudentsT::inverse_cdf` uses the same search. It has no dataset check in this crate (lead: 282 of 513 points of `t_ppf` are off in a scratch run).
 - Gap-map row `scipy.stats.t.isf`, where cdflib is the other full match.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

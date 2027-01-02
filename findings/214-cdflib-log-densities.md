@@ -48,6 +48,12 @@ Binomial(1e8, 0.5).pmf(5e7) = 7.978845559718441e-5
 
 SciPy's gamma and chi-squared densities have the same fault, so the second route there is Stirling's series: the density at the mean is (1 - 1 / (12 a) + 1 / (288 a^2)) / sqrt(2 pi a), which gives the mpmath values to 15 digits or more.
 
+## Fix
+
+Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. The densities are in the saddle-point form (C. Loader, Fast and accurate computation of binomial probabilities, 2000): a factor of Stirling's remainders times the exponential of a deviance, which is computed in two doubles (`src/tails/terms.rs`). Where a shape or the argument is next to the ends of the doubles (1e-290), the old form stays. All points of `gamma_pdf`, `gamma_logpdf`, `chi2_pdf`, `beta_pdf`, `binom_pmf` and `binom_logpmf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 1.2e-13).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route, judged with the dataset's tolerance): seeds 13401, 13413 to 13415 and 13417, the release is wrong at 784 of 5,669 values of `Binomial::pmf` and 277 of 5,820 of `ln_pmf`; the fix at none. A density takes up to 0.5 microseconds, 2.6 to 5 times as long.
+
 ## Notes
 
 - Root cause: the logarithm of the density is a sum of huge terms that cancel, and its exponential turns their absolute rounding error into a relative one: `src/dist/gamma.rs:543-560`, `chi_squared.rs:409-435`, `beta.rs:468-487` and `binomial.rs:431-465` (a ln x - x - ln Gamma(a) and the like; at a = 1e15 the terms are 3.4e16, whose spacing is 4). Loader's saddle-point form (2000) avoids it; the crate's own `StudentsT` density uses `beta_log`'s small remainders and is right.
@@ -56,4 +62,4 @@ SciPy's gamma and chi-squared densities have the same fault, so the second route
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 and 100 digits, judged with the dataset's tolerance): 600 points each. Seed 10203, gamma, a 10^U(0, 12): 450 fail (143 by more than 1e-6, worst 4.6e-3). Seed 10204, chi-squared: 474 (worst 3.0e-3). Seed 10205, beta, a and b from 1 to 1e9: 310 (worst 1.6e-7). Seed 10206, binomial, n up to 1e9: 315 (worst 9.2e-8). Seed 10209, Student's t, 800 densities and 800 log densities: none.
 - The log densities of `Gamma`, `ChiSquared` and `Beta` have no dataset, because they pass through 0; they are the same sums.
 - Gap-map rows `scipy.stats.gamma.pdf`, `chi2.pdf`, `beta.pdf`, `binom.pmf` and `binom.logpmf`; cdflib is not listed there as a match, checked because the crate is already in the build.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

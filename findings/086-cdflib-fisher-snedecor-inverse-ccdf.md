@@ -34,6 +34,14 @@ mpmath: x = (d2/d1) e^-s with s = `_mp_betaincinv_logit(d2/2, d1/2, q)` (the rou
 `betaincinv` and `f_ppf` datasets), forward-checked: sf(466.0039644612328; 3, 1e5) =
 1.00000000000001e-300, while sf(1957.4999902125) = 4.1e-1238.
 
+## Fix
+
+Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. The quantile comes from the odds x / (1 - x) of a beta quantile: Newton's method on the logarithm of the smaller tail as a function of ln z, which is concave, from a bound of the root, so that every step stays on one side. Both tails are tested, the smaller one is solved for, and for a parameter above 1e100 the odds are scaled (`src/tails/beta.rs`). All points of `f_isf` and `f_ppf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 1.4e-13). `dzror` compares the signs themselves now, for the functions that still use the search.
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route, judged with the dataset's tolerance): seeds 13401, 13416 and 13425, the release is wrong at 993 of 1,202 upper quantiles of one seed; the fix at none of any.
+
+What changes for users: A quantile takes 2.6 instead of 1.7 microseconds (beta 2.5 and 1.4, chi-squared 1.06 and 0.64, gamma 1.07 and 0.24, t 2.9 and 1.3, binomial 5.6 and 2.5, normal 0.2 and 0.1); for parameters 10,000 times larger beta takes 29 instead of 4.4, gamma 15 instead of 0.15 and the binomial 131 instead of 4.2. The lower quantiles are finding [336](336-cdflib-inverse-cdf.md).
+
 ## Notes
 
 - Root cause, most errors: `src/dist/fisher_snedecor.rs:9-11` (ATOL = 1e-10, TOL = 1e-8) and the
@@ -57,4 +65,4 @@ mpmath: x = (d2/d1) e^-s with s = `_mp_betaincinv_logit(d2/2, d1/2, q)` (the rou
 - A right way to the F isf with crates checked here: 1 / `xsf::fdtri(d2, d1, q)`, because 1/X has the F(d2, d1) distribution. In
   the same scans it fails 1 of 800 points (2.9e-13 off); on the dataset it is off at subnormal q, as findings 085, 116 and 135,
   4.6e-12 off at one point with q = 2^-1022, and 2.0e-13 to 4.7e-13 off at six with d1 = 1e5 and q from 0.9 to 0.99999.
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

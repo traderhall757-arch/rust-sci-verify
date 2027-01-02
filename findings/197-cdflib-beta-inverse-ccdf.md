@@ -42,6 +42,12 @@ Output:
 | (1, 1e5, 1e-300) | error "answer above 1" | 0.006883951579066228 | 0.006883951579066228 |
 | (100, 100, 1e-300) | error "answer above 1" | 0.9997408496381508 | 0.9997408496381508 |
 
+## Fix
+
+Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. Newton's method on the logarithm of the smaller tail as a function of ln z, which is concave, from a bound of the root, so that every step stays on one side, where z is the odds x / (1 - x); x and 1 - x both come from the odds, so neither loses digits (`src/tails/beta.rs`). Errors at tiny q are gone with the search. All points of `beta_isf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md); worst 5.4e-14).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route, judged with the dataset's tolerance): seeds 13401 and 13415, the release is wrong at 566 of 576 points of one seed; the fix at none. Speed in finding [086](086-cdflib-fisher-snedecor-inverse-ccdf.md).
+
 ## Notes
 
 - Root cause, digits: `src/dist/beta.rs:9-11` (ATOL = 1e-10, TOL = 1e-8). `search_x_y` (`:335`) searches x on [0, 1] for q > 1/2, or 1 - x for q <= 1/2, to 1e-8 relative or 1e-10 absolute; for q <= 1/2 the error of 1 - x passes to x undiminished. The crate documents this for q < 1/2 ("an absolute accuracy of only about 1e-8"). It is CDFLIB's design, faithfully translated.
@@ -50,4 +56,4 @@ Output:
 - On `beta_isf` 1,006 of 1,127 points fail; lists `BETA_ERROR` (70) and `BETA_SEARCH` (936) in `crates/check-cdflib/src/expected.rs`. The 121 right ones are the ends q = 0 and 1 and answers that the search happens to hit.
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance): seed 9904, 500 points, a, b = 10^U(-1, 5), q normal: 10^U(-307.6, -0.3), 10^U(-20, -0.3) and 1 - 10^U(-15, -0.3): 487 fail, 39 of them with an error (largest q 5.2e-162); the largest absolute error of an answer is 5.0e-9. Seed 9903, 300 points with a subnormal q: 177 errors, the other answers off by up to 5.0e-11.
 - Gap-map row `scipy.stats.beta.isf`, where cdflib is the other full match. xsf's `betainccinv` is right there for every normal q (finding 135).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

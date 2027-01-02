@@ -45,6 +45,12 @@ Output:
 
 The crate documents another quantity than SciPy: the real number s in [0, n] with S(s) = q on the continuous extension of the survival function. S decreases, so SciPy's answer, the smallest whole k with S(k) <= q, is s rounded up, and 0 where the crate says that the answer is below 0. The check applies that rule, so the other definition alone never counts as an error. At (1000, 0.001, 1e-300) mpmath gives S(162) = 1.8e-298 and S(163) = 9.4e-301.
 
+## Fix
+
+Part 132 (2027-01-02), in [the cdflib patch](../fixes/cdflib/0001-Compute-the-quantiles-to-full-precision-and-keep-the.patch), held, not submitted (rule 8), copied in `crates/cdflib-fix`. The whole count is found by bisection, and the real one between two counts, as CDFLIB defines it, by false position (M. Dowell and P. Jarratt, BIT 11 (1971) 168-174), on logarithms of the tail (`src/tails/count.rs`). q = 1 gives 0, and n below 5 works. All points of `binom_isf` pass ([reports/cdflib-fix-0.1.0.md](../reports/cdflib-fix-0.1.0.md)).
+
+Off the grid (scratch scans, not committed; Python `random.Random(seed)`, reference the dataset's mpmath route, judged with the dataset's tolerance): seed 13417, the release is wrong at 1,589 of 5,750 points; the fix at none. Speed in finding [086](086-cdflib-fisher-snedecor-inverse-ccdf.md).
+
 ## Notes
 
 - Root cause, small n: `src/dist/binomial.rs:361` starts the search at s = 5 whatever n is; CDFLIB's search refuses a start outside [0, n]. The crate documents it.
@@ -56,4 +62,4 @@ The crate documents another quantity than SciPy: the real number s in [0, n] wit
 - Off-grid (scratch scans, not committed, rule 6; Python `random.Random(seed)`, reference the dataset's mpmath route at 50 digits, judged with the dataset's tolerance): seed 9907, 500 points, n = 10^U(0.7, 8), p = U(0, 1) or 10^U(-8, -1), q normal: 10^U(-307.6, -0.3), 10^U(-20, -0.3) and 1 - 10^U(-15, -0.3): 52 fail, all of them among the 76 with q < 1e-161 (largest failing q 1.9e-166), by up to the whole range (690513 instead of 245875).
 - Correction to the spot check of part 63 ("pass"): it had no q below 1e-100 and no n below 5.
 - Gap-map row `scipy.stats.binom.isf`. No other crate in this repository has a binomial isf. SciPy's own is wrong for q <= 1e-20 (it inverts the cdf at the rounded 1 - q).
-- No patch is written here; nothing was sent to the crate's authors.
+- Nothing was sent to the crate's authors.

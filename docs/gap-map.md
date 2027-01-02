@@ -2025,7 +2025,7 @@ right crate where there is one, as part 94 did for the special functions.
 | 98 | the exact signed-rank test with ties, `zsplit`, more than two dimensions, `lambda_` | open: no crate here computes the first two; no row asks for the others |
 | 99 | `norm.isf`, `t.isf` | checked, datasets of their own |
 | 99 | xsf's F isf, cdflib's distribution functions and densities, `ChiSquare::ppf` | checked (219, 220; 214 to 217; 200) |
-| 99 | cdflib's quantiles (`inverse_cdf`) | open, as leads: the same search as in 086, 196 to 199 and 213, so the same errors; in a scratch run they fail 1,023 of 1,620 F, 1,423 of 1,620 beta, 307 of 432 chi-squared, 282 of 513 t, 26 of 1,713 binomial, 23 of 432 gamma and 9 of 138 normal points. A check would add 3,000 expected failures that say nothing new |
+| 99 | cdflib's quantiles (`inverse_cdf`) | checked and fixed in the held patch (336, part 132); the binomial one is open, as a lead (26 of 1,713 points) |
 | 100 | `tukey_hsd`'s "significant" flag | checked (205) |
 | 100 | more than 20 means or other numbers of means, fractional degrees of freedom, `studentized_range.cdf` | open: every new combination needs its own set of nodes (minutes each), no row asks for the cdf, and both crates already fail ordinary points |
 | 100 | `tukey_hsd` with unequal groups, confidence limits, `one_way_anova` | open: the p-values are meaningless for equal groups already (205), the crate returns no limits, and no row asks for the others |
@@ -2883,3 +2883,12 @@ Its third pull request fixed the 8 findings of scirs2-interpolate 0.6.6 in a hel
 - **With the patch,** once a release has it, eight rows worth 129.0 would go to gap 0: `pearsonr` (39.0), `spearmanr` (24.0), `kendalltau` (18.0), `ttest_ind` (15.0), `wilcoxon` (12.0), `chi2_contingency` (9.0), `studentized_range.sf` (9.0) and `studentized_range.ppf` (3.0). 906.6 would become 777.6.
 - **With releases of all patched crates** 275.1 would become 251.1: the scirs2-stats patch closes the other rows already, but not `wilcoxon` and the studentized range (24.0).
 - **What to use** until then: subtract the first value from the samples before a t-test, and check that no sample is constant and no row or column of a table is empty. For critical values of Tukey's test, 0.95 and 0.99 with 5 or more degrees of freedom are right to 4 digits.
+
+## Part 132: distributions of cdflib
+
+- **Fixed in the held patch:** every wrong point of cdflib's beta, binomial, chi-squared, F, gamma, normal and t distributions on 24 datasets (`docs/status.md`, part 132), with a new finding for the lower quantiles (336).
+- **Effect on the scores:** none; the total stays 906.6.
+- **With the patch,** once a release has it, two rows would go down by 11.0: `f.isf` from 9.0 to 0, and `binom.isf` from 3.0 to 1.0, because cdflib's real-valued answer, which has to be rounded up, is only a partial match for SciPy's whole number. 906.6 would become 895.6.
+- **With releases of all patched crates** 251.1 would become 240.1, since no other crate with a patch has these two functions.
+- **Where cdflib with the patch is the better one:** `f.isf`, `beta.isf`, `gamma.isf` and `chi2.isf` at subnormal q, where xsf fails (findings 219, 135, 116 and 085).
+- **What to use** until then: xsf for quantiles at normal probabilities, and for beta and F tails below 1e-250.

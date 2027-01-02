@@ -229,7 +229,7 @@ patches are held and unsent (rule 8).
 - **153** (done): the mutation check of a pull request runs on up to twelve machines at once instead of one (owner, 2026-12-28: "Yes, add the
   card"), with the same mutants, tests and rule (`docs/guardrails.md`, "Pull requests: how the check is split")
 - **131:** the other scirs2 crates, one pull request each: scirs2-integrate (109, 225, 226, 227, 229, and the new 333) and scirs2-special (148, 154 to 161, 202, 238, 265 to 267, with the rest of 168 in scirs2-core) and scirs2-interpolate (111, 130, 231, 232, 235, 243 to 245). Done
-- **132:** anofox-statistics (088, 100, 105, 119, 120, 122, 169, 170, 183 to 186, 204, and the new 334 and 335), done in a first pull request, and cdflib (086, 196 to 199, 213 to 218)
+- **132:** anofox-statistics (088, 100, 105, 119, 120, 122, 169, 170, 183 to 186, 204, and the new 334 and 335), done in a first pull request, and cdflib (086, 196 to 199, 213 to 218, and the new 336), in a second one. Done
 - **133:** puruspe and special, what is left
 - **134:** the remaining smaller crates (with quad-rs at jumps and kinks, 242)
 - **151:** savgol-rs (273, 274) and apodize (277, 278), and
